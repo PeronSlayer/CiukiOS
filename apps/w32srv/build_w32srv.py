@@ -36,7 +36,8 @@ def validate_payloads():
 
 def build_runonce_client():
     definition=OUT/'runonce-kernel32.def'
-    imports={'GetCommandLineA':0,'CreateProcessA':40,'GetLastError':0,'CloseHandle':4,'WaitForSingleObject':8,'ExitProcess':4}
+    imports={'GetCommandLineA':0,'CreateProcessA':40,'GetLastError':0,'CloseHandle':4,'WaitForSingleObject':8,'ExitProcess':4,
+             'GetEnvironmentVariableA':12,'SetEnvironmentVariableA':8}   # fx-instacc round 4: CIUKI_RUNONCE_IMAGE
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {name}@{arity}\n' for name,arity in imports.items()))
     library=OUT/'runonce-kernel32.lib'
     subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True)

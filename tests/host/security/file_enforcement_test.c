@@ -654,6 +654,96 @@ static void test_remote_session_member(void)
     memset(r,0,sizeof(*r));
     puts("fx-sshfix H04 REMOTE session member: a session id grants no path (SEALED read-only, SECRET refused as for the console administrator), no rights once the session ends PASS");
 }
+/* fx-instacc round 4 (finding 1): call 101 CIUKI_SECURITY_PATH_CHECK, the
+ * kernel's resolved access decision as an account, on the real FAT/VFS and
+ * policy: an 8.3 alias of a hive slot resolves to the slot (SECRET), the
+ * identity of one object is the same under both names, a profile names its
+ * owner, a missing leaf is answered with its parent. Only REGISTRY asks. */
+static struct security_subject *path_subject(uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
+{
+    struct security_subject *s=kzalloc(sizeof(*s)); CHECK(s);
+    s->credential=(struct ciuki_credential){.version=1,.size=64,.uid=uid,.primary_gid=g0,.group_count=count,.groups={g0,g1}};
+    s->refs=1; s->live=true; return s;
+}
+static struct ciuki_security_path_check path_ask(struct security_subject *as,const char *path,uint32_t access,uint32_t parent,uint32_t flags)
+{
+    struct ciuki_security_path_check r; memset(&r,0,sizeof(r));
+    r.version=1; r.size=sizeof(r); r.access=access; r.parent_access=parent; r.flags=flags; r.uid=as->credential.uid;
+    r.group_count=as->credential.group_count; memcpy(r.groups,as->credential.groups,sizeof(r.groups));
+    snprintf(r.path,sizeof(r.path),"%s",path);
+    CHECK(!px_path_check(systemp.p,path,as,&r)); return r;
+}
+static int32_t path_call(struct actor *a,const struct ciuki_security_path_check *in,struct ciuki_security_path_check *out)
+{
+    as(a);
+    struct ciuki_security_args args={.version=1,.size=64,.operation=CIUKI_SECURITY_PATH_CHECK,.spawn_address=DATA,
+        .output_address=DATA+512,.output_bytes=sizeof(*in)};
+    CHECK(!ua_write(a->p->memory,USER,&args,sizeof(args))); CHECK(!ua_write(a->p->memory,DATA,in,sizeof(*in)));
+    CHECK(!ua_write(a->p->memory,DATA+512,"",1));
+    struct trap_frame tf={.eax=CIUKI_SYS_SECURITY,.ebx=USER,.ecx=64};
+    int32_t r=security_syscall(&tf);
+    if(!r) CHECK(!ua_read(a->p->memory,out,DATA+512,sizeof(*out)));
+    return r;
+}
+static void test_path_check(void)
+{
+    kernel_file("C:/Windows/SYSTEM.CRG.0","machine hive slot");
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
+    CHECK(!vfs_stat(&t,"C:/Windows/SYSTEM.CRG.0",&e)); vfs_table_destroy(&t);
+    char alias[64]; snprintf(alias,sizeof(alias),"/Windows/%s",e.alias);
+    CHECK(e.alias[0] && strcasecmp(e.alias,"SYSTEM.CRG.0") && strncasecmp(e.alias,"SYSTEM.CR",9));   /* the name a string list misses */
+    struct security_subject *adm=path_subject(1000,2,544,545),*std=path_subject(1001,1,545,0);
+    struct ciuki_security_path_check slot=path_ask(adm,"/Windows/SYSTEM.CRG.0",CIUKI_PATH_ACCESS_REMOVE,0,0);
+    struct ciuki_security_path_check via=path_ask(adm,alias,CIUKI_PATH_ACCESS_REMOVE,0,0);
+    printf("path check: alias %s kind=%u result=%d (long name result=%d)\n",alias,via.kind,via.result,slot.result);
+    CHECK(slot.kind==CIUKI_PATH_KIND_FILE && slot.result==-EACCES);
+    CHECK(via.kind==CIUKI_PATH_KIND_FILE && via.result==-EACCES && !memcmp(via.object,slot.object,32));   /* the same object, refused */
+    via=path_ask(adm,"/windows/system.crg.0",CIUKI_PATH_ACCESS_RENAME,0,0);
+    CHECK(via.result==-EACCES && !memcmp(via.object,slot.object,32));
+    /* ordinary program files: the administrator may, the standard user may not */
+    struct ciuki_security_path_check tool=path_ask(adm,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE|CIUKI_PATH_ACCESS_RENAME,0,0);
+    CHECK(tool.kind==CIUKI_PATH_KIND_FILE && !tool.result && tool.profile_uid==CIUKI_UID_INVALID && memcmp(tool.object,slot.object,32));
+    struct ciuki_security_path_check denied=path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE,0,0);
+    CHECK(denied.result==-EACCES && !memcmp(denied.object,tool.object,32));
+    CHECK(!path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_READ|CIUKI_PATH_ACCESS_EXEC,0,0).result);
+    /* a missing leaf: kind 0, its parent's identity and right */
+    struct ciuki_security_path_check dir=path_ask(adm,"/Program Files",CIUKI_PATH_ACCESS_READ,0,0);
+    struct ciuki_security_path_check fresh=path_ask(adm,"/Program Files/new.dll",CIUKI_PATH_ACCESS_REMOVE,CIUKI_PATH_ACCESS_ADD,CIUKI_SECURITY_PATH_CHECK_MISSING);
+    CHECK(dir.kind==CIUKI_PATH_KIND_DIRECTORY && !fresh.kind && !fresh.result && !memcmp(fresh.parent,dir.object,32));
+    CHECK(path_ask(adm,"/Program Files/new.dll",CIUKI_PATH_ACCESS_READ,0,0).result==-ENOENT);
+    CHECK(path_ask(std,"/Program Files/new.dll",0,CIUKI_PATH_ACCESS_ADD,CIUKI_SECURITY_PATH_CHECK_MISSING).result==-EACCES);
+    /* profiles: the owner is reported (the broker refuses another user's), secrets stay secret */
+    struct ciuki_security_path_check prof=path_ask(adm,ALICE_HOME "/private.txt",CIUKI_PATH_ACCESS_READ,0,0);
+    CHECK(prof.kind==CIUKI_PATH_KIND_FILE && prof.profile_uid==1007);
+    CHECK(path_ask(adm,"/System/Security/secret.dat",CIUKI_PATH_ACCESS_READ,0,0).result==-EACCES);
+    CHECK(path_ask(adm,"/System/VMM.ELF",CIUKI_PATH_ACCESS_REMOVE,0,0).result==-EACCES);
+    /* a name deleted and created again is another object */
+    kernel_file("C:/Documents/again.dat","first");
+    struct ciuki_security_path_check before=path_ask(adm,"/Documents/again.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    struct vfs_table u; CHECK(!vfs_table_init(&vfs,&u,2)); CHECK(!vfs_delete(&u,"C:/Documents/again.dat")); vfs_table_destroy(&u);
+    kernel_file("C:/Documents/spacer.dat","takes the freed allocation first");
+    kernel_file("C:/Documents/again.dat","first");
+    struct ciuki_security_path_check after=path_ask(adm,"/Documents/again.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    CHECK(before.kind==1 && after.kind==1 && memcmp(before.object,after.object,32));
+    /* the call: REGISTRY (a SYSTEM process with that role) only; malformed records refused */
+    struct ciuki_security_path_check in; memset(&in,0,sizeof(in)); in.version=1; in.size=sizeof(in); in.access=CIUKI_PATH_ACCESS_REMOVE;
+    in.uid=1000; in.group_count=2; in.groups[0]=544; in.groups[1]=545; snprintf(in.path,sizeof(in.path),"%s",alias);
+    struct ciuki_security_path_check got;
+    CHECK(path_call(&admin,&in,&got)==-EPERM);                  /* an administrator's own process */
+    CHECK(path_call(&systemp,&in,&got)==-EPERM);                /* SYSTEM without the REGISTRY role */
+    uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    CHECK(!path_call(&systemp,&in,&got) && got.kind==CIUKI_PATH_KIND_FILE && got.result==-EACCES && !memcmp(got.object,slot.object,32));
+    struct ciuki_security_path_check bad=in; bad.version=2; CHECK(path_call(&systemp,&bad,&got)==-EOPNOTSUPP);
+    bad=in; bad.path[0]='W'; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);           /* relative */
+    bad=in; bad.uid=0; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);                /* never as SYSTEM */
+    bad=in; bad.groups[5]=7; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);          /* unused group entry */
+    bad=in; bad.result=-1; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);            /* output fields zero */
+    bad=in; memset(bad.path,'a',sizeof(bad.path)); CHECK(path_call(&systemp,&bad,&got)==-EINVAL);   /* no NUL */
+    systemp.p->subject->role=saved;
+    kfree(adm); kfree(std);
+    puts("H04 fx-instacc path check: an 8.3 alias of SYSTEM.CRG.0 resolves to the SECRET slot (same identity, refused), program files by role, "
+         "a missing leaf with its parent, profile owner reported, a recreated name is another object, REGISTRY role only PASS");
+}
 int main(int argc,char **argv)
 {
     /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
@@ -686,6 +776,7 @@ int main(int argc,char **argv)
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
+    test_path_check();   /* fx-instacc round 4 */
     }
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote,&member};
     for(unsigned i=0;i<7;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

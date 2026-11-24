@@ -82,8 +82,13 @@ int main(void)
     recovery_ready=!rb_recovery_init(&recovery);
     server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
     {   struct rw_fs fs;
-        restart_available=!rw_posix_fs(&restart_root,"",&fs)&&
-            !rw_init(&restart_engine,&server.broker,&fs,"/System/Security/Restart","",rb_account_current,NULL,checker_log,NULL);
+        /* fx-instacc round 4: the kernel's path check as the initiating
+         * account (finding 1) and this boot's identity (finding 8) */
+        restart_available=!rw_posix_fs(&restart_root,"",&fs);
+        fs.check=rw_kernel_check;
+        restart_available=restart_available&&
+            !rw_init(&restart_engine,&server.broker,&fs,"/System/Security/Restart","",rb_account_current,NULL,checker_log,NULL,
+                     boot_identity());
         server.broker.restart=restart_available?&restart_engine:NULL;
         if(!restart_available)acct_sys_log("[registry] restart engine unavailable");
     }

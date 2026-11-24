@@ -132,3 +132,31 @@ Large SET/QUERY streaming, machine-write refusal and a lost direct mutation
 reply without replay are exercised by the broker suite. The sandbox blocks
 LeakSanitizer's final process inspection; functional assertions complete,
 but the affected sanitizer commands cannot be recorded as green here.
+
+## fx-instacc round 4: HKCU RunOnce in a logon session, after Run and StartUp
+
+Lead decisions of 2026-11-24 04:00 (directive `fx-instacc`, "Lead decisions on round 3", item 1:
+review findings 2 and 13, `build/codex/review-round2.md`). This supersedes round 3's "HKCU RunOnce
+(source 3) keeps the behaviour above" for a logon session.
+
+No one-shot queue runs raw in a logon session: `desk_startup_journalled` now covers HKCU RunOnce
+(source 3) as well, so the logon-session worker leaves it in the hive with the record
+`startup: HKCU RunOnce: <name>: left to the restart journals`. The user's raw HKCU RunOnce values
+enter that user's journal (`<profile>/Settings/Restart/personal.v2`) at the logon's boot check
+(`RB_RESTART_ADMIT` with `RB_ADMIT_LOGON`, once per logon session) and at the session's restart or
+shut down; they are deleted from the hive when admitted (Windows deletes a RunOnce value before
+its command runs). The journal hands them to the same user only, in its own phase
+(`RB_RESTART_NEXT` 3), which the desktop starts after the G21 worker has started Run and StartUp
+(`win32_native.c restart_personal_poll`; 60 s after the boot check when no startup pass runs).
+Each command is launched without waiting for it, as Wine 10.0 runs HKCU RunOnce last and
+asynchronously (`programs/wineboot/wineboot.c` lines 24-42; `ProcessRunKeys(HKEY_CURRENT_USER,
+L"RunOnce", TRUE, FALSE)` after `ProcessStartupItems()`, lines 1927-1932). The machine phases
+(RunServicesOnce, synchronous HKLM RunOnce, RunOnceEx) still run before G21 starts.
+
+A desktop that is not a logon session keeps consuming all three queues as before.
+
+Tests: `tests/host/desktop/startup_test.c` (the logon-session worker leaves sources 0, 2 and 3
+with their records; an ordinary worker consumes them), `tests/host/security/restart_review4_test.c`
+cases 2 and 13 (the notice counts unadmitted values; the machine phases hand no HKCU job, the
+personal phase starts it without waiting), `restart_work_test.c` (engine: the personal phase
+after the machine phases).

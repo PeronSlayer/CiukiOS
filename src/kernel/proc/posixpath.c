@@ -1558,6 +1558,77 @@ int px_chdir(struct process *p, const char *path)
     px_release(cwd);
     return err;
 }
+/* fx-instacc round 4: the walk of call 101 CIUKI_SECURITY_PATH_CHECK (abi.h,
+ * proc/security.c path_check_call): `path` resolved from the namespace root
+ * as `as` (a transient subject: the account the REGISTRY broker acts for),
+ * then `access` on the object and `parent_access` on its parent with the
+ * production policy. The decision goes to r->result; 0 is returned once the
+ * walk ran. Identities: the OWNER object proof (volume serial, partition,
+ * a directory's first cluster or a file's namespace slot) with the first
+ * cluster, the creation stamp and the directory bit folded in, so a name
+ * deleted and created again normally gets another identity. Not a
+ * credential: equality only (no hash library in every harness). */
+static void px_identity_locked(struct px_node *n,uint8_t out[32])
+{
+    memset(out,0,32);
+    if(!n) return;
+    (void)px_object_proof_locked(n,out);
+    uint32_t first=n->entry.first,serial=n->volume?n->volume->volume_serial:0;
+    uint8_t mix[14]={(uint8_t)first,(uint8_t)(first>>8),(uint8_t)(first>>16),(uint8_t)(first>>24),
+        (uint8_t)n->entry.times.create_date,(uint8_t)(n->entry.times.create_date>>8),
+        (uint8_t)n->entry.times.create_time,(uint8_t)(n->entry.times.create_time>>8),
+        n->entry.times.create_tenths,(uint8_t)(directory(n)?1:0),
+        (uint8_t)serial,(uint8_t)(serial>>8),(uint8_t)(serial>>16),(uint8_t)(serial>>24)};
+    for(unsigned i=0;i<sizeof(mix);i++) out[16+i]^=mix[i];
+}
+int px_path_check(struct process *p, const char *path, const struct security_subject *as,
+                  struct ciuki_security_path_check *r)
+{
+    if(!p || !path || !as || !r || path[0]!='/') return -EINVAL;
+    struct px_node *start = p->cwd ? p->cwd : proc_supervisor()->cwd;
+    if(!start) return -ENOENT;
+    struct px_node *root = start->space->root;
+    px_retain(root);
+    struct px_namespace *s = root->space;
+    vfs_lock(s->vfs,0);
+    bool missing = (r->flags & CIUKI_SECURITY_PATH_CHECK_MISSING) != 0;
+    struct px_path res;
+    r->kind=CIUKI_PATH_KIND_ABSENT; r->result=0; r->profile_uid=CIUKI_UID_INVALID;
+    memset(r->object,0,32); memset(r->parent,0,32);
+    int e = px_validate(path);
+    if(!e) e = px_resolve_as_locked(s, root, path, missing, as, &res);
+    if(!e && !res.node && !missing) e = -ENOENT;
+    if(!e && res.dot) e = -EINVAL;
+    if(e == -EACCES) {
+        /* the account may not even reach it: the decision stays EACCES; what
+         * the object is (kind, identity, profile) is reported from the
+         * caller's own walk (REGISTRY is SYSTEM and may look) */
+        struct px_path seen;
+        if(!px_resolve_locked(s, root, path, missing, &seen) && !seen.dot) {
+            struct px_node *n = seen.node, *parent = n ? (n->mountpoint ? 0 : n->parent) : seen.parent;
+            if(n) r->kind = directory(n) ? CIUKI_PATH_KIND_DIRECTORY : CIUKI_PATH_KIND_FILE;
+            px_identity_locked(n, r->object);
+            px_identity_locked(parent, r->parent);
+            struct policy_label l;
+            if((n || parent) && !px_policy_label_locked(n ? n : parent, &l) && l.kind==POLICY_PROFILE) r->profile_uid = l.uid;
+        }
+    }
+    if(e) { r->result = e; goto done; }
+    struct px_node *n = res.node, *parent = n ? (n->mountpoint ? 0 : n->parent) : res.parent;
+    if(n) r->kind = directory(n) ? CIUKI_PATH_KIND_DIRECTORY : CIUKI_PATH_KIND_FILE;
+    int d = 0;
+    if(n && r->access) d = px_policy_check_locked(n, as, r->access);
+    if(!d && r->parent_access) d = parent ? px_policy_check_locked(parent, as, r->parent_access) : -EACCES;
+    r->result = d;
+    px_identity_locked(n, r->object);
+    px_identity_locked(parent, r->parent);
+    struct policy_label l;
+    if(!px_policy_label_locked(n ? n : parent, &l) && l.kind==POLICY_PROFILE) r->profile_uid = l.uid;
+done:
+    vfs_unlock(s->vfs);
+    px_release(root);
+    return 0;
+}
 int px_security_cwd(struct process *p, const char *path)
 {
     if (!p || p->published || p->state != PROC_PREPARING || p->cwd || !path || path[0] != '/') return -EINVAL;

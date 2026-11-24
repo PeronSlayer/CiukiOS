@@ -3,165 +3,17 @@
  * restart_store.c, restart_posix.c), restart engine (restart_work.c), the
  * w32srv hive code and, in "session" mode, the production desktop driver
  * (apps/desktop/win32_restart.c). A temporary directory stands for C:; the
- * kernel boundary (peer identities, accounts) is a fake.
+ * kernel boundary (peer identities, accounts, the kernel's path check) is a
+ * fake: tests/host/security/restart_fixture.inc.
  * Modes: engine (H07 restart cases), session (acc-installer-restart 1eeb69bb)
  * and uncertain (fx-instacc round 3: reconciliation of uncertain hand-offs).
+ * fx-instacc round 4: personal jobs run in their own phase (NEXT 3), every
+ * hand-off is acknowledged (RB_RESTART_DONE), machine work waits for the
+ * next boot (a broker start = a machine restart here, service_restart keeps
+ * the boot), and the round 2 review findings have their own test
+ * (restart_review4_test.c).
  * SPDX-License-Identifier: MIT */
-#define _POSIX_C_SOURCE 200809L
-#include "../../../apps/registry/restart_work.h"
-#include "../../../apps/desktop/win32_restart.h"
-#include <assert.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-/* ---- kernel boundary fake ---------------------------------------------------- */
-#define PEERS 4
-static struct rb_identity peers[PEERS];   /* lease 1 Alice desktop, 2 Alice w32srv, 3 Bob desktop, 4 Carol desktop */
-static int live[PEERS];
-static unsigned refs[PEERS];
-static int role(void *p){(void)p;return 0;}
-static int inspect(void *p,uintptr_t lease,struct rb_identity *out){(void)p;if(!lease||lease>PEERS||!live[lease-1])return -ESRCH;*out=peers[lease-1];return 0;}
-static int retain(void *p,uintptr_t l){(void)p;if(!l||l>PEERS||!live[l-1])return -ESRCH;refs[l-1]++;return 0;}
-static void release(void *p,uintptr_t l){(void)p;assert(l&&l<=PEERS&&refs[l-1]);refs[l-1]--;}
-struct account { uint32_t uid; int admin, enabled, deleted; };
-static struct account accounts[3]={{1000,1,1,0},{1001,0,1,0},{1002,1,1,0}};
-static unsigned account_failures;   /* the next lookups fail (ACCOUNTS not up yet) */
-static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled)
-{
-    (void)p;if(account_failures){account_failures--;return -EIO;}
-    for(unsigned i=0;i<3;i++)if(accounts[i].uid==uid){
-        if(accounts[i].deleted)return -ESRCH;
-        *out=(struct rb_identity){.uid=uid,.machine_sid={1,2,3},.volume=42,.account_generation=1,.group_count=1};
-        out->groups[0]=accounts[i].admin?544:545;*enabled=accounts[i].enabled;return 0;
-    }
-    return -ESRCH;
-}
-static void set_peer(unsigned lease,uint32_t uid,uint32_t session,uint32_t role_id,int admin,const char *profile)
-{
-    struct rb_identity *c=&peers[lease-1];
-    *c=(struct rb_identity){.uid=uid,.session=session,.interactive=1,.process_generation=1,.role=role_id,
-                            .machine_sid={1,2,3},.volume=42,.account_generation=1,.group_count=1};
-    c->groups[0]=admin?544:545;snprintf(c->profile,sizeof(c->profile),"%s",profile);snprintf(c->name,sizeof(c->name),"u%u",uid);
-    live[lease-1]=1;
-}
-static int storage_read(void *p,unsigned root,char **out,size_t *n){(void)p;(void)root;(void)out;(void)n;return -EACCES;}
-static int storage_write(void *p,unsigned root,const char *v,size_t n,uint64_t g){(void)p;(void)root;(void)v;(void)n;(void)g;return -EACCES;}
-struct rt;struct rt *reg_hardware(uint64_t p){(void)p;return 0;}
-
-/* ---- the C: tree -------------------------------------------------------------- */
-static char root[256];
-static char log_text[65536];
-static size_t log_used;
-static void log_line(void *p,const char *line)
-{
-    (void)p;printf("LOG %s\n",line);size_t n=strlen(line);
-    if(log_used+n+2<sizeof(log_text)){memcpy(log_text+log_used,line,n);log_used+=n;log_text[log_used++]='\n';log_text[log_used]=0;}
-}
-static int logged(const char *text){return strstr(log_text,text)!=NULL;}
-static void hive_log(void *p,const char *line){(void)p;printf("HIVE %s\n",line);}
-static void path_of(const char *native,char *out,size_t cap){int n=snprintf(out,cap,"%s%s",root,native);assert(n>0&&(size_t)n<cap);}
-static void mkdirs(const char *native)
-{
-    char p[512];path_of(native,p,sizeof(p));
-    for(char *q=p+strlen(root)+1;*q;q++)if(*q=='/'){*q=0;(void)mkdir(p,0700);*q='/';}
-    (void)mkdir(p,0700);
-}
-static void put(const char *native,const char *text)
-{char p[512];path_of(native,p,sizeof(p));FILE *f=fopen(p,"wb");assert(f);assert(fwrite(text,1,strlen(text),f)==strlen(text));assert(!fclose(f));}
-static int present(const char *native){char p[512];path_of(native,p,sizeof(p));struct stat st;return !stat(p,&st);}
-static int holds(const char *native,const char *text)
-{
-    char p[512],b[256];path_of(native,p,sizeof(p));FILE *f=fopen(p,"rb");if(!f)return 0;
-    size_t n=fread(b,1,sizeof(b)-1,f);fclose(f);b[n]=0;return !strcmp(b,text);
-}
-
-/* ---- broker ------------------------------------------------------------------- */
-static struct wr_server w;
-static struct rb_broker broker;
-static struct rw_engine engine;
-static struct rw_posix fs_root;
-static unsigned slots[PEERS];
-static int connected[PEERS];
-static void start_broker(void)
-{
-    struct wr_io io;wr_posix_io(&io,root);io.log=hive_log;assert(wr_init_secure(&w,&io,0));
-    struct rb_authority a={.context=NULL,.registry_role=role,.retain=retain,.release=release,.inspect=inspect};
-    struct rb_storage storage={.read=storage_read,.write=storage_write};
-    assert(!rb_init(&broker,&a,&storage,&w));
-    struct rw_fs fs;assert(!rw_posix_fs(&fs_root,root,&fs));
-    char machine[256];path_of("/System/Security/Restart",machine,sizeof(machine));
-    assert(!rw_init(&engine,&broker,&fs,machine,root,account,NULL,log_line,NULL));
-    broker.restart=&engine;memset(connected,0,sizeof(connected));
-}
-static void stop_broker(void)
-{
-    for(unsigned i=0;i<PEERS;i++)if(connected[i]){rb_disconnect(&broker,slots[i]);connected[i]=0;}
-    broker.maintenance=1;assert(!wr_flush(&w));broker.maintenance=0;
-    rw_destroy(&engine);rb_destroy(&broker);wr_destroy(&w);
-}
-static const uint32_t sid[3]={1,2,3};
-static void boot(void){start_broker();int r=rw_boot(&engine,sid,42);assert(!r);assert(engine.ready);}
-static unsigned slot_of(unsigned lease)
-{if(!connected[lease-1]){assert(!rb_connect(&broker,lease,&slots[lease-1]));connected[lease-1]=1;}return slots[lease-1];}
-static int request(unsigned lease,unsigned op,uint32_t argument,uint8_t *out,size_t cap,size_t *used)
-{
-    uint8_t in[RB_RESTART_RECORD]={0};rb_put32(in,1);rb_put32(in+4,argument);
-    return rb_exchange(&broker,slot_of(lease),op,in,sizeof(in),out,cap,used);
-}
-static uint32_t word(const uint8_t *out,unsigned i){return rb_get32(out+4*i);}
-
-/* ---- registry ----------------------------------------------------------------- */
-static struct wr_key *key_path(struct wr_key *k,unsigned hive,const char *path)
-{
-    char part[96];
-    while(*path){size_t n=strcspn(path,"\\");assert(n&&n<sizeof(part));memcpy(part,path,n);part[n]=0;
-        struct wr_key *c=wr_child(&w,k,part);if(!c)c=wr_add_key(&w,k,part,hive);assert(c);k=c;path+=n;if(*path)path++;}
-    return k;
-}
-static void set_sz(struct wr_key *k,const char *name,const char *ascii)
-{
-    uint8_t data[1024];size_t n=strlen(ascii);assert(2*(n+1)<=sizeof(data));
-    for(size_t i=0;i<=n;i++){data[2*i]=(uint8_t)ascii[i];data[2*i+1]=0;}
-    broker.maintenance=1;assert(!wr_put(&w,k,name,1,data,(uint32_t)(2*(n+1))));assert(!wr_flush(&w));broker.maintenance=0;
-}
-static const char run[]="Software\\Microsoft\\Windows\\CurrentVersion\\";
-static struct wr_key *machine_key(const char *tail){char p[200];snprintf(p,sizeof(p),"%s%s",run,tail);return key_path(w.roots[0],0,p);}
-static struct wr_key *user_key(unsigned lease,const char *tail)
-{
-    broker.maintenance=1;struct wr_key *branch=rb_user_branch(&broker,&peers[lease-1]);broker.maintenance=0;assert(branch);
-    char p[200];snprintf(p,sizeof(p),"%s%s",run,tail);return key_path(branch,branch->hive,p);
-}
-static unsigned values_of(const char *tail){
-    char p[200];snprintf(p,sizeof(p),"%s%s",run,tail);struct wr_key *k=wr_walk(&w,0,p);
-    unsigned n=0;for(struct wr_value *v=k?k->values:NULL;v;v=v->next)n++;return n;}
-
-/* shellaudit.exe's restart inputs (tests/win32/fixtures/installers/shellaudit.c) */
-static void shellaudit(void)
-{
-    mkdirs("/WINDOWS/TEMP");
-    put("/WINDOWS/WININIT.INI","[rename]\r\nNUL=C:\\WINDOWS\\TEMP\\OLD.TMP\r\nC:\\WINDOWS\\TEMP\\FINAL.DAT=C:\\WINDOWS\\TEMP\\NEW.TMP\r\n");
-    put("/WINDOWS/TEMP/OLD.TMP","old");put("/WINDOWS/TEMP/NEW.TMP","new");
-    put("/WINDOWS/TEMP/ONCE.EXE","MZ child");put("/WINDOWS/TEMP/EX.EXE","MZ child");
-    set_sz(machine_key("RunOnce"),"Cleanup","C:\\WINDOWS\\TEMP\\ONCE.EXE");
-    struct wr_key *ex=machine_key("RunOnceEx\\0001");
-    set_sz(ex,"Line1","||C:\\WINDOWS\\TEMP\\EX.EXE /S");set_sz(ex,"Line2","shdocvw.dll|DllRegisterServer");
-}
-static void setup_tree(void)
-{
-    mkdirs("/System/Security/Registry/Machine");mkdirs("/System/Security/Restart");
-    mkdirs("/Windows/Profiles/u000003e8/Settings/Registry");mkdirs("/Windows/Profiles/u000003e9/Settings/Registry");
-    mkdirs("/Windows/Profiles/u000003ea/Settings/Registry");
-    set_peer(1,1000,1,6,1,"/Windows/Profiles/u000003e8");   /* Alice, administrator, her desktop */
-    set_peer(2,1000,1,7,1,"/Windows/Profiles/u000003e8");   /* Alice's w32srv */
-    set_peer(3,1001,2,6,0,"/Windows/Profiles/u000003e9");   /* Bob, standard user */
-    set_peer(4,1002,3,6,1,"/Windows/Profiles/u000003ea");   /* Carol, administrator */
-}
+#include "restart_fixture.inc"
 
 /* ---- engine cases --------------------------------------------------------------- */
 static void policy_cases(void)
@@ -215,8 +67,10 @@ static void admission_cases(void)
     assert(!request(1,RB_RESTART_ADMIT,2,out,sizeof(out),&used)&&word(out,1)==0&&word(out,2)==0);
     /* program jobs wait for the restart's file work (a desktop restarted in this boot hands none) */
     assert(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,1)==0&&word(out,2)==0&&!(word(out,5)&2));
+    assert(word(out,6)==0);   /* round 4: her HKCU RunOnce waits for another logon session (finding 8) */
     assert(!request(1,RB_RESTART_NEXT,0,out,sizeof(out),&used));
     assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==0);
+    assert(!request(1,RB_RESTART_NEXT,3,out,sizeof(out),&used)&&word(out,1)==1);
     stop_broker();
     puts("PASS administrator's restart: 2 WININIT lines + retirement + RunOnce + 2 RunOnceEx values (machine.v2), HKCU RunOnce (personal.v2), values moved");
 }
@@ -236,21 +90,28 @@ static void boot_and_replay_cases(void)
     assert(!request(3,RB_RESTART_NEXT,0,out,sizeof(out),&used));
     assert(!request(3,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==0);
     puts("PASS Bob logs on first: zero of Alice's jobs handed to him");
-    /* Alice's next session: synchronous order RunOnce, RunOnceEx (the dll entry consumed), HKCU RunOnce */
-    assert(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,1)==4);
+    /* Alice's next session: synchronous order RunOnce, RunOnceEx (the dll entry consumed); round 4:
+     * HKCU RunOnce in its own phase (NEXT 3) after Run/StartUp; each hand-off acknowledged */
+    assert(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,1)==3&&word(out,6)==1);
     assert(!request(1,RB_RESTART_NEXT,0,out,sizeof(out),&used));
     const char *expect[]={"C:\\WINDOWS\\TEMP\\ONCE.EXE","C:\\WINDOWS\\TEMP\\EX.EXE /S","C:\\WINDOWS\\TEMP\\ONCE.EXE /user"};
-    const unsigned queue[]={1,3,2},handed[]={1,2,4};   /* Line1 (EX.EXE) then Line2 (dll entry, consumed: 3) */
+    const char *image[]={"C:\\WINDOWS\\TEMP\\ONCE.EXE","C:\\WINDOWS\\TEMP\\EX.EXE","C:\\WINDOWS\\TEMP\\ONCE.EXE"};
+    const unsigned queue[]={1,3,2},handed[]={1,2,4},action[]={1,1,3};   /* Line1 (EX.EXE) then Line2 (dll entry, consumed: 3) */
     for(unsigned i=0;i<3;i++){
-        assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used));
-        printf("NEXT state=%u queue=%u handed=%u command=%s\n",word(out,1),word(out,2),word(out,3),(char *)out+RB_RESTART_RECORD);
+        assert(!request(1,RB_RESTART_NEXT,action[i],out,sizeof(out),&used));
+        printf("NEXT state=%u queue=%u handed=%u command=%s image=%s\n",word(out,1),word(out,2),word(out,3),(char *)out+RB_RESTART_RECORD,reply_image(out));
         assert(word(out,1)==0&&word(out,2)==queue[i]&&word(out,3)==handed[i]&&!strcmp((char *)out+RB_RESTART_RECORD,expect[i]));
+        assert(!strcmp(reply_image(out),image[i]));
+        uint64_t id=rb_get64(out+24);
+        assert(request(1,RB_RESTART_NEXT,action[i],out,sizeof(out),&used)==-EBUSY);   /* acknowledged first */
+        assert(!done(1,1,id,queue[i]==2?RJ_PERSONAL:RJ_MACHINE,0));
+        if(i==1){assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==3);}
     }
-    assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==4);
+    assert(!request(1,RB_RESTART_NEXT,3,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==4);
     assert(!request(1,RB_RESTART_NEXT,2,out,sizeof(out),&used)&&word(out,1)==1&&word(out,3)==4);
-    assert(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,1)==0&&word(out,3)==0);
+    assert(!request(1,RB_RESTART_STATUS,0,out,sizeof(out),&used)&&word(out,1)==0&&word(out,3)==0&&word(out,6)==0);
     stop_broker();
-    puts("PASS Alice's next session: ONCE.EXE, EX.EXE /S, HKCU RunOnce handed once each, dll|function consumed (handed=4)");
+    puts("PASS Alice's next session: ONCE.EXE, EX.EXE /S (machine phases), then HKCU RunOnce (personal phase), each with its bound image, acknowledged once, dll|function consumed (handed=4)");
 }
 static void replacement_cases(void)
 {
@@ -271,11 +132,13 @@ static void replacement_cases(void)
     assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1);   /* TOOL.EXE replaced: cancelled, never handed */
     assert(logged("[registry] restart program result=replaced"));
     stop_broker();
-    /* crash after the rename, before APPLIED: recognized as done, not repeated */
+    /* crash after the APPLY_REQUIRED seal and the rename, before APPLIED: recognized as done, not repeated */
     boot();put("/WINDOWS/WININIT.INI","[rename]\r\nC:\\WINDOWS\\TEMP\\C.DLL=C:\\WINDOWS\\TEMP\\C.NEW\r\n");put("/WINDOWS/TEMP/C.NEW","c");
     assert(!request(1,RB_RESTART_ADMIT,2,out,sizeof(out),&used)&&word(out,1)==2);
+    stop_broker();
+    assert(set_state("/System/Security/Restart",RJ_MACHINE,0,RJ_FILE,RW_RENAME,RJ_PREPARED,RJ_APPLY_REQUIRED)==1);
     char a[512],b[512];path_of("/WINDOWS/TEMP/C.NEW",a,sizeof(a));path_of("/WINDOWS/TEMP/C.DLL",b,sizeof(b));assert(!rename(a,b));
-    stop_broker();log_used=0;log_text[0]=0;boot();
+    log_used=0;log_text[0]=0;boot();
     assert(logged("op=rename result=done")&&holds("/WINDOWS/TEMP/C.DLL","c")&&present("/WINDOWS/WININIT.BAK"));
     /* a source replaced after the admission is never moved */
     put("/WINDOWS/WININIT.INI","[rename]\r\nC:\\WINDOWS\\TEMP\\D.DLL=C:\\WINDOWS\\TEMP\\D.NEW\r\n");put("/WINDOWS/TEMP/D.NEW","d");
@@ -305,7 +168,7 @@ static void demotion_cases(void)
     assert(!request(1,RB_RESTART_NEXT,0,out,sizeof(out),&used));
     assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1);   /* not Alice's any more */
     assert(!request(4,RB_RESTART_NEXT,0,out,sizeof(out),&used));
-    assert(!request(4,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==0&&
+    assert(!next_ack(4,1,out,sizeof(out),&used)&&word(out,1)==0&&
            !strcmp((char *)out+RB_RESTART_RECORD,"C:\\WINDOWS\\TEMP\\ONCE.EXE /later"));
     stop_broker();accounts[0].admin=1;peers[0].groups[0]=544;peers[1].groups[0]=544;
     /* Bob's pending inputs approved explicitly by Carol (not by her logon) */
@@ -329,10 +192,10 @@ static void bound_cases(void)
     /* a cut admission (values back in the hive), a malformed journal and the 64-job bound */
     boot();uint8_t out[RB_RESTART_RECORD+1100];size_t used=0;
     set_sz(machine_key("RunOnce"),"Cut","C:\\WINDOWS\\TEMP\\ONCE.EXE /cut");
+    hive_write_fails=1;   /* round 4: the admission's commit is lost, then the machine stops */
     assert(!request(1,RB_RESTART_ADMIT,2,out,sizeof(out),&used)&&word(out,1)==1);
-    set_sz(machine_key("RunOnce"),"Cut","C:\\WINDOWS\\TEMP\\ONCE.EXE /cut");   /* as if the commit had been lost */
-    stop_broker();log_used=0;log_text[0]=0;boot();
-    assert(logged("[registry] restart reconcile values=1 error=0")&&values_of("RunOnce")==0);
+    crash_broker();hive_write_fails=0;log_used=0;log_text[0]=0;boot();
+    assert(logged("[registry] restart reconcile values=1 jobs=1 error=0")&&values_of("RunOnce")==0);
     /* finished work has left the bound at each boot step (only the pending job and cancelled evidence remain) */
     unsigned pending=0,cancelled=0;
     for(unsigned i=0;i<rj_count(&engine.machine);i++){unsigned st=rb_get32(rj_job(&engine.machine,i)+RJ_JOB_STATE);
@@ -340,7 +203,7 @@ static void bound_cases(void)
     printf("machine.v2 records=%u pending=%u cancelled=%u\n",rj_count(&engine.machine),pending,cancelled);
     assert(pending==1&&rj_count(&engine.machine)<=8);
     assert(!request(1,RB_RESTART_NEXT,0,out,sizeof(out),&used));
-    assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==0);
+    assert(!next_ack(1,1,out,sizeof(out),&used)&&word(out,1)==0);
     assert(!request(1,RB_RESTART_NEXT,1,out,sizeof(out),&used)&&word(out,1)==1);   /* once */
     stop_broker();
     /* overflow is refused before persistence; the inputs stay */
@@ -468,7 +331,7 @@ static void uncertain_cases(void)
     /* HKCU RunOnce handed by an earlier logon whose desktop crashed before the reply */
     assert(make_handed("/Windows/Profiles/u000003e8/Settings/Restart",RJ_PERSONAL,1000,RJ_PREPARED,RW_LAUNCH,NULL)==1);
     boot();
-    assert(!desk_restart_journal_status(&j,&st)&&st.programs==3&&st.uncertain==1);
+    assert(!desk_restart_journal_status(&j,&st)&&st.programs==3&&st.uncertain==1&&!st.personal);
     struct desk_restart s={0};s.secured=1;struct w32r_reply poll={.version=1,.disposition=1};desk_restart_idle_result(&s,&ops,&poll,now);
     for(unsigned i=0;i<4000&&s.stage;i++){now+=20;desk_restart_tick(&s,&ops,now);}
     assert(!s.stage&&!s.error&&launches==2);   /* the uncertain HKCU job is never handed again by itself */
@@ -516,13 +379,19 @@ static void uncertain_cases(void)
     assert(desk_restart_uncertain_collect(&j,list,DESK_RESTART_UNCERTAIN_MAX)==1&&list[0].scope==RJ_PERSONAL);
     assert(!desk_restart_journal_reconcile(&j,&list[0],DESK_RESTART_RUN_AGAIN));
     assert(logged("answer=again error=0"));
-    assert(!desk_restart_journal_status(&j,&st)&&st.programs==1&&!st.uncertain);
+    assert(!desk_restart_journal_status(&j,&st)&&!st.programs&&st.personal==1&&!st.uncertain);
     struct desk_restart unsecured={0};assert(desk_restart_replay(&unsecured,&ops,now)==-EINVAL);
+    assert(desk_restart_personal(&unsecured,&ops,now)==-EINVAL);
     struct desk_restart r={0};r.secured=1;launches=0;notice_count=0;
     assert(!desk_restart_replay(&r,&ops,now)&&r.stage==3&&r.replay);assert(desk_restart_replay(&r,&ops,now)==-EBUSY);
     for(unsigned i=0;i<4000&&r.stage;i++){now+=20;desk_restart_tick(&r,&ops,now);}
+    assert(!r.stage&&!r.error&&!launches);   /* the machine phases: nothing (it is a personal job) */
+    assert(logged("[win32] restart replay again value=0")&&logged("[win32] restart complete handed=0\n"));
+    /* round 4 (finding 13): the personal phase runs it, without waiting */
+    assert(!desk_restart_personal(&r,&ops,now)&&r.stage==4&&r.personal);
+    for(unsigned i=0;i<4000&&r.stage;i++){now+=20;desk_restart_tick(&r,&ops,now);}
     assert(!r.stage&&!r.error&&launches==1&&!strcmp(launched[0],"C:\\WINDOWS\\TEMP\\ONCE.EXE /user"));
-    assert(logged("[win32] restart replay again value=0")&&logged("[win32] restart complete handed=1\n"));
+    assert(logged("[win32] restart personal complete value=0"));
     for(unsigned i=0;i<notice_count;i++)assert(notices[i]!=2);   /* no end-session: the user's programs keep running */
     assert(!desk_restart_journal_status(&j,&st)&&!st.programs&&!st.uncertain);
     assert(desk_restart_uncertain_collect(&j,list,DESK_RESTART_UNCERTAIN_MAX)==0);

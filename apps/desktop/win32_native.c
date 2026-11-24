@@ -636,6 +636,9 @@ static void restart_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
 static pthread_mutex_t restart_launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static int restart_launch_busy,restart_launch_ready,restart_launch_result;
 static char restart_command[2048];
+/* fx-instacc round 4 (finding 4): the image the restart journals bound,
+ * handed to runonce.exe in CIUKI_RUNONCE_IMAGE ("" for none). */
+static char restart_image[300];
 static void *restart_launch_worker(void *unused)
 {
     (void)unused;
@@ -645,8 +648,10 @@ static void *restart_launch_worker(void *unused)
     else{
         struct ciuki_spawn_fd map={report[1],4};
         char *argv[]={"/System/Win32/runonce.exe",restart_command,NULL};
-        struct profile_env profile;char *env[9]={"LC_ALL=C","PATH=/Programs"}; /* sec-user-05 */
-        env[profile_env_add(&profile,env,2)]=NULL;
+        struct profile_env profile;char *env[10]={"LC_ALL=C","PATH=/Programs"}; /* sec-user-05 */
+        unsigned count=profile_env_add(&profile,env,2);
+        if(restart_image[0])env[count++]=restart_image;   /* "CIUKI_RUNONCE_IMAGE=..." */
+        env[count]=NULL;
         int helper=ciuki_spawn(argv[0],argv,env,&map,1,0);
         if(helper<0)result=-errno;
         else{
@@ -666,19 +671,23 @@ static void *restart_launch_worker(void *unused)
     pthread_mutex_lock(&restart_launch_lock);restart_launch_result=result;restart_launch_ready=1;desk_wake(owner);pthread_mutex_unlock(&restart_launch_lock);return NULL;
 }
 static void restart_launch_spill(void *a){(void)restart_launch_worker(a);}
-static int restart_launch(void *ctx,const char *command)
+static int restart_launch_with(const char *image,const char *command)
 {
-    (void)ctx;
     /* This callback can also run in a legacy, UI-driven restart FSM. */
     if (pthread_mutex_trylock(&restart_launch_lock)) return -EAGAIN;
     if(restart_launch_ready){int result=restart_launch_result;restart_launch_ready=restart_launch_busy=0;pthread_mutex_unlock(&restart_launch_lock);return result;}
     if(!restart_launch_busy){
         if(strlen(command)>=sizeof(restart_command)){pthread_mutex_unlock(&restart_launch_lock);return -E2BIG;}
+        restart_image[0]=0;
+        if(image&&*image&&snprintf(restart_image,sizeof(restart_image),"CIUKI_RUNONCE_IMAGE=%s",image)>=(int)sizeof(restart_image)){
+            restart_image[0]=0;pthread_mutex_unlock(&restart_launch_lock);return -E2BIG;}
         strcpy(restart_command,command);restart_launch_busy=1;
         if(w32_short_worker(restart_launch_worker,restart_launch_spill,NULL)){restart_launch_busy=0;pthread_mutex_unlock(&restart_launch_lock);return -EIO;}
     }
     pthread_mutex_unlock(&restart_launch_lock);return -EAGAIN;
 }
+static int restart_launch(void *ctx,const char *command){(void)ctx;return restart_launch_with(NULL,command);}
+static int restart_launch_image(void *ctx,const char *image,const char *command){(void)ctx;return restart_launch_with(image,command);}
 static const struct desk_restart_ops restart_ops={NULL,restart_call,restart_alive,restart_kill,restart_launch,restart_notice,restart_record};
 static int w32_session_open;   /* UI-owned, including asynchronous broker deliveries */
 #include "win32_storage.inc"
@@ -735,17 +744,30 @@ static void uncertain_collect(void)
     if(n<=0){free(list);return;}
     pthread_mutex_lock(&uncertain_lock);uncertain_list=list;uncertain_count=(unsigned)n;uncertain_next=0;pthread_mutex_unlock(&uncertain_lock);
 }
+static unsigned journal_personal_pending;   /* idle_lock: fx-instacc round 4, personal jobs after Run/StartUp */
+static uint64_t journal_checked_ms;
 static void journal_boot_check(struct w32r_reply *reply)
 {
     struct desk_restart_status st={0};int e=-EAGAIN;
+    /* fx-instacc round 4 (finding 2): this logon admits the user's raw HKCU
+     * RunOnce values first (G21 no longer runs them in a logon session) */
+    struct desk_restart_admission a;
+    for(unsigned attempt=0;attempt<120&&e==-EAGAIN;attempt++){
+        e=desk_restart_journal_admit(&restart_journal,DESK_RESTART_ADMIT_LOGON,&a);
+        if(e==-EAGAIN){struct timespec t={.tv_sec=0,.tv_nsec=250000000};nanosleep(&t,NULL);}
+    }
+    fprintf(stderr,"[win32] restart logon admission personal=%u refused=%u error=%d\n",a.personal,a.refused,e);
+    if(e==-EAGAIN)return;   /* the journals' boot step never answered: STATUS would not either */
+    e=-EAGAIN;
     for(unsigned attempt=0;attempt<120&&e==-EAGAIN;attempt++){
         e=desk_restart_journal_status(&restart_journal,&st);
         if(e==-EAGAIN){struct timespec t={.tv_sec=0,.tv_nsec=250000000};nanosleep(&t,NULL);}
     }
-    fprintf(stderr,"[win32] restart journal status programs=%u held=%u uncertain=%u inputs=%u flags=%u error=%d\n",
-            st.programs,st.held,st.uncertain,st.inputs,st.flags,e);
+    fprintf(stderr,"[win32] restart journal status programs=%u personal=%u held=%u uncertain=%u inputs=%u flags=%u error=%d\n",
+            st.programs,st.personal,st.held,st.uncertain,st.inputs,st.flags,e);
     if(e)return;
     if(st.programs)reply->disposition=1;
+    if(st.personal){pthread_mutex_lock(&idle_lock);journal_personal_pending=1;journal_checked_ms=clock_ns()/1000000;pthread_mutex_unlock(&idle_lock);}
     if(st.uncertain)uncertain_collect();   /* fx-instacc round 3 */
     unsigned notice=desk_restart_journal_notice(&st);
     if(notice){pthread_mutex_lock(&idle_lock);journal_notice_pending=notice;pthread_mutex_unlock(&idle_lock);}
@@ -839,6 +861,25 @@ static void uncertain_poll(struct desktop *d,uint64_t now)
     }
     int e=desk_restart_replay(&restart,&restart_ops,now);
     fprintf(stderr,"[win32] restart uncertain replay error=%d\n",e);
+    /* fx-instacc round 4 (finding 13): a re-queued HKCU job runs in the personal phase after it */
+    if(!e){pthread_mutex_lock(&idle_lock);journal_personal_pending=1;journal_checked_ms=now;pthread_mutex_unlock(&idle_lock);}
+}
+/* fx-instacc round 4 (finding 13): the user's HKCU RunOnce jobs run after
+ * the G21 worker started Run and StartUp (Wine 10.0 wineboot.c: HKCU
+ * RunOnce last, asynchronous), or 60 s after the boot check when no
+ * startup pass runs (Shift skipped it, or it never came). */
+extern unsigned desk_startup_completed(void) __attribute__((weak));
+static void restart_personal_poll(struct desktop *d,uint64_t now)
+{
+    if(!role_server||restart.stage||d->session.state||d->power.state||(broker_async()&&broker_restart_busy()))return;
+    if(pthread_mutex_trylock(&idle_lock))return;
+    int due=journal_personal_pending&&restart.boot_checked&&
+            ((d->startup.done&&(d->startup.skip||(desk_startup_completed&&desk_startup_completed())))||now>=journal_checked_ms+60000u);
+    if(due)journal_personal_pending=0;
+    pthread_mutex_unlock(&idle_lock);
+    if(!due)return;
+    int e=desk_restart_personal(&restart,&restart_ops,now);
+    fprintf(stderr,"[win32] restart personal phase error=%d\n",e);
 }
 /* fx-instacc round 2: machine work that waits for an administrator.
  * Contract A1-8: a standard user's restart admits none of it; an
@@ -1183,6 +1224,7 @@ int desk_w32_start(struct desktop *d)
     owner=d;d->launch_pid_origin=launch_pid_origin;
     role_server=d->logon_session;
     restart.secured=role_server?1u:0u;journal_started_ms=clock_ns()/1000000;   /* fx-instacc round 2 */
+    restart.launch_image=restart_launch_image;   /* fx-instacc round 4 (finding 4): the bound image */
     /* fx-acceptwake: the W32 desktop service's listening descriptor joins the
      * main poll set (desk_w32_listen_fd): a Win32 program's connection ends
      * the desktop's wait, as a POSIX listening socket's does. */
@@ -1215,6 +1257,7 @@ void desk_w32_poll(struct desktop *d)
     uint64_t ms=clock_ns()/1000000;
     approve_poll(d);   /* fx-instacc round 2 */
     uncertain_poll(d,ms);   /* fx-instacc round 3 */
+    restart_personal_poll(d,ms);   /* fx-instacc round 4 */
     restart_idle_poll(d,ms);
     if(restart.stage) {
         if (broker_async()) {

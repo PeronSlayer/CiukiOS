@@ -232,18 +232,20 @@ int main(int argc,char **argv)
     /* fx-instacc round 3 (lead decision 1): a logon session's pass leaves HKLM RunServicesOnce
      * and RunOnce to the restart journals (Windows 9x runs them at the start of the system,
      * Resource Kit wrkc10_5.htm/wrkc27_2.htm, Wine 10.0 wineboot.c:1910-1925): neither consumed
-     * nor launched, recorded; HKCU RunOnce keeps G21's delete-before-launch at the logon. A
+     * nor launched, recorded. fx-instacc round 4 (review finding 2): HKCU RunOnce too — no
+     * one-shot queue runs raw in a logon session; the user's values enter personal.v2 at the
+     * logon's boot check and run after Run/StartUp (restart_review4_test.c finding 13). A
      * desktop that is not a logon session keeps consuming them. */
     {
         value(key(0,"RunServicesOnce"),"journal service","C:\\once.exe /s");
         value(key(0,"RunOnce"),"journal machine","C:\\machine.exe");
         value(key(1,"RunOnce"),"journal user","C:\\user.exe");
         count=desk_startup_list_at(folder,registry,entries,DESK_STARTUP_MAX); assert(count>3);
-        unsigned machine_once=0, user_once=0;
-        for (int i=0;i<count;i++) { machine_once+=(unsigned)desk_startup_journalled(entries[i].source); user_once+=entries[i].source==3; }
-        assert(machine_once==2 && user_once==1);
+        unsigned journalled=0, user_once=0;
+        for (int i=0;i<count;i++) { journalled+=(unsigned)desk_startup_journalled(entries[i].source); user_once+=entries[i].source==3; }
+        assert(journalled==3 && user_once==1);
         unsigned kept=desk_startup_leave_machine_once(entries,(unsigned)count);
-        assert(kept==(unsigned)count-2);
+        assert(kept==(unsigned)count-3);
         for (unsigned i=0;i<kept;i++) assert(!desk_startup_journalled(entries[i].source));
         for (unsigned i=1;i<kept;i++) assert(entries[i-1].source<=entries[i].source);   /* order kept */
         char log[300]; snprintf(log,sizeof(log),"%s/logon.log",argv[1]);
@@ -257,8 +259,9 @@ int main(int argc,char **argv)
         char said[2048]={0}; FILE *fp=fopen(log,"r"); assert(fp); size_t got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
         assert(strstr(said,"startup: HKLM RunServicesOnce: journal service: left to the restart journals\n"));
         assert(strstr(said,"startup: HKLM RunOnce: journal machine: left to the restart journals\n"));
+        assert(strstr(said,"startup: HKCU RunOnce: journal user: left to the restart journals\n"));
         assert(find_value(key(0,"RunServicesOnce"),"journal service") && find_value(key(0,"RunOnce"),"journal machine"));
-        assert(!find_value(key(1,"RunOnce"),"journal user"));   /* HKCU RunOnce: consumed at the logon */
+        assert(find_value(key(1,"RunOnce"),"journal user"));   /* round 4: HKCU RunOnce left for the logon admission too */
         (void)desk_startup_welcome_take();
         /* the ordinary desktop (no logon session) consumes and launches both, as before */
         completed=desk_startup_completed();
@@ -271,8 +274,9 @@ int main(int argc,char **argv)
         memset(said,0,sizeof(said)); fp=fopen(log,"r"); assert(fp); got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
         assert(strstr(said,"startup: snapshot ready entries=") && !strstr(said,"left to the restart journals"));
         assert(!find_value(key(0,"RunServicesOnce"),"journal service") && !find_value(key(0,"RunOnce"),"journal machine"));
+        assert(!find_value(key(1,"RunOnce"),"journal user"));
         (void)desk_startup_welcome_take();
-        puts("PASS fx-instacc round 3 startup: a logon session leaves HKLM RunServicesOnce/RunOnce in the hive for the restart journals (recorded), HKCU RunOnce consumed; an ordinary desktop consumes both");
+        puts("PASS fx-instacc round 4 startup: a logon session leaves HKLM RunServicesOnce/RunOnce and HKCU RunOnce in the hive for the restart journals (recorded); an ordinary desktop consumes all three");
     }
     free(entries); wr_destroy(&server);
     puts("PASS fx-bc-ux1 startup: Welcome follows the user's Show setting (absent = shown) and is taken once");

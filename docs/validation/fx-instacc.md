@@ -358,3 +358,236 @@ refused. `win32_broker_test.c` adds `rj_reconcile(..., 2)`.
 The broker-side file policy list (`rw_allowed`) stays. Follow-up: a kernel access check of a path
 as the recorded administrator's credential would make the WININIT file policy exact; it needs a
 kernel/ABI change and its own directive.
+
+## Round 4 plan (lead decisions on round 3, 2026-11-24 04:00): the 13 review findings
+
+Written before the code. Input: `build/codex/review-round2.md` (Codex design-conformance review of round 2,
+`755d06e59`; 7 P1, 6 P2). Each finding gets a host test that fails on the round 3 code (`eee72e96a`) and
+passes after its fix, in the review's order. Binding text stays `docs/design/user-security-contract.md`
+"Restart journals and deferred work (A1-8, sec-k06)".
+
+### Primary sources (beyond those of rounds 2-3)
+
+- POSIX `rename()` (IEEE Std 1003.1-2017, XSH rename): "If the link named by the new argument exists, it shall
+  be removed and old renamed to new. In this case, a link named new shall remain visible to other threads
+  throughout the renaming operation and refer either to the file referred to by new or old before the operation
+  began." CiukiOS implements it for FAT as one transaction (`src/kernel/proc/posixpath.c` `rename_inner` /
+  `rename_commit`, `FAT_TX_RENAME_REPLACE`); the same-object case returns 0 without a mutation
+  (`a.node == b.node`). Round 2's comment ("the CiukiOS VFS refuses a rename over an existing name") was wrong.
+- Microsoft, [MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+  (`MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_DELAY_UNTIL_REBOOT`: the move happens at the next start, before
+  programs run). Wine 10.0 `programs/wineboot/wineboot.c` `wininit()` performs each `[rename]` line with
+  `MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING)` — a replacing move, never delete-then-move.
+- Microsoft, [CreateProcessA](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa):
+  with `lpApplicationName` set, "the function does not use the search path"; with it NULL the first
+  white-space-delimited token is the module name and is searched. CiukiOS: `sdk/win32/kernel32/process.c`
+  (first token, quoted or up to a blank) and `src/kernel/proc/win32/process.c` `executable()` (search order).
+- Wine 10.0 `programs/wineboot/wineboot.c:24-42` (the order comment cited by the review): after logon
+  "HKLM\…\RunOnce (synchronous)", then "HKLM\…\Run" and "HKCU\…\Run" "(asynchronous)", "Startup folders
+  (asynchronous)", "HKCU\…\RunOnce (asynchronous)"; `:1927-1932` `ProcessRunKeys(HKCU, "RunOnce", TRUE, FALSE)`
+  after `ProcessStartupItems()` (the last argument FALSE: no wait).
+- Kernel boot counter: `struct ciuki_recovery_status.boots` (`abi.h`; `src/kernel/core/bootstat.c` increments the
+  persistent boot-status record at each start); already the REGISTRY service's boot identity for LOADED.CRG
+  (`apps/registry/main.c boot_identity`, fx-xf5 round 3) and fx-schtasks's.
+
+### Finding 1 (P1): resolved-object authorization — new kernel call
+
+The broker mutates files as SYSTEM, so a string denylist (`rw_allowed`) cannot be the authority: an 8.3 alias
+(`/WINDOWS/SYSTEM~1.0` for `SYSTEM.CRG.0`) passes it while the kernel resolves the alias to the hive slot. The
+authority becomes the kernel's own resolved policy evaluated **as the initiating account**; `rw_allowed` stays as
+an additional narrowing (devices, restart inputs, fixed shell folders), never as the grant.
+
+New security operation (call 101), next free after `CIUKI_SECURITY_SERVICE_FILE`=22 (the highest on this
+integration head; the local `main` ref's `abi.h` has no operation above `CIUKI_SECURITY_SESSION_LAUNCH`-era
+numbering beyond 15): **`CIUKI_SECURITY_PATH_CHECK` = 23**. Caller: a live SYSTEM process with the kernel role
+REGISTRY only (EPERM otherwise). Arguments: `spawn_address` = the record, `output_address`/`output_bytes` = the
+same record back (400 bytes); every other field 0. Record `struct ciuki_security_path_check` (pack 4):
+
+| Offset | Field | In/out | Meaning |
+| --- | --- | --- | --- |
+| 0 | `version` | in | `CIUKI_SECURITY_PATH_CHECK_VERSION` (1) |
+| 4 | `size` | in | 400 |
+| 8 | `access` | in | `CIUKI_PATH_ACCESS_*` wanted on the object (READ 1, EXEC 2, TRAVERSE 4, WRITE 8, ADD 16, REMOVE 32, RENAME 64, META 128; the kernel's POLICY_* values) |
+| 12 | `parent_access` | in | the same bits wanted on its parent directory (0: none) |
+| 16 | `uid` | in | the account to evaluate as (the broker passes ACCOUNTS' committed record) |
+| 20 | `group_count` | in | 1..8 |
+| 24 | `groups[8]` | in | its groups (unused entries 0) |
+| 56 | `flags` | in | `CIUKI_PATH_CHECK_MISSING` (1): a missing leaf answers kind 0 (its parent must exist) |
+| 60 | `kind` | out | 0 absent, 1 file, 2 directory |
+| 64 | `result` | out | 0 granted, or the negative errno the operation would get as that account (EACCES, EROFS, ENOENT, ENOTDIR, ...) |
+| 68 | `profile_uid` | out | the uid whose private profile holds the object, `CIUKI_UID_INVALID` for none |
+| 72 | `object[32]` | out | identity of the object (zero when absent) |
+| 104 | `parent[32]` | out | identity of its parent directory |
+| 136 | `path[260]` | in | absolute native path on the system volume, NUL-terminated (`/WINDOWS/...`) |
+| 396 | `reserved` | in | 0 |
+
+Identity = SHA-256 over the OWNER object proof (`owner_object_proof`: volume serial, partition start, the
+directory's first cluster or the file's namespace slot) plus the entry's first cluster, creation date/time/tenths
+and directory bit. It is stable while the object exists and changes when a name is deleted and created again (a
+new allocation or birth stamp); it is a replacement detector for SYSTEM services, not an ownership credential
+(owner.c). The walk is the production one (`px_resolve_as_locked` as a transient subject holding the given
+credential, the same `px_policy_check_locked`), so 8.3 aliases, case and the layout-1 views resolve exactly as
+for a program of that account. Implementation: `src/kernel/proc/security.c` (validation, role, transient
+subject), `src/kernel/proc/posixpath.c` `px_path_check` (walk, checks, identities).
+ABI rows: `abi.h` (define, flags, record one field per line, size assert), `tests/host/abi_layout_test.c`
+(every field offset and the size), `scripts/gen_api_reference.py` regenerated.
+
+Broker use (`rw_fs.check`, production binding `apps/registry/restart_kernel.c` on CiukiOS; the host tests bind a
+fake that resolves a fixed alias table the way the kernel does, and the kernel-side test proves the alias case on
+the real FAT/VFS). For each job, as the initiator's current account record:
+
+| Job | Object access | Parent access | Also refused |
+| --- | --- | --- | --- |
+| DELETE src | REMOVE | — | another user's profile (`profile_uid`) |
+| RMDIR dir | REMOVE | — | idem; fixed shell folders (`rw_allowed`) |
+| RENAME src→dst | src RENAME; existing dst REMOVE | dst parent ADD | idem; `src` and `dst` the same object (identity) |
+| RETIRE | as RENAME on the two fixed names | | |
+| LAUNCH exe | READ+EXEC | — | — |
+
+Checked at admission (refused lines/values are recorded and not admitted) and again at apply/replay (a refusal
+then cancels the job with a record). A missing `check` binding refuses every file and launch job (fail closed).
+
+### Finding 2 (P1): no raw *Once execution by G21 in a secured session; unadmitted inputs in the notice
+
+Round 3 already removed HKLM RunServicesOnce/RunOnce (sources 0, 2) from G21 in a logon session. Round 4: HKCU
+RunOnce (source 3) too — all one-shot queues of a logon session go only through admission/replay (lead's
+round 4 item 1 supersedes round 3's "HKCU RunOnce stays as G21 does it"). The user's raw HKCU RunOnce values are
+admitted into `personal.v2` at the logon's boot check (`RB_RESTART_ADMIT` flag `RB_ADMIT_LOGON` 0x20: personal
+only, once per logon session — the journal header records the boot and session of the last logon admission) and
+at the session's restart/shut down (as before). `desk_restart_journal_notice` also counts `inputs` (unadmitted
+HKLM values, not only WININIT): a standard user gets the information notice, an administrator the approval
+question, whose APPROVE admits those values (unchanged).
+
+### Finding 3 (P1): HANDED until an authenticated, job-specific acknowledgement
+
+`rj_replay` of a launch job stops at HANDED (sealed before the reply); it no longer seals COMPLETE. The NEXT
+reply carries the job id. New private operation **`RB_RESTART_DONE` = 51** (next free after
+`RB_RESTART_RECONCILE`=50): the same DESKTOP link that received the hand-off (the engine keeps, per link slot, the
+retained lease, job id and scope of its one outstanding hand-off) reports `1` finished (synchronous phases: the
+child exited; personal phase: the child started) or `2` the launch failed (with the Win32 error); `rj_acknowledge`
+then seals COMPLETE or CANCELLED (launch failed: the value was consumed before the launch, as Windows deletes a
+RunOnce value before running it). Any other link, job or scope is refused (EACCES/EINVAL). A disconnect, a
+broker restart or a desktop crash leaves the job HANDED: uncertain, kept by `rj_compact`, asked at the
+initiator's next logon (round 3 reconciliation). A consumed value (CONSUME: no process) completes at once.
+
+### Finding 4 (P1): one resolver, bound executable handed separately
+
+New shared module `src/shared/w32_image_search.h` (MIT, header-only, no libc): `w32_command_image` (the first
+token, kernel32's rule) and `w32_image_next` (the kernel's candidate order: native extension-less name, `.exe`
+appended, explicit path only, else the application directory, the current directory, `C:\WINDOWS\SYSTEM`,
+`C:\WINDOWS`, each `PATH` entry; a candidate whose open fails other than ENOENT/ENOTDIR ends the search). The
+kernel's `executable()` and kernel32's `CreateProcessA` use it; the broker resolves with the RunOnce launcher's
+context (application directory `/System/Win32`, current directory the job's `cwd`, `PATH=/Programs`). Only a
+resolved command (HASHED, or produced by an earlier WININIT line) is ever handed; an unresolved/absent one is
+admitted (the value is consumed, as Windows deletes it before `CreateProcess` fails) and cancelled at replay with
+`result=unresolved` (never handed). The NEXT reply hands the bound executable (Win32 spelling) separately; the
+desktop passes it to `runonce.exe` in `CIUKI_RUNONCE_IMAGE`, which removes the variable and calls
+`CreateProcessA(image, command, …)` (no search). The broker re-checks the executable's content hash and identity
+immediately before the hand-off.
+
+### Finding 5 (P1): stable object and mount identities for file jobs
+
+Proof bytes 44..75 of a FILE job hold `D` = SHA-256 over the source identity, the target parent identity and the
+target identity (zero when the target was absent); PROGRAM jobs hold the executable identity's digest. The
+identities come from the kernel check (they include the volume serial and partition start: the mount). At
+apply, `D` is recomputed from fresh checks: a changed source, a replaced or newly created target, or a
+replaced directory cancels the job with a record (`result=replaced`). Crash recovery (APPLY_REQUIRED) still
+recognizes a finished move (source absent, target holds the admitted content). RMDIR binds the directory identity.
+
+### Finding 6 (P1): atomic checked replacement
+
+`px_rename` calls `rename()` only (atomic replacement, see sources); the unlink is gone. Identical source/target
+objects (identity equal, aliases included) are refused at admission and cancelled at apply before any mutation.
+
+### Finding 7 (P1): source consumption pending blocks replay and G21
+
+Record flag `RW_JOB_CONSUMING` (bytes 108..111): admission seals the jobs with it, deletes the values and
+commits the hive, then seals the flag clear. A failed deletion/commit leaves it set: the job is not replayed, not
+counted runnable, STATUS/NEXT retry the deletion first and return its error (no longer discarded). G21 never runs
+raw *Once in a logon session (finding 2), so a leftover value cannot run twice.
+
+### Finding 8 (P2): boot/authentication epochs
+
+Records gain `hold_boot` (bytes 100..103) and `hold_session` (104..107). The engine takes the kernel boot counter
+at start (`rw_init`, `boot_identity()`); 0 (unknown) admits nothing and applies/hands nothing new (fail closed).
+Machine jobs (file and program): eligible only when the current boot differs from `hold_boot` (admission and
+APPROVE record the current boot: "completed the next time CiukiOS restarts"); a REGISTRY or DESKTOP restart in
+the same boot changes nothing. APPLY_REQUIRED jobs (eligible earlier, interrupted) are recovered. Personal jobs:
+eligible in a logon session other than (`hold_boot`, `hold_session`) — a fresh logon of the same uid, in this or
+a later boot; the logon admission records session 0 (eligible in that logon). A re-queued "run again" job has
+hold 0 (the initiator's explicit answer in the current session). Session ids are compared only to exclude the
+admitting session, never as credentials.
+
+### Finding 9 (P2): generation-aware reconciliation
+
+Admission records the hive's committed sequence (machine `hive[0]`, personal the user's mounted hive) as
+`registry_generation`. Reconciliation acts only on CONSUMING jobs (interrupted consumptions) and deletes a value
+with the recorded identity only while the hive's committed sequence still equals that generation; a later commit
+already persisted the in-memory deletion made in the same broker step, so a matching value is a new one and is
+left alone (the flag is cleared).
+
+### Finding 10 (P2): deleted initiators
+
+`rj_maintain` and `rj_cancel_deleted` check every non-final job, program jobs included: a deleted account
+(ACCOUNTS ESRCH) cancels them durably (the record keeps the retired uid as evidence); a disabled or demoted
+account keeps them held. APPROVE no longer re-queues a deleted initiator's work.
+
+### Findings 11-12 (P2): bounds
+
+A REG_SZ/REG_EXPAND_SZ value that is not valid UTF-16 or does not fit `RW_COMMAND` is refused and recorded
+(`reason=invalid-string` / `too-long`), kept in the hive, counted as refused. More than 64 RunOnceEx sections, or
+a key path that does not fit, refuses the whole admission before persistence (`result=overflow`).
+
+### Finding 13 (P2): HKCU RunOnce after Run/StartUp, asynchronous
+
+NEXT action 1 hands machine jobs only (synchronous, before G21 as before); new NEXT action 3 hands the
+caller's personal jobs. The desktop starts the personal phase after the G21 worker has started Run/StartUp,
+launches each personal job without waiting for it (acknowledged as started) and asks for the next. STATUS
+reports personal jobs separately (bytes 24..27).
+
+### Tests
+
+`tests/host/security/restart_work_test.c` new mode `review4` (production broker, journals, engine and desktop
+driver): one case per finding, each failing on the round 3 sources; kernel: `tests/host/security/
+file_enforcement_test.c` (H04, real FAT/VFS/policy) `px_path_check` cases including an 8.3 alias of
+`SYSTEM.CRG.0`; shared resolver: a host unit test against the kernel's previous order; desktop: startup/shell
+tests for G21 and the notice.
+
+### Round 4 implementation notes (after the plan)
+
+- Kernel identity (finding 5): the kernel folds the OWNER object proof with the first cluster,
+  creation stamp, directory bit and volume serial (XOR into bytes 16..29) instead of hashing them:
+  the identity is compared for equality only and not every kernel harness links a hash library.
+  When the account's own walk is refused (EACCES: e.g. an 8.3 alias of a hive slot), kind,
+  identities and `profile_uid` are reported from the REGISTRY caller's walk while `result` stays
+  EACCES (the kernel test proves the alias `SYSTEM~1.0` is the same object as `SYSTEM.CRG.0`).
+  uid 0 and `CIUKI_UID_INVALID` are refused (the call evaluates an account, never SYSTEM).
+- Operation numbers: kernel security operation 23 (`CIUKI_SECURITY_PATH_CHECK`; the integration
+  head's highest was `CIUKI_SECURITY_SERVICE_FILE`=22; the local `main` ref predates operations
+  16-22); private REGISTRY operation 51 (`RB_RESTART_DONE`, after `RB_RESTART_RECONCILE`=50) and
+  the ADMIT flag `RB_ADMIT_LOGON` 0x20. No syscall or message number changed.
+- The bound image is handed to `runonce.exe` in `CIUKI_RUNONCE_IMAGE`; the launcher removes it and
+  calls `CreateProcessA(image, command, ...)`. The driver's `launch_image` hook lives in its state
+  (`struct desk_restart`), not in the ops record, so the positional ops initializers of the existing
+  fixtures stay valid (round 2's `secured` precedent).
+- A program job's `target` string holds the bound image as CreateProcess opens it (a Win32
+  spelling, or a builtin native name); the journal accepts a printable string there instead of a
+  canonical native path. Its `executable` stays the native path the kernel checks.
+- An image on another drive (`D:\SETUP.EXE`, a CD) cannot be bound to stable, checkable content:
+  such a command is admitted (its value consumed, as Windows deletes it before running) and never
+  handed (`result=unresolved`). Decision for the lead (report).
+- A consumed value (`dll|function` RunOnceEx entry, non-string value) completes at once, so it can
+  no longer become an uncertain hand-off; the round 3 silent settling stays for old evidence.
+- A hand-off a live link still holds is neither listed as uncertain nor reconcilable (EBUSY).
+- "No" on an uncertain personal job: the machine replay finds nothing, then the personal phase
+  (armed by the answer) runs it.
+- Without the kernel boot counter (0) the broker admits nothing (ADMIT/APPROVE EAGAIN, inputs stay
+  pending) and nothing held becomes eligible (fail closed).
+- `rb_remove_values` with no value commits the hive: the reconciliation of a removal whose commit
+  failed.
+- Tests: `tests/host/security/restart_review4_test.c` (13 cases, one process each) was also built
+  against the round 3 sources (`git show eee72e96a` of `apps/registry/{restart,restart_work}.{c,h}`,
+  `broker.c`, `apps/desktop/win32_restart.{c,h}`, `sdk/private/registry_protocol.h`): 0/13 pass
+  there, each at its finding's check (report, verification table); 13/13 pass on round 4. The
+  shared fixture `restart_fixture.inc` fakes the kernel path check with a fixed 8.3 alias table that
+  its fs wrapper also resolves for every production POSIX operation, as the CiukiOS VFS does.

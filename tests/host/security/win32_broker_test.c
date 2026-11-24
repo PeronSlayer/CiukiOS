@@ -969,8 +969,16 @@ static void restart_cases(void){
     f.deleted=1;assert(rj_replay(&q,1,id)==-ENOENT);assert(!rj_cancel_deleted(&q));f.deleted=0;
     assert(!rj_replay(&q,1,id));assert(!rj_admit(&q,1,&spec,&id));
     f.replaced=1;assert(rj_replay(&q,1,id)==-ESTALE);f.replaced=0;
-    f.peer[1].groups[0]=544;uint64_t approved=0;assert(!rj_reapprove(&q,2,id,&approved)&&approved>id);
-    assert(rj_replay(&q,1,approved)==-EACCES);assert(!rj_replay(&q,2,approved));f.peer[1].groups[0]=545;
+    /* fx-instacc round 4 (finding 8): a re-approved job runs at the next start (the owner sets q.boot,
+     * the kernel's boot counter); no re-approval without a known boot */
+    f.peer[1].groups[0]=544;uint64_t approved=0;assert(rj_reapprove(&q,2,id,&approved)==-EAGAIN);
+    q.boot=5;assert(!rj_reapprove(&q,2,id,&approved)&&approved>id);
+    assert(rj_replay(&q,1,approved)==-EACCES);assert(rj_replay(&q,2,approved)==-EBUSY);   /* this boot: held */
+    q.boot=6;assert(!rj_replay(&q,2,approved));
+    /* finding 3: the launch left the job HANDED until its acknowledgement */
+    assert(rj_acknowledge(&q,1,approved,1)==-EACCES&&rj_acknowledge(&q,2,approved,2)==-EINVAL);
+    assert(!rj_acknowledge(&q,2,approved,1)&&rj_acknowledge(&q,2,approved,1)==-EINVAL);
+    f.peer[1].groups[0]=545;
     rj_close(&q);free(f.journal);f.journal=NULL;
     /* Cut at PREPARED/APPLY_REQUIRED/APPLIED/COMPLETE persistence, reopen and
      * resume as Alice, never Bob. File callback is receipt-idempotent. */
@@ -1028,7 +1036,8 @@ static void maintenance_cases(void)
     /* cancel: a PREPARED program job; a HANDED one is reconciled, never cancelled */
     uint64_t program=rb_get64(rj_job(&q,4));assert(!rj_cancel(&q,program)&&rb_get32(rj_job(&q,4)+RJ_JOB_STATE)==RJ_CANCELLED);
     assert(!rj_admit_batch(&q,1,specs+4,1,ids));f.peer[0].groups[0]=544;
-    assert(!rj_replay(&q,1,ids[0]));assert(rj_cancel(&q,ids[0])==-EBUSY);   /* COMPLETE */
+    assert(!rj_replay(&q,1,ids[0]));assert(rj_cancel(&q,ids[0])==-EBUSY);   /* HANDED (fx-instacc round 4) */
+    assert(!rj_acknowledge(&q,1,ids[0],1));assert(rj_cancel(&q,ids[0])==-EBUSY);   /* COMPLETE */
     /* compact: COMPLETE records leave, CANCELLED stay until space is needed, ids keep increasing */
     unsigned before=rj_count(&q);assert(!rj_compact(&q,0));
     for(unsigned i=0;i<rj_count(&q);i++){unsigned st=rb_get32(rj_job(&q,i)+RJ_JOB_STATE);assert(st!=RJ_COMPLETE);

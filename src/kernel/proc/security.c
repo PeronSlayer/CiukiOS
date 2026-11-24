@@ -91,6 +91,9 @@ extern void channel_security_revoke(struct process *) __attribute__((weak));
 extern int channel_security_file_put(struct process *, int32_t, uint32_t, struct proc_object *, uint32_t) __attribute__((weak));
 extern int channel_security_file_take(struct process *, int32_t, uint32_t, int32_t *, uint32_t *) __attribute__((weak));
 extern int file_handover_object(struct process *, uint32_t, bool, struct proc_object **, uint32_t *) __attribute__((weak));
+/* fx-instacc round 4: CIUKI_SECURITY_PATH_CHECK's walk (posixpath.c). */
+extern int px_path_check(struct process *, const char *, const struct security_subject *,
+                         struct ciuki_security_path_check *) __attribute__((weak));
 extern int proc_security_launch_prepare(struct process *, struct ciuki_security_launch *, struct process **) __attribute__((weak));
 /* sec-k07: the real device backend and the session drain, when linked. */
 #pragma weak secure_console_ops
@@ -1858,6 +1861,50 @@ static int service_file_call(struct process *p, uint32_t args_va, struct ciuki_s
     ua_unpin(p->memory, &args_pin);
     return err;
 }
+/* fx-instacc round 4: operation 23, the resolved access decision for a
+ * path as an account (abi.h CIUKI_SECURITY_PATH_CHECK). Only the REGISTRY
+ * service (a live SYSTEM process with that role) asks; the record is copied
+ * whole and checked; the walk runs as a transient subject holding the given
+ * uid/groups, without a session (it is never published or retained). */
+static int path_check_call(struct process *p, uint32_t args_va, struct ciuki_security_args *a)
+{
+    if (a->operation != CIUKI_SECURITY_PATH_CHECK) return -EINVAL;
+    if (!security_process_live(p)) return -EACCES;
+    if (!security_system(p) || security_role(p) != CIUKI_SECURITY_ROLE_REGISTRY) return -EPERM;
+    const uint32_t bytes = sizeof(struct ciuki_security_path_check);
+    if (a->flags || a->credential_address || a->session_id || a->target_pid || a->endpoint_fd || a->profile_address ||
+        !a->spawn_address || !a->output_address || a->output_bytes != bytes) return -EINVAL;
+    int err;
+    if ((err = security_span(a->spawn_address, bytes)) || (err = security_span(a->output_address, bytes))) return err;
+    if (security_overlap(args_va, 64, a->spawn_address, bytes) || security_overlap(args_va, 64, a->output_address, bytes) ||
+        security_overlap(a->spawn_address, bytes, a->output_address, bytes)) return -EINVAL;
+    struct ciuki_security_path_check *r = kzalloc(sizeof(*r));
+    struct security_subject *as = kzalloc(sizeof(*as));
+    if (!r || !as) { kfree(r); kfree(as); return -ENOMEM; }
+    err = copy_from_user(r, a->spawn_address, bytes);
+    if (!err && r->version != CIUKI_SECURITY_PATH_CHECK_VERSION) err = -EOPNOTSUPP;
+    if (!err) {
+        bool terminated = false;
+        for (unsigned i = 0; i < sizeof(r->path); i++) if (!r->path[i]) { terminated = true; break; }
+        if (r->size != bytes || (r->flags & ~CIUKI_SECURITY_PATH_CHECK_MISSING) || (r->access & ~0xffu) ||
+            (r->parent_access & ~0xffu) || !r->group_count || r->group_count > CIUKI_SECURITY_GROUP_MAX ||
+            r->uid == CIUKI_UID_SYSTEM || r->uid == CIUKI_UID_INVALID || r->kind || r->result || r->profile_uid ||
+            !record_zero(r->object, 32) || !record_zero(r->parent, 32) || r->reserved || !terminated || r->path[0] != '/')
+            err = -EINVAL;
+        for (unsigned i = r->group_count; !err && i < CIUKI_SECURITY_GROUP_MAX; i++) if (r->groups[i]) err = -EINVAL;
+    }
+    if (!err) {
+        as->credential = (struct ciuki_credential){ .version = CIUKI_SECURITY_VERSION, .size = 64, .uid = r->uid,
+            .primary_gid = r->groups[0], .group_count = r->group_count };
+        memcpy(as->credential.groups, r->groups, sizeof(r->groups));
+        as->refs = 1; as->live = true;
+        err = px_path_check ? px_path_check(p, r->path, as, r) : -ENOSYS;
+    }
+    if (!err) err = copy_to_user(a->output_address, r, bytes);
+    if (!err) { a->result = 0; err = copy_to_user(args_va, a, 64); }
+    kfree(r); kfree(as);
+    return err;
+}
 /* fx-ota ssh (second re-review): every refused SPAWN_REMOTE call leaves one
  * audit line, whichever step refused it (record, lineage, template, account,
  * spawn). */
@@ -1897,8 +1944,9 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
     audit->operation = a.operation;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > CIUKI_SECURITY_SERVICE_FILE) return -EINVAL;
+    if (a.operation < 1 || a.operation > CIUKI_SECURITY_PATH_CHECK) return -EINVAL;
     if (a.operation == CIUKI_SECURITY_SERVICE_FILE) return service_file_call(p, tf->ebx, &a);   /* fx-xf5 round 3 */
+    if (a.operation == CIUKI_SECURITY_PATH_CHECK) return path_check_call(p, tf->ebx, &a);   /* fx-instacc round 4 */
     if (a.operation >= CIUKI_SECURITY_REMOTE_SESSION_CREATE) return remote_session_call(p, tf->ebx, &a, audit);
     bool cache_query = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_QUERY;
     bool cache_publish = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH;

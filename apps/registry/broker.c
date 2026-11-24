@@ -549,11 +549,12 @@ struct wr_key *rb_user_branch(struct rb_broker *b,const struct rb_identity *c)
 }
 /* fx-instacc round 2: values moved into a restart journal leave the hive
  * at once and durably, behind the same cache fence as a Win32 mutation
- * (win32_dispatch). maintenance: the broker's own step outside a request. */
+ * (win32_dispatch). maintenance: the broker's own step outside a request.
+ * fx-instacc round 4 (finding 7): n 0 commits a removal made earlier whose
+ * commit failed (the restart engine's reconcile). */
 int rb_remove_values(struct rb_broker *b,struct wr_key *const *keys,const char *const *names,unsigned n,int maintenance)
 {
     if(!b||!b->win32||(n&&(!keys||!names)))return -EINVAL;
-    if(!n)return 0;
     int saved=b->maintenance;if(maintenance)b->maintenance=1;
     int e=cache_barrier(1);
     if(!e){
@@ -812,7 +813,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
          * thread for the registry copy, taken from memory between requests
          * (rb_background_step). */
         e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
-    }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_RECONCILE) {
+    }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_DONE) {   /* fx-instacc round 4: DONE */
         /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
         e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;

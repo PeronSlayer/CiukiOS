@@ -15,7 +15,15 @@ struct rj_spec {
     uint64_t registry_generation;
     uint8_t registry_identity[32];
     const char *source,*target,*executable,*arguments,*cwd;
+    /* fx-instacc round 4 (record bytes 100..111): the job is not eligible in
+     * boot hold_boot (machine) or in logon session (hold_boot, hold_session)
+     * (personal); 0/0 = no hold. flags: RJ_FLAG_*. */
+    uint32_t hold_boot, hold_session, flags;
 };
+/* fx-instacc round 4: CONSUMING = its registry input was not yet durably
+ * removed (finding 7): never replayed while set. */
+enum { RJ_FLAG_CONSUMING=1u };
+#define RJ_FLAGS_KNOWN 1u
 struct rj_backend {
     void *context;
     /* Read/write fixed broker-owned scope/uid journals and intents/backups.
@@ -33,7 +41,10 @@ struct rj_backend {
      * receipt. It never resolves replacement pathname objects. */
     int (*apply)(void *,uintptr_t,const uint8_t *);
     /* Current user's credential only, never the broker's SYSTEM credential.
-     * HANDED is durable before this callback. Failure is uncertain and held. */
+     * HANDED is durable before this callback. Failure is uncertain and held.
+     * fx-instacc round 4 (finding 3): 0 = a process is to be started: the job
+     * stays HANDED until rj_acknowledge; 1 = nothing is started (a consumed
+     * value): COMPLETE at once. */
     int (*launch)(void *,uintptr_t,const uint8_t *);
     /* Idempotently preserve original v1/WININIT/.DEFAULT bytes in protected
      * evidence and durably mark consumed. No next-user assignment or replay. */
@@ -44,6 +55,10 @@ struct rj_queue {
     struct rj_backend backend;
     uint8_t *wire;
     int faulted,busy;
+    /* fx-instacc round 4 (finding 8): the kernel's boot counter of this start
+     * (ciuki_recovery_status.boots), set by the owner after rj_open; 0 =
+     * unknown: nothing held is eligible. */
+    uint32_t boot;
 };
 int rj_open(struct rj_queue *,const struct rb_authority *,const struct rj_backend *,
             unsigned scope,uint32_t uid,const uint32_t sid[3],uint64_t volume);
@@ -60,7 +75,7 @@ int rj_admit_batch(struct rj_queue *,uintptr_t,const struct rj_spec *,unsigned n
  * later jobs of the same input) for the next start: failed/error.
  * programs/uncertain count PREPARED/HANDED program jobs left for their
  * initiators' sessions. Returns an account lookup or journal error. */
-struct rj_maintenance { unsigned applied, held, cancelled, failed, deferred, programs, uncertain; int error; };
+struct rj_maintenance { unsigned applied, held, cancelled, failed, deferred, programs, uncertain, waiting; int error; };
 int rj_maintain(struct rj_queue *,struct rj_maintenance *);
 /* Broker maintenance: cancel one PREPARED/APPLY_REQUIRED job whose
  * revalidation failed (a replaced program); HANDED is never cancelled. */
@@ -78,6 +93,13 @@ int rj_compact(struct rj_queue *,unsigned need);
 #define RJ_JOB_IDENTITY 48u
 #define RJ_JOB_PROOF 112u
 #define RJ_PROOF_BYTES 80u
+#define RJ_JOB_HOLD_BOOT 100u
+#define RJ_JOB_HOLD_SESSION 104u
+#define RJ_JOB_FLAGS 108u
+/* fx-instacc round 4 (finding 8): whether a job may run now. Machine: the
+ * current boot is known and differs from hold_boot. Personal: the current
+ * boot is known and (boot, session) differs from (hold_boot, hold_session). */
+int rj_eligible(const uint8_t *job,unsigned scope,uint32_t boot,uint32_t session);
 unsigned rj_count(const struct rj_queue *);
 const uint8_t *rj_job(const struct rj_queue *,unsigned index);
 const char *rj_string(const uint8_t *job,unsigned index); /* 0 source,1 target,2 executable,3 arguments,4 cwd */
@@ -85,7 +107,21 @@ int rj_replay(struct rj_queue *,uintptr_t,uint64_t id);
 /* An uncertain HANDED job of the caller: completed 0 cancels, 1 marks it
  * COMPLETE, 2 re-queues it as a new PREPARED job (fx-instacc round 3). */
 int rj_reconcile(struct rj_queue *,uintptr_t,uint64_t id,int completed);
-int rj_cancel_deleted(struct rj_queue *); /* broker maintenance, retains retired evidence */
+/* Broker maintenance: every non-final job (file or program, HANDED too) of
+ * a deleted account (ACCOUNTS -ESRCH) is cancelled; the record keeps the
+ * retired uid as evidence. Disabled/demoted accounts are not deleted. */
+int rj_cancel_deleted(struct rj_queue *);
+/* fx-instacc round 4 (finding 3): the job-specific acknowledgement of a
+ * hand-off by its initiator: completed 1 seals HANDED -> COMPLETE, 0 ->
+ * CANCELLED (the launch failed; the input was consumed before it). */
+int rj_acknowledge(struct rj_queue *,uintptr_t,uint64_t id,int completed);
+/* fx-instacc round 4 (finding 7): broker maintenance, clears `flags` on the
+ * n listed jobs in one seal. */
+int rj_clear_flags(struct rj_queue *,const uint64_t *ids,unsigned n,uint32_t flags);
+/* fx-instacc round 4 (finding 2): personal journal header bytes 68..75, the
+ * logon session whose logon admission ran last (0/0: none). */
+int rj_logon_get(const struct rj_queue *,uint32_t *boot,uint32_t *session);
+int rj_logon_set(struct rj_queue *,uint32_t boot,uint32_t session);
 int rj_reapprove(struct rj_queue *,uintptr_t,uint64_t old_id,uint64_t *new_id);
 int rj_quarantine(struct rj_queue *);
 #endif

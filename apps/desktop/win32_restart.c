@@ -13,10 +13,27 @@ static void record(const struct desk_restart_ops *o,const char *event,uint32_t n
 {if(o->record)o->record(o->ctx,event,n);}
 static void finish(struct desk_restart *s,const struct desk_restart_ops *o,int error)
 {
-    struct w32r_reply r;call(o,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0);
+    struct w32r_reply r;
+    if(s->personal){   /* fx-instacc round 4: no end-session was begun */
+        record(o,error?"[win32] restart personal failed":"[win32] restart personal complete",(uint32_t)error);
+        s->stage=0;s->error=error;s->personal=0;s->job_id=0;return;
+    }
+    call(o,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0);
     record(o,error?"[win32] restart failed":"[win32] restart complete",(uint32_t)error);
-    s->stage=0;s->error=error;
+    s->stage=0;s->error=error;s->job_id=0;
     if(o->notice)o->notice(o->ctx,3,s->pid,s->flags);
+}
+static void put64(uint8_t *p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(8*i));}
+/* fx-instacc round 4 (finding 3): the job-specific acknowledgement of the
+ * journal hand-off just run. 0 (also when none is due), 170 busy (retry). */
+static uint32_t acknowledge(struct desk_restart *s,const struct desk_restart_ops *o,uint32_t result,uint32_t error)
+{
+    if(!s->job_id)return 0;
+    uint8_t rec[16];put64(rec,s->job_id);for(unsigned i=0;i<4;i++){rec[8+i]=(uint8_t)(s->job_scope>>(8*i));rec[12+i]=(uint8_t)(error>>(8*i));}
+    struct w32r_reply r;uint32_t e=call(o,DESK_RESTART_JOURNAL,DESK_RESTART_ACK,result,&r,rec,sizeof(rec));
+    if(e==170)return e;
+    if(e)record(o,"[win32] restart acknowledgement failed",e);
+    s->job_id=0;return 0;
 }
 int desk_restart_begin(struct desk_restart *s,const struct desk_restart_ops *o,uint32_t pid,uint32_t flags,uint64_t now)
 {
@@ -29,7 +46,7 @@ int desk_restart_begin(struct desk_restart *s,const struct desk_restart_ops *o,u
     for(unsigned i=0;i<r.count;i++)s->pids[i]=(uint32_t)bytes[i*4]|(uint32_t)bytes[i*4+1]<<8|(uint32_t)bytes[i*4+2]<<16|(uint32_t)bytes[i*4+3]<<24;
     e=call(o,W32R_ENDSESSION,W32R_SESSION_BEGIN,flags,&r,NULL,0);
     if(e)return -EIO;
-    s->pid=pid;s->flags=flags;s->stage=1;s->error=0;s->child=0;s->deadline=now+10000;s->next_poll=0;s->replay=0;
+    s->pid=pid;s->flags=flags;s->stage=1;s->error=0;s->child=0;s->deadline=now+10000;s->next_poll=0;s->replay=0;s->personal=0;s->job_id=0;
     record(o,"[win32] end-session begin",flags);
     if(o->notice)o->notice(o->ctx,2,pid,flags);
     return 0;
@@ -50,9 +67,18 @@ int desk_restart_replay(struct desk_restart *s,const struct desk_restart_ops *o,
 {
     if(s->stage)return -EBUSY;
     if(!s->secured)return -EINVAL;
-    s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;
+    s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;s->personal=0;s->job_id=0;
     s->stage=3;s->deadline=now+30000;
     record(o,"[win32] restart replay again",0);
+    return 0;
+}
+int desk_restart_personal(struct desk_restart *s,const struct desk_restart_ops *o,uint64_t now)
+{
+    if(s->stage)return -EBUSY;
+    if(!s->secured)return -EINVAL;
+    s->pid=0;s->flags=2;s->count=0;s->child=0;s->error=0;s->next_poll=0;s->replay=1;s->personal=1;s->job_id=0;
+    s->stage=4;s->deadline=now+30000;
+    record(o,"[win32] restart personal begin",0);
     return 0;
 }
 void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,uint64_t now)
@@ -102,31 +128,58 @@ void desk_restart_tick(struct desk_restart *s,const struct desk_restart_ops *o,u
         if(e==170 && now<s->deadline)return;   /* fx-instacc round 2: the journals' boot step has not run yet */
         if(e){finish(s,o,(int)e);return;}s->stage=4;return;
     }
+    int journal=op==DESK_RESTART_JOURNAL;
     if(s->stage==5){
         if(o->alive(o->ctx,s->child)){
             if(now>=s->deadline){o->terminate(o->ctx,s->child);record(o,"[win32] restart runonce watchdog",s->child);}
             return;
         }
+        s->stage=8;
+    }
+    if(s->stage==8){   /* fx-instacc round 4: the child exited: finished */
+        if(acknowledge(s,o,1,0)==170)return;
         s->stage=4;
     }
     if(s->stage==4){
-        char command[2048];e=call(o,op,W32R_SHUTDOWN_NEXT,0,&r,command,sizeof(command));
+        char command[2048];e=call(o,op,s->personal?DESK_RESTART_NEXT_PERSONAL:W32R_SHUTDOWN_NEXT,0,&r,command,sizeof(command));
         if(e==170)return;
         if(e==259){s->stage=6;return;}
         if(e){finish(s,o,(int)e);return;}
-        if(!r.data_bytes || r.data_bytes>sizeof(command) || command[r.data_bytes-1] || memchr(command,0,r.data_bytes-1)){
-            finish(s,o,13);return;
+        size_t n=r.data_bytes;const char *end=n&&n<=sizeof(command)?memchr(command,0,n):NULL;
+        if(!end){finish(s,o,13);return;}
+        size_t first=(size_t)(end-command)+1;
+        if(journal){
+            /* the command, then the bound image (finding 4); job id and scope (finding 3) */
+            const char *image=command+first;size_t m=n-first;
+            if(!first||first==1||!m||m>sizeof(s->image)||image[m-1]||memchr(image,0,m-1)||m==1){finish(s,o,13);return;}
+            memcpy(s->image,image,m);s->job_id=(uint64_t)r.max_name|(uint64_t)r.max_data<<32;s->job_scope=r.count;
+            if(!s->job_id){finish(s,o,13);return;}
+        }else{
+            if(first!=n||first==1){finish(s,o,13);return;}
+            s->image[0]=0;s->job_id=0;
         }
-        memcpy(s->command,command,r.data_bytes);s->stage=7;s->deadline=now+300000;
+        memcpy(s->command,command,first);s->stage=7;s->deadline=now+300000;
     }
     if(s->stage==7){
-        int pid=o->launch(o->ctx,s->command);
+        int pid=journal&&s->launch_image?s->launch_image(o->ctx,s->image,s->command):o->launch(o->ctx,s->command);
         if(pid==-EAGAIN)return;
-        if(pid>0){s->child=(uint32_t)pid;s->stage=5;}
-        else {record(o,"[win32] restart runonce launch-failed",(uint32_t)-pid);s->stage=4;}
+        if(pid>0){
+            s->child=(uint32_t)pid;
+            /* finding 13: the personal phase does not wait; started is its completion */
+            if(s->personal){s->stage=8;return;}
+            s->stage=5;
+        }else{
+            record(o,"[win32] restart runonce launch-failed",(uint32_t)-pid);
+            s->stage=9;s->error=-pid;
+        }
         return;
     }
+    if(s->stage==9){   /* the launch failed: the job is acknowledged as such */
+        if(acknowledge(s,o,2,(uint32_t)s->error)==170)return;
+        s->error=0;s->stage=4;return;
+    }
     if(s->stage==6){
+        if(s->personal){finish(s,o,0);return;}
         e=call(o,op,W32R_SHUTDOWN_END,0,&r,NULL,0);
         if(e==170){s->stage=4;return;}finish(s,o,(int)e);
     }
@@ -140,6 +193,13 @@ static int journal(const struct desk_restart_journal *j,unsigned op,uint32_t arg
     uint8_t in[RB_RESTART_RECORD]={0};put32(in,1);put32(in+4,argument);*used=0;
     if(!j||!j->rpc)return -ENOSYS;
     int e=j->rpc(j->ctx,op,in,sizeof(in),out,cap,used);
+    if(!e&&(*used<RB_RESTART_RECORD||get32(out)!=1))e=-EIO;
+    return e;
+}
+static int journal_raw(const struct desk_restart_journal *j,unsigned op,const uint8_t in[RB_RESTART_RECORD],uint8_t *out,size_t cap,size_t *used)
+{
+    *used=0;if(!j||!j->rpc)return -ENOSYS;
+    int e=j->rpc(j->ctx,op,in,RB_RESTART_RECORD,out,cap,used);
     if(!e&&(*used<RB_RESTART_RECORD||get32(out)!=1))e=-EIO;
     return e;
 }
@@ -162,12 +222,25 @@ uint32_t desk_restart_journal_call(const struct desk_restart_journal *j,unsigned
         if(e){if(e!=-EAGAIN)line(j,"[win32] restart begin result=error error=%u",win32_error(e),0);return win32_error(e);}
         line(j,"[win32] restart begin flags=%x",flags,0);return 0;
     }
-    if(action==W32R_SHUTDOWN_NEXT){
-        e=journal(j,RB_RESTART_NEXT,1,out,sizeof(out),&used);if(e)return win32_error(e);
-        uint32_t state=get32(out+4),n=get32(out+16);
+    if(action==W32R_SHUTDOWN_NEXT||action==DESK_RESTART_NEXT_PERSONAL){
+        e=journal(j,RB_RESTART_NEXT,action==W32R_SHUTDOWN_NEXT?1u:3u,out,sizeof(out),&used);if(e)return win32_error(e);
+        uint32_t state=get32(out+4),n=get32(out+16),m=get32(out+20);
         if(state==1)return 259;   /* ERROR_NO_MORE_ITEMS */
-        if(state||!n||n>cap||used!=RB_RESTART_RECORD+n||out[RB_RESTART_RECORD+n-1]||memchr(out+RB_RESTART_RECORD,0,n-1))return 13;
-        memcpy(data,out+RB_RESTART_RECORD,n);r->data_bytes=n;r->type=get32(out+8);r->key=get32(out+12);return 0;
+        const uint8_t *cmd=out+RB_RESTART_RECORD,*image=cmd+n;
+        /* fx-instacc round 4: command, bound image, job id */
+        if(state||!n||!m||n>1024||m>260||(size_t)n+m>cap||used!=RB_RESTART_RECORD+n+m||cmd[n-1]||memchr(cmd,0,n-1)||
+           image[m-1]||memchr(image,0,m-1)||!(get32(out+24)|get32(out+28)))return 13;
+        memcpy(data,cmd,n);memcpy((uint8_t *)data+n,image,m);r->data_bytes=n+m;r->type=get32(out+8);r->key=get32(out+12);
+        r->count=get32(out+8)==2?1u:2u;   /* queue 2 (HKCU RunOnce): personal */
+        r->max_name=get32(out+24);r->max_data=get32(out+28);return 0;
+    }
+    if(action==DESK_RESTART_ACK){
+        if(!data||cap!=16||(flags!=1&&flags!=2))return 87;
+        const uint8_t *rec=data;uint8_t in[RB_RESTART_RECORD]={0};put32(in,1);put32(in+4,flags);
+        memcpy(in+8,rec,8);memcpy(in+16,rec+8,4);memcpy(in+20,rec+12,4);
+        if(flags==1)memset(in+20,0,4);
+        e=journal_raw(j,RB_RESTART_DONE,in,out,sizeof(out),&used);
+        return e?win32_error(e):0;
     }
     if(action==W32R_SHUTDOWN_END){
         e=journal(j,RB_RESTART_NEXT,2,out,sizeof(out),&used);
@@ -182,6 +255,7 @@ int desk_restart_journal_status(const struct desk_restart_journal *j,struct desk
     uint8_t out[RB_RESTART_RECORD];size_t used=0;int e=journal(j,RB_RESTART_STATUS,0,out,sizeof(out),&used);
     if(e)return e;if(used!=RB_RESTART_RECORD)return -EIO;
     s->programs=get32(out+4);s->held=get32(out+8);s->uncertain=get32(out+12);s->inputs=get32(out+16);s->flags=get32(out+20);
+    s->personal=get32(out+24);
     return 0;
 }
 int desk_restart_journal_admit(const struct desk_restart_journal *j,uint32_t flags,struct desk_restart_admission *a)
@@ -199,7 +273,7 @@ int desk_restart_journal_approve(const struct desk_restart_journal *j,uint32_t *
 }
 unsigned desk_restart_journal_notice(const struct desk_restart_status *s)
 {
-    if(!s->held && !(s->flags&DESK_RESTART_WININIT))return 0;
+    if(!s->held && !s->inputs && !(s->flags&DESK_RESTART_WININIT))return 0;   /* finding 2: unadmitted values too */
     return s->flags&DESK_RESTART_ADMINISTRATOR ? 2u : 1u;
 }
 

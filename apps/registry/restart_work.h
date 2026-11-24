@@ -15,12 +15,31 @@ enum { RW_LAUNCH=1u, RW_CONSUME=2u };
 /* Phases, in the Windows 9x order (wineboot.c): WININIT, RunServicesOnce,
  * HKLM RunOnce, RunOnceEx (KB 232509), HKCU RunOnce (personal journal). */
 enum { RW_PHASE_WININIT=1u, RW_PHASE_SERVICES, RW_PHASE_RUNONCE, RW_PHASE_RUNONCEEX, RW_PHASE_USER };
-/* Proof flags (proof bytes 40..43). */
-enum { RW_PROOF_HASHED=1u, RW_PROOF_ABSENT=2u, RW_PROOF_UNRESOLVED=4u, RW_PROOF_PRODUCED=8u };
+/* Proof flags (proof bytes 40..43). fx-instacc round 4: BOUND = proof bytes
+ * 44..75 hold the identity digest of the job's objects (finding 5);
+ * TARGET_PRODUCED = an earlier line of the same WININIT.INI produces or
+ * removes the target (its identity is the earlier line's result). */
+enum { RW_PROOF_HASHED=1u, RW_PROOF_ABSENT=2u, RW_PROOF_UNRESOLVED=4u, RW_PROOF_PRODUCED=8u,
+       RW_PROOF_BOUND=16u, RW_PROOF_TARGET_PRODUCED=32u };
+#define RW_PROOF_DIGEST 44u
 #define RW_WININIT_LIMIT 65536u   /* Windows profile files are at most 64 KiB */
 #define RW_WININIT_LINES 512u
 #define RW_HASH_LIMIT (64ull*1024u*1024u)
 #define RW_COMMAND 1024u
+/* fx-instacc round 4 (finding 1): the kernel's resolved access check of a
+ * path as an account (call 101 CIUKI_SECURITY_PATH_CHECK; abi.h), the
+ * authority for every path the broker touches on a user's behalf. Access
+ * bits are the kernel's (CIUKI_PATH_ACCESS_*). */
+enum { RW_ACCESS_READ=1u, RW_ACCESS_EXEC=2u, RW_ACCESS_TRAVERSE=4u, RW_ACCESS_WRITE=8u, RW_ACCESS_ADD=16u,
+       RW_ACCESS_REMOVE=32u, RW_ACCESS_RENAME=64u };
+#define RW_CHECK_MISSING 1u      /* a missing leaf is answered (kind 0); its parent must exist */
+#define RW_UID_NONE 0xffffffffu
+struct rw_check {
+    int kind;                    /* 0 absent, 1 file, 2 directory */
+    int result;                  /* 0 granted, or the -errno the account would get */
+    uint32_t profile_uid;        /* the private profile holding it, RW_UID_NONE for none */
+    uint8_t object[32], parent[32];   /* kernel identities (zero when absent) */
+};
 /* The file system as the SYSTEM service sees it (production: POSIX; host
  * tests: a directory standing for C:). Paths are canonical native paths. */
 struct rw_fs {
@@ -32,9 +51,17 @@ struct rw_fs {
     int (*unlink)(void *,const char *);
     int (*rmdir)(void *,const char *);
     int (*sync)(void *,const char *);                                   /* the file's directory metadata */
+    /* fx-instacc round 4: 0 when answered (out filled), -errno when the check
+     * could not be made. NULL (rw_posix_fs alone) refuses every file and
+     * launch job: production binds the kernel call (restart_kernel.c). */
+    int (*check)(void *,const char *,const struct rb_identity *,unsigned access,unsigned parent_access,unsigned flags,
+                 struct rw_check *);
 };
 struct rw_posix { char root[192]; };
 int rw_posix_fs(struct rw_posix *,const char *root,struct rw_fs *);
+/* The production rw_fs.check (restart_kernel.c, CiukiOS builds only). */
+int rw_kernel_check(void *,const char *,const struct rb_identity *,unsigned access,unsigned parent_access,unsigned flags,
+                    struct rw_check *);
 struct rb_broker;
 struct rb_link;
 struct wr_key;
@@ -43,6 +70,9 @@ struct wr_key;
  * values with the cache fence and a durable commit. */
 struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity *);
 int rb_remove_values(struct rb_broker *,struct wr_key *const *,const char *const *,unsigned,int maintenance);
+/* fx-instacc round 4 (finding 3): the one hand-off a DESKTOP link holds
+ * until it acknowledges it (RB_RESTART_DONE): the link's lease, job, scope. */
+struct rw_outstanding { uintptr_t retained; uint64_t id; unsigned scope; };
 struct rw_engine {
     struct rb_broker *broker;
     struct rw_fs fs;
@@ -65,10 +95,17 @@ struct rw_engine {
     char handoff[RW_COMMAND];
     int handed_command;
     unsigned handed[RB_LINK_MAX];   /* per broker link: values handed since BEGIN */
+    /* fx-instacc round 4 */
+    uint32_t boot;                  /* the kernel boot counter of this start; 0 unknown (finding 8) */
+    char handoff_image[260];        /* the bound executable, Win32 spelling (finding 4) */
+    uint64_t handoff_id;
+    struct rw_outstanding outstanding[RB_LINK_MAX];
 };
+/* boot: the kernel's boot counter (ciuki_recovery_status.boots), 0 when
+ * unknown (then nothing held for a later boot is applied or handed). */
 int rw_init(struct rw_engine *,struct rb_broker *,const struct rw_fs *,const char *machine_dir,const char *journal_root,
             int (*account)(void *,uint32_t,struct rb_identity *,int *),void *account_context,
-            void (*log)(void *,const char *),void *log_context);
+            void (*log)(void *,const char *),void *log_context,uint32_t boot);
 /* The boot step, before any session is served: open machine.v2 (a malformed
  * journal closes the queue with an error, never falls back to WININIT.INI),
  * delete queue values that a pending job already holds (an admission cut
@@ -83,6 +120,17 @@ int rw_exchange(struct rw_engine *,struct rb_link *,unsigned slot,const struct r
 /* Host-testable pieces. Win32 path -> canonical native path (C: only); 0 or
  * a Win32 error (123 invalid name, 15 other drive, 206 too long). */
 uint32_t rw_native(const char *win32,char *out,size_t cap);
-/* 1 when SYSTEM may change this path on an administrator's behalf. */
+/* 1 when the broker's own narrowing does not exclude this path (devices,
+ * restart inputs, sealed roots, fixed shell folders). fx-instacc round 4:
+ * never the authority — every admitted path also passes the kernel check
+ * as the initiating account (rw_fs.check). */
 int rw_allowed(const char *native,unsigned mask);
+/* fx-instacc round 4 (finding 4): the image a RunOnce command line starts,
+ * as CreateProcessA in the launcher (/System/Win32/runonce.exe, current
+ * directory cwd, PATH=/Programs) would find it, through the shared resolver
+ * (src/shared/w32_image_search.h). 1 found (native path in exe), 0 none,
+ * -errno for a candidate that ends the search. kind(): the fs's kind. */
+int rw_resolve_image(const struct rw_fs *,const char *command,const char *cwd_win32,char *exe,size_t cap);
+/* The Win32 spelling (C:\...) of a canonical native path; 0 or -E2BIG. */
+int rw_win32(const char *native,char *out,size_t cap);
 #endif

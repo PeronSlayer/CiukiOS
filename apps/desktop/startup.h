@@ -66,9 +66,13 @@ int desk_startup_execute(struct desk_startup_entry *, unsigned, int skip,
  * restart journals (apps/registry/restart_work.c): Windows 9x runs them at
  * the start of the system, not at each logon (Resource Kit wrkc10_5.htm,
  * wrkc27_2.htm; Wine 10.0 wineboot.c:1910-1925). The logon pass leaves
- * them in the hive, neither consumed nor launched; HKCU RunOnce (source 3)
- * stays G21's. Returns the entries kept, in order, and records each left one. */
-static inline int desk_startup_journalled(unsigned source) { return source==0 || source==2; }
+ * them in the hive, neither consumed nor launched.
+ * fx-instacc round 4 (review finding 2, lead's round 4 item 1): HKCU RunOnce
+ * (source 3) too: no one-shot queue runs raw in a logon session. The user's
+ * values enter personal.v2 at the logon's boot check (RB_ADMIT_LOGON) and
+ * run after Run/StartUp through the journal (finding 13). Returns the
+ * entries kept, in order, and records each left one. */
+static inline int desk_startup_journalled(unsigned source) { return source==0 || source==2 || source==3; }
 unsigned desk_startup_leave_machine_once(struct desk_startup_entry *, unsigned count);
 /* logon: the desktop of a logon session (d->logon_session). */
 int desk_startup_begin(int skip, int logon);

@@ -1,6 +1,7 @@
 /* Public CreateProcess A/W argument preparation. Search/publication is
  * kernel-owned. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+#include "../../../src/shared/w32_image_search.h"
 struct startup_a {
   DWORD size;
   char *reserved, *desktop, *title;
@@ -44,24 +45,22 @@ BOOL W32API CreateProcessA(const char *application, char *command,
       return 0;
     }
   } else {
-    const char *q = command;
-    while (*q == ' ' || *q == '\t')
-      q++;
-    int quoted = *q == '"';
-    if (quoted)
-      q++;
-    else
-      module_start = q;
-    DWORD n = 0;
-    while (*q && (quoted ? *q != '"' : *q != ' ' && *q != '\t')) {
-      if (n + 1 >= sizeof(module)) {
-        SetLastError(206);
-        return 0;
-      }
-      module[n++] = *q++;
+    /* fx-instacc round 4: the shared module-token rule
+     * (src/shared/w32_image_search.h), which the REGISTRY broker's restart
+     * journals apply too when they bind a RunOnce command's image. */
+    const char *start, *end;
+    int quoted;
+    (void)w32_command_token(command, &start, &end, &quoted);
+    DWORD n = (DWORD)(end - start);
+    if (n + 1 >= sizeof(module)) {
+      SetLastError(206);
+      return 0;
     }
+    if (!quoted)
+      module_start = start;
+    w32_copy(module, start, n);
     module[n] = 0;
-    module_end = q;
+    module_end = end;
     if (!n) {
       SetLastError(2);
       return 0;
@@ -181,12 +180,8 @@ BOOL W32API CreateProcessA(const char *application, char *command,
     if (status || (a.error != 2 && a.error != 3) || !module_start)
       break;
     const char *q = module_end;
-    while (*q == ' ' || *q == '\t')
-      q++;
-    if (!*q)
+    if (!w32_command_extend(&q, 0))
       break;
-    while (*q && *q != ' ' && *q != '\t')
-      q++;
     DWORD n = (DWORD)(q - module_start);
     if (n >= sizeof(module)) {
       a.error = 206;

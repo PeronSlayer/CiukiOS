@@ -1311,6 +1311,44 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_FILE_WIN32 1u
 #define CIUKI_SECURITY_FILE_NONE 0xffffffffu
 #define CIUKI_SECURITY_FILE_SLOTS 2u
+/* fx-instacc round 4: the kernel's resolved access decision for a path as
+ * an account (docs/validation/fx-instacc.md "Finding 1"). Only a live SYSTEM
+ * process with the role REGISTRY may ask (EPERM otherwise): the registry
+ * broker changes files as SYSTEM on an administrator's behalf (WININIT.INI)
+ * and must apply that administrator's rights to the very objects the kernel
+ * resolves (8.3 aliases, case, layout views). spawn_address: a struct
+ * ciuki_security_path_check; output_address/output_bytes: the same record
+ * back (400 bytes); every other argument field 0. The path is walked as a
+ * transient subject holding uid/groups (no session, no process), then
+ * `access` is checked on the object and `parent_access` on its parent
+ * directory with the production policy (px_policy_check_locked). The call
+ * returns 0 for a valid record and puts the decision in `result` (0 or a
+ * negative errno: EACCES, EROFS, ENOENT, ENOTDIR, ...). With
+ * CIUKI_SECURITY_PATH_CHECK_MISSING a missing leaf answers kind 0 and only
+ * parent_access is checked. object/parent are identities: the OWNER object
+ * proof (volume serial, partition, a directory's first cluster or a file's
+ * namespace slot) with the first cluster, creation stamp, directory bit and
+ * volume serial folded in; stable while the object exists, normally changed
+ * by a delete-and-create; compared for equality only, a replacement
+ * detector for the SYSTEM caller, not a credential. When the account cannot
+ * reach the object (result EACCES), kind/identities/profile_uid describe it
+ * from the caller's own walk. uid 0 and CIUKI_UID_INVALID are refused.
+ * EINVAL for a malformed record, a relative path or a path without its NUL
+ * within 260 bytes. */
+#define CIUKI_SECURITY_PATH_CHECK 23u
+#define CIUKI_SECURITY_PATH_CHECK_VERSION 1u
+#define CIUKI_SECURITY_PATH_CHECK_MISSING 1u
+#define CIUKI_PATH_ACCESS_READ 1u
+#define CIUKI_PATH_ACCESS_EXEC 2u
+#define CIUKI_PATH_ACCESS_TRAVERSE 4u
+#define CIUKI_PATH_ACCESS_WRITE 8u
+#define CIUKI_PATH_ACCESS_ADD 16u
+#define CIUKI_PATH_ACCESS_REMOVE 32u
+#define CIUKI_PATH_ACCESS_RENAME 64u
+#define CIUKI_PATH_ACCESS_META 128u
+#define CIUKI_PATH_KIND_ABSENT 0u
+#define CIUKI_PATH_KIND_FILE 1u
+#define CIUKI_PATH_KIND_DIRECTORY 2u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -1487,7 +1525,26 @@ struct ciuki_security_file {
     uint32_t file; /* 24: GIVE: descriptor, Win32 handle or _NONE; TAKE: 0 in, descriptor out */
     uint32_t access; /* 28: 0 in; TAKE out: O_ACCMODE of the description */
 };
+/* fx-instacc round 4: CIUKI_SECURITY_PATH_CHECK (call 101 operation 23). */
+struct ciuki_security_path_check {
+    uint32_t version; /* 0: CIUKI_SECURITY_PATH_CHECK_VERSION */
+    uint32_t size; /* 4: 400 */
+    uint32_t access; /* 8: CIUKI_PATH_ACCESS_* on the object */
+    uint32_t parent_access; /* 12: CIUKI_PATH_ACCESS_* on its parent directory, 0 none */
+    uint32_t uid; /* 16: the account evaluated */
+    uint32_t group_count; /* 20: 1 .. CIUKI_SECURITY_GROUP_MAX */
+    uint32_t groups[8]; /* 24: unused entries 0 */
+    uint32_t flags; /* 56: CIUKI_SECURITY_PATH_CHECK_MISSING */
+    uint32_t kind; /* 60: out: CIUKI_PATH_KIND_* */
+    int32_t result; /* 64: out: 0 granted or a negative errno */
+    uint32_t profile_uid; /* 68: out: owner of the private profile holding it, CIUKI_UID_INVALID none */
+    uint8_t object[32]; /* 72: out: identity of the object, zero when absent */
+    uint8_t parent[32]; /* 104: out: identity of its parent directory */
+    char path[260]; /* 136: in: absolute native path, NUL-terminated */
+    uint32_t reserved; /* 396: 0 */
+};
 #pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_security_path_check) == 400, "path check ABI");
 
 /* f2-39: diagnostic markers, no copied wire record. See execution-abi.md. */
 #define CIUKI_LAUNCH_STATUS 0u

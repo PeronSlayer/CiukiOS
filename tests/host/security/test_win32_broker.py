@@ -12,22 +12,23 @@ RESTART_WORK_SOURCES=['tests/host/security/restart_work_test.c','apps/registry/b
                       'src/kernel/lib/sha256.c','apps/desktop/win32_restart.c']
 
 
-def run_restart_work(case,mode,marker):
+def run_restart_work(case,mode,marker,test='tests/host/security/restart_work_test.c'):
     """fx-instacc round 2 (tests/host/security/restart_work_test.c): the production REGISTRY broker, the
-    schema-2 journals, the restart engine and the desktop driver on a temporary C: tree."""
+    schema-2 journals, the restart engine and the desktop driver on a temporary C: tree. fx-instacc round 4:
+    mode None runs restart_review4_test.c (the round 2 review findings, one process per case)."""
     import tempfile
     out=ROOT/'build/host/security/restart-work'
     out.mkdir(parents=True,exist_ok=True)
-    program=out/('restart-'+mode)
+    program=out/('restart-'+(mode or 'review4'))
     env=dict(os.environ,TMPDIR=str(out))
     subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
-                    *[str(ROOT/s) for s in RESTART_WORK_SOURCES],'-o',str(program)],check=True,env=env)
+                    str(ROOT/test),*[str(ROOT/s) for s in RESTART_WORK_SOURCES[1:]],'-o',str(program)],check=True,env=env)
     with tempfile.TemporaryDirectory(dir=out) as directory:
-        result=subprocess.run([str(program),mode,directory],capture_output=True,text=True,env=env,timeout=120)
-    (out/(mode+'.log')).write_text(result.stdout+result.stderr)
+        result=subprocess.run([str(program),*([mode] if mode else []),directory],capture_output=True,text=True,env=env,timeout=300)
+    (out/((mode or 'review4')+'.log')).write_text(result.stdout+result.stderr)
     case.assertEqual(result.returncode,0,result.stdout[-4000:]+result.stderr[-4000:])
     case.assertIn(marker,result.stdout)
     return result.stdout
@@ -94,6 +95,14 @@ class Win32BrokerTests(unittest.TestCase):
             self.assertIn(line,out)
         self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart uncertain job=\d+ answer=finished error=0$')
         self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart uncertain job=\d+ answer=again error=0$')
+
+    def test_restart_review_findings(self):
+        """fx-instacc round 4: the 13 findings of the round 2 design-conformance review (build/codex/review-round2.md),
+        one case each; every case fails on the round 3 sources (eee72e96a) and passes here."""
+        out=run_restart_work(self,None,'fx-instacc review findings: 13/13 PASS (round 4 sources)',
+                             test='tests/host/security/restart_review4_test.c')
+        for n in range(1,14):
+            self.assertRegex(out,r'(?m)^CASE %d PASS '%n)
 
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'

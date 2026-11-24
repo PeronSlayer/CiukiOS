@@ -86,10 +86,25 @@ enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
  *   job id u64 @16, command bytes with the NUL @24, total uncertain @28;
  *   then the command.
  * RECONCILE (argument: 1 it finished, 2 run it again; job id u64 @8,
- *   scope u32 @16, the rest zero): rj_reconcile by the job's initiator. */
+ *   scope u32 @16, the rest zero): rj_reconcile by the job's initiator.
+ * fx-instacc round 4 (review findings, docs/validation/fx-instacc.md):
+ * ADMIT argument bit RB_ADMIT_LOGON (0x20): the logon's admission of the
+ *   caller's raw HKCU RunOnce values only, once per logon session.
+ * STATUS word @24: the caller's personal jobs ready (the personal phase).
+ * NEXT argument 1 hands machine jobs only (synchronous phases); argument 3
+ *   hands the caller's personal jobs (HKCU RunOnce, after Run/StartUp). A
+ *   command reply: @16 command bytes, @20 image bytes (both with the NUL),
+ *   @24 job id u64; then the command and the bound image (the file the
+ *   launch must open: CreateProcess lpApplicationName). EBUSY while this
+ *   link holds an unacknowledged hand-off.
+ * DONE (argument: 1 finished (synchronous) or started (personal phase),
+ *   2 the launch failed; job id u64 @8, scope u32 @16, Win32 error u32 @20,
+ *   the rest zero): the job-specific acknowledgement of this link's
+ *   outstanding hand-off (rj_acknowledge); any other job or link: EINVAL. */
 enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE,
-       RB_RESTART_UNCERTAIN, RB_RESTART_RECONCILE };
+       RB_RESTART_UNCERTAIN, RB_RESTART_RECONCILE, RB_RESTART_DONE };
 #define RB_RESTART_RECORD 32u
+#define RB_ADMIT_LOGON 0x20u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.
