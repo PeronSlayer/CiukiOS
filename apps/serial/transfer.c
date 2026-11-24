@@ -104,7 +104,8 @@ static int next_file(struct transfer *t)
 /* ---------------- YMODEM and YMODEM-G ---------------- */
 /* YMODEM-G (Forsberg, "YMODEM.TXT", section on YMODEM-G): the receiver's polling character is 'G' instead of 'C', the
  * sender streams the blocks without waiting for an ACK, a bad block cancels the transfer (CAN) as there is no
- * retransmission, and a single EOT ends the file. The header block and the end-of-batch block are acknowledged as in YMODEM. */
+ * retransmission, and a single EOT ends the file. Figure 6 specifies G alone after the filename header, ACK then G
+ * after EOT, and no reply to the null batch header. Only ordinary YMODEM acknowledges its header blocks. */
 enum { Y_HEADER,Y_HEADER_ACK,Y_DATA_C,Y_DATA,Y_EOT,Y_END_C,Y_END_ACK,Y_RECEIVE,Y_RECEIVE_END,Y_STREAM };
 static int ygram(const struct transfer *t) { return t->protocol==TRANSFER_YMODEMG; }
 static uint8_t ypoll(const struct transfer *t) { return ygram(t) ? 'G' : 'C'; }
@@ -136,6 +137,7 @@ static void ybyte(struct transfer *t,uint8_t c)
         if(t->phase==Y_HEADER && c==ypoll(t)) {
             uint8_t data[128];info(t,data,sizeof(data));yblock(t,data,sizeof(data),0);t->phase=Y_HEADER_ACK;
         } else if(t->phase==Y_HEADER_ACK && c==6)t->phase=Y_DATA_C;
+        else if(t->phase==Y_HEADER_ACK && ygram(t) && c=='G') { t->seq=1;ynext(t);ypump(t); }
         else if(t->phase==Y_DATA_C && c==ypoll(t)) { t->seq=1;ynext(t);ypump(t); }
         else if(t->phase==Y_DATA && c==6) { t->seq=(t->seq+1)&255;t->retries=0;ynext(t); }
         else if(t->phase==Y_EOT && c==6)t->phase=Y_END_C;
@@ -143,6 +145,7 @@ static void ybyte(struct transfer *t,uint8_t c)
             int more=next_file(t);if (more<0)return;
             if (more) { uint8_t data[128];info(t,data,sizeof(data));yblock(t,data,sizeof(data),0);t->phase=Y_HEADER_ACK;return; }
             uint8_t empty[128]={0};yblock(t,empty,sizeof(empty),0);t->phase=Y_END_ACK;
+            if(ygram(t))t->state=1;
         } else if(t->phase==Y_END_ACK && c==6)t->state=1;
         else if(c==0x15 && t->last_length && !ygram(t))repeat(t);
         return;
@@ -168,11 +171,11 @@ static void ybyte(struct transfer *t,uint8_t c)
     }
     if(t->phase==Y_HEADER || t->phase==Y_RECEIVE_END) {
         if(number) { if(ygram(t)) { for(unsigned i=0;i<8;i++)put(t,24);fail(t,_("Corrupt block"));return; } put(t,0x15);return; }
-        if(!data[0]) { put(t,6);t->state=1;return; }
+        if(!data[0]) { if(!ygram(t))put(t,6);t->state=1;return; }
         if(t->phase==Y_RECEIVE_END && !t->batch.begin) { fail(t,_("Select a new local destination for the next file"));return; }
         if(!read_info(t,data,size))return;
         if (!begin_file(t))return;
-        t->phase=Y_RECEIVE;t->seq=1;t->end=0;put(t,6);put(t,ypoll(t));return;
+        t->phase=Y_RECEIVE;t->seq=1;t->end=0;if(!ygram(t))put(t,6);put(t,ypoll(t));return;
     }
     if(number==((t->seq-1)&255)) { if(!ygram(t)) { put(t,6);if(!t->position)put(t,'C'); }return; }
     if(number!=t->seq) { if(ygram(t)) { for(unsigned i=0;i<8;i++)put(t,24);fail(t,_("Block out of sequence"));return; } put(t,0x15);return; }
@@ -331,7 +334,19 @@ static void kbyte(struct transfer *t,uint8_t c)
     t->frame[t->used++]=c;
     if(t->used==t->want) { kframe(t);t->used=0; }
 }
-/* ---------------- ZMODEM (CRC16, bounded ZCRCW sender) ---------------- */
+/* ---------------- ZMODEM (CRC16/CRC32, bounded ZCRCW sender) ---------------- */
+/* Forsberg (1988), 7.3.2 and 7.4; lrzsz zm.c zsbh32/zsda32: reflected
+ * IEEE CRC, initial all ones, complemented, least significant byte first. */
+static uint32_t zcrc32(const uint8_t *p,size_t n)
+{
+    uint32_t crc=UINT32_MAX;
+    while(n--) {
+        crc^=*p++;
+        for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^((crc&1) ? 0xedb88320u : 0);
+    }
+    return ~crc;
+}
+enum { Z_RX_FLAGS=0x20000000u, Z_RX_BUFFER=1024 }; /* CANFC32 in ZF0; bounded subpackets */
 enum { ZCRESUM=3 };   /* ZF0 conversion option: resume an interrupted file transfer (zmodem.h) */
 enum { ZRQINIT=0,ZRINIT=1,ZSINIT=2,ZACK=3,ZFILE=4,ZSKIP=5,ZNAK=6,ZABORT=7,ZFIN=8,ZRPOS=9,ZDATA=10,ZEOF=11,ZFERR=12 };
 enum { Z_INIT,Z_FILE,Z_DATA,Z_EOF,Z_FIN,Z_COMPLETE };
@@ -344,12 +359,16 @@ static void zquote(struct transfer *t,uint8_t c)
 }
 static void zheader(struct transfer *t,unsigned type,uint32_t pos,int binary)
 {
-    uint8_t h[5]={(uint8_t)type,(uint8_t)pos,(uint8_t)(pos>>8),(uint8_t)(pos>>16),(uint8_t)(pos>>24)};
-    uint16_t crc=xmodem_crc16(h,sizeof(h));
-    put(t,'*');if(!binary)put(t,'*');put(t,24);put(t,binary ? 'A' : 'B');
+    uint8_t h[9]={(uint8_t)type,(uint8_t)pos,(uint8_t)(pos>>8),(uint8_t)(pos>>16),(uint8_t)(pos>>24)};
+    unsigned length=7;
+    if(binary && t->ztx32) {
+        uint32_t crc=zcrc32(h,5);length=9;
+        for(unsigned i=0;i<4;i++)h[5+i]=(uint8_t)(crc>>(8*i));
+    } else { uint16_t crc=xmodem_crc16(h,5);h[5]=(uint8_t)(crc>>8);h[6]=(uint8_t)crc; }
+    put(t,'*');if(!binary)put(t,'*');put(t,24);put(t,binary ? (t->ztx32 ? 'C' : 'A') : 'B');
     static const char hex[]="0123456789abcdef";
-    for(unsigned i=0;i<7;i++) {
-        uint8_t c=i<5 ? h[i] : i==5 ? (uint8_t)(crc>>8) : (uint8_t)crc;
+    for(unsigned i=0;i<length;i++) {
+        uint8_t c=h[i];
         if(binary)zquote(t,c);else { put(t,(uint8_t)hex[c>>4]);put(t,(uint8_t)hex[c&15]); }
     }
     if(!binary) { put(t,13);put(t,10);if(type!=ZFIN && type!=ZACK)put(t,17); }
@@ -357,9 +376,12 @@ static void zheader(struct transfer *t,unsigned type,uint32_t pos,int binary)
 static void zdata(struct transfer *t,const uint8_t *p,size_t n,uint8_t end)
 {
     uint8_t crcdata[1025];memcpy(crcdata,p,n);crcdata[n]=end;
-    uint16_t crc=xmodem_crc16(crcdata,n+1);
     for(size_t i=0;i<n;i++)zquote(t,p[i]);
-    put(t,24);put(t,end);zquote(t,(uint8_t)(crc>>8));zquote(t,(uint8_t)crc);
+    put(t,24);put(t,end);
+    if(t->ztx32) {
+        uint32_t crc=zcrc32(crcdata,n+1);
+        for(unsigned i=0;i<4;i++)zquote(t,(uint8_t)(crc>>(8*i)));
+    } else { uint16_t crc=xmodem_crc16(crcdata,n+1);zquote(t,(uint8_t)(crc>>8));zquote(t,(uint8_t)crc); }
 }
 static void zfile(struct transfer *t)
 {
@@ -381,12 +403,13 @@ static void zresponse(struct transfer *t,unsigned type,uint32_t pos)
 static void zreceived_header(struct transfer *t)
 {
     uint8_t *h=t->header;
-    if(xmodem_crc16(h,5)!=((unsigned)h[5]<<8|h[6])) { if(++t->retries>10) { fail(t,_("Too many corrupt headers"));return; }zresponse(t,t->sending ? ZNAK : ZRPOS,t->position);return; }
+    int valid=t->zrx32 ? zcrc32(h,5)==position(h+5) : xmodem_crc16(h,5)==((unsigned)h[5]<<8|h[6]);
+    if(!valid) { if(++t->retries>10) { fail(t,_("Too many corrupt headers"));return; }zresponse(t,t->sending ? ZNAK : ZRPOS,t->position);return; }
     unsigned type=h[0];uint32_t pos=position(h+1);t->header_type=(int)type;
     if(type==ZABORT || type==ZFERR) { fail(t,_("Remote transfer failed"));return; }
     if(t->sending) {
         if(type==ZRINIT) {
-            if(t->phase==Z_INIT || t->phase==Z_FILE) { t->kmax=pos&65535u;zfile(t); }
+            if(t->phase==Z_INIT || t->phase==Z_FILE) { t->kmax=pos&65535u;t->ztx32=!!(pos&Z_RX_FLAGS);zfile(t); }
             else if(t->phase==Z_EOF) { int more=next_file(t);if(more<0)return;if(more)zfile(t);else { zresponse(t,ZFIN,0);t->phase=Z_FIN; } }
         } else if(type==ZRPOS && t->phase!=Z_FIN) {
             if(pos>t->size || t->io.seek(t->io.ctx,pos)) { fail(t,_("Invalid restart offset"));return; }
@@ -397,7 +420,7 @@ static void zreceived_header(struct transfer *t)
         else if(type==ZNAK)repeat(t);
         return;
     }
-    if(type==ZRQINIT)zresponse(t,ZRINIT,1024);
+    if(type==ZRQINIT)zresponse(t,ZRINIT,Z_RX_FLAGS|Z_RX_BUFFER);
     else if(type==ZFILE || type==ZSINIT) { if(type==ZFILE)t->zf0=pos>>24;t->parse=10;t->used=0;t->end=0;t->escape=0; }
     else if(type==ZDATA) {
         if(t->phase!=Z_DATA || pos!=t->position)zresponse(t,ZRPOS,t->position);
@@ -405,16 +428,18 @@ static void zreceived_header(struct transfer *t)
     } else if(type==ZEOF) {
         if(t->phase==Z_DATA && pos==t->position && (!t->known_size || pos==t->size)) {
             if(!finish_file(t))return;
-            t->phase=Z_EOF;zresponse(t,ZRINIT,1024);
-        } else if(t->phase==Z_EOF && pos==t->position)zresponse(t,ZRINIT,1024);
-        else zresponse(t,ZRPOS,t->position);
+            t->phase=Z_EOF;zresponse(t,ZRINIT,Z_RX_FLAGS|Z_RX_BUFFER);
+        } else if(t->phase==Z_EOF && pos==t->position)zresponse(t,ZRINIT,Z_RX_FLAGS|Z_RX_BUFFER);
+        /* Forsberg 1988 revision 07-31-87: ignore a stale ZEOF after a
+         * corrupt subpacket; its ZRPOS has already requested retransmission. */
     } else if(type==ZFIN && (t->phase==Z_EOF || t->phase==Z_COMPLETE)) { zresponse(t,ZFIN,0);t->phase=Z_COMPLETE;t->state=1; }
 }
 static void zreceived_data(struct transfer *t)
 {
-    size_t n=t->used-2;uint16_t got=(uint16_t)((unsigned)t->frame[n]<<8|t->frame[n+1]);
+    size_t n=t->used-(t->zrx32 ? 4 : 2);
+    uint32_t got=t->zrx32 ? position(t->frame+n) : (uint32_t)t->frame[n]<<8|t->frame[n+1];
     t->frame[n]=(uint8_t)t->end;
-    if(xmodem_crc16(t->frame,n+1)!=got) {
+    if((t->zrx32 ? zcrc32(t->frame,n+1) : xmodem_crc16(t->frame,n+1))!=got) {
         t->parse=0;t->used=0;if(++t->retries>10) { fail(t,_("Too many corrupt subpackets"));return; }zresponse(t,ZRPOS,t->position);return;
     }
     if(t->header_type==ZFILE) {
@@ -449,16 +474,16 @@ static void zbyte(struct transfer *t,uint8_t c)
             int v=unquote(c);if(v<0) { t->parse=0;t->used=0;zresponse(t,ZRPOS,t->position);return; }
             c=(uint8_t)v;
         } else if(c==24) { t->escape=1;return; }
-        if(t->used>=1026) { fail(t,_("ZMODEM data too long"));return; }
+        if(t->used>=(size_t)(1024+(t->zrx32 ? 4 : 2))) { fail(t,_("ZMODEM data too long"));return; }
         t->frame[t->used++]=c;
-        if(t->end && ++t->crc_bytes==2)zreceived_data(t);
+        if(t->end && ++t->crc_bytes==(t->zrx32 ? 4 : 2))zreceived_data(t);
         return;
     }
-    if(t->parse==3) { /* binary CRC16 header */
+    if(t->parse==3) { /* binary CRC16 or CRC32 header */
         if(t->escape) { int v=unquote(c);t->escape=0;if(v<0) { t->parse=0;return; }c=(uint8_t)v; }
         else if(c==24) { t->escape=1;return; }
         t->header[t->header_used++]=c;
-        if(t->header_used==7) { t->parse=0;zreceived_header(t); }
+        if(t->header_used==(t->zrx32 ? 9u : 7u)) { t->parse=0;zreceived_header(t); }
         return;
     }
     if(t->parse==4) {
@@ -472,7 +497,7 @@ static void zbyte(struct transfer *t,uint8_t c)
     }
     if(c=='*') { t->parse=1;return; }
     if(t->parse==1 && c==24) { t->parse=2;return; }
-    if(t->parse==2 && (c=='A' || c=='B')) { t->parse=c=='A' ? 3 : 4;t->header_used=0;t->escape=0;t->hex_half=0;return; }
+    if(t->parse==2 && (c=='A' || c=='B' || c=='C')) { t->parse=c=='B' ? 4 : 3;t->zrx32=c=='C';t->header_used=0;t->escape=0;t->hex_half=0;return; }
     t->parse=0;
 }
 
@@ -484,7 +509,7 @@ int transfer_init(struct transfer *t,int protocol,int sending,const struct trans
     snprintf(t->name,sizeof(t->name),"%s",name);snprintf(t->message,sizeof(t->message),_("Waiting for peer"));
     t->kmax=80;t->kquote='#';t->keol=13;
     if(protocol==TRANSFER_KERMIT && sending) { t->phase='S';kpacket(t,0,'S',kparams,sizeof(kparams),1); }
-    if(protocol==TRANSFER_ZMODEM) { if(sending)zresponse(t,ZRQINIT,0);else zresponse(t,ZRINIT,1024); }
+    if(protocol==TRANSFER_ZMODEM) { if(sending)zresponse(t,ZRQINIT,0);else zresponse(t,ZRINIT,Z_RX_FLAGS|Z_RX_BUFFER); }
     if((protocol==TRANSFER_YMODEM || protocol==TRANSFER_YMODEMG) && !sending)put(t,protocol==TRANSFER_YMODEMG ? 'G' : 'C');
     return 0;
 }
@@ -517,7 +542,7 @@ void transfer_tick(struct transfer *t,unsigned ms)
         if(ygram(t) && t->phase!=Y_HEADER && t->phase!=Y_RECEIVE_END) { fail(t,_("Peer timed out"));return; }   /* nothing to ask again for */
         t->used=0;put(t,t->phase==Y_HEADER || t->phase==Y_RECEIVE_END ? ypoll(t) : 0x15);
     } else if(t->protocol==TRANSFER_KERMIT) { t->used=0;kpacket(t,t->seq,'N',NULL,0,0); }
-    else { t->parse=t->used=t->escape=0;zresponse(t,t->phase==Z_INIT ? ZRINIT : ZRPOS,t->phase==Z_INIT ? 1024 : t->position); }
+    else { t->parse=t->used=t->escape=0;zresponse(t,t->phase==Z_INIT ? ZRINIT : ZRPOS,t->phase==Z_INIT ? Z_RX_FLAGS|Z_RX_BUFFER : t->position); }
 }
 void transfer_cancel(struct transfer *t)
 {

@@ -4,7 +4,7 @@
  * with port, speed, data bits, parity and stop bits; an 80x24 TTY/ANSI screen
  * with scroll-back; local echo and line-end options; DTR and RTS; capturing
  * the session to a text file; sending a text file; XMODEM, XMODEM-CRC and
- * XMODEM-1K, YMODEM, YMODEM-G, CRC16 ZMODEM (with Crash Recovery) and basic Kermit transfers; printing the session and
+ * XMODEM-1K, YMODEM, YMODEM-G, CRC16/CRC32 ZMODEM (with Crash Recovery) and basic Kermit transfers; printing the session and
  * capturing it to the printer.
  * Native v1-v3 profiles retain direct COM, AT modem and automatic-receive settings. */
 #ifndef CIUKI_SERIAL_H
