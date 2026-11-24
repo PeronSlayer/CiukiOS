@@ -4,6 +4,7 @@
 struct process;
 extern int lease_input_read(struct process *, uint32_t, uint32_t) __attribute__((weak));
 extern int lease_input_read_cover(struct process *, uint32_t, uint32_t) __attribute__((weak));
+extern int lease_input_cursor(struct process *, uint32_t, uint32_t) __attribute__((weak)); /* fx-wormsmouse */
 #include <ciuki/desktop.h>
 #include <ciuki/display_batch.h>
 extern uint32_t display_change_counter(void) __attribute__((weak));
@@ -102,6 +103,9 @@ int32_t desktop_syscall(struct trap_frame *tf)
         /* fx-scperf: USER's read without a capture (COVER routes only). */
         if ((int32_t)tf->ebx == CIUKI_INPUT_LEASE_COVER_FD)
             return lease_input_read_cover ? lease_input_read_cover(p, tf->ecx, tf->edx) : -ENODEV;
+        /* fx-wormsmouse: the holder's GetCursorPos/SetCursorPos on the route. */
+        if ((int32_t)tf->ebx == CIUKI_INPUT_LEASE_CURSOR_FD)
+            return lease_input_cursor ? lease_input_cursor(p, tf->ecx, tf->edx) : -ENODEV;
         return grant_input_read(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
     case CIUKI_SYS_CHANNEL_PAIR: {
         if(tf->ecx && tf->ecx!=CIUKI_CHANNEL_PIPE)return -EINVAL;

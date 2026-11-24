@@ -57,6 +57,36 @@
  * Latency record: the time from each record's queueing to the holder's read
  * (TSC when calibrated, else the 1 ms tick), "[input] lease latency" every
  * 2 s of reads, and its totals in the disarm records.
+ *
+ * fx-wormsmouse: one cursor position, which SetCursorPos sets. Windows 98
+ * keeps a single system cursor position: the mouse VxD's motion moves it at
+ * interrupt time and SetCursorPos sets it (Microsoft Learn, SetCursorPos,
+ * GetCursorPos: "the position of the mouse cursor, in screen coordinates";
+ * GetMessagePos is the one tied to the last message). Wine 10.0 has the
+ * same single position in the server: queue_mouse_message adds a relative
+ * move to desktop cursor.x/y when the input is queued, set_cursor_pos sets
+ * it and queues a WM_MOUSEMOVE at the new position with always_queue, and
+ * merge_mousemove gives the newest queued WM_MOUSEMOVE that position, so no
+ * move computed before the call is delivered after it with the old origin.
+ * Worms Armageddon's game window (wa.exe, WM_MOUSEMOVE handler at 0x48b060)
+ * adds each WM_MOUSEMOVE's lParam minus its centre to the camera and calls
+ * SetCursorPos(centre); a WM_MOUSEMOVE exactly at the centre is ignored.
+ * While routed, USER's SetCursorPos only reached the desktop (DESK_V3_WARP),
+ * which no longer moves the routed mouse: the kernel position was never
+ * recentred, so every routed WM_MOUSEMOVE carried the whole distance from
+ * the centre since the route was armed, and the camera ran away (trial
+ * upd12t, 85-152 SetCursorPos per 2 s with route=armed; owner: the mouse
+ * "schizza all'improvviso in ogni visuale"). lease_input_cursor is USER's
+ * GetCursorPos/SetCursorPos on the route: the warp sets the position in the
+ * exclusion of the IRQ-time divert, the unread position records after the
+ * ring's last button or wheel record take the new position (merge), or one
+ * position record is queued at it, as Wine queues its WM_MOUSEMOVE. Record:
+ * "[input] lease cursor" every 2 s of holder calls: SetCursorPos calls,
+ * races (warps that found unread pre-warp positions) and the records they
+ * superseded, GetCursorPos calls, the largest distance from the last warp
+ * seen by GetCursorPos and by the delivered position records, and the
+ * per-axis multiplier the route's ballistics applied to each hardware
+ * motion (x1 only at speed 8: the route scales linearly, num/8).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -97,6 +127,9 @@ static struct {
     struct ciuki_input_event ring[LEASE_RING];
     uint64_t queued_at[LEASE_RING];   /* fx-scperf: stamp_now() of each record */
     unsigned head, count;
+    bool warped;                      /* fx-wormsmouse: a SetCursorPos since the arm */
+    int32_t warp_x, warp_y;           /* its client position */
+    uint32_t warp_sequence;           /* the route's record sequence at that warp */
 } lease;
 /* fx-scperf round 3: queue-to-read latency of the routed records. window:
  * the current 2 s record; total: the whole route (the disarm records). */
@@ -126,6 +159,28 @@ static void latency_add(struct lease_latency *l, uint32_t us)
 }
 static uint32_t latency_avg(const struct lease_latency *l)
 { return l->records ? (uint32_t)(l->sum_us / l->records) : 0; }
+/* fx-wormsmouse: the holder's cursor calls and the route's ballistics.
+ * accel: per hardware motion of one axis, |applied| against |raw|: 0, below
+ * 1x, exactly 1x, (1x,2x), [2x,4x), 4x and more (Microsoft Learn,
+ * mouse_event: Windows doubles a motion above MouseThreshold1 and doubles
+ * again above MouseThreshold2, "up to four times"). */
+#define LEASE_ACCEL_BUCKETS 6u
+struct lease_cursor_stats {
+    uint64_t start;
+    uint32_t warps, races, superseded, appended, refused, gets, records, motions;
+    uint32_t get_dx, get_dy, msg_dx, msg_dy;
+    uint32_t accel[LEASE_ACCEL_BUCKETS];
+};
+static struct lease_cursor_stats cur_window, cur_total;
+static uint32_t distance(int32_t a, int32_t b)
+{ int64_t d = (int64_t)a - b; return (uint32_t)(d < 0 ? -d : d > UINT32_MAX ? UINT32_MAX : d); }
+static void cursor_max(uint32_t *field, uint32_t value) { if (value > *field) *field = value; }
+static void cursor_record(bool final);
+static unsigned accel_bucket(int32_t raw, int32_t applied)
+{
+    uint64_t r = distance(raw, 0), a = distance(applied, 0);
+    return !a ? 0 : a < r ? 1 : a == r ? 2 : a < 2 * r ? 3 : a < 4 * r ? 4 : 5;
+}
 
 static void wake_work(void *arg)
 {
@@ -177,7 +232,12 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
          * delta first, then the scaled, clamped position to the captor. */
         if (lease.relative)
             push(CIUKI_INPUT_MOTION, 1, code == INPUT_X ? value : 0, code == INPUT_Y ? value : 0, tick);
+        int32_t before = code == INPUT_Y ? lease.pos.y : lease.pos.x;
         ptrack_apply(&lease.pos, code == INPUT_Y, value);
+        if (value) {   /* fx-wormsmouse: the multiplier this motion got */
+            unsigned b = accel_bucket(value, (code == INPUT_Y ? lease.pos.y : lease.pos.x) - before);
+            cur_window.accel[b]++; cur_total.accel[b]++; cur_window.motions++; cur_total.motions++;
+        }
         push(CIUKI_INPUT_MOTION, 0, client(lease.pos.x, lease.origin_x), client(lease.pos.y, lease.origin_y), tick);
         /* fx-gamecursor: a shown lease pointer follows the routed mouse. */
         if (pointer_track_route) pointer_track_route(lease.pos.x, lease.pos.y);
@@ -251,7 +311,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
                              "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
                              lease.holder, reason, lease.delivered, lease.lost, lease.cover,
                              latency_avg(&lat_total), lat_total.max_us, lat_total.over4, lat_total.renews);
-    if (reason) key_record();
+    if (reason) { key_record(); cursor_record(true); }
     if (!(s->flags & CIUKI_INPUT_LEASE_ARM)) {
         uint32_t f = irq_save();
         bool was = lease.armed, cover = lease.cover; uint32_t holder = lease.holder;
@@ -271,7 +331,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
                               "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
                               holder, s->delivered, s->lost, cover, latency_avg(&total), total.max_us, total.over4,
                               total.renews);
-        if (was) key_record();
+        if (was) { key_record(); cursor_record(true); }
         return 0;
     }
     if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP |
@@ -314,6 +374,8 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         lease.pos.x = s->x; lease.pos.y = s->y; lease.pos.rx = s->rx; lease.pos.ry = s->ry;
         lease.buttons = lease.read_buttons = s->buttons & 7u;
         lat_window = lat_total = (struct lease_latency){ .start = g_ticks };   /* fx-scperf */
+        cur_window = cur_total = (struct lease_cursor_stats){ .start = g_ticks };   /* fx-wormsmouse */
+        lease.warped = false;
     }
     /* fx-scperf: COVER (the target covers the leased screen) or a captured
      * route; a change of kind is a renewal like any other. */
@@ -358,6 +420,25 @@ static void latency_record(void)
          "over1ms=%u over4ms=%u over16ms=%u lost=%u", holder, cover, (unsigned long long)(g_ticks - w.start),
          w.records, w.reads, latency_avg(&w), w.max_us, w.over1, w.over4, w.over16, lost);
 }
+/* fx-wormsmouse: "[input] lease cursor" once per 2 s of the holder's reads
+ * and cursor calls, or the route's totals (final) at its disarm. */
+static void cursor_record(bool final)
+{
+    uint32_t f = irq_save();
+    struct lease_cursor_stats w = final ? cur_total : cur_window;
+    bool due = final ? (w.warps || w.gets || w.refused) :
+               (w.warps || w.gets || w.refused || w.motions) && g_ticks - w.start >= LEASE_LATENCY_WINDOW_MS;
+    uint32_t holder = lease.holder, speed = lease.pos.num;
+    if (due && !final) cur_window = (struct lease_cursor_stats){ .start = g_ticks };
+    irq_restore(f);
+    if (!due || !klog) return;
+    klog("[input] lease cursor holder=%u %s=%llu warps=%u races=%u superseded=%u appended=%u refused=%u gets=%u "
+         "get_max_dx=%u get_max_dy=%u records=%u msg_max_dx=%u msg_max_dy=%u speed=%u motions=%u "
+         "accel=x0:%u,lt1:%u,x1:%u,gt1:%u,x2:%u,x4:%u", holder, final ? "total_ms" : "window_ms",
+         (unsigned long long)(g_ticks - w.start), w.warps, w.races, w.superseded, w.appended, w.refused, w.gets,
+         w.get_dx, w.get_dy, w.records, w.msg_dx, w.msg_dy, speed, w.motions,
+         w.accel[0], w.accel[1], w.accel[2], w.accel[3], w.accel[4], w.accel[5]);
+}
 static int read_records(struct process *p, uint32_t events, uint32_t capacity, bool cover_only);
 int lease_input_read(struct process *p, uint32_t events, uint32_t capacity)
 { return read_records(p, events, capacity, false); }
@@ -388,6 +469,15 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
                 uint32_t mask = 1u << (e.code - 1);
                 if (e.value) lease.read_buttons |= mask; else lease.read_buttons &= ~mask;
             }
+            /* fx-wormsmouse: how far from the last SetCursorPos the position
+             * the program reads is (a recentring game's delta). */
+            if (e.type == CIUKI_INPUT_MOTION && !e.code && lease.warped) {
+                cur_window.records++; cur_total.records++;
+                cursor_max(&cur_window.msg_dx, distance(e.value, lease.warp_x));
+                cursor_max(&cur_window.msg_dy, distance(e.value2, lease.warp_y));
+                cursor_max(&cur_total.msg_dx, distance(e.value, lease.warp_x));
+                cursor_max(&cur_total.msg_dy, distance(e.value2, lease.warp_y));
+            }
         }
         irq_restore(f);
         if (!have) break;
@@ -413,6 +503,91 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
         uint32_t f = irq_save(); lat_window.reads++; lat_total.reads++; irq_restore(f);
         task_input_delivered(g_current);
         latency_record();
+        cursor_record(false);
     }
     return count ? (int)count : err ? err : -EAGAIN;
+}
+/* fx-wormsmouse: a warp to the route's client position (cx, cy). Called
+ * with interrupts off, armed. The position is clamped as motion is
+ * (ptrack_apply: screen, then the route clip); the remainders stay, as the
+ * desktop's DESK_V3_WARP keeps them. */
+static void warp_locked(int32_t cx, int32_t cy)
+{
+    int64_t scale = lease.scale ? lease.scale : 1u;
+    struct ptrack *t = &lease.pos;
+    t->x = ptrack_clamp((int64_t)lease.origin_x + (int64_t)cx * scale, 0, t->width - 1);
+    t->y = ptrack_clamp((int64_t)lease.origin_y + (int64_t)cy * scale, 0, t->height - 1);
+    if (t->clip) {
+        t->x = ptrack_clamp(t->x, t->clip_x, t->clip_x + t->clip_w - 1);
+        t->y = ptrack_clamp(t->y, t->clip_y, t->clip_y + t->clip_h - 1);
+    }
+    int32_t x = client(t->x, lease.origin_x), y = client(t->y, lease.origin_y);
+    /* Wine merge_mousemove: the unread position records after the last
+     * button or wheel record (with the raw DirectInput records between
+     * them, which a warp does not touch) take the new position. Without
+     * one, a position record is queued at it (set_cursor_pos). */
+    unsigned merged = 0, hardware = 0;
+    for (unsigned k = lease.count; k > 0; k--) {
+        struct ciuki_input_event *e = &lease.ring[(lease.head + k - 1) % LEASE_RING];
+        if (e->type != CIUKI_INPUT_MOTION) break;
+        if (e->code) continue;
+        e->value = x; e->value2 = y; merged++;
+        /* A race: a hardware motion queued since the previous warp (a
+         * record that warp queued or already merged is no race). */
+        if (!lease.warped || ptrack_after(e->sequence, lease.warp_sequence)) hardware++;
+    }
+    bool was_empty = !lease.count;
+    if (!merged) {
+        push(CIUKI_INPUT_MOTION, 0, x, y, g_ticks);
+        cur_window.appended++; cur_total.appended++;
+        if (was_empty) wake_locked();
+    }
+    lease.warp_sequence = lease.sequence;
+    if (hardware) {
+        cur_window.races++; cur_total.races++;
+        cur_window.superseded += hardware; cur_total.superseded += hardware;
+    }
+    cur_window.warps++; cur_total.warps++;
+    lease.warped = true; lease.warp_x = x; lease.warp_y = y;
+    /* fx-gamecursor: a shown lease pointer follows the routed position. */
+    if (pointer_track_route) pointer_track_route(t->x, t->y);
+}
+int lease_input_cursor(struct process *p, uint32_t address, uint32_t bytes)
+{
+    struct ciuki_input_lease_cursor c;
+    if (!p || bytes != sizeof(c)) return -EINVAL;
+    struct ua_pin pin;
+    int err = ua_pin(p->memory, &pin, address, bytes, true);
+    if (err) return err;
+    err = copy_from_user(&c, address, bytes);
+    if (!err && (c.size != sizeof(c) || (c.flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP))) err = -EINVAL;
+    if (!err) {
+        uint32_t f = irq_save();
+        if (!lease.armed || lease.holder != p->pid) err = -ENODEV;
+        else {
+            if (!(c.flags & CIUKI_INPUT_LEASE_CURSOR_WARP)) {
+                int32_t x = client(lease.pos.x, lease.origin_x), y = client(lease.pos.y, lease.origin_y);
+                cur_window.gets++; cur_total.gets++;
+                if (lease.warped) {
+                    cursor_max(&cur_window.get_dx, distance(x, lease.warp_x));
+                    cursor_max(&cur_window.get_dy, distance(y, lease.warp_y));
+                    cursor_max(&cur_total.get_dx, distance(x, lease.warp_x));
+                    cursor_max(&cur_total.get_dy, distance(y, lease.warp_y));
+                }
+            } else if (c.window != lease.window) {
+                err = -EAGAIN;   /* the program converted with another window's origin */
+                cur_window.refused++; cur_total.refused++;
+            } else warp_locked(c.x, c.y);
+            c.x = client(lease.pos.x, lease.origin_x); c.y = client(lease.pos.y, lease.origin_y);
+            c.window = lease.window; c.sequence = lease.sequence;
+        }
+        irq_restore(f);
+        if (!err || err == -EAGAIN) {
+            int copied = copy_to_user(address, &c, bytes);
+            if (copied) err = copied;
+        }
+    }
+    ua_unpin(p->memory, &pin);
+    if (err != -ENODEV && err != -EINVAL) cursor_record(false);
+    return err;
 }

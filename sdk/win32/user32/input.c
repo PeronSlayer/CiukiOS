@@ -1215,6 +1215,64 @@ void u32_input_window_destroyed(HWND h) {
   if (u32_input_exclusive == h) u32_input_exclusive = 0;
   if (clip_window == h) { clipped = 0; clip_window = 0; }
 }
+/* fx-wormsmouse: one cursor position. Windows 98 keeps a single system
+ * cursor position, which the mouse moves at interrupt time and SetCursorPos
+ * sets; GetCursorPos returns it (Microsoft Learn, GetCursorPos; GetMessagePos
+ * is the position of the last retrieved message). Wine 10.0: NtUserSetCursorPos
+ * is a synchronous server set_cursor request, whose set_cursor_pos sets the
+ * desktop's cursor and queues a WM_MOUSEMOVE at it (merged into the newest
+ * queued one, merge_mousemove); NtUserGetCursorPos reads that position.
+ * While the kernel routes this process's mouse (proc/lease_input.c) the
+ * route's position is that one position: SetCursorPos sets it in the
+ * kernel, in the route's own exclusion (the old DESK_V3_WARP reached only
+ * the desktop, which no longer moves the routed mouse: Worms Armageddon's
+ * recentring camera ran away, trial upd12t), and GetCursorPos reads it,
+ * unread motion included. Coordinates are the route window's surface
+ * coordinates, as its records carry them; a window the kernel no longer
+ * routes to answers EAGAIN with the current one, and the call is made once
+ * more. 0, or the kernel's negative errno (ENODEV: no route for this
+ * process). */
+static DWORD lease_cursor_window;
+static struct u32_window *lease_cursor_root(DWORD wire) {
+  for (UINT i = 0; wire && i < u32_window_end; i++)
+    if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
+        u32_windows[i].wire == wire)
+      return &u32_windows[i];
+  HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
+  return u32_root(u32_window(target));
+}
+static int lease_cursor(UINT flags, POINT *screen) {
+#ifndef CIUKI_INPUT_LEASE_CURSOR_FD
+  (void)flags;
+  (void)screen;
+  return -38; /* ENOSYS: an SDK without fx-wormsmouse */
+#else
+  if (!u32_display_leased())
+    return -19; /* ENODEV: no lease, no route */
+  for (UINT attempt = 0; attempt < 2; attempt++) {
+    struct u32_window *root = lease_cursor_root(lease_cursor_window);
+    POINT origin = root ? u32_surface_origin(root) : (POINT){0, 0};
+    struct ciuki_input_lease_cursor c = {.size = sizeof(c), .flags = flags};
+    if (flags) {
+      c.x = screen->x - origin.x;
+      c.y = screen->y - origin.y;
+      c.window = lease_cursor_window;
+    }
+    int r = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_CURSOR_FD, U32_PTR(&c),
+                                  sizeof(c));
+    if (r && r != -11 /* EAGAIN */)
+      return r;
+    lease_cursor_window = c.window;
+    if (r)
+      continue;
+    root = lease_cursor_root(c.window);
+    origin = root ? u32_surface_origin(root) : (POINT){0, 0};
+    *screen = (POINT){c.x + origin.x, c.y + origin.y};
+    return 0;
+  }
+  return -11;
+#endif
+}
 BOOL W32API SetCursorPos(int x, int y) {
   U32_GUARD;
   struct u32_window *w = u32_window(u32_foreground);
@@ -1230,6 +1288,15 @@ BOOL W32API SetCursorPos(int x, int y) {
     x = bounds.right - 1;
   if (y >= bounds.bottom)
     y = bounds.bottom - 1;
+  /* fx-wormsmouse: the routed mouse's position is the kernel's; the route
+   * queues the WM_MOUSEMOVE at the new position itself. The desktop's copy
+   * is read back when the route is renewed or disarmed (input.c
+   * lease_route_apply), as for every routed motion. */
+  POINT at = {x, y};
+  if (!lease_cursor(CIUKI_INPUT_LEASE_CURSOR_WARP, &at)) {
+    u32_pointer = at;
+    return 1;
+  }
   POINT p = {x, y};
   ScreenToClient(w->handle, &p);
   uint8_t b[8];
@@ -1238,12 +1305,20 @@ BOOL W32API SetCursorPos(int x, int y) {
   if (!u32_wire(w, DESK_V3_WARP, b, 8, -1))
     return 0;
   u32_pointer = (POINT){x, y};
+  /* fx-wormsmouse: the mouse move at the new position (desktop.c). */
+  struct u32_window *root = u32_capture ? u32_root(u32_window(u32_capture)) : u32_root(w);
+  u32_pointer_warp_event(root, u32_pointer);
   return 1;
 }
 BOOL W32API GetCursorPos(POINT *p) {
   U32_GUARD;
   if (!p)
     return u32_fail(87);
+  POINT at;
+  if (!lease_cursor(0, &at)) { /* fx-wormsmouse: the routed position, now */
+    *p = at;
+    return 1;
+  }
   *p = u32_pointer;
   return 1;
 }

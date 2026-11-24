@@ -890,6 +890,63 @@ static void deferred_drain(struct u32_thread *t) {
     event_dispatch(&packet, 1);
   }
 }
+/* fx-wormsmouse: SetCursorPos on the desktop's path, as Wine 10.0's
+ * set_cursor_pos: a WM_MOUSEMOVE at the new position, merged into the newest
+ * queued one (server/queue.c merge_mousemove). The desktop applied the warp
+ * in its own order, but the motion it sent before the warp can still wait in
+ * this thread's pending events (held while the request waited, win16fix
+ * mouse_held); delivered after the call, each carried the old origin (a
+ * recentring game counted the motion before the recentre twice). The newest
+ * pending input event, when it is a position, takes the new position;
+ * otherwise a position event at it is queued behind the pending events, so
+ * it keeps their order. Without a capture only a point over ROOT's window
+ * queues one (the window under the point gets Wine's message; another
+ * program's window is the desktop's business). The kernel's merge of a
+ * WM_MOUSEMOVE still queued (proc/win32/message.c merge_mousemove) does the
+ * rest. */
+void u32_pointer_warp_event(struct u32_window *root, POINT screen) {
+  struct u32_thread *t = root ? u32_existing_thread(root->tid) : 0;
+  if (!t || !root->wire || !root->generation || root->destroying)
+    return;
+  struct u32_pending_event *last = 0;
+  for (struct u32_pending_event *e = t->events; e; e = e->next)
+    if (input_packet(&e->packet)) last = e;
+  if (last && last->packet.opcode == DESK_MOTION && last->packet.event.type == CIUKI_INPUT_MOTION) {
+    struct u32_window *w = event_window(&last->packet);
+    if (w) {
+      POINT origin = u32_surface_origin(w);
+      last->packet.event.value = screen.x - origin.x;
+      last->packet.event.value2 = screen.y - origin.y;
+      return;
+    }
+  }
+  RECT r;
+  if (!u32_capture && (!GetWindowRect(root->handle, &r) || !PtInRect(&r, screen)))
+    return;
+  if (t->event_count >= 256u)
+    return;
+  struct u32_pending_event *e = u32_alloc(sizeof(*e));
+  if (!e)
+    return;
+  w32_fill(e, 0, sizeof(*e));
+  POINT origin = u32_surface_origin(root);
+  e->packet.opcode = DESK_MOTION;
+  e->packet.window_id = root->wire;
+  e->packet.generation = root->generation;
+  e->packet.event.type = CIUKI_INPUT_MOTION;
+  e->packet.event.value = screen.x - origin.x;
+  e->packet.event.value2 = screen.y - origin.y;
+  e->packet.event.monotonic_ns = (uint64_t)u32_ticks() * 1000000u;
+  if (t->events_tail)
+    t->events_tail->next = e;
+  else
+    t->events = e;
+  t->events_tail = e;
+  t->event_count++;
+  struct ciuki_w32_message_args a = {.action = W32_MSG_MARK, .tid = t->id, .bits = QS_POSTMESSAGE,
+                                     .message = {.wparam = QS_POSTMESSAGE}};
+  u32_message(&a);
+}
 static void restore_shell(void) {
   if (!shell_pending || recovering) return;
   shell_pending=0; /* one attempt per publication; a failed connection never starts polling */

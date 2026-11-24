@@ -528,6 +528,8 @@ void u32_handle_retired(HWND h);     /* fx-wormsplay: a handle this process dest
 BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
+/* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c). */
+void u32_pointer_warp_event(struct u32_window *root, POINT screen);
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);

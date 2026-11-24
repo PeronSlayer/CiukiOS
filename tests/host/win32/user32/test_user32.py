@@ -178,6 +178,10 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, indexed scanout: ',output)
         self.assertIn('TRACE fx-wormsmatch DirectX2D presentation, converting scanout: ',output)
         self.assertIn('PASS fx-wormsmatch GetUpdateRect/GetUpdateRgn of a covered window: empty',output)
+        # fx-wormsmouse (trial upd12t): SetCursorPos/GetCursorPos on the kernel's mouse route, desktop-path supersede.
+        self.assertIn('PASS fx-wormsmouse USER routed SetCursorPos:',output)
+        self.assertIn('PASS fx-wormsmouse USER: raced moves superseded, GetCursorPos reads the routed position',output)
+        self.assertIn('PASS fx-wormsmouse USER desktop path:',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

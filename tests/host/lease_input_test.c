@@ -51,11 +51,22 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin) { (void)u; (void)pin; }
 #define USER_BASE 0x10000u
 static struct ciuki_input_event user_events[CIUKI_INPUT_READ_MAX];
 static bool copy_fail;
+/* fx-wormsmouse: the holder's cursor record (CIUKI_INPUT_LEASE_CURSOR_FD). */
+#define CURSOR_BASE 0x40000u
+static struct ciuki_input_lease_cursor user_cursor;
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
     if (copy_fail) return -EFAULT;
+    if (dst == CURSOR_BASE && bytes == sizeof(user_cursor)) { memcpy(&user_cursor, src, bytes); return 0; }
     CHECK(dst >= USER_BASE && dst + bytes <= USER_BASE + sizeof(user_events));
     memcpy((uint8_t *)user_events + (dst - USER_BASE), src, bytes);
+    return 0;
+}
+int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
+{
+    if (copy_fail) return -EFAULT;
+    CHECK(src == CURSOR_BASE && bytes == sizeof(user_cursor));
+    memcpy(dst, &user_cursor, bytes);
     return 0;
 }
 void task_input_delivered(struct task *t) { (void)t; delivered_tasks++; }
@@ -583,6 +594,207 @@ static void test_cover_route(void)
     printf("lease input: PASS fx-scperf (COVER route: window stamp, cover-only read, renewals, status wake, latency and disarm records, DOS full screen refused)\n");
 }
 
+
+/* fx-wormsmouse: Worms Armageddon's mouse look on the routed mouse.
+ * wa.exe's game window procedure (0x48b060): a WM_MOUSEMOVE at the centre is
+ * ignored; any other adds lParam minus the centre to the camera and calls
+ * SetCursorPos(centre). USER posts one WM_MOUSEMOVE per routed position
+ * record and the Win32 queue merges consecutive ones (merge_mousemove), so a
+ * batch of records read together is one message at the last position. The
+ * old USER sent SetCursorPos to the desktop only (DESK_V3_WARP), which the
+ * routed mouse never sees: `fixed` false is that path, true is USER's call
+ * on CIUKI_INPUT_LEASE_CURSOR_FD. */
+struct wa_game {
+    int32_t cx, cy;
+    int64_t camera_x, camera_y;
+    unsigned messages, ignored, recentres;
+    uint32_t max_delta;
+    bool fixed;
+};
+static int cursor_call(uint32_t flags, int32_t x, int32_t y, uint32_t window)
+{
+    user_cursor = (struct ciuki_input_lease_cursor){ .size = sizeof(user_cursor), .flags = flags,
+        .x = x, .y = y, .window = window };
+    return lease_input_cursor(&game_proc, CURSOR_BASE, sizeof(user_cursor));
+}
+static void wa_mousemove(struct wa_game *g, int32_t x, int32_t y)
+{
+    g->messages++;
+    if (x == g->cx && y == g->cy) { g->ignored++; return; }
+    int32_t dx = x - g->cx, dy = y - g->cy;
+    g->camera_x += dx; g->camera_y += dy;
+    uint32_t d = distance(dx, 0) > distance(dy, 0) ? distance(dx, 0) : distance(dy, 0);
+    if (d > g->max_delta) g->max_delta = d;
+    g->recentres++;
+    if (g->fixed) CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, g->cx, g->cy, lease.window));
+}
+/* One pump: read what the route has, merge consecutive positions, deliver.
+ * between(): hardware motion that arrives while the game handles the first
+ * message (after the read, before its SetCursorPos). */
+static void wa_pump(struct wa_game *g, void (*between)(void))
+{
+    int n = read_lease(&game_proc);
+    if (n <= 0) return;
+    bool pending = false; int32_t px = 0, py = 0;
+    for (int k = 0; k < n; k++) {
+        const struct ciuki_input_event *e = &user_events[k];
+        if (e->type == CIUKI_INPUT_MOTION && !e->code) { pending = true; px = e->value; py = e->value2; continue; }
+        if (e->type == CIUKI_INPUT_MOTION) continue;   /* DirectInput's raw copy */
+        if (pending) { wa_mousemove(g, px, py); pending = false; }
+    }
+    if (pending) {
+        if (between) {   /* the game still handles the message: the hand moves on */
+            g->messages++;
+            int32_t dx = px - g->cx, dy = py - g->cy;
+            if (dx || dy) {
+                g->camera_x += dx; g->camera_y += dy;
+                uint32_t d = distance(dx, 0) > distance(dy, 0) ? distance(dx, 0) : distance(dy, 0);
+                if (d > g->max_delta) g->max_delta = d;
+                between();
+                g->recentres++;
+                if (g->fixed) CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, g->cx, g->cy, lease.window));
+            } else g->ignored++;
+        } else wa_mousemove(g, px, py);
+    }
+}
+static void wa_arm(struct wa_game *g, bool fixed, uint32_t speed)
+{
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    lease_held = true; copy_fail = false; g_ticks = 50000;
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 46, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    other_proc = (struct process){ .pid = 30, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    /* upd12t: a captured route on the 640x480 lease, speed 8, window 5. */
+    struct ciuki_input_lease s = { .size = sizeof(s), .flags = CIUKI_INPUT_LEASE_ARM, .holder = game_proc.pid,
+        .x = 320, .y = 240, .width = 640, .height = 480, .speed = speed, .scale = 1, .window = 5 };
+    CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_ARM));
+    *g = (struct wa_game){ .cx = 320, .cy = 240, .fixed = fixed };
+    if (fixed) CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 320, 240, 5));   /* the game's start (0x48b2a6) */
+}
+static void race_packet(void) { packet(5, 0, false); }
+static void test_wormsmouse(void)
+{
+    struct wa_game g;
+    /* 1. The trial's defect, on the production route: a steady hand moving
+     * right 2 counts a packet, each message handled before the next packet.
+     * The route never recentres, so every message carries the whole way
+     * from the centre: 2, 4, 6 ... per message, clamped at the screen edge. */
+    wa_arm(&g, false, 8);
+    for (unsigned i = 0; i < 40; i++) { packet(2, 0, false); wa_pump(&g, 0); }
+    CHECK(g.camera_x == 2 * (40 * 41 / 2) && g.max_delta == 80 && lease.pos.x == 400);
+    for (unsigned i = 0; i < 40; i++) { packet(40, 0, false); wa_pump(&g, 0); }
+    CHECK(g.max_delta == 319 && lease.pos.x == 639);                  /* fast hand: the camera jumps by the edge */
+    int64_t legacy_camera = g.camera_x; uint32_t legacy_max = g.max_delta;
+    (void)desktop_disarm();
+
+    /* 2. Fixed: SetCursorPos reaches the route. The same steady hand moves the
+     * camera exactly as far as the mouse moved, 2 counts a message. */
+    wa_arm(&g, true, 8);
+    for (unsigned i = 0; i < 40; i++) { packet(2, 0, false); wa_pump(&g, 0); }
+    CHECK(g.camera_x == 80 && g.camera_y == 0 && g.max_delta == 2);
+    for (unsigned i = 0; i < 40; i++) { packet(40, -3, false); wa_pump(&g, 0); }
+    CHECK(g.camera_x == 80 + 1600 && g.camera_y == 120 && g.max_delta == 40 && lease.pos.x == 320);
+    /* Bursts: several packets before the game reads (a slow frame) are one
+     * merged message with their sum, never more. */
+    for (unsigned i = 0; i < 10; i++) { for (unsigned j = 0; j < 4; j++) packet(-7, 2, false); wa_pump(&g, 0); }
+    CHECK(g.camera_x == 1680 - 280 && g.camera_y == 120 - 80 && g.max_delta == 40);
+    /* The recentres' own position records (none merged: the ring was empty)
+     * are messages at the centre, which the game ignores. */
+    wa_pump(&g, 0);
+    CHECK(cur_total.appended == cur_total.warps && !cur_total.races && g.ignored > 0);
+    /* Every hardware motion was scaled 1:1 at speed 8 (no 2x/4x jumps). */
+    CHECK(cur_total.accel[2] == cur_total.motions && cur_total.motions == 40 + 80 + 80 &&
+          !cur_total.accel[3] && !cur_total.accel[4] && !cur_total.accel[5]);
+    CHECK(route_x == 320 && route_y == 240);                           /* the hardware pointer follows the warp */
+    (void)desktop_disarm();
+    const char *total = test_log_find("[input] lease cursor");
+    printf("lease input: fx-wormsmouse game total record: %s\n", total);
+    CHECK(strstr(total, "[input] lease cursor holder=46 total_ms=0 warps=91 races=0 superseded=0 appended=91 refused=0 ") &&
+          strstr(total, " msg_max_dx=40 msg_max_dy=8 speed=8 motions=200 accel=x0:0,lt1:0,x1:200,gt1:0,x2:0,x4:0"));
+    printf("lease input: PASS fx-wormsmouse loop (legacy route: camera %lld for 1680 counts of hand motion, max %u a message; "
+           "fixed: exact camera, max 40)\n", (long long)legacy_camera, legacy_max);
+
+    /* 3. The recentre race: motion that arrives after the game read its
+     * message and before its SetCursorPos was computed from the old origin.
+     * Without the merge it would be delivered after the recentre with the
+     * old origin: the camera would count the first motion twice. The warp
+     * gives it the new position (Wine merge_mousemove): never an overcount. */
+    wa_arm(&g, true, 8);
+    int64_t hand = 0;
+    for (unsigned i = 0; i < 20; i++) { packet(3, 0, false); hand += 3; wa_pump(&g, race_packet); hand += 5; }
+    wa_pump(&g, 0);
+    CHECK(cur_total.races == 20 && cur_total.superseded == 20);
+    CHECK(g.camera_x == 20 * 3 && g.camera_x <= hand && g.max_delta == 3);   /* 5-count raced moves dropped, as Wine does */
+    (void)desktop_disarm();
+    /* The same race on the old path: the raced record carries 3 + 5 and the
+     * route's drift: an overcount every time. */
+    wa_arm(&g, false, 8);
+    hand = 0;
+    for (unsigned i = 0; i < 5; i++) { packet(3, 0, false); hand += 3; wa_pump(&g, race_packet); hand += 5; }
+    wa_pump(&g, 0);
+    CHECK(g.camera_x > hand);
+    (void)desktop_disarm();
+
+    /* 4. The call itself: GetCursorPos reads the current position (unread
+     * motion included), SetCursorPos clamps as motion does, a button ends
+     * the merge, DirectInput's raw records stay, the window must match. */
+    reset_native(); lease_input_disarm("reset"); drain_native(); g_ticks = 90000;
+    struct ciuki_input_lease s = { .size = sizeof(s), .flags = CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE |
+        CIUKI_INPUT_LEASE_CLIP, .holder = game_proc.pid, .x = 140, .y = 90, .width = 800, .height = 600, .speed = 8,
+        .clip_x = 100, .clip_y = 50, .clip_w = 400, .clip_h = 300, .origin_x = 100, .origin_y = 50, .scale = 2,
+        .window = 9 };
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(cursor_call(0, 0, 0, 0) == 0 && user_cursor.x == 20 && user_cursor.y == 20 && user_cursor.window == 9);
+    packet(4, 0, false);                                               /* unread: GetCursorPos already sees it */
+    CHECK(cursor_call(0, 0, 0, 0) == 0 && user_cursor.x == 22 && lease.count == 2);
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 10, 10, 8) == -EAGAIN && user_cursor.window == 9 &&
+          user_cursor.x == 22 && lease.pos.x == 144);                  /* another window's origin: nothing changes */
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 10, 10, 9) == 0 && user_cursor.x == 10 && user_cursor.y == 10 &&
+          lease.pos.x == 120 && lease.pos.y == 70 && lease.count == 2);
+    CHECK(lease.ring[lease.head].code == 1 && lease.ring[lease.head].value == 4);   /* the raw delta stays */
+    CHECK(lease.ring[(lease.head + 1) % LEASE_RING].code == 0 && lease.ring[(lease.head + 1) % LEASE_RING].value == 10);
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 900, -5, 9) == 0 &&
+          lease.pos.x == 499 && lease.pos.y == 50 && user_cursor.x == 199 && user_cursor.y == 0);   /* clip */
+    packet(0, 0, true);                                                /* a press: the merge stops at it */
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 50, 60, 9) == 0 && lease.count == 4);
+    CHECK(lease.ring[(lease.head + 1) % LEASE_RING].value == 199);    /* before the press: history */
+    CHECK(lease.ring[(lease.head + 3) % LEASE_RING].type == CIUKI_INPUT_MOTION &&
+          lease.ring[(lease.head + 3) % LEASE_RING].value == 50 && lease.ring[(lease.head + 3) % LEASE_RING].value2 == 60);
+    /* A second SetCursorPos before the game read the first one's record:
+     * that record takes the new position; no race, no second record. */
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 60, 70, 9) == 0 && lease.count == 4 &&
+          lease.ring[(lease.head + 3) % LEASE_RING].value == 60 && lease.ring[(lease.head + 3) % LEASE_RING].value2 == 70);
+    user_cursor.size = 4;
+    CHECK(lease_input_cursor(&game_proc, CURSOR_BASE, sizeof(user_cursor)) == -EINVAL);
+    CHECK(cursor_call(4u, 0, 0, 9) == -EINVAL);
+    CHECK(lease_input_cursor(&game_proc, CURSOR_BASE, 8) == -EINVAL);
+    user_cursor = (struct ciuki_input_lease_cursor){ .size = sizeof(user_cursor) };
+    CHECK(lease_input_cursor(&other_proc, CURSOR_BASE, sizeof(user_cursor)) == -ENODEV);
+    /* 2 s of calls: one cursor record per window. */
+    g_ticks += LEASE_LATENCY_WINDOW_MS;
+    CHECK(cursor_call(0, 0, 0, 0) == 0);
+    const char *line = test_log_find("[input] lease cursor");
+    if (!strstr(line, "[input] lease cursor holder=46 window_ms=2000 warps=4 races=1 superseded=1 appended=1 refused=1 gets=3 ") ||
+        !strstr(line, " speed=8 motions=1 accel=x0:0,lt1:0,x1:1,gt1:0,x2:0,x4:0")) printf("cursor record: %s\n", line);
+    CHECK(strstr(line, "[input] lease cursor holder=46 window_ms=2000 warps=4 races=1 superseded=1 appended=1 refused=1 gets=3 ") &&
+          strstr(line, " speed=8 motions=1 accel=x0:0,lt1:0,x1:1,gt1:0,x2:0,x4:0"));
+    printf("lease input: fx-wormsmouse window record: %s\n", line);
+    /* The disarm: the route's totals. */
+    (void)desktop_disarm();
+    line = test_log_find("[input] lease cursor");
+    printf("lease input: fx-wormsmouse total record: %s\n", line);
+    CHECK(strstr(line, "[input] lease cursor holder=46 total_ms=") && strstr(line, " warps=4 races=1 superseded=1 "));
+    CHECK(cursor_call(0, 0, 0, 0) == -ENODEV);                         /* disarmed: USER uses its own position */
+
+    /* 5. The ballistics histogram: a speed numerator of 16 is a linear 2x;
+     * the edge clamp shows as below 1x, then as no motion at all. */
+    wa_arm(&g, false, 16);
+    packet(3, 0, false); packet(127, 0, false); packet(100, 0, false); packet(10, 0, false);
+    CHECK(cur_total.accel[4] == 2 && cur_total.accel[1] == 1 && cur_total.accel[0] == 1 && lease.pos.x == 639);
+    (void)desktop_disarm(); drain_native();
+    printf("lease input: PASS fx-wormsmouse race and call (raced moves superseded, GetCursorPos current, clamp/clip/scale, "
+           "merge stops at a press, raw deltas kept, window check, cursor and total records, ballistics histogram)\n");
+}
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -593,6 +805,7 @@ int main(void)
     test_merge();
     test_native_provider_lease();
     test_gamekeys_lease();
+    test_wormsmouse();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

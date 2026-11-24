@@ -24,4 +24,8 @@ bool lease_input_cover(const struct process *p);
 /* fx-scperf: the read of CIUKI_INPUT_LEASE_COVER_FD: records only while the
  * route is a COVER route, -ENODEV otherwise. */
 int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity);
+/* fx-wormsmouse: the holder's GetCursorPos/SetCursorPos on the routed
+ * position (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_CURSOR_FD, record
+ * struct ciuki_input_lease_cursor at address, bytes its size). */
+int lease_input_cursor(struct process *p, uint32_t address, uint32_t bytes);
 #endif

@@ -626,7 +626,54 @@ static const volatile struct ciuki_w32_queue_status *fixture_queue_status(void) 
   return s;
 }
 static void lease_race_press(void);
+/* fx-wormsmouse: the kernel route's cursor position for
+ * CIUKI_INPUT_LEASE_CURSOR_FD, as proc/lease_input.c lease_input_cursor
+ * keeps it (lease_input_test.c runs the production one): one position in
+ * the route window's surface coordinates, moved by routed motion and set by
+ * a WARP naming the route's window; the unread position records after the
+ * last button take the new position, else one is queued at it. */
+static BOOL route_armed, route_refuse;
+static int32_t route_x, route_y, route_w = 640, route_h = 480;
+static DWORD route_window;
+static UINT route_warps, route_gets, route_refused, route_superseded, route_appended;
+static int32_t route_clamp(int32_t v, int32_t hi) { return v < 0 ? 0 : v > hi ? hi : v; }
+static void route_motion(int32_t dx, int32_t dy) {
+  route_x = route_clamp(route_x + dx, route_w - 1);
+  route_y = route_clamp(route_y + dy, route_h - 1);
+  CHECK(lease_queued < 16);
+  lease_queue[lease_queued++] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = route_x,
+      .value2 = route_y, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = route_window};
+}
+static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) {
+  if (!route_armed || route_refuse) return (DWORD)-19;
+  if (bytes != sizeof(*c) || c->size != sizeof(*c) || (c->flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP)) return (DWORD)-22;
+  DWORD r = 0;
+  if (!c->flags) route_gets++;
+  else if (c->window != route_window) { route_refused++; r = (DWORD)-11; }
+  else {
+    route_warps++;
+    route_x = route_clamp(c->x, route_w - 1);
+    route_y = route_clamp(c->y, route_h - 1);
+    UINT merged = 0;
+    for (UINT k = lease_queued; k > 0; k--) {
+      struct ciuki_input_event *e = &lease_queue[k - 1];
+      if (e->type != CIUKI_INPUT_MOTION) break;
+      if (!e->code) { e->value = route_x; e->value2 = route_y; merged++; }
+    }
+    route_superseded += merged;
+    if (!merged) {
+      CHECK(lease_queued < 16);
+      route_appended++;
+      lease_queue[lease_queued++] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = route_x,
+          .value2 = route_y, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = route_window};
+    }
+  }
+  c->x = route_x; c->y = route_y; c->window = route_window; c->sequence = 0;
+  return r;
+}
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_CURSOR_FD)
+    return route_cursor_call((struct ciuki_input_lease_cursor *)(uintptr_t)b, c);
   /* fx-scperf: the cover-only read answers -ENODEV unless the route is a COVER route. */
   if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_COVER_FD && !lease_cover) {
     lease_reads++;
@@ -6139,6 +6186,7 @@ HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
 #include "wormsmatch_test.inc" /* fx-wormsmatch */
+#include "wormsmouse_test.inc" /* fx-wormsmouse */
 static HWND dd_window, dd_cover;
 /* fx-alttab: StarCraft's and Worms Armageddon's shape: the exclusive
  * window is a full-screen WS_POPUP that leases the mode itself. */
@@ -6788,6 +6836,7 @@ static void test_production_gdi(void) {
   }
   test_wormsplay(); /* fx-wormsplay */
   test_wormsmatch(); /* fx-wormsmatch */
+  test_wormsmouse(); /* fx-wormsmouse */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif

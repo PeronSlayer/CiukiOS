@@ -5210,6 +5210,36 @@ struct ciuki_input_lease {
     uint32_t window;
 };
 _Static_assert(sizeof(struct ciuki_input_lease)==84,"input lease size");
+/* fx-wormsmouse: the routed pointer's position for USER's GetCursorPos and
+ * SetCursorPos while INPUT_LEASE_ROUTE carries the holder's mouse (Windows
+ * 98 keeps one system cursor position that the mouse moves at interrupt
+ * time and SetCursorPos sets; Wine 10.0 server/queue.c set_cursor_pos and
+ * win32u/input.c NtUserGetCursorPos read and set that one position).
+ * CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_CURSOR_FD, ecx the record, edx
+ * its size; only the holder of the armed route (-ENODEV otherwise). x/y are
+ * the client position of the route's window, as MOTION code 0 records carry
+ * it; window the route's window id (the records' generation field). Without
+ * flags the call reads the position. Flag WARP sets it, clamped as motion is
+ * (screen and route clip), in the same exclusion as the routed motion, so
+ * every motion after the call starts from the new position; the unread
+ * MOTION code 0 records after the ring's last button or wheel record take
+ * the new position (Wine merge_message: the queued WM_MOUSEMOVE takes the
+ * position of the cursor change); without one, a MOTION code 0 record at the
+ * new position is queued (Wine set_cursor_pos queues a WM_MOUSEMOVE there).
+ * Raw MOTION code 1 records are never changed. A WARP whose window is not the route's
+ * window answers -EAGAIN and changes nothing. Every call returns the current
+ * position, window and route sequence in the record, also with -EAGAIN. */
+#define CIUKI_INPUT_LEASE_CURSOR_FD (-4)
+#define CIUKI_INPUT_LEASE_CURSOR_WARP 1u
+struct ciuki_input_lease_cursor {
+    uint32_t size;
+    uint32_t flags;
+    int32_t x;
+    int32_t y;
+    uint32_t window;
+    uint32_t sequence;
+};
+_Static_assert(sizeof(struct ciuki_input_lease_cursor)==24,"input lease cursor size");
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;
