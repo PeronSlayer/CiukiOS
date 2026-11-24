@@ -10,7 +10,10 @@
  *   connect <flags> <port> <user|-> <password|-> <phone|->
  *   wait <state> <ms>         state 0..4 (OFFLINE..FAILED), prints STATE
  *   tcp <ipv4> <port> <bytes> outbound TCP echo check through the link
- *   disconnect | drop | status | quit
+ *   disconnect | drop | status | stats | quit
+ * stats prints lwIP's IP/TCP checksum and drop counters and TCP
+ * retransmissions (fx-pppqual round 2: a VJ header rebuilt wrongly by
+ * either side shows up as a checksum error at the receiver).
  * A TCP echo service listens on port 7 for the peer's inbound checks.
  * PPPQUAL_TRACE=1 prints every serial transfer on stderr (diagnosis).
  * SPDX-License-Identifier: MIT */
@@ -27,6 +30,7 @@
 #include "lwip/api.h"
 #include "lwip/netif.h"
 #include "lwip/ip4.h"
+#include "lwip/stats.h"
 #include "../../../src/kernel/net/lwip/workspace.h"
 #include "../../../src/kernel/net/lwip/dialup.h"
 int line_io(int,void *,unsigned,int);void line_nonblock(int);int tun_open(const char *);int tun_read(int,void *,unsigned,int);
@@ -199,6 +203,12 @@ int main(int argc,char **argv)
             int e=net_dialup_control(CIUKI_DUN_DISCONNECT,&r,&owner);char m[64];
             if(e)snprintf(m,sizeof(m),"ERR %s %d",words[0],e);else snprintf(m,sizeof(m),"DONE %s",words[0]);say(m);
         } else if(!strcmp(words[0],"status")) {struct ciuki_dialup r=get(vpn_flag);print_state("STATE",&r);say("DONE status");}
+        else if(!strcmp(words[0],"stats")) {
+            char m[200];
+            snprintf(m,sizeof(m),"STATS ip_chkerr=%u ip_drop=%u tcp_chkerr=%u tcp_drop=%u tcp_rexmit=%u",(unsigned)lwip_stats.ip.chkerr,
+                     (unsigned)lwip_stats.ip.drop,(unsigned)lwip_stats.tcp.chkerr,(unsigned)lwip_stats.tcp.drop,(unsigned)lwip_stats.mib2.tcpretranssegs);
+            say(m);say("DONE stats");
+        }
         else if(!strcmp(words[0],"quit")) {say("DONE quit");break;}
         else say("ERR command");
     }

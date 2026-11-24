@@ -49,6 +49,9 @@ struct pbuf;
 int ciuki_nbt_input(struct pbuf *, struct netif *) __attribute__((weak));
 struct ip4_addr;
 struct netif *ciuki_ip4_route(const struct ip4_addr *) __attribute__((weak));
+/* fx-pppqual round 2: the name a CiukiOS PPP server (Dial-Up Server, Direct
+ * Cable Connection host) sends in its CHAP/MS-CHAP Challenge (dialup.c). */
+const char *ciuki_ppp_our_name(const void *) __attribute__((weak));
 struct pbuf;
 void ciuki_stack_dhcp_begin(struct netif *);
 void ciuki_stack_dhcp_commit(struct netif *);

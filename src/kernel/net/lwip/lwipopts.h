@@ -22,6 +22,12 @@
 #define PPPOS_SUPPORT 1
 #define LWIP_PPP_API 1
 #define PPP_NOTIFY_PHASE 1
+/* fx-pppqual round 2: the CHAP Name field of the server's Challenge (RFC 1994
+ * 4.1, "the identification of the system transmitting the packet") is the
+ * configured computer name, as the Windows 98 Dial-Up Server and Direct Cable
+ * Connection host send it, not upstream's constant "lwIP". Expanded only in
+ * auth.c link_established (chap_auth_peer), where pcb is in scope. */
+#define PPP_OUR_NAME (ciuki_ppp_our_name ? ciuki_ppp_our_name(pcb) : "lwIP")
 #define PAP_SUPPORT 1
 #define CHAP_SUPPORT 1
 #define MSCHAP_SUPPORT 1

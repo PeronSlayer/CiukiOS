@@ -2780,6 +2780,11 @@ refuses PAP, "Require encrypted password"), and after each call hangs up
 is connected the state stays DIALING ("Monitoring"). Administrators only.
 DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
 User") and keeps the server answering.
+fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+PPP Network phase (Terminate-Request, Disconnect User).
 
 ```c
 #define CIUKI_DUN_ANSWER 128u

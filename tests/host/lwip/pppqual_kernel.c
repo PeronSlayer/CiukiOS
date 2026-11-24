@@ -22,12 +22,20 @@
  *    rekeying of ppp_mppe.c (stateless and stateful, 40/128-bit). Deflate and
  *    BSD-Compress are accepted as allocatable (they are modules in the host
  *    kernel), so pppd offers them as on a real Linux server; a peer that
- *    accepted one would be reported (no data path for them here).
+ *    accepted one would be reported (no data path for them here);
+ *  - PPPIOCSMAXCID allocates Van Jacobson TCP/IP header compression state
+ *    (fx-pppqual round 2): an RFC 1144 compressor and decompressor written
+ *    from RFC 1144 (sections 3.2, 4.2 and appendix A) and the Linux slhc.c
+ *    behaviour, used as ppp_generic uses slhc: on transmit VJ runs before
+ *    MPPE while SC_COMP_TCP is set (SC_NO_TCP_CCID forbids connection-number
+ *    compression); on receive VJ runs after MPPE; a bad FCS or an MPPE
+ *    error tosses the decompressor until a frame carries the C bit (RFC 1144
+ *    section 4.2, slhc_toss).
  *
  * The protocol peer under test remains pppd's own code; this file is the
- * transport underneath it. Primary sources: RFC 1661, RFC 1662, RFC 3078,
- * RFC 3079; Linux drivers/net/ppp/ppp_async.c, ppp_generic.c, ppp_mppe.c and
- * include/uapi/linux/ppp-ioctl.h. Log: $PPPQUAL_SHIM_LOG.
+ * transport underneath it. Primary sources: RFC 1144, RFC 1661, RFC 1662,
+ * RFC 3078, RFC 3079; Linux drivers/net/ppp/ppp_async.c, ppp_generic.c, ppp_mppe.c and
+ * drivers/net/slip/slhc.c and include/uapi/linux/ppp-ioctl.h. Log: $PPPQUAL_SHIM_LOG.
  * SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #define OPENSSL_SUPPRESS_DEPRECATED
@@ -58,6 +66,7 @@
 #define MAXFD 1024
 #define FRAME 4096
 
+#include "pppqual_vj.h"
 struct mppe {
     int alloc,run,keylen,stateful,discard;
     unsigned ccount;
@@ -73,13 +82,16 @@ static struct {
     uint32_t flags,raccm,xaccm[8];
     int mru,ip_pass;
     struct mppe x,r;
+    struct vj vj;
     int deflate_alloc[2];
     uint8_t in[FRAME];
     int in_len,escaped,toss;
     unsigned long counts[16];
 } k={.lock=PTHREAD_MUTEX_INITIALIZER,.tty=-1,.chan=-1,.chan_k=-1,.unit=-1,.unit_k=-1,.tun=-1};
-enum { RX_LCP,TX_LCP,RX_IP,TX_IP,RX_MPPE,TX_MPPE,RX_BAD_FCS,RX_NCP,TX_NCP,DROP_IP,RX_VJ,COMP_OTHER };
-static const char *count_name[]={"rx_ctl","tx_ctl","rx_ip","tx_ip","rx_mppe","tx_mppe","rx_bad_fcs","rx_ncp","tx_ncp","drop_ip","rx_vj","comp_other"};
+enum { RX_LCP,TX_LCP,RX_IP,TX_IP,RX_MPPE,TX_MPPE,RX_BAD_FCS,RX_NCP,TX_NCP,DROP_IP,RX_VJ,COMP_OTHER,
+       RX_VJC,RX_VJU,TX_VJC,TX_VJU,VJ_ERR,VJ_TOSSED };
+static const char *count_name[]={"rx_ctl","tx_ctl","rx_ip","tx_ip","rx_mppe","tx_mppe","rx_bad_fcs","rx_ncp","tx_ncp","drop_ip","rx_vj","comp_other",
+                                 "rx_vjc","rx_vju","tx_vjc","tx_vju","vj_err","vj_tossed"};
 
 static int (*real_open)(const char *,int,...);
 static int (*real_close)(int);
@@ -104,7 +116,7 @@ static void count(int i)
 {
     k.counts[i]++;
     /* The summary line is rewritten as counters change; the last one wins. */
-    char s[400];int at=0;
+    char s[600];int at=0;
     for(unsigned j=0;j<sizeof(count_name)/sizeof(*count_name);j++)at+=snprintf(s+at,sizeof(s)-(size_t)at,"%s=%lu ",count_name[j],k.counts[j]);
     logf_("COUNTS %s",s);
 }
@@ -232,26 +244,47 @@ static void ccp_peek(const uint8_t *f,int n,int inbound)
     }
 }
 static void to_pppd(int fd,const uint8_t *f,int n) {if(fd>=0 && send(fd,f,(size_t)n,MSG_DONTWAIT)<0)logf_("queue to pppd: %s",strerror(errno));}
+static void to_tun(const uint8_t *ip,int n)
+{
+    if(!k.ip_pass || k.tun<0) {count(DROP_IP);return;}
+    count(RX_IP);if(write(k.tun,ip,(size_t)n)<0)logf_("tun write: %s",strerror(errno));
+}
+/* Network-layer data after MPPE (ppp_receive_nonmp_frame): IPv4, or VJ
+ * compressed / uncompressed TCP when the VJ state exists. */
+static int deliver(unsigned proto,uint8_t *d,int n)
+{
+    if(proto==PPP_IP) {to_tun(d,n);return 1;}
+    if(proto!=PPP_VJC_COMP && proto!=PPP_VJC_UNCOMP)return 0;
+    if(!k.vj.on || (k.flags&SC_REJ_COMP_TCP)) {count(RX_VJ);logf_("VJ frame %04x without VJ state: dropped",proto);return 1;}
+    if(proto==PPP_VJC_UNCOMP) {
+        if(vj_remember(&k.vj,d,n)<0) {count(VJ_ERR);logf_("VJ uncompressed TCP rejected (%d bytes)",n);return 1;}
+        count(RX_VJU);to_tun(d,n);return 1;
+    }
+    uint8_t ip[FRAME+VJ_HEADER];int m=vj_uncompress(&k.vj,d,n,ip,(int)sizeof(ip));
+    if(m==-2) {count(VJ_TOSSED);return 1;}
+    if(m<0) {count(VJ_ERR);logf_("VJ compressed TCP rejected (%d bytes)",n);return 1;}
+    count(RX_VJC);to_tun(ip,m);return 1;
+}
 static void receive(const uint8_t *f,int n)
 {
     unsigned proto=(unsigned)f[0]<<8|f[1];
     if(proto>=0xc000 || proto==0x80fb || !k.connected || k.unit_k<0) {count(RX_LCP);to_pppd(k.chan_k,f,n);return;}
     if(proto==PPP_COMP && k.r.run) {
         uint8_t plain[FRAME+2];int m=mppe_decrypt(&k.r,f+2,n-2,plain);
-        if(m<0) {k.flags|=SC_DC_ERROR;logf_("MPPE decrypt error (count %u)",k.r.ccount);to_pppd(k.unit_k,f,n);return;}
+        if(m<0) {
+            k.flags|=SC_DC_ERROR;k.vj.toss=1;      /* ppp_receive_error: slhc_toss */
+            logf_("MPPE decrypt error (count %u)",k.r.ccount);to_pppd(k.unit_k,f,n);return;
+        }
         count(RX_MPPE);
         unsigned inner=(unsigned)plain[0]<<8|plain[1];
-        if(inner==PPP_IP && k.ip_pass && k.tun>=0) {count(RX_IP);if(write(k.tun,plain+2,(size_t)(m-2))<0)logf_("tun write: %s",strerror(errno));}
-        else {logf_("MPPE inner protocol %04x dropped",inner);count(DROP_IP);}
+        if(m<2 || !deliver(inner,plain+2,m-2)) {logf_("MPPE inner protocol %04x dropped",inner);count(DROP_IP);}
         return;
     }
-    if(proto==PPP_IP) {
-        if(k.r.alloc && (k.flags&SC_CCP_UP)) {logf_("unencrypted IP while MPPE is up: dropped");count(DROP_IP);return;}
-        if(k.ip_pass && k.tun>=0) {count(RX_IP);if(write(k.tun,f+2,(size_t)(n-2))<0)logf_("tun write: %s",strerror(errno));}
-        else count(DROP_IP);
+    if(proto==PPP_IP || proto==PPP_VJC_COMP || proto==PPP_VJC_UNCOMP) {
+        if(k.r.alloc && (k.flags&SC_CCP_UP)) {logf_("unencrypted %04x while MPPE is up: dropped",proto);count(DROP_IP);return;}
+        uint8_t d[FRAME+2];memcpy(d,f+2,(size_t)(n-2));deliver(proto,d,n-2);
         return;
     }
-    if(proto==PPP_VJC_COMP || proto==PPP_VJC_UNCOMP) {count(RX_VJ);logf_("VJ frame %04x received (VJ not negotiated by this harness)",proto);return;}
     if(proto==PPP_CCP)ccp_peek(f,n,1);
     count(RX_NCP);to_pppd(k.unit_k,f,n);
 }
@@ -263,6 +296,7 @@ static void deframe(const uint8_t *p,int n)
             if(!k.toss && k.in_len>=4) {
                 uint16_t fcs=PPP_INITFCS;for(int j=0;j<k.in_len;j++)fcs=fcs16(fcs,k.in[j]);
                 if(fcs!=PPP_GOODFCS) {
+                    k.vj.toss=1;                         /* ppp_receive_error: slhc_toss */
                     char hex[100];int h=0;for(int j=0;j<k.in_len && j<32;j++)h+=snprintf(hex+h,sizeof(hex)-(size_t)h,"%02x",k.in[j]);
                     count(RX_BAD_FCS);logf_("bad FCS, %d bytes: %s",k.in_len,hex);
                 }
@@ -290,10 +324,17 @@ static void send_ip(const uint8_t *ip,int n)
 {
     if(!k.ip_pass || k.tty<0) {count(DROP_IP);return;}
     uint8_t frame[FRAME+8];if(n+2>FRAME)return;
-    frame[0]=0x00;frame[1]=0x21;memcpy(frame+2,ip,(size_t)n);
-    if(k.x.run) {uint8_t enc[FRAME+16];int m=mppe_encrypt(&k.x,frame,n+2,enc);count(TX_MPPE);hdlc_send(enc,m);return;}
+    frame[0]=0x00;frame[1]=0x21;memcpy(frame+2,ip,(size_t)n);int len=n+2;unsigned proto=PPP_IP;
+    /* ppp_send_frame: VJ first (SC_COMP_TCP), then the compressor (MPPE). */
+    if(k.vj.on && (k.flags&SC_COMP_TCP)) {
+        int m=vj_compress(&k.vj,ip,n,frame+2,&proto,!(k.flags&SC_NO_TCP_CCID));
+        if(m>0) {len=m+2;p16(frame,proto);count(proto==PPP_VJC_COMP ? TX_VJC : TX_VJU);}
+        else memcpy(frame+2,ip,(size_t)n);
+    }
+    if(k.x.run) {uint8_t enc[FRAME+16];int m=mppe_encrypt(&k.x,frame,len,enc);count(TX_MPPE);hdlc_send(enc,m);return;}
     if(k.x.alloc) {count(DROP_IP);return;}        /* MPPE negotiated, compressor not running yet */
-    count(TX_IP);hdlc_send(frame,n+2);
+    if(proto==PPP_IP)count(TX_IP);
+    hdlc_send(frame,len);
 }
 static void *kernel_thread(void *unused)
 {
@@ -385,7 +426,7 @@ int close(int fd)
             if(fd==k.chan) {k.chan=k.chan_k=-1;k.connected=0;}
             if(fd==k.unit) {
                 k.unit=k.unit_k=-1;if(k.tun>=0)real_close(k.tun);k.tun=-1;k.ip_pass=0;
-                memset(&k.x,0,sizeof(k.x));memset(&k.r,0,sizeof(k.r));
+                memset(&k.x,0,sizeof(k.x));memset(&k.r,0,sizeof(k.r));memset(&k.vj,0,sizeof(k.vj));
             }
             real_close(kf);
         }
@@ -455,7 +496,15 @@ int ioctl(int fd,unsigned long req,...)
     case PPPIOCSDEBUG: case PPPIOCSPASS: case PPPIOCSACTIVE: break;
     case PPPIOCGDEBUG: *(int *)arg=0;break;
     case PPPIOCGIDLE: memset(arg,0,sizeof(struct ppp_idle));break;
-    case PPPIOCSMAXCID: r=fail(EINVAL);break;   /* no RFC 1144 data path here: pppd disables VJ sending */
+    case PPPIOCSMAXCID: {
+        /* ppp_generic: low 16 bits = transmit slots - 1, high 16 bits =
+         * receive slots - 1 (0: 16 receive slots, the RFC 1144 default). */
+        unsigned v=(unsigned)*(int *)arg,rx=15;
+        if(v>>16) {rx=v>>16;v&=0xffff;}
+        if(v>=VJ_SLOTS || rx>=VJ_SLOTS) {r=fail(EINVAL);break;}
+        vj_init(&k.vj,(int)v+1,(int)rx+1);logf_("VJ: %u transmit slots, %u receive slots",v+1,rx+1);
+        break;
+    }
     case PPPIOCSMRRU: r=fail(EINVAL);break;
     case PPPIOCSNPMODE: {struct npioctl *p=arg;if(p->protocol==PPP_IP)k.ip_pass=p->mode==NPMODE_PASS;break;}
     case PPPIOCGNPMODE: {struct npioctl *p=arg;p->mode=p->protocol==PPP_IP && k.ip_pass ? NPMODE_PASS : NPMODE_DROP;break;}

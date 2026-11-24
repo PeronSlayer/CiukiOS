@@ -6,7 +6,7 @@ pptpd 1.5.0 (poptop) built from its release tarball.
 The CiukiOS side is the production provider (src/kernel/net/lwip/dialup.c,
 pptp.c) on the pinned lwIP 2.2.1 stack (tests/host/lwip/pppqual_test.c).
 Its COM port is a pty master; pppd opens the slave. pppd's kernel half
-(/dev/ppp, the N_PPP line discipline, MPPE, the pppN interface) is provided
+(/dev/ppp, the N_PPP line discipline, MPPE, VJ (slhc), the pppN interface) is provided
 in user space by tests/host/lwip/pppqual_kernel.c (LD_PRELOAD), because
 /dev/ppp is root-only on the host; every PPP protocol decision stays in
 pppd's own code. Everything runs in an unprivileged user + mount + network
@@ -54,6 +54,9 @@ LAN = ('10.88.0.1', '10.88.0.2')            # pptpd side, CiukiOS side
 TUNNEL = ('192.168.77.1', '192.168.77.10', '192.168.77.53')
 BEYOND = '10.99.0.1'                       # a host behind the ISP (namespace loopback)
 ECHO_PORT = 7777
+# fx-pppqual round 2: the computer names the server roles challenge with
+# (abi.h CIUKI_DUN_ANSWER: the user field of a server role).
+SERVER_NAME, HOST_NAME, DEFAULT_NAME = 'CIUKI-DUN', 'CIUKIHOST', 'CIUKIOS'
 
 
 def build_pptpd():
@@ -251,11 +254,14 @@ class Inside:
         self.syslog = self.work / 'syslog.txt'
 
     def record(self, witness, ok, detail='', gap=False):
+        # The summary (head) and the protocol trace (tail) both stay.
+        detail = detail.strip()
+        if len(detail) > 3000:
+            detail = detail[:1200] + '\n[...]\n' + detail[-1800:]
         self.results.append({'row': ROW, 'witness': witness, 'ok': bool(ok) and not gap, 'gap': gap and bool(ok),
-                             'detail': detail.strip()[-2500:]})
+                             'detail': detail})
         tag = 'GAP ' if gap and ok else 'PASS ' if ok else 'FAIL '
-        print(tag + witness + ('' if ok and not gap else '\n    ' + detail.strip()[-2500:].replace('\n', '\n    ')),
-              flush=True)
+        print(tag + witness + ('' if ok and not gap else '\n    ' + detail.replace('\n', '\n    ')), flush=True)
         return ok
 
     # ---- environment ----------------------------------------------------------
@@ -309,14 +315,15 @@ class Inside:
             path.write_text(text)
             os.chmod(path, 0o600)
 
-    def pppd(self, tag, device, options, connect=None, binary='pppd'):
+    def pppd(self, tag, device, options, connect=None, binary='pppd', vj=False):
         log = self.work / (tag + '.pppd.log')
         shim = self.work / (tag + '.shim.log')
         for p in (log, shim):
             if p.exists():
                 p.unlink()
-        argv = [binary, 'nodetach', 'debug', 'logfile', str(log), device, '57600', 'local', 'nocrtscts', 'novj',
-                'nopersist', 'lcp-echo-interval', '0', *options]
+        # novj unless the witness qualifies VJ (round 2: the shim has slhc).
+        argv = [binary, 'nodetach', 'debug', 'logfile', str(log), device, '57600', 'local', 'nocrtscts',
+                *([] if vj else ['novj']), 'nopersist', 'lcp-echo-interval', '0', *options]
         if connect:
             argv += ['connect', connect]
         env = dict(os.environ, HOME=str(self.work), LD_PRELOAD=str(OUT / 'pppqual_kernel.so'),
@@ -391,6 +398,39 @@ class Inside:
         r = subprocess.run(['ping', '-n', '-c', '3', '-i', '0.3', '-W', '3', address], capture_output=True, text=True)
         return r.returncode == 0, r.stdout.strip().splitlines()[-2:] if r.stdout else r.stderr
 
+    @staticmethod
+    def snmp():
+        """Linux IP/TCP counters of this private network namespace."""
+        lines = Path('/proc/net/snmp').read_text().splitlines()
+        out = {}
+        for head, values in zip(lines[::2], lines[1::2]):
+            proto = head.split(':')[0]
+            out.update({proto + '.' + k: int(v) for k, v in zip(head.split()[1:], values.split()[1:])})
+        return out
+
+    def vj_check(self, shim_text, log, ep):
+        """RFC 1144 both ways: IPCP IP-Compression-Protocol (RFC 1332 3.2)
+        acked in both directions, compressed and uncompressed TCP frames sent
+        and received by the peer's slhc stand-in without a rejected frame,
+        and no IP/TCP checksum error on either side (a header rebuilt wrongly
+        fails the TCP checksum, which VJ carries unchanged)."""
+        acked = (re.search(r'rcvd \[IPCP ConfAck id=0x\w+ <compress VJ [0-9a-f]{2} [0-9a-f]{2}>', log) is not None and
+                 re.search(r'sent \[IPCP ConfAck id=0x\w+ <compress VJ [0-9a-f]{2} [0-9a-f]{2}>', log) is not None)
+        c = self.counts_text(shim_text)
+        n = lambda k: int(c.get(k, 0))
+        frames = n('rx_vjc') > 0 and n('rx_vju') > 0 and n('tx_vjc') > 0 and n('tx_vju') > 0 and n('vj_err') == 0
+        linux = self.snmp()
+        ok_stats, stats = ep.cmd('stats')
+        line = next((l for l in stats if l.startswith('STATS ')), 'STATS')
+        ciuki = dict(f.split('=') for f in line.split()[1:])
+        clean = (linux.get('Tcp.InCsumErrors', 0) == 0 and linux.get('Ip.InHdrErrors', 0) == 0 and ok_stats and
+                 ciuki.get('tcp_chkerr') == '0' and ciuki.get('ip_chkerr') == '0')
+        return acked and frames and clean, ('IPCP VJ acked both ways: %s; shim rx_vjc=%d rx_vju=%d tx_vjc=%d tx_vju=%d '
+                                            'vj_err=%d vj_tossed=%d; Linux InCsumErrors=%s InHdrErrors=%s; CiukiOS %s' % (
+                                                acked, n('rx_vjc'), n('rx_vju'), n('tx_vjc'), n('tx_vju'), n('vj_err'),
+                                                n('vj_tossed'), linux.get('Tcp.InCsumErrors'),
+                                                linux.get('Ip.InHdrErrors'), line))
+
     def data(self, ep, peer_side, ciuki_side, size_out=20000, size_in=30000):
         """Both directions through the link: CiukiOS TCP to the peer's echo
         service, Linux ICMP echo and TCP to CiukiOS."""
@@ -413,12 +453,12 @@ class Inside:
     # ---- scenarios: Dial-Up Networking client --------------------------------------
     ISP_CHAT = "chat -s -v -t 15 ATE0V1 OK ATDT 'CONNECT 33600'"
 
-    def isp(self, tag, auth, extra=(), binary='pppd'):
+    def isp(self, tag, auth, extra=(), binary='pppd', vj=False):
         """An ISP: chat plays the answering modem, pppd is the access server."""
         master, slave, device = self.line()
         ep = Endpoint(self, tag, line=master)
         p = self.pppd(tag, device, ['%s:%s' % ISP[:2], 'ms-dns', ISP[2], 'ms-dns', ISP[3], 'name', 'isp',
-                                    'nodefaultroute', *auth, *extra], connect=self.ISP_CHAT, binary=binary)
+                                    'nodefaultroute', *auth, *extra], connect=self.ISP_CHAT, binary=binary, vj=vj)
         self.chat_ready(p)
         return master, slave, ep, p
 
@@ -435,8 +475,8 @@ class Inside:
                 pass
 
     def client_ok(self, tag, witness, flags, auth, user=USER, password=PASSWORD, data=True, mppe=None, extra=(),
-                  checks=None, binary='pppd'):
-        master, slave, ep, p = self.isp(tag, auth, extra, binary)
+                  checks=None, binary='pppd', vj=False):
+        master, slave, ep, p = self.isp(tag, auth, extra, binary, vj)
         ok, detail = True, ''
         try:
             ep.cmd('connect %d 1 %s %s 5551234' % (flags, user, password))
@@ -456,6 +496,9 @@ class Inside:
                 ok, detail = ok and good, detail + '; shim counts %s' % c
             if ok and checks:
                 good, d = checks(ep, p, self.text(p.log))
+                ok, detail = ok and good, detail + '; ' + d
+            if ok and vj:
+                good, d = self.vj_check(self.text(p.shim), self.text(p.log), ep)
                 ok, detail = ok and good, detail + '; ' + d
             disconnect_ok = ep.cmd('disconnect')[0]
             down, st, _ = ep.wait(OFFLINE, 20000)
@@ -572,6 +615,14 @@ class Inside:
                        checks=lambda ep, p, log: (time.sleep(6) or (p.poll() is None and
                                                   self.text(p.log).count('rcvd [LCP EchoRep') >= 4),
                                                   '%d Echo-Replies' % self.text(p.log).count('rcvd [LCP EchoRep')))
+        # fx-pppqual round 2: Van Jacobson TCP/IP header compression.
+        self.client_ok('dun-vj', 'DUN client, VJ TCP/IP header compression (RFC 1144; IPCP option 0x002d, RFC 1332 '
+                       '3.2) with pppd: compressed and uncompressed TCP both ways, data both ways, no checksum error',
+                       0, ['auth', 'require-pap'], vj=True)
+        self.client_ok('dun-vj-mppe', 'DUN client, VJ inside MPPE 128-bit (Require data encryption; RFC 1144 under '
+                       'RFC 3078): VJ frames encrypted both ways, data both ways', ENCRYPT_DATA,
+                       ['auth', 'require-mschap-v2', 'require-mppe-128'], mppe='128-bit stateless', checks=mppe_log(128),
+                       vj=True)
         self.client_fails('dun-encpw-vs-pap', 'DUN client, Require encrypted password refuses a PAP-only server '
                           '(Resource Kit ch. 19: only CHAP/MS-CHAP)', ENCRYPTED_PASSWORD, ['auth', 'require-pap'], None,
                           log_check=r'rcvd \[LCP ConfNak id=0x\w+ <auth chap|rcvd \[LCP ConfRej id=0x\w+ <auth pap>')
@@ -609,10 +660,41 @@ class Inside:
     FIRST_CALL = "chat -s -v -t 20 ATE0V1 OK ATS0=0 OK '' RING ATA 'CONNECT 33600'"
     NEXT_CALL = "chat -s -v -t 20 '' RING ATA 'CONNECT 33600'"
 
-    def caller(self, tag, device, auth, password='letmein', first=False):
+    def caller(self, tag, device, auth, password='letmein', first=False, vj=False):
         return self.pppd(tag, device, ['noauth', 'noipdefault', 'nodefaultroute', 'user', 'remote', 'password',
                                        password, 'name', 'remote', *auth],
-                         connect=self.FIRST_CALL if first else self.NEXT_CALL)
+                         connect=self.FIRST_CALL if first else self.NEXT_CALL, vj=vj)
+
+    def challenge_name(self, logs, name):
+        """The peer pppd received CHAP/MS-CHAP Challenges whose Name field
+        (RFC 1994 4.1) is the CiukiOS computer name, never lwIP's default."""
+        names = [n for log in logs for n in re.findall(r'rcvd \[CHAP Challenge id=0x\w+ <[0-9a-f]+>, name = "([^"]*)"\]',
+                                                        self.text(log))]
+        return bool(names) and all(n == name for n in names), 'Challenge names %s' % names
+
+    def status_follows_phase(self, ep, p, drops, witness):
+        """Round 2, decision 2: after the caller's Terminate-Request the
+        server shows monitoring (DIALING, no address) at once, before the
+        hang-up that ends LCP's Stopping timer (FSM_DEFTIMEOUT)."""
+        start, seen = time.time(), None
+        p.send_signal(signal.SIGTERM)          # the caller hangs up: LCP Terminate-Request
+        while time.time() - start < 10:
+            st = ep.status()
+            if st['state'] == DIALING and st['address'] == '0.0.0.0':
+                seen = (time.time() - start, st)
+                break
+            time.sleep(0.02)
+        self.drop_time = None
+        ok, detail, code = self.after_call(ep, p, modem=self.modem, drops=drops)
+        hangup = self.drop_time - start if self.drop_time else None
+        log = self.text(p.log)
+        good = (ok and seen is not None and seen[0] < 2 and seen[1]['dtr_drops'] == drops and
+                'rcvd [LCP TermAck' in log and hangup is not None and hangup > seen[0] + 1)
+        self.record(witness, good, self.evidence(p, ep, 'monitoring shown %s after the Terminate-Request (%s); hang-up '
+                                                     '(DTR drop) %s s after it; %s, caller exit %s' % (
+                                                         '%.2f s' % seen[0] if seen else 'never', seen[1] if seen else '',
+                                                         '%.1f' % hangup if hangup else None, detail, code)))
+        return good
 
     def server_call(self, ep, p, witness, data=True, extra=''):
         up, st, _ = ep.wait(CONNECTED, 45000)
@@ -634,6 +716,7 @@ class Inside:
         while time.time() < end:
             st = ep.status()
             if st['dtr_drops'] > drops:
+                self.drop_time = time.time()
                 break
             time.sleep(0.05)
         else:
@@ -655,31 +738,36 @@ class Inside:
     def dial_up_server(self):
         self.secrets([])
         master, slave, device = self.line()
-        modem = IdleModem(slave)
+        modem = self.modem = IdleModem(slave)
         ep = Endpoint(self, 'dunsrv', line=master)
         p = None
         try:
             p = self.caller('srv-pap', device, ['refuse-chap', 'refuse-mschap', 'refuse-mschap-v2', 'refuse-eap'],
                             first=True)
             self.chat_ready(p)
-            ok, lines = ep.cmd('connect %d 1 - letmein -' % ANSWER)
+            # Round 2: the user field of a server role is the computer name.
+            bad, bad_lines = ep.cmd('connect %d 1 %s letmein -' % (ANSWER, 'A' * 16))
+            st = ep.status()
+            self.record('Dial-Up Server: a computer name longer than 15 characters is refused (EINVAL), nothing starts',
+                        not bad and 'ERR connect -22' in bad_lines and st['state'] == OFFLINE, '\n'.join(bad_lines))
+            ok, lines = ep.cmd('connect %d 1 %s letmein -' % (ANSWER, SERVER_NAME))
             st = ep.status()
             self.record('Dial-Up Server: Allow caller access starts monitoring (DIALING, no address)',
                         ok and st['state'] == DIALING and st['address'] == '0.0.0.0', '\n'.join(lines + ep.lines[-3:]))
             self.server_call(ep, p, 'Dial-Up Server, PAP caller (pppd): modem init ATE0V1/ATS0=0, RING, ATA, '
                              'CONNECT; share-level password, any caller name, 169.254.55.1/.2, TCP both ways and ICMP')
             drops = ep.status()['dtr_drops']
-            p.send_signal(signal.SIGTERM)          # the caller hangs up: LCP Terminate-Request
-            ok, detail, code = self.after_call(ep, p, modem, drops)
-            self.record('Dial-Up Server, caller hang-up (LCP Terminate-Request): the server hangs up (DTR drop), '
-                        're-initialises the modem and monitors again', ok and 'rcvd [LCP TermAck' in self.text(p.log),
-                        self.evidence(p, ep, detail + ', caller exit %s' % code))
+            self.status_follows_phase(ep, p, drops, 'Dial-Up Server, caller hang-up (LCP Terminate-Request): the status '
+                                      'shows monitoring at once (round 2), the server hangs up (DTR drop) after LCP '
+                                      'Stopping, re-initialises the modem and monitors again')
             p = self.caller('srv-chap', device, ['refuse-pap', 'refuse-mschap', 'refuse-mschap-v2', 'refuse-eap'])
             self.server_call(ep, p, 'Dial-Up Server, second call answered on the same line: CHAP-MD5 caller '
                              '(RFC 1994), data both ways')
             drops = ep.status()['dtr_drops']
             ok = ep.cmd('drop')[0]
+            first = ep.status()
             good, detail, code = self.after_call(ep, p, modem, drops)
+            detail = 'status right after Disconnect User: %s; %s' % (first, detail)
             self.record('Dial-Up Server, Disconnect User: the caller gets LCP Terminate-Request, the server hangs up '
                         'and keeps monitoring', ok and good and 'LCP terminated by peer' in self.text(p.log),
                         self.evidence(p, ep, detail + ', caller exit %s' % code))
@@ -692,6 +780,10 @@ class Inside:
                 drops = ep.status()['dtr_drops']
                 p.send_signal(signal.SIGTERM)
                 self.after_call(ep, p, modem, drops)
+            ok, detail = self.challenge_name([self.work / (t + '.pppd.log') for t in ('srv-chap', 'srv-mschap',
+                                                                                     'srv-mschap2')], SERVER_NAME)
+            self.record('Dial-Up Server challenges with the computer name (round 2; RFC 1994 4.1 Name, RFC 2433, RFC '
+                        '2759): CHAP-MD5, MS-CHAP and MS-CHAPv2 callers receive name "%s"' % SERVER_NAME, ok, detail)
             p = self.caller('srv-badpw', device, ['refuse-pap', 'refuse-chap', 'refuse-mschap', 'refuse-eap'],
                             password='wrong')
             drops = ep.status()['dtr_drops']
@@ -711,7 +803,8 @@ class Inside:
             self.finish(ep, p, master, slave)
         else:
             ep.close()
-        # Require encrypted password, and software compression: one call each.
+        # Require encrypted password, software compression and (round 2) VJ:
+        # one call each.
         for tag, flags, auth, expect, witness in (
                 ('srv-encpw', ANSWER | ENCRYPTED_PASSWORD, ['refuse-chap', 'refuse-mschap', 'refuse-mschap-v2',
                                                             'refuse-eap'], False,
@@ -719,14 +812,28 @@ class Inside:
                 ('srv-encpw-ok', ANSWER | ENCRYPTED_PASSWORD, ['refuse-pap', 'refuse-eap'], True,
                  'Dial-Up Server, Require encrypted password: an encrypted-password caller connects, data'),
                 ('srv-compress', ANSWER | COMPRESS, ['refuse-eap'], True,
-                 'Dial-Up Server, software compression offered to a caller without MPPC: plain data both ways')):
+                 'Dial-Up Server, software compression offered to a caller without MPPC: plain data both ways'),
+                ('srv-vj', ANSWER, ['refuse-pap', 'refuse-chap', 'refuse-mschap', 'refuse-eap'], True,
+                 'Dial-Up Server, VJ TCP/IP header compression (RFC 1144) with an MS-CHAPv2 pppd caller: compressed '
+                 'and uncompressed TCP both ways, data both ways, no checksum error')):
             master, slave, device = self.line()
             modem = IdleModem(slave)
             ep = Endpoint(self, tag, line=master)
-            p = self.caller(tag, device, auth, first=True)
+            vj = tag == 'srv-vj'
+            p = self.caller(tag, device, auth, first=True, vj=vj)
             self.chat_ready(p)
-            ep.cmd('connect %d 1 - letmein -' % flags)
-            if expect:
+            ep.cmd('connect %d 1 %s letmein -' % (flags, SERVER_NAME))
+            if vj:
+                up, st, _ = ep.wait(CONNECTED, 45000)
+                ok, detail = up and st['address'] == CABLE[0] and st['peer'] == CABLE[1], 'server %s' % st
+                if ok:
+                    good, d = self.data(ep, CABLE[1], CABLE[0])
+                    ok, detail = good, detail + '; ' + d
+                if ok:
+                    good, d = self.vj_check(self.text(p.shim), self.text(p.log), ep)
+                    ok, detail = good, detail + '; ' + d
+                self.record(witness, ok, self.evidence(p, ep, detail))
+            elif expect:
                 self.server_call(ep, p, witness)
             else:
                 ok, detail, code = self.after_call(ep, p, modem, 0, 60)
@@ -743,12 +850,13 @@ class Inside:
             self.finish(ep, p, master, slave)
 
     # ---- scenarios: Direct Cable Connection ------------------------------------------
-    def dcc_host(self, tag, witness, password, auth, expect_ok=True, guest_password='letmein'):
+    def dcc_host(self, tag, witness, password, auth, expect_ok=True, guest_password='letmein', name=None,
+                 challenge=None):
         master, slave, device = self.line()
         ep = Endpoint(self, tag, line=master)
         p = None
         try:
-            ep.cmd('connect %d 1 - %s -' % (CABLE_HOST, password or '-'))
+            ep.cmd('connect %d 1 %s %s -' % (CABLE_HOST, name or '-', password or '-'))
             options = ['noauth', 'noipdefault', 'nodefaultroute', 'name', 'laptop', 'user', 'laptop', *auth]
             if guest_password:
                 options += ['password', guest_password]
@@ -774,7 +882,13 @@ class Inside:
         except Exception as e:
             ok, detail = False, 'exception %r' % e
         self.finish(ep, p, master, slave) if p else ep.close()
-        return self.record(witness, ok, self.evidence(p, ep, detail) if p else detail)
+        result = self.record(witness, ok, self.evidence(p, ep, detail) if p else detail)
+        if challenge and p:
+            good, d = self.challenge_name([p.log], challenge)
+            self.record('DCC host challenges with %s (round 2): the guest pppd receives name "%s"' % (
+                'the computer name' if name else 'the default computer name when none is configured', challenge),
+                good, d)
+        return result
 
     def dcc_guest(self, tag, witness, user, password, auth, error=None):
         master, slave, device = self.line()
@@ -813,9 +927,10 @@ class Inside:
                       'server assigns 169.254.55.2, no DNS change, TCP both ways and ICMP, guest hang-up',
                       None, [], guest_password=None)
         self.dcc_host('dcc-host-mschap2', 'DCC host with a password: MS-CHAPv2 guest (any user name) connects, data',
-                      'letmein', ['refuse-pap', 'refuse-chap', 'refuse-mschap', 'refuse-eap'])
+                      'letmein', ['refuse-pap', 'refuse-chap', 'refuse-mschap', 'refuse-eap'], name=HOST_NAME,
+                      challenge=HOST_NAME)
         self.dcc_host('dcc-host-chap', 'DCC host with a password: CHAP-MD5 guest connects, data', 'letmein',
-                      ['refuse-pap', 'refuse-mschap', 'refuse-mschap-v2', 'refuse-eap'])
+                      ['refuse-pap', 'refuse-mschap', 'refuse-mschap-v2', 'refuse-eap'], challenge=DEFAULT_NAME)
         self.dcc_host('dcc-host-pap', 'DCC host with a password never accepts plaintext: PAP-only guest refused',
                       'letmein', ['refuse-chap', 'refuse-mschap', 'refuse-mschap-v2', 'refuse-eap'], expect_ok=False)
         self.dcc_host('dcc-host-badpw', 'DCC host with a password: wrong guest password refused', 'letmein',
@@ -848,6 +963,9 @@ class Inside:
              'PPTP with software compression offered to an MPPE server without MPPC: MPPE only'),
             ('pptp-badpw', ENCRYPT_DATA, ['require-mschap-v2', 'require-mppe-128'], False,
              'PPTP, wrong password: authentication failure reported, tunnel torn down'),
+            ('pptp-vj', ENCRYPT_DATA, ['require-mschap-v2', 'require-mppe-128'], True,
+             'PPTP with VJ TCP/IP header compression (RFC 1144) inside MPPE 128: compressed and uncompressed TCP both '
+             'ways through the tunnel, no checksum error (round 2)'),
         )
         for tag, flags, auth, expect_ok, witness in cases:
             self.pptp_case(prefix, wrapper, tag, flags, auth, expect_ok, witness)
@@ -858,8 +976,10 @@ class Inside:
         for f in (pppd_log, shim):
             if f.exists():
                 f.unlink()
+        vj = tag == 'pptp-vj'
         (self.work / 'options.pptpd').write_text('\n'.join([
-            'name pptpd', 'auth', *auth, 'ms-dns ' + TUNNEL[2], 'novj', 'nodefaultroute', 'lcp-echo-interval 0',
+            'name pptpd', 'auth', *auth, 'ms-dns ' + TUNNEL[2], *([] if vj else ['novj']), 'nodefaultroute',
+            'lcp-echo-interval 0',
             'debug', 'logfile ' + str(pppd_log), 'nopersist', '']))
         (self.work / 'pptpd.conf').write_text('debug\nppp %s\noption %s\nlocalip %s\nremoteip %s-20\n' % (
             wrapper, self.work / 'options.pptpd', TUNNEL[0], TUNNEL[1]))
@@ -890,6 +1010,9 @@ class Inside:
                     good = ('MPPE 128-bit stateless compression enabled' in log and int(c.get('rx_mppe', 0)) > 0 and
                             int(c.get('tx_mppe', 0)) > 0 and int(c.get('tx_ip', 0)) == 0)
                     ok, detail = good, detail + '; shim counts %s' % c
+                if ok and vj:
+                    good, d = self.vj_check(self.text(shim), self.text(pppd_log), ep)
+                    ok, detail = good, detail + '; ' + d
                 ep.cmd('disconnect')
                 _, st2, _ = ep.wait(OFFLINE, 20000)
                 time.sleep(1)
@@ -941,8 +1064,6 @@ class Inside:
             ('MPPE stateful mode (RFC 3078 section 7.1, rekey every 256 packets, Reset-Request on loss) against an '
              'independent peer', 'pppd always requests stateless mode and CiukiOS requests stateless too; no peer '
              'here asks for stateful mode, which Windows 9x/NT RAS peers used before the H bit'),
-            ('Van Jacobson TCP/IP header compression (RFC 1144) data path',
-             'the user-space kernel half has no slhc; pppd runs with novj (VJ is offered by CiukiOS and rejected)'),
             ('PPTP Stop-Control-Connection exchange (RFC 2637 2.3/2.4) and the 60 s idle Echo-Request',
              'pptpd 1.5.0 ends the control connection itself after the Call-Disconnect-Notify (one call per '
              'connection), so the StopCCRQ/StopCCRP path is not exercised by this peer; the runs are shorter than the '
@@ -959,6 +1080,12 @@ class Inside:
         self.fixed_pppd = Path(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] != '-' else None
         try:
             self.setup()
+            # Round 2: the peer side's RFC 1144 codec is checked before it
+            # judges CiukiOS's VJ frames.
+            r = subprocess.run([str(OUT / 'vj_test')], capture_output=True, text=True, timeout=120)
+            self.record('Harness self-check: the RFC 1144 codec given to the peer pppd (pppqual_vj.h, from RFC 1144 '
+                        'appendix A and Linux slhc) round-trips every encoding, slot reuse and error recovery',
+                        r.returncode == 0, (r.stdout + r.stderr)[-600:])
             # PPPQUAL_ONLY=dun,srv,dcc,pptp,limits narrows a diagnostic run;
             # the qualification run is the complete set.
             only = set(filter(None, os.environ.get('PPPQUAL_ONLY', '').split(',')))
