@@ -5,6 +5,7 @@ Canned host records validate framing/verdicts, not PE execution or original
 installer/game compatibility.
 """
 import re
+from guest_time import GuestTime
 # One error class with run.py's collector: a malformed controller line keeps
 # its bytes in serial.log (run.py catches evidence.EvidenceError around feed()).
 from evidence import EvidenceError, EvidenceNotRun, evaluate_predicates
@@ -21,6 +22,8 @@ SCHEMAS = {
     'mode': ({'segment', 'pid', 'width', 'height', 'bpp'}, set()),
     'frames': ({'segment', 'pid', 'duration_ms', 'game_frames', 'presents'}, set()),
     'fps': ({'segment', 'pid', 'avg_milli', 'median_milli', 'p05_milli', 'p95_us', 'samples'}, set()),
+    'timing': ({'segment', 'pid', 'p10_us', 'gap_count', 'gap_dropped'}, set()),
+    'gap': ({'segment', 'pid', 'start_ms', 'end_ms'}, set()),
     'audio': ({'segment', 'pid', 'qualified', 'underruns', 'consumed_frames', 'non_silent_frames'}, set()),
     'audio_open': ({'segment', 'pid', 'stream_id', 'rate', 'channels'}, set()),
     'input': ({'segment', 'pid', 'input_id', 'latency_us', 'latency_frames'}, set()),
@@ -60,7 +63,7 @@ SCHEMAS = {
 }
 SEGMENTLESS = {'identity', 'ledger_summary', 'snapshot'}
 UI_ACTIONS = ('step', 'default', 'restart', 'crash', 'gone', 'process')
-NUMBERS = {'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms', 'game_frames',
+NUMBERS = {'p10_us', 'gap_count', 'gap_dropped', 'start_ms', 'end_ms', 'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms', 'game_frames',
            'presents', 'avg_milli', 'median_milli', 'p05_milli', 'p95_us',
            'samples', 'underruns', 'consumed_frames', 'non_silent_frames', 'input_id', 'latency_us',
            'latency_frames', 'counter', 'round_trips', 'count', 'system_writes', 'peak_bytes',
@@ -121,9 +124,14 @@ class Parser:
         # Kernel `[win32]` serial lines (f5-16 diagnostics), kept per kind and bounded.
         self.kernel = {kind: [] for kind in KERNEL_KINDS}
         self.kernel_dropped = 0
+        self.guest_time = GuestTime()
+        self.clock = lambda: None
 
     def feed(self, raw):
         line = raw.removesuffix(b'\n').removesuffix(b'\r')
+        # guest_ms on this protocol is absolute g_ticks, never a duration.
+        clock_line = re.sub(rb'(?<![a-z_])guest_ms=', b'tick_ms=', line)
+        self.guest_time.observe({'boot': 0, 't': self.clock(), 'text': clock_line.decode('ascii', errors='replace')})
         if b'CIUKI_TEST' not in line:
             return None
         require(line.startswith(b'CIUKI_TEST ') and len(line) <= 240, 'malformed prefix or record exceeds 240 bytes')

@@ -91,6 +91,15 @@ void play_arm(struct play_observation *o, const struct play_config *c)
 }
 void play_bind(struct play_observation *o, uint32_t pid, uint64_t now)
 { if (o->armed && !o->pid && pid) { o->pid=pid; o->bound_ms=now; } }
+/* Keep only intervals exceeding Q7's fixed gap limit. Overflow cannot pass
+ * hardware policy. No allocations, logging or new failure/panic path here. */
+static void play_gap(struct play_observation *o, uint64_t start, uint64_t end)
+{
+    if (end<=start || end-start<=250) return;
+    if (o->gap_count==PLAY_GAPS) { o->gap_dropped++; return; }
+    o->gaps[o->gap_count].start_ms=start;
+    o->gaps[o->gap_count++].end_ms=end;
+}
 void play_frame(struct play_observation *o, uint32_t renderer, uint64_t now)
 {
     if (!o->armed || !o->pid || o->stopped) return;
@@ -99,6 +108,7 @@ void play_frame(struct play_observation *o, uint32_t renderer, uint64_t now)
     if (o->frames==UINT32_MAX || now<o->last_frame_ms) { o->failed=true; return; }
     /* Millisecond timestamps, measured at successful presents. Histogram
      * preserves every interval; the last bucket is explicit overflow. */
+    play_gap(o,o->frames ? o->last_frame_ms : o->begin_ms,now);
     if (o->frames) {
         uint64_t delta=now-o->last_frame_ms;
         unsigned bin=delta>=PLAY_HISTOGRAM-1 ? PLAY_HISTOGRAM-1 : (unsigned)delta;
@@ -196,6 +206,7 @@ void play_begin(struct play_observation *o, uint64_t now, uint64_t cpu, uint32_t
 void play_end(struct play_observation *o, uint64_t now, uint64_t cpu, uint32_t progress)
 {
     if (!o->playing) return;
+    play_gap(o,o->frames ? o->last_frame_ms : o->begin_ms,now);
     o->end_ms=now; o->cpu_end=cpu; o->last_progress=progress;
     o->playing=false; o->measured=true;
     if (now<=o->begin_ms || cpu<o->cpu_begin || cpu-o->cpu_begin>now-o->begin_ms || progress<o->first_progress) o->failed=true;
@@ -271,6 +282,10 @@ void play_publish_summary(struct play_observation *o, const char *name, play_emi
     OUT("case=fps segment=play pid=%u avg_milli=%u median_milli=%u p05_milli=%u p95_us=%u samples=%u",o->pid,
         (uint32_t)((uint64_t)o->frames*1000000/duration),median?1000000/median:0,
         slow?1000000/slow:0,slow*1000,o->samples);
+    OUT("case=timing segment=play pid=%u p10_us=%u gap_count=%u gap_dropped=%u",o->pid,
+        quantile(o,10)*1000,o->gap_count,o->gap_dropped);
+    for (unsigned i=0; i<o->gap_count; i++)
+        OUT("case=gap segment=play pid=%u start_ms=%llu end_ms=%llu",o->pid,o->gaps[i].start_ms,o->gaps[i].end_ms);
     OUT("case=audio segment=play pid=%u qualified=%u underruns=%llu consumed_frames=%llu non_silent_frames=%llu",o->pid,o->qualified,o->underruns,o->consumed,o->non_silent);
     if (o->audio_seen) OUT("case=audio_open segment=play pid=%u stream_id=%u rate=%u channels=%u",o->pid,o->stream_id,o->rate,o->channels);
     OUT("case=cpu segment=play pid=%u busy_ms=%llu elapsed_ms=%u",o->pid,o->cpu_end-o->cpu_begin,duration);

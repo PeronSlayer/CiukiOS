@@ -24,7 +24,7 @@ PATHS = {'2d', '3d', 'network', 'audio', 'input', 'intro', 'exit'}
 NOT_APPLICABLE = {'intro'}
 RECORD_FIELDS = {'id', 'probe', 'scene', 'paths', 'binaries', 'requirements', 'exit_codes', 'providers',
                  'coverage', 'hardware_policy', 'payload_sha256'}
-OPTIONAL_FIELDS = {'observer', 'not_applicable', 'capture'}
+OPTIONAL_FIELDS = {'observer', 'not_applicable', 'capture', 'application_local'}
 BUILD_MANIFEST = 'build/f0/build-manifest.json'
 PRIVATE = 'legacy/local/win32-play'
 TOKEN = r'[A-Za-z0-9_.@?$:#-]+'
@@ -99,12 +99,10 @@ def validate(data):
         for field in ('providers', 'coverage'):
             require(isinstance(r[field], list) and r[field] and
                     all(isinstance(p, str) and p for p in r[field]), 'provider/coverage inputs required')
-        policy = r['hardware_policy']
-        if policy is not None:
-            require(isinstance(policy, dict) and set(policy) == {'play_ms', 'min_fps_milli',
-                    'max_underruns', 'max_latency_us', 'max_latency_frames'} and
-                    all(type(v) is int and v >= 0 for v in policy.values()) and policy['play_ms'] >= 180000,
-                    'lead hardware policy')
+        if 'application_local' in r:
+            validate_application_local(r)
+        if r['hardware_policy'] is not None:
+            validate_hardware_policy(r['hardware_policy'])
     require(paths == PATHS, 'plan must cover 2D/3D/network/audio/input/intro/natural exit')
     return data
 
@@ -195,6 +193,35 @@ def load(spec, root=ROOT):
     return rows[0]
 
 
+def validate_application_local(record):
+    value = record['application_local']
+    require(isinstance(value, dict) and set(value) == {'directory', 'dlls'}, 'application-local fields')
+    prefix = PRIVATE + '/' + record['id'] + '/installed'
+    directory = value['directory']
+    require(isinstance(directory, str) and (directory == prefix or directory.startswith(prefix + '/')),
+            'application-local installed directory')
+    require(isinstance(value['dlls'], list) and len(value['dlls']) <= 256, 'application-local DLL list')
+    names = set()
+    for pin in value['dlls']:
+        require(isinstance(pin, dict) and set(pin) == {'path', 'sha256'} and
+                isinstance(pin['path'], str) and Path(pin['path']).parent.as_posix() == directory and
+                Path(pin['path']).suffix.lower() == '.dll' and Path(pin['path']).name.lower() not in names and
+                isinstance(pin['sha256'], str) and re.fullmatch(DIGEST, pin['sha256']), 'application-local DLL pin')
+        names.add(Path(pin['path']).name.lower())
+    require(any(Path(b['path']).parent.as_posix() == directory and Path(b['path']).suffix.lower() == '.exe'
+                for b in record['binaries']), 'application-local directory must contain a pinned application EXE')
+    return value
+
+
+def application_binaries(record):
+    # A DLL's imports are part of demand too, including delay imports.
+    result = {b['path']: b for b in record['binaries']}
+    for pin in record.get('application_local', {}).get('dlls', []):
+        require(pin['path'] not in result or result[pin['path']] == pin, 'conflicting application-local PE pin')
+        result[pin['path']] = pin
+    return list(result.values())
+
+
 def resolver_for(record, root=ROOT):
     providers = [local_file(p, root) for p in record['providers']]
     coverage = [local_file(p, root) for p in record['coverage']]
@@ -202,13 +229,32 @@ def resolver_for(record, root=ROOT):
     # The tracked reviewed classification joins every plan: each entry is
     # verified against its source when loaded and binds to its provider kind.
     classification = Path(root) / ac.CLASSIFICATION
-    return ac.Resolver(providers, coverage, [classification] if classification.is_file() else [], root)
+    resolver = ac.Resolver(providers, coverage, [classification] if classification.is_file() else [], root)
+    if 'application_local' in record:
+        value = validate_application_local(record)
+        directory = local_file(value['directory'], root, PRIVATE)
+        require(directory.is_dir(), 'application-local installed directory absent')
+        pins = {Path(p['path']).name.lower(): p for p in value['dlls']}
+        paths = {name: local_file(pin['path'], root, PRIVATE) for name, pin in pins.items()}
+        if directory.is_dir():
+            for path in directory.iterdir():
+                if path.suffix.lower() == '.dll':
+                    local_file(path.relative_to(root).as_posix(), root, PRIVATE)
+                    require(path.name.lower() not in paths or paths[path.name.lower()] == path,
+                            'ambiguous application-local DLL name')
+                    paths[path.name.lower()] = path
+        for name, path in sorted(paths.items()):
+            pin = pins.get(name)
+            resolver.application_local(path, pin['sha256'] if pin else None, path.relative_to(root).as_posix())
+    return resolver
 
 
 def static_demand(record, resolver, root=ROOT):
     result = []
-    for binary in record['binaries']:
+    for binary in application_binaries(record):
         path = local_file(binary['path'], root)
+        if path.name.lower() in resolver.local_errors:
+            continue  # The provider error is retained as missing evidence below.
         raw = path.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == binary['sha256'], 'play PE hash mismatch')
         metadata = census.inspect(raw)
@@ -299,7 +345,9 @@ def demand(record, parser, resolver, root=ROOT):
             key = observed['op'], dll, symbol, observed['ok']
             require(key not in keys, 'duplicate demand observation')
             keys.add(key)
-            if observed['op'] == 'library':
+            if dll in resolver.local_errors:
+                resolved = resolver.resolve(dll, symbol)
+            elif observed['op'] == 'library':
                 resolution = ('unsupported' if observed['ok'] == '0' else
                               'implemented' if dll in resolver.exports else 'unresolved')
                 resolved = {'resolution': resolution}
@@ -342,7 +390,85 @@ def demand(record, parser, resolver, root=ROOT):
     for key, rule in rules.items():
         if rule['required'] and not any(r['dll'] == key[0] and key[1] in aliases(r['dll'], r['symbol']) for r in rows):
             missing.append('runtime_branch_' + '!'.join(key))
+    missing.extend(reason + ':' + name for name, reason in sorted(resolver.local_errors.items()))
     return {'rows': rows, 'failures': sorted(set(failures)), 'missing': sorted(set(missing)), 'providers': resolver.inputs}
+
+
+def validate_hardware_policy(policy):
+    require(isinstance(policy, dict) and set(policy) == {'reference', 'loading_epochs'}, 'relative T23 hardware policy')
+    spec = policy['reference']
+    require(isinstance(spec, dict) and set(spec) == {'manifest', 'record', 'serial', 'identity'}, 'T23 reference capture')
+    epochs = policy['loading_epochs']
+    require(isinstance(epochs, list) and len(epochs) <= 64, 'recorded loading epochs')
+    previous = 0
+    for epoch in epochs:
+        require(isinstance(epoch, dict) and set(epoch) == {'start_ms', 'end_ms'} and
+                all(type(v) is int for v in epoch.values()) and
+                previous <= epoch['start_ms'] < epoch['end_ms'] <= 480000, 'ordered loading epochs in play-relative guest ms')
+        previous = epoch['end_ms']
+    return policy
+
+
+def timing_measurements(measurements, begin, end):
+    rows = [r for r in measurements if r.get('case') == 'timing']
+    gaps = [r for r in measurements if r.get('case') == 'gap']
+    require(len(rows) == 1, 'frame timing summary absent or duplicated')
+    row = rows[0]
+    require(int(row['p10_us']) > 0 and int(row['gap_dropped']) == 0 and int(row['gap_count']) == len(gaps),
+            'frame timing incomplete or overflowed')
+    previous = begin
+    for gap in gaps:
+        a, b = int(gap['start_ms']), int(gap['end_ms'])
+        require(gap['pid'] == row['pid'] and previous <= a < b <= end and b - a > 250, 'frame gap interval')
+        previous = b
+    return row, gaps
+
+
+def hardware_verdict(record, parser, root):
+    missing, failures = [], []
+    policy = record['hardware_policy']
+    if policy is None:
+        return {'missing': ['lead_hardware_policy'], 'failures': []}
+    validate_hardware_policy(policy)
+    reference = None
+    try:
+        spec = policy['reference']
+        require(spec['record'] == record['id'], 'T23 reference describes another record')
+        identity = json.loads(local_file(spec['identity'], root, PRIVATE).read_text())
+        require(identity.get('profile') == 't23', 'T23 hardware reference required')
+        require(re.fullmatch(DIGEST, str((identity.get('source') or {}).get('serial_sha256'))),
+                'T23 reference serial hash required')
+        reference = verify_capture(spec, parser.image_sha256, root)
+        require(reference['outcome'] == 'pass' and reference['payload_sha256'] == parser.payload_sha256,
+                'T23 reference must pass for the same payload and build')
+        play = parser.segments['play']
+        current, gaps = timing_measurements(parser.records, play['begin'], play['end'])
+        prior = reference['segments']['play']
+        baseline, _ = timing_measurements(reference['measurements'], prior['begin'], prior['end'])
+        fps = [r for r in parser.records if r.get('case') == 'fps' and r.get('segment') == 'play']
+        ref_fps = [r for r in reference['measurements'] if r.get('case') == 'fps' and r.get('segment') == 'play']
+        require(len(fps) == len(ref_fps) == 1 and int(ref_fps[0]['avg_milli']) > 0, 'reference FPS observation')
+        if int(fps[0]['avg_milli']) * 100 < int(ref_fps[0]['avg_milli']) * 80:
+            failures.append('hardware_average_fps')
+        if int(current['p10_us']) * 100 > int(baseline['p10_us']) * 125:
+            failures.append('hardware_p10_frame_time')
+        for gap in gaps:
+            cursor = int(gap['start_ms']) - play['begin']
+            end = int(gap['end_ms']) - play['begin']
+            uncovered = []
+            for epoch in policy['loading_epochs']:
+                if epoch['end_ms'] <= cursor or epoch['start_ms'] >= end:
+                    continue
+                uncovered.append(max(0, epoch['start_ms'] - cursor))
+                cursor = max(cursor, epoch['end_ms'])
+            uncovered.append(max(0, end - cursor))
+            if max(uncovered) > 250:
+                failures.append('hardware_frame_gap')
+    except (ValueError, OSError, EvidenceError, KeyError) as error:
+        missing.append('hardware_reference_or_timing: ' + str(error))
+    return {'missing': missing, 'failures': sorted(set(failures)),
+            'reference': None if reference is None else {k: reference[k] for k in
+                ('image_sha256', 'payload_sha256', 'serial_sha256', 'identity_sha256')}}
 
 
 def evaluate(record, parser, host, resolver, root=ROOT, *, hardware=False, focus=False, uninstall=False,
@@ -355,13 +481,16 @@ def evaluate(record, parser, host, resolver, root=ROOT, *, hardware=False, focus
             if entry:
                 optional.update(rule['dll'] + '!' + n for n in [*entry['names'], '#' + str(entry['ordinal'])])
     base = parser.verdict(host, tier='titles', focus=focus, uninstall=uninstall,
-                          exit_codes=tuple(record['exit_codes']), hardware=hardware,
-                          policy=record['hardware_policy'], optional_stubs=optional, timeout=timeout,
+                          exit_codes=tuple(record['exit_codes']), hardware=False, optional_stubs=optional, timeout=timeout,
                           installer_exit_codes=installer_exit_codes)
     require(parser.probe == record['probe'] and parser.scene == record['scene'] and
             parser.payload_sha256 == record['payload_sha256'], 'play record identity mismatch')
     coverage = demand(record, parser, resolver, root)
     missing, failures = list(coverage['missing']), list(coverage['failures'])
+    hardware_result = hardware_verdict(record, parser, root) if hardware else None
+    if hardware_result:
+        missing.extend(hardware_result['missing'])
+        failures.extend(hardware_result['failures'])
     binding = provider_binding(resolver, parser.image_sha256, root)
     if binding['status'] == 'mismatch':
         failures.append('provider_store_image_mismatch')
@@ -402,10 +531,10 @@ def evaluate(record, parser, host, resolver, root=ROOT, *, hardware=False, focus
         outcome = 'pass'
     return {'record': record['id'], 'image_sha256': parser.image_sha256,
             'payload_sha256': parser.payload_sha256, 'outcome': outcome,
-            'base': base, 'demand': coverage, 'network': network, 'provider_binding': binding,
+            'base': base, 'hardware': hardware_result, 'segments': parser.segments, 'demand': coverage, 'network': network, 'provider_binding': binding,
             'not_applicable': excused, 'failures': sorted(set(failures)),
             'missing': sorted(set(missing)), 'measurements': [r for r in parser.records if r.get('case') in
-                ('fps', 'audio', 'commit', 'cpu', 'input', 'path', 'shim', 'frames')]}
+                ('fps', 'timing', 'gap', 'audio', 'commit', 'cpu', 'input', 'path', 'shim', 'frames')]}
 
 
 def verify_capture(spec, image_sha256, root=ROOT, *, hardware=False):
@@ -428,19 +557,17 @@ def verify_capture(spec, image_sha256, root=ROOT, *, hardware=False):
             digest.update(line)
             parser.observe_line(line)
             parser.feed(line)
+    source_pin = (identity.get('source') or {}).get('serial_sha256')
+    require(source_pin is None or source_pin == digest.hexdigest(), 'play serial differs from identity pin')
     result = evaluate(record, parser, identity['host_checks'], resolver_for(record, root), root, hardware=hardware)
     result['serial_sha256'] = digest.hexdigest()
     result['identity_sha256'] = hashlib.sha256(identity_path.read_bytes()).hexdigest()
     return result
 
 
-def export_capture(result_path, spec, root=ROOT):
-    """Copy one `f5:win32-play` run's original serial capture and identity
-    into the private play directory, where the acceptance case re-evaluates
-    them. Refuses a run of another record, probe, scene or payload."""
-    require(isinstance(spec, dict) and set(spec) == {'manifest', 'record', 'serial', 'identity'}, 'play capture reference')
-    record = load({k: spec[k] for k in ('manifest', 'record')}, root)
+def capture_data(result_path, record):
     result_path = Path(result_path)
+    require(result_path.stat().st_size <= 16*1024*1024, 'play result size cap')
     result = json.loads(result_path.read_text())
     win32 = result.get('win32') or {}
     require(result.get('probe') == record['probe'] == 'win32-play' and
@@ -453,6 +580,7 @@ def export_capture(result_path, spec, root=ROOT):
             win32.get('image_sha256') == image['sha256'], 'capture image identity')
     require(isinstance(win32.get('host_checks'), dict), 'capture host checks absent')
     serial = result_path.parent / 'serial.log'
+    require(serial.stat().st_size <= 64*1024*1024, 'serial capture size cap')
     raw = serial.read_bytes()
     artifact = (result.get('artifacts') or {}).get('serial.log') or {}
     require(artifact.get('sha256') == hashlib.sha256(raw).hexdigest(), 'serial capture differs from the run record')
@@ -460,6 +588,16 @@ def export_capture(result_path, spec, root=ROOT):
                 'payload_sha256': record['payload_sha256'], 'scene': record['scene'], 'host_checks': win32['host_checks'],
                 'source': {'suite': result.get('suite'), 'case': result.get('case'), 'outcome': result.get('outcome'),
                            'serial_sha256': artifact['sha256']}}
+    return raw, identity
+
+
+def export_capture(result_path, spec, root=ROOT):
+    """Copy one `f5:win32-play` run's original serial capture and identity
+    into the private play directory, where the acceptance case re-evaluates
+    them. Refuses a run of another record, probe, scene or payload."""
+    require(isinstance(spec, dict) and set(spec) == {'manifest', 'record', 'serial', 'identity'}, 'play capture reference')
+    record = load({k: spec[k] for k in ('manifest', 'record')}, root)
+    raw, identity = capture_data(result_path, record)
     serial_out = local_file(spec['serial'], root, PRIVATE)
     identity_out = local_file(spec['identity'], root, PRIVATE)
     serial_out.parent.mkdir(parents=True, exist_ok=True)
@@ -468,8 +606,128 @@ def export_capture(result_path, spec, root=ROOT):
     return identity
 
 
+def adopt_reference(result_path, spec, root=ROOT):
+    """Adopt a reviewed reference run, with all validation before in-place writes.
+
+    The lead reviews captured frames first. No progress address, screen digest
+    or script is synthesized here: all come from this run's immutable inputs
+    and captured observations. In-place writes preserve existing hard links.
+    """
+    import copy
+    import win32_runner as wr
+    import win32_session as ws
+    from win32_evidence import Parser
+    from run import read_ppm
+    result_path = local_file(Path(result_path).relative_to(root).as_posix() if Path(result_path).is_absolute()
+                             else str(result_path), root)
+    record = load(spec, root)
+    result = json.loads(result_path.read_text())
+    evidence = result.get('win32') or {}
+    reference = evidence.get('play_reference')
+    require(isinstance(reference, dict), 'reference capture absent')
+    request_path = local_file(reference['request'], root, PRIVATE)
+    require(request_path.stat().st_size <= 1024*1024, 'play reference request size cap')
+    raw_request = request_path.read_bytes()
+    require(hashlib.sha256(raw_request).hexdigest() == reference['sha256'], 'reference request changed')
+    request = json.loads(raw_request)
+    require(set(request) == {'observer', 'capture'} and request == {k: reference[k] for k in request},
+            'reference proposal differs from run')
+    candidate = {**record, **copy.deepcopy(request)}
+    observer = validate_observer(candidate['observer'])
+    capture = validate_capture(candidate['capture'])
+    raw, identity = capture_data(result_path, candidate)
+    require(not result.get('timeout', {}).get('occurred') and result.get('outcome') == 'not_run' and
+            result.get('reason') == 'private play reference collected; review frames and adopt explicitly',
+            'reference capture did not complete')
+    script_path = local_file(capture['script'], root, PRIVATE)
+    script_raw = script_path.read_bytes()
+    require(evidence.get('script', {}).get('path') == capture['script'] and
+            evidence['script']['sha256'] == hashlib.sha256(script_raw).hexdigest(), 'reference input script changed')
+    script = ws.validate_script(json.loads(script_raw))
+    require(script['workload'] == record['id'] and script['scene'] == record['scene'], 'reference script identity')
+    require(ws.latency_input_ids(script) == identity['host_checks'].get('input_ids') and
+            {i['id'] for i in observer['inputs']} == set(ws.latency_input_ids(script)), 'reference input identity')
+    parser = Parser(identity['run'], identity['probe'], identity['image_sha256'], identity['payload_sha256'], identity['scene'])
+    for line in raw.splitlines(keepends=True):
+        parser.feed(line)
+        parser.observe_line(line)
+    progress = [r for r in parser.records if r.get('case') == 'progress']
+    require(len(progress) >= 2 and all(r['checkpoint'] == observer['checkpoint'] for r in progress) and
+            int(progress[0]['counter']) >= observer['progress_start'] and
+            all(int(b['counter']) > int(a['counter']) for a, b in zip(progress, progress[1:])),
+            'reference observer progress not witnessed')
+    launches = [r for r in parser.records if r.get('case') == 'launch']
+    require(len(launches) == 1 and parser.name(launches[0]['id'], 'path').casefold() == observer['exe'].casefold(),
+            'reference launch differs from observer')
+    require(capture.get('progress'), 'reference progress screen checkpoints absent')
+    require(isinstance(capture.get('edition'), str) and capture['edition'].strip(), 'reference edition absent')
+    require({'menu', 'play', 'desktop'} <= {c.get('role') for c in capture['screens'].values()},
+            'reference menu/play/desktop pins absent')
+    files = []
+    for name, check in capture['screens'].items():
+        require(ws.screen_name(name), 'reference screen name')
+        shot = local_file((result_path.parent / ('screen-' + name + '.ppm')).relative_to(root).as_posix(), root)
+        require(shot.is_file(), 'reference screen capture absent: ' + name)
+        require(shot.stat().st_size <= 16*1024*1024, 'reference screen size cap')
+        pixels = shot.read_bytes()
+        artifact = result.get('artifacts', {}).get(shot.name, {})
+        require(artifact.get('sha256') == hashlib.sha256(pixels).hexdigest(), 'reference screen artifact changed: ' + name)
+        digest = hashlib.sha256(ws.region(read_ppm(shot), check['region'])).hexdigest()
+        observations = [f for f in evidence.get('frames', []) if f['name'] == name and
+                        f['region_sha256'] == digest and (f.get('calibration') or f.get('match'))]
+        require(len(observations) == 1 and check.get('sha256') in (None, digest), 'reference screen pin missing or mismatched: ' + name)
+        check['sha256'] = digest
+        target = PRIVATE + '/' + record['id'] + '-reference-' + name + '.ppm'
+        if check.get('mode') == 'tolerance':
+            check['reference'] = target
+        files.append((local_file(target, root, PRIVATE), pixels))
+    checkpoint_names = {c['name'] for c in capture['checkpoints'] if c.get('required', True)}
+    require(checkpoint_names <= set(evidence.get('checkpoints_triggered', [])), 'reference checkpoints missing')
+    # The merged case validator checks regions, checkpoint references and roles.
+    case = json.loads((ROOT / 'tests/suites/f5-play.json').read_text())['cases'][0]
+    case['win32']['play_gate'] = spec
+    case['win32'].update({k: capture[k] for k in wr.PRIVATE_SUPPLIED if k in capture})
+    case['win32'].pop('private')
+    case['_private_capture'] = record['id']
+    case['win32']['launch']['path'] = observer['exe']
+    try:
+        wr.validate_case(case, root)
+    except wr.res.Refusal as error:
+        raise ValueError('reference case: ' + str(error)) from error
+    verdict = evaluate(candidate, parser, identity['host_checks'], resolver_for(candidate, root), root)
+    require(verdict['outcome'] == 'pass', 'reference replay has missing or failed sustained-play evidence')
+    plan_path = local_file(spec['manifest'], root, PRIVATE)
+    plan = json.loads(plan_path.read_text())
+    plan['records'] = [candidate if r['id'] == record['id'] else r for r in plan['records']]
+    validate(plan)
+    identity['source']['reference_request_sha256'] = reference['sha256']
+    identity['source']['reference_script_sha256'] = evidence['script']['sha256']
+    script['status'] = 'reference-qualified'
+    files += [(local_file(PRIVATE + '/' + record['id'] + '-serial.log', root, PRIVATE), raw),
+              (local_file(PRIVATE + '/' + record['id'] + '-identity.json', root, PRIVATE),
+               (json.dumps(identity, indent=2, sort_keys=True) + '\n').encode()),
+              (script_path, (json.dumps(script, indent=2) + '\n').encode()),
+              (plan_path, (json.dumps(plan, indent=2) + '\n').encode())]
+    for path, data in files:
+        path.write_bytes(data)
+    return {'record': record['id'], 'run': identity['run'], 'image_sha256': identity['image_sha256']}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['adopt']:
+        ap = argparse.ArgumentParser(prog='win32_play.py adopt', description=adopt_reference.__doc__)
+        ap.add_argument('--manifest', default=PRIVATE + '/workloads.json')
+        ap.add_argument('--record', required=True)
+        ap.add_argument('--result', type=Path, required=True)
+        args = ap.parse_args(argv[1:])
+        try:
+            adopted = adopt_reference(args.result, {'manifest': args.manifest, 'record': args.record})
+        except (ValueError, OSError, KeyError, EvidenceError) as error:
+            print('play adoption: ' + str(error), file=sys.stderr)
+            return 2
+        print('adopted: %s run=%s' % (adopted['record'], adopted['run']))
+        return 0
     if argv[:1] == ['export']:
         ep = argparse.ArgumentParser(prog='win32_play.py export', description=export_capture.__doc__)
         ep.add_argument('--manifest', default=PRIVATE + '/workloads.json')

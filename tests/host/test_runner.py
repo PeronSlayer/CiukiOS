@@ -374,6 +374,33 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(records=records):
                 result,directory=self.run_fake(records=records)
                 self.assertEqual(result['outcome'],'fail');self.assertTrue((directory/'run.qcow2').exists());self.assertTrue(result['cleanup']['clean'])
+    def test_play_outer_budget_does_not_hit_the_early_host_deadline(self):
+        from guest_time import GuestTime
+        class PlaySession:
+            tier = 'titles'
+            waits_open = False
+            player = type('Player', (), {'complete': True})()
+            def __init__(self, case, run_id, image, fixtures, directory, root, **kwargs):
+                self.parser = runner.Parser(run_id, case['probe'])
+                self.parser.guest_time = GuestTime()
+                self.parser.guest_time.measured_rate = .1
+            def observe(self, *args): pass
+            def tick(self, *args): pass
+            def pending(self): return {}
+            def finish(self, result): pass
+        self.case.update(kind='win32-title', probe='win32-play',
+                         selector='f5:win32-play run={run_id}',
+                         win32={'workload': 'play-11', 'scene': 'default-play'}, timeout=.35)
+        with patch.object(runner.win32_runner, 'validate_case', return_value='titles'), \
+             patch.object(runner.win32_runner, 'precheck'), \
+             patch.object(runner.win32_runner, 'Session', PlaySession):
+            result, _ = self.run_fake(records=[{'event': 'BEGIN'}, {'event': 'DATA', 'tick': '10000'}],
+                                      delayed_records=[{'event': 'END', 'status': 'PASS'}], delay=.6)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertFalse(result['timeout']['occurred'])
+        self.assertEqual(result['timeout']['basis'], 'guest-serial-rate')
+        self.assertAlmostEqual(result['timeout']['deadline_after_seconds'], 3.5)
+
     def test_missing_terminal_and_timeout(self):
         self.case['timeout']=.35
         result,_=self.run_fake(records=[{'event':'BEGIN'}])

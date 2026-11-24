@@ -141,7 +141,7 @@ class InputPlayer:
     the Parser validates its run/sequence; selector must match script identity.
     Acknowledgements record host timing, not input latency or game progress.
     """
-    def __init__(self, script, request, *, started_at_ms, validated_fw_cfg=False, screen_time=None):
+    def __init__(self, script, request, *, started_at_ms, validated_fw_cfg=False, screen_time=None, deadline_expired=None):
         validate_script(script)
         selected = selector(request, validated_fw_cfg=validated_fw_cfg)
         require(selected['probe'] == probe_name(script['workload']), 'selector/script mismatch')
@@ -150,6 +150,7 @@ class InputPlayer:
         # f5-17B: host ms at which a named screen check matched, or None while
         # it is still unmatched; the runner session supplies it (never a sleep).
         require(screen_time is not None or not screen_names(script), 'screen-anchored script needs a screen oracle')
+        self.deadline_expired = deadline_expired
         self.screen_time = screen_time
         self.waiting_for = None
         self.index = 0
@@ -167,7 +168,8 @@ class InputPlayer:
         require(now_ms >= self.started_at, 'time precedes host launch')
         require(self.last_now is None or now_ms >= self.last_now, 'host clock moved backwards')
         self.last_now = now_ms
-        if now_ms-self.started_at >= self.script['timeout_ms']:
+        if (self.deadline_expired(now_ms) if self.deadline_expired else
+                now_ms-self.started_at >= self.script['timeout_ms']):
             raise TimeoutError('Win32 scripted session deadline')
 
     def observe(self, record, now_ms):
