@@ -54,7 +54,8 @@ static bool periodic_statistic(const char *line)
         if (!strncmp(line,prefixes[i],strlen(prefixes[i]))) return true;
     return false;
 }
-static void log_line(const char *fmt, va_list ap, bool periodic, bool verbose)
+/* persist=false (klog_wire): the serial wire and the console only. */
+static void log_line(const char *fmt, va_list ap, bool periodic, bool verbose, bool persist)
 {
     char buf[256];
     int n = kvsnprintf(buf, sizeof(buf) - 1, fmt, ap);
@@ -68,11 +69,13 @@ static void log_line(const char *fmt, va_list ap, bool periodic, bool verbose)
     if (periodic && !verbose && periodic_statistic(buf) &&
         !(g_boot.flags & (CBI_F_VERBOSE|CBI_F_DIAG_VERBOSE|CBI_F_TEST_REQUEST)) &&
         !(cpu_diagnostic_active && cpu_diagnostic_active())) return;
-    if (ledger_lifecycle) ledger_lifecycle(buf,(size_t)n);
-    if (blackbox_capture) blackbox_capture(buf,(size_t)n+1);
-    if (verbose) bootlog_capture_verbose(buf, (size_t)n + 1);
-    else if (periodic) bootlog_capture_ring(buf, (size_t)n + 1);
-    else bootlog_capture(buf, (size_t)n + 1);
+    if (persist) {
+        if (ledger_lifecycle) ledger_lifecycle(buf,(size_t)n);
+        if (blackbox_capture) blackbox_capture(buf,(size_t)n+1);
+        if (verbose) bootlog_capture_verbose(buf, (size_t)n + 1);
+        else if (periodic) bootlog_capture_ring(buf, (size_t)n + 1);
+        else bootlog_capture(buf, (size_t)n + 1);
+    }
     size_t wire_bytes = (size_t)n + 1;
     for (int i = 0; i <= n; i++) if (buf[i] == '\n') wire_bytes++;
     uint32_t flags = !periodic && serial_evidence_begin ? serial_evidence_begin(wire_bytes) : irq_save();
@@ -84,7 +87,7 @@ static void log_line(const char *fmt, va_list ap, bool periodic, bool verbose)
 void klog(const char *fmt, ...)
 {
     va_list ap;
-    va_start(ap, fmt); log_line(fmt, ap, false, false); va_end(ap);
+    va_start(ap, fmt); log_line(fmt, ap, false, false, true); va_end(ap);
 }
 
 /* Complete F5 records exceed the ordinary log's 256-byte buffer. */
@@ -107,7 +110,20 @@ void w32_log(const char *fmt, ...)
 void klog_periodic(const char *fmt, ...)
 {
     va_list ap;
-    va_start(ap, fmt); log_line(fmt, ap, true, false); va_end(ap);
+    va_start(ap, fmt); log_line(fmt, ap, true, false, true); va_end(ap);
+}
+
+/* fx-accdos: the windows a periodic producer leaves out of the disk boot log
+ * (fx-t23logs D2: a DOS VM's [dosvm] perf rows and [dos-output] snapshots
+ * once a minute outside a selected run) still reach the serial wire at the
+ * producer's own cadence. The acceptance suite boots as a normal PC (no
+ * selected run) and reads the wire; so do the lab's serial captures. The
+ * boot log, its network copy and the black box keep the D2 cadence. Same
+ * bounded UART admission as klog_periodic: droppable, never waits. */
+void klog_wire(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt); log_line(fmt, ap, true, false, false); va_end(ap);
 }
 
 /* High-volume details are opt-in and droppable on the disk sink. */
@@ -115,7 +131,7 @@ void klog_diag(const char *fmt, ...)
 {
     if (!(g_boot.flags & CBI_F_DIAG_VERBOSE)) return;
     va_list ap;
-    va_start(ap,fmt);log_line(fmt,ap,true,true);va_end(ap);
+    va_start(ap,fmt);log_line(fmt,ap,true,true,true);va_end(ap);
 }
 
 void rec_set_run(const char *run8)

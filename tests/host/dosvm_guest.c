@@ -219,6 +219,7 @@ uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort(); }
 /* f1-86: the periodic VM exit profile logs through klog_periodic; ignored here like klog. */
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
+void klog_wire(const char *fmt, ...) { (void)fmt; } /* fx-accdos: wire-only periodic rows */
 void klog(const char *fmt, ...)
 {
     if (!strncmp(fmt, "[dpmi] fail ", 12) || !strncmp(fmt, "[dpmi] exception ", 17) ||

@@ -72,6 +72,35 @@ def window_ready(output, audio):
     return True
 
 
+def window_notes(lines, vm, generation, audio, *, end_time=None):
+    """Why window_ready() is still false at the play deadline (fx-accdos).
+
+    Per required path: the snapshots in the play window, the widest gap
+    between two of them and the age of the last one. The guest publishes a
+    snapshot a second on the serial wire; acc-t23 timed out on a 60 s
+    cadence (fx-t23logs D2 applied to the wire) behind a generic message.
+    """
+    required = ['sink'] + (['pcm'] if audio in ('digital', 'both') else []) + (['opl'] if audio in ('opl', 'both') else [])
+    times = {p: [] for p in required}
+    for line in lines:
+        m = RECORD.fullmatch(line['text'] if isinstance(line, dict) else line)
+        if m and (int(m[1]), int(m[2])) == (vm, generation) and m[3] in times:
+            times[m[3]].append(line.get('t') if isinstance(line, dict) else None)
+    notes = []
+    for path in required:
+        seen = times[path]
+        if not seen:
+            notes.append(path + ': no snapshot'); continue
+        stamped = [t for t in seen if t is not None]
+        note = '%s: %d snapshot%s' % (path, len(seen), '' if len(seen) == 1 else 's')
+        if len(stamped) > 1:
+            note += ', widest gap %.1f s' % max(b - a for a, b in zip(stamped, stamped[1:]))
+        if stamped and end_time is not None:
+            note += ', last %.1f s old' % (end_time - stamped[-1])
+        notes.append(note)
+    return notes
+
+
 def waveform(data, rate=48000, continuous=False):
     """Actual QEMU sink samples during play, with one-second energy windows."""
     if rate != 48000 or len(data) > 48000*4*35 or len(data)%4:

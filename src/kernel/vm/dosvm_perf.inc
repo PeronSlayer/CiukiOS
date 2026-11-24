@@ -841,18 +841,21 @@ static void perf_cadence_live(struct dosvm *v, unsigned n, bool fullscreen)
     }
     memset(c, 0, sizeof(*c));
 }
-static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
+/* disk=false (fx-accdos): a window fx-t23logs D2 leaves out of the boot log
+ * outside a selected run still reaches the serial wire, every 2 s. */
+static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s, bool disk)
 {
+    void (*publish)(const char *, ...) = disk ? klog_periodic : klog_wire;
     uint32_t id = v->info.key.id, gen = v->info.key.generation;
     uint64_t exits = 0;
     for (unsigned i = 0; i < 5; i++) exits += s->exits[i]; /* pm overlaps */
-    klog_periodic("[dosvm] perf vm=%u gen=%u exits=%llu gp=%u pf=%u db=%u timer=%u other=%u pm=%u busy_pm=%u idle_2f=%u idle_28=%u idle_16=%u idle_hlt=%u",
+    publish("[dosvm] perf vm=%u gen=%u exits=%llu gp=%u pf=%u db=%u timer=%u other=%u pm=%u busy_pm=%u idle_2f=%u idle_28=%u idle_16=%u idle_hlt=%u",
         id, gen, exits, s->exits[0], s->exits[1], s->exits[2], s->exits[3], s->exits[4], s->exits[5],
         s->busy_permille, s->idle_count[DOSVM_IDLE_2F], s->idle_count[DOSVM_IDLE_28],
         s->idle_count[DOSVM_IDLE_16], s->idle_count[DOSVM_IDLE_HLT]);
     for (unsigned i = 0; i < 3 && i < DOSVM_PERF_TOP; i++) {
         const struct dosvm_hot_cost *p = &s->top_port[i];
-        if (p->count) klog_periodic("[dosvm] perf_port vm=%u port=%04x exits=%u us=%llu",
+        if (p->count) publish("[dosvm] perf_port vm=%u port=%04x exits=%u us=%llu",
             id, p->id, p->count, perf_us(p->cycles));
     }
     unsigned top = 0;
@@ -863,9 +866,9 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
      * AX) and IRQ 0 deliveries ride on this row: a separate row per window
      * would exceed the four-VM stalled-drain record budget (f1-86). */
     const struct dosvm_hot_cost *hot = &s->top_vector[0];
-    if (!hot->count) klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu",
+    if (!hot->count) publish("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu",
         id, perf_names[top], s->cost_count[top], s->cost_us[top]);
-    else klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu path=%s vector=%02x ax=%04x calls=%u vector_us=%llu irq0=%u",
+    else publish("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu path=%s vector=%02x ax=%04x calls=%u vector_us=%llu irq0=%u",
         id, perf_names[top], s->cost_count[top], s->cost_us[top], hot->id < 256 ? "int" : hot->id < 512 ? "bios" : "pm",
         hot->id & 255, hot->ax, hot->count, perf_us(hot->cycles), s->irqs[0]);
     /* fx-t34-dos: cumulative ticks whose VM clock turn ran on the VM's own
@@ -874,7 +877,7 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
      * rows: contention_budget_test, dosvm_perf_irq_test). */
     if (v->clock_inline_ticks + v->clock_signal_ticks != v->perf.clock_seen) {
         v->perf.clock_seen = v->clock_inline_ticks + v->clock_signal_ticks;
-        klog_periodic("[dosvm] clock vm=%u inline=%u signalled=%u", id, v->clock_inline_ticks, v->clock_signal_ticks);
+        publish("[dosvm] clock vm=%u inline=%u signalled=%u", id, v->clock_inline_ticks, v->clock_signal_ticks);
     }
     /* fx-t34-dos: cumulative INT 21h 3Fh/42h answered by the monitor (no
      * V86 kernel entry) and declined to the kernel, when they changed. */
@@ -882,7 +885,7 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
     if (dosvm_file_unified_info && dosvm_file_unified_info(v, &u) &&
         u.fast_reads + u.fast_seeks + u.fast_declined != v->perf.ifs_fast_seen) {
         v->perf.ifs_fast_seen = u.fast_reads + u.fast_seeks + u.fast_declined;
-        klog_periodic("[dosvm] ifs_fast vm=%u reads=%u seeks=%u bytes=%llu declined=%u gate_reads=%u",
+        publish("[dosvm] ifs_fast vm=%u reads=%u seeks=%u bytes=%llu declined=%u gate_reads=%u",
             id, u.fast_reads, u.fast_seeks, (unsigned long long)u.fast_bytes, u.fast_declined, u.reads - u.fast_reads);
     }
 }
@@ -1158,8 +1161,10 @@ static void perf_serial_report(struct dosvm *v) {
     memset(vectors,0,sizeof(v->perf.serial.vectors[0]));
     s.irqs[0]=raw.irq0-v->perf.serial.irq0; v->perf.serial.irq0=raw.irq0;
     uint64_t begin=dosvm_perf_clock();
-    unsigned w=++v->perf.serial.windows;   /* fx-t23logs D2 cadence, as the five-second banks */
-    if (rec_active() || w<=DOSVM_SERIAL_LOG_FIRST || !(w%DOSVM_SERIAL_LOG_EVERY)) perf_periodic(v,&s);
+    /* fx-t23logs D2 cadence for the boot log, as the five-second banks;
+     * the serial wire keeps every window (fx-accdos: acc-t23 waits on them). */
+    unsigned w=++v->perf.serial.windows;
+    perf_periodic(v,&s,rec_active() || w<=DOSVM_SERIAL_LOG_FIRST || !(w%DOSVM_SERIAL_LOG_EVERY));
     v->perf.log_cycles+=dosvm_perf_clock()-begin;
     v->perf.serial.reporting=false;
 }

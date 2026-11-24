@@ -73,9 +73,36 @@ static void test_dosproof_irq_publication(void)
     destroy(fresh, true); vq_end(); empty();
     puts("DOSPROOF publication: IF-off device trigger -> IF-on clock snapshot -> periodic device-work emission, all slots, OPL-only/idle/guest IRQ, 1 Hz, final snapshot and generation reuse PASS");
 }
+/* fx-accdos: a quiet boot (no selected run: acc-t23 boots as a normal PC,
+ * as the trial machine does) keeps a snapshot a second on the serial wire,
+ * which dos_output.py's freshness gate reads; the boot log gets the first
+ * one and then one a minute (fx-t23logs D2). Before the fix the wire, too,
+ * got one a minute and acc-t23's DOS play steps timed out. */
+static void test_dosproof_quiet_wire(void)
+{
+    vq_begin();
+    CHECK(!kwork_init());
+    bool was = evidence_active; evidence_active = false;
+    memset(output_logs, 0, sizeof(output_logs)); wire_logs = 0;
+    struct dosvm *v = audio_vm_create(); unity(v);
+    for (unsigned second = 1; second <= 125; second++) {
+        g_ticks += 1000; dosvm_clock_service(); vm_work_drain();
+        for (unsigned p = 0; p < 3; p++) CHECK(output_logs[0][p] == second);
+        CHECK(output_at[0] == g_ticks);   /* never older than one second */
+        unsigned disk = second >= 121 ? 3 : second >= 61 ? 2 : 1;
+        CHECK(wire_logs == (second - disk) * 3);
+    }
+    evidence_active = true;   /* a selected run: every snapshot is also on disk */
+    for (unsigned second = 0; second < 5; second++) { g_ticks += 1000; dosvm_clock_service(); vm_work_drain(); }
+    CHECK(output_logs[0][2] == 130 && wire_logs == 122 * 3);
+    evidence_active = was;
+    destroy(v, true); vq_end(); empty();
+    puts("DOSPROOF quiet boot: [dos-output] a second on the serial wire, the boot-log copy at start and once a minute (fx-t23logs D2), every second in a selected run PASS");
+}
 static void test_dosproof_output(void)
 {
     test_dosproof_irq_publication();
+    test_dosproof_quiet_wire();
     for (unsigned fault = 0; fault < 12; fault++) {
         vq_begin(); audio.fifo = audio.halts = 0;
         struct dosvm *v = audio_vm_create(); struct dosvm_key key = dosvm_key(v);

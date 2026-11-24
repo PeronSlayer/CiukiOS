@@ -159,3 +159,25 @@ Host evidence: `tests/host/bootlog_test.c` (segments),
 `tests/host/sshd/boot_segments_test.c`, `tests/host/record_runtime_test.c`,
 `tests/host/contention_budget_test.c`, `tests/host/dosvm_output_serial_test.c`;
 `docs/validation/fx-t23logs.md`.
+
+## Amendment fx-accdos (2026-11-24)
+
+The D2 cadence above is the boot log's, not the serial wire's. The
+acceptance suite does not select a run: `acc-t23` boots as a normal PC (no
+fw_cfg request, `rec_active()` false), so on the integration image 6c026c17
+its DOS play steps saw `[dos-output]` once a minute and `[dosvm] perf` rows
+only for a VM's first 20 s, and timed out (`docs/validation/fx-accdos.md`).
+
+- Outside a selected run, the windows D2 leaves out of the boot log are
+  published with `klog_wire` (`core/output.c`): the serial wire and the
+  console only, with klog_periodic's droppable UART admission. The boot log,
+  its network copy (`netlog_capture` through the boot-log capture) and the
+  black box keep exactly the D2 cadence above.
+- The serial wire therefore carries every two-second `[dosvm] perf` row and a
+  `[dos-output]` snapshot a second for each DOS VM, as before D2; in a
+  selected run every row also reaches the boot log, as before.
+- Host evidence: `tests/host/dosvm_output_serial_test.c` (125 s quiet boot:
+  1,500 wire snapshots, 36 boot-log copies), `tests/host/dosvm_perf_irq_test.c`
+  (61 windows: 49 wire-only, 12 also on disk), `tests/host/serial_record_test.c`
+  (`klog_wire` reaches neither the ring nor the black box), the DOSPROOF
+  quiet-boot case in `tests/host/dosvm_dosproof_test.inc`.

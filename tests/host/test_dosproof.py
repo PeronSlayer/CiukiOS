@@ -207,8 +207,47 @@ class OutputTests(unittest.TestCase):
                 qmp=SimpleNamespace(events=[],command=lambda *args:None)
                 session.tick(100,qmp); session.tick(100+play['timeout'],qmp)
                 self.assertIn('20 seconds',session.failed)
+                self.assertIn('sink capture %s; sink: no snapshot' % ('complete' if sink_ready else 'short'),session.failed)
                 self.assertEqual(session.state[0]['status'],'fail')
                 self.assertEqual(session.audio_waveform['frames'],735232)
+
+    def test_minute_snapshot_cadence_times_out_naming_the_gap(self):
+        """fx-accdos: acc-t23 doom/quake/rott on image 6c026c17. The guest put
+        [dos-output] on the serial wire once a minute (fx-t23logs D2 outside a
+        selected run; acc-t23 boots as a normal PC). The play window saw two
+        snapshots about 140 host seconds apart and timed out behind a generic
+        reason; it now names the cadence. A snapshot a second passes (above)."""
+        title=dos_games.load()[0][0]
+        case=dos_games.acceptance_case(title)
+        play=next(s for s in case['steps'] if s.get('name')=='play')
+        def snapshot(second):
+            n=second*48000
+            return ['[dos-output] vm=2 gen=7 path=%s frames=%d energy=%d,%d nonzero=%d,%d rate=48000 starved=0 fifo=0 halts=0'
+                    % (path,n,n*10000,n*10000,n,n) for path in ('pcm','opl','sink')]
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            cap=SimpleNamespace(arm=lambda:None,ready=lambda:True,
+                                finish=lambda **kw:{'status':'pass','frames':48000*20})
+            session=acceptance.Session(case,'12345678',tmp)
+            session.steps=[dict(play,actions=[{'sleep':30}])]
+            session.state=[{'name':'play','check':'gameplay','status':'pending','required':True}]
+            session.vars.update(game_vm='2',game_gen='7')
+            session.audio_capture=cap; session.output_clock_origin=100
+            qmp=SimpleNamespace(events=[],command=lambda *args:None)
+            session.tick(100,qmp)
+            for second,stamp in ((60,50),(120,190)):
+                session.parser.clock=lambda stamp=stamp: stamp
+                for text in snapshot(second): session.parser.feed((text+'\n').encode())
+                session.tick(100+stamp,qmp)
+                self.assertFalse(session.done); self.assertIsNone(session.failed)
+            session.tick(100+play['timeout'],qmp)
+            self.assertEqual(session.state[0]['status'],'fail')
+            for path in ('sink','pcm','opl'):
+                self.assertIn('%s: 2 snapshots, widest gap 140.0 s, last 110.0 s old' % path,session.failed)
+            self.assertIn('sink capture complete',session.failed)
+            notes=dos_output.window_notes([{'text':t,'t':float(i//3)} for i,t in enumerate(records())],2,7,'both',end_time=30)
+            self.assertEqual(notes,['sink: 31 snapshots, widest gap 1.0 s, last 0.0 s old',
+                                    'pcm: 31 snapshots, widest gap 1.0 s, last 0.0 s old',
+                                    'opl: 31 snapshots, widest gap 1.0 s, last 0.0 s old'])
 
     def test_fifo_header_fragmentation_bound_and_teardown(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:

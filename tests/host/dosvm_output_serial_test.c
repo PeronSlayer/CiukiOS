@@ -66,16 +66,19 @@ static void service_tick(void)
         CHECK(dsp_progress[i] == g_ticks * 48);
     }
 }
-/* fx-t23logs D2: the publication cadence follows evidence collection. The
- * DOSPROOF cases below run as the acceptance suite does (a selected run that
- * began: a snapshot a second); evidence=false is a hardware boot (selected
- * but not begun is rec_active()==false, as no selection at all). */
+/* fx-t23logs D2: the boot-log copy follows evidence collection: a snapshot a
+ * second in a selected run that began (calibrations, the conformance battery),
+ * otherwise the first one and then one a minute. fx-accdos: the serial wire
+ * always gets a snapshot a second. evidence=false is an acc-t23 boot (a
+ * normal PC boot, no selected run) or a hardware boot; a selected run that
+ * has not begun is rec_active()==false too, as no selection at all. */
 static bool evidence = true;
 static void setup(bool with_fifo, bool full)
 {
     rec_set_run("d05e0001");
     if (evidence) rec_emit("dosproof", "BEGIN", NULL);
     reset_uart(with_fifo);
+    ring_dos_output = blackbox_dos_output = 0;
     memset(vm_slots, 0, sizeof(vm_slots));
     memset(output_snapshots, 0, sizeof(output_snapshots));
     memset(pit_progress, 0, sizeof(pit_progress));
@@ -112,7 +115,9 @@ static void stalled_uart(bool with_fifo, bool full, bool slow)
         }
     }
     struct serial_stats transport; serial_snapshot(&transport);
-    unsigned records = (evidence ? 5 : 1) * DOSVM_LIMIT * 3;
+    unsigned records = 5 * DOSVM_LIMIT * 3;   /* the wire: a snapshot a second */
+    unsigned disk = (evidence ? 5 : 1) * DOSVM_LIMIT * 3;
+    CHECK(ring_dos_output == disk && blackbox_dos_output == disk);
     CHECK(!evidence_sleeps && !transport.evidence_dropped);
     if (full) CHECK(transport.periodic_dropped == records && transport.dropped == records);
     else CHECK(!transport.dropped && transport.accepted == records);
@@ -122,8 +127,40 @@ static void stalled_uart(bool with_fifo, bool full, bool slow)
     evidence_wait_hook = NULL;
     g_current = NULL; drain_uart();
     if (!full) CHECK(strstr(emitted, "[dos-output] vm=1 gen=7 path=sink"));
-    printf("DOSPROOF serial: %s full=%u slow=%u, 5000 clock ticks/240000 DSP frames per slot, UART waits=0 drops=%u PASS\n",
-           with_fifo ? "16550" : "16450", full, slow, transport.periodic_dropped);
+    printf("DOSPROOF serial: %s full=%u slow=%u evidence=%u, 5000 clock ticks/240000 DSP frames per slot, UART waits=0 drops=%u boot-log copies=%u PASS\n",
+           with_fifo ? "16550" : "16450", full, slow, evidence, transport.periodic_dropped, ring_dos_output);
+}
+/* fx-accdos: 125 s of a quiet boot (acc-t23, the trial machine). Every
+ * second each path's snapshot reaches the wire, so dos_output.py always has
+ * one within its 3 s freshness bound and the 20 s play window holds about 20
+ * of them; the boot log gets the snapshots of seconds 1, 61 and 121 only.
+ * The UART drains each second, as a 115200-baud line easily does. */
+static void quiet_boot_minutes(void)
+{
+    setup(true, false);
+    unsigned wire = 0;
+    for (unsigned ms = 1; ms <= 125000; ms++) {
+        service_tick(); run_output_work();
+        if (!(ms % 1000)) {
+            evidence_wait_hook = NULL;
+            uint64_t now = g_ticks;   /* the UART model's own clock advances while draining */
+            g_current = NULL; emitted_count = 0; drain_uart(); g_current = &vm_clock; ready = false;
+            g_ticks = now;
+            evidence_wait_hook = forbidden_uart_wait;
+            unsigned rows = 0;
+            for (const char *line = emitted; (line = strstr(line, "[dos-output] vm=")); line++) rows++;
+            CHECK(rows == DOSVM_LIMIT * 3);   /* this second's snapshot of every path */
+            CHECK(strstr(emitted, "[dos-output] vm=1 gen=7 path=sink"));
+            wire += rows;
+        }
+    }
+    evidence_wait_hook = NULL;
+    struct serial_stats transport; serial_snapshot(&transport);
+    CHECK(wire == 125 * DOSVM_LIMIT * 3 && !transport.dropped && !evidence_sleeps);
+    CHECK(ring_dos_output == 3 * DOSVM_LIMIT * 3 && blackbox_dos_output == ring_dos_output);
+    g_current = NULL;
+    printf("fx-accdos [dos-output] quiet boot: %u wire snapshots in 125 s (one a second per path and VM), %u boot-log copies (s 1, 61, 121) PASS\n",
+           wire, ring_dos_output);
 }
 static void no_op(void *arg) { (void)arg; }
 static void delayed_worker(void)
@@ -165,10 +202,13 @@ int main(void)
     }
     delayed_worker();
     CHECK(worker_yields);
-    /* Outside evidence collection: one snapshot of each path in 5 s (the next
-     * one a minute later), not five (trial upd12n boot 58). */
+    /* Outside evidence collection: the boot log gets one snapshot of each
+     * path in 5 s (the next one a minute later), not five (trial upd12n boot
+     * 58); the serial wire still gets five (fx-accdos). */
     evidence = false;
     stalled_uart(true, false, false);
-    puts("fx-t23logs D2 [dos-output]: a snapshot a second under evidence, a minute otherwise PASS");
+    stalled_uart(true, true, false);
+    quiet_boot_minutes();
+    puts("fx-t23logs D2 + fx-accdos [dos-output]: the wire a snapshot a second always, the boot log a second under evidence and a minute otherwise PASS");
     return 0;
 }

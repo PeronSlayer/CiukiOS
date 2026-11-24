@@ -248,14 +248,16 @@ static char pvi_serial[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_serial_count;
 static unsigned key_records_count, pm_flags_records;
 static char protect_log[256]; static unsigned protect_logs;   /* fx-bc-dos3 */
-void klog_periodic(const char *fmt, ...)
+/* fx-accdos: klog_periodic (boot log and wire) and klog_wire (the wire only:
+ * windows fx-t23logs D2 keeps out of the boot log) share these sinks. */
+static unsigned wire_logs;   /* [dos-output] rows published on the wire only */
+static void periodic_record(const char *fmt, va_list args)
 {
     if (!strncmp(fmt, "[dos-output]", 12)) {
         CHECK(cpu_flags & V86_IF);
         CHECK(kwork_current());
         char line[256], path[8]; unsigned id, generation;
-        va_list ap; va_start(ap, fmt);
-        int n = vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        int n = vsnprintf(line, sizeof(line), fmt, args);
         CHECK(n > 0 && n < (int)sizeof(line));
         CHECK(sscanf(line, "[dos-output] vm=%u gen=%u path=%7s", &id, &generation, path) == 3);
         CHECK(id && id <= DOSVM_LIMIT && generation);
@@ -276,9 +278,17 @@ void klog_periodic(const char *fmt, ...)
     }
     if (!line) return;
     CHECK(cpu_flags & V86_IF);
-    va_list ap; va_start(ap, fmt);
-    int n = vsnprintf(line, 256, fmt, ap); va_end(ap);
+    int n = vsnprintf(line, 256, fmt, args);
     CHECK(n > 0 && n < 256);
+}
+void klog_periodic(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); periodic_record(fmt, ap); va_end(ap);
+}
+void klog_wire(const char *fmt, ...)
+{
+    if (!strncmp(fmt, "[dos-output]", 12)) wire_logs++;
+    va_list ap; va_start(ap, fmt); periodic_record(fmt, ap); va_end(ap);
 }
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
