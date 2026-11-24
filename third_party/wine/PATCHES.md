@@ -333,6 +333,34 @@ an unsolicited reply is ignored instead of raising DebugBreak, and
 CiukiOS change under LGPL-2.1-or-later. Evidence:
 `docs/validation/fx-dplaylan.md`.
 
+## fx-dplaylan round 2: DirectPlay peer departure (2026-11-24)
+
+`patches/0051-directplay-delete-player.patch` applies after 0050 to Wine 10.0
+`dlls/dplayx` (`dplay.c`, `dplayx_messages.c`, `dplayx_messages.h`) and
+`dlls/dpwsockx` (`dpwsockx_main.c`, `dpwsockx_dll.h`). Upstream Wine after
+10.0 has no departure code to port: the dplayx and dpwsockx commits and merge
+requests on gitlab.winehq.org since 2025-01-01, checked 2026-11-24, touch only
+a missing `break`, an ANSI flag, the lobby `Connect` interface and build files.
+Wine 10.0 sent no DPSP_MSG_DELETEPLAYER and ignored one, so a departed
+machine stayed in every other machine's system group. The patch implements
+[MC-DPL4CS] 2.2.25, 3.1.4.5 and 3.1.5.14 with the DirectX SDK semantics of
+`IDirectPlay3::DestroyPlayer`/`Close`: `DestroyPlayer` (local players only,
+otherwise `DPERR_ACCESSDENIED`) and `Close` (every local player, then the
+system player) send DPSP_MSG_DELETEPLAYER to every joined machine; a received
+one removes a remote player, and a remote system player's deletion removes
+that machine's players first. Each removal gives the local players
+DPSYS_DELETEPLAYERFROMGROUP for each group the player was in, then
+DPSYS_DESTROYPLAYERORGROUP with its data, name and flags (Wine's Windows-run
+`test_interactive_Receive`/`test_host_migration`); `Close` leaves no queued
+message. In dpwsockx, a guaranteed group send reaches every reachable member
+and fails only if no member was reached; on the session host, a remote
+machine's stream that ends while its address refuses new connections is
+reported to DirectPlay as its system player's deletion, and the name server
+repeats the deletions for that machine to the remaining machines; a deleted
+remote system player's cached stream is closed. Authored CiukiOS change under
+LGPL-2.1-or-later. Design: `docs/design/directplay.md`; evidence:
+`docs/validation/fx-dplaylan.md`.
+
 ## fx-t31-ddraw: the Windows 3.1-style Directories list
 
 `0023-comdlg32-fd31-folder-tree.patch` (upper recipe, after 0017) changes

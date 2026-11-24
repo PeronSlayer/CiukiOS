@@ -376,3 +376,35 @@ per-member group sends. Host migration, client/server ENUMPLAYERSREPLY and
 secure sessions remain unimplemented. The Windows 98 Resource Kit
 (`wrkc12_1.htm`) only describes DirectPlay as game connectivity over a modem
 link or network.
+
+## fx-dplaylan round 2: peer departure (2026-11-24)
+
+Lead decision on round 1: DPSP_MSG_DELETEPLAYER for `DestroyPlayer`, `Close`
+and a peer whose connection drops, the system messages applications get,
+and group sends that a departed member cannot fail, as Wine patch 0051.
+Upstream Wine has nothing to port: the dplayx and dpwsockx commits and merge
+requests on gitlab.winehq.org since 2025-01-01 (checked 2026-11-24) are a
+missing `break` in `DP_HandleMessage`, `GetSessionDesc` ANSI flag, lobby
+`Connect` interface and build-system changes.
+
+| Source | Decision |
+| --- | --- |
+| [MC-DPL4CS] v20240423 ([PDF](https://winprotocoldoc.z19.web.core.windows.net/MC-DPL4CS/%5BMC-DPL4CS%5D.pdf)) 2.2.25 DPSP_MSG_DELETEPLAYER, 3.1.4.5 Delete Player | Command 11, PlayerID of the deleted player, the other fields zero. Sent guaranteed to every joined machine (the system group), no reply. |
+| [3.1.5.14](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/6e3600f7-70a4-4570-b457-6f61cd0a5ef1) | A client deletes only players it created; a received DELETEPLAYER removes the named player (an unknown id, a repeat, is ignored; one naming a local player is ignored). "The disconnect process results in the deletion of the client's system player": a remote system player's deletion is its machine leaving, and the players that machine created (same provider address, `DP_OwnerSystemPlayer`) are removed before it. |
+| DirectX SDK (DirectPlay 5 reference, [DestroyPlayer](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0032.htm), [Close](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0025.htm), [DPMSG_DESTROYPLAYERORGROUP](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0099.htm), [DPMSG_DELETEPLAYERFROMGROUP](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0098.htm)) | `DestroyPlayer` on a player of another application returns `DPERR_ACCESSDENIED` (an unknown or system player `DPERR_INVALIDPLAYER`). Every removal gives each local player (not the removed one) a DPSYS_DELETEPLAYERFROMGROUP for each group the player was in, then DPSYS_DESTROYPLAYERORGROUP with its local and remote data, name, parent 0 and flags (LOCAL, SPECTATOR, SERVERPLAYER only); system players are never announced. `Close` destroys every locally created player, each with its DELETEPLAYER, then sends the system player's DELETEPLAYER before the provider closes. |
+| Wine 10.0 [dplayx tests](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dplayx/tests/dplayx.c), run on Windows: `test_interactive_Receive`, `test_host_migration` | DESTROYPLAYERORGROUP is 52 bytes with NULL data and names for an unnamed player, flags DPPLAYER_LOCAL for a local player and 0 for a remote one. Messages already queued for a destroyed player stay receivable (the test receives create/destroy messages addressed to destroyed players), so the SDK's "removes any pending messages destined for that player" is not applied. After `Close` the closed object's queue is empty (`Receive` returns `DPERR_NOMESSAGES`): `Close` drops every queued message. |
+| [DPSESSIONDESC2](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0091.htm) KEEPALIVE, [MC-DPL4CS] 2.2.5 KA, 3.1.2.5/3.2.2.2/3.2.6.2 Ping Timer | Windows removes abnormally terminated players only with DPSESSION_KEEPALIVE, by pings (35 s period, eight unanswered); without it "DirectPlay will not automatically keep the session alive if players are abnormally terminated". The lead's round 2 decision is that the host removes a peer whose connection drops in every session (decision recorded for the lead in the report). The ping timer itself is not implemented. |
+| [MC-DPL4CS] 3.1.7.1 (only the host informs players that they left the session) | Only the session host decides that a machine is gone. The provider owns the transport: on the host, when a remote machine's stream ends and its stream address then refuses a new connection (a one-shot reply stream or a stream reopened after an error ends while the machine still accepts), dpwsockx reports the deletion of that machine's system player to DirectPlay in the protocol's own message. dplayx removes the machine's players and, as name server, repeats every deletion it made for a departed machine to the remaining machines; a machine that already had the departing machine's own messages ignores the repeats. Other machines never decide on their own. |
+| Group sends ([IDirectPlay3::Send](https://techshelps.github.io/MSDN/DXMEDIA/directx/dxm/help/dplay/dpbu0058.htm) names no per-recipient result) | A guaranteed or datagram group send (`SendToGroupEx`, used for DPID_ALLPLAYERS and for DirectPlay's own announcements) tries every member machine; an unreachable member is skipped and the send returns DP_OK if any member was reached (a failure only when none was). A send to one player still returns the provider error (`DPERR_UNAVAILABLE` for a refused connection, `DPERR_CONNECTIONLOST` for a failed write). A deleted remote system player's cached stream is closed, so a machine that later gets the same address (a restarted peer on port 2300) is reached on a new stream instead of a stale one. |
+
+Remaining gaps: no host migration and no DPSYS_SESSIONLOST when the host
+leaves or dies (the others keep each other, joins and new players then fail);
+locally created groups do not migrate to the host on `Close`; group creation
+and membership changes are still not sent or received after a join (Wine
+10.0), so other machines know groups from the join's SUPERENUMPLAYERSREPLY
+only; a join waiting for a departed machine's ADDFORWARDACK waits for the 15 s
+Name Table Population timer; the reachability probe and the provider's sends
+use blocking `connect`, which waits for the TCP timeout if a machine vanished
+without closing its sockets; on the guests the loss path relies on the
+CiukiOS socket layer closing an ended process's streams (FIN or RST) for TCP
+and SPX.

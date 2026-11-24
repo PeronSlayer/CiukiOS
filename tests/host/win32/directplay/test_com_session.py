@@ -2,8 +2,11 @@
 
 The authored lan2-directplay.exe (tests/win32/lan) runs as the host and the
 joining peers, one process each as on the lan-t23 guests, against the cached
-upper build's dplayx.dll and dpwsockx.dll. Host Wine is only the Win32
-runtime: its own dpwsockx cannot host a session. All processes share one
+upper build's dplayx.dll and dpwsockx.dll. lan2-departure.exe adds a peer
+that leaves by Close, DestroyPlayer or a killed process ([MC-DPL4CS]
+3.1.5.14): the remaining peers must keep chatting and see the system
+messages, and the 3-player fixture case must still pass around it. Host
+Wine is only the Win32 runtime: its own dpwsockx cannot host a session. All processes share one
 isolated user and network namespace (loopback plus a dummy link), so the
 enumeration broadcast never leaves this machine. Linux has no AF_IPX, so the
 IPX provider is covered by provider_test.c and the guest cases only.
@@ -27,6 +30,9 @@ ROOT = Path(__file__).resolve().parents[4]
 # A candidate set (wine_upper.build output) can be named before it is recorded.
 UPPER = Path(os.environ.get('CIUKI_DPLAY_UPPER', ROOT / 'build/win32/upper'))
 PASS = 'PASS LAN2 DirectPlay COM enumerate/open/player/guaranteed chat/close'
+DEPARTURE = 'PASS LAN2 DirectPlay departure: peer removed, system messages, chat continues'
+FIXTURE = 'lan2-directplay.exe'
+PROBE = 'lan2-departure.exe'
 # Wine marks its PE builds "Wine builtin DLL" at offset 0x40 of the DOS stub;
 # host Wine would then refuse them as native DLLs and load its own builtin.
 MARKER = b'Wine builtin DLL'
@@ -74,10 +80,11 @@ class DirectPlayComSession(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('lan_build', ROOT / 'tests/win32/lan/build.py')
         lan_build = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(lan_build)
-        lan_build.main(('directplay',), cls.directory / 'pe')
+        lan_build.main(('directplay', 'departure'), cls.directory / 'pe')
         cls.app = cls.directory / 'app'
         cls.app.mkdir()
-        shutil.copyfile(cls.directory / 'pe/lan2-directplay.exe', cls.app / 'lan2-directplay.exe')
+        for name in (FIXTURE, PROBE):
+            shutil.copyfile(cls.directory / 'pe' / name, cls.app / name)
         for name, path in pes.items():
             data = bytearray(path.read_bytes())
             if data[0x40:0x40 + len(MARKER)] == MARKER:
@@ -97,27 +104,70 @@ class DirectPlayComSession(unittest.TestCase):
         subprocess.run(['wineserver', '-k'], env=cls.env, capture_output=True)
         cls.temp.cleanup()
 
-    def session(self, peers, stagger):
-        """Host first, then each joining peer `stagger` seconds apart."""
-        transcript = self.directory / f'session-{peers}'
+    def run_peers(self, label, peers):
+        """Each peer: (role, program, arguments, start second, exit code or
+        None, PASS line or None, seconds before SIGKILL or None). One process
+        per peer, all in one isolated network namespace."""
+        transcript = self.directory / label
         transcript.mkdir()
-        roles = ['host'] + ['join'] * (peers - 1)
-        extra = ' --peers=3' if peers == 3 else ''
         script = [NETWORK, f'cd "{self.app}"']
-        for index, role in enumerate(roles):
-            if index:
-                script.append(f'sleep {2 if index == 1 else stagger}')
-            script.append(f'(timeout 150 wine lan2-directplay.exe {role} tcp{extra} > "{transcript}/{index}.out" '
+        clock = 0
+        for index, (role, program, arguments, at, code, text, kill) in enumerate(peers):
+            if at > clock:
+                script.append(f'sleep {at - clock}')
+                clock = at
+            script.append(f'(timeout 150 wine {program} {arguments} > "{transcript}/{index}.out" '
                           f'2>/dev/null; echo $? > "{transcript}/{index}.exit") &')
+            if kill:
+                # `wine X.exe` runs X in a process of its own (start.exe /exec)
+                # whose command line is the Windows one, Z:\...\X.exe: SIGKILL
+                # that process. The backslash and the bracket keep the pattern
+                # from matching this script's own command line.
+                pattern = '\\\\' + (program[:-5] + '[' + program[-5] + ']' + program[-4:] + ' '
+                                     + arguments).replace('.', '\\.')
+                script.append(f"(sleep {kill}; pkill -KILL -f '{pattern}') &")
         script += ['wait', 'wineserver -k 2>/dev/null; true']
         subprocess.run(['nice', '-n', '19', 'unshare', '-rn', 'sh', '-c', '\n'.join(script)], env=self.env,
                        capture_output=True, text=True, timeout=300)
-        for index, role in enumerate(roles):
+        for index, (role, program, arguments, at, code, text, kill) in enumerate(peers):
             output = (transcript / f'{index}.out').read_text(errors='replace')
-            code = (transcript / f'{index}.exit').read_text().strip()
-            print(f'{role}{index}: exit={code} {output.strip()!r}')
-            self.assertEqual(code, '0', f'{role} {index}: {output}')
-            self.assertIn(PASS, output, f'{role} {index}')
+            status = (transcript / f'{index}.exit').read_text().strip()
+            print(f'{label} {role}: exit={status} {output.strip()!r}')
+            if code is not None:
+                self.assertEqual(status, str(code), f'{role}: {output}')
+            self.assertNotIn('FAIL', output, role)
+            if text:
+                self.assertIn(text, output, role)
+
+    def session(self, peers, stagger):
+        """Host first, then each joining peer `stagger` seconds apart."""
+        extra = ' --peers=3' if peers == 3 else ''
+        self.run_peers(f'session-{peers}', [
+            ('host' if not index else f'join{index}', FIXTURE,
+             ('host' if not index else 'join') + ' tcp' + extra,
+             0 if not index else 2 + (index - 1) * stagger, 0, PASS, None) for index in range(peers)])
+
+    def departure(self, leave, code):
+        """Host (the group "team" holds its player and the leaver's), the
+        leaver, then a staying peer that learns the group from the join; the
+        leaver leaves once the stayer's player exists."""
+        self.run_peers(f'departure-{leave}', [
+            ('host', PROBE, 'host tcp --group --expect-group', 0, 0, DEPARTURE, None),
+            ('leaver', PROBE, f'join tcp --leave={leave}', 2, code, None, None),
+            ('stayer', PROBE, 'join tcp --expect-group', 6, 0, DEPARTURE, None)])
+
+    def fixture_with_departure(self, leave):
+        """The 3-player lan-t23 fixture case with a fourth, silent peer that
+        joins and leaves while the fixture peers still chat to everyone."""
+        if leave == 'kill':
+            intruder = ('intruder', PROBE, 'join tcp --silent', 3, None, None, 7)
+        else:
+            intruder = ('intruder', PROBE, f'join tcp --silent --leave={leave} --hold=3000', 3, 0, None, None)
+        self.run_peers(f'fixture-{leave}', [
+            ('host', FIXTURE, 'host tcp --peers=3', 0, 0, PASS, None),
+            ('join1', FIXTURE, 'join tcp --peers=3', 2, 0, PASS, None),
+            intruder,
+            ('join2', FIXTURE, 'join tcp --peers=3', 13, 0, PASS, None)])
 
     def test_host_and_joining_peer(self):
         """Enumerate, join a CiukiOS-built host, players, guaranteed chat, close."""
@@ -126,6 +176,24 @@ class DirectPlayComSession(unittest.TestCase):
     def test_three_peers_with_name_table_forwarding(self):
         """The later joiner reaches an established peer through AddForward/Ack."""
         self.session(3, 4)
+
+    def test_departure_by_close(self):
+        """Close: DELETEPLAYER for the player and the system player."""
+        self.departure('close', 0)
+
+    def test_departure_by_destroy_player(self):
+        """DestroyPlayer: the leaver's machine stays, its player goes."""
+        self.departure('destroy', 0)
+
+    def test_departure_by_killed_process(self):
+        """The host finds the machine gone and tells the staying peer."""
+        self.departure('kill', 9)
+
+    def test_fixture_three_players_with_peer_closing(self):
+        self.fixture_with_departure('close')
+
+    def test_fixture_three_players_with_peer_killed(self):
+        self.fixture_with_departure('kill')
 
 
 if __name__ == '__main__':

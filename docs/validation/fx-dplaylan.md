@@ -104,3 +104,78 @@ DirectPlay patches (else it skips), or a candidate set named by
    regression: `lan-ipx`, `lan-ipx-swapped`, `lan-ipx-auto-raw`, and
    `python3 scripts/test/run.py dplay-lobby --case dplay-lobby-channel --image build/f0/ciukios.img`
    (same DLL).
+
+## Round 2: peer departure (patch 0051)
+
+Lead decisions of 2026-11-24 01:15 (directive section "Lead decisions on
+round 1"): DPSP_MSG_DELETEPLAYER sent and received, a peer whose connection
+drops removed by the host, per-member group sends, the fixture's chat+ack and
+8 s linger kept as the qualification contract. Design and sources:
+[DirectPlay design](../design/directplay.md), "fx-dplaylan round 2". Upstream
+Wine after 10.0 has no departure code (gitlab.winehq.org dplayx/dpwsockx
+commits and merge requests since 2025-01-01, checked 2026-11-24).
+
+`lan2-departure.exe` (`tests/win32/lan/departure.c`, host tests only, not in
+the default fixture build or the image) runs as host, leaver and stayer:
+the host puts its player and the first remote player (the leaver) in the
+group "team" and checks that `DestroyPlayer` on that remote player returns
+`DPERR_ACCESSDENIED`; the stayer joins last and learns the group from the
+join's SUPERENUMPLAYERSREPLY; once the stayer's player exists the leaver
+leaves by `Close`, `DestroyPlayer` (its machine stays) or
+`TerminateProcess` (killed). Host and stayer must then see one
+DPSYS_DELETEPLAYERFROMGROUP for the leaver, then one
+DPSYS_DESTROYPLAYERORGROUP (remote flags, parent 0, name `leaver`), and keep
+receiving each other's guaranteed chat with every `Send` to DPID_ALLPLAYERS
+succeeding. In the fixture cases the unchanged `lan2-directplay.exe`
+(`5fac22bd…`) runs the 3-player case while a fourth, silent peer joins and
+leaves (`Close`, or SIGKILL of its Windows process) during the chat phase.
+
+All runs: host Wine 11.20 with the candidate `dplayx.dll`/`dpwsockx.dll`
+as native overrides, one process per peer in one `unshare -rn` namespace,
+as in round 1. Under host Wine `wine X.exe` runs X in a separate process
+(`start.exe /exec`), so the harness kills the Windows process itself
+(`pkill -KILL -f '\\X.exe …'`).
+
+| dplayx / dpwsockx | Case | Result |
+| --- | --- | --- |
+| round 1 `695ce5de` / `fbced0de` (control) | departure Close / DestroyPlayer / killed | host `FAIL remote player destroy not denied` (Wine 10.0 deletes a remote player locally) |
+| round 1 (control) | departure Close without the group and access check | host `FAIL guaranteed send` after the leaver left; no DESTROYPLAYERORGROUP |
+| round 1 (control) | fixture 3 players + peer closing | host `FAIL guaranteed reply` |
+| round 1 (control) | fixture 3 players + peer killed | host `FAIL guaranteed send` |
+| final `b0b242d1` / `b4a78b3c` | departure Close / DestroyPlayer / killed | all PASS: host and stayer get DELETEPLAYERFROMGROUP (team, leaver) then DESTROYPLAYERORGROUP (leaver, flags 0), keep chatting; killed leaver detected by the host and forwarded to the stayer |
+| final | fixture 3 players + peer closing / + peer killed | all three fixture peers PASS (`5fac22bd…` unchanged) |
+| final | fixture 2 and 3 players (round 1 cases) | PASS |
+
+The final pair, built twice with the canonical bases
+(`wine_upper.build(..., modules=('dplayx', 'dplay', 'dpwsockx'),
+base=0x749d0000)`), is byte-identical: `dplayx.dll`
+`b0b242d14982d1894a78f33677e1e3cd9c0b7b79070a3460dc7a54729e31d624`,
+`dpwsockx.dll`
+`b4a78b3cafd19bd70207da66abfaef93822c736495986ec1594202f9268262b1`,
+`dplay.dll` unchanged `ac6e6ce0…`. SizeOfImage is unchanged for all three
+(0x33000, 0x6000, 0xe000), so no later upper DLL moves. The deterministic
+provider test (`provider_test.c`, fake Winsock, ASan/UBSan) now also checks
+that a group send skips an unreachable member and fails only when no member
+is reached, that a single-player send still reports the refusal, that only
+the host reports a machine whose stream ended and whose address refuses
+connections (as DPSP_MSG_DELETEPLAYER of its system player, once), that a
+machine still accepting connections is kept, and that deleting a remote
+system player closes its cached stream.
+
+## For the lead (round 2, replaces the round 1 list)
+
+1. Re-record the upper set once with patches 0050 and 0051 (fx-winerecord
+   procedure). Expected: `dplayx.dll` `b0b242d1…` and `dpwsockx.dll`
+   `b4a78b3c…` (both lose their H0/H1 rows; rerun H0/H1 for both,
+   `record-evidence`, `render`), every other upper PE byte-identical.
+2. `nice -n 19 python3 tests/win32/lan/build.py` (fixtures unchanged:
+   `lan2-directplay.exe` `5fac22bd…`, `lan2-ipx.exe` `1736813c…`), canonical
+   build, `python3 scripts/win32/upper_dlls.py verify-directplay-image
+   build/f0/ciukios.img`.
+3. Host: `nice -n 19 python3 -B -m unittest
+   tests.host.win32.directplay.test_com_session -v` (7 tests, must run, not
+   skip, on the re-recorded cache) and `tests.host.test_lan_live`.
+4. Guests: `lan-directplay-tcp`, `lan-directplay-ipx`,
+   `CIUKI_RUNNER_SLOTS=3 ... --case lan-directplay-tcp-three`, regression
+   `lan-ipx`, `lan-ipx-swapped`, `lan-ipx-auto-raw` and
+   `dplay-lobby --case dplay-lobby-channel` (exact commands in the report).
