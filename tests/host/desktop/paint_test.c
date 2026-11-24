@@ -427,8 +427,11 @@ static void files(const char *scratch)
     assert(!ui.dialog.kind && !strcmp(paint_path(),path));
     FILE *exported=fopen(path,"rb"); uint8_t header[54];assert(exported && fread(header,1,54,exported)==54 && header[28]==24);fclose(exported);
     paint_command(M_SAVEAS); dialog_button(0); du_set_text(&ui.dialog.items[5],path); dialog_button(0);
-    assert(ui.dialog.kind==DU_DLG_SAVE && ui.dialog.sub==1); { struct du_widget *yes=NULL;
-        for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-9400) yes=&ui.dialog.items[i];
+    /* fx-uismall: the overwrite question is an owned Yes/No message box over the parked Save dialog (No default). */
+    assert(ui.dialog_depth && ui.dialog_stack[ui.dialog_depth-1]->dialog.kind==DU_DLG_SAVE &&
+           ui.dialog_stack[ui.dialog_depth-1]->dialog.sub==1 && ui.dialog.kind==DU_DLG_MESSAGE &&
+           ui.dialog.buttons==2 && ui.dialog.items[ui.dialog.focus].id==-1001); { struct du_widget *yes=NULL;
+        for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-1000) yes=&ui.dialog.items[i];
         assert(yes); at_click(&ui,yes->box.x+yes->box.w/2,yes->box.y+yes->box.h/2); }
     assert(!ui.dialog.kind);   /* the dialog's own "already exists" prompt: Yes */
     /* Open and New from their menu accelerators. */
@@ -778,7 +781,11 @@ static void copy_to_paste_from_dialogs(const char *scratch)
     assert(state().floating && state().selection && state().selection_w==sw && state().selection_h==sh);
     assert(state().selection_x==state().scroll_x && state().selection_y==state().scroll_y);
     paint_command(M_PASTEFROM); du_set_text(&ui.dialog.items[5],bad); dialog_button(0);   /* not a picture: a message, no selection change */
-    ui.dialog.kind=0;
+    /* fx-uismall: the missing file is reported by the Open dialog's own owned message box (OFN_FILEMUSTEXIST) over the
+     * parked picker; OK returns to the picker and Cancel leaves the selection as it was (no dialog level left behind). */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && ui.dialog_depth==1 && ui.dialog_stack[0]->dialog.kind==DU_DLG_OPEN);
+    dialog_button(0); assert(ui.dialog.kind==DU_DLG_OPEN && !ui.dialog_depth); dialog_button(1);
+    assert(!ui.dialog.kind && state().floating && state().selection_w==sw && state().selection_h==sh);
     remove(file);
     puts("PASS fx-gap61 Paint Copy To and Paste From: real files, selection only, unchanged document");
 }

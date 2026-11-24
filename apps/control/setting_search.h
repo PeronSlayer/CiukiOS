@@ -1077,7 +1077,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Trusted sites | Siti attendibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Trusted sites: active scripting | Siti attendibili: esecuzione script attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Type the host name or IP address of the VPN server. | Digitare il nome host o l'indirizzo IP del server VPN."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Type the style sheet's full path, for example /Documents/my.css. | Digitare il percorso completo del foglio di stile, ad es. /Documents/my.css."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Type the style sheet's full path. | Digitare il percorso completo del foglio di stile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Underline links: | Sottolinea collegamenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Unvisited links: | Collegamenti non visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Blank | Pagina vuota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1113,7 +1113,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Changes apply at the next start of this game. | Le modifiche si applicano al prossimo avvio del gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose DOS stick A/B in Game controllers first. | Scegliere prima la levetta DOS A/B in Periferiche di gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose a joystick and COM/LPT bindings for each game. | Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Choose a port or a file under /Documents without dot or parent components. | Scegliere una porta o un file in /Documents senza componenti punto o cartella superiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Choose a port or a file in Documents without dot or parent components. | Scegliere una porta o un file in Documenti senza componenti punto o cartella superiore."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose joystick A first, then select joystick B. | Scegliere prima il joystick A, quindi selezionare il joystick B."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Choose the DOS default, no joystick, or a connected controller. | Scegliere il predefinito DOS, nessun joystick o un controller collegato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Conflict: two guest COM slots select the same physical port. | Conflitto: due porte COM dell'ospite selezionano la stessa porta fisica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

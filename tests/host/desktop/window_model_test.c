@@ -2477,7 +2477,7 @@ static void row_logon_locks(unsigned m)
 /* --- end sec-user-04 --- */
 /* G22B, appended after every existing scenario. Render the actual Volume
  * Control client, send only its toolkit damage, then compare each presenter. */
-static struct ciuki_mixer_line wm_lines[2][CIUKI_MIXER_MIC_BOOST+1];   /* fx-bc-mm: line 6 is the microphone boost */
+static struct ciuki_mixer_line wm_lines[2][CIUKI_MIXER_TREBLE+1];   /* fx-bc-mm: line 6 is the microphone boost; fx-mmfm: 7-8 bass and treble */
 static int wm_master_get(void *ctx,struct ciuki_mixer_master *out)
 { (void)ctx; *out=(struct ciuki_mixer_master){.version=1,.size=32,.left=50,.right=50}; return 0; }
 static int wm_line_get(void *ctx,struct ciuki_mixer_line *out)

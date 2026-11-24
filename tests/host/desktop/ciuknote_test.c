@@ -195,6 +195,14 @@ static int dialog_is(int id) { return ui.dialog.kind && ui.dialog.id == id; }
 static unsigned rows(void) { return ui.dialog.items[4].count; }
 static int row_is(int index, const char *name) { return (unsigned)index < rows() && !strcmp(ui.dialog.items[4].items[index].text[0], name); }
 enum { SUB_NONE, SUB_CONFIRM, SUB_MESSAGE, SUB_NEWDIR };   /* ui.dialog.sub of the file dialog's confirmation panel */
+/* fx-uismall: the file dialog's prompt is an owned message box (a modal child) over the parked file dialog, which
+ * keeps the request (sub); `id` is the parked dialog's. 0 while no prompt is up. */
+static int file_prompt(int id)
+{
+    if (!ui.dialog_depth || ui.dialog.kind != DU_DLG_MESSAGE) return 0;
+    const struct du_dialog *o = &ui.dialog_stack[ui.dialog_depth - 1]->dialog;
+    return (o->kind == DU_DLG_OPEN || o->kind == DU_DLG_SAVE) && o->id == id ? o->sub : 0;
+}
 static int widget_visible(int id) { return !W(id)->hidden; }
 static int focus_is(int id) { return du_focused(&ui) == id; }
 static void select_range(size_t a, size_t b) { du_ta_select(&app.ta, a, b); cn_refresh(&app); settle(); }
@@ -346,10 +354,10 @@ static void test_save_errors_and_replace(void)
 {
     reset(0);
     type("data"); CTRL(0x1f); type("/system/hello"); ENTER;                    /* default extension -> hello.txt exists */
-    assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_CONFIRM && ui.dialog.items[ui.dialog.focus].id == -9401);   /* the toolkit asks: default button No */
+    assert(file_prompt(D_SAVE) == SUB_CONFIRM && ui.dialog.items[ui.dialog.focus].id == -1001);   /* the toolkit asks: default button No */
     ENTER;                                                                      /* the default is No: back to the dialog */
     assert(dialog_is(D_SAVE) && !ui.dialog.sub && !strcmp(ui.dialog.items[5].text, "/system/hello") && expect_file("/system/hello.txt", "hello"));
-    ENTER; assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_CONFIRM); press(0x15); assert(!ui.dialog.kind);  /* "&Yes" replaces */
+    ENTER; assert(file_prompt(D_SAVE) == SUB_CONFIRM); press(0x15); assert(!ui.dialog.kind);  /* "&Yes" replaces */
     assert(expect_file("/system/hello.txt", "data") && !strcmp(app.path, "/system/hello.txt") && !app.ta.modified);
     /* Failures leave the document modified and report the error; the dialog comes back with the name. */
     reset(0); type("x"); CTRL(0x1f); type("/lost.txt"); fail_save = -ENOSPC; ENTER;
@@ -357,7 +365,7 @@ static void test_save_errors_and_replace(void)
     ENTER; fail_save = 0; assert(!ui.dialog.kind); CTRL(0x1f); type("/lost.txt"); ENTER; assert(!ui.dialog.kind && expect_file("/lost.txt", "x"));
     /* A missing folder fails and keeps the document modified. */
     reset(0); type("x"); CTRL(0x1f); type("/nowhere/file.txt"); ENTER;                 /* the dialog reports it and stays */
-    assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_MESSAGE && app.ta.modified); ENTER; ESC; assert(!ui.dialog.kind && app.ta.modified);
+    assert(file_prompt(D_SAVE) == SUB_MESSAGE && app.ta.modified); ENTER; assert(dialog_is(D_SAVE) && !ui.dialog.sub); ESC; assert(!ui.dialog.kind && app.ta.modified);
     /* A folder name navigates instead of saving. */
     reset(0); type("x"); CTRL(0x1f); type("system"); ENTER; assert(dialog_is(D_SAVE) && !strcmp(ui.dialog.folder, "/system") && !ui.dialog.items[5].text[0]);
     type("n.txt"); ENTER; assert(expect_file("/system/n.txt", "x"));
@@ -595,9 +603,9 @@ static void test_file_dialogs(void)
     CTRL(0x18); type("Alpha.TXT"); ENTER; assert(!ui.dialog.kind && has_text("Alpha\nline two\n") && app.crlf);
     CTRL(0x18); type("beta"); ENTER; assert(!ui.dialog.kind && has_text("lf only\nsecond\n") && !app.crlf);
     CTRL(0x18); type("nothing"); ENTER;                                       /* "File not found" in the dialog, which stays open */
-    assert(dialog_is(D_OPEN) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC; assert(!ui.dialog.kind && has_text("lf only\nsecond\n"));
+    assert(file_prompt(D_OPEN) == SUB_MESSAGE); ENTER; assert(dialog_is(D_OPEN) && !ui.dialog.sub); ESC; assert(!ui.dialog.kind && has_text("lf only\nsecond\n"));
     CTRL(0x18); type("../hello"); ENTER; assert(!ui.dialog.kind && has_text("hello"));
-    CTRL(0x18); type("a:b"); ENTER; assert(dialog_is(D_OPEN) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC;
+    CTRL(0x18); type("a:b"); ENTER; assert(file_prompt(D_OPEN) == SUB_MESSAGE); ENTER; assert(dialog_is(D_OPEN) && !ui.dialog.sub); ESC;
     CTRL(0x18); assert(!strcmp(ui.dialog.folder, "/system")); type("tests"); ENTER; assert(dialog_is(D_OPEN) && !strcmp(ui.dialog.folder, "/system/tests")); ESC;
     /* Folder errors are reported. */
     fail_list = -EACCES; CTRL(0x18); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "The folder could not be opened:")); ENTER; fail_list = 0;
@@ -614,7 +622,7 @@ static void test_file_dialogs(void)
     /* Saving over a folder name is refused. */
     reset(0); type("x"); CTRL(0x1f); type("/system/tests"); ENTER; assert(dialog_is(D_SAVE)); type("sub"); ENTER; assert(dialog_is(D_SAVE)); ESC;
     reset(0); type("x"); CTRL(0x1f); type("/Documents/sub.txt"); fail_save = -EIO; ENTER; assert(dialog_is(D_INFO)); fail_save = 0; ENTER;
-    add_dir("/Documents/dir.txt"); CTRL(0x1f); type("/Documents/dir"); ENTER; assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC;
+    add_dir("/Documents/dir.txt"); CTRL(0x1f); type("/Documents/dir"); ENTER; assert(file_prompt(D_SAVE) == SUB_MESSAGE); ENTER; assert(dialog_is(D_SAVE) && !ui.dialog.sub); ESC;
     /* The Save As dialog's own cancel button keeps the document and the prompt chain stops. */
     reset(0); type("x"); CTRL(0x31); ENTER; assert(dialog_is(D_SAVE) && app.after == CN_AFTER_NEW); ESC; assert(!ui.dialog.kind && app.after == CN_AFTER_NONE && has_text("x"));
 }

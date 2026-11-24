@@ -448,6 +448,9 @@ static void test_win32_owned(void)
     int slot = desk_add_client(d, w32_fd); assert(slot >= 0);
     struct ciuki_message m; desk_v3_message(&m, DESK_HELLO, 0, 0, 0, 0); m.sender_pid = 5151;
     desk_receive(d, slot, &m);
+    /* fx-xprocwin round 2 (foreground lock): Notepad is the user's launch, which carries the foreground right
+     * (desktop.c launch_bind); without it the toolkit program holding the focus keeps it (fx-redsui). */
+    desk_fg_grant(d, 5151);
     w32_create(slot, 1, 0, DESK_V3_OVERLAPPED, "Notepad", ciuki_surface_create(240, 160, CIUKI_SURFACE_XRGB8888));
     int main_window = w32_window(1); assert(main_window >= 0);
     w32_create(slot, 2, 1, DESK_V3_POPUP | DESK_V3_MODAL, "Save As", ciuki_surface_create(240, 160, CIUKI_SURFACE_XRGB8888));

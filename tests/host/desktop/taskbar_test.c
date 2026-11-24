@@ -136,6 +136,9 @@ static int window_new(unsigned pid,const char *application)
     fake_channel(channel); int i=desk_add_client(&d,channel); assert(i>=0);
     struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=pid; m.data[0]=2; m.data[2]=1;
     desk_receive(&d,i,&m); fake_surface(surface,320,240,0x426a83);
+    /* fx-xprocwin round 2 (foreground lock): these programs are the user's launches; the shell's launch carries
+     * the foreground right as desktop.c launch_bind grants it (fx-redsui). */
+    desk_fg_grant(&d,pid);
     desk_message(&m,DESK_CREATE_WINDOW,48); m.data[0]=2; m.data[2]=1; m.sender_pid=pid;
     m.fd_count=1; m.fds[0]=surface;
     desk_put32(m.data+4,320); desk_put32(m.data+8,240); desk_put32(m.data+12,4); memcpy(m.data+16,"Test",4);
