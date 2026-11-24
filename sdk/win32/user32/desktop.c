@@ -1125,13 +1125,15 @@ static void lease_input_drain(int channel_empty) {
       if (!taken)
         return;
 #endif
+      /* fx-turncost: the page's answer first (no routed record waits: most
+       * calls of a game's message loop), then the window scan. */
+      if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
+        return;
       BOOL leased = 0;
       for (UINT i = 0; i < u32_window_end && !leased; i++)
         if (u32_windows[i].handle && u32_windows[i].lease.active)
           leased = 1;
       if (!leased)
-        return;
-      if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
         return;
 #ifdef CIUKI_INPUT_LEASE_COVER_FD
       int fd = taken ? CIUKI_INPUT_LEASE_FD : CIUKI_INPUT_LEASE_COVER_FD;
@@ -1228,9 +1230,10 @@ static void pump(BOOL session) {
     u32_message(&wake);
   u32_caret_sync();
   u32_flush();
+  DWORD me = u32_tid();   /* fx-turncost: once, not a backend call per window slot */
   for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
-    if (w->handle && w->tid == u32_tid() && w->ping) {
+    if (w->handle && w->tid == me && w->ping) {
       /* q3exec3: the answer names a live window, as u32_wire requires:
        * until its DESK_CLOSE (a destruction may still fail), never after. */
       if (!w->wire || !w->generation || w->closing)

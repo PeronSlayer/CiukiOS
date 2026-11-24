@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/controls.h>
+UINT u32_message_calls; /* fx-turncost: W32_MESSAGE calls made (the empty-peek record) */
 BOOL u32_message(struct ciuki_w32_message_args *a) {
+  u32_message_calls++;
   /* fx-w32first: another thread (possibly another process) may look this
    * window up in w32srv's directory: deferred creation changes go first.
    * Tid 0 names the calling thread itself (queue marks and reads). */
@@ -560,16 +562,35 @@ static BOOL paints_first(struct u32_window *a, struct u32_window *b) {
     return tx;
   return x->z > y->z;
 }
-void u32_mark(void) {
+/* fx-turncost: u32_suspends when the last u32_mark began its scan; a later
+ * value means the USER lock was released since (another thread may have
+ * changed a window or a timer), PeekMessage then scans again itself. */
+static UINT mark_serial;
+/* Returns this thread's QS_PAINT and QS_TIMER as found by its scan.
+ * fx-turncost: one pass over the windows finds this thread's paint and the
+ * other threads' (two passes before: each window slot is a 4.4 KB record,
+ * one cache line and one TLB entry per slot visited). The predicates and
+ * the order of the MARK calls are those of the two passes. */
+UINT u32_mark(void) {
   UINT bits = 0;
   DWORD tid = u32_tid(), now = u32_ticks();
+  mark_serial = u32_suspends;
+  DWORD others[U32_WINDOWS]; UINT count = 0;
   u32_paint_scan(1); /* fx-wormsmatch: this loop makes no call that releases USER */
   for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
-    if (w->handle && w->tid == tid && w->redraw &&
-        u32_needs_paint(w) && !IsIconic(w->handle) &&
-        u32_paintable(w))
+    if (!w->handle || !w->redraw || !u32_needs_paint(w) || IsIconic(w->handle) || !u32_paintable(w))
+      continue;
+    if (w->tid == tid) {
       bits |= QS_PAINT;
+      continue;
+    }
+    /* A different GUI thread can invalidate our windows while we are blocked.
+     * Publish its paint readiness now; the owner still synthesizes WM_PAINT. */
+    UINT j = 0;
+    while (j < count && others[j] != w->tid) j++;
+    if (j == count)
+      others[count++] = w->tid;
   }
   u32_paint_scan(0);
   for (UINT i = 0; i < U32_TIMERS; i++)
@@ -583,34 +604,91 @@ void u32_mark(void) {
   const volatile struct ciuki_w32_queue_thread *q = u32_queue_record();
   if (!q || (q->synthetic & (QS_PAINT | QS_TIMER)) != bits)
     u32_message(&a);
-  /* A different GUI thread can invalidate our windows while we are blocked.
-   * Publish its paint readiness now; the owner still synthesizes WM_PAINT. */
-  DWORD marked[U32_WINDOWS];UINT count=0;
-  for (UINT i=0;i<u32_window_end;i++) {
-    struct u32_window *w=&u32_windows[i];
-    if (!w->handle || w->tid==tid || !w->redraw ||
-        !u32_needs_paint(w) || IsIconic(w->handle) || !u32_paintable(w)) continue;
-    UINT j=0;while(j<count && marked[j]!=w->tid)j++;
-    if(j<count)continue;
-    marked[count++]=w->tid;
-    const volatile struct ciuki_w32_queue_thread *other=u32_queue_page() ? u32_queue_record_for(w->tid) : 0;
+  for (UINT j = 0; j < count; j++) {
+    const volatile struct ciuki_w32_queue_thread *other = u32_queue_page() ? u32_queue_record_for(others[j]) : 0;
     if (other && (other->synthetic & QS_PAINT)) continue;   /* fx-q3msg: already marked */
-    struct ciuki_w32_message_args paint={.action=W32_MSG_MARK,.tid=w->tid,
+    struct ciuki_w32_message_args paint={.action=W32_MSG_MARK,.tid=others[j],
         .bits=QS_PAINT,.message={.wparam=QS_PAINT}};
     u32_message(&paint);
   }
+  return bits;
 }
 static void msg_from(MSG *m, const struct ciuki_w32_message *n) {
   *m = (MSG){(HWND)(uintptr_t)n->window, n->message, n->wparam,
              (int32_t)n->lparam,         n->time,    {n->x, n->y}};
 }
-static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows,BOOL yield) {
+/* fx-turncost: the per-process empty-peek record (Half-Life's launcher
+ * menu, trial upd12t: hl.exe's main thread 470-480 ms a second in user mode
+ * in its MFC idle loop, PeekMessage(PM_NOREMOVE) and OnIdle). Every 2 s
+ * window with 200 or more PeekMessage calls that found nothing writes
+ * "[user32] empty-peek pid= window_ms= peeks= empty= polls= yields= calls=
+ * work_us= yield_us= max_us=": the PeekMessage calls of the process, those
+ * that found nothing, the empty internal peeks (GetMessage, modal loops),
+ * the yields, the W32_MESSAGE calls the empty PeekMessage calls made, the
+ * time those spent in USER before their yield, in the yield
+ * (W32_S_YIELD_PROCESS: the kernel call, and any thread of the process it
+ * let run) and the longest one. The time-stamp counter, converted with the
+ * window's own milliseconds (no calibration constant). At most 300 records
+ * a process (10 minutes of such a loop). USER's lock makes it one writer. */
+static struct {
+  DWORD since;
+  uint64_t tsc, work, yield, max;
+  UINT peeks, empty, polls, yields, calls, records;
+} peek_cost;
+int64_t u32_div64(int64_t, int64_t); /* classic.c */
+static uint64_t peek_tsc(void) { return __builtin_ia32_rdtsc(); }
+static DWORD peek_us(uint64_t cycles, uint64_t window_cycles, DWORD window_ms) {
+  return window_cycles ? (DWORD)u32_div64((int64_t)(cycles * 1000u * window_ms), (int64_t)window_cycles) : 0;
+}
+static void peek_account(DWORD now, BOOL pub, BOOL empty, BOOL yielded, uint64_t work, uint64_t yield_cycles, UINT calls) {
+  uint64_t tsc = peek_tsc();
+  if (!peek_cost.since) {
+    peek_cost.since = now ? now : 1;
+    peek_cost.tsc = tsc;
+  }
+  if (pub) {
+    peek_cost.peeks++;
+    if (empty) {
+      peek_cost.empty++;
+      peek_cost.yields += yielded;
+      peek_cost.calls += calls;
+      peek_cost.work += work;
+      peek_cost.yield += yield_cycles;
+      if (work > peek_cost.max)
+        peek_cost.max = work;
+    }
+  } else if (empty)
+    peek_cost.polls++;
+  DWORD window = now - peek_cost.since;
+  if ((int32_t)window < 2000)
+    return;
+  if (peek_cost.empty >= 200 && peek_cost.records < 300) {
+    uint64_t cycles = tsc - peek_cost.tsc;
+    extern int wsprintfA(char *, const char *, ...);
+    char line[220];
+    wsprintfA(line, "[user32] empty-peek pid=%u window_ms=%u peeks=%u empty=%u polls=%u yields=%u calls=%u "
+                    "work_us=%u yield_us=%u max_us=%u",
+              u32_pid(), window, peek_cost.peeks, peek_cost.empty, peek_cost.polls, peek_cost.yields, peek_cost.calls,
+              peek_us(peek_cost.work, cycles, window), peek_us(peek_cost.yield, cycles, window),
+              peek_us(peek_cost.max, cycles, window));
+    peek_cost.records++;
+    u32_debug_line(line);
+  }
+  UINT records = peek_cost.records;
+  w32_fill(&peek_cost, 0, sizeof(peek_cost));
+  peek_cost.records = records;
+  peek_cost.since = now ? now : 1;
+  peek_cost.tsc = tsc;
+}
+static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows,BOOL yield,BOOL pub) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h)))
     return u32_fail(1400);
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
+  uint64_t begin = peek_tsc();   /* fx-turncost */
+  UINT calls = u32_message_calls;
   /* fx-q3msg: Wine 10.0 peek_message goes to the server when the last real
    * get_message is 3000 ms old ("avoid hung queue"); here every call of a
    * PeekMessage at least every 3 s is made, whatever the page shows. */
@@ -630,7 +708,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   }
   u32_pump_without_session();
   u32_winevent_dispatch();
-  u32_mark();
+  UINT marked = u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
   BOOL hardware = 0, key_input = 0;
   if (own_windows || (h && h != (HWND)(intptr_t)-1))
@@ -662,12 +740,23 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
       goto found;
     }
   }
+  BOOL sent = 0;
   if (mask & QS_SENDMESSAGE)
     while (sent_message(0)) {
+      sent = 1;
     }
+  /* fx-turncost: nothing ran since u32_mark's scan that could change a
+   * window or a timer (no sent message, the USER lock never released: no
+   * SELECT or MARK call let another thread in), so its answer stands: no
+   * window of this thread needs painting, no timer of it is due. The paint
+   * and timer selections below would find nothing; they are not run
+   * (Wine 10.0 win32u peek_message: no server request when the shared
+   * queue bits say nothing is pending). A timer that comes due meanwhile is
+   * found by the next call. */
+  BOOL settled = !sent && mark_serial == u32_suspends;
   struct u32_window *paint = 0;
   u32_paint_scan(1); /* fx-wormsmatch: the paint selection calls no window procedure */
-  for (UINT i = 0; (mask & QS_PAINT) && i < u32_window_end; i++) {
+  for (UINT i = 0; (mask & QS_PAINT) && (!settled || (marked & QS_PAINT)) && i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == t->id && w->redraw &&
         u32_needs_paint(w) && !IsIconic(w->handle) &&
@@ -702,7 +791,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
       paint->internal_paint = 0;
     goto found;
   }
-  for (UINT i = 0; i < U32_TIMERS; i++) {
+  for (UINT i = 0; (mask & QS_TIMER) && (!settled || (marked & QS_TIMER)) && i < U32_TIMERS; i++) {
     struct u32_timer *timer = &u32_timers[i];
     if ((mask & QS_TIMER) && timer->tid == t->id &&
         (int32_t)(u32_ticks() - timer->due) >= 0 &&
@@ -739,14 +828,18 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * Only the public PeekMessage yields: USER's own loops (GetMessage,
    * modal loops) block right after an empty peek, as Wine's internal
    * peek_message does not yield. */
+  uint64_t worked = peek_tsc();
   if (yield)
     u32_yield();
+  peek_account(now, pub, 1, yield && u32_backend.yield, worked - begin, yield ? peek_tsc() - worked : 0,
+               u32_message_calls - calls);   /* fx-turncost */
   if (!(flags & PM_REMOVE) && !h) { /* fx-wormsplay: an idle check that found the queue empty */
     t->idle_checks++;
     u32_dialog_hidden_check(t);
   }
   return 0;
 found:
+  peek_account(now, pub, 0, 0, 0, 0, 0);
   if (!(flags & PM_REMOVE) && !h) { /* fx-wormsplay: an idle check that found a message */
     t->idle_checks++;
     t->idle_last[++t->idle_found % 4] = out->message;
@@ -782,11 +875,11 @@ found:
   return 1;
 }
 BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
-{return peek_message(out,h,lo,hi,flags,0,!(flags & 2u /* PM_NOYIELD */));}
+{return peek_message(out,h,lo,hi,flags,0,!(flags & 2u /* PM_NOYIELD */),1);}
 BOOL u32_peek(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
-{return peek_message(out,h,lo,hi,flags,0,0);}
+{return peek_message(out,h,lo,hi,flags,0,0,0);}
 BOOL u32_modal_peek(MSG *out,UINT flags)
-{return peek_message(out,0,0,0,flags,1,0);}
+{return peek_message(out,0,0,0,flags,1,0,0);}
 BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h))) {

@@ -4727,6 +4727,44 @@ static void test_peek_yield(void) {
     u32_window_end = bounded;
     printf("COST fx-scperf empty PeekMessage: window slots scanned per loop %u of %u, host_ns=%.0f (all %u: %.0f)\n",
            bounded, (unsigned)U32_WINDOWS, ns, (unsigned)U32_WINDOWS, whole);
+    /* fx-turncost: an empty peek's window scans: u32_mark's one pass (two
+     * before), no second paint or timer selection when u32_mark's answer
+     * stands, the flush skipping windows with nothing to send. The yields
+     * and calls are unchanged; the paint and timer messages still come
+     * (test_queue_status, test_peek_yield). */
+    {
+      unsigned before_calls = peek_calls, before_yields = peek_yields;
+      HWND child = GetDlgItem(launcher, 1000);
+      CHECK(child && InvalidateRect(child, 0, 0));
+      CHECK(PeekMessageA(&m, 0, 0, 0, PM_REMOVE) && m.message == WM_PAINT && m.hwnd == child);
+      DispatchMessageA(&m);
+      uintptr_t timer = SetTimer(launcher, 77, 10, 0);
+      CHECK(timer && !PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+      ui_kernel_pause(10);
+      CHECK(PeekMessageA(&m, 0, 0, 0, PM_REMOVE) && m.message == WM_TIMER && m.wParam == 77);
+      CHECK(KillTimer(launcher, 77));
+      while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+        DispatchMessageA(&m);
+      before_calls = peek_calls; before_yields = peek_yields;
+      timespec_get(&t0, TIME_UTC);
+      for (unsigned i = 0; i < n; i++)
+        CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+      timespec_get(&t1, TIME_UTC);
+      double now_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+      CHECK(peek_yields - before_yields == n);
+      printf("COST fx-turncost empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
+             mine, (double)(peek_calls - before_calls) / n, (double)(peek_yields - before_yields) / n, now_ns);
+      /* The per-process record: a 2 s window of 300 empty PeekMessage calls
+       * and one that closes it (the fixture's clock: ticks are virtual, the
+       * microseconds are not meaningful here). */
+      ui_kernel_pause(2000);
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));   /* closes the current window */
+      for (unsigned i = 0; i < 300; i++)
+        CHECK(!PeekMessageA(&m, 0, 0, 0, i & 1 ? PM_REMOVE : PM_NOREMOVE));
+      ui_kernel_pause(2000);
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE | 2 /* PM_NOYIELD */));
+      printf("TRACE fx-turncost empty-peek record written above (300 + 1 empty PeekMessage calls, 1 without a yield)\n");
+    }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }

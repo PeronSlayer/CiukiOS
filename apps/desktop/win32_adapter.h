@@ -82,6 +82,9 @@ int desk_w32_native_shortcut(struct desktop *, const struct desk_launch_record *
 int desk_w32_start(struct desktop *);
 void desk_w32_presenter_poll(struct desktop *);
 void desk_w32_poll(struct desktop *);
+/* fx-turncost: desk_w32_poll's work that cannot wait for its period on a
+ * turn woken by client traffic alone (desktop.c, turn_due.h). O(1). */
+int desk_w32_poll_owed(const struct desktop *);
 uint64_t desk_w32_storage_deadline(void);
 void desk_w32_child_exited(struct desktop *, uint32_t, int);
 int desk_w32_shutdown(void); /* flush barrier: 1 ready, 0 pending, negative errno */

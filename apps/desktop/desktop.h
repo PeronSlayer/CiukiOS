@@ -321,6 +321,10 @@ struct desk_client {
      * alert_flashes/alert_ns: caption flashes left after a click on the
      * disabled owner of this modal window, and the next toggle. */
     unsigned owned_sub;
+    /* fx-turncost: on an anchor, an owned window (owned_sub) holds a state
+     * reply its full ring could not take (owned_queue); desk_flush scans
+     * the client table for them only then, not on every flush. */
+    int owned_owed;
     int owner_hidden;
     int owned_at;                 /* the window asked for owned_x/y in its owner's client area */
     int32_t owned_x, owned_y;
@@ -1903,6 +1907,11 @@ void desk_gamekeys_lease(struct desktop *, int begin, uint32_t pid);   /* fx-gam
 int desk_client_button_pending(const struct desktop *, int index);   /* fx-phantomclick: a button message not yet on the channel */
 void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);
+/* fx-turncost: heartbeat work that cannot wait for its period (desktop.c
+ * turn_due.h): a lease being returned, a reactivation or restore, a
+ * session, MS-DOS mode or shutdown sequence, an animation, a shell-less or
+ * gate desktop. O(1), no client-table scan. */
+int desk_heartbeat_owed(const struct desktop *);
 void desk_focus(struct desktop *, int index);
 int desk_modal_target(const struct desktop *, int index);
 /* fx-owned-dialogs: the slot of v2 owned window n of anchor slot a, or -1;

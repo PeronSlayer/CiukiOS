@@ -1291,6 +1291,22 @@ int desk_w32_start(struct desktop *d)
     return 0;
 }
 extern void desk_console_poll(struct desktop *) __attribute__((weak));
+/* fx-turncost: a turn woken by client messages alone runs desk_w32_poll
+ * only for what needs it at once: an accept (a pending link; no listener:
+ * every turn as before), a start in progress (its AppStarting feedback),
+ * a launch, console or restart result to apply, a shutdown or session
+ * sequence, a w32srv to restart. Worker results (launch, broker, approval,
+ * restart replies) end the desktop's wait through desk_wake, which is not
+ * such a turn; the restart and storage deadlines are the pause's. The
+ * kernel's fault reports and the rest are polled at least every
+ * DESK_DUE_PERIOD_NS (100 ms), as every turn of an idle desktop did. */
+int desk_w32_poll_owed(const struct desktop *d)
+{
+    if(!authorized)return 0;
+    return listen_ready || w32_listener<0 || d->launch_remote_count || d->console_dirty ||
+        __atomic_load_n(&launch_published,__ATOMIC_ACQUIRE) || restart_closing_pending || restart.stage ||
+        d->power.state || d->session.state || (!role_server && !supervisor.pid && !supervisor.stopping);
+}
 void desk_w32_poll(struct desktop *d)
 {
     if(!authorized)return;

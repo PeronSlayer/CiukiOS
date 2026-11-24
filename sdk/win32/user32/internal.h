@@ -359,6 +359,9 @@ extern UINT u32_screen_w, u32_screen_h, u32_layout;
 void u32_lock(void);
 void u32_unlock(int *);
 UINT u32_suspend(void);
+/* fx-turncost: how many times u32_suspend released the USER lock (another
+ * thread may have changed windows or timers since a given value). */
+extern UINT u32_suspends;
 void u32_resume(UINT);
 const struct u32_wait_hooks *u32_block_begin(void); /* f5-19b P2: around blocking waits only */
 void u32_block_end(const struct u32_wait_hooks *);
@@ -610,7 +613,7 @@ void u32_region_add(struct u32_region *, RECT);
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
 void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
-void u32_mark(void);
+UINT u32_mark(void); /* fx-turncost: returns this thread's QS_PAINT|QS_TIMER as scanned */
 BOOL u32_modal_peek(MSG *,UINT);
 BOOL u32_rect_intersect(RECT *, RECT, RECT);
 BOOL u32_pointer_message(UINT);
