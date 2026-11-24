@@ -61,7 +61,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     *used=LGN_UI_STATE_BYTES;
     return 0;
 }
-static const struct lui_host host={NULL,host_now,host_call,NULL,host_us};
+static const struct lui_host host={NULL,host_now,host_call,NULL,host_us,NULL,NULL};
 #ifdef LUI_CLOCK
 static int64_t host_wall(void *ctx) { (void)ctx; return wall; }
 #endif

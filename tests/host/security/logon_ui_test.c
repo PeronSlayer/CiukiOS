@@ -121,7 +121,7 @@ static void host_log(void *ctx, const char *line)
     (void)ctx; if (strstr(line,"[logon-ui] view")) view_records++;
     if (strstr(line,"[logon-ui] logon request refused")) snprintf(refused_note,sizeof(refused_note),"%s",line);
 }
-static const struct lui_host host = { NULL, host_now, host_call, host_log, NULL };
+static const struct lui_host host = { NULL, host_now, host_call, host_log, NULL, NULL, NULL };
 
 /* ---- helpers ------------------------------------------------------------ */
 static uint32_t pixels[LUI_W * LUI_H];

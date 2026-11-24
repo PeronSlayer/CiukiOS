@@ -284,7 +284,13 @@ static void world(void)
 #define RUN_UNTIL(cond, steps) do { unsigned _n = 0; while (!(cond)) { CHECK(++_n < (steps)); world(); } } while (0)
 
 /* ---- clients through the production CSC1 client ------------------------- */
-static int c_wait(void *ctx, int fd, unsigned ms) { (void)ctx; (void)fd; (void)ms; world(); return 1; }
+#ifdef CIUKI_RUNTIME_UI
+static unsigned ui_ticking, ui_tick_waits;   /* fx-logonframe: LOGON passes a LOGON_UI tick waited for */
+#define UI_TICK_WAIT() do { if (ui_ticking) ui_tick_waits++; } while (0)
+#else
+#define UI_TICK_WAIT() do { } while (0)
+#endif
+static int c_wait(void *ctx, int fd, unsigned ms) { (void)ctx; (void)fd; (void)ms; UI_TICK_WAIT(); world(); return 1; }
 static struct bind ui_bind, desk_bind;
 static const struct lgn_client_sys ui_sys = { &ui_bind, b_security, b_send, b_recv, c_wait, b_close, b_now };
 static const struct lgn_client_sys desk_sys = { &desk_bind, b_security, b_send, b_recv, c_wait, b_close, b_now };
@@ -491,7 +497,7 @@ static void runtime_logoff(void)
 static void scenario_welcome_tile(void)
 {
     boot(1);active();runtime_logoff();
-    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL};struct lui u;
+    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL,NULL,NULL};struct lui u;
     lui_init(&u,&host,NULL,0);lui_tick(&u);
     CHECK(u.view==LUI_VIEW_LIST&&u.count==1&&u.accounts[0].uid==1000&&u.accounts[0].blank_logon);
     uint32_t previous=logon.session.id;readied[0]=readied[1]=0;runtime_tile_click(&u);
@@ -506,6 +512,50 @@ static void scenario_welcome_tile(void)
     puts("runtime Welcome tile: blank authenticated, protected prompts PASS");
 }
 
+/* fx-logonframe: the session start behind the Welcome tile, with LOGON_UI's
+ * state poll through the production CSC1 client. LOGON creates the session
+ * and launches W32SRV and the desktop synchronously inside its pass (here:
+ * world()); a blocking poll runs those passes inside the UI's tick (on the
+ * T23 one dissolve frame waited 470-487 ms for them). With the poll's two
+ * halves (lgn_client_send/lgn_client_receive, ui_main.c poll_send and
+ * poll_collect) no tick waits, and the UI still follows LOADING to HIDDEN. */
+static int runtime_poll_send(void *p,uint32_t op,const void *body,size_t n)
+{ (void)p; return lgn_client_send(&ui_logon,op,0,body,n,20000); }
+static int runtime_poll_collect(void *p,void *reply,size_t cap,size_t *used,int *status,int wait)
+{ (void)p; return lgn_client_receive(&ui_logon,reply,cap,used,status,wait); }
+static unsigned runtime_session_start(const struct lui_host *host, unsigned *loading_ticks)
+{
+    struct lui u; lui_init(&u,host,NULL,0);
+    for (unsigned i=0;i<400 && !(u.state_valid && u.state.mode==LGN_MODE_WELCOME && u.count==1);i++) { lui_tick(&u); world(); }
+    CHECK(u.state.mode==LGN_MODE_WELCOME && u.count==1 && u.accounts[0].blank_logon);
+    readied[0]=readied[1]=0; runtime_tile_click(&u);   /* the blank account: authenticated at once */
+    ui_tick_waits=0; *loading_ticks=0;
+    unsigned n=0;
+    while (!(logon.session.phase==LGN_ACTIVE && logon.mode==LGN_MODE_HIDDEN && u.state_valid && u.state.mode==LGN_MODE_HIDDEN)) {
+        CHECK(++n<4000);
+        ui_ticking=1; lui_tick(&u); ui_ticking=0;
+        if (u.state_valid && u.state.mode==LGN_MODE_LOADING) (*loading_ticks)++;
+        world();
+    }
+    CHECK(!u.query_pending || u.state.mode==LGN_MODE_HIDDEN);
+    unsigned waits=ui_tick_waits;
+    lui_wipe(&u); desk_connect(); runtime_logoff();
+    return waits;
+}
+static void scenario_async_poll(void)
+{
+    boot(1);active();runtime_logoff();
+    static const struct lui_host blocking={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL,NULL,NULL};
+    static const struct lui_host async={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL,runtime_poll_send,runtime_poll_collect};
+    unsigned loading[2]={0,0};
+    unsigned waited=runtime_session_start(&blocking,&loading[0]);
+    CHECK(waited>0 && loading[0]>0);   /* reproduction: the UI's tick ran LOGON's create/launch passes */
+    unsigned async_waited=runtime_session_start(&async,&loading[1]);
+    CHECK(async_waited==0 && loading[1]>0);
+    printf("fx-logonframe session start: blocking poll waited %u LOGON passes inside UI ticks, asynchronous poll %u; "
+           "loading seen in %u and %u ticks PASS\n",waited,async_waited,loading[0],loading[1]);
+}
+
 static unsigned runtime_view_records;
 static void runtime_view_log(void *p,const char *line)
 { (void)p; if(strstr(line,"[logon-ui] view"))runtime_view_records++; }
@@ -515,7 +565,7 @@ static void scenario_attention_restore(void)
     uint32_t session=logon.session.id, desktop=logon.session.launch[0].pid;
     static uint32_t pixels[LUI_W*LUI_H];
     struct du_canvas c={pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,runtime_view_log,NULL};
+    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,runtime_view_log,NULL,NULL,NULL};
     struct lui u;lui_init(&u,&host,NULL,0);lui_tick(&u);
     CHECK(u.state.mode==LGN_MODE_HIDDEN);
     /* Restoration's display lease is still in flight when the physical
@@ -1514,6 +1564,7 @@ int main(int argc, char **argv)
     fake_init(&fake);
 #ifdef CIUKI_RUNTIME_UI
     if (!strcmp(argv[1], "welcome-tile")) scenario_welcome_tile();
+    else if (!strcmp(argv[1], "async-poll")) scenario_async_poll();   /* fx-logonframe */
     else if (!strcmp(argv[1], "attention-restore")) scenario_attention_restore();
     else
 #endif

@@ -110,6 +110,9 @@ class LogonServiceTests(unittest.TestCase):
     def test_real_welcome_tile(self):
         self.run_scenario('welcome-tile', ('runtime Welcome tile: blank authenticated, protected prompts PASS',))
 
+    def test_async_state_poll(self):   # fx-logonframe
+        self.run_scenario('async-poll', ('fx-logonframe session start:',))
+
     def test_attention_during_restore(self):
         self.run_scenario('attention-restore', ('H10 SAS restore:',))
 

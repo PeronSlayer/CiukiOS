@@ -17,7 +17,10 @@
  *    track per frame and paces the loop at 60 Hz; idle screens read input
  *    every 8 ms;
  *  - ENDING after a domain switch continues the desktop's card: no SHOW;
- *  - the static layer is built once (no rebuild on the first surface).
+ *  - the static layer is built once (no rebuild on the first surface);
+ *  - fx-logonframe: a dissolve and the marquee keep their 60 Hz frames while
+ *    LOGON is busy in a synchronous session launch (the state poll is sent
+ *    and its reply collected later; the blocking poll is replayed first).
  */
 #define _DEFAULT_SOURCE 1
 #include "../desktop/replay_base.h"
@@ -86,6 +89,8 @@ static int accel(int fd, const struct ciuki_accel_request *q) { (void)fd; return
 
 /* The scripted LOGON: the mode the test sets, and two accounts. */
 static uint32_t lgn_mode = LGN_MODE_WELCOME, lgn_generation = 1;
+static uint64_t logon_busy_until;   /* fx-logonframe: LOGON is in a synchronous call until then */
+static unsigned logon_blocked;
 static int script_call(void *ctx, unsigned service, uint32_t op, const void *body, size_t n, void *reply, size_t cap, size_t *used, int *status)
 {
     (void)ctx; (void)body; (void)n;
@@ -104,10 +109,34 @@ static int script_call(void *ctx, unsigned service, uint32_t op, const void *bod
         *used = bytes; return 0;
     }
     assert(op == LGN_OP_UI_STATE && cap == LGN_UI_STATE_BYTES);
+    /* fx-logonframe: LOGON inside a synchronous SESSION_LAUNCH answers when
+     * it returns; a blocking caller's clock runs on until then. */
+    if (clock_us_now < logon_busy_until) { clock_us_now = logon_busy_until; logon_blocked++; }
     struct lgn_state state = {.mode = lgn_mode, .console = 2, .generation = lgn_generation};
     assert(!lgn_state_encode(&state, reply, cap)); *used = LGN_UI_STATE_BYTES; return 0;
 }
-static const struct lui_host test_host = {NULL, test_ms, script_call, NULL, test_us};
+static const struct lui_host test_host = {NULL, test_ms, script_call, NULL, test_us, NULL, NULL};
+/* fx-logonframe: the production poll's two halves (ui_main.c poll_send,
+ * poll_collect) against the same scripted LOGON: the reply exists once
+ * LOGON is out of its launch; until then collect answers -EAGAIN. */
+static int async_sent;
+static unsigned async_sends, async_waits;   /* requests sent; collects that had to wait */
+static int script_send(void *ctx, uint32_t op, const void *body, size_t n)
+{
+    (void)ctx; (void)body;
+    assert(op == LGN_OP_UI_STATE && n == LGN_UI_COMMAND_BYTES && !async_sent);
+    async_sent = 1; async_sends++; return 0;
+}
+static int script_collect(void *ctx, void *reply, size_t cap, size_t *used, int *status, int wait)
+{
+    (void)ctx;
+    if (!async_sent) return -ENOENT;
+    if (clock_us_now < logon_busy_until && !wait) return -EAGAIN;
+    if (wait) async_waits++;
+    async_sent = 0;
+    return script_call(NULL, LGN_SERVICE_LOGON, LGN_OP_UI_STATE, NULL, 0, reply, cap, used, status);
+}
+static const struct lui_host async_host = {NULL, test_ms, script_call, NULL, test_us, script_send, script_collect};
 
 /* The T23 counted-work model of logon_latency_test.c (Pentium III-M
  * 1.13 GHz, PC133, Savage IX AGP, 1024x768x32) applied to one dissolve
@@ -377,6 +406,84 @@ int main(void)
         printf("T23 session start replay: at 7 first %.0f ms, frame cost %.0f ms, pre-round-3 clock frames=%u (trial 755 ms, 111 ms, frames=2); "
                "at 13 first %.1f ms, %llu frames, frame_max %.1f ms PASS\n",
                first[0] / 1000.0, costs[0] / 1000.0, old_frames, first[1] / 1000.0, (unsigned long long)nframes[1], fmaxs[1] / 1000.0);
+        desk_pointer_release(&screen); surface_close();
+    }
+
+    /* ---- fx-logonframe: the "Please wait" dissolve while LOGON launches the desktop ----
+     * Trial (upd12q-upd12t, boots 73/76/77/81): after "[logon] authenticated"
+     * LOGON runs SESSION_CREATE and SESSION_LAUNCH (W32SRV, then the desktop)
+     * synchronously; LOGON_UI's state poll (every LUI_PROGRESS_QUERY_MS on a
+     * progress screen) waited for its answer inside the dissolve's paint loop:
+     * "[logon] transition kind=screen from=starting/list to=loading/list
+     * frames=13 ms=649 frame_max_us=487000 cost_max_us=7000" (upd12t), the
+     * self-test's logon_frame_slow (limit AT_LOGON_FRAME_MAX_US, 20000 us,
+     * apps/areatest/model.h). Replayed with a scripted LOGON busy for the
+     * trial's 470 ms from the first poll after the dissolve began. */
+    {
+        static const struct lui_host *const hosts[2] = {&test_host, &async_host};
+        uint64_t fmax[2] = {0, 0}, nframes[2] = {0, 0}, cost[2] = {0, 0};
+        unsigned blocked[2] = {0, 0}, marquee_frames = 0, marquee_moved = 0;
+        for (unsigned k = 0; k < 2; k++) {
+            ui.host = hosts[k];
+            logon_busy_until = 0; logon_blocked = 0; async_sent = 0; async_sends = 0; async_waits = 0;
+            ui.query_pending = 0;
+            /* Hidden, then the console comes back on "Welcome to CiukiOS" (STARTING). */
+            lgn_mode = LGN_MODE_HIDDEN; lgn_generation++; ui.next_query = 0;
+            clock_us_now += 8000; (void)step(NULL, 0, 0);
+            for (unsigned i = 0; i < 4 && ui.query_pending; i++) { clock_us_now += 8000; (void)step(NULL, 0, 0); }
+            CHECK(!ui.visible);
+            ui.view = LUI_VIEW_LIST; ui.selected = -1;   /* the automatic logon's screen */
+            lgn_mode = LGN_MODE_STARTING; lgn_generation++;
+            struct ciuki_input_event resync = {.type = CIUKI_INPUT_RESYNC};
+            clock_us_now += 8000; (void)step(&resync, 1, 0);
+            for (unsigned i = 0; i < 4 && ui.query_pending; i++) { clock_us_now += 8000; (void)step(NULL, 0, 0); }
+            frames_until_still(40);
+            CHECK(ui.visible && ui.state.mode == LGN_MODE_STARTING && !lui_frame_animating(&frame));
+            /* The automatic logon authenticated: LOGON shows loading. */
+            lgn_mode = LGN_MODE_LOADING; lgn_generation++; ui.next_query = 0;
+            unsigned records = transitions;
+            clock_us_now += 8000; (void)step(NULL, 0, 0);
+            CHECK(ui.state.mode == LGN_MODE_LOADING && lui_frame_animating(&frame));
+            /* LOGON now creates the session and launches the desktop: busy for
+             * 470 ms starting with the poll due LUI_PROGRESS_QUERY_MS later. */
+            logon_busy_until = clock_us_now + LUI_PROGRESS_QUERY_MS * 1000u + 470000u;
+            frames_until_still(60);
+            CHECK(transitions == records + 1 && strstr(last_transition, "kind=screen from=starting/list to=loading/list "));
+            fmax[k] = field_u(last_transition, " frame_max_us="); nframes[k] = field_u(last_transition, " frames=");
+            cost[k] = field_u(last_transition, " cost_max_us=");
+            blocked[k] = logon_blocked;
+            CHECK(!frame.tr.active && lui_animating(&ui));   /* the dissolve landed; the marquee runs on */
+            printf("LOGON busy 470 ms, %s poll: %s\n", k ? "asynchronous" : "blocking", last_transition);
+            if (k) {
+                /* The poll is out; the marquee keeps moving every frame while
+                 * LOGON is busy, and the screen follows LOGON once it answers. */
+                CHECK(ui.query_pending && clock_us_now < logon_busy_until);
+                while (clock_us_now + LUI_MOTION_FRAME_US < logon_busy_until) {
+                    uint64_t u0 = uploaded_px;
+                    clock_us_now += LUI_MOTION_FRAME_US; (void)step(NULL, 0, 0);
+                    marquee_frames++; marquee_moved += uploaded_px > u0;
+                }
+                CHECK(ui.query_pending);
+                lgn_mode = LGN_MODE_HIDDEN; lgn_generation++;
+                clock_us_now = logon_busy_until + 1000; (void)step(NULL, 0, 0);   /* the answer: LOGON's state now */
+                for (unsigned i = 0; i < 20 && ui.visible; i++) { clock_us_now += 8000; (void)step(NULL, 0, 0); }
+                CHECK(!ui.visible && !ui.query_pending && !async_waits && async_sends >= 3);
+            }
+            logon_busy_until = 0;
+        }
+        ui.host = &test_host;
+        /* Reproduction: the blocking poll holds one dissolve frame for the
+         * busy time (the trial's 470-487 ms), far over the self-test's 20 ms,
+         * while the frame's own cost stays small (trial cost_max_us 4-7 ms). */
+        CHECK(blocked[0] >= 1 && fmax[0] >= 400000 && cost[0] < 20000);
+        /* The fix: no poll waits; every frame one 60 Hz period apart, the
+         * dissolve's full frame count, under AT_LOGON_FRAME_MAX_US. */
+        CHECK(!blocked[1] && fmax[1] <= LUI_MOTION_FRAME_US + 1000 && fmax[1] < 20000);
+        CHECK(nframes[1] >= 12 && nframes[1] <= 14);
+        CHECK(marquee_frames >= 15 && marquee_moved + 1 >= marquee_frames);   /* ~320 ms of busy LOGON after the dissolve */
+        printf("fx-logonframe: blocking poll frame_max %.1f ms (trial 470-487 ms); asynchronous poll frame_max %.1f ms, "
+               "%llu frames, marquee moved in %u of %u frames while LOGON was busy PASS\n",
+               fmax[0] / 1000.0, fmax[1] / 1000.0, (unsigned long long)nframes[1], marquee_moved, marquee_frames);
         desk_pointer_release(&screen); surface_close();
     }
 

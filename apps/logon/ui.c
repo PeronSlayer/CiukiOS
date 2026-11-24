@@ -107,8 +107,13 @@ void lui_init(struct lui *u, const struct lui_host *h, const uint32_t *portrait,
     u->state.mode=LGN_MODE_STARTING;
     u->clock_minute=-1;
 }
+static void poll_finish(struct lui *u, int wait);
 static int logon_call(struct lui *u, uint32_t op, const void *body, size_t n, void *reply, size_t cap, size_t *used)
 {
+    /* fx-logonframe: the link carries one request at a time; an action's
+     * request first takes the state poll's reply (the action already waits
+     * for LOGON, as every Winlogon SAS dispatch does). */
+    if (u->query_pending) poll_finish(u,1);
     int frame=0;
     uint64_t begin=us_of(u);
     int e=u->host->call(u->host->ctx,LGN_SERVICE_LOGON,op,body,n,reply,cap,used,&frame);
@@ -228,6 +233,7 @@ static uint32_t query_interval(struct lui *u)
     u->settle_until=0;
     return progress_mode(u) ? LUI_PROGRESS_QUERY_MS : LUI_QUERY_MS;
 }
+static int state_apply(struct lui *, uint32_t command, int e, const uint8_t *reply, size_t used);
 static int query(struct lui *u, uint32_t command)
 {
     struct lgn_ui_command c={command,0,0};
@@ -240,8 +246,13 @@ static int query(struct lui *u, uint32_t command)
     uint8_t body[LGN_UI_COMMAND_BYTES], reply[LGN_UI_STATE_BYTES]; size_t used=0;
     if (lgn_ui_command_encode(&c,body,sizeof(body))) return -EINVAL;
     int e=logon_call(u,LGN_OP_UI_STATE,body,sizeof(body),reply,sizeof(reply),&used);
+    return state_apply(u,command,e,reply,used);
+}
+/* The answer to a UI_STATE request (e: transport or frame status). */
+static int state_apply(struct lui *u, uint32_t command, int e, const uint8_t *reply, size_t used)
+{
     struct lgn_state st;
-    if (!e && (used!=sizeof(reply) || lgn_state_decode(&st,reply,used))) e=-EIO;
+    if (!e && (used!=LGN_UI_STATE_BYTES || lgn_state_decode(&st,reply,used))) e=-EIO;
     /* A refused query keeps the old cadence: no fast retry of a dead link. */
     u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);
     if (e) {
@@ -277,6 +288,42 @@ static int query(struct lui *u, uint32_t command)
     return 0;
 }
 void lui_wake(struct lui *u) { u->next_query=0; u->dirty=1; }
+/* fx-logonframe: the periodic state poll never blocks the paint loop. The
+ * request is sent and its reply taken on a later step, when LOGON answered:
+ * LOGON creates and launches a session synchronously (SESSION_CREATE, then
+ * SESSION_LAUNCH of W32SRV and of the desktop, whose image load took
+ * ~470 ms on the T23), and a blocking poll held one "Please wait" dissolve
+ * frame for that long (upd12q-upd12t: frame_max_us 470000-487000). Windows
+ * keeps a UI thread off cross-process waits (PostMessage, not SendMessage)
+ * and MSGINA's status screen paints while Winlogon starts the shell. */
+static void poll_finish(struct lui *u, int wait)
+{
+    if (!u->query_pending) return;
+    size_t used=0; int frame=0;
+    uint64_t begin=us_of(u);
+    int e=u->host->collect(u->host->ctx,u->query_reply,sizeof(u->query_reply),&used,&frame,wait);
+    u->cost.query_us+=us_of(u)-begin;
+    if (e==-EAGAIN && !wait) return;
+    u->query_pending=0;
+    int again=!u->next_query;   /* woken while the request was out: poll once more at once */
+    (void)state_apply(u,LGN_CMD_QUERY,e ? e : frame,u->query_reply,used);
+    lgn_wipe(u->query_reply,sizeof(u->query_reply));
+    if (again) u->next_query=0;
+}
+static void poll_start(struct lui *u)
+{
+    if (!u->host->send || !u->host->collect) { (void)query(u,LGN_CMD_QUERY); return; }
+    struct lgn_ui_command c={LGN_CMD_QUERY,0,0};
+    uint8_t body[LGN_UI_COMMAND_BYTES];
+    if (lgn_ui_command_encode(&c,body,sizeof(body))) return;
+    uint64_t begin=us_of(u);
+    int e=u->host->send(u->host->ctx,LGN_OP_UI_STATE,body,sizeof(body));
+    u->cost.query_us+=us_of(u)-begin; u->cost.queries++;
+    if (e) { (void)state_apply(u,LGN_CMD_QUERY,e,NULL,0); return; }
+    u->query_pending=1;
+    u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);   /* the reply sets the cadence */
+    poll_finish(u,0);   /* an answer already there is taken in this step */
+}
 static const struct lui_text *marquee(const struct lui *u)
 {
     if (!u->laid) return NULL;
@@ -297,7 +344,8 @@ void lui_tick(struct lui *u)
     if(du_caret_step(now*1000000,u->caret_blink_ms,u->visible && !u->busy && caret.w>0,
                      &u->caret_on,&u->caret_next))invalidate(u,caret);   /* fx-logonui: the caret's pixels only */
     clock_tick(u);
-    if (!u->busy && now>=u->next_query) (void)query(u,LGN_CMD_QUERY);
+    poll_finish(u,0);   /* fx-logonframe */
+    if (!u->busy && !u->query_pending && now_of(u)>=u->next_query) poll_start(u);
     if (u->state_valid && u->state.mode==LGN_MODE_WELCOME && !u->list_valid && now>=u->retry_until) {
         list(u); if (!u->list_valid) u->retry_until=now+1000;
     }
