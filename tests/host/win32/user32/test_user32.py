@@ -198,6 +198,12 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-wormsmouse round 4 USER: the window found before the desktop',output)
         self.assertIn('PASS fx-wormsmouse round 4 USER: a move from before the warp keeps its message position',output)
         self.assertIn('PASS fx-wormsmouse round 4 USER: a move the desktop sent after the warp',output)
+        # fx-wormsmouse round 5: the warp in the desktop's order, the desktop names every receiver,
+        # WindowFromPoint uses its answer, no record on a terminated thread's stack.
+        self.assertIn('PASS fx-wormsmouse round 5 USER: a SetCursorPos takes effect where its RESULT is read',output)
+        self.assertIn("PASS fx-wormsmouse round 5 USER: the desktop names every warp's receiver",output)
+        self.assertIn("PASS fx-wormsmouse round 5 USER: WindowFromPoint takes the desktop's answer",output)
+        self.assertIn('PASS fx-wormsmouse round 5 USER: a thread terminated in its DESK_V3_WINDOW_AT or DESK_V3_WARP wait',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

@@ -533,8 +533,9 @@ BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
 /* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c);
- * round 4: FROM is the cursor before the call, where the events pending from before it start. */
-void u32_pointer_warp_event(POINT from, POINT screen);
+ * round 4: FROM is the cursor before the warp, where the events pending from before it start. Round 5:
+ * called at the warp's RESULT (u32_warp_result) with ROOT, the receiver the desktop named (0: none here). */
+void u32_pointer_warp_event(POINT from, POINT screen, struct u32_window *root);
 /* fx-wormsmouse round 3: USER's private mark on a pending input packet (flags is
  * not decoded for DESK_MOTION, DESK_BUTTON, DESK_KEY or DESK_V3_RELATIVE_EVENT): the
  * desktop sent it before a SetCursorPos. Round 4: every input packet is marked
@@ -542,7 +543,13 @@ void u32_pointer_warp_event(POINT from, POINT screen);
  * packet carries its message position in the packet's x, y (not decoded for
  * input packets either). */
 #define U32_INPUT_BEFORE_WARP 0x80000000u
-struct u32_window *u32_pointer_recipient(POINT screen); /* fx-wormsmouse round 3 */
+/* fx-wormsmouse round 5 (input.c): the warp takes effect at its RESULT (desktop.c event_dispatch); the
+ * WindowFromPoint and SetCursorPos records of a thread that ends; this process's top-level window on top at a
+ * point (shallow, no message sent); a request sent ahead of another without waiting (desktop.c). */
+void u32_warp_result(const struct desk_packet *p);
+void u32_window_at_cleanup(DWORD tid);
+struct u32_window *u32_pointer_top(POINT screen);
+DWORD u32_wire_ahead(UINT op, const void *data, UINT n);
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);
