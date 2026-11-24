@@ -215,6 +215,9 @@ int proc_wait_word(uint32_t word, uint32_t expected, uint32_t deadline_va, uint3
          * the word. Spurious wakes and realtime steps recheck the domain. */
         if (deadline_va) ktimer_wait_task(g_current, word_deadline_tick(&deadline, clock));
         else g_current->wake_tick = 0;
+        g_current->wait_kind = HT_WAIT_WORD; /* fx-hungdump: the user word (futex) */
+        g_current->wait_site = 0;
+        g_current->wait_object = (const void *)(uintptr_t)word;
         g_current->state = T_BLOCKED;
         irq_restore(flags);
         schedule();

@@ -516,6 +516,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     "$root/tests/host/hangdiag_test.c" "$root/src/kernel/core/hangdiag_model.c" "$root/src/kernel/core/netlog.c" \
     -o "$out/hangdiag_test"
 "$out/hangdiag_test"
+# fx-hungdump: hung-task detector (dependent waits, polling edges), desktop
+# liveness, Alt+SysRq+T/W and the task-state dump, on fake tasks and stacks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -D_GNU_SOURCE -I "$root/src/kernel/include" "$root/tests/host/hungtask_test.c" -o "$out/hungtask_test"
+"$out/hungtask_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \

@@ -13,6 +13,8 @@
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_report
 #pragma weak hangdiag_provoke
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_dump_call
 
 /* Storage results are negative FS_* codes (fs_port.h). */
 static int fs_errno(int e)
@@ -95,6 +97,18 @@ int32_t recovery_syscall_subject(struct process *p, const struct security_subjec
         if (tf->edx != CIUKI_HANG_PROVOKE_SOFT && tf->edx != CIUKI_HANG_PROVOKE_HARD) return -EINVAL;
         if (!hangdiag_provoke) return -ENOSYS;
         return hangdiag_provoke(tf->edx);
+    }
+    /* fx-hungdump: the task-state dump (administrators; core/hungtask.c). */
+    if (op == CIUKI_RECOVERY_TASK_DUMP) {
+        struct ciuki_task_dump r;
+        if (tf->edx != sizeof(r)) return -EINVAL;
+        if (!authority) return -EPERM;
+        if (copy_from_user(&r, tf->ecx, sizeof(r))) return -EFAULT;
+        if (r.version != CIUKI_TASK_DUMP_VERSION || r.size != sizeof(r)) return -EINVAL;
+        if (!hungtask_dump_call) return -ENOSYS;
+        int e = hungtask_dump_call(&r, r.buffer);
+        if (e) return e;
+        return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
     }
     struct ciuki_recovery_status s;
     if (tf->edx != sizeof(s)) return -EINVAL;

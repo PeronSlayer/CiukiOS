@@ -299,6 +299,9 @@ extern void bootstat_presented(void) __attribute__((weak)); /* G14: the start is
 /* fx-hangdiag: the breadcrumb's desktop phase. */
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_phase
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_desktop_frame
+#pragma weak hungtask_desktop_input
 bool grants_display_owner(const struct process *p)
 {
     if (!p || p->pid != grant_owner || !user_active()) return false; /* sec-k07 */
@@ -836,6 +839,7 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
         if (full_frame && dosvm_image_desktop_presented) dosvm_image_desktop_presented(); /* fx-4b */
         if (full_frame && bootstat_presented) bootstat_presented();
         if (full_frame && hangdiag_phase) hangdiag_phase(HD_PHASE_DESKTOP, 0);
+        if (hungtask_desktop_frame) hungtask_desktop_frame(); /* fx-hungdump */
         timing_frame(trusted_grant); /* sec-user-06 */
     }
     return err;
@@ -1083,6 +1087,7 @@ int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t ca
     struct input_operation op = { p, d, &pin };
     /* fx-nsresponsive: this thread is the raw-input reader (core/task.c). */
     if (task_input_reader) task_input_reader(g_current);
+    if (hungtask_desktop_input) hungtask_desktop_input(); /* fx-hungdump: an input turn */
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->operation = &op; t->cleanup = input_cleanup; }
     unsigned count = 0;
@@ -1120,5 +1125,6 @@ int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t ca
     if (t) { t->operation = 0; t->cleanup = 0; }
     input_cleanup(&op);
     activity.input_events += count;
+    if (count && hungtask_desktop_input) hungtask_desktop_input(); /* fx-hungdump */
     return count ? (int)count : err;
 }

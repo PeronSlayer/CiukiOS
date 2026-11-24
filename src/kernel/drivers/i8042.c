@@ -82,6 +82,10 @@ extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/touchpad.h>
 
 extern void net_input_changed(void) __attribute__((weak));
+/* fx-hungdump (core/hungtask.c): the Alt+SysRq filter; weak, so decoder
+ * harnesses without the detector link unchanged. */
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_sysrq_key
 
 #define DATA_PORT 0x60u
 #define STATUS_PORT 0x64u
@@ -196,7 +200,13 @@ static struct controller *fixture;
 /* Set-2 wire positions -> the public set-1 positions. Checked against
  * Linux v6.12 atkbd_unxlate_table (source linked above), and SeaBIOS
  * rel-1.16.3 kbd.c's set-1 table. No backend-specific public key codes. */
-static const uint8_t set1[0x84] = {
+/* fx-hungdump: 0x84 is the code a set-2 keyboard sends for Print Screen
+ * while Alt is held (SysRq), set 1 0x54 (Linux v6.12 atkbd.c: raw 0x84 is
+ * looked up at keycode[0x104] = 99, KEY_SYSRQ; QEMU 9.2 hw/input/ps2.c sends
+ * 0x84 for Q_KEY_CODE_PRINT with Alt in set 2, 0x54 in set 1). It was
+ * dropped as unknown before; the desktop already maps 0x54 to VK_SNAPSHOT
+ * (apps/desktop/input_vk.h) and core/hungtask.c reads it for Alt+SysRq. */
+static const uint8_t set1[0x85] = {
     [0x01]=0x43, [0x03]=0x3F, [0x04]=0x3D, [0x05]=0x3B, [0x06]=0x3C,
     [0x07]=0x58, [0x09]=0x44, [0x0A]=0x42, [0x0B]=0x40, [0x0C]=0x3E,
     [0x0D]=0x0F, [0x0E]=0x29, [0x11]=0x38, [0x12]=0x2A, [0x14]=0x1D,
@@ -214,7 +224,7 @@ static const uint8_t set1[0x84] = {
     [0x70]=0x52, [0x71]=0x53, [0x72]=0x50, [0x73]=0x4C, [0x74]=0x4D,
     [0x75]=0x48, [0x76]=0x01, [0x77]=0x45, [0x78]=0x57, [0x79]=0x4E,
     [0x7A]=0x51, [0x7B]=0x4A, [0x7C]=0x37, [0x7D]=0x49, [0x7E]=0x46,
-    [0x83]=0x41,
+    [0x83]=0x41, [0x84]=0x54,
 };
 static const uint8_t set1_e0[0x7E] = {
     [0x11]=0x38, [0x14]=0x1D, [0x1F]=0x5B, [0x27]=0x5C, [0x2F]=0x5D,
@@ -429,6 +439,10 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
         if (down) { q->stats.keys_down++; q->stats.presses++; }
         else { q->stats.keys_down--; q->stats.releases++; }
     }
+    /* fx-hungdump: Alt+SysRq+T / +W request a task dump; only the command
+     * key's own press, repeats and release are withheld from the queue
+     * (never Ctrl, Alt or Del: the secure attention below sees them all). */
+    if (c == &native && hungtask_sysrq_key && hungtask_sysrq_key(code, value)) return;
     if (c == &native && secure_attention(c, code, value)) return; /* sec-k07 */
     enqueue(c, INPUT_KEY, code, value, tick);   /* fx-gamekeys: a folded repeat drops its TEXT */
     if (down && !c->stats.firmware) {
@@ -587,6 +601,18 @@ void input_lease_handback(uint16_t code, bool down, uint64_t tick)
  * not read. The route must not arm then: a press the desktop forwards after
  * the arm and its release the kernel routes would reach the program on two
  * transports, in no fixed order. Called with IRQs disabled. */
+/* fx-hungdump: unread events in the merged queue and the age (ms) of the
+ * oldest, for the hung-task scan's desktop check. */
+unsigned input_pending_age(uint64_t now, uint64_t *age_ms)
+{
+    uint32_t f = irq_save();
+    const struct input_queue *q = &native.queue;
+    unsigned n = q->stats.pending;
+    uint64_t tick = n ? q->ring[q->head].tick : now;
+    irq_restore(f);
+    if (age_ms) *age_ms = now > tick ? now - tick : 0;
+    return n;
+}
 bool input_buttons_pending(void)
 {
     const struct input_queue *q = &native.queue;

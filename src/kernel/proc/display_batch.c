@@ -5,6 +5,8 @@
 #include <ciuki/desktop.h>
 #include <ciuki/display_batch.h>
 #include <ciuki/signal.h>
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_desktop_frame
 struct batch_fence {
     struct batch_fence *next, *recovery_next;
     struct display_batch batch;
@@ -298,6 +300,7 @@ static int submit(struct batch_transport *t, uint32_t address)
         goto refused;
     }
     reply_publish(t,&f->batch.reply);
+    if (hungtask_desktop_frame) hungtask_desktop_frame(); /* fx-hungdump: the compositor drew */
     return e;
 refused:
     refused.error=e; reply_publish(t,&refused); return e;

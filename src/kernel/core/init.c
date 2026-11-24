@@ -31,6 +31,8 @@
 #include <ciuki/smi.h>
 #include <ciuki/hangdiag.h>
 #pragma weak hangdiag_start
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_start
 #include <ciuki/com.h>
 #include <ciuki/joystick.h>
 #include <ciuki/joystick_settings.h>
@@ -350,6 +352,9 @@ void drivers_init(void)
     /* fx-hangdiag: the previous boot's end (TCO status, breadcrumb, black
      * box), then the TCO reset of last resort and the NMI watchdog. */
     if (hangdiag_start) hangdiag_start();
+    /* fx-hungdump: the hung-task scan, the desktop liveness check and the
+     * Alt+SysRq+T/W task dump. */
+    if (hungtask_start) hungtask_start();
     /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
     registry_check_leaks("panel-detect");
     registry_check_leaks("probes");

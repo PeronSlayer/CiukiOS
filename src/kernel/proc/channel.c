@@ -18,6 +18,7 @@ extern void w32_changed_wake(void) __attribute__((weak));
 
 struct channel_message {
     bool reply; /* credit retired at enqueue, not again at receive */
+    uint32_t queued_ms; /* fx-hungdump: g_ticks at enqueue (channel_process_backlog) */
     struct ciuki_message wire;
     struct desktop_description *attachments[CIUKI_MESSAGE_FD_MAX];
     struct channel_message *next;
@@ -96,11 +97,17 @@ static struct task *channel_handler(struct channel *c, unsigned side)
     }
     return receiver;
 }
+/* This side waits for an answer: a service client's exchange the server has
+ * not completed, or an ordinary channel side with requests out and reading. */
+static bool channel_request_outstanding(const struct channel *c, unsigned side)
+{
+    return c->service ? !side && c->exchange && !c->complete[1] : c->outbound[side] && c->reading[side];
+}
 static void channel_receive_owners(struct channel *c)
 {
     uint32_t f = irq_save();
     for (unsigned side = 0; side < 2; side++) {
-        bool request = c->service ? !side && c->exchange && !c->complete[1] : c->outbound[side] && c->reading[side];
+        bool request = channel_request_outstanding(c, side);
         struct task *owner = request && c->open[0] && c->open[1] &&
             !c->revoked[0] && !c->revoked[1] ? channel_handler(c, side ^ 1) : 0;
         if (c->receive[side].owner == owner) continue;
@@ -530,6 +537,14 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     w->sender_tid=sender && sender->process==p ? sender->tid : 0;
     struct channel *c = d->u.endpoint.channel;
     unsigned peer = d->u.endpoint.side ^ 1;
+    /* fx-hungdump: the start of the last request this task sent (never a
+     * reply or a notification), for the task dump's request line. */
+    if (!reply && !notify) {
+        g_current->req_peer = security_subject_pid(c->subjects[peer]);
+        g_current->req_length = w->length;
+        memcpy(g_current->req_words, w->data, sizeof(g_current->req_words));
+        g_current->req_tick = g_ticks ? g_ticks : 1;
+    }
     for (;;) {
         if (!security_process_live(p)) return channel_end(op, -EACCES);
         channel_security_timeout(c);
@@ -555,6 +570,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             return channel_end(op,err);
         }
         if (q->count < CIUKI_CHANNEL_QUEUE_MAX) {
+            op->message->queued_ms = (uint32_t)g_ticks; /* fx-hungdump */
             if (q->tail) q->tail->next = op->message;
             else q->head = op->message;
             q->tail = op->message;
@@ -579,6 +595,9 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         }
         if ((flags & DONTWAIT) || (d->flags & O_NONBLOCK)) return channel_end(op, -EAGAIN);
         if (channel_interrupted(p)) return channel_end(op, -EINTR);
+        g_current->wait_note = HT_NOTE_CHANNEL_SEND; /* fx-hungdump: the peer's full queue */
+        g_current->wait_peer = security_subject_pid(c->subjects[peer]);
+        g_current->wait_request = false;
         kwait_wait_until(&c->changed[peer], channel_send_ready, op, UINT64_MAX);
     }
 }
@@ -712,6 +731,11 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         channel_receive_owners(c);
         if ((flags & DONTWAIT) || (d->flags & O_NONBLOCK)) { err = -EAGAIN; break; }
         if (channel_interrupted(p)) { err = -EINTR; break; }
+        /* fx-hungdump: a receive is a dependent wait when this side has a
+         * request outstanding (the same rule that gives the queue an owner). */
+        g_current->wait_note = HT_NOTE_CHANNEL_RECV;
+        g_current->wait_peer = security_subject_pid(c->subjects[side ^ 1]);
+        g_current->wait_request = channel_request_outstanding(c, side);
         kwait_wait_until(&c->receive[side], channel_receive_ready, &op, UINT64_MAX);
     }
     /* libreg's deadline-aware transport polls with DONTWAIT and sleeps
@@ -872,6 +896,32 @@ uint32_t channel_peer_pid(struct process *p, int32_t fd)
     if (!d || d->kind != DESKTOP_CHANNEL) return 0;
     return security_subject_pid(d->u.endpoint.channel->subjects[d->u.endpoint.side ^ 1]);
 }
+/* fx-hungdump (ciuki/hungtask.h): messages waiting unread on p's ordinary
+ * channel endpoints and the age of the oldest; the hung-task scan's view of
+ * a desktop's pending client work. Read-only walk with no scheduling point
+ * (the caller does not yield between it and its use). */
+unsigned channel_process_backlog(const struct process *p, uint64_t now, uint64_t *oldest_ms)
+{
+    unsigned count = 0;
+    uint32_t oldest = 0;
+    bool any = false;
+    if (oldest_ms) *oldest_ms = 0;
+    if (!p || !p->fds) return 0;
+    for (int fd = 0; fd < CIUKI_OPEN_MAX; fd++) {
+        struct desktop_description *d = desktop_fd(p, fd);
+        if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) continue;
+        const struct channel *c = d->u.endpoint.channel;
+        if (!c || c->service) continue;
+        const struct channel_queue *q = &c->inbox[d->u.endpoint.side];
+        if (!q->head) continue;
+        count += q->count;
+        uint32_t age = (uint32_t)now - q->head->queued_ms;
+        if (!any || age > oldest) oldest = age;
+        any = true;
+    }
+    if (oldest_ms) *oldest_ms = oldest;
+    return count;
+}
 /* Readiness is observed before poll atomically registers/rechecks its global
  * wake generation; channel waits retain their existing queue predicates. */
 bool channel_service_pending(struct process *p, uint32_t service)
@@ -1012,6 +1062,7 @@ int channel_kernel_notify(struct proc_object *end, const void *data, uint32_t le
     struct channel_message *m=kzalloc(sizeof(*m));
     if (!m) return -ENOMEM;
     m->wire.length=length; memcpy(m->wire.data,data,length);
+    m->queued_ms=(uint32_t)g_ticks; /* fx-hungdump */
     struct channel_queue *q=&c->inbox[peer];
     if (q->tail) q->tail->next=m; else q->head=m;
     q->tail=m; q->count++;

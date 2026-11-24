@@ -52,6 +52,7 @@ int shell_execute(struct shell *s, int argc, char *argv[]);
 int shell_run_program(struct shell *s, const char *name, int argc, char *argv[], bool relay);
 int shell_stop(struct shell *s, const char *what);
 int shell_list_processes(struct shell *s);
+int shell_task_dump(struct shell *s, const char *option);   /* fx-hungdump: ciuki-ps --wait|--blocked */
 /* screenshot.c */
 int shell_screenshot(struct shell *s, const char *path);
 /* The panel snapshot (DISPLAY_GET_CAPTURE) and the 24-bit BMP of a rectangle of it,
