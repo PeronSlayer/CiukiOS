@@ -191,16 +191,26 @@ static void game_beat_begin(struct at_check *c)
     beat.began = du_now();
     beat.active = 1;
 }
-/* The game's main window: the one found at launch, else any window of the
- * launch's processes (the game may replace its first window). */
+/* The game's window: the launch's shown window that holds the focus, else
+ * the one found at launch while it is listed and shown, else another shown
+ * window of the launch's processes (the game may replace its first window,
+ * or have created a hidden one first: fx-q3tab, Quake III's console; the
+ * desktop never activates a hidden window), model.c at_game_window_pick. */
 static int game_window(struct app *a, struct opened *o)
 {
     if (windows(a) < 0) return -EIO;
-    if (find_window(a, o->window) >= 0) return 0;
     (void)family_refresh(a);
-    for (unsigned i = 0; i < a->list_count; i++)
-        if (family_has(a, a->rows[i].pid)) { o->window = a->rows[i].id; o->pid = a->rows[i].pid; return 0; }
-    return -ENOENT;
+    static struct at_game_row rows[ROWS_MAX];   /* not on the stack: 4 KiB frame limit */
+    unsigned n = a->list_count < ROWS_MAX ? a->list_count : ROWS_MAX;
+    for (unsigned i = 0; i < n; i++) {
+        const struct win *r = &a->rows[i];
+        rows[i] = (struct at_game_row){r->id, family_has(a, r->pid) != 0, (r->flags & DESK_WINDOW_FOCUSED) != 0,
+                                       (r->flags & DESK_WINDOW_HIDDEN) != 0};
+    }
+    int k = at_game_window_pick(rows, n, o->window);
+    if (k < 0) return -ENOENT;
+    if (a->rows[k].id != o->window) { o->window = a->rows[k].id; o->pid = a->rows[k].pid; }
+    return 0;
 }
 /* A window of the game whose title starts with `prefix` (case ignored). */
 static int game_titled(struct app *a, const char *prefix, struct opened *o)

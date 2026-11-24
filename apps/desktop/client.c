@@ -4043,7 +4043,12 @@ void desk_owned_show(struct desktop *d, int i, int show)
         struct desk_client *c=&d->clients[k];
         if (!c->window || c->owner_id!=id || k==i) continue;
         if (!show && !c->minimized) { c->minimized=1; c->owner_hidden=1; }
-        else if (show && c->owner_hidden) { c->minimized=0; c->owner_hidden=0; }
+        else if (show && c->owner_hidden) {
+            /* fx-q3tab: one its program hid meanwhile (minimized==2) stays hidden. */
+            c->owner_hidden=0;
+            if (c->minimized!=1) continue;
+            c->minimized=0;
+        }
         else continue;
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
         desk_owned_show(d,k,show);
@@ -4113,6 +4118,17 @@ void desk_minimize(struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
     struct desk_client *c = &d->clients[i];
+    /* fx-q3tab: a window its program hid (minimized==2) is neither restored
+     * nor minimised by the desktop: only the program's ShowWindow shows it.
+     * Windows restores only an iconic window on a switch (Wine 10.0
+     * user32/win.c SwitchToThisWindow: IsIconic -> SW_RESTORE) and never
+     * activates an invisible one (win32u/window.c can_activate_window). Every
+     * desktop path that brings a window back (Switch To, the switcher's
+     * commit and Esc, a taskbar hover or menu, the attention recovery) ends
+     * here; before, a hidden window was restored as if it were iconic: the
+     * self-test's Switch To showed Quake III's hidden console over the
+     * full-screen game and gave it the keys (trial upd12r, games.q3.keys). */
+    if (c->minimized==2) return;
     int modal=desk_modal_target(d,i);
     /* fx-owned-dialogs: an inactive task with a modal dialog is brought
      * forward (its dialog takes the focus); the active one minimises with
@@ -4396,7 +4412,9 @@ int desk_arrange_undo(struct desktop *d)
         struct desk_client *c=&d->clients[i];
         n++;
         if (undo.kind==DESK_ARRANGE_MINIMIZE_ALL) {
-            if (c->minimized && !s->minimized) {
+            /* fx-q3tab: only the iconic state Minimize All gave is undone; a
+             * window its program hid since then stays hidden. */
+            if (c->minimized==1 && !s->minimized) {
                 c->minimized=0;
                 desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
                 if (c->owner_hidden) { c->owner_hidden=0; continue; }
@@ -4777,7 +4795,7 @@ void desk_task_windows(struct desktop *d, int index, uint32_t serial)
         if (!n) { const char *w=_("Windows program"); n=strlen(w); if (n>DESK_TITLE_MAX) n=DESK_TITLE_MAX; memcpy(title,w,n); }
         row->flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |
-            (c->closing ? DESK_WINDOW_CLOSING : 0);
+            (c->closing ? DESK_WINDOW_CLOSING : 0) | (c->minimized==2 ? DESK_WINDOW_HIDDEN : 0);   /* fx-q3tab */
         row->id=c->window_id; row->pid=c->internal ? d->self_pid : c->pid;
         if (!c->internal) snprintf(row->path,sizeof(row->path),"%s",c->application_path);
     }
@@ -4869,6 +4887,18 @@ int desk_task_switch(struct desktop *d, uint32_t window_id)
     if (d->power.state) return -EBUSY;
     int i=window_slot(d,window_id);
     if (i<0) return -ESRCH;
+    /* fx-q3tab: Switch To never activates or shows a hidden window (a
+     * program's hidden console or helper window has no taskbar button and
+     * no Alt+Tab entry: Raymond Chen, "Which windows appear in the Alt+Tab
+     * list?"; Wine 10.0 win32u/window.c can_activate_window). The window
+     * list marks it DESK_WINDOW_HIDDEN; the requester gets -EACCES. */
+    if (d->clients[i].minimized==2) {
+        char line[96];
+        int n=snprintf(line,sizeof(line),"[desktop] switch refused pid=%u window=%u reason=hidden",
+                       (unsigned)d->clients[i].pid,(unsigned)window_id);
+        if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+        return -EACCES;
+    }
     if (d->clients[i].minimized) desk_minimize(d,i); else desk_focus(d,i);
     return 0;
 }

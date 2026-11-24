@@ -1317,6 +1317,36 @@ static void test_ui_observations(void)
     CHECK(!strcmp(at_ui_private_argument("ciuknote"), "--areatest"));
 }
 
+/* fx-q3tab (trial upd12r, games.q3.keys): Quake III's windows in the order
+ * the desktop listed them: 6 the console (hidden: created without
+ * WS_VISIBLE), 7 the ChangeDisplaySettings carrier (a shown 32x32 NOTASK
+ * popup off the screen, focused while the mode is set), 8 the game popup.
+ * The driver kept 6, the window found at launch, and its Switch To showed it
+ * over the game and gave it the keys and Alt+F4. */
+static void test_q3tab_window_pick(void)
+{
+    /* at launch only the hidden console exists: kept (nothing shown to prefer) */
+    struct at_game_row launch[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(launch, 2, 6) == 1);
+    /* the carrier holds the focus while the mode is set: the focused shown window, not the hidden console */
+    struct at_game_row mode[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 1, 0}};
+    CHECK(at_game_window_pick(mode, 3, 6) == 2);
+    /* the game window takes the focus: it replaces the carrier the previous poll picked */
+    struct at_game_row play[] = {{1, 0, 0, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 1, 0}};
+    CHECK(at_game_window_pick(play, 4, 7) == 3 && at_game_window_pick(play, 4, 6) == 3);
+    /* the focus left the game (the desktop after Alt+Tab): the current shown window stays, never the hidden console */
+    struct at_game_row away[] = {{1, 0, 1, 0}, {6, 1, 0, 1}, {7, 1, 0, 0}, {8, 1, 0, 0}};
+    CHECK(at_game_window_pick(away, 4, 8) == 3);
+    /* from the hidden console with nothing focused: the first shown window of the launch */
+    CHECK(at_game_window_pick(away, 4, 6) == 2);
+    /* the hidden console alone, or a window of another process the driver was given: kept */
+    CHECK(at_game_window_pick(launch, 2, 1) == 0);
+    /* the current window gone and nothing of the launch shown: any window of the launch; none at all: -1 */
+    struct at_game_row hidden_only[] = {{1, 0, 1, 0}, {6, 1, 0, 1}};
+    CHECK(at_game_window_pick(hidden_only, 2, 99) == 1);
+    struct at_game_row others[] = {{1, 0, 1, 0}};
+    CHECK(at_game_window_pick(others, 1, 99) == -1 && at_game_window_pick(NULL, 0, 6) == -1);
+}
 int main(void)
 {
     test_parse();
@@ -1338,6 +1368,7 @@ int main(void)
     test_ui();
     test_ui_observations();
     test_t23verify();
+    test_q3tab_window_pick();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

@@ -288,6 +288,23 @@ const char *at_game_recipe_name(unsigned recipe);
 size_t at_q3_keys_cfg(char *out, size_t cap);
 /* qconsole.log lines that hold AT_Q3_PROBE_TEXT. */
 unsigned at_q3_probe_count(const char *text, size_t length);
+/* fx-q3tab: the window of a running game that gets the driver's keys, its
+ * Alt+F4 and Switch To. One row per window of the desktop's list: its id,
+ * whether it belongs to the launch's processes, holds the focus, and is
+ * hidden by its program (DESK_WINDOW_HIDDEN). The desktop never activates a
+ * hidden window (Switch To answers -EACCES), so a game whose first window is
+ * hidden is driven through a shown one: trial upd12r, games.q3.keys, kept
+ * Quake III's hidden console ("Q3 WinConsole", created before the game
+ * window) as the game's window, and its Switch To showed the console over
+ * the full-screen game and took the keys and Alt+F4 from it. The shown
+ * window of the launch that holds the focus comes first (keys go to the
+ * focus; Quake III's carrier, a shown 32x32 NOTASK popup off the screen,
+ * holds it for a second while the mode is set and must not be kept after
+ * the game window takes it), then the current window while it is listed and
+ * shown, then the launch's first shown window, then the current one even
+ * hidden, then any window of the launch. Returns the row index, or -1. */
+struct at_game_row { uint32_t id; unsigned member : 1, focused : 1, hidden : 1; };
+int at_game_window_pick(const struct at_game_row *rows, unsigned n, uint32_t current);
 /* The Worms route of a wormsmatch arg ("wormsmatch keys=<chords>", chords as
  * send_chords takes them, '_' for a space between chords). 0 and the decimal
  * chords, -1 without a valid keys= word. */

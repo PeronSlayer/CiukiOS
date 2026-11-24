@@ -928,7 +928,9 @@ static void test_task_protocol(void)
     assert(!parses(1,DESK_WINDOW_INFO,36,0,info,7,"Demo",32) && !parses(2,DESK_WINDOW_INFO,37,0,info,7,"Demo",32));
     assert(!parses(2,DESK_WINDOW_INFO,36,0,info,7,"De\tm",32));
     const uint32_t empty[]={7,0,0,0,0,0,0}, stray[]={7,0,0,5,0,0,0}, beyond[]={7,1,1,5,100,0,0},
-        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,32,0}, many[]={7,0,DESK_CLIENT_SLOTS+1,5,100,0,0};
+        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,DESK_WINDOW_FLAGS+1,0}, many[]={7,0,DESK_CLIENT_SLOTS+1,5,100,0,0},
+        hidden[]={7,0,1,5,100,DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN,0};   /* fx-q3tab */
+    assert(DESK_WINDOW_HIDDEN==32u && DESK_WINDOW_FLAGS==63u && parses(2,DESK_WINDOW_INFO,32,0,hidden,7,0,0));
     assert(parses(2,DESK_WINDOW_INFO,32,0,empty,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,stray,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,beyond,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,noid,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,flags,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,many,7,0,0));
@@ -975,6 +977,14 @@ __attribute__((noinline)) static void test_tasks_scenario(void)
     assert(request(&d,0,300,DESK_SWITCH_TO,1,0,0)==0 && d.focus==0);
     assert(request(&d,0,300,DESK_SWITCH_TO,99,0,0)==-ESRCH);
     desk_minimize(&d,1); assert(d.clients[1].minimized);
+    /* fx-q3tab: a window its program hid is listed HIDDEN (and MINIMIZED); Switch To refuses it and neither
+     * shows nor activates it, and the desktop's own restore leaves it hidden. */
+    d.clients[1].minimized=2;
+    assert(!request(&d,0,300,DESK_WINDOWS_QUERY,0,0,0) && queued(&d,0,DESK_WINDOW_INFO,r)==2 &&
+           r[1].flags==(DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN));
+    assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==-EACCES && d.clients[1].minimized==2 && d.focus!=1);
+    desk_minimize(&d,1); assert(d.clients[1].minimized==2 && d.focus!=1);
+    d.clients[1].minimized=1;
     assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==0 && !d.clients[1].minimized && d.focus==1);
     assert(request(&d,0,300,DESK_END_TASK,2,999,0)==-ESRCH && d.tasks_stage==4);
     assert(request(&d,0,300,DESK_END_TASK,0,77,0)==-EPERM && request(&d,0,300,DESK_END_TASK,0,50,0)==-EPERM);

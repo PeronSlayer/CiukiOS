@@ -686,6 +686,23 @@ unsigned at_q3_probe_count(const char *text, size_t length)
         if (!memcmp(text + i, probe, k)) { count++; i += k - 1; }
     return count;
 }
+int at_game_window_pick(const struct at_game_row *rows, unsigned n, uint32_t current)
+{
+    int kept = -1, focused = -1, shown = -1, any = -1;
+    for (unsigned i = 0; rows && i < n; i++) {
+        const struct at_game_row *r = &rows[i];
+        if (current && r->id == current && kept < 0) kept = (int)i;
+        if (!r->member) continue;
+        if (any < 0) any = (int)i;
+        if (r->hidden) continue;
+        if (shown < 0) shown = (int)i;
+        if (r->focused && focused < 0) focused = (int)i;
+    }
+    if (focused >= 0) return focused;
+    if (kept >= 0 && !rows[kept].hidden) return kept;
+    if (shown >= 0) return shown;
+    return kept >= 0 ? kept : any;
+}
 int at_game_route(const char *arg, char *chords, size_t cap)
 {
     const char *p = arg ? strstr(arg, " keys=") : NULL;
