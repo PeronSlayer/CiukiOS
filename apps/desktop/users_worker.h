@@ -3,6 +3,10 @@
 #define CIUKI_USERS_WORKER_H
 #include "users.h"
 #include "settings.h"
+#if defined(__CIUKIOS__) && !defined(__linux__)
+#include "desktop_icons_registry.h"
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +52,13 @@ static inline int users_settings_load(struct users_worker *w,const struct user_p
         if(fclose(f) && !error)error=-(errno ? errno : EIO);
         if(error)return error;
     }
+#if defined(__CIUKIOS__) && !defined(__linux__)
+    const char *own=getenv("CIUKI_PROFILE_SETTINGS");
+    if(!own || !*own) own=getenv("CIUKI_SETTINGS");
+    if(own && !strcmp(own,p->settings) && desk_w32_exchange) {
+        (void)cfg_icons_registry(w->settings.system_icon_hidden,desk_w32_exchange,0);
+    }
+#endif
     w->settings.keyboard=w->settings.keyboard_default;
     return 0;
 }

@@ -131,6 +131,8 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
      * formats again (the date memo clears itself when the format changes; libdeskui repaints). */
     if (p->opcode == DESK_SETTING_CHANGED && p->index == DESK_SETTING_INTL && (p->flags & DESK_SETTING_NOTIFY))
         (void)setlocale(LC_ALL, "");
+    if(p->opcode==DESK_SETTING_CHANGED && p->index==DESK_SETTING_SHELLSTATE && (p->flags&DESK_SETTING_NOTIFY))
+        files_desktop_icons_changed(a);
 }
 
 static void drop(struct files_app *a, int x, int y, int copy)

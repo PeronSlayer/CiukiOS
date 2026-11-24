@@ -3605,6 +3605,7 @@ static void icon_add(struct desktop *d, const char *label, const char *program, 
     sh_icon_text(&ic->label, label);
     snprintf(ic->program, sizeof(ic->program), "%s", program);
     sh_icon_text(&ic->argument, argument);
+    ic->system_icon=0;
     ic->icon = icon; ic->action = action; ic->ciuki = ciuki;
 }
 static int desktop_icon_compare(const struct fm_entry *, const struct fm_entry *, int);
@@ -3756,6 +3757,7 @@ static int icons_snap(struct desktop *d, int marked_only, int dx, int dy)
     /* Pass 0: icons that stay and sit exactly on a free cell. Pass 1: the other icons that stay.
      * Pass 2: the moved icons, each to the free cell nearest to where it was released. */
     for (int pass=0;pass<3;pass++) for (int k=0;k<d->sh.icon_count;k++) {
+        if(d->sh.icons[k].hidden) continue;
         struct desk_box *b=&d->sh.icons[k].box;
         int moving=marked_only ? desk_shell_icon_marked(d,k) : 0;
         int x=b->x+d->sh.icon_scroll, y=b->y, nx, ny;
@@ -3794,6 +3796,7 @@ void desk_shell_icon_cells(struct desktop *d, int (*xy)[2], unsigned count)
      * screen, as the packed layout does, instead of leaving them all on the drop point) */
     grid_init_extra(d,grid,cw,ch,count<(unsigned)INT32_MAX/2 ? count : (unsigned)INT32_MAX/2);
     for (int k=0;k<d->sh.icon_count;k++) {
+        if(d->sh.icons[k].hidden) continue;
         int px=d->sh.icons[k].box.x+d->sh.icon_scroll, py=d->sh.icons[k].box.y;
         int col=px>grid->x0 ? (px-grid->x0+cw/2)/cw : 0, row=py>grid->y0 ? (py-grid->y0+ch/2)/ch : 0;
         if (row>=grid->rows) row=grid->rows-1;
@@ -3820,6 +3823,7 @@ static void icons_regrid(struct desktop *d, int ow, int oh, int cw, int ch)
     int saved=1, moved=0;
     /* Icons whose cell still exists keep it (pass 0) before the others look for the nearest free one. */
     for (int pass=0;pass<2;pass++) for (int k=0;k<d->sh.icon_count;k++) {
+        if(d->sh.icons[k].hidden) continue;
         const char *name=icon_position_name(d,k); int x,y,nx,ny;
         if (!cfg_icon_position_at(&d->sh.cfg,name,d->width,d->height,&x,&y)) continue;
         int col=x>grid->x0 ? (x-grid->x0+ow/2)/ow : 0, row=y>grid->y0 ? (y-grid->y0+oh/2)/oh : 0;
@@ -3842,6 +3846,19 @@ void desk_shell_positions_keep(struct desktop *d, const struct ciuki_settings *u
 }
 static int icons_layout(struct desktop *d)
 {
+    for(int k=0;k<d->sh.icon_count;k++) {
+        struct sh_icon *ic=&d->sh.icons[k]; int id=ic->system_icon-1;
+        if(id>=0 && id<CFG_SYSTEM_ICONS) {
+            ic->hidden=!!d->sh.cfg.system_icon_hidden[id];
+            if(ic->hidden) {
+                ic->selected=0;
+                if(d->sh.icon_selected==k) d->sh.icon_selected=-1;
+                if(d->sh.icon_editing==k) d->sh.icon_editing=-1;
+            }
+            int picture=id==CFG_ICON_DOCUMENTS ? d->sh.cfg.document_icon : id==CFG_ICON_BIN ? d->sh.cfg.recycle_icon : d->sh.cfg.system_icon_picture[id];
+            ic->icon=cfg_system_icon((unsigned)id,picture,d->sh.folder && d->sh.folder->bin_full);
+        }
+    }
     d->sh.background_valid=0;
     int32_t top = DESK_TOPBAR + 10, bottom = (int32_t)d->height - DESK_TASKBAR_H - 4;
     int32_t x = 8, y = top;
@@ -3881,14 +3898,17 @@ static int icons_layout(struct desktop *d)
         grid_init(d,grid,cw,ch);
         for (int k=0;k<d->sh.icon_count;k++) {
             int px,py;
+            if(d->sh.icons[k].hidden) continue;
             if (!cfg_icon_position_at(&d->sh.cfg,icon_position_name(d,k),d->width,d->height,&px,&py)) continue;
             int col=px>grid->x0 ? (px-grid->x0+cw/2)/cw : 0, row=py>grid->y0 ? (py-grid->y0+ch/2)/ch : 0;
             if (row>=grid->rows) row=grid->rows-1;
             grid_slot_mark(grid,col*grid->rows+row);
         }
     }
+    int visible_slot=0;
     for (int slot = 0; slot < d->sh.icon_count; slot++) {
         int k=order ? order[slot] : slot;
+        if(d->sh.icons[k].hidden) { d->sh.icons[k].box=(struct desk_box){0}; continue; }
         if (y + ch > bottom && y > top) { y = top; x += cw; }
         int px=x,py=y;
         const char *name=icon_position_name(d, k);
@@ -3898,14 +3918,14 @@ static int icons_layout(struct desktop *d)
             if (py+ch>bottom) py=bottom-ch;
             if (py<top) py=top;
         } else if (grid) {
-            int cell=slot;
+            int cell=visible_slot;
             while (grid_slot_used(grid,cell)) cell++;
             grid_slot_mark(grid,cell);
             px=grid->x0+(cell/grid->rows)*cw; py=grid->y0+(cell%grid->rows)*ch;
         }
         d->sh.icons[k].box = (struct desk_box){px, py, cw, ch};
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
-        y += ch;
+        y += ch; visible_slot++;
     }
     grid_free(grid);
     if (positions && saved && !cfg_icon_grid_set_at(positions,d->width,d->height,cw,ch)) saved=0;
@@ -3991,10 +4011,13 @@ static void icons_build(struct desktop *d)
     desktop_icon_sort(d); desktop_editing_follow(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
     if (d->sh.icon_count!=1) return;
+    d->sh.icons[0].system_icon=CFG_ICON_COMPUTER+1;
     icon_add(d, _("My Documents"), "files", shell_documents(d), d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
     if (d->sh.icon_count!=2) return;
+    d->sh.icons[1].system_icon=CFG_ICON_DOCUMENTS+1;
     icon_add(d, _("Recycle Bin"), "files", "Recycle Bin", d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash", SH_ACT_LAUNCH, 0); /* l10n-ignore: the second "Recycle Bin" is the Files argument */
     if (d->sh.icon_count!=3) return;
+    d->sh.icons[2].system_icon=CFG_ICON_BIN+1;
     if (d->sh.folder && d->sh.folder->bin_full) d->sh.icons[2].icon = d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash-full";   /* G2: the bin holds something */
     if (d->sh.folder) for (unsigned i=0;i<d->sh.folder->model.count;i++) {
         const struct fm_entry *e=&d->sh.folder->model.entries[i];
@@ -4008,9 +4031,13 @@ static void icons_build(struct desktop *d)
     /* Keep folder entries at index 3 + model index; other system icons follow. */
     if (d->pictures_exists) {
         char path[FM_PATH]; profile_pictures(path,sizeof(path),d->sh.profile.documents);
+        int before=d->sh.icon_count;
         icon_add(d,_("Pictures"),"files",path,"folder",SH_ACT_LAUNCH,0);
+        if(d->sh.icon_count>before) d->sh.icons[d->sh.icon_count-1].system_icon=CFG_ICON_PICTURES+1;
     }
+    int before_network=d->sh.icon_count;
     icon_add(d,_("Network Neighborhood"),"netshare","browse:","network-workgroup",SH_ACT_LAUNCH,0);
+    if(d->sh.icon_count>before_network) d->sh.icons[d->sh.icon_count-1].system_icon=CFG_ICON_NETWORK+1;
     for (int k=0;k<d->sh.icon_count;k++) {
         char override[FM_NAME];
         if (icon_can_rename(d,k) && cfg_icon_label(&d->sh.cfg,icon_position_name(d,k),override,sizeof(override)))
@@ -4138,6 +4165,7 @@ static void icon_open(struct desktop *d, int index)
     if (index==1 && !strcmp(d->sh.icons[index].program,"files"))
         sh_icon_text(&d->sh.icons[index].argument,shell_documents(d));
     const struct sh_icon *ic = &d->sh.icons[index];
+    if(ic->hidden) return;
     if (icon_is_entry(d,index) && d->open_path) {
         int e=d->open_path(d,ic->argument);
         if (e<0) desk_shell_message(d,_("Desktop"),_("The item could not be opened."),1);
@@ -4177,6 +4205,7 @@ static int icon_hit(const struct desktop *d, int32_t x, int32_t y)
         if (desk_contains(hit, x, y)) return k;
     }
     for (int k = 0; k < d->sh.icon_count; k++) {
+        if(d->sh.icons[k].hidden) continue;
         struct desk_box b = d->sh.icons[k].box;
         struct desk_box hit = {b.x + 10, b.y + 2, b.w - 20, b.h - 4};
         if (desk_contains(hit, x, y)) return k;
@@ -4370,6 +4399,7 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
     /* Two passes: a selected icon's full label is drawn over the icons below it. */
     for (int pass = 0; pass < 2; pass++) for (int k = 0; k < d->sh.icon_count; k++) {
         const struct sh_icon *ic = &d->sh.icons[k];
+        if(ic->hidden) continue;
         struct desk_box b;
         int full = icon_full(d, k);
         if (full != pass || !desk_intersect(full ? desk_shell_icon_extent(d, k) : ic->box, clip, &b)) continue;
@@ -4490,7 +4520,7 @@ unsigned desk_shell_cursor(const struct desktop *d)
  * is cached for the hovered icon during a drag and revalidated at activation. */
 int desk_shell_icon_marked(const struct desktop *d, int k)
 {
-    if (k < 0 || k >= d->sh.icon_count) return 0;
+    if (k < 0 || k >= d->sh.icon_count || d->sh.icons[k].hidden) return 0;
     return d->sh.icons[k].selected || (k == d->sh.icon_selected && !d->sh.focus_unselected);
 }
 static int drop_lit(const struct desktop *d, int k)
@@ -4513,7 +4543,7 @@ static void icon_repaint(struct desktop *d, int k)
 }
 static void mark(struct desktop *d, int k, int on)
 {
-    if (k < 0 || k >= d->sh.icon_count || desk_shell_icon_marked(d, k) == (on != 0)) return;
+    if (k < 0 || k >= d->sh.icon_count || d->sh.icons[k].hidden || desk_shell_icon_marked(d, k) == (on != 0)) return;
     d->sh.icons[k].selected = on != 0;
     if (k == d->sh.icon_selected) d->sh.focus_unselected = !on;
     icon_repaint(d, k);
@@ -4529,6 +4559,7 @@ static void icon_view_scroll(struct desktop *d, int delta)
 /* Moves the focus rectangle, keeping every icon's selection state. */
 static void icon_focus(struct desktop *d, int k)
 {
+    if(k>=0 && k<d->sh.icon_count && d->sh.icons[k].hidden) return;
     int old = d->sh.icon_selected;
     if (old == k) return;
     if (old >= 0 && old < d->sh.icon_count) { d->sh.icons[old].selected = desk_shell_icon_marked(d, old); damage(d,desk_shell_icon_extent(d,old)); }
@@ -8594,6 +8625,8 @@ int desk_shell_key(struct desktop *d, int code, int value)
         int s = d->sh.icon_selected; if (s>=d->sh.icon_count) s=-1;
         if (code==DU_KEY_HOME || code==DU_KEY_END) {
             int next=code==DU_KEY_HOME ? 0 : d->sh.icon_count-1;
+            while(next>=0 && next<d->sh.icon_count && d->sh.icons[next].hidden) next+=code==DU_KEY_HOME ? 1 : -1;
+            if(next<0 || next>=d->sh.icon_count) return 1;
             if (d->sh.modifiers&DU_SHIFT) select_range(d,next,(d->sh.modifiers&DU_CTRL)!=0);
             else if (d->sh.modifiers&DU_CTRL) icon_focus(d,next);
             else select_only(d,next);
@@ -8601,7 +8634,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         if (code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT || code==DU_KEY_RIGHT) {
             int next=s<0 ? 0 : s; int64_t best=INT64_MAX;
-            if (s>=0) for (int i=0;i<d->sh.icon_count;i++) if (i!=s) {
+            while(next<d->sh.icon_count && d->sh.icons[next].hidden) next++;
+            if(next==d->sh.icon_count) return 1;
+            if (s>=0) for (int i=0;i<d->sh.icon_count;i++) if (i!=s && !d->sh.icons[i].hidden) {
                 int dx=d->sh.icons[i].box.x-d->sh.icons[s].box.x, dy=d->sh.icons[i].box.y-d->sh.icons[s].box.y;
                 if ((code==DU_KEY_UP && dy>=0) || (code==DU_KEY_DOWN && dy<=0) ||
                     (code==DU_KEY_LEFT && dx>=0) || (code==DU_KEY_RIGHT && dx<=0)) continue;
@@ -8633,6 +8668,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
                 for (int off=1;off<=d->sh.icon_count;off++) {
                     int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
+                    if(d->sh.icons[k].hidden) continue;
                     char shown[FM_NAME];
                     if (ciuki_match_prefix(icon_shown(&d->sh.icons[k],shown,sizeof(shown)),d->sh.icon_typeahead,need)) { select_only(d,k); break; }
                 }
@@ -8727,8 +8763,6 @@ void desk_shell_apply(struct desktop *d)
         if (d->sh.folder) d->sh.folder->editing=-1;
     }
     if (!d->sh.icon_count) icons_build(d);
-    if(d->sh.icon_count>1) d->sh.icons[1].icon=d->sh.cfg.document_icon ? "folder" : "user-home";
-    if(d->sh.icon_count>2) d->sh.icons[2].icon=d->sh.cfg.recycle_icon ? "edit-delete" : d->sh.folder && d->sh.folder->bin_full ? "user-trash-full" : "user-trash";
     icons_layout(d);
     d->sh.wall_valid = 0;
     if (d->sh.levels) desk_menu_close(d);

@@ -299,6 +299,12 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         if(strlen(v)>=sizeof(s->desktop_theme_name) || !printable(v)) return 0;
         strcpy(s->desktop_theme_name,v); return 1;
     }
+    for(unsigned i=0;i<CFG_SYSTEM_ICONS;i++) {
+        char name[40]; snprintf(name,sizeof(name),"system_icon_hidden%u",i);
+        if(!strcmp(key,name)) return number(v,0,1,&s->system_icon_hidden[i]);
+        snprintf(name,sizeof(name),"system_icon_picture%u",i);
+        if(!strcmp(key,name)) return number(v,0,i==CFG_ICON_COMPUTER ? 0 : 1,&s->system_icon_picture[i]);
+    }
     if(!strcmp(key,"document_icon")) return number(v,0,1,&s->document_icon);
     if(!strcmp(key,"recycle_icon")) return number(v,0,1,&s->recycle_icon);
     if(!strcmp(key,"pointer_scheme")) return number(v,0,CFG_POINTER_BUILTINS-1,&s->pointer_scheme);
@@ -667,6 +673,11 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     for (unsigned i=0;i<AP_SCHEMES;i++) if(s->schemes[i].name[0]) {
         ap_encode(&s->schemes[i].value,encoded);
         n=snprintf(out+used,size-used,"appearance_saved%u=%s|%s\n",i,s->schemes[i].name,encoded);
+        if(n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    for(unsigned i=0;i<CFG_SYSTEM_ICONS;i++) {
+        n=snprintf(out+used,size-used,"system_icon_hidden%u=%d\nsystem_icon_picture%u=%d\n",i,!!s->system_icon_hidden[i],i,i==CFG_ICON_COMPUTER ? 0 : !!s->system_icon_picture[i]);
         if(n<0 || (size_t)n>=size-used) return 0;
         used+=(size_t)n;
     }

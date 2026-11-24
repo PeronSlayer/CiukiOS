@@ -184,6 +184,7 @@ static void w98audit_installed_link_case(void)
 #include "iconcache_test.h"
 #include "renameedit_test.h"
 #include "deskitems_test.h"
+#include "cxdeskicons_test.h"
 static void w98audit_installed_link_case(void);
 /* ---- fx-bigfolders: a Desktop folder of 10,000 items over the host file system (the fake tree holds 160 nodes).
  * Before, the desktop's poll stopped at 4,096 entries (-E2BIG), the icons at FM_ENTRIES + 4 + DESK_LINKS and each icon
@@ -274,6 +275,7 @@ static int bigdesktop_case(const char *dir)
 }
 int main(int argc,char **argv)
 {
+    if(argc>=2 && !strcmp(argv[1],"--cxdeskicons")) { cxdeskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return 0; }
     if (argc==3 && !strcmp(argv[1],"--bigdesktop")) return bigdesktop_case(argv[2]);
     if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--accepted")) { accepted_command_case(argv[2]); return 0; }
