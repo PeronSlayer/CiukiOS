@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from scripts.win32 import ddraw, gdi32, census
@@ -157,6 +158,12 @@ class DirectDrawTests(unittest.TestCase):
     def test_direct3d_without_hal_after_the_gl_refused_handover(self):
         # fx-d3dsav round 2: Wine's DirectDraw switches it on (lead decision 2).
         self.assertIn('PASS fx-d3dsav Direct3D without a HAL',self.execute('direct3d-no-hal'))
+    def test_authored_caps_window_rendering(self):
+        # fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first program's GetCaps asks
+        # gl_caps_window as Wine's DirectDraw does (sdk/win32/ddraw/glcaps.c).
+        out=self.execute('window-caps')
+        self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
+        self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
     def test_direct3d_decided_at_queryinterface(self):
         # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
         # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.

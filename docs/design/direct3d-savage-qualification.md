@@ -1971,3 +1971,247 @@ rounds 10-12 that the textual merge did not show:
 Other modes request Direct3D before any `GetCaps` or surface: `run7` (every
 full-screen, windowed, `c` and `r` run) queries `IID_IDirect3D7` right
 after `DirectDrawCreateEx`, so its objects are pristine at the request.
+
+## 18. Round 14: lead decisions of 2026-11-24 (01:10)
+
+### 18.1 Decision 1: the authored DirectDraw's `DDCAPS2_CANRENDERWINDOWED`
+
+Since fx-wormsdd (section 16) a process reaches Wine's DirectDraw only at its
+first `QueryInterface(IID_IDirect3D*)`. A program that reads
+`IDirectDraw::GetCaps` first (the DirectX 7 SDK framework's `d3denum.cpp`
+enumerates the driver caps right after `DirectDrawCreateEx`) read the
+authored object's caps, whose `dwCaps2` always carried
+`DDCAPS2_CANRENDERWINDOWED` ("The driver is capable of rendering in windowed
+mode", Microsoft, *DDCAPS (DX7)*,
+<https://learn.microsoft.com/en-us/windows/win32/api/ddraw/ns-ddraw-ddcaps_dx7>),
+while Wine's DirectDraw reports it only where the family renders windows
+(round 6, section 9: opengl32 `gl_caps_window`, Savage at 32 bpp).
+
+Lead option (a): `sdk/win32/ddraw/glcaps.c` `dd_gl_window_rendering` asks
+the question Wine's DirectDraw asks, the same way as WineD3D's adapter
+(Wine 9 `dlls/wined3d/adapter_gl.c` `wined3d_caps_gl_ctx_create` with the
+platform patch): a hidden `WS_OVERLAPPEDWINDOW` window of the screen's size
+(a private class with `DefWindowProcA`), a double-buffered RGBA pixel format
+of the display depth (`ChoosePixelFormat`, `DescribePixelFormat`,
+`SetPixelFormat`), opengl32's private `gl_caps_context` made current with
+the caller's context saved and restored, then `gl_caps_window` on that DC;
+everything is released and opengl32 is unloaded again if the question loaded
+it. The depth is the display depth the DirectDraw object found when it was
+created (`dd_device.display.bpp`), as WineD3D reads it when Wine's object is
+created. `device.c get_caps` asks once per object, at the first `GetCaps`,
+outside the DirectDraw lock (window creation and the provider's capability
+context run there; the caller's reference keeps the object alive), so 2D
+programs that never read the caps pay nothing. No opengl32, no capability
+context (the GL provider refused, as on the H1 adapter) or a missing entry:
+the bit is clear, which matches the Direct3D without a HAL such a program
+gets. `NOPAGELOCKREQUIRED` and `PRIMARYGAMMA` are unchanged. The authored
+DLL imports `FreeLibrary` in addition.
+
+Edge recorded: a program that changes the display mode before its first
+`GetCaps` is answered for the creation-time depth, as Wine's object is, but
+`gl_caps_window` reads the DC's depth at the time of the question; the
+DirectX 7 and 8 frameworks read the caps before any mode change.
+
+Host evidence:
+
+- `tests/host/win32/ddraw/test_ddraw.py` `test_authored_caps_window_rendering`
+  (engine mode `window-caps`, the whole authored DirectDraw with resolver
+  stand-ins): set where the answer is yes at 32 bpp; clear at 16 bpp, for a
+  family without window presents, without a capability context, without the
+  entry and without opengl32; asked once per object; the window is never
+  visible, has the screen's size and is destroyed, its DC released, the
+  context deleted, the program's own current context restored, opengl32
+  freed when loaded for the question; a second thread takes the DirectDraw
+  lock during the question. With round 13's `device.c` the case fails (no
+  question is asked).
+- `tests/host/win32/d3d9/test_d3dsav.py` `DirectDrawFirstTests` (fixture
+  option `--ddraw-first`): the same `glcaps.c` over each family's production
+  opengl32 and Mesa driver, then Wine's DirectDraw `GetCaps` after the
+  hand-over: `authored=wine=window_rendering`, 1 on Savage at 32 bpp, 0 on
+  Savage at 16 bpp, Matrox, i810, SiS, Unichrome and Rage 128; no GPU client
+  is opened by the question.
+- `d3dsav_switch.c` (the hand-over model of `d3dsav.exe`) now gives the
+  authored caps the HAL's own windowed bit.
+
+### 18.2 Decision 3: upstream Wine fixes after 9.0 (driver method rule 3)
+
+Source of the selection: fx-cxwinefix's inventory of the 483 commits of
+`dlls/ddraw`, `d3d8`, `d3d9`, `wined3d` and `ddrawex` between `wine-9.0`
+(`fd1153552d779e1ac14b0b1c48fbd1cde894eb0a`) and `wine-11.0`
+(`db11d0fe6a169c457e23d007e20404643d067aa8`), batches B1-B8 in its order; B9-B14
+are outside this round. Each upstream commit was fetched as its
+`git format-patch` text from the GitHub mirror of the Wine repository
+(`https://github.com/wine-mirror/wine/commit/<sha>.patch`) and applied to
+the prepared Wine 9 tree in upstream order, conformance commits included:
+production hunks with zero fuzz (a fuzzed hunk of `d8379aa2` landed in the
+wrong function, which is how the rule was set), test hunks with the fuzz
+the 9.0 test files need (each new test function was checked to sit at file
+scope; a hunk that only appends calls to `START_TEST` is appended at its
+end). A hunk that did not apply was written by hand from the upstream
+change and is listed in `third_party/wine9-d3d/README.md` with its reason;
+nothing else was reinterpreted. The recorded patch is regenerated from the
+prepared tree for every changed file (`diff -u` against the pristine
+vendored bytes) and checked to reproduce that tree from the pristine
+inputs with zero fuzz.
+
+Per batch: the platform patch, an incremental Wine 9 PE build and
+`wine9_d3d.py --record` (per-batch hashes below; reproducibility is checked
+by an independent second build of the final state, 18.4), the backport
+regressions on every family with the fix reverted as the negative run, the
+fixture matrix (UBSan every family, plain, windowed and `--backport`; ASan
+on Matrox and Savage 32/16 bpp), `test_d3dsav`, `test_ddraw` and the
+Direct3D candidate suites (`test_recipe`, `test_integration`,
+`test_hl_d3d6`).
+
+B1 (small cleanup and state-input fixes; upstream has no tests for them):
+
+| Upstream commit | Change | Focused regression (`backport.c`) | Without the fix |
+| --- | --- | --- | --- |
+| [1600f2e6](https://github.com/wine-mirror/wine/commit/1600f2e6bd0d4624dad10f61d08439aca967ce95) | `ddraw_texture_init`'s failure path releases the draw texture's parent only when there is one | Savage 16 bpp: a 64x64 video-memory surface whose reservation `calloc` fails | UBSan: member access within null pointer (`texture.c`) |
+| [2c8d4f5a](https://github.com/wine-mirror/wine/commit/2c8d4f5abd264f68565bd393bf7c9355ecfd762a) | RGB device description buffer of 64 bytes (Wine-Bug 56367) | `IDirect3D3::EnumDevices` callback writes 63 characters, twice | ASan: global-buffer-overflow |
+| [eb262acd](https://github.com/wine-mirror/wine/commit/eb262acd2bca69b7c0d5c4ffa0e5fef066ff8707) | no division by a missing component's zero mask (Wine-Bug 56969) | RGB565, XRGB8888 and A8 keys with FE_DIVBYZERO/FE_INVALID unmasked | SIGFPE |
+| [5b4237d2](https://github.com/wine-mirror/wine/commit/5b4237d2be3ef559473751271bef756780585cd7) | window DC released before the backup DC | the device's first `wglMakeCurrent` on window 7 fails once | window 7: 1 GetDC, 0 ReleaseDC |
+| [83efb10b](https://github.com/wine-mirror/wine/commit/83efb10b598c11fb4fc16af06c051d7d8d1131fb) | MAXANISOTROPY 0 disables anisotropy | anisotropic filters with MAXANISOTROPY 0, zero GL errors | not reachable: no family exposes `EXT_texture_filter_anisotropic` |
+
+B2 (Reset and managed-resource lifecycle; upstream conformance `10bd0238`,
+`f3c28065`, `4ed71ed6`, `dba168f0` in the patch):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [c9a49ed5](https://github.com/wine-mirror/wine/commit/c9a49ed5f80b9ad579faecbe7d10f6e54a96074f) | a state-resetting `wined3d_device_reset` ends an open scene; d3d9 clears its own flag | Direct3D 8 and 9: BeginScene, Reset, EndScene `D3DERR_INVALIDCALL`; the same after a device loss inside the scene; Direct3D 7: a scene stays open across the primary's creation (reset without the state, round 12) | EndScene `D3D_OK` after the Reset |
+| [769e0e2f](https://github.com/wine-mirror/wine/commit/769e0e2f4a90e12213cf2addee3ccddfb322c9f9) | managed textures get their system memory at creation and start there (Wine-Bug 58483) | a failed system-memory allocation fails `CreateTexture`; one- and two-level managed textures written through read-only locks are uploaded as written, a later read-only write is not, a Reset reloads the system copy | creation succeeds (no allocation yet); the content checks pass with and without the fix on these families |
+
+The scene end applies to state-resetting resets only, so DirectDraw's
+primary creation (round 12) never ends a Direct3D 7 scene. The managed
+textures' system memory is the same a program's first Lock allocated
+before; no memory limit changes.
+
+B3 (pinned system memory and the X byte; lead D3: the final upstream CPU
+behaviour; conformance `48ecde18` with `b712d6c8`'s test hunk, `4cfe7510`):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [d6204ccd](https://github.com/wine-mirror/wine/commit/d6204ccd54fd2cb6404d86ce5d89ed92c856db0a) | blits use a system-memory surface's own system texture | (part of the sequence below) | not distinguished by it |
+| [469442db](https://github.com/wine-mirror/wine/commit/469442db9edc595ebfb3bb76ab326eb9c2aa600c) | `cpu_blitter_clear_texture` helper | (refactor) | |
+| [5942da6c](https://github.com/wine-mirror/wine/commit/5942da6c6ca66170d3546016328c4c3e0cf8f1b5) | colour fills of system-memory surfaces on the CPU, on their system texture (Wine-Bug 56205) | XRGB fill keeps X = 0, rectangle fill, a kept Lock pointer sees the fill and its writes reach a BltFast, all without hardware work; a partial video-memory fill still issues GPU commands, no readback | the kept pointer reads `0000`, the BltFast copies the GPU fill |
+
+`b712d6c8` (a GPU fill read back into system memory) is the intermediate
+upstream fix `5942da6c` replaced; only its test hunk is taken. Because
+`5942da6c` removes the function `b712d6c8` had added, its `ddraw/surface.c`
+change was written into 9.0's colour-fill branch by hand (README). Video
+memory keeps WineD3D's GPU clear, including the parked-target rules of
+rounds 8-12 (the system-memory branch only takes `DDSCAPS_SYSTEMMEMORY`
+destinations).
+
+B4 (overlapping stretched Blt to self; conformance `f14062ca` `test_blit_to_self`):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [12444052](https://github.com/wine-mirror/wine/commit/12444052a77632222d7b1616a256ad3a12ecfdba) | `surface_cpu_blt` stretches from a copy of the source when source and destination are one sub-resource (Wine-Bug 57283) | upstream's four cases plus Y-only, X-only and non-overlapping, every pixel; the copy's allocation made to fail | XY stretch: 108 wrong pixels (also with the failed allocation, upstream's in-place fallback) |
+
+B5 (FFP matrix updates; no upstream test):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [5f0d6afc](https://github.com/wine-mirror/wine/commit/5f0d6afcd7b27b6af381d8c99ab9cb692933d09c) | the vertex declaration and viewport handlers re-apply the projection (and world) matrix even when it is dirty (upstream `ffp_gl.c`, Wine 9.0 `state.c`) | Direct3D 8/9: GL projection and modelview after XYZRHW -> new matrices -> XYZ equal a clean XYZ draw's, zero GL errors | passes too: not distinguished on the six families (guard) |
+
+B6 (API and caps accuracy; conformance `119499505`'s, `f95380c0`, the d3d9
+`test_format_conversion` of `d8379aa2`, `9fc3862d` and `211bc1ce` in the
+patch):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [03321ea6](https://github.com/wine-mirror/wine/commit/03321ea66a6d47b44dff9e8f302ae1e5a918531e) | d3d9 non-indexed draws with instance count 0 | XYZ `DrawPrimitive` from a vertex buffer and `DrawPrimitiveUP`, a hardware draw each | the vertex-buffer draw draws nothing (WineD3D's instancing path without `ARB_instanced_arrays`) |
+| [119499505](https://github.com/wine-mirror/wine/commit/11949950509a8cc569f1c28e39d6bdcda52eb5d1) | video-memory placement asks for the surface's own binding only | Z-buffer and 3D target without memory caps: `DDSCAPS_VIDEOMEMORY`, a device clears the depth | the Z-buffer is placed in system memory |
+| [d8379aa2](https://github.com/wine-mirror/wine/commit/d8379aa2cc33e5b69c0ddceff59921e0822c7722) | `wined3d_check_device_format_conversion` from the formats' blit capability; d3d9 identical formats `S_OK` after the no-HAL refusal (hand-placed, README) | same `D3D_OK`, D16 source and A8 destination `D3DERR_NOTAVAILABLE`; no HAL: `NOTAVAILABLE` (`--gl-refused`) | everything `D3D_OK` |
+| [0f54ca3f](https://github.com/wine-mirror/wine/commit/0f54ca3feafcae8152ca9053efee99ae18d3e71a) | UpdateSurface refuses multisampled surfaces | not reachable: no family offers multisampling | |
+| [696270eb](https://github.com/wine-mirror/wine/commit/696270ebc8919d4e19130636fea03a244408f291) | `dwZBufferBitDepths` from the depth formats the adapter offers | equals `EnumZBufferFormats` (D16, D24) | 0 |
+
+`03321ea6` matters beyond conformance: on all six families a Direct3D 9
+program that draws untransformed geometry with `DrawPrimitive` from a vertex
+buffer drew nothing before this round (the fixture's Direct3D 9 scenes use
+transformed vertices through the user-pointer path, which WineD3D draws in
+immediate mode, so the matrix never showed it).
+
+B7 (vertex upload policy, Wine-Bug 44863, Prince of Persia 3D; conformance
+`08c34e3f` `test_vb_desc`):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [498f0f11](https://github.com/wine-mirror/wine/commit/498f0f115db61b7259dde738aef6804d4c062fcd) | version 4 vertex buffers in system memory | a 4096-vertex `IDirect3DVertexBuffer` drawn with `DrawPrimitiveVB`: 80 bytes through the user-pointer route | 0 bytes: drawn from a GPU buffer |
+| [4d289c0c](https://github.com/wine-mirror/wine/commit/4d289c0cb833384a07e85976d98d30e52b3686bd) | `DrawIndexedPrimitive` uploads only the indexed range, base vertex shifted | 4096 vertices, indices 4000-4003: 92 bytes uploaded, one draw | 81932 bytes |
+| [6f2466ea](https://github.com/wine-mirror/wine/commit/6f2466ea0c20245955d0d2b13b5162a1fe62815b) | `dwMaxVertexCount` 2048 (Windows 9x drivers' value; not enforced) | HAL `dwMaxVertexCount` 2048, a 4096-vertex buffer still created and drawn | 65536 |
+
+No memory limit is introduced: 2048 is a reported value, and larger buffers
+and draws keep working (upstream comment, checked by the regression).
+
+B8 (primary, window and full-screen presentation; conformance `0fc4abbc`):
+
+| Upstream commit | Change | Focused regression | Without the fix |
+| --- | --- | --- | --- |
+| [b2494e99](https://github.com/wine-mirror/wine/commit/b2494e993259d12c7077f2382080c9068d65a799) | releasing the primary after a mode change invalidates the window (Wine-Bug 57599) | one `RedrawWindow` on window 7 | none |
+| [98d1f8bb](https://github.com/wine-mirror/wine/commit/98d1f8bb3847b18ca0797cbc58e9a65311a21381) | GDI's front buffer is recognised by `DDSCAPS_PRIMARYSURFACE` (a single primary has no `DDSCAPS_FRONTBUFFER`; Wine-Bug 53751; first hunk hand-placed, README) | exclusive level, popup in front, single primary filled: swapchain route, no screen DC | the screen-DC `BitBlt` route |
+| [3c99dab7](https://github.com/wine-mirror/wine/commit/3c99dab751d8b3dac56694721ba6b09edd9c5e47) | full-screen swapchains use the back buffer size, not the client rectangle | D3D9 full-screen `Present` with an empty client rectangle presents once, no GL errors | passes too (the WGL present uses the drawable size); guard |
+
+Finding: Wine's swapchain route for GDI's front buffer writes the whole
+front drawable on these no-FBO families (921,600 attachment bytes for one
+32x32 fill at 320x240x32). It is the route a single-primary Direct3D program
+already took when its window was foreground; 2D-only programs stay on the
+authored DirectDraw. Recorded as a measurement item, not changed. On Rage
+128 the same route never ends (WineD3D: `B8G8R8X8` not texturable, endless
+`GL_INVALID_OPERATION` from `glDisable(GL_TEXTURE_2D)`), also with the
+program's window in front, i.e. before `98d1f8bb` too: a pre-existing defect
+of that family's path, reported as a decision item; the regression skips
+that case on Rage 128 with a printed reason.
+
+### 18.3 Decision 4 (D2): the Wine 9 conformance programs
+
+The upstream test hunks of every batch are in the platform patch, so the
+prepared Wine 9 tree holds the patched `dlls/ddraw/tests`, `dlls/d3d8/tests`
+and `dlls/d3d9/tests`. `tests/host/win32/d3d9/conformance.py` configures that
+tree a second time, without `--disable-tests`, in `build/win32/d3d9-tests/`
+and builds `ddraw_test.exe`, `d3d8_test.exe` and `d3d9_test.exe` with the
+canonical i686 cross flags; the PE recipe (`scripts/win32/wine9_d3d.py`, its
+record and its four DLLs) is untouched. As `wine_upper.py
+conformance_build` does for the Wine 10 units, an import that the core
+builtin store, the reused upper DLLs and the recorded Wine 9 graphics PEs do
+not export is bound to a stub inside the program (`ERROR_CALL_NOT_IMPLEMENTED`)
+and listed: only `kernel32!GetProcessId` (the test framework's). The units
+the batches touch run on the H1 adapter (`test_conformance.py`: production
+loader, confined i386 process, graphics PEs staged as in the image).
+
+The adapter has no GL provider: WineD3D refuses its adapter, a Direct3D
+request through DirectDraw comes back to the authored DirectDraw without a
+HAL, and Direct3D 8/9 objects sit over the NO3D adapter. The device tests of
+these units therefore skip on H1, and their DirectDraw 2D tests run against
+the authored DirectDraw (a test program imports `ddraw.dll`). The H1 run is
+load, binding and API evidence for the PEs, not rendering evidence; the GPU
+paths of the backports are covered by the fixture's `--backport` regressions
+on the six Mesa families and by the trial machine.
+
+### 18.4 Host evidence
+
+Final platform patch `a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86`
+(51 files reproduce the prepared tree from the pristine inputs with zero
+fuzz), recipe `4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78`.
+An independent fresh build (`wine9_d3d.py --output` into a disposable
+folder: archive, vendored bytes, patch, configure, four DLLs) reproduced all
+four recorded PEs byte for byte with the same bases and sizes; the folder was
+deleted after the comparison.
+
+| PE | Round 13 | Round 14 (after B8) |
+| --- | --- | --- |
+| `wined3d.dll` | `555067ac...` | `000d04f42b34b941f28c68a70188930316116c573be87d9a0d46b85af8af7f82` |
+| `d3d8.dll` | `ed8ea48c...` | `9b0ebf3ec8e09a66ecaa3e6d42c7657a3ea627cb77c9ab89459be0ecf62f3037` |
+| `d3d9.dll` | `92677fd5...` | `2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420` |
+| `ddraw.dll` (`wineddraw.dll`) | `4e416d1e...` | `f67b837d618b5107df5e12a62e99170eebb0e90135ca3fd2d9c167bbe7e242ec` (size 356,352) |
+
+After every batch: the fixture matrix (UBSan on the six families, plain,
+windowed and `--backport`; Savage 32/16 bpp variants; ASan+UBSan on Matrox
+and Savage 32/16 bpp), `test_d3dsav`, `test_ddraw`, `test_recipe`,
+`test_integration` (its first run after a recipe change adopts the recorded
+PEs, the rerun is current) and `test_hl_d3d6`: green, except two fixture
+findings recorded above (Unichrome's 4x4-level readback in B2, fixed in the
+regression; Rage 128's front-buffer route in B8, skipped with its reason).
+`docs/validation` is unchanged: the evidence of this round is host evidence
+of the graphics lane, recorded here and in the README.

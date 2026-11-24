@@ -161,3 +161,15 @@ return to full screen and checks its CPU-path surfaces after it.
 target, mock video-memory textures and a device that keeps its render
 target, render states and viewport (`MOCK_BLANK_CONTENTS`,
 `MOCK_BROKEN_STATE`: failure injection).
+
+fx-d3dsav round 14: `--backport` runs `backport.c` (and `backport_wined3d.c`)
+for the version: the focused regressions of the Wine upstream fixes
+backported to the Wine 9 lane (`third_party/wine9-d3d/README.md`, round 14),
+each designed to fail with its fix reverted. The link wraps `calloc`,
+`malloc`, `wglMakeCurrent` and `wined3d_streaming_buffer_upload` so a case
+can make one allocation or one context switch fail and count WineD3D's
+streaming uploads. `--ddraw-first` (D3D7) asks the authored DirectDraw's
+windowed-rendering question (`sdk/win32/ddraw/glcaps.c`) over the family's
+production opengl32 and compares it with Wine's DirectDraw caps.
+`conformance.py` builds the Wine 9 ddraw/d3d8/d3d9 conformance programs in a
+separate test build; `test_conformance.py` runs their units on H1.

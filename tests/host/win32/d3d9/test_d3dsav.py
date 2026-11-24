@@ -107,6 +107,11 @@
    SetRenderTarget onto the chain; blanked contents or a reset state fail the
    run with their stage. H1: "r" on the authored fallback ends with its
    RESULT pass line.
+12. Round 14 (lead decision 1 on round 13), per family: a DirectDraw-first
+   program's GetCaps on the authored DirectDraw reports DDCAPS2_
+   CANRENDERWINDOWED from opengl32's gl_caps_window (sdk/win32/ddraw/
+   glcaps.c), the answer Wine's DirectDraw gives after the hand-over: Savage
+   at 32 bpp only.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -509,6 +514,31 @@ class WindowedCapsTests(unittest.TestCase):
                         self.assertIn('PASS Wine 9 D3D%d packet scene and resource teardown' % version, out)
                         self.assertNotIn('direct3d:window-target', out)
                         self.assertRegex(out, r'D3D_MESA teardown opens=[1-9]')
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')
+class DirectDrawFirstTests(unittest.TestCase):
+    """Round 14 (lead decision 1 on round 13): a DirectDraw-first program reads GetCaps before any
+    QueryInterface(IID_IDirect3D7). The authored DirectDraw's DDCAPS2_CANRENDERWINDOWED
+    (sdk/win32/ddraw/glcaps.c over the family's production opengl32) equals Wine's DirectDraw's
+    answer after the hand-over and the family's windowed rendering: set on Savage at 32 bpp only."""
+    FAMILIES = WindowedCapsTests.FAMILIES
+
+    def test_caps_per_family_and_depth(self):
+        from tests.host.win32.d3d9 import build
+        for driver, color in self.FAMILIES:
+            binary = build.build_runner(sanitize='undefined', driver=driver, color=color)
+            windowed = 1 if driver == 'savage' and color != 16 else 0
+            with self.subTest(driver=driver, color=color):
+                result = subprocess.run([str(binary), '7', '--ddraw-first'], capture_output=True, text=True,
+                                        timeout=300)
+                self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+                self.assertNotIn('runtime error', result.stderr)
+                # i810's fixture screen is 16 bpp (RGB565 only); every other default is 32.
+                bits = color or (16 if driver == 'i810' else 32)
+                self.assertIn('DDRAW-FIRST authored=%d wine=%d window_rendering=%d bits=%d'
+                              % (windowed, windowed, windowed, bits), result.stdout)
+                self.assertIn('PASS fx-d3dsav DirectDraw-first CANRENDERWINDOWED', result.stdout)
 
 
 @unittest.skipUnless(wine9_prepared(), 'Wine 9 source/objects not prepared (scripts/win32/wine9_d3d.py --cached --keep)')

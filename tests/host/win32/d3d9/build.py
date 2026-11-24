@@ -95,6 +95,15 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         subprocess.run(['clang',*flags,f'-DD3D_VERSION={version}',f'-Dscene=scene{version}',
             '-c',str(HERE/'scene.c'),'-o',str(obj)],check=True)
         objects.append(obj)
+    # fx-d3dsav round 14: the upstream backport regressions (backport.c per version, backport_wined3d.c).
+    for version in (7,8,9):
+        obj=out/f'backport{version}.o'
+        subprocess.run(['clang',*flags,f'-DD3D_VERSION={version}',f'-Dbackport=backport{version}',
+            '-c',str(HERE/'backport.c'),'-o',str(obj)],check=True)
+        objects.append(obj)
+    obj=out/'backport_wined3d.o'
+    subprocess.run(['clang',*flags,'-I'+str(SOURCE/'dlls/wined3d'),'-c',str(HERE/'backport_wined3d.c'),'-o',str(obj)],check=True)
+    objects.append(obj)
     # fx-d3dhl: the Half-Life-class DirectX 6 sequence (IDirectDraw4/IDirect3D3).
     for name in ('scene6','scene5'): # 5: its software renderer on the same DirectDraw
         obj=out/(name+'.o')
@@ -128,8 +137,11 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
     units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
     units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
+    units+=[ROOT/'sdk/win32/ddraw/glcaps.c'] # fx-d3dsav round 14: the authored DirectDraw's windowed-rendering question
     binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
-    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),str(library),str(lib),str(small),'-Wl,--gc-sections','-lm','-pthread','-o',str(binary)],check=True)
+    # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
+    # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).
+    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload','-lm','-pthread','-o',str(binary)],check=True)
     return binary
 
 if __name__=='__main__':
@@ -151,6 +163,8 @@ if __name__=='__main__':
     parser.add_argument('--depth',type=lambda x:int(x,0),help='D3D8/9 depth D3DFORMAT number')
     parser.add_argument('--gl-refused',action='store_true',help='fx-d3dsav: the GL provider refuses WineD3D; the authored DirectDraw fallback')
     parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region; round 3: D3D7 windowed Blt; round 4: D3D7 target bound to the window drawable; round 6: every family, refused (then full screen) where the family renders no windows')
+    parser.add_argument('--backport',action='store_true',help='fx-d3dsav round 14: focused regressions of the Wine upstream backports (backport.c)')
+    parser.add_argument('--ddraw-first',action='store_true',help='fx-d3dsav round 14, D3D7: a DirectDraw-first program\'s GetCaps CANRENDERWINDOWED (authored DirectDraw, then Wine\'s) per family and depth')
     parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
     args=parser.parse_args()
     if args.readback and (not args.draw_only or args.version!=[7]):
@@ -166,12 +180,14 @@ if __name__=='__main__':
     if args.mode:options.append('--mode='+args.mode)
     if args.gl_refused:options.append('--gl-refused')
     if args.windowed:options.append('--windowed')
+    if args.backport:options.append('--backport')
+    if args.ddraw_first:options.append('--ddraw-first')
     if args.no_window_present:
         if not args.windowed:parser.error('--no-window-present requires --windowed')
         options.append('--no-window-present')
     for version in args.version or (7,8,9):
         result=subprocess.run([str(binary),str(version),*options],timeout=120)
-        label='formats' if args.formats else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
+        label='formats' if args.formats else 'upstream backport regressions' if args.backport else 'DirectDraw-first caps' if args.ddraw_first else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
         print(f'D3D{version} {label}: '+('PASS' if result.returncode==0 else f'FAIL ({result.returncode})'),flush=True)
         failed |= result.returncode!=0
     raise SystemExit(1 if failed else 0)

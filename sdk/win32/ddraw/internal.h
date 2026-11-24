@@ -101,6 +101,9 @@ struct dd_device {
   DWORD created_ex, handover;
   uintptr_t driver;
   void *wine[4], *wine_d3d[4];
+  /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
+   * opengl32 at the first GetCaps for the creation-time display depth. */
+  DWORD window_caps_asked, window_caps;
 };
 extern const void *const dd_device_vt[4][30];
 extern const void *const dd_surface_vt[5][49];
@@ -123,6 +126,14 @@ extern DWORD dd_direct3d_proven;
 void *dd_direct3d_forward(const char *export_name);
 extern void *(*dd_wine_proc)(const char *);
 BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
+/* fx-d3dsav round 14 (glcaps.c): Wine's per-family/depth windowed rendering
+ * question (opengl32 gl_caps_window over a capability context of a hidden
+ * window at display depth BITS), asked without the DirectDraw lock; the
+ * export, library load and unload resolvers (host tests replace them). */
+BOOL dd_gl_window_rendering(DWORD bits);
+extern void *(*dd_gl_proc)(const char *module, const char *name);
+extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
+extern BOOL(API *dd_gl_free)(void *module);
 /* fx-wormsdd round 2 (objects.c). Clippers, palettes and surfaces belong to
  * no single DirectDraw object (Wine 9 ddraw7_CreateClipper is
  * DirectDrawCreateClipper; ddraw_surface7_SetClipper and

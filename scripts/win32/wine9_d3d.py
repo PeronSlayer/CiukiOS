@@ -119,12 +119,13 @@ def build(archive=ARCHIVE, output=OUTPUT, prepared=False):
 # wined3d.dll, d3d8.dll and d3d9.dll under their own names, Wine's ddraw.dll
 # as wineddraw.dll. The loader gives wineddraw.dll the module name ddraw.dll
 # only in processes whose shim set has ddraw-wined3d@1
-# (sdk/win32/ldr/loader.c w32_ldr_store_name); with an importer list, and by
-# default for every Direct3D client (fx-d3dsav: a module holding an
-# IID_IDirect3D[2,3,7], loader.c auto_import), only those modules' static
-# ddraw.dll imports bind to wineddraw.dll; every other module keeps the
-# authored DirectDraw, which Wine's DirectDraw also hands the process back to
-# when the GL provider refuses WineD3D (platform patch, dlls/ddraw/main.c).
+# (sdk/win32/ldr/loader.c w32_ldr_store_name); with an importer list only
+# those modules' static ddraw.dll imports bind to wineddraw.dll. Without the
+# shim every module keeps the authored DirectDraw, which hands a pristine
+# object to Wine's DirectDraw at the program's QueryInterface(IID_IDirect3D*)
+# (fx-wormsdd, sdk/win32/ddraw/direct3d.c); Wine's DirectDraw hands the
+# process back when the GL provider refuses WineD3D (platform patch,
+# dlls/ddraw/main.c). fx-d3dsav round 14: the record's selection text says so.
 RECORD = ROOT / 'config/wine9-d3d.json'
 STAGED_NAMES = {'wined3d.dll': 'wined3d.dll', 'd3d8.dll': 'd3d8.dll',
                 'd3d9.dll': 'd3d9.dll', 'ddraw.dll': 'wineddraw.dll'}
@@ -164,14 +165,14 @@ def record(output=OUTPUT):
             'dlls': {name: {'sha256': r['sha256'], 'base': r['base'], 'size_of_image': r['size_of_image'],
                             'staged_name': STAGED_NAMES[name], 'license': r['license']}
                      for name, r in sorted(built['dlls'].items())},
-            'selection': 'Direct3D processes (the process start finds IID_IDirect3D, IID_IDirect3D2, '
-                         'IID_IDirect3D3 or IID_IDirect3D7, or an import of d3d8!Direct3DCreate8 or '
-                         'd3d9!Direct3DCreate9, in the executable or its static DLL closure) get wineddraw.dll '
-                         'for every ddraw.dll (static imports, LoadLibrary, GetModuleHandle); later Direct3D '
-                         'client DLLs bind their own imports to it; ddraw-wined3d@1 (SHIMS.INI or the AppCompat '
-                         'override) decides instead; default: the authored ddraw.dll. When the GL provider '
-                         'refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and '
-                         'Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)',
+            'selection': 'Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to '
+                         'wineddraw.dll (Wine\'s DirectDraw) at the program\'s first QueryInterface(IID_IDirect3D, '
+                         'IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that '
+                         'process are Wine\'s (fx-wormsdd); d3d8.dll and d3d9.dll are Wine\'s; ddraw-wined3d@1 '
+                         '(SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: '
+                         'the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its '
+                         'Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device '
+                         'creation D3DERR_NOTAVAILABLE)',
             'image_staged': True, 'runtime_qualified': False}
     wu.dump(RECORD, data)
     return data

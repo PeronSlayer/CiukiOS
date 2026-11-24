@@ -110,6 +110,25 @@ unsigned d3d_native_unit0_texture(unsigned char *rgba,unsigned max_pixels,unsign
     *width=(unsigned)w;*height=(unsigned)h;
     return (unsigned)name;
 }
+/* fx-d3dsav round 14 (B2, Wine commit 769e0e2f): one level of the texture on
+ * unit 0, as RGBA bytes (round 12's reader for any level). */
+unsigned d3d_native_unit0_level(unsigned level,unsigned char *rgba,unsigned max_pixels,unsigned *width,unsigned *height) {
+    GLint saved=0,name=0,w=0,h=0,pack[4]={0};
+    static const GLenum pack_names[4]={0x0d02 /* GL_PACK_ROW_LENGTH */,0x0d03 /* GL_PACK_SKIP_ROWS */,
+        0x0d04 /* GL_PACK_SKIP_PIXELS */,0x0d05 /* GL_PACK_ALIGNMENT */};
+    w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    w32_glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */,&name);
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,(GLint)level,0x1000 /* GL_TEXTURE_WIDTH */,&w);
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,(GLint)level,0x1001 /* GL_TEXTURE_HEIGHT */,&h);
+    assert(name && w>0 && h>0 && (unsigned)w*(unsigned)h<=max_pixels);
+    for(unsigned i=0;i<4;i++) { w32_glGetIntegerv(pack_names[i],&pack[i]);w32_glPixelStorei(pack_names[i],i==3?4:0); }
+    w32_glGetTexImage(GL_TEXTURE_2D,(GLint)level,0x1908 /* GL_RGBA */,0x1401 /* GL_UNSIGNED_BYTE */,rgba);
+    for(unsigned i=0;i<4;i++) w32_glPixelStorei(pack_names[i],pack[i]);
+    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    *width=(unsigned)w;*height=(unsigned)h;
+    return (unsigned)name;
+}
 static unsigned scene_errors;
 static int native_s3tc;
 int d3d_native_s3tc(void) { return native_s3tc; }
@@ -411,14 +430,19 @@ void d3d_native_application_readback(int begin) {
     }
 }
 void d3d_native_surface_close(int hardware) {
-    extern int d3d_formats_only, d3d_gl_refused, d3d_windowed;
+    extern int d3d_formats_only, d3d_gl_refused, d3d_windowed, d3d_ddraw_first, d3d_backport_mode;
     /* fx-d3dsav: with the GL provider refused no GPU client may ever open.
      * Round 6: nor with a windowed device on a family without windowed
      * rendering (refused before any context). */
     int windowed_refused=d3d_windowed && !d3d_native_window_rendering();
     assert(!d3d_gl_refused || !model.opens);
     assert(!windowed_refused || !model.opens);
-    assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused || windowed_refused) && model.opens==model.closes && !model.service->drm);
+    /* Round 14: a DirectDraw-first caps run may open none (Wine's DirectDraw
+     * opens a GPU client at the normal level only where windows render), nor
+     * a backport regression run without a 3D device. */
+    assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused || windowed_refused || d3d_ddraw_first ||
+                        d3d_backport_mode) &&
+           model.opens==model.closes && !model.service->drm);
     assert(DeleteDC(model.dc));model.dc=0;
     printf("D3D_MESA teardown opens=%u closes=%u presents=%u uploads=%u\n",model.opens,model.closes,model.presents,model.uploads);
     D3D_EXTRA_CLEANUP
@@ -430,6 +454,50 @@ extern BOOL W32API w32_gl_caps_format(HDC,int);
 #define D3D_HARDWARE_GAMMA(last) ((void)(last),0u)
 #endif
 unsigned d3d_native_hardware_gamma(unsigned short *last) { return D3D_HARDWARE_GAMMA(last); }
+/* fx-d3dsav round 14: counters of the current GL context for the upstream
+ * backport regressions (backport.c): GPU submissions (B3: a GPU clear
+ * submits or queues commands, a CPU fill does not), hardware draws (B6, B7) and the GL
+ * projection and modelview matrices WineD3D's FFP loaded (B5). */
+unsigned long long d3d_native_submissions(void) {
+    w32_glFinish(); /* the family counts its work when the batch is flushed */
+    struct gl_context *c=gl_current();assert(c && gl_mesa_context(c));
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(c),&cost);return cost.submissions;
+}
+/* B8 (98d1f8bb): open or close the front-buffer update scope (attachments.inc);
+ * returns the attachment bytes written so far. */
+unsigned long long d3d_native_front_update(int open) {
+    attachment_front_update=open?1u:0u;
+    return (unsigned long long)attachment_write_bytes;
+}
+unsigned long long d3d_native_command_bytes(void) {
+    w32_glFinish(); /* the family counts its work when the batch is flushed */
+    struct gl_context *c=gl_current();assert(c && gl_mesa_context(c));
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(c),&cost);return cost.command_bytes;
+}
+unsigned long long d3d_native_draws(void) {
+    w32_glFinish(); /* the family counts its work when the batch is flushed */
+    struct gl_context *c=gl_current();assert(c && gl_mesa_context(c));
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(c),&cost);return cost.draws;
+}
+void d3d_native_gl_matrices(float *projection,float *modelview) {
+    GLint mode=0;w32_glGetIntegerv(0x0ba0 /* GL_MATRIX_MODE */,&mode);
+    w32_glGetFloatv(0x0ba7 /* GL_PROJECTION_MATRIX */,projection);
+    w32_glGetFloatv(0x0ba6 /* GL_MODELVIEW_MATRIX */,modelview);
+    assert(!w32_glGetError());(void)mode;
+}
+/* fx-d3dsav round 14 (B1, Wine commit 5b4237d2): the next wglMakeCurrent on
+ * window W's DC fails once, as a lost window DC does, so WineD3D's context
+ * falls back to its backup window. The link wraps wglMakeCurrent (build.py). */
+static unsigned fail_make_current_window,make_current_failures;
+void d3d_native_fail_make_current(unsigned window) { fail_make_current_window=window; }
+unsigned d3d_native_make_current_failures(void) { return make_current_failures; }
+extern BOOL W32API __real_wglMakeCurrent(HDC,HGLRC);
+BOOL W32API __wrap_wglMakeCurrent(HDC dc,HGLRC rc) {
+    if(fail_make_current_window && dc && dc==d3d_host_window_dc(fail_make_current_window)) {
+        fail_make_current_window=0;make_current_failures++;return FALSE;
+    }
+    return __real_wglMakeCurrent(dc,rc);
+}
 void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
@@ -785,6 +853,67 @@ void *d3d_mesa_proc(const char *name) {
     if(!strcmp(name,"wglSwapBuffers"))return (void *)w32_gl_swap;
     if(!strcmp(name,"wglGetPixelFormat"))return (void *)GetPixelFormat;
     return wglGetProcAddress(name);
+}
+/* fx-d3dsav round 14 (lead decision 1 on round 13): the authored DirectDraw's
+ * GetCaps question (sdk/win32/ddraw/glcaps.c) over this family's production
+ * opengl32 (its capability context and gl_caps_window, through
+ * d3d_mesa_proc) and the fixture's USER window and GDI pixel-format
+ * boundary, as a DirectDraw-first program asks it before any Direct3D
+ * request. Counts the capability window's lifetime; no GPU client opens. */
+extern void *(*dd_gl_proc)(const char *, const char *);
+extern void *(*dd_gl_load)(const char *, BOOL *);
+extern BOOL (W32API *dd_gl_free)(void *);
+extern BOOL dd_gl_window_rendering(DWORD);
+extern uintptr_t d3d_native_CreateWindowExA(DWORD, const char *, const char *, DWORD, int, int, int, int,
+                                            uintptr_t, uintptr_t, uintptr_t, void *);
+extern BOOL d3d_native_DestroyWindow(uintptr_t);
+extern uintptr_t d3d_native_GetDC(uintptr_t);
+extern int d3d_native_ReleaseDC(uintptr_t, uintptr_t);
+extern uint16_t d3d_native_RegisterClassA(const void *);
+extern intptr_t d3d_native_DefWindowProcA(uintptr_t, unsigned, uintptr_t, intptr_t);
+extern int GetSystemMetrics(int);
+static struct { unsigned windows, destroyed, dcs, released; } authored_caps;
+static uintptr_t W32API authored_create_window(DWORD ex, const char *cls, const char *title, DWORD style, int x,
+        int y, int w, int h, uintptr_t parent, uintptr_t menu, uintptr_t instance, void *param) {
+    assert(!(style & 0x10000000u) && !(style & 0x80000000u)); /* never visible, never a popup */
+    assert(w == (int)d3d_mode_w && h == (int)d3d_mode_h);
+    authored_caps.windows++;
+    return d3d_native_CreateWindowExA(ex, cls, title, style, x, y, w, h, parent, menu, instance, param);
+}
+static BOOL W32API authored_destroy_window(uintptr_t w) { authored_caps.destroyed++; return d3d_native_DestroyWindow(w); }
+static uintptr_t W32API authored_get_dc(uintptr_t w) { authored_caps.dcs++; return d3d_native_GetDC(w); }
+static int W32API authored_release_dc(uintptr_t w, uintptr_t dc) { authored_caps.released++; return d3d_native_ReleaseDC(w, dc); }
+static void *authored_proc(const char *module, const char *name) {
+    if (!strcmp(module, "opengl32.dll")) return d3d_mesa_proc(name);
+    if (!strcmp(name, "RegisterClassA")) return (void *)d3d_native_RegisterClassA;
+    if (!strcmp(name, "CreateWindowExA")) return (void *)authored_create_window;
+    if (!strcmp(name, "DestroyWindow")) return (void *)authored_destroy_window;
+    if (!strcmp(name, "GetDC")) return (void *)authored_get_dc;
+    if (!strcmp(name, "ReleaseDC")) return (void *)authored_release_dc;
+    if (!strcmp(name, "GetSystemMetrics")) return (void *)GetSystemMetrics;
+    if (!strcmp(name, "DefWindowProcA")) return (void *)d3d_native_DefWindowProcA;
+    if (!strcmp(name, "ChoosePixelFormat")) return (void *)ChoosePixelFormat;
+    if (!strcmp(name, "DescribePixelFormat")) return (void *)DescribePixelFormat;
+    if (!strcmp(name, "SetPixelFormat")) return (void *)SetPixelFormat;
+    fprintf(stderr, "authored DirectDraw asked for %s!%s\n", module, name);
+    abort();
+}
+static void *authored_load(const char *module, BOOL *loaded) { assert(!strcmp(module, "opengl32.dll")); *loaded = 0; return (void *)1; }
+static BOOL W32API authored_free(void *module) { (void)module; abort(); }
+void *W32API GetModuleHandleA(const char *name) { (void)name; return 0; } /* glcaps.c's default resolver */
+int d3d_authored_window_caps(void) {
+    void *(*proc)(const char *, const char *) = dd_gl_proc;
+    void *(*load)(const char *, BOOL *) = dd_gl_load;
+    BOOL (W32API *unload)(void *) = dd_gl_free;
+    dd_gl_proc = authored_proc; dd_gl_load = authored_load; dd_gl_free = authored_free;
+    memset(&authored_caps, 0, sizeof(authored_caps));
+    assert(!wglGetCurrentContext());
+    BOOL windowed = dd_gl_window_rendering(D3D_COLOR_BITS);
+    dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+    assert(authored_caps.windows == 1 && authored_caps.destroyed == 1 && authored_caps.dcs == 1 && authored_caps.released == 1);
+    assert(!wglGetCurrentContext());
+    assert(!model.opens && !model.service->drm); /* the read-only capability context only */
+    return windowed ? 1 : 0;
 }
 
 unsigned d3d_host_window_create(void) {
