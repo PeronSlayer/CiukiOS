@@ -120,8 +120,8 @@ msgid "usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] 
 msgstr "uso: ciuki-areatest start [only=<prefissi>] [standby] | wait [secondi] | shots [secondi] | report | run [...] | status | cancel [id]\n"
 
 #: apps/sshd/shell/builtins.c
-msgid "CiukiOS remote session commands\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start an installed command or program and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  ciuki-areatest run|start|wait|report|status|shots|cancel   the area self-test (trial machines;\n                            report and screenshots in Documents > SelfTest)\n  reboot (ciuki-reboot)     restart the machine now  shutdown   power off now\nEvery other command is the CiukiOS command prompt's (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; command /? for its help); exit ends the session.\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot read and write wherever your account may (C:\\ as C$), protected paths excepted.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
-msgstr "Comandi della sessione remota di CiukiOS\n  whoami                    l'account e la sua autorità\n  ciuki-status              identità di immagine e build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i log di sistema\n  ciuki-update <argomenti>  il comando di CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia un comando o programma installato e ne\n                            inoltra la console (Ctrl-C lo arresta)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva lo schermo come BMP a 24 bit\n  ciuki-areatest run|start|wait|report|status|shots|cancel   l'autotest per aree (macchine di prova;\n                            rapporto e schermate in Documenti > SelfTest)\n  reboot (ciuki-reboot)     riavvia subito la macchina  shutdown   la spegne subito\nOgni altro comando è del prompt dei comandi di CiukiOS (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; comando /? per la relativa guida); exit chiude la sessione.\nLa sessione viene eseguita con il proprio account di amministratore: il kernel rifiuta i percorsi di\nsistema SECRET e le scritture su quelli SEALED, come alla console (i file di sistema cambiano solo con ciuki-update).\nscp e ciuki-screenshot leggono e scrivono ovunque l'account possa farlo (C:\\ come C$), tranne i percorsi protetti.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
+msgid "CiukiOS remote session commands\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start an installed command or program and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-ps --wait|--blocked the kernel's task-state dump (every task, or the blocked ones)\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  ciuki-areatest run|start|wait|report|status|shots|cancel   the area self-test (trial machines;\n                            report and screenshots in Documents > SelfTest)\n  reboot (ciuki-reboot)     restart the machine now  shutdown   power off now\nEvery other command is the CiukiOS command prompt's (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; command /? for its help); exit ends the session.\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot read and write wherever your account may (C:\\ as C$), protected paths excepted.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
+msgstr "Comandi della sessione remota di CiukiOS\n  whoami                    l'account e la sua autorità\n  ciuki-status              identità di immagine e build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i log di sistema\n  ciuki-update <argomenti>  il comando di CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia un comando o programma installato e ne\n                            inoltra la console (Ctrl-C lo arresta)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-ps --wait|--blocked il dump dello stato dei task del kernel (tutti i task o quelli bloccati)\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva lo schermo come BMP a 24 bit\n  ciuki-areatest run|start|wait|report|status|shots|cancel   l'autotest per aree (macchine di prova;\n                            rapporto e schermate in Documenti > SelfTest)\n  reboot (ciuki-reboot)     riavvia subito la macchina  shutdown   la spegne subito\nOgni altro comando è del prompt dei comandi di CiukiOS (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; comando /? per la relativa guida); exit chiude la sessione.\nLa sessione viene eseguita con il proprio account di amministratore: il kernel rifiuta i percorsi di\nsistema SECRET e le scritture su quelli SEALED, come alla console (i file di sistema cambiano solo con ciuki-update).\nscp e ciuki-screenshot leggono e scrivono ovunque l'account possa farlo (C:\\ come C$), tranne i percorsi protetti.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
 
 #: apps/sshd/shell/builtins.c
 #, c-format
@@ -304,6 +304,28 @@ msgstr "[%s terminato: segnale %d]\n"
 #, c-format
 msgid "ciuki-ps: %s\n"
 msgstr "ciuki-ps: %s\n"
+
+#: apps/sshd/shell/run.c
+msgid "usage: ciuki-ps [--wait | --blocked]\n"
+msgstr "Sintassi: ciuki-ps [--wait | --blocked]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: %u tasks, %u in a dependent wait; %u hung-task and %u desktop-stall reports this boot; %s\n"
+msgstr "ciuki-ps: %u task, %u in attesa di un altro; %u segnalazioni di task bloccati e %u di desktop fermo in questo avvio; %s\n"
+
+#: apps/sshd/shell/run.c
+msgid "also written to the system logs"
+msgstr "scritto anche nei log di sistema"
+
+#: apps/sshd/shell/run.c
+msgid "not logged (one logged dump every 5 seconds)"
+msgstr "non registrato (un dump registrato ogni 5 secondi)"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: the dump was cut short (%u of %u bytes)\n"
+msgstr "ciuki-ps: il dump è stato troncato (%u di %u byte)\n"
 
 #: apps/sshd/shell/run.c
 #, c-format

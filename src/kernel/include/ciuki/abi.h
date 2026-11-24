@@ -3902,6 +3902,39 @@ _Static_assert(sizeof(struct ciuki_hang_report) == 160, "hang report ABI");
 #define CIUKI_RECOVERY_HANG_PROVOKE 16u
 #define CIUKI_HANG_PROVOKE_SOFT 1u
 #define CIUKI_HANG_PROVOKE_HARD 2u
+/* fx-hungdump: the task-state dump (call 99, op TASK_DUMP; ECX = record,
+ * EDX = exact record size, version/size filled by the caller;
+ * administrators, EPERM otherwise). The kernel writes the dump's text, one
+ * "[hungtask] ..." record per line (docs/validation/fx-hungdump.md), to
+ * `buffer` (at most `bytes`; NUL-terminated when it fits) and returns its
+ * length in `bytes` and the whole length in `total`. BLOCKED lists only the
+ * tasks in a dependent wait, as Alt+SysRq+W (Linux show-blocked-tasks);
+ * otherwise every task, as Alt+SysRq+T (show-task-states). LOG also writes
+ * it to the serial line, the boot log and the network log when the log
+ * gate admits it (one logged dump every 5 s; LOGGED says it was). EBUSY:
+ * another dump is being written. hung and stalls count this boot's
+ * hung-task and desktop-stall reports. ENOSYS: no detector. */
+#define CIUKI_RECOVERY_TASK_DUMP 17u
+#define CIUKI_TASK_DUMP_VERSION 1u
+#define CIUKI_TASK_DUMP_BLOCKED 0x0001u
+#define CIUKI_TASK_DUMP_LOG 0x0002u
+#define CIUKI_TASK_DUMP_LOGGED 0x0100u
+#define CIUKI_TASK_DUMP_TRUNCATED 0x0200u
+#define CIUKI_TASK_DUMP_TEXT_MAX 65536u
+struct ciuki_task_dump {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: BLOCKED, LOG in; LOGGED, TRUNCATED out */
+    uint32_t buffer; /* 12: in, user address of the text */
+    uint32_t bytes; /* 16: in capacity (at most TEXT_MAX), out bytes written */
+    uint32_t total; /* 20: out, bytes of the whole dump */
+    uint32_t tasks; /* 24: out, tasks in the dump */
+    uint32_t blocked; /* 28: out, tasks in a dependent wait */
+    uint32_t hung; /* 32: out, hung-task reports of this boot */
+    uint32_t stalls; /* 36: out, desktop-stall reports of this boot */
+    uint32_t reserved[2]; /* 40: zero */
+};
+_Static_assert(sizeof(struct ciuki_task_dump) == 48, "task dump ABI");
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u

@@ -14138,8 +14138,13 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
-         ["089c874e38c5e63159d20deab7d7ff7f9273b64b5c2ed1faa8ebadf441d8266d", [123]],
+         ["d0cdd8ee7b76baa8f8c5923b0fcead9bd2dbc1143fbda8c34cd689a2346e6370", [123]],
          ["dc5fd6dd603e0af8bc4167657bba853f4298434b76c1d00868b122536517c486", [266]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0ba00feca85a685647f0006c35a636169a2ef6cf72e695560d6ba611942958e3", [314]],
+         ["547a44fc1c1c05cb14c83ab8ea793cc3fe23e34d9a753b1241666ff5e3be276b", [315]]
        ]}
     ],
     "apps/sshd/shell/remote_commands.h": [
@@ -14180,6 +14185,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["21d79a2e5ec08c2b347bd5ee9b698afe2eb9091fce7188272d44bbd3a182238f", [76]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b54bd9dcd34705f75df0a9c15b8fdb49d57a73565f4f3c6d1f8f3dacbdf1f620", [222]]
        ]}
     ],
     "apps/sshd/shell/shell.h": [
@@ -19906,6 +19915,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["7878b11acbead299cedc68713a3bb5297e109cbd0da8935f14767a1bb0da5ba4", [493]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8465bbc3d54725be2a9ebc989de454a047e577f60c3a89f7641e9e7ad6343a7b", [519]]
        ]}
     ],
     "scripts/test/host_libsetup_tests.sh": [
@@ -26202,6 +26215,10 @@
          ["151b2999f2ab0de06c775c96640b13cd46bf5d8153ad2944a2263bf7918dea58", [211]],
          ["77396920373a94517c267f1e0c2697849280d654da7bc20cd5f649732ef180bf", [48]],
          ["d7e44cd7774e05bf50598e5cf9f3875b553979e8b7265a002948729de0855d3b", [124]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["77736d69cc24b351d9fcc8577c853190abcca6849d869f407a67ff9908f7d9fe", [355]]
        ]}
     ],
     "src/kernel/core/lease_perf.inc": [
@@ -26737,6 +26754,13 @@
          ["66ad4e5f93034cbb95eb60aba7d4df7d2d534ed9631058440f9ab2a3cf04c5ee", [501]],
          ["739b5fc0f3e756302fd0f299b846025671a67dd5333231bf143ee7d9b1caf6de", [502]],
          ["7403f48e993fafe11a238bb0fad12cfcc9ba93661159ef722a3d57368e86617d", [500]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f2efc3692b32aee4208a0a84cd0f64dc5c479609d0066ba53aa3d5127e6385c0", [207]],
+         ["c81cd2c69284db89a7f2fe31ebe87864710e6e78cc2b7500eb284a73576902de", [208]],
+         ["2579a75c14aa30891ae7d038fe0d0feb74722c72ae73fac8790d55d8376765d4", [443]],
+         ["9578e930ffcd19c3cef4d713f533bb7ca967ed1caaeb8751a2d4ffc808d7bb32", [604]]
        ]}
     ],
     "src/kernel/drivers/i8042_touchpad.inc": [
@@ -29846,6 +29870,11 @@
          ["191b58063b935acb42e4a8e9dfd0d3c7551b5502be0971ad29cacb570cdb7447", [6164]],
          ["5763767ced35f3cbfe10d950816f62748d8ec10b9f5cea934c37baa2a1620846", [6171]],
          ["bd8c3645441cc47272043499b5d82724dcccf63261a77f6bb1d20a332e26fe02", [6175]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["af9a7559f6ccf9dae1c34ce1dbb495131f5150e7d205533931c96dd8238f0bf5", [3916]],
+         ["e978c2fb5c0a28890f8b9fb5132e6173c56bed44442d152ec019d2d42e38de6a", [3934]]
        ]}
     ],
     "src/kernel/include/ciuki/ac97.h": [
@@ -31149,6 +31178,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["56a02c651c64cf515cc32b2f246a7937852a884d70dc8050f2a11e0c4b5f9973", [140]],
          ["18933d487b8e5ef89ccef828520fc7b75efffaf775a99db4aa3fa38805cdec06", [672]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["824677216a5ff7902b8e3b43905d9acbad37ebfb0201ba0cc6f428fcd284b041", [901]]
        ]}
     ],
     "src/kernel/proc/channel_mailslot.inc": [
@@ -34297,6 +34330,42 @@
          ["50fe32ed1b5734d102bcec00a790a9cf914c18b56cf9b955207f935537a2e7eb", [20]],
          ["8d564295a51989aefaf4b0b08af497b291184c3a52c12c07b79822db6a194723", [74]],
          ["f0af7a3d102f6b96bd0c15ac39303c3b12d0f3aecfcc366789d0d8607048e3be", [1]]
+       ]}
+    ],
+    "src/kernel/core/hungtask.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["35d62ee09b11bb3ae8100ea5e593f1c84b75ae4b23e04f5f360fe956eee3bd03", [2]],
+         ["19831a8e99d83119474ba58e55c0b39125ca842ad0a947a3c88adf3e00d5b000", [299]],
+         ["001fa52d71b751326c07cfc54be75b5220cf43e1046e18f161d6dd73cf274204", [314]],
+         ["3636f9172b9c780c10feac71c5400de7ab90caec6468cc0f5e42eb097efef42d", [324]],
+         ["a5c19117749cd8f770d12b9f791d57747a1badd3386d1794769a56dd7eafb409", [332]]
+       ]}
+    ],
+    "src/kernel/core/hungtask_model.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["05d7ff8cea708eaba38aa238751c491abdaf47f6f76917341257d2972ed2fa6a", [19]],
+         ["1a4fbeaa42038f7861a539527bf9c3890af68fc4de7bd40d9ebc3557e719f828", [21]],
+         ["a9017831e5cfd849ebf8402825a18100ca52389adaaa4ca252167b042c723577", [25]],
+         ["b40b43dee2ae4bbae2624a14f5114f33b6f4b8ae5796bd965f01e5702dfdcf3a", [152]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/hungtask.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9eeb52c7c0a64693a62db3201652054481a8e6407c03006e61584821711a8aad", [28]],
+         ["0a59497432d85c4008401bd789de4012a0d7a0da108c7fe1f76c2fa33d332d88", [30]],
+         ["88f3f227900ed2dd7e4805e7aad88fc462150ddeed5b6b207edfeb6d6d25acd4", [32]],
+         ["39cc71dbc19e0bfa375f86003ac29c5ec19c87cdbc557f72378125b9f6b3100d", [50]],
+         ["a266987daa1a45931caadd113250f65fa5a6013818f1f2ca9b42e851f5bd37e4", [117]],
+         ["400d442313ff51787c2b017c9e402d96e5a3a7bf98e144a1e3e20c9b3e4f2cc2", [157]],
+         ["6846925531b646dc8aac6da7e2f6f7cdd9a7ad4dc9acaaadc6c50da9335cbe70", [160]],
+         ["2c2d403cb2f81ce1c4bbb993d897ba9d3527dcfac22bc251b7133bfa703ff231", [189]],
+         ["1717cdb183a520d368559d033a16a88d237626f747060f0abfa0b2289a8435f8", [191]],
+         ["a71d92cec46a8765ec0742b5246b0e5236937e344e982394c287cc7b5686de4f", [192]],
+         ["4dc62bc8727efec58e750c4a65c80a8c415197177caafb4d37aa281817033d05", [215]],
+         ["43542a16f657f583348ca58eb90e157869b8c7db8564c2818d7ddafb37f17ff4", [231]]
        ]}
     ]
   }

@@ -25,6 +25,7 @@ static const char help_text[] =
     "  ciuki-run <program> [args]  start an installed command or program and relay\n"
     "                            its console (Ctrl-C stops it)\n"
     "  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n"
+    "  ciuki-ps --wait|--blocked the kernel's task-state dump (every task, or the blocked ones)\n"
     "  ciuki-stop <pid|name>     end a process\n"
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
     "  ciuki-areatest run|start|wait|report|status|shots|cancel   the area self-test (trial machines;\n"
@@ -175,7 +176,7 @@ int shell_execute(struct shell *s, int argc, char *argv[])
         if (argc < 2) { shell_write(s, _("usage: ciuki-stop <pid|name>\n")); return 2; }
         return shell_stop(s, argv[1]);
     }
-    if (IS("ciuki-ps") || IS("ps")) return shell_list_processes(s);
+    if (IS("ciuki-ps") || IS("ps")) return argc > 1 ? shell_task_dump(s, argv[1]) : shell_list_processes(s);   /* fx-hungdump */
     if (IS("ciuki-areatest")) return shell_areatest(s, argc, argv);   /* fx-area-selftest */
     if (IS("ciuki-run")) {
         if (argc < 2) { shell_write(s, _("usage: ciuki-run <program> [args] | ciuki-run --list\n")); return 2; }

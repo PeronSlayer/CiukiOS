@@ -8,6 +8,7 @@
 #include "mm.h"
 #include "arch.h"
 #include "sync.h"
+#include "hungtask.h"
 
 enum task_state { T_READY, T_RUNNING, T_BLOCKED, T_ZOMBIE, T_DEAD };
 /* Stable class encodings; larger internal levels below run first. */
@@ -186,6 +187,21 @@ struct task {
     uint32_t sys_last_nr, sys_last_op;
     uint64_t sys_last_tick;
     bool sys_inside;
+    /* fx-hungdump (core/hungtask.c, ciuki/hungtask.h): what this task is
+     * blocked in, valid while T_BLOCKED (cleared at its next dispatch): the
+     * primitive (HT_WAIT_*), the code that called it and the queue or word.
+     * A subsystem's note (HT_NOTE_*, set before the primitive and cleared
+     * after it by the subsystem or the kwait) names a channel wait's peer
+     * pid and whether this side has a request outstanding. ht: the hung-task
+     * episode. req_*: the start of the last request message this task sent
+     * on a channel (never a reply or a notification), for the dump. */
+    uint8_t wait_kind, wait_note;
+    bool wait_request;
+    uint32_t wait_site, wait_peer;
+    const void *wait_object;
+    struct ht_track ht;
+    uint32_t req_peer, req_length, req_words[HT_REQUEST_WORDS];
+    uint64_t req_tick;
     uint64_t ready_since, max_wait_ticks;
     struct task *next, *rq_prev;    /* constant-time timer-driven reinsert */
     struct task *all_next;
@@ -239,6 +255,8 @@ void task_input_delivered(struct task *t);
 #define SCHED_RAW_INPUT SCHED_HIGH
 /* Weak: drivers and grants link without the scheduler in host models. */
 void task_input_reader(struct task *t) __attribute__((weak));   /* the DESKTOP_INPUT reader */
+/* fx-hungdump: that reader (or NULL), read with interrupts disabled. */
+struct task *task_input_reader_task(void) __attribute__((weak));
 void task_input_raw(void) __attribute__((weak));                /* an input event was queued */
 /* fx-animsmooth: the session compositor's thread runs at SCHED_HIGH for the
  * next `ms` ticks (at most CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it now) while a
@@ -322,7 +340,8 @@ void cpu_inherit(const struct task *from, const struct task *to, unsigned level,
 /* f1-101: producer boost events (aggregated per task per window). */
 void cpu_audio_producer(const struct task *t, unsigned boosts, unsigned over_budget,
                         uint64_t cycles) __attribute__((weak));
-void task_sleep_ms(uint32_t ms);
+/* fx-hungdump: never inlined, so the wait record names its caller. */
+void task_sleep_ms(uint32_t ms) __attribute__((noinline));
 __attribute__((noreturn)) void task_exit(int code);
 void task_kill(struct task *t, int code);
 void task_reap(struct task *t);    /* frees a zombie */
