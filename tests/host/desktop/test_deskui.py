@@ -527,6 +527,8 @@ class DeskuiTests(unittest.TestCase):
             "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT, "tests/host/l10n/fit/overlap_test.c"], "--renameedit", frames=True)
         self.assertIn("PASS fx-renameedit Files:", stdout)
         self.assertEqual(len(digests), 94)   # round 2: + 7 folder-tree frames per look
+        # fx-redsui (2026-11-24): the 47 files-rename-hc-black-* pins re-pinned for fx-xprocwin round 6 (a non-skin scheme's
+        # menu row is iMenuHeight + 1 = 19 px in the unchanged 20 px bar: menu-bar text 1 px lower, nothing else), reviewed.
         self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/renameedit-goldens.json").read_text())["files"], "RENAMEEDIT_FILES")
 
     def test_files_explorer_layout(self):

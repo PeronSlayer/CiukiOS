@@ -1765,7 +1765,7 @@ static int power_machine_migrate(int own_hibernate)
  * for the logon read. */
 #include "foreground_settings.h"
 _Static_assert(DESK_FG_REG_TIMEOUT==DESK_FG_REGISTRY_HAS_TIMEOUT && DESK_FG_REG_FLASH==DESK_FG_REGISTRY_HAS_FLASH,
-               "one bit per foreground value");
+               "one bit per foreground value");   /* l10n-ignore: build check */
 extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
 static struct {
     struct cp_job job;

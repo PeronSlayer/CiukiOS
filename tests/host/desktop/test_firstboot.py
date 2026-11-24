@@ -50,6 +50,8 @@ class FirstbootTests(unittest.TestCase):
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
             subprocess.run([binary,d/'registry',portrait],check=True)
             actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((d/'registry').glob('*.frame'))}
+            # fx-redsui (2026-11-24): 'summary' re-pinned for fx-uismall's text ("Installation complete. Records: SETUP.LOG and
+            # HARDWARE.TXT in the system folder." instead of the C:\\SYSTEM path); diff confined to that paragraph, reviewed.
             golden=ROOT/'tests/host/desktop/firstboot-goldens.json'
             if os.environ.get('CIUKI_RECORD_FIRSTBOOT'):
                 golden.write_text(json.dumps(actual,indent=2,sort_keys=True)+'\n')

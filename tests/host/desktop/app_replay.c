@@ -590,9 +590,6 @@ int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
 int ciuki_power(uint32_t action) { (void)action; errno = ENOSYS; return -1; }
 /* G6 file information (call 98): not modelled; Files' Properties falls back. */
 int ciuki_file_info_set(const char *path, uint32_t mask, const struct ciuki_file_info *in) { (void)path; (void)mask; (void)in; errno = ENOSYS; return -1; }
-/* fx-ntfswrite round 4: Files compresses through it (apps/files/files.c); the replay's volumes have no compression
- * (integration of wt/beta-img53L, fx-xprocwin round 4). */
-int ciuki_compression_step(const char *path, struct ciuki_compression_step *step) { (void)path; (void)step; errno = ENOSYS; return -1; }
 int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS; return -1; }
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }

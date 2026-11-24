@@ -21,7 +21,7 @@
 #define CIUKI_DESKTOP_FOREGROUND_SETTINGS_H
 #include "explorer_settings.h"
 
-#define DESK_FG_REGISTRY_KEY "Control Panel\\Desktop"
+#define DESK_FG_REGISTRY_KEY "Control Panel\\Desktop"                   /* l10n-ignore: registry key */
 #define DESK_FG_REGISTRY_TIMEOUT "ForegroundLockTimeout"
 #define DESK_FG_REGISTRY_FLASH "ForegroundFlashCount"
 #define DESK_FG_REGISTRY_TIMEOUT_MAX 0x7fffffffu   /* the desktop's clamp (client.c DESK_FG_SET_TIMEOUT) */

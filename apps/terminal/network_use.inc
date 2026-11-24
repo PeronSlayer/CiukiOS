@@ -95,7 +95,7 @@ static int net_use(struct terminal *t,int argc,char **argv)
         if(target||user||password){e=-EINVAL;goto done;}
         if(cp_capture_target(NULL,(unsigned)port,remote)){e=-errno;goto done;}
         if(remove){if(cp_capture_set(NULL,(unsigned)port,CP_PRINTERS))e=-errno;else term_write(t,_("The network connection was deleted.\n"));}
-        else term_printf(t,"LPT%u:  %s\n",(unsigned)port+1,remote);
+        else term_printf(t,"LPT%u:  %s\n",(unsigned)port+1,remote);   /* l10n-ignore: device name and UNC path, no words */
         goto done;
     }
     if(!device || (!target&&!remove)) {
