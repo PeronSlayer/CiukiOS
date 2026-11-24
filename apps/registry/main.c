@@ -3,6 +3,7 @@
 #include "server.h"
 #include <ciuki/abi.h>
 #include "restart_store.h"
+#include "restart_work.h"
 #include <string.h>
 #include <errno.h>
 #include "../accounts/kernel_sys.h"
@@ -47,6 +48,12 @@ int rb_cache_barrier(int begin)
 /* ---- end fx-bc-st2 ---- */
 static struct rb_server server;
 static struct wr_server registry;
+/* fx-instacc round 2: the owned restart journals (restart_work.c). Its boot
+ * step (machine file maintenance) runs before the legacy quarantine and is
+ * retried until the installation identity and ACCOUNTS answer. */
+static struct rw_engine restart_engine;
+static struct rw_posix restart_root;
+static int restart_available;
 /* fx-xf5 round 3 (lead decision 2): this boot's identity, the kernel's boot
  * counter (as fx-schtasks's st_boot_identity): RegLoadKey hives recorded in
  * LOADED.CRG come back after a restart of this service in the same boot and
@@ -74,6 +81,18 @@ int main(void)
     }
     recovery_ready=!rb_recovery_init(&recovery);
     server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
+    {   struct rw_fs fs;
+        /* fx-instacc round 4: the kernel's path check as the initiating
+         * account (finding 1) and this boot's identity (finding 8) */
+        restart_available=!rw_posix_fs(&restart_root,"",&fs);
+        fs.check=rw_kernel_check;fs.pins=rw_kernel_pins;   /* fx-instacc round 5 (D2): the restart pins */
+        restart_available=restart_available&&
+            !rw_init(&restart_engine,&server.broker,&fs,"/System/Security/Restart","",rb_account_current,NULL,checker_log,NULL,
+                     boot_identity());
+        server.broker.restart=restart_available?&restart_engine:NULL;
+        if(!restart_available)acct_sys_log("[registry] restart engine unavailable");
+    }
+    uint64_t restart_retry=0;
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;
     signal(SIGTERM,stop);signal(SIGINT,stop);
     struct rb_stop stop_state={0};int stop_reported=0;
@@ -86,7 +105,12 @@ int main(void)
             acct_sys_wait_readable(NULL,0,1000);
             continue; /* Never destroy dirty state or report a successful stop. */
         }
-        if(!quarantined&&acct_sys_monotonic_ms()>=retry){
+        if(restart_available&&!restart_engine.ready&&acct_sys_monotonic_ms()>=restart_retry){
+            struct rb_identity install;restart_retry=acct_sys_monotonic_ms()+1000;
+            if(!rb_installation_identity(&install))(void)rw_boot(&restart_engine,install.machine_sid,install.volume);
+        }
+        /* the legacy evidence pass after the boot step retired admitted WININIT.INI */
+        if(!quarantined&&(!restart_available||restart_engine.ready)&&acct_sys_monotonic_ms()>=retry){
             struct rb_identity install;retry=acct_sys_monotonic_ms()+1000;
             if(!rb_installation_identity(&install)&&
                !rj_posix_io(&evidence_directory,"/System/Security/Restart/Legacy",&evidence_io)){
@@ -104,6 +128,7 @@ int main(void)
         uint64_t now=acct_sys_monotonic_ms();
         unsigned wait=rb_server_wait_ms(&server,now,commit_retry);
         if(!quarantined){uint64_t left=retry>now?retry-now:0;if(left<wait)wait=(unsigned)left;}
+        if(restart_available&&!restart_engine.ready){uint64_t left=restart_retry>now?restart_retry-now:0;if(left<wait)wait=(unsigned)left;}
         rb_server_step(&server,wait);
         /* fx-acc4: the lazy hive commit (dirty for 2000 ms). A failure is
          * logged once and retried at the interval, never a zero-time loop;
@@ -123,9 +148,11 @@ int main(void)
             }
             server.broker.checker=&checker; /* sec-sysvc2 */
             server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
+            server.broker.restart=restart_available?&restart_engine:NULL; /* fx-instacc round 2 */
         }
     }
     rb_checker_join(&checker); /* fx-w32fix round 3: a backup being written is finished, not cut */
     if(recovery_ready)rb_recovery_destroy(&recovery); /* fx-bc-st2: joins a running capture (fx-w32fix round 4: ending a copy wait) */
+    if(restart_available)rw_destroy(&restart_engine);
     rb_server_destroy(&server);wr_destroy(&registry);rb_account_close();return 0;
 }

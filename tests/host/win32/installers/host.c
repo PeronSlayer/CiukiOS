@@ -258,9 +258,35 @@ int W32API MessageBoxA(HANDLE w,const char *text,const char *title,DWORD flags){
 struct shell_progress *shell_progress_begin(const SHELL_FILEOP *a){assert(a->flags&4);return 0;}
 int shell_progress_tick(struct shell_progress *p,const char *file){(void)p;(void)file;return 1;}
 void shell_progress_end(struct shell_progress *p){assert(!p);}
+/* fx-instacc round 7: lpApplicationName NULL. ShellExecuteEx passes NULL
+ * since fx-instacc round 5 (D9), as Wine 10.0's shell32 SHELL_ExecuteW
+ * does, so kernel32 takes the module from the command line (Microsoft
+ * Learn, CreateProcessA: "the first white space-delimited token of the
+ * command line specifies the module name"; a quoted name runs to its
+ * closing quote; an unquoted one containing spaces is tried at each space,
+ * shortest first; ".exe" is appended to a name without an extension: Wine
+ * 10.0 kernelbase/process.c get_file_name). The model records that module
+ * as the image, as before when the shell passed it explicitly. */
+static int model_file(const char *w){char p[1400];struct stat st;return path(w,p) && !stat(p,&st) && S_ISREG(st.st_mode);}
+static int model_module(const char *name,size_t n,char *out,size_t cap){
+  char candidate[1400];if(!n || n+5>sizeof(candidate))return 0;
+  memcpy(candidate,name,n);candidate[n]=0;
+  const char *dot=strrchr(candidate,'.'),*sep=strrchr(candidate,'\\');
+  if(!dot || (sep && dot<sep)){memcpy(candidate+n,".exe",5);if(!model_file(candidate))candidate[n]=0;}
+  if(!model_file(candidate))return 0;
+  assert(strlen(candidate)<cap);strcpy(out,candidate);return 1;
+}
+static void command_module(const char *command,char *out,size_t cap){
+  const char *s=command;while(*s==' ' || *s=='\t')s++;
+  size_t n=*s=='"'?strcspn(s+1,"\""):strcspn(s," \t");
+  if(*s=='"'){if(!model_module(s+1,n,out,cap)){assert(n<cap);memcpy(out,s+1,n);out[n]=0;}return;}
+  for(size_t at=n;;at+=1+strcspn(s+at+1," \t")){if(model_module(s,at,out,cap))return;if(!s[at])break;}
+  assert(n<cap);memcpy(out,s,n);out[n]=0;   /* nothing exists: the first token, the open fails as it would */
+}
 BOOL W32API CreateProcessA(const char *exe,char *command,SECURITY_ATTRIBUTES *ps,SECURITY_ATTRIBUTES *ts,BOOL inherit,DWORD flags,void *env,const char *cwd,struct shell_startup *s,struct shell_process *p){
   (void)ps;(void)ts;(void)inherit;(void)flags;(void)env;
-  assert(s->size==sizeof(*s));assert(exe && command && !strstr(command,"/bin/sh"));
+  assert(s->size==sizeof(*s));assert(command && !strstr(command,"/bin/sh"));
+  char module[260];if(!exe){DWORD kept=error;command_module(command,module,sizeof(module));error=kept;exe=module;}   /* probes leave the last error */
   if(host_spawn_failures){host_spawn_failures--;error=host_spawn_error;return 0;}
   host_last_environment[0]=0;
   if(env){unsigned at=0;for(const char *v=env;*v;v+=strlen(v)+1){size_t n=strlen(v);assert(at+n+2<sizeof(host_last_environment));memcpy(host_last_environment+at,v,n);at+=(unsigned)n;host_last_environment[at++]='\n';host_last_environment[at]=0;}}

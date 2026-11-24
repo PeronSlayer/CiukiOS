@@ -2353,9 +2353,15 @@ __attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volum
     if (!e) e=VFS_IO(v,fat_layout_probe(vol));
     vfs_turn_drop_locked(v,taken);return e;
 }
+/* fx-instacc round 5 (D2): restart pins (proc/posixpath.c). A REMOVE,
+ * RENAME or RENAME_REPLACE of a pinned namespace slot is EBUSY for every
+ * caller but the REGISTRY service; the slots of every allowed one are
+ * recorded as touched since boot. Storage-only harnesses link no pins. */
+extern int vfs_pin_fence(struct fat_volume *, const struct fat_transaction_args *) __attribute__((weak));
 /* noinline: callers such as vfs_log_rotate keep the i686 4 KiB frame. */
 __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct fat_volume *vol, struct fat_transaction_args a) {
     if(vfs_update_blocked() && (a.op==FAT_TX_CREATE || a.op==FAT_TX_REMOVE || a.op==FAT_TX_RENAME || a.op==FAT_TX_RENAME_REPLACE))return -FS_EBUSY;
+    if(vfs_pin_fence){int fenced=vfs_pin_fence(vol,&a);if(fenced)return fenced;}
     unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;

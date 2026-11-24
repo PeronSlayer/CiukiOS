@@ -1558,6 +1558,266 @@ int px_chdir(struct process *p, const char *path)
     px_release(cwd);
     return err;
 }
+/* fx-instacc round 4: the walk of call 101 CIUKI_SECURITY_PATH_CHECK (abi.h,
+ * proc/security.c path_check_call): `path` resolved from the namespace root
+ * as `as` (a transient subject: the account the REGISTRY broker acts for,
+ * with its committed profile since round 5), then `access` on the object
+ * and `parent_access` on its parent with the production policy. The
+ * decision goes to r->result; 0 is returned once the walk ran.
+ * Identities: the OWNER object proof (volume serial, partition, a
+ * directory's first cluster or a file's namespace slot) with the first
+ * cluster, the creation stamp and the directory bit folded in. Not a
+ * credential: equality only (no hash library in every harness).
+ * fx-instacc round 5: D4 decision only (no metadata unless granted, no
+ * privileged fallback walk); D2 a missing proof fails closed (EIO); D1 the
+ * physical path walked, verified to name the same object as the account
+ * and as the caller; D2 restart pins (below). */
+static int px_identity_locked(struct px_node *n,uint8_t out[32])
+{
+    memset(out,0,32);
+    if(!n) return 0;
+    if(n->mountpoint) {
+        /* a volume root is never removed or replaced: its drive and volume serial */
+        uint32_t serial=n->volume?n->volume->volume_serial:0;
+        out[0]='R'; out[1]='O'; out[2]='O'; out[3]='T'; out[4]=(uint8_t)n->drive;
+        out[5]=(uint8_t)serial; out[6]=(uint8_t)(serial>>8); out[7]=(uint8_t)(serial>>16); out[8]=(uint8_t)(serial>>24);
+        return 0;
+    }
+    if(px_object_proof_locked(n,out)) { memset(out,0,32); return -EIO; }
+    uint32_t first=n->entry.first,serial=n->volume?n->volume->volume_serial:0;
+    uint8_t mix[14]={(uint8_t)first,(uint8_t)(first>>8),(uint8_t)(first>>16),(uint8_t)(first>>24),
+        (uint8_t)n->entry.times.create_date,(uint8_t)(n->entry.times.create_date>>8),
+        (uint8_t)n->entry.times.create_time,(uint8_t)(n->entry.times.create_time>>8),
+        n->entry.times.create_tenths,(uint8_t)(directory(n)?1:0),
+        (uint8_t)serial,(uint8_t)(serial>>8),(uint8_t)(serial>>16),(uint8_t)(serial>>24)};
+    for(unsigned i=0;i<sizeof(mix);i++) out[16+i]^=mix[i];
+    return 0;
+}
+
+/* ---- fx-instacc round 5 (D2): restart pins ---------------------------------
+ * FAT keeps no per-object generation: a namespace slot, a first cluster and
+ * a creation stamp can all come back after a delete-and-create. The REGISTRY
+ * broker therefore pins the objects of pending restart file work: while a
+ * slot is pinned only the REGISTRY service (or kernel work outside any
+ * process) may remove, rename or replace it (vfs_pin_fence, called by
+ * vfs_fat_transaction_locked for every such transaction); REGISTRY's own
+ * change of a pinned slot releases the pin. The touched set records every
+ * slot removed or renamed since boot (a slot's three bits; false positives
+ * only make the broker cancel), so a pin re-established after a restart can
+ * prove that nothing replaced its object before the broker's boot step.
+ * Marking generations (CIUKI_SECURITY_PATH_PINS) release pins the broker no
+ * longer marks. All state is under the namespace's vfs lock. */
+struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation; bool dir, used; };
+static struct px_pin px_pins[CIUKI_PATH_PINS_MAX];
+static uint32_t px_pin_generation=1;
+static uint8_t px_touched_bits[8192];
+#pragma weak security_role
+#pragma weak security_system
+static bool px_pin_owner(void)
+{
+    struct process *p=proc_current();
+    if(!p || p==proc_supervisor() || !security_system || !security_role) return true;   /* kernel work, no credential engine */
+    return security_system(p) && security_role(p)==CIUKI_SECURITY_ROLE_REGISTRY;
+}
+static uint32_t px_touch_bit(const struct fat_volume *v,uint32_t parent,uint32_t index,unsigned k)
+{
+    uint32_t h=(v?v->volume_serial:0)*0x9e3779b1u ^ parent*0x85ebca6bu ^ index*0xc2b2ae35u ^ (k+1u)*0x27d4eb2fu;
+    h^=h>>15; h*=0x2c1b3c6du; h^=h>>12; h*=0x297a2d39u; h^=h>>15;
+    return h&0xffffu;
+}
+static void px_touch(const struct fat_volume *v,const struct fat_entry *e)
+{
+    if(!e || e->index==UINT32_MAX) return;
+    for(unsigned k=0;k<3;k++) { uint32_t b=px_touch_bit(v,e->parent,e->index,k); px_touched_bits[b>>3]|=(uint8_t)(1u<<(b&7)); }
+}
+static bool px_touched(const struct px_node *n)
+{
+    if(!n || n->mountpoint || !n->volume) return false;
+    for(unsigned k=0;k<3;k++) { uint32_t b=px_touch_bit(n->volume,n->entry.parent,n->entry.index,k); if(!(px_touched_bits[b>>3]&(1u<<(b&7)))) return false; }
+    return true;
+}
+static struct px_pin *px_pin_slot(const struct fat_volume *v,uint32_t parent,uint32_t index)
+{
+    if(index==UINT32_MAX) return 0;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++)
+        if(px_pins[i].used && px_pins[i].volume==v && px_pins[i].parent==parent && px_pins[i].index==index) return &px_pins[i];
+    return 0;
+}
+/* vfs_fat_transaction_locked: a REMOVE, RENAME or RENAME_REPLACE of a pinned
+ * slot is EBUSY unless REGISTRY (or the kernel) changes it, which releases
+ * the pin. Every allowed removal/rename marks its slots touched. */
+int vfs_pin_fence(struct fat_volume *vol,const struct fat_transaction_args *a)
+{
+    if(!vol || !a || (a->op!=FAT_TX_REMOVE && a->op!=FAT_TX_RENAME && a->op!=FAT_TX_RENAME_REPLACE)) return 0;
+    const struct fat_entry *slots[2]={a->entry,a->op==FAT_TX_RENAME_REPLACE?a->replacement:0};
+    for(unsigned i=0;i<2;i++)   /* the caller is looked at only for a pinned slot */
+        if(slots[i] && px_pin_slot(vol,slots[i]->parent,slots[i]->index) && !px_pin_owner()) return -FS_EBUSY;
+    for(unsigned i=0;i<2;i++) {
+        if(!slots[i]) continue;
+        px_touch(vol,slots[i]);
+        struct px_pin *pin=px_pin_slot(vol,slots[i]->parent,slots[i]->index);
+        if(pin) memset(pin,0,sizeof(*pin));
+    }
+    return 0;
+}
+static bool px_pinned(const struct px_node *n)
+{ return n && !n->mountpoint && n->volume && px_pin_slot(n->volume,n->entry.parent,n->entry.index); }
+/* Marks n in the current generation: 1 pinned before, 0 newly pinned,
+ * -ENOSPC when the table is full, -EINVAL for an object that cannot be
+ * pinned (not a FAT namespace slot). A volume root is never removed: it
+ * counts as continuously pinned. */
+static int px_pin_mark(struct px_node *n)
+{
+    if(!n) return -EINVAL;
+    if(n->mountpoint) return 1;
+    if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
+    struct px_pin *pin=px_pin_slot(n->volume,n->entry.parent,n->entry.index);
+    if(pin && pin->first==n->entry.first && pin->dir==directory(n)) { pin->generation=px_pin_generation; return 1; }
+    if(!pin) for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && !pin;i++) if(!px_pins[i].used) pin=&px_pins[i];
+    if(!pin) return -ENOSPC;
+    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,directory(n),true};
+    return 0;
+}
+/* fx-instacc round 6 (third review, items 1 and 3): the pins one check
+ * asks for are installed together or not at all. An absent object (a
+ * MISSING leaf: a new rename destination, a recovery source already
+ * removed) has nothing to pin; its parent still is. Every object is
+ * validated and the free entries counted before anything is marked, so a
+ * refused or failed check leaves the table (entries and generations)
+ * exactly as it was. 0, -EINVAL (an object that cannot be pinned, or
+ * PIN_PARENT without a parent), -ENOSPC (too few free entries). */
+static int px_pin_probe(const struct px_node *n,bool *needs_entry)
+{
+    *needs_entry=false;
+    if(n->mountpoint) return 0;
+    if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
+    /* a pin of the same slot (current or stale) is reused in place */
+    *needs_entry=!px_pin_slot(n->volume,n->entry.parent,n->entry.index);
+    return 0;
+}
+static int px_pin_marks(struct px_node *object,bool pin_object,struct px_node *parent,bool pin_parent)
+{
+    struct px_node *nodes[2]={pin_object?object:0,pin_parent?parent:0};
+    if(pin_parent && !parent) return -EINVAL;
+    unsigned need=0,free_entries=0;
+    for(unsigned i=0;i<2;i++) {
+        bool entry=false; if(!nodes[i]) continue;
+        int e=px_pin_probe(nodes[i],&entry); if(e) return e;
+        need+=entry;
+    }
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && free_entries<need;i++) free_entries+=!px_pins[i].used;
+    if(free_entries<need) return -ENOSPC;
+    for(unsigned i=0;i<2;i++) if(nodes[i] && px_pin_mark(nodes[i])<0) return -EIO;   /* cannot happen after the probe */
+    return 0;
+}
+int px_path_pins(uint32_t action,uint32_t *count)
+{
+    struct px_node *start=proc_supervisor()->cwd;
+    if(!start || !count) return -ENOENT;
+    struct vfs *v=start->space->vfs;
+    vfs_lock(v,0);
+    if(action==CIUKI_SECURITY_PATH_PINS_BEGIN) { if(++px_pin_generation==0) px_pin_generation=1; }
+    else for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++)
+        if(px_pins[i].used && px_pins[i].generation!=px_pin_generation) memset(&px_pins[i],0,sizeof(px_pins[i]));
+    unsigned held=0; for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) held+=px_pins[i].used;
+    *count=held;
+    vfs_unlock(v);
+    return 0;
+}
+/* The physical path of n (or of the missing leaf `leaf` in `parent`): the
+ * entry names from the volume root, as the walk met them. */
+static int px_physical_locked(struct px_node *n,struct px_node *parent,const char *leaf,char *out,size_t cap)
+{
+    struct px_node *at=n?n:parent; const char *names[FS_PATH_CHARS+1]; unsigned count=0;
+    if(!at) return -ENOENT;
+    for(;!at->mountpoint;at=at->parent) {
+        if(count==FS_PATH_CHARS || !at->linked || !at->parent) return -ESTALE;
+        names[count++]=at->entry.name;
+    }
+    size_t used=0;
+    while(count) {
+        const char *name=names[--count]; size_t k=strlen(name);
+        if(used+k+2>cap) return -ENAMETOOLONG;
+        out[used++]='/'; memcpy(out+used,name,k); used+=k;
+    }
+    if(!n) {
+        size_t k=strlen(leaf);
+        if(!k || used+k+2>cap) return -ENAMETOOLONG;
+        out[used++]='/'; memcpy(out+used,leaf,k); used+=k;
+    }
+    if(!used) out[used++]='/';
+    out[used]=0;
+    return 0;
+}
+/* The physical path names the same object (or the same parent and leaf) for
+ * the subject `who`: 0, or ESTALE. */
+static int px_physical_same_locked(struct px_namespace *s,struct px_node *root,const char *physical,bool missing,
+                                   const struct security_subject *who,const uint8_t object[32],const uint8_t parent[32])
+{
+    struct px_path again; uint8_t a[32],b[32];
+    int e=px_resolve_as_locked(s,root,physical,missing,who,&again);
+    if(e || again.dot) return -ESTALE;
+    struct px_node *n=again.node,*p=n ? (n->mountpoint ? 0 : n->parent) : again.parent;
+    if(px_identity_locked(n,a) || px_identity_locked(p,b)) return -ESTALE;
+    return memcmp(a,object,32) || memcmp(b,parent,32) ? -ESTALE : 0;
+}
+int px_path_check(struct process *p, const char *path, const struct security_subject *as,
+                  struct ciuki_security_path_check *r)
+{
+    if(!p || !path || !as || !r || path[0]!='/') return -EINVAL;
+    struct px_node *start = p->cwd ? p->cwd : proc_supervisor()->cwd;
+    if(!start) return -ENOENT;
+    struct px_node *root = start->space->root;
+    char *physical = kzalloc(CIUKI_PATH_MAX);
+    if(!physical) return -ENOMEM;
+    px_retain(root);
+    struct px_namespace *s = root->space;
+    vfs_lock(s->vfs,0);
+    bool missing = (r->flags & CIUKI_SECURITY_PATH_CHECK_MISSING) != 0;
+    struct px_path res;
+    uint8_t object[32],parent_id[32]; uint32_t state=0,profile=CIUKI_UID_INVALID;
+    memset(object,0,32); memset(parent_id,0,32);
+    struct px_node *n=0,*parent=0;
+    int e = px_validate(path);
+    if(!e) e = px_resolve_as_locked(s, root, path, missing, as, &res);
+    if(!e && !res.node && !missing) e = -ENOENT;
+    if(!e && res.dot) e = -EINVAL;
+    if(!e) {
+        n = res.node; parent = n ? (n->mountpoint ? 0 : n->parent) : res.parent;
+        if(n && r->access) e = px_policy_check_locked(n, as, r->access);
+        if(!e && r->parent_access) e = parent ? px_policy_check_locked(parent, as, r->parent_access) : -EACCES;
+    }
+    if(!e && (px_identity_locked(n,object) || px_identity_locked(parent,parent_id))) e = -EIO;
+    if(!e) e = px_physical_locked(n, parent, res.name, physical, CIUKI_PATH_MAX);
+    if(!e && strlen(physical) >= sizeof(r->physical)) e = -ENAMETOOLONG;
+    if(!e) e = px_physical_same_locked(s, root, physical, missing, as, object, parent_id);
+    if(!e) e = px_physical_same_locked(s, root, physical, missing, px_process_subject(p), object, parent_id);
+    if(!e) {
+        struct policy_label l;
+        if(!px_policy_label_locked(n ? n : parent, &l) && l.kind==POLICY_PROFILE) profile = l.uid;
+        if(px_pinned(n) || (n && n->mountpoint)) state |= CIUKI_PATH_STATE_OBJECT_PINNED;
+        if(px_pinned(parent) || (parent && parent->mountpoint)) state |= CIUKI_PATH_STATE_PARENT_PINNED;
+        if(px_touched(n)) state |= CIUKI_PATH_STATE_OBJECT_TOUCHED;
+        if(px_touched(parent)) state |= CIUKI_PATH_STATE_PARENT_TOUCHED;
+    }
+    /* the pins last: a refused or failed check pins nothing (round 6: both
+     * or neither; an absent MISSING object has nothing to pin) */
+    if(!e && (r->flags & (CIUKI_SECURITY_PATH_CHECK_PIN | CIUKI_SECURITY_PATH_CHECK_PIN_PARENT)))
+        e = px_pin_marks(n, (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN) && n, parent,
+                         (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN_PARENT) != 0);
+    r->kind=CIUKI_PATH_KIND_ABSENT; r->result=e; r->profile_uid=CIUKI_UID_INVALID; r->state=0;
+    memset(r->object,0,32); memset(r->parent,0,32); memset(r->physical,0,sizeof(r->physical));
+    if(!e) {   /* D4: decision only unless granted */
+        if(n) r->kind = directory(n) ? CIUKI_PATH_KIND_DIRECTORY : CIUKI_PATH_KIND_FILE;
+        r->profile_uid=profile; r->state=state;
+        memcpy(r->object,object,32); memcpy(r->parent,parent_id,32);
+        memcpy(r->physical,physical,strlen(physical)+1);
+    }
+    vfs_unlock(s->vfs);
+    px_release(root);
+    kfree(physical);
+    return 0;
+}
 int px_security_cwd(struct process *p, const char *path)
 {
     if (!p || p->published || p->state != PROC_PREPARING || p->cwd || !path || path[0] != '/') return -EINVAL;
@@ -2348,6 +2608,9 @@ static int remove_as(struct px_node *n, const struct security_subject *subject)
 int px_delete_as_locked(struct px_node *n, const struct security_subject *subject)
 {
     if (!subject || !n) return -EACCES;
+    /* fx-instacc round 5 (D2): a pinned restart object is refused now, not
+     * at a deferred last close (its name would stay delete-pending). */
+    if (px_pinned(n) && !px_pin_owner()) return -EBUSY;
     struct policy_label l;
     if (creator_root_entry(n, &l)) return remove_as(n, subject);
     int err = px_policy_check_locked(n, subject, POLICY_REMOVE);

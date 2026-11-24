@@ -159,7 +159,7 @@ int main(int argc,char **argv)
     assert(desk_startup_list_folders_at(folder,path,registry,entries,DESK_STARTUP_MAX)==common);    /* no StartUp of its own */
     assert(!setenv("USERPROFILE","/Windows/Profiles/u00000003",1));   /* a session whose StartUp is absent */
     assert(desk_startup_list_at(folder,registry,entries,DESK_STARTUP_MAX)==common); assert(!unsetenv("USERPROFILE"));
-    assert(!desk_startup_begin(1));
+    assert(!desk_startup_begin(1,0) && !desk_startup_begin(1,1));
     /* fx-desk-threads: a login whose desktop has no free thread slot. The
      * img27 desktop reported "Startup programs unavailable - No more
      * processes (11)" and never ran the snapshot. The gate now re-arms on
@@ -173,7 +173,7 @@ int main(int argc,char **argv)
         refuse_threads=3;
         for (unsigned tick=0;tick<100 && !begun;tick++,now+=100000000ull) {
             if (!desk_startup_due(&login,1,1,now)) continue;
-            int error=desk_startup_refused(&login,desk_startup_begin_at(0,folder,registry),now);
+            int error=desk_startup_refused(&login,desk_startup_begin_at(0,0,folder,registry),now);
             assert(!error);                         /* never a notice for EAGAIN */
             begun=!refuse_threads && login.done;
         }
@@ -204,7 +204,7 @@ int main(int argc,char **argv)
         char log[300]; snprintf(log,sizeof(log),"%s/startup.log",argv[1]);
         fflush(stderr); int saved=dup(2), out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
         assert(dup2(out,2)==2); close(out);
-        assert(!desk_startup_begin_at(0,folder,registry));
+        assert(!desk_startup_begin_at(0,0,folder,registry));
         for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
         fflush(stderr); assert(dup2(saved,2)==2); close(saved);
         char said[512]={0}; FILE *fp=fopen(log,"r"); assert(fp); size_t got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
@@ -217,7 +217,7 @@ int main(int argc,char **argv)
             completed=desk_startup_completed();
             fflush(stderr); saved=dup(2); out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
             assert(dup2(out,2)==2); close(out);
-            assert(!desk_startup_begin_at(0,notdir,registry));
+            assert(!desk_startup_begin_at(0,0,notdir,registry));
             for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
             fflush(stderr); assert(dup2(saved,2)==2); close(saved);
             memset(said,0,sizeof(said)); fp=fopen(log,"r"); assert(fp); got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
@@ -228,6 +228,55 @@ int main(int argc,char **argv)
         root=reg_open_root_at("Desktop",registry); assert(root);
         assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,1)); reg_close_root(root);
         assert(desk_welcome_wanted_at(registry)==1);
+    }
+    /* fx-instacc round 3 (lead decision 1): a logon session's pass leaves HKLM RunServicesOnce
+     * and RunOnce to the restart journals (Windows 9x runs them at the start of the system,
+     * Resource Kit wrkc10_5.htm/wrkc27_2.htm, Wine 10.0 wineboot.c:1910-1925): neither consumed
+     * nor launched, recorded. fx-instacc round 4 (review finding 2): HKCU RunOnce too — no
+     * one-shot queue runs raw in a logon session; the user's values enter personal.v2 at the
+     * logon's boot check and run after Run/StartUp (restart_review4_test.c finding 13). A
+     * desktop that is not a logon session keeps consuming them. */
+    {
+        value(key(0,"RunServicesOnce"),"journal service","C:\\once.exe /s");
+        value(key(0,"RunOnce"),"journal machine","C:\\machine.exe");
+        value(key(1,"RunOnce"),"journal user","C:\\user.exe");
+        count=desk_startup_list_at(folder,registry,entries,DESK_STARTUP_MAX); assert(count>3);
+        unsigned journalled=0, user_once=0;
+        for (int i=0;i<count;i++) { journalled+=(unsigned)desk_startup_journalled(entries[i].source); user_once+=entries[i].source==3; }
+        assert(journalled==3 && user_once==1);
+        unsigned kept=desk_startup_leave_machine_once(entries,(unsigned)count);
+        assert(kept==(unsigned)count-3);
+        for (unsigned i=0;i<kept;i++) assert(!desk_startup_journalled(entries[i].source));
+        for (unsigned i=1;i<kept;i++) assert(entries[i-1].source<=entries[i].source);   /* order kept */
+        char log[300]; snprintf(log,sizeof(log),"%s/logon.log",argv[1]);
+        unsigned completed=desk_startup_completed();
+        fflush(stderr); int saved=dup(2), out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
+        assert(dup2(out,2)==2); close(out);
+        assert(!desk_startup_begin_at(0,1,folder,registry));
+        for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+        fflush(stderr); assert(dup2(saved,2)==2); close(saved);
+        assert(desk_startup_completed()==completed+1);
+        char said[2048]={0}; FILE *fp=fopen(log,"r"); assert(fp); size_t got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
+        assert(strstr(said,"startup: HKLM RunServicesOnce: journal service: left to the restart journals\n"));
+        assert(strstr(said,"startup: HKLM RunOnce: journal machine: left to the restart journals\n"));
+        assert(strstr(said,"startup: HKCU RunOnce: journal user: left to the restart journals\n"));
+        assert(find_value(key(0,"RunServicesOnce"),"journal service") && find_value(key(0,"RunOnce"),"journal machine"));
+        assert(find_value(key(1,"RunOnce"),"journal user"));   /* round 4: HKCU RunOnce left for the logon admission too */
+        (void)desk_startup_welcome_take();
+        /* the ordinary desktop (no logon session) consumes and launches both, as before */
+        completed=desk_startup_completed();
+        fflush(stderr); saved=dup(2); out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
+        assert(dup2(out,2)==2); close(out);
+        assert(!desk_startup_begin_at(0,0,folder,registry));
+        for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+        fflush(stderr); assert(dup2(saved,2)==2); close(saved);
+        assert(desk_startup_completed()==completed+1);
+        memset(said,0,sizeof(said)); fp=fopen(log,"r"); assert(fp); got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
+        assert(strstr(said,"startup: snapshot ready entries=") && !strstr(said,"left to the restart journals"));
+        assert(!find_value(key(0,"RunServicesOnce"),"journal service") && !find_value(key(0,"RunOnce"),"journal machine"));
+        assert(!find_value(key(1,"RunOnce"),"journal user"));
+        (void)desk_startup_welcome_take();
+        puts("PASS fx-instacc round 4 startup: a logon session leaves HKLM RunServicesOnce/RunOnce and HKCU RunOnce in the hive for the restart journals (recorded); an ordinary desktop consumes all three");
     }
     free(entries); wr_destroy(&server);
     puts("PASS fx-bc-ux1 startup: Welcome follows the user's Show setting (absent = shown) and is taken once");

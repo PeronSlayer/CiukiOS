@@ -56,6 +56,61 @@ enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
  * (0 idle, 1 running, 2 done, 3 failed), error (negative errno), drive,
  * files archived, reserved, bytes u64 @24, set transaction u64 @32. */
 enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
+/* fx-instacc round 2: the owned restart journals (apps/registry/restart_work.c,
+ * docs/validation/fx-instacc.md). Served to a session's DESKTOP link only
+ * (kernel peer role 6); w32srv and every other role are refused (EPERM).
+ * Requests: 32 bytes, u32 version=1, u32 argument, the rest zero. Replies:
+ * 32 bytes, u32 version=1 and the words below.
+ * ADMIT (argument: the EWX flags of the restart or shut down): an
+ *   administrator's machine work (WININIT.INI [rename]/[DIRNUL], HKLM
+ *   RunServicesOnce/RunOnce/RunOnceEx) and the caller's HKCU RunOnce enter
+ *   machine.v2 / personal.v2. Words: machine jobs, personal jobs, machine
+ *   inputs left pending (caller not an administrator), refused, flags.
+ * STATUS: program jobs pending for the caller, held machine jobs (pending
+ *   for another or no longer authorized initiator), uncertain hand-offs of
+ *   the caller, machine inputs not admitted, flags.
+ * NEXT (argument 0 begin, 1 next, 2 end): state (0 a command follows, 1
+ *   nothing left, 2 work was admitted meanwhile: next again), queue (0
+ *   RunServicesOnce, 1 HKLM RunOnce, 2 HKCU RunOnce, 3 RunOnceEx), values
+ *   handed since begin, command bytes with the NUL; then the command.
+ * APPROVE (administrators): every pending machine job of another initiator
+ *   is re-queued under the caller (rj_reapprove) and the pending inputs are
+ *   admitted with the caller's identity. Words: re-queued, admitted.
+ * flags: 1 the caller is an administrator. EAGAIN until the boot step ran.
+ * fx-instacc round 3 (uncertain hand-offs: HANDED persisted, its launch
+ * not confirmed before a crash; contract A1-8 "explicit reconciliation"):
+ * UNCERTAIN (argument: index) the index-th uncertain job of the caller
+ *   (machine jobs it initiated while it is an enabled administrator, then
+ *   its personal ones). Words: state (0 found, 1 none), scope (1 personal,
+ *   2 machine), kind (1 a command, 2 a value consumed without a process),
+ *   job id u64 @16, command bytes with the NUL @24, total uncertain @28;
+ *   then the command.
+ * RECONCILE (argument: 1 it finished, 2 run it again; job id u64 @8,
+ *   scope u32 @16, the rest zero): rj_reconcile by the job's initiator.
+ * fx-instacc round 4 (review findings, docs/validation/fx-instacc.md):
+ * ADMIT argument bit RB_ADMIT_LOGON (0x20): the logon's admission of the
+ *   caller's raw HKCU RunOnce values only, once per logon session.
+ * STATUS word @24: the caller's personal jobs ready (the personal phase).
+ * NEXT argument 1 hands machine jobs only (synchronous phases); argument 3
+ *   hands the caller's personal jobs (HKCU RunOnce, after Run/StartUp). A
+ *   command reply: @16 command bytes, @20 image bytes (both with the NUL),
+ *   @24 job id u64; then the command and the bound image (the file the
+ *   launch must open: CreateProcess lpApplicationName). EBUSY while this
+ *   link holds an unacknowledged hand-off.
+ * DONE (argument: 1 finished (synchronous) or started (personal phase),
+ *   2 the launch failed; job id u64 @8, scope u32 @16, Win32 error u32 @20,
+ *   the rest zero): the job-specific acknowledgement of this link's
+ *   outstanding hand-off (rj_acknowledge); any other job or link: EINVAL.
+ * fx-instacc round 5 (D6, D7): DONE argument 3 releases the outstanding
+ *   hand-off without a result (the desktop could not learn it: the job
+ *   stays HANDED and is asked about); a repeat of the link's last
+ *   committed DONE answers 0. The NEXT reply's command and image are
+ *   CP1252 (the RunOnce launcher's A API); the journal keeps UTF-8. */
+enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPROVE,
+       RB_RESTART_UNCERTAIN, RB_RESTART_RECONCILE, RB_RESTART_DONE };
+#define RB_RESTART_RECORD 32u
+#define RB_ADMIT_LOGON 0x20u
+#define RB_DONE_ABANDON 3u   /* fx-instacc round 5: DONE without a result */
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

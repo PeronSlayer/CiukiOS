@@ -91,6 +91,7 @@ struct rb_link {
 };
 struct rb_checker;
 struct rb_recovery;
+struct rw_engine;
 struct rb_broker {
     struct rb_authority authority;
     struct rb_storage storage;
@@ -106,6 +107,9 @@ struct rb_broker {
     struct rb_checker *checker;
     /* fx-bc-st2: System Recovery capture (recovery.h); NULL refuses it. */
     struct rb_recovery *recovery;
+    /* fx-instacc round 2: the restart journals (restart_work.h); NULL
+     * refuses RB_RESTART_* with EOPNOTSUPP. */
+    struct rw_engine *restart;
     /* fx-w32fix round 3: the link (slot+1) whose request started the backup
      * job, 0 when none or when it left; the order of parked requests. */
     unsigned job_link;

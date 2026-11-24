@@ -61,11 +61,27 @@ int desk_startup_enable_at(const char *registry, const struct desk_startup_entry
 int desk_startup_execute(struct desk_startup_entry *, unsigned, int skip,
                          int (*consume)(const struct desk_startup_entry *),
                          int (*launch)(const struct desk_launch_record *));
-int desk_startup_begin(int skip);
+/* fx-instacc round 3 (lead decision 1): in a logon session the HKLM
+ * RunServicesOnce and RunOnce values (sources 0 and 2) belong to the
+ * restart journals (apps/registry/restart_work.c): Windows 9x runs them at
+ * the start of the system, not at each logon (Resource Kit wrkc10_5.htm,
+ * wrkc27_2.htm; Wine 10.0 wineboot.c:1910-1925). The logon pass leaves
+ * them in the hive, neither consumed nor launched.
+ * fx-instacc round 4 (review finding 2, lead's round 4 item 1): HKCU RunOnce
+ * (source 3) too: no one-shot queue runs raw in a logon session. The user's
+ * values enter personal.v2 at the logon's boot check (RB_ADMIT_LOGON) and
+ * run after Run/StartUp through the journal (finding 13). Returns the
+ * entries kept, in order, and records each left one. */
+static inline int desk_startup_journalled(unsigned source) { return source==0 || source==2 || source==3; }
+unsigned desk_startup_leave_machine_once(struct desk_startup_entry *, unsigned count);
+/* logon: the desktop of a logon session (d->logon_session). */
+int desk_startup_begin(int skip, int logon);
 /* Host tests: the same worker on other locations; folder/registry must
  * outlive it. desk_startup_completed counts finished workers. */
-int desk_startup_begin_at(int skip, const char *folder, const char *registry);
+int desk_startup_begin_at(int skip, int logon, const char *folder, const char *registry);
 unsigned desk_startup_completed(void);
+/* fx-instacc round 5 (D12): workers begun (a pass runs while started > completed). */
+unsigned desk_startup_started(void);
 /* fx-bc-ux1 (BT-14): 1 when the user's Welcome to CiukiOS setting is on
  * (WELCOME_KEY Show, absent = on, as the Windows 98 Run value "Welcome"),
  * 0 when it is off or the root cannot be read. */

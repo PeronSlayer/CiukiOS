@@ -654,6 +654,237 @@ static void test_remote_session_member(void)
     memset(r,0,sizeof(*r));
     puts("fx-sshfix H04 REMOTE session member: a session id grants no path (SEALED read-only, SECRET refused as for the console administrator), no rights once the session ends PASS");
 }
+/* fx-instacc round 4 (finding 1): call 101 CIUKI_SECURITY_PATH_CHECK, the
+ * kernel's resolved access decision as an account, on the real FAT/VFS and
+ * policy: an 8.3 alias of a hive slot resolves to the slot (SECRET), the
+ * identity of one object is the same under both names, a profile names its
+ * owner, a missing leaf is answered with its parent. Only REGISTRY asks. */
+static struct security_subject *path_subject(uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
+{
+    struct security_subject *s=kzalloc(sizeof(*s)); CHECK(s);
+    s->credential=(struct ciuki_credential){.version=1,.size=64,.uid=uid,.primary_gid=g0,.group_count=count,.groups={g0,g1}};
+    s->refs=1; s->live=true; return s;
+}
+static struct ciuki_security_path_check path_ask(struct security_subject *as,const char *path,uint32_t access,uint32_t parent,uint32_t flags)
+{
+    struct ciuki_security_path_check r; memset(&r,0,sizeof(r));
+    r.version=CIUKI_SECURITY_PATH_CHECK_VERSION; r.size=sizeof(r); r.access=access; r.parent_access=parent; r.flags=flags; r.uid=as->credential.uid;
+    r.group_count=as->credential.group_count; memcpy(r.groups,as->credential.groups,sizeof(r.groups));
+    snprintf(r.path,sizeof(r.path),"%s",path);
+    CHECK(!px_path_check(systemp.p,path,as,&r)); return r;
+}
+/* the record 672 bytes at DATA, the reply at DATA+1024 (one page at USER) */
+static int32_t path_call(struct actor *a,const struct ciuki_security_path_check *in,struct ciuki_security_path_check *out)
+{
+    as(a);
+    struct ciuki_security_args args={.version=1,.size=64,.operation=CIUKI_SECURITY_PATH_CHECK,.spawn_address=DATA,
+        .output_address=DATA+1024,.output_bytes=sizeof(*in)};
+    CHECK(!ua_write(a->p->memory,USER,&args,sizeof(args))); CHECK(!ua_write(a->p->memory,DATA,in,sizeof(*in)));
+    CHECK(!ua_write(a->p->memory,DATA+1024,"",1));
+    struct trap_frame tf={.eax=CIUKI_SYS_SECURITY,.ebx=USER,.ecx=64};
+    int32_t r=security_syscall(&tf);
+    if(!r) CHECK(!ua_read(a->p->memory,out,DATA+1024,sizeof(*out)));
+    return r;
+}
+/* fx-instacc round 5 (D2): call 101 operation 24 */
+static int32_t pins_call(struct actor *a,uint32_t action,uint32_t *count)
+{
+    as(a);
+    struct ciuki_security_path_pins in={CIUKI_SECURITY_PATH_PINS_VERSION,sizeof(in),action,0},got;
+    struct ciuki_security_args args={.version=1,.size=64,.operation=CIUKI_SECURITY_PATH_PINS,.spawn_address=DATA,
+        .output_address=DATA+1024,.output_bytes=sizeof(in)};
+    CHECK(!ua_write(a->p->memory,USER,&args,sizeof(args))); CHECK(!ua_write(a->p->memory,DATA,&in,sizeof(in)));
+    struct trap_frame tf={.eax=CIUKI_SYS_SECURITY,.ebx=USER,.ecx=64};
+    int32_t r=security_syscall(&tf);
+    if(!r) { CHECK(!ua_read(a->p->memory,&got,DATA+1024,sizeof(got))); if(count) *count=got.count; }
+    return r;
+}
+static bool zero_bytes(const void *p,size_t n){const uint8_t *b=p;for(size_t i=0;i<n;i++)if(b[i])return false;return true;}
+/* D4: a refused decision carries nothing but the decision */
+static bool decision_only(const struct ciuki_security_path_check *r)
+{ return r->result && !r->kind && r->profile_uid==CIUKI_UID_INVALID && !r->state && zero_bytes(r->object,32) && zero_bytes(r->parent,32) && !r->physical[0]; }
+static void test_path_check(void)
+{
+    kernel_file("C:/Windows/SYSTEM.CRG.0","machine hive slot");
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
+    CHECK(!vfs_stat(&t,"C:/Windows/SYSTEM.CRG.0",&e)); vfs_table_destroy(&t);
+    char alias[64]; snprintf(alias,sizeof(alias),"/Windows/%s",e.alias);
+    CHECK(e.alias[0] && strcasecmp(e.alias,"SYSTEM.CRG.0") && strncasecmp(e.alias,"SYSTEM.CR",9));   /* the name a string list misses */
+    struct security_subject *adm=path_subject(1000,2,544,545),*std=path_subject(1001,1,545,0);
+    struct ciuki_security_path_check slot=path_ask(adm,"/Windows/SYSTEM.CRG.0",CIUKI_PATH_ACCESS_REMOVE,0,0);
+    struct ciuki_security_path_check via=path_ask(adm,alias,CIUKI_PATH_ACCESS_REMOVE,0,0);
+    printf("path check: alias %s result=%d (long name result=%d)\n",alias,via.result,slot.result);
+    /* the alias resolves to the SECRET slot: refused like the long name; round 5 (D4): nothing but the decision */
+    CHECK(slot.result==-EACCES && decision_only(&slot));
+    CHECK(via.result==-EACCES && decision_only(&via));
+    via=path_ask(adm,"/windows/system.crg.0",CIUKI_PATH_ACCESS_RENAME,0,0);
+    CHECK(via.result==-EACCES && decision_only(&via));
+    /* a granted object: identity, profile, physical path (the entry names as stored) */
+    struct ciuki_security_path_check tool=path_ask(adm,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE|CIUKI_PATH_ACCESS_RENAME,0,0);
+    CHECK(tool.kind==CIUKI_PATH_KIND_FILE && !tool.result && tool.profile_uid==CIUKI_UID_INVALID && !zero_bytes(tool.object,32));
+    CHECK(!strcmp(tool.physical,"/Program Files/tool.exe"));
+    struct ciuki_security_path_check denied=path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE,0,0);
+    CHECK(denied.result==-EACCES && decision_only(&denied));
+    struct ciuki_security_path_check readable=path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_READ|CIUKI_PATH_ACCESS_EXEC,0,0);
+    CHECK(!readable.result && !memcmp(readable.object,tool.object,32) && !strcmp(readable.physical,tool.physical));
+    /* an 8.3 alias of a directory names the same physical object */
+    CHECK(!vfs_table_init(&vfs,&t,2)); CHECK(!vfs_stat(&t,"C:/Program Files",&e)); vfs_table_destroy(&t);
+    char short_tool[64]; snprintf(short_tool,sizeof(short_tool),"/%s/tool.exe",e.alias);
+    struct ciuki_security_path_check aliased=path_ask(adm,short_tool,CIUKI_PATH_ACCESS_READ,0,0);
+    printf("path check: %s -> physical %s\n",short_tool,aliased.physical);
+    CHECK(!aliased.result && !memcmp(aliased.object,tool.object,32) && !strcmp(aliased.physical,"/Program Files/tool.exe"));
+    /* a missing leaf: kind 0, its parent's identity and right, the physical path it would get */
+    struct ciuki_security_path_check dir=path_ask(adm,"/Program Files",CIUKI_PATH_ACCESS_READ,0,0);
+    struct ciuki_security_path_check fresh=path_ask(adm,"/Program Files/new.dll",CIUKI_PATH_ACCESS_REMOVE,CIUKI_PATH_ACCESS_ADD,CIUKI_SECURITY_PATH_CHECK_MISSING);
+    printf("path check: dir kind=%u result=%d physical=%s; fresh kind=%u result=%d physical=%s\n",dir.kind,dir.result,dir.physical,
+           fresh.kind,fresh.result,fresh.physical);
+    CHECK(dir.kind==CIUKI_PATH_KIND_DIRECTORY && !fresh.kind && !fresh.result && !memcmp(fresh.parent,dir.object,32));
+    CHECK(!strcmp(fresh.physical,"/Program Files/new.dll"));
+    CHECK(path_ask(adm,"/Program Files/new.dll",CIUKI_PATH_ACCESS_READ,0,0).result==-ENOENT);
+    CHECK(path_ask(std,"/Program Files/new.dll",0,CIUKI_PATH_ACCESS_ADD,CIUKI_SECURITY_PATH_CHECK_MISSING).result==-EACCES);
+    /* profiles: the owner is reported (the broker refuses another user's), secrets stay secret */
+    struct ciuki_security_path_check prof=path_ask(adm,ALICE_HOME "/private.txt",CIUKI_PATH_ACCESS_READ,0,0);
+    CHECK(prof.kind==CIUKI_PATH_KIND_FILE && prof.profile_uid==1007 && !strcmp(prof.physical,ALICE_HOME "/private.txt"));
+    CHECK(path_ask(adm,"/System/Security/secret.dat",CIUKI_PATH_ACCESS_READ,0,0).result==-EACCES);
+    CHECK(path_ask(adm,"/System/VMM.ELF",CIUKI_PATH_ACCESS_REMOVE,0,0).result==-EACCES);
+    /* a name deleted and created again elsewhere in the directory is another object */
+    kernel_file("C:/Documents/again.dat","first");
+    struct ciuki_security_path_check before=path_ask(adm,"/Documents/again.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    struct vfs_table u; CHECK(!vfs_table_init(&vfs,&u,2)); CHECK(!vfs_delete(&u,"C:/Documents/again.dat")); vfs_table_destroy(&u);
+    kernel_file("C:/Documents/spacer.dat","takes the freed allocation first");
+    kernel_file("C:/Documents/again.dat","first");
+    struct ciuki_security_path_check after=path_ask(adm,"/Documents/again.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    CHECK(before.kind==1 && after.kind==1 && memcmp(before.object,after.object,32));
+
+    /* ---- fx-instacc round 5 (D2): restart pins --------------------------------------- */
+    uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    /* immediate allocation reuse with the creation stamp restored: FAT gives the same identity back; the
+     * touched set still tells the replacement (the slot was removed since the volume was mounted) */
+    kernel_file("C:/Documents/reuse.dat","original");
+    CHECK(!sys_info_set(&admin,"/Documents/reuse.dat",CIUKI_FILE_INFO_CREATED,0));
+    struct ciuki_security_path_check original=path_ask(adm,"/Documents/reuse.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    CHECK(!original.result && !(original.state&CIUKI_PATH_STATE_OBJECT_TOUCHED) && !(original.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/reuse.dat",0,0));
+    kernel_file("C:/Documents/reuse.dat","replacement data");
+    CHECK(!sys_info_set(&admin,"/Documents/reuse.dat",CIUKI_FILE_INFO_CREATED,0));
+    struct ciuki_security_path_check reused=path_ask(adm,"/Documents/reuse.dat",CIUKI_PATH_ACCESS_READ,0,0);
+    int same_identity=!memcmp(original.object,reused.object,32);
+    printf("path check: delete and create again with the creation stamp restored: identity %s, touched=%u\n",
+           same_identity?"reproduced":"changed",(reused.state&CIUKI_PATH_STATE_OBJECT_TOUCHED)!=0);
+    CHECK(!reused.result && (reused.state&CIUKI_PATH_STATE_OBJECT_TOUCHED));
+    /* a pinned object: every caller but REGISTRY is fenced (native, Win32, legacy table); REGISTRY's change releases it */
+    kernel_file("C:/Documents/pinned.dat","bound");
+    struct ciuki_security_path_check pin=path_ask(adm,"/Documents/pinned.dat",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT);
+    CHECK(!pin.result && !(pin.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    struct ciuki_security_path_check again=path_ask(adm,"/Documents/pinned.dat",0,0,0);
+    CHECK(!again.result && (again.state&CIUKI_PATH_STATE_OBJECT_PINNED) && (again.state&CIUKI_PATH_STATE_PARENT_PINNED) &&
+          !memcmp(again.object,pin.object,32));
+    CHECK(sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/pinned.dat",0,0)==-EBUSY);
+    CHECK(sys_rename(&admin,"/Documents/pinned.dat","/Documents/moved.dat")==-EBUSY);
+    CHECK(sys_rename(&admin,"/Documents/again.dat","/Documents/pinned.dat")==-EBUSY);   /* replacing it is refused too */
+    CHECK(w32(&admin,W32_F_DELETE,"C:\\Documents\\pinned.dat",0,0,0)!=0);
+    as(&admin); CHECK(!vfs_table_init(&vfs,&u,2)); CHECK(vfs_delete(&u,"C:/Documents/pinned.dat")!=0); vfs_table_destroy(&u);
+    CHECK(kernel_exists("C:/Documents/pinned.dat") && kernel_size("C:/Documents/pinned.dat")==5);
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/pdir",0777,0));             /* a pinned (empty) directory stays too */
+    CHECK(!path_ask(adm,"/Documents/pdir",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/pdir",0,0)==-EBUSY);
+    /* the marking generation: what the broker does not mark again is released */
+    kernel_file("C:/Documents/kept.dat","kept");
+    CHECK(!path_ask(adm,"/Documents/kept.dat",CIUKI_PATH_ACCESS_READ,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    uint32_t held=0;
+    CHECK(pins_call(&admin,CIUKI_SECURITY_PATH_PINS_BEGIN,&held)==-EPERM);   /* REGISTRY only */
+    systemp.p->subject->role=saved; CHECK(pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held)==-EPERM);
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held) && held==4);   /* pinned.dat, Documents, pdir, kept.dat */
+    CHECK(!path_ask(adm,"/Documents/pinned.dat",0,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT).result);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && held==2);
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/kept.dat",0,0));            /* released */
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/pdir",0,0));
+    CHECK(sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/pinned.dat",0,0)==-EBUSY);   /* still marked */
+    /* REGISTRY may change it, and that change releases the pin */
+    CHECK(!sys_rename(&systemp,"/Documents/pinned.dat","/Documents/applied.dat"));
+    struct ciuki_security_path_check moved=path_ask(adm,"/Documents/applied.dat",0,0,0);
+    CHECK(!moved.result && !(moved.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/applied.dat",0,0));
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held));CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && !held);
+    /* a refused check pins nothing */
+    CHECK(path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result==-EACCES);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held) && !held);
+
+    /* ---- fx-instacc round 6 (third review, items 1 and 3) ------------------------------------ */
+    const uint32_t missing_pins=CIUKI_SECURITY_PATH_CHECK_MISSING|CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT;
+    /* item 1: an absent rename destination (the broker's MISSING|PIN|PIN_PARENT): nothing to pin for the object,
+     * its directory pinned (round 5: EINVAL, the WININIT line refused) */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/r6",0777,0));
+    struct ciuki_security_path_check dest=path_ask(adm,"/Documents/r6/new.dat",CIUKI_PATH_ACCESS_REMOVE,CIUKI_PATH_ACCESS_ADD,missing_pins);
+    printf("path check round 6: absent destination with PIN|PIN_PARENT result=%d kind=%u\n",dest.result,dest.kind);
+    CHECK(!dest.result && !dest.kind && !strcmp(dest.physical,"/Documents/r6/new.dat"));
+    struct ciuki_security_path_check probe=path_ask(adm,"/Documents/r6/new.dat",0,0,CIUKI_SECURITY_PATH_CHECK_MISSING);
+    CHECK(!probe.result && (probe.state&CIUKI_PATH_STATE_PARENT_PINNED) && !(probe.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    CHECK(sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/r6",0,0)==-EBUSY);           /* the destination's directory stays */
+    /* item 1: a recovery source already removed (an interrupted move: REGISTRY's own change took it, and its pin) */
+    kernel_file("C:/Documents/r6/src.dat","source");
+    CHECK(!path_ask(adm,"/Documents/r6/src.dat",CIUKI_PATH_ACCESS_RENAME,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/Documents/r6/src.dat",0,0));
+    struct ciuki_security_path_check gone=path_ask(adm,"/Documents/r6/src.dat",0,0,CIUKI_SECURITY_PATH_CHECK_MISSING|CIUKI_SECURITY_PATH_CHECK_PIN);
+    printf("path check round 6: removed recovery source with MISSING|PIN result=%d kind=%u\n",gone.result,gone.kind);
+    CHECK(!gone.result && !gone.kind);
+    /* item 3: the pins of one check, both or neither. The table is filled to exactly one free entry. */
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held));CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && !held);
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/fill",0777,0));
+    for(unsigned i=0;i+1<CIUKI_PATH_PINS_MAX;i++){
+        char host[64],native[64]; snprintf(host,sizeof(host),"C:/Documents/fill/F%03u.DAT",i); snprintf(native,sizeof(native),"/Documents/fill/F%03u.DAT",i);
+        kernel_file(host,"x"); CHECK(!path_ask(adm,native,CIUKI_PATH_ACCESS_READ,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    }
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held) && held==CIUKI_PATH_PINS_MAX-1);
+    kernel_file("C:/Documents/r6/two.dat","two");                              /* its directory is unpinned now */
+    struct ciuki_security_path_check full=path_ask(adm,"/Documents/r6/two.dat",CIUKI_PATH_ACCESS_REMOVE,0,
+                                                   CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT);
+    uint32_t pins_now=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now));
+    printf("path check round 6: object and parent with one free entry result=%d, pins %u -> %u\n",full.result,held,pins_now);
+    CHECK(full.result==-ENOSPC && decision_only(&full) && pins_now==held);          /* round 5: the object kept the last entry */
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/r6/two.dat",0,0));          /* not fenced */
+    /* the last entry still serves a check that needs one: an absent leaf's directory */
+    CHECK(!path_ask(adm,"/Documents/r6/none.dat",0,CIUKI_PATH_ACCESS_ADD,missing_pins).result);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now) && pins_now==CIUKI_PATH_PINS_MAX);
+    CHECK(path_ask(adm,"/Documents/fill",0,0,CIUKI_SECURITY_PATH_CHECK_PIN).result==-ENOSPC);   /* full: refused, nothing changed */
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now) && pins_now==CIUKI_PATH_PINS_MAX);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && !held);   /* released: the tree is cleaned up */
+    for(unsigned i=0;i+1<CIUKI_PATH_PINS_MAX;i++){
+        char native[64]; snprintf(native,sizeof(native),"/Documents/fill/F%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,native,0,0));
+    }
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/fill",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/r6",0,0));
+    systemp.p->subject->role=saved;
+
+    /* the call: REGISTRY (a SYSTEM process with that role) only; malformed records refused */
+    struct ciuki_security_path_check in; memset(&in,0,sizeof(in)); in.version=CIUKI_SECURITY_PATH_CHECK_VERSION; in.size=sizeof(in);
+    in.access=CIUKI_PATH_ACCESS_REMOVE; in.uid=1000; in.group_count=2; in.groups[0]=544; in.groups[1]=545; snprintf(in.path,sizeof(in.path),"%s",alias);
+    struct ciuki_security_path_check got;
+    CHECK(path_call(&admin,&in,&got)==-EPERM);                  /* an administrator's own process */
+    CHECK(path_call(&systemp,&in,&got)==-EPERM);                /* SYSTEM without the REGISTRY role */
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    CHECK(!path_call(&systemp,&in,&got) && got.result==-EACCES && decision_only(&got));
+    struct ciuki_security_path_check ok=in; snprintf(ok.path,sizeof(ok.path),"/Program Files/tool.exe");
+    CHECK(!path_call(&systemp,&ok,&got) && !got.result && !strcmp(got.physical,"/Program Files/tool.exe") && !memcmp(got.object,tool.object,32));
+    struct ciuki_security_path_check bad=in; bad.version=1; CHECK(path_call(&systemp,&bad,&got)==-EOPNOTSUPP);   /* round 4's record */
+    bad=in; bad.path[0]='W'; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);           /* relative */
+    bad=in; bad.uid=0; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);                /* never as SYSTEM */
+    bad=in; bad.groups[5]=7; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);          /* unused group entry */
+    bad=in; bad.result=-1; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);            /* output fields zero */
+    bad=in; bad.state=1; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);
+    bad=in; bad.physical[3]='x'; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);
+    bad=in; bad.flags=8; CHECK(path_call(&systemp,&bad,&got)==-EINVAL);              /* unknown flag */
+    bad=in; memset(bad.path,'a',sizeof(bad.path)); CHECK(path_call(&systemp,&bad,&got)==-EINVAL);   /* no NUL */
+    systemp.p->subject->role=saved;
+    kfree(adm); kfree(std);
+    puts("H04 fx-instacc path check: an 8.3 alias of SYSTEM.CRG.0 refused with nothing but the decision, program files by role, "
+         "physical paths (aliases resolved), a missing leaf with its parent, profile owner reported, a recreated name is another object PASS");
+    puts("H04 fx-instacc round 5 restart pins: delete-and-create with the stamp restored marked touched, a pinned object fenced for "
+         "native/Win32/legacy callers and its directory kept, marking generations release unmarked pins, REGISTRY's own change "
+         "releases its pin, a refused check pins nothing, REGISTRY role only PASS");
+    puts("H04 fx-instacc round 6 restart pins: an absent destination pins its directory only, a removed recovery source "
+         "is answered absent, one check's pins all or none with one free entry (ENOSPC, nothing installed) PASS");
+}
 int main(int argc,char **argv)
 {
     /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
@@ -686,6 +917,7 @@ int main(int argc,char **argv)
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
+    test_path_check();   /* fx-instacc round 4 */
     }
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote,&member};
     for(unsigned i=0;i<7;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

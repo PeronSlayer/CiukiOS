@@ -19,34 +19,14 @@ static int process_string(uint32_t va, char *out, unsigned cap) {
   }
   return -ENAMETOOLONG;
 }
-static int joined(struct process *p, const char *dir, unsigned n,
-                  const char *name, char *resolved, struct ciuki_file *file) {
-  if (n + strlen(name) + 2 >= FS_PATH_BYTES)
-    return -ENAMETOOLONG;
-  memcpy(resolved, dir, n);
-  if (n && resolved[n - 1] != '/' && resolved[n - 1] != '\\')
-    resolved[n++] = '\\';
-  memcpy(resolved + n, name, strlen(name) + 1);
-  return w32_loader_exec_open(p, resolved, file); /* fx-dllcache2 */
-}
-/* PATH is part of the ACP environment; image/loader path records are UTF-8.
- * Mapping: Microsoft CP1252 table, Unicode vendor mapping dated 1998-04-15. */
+/* fx-instacc round 4 (finding 4): the search order and the ACP conversion
+ * of PATH live in src/shared/w32_image_search.h, shared with kernel32's
+ * module token and the REGISTRY broker's restart journals (which bind the
+ * image a RunOnce launch opens). Unchanged order and errors. */
+#define W32_IMAGE_PATH_BYTES FS_PATH_BYTES
+#include "../../../shared/w32_image_search.h"
 static int ansi_utf8(const char *text,unsigned n,char *out,unsigned cap) {
-  static const uint16_t specials[32]={
-    0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,
-    0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,
-    0x90,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,
-    0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
-  unsigned at=0;
-  for (unsigned i=0;i<n;i++) {
-    unsigned c=(uint8_t)text[i];if(c>=128&&c<160)c=specials[c-128];
-    unsigned take=c<128 ? 1 : c<2048 ? 2 : 3;
-    if(at+take>=cap)return -ENAMETOOLONG;
-    if(take==3)out[at++]=(char)(0xe0|(c>>12));
-    if(take>=2)out[at++]=(char)((take==2 ? 0xc0 : 0x80)|((c>>6)&(take==2 ? 31 : 63)));
-    out[at++]=(char)(take==1 ? c : 0x80|(c&63));
-  }
-  out[at]=0;return 0;
+  return w32_acp_utf8(text,n,out,cap);
 }
 /* fx-installcompat: the image a search found is named by its fully
  * qualified drive path, completed in the parent's context where the search
@@ -81,79 +61,45 @@ static void qualified_image(struct process *p, char *resolved) {
   w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
 }
 static int executable(struct process *p, const char *image, const char *env,
-                      char *resolved, struct ciuki_file *file) {
-  char name[FS_PATH_BYTES];
-  unsigned n = (unsigned)strlen(image);
-  if (!n || n >= sizeof(name))
-    return -ENOENT;
-  memcpy(name, image, n + 1);
-  bool explicit = false, ext = false;
-  for (unsigned i = 0; i < n; i++) {
-    if (name[i] == '/' || name[i] == '\\' || name[i] == ':') {
-      explicit = true;
-      ext = false;
-    }
-    if (name[i] == '.')
-      ext = true;
-  }
+                      char *resolved, struct ciuki_file *file, bool exact) {
   /* fx-inst-engines: a CiukiOS native program ("/Programs/ciuknote", the
    * builtin namespace of qualified_image, a single leading slash) has no
    * extension. The file associations name them (apps/w32srv/defaults.c:
    * txtfile "/Programs/ciuknote" "%1"), so ShellExecute of a readme from a
    * Win32 setup reaches here; the name as given is tried before the Windows
-   * rule's ".exe", which would name a file that does not exist. */
-  if (!ext && name[0] == '/' && name[1] != '/' && name[1] != '\\') {
-    memcpy(resolved, name, n + 1);
-    int e = w32_loader_exec_open(p, name, file);
-    if (e != -ENOENT && e != -ENOTDIR)
-      return e;
-  }
-  if (!ext) {
-    if (n + 4 >= sizeof(name))
-      return -ENAMETOOLONG;
-    memcpy(name + n, ".exe", 5);
-  }
-  if (explicit) {
-    memcpy(resolved, name, strlen(name) + 1);
-    return w32_loader_exec_open(p, name, file);
-  }
-  const char *exe = p->w32_source_name;
-  unsigned last = 0;
-  for (unsigned i = 0; exe[i]; i++)
-    if (exe[i] == '/' || exe[i] == '\\')
-      last = i + 1;
-  int e = -ENOENT;
-  if (last)
-    e = joined(p, exe, last, name, resolved, file);
-  if (e != -ENOENT && e != -ENOTDIR)
-    return e;
-  if ((e = joined(p, "", 0, name, resolved, file)) != -ENOENT && e != -ENOTDIR)
-    return e;
-  const char *dirs[] = {"C:\\WINDOWS\\SYSTEM", "C:\\WINDOWS"};
-  for (unsigned i = 0; i < 2; i++) {
-    e = joined(p, dirs[i], (unsigned)strlen(dirs[i]), name, resolved, file);
-    if (e != -ENOENT && e != -ENOTDIR)
-      return e;
-  }
+   * rule's ".exe", which would name a file that does not exist. The
+   * application directory is the parent's image directory, then the
+   * parent's current directory, the Windows directories and PATH. */
+  const char *path = 0;
   for (const char *v = env; *v; v += strlen(v) + 1)
     if ((v[0] == 'P' || v[0] == 'p') && (v[1] == 'A' || v[1] == 'a') &&
         (v[2] == 'T' || v[2] == 't') && (v[3] == 'H' || v[3] == 'h') &&
         v[4] == '=') {
-      const char *q = v + 5;
-      while (*q) {
-        const char *start = q;
-        while (*q && *q != ';')
-          q++;
-        char directory[FS_PATH_BYTES];
-        e=ansi_utf8(start,(unsigned)(q-start),directory,FS_PATH_BYTES);
-        if (!e) e=joined(p,directory,(unsigned)strlen(directory),name,resolved,file);
-        if (e != -ENOENT && e != -ENOTDIR)
-          return e;
-        if (*q)
-          q++;
-      }
+      path = v + 5;
       break;
     }
+  struct w32_image_search *search = w32_alloc(sizeof(*search));
+  if (!search)
+    return -ENOMEM;
+  /* fx-instacc round 5 (D9): lpApplicationName (kernel32's
+   * W32_SPAWN_EXPLICIT_IMAGE) names the image exactly: no default extension,
+   * no search; a relative name opens in the caller's current directory. */
+  int e = exact ? w32_image_begin_exact(search, image)
+                : w32_image_begin(search, image, p->w32_source_name, path);
+  if (e) {
+    w32_free(search, sizeof(*search));
+    return e;
+  }
+  e = -ENOENT;
+  for (;;) {
+    int r = w32_image_next(search, resolved, FS_PATH_BYTES);
+    if (r < 0) { e = r; break; }
+    if (!r) break;
+    e = w32_loader_exec_open(p, resolved, file); /* fx-dllcache2 */
+    if (e != -ENOENT && e != -ENOTDIR)
+      break;
+  }
+  w32_free(search, sizeof(*search));
   return e;
 }
 /* fx-inst-engines: the arguments of a native (ELF) child started through
@@ -276,6 +222,50 @@ static int dos_shell(struct process *p, const char *image, const char *env,
   memcpy(resolved, name, strlen(name) + 1);
   return w32_loader_exec_open(p, W32_DOS_AGENT, file);
 }
+/* fx-instacc round 6 (third review, item 9): lpApplicationName names one
+ * file exactly ("The function will not use the search path", Microsoft
+ * Learn CreateProcessA; Wine 10.0 kernelbase CreateProcessInternalW passes
+ * a non-NULL app_name through without get_file_name). The virtual
+ * interpreter stands in only for the interpreter's own documented
+ * identity, which has no native file on CiukiOS: Windows 98's
+ * C:\WINDOWS\COMMAND.COM and the COMSPEC CiukiOS publishes to Win32
+ * programs, C:\WINDOWS\COMMAND\COMMAND.COM (spawn.c credential_environment,
+ * sdk/win32/services/start.c). The name is completed in the caller's
+ * current directory first; any other explicit name keeps its open error
+ * (C:\missing\COMMAND.COM: error 2, never the DOS agent). */
+static bool canonical_interpreter(struct process *p, const char *image) {
+  static const char *const names[] = {"C:\\WINDOWS\\COMMAND.COM",
+                                      "C:\\WINDOWS\\COMMAND\\COMMAND.COM"};
+  char *native = w32_alloc(CIUKI_PATH_MAX + FS_PATH_BYTES);
+  if (!native)
+    return false;
+  char *full = native + CIUKI_PATH_MAX;
+  const char *name = image;
+  bool ok = false;
+  if (!(((image[0] | 32) >= 'a' && (image[0] | 32) <= 'z') && image[1] == ':' &&
+        (image[2] == '\\' || image[2] == '/'))) {
+    if (w32_native_path(p, image, native, full) || !full[0])
+      goto done;
+    name = full;
+  }
+  for (unsigned i = 0; i < sizeof(names) / sizeof(*names) && !ok; i++) {
+    const char *a = name, *b = names[i];
+    for (;; a++, b++) {
+      char x = *a == '/' ? '\\' : *a, y = *b;
+      if (x >= 'a' && x <= 'z')
+        x = (char)(x - 'a' + 'A');
+      if (x != y)
+        break;
+      if (!x) {
+        ok = true;
+        break;
+      }
+    }
+  }
+done:
+  w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
+  return ok;
+}
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
   uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
@@ -319,10 +309,12 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = copy_from_user(env, a->environment, a->environment_bytes);
   if (!err && (env[a->environment_bytes - 1] || env[a->environment_bytes - 2]))
     err = -EINVAL;
+  bool explicit_image = (a->handle_flags & W32_SPAWN_EXPLICIT_IMAGE) != 0;
   if (!err)
-    err = executable(t->process, image, env, resolved, &file);
+    err = executable(t->process, image, env, resolved, &file, explicit_image);
   bool shell = false;
-  if (err == -ENOENT && w32_dos_shell_name(image)) {
+  if (err == -ENOENT && w32_dos_shell_name(image) &&
+      (!explicit_image || canonical_interpreter(t->process, image))) {
     shell = true;
     err = dos_shell(t->process, image, env, resolved, &file);
   }

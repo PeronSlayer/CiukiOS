@@ -397,14 +397,14 @@ static void session(void)
  * session. shellaudit.exe leaves a WININIT.INI [rename], HKLM RunOnce and RunOnceEx; on
  * H1 the unsecured store processes them (wininit/runonceex above; test_shellreboot.py
  * drives ws_restart_* directly). In a logon session w32srv is session_only
- * (apps/w32srv/security_io.c) and sec-k06 (abf4195a4) turned the v1 pass off
- * (restart.c ws_restart_pending 0, ws_restart_begin 120), while the schema-2 journals that
- * docs/design/user-security-contract.md "Restart journals and deferred work" puts in its
- * place (apps/registry/restart.c rj_*) have no producer and no consumer (rj_open is never
- * called). The desktop's boot check (W32R_SHUTDOWN_POLL flags 1, win32_restart.c
- * desk_restart_idle_result) therefore gets disposition 0 and never begins: the serial
- * capture has no "[win32] restart begin flags=2". This pins that chain on the production
- * code; the session half changes with the lead's decision (build/codex/instacc-report.md). */
+ * (apps/w32srv/security_io.c) and keeps no v1 pass (sec-k06, abf4195a4: ws_restart_pending
+ * 0, ws_restart_begin 120): contract A1-8 forbids a session's w32srv to write or replay
+ * machine work. Round 2 (lead decision 1 (a)): the REGISTRY service's owned journals
+ * process that restart (apps/registry/restart_work.c; the desktop asks them directly,
+ * win32_restart.c DESK_RESTART_JOURNAL); end to end in
+ * tests/host/security/restart_work_test.c "session" (test_shell.py
+ * test_restart_of_a_secured_session_is_processed). This pins that the session w32srv
+ * itself still refuses, and the unsecured store's pass for comparison. */
 static unsigned restart_launches;
 static int restart_launch(void *o,const char *cmd){(void)o;printf("TRACE launch %s\n",cmd);return (int)(80+restart_launches++);}
 static int nobody(void *o,uint32_t pid){(void)o;(void)pid;return 0;}
@@ -428,7 +428,7 @@ static void secured(void)
     assert(ws_restart_phase(shell)==W32R_RESTART_IDLE&&!restart_launches);
     assert(desktop_call(NULL,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,2,&r,NULL,0)==120);   /* ERROR_CALL_NOT_IMPLEMENTED */
     assert(present("WININIT.INI")&&present("OLD.TMP")&&present("NEW.TMP")&&!present("FINAL.DAT"));
-    puts("PASS secured session: boot check disposition 0, no restart begin, WININIT.INI and RunOnce left unprocessed (sec-k06 v1 gate, schema-2 journal unwired)");
+    puts("PASS secured session w32srv: no v1 pass (disposition 0, BEGIN 120, inputs untouched); the journals process it (restart_work_test.c)");
     /* The same inputs on the unsecured store H1 runs: the boot check begins the pass. */
     server.session_only=0;
     assert(!idle_poll(&r)&&r.disposition==1);

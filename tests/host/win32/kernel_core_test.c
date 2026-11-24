@@ -862,6 +862,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
+    if(!strcmp(path,"/fixture"))return -ENOENT;   /* fx-instacc round 5 (D9): no extension-less twin */
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
@@ -1174,9 +1175,27 @@ static void test_advpack_process_flags(struct proc_thread *parent)
             CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
             proc_discard(child);
         }
+        /* fx-instacc round 5 (D9): lpApplicationName (W32_SPAWN_EXPLICIT_IMAGE): the name exactly, completed in the
+         * current directory; no default extension ("This parameter must include the file name extension"). */
+        {
+            const char noext[]="fixture",noext_command[]="fixture /x";
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,noext,sizeof(noext)));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1280,noext_command,sizeof(noext_command)));
+            struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+            CHECK(!w32_process_call(parent,&a) && a.error==2 && !a.pid);   /* searched, ".exe" appended: it would start */
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,bare,sizeof(bare)));
+            struct ciuki_w32_spawn_args b={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+            CHECK(!w32_process_call(parent,&b) && !b.error && b.pid);      /* the current directory completes it */
+            struct process *child=proc_find(b.pid);CHECK(child);
+            CHECK(!w32_handle_close(parent->process,b.process_handle) && !w32_handle_close(parent->process,b.thread_handle));
+            proc_discard(child);
+        }
         native_path_root=false;
         memcpy(parent->process->w32_source_name,saved_source,sizeof(saved_source));
         puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
+        puts("PASS fx-instacc round 5 CreateProcess lpApplicationName: exact name in the current directory, no default extension, no search");
     }
     /* fx-inst-engines: CreateProcess of a native program, as ShellExecute runs the txtfile association
      * ("/Programs/ciuknote" "%1") for a setup's readme. The name is tried as given (the Windows ".exe" rule named
@@ -1243,6 +1262,30 @@ static void test_advpack_process_flags(struct proc_thread *parent)
             .environment=scratch.address+2048,.environment_bytes=sizeof(shell_env)};
         CHECK(!w32_process_call(parent,&a) && a.error==2 && !a.pid);
         puts("PASS fx-dosfromwin CreateProcess: .BAT and COMMAND.COM (bare via COMSPEC, explicit) start the DOS agent, other missing names stay error 2");
+        /* fx-instacc round 6 (third review, item 9): lpApplicationName (W32_SPAWN_EXPLICIT_IMAGE) names one file;
+         * the virtual interpreter stands in only for its documented identity (Windows 98's C:\WINDOWS\COMMAND.COM,
+         * the COMSPEC CiukiOS publishes), never for another missing COMMAND.COM (round 5 started the DOS agent). */
+        static const struct { const char *image; uint32_t error; } explicit_runs[]={
+            {"C:\\missing\\COMMAND.COM",2},{"command.com",2},{"C:\\WINDOWS\\SYSTEM\\command.com",2},
+            {"C:\\WINDOWS\\COMMAND.COM",0},{"c:/windows/command/command.com",0}};
+        for(unsigned i=0;i<ARRAY_SIZE(explicit_runs);i++){
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,explicit_runs[i].image,(uint32_t)strlen(explicit_runs[i].image)+1));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1280,"command.com /c x.bat",sizeof("command.com /c x.bat")));
+            struct ciuki_w32_spawn_args e={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+2048,.environment_bytes=sizeof(shell_env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+            CHECK(!w32_process_call(parent,&e));
+            printf("explicit CreateProcess %s: error %u pid %u\n",explicit_runs[i].image,e.error,e.pid);
+            if(explicit_runs[i].error){CHECK(e.error==explicit_runs[i].error && !e.pid);continue;}
+            CHECK(!e.error && e.pid);
+            struct process *child=proc_find(e.pid);CHECK(child && child->personality==PROC_WIN32);
+            uint32_t parameters;struct ciuki_w32_parameters p;char got[160]={0};
+            CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
+            CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
+            CHECK(!ua_read(child->memory,got,p.image_path,sizeof(W32_DOS_AGENT)) && !strcmp(got,W32_DOS_AGENT));
+            CHECK(!w32_handle_close(parent->process,e.process_handle) && !w32_handle_close(parent->process,e.thread_handle));
+            proc_discard(child);
+        }
+        puts("PASS fx-instacc round 6 CreateProcess lpApplicationName: a missing COMMAND.COM elsewhere is error 2, the interpreter's own identity starts the DOS agent");
     }
     /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors: the parent's
      * descriptors 5 and 6 become the child's 1 and 2; 0 keeps the default. */

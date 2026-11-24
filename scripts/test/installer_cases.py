@@ -274,8 +274,8 @@ def restart_case(family):
                   r'^\[console\] \[win32\] restart complete value=0$'],
          'fail': [r'^\[user \d+\] \[win32\] restart (?:begin|end) result=',
                   r'^\[console\] \[win32\] restart (?:failed|runonce launch-failed|runonce watchdog) value='],
-         'note': 'after the second boot the desktop finds WININIT.INI and the RunOnce queues and processes them (apps/desktop/win32_restart.c, apps/w32srv/restart.c): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). '
-                 'Writers (fx-betacases round 2): w32srv ws_log -> DEBUG_WRITE "[user N] [win32] restart begin flags=%x" and "... restart complete handed=%u"; '
+         'note': 'after the second boot the REGISTRY service\'s boot step applies the WININIT.INI [rename] the restart admitted (apps/registry/restart_work.c, machine.v2) and the desktop replays the journalled RunOnce work (apps/desktop/win32_restart.c, RB_RESTART_NEXT): HKLM RunOnce (ONCE.EXE) before RunOnceEx (EX.EXE); three values are handed out (the RunOnceEx `dll|function` value is consumed without a process: two starts). '
+                 'Writers (fx-instacc round 2): the desktop\'s journal records (win32_native.c journal_record, desk_diag_record) -> DEBUG_WRITE "[user N] [win32] restart begin flags=%x" and "... restart complete handed=%u" (an unsecured w32srv writes the same through ws_log); '
                  'the desktop restart_record (win32_native.c) -> stderr "[console] [win32] restart complete|failed value=%u" (value is the error, 0 on success); '
                  'the children are kernel "[win32] start pid=" records'},
         {'name': 'restart-settle', 'check': 'restart', 'settle': 10, 'note': 'the two children write child.done and exit'}]
@@ -298,6 +298,9 @@ def restart_case(family):
               'step are the w32srv/desktop records with the envelope each writer gets (tests/host/test_wait_records.py).'))
 
 
+PROGMAN_LOG = 'C:\\WINDOWS\\Profiles\\CiukiUser\\AppData\\Local\\Temp\\SHELLAUD.LOG'
+
+
 def progman_case(family):
     """acc-installer-progman: the DDEML conversation of an installer with Program Manager."""
     return authored_case(
@@ -310,13 +313,16 @@ def progman_case(family):
                           r'^\[user \d+\] \[win32\] progman op=AddItem group=Ciuki Audit item=Audit Item\b'],
                  'fail': [r'^\[user \d+\] \[win32\] progman op=(?:CreateGroup|AddItem) (?:group=.* )?(?:item=.* )?result=(?!ok)']}],
         title='Program Manager DDE: an installer creates a group and an item over DDEML; the Start menu folder and its link exist',
-        disk={'files': [{'path': 'C:\\WINDOWS\\TEMP\\SHELLAUD.LOG'}],
+        # fx-cxaccfix2 (docs/validation/fx-cxaccfix2.md): the log is in CiukiUser's private Temp; an offline reader
+        # has no session to resolve WINDOWS\TEMP, so the canonical profile spelling is named.
+        disk={'files': [{'path': PROGMAN_LOG}],
               'menu_link_target': 'ONCE.EXE',
               'registry_present': [r'^HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CiukiShellAudit$'],
-              'text_absent': [{'path': 'C:\\WINDOWS\\TEMP\\SHELLAUD.LOG', 'pattern': r'^progman_(?:init|connect|create|additem|groups_listed)=(?!1\r?$)'}]},
+              'text_absent': [{'path': PROGMAN_LOG, 'pattern': r'^progman_(?:init|connect|create|additem|groups_listed)=(?!1\r?$)'}]},
         note=('shellaudit.exe progman: DdeConnect(PROGMAN, PROGMAN), [CreateGroup(Ciuki Audit)], [AddItem(C:\\WINDOWS\\TEMP\\ONCE.EXE,Audit Item)] '
               'and the Groups request over DDEML (Platform SDK Command-String Interface; KB Q138800); the group is a Start menu folder '
-              '(Resource Kit chapter 25) holding Audit Item.lnk whose target is ONCE.EXE.'))
+              '(Resource Kit chapter 25) holding Audit Item.lnk whose target is ONCE.EXE. The native-layout disk check names '
+              "CiukiUser's private Temp log by its canonical profile spelling; offline WINDOWS/TEMP has no session context (fx-cxaccfix2)."))
 
 
 def compat_case(family, mode, title, entry='COMPAT.EXE', extra_files=(), middle=(), argument=''):

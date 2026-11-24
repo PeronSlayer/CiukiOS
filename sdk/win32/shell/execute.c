@@ -387,7 +387,10 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   if(!e && handled==1)a->instance=(HANDLE)(uintptr_t)33;
   if(!e && !handled){
     struct shell_startup s={.size=sizeof(s),.flags=1,.show=(uint16_t)a->show};struct shell_process p={0};
-    BOOL started=CreateProcessA(exe,command,0,0,0,0,0,a->directory,&s,&p);
+    /* fx-instacc round 5 (D9): the command's own first token is searched
+     * (lpApplicationName NULL), as Wine's SHELL_ExecuteW does; a non-NULL
+     * lpApplicationName is no longer searched by kernel32. */
+    BOOL started=CreateProcessA(0,command,0,0,0,0,0,a->directory,&s,&p);
     if(!started){
       e=GetLastError();
       if((e==2 || e==3) && base(file)==file && !w32_strcmp(exe,file) && !w32_stricmp(verb,"open")){
@@ -395,7 +398,7 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
         if(!lookup){
           char *environment=0;e=command_for(target,verb,a->parameters,exe,command);
           if(!e)e=app_environment(extra,&environment);
-          if(!e){started=CreateProcessA(exe,command,0,0,0,0,environment,a->directory,&s,&p);if(!started)e=GetLastError();}
+          if(!e){started=CreateProcessA(0,command,0,0,0,0,environment,a->directory,&s,&p);if(!started)e=GetLastError();}
           shell_free(environment);
         }else if(lookup!=2)e=lookup;
       }

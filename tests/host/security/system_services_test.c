@@ -1203,9 +1203,13 @@ static void h13_native(void)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13
      * UPDATE); policy_census.check_unknown_probes rejects a served number. */
-    static const uint32_t unknown_101[] = {0, 23, 64, 255, 0xffffffffu};   /* 19..21: fx-sshcmd REMOTE session; 22: fx-xf5 SERVICE_FILE */
+    static const uint32_t unknown_101[] = {0, 25, 64, 255, 0xffffffffu};   /* 19..21: fx-sshcmd REMOTE session; 22: fx-xf5 SERVICE_FILE; 23: fx-instacc PATH_CHECK; 24: PATH_PINS */
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
+    /* fx-instacc round 4: 23 (PATH_CHECK) is the REGISTRY service's alone. */
+    H13_REFUSED(&alice, "path check (REGISTRY only)", h13_security(&alice, CIUKI_SECURITY_PATH_CHECK, 0, 0), -EPERM, -EPERM);
+    /* fx-instacc round 5: 24 (PATH_PINS) too. */
+    H13_REFUSED(&alice, "path pins (REGISTRY only)", h13_security(&alice, CIUKI_SECURITY_PATH_PINS, 0, 0), -EPERM, -EPERM);
     /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */
     H13_REFUSED(&alice, "remote session spawn", h13_security(&alice, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&admin, "remote session spawn", h13_security(&admin, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);

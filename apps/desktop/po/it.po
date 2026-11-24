@@ -4308,6 +4308,38 @@ msgid "Setup wants to restart CiukiOS. CiukiOS will close all Windows programs a
 msgstr "Il programma di installazione deve riavviare CiukiOS. CiukiOS chiuderà tutti i programmi Windows e completerà l'installazione."
 
 #: apps/desktop/win32_native.c
+msgid "Some changes made by a Setup program need an administrator. They stay pending until an administrator approves them."
+msgstr "Alcune modifiche di un programma di installazione richiedono un amministratore. Restano in sospeso finché un amministratore non le approva."
+
+#: apps/desktop/win32_native.c
+msgid "Changes made by a Setup program are waiting for an administrator's approval.\n\nApprove them now? CiukiOS completes them the next time it restarts."
+msgstr "Alcune modifiche di un programma di installazione attendono l'approvazione di un amministratore.\n\nApprovarle ora? CiukiOS le completerà al prossimo riavvio."
+
+#: apps/desktop/win32_native.c
+msgid "Installation changes could not be approved"
+msgstr "Impossibile approvare le modifiche dell'installazione"
+
+#: apps/desktop/win32_native.c
+msgid "The changes were approved. CiukiOS completes them the next time it restarts."
+msgstr "Le modifiche sono state approvate. CiukiOS le completerà al prossimo riavvio."
+
+#: apps/desktop/win32_native.c
+msgid "A program that Setup scheduled for the restart was started, but CiukiOS could not record whether it finished.\n\nDid %s finish?\n\nNo runs it again. Later asks again at your next logon."
+msgstr "Un programma pianificato dall'installazione per il riavvio è stato avviato, ma CiukiOS non ha potuto registrare se è terminato.\n\n%s è terminato?\n\nNo lo esegue di nuovo. Più tardi lo chiede di nuovo al prossimo accesso."
+
+#: apps/desktop/win32_native.c
+msgid "the program"
+msgstr "Il programma"
+
+#: apps/desktop/win32_native.c
+msgid "The answer could not be recorded"
+msgstr "Impossibile registrare la risposta"
+
+#: apps/desktop/shell.c
+msgid "&Later"
+msgstr "&Più tardi"
+
+#: apps/desktop/win32_native.c
 msgid "Closing Windows programs..."
 msgstr "Chiusura dei programmi Windows in corso..."
 

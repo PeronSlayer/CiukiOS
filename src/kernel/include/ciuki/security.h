@@ -27,6 +27,9 @@ int security_session_end(uint32_t id, bool begin, uint32_t *state);
 int security_session_credential(uint32_t id, struct ciuki_credential *out);
 int security_session_attach(struct process *child, uint32_t id);
 int security_session_profile(uint32_t id, struct ciuki_security_profile *out);
+/* fx-instacc round 5 (D1): the committed profile of a transient path-check
+ * subject (CIUKI_SECURITY_PATH_CHECK), -ESRCH for any other subject. */
+int security_subject_home(const struct security_subject *subject, struct ciuki_security_profile *out);
 int security_syscall(struct trap_frame *tf);
 /* k02 adapter: verifies a committed resolved owner binding; absent => EIO.
  * No caller can register an adapter through a syscall. */

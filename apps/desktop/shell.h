@@ -608,7 +608,9 @@ enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP,
        SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */,
        SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */,
        SH_CONFIRM_HIDE_SHARED /* fx-deskitems: Yes removes shared entries from this user's desktop, No keeps them */,
-       SH_CONFIRM_INSTALLER /* fx-deskitems: Yes also deletes the bundled installer files, No keeps them */ };
+       SH_CONFIRM_INSTALLER /* fx-deskitems: Yes also deletes the bundled installer files, No keeps them */,
+       SH_CONFIRM_RESTART_APPROVE /* fx-instacc round 2: Yes approves held restart work (desk_w32_restart_approve), No keeps it pending */,
+       SH_CONFIRM_RESTART_UNCERTAIN /* fx-instacc round 3: Yes / No / Later on an uncertain restart program (desk_w32_restart_reconcile); Esc and closing are Later */ };
 void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);

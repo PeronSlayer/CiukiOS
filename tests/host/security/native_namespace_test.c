@@ -593,6 +593,66 @@ static void test_sessions(void)
     CHECK(sys_open(&guest,"/Windows/TEMP/a.tmp",O_RDONLY)==-ENOENT);
     puts("L3 session views: C:\\WINDOWS\\TEMP is each session's private Temp, SYSTEM keeps the machine backing PASS");
 }
+/* fx-instacc round 5 (D1): OWNER's committed profile of an account
+ * (owner_system.c owner_system_profile on CiukiOS; this harness keeps its
+ * OWNER records in `owners`). security_remote_profile reads it for the
+ * transient subject of call 101 CIUKI_SECURITY_PATH_CHECK. */
+int owner_system_profile(uint32_t uid,struct ciuki_security_profile *out)
+{
+    for(unsigned i=0;owners && i<owners->profile_count;i++) if(owners->profiles[i].binding.uid==uid) {
+        size_t n=strlen(owners->profiles[i].binding.path); if(!n || n>=sizeof(out->path)) return -EIO;
+        memset(out,0,sizeof(*out)); out->version=1; out->size=112; out->uid=uid;
+        memcpy(out->path,owners->profiles[i].binding.path,n); out->path_bytes=(uint32_t)n+1; return 0;
+    }
+    return -ENOENT;
+}
+static int32_t path_call(struct actor *a,const struct ciuki_security_path_check *in,struct ciuki_security_path_check *out)
+{
+    as(a);
+    struct ciuki_security_args args={.version=1,.size=64,.operation=CIUKI_SECURITY_PATH_CHECK,.spawn_address=DATA,
+        .output_address=DATA+1024,.output_bytes=sizeof(*in)};
+    CHECK(!ua_write(a->p->memory,USER,&args,sizeof(args))); CHECK(!ua_write(a->p->memory,DATA,in,sizeof(*in)));
+    struct trap_frame tf={.eax=CIUKI_SYS_SECURITY,.ebx=USER,.ecx=64};
+    int32_t r=security_syscall(&tf);
+    if(!r) CHECK(!ua_read(a->p->memory,out,DATA+1024,sizeof(*out)));
+    return r;
+}
+static struct ciuki_security_path_check path_as(uint32_t uid,uint32_t group,const char *path,uint32_t access)
+{
+    struct ciuki_security_path_check in,got; memset(&in,0,sizeof(in));
+    in.version=CIUKI_SECURITY_PATH_CHECK_VERSION; in.size=sizeof(in); in.access=access; in.uid=uid; in.group_count=1; in.groups[0]=group;
+    snprintf(in.path,sizeof(in.path),"%s",path);
+    CHECK(!path_call(&systemp,&in,&got)); return got;
+}
+/* The REGISTRY service asks, without any session, as an account: the
+ * account's committed profile gives its session views, and the physical
+ * path returned is the one walked (the SYSTEM service's own name for
+ * C:\WINDOWS\TEMP is the machine Temp, another file). */
+static void test_path_check_views(void)
+{
+    kernel_file("C:" USERS "/Bob/AppData/Local/Temp/resume.exe","bob resume");
+    kernel_file("C:" SYS "/Compat/Windows/TEMP/resume.exe","machine decoy");
+    uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    struct ciuki_security_path_check bob_view=path_as(1001,545,"/Windows/TEMP/resume.exe",CIUKI_PATH_ACCESS_READ|CIUKI_PATH_ACCESS_EXEC);
+    printf("L3 path check as Bob: /Windows/TEMP/resume.exe result=%d physical=%s profile=%u\n",bob_view.result,bob_view.physical,bob_view.profile_uid);
+    CHECK(!bob_view.result && bob_view.kind==CIUKI_PATH_KIND_FILE && bob_view.profile_uid==1001 &&
+          !strcmp(bob_view.physical,USERS "/Bob/AppData/Local/Temp/resume.exe"));
+    struct ciuki_security_path_check alice_view=path_as(1007,545,"/Windows/TEMP/resume.exe",CIUKI_PATH_ACCESS_READ);
+    CHECK(alice_view.result==-ENOENT && !alice_view.physical[0]);   /* Alice's own Temp has none */
+    /* the logical name resolved by the SYSTEM service is the machine Temp's decoy */
+    expect(&systemp,"/Windows/TEMP/resume.exe","machine decoy");
+    /* the physical path names Bob's file for SYSTEM too */
+    expect(&systemp,USERS "/Bob/AppData/Local/Temp/resume.exe","bob resume");
+    /* a logical machine path: the physical spelling of the layout-1 tree */
+    struct ciuki_security_path_check dll=path_as(1000,544,"/Windows/SYSTEM/kernel32.dll",CIUKI_PATH_ACCESS_READ);
+    CHECK(!dll.result && !strcmp(dll.physical,SYS "/Compat/Windows/SYSTEM/kernel32.dll"));
+    /* an account without a committed profile has no namespace to be evaluated in */
+    struct ciuki_security_path_check nobody=path_as(1234,545,"/Windows/TEMP/resume.exe",CIUKI_PATH_ACCESS_READ);
+    CHECK(nobody.result==-EACCES && !nobody.kind && !nobody.physical[0]);
+    systemp.p->subject->role=saved;
+    puts("L3 fx-instacc round 5 path check: a sessionless check as Bob resolves C:\\WINDOWS\\TEMP to his private Temp "
+         "(physical path returned), not the SYSTEM service's machine Temp; no committed profile, refused PASS");
+}
 static void test_win32_and_tables(void)
 {
     uint32_t h;
@@ -780,7 +840,7 @@ int main(int argc,char **argv)
     test_layout_zero();
     bind();
     test_table(); test_native(); test_view_listing(); test_legacy_view_listing(); test_recursive_documents();
-    test_policy(); test_sessions(); test_win32_and_tables(); test_native_dos_stores();
+    test_policy(); test_sessions(); test_path_check_views(); test_win32_and_tables(); test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

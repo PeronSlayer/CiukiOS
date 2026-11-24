@@ -54,6 +54,8 @@ static int shortcut_lists_program(const struct desktop *,const char *path);   /*
 
 /* G25 accessibility glue (access_desktop.c); weak so hosts that omit it keep working. */
 extern void desk_access_confirmed(struct desktop *, int feature, int yes) __attribute__((weak));
+extern void desk_w32_restart_approve(struct desktop *) __attribute__((weak));   /* fx-instacc round 2 (win32_native.c) */
+extern void desk_w32_restart_reconcile(struct desktop *, int) __attribute__((weak));   /* fx-instacc round 3 (win32_native.c) */
 extern void desk_access_indicator_draw(struct desktop *, struct du_canvas *, struct desk_box) __attribute__((weak));
 extern int desk_clip_has_format(struct desktop *, unsigned) __attribute__((weak));   /* fx-w98audit: clipboard.c, absent in some hosts */
 extern void desk_access_flash_draw(struct desktop *, struct desk_box) __attribute__((weak));
@@ -6085,7 +6087,7 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     }
     default: {
         int width,height;
-        du_message_size(d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,d->sh.message_kind,d->sh.confirm ? 2 : 1,(int)d->width-20,&width,&height);
+        du_message_size(d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,d->sh.message_kind,d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN ? 3 : d->sh.confirm ? 2 : 1,(int)d->width-20,&width,&height);
         if(d->v3_dialog_kind==1){if(width<420)width=420;if(d->v3_details_open){width=610;height=320;}}
         *w=(uint32_t)width; *h=(uint32_t)height;
     }
@@ -6276,7 +6278,8 @@ void desk_internal_closed(struct desktop *d, int index)
         if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
         else if (action==SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,0); }
         else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
-        else if (action!=SH_CONFIRM_CLEANUP && action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d);
+        else if (action==SH_CONFIRM_RESTART_UNCERTAIN) { if (desk_w32_restart_reconcile) desk_w32_restart_reconcile(d,2); }   /* fx-instacc round 3: Later */
+        else if (action!=SH_CONFIRM_CLEANUP && action!=SH_CONFIRM_LOGOFF && action!=SH_CONFIRM_RESTART_APPROVE) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
@@ -6299,7 +6302,12 @@ void desk_shell_confirm(struct desktop *d, const char *title, const char *text, 
     snprintf(d->sh.message_text, sizeof(d->sh.message_text), "%s", text);
     d->sh.message_kind = icon; d->sh.confirm = action;
     desk_sound(d,du_message_sound(icon));
-    if (!d->shell) { d->sh.confirm = 0; if (action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d); return; }
+    if (!d->shell) {
+        d->sh.confirm = 0;
+        if (action==SH_CONFIRM_RESTART_UNCERTAIN) { if (desk_w32_restart_reconcile) desk_w32_restart_reconcile(d,2); }   /* fx-instacc round 3: Later */
+        else if (action!=SH_CONFIRM_LOGOFF && action!=SH_CONFIRM_RESTART_APPROVE) desk_folder_cancelled(d);
+        return;
+    }
     shell_notice_record("message",icon,title,text);
     if (action==SH_CONFIRM_CLEANUP) desk_internal_notice(d, DESK_INTERNAL_MESSAGE);
     else desk_internal_open(d, DESK_INTERNAL_MESSAGE);
@@ -6326,6 +6334,8 @@ static void confirm_answer(struct desktop *d, int index, int yes)
     else if (action == SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,yes); }
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (action == SH_CONFIRM_LOGOFF) { if (yes) d->sh.want_power = 3; }
+    else if (action == SH_CONFIRM_RESTART_APPROVE) { if (yes && desk_w32_restart_approve) desk_w32_restart_approve(d); }   /* fx-instacc round 2 */
+    else if (action == SH_CONFIRM_RESTART_UNCERTAIN) { if (desk_w32_restart_reconcile) desk_w32_restart_reconcile(d,yes); }   /* fx-instacc round 3: 1 Yes, 0 No, 2 Later */
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
 }
@@ -6492,6 +6502,17 @@ static struct desk_box message_button_box(const struct desktop *d, struct desk_b
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
+}
+/* fx-instacc round 3: Yes, No and Later widen together when a translation
+ * does not fit 75 px ("&Più tardi"); English keeps 75. */
+static struct desk_box uncertain_box(struct desk_box content, int index)
+{
+    const char *labels[3]={_("&Yes"),_("&No"),_("&Later")};
+    int32_t w=75;
+    for (unsigned i=0;i<3;i++) { int32_t t=du_label_width(labels[i])+16; if (t>w) w=t; }
+    if (w==75) return button_box(content,index,3);
+    int32_t x=content.x+content.w-10-(3-index)*(w+6)+6;
+    return (struct desk_box){x,content.y+content.h-33,w,23};
 }
 static void push_button(struct du_canvas *c, struct desk_box b, const char *label, int def)
 {
@@ -6746,6 +6767,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             if (d->sh.confirm==SH_CONFIRM_CLEANUP) {
                 push_button(&c,message_button_box(d,content,0),C_("dialog:low disk","Disk &Cleanup"),1);
                 push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
+            } else if (d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN) {   /* fx-instacc round 3 */
+                push_button(&c,uncertain_box(content,0),_("&Yes"),1);
+                push_button(&c,uncertain_box(content,1),_("&No"),0);
+                push_button(&c,uncertain_box(content,2),_("&Later"),0);
             } else { push_button(&c, button_box(content,0,2), _("&Yes"), 1); push_button(&c, button_box(content,1,2), _("&No"), 0); }
             break;
         }
@@ -6877,6 +6902,10 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     case DESK_INTERNAL_SHUTDOWN:
         return 1; /* desk_shell_button owns activating presses and capture. */
     default:
+        if (d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN) {   /* fx-instacc round 3: Yes, No, Later */
+            for (int b=0;b<3;b++) if (desk_contains(uncertain_box(content,b),x,y)) { confirm_answer(d,index,b==0 ? 1 : b==1 ? 0 : 2); break; }
+            return 1;
+        }
         if (d->sh.confirm) {
             struct desk_box yes=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,0) : button_box(content,0,2);
             struct desk_box no=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,1) : button_box(content,1,2);
@@ -7984,6 +8013,12 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         return 1;
     }
     default:
+        if (d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN) {   /* fx-instacc round 3: Enter/Y Yes, N No, Esc/L Later */
+            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || label_key(_("&Yes"),code)) confirm_answer(d,index,1);
+            else if (code==0x31 || label_key(_("&No"),code)) confirm_answer(d,index,0);
+            else if (code==DU_KEY_ESC || label_key(_("&Later"),code)) confirm_answer(d,index,2);
+            return 1;
+        }
         if (d->sh.confirm) {
             if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? label_key(C_("dialog:low disk","Disk &Cleanup"),code) : label_key(_("&Yes"),code))) confirm_answer(d,index,1);   /* Enter, Space, Y */
             else if (code==DU_KEY_ESC || code==0x31 || (d->sh.confirm!=SH_CONFIRM_CLEANUP && label_key(_("&No"),code))) confirm_answer(d,index,0);                      /* Esc, N */
