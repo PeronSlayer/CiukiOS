@@ -619,7 +619,7 @@ static void exa_hooks(void)
 {
     static const uint16_t chips[]={0x8c2e,0x8a22,0x8a20,0x9102};
     struct model *a=malloc(sizeof(*a)),*b=malloc(sizeof(*b));assert(a && b);
-    unsigned checked=0;
+    unsigned checked=0, retrace_checked=0;
     for (unsigned chip=0;chip<sizeof(chips)/sizeof(chips[0]);chip++)
     for (unsigned bpp=16;bpp<=32;bpp+=16) {
         init_model(a,chips[chip],false);init_model(b,chips[chip],false);
@@ -668,6 +668,41 @@ static void exa_hooks(void)
         assert(!savage_ddx_wait_vblank(d));   /* stuck in retrace: upstream gives up after 0x10000 reads */
         assert(a->calls>=0x10000 && a->calls<=2*0x10000+8);
         a->frozen_status=false;
+        /* fx-wormsflick round 2: the checked wait makes upstream's reads and
+         * reports what the macro discards. A toggling status: the same
+         * trace as VerticalRetraceWait, and 0 (a transition was seen). */
+        {
+            unsigned status=a->status;
+            clear_trace(a);assert(!savage_ddx_wait_vblank(d));
+            unsigned upstream=a->count;
+            struct event *seen=malloc(upstream*sizeof(*seen));assert(seen);
+            memcpy(seen,a->events,upstream*sizeof(*seen));
+            a->status=status;clear_trace(a);assert(!savage_ddx_wait_retrace(d));
+            assert(a->count==upstream && !memcmp(seen,a->events,upstream*sizeof(*seen)));
+            free(seen);
+            /* Stuck in retrace / never in retrace: upstream answers 0 after
+             * its bound; the checked wait answers the timeout, same number of
+             * reads, and the DDX stays active (no fault). */
+            static const unsigned stuck[]={8,0};
+            for (unsigned k=0;k<2;k++) {
+                a->frozen_status=true;a->status=stuck[k];
+                clear_trace(a);a->calls=0;assert(!savage_ddx_wait_vblank(d));
+                unsigned reads=a->calls;
+                clear_trace(a);a->calls=0;assert(savage_ddx_wait_retrace(d)==SAVAGE_DDX_RETRACE_TIMEOUT);
+                assert(a->calls==reads && reads>0x10000 && savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
+                a->frozen_status=false;
+            }
+            /* CR17 bit 7 clear (CRTC timing stopped): upstream skips both
+             * loops and answers 0; the checked wait reads no 3DAh and says so. */
+            uint8_t cr17=a->cr[iga(a)][0x17];a->cr[iga(a)][0x17]=(uint8_t)(cr17&~0x80u);
+            clear_trace(a);assert(!savage_ddx_wait_vblank(d));
+            clear_trace(a);assert(savage_ddx_wait_retrace(d)==SAVAGE_DDX_RETRACE_OFF);
+            for (unsigned i=0;i<a->count;i++) assert(!(a->events[i].type==READ && a->events[i].offset==0x83da));
+            assert(savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
+            a->cr[iga(a)][0x17]=cr17;
+            assert(!savage_ddx_wait_retrace(d));
+            retrace_checked++;
+        }
         /* fx-deskaccel round 3: the page flip is upstream SavageAdjustFrame
          * (primary stream address MM81C0/MM81C4 per family), then upstream
          * VerticalRetraceWait (input status 1 reads); a row upstream would
@@ -697,6 +732,7 @@ static void exa_hooks(void)
     }
     free(a);free(b);
     printf("Savage DDX: fx-deskaccel EXA record (SavageEXAInit), Solid 16 bpp/XAA 32 bpp, Copy/Upload/WaitMarker traces, VerticalRetraceWait bounded, page flip AdjustFrame then retrace (%u cases) PASS\n",checked);
+    printf("Savage DDX: fx-wormsflick checked retrace wait: upstream VerticalRetraceWait's reads, 0 only for an observed transition into retrace, timeout when stuck in or out of retrace, CRTC-off when CR17 bit 7 is clear (upstream answers 0 for all three), no fault (%u cases) PASS\n",retrace_checked);
 }
 /* fx-panelbios: the T23's video BIOS with its own panel state off (boot 77).
  * Every 4F02h it performs programs SR31 bit 4 (the flat panel) from that

@@ -148,6 +148,12 @@ class PresenterTests(unittest.TestCase):
         # fx-wormsflick: palette and frame in the same turn, at the lease CRTC's retrace.
         self.assertIn('PASS fx-wormsflick palette with its frame:',result.stdout)
         self.assertIn('TRACE fx-wormsflick fade of 60 steps: 60 frames on 60 consecutive retraces (longest interval 17 ms',result.stdout)
+        # fx-wormsflick round 2: the Codex review's four findings.
+        self.assertIn('PASS fx-wormsflick round 2 loader against the lease:',result.stdout)
+        self.assertIn('PASS fx-wormsflick round 2 frame admission:',result.stdout)
+        self.assertIn('PASS fx-wormsflick round 2 failed loads:',result.stdout)
+        self.assertIn('PASS fx-wormsflick round 2 checked retrace:',result.stdout)
+        self.assertIn('[display] present-palette-sync at=periodic timeouts=1 crtc_off=1 backoff=1 load_err=0',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         # fx-gamecursor2: the kernel's software pointer over a lease.
