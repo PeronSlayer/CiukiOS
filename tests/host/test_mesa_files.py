@@ -9,7 +9,8 @@ import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[2]
 out=ROOT/'build/host/mesa-files';out.mkdir(parents=True,exist_ok=True)
-subprocess.run([sys.executable,str(ROOT/'tests/host/fs/fixtures.py')],check=True)
+fixtures=out/'fat'   # fx-redssys: a private set; fake.c writes the images in place
+subprocess.run([sys.executable,str(ROOT/'tests/host/fs/fixtures.py'),'--out',str(fixtures)],check=True)
 san='undefined' if '--ubsan' in sys.argv else 'address,undefined'
 flags=['-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize='+san,'-fno-sanitize-recover=undefined',
  '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
@@ -20,5 +21,4 @@ units=['tests/host/mesa_files_test.c','tests/host/proc/signal_legacy.c','tests/h
  'tests/host/fs/fake.c','src/kernel/probes/f2_probes_files.c']
 binary=out/'files_test'
 subprocess.run(['clang',*flags,*[str(ROOT/u) for u in units],'-o',str(binary)],check=True)
-fixtures=ROOT/'build/host/fs'
 subprocess.run([str(binary),str(fixtures/'fat32.img'),str(fixtures/'fat16.img')],check=True)

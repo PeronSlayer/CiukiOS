@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security'
+FAT = OUT / 'fat-owner-policy'   # fx-redssys: a private set; fake.c writes the images in place
 OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots', 'security_policy')]
 
@@ -37,7 +38,7 @@ class OwnerPolicyTests(unittest.TestCase):
             *OWNER])
 
     def test_resolved_names(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True)
         self.compile_run('owner_names', [
             'tests/host/security/owner_names_test.c', 'tests/host/proc/signal_legacy.c',
             'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
@@ -46,10 +47,10 @@ class OwnerPolicyTests(unittest.TestCase):
             'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
             'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
             'src/kernel/fs/owner_vfs.c', 'src/kernel/fs/security_path.c', *OWNER],
-            [ROOT / 'build/host/fs/fat32.img', ROOT / 'build/host/fs/fat16.img'])
+            [FAT / 'fat32.img', FAT / 'fat16.img'])
 
     def test_owner_vfs_backend(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True)
         self.compile_run('owner_vfs', [
             'tests/host/security/owner_policy_test.c', 'tests/host/proc/signal_legacy.c',
             'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
@@ -58,10 +59,10 @@ class OwnerPolicyTests(unittest.TestCase):
             'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
             'src/kernel/probes/selector.c', 'src/kernel/fs/owner_vfs.c',
             'src/kernel/fs/owner_service.c', *OWNER],
-            [ROOT / 'build/host/fs/fat32.img'], ['-DOWNER_REAL_VFS_TEST', '-Wno-unused-function'])
+            [FAT / 'fat32.img'], ['-DOWNER_REAL_VFS_TEST', '-Wno-unused-function'])
 
     def test_native_layout_storage(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True)
         self.compile_run('native_layout_storage', [
             'tests/host/fs/test_native_layout.c', 'tests/host/fs/scan.c',
             'tests/host/proc/signal_legacy.c', 'tests/host/proc/media_legacy.c',
@@ -71,7 +72,7 @@ class OwnerPolicyTests(unittest.TestCase):
             'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
             'src/kernel/drivers/blkpart.c', 'src/kernel/lib/sha256.c', 'src/kernel/fs/native_layout.c',
             'src/kernel/fs/native_layout_io.c'],
-            [ROOT / 'build/host/fs/fat32.img'], timeout=1800)
+            [FAT / 'fat32.img'], timeout=1800)
         # Independently decode the production bytes with the L0 Python oracle.
         import importlib.util
         import sys

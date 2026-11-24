@@ -9,7 +9,6 @@ SPDX-License-Identifier: GPL-2.0-only
 """
 import ctypes
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shutil
@@ -41,12 +40,8 @@ class NtfsVfs(unittest.TestCase):
     def setUpClass(cls):
         absent = [t for t in (*FIX.TOOLS, "clang") if not shutil.which(t)]
         if absent: raise unittest.SkipTest("NTFS fixture tools missing: " + ", ".join(absent))
-        script_hash = FIX.sha(ROOT / "scripts/test/ntfs_fixtures.py")
-        marker = OUT / "generator.sha256"
-        if not marker.exists() or marker.read_text().strip() != script_hash:
-            cls.manifest = FIX.build(OUT)
-            marker.write_text(script_hash + "\n")
-        else: cls.manifest = json.loads((OUT / "manifest.json").read_text())
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.manifest = FIX.shared(OUT)
         cls.fixtures = {r["kind"]: r for r in cls.manifest["fixtures"]}
         WORK.mkdir(parents=True, exist_ok=True)
         cls.binary = WORK / "test_ntfs"

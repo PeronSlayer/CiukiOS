@@ -373,11 +373,14 @@ int desk_clip_observe(struct desktop *d,void *out,unsigned cap,unsigned *bytes)
     unsigned pid=owner && owner<=DESK_CLIENTS ? d->clients[owner-1].pid:0;
     if(cap<8+count*4) {pthread_mutex_unlock(&lock);return -ENOSPC;}
     uint8_t *p=out;desk_put32(p,pid);desk_put32(p+4,count);
-    fprintf(stderr,"[desktop] areatest clipboard owner=%u formats=",pid);
+    /* One fprintf per record (fx-acc1): the format list is built first, at
+     * most DESK_CLIP_FORMATS_MAX entries of ",4294967295". */
+    char list[DESK_CLIP_FORMATS_MAX*11u+1u];size_t used=0;list[0]=0;
     for(unsigned i=0;i<count;i++) {
         unsigned format=s->store.items[i].format;desk_put32(p+8+4*i,format);
-        fprintf(stderr,"%s%u",i?",":"",format);
+        int n=snprintf(list+used,sizeof list-used,"%s%u",i?",":"",format);
+        if(n>0 && (size_t)n<sizeof list-used) used+=(size_t)n;
     }
-    fprintf(stderr,"\n");*bytes=8+count*4;
+    fprintf(stderr,"[desktop] areatest clipboard owner=%u formats=%s\n",pid,list);*bytes=8+count*4;
     pthread_mutex_unlock(&lock);return 0;
 }

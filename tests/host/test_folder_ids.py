@@ -138,6 +138,8 @@ USER = {
     'apps/sysrecovery/recovery.h': ('retain', 'offline recovery below a mounted volume root, which has no session layout'),
     'apps/sysrecovery/regcheck.c': ('retain', 'offline registry check below a mounted volume root'),
     'apps/systools/systools.h': ('helper', ['apps/desktop/personal_adopt.h']),
+    # fx-uismall: DISPLAY3D/WATCHDOG usage text shows the settings file through ciuki_machine_folder.
+    'apps/terminal/admin.c': ('helper', ['apps/terminal/admin.c']),
     'apps/terminal/admin_system_native.c': ('helper', ['apps/terminal/admin_system_native.c']),
     'apps/update/update_main.c': ('helper', ['apps/update/update_main.c']),
     'apps/wordpad/app.h': PROFILE_LESS,

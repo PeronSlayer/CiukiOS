@@ -31,6 +31,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/policy-coverage'
+FAT = OUT / 'fat'   # fx-redssys: a private set; fake.c writes the images in place
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 WARN = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
 
@@ -117,7 +118,7 @@ class PolicyAdversarialTests(unittest.TestCase):
 
     def test_native_frontend_and_bounded_cost(self):
         """Native syscalls, call 99 and call 101 on the FAT/VFS/policy/OWNER stack (the H16 fixture)."""
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=self.env)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=self.env)
         owner = [f'src/kernel/fs/{n}.c' for n in ('owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots',
                                                    'owner_vfs', 'security_policy', 'security_path', 'sysvc', 'sysvc_drivers',
                                                    'sysvc_jobs')]
@@ -135,7 +136,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env)
-        r = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img')], self.env)
+        r = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img')], self.env)
         lines = [l for l in r.stdout.splitlines() if l.startswith('H13')]
         print('\n'.join(lines))
         self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-6000:])
@@ -173,7 +174,7 @@ class PolicyAdversarialTests(unittest.TestCase):
 
     def test_dos_vm_frontend(self):
         """The DOS VM frontend: production DFV2 redirector over the shared policy (the H06 fixture)."""
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=self.env,
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=self.env,
                        capture_output=True)
         owner = [f'src/kernel/fs/{n}.c' for n in ('owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots',
                                                    'security_policy')]
@@ -192,7 +193,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env, cwd=ROOT)
-        r = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img')], self.env)
+        r = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img')], self.env)
         print('\n'.join(l for l in r.stdout.splitlines() if l.startswith('H13')))
         self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-6000:])
         self.assertIn('H13 dos:', r.stdout)

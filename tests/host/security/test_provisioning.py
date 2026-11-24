@@ -159,7 +159,8 @@ class ProvisioningTests(unittest.TestCase):
         the production FAT/VFS resolver and policy: replacement, adjacent and
         current-directory DLL planting, renames and 8.3 aliases, before and
         after a policy rebuild (reboot)."""
-        subprocess.run(["python3", "-B", str(ROOT / "tests/host/fs/fixtures.py")], check=True)
+        fat = ROOT / "build/host/security/fat-provisioning"   # fx-redssys: a private set; fake.c writes the images in place
+        subprocess.run(["python3", "-B", str(ROOT / "tests/host/fs/fixtures.py"), "--out", str(fat)], check=True)
         out = ROOT / "build/host/security"
         out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(out))
@@ -179,7 +180,7 @@ class ProvisioningTests(unittest.TestCase):
                         "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-pthread",
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "src/kernel/fs"),
                         *[str(ROOT / s) for s in sources], "-o", str(binary)], check=True, env=env)
-        result = subprocess.run([str(binary), str(ROOT / "build/host/fs/fat32.img"), str(ROOT / "build/host/fs/fat16.img")],
+        result = subprocess.run([str(binary), str(fat / "fat32.img"), str(fat / "fat16.img")],
                                 env=env, capture_output=True, text=True, timeout=180)
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -298,7 +298,7 @@ class Kernel32Files(unittest.TestCase):
 
     def test_shell_save_final_close_publication_error(self):
         out=ROOT/'build/host/win32/close-save';out.mkdir(parents=True,exist_ok=True)
-        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,capture_output=True)
+        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py'),'--out',str(out/'fat')],check=True,capture_output=True)   # fx-redssys: a private set; fake.c writes the images in place
         sources=['tests/host/win32/close_save_backend.c','tests/host/win32/close_save_shell.c',
                  'tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c',
                  *['src/kernel/fs/'+n+'.c' for n in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','iso9660')],
@@ -313,7 +313,7 @@ class Kernel32Files(unittest.TestCase):
                '-I'+str(ROOT/'sdk/win32/include'),*[str(ROOT/s) for s in sources]]
         for sanitizer in ('undefined','address,undefined'):
             subprocess.run([*flags,'-fsanitize='+sanitizer,'-o',str(binary)],check=True)
-            result=subprocess.run([binary,ROOT/'build/host/fs/fat32.img'],capture_output=True,text=True,timeout=60)
+            result=subprocess.run([binary,out/'fat'/'fat32.img'],capture_output=True,text=True,timeout=60)
             if (sanitizer=='address,undefined' and 'LeakSanitizer has encountered a fatal error' in result.stderr
                     and not any(marker in result.stderr for marker in ('ERROR: AddressSanitizer','runtime error:','Assertion','FAIL '))):
                 self.skipTest('UBSan passed; LeakSanitizer unavailable under sandbox ptrace; leak detection remains enabled')
@@ -326,7 +326,7 @@ class Kernel32Files(unittest.TestCase):
         from scripts.test import iso_fixtures
         out=ROOT/'build/host/win32/files';out.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0')
-        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,env=env,capture_output=True)
+        subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py'),'--out',str(out/'fat')],check=True,env=env,capture_output=True)   # fx-redssys: a private set; fake.c writes the images in place
         subprocess.run(['python3',str(ROOT/'scripts/test/iso_fixtures.py'),'--out',str(ROOT/'build/host/optical'),'--joliet'],
                        check=True,env=env,capture_output=True)
         sources=['tests/host/win32/kernel32_files.c','tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c',
@@ -338,7 +338,7 @@ class Kernel32Files(unittest.TestCase):
             '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),*[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
         with tempfile.TemporaryDirectory(dir=out) as scratch:
             images=[iso_fixtures.generate({'joliet':joliet},scratch,i)['path'] for i,joliet in enumerate((False,True))]
-            result=subprocess.run([program,ROOT/'build/host/fs/fat32.img',ROOT/'build/host/fs/fat16.img',*images],env=env,capture_output=True,text=True,timeout=60)
+            result=subprocess.run([program,out/'fat'/'fat32.img',out/'fat'/'fat16.img',*images],env=env,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)

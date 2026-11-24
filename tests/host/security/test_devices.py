@@ -11,7 +11,7 @@ OUT = ROOT / 'build/host/security/devices'
 class DeviceTests(unittest.TestCase):
     def test_device_enforcement(self):
         OUT.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(OUT / 'fat')], check=True)   # fx-redssys: a private set; fake.c writes the images in place
         sources = ['tests/host/security/devices_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
                    'src/kernel/probes/f2_probes_files.c'] + [
@@ -26,7 +26,7 @@ class DeviceTests(unittest.TestCase):
                         '-pthread', '-I', str(ROOT / 'src/kernel/include'),
                         '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
-        r = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img')],
+        r = subprocess.run([str(program), str(OUT / 'fat' / 'fat32.img')],
                            capture_output=True, text=True, env=env, timeout=90)
         print(r.stdout, end='')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -84,7 +84,7 @@ class DeviceTests(unittest.TestCase):
         host = ROOT / 'build/host'
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/vm_creation_model.py'),
                         str(host / 'vm_creation_model.inc')], check=True)
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(OUT / 'fat')], check=True)   # fx-redssys: a private set; fake.c writes the images in place
         program = OUT / 'mixer'
         sources = ['tests/host/audio/audio_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
@@ -102,7 +102,7 @@ class DeviceTests(unittest.TestCase):
                         '-I', str(host), '-I', str(ROOT / 'src/kernel/include'),
                         '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / n) for n in sources], '-o', str(program)], check=True)
-        r = subprocess.run([str(program), str(host / 'fs/fat32.img'), str(host / 'fs/fat16.img')],
+        r = subprocess.run([str(program), str(OUT / 'fat' / 'fat32.img'), str(OUT / 'fat' / 'fat16.img')],
                            env=dict(os.environ, CIUKI_AUDIO_SECURITY='1'),
                            capture_output=True, text=True, timeout=90)
         print(r.stdout, end='')

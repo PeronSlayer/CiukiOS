@@ -15,9 +15,10 @@ class VolumeResolutionTests(unittest.TestCase):
     def test_system_volume_with_cd_and_failed_usb(self):
         out = ROOT / 'build/host/fs'
         out.mkdir(parents=True, exist_ok=True)
-        subprocess.run([sys.executable, str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
         with tempfile.TemporaryDirectory(prefix='volume-resolution-', dir=out) as scratch:
             work = Path(scratch)
+            # fx-redssys: a private set; fake.c writes the images in place.
+            subprocess.run([sys.executable, str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(work / 'fat')], check=True)
             inc = work / 'include'
             inc.mkdir()
             (inc / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
@@ -45,7 +46,7 @@ class VolumeResolutionTests(unittest.TestCase):
                             *(str(ROOT / s) for s in sources), str(master), str(transport), '-Wl,--gc-sections',
                             *('-Wl,--wrap='+n for n in ('open', 'close', 'stat', 'mkdir', 'unlink', 'rename', 'fsync', 'fopen', 'fileno')),
                             '-o', str(binary)], check=True, env=env)
-            subprocess.run([str(binary), *(str(out / ('fat'+str(n)+'.img')) for n in (32, 12, 16)), iso['path']],
+            subprocess.run([str(binary), *(str(work / 'fat' / ('fat'+str(n)+'.img')) for n in (32, 12, 16)), iso['path']],
                            check=True, env=env)
 
 

@@ -615,6 +615,26 @@ def build(out, entries=2048, only=None):
     (out/"manifest.json").write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")
     return result
 
+def shared(out):
+    """The full fixture set in `out` for this generator, built at most once.
+
+    test_ntfs_ro, test_ntfs_vfs and test_ntfs_runner share one fixture folder
+    and rebuild it when this script changes. Run as parallel modules, each
+    found the old marker and rebuilt at once: one removed the folder while
+    another was writing its images (missing large.img, rmtree on a non-empty
+    folder, ntfscp failures). An exclusive lock beside the folder makes the
+    first module build and the others wait and reuse its manifest."""
+    import fcntl
+    out=Path(out).resolve()
+    out.parent.mkdir(parents=True,exist_ok=True)
+    with open(out.parent/(out.name+".lock"),"w") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        marker=out/"generator.sha256"; script_hash=sha(Path(__file__).resolve())
+        if marker.exists() and marker.read_text().strip()==script_hash:
+            return json.loads((out/"manifest.json").read_text())
+        result=build(out); marker.write_text(script_hash+"\n")
+        return result
+
 # ---- f4-04: what the VFS may show, and QEMU fixture/evidence support --------
 FORBIDDEN=set('"*/:<>?\\|')
 # Statuses the VFS must return for a listed file: EOPNOTSUPP (-95) for
