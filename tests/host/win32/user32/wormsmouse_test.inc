@@ -21,13 +21,30 @@ static BOOL wmo_recording;
 static UINT wmo_recorded;
 static LPARAM wmo_rec_lp[8];
 static DWORD wmo_rec_time[8];
+/* fx-wormsmouse round 4: each recorded move's GetMessagePos, the recorded
+ * left button downs, and a hook run on WM_NCHITTEST (USER's hit test while
+ * it turns a pointer event into a message). */
+static DWORD wmo_rec_pos[8];
+static UINT wmo_rec_buttons;
+static LPARAM wmo_rec_button_lp;
+static DWORD wmo_rec_button_pos;
+static void (*wmo_nchittest)(HWND);
 static LRESULT W32API wmo_worms2_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCHITTEST && wmo_nchittest)
+    wmo_nchittest(h);
   if (m == WM_MOUSEMOVE && wmo_recording) {
     if (wmo_recorded < 8) {
       wmo_rec_lp[wmo_recorded] = lp;
       wmo_rec_time[wmo_recorded] = (DWORD)GetMessageTime();
+      wmo_rec_pos[wmo_recorded] = GetMessagePos();
     }
     wmo_recorded++;
+    return 0;
+  }
+  if (m == WM_LBUTTONDOWN && wmo_recording) {
+    wmo_rec_buttons++;
+    wmo_rec_button_lp = lp;
+    wmo_rec_button_pos = GetMessagePos();
     return 0;
   }
   if (m == WM_MOUSEMOVE) { /* wa.exe 48B060h */
@@ -72,11 +89,15 @@ static void wmo_desktop_motion(int x, int y) {
   event(wmo_window, DESK_MOTION, data, 10);
 }
 static int wmo_held_x = 328, wmo_held_y = 240; /* 323 + 5, computed before the desktop saw the warp */
+/* fx-wormsmouse round 4: more of the desktop's traffic around the warp (wormsmouse_foreign_test.inc). */
+static void (*wmo_extra_hook)(const struct ciuki_message *sent, BOOL after_result);
 static void wmo_warp_hook(const struct ciuki_message *sent, BOOL after_result) {
-  if (after_result || sent->data[0] != DESK_V3_VERSION || sent->data[1] != DESK_V3_WARP || wmo_held_sent)
-    return;
-  wmo_held_sent = 1;
-  wmo_desktop_motion(wmo_held_x, wmo_held_y);
+  if (!after_result && sent->data[0] == DESK_V3_VERSION && sent->data[1] == DESK_V3_WARP && !wmo_held_sent) {
+    wmo_held_sent = 1;
+    wmo_desktop_motion(wmo_held_x, wmo_held_y);
+  }
+  if (wmo_extra_hook)
+    wmo_extra_hook(sent, after_result);
 }
 extern volatile uint64_t g_ticks; /* kernel_bridge.c: GetTickCount, the desktop's clock */
 /* fx-wormsmouse round 3: SetCursorPos on the desktop's path with a move the

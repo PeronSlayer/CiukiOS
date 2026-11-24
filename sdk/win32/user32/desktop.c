@@ -799,20 +799,23 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     u32_input_notify(w->handle, &p->event, 1);
     break;
   case DESK_MOTION:
+  case DESK_BUTTON:
     /* fx-wormsmouse round 3: a move the desktop sent before a SetCursorPos
      * is delivered as sent, but GetCursorPos stays the position the call
      * set (Wine 10.0 win32u/input.c get_cursor_pos reads the desktop's
-     * current cursor, not the last message's). */
-    if (p->flags & U32_MOTION_BEFORE_WARP) {
-      POINT current = u32_pointer;
-      u32_input(w, &p->event);
-      u32_pointer = current;
+     * current cursor, not the last message's). Round 4 (review finding 4):
+     * the cursor is not saved and restored around the dispatch, which runs
+     * application callbacks (WM_NCHITTEST, WH_MOUSE); the event's own
+     * position goes with it (input.c u32_input_at): a move's point, a
+     * button's or wheel's the point stamped at the warp. */
+    if (p->flags & U32_INPUT_BEFORE_WARP) {
+      POINT at = {p->x, p->y};
+      u32_input_at(w, &p->event, &at);
       break;
     }
     u32_input(w, &p->event);
     break;
   case DESK_KEY:
-  case DESK_BUTTON:
     u32_input(w, &p->event);
     break;
   case DESK_CLOSED:
@@ -922,16 +925,42 @@ static void deferred_drain(struct u32_thread *t) {
  * input event, when it is a position, takes the new position; otherwise a
  * position event at it is queued behind the pending events, so it keeps
  * their order. The kernel's merge of a WM_MOUSEMOVE still queued
- * (proc/win32/message.c merge_mousemove) does the rest. */
-void u32_pointer_warp_event(POINT screen) {
-  /* The moves pending in this process's threads were sent before the warp:
-   * their dispatch must not move GetCursorPos back (event_dispatch). */
+ * (proc/win32/message.c merge_mousemove) does the rest.
+ * Round 4: resolving the receiver can wait for the desktop with USER
+ * released, so the events pending at the call are marked first and the
+ * merge or insertion looks only at them: input read during that wait was
+ * sent after the warp and stays behind the warp's move (Wine queues the
+ * set_cursor_pos message at once, later input after it). The marked buttons
+ * and wheel turns get the position the pointer had when the desktop sent
+ * them (review finding 4, message coordinates apart from the cursor): per
+ * thread, FROM and then each pending move's point in order, as Wine stamps
+ * a hardware message with the cursor when it is queued. */
+static void warp_mark(POINT from) {
   for (UINT i = 0; i < U32_THREADS; i++) {
     struct u32_thread *pending = u32_thread_slot(i);
-    for (struct u32_pending_event *e = pending ? pending->events : 0; e; e = e->next)
-      if (e->packet.opcode == DESK_MOTION)
-        e->packet.flags |= U32_MOTION_BEFORE_WARP;
+    POINT at = from;
+    for (struct u32_pending_event *e = pending ? pending->events : 0; e; e = e->next) {
+      struct desk_packet *q = &e->packet;
+      if (!input_packet(q))
+        continue;
+      if (q->opcode == DESK_MOTION && q->event.type == CIUKI_INPUT_MOTION) {
+        struct u32_window *w = event_window(q);
+        if (w) {
+          POINT origin = u32_surface_origin(w);
+          at = (POINT){q->event.value + origin.x, q->event.value2 + origin.y};
+        }
+      } else if (q->opcode == DESK_MOTION || q->opcode == DESK_BUTTON) {
+        if (q->flags & U32_INPUT_BEFORE_WARP)
+          at = (POINT){q->x, q->y}; /* stamped at an earlier warp */
+        else
+          q->x = at.x, q->y = at.y;
+      }
+      q->flags |= U32_INPUT_BEFORE_WARP;
+    }
   }
+}
+void u32_pointer_warp_event(POINT from, POINT screen) {
+  warp_mark(from);
   struct u32_window *root = u32_pointer_recipient(screen);
   struct u32_thread *t = root ? u32_existing_thread(root->tid) : 0;
   if (!t || !root->wire || !root->generation || root->destroying)
@@ -943,7 +972,8 @@ void u32_pointer_warp_event(POINT screen) {
   uint64_t now = (uint64_t)u32_ticks() * 1000000u;
   struct u32_pending_event *last = 0;
   for (struct u32_pending_event *e = t->events; e; e = e->next)
-    if (input_packet(&e->packet)) last = e;
+    if (input_packet(&e->packet) && (e->packet.flags & U32_INPUT_BEFORE_WARP))
+      last = e;
   if (last && last->packet.opcode == DESK_MOTION && last->packet.event.type == CIUKI_INPUT_MOTION) {
     struct u32_window *w = event_window(&last->packet);
     if (w) {
@@ -951,7 +981,7 @@ void u32_pointer_warp_event(POINT screen) {
       last->packet.event.value = screen.x - origin.x;
       last->packet.event.value2 = screen.y - origin.y;
       last->packet.event.monotonic_ns = now;
-      last->packet.flags &= ~U32_MOTION_BEFORE_WARP; /* it is the warp's move now */
+      last->packet.flags &= ~U32_INPUT_BEFORE_WARP; /* it is the warp's move now */
       return;
     }
   }
@@ -969,11 +999,18 @@ void u32_pointer_warp_event(POINT screen) {
   e->packet.event.value = screen.x - origin.x;
   e->packet.event.value2 = screen.y - origin.y;
   e->packet.event.monotonic_ns = now;
-  if (t->events_tail)
-    t->events_tail->next = e;
+  /* Right after the last marked input event, else before the first input
+   * event (all of it newer than the warp), else at the end. */
+  struct u32_pending_event **link = &t->events;
+  if (last)
+    link = &last->next;
   else
-    t->events = e;
-  t->events_tail = e;
+    while (*link && !input_packet(&(*link)->packet))
+      link = &(*link)->next;
+  e->next = *link;
+  *link = e;
+  if (!e->next)
+    t->events_tail = e;
   t->event_count++;
   struct ciuki_w32_message_args a = {.action = W32_MSG_MARK, .tid = t->id, .bits = QS_POSTMESSAGE,
                                      .message = {.wparam = QS_POSTMESSAGE}};

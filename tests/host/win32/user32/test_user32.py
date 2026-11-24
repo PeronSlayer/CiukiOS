@@ -187,6 +187,13 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-wormsmouse round 3 USER: a warp the route refuses',output)
         self.assertIn('PASS fx-wormsmouse round 3 USER desktop path:',output)
         self.assertIn('PASS fx-wormsmouse round 3 USER: a warp over another process',output)
+        # fx-wormsmouse round 4: WINDOW_AT answers by token, the desktop decides the receiver, no stale window
+        # pointer across the wait, message positions apart from the cursor, input after the warp kept after it.
+        self.assertIn('PASS fx-wormsmouse round 4 USER: DESK_V3_WINDOW_AT answers matched by request token',output)
+        self.assertIn('PASS fx-wormsmouse round 4 USER: the desktop decides the warp',output)
+        self.assertIn('PASS fx-wormsmouse round 4 USER: the window found before the desktop',output)
+        self.assertIn('PASS fx-wormsmouse round 4 USER: a move from before the warp keeps its message position',output)
+        self.assertIn('PASS fx-wormsmouse round 4 USER: a move the desktop sent after the warp',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)

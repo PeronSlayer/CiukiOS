@@ -532,6 +532,12 @@ static UINT outgoing_count, in_head, in_tail, reject_opcode;
 static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
 static int fg_fixture_error, activate_fixture_error;
 static uint32_t fg_fixture_last[4], window_at_fixture;
+/* fx-wormsmouse round 4: window_at_by_point, when set, answers DESK_V3_WINDOW_AT by the
+ * point (else window_at_fixture); window_at_hold: the next requests' answer and RESULT are
+ * kept back (the desktop has not answered yet) until window_at_release sends them. */
+static uint32_t (*window_at_by_point)(int32_t x, int32_t y);
+static UINT window_at_hold, window_at_held;
+static struct ciuki_message window_at_pending[8];
 /* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
 static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
 static uint32_t fg_fixture_menu_hwnd;
@@ -840,10 +846,22 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     if (sent->data[1]==DESK_V3_WINDOW_AT) {
       window_at_requests++;
+      uint32_t hwnd=window_at_by_point ? window_at_by_point((int32_t)desk_get32(sent->data+16),(int32_t)desk_get32(sent->data+20))
+                                       : window_at_fixture;
+      struct ciuki_message answer;
+      desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
+      desk_put32(answer.data+16,hwnd); desk_put32(answer.data+20,hwnd ? 77u : 0u); desk_put32(answer.data+24,0);
+      if (window_at_hold) {   /* fx-wormsmouse round 4: answered later (window_at_release) */
+        window_at_hold--;
+        CHECK(window_at_held+2<=8);
+        window_at_pending[window_at_held++]=answer;
+        struct ciuki_message *result=&window_at_pending[window_at_held++];
+        desk_v3_message(result,DESK_V3_RESULT,8,desk_get32(sent->data+4),0,0);
+        desk_put32(result->data+16,DESK_V3_WINDOW_AT); desk_put32(result->data+20,0);
+        return 0;
+      }
       CHECK(in_tail-in_head<256);
-      struct ciuki_message *at=&incoming[in_tail++%256];
-      desk_v3_message(at,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
-      desk_put32(at->data+16,window_at_fixture); desk_put32(at->data+20,window_at_fixture ? 77u : 0u); desk_put32(at->data+24,0);
+      incoming[in_tail++%256]=answer;
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     BOOL carrier_invalid=0;
@@ -1249,6 +1267,14 @@ static void schedule_peer(void) {
   PeekMessageA(&m, 0, 0, 0, QS_SENDMESSAGE << 16);
   ui_kernel_switch(before);
   nesting--;
+}
+/* fx-wormsmouse round 4: the held DESK_V3_WINDOW_AT answers and RESULTs, in the order asked. */
+static void window_at_release(void) {
+  for (UINT k = 0; k < window_at_held; k++) {
+    CHECK(in_tail - in_head < 256);
+    incoming[in_tail++ % 256] = window_at_pending[k];
+  }
+  window_at_held = 0;
 }
 static void event(struct u32_window *w, UINT op, const UINT *values,
                   UINT count) {
@@ -8415,6 +8441,8 @@ static void run(void) {
   test_winpos();
   test_xprocwin(); /* fx-xprocwin */
   test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
+  test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
+  test_wormsmouse_round4(); /* fx-wormsmouse round 4 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();
