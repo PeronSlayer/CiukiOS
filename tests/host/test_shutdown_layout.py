@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/host'
+FAT = OUT / 'fs/shutdown-layout'   # fx-redssys: a private set; fake.c writes the images in place
 FLAGS = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
          '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include')]
 
@@ -36,7 +37,7 @@ class ShutdownLayoutTests(unittest.TestCase):
         for name in ('bootlog', 'blackbox'):
             program(f'{name}_test', [f'tests/host/{name}_test.c'],
                     ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread'])
-        run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py'])
+        run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py', '--out', FAT])
         fs = ['fs_port', 'blkreq', 'cache', 'partition', 'path', 'fat', 'vfs',
               'fs_ro', 'iso9660', 'ntfs_fs', 'ntfs_ro', 'mount', 'pagefile',
               'native_namespace', 'native_activation', 'scandisk']
@@ -51,13 +52,13 @@ class ShutdownLayoutTests(unittest.TestCase):
         run([*FLAGS, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
              '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
              '-I', ROOT / 'src/kernel/fs', *[ROOT / s for s in sources], '-o', exe])
-        run([exe, *[OUT / f'fs/fat{bits}.img' for bits in (32, 12, 16)]])
+        run([exe, *[FAT / f'fat{bits}.img' for bits in (32, 12, 16)]])
         # The dismount's lifetime guard is shared with native cwd/fd users
         # and the process-ending phase. Retain their production harnesses
         # in this focused group, under the same runner sanitizer policy.
         base = sources[:-1]
         for name in ('test_storage_namespace', 'test_power_end'):
-            run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py'])
+            run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py', '--out', FAT])
             extra = ['tests/host/security/subject_fixture.c']
             if name == 'test_power_end':
                 extra += [f'src/kernel/fs/{part}.c' for part in
@@ -67,7 +68,7 @@ class ShutdownLayoutTests(unittest.TestCase):
                  '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                  '-I', ROOT / 'src/kernel/fs',
                  *[ROOT / s for s in [*base, *extra, f'tests/host/fs/{name}.c']], '-o', exe])
-            run([exe, *[OUT / f'fs/fat{bits}.img' for bits in (32, 12, 16)]])
+            run([exe, *[FAT / f'fat{bits}.img' for bits in (32, 12, 16)]])
 
 
 if __name__ == '__main__':

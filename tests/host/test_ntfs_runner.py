@@ -92,10 +92,8 @@ class NtfsRunner(unittest.TestCase):
     def setUpClass(cls):
         missing=[tool for tool in (*FIX.TOOLS,"ntfsfix","ntfsresize","clang") if not shutil.which(tool)]
         if missing: raise unittest.SkipTest("missing tools: "+", ".join(missing))
-        marker=OUT/"generator.sha256"; script_hash=FIX.sha(ROOT/"scripts/test/ntfs_fixtures.py")
-        if not marker.exists() or marker.read_text().strip()!=script_hash:
-            FIX.build(OUT); marker.write_text(script_hash+"\n")
-        cls.rows = {r["kind"]: r for r in json.loads((OUT / "manifest.json").read_text())["fixtures"]}
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.rows = {r["kind"]: r for r in FIX.shared(OUT)["fixtures"]}
         cls.suite = runner.load(ROOT / "tests/suites/f4-media.json")
         cls.cases = [c for c in cls.suite["cases"] if c["probe"] == "ntfs-ro"]
 
@@ -251,6 +249,36 @@ class NtfsRunner(unittest.TestCase):
         self.assertEqual({p for p, v in view.items() if v == "directory"}, {"/Sub dir", "/Sub dir/deeper"})
         self.assertEqual(omitted, 1)
         self.assertEqual(view["/SMILE~1.TXT"]["size"], 21)
+
+
+
+class SharedFixtures(unittest.TestCase):
+    """fx-redssys: modules run in parallel build the shared fixture folder once."""
+
+    def test_parallel_callers_build_once_and_reuse(self):
+        import threading, time
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ntfs-shared-", dir=parent) as temp:
+            out, calls = Path(temp) / "fixtures", []
+            def fake_build(target):
+                calls.append(target)
+                time.sleep(0.2)   # a slow build: the other callers arrive meanwhile
+                target.mkdir(parents=True, exist_ok=True)
+                result = {"schema": 1, "fixtures": [{"kind": "clean"}]}
+                (target / "manifest.json").write_text(json.dumps(result))
+                return result
+            results = []
+            with mock.patch.object(FIX, "build", fake_build):
+                threads = [threading.Thread(target=lambda: results.append(FIX.shared(out))) for _ in range(3)]
+                for t in threads: t.start()
+                for t in threads: t.join()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(results, [{"schema": 1, "fixtures": [{"kind": "clean"}]}] * 3)
+                self.assertEqual((out / "generator.sha256").read_text().strip(), FIX.sha(ROOT / "scripts/test/ntfs_fixtures.py"))
+                (out / "generator.sha256").write_text("stale\n")   # a changed generator rebuilds
+                FIX.shared(out)
+                self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__": unittest.main()

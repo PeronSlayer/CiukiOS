@@ -25,6 +25,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security'
+FAT = OUT / 'fat-dos-identity'   # fx-redssys: a private set; fake.c writes the images in place
 OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots', 'security_policy')]
 DOS = [f'src/kernel/vm/{name}.c' for name in (
@@ -39,7 +40,7 @@ def run(command, env=None, timeout=900):
 
 class DosIdentityTests(unittest.TestCase):
     def test_identity_views_and_stores(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, cwd=ROOT,
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, cwd=ROOT,
                        capture_output=True)
         OUT.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(OUT))
@@ -71,7 +72,7 @@ class DosIdentityTests(unittest.TestCase):
         subprocess.run(['xorriso', '-as', 'mkisofs', '-iso-level', '1', '--norock', '-V', 'SW', '-o', str(iso), str(source)],
                        check=True, capture_output=True)
         shutil.rmtree(source)
-        result = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img'), str(iso)],
+        result = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img'), str(iso)],
                      env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for line in ('H06 identity: PASS', 'H06 D: view: PASS', 'H06 E: view: PASS', 'H06 E: CD view: PASS', 'H06 gate: PASS',

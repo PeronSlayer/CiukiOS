@@ -77,10 +77,11 @@ class KernelStackTests(unittest.TestCase):
 
     def run_stack(self, size, mode):
         # Independent mkfs/mtools fixtures, reset by the C harness's sector undo.
-        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py")], check=True,
+        # fx-redssys: a private set; fake.c writes the images in place.
+        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py"), "--out", str(self.work / "fat")], check=True,
                        env=self.env, capture_output=True, text=True)
-        return subprocess.run([str(self.binary), str(ROOT / "build/host/fs/fat32.img"),
-                               str(ROOT / "build/host/fs/fat16.img"), str(ROOT / "build/f0/files-payload.elf"),
+        return subprocess.run([str(self.binary), str(self.work / "fat" / "fat32.img"),
+                               str(self.work / "fat" / "fat16.img"), str(ROOT / "build/f0/files-payload.elf"),
                                str(size), mode], env=self.env, capture_output=True, text=True, timeout=30)
 
     def test_fd_cases_with_interrupt(self):

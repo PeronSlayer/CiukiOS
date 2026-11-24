@@ -40,7 +40,22 @@ def publish_bytes(path, data, mtime=None):
         os.utime(temporary, (mtime, mtime))
     os.replace(temporary, path)
 
-def main():
+def main(argv=None):
+    """fx-redssys: --out DIR writes the same deterministic set into a private folder
+    below build/. tests/host/fs/fake.c opens an image read-write and writes it in
+    place (undone afterwards), so a module that runs a fake.c harness on the shared
+    build/host/fs images changes them under host_fs_tests.sh and under the other
+    modules running in parallel (ordered-write: fat_mount -117 while
+    test_updateux ran, hostfull8). Such a module uses its own copy."""
+    global OUT
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, default=OUT)
+    out = parser.parse_args(argv).out.resolve()
+    if not out.is_relative_to(ROOT/'build') or out == ROOT/'build':
+        parser.error('--out must be a folder below this worktree build/')
+    OUT = out
+    ENV['MTOOLSRC'] = str(OUT/'mtoolsrc')
     OUT.mkdir(parents=True, exist_ok=True)
     publish_bytes(OUT/'mtoolsrc', b'default_codepage=437\n')
     payload = bytes(((i*37+(i>>8)+SEED)&255) for i in range(12345))

@@ -87,7 +87,8 @@ class NtfsWritePaths(unittest.TestCase):
         for name, sources in BUILDS.items():
             subprocess.run([*FLAGS, *EXTRA.get(name, []), *[str(ROOT / s) for s in sources], "-o", str(OUT / name)],
                            check=True)
-        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py")], check=True, capture_output=True)
+        # fx-redssys: a private set; fake.c writes the images in place.
+        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py"), "--out", str(OUT / "fat")], check=True, capture_output=True)
 
     def tearDown(self):
         for p in OUT.glob(f"{self._testMethodName}*"): p.unlink()
@@ -268,7 +269,7 @@ class NtfsWritePaths(unittest.TestCase):
     # ---- Win32 --------------------------------------------------------------
     def test_win32_file_services(self):
         system = OUT / f"{self._testMethodName}-c.img"
-        subprocess.run(["cp", "--sparse=always", str(ROOT / "build/host/fs/fat32.img"), str(system)], check=True)
+        subprocess.run(["cp", "--sparse=always", str(OUT / "fat" / "fat32.img"), str(system)], check=True)
         volume = RW.mkimg(OUT / f"{self._testMethodName}-e.vol", mib=64)
         # fx-ntfswrite round 4: a sparse file of libntfs-3g (two islands of
         # one cluster each in 1 MiB): FILE_ATTRIBUTE_SPARSE_FILE.

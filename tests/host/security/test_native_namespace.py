@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security'
+FAT = OUT / 'fat-native-namespace'   # fx-redssys: a private set; fake.c writes the images in place
 OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots', 'owner_vfs',
     'security_policy', 'security_path', 'native_policy', 'native_namespace', 'native_activation')]
@@ -29,7 +30,7 @@ class NativeNamespaceTests(unittest.TestCase):
     def run_views(self, sanitizers):
         OUT.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(OUT))
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=env)
         sources = ['tests/host/security/native_namespace_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
@@ -46,8 +47,8 @@ class NativeNamespaceTests(unittest.TestCase):
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
-        result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img'),
-                                 str(ROOT / 'build/host/fs/fat16.img')],
+        result = subprocess.run([str(program), str(FAT / 'fat32.img'),
+                                 str(FAT / 'fat16.img')],
                                 env=env, capture_output=True, text=True, timeout=300)
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
