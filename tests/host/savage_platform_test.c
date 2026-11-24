@@ -547,6 +547,13 @@ static void lease8_cases(void)
         assert(card_model.dac_entry_writes-writes==64*3); /* one upstream LoadPalette pass */
         all_released();assert(ledger_count>before_ledger);
         assert(!strstr(klog_text,"lease-palette"));
+        /* fx-wormsflick: the lease CRTC's retrace (upstream VerticalRetraceWait
+         * against the model's toggling 3DAh bit 3): registers claimed and
+         * released, no DAC write, no record. */
+        writes=card_model.dac_entry_writes;before_ledger=ledger_count;
+        assert(!savage_display_lease_vblank());
+        assert(card_model.dac_entry_writes==writes && ledger_count>before_ledger && !strstr(klog_text,"lease-vblank"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT);
         lease8_return();assert(!strikes && !strikes8);
         printf("Runtime Savage DDX: fx-ddraw8b 8-bpp native lease 101h (%u-bit DAC): system palette scaled and read back, "
                "RGB332 index layout published, SetEntries through SavageLoadPalette during the lease, registers released PASS\n",bits);
@@ -591,6 +598,21 @@ static void lease8_cases(void)
         lease8_return();assert(strikes8==1 && !strikes);
         struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x101)==-EOPNOTSUPP);
     }
+    /* 3b. fx-wormsflick: a retrace wait that fails (register claim refused)
+     * is recorded and never strikes the 8-bpp path: the DAC load and the
+     * frame still go (only not at the retrace). */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        fail_claim=ledger_count;klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_vblank();fail_claim=UINT32_MAX;
+        assert(e<0 && strstr(klog_text,"[savage-ddx] step=lease-vblank mode=257 error="));
+        assert(!strstr(klog_text,"lease8-disabled"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT && !strikes8 && !strikes);
+        assert(!savage_display_lease_palette(0,16,colors)); /* the load still goes */
+        all_released();
+        lease8_return();assert(!strikes8 && !strikes);
+    }
     /* 4. A failed return of an 8-bpp lease (complete(false)) is charged to
      * the 8-bpp path; the same failure after a 16-bpp lease still counts. */
     panel_platform();
@@ -608,12 +630,16 @@ static void lease8_cases(void)
     {
         unsigned writes=card_model.dac_entry_writes;
         assert(savage_display_lease_palette(0,1,colors)==-EBUSY);
+        assert(savage_display_lease_vblank()==-EBUSY); /* fx-wormsflick */
         struct fb_device next;q3front_lease(0x111,&next);writes=card_model.dac_entry_writes;
         assert(savage_display_lease_palette(0,1,colors)==-EBUSY && card_model.dac_entry_writes==writes);
+        unsigned claims=ledger_count;
+        assert(savage_display_lease_vblank()==-EBUSY && ledger_count==claims); /* no claim outside an 8-bpp lease */
         assert(savage_display_lease_palette(255,2,colors)==-EINVAL);
         assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
         struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x111)==-EOPNOTSUPP); /* not 8 bpp */
     }
     panel_restore();
     puts("Runtime Savage DDX: fx-ddraw8b in-lease DAC failure and failed 8-bpp return charge only the 8-bpp path; DAC hook refuses outside an 8-bpp lease PASS");
+    puts("Runtime Savage DDX: fx-wormsflick 8-bpp lease retrace wait (VerticalRetraceWait) claims and releases the registers only, refuses outside an 8-bpp lease, a failed wait never strikes the 8-bpp path PASS");
 }

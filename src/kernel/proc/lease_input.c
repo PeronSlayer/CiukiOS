@@ -58,6 +58,28 @@
  * (TSC when calibrated, else the 1 ms tick), "[input] lease latency" every
  * 2 s of reads, and its totals in the disarm records.
  *
+ * fx-sclat: the read is USER's pump, which runs only inside the program's
+ * own message calls (PeekMessage, GetMessage, MsgWaitForMultipleObjects);
+ * Windows 98 too hands input to "the appropriate message queue" (Resource
+ * Kit, chapter 28, User) and the program sees it when it next asks. Trial
+ * upd12t (StarCraft, pid 44): every bad 2 s window (avg 158-396 ms, max
+ * 0.76-1.44 s) was a menu or mission transition after a click, the game's
+ * PeekMessage yields down from about 10,000 to 715-4,177 a second and 0.58 s
+ * of a second spent polling GetTickCount, the frames stopped for 0.7-1.1 s.
+ * So the record now splits each record's wait at the program's first message
+ * call that could have taken it: before it the program was not asking (its
+ * own work: a load, a fade, a blocking call); after it the record waited on
+ * us (USER skipped it, the status page lagged, a woken waiter was not
+ * scheduled). The calls are seen where they end, after their pump
+ * (lease_input_message_call): an empty PeekMessage's yield, a SELECT that
+ * returned a message, and a message wait (W32_WAIT_SERVICES, which a routed
+ * record ends) from entry to return. A thread's call that ends now began
+ * after its previous call ended, so it passed every record queued before
+ * that; a record queued while a thread of the holder waits for messages is
+ * asked for at once. Records whose program part is LEASE_NOT_READING_US or
+ * more are "not reading"; the others, the latency of a program in its
+ * message loop, are "reading".
+ *
  * fx-wormsmouse: one cursor position, which SetCursorPos sets. Windows 98
  * keeps a single system cursor position: the mouse VxD's motion moves it at
  * interrupt time and SetCursorPos sets it (Microsoft Learn, SetCursorPos,
@@ -79,8 +101,9 @@
  * "schizza all'improvviso in ogni visuale"). lease_input_cursor is USER's
  * GetCursorPos/SetCursorPos on the route: the warp sets the position in the
  * exclusion of the IRQ-time divert, the unread position records after the
- * ring's last button or wheel record take the new position (merge), or one
- * position record is queued at it, as Wine queues its WM_MOUSEMOVE. Record:
+ * ring's last button or wheel record are superseded and one position record
+ * is queued at the new position, as Wine's merged or new WM_MOUSEMOVE (the
+ * superseded ones never reach the program or the latency record). Record:
  * "[input] lease cursor" every 2 s of holder calls: SetCursorPos calls,
  * races (warps that found unread pre-warp positions) and the records they
  * superseded, GetCursorPos calls, the largest distance from the last warp
@@ -126,19 +149,38 @@ static struct {
     struct ptrack pos;
     struct ciuki_input_event ring[LEASE_RING];
     uint64_t queued_at[LEASE_RING];   /* fx-scperf: stamp_now() of each record */
-    unsigned head, count;
+    /* fx-sclat: stamp_now() of the first message call of the program that
+     * could have taken the record; set for the first `asked` records from
+     * head (queueing order: always a prefix of the ring). */
+    uint64_t asked_at[LEASE_RING];
+    unsigned head, count, asked;
     bool warped;                      /* fx-wormsmouse: a SetCursorPos since the arm */
     int32_t warp_x, warp_y;           /* its client position */
     uint32_t warp_sequence;           /* the route's record sequence at that warp */
 } lease;
+/* fx-sclat: the holder's threads that make message calls, by Win32 thread
+ * id: when each one's last call ended, and whether it waits for messages
+ * now. Least recently used replaced; a thread seen for the first time
+ * passes nothing until its second call (its first one's start is unknown). */
+#define LEASE_POLLERS 4u
+static struct lease_poller { uint32_t tid; bool waiting; uint64_t end; } pollers[LEASE_POLLERS];
 /* fx-scperf round 3: queue-to-read latency of the routed records. window:
- * the current 2 s record; total: the whole route (the disarm records). */
+ * the current 2 s record; total: the whole route (the disarm records).
+ * fx-sclat: reading/not_reading split the records by the program's part of
+ * the wait (before its first message call that could take the record); ours
+ * is the rest (after that call, to the read). */
 struct lease_latency {
-    uint64_t start, sum_us;
+    uint64_t start, sum_us, reading_sum_us;
     uint32_t records, reads, max_us, over1, over4, over16, renews;
+    uint32_t reading, reading_max_us, reading_over16;
+    uint32_t not_reading, not_reading_max_us, ours_max_us, ours_over4;
 };
 static struct lease_latency lat_window, lat_total;
 #define LEASE_LATENCY_WINDOW_MS 2000u
+/* fx-sclat: a program that asks for its next message within 100 ms (ten
+ * frames a second) of a record's queueing is reading; a longer program
+ * part means it was elsewhere (loading, fading, blocked in its own call). */
+#define LEASE_NOT_READING_US 100000u
 /* core/mtrr.c: the TSC read the presenter's records use (display_present.c). */
 extern uint64_t framebuffer_cycles(void) __attribute__((weak));
 static bool stamp_tsc(void) { return g_cpu_tsc && g_tsc_per_ms && framebuffer_cycles; }
@@ -149,16 +191,61 @@ static uint32_t stamp_us(uint64_t from, uint64_t to)
     uint64_t us = stamp_tsc() ? (to - from) * 1000u / g_tsc_per_ms : (to - from) * 1000u;
     return us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
 }
-static void latency_add(struct lease_latency *l, uint32_t us)
+/* us: queue to read; ours: from the first message call that could have
+ * taken the record to the read (0 when the read was that call). */
+static void latency_add(struct lease_latency *l, uint32_t us, uint32_t ours)
 {
     l->records++; l->sum_us += us;
     if (us > l->max_us) l->max_us = us;
     if (us > 1000u) l->over1++;
     if (us > 4000u) l->over4++;
     if (us > 16000u) l->over16++;
+    if (ours > us) ours = us;
+    if (us - ours >= LEASE_NOT_READING_US) {
+        l->not_reading++;
+        if (us > l->not_reading_max_us) l->not_reading_max_us = us;
+    } else {
+        l->reading++; l->reading_sum_us += us;
+        if (us > l->reading_max_us) l->reading_max_us = us;
+        if (us > 16000u) l->reading_over16++;
+    }
+    if (ours > l->ours_max_us) l->ours_max_us = ours;
+    if (ours > 4000u) l->ours_over4++;
 }
 static uint32_t latency_avg(const struct lease_latency *l)
 { return l->records ? (uint32_t)(l->sum_us / l->records) : 0; }
+static uint32_t reading_avg(const struct lease_latency *l)
+{ return l->reading ? (uint32_t)(l->reading_sum_us / l->reading) : 0; }
+/* fx-sclat: the split in its own line after "[input] lease latency" and
+ * after each disarm record (kind "split" / "route-split"): klog's line is
+ * 256 bytes, and the earlier records keep their exact form. */
+static void split_record(const char *kind, uint32_t holder, const struct lease_latency *l)
+{
+    if (!klog) return;
+    klog("[input] lease %s holder=%u reading=%u reading_avg_us=%u reading_max_us=%u reading_over16ms=%u "
+         "not_reading=%u not_reading_max_us=%u ours_max_us=%u ours_over4ms=%u", kind, holder, l->reading,
+         reading_avg(l), l->reading_max_us, l->reading_over16, l->not_reading, l->not_reading_max_us,
+         l->ours_max_us, l->ours_over4);
+}
+/* fx-sclat: the records queued before `before` (a prefix of the ring, in
+ * queueing order) that no message call had passed yet: asked for at `at`. */
+static void mark_asked(uint64_t before, uint64_t at)
+{
+    while (lease.asked < lease.count) {
+        unsigned i = (lease.head + lease.asked) % LEASE_RING;
+        if (lease.queued_at[i] >= before) break;
+        lease.asked_at[i] = at; lease.asked++;
+    }
+}
+static bool poller_waiting(void)
+{
+    for (unsigned i = 0; i < LEASE_POLLERS; i++) if (pollers[i].tid && pollers[i].waiting) return true;
+    return false;
+}
+static void pollers_reset(void)
+{
+    for (unsigned i = 0; i < LEASE_POLLERS; i++) pollers[i] = (struct lease_poller){ 0 };
+}
 /* fx-wormsmouse: the holder's cursor calls and the route's ballistics.
  * accel: per hardware motion of one axis, |applied| against |raw|: 0, below
  * 1x, exactly 1x, (1x,2x), [2x,4x), 4x and more (Microsoft Learn,
@@ -205,7 +292,9 @@ static void make_room(void)
     for (unsigned k = victim; k > 0; k--) {
         lease.ring[(lease.head + k) % LEASE_RING] = lease.ring[(lease.head + k - 1) % LEASE_RING];
         lease.queued_at[(lease.head + k) % LEASE_RING] = lease.queued_at[(lease.head + k - 1) % LEASE_RING];
+        lease.asked_at[(lease.head + k) % LEASE_RING] = lease.asked_at[(lease.head + k - 1) % LEASE_RING];
     }
+    if (victim < lease.asked) lease.asked--;   /* fx-sclat: the asked prefix loses the victim */
     lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.lost++;
 }
 static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uint64_t tick)
@@ -217,8 +306,13 @@ static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uin
     lease.ring[at] = (struct ciuki_input_event){
         .sequence = ++lease.sequence, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = lease.window, .type = type,
         .monotonic_ns = tick * UINT64_C(1000000), .code = code, .value = value, .value2 = value2 };
-    lease.queued_at[at] = stamp_now();
+    uint64_t now = stamp_now();
+    lease.queued_at[at] = now;
     lease.count++;
+    /* fx-sclat: a thread of the holder waits for messages: this record (and
+     * any older one not yet passed) is asked for from now; what follows is
+     * the wake and USER's pump. */
+    if (poller_waiting()) mark_asked(UINT64_MAX, now);
 }
 static int32_t client(int32_t screen, int32_t origin)
 { return (screen - origin) / (int32_t)(lease.scale ? lease.scale : 1u); }
@@ -269,7 +363,8 @@ static void disarm_locked(void)
         input_key_snapshot(&key_end); key_holder = lease.holder; key_record_due = true;
     }
     lease.armed = false;
-    lease.head = lease.count = 0;   /* a revoked route delivers nothing more */
+    lease.head = lease.count = lease.asked = 0;   /* a revoked route delivers nothing more */
+    pollers_reset();   /* fx-sclat */
 }
 /* fx-gamekeys: presses/releases/repeats are key edges and autorepeats queued
  * during the lease, coalesced the autorepeats folded into an unread one,
@@ -311,7 +406,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
                              "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
                              lease.holder, reason, lease.delivered, lease.lost, lease.cover,
                              latency_avg(&lat_total), lat_total.max_us, lat_total.over4, lat_total.renews);
-    if (reason) { key_record(); cursor_record(true); }
+    if (reason) { split_record("route-split", lease.holder, &lat_total); key_record(); cursor_record(true); }
     if (!(s->flags & CIUKI_INPUT_LEASE_ARM)) {
         uint32_t f = irq_save();
         bool was = lease.armed, cover = lease.cover; uint32_t holder = lease.holder;
@@ -331,7 +426,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
                               "latency_avg_us=%u latency_max_us=%u over4ms=%u renews=%u",
                               holder, s->delivered, s->lost, cover, latency_avg(&total), total.max_us, total.over4,
                               total.renews);
-        if (was) { key_record(); cursor_record(true); }
+        if (was) { split_record("route-split", holder, &total); key_record(); cursor_record(true); }
         return 0;
     }
     if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP |
@@ -365,7 +460,8 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         return -EAGAIN;
     }
     if (!renew) {
-        lease.head = lease.count = 0; lease.arms++;
+        lease.head = lease.count = lease.asked = 0; lease.arms++;
+        pollers_reset();   /* fx-sclat: another holder's threads */
         input_key_snapshot(&key_base);   /* fx-gamekeys */
         key_record_due = false;
         /* The desktop's state is the starting point; while armed the kernel's
@@ -405,6 +501,38 @@ bool lease_input_cover(const struct process *p)
 {
     return p && lease.armed && lease.cover && lease.holder == p->pid;
 }
+/* fx-sclat: a message call of the holder's thread `tid` ended (END: an
+ * empty PeekMessage's yield, a SELECT that returned a message), began a
+ * message wait (WAIT, also the end of the GetMessage pass before it) or
+ * returned from it (WOKEN: the thread's next call starts now). Task
+ * context; the yield path runs it at every empty PeekMessage, so the cost
+ * is a pid check, then four slots. */
+void lease_input_message_call(const struct process *p, uint32_t tid, unsigned kind)
+{
+    if (!p || !tid || !lease.armed || lease.holder != p->pid || kind > LEASE_CALL_WOKEN) return;
+    uint64_t now = stamp_now();
+    uint32_t f = irq_save();
+    if (lease.armed && lease.holder == p->pid) {
+        /* The thread's slot; else a free one; else the least recently
+         * used one that is not waiting (all waiting: the first). */
+        struct lease_poller *q = 0, *spare = 0;
+        for (unsigned i = 0; i < LEASE_POLLERS && !q; i++) {
+            struct lease_poller *e = &pollers[i];
+            if (e->tid == tid) q = e;
+            else if (!e->tid) { if (!spare || spare->tid) spare = e; }
+            else if (!e->waiting && (!spare || (spare->tid && e->end < spare->end))) spare = e;
+        }
+        if (!q) { q = spare ? spare : &pollers[0]; *q = (struct lease_poller){ .tid = tid }; }
+        if (kind == LEASE_CALL_WOKEN) q->waiting = false;
+        else if (kind == LEASE_CALL_WAIT) {
+            /* Waiting for messages: every pending record is asked for. */
+            q->waiting = true; mark_asked(UINT64_MAX, now);
+        } else if (q->end)
+            mark_asked(q->end, now);   /* began after the previous call ended: passed all before it */
+        q->end = now;
+    }
+    irq_restore(f);
+}
 /* fx-scperf: one "[input] lease latency" record per 2 s of reads (the
  * reader's syscall, no interrupt state held). */
 static void latency_record(void)
@@ -419,6 +547,7 @@ static void latency_record(void)
     klog("[input] lease latency holder=%u cover=%u window_ms=%llu records=%u reads=%u avg_us=%u max_us=%u "
          "over1ms=%u over4ms=%u over16ms=%u lost=%u", holder, cover, (unsigned long long)(g_ticks - w.start),
          w.records, w.reads, latency_avg(&w), w.max_us, w.over1, w.over4, w.over16, lost);
+    split_record("split", holder, &w);
 }
 /* fx-wormsmouse: "[input] lease cursor" once per 2 s of the holder's reads
  * and cursor calls, or the route's totals (final) at its disarm. */
@@ -461,9 +590,10 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
         uint32_t f = irq_save();
         bool have = lease.armed && lease.holder == p->pid && lease.count && (!cover_only || lease.cover);
         uint32_t was_read = lease.read_buttons;
-        uint64_t queued = 0;
+        uint64_t queued = 0, asked = 0;
         if (have) {
             queued = lease.queued_at[lease.head];
+            if (lease.asked) { asked = lease.asked_at[lease.head]; lease.asked--; }   /* fx-sclat */
             e = lease.ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++;
             if (e.type == CIUKI_INPUT_BUTTON && e.code >= 1 && e.code <= 3) {
                 uint32_t mask = 1u << (e.code - 1);
@@ -487,15 +617,22 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
             f = irq_save();
             lease.read_buttons = was_read; lease.delivered--;
             if (lease.armed && lease.holder == p->pid && lease.count < LEASE_RING) {
+                /* fx-sclat: the oldest record again, so asked stays a
+                 * prefix: a call that passed the newer records during the
+                 * copy passed this older one too (their stamp). */
+                if (!asked && lease.asked) asked = lease.asked_at[lease.head];
                 lease.head = (lease.head + LEASE_RING - 1) % LEASE_RING; lease.ring[lease.head] = e; lease.count++;
                 lease.queued_at[lease.head] = queued;
+                if (asked) { lease.asked_at[lease.head] = asked; lease.asked++; }
             } else lease.lost++;
             irq_restore(f);
             break;
         }
-        /* fx-scperf: the record reached the program; its queue-to-read time. */
-        uint32_t us = stamp_us(queued, stamp_now());
-        f = irq_save(); latency_add(&lat_window, us); latency_add(&lat_total, us); irq_restore(f);
+        /* fx-scperf: the record reached the program; its queue-to-read time.
+         * fx-sclat: ours is the part after the program first asked for it. */
+        uint64_t now = stamp_now();
+        uint32_t us = stamp_us(queued, now), ours = asked ? stamp_us(asked, now) : 0;
+        f = irq_save(); latency_add(&lat_window, us, ours); latency_add(&lat_total, us, ours); irq_restore(f);
         count++;
     }
     ua_unpin(p->memory, &pin);
@@ -522,26 +659,42 @@ static void warp_locked(int32_t cx, int32_t cy)
         t->y = ptrack_clamp(t->y, t->clip_y, t->clip_y + t->clip_h - 1);
     }
     int32_t x = client(t->x, lease.origin_x), y = client(t->y, lease.origin_y);
-    /* Wine merge_mousemove: the unread position records after the last
-     * button or wheel record (with the raw DirectInput records between
-     * them, which a warp does not touch) take the new position. Without
-     * one, a position record is queued at it (set_cursor_pos). */
-    unsigned merged = 0, hardware = 0;
-    for (unsigned k = lease.count; k > 0; k--) {
-        struct ciuki_input_event *e = &lease.ring[(lease.head + k - 1) % LEASE_RING];
-        if (e->type != CIUKI_INPUT_MOTION) break;
-        if (e->code) continue;
-        e->value = x; e->value2 = y; merged++;
-        /* A race: a hardware motion queued since the previous warp (a
-         * record that warp queued or already merged is no race). */
-        if (!lease.warped || ptrack_after(e->sequence, lease.warp_sequence)) hardware++;
+    /* Wine merge_mousemove: the newest unread WM_MOUSEMOVE, past the raw
+     * WM_INPUT records after it, takes the new position and time and moves
+     * to the tail; without one, set_cursor_pos queues a new one. Here the
+     * unread position records after the ring's last button or wheel record
+     * are superseded: they leave the ring (the raw DirectInput records
+     * between them stay, in order, with their stamps) and one position
+     * record at the new position is queued now. fx-sclat round 2: so a
+     * superseded record is never read, nor counted as read late with its
+     * old queueing stamp, and queued_at stays in queueing order and the
+     * asked records a prefix (push asks for the new one when a thread of
+     * the holder waits for messages). */
+    unsigned seg = lease.count, keep, merged = 0, hardware = 0, asked_gone = 0;
+    while (seg && lease.ring[(lease.head + seg - 1) % LEASE_RING].type == CIUKI_INPUT_MOTION) seg--;
+    keep = seg;
+    for (unsigned k = seg; k < lease.count; k++) {
+        unsigned i = (lease.head + k) % LEASE_RING;
+        const struct ciuki_input_event *e = &lease.ring[i];
+        if (!e->code) {
+            merged++;
+            if (k < lease.asked) asked_gone++;
+            /* A race: a hardware motion queued since the previous warp (the
+             * record that warp queued is no race). */
+            if (!lease.warped || ptrack_after(e->sequence, lease.warp_sequence)) hardware++;
+            continue;
+        }
+        if (keep != k) {
+            unsigned j = (lease.head + keep) % LEASE_RING;
+            lease.ring[j] = *e; lease.queued_at[j] = lease.queued_at[i]; lease.asked_at[j] = lease.asked_at[i];
+        }
+        keep++;
     }
     bool was_empty = !lease.count;
-    if (!merged) {
-        push(CIUKI_INPUT_MOTION, 0, x, y, g_ticks);
-        cur_window.appended++; cur_total.appended++;
-        if (was_empty) wake_locked();
-    }
+    lease.count = keep; lease.asked -= asked_gone;
+    push(CIUKI_INPUT_MOTION, 0, x, y, g_ticks);
+    if (!merged) { cur_window.appended++; cur_total.appended++; }
+    if (was_empty) wake_locked();
     lease.warp_sequence = lease.sequence;
     if (hardware) {
         cur_window.races++; cur_total.races++;

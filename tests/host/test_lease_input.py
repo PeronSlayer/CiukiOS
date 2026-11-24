@@ -56,6 +56,9 @@ class LeaseInputTests(unittest.TestCase):
         # fx-wormsmouse: SetCursorPos on the route (Worms Armageddon's recentring camera).
         self.assertIn('lease input: PASS fx-wormsmouse loop', result.stdout)
         self.assertIn('lease input: PASS fx-wormsmouse race and call', result.stdout)
+        # fx-wormsmouse round 2: the warp's records in fx-sclat's latency split.
+        self.assertIn('lease input: PASS fx-sclat', result.stdout)
+        self.assertIn('lease input: PASS fx-wormsmouse with fx-sclat', result.stdout)
 
     def test_desktop_lease_turn(self):
         """fx-scperf round 3: the desktop's loop (desktop.c main, no host

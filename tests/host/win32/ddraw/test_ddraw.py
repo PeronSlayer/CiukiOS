@@ -153,6 +153,18 @@ class DirectDrawTests(unittest.TestCase):
     def test_team17_directx2d_close_reopen_cycles(self):
         # fx-wormsrun: Worms Armageddon's DirectX2D.dll display sequence.
         self.assertIn('PASS fx-wormsrun Team17 DirectX2D',self.execute('team17'))
+    def test_flip_override_exchanges_front_and_target(self):
+        # fx-wormsflick: Wine 9.0 ddraw2 test_flip (Windows-run) and DirectX2D's 3-buffer swaps.
+        out=self.execute('flip-override')
+        self.assertIn('PASS fx-wormsflick Flip override:',out)
+        self.assertIn('Windows-run) replay: 0 wrong buffer contents',out)
+        self.assertIn('48 frames, 0 stale element-frames',out)
+    def test_palette_goes_with_its_frame(self):
+        # fx-wormsflick: StepFade's entries with the Flip that follows, retrace frames at the panel's rate.
+        out=self.execute('wormsflick')
+        self.assertIn('PASS fx-wormsflick palette with its frame:',out)
+        self.assertIn('last change before a present: frame shown with its own entries',out)
+        self.assertIn('[ddraw] lease-sync window_ms=2000',out)
     def test_3ddevice_caps_class(self):
         self.assertIn('PASS fx-wormsrun 3DDEVICE caps class',self.execute('caps-class'))
     def test_direct3d_without_hal_after_the_gl_refused_handover(self):
@@ -325,6 +337,8 @@ class DirectDrawTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
             self.assertIn('RESULT 0', result.stdout)
             self.assertIn('PASS fx-gworms real DirectX2D.dll', result.stdout)
+            # fx-wormsflick: the real _reDisplaySwapBuffers flips with the back buffer as target.
+            self.assertIn('PASS fx-wormsflick real DirectX2D.dll SwapBuffers', result.stdout)
         finally:
             shutil.rmtree(run, ignore_errors=True)
 

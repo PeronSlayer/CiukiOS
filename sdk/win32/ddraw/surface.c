@@ -517,9 +517,43 @@ DWORD dd_frames_line(struct dd_device *d, uint64_t now, char *line, DWORD size) 
   }
   *at = 0;
   stats_records++;
+  /* fx-wormsflick: the same window's "[ddraw] lease-sync" line (a debug
+   * record holds CIUKI_DEBUG_WRITE_MAX 240 bytes; lease-frames fills ~200),
+   * which the worker takes right after this one (dd_sync_line). */
+  d->sync_record.window_ms = (DWORD)values[0];
+  d->sync_record.flips = d->stats.flips;
+  d->sync_record.overrides = d->stats.flip_overrides;
+  d->sync_record.with_frame = d->stats.palette_with_frame;
+  d->sync_record.alone = d->stats.palette_alone;
+  d->sync_record.retrace = d->stats.retrace_frames;
+  d->sync_record.due = 1;
   /* Closed: the next frame or palette load opens the next window, so a
    * program that stopped presenting leaves the worker nothing to wake for. */
   w32_fill(&d->stats, 0, sizeof(d->stats));
+  return (DWORD)(at - line);
+}
+/* fx-wormsflick: "[ddraw] lease-sync window_ms= flips= flip_overrides=
+ * palette_with_frame= palette_alone= retrace_frames=" of the window whose
+ * lease-frames line was just taken (0: none due). flip_overrides: Flips
+ * with a target (front and target exchange their memory); palette_with_frame:
+ * palette loads sent in the same present as a frame; palette_alone: loads
+ * sent on their own (a SetEntries or the pacing worker, no frame); and
+ * retrace_frames: frames the kernel showed at a vertical retrace with the
+ * entries sent just before them (W32_DISPLAY_FRAME_RETRACE). */
+DWORD dd_sync_line(struct dd_device *d, char *line, DWORD size) {
+  if (!size || !d->sync_record.due)
+    return 0;
+  char *at = line, *end = line + size - 1;
+  const char *names[] = {"[ddraw] lease-sync window_ms=", " flips=", " flip_overrides=",
+                         " palette_with_frame=", " palette_alone=", " retrace_frames="};
+  uint64_t values[] = {d->sync_record.window_ms, d->sync_record.flips, d->sync_record.overrides,
+                       d->sync_record.with_frame, d->sync_record.alone, d->sync_record.retrace};
+  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    at = cadence_text(at, end, names[i]);
+    at = cadence_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32_fill(&d->sync_record, 0, sizeof(d->sync_record));
   return (DWORD)(at - line);
 }
 /* fx-wormsmatch round 2: the pending entries of D's primary palette to the
@@ -569,6 +603,7 @@ BOOL dd_palette_flush(struct dd_device *d) {
     dd_pacing_signal(d->palette_due);
     return 0;
   }
+  d->stats.palette_alone++; /* fx-wormsflick */
   if (r != DD_PALETTE_SHOWN) {
     d->damage_whole = 1; /* every visible pixel may change */
     d->dirty = 1;
@@ -611,14 +646,21 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     now = dd_backend->clock_ns();
   }
   DDRESULT r;
-  BOOL retained = 0, exclusive = 0;
+  BOOL retained = 0, exclusive = 0, retraced = 0;
   DWORD snapshot_unique = s->uniqueness;
+  uint64_t started = now; /* fx-wormsflick: the slot this frame belongs to */
   if ((d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim) {
     if (!d->lease.active)
       return DDERR_NOEXCLUSIVEMODE;
     /* fx-wormsmatch round 2: entries changed since the last load go with
-     * this frame when their slot is due, else at their slot (the worker). */
-    if (d->palette_pending && s->palette && dd_backend->palette && now >= d->palette_due) {
+     * this frame. fx-wormsflick: always, whatever their slot: the program
+     * set them for the frame it presents now (Worms Armageddon's DXMfc:
+     * CDxPalette::StepFade -> SetEntries(0, 256) + SetPalette, then the
+     * frame is drawn and flipped), and the kernel loads them in this
+     * frame's own turn, at the vertical retrace before the copy. Waiting
+     * for their slot sent this frame with the previous palette and loaded
+     * the new one alone a slot later. */
+    if (d->palette_pending && s->palette && dd_backend->palette) {
       r = palette_load(d, s, now);
       if (r < 0) {
         d->dirty = 1;
@@ -626,6 +668,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
         dd_pacing_signal(d->palette_due);
         return r;
       }
+      d->stats.palette_with_frame++;
     }
     if (d->gamma_pending && dd_backend->gamma) {
       r = dd_backend->gamma(&d->lease, &s->gamma);
@@ -664,6 +707,11 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
                                : dd_backend->frame(&lease, &snapshot);
     dd_resume(depth);
+    if (r == DD_FRAME_RETRACE) { /* fx-wormsflick */
+      retraced = 1;
+      r = 0;
+      d->stats.retrace_frames++;
+    }
     /* fx-scperf round 2: the slot grid is taken after the kernel's copy,
      * as the kernel takes its own (display_present.c frame: next_frame
      * from the completion tick). */
@@ -687,10 +735,16 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     }
     dd_stats_frame(d, now);
   } else {
-    RECT rects[DD_MAX_RECTS];
     DWORD n = DD_MAX_RECTS;
     if (!s->clipper || !s->clipper->hwnd)
       return DDERR_NOCLIPLIST;
+    /* fx-wormsflick: the clip list (up to DD_MAX_RECTS rectangles, 16 KiB)
+     * from the heap, as Blt's since fx-gamesquit: the CiukiOS toolchain's
+     * 4 KiB frame limit (ciuki-cc) holds for dd_present again. Allocated
+     * and freed with the DirectDraw lock held. */
+    RECT *rects = dd_alloc(DD_MAX_RECTS * sizeof(RECT));
+    if (!rects)
+      return DDERR_OUTOFMEMORY;
     /* USER may enter DirectDraw from a window procedure. Never take USER's
      * window lock while retaining ours; pin the buffer and its parent instead.
      * Busy blocks mutation/rebinding while the borrowed DIB is published. */
@@ -705,6 +759,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
       r = dd_backend->window ? dd_backend->window(hwnd, &snapshot, rects, n)
                              : DDERR_UNSUPPORTED;
     dd_resume(depth);
+    dd_free(rects);
     s->busy = 0;
     if (s->lost)
       r = DDERR_SURFACELOST;
@@ -715,7 +770,12 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
      * arrived while it was in the kernel. */
     if (!exclusive)
       d->dirty = retained && s->uniqueness != snapshot_unique;
-    d->next_frame = dd_slot_after(now, interval);
+    /* fx-wormsflick: a frame the kernel held for the vertical retrace ends
+     * up to a refresh after its slot began; its next slot follows the slot
+     * it was sent in, as the kernel's own deadline does
+     * (display_present.c frame), so the wait never costs the next refresh
+     * (the 60 Hz grid and the panel's 59.988 Hz drift through every phase). */
+    d->next_frame = dd_slot_after(retraced ? started : now, interval);
   } else if (r == DDERR_SURFACELOST)
     dd_lose(d);
   else {
@@ -1182,8 +1242,35 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     return dd_present(s, wait, interval);
   }
   d->stats.flips++; /* fx-wormsmatch */
-  /* Rotate backing ownership, preserving identity and attached palettes/DCs. */
-  for (DWORD k = 0; k < offset; k++) {
+  d->stats.flip_overrides += !!target; /* fx-wormsflick */
+  /* Rotate backing ownership, preserving identity and attached palettes/DCs.
+   * fx-wormsflick: with a target override only the front buffer and that
+   * target exchange their memory; the other back buffers keep theirs.
+   * Wine 9.0 dlls/ddraw/surface.c ddraw_surface1_Flip (src_impl: the front
+   * takes the target's texture, the target the front's) and its conformance
+   * test dlls/ddraw/tests/ddraw2.c test_flip, which runs on Windows:
+   * Flip(frontbuffer, backbuffer1/2/3) leaves the other back buffers'
+   * colours unchanged. Worms Armageddon's DirectX2D.dll opens its 3-buffer
+   * mode (_reDisplayOpenVideo(640, 480, 8, 3, 0): dwBackBufferCount 2) and
+   * flips every frame with Flip(primary, back buffer, DDFLIP_WAIT)
+   * (_reDisplaySwapBuffers, 100019C0h); the whole-chain rotation made the
+   * buffer it draws into the one shown two flips earlier, not the one shown
+   * last, and DXMfc's renderer redraws a change into the two buffers of a
+   * swap pair only (trial upd12t: "le intro flickerano tanto"). */
+  if (target) {
+    struct dd_surface *t = s->attached[offset - 1];
+    void *allocation = s->allocation;
+    DWORD bytes = s->allocation_bytes;
+    uint8_t *bits = s->dib.bits;
+    s->allocation = t->allocation;
+    s->allocation_bytes = t->allocation_bytes;
+    s->dib.bits = t->dib.bits;
+    t->allocation = allocation;
+    t->allocation_bytes = bytes;
+    t->dib.bits = bits;
+    s->uniqueness++;
+    t->uniqueness++;
+  } else {
     void *allocation = s->allocation;
     DWORD bytes = s->allocation_bytes;
     uint8_t *bits = s->dib.bits;

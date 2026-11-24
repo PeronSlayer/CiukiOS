@@ -127,7 +127,17 @@ struct dd_device {
     uint64_t since;
     DWORD flips, frames, partial, ticks, refused, palette_sets, dac_loads;
     DWORD front_locks, front_dcs, front_blts, lost, restores;
+    /* fx-wormsflick: Flips with a target override (front and target
+     * exchange their memory); palette loads sent in the same present as a
+     * frame (with_frame) or on their own (alone); frames the kernel showed
+     * at a vertical retrace (DD_FRAME_RETRACE). */
+    DWORD flip_overrides, palette_with_frame, palette_alone, retrace_frames;
   } stats;
+  /* fx-wormsflick: the last closed window's lease-sync counters, until the
+   * pacing worker takes their line (dd_sync_line). */
+  struct {
+    DWORD due, window_ms, flips, overrides, with_frame, alone, retrace;
+  } sync_record;
   /* fx-scperf round 2: in_tick: the pacing worker's w32_ddraw_tick is
    * presenting (set and read under the DirectDraw lock); cadence: the
    * current record window. */
@@ -242,6 +252,11 @@ void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 void dd_stats_frame(struct dd_device *, uint64_t now);
 DWORD dd_frames_line(struct dd_device *, uint64_t now, char *line, DWORD size);
 DWORD dd_frames_take(char *line, DWORD size); /* objects.c, takes the lock */
+/* fx-wormsflick (surface.c): the "[ddraw] lease-sync" line of the window
+ * whose lease-frames line was taken last (0: none due); dd_sync_take
+ * (objects.c) takes the lock, as dd_frames_take. */
+DWORD dd_sync_line(struct dd_device *, char *line, DWORD size);
+DWORD dd_sync_take(char *line, DWORD size);
 #define DD_FRAMES_NS 2000000000ull
 /* fx-wormsmatch round 2 (objects.c): the pacing worker sleeps until a frame
  * or a palette load is due or a record window ends, or until a present

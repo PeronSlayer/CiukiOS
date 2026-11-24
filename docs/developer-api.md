@@ -14551,6 +14551,20 @@ the next frame, which is whole, shows it.
 #define W32_DISPLAY_PALETTE_SHOWN 2u
 ```
 
+fx-wormsflick: FRAME returns result=W32_DISPLAY_FRAME_RETRACE when the
+kernel held the frame for the vertical retrace of an indexed lease's CRTC
+and loaded the palette entries sent since the last frame into the DAC in
+that retrace, just before the copy (both reach the screen in the same
+refresh). The wait belongs to the frame's own refresh: the caller takes
+its next 60 Hz slot from the frame's start, as the kernel's pacing does.
+result=1: shown without a retrace wait. PALETTE on such a lease while its
+frames flow returns W32_DISPLAY_PALETTE_SHOWN and leaves the entries to
+the next FRAME (or to the display worker when no frame follows).
+
+```c
+#define W32_DISPLAY_FRAME_RETRACE 2u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -14567,7 +14581,8 @@ and only its native pixels are written. The first frame of a lease and the
 frame after PALETTE or GAMMA are whole whatever their damage.
 GRANT returns token/generation/scale and the leased surface (its format
 may change only with W32_DISPLAY_GRANT_NATIVE16). PALETTE returns result=1
-or W32_DISPLAY_PALETTE_SHOWN; other operations return result=1.
+or W32_DISPLAY_PALETTE_SHOWN, FRAME result=1 or W32_DISPLAY_FRAME_RETRACE;
+other operations return result=1.
 error is native positive errno. No framebuffer mapping or display grant.
 
 ```c

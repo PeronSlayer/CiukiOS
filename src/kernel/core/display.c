@@ -767,6 +767,23 @@ int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,co
     if (path) *path="vbe-4f09";
     return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
 }
+/* fx-wormsflick: the start of the next vertical retrace of an indexed
+ * present lease's CRTC, by the native provider that set the lease (its
+ * lease_vblank, the X driver's own retrace wait). A lease the video BIOS
+ * set has none here (its DAC loads stay VBE 4F09h BL=00h, immediate).
+ * Never during a mode transaction. */
+int display_present_vblank(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (!p || !p->lease_vblank) return -EOPNOTSUPP;
+    if (switching || fullscreen_display) return -EBUSY;
+    return p->lease_vblank();
+}
+bool display_present_vblank_ready(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    return p && p->lease_vblank && p->lease_palette;
+}
 /* fx-scperf: the display start of a present lease may go to the video BIOS
  * (VBE 4F07h, fbdev's "vbe" page flip) only when the BIOS set the lease's
  * mode; a mode a native provider set leaves the VESA driver's screen

@@ -72,8 +72,10 @@ Host evidence only (no QEMU, no image build): the T23 confirmation is still to b
   descriptor; no new syscall number. The warp runs with interrupts off, the exclusion of the IRQ-time
   divert, so every motion after it starts from the new position; it is clamped as motion is (screen,
   route clip); the remainders stay. The unread MOTION code 0 records after the ring's last button or
-  wheel record take the new position (Wine merge); without one, one MOTION code 0 record at the new
-  position is queued (Wine set_cursor_pos). Raw code 1 records (DirectInput) are never touched. A WARP
+  wheel record are superseded (they leave the ring) and one MOTION code 0 record at the new position is
+  queued at the warp: Wine's merged WM_MOUSEMOVE moved to the tail with the new time, or its new one
+  (set_cursor_pos). Raw code 1 records (DirectInput) stay, in order, with their stamps. (Round 1
+  rewrote the superseded records in place; round 2 changed it, see below.) A WARP
   naming another window than the route's answers EAGAIN with the current one. The shown lease pointer
   follows the warp (`pointer_track_route`).
 - USER (`sdk/win32/user32/input.c`): while this process holds the lease and the kernel answers,
@@ -98,7 +100,8 @@ Every 2 s of holder reads or cursor calls, and the route's totals at its disarm:
 
 `warps` SetCursorPos calls applied to the route; `races` warps that found hardware motion queued since
 the previous warp and `superseded` those records (the recentre races avoided); `appended` warps that
-queued their own position record; `refused` window mismatches; `gets` GetCursorPos calls and
+found no unread position record to supersede (every warp queues one record at its position);
+`refused` window mismatches; `gets` GetCursorPos calls and
 `get_max_dx/dy` the largest distance from the last warp they saw; `records` and `msg_max_dx/dy` the same
 for the position records the game read (a recentring game's per-message delta); `accel` the multiplier
 the route's ballistics gave each hardware motion of one axis: 0, below 1x (edge clamp, remainders),
@@ -128,6 +131,54 @@ screen edges) and `msg_max` of the order of one frame's hand motion. Host run of
   pumping; desktop path: a move held behind SetCursorPos takes the new position, SetCursorPos queues one
   WM_MOUSEMOVE. Against HEAD's user32 (input.c, desktop.c, internal.h) the same test fails at
   `wormsmouse_test.inc:118` (SetCursorPos never reaches the route).
+
+## Round 2 (2026-11-24 21:20): merge with fx-sclat
+
+Lead decisions on round 1: no DESK_V3_WARP while routed (accepted); SetCursorPos generates WM_MOUSEMOVE
+on both paths (accepted); Windows 98 MouseThreshold1/2 + MouseSpeed ballistics deferred to the owner
+(not implemented, pointer feel unchanged); pseudo descriptor on `CIUKI_SYS_INPUT_READ` (accepted).
+
+Integration brought fx-sclat (0ed219afc): each routed record's queue-to-read latency is split at the
+program's first message call that could have taken it (`asked_at`, a prefix of the ring in queueing
+order; `lease_input_message_call` from the Win32 PeekMessage yield, SELECT and message waits).
+Conflicts in `proc/lease_input.c`, `ciuki/lease_input.h` and `tests/host/lease_input_test.c` were
+resolved keeping both: both comment blocks, both ring fields, both helper sets, both disarm records
+(`route-split`, keys, `cursor` in that order), both tests.
+
+The warp needed one semantic change for the split. Round 1 rewrote the superseded position records in
+place, so each kept its hardware queueing stamp (and its `asked_at`) and was read as if it had waited
+since then. Host proof on the production route (`test_wormsmouse_sclat`, built against that naive
+resolution): a motion queued at t0, passed by two message calls, superseded by SetCursorPos(centre) at
+t0 + 150 ms and read at t0 + 151 ms was recorded as `max_us=151000 reading_max_us=151000
+ours_max_us=149000 ours_over4=1`: a 1 ms read counted as 151 ms late, 149 ms of it "ours". Restamping
+in place is no fix: on a relative route the raw records between the superseded ones keep their older
+stamps, so `queued_at` would leave queueing order, which `mark_asked` relies on. The warp now does
+what Wine's `merge_mousemove` does (Wine 10.0 `server/queue.c`: the backward search skips WM_INPUT
+messages, stops at the first other message, which must be a WM_MOUSEMOVE of the same window not being
+processed; then `prev->time = msg->time;`, `list_remove( ptr ); list_add_tail( &input->msg_list,
+ptr );`; `set_cursor_pos` queues its WM_MOUSEMOVE with `always_queue` 1, merged or appended by
+`queue_hardware_message`): the superseded position records leave the ring, the raw records close
+up in order with their stamps and asked marks (the asked count drops by the superseded asked
+records), and one position record is queued at the warp through `push`, which asks for it at once
+while a thread of the holder waits for messages, as for any record. A superseded record is never read
+and never enters the latency record; the warp's record measures from the warp. Program-visible
+behaviour is unchanged: USER posts one WM_MOUSEMOVE per position record and the Win32 queue already
+merged the identical moves the in-place rewrite produced.
+
+One fx-sclat check assumed its split line is the last kernel line of the 2 s read; that read also
+logs the `[input] lease cursor` window record (motions are counted on every route), after the split.
+The check now asserts what its comment says: the split line comes right after the latency line
+(`test_log_next`).
+
+Host evidence (`tests/host/lease_input_test.c`, 6971 checks, 0 failures; naive resolution: 12
+failures): `test_wormsmouse_sclat` covers (1) the race above: one record read, `max_us` 1000, no ours;
+(2) a relative route: four records of a packet passed by two calls, one more packet, then a warp:
+the three positions leave, the three raw records stay in order with stamps t1, t1, t1 + 3 and two
+asked marks, `asked_prefix_ok`; the raw records are counted with their real wait (51 ms, 49 ms of it
+ours) and the warp's record with 1 ms; (3) another thread waiting in GetMessage: the warp's record is
+asked at the warp and wakes the readers; superseded while asked, its prefix slot goes with it; the
+route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tests pass unchanged
+(their counters keep their meaning).
 
 ## Sources
 

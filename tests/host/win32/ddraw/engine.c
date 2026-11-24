@@ -2899,6 +2899,221 @@ static void worker(void) {
   puts("PASS fx-wormsmatch pacing worker: no pass with nothing to present, one per slot while the program "
        "draws, palette loads without frames, refused frames retried per slot, woken to stop");
 }
+/* fx-wormsflick: Flip with a target override exchanges the front buffer
+ * with that target only; without one it rotates the chain. Wine 9.0
+ * dlls/ddraw/surface.c ddraw_surface1_Flip and its conformance test
+ * dlls/ddraw/tests/ddraw2.c test_flip, which runs on Windows, replayed with
+ * the 8-bit indices 1, 2, 3 for its red, green and blue fills. */
+static void fill8(DD *s, uint8_t v) {
+  DDDESC desc = {.size = sizeof(desc)};
+  assert(LOCK(s, 0, &desc, DDLOCK_WAIT) == 0 && desc.pixels);
+  memset(desc.pixels, v, (size_t)desc.pitch * desc.height);
+  assert(UNLOCK(s, 0) == 0);
+}
+static uint8_t at8(DD *s, DWORD x, DWORD y) {
+  struct dd_surface *o = s->owner;
+  return o->dib.bits[y * o->dib.pitch + x];
+}
+static unsigned flip_override_conformance(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 && SETMODE(d, 640, 480, 8) == 0);
+  DD *front = primary(d, 3);
+  struct dd_surface *f = front->owner;
+  assert(f->count == 3);
+  DD *bb[3];
+  for (unsigned i = 0; i < 3; i++)
+    bb[i] = &f->attached[i]->base.interfaces[0];
+  unsigned wrong = 0;
+#define EXPECT(s, v) wrong += at8(s, 320, 240) != (v)
+  fill8(bb[0], 1); fill8(bb[1], 2); fill8(bb[2], 3);
+  assert(FLIP(front, 0, DDFLIP_WAIT) == 0);
+  EXPECT(bb[0], 2); EXPECT(bb[1], 3); fill8(bb[2], 1);
+  assert(FLIP(front, 0, DDFLIP_WAIT) == 0);
+  EXPECT(bb[0], 3); EXPECT(bb[1], 1); fill8(bb[2], 2);
+  assert(FLIP(front, 0, DDFLIP_WAIT) == 0);
+  EXPECT(bb[0], 1); EXPECT(bb[1], 2); fill8(bb[2], 3);
+  assert(FLIP(front, bb[0], DDFLIP_WAIT) == 0);
+  EXPECT(bb[1], 2); EXPECT(bb[2], 3); fill8(bb[0], 1);
+  assert(FLIP(front, bb[1], DDFLIP_WAIT) == 0);
+  EXPECT(bb[0], 1); EXPECT(bb[2], 3); fill8(bb[1], 2);
+  assert(FLIP(front, bb[2], DDFLIP_WAIT) == 0);
+  EXPECT(bb[0], 1); EXPECT(bb[1], 2);
+  /* The override shows the target's buffer: before the last flip the
+   * front held 1 (the swap of the second override), bb3 held 3. */
+  EXPECT(front, 3);
+#undef EXPECT
+  RELEASE(front);
+  clean(d);
+  return wrong;
+}
+/* DirectX2D's 3-buffer mode as Worms Armageddon's intro runs it:
+ * _reDisplayOpenVideo(640, 480, 8, 3, 0) ends with Flip(primary, NULL,
+ * DDFLIP_WAIT) (100016F8h) and every _reDisplaySwapBuffers is
+ * Flip(primary, back buffer, DDFLIP_WAIT) (100019DFh: mode 3 pushes the
+ * back buffer). DXMfc's renderer keeps a change for two frames (the
+ * window's +94h/+98h flags: this frame's and the previous frame's
+ * redraw), so a change is drawn into both buffers of the swap pair and
+ * never again. Eight 16x16 elements change at different rates; every
+ * frame shown must show each element's latest state. Returns the stale
+ * element-frames seen. */
+static unsigned dx2d_dirty_pairs(unsigned *frames_out) {
+  DD *first = 0, *dd = 0;
+  assert(DirectDrawCreate(0, &first, 0) == 0 && Q(first, &dd_iids[1], &dd) == 0);
+  RELEASE(first);
+  struct dx2d x = {.dd = dd};
+  assert(dx2d_open(&x, 1) == 0);
+  uint8_t state[8] = {0}, pending[8] = {0};
+  unsigned stale = 0, frames = 0;
+  for (unsigned k = 1; k <= 48; k++) {
+    for (unsigned e = 0; e < 8; e++)
+      if (k % (e + 2) == 0) {
+        state[e]++;
+        pending[e] = 2; /* this frame and the next */
+      }
+    DDDESC desc = {.size = sizeof(desc)};
+    assert(LOCK(x.back, 0, &desc, DDLOCK_WAIT) == 0);
+    for (unsigned e = 0; e < 8; e++) {
+      if (!pending[e])
+        continue;
+      pending[e]--;
+      for (unsigned y = 0; y < 16; y++)
+        memset((uint8_t *)desc.pixels + (size_t)(100 + y) * desc.pitch + 40 + e * 64, state[e], 16);
+    }
+    assert(UNLOCK(x.back, 0) == 0);
+    assert(FLIP(x.primary, x.back, DDFLIP_WAIT) == 0);
+    frames++;
+    for (unsigned e = 0; e < 8; e++)
+      stale += at8(x.primary, 40 + e * 64 + 8, 108) != state[e];
+  }
+  struct dd_device *dev = ((struct dd_surface *)x.primary->owner)->device;
+  assert(dev->stats.flip_overrides == 48);
+  dx2d_close(&x);
+  clean(dd);
+  *frames_out = frames;
+  return stale;
+}
+static void flip_override(void) {
+  unsigned wrong = flip_override_conformance();
+  printf("TRACE fx-wormsflick Wine ddraw2 test_flip (Windows-run) replay: %u wrong buffer contents\n", wrong);
+  unsigned frames = 0, stale = dx2d_dirty_pairs(&frames);
+  printf("TRACE fx-wormsflick DirectX2D 3-buffer swaps, DXMfc two-frame redraw: %u frames, %u stale "
+         "element-frames\n", frames, stale);
+  assert(!wrong && !stale);
+  puts("PASS fx-wormsflick Flip override: front and target exchange their memory, the other back buffers "
+       "keep theirs (Windows test_flip); DirectX2D's per-frame Flip(primary, back buffer) shows every change "
+       "DXMfc draws into the swap pair");
+}
+/* fx-wormsflick: the fade as DXMfc runs it on the T23's indexed lease, on
+ * the kernel contract: a palette the kernel received before a FRAME is the
+ * one that FRAME is shown with (the kernel loads it at the frame's
+ * retrace), and with flick_retrace the kernel holds each frame until the
+ * panel's next retrace (one every FLICK_PERIOD_NS: 17 ms, so the retrace
+ * drifts through every phase of the 60 Hz grid), spends FLICK_COPY_NS on
+ * the DAC load and the copy, and answers DD_FRAME_RETRACE. */
+#define FLICK_PERIOD_NS 17000000ull
+#define FLICK_COPY_NS 2000000ull
+static DWORD flick_entry0, flick_frames, flick_mismatch;
+static uint64_t flick_base, flick_last_frame, flick_gap_max;
+static BOOL flick_retrace;
+static DWORD flick_colour(uint8_t n) { return (DWORD)n * 0x010307u & 0xffffffu; }
+static DDRESULT flick_palette(const struct dd_lease *l, DWORD first, DWORD count, const DWORD *colors) {
+  assert(l->active && first + count <= 256 && colors);
+  palette_count++;
+  if (!first)
+    flick_entry0 = colors[0];
+  return DD_PALETTE_SHOWN;
+}
+static DDRESULT flick_frame(const struct dd_lease *l, const struct w32_dib *d, const RECT *r) {
+  (void)r;
+  assert(l->active && d->bpp == 8);
+  flick_frames++;
+  flick_mismatch += flick_entry0 != flick_colour(d->bits[0]);
+  if (!flick_retrace)
+    return 0;
+  uint64_t shown = flick_base + ((now - flick_base) / FLICK_PERIOD_NS + 1) * FLICK_PERIOD_NS;
+  if (flick_last_frame && shown - flick_last_frame > flick_gap_max)
+    flick_gap_max = shown - flick_last_frame;
+  flick_last_frame = shown;
+  now = shown + FLICK_COPY_NS;
+  return DD_FRAME_RETRACE;
+}
+static const struct dd_backend flick_backend = {display, lease,    revoke,  poll,
+                                                frame,   flick_palette, gamma, clip,
+                                                window,  clock_ns, wait_ns, flick_frame};
+static void step_fade(DD *pal, DD *primary_surface, uint8_t n) {
+  PALETTEENTRY e[256];
+  DWORD c = flick_colour(n);
+  for (unsigned i = 0; i < 256; i++)
+    e[i] = (PALETTEENTRY){(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c, 0};
+  /* CDxPalette::StepFade -> SetScreenPalette: SetEntries(0, 0, 256), then
+   * _reDisplaySetPalette: SetPalette on the primary. */
+  assert(METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *))(pal, 0, 0, 256, e) == 0);
+  assert(SETPAL(primary_surface, pal) == 0);
+}
+static void wormsflick(void) {
+  DD *first = 0, *dd = 0;
+  assert(DirectDrawCreate(0, &first, 0) == 0 && Q(first, &dd_iids[1], &dd) == 0);
+  RELEASE(first);
+  struct dx2d x = {.dd = dd};
+  now = 7 * 1000000000ull; /* a whole second: slot 0 starts here */
+  assert(dx2d_open(&x, 1) == 0);
+  struct dd_device *dev = ((struct dd_surface *)x.primary->owner)->device;
+  DD *pal = x.palette[1];
+  /* 1. The last change before a present goes with it: after a pause, a
+   *    first change loads alone (its slot is due), a second one within the
+   *    same slot is pending, and the program presents at once. */
+  now += 100000000u;
+  step_fade(pal, x.primary, 1);
+  DWORD loads = palette_count;
+  step_fade(pal, x.primary, 2);
+  assert(palette_count == loads && dev->palette_pending); /* within the slot */
+  fill8(x.back, 2);
+  DWORD mismatched = flick_mismatch;
+  assert(FLIP(x.primary, x.back, DDFLIP_WAIT) == 0);
+  DWORD last_before_present = flick_mismatch - mismatched;
+  printf("TRACE fx-wormsflick last change before a present: frame shown with %s entries\n",
+         last_before_present ? "the previous" : "its own");
+  assert(!last_before_present && palette_count == loads + 1 && !dev->palette_pending);
+  /* 2. The fade: StepFade, draw, Flip; the kernel holds each frame for the
+   *    panel's retrace (whatever its phase in the slot). */
+  flick_retrace = 1;
+  flick_gap_max = flick_last_frame = 0;
+  flick_base = now;
+  DWORD frames = flick_frames;
+  uint64_t start = now;
+  for (unsigned n = 3; n < 3 + 120; n++) {
+    now += 4000000u; /* DXMfc draws */
+    step_fade(pal, x.primary, (uint8_t)n);
+    fill8(x.back, (uint8_t)n);
+    assert(FLIP(x.primary, x.back, DDFLIP_WAIT) == 0);
+  }
+  frames = flick_frames - frames;
+  uint64_t elapsed = now - start;
+  printf("TRACE fx-wormsflick fade of 120 steps with retrace frames: %u frames in %llu ms, longest interval "
+         "between shown frames %llu us (panel %llu us), %u frames with another step's entries\n", frames,
+         (unsigned long long)(elapsed / 1000000u), (unsigned long long)(flick_gap_max / 1000u),
+         (unsigned long long)(FLICK_PERIOD_NS / 1000u), flick_mismatch);
+  assert(frames == 120 && !flick_mismatch);
+  assert(flick_gap_max == FLICK_PERIOD_NS); /* one frame per refresh, none skipped */
+  assert(dev->stats.retrace_frames >= 120 && dev->stats.palette_with_frame >= 120);
+  /* The window's records: lease-frames, then lease-sync. */
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX */
+  dev->stats.since = now - DD_FRAMES_NS;
+  DWORD n = dd_frames_take(line, sizeof(line));
+  assert(n && n < sizeof(line));
+  printf("TRACE fx-wormsflick %s\n", line);
+  n = dd_sync_take(line, sizeof(line));
+  assert(n && n < sizeof(line) && strlen(line) == n);
+  printf("TRACE fx-wormsflick %s\n", line);
+  assert(strstr(line, "[ddraw] lease-sync window_ms=2000 flips=") && strstr(line, " retrace_frames="));
+  assert(!dd_sync_take(line, sizeof(line)));
+  flick_retrace = 0;
+  dx2d_close(&x);
+  clean(dd);
+  puts("PASS fx-wormsflick palette with its frame: StepFade's SetEntries+SetPalette go with the Flip that "
+       "follows them (also the last change before a present), one frame per slot when the kernel holds "
+       "frames for the retrace; lease-sync record");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -2909,6 +3124,11 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "pacing")) {
     w32_ddraw_set_backend(&pacing_backend);
     pacing();
+    return 0;
+  }
+  if (!strcmp(argv[1], "wormsflick")) {
+    w32_ddraw_set_backend(&flick_backend);
+    wormsflick();
     return 0;
   }
   if (!strcmp(argv[1], "worker")) { /* fx-wormsmatch round 2 */
@@ -2922,6 +3142,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1],"team17")) team17();
+  else if (!strcmp(argv[1],"flip-override")) flip_override();
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();

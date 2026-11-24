@@ -145,6 +145,9 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-scperf present-cadence record',result.stdout)
         # fx-wormsmatch round 2: PALETTE tells DirectDraw whether a frame must follow.
         self.assertIn('PASS fx-wormsmatch PALETTE answer: W32_DISPLAY_PALETTE_SHOWN on the indexed scanout',result.stdout)
+        # fx-wormsflick: palette and frame in the same turn, at the lease CRTC's retrace.
+        self.assertIn('PASS fx-wormsflick palette with its frame:',result.stdout)
+        self.assertIn('TRACE fx-wormsflick fade of 60 steps: 60 frames on 60 consecutive retraces (longest interval 17 ms',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         # fx-gamecursor2: the kernel's software pointer over a lease.

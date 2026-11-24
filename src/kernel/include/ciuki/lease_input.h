@@ -28,4 +28,13 @@ int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity
  * position (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_CURSOR_FD, record
  * struct ciuki_input_lease_cursor at address, bytes its size). */
 int lease_input_cursor(struct process *p, uint32_t address, uint32_t bytes);
+/* fx-sclat: the message calls of the holder's threads, for the latency
+ * record's split (proc/lease_input.c): END after the pump of a call that
+ * returns (an empty PeekMessage's W32_S_YIELD_PROCESS, a SELECT that
+ * returned a message), WAIT when a message wait that routed input ends
+ * (W32_WAIT_SERVICES) begins, WOKEN when it returns. tid: the Win32 thread. */
+#define LEASE_CALL_END 0u
+#define LEASE_CALL_WAIT 1u
+#define LEASE_CALL_WOKEN 2u
+void lease_input_message_call(const struct process *p, uint32_t tid, unsigned kind);
 #endif

@@ -25010,6 +25010,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["48c580093e3f88ef8ecb122693081ede89f9035fa658f5ac4d41b1df6e89c7c4", [893]],
+         ["78160f3bec311531eca1a5e9b62a7ac6b57776ec48991820016fa66bd5bd7fb0", [895]],
+         ["8cc816208c151ef5909de8fb57a388cefc5a74cdbfff13d31a34b8a87b85cc2d", [904]],
          ["05149a15d563412e0ba45e8a240637201bcc538eab1148695540736f162a0ac2", [710]],
          ["0addb7ce415c12f4c74f0b8cecfa1b7b761c435a3bee7eb2640f9e59feee162f", [715]],
          ["6a56e2bdafabd287d1c2ed04d7c349697f8e54d3a23164655a3e243b751689f8", [719]],
@@ -25178,6 +25181,10 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["82aa026bd7e47f2b60a58aa56c262407da78f4d0e1f81f292c9ccfa9bdcbf261", [1223]],
+         ["a11e982d71a4ffde14fb3f72156edb5282a2b764084abc9ab35d115730d95b26", [1228]],
+         ["ae4d3c9e43c723ce3e41eb5ef478bd465295a3c87a1e81932c8937bc0ada8901", [1292]],
+         ["51b8ef8d2152018087d08448aa886a7e11dba58ade611c3ed39549441be57530", [1308]],
          ["18655089258d4992988eb14967e6acae2cad973096ede7ec08b3fc69821b0d1d", [425]],
          ["3b731cf0406fd0a763afd0a28a0b9bc6dfc7d9c54017a5341addc8788e60fa93", [880]]
        ]},
@@ -25199,6 +25206,7 @@
     "sdk/win32/user32/internal.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["24494382a4abdccc10479694df61140adb360425326606854e69d94a8626dd56", [531]],
          ["15cd1bb61afdcf169e674157dd7f17c06f3a9b4a207bac8280d232c53ffd21af", [28]],
          ["22751f05a12c9c110b578f8341c70a3d395baf76dbcf7174bf2ee75234ddccc5", [105]],
          ["26f2ea9b871452144bda7018eabca86824861ae53e987325f24e694c4716f57e", [212]],
@@ -31809,6 +31817,9 @@
     "src/kernel/proc/lease_input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["02c688045534d81b6c2ee96c91ab4ae7a3537b4ad3559cb37672f8315e7c6565", [89]],
+         ["e517f823f270504ef64d6750ec770ecbb75bcbabbd89124730cf38b50137a50d", [96]],
+         ["cfc4a9763afaeb7376407a7820e3b1cafbd185ab9aabf296fe2846f5cf08b733", [650]],
          ["017fb36778c83ac7f36021264467e87cc87bf7d081a407db997adef9c1e14ad9", [34]],
          ["0917dd88e8fdf7320aec51686ea2af22c51080eacc3b23a026102d2c5ffac8f2", [35]],
          ["131e3cca42c0d191be50fafa42e621a64f099c46391f948a5bb33e534ed5e475", [20]],
@@ -32512,6 +32523,8 @@
     "src/kernel/proc/win32/wait.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d8daf85d9ff1fc1cfe7c97a2707345e34dfd9dea72a03c647eaf509ffb79c503", [212]],
+         ["4e10d7583685ffbb92a6bd8e1b2fc4b33973fac957cd9f8a883eb472bb305293", [275]],
          ["3e6dbd0e50b530ec9c641672bbdd751a03e381d16125c589c8b60b981dd9bf56", [53]],
          ["ce6dfc9b417240fe3daaef47ecc953aa700960c212290feabd90294ba59a1a4a", [153]],
          ["d31498c24202c5e1cf1035971566b048474aca5c030287a065694c5b5d7b039d", [14]]
@@ -35078,6 +35091,7 @@
          ["638e83e9afafd8c5a75e5a80f04413776e4b9e7dd0f18b8a274028b3d3a20cf7", [31]],
          ["043198fb97c4336fdd2d43704e41bb2957fc4feedb46c6be6ae7a5f9ddced268", [142]],
          ["91ef9fd5a1772d3108faee204aee511ed9ef2ad4737b41f1db771a5092f1e877", [355]],
+         ["2dec0fe4ca2494c2c2d4f3431b02092d79a787c20c04670134297b4f9f1c579a", [663]],
          ["2d231b23a2fcfa8d8a6dafabd28e9344a14105133dac2f721fa486f7c6e652f0", [802]],
          ["aa7c93455552384f587f290c6a6b85cbd03377a743a1a3930bb3ec7111e889b9", [807]],
          ["0ef025f778faa00ac303696235efc6170918c1390561f7978352a44ca1b7be08", [842]]
@@ -35107,6 +35121,7 @@
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["1243ec0090c9997853b358fd19fedac9ea2448e35861188b321a5d82b20b8d72", [676]],
+         ["0fd493b8edec4002903767910efc035c206a70cdd26f228c1b4fa8a6255fee42", [888]],
          ["b0ff9e4168121c8df4254a3cd66700fb39116555761f20ad341b7227561631c1", [880]],
          ["4d855c53fc49c679c09bfdf755e786f59c525c3ad975aa75b39d8381920aa90d", [989]],
          ["b50eb9d3f5b2970769fe909a17548683b31b8c922c3359086ef759160b7a3e80", [1038]]

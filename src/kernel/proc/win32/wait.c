@@ -6,6 +6,8 @@
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
+#include <ciuki/lease_input.h>
+#pragma weak lease_input_message_call /* fx-sclat */
 struct w32_wait {
     struct w32_wait *next;
     struct proc_thread *thread;
@@ -204,6 +206,10 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         return 0;
     }
     uint64_t deadline = a->timeout == W32_INFINITE ? UINT64_MAX : w32_now() + a->timeout;
+    /* fx-sclat: a wait that routed lease input ends (USER's GetMessage and
+     * MsgWaitForMultipleObjects, W32_WAIT_SERVICES): the program asks for
+     * its next message until it returns (proc/lease_input.c). */
+    if (w.desktop && lease_input_message_call) lease_input_message_call(t->process, t->tid, LEASE_CALL_WAIT);
     /* Signal and enrollment share one publication interval. The signal row
      * has no user copies and does not allocate. Never expose a lost-wakeup gap. */
     kpreempt_hold();
@@ -266,6 +272,7 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         wait_tail = &(*wait_tail)->next;
     a->result = w.result;
     drop_wait(&w);
+    if (w.desktop && lease_input_message_call) lease_input_message_call(t->process, t->tid, LEASE_CALL_WOKEN);
     return 0;
 }
 void w32_timer_poll(void)

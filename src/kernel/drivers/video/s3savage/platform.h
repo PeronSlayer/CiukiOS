@@ -12,6 +12,8 @@ int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bg
 unsigned savage_display_lease_dac_bits(void);
 /* fx-d3dsav round 2: a 32 bpp lease's device gamma ramp into the CLUT. */
 int savage_display_lease_gamma(const uint8_t *bgr0);
+/* fx-wormsflick: wait for the 8-bpp lease CRTC's next vertical retrace. */
+int savage_display_lease_vblank(void);
 int savage_display_begin(uint16_t);
 int savage_display_set_mode(uint16_t);
 int savage_display_set_timing(uint16_t,const uint8_t crtc[59]);

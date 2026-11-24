@@ -113,6 +113,9 @@ static DDRESULT submit_result(DWORD action, const struct dd_lease *lease, const 
     user.presented(lease->token, lease->generation);
   if (result)
     *result = a.result;
+  /* fx-wormsflick: the kernel showed this frame at a vertical retrace. */
+  if (action == W32_DISPLAY_FRAME && a.result == W32_DISPLAY_FRAME_RETRACE)
+    return DD_FRAME_RETRACE;
   return 0;
 }
 static DDRESULT submit(DWORD action, const struct dd_lease *lease,
@@ -316,6 +319,9 @@ static void pacing_records(void) {
   if (n)
     w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
   n = dd_frames_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+  n = dd_sync_take(line, sizeof(line)); /* fx-wormsflick */
   if (n)
     w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
 }

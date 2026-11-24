@@ -1818,6 +1818,141 @@ static void cadence_record_test(void)
     puts("PASS fx-scperf present-cadence record: frame intervals min/avg/max, over 20 ms, histogram, "
          "paced sleeps and busy refusals per record window");
 }
+/* fx-wormsflick (trial upd12t boot 81): Worms Armageddon's intro on the T23
+ * Savage, 640x480x8 lease set by the native driver (path=direct). Every
+ * frame DXMfc's CDxPalette::StepFade sets the screen palette
+ * (SetEntries(0, 256) + SetPalette: two PALETTE-worthy changes), draws, and
+ * flips. The modelled provider has the Savage's retrace wait: the panel
+ * starts a retrace every RETRACE_MS (17: 58.8 Hz, so the retrace drifts
+ * through every phase of the 60 Hz slot grid) and a DAC load costs
+ * LOAD_MS (the load plus the copy of the T23, ~2-3 ms). The provider sees
+ * the screen's row 0 at each load: the previous frame must still be there
+ * (the load precedes the copy) and the entries must be the frame's own. */
+#define RETRACE_MS 17u
+#define LOAD_MS 2u
+static uint64_t retrace_phase=5, last_retrace;
+static unsigned retrace_waits, dac_retrace_loads, dac_plain_loads;
+static int retrace_error;
+static uint8_t load_screen0;
+static uint32_t load_entry0;
+static bool load_at_retrace;
+static uint64_t load_done; /* g_ticks after the last DAC load */
+static int fixture_vblank(void)
+{
+    retrace_waits++;
+    if (retrace_error) return retrace_error;
+    uint64_t next=g_ticks<retrace_phase ? retrace_phase :
+        retrace_phase+((g_ticks-retrace_phase)/RETRACE_MS+1u)*RETRACE_MS;
+    g_ticks=next; last_retrace=next;
+    return 0;
+}
+static int fixture_lease_palette(unsigned first, unsigned count, const uint8_t *bgr0)
+{
+    assert(bgr0 && first<256 && count && count<=256-first);
+    load_at_retrace=g_ticks==last_retrace;
+    if (load_at_retrace) dac_retrace_loads++; else dac_plain_loads++;
+    load_screen0=fbdev_get()->mapped[0];
+    if (!first) load_entry0=(uint32_t)bgr0[2]<<16|(uint32_t)bgr0[1]<<8|bgr0[0];
+    g_ticks+=LOAD_MS;
+    load_done=g_ticks;
+    return 0;
+}
+static const struct display_mode_provider retrace_provider={.indexed_dac_bits=8,.lease_palette=fixture_lease_palette,
+    .lease_vblank=fixture_vblank};
+static uint32_t step_colour(unsigned n) { return (n*0x030507u)&0xffffffu; }
+/* SetEntries(0, 256) of step N (entry 0 carries N's colour). */
+static uint32_t set_entries(unsigned n)
+{
+    uint32_t v=step_colour(n);
+    for (unsigned i=0;i<256;i++) memcpy(user+i*4,&v,4);
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=0,.count=256};
+    w32_display_call(&game_thread,&q);
+    assert(!q.error && q.result==W32_DISPLAY_PALETTE_SHOWN && !game_thread.cleanup);
+    return q.result;
+}
+static uint32_t flip_frame(uint8_t content, uint32_t *error)
+{
+    memset(user_frame,content,640*480);
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=USER_BASE};
+    w32_display_call(&game_thread,&q);
+    assert(!pins_live && !pages_out && !game_thread.cleanup && !frame_running);
+    *error=q.error;
+    return q.result;
+}
+static void wormsflick_frames(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    const struct fb_device *f=fbdev_get();
+    present_provider=&retrace_provider;
+    present_wait=true; present_step=0; present_palette_record[0]=0;
+    retrace_waits=dac_retrace_loads=dac_plain_loads=0; retrace_error=0;
+    g_ticks=300000; retrace_phase=300005;
+    uint32_t error;
+    /* No frame yet: the logo's palette loads at once, at the retrace (the
+     * first wait also measures the refresh: two retrace starts). */
+    set_entries(0);
+    assert(retrace_waits==2 && dac_retrace_loads==1 && !dac_plain_loads && load_entry0==step_colour(0));
+    assert(vblank_period_us==RETRACE_MS*1000u && record.palette.alone==1 && record.palette.retrace==1);
+    assert(flip_frame(0,&error)==1 && !error && f->mapped[0]==0); /* nothing pending: no wait */
+    /* The fade: per frame StepFade (two sets), draw, Flip. */
+    uint64_t starts[64], skew_max=0; unsigned waits_before=retrace_waits;
+    for (unsigned n=1;n<=60;n++) {
+        g_ticks+=4; /* the game draws (DXMfc) */
+        unsigned loads=dac_retrace_loads+dac_plain_loads;
+        set_entries(n); set_entries(n); /* SetEntries(0, 256), then SetPalette */
+        assert(dac_retrace_loads+dac_plain_loads==loads); /* left to the frame they belong to */
+        assert(f->mapped[0]==(uint8_t)(n-1));
+        assert(flip_frame((uint8_t)n,&error)==W32_DISPLAY_FRAME_RETRACE && !error);
+        /* One load, at the retrace, before the copy, with this frame's entries. */
+        assert(dac_retrace_loads+dac_plain_loads==loads+1 && load_at_retrace);
+        assert(load_screen0==(uint8_t)(n-1) && load_entry0==step_colour(n) && f->mapped[0]==(uint8_t)n);
+        /* The new colours over the previous frame: from the load's end to
+         * the copy's (the copy itself takes no fixture time). */
+        if (g_ticks-load_done>skew_max) skew_max=g_ticks-load_done;
+        starts[n]=last_retrace;
+    }
+    /* One frame per refresh: the retrace never costs the next slot. */
+    unsigned longest=0;
+    for (unsigned n=2;n<=60;n++) if (starts[n]-starts[n-1]>longest) longest=(unsigned)(starts[n]-starts[n-1]);
+    assert(longest==RETRACE_MS && retrace_waits==waits_before+60 && !dac_plain_loads && !skew_max);
+    printf("TRACE fx-wormsflick fade of 60 steps: 60 frames on 60 consecutive retraces (longest interval %u ms, "
+           "panel %u ms, 60 Hz slots), each DAC load at the retrace right before its frame's copy (skew %u ms) with "
+           "its own entries\n",longest,RETRACE_MS,(unsigned)skew_max);
+    /* A frame without a palette change goes at once (no wait). */
+    waits_before=retrace_waits; g_ticks+=4;
+    assert(flip_frame(99,&error)==1 && !error && retrace_waits==waits_before && f->mapped[0]==99);
+    /* Entries no frame takes: the display worker loads them alone after
+     * DAC_DEFER_MS, at the retrace. */
+    g_ticks+=4; set_entries(100);
+    unsigned loads=dac_retrace_loads; display_present_poll();
+    assert(dac_retrace_loads==loads); /* not yet */
+    g_ticks+=DAC_DEFER_MS; display_present_poll();
+    assert(dac_retrace_loads==loads+1 && load_entry0==step_colour(100) && !dac_deferred && record.palette.fallback==1);
+    /* Frames stopped: SetEntries loads at once (at the retrace). */
+    g_ticks+=DAC_FLOW_MS+1; loads=dac_retrace_loads;
+    set_entries(101); assert(dac_retrace_loads==loads+1 && load_entry0==step_colour(101));
+    /* A failed retrace wait: the load and the frame still go, one after the
+     * other, as before; the frame is no retrace frame. */
+    g_ticks+=1; flip_frame(101,&error); g_ticks+=4; set_entries(102); retrace_error=-ETIMEDOUT;
+    unsigned plain=dac_plain_loads;
+    assert(flip_frame(102,&error)==1 && !error && dac_plain_loads==plain+1 && load_entry0==step_colour(102) &&
+           load_screen0==101 && f->mapped[0]==102 && record.palette.retrace_errors==1);
+    retrace_error=0;
+    /* The record of the window (the next periodic present closes it). */
+    g_ticks+=2100; assert(flip_frame(103,&error)==1 && !error);
+    printf("TRACE fx-wormsflick %s\n",present_palette_record);
+    assert(strstr(present_palette_record,"[display] present-palette at=periodic with_frame="));
+    assert(strstr(present_palette_record," retrace_err=1 ") && strstr(present_palette_record," fallback=1 ") &&
+           strstr(present_palette_record," period_us=17000"));
+    present_wait=false; present_provider=0;
+    unlease(); lease_extra=0;
+    puts("PASS fx-wormsflick palette with its frame: PALETTE while frames flow waits for the next FRAME, which loads the DAC "
+         "at the lease CRTC's retrace and copies at once (W32_DISPLAY_FRAME_RETRACE, one frame per refresh, the next slot "
+         "from the frame's own); alone at the retrace when no frame flows or none takes the entries; a failed wait still loads");
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1848,6 +1983,7 @@ int main(int argc, char **argv)
 #endif
     forced_full();
     cadence_record_test();
+    wormsflick_frames();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
