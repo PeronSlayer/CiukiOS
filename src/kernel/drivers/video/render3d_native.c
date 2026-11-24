@@ -60,5 +60,7 @@ int render3d_native_refresh(struct render3d_service *s)
     uint64_t sequence=s->sequence;
     int e=b->attach(s,&host,s->generation);
     if (!e) { s->next_handle=next; s->sequence=sequence; }
-    return e==-ENODEV || e==-EOPNOTSUPP || e==-EBUSY ? 0 : e;
+    /* EBUSY did not settle the attachment: the worker must keep a pending
+     * admission's zero-feature answer transient until a later refresh. */
+    return e==-ENODEV || e==-EOPNOTSUPP ? 0 : e;
 }

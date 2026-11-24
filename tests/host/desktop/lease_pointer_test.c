@@ -70,6 +70,7 @@ static int suspended, no_hw, old_kernel, mode_w=640, mode_h=480;
  * applied, the mover never runs (only the desktop's requests move it). */
 static int dead_tracker;
 static unsigned publications;
+static int cursor_contention;
 static struct { int loaded, shown, x, y, software, colour; unsigned sets, moves, shows, hides, other, refused, colours, w, h;
                 uint32_t mask[32], image[32], argb[32*32]; } hw;
 static void tracker_position(int *x,int *y) { int32_t tx,ty; ptrack_top_left(&kernel,&tx,&ty); *x=tx; *y=ty; }
@@ -78,6 +79,7 @@ static int service(int display,const struct ciuki_accel_request *q)
     (void)display;
     int cursor=q->operation==CIUKI_ACCEL_CURSOR_SET || q->operation==CIUKI_ACCEL_CURSOR_MOVE ||
                q->operation==CIUKI_ACCEL_CURSOR_SHOW || q->operation==CIUKI_ACCEL_CURSOR_ARGB;
+    if (suspended && cursor && cursor_contention) { hw.refused++; return -EBUSY; }
     if (suspended) {
         /* proc/grants.c grant_lease_cursor */
         if (!cursor || q->generation!=LEASE_GEN) { hw.refused++; if (!cursor) hw.other++; return -EBUSY; }
@@ -428,6 +430,32 @@ static void native_holder(void)
 /* fx-hlcursor: the leased pointer follows the mouse without the kernel's
  * motion-time mover (T23 upd12p: Half-Life's launcher menu, 640x480x16 on a
  * 1024x768 desktop; the desktop pointer was outside the leased screen). */
+static void refused_replacement_hide(void)
+{
+    int root=peer(16,42), a=create(root,26,1,640,480);
+    desk_focus(&d,a); turn(); request_lease(root,1,640,480); turn();
+    assert(hw.shown && d.lease_pointer.shown);
+    for (unsigned colour=0;colour<2;colour++) {
+        if (colour) assert(!desk_pointer_install(&d,a,3,desk_ciuki_busy_ani,sizeof(desk_ciuki_busy_ani),32));
+        unsigned sets=hw.sets, colours=hw.colours, hides=hw.hides, refused=hw.refused;
+        cursor_contention=1;
+        set_cursor(root,DESK_CURSOR_BUSY,colour ? 3 : 0,0); turn();
+        assert(hw.refused>refused && hw.shown && d.lease_pointer.shown && !d.lease_pointer.loaded);
+        assert(hw.sets==sets && hw.colours==colours);
+        set_cursor(root,DESK_CURSOR_BUSY,colour ? 3 : 0,-1); turn();
+        assert(hw.shown);   /* contention still owns admission */
+        /* The first owed HIDE is refused too; the next one must survive. */
+        clock_ns=d.lease_pointer.retry_ns; turn();
+        assert(hw.shown && d.lease_pointer.shown && hw.hides==hides);
+        cursor_contention=0; clock_ns=d.lease_pointer.retry_ns; turn();
+        assert(!hw.shown && !d.lease_pointer.shown && hw.hides==hides+1);
+        assert(hw.sets==sets && hw.colours==colours);
+        set_cursor(root,DESK_CURSOR_ARROW,0,0); turn(); assert(hw.shown);
+    }
+    end_lease();
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+    puts("PASS fx-cxrevdisp cursor: refused SET/ARGB replacement retains old visibility through refused HIDE and release of contention");
+}
 static void dead_tracker_lease(void)
 {
     dead_tracker=1;
@@ -471,6 +499,7 @@ int main(void)
     no_hardware_cursor();
     colour_cursors();
     native_holder();
+    refused_replacement_hide();
     dead_tracker_lease();
     desk_render_release(&d);
     sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);

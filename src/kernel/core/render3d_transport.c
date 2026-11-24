@@ -133,6 +133,10 @@ static struct kwait job_completions;
 static struct render3d_service *service;
 static bool polling;
 static struct ciuki_r3d_caps caps_snapshot;
+/* A pending admission is not published merely because the owner finishes.
+ * The worker must refresh the service and publish the caps for that mode
+ * together. A later mode never inherits this mode's unfinished answer. */
+static uint32_t admission_generation;
 static uint32_t resident_bytes;
 /* One production ledger, including the service itself, wire jobs, staging,
  * allocation prefixes and retained quarantine. Reserve physical pages before
@@ -322,7 +326,19 @@ extern int render3d_native_refresh(struct render3d_service *) __attribute__((wea
 extern int render3d_native_prepare(void) __attribute__((weak));
 extern bool render3d_native_pending(void) __attribute__((weak));
 /* fx-glqual: the bound owner's read-only "admission in progress" answer. */
-static bool admission_pending(void) { return render3d_native_pending && render3d_native_pending(); }
+static bool admission_pending(void)
+{
+    bool pending=render3d_native_pending && render3d_native_pending();
+    if (pending) admission_generation=fbdev_get()->generation;
+    return pending;
+}
+static bool admission_unpublished(void)
+{
+    uint32_t flags=irq_save();
+    bool pending=admission_pending() || admission_generation==fbdev_get()->generation;
+    irq_restore(flags);
+    return pending;
+}
 /* The service for the current mode generation. After a mode change the
  * owner's hook already cancelled/lost its device; quarantined service memory
  * is retained, because an unproven writer cannot be freed. */
@@ -427,6 +443,10 @@ void w32_render3d_poll(void)
     polling=true;
     service_enter();
     uint64_t poll_entry=submit_tsc();
+    /* Sample before refresh: completion during refresh needs the next
+     * refresh, rather than a backend-less snapshot being called final. */
+    uint32_t admission_ready=admission_pending() ? 0 : fbdev_get()->generation;
+    int refresh_error=0;
     if (selftest_requested && !selftest_done) selftest_draw();
     if (service) {
         if(service->drm) drm_reap(service,drm_live);
@@ -436,7 +456,7 @@ void w32_render3d_poll(void)
             struct process *p=c->live ? proc_find(c->process) : 0;
             if (c->live && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,c->process);
         }
-        if (render3d_native_refresh) (void)render3d_native_refresh(service);
+        if (render3d_native_refresh) refresh_error=render3d_native_refresh(service);
         (void)render3d_step(service);
         if (display_drawable_repaint) display_drawable_repaint(service);
     }
@@ -469,7 +489,14 @@ void w32_render3d_poll(void)
         yield_record();   /* fx-anim3d */
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
-        flags=irq_save(); j->error=e; j->done=true; j->t_done=submit_tsc(); irq_restore(flags);
+        flags=irq_save();
+        /* Bind the verdict to this reply before publishing completion. A
+         * later poll may attach and clear admission_generation before the
+         * caller resumes; that cannot make this older zero-feature reply
+         * a definitive negative. */
+        if (!e && j->args.action==CIUKI_R3D_QUERY && j->args.bytes==sizeof(struct ciuki_r3d_caps) &&
+            !((const struct ciuki_r3d_caps *)j->data)->features && admission_unpublished()) e=-EBUSY;
+        j->error=e; j->done=true; j->t_done=submit_tsc(); irq_restore(flags);
         kwait_wake_all(&job_completions);
         drop(j);
     }
@@ -477,6 +504,10 @@ void w32_render3d_poll(void)
     uint32_t saved=irq_save();
     if (service) render3d_wire_caps(service,&caps_snapshot);
     else caps_snapshot=(struct ciuki_r3d_caps){0};
+    bool refresh_pending=refresh_error==-EBUSY || refresh_error==-EAGAIN || refresh_error==-ETIMEDOUT;
+    if (admission_ready && !refresh_pending && service && service->generation==admission_ready &&
+        !admission_pending() && fbdev_get()->generation==admission_ready &&
+        admission_generation==admission_ready) admission_generation=0;
     irq_restore(saved);
     service_leave();
     saved=irq_save();
@@ -592,13 +623,17 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         uint32_t flags=irq_save();
         bool cached=(!prepared || (service && service->backend)) && caps_snapshot.version &&
             caps_snapshot.generation==fbdev_get()->generation;
-        bool busy=false;
+        bool busy=false, unpublished=false;
         if (cached) {
             /* Read only, bounded qualification predicates. A worker in flight
              * publishes no hardware authority until its mutation completes. */
             busy=polling || service_holder;
             if (service && !busy) render3d_wire_caps(service,&caps_snapshot);
             render3d_filter_caps(&caps_snapshot,a,&out);
+            /* Snapshot and verdict precede the same IRQ restore. A worker
+             * cannot replace this negative snapshot and clear its tag in
+             * between them. */
+            if (!busy && !out.features) unpublished=admission_unpublished();
         }
         irq_restore(flags);
         if (cached) {
@@ -608,7 +643,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
              * selection points and keeps an open session), never a record
              * without features that the provider would take as the target's
              * verdict. Read-only: no preparation, no qualification start. */
-            if (busy || (!out.features && admission_pending())) { a->error=EBUSY; a->result=0; return 0; }
+            if (busy || unpublished) { a->error=EBUSY; a->result=0; return 0; }
             int e=ua_write(t->process->memory,a->address,&out,sizeof(out));
             a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
             return 0;
@@ -681,7 +716,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
      * progress (a backend-less service while the lease's 2D activation runs)
      * is transient too; the periodic refresh attaches once it completes. */
     if (!e && a->action==CIUKI_R3D_QUERY && a->bytes==sizeof(struct ciuki_r3d_caps) &&
-        !((const struct ciuki_r3d_caps *)j->data)->features && admission_pending()) e=-EBUSY;
+        !((const struct ciuki_r3d_caps *)j->data)->features && admission_unpublished()) e=-EBUSY;
     if (!e && output) e=ua_write(t->process->memory,a->address,j->data,a->bytes);
     if (!e) { *a=j->args; a->result=1; }
     a->error=e<0 ? (uint32_t)-e : 0;

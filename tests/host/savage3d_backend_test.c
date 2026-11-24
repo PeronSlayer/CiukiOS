@@ -575,6 +575,12 @@ static void native_consumer3d(const struct render3d_host *host,const uint32_t *t
     gpu3d.qualified=true;
     CHECK(!render3d_native_refresh(&scratch3d) && !scratch3d.backend);
     CHECK(!render3d_destroy_context(&scratch3d,7,software));
+    /* Attachment contention has not settled admission. The production
+     * native adapter must preserve EBUSY for the worker's publication. */
+    static struct render3d_service other_consumer;
+    gpu3d.consumer=&other_consumer;
+    CHECK(render3d_native_refresh(&scratch3d)==-EBUSY && !scratch3d.backend);
+    gpu3d.consumer=0;
     uint32_t previous_handle=scratch3d.next_handle;
     scratch3d.sequence=123;
     CHECK(!render3d_native_refresh(&scratch3d) && scratch3d.backend &&

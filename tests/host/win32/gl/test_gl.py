@@ -206,6 +206,8 @@ class GLTests(unittest.TestCase):
  def test_kernel_transport(self):
   p=subprocess.run([str(self.binary),'--kernel-transport'],capture_output=True,text=True,timeout=600)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('PASS fx-cxrevdisp provider:',p.stdout)
+  self.assertIn('PASS fx-cxrevdisp provider cleanup:',p.stdout)
  def test_census(self):
   p=subprocess.run([str(self.binary),'--census'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
@@ -224,6 +226,7 @@ class GLTests(unittest.TestCase):
   self.assertRegex(p.stdout,r'\[gl\] admission phase=wait result=timeout attempts=500 ')
   self.assertRegex(p.stdout,r'\[gl\] admission phase=wait result=busy attempts=500 ')
   self.assertIn('PASS fx-glqual selection:',p.stdout)
+  self.assertIn('PASS fx-cxrevdisp OPEN:',p.stdout)
  def test_render3d_minimum(self):
   binary=self.out/'minimum'
   subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

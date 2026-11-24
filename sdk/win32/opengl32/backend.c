@@ -367,10 +367,18 @@ static void probe(struct gl_context *c, int wait) {
     if (!h) { reason="context_memory"; goto selected; }
     h->driver = d; h->caps = caps;
     c->hardware = h;
-    if (d->open(c->dc, &f, &h->context) || !h->context) {
+    int error=d->open(c->dc, &f, &h->context);
+    if (error || !h->context) {
       if (h->context) d->close(h->context);
-      h->context = 0; c->hardware_failed = 1;
-      reason="provider_open_failed"; goto selected;
+      gl_dealloc(h); c->hardware=0;
+      /* OPEN's own QUERY can lose admission after query_admitted passed.
+       * Its errno is no permanent hardware verdict. Use software for this
+       * call and let a later probe retry, without another selection bound
+       * or replaying a possibly executed wire OPEN on timeout. */
+      if (error==-EBUSY || error==-EAGAIN)
+        reason="provider_open_busy";
+      else { c->hardware_failed=1; reason="provider_open_failed"; }
+      goto selected;
     }
   }
   reason="qualified";

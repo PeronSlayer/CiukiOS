@@ -5736,7 +5736,10 @@ static void lease_pointer_refused(struct desktop *d, int e)
     struct desk_lease_pointer *lp=&d->lease_pointer;
     lp->errors++; lp->last_error=e;
     if (accel_retry(e)) { lp->refused++; lp->retry_ns=d->now_ns+100000000ull; return; }
-    lp->unsupported=1; lp->shown=lp->loaded=lp->tracked=0;
+    lp->unsupported=1; lp->loaded=lp->tracked=0;
+    /* A hard replacement failure also gives no proof that the old cursor
+     * is hidden. Retain shown, and pace any owed HIDE retries. */
+    if (lp->shown) lp->retry_ns=d->now_ns+100000000ull;
 }
 static void lease_pointer_record(struct desktop *d)
 {
@@ -5822,7 +5825,10 @@ void desk_lease_pointer_tick(struct desktop *d)
                 lease_pointer_publish(d,&r);   /* fx-hlcursor: the reduction's hotspot */
                 e=0;
             }
-            if (e) { lp->loaded=lp->shown=0; lease_pointer_refused(d,e); return; }
+            /* Refused admission leaves the old shape visible. Keep that
+             * possibility until HIDE succeeds, even if the next turn no
+             * longer wants a pointer. The replacement still needs retry. */
+            if (e) { lp->loaded=0; lease_pointer_refused(d,e); return; }
         }
 #else
         colour=0;
@@ -5838,7 +5844,7 @@ void desk_lease_pointer_tick(struct desktop *d)
             if (!e) { struct ciuki_accel_request m={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,x,y,0,0}}; e=lease_cursor_call(d,&m); }
             if (!e) { struct ciuki_accel_request s={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=1}; e=lease_cursor_call(d,&s); }
 #endif
-            if (e) { lp->loaded=lp->shown=0; lease_pointer_refused(d,e); return; }
+            if (e) { lp->loaded=0; lease_pointer_refused(d,e); return; }
         }
         if (!lp->shown) lp->shows++;
         lp->loaded=lp->shown=1; lp->key=key; lp->images=d->cursor_images; lp->frame=frame; lp->colour=colour;
