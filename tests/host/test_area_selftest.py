@@ -164,6 +164,74 @@ class RoundThreeRuntime(unittest.TestCase):
         self.assertIn(('allended', ''), TOOL.parse_steps(m.checks['cx3.folder_lifecycle'].steps))
 
 
+class CxRuntimeFixThree(unittest.TestCase):
+    def test_shortcut_record(self):
+        binary = build("areatest_link", [ROOT / "tests/host/areatest/link_test.c"],
+                       ["-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"),
+                        "-include", str(ROOT / "tests/host/desktop/replay_base.h")])
+        with tempfile.TemporaryDirectory(dir=OUT) as temp:
+            result = subprocess.run([str(binary), temp], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cd_prerequisite_grammar(self):
+        self.assertEqual(TOOL.parse_steps("fixture:cdrom;open:dosbox;ended")[0], ("fixture", "cdrom"))
+        self.assertEqual(TOOL.parse_steps("open:files;link:sub=alpha.txt")[-1], ("link", "sub=alpha.txt"))
+        for bad in ("open:files;fixture:cdrom", "fixture:cdrom;fixture:cdrom;open:files",
+                    "open:files;link:sub=", "open:files;link:sub=../owner", "open:files;link:sub=/owner", "open:files;link:sub=."):
+            with self.assertRaises(TOOL.ManifestError):
+                TOOL.parse_steps(bad)
+
+    def test_guest_instruction_flow(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        coms = []
+        for stem in ("input", "lfn", "idle"):
+            com = OUT / ("area_" + stem + ".com")
+            subprocess.run(["nasm", "-f", "bin", str(ROOT / f"src/probes/dos/area_{stem}.asm"), "-o", str(com)], check=True)
+            coms.append(com)
+        binary = build("areatest_dos_runtime", [ROOT / "tests/host/areatest/dos_runtime_test.c"], ["-lx86emu"])
+        result = subprocess.run([str(binary), *map(str, coms)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS DOS runtime fixtures", result.stdout)
+
+    def test_recipes_and_staging(self):
+        m = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        mapping = {"dos_idle": "DOS-4", "dos_input": "DOS-10", "dos_lfn_cd": "DOS-8",
+                   "drag_move": "FM-14", "drag_copy": "FM-14", "drag_link": "FM-15", "replace_cancel": "FM-21"}
+        for name, row in mapping.items():
+            check = m.checks["cx5." + name]
+            self.assertEqual(check.rows, [row])
+            self.assertFalse(m.rows[row].gap)
+            steps = TOOL.parse_steps(check.steps)
+            if name in ("drag_copy", "drag_link"):
+                modifier = "ctrl" if name == "drag_copy" else "ctrl+shift"
+                self.assertLess(steps.index(("dragto", "sub")), steps.index(("modifiers", modifier)))
+                self.assertLess(steps.index(("modifiers", modifier)), steps.index(("dragend", "")))
+            if name.startswith("dos_"):
+                command = next(o for v, o in steps if v == "open" and o.startswith("dosbox "))
+                # Existing waited mode avoids the intentional early-exit hold;
+                # the existing area option confines DOS profile writes to scratch.
+                self.assertIn("--areatest --waited --executable D:\\System\\AreaTest\\", command)
+                self.assertTrue(command.endswith(" --arguments x --directory D:\\"))
+                self.assertEqual(steps[-1], ("ended", ""))
+                self.assertTrue(check.expect and check.reject)
+        for row in ("FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "DOS-9", "DOS-11",
+                    "ST-10", "ST-11", "ST-12", "ST-13", "ST-14", "PR-6", "PW-7"):
+            self.assertTrue(m.rows[row].gap, row)
+        image = load("cxrtfix3_image", ROOT / "scripts/build_image.py")
+        with tempfile.TemporaryDirectory(dir=OUT) as temp:
+            payloads, dirs = image.area_selftest_payloads(Path(temp))
+            self.assertEqual(dirs, {"/System/AreaTest"})
+            for name in ("AREAIN", "AREALFN", "AREAIDLE"):
+                self.assertTrue(payloads[f"/System/AreaTest/{name}.COM"].is_file())
+            self.assertEqual(payloads["/System/AreaTest/Long name witness.txt"].read_bytes(), b"AreaLFN42\n")
+
+    def test_production_log_predicates(self):
+        binary = build("areatest_cxrtfix3_predicates", [ROOT / p for p in
+                       ("tests/host/areatest/cxrtfix3_predicates_test.c", "apps/areatest/model.c")])
+        result = subprocess.run([str(binary), str(TOOL.MANIFEST)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class CxRuntime(unittest.TestCase):
     """fx-cxrtw32dos: observed operations, safe clipboard and explicit gaps."""
     BAD = ["remember;open:ciuknote", "state:focused;open:ciuknote", "open:ciuknote;state:bogus",
@@ -478,7 +546,10 @@ class UiSessions(unittest.TestCase):
                     program, _, argument = operand.partition(" ")
                     # fx-t23verify: an authored Win32 fixture (its files stay in its own temporary folder) opened through the shell
                     fixture = program == "shell-open" and argument.startswith("/System/Win32/Fixtures/") and " " not in argument
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
+                    dos_fixture = program == "dosbox" and argument in {
+                        "--areatest --waited --executable D:\\System\\AreaTest\\" + name + ".COM --arguments x --directory D:\\"
+                        for name in ("AREAIN", "AREALFN", "AREAIDLE")}
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or dos_fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)

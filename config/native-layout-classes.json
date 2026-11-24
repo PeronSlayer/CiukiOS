@@ -1377,6 +1377,12 @@
          ["5bfa5afe04648b077cd561aecf18f59494bf21638ed048fff0ed51e16502c744", [90]]
        ]}
     ],
+    "apps/areatest/link_witness.h": [
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "Include of the existing native shortcut codec; no installed pathname or filesystem operation is introduced by this source dependency.", "hits": [
+         ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [10]]
+       ]}
+    ],
     "apps/areatest/model.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -17604,6 +17610,12 @@
       {"action": "move", "folders": ["WIN32"],
        "reason": "Authored runtime self-test executable in the existing Win32 fixture installation; same folder-ID consumer as the earlier RTFM fixtures.", "hits": [
          ["5d3716ee20a439f9e22dee08afd2e3e0007990e8704a31533844fe31da32c711", [328]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Authored cx5 DOS programs use the existing guest D: System compatibility binding; all DOS profile writes are confined by --areatest to runner-owned scratch.", "hits": [
+         ["bb7af8a2bfc63471b7e92ede902e91d470e1996effb1bc323d3c454bd5f54ad0", [349]],
+         ["c544def8d3b4ff2af11ce349727f6ce957c6ce6a921a441859ecd8d0b0a35f8d", [350]],
+         ["0739525400b476577bde62abc79a25be185263f5b70f453826875b1a88791546", [351]]
        ]}
     ],
     "config/cd-components.json": [
@@ -18805,6 +18817,13 @@
       {"action": "move", "folders": ["SYSTEM", "COMPAT_WINDOWS", "LICENSES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["ca192cce4a26eb82cbeec8fb789552aa460853c941518765f97d78ed739afd89", [38]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Authored cx5 runtime fixtures are staged beside the existing AreaTest payloads; this native installation consumer follows the SYSTEM folder migration.", "hits": [
+         ["b601472235cbc5bbe1bc33cdc37dd7af8c861c7e6d2dc0b7abd5de189a8c7508", [485]],
+         ["1649884c226f6c5e8ab8ffba34d7c735ff4d103bcc03cee2946167a172ee8912", [486]],
+         ["c435b160eaf7a60e929e09abe6a4b5845e875a07119f7ae6e917bd5c7466a0af", [487]],
+         ["bda763ea1073ad3e1e439ced4b241cd42721dd357ff643597c053530b6e243ab", [488]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -33315,6 +33334,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c317045ad2456a6be1d88f2f2ba7aa10bf1b0576ac13219fea1205266e9df2bf", [8]]
+       ]}
+    ],
+    "src/probes/dos/area_lfn.asm": [
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Read-only DOS fixture uses the guest D: binding of the existing native System compatibility view; never a new physical or installed write path.", "hits": [
+         ["10b709f154692dc16019e1a9572c7ca5343ae1a591bbc9ebfe0feb6b674aa7c6", [105]]
        ]}
     ],
     "src/probes/dos/run_record.asm": [

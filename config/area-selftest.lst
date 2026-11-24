@@ -345,6 +345,15 @@ check cx3.system_icons kind=ui area=1 bound=30000 steps="open:ciuknote;observe:s
 check cx3.drag_feedback kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;observe:dragactive=1;observe:dragimage=1;filesview:highlight;modifiers:ctrl;observe:effect=1;observe:cursor=23;modifiers:ctrl+shift;observe:effect=4;observe:cursor=24;pointer:move,caption;observe:effect=0;observe:cursor=4;shellkeys:esc;dragend;modifiers:none;observe:dragactive=0;text:alpha.txt=Drag42;count:sub=0;close" rows=DD-4
 check cx3.drag_scroll kind=ui area=1 bound=90000 steps="fixture:list;mkdir:sub;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|&Details;type:item00;anchor:item00.txt;type:sub;dragto:sub;filesview:remember;pointer:hover,listbottom,1200;filesview:scrolled;shellkeys:esc;dragend;observe:dragactive=0;count:.=61;count:sub=0;close" rows=DD-4
 
+# fx-cxrtfix3: fixture-owned data only; production input and transfer paths.
+check cx5.dos_idle kind=ui area=6 bound=90000 steps="open:dosbox --areatest --waited --executable D:\System\AreaTest\AREAIDLE.COM --arguments x --directory D:\;keys:g;peer:ciuknote;wait:3500;use:0;state:focused;keys:i;ended" expect="[dosarea] vm=* result=pass background_ticks=2 idle16={>0} sensitivity=50" expect="[dosproof] vm=* fixture=AREAIDLE result=pass" reject="[dosarea] vm=* result=fail" reject="[dosproof] vm=* fixture=AREAIDLE result=fail" reject="[dosvm] create refused" rows=DOS-4
+check cx5.dos_input kind=ui area=6 bound=90000 steps="clipempty;mktext:paste.txt=DosPaste42;open:ciuknote %S/paste.txt;keys:ctrl+a;keys:ctrl+c;cliptext:DosPaste42;close;open:dosbox --areatest --waited --executable D:\System\AreaTest\AREAIN.COM --arguments x --directory D:\;cliptext:DosReady42;pointer:click,client,160,100;cliptext:DosReply42;keys:esc;ended" expect="[dosproof] vm=* fixture=AREAIN result=pass" reject="[dosproof] vm=* fixture=AREAIN result=fail" reject="[dosvm] create refused" rows=DOS-10
+check cx5.dos_lfn_cd kind=ui area=6 bound=90000 steps="fixture:cdrom;open:dosbox --areatest --waited --executable D:\System\AreaTest\AREALFN.COM --arguments x --directory D:\;keys:g;ended" expect="[dosproof] vm=* fixture=AREALFN result=pass" reject="[dosproof] vm=* fixture=AREALFN result=fail" reject="[dosvm] create refused" rows=DOS-8
+check cx5.drag_move kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dropto:left,sub;absent:alpha.txt;text:sub/alpha.txt=Drag42;close" expect="[files] job=move done *errors=0" reject="[files] job=move cancel" rows=FM-14
+check cx5.drag_copy kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;modifiers:ctrl;observe:effect=1;dragend;modifiers:none;text:alpha.txt=Drag42;text:sub/alpha.txt=Drag42;close" expect="[files] job=copy done *errors=0" reject="[files] job=copy cancel" rows=FM-14
+check cx5.drag_link kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Drag42;mkdir:sub;open:files %S;type:alpha;anchor:alpha.txt;type:sub;dragto:sub;modifiers:ctrl+shift;observe:effect=4;dragend;modifiers:none;text:alpha.txt=Drag42;link:sub=alpha.txt;count:sub=1;close" rows=FM-15
+check cx5.replace_cancel kind=ui area=1 bound=60000 steps="mktext:alpha.txt=Original42;mkdir:sub;mktext:sub/alpha.txt=Keep42;open:files %S;type:alpha;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;dialog:@files||Confirm File Replace;keys:esc;gone;text:alpha.txt=Original42;text:sub/alpha.txt=Keep42;count:sub=1;close" expect="[files] job=copy cancel" rows=FM-21
+
 row BT-1 area=0
 row BT-2 area=0 gap=requires_restart_into_loader_menu
 row BT-3 area=0 gap=requires_separate_safe_mode_boot
@@ -605,13 +614,13 @@ row NW-15 area=4
 row DOS-1 area=6
 row DOS-2 area=6
 row DOS-3 area=6
-row DOS-4 area=6 gap=no_guest_progress_and_idle_observer
+row DOS-4 area=6
 row DOS-5 area=6
 row DOS-6 area=6
 row DOS-7 area=6
-row DOS-8 area=6 gap=needs_lfn_guest_fixture_and_cd_media
+row DOS-8 area=6
 row DOS-9 area=6 gap=requires_exclusive_dos_mode_restart
-row DOS-10 area=6 gap=no_int33_and_clipboard_guest_fixture
+row DOS-10 area=6
 row DOS-11 area=6 gap=kernel_lpt_capture_has_no_private_queue
 row DOS-12 area=6
 row W32-1 area=5 gap=no_runtime_check_yet

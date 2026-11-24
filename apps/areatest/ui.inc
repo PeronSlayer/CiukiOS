@@ -28,6 +28,7 @@ _Static_assert(AT_UI_MINIMIZED == DESK_AT_WINDOW_MINIMIZED && AT_UI_FOCUSED == D
 #include "points.h"
 #include "widgets.h"
 #include "pif_fixture.h"
+#include "link_witness.h"
 #include "settings_transaction.h"
 static struct at_settings_transaction ui_settings;
 static int ui_settings_reload;
@@ -144,22 +145,6 @@ static unsigned ui_count(const char *path, int folders_only)
     return n;
 }
 /* A CiukiOS shortcut (CIUKLNK, sdk/win32/shell/link.c) among the folder's files. */
-static int ui_has_link(const char *path)
-{
-    DIR *d = opendir(path);
-    if (!d) return 0;
-    int found = 0;
-    for (struct dirent *e; !found && (e = readdir(d));) {
-        char child[192], head[8];
-        if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >= (int)sizeof(child)) continue;
-        int fd = open(child, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        found = read(fd, head, 7) == 7 && !memcmp(head, "CIUKLNK", 7);
-        close(fd);
-    }
-    closedir(d);
-    return found;
-}
 /* fx-rtfm round 3: contains: the first 64 KiB of the file hold the text; same: two files byte for byte. */
 static int ui_contains(const char *path, const char *text)
 {
@@ -198,7 +183,10 @@ static int ui_holds(const struct at_ui_step *st)
     case AT_UI_SIZE: return !stat(path, &s) && (unsigned long long)s.st_size == st->number;
     case AT_UI_COUNT: return ui_count(path, 0) == st->number;
     case AT_UI_DIRS: return ui_count(path, 1) == st->number;
-    case AT_UI_LINK: return ui_has_link(path);
+    case AT_UI_LINK: {
+        char target[192];ui_path(st->value,target,sizeof(target));
+        return at_ui_has_link(path,st->value[0] ? target:NULL);
+    }
     case AT_UI_CONTAINS: return ui_contains(path, st->value);
     case AT_UI_SAME: { char other[192]; ui_path(st->value, other, sizeof(other)); return ui_same(path, other); }
     case AT_UI_TEXT: {
@@ -729,6 +717,11 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
         if(!ui.printing)return -EINVAL;
         return !strcmp(st->operand,"drivers") ? ui_print_drivers(a):ui_print_drain(a);
     case AT_UI_FIXTURE: {
+        if(!strcmp(st->operand,"cdrom")) {
+            char reason[AT_REASON_MAX];int e=ui_cdrom_ready(reason,sizeof(reason));
+            if(e==1)at_set_reason(c,reason);
+            return e;
+        }
         if(!strcmp(st->operand,"list")) {
             for(unsigned k=0;k<60;k++) {
                 char name[24];snprintf(name,sizeof(name),"item%02u.txt",k);ui_path(name,path,sizeof(path));

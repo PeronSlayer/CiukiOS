@@ -1243,9 +1243,17 @@ static void test_ui(void)
     CHECK(at_ui_parse("media:floppy;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3 &&
           st[0].verb==AT_UI_MEDIA && !strcmp(st[0].operand,"floppy"));
     CHECK(at_ui_parse("media:ntfs;open:files %S;close",st,AT_UI_STEPS,error,sizeof(error))==3);
+    CHECK(at_ui_parse("fixture:cdrom;open:dosbox;ended",st,AT_UI_STEPS,error,sizeof(error))==3);
+    CHECK(at_ui_parse("open:files;link:sub=alpha.txt",st,AT_UI_STEPS,error,sizeof(error))==2 && !strcmp(st[1].value,"alpha.txt"));
     CHECK(at_ui_parse("mktext:a.vbs=Write \\qOK\\q\\n;run:shell-open %S/a.vbs",st,AT_UI_STEPS,error,sizeof(error))==2 &&
           !strcmp(st[0].value,"Write \"OK\"\r\n"));
     const char *runtime_bad[]={
+        "open:files;fixture:cdrom",
+        "fixture:cdrom;fixture:cdrom;open:files",
+        "open:files;link:sub=",
+        "open:files;link:sub=../owner",
+        "open:files;link:sub=/owner",
+        "open:files;link:sub=.",
         "pointer:click,caption;open:files",
         "open:files;pointer:hover,network,99",
         "settings:access;open:files",

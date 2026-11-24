@@ -473,9 +473,19 @@ def area_selftest_payloads(folder):
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
     memory = folder / "AREAMEM.COM"
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_mem.asm"), "-o", memory)
+    input_probe = folder / "AREAIN.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_input.asm"), "-o", input_probe)
+    lfn_probe = folder / "AREALFN.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_lfn.asm"), "-o", lfn_probe)
+    idle_probe = folder / "AREAIDLE.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_idle.asm"), "-o", idle_probe)
     return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
             "/System/AreaTest/AREADOS.COM": target,
             "/System/AreaTest/AREAMEM.COM": memory,
+            "/System/AreaTest/AREAIN.COM": input_probe,
+            "/System/AreaTest/AREALFN.COM": lfn_probe,
+            "/System/AreaTest/AREAIDLE.COM": idle_probe,
+            "/System/AreaTest/Long name witness.txt": ROOT / "src/probes/areatest/long-name.txt",
             # fx-gap61 round 3 (NW-8): the local page of check browser.local_page
             "/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"}, {"/System/AreaTest"}
 
