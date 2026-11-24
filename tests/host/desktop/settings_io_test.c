@@ -29,6 +29,33 @@ int __wrap_fclose(FILE *f)
 static int rename_error;
 int __wrap_rename(const char *from,const char *to)
 { if(rename_error){errno=rename_error;return -1;}return __real_rename(from,to); }
+static unsigned publications;
+static int published_hidden, publication_error;
+static int publish_icons(struct cfg_writer *w,const char *text,size_t n)
+{
+    char durable[64]; size_t length=0;
+    assert(!cfg_read_at(w->path,durable,sizeof(durable),&length) && length==n && !memcmp(durable,text,n));
+    publications++;
+    if(publication_error) return publication_error;
+    published_hidden=n>=2 && text[n-2]=='1'; return 0;
+}
+static void publication_policy(void)
+{
+    char directory[]="build/host/settings-publish-XXXXXX"; assert(mkdtemp(directory));
+    char path[512],temporary[512];
+    snprintf(path,sizeof(path),"%s/desktop.cfg",directory); snprintf(temporary,sizeof(temporary),"%s/desktop.new",directory);
+    struct cfg_writer editor={.path=path,.temporary=temporary,.after_write=publish_icons};
+    struct cfg_writer desktop={.path=path,.temporary=temporary};
+    const char on[]="system_icon_hidden0=1\n",off[]="system_icon_hidden0=0\n";
+    assert(!cfg_write_file(&editor,on,sizeof(on)-1) && publications==1 && published_hidden);
+    /* A late desktop-position/cache snapshot cannot reverse an editor's HKCU choice. */
+    assert(!cfg_write_file(&desktop,off,sizeof(off)-1) && publications==1 && published_hidden);
+    rename_error=EIO; assert(cfg_write_file(&editor,off,sizeof(off)-1)==EIO && publications==1); rename_error=0;
+    publication_error=EACCES; assert(cfg_write_file(&editor,off,sizeof(off)-1)==EACCES && publications==2 && published_hidden);
+    publication_error=0; assert(!cfg_write_file(&editor,off,sizeof(off)-1) && publications==3 && !published_hidden);
+    assert(!unlink(path) && !rmdir(directory));
+    puts("PASS icon publication: editor-only after durable save; stale desktop snapshot cannot change authority, file/publisher errors and retry");
+}
 static void durable_destination(void)
 {
     char directory[]="build/host/settings-target-XXXXXX";assert(mkdtemp(directory));
@@ -162,6 +189,7 @@ int main(void)
     cfg_writer_stop(&w);
     durable_destination();
     directory_destination();
+    publication_policy();
     puts("PASS settings worker: blocked I/O leaves mailbox/UI available, bounded latest snapshot/device job, copied records, independent read/write/device results, final durable/error result, idle stop");
     return 0;
 }

@@ -110,7 +110,7 @@ msgstr "Accesso facilitato guidato"
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
 msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/midicustom.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/midicustom.inc
 msgid "OK"
 msgstr "OK"
 
@@ -1700,6 +1700,22 @@ msgstr "&Grassetto"
 msgid "Ita&lic"
 msgstr "Cors&ivo"
 
+#: apps/control/app.c
+msgid "Change Icon"
+msgstr "Cambia icona"
+
+#: apps/control/app.c
+msgid "Select an icon:"
+msgstr "Selezionare un'icona:"
+
+#: apps/control/app.c
+msgid "Default icon"
+msgstr "Icona predefinita"
+
+#: apps/control/app.c
+msgid "Alternate icon"
+msgstr "Icona alternativa"
+
 #: apps/control/app.c apps/control/power.inc
 msgid "Save Scheme"
 msgstr "Salva combinazione"
@@ -3054,36 +3070,36 @@ msgid "Visual effects"
 msgstr "Effetti visivi"
 
 #: apps/control/app.c
-msgid "Home"
-msgstr "Casa"
+msgid "My Computer"
+msgstr "Risorse del computer"
 
 #: apps/control/app.c
-msgid "Folder"
-msgstr "Cartella"
+msgid "My Documents"
+msgstr "Documenti"
 
 #: apps/control/app.c
-msgid "Wastebasket"
-msgstr "Pattumiera"
+msgid "Recycle Bin"
+msgstr "Cestino"
 
 #: apps/control/app.c
-msgid "Delete sign"
-msgstr "Simbolo Elimina"
+msgid "Pictures"
+msgstr "Immagini"
+
+#: apps/control/app.c
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
 
 #: apps/control/app.c
 msgid "Desktop icons"
 msgstr "Icone del desktop"
 
 #: apps/control/app.c
-msgid "&Documents icon:"
-msgstr "Icona &Documenti:"
+msgid "Change Icon..."
+msgstr "Cambia icona..."
 
 #: apps/control/app.c
-msgid "&Recycle Bin icon:"
-msgstr "Icona &Cestino:"
-
-#: apps/control/app.c
-msgid "Computer and About use the approved Ciuki portrait."
-msgstr "Computer e Informazioni usano il ritratto ufficiale di Ciuki."
+msgid "Restore Default"
+msgstr "Ripristina predefinita"
 
 #: apps/control/app.c
 msgid "Blank"
@@ -8000,6 +8016,14 @@ msgid "Firmware saves memory to disk and restores it on power-on."
 msgstr "Il firmware salva la memoria su disco e la ripristina all'accensione."
 
 #: apps/control/power.inc
+msgid "You must be an administrator to change hibernation."
+msgstr "Per modificare la sospensione su disco è necessario essere amministratori."
+
+#: apps/control/power.inc
+msgid "This setting applies to every user of this computer."
+msgstr "Questa impostazione vale per tutti gli utenti di questo computer."
+
+#: apps/control/power.inc
 msgid "Choose Hibernate in Shut Down or in the power button options."
 msgstr "Scegliere Sospensione in Chiudi sessione o nelle opzioni del pulsante di alimentazione."
 
@@ -8097,14 +8121,6 @@ msgstr "Quando si chiude il &coperchio del computer portatile:"
 #: apps/control/power.inc
 msgid "You must be an administrator to change the power buttons."
 msgstr "Per modificare i pulsanti di alimentazione è necessario essere amministratori."
-
-#: apps/control/power.inc
-msgid "You must be an administrator to change hibernation."
-msgstr "Per modificare la sospensione su disco è necessario essere amministratori."
-
-#: apps/control/power.inc
-msgid "This setting applies to every user of this computer."
-msgstr "Questa impostazione vale per tutti gli utenti di questo computer."
 
 #: apps/control/power.inc
 msgid "Shut Down..."

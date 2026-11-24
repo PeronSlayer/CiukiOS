@@ -3292,6 +3292,10 @@ msgid "My Documents"
 msgstr "Documenti"
 
 #: apps/files/namespace.inc
+msgid "Pictures"
+msgstr "Immagini"
+
+#: apps/files/namespace.inc
 msgid "Control Panel applet"
 msgstr "Applicazione del Pannello di controllo"
 

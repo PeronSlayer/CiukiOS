@@ -47,11 +47,26 @@ static int ns_desktop_claims(void *ctx, const char *path, int *augment)
 static int ns_desktop_list(void *ctx, const char *path, const struct fm_vfs *fs, fm_shell_emit emit, void *out)
 {
     (void)path; (void)fs; struct files_app *a = ctx;
-    int r = ns_item(emit, out, ns_computer_label(a), FM_COMPUTER, NULL, NULL, "place:computer", _("System Folder"), "", 0, 1);
-    char documents[161];   /* fx-gaps-b: My Documents follows its target, independent of HOME */
-    if (!r) r = ns_item(emit, out, a->system_labels[1][0] ? a->system_labels[1] : _("My Documents"), profile_documents(documents), NULL, NULL, "place:documents", _("System Folder"), "", 1, 1);
-    if (!r) r = ns_item(emit, out, _("Network Neighborhood"), FM_NETWORK, NULL, NULL, "place:network", _("System Folder"), "", 2, 1);
-    if (!r) r = ns_item(emit, out, _("Recycle Bin"), FM_RECYCLE, NULL, NULL, "place:trash", _("System Folder"), "", 3, 1);
+    int r=0;
+    if(!a->system_icon_hidden[CFG_ICON_COMPUTER])
+        r=ns_item(emit,out,ns_computer_label(a),FM_COMPUTER,NULL,NULL,"place:computer",_("System Folder"),"",0,1);
+    char documents[161];
+    if(!r && !a->system_icon_hidden[CFG_ICON_DOCUMENTS])
+        r=ns_item(emit,out,a->system_labels[1][0] ? a->system_labels[1] : _("My Documents"),profile_documents(documents),NULL,NULL,
+            cfg_system_icon(CFG_ICON_DOCUMENTS,a->system_icon_picture[CFG_ICON_DOCUMENTS],0),_("System Folder"),"",1,1);
+    if(!r && !a->system_icon_hidden[CFG_ICON_NETWORK])
+        r=ns_item(emit,out,_("Network Neighborhood"),FM_NETWORK,NULL,NULL,
+            cfg_system_icon(CFG_ICON_NETWORK,a->system_icon_picture[CFG_ICON_NETWORK],0),_("System Folder"),"",2,1);
+    if(!r && !a->system_icon_hidden[CFG_ICON_BIN])
+        r=ns_item(emit,out,_("Recycle Bin"),FM_RECYCLE,NULL,NULL,
+            cfg_system_icon(CFG_ICON_BIN,a->system_icon_picture[CFG_ICON_BIN],0),_("System Folder"),"",3,1);
+    if(!r && !a->system_icon_hidden[CFG_ICON_PICTURES]) {
+        char pictures[FM_PATH]; struct fm_meta meta;
+        profile_pictures(pictures,sizeof(pictures),profile_documents(documents));
+        if(!fs->stat_path(fs->ctx,pictures,&meta) && meta.type==FM_DIR)
+            r=ns_item(emit,out,_("Pictures"),pictures,NULL,NULL,
+                cfg_system_icon(CFG_ICON_PICTURES,a->system_icon_picture[CFG_ICON_PICTURES],0),_("System Folder"),"",4,1);
+    }
     return r;
 }
 /* Explorer's hierarchy: My Computer, Network Neighborhood and the Recycle
