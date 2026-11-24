@@ -862,6 +862,12 @@ void hangdiag_start(void)
     hd.started = true;
     hangdiag_phase(HD_PHASE_STARTUP, 0);
 }
+bool hangdiag_previous(struct hd_prev *out)
+{
+    if (!hd.prev_valid) return false;
+    *out = hd.prev;
+    return true;
+}
 void hangdiag_report(struct ciuki_hang_report *r)
 {
     __builtin_memset(r, 0, sizeof(*r));

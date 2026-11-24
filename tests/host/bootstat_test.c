@@ -135,6 +135,39 @@ static void test_two_failures_skip_a_class(void)
     CHECK(bootstat_enable(0x80) == -FS_EINVAL);
 }
 
+/* fx-glacc round 2: the display class's Automatic Skip Driver count is its
+ * device record's (DM8, BOOTSTAT_KEYED_CLASSES): blamed, never counted or
+ * skipped here; an older kernel's skip of it is handed over. */
+static void test_keyed_display_class(void)
+{
+    volume(true);
+    CHECK(boot(0) == 0);
+    bootstat_begin(BOOTSTAT_DISPLAY);
+    CHECK(boot(0) == 0);
+    bootstat_begin(BOOTSTAT_DISPLAY);
+    CHECK(boot(0) == 0);
+    struct bootstat_record r = disk_record();
+    CHECK(r.failures == 2 && r.blamed == 1u << BOOTSTAT_DISPLAY && !r.fail_count[BOOTSTAT_DISPLAY] && !r.skipped);
+    CHECK(!bootstat_skip(BOOTSTAT_DISPLAY) && !strstr(logs, "[asd] skip"));
+    /* An older kernel's record: display skipped at boot 3 with two failures. */
+    r.skipped = 1u << BOOTSTAT_DISPLAY | 1u << BOOTSTAT_SOUND; r.fail_count[BOOTSTAT_DISPLAY] = 2; r.skipped_at[BOOTSTAT_DISPLAY] = 3;
+    r.fail_count[BOOTSTAT_SOUND] = 2; r.state = 0;
+    bootstat_encode(sector9(), &r);
+    CHECK(boot(0) == 0);
+    r = disk_record();
+    CHECK(r.skipped == 1u << BOOTSTAT_SOUND && !r.fail_count[BOOTSTAT_DISPLAY] && !r.skipped_at[BOOTSTAT_DISPLAY]);
+    CHECK(!bootstat_skip(BOOTSTAT_DISPLAY) && bootstat_skip(BOOTSTAT_SOUND));
+    CHECK(strstr(logs, "[asd] class=display handed to its device record skipped=1 this_start=0 boot=4"));
+    /* Selective startup and Step-by-step keep this start's bit. */
+    r.skipped |= 1u << BOOTSTAT_DISPLAY; r.disabled = 1u << BOOTSTAT_DISPLAY;
+    bootstat_encode(sector9(), &r);
+    CHECK(boot(0) == 0 && bootstat_skip(BOOTSTAT_DISPLAY) && disk_record().disabled == 1u << BOOTSTAT_DISPLAY);
+    CHECK(!(disk_record().skipped & 1u) && strstr(logs, "skipped=1 this_start=1"));
+    r = disk_record(); r.skipped |= 1u << BOOTSTAT_DISPLAY; r.disabled = 0; bootstat_encode(sector9(), &r);
+    CHECK(boot(CBI_F_STEP) == 0 && bootstat_skip(BOOTSTAT_DISPLAY) && !(disk_record().skipped & 1u));
+    CHECK(boot(0) == 0 && !bootstat_skip(BOOTSTAT_DISPLAY));
+}
+
 static void test_failures_outside_classes_and_recovery(void)
 {
     volume(true);
@@ -396,6 +429,7 @@ int main(void)
     test_record_codec();
     test_adoption_and_refusals();
     test_two_failures_skip_a_class();
+    test_keyed_display_class();
     test_failures_outside_classes_and_recovery();
     test_completion_waits_for_active_classes();
     test_configure_requests_and_menu_once();

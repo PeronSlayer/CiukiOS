@@ -103,7 +103,13 @@ without the magic or with a bad CRC disables the feature for that boot.
 With `CBI_F_BOOT_FAILED` the classes in `active` are blamed:
 `fail_count[c]++`, and at two the class is added to `skipped` (and to this
 boot's flags, before its activation runs) with `[asd] skip class=<name>
-failures=2 boot=<n>`; `failures++`. Without it `failures = 0`. `active`
+failures=2 boot=<n>`; `failures++`. The display class is blamed but never
+counted or skipped here (fx-glacc round 2, `BOOTSTAT_KEYED_CLASSES`): its ASD
+count is the per-device DM8 record (`display-driver-model.md` DM8), as Windows
+98 ASD records the device that failed. A display skip an older kernel
+recorded is dropped from the record at bind and lifted for that start unless
+selective startup (`disabled`) or Step-by-step may have set the same bit
+(`[asd] class=display handed to its device record skipped=1 this_start=0|1`). Without it `failures = 0`. `active`
 is then cleared and `boots++`. Before each class activation the kernel
 sets its `active` bit and writes the sector synchronously (flushed when the
 device cache is on), so a hang inside it is attributed. The end of an
@@ -121,8 +127,9 @@ Class activations wrapped this way: sound (`audio_init`), network
 (`net_init`), USB (`usb_init`), ports (COM, LPT, game port and joystick
 settings, floppy), power (`power_platform_start`, `apm_start`, and the ACPI
 inventory thread's power run), display (from `fbdev_accel_schedule` to the
-end of the marker worker's attempt). The display class keeps its own
-per-driver attempt marker (DM8) as well.
+end of the marker worker's attempt). The display class's own per-driver
+attempt marker and record (DM8) decide its Automatic Skip Driver state; the
+user's retry (Control Panel > Display, `CIUKI-ACCEL RETRY`) resets it.
 
 ### 2.2 Startup menu (loader)
 

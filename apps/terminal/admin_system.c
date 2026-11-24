@@ -720,8 +720,10 @@ static int cmd_watchdog(struct terminal *t, int n, char **a)
  * readiness, the engine's reason), then each DM8 key of the SETTINGS folder:
  * accel-<key>-<vvvv>-<dddd>.cfg, nonempty while an attempt has not ended, and
  * its Automatic Skip Driver record accel-<key>-<vvvv>-<dddd>-asd.cfg
- * (failures, exempt, boot: src/kernel/drivers/video/attempt.c). Windows 98
- * ASD disables a device after two failed attempts (Resource Kit, chapter 27).
+ * (failures, exempt, boot and, since fx-glacc round 2, phase: 0 held,
+ * 1 counted, 2 armed, 3 activated; src/kernel/drivers/video/attempt.c), the
+ * display's only ASD count. Windows 98 ASD disables a device after two failed
+ * attempts (Resource Kit, chapter 27).
  * RETRY (administrators): the retry request through the SYSTEM setting
  * service (call 99 ACCEL_RETRY, the text Control Panel writes); the kernel
  * clears that key's attempt files and record at the next start. */
@@ -731,7 +733,9 @@ struct accel_key {
     unsigned vendor, device, failures, exempt, boot;
     long marker;          /* bytes of the keyed marker, -1 when absent */
     int record;
+    int phase;            /* the record's phase; a round-1 record (none) is armed */
 };
+static const char *const accel_phases[] = {"held", "counted", "armed", "activated"};   /* l10n-ignore: attempt.c */
 static int accel_hex4(const char *s, unsigned *v)
 {
     *v = 0;
@@ -841,17 +845,22 @@ static int cmd_accel(struct terminal *t, int n, char **a)
             keys[k].failures = accel_number(f->text, "failures=");   /* l10n-ignore */
             keys[k].exempt = accel_number(f->text, "exempt=");       /* l10n-ignore */
             keys[k].boot = accel_number(f->text, "boot=");           /* l10n-ignore */
+            keys[k].phase = strstr(f->text, "phase=") ? (int)accel_number(f->text, "phase=") : 2;   /* l10n-ignore */
+            if (keys[k].phase < 0 || keys[k].phase > 3) keys[k].phase = 2;
         } else keys[k].marker = f->size;
     }
     for (unsigned k = 0; k < used; k++) {
         const struct accel_key *x = &keys[k];
         if (x->marker <= 0 && !x->record) continue;
         int this_driver = bound && !strcmp(x->key, e.driver) && x->vendor == (e.vendor & 0xffffu) && x->device == (e.device & 0xffffu);
+        /* No marker: rearming (a cut stopped the re-arm; the next start ends it
+         * without a count), rearmed (the next attempt has not ended yet),
+         * activated (an attempt ended since: the next clean start ends the run). */
         const char *state = x->marker > 0 ? (x->failures >= ACCEL_LIMIT ? "disabled" : this_driver && !e.ready ? "retained" : "open") :   /* l10n-ignore */
-                            x->failures ? "rearmed" : "clear";   /* l10n-ignore */
-        term_printf(t, "attempt key=%s pci=%04x:%04x marker=%s failures=%u limit=%u exempt=%u boot=%u state=%s\n",   /* l10n-ignore */
+                            !x->record ? "clear" : x->phase == 1 ? "rearming" : x->phase == 3 ? "activated" : "rearmed";   /* l10n-ignore */
+        term_printf(t, "attempt key=%s pci=%04x:%04x marker=%s failures=%u limit=%u exempt=%u boot=%u phase=%s state=%s\n",   /* l10n-ignore */
                     x->key, x->vendor, x->device, x->marker > 0 ? "nonempty" : x->marker == 0 ? "empty" : "absent",   /* l10n-ignore */
-                    x->failures, ACCEL_LIMIT, x->exempt, x->boot, state);
+                    x->failures, ACCEL_LIMIT, x->exempt, x->boot, x->record ? accel_phases[x->phase] : "-", state);
     }
     if (legacy) term_write(t, "attempt file=accel.cfg marker=nonempty\n");   /* l10n-ignore */
     free(files); free(keys);

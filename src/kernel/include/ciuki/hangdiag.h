@@ -121,6 +121,12 @@ struct hd_prev {
     enum hd_phase phase;
     enum hd_event event;
     bool boot_sts;          /* BOOT_STS: the CPU did not fetch after the reset */
+    /* fx-glacc round 2: phase and event come from the breadcrumb the
+     * previous boot left in TCO_WDSTATUS, so its event is known: a panic
+     * always stores HD_EVENT_FATAL there (hangdiag_panic). Without it (no
+     * TCO, RSMRST#) the event is unknown: the log's phase and lockup/stall
+     * records are not the boot's end (a hard lockup can be "recovered"). */
+    bool crumb;
     uint8_t wdstatus;
     uint16_t tco2_sts;
 };
@@ -162,6 +168,9 @@ void hangdiag_reboot_returned(void);           /* fx-hangdiag2: kernel_reboot_pc
 int hangdiag_provoke(uint32_t kind);
 struct ciuki_hang_report;
 void hangdiag_report(struct ciuki_hang_report *);
+/* fx-glacc round 2: the previous boot's classification for kernel callers
+ * (the DM8 attempt registry): false until hangdiag_start classified it. */
+bool hangdiag_previous(struct hd_prev *);
 /* The active display driver's engine state for the lockup dumps: retained
  * values (live false) or one live status read (live true); called from the
  * NMI or a stalled timer interrupt, so no lock, wait or allocation. Returns

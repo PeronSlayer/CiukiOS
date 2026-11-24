@@ -604,7 +604,7 @@ static void test_accel(void)
     accel_file("accel.cfg", "", 0);
     SINGLE("ciuki-accel", 0);
     HAS(o, "driver=s3savage pci=5333:8c2e state=ready accelerated=0 reason=attempt_retained name=\"S3 Savage\"\n");
-    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 state=retained\n");
+    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 phase=- state=retained\n");
     HAS(o, "Hardware acceleration is off: an earlier start of this display driver did not finish.");
     LACKS(o, "key=3d-s3savage"); LACKS(o, "accel.cfg"); free(o);
     SINGLE("CIUKI-ACCEL STATUS", 0); HAS(o, "state=retained"); free(o);
@@ -622,17 +622,28 @@ static void test_accel(void)
      * keys of the same card, the legacy shared marker, FAT's uppercase names. */
     accel_dir_count = 0;
     accel_file("accel-s3savage-5333-8c2e.cfg", "accel=attempt\nstatus=deadbeef\n", -1);
-    accel_file("accel-s3savage-5333-8c2e-asd.cfg", "failures=02\nexempt=0\nboot=0000000012\n", -1);
+    accel_file("accel-s3savage-5333-8c2e-asd.cfg", "failures=02\nexempt=0\nboot=0000000012\nphase=0\n", -1);
     accel_file("ACCEL-3D-S3SAVAGE-5333-8C2E.CFG", "accel=attempt\n", -1);
     accel_file("accel.cfg", "accel=attempt\n", -1);
-    accel_file("accel-trident-1023-8820-asd.cfg", "failures=01\nexempt=1\nboot=0000000077\n", -1);
+    accel_file("accel-trident-1023-8820-asd.cfg", "failures=01\nexempt=1\nboot=0000000077\n", -1);   /* round 1: no phase */
     accel_file("accel-trident-1023-8820.cfg", "", 0);
     accel_file("accel-x.cfg", "y\n", -1);
     SINGLE("ciuki-accel", 0);
-    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=2 limit=2 exempt=0 boot=12 state=disabled\n");
-    HAS(o, "attempt key=3d-s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 state=open\n");
-    HAS(o, "attempt key=trident pci=1023:8820 marker=empty failures=1 limit=2 exempt=1 boot=77 state=rearmed\n");
+    HAS(o, "attempt key=s3savage pci=5333:8c2e marker=nonempty failures=2 limit=2 exempt=0 boot=12 phase=held state=disabled\n");
+    HAS(o, "attempt key=3d-s3savage pci=5333:8c2e marker=nonempty failures=0 limit=2 exempt=0 boot=0 phase=- state=open\n");
+    HAS(o, "attempt key=trident pci=1023:8820 marker=empty failures=1 limit=2 exempt=1 boot=77 phase=armed state=rearmed\n");
     HAS(o, "attempt file=accel.cfg marker=nonempty\n"); LACKS(o, "accel-x"); free(o);
+    /* fx-glacc round 2: the record's phase without a marker. */
+    static const char *const phased[][2] = {{"1", "phase=counted state=rearming"}, {"2", "phase=armed state=rearmed"},
+                                            {"3", "phase=activated state=activated"}, {"9", "phase=armed state=rearmed"}};
+    for (unsigned i = 0; i < 4; i++) {
+        char text[64];
+        snprintf(text, sizeof(text), "failures=01\nexempt=0\nboot=0000000005\nphase=%s\n", phased[i][0]);
+        accel_dir_count = 0; accel_file("accel-s3savage-5333-8c2e-asd.cfg", text, -1);
+        SINGLE("ciuki-accel", 0);
+        HAS(o, "attempt key=s3savage pci=5333:8c2e marker=absent failures=1 limit=2 exempt=0 boot=5 ");
+        HAS(o, phased[i][1]); free(o);
+    }
     /* Accelerated; another reason; no accelerator; errors and usage. */
     accel_state.ready = 1; snprintf(accel_state.reason, sizeof(accel_state.reason), "accelerated"); accel_dir_count = 0;
     SINGLE("ciuki-accel", 0); HAS(o, "accelerated=1 reason=accelerated"); HAS(o, "Hardware acceleration is on."); free(o);

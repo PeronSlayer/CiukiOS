@@ -1937,7 +1937,10 @@ start, and only a second consecutive failed start keeps the driver off; a panic
 of another task during the attempt does not count. The retry (Control Panel's
 "Retry after restart" button, or `CIUKI-ACCEL RETRY` at the command prompt and
 over SSH) also clears that record ([DM8](design/display-driver-model.md),
-[fx-glacc](validation/fx-glacc.md)).
+[fx-glacc](validation/fx-glacc.md)). This record is the display driver's only
+Automatic Skip Driver count: System Configuration never skips the display class
+on its own, so the retry always reaches the driver at the next normal start
+(safe mode, selective startup and Step-by-step still keep it off while chosen).
 
 Records: `C:\SYSTEM\SETUP.LOG`, `C:\SYSTEM\HARDWARE.TXT`, `C:\SYSTEM\SETUP.STATE`
 and `C:\SYSTEM\BUILD.TXT` (source commit, kernel ELF SHA-256, build manifest id,

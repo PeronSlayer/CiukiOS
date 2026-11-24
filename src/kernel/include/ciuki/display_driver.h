@@ -261,9 +261,11 @@ int display_attempt_prepare(struct vfs *, const struct display_driver *,
  * user retry. Once in a row, a leftover whose previous boot ended in a panic
  * on another task's stack than the attempt worker's is cleared without a
  * count. The key's record is accel-<id>-<vvvv>-<dddd>-asd.cfg in the
- * SETTINGS folder ("failures=NN\nexempt=N\nboot=NNNNNNNNNN\n"), sealed like
- * every accel*.cfg; a user retry clears it. The worker below runs every 2D
- * activation step (drivers/fbdev.c). */
+ * SETTINGS folder ("failures=NN\nexempt=N\nboot=NNNNNNNNNN\nphase=N\n",
+ * phase 0 held, 1 counted, 2 armed, 3 activated: fx-glacc round 2), sealed
+ * like every accel*.cfg; a user retry clears it. It is the display class's
+ * only ASD count (bootstat.h BOOTSTAT_KEYED_CLASSES). The worker below runs
+ * every 2D activation step (drivers/fbdev.c). */
 #define DISPLAY_ATTEMPT_WORKER "display-marker"
 #define DISPLAY_ATTEMPT_RECORD_SUFFIX "-asd.cfg"
 /* The previous boot's last panic, from a black-box replay (core/output.c
