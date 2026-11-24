@@ -1661,10 +1661,15 @@ static void ddx_enter(bool logged, bool lenient)
     ddx_budget=DDX_BUDGET_MS; ddx_logged=logged; ddx_lenient=lenient; ddx_transport_failed=false;
 }
 static const char *ddx_panel_phase; /* fx-panelbios: the path of the open transaction */
+/* fx-panelbios round 2: the resume's desktop restore. A panel dark before
+ * it is the hardware's state after the resume, not an OS choice (the
+ * monitor was awake at the suspend, display_power_suspend): what the BIOS
+ * restore programs stands, as before round 2. */
+static bool ddx_panel_resume;
 static void ddx_leave(void)
 {
     video_aperture(false);
-    ddx_budget=0; ddx_logged=false; ddx_panel_phase=0;
+    ddx_budget=0; ddx_logged=false; ddx_panel_phase=0; ddx_panel_resume=false;
 }
 /* One BIOS call against the transaction budget. Negative errno. */
 static int video_call(struct biosvm_regs *r, bool durable)
@@ -1713,12 +1718,20 @@ static int panel_s3(void *ctx, uint16_t function, uint16_t *cx, uint16_t *ax)
 static const struct ciuki_panel_io panel_io={0,panel_port_in,panel_port_out};
 static bool panel_guarded(unsigned interrupt, uint16_t ax, uint16_t dx)
 { return g_boot.panel_source==CBI_PANEL_SAVAGE && video_active && ciuki_panel_mode_call(interrupt,ax,dx); }
-static void panel_restore(const struct ciuki_panel_guard *g, bool bios, const char *phase)
+/* fx-panelbios round 2: a dark panel is kept dark too (ciuki_panel_guard_end),
+ * and every change is recorded. The result is the transport failure of a
+ * 4F14h call of the repair (0 otherwise; a BIOS status refusal is not one,
+ * the SR31 fallback answers it): ddx_int10 returns it, so the transaction
+ * sees a failed firmware call exactly as for the mode set itself (the VESA
+ * driver's failed request and vesa_ddx_forget, the Savage DDX's borrowed
+ * executed-error quarantine, video_finish's recovery/quarantine). */
+static int panel_restore(const struct ciuki_panel_guard *g, bool bios, const char *phase)
 {
     struct ciuki_panel_fix fix;
     const struct ciuki_panel_bios s3={0,panel_s3};
     unsigned action=ciuki_panel_guard_end(&panel_io,bios ? &s3 : 0,g,&fix);
-    if (g->armed && action!=CIUKI_PANEL_ON) display_panel_record(phase ? phase : "vbe",&fix);
+    if (ciuki_panel_guard_changed(g,action)) display_panel_record(phase ? phase : "vbe",&fix);
+    return fix.transport_error;
 }
 static int ddx_int10(void *ctx, struct xddx_regs *x)
 {
@@ -1729,6 +1742,7 @@ static int ddx_int10(void *ctx, struct xddx_regs *x)
     struct ciuki_panel_guard panel={0};
     bool guarded=panel_guarded(x->num,(uint16_t)x->ax,(uint16_t)x->dx);
     if (guarded) ciuki_panel_guard_begin(&panel_io,&panel);
+    if (guarded && ddx_panel_resume && !panel.armed) guarded=false;
     int e=video_call(&r,ddx_logged && (function==0x4F02 || function==0x4F04));
     if (function==0x4F04) {
         int result=e ? e : (uint16_t)r.eax==0x004F ? 0 : -EOPNOTSUPP;
@@ -1736,8 +1750,14 @@ static int ddx_int10(void *ctx, struct xddx_regs *x)
         else if (state==1) { video_state.saves++; video_state.save_result=result; }
         else if (state==2) { video_state.restores++; video_state.restore_result=result; }
     }
-    if (e) { ddx_transport_failed=true; return e; }
-    if (guarded) panel_restore(&panel,true,ddx_panel_phase);
+    /* fx-panelbios round 2: a mode set that did not complete may have
+     * changed the panel before it stopped; the panel is still given back
+     * as it was before the call, by its register only (no further firmware
+     * call after a failed one), so no failure leaves a state the next
+     * guard would take for the OS's choice. */
+    if (e) { ddx_transport_failed=true; if (guarded) (void)panel_restore(&panel,false,ddx_panel_phase); return e; }
+    /* panel_s3 has set ddx_transport_failed for a failed 4F14h repair call. */
+    if (guarded && (e=panel_restore(&panel,true,ddx_panel_phase))) return e;
     x->ax=r.eax; x->bx=r.ebx; x->cx=r.ecx; x->dx=r.edx; x->si=r.esi; x->di=r.edi; x->es=r.es;
     return 0;
 }
@@ -2102,7 +2122,11 @@ int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
     (void)ciuki_panel_savage_sync(&panel_io,&s3,stale,out);
     ddx_leave();
     ddx_hardware_changed(); /* the VESA driver re-reads the screen at its next use */
-    e=video_finish(0,false);
+    /* fx-panelbios round 2: a 4F14h call that did not complete (fault,
+     * timeout, spent budget) is this transaction's failure: video_finish
+     * keeps an armed recovery's leases, a quarantined family stays so, and
+     * the caller records no success. A BIOS refusal is in out->bios_error. */
+    e=video_finish(out->transport_error,false);
 done_panel:
     kmutex_unlock(&request_mutex);
     return e;
@@ -2237,6 +2261,7 @@ int biosvm_video_power_state(bool restore)
     else {
         struct vesa_ddx_result result;
         uint16_t mode=ddx_desktop_mode ? ddx_desktop_mode : g_boot.vbe_mode;
+        ddx_panel_resume=true; /* fx-panelbios round 2 (ddx_int10) */
         e=ddx_desktop(mode,ddx_desktop_timed ? ddx_desktop_crtc : 0,0x77FF,&result);
         power_video_left=false;
     }

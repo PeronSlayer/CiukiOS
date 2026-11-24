@@ -18,14 +18,17 @@ static bool panel_ports_free(void)
 static bool panel_bios_stale;
 bool display_panel_bios_stale(void) { return panel_bios_stale; }
 /* fx-panelbios: one record per panel correction after a video BIOS call
- * (phase names the path) or at the boot's BIOS synchronization. */
+ * (phase names the path) or at the boot's BIOS synchronization. bios_ax/
+ * bios_error are the get/set result; readback_ax/readback_error the
+ * read-back after a successful set (0000h/0: it did not run), kept apart
+ * (round 2). */
 void display_panel_record(const char *phase, const struct ciuki_panel_fix *f)
 {
     if (!f) return;
-    klog("[display] panel_power phase=%s source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s method=%s devices=%02x->%02x bios_ax=%04x bios_error=%d",
+    klog("[display] panel_power phase=%s source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s method=%s devices=%02x->%02x bios_ax=%04x bios_error=%d readback_ax=%04x readback_error=%d",
         phase ? phase : "-",f->power.cr6b,f->power.sr31,f->power.sr31_after,f->power.sr0d,f->power.sr30,f->power.sr08,
         ciuki_panel_action_name(f->power.action),ciuki_panel_method_name(f->method),
-        f->devices_old,f->devices_new,f->bios_ax,f->bios_error);
+        f->devices_old,f->devices_new,f->bios_ax,f->bios_error,f->readback_ax,f->readback_error);
 }
 void display_detect_panel(void)
 {
@@ -66,7 +69,7 @@ void display_detect_panel(void)
                  * fallback here; display_panel_boot_sync tells the BIOS
                  * (4F14h, SavageSetPanelEnabled) once the broker runs. */
                 struct ciuki_panel_power power;
-                unsigned action=ciuki_panel_savage_power(&io,1,&power);
+                unsigned action=ciuki_panel_savage_power(&io,CIUKI_PANEL_POWER_ON,&power);
                 panel_bios_stale=action==CIUKI_PANEL_ENABLED;
                 klog("[display] panel_power phase=boot source=savage-registers cr6b=%02x sr31=%02x->%02x sr0d=%02x sr30=%02x sr08=%02x action=%s method=%s",
                     power.cr6b,power.sr31,power.sr31_after,power.sr0d,power.sr30,power.sr08,

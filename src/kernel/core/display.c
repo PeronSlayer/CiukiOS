@@ -1206,33 +1206,50 @@ static int monitor_power_run(int state)
  * stops any accelerator and revokes the scanout, the BIOS call runs under
  * the broker's VGA leases, the same layout is committed back. Nothing runs
  * on a healthy boot; a failure leaves the boot's register light standing
- * and is recorded. */
+ * and is recorded.
+ *
+ * fx-panelbios round 2: the success record is written only when the BIOS
+ * transaction completed and the scanout came back. A 4F14h call that did
+ * not complete (biosvm_video_panel_sync's transport error) is recorded as
+ * a failure. A commit that cannot give the layout back leaves no
+ * framebuffer: that is an operational display failure, answered by the
+ * qualified recovery ladder every other display transaction ends in
+ * (recover_mode: firmware desktop mode, hardware reset, safe modes, the VGA
+ * text console with its notice), bounded and recorded there
+ * ([display] recovery ...) and here. */
 void display_panel_boot_sync(void)
 {
     if (g_boot.panel_source!=CBI_PANEL_SAVAGE || !display_panel_bios_stale()) return;
     struct ciuki_panel_fix fix;
     memset(&fix,0,sizeof(fix));
     const struct fb_device *f=fbdev_get();
-    int e=0;
+    int e=0,restored=0;
     if (!f->present || f->windowed || !listed(f->mode_id)) e=-ENODEV;
     else if (grants_display_pid() || check_display || switching || fullscreen_display || present_provider ||
         awaiting_frame || monitor_asleep) e=-EBUSY;
     if (!e) e=biosvm_video_prepare();
     if (!e) {
-        struct fb_device previous=*f;
+        struct fb_device layout=*f;
         e=fbdev_change_begin();
         if (!e) {
             switching=true;
             e=biosvm_video_panel_sync(true,&fix);
-            int restored=fbdev_change_commit(&previous);
+            restored=fbdev_change_commit(&layout);
             switching=false;
             fbdev_change_end();
-            changed();
-            if (restored) klog("[display] panel_power phase=boot-bios step=commit error=%d",restored);
+            if (!restored) changed();
+            else {
+                klog("[display] panel_power phase=boot-bios step=commit mode=%u error=%d",layout.mode_id,restored);
+                int recovered=recover_mode(layout.mode_id,false);
+                klog("[display] panel_power phase=boot-bios step=recovery mode=%u state=%u result=%d",
+                    layout.mode_id,recovery.state,recovered);
+            }
         }
     }
-    if (!e) display_panel_record("boot-bios",&fix);
-    else klog("[display] panel_power phase=boot-bios method=register error=%d reason=broker",e);
+    if (!e && !restored) display_panel_record("boot-bios",&fix);
+    else if (e) klog("[display] panel_power phase=boot-bios method=%s error=%d reason=%s",
+        fix.method==CIUKI_PANEL_METHOD_NONE ? "register" : ciuki_panel_method_name(fix.method),e,
+        fix.transport_error ? "transport" : "broker");
 }
 static int monitor_power(struct process *p,int state)
 {
