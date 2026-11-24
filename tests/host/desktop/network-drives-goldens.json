@@ -1,10 +1,10 @@
 {
   "network-busy": "961287ae0518e65d3c9f321c8914fd763e914d8774e66fc3d434c6aecc7359ec",
   "network-disconnect": "eec0588b1e29e8e3eb30752648382d25d1ac20053809d3141ee55bcfe2d4586d",
-  "network-invalid-drive": "648f2f29030204a69c1819bb14b75426a0d25a1445d77f2165f58a918a642882",
-  "network-map": "dacf9a5cd1d30f88c0ed948ab4224b62c7b8a123d8f3b3347834d767da2e7aef",
-  "network-mask-equivalent": "dacf9a5cd1d30f88c0ed948ab4224b62c7b8a123d8f3b3347834d767da2e7aef",
-  "network-password-rejected": "3d108f11b5463c557820ffc7ece07c1b524cd9aa30ff01dfedf5d33b14d8b89b",
-  "network-reconnect": "3d2bc3a68a034f915e3c86ae87888880b33a41075f9c8eb27b5b5bfc632c214f",
+  "network-invalid-drive": "9820b34ebf9fc1a13069f7a425d284bb420200e636c00fef98970ec229d31b3c",
+  "network-map": "a4a8f32fb0dd7c98dc8a071d82d809a853138de3e8f66ef5523b55031b98db69",
+  "network-mask-equivalent": "a4a8f32fb0dd7c98dc8a071d82d809a853138de3e8f66ef5523b55031b98db69",
+  "network-password-rejected": "12a64296d0d75293a57cb0d3d5013b0cf4b63cc553130887e1f973f237f7ce37",
+  "network-reconnect": "b72f543c95f901435271484918284007d9c3ef337945f4500baafa178114042b",
   "network-unc-password": "107953deacab7389651bd0b0704a92129602d1069076da81a00902c6c1938e54"
 }

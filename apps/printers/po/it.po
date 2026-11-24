@@ -406,3 +406,11 @@ msgstr "Apri stampante"
 #: apps/printers/main.c
 msgid "Working..."
 msgstr "Operazione in corso..."
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
+msgid "The server does not provide a compatible printer driver. Select a driver from the list on this computer."
+msgstr "Il server non fornisce un driver di stampante compatibile. Selezionare un driver dall’elenco disponibile sul computer."

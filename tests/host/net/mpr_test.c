@@ -35,6 +35,8 @@ DWORD mpr_dialog(HWND h,BOOL disconnect,const NETRESOURCEA *r,DWORD flags)
 { (void)disconnect;(void)r;(void)flags;assert(h==(HWND)(uintptr_t)7||!h);dialogs++;return ~0u; }
 DWORD mpr_restore_dialog(HWND h,const NETRESOURCEA *r,DWORD flags,const char *user)
 { assert(!strcmp(user,"WORKGROUP\\owner"));return mpr_dialog(h,0,r,flags); }
+DWORD mpr_password_dialog(HWND h,const NETRESOURCEA *r,DWORD flags,const char *user)
+{ (void)user;mpr_dialog(h,0,r,flags);return 1223; }
 DWORD mpr_control(struct ciuki_network_mapping *q)
 {
     struct np_mapping m={.letter=q->letter,.flags=q->flags};bool connected=false;
@@ -180,16 +182,16 @@ int main(void)
         if(e==259)break;assert(!e&&count);resources+=count; }
     assert(resources==39);assert(!WNetCloseEnum(enum_));
     assert(WNetConnectionDialog((HWND)(uintptr_t)7,1)==~0u&&dialogs==1);
-    assert(WNetConnectionDialog(0,2)==87&&dialogs==1);
+    assert(WNetConnectionDialog(0,3)==87&&dialogs==1);
     NETRESOURCEW interactive={.dwType=1,.lpLocalName=local,.lpRemoteName=target};
     /* fx-bc-nw3: CONNECT_INTERACTIVE connects first and prompts only when
      * the server refuses; CONNECT_PROMPT always offers the dialog. */
     assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE)==85&&dialogs==1); /* Z: is assigned: no prompt */
     assert(!WNetCancelConnection2W(local,1,0)&&!b.count);
-    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE|CONNECT_PROMPT)==~0u&&dialogs==2);
+    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE|CONNECT_PROMPT)==1223&&dialogs==2);
     b.require_password=1;
     NETRESOURCEA refused={.dwType=1,.lpRemoteName="\\\\server\\share7"};
-    assert(WNetAddConnection3A((HWND)(uintptr_t)7,&refused,0,0,CONNECT_INTERACTIVE)==~0u&&dialogs==3);
+    assert(WNetAddConnection3A((HWND)(uintptr_t)7,&refused,0,0,CONNECT_INTERACTIVE)==1223&&dialogs==3);
     b.require_password=0;
     /* Windows 9x password cache API (Wine pwcache.c semantics). */
     assert(!WNetCachePassword("GAME:ROOM",9,"pw",2,2,0));
@@ -213,10 +215,14 @@ int main(void)
     /* fx-netprint: WNetAddConnection2 RESOURCETYPE_PRINT makes a device-less
      * printer connection; LPT redirection belongs to Capture Printer Port. */
     NETRESOURCEA printer={.dwType=RESOURCETYPE_PRINT,.lpRemoteName="\\\\server\\share-laser"};
-    assert(!WNetAddConnection2A(&printer,"secret",0,0));
+    assert(!mpr_add_connection(&printer,"secret",0,0,1));
+    assert(share_listed("\\\\SERVER\\SHARE-LASER"));
     bool printer_found=false;for(unsigned i=0;!printer_found;i++) { struct np_mapping m;bool live;assert(!np_query_resource(router,identity,i,&m,&live));
         printer_found=!strcmp(m.target,"\\\\server\\share-laser")&&m.flags==NP_PRINT&&!m.letter&&live; }
     assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));
+    b.require_password=1;
+    assert(!WNetAddConnection2A(&printer,0,0,0)); /* saved printer password, no dialog */
+    assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));b.require_password=0;
     /* round 4: an LPT device is Capture Printer Port: the share is connected
      * and LPT1 captured; WNetGetConnection, the connected enumeration and
      * WNetCancelConnection2 see and end the capture; LPT4 is no device. */

@@ -76,6 +76,7 @@ struct printers {
     char labels[CP_PRINTERS][96],job_labels[CP_JOBS][32],states[CP_JOBS][48];
     char pages[CP_JOBS][24],sizes[CP_JOBS][24],submitted[CP_JOBS][32];
     int command,error,wizard,network,notice,capture_port,capture_new;
+    int local_driver_selected;
     char password[128];
     unsigned capture[3],loaded_capture[3];
     char port_labels[CP_PRINTERS][CP_PATH+24];
@@ -350,7 +351,7 @@ static void wizard(struct printers *a,int show)
     for(int id=NAME;id<=INTRO;id++){struct du_widget *w=du_get(&a->ui,id);if(w)w->hidden=!show;}
     du_get(&a->ui,KIND)->hidden=!show;
     du_get(&a->ui,DRIVER_LABEL)->hidden=!show;du_get(&a->ui,KIND_LABEL)->hidden=!show;
-    if(show){du_set_text(du_get(&a->ui,NAME),_("My Printer"));a->driver=CP_TEXT;du_get(&a->ui,DRIVER)->value=CP_TEXT;}
+    if(show){du_set_text(du_get(&a->ui,NAME),_("My Printer"));a->driver=CP_TEXT;a->local_driver_selected=0;du_get(&a->ui,DRIVER)->value=CP_TEXT;}
     a->network=0;wizard_kind(a);
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
@@ -436,7 +437,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         unsigned count=e->id==KIND ? 2u : 3u;
         if(e->index>=0 && (unsigned)e->index<count) {
             if(e->id==KIND) { a->network=e->index;wizard_kind(a); }
-            else a->driver=(unsigned)e->index;
+            else { a->driver=(unsigned)e->index;a->local_driver_selected=1; }
             du_invalidate(u,(struct du_rect){0,0,660,430});
         }
         return;
@@ -461,6 +462,15 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         const char *name=du_get(u,NAME)->text,*port=du_get(u,PORT)->text;
         if(!*name || strlen(name)>=sizeof(a->name) || !cp_port_valid(port)){du_set_text(du_get(u,STATUS),_("Enter a printer name and an absolute port/file path or a UNC printer name."));return;}
         if(a->network && !cp_port_network(port)){du_set_text(du_get(u,STATUS),_("Enter the network path of the printer, for example \\\\server\\printer."));return;}
+        /* Point and Print's missing-driver branch. Windows 9x's PRINTER$
+         * supplies Windows drivers; none of those binaries is a native
+         * CiukiOS renderer. Never claim an automatic driver installation. */
+        if(a->network && !a->local_driver_selected){
+            du_message(u,33102,_("Add Printer"),
+                _("The server does not provide a compatible printer driver. Select a driver from the list on this computer."),
+                DU_DLG_ICON_WARNING,NULL,0,0,0);
+            du_focus(u,DRIVER);return;
+        }
         const char *password=du_get(u,PASSWORD)->text;
         if(strlen(password)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),_("The password is too long."));return;}
         int network=a->network,capture=du_get(u,CAPTURE_NEW)->value;

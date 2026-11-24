@@ -240,6 +240,7 @@ class Kernel32Files(unittest.TestCase):
             '-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             str(ROOT/'tests/host/win32/kernel32_file_wrappers.c'),str(ROOT/'sdk/win32/kernel32/files.c'),
+            str(ROOT/'sdk/win32/kernel32/unicode.c'),str(ROOT/'sdk/win32/kernel32/wide.c'),
             str(ROOT/'sdk/win32/kernel32/process.c'),str(ROOT/'sdk/win32/kernel32/text.c'),
             '-pthread','-o',str(program)],check=True)
         # ASan's optional fake stack would relocate facade wire pointers above 4 GiB.

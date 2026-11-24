@@ -103,11 +103,13 @@ int fm_network_action(struct files_network_request *q)
                 strcpy(q->retry,q->unc);strcpy(q->unc,m->target);strcpy(q->user,m->user);strcpy(q->domain,m->domain);
                 q->drive[0]=(char)m->letter;q->drive[1]=':';q->drive[2]=0;
                 q->remember=!!(m->flags&CIUKI_NETWORK_REMEMBER);q->reconnect=1;q->disconnect=0;
+                q->save_password=1;
             }
             goto done;
         }
         m->operation=q->disconnect ? CIUKI_NETWORK_DISCONNECT : q->reconnect ? CIUKI_NETWORK_RECONNECT : CIUKI_NETWORK_MAP;
         m->flags=q->device_less ? (q->remember ? CIUKI_NETWORK_SAVE_PASSWORD : 0) : q->disconnect || q->remember ? CIUKI_NETWORK_REMEMBER : 0;
+        if(!q->disconnect&&!q->device_less&&q->save_password)m->flags|=CIUKI_NETWORK_SAVE_PASSWORD;
         m->letter=q->device_less ? 0 : (unsigned char)q->drive[0];
         if(strlen(q->unc)>=sizeof(m->target)) e=-ENAMETOOLONG;
         else { strcpy(m->target,q->unc); memcpy(m->user,q->user,sizeof(m->user));
@@ -118,7 +120,9 @@ int fm_network_action(struct files_network_request *q)
                 if(e==-ENOENT)e=-EEXIST; /* A physical slot still owns its letter. */
                 if(!e&&(!network_same_target(m->target,q->unc)||strcmp(m->user,q->user)||strcmp(m->domain,q->domain)||
                          !!(m->flags&CIUKI_NETWORK_REMEMBER)!=!!q->remember))e=-EEXIST;
-                if(!e) { m->operation=CIUKI_NETWORK_RECONNECT;m->connected=0;memcpy(m->password,q->password,sizeof(m->password));e=provider_call(m); }
+                if(!e) { m->operation=CIUKI_NETWORK_RECONNECT;m->connected=0;
+                    if(q->save_password)m->flags|=CIUKI_NETWORK_SAVE_PASSWORD;
+                    memcpy(m->password,q->password,sizeof(m->password));e=provider_call(m); }
             }
         }
 done:

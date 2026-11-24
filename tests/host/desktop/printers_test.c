@@ -228,6 +228,13 @@ int main(void)
     du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");e.id=FINISH;event(&a->ui,&e,a);
     assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"network path"));
     du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_set_text(du_get(&a->ui,PASSWORD),"secret");du_get(&a->ui,CAPTURE_NEW)->value=1;frame(a,"printers-add-network");
+    e.id=FINISH;event(&a->ui,&e,a);
+    assert(a->wizard&&!a->work.started&&a->ui.dialog.kind==DU_DLG_MESSAGE&&strstr(a->ui.dialog.text,"compatible printer driver"));
+    frame(a,"printers-point-print-missing-driver");du_dialog_close(&a->ui);
+    e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);
+    assert(a->local_driver_selected&&a->driver==CP_POSTSCRIPT);
+    du_combo_set(du_get(&a->ui,DRIVER),a->driver_items,3,CP_POSTSCRIPT);du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),1);
+    frame(a,"printers-point-print-local-driver");du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),0);
     connect_result=EHOSTUNREACH;click(a,FINISH);
     assert(!a->wizard && !a->error && a->printers==3 && a->notice==EHOSTUNREACH && !strcmp(connected_target,"\\\\SERVER\\LASER") && !strcmp(connected_password,"secret") && !a->password[0]);
     unsigned network=CP_PRINTERS;for(unsigned i=0;i<CP_PRINTERS;i++)if(a->config.printers[i].present && !strcmp(a->config.printers[i].name,"Laser on SERVER"))network=i;

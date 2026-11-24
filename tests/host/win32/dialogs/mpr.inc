@@ -5,6 +5,9 @@
 #include <ciuki/abi.h>
 static BOOL mpr_running,mpr_busy;
 static unsigned mpr_calls;
+static BOOL mpr_authentication;
+static unsigned mpr_auth_calls;
+static BOOL mpr_italian;
 /* fx-bc-nw4: what the map request must carry (the save box is checked by default). */
 static unsigned mpr_expected=CIUKI_NETWORK_REMEMBER|CIUKI_NETWORK_SAVE_PASSWORD;
 void W32API Sleep(DWORD ms) { (void)ms; }
@@ -14,6 +17,11 @@ BOOL u32_host_thread_start(DWORD(W32API *entry)(void *),void *arg)
 { if(!mpr_running)return 0;entry(arg);return 1; }
 DWORD mpr_control(struct ciuki_network_mapping *q)
 {
+    if(mpr_authentication && q->operation==CIUKI_NETWORK_MAP){
+        CHECK(!q->letter&&!strcmp(q->target,"\\\\server\\share"));mpr_auth_calls++;
+        CHECK(q->flags==CIUKI_NETWORK_SAVE_PASSWORD&&!strcmp(q->user,"owner"));
+        DWORD e=!strcmp(q->password,"secret")?0:5;memset(q->password,0,sizeof(q->password));return e;
+    }
     if(q->operation==CIUKI_NETWORK_BROWSE) {
         CHECK(mpr_running&&!strcmp(q->target,"\\\\server"));
         if(q->index>=2)return 2250;
@@ -78,6 +86,28 @@ static void mpr_restore_script(HWND h,UINT why,UINT step)
     SetDlgItemTextA(h,104,"secret");CHECK(IsWindowEnabled(GetDlgItem(h,108))&&IsDlgButtonChecked(h,108)==1);
     CheckDlgButton(h,108,0);frame("mpr-restore");SendMessageA(h,WM_COMMAND,IDOK,0);
 }
+static void mpr_password_script(HWND h,UINT why,UINT step)
+{
+    (void)why;
+    CHECK(!GetDlgItem(h,101)&&!GetDlgItem(h,105));
+    CHECK(GetWindowLongA(GetDlgItem(h,104),GWL_STYLE)&ES_PASSWORD);
+    if(!step){
+        char title[80];GetWindowTextA(h,title,sizeof(title));CHECK(!strcmp(title,mpr_italian?"Immissione password di rete":"Enter Network Password"));
+        CHECK(IsDlgButtonChecked(h,108)==1);SetDlgItemTextA(h,103,"owner");SetDlgItemTextA(h,104,"wrong");
+        frame(mpr_italian?"mpr-password-masked-it":"mpr-password-masked");SendMessageA(h,WM_COMMAND,IDOK,0);
+    }else if(step==1){
+        char status[128];CHECK(GetDlgItemTextA(h,106,status,sizeof(status))&&strstr(status,mpr_italian?"non sono stati accettati":"not accepted"));
+        frame(mpr_italian?"mpr-password-retry-it":"mpr-password-retry");SetDlgItemTextA(h,104,"secret");SendMessageA(h,WM_COMMAND,IDOK,0);
+    }else CHECK(!"Password dialog did not finish");
+}
+static void mpr_capture_script(HWND h,UINT why,UINT step)
+{
+    (void)why;CHECK(!step);char device[8],title[80];
+    CHECK(GetDlgItemTextA(h,101,device,sizeof(device))&&!strcmp(device,"LPT1:"));
+    GetWindowTextA(h,title,sizeof(title));CHECK(!strcmp(title,mpr_italian?"Cattura porta stampante":"Capture Printer Port"));
+    CHECK(GetWindowLongA(GetDlgItem(h,104),GWL_STYLE)&ES_PASSWORD);
+    frame(mpr_italian?"mpr-capture-printer-port-it":"mpr-capture-printer-port");key(VK_ESCAPE);
+}
 static void test_mpr_dialogs(void)
 {
     u32_screen_w=800;u32_screen_h=600;
@@ -89,5 +119,11 @@ static void test_mpr_dialogs(void)
     NETRESOURCEA restore={.dwType=1,.lpLocalName="Z:",.lpRemoteName="\\\\server\\share"};
     mpr_expected=CIUKI_NETWORK_REMEMBER; /* the restore script clears the save box */
     script(mpr_restore_script);CHECK(!mpr_restore_dialog(owner,&restore,CONNECT_UPDATE_PROFILE,"owner")&&mpr_calls==3);
+    mpr_authentication=1;NETRESOURCEA unc={.dwType=1,.lpRemoteName="\\\\server\\share"};
+    script(mpr_password_script);CHECK(!WNetAddConnection3A(owner,&unc,0,"owner",CONNECT_INTERACTIVE|CONNECT_PROMPT)&&mpr_auth_calls==2);
+    mpr_authentication=0;script(mpr_capture_script);CHECK(WNetConnectionDialog(owner,RESOURCETYPE_PRINT)==~0u);
+    mpr_italian=1;w98_ui_language=0x410;mpr_authentication=1;
+    script(mpr_password_script);CHECK(!WNetAddConnection3A(owner,&unc,0,"owner",CONNECT_INTERACTIVE|CONNECT_PROMPT)&&mpr_auth_calls==4);
+    mpr_authentication=0;script(mpr_capture_script);CHECK(WNetConnectionDialog(owner,RESOURCETYPE_PRINT)==~0u);mpr_italian=0;w98_ui_language=0x409;
     script(0);mpr_running=0;CHECK(IsWindowEnabled(owner));DestroyWindow(owner);
 }

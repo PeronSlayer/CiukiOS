@@ -1795,7 +1795,7 @@ static void bars_menu_flags(struct files_app *a)
 static void network_drive(struct files_app *a,int which)
 {
     if (a->network_action && which!=FILES_NET_FIND_COMPUTER) {   /* fx-bc-nw1 SMB redirector dialogs */
-        a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,which==FILES_NET_DISCONNECT);return;
+        a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;a->network.save_password=1;network_dialog(a,which==FILES_NET_DISCONNECT);return;
     }
     if (!a->network_command && which==FILES_NET_FIND_COMPUTER && a->spawn) {
         char *argv[]={"files","computer:",NULL};
@@ -6630,8 +6630,8 @@ static void command(struct files_app *a, int id)
                    id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || (id == C_EMPTY_BIN && !bin_icon_selected(a)) || id == C_BIN_PROPS)) return;
     switch (id) {
-    case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,0);break;
-    case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,1);break;
+    case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;a->network.save_password=1;network_dialog(a,0);break;
+    case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;a->network.save_password=1;network_dialog(a,1);break;
     case C_ARRANGE: arrange_popup(a); break;
     case C_CUSTOMIZE: customize_folder(a,NULL); break;
     case C_AUTO_ARRANGE:

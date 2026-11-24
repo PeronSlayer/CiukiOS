@@ -217,6 +217,7 @@ int term_foreground_begin(struct terminal *, enum term_foreground);
 void term_foreground_end(struct terminal *);
 int term_pause(struct terminal *);
 int term_ask(struct terminal *, const char *prompt, int def);   /* fx-sshcmd: one-key answer (core.c) */
+int term_network_password(struct terminal *, char *, size_t);
 int term_transfer_file(struct terminal *, int move, const char *source, const char *destination);   /* fx-sshcmd: COPY's path for one file (commands.c) */
 /* fx-sshcmd round 2 (admin_system.c): SHUTDOWN /L /H, stand-by and LOGOFF. */
 #define TERM_POWER_LOGOFF_SELF 1

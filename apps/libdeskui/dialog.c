@@ -4,6 +4,14 @@
  * a separate top-level window owned by the main window (the Windows 98
  * DialogBox model, docs/design/owned-windows.md), laid out in that window's
  * client coordinates; without it, a panel drawn inside the client window. */
+#if defined(DU_NETWORK_PASSWORD) && !defined(__i386__)
+#include <unistd.h>
+#undef _SC_PAGESIZE
+#undef _SC_OPEN_MAX
+#undef _SC_ARG_MAX
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#endif
 #include "internal.h"
 #include "l10n.h"
 #include "../desktop/documents.h"
@@ -95,6 +103,8 @@ static void place_add(struct du_dialog_places *p, const char *label, const char 
 }
 static int file_filling(const struct du_dialog *d);
 static void fill_tick(struct du_ui *u);
+static void network_password_tick(struct du_ui *u);
+static int network_password_busy(const struct du_ui *u);
 const struct du_folder_fill_ops *du_folder_fill;
 static int folder_filling(const struct du_dialog *d) { return du_folder_fill && du_folder_fill->filling(d); }
 /* fx-nestdlg: the caption flash of a modal dialog drawn inside the window
@@ -116,6 +126,7 @@ static void modal_alert(struct du_ui *u)
 void du_dialog_tick(struct du_ui *u)
 {
     flash_tick(u);
+    network_password_tick(u);
     struct du_dialog *d=&u->dialog; struct du_dialog_places *p=d->places;
     if (file_filling(d)) fill_tick(u);   /* fx-bigfolders round 2: the next entries of a folder being read */
     if (folder_filling(d)) du_folder_fill->tick(u);
@@ -214,6 +225,7 @@ void du_dialog_tick(struct du_ui *u)
 }
 uint64_t du_dialog_deadline(const struct du_ui *u)
 {
+    if(network_password_busy(u))return u->now+10000000ull;
     if (file_filling(&u->dialog) || folder_filling(&u->dialog)) return u->now;   /* a folder is being read: the next batch at the next turn */
     uint64_t next = u->dialog.places ? u->dialog.places->next_poll : UINT64_MAX;
     if (u->dialog_flash && u->dialog_flash_due < next) next = u->dialog_flash_due;
@@ -1058,6 +1070,7 @@ struct file_state {
     char action_name[DU_TEXT_MAX];         /* stable identity across prompts/refresh */
     int action_directory; uint64_t action_size;
     char pending[DU_TEXT_MAX];             /* the path accepted (or being confirmed) */
+    char network_retry[DU_TEXT_MAX];       /* kept by the picker below its password sheet */
     char sub_text[320]; int sub_icon;
     struct du_item look_rows[LOOK_MAX];    /* Desktop > My Computer > drives > current ancestors */
     struct { int place; unsigned end; } look_target[LOOK_MAX];
@@ -1593,7 +1606,12 @@ static int navigate_fill(struct du_ui *u, const char *path, int refresh, const c
     dialog_damage(u);
     return 0;
 }
-static int navigate(struct du_ui *u, const char *path) { return navigate_fill(u, path, 0, NULL); }
+#include "network_password.inc"
+static int navigate(struct du_ui *u, const char *path)
+{
+    int r=navigate_fill(u,path,0,NULL);
+    return (r==-EACCES||r==-ENOTCONN) && network_password_prompt(u,path)?-EINPROGRESS:r;
+}
 
 static void look_add(struct file_state *f, const char *label, const uint32_t *icon, unsigned depth, int place, unsigned end)
 {
@@ -1778,6 +1796,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     const char *initial=o->folder && o->folder[0] ? o->folder : profile_documents(documents);
     if (!strcmp(initial,profile_home())) initial=profile_documents(documents);
     int r = navigate(u, initial);
+    if(r==-EINPROGRESS)return 0;
     if (r && navigate(u, "/")) { du_dialog_close(u); return r; }
     du_dialog_tick(u);
     return 0;
@@ -2200,6 +2219,17 @@ static void accept_file(struct du_ui *u)
      * the caller (the Run dialog's Browse) resolves it. */
     if (((start[0] >= 'A' && start[0] <= 'Z') || (start[0] >= 'a' && start[0] <= 'z')) && start[1] == ':' &&
         (start[2] == '\\' || start[2] == '/') && !strpbrk(start + 2, "\"<>|:")) {
+        /* A typed mapped-drive filename needs the same authentication as
+         * selecting that drive in Look in, before the picker returns it. */
+        if(fold((unsigned char)start[0])!='c'){
+            char translated[DU_TEXT_MAX];
+            int n=snprintf(translated,sizeof(translated),"/mnt/%c/%s",fold((unsigned char)start[0]),start+3);
+            if(n<0||(size_t)n>=sizeof(translated))return;
+            for(char *p=translated;*p;p++)if(*p=='\\')*p='/';
+            int probe=lookup(u,translated);
+            if(probe==-EACCES||probe==-ENOTCONN){char *tail=strrchr(translated,'/');if(tail)*tail=0;
+                if(network_password_prompt(u,translated))return;}
+        }
         if (!save && (f->flags & DU_FILE_CREATE_PROMPT)) {
             /* Create-prompt validation must not use the Run/Browse pass-through. */
             char translated[DU_TEXT_MAX]; unsigned drive = fold((unsigned char)start[0]);
@@ -2222,7 +2252,11 @@ static void accept_file(struct du_ui *u)
     char path[DU_TEXT_MAX]; join(path, d->folder, start); normalize(path);
     int kind = lookup(u, path);
     if (kind == 2) { if (!navigate(u, path)) du_set_text(&d->items[F_NAME], ""); return; }
-    if (kind < 0) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe path does not exist.\nPlease verify that the path is correct and try again."), start); return; }
+    if (kind < 0) {
+        if(kind==-EACCES||kind==-ENOTCONN){char parent[DU_TEXT_MAX];snprintf(parent,sizeof(parent),"%s",path);char *tail=strrchr(parent,'/');if(tail)*tail=0;
+            if(network_password_prompt(u,parent))return;}
+        sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe path does not exist.\nPlease verify that the path is correct and try again."), start); return;
+    }
     /* The default extension is appended when the user types none; a name that
      * exists exactly as typed is opened as it is. */
     if (f->default_ext[0] && !has_extension(start) && (save || !kind)) {
@@ -2506,7 +2540,7 @@ static void process(struct du_ui *u)
         else if (e->type == DU_EV_COMMIT && e->id == ID_FOLDER) {
             const char *path = d->items[F_FOLDER].text;
             if (!strcmp(path, _("My Computer")) || !strcmp(path, "My Computer")) path = "";
-            if (open_folder(u, path)) folder_text(d);
+            int r=open_folder(u,path);if(r && r!=-EINPROGRESS)folder_text(d);
         }
         else if (e->type == DU_EV_COMMIT && e->id == ID_EDIT) finish(u, 0);
         else if (e->type == DU_EV_COMMIT && d->accept) finish(u, 0);
@@ -2561,7 +2595,7 @@ static int file_event(struct du_ui *u, const struct du_event *e)
     if (e->type == DU_EV_SELECT && e->id == ID_FOLDER) {
         if ((unsigned)e->index < f->look_count) {
             char path[DU_TEXT_MAX]; look_path(d, (unsigned)e->index, path);
-            if (open_folder(u, path)) {
+            int r=open_folder(u,path);if(r && r!=-EINPROGRESS) {
                 look_build(d);
                 folder_text(d);
             }

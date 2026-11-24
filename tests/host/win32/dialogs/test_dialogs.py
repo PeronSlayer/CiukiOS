@@ -249,7 +249,9 @@ class DialogTests(unittest.TestCase):
         expected=json.loads((HERE/"mpr-goldens.json").read_text())
         self.assertEqual({n:hashlib.sha256((OUT/("frames/"+n+".bin")).read_bytes()).hexdigest() for n in expected},expected)
         REVIEW.mkdir(parents=True,exist_ok=True)
-        for name in ('mpr-map-masked','mpr-disconnect','mpr-disconnect-busy','mpr-browse','mpr-restore'):
+        for name in ('mpr-map-masked','mpr-disconnect','mpr-disconnect-busy','mpr-browse','mpr-restore',
+                     'mpr-password-masked','mpr-password-retry','mpr-capture-printer-port',
+                     'mpr-password-masked-it','mpr-password-retry-it','mpr-capture-printer-port-it'):
             raw=(OUT/('frames/'+name+'.bin')).read_bytes()
             (REVIEW/(name+'.png')).write_bytes(png(800,600,raw))
 
