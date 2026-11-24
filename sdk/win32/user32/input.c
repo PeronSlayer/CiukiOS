@@ -1293,10 +1293,21 @@ BOOL W32API SetCursorPos(int x, int y) {
    * is read back when the route is renewed or disarmed (input.c
    * lease_route_apply), as for every routed motion. */
   POINT at = {x, y};
-  if (!lease_cursor(CIUKI_INPUT_LEASE_CURSOR_WARP, &at)) {
+  int routed = lease_cursor(CIUKI_INPUT_LEASE_CURSOR_WARP, &at);
+  if (!routed) {
     u32_pointer = at;
     return 1;
   }
+  /* fx-wormsmouse round 3 (review finding 1): the desktop's warp only when
+   * this process has no route: ENODEV (no lease, or not the route's holder),
+   * EBADF (a kernel without the pseudo descriptor), ENOSYS (an SDK without
+   * it). A route that moved to another window under both attempts (EAGAIN)
+   * or refused the record keeps its position: DESK_V3_WARP would move only
+   * the desktop's copy, the round-1 defect, reported as success. The call
+   * fails as this function's other refusal does (ERROR_ACCESS_DENIED); the
+   * game's next SetCursorPos tries again. */
+  if (routed != -19 && routed != -9 && routed != -38)
+    return u32_fail(5);
   POINT p = {x, y};
   ScreenToClient(w->handle, &p);
   uint8_t b[8];
@@ -1305,9 +1316,9 @@ BOOL W32API SetCursorPos(int x, int y) {
   if (!u32_wire(w, DESK_V3_WARP, b, 8, -1))
     return 0;
   u32_pointer = (POINT){x, y};
-  /* fx-wormsmouse: the mouse move at the new position (desktop.c). */
-  struct u32_window *root = u32_capture ? u32_root(u32_window(u32_capture)) : u32_root(w);
-  u32_pointer_warp_event(root, u32_pointer);
+  /* fx-wormsmouse: the mouse move at the new position (desktop.c), in the
+   * receiving thread's queue (round 3). */
+  u32_pointer_warp_event(u32_pointer);
   return 1;
 }
 BOOL W32API GetCursorPos(POINT *p) {
@@ -1439,6 +1450,57 @@ static BOOL foreign_covers(POINT p) {
   cached = 1;
   return covered;
 }
+/* The top-level window the desktop names at P (DESK_V3_WINDOW_AT); 0 when
+ * the desktop did not answer. */
+static BOOL desktop_window_at(POINT p, HWND *at) {
+  uint8_t data[8];
+  desk_put32(data, (uint32_t)p.x);
+  desk_put32(data + 4, (uint32_t)p.y);
+  static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context, 0, sizeof(context));
+  window_at_answered = 0;
+  window_at = 0;
+  BOOL asked = u32_connected() && u32_wire(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1) && window_at_answered;
+  *at = window_at;
+  return asked;
+}
+/* fx-wormsmouse round 3 (review finding 2): the top-level window of this
+ * process whose thread receives a mouse message at screen point P, or 0 when
+ * another process's window (or nothing of this process) is there. Wine 10.0
+ * server/queue.c queue_hardware_message resolves the receiving thread first
+ * (find_hardware_message_window: the foreground input's capture, else
+ * shallow_window_from_point and window_thread_from_point) and only then
+ * merges (merge_message, merge_mousemove) in that thread's input queue.
+ * Shallow, as the server's search: no WM_NCHITTEST is sent from inside
+ * SetCursorPos. A visible window counts even when disabled: the desktop
+ * sends this process the moves over it (WAGame's frame under a modal
+ * dialog), input_event gives them to its root. Who is on top of this
+ * process's window is decided as WindowFromPoint decides it. */
+struct u32_window *u32_pointer_recipient(POINT p) {
+  if (u32_capture)
+    return u32_root(u32_window(u32_capture));
+  struct u32_window *root = 0;
+  uint64_t best = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    RECT r;
+    if (!w->handle || w->parent || w->destroying || !(w->style & WS_VISIBLE) || !GetWindowRect(w->handle, &r) ||
+        !PtInRect(&r, p))
+      continue;
+    uint64_t rank = point_rank(0, i);
+    if (!root || rank > best)
+      root = w, best = rank;
+  }
+  if (!root || root->handle == u32_foreground || u32_display_leased())
+    return root;
+  DWORD saved = GetLastError();
+  HWND at = 0;
+  BOOL asked = foreign_covers(p) && desktop_window_at(p, &at);
+  SetLastError(saved);
+  if (asked && at)
+    return u32_window(at) ? u32_root(u32_window(at)) : 0;
+  return root;
+}
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
   /* The foreground window is above every other process's window (but
@@ -1462,17 +1524,11 @@ HWND W32API WindowFromPoint(POINT p) {
     SetLastError(saved);
     return local;
   }
-  uint8_t data[8];
-  desk_put32(data, (uint32_t)p.x);
-  desk_put32(data + 4, (uint32_t)p.y);
-  static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit */
-  w32_fill(&context, 0, sizeof(context));
-  window_at_answered = 0;
-  window_at = 0;
-  BOOL asked = u32_connected() && u32_wire(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1) && window_at_answered;
+  HWND at;
+  BOOL asked = desktop_window_at(p, &at);
   SetLastError(saved);
-  if (asked && window_at && !u32_window(window_at)) {
-    HWND foreign = u32_foreign_window_at(window_at, p);
+  if (asked && at && !u32_window(at)) {
+    HWND foreign = u32_foreign_window_at(at, p);
     SetLastError(saved);
     if (foreign)
       return foreign;

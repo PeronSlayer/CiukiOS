@@ -180,6 +180,85 @@ asked at the warp and wakes the readers; superseded while asked, its prefix slot
 route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tests pass unchanged
 (their counters keep their meaning).
 
+## Round 3 (2026-11-24 22:05): Codex design-conformance review findings
+
+The lead's directive closes the four findings of `build/codex/review-wormsmouse-1.md`. Each fix has a
+host test that fails on round 2's code (integration 4000abc3d) and passes after it.
+
+1. **An exhausted EAGAIN no longer falls back to the desktop** (`sdk/win32/user32/input.c`
+   SetCursorPos). `lease_cursor` makes two attempts. If the route moved to another window under both
+   (EAGAIN twice), or refused the record (EFAULT, EINVAL), the old code sent `DESK_V3_WARP` and
+   returned TRUE, but the route's position did not move. That is the round-1 defect, reported as
+   success. Now only "no route" falls back to the desktop: ENODEV (no lease, or not the holder),
+   EBADF (a kernel without the pseudo descriptor) and ENOSYS (an SDK without it). Every other error
+   fails with `ERROR_ACCESS_DENIED` (5), the error this function already sets when there is no
+   foreground window.
+
+   Wine 10.0's `NtUserSetCursorPos` (`dlls/win32u/input.c:707`) returns FALSE when the server
+   request fails. It uses `wine_server_call`, so it sets no last error itself. The value 5 is this
+   project's choice; see the report's decisions.
+
+   Test: `wormsmouse_test.inc` section 6. Before the fix it failed at line 269
+   (`SetCursorPos=1 error=0 DESK_V3_WARP sent=1`).
+2. **The warp's receiver is resolved before any merge** (`desktop.c` `u32_pointer_warp_event`,
+   `input.c` `u32_pointer_recipient`). Wine 10.0 `server/queue.c` `queue_hardware_message` (line
+   1891) calls `find_hardware_message_window` (line 1816) first. That uses the foreground input's
+   capture, or `shallow_window_from_point` and `window_thread_from_point`. It then takes
+   `input = thread->queue->input` and only then calls `merge_message` → `merge_mousemove` (line 803)
+   on that queue. The new `u32_pointer_recipient` returns the capture's root, or this process's
+   top-level window on top at the point. Like the server's search, it is shallow and sends no
+   WM_NCHITTEST from inside SetCursorPos. A disabled window counts, because the desktop sends this
+   process the moves over it.
+
+   Whether another process's window is on top is decided as `WindowFromPoint` decides it:
+
+   - the foreground window or a full-screen lease wins at once;
+   - otherwise `foreign_covers` consults the window server, then `DESK_V3_WINDOW_AT`. That desktop
+     request is factored out of `WindowFromPoint` as `desktop_window_at`, unchanged.
+
+   If another process's window is on top, or no window of this process is at the point, nothing is
+   merged or queued here.
+
+   Delivering a held move as sent exposed a stale GetCursorPos: dispatching that older move set
+   USER's pointer back to its position. Wine's `get_cursor_pos` (`win32u/input.c:735`) reads the
+   desktop's current cursor (`desktop_shm->cursor`), not the last message's position. So the warp
+   now marks the DESK_MOTION events pending in this process's threads (`U32_MOTION_BEFORE_WARP`, a
+   USER-private bit in the decoded packet's `flags`, which is not decoded for input packets). Their
+   dispatch delivers the move as sent and leaves `u32_pointer` at the warp's position. A merged move
+   loses the mark, since it is the warp's move.
+
+   Tests: `wormsmouse_test.inc` section 7 (no window of this process at the point, no capture) and
+   `wormsmouse_foreign_test.inc` (another process's window, from the fx-xprocwin fixture, covers this
+   process's window at the point; the desktop names it; then the desktop names this process's window
+   and the move is merged). Before the fix, the held move was rewritten to the warp's point and
+   delivered here outside the window: section 7 failed at line 316 (`lParam 012c0190`, that is
+   (400,300)), and the foreign test at line 42 (`lParam 00960096`, that is (150,150)). Without the
+   mark, section 7 failed at line 317 (GetCursorPos returned the held (50,60), not (400,300)).
+3. **A merged warp takes the warp's time.** `merge_mousemove` sets `prev->time = msg->time`, and
+   `set_cursor_pos` (line 567) stamps its message with `get_tick_count()` through
+   `alloc_hardware_message`. The merged event's `monotonic_ns` is now set to the same tick as the
+   append path's, so MSG.time and GetMessageTime describe the warp.
+
+   Test: `wormsmouse_test.inc` section 8. Before the fix it failed at line 333 (time 88401, the
+   held move's; the warp was at 88441).
+4. **Cursor-delivery statistics are counted only after a successful copy**
+   (`src/kernel/proc/lease_input.c` `read_records`). A position record's `records` and
+   `msg_max_dx/dy` used to be counted at dequeue. A failed `copy_to_user` pushed the record back
+   without undoing them: a retry counted it twice, and a warp that then superseded it left a maximum
+   for a position the program never read.
+
+   Now the dequeue notes the record and the warp in force at that moment, and the counting happens
+   with the latency accounting, after the copy.
+
+   Test: `lease_input_test.c` `test_wormsmouse_copy_stats`. Before the fix: 5 failures, including
+   `records=2 msg_max_dx=40` after a failed copy, and a final record of `records=6 msg_max_dx=40`
+   (after the fix: `records=4 msg_max_dx=3 msg_max_dy=2`).
+
+None of this changes the ABI: no new constant, record, syscall or message. `U32_MOTION_BEFORE_WARP`
+is private to USER (`sdk/win32/user32/internal.h`). Program-visible behaviour on the routed path,
+which Worms Armageddon gameplay uses, changes only when a warp cannot reach the route: SetCursorPos
+now returns FALSE where it used to return TRUE.
+
 ## Sources
 
 - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos
@@ -190,9 +269,11 @@ route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tes
   (SPI_GETMOUSE, SPI_GETMOUSESPEED)
 - Wine 10.0, https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/server/queue.c
   (`set_cursor_pos`, `queue_hardware_message`, `merge_mousemove`, `queue_mouse_message`,
-  `update_desktop_cursor_pos`) and
+  `update_desktop_cursor_pos`; round 3: `find_hardware_message_window` line 1816,
+  `queue_hardware_message` line 1891, `merge_mousemove` line 803, `set_cursor_pos` line 567) and
   https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/input.c
-  (`NtUserSetCursorPos`, `get_cursor_pos`, `update_mouse_coords`)
+  (`NtUserSetCursorPos`, `get_cursor_pos`, `update_mouse_coords`; round 3: `NtUserSetCursorPos`
+  line 707, `get_cursor_pos` line 735)
 - Microsoft Windows 98 Resource Kit (owner's media, `build/rskt`): chapter 5 "System Startup Files"
   Table 5.10; chapter 31 "Administrating with the Registry" (Win.ini entries kept); appendix H and
   chapter 24 (Pointer Speed slider, Motion tab)
@@ -204,3 +285,6 @@ route's `route-split` and `cursor` totals at the disarm are exact. Round 1's tes
   it would change the desktop pointer as well.
 - The desktop path's GetCursorPos is still the position of the newest pointer event USER read from the
   desktop (the desktop owns that position); only the routed path reads the position at call time.
+  Since round 3 a move sent before a SetCursorPos no longer moves it back.
+- Round 3: SetCursorPos's last error for a warp the route refuses is `ERROR_ACCESS_DENIED` (5), a
+  project choice (Wine 10.0 sets none).

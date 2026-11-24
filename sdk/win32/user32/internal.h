@@ -389,6 +389,7 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
 struct u32_thread *u32_existing_thread(DWORD);
+struct u32_thread *u32_thread_slot(UINT); /* fx-wormsmouse round 3 */
 /* fx-gamecursor (icons.c): the display count USER applies (one lower for
  * the thread of an exclusive DirectInput mouse window), and a republication. */
 int u32_cursor_count(const struct u32_thread *);
@@ -529,7 +530,11 @@ BOOL u32_handle_is_retired(HWND h);
 extern UINT u32_directory_rpcs; /* fx-xprocwin round 7: w32srv requests made (runtime.c) */
 BOOL u32_display_leased(void); /* fx-wormsplay: a top-level window of this process holds a full-screen lease */
 /* fx-wormsmouse: SetCursorPos on the desktop's path queues the mouse move at the new position (desktop.c). */
-void u32_pointer_warp_event(struct u32_window *root, POINT screen);
+void u32_pointer_warp_event(POINT screen);
+/* fx-wormsmouse round 3: USER's private mark on a pending DESK_MOTION (flags is
+ * not decoded for input packets): the desktop sent it before a SetCursorPos. */
+#define U32_MOTION_BEFORE_WARP 0x80000000u
+struct u32_window *u32_pointer_recipient(POINT screen); /* fx-wormsmouse round 3 */
 /* fx-wormsmatch: nothing of W's top-level window can be seen (covered by
  * this process's windows above it, or off the leased screen): no WM_PAINT. */
 BOOL u32_display_obscured(struct u32_window *w);
