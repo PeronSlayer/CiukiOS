@@ -9,6 +9,7 @@ extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(vo
 extern int ws_test_teb_reuse(void),ws_test_wsc(void);
 extern int ws_test_linger_receive(uintptr_t,uintptr_t);
 extern int ws_test_large_buffers(void),ws_test_failure_records(void);
+extern int ws_test_send_vector(uintptr_t,const char *,unsigned,unsigned *);
 extern void *GetCurrentProcess(void),*GetCurrentThread(void);
 extern int DuplicateHandle(void *,void *,void *,void **,uint32_t,int,uint32_t);
 extern int TerminateThread(void *,uint32_t);
@@ -360,6 +361,102 @@ static void facade_large_buffers(void)
     puts("PASS fx-dplaylan Winsock failure records: refusing function and error, no record for WSAEWOULDBLOCK, 65 per process");
     puts("PASS fx-dplaylan Winsock receive buffers above one native transfer: 64 KiB overlapped WSARecv with completion routine, 64 KiB recvfrom, scattered/event WSARecvFrom, 70000-byte stream WSASend/WSARecv, oversized datagram WSAEMSGSIZE");
 }
+/* fx-cxwssend: payload exceeds both the native chunk and the peer's receive
+ * window. A delayed reader forces the send to retain ownership while full. */
+static char stream_sent[180000],stream_got[180000];
+struct facade_send_job { uintptr_t socket;unsigned kind,bytes;int result,error;_Atomic int done; };
+static int facade_send_call(uintptr_t s,unsigned kind,unsigned *bytes)
+{
+    if(kind==2)return ws_test_send_vector(s,stream_sent,sizeof(stream_sent),bytes);
+    if(kind==1)return ws_sendto(s,stream_sent,sizeof(stream_sent),0,0,0);
+    return ws_send(s,stream_sent,sizeof(stream_sent),0);
+}
+static void *facade_send_worker(void *arg)
+{
+    struct facade_send_job *j=arg;ws_test_enter();
+    j->result=facade_send_call(j->socket,j->kind,&j->bytes);j->error=WSAGetLastError();
+    ws_test_exit();atomic_store(&j->done,1);return NULL;
+}
+static void facade_send_join(pthread_t worker)
+{
+    struct timespec deadline;CHECK(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=4;
+    CHECK(!pthread_timedjoin_np(worker,NULL,&deadline));
+}
+static void facade_stream_pair(uintptr_t *s,uintptr_t *peer)
+{
+    uintptr_t listener=ws_socket(AF_INET,SOCK_STREAM,0);*s=ws_socket(AF_INET,SOCK_STREAM,0);
+    struct ciuki_sockaddr_in a=address(0);int length=16;
+    CHECK(listener!=UINTPTR_MAX && *s!=UINTPTR_MAX && !ws_bind(listener,&a,16) &&
+        !ws_getsockname(listener,&a,&length) && !ws_listen(listener,1) && !ws_connect(*s,&a,16));
+    *peer=ws_accept(listener,0,0);CHECK(*peer!=UINTPTR_MAX && !closesocket(listener));
+}
+static void facade_stream_close(uintptr_t s,uintptr_t peer)
+{
+    if(s!=UINTPTR_MAX) {
+        uint16_t abortive[2]={1,0};CHECK(!ws_setsockopt(s,0xffff,0x80,(char *)abortive,4));
+        CHECK(!closesocket(s));
+    }
+    CHECK(!closesocket(peer));drain();
+}
+static void facade_stream_sends(void)
+{
+    unsigned fds=facade_fd_count(),allocs=ws_test_allocations();
+    for(unsigned i=0;i<sizeof(stream_sent);i++)stream_sent[i]=(char)(i*11+i/251);
+    for(unsigned kind=0;kind<3;kind++) {
+        uintptr_t s,peer;facade_stream_pair(&s,&peer);uint32_t timeout=3000,on=1;
+        CHECK(!ws_setsockopt(s,0xffff,0x1005,(char *)&timeout,4));
+        CHECK(!ioctlsocket(peer,(int)0x8004667eU,&on));
+        struct facade_send_job j={.socket=s,.kind=kind,.bytes=0xdeadbeef};pthread_t worker;
+        CHECK(!pthread_create(&worker,NULL,facade_send_worker,&j));
+        uint64_t until=cu_now()+2000;while(!ws_test_blocked() && !atomic_load(&j.done) && cu_now()<until)cu_sleep(1);
+        CHECK(ws_test_blocked()==1 && !atomic_load(&j.done));
+        unsigned got=0;until=cu_now()+3000;
+        while(got<sizeof(stream_got) && cu_now()<until) {
+            int n=ws_recv(peer,stream_got+got,sizeof(stream_got)-got,0);
+            if(n>0)got+=(unsigned)n;else { CHECK(n==-1 && WSAGetLastError()==10035);cu_sleep(1); }
+        }
+        facade_send_join(worker);
+        CHECK(got==sizeof(stream_got) && !memcmp(stream_got,stream_sent,got));
+        CHECK(j.result==(kind==2?0:(int)sizeof(stream_sent)) && (kind!=2 || j.bytes==sizeof(stream_sent)));
+        facade_stream_close(s,peer);
+    }
+    for(unsigned kind=0;kind<=2;kind+=2) {
+        uintptr_t s,peer;facade_stream_pair(&s,&peer);uint32_t timeout=60;
+        CHECK(!ws_setsockopt(s,0xffff,0x1005,(char *)&timeout,4));unsigned bytes=0xdeadbeef;
+        uint64_t start=cu_now();CHECK(facade_send_call(s,kind,&bytes)==-1 && WSAGetLastError()==10060);
+        CHECK(cu_now()-start>=50 && cu_now()-start<1000 && bytes==0xdeadbeef);
+        int n=ws_recv(peer,stream_got,sizeof(stream_got),0);
+        CHECK(n>0 && n<(int)sizeof(stream_sent) && !memcmp(stream_got,stream_sent,(unsigned)n));
+        facade_stream_close(s,peer);
+        /* Nonblocking semantics are unchanged even with SO_SNDTIMEO. */
+        facade_stream_pair(&s,&peer);uint32_t on=1;timeout=1;
+        CHECK(!ws_setsockopt(s,0xffff,0x1005,(char *)&timeout,4) && !ioctlsocket(s,(int)0x8004667eU,&on));
+        bytes=0xdeadbeef;int r=facade_send_call(s,kind,&bytes);
+        unsigned first=kind==2?bytes:(unsigned)r;
+        CHECK(r>=0 && first>0 && first<=CIUKI_SOCKET_IO_MAX && first<sizeof(stream_sent));
+        uint64_t until=cu_now()+2000;unsigned total=first;
+        while(r>=0 && total<2000000 && cu_now()<until) {
+            bytes=0xdeadbeef;r=facade_send_call(s,kind,&bytes);
+            if(r>=0)total+=kind==2?bytes:(unsigned)r;
+        }
+        CHECK(r==-1 && WSAGetLastError()==10035 && (kind!=2 || bytes==0xdeadbeef));
+        facade_stream_close(s,peer);
+    }
+    /* The legacy hook cancels after some data was queued. */
+    uintptr_t s,peer;facade_stream_pair(&s,&peer);CHECK(WSASetBlockingHook(facade_hook));
+    CHECK(ws_send(s,stream_sent,sizeof(stream_sent),0)==-1 && WSAGetLastError()==10004 && !WSAIsBlocking());
+    CHECK(!WSAUnhookBlockingHook());
+    int n=ws_recv(peer,stream_got,sizeof(stream_got),0);CHECK(n>0 && !memcmp(stream_got,stream_sent,(unsigned)n));
+    facade_stream_close(s,peer);
+    /* A peer thread closes the public sending handle while it is blocked. */
+    facade_stream_pair(&s,&peer);struct facade_send_job j={.socket=s,.kind=2,.bytes=0xdeadbeef};pthread_t worker;
+    CHECK(!pthread_create(&worker,NULL,facade_send_worker,&j));
+    uint64_t until=cu_now()+2000;while(!ws_test_blocked() && !atomic_load(&j.done) && cu_now()<until)cu_sleep(1);
+    CHECK(ws_test_blocked()==1 && !atomic_load(&j.done) && !closesocket(s));facade_send_join(worker);
+    CHECK(j.result==-1 && j.error==10004 && j.bytes==0xdeadbeef);facade_stream_close(UINTPTR_MAX,peer);
+    CHECK(!ws_test_leases() && facade_fd_count()==fds && ws_test_allocations()==allocs);
+    puts("PASS fx-cxwssend real streams: delayed-reader 180000-byte send/sendto/scattered WSASend, partial-progress timeout, nonblocking short/wouldblock, hook/close cancellation, fd/allocation baselines");
+}
 static void oob_settle(void) { cu_sleep(60);CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK); }
 static void facade_oob(void)
 {
@@ -411,7 +508,7 @@ static void facade_oob(void)
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_stream_sends();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));

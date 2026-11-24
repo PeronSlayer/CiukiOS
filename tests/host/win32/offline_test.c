@@ -94,6 +94,8 @@ static int last_native_fd,last_level,last_option,last_poll_timeout;
 static uint64_t model_millis;
 static struct ciuki_socket_timeval last_timeout;
 static char transmitted[128]; static unsigned transmitted_length;
+/* Deterministic progress/error/clock script for the complete-send boundary. */
+static struct { const char *data;unsigned offset,limit,chunk,tick,calls;int error; } send_script;
 static const char hosts_text[]="# local test database\r\n10.20.30.40 sample.example ALIAS # note\r\n";
 static int descriptor(struct object *object) { for(int fd=3;fd<128;fd++)if(!descriptors[fd]) { descriptors[fd]=object; object->references++; return fd; } return -EMFILE; }
 static int create(int type) { for(unsigned i=0;i<32;i++)if(!objects[i].used) { objects[i]=(struct object){.used=1,.type=type,.ready=POLLOUT}; return descriptor(&objects[i]); } return -ENOBUFS; }
@@ -125,7 +127,17 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
         struct ciuki_socket_io *io=(void *)a; CHECK(io->size==40&&io->version==2&&!io->reserved[1]);
         CHECK(lookup((uintptr_t)io->fd)); object=lookup((uintptr_t)io->fd); CHECK(io->bytes<=CIUKI_SOCKET_IO_MAX);
         void *data=field_pointer(io->buffer,a);
-        if(op==CIUKI_SYS_SENDTO) { CHECK((io->flags&~MSG_DONTWAIT)==MSG_NOSIGNAL); CHECK(io->bytes<=sizeof(transmitted)); memcpy(transmitted,data,io->bytes); transmitted_length=io->bytes; sends++; return (int)io->bytes; }
+        if(op==CIUKI_SYS_SENDTO) {
+            CHECK((io->flags&~MSG_DONTWAIT)==MSG_NOSIGNAL);
+            if(send_script.data) {
+                send_script.calls++;model_millis+=send_script.tick;
+                if(send_script.offset==send_script.limit)return -send_script.error;
+                unsigned n=io->bytes;if(n>send_script.chunk)n=send_script.chunk;
+                if(n>send_script.limit-send_script.offset)n=send_script.limit-send_script.offset;
+                CHECK(!memcmp(data,send_script.data+send_script.offset,n));send_script.offset+=n;return (int)n;
+            }
+            CHECK(io->bytes<=sizeof(transmitted));memcpy(transmitted,data,io->bytes);transmitted_length=io->bytes;sends++;return (int)io->bytes;
+        }
         if(io->reserved[0])*(unsigned *)field_pointer(io->reserved[0],a)=io->bytes<5 && lookup(io->fd)->type==SOCK_DGRAM?MSG_TRUNC:0;
         unsigned n=io->bytes<5?io->bytes:5; memcpy(data,"reply",n);
         if(io->address) { struct ciuki_sockaddr_in addr={.family=AF_INET,.port=0x5000,.address=0x0100007f}; if(object->family==AF_IPX)addr=object->address; memcpy(field_pointer(io->address,a),&addr,16); *(int *)field_pointer(io->address_length,a)=16; } return (int)n;
@@ -163,6 +175,49 @@ static void no_descriptors(void) { for(unsigned i=0;i<128;i++)CHECK(!descriptors
 static struct ws_data data;
 static struct ciuki_sockaddr_in address={.family=AF_INET,.port=0x5000,.address=0x0100007f};
 static char bytes[32],left[8],right[8]; static int address_length; static ULONG flags,done;
+static void complete_send_tests(void)
+{
+    static char payload[100000];for(unsigned i=0;i<sizeof(payload);i++)payload[i]=(char)(i*13+i/251);
+    uintptr_t s=socket(AF_INET,SOCK_STREAM,0);CHECK(s!=WS_INVALID);
+    struct ws_buffer b[4]={{17003,payload},{0,0},{24007,payload+17003},{58990,payload+41010}};
+    send_script.data=payload;send_script.limit=sizeof(payload);send_script.chunk=4093;
+    CHECK(send(s,payload,sizeof(payload),0)==(int)sizeof(payload) && send_script.offset==sizeof(payload));
+    send_script.offset=0;ULONG count=0;
+    CHECK(!WSASend(s,b,4,&count,0,0,0) && count==sizeof(payload) && send_script.offset==sizeof(payload));
+    /* A terminal error after progress is an error, not short success; the
+     * synchronous WSASend output remains untouched (Wine WS2_sendto). */
+    send_script.offset=0;send_script.limit=9000;send_script.error=ECONNRESET;
+    CHECK(send(s,payload,sizeof(payload),0)==-1 && WSAGetLastError()==10054 && send_script.offset==9000);
+    send_script.offset=0;count=0xdeadbeef;
+    CHECK(WSASend(s,b,4,&count,0,0,0)==-1 && WSAGetLastError()==10054 && count==0xdeadbeef && send_script.offset==9000);
+    /* Both clock-consuming successful writes and no-progress retries are
+     * bounded by the same deadline, even if poll keeps reporting writable. */
+    ULONG ms=10;CHECK(!setsockopt(s,0xffff,0x1005,(char *)&ms,4));
+    for(unsigned progress=0;progress<2;progress++) {
+        send_script.offset=0;send_script.limit=progress?sizeof(payload):0;
+        send_script.tick=4;send_script.calls=0;send_script.error=EAGAIN;count=0xdeadbeef;
+        uint64_t start=model_millis;
+        CHECK(WSASend(s,b,4,&count,0,0,0)==-1 && WSAGetLastError()==10060 && count==0xdeadbeef);
+        CHECK(model_millis-start==12 && send_script.calls==3 && send_script.offset==(progress?3*4093u:0));
+    }
+    /* Nonblocking returns the one transfer's actual count, then wouldblock. */
+    ULONG on=1;CHECK(!ioctlsocket(s,(int)0x8004667eU,&on));send_script.tick=0;
+    send_script.offset=0;send_script.limit=9000;count=0;
+    CHECK(!WSASend(s,b,4,&count,0,0,0) && count==4093 && send_script.calls==4);
+    send_script.limit=send_script.offset;count=0xdeadbeef;
+    CHECK(WSASend(s,b,4,&count,0,0,0)==-1 && WSAGetLastError()==10035 && count==0xdeadbeef);
+    /* An overlapped operation ignores mode/timeout and reports its partial
+     * count alongside the terminal error in the completion record. */
+    send_script.offset=0;send_script.limit=9000;send_script.error=ECONNRESET;
+    OVERLAPPED ov={.event=(HANDLE)2};struct ws_buffer partial={12000,payload};count=0;
+    CHECK(WSASend(s,&partial,1,&count,0,&ov,0)==-1 && WSAGetLastError()==997 && ov.internal==997);
+    for(unsigned i=0;i<8 && ov.internal==997;i++)async_step();
+    DWORD got=0,flags_=0;
+    CHECK(ov.internal==10054 && ov.internal_high==9000 && !WSAGetOverlappedResult(s,&ov,&got,0,&flags_) &&
+        WSAGetLastError()==10054 && got==9000);
+    send_script.data=0;CHECK(!closesocket(s));
+    puts("PASS fx-cxwssend deterministic chunks/vector order, terminal error counts, absolute deadline with/without progress, nonblocking and overlapped partial error");
+}
 int main(void) {
     setvbuf(stdout,NULL,_IOLBF,0);
 #if UINTPTR_MAX > UINT32_MAX
@@ -273,6 +328,7 @@ int main(void) {
     for(unsigned i=0;i<128;i++) { CHECK(WSAStartup(0x202,&data)==0);CHECK(inet_ntoa(0x0100007f)!=0);CHECK(WSACleanup()==0); }
     CHECK(created==4&&sends==4&&native_calls>30&&closed>created);
     CHECK(!WSAStartup(0x202,&data));
+    complete_send_tests();
     uintptr_t listener=socket(AF_INET,SOCK_STREAM,0);CHECK(listener!=WS_INVALID && !listen(listener,4));
     CHECK(!WSAAsyncSelect(listener,(HWND)1,0x410,8|32));
     uintptr_t inherited=accept(listener,0,0);CHECK(inherited!=WS_INVALID);
