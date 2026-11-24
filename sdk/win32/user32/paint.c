@@ -971,7 +971,7 @@ static void flush(BOOL force) {
   if (!force && (int32_t)(now - next_frame) < 0)
     return;
   BOOL any = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     /* q3exec2: a window being destroyed sends nothing more. DestroyWindow
      * waits for the desktop's DESK_CLOSE answer while pumping, and a frame

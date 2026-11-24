@@ -271,8 +271,12 @@ uint32_t w32_system_call(struct proc_thread *t,
       if (end>first) reserved+=(end-first)/PAGE_SIZE;
     }
     a->extra = reserved;
-  } else if (a->action == W32_S_YIELD)
-    task_yield();
+  } else if (a->action == W32_S_YIELD) {
+    if (a->value == W32_S_YIELD_PROCESS) /* fx-scperf round 2: PeekMessage */
+      task_yield_process();
+    else
+      task_yield();
+  }
   else if (a->action == W32_S_THREAD_EXIT)
     proc_thread_exit(a->value);
   else if (a->action == W32_S_EXIT_THREADS)

@@ -141,6 +141,8 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
         # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
         self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)
+        # fx-scperf round 2: the lease's frame cadence record.
+        self.assertIn('PASS fx-scperf present-cadence record',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         # fx-gamecursor2: the kernel's software pointer over a lease.

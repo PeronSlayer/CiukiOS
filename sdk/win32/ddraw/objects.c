@@ -257,14 +257,30 @@ void API w32_ddraw_tick(void) {
   while (d) {
     dd_sync(d);
     if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc &&
-        dd_backend->clock_ns() >= d->next_frame)
+        dd_backend->clock_ns() >= d->next_frame) {
+      d->in_tick = 1; /* fx-scperf round 2: the cadence record's by_tick */
       dd_present(d->primary, 0, 1);
+      d->in_tick = 0;
+    }
     struct dd_device *next = d->next;
     if (next)
       dd_add(&next->base.interfaces[0]);
     dd_release(&d->base.interfaces[0]);
     d = next;
   }
+}
+/* fx-scperf round 2: the first device's due "[ddraw] cadence" line into
+ * LINE (0: none due). The caller writes it after the DirectDraw lock is
+ * released, so a log write never holds up the program's Lock or Blt. */
+DWORD dd_cadence_take(char *line, DWORD size) {
+  GUARD;
+  uint64_t now = dd_backend->clock_ns();
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_cadence_line(d, now, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
 }
 void API w32_ddraw_process_exit(void) {
   if (dd_backend == &dd_native_backend)

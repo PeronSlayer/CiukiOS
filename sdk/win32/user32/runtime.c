@@ -3,6 +3,12 @@
 #include "imm.h"
 #include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
+UINT u32_window_end;
+void u32_window_end_refresh(void) {
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && i + 1 > u32_window_end)
+      u32_window_end = i + 1;
+}
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
 static struct u32_thread threads[U32_THREADS];
@@ -54,8 +60,11 @@ static void release_descriptor(struct u32_surface *s) {
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
 static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
+/* fx-scperf round 2: PeekMessage's yield (u32_yield, its only caller) is
+ * made only while a thread of this process is ready (kernel
+ * task_yield_process); otherwise the program keeps its turn. */
 static void yield_processor(void) {
-  struct ciuki_w32_system_args a = {.action = W32_S_YIELD};
+  struct ciuki_w32_system_args a = {.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS};
   a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};
   w32_ciuki_call(&a, sizeof(a));
 }

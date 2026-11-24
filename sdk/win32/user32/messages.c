@@ -563,7 +563,7 @@ static BOOL paints_first(struct u32_window *a, struct u32_window *b) {
 void u32_mark(void) {
   UINT bits = 0;
   DWORD tid = u32_tid(), now = u32_ticks();
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == tid && w->redraw &&
         u32_needs_paint(w) && !IsIconic(w->handle) &&
@@ -584,7 +584,7 @@ void u32_mark(void) {
   /* A different GUI thread can invalidate our windows while we are blocked.
    * Publish its paint readiness now; the owner still synthesizes WM_PAINT. */
   DWORD marked[U32_WINDOWS];UINT count=0;
-  for (UINT i=0;i<U32_WINDOWS;i++) {
+  for (UINT i=0;i<u32_window_end;i++) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->tid==tid || !w->redraw ||
         !u32_needs_paint(w) || IsIconic(w->handle) || !u32_paintable(w)) continue;
@@ -632,7 +632,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   DWORD windows[U32_WINDOWS], count = 0;
   BOOL hardware = 0, key_input = 0;
   if (own_windows || (h && h != (HWND)(intptr_t)-1))
-    for (UINT i = 0; i < U32_WINDOWS; i++)
+    for (UINT i = 0; i < u32_window_end; i++)
       if (u32_windows[i].handle &&
           (own_windows?u32_windows[i].tid==t->id:
           (u32_windows[i].handle == h || IsChild(h, u32_windows[i].handle))))
@@ -664,7 +664,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     while (sent_message(0)) {
     }
   struct u32_window *paint = 0;
-  for (UINT i = 0; (mask & QS_PAINT) && i < U32_WINDOWS; i++) {
+  for (UINT i = 0; (mask & QS_PAINT) && i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == t->id && w->redraw &&
         u32_needs_paint(w) && !IsIconic(w->handle) &&
@@ -681,7 +681,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   }
   if (paint && (paint->exstyle & 0x20u /* WS_EX_TRANSPARENT */)) {
     struct u32_window *under = 0;
-    for (UINT i = 0; i < U32_WINDOWS; i++) {
+    for (UINT i = 0; i < u32_window_end; i++) {
       struct u32_window *w = &u32_windows[i];
       if (w->handle && w->parent == paint->parent && w->tid == paint->tid &&
           w->z < paint->z && !(w->exstyle & 0x20u /* WS_EX_TRANSPARENT */) &&
