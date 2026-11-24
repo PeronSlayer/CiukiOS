@@ -32512,6 +32512,8 @@
     "src/kernel/proc/win32/wait.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d8daf85d9ff1fc1cfe7c97a2707345e34dfd9dea72a03c647eaf509ffb79c503", [212]],
+         ["4e10d7583685ffbb92a6bd8e1b2fc4b33973fac957cd9f8a883eb472bb305293", [275]],
          ["3e6dbd0e50b530ec9c641672bbdd751a03e381d16125c589c8b60b981dd9bf56", [53]],
          ["ce6dfc9b417240fe3daaef47ecc953aa700960c212290feabd90294ba59a1a4a", [153]],
          ["d31498c24202c5e1cf1035971566b048474aca5c030287a065694c5b5d7b039d", [14]]
