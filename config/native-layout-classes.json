@@ -1347,6 +1347,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["02fef53be9ab82d1499c634f3f72a3634d97f842a74b91a4d42b26e9a1bf759d", [198]],
          ["ddf6df45721f0b8b59e29486a75c8d7ad7153301d0220b2fe444180d29a927f8", [28]],
          ["0a9d7574cfe111ee89e7edbedb1ca9a3a0dea7f2739a9b2b79a7c26c9662a592", [108]],
          ["2606d842c8519545f1dbab67244368bebaafb41e153e065a1ed72c8a11d9d2cc", [175]],
@@ -1413,6 +1414,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["79649ca4e89cf278dc4902d708783fe46ed2d3dadc2be5d539ccd33282f9edec", [292]],
+         ["b532696f6ed8baae0d385fc670b88b6171765d1b9080a445add93d8e1f3ab4fe", [294]],
          ["0709b23ef60a4b8071a06bd4a500fd5916c6549849658a73eb3b4aeb037bb595", [423]],
          ["10438ff569d7757f3285c75deea6218a609369b21c60dd6b5eddadaae77739f2", [47]],
          ["13e8b9b4dc0fa9daa8f76f8ff1a9cfece950ad637493941d840509c5a66d9136", [364]],
@@ -3595,6 +3598,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["1166ccd527885e7c75959e462159ecb321889e2df4fea65cdbaaa6d0ac50988c", [4122]],
+         ["3451273a1cb408524a251c0236aa6bf84137cc07726d2f2762a9224be805e974", [4126]],
+         ["20d6a6e060194c9212188ba9c43e7b0eebe7104adcd576f402c7dbbc01297f1d", [4897]],
          ["7ca456cb63a27ba5e6c30f446a93b1a6c92e2be48f8bd2a20a2bfee4435332d0", [674]],
          ["006ebeefbb99c93501ec32fc150217a2779c5c4c64847eb6920b96a2d517160e", [61]],
          ["00ce3f49a0375ecb772fdcd36ebf4b3390b7a0a62b2d409369e1899cb7692d2b", [1823]],
@@ -7601,6 +7607,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["dfa14cee78434afd180ec85317eed7dd660bcf2de483f913a07b3e7e6ff081ba", [1038]],
          ["0362ea5c972c00323e4e723732e5b27c7b58bc8192e64907bb1d865a1de9982d", [217]],
          ["05fd9e4a5bbdf48cbd00f8d65386f21f9c400d5250cbd9bec6b7213ab4135e2a", [17]],
          ["08faed7851efe30e01ac86083f9826760b2cef1c085cf625269b000cf9b28e89", [324]],
@@ -20984,7 +20991,7 @@
     "scripts/win32/upper_dlls.py": [
       {"action": "move", "folders": ["WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9a08e0610370caef1bbf626a0a6eaecbc17e09e9c7873579c5e973046f403801", [650]]
+         ["eb807cc6e23c478e6f744ac699904d9bae79162576c155bab362fc670235cca4", [764]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -26789,6 +26796,7 @@
     "src/kernel/core/task.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c9f18918de19ae15aac0bed84580da49fde18f79fcc798030688da29d1aa2479", [1538]],
          ["2cc990f479808883d48ce641878f1ed3a162e1886584581431726a556268a19f", [661]],
          ["4fbe8f3506af4f5cc455697110805babc56ee70e0b2318cc543a772978dd6c79", [901]],
          ["60d3da1f2ce7e268f30409cef27807c3d2362abdb6222a6f638228d4b8230001", [794]],
@@ -32725,6 +32733,7 @@
     "src/kernel/vm/dosvm_fullscreen.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0715b42b0f1fa194d515ae973317623b41cb606c5509840de24719486ca6e5ba", [115]],
          ["090d5051c7721b8bd13cfaac45555a115786f845e83e84c770b05ffdb7b9bfd5", [1144]],
          ["4bf6cc310ef96bbdfba625426064e935722f30989209f9d56d3651d713944055", [624]],
          ["5e08508df1aa5f0820dedc7405cefa3883c0b8864189623bca18cdbeb36abcf6", [101]],
