@@ -109,6 +109,18 @@ static uint64_t fullscreen_sample_tick;
 static bool fullscreen_sample_frame;
 static uint32_t fullscreen_palette;
 static const struct task *fullscreen_service_task;
+/* fx-war2cur: a windowed VBE mode (Warcraft II's 101h) or a copy scanout
+ * reaches the panel only through the display worker's dosvm_vbe_flush.
+ * The worker runs at P_NORMAL below the foreground VM (base 9) and got the
+ * CPU only through the desktop share or the 100 ms starvation dispatch
+ * (upd12r, War2 in play: 97 flushes in 5 s, gap_max_ms=111, the pointer
+ * the game draws moved in steps). Windows 98's VDD gives a full-screen VM
+ * the adapter itself, so its stores are visible at once; here the copy
+ * keeps the worker's own full-screen cadence (display.c watchdog_main,
+ * 10 ms) through the bounded presenter turn of fx-doswin3. Last flush: */
+#define FS_SCANOUT_MS 10u
+static uint64_t fullscreen_scanout_tick;
+#pragma weak display_worker_task
 /* f3-61: what requested the pending return (enum dosvm_fullscreen_cause).
  * The record keeps reason=return-or-fault and names the cause. */
 static uint8_t fullscreen_cause_next;
@@ -1795,6 +1807,7 @@ void dosvm_fullscreen_poll(void)
             bool palette=!linear_stale && linear_palette(v,false) && m && m->bpp==8; /* direct colour ignores the DAC */
             flags=irq_save(); palette|=fullscreen_palette_frame; fullscreen_palette_frame=false; irq_restore(flags);
             int frame=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,false);
+            fullscreen_scanout_tick=g_ticks; /* fx-war2cur: the next copy is due FS_SCANOUT_MS later */
             if (frame<0) { v->fullscreen_error=frame; fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR); }
             if (frame>0) fullscreen_sample_frame=true;
             /* fx-dosvideo r2 (vm_perf_frames): this flush is the LFB sample. */
@@ -2012,6 +2025,25 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
      * typematic bytes already reached the VM above: forwarding a repeat
      * through the focused DOS Box would make it a second guest make. */
     return !(type==INPUT_KEY && value!=2 && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
+}
+/* fx-war2cur: the scanout worker when the full-screen owner's frame copy is
+ * due: a linear (VBE) full screen in its steady state whose frame is not a
+ * direct LFB lease (or is copied as a scanout view), FS_SCANOUT_MS after
+ * the last flush. A worker holding the poll's pin (preempted inside its
+ * flush) keeps the turn until the flush ends; an entry, return or mode
+ * change in progress (hold, return, mode continuation) never gets it. The
+ * caller (dosvm_task_present) adds the guest-handler guards; the scheduler
+ * bounds the turn (task.c PRESENT_SLICE) and grants it only ahead of the
+ * focused VM's preference, never ahead of device work or a virtual IRQ. */
+const struct task *dosvm_fullscreen_presenter(const struct dosvm *v)
+{
+    const struct task *worker=display_worker_task ? display_worker_task() : 0;
+    if (!worker || v!=fullscreen_owner || !v->fullscreen || v->fullscreen_hold || v->fullscreen_suspended ||
+        fullscreen_return || fullscreen_mode_vm || !fullscreen_linear || !fullscreen_frame_seen ||
+        (fullscreen_busy && fullscreen_service_task!=worker) || v->vbe_direct.copying ||
+        (v->vbe_direct.pages && !v->vbe_copy_scanout) || g_ticks-fullscreen_scanout_tick<FS_SCANOUT_MS)
+        return 0;
+    return worker;
 }
 bool dosvm_fullscreen_desktop_event(struct ciuki_input_event *out)
 {
