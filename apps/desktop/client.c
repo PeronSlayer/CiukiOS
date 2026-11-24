@@ -1316,6 +1316,7 @@ static void owned_queue(struct desktop *d, int i, const struct ciuki_message *m)
         if (op==DESK_CONFIGURE) { if (committed) c->commit_pending=1; else c->configure_pending=1; }
         else if (op==DESK_FOCUS) c->focus_pending=1;
         else if (op==DESK_CLOSE_REQUEST || op==DESK_CLOSED) c->close_pending=1;
+        if (c->commit_pending || c->configure_pending || c->focus_pending || c->close_pending) a->owned_owed=1;   /* fx-turncost */
         else if (op==DESK_KEY || op==DESK_BUTTON || op==DESK_MOTION) a->resync_pending=1;
         queued_attachments_close(d,m); return;
     }
@@ -1602,8 +1603,15 @@ void desk_flush(struct desktop *d, int i)
     if (c->channel>=0 && c->gfx_reply_pending && c->tx_count<DESK_TX_MAX)
         desk_gfx_complete(d,i,c->gfx_result,c->gfx_completed_ns,c->gfx_next_ns);
     /* fx-owned-dialogs: the owned windows' retried state replies follow
-     * their anchor's (they share its channel and transmit ring). */
-    for (int k=-1; k<DESK_CLIENTS && c->channel>=0 && !c->tx_count; k++) {
+     * their anchor's (they share its channel and transmit ring).
+     * fx-turncost: the client table is scanned for them only while one is
+     * owed (owned_owed, set by owned_queue, the only place an owned slot's
+     * reply is left pending); a scan that stops at a refilled ring leaves
+     * it owed. Before, every flush of every transport scanned all 320 slots
+     * of 5.5 KB (T23 upd12t: part of 0.8 ms a turn charged to ipc-recv). */
+    int owned=c->owned_owed, k=-1;
+    c->owned_owed=0;
+    for (; k<(owned ? DESK_CLIENTS : 0) && c->channel>=0 && !c->tx_count; k++) {
         int j=k<0 ? i : k;
         if (k>=0 && (!d->clients[k].owned_sub || d->clients[k].v3_peer!=(unsigned)i+1)) continue;
         struct desk_client *w=&d->clients[j];
@@ -1621,6 +1629,7 @@ void desk_flush(struct desktop *d, int i)
             w->close_pending=0; desk_queue(d,j,&m);
         }
     }
+    if (owned && k<DESK_CLIENTS && c->channel>=0) c->owned_owed=1;   /* stopped early: the rest stays owed */
     if (c->channel >= 0 && c->tx_count<DESK_TX_MAX && c->resync_pending) {
         struct ciuki_input_event e = { .type = CIUKI_INPUT_RESYNC, .lost_count = 1 };
         struct ciuki_message m;
@@ -3910,6 +3919,21 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     if (d->session.state) desk_session_tick(d);
     if (d->dosmode.state) desk_dosmode_tick(d);
     desk_animation_tick(d); desk_tip_tick(d); desk_cursor_update(d);
+}
+/* fx-turncost: what desk_heartbeat must handle on the turn it changes, not
+ * within its period (desktop.c, turn_due.h). Everything else it does is
+ * timed (PING and hang verdicts, busy marks, close and session timeouts,
+ * the saver's idle deadlines, alert flashes, tooltip steps: each is a
+ * deadline of desktop_pause_ns, and a turn that reaches one runs the
+ * heartbeat) or a periodic check (the presenter's ownership query during
+ * a lease, display recovery, silent transports, launch placeholders,
+ * cursor refresh) that runs at least every DESK_DUE_PERIOD_NS. Message
+ * handlers that change the pointer call desk_cursor_update themselves. */
+int desk_heartbeat_owed(const struct desktop *d)
+{
+    return !d->shell || d->sh.gate || d->power.state || d->session.state || d->dosmode.state ||
+        (d->v3_lease_state!=0 && d->v3_lease_state!=1) ||   /* a lease to revoke or reconcile (desk_v3_revoke) */
+        d->v3_reactivate_pending || d->v3_restoring || d->animation.active;
 }
 
 /* A bounded /Programs entry parser, independent of directory enumeration order.

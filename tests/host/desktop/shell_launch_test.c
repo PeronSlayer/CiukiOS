@@ -1884,6 +1884,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "wallpaper_boot_test.h"
 #include "event_latency_test.h"
 #include "deskstall2_test.h"
+#include "turncost_test.h"   /* fx-turncost */
 #ifdef DESK_MAILBOX_TEST
 #include "mailbox_latency_test.h"
 #endif
@@ -2740,6 +2741,7 @@ int main(int argc,char **argv)
 #endif
 #ifdef DESK_FOOTPRINT_TEST
     if (argc==3 && !strcmp(argv[1],"--deskstall2")) { test_deskstall2(argv[2]); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--turncost")) { test_turncost(argv[2]); return 0; }   /* fx-turncost */
     if (argc==3 && !strcmp(argv[1],"--wallpaper-boot")) { test_wallpaper_boot(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper")) { test_theme_wallpaper(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper-performance")) { test_theme_wallpaper_performance(argv[2]); return 0; }

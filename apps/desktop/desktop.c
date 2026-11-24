@@ -273,9 +273,9 @@ static unsigned fifo_head, fifo_count;
 /* Input and completion descriptors use the f2-88c native wait. */
 /* f2-95: which deadline shortened the wait (the [desktop] loop record). */
 enum { PAUSE_IDLE, PAUSE_INPUT, PAUSE_FRAME, PAUSE_ANIMATION, PAUSE_TIMER, PAUSE_PING, PAUSE_CLOSE,
-       PAUSE_NOTIFY, PAUSE_HOVER, PAUSE_POWER, PAUSE_CACHE, PAUSE_ACCESS, PAUSE_MAILBOX, PAUSE_REASONS };
+       PAUSE_NOTIFY, PAUSE_HOVER, PAUSE_POWER, PAUSE_CACHE, PAUSE_ACCESS, PAUSE_MAILBOX, PAUSE_DEFERRED, PAUSE_REASONS };
 static const char *const pause_names[PAUSE_REASONS]={"idle","input","frame","animation","timer","ping",
-    "close","notify","hover","power","cache","access","mailbox"};
+    "close","notify","hover","power","cache","access","mailbox","deferred"};
 /* G25 accessibility glue (access_desktop.c): the filters' timers (SlowKeys, hot-key holds, MouseKeys, time-out). */
 extern void desk_access_tick(struct desktop *) __attribute__((weak));
 extern uint64_t desk_access_wake(const struct desktop *, uint64_t) __attribute__((weak));
@@ -289,6 +289,10 @@ static unsigned pause_reason;
 /* fx-idlework2: coalesced scan after a shortcut folder change; fx-deskspin:
  * one scan per burst, held during the Start menu seed and program starts. */
 #include "links_pace.h"
+/* fx-turncost: the fixed services a turn woken by client traffic alone may
+ * leave for their period (heartbeat, Win32 poll, child reaping). */
+#include "turn_due.h"
+static struct desk_turn_due turn_due;
 static struct links_pace links_pace;
 static int links_starting;   /* the shell thread's desk_launch_starting, read by a running scan */
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
@@ -1395,6 +1399,11 @@ static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
     desktop_wait("ipc-recv");
     int r=ciuki_channel_recv(fd,m,flags);
     if (r==1) desktop_wait("ipc-message");
+    /* fx-turncost: a read that found nothing ends the transport's turn;
+     * its replies are sent then (desk_receive_turn's desk_flush). The T23
+     * record charged that send, and the rest of the client loop, to the
+     * receive itself (upd12t: ipc-recv=186ms/431). */
+    else desktop_wait("ipc-flush");
     return r;
 }
 static void desktop_stage(unsigned stage)
@@ -1451,12 +1460,18 @@ static void desktop_turn_begin(uint64_t now_ns)
 static void desktop_watchdog_work(const struct desktop *d)
 {
     /* A worker loading settings/wallpaper does not prevent the current
-     * desktop from being up to date. Its published result creates damage. */
-    unsigned work=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
-    for (unsigned i=0;i<DESK_CLIENTS && !work;i++) {
-        const struct desk_client *c=&d->clients[i];
-        work=c->channel>=0 && (c->gl_present_request || c->gfx_pending ||
-            (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending);
+     * desktop from being up to date. Its published result creates damage.
+     * fx-turncost: under a lease the answer is 0 (below), so the client
+     * table is not scanned: six 320-slot scans a turn (5.5 KB a slot), at
+     * 110-170 lease turns a second in T23 upd12t. */
+    unsigned work=0;
+    if (d->v3_lease_state!=1) {
+        work=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
+        for (unsigned i=0;i<DESK_CLIENTS && !work;i++) {
+            const struct desk_client *c=&d->clients[i];
+            work=c->channel>=0 && (c->gl_present_request || c->gfx_pending ||
+                (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending);
+        }
     }
     /* fx-animfluid: while a program holds the full-screen present lease the
      * desktop composes nothing by design and keeps its damage for the lease's
@@ -2125,7 +2140,12 @@ static void performance_sample(struct desktop *d, uint64_t now)
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
     { char line[448]; int n=desk_turn_cost_line(line,sizeof(line),now);
       if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
-      if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+      if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+      /* fx-turncost: with that record, or in a sample of 50 or more turns
+       * woken by client traffic alone, what the fixed services did. */
+      int due=n || turn_due.ipc_turns>=50;
+      char record[200]; int m=desk_turn_due_line(&turn_due,record,sizeof(record),d->sample_ns);
+      if (due && m) (void)write(STDERR_FILENO,record,(size_t)m); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[400]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -3303,6 +3323,8 @@ void desk_v3_fixture_report(const char *line)
 { (void)ciuki_raw_probe_report(CU_PTR(line),(uint32_t)strlen(line),0,0,0,0); }
 __attribute__((weak)) int desk_w32_start(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
+int desk_w32_poll_owed(const struct desktop *);
+__attribute__((weak)) int desk_w32_poll_owed(const struct desktop *d) { (void)d; return 0; }   /* fx-turncost */
 __attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
 __attribute__((weak)) int desk_w32_listen_fd(void) { return -1; } /* fx-acceptwake */
 __attribute__((weak)) void desk_w32_listen_ready(void) {} /* fx-w32first2 */
@@ -5353,6 +5375,79 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
     *pending=0;
     return desk_firstboot(d);
 }
+/* fx-turncost: the loop's IPC stage. fx-scperf: during a lease only the
+ * clients the poll found readable (or not proven empty) are read. A slot
+ * without a channel (free, or a shell window) has nothing to read and
+ * nothing to send: desk_receive_turn only flushed it, and desk_flush of
+ * such a slot does nothing (its state is cleared by desk_drop_client, and
+ * nothing is queued without a channel), but read 5-8 fields of its 5.5 KB
+ * record, 320 slots a turn. */
+static void desktop_receive_clients(struct desktop *d,int gate)
+{
+    int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
+    for (int i=0; i<DESK_CLIENTS; i++) {
+        int open=d->clients[i].channel>=0;
+        if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
+            desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
+        if (!open) continue;
+        if (lease_turn_start && open) desk_lease_turns.receives++;
+        desk_receive_turn(d,i,desktop_receive);
+    }
+    rx_polled_valid=0;
+}
+/* fx-turncost: the heartbeat (client.c desk_heartbeat: savers, PINGs and
+ * hang verdicts, close and session timeouts, lease liveness, alerts,
+ * tooltips, the pointer shape) and the mixer's sound events, on a turn
+ * they are due (turn_due.h). A gate keeps every turn. */
+static void desktop_turn_heartbeat(struct desktop *d,uint64_t now,int gate)
+{
+    int owed=desk_heartbeat_owed(d) || d->v3_lease_state!=turn_due.lease;
+    if (!gate && !desk_turn_due(&turn_due,DESK_DUE_HEARTBEAT,owed)) return;
+    desktop_wait("heartbeat"); desk_heartbeat(d,now); turn_due.lease=d->v3_lease_state;
+    desktop_wait("sound-events"); sound_notifications(d);
+}
+/* fx-turncost: the Win32 service poll (win32_native.c desk_w32_poll), on a
+ * turn it is due (desk_w32_poll_owed). */
+static void desktop_turn_w32(struct desktop *d,int gate)
+{
+    if (!gate && !desk_turn_due(&turn_due,DESK_DUE_W32,desk_w32_poll_owed(d))) return;
+    desktop_wait("w32-poll"); desk_w32_poll(d);
+}
+/* fx-turncost: finished launches and exited children. A child's exit has
+ * no wake of its own unless it held a channel (whose hang-up is a full
+ * turn, desktop_wake_ipc_only); a shutdown or session waits for its
+ * children every turn. */
+static void desktop_turn_reap(struct desktop *d)
+{
+    if (!desk_turn_due(&turn_due,DESK_DUE_REAP,d->power.state || d->session.state)) return;
+    desktop_wait("reap");
+    int status, pid;
+    launch_service(d);
+    while ((pid=waitpid(-1,&status,WNOHANG))>0) {
+        launch_note_exit(d,(uint32_t)pid,status);
+        desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
+    }
+}
+/* fx-turncost: a wake by client traffic alone: every descriptor the poll
+ * found ready is a client channel, readable or writable, with no hang-up,
+ * error or invalid descriptor (a client that went is a full turn). */
+static int desktop_wake_ipc_only(const struct pollfd *fds,const int *slot,unsigned nfds,unsigned watched,int ready)
+{
+    if (ready<=0) return 0;
+    for (unsigned k=0;k<nfds;k++) {
+        if (!fds[k].revents) continue;
+        if (k>=watched || slot[k]<0 || (fds[k].revents&(POLLHUP|POLLERR|POLLNVAL))) return 0;
+    }
+    return 1;
+}
+/* fx-turncost: the work between a turn's services and its sleep (offscreen
+ * cache step, late input, pointer and lease-route ticks, the pause and the
+ * poll set) is charged to "pause"; the sleep itself is not charged. */
+static void turn_mark_sleep(void)
+{
+    turn_mark("sleep");
+    turn_mark_name=NULL;
+}
 int main(int argc, char **argv)
 {
     /* fx-acc1/fx-autorun: stderr is line buffered for every native program
@@ -5544,13 +5639,14 @@ int main(int argc, char **argv)
         d->now_ns=now;
         d->mailbox_retry=0;
         desktop_turn_begin(now);
+        desk_turn_due_begin(&turn_due,now);   /* fx-turncost */
         lease_turn_start=!gate && d->v3_lease_state==1 ? now : 0;   /* fx-scperf */
         if (lease_turn_start) desk_lease_turns.turns++;
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
         /* A gate with the ordinary shell resolver also consumes its broker's
          * native launch mailbox (for example Download Complete > Open). */
-        if (!gate || gate_play || d->open_path || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
+        if (!gate || gate_play || d->open_path || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_turn_w32(d,gate); desktop_wait("storage-poll"); storage_poll(d,now); }
         if (gate_play && !gate_play_ready && desk_w32_fixture_ready()) {
             gate_play_ready=1;
             desk_v3_fixture_report("case=play-ready");
@@ -5707,26 +5803,14 @@ int main(int argc, char **argv)
          * gate's FIFO may deliberately retain paced events; ordinary input
          * drains again before rendering if a full FIFO left anything queued. */
         desktop_watchdog_work(d); desktop_stage(STALL_IPC);
-        {
-            /* fx-scperf: during a lease only the clients the poll found
-             * readable (or not proven empty) are read. */
-            int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
-            for (int i=0; i<DESK_CLIENTS; i++) {
-                int open=d->clients[i].channel>=0;
-                if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
-                    desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
-                if (lease_turn_start && open) desk_lease_turns.receives++;
-                desk_receive_turn(d,i,desktop_receive);
-            }
-            rx_polled_valid=0;
-        }
+        desktop_receive_clients(d,gate);
         /* Read queued replies before deciding that a delivered PING expired.
          * Each transport's current turn must reach EAGAIN; the 16-packet
          * budget and an unrelated client's empty queue are not that proof. */
         /* Test pacing suppresses unsolicited heartbeat PINGs only. */
         if (gate) for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].next_ping_ns=UINT64_MAX;
-        now=monotonic(); desktop_wait("heartbeat"); desk_heartbeat(d,now);
-        sound_notifications(d);
+        now=monotonic(); desktop_turn_heartbeat(d,now,gate);   /* fx-turncost: when due */
+        desktop_wait("input-late");
         if (!gate && fifo_count==0) {
             (void)desk_drain_input(d,ciuki_input_read);
         }
@@ -5754,6 +5838,7 @@ int main(int argc, char **argv)
         if (d->sh.want_reload&1) desktop_input_pending();
         shell_service(d);
         if(d->shell && !gate) { desktop_wait("input-settings"); input_settings_apply(d); }
+        desktop_wait("frame-prep");   /* fx-turncost: the frame decision below, apart from the settings */
         if (d->tasks_test && d->tasks_stage==6 && d->tasks_checkpoint && tasks_verify(d)) {
             d->tasks_stage=DESK_TASKS_DONE; input_dirty=1;
         }
@@ -5907,14 +5992,7 @@ int main(int argc, char **argv)
         }
         /* Reap test demo children without keeping zombies. The kernel controller
          * owns evidence/ticks/ledgers; these lines are application output only. */
-        if (!gate && victim_pid<0) {
-            int status, pid;
-            launch_service(d);
-            while ((pid=waitpid(-1,&status,WNOHANG))>0) {
-                launch_note_exit(d,(uint32_t)pid,status);
-                desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
-            }
-        }
+        if (!gate && victim_pid<0) desktop_turn_reap(d);   /* fx-turncost: when due */
         if (gate && d->shell) for (int i=0; i<DESK_CLIENTS; i++) if (d->children[i].pid) {
             int status, pid=(int)d->children[i].pid;
             if (waitpid(pid,&status,WNOHANG)==pid) desk_child_exited(d,(uint32_t)pid,status);
@@ -5928,6 +6006,7 @@ int main(int argc, char **argv)
             victim_pid=spawn_demo(d,victim,0);
         /* Input and completed work share a turn; feature deadlines remain explicit. */
         desktop_stage(STALL_IDLE);
+        turn_mark("pause");   /* fx-turncost: until the poll (turn_mark_sleep) */
         /* f2-92: offscreen-cache uploads and checks between frames, one
          * bounded engine request per turn while nothing is due. */
         int cache_more=!gate && !d->damage.count && !d->move_damage.count && !d->present_damage.count &&
@@ -5969,6 +6048,15 @@ int main(int argc, char **argv)
         if (selftest_frames_running() && wait>DESK_FRAME_NS) wait=DESK_FRAME_NS;
         if (!d->startup.done && d->startup.deadline && d->startup.deadline>sleep_now &&
             d->startup.deadline-sleep_now<wait) wait=d->startup.deadline-sleep_now;
+        /* fx-turncost: a service a client-only turn deferred runs within
+         * twice its period when no client wakes the loop first (turn_due.h). */
+        if (!gate) {
+            uint64_t due=desk_turn_due_next(&turn_due);
+            if (due!=UINT64_MAX) {
+                uint64_t left=due>sleep_now ? due-sleep_now : 0;
+                if (left<wait) { wait=left; pause_reason=PAUSE_DEFERRED; }
+            }
+        }
         loop_turn(wait);
         if (d->shell && !gate && !d->power.state) {
             /* fx-idlework: the tray clock changes once a minute (Windows 98's
@@ -6015,6 +6103,8 @@ int main(int argc, char **argv)
         if (watch>=0) { net_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         unsigned links_n=gate ? 0 : links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
+        desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
+        turn_mark_sleep();
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0) {
             int saved=errno;
@@ -6035,6 +6125,7 @@ int main(int argc, char **argv)
             fprintf(stderr,"[desktop] poll-recovered failures=%u nfds=%u\n",poll_resource_failures,nfds);
             poll_resource_failures=0;
         }
+        turn_due.ipc_only=!gate && desktop_wake_ipc_only(fds,fd_slot,nfds,watched,ready);   /* fx-turncost */
         /* fx-scperf round 3: which clients this poll found quiet, and what
          * woke a lease turn. */
         if (ready>=0) {

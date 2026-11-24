@@ -995,6 +995,11 @@ static void flush(BOOL force) {
   BOOL any = 0;
   for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
+    /* fx-turncost: a window with no update, no scroll and no DC (nothing to
+     * harvest) sends nothing whatever its visibility; PeekMessage flushes
+     * on every empty call, and IsWindowVisible walks the parents. */
+    if (!w->handle || (!w->damage.n && !w->scroll_pending && !w->dcs))
+      continue;
     /* q3exec2: a window being destroyed sends nothing more. DestroyWindow
      * waits for the desktop's DESK_CLOSE answer while pumping, and a frame
      * update flushed during that wait reached the desktop after the window

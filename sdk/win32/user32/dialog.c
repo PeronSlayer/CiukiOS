@@ -1197,7 +1197,7 @@ void u32_dialog_hidden_check(struct u32_thread *t) {
     return;
   t->idle_examined = now;
   static UINT records;
-  for (UINT i = 0; i < U32_WINDOWS && records < 8; i++) {
+  for (UINT i = 0; i < u32_window_end && records < 8; i++) {   /* fx-turncost: the slots in use */
     struct u32_window *w = &u32_windows[i];
     struct dialog *d = w->handle ? w->dialog : 0;
     if (!d || w->tid != t->id || w->parent || !w->hidden_since || w->hidden_reported || w->destroying ||

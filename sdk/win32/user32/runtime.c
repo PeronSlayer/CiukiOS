@@ -133,9 +133,11 @@ BOOL u32_try_lock(void) {
   depth = 1;
   return 1;
 }
+UINT u32_suspends;
 UINT u32_suspend(void) {
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != u32_tid())
     return 0;
+  u32_suspends++;   /* fx-turncost: under the lock, before its release */
   UINT n = depth;
   depth = 0;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
