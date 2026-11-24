@@ -13001,6 +13001,10 @@
     "apps/logon/ui.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2f43986fad5455c87f60d42c6d373eb043d8e607c98fc354992bcb66f82a2ab0", [294]],
+         ["739638a2b48d527442893c01eecfdcaf5b4f8fe8e20c714a739ad7a47dfbf559", [252]],
+         ["9b2caaa1265b2646a63559f19c4ea919e652ec5efcb6f94478c0a8e056f03b1b", [249]],
+         ["f541a689092550b2790f8b6209e89948728abefacc2613084918e0fae3eed6ca", [236]],
          ["013febff7779552851fa1499259b152e2cfb0da0e5679e7f0a5565bce65a08d0", [392]],
          ["043afb075380d4d17aae3502108190b9b09a6df754ab3b12b4975aaecc72009b", [139]],
          ["0c9a41c337a5666d0bbfae39dfc83906cf6d40035e073da1d7772160fb2fa9db", [400]],
