@@ -139,6 +139,8 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
+        self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         # fx-gamecursor2: the kernel's software pointer over a lease.
@@ -159,6 +161,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (vbe)',result.stdout)
+        self.assertIn('PASS fx-scperf native-driver 8-bpp lease',result.stdout)
         self.assertIn('PASS fx-gamecursor2 software pointer with page flips (vbe)',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (vbe): source='+source,result.stdout)

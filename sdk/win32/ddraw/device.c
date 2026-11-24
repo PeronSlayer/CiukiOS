@@ -82,6 +82,8 @@ static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
 void dd_lose(struct dd_device *d) {
   d->lease.active = 0;
   d->dirty = 0;
+  d->damage_any = 0;
+  d->damage_whole = 1; /* fx-scperf: the next lease's first frame is whole */
   for (struct dd_surface *s = d->surfaces; s; s = s->next)
     if (!((s->caps & DDSCAPS_SYSTEMMEMORY) &&
           (s->caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)) &&
@@ -339,6 +341,8 @@ static DDRESULT API get_gdi(DD *c, DD **out) {
 static DDRESULT API flip_gdi(DD *c) {
   GUARD;
   struct dd_surface *s = ((struct dd_device *)c->owner)->primary;
+  if (s)
+    dd_damage(s, 0); /* fx-scperf: the GDI surface, whole */
   return s ? dd_present(s, 1, 1) : DDERR_NOTFOUND;
 }
 static DDRESULT API get_frequency(DD *c, DWORD *out) {

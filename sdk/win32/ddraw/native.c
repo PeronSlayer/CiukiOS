@@ -167,6 +167,30 @@ static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
     dd_free(copy);
   return r;
 }
+/* fx-scperf: a frame whose changed area is AREA (primary coordinates). The
+ * program's own rows go to the kernel with the rectangle as the FRAME damage
+ * (present_abi.h: first = y << 16 | x, count = height << 16 | width), so the
+ * kernel reads and writes only those rows, as Wine 10.0 updates only the
+ * front-buffer rectangle a Lock/Unlock or Blt changed
+ * (dlls/ddraw/surface.c ddraw_surface_update_frontbuffer). A primary that
+ * needs the conversion copy (another 16-bit layout or pitch) keeps the whole
+ * frame: the kernel may widen any frame to the whole surface (a grant, a
+ * PALETTE or GAMMA change), and the copy is current only where converted. */
+static DDRESULT frame_rect(const struct dd_lease *lease, const struct w32_dib *dib,
+                          const RECT *area) {
+  BOOL dib555 = dib->bpp == 16 && dib->masks[0] == 0x7c00, lease555 = dd_lease_555(lease);
+  BOOL same = dib->pitch == lease->pitch && !(dib555 && !lease555) &&
+              !(dib->bpp == 16 && !dib555 && lease555);
+  if (!area || !same || area->left < 0 || area->top < 0 || area->left >= area->right ||
+      area->top >= area->bottom || (DWORD)area->right > dib->width ||
+      (DWORD)area->bottom > dib->height ||
+      (area->left == 0 && area->top == 0 && (DWORD)area->right == dib->width &&
+       (DWORD)area->bottom == dib->height))
+    return frame(lease, dib);
+  return submit(W32_DISPLAY_FRAME, lease, dib->bits,
+                (DWORD)area->top << 16 | (DWORD)area->left,
+                (DWORD)(area->bottom - area->top) << 16 | (DWORD)(area->right - area->left));
+}
 /* The cached conversion frame, once no frame uses it (process detach,
  * FreeLibrary, or the host fixtures' leak check). */
 void dd_native_frame_release(void) {
@@ -241,7 +265,7 @@ static void wait_ns(uint64_t deadline) {
 }
 const struct dd_backend dd_native_backend = {display, lease,    release, poll,
                                              frame,   palette,  gamma,   clip,
-                                             window,  clock_ns, wait_ns};
+                                             window,  clock_ns, wait_ns, frame_rect};
 extern void *API CreateThread(void *, DWORD, DWORD(API *)(void *), void *,
                               DWORD, DWORD *);
 extern DWORD API WaitForSingleObject(void *, DWORD);
@@ -263,6 +287,19 @@ void dd_native_start(void) {
   bind_user();
   __atomic_store_n(&stopping, 0, __ATOMIC_RELEASE);
   worker = CreateThread(0, 65536, pacing_worker, 0, 0, 0);
+  /* fx-scperf: the pacing worker stands in for the display hardware's own
+   * scan-out of a Windows 98 primary in video memory, which never waits
+   * for the program's threads. At the program's priority it waited behind
+   * StarCraft's CPU-bound PeekMessage loop (trial upd12q: Sleep(1) taking
+   * up to 8 ms), so frames reached the screen late and unevenly.
+   * THREAD_PRIORITY_HIGHEST (Microsoft, SetThreadPriority) runs it as soon
+   * as its slot is due; it presents at most once per 60 Hz slot and sleeps
+   * otherwise. Resolved at run time: no new import in ddraw.dll. */
+  void *k32 = GetModuleHandleA("kernel32.dll");
+  BOOL(API * set_priority)(void *, int) =
+      worker && k32 ? GetProcAddress(k32, "SetThreadPriority") : 0;
+  if (set_priority)
+    set_priority(worker, 2 /* THREAD_PRIORITY_HIGHEST */);
 }
 void dd_native_stop(void) {
   if (!worker) {

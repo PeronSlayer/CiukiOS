@@ -39,6 +39,9 @@ int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0,
 int display_present_gamma(const uint8_t *bgr0, const char **path); /* fx-d3dsav round 2 */
 /* fx-gamesquit round 3: that DAC's precision now (6 or 8; 0 unknown). */
 unsigned display_present_dac_bits(void);
+/* fx-scperf: true when the video BIOS set the mode a present lease shows
+ * (a VBE 4F07h display start can run); false for a native provider's. */
+bool display_present_firmware_flip(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);

@@ -567,6 +567,10 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #include "../../sdk/win32/include/w32/ddraw.h"
 _Static_assert(DD_DISPLAY_MAX_MODES==128u && DD_DISPLAY_MAX_MODES==CIUKI_DISPLAY_MAX_MODES,"fx-edid DirectDraw inventory extent");
 _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
+/* fx-scperf: the optional damaged-frame entry is appended after wait_ns. */
+_Static_assert(__builtin_offsetof(struct dd_backend,wait_ns)==10*sizeof(void *),"dd_backend.wait_ns");
+_Static_assert(__builtin_offsetof(struct dd_backend,frame_rect)==11*sizeof(void *),"dd_backend.frame_rect");
+_Static_assert(sizeof(struct dd_backend)==12*sizeof(void *),"dd_backend size");
 _Static_assert(__builtin_offsetof(struct dd_mode,width)==0,"dd_mode.width");
 _Static_assert(__builtin_offsetof(struct dd_mode,height)==4,"dd_mode.height");
 _Static_assert(__builtin_offsetof(struct dd_mode,bpp)==8,"dd_mode.bpp");

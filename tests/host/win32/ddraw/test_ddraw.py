@@ -188,6 +188,12 @@ class DirectDrawTests(unittest.TestCase):
     def test_detected_native_modes_and_indexed_desktop(self):self.execute('edid')
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
     def test_concurrent_surface_and_interface_lifetime(self):self.execute('concurrency')
+    def test_primary_damage_and_unlocked_frames(self):
+        # fx-scperf: Wine 10.0 front-buffer rectangles; the kernel frame
+        # runs without the DirectDraw lock; Flip waits for it.
+        out=self.execute('damage')
+        self.assertIn('PASS fx-scperf primary damage',out)
+        self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')

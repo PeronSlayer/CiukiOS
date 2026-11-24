@@ -222,6 +222,12 @@ struct dd_backend {
   DDRESULT (*window)(uintptr_t, const struct w32_dib *, const RECT *, DWORD);
   uint64_t (*clock_ns)(void);
   void (*wait_ns)(uint64_t);
+  /* fx-scperf, optional (NULL: frame, the whole primary): an exclusive
+   * frame whose changed area is the RECT (primary coordinates, non-empty,
+   * inside the surface), as Wine 10.0 ddraw_surface_update_frontbuffer
+   * updates only the rectangle a Lock, Unlock or Blt changed. NULL RECT:
+   * the whole primary. Called without the DirectDraw lock held. */
+  DDRESULT (*frame_rect)(const struct dd_lease *, const struct w32_dib *, const RECT *);
 };
 void W32API w32_ddraw_set_backend(const struct dd_backend *);
 void W32API w32_ddraw_process_exit(void);

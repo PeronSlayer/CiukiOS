@@ -270,6 +270,17 @@ void API w32_ddraw_process_exit(void) {
   if (dd_backend == &dd_native_backend)
     dd_native_stop();
   GUARD;
+  /* fx-scperf: a frame in the kernel runs without this lock (surface.c
+   * dd_present); FreeLibrary waits for it before the storage goes. After
+   * ExitProcess (w32_exit_takeover) its thread is gone: no wait. */
+  while (!w32_exit_takeover()) {
+    struct dd_device *d = dd_devices;
+    while (d && !__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST))
+      d = d->next;
+    if (!d)
+      break;
+    dd_present_settle(d); /* the list may change meanwhile: scan again */
+  }
   /* fx-wormsrun: orphaned implicit surfaces (their complex root is gone,
    * surface.c orphan_implicit) are on no device list but still hold their
    * device; they go first, while that device is alive. */

@@ -917,14 +917,14 @@ static void forced_full(void)
 }
 
 struct cost { unsigned lease, presenter, reads, read_bytes, drains, preempts; double ns, cycles; };
-static struct cost measure(unsigned frames)
+static struct cost measure_damage(unsigned frames, uint32_t first, uint32_t count)
 {
     struct cost c={0};
     lease_locks=presenter_locks=reads=read_bytes=preempts=0; unsigned drains=drain_calls;
     lock_observer=observe;
     struct timespec a,b; timespec_get(&a,TIME_UTC);
     uint64_t t0=__builtin_ia32_rdtsc();
-    for (unsigned i=0;i<frames;i++) assert(!present(0,0));
+    for (unsigned i=0;i<frames;i++) assert(!present(first,count));
     uint64_t t1=__builtin_ia32_rdtsc();
     timespec_get(&b,TIME_UTC);
     lock_observer=0;
@@ -932,6 +932,39 @@ static struct cost measure(unsigned frames)
     c.read_bytes=read_bytes/frames; c.drains=(drain_calls-drains)/frames; c.preempts=preempts/frames;
     c.ns=((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/frames; c.cycles=(double)(t1-t0)/frames;
     return c;
+}
+static struct cost measure(unsigned frames) { return measure_damage(frames,0,0); }
+/* fx-scperf: StarCraft's 640x480x8 INDEX8 primary on the 8-bpp mode (trial
+ * upd12q on the T23: path=convert, 8.5 ms average and 52 ms peak per frame,
+ * lut_pixel and swdib_write about 30 % of the CPU at 60 frames a second).
+ * The program's indices are the scanout's (lease_indexed), so the frame is
+ * written straight from the pinned pages ("direct", no conversion pass), in
+ * whole dwords, and a damaged frame writes only its rectangle. Prints the
+ * host cost of the whole frame, the 640x352 map view and a 64x64 sprite. */
+static void indexed_costs(bool bench)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    const struct fb_device *f=fbdev_get();
+    static const struct { const char *name; unsigned x, y, w, h; } areas[]={
+        {"whole",0,0,640,480},{"map view 640x352",0,0,640,352},{"sprite 64x64",301,203,64,64}};
+    for (unsigned i=0;i<3;i++) {
+        fill_source();
+        uint32_t first=i ? pack(areas[i].y,areas[i].x) : 0, count=i ? pack(areas[i].h,areas[i].w) : 0;
+        assert(!present(first,count));
+        for (unsigned y=0;y<480;y++)
+            if (y>=areas[i].y && y<areas[i].y+areas[i].h)
+                assert(!memcmp(f->mapped+(size_t)y*f->pitch+areas[i].x,user_frame+(size_t)y*640+areas[i].x,areas[i].w));
+        if (!bench) assert(!strcmp(record.path,i ? "direct-damage" : "direct") && !reads);
+        views=view_bytes=0;
+        struct cost c=measure_damage(bench ? 200 : 3,first,count);
+        printf("cost 640x480 INDEX8 -> 640x480x8 %s (%s): lease_locks=%u presenter_locks=%u ua_read=%u "
+               "lfb_bytes=%u drains=%u preempt_points=%u host_ns=%.0f host_cycles=%.0f\n",
+               areas[i].name,record.path,c.lease,c.presenter,c.reads,areas[i].w*areas[i].h,c.drains,c.preempts,c.ns,c.cycles);
+    }
+    unlease(); lease_extra=0;
+    if (!bench) puts("PASS fx-scperf 640x480x8 INDEX8 lease: direct from the pinned pages (no conversion), "
+                     "whole and damaged frames equal the program's indices");
 }
 static void costs(bool bench)
 {
@@ -1021,6 +1054,7 @@ static void indexed_lease(void)
     fill_source();
     assert(!present(0,0));
     for (unsigned y=0;y<480;y++) assert(!memcmp(f->mapped+(size_t)y*f->pitch,user_frame+(size_t)y*640,640));
+    assert(!strcmp(record.path,"direct")); /* fx-scperf: no conversion pass */
     /* A fade step: two entries, one DAC load of those two, no repaint. */
     entries[16]=0x102030; entries[17]=0x405060;
     memcpy(user,&entries[16],8);
@@ -1037,6 +1071,7 @@ static void indexed_lease(void)
     for (unsigned y=0;y<480;y++)
         for (unsigned x=0;x<640;x++)
             if (y>=10 && y<40 && x>=20 && x<60) assert(f->mapped[(size_t)y*640+x]==user_frame[(size_t)y*640+x]);
+    assert(!strcmp(record.path,"direct-damage")); /* fx-scperf */
     /* fx-ddraw8b: two SetEntries of other threads arrive during this load.
      * They load nothing themselves; the running loader takes the union of
      * their entries on its next pass, from the current table, so the DAC
@@ -1692,19 +1727,51 @@ static void lease_cursor_parked_3d(void)
          "the client's engine never synchronised), no error when nothing needs drawing");
 }
 #endif
+#ifdef FLIP_VBE_FIXTURE
+/* fx-scperf: T23 trial upd12q, StarCraft's 640x480x8 lease on the mode the
+ * native Savage driver set ("mode_path ... path=native-driver"): no
+ * accelerator at 8 bpp, and the VBE display start refused every call
+ * because the VESA driver's screen was not active. The first frame went
+ * into a second page that was never shown. On a native provider's mode the
+ * lease now goes direct from its first frame; on a mode the BIOS set the
+ * VBE flip is unchanged. */
+static void native_mode_direct(void)
+{
+    reserve_hook=alias_reserve; replace_hook=alias_replace;
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    const struct fb_device *f=fbdev_get();
+    static const struct display_mode_provider native={0};
+    present_provider=&native;
+    flip_row_shown=flip_calls=0;
+    for (unsigned i=0;i<3;i++) {
+        fill_source(); assert(!present(0,0));
+        assert(!strcmp(record.path,"direct") && !flip_calls && !lease_flip.row && !flip_refused);
+        for (unsigned y=0;y<480;y++) assert(!memcmp(f->mapped+(size_t)y*f->pitch,user_frame+(size_t)y*640,640));
+    }
+    present_provider=0; /* the BIOS's mode: the VBE flip as before */
+    fill_source(); assert(!present(0,0));
+    assert(!strcmp(record.path,"flip") && flip_calls==1 && flip_row_shown==480);
+    unlease(); lease_extra=0;
+    puts("PASS fx-scperf native-driver 8-bpp lease: direct from the first frame, no VBE display start attempted; "
+         "a BIOS mode still flips through VBE 4F07h");
+}
+#endif
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
-    if (bench) { costs(true); return 0; }
+    if (bench) { costs(true); indexed_costs(true); return 0; }
 #ifdef FLIP_VBE_FIXTURE
     flip_frames(); /* only the page flip runs with the firmware display start */
     flip_timing();
     soft_cursor_flip();
+    native_mode_direct();
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
 #endif
     formats();
     indexed_lease();
+    indexed_costs(false);
     indexed_capture();
     soft_cursor();
     soft_cursor_indexed();
