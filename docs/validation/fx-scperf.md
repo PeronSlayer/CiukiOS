@@ -111,6 +111,8 @@ Records to read on the trial machine:
   latency_avg_us= latency_max_us= over4ms= renews=` at the end.
 - `[desktop] lease window_ms= holder_msgs= others= inputs= top= route= turns= busy_us= wakes=input:a,ipc:b,timer:c,other:d
   receives= skipped= renders_skipped=`: the desktop's turns per 2 s sample during the lease and what woke them.
+- fx-sclat (`docs/validation/fx-sclat.md`): `[input] lease split` after each latency record and `[input] lease
+  route-split` after each disarm record split the latency by whether the program was asking for messages.
 
 Host evidence: `tests/host/lease_input_test.c` (COVER arm, stamps, cover-only read, renewals, latency and disarm
 records), `tests/host/desktop/v3_test.c` (`scperf_cover_route_test`, `scperf_receive_skip_test`),

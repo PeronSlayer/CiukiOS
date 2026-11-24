@@ -24,4 +24,13 @@ bool lease_input_cover(const struct process *p);
 /* fx-scperf: the read of CIUKI_INPUT_LEASE_COVER_FD: records only while the
  * route is a COVER route, -ENODEV otherwise. */
 int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity);
+/* fx-sclat: the message calls of the holder's threads, for the latency
+ * record's split (proc/lease_input.c): END after the pump of a call that
+ * returns (an empty PeekMessage's W32_S_YIELD_PROCESS, a SELECT that
+ * returned a message), WAIT when a message wait that routed input ends
+ * (W32_WAIT_SERVICES) begins, WOKEN when it returns. tid: the Win32 thread. */
+#define LEASE_CALL_END 0u
+#define LEASE_CALL_WAIT 1u
+#define LEASE_CALL_WOKEN 2u
+void lease_input_message_call(const struct process *p, uint32_t tid, unsigned kind);
 #endif

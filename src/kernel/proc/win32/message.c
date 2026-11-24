@@ -83,6 +83,8 @@ static struct w32_object *queue_for(struct proc_thread *t, bool create)
 #pragma weak w32_status_desktop
 extern bool lease_input_pending(const struct process *) __attribute__((weak));
 extern bool lease_input_cover(const struct process *) __attribute__((weak));   /* fx-scperf */
+#include <ciuki/lease_input.h>
+#pragma weak lease_input_message_call /* fx-sclat */
 static volatile struct ciuki_w32_queue_status *status_page(struct process *p)
 {
     return p && p->w32 && p->w32->status_frame ? P2V(p->w32->status_frame) : 0;
@@ -689,6 +691,10 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
 {
     uint32_t tid = a->tid, action = a->action;
     uint32_t status = message_call(t, a);
+    /* fx-sclat: a PeekMessage/GetMessage that found a message ends here,
+     * after its pump (proc/lease_input.c, the latency record's split). */
+    if (action == W32_MSG_SELECT && !status && !a->error && a->result && lease_input_message_call)
+        lease_input_message_call(t->process, t->tid, LEASE_CALL_END);
     w32_status_thread(t);
     if (tid && tid != t->tid && action != W32_MSG_INPUT_IDLE) w32_status_thread(thread_id(tid));
     if (action == W32_MSG_INPUT_IDLE && t->process->w32) w32_status_process(t->process);

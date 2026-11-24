@@ -14,6 +14,8 @@ extern int joystick_settings_select(struct process *) __attribute__((weak));
 #include <ciuki/power_source.h>
 #include <ciuki/supervisor.h>
 #pragma weak power_source_win32_status
+#include <ciuki/lease_input.h>
+#pragma weak lease_input_message_call /* fx-sclat */
 static void priority_apply(struct proc_thread *t) {
   if (!t->w32 || !t->task)
     return;
@@ -272,9 +274,12 @@ uint32_t w32_system_call(struct proc_thread *t,
     }
     a->extra = reserved;
   } else if (a->action == W32_S_YIELD) {
-    if (a->value == W32_S_YIELD_PROCESS) /* fx-scperf round 2: PeekMessage */
+    if (a->value == W32_S_YIELD_PROCESS) { /* fx-scperf round 2: PeekMessage */
+      /* fx-sclat: an empty PeekMessage ends here, after its pump (the
+       * lease input latency record's split, proc/lease_input.c). */
+      if (lease_input_message_call) lease_input_message_call(t->process, t->tid, LEASE_CALL_END);
       task_yield_process();
-    else
+    } else
       task_yield();
   }
   else if (a->action == W32_S_THREAD_EXIT)
