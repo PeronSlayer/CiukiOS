@@ -250,7 +250,7 @@ class PlayTests(unittest.TestCase):
         folder = self.root / 'tests/suites'; folder.mkdir(parents=True)
         (folder / 'lan-t23.json').write_text(json.dumps(suite))
         recipe = suite['cases'][0]
-        hashes = {'lan2-ipx.exe': 'c'*64, 'lan2-directplay.exe': 'd'*64}
+        hashes = {'lan2-ipx.exe': 'c'*64, 'lan2-directplay.exe': 'd'*64, 'lan2-departure.exe': 'e'*64}
         result = {'suite': 'lan-t23', 'case': recipe['id'], 'outcome': 'pass', 'pes': hashes,
             'image': {'sha256': IMAGE, 'sha256_after': IMAGE}, 'cleanup': {'clean': True},
             'guests': [{'case': g['id'], 'evidence': {'outcome': 'pass', 'cleanup': {'clean': True},
