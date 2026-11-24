@@ -114,6 +114,38 @@ static void boot_and_replay_cases(void)
     stop_broker();
     puts("PASS Alice's next session: ONCE.EXE, EX.EXE /S (machine phases), then HKCU RunOnce (personal phase), each with its bound image, acknowledged once, dll|function consumed (handed=4)");
 }
+/* fx-instacc round 9: WININIT work on entries of /WINDOWS itself. /WINDOWS is a policy anchor: the
+ * kernel refuses REMOVE and RENAME of the directory to every account, while an administrator may still
+ * remove or rename its entries (REMOVE/RENAME on the entry, ADD on the directory: posixpath.c
+ * remove_as_checked, rename_authorize). On 1f26524ed the broker asked REMOVE on the directory for a
+ * produced source (line 4 below refused at admission) and for every source at the boot step (line 2 and
+ * the retirement of WININIT.INI cancelled with -13, as acc-installer-restart 76379d87's line 4). */
+static void anchor_cases(void)
+{
+    boot();uint8_t out[RB_RESTART_RECORD+1100];size_t used=0;
+    put("/WINDOWS/WININIT.INI","[rename]\r\nNUL=C:\\WINDOWS\\OLD.DLL\r\nC:\\WINDOWS\\A.TMP=C:\\WINDOWS\\TEMP\\X.TMP\r\n"
+        "C:\\WINDOWS\\B.DAT=C:\\WINDOWS\\A.TMP\r\n");
+    put("/WINDOWS/OLD.DLL","old");put("/WINDOWS/TEMP/X.TMP","x");
+    log_reset();
+    assert(!request(1,RB_RESTART_ADMIT,2,out,sizeof(out),&used));
+    printf("admit machine=%u refused=%u\n",word(out,1),word(out,4));
+    assert(word(out,1)==4&&word(out,4)==0&&!logged("result=refused"));   /* 3 lines + the retirement */
+    stop_broker();log_reset();boot();
+    assert(logged("[registry] restart wininit line=2 op=delete\n")&&logged("[registry] restart wininit line=3 op=rename\n")&&
+           logged("[registry] restart wininit line=4 op=rename\n")&&logged("[registry] restart wininit line=5 op=retire\n"));
+    assert(!logged("restart wininit line=2 result=")&&!logged("restart wininit line=4 result=")&&!logged("restart wininit line=5 result="));
+    assert(!present("/WINDOWS/OLD.DLL")&&!present("/WINDOWS/A.TMP")&&!present("/WINDOWS/TEMP/X.TMP")&&holds("/WINDOWS/B.DAT","x"));
+    assert(!present("/WINDOWS/WININIT.INI")&&present("/WINDOWS/WININIT.BAK"));
+#if ROUND4
+    /* the fake kernel still refuses the anchor itself to an administrator (the policy the broker relies on) */
+    struct rb_identity alice={0};int enabled=0;assert(!account(NULL,1000,&alice,&enabled)&&enabled);
+    struct rw_check c;
+    assert(!fake_check(NULL,"/WINDOWS",&alice,RW_ACCESS_REMOVE,0,0,&c)&&c.result==-EACCES);
+    assert(!fake_check(NULL,"/WINDOWS/WININIT.BAK",&alice,RW_ACCESS_RENAME,RW_ACCESS_ADD,0,&c)&&!c.result);
+#endif
+    stop_broker();
+    puts("PASS anchored directory: entries of /WINDOWS deleted, renamed (a produced source too) and WININIT.INI retired; /WINDOWS itself stays unremovable (acc-installer-restart 76379d87 line 4)");
+}
 static void replacement_cases(void)
 {
     /* a WININIT source rewritten after the admission, and an executable replaced before its replay */
@@ -249,6 +281,11 @@ static uint32_t fake_w32srv(void *ctx,unsigned op,unsigned action,uint32_t flags
 static int dead(void *o,uint32_t pid){(void)o;(void)pid;return 0;}
 static int kill_pid(void *o,uint32_t pid){(void)o;(void)pid;return 0;}
 static int launch(void *o,const char *command){(void)o;assert(launches<4);snprintf(launched[launches],256,"%s",command);printf("[win32] start pid=%u exe=%s\n",80+launches,command);return (int)(80+launches++);}
+/* fx-instacc round 9: the journal hand-off's bound image (win32_native.c restart_launch_image, the
+ * lpApplicationName runonce.exe passes; tests/host/win32/kernel_core_test.c starts it through the syscall) */
+static char launched_image[4][256];
+static int launch_bound(void *o,const char *image,const char *command)
+{assert(launches<4);snprintf(launched_image[launches],256,"%s",image);return launch(o,command);}
 static unsigned notices[8],notice_count;
 static void notice(void *o,unsigned kind,uint32_t pid,uint32_t flags){(void)o;(void)pid;(void)flags;if(notice_count<8)notices[notice_count++]=kind;}
 static void record(void *o,const char *event,uint32_t n){(void)o;char line[160];snprintf(line,sizeof(line),"%s value=%u",event,n);printf("[console] %s\n",line);log_line(NULL,line);}
@@ -264,11 +301,19 @@ static void session_cases(void)
     log_used=0;log_text[0]=0;boot();
     struct desk_restart_status st;assert(!desk_restart_journal_status(&j,&st)&&st.programs==3&&!desk_restart_journal_notice(&st));
     struct w32r_reply poll={.version=1};poll.disposition=st.programs?1:0;
-    struct desk_restart s={0};s.secured=1;uint64_t now=1000;desk_restart_idle_result(&s,&ops,&poll,now);
+    /* fx-instacc round 9: the evidence sequence of 76379d87's boot step: lines 2 and 3, then line 4 (the
+     * retirement of WININIT.INI as WININIT.BAK, refused there with error -13: REMOVE asked on /WINDOWS, a
+     * policy anchor) and the totals (there: applied=2 cancelled=1) */
+    assert(logged("[registry] restart wininit line=2 op=delete\n")&&logged("[registry] restart wininit line=3 op=rename\n"));
+    assert(logged("[registry] restart wininit line=4 op=retire\n")&&!logged("restart wininit line=4 result="));
+    assert(logged(" applied=3 held=0 cancelled=0 failed=0 deferred=0 programs=3 "));
+    struct desk_restart s={0};s.secured=1;s.launch_image=launch_bound;uint64_t now=1000;desk_restart_idle_result(&s,&ops,&poll,now);
     assert(s.boot_checked&&s.stage==1&&s.flags==2&&s.replay);
     for(unsigned i=0;i<4000&&s.stage;i++){now+=20;desk_restart_tick(&s,&ops,now);}
     assert(!s.stage&&!s.error);
     assert(launches==2&&!strcmp(launched[0],"C:\\WINDOWS\\TEMP\\ONCE.EXE")&&!strcmp(launched[1],"C:\\WINDOWS\\TEMP\\EX.EXE /S"));
+    /* the job 76379d87 handed (job 4: RunOnce "Cleanup"): command and bound image, as runonce.exe gets them */
+    assert(!strcmp(launched_image[0],"C:\\WINDOWS\\TEMP\\ONCE.EXE")&&!strcmp(launched_image[1],"C:\\WINDOWS\\TEMP\\EX.EXE"));
     assert(logged("[win32] restart begin flags=2\n")&&logged("[win32] restart complete handed=3\n")&&logged("[win32] restart complete value=0"));
     assert(!logged("restart begin result=")&&!logged("restart end result="));
     assert(!present("/WINDOWS/WININIT.INI")&&present("/WINDOWS/WININIT.BAK")&&holds("/WINDOWS/TEMP/FINAL.DAT","new")&&
@@ -406,7 +451,7 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);assert(argc==3&&strlen(argv[2])<sizeof(root)-80);
     snprintf(root,sizeof(root),"%s/c",argv[2]);assert(!mkdir(root,0700));
     if(!strcmp(argv[1],"engine")){
-        policy_cases();admission_cases();boot_and_replay_cases();replacement_cases();demotion_cases();bound_cases();
+        policy_cases();admission_cases();boot_and_replay_cases();replacement_cases();anchor_cases();demotion_cases();bound_cases();
         puts("fx-instacc restart journals engine: PASS");
     }else if(!strcmp(argv[1],"session")){
         session_cases();puts("fx-instacc restart journals session: PASS");

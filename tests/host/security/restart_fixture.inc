@@ -169,9 +169,30 @@ static uint32_t profile_owner(const char *path)
     unsigned u=0;if(sscanf(path,"/Windows/Profiles/u%08x",&u)==1||sscanf(path,"/WINDOWS/Profiles/u%08x",&u)==1)return u;
     return RW_UID_NONE;
 }
+/* fx-instacc round 9: policy anchors refuse REMOVE and RENAME to every
+ * account, administrators included (security_policy.c policy_check: "if
+ * (l->anchor && (access&(POLICY_REMOVE|POLICY_RENAME))) return -EACCES",
+ * before the administrator rule): the volume root (policy_root), every
+ * default rule of policy_init and its ancestors (policy_rule_add marks the
+ * whole prefix), and a profile root under Profiles (policy_child). The fake
+ * lacked this rule, so a REMOVE asked on /WINDOWS passed here and failed on
+ * the image (acc-installer-restart 76379d87, WININIT line 4 error -13). */
+static int anchored(const char *path)
+{
+    static const char *const anchors[]={"/","/WINDOWS","/WINDOWS/Profiles","/WINDOWS/Profiles/Default",
+        "/WINDOWS/Profiles/All Users","/System","/System/Security","/System/Services","/System/Drivers",
+        "/System/Registry","/System/Settings","/System/Settings/Hardware","/System/Settings/ShellLinks",
+        "/System/Logs","/System/Update","/System/Rollback","/Programs","/Programs/setup","/Program Files",
+        "/Documents","/Documents/Desktop","/CIUKILDR","/RECYCLER","/RECYCLED"};
+    for(unsigned i=0;i<sizeof(anchors)/sizeof(*anchors);i++)if(!strcasecmp(path,anchors[i]))return 1;
+    unsigned u=0;int end=-1;
+    if(!strncasecmp(path,"/WINDOWS/Profiles/",18)&&sscanf(path+18,"u%08x%n",&u,&end)==1&&end>0&&!path[18+end])return 1;
+    return 0;
+}
 static int decide(const char *path,const struct rb_identity *as,unsigned access)
 {
     if(!access)return 0;
+    if((access&(RW_ACCESS_REMOVE|RW_ACCESS_RENAME))&&anchored(path))return -EACCES;
     const char *leaf=strrchr(path,'/');leaf=leaf?leaf+1:path;
     int admin=0;for(unsigned i=0;i<as->group_count;i++)admin|=as->groups[i]==544;
     unsigned mutate=access&~(RW_ACCESS_READ|RW_ACCESS_EXEC|RW_ACCESS_TRAVERSE);

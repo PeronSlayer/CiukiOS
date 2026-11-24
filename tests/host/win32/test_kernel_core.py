@@ -91,6 +91,8 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
         # fx-instacc round 6 (third review, item 9): explicit lpApplicationName and the virtual COMMAND.COM.
         self.assertIn('PASS fx-instacc round 6 CreateProcess lpApplicationName',result.stdout)
+        # fx-instacc round 9: lpApplicationName through the syscall validator (acc-installer-restart 76379d87).
+        self.assertIn('PASS fx-instacc round 9 RunOnce hand-off',result.stdout)
         self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
         print(result.stdout,end='')
 

@@ -1018,3 +1018,117 @@ delete 5.
 
 No new syscall, operation, message, record or public header: `hive_reserved_fit`/`hive_reserved_move` are private to
 `apps/w32srv/hive.inc`; `wr_reserved_key` keeps its signature (`apps/w32srv/registry.h`).
+
+## Round 9 (lead, 2026-11-24 20:10): acc-installer-restart on the upd12u image
+
+Written 2026-11-24 20:04-20:50 CET. Evidence (read only): run `76379d87` of suite `acc-installers` on the canonical
+image sha256 `161aa55a…ee057` built from `1f26524ed` (clean manifest). Step `restart-processed` failed on
+`[console] [win32] restart runonce launch-failed value=87`; the second boot's step had already refused WININIT line 4
+(`restart wininit line=4 result=refused error=-13`, `restart boot jobs=6 applied=2 held=0 cancelled=1 failed=0
+deferred=0 programs=3 uncertain=0 waiting=0 kept=4`). Two independent defects, both first exercised on QEMU by this
+run (rounds 2-8 entered the integration only with `1f26524ed`).
+
+### Primary sources (beyond those of rounds 2-7)
+
+- Microsoft Learn, [CreateProcessA](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa)
+  (updated 2025-07-01), lpApplicationName: "The string can specify the full path and file name of the module to
+  execute or it can specify a partial name. In the case of a partial name, the function uses the current drive and
+  current directory to complete the specification. The function will not use the search path. This parameter must
+  include the file name extension; no default extension is assumed." and "The *lpApplicationName* parameter can be
+  NULL." A non-NULL application name is an ordinary call; ERROR_INVALID_PARAMETER is no answer to a valid one.
+- Wine 10.0 `dlls/kernelbase/process.c` `CreateProcessInternalW` lines 531-544 (`build/external/wine-10.0`): a
+  non-NULL `app_name` is used as given (an empty command line becomes `"\"%s\""` of it); only a NULL one goes through
+  `get_file_name`.
+- Wine 10.0 `programs/wineboot/wineboot.c` `wininit()` lines 1085-1137: the `[rename]` section is processed in order
+  (`NUL` deletes, any other key `MoveFileExW(value, str, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING)`), then
+  `MoveFileExW( L"wininit.ini", L"wininit.bak", MOVEFILE_REPLACE_EXISTING)`; `wmain` lines 1910-1925 run `wininit()`,
+  `pendingRename()`, `RunServicesOnce`, then HKLM `RunOnce` synchronously. Windows 98 Resource Kit, Msbatch.inf sample
+  (`build/rskt/wrkappd_3.htm`): Windows 98 Setup itself queues `wininit.ini,DIRNUL,,…` work for the restart.
+- In-tree kernel policy: `src/kernel/fs/security_policy.c` `policy_check` refuses REMOVE and RENAME of an anchored
+  object to every non-SYSTEM subject before the administrator rule (`if (l->anchor && (access&(POLICY_REMOVE|
+  POLICY_RENAME))) return -EACCES;`); `policy_rule_add` anchors every node of a default rule's path, `policy_root` the
+  volume root, `policy_child` gives a plain child `anchor=0`. `src/kernel/proc/posixpath.c` `remove_as_checked`
+  ("REMOVE on the child (labels inherit the parent's ownership, and anchors refuse removal)") and `rename_authorize`
+  (RENAME on the source, ADD on the destination's directory, REMOVE on a replaced destination): no right on the
+  source's directory is part of either.
+
+### Defect 1: lpApplicationName refused by the W32_PROCESS record validator (error 87)
+
+Chain on the image: the desktop's `restart_launch_worker` starts `/System/Win32/runonce.exe` (pid 10 in the log) with
+the handed command and `CIUKI_RUNONCE_IMAGE`; `runonce_client.c` calls `CreateProcessA(image, GetCommandLineA(), …,
+"C:\\WINDOWS", …)`; kernel32 sets `handle_flags` bit 5 (`W32_SPAWN_EXPLICIT_IMAGE`) for the non-NULL application
+name; the syscall entry (`syscall.c` `w32_dispatch_record`) runs `w32_record_validate`, whose
+`w32_spawn_map_invalid` accepted only bits 0-1 (bits 0-1 and 4 plus the map bytes with `W32_SPAWN_STD_MAP`; mask 0xec
+included bit 5) and returned -EINVAL; `k32_status(-22)` sets ERROR_INVALID_PARAMETER; runonce reports -87 and exits 1;
+the desktop records `launch-failed value=87` and acknowledges the job as failed (result 2: the broker cancels it).
+`w32_process_call` never ran.
+
+Introduced by `d54b507a7` (round 5, D9), which added bit 5 to kernel32 (`sdk/win32/kernel32/process.c`) and to
+`w32_process_call` but not to the validator written by fx-bc-ax8 (`6a1d6ff57`, 2026-11-11). The round 5/6 host tests
+called `w32_process_call` directly, past the validator, and an fx-bc-ax8 assertion still required 0x20 to be refused.
+Scope: every `CreateProcessA/W` with a non-NULL lpApplicationName on an image built from `d54b507a7` or later: both
+RunOnce children of this case, `is5boot`'s engine start (`sdk/win32/is5boot/main.c:247`), TAPI assisted telephony
+(`sdk/win32/tapi32/assisted.c:90`) and any application that names its image.
+
+Fix (`src/kernel/proc/win32/records.c`): bit 5 is accepted with and without the standard descriptor map; bits 2, 3,
+6 and 7 stay reserved (-EINVAL).
+
+Test (`tests/host/win32/kernel_core_test.c`, `PASS fx-instacc round 9 RunOnce hand-off`): the record kernel32 builds
+for runonce's call (the bound image as lpApplicationName, both the machine-Temp spelling and a layout-1 profile-Temp
+spelling; shellaudit's RunOnce value `Cleanup` = `C:\WINDOWS\TEMP\ONCE.EXE` verbatim as the command line;
+`C:\WINDOWS` as the current directory; an empty STARTUPINFO) goes through `w32_syscall`: the child starts, its
+command line is the value verbatim, its image path the bound spelling. With `1f26524ed`'s `records.c` the same test
+prints `status -22` and fails (kernel32: 87, the evidence). The validator matrix covers 3|bit 5 and bit 5|map
+(accepted) and bits 2, 3, 6, 7 with and without the map (refused); the fx-bc-ax8 assertion now uses 0x40.
+
+### Defect 2: WININIT.INI's retirement refused at the boot step (line 4, error -13)
+
+`shellaudit.exe` writes three lines (`[rename]`, `NUL=…\OLD.TMP`, `…\FINAL.DAT=…\NEW.TMP`); `stage_wininit` numbers
+the file's retirement (WININIT.INI -> WININIT.BAK) `number+1` = 4. The case requires that retirement (WININIT.BAK
+present, WININIT.INI absent), as Windows 9x's WININIT and Wine's `wininit()` do it: line 4's EACCES is a defect, not
+an expected refusal.
+
+Cause: the boot step's re-check `rebind_file` (round 4, `30f89bb2c`) asked `check_as(source, access 0,
+parent_access RW_ACCESS_REMOVE, MISSING)` for every file job: REMOVE on the source's directory. In the kernel's policy
+that is the right to remove the directory itself, and `/WINDOWS` (layout 1: the `Compat/Windows` rule) is an anchor:
+EACCES for every account, administrators included. Lines 2-3 (sources in the session's Temp) passed; the retirement
+was cancelled at every boot. `bind_file` asked the same for a produced source (an earlier line's result), at admission
+and at the boot step, so a line moving a file that an earlier line put directly in `/WINDOWS` (or at the volume root)
+was refused at admission. On the image the retained WININIT.INI was then counted as an unowned input (`journal status
+… inputs=1 flags=3`), with its retirement job CANCELLED, so the next restart would admit the same file again. The host
+passed because the fake kernel check (`tests/host/security/restart_fixture.inc` `decide`) had no anchor rule.
+
+Fix (`apps/registry/restart_work.c`): `rebind_file` checks the source's own right (REMOVE for DELETE/RMDIR, RENAME
+for RENAME/RETIRE) with MISSING (the kernel applies it when the source exists, as unlink and rename do), nothing on its
+directory; `bind_file` checks a produced source with the job's right on the object (it exists at the boot step) and
+ADD on its directory (the right that creates it there; a new child's label is its directory's, `policy_child`).
+Nothing is widened: the checks of an existing source at admission (object RENAME/REMOVE, pinned) and of the target
+(REMOVE on a replaced target, ADD on its directory) are unchanged and equal the kernel's own. The fake gains
+`anchored()` (policy_check's rule: root, every default rule path and its ancestors, profile roots).
+
+Tests (`tests/host/security/restart_work_test.c`): the session replica of acc-installer-restart now asserts the
+evidence sequence (line 2 delete, line 3 rename, line 4 retire, `applied=3 held=0 cancelled=0 failed=0 deferred=0
+programs=3`) and the bound images the desktop hands to runonce (`C:\WINDOWS\TEMP\ONCE.EXE`, `C:\WINDOWS\TEMP\EX.EXE`,
+the strings the kernel test drives through the syscall); with `1f26524ed`'s `restart_work.c` it prints the image's
+`restart wininit line=4 result=refused error=-13` and `restart boot jobs=6 applied=2 held=0 cancelled=1 failed=0
+deferred=0 programs=3 uncertain=0 waiting=0 kept=4` and fails. New engine case `anchor_cases` (`PASS anchored
+directory`): `NUL=C:\WINDOWS\OLD.DLL`, `C:\WINDOWS\A.TMP=C:\WINDOWS\TEMP\X.TMP`, `C:\WINDOWS\B.DAT=C:\WINDOWS\A.TMP`
+(a produced source in the anchor) and the retirement: admitted with nothing refused, all applied at the next boot;
+`/WINDOWS` itself still refused (REMOVE) to an administrator.
+
+### Records the rerun must show (acc-installer-restart)
+
+Second boot, in order: `[user N] [registry] restart wininit line=2 op=delete`, `… line=3 op=rename`,
+`… line=4 op=retire`, `[user N] [registry] restart boot jobs=6 applied=3 held=0 cancelled=0 failed=0 deferred=0
+programs=3 uncertain=0 waiting=0 kept=3 boot=2 error=0`; at logon `[console] [win32] restart journal status programs=3
+personal=0 held=0 uncertain=0 inputs=0 …`; `[user N] [win32] restart begin flags=2`; `restart hand uid=1000 job=4
+queue=1 handed=1`, runonce.exe started, `[win32] start pid=… exe=…ONCE.EXE ` (its spelling is the bound physical
+path), `restart done uid=1000 job=4 … result=finished launch-error=0 error=0`; the same for `EX.EXE` (job 5), job 6
+`consumed=1`; `[user N] [win32] restart complete handed=3` and `[console] [win32] restart complete value=0`. Absent:
+`restart runonce launch-failed value=`, `restart wininit line=4 result=`. Disk: FINAL.DAT, WININIT.BAK, child.done;
+no WININIT.INI, OLD.TMP, NEW.TMP.
+
+### Numbers
+
+No new syscall, operation, message, record or public header; `handle_flags` bit 5 was already declared in
+`src/kernel/include/ciuki/w32_core.h` (round 5). No kernel32 change: the Wine upper manifest is unaffected.
