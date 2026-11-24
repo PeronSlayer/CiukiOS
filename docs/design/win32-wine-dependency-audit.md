@@ -278,9 +278,9 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | msvcrt.dll | `0x748f0000` | 606,208 | 614,400 | 148 | 5 | 3 | `3a42be5a05f1d3c1` | reused, qualified (staged builtin) |
 | coml2.dll | `0x74990000` | 86,016 | 86,016 | 21 | 2 | 0 | `d7e3e361b7b3784f` | reused, qualified (staged builtin) |
 | shcore.dll | `0x749b0000` | 77,824 | 77,824 | 19 | 3 | 0 | `e788bf55ed1b05a7` | reused, qualified (staged builtin) |
-| dplayx.dll | `0x749d0000` | 204,800 | 204,800 | 50 | 2 | 6 | `74f7823ad8812309` | reused, qualified (staged builtin) |
+| dplayx.dll | `0x749d0000` | 225,280 | 225,280 | 55 | 2 | 6 | `e2497e08034e33ba` | reused, qualified (staged builtin) |
 | dplay.dll | `0x74a10000` | 24,576 | 24,576 | 6 | 1 | 3 | `ac6e6ce0d49511de` | reused, qualified (staged builtin) |
-| dpwsockx.dll | `0x74a20000` | 57,344 | 57,344 | 14 | 2 | 6 | `fbced0de59bf76fe` | reused, qualified (staged builtin) |
+| dpwsockx.dll | `0x74a20000` | 57,344 | 57,344 | 14 | 2 | 6 | `1acc4a10479642a0` | reused, qualified (staged builtin) |
 | oledlg.dll | `0x74a30000` | 196,608 | 196,608 | 48 | 2 | 199 | `55cc29b409d71f15` | reused, qualified (staged builtin) |
 | wininet.dll | `0x74a60000` | 430,080 | 430,080 | 105 | 2 | 201 | `b0e239b592369461` | build candidate, pending H1 |
 | actxprxy.dll | `0x74ad0000` | 188,416 | 188,416 | 46 | 3 | 25 | `749b32a19e02cae8` | reused, qualified (staged builtin) |
@@ -329,6 +329,10 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0046-serialui-msvcrt.patch` | `ef1e487ff1a09e3e` |
 | `0047-shell32-comdlg32-folder-options.patch` | `b6682626ee4d8199` |
 | `0049-shell32-profile-environment.patch` | `1b56167ff86a8af2` |
+| `0050-directplay-host-join.patch` | `c093dcdb8f32a208` |
+| `0051-directplay-delete-player.patch` | `1bdff1651173aaa9` |
+| `0052-directplay-group-messages.patch` | `d758c90d41de8f66` |
+| `0053-directplay-session-control.patch` | `531c03e2cf95fbec` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -493,37 +497,37 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 
 | DLL | H0 binding | H0 DllMain attach/detach (observed) | H1 outcome | H1 DllMain attach TRUE | H1 detach | Kernel records ENOSYS | w32srv requests |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
-| actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 14 | 0 |
-| advcrypt.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 16 | 0 |
-| bcrypt.dll | bound | 4/4 | loaded | 3/3 | 3 | 14 | 0 |
-| cabinet.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 14 | 0 |
-| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 36 | 44 |
-| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 36 | 44 |
-| coml2.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
+| actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| advcrypt.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 13 | 0 |
+| bcrypt.dll | bound | 4/4 | loaded | 4/4 | 4 | 11 | 0 |
+| cabinet.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
+| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 33 | 44 |
+| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 33 | 44 |
+| coml2.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | dplay.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
-| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 14 | 0 |
-| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 14 | 0 |
-| msi.dll | bound | 15/15 | loaded | 14/14 | 14 | 36 | 44 |
+| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
+| msi.dll | bound | 15/15 | loaded | 14/14 | 14 | 33 | 44 |
 | msimsg.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
-| msisip.dll | bound | 9/9 | loaded | 8/8 | 8 | 14 | 0 |
-| mspatcha.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| msvcrt.dll | bound | 2/2 | loaded | 1/1 | 1 | 14 | 0 |
-| odbccp32.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 14 | 0 |
-| oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 14 | 0 |
-| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 36 | 54 |
-| riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 14 | 8 |
-| riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 14 | 10 |
-| rpcrt4.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| rsaenh.dll | bound | 5/5 | loaded | 4/4 | 4 | 14 | 0 |
-| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 14 | 0 |
-| setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 16 | 0 |
-| shcore.dll | bound | 3/3 | loaded | 2/2 | 2 | 14 | 0 |
-| shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 14 | 0 |
-| shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 14 | 0 |
-| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 15 | 3 |
+| msisip.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| mspatcha.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| msvcrt.dll | bound | 2/2 | loaded | 2/2 | 2 | 11 | 0 |
+| odbccp32.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
+| oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 33 | 54 |
+| riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 8 |
+| riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 11 | 10 |
+| rpcrt4.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| rsaenh.dll | bound | 5/5 | loaded | 5/5 | 5 | 11 | 0 |
+| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
+| setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 13 | 0 |
+| shcore.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 11 | 0 |
+| shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 11 | 0 |
+| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 3 |
 
 ### Upstream conformance units on the H1 adapter (generated)
 
@@ -534,46 +538,46 @@ Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core ar
 | advapi32:crypt | completed | 50 | 27 | 4 | 27 | 0x00000002×4, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
 | comctl32:animate | timeout | - | - | - | 3 | - |
 | comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:datetime | completed | 149 | 102 | 2 | 102 | 0x00000002×25, 0x00000006×3, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
+| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×26, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:datetime | completed | 149 | 102 | 2 | 102 | 0x00000002×38, 0x00000006×3, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
 | comctl32:edit | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×28, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
-| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×44, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
-| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×23, 0x00000006×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
+| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×29, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×47, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×27, 0x00000006×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
 | comctl32:listbox | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×23, 0x00000006×2, 0x00000109×23, 0x0000010a×1, 0x00000200×1 |
+| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×41, 0x00000006×2, 0x00000109×23, 0x0000010a×1, 0x00000200×1 |
 | comctl32:misc | timeout | - | - | - | 42 | - |
-| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×25, 0x00000006×2, 0x00000109×26, 0x0000010a×9, 0x00000200×1 |
-| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×23, 0x00000006×160, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×27, 0x00000006×2, 0x00000109×26, 0x0000010a×9, 0x00000200×1 |
+| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×27, 0x00000006×160, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
 | comctl32:progress | timeout | - | - | - | 3 | - |
 | comctl32:propsheet | timeout | - | - | - | 5 | - |
 | comctl32:rebar | timeout | - | - | - | 16 | - |
 | comctl32:static | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×27, 0x00000006×3, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
-| comctl32:tab | crashed c0000005 | - | - | - | 3691 | 0x00000002×99, 0x00000006×2, 0x00000109×35, 0x0000010a×1, 0x00000200×2 |
-| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×24, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×30, 0x00000006×3, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tab | crashed c0000005 | - | - | - | 3691 | 0x00000002×243, 0x00000006×2, 0x00000109×35, 0x0000010a×1, 0x00000200×2 |
+| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×25, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
 | comctl32:tooltips | timeout | - | - | - | 6 | - |
-| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×23, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×23, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×35, 0x00000006×3, 0x00000109×33, 0x0000010a×1, 0x00000200×1 |
-| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×23, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×28, 0x00000006×2, 0x00000109×27, 0x0000010a×2, 0x00000200×1 |
+| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×25, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×47, 0x00000006×3, 0x00000109×33, 0x0000010a×1, 0x00000200×1 |
+| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×32, 0x00000006×2, 0x00000109×27, 0x0000010a×2, 0x00000200×1 |
 | comdlg32:printdlg | completed | 15 | 0 | 4 | 0 | 0x00000002×25, 0x00000006×2, 0x00000109×10, 0x0000010a×2, 0x00000200×1 |
-| ole32:compobj | crashed c0000005 | - | - | - | 35 | 0x00000002×4, 0x00000006×21, 0x0000000a×3, 0x00000100×4, 0x00000101×3, 0x00000109×17, 0x0000010a×1, 0x0000010b×1 |
-| ole32:ole2 | crashed c0000005 | - | - | - | 1 | 0x00000002×5, 0x00000006×2, 0x00000109×7, 0x0000010a×1 |
-| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×16, 0x00000006×18, 0x00000101×48, 0x00000109×31, 0x0000010a×1, 0x00000200×2 |
-| riched20:richole | crashed c0000005 | - | - | - | 2 | 0x00000002×4, 0x00000006×3, 0x00000109×4, 0x0000010a×1 |
-| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×50, 0x00000006×5, 0x00000109×64, 0x0000010a×2 |
+| ole32:compobj | crashed c0000005 | - | - | - | 35 | 0x00000002×27, 0x00000006×21, 0x0000000a×3, 0x00000100×4, 0x00000101×3, 0x00000109×17, 0x0000010a×1, 0x0000010b×1, 0x00000200×1 |
+| ole32:ole2 | crashed c0000005 | - | - | - | 1 | 0x00000002×6, 0x00000006×2, 0x00000109×7, 0x0000010a×1, 0x00000200×1 |
+| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×84, 0x00000006×18, 0x00000101×48, 0x00000109×31, 0x0000010a×1, 0x00000200×2 |
+| riched20:richole | crashed c0000005 | - | - | - | 2 | 0x00000002×6, 0x00000006×3, 0x00000109×4, 0x0000010a×1, 0x00000200×1 |
+| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×79, 0x00000006×5, 0x00000109×64, 0x0000010a×2, 0x00000200×1 |
 | rsaenh:rsaenh | completed | 257 | 240 | 6 | 240 | 0x00000002×4, 0x00000006×3, 0x00000109×3, 0x0000010a×2 |
 | serialui:confdlg | completed | 32 | 18 | 2 | 18 | 0x00000002×4, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
-| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×4, 0x00000006×3, 0x00000109×7, 0x0000010a×2 |
-| shell32:shelllink | crashed c0000005 | - | - | - | 22 | 0x00000002×4, 0x00000006×2, 0x00000100×2, 0x00000109×24, 0x0000010a×1 |
-| shell32:shellole | crashed c0000005 | - | - | - | 18 | 0x00000002×5, 0x00000006×3, 0x0000000a×2, 0x00000100×2, 0x00000101×4, 0x00000109×4, 0x0000010a×1 |
+| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×5, 0x00000006×3, 0x00000109×7, 0x0000010a×2, 0x00000200×1 |
+| shell32:shelllink | crashed c0000005 | - | - | - | 22 | 0x00000002×5, 0x00000006×2, 0x00000100×2, 0x00000109×24, 0x0000010a×1, 0x00000200×1 |
+| shell32:shellole | crashed c0000005 | - | - | - | 18 | 0x00000002×6, 0x00000006×3, 0x0000000a×2, 0x00000100×2, 0x00000101×4, 0x00000109×4, 0x0000010a×1, 0x00000200×1 |
 | shell32:shellpath | completed | 0 | 0 | 0 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
-| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×4, 0x00000006×4, 0x00000109×12, 0x0000010a×2 |
-| shell32:shlfileop | crashed c0000005 | - | - | - | 809 | 0x00000002×39, 0x00000006×7, 0x00000100×439, 0x00000109×4062, 0x0000010a×1, 0x00000200×1 |
-| shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×4, 0x00000006×3, 0x00000109×6, 0x0000010a×1 |
+| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×5, 0x00000006×4, 0x00000109×12, 0x0000010a×2, 0x00000200×1 |
+| shell32:shlfileop | crashed c0000005 | - | - | - | 809 | 0x00000002×61, 0x00000006×7, 0x00000100×439, 0x00000109×4062, 0x0000010a×1, 0x00000200×1 |
+| shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×5, 0x00000006×3, 0x00000109×6, 0x0000010a×1, 0x00000200×1 |
 | shell32:systray | timeout | - | - | - | 9 | - |
 
 Test-runtime stubs per program: advapi32: advapi32.dll!AddAuditAccessAceEx, advapi32.dll!AddMandatoryAce, advapi32.dll!ControlTraceA, advapi32.dll!ConvertSecurityDescriptorToStringSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorW, advapi32.dll!ConvertStringSidToSidA, advapi32.dll!CreateRestrictedToken, advapi32.dll!CreateWellKnownSid, advapi32.dll!EqualDomainSid, advapi32.dll!GetWindowsAccountDomainSid, advapi32.dll!IsWellKnownSid, advapi32.dll!LsaClose, advapi32.dll!LsaEnumerateAccountRights, advapi32.dll!LsaFreeMemory, advapi32.dll!LsaLookupNames2, advapi32.dll!LsaLookupPrivilegeName, advapi32.dll!LsaLookupSids, advapi32.dll!LsaOpenPolicy, advapi32.dll!LsaQueryInformationPolicy, advapi32.dll!PerfCreateInstance, advapi32.dll!PerfDeleteInstance, advapi32.dll!PerfSetCounterRefValue, advapi32.dll!PerfSetCounterSetInfo, advapi32.dll!PerfStartProvider, advapi32.dll!PerfStartProviderEx, advapi32.dll!PerfStopProvider, advapi32.dll!RegDeleteKeyExA, advapi32.dll!RegLoadAppKeyA, advapi32.dll!RegOpenCurrentUser, advapi32.dll!RegRenameKey, advapi32.dll!RegisterServiceCtrlHandlerExA, advapi32.dll!SetSecurityDescriptorControl, advapi32.dll!StartTraceA, kernel32.dll!GetProcessId, kernel32.dll!OpenThread, ntdll.dll!NtCreateFile, ntdll.dll!NtDeleteValueKey, ntdll.dll!NtDuplicateToken, ntdll.dll!NtEnumerateKey, ntdll.dll!NtEnumerateValueKey, ntdll.dll!NtQueryKey, ntdll.dll!NtQueryObject, ntdll.dll!NtQueryValueKey, ntdll.dll!NtSetSecurityObject, ntdll.dll!NtSetValueKey; comctl32: imm32.dll!ImmSetCompositionStringA, kernel32.dll!CreateActCtxA, kernel32.dll!FindActCtxSectionStringA, kernel32.dll!GetProcessId, uxtheme.dll!SetWindowTheme; comdlg32: kernel32.dll!GetProcessId; ole32: kernel32.dll!GetProcessId; riched20: kernel32.dll!GetProcessId; rsaenh: kernel32.dll!GetProcessId; serialui: kernel32.dll!GetProcessId; shell32: kernel32.dll!GetProcessId
@@ -585,7 +589,7 @@ Surface: the 100 MSVCRT functions the reused DLLs import.
 | Candidate | Bytes | Pages (model) | Surface covered | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Wine 10.0 `msvcrt.dll` PE | 606,208 file, 614,400 SizeOfImage | 153 (148 seed + 5 COW) | 100/100 | 1290 exported names, MSVCRT ABI |
-| CiukiOS newlib port (SDK `libc.a` `40bf2882ede5bc81`) | 105,046 text + 460 data | 27 | 83/100 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wcsupr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, _wtoi, wcscpy_s; no MSVCRT ABI |
+| CiukiOS newlib port (SDK `libc.a` `7193728138c9aab9`) | 105,046 text + 460 data | 27 | 83/100 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wcsupr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, _wtoi, wcscpy_s; no MSVCRT ABI |
 
 Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK ELF with every covered surface function referenced, --gc-sections, minus an empty program; MSVCRT ABI glue (FILE/_iob layout, _errno, locale, SEH/C++ EH, startup) not included.
 
@@ -594,11 +598,11 @@ Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK EL
 | Figure | f5-20C build | f5-14B build |
 | --- | ---: | ---: |
 | Reused DLLs | 31 | 16 |
-| File bytes | 12,079,104 | 15,343,616 |
-| SizeOfImage | 12,222,464 | 15,486,976 |
-| Shared seed pages | 2949 (12,079,104 bytes) | 3746 |
+| File bytes | 12,099,584 | 15,343,616 |
+| SizeOfImage | 12,242,944 | 15,486,976 |
+| Shared seed pages | 2954 (12,099,584 bytes) | 3746 |
 | Private COW commitment pages | 106 | 77 |
-| Startup committed pages (model) | 3055 | 3823 |
+| Startup committed pages (model) | 3060 | 3823 |
 | Contract installer budget (P2+P4) | 14,680,064 | 14,680,064 |
 | SizeOfImage within budget | yes | no |
 | SHELL32 SizeOfImage | 3,293,184 | 9,363,456 |
