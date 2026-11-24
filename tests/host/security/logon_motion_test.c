@@ -116,8 +116,8 @@ static int script_call(void *ctx, unsigned service, uint32_t op, const void *bod
     assert(!lgn_state_encode(&state, reply, cap)); *used = LGN_UI_STATE_BYTES; return 0;
 }
 static const struct lui_host test_host = {NULL, test_ms, script_call, NULL, test_us, NULL, NULL};
-/* fx-logonframe: the production poll's two halves (ui_main.c poll_send,
- * poll_collect) against the same scripted LOGON: the reply exists once
+/* fx-logonframe: the production poll's two halves (ui_main.c async_send,
+ * async_collect) against the same scripted LOGON: the reply exists once
  * LOGON is out of its launch; until then collect answers -EAGAIN. */
 static int async_sent;
 static unsigned async_sends, async_waits;   /* requests sent; collects that had to wait */
@@ -134,7 +134,8 @@ static int script_collect(void *ctx, void *reply, size_t cap, size_t *used, int 
     if (clock_us_now < logon_busy_until && !wait) return -EAGAIN;
     if (wait) async_waits++;
     async_sent = 0;
-    return script_call(NULL, LGN_SERVICE_LOGON, LGN_OP_UI_STATE, NULL, 0, reply, cap, used, status);
+    assert(cap >= LGN_UI_STATE_BYTES);
+    return script_call(NULL, LGN_SERVICE_LOGON, LGN_OP_UI_STATE, NULL, 0, reply, LGN_UI_STATE_BYTES, used, status);
 }
 static const struct lui_host async_host = {NULL, test_ms, script_call, NULL, test_us, script_send, script_collect};
 
@@ -170,6 +171,216 @@ static uint64_t field_u(const char *line, const char *key)
 }
 /* The view painted directly (no dissolve) equals the shown image. */
 static int shown_is_design(void) { return !memcmp(frame.shown, frame.design, sizeof(frame.shown)); }
+
+/* ---- fx-logonframe round 2 ------------------------------------------------
+ * The production LOGON_UI host (ui_main.c: host, call, async_send,
+ * async_collect, logon_link) against a scripted CSC1 LOGON behind the
+ * kernel's service-exchange admission:
+ *  - slots_busy_until: every CIUKI_SECURITY_SERVICE_PENDING_MAX exchange is
+ *    taken, a request's first fragment is refused with -EAGAIN
+ *    (src/kernel/proc/channel.c);
+ *  - busy_ms: LOGON is inside a synchronous SESSION_CREATE/LAUNCH, every
+ *    reply is ready busy_ms after its request arrived;
+ *  - restart: LOGON exits with a request outstanding (the link ends).
+ * wait() advances the scripted clock, so a tick that waits shows up as time
+ * spent inside it. */
+static struct {
+    uint64_t slots_busy_until, ready_ms, busy_ms;
+    int pending, restart, refusals;
+    uint32_t endpoint_generation, op, command, connects, closes, waits;
+    uint64_t id;
+    uint32_t mode, message, state_generation;
+    char log[512];
+} F;
+static int fsys_security(void *ctx, struct ciuki_security_args *a, const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes)
+{
+    (void)ctx; (void)in_bytes;
+    assert(a->operation == CIUKI_SECURITY_SERVICE_CONNECT && out_bytes == 64);
+    const struct ciuki_security_link *l = in;
+    struct ciuki_security_link *o = out;
+    memset(o, 0, sizeof(*o));
+    o->version = 1; o->size = 64; o->service = l->service; o->endpoint_fd = 7; o->endpoint_generation = ++F.endpoint_generation;
+    o->server_role = o->peer_role = LGN_ROLE_LOGON; o->peer_pid = 5; o->service_generation = 1;
+    F.connects++;
+    return 0;
+}
+static uint32_t frd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void fwr32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static int fsys_send(void *ctx, int fd, const struct ciuki_message *m)
+{
+    (void)ctx; assert(fd == 7);
+    uint64_t now = clock_us_now / 1000;
+    if (now < F.slots_busy_until) { F.refusals++; return -EAGAIN; }
+    const uint8_t *h = m->data;
+    assert(!F.pending && frd32(h + 32) == F.endpoint_generation && frd32(h + 56) == 0 && frd32(h + 36) == frd32(h + 52));
+    F.op = frd32(h + 16); F.id = frd32(h + 24) | (uint64_t)frd32(h + 28) << 32;
+    F.command = F.op == LGN_OP_UI_STATE ? frd32(h + 64 + 4) : 0;
+    F.pending = 1; F.ready_ms = now + F.busy_ms;
+    const char *name = F.op == LGN_OP_ENROLL_SOURCE ? "SOURCE" : F.command == LGN_CMD_QUERY ? "QUERY" :
+        F.command == LGN_CMD_ACKNOWLEDGE ? "ACK" : F.command == LGN_CMD_POWER_PRESENTED ? "PRESENTED" : "OTHER";
+    size_t n = strlen(F.log); snprintf(F.log + n, sizeof(F.log) - n, "%s%s", n ? "," : "", name);
+    return 0;
+}
+static int fsys_recv(void *ctx, int fd, struct ciuki_message *m)
+{
+    (void)ctx; assert(fd == 7);
+    if (F.restart && F.pending) { F.restart = 0; F.pending = 0; return 0; }   /* LOGON exited: the link ends */
+    if (!F.pending || clock_us_now / 1000 < F.ready_ms) return -EAGAIN;
+    F.pending = 0;
+    memset(m, 0, sizeof(*m)); uint8_t *h = m->data, body[LGN_UI_STATE_BYTES]; size_t n = 0;
+    if (F.command == LGN_CMD_ACKNOWLEDGE) F.message = LGN_MSG_NONE;
+    if (F.op == LGN_OP_ENROLL_SOURCE) {
+        struct lgn_source src; memset(&src, 0, sizeof(src));
+        assert(!lgn_source_encode(&src, body, sizeof(body), &n));
+    } else {
+        struct lgn_state st = {.mode = F.mode, .console = 2, .message = F.message, .generation = F.state_generation};
+        assert(!lgn_state_encode(&st, body, sizeof(body))); n = LGN_UI_STATE_BYTES;
+    }
+    fwr32(h, 0x31435343u); fwr32(h + 4, 1); fwr32(h + 8, 64); fwr32(h + 12, LGN_SERVICE_LOGON); fwr32(h + 16, F.op);
+    fwr32(h + 20, 2); fwr32(h + 24, (uint32_t)F.id); fwr32(h + 28, (uint32_t)(F.id >> 32)); fwr32(h + 32, F.endpoint_generation);
+    fwr32(h + 36, (uint32_t)n); fwr32(h + 52, (uint32_t)n);
+    memcpy(h + 64, body, n); m->length = (uint32_t)(64 + n);
+    return 1;
+}
+static int fsys_wait(void *ctx, int fd, unsigned ms)
+{
+    (void)ctx; F.waits++;
+    uint64_t now = clock_us_now / 1000, until = now + ms;
+    if (fd >= 0 && F.pending && F.ready_ms < until) until = F.ready_ms;
+    if (fd < 0 && F.slots_busy_until > now && F.slots_busy_until < until) until = F.slots_busy_until;
+    clock_us_now = (until > now ? until : now + 1) * 1000;
+    return fd >= 0 && F.pending && clock_us_now / 1000 >= F.ready_ms ? 1 : 0;
+}
+static int fsys_close(void *ctx, int fd) { (void)ctx; (void)fd; F.closes++; F.pending = 0; return 0; }
+static const struct lgn_client_sys fsys = {NULL, fsys_security, fsys_send, fsys_recv, fsys_wait, fsys_close, test_ms};
+static struct lui au;
+static uint64_t au_tick_max_us;   /* the longest time spent inside one LOGON_UI tick or present */
+static void au_tick(void)
+{
+    uint64_t t0 = clock_us_now;
+    lui_tick(&au);
+    if (clock_us_now - t0 > au_tick_max_us) au_tick_max_us = clock_us_now - t0;
+    clock_us_now += LUI_MOTION_FRAME_US;
+}
+static void au_presented(int error)
+{
+    uint64_t t0 = clock_us_now;
+    lui_presented(&au, error);
+    if (clock_us_now - t0 > au_tick_max_us) au_tick_max_us = clock_us_now - t0;
+}
+static void au_ticks_until(int (*done)(void), unsigned limit)
+{
+    for (unsigned i = 0; i < limit && !done(); i++) au_tick();
+}
+static int au_locked_acked(void) { return au.state_valid && au.state.mode == LGN_MODE_LOCKED && !strcmp(F.log, "QUERY,ACK,QUERY") && !F.pending; }
+/* The outstanding request answered now and collected: the next phase
+ * starts with the link idle. */
+static void au_settle(void)
+{
+    for (unsigned i = 0; i < 8 && (F.pending || au.query_pending); i++) { F.ready_ms = 0; F.slots_busy_until = 0; au_tick(); }
+    CHECK(!F.pending && !au.query_pending);
+}
+static int au_power_reported(void) { return au.power_presented_generation == 5; }
+static int au_state_hidden(void) { return au.state_valid && au.state.mode == LGN_MODE_HIDDEN; }
+static int au_poll_reply(void) { return au.state_valid && au.state.mode == LGN_MODE_LOADING && !F.pending; }
+static int round2_test(void)
+{
+    int before = failures;
+    lgn_client_init(&logon_link, &fsys, LGN_SERVICE_LOGON, LGN_ROLE_LOGON);
+    clock_us_now = 90000000;
+    lui_init(&au, &host, NULL, 0);
+    memset(&F, 0, sizeof(F));
+
+    /* P1 (2): a one-shot notice. The poll's answer carries "A system service
+     * restarted"; its ACKNOWLEDGE goes out on a later tick, after that reply
+     * and before the next poll, while LOGON takes 400 ms per request. */
+    F.busy_ms = 400; F.mode = LGN_MODE_LOCKED; F.message = LGN_MSG_SERVICE_RESTART; F.state_generation = 1;
+    au_tick_max_us = 0;
+    au_ticks_until(au_locked_acked, 200);
+    uint64_t ack_us = au_tick_max_us; unsigned ack_waits = F.waits;
+    CHECK(au_locked_acked() && strstr(au.status, "system service restarted"));
+    CHECK(ack_us == 0 && ack_waits == 0);
+    printf("round 2 ACKNOWLEDGE: requests %s, longest tick %.1f ms, waits %u\n", F.log, ack_us / 1000.0, ack_waits);
+
+    /* P1 (2): entering enrollment. ENROLL_SOURCE is sent after the state that
+     * entered it; "Please wait" shows until its reply. */
+    F.log[0] = 0; F.waits = 0; au_tick_max_us = 0;
+    F.mode = LGN_MODE_ENROLL; F.message = LGN_MSG_NONE; F.state_generation = 2; au.next_query = 0;
+    int waiting_seen = 0;
+    for (unsigned i = 0; i < 200 && !au.source_valid; i++) {
+        au_tick();
+        if (au.state_valid && au.state.mode == LGN_MODE_ENROLL && !au.source_valid) waiting_seen = 1;
+    }
+    uint64_t source_us = au_tick_max_us; unsigned source_waits = F.waits;
+    CHECK(au.source_valid && au.view == LUI_VIEW_ENROLL_PLAN && waiting_seen && !strncmp(F.log, "QUERY,SOURCE", 12));
+    CHECK(source_us == 0 && source_waits == 0);
+    printf("round 2 ENROLL_SOURCE: requests %s, longest tick %.1f ms, waits %u\n", F.log, source_us / 1000.0, source_waits);
+
+    /* P1 (2): the shutdown screen. POWER_PRESENTED only after a successful
+     * present, once per generation, never inside the present or a tick. */
+    F.mode = LGN_MODE_POWER; F.state_generation = 5; au.next_query = 0;
+    for (unsigned i = 0; i < 200 && !(au.state_valid && au.state.mode == LGN_MODE_POWER && !F.pending); i++) au_tick();
+    CHECK(au.state.mode == LGN_MODE_POWER);
+    F.log[0] = 0; F.waits = 0; au_tick_max_us = 0;
+    au_presented(-EIO);   /* a failed present: nothing is reported */
+    for (unsigned i = 0; i < 40; i++) au_tick();
+    CHECK(!strstr(F.log, "PRESENTED") && au.power_presented_generation != 5);
+    for (unsigned i = 0; i < 200 && !au_power_reported(); i++) { au_presented(0); au_tick(); }
+    for (unsigned i = 0; i < 40; i++) { au_presented(0); au_tick(); }
+    uint64_t power_us = au_tick_max_us; unsigned power_waits = F.waits;
+    const char *p = strstr(F.log, "PRESENTED");
+    CHECK(au_power_reported() && p && !strstr(p + 1, "PRESENTED"));
+    CHECK(power_us == 0 && power_waits == 0);
+    printf("round 2 POWER_PRESENTED: requests %s, longest tick or present %.1f ms, waits %u\n", F.log, power_us / 1000.0, power_waits);
+
+    /* P1 (1): backpressure. Every service exchange is taken for 300 ms; the
+     * poll is refused at once and sent again on later ticks. */
+    au_settle();
+    F.log[0] = 0; F.waits = 0; F.refusals = 0; au_tick_max_us = 0; F.busy_ms = 0;
+    F.mode = LGN_MODE_LOADING; F.state_generation = 6; au.next_query = 0;
+    F.slots_busy_until = clock_us_now / 1000 + 300;
+    uint64_t slots_free = F.slots_busy_until;
+    au_ticks_until(au_poll_reply, 200);
+    uint64_t bp_us = au_tick_max_us; unsigned bp_waits = F.waits, bp_refusals = (unsigned)F.refusals;
+    CHECK(au_poll_reply() && clock_us_now / 1000 >= slots_free && bp_refusals >= 10);
+    CHECK(bp_us == 0 && bp_waits == 0);
+    printf("round 2 backpressure: %u refused sends over 300 ms, longest tick %.1f ms, waits %u\n", bp_refusals, bp_us / 1000.0, bp_waits);
+
+    /* P1 (1): reconnect. LOGON restarts with the poll outstanding and every
+     * exchange is taken when the link is reconnected: the resend is posted
+     * on later ticks, on the new endpoint. */
+    au_settle();
+    F.log[0] = 0; F.waits = 0; F.refusals = 0; au_tick_max_us = 0; F.busy_ms = 100;
+    uint32_t connects = F.connects;
+    F.mode = LGN_MODE_HIDDEN; F.state_generation = 7; au.next_query = 0;
+    au_tick();   /* the poll is out */
+    CHECK(F.pending);
+    F.restart = 1; F.slots_busy_until = clock_us_now / 1000 + 200;
+    au_ticks_until(au_state_hidden, 200);
+    uint64_t rc_us = au_tick_max_us; unsigned rc_waits = F.waits, rc_refusals = (unsigned)F.refusals;
+    CHECK(au_state_hidden() && F.connects == connects + 1 && rc_refusals >= 5 && !strcmp(F.log, "QUERY,QUERY"));
+    CHECK(rc_us == 0 && rc_waits == 0);
+    printf("round 2 reconnect: %u refused resends, requests %s, longest tick %.1f ms, waits %u\n", rc_refusals, F.log, rc_us / 1000.0, rc_waits);
+
+    /* Synchronous callers keep their waiting retries (an action already
+     * waits for LOGON, as a Winlogon SAS dispatch does). */
+    au_settle();
+    F.log[0] = 0; F.waits = 0; F.busy_ms = 0;
+    F.slots_busy_until = clock_us_now / 1000 + 20;
+    uint64_t sync_free = F.slots_busy_until;
+    struct lgn_ui_command c = {LGN_CMD_QUERY, 0, 0};
+    uint8_t body[LGN_UI_COMMAND_BYTES], reply[LGN_UI_STATE_BYTES]; size_t used = 0; int status = 0;
+    CHECK(!lgn_ui_command_encode(&c, body, sizeof(body)));
+    uint64_t t0 = clock_us_now;
+    int e = call(NULL, LGN_SERVICE_LOGON, LGN_OP_UI_STATE, body, sizeof(body), reply, sizeof(reply), &used, &status);
+    CHECK(!e && !status && used == LGN_UI_STATE_BYTES && F.waits > 0 && clock_us_now / 1000 >= sync_free);
+    printf("round 2 synchronous call under backpressure: %u waits, %.1f ms\n", F.waits, (clock_us_now - t0) / 1000.0);
+    lgn_client_close(&logon_link);
+    int ok = failures == before;
+    printf("fx-logonframe round 2: no LOGON_UI tick or present waited (ACKNOWLEDGE, ENROLL_SOURCE, POWER_PRESENTED, "
+           "backpressure, reconnect) %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
 
 int main(void)
 {
@@ -491,6 +702,7 @@ int main(void)
      * for the pointer and the loop (16.7 ms budget, 12 ms bound). */
     CHECK(model_max_us > 0 && model_max_us <= 12000);
     printf("T23 model: largest dissolve frame %.1f ms (budget 16.7 ms)\n", model_max_us / 1000.0);
+    (void)round2_test();   /* fx-logonframe round 2 */
     printf("logon motion: %s checks=%d failures=%d\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

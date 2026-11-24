@@ -107,13 +107,14 @@ void lui_init(struct lui *u, const struct lui_host *h, const uint32_t *portrait,
     u->state.mode=LGN_MODE_STARTING;
     u->clock_minute=-1;
 }
-static void poll_finish(struct lui *u, int wait);
+static void async_drain(struct lui *u);
 static int logon_call(struct lui *u, uint32_t op, const void *body, size_t n, void *reply, size_t cap, size_t *used)
 {
     /* fx-logonframe: the link carries one request at a time; an action's
-     * request first takes the state poll's reply (the action already waits
-     * for LOGON, as every Winlogon SAS dispatch does). */
-    if (u->query_pending) poll_finish(u,1);
+     * request first takes the outstanding asynchronous reply and runs the
+     * queued follow-ups in order (the action already waits for LOGON, as
+     * every Winlogon SAS dispatch does). */
+    async_drain(u);
     int frame=0;
     uint64_t begin=us_of(u);
     int e=u->host->call(u->host->ctx,LGN_SERVICE_LOGON,op,body,n,reply,cap,used,&frame);
@@ -201,6 +202,7 @@ static const char *message_text(uint32_t m)
     }
 }
 static void enroll_refresh(struct lui *u);   /* sec-user-04 */
+static void follow(struct lui *u, int kind, uint64_t generation);   /* fx-logonframe round 2 */
 static void enter_mode(struct lui *u, uint32_t mode)
 {
     u->caret_next=0;u->caret_on=1;
@@ -210,7 +212,9 @@ static void enter_mode(struct lui *u, uint32_t mode)
     case LGN_MODE_LOCKED: u->view=LUI_VIEW_PASSWORD; u->focus=0; break;
     case LGN_MODE_SECURITY: u->view=LUI_VIEW_MENU; break;
     case LGN_MODE_UNAVAILABLE: u->view=LUI_VIEW_LIST; break;
-    case LGN_MODE_ENROLL: u->first_admin=-1; memset(u->labels,0,sizeof(u->labels)); enroll_refresh(u); break; /* sec-user-04 */
+    case LGN_MODE_ENROLL:   /* sec-user-04; fx-logonframe round 2: the source arrives on a later tick ("Please wait...") */
+        u->first_admin=-1; memset(u->labels,0,sizeof(u->labels)); u->source_valid=0; u->view=LUI_VIEW_ENROLL_PLAN;
+        follow(u,LUI_ASYNC_SOURCE,0); break;
     default: break;
     }
 }
@@ -283,7 +287,7 @@ static int state_apply(struct lui *u, uint32_t command, int e, const uint8_t *re
          * one-shot notices; recursively acknowledging a retained notice
          * would keep receiving that same notice forever. */
         if (command!=LGN_CMD_ACKNOWLEDGE && (st.message<LGN_MSG_RO_DISK || st.message>LGN_MSG_RO_LAST))
-            (void)query(u,LGN_CMD_ACKNOWLEDGE);
+            follow(u,LUI_ASYNC_ACK,0);   /* fx-logonframe round 2: sent on a later tick, before the next poll */
     }
     return 0;
 }
@@ -295,7 +299,64 @@ void lui_wake(struct lui *u) { u->next_query=0; u->dirty=1; }
  * ~470 ms on the T23), and a blocking poll held one "Please wait" dissolve
  * frame for that long (upd12q-upd12t: frame_max_us 470000-487000). Windows
  * keeps a UI thread off cross-process waits (PostMessage, not SendMessage)
- * and MSGINA's status screen paints while Winlogon starts the shell. */
+ * and MSGINA's status screen paints while Winlogon starts the shell.
+ *
+ * Round 2: the requests the view makes by itself (ACKNOWLEDGE of a one-shot
+ * notice, ENROLL_SOURCE on entering enrollment, POWER_PRESENTED after the
+ * shutdown screen was presented) travel the same way. They queue behind the
+ * outstanding request and go out one per link in the order they arose,
+ * before the next poll; a send the kernel refuses for backpressure (-EAGAIN)
+ * stays at the head of the queue for the next tick. Without the host's
+ * send/collect they are synchronous calls, as before. */
+static int async_host(const struct lui *u) { return u->host->send && u->host->collect; }
+static void enroll_apply(struct lui *u, int e, const uint8_t *reply, size_t used);
+/* LOGON took the report: the state it answered with counts as reported (as
+ * before round 2), so one power screen is reported once. */
+static void power_presented_apply(struct lui *u, int e, const uint8_t *reply, size_t used)
+{
+    if (!state_apply(u,LGN_CMD_POWER_PRESENTED,e,reply,used)) u->power_presented_generation=u->state.generation;
+}
+/* A POWER_PRESENTED still owed: the presented power screen is still LOGON's
+ * current state (a newer generation is reported after its own present). */
+static int power_due(const struct lui *u, uint64_t generation)
+{
+    return u->state_valid && u->state.mode==LGN_MODE_POWER &&
+        !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN)) &&
+        u->state.generation==generation && u->power_presented_generation!=generation;
+}
+static int run_sync(struct lui *u, int kind, uint64_t generation)
+{
+    if (kind==LUI_ASYNC_ACK) return query(u,LGN_CMD_ACKNOWLEDGE);
+    if (kind==LUI_ASYNC_SOURCE) { if (u->state_valid && u->state.mode==LGN_MODE_ENROLL) enroll_refresh(u); return 0; }
+    if (kind==LUI_ASYNC_POWER && power_due(u,generation)) {
+        int e=query(u,LGN_CMD_POWER_PRESENTED);
+        if (!e) u->power_presented_generation=u->state.generation;
+        return e;
+    }
+    return 0;
+}
+static void follow(struct lui *u, int kind, uint64_t generation)
+{
+    if (!async_host(u)) { (void)run_sync(u,kind,generation); return; }
+    for (unsigned i=0;i<u->follow_count;i++)
+        if (u->follow[i]==kind) {   /* one of each kind waits; a newer present renews the power report */
+            if (kind==LUI_ASYNC_POWER) u->follow_generation=generation;
+            return;
+        }
+    if (u->query_pending==kind && (kind!=LUI_ASYNC_POWER || u->query_generation==generation)) return;   /* already out */
+    if (u->follow_count>=sizeof(u->follow)) return;
+    u->follow[u->follow_count++]=(uint8_t)kind;
+    if (kind==LUI_ASYNC_POWER) u->follow_generation=generation;
+}
+static void async_complete(struct lui *u, int kind, int e, const uint8_t *reply, size_t used)
+{
+    if (kind==LUI_ASYNC_POLL) (void)state_apply(u,LGN_CMD_QUERY,e,reply,used);
+    else if (kind==LUI_ASYNC_ACK) (void)state_apply(u,LGN_CMD_ACKNOWLEDGE,e,reply,used);
+    else if (kind==LUI_ASYNC_POWER) power_presented_apply(u,e,reply,used);
+    else if (kind==LUI_ASYNC_SOURCE && u->state_valid && u->state.mode==LGN_MODE_ENROLL) {
+        enroll_apply(u,e,reply,used); u->laid=0; u->dirty=1;
+    }
+}
 static void poll_finish(struct lui *u, int wait)
 {
     if (!u->query_pending) return;
@@ -304,25 +365,69 @@ static void poll_finish(struct lui *u, int wait)
     int e=u->host->collect(u->host->ctx,u->query_reply,sizeof(u->query_reply),&used,&frame,wait);
     u->cost.query_us+=us_of(u)-begin;
     if (e==-EAGAIN && !wait) return;
-    u->query_pending=0;
+    int kind=u->query_pending;
+    u->query_pending=LUI_ASYNC_NONE;
     int again=!u->next_query;   /* woken while the request was out: poll once more at once */
-    (void)state_apply(u,LGN_CMD_QUERY,e ? e : frame,u->query_reply,used);
+    async_complete(u,kind,e ? e : frame,u->query_reply,used);
     lgn_wipe(u->query_reply,sizeof(u->query_reply));
     if (again) u->next_query=0;
 }
-static void poll_start(struct lui *u)
+/* Sends kind's request: 0 sent (query_pending set), -EAGAIN refused for
+ * backpressure (nothing sent), 1 no longer owed, else -errno. */
+static int async_send(struct lui *u, int kind, uint64_t generation)
 {
-    if (!u->host->send || !u->host->collect) { (void)query(u,LGN_CMD_QUERY); return; }
     struct lgn_ui_command c={LGN_CMD_QUERY,0,0};
     uint8_t body[LGN_UI_COMMAND_BYTES];
-    if (lgn_ui_command_encode(&c,body,sizeof(body))) return;
+    uint32_t op=LGN_OP_UI_STATE;
+    size_t n=sizeof(body);
+    if (kind==LUI_ASYNC_ACK) c.command=LGN_CMD_ACKNOWLEDGE;
+    else if (kind==LUI_ASYNC_POWER) {
+        if (!power_due(u,generation)) return 1;
+        c.command=LGN_CMD_POWER_PRESENTED; c.console=u->state.console;
+    } else if (kind==LUI_ASYNC_SOURCE) {
+        if (!u->state_valid || u->state.mode!=LGN_MODE_ENROLL) return 1;
+        op=LGN_OP_ENROLL_SOURCE; n=0;
+    }
+    if (n && lgn_ui_command_encode(&c,body,sizeof(body))) return -EINVAL;
     uint64_t begin=us_of(u);
-    int e=u->host->send(u->host->ctx,LGN_OP_UI_STATE,body,sizeof(body));
+    int e=u->host->send(u->host->ctx,op,n ? body : NULL,n);
     u->cost.query_us+=us_of(u)-begin; u->cost.queries++;
+    if (!e) { u->query_pending=kind; u->query_generation=generation; }
+    return e;
+}
+/* The next queued follow-up, else the periodic poll when it is due. */
+static void async_next(struct lui *u)
+{
+    while (!u->query_pending && u->follow_count) {
+        int kind=u->follow[0];
+        uint64_t generation=u->follow_generation;
+        int e=async_send(u,kind,generation);
+        if (e==-EAGAIN) return;   /* backpressure: the head goes out on a later tick */
+        memmove(u->follow,u->follow+1,--u->follow_count);
+        if (e<0) async_complete(u,kind,e,NULL,0);
+    }
+    if (u->query_pending || u->follow_count || u->busy || now_of(u)<u->next_query) return;
+    if (!async_host(u)) { (void)query(u,LGN_CMD_QUERY); return; }
+    int e=async_send(u,LUI_ASYNC_POLL,0);
+    if (e==-EAGAIN) return;   /* backpressure: next_query stays due, the next tick sends it */
     if (e) { (void)state_apply(u,LGN_CMD_QUERY,e,NULL,0); return; }
-    u->query_pending=1;
     u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);   /* the reply sets the cadence */
-    poll_finish(u,0);   /* an answer already there is taken in this step */
+}
+/* Before a synchronous LOGON request: the outstanding reply is taken and the
+ * queued follow-ups run, in order, as synchronous calls. */
+static void async_drain(struct lui *u)
+{
+    static int draining;
+    if (draining) return;
+    draining=1;
+    poll_finish(u,1);
+    while (u->follow_count) {
+        int kind=u->follow[0];
+        uint64_t generation=u->follow_generation;
+        memmove(u->follow,u->follow+1,--u->follow_count);
+        (void)run_sync(u,kind,generation);
+    }
+    draining=0;
 }
 static const struct lui_text *marquee(const struct lui *u)
 {
@@ -345,12 +450,13 @@ void lui_tick(struct lui *u)
                      &u->caret_on,&u->caret_next))invalidate(u,caret);   /* fx-logonui: the caret's pixels only */
     clock_tick(u);
     poll_finish(u,0);   /* fx-logonframe */
-    if (!u->busy && !u->query_pending && now_of(u)>=u->next_query) poll_start(u);
+    async_next(u);
+    poll_finish(u,0);   /* an answer already there is taken in this step */
     if (u->state_valid && u->state.mode==LGN_MODE_WELCOME && !u->list_valid && now>=u->retry_until) {
         list(u); if (!u->list_valid) u->retry_until=now+1000;
     }
     if (u->state_valid && u->state.mode==LGN_MODE_ENROLL && !u->source_valid && !u->busy && now>=u->retry_until) {
-        enroll_refresh(u); if (!u->source_valid) u->retry_until=now+1000;   /* sec-user-04 */
+        follow(u,LUI_ASYNC_SOURCE,0); if (!u->source_valid) u->retry_until=now+1000;   /* sec-user-04; fx-logonframe round 2 */
     }
 }
 
@@ -474,6 +580,12 @@ static void enroll_refresh(struct lui *u)
 {
     uint8_t reply[LGN_SOURCE_BYTES(LGN_SOURCE_MAX)]; size_t used=0;
     int e=logon_call(u,LGN_OP_ENROLL_SOURCE,NULL,0,reply,sizeof(reply),&used);
+    enroll_apply(u,e,reply,used);
+}
+/* fx-logonframe round 2: the ENROLL_SOURCE answer, from a synchronous call
+ * or collected on a later tick. */
+static void enroll_apply(struct lui *u, int e, const uint8_t *reply, size_t used)
+{
     u->source_valid=!e && !lgn_source_decode(&u->source,reply,used);
     if (!u->source_valid) { u->view=LUI_VIEW_ENROLL_PLAN; status(u,_("The account service is not ready. Try again in a moment.")); return; }
     for (unsigned i=0;i<u->source.count;i++)
@@ -1551,10 +1663,9 @@ void lui_presented(struct lui *u, int error)
     if (!u->input_ready) return;
     u->ready_mode=u->state.mode; u->ready_console=u->state.console; u->ready_view=u->view;
     view_record(u);
-    if (u->state.mode==LGN_MODE_POWER && !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN)) &&
-        u->power_presented_generation!=u->state.generation) {
-        if (!query(u,LGN_CMD_POWER_PRESENTED)) u->power_presented_generation=u->state.generation;
-    }
+    /* fx-logonframe round 2: reported on a later tick, only for a frame that
+     * was presented (a failed present returned above). */
+    if (power_due(u,u->state.generation)) follow(u,LUI_ASYNC_POWER,u->state.generation);
 }
 /* Items whose look follows the pointer (lui_paint's "hot"): every control
  * but the text fields; bits 30 and 31 are the top bar's chrome buttons. */

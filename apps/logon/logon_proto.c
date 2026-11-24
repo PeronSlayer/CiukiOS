@@ -216,9 +216,13 @@ int lgn_client_connect(struct lgn_client *c)
 /* fx-logonframe: one request is sent here and its reply collected by
  * lgn_client_receive, so a caller with a paint loop (LOGON_UI) never waits
  * for the server; lgn_client_call is the two in sequence. */
-int lgn_client_send(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms)
+static int client_send(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms,
+                       int wait)
 {
     if (!c || !c->sys || n>CIUKI_SECURITY_SERVICE_BODY_MAX || (n && !body)) return -EINVAL;
+    /* fx-logonframe round 2: a post is one fragment, so backpressure can
+     * only refuse it whole (nothing of it reached the server). */
+    if (!wait && n>CIUKI_SECURITY_SERVICE_FRAGMENT_MAX) return -EINVAL;
     /* An unanswered request's late reply would arrive for the wrong id: the
      * link restarts, as a timed-out call leaves it. */
     if (c->pending) lgn_client_close(c);
@@ -237,16 +241,29 @@ int lgn_client_send(struct lgn_client *c, uint32_t op, uint64_t generation, cons
         m.length=(uint32_t)(64+take);
         for (;;) {
             e=c->sys->send(c->sys->ctx,c->fd,&m);
-            if (e!=-EAGAIN || c->sys->now_ms(c->sys->ctx)>=deadline) break;
+            if (e!=-EAGAIN || !wait || c->sys->now_ms(c->sys->ctx)>=deadline) break;
             (void)c->sys->wait(c->sys->ctx,-1,1);
         }
         lgn_wipe(&m,sizeof(m));
+        /* fx-logonframe round 2: the kernel's service-exchange slots
+         * (CIUKI_SECURITY_SERVICE_PENDING_MAX, channel.c) are all busy. The
+         * request was not admitted: the link stays, the id is not used and
+         * the caller posts it again on a later tick. */
+        if (e==-EAGAIN && !wait) { c->next_id=id-1; return -EAGAIN; }
         if (e) { lgn_client_close(c); return e==-EAGAIN ? -ETIMEDOUT : e; }
         at+=take;
         if (at>=n) break;
     }
     c->pending=1; c->pending_op=op; c->pending_id=id; c->deadline=deadline; c->got=c->total=0;
     return 0;
+}
+int lgn_client_send(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms)
+{
+    return client_send(c,op,generation,body,n,timeout_ms,1);
+}
+int lgn_client_post(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms)
+{
+    return client_send(c,op,generation,body,n,timeout_ms,0);
 }
 int lgn_client_receive(struct lgn_client *c, void *reply, size_t cap, size_t *used, int *status, int wait)
 {

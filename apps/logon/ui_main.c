@@ -52,31 +52,47 @@ static int call(void *ctx, unsigned service, uint32_t op, const void *body, size
     }
     return e;
 }
-/* fx-logonframe: the state poll's two halves on the LOGON link (ui.h). A
- * link LOGON closed (a LOGON restart) is reconnected and the request sent
- * again once, as call does. */
-static struct { uint32_t op; size_t bytes; uint8_t body[64]; unsigned resent; } poll_request;
-static int poll_send(void *ctx, uint32_t op, const void *body, size_t n)
+/* fx-logonframe: LOGON_UI's asynchronous LOGON requests (the state poll and
+ * the automatic follow-ups, ui.h) in two halves on the LOGON link. Neither
+ * half waits on the paint loop's behalf (wait 0): a request the kernel
+ * refuses for backpressure is posted again on a later tick (round 2). A link
+ * LOGON closed (a LOGON restart) is reconnected and the request sent again
+ * once, as call does; that resend is posted too. */
+static struct { uint32_t op; size_t bytes; uint8_t body[64]; unsigned resent; int unsent; } async_request;
+static int async_post(int wait)
 {
-    (void)ctx;
-    if (n>sizeof(poll_request.body)) return -EINVAL;
-    poll_request.op=op; poll_request.bytes=n; poll_request.resent=0;
-    memcpy(poll_request.body,body,n);
     int e=0;
-    for (unsigned attempt=0;attempt<2;attempt++) {
-        e=lgn_client_send(&logon_link,op,0,body,n,CALL_TIMEOUT_MS);
+    for (unsigned attempt=0;attempt<2;attempt++) {   /* one reconnect after a LOGON restart */
+        e=wait ? lgn_client_send(&logon_link,async_request.op,0,async_request.body,async_request.bytes,CALL_TIMEOUT_MS)
+               : lgn_client_post(&logon_link,async_request.op,0,async_request.body,async_request.bytes,CALL_TIMEOUT_MS);
         if (!e || (e!=-ESRCH && e!=-EPIPE)) break;
     }
+    async_request.unsent=e==-EAGAIN;
     return e;
 }
-static int poll_collect(void *ctx, void *reply, size_t cap, size_t *used, int *status, int wait)
+static int async_send(void *ctx, uint32_t op, const void *body, size_t n)
+{
+    (void)ctx;
+    if (n>sizeof(async_request.body) || (n && !body)) return -EINVAL;
+    async_request.op=op; async_request.bytes=n; async_request.resent=0;
+    if (n) memcpy(async_request.body,body,n);
+    int e=async_post(0);
+    async_request.unsent=0;   /* -EAGAIN: lui keeps the request and sends it again */
+    return e;
+}
+static int async_collect(void *ctx, void *reply, size_t cap, size_t *used, int *status, int wait)
 {
     (void)ctx;
     for (;;) {
+        if (async_request.unsent) {   /* the reconnect's resend met backpressure */
+            int e=async_post(wait);
+            if (e) { *used=0; *status=0; return e; }
+        }
         int e=lgn_client_receive(&logon_link,reply,cap,used,status,wait);
-        if ((e!=-ESRCH && e!=-EPIPE) || poll_request.resent) return e;
-        poll_request.resent=1;
-        e=lgn_client_send(&logon_link,poll_request.op,0,poll_request.body,poll_request.bytes,CALL_TIMEOUT_MS);
+        if ((e!=-ESRCH && e!=-EPIPE) || async_request.resent) return e;
+        async_request.resent=1;
+        e=async_post(wait);
+        if (e==-EAGAIN && !wait) return e;   /* unsent: posted again on the next collect */
         if (e) return e;
     }
 }
@@ -128,7 +144,7 @@ static int64_t wall_s(void *ctx)
     return (int64_t)utc;
 #endif
 }
-static const struct lui_host host={NULL,now_ms,call,log_line,now_us,poll_send,poll_collect};
+static const struct lui_host host={NULL,now_ms,call,log_line,now_us,async_send,async_collect};
 
 static int descriptor(const char *name)
 {
