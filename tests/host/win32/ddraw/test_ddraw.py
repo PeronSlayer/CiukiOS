@@ -201,6 +201,13 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('damage')
         self.assertIn('PASS fx-scperf primary damage',out)
         self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_pacing_on_the_kernel_grid(self):
+        # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
+        # (cvp_present_deadline, from the completion tick), so no FRAME call
+        # sleeps in the kernel's pacing wait; the cadence record.
+        out=self.execute('pacing')
+        self.assertIn('PASS fx-scperf pacing on the kernel',out)
+        self.assertIn('kernel_waits=0 ',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')

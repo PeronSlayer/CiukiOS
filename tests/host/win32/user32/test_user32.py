@@ -149,6 +149,13 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
+        # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
+        # backend) stays within the process: the production record's value.
+        runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()
+        body=runtime[runtime.index('static void yield_processor(void) {'):]
+        body=body[:body.index('\n}\n')]
+        self.assertIn('.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS',body)
         self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies',output)
         self.assertIn('PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS)',output)

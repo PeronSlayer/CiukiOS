@@ -298,6 +298,8 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (!u32_windows[i].handle) {
       w = &u32_windows[i];
+      if (i + 1 > u32_window_end)
+        u32_window_end = i + 1; /* fx-scperf round 2 */
       break;
     }
   if (!w) {

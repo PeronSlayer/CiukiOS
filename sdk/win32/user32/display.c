@@ -413,7 +413,7 @@ void W32API w32_user_display_presented(DWORD token, DWORD generation) {
 static BOOL gdi_lease(struct dd_lease *out) {
   if (!gdi_leased)
     return 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.token) {
       *out = w->lease;

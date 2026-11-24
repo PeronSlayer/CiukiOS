@@ -61,6 +61,7 @@ static char native_results[256],return_timing[256],frame_timing[256],mode_paths[
 static char mode_failure_record[256];
 /* fx-hlcursor: the lease's [display] lease-cursor-hw record (display_present.c revoke). */
 static char lease_cursor_hw_record[256];
+static char present_cadence_record[256]; /* fx-scperf round 2 */
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s));s->active=log_active; }
 int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
 {
@@ -270,6 +271,7 @@ void klog(const char *fmt, ...) {
     }
     char *out=strstr(fmt,"mode_failure mode=") ? mode_failure_record :
         strstr(fmt,"lease-cursor-hw ") ? lease_cursor_hw_record :
+        strstr(fmt,"present-cadence ") ? present_cadence_record :
         strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :

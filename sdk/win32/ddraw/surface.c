@@ -339,6 +339,83 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
   }
   return 0;
 }
+/* fx-scperf round 2: one exclusive frame of D, its FRAME call from START to
+ * DONE (CLOCK_MONOTONIC ns), R its result; BY_TICK: the pacing worker sent
+ * it. Intervals are between successive frames the kernel accepted. */
+static void dd_cadence_frame(struct dd_device *d, uint64_t start, uint64_t done, DDRESULT r,
+                             BOOL by_tick) {
+  struct dd_cadence *c = &d->cadence;
+  if (!c->start)
+    c->start = start ? start : 1;
+  DWORD us = done > start ? (DWORD)((done - start) / 1000u) : 0;
+  c->frame_total_us += us;
+  if (us > c->frame_max_us)
+    c->frame_max_us = us;
+  if (!by_tick && us > c->game_max_us)
+    c->game_max_us = us;
+  if (r) {
+    c->refused++;
+    return;
+  }
+  c->presents++;
+  if (by_tick)
+    c->by_tick++;
+  if (c->last && done >= c->last) {
+    DWORD ms = (DWORD)((done - c->last) / 1000000u);
+    c->gaps++;
+    c->gap_total += ms;
+    if (c->gaps == 1 || ms < c->gap_min)
+      c->gap_min = ms;
+    if (ms > c->gap_max)
+      c->gap_max = ms;
+    c->over20 += ms > 20;
+    c->hist[ms <= 17 ? 0 : ms <= 20 ? 1 : ms <= 34 ? 2 : ms <= 50 ? 3 : 4]++;
+  }
+  c->last = done;
+}
+static char *cadence_text(char *at, char *end, const char *text) {
+  while (*text && at < end)
+    *at++ = *text++;
+  return at;
+}
+static char *cadence_number(char *at, char *end, uint64_t value) {
+  char digits[20];
+  unsigned n = 0;
+  do {
+    digits[n++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value && n < sizeof(digits));
+  while (n && at < end)
+    *at++ = digits[--n];
+  return at;
+}
+DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size) {
+  struct dd_cadence *c = &d->cadence;
+  if (!size || !c->start || now < c->start || now - c->start < DD_CADENCE_NS ||
+      (!c->presents && !c->refused))
+    return 0;
+  char *at = line, *end = line + size - 1;
+  const char *names[] = {"[ddraw] cadence window_ms=", " presents=", " by_tick=", " refused=",
+                         " updates=", " gaps=", " min_ms=", " avg_ms=", " max_ms=", " over20=",
+                         " hist=", "/", "/", "/", "/", " frame_avg_us=", " frame_max_us=",
+                         " game_max_us="};
+  uint64_t values[] = {(now - c->start) / 1000000u, c->presents, c->by_tick, c->refused,
+                       c->updates, c->gaps, c->gap_min, c->gaps ? c->gap_total / c->gaps : 0,
+                       c->gap_max, c->over20, c->hist[0], c->hist[1], c->hist[2], c->hist[3],
+                       c->hist[4],
+                       c->presents + c->refused ? c->frame_total_us / (c->presents + c->refused) : 0,
+                       c->frame_max_us, c->game_max_us};
+  for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    at = cadence_text(at, end, names[i]);
+    at = cadence_number(at, end, values[i]);
+  }
+  *at = 0;
+  uint64_t last = c->last;
+  w32_fill(c, 0, sizeof(*c));
+  c->start = now;
+  c->last = last; /* the next window's first interval starts at this frame */
+  return (DWORD)(at - line);
+}
 /* fx-scperf: S changed inside AREA (NULL: anywhere). Only the device's
  * primary is shown; its changes since the last exclusive frame are kept as
  * one bounding rectangle, as Wine 10.0 ddraw keeps primary_lock for the
@@ -348,6 +425,7 @@ void dd_damage(struct dd_surface *s, const RECT *area) {
   struct dd_device *d = s->device;
   if (!d || d->primary != s)
     return;
+  d->cadence.updates++; /* fx-scperf round 2 */
   if (!area) {
     d->damage_whole = 1;
     return;
@@ -482,6 +560,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     RECT area = d->damage_rect;
     struct w32_dib snapshot = s->dib;
     struct dd_lease lease = d->lease;
+    BOOL by_tick = d->in_tick;
     d->damage_any = d->damage_whole = 0;
     d->dirty = 0;
     __atomic_store_n(&d->presenting, 1, __ATOMIC_SEQ_CST);
@@ -491,6 +570,12 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
                                : dd_backend->frame(&lease, &snapshot);
     dd_resume(depth);
+    /* fx-scperf round 2: the slot grid is taken after the kernel's copy,
+     * as the kernel takes its own (display_present.c frame: next_frame
+     * from the completion tick). */
+    uint64_t done = dd_backend->clock_ns();
+    dd_cadence_frame(d, now, done, r, by_tick);
+    now = done;
     presented(d);
     if (r) {
       /* The change is still to be shown. */
@@ -529,12 +614,12 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
      * arrived while it was in the kernel. */
     if (!exclusive)
       d->dirty = retained && s->uniqueness != snapshot_unique;
-    d->next_frame = (now / DD_SLOT_NS + (interval ? interval : 1)) * DD_SLOT_NS;
+    d->next_frame = dd_slot_after(now, interval);
   } else if (r == DDERR_SURFACELOST)
     dd_lose(d);
   else {
     d->dirty = 1;
-    d->next_frame = (now / DD_SLOT_NS + 1) * DD_SLOT_NS;
+    d->next_frame = dd_slot_after(now, 1);
   }
   if (retained)
     dd_release(&s->base.interfaces[0]);

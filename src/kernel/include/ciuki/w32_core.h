@@ -157,6 +157,11 @@ enum w32_system_action {
   W32_S_EXIT_THREADS
 };
 #define W32_EXIT_THREADS_MS 250u
+/* fx-scperf round 2: the value of a W32_S_YIELD from USER's PeekMessage on
+ * an empty queue: it yields only while a thread of the caller's own process
+ * is ready at its level or above (task_yield_process), else returns at once;
+ * 0 (SwitchToThread, Sleep(0)) yields whenever another thread is ready. */
+#define W32_S_YIELD_PROCESS 1u
 struct ciuki_w32_system_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, value, low, high, extra, result, error;

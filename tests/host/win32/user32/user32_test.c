@@ -4492,7 +4492,24 @@ static void test_peek_yield(void) {
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
     printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
            mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
+    /* fx-scperf round 2: the empty peek's window loops stop at the highest
+     * slot ever used, not at U32_WINDOWS (512 records of 4.4 KB). */
+    unsigned used = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      if (u32_windows[i].handle) used = i + 1;
+    CHECK(u32_window_end >= used && u32_window_end < U32_WINDOWS);
     CHECK(peek_yields - yields == n);
+    /* The same peeks with the loops run over all 512 slots (before). */
+    UINT bounded = u32_window_end;
+    u32_window_end = U32_WINDOWS;
+    timespec_get(&t0, TIME_UTC);
+    for (unsigned i = 0; i < n; i++)
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+    timespec_get(&t1, TIME_UTC);
+    double whole = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+    u32_window_end = bounded;
+    printf("COST fx-scperf empty PeekMessage: window slots scanned per loop %u of %u, host_ns=%.0f (all %u: %.0f)\n",
+           bounded, (unsigned)U32_WINDOWS, ns, (unsigned)U32_WINDOWS, whole);
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }

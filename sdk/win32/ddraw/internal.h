@@ -10,6 +10,30 @@
  * it locked (the frame buffer of a Windows 98 primary shows such writes at
  * once) is seen within a second, at the cost of one whole frame. */
 #define DD_WHOLE_REFRESH_NS 1000000000ull
+/* fx-scperf round 2: the start of the INTERVAL-th 60 Hz slot after NOW, on
+ * the kernel presenter's own grid (vga_presenter.c cvp_present_deadline:
+ * sixtieths of each whole second of CLOCK_MONOTONIC, the tick clock the
+ * kernel's FRAME pacing reads). A frame is due from this time on; the
+ * kernel's FRAME then never waits inside the call (trial upd12r: ddraw's
+ * own grid, taken before the call, let StarCraft's game thread into
+ * FRAME up to a whole refresh early, 19-27 ms per second in the kernel's
+ * pacing sleep). */
+static inline uint64_t dd_slot_after(uint64_t now, DWORD interval) {
+  uint64_t sec = now / 1000000000u;
+  uint64_t slot = (now % 1000000000u) * 60u / 1000000000u + (interval ? interval : 1);
+  return sec * 1000000000u + (slot * 1000000000u + 59u) / 60u;
+}
+/* fx-scperf round 2: one "[ddraw] cadence" record per DD_CADENCE_NS while
+ * a device presents exclusively (the pacing worker writes it): the game's
+ * displayed-frame intervals and the time its threads spent in the kernel
+ * FRAME call. hist: <=17, <=20, <=34, <=50, >50 ms. */
+#define DD_CADENCE_NS 2000000000ull
+struct dd_cadence {
+  uint64_t start, last;
+  DWORD presents, by_tick, refused, updates, gaps, gap_min, gap_max, over20;
+  DWORD hist[5], frame_max_us, game_max_us;
+  uint64_t gap_total, frame_total_us;
+};
 #define API W32API
 struct dd_object {
   struct dd_object *next;
@@ -88,6 +112,11 @@ struct dd_device {
   volatile DWORD presenting;
   volatile uint32_t presenting_waiters;
   uint64_t whole_due;
+  /* fx-scperf round 2: in_tick: the pacing worker's w32_ddraw_tick is
+   * presenting (set and read under the DirectDraw lock); cadence: the
+   * current record window. */
+  DWORD in_tick;
+  struct dd_cadence cadence;
   /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
    * created_ex 1) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
    * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
@@ -184,6 +213,11 @@ DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+/* fx-scperf round 2 (surface.c): the "[ddraw] cadence" line of D's window
+ * into LINE (0: no window due at NOW), restarting the window; the native
+ * backend's pacing worker writes it to the log (native.c). */
+DWORD dd_cadence_line(struct dd_device *, uint64_t now, char *line, DWORD size);
+DWORD dd_cadence_take(char *line, DWORD size); /* objects.c, takes the lock */
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);
 /* fx-scperf (surface.c): S changed inside AREA (NULL: anywhere); recorded
  * for its device's next exclusive frame when S is that device's primary. */

@@ -274,10 +274,23 @@ static void *worker;
 static volatile DWORD stopping;
 static DWORD API pacing_worker(void *arg) {
   (void)arg;
+  unsigned beat = 0;
   while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
     w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
-    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-      w32_ddraw_tick();
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+      break;
+    w32_ddraw_tick();
+    /* fx-scperf round 2: the frame cadence the program saw, once per 2 s
+     * of exclusive frames, written by this thread with no lock held (the
+     * game thread never waits for a log write); looked for every 100
+     * ticks, not on every one. */
+    if (++beat < 100)
+      continue;
+    beat = 0;
+    char line[CIUKI_DEBUG_WRITE_MAX];
+    DWORD n = dd_cadence_take(line, sizeof(line));
+    if (n)
+      w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
   }
   return 0;
 }

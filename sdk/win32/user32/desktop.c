@@ -1092,7 +1092,7 @@ static void pump(BOOL session) {
     u32_message(&wake);
   u32_caret_sync();
   u32_flush();
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < u32_window_end; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == u32_tid() && w->ping) {
       /* q3exec3: the answer names a live window, as u32_wire requires:

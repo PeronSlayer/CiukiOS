@@ -2601,11 +2601,142 @@ static void damage(void) {
        "completes during a frame, Flip waits for it (DDFLIP_WAIT) or returns "
        "DDERR_WASSTILLDRAWING (DDFLIP_DONOTWAIT)");
 }
+/* fx-scperf round 2: the kernel's FRAME as display_present.c frame() runs
+ * it: the tick clock (CLOCK_MONOTONIC = g_ticks ms), a sleep in 1 ms steps
+ * while g_ticks * 1e6 < next_frame, the copy, then next_frame =
+ * cvp_present_deadline(completion tick) (vga_presenter.c, copied below).
+ * Trial upd12r (StarCraft 640x480x8, 59 frames/s): the game thread's
+ * longest call was the FRAME in 161 of 223 gameplay seconds (median 19 ms,
+ * max 27 ms), 215 ms a second blocked. */
+static uint64_t kernel_next, kernel_copy_ns, kernel_wait_ns, kernel_wait_max;
+static unsigned kernel_frames, kernel_waits;
+static uint64_t model_deadline(uint64_t now_ns) {
+  uint64_t sec = now_ns / 1000000000u;
+  uint32_t ns = (uint32_t)(now_ns % 1000000000u);
+  unsigned slot = (unsigned)((uint64_t)ns * 60 / 1000000000u) + 1;
+  return sec * 1000000000u + ((uint64_t)slot * 1000000000u + 59) / 60;
+}
+static uint64_t tick_clock(void) { return now / 1000000u * 1000000u; }
+static unsigned long cadence_field(const char *line, const char *key) {
+  char probe[32];
+  snprintf(probe, sizeof(probe), " %s=", key);
+  const char *at = strstr(line, probe);
+  assert(at);
+  return strtoul(at + strlen(probe), 0, 10);
+}
+static void tick_wait(uint64_t target) {
+  uint64_t ms = (target + 999999u) / 1000000u * 1000000u;
+  if (ms > now)
+    now = ms;
+}
+static DDRESULT pacing_frame(const struct dd_lease *l, const struct w32_dib *d, const RECT *r) {
+  assert(l->active && d->bpp == 8);
+  (void)r;
+  uint64_t entered = now;
+  while (tick_clock() < kernel_next)
+    now = tick_clock() + 1000000u; /* task_sleep_ms(1) */
+  if (now > entered) {
+    kernel_waits++;
+    kernel_wait_ns += now - entered;
+    if (now - entered > kernel_wait_max)
+      kernel_wait_max = now - entered;
+  }
+  now += kernel_copy_ns;
+  kernel_frames++;
+  kernel_next = model_deadline(tick_clock());
+  return 0;
+}
+static const struct dd_backend pacing_backend = {display, lease,      revoke,    poll,
+                                                 frame,   palette,    gamma,     clip,
+                                                 window,  tick_clock, tick_wait, pacing_frame};
+/* One second of a game that changes its whole primary every millisecond
+ * (StarCraft's 60 FRAME calls a second: Lock(NULL)/Unlock from its loop),
+ * the pacing worker's 1 ms tick in between. */
+static uint64_t pacing_second(DD *p, uint64_t *blocked_max) {
+  uint64_t blocked = 0, end = now + 1000000000u;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  while (now < end) {
+    now += 1000000u;
+    uint64_t before = now;
+    assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+    blocked += now - before;
+    if (now - before > *blocked_max)
+      *blocked_max = now - before;
+    w32_ddraw_tick();
+  }
+  return blocked;
+}
+static void pacing(void) {
+  /* The grid is the kernel's: every 60th of a second from each whole
+   * second, a frame due from the slot's start. */
+  for (uint64_t t = 0; t < 3000000000ull; t += 999983u)
+    for (DWORD k = 1; k <= 4; k++) {
+      uint64_t next = dd_slot_after(t, k), expect = t;
+      for (DWORD j = 0; j < k; j++)
+        expect = model_deadline(expect);
+      assert(next == expect && next > t);
+    }
+  assert(dd_slot_after(0, 1) == DD_SLOT_NS);
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0);
+  struct dd_device *dev = dd_devices;
+  /* The trial's regime: a 3 ms copy that starts late in a slot ends in
+   * the next one. */
+  now = 7 * 1000000000ull + 15000000u;
+  kernel_copy_ns = 3000000u;
+  uint64_t blocked_max = 0, blocked = 0;
+  for (unsigned s = 0; s < 3; s++)
+    blocked += pacing_second(p, &blocked_max);
+  printf("TRACE fx-scperf pacing frames=%u kernel_waits=%u kernel_wait_ms=%llu "
+         "kernel_wait_max_us=%llu game_blocked_ms_per_s=%llu game_blocked_max_us=%llu\n",
+         kernel_frames, kernel_waits, (unsigned long long)(kernel_wait_ns / 1000000u),
+         (unsigned long long)(kernel_wait_max / 1000u),
+         (unsigned long long)(blocked / 3000000u), (unsigned long long)(blocked_max / 1000u));
+  /* No call waits in the kernel's pacing sleep; one frame per slot; the
+   * game thread is held only for the copy. */
+  assert(kernel_waits == 0 && kernel_wait_ns == 0);
+  assert(kernel_frames >= 170 && kernel_frames <= 181);
+  assert(blocked_max <= kernel_copy_ns);
+  /* The cadence record of the last window. */
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX */
+  dev->cadence.start = now - DD_CADENCE_NS; /* a whole window is due */
+  DWORD n = dd_cadence_take(line, sizeof(line));
+  assert(n && n < sizeof(line) && strlen(line) == n);
+  printf("TRACE fx-scperf %s\n", line);
+  assert(strstr(line, "[ddraw] cadence window_ms=2000 presents="));
+  assert(cadence_field(line, "refused") == 0 && cadence_field(line, "over20") == 0 &&
+         cadence_field(line, "max_ms") <= 18 && cadence_field(line, "min_ms") >= 16 &&
+         cadence_field(line, "presents") >= 115 && cadence_field(line, "game_max_us") == 3000);
+  assert(!dd_cadence_take(line, sizeof(line))); /* the window restarted */
+  /* An interval over 20 ms is counted: the game stops changing the screen
+   * for 40 ms (frame to frame), then changes it again. */
+  now = dev->cadence.last + 40000000u - kernel_copy_ns;
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  assert(LOCK(p, 0, &desc.old, DDLOCK_WAIT) == 0 && UNLOCK(p, 0) == 0);
+  dev->cadence.start = now - DD_CADENCE_NS;
+  n = dd_cadence_take(line, sizeof(line));
+  printf("TRACE fx-scperf %s\n", line);
+  assert(n && strstr(line, " presents=1 ") && strstr(line, " gaps=1 ") &&
+         strstr(line, " over20=1 ") && strstr(line, " hist=0/0/0/1/0 "));
+  RELEASE(p);
+  clean(d);
+  printf("PASS fx-scperf pacing on the kernel's grid: no FRAME waits in the kernel's pacing sleep, "
+         "one frame per slot, the game held only for the copy; cadence record\n");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
     w32_ddraw_set_backend(&damage_backend);
     damage();
+    return 0;
+  }
+  if (!strcmp(argv[1], "pacing")) {
+    w32_ddraw_set_backend(&pacing_backend);
+    pacing();
     return 0;
   }
   w32_ddraw_set_backend(&backend);

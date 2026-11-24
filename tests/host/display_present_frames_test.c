@@ -1757,6 +1757,53 @@ static void native_mode_direct(void)
          "a BIOS mode still flips through VBE 4F07h");
 }
 #endif
+/* fx-scperf round 2: the lease's frame cadence (trial upd12r: the lead
+ * needs the game's frame intervals, min/avg/max and the share over 20 ms,
+ * and whether FRAME calls slept in the presenter's pacing wait). Frames at
+ * known ticks (no TSC in this fixture: intervals in whole milliseconds). */
+static int frame_at(uint64_t tick)
+{
+    g_ticks=tick;
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=USER_BASE};
+    w32_display_call(&game_thread,&q);
+    assert(!pins_live && !pages_out && !game_thread.cleanup);
+    return (int)q.error;
+}
+static void cadence_record_test(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    fill_source();
+    present_wait=true; present_step=0; present_cadence_record[0]=0;
+    const uint64_t base=100000; /* a whole second: the 60 Hz grid starts here */
+    assert(!frame_at(base) && record.frames==1 && !present_cadence_record[0]); /* at=first: no cadence */
+    unsigned sleeps=present_sleeps;
+    assert(!frame_at(base+17) && !frame_at(base+34) && !frame_at(base+51));
+    assert(!frame_at(base+81) && !frame_at(base+141));
+    assert(present_sleeps==sleeps); /* every one past its slot: no pacing sleep */
+    /* Called again in the same tick: sleeps to the next slot (150 ms). */
+    assert(!frame_at(base+141) && g_ticks==base+150 && present_sleeps==sleeps+9);
+    /* Refused while another frame is in flight. */
+    frame_running=true;
+    assert(frame_at(base+160));
+    frame_running=false;
+    assert(!present_cadence_record[0]);
+    /* 2 s after the first record: the periodic one with this window. */
+    assert(!frame_at(base+2041));
+    printf("TRACE fx-scperf %s\n",present_cadence_record);
+    assert(!strcmp(present_cadence_record,"[display] present-cadence at=periodic gaps=7 min_us=9000 "
+                   "avg_us=291571 max_us=1891000 over20=3 hist=4/0/1/0/2 paced=1 paced_max_ms=9 busy=1"));
+    /* The next window starts at that frame. */
+    present_cadence_record[0]=0;
+    assert(!frame_at(base+4041));
+    assert(!strcmp(present_cadence_record,"[display] present-cadence at=periodic gaps=1 min_us=2000000 "
+                   "avg_us=2000000 max_us=2000000 over20=1 hist=0/0/0/0/1 paced=0 paced_max_ms=0 busy=0"));
+    present_wait=false;
+    unlease(); lease_extra=0;
+    puts("PASS fx-scperf present-cadence record: frame intervals min/avg/max, over 20 ms, histogram, "
+         "paced sleeps and busy refusals per record window");
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1786,6 +1833,7 @@ int main(int argc, char **argv)
     marker_test();
 #endif
     forced_full();
+    cadence_record_test();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;

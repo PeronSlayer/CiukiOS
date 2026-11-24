@@ -202,7 +202,10 @@ int px_chdir(struct process *p,const char *path){(void)p;(void)path;return -ENOE
 uint32_t w32_file_call(struct proc_thread *t,struct ciuki_w32_file_args *a){(void)t;(void)a;return W32_STATUS_NOT_IMPLEMENTED;}
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a) __attribute__((weak));
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a){(void)t;(void)a;return W32_STATUS_NOT_IMPLEMENTED;}
-void task_yield(void){if(on_schedule)schedule();}
+static unsigned plain_yields,process_yields;
+void task_yield(void){plain_yields++;if(on_schedule)schedule();}
+/* fx-scperf round 2: PeekMessage's yield (W32_S_YIELD_PROCESS). */
+bool task_yield_process(void){process_yields++;return false;}
 static unsigned joystick_calls;
 int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
 int joystick_hid_query(uint32_t,void *) __attribute__((weak));
@@ -1083,6 +1086,15 @@ static void test_dos_spawn(void)
 }
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
+    /* fx-scperf round 2: W32_S_YIELD's value picks the yield. */
+    {
+        struct ciuki_w32_system_args y={.header={1,sizeof(y),W32_SYSTEM,0},.action=W32_S_YIELD};
+        unsigned plain=plain_yields,local=process_yields;
+        CHECK(!w32_system_call(parent,&y) && !y.error && plain_yields==plain+1 && process_yields==local);
+        y.value=W32_S_YIELD_PROCESS;
+        CHECK(!w32_system_call(parent,&y) && !y.error && plain_yields==plain+1 && process_yields==local+1);
+        puts("PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread, W32_S_YIELD_PROCESS within the process");
+    }
     struct ciuki_w32_vm scratch={.bytes=4096,.flags=W32_MEM_RESERVE|W32_MEM_COMMIT,.protect=W32_PAGE_READWRITE};
     CHECK(!w32_vm_alloc(parent->process->memory,&scratch));
     struct ciuki_joystick_control jq={.version=1,.size=sizeof(jq),.operation=CIUKI_JOY_NEXT};

@@ -492,7 +492,7 @@ static DDRESULT API wait_vblank(DD *c, DWORD flags, void *event) {
   if (event || (flags != 1 && flags != 4))
     return DDERR_INVALIDPARAMS;
   uint64_t now = dd_backend->clock_ns();
-  dd_backend->wait_ns((now / DD_SLOT_NS + 1) * DD_SLOT_NS);
+  dd_backend->wait_ns(dd_slot_after(now, 1)); /* fx-scperf round 2: the presenter's grid */
   return 0;
 }
 static DDRESULT API available(DD *c, const DWORD *caps, DWORD *total,
