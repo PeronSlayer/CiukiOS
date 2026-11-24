@@ -3277,7 +3277,7 @@
     "winspool.drv": "eb50d153a3d27b8f1800e025f3045fb0ba5351603b521053bf2daf37834ccbe3",
     "wintrust.dll": "bf126f8f77bbbfe14ebe93c1735256e7f5bb44d043226ea0ae54ef26a1875f1e",
     "ws2_32.dll": "5daf65d8be5e0b0ad8886971b539fc7cbeb19dbf62cf00b65a27788356989eaa",
-    "wsock32.dll": "7eba57eaf08c923edae972c2650a2d2a58fdc38c2644d3e77d32097f8d6abd67"
+    "wsock32.dll": "7744baf15da645949fcd51b22708e73071ae9b2013ce912a833a607f869a20fb"
   },
   "decisions": [
     {
