@@ -31,6 +31,18 @@ enum bootstat_class {
     BOOTSTAT_STARTUP = 6,   /* startup programs (desktop) */
 };
 #define BOOTSTAT_CLASS_MASK    0x7Fu
+/* fx-glacc round 2: classes whose Automatic Skip Driver count is kept per
+ * device by their own agent, the one policy for them. Windows 98 ASD
+ * "tracks device load failures by identifying the specific device(s)" and
+ * disables that device after two failed attempts (Resource Kit chapter 27):
+ * the display class's per-device record is DM8's
+ * (drivers/video/attempt.c, accel-<id>-<vvvv>-<dddd>-asd.cfg), which also
+ * takes the user's retry. A failed start still blames such a class (that
+ * record reads `blamed`); bootstat_blame never counts or skips it, so a
+ * second counter cannot disable it before the device's own policy does, nor
+ * keep a retried device off. Deliberate exclusions (selective startup's
+ * `disabled`, Step-by-step, safe mode) stay. */
+#define BOOTSTAT_KEYED_CLASSES (1u << BOOTSTAT_DISPLAY)
 
 /* request bits */
 #define BOOTSTAT_REQ_SCANDISK  1u
@@ -209,7 +221,8 @@ static inline bool bootstat_loader_menu_cap(const uint8_t b[512])
 
 /* The Automatic Skip Driver step at the start of a boot that follows a
  * failed one: blame the classes that were active, skip a class at its
- * second failure. Returns the classes newly skipped by this call. */
+ * second failure (a keyed class is blamed only: BOOTSTAT_KEYED_CLASSES).
+ * Returns the classes newly skipped by this call. */
 static inline uint8_t bootstat_blame(struct bootstat_record *r, bool previous_failed, uint32_t boot)
 {
     uint8_t newly = 0;
@@ -217,7 +230,7 @@ static inline uint8_t bootstat_blame(struct bootstat_record *r, bool previous_fa
     if (r->failures < 255) r->failures++;
     r->blamed = r->active & BOOTSTAT_CLASS_MASK;
     for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++) {
-        if (!(r->blamed & (1u << c))) continue;
+        if (!(r->blamed & (1u << c)) || (BOOTSTAT_KEYED_CLASSES & (1u << c))) continue;
         if (r->fail_count[c] < 255) r->fail_count[c]++;
         if (r->fail_count[c] >= BOOTSTAT_SKIP_AFTER && !(r->skipped & (1u << c))) {
             r->skipped |= (uint8_t)(1u << c); r->skipped_at[c] = boot; newly |= (uint8_t)(1u << c);
@@ -225,6 +238,17 @@ static inline uint8_t bootstat_blame(struct bootstat_record *r, bool previous_fa
     }
     r->active = 0;
     return newly;
+}
+/* fx-glacc round 2: an automatic skip or count of a keyed class that an
+ * older kernel recorded goes to the device's own record: the class forgets
+ * it. Returns the keyed classes the record skipped. */
+static inline uint8_t bootstat_hand_over(struct bootstat_record *r)
+{
+    uint8_t skipped = r->skipped & BOOTSTAT_KEYED_CLASSES;
+    r->skipped &= (uint8_t)~BOOTSTAT_KEYED_CLASSES;
+    for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++)
+        if (BOOTSTAT_KEYED_CLASSES & (1u << c)) { r->fail_count[c] = 0; r->skipped_at[c] = 0; }
+    return skipped;
 }
 /* A completed start: clean state, and the classes that finished this boot
  * (ran) forget their failure counts. */

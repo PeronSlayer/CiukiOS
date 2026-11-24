@@ -178,7 +178,7 @@ void hd_prev_classify(uint16_t tco2_sts, uint8_t wdstatus, bool tco_present, con
     enum hd_phase p, lp; enum hd_event e;
     bool crumb = tco_present && hd_wd_decode(wdstatus, &p, &e);
     bool logged = log && log->phase_found && phase_by_name(log->phase, &lp);
-    if (crumb) { out->phase = p; out->event = e; }
+    if (crumb) { out->phase = p; out->event = e; out->crumb = true; }
     else if (logged) {
         out->phase = lp;
         out->event = log->lockup ? HD_EVENT_LOCKUP : log->stall ? HD_EVENT_STALL : HD_EVENT_NONE;

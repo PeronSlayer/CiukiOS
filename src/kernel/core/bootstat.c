@@ -88,6 +88,17 @@ int bootstat_bind(struct blkdev *d, uint64_t start, uint64_t count)
     bool failed = (g_boot.flags & CBI_F_BOOT_FAILED) != 0;
     if (rec.boots != UINT32_MAX) rec.boots++;
     uint8_t blamed_before = rec.active;
+    /* fx-glacc round 2: the loader ORed the record's skips into this start's
+     * flags. A keyed class's automatic skip (an older kernel's) is lifted for
+     * this start too, unless a deliberate choice may have set the same bit:
+     * selective startup (`disabled`) or a Step-by-step answer, which the
+     * flags cannot tell apart from the loader's copy. */
+    uint8_t keyed_count = 0;
+    for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++)
+        if (BOOTSTAT_KEYED_CLASSES & (1u << c)) keyed_count |= rec.fail_count[c] ? (uint8_t)(1u << c) : 0;
+    uint8_t handed = bootstat_hand_over(&rec);
+    if (!(g_boot.flags & CBI_F_STEP))
+        g_boot.flags &= ~((uint32_t)(handed & (uint8_t)~rec.disabled) << CBI_F_SKIP_SHIFT);
     newly = bootstat_blame(&rec, failed, rec.boots);
     rec.state = 1;
     /* The scheduled check is this start's; the loader already turned the
@@ -102,6 +113,9 @@ int bootstat_bind(struct blkdev *d, uint64_t start, uint64_t count)
              adopt, failed, rec.failures, blamed_before, rec.disabled, rec.skipped, rec.boots);
         for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++) if (newly & (1u << c))
             klog("[asd] skip class=%s failures=%u boot=%u", bootstat_class_name(c), rec.fail_count[c], rec.boots);
+        for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++) if ((handed | keyed_count) & (1u << c))
+            klog("[asd] class=%s handed to its device record skipped=%u this_start=%u boot=%u", bootstat_class_name(c),
+                 (handed >> c) & 1u, (unsigned)((g_boot.flags >> (CBI_F_SKIP_SHIFT + c)) & 1u), rec.boots);
     }
     return 0;
 }

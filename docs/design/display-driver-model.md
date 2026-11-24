@@ -281,6 +281,49 @@ or on a read-only system volume, the first-failure rule stays. Declared
 (`test_display_driver_model.py test_attempt_automatic_skip_driver`); sources
 and the trial sequence in `../validation/fx-glacc.md`.
 
+DM8 amendment, round 2 (fx-glacc round 2, 2026-11-24, the design-conformance
+review `build/codex/review-glacc-1.md`). It replaces three rules of the
+amendment above.
+- **One policy for the display class.** Windows 98 ASD "tracks device load
+  failures by identifying the specific device(s)" and disables that device
+  (Resource Kit chapter 27). The per-key record is the display class's only
+  ASD count: the boot-status agent still blames the class but no longer
+  counts or skips it (`bootstat.h` `BOOTSTAT_KEYED_CLASSES`,
+  `startup-recovery.md` section 2.1). A class skip used to stop
+  `fbdev_accel_schedule` before `display_attempt_prepare`, so the user retry
+  was never read, and it disabled the driver while the key's exemption still
+  allowed an attempt. A display skip recorded by an older kernel is lifted at
+  the next start (`[asd] class=display handed to its device record`); the
+  key's leftover then counts once. Deliberate exclusions stay: selective
+  startup, Step-by-step, safe mode, `accel=0`, the performance and hardware
+  profile settings. A retry request waits through them and is consumed at the
+  first start that runs the activation.
+- **Crash consistency.** The record gains `phase=N` (fixed width,
+  `failures=NN\nexempt=N\nboot=NNNNNNNNNN\nphase=N\n`): 0 held (at the limit,
+  the leftovers stay), 1 counted (the count is durable, the counted leftovers
+  are being truncated), 2 armed (truncated: the key's next BEGIN is a new
+  attempt), 3 activated (a CLEAR of the key ended an attempt since the
+  re-arm). A record left "counted" by a cut is finished at the next
+  evaluation without counting its leftovers again (`[accel] attempt rearm
+  resumed`). Without a leftover, only an "activated" record ends the run of
+  failures (`history cleared`); an "armed" one means the BEGIN never ran and
+  the history stays (`history kept`). A record without phase (round 1) is
+  armed. The evaluation counts as done for a boot only once it completed: after
+  a storage error the activation fails closed and the next one repeats it.
+- **The previous boot's end.** hangdiag knows it only from the breadcrumb the
+  previous boot left in the ICH TCO_WDSTATUS register (a panic always stores
+  "fatal" there). Without one (no ICH TCO, RSMRST#) the event is unknown even
+  though the report is VALID, and log-only lockup or stall records are not the
+  end; the black-box replay's final PANIC then decides. A known breadcrumb
+  other than "fatal" keeps the veto (`hangdiag_previous`, `struct hd_prev`
+  `crumb`).
+
+Host evidence: `display_attempt_asd_test.c` (every storage cut of the count,
+the re-arm, the resume, the limit and the CLEAR; the breadcrumb cases) and
+`display_asd_boot_test.c` (whole starts on the loader model, `bootstat.c`, the
+registry's gate and DM8: `test_display_driver_model.py
+test_display_class_one_asd_policy`).
+
 **[DM9] Hardware check.** One generic test covers every bound driver. Each
 advertised command runs on a saved screen block, and the read-back is compared
 with the software engine. The test covers fill, copy in both overlap

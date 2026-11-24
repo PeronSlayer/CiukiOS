@@ -360,9 +360,22 @@ class DisplayDriverTests(unittest.TestCase):
     def test_attempt_automatic_skip_driver(self):
         """fx-glacc: DM8 with the Windows 98 ASD rule (two failed boots), the
         unrelated-panic exemption and the T23 upd12r boot 73 sequence, on the
-        production registry with the boot history providers faked."""
+        production registry with the boot history providers faked. Round 2:
+        the record's phase against every storage cut, and the previous boot's
+        end known only from the hangdiag breadcrumb (production classifier)."""
         self.run_host(['tests/host/display_attempt_asd_test.c','src/kernel/drivers/video/attempt.c',
-            'src/kernel/lib/fmt.c'],['-DDISPLAY_ATTEMPT_HOST'])
+            'src/kernel/lib/fmt.c','src/kernel/core/hangdiag_model.c'],['-DDISPLAY_ATTEMPT_HOST'])
+
+    def test_display_class_one_asd_policy(self):
+        """fx-glacc round 2: the display class's Automatic Skip Driver count is
+        DM8's per-device record only. Whole starts on the production loader
+        model, core/bootstat.c, the registry's gate and DM8: two startup hangs
+        then the administrator's retry, the unrelated-panic exemption, the
+        deliberate exclusions, an older kernel's class skip."""
+        self.run_host(['tests/host/display_asd_boot_test.c','src/kernel/drivers/video/attempt.c',
+            'src/kernel/drivers/video/registry.c','src/kernel/core/bootstat.c','src/kernel/lib/fmt.c'],
+            ['-DDISPLAY_ATTEMPT_HOST','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
+             '-I',str(ROOT/'src/kernel/fs')])
 
     @staticmethod
     def production_attempt_rows():

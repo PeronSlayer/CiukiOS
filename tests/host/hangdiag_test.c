@@ -452,12 +452,12 @@ static void model(void)
     hd_prev_parse(log, sizeof(log) - 1, &l);
     CHECK(l.armed && l.phase_found && !strcmp(l.phase, "3d") && !strcmp(l.detail, "quake3.e") && !l.clean);
     hd_prev_classify(0x0002, hd_wd_encode(HD_PHASE_3D, HD_EVENT_LOCKUP), true, &l, &prev);
-    CHECK(prev.end == HD_END_WATCHDOG && prev.phase == HD_PHASE_3D && prev.event == HD_EVENT_LOCKUP && !prev.boot_sts);
+    CHECK(prev.end == HD_END_WATCHDOG && prev.phase == HD_PHASE_3D && prev.event == HD_EVENT_LOCKUP && !prev.boot_sts && prev.crumb);
     hd_prev_text(&prev, &l, text, sizeof(text));
     CHECK(!strcmp(text, "hardware watchdog reset after 3D (quake3.e), hard lockup (interrupts off)"));
     /* SECOND_TO_STS with a breadcrumb cleared by RSMRST#: the log names the phase. */
     hd_prev_classify(0x0006, 0x00, true, &l, &prev);
-    CHECK(prev.end == HD_END_WATCHDOG && prev.phase == HD_PHASE_3D && prev.boot_sts);
+    CHECK(prev.end == HD_END_WATCHDOG && prev.phase == HD_PHASE_3D && prev.boot_sts && !prev.crumb);
     hd_prev_classify(0x0000, hd_wd_encode(HD_PHASE_SHUTDOWN, HD_EVENT_NONE), true, &l, &prev);
     hd_prev_text(&prev, &l, text, sizeof(text));
     CHECK(prev.end == HD_END_CLEAN && !strcmp(text, "orderly shutdown"));
@@ -466,11 +466,18 @@ static void model(void)
     CHECK(prev.end == HD_END_UNCLEAN && !strcmp(text, "ended without an orderly shutdown during the desktop, graphics engine hang"));
     hd_prev_classify(0x0000, hd_wd_encode(HD_PHASE_3D, HD_EVENT_FATAL), true, &l, &prev);
     hd_prev_text(&prev, &l, text, sizeof(text));
-    CHECK(!strcmp(text, "stopped after a fatal error during 3D (quake3.e)"));
+    CHECK(!strcmp(text, "stopped after a fatal error during 3D (quake3.e)") && prev.crumb && prev.event == HD_EVENT_FATAL);
     hd_prev_classify(0x0000, 0x00, true, 0, &prev);
-    CHECK(prev.end == HD_END_UNKNOWN);
+    CHECK(prev.end == HD_END_UNKNOWN && !prev.crumb);
     hd_prev_classify(0x0002, 0x00, false, &l, &prev);   /* no TCO: status bits are not ours */
-    CHECK(prev.end == HD_END_UNCLEAN && prev.phase == HD_PHASE_3D);
+    CHECK(prev.end == HD_END_UNCLEAN && prev.phase == HD_PHASE_3D && !prev.crumb);
+    /* fx-glacc round 2: a logged lockup without a breadcrumb is no known end
+     * (the boot may have recovered from it): event "lockup", crumb false. */
+    static const char recovered[] = "[blackbox] [hangdiag] phase=desktop detail=- event=none ms=1\n"
+                                    "[blackbox] [hangdiag] hard-lockup recovered episode=1\n";
+    hd_prev_parse(recovered, sizeof(recovered) - 1, &l);
+    hd_prev_classify(0x0000, 0x00, false, &l, &prev);
+    CHECK(prev.event == HD_EVENT_LOCKUP && !prev.crumb);
     puts("PASS model: P6 period and NMI rule (Linux nmi_watchdog_tick), TCO v1 ticks, kick policy, breadcrumb, previous-boot text");
 }
 
@@ -550,6 +557,9 @@ static void hard_lockup_and_reset(void)
     CHECK(r.version == CIUKI_HANG_VERSION && r.size == sizeof(r) && (r.flags & CIUKI_HANG_VALID) && (r.flags & CIUKI_HANG_TCO) &&
           r.end == CIUKI_HANG_END_WATCHDOG && r.phase == HD_PHASE_3D && r.event == HD_EVENT_LOCKUP &&
           !strcmp(r.text, "hardware watchdog reset after 3D (quake3.e), hard lockup (interrupts off)"));
+    /* fx-glacc round 2: the kernel callers' view, with the breadcrumb's provenance. */
+    struct hd_prev p;
+    CHECK(hangdiag_previous(&p) && p.crumb && p.end == HD_END_WATCHDOG && p.phase == HD_PHASE_3D && p.event == HD_EVENT_LOCKUP);
     puts(line_of("[hangdiag] previous boot:"));
     puts("PASS next boot: SECOND_TO_STS + WDSTATUS + black-box phase -> report record and ciuki_hang_report");
 }
