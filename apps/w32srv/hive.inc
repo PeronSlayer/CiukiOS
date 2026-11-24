@@ -668,6 +668,38 @@ static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32
     if (failed) { s->io.log(s->io.opaque, "[win32] registry replace-record failed"); return 1016; }
     return 0;
 }
+/* fx-instacc round 6 (third review, item 4): a RegReplaceKey image of the
+ * machine hive does not carry the REGISTRY broker's subtree
+ * (WR_RESERVED_RESTART, registry.h): the image's copy is dropped and the
+ * live subtree, values included, is moved under the new tree, so a
+ * replacement can neither forge nor drop a restart consumption receipt.
+ * *kept: the live keys unlinked from s->keys (appended back by the caller
+ * once the old machine keys are freed). 0, or 8 (memory). */
+static uint32_t hive_reserved_carry(struct wr_server *s, struct wr_server *c, struct wr_key **kept)
+{
+    *kept = NULL;
+    struct wr_key *fresh = wr_walk(c, 0, WR_RESERVED_RESTART);
+    if (fresh && !fresh->deleted) {
+        for (struct wr_key *x = c->keys; x; x = x->next) if (descendant(x, fresh)) x->seen = 2;   /* mark, then free */
+        struct wr_key **at = &c->keys;
+        while (*at) { struct wr_key *x = *at; if (x->seen != 2) { at = &x->next; continue; } *at = x->next; free_values(x->values); free(x->name); free(x); }
+    }
+    struct wr_key *live = wr_walk(s, 0, WR_RESERVED_RESTART);
+    if (!live || live->deleted) return 0;
+    struct wr_key *software = wr_child(c, c->roots[0], "Software");
+    if (!software) software = wr_add_key(c, c->roots[0], "Software", 0);
+    struct wr_key *ciukios = software ? wr_child(c, software, "CiukiOS") : NULL;
+    if (software && !ciukios) ciukios = wr_add_key(c, software, "CiukiOS", 0);
+    if (!ciukios) return 8;
+    struct wr_key **at = &s->keys, **tail = kept;
+    while (*at) {
+        struct wr_key *x = *at;
+        if (x->hive || x->deleted || !descendant(x, live)) { at = &x->next; continue; }
+        *at = x->next; x->next = NULL; *tail = x; tail = &x->next;
+    }
+    live->parent = ciukios;
+    return 0;
+}
 void wr_hive_pending(struct wr_server *s)
 {
     char name[96]; wr_hive_pending_name(s, name, sizeof(name));
@@ -689,12 +721,20 @@ void wr_hive_pending(struct wr_server *s)
         if (c) { wr_destroy(c); free(c); }
     } else {
         /* Start-up: no handle exists. HKLM's keys are replaced whole; the
-         * slots keep their sequence, so the commit writes the next one. */
+         * slots keep their sequence, so the commit writes the next one.
+         * fx-instacc round 6: except the broker's subtree, kept live. */
+        struct wr_key *kept = NULL;
+        if (hive_reserved_carry(s, c, &kept)) {
+            s->io.log(s->io.opaque, "[win32] registry replace reserved-subtree memory");   /* kept for the next start */
+            wr_destroy(c); free(c); return;
+        }
         struct wr_key **at = &s->keys;
         while (*at) { struct wr_key *k = *at; if (k->hive) { at = &k->next; continue; } *at = k->next; free_values(k->values); free(k->name); free(k); }
         struct wr_key **tail = &s->keys; while (*tail) tail = &(*tail)->next;
         *tail = c->keys; c->keys = NULL;
-        s->roots[0] = c->roots[0]; s->hive[0].text = c->hive[0].text;
+        while (*tail) tail = &(*tail)->next;
+        *tail = kept;
+        s->roots[0] = c->roots[0]; s->hive[0].text = kept ? hive_text(s, 0) : c->hive[0].text;
         s->hive[0].dirty = 1; s->hive[0].dirty_since = s->now;
         wr_destroy(c); free(c);
         if (wr_commit(s, 0)) { s->io.log(s->io.opaque, "[win32] registry replace commit-failed"); return; }   /* kept for the next start */

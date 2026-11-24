@@ -74,6 +74,11 @@ struct rj_queue {
 int rj_open(struct rj_queue *,const struct rb_authority *,const struct rj_backend *,
             unsigned scope,uint32_t uid,const uint32_t sid[3],uint64_t volume);
 void rj_close(struct rj_queue *);
+/* fx-instacc round 6 (third review, item 6): after a failed seal (faulted)
+ * the durable journal is read again (the store's recovery decides whether
+ * the failed write took effect) and replaces the in-memory one; 0 clears
+ * faulted. Broker maintenance (REGISTRY role). */
+int rj_reload(struct rj_queue *);
 int rj_admit(struct rj_queue *,uintptr_t,const struct rj_spec *,uint64_t *id);
 /* fx-instacc round 2: n jobs with one identity/authorization pass and one
  * seal (all or none; ENOSPC before any persistence); ids gets n ids. */

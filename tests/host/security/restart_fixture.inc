@@ -38,6 +38,14 @@
 #else
 #define ROUND5 0
 #endif
+/* fx-instacc round 6: the round 6 sources (WR_RESERVED_RESTART defined,
+ * apps/w32srv/registry.h); the round 5 sources (d54b507a7, the review6
+ * baseline) build without it. */
+#ifdef WR_RESERVED_RESTART
+#define ROUND6 1
+#else
+#define ROUND6 0
+#endif
 
 /* ---- kernel boundary fake ---------------------------------------------------- */
 #define PEERS 5
@@ -51,9 +59,12 @@ static void release(void *p,uintptr_t l){(void)p;assert(l&&l<=PEERS&&refs[l-1]);
 struct account { uint32_t uid; int admin, enabled, deleted; };
 static struct account accounts[3]={{1000,1,1,0},{1001,0,1,0},{1002,1,1,0}};
 static unsigned account_failures;   /* the next lookups fail (ACCOUNTS not up yet) */
+static uint32_t account_fail_uid;   /* fx-instacc round 6: the next account_fail_count lookups of this uid fail */
+static unsigned account_fail_count;
 static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled)
 {
     (void)p;if(account_failures){account_failures--;return -EIO;}
+    if(account_fail_count&&uid==account_fail_uid){account_fail_count--;return -EIO;}
     for(unsigned i=0;i<3;i++)if(accounts[i].uid==uid){
         if(accounts[i].deleted)return -ESRCH;
         *out=(struct rb_identity){.uid=uid,.machine_sid={1,2,3},.volume=42,.account_generation=1,.group_count=1};
@@ -204,6 +215,19 @@ static int pin_mark(const char *physical)
         snprintf(fake_pins[i].path,400,"%s",physical);return 0;}
     return -ENOSPC;
 }
+/* fx-instacc round 6 (kernel posixpath.c px_pin_marks): one check's pins
+ * all or none; an absent object has nothing to pin, its parent still has */
+static int pin_marks(const char *object,const char *parent)
+{
+    unsigned need=0,free_entries=0;
+    if(object&&pinned_at(object)<0)need++;
+    if(parent&&pinned_at(parent)<0)need++;
+    for(unsigned i=0;i<FAKE_PINS;i++)free_entries+=!fake_pins[i].used;
+    if(free_entries<need)return -ENOSPC;
+    if(object)(void)pin_mark(object);
+    if(parent)(void)pin_mark(parent);
+    return 0;
+}
 static int fake_pins_op(void *ctx,unsigned action,unsigned *count)
 {
     (void)ctx;
@@ -253,8 +277,10 @@ static int fake_check(void *ctx,const char *path,const struct rb_identity *as,un
     if(pinned_at(parent_path)>=0||!strcmp(parent_path,"/"))out->state|=RW_STATE_PARENT_PINNED;
     if(kind&&touched_at(real))out->state|=RW_STATE_OBJECT_TOUCHED;
     if(touched_at(parent_path))out->state|=RW_STATE_PARENT_TOUCHED;
-    if((flags&RW_CHECK_PIN)&&kind&&pin_mark(real)<0)out->result=-ENOSPC;
-    if(!out->result&&(flags&RW_CHECK_PIN_PARENT)&&strcmp(parent_path,"/")&&pin_mark(parent_path)<0)out->result=-ENOSPC;
+    /* the kernel's semantics (round 6): a missing object pins nothing, both pins or neither */
+    if(flags&(RW_CHECK_PIN|RW_CHECK_PIN_PARENT))
+        out->result=pin_marks((flags&RW_CHECK_PIN)&&kind?real:NULL,(flags&RW_CHECK_PIN_PARENT)&&strcmp(parent_path,"/")?parent_path:NULL);
+    if(out->result){int r=out->result;memset(out,0,sizeof(*out));out->profile_uid=RW_UID_NONE;out->result=r;}   /* D4 */
 #endif
     return 0;
 }
@@ -322,6 +348,37 @@ static void crash_broker(void)
     for(unsigned i=0;i<PEERS;i++)if(connected[i]){rb_disconnect(&broker,slots[i]);connected[i]=0;}
     rw_destroy(&engine);rb_destroy(&broker);wr_destroy(&w);hive_write_fails=saved;
 }
+/* fx-instacc round 6 (third review, item 5): the REGISTRY service's fault
+ * path (apps/registry/main.c): the server and its broker are destroyed
+ * (every link dropped) and initialized again on the same objects, the
+ * hives reloaded from disk; the restart engine lives on. */
+static void broker_fault_reset(void)
+{
+    for(unsigned i=0;i<PEERS;i++)connected[i]=0;
+    rb_destroy(&broker);wr_destroy(&w);
+    struct wr_io io=hive_io;io.write=f_write;io.patch=f_patch;
+    assert(wr_init_secure(&w,&io,0));
+    struct rb_authority a={.context=NULL,.registry_role=role,.retain=retain,.release=release,.inspect=inspect};
+    struct rb_storage storage={.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&w));
+    broker.restart=&engine;
+}
+/* fx-instacc round 6 (third review, item 6): faults inside the machine
+ * journal's store write (rj_store_write): the intent's mark (patch) or the
+ * replacement (move) fails the next n times. */
+static struct rj_io machine_io;
+static unsigned machine_patch_failures,machine_move_failures,machine_write_skip,machine_write_failures;
+static int m_patch(void *c,const char *n,size_t at,const void *v,size_t k)
+{if(machine_patch_failures){machine_patch_failures--;return -EIO;}return machine_io.patch(c,n,at,v,k);}
+static int m_move(void *c,const char *a,const char *b)
+{if(machine_move_failures){machine_move_failures--;return -EIO;}return machine_io.move(c,a,b);}
+static int m_write(void *c,const char *n,const void *v,size_t k)
+{
+    if(machine_write_failures&&strstr(n,".intent")){if(machine_write_skip)machine_write_skip--;else{machine_write_failures--;return -EIO;}}
+    return machine_io.write(c,n,v,k);
+}
+static void machine_faults(void)
+{machine_io=engine.machine_store.io;engine.machine_store.io.patch=m_patch;engine.machine_store.io.move=m_move;engine.machine_store.io.write=m_write;}
 static const uint32_t sid[3]={1,2,3};
 static void boot(void){start_broker();int r=rw_boot(&engine,sid,42);assert(!r);assert(engine.ready);}
 static void service_restart(void){start_service();int r=rw_boot(&engine,sid,42);assert(!r);assert(engine.ready);}

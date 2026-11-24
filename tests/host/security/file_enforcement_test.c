@@ -810,6 +810,50 @@ static void test_path_check(void)
     /* a refused check pins nothing */
     CHECK(path_ask(std,"/Program Files/tool.exe",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result==-EACCES);
     CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held) && !held);
+
+    /* ---- fx-instacc round 6 (third review, items 1 and 3) ------------------------------------ */
+    const uint32_t missing_pins=CIUKI_SECURITY_PATH_CHECK_MISSING|CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT;
+    /* item 1: an absent rename destination (the broker's MISSING|PIN|PIN_PARENT): nothing to pin for the object,
+     * its directory pinned (round 5: EINVAL, the WININIT line refused) */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/r6",0777,0));
+    struct ciuki_security_path_check dest=path_ask(adm,"/Documents/r6/new.dat",CIUKI_PATH_ACCESS_REMOVE,CIUKI_PATH_ACCESS_ADD,missing_pins);
+    printf("path check round 6: absent destination with PIN|PIN_PARENT result=%d kind=%u\n",dest.result,dest.kind);
+    CHECK(!dest.result && !dest.kind && !strcmp(dest.physical,"/Documents/r6/new.dat"));
+    struct ciuki_security_path_check probe=path_ask(adm,"/Documents/r6/new.dat",0,0,CIUKI_SECURITY_PATH_CHECK_MISSING);
+    CHECK(!probe.result && (probe.state&CIUKI_PATH_STATE_PARENT_PINNED) && !(probe.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    CHECK(sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/r6",0,0)==-EBUSY);           /* the destination's directory stays */
+    /* item 1: a recovery source already removed (an interrupted move: REGISTRY's own change took it, and its pin) */
+    kernel_file("C:/Documents/r6/src.dat","source");
+    CHECK(!path_ask(adm,"/Documents/r6/src.dat",CIUKI_PATH_ACCESS_RENAME,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/Documents/r6/src.dat",0,0));
+    struct ciuki_security_path_check gone=path_ask(adm,"/Documents/r6/src.dat",0,0,CIUKI_SECURITY_PATH_CHECK_MISSING|CIUKI_SECURITY_PATH_CHECK_PIN);
+    printf("path check round 6: removed recovery source with MISSING|PIN result=%d kind=%u\n",gone.result,gone.kind);
+    CHECK(!gone.result && !gone.kind);
+    /* item 3: the pins of one check, both or neither. The table is filled to exactly one free entry. */
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held));CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && !held);
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/fill",0777,0));
+    for(unsigned i=0;i+1<CIUKI_PATH_PINS_MAX;i++){
+        char host[64],native[64]; snprintf(host,sizeof(host),"C:/Documents/fill/F%03u.DAT",i); snprintf(native,sizeof(native),"/Documents/fill/F%03u.DAT",i);
+        kernel_file(host,"x"); CHECK(!path_ask(adm,native,CIUKI_PATH_ACCESS_READ,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    }
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&held) && held==CIUKI_PATH_PINS_MAX-1);
+    kernel_file("C:/Documents/r6/two.dat","two");                              /* its directory is unpinned now */
+    struct ciuki_security_path_check full=path_ask(adm,"/Documents/r6/two.dat",CIUKI_PATH_ACCESS_REMOVE,0,
+                                                   CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT);
+    uint32_t pins_now=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now));
+    printf("path check round 6: object and parent with one free entry result=%d, pins %u -> %u\n",full.result,held,pins_now);
+    CHECK(full.result==-ENOSPC && decision_only(&full) && pins_now==held);          /* round 5: the object kept the last entry */
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/r6/two.dat",0,0));          /* not fenced */
+    /* the last entry still serves a check that needs one: an absent leaf's directory */
+    CHECK(!path_ask(adm,"/Documents/r6/none.dat",0,CIUKI_PATH_ACCESS_ADD,missing_pins).result);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now) && pins_now==CIUKI_PATH_PINS_MAX);
+    CHECK(path_ask(adm,"/Documents/fill",0,0,CIUKI_SECURITY_PATH_CHECK_PIN).result==-ENOSPC);   /* full: refused, nothing changed */
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&pins_now) && pins_now==CIUKI_PATH_PINS_MAX);
+    CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&held) && !held);   /* released: the tree is cleaned up */
+    for(unsigned i=0;i+1<CIUKI_PATH_PINS_MAX;i++){
+        char native[64]; snprintf(native,sizeof(native),"/Documents/fill/F%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,native,0,0));
+    }
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/fill",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/r6",0,0));
     systemp.p->subject->role=saved;
 
     /* the call: REGISTRY (a SYSTEM process with that role) only; malformed records refused */
@@ -838,6 +882,8 @@ static void test_path_check(void)
     puts("H04 fx-instacc round 5 restart pins: delete-and-create with the stamp restored marked touched, a pinned object fenced for "
          "native/Win32/legacy callers and its directory kept, marking generations release unmarked pins, REGISTRY's own change "
          "releases its pin, a refused check pins nothing, REGISTRY role only PASS");
+    puts("H04 fx-instacc round 6 restart pins: an absent destination pins its directory only, a removed recovery source "
+         "is answered absent, one check's pins all or none with one free entry (ENOSPC, nothing installed) PASS");
 }
 int main(int argc,char **argv)
 {

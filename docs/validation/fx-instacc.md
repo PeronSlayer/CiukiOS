@@ -801,3 +801,109 @@ No syscall or message number changes.
   version 2 (672 bytes); `W32_SPAWN_EXPLICIT_IMAGE` 0x20 (`w32_core.h`, kernel32-private transport,
   outside the `abi.h` layout dump like `W32_SPAWN_STD_MAP`); DONE argument 3 (`RB_DONE_ABANDON`). No
   syscall or message number changed.
+
+## Round 6 (lead decisions on round 5, 2026-11-24 11:30): the third review's remaining points
+
+Written 2026-11-24 11:30-12:30 CET. Input: `build/codex/review-round5.md` (third design-conformance review of
+`d54b507a7`: D1, D4, D8, D10, D12 closed; D2, D3, D5, D6, D7, D9, D11 partial; items 1-9). Each item gets a host
+test that fails on `d54b507a7` and passes after its fix: the broker/registry cases are one process each in the new
+`tests/host/security/restart_review6_test.c` (built once against `git archive d54b507a7` of the production sources
+as the baseline); the kernel halves are in the kernel harnesses (H04 `file_enforcement_test.c`, `kernel_core_test.c`),
+built against `d54b507a7`'s `posixpath.c` / `win32/process.c` for the baseline.
+
+### Primary sources (beyond those of rounds 2-5)
+
+- Microsoft Learn, [CreateProcessA](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa),
+  `lpApplicationName`: "In the case of a partial name, the function uses the current drive and current directory to
+  complete the specification. The function will not use the search path. This parameter must include the file name
+  extension; no default extension is assumed." (item 9)
+- Wine 10.0 [`dlls/kernelbase/process.c`](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/kernelbase/process.c)
+  `CreateProcessInternalW`: `get_file_name` is called only in the `else` branch (`app_name` NULL); a non-NULL
+  `app_name` is used as given. (item 9)
+- Microsoft Learn, [RegReplaceKeyA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regreplacekeya):
+  "Replaces the file backing a registry key and all its subkeys with another file, so that when the system is next
+  started, the key and subkeys will have the values stored in the new file"; the caller needs SE_RESTORE_NAME and
+  SE_BACKUP_NAME (NT). (item 4: a whole-hive replacement is a client path into the receipts' hive)
+- Microsoft Learn, [RegDeleteKeyA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regdeletekeya):
+  "The function opens the subkey with the DELETE access right" and "The access rights of this key do not affect the
+  delete operation"; CiukiOS's DELETE_KEY takes the subkeys with it, as Windows 9x's RegDeleteKey does
+  (`apps/w32srv/registry.c`, f5-20B). (item 4: an ancestor's deletion must be checked on the subtree, not on the
+  handle)
+- Windows 98 Resource Kit (`build/rskt/wrkappd_3.htm`, msbatch.inf `[RunOnce.BatchDelay]`): RunOnce entries are
+  plain ANSI command lines (`regedit.exe /s`, `rundll.exe setupx.dll,...`) run at the next start. (item 8)
+
+### Item 1 (P1, D2): an absent object has nothing to pin
+
+Kernel `px_path_check`: with `MISSING`, an absent object (a new rename destination, a recovery source already
+removed) is not pinned; `PIN_PARENT` still pins its directory. Before, `px_pin_mark(NULL)` answered EINVAL and the
+broker refused every rename to a new destination and cancelled an interrupted move at the boot step. The fixture's
+fake kernel already modelled the corrected rule (it tested `kind` before pinning); it now states it as the kernel's.
+
+### Item 2 (P1, D2): the sweep only after a complete marking pass
+
+`pin_sync` calls `CIUKI_SECURITY_PATH_PINS COMMIT` only when every non-final file job was visited without error;
+after an account lookup, memory or journal-write error the pins stay as they were (logged `result=incomplete`) and
+the next pass of the boot (a new BEGIN, a new generation) sweeps.
+
+### Item 3 (P2, D2/op 23): one check's pins all or none
+
+`px_pin_marks` validates both nodes and counts free entries before marking anything: ENOSPC or EINVAL leaves every
+pin and every marking generation as it was. H04 fills the table to exactly one free entry.
+
+### Item 4 (P2, D3): the receipts are the broker's alone
+
+`WR_RESERVED_RESTART` (`Software\CiukiOS\Restart`, `apps/w32srv/registry.h`) below HKLM and below every user branch
+of HKU (not in RegLoadKey hives): `wr_key_policy` refuses write access at or below it for every caller (any server
+mode, administrators included), so OPEN/CREATE with write access, SET, DELETE_VALUE and CREATE of a missing
+component answer 5; DELETE_KEY refuses a key whose subtree holds a reserved key (the tree and a mount's stash).
+Reading stays open. RegReplaceKey of HKLM: `wr_hive_pending` drops the image's reserved subtree and keeps the live
+one (values included), so a replacement can neither drop nor forge a receipt. Registry Checker and System Backup
+restores are consistent snapshots the broker captured itself (receipts and values from the same instant) and are
+not changed. The broker's own maintenance (`consume_step`, `receipt_key`) writes through `wr_put`/`wr_add_key`,
+which take no policy. Receipts stay in the hive of the values (one atomic commit, round 5).
+
+### Item 5 (P2, D5): link ids never reused in the process
+
+`rb_connect` takes link ids from a process-lifetime counter (`rb_link_ids`, broker.c) instead of the broker's own
+`high_id` (reset by `rb_init`); the REGISTRY service's fault path (main.c: `rb_server_destroy`, `rb_server_init` on
+the same object, the restart engine kept) therefore never gives a new link the id of a dead link whose outstanding
+hand-off it would inherit. The engine's outstanding records of dead links are inert (never matched again); the
+HANDED job is listed by UNCERTAIN.
+
+### Item 6 (P2, D6): machine-journal write faults
+
+`rj_reload` (restart.c) reads the durable journal back through the store (whose recovery finishes a marked intent
+and discards an unmarked one) and replaces the in-memory copy, clearing `faulted`. The engine reloads a faulted
+machine journal before serving any RB_RESTART request (EIO while it cannot be read: the desktop retries), at the
+next `rw_boot` attempt, and right after a failed acknowledgement; `op_done` then answers from the durable state: the
+outcome already durable -> 0 (the failed write took effect, or an earlier attempt did; personal journals the same
+way), still HANDED -> the error (retried; DONE 3 releases it and it is asked about).
+
+### Item 7 (P2, D11): index before publication, repair at boot
+
+`admit_personal` writes the machine journal's index record (`index_ensure`: `rj_index_put`, one compaction on
+ENOSPC) before the personal admission seals anything; an index that cannot be written refuses the personal
+admission (`reason=index`, the values stay in the hive, the count is reported as refused, a logon admission returns
+the error). A crash between the two writes leaves an index without work, completed by the next boot step.
+`index_repair` (every boot step, before account-retirement maintenance): each personal journal under
+`/Windows/Profiles` and `/CiukiOS/Users` with non-final work and no active index record gets one (rounds 2-4
+journals, and any a fault left unindexed); unreadable or unindexable journals are logged, the boot step goes on.
+
+### Item 8 (P2, D7): CP1252 before resolution
+
+`stage_values` checks the command's CP1252 representability before image resolution and admission, for unresolved
+commands too (`reason=not-ansi`, refused and kept); the bound image's spelling and the quoted command are checked
+again as before.
+
+### Item 9 (P2, D9): explicit mode and the virtual interpreter
+
+With `W32_SPAWN_EXPLICIT_IMAGE`, the DOS-shell fallback applies only when the explicit name, completed in the
+caller's current directory, is the interpreter's documented identity: Windows 98's `C:\WINDOWS\COMMAND.COM` or the
+COMSPEC CiukiOS publishes to Win32 programs, `C:\WINDOWS\COMMAND\COMMAND.COM` (`spawn.c credential_environment`,
+`sdk/win32/services/start.c`), neither of which has a native file. Any other missing explicit name keeps the open's
+error (`C:\missing\COMMAND.COM`: error 2). Searched (NULL `lpApplicationName`) names are unchanged.
+
+### Numbers
+
+No new syscall, operation, message or record: call 101 operation 23's semantics are narrowed (abi.h comment), and
+`rj_reload`, `wr_reserved_key`, `WR_RESERVED_RESTART` are private broker/w32srv interfaces.

@@ -222,6 +222,50 @@ static int dos_shell(struct process *p, const char *image, const char *env,
   memcpy(resolved, name, strlen(name) + 1);
   return w32_loader_exec_open(p, W32_DOS_AGENT, file);
 }
+/* fx-instacc round 6 (third review, item 9): lpApplicationName names one
+ * file exactly ("The function will not use the search path", Microsoft
+ * Learn CreateProcessA; Wine 10.0 kernelbase CreateProcessInternalW passes
+ * a non-NULL app_name through without get_file_name). The virtual
+ * interpreter stands in only for the interpreter's own documented
+ * identity, which has no native file on CiukiOS: Windows 98's
+ * C:\WINDOWS\COMMAND.COM and the COMSPEC CiukiOS publishes to Win32
+ * programs, C:\WINDOWS\COMMAND\COMMAND.COM (spawn.c credential_environment,
+ * sdk/win32/services/start.c). The name is completed in the caller's
+ * current directory first; any other explicit name keeps its open error
+ * (C:\missing\COMMAND.COM: error 2, never the DOS agent). */
+static bool canonical_interpreter(struct process *p, const char *image) {
+  static const char *const names[] = {"C:\\WINDOWS\\COMMAND.COM",
+                                      "C:\\WINDOWS\\COMMAND\\COMMAND.COM"};
+  char *native = w32_alloc(CIUKI_PATH_MAX + FS_PATH_BYTES);
+  if (!native)
+    return false;
+  char *full = native + CIUKI_PATH_MAX;
+  const char *name = image;
+  bool ok = false;
+  if (!(((image[0] | 32) >= 'a' && (image[0] | 32) <= 'z') && image[1] == ':' &&
+        (image[2] == '\\' || image[2] == '/'))) {
+    if (w32_native_path(p, image, native, full) || !full[0])
+      goto done;
+    name = full;
+  }
+  for (unsigned i = 0; i < sizeof(names) / sizeof(*names) && !ok; i++) {
+    const char *a = name, *b = names[i];
+    for (;; a++, b++) {
+      char x = *a == '/' ? '\\' : *a, y = *b;
+      if (x >= 'a' && x <= 'z')
+        x = (char)(x - 'a' + 'A');
+      if (x != y)
+        break;
+      if (!x) {
+        ok = true;
+        break;
+      }
+    }
+  }
+done:
+  w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
+  return ok;
+}
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
   uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
@@ -265,11 +309,12 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = copy_from_user(env, a->environment, a->environment_bytes);
   if (!err && (env[a->environment_bytes - 1] || env[a->environment_bytes - 2]))
     err = -EINVAL;
+  bool explicit_image = (a->handle_flags & W32_SPAWN_EXPLICIT_IMAGE) != 0;
   if (!err)
-    err = executable(t->process, image, env, resolved, &file,
-                     (a->handle_flags & W32_SPAWN_EXPLICIT_IMAGE) != 0);
+    err = executable(t->process, image, env, resolved, &file, explicit_image);
   bool shell = false;
-  if (err == -ENOENT && w32_dos_shell_name(image)) {
+  if (err == -ENOENT && w32_dos_shell_name(image) &&
+      (!explicit_image || canonical_interpreter(t->process, image))) {
     shell = true;
     err = dos_shell(t->process, image, env, resolved, &file);
   }

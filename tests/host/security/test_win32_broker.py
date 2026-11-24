@@ -114,6 +114,16 @@ class Win32BrokerTests(unittest.TestCase):
         for n in (1,2,3,5,6,7,8,10,11,12):
             self.assertRegex(out,r'(?m)^CASE D%d PASS '%n)
 
+    def test_restart_review_round5_points(self):
+        """fx-instacc round 6: the points of the round 5 review (build/codex/review-round5.md, items 1-9) that the
+        broker, journals, engine and w32srv registry carry, one case each (R4, R6, R7 in independent variants);
+        every case fails on the round 5 sources (d54b507a7) and passes here. The kernel halves (items 1, 3, 9) are in
+        the kernel harnesses (H04 file_enforcement_test.c, kernel_core_test.c)."""
+        out=run_restart_work(self,None,'fx-instacc review round 5 points: 11/11 PASS (round 6 sources)',
+                             test='tests/host/security/restart_review6_test.c')
+        for case in ('R2','R4a','R4b','R5','R6a','R6b','R6c','R7a','R7b','R7c','R8'):
+            self.assertRegex(out,r'(?m)^CASE %s PASS '%case)
+
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'
         out.mkdir(parents=True,exist_ok=True)

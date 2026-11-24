@@ -10,6 +10,7 @@
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include "../../src/shared/w32_image_search.h"   /* fx-instacc round 4 (finding 4): the production resolver */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -446,7 +447,11 @@ static uint64_t keys_sequence(struct rw_engine *e,const struct queue_keys *k)
  * A receipt in the committed hive proves that this job's value was
  * removed durably; the hive's sequence proves nothing (a removal can fail
  * before or part way). */
-static const char receipt_path[]="Software\\CiukiOS\\Restart\\Receipts";
+/* fx-instacc round 6 (third review, item 4): below the broker's reserved
+ * subtree (WR_RESERVED_RESTART, apps/w32srv/registry.h): no client request
+ * creates, changes or deletes a receipt or an ancestor holding it, and
+ * RegReplaceKey's machine hive keeps the live subtree. */
+static const char receipt_path[]=WR_RESERVED_RESTART "\\Receipts";
 static struct wr_key *receipt_key(struct wr_server *w,struct wr_key *root,int create)
 {
     char part[32];const char *at=receipt_path;struct wr_key *k=root;
@@ -784,6 +789,13 @@ static int stage_values(struct rw_engine *e,struct stage *s,const struct rj_queu
                 if(!refusal&&mask==RW_LAUNCH){char *t=trim(text);if(!*t)mask=RW_CONSUME;else if(t!=text)memmove(text,t,strlen(t)+1);}
             }
         }
+        /* fx-instacc round 6 (third review, item 8): the command must be
+         * representable in CP1252 before anything is resolved or admitted:
+         * an unresolved command is handed (and asked about) by its text too,
+         * so a value CP1252 cannot carry is refused and kept in every case,
+         * not only when an image is bound. The bound image is checked again
+         * below (its spelling comes from the file system). */
+        if(!refusal&&mask==RW_LAUNCH&&ansi_from_utf8(text,ansi,RW_COMMAND))refusal="not-ansi";
         if(refusal){logf_(e,"[registry] restart value phase=%u result=refused reason=%s",phase,refusal);s->refused++;continue;}
         struct rj_spec *p=stage_job(s,RJ_PROGRAM,mask,phase);if(!p)break;
         unsigned i=s->count-1;uint8_t hash[32]={0};uint64_t size=0;
@@ -821,7 +833,8 @@ static int stage_values(struct rw_engine *e,struct stage *s,const struct rj_queu
             }else flags=RW_PROOF_UNRESOLVED;
             if(!(flags&RW_PROOF_HASHED)){spelling[0]=0;strcpy(native,"/");
                 logf_(e,"[registry] restart value phase=%u result=unresolved",phase);}
-            /* D7: the hand-off is CP1252 (the launcher's A API): refused and kept when it cannot be */
+            /* D7: the hand-off is CP1252 (the launcher's A API): refused and kept when it cannot be (round 6: the
+             * command was checked before resolution; the bound image's spelling and the quoted command here) */
             else if(ansi_from_utf8(text,ansi,RW_COMMAND)||ansi_from_utf8(spelling,expanded,260)){
                 s->count--;s->refused++;logf_(e,"[registry] restart value phase=%u result=refused reason=not-ansi",phase);continue;}
             size_t len=strlen(text);
@@ -1066,8 +1079,16 @@ static int pin_sync(struct rw_engine *e)
         if(!same_boot){uint8_t b[4];rb_put32(b,e->boot);r=rj_set_proof(&e->machine,id,RW_PROOF_PIN_BOOT,b,4);repinned++;}
         kept++;
     }
-    int c=e->fs.pins(e->fs.context,2,&held);if(!r)r=c;
-    logf_(e,"[registry] restart pins jobs=%u repinned=%u cancelled=%u held=%u error=%d",kept,repinned,cancelled,held,r);
+    /* fx-instacc round 6 (third review, item 2): the sweep only after a
+     * complete pass. COMMIT releases every pin not marked since BEGIN: after
+     * a pass that stopped (an account lookup, memory, a journal write) the
+     * later jobs were never visited and would lose their pins, and the next
+     * pass of this boot would cancel them as broken. Every pin stays until a
+     * later pass (a new BEGIN, a new generation) completes. */
+    if(!r){r=e->fs.pins(e->fs.context,2,&held);
+        logf_(e,"[registry] restart pins jobs=%u repinned=%u cancelled=%u held=%u error=%d",kept,repinned,cancelled,held,r);}
+    else logf_(e,"[registry] restart pins jobs=%u repinned=%u cancelled=%u result=incomplete kept-pins=%u error=%d",
+               kept,repinned,cancelled,held,r);
     return r;
 }
 /* ---- fx-instacc round 5 (D11): personal journals of deleted accounts ------ */
@@ -1104,6 +1125,63 @@ static int index_maintenance(struct rw_engine *e)
     if(retired||done)logf_(e,"[registry] restart personal index retired=%u completed=%u error=%d",retired,done,r);
     return r;
 }
+/* ---- fx-instacc round 6 (third review, item 7): index repair ---------------
+ * At every boot step, before account-retirement maintenance: each personal
+ * journal under the two profile roots (layout 0 /Windows/Profiles, layout 1
+ * /CiukiOS/Users) that holds non-final work and has no active index record
+ * gets one, so a deleted account's work is found: journals written before
+ * D11 (rounds 2-4) and any a fault left unindexed. The journal header names
+ * its uid; personal_open (rj_open) then validates the whole journal (machine
+ * SID, volume, scope, uid, CRC). A journal that cannot be read or indexed is
+ * logged and left as it is; the boot step goes on. */
+static const char *const profile_roots[]={"/Windows/Profiles","/CiukiOS/Users"};
+static int index_active(const struct rj_queue *m,uint32_t uid)
+{
+    for(unsigned i=0;i<rj_count(m);i++){const uint8_t *j=rj_job(m,i);
+        if(rb_get32(j+RJ_JOB_KIND)==RJ_INDEX&&rb_get32(j+RJ_JOB_STATE)==RJ_PREPARED&&rb_get32(j+RJ_JOB_UID)==uid)return 1;}
+    return 0;
+}
+/* The uid a profile's personal journal header names (the current file, or
+ * the replacement or backup an interrupted write left). 0, or -ENOENT. */
+static int journal_uid(const struct rw_engine *e,const char *profile,uint32_t *uid)
+{
+    static const char *const names[]={"personal.v2","personal.v2.new","personal.v2.bak"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
+        char path[320];int n=snprintf(path,sizeof(path),"%s%s/Settings/Restart/%s",e->journal_root,profile,names[i]);
+        if(n<0||(size_t)n>=sizeof(path))return -ENAMETOOLONG;
+        int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)continue;
+        uint8_t h[RJ_HEADER];ssize_t got=read(fd,h,sizeof(h));close(fd);
+        if(got==(ssize_t)sizeof(h)&&!memcmp(h,"CIUKIRS2",8)&&rb_get32(h+28)==RJ_PERSONAL&&rb_get32(h+32)){*uid=rb_get32(h+32);return 0;}
+    }
+    return -ENOENT;
+}
+static void index_repair(struct rw_engine *e)
+{
+    unsigned repaired=0,failed=0;
+    for(unsigned r=0;r<sizeof(profile_roots)/sizeof(*profile_roots);r++){
+        char dir[320];int n=snprintf(dir,sizeof(dir),"%s%s",e->journal_root,profile_roots[r]);
+        if(n<0||(size_t)n>=sizeof(dir))continue;
+        DIR *d=opendir(dir);if(!d)continue;
+        for(struct dirent *x;(x=readdir(d));){
+            if(!strcmp(x->d_name,".")||!strcmp(x->d_name,".."))continue;
+            struct rb_identity at={0};uint32_t uid=0;
+            n=snprintf(at.profile,sizeof(at.profile),"%s/%s",profile_roots[r],x->d_name);
+            if(n<0||(size_t)n>=sizeof(at.profile)||journal_uid(e,at.profile,&uid)||index_active(&e->machine,uid))continue;
+            at.uid=uid;struct rj_queue q;int p=personal_open(e,&at,&q);
+            if(p){logf_(e,"[registry] restart personal index uid=%u result=unreadable error=%d",uid,p);failed++;continue;}
+            unsigned open_jobs=0;
+            for(unsigned k=0;k<rj_count(&q);k++){unsigned st=rb_get32(rj_job(&q,k)+RJ_JOB_STATE);open_jobs+=st!=RJ_COMPLETE&&st!=RJ_CANCELLED;}
+            personal_close(e,&q);
+            if(!open_jobs)continue;
+            int y=rj_index_put(&e->machine,uid,at.profile);
+            if(y==-ENOSPC){int c=rj_compact(&e->machine,1);y=c?c:rj_index_put(&e->machine,uid,at.profile);}
+            logf_(e,"[registry] restart personal index uid=%u result=%s jobs=%u error=%d",uid,y?"unindexed":"repaired",open_jobs,y);
+            if(y)failed++;else repaired++;
+        }
+        closedir(d);
+    }
+    if(repaired||failed)logf_(e,"[registry] restart personal index repair repaired=%u failed=%u",repaired,failed);
+}
 int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
 {
     if(!e||!sid||!volume)return -EINVAL;if(e->ready)return 0;
@@ -1115,6 +1193,9 @@ int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
         if(r){logf_(e,"[registry] restart machine journal unavailable error=%d",r);return r;}
         e->machine.boot=e->boot;   /* finding 8: the kernel's boot counter */
         memcpy(e->sid,sid,sizeof(e->sid));e->volume=volume;e->open=1;
+    }else if(e->machine.faulted){
+        /* round 6 (item 6): a seal of the last attempt failed: its durable state first */
+        int x=rj_reload(&e->machine);logf_(e,"[registry] restart machine journal reload error=%d",x);if(x)return x;
     }
     /* D10: rounds 2-3 records without admission epochs wait for the next start */
     if(e->boot){unsigned migrated=0;int m=rj_migrate(&e->machine,e->boot,0,&migrated);
@@ -1122,6 +1203,7 @@ int rw_boot(struct rw_engine *e,const uint32_t sid[3],uint64_t volume)
     struct queue_keys *k=malloc(sizeof(*k));if(!k)return -ENOMEM;
     machine_keys(e,k);int r=reconcile(e,&e->machine,k,e->broker->win32?e->broker->win32->roots[0]:NULL,1);free(k);
     if(r)return r;
+    index_repair(e);                        /* round 6 (item 7): unindexed personal journals */
     r=index_maintenance(e);if(r)return r;   /* D11 */
     r=pin_sync(e);if(r)return r;            /* D2: before anything is applied */
     unsigned jobs=rj_count(&e->machine);struct rj_maintenance m;r=rj_maintain(&e->machine,&m);
@@ -1224,6 +1306,17 @@ static int held_jobs(struct rw_engine *e,unsigned *held)
     }
     return 0;
 }
+/* fx-instacc round 6 (third review, item 7): the active index record of
+ * the caller's personal journal, durable (rj_index_put seals; an existing
+ * record with the same profile is kept). A full machine journal is
+ * compacted once (COMPLETE records, then the oldest CANCELLED evidence). */
+static int index_ensure(struct rw_engine *e,const struct rb_identity *c)
+{
+    if(e->machine.faulted){int x=rj_reload(&e->machine);if(x)return x;}
+    int r=rj_index_put(&e->machine,c->uid,c->profile);
+    if(r==-ENOSPC){int x=rj_compact(&e->machine,1);r=x?x:rj_index_put(&e->machine,c->uid,c->profile);}
+    return r;
+}
 /* fx-instacc round 4 (finding 2): the logon's admission of the caller's raw
  * HKCU RunOnce values, once per logon session (personal header). */
 static int admit_personal(struct rw_engine *e,struct rb_link *l,const struct rb_identity *c,int logon,unsigned *personal,unsigned *refused)
@@ -1240,11 +1333,20 @@ static int admit_personal(struct rw_engine *e,struct rb_link *l,const struct rb_
     if(!p&&s)s->receipts=root;
     if(!p&&(k->count||consuming_left(&q)))p=reconcile(e,&q,k,root,0);
     if(!p&&k->count)p=stage_values(e,s,&q,k,0,c,1);
+    /* fx-instacc round 6 (third review, item 7): discoverability before
+     * publication. The machine journal's index record (D11) is durable
+     * before any personal job is: a crash between the two leaves an index
+     * with nothing behind it (completed by the next boot step), never
+     * personal work that account-retirement maintenance cannot find. An
+     * index that cannot be written (a write fault, a full machine journal
+     * after compaction) refuses the personal admission: the values stay in
+     * the hive, the request reports the error and the count as refused. */
+    if(!p&&s->count){int x=index_ensure(e,c);
+        if(x){logf_(e,"[registry] restart personal uid=%u result=refused reason=index jobs=%u error=%d",c->uid,s->count,x);
+            s->refused+=s->count;p=x;}}
     /* personal work: eligible in another logon session (session end), or in this one (its logon) */
     if(!p)p=admit(e,&q,l->retained,s,e->boot,logon?0u:c->session,personal);
     if(!p&&logon)p=rj_logon_set(&q,e->boot,c->session);
-    /* D11: the machine journal indexes this account's personal journal */
-    if(!p&&*personal){int x=rj_index_put(&e->machine,c->uid,c->profile);if(x)logf_(e,"[registry] restart personal index uid=%u error=%d",c->uid,x);}
     if(s)*refused+=s->refused;
     free(k);free(s);personal_close(e,&q);return p;
 }
@@ -1412,6 +1514,16 @@ static int op_next(struct rw_engine *e,struct rb_link *l,unsigned slot,const str
     if(r||handed)return r;
     rb_put32(out+4,1);rb_put32(out+12,e->handed[slot]);*used=RB_RESTART_RECORD;return 0;
 }
+/* fx-instacc round 6 (third review, item 6): an acknowledgement whose
+ * write failed or whose job is no longer HANDED: 0 when the durable journal
+ * already holds the outcome asked for (the failed write took effect, or an
+ * earlier attempt did), otherwise the error. */
+static int durable_answer(const struct rj_queue *q,uint64_t id,uint32_t result,int error)
+{
+    unsigned at=index_of(q,id);if(at>=RJ_JOBS)return error;
+    const uint8_t *j=rj_job(q,at);
+    return rb_get32(j+RJ_JOB_KIND)==RJ_PROGRAM&&rb_get32(j+RJ_JOB_STATE)==(result==1?(unsigned)RJ_COMPLETE:(unsigned)RJ_CANCELLED)?0:error;
+}
 /* fx-instacc round 4 (finding 3): the acknowledgement of this link's
  * outstanding hand-off, by job id and scope. fx-instacc round 5 (D6): a
  * repeat of the acknowledgement this link committed last answers 0
@@ -1429,8 +1541,17 @@ static int op_done(struct rw_engine *e,struct rb_link *l,unsigned slot,const str
     if(o->link!=l->id||o->retained!=l->retained||o->id!=id||o->scope!=scope||(scope==RJ_PERSONAL&&o->uid!=c->uid))return -EINVAL;
     int r=0;
     if(result==3){logf_(e,"[registry] restart done uid=%u job=%llu scope=%u result=abandoned",c->uid,(unsigned long long)id,scope);}
-    else if(scope==RJ_MACHINE)r=rj_acknowledge(&e->machine,l->retained,id,result==1);
-    else{struct rj_queue q;r=personal_open(e,c,&q);if(!r){r=rj_acknowledge(&q,l->retained,id,result==1);personal_close(e,&q);}}
+    else if(scope==RJ_MACHINE){
+        r=rj_acknowledge(&e->machine,l->retained,id,result==1);
+        /* round 6 (item 6): a failed seal: the durable journal decides (the
+         * write may have taken effect); otherwise the error is retried */
+        if(r&&e->machine.faulted){int x=rj_reload(&e->machine);
+            logf_(e,"[registry] restart machine journal reload error=%d",x);if(!x)r=durable_answer(&e->machine,id,result,r);}
+        else if(r==-EINVAL)r=durable_answer(&e->machine,id,result,r);
+    }
+    else{struct rj_queue q;r=personal_open(e,c,&q);if(!r){r=rj_acknowledge(&q,l->retained,id,result==1);
+        if(r==-EINVAL)r=durable_answer(&q,id,result,r);   /* a failed write that took effect: read back as final */
+        personal_close(e,&q);}}
     if(!r){*last=*o;last->result=result;memset(o,0,sizeof(*o));}
     else if(r==-EINVAL||r==-EACCES)memset(o,0,sizeof(*o));   /* the job is not this link's hand-off any more */
     if(result!=3)logf_(e,"[registry] restart done uid=%u job=%llu scope=%u result=%s launch-error=%u error=%d",c->uid,(unsigned long long)id,scope,
@@ -1533,6 +1654,14 @@ int rw_exchange(struct rw_engine *e,struct rb_link *l,unsigned slot,const struct
     unsigned body=op==RB_RESTART_RECONCILE?20u:op==RB_RESTART_DONE?24u:8u;   /* RECONCILE: id, scope; DONE: id, scope, error */
     for(unsigned i=body;i<RB_RESTART_RECORD;i++)if(in[i])return -EINVAL;
     if(!e->ready)return -EAGAIN;
+    /* fx-instacc round 6 (third review, item 6): a machine-journal seal that
+     * failed (q->faulted) left the in-memory journal ahead of the disk; it
+     * is read back from its durable state before any request uses it, so a
+     * job whose acknowledgement could not be written is HANDED again (asked
+     * about, acknowledged by a retry) and never shown final. A journal that
+     * still cannot be read answers EIO (the desktop retries). */
+    if(e->machine.faulted){int x=rj_reload(&e->machine);logf_(e,"[registry] restart machine journal reload error=%d",x);
+        if(x)return x==-ENOMEM||x==-EAGAIN?x:-EIO;}
     memset(out,0,RB_RESTART_RECORD);rb_put32(out,1);*used=RB_RESTART_RECORD;
     uint32_t argument=rb_get32(in+4);int r;
     if(op==RB_RESTART_ADMIT)r=argument&~0x3fu?-EINVAL:op_admit(e,l,c,argument,out);

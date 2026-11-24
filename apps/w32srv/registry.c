@@ -325,8 +325,35 @@ static int wr_administrator(const struct wr_server *s)
     for(unsigned i=0;i<s->subject.group_count&&i<8;i++)if(s->subject.groups[i]==544)return 1;
     return 0;
 }
+/* fx-instacc round 6 (third review, item 4): k (a key or a prospective
+ * child) lies at or below WR_RESERVED_RESTART of the machine hive or of a
+ * user branch (HKU\<branch>\Software\CiukiOS\Restart). */
+int wr_reserved_key(const struct wr_key *k)
+{
+    static const char *const parts[]={"Software","CiukiOS","Restart"};
+    if(!k||WR_FILE_HIVE(k->hive)||!WR_PERSISTENT(k->hive))return 0;
+    const struct wr_key *chain[64];unsigned count=0;
+    for(const struct wr_key *p=k;p&&p->parent;p=p->parent){if(count==64)return 1;chain[count++]=p;}
+    unsigned skip=k->hive?1u:0u;   /* below HKEY_USERS: the user branch first */
+    if(count<skip+3)return 0;
+    for(unsigned i=0;i<3;i++)if(!wr_equal(chain[count-1-skip-i]->name,parts[i]))return 0;
+    return 1;
+}
+static int descendant(struct wr_key *k, struct wr_key *root);
+/* DELETE_KEY of k would take a reserved key with it (k itself, or an
+ * ancestor of a reserved key that exists, in the tree or a mount's stash). */
+static int reserved_subtree(struct wr_server *s,struct wr_key *k)
+{
+    if(wr_reserved_key(k))return 1;
+    for(unsigned l=0;l<2;l++)
+        for(struct wr_key *x=l?stash_of(s,k):s->keys;x;x=x->next)
+            if(!x->deleted&&wr_reserved_key(x)&&descendant(x,k))return 1;
+    return 0;
+}
 uint32_t wr_key_policy(struct wr_server *s,struct wr_key *k,uint32_t access)
 {
+    /* round 6: the broker's subtree is written by the broker alone (any server mode, any caller) */
+    if((access&~0x20019u)&&wr_reserved_key(k))return 5;
     if(!s->secured)return 0;
     if(!k||s->subject.group_count>8)return 5;
     int write=!!(access&~0x20019u);
@@ -642,6 +669,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
+        /* fx-instacc round 6: never the broker's subtree, nor an ancestor holding it */
+        if(reserved_subtree(s,k)){r.error=5;goto done;}
         /* fx-xf5: a loaded hive's root goes only with RegUnLoadKey */
         if(WR_FILE_HIVE(k->hive)&&k->parent&&!k->parent->parent){r.error=5;goto done;}
         /* round 4 decision 5: a key in a mount's stash (reached through a

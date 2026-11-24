@@ -1821,7 +1821,11 @@ caller but the REGISTRY service may then remove, rename or replace that
 namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
 unmarked or REGISTRY itself removes or renames it; state tells whether the
 slot was pinned before the call and whether it was removed or renamed
-since the volume was mounted (TOUCHED). uid 0 and CIUKI_UID_INVALID are
+since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
+pins its directory); the pins of one check are installed together or not
+at all (result ENOSPC or EINVAL leaves every pin and marking as it was).
+uid 0 and CIUKI_UID_INVALID are
 refused. EINVAL for a malformed record, a relative path or a path without
 its NUL within 260 bytes; EOPNOTSUPP for record version 1.
 

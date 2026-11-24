@@ -308,15 +308,25 @@ int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
 void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);
     if(b->win32){b->win32->io=b->raw_io;if(b->win32->handed.context==b){b->win32->handed.take=NULL;b->win32->handed.context=NULL;}}
     memset(b,0,sizeof(*b));}
+/* fx-instacc round 6 (third review, item 5): link ids are never reused in
+ * this process. The REGISTRY service rebuilds its broker after a fault
+ * (main.c: rb_server_destroy, rb_server_init on the same object) while the
+ * restart engine, which names hand-offs by link id (rw_outstanding.link),
+ * lives on; a per-broker counter restarted at 1 and gave a new link the id
+ * of a dead one, whose outstanding hand-off then blocked NEXT and hid the
+ * job from UNCERTAIN. The counter outlives every broker object; high_id
+ * records the last id this broker handed out. */
+static uint32_t rb_link_ids;
 int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
 {
     if(!retained||!slot||b->faulted)return -EACCES;
     unsigned i=0;while(i<RB_LINK_MAX&&b->links[i].retained)i++;
-    if(i==RB_LINK_MAX||b->high_id==0x7fffffffu)return -EAGAIN;
+    if(i==RB_LINK_MAX||rb_link_ids==0x7fffffffu)return -EAGAIN;
     struct rb_identity c={0};int e=b->authority.inspect(b->authority.context,retained,&c);
     if(e)return e;if(c.group_count>8||!c.process_generation)return -EACCES;
     e=b->authority.retain(b->authority.context,retained);if(e)return e;
-    b->links[i]=(struct rb_link){.retained=retained,.id=++b->high_id,.identity=c};*slot=i;return 0;
+    b->high_id=++rb_link_ids;
+    b->links[i]=(struct rb_link){.retained=retained,.id=b->high_id,.identity=c};*slot=i;return 0;
 }
 int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
 {

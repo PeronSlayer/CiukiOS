@@ -1678,6 +1678,38 @@ static int px_pin_mark(struct px_node *n)
     *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,directory(n),true};
     return 0;
 }
+/* fx-instacc round 6 (third review, items 1 and 3): the pins one check
+ * asks for are installed together or not at all. An absent object (a
+ * MISSING leaf: a new rename destination, a recovery source already
+ * removed) has nothing to pin; its parent still is. Every object is
+ * validated and the free entries counted before anything is marked, so a
+ * refused or failed check leaves the table (entries and generations)
+ * exactly as it was. 0, -EINVAL (an object that cannot be pinned, or
+ * PIN_PARENT without a parent), -ENOSPC (too few free entries). */
+static int px_pin_probe(const struct px_node *n,bool *needs_entry)
+{
+    *needs_entry=false;
+    if(n->mountpoint) return 0;
+    if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
+    /* a pin of the same slot (current or stale) is reused in place */
+    *needs_entry=!px_pin_slot(n->volume,n->entry.parent,n->entry.index);
+    return 0;
+}
+static int px_pin_marks(struct px_node *object,bool pin_object,struct px_node *parent,bool pin_parent)
+{
+    struct px_node *nodes[2]={pin_object?object:0,pin_parent?parent:0};
+    if(pin_parent && !parent) return -EINVAL;
+    unsigned need=0,free_entries=0;
+    for(unsigned i=0;i<2;i++) {
+        bool entry=false; if(!nodes[i]) continue;
+        int e=px_pin_probe(nodes[i],&entry); if(e) return e;
+        need+=entry;
+    }
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && free_entries<need;i++) free_entries+=!px_pins[i].used;
+    if(free_entries<need) return -ENOSPC;
+    for(unsigned i=0;i<2;i++) if(nodes[i] && px_pin_mark(nodes[i])<0) return -EIO;   /* cannot happen after the probe */
+    return 0;
+}
 int px_path_pins(uint32_t action,uint32_t *count)
 {
     struct px_node *start=proc_supervisor()->cwd;
@@ -1768,9 +1800,11 @@ int px_path_check(struct process *p, const char *path, const struct security_sub
         if(px_touched(n)) state |= CIUKI_PATH_STATE_OBJECT_TOUCHED;
         if(px_touched(parent)) state |= CIUKI_PATH_STATE_PARENT_TOUCHED;
     }
-    /* the pins last: a refused or failed check pins nothing */
-    if(!e && (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN)) { int m = px_pin_mark(n); if(m < 0) e = m; }
-    if(!e && (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN_PARENT)) { int m = px_pin_mark(parent); if(m < 0) e = m; }
+    /* the pins last: a refused or failed check pins nothing (round 6: both
+     * or neither; an absent MISSING object has nothing to pin) */
+    if(!e && (r->flags & (CIUKI_SECURITY_PATH_CHECK_PIN | CIUKI_SECURITY_PATH_CHECK_PIN_PARENT)))
+        e = px_pin_marks(n, (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN) && n, parent,
+                         (r->flags & CIUKI_SECURITY_PATH_CHECK_PIN_PARENT) != 0);
     r->kind=CIUKI_PATH_KIND_ABSENT; r->result=e; r->profile_uid=CIUKI_UID_INVALID; r->state=0;
     memset(r->object,0,32); memset(r->parent,0,32); memset(r->physical,0,sizeof(r->physical));
     if(!e) {   /* D4: decision only unless granted */

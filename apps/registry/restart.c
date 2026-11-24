@@ -78,6 +78,32 @@ int rj_open(struct rj_queue *q,const struct rb_authority *a,const struct rj_back
     free(data);return 0;
 }
 void rj_close(struct rj_queue *q){if(q->wire){memset(q->wire,0,RJ_BYTES);free(q->wire);}memset(q,0,sizeof(*q));}
+/* fx-instacc round 6 (third review, item 6): a failed seal leaves the
+ * in-memory journal ahead of the disk (the change was made before the
+ * write) and the durable state unknown (the store's intent may or may not
+ * have been marked). The journal is read again through the backend, whose
+ * recovery finishes a marked intent and discards an unmarked one, and
+ * replaces the in-memory copy; the queue is usable again. A journal never
+ * written durably starts empty. The boot counter is kept. 0, or the read or
+ * validation error (still faulted). */
+int rj_reload(struct rj_queue *q)
+{
+    if(!q||!q->wire)return -EINVAL;if(q->busy)return -EAGAIN;
+    int e=q->authority.registry_role(q->authority.context);if(e)return e;
+    unsigned scope=rb_get32(q->wire+28);uint32_t uid=rb_get32(q->wire+32),sid[3];uint64_t volume=rb_get64(q->wire+40);
+    for(unsigned i=0;i<3;i++)sid[i]=rb_get32(q->wire+16+4*i);
+    uint8_t *data=NULL;size_t n=0;e=q->backend.read(q->backend.context,scope,uid,&data,&n);
+    if(e&&e!=-ENOENT){free(data);return e;}
+    if(!e&&!valid(data,n,scope,uid,sid,volume)){free(data);return -EIO;}
+    memset(q->wire,0,RJ_BYTES);
+    if(!e)memcpy(q->wire,data,n);
+    else{
+        memcpy(q->wire,"CIUKIRS2",8);rb_put32(q->wire+8,2);rb_put32(q->wire+12,RJ_HEADER);
+        for(unsigned i=0;i<3;i++)rb_put32(q->wire+16+4*i,sid[i]);
+        rb_put32(q->wire+28,scope);rb_put32(q->wire+32,uid);rb_put64(q->wire+40,volume);rb_put64(q->wire+56,1);
+    }
+    free(data);q->faulted=0;return 0;
+}
 static int identity(struct rj_queue *q,uintptr_t lease,struct rb_identity *c,int admission)
 {
     if(!lease||!q->wire||q->faulted)return -EIO;
