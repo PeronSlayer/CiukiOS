@@ -75,6 +75,7 @@ int native_layout_probe(struct vfs *v,unsigned drive)
         if(!e) e=load(t,drive,&boot_views);
     }
     vfs_table_close(&t);
+    if(!e) nl_namespace_seal(&boot_views); /* fx-deskspin: listings compare stored parent mappings */
     if(!e) e=native_layout_bind(v,drive,&boot_views);
     if(e) {
         nl_namespace_free(&boot_views);

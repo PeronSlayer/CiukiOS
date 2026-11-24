@@ -425,6 +425,23 @@ static void trail_damage(struct desktop *d)
         desk_damage_add(&d->damage,(struct desk_box){d->pointer_trail[k].x-64,d->pointer_trail[k].y-64,128,128},d->width,d->height);
 }
 extern int desk_sescreen_cursor(const struct desktop *) __attribute__((weak));
+/* The AppStarting state (the arrow with the hourglass): a launch the shell
+ * queued (5 s), a Win32 start the kernel still counts until its first window
+ * is presented, or a native client spawned less than 5 s ago that has not
+ * drawn its first frame. fx-deskspin: also what background shell work (the
+ * shortcut worker's scans) gives way to. */
+int desk_launch_starting(const struct desktop *d)
+{
+    if (d->launch_link_until>d->now_ns || d->launch_run_until>d->now_ns ||
+        (d->launch_remote_count && d->launch_remote_until>d->now_ns)) return 1;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->channel>=0 && !c->launch_feedback_remote &&
+            (c->spawn_pending || c->awaiting_frame || c->launch_frame_pending) &&
+            d->now_ns>=c->launched_ns && d->now_ns-c->launched_ns<5000000000ull) return 1;
+    }
+    return 0;
+}
 void desk_cursor_update(struct desktop *d)
 {
     unsigned shape=DESK_CURSOR_ARROW, edges=0;
@@ -484,14 +501,7 @@ void desk_cursor_update(struct desktop *d)
     /* Startup feedback decorates only the system's default arrow. Client
      * shapes and visibility, interactive operations and full-screen ownership
      * retain precedence. Requests time out even during a slow spawn. */
-    int starting=(d->launch_link_until>d->now_ns || d->launch_run_until>d->now_ns ||
-        (d->launch_remote_count && d->launch_remote_until>d->now_ns));
-    for (int k=0;!starting && k<DESK_CLIENTS;k++) {
-        const struct desk_client *c=&d->clients[k];
-        if (c->channel>=0 && !c->launch_feedback_remote &&
-            (c->spawn_pending || c->awaiting_frame || c->launch_frame_pending) &&
-            d->now_ns>=c->launched_ns && d->now_ns-c->launched_ns<5000000000ull) starting=1;
-    }
+    int starting=desk_launch_starting(d);
     if (starting && shape==DESK_CURSOR_ARROW && !d->v3_cursor_id && !d->v3_cursor_hidden &&
         !d->v3_lease_state && !d->power.state && !d->sh.user_gate && d->drag<0 && !d->sh.dnd.active) {
         shape=DESK_CURSOR_ARROW_BUSY;

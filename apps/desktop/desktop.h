@@ -1956,6 +1956,7 @@ void desk_spi_durable_end(struct desktop *);
  * (dpi) keeps every window's content and grows or shrinks its frame around it. */
 void desk_frames_follow(struct desktop *);
 void desk_cursor_update(struct desktop *);
+int desk_launch_starting(const struct desktop *);   /* fx-deskspin: AppStarting feedback (input.c) */
 void desk_geometry_begin(struct desktop *, int index, int size);
 void desk_geometry_end(struct desktop *, int cancel);
 void desk_animate(struct desktop *, struct desk_box from, struct desk_box to);

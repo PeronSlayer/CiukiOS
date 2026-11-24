@@ -682,6 +682,11 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
             subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
+            # fx-deskspin: the shortcut worker during the first-logon seed and a program start
+            deskspin = subprocess.run([str(binary), "--deskspin"], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(deskspin.returncode, 0, deskspin.stdout + deskspin.stderr)
+            self.assertIn("PASS fx-deskspin:", deskspin.stdout)
+            print(deskspin.stdout, end="")
             # fx-picfreeze: a lost output descriptor (EBADF) and the display watchdog
             picfreeze = subprocess.run([str(binary), "--picfreeze"], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(picfreeze.returncode, 0, picfreeze.stdout + picfreeze.stderr)

@@ -288,7 +288,8 @@ static void *custom_thread(void *arg)
         if (w->stop) { pthread_mutex_unlock(&w->lock);break; }
         w->pending=0;w->busy=1;unsigned gen=w->gen;pthread_mutex_unlock(&w->lock);
         uint64_t started=monotonic();
-        int seed_error=w->seeded ? 0 : custom_seed(w);w->seeded=1;
+        int seed_error=w->seeded ? 0 : custom_seed(w);
+        __atomic_store_n(&w->seeded,1,__ATOMIC_RELEASE);   /* fx-deskspin: read by links_seeding on the shell thread */
         int error=desk_folder_validate_items(w->desktop,&w->edit.item,1);
         if (!error) error=desk_folder_validate_items(w->desktop,&w->edit.destination_item,1);
         if (!error && w->edit.sources_count<=SH_FOLDER_ITEMS) error=desk_folder_validate_items(w->desktop,w->edit.source_items,w->edit.sources_count);

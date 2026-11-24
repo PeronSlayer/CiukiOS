@@ -1152,7 +1152,11 @@ static const struct { uint16_t lower, upper; } cu_case_map[]={
 };
 static inline uint16_t cu_unicode_upper(uint16_t c)
 {
-    if (c>='a' && c<='z') return (uint16_t)(c-32);
+    /* fx-deskspin: the table's first lowercase is U+00B5; every other code
+     * below it maps to itself (UnicodeData.txt field 12). Path separators,
+     * digits and capitals used to binary-search 1,142 rows per character
+     * (path_equal/prefix on every lookup and directory listing). */
+    if (c<0x00b5) return c>='a' && c<='z' ? (uint16_t)(c-32) : c;
     unsigned l=0,r=sizeof(cu_case_map)/sizeof(cu_case_map[0]);
     while (l<r) { unsigned m=l+(r-l)/2; if (cu_case_map[m].lower<c) l=m+1; else r=m; }
     return l<sizeof(cu_case_map)/sizeof(cu_case_map[0]) && cu_case_map[l].lower==c ? cu_case_map[l].upper : c;
