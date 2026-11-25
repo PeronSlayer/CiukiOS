@@ -1,5 +1,6 @@
 /* Register models, strict resource lifetimes and production driver code.
  * SiS900 includes ported Linux hardware routines; see its pinned notices.
+ * forcedeth retains its Linux GPL-2.0-or-later source and notices.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
@@ -111,11 +112,11 @@ void pmm_free(uint32_t phys)
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 {
-    CHECK(phys == 0xf0000000 && bytes == 0x20000 && uncached); map_calls++;
+    CHECK(phys == 0xf0000000 && (bytes == 0x20000 || bytes == 4096) && uncached); map_calls++;
     return map_fail ? NULL : &mmio_token;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes)
-{ CHECK(mapped == &mmio_token && bytes == 0x20000); unmap_calls++; }
+{ CHECK(mapped == &mmio_token && (bytes == 0x20000 || bytes == 4096)); unmap_calls++; }
 static struct resource resources[32];
 static unsigned resource_count;
 unsigned registry_count(void) { return resource_count; }
@@ -176,6 +177,7 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_rhine.c"
 #include "../../../src/kernel/drivers/net_sis900.c"
 #include "../../../src/kernel/fs/fs_cmos.inc"
+#include "../../../src/kernel/drivers/net_forcedeth.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -852,6 +854,7 @@ static void test_public_state(void)
 }
 #include "second_set_test.c"
 #include "sis900_test.inc"
+#include "forcedeth_test.inc"
 #include "e100_irq_test.c"
 #include "media_test.inc"
 static unsigned callback_work_us;
@@ -1029,6 +1032,7 @@ int main(int argc, char **argv)
     test_public_state();
     test_second_set();
     test_sis900();
+    test_forcedeth();
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();

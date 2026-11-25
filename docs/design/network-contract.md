@@ -122,6 +122,14 @@ no GPL driver code MUST be copied. Later BSD imports MUST pin an exact source
 revision, audit every compiled file's license/dependencies and list supported
 symbols before implementation. Public ABI/SDK additions MUST remain MIT.
 
+The later owner/lead directive `fx-netforcedeth` explicitly requires the Linux
+v6.12 forcedeth port for early MCP/nForce and nForce2. Its GPL-2.0-or-later
+source, source snapshot, hashes, adaptations and bounded platform lifecycle
+are recorded in [forcedeth-contract.md](forcedeth-contract.md) and
+`third_party/linux-forcedeth/`. The initial f6-01 restriction above continues
+to describe that earlier implementation; it does not prohibit this assigned
+upstream port. Public ABI/SDK licensing is unchanged.
+
 ## lwIP execution and resource contract
 
 ### Threads and `sys_arch`
