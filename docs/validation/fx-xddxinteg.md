@@ -767,14 +767,16 @@ reports none). Auto-merged: `scripts/build_kernel.py` (`stage_i915`,
 ### Measurements (round 5)
 
 Private kernel links (`scripts/build_kernel.py --out`, no image): base =
-the merge 7fa5fdd75 before the round-5 changes (`build/host/xi5/base`);
-round 5 = the final tree (`build/host/xi5/r5b`).
+the merge 7fa5fdd75 before the round-5 changes; round 5 = the committed
+tree 076cf8700 (build ID `076cf8700c61`, not dirty). The links were removed
+after measuring; `build/codex/xddxinteg-logs/r5/sizes.txt` and the two
+build logs keep the figures.
 
 | Item | Base (7fa5fdd75) | Round 5 |
 | --- | --- | --- |
 | `__kernel_end` (physical) | 0x00e5b000 | 0x00cdb000 |
 | Boot-map headroom (2,097,152 required) | 638,976: **fails** | 2,211,840: **passes** (114,688 to spare) |
-| `VMM.ELF` text / data / bss | 12,729,827 / 80,716 / 1,187,840 | 11,200,674 / 71,948 / 1,155,072 |
+| `VMM.ELF` text / data / bss | 12,729,827 / 80,716 / 1,187,840 | 11,200,578 / 71,948 / 1,155,072 |
 | Nine native ports (ViRGE, Mach64, 3dfx, SiS, Rage 128, Trident, MGA, RIVA, VMware) | nine objects, each with its server: 2,764,535 / 29,636 / 41,745 | `xddx_ports.o`: 1,177,651 / 20,824 / 7,148 |
 | Same objects, one server, no GC (B alone) | | 1,202,998 / 20,956 / 7,135 |
 | VESA port object | 63,884 / 76 / 7,233 | 45,815 / 76 / 7,233 |
@@ -785,3 +787,55 @@ B (one server) saves 1,561,537 bytes of text; C (collection) another
 25,347 in the bundle and 18,069 in VESA (most of its private soft-float).
 fx-i915's linked module, new in this merge, costs 380,928 bytes of headroom
 (round 4's merged tree: 1,019,904).
+
+### Verification (round 5)
+
+Host evidence on 076cf8700 (and, for the first chain, the same tree before
+the commit). Exact commands and exit codes: the lane report
+`build/codex/fx-xddxinteg-report.md`, section "Round 5"; logs
+`build/codex/xddxinteg-logs/r5/`, `r5a-*.log`, `r5b-*.log`; chains
+`tools/final_r5.sh`, `tools/final_r5b.sh`.
+
+- **Private kernel link of 076cf8700:** compiles, links (`--no-undefined`,
+  the KM14 weak-reference and scanner checks, the module stage), **passes
+  the boot-map guard** (headroom 2,211,840), the FPU/SIMD audit and the
+  `.kmod_manifest` read-back (644 bytes, 1 module).
+- `test_xddx.py` (now 7 tests, `SharedServerTests` included): exit 0.
+  The bundle built by the build script's own functions exports only the
+  nine ports' prefixes, defines each server name once, leaves undefined only
+  `ALLOWED_UNDEFINED`, has four merged sections and no FPU/SIMD; the GC and
+  refusal fixtures; the 40 server units differ between the two
+  configurations only in the five allowed functions; `xddx_hooks_test.c`
+  (21 members dispatched, defaults, one run at a time across ports).
+- Round 4's 44 suites plus `test_kernel_boot_statics` and `test_bootmap2`
+  (46, one at a time, `nice -n 19`): 41 exit 0 in the first chain. Of the
+  five failures, four were this round's and are fixed in 076cf8700, rerun
+  exit 0: `test_s3virge_ddx`, `test_mach64_ddx` (their strict host builds
+  flag the positional descriptor without `hooks`: explicit NULL added),
+  `test_display_driver_model` (the build script's literal
+  `drivers/video/xddx/build.py` read as a port recipe: now `XDDX_BUILD`),
+  `test_kmod_build` (62 RO pages expected: now 45, plus the accessor
+  assertions). `test_presenter_display` fails only on
+  `test_window_present_families` (`intel2d`, `linuxdrm`, `vmwaresvga`),
+  inherited: those families' `drm_driver` tables are on the integration head
+  3c16a9508, the test is identical to it, and no file of this round has such
+  a table (round 4: `linuxdrm`, `vmwaresvga`; fx-i915 adds `intel2d`).
+- `test_render3d.py RenderTests.test_target_objects` compiles the files
+  of `git diff --name-only`: on the uncommitted tree it compiled the xddx
+  units with the generic kernel flags (exit 1); on 076cf8700 exit 0.
+- Kernel i686 rules: `ddx_i686_r2.py` (14 recipes, 4 KiB frames, no
+  FPU/SIMD, only allowed undefined symbols) and `mainlist_i686.py`: exit 0;
+  `test_r128_ddx.py R128Ddx.test_model_i386`, `test_deskaccel.py`: exit 0.
+- `host_kmod_tests.sh`: exit 0 (24 groups). `test_kmod_exports.py`: exit 0
+  (`bootinfo_get` exported as code, `g_boot` not exported).
+- `gen_api_reference.py --check`, `host_abi_tests.sh`: exit 0 (no `abi.h`
+  or public SDK header changed).
+- `native_layout_inventory.py --check-classes --summary`: exit 1, 83
+  unclassified, 40 stale: the same as round 4 and as 9372c8d2f (inherited).
+- `host_kernel_tests.sh`: exit 1 after 74 s: `bootmap2` PASS,
+  `native-layout` FAIL (inherited, above), then the stop under `set -e` at
+  `audioroute_ids.inc`, untracked on the integration too, as in rounds 2-4.
+- Loss check: `lost-lines.py HEAD wt/beta-img53L` against the same check on
+  the merge 7fa5fdd75 differs only in `xserver.c`: the six weak hook
+  defaults and their comment, rewritten as dispatchers (intended). The other
+  entries are the same on 7fa5fdd75 (rounds 1-4's recorded rewrites).
