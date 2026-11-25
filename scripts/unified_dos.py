@@ -878,7 +878,7 @@ def corresponding_source(output):
     files["ciukios/third_party/freedos/unified/ciuki/patches/README.md"] = (VENDOR / "ciuki/patches/README.md").read_bytes()
     for name, data in fork_source_files().items():
         files["ciukios/third_party/freedos/unified/" + name] = data
-    paths = ["scripts/unified_dos.py", "scripts/unified_fork.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
+    paths = ["scripts/unified_dos.py", "scripts/unified_fork.py", "scripts/source_archive.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
              "scripts/dos_conformance.py", "scripts/build_dos_image.py", "scripts/build_games_disk.py",
              "scripts/test/dos_fixtures.py", "scripts/test/fat_fixtures.py", "scripts/test/evidence.py",
              "scripts/ciukidos_image.py", "src/boot/full_boot.asm", "src/boot/full_stage1_loader.asm",
@@ -953,14 +953,16 @@ def corresponding_source(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".new")
     try:
-        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for name, data in sorted(files.items()):
-                info = zipfile.ZipInfo(name, (2026, 10, 21, 0, 0, 0))
-                info.external_attr = 0o100644 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                archive.writestr(info, data)
-        checked = zip_members(temporary.read_bytes(), expected={n: sha(b) for n, b in files.items()})
-        if checked != files:
+        import importlib.util
+        archive_spec = importlib.util.spec_from_file_location("unified_source_archive", ROOT / "scripts/source_archive.py")
+        source_archive = importlib.util.module_from_spec(archive_spec)
+        archive_spec.loader.exec_module(source_archive)
+        source_archive.write(temporary, ((name, data, False) for name, data in sorted(files.items())),
+                             1792540800)  # fixed source packaging epoch; not the current build time
+        with tarfile.open(temporary, "r:xz") as archive:
+            members = archive.getmembers()
+            checked = {m.name: archive.extractfile(m).read() for m in members if m.isfile()}
+        if len(members) != len(files) or checked != files:
             raise ValueError("corresponding-source read-back mismatch")
         temporary.replace(output)
     finally:
