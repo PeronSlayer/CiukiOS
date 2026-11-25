@@ -120,8 +120,10 @@ When something goes wrong, collect the logs before you restart if you can.
    part and what could not be collected.
 
 Before saving, CiukiOS removes user, computer and network names, user folders
-and file names, IP and MAC addresses, e-mail addresses, web addresses and
-anything typed. Nothing is sent automatically. Reading the system logs needs
+and personal document names, IP and MAC addresses, e-mail addresses, web
+addresses and anything typed. Program, module, symbol and shortcut names stay
+in diagnostic records, including portable programs; personal accounts and
+directories in their paths are removed. Nothing is sent automatically. Reading the system logs needs
 an administrator account.
 
 ### When CiukiOS does not start

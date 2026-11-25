@@ -223,12 +223,15 @@ display, 3D, audio and network driver states. `MANIFEST.TXT` inside lists
 every part and says what could not be collected and why.
 
 Your privacy: before saving, CiukiOS removes user, computer and network names,
-user folders and the names of your files, network computer and share names,
-IP and MAC addresses, e-mail, IRC and Telegram names, web addresses, the names
-of programs that are not installed, what programs printed and anything typed
-(window titles, commands, keys pressed). It keeps only what describes the
-hardware and the system: numbers, error and state codes, driver and device
-names. Nothing is sent automatically; the file stays where you
+user folders and personal document names, network computer and share names,
+IP and MAC addresses, e-mail, IRC and Telegram names, web addresses,
+what programs printed and anything typed (window titles, commands, keys
+pressed). It keeps only what describes the hardware and the system: numbers, error and state codes, driver and device
+names, program/executable/module and symbol names, and Start-menu/shortcut
+names, regardless of installation provenance. Personal accounts and directories
+in paths are removed. These diagnostic names stay only in the messages
+CiukiOS itself writes, in the form each message has; anything else in a log
+line is replaced. Nothing is sent automatically; the file stays where you
 saved it until you send it. Reading the system logs needs an administrator
 account; another account saves the other parts.
 

@@ -70,6 +70,8 @@ struct st_volume { char letter; uint8_t usb, writable; char label[33], fs[8]; };
 struct st_cd { uint8_t present, ready, slot, unit; char model[41]; uint32_t generation; };
 struct st_size { uint64_t bytes, alloc_bytes; uint32_t files; uint8_t known; };
 
+/* fx-testerlogs round 4: progress and Cancel of a publication (publish_file). */
+struct st_write_progress { void *ctx; void (*step)(void *, uint64_t done, uint64_t total); volatile int *cancel; };
 struct st_host {
     void *ctx;
     uint64_t (*monotonic)(void *);                                        /* ns */
@@ -121,8 +123,14 @@ struct st_host {
      * but the bytes go to a new exclusively created temporary file in the
      * same folder, which is synced and renamed over `path` only when
      * complete (one FAT rename-replace transaction). Any failure removes the
-     * temporary and leaves an earlier file at `path` as it was. */
-    int (*publish_file)(void *, const char *path, const char *buf, size_t length);
+     * temporary and leaves an earlier file at `path` as it was. Round 4
+     * (review-testerlogs-3 finding 11): written in chunks, `progress` (may
+     * be NULL) reports the bytes written and its *cancel, checked after
+     * every chunk and before the sync and the rename, stops with
+     * -ECANCELED and nothing published. What an interrupted publication
+     * left in the folder (CIUKxxxx.TMP, an empty CIUKILOG.ZIP) older than
+     * 15 minutes is removed first. */
+    int (*publish_file)(void *, const char *path, const char *buf, size_t length, const struct st_write_progress *progress);
     /* fx-testerlogs round 2 (review finding 9): read-only raw sectors of
      * ATA disk `disk` (slot * 2 + unit), absolute LBA; never writes. */
     int (*read_sectors)(void *, unsigned disk, uint64_t lba, uint32_t count, void *buf);

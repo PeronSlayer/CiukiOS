@@ -33,7 +33,8 @@ HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h
            "src/kernel/include/ciuki/tzdefault.h", "src/kernel/include/ciuki/tzdata.h",
            "apps/sysrecovery/recovery_set.h", "apps/sysrecovery/recovery.h", "sdk/private/registry_protocol.h",  # fx-bc-st2
            "apps/hwreport/bundle.h", "apps/hwreport/report.h", "apps/netshare/share.h", "third_party/stb/stb_image_write.h",  # fx-testerlogs
-           "src/kernel/include/ciuki/bootstat.h", "src/kernel/include/ciuki/blackbox.h")  # fx-testerlogs round 2: raw records in Rescue
+           "src/kernel/include/ciuki/bootstat.h", "src/kernel/include/ciuki/blackbox.h",  # fx-testerlogs round 2: raw records in Rescue
+           "apps/hwreport/log_schema.inc")  # fx-testerlogs round 4: the privacy filter's generated schema
 LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a")
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]
 

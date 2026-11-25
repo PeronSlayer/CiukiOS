@@ -7,10 +7,17 @@
 #include <dirent.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 static const char *root;
 static char *map(const char *path,char out[4096]) { snprintf(out,4096,"%s%s",root,path); return out; }
+/* Round 4: on_claim runs when a final .ZIP name is created exclusively
+ * (another collector publishing that same name first). */
+static void (*on_claim)(const char *path);
 static int t_open(const char *p,int flags,...)
 { char m[4096]; mode_t mode=0; if (flags&O_CREAT) { va_list ap; va_start(ap,flags); mode=(mode_t)va_arg(ap,int); va_end(ap); }
+  size_t k=strlen(p);
+  struct stat taken;
+  if ((flags&O_EXCL) && k>4 && !strcmp(p+k-4,".ZIP") && on_claim && stat(map(p,m),&taken)) { void (*hook)(const char *)=on_claim; on_claim=NULL; hook(p); }
   if (!strcmp(p,"/dev/media")) return open("/dev/null",O_RDONLY); return open(map(p,m),flags,mode); }
 static FILE *t_fopen(const char *p,const char *mode) { char m[4096]; return fopen(map(p,m),mode); }
 static int t_stat(const char *p,struct stat *st) { char m[4096]; return stat(map(p,m),st); }
@@ -154,6 +161,11 @@ static char *entry(const char *zip,const char *name)
         assert(out && ciukizip_extract(z,NULL,out,e.uncompressed_size+1,&got)==CIUKIZIP_OK); out[got]=0; }
     ciukizip_close(z); free(data); return out;
 }
+static void other_collector(const char *path)
+{
+    char m[4096]; FILE *f=fopen(map(path,m),"wb"); assert(f);
+    fputs("another collector's archive",f); fclose(f);
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); root=argv[1];
@@ -161,7 +173,7 @@ int main(int argc,char **argv)
         "[smbios] version=2.3 vendor=\"IBM\" product=\"2647LG4\" version=\"1.0\" type1=1\n[desktop] logon IBM owner=IBM\n");
     put("/system/logs/BOOT1.LOG","Ciuki VMM F0 build 8\n[ata] count=1\n");
     put("/system/logs/BOOT.L01","[bootlog] segment seq=1 ms=5\n[display] mode_set result=0 owner=Rossi\n");
-    put("/system/logs/CRASH0.TXT","CiukiOS crash sequence=1\nexe=/CiukiOS/Users/Rossi/Giochi/gioco.exe\n");
+    put("/system/logs/CRASH0.TXT","CiukiOS crash sequence=1\nExecutable: /CiukiOS/Users/Rossi/Giochi/gioco.exe\nPID: 3 TID: 3\n");
     put("/system/logs/user/WCRASH0.TXT","CiukiOS crash sequence=2\n");
     put("/System/BUILD.TXT","schema=1\nsource_commit=unknown\n");
     put("/CiukiOS/Users/Rossi/Documents/x.txt","x");
@@ -260,21 +272,21 @@ int main(int argc,char **argv)
     assert(c->level==HR_BUNDLE_FULL && c->plan.boot_end[1]==HR_BOOT_FAILED);
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP"));
     char p[4096]; struct stat st; assert(!temporaries("/mnt/f"));
-    char *boot=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG"); assert(boot && strstr(boot,"ip=<lan-ip> owner=<user>") && !strstr(boot,"Rossi")); free(boot);
-    char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"/CiukiOS/Users/<user>/<name>/<name>.exe")); free(crash);
+    char *boot=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG"); assert(boot && strstr(boot,"[net] dhcp ip=<lan-ip>") && !strstr(boot,"Rossi")); free(boot);   /* round 4: owner= is no [net] key */
+    char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"Executable: <path>/gioco.exe") && !strstr(crash,"Rossi") && !strstr(crash,"Giochi")); free(crash);   /* round 4: outside the roots */
     char *ucrash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/USER-WCRASH0.TXT"); assert(ucrash); free(ucrash);
-    /* Round 3 (P1-2): an installed game's name stays, a private program's does not. */
+    /* Round 3 (P1-2): installed and private programs keep their names without provenance. */
     char *kept=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH1.TXT"),*private=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH2.TXT");
 #ifdef HR_ID_PROGRAMS
-    assert(private && strstr(private,"Executable: <program>.exe") && !strstr(private,"diario"));
+    assert(private && strstr(private,"Executable: diario_privato.exe"));
     assert(kept && strstr(kept,"Executable: hl.exe"));
 #endif
     free(kept); free(private);
-    char *hw=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/CIUKIREP.TXT"); assert(hw && strstr(hw,"Computer <computer>"));
+    char *hw=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/CIUKIREP.TXT"); assert(hw && !strstr(hw,"STUDIO"));   /* round 4: the computer name line is no report format */
     /* Round 2 (finding 5): the vendor stays; the same word as a name elsewhere does not. */
-    assert(strstr(hw,"Vendor: IBM") && strstr(hw,"Product: 2647LG4") && strstr(hw,"Owner: <user>")); free(hw);
+    assert(strstr(hw,"Vendor: IBM") && strstr(hw,"Product: 2647LG4") && !strstr(hw,"Owner: IBM")); free(hw);
     char *boot5=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG");
-    assert(boot5 && strstr(boot5,"[smbios] version=2.3 vendor=\"IBM\" product=\"2647LG4\"") && strstr(boot5,"[desktop] logon <user> owner=<user>")); free(boot5);
+    assert(boot5 && strstr(boot5,"[smbios] version=2.3 vendor=\"IBM\" product=\"2647LG4\"") && strstr(boot5,"[desktop] ") && !strstr(boot5,"logon IBM") && !strstr(boot5,"owner=IBM")); free(boot5);   /* round 4: no such [desktop] format */
     char *state=entry("/mnt/f/CIUKILOG.ZIP","STATE/STATE.TXT"); assert(state && strstr(state,"safe_mode=1") && strstr(state,"(safe mode)")); free(state);
     char *manifest=entry("/mnt/f/CIUKILOG.ZIP","MANIFEST.TXT"); assert(manifest && strstr(manifest,"mode=safe mode")); free(manifest);
     /* The stick was replaced while writing: nothing published, the old archive kept, no temporary left. */
@@ -315,15 +327,33 @@ int main(int argc,char **argv)
     assert(hr_collect_save(c,NULL)<0 && same_file("/mnt/f/CIUKILOG.ZIP","/mnt/f/KEEP.ZIP") && !temporaries("/mnt/f"));
     assert(stat(map("/mnt/f/CIUKIL01.ZIP",p),&st));   /* the reservation was ours and is gone */
     rename_mode=0;
-    /* Not FAT (NTFS, a share, no answer): no replacement; the next free name,
-     * taken by one rename of the completed temporary (round 3, P2-7: no
-     * empty archive is ever visible under a final name). */
+    /* Not FAT (NTFS, a share, no answer): no replacement. Round 4
+     * (review-testerlogs-3 finding 10, lead decision): the final name is
+     * created exclusively first, then the completed temporary is renamed
+     * over that empty claim, its own: exactly one rename onto an empty ZIP. */
     visible_empty=0;
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKIL01.ZIP") && same_file("/mnt/f/CIUKILOG.ZIP","/mnt/f/KEEP.ZIP"));
-    assert(!visible_empty);
+    assert(visible_empty==1);
     char *next=entry("/mnt/f/CIUKIL01.ZIP","MANIFEST.TXT"); assert(next); free(next);
     filesystem_f=NULL;
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKIL02.ZIP") && !temporaries("/mnt/f"));
+    /* Round 4 (finding 10): another collector publishes CIUKIL03.ZIP between
+     * this one's check and its claim: the claim fails (EEXIST), this one
+     * takes CIUKIL04.ZIP, the other archive is intact. */
+    filesystem_f="NTFS"; on_claim=other_collector;
+    assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKIL04.ZIP") && !on_claim);
+    { FILE *f=fopen(map("/mnt/f/CIUKIL03.ZIP",p),"rb"); char b[32]={0}; assert(f && fread(b,1,sizeof(b)-1,f)>0); fclose(f); assert(!strcmp(b,"another collector's archive")); }
+    /* Round 4 (lead item): leftovers of an interrupted collection (an old
+     * CIUKxxxx.TMP, an old empty claim) are removed at the next save; a
+     * fresh temporary (a collection still writing) and complete archives
+     * are not. */
+    put("/mnt/f/CIUK1A2B.TMP","interrupted"); put("/mnt/f/CIUKIL07.ZIP",""); put("/mnt/f/CIUK3C4D.TMP","still writing");
+    { struct timeval old[2]={{time(NULL)-3600,0},{time(NULL)-3600,0}};
+      assert(!utimes(map("/mnt/f/CIUK1A2B.TMP",p),old) && !utimes(map("/mnt/f/CIUKIL07.ZIP",p),old)); }
+    assert(!hr_collect_save(c,NULL) && c->stale_removed==2);
+    assert(stat(map("/mnt/f/CIUK1A2B.TMP",p),&st) && stat(map("/mnt/f/CIUKIL07.ZIP",p),&st) && !stat(map("/mnt/f/CIUK3C4D.TMP",p),&st));
+    assert(!stat(map("/mnt/f/CIUKIL03.ZIP",p),&st) && st.st_size>0);
+    assert(!unlink(map("/mnt/f/CIUK3C4D.TMP",p)));
     filesystem_f="FAT32";
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP") && !temporaries("/mnt/f"));
     free(second);
@@ -338,6 +368,7 @@ int main(int argc,char **argv)
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");
-    puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename (no empty archive visible), programs with provenance from the roots and the ledger, a private program's name replaced");
+    puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename, programs with provenance from the roots and the ledger, program names kept without provenance");
+    puts("PASS collect adapter round 4: off FAT the final name claimed exclusively before the rename (a name another collector took is skipped, its archive intact), stale temporaries and empty claims removed, fresh ones kept");
     return 0;
 }

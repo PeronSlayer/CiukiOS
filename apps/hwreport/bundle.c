@@ -54,9 +54,11 @@ static int crash_leaf(const char *leaf)
     while (*p>='0' && *p<='9') p++;
     return same(p,".TXT");
 }
-static struct hr_bundle_item *add(struct hr_bundle_plan *p,const char *zip,const char *source,unsigned kind,unsigned boot)
+/* Sources stop HR_BUNDLE_MARKERS short of the table: those slots are kept
+ * for the markers that name what could not be planned (marker()). */
+static struct hr_bundle_item *slot(struct hr_bundle_plan *p,const char *zip,const char *source,unsigned kind,unsigned boot,unsigned limit)
 {
-    if (p->count==HR_BUNDLE_ITEMS) return NULL;
+    if (p->count>=limit) return NULL;
     struct hr_bundle_item *it=&p->items[p->count++];
     memset(it,0,sizeof(*it));
     snprintf(it->zip_name,sizeof(it->zip_name),"%s",zip);
@@ -64,6 +66,8 @@ static struct hr_bundle_item *add(struct hr_bundle_plan *p,const char *zip,const
     it->kind=(uint8_t)kind; it->boot=(uint8_t)boot; it->state=HR_ITEM_PLANNED;
     return it;
 }
+static struct hr_bundle_item *add(struct hr_bundle_plan *p,const char *zip,const char *source,unsigned kind,unsigned boot)
+{ return slot(p,zip,source,kind,boot,HR_BUNDLE_ITEMS-HR_BUNDLE_MARKERS); }
 static void window(struct hr_bundle_item *it,uint64_t head,uint64_t tail)
 {
     if (head+tail>=it->size) { it->head=it->size; it->tail=0; }
@@ -305,9 +309,11 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         {"SYSTEM/BUILD.TXT","file:/System/BUILD.TXT"}, {"SYSTEM/BASE.TXT","file:/System/Update/BASE.TXT"},
     };
     uint64_t other=level==HR_BUNDLE_COMPACT ? HR_BUNDLE_COMPACT_OTHER : HR_BUNDLE_OTHER_MAX;
+    unsigned unplanned=0;
     for (unsigned i=0;i<sizeof(fixed)/sizeof(*fixed);i++) {
         struct hr_bundle_item *it=add(p,fixed[i].zip,fixed[i].source,HR_ITEM_TEXT,255);
-        if (it && !probe(io,it,p)) window(it,other/2,other/2);
+        if (!it) { unplanned++; continue; }
+        if (!probe(io,it,p)) window(it,other/2,other/2);
     }
     /* Dr. Watson's place: the crash reports (fault-reporting.md, CRASHn.TXT
      * native and WCRASHn.TXT Win32, held ones below Users/u<uid>/). Round 3
@@ -323,13 +329,14 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         else snprintf(zip,sizeof(zip),"CRASH/%s",base);
         snprintf(source,sizeof(source),"%s%s",scheme ? "" : "log:",leaf);
         struct hr_bundle_item *it=add(p,zip,source,HR_ITEM_TEXT,255);
-        if (!it) break;
+        if (!it) { crashes_over+=crashes-i; break; }   /* round 4 (finding 9): named below, never dropped */
         if (!probe(io,it,p)) window(it,other/2,other/2);
     }
     /* Round 3 (P2-10): what the listing could not deliver. */
     if (list_error) (void)hr_bundle_plan_failed(p,"LOGS/","dir:log:",list_error,NULL);
     if (segments_over) { char note[40]; snprintf(note,sizeof(note),"%u more segments not listed",segments_over); (void)hr_bundle_plan_failed(p,"BOOT/","dir:log:",0,note); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
     if (crashes_over) { char note[40]; snprintf(note,sizeof(note),"%u more crash reports not listed",crashes_over); (void)hr_bundle_plan_failed(p,"CRASH/","dir:log:",0,note); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+    if (unplanned) { char note[40]; snprintf(note,sizeof(note),"%u fixed files not planned (full)",unplanned); (void)hr_bundle_plan_failed(p,"LOGS/","plan:",0,note); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
     for (unsigned i=0;i<p->count;i++) if (p->items[i].state==HR_ITEM_PLANNED) p->raw+=p->items[i].head+p->items[i].tail;
     /* Estimate: kernel records compress about 5:1 with the fixed-Huffman
      * DEFLATE (measured on trial logs, docs/validation/fx-testerlogs.md);
@@ -342,8 +349,10 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
 int hr_bundle_plan_failed(struct hr_bundle_plan *p,const char *zip,const char *source,int error,const char *note)
 {
     if (!p || !zip || !source || error>0) return -EINVAL;
-    struct hr_bundle_item *it=add(p,zip,source,HR_ITEM_TEXT,255);
-    if (!it) return -ENOSPC;
+    /* Round 4 (finding 9): markers use the reserved slots; past them each
+     * one is still counted (MANIFEST.TXT "more failures not recorded"). */
+    struct hr_bundle_item *it=slot(p,zip,source,HR_ITEM_TEXT,255,HR_BUNDLE_ITEMS);
+    if (!it) { p->unrecorded++; return -ENOSPC; }
     it->state=error ? HR_ITEM_FAILED : HR_ITEM_OMITTED; it->error=error;
     if (note) snprintf(it->note,sizeof(it->note),"%s",note);
     else snprintf(it->note,sizeof(it->note),error ? "cannot be listed (error %d)" : "not listed",error); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
@@ -369,6 +378,9 @@ struct writer {
     int cancelled;           /* Cancel seen while reading an entry */
     uint64_t done;
     char *chunk, *carry; size_t carry_n;
+    /* Round 4 (review-testerlogs-3 P1-7): a line split for length; its later
+     * pieces are filtered as the classification of its first one. */
+    struct hr_scrub_state state; int continued;
     char *out; size_t out_n, out_cap; int out_error;
     char *records[3]; size_t records_n[3]; int records_full[3];
     struct ring *rings;
@@ -423,12 +435,12 @@ static void digest(struct writer *w,unsigned boot,const char *line,size_t n)
         return;
     }
 }
-static void line_out(struct writer *w,const char *line,size_t n,unsigned boot)
+static void line_out(struct writer *w,const char *line,size_t n,unsigned boot,int continuation)
 {
     if (w->out_error) return;
     size_t need=n*4u+64u, written=0;
     if ((w->out_error=grow(w,need))) return;
-    int e=hr_scrub_line(w->id,line,n,w->out+w->out_n,w->out_cap-w->out_n-1,&written,&w->r->counts);
+    int e=hr_scrub_piece(w->id,&w->state,continuation,line,n,w->out+w->out_n,w->out_cap-w->out_n-1,&written,&w->r->counts);
     if (e) { w->out_error=e; return; }
     digest(w,boot,w->out+w->out_n,written);
     w->out_n+=written; w->out[w->out_n++]='\n';
@@ -443,12 +455,12 @@ static void feed(struct writer *w,const char *data,size_t n,unsigned boot,int *s
         if (w->carry_n+piece>LINE_MAX_BYTES) { /* an overlong line is split, never lost */
             size_t room=LINE_MAX_BYTES-w->carry_n;
             memcpy(w->carry+w->carry_n,data+at,room); w->carry_n+=room; at+=room;
-            line_out(w,w->carry,w->carry_n,boot); w->carry_n=0; continue;
+            line_out(w,w->carry,w->carry_n,boot,w->continued); w->carry_n=0; w->continued=1; continue;
         }
         memcpy(w->carry+w->carry_n,data+at,piece); w->carry_n+=piece;
         if (!nl) break;
         size_t k=w->carry_n; if (k && w->carry[k-1]=='\r') k--;
-        line_out(w,w->carry,k,boot); w->carry_n=0;
+        line_out(w,w->carry,k,boot,w->continued); w->carry_n=0; w->continued=0;
         at=end+1;
     }
 }
@@ -481,11 +493,11 @@ static int span(struct writer *w,struct hr_bundle_item *it,uint64_t from,uint64_
 }
 static void item(struct writer *w,struct hr_bundle_item *it)
 {
-    w->out_n=0; w->carry_n=0; w->out_error=0;
+    w->out_n=0; w->carry_n=0; w->out_error=0; w->continued=0;
     int e=0;
     if (it->tail) {
         e=span(w,it,0,it->head,0);
-        w->carry_n=0; /* the partial line at the cut */
+        w->carry_n=0; w->continued=0; /* the partial line at the cut */
         if (!e) {
             char marker[128];
             snprintf(marker,sizeof(marker),it->head ? "[... %llu bytes in the middle of this file are not included ...]\n" : /* l10n-ignore: archive text */
@@ -495,7 +507,8 @@ static void item(struct writer *w,struct hr_bundle_item *it)
             e=span(w,it,it->size-it->tail,it->size,1);
         }
     } else e=span(w,it,0,it->head,0);
-    if (w->carry_n && !w->out_error) { line_out(w,w->carry,w->carry_n,it->boot); w->carry_n=0; }
+    if (w->carry_n && !w->out_error) { line_out(w,w->carry,w->carry_n,it->boot,w->continued); w->carry_n=0; }
+    w->continued=0;
     if (e==-ECANCELED) { w->cancelled=1; return; }
     if (e==SPAN_SHORT) {
         char marker[160];
@@ -600,6 +613,7 @@ static void manifest(struct writer *w,char *buf,size_t cap,int64_t seconds)
     }
     addf(&t,"\r\nprivacy filter replacements:"); /* l10n-ignore: archive text */
     for (unsigned k=0;k<HR_SCRUB_KINDS;k++) addf(&t," %s=%u",hr_scrub_names[k],w->r->counts.kind[k]);
+    if (p->unrecorded) addf(&t,"%u more sources could not be planned or listed (no room left to name them)\r\n",p->unrecorded); /* l10n-ignore: archive text */
     addf(&t,"\r\nlines=%u written=%u partial=%u missing=%u failed=%u omitted=%u\r\n",w->r->counts.lines,w->r->written+1, /* l10n-ignore: archive text */
          w->r->partial,w->r->missing,w->r->failed,w->r->omitted);
 }
