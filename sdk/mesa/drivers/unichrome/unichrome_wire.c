@@ -6,7 +6,8 @@
  * drm_via_cmdbuffer_t buf/size, copied once by the kernel's
  * via_dispatch_pci_cmdbuffer), ALLOCMEM/FREEMEM's four words as the
  * argument, written back by the kernel as Linux copies the _IOWR
- * drm_via_mem_t back. A 64-bit host model keeps the inline CONTROL record. */
+ * drm_via_mem_t back. A 64-bit host model keeps the inline CONTROL record.
+ * fx-viadrm: DMA_INIT and CMDBUF_SIZE records of the complete module. */
 #include "driver.h"
 #include "via_drm.h"
 #if UINTPTR_MAX<=0xffffffffu
@@ -46,5 +47,22 @@ int cm_unichrome_wire_control(void *opaque,cm_exchange exchange,unsigned command
         return e;
     }
     if(command==DRM_VIA_FLUSH && !bytes) return send(opaque,exchange,&a,NULL,0,NULL,0);
+    /* fx-viadrm (docs/design/via-drm-complete.md section 9): i686 UAPI
+     * records, written back as Linux copies an _IOWR argument back. */
+    if(command==DRM_VIA_DMA_INIT) {
+        if(bytes!=sizeof(drm_via_dma_init_t)) return -22;
+        drm_via_dma_init_t *d=data;
+        if(d->offset>UINT32_MAX || d->size>UINT32_MAX || d->reg_pause_addr>UINT32_MAX) return -22;
+        uint32_t wire[4]={(uint32_t)d->func,(uint32_t)d->offset,(uint32_t)d->size,(uint32_t)d->reg_pause_addr};
+        return send(opaque,exchange,&a,wire,sizeof(wire),NULL,0);
+    }
+    if(command==DRM_VIA_CMDBUF_SIZE) {
+        if(bytes!=sizeof(drm_via_cmdbuf_size_t)) return -22;
+        drm_via_cmdbuf_size_t *z=data;
+        uint32_t wire[3]={(uint32_t)z->func,(uint32_t)z->wait,z->size};
+        int e=send(opaque,exchange,&a,wire,sizeof(wire),NULL,0);
+        z->size=wire[2];
+        return e;
+    }
     return -95;
 }

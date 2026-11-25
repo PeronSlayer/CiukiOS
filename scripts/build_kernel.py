@@ -351,6 +351,17 @@ def main() -> int:
         run(["clang", *CFLAGS, *mach64_recipe["flags"](), *mach64_recipe["includes"](), "-c", str(c), "-o", str(o)])
         mach64_objs.append(o)
     objs.append(mach64_recipe["combine"](run, mach64_objs, OBJ / "mach64_dri1.o"))
+    # fx-viadrm: the whole Linux v6.1.100 VIA DRM module (via_dri1.c in its
+    # Linux branch: AGP ring, IRQ/vblank, PCI DMA blit, XvMC futex) over
+    # drivers/video/unichrome/via_drm/services.c; one object exporting only
+    # the uc_via_* seam (docs/design/via-drm-complete.md).
+    via_recipe = runpy.run_path(str(SRC / "drivers/video/unichrome/via_drm/build.py"))
+    via_objs = []
+    for c in via_recipe["sources"]():
+        o = OBJ / ("via_drm_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *via_recipe["flags"](), *via_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        via_objs.append(o)
+    objs.append(via_recipe["combine"](run, via_objs, OBJ / "via_drm.o"))
     # fx-usbhid: the Linux v6.12 HID core, HID input mapping, hid-generic and
     # the quirk table, unmodified, over usb/hid_linux/linux_port.c; one object
     # exporting only the ciuki_hid_* seam. The transport is usb/usb_hid.c.

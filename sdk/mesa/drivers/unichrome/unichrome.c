@@ -65,10 +65,14 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
     if (!c || !c->display.ioctl) return -ENODEV;
     /* A capability context may retire constructor state / breadcrumb writes
      * locally. It has no drawable rendering authority or hardware client. */
-    if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_FLUSH)) return 0;
+    if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER || command==DRM_VIA_FLUSH)) return 0;
     if(c->cost.error) return c->cost.error;
-    if(command==DRM_VIA_DMA_INIT) return -95; /* Existing owner is PCI only. */
-    if(command==DRM_VIA_PCICMD) {
+    /* fx-viadrm: via_fb.c asks VIA_DMA_INITIALIZED once to choose the AGP
+     * ring (useAgp). A kernel without the complete module, or with the ring
+     * down, refuses it: Mesa then uses PCICMD, and the refusal is an answer,
+     * not the context's sticky error. */
+    if(command==DRM_VIA_DMA_INIT) return c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
+    if(command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) {
         for(struct cm_uc_texture *t=c->area->textures;t;t=t->next) {
             unsigned at=t->offset,n=t->size;
             if(c->display.upload && (!t->copy || memcmp(t->copy,c->display.framebuffer+at,n))) {
@@ -82,7 +86,7 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
     if (e) c->cost.error=e;
-    if(!e && command==DRM_VIA_PCICMD && size==sizeof(drm_via_cmdbuffer_t)) {
+    if(!e && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) && size==sizeof(drm_via_cmdbuffer_t)) {
         const drm_via_cmdbuffer_t *b=data;
         c->cost.submissions++;c->cost.command_bytes+=b->size;
         if(c->context_live && ((struct via_context *)c->context.driverPrivate)->dmaCliprectAddr!=~0u)

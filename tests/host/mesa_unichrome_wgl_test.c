@@ -63,7 +63,7 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
 static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
     struct uc_mock *m=p;
     if(a->bytes && a->bytes!=sizeof(r->ioctl)) return -EINVAL;
-    struct uc_mesa_user user={r->user->ctx,r->user->read};
+    struct uc_mesa_user user={r->user->ctx,r->user->read,r->user->write};
     return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
                             a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
 }

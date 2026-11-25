@@ -60,7 +60,9 @@ static int uc_control(void *ctx,unsigned command,void *data,size_t bytes) {
             assert(b->size<=60000);memcpy(m->captured,p,b->size);m->captured_bytes=b->size;break;
         }
     }
-    if(e) { m->rejected++;fprintf(stderr,"uc control command=%u error=%d\n",command,e); }return e;
+    /* fx-viadrm: VIA_DMA_INITIALIZED is forwarded; its refusal (no AGP ring
+     * on the PIO port) selects PCICMD and is not a verifier rejection. */
+    if(e && command!=DRM_VIA_DMA_INIT) { m->rejected++;fprintf(stderr,"uc control command=%u error=%d\n",command,e); }return e;
 }
 static struct uc_mesa_config uc_layout(void) {
     return (struct uc_mesa_config){.chipset=0x3122,.width=640,.height=480,.color_bits=32,.depth_bits=24,

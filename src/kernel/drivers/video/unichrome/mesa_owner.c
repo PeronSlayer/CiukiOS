@@ -59,7 +59,7 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
 static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
     struct uc_client *m=ctx;
     if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
-    struct uc_mesa_user user={r->user->ctx,r->user->read};
+    struct uc_mesa_user user={r->user->ctx,r->user->read,r->user->write};
     return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
                             a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
 }
