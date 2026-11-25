@@ -1,0 +1,9 @@
+{
+  "project": "xf86-video-mga",
+  "version": "2.0.1",
+  "archive": "xf86-video-mga-2.0.1.tar.xz",
+  "archive_url": "https://www.x.org/releases/individual/driver/xf86-video-mga-2.0.1.tar.xz",
+  "archive_sha256": "27a33b70837965bb4a5f27fd260be085ca5bba837a4e62907f093c2f205603ab",
+  "license": "MIT; per-file notices retained",
+  "source_directory": "upstream"
+}

@@ -135,6 +135,7 @@ static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *
         /* Discard the least recently used configuration that does not own
          * the hardware: a server restart with another configuration. */
         unsigned index = (unsigned)(oldest - p->screens);
+        xddx_screen_dispose(oldest->scrn);
         xddx_i2c_forget((int)index);
         xddx_free_owner(index + 1);
         xddx_forget_screen((int)index);
@@ -149,6 +150,7 @@ static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *
     spare->last_use = ++p->clock;
     p->alloc_owner = (unsigned long)(spare - p->screens) + 1;
     /* xf86 InitOutput: the driver's Probe allocates and fills the ScrnInfoRec. */
+    spare->device.videoRam = (int)xddx_driver_vram_kb();
     if (!driver_probe(p, 0) || !spare->scrn) {
         xddx_free_owner(p->alloc_owner);
         xddx_forget_screen((int)(spare - p->screens));
@@ -275,6 +277,8 @@ void xddx_destroy(struct xddx *p)
     if (!p || p != xddx_current) return;
     (void)xddx_close(p);
     release_maps(p);
+    for(unsigned i=0;i<XDDX_MAX_SCREENS;i++)
+        if(p->screens[i].scrn) xddx_screen_dispose(p->screens[i].scrn);
     xddx_i2c_forget(-1);
     xddx_free_all();
     xddx_reset_server();
@@ -332,6 +336,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             release_maps(p);
             int e = p->fault ? result(p) : -ENODEV_;
             int index = scrn->scrnIndex; /* scrn is one of the blocks freed next */
+            xddx_screen_dispose(scrn);
             xddx_i2c_forget(index);
             xddx_free_owner((unsigned long)index + 1);
             xddx_forget_screen(index);

@@ -60,7 +60,8 @@
     "ddc/DDC.HOWTO": "hw/xfree86/ddc/DDC.HOWTO",
     "src/xf86Modes.c": "hw/xfree86/modes/xf86Modes.c",
     "src/xf86Mode.c": "hw/xfree86/common/xf86Mode.c",
-    "modes/Makefile.am": "hw/xfree86/modes/Makefile.am"
+    "modes/Makefile.am": "hw/xfree86/modes/Makefile.am",
+    "include/mizerarc.h": "mi/mizerarc.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -71,7 +72,8 @@
     "third_party/xf86-video-r128-6.12.1 (fx-ddxr128)",
     "third_party/xf86-video-trident-1.4.0 (fx-ddxtrident)",
     "xddx native I2C/DDC prerequisites (fx-ddxi740)",
-    "third_party/xf86-video-cirrus-1.5.3 (fx-ddxcirrus, native DDC profile)"
+    "third_party/xf86-video-cirrus-1.5.3 (fx-ddxcirrus, native DDC profile)",
+    "third_party/xf86-video-mga-2.0.1 (fx-ddxmga)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -128,6 +130,7 @@
     "src/print_edid.c": "bb829279dbe18759bf212c364fac69e964f70525de99d65721ebaf77a0dbd240",
     "src/xf86Modes.c": "69172ccb531b1102ffe4970478924b01ddca231333583323d8d2ae213d2cb900",
     "src/xf86Mode.c": "feb30bc0d29f8edc183edfbafb81cba3af0c93db9266a8c35b12c9faa1e5ddf2",
-    "modes/Makefile.am": "142451827712cdeb610405fb3c9e679f5849f0246a909af5aea038cb7ef71bfd"
+    "modes/Makefile.am": "142451827712cdeb610405fb3c9e679f5849f0246a909af5aea038cb7ef71bfd",
+    "include/mizerarc.h": "3be4299ff70e25cc7db31143bc9348c135a3e4a475192f7c726a64cdf42bfc78"
   }
 }

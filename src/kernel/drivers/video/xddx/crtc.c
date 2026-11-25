@@ -176,6 +176,8 @@ xf86AdjustFrameProc *fbdevHWAdjustFrameWeak(void){return NULL;}
 xf86DPMSSetProc *fbdevHWDPMSSetWeak(void){return NULL;}
 xf86LoadPaletteProc *fbdevHWLoadPaletteWeak(void){return NULL;}
 xf86ValidModeProc *fbdevHWValidModeWeak(void){return NULL;}
+void fbdevHWUseBuildinMode(ScrnInfoPtr s){absent();}
+xf86LeaveVTProc *fbdevHWLeaveVTWeak(void){return NULL;}
 
 Bool RRCrtcGammaSet(RRCrtcPtr r, CARD16 *red, CARD16 *green, CARD16 *blue)
 { xf86CrtcPtr c=r; if(!c || !c->funcs->gamma_set)return FALSE; c->funcs->gamma_set(c,red,green,blue,256); return TRUE; }

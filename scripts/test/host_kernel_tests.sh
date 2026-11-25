@@ -192,6 +192,7 @@ python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
 nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
 python3 -B "$root/tests/host/test_matrox.py"
+nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
 python3 -B "$root/tests/host/test_trident_ddx.py"

@@ -115,9 +115,11 @@ void xf86EdidMonitorSet(int index, MonPtr monitor, xf86MonPtr ddc)
         xddx_edid_monitor_commit(monitor, &staged);
 }
 
-/* fx-ddxcirrus (shared since fx-xddxinteg): a port that enables DDC keeps
- * only modes inside the EDID monitor's sync ranges (the pinned
- * xf86ValidateModesSync, 1% tolerance) and maximum pixel clock. */
+/* fx-ddxcirrus (shared since fx-xddxinteg): the RandR-style check of one mode
+ * against an EDID monitor's sync ranges (the pinned xf86ValidateModesSync, 1%
+ * tolerance) and maximum pixel clock. xf86ValidateModes itself uses
+ * xf86CheckModeForMonitor, as 1.7.7 does. */
+Bool xddx_monitor_mode_allowed(ScrnInfoPtr scrn, DisplayModePtr mode);
 Bool xddx_monitor_mode_allowed(ScrnInfoPtr scrn, DisplayModePtr mode)
 {
     MonPtr mon=scrn->monitor;

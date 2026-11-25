@@ -365,3 +365,29 @@ The common native services gained, without a new platform record:
 No imported header/source was edited. All included-C definitions are
 localized by each family's combined-object step and audited with nm and an
 actual link of the six libraries.
+
+## fx-ddxmga: native DDC composition and server services
+
+Pristine additions (all xorg-server 1.7.7): `hw/xfree86/i2c/xf86i2c.c`,
+`hw/xfree86/ddc/{ddc.c,interpret_edid.c,print_edid.c}`,
+`hw/xfree86/fbdevhw/fbdevhw.h` and `mi/mizerarc.h`. The common inventory and
+SHA256SUMS record their exact original paths and hashes; no imported file
+is modified. The lane's recipe compiled these files as is, with
+`X_GETTIMEOFDAY` supplied by the platform clock. fx-xddxinteg: MGA now
+enables the single shared I2C/DDC/EDID modules (`xddx_driver_i2c`,
+`xddx_driver_ddc`; views I1-I6, D1-D6, P1) instead; existing profile recipes
+keep their absent-DDC behavior.
+
+Shared services added for MGA: entity-instance and single-entity records
+(fx-xddxinteg: these upstream-style incrementing entity-private indexes, 16
+slots per screen configuration, replace the fx-ddxr128 single-index version
+in `xddx/xserver.c`; MGA's `xf86SetDDCproperties` gave way to the shared
+`ddcProperty.c` view), XAA internal declarations, unavailable Linux fbdev
+and X GC dispatch boundaries, bitmap byte reversal, decimal frequency
+parsing, binary32 soft-float helpers and missing freestanding string/math
+vocabulary. New weak mapping/VRAM/disposal hooks preserve previous drivers.
+The optional checked masked PCI configuration callback leaves authorization
+with each platform provider; it serves the bound function, while fx-ddxsis's
+`pci_write` serves discovered catalogue functions (both in
+`pci_device_cfg_write_bits`). See `docs/design/xddx.md` and
+`third_party/xf86-video-mga-2.0.1/PATCHES.md` for the complete boundary.
