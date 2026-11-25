@@ -6,6 +6,30 @@ struct ui_media {
     int drive;                 /* -1: ordinary report-folder scratch */
     uint32_t generation;
 };
+/* Read-only prerequisite for the DOS MSCDEX query. Unlike media: this does
+ * not move scratch onto removable media or create anything there. */
+static int ui_cdrom_ready(char *reason,size_t cap)
+{
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC);
+    if(fd<0) {
+        if(errno!=ENOENT && errno!=ENODEV)return -errno;
+        snprintf(reason,cap,"media_service_absent");return 1;
+    }
+    int result=1;
+    for(unsigned slot=0;slot<4;slot++) {
+        struct ciuki_media_cd_state q={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(q),.slot=slot};
+        if(ciuki_devctl(fd,MEDIA_CD_STATE,&q,sizeof(q))) {
+            if(errno==ENODEV || errno==ENXIO)continue;
+            result=-errno;break;
+        }
+        if(q.fault) {result=-EIO;break;}
+        if(q.present && q.state==CIUKI_CD_READY) {result=0;break;}
+        if(q.present && q.state!=CIUKI_CD_NO_MEDIUM) {result=-EAGAIN;break;}
+    }
+    close(fd);
+    if(result==1)snprintf(reason,cap,"cdrom_media_absent");
+    return result;
+}
 static int ui_media_current(const struct ui_media *m)
 {
     if (m->drive < 0) return 1;

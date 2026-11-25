@@ -1689,3 +1689,271 @@ Owner-integration findings and decisions (S14.7):
 - The two linked objects add about 336 KiB of text; the boot-map headroom
   (`check_boot_memory`) is shown only by the canonical build.
 
+
+### S15. Round 4 (2026-11-25)
+
+Lead decisions of the directive's Round 4 section, applied: S11.13 confirmed
+(the listed patch, no sanitizer exemption; unchanged since S14.6); N-S1
+widened (S15.5); the integration merged again (S15.1); `linuxdrm` given its
+kernel build step with vmwgfx as its first module (S15.6); R3-1 the FIFO
+lend kept; R3-2 the DDX everywhere; F-G1 and `dma_pool` go to fx-gpuplat
+round 5 (the family keeps its libdrm copy and its `dma_pool`, S15.3).
+
+R3-3 (the wording is this lane's): `registry.c display_driver_info` reports
+`cursor_only` instead of `pending` for a ready owner whose only native
+capability is the cursor (capability bit 1 without bit 0: the DDX owner,
+whose device presents the CPU's drawing); Display properties shows
+"2D acceleration: disabled: the hardware draws only the pointer" ("l'hardware
+disegna solo il puntatore"), 16 new Control-UI frames pinned after review
+(`tests/host/desktop/control-ui-goldens.json`, both schemes and languages),
+`apps/control/po/it.po` and `tests/host/l10n/control_display_states.inc`
+updated. R3-4 is recorded as it is in the hardware ledger notes of
+`display.vmware.svga` (`scripts/hwledger.py` FAMILIES,
+`config/hardware-support.json`), whose 2D and OpenGL bases now name the DDX
+and the vmwgfx/Gallium stack.
+
+#### S15.1 Integration
+
+`git merge --no-commit --no-ff wt/beta-img53L` (fx-gpuplat round 3 among
+34 commits) conflicted in ten files, eight of them the shared X server layer
+`src/kernel/drivers/video/xddx`, which fx-ddxsis and this lane (rounds 2-3)
+had extended in parallel with the same services. The resolution keeps one
+definition of each record and service (`docs/design/xddx.md`, "One
+vocabulary for the VMware and SiS additions"): `ClientRec`, `CursorBits`,
+`CursorRec` and the protocol records in `xddx_dix.h` with the members both
+ports read in xorg-server 1.7.7 order (`CursorBits.argb` unconditional, since
+`sis_cursor.c` reads it outside `ARGB_CURSOR`); the 1.7.7 two-argument
+`swapl`/`swaps` and `int WriteToClient(ClientPtr, int, char *)`; the
+extension registry of this lane (SiS's refusing stub removed; SiS's MergedFB
+pseudo-Xinerama now registers and is reset at generation end, as dix
+`CloseDownExtensions` does); one `ciuki_sf_to_single` plus both lanes'
+soft-float runtime names; one `strcmp`/`strncmp`/`strcpy`/`strncpy`/`bzero`.
+
+Found by the merge (the SiS 32-bit soft-float model crashed in `xddx_free`
+from `SISProbe`): the server role's `xf86MatchPciInstances` and
+`xf86MatchDevice` left their result lists unset when nothing matched;
+SiSProbe frees `usedChipsXGI` after a vendor mismatch. xorg-server 1.7.7
+sets both to NULL first (`hw/xfree86/common/xf86Helper.c:1444-1445` and
+`:1583`, read from the XQuartz mirror of the `xorg-server-1.7.7` tag,
+<https://raw.githubusercontent.com/XQuartz/xorg-server/xorg-server-1.7.7/hw/xfree86/common/xf86Helper.c>,
+SHA-256 `5668c3430c3e679760015b76ba6a3129feb6f9536aad980e494ed524ae82fd91`);
+`xserver.c` now does the same. All eleven DDX port suites pass on the merged
+layer (S15.7).
+
+#### S15.2 What moved
+
+| Round 2-3 port | Round 4 |
+| --- | --- |
+| `include/ciuki_vmwgfx_linux.h` (1521 lines) and 120 one-line headers | the layer's `include/ciuki_linuxdrm.h`; the family overlay `include/ciuki_vmwgfx_overlay.h` (forced first) with ten one-line headers and `generated/utsrelease.h` |
+| `port.c` (heap, DMA, pages, vmap, idr, time, waits, work, IRQ, user copies, printk, BUG) | the layer's `port.c`, `mem.c`, `irq.c`; the family's `glue.c` keeps only `inl`/`outl`, `dma_pool`, the PCI function, wait entries and refusals |
+| `drm_adapter.c` (DRM core subset) | the layer's upstream `drm_drv.c`, `drm_file.c`, `drm_ioctl.c`, `drm_auth.c`, `drm_managed.c`, `drm_print.c`; six functions of files neither compiles stay in `glue.c` (PATCHES.md 13-16) |
+| TTM units (10) and `drm_mm/gem/vma_manager`, fences, `rbtree` compiled by the port | the layer's (12 TTM units incl. `ttm_bo_vm.c`, `ttm_agp_backend.c`); the module compiles only its own 31 units, `drm_gem_ttm_helper.c` and 3 glue units |
+| own `BUG()` frame, `ciuki_vmw_mark_lost` | the layer's entry frames and quarantine (S15.4) |
+| `vmw_port_open/close/ioctl` (thin adapter) | layer files: `linuxdrm_open/close/ioctl` (the kernel: `linuxdrm_ciuki_driver`) |
+| `vmw_port_interrupt`, polled delivery | `linuxdrm_irq` (interrupt mode) or the layer's polled mode (line 0 or `irq_attach` `-ENODEV`) |
+| combined object exporting `vmw_port_*` | `combine_module` against the layer object: the module's 145 references to Linux names take the `linuxdrm__` namespace, it uses 7 seam functions, exports 16 `vmw_port_*`, needs only `memcpy`, `memset` and the stack protector otherwise |
+
+The import `third_party/linux-vmwgfx-6.1.100` carries 76 upstream files (was
+147): the TTM units, `ttm_module.h`, `drm_internal.h` and 58 `include/`
+headers were byte-identical to the layer's `third_party/linux-drm-6.1.100`
+and are used from there (`UPSTREAM.json` `shared_units`, 79 paths checked
+against the layer's `SHA256SUMS`). `include/uapi/drm/vmwgfx_drm.h` includes
+`"drm.h"` from its own directory: the build names the layer tree's directory
+with `-iquote`.
+
+Seam (`vmw_port.h`): `struct vmw_port_io` keeps only `port_read`,
+`port_write` and `bus_master` (the family services the layer lacks);
+`struct vmw_port_config` gains `bus`, `slot`, `function`, `revision` (the
+`linuxdrm_owner`); `vmw_port_create` binds through `linuxdrm_bind` (the layer
+initialised by the kernel's platform first), `vmw_port_destroy` is
+`linuxdrm_unbind`, `vmw_port_device` names the bound device for clients and
+`linuxdrm_ciuki_register`; `vmw_port_present` and `vmw_port_map` take a layer
+file. The other entry points (`submit`, `fence`, `wait`, `idle`, `devcap(s)`,
+`supports_3d`) run as one layer operation each (`linuxdrm_call`).
+
+The owner record: BAR0 the 16 I/O ports (never mapped), BAR1 VRAM with the
+owner's mapping, BAR2 the FIFO with the owner's mapping, the PCI line,
+`ram_budget`, and `vram_first = 0`, `vram_bytes` = the whole VRAM:
+`vmw_vram_manager_init` manages all of it and the owner's scanout at offset
+0 is the pinned buffer object of S13 (the layer's rule "VRAM range = the
+owner's 3D heap" is met by that pin, not by a smaller range). The module's
+`struct linuxdrm_module.driver` is a stand-in: upstream's `struct drm_driver`
+is `static` in `vmwgfx_drv.c`, and the layer reads the field only in its
+generic probe (PATCHES.md item 6).
+
+#### S15.3 The family overlay
+
+`include/ciuki_vmwgfx_overlay.h` adds only what the layer lacks and states
+each difference (PATCHES.md items 3, 4, 9, 13-24): the PCI function of the
+SVGA II device (`pci_dev` embedding a `struct device` whose parent is the
+layer's, `pci_driver` registration recorded for the probe glue, one INTx
+vector, PM refused), `inl`/`outl` through the owner with the BUSY bound,
+`linux/hashtable.h` (RCU variants as the plain operations under the layer's
+single-operation model), `dma_pool` (17: fx-gpuplat round 5 moves it into
+the layer), the scatter-gather page iterators (compiled; tables refused),
+`DEFINE_WAIT`/`prepare_to_wait`/`finish_wait`, fence-fd refusals, module
+parameter accessors (`force_coherent=1`), `module_driver`, version macros and
+small helpers. When fx-gpuplat adds one of these to the layer, its overlay
+definition goes; `combine_module`'s clash check names a duplicated function.
+
+#### S15.4 Lost device under the layer (S14.5 kept as the layer runs it)
+
+The rule of S14.5 is the layer's quarantine (gpu-platform-complete.md 4.5
+and section 6): an untimed wait that reaches 10 s, or an upstream `BUG()`,
+quarantines the device; every later entry answers `-EIO`; everything
+allocated stays retained; no restart code reaches a caller (the layer
+delivers no signals, so `vmw_fallback_wait`'s `-ERESTARTSYS` branch is
+unreachable). The family adds two bounds of its own on the same model:
+`SVGA_REG_BUSY` spins (`vmw_device_fini`) and the drain before `remove`
+(`vmw_cmdbuf_idle`, 10 s) call `ldrm_hang` when the device does not progress.
+`vmw_port_destroy` of a quarantined device restores the owner's registers
+(`IRQMASK` 0, `CONFIG_DONE`, `ENABLE`, `TRACES`) and answers `-EIO`; the
+port record stays for the owner's report.
+
+Measured on the host (`wedged-client`, VirtualBox legacy, asynchronous
+command buffers, host stopped): 256 `EXECBUF` accepted, then the 257th
+answers `-ETIMEDOUT` after 10 000 ms of device time (`hung wait
+vmwgfx_cmdbuf.c:831`), the next request `-EIO`; never `-EBUSY`. Two
+differences from round 3, both the layer's rule for every module:
+
+- **R4-1** the request that found the hung wait answers `-ETIMEDOUT`
+  (round 3: `-EIO`); Mesa's winsys aborts on either (`vmw_screen_ioctl.c`
+  retries only `-EBUSY`/`-ERESTART`);
+- **R4-2** the client's file is not released after the loss
+  (`linuxdrm_close` answers `-EIO`, the adapter keeps the client; round 3:
+  the file closed), consistent with "keeps every allocation".
+
+Keeping round 3's exact answers would need a change in the layer
+(`linuxdrm_ioctl` mapping a hang to `-EIO`, a release path for quarantined
+files): decision for the lead with fx-gpuplat.
+
+#### S15.5 Layer changes made by this lane (for the merge with fx-gpuplat round 4)
+
+All additive or type-only, in `src/kernel/drivers/video/linuxdrm/`:
+
+1. **N-S1** (lead decision): `struct linuxdrm_user` `read`/`write` and
+   `linuxdrm_ioctl`'s `argument_address` are `linuxdrm_u64` (upstream uapi:
+   `__u64`, `u64_to_user_ptr`); a CiukiOS client's address is zero-extended.
+   Users: `device.c` (`-EFAULT` for an address `unsigned long` cannot hold),
+   `port.c` (`ldrm_copy_from_user`/`ldrm_copy_to_user`: no 4 GiB refusal,
+   overflow check), `adapter.c` (`ld_user_read`/`ld_user_write` wrap the
+   transport's 32-bit `drm_user_copy`, `-EFAULT` above 4 GiB), and the two
+   harnesses `tests/host/linuxdrm_test.c`, `linuxdrm_round3_test.c`
+   (64-bit wrappers over their 32-bit memory).
+2. `struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *)`: the
+   file's `drm_file` for module glue serving a request outside `drm_ioctl`
+   (`vmw_port_present`, `vmw_port_map`).
+3. `struct file` gains upstream's `atomic_long_t f_count` (last member;
+   `ttm_object.c` `get_dma_buf_unless_doomed` reads it on the PRIME path).
+
+#### S15.6 Kernel side: platform, build step, owner binding, PRESENT
+
+(Helper fork of this lane; its fragment `build/codex/svga-r4-kernel.md` has
+the full record.)
+
+- **Kernel platform** `linuxdrm/kernel.c`, `kernel.h` (gpu-platform-complete.md
+  12.1, first row of 12.9): `alloc` from the kernel heap up to
+  `KHEAP_MAX_REQUEST`, page runs above (a header records which);
+  `dma_alloc_run` as the rage128 pool does (`rage128/mesa_platform.c:54-75`:
+  `pmm_alloc_contig`/`pmm_alloc_dma_run`, linear-map and cache-alias checks,
+  `mm_claim(MM_DMA)`, `mm_pin`, zeroed); the display owners' TSC clock,
+  `hw_delay_us` steps, `klog`, `pmm_total_usable`. `irq_attach` answers
+  `-ENODEV`: this tree has no fx-legacydrm `dri1_kernel_*`, so the module's
+  `request_irq` runs in the layer's polled mode N9 (12.5). `vmap`,
+  `set_caching`, `firmware`, `agp`, `unmap`, `wake` NULL with the reason.
+  `linuxdrm_kernel_init` is idempotent and retried after a failure.
+- **Build step** `scripts/build_kernel.py`: the layer's recipe compiled and
+  combined (`combine_library`), vmwgfx combined against its symbols with the
+  round-4 recipe `combine`, `linuxdrm/adapter.c`, `linuxdrm/kernel.c` and
+  `vmwaresvga/vmwgfx_owner.c` in the direct list; vmwgfx is the layer's first
+  module in the kernel. Replayed outside the image build: no unresolved
+  `vmw_port_*`/`linuxdrm_*` name; the layer adds about 168 KiB.
+  `tests/host/test_display_driver_model.py` passes (round 3's row F5).
+- **Owner binding** `vmwaresvga/vmwgfx_owner.c`, `.h`, `driver.c`: the
+  read-only preflight at start selects the render3d backend whose DRM driver is
+  `linuxdrm_ciuki_driver` only when the module would load on an SVGA3D device
+  (stock QEMU: `no_pitchlock`, nothing changes). The first client's OPEN (the
+  render3d `reserve`) claims the VRAM beyond the scanout, maps VRAM
+  write-combined, has the DDX lend the FIFO (`vmsvga_ddx_lend`), initialises
+  the layer and calls `vmw_port_create`; the last client's close
+  (`unreserve`) calls `vmw_port_destroy`, then revokes, releases and has the
+  DDX reclaim. A refused create gives the device back; a module that keeps
+  the device (BUG, hung wait, refused destroy or reclaim) quarantines the 2D
+  owner and turns 3D off for the boot. The display stop asks the 3D owner
+  first. The f7-31 direct backend stays in the tree but is not offered (and
+  not qualified) where the module is the 3D owner: one 3D owner, one FIFO
+  user. `io.c`: `vmw_port_io` reduced to the seam's four members,
+  `bus_master` a configuration-mechanism-#1 write of PCI_COMMAND bit 2; a
+  latent dangling pointer to the preflight's stack counters removed.
+- **PRESENT dispatch** `linuxdrm/adapter.c`, `adapter.h`, `abi.h`: the private
+  request `CIUKI_DRM_IOCTL_PRESENT` (`_IOW('C', 3, struct ciuki_drm_present)`,
+  0x40184303; the record moved into `abi.h` with its kernel side;
+  `sdk/gallium/cg_drm.h` keeps an equal private copy, checked by the test)
+  goes to the owner's new `present_bo` hook with the client's lease (the
+  layout the owner planned at OPEN): the VMware owner calls `vmw_port_present`
+  at the lease's origin, at most the lease's size. Without the hook upstream
+  `drm_ioctl` answers `-ENOTTY` (`drm_ioctl.c:830-831`) and the client's CPU
+  path runs. An owner may register before its module is bound (QUERY plans
+  layouts, OPEN answers `-ENODEV`).
+
+#### S15.7 Host evidence (round 4)
+
+- `tests/host/test_vmwgfx_port.py` (ASan+UBSan+LSan, `--ubsan`, `--m32`): the
+  layer and the module built and linked the kernel's way (`combine_library`,
+  `combine_module`), the harness being the layer's platform (DMA page runs
+  the model reads by bus address, the device model as the wait step,
+  `linuxdrm_irq` for an attached line, revocations) and its clients layer
+  files. 21 scenarios, unchanged in intent: refusals (stock QEMU, no 3D, old
+  3D, FIFO mapping), VirtualBox legacy sync/async command buffers, the
+  command-buffer error restart, three FIFO hosts, guest-backed VGPU10,
+  attached interrupts (`LINUXDRM_IRQ_INTERRUPT`, the handler through
+  `linuxdrm_irq`, `vmw_thread_fn` as a layer work item), the budget fallback
+  to the FIFO, a wedged host (teardown bounded, device quarantined, DMA
+  retained), a contained `BUG()`, guest-backed and legacy clients with the
+  upstream verifier, client exit, the GPU present, and the wedged client of
+  S15.4. The i686 tier links the module against the layer and checks its
+  exports, its references (layer names and 7 seam functions) and no FPU/SIMD.
+  Import hashes: 76 vmwgfx files, the 79 files used from the layer's tree
+  against its `SHA256SUMS`, 125 Mesa svga files, 89 DDX files; 189 model
+  constants against their header lines. "Nothing live" excludes two pieces
+  of the layer's process-wide state that Linux keeps too: radix-tree's
+  per-CPU preload pool (`idr_preload`, `lib/radix-tree.c`) and the current
+  task's `struct pid` (at most one), attributed by allocation site.
+- `tests/host/test_gallium_svga_e2e.py` (sanitized module and
+  `--plain-module`): Mesa 21.3.9 svga → libdrm personality → `linuxdrm_ioctl`
+  → vmwgfx module → model; 4 scenarios, GPU present on screen 0 (4096
+  device-written pixels) on VGPU10 and legacy, the CPU fallback on `-ENOTTY`.
+- `tests/host/test_linuxdrm.py` (fx-gpuplat's suite) after N-S1 and after
+  the two additive layer changes: all tiers pass, the `-m32` personality
+  end to end included.
+- The eleven DDX port suites on the merged `xddx` (S15.1), and
+  `scripts/native_layout_inventory.py --check-classes`.
+
+#### S15.8 Findings and gaps
+
+- Layer behaviour worth fx-gpuplat's attention: a module with its own probe
+  still has to name a `struct drm_driver` in `struct linuxdrm_module`
+  (upstream drivers keep it `static`); quarantined files cannot be closed
+  (R4-2); a hung wait answers `-ETIMEDOUT` (R4-1).
+- `dma_pool` and the PCI function vocabulary live in the family overlay
+  until the layer provides them (fx-gpuplat round 5 for `dma_pool`).
+- `vmwgfx_ttm_glue.c`/`vmwgfx_page_dirty.c` stay excluded: the layer now has
+  `ttm_bo_vm.c` and its fault collector (12.7), but coherent buffer objects
+  need `mm/mapping_dirty_helpers.c` write-protect tracking, which the layer
+  does not have; `vmw_port_map` stays the client-mapping path until the
+  kernel's client page tables (12.9) exist.
+- Integration defect found on the merged tree, not this lane's code:
+  `tests/host/test_vmwaresvga3d_h1.py` no longer links, because
+  `tests/host/win32/gl/hardware.c:25` (fx-cxwglswap, `9319aad1d`) calls
+  `gl_test_clock_pause`, which `tests/host/win32/gl/quake3.c:987` defines only
+  inside the `#if` opened at `:900` that excludes the VMware, Radeon, Matrox,
+  Mach64, i830, 3dfx, SiS 300 and UniChrome GL test families.
+- Kernel-side decisions (S15.6): the f7-31 backend's deletion after the first
+  hypervisor evidence; polled IRQ until fx-legacydrm merges; VRAM mapped
+  write-combined whole at create (refusal if the mapping fails); the module
+  bound per client rather than until the display stop.
+- A second integration defect on the merged tree, not this lane's code:
+  `tests/host/test_display_driver_names.py` flags chip and family names in
+  fx-testerlogs' generic `apps/hwreport/bundle.c:380` and
+  `apps/hwreport/scrub.c:225-227` (`42859c8a1`, `079ece694`); this lane's
+  `registry.c` change is name-free.

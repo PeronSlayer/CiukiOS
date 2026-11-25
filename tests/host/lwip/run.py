@@ -49,7 +49,7 @@ if args.kernel:
         'src/kernel/drivers/net.c', 'src/kernel/core/ledger.c')]
     files += [ROOT / ('src/kernel/drivers/' + name + '.c') for name in (
         'net_dev', 'net_arp', 'net_e100', 'net_rtl8139', 'net_ne2000', 'net_e1000',
-        'net_pcnet', 'net_tulip', 'net_3c90x', 'net_rhine')]
+        'net_pcnet', 'net_tulip', 'net_3c90x', 'net_rhine', 'net_forcedeth', 'net_r8169')]
 if not args.kernel:
     files += [ROOT / 'tests/host/security/subject_fixture.c']
 files += [ROOT / 'src/kernel/net/ipx_config.c', ROOT / 'src/kernel/net/ipx.c', ROOT / 'src/kernel/net/ipx_runtime.c']

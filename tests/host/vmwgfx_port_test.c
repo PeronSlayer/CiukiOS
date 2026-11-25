@@ -4,7 +4,14 @@
  * units and the CiukiOS glue, run against the independent SVGA II model of
  * vmwgfx_svga_model.h. One scenario per invocation (argv[1]); the runner is
  * tests/host/test_vmwgfx_port.py. Every allocation the port makes goes
- * through a tracking allocator: healthy scenarios end with none live. */
+ * through a tracking allocator: healthy scenarios end with none live.
+ *
+ * Round 4: the module is a whole module of the shared Linux DRM layer
+ * (fx-gpuplat linuxdrm): the harness is the layer's platform (allocation,
+ * clock, wait step with the device model, DMA page runs the model reads by
+ * bus address, interrupt attachment, client-mapping revocation, log), the
+ * clients are layer files (linuxdrm_open/ioctl/close) and the layer's
+ * counters stand beside the port's (hstats). */
 #define _GNU_SOURCE      /* dladdr (allocation sites in VMWGFX_VERBOSE runs) */
 #include "vmwgfx_svga_model.h"
 #include "vmw_port.h"
@@ -22,6 +29,7 @@
 
 static struct svga_model M;
 static struct vmw_port *port;
+static unsigned baseline_blocks;   /* the layer's own allocations after linuxdrm_init */
 static bool attached, verbose;
 static unsigned interrupts_delivered, log_lines;
 static char last_log[256];
@@ -37,7 +45,7 @@ static void *t_alloc(void *ctx, size_t n)
     if (!b) return NULL;
     b->bytes = n; b->next = blocks; blocks = b; live_blocks++;
     memset(b->pc, 0, sizeof(b->pc));
-    if (verbose) {                        /* VMWGFX_VERBOSE: who allocated what is left (frame-pointer walk) */
+    {                                     /* who allocated it (frame-pointer walk; VMWGFX_VERBOSE prints them) */
         void **fp = __builtin_frame_address(0);
         for (unsigned i = 0; i < 6 && fp && !((uintptr_t)fp & 7); i++) {
             b->pc[i] = fp[1];
@@ -57,6 +65,40 @@ static void t_free(void *ctx, void *p)
     fprintf(stderr, "free of an unknown block\n");
     exit(1);
 }
+/* The layer's process-wide state that outlives a bind, not the module's:
+ * - upstream lib/radix-tree.c's per-CPU pool of preloaded nodes
+ *   (radix_tree_preloads, filled by idr_preload up to
+ *   RADIX_TREE_PRELOAD_SIZE and kept for the CPU's lifetime, freed only at
+ *   CPU hot-unplug), filled by the layer's idr users (drm_minor_alloc,
+ *   GEM handles, ttm_object) on their first idr_preload;
+ * - the layer's current task's struct pid (ldrm_set_pid keeps the last
+ *   client's, as a task keeps its own), at most one.
+ * A block is one when the walk of its allocation passes through those
+ * functions (the layer's renamed globals). */
+extern void linuxdrm__idr_preload(unsigned int gfp);
+extern void linuxdrm__ldrm_set_pid(uint32_t pid);
+static bool allocated_in(const struct block *b, const void *fn)
+{
+    uintptr_t start = (uintptr_t)fn;
+    for (unsigned i = 0; i < 6; i++)
+        if ((uintptr_t)b->pc[i] >= start && (uintptr_t)b->pc[i] - start < 512) return true;
+    return false;
+}
+static bool preload_block(const struct block *b)
+{
+    return allocated_in(b, (const void *)&linuxdrm__idr_preload) || allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+}
+static unsigned module_blocks(void)
+{
+    unsigned n = 0, pids = 0;
+    for (struct block *b = blocks; b; b = b->next) {
+        n += !preload_block(b);
+        pids += allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+    }
+    CHECK(n <= live_blocks);
+    CHECK(pids <= 1);
+    return n;
+}
 /* Owner-side release of a quarantined adapter at the end of a test. */
 static unsigned reclaim_all(void)
 {
@@ -67,79 +109,98 @@ static unsigned reclaim_all(void)
     return n;
 }
 
-/* ---- owner services --------------------------------------------------------- */
+/* ---- the layer's platform and the owner's port accessors -------------------- */
 static uint32_t t_port_read(void *ctx, uint32_t p) { (void)ctx; return model_port_read_locked(&M, p); }
 static void t_port_write(void *ctx, uint32_t p, uint32_t v) { (void)ctx; model_port_write_locked(&M, p, v); }
-static uint64_t t_now(void *ctx) { (void)ctx; return M.clock_ns; }
+static linuxdrm_u64 t_now(void *ctx) { (void)ctx; return M.clock_ns; }
 static void t_delay(void *ctx, unsigned us) { (void)ctx; M.clock_ns += (uint64_t)us * 1000; }
 /* Bus addresses below 4 GiB, a guard page between allocations; slots of
- * freed allocations are reused (a freed bus range never is). */
+ * freed allocations are reused (a freed bus range never is). The device
+ * model reads guest memory through this registry (model_dma_ptr). */
 static uint64_t next_bus = 0x10000000;
-static uint64_t dma_budget_used, dma_budget = UINT64_MAX;
-static void *t_dma_alloc(void *ctx, size_t bytes, uint64_t *bus)
+static void *t_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 {
     (void)ctx;
-    size_t rounded = (bytes + 4095) & ~(size_t)4095;
-    if (dma_budget_used + rounded > dma_budget) return NULL;
-    void *v = aligned_alloc(4096, rounded);
+    size_t bytes = (size_t)pages * 4096u;
+    if (!pages) return NULL;
+    void *v = aligned_alloc(4096, bytes);
     if (!v) return NULL;
-    memset(v, 0xa5, bytes);    /* the port must zero it (dma_alloc_coherent) */
+    memset(v, 0, bytes);       /* the layer's contract: zeroed pages */
     model_lock(&M);
     unsigned slot = M.ndma;
     for (unsigned i = 0; i < M.ndma; i++) if (!M.dma[i].live) { slot = i; break; }
-    if (slot >= MODEL_DMA || next_bus + rounded > 0xfffff000u) { model_unlock(&M); free(v); return NULL; }
-    *bus = next_bus;
+    if (slot >= MODEL_DMA || next_bus + bytes > 0xfffff000u || next_bus + bytes - 1 > limit) {
+        model_unlock(&M); free(v); return NULL;
+    }
+    *bus = (uint32_t)next_bus;
     M.dma[slot] = (struct model_dma){next_bus, v, bytes, true};
     if (slot == M.ndma) M.ndma++;
-    next_bus += rounded + 4096;
-    dma_budget_used += rounded;
+    next_bus += bytes + 4096;
     model_unlock(&M);
     return v;
 }
-static void t_dma_free(void *ctx, void *v, size_t bytes, uint64_t bus)
+static void t_dma_free_run(void *ctx, void *v, uint32_t bus, uint32_t pages)
 {
     (void)ctx;
     model_lock(&M);
     for (unsigned i = 0; i < M.ndma; i++)
         if (M.dma[i].live && M.dma[i].virt == v) {
-            CHECK_EQ(M.dma[i].bus, bus); CHECK_EQ(M.dma[i].bytes, bytes);
+            CHECK_EQ(M.dma[i].bus, bus); CHECK_EQ(M.dma[i].bytes, (size_t)pages * 4096u);
             M.dma[i].live = false;
-            dma_budget_used -= (bytes + 4095) & ~(size_t)4095;
             model_unlock(&M); free(v); return;
         }
     model_unlock(&M);
     fprintf(stderr, "dma_free of unknown memory\n");
     exit(1);
 }
+static void *t_dma_alloc(void *ctx, uint32_t *bus) { return t_dma_alloc_run(ctx, 1, 0xffffffffu, bus); }
+static void t_dma_free(void *ctx, void *v, uint32_t bus) { t_dma_free_run(ctx, v, bus, 1); }
 static int t_irq_attach(void *ctx, uint32_t irq) { (void)ctx; CHECK_EQ(irq, 11); return 0; }
-static void t_irq_detach(void *ctx, uint32_t irq) { (void)ctx; CHECK_EQ(irq, 11); }
+static int t_irq_detach(void *ctx, uint32_t irq) { (void)ctx; CHECK_EQ(irq, 11); return 0; }
 static void t_step(void *ctx)
 {
     (void)ctx;
     model_step_locked(&M);
-    /* With an attached line the interrupt arrives asynchronously. */
-    if (attached && M.line && port) { interrupts_delivered++; (void)vmw_port_interrupt(port); }
+    /* With an attached line the interrupt arrives asynchronously: the
+     * platform's chain member calls linuxdrm_irq (layer doc 12.5). */
+    if (attached && M.line && port) {
+        interrupts_delivered++;
+        (void)linuxdrm_irq(vmw_port_device(port));
+    }
 }
 static void t_log(void *ctx, const char *s)
 {
     (void)ctx;
     log_lines++;
     snprintf(last_log, sizeof(last_log), "%s", s);
-    if (verbose) printf("  [port] %s\n", s);
+    if (verbose) printf("  [layer] %s\n", s);
 }
 
 static unsigned revocations;
-static void t_unmap(void *ctx, uint64_t offset, uint64_t bytes) { (void)ctx; (void)offset; (void)bytes; revocations++; }
+static void t_unmap(void *ctx, const void *mapping, linuxdrm_u64 offset, linuxdrm_u64 bytes)
+{
+    (void)ctx; (void)mapping; (void)offset; (void)bytes;
+    revocations++;
+}
+static int t_attach_maybe(void *ctx, uint32_t irq) { return attached ? t_irq_attach(ctx, irq) : -ENODEV; }
+
+/* Once per process (one scenario per process), before any scenario. */
+static void layer_init(void)
+{
+    static const struct linuxdrm_platform platform = {
+        .ctx = &M, .alloc = t_alloc, .free = t_free, .now_ns = t_now, .delay_us = t_delay, .step = t_step,
+        .log = t_log, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .unmap = t_unmap,
+        .dma_alloc_run = t_dma_alloc_run, .dma_free_run = t_dma_free_run,
+        /* -ENODEV: the layer's polled mode (N9) unless the scenario attaches */
+        .irq_attach = t_attach_maybe, .irq_detach = t_irq_detach,
+    };
+    CHECK_EQ(linuxdrm_init(&platform), 0);
+    baseline_blocks = module_blocks();
+}
 
 static struct vmw_port_io io(void)
 {
-    struct vmw_port_io o = {
-        .ctx = &M, .alloc = t_alloc, .free = t_free, .port_read = t_port_read, .port_write = t_port_write,
-        .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
-        .step = t_step, .log = t_log, .unmap = t_unmap,
-    };
-    if (attached) { o.irq_attach = t_irq_attach; o.irq_detach = t_irq_detach; }
-    return o;
+    return (struct vmw_port_io){ .ctx = &M, .port_read = t_port_read, .port_write = t_port_write };
 }
 static struct vmw_port_config config(void)
 {
@@ -151,6 +212,38 @@ static struct vmw_port_config config(void)
         .vram = M.vram, .scanout_bytes = 1024u * 768u * 4u,
     };
 }
+
+/* The port's counters and the layer's, under the names the scenarios use. */
+struct hstats {
+    struct vmw_port_stats p;
+    struct linuxdrm_stats l;
+    bool lost, cmdbuf, has_fences, has_gmr, has_mob, scanout_reserved, irq_installed;
+    uint32_t display_unit, sm_type, fifo_caps, presents, pending_calls;
+    uint32_t irqs, warnings, files_open;
+    uint64_t ioctls, dma_bytes, heap_bytes;
+    const char *fault;
+};
+static void hstats_fill(const struct vmw_port *pt, struct hstats *s)
+{
+    memset(s, 0, sizeof(*s));
+    vmw_port_get_stats(pt, &s->p);
+    linuxdrm_get_stats(vmw_port_device(pt), &s->l);
+    s->lost = s->p.lost; s->cmdbuf = s->p.cmdbuf; s->has_fences = s->p.has_fences; s->has_gmr = s->p.has_gmr;
+    s->has_mob = s->p.has_mob; s->scanout_reserved = s->p.scanout_reserved; s->irq_installed = s->p.irq_installed;
+    s->display_unit = s->p.display_unit; s->sm_type = s->p.sm_type; s->fifo_caps = s->p.fifo_caps;
+    s->presents = s->p.presents; s->pending_calls = s->p.pending_calls;
+    s->irqs = (uint32_t)s->l.interrupts_handled; s->warnings = s->l.warns; s->files_open = s->l.files_open;
+    s->ioctls = s->l.ioctls; s->dma_bytes = (uint64_t)s->l.pages_live * 4096u; s->heap_bytes = s->l.bytes_live;
+    s->fault = s->l.last_bug[0] ? s->l.last_bug : NULL;
+}
+
+/* The client side of a layer file (the CiukiOS adapter, linuxdrm_ciuki_driver,
+ * makes the same calls for a CiukiOS client). */
+static int port_open(struct vmw_port *pt, uint32_t pid, int render, struct linuxdrm_file **f)
+{
+    return linuxdrm_open(vmw_port_device(pt), pid, render, f);
+}
+static int port_close(struct linuxdrm_file *f) { return linuxdrm_close(f); }
 
 /* ---- helpers ------------------------------------------------------------------- */
 static void create_ready(void)
@@ -175,13 +268,14 @@ static void create_ok(enum model_profile p)
 static void destroy_ok(void)
 {
     int e = vmw_port_destroy(port);
-    if (e) {
-        struct vmw_port_stats s;
-        vmw_port_get_stats(port, &s);
-        fprintf(stderr, "destroy %d: lost %d fault %s heap %llu dma %llu pages %u pending %u last log: %s\n", e, s.lost,
+    if (e || module_blocks() != baseline_blocks) {
+        struct hstats s;
+        hstats_fill(port, &s);
+        fprintf(stderr, "destroy %d: lost %d fault %s heap %llu dma %llu pending %u last log: %s\n", e, s.lost,
                 s.fault ? s.fault : "-", (unsigned long long)s.heap_bytes, (unsigned long long)s.dma_bytes,
-                s.dma_pages, s.pending_calls, last_log);
+                s.pending_calls, last_log);
         for (struct block *b = blocks; b && verbose; b = b->next) {
+            if (preload_block(b)) continue;
             fprintf(stderr, "  live block %zu bytes\n", b->bytes);
             for (unsigned i = 0; i < 6; i++) {
                 Dl_info di;
@@ -192,10 +286,10 @@ static void destroy_ok(void)
     }
     CHECK_EQ(e, 0);
     port = NULL;
-    CHECK_EQ(live_blocks, 0);
+    CHECK_EQ(module_blocks(), baseline_blocks);
     for (unsigned i = 0; i < M.ndma; i++) CHECK(!M.dma[i].live);
 }
-static void stats(struct vmw_port_stats *s) { vmw_port_get_stats(port, s); }
+static void stats(struct hstats *s) { hstats_fill(port, s); }
 
 static unsigned count_cmd(unsigned from, uint32_t id);
 static unsigned expect_pos;
@@ -235,7 +329,7 @@ static uint32_t fence_and_wait(void)
 }
 static void common_healthy(void)
 {
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(!s.lost);
     CHECK_EQ(s.pending_calls, 0);
@@ -265,7 +359,7 @@ static void scenario_refusal(enum model_profile p, int want, const char *why)
     CHECK_EQ(M.value_reads, 2 * reads);
     CHECK(!memcmp(M.fifo_initial, M.fifo, sizeof(M.fifo_initial) < M.fifo_bytes ? sizeof(M.fifo_initial) : M.fifo_bytes));
     CHECK_EQ(M.bad_access, 0);
-    CHECK_EQ(live_blocks, 0);
+    CHECK_EQ(module_blocks(), baseline_blocks);
     CHECK_EQ(M.ndma, 0);
     if (p == PROFILE_QEMU_V11) {
         CHECK_EQ(M.reads_by_reg[SVGA_REG_ID], 2);
@@ -280,7 +374,7 @@ static void scenario_refusal(enum model_profile p, int want, const char *why)
 
 static void check_bringup_legacy(void)
 {
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK_EQ(M.writes_by_reg[SVGA_REG_ID], 1);
     CHECK_EQ(M.enable_writes, 2);
@@ -299,7 +393,7 @@ static void scenario_vbox(bool async)
     create_ok(PROFILE_VBOX_LEGACY);
     M.cb_sync = !async;
     check_bringup_legacy();
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(s.irq_installed);
     CHECK(s.cmdbuf);
@@ -332,7 +426,9 @@ static void scenario_vbox(bool async)
     CHECK_EQ(expect_pos, M.nlog);
     stats(&s);
     CHECK(M.cbs_completed > 1);
-    if (async) { CHECK(s.irqs > 0); CHECK(s.irq_threads > 0); }
+    /* The thread half (vmw_thread_fn) runs as a layer work item after a
+     * handled interrupt (layer doc 12.5); the layer counts the handled ones. */
+    if (async) CHECK(s.irqs > 0);
     common_healthy();
     CHECK_EQ(s.warnings, 0);
     uint32_t cbs = M.cbs_completed;
@@ -343,8 +439,8 @@ static void scenario_vbox(bool async)
     CHECK_EQ(M.regs[SVGA_REG_TRACES], 0);
     CHECK_EQ(M.regs[SVGA_REG_IRQMASK], 0);
     CHECK_EQ(M.bad_access, 0);
-    printf("PASS vbox%s: %u commands in %u command buffers in order, fence %u, irqs %u, threads %u, teardown restored ENABLE/CONFIG_DONE/TRACES, nothing live\n",
-           async ? "-async" : "", 2 * n + 1, cbs, seq, s.irqs, s.irq_threads);
+    printf("PASS vbox%s: %u commands in %u command buffers in order, fence %u, irqs %u (%s), teardown restored ENABLE/CONFIG_DONE/TRACES, nothing live\n",
+           async ? "-async" : "", 2 * n + 1, cbs, seq, s.irqs, s.l.irq_mode == 2 ? "polled" : "interrupt");
 }
 
 static void scenario_cberror(void)
@@ -376,10 +472,11 @@ static void scenario_cberror(void)
     }
     CHECK(preempt && restart);
     CHECK(M.running[0]);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK_EQ(s.warnings, 1);                   /* WARN_ONCE("Command buffer error.") */
-    CHECK(s.works >= 1);                       /* vmw_cmdbuf_work_func ran */
+    /* vmw_cmdbuf_work_func ran as a layer work item: the PREEMPT and the
+     * context restart above are its device commands. */
     common_healthy();
     destroy_ok();
     printf("PASS cberror: device COMMAND_ERROR at the poison command, upstream work item preempted and restarted context 0 and resumed after it (%u device commands)\n", M.dc_cmds);
@@ -390,7 +487,7 @@ static void scenario_fifo(enum model_profile p)
     create_ok(p);
     M.words_per_step = 97;                     /* a slow host: reservations wait and wrap */
     model_start_thread(&M);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(!s.cmdbuf);
     CHECK_EQ(s.irq_installed, p != PROFILE_FIFO_NOIRQ);
@@ -460,17 +557,18 @@ static void scenario_attached(void)
     M.cb_sync = false;
     for (unsigned i = 0; i < 300; i++) submit_3d(0x9000 + i, 1 + i % 100, (i % 8) == 7);
     uint32_t seq = fence_and_wait();
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(interrupts_delivered > 0);
-    CHECK(s.irq_threads > 0);
+    CHECK(s.irqs > 0);
+    CHECK_EQ(s.l.irq_mode, 1);                 /* LINUXDRM_IRQ_INTERRUPT: attached to line 11 */
     expect_reset();
     for (unsigned i = 0; i < 300; i++) expect_log(SVGA_3D_CMD_CONTEXT_DEFINE, 0x9000 + i);
     expect_log(SVGA_CMD_FENCE, seq);
     common_healthy();
     destroy_ok();
     attached = false;
-    printf("PASS irq-attached: %u interrupts through vmw_port_interrupt (top half) and %u thread runs\n", interrupts_delivered, s.irq_threads);
+    printf("PASS irq-attached: %u interrupts through linuxdrm_irq (the layer runs vmw_irq_handler, then vmw_thread_fn as a work item), %u handled\n", interrupts_delivered, s.irqs);
 }
 
 static void scenario_nodma(void)
@@ -480,7 +578,7 @@ static void scenario_nodma(void)
     struct vmw_port_config c = config();
     c.ram_budget = 64u << 10;                  /* the 1 MiB pool cannot be had */
     CHECK_EQ(vmw_port_create(&o, &c, &port), 0);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(!s.cmdbuf);                          /* upstream fell back to the FIFO */
     for (unsigned i = 0; i < 50; i++) submit_update(i, false);
@@ -502,7 +600,7 @@ static void scenario_loadfail(void)
     CHECK(!port);
     CHECK_EQ(M.enable_writes, 0);
     CHECK_EQ(M.regs[SVGA_REG_CONFIG_DONE], 0);
-    CHECK_EQ(live_blocks, 0);
+    CHECK_EQ(module_blocks(), baseline_blocks);
     CHECK_EQ(M.bad_access, 0);
     printf("PASS loadfail: SVGA_REG_MEM_SIZE larger than the owner's FIFO mapping refused by the preflight (fifo_mapping), no register written, nothing left\n");
 }
@@ -523,27 +621,27 @@ static void scenario_wedged(void)
     CHECK(M.clock_ns - t0 < 200000000ull);
     t0 = M.clock_ns;
     CHECK_EQ(vmw_port_destroy(port), -EIO);    /* lost: kept by the owner */
-    struct vmw_port_stats s;
-    vmw_port_get_stats(port, &s);
+    struct hstats s;
+    hstats_fill(port, &s);
     CHECK(s.lost);
-    CHECK(s.dma_retained > 0);
+    CHECK(s.dma_bytes > 0);                    /* the layer retains every page of a quarantined device */
     CHECK(M.clock_ns - t0 < 60000000000ull);   /* bounded: under a minute of device time */
     CHECK_EQ(M.regs[SVGA_REG_IRQMASK], 0);
     CHECK_EQ(M.regs[SVGA_REG_ENABLE], SVGA_REG_ENABLE_ENABLE);
     unsigned n = reclaim_all();
     port = NULL;
-    printf("PASS wedged: fence wait -EBUSY after 50 ms, teardown bounded (%llu ms device time), device lost, %llu bytes of DMA retained (%u records reclaimed by the test)\n",
-           (unsigned long long)((M.clock_ns - t0) / 1000000), (unsigned long long)s.dma_retained, n);
+    printf("PASS wedged: fence wait -EBUSY after 50 ms, teardown bounded (%llu ms device time), device lost (%s), %llu bytes of DMA retained (%u records reclaimed by the test)\n",
+           (unsigned long long)((M.clock_ns - t0) / 1000000), s.fault ? s.fault : "-", (unsigned long long)s.dma_bytes, n);
 }
 
 static void scenario_bug(void)
 {
     create_ok(PROFILE_VBOX_LEGACY);
     CHECK_EQ(vmw_port_test_bug(port), -EIO);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(s.lost);
-    CHECK(s.fault && strstr(s.fault, "BUG at device.c"));
+    CHECK(s.fault && strstr(s.fault, "BUG device.c"));   /* the layer's record of the site */
     uint32_t c[5] = {SVGA_CMD_UPDATE, 1, 0, 1, 1};
     CHECK_EQ(vmw_port_submit(port, c, sizeof(c), 0xffffffffu, true), -EIO);
     char fault[96];
@@ -572,35 +670,37 @@ static void scenario_bug(void)
 #define VMW_IOCTL_MSG DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_MSG, struct drm_vmw_msg_arg)
 
 /* The client's memory: the test process's own; addresses below 64 KiB fault. */
-static int t_user_read(void *ctx, void *dst, uint64_t a, uint32_t n)
+static int t_user_read(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
 {
     (void)ctx;
     if (a < 65536) return -EFAULT;
     memcpy(dst, (const void *)(uintptr_t)a, n);
     return 0;
 }
-static int t_user_write(void *ctx, uint64_t a, const void *src, uint32_t n)
+static int t_user_write(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
 {
     (void)ctx;
     if (a < 65536) return -EFAULT;
     memcpy((void *)(uintptr_t)a, src, n);
     return 0;
 }
-static const struct vmw_port_user USER = {NULL, t_user_read, t_user_write};
+static const struct linuxdrm_user USER = {NULL, t_user_read, t_user_write};
 
-/* One ioctl as the CiukiOS transport makes it: the argument copied into a
- * kernel buffer, the _IOC_READ bytes copied back afterwards. */
-static int vioctl(struct vmw_port_file *f, uint32_t cmd, void *arg)
+/* One ioctl as the CiukiOS transport makes it (core/render3d_transport.c
+ * direct_control): the argument copied into a kernel buffer, the bytes
+ * upstream drm_ioctl copied back (linuxdrm_ioctl_out) written back after. */
+static int vioctl(struct linuxdrm_file *f, uint32_t cmd, void *arg)
 {
     uint32_t n = _IOC_SIZE(cmd);
     uint8_t k[256];
     CHECK(n <= sizeof(k));
     if (n) memcpy(k, arg, n);
-    int r = vmw_port_ioctl(f, cmd, n ? k : NULL, n, (uint64_t)(uintptr_t)arg, &USER);
-    if (n && (_IOC_DIR(cmd) & _IOC_READ)) memcpy(arg, k, n);
+    int r = linuxdrm_ioctl(f, cmd, n ? k : NULL, n, (linuxdrm_u64)(uintptr_t)arg, &USER);
+    uint32_t out = port ? linuxdrm_ioctl_out(vmw_port_device(port), cmd, n) : 0;
+    if (out) memcpy(arg, k, out);
     return r;
 }
-static uint64_t getparam(struct vmw_port_file *f, uint32_t param)
+static uint64_t getparam(struct linuxdrm_file *f, uint32_t param)
 {
     struct drm_vmw_getparam_arg a = {.param = param};
     CHECK_EQ(vioctl(f, VMW_IOCTL_GET_PARAM, &a), 0);
@@ -623,7 +723,7 @@ static void settle(void)
     for (unsigned i = 0; i < 64; i++) { CHECK_EQ(vmw_port_poll(port), 0); model_step_locked(&M); }
     CHECK_EQ(vmw_port_idle(port, 2000), 0);
 }
-static uint32_t alloc_bo(struct vmw_port_file *f, uint32_t bytes, uint64_t *map_handle)
+static uint32_t alloc_bo(struct linuxdrm_file *f, uint32_t bytes, uint64_t *map_handle)
 {
     union drm_vmw_alloc_dmabuf_arg bo = {.req = {.size = bytes}};
     CHECK_EQ(vioctl(f, VMW_IOCTL_ALLOC_DMABUF, &bo), 0);
@@ -631,12 +731,12 @@ static uint32_t alloc_bo(struct vmw_port_file *f, uint32_t bytes, uint64_t *map_
     *map_handle = bo.rep.map_handle;
     return bo.rep.handle;
 }
-static void gem_close(struct vmw_port_file *f, uint32_t handle)
+static void gem_close(struct linuxdrm_file *f, uint32_t handle)
 {
     struct drm_gem_close c = {.handle = handle};
     CHECK_EQ(vioctl(f, DRM_IOCTL_GEM_CLOSE, &c), 0);
 }
-static int execbuf(struct vmw_port_file *f, const uint32_t *cmds, uint32_t bytes, struct drm_vmw_fence_rep *rep)
+static int execbuf(struct linuxdrm_file *f, const uint32_t *cmds, uint32_t bytes, struct drm_vmw_fence_rep *rep)
 {
     struct drm_vmw_execbuf_arg eb = {
         .commands = (uintptr_t)cmds, .command_size = bytes, .fence_rep = (uintptr_t)rep,
@@ -645,7 +745,7 @@ static int execbuf(struct vmw_port_file *f, const uint32_t *cmds, uint32_t bytes
     if (rep) { memset(rep, 0, sizeof(*rep)); rep->error = -EFAULT; }
     return vioctl(f, VMW_IOCTL_EXECBUF, &eb);
 }
-static void fence_wait_unref(struct vmw_port_file *f, uint32_t handle)
+static void fence_wait_unref(struct linuxdrm_file *f, uint32_t handle)
 {
     struct drm_vmw_fence_wait_arg w = {.handle = handle, .timeout_us = 2000000, .flags = DRM_VMW_FENCE_FLAG_EXEC};
     CHECK_EQ(vioctl(f, VMW_IOCTL_FENCE_WAIT, &w), 0);
@@ -664,7 +764,7 @@ static void scenario_gb_client(void)
     create_ok(PROFILE_VBOX_VGPU10);
     M.cb_sync = false;
     CHECK_EQ(vmw_port_idle(port, 2000), 0);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(s.has_mob && s.has_gmr && s.scanout_reserved);
     CHECK_EQ(s.display_unit, 3);               /* vmw_du_screen_target */
@@ -679,8 +779,8 @@ static void scenario_gb_client(void)
     CHECK(s.cmdbuf);                           /* DMA pool first; a MOB only if DMA fails (vmw_cmdbuf_set_pool_size) */
     unsigned boot_mobs = M.mob_live;
 
-    struct vmw_port_file *f = NULL, *g = NULL;
-    CHECK_EQ(vmw_port_open(port, 100, 1, &f), 0);
+    struct linuxdrm_file *f = NULL, *g = NULL;
+    CHECK_EQ(port_open(port, 100, 1, &f), 0);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D), 1);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_HW_CAPS), M.caps);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_DX), 1);
@@ -696,7 +796,8 @@ static void scenario_gb_client(void)
     CHECK_EQ(vioctl(f, VMW_IOCTL_GET_3D_CAP, &c3), 0);
     CHECK(!memcmp(caps, M.devcaps, sizeof(caps)));
 
-    uint64_t map = 0, bus[8];
+    uint64_t map = 0;
+    linuxdrm_u64 bus[8];
     uint32_t np = 0;
     bool iomem = true;
     uint32_t bo = alloc_bo(f, 3 * 4096, &map);
@@ -709,9 +810,9 @@ static void scenario_gb_client(void)
         CHECK_EQ(pg[0], 0);                    /* zeroed pages */
         memset(pg, 0x40 + (int)i, 4096);
     }
-    CHECK_EQ(vmw_port_open(port, 101, 1, &g), 0);
+    CHECK_EQ(port_open(port, 101, 1, &g), 0);
     CHECK_EQ(vmw_port_map(g, map, bus, 8, &np, &iomem), -EACCES);   /* no handle in that file */
-    CHECK_EQ(vmw_port_close(g), 0);
+    CHECK_EQ(port_close(g), 0);
 
     unsigned mark = M.nlog;
     struct drm_vmw_context_arg ctx = {0};
@@ -747,7 +848,7 @@ static void scenario_gb_client(void)
     CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_SURFACE, &us), 0);
     CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
     gem_close(f, bo);
-    CHECK_EQ(vmw_port_close(f), 0);
+    CHECK_EQ(port_close(f), 0);
     settle();
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_CONTEXT), 1);
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_SURFACE), 1);
@@ -763,7 +864,8 @@ static void scenario_gb_client(void)
            "SM type %u; client BO mapped (3 pages), context+surface defined and bound to MOBs (%u live at peak, "
            "%u MOB defines), SETRENDERTARGET/CLEAR with device ids, fence waited, all destroyed on release; "
            "%u guest pages checked by the device model, %u ioctls\n",
-           (unsigned)(sizeof(long) * 8), (unsigned)SVGA_OTABLE_DX_MAX, s.sm_type, mobs_used, defines, checked, s.ioctls);
+           (unsigned)(sizeof(long) * 8), (unsigned)SVGA_OTABLE_DX_MAX, s.sm_type, mobs_used, defines, checked,
+           (unsigned)s.ioctls);
 }
 
 /* VirtualBox legacy (no guest-backed objects) with 4 MiB of VRAM, 3 MiB of
@@ -779,13 +881,13 @@ static void scenario_legacy_client(void)
     M.regs[SVGA_REG_MEMORY_SIZE] = M.vram_bytes + (256u << 20);
     M.cb_sync = false;
     create_ready();
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK(s.has_gmr && !s.has_mob && s.scanout_reserved);
     CHECK_EQ(s.display_unit, 2);
     CHECK(vmw_port_supports_3d(port));
-    struct vmw_port_file *f = NULL;
-    CHECK_EQ(vmw_port_open(port, 200, 1, &f), 0);
+    struct linuxdrm_file *f = NULL;
+    CHECK_EQ(port_open(port, 200, 1, &f), 0);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D), 1);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_DX), 0);
     CHECK_EQ(getparam(f, DRM_VMW_PARAM_FIFO_HW_VERSION), M.hwversion);
@@ -801,7 +903,7 @@ static void scenario_legacy_client(void)
     CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_SURFACE, &srf), 0);
 
     uint64_t map1 = 0, map2 = 0;
-    static uint64_t bus[256];
+    static linuxdrm_u64 bus[256];
     uint32_t np = 0;
     bool iomem = true;
     /* A new BO starts in system pages: ttm_bo_validate finds the initial
@@ -858,7 +960,7 @@ static void scenario_legacy_client(void)
     CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
     gem_close(f, bo1);
     gem_close(f, bo2);
-    CHECK_EQ(vmw_port_close(f), 0);
+    CHECK_EQ(port_close(f), 0);
     settle();
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_SURFACE_DESTROY), 1);
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_CONTEXT_DESTROY), 1);
@@ -881,8 +983,8 @@ static void scenario_verifier(void)
 {
     create_ok(PROFILE_VBOX_VGPU10);
     M.cb_sync = false;
-    struct vmw_port_file *f = NULL;
-    CHECK_EQ(vmw_port_open(port, 300, 1, &f), 0);
+    struct linuxdrm_file *f = NULL;
+    CHECK_EQ(port_open(port, 300, 1, &f), 0);
     struct drm_vmw_context_arg ctx = {0};
     CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
     settle();
@@ -907,7 +1009,7 @@ static void scenario_verifier(void)
     CHECK_EQ(vioctl(f, VMW_IOCTL_EXECBUF, &eb), -EFAULT); refused++;
     /* 6. an ioctl number whose size does not match the module's table */
     struct drm_vmw_context_arg wide[2] = {{0}};
-    CHECK_EQ(vmw_port_ioctl(f, DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_CREATE_CONTEXT, struct drm_vmw_context_arg[2]),
+    CHECK_EQ(linuxdrm_ioctl(f, DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_CREATE_CONTEXT, struct drm_vmw_context_arg[2]),
                             wide, sizeof(wide), (uintptr_t)wide, &USER), -EINVAL); refused++;
     /* 7. the hypervisor backdoor (decision S11.5) and PRIME export */
     struct drm_vmw_msg_arg msg = {.send = (uintptr_t)"log hello", .send_only = 1};
@@ -922,15 +1024,15 @@ static void scenario_verifier(void)
      * becomes the master (drm_master_open) and passes the DRM_MASTER check
      * (the handler is a KMS one, not compiled: pending.c answers); a
      * second primary client holds the master but is not it. */
-    struct vmw_port_file *p1 = NULL, *p2 = NULL;
-    CHECK_EQ(vmw_port_open(port, 301, 0, &p1), 0);
-    CHECK_EQ(vmw_port_open(port, 302, 0, &p2), 0);
+    struct linuxdrm_file *p1 = NULL, *p2 = NULL;
+    CHECK_EQ(port_open(port, 301, 0, &p1), 0);
+    CHECK_EQ(port_open(port, 302, 0, &p2), 0);
     CHECK_EQ(vioctl(p1, DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_UPDATE_LAYOUT, struct drm_vmw_update_layout_arg), &layout),
              -ENOSYS);
     CHECK_EQ(vioctl(p2, DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_UPDATE_LAYOUT, struct drm_vmw_update_layout_arg), &layout),
              -EACCES); refused++;
-    CHECK_EQ(vmw_port_close(p2), 0);
-    CHECK_EQ(vmw_port_close(p1), 0);
+    CHECK_EQ(port_close(p2), 0);
+    CHECK_EQ(port_close(p1), 0);
     CHECK_EQ(M.nlog, mark);                    /* nothing reached the device */
     /* The core table answers through upstream drm_version. */
     char name[16] = {0};
@@ -939,8 +1041,8 @@ static void scenario_verifier(void)
     CHECK(!strcmp(name, "vmwgfx"));
     CHECK_EQ(v.version_major, 2);
     CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
-    CHECK_EQ(vmw_port_close(f), 0);
-    struct vmw_port_stats s;
+    CHECK_EQ(port_close(f), 0);
+    struct hstats s;
     stats(&s);
     CHECK(!s.lost);
     CHECK_EQ(M.bad_access, 0);
@@ -959,8 +1061,8 @@ static void scenario_client_exit(void)
 {
     create_ok(PROFILE_VBOX_VGPU10);
     M.cb_sync = false;
-    struct vmw_port_file *f = NULL;
-    CHECK_EQ(vmw_port_open(port, 400, 1, &f), 0);
+    struct linuxdrm_file *f = NULL;
+    CHECK_EQ(port_open(port, 400, 1, &f), 0);
     CHECK_EQ(vmw_port_destroy(port), -EBUSY);  /* a file is open */
     unsigned mark = M.nlog;
     struct drm_vmw_context_arg ctx = {0};
@@ -973,7 +1075,7 @@ static void scenario_client_exit(void)
     uint32_t cmds[] = {SVGA_3D_CMD_SETRENDERTARGET, 20, (uint32_t)ctx.cid, SVGA3D_RT_COLOR0, srf.rep.handle, 0, 0};
     struct drm_vmw_fence_rep rep;
     CHECK_EQ(execbuf(f, cmds, sizeof(cmds), &rep), 0);   /* fence object left unreferenced by the client */
-    CHECK_EQ(vmw_port_close(f), 0);
+    CHECK_EQ(port_close(f), 0);
     settle();
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_CONTEXT), 1);
     CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_SURFACE), 1);
@@ -993,9 +1095,9 @@ static void scenario_client_exit(void)
  * Refusals: a pixel size other than the mode's, a rectangle outside the
  * screen or the object, a handle the file does not hold; a host without
  * screen objects answers -EOPNOTSUPP and sends nothing. */
-static void fill_bo(struct vmw_port_file *f, uint64_t map, uint32_t pages, uint8_t seed)
+static void fill_bo(struct linuxdrm_file *f, uint64_t map, uint32_t pages, uint8_t seed)
 {
-    uint64_t bus[512];
+    linuxdrm_u64 bus[512];
     uint32_t np = 0;
     bool iomem = true;
     CHECK(pages <= 512);
@@ -1025,9 +1127,9 @@ static void scenario_present(void)
     M.regs[SVGA_REG_MEMORY_SIZE] = M.vram_bytes + (256u << 20);
     M.cb_sync = false;
     create_ready();
-    struct vmw_port_file *f = NULL, *g = NULL;
-    CHECK_EQ(vmw_port_open(port, 500, 1, &f), 0);
-    CHECK_EQ(vmw_port_open(port, 501, 1, &g), 0);
+    struct linuxdrm_file *f = NULL, *g = NULL;
+    CHECK_EQ(port_open(port, 500, 1, &f), 0);
+    CHECK_EQ(port_open(port, 501, 1, &g), 0);
 
     /* A: 64x48, pitch 256, fits the free VRAM. */
     uint64_t map_a, map_b;
@@ -1087,13 +1189,13 @@ static void scenario_present(void)
     CHECK_EQ(vmw_port_present(f, &r), -ESRCH);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 0);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_BLIT_GMRFB_TO_SCREEN), 0);
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
     CHECK_EQ(s.presents, 3);
     gem_close(f, a);
     gem_close(f, b);
-    CHECK_EQ(vmw_port_close(g), 0);
-    CHECK_EQ(vmw_port_close(f), 0);
+    CHECK_EQ(port_close(g), 0);
+    CHECK_EQ(port_close(f), 0);
     settle();
     common_healthy();
     destroy_ok();
@@ -1109,14 +1211,14 @@ static void scenario_present(void)
     create_ready();
     stats(&s);
     CHECK_EQ(s.display_unit, 1);                                /* vmw_du_legacy */
-    CHECK_EQ(vmw_port_open(port, 502, 1, &f), 0);
+    CHECK_EQ(port_open(port, 502, 1, &f), 0);
     a = alloc_bo(f, 3 * 4096, &map_a);
     mark = M.nlog;
     CHECK_EQ(vmw_port_present(f, &(struct vmw_port_present){.handle = a, .pitch = 256, .width = 64, .height = 48,
                                                              .cpp = 4}), -EOPNOTSUPP);
     CHECK_EQ(count_cmd(mark, SVGA_CMD_DEFINE_GMRFB), 0);
     gem_close(f, a);
-    CHECK_EQ(vmw_port_close(f), 0);
+    CHECK_EQ(port_close(f), 0);
     settle();
     common_healthy();
     destroy_ok();
@@ -1134,8 +1236,8 @@ static void scenario_wedged_client(void)
 {
     create_ok(PROFILE_VBOX_LEGACY);
     M.cb_sync = false;
-    struct vmw_port_file *f = NULL;
-    CHECK_EQ(vmw_port_open(port, 600, 1, &f), 0);
+    struct linuxdrm_file *f = NULL;
+    CHECK_EQ(port_open(port, 600, 1, &f), 0);
     struct drm_vmw_context_arg ctx = {0};
     CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
     CHECK_EQ(vmw_port_idle(port, 2000), 0);
@@ -1155,27 +1257,33 @@ static void scenario_wedged_client(void)
         if (r == -EBUSY) { busy++; if (busy > 8) break; continue; }
         if (r) break;
     }
-    struct vmw_port_stats s;
+    struct hstats s;
     stats(&s);
-    printf("  wedged-client: %u EXECBUF accepted, then %d (busy answers %d), lost %d, %llu ms device time\n", n, r, busy,
-           s.lost, (unsigned long long)((M.clock_ns - t0) / 1000000));
-    CHECK_EQ(r, -EIO);
+    printf("  wedged-client: %u EXECBUF accepted, then %d (busy answers %d), lost %d (%s), %llu ms device time\n", n, r,
+           busy, s.lost, s.fault ? s.fault : "-", (unsigned long long)((M.clock_ns - t0) / 1000000));
+    /* The layer's rule for a hung untimed wait (design S15, layer doc 4.5
+     * and section 6): the request that found it answers -ETIMEDOUT, the
+     * device is quarantined, every later entry answers -EIO, everything
+     * stays allocated; never an endless -EBUSY, never a restart code. */
+    CHECK_EQ(r, -ETIMEDOUT);
     CHECK(busy <= 8);
     CHECK(s.lost);
+    CHECK(s.fault && strstr(s.fault, "hung wait"));
     CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), -EIO);   /* every later request: -EIO */
-    CHECK_EQ(vmw_port_close(f), 0);            /* the file is still released */
+    CHECK_EQ(port_close(f), -EIO);             /* quarantined: the layer keeps the file and its objects */
     CHECK_EQ(vmw_port_destroy(port), -EIO);    /* lost: kept by the owner, DMA retained */
+    CHECK_EQ(M.regs[SVGA_REG_IRQMASK], 0);     /* the owner's restores ran */
     reclaim_all();
     port = NULL;
-    printf("PASS wedged-client: a wedged host ends the client's EXECBUF stream with -EIO after %u accepted "
-           "submissions, never an endless -EBUSY\n", n);
+    printf("PASS wedged-client: a wedged host ends the client's EXECBUF stream after %u accepted submissions with "
+           "the layer's hung-wait answer -ETIMEDOUT, then -EIO; never an endless -EBUSY\n", n);
 }
 
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s scenario\n", argv[0]); return 2; }
     verbose = getenv("VMWGFX_VERBOSE") != NULL;
-    if (getenv("VMWGFX_DRM_DEBUG")) vmw_port_test_debug(1);
+    layer_init();
     const char *s = argv[1];
     if (!strcmp(s, "qemu")) scenario_refusal(PROFILE_QEMU_V11, -ENOSYS, "no_pitchlock");
     else if (!strcmp(s, "no3d")) scenario_refusal(PROFILE_NO3D, -ENODEV, "no_svga3d");

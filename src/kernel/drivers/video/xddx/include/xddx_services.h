@@ -18,6 +18,12 @@ enum xddx_map_kind {
     XDDX_MAP_FRAMEBUFFER,/* video memory (a write-combined PCI range); see xddx_services.map */
     XDDX_MAP_VGA         /* legacy A0000h window (font planes), 64 KiB */
 };
+/* Read-only PCI catalogue for chipset/UMA discovery by upstream DDX code. */
+struct xddx_pci_function {
+    uint8_t bus, device, function, revision;
+    uint16_t vendor_id, device_id, subvendor_id, subdevice_id;
+    uint32_t device_class;
+};
 struct xddx_crtc_mode;
 struct xddx_vga;
 struct xddx_option { const char *name, *value; };
@@ -97,5 +103,16 @@ struct xddx_services {
      * the DRI page), for the driver's ShadowWait/ShadowWaitQueue. Negative
      * errno (latched): unavailable or the platform's wait bound expired. */
     int (*status_read)(void *, unsigned word, uint32_t *value);
+    /* Optional read-only PCI catalogue: index starts at 0; -ENOENT ends it.
+     * No BAR probing. Config reads require a catalogue
+     * entry supplied by this platform and an aligned offset below 256. */
+    int (*pci_at)(void *, unsigned index, struct xddx_pci_function *);
+    int (*pci_read)(void *, uint8_t bus, uint8_t device, uint8_t function,
+                    unsigned offset, uint32_t *value);
+    /* Optional chipset writes, only to a discovered catalogue function.
+     * Platform validates ownership, offset, width (8/32) and writable bits;
+     * failures latch a fault. This does not grant GPU BAR/decode writes. */
+    int (*pci_write)(void *, uint8_t bus, uint8_t device, uint8_t function,
+                     unsigned offset, unsigned width, uint32_t value);
 };
 #endif

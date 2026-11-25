@@ -143,6 +143,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Linux AC'97 driver adaptations | v6.12 | GPL-2.0-or-later / GPL-2.0 | `docs/licenses/linux-ac97-NOTICES.txt` | image |
 | TinySoundFont | 0.9 | MIT | `sdk/win32/audio/tsf/LICENSE` | image |
 | Linux ESS Maestro PCM algorithms | v6.12 / v2.6.18 | GPL-2.0-or-later | `docs/licenses/maestro-NOTICES.txt` | image |
+| Linux ESS Maestro3/Allegro driver | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-maestro3/NOTICE.txt` | image |
+| ESS Maestro3 ASSP DSP images | linux-fw 20241110 | Unknown (linux-firmware) | `third_party/linux-maestro3/NOTICE.txt` | image |
 | Linux C-Media PCM register algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/linux-cmipci-v6.12-NOTICES.txt` | image |
 | TJpgDec | R0.03 | ChaN permissive | `third_party/tjpgd/README.md` | image |
 | doomgeneric (DOOM engine) | dcb7a8d | GPL-2.0-or-later | `third_party/doomgeneric/LICENSE` | image |
@@ -189,6 +191,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - The DOS CP437 font is FreeDOS CPIDOS v3.0, copyright Henrique Peron, GPL-2.0-or-later, from [`dosbox-staging`'s retained EGA.CPI](https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI); its pin and licence are recorded in `assets/fonts/upstream/freedos/UPSTREAM.json` and `COPYING.TXT`.
 - Game data are not part of the engines' licences: only public shareware packages are pre-installed, with their own terms (`third_party/games/*/UPSTREAM.json`).
 - `src/kernel/drivers/maestro.c` adapts Linux `sound/pci/es1968.c` (v6.12) and `sound/oss/maestro.c` (v2.6.18), by Matze Braun, Takashi Iwai, Alan Cox, Thomas Sailer and Zach Brown; exact origin links and retained notices are in `docs/licenses/maestro-NOTICES.txt`.
+- `third_party/linux-maestro3` holds the unmodified [Linux v6.12 `sound/pci/maestro3.c`](https://github.com/torvalds/linux/blob/v6.12/sound/pci/maestro3.c) (Zach Brown, Takashi Iwai, GPL-2.0-or-later; git blob f4d21197) compiled as-is through `src/kernel/drivers/maestro3/`, and the two ESS ASSP images `ess/maestro3_assp_{kernel,minisrc}.fw` from linux-firmware tag 20241110 with their WHENCE entry (licence recorded there as Unknown). `PATCHES.md` lists the platform substitutions; no upstream line is changed.
 - The Microsoft and vendor driver collections under `third_party/drivers` are research references, are not installed and are not redistributed.
 - ACPICA sources are retained in `third_party/acpica`; its existing System row, elected GPL-2.0 notice and About entry cover that directory.
 - `third_party/yamaha/ds1_microcode.h` imports [ALSA firmware v1.2.4, `ymfpci/hwmcode.c`](https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/ymfpci/hwmcode.c), copyright 1997–1999 Yamaha Corporation, All Rights Reserved. Only the array type/const qualification changed; its origin, complete notice and firmware hashes are in `third_party/yamaha/NOTICE.txt` and `UPSTREAM.json`.

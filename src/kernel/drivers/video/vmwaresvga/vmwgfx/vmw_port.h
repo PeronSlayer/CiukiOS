@@ -1,78 +1,71 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-svga: seam of the Linux stable v6.1.100 vmwgfx port. The whole port
- * (vmwgfx_drv.c and every vmwgfx unit except the KMS display units and the
- * hypervisor backdoor, the TTM core, drm_gem.c, drm_vma_manager.c,
- * drm_gem_ttm_helper.c, drm_mm.c, dma-fence/-array/-chain.c, dma-resv.c,
- * lib/rbtree.c, all unmodified, plus the CiukiOS glue) is linked into one
- * object that exports only vmw_port_* (build.py).
+ * fx-svga: seam of the Linux stable v6.1.100 vmwgfx port.
  * Design and every adaptation: docs/design/f7-family-vmware-svga3d.md,
- * section "fx-svga"; third_party/linux-vmwgfx-6.1.100/PATCHES.md.
+ * section "fx-svga" (round 4: S15); third_party/linux-vmwgfx-6.1.100/PATCHES.md.
  *
- * Lifecycle (round 2). vmw_port_preflight reads the device without writing
- * anything and refuses before any side effect when the upstream module
- * itself would refuse to load (vmw_detect_version, the pitchlock check of
- * vmw_driver_load) or when the device has no SVGA3D (stock QEMU).
- * vmw_port_create runs the module's own registration and probe: the
- * module_init of vmwgfx_drv.c registers vmw_pci_driver, and the port calls
- * its probe (vmw_probe) once with the owner's pci_dev view, exactly as the
- * Linux PCI core would; vmw_probe allocates the drm_device, runs
- * vmw_driver_load (TTM device, VRAM/GMR/MOB managers, IRQ, fences, devcaps,
- * command buffers, otables, the dummy query BO) and registers the device.
- * The owner's scanout at VRAM offset 0 is then reserved as a pinned TTM
- * buffer object, as the Linux legacy display unit pins its framebuffer.
- * The display owner must have stopped its own FIFO user
- * (vmwaresvga/engine.c) before create; vmw_port_destroy runs the module's
- * remove (vmw_remove: drm_dev_unregister, vmw_driver_unload) and restores
- * ENABLE, CONFIG_DONE and TRACES as the module found them.
+ * Round 4: vmwgfx is a whole module of the shared Linux DRM layer
+ * (src/kernel/drivers/video/linuxdrm, fx-gpuplat; docs/design/
+ * gpu-platform-complete.md sections 4 and 12). Its upstream units are
+ * compiled against the layer's service header (include/ciuki_linuxdrm.h)
+ * plus the family overlay of this directory (include/: the PCI function of
+ * the SVGA II device, its I/O-port BAR, dma_pool, the hashtable and
+ * scatterlist page iterators the layer does not provide yet), and linked
+ * by scripts/linuxdrm_combine.py combine_module against the layer
+ * (build.py). TTM, the DRM core, GEM, fences, pages/DMA, IRQ (interrupt or
+ * polled), the entry frames and the quarantine are the layer's; the port's
+ * own copies are gone.
  *
- * Clients (round 2): vmw_port_open/close are the DRM file open/release,
- * vmw_port_ioctl one ioctl with Linux v6.1.100 drm_ioctl semantics on the
- * module's vmw_ioctls[] (through its own vmw_unlocked_ioctl), and
- * vmw_port_map resolves a buffer object's mmap offset to its pages for the
- * owner's client mapping (fx-gpuplat decision D2). These mirror
- * linuxdrm_open/close/ioctl of src/kernel/drivers/video/linuxdrm/linuxdrm.h
- * (fx-gpuplat round 2) and are the thin adapter that goes away when the
- * port binds through linuxdrm (PATCHES.md, "linuxdrm adapter"). */
+ * Lifecycle. vmw_port_preflight reads the device without writing anything
+ * and refuses before any side effect when the upstream module itself would
+ * refuse to load (vmw_detect_version, the pitchlock check of
+ * vmw_driver_load) or when the device has no SVGA3D (stock QEMU); it needs
+ * only the I/O ports (no layer). vmw_port_create needs the layer
+ * initialised with the kernel's platform (linuxdrm_init) and no other
+ * module bound; it binds the module (linuxdrm_bind with the owner's BARs,
+ * line and budget): the module_init of vmwgfx_drv.c registers
+ * vmw_pci_driver and the module's probe glue calls its probe (vmw_probe)
+ * once with the owner's pci_dev view, as the Linux PCI core would;
+ * vmw_probe allocates the drm_device, runs vmw_driver_load (TTM device,
+ * VRAM/GMR/MOB managers, IRQ, fences, devcaps, command buffers, otables,
+ * the dummy query BO) and registers the device. The owner's scanout at
+ * VRAM offset 0 is then reserved as a pinned TTM buffer object, as the
+ * Linux legacy display unit pins its framebuffer. The display owner must
+ * have stopped its own FIFO user (the DDX lend, vmwaresvga/ddx.c) before
+ * create; vmw_port_destroy runs the module's remove (vmw_remove:
+ * drm_dev_unregister, vmw_driver_unload) through linuxdrm_unbind and
+ * restores ENABLE, CONFIG_DONE and TRACES as the module found them.
+ *
+ * Clients are files of the layer: linuxdrm_open/close/ioctl on
+ * vmw_port_device(port) (the kernel: linuxdrm_ciuki_driver, the adapter of
+ * V/drm/drm.h). vmw_port_present and vmw_port_map take such a file.
+ *
+ * Lost device (design S14.5 as the layer runs it, S15): an upstream BUG()
+ * or an untimed wait that reaches the layer's bound (10 s,
+ * LINUXDRM_UNBOUNDED_WAIT_MS) quarantines the device: the request that
+ * found it answers the layer's code (-EIO for a BUG, -ETIMEDOUT for the
+ * hung wait), every later entry -EIO, and everything allocated stays
+ * retained (gpu-platform-complete.md section 6). No restart code reaches a
+ * caller: the layer delivers no signals. */
 #ifndef CIUKI_VMW_PORT_H
 #define CIUKI_VMW_PORT_H
+#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the Linux types */
 #include <stdint.h>
-#include <stddef.h>
 #include <stdbool.h>
+#endif
+#include <stddef.h>
 
-/* Owner services. port_read/port_write reach the SVGA I/O BAR (absolute port
- * numbers, inside [io_base, io_base + 16)). dma_alloc returns pinned,
- * physically contiguous, coherent memory below 4 GiB and its bus address
- * (the SVGA device reads command buffers and headers there by guest
- * physical address); the owner reserves at least ram_budget bytes for it.
- * irq_attach wires the PCI interrupt line to vmw_port_interrupt (optional:
- * without it the port delivers interrupts by polling SVGA_IRQSTATUS_PORT at
- * its wait points, which is only safe on an unshared, masked line).
- * step is one wait step of the owner (on the host: the device model runs). */
+#include "../../linuxdrm/linuxdrm.h"
+
+/* The family services the shared layer does not provide: the SVGA I/O BAR
+ * (absolute port numbers, inside [io_base, io_base + 16)), read by
+ * vmw_read/vmw_write (vmwgfx_drv.h: SVGA_INDEX_PORT/SVGA_VALUE_PORT through
+ * inl/outl), and PCI bus mastering of the function (pci_set_master; NULL:
+ * the owner already enabled it). Memory, DMA, clock, log, interrupts and
+ * client-mapping revocation are the layer's platform (linuxdrm_init). */
 struct vmw_port_io {
     void *ctx;
-    void *(*alloc)(void *, size_t);
-    void (*free)(void *, void *);
     uint32_t (*port_read)(void *, uint32_t port);
     void (*port_write)(void *, uint32_t port, uint32_t value);
-    uint64_t (*now_ns)(void *);
-    void (*delay_us)(void *, unsigned);
-    void *(*dma_alloc)(void *, size_t bytes, uint64_t *bus);
-    void (*dma_free)(void *, void *, size_t bytes, uint64_t bus);
-    int (*irq_attach)(void *, uint32_t irq);
-    void (*irq_detach)(void *, uint32_t irq);
-    void (*step)(void *);
-    void (*log)(void *, const char *);
-    /* round 2 (TTM): map `pages` DMA pages (bus addresses, each from
-     * dma_alloc) into one contiguous kernel range and undo it (vmap/vunmap
-     * of multi-page buffer objects); NULL vmap refuses multi-page kernel
-     * maps. unmap revokes every client mapping of [offset, offset + bytes)
-     * of the device's mmap address space (TTM eviction and BO release,
-     * unmap_mapping_range; linuxdrm_platform.unmap); NULL while no client
-     * mapping exists. bus_master enables PCI bus mastering on the function
-     * (pci_set_master; NULL: the owner already did). */
-    void *(*vmap)(void *, const uint64_t *bus, unsigned pages);
-    void (*vunmap)(void *, void *addr, unsigned pages);
-    void (*unmap)(void *, uint64_t offset, uint64_t bytes);
     void (*bus_master)(void *);
 };
 
@@ -91,13 +84,16 @@ struct vmw_port_config {
     volatile uint32_t *fifo;
     uint32_t irq;
     uint32_t ram_budget;
-    bool scanout_in_vram;
+    bool scanout_in_vram;   /* ram_budget: linuxdrm_owner.ram_budget (TT and DMA pages) */
     /* round 2: the owner's CPU mapping of BAR1 (vram_bytes long; TTM maps
      * VRAM buffer objects through it, ioremap of the VRAM range) and the
      * bytes at VRAM offset 0 its scanout occupies (reserved as a pinned
      * TTM buffer object; 0 when scanout_in_vram is false). */
     volatile void *vram;
     uint32_t scanout_bytes;
+    /* round 4: the function's PCI address and revision (struct
+     * linuxdrm_owner; Linux's pci_dev). */
+    uint8_t bus, slot, function, revision;
 };
 
 /* What the device offers, read without any device write (preflight), and
@@ -112,36 +108,37 @@ struct vmw_port_caps {
 
 struct vmw_port_stats {
     uint32_t capabilities, capabilities2, fifo_caps, fifo_min, fifo_max;
-    uint32_t irq_mask, irqs, irq_threads, works, wait_steps, warnings;
-    uint32_t pending_calls;  /* calls into units later rounds port (pending.c) */
+    uint32_t irq_mask;
     uint32_t cmdbuf_contexts;
     bool cmdbuf, cmdbuf_pool, has_fences, irq_installed, supports_3d, lost;
     uint32_t last_seqno, marker_seqno;
-    uint64_t heap_bytes, dma_bytes, dma_retained;
-    const char *fault;       /* first BUG/lockup site, NULL when healthy */
     /* round 2 */
     bool has_gmr, has_mob, scanout_reserved;
     uint32_t sm_type, display_unit, max_gmr_ids, max_gmr_pages, max_mob_pages;
-    uint32_t files_open, ioctls, vmaps, dma_pages, bo_count;
-    uint64_t vram_bytes, tt_pages;
+    uint64_t vram_bytes;
     /* round 3 */
     uint32_t presents;
+    /* round 4: the family glue's own counters (the layer's are
+     * linuxdrm_get_stats): calls into units later rounds port (pending.c),
+     * dma_pool blocks live, the lockup bound of SVGA_REG_BUSY reads. */
+    uint32_t pending_calls, pool_blocks, busy_lockups;
 };
 
 struct vmw_port;
 int vmw_port_preflight(const struct vmw_port_io *, const struct vmw_port_config *, struct vmw_port_caps *);
 /* 0, or the upstream load error (-ENOSYS no pitchlock / unsupported ID,
- * -ENOMEM, -ENXIO unusable FIFO, ...) with nothing left allocated or
- * armed. A failure after the device was touched restores what
- * vmw_device_fini restores. */
+ * -ENOMEM, -ENXIO unusable FIFO, ...), the layer's (-ENODEV not
+ * initialised, -EBUSY another module bound, -EOPNOTSUPP a service the
+ * platform lacks) or -EIO (a BUG during the probe: the device stays
+ * quarantined and retained by the layer). A failure after the device was
+ * touched restores what vmw_device_fini restores. */
 int vmw_port_create(const struct vmw_port_io *, const struct vmw_port_config *, struct vmw_port **);
-/* Releases everything; a lost device (lockup, BUG) is torn down as far as
- * no further device access is needed and reported with -EIO. */
+/* linuxdrm_unbind: -EBUSY while a file is open; -EIO for a quarantined
+ * device (everything retained, the port record stays valid for stats). */
 int vmw_port_destroy(struct vmw_port *);
-/* Interrupt entry (top half: the original vmw_irq_handler); the thread
- * part runs at the next poll or wait step. Callable from IRQ context. */
-int vmw_port_interrupt(struct vmw_port *);
-/* Deliver pending interrupts and due work; nonzero after a lost device. */
+/* The bound layer device: linuxdrm_open/linuxdrm_ciuki_register take it. */
+struct linuxdrm_device *vmw_port_device(const struct vmw_port *);
+/* Polled progress (linuxdrm_poll): nonzero once quarantined. */
 int vmw_port_poll(struct vmw_port *);
 /* Transport: copy bytes of SVGA commands into space reserved with the
  * original vmw_cmd_ctx_reserve and commit them (vmw_cmd_commit, or
@@ -165,36 +162,8 @@ uint32_t vmw_port_devcap(struct vmw_port *, uint32_t index);
 int vmw_port_devcaps(struct vmw_port *, bool gb_aware, void *dst, uint32_t bytes, uint32_t *size);
 bool vmw_port_supports_3d(struct vmw_port *);
 
-/* ---- clients (round 2) -----------------------------------------------------
- * The calling process's memory for one ioctl (linuxdrm_user; address is
- * 64-bit so host tests can pass their own pointers, a CiukiOS client's is
- * zero-extended): read is copy_from_user, write is copy_to_user, 0 or
- * -EFAULT. */
-struct vmw_port_user {
-    void *ctx;
-    int (*read)(void *ctx, void *dst, uint64_t address, uint32_t bytes);
-    int (*write)(void *ctx, uint64_t address, const void *src, uint32_t bytes);
-};
-struct vmw_port_file;
-/* The DRM file open of Linux (drm_open: drm_file, GEM handle table,
- * vmw_driver_open's TTM object file) for a client, with linuxdrm_open's
- * flag (round 3): render nonzero opens the render minor (DRM_RENDER_ALLOW
- * ioctls only), zero the primary minor, where upstream drm_master_open
- * makes the first client the device's master (drm_is_current_master,
- * DRM_MASTER ioctls) and later ones hold a reference of it. */
-int vmw_port_open(struct vmw_port *, uint32_t pid, int render, struct vmw_port_file **);
-/* drm_release: vmw_postclose, every GEM handle and TTM base object of the
- * file. */
-int vmw_port_close(struct vmw_port_file *);
-/* One ioctl through the module's vmw_unlocked_ioctl/drm_ioctl, Linux
- * v6.1.100 semantics. argument is the kernel's copy of the caller's
- * argument (bytes must equal _IOC_SIZE(cmd)) taken from address; the
- * _IOC_OUT bytes are written back into argument (also after a handler
- * error, as drm_ioctl does); every other user pointer goes through user.
- * Returns 0 or the upstream -errno. */
-int vmw_port_ioctl(struct vmw_port_file *, uint32_t cmd, void *argument, uint32_t bytes, uint64_t address,
-                   const struct vmw_port_user *user);
-/* The client mapping of a buffer object (fx-gpuplat D2; the steps of
+/* ---- client mappings -----------------------------------------------------
+ * The client mapping of a buffer object (fx-gpuplat D2; the steps of
  * vmw_bo_vm_lookup and ttm_bo_vm_fault_reserved for the whole object,
  * without Linux page tables): offset is the map_handle the module returned
  * (drm_vma_node_offset_addr: the object's first page), the file must hold
@@ -202,13 +171,12 @@ int vmw_port_ioctl(struct vmw_port_file *, uint32_t cmd, void *argument, uint32_
  * moves are waited for, a system/TT/GMR/MOB object is populated and its
  * pages' bus addresses are returned (at most max_pages; *pages receives the
  * object's page count). A VRAM-resident object returns its own aperture
- * range with *iomem set: whether a client may map VRAM is the owner's
- * policy (fx-gpuplat D2, decision S11.7). The mapping stays valid until the
- * owner's unmap callback revokes it (TTM move/eviction or release:
- * ttm_bo_unmap_virtual); the owner calls vmw_port_map again on the
- * client's next access, as Linux faults the pages in again. */
-int vmw_port_map(struct vmw_port_file *, uint64_t offset, uint64_t *bus, uint32_t max_pages, uint32_t *pages,
-                 bool *iomem);
+ * range with *iomem set (decision S11.7: the client maps the BO's BAR1
+ * range, revoked on every move). The mapping stays valid until the
+ * layer's unmap revokes it (TTM move/eviction or release:
+ * ttm_bo_unmap_virtual -> linuxdrm_platform.unmap). */
+int vmw_port_map(struct linuxdrm_file *, linuxdrm_u64 offset, linuxdrm_u64 *bus, uint32_t max_pages,
+                 uint32_t *pages, bool *iomem);
 /* ---- presentation (round 3; decision S11.2, fx-gpuplat 4.8) ----------------
  * The module side of CG_DRM_IOCTL_PRESENT: show width x height pixels of a
  * linear colour buffer object of the file (the client's record: GEM handle,
@@ -225,10 +193,9 @@ struct vmw_port_present {
     uint32_t handle, offset, pitch, width, height, cpp;
     int32_t dst_x, dst_y;
 };
-int vmw_port_present(struct vmw_port_file *, const struct vmw_port_present *);
+int vmw_port_present(struct linuxdrm_file *, const struct vmw_port_present *);
 void vmw_port_get_stats(const struct vmw_port *, struct vmw_port_stats *);
 #ifdef CIUKI_VMW_HOST_TEST
 int vmw_port_test_bug(struct vmw_port *);
-void vmw_port_test_debug(int on);
 #endif
 #endif

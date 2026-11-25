@@ -14,6 +14,8 @@ void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned i,const union gl_arg *a,union gl_arg *r) { (void)c;(void)i;(void)a;(void)r;return 0; }
 int gl_mesa_present(struct gl_context *c,int front) { (void)c;(void)front;return -1; }
+int gl_mesa_swap_control(struct gl_context *c) { (void)c;return 0; }
+int gl_mesa_swap_interval(struct gl_context *c,int interval) { (void)c;(void)interval;return 0; }
 void *gl_mesa_context(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_window_present(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;return 1; }
@@ -384,6 +386,14 @@ static void follow_number(char *line,unsigned *at,const char *key,uint64_t n) {
     do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
     while(count && *at<195) line[(*at)++]=digits[--count];
 }
+int gl_mesa_swap_control(struct gl_context *c) {
+    struct mesa_state *m=c->mesa_private;
+    return m && cm_swap_control(m->context);
+}
+int gl_mesa_swap_interval(struct gl_context *c,int interval) {
+    struct mesa_state *m=c->mesa_private;
+    return m && !cm_set_swap_interval(m->context,interval);
+}
 int gl_mesa_present(struct gl_context *c,int front) {
     struct mesa_state *m=c->mesa_private; if(!m) return -1;
     struct ciuki_w32_render3d_args lease={0};
@@ -394,6 +404,8 @@ int gl_mesa_present(struct gl_context *c,int front) {
     if(f) gl_mesa_gamma_lease(c,lease.token,lease.generation,cm_device_lease_gamma(m->shared->device));
     unsigned source=c->mesa_present_source;
     int e=(source || front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
+    if(!e && source && !front && c->doublebuffer && cm_swap_control(m->context))
+        e=cm_wait_swap(m->context);
     if(!f) {
         /* q3vid: the new lease is still activating (its DRM_OPEN answered
          * EBUSY) or went again: this frame went nowhere, the next present

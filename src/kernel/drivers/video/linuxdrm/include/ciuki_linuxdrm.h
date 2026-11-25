@@ -252,6 +252,8 @@ typedef struct { long counter; } atomic_long_t;
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define DIV_ROUND_UP_ULL(ll, d) ({ unsigned long long _tmp = (ll) + (d) - 1; ciuki_div_u64(_tmp, (d)); })
 #define DIV_ROUND_CLOSEST(x, divisor) (((x) + ((divisor) / 2)) / (divisor))
+/* include/linux/math.h */
+#define DIV_ROUND_CLOSEST_ULL(x, divisor) ({ __typeof__(divisor) __d = (divisor); unsigned long long _tmp = (x) + (__d) / 2; do_div(_tmp, __d); _tmp; })
 #define roundup(x, y) ((((x) + ((y) - 1)) / (y)) * (y))
 #define rounddown(x, y) ((x) - ((x) % (y)))
 #define __round_mask(x, y) ((__typeof__(x))((y) - 1))
@@ -658,15 +660,25 @@ void ldrm_rw_release(unsigned int *readers, unsigned int *writer, bool write);
 #define spin_lock(l) ldrm_lock_acquire(l)
 #define spin_unlock(l) ldrm_lock_release(l)
 #define spin_lock_nested(l, s) spin_lock(l)
-#define spin_lock_irq(l) spin_lock(l)
-#define spin_unlock_irq(l) spin_unlock(l)
+/* Round 3 (doc 4.7): the _irq/_irqsave forms also exclude the interrupt
+ * callback (linuxdrm_irq), as local_irq_save does on the uniprocessor
+ * Linux kernel: the platform's irq_save/irq_restore (interrupt masking).
+ * spin_lock_irq/spin_unlock_irq nest through a depth count (the first
+ * disables, the last restores). */
+unsigned long ldrm_irq_save(void);
+void ldrm_irq_restore(unsigned long flags);
+void ldrm_irq_disable(void);
+void ldrm_irq_enable(void);
+bool ldrm_irqs_disabled(void);
+#define spin_lock_irq(l) do { ldrm_irq_disable(); spin_lock(l); } while (0)
+#define spin_unlock_irq(l) do { spin_unlock(l); ldrm_irq_enable(); } while (0)
 #define spin_lock_bh(l) spin_lock(l)
 #define spin_unlock_bh(l) spin_unlock(l)
-#define spin_lock_irqsave(l, f) do { (f) = 0; spin_lock(l); } while (0)
+#define spin_lock_irqsave(l, f) do { (f) = ldrm_irq_save(); spin_lock(l); } while (0)
 #define spin_lock_irqsave_nested(l, f, s) spin_lock_irqsave(l, f)
-#define spin_unlock_irqrestore(l, f) do { (void)(f); spin_unlock(l); } while (0)
+#define spin_unlock_irqrestore(l, f) do { spin_unlock(l); ldrm_irq_restore(f); } while (0)
 #define spin_trylock(l) ldrm_lock_try(l)
-#define spin_trylock_irqsave(l, f) ({ (f) = 0; ldrm_lock_try(l); })
+#define spin_trylock_irqsave(l, f) ({ (f) = ldrm_irq_save(); bool __t = ldrm_lock_try(l); if (!__t) ldrm_irq_restore(f); __t; })
 #define spin_is_locked(l) ((l)->held != 0)
 #define assert_spin_locked(l) BUG_ON(!(l)->held)
 #define raw_spin_lock spin_lock
@@ -680,10 +692,14 @@ void ldrm_rw_release(unsigned int *readers, unsigned int *writer, bool write);
 #define read_unlock(l) ldrm_rw_release(&(l)->readers, &(l)->writer, false)
 #define write_lock(l) ldrm_rw_acquire(&(l)->readers, &(l)->writer, true)
 #define write_unlock(l) ldrm_rw_release(&(l)->readers, &(l)->writer, true)
-#define read_lock_irqsave(l, f) do { (f) = 0; read_lock(l); } while (0)
-#define read_unlock_irqrestore(l, f) do { (void)(f); read_unlock(l); } while (0)
-#define write_lock_irqsave(l, f) do { (f) = 0; write_lock(l); } while (0)
-#define write_unlock_irqrestore(l, f) do { (void)(f); write_unlock(l); } while (0)
+#define read_lock_irqsave(l, f) do { (f) = ldrm_irq_save(); read_lock(l); } while (0)
+#define read_unlock_irqrestore(l, f) do { read_unlock(l); ldrm_irq_restore(f); } while (0)
+#define write_lock_irqsave(l, f) do { (f) = ldrm_irq_save(); write_lock(l); } while (0)
+#define write_unlock_irqrestore(l, f) do { write_unlock(l); ldrm_irq_restore(f); } while (0)
+#define read_lock_irq(l) do { ldrm_irq_disable(); read_lock(l); } while (0)
+#define read_unlock_irq(l) do { read_unlock(l); ldrm_irq_enable(); } while (0)
+#define write_lock_irq(l) do { ldrm_irq_disable(); write_lock(l); } while (0)
+#define write_unlock_irq(l) do { write_unlock(l); ldrm_irq_enable(); } while (0)
 #define read_lock_bh read_lock
 #define read_unlock_bh read_unlock
 #define write_lock_bh write_lock
@@ -727,21 +743,24 @@ typedef struct { int unused; } local_lock_t;
 #define INIT_LOCAL_LOCK(l) { 0 }
 #define local_lock(l) ((void)(l))
 #define local_unlock(l) ((void)(l))
-#define local_lock_irqsave(l, f) ((void)(l), (f) = 0)
-#define local_unlock_irqrestore(l, f) ((void)(l), (void)(f))
-#define local_irq_save(f) ((f) = 0)
-#define local_irq_restore(f) ((void)(f))
-#define local_irq_disable() do { } while (0)
-#define local_irq_enable() do { } while (0)
-#define irqs_disabled() 0
+#define local_lock_irqsave(l, f) ((void)(l), (f) = ldrm_irq_save())
+#define local_unlock_irqrestore(l, f) ((void)(l), ldrm_irq_restore(f))
+#define local_irq_save(f) ((f) = ldrm_irq_save())
+#define local_irq_restore(f) ldrm_irq_restore(f)
+#define local_irq_disable() ldrm_irq_disable()
+#define local_irq_enable() ldrm_irq_enable()
+#define irqs_disabled() ldrm_irqs_disabled()
 #define preempt_disable() barrier()
 #define preempt_enable() barrier()
 #define preempt_enable_no_resched() barrier()
 #define preemptible() 0
-#define in_interrupt() 0
-#define in_irq() 0
-#define in_atomic() 0
-#define in_task() 1
+/* Interrupt context: inside linuxdrm_irq or a polled handler run. */
+bool ldrm_in_irq(void);
+#define in_interrupt() ldrm_in_irq()
+#define in_irq() ldrm_in_irq()
+#define in_hardirq() ldrm_in_irq()
+#define in_atomic() ldrm_in_irq()
+#define in_task() (!ldrm_in_irq())
 #define in_softirq() 0
 #define in_nmi() 0
 #define irq_count() 0
@@ -911,8 +930,13 @@ void ldrm_kmem_cache_free(struct kmem_cache *, void *);
 #define kmem_cache_shrink(c) 0
 
 /* ---- bitops, bitmap (lib/find_bit.c and lib/bitmap.c semantics) ---------- */
-static inline unsigned long __ffs(unsigned long w) { return (unsigned long)__builtin_ctzl(w); }
-static inline unsigned long __fls(unsigned long w) { return BITS_PER_LONG - 1 - (unsigned long)__builtin_clzl(w); }
+/* arch/x86/include/asm/bitops.h: __ffs/__fls are bsf/bsr, "undefined if no
+ * bit exists"; the instruction leaves a value without trapping, and callers
+ * may compute it for 0 and not use it (ttm_pool_alloc's loop step computes
+ * __fls(0) after the last allocation). Here that value is 0, never a
+ * compiler builtin's undefined behaviour. */
+static inline unsigned long __ffs(unsigned long w) { return w ? (unsigned long)__builtin_ctzl(w) : 0; }
+static inline unsigned long __fls(unsigned long w) { return w ? BITS_PER_LONG - 1 - (unsigned long)__builtin_clzl(w) : 0; }
 static inline int ffs(int x) { return __builtin_ffs(x); }
 static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
 static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
@@ -1310,7 +1334,10 @@ struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; }
 struct address_space { void *host; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
-              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping; };
+              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
+              /* fx-svga round 4: upstream's reference count (vmwgfx ttm_object.c
+               * get_dma_buf_unless_doomed reads it; the layer never shares a file) */
+              atomic_long_t f_count; };
 #define FMODE_READ 0x1
 #define FMODE_WRITE 0x2
 #define FMODE_UNSIGNED_OFFSET 0x2000
@@ -1364,7 +1391,9 @@ struct kobject { const char *name; };
  * ldrm_devres_release_all when the owner unbinds the module. */
 struct device { const char *init_name; void *driver_data; struct device *parent; dev_t devt;
                 struct kobject kobj; struct list_head devres_ciuki; bool registered_ciuki;
-                int refs_ciuki; void (*release)(struct device *); char name_ciuki[24]; };
+                int refs_ciuki; void (*release)(struct device *); char name_ciuki[24];
+                /* round 3 (doc 4.6): dma_set_mask/dma_set_coherent_mask */
+                u64 *dma_mask; u64 coherent_dma_mask; u64 dma_mask_ciuki; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -1451,22 +1480,39 @@ struct vm_operations_struct { void (*open)(struct vm_area_struct *); void (*clos
     vm_fault_t (*fault)(struct vm_fault *); int (*access)(struct vm_area_struct *, unsigned long, void *, int, int); };
 static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
 static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = { vm_flags }; return p; }
-#define pgprot_writecombine(p) (p)
-#define pgprot_noncached(p) (p)
+/* The caching of a mapping rides in two pgprot bits above the VM_* flags
+ * (vm_get_page_prot keeps the flags): x86 PAT write-combining or UC-. */
+#define LDRM_PGPROT_WC 0x40000000UL
+#define LDRM_PGPROT_UC 0x80000000UL
+#define pgprot_writecombine(p) __pgprot((pgprot_val(p) & ~LDRM_PGPROT_UC) | LDRM_PGPROT_WC)
+#define pgprot_noncached(p) __pgprot((pgprot_val(p) & ~LDRM_PGPROT_WC) | LDRM_PGPROT_UC)
 #define pgprot_decrypted(p) (p)
 #define pgprot_val(p) ((p).pgprot)
 #define __pgprot(x) ((pgprot_t){ (x) })
 #define PAGE_KERNEL __pgprot(VM_READ | VM_WRITE)
 #define vma_set_file(vma, f) ((vma)->vm_file = (f))
-struct page { unsigned long flags; void *virtual_ciuki; dma_addr_t bus_ciuki; };
+/* A page of the page service (round 3, doc 4.6; linuxdrm/mem.c): every
+ * page the layer hands out belongs to one run of 2^order physically
+ * contiguous platform pages, whose struct pages are consecutive (Linux's
+ * mem_map arithmetic p + i holds inside a run). virtual_ciuki is the
+ * kernel's linear address, bus_ciuki the bus (= physical) address. No
+ * page is highmem. */
+struct ldrm_run;
+struct page { unsigned long flags; unsigned long private; struct list_head lru; void *virtual_ciuki;
+              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki; };
 struct folio { struct page page; };
 unsigned long ldrm_page_to_pfn(const struct page *);
 #define page_to_pfn(p) ldrm_page_to_pfn(p)
+#define page_to_phys(p) ((phys_addr_t)(p)->bus_ciuki)
 #define page_address(p) ((p)->virtual_ciuki)
+#define lowmem_page_address(p) page_address(p)
+#define set_page_private(p, v) ((p)->private = (unsigned long)(v))
+#define page_private(p) ((p)->private)
 #define put_page(p) ldrm_put_page(p)
 #define get_page(p) ((void)(p))
 #define set_page_dirty(p) ((void)(p))
 #define mark_page_accessed(p) ((void)(p))
+#define PageHighMem(p) ((void)(p), false)
 void ldrm_put_page(struct page *);
 #define PAGEVEC_SIZE 15
 struct pagevec { unsigned char nr; bool percpu_pvec_drained; struct page *pages[PAGEVEC_SIZE]; };
@@ -1491,12 +1537,31 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *, pgoff_t);
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct device_node;
 struct fwnode_handle;
-/* kthread workers (vblank workers, doc 4.7): round 3; no worker exists. */
-struct kthread_worker;
-struct kthread_work { struct list_head node; void (*func)(struct kthread_work *); struct kthread_worker *worker; };
-void ldrm_kthread_worker_unsupported(struct kthread_worker *);
-#define kthread_flush_worker(w) ldrm_kthread_worker_unsupported(w)
-#define kthread_destroy_worker(w) ldrm_kthread_worker_unsupported(w)
+/* kthread workers (round 3, doc 4.7: drm_vblank_work.c's per-CRTC
+ * worker). A worker is a queue of work run in thread context at the
+ * layer's deferred points (wait steps without a held lock, the end of the
+ * outermost operation), like the work queues; kthread_flush_worker and
+ * kthread_cancel_work_sync run or drop queued work in the caller. */
+struct kthread_work;
+typedef void (*kthread_work_func_t)(struct kthread_work *work);
+struct kthread_worker { struct list_head work_list; struct task_struct *task; const char *name;
+                        struct kthread_work *current_work; struct list_head node_ciuki; };
+struct kthread_work { struct list_head node; kthread_work_func_t func; struct kthread_worker *worker; int canceling; };
+struct kthread_worker *ldrm_kthread_create_worker(const char *name);
+void ldrm_kthread_init_work(struct kthread_work *, kthread_work_func_t);
+bool ldrm_kthread_queue_work(struct kthread_worker *, struct kthread_work *);
+bool ldrm_kthread_cancel_work_sync(struct kthread_work *);
+void ldrm_kthread_flush_work(struct kthread_work *);
+void ldrm_kthread_flush_worker(struct kthread_worker *);
+void ldrm_kthread_destroy_worker(struct kthread_worker *);
+#define kthread_create_worker(flags, namefmt, ...) ldrm_kthread_create_worker(namefmt)
+#define kthread_init_work(w, f) ldrm_kthread_init_work((w), (f))
+#define kthread_queue_work(wk, w) ldrm_kthread_queue_work((wk), (w))
+#define kthread_cancel_work_sync(w) ldrm_kthread_cancel_work_sync(w)
+#define kthread_flush_work(w) ldrm_kthread_flush_work(w)
+#define kthread_flush_worker(w) ldrm_kthread_flush_worker(w)
+#define kthread_destroy_worker(w) ldrm_kthread_destroy_worker(w)
+#define sched_set_fifo(t) do { (void)(t); } while (0)
 
 /* ---- registration (doc section 3): sysfs, debugfs, chrdev, pseudo fs -----
  * drm_drv.c is compiled unchanged; what it registers with Linux becomes a
@@ -1559,6 +1624,236 @@ static inline int tolower(int c) { return isupper(c) ? c - 'A' + 'a' : c; }
 static inline int toupper(int c) { return islower(c) ? c - 'a' + 'A' : c; }
 #define in_dbg_master() 0
 
+/* ---- round 3: page and DMA service, io mappings (doc 4.4, 4.6; mem.c) ----
+ * Pages come from the platform's DMA runs (linuxdrm.h dma_alloc_run):
+ * pinned, zeroed, below the device's DMA mask, linear in the kernel. The
+ * layer's page budget is the owner's ram_budget (doc 4.4: until measured,
+ * the render3d resident ledger of 32 MiB): an allocation beyond it fails
+ * as Linux's alloc_pages does under memory pressure (NULL), and TTM
+ * answers -ENOMEM. x86 caching attributes go to the platform's
+ * set_caching; without it the pages stay write-back (recorded once). */
+#define MAX_ORDER 11
+struct page *ldrm_alloc_pages(gfp_t, unsigned int order);
+void ldrm_free_pages(struct page *, unsigned int order);
+struct page *ldrm_virt_to_page(const void *);
+#define alloc_pages(g, o) ldrm_alloc_pages((g), (o))
+#define alloc_page(g) ldrm_alloc_pages((g), 0)
+#define alloc_pages_node(n, g, o) ldrm_alloc_pages((g), (o))
+#define __free_pages(p, o) ldrm_free_pages((p), (o))
+#define __free_page(p) ldrm_free_pages((p), 0)
+#define virt_to_page(v) ldrm_virt_to_page(v)
+#define vmalloc_to_page(v) ldrm_virt_to_page(v)
+#define virt_addr_valid(v) (ldrm_virt_to_page(v) != NULL)
+unsigned long ldrm_get_free_pages(gfp_t, unsigned int order);
+void ldrm_free_pages_addr(unsigned long addr, unsigned int order);
+#define __get_free_pages(g, o) ldrm_get_free_pages((g), (o))
+#define __get_free_page(g) ldrm_get_free_pages((g), 0)
+#define get_zeroed_page(g) ldrm_get_free_pages((g) | __GFP_ZERO, 0)
+#define free_pages(a, o) ldrm_free_pages_addr((a), (o))
+#define free_page(a) ldrm_free_pages_addr((a), 0)
+int ldrm_set_pages_caching(struct page **pages, int count, int caching);
+#define set_pages_array_wc(p, n) ldrm_set_pages_caching((p), (n), 1)
+#define set_pages_array_uc(p, n) ldrm_set_pages_caching((p), (n), 2)
+#define set_pages_array_wb(p, n) ldrm_set_pages_caching((p), (n), 0)
+static inline int set_pages_wb(struct page *page, int numpages)
+{ int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 0); } return r; }
+static inline int set_pages_uc(struct page *page, int numpages)
+{ int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 2); } return r; }
+/* vmap (mm/vmalloc.c): one linear run maps at its linear address, any
+ * other page array through the platform's vmap (NULL without it). */
+#define VM_MAP 0x00000004UL
+#define VM_MAP_PUT_PAGES 0x00000200UL
+/* Functions, not macros: struct members share the names (drm_gem_object_funcs). */
+void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot);
+void vunmap(const void *addr);
+/* include/linux/mm.h si_meminfo: totalram from the platform. */
+struct sysinfo { long uptime; unsigned long loads[3]; unsigned long totalram, freeram, sharedram, bufferram;
+                 unsigned long totalswap, freeswap; unsigned short procs, pad; unsigned long totalhigh, freehigh;
+                 unsigned int mem_unit; };
+void ldrm_si_meminfo(struct sysinfo *);
+#define si_meminfo(i) ldrm_si_meminfo(i)
+#define totalram_pages() ({ struct sysinfo __si; ldrm_si_meminfo(&__si); __si.totalram; })
+/* Shrinkers (mm/vmscan.c): registered, run by linuxdrm_shrink. */
+struct shrink_control { gfp_t gfp_mask; int nid; unsigned long nr_to_scan; unsigned long nr_scanned; void *memcg; };
+#define SHRINK_STOP (~0UL)
+#define SHRINK_EMPTY (~0UL - 1)
+struct shrinker { unsigned long (*count_objects)(struct shrinker *, struct shrink_control *);
+                  unsigned long (*scan_objects)(struct shrinker *, struct shrink_control *);
+                  long batch; int seeks; unsigned flags; struct list_head list; const char *name; };
+int ldrm_register_shrinker(struct shrinker *, const char *name);
+void ldrm_unregister_shrinker(struct shrinker *);
+#define register_shrinker(s, fmt, ...) ldrm_register_shrinker((s), (fmt))
+#define unregister_shrinker(s) ldrm_unregister_shrinker(s)
+#define synchronize_shrinkers() do { } while (0)   /* shrinkers run inside one layer operation */
+#define DEFAULT_SEEKS 2
+/* DMA mapping (kernel/dma/mapping.c, include/linux/dma-mapping.h): bus
+ * addresses are physical (no IOMMU, coherent x86), checked against the
+ * device's mask; a page beyond it is refused, never bounced (no swiotlb). */
+#define DMA_BIT_MASK(n) (((n) == 64) ? ~0ULL : ((1ULL << (n)) - 1))
+#define DMA_MAPPING_ERROR (~(dma_addr_t)0)
+#define DMA_ATTR_WEAK_ORDERING (1UL << 1)
+#define DMA_ATTR_WRITE_COMBINE (1UL << 2)
+#define DMA_ATTR_NO_KERNEL_MAPPING (1UL << 4)
+#define DMA_ATTR_SKIP_CPU_SYNC (1UL << 5)
+#define DMA_ATTR_FORCE_CONTIGUOUS (1UL << 6)
+#define DMA_ATTR_ALLOC_SINGLE_PAGES (1UL << 7)
+#define DMA_ATTR_NO_WARN (1UL << 8)
+#define DMA_ATTR_PRIVILEGED (1UL << 9)
+int ldrm_dma_set_mask(struct device *, u64 mask);
+int ldrm_dma_set_coherent_mask(struct device *, u64 mask);
+u64 ldrm_dma_get_mask(struct device *);
+void *ldrm_dma_alloc_attrs(struct device *, size_t, dma_addr_t *, gfp_t, unsigned long attrs);
+void ldrm_dma_free_attrs(struct device *, size_t, void *, dma_addr_t, unsigned long attrs);
+dma_addr_t ldrm_dma_map_page(struct device *, struct page *, size_t offset, size_t size, enum dma_data_direction);
+void ldrm_dma_unmap_page(struct device *, dma_addr_t, size_t, enum dma_data_direction);
+#define dma_set_mask(d, m) ldrm_dma_set_mask((d), (m))
+#define dma_set_coherent_mask(d, m) ldrm_dma_set_coherent_mask((d), (m))
+#define dma_set_mask_and_coherent(d, m) ({ int __r = ldrm_dma_set_mask((d), (m)); if (!__r) __r = ldrm_dma_set_coherent_mask((d), (m)); __r; })
+#define dma_get_mask(d) ldrm_dma_get_mask(d)
+#define dma_addressing_limited(d) (ldrm_dma_get_mask(d) < 0xffffffffULL)
+#define dma_max_mapping_size(d) ((size_t)-1)
+#define dma_alloc_attrs(d, s, h, g, a) ldrm_dma_alloc_attrs((d), (s), (h), (g), (a))
+#define dma_free_attrs(d, s, v, h, a) ldrm_dma_free_attrs((d), (s), (v), (h), (a))
+#define dma_alloc_coherent(d, s, h, g) ldrm_dma_alloc_attrs((d), (s), (h), (g), 0)
+#define dma_free_coherent(d, s, v, h) ldrm_dma_free_attrs((d), (s), (v), (h), 0)
+#define dma_alloc_wc(d, s, h, g) ldrm_dma_alloc_attrs((d), (s), (h), (g), DMA_ATTR_WRITE_COMBINE)
+#define dma_free_wc(d, s, v, h) ldrm_dma_free_attrs((d), (s), (v), (h), DMA_ATTR_WRITE_COMBINE)
+#define dma_map_page(d, p, o, s, dir) ldrm_dma_map_page((d), (p), (o), (s), (dir))
+#define dma_map_page_attrs(d, p, o, s, dir, a) ldrm_dma_map_page((d), (p), (o), (s), (dir))
+#define dma_unmap_page(d, a, s, dir) ldrm_dma_unmap_page((d), (a), (s), (dir))
+#define dma_unmap_page_attrs(d, a, s, dir, at) ldrm_dma_unmap_page((d), (a), (s), (dir))
+#define dma_mapping_error(d, a) ((void)(d), (a) == DMA_MAPPING_ERROR ? -ENOMEM : 0)
+#define dma_sync_single_for_cpu(d, a, s, dir) do { (void)(d); (void)(a); } while (0)
+#define dma_sync_single_for_device(d, a, s, dir) do { (void)(d); (void)(a); } while (0)
+/* Scatter lists (include/linux/scatterlist.h subset): one entry per page
+ * range; TTM reads sg_dma_address/len of imported tables, which PRIME's
+ * refusal leaves without a source (no ttm_tt has an sg table). */
+struct scatterlist { unsigned long page_link; unsigned int offset, length; dma_addr_t dma_address; unsigned int dma_length; };
+struct sg_table { struct scatterlist *sgl; unsigned int nents, orig_nents; };
+#define sg_dma_address(sg) ((sg)->dma_address)
+#define sg_dma_len(sg) ((sg)->dma_length)
+static inline struct page *sg_page(struct scatterlist *sg) { return (struct page *)(sg->page_link & ~3UL); }
+static inline bool sg_is_last(struct scatterlist *sg) { return sg->page_link & 2; }
+static inline struct scatterlist *sg_next(struct scatterlist *sg) { return sg_is_last(sg) ? NULL : sg + 1; }
+#define for_each_sgtable_dma_sg(sgt, sg, i) for ((i) = 0, (sg) = (sgt)->sgl; (i) < (sgt)->nents; (i)++, (sg) = sg_next(sg))
+int ldrm_dma_map_sgtable(struct device *, struct sg_table *, enum dma_data_direction, unsigned long attrs);
+#define dma_map_sgtable(d, t, dir, a) ldrm_dma_map_sgtable((d), (t), (dir), (a))
+#define dma_unmap_sgtable(d, t, dir, a) do { (void)(d); (void)(t); } while (0)
+/* io mappings: only inside the owner's BARs (linuxdrm_owner bar/bar_map;
+ * a module never maps memory its owner did not give it), at the owner's
+ * mapping; anything else is refused (NULL, recorded). */
+void __iomem *ldrm_ioremap(resource_size_t, size_t, int caching);
+void ldrm_iounmap(const volatile void __iomem *);
+#define ioremap(a, s) ldrm_ioremap((a), (s), 2)
+#define ioremap_uc(a, s) ldrm_ioremap((a), (s), 2)
+#define ioremap_wc(a, s) ldrm_ioremap((a), (s), 1)
+#define ioremap_cache(a, s) ldrm_ioremap((a), (s), 0)
+#define ioremap_wt(a, s) ldrm_ioremap((a), (s), 2)
+#define iounmap(a) ldrm_iounmap(a)
+#define MEMREMAP_WB 1
+#define MEMREMAP_WT 2
+#define MEMREMAP_WC 4
+#define memremap(a, s, f) ((void *)ldrm_ioremap((a), (s), (f) == MEMREMAP_WB ? 0 : (f) == MEMREMAP_WC ? 1 : 2))
+#define memunmap(a) ldrm_iounmap(a)
+struct io_mapping { resource_size_t base; unsigned long size; pgprot_t prot; void __iomem *iomem; };
+static inline struct io_mapping *io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
+{ m->iomem = ldrm_ioremap(base, size, 1); if (!m->iomem) return NULL; m->base = base; m->size = size;
+  m->prot = pgprot_writecombine(PAGE_KERNEL); return m; }
+static inline void io_mapping_fini(struct io_mapping *m) { ldrm_iounmap(m->iomem); }
+static inline struct io_mapping *io_mapping_create_wc(resource_size_t base, unsigned long size)
+{ struct io_mapping *m = kmalloc(sizeof(*m), GFP_KERNEL); if (m && !io_mapping_init_wc(m, base, size)) { kfree(m); m = NULL; } return m; }
+static inline void io_mapping_free(struct io_mapping *m) { io_mapping_fini(m); kfree(m); }
+static inline void __iomem *io_mapping_map_wc(struct io_mapping *m, unsigned long offset, unsigned long size)
+{ (void)size; return (char __iomem *)m->iomem + offset; }
+static inline void io_mapping_unmap(void __iomem *v) { (void)v; }
+#define io_mapping_map_local_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
+#define io_mapping_unmap_local(v) io_mapping_unmap(v)
+#define io_mapping_map_atomic_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
+#define io_mapping_unmap_atomic(v) io_mapping_unmap(v)
+#define arch_phys_wc_add(base, size) 0
+#define arch_phys_wc_del(h) do { (void)(h); } while (0)
+#define arch_io_reserve_memtype_wc(b, s) 0
+#define arch_io_free_memtype_wc(b, s) do { } while (0)
+/* x86 cpuinfo: the CiukiOS baseline is i686 (family 6, doc
+ * hardware-baseline.md); ttm_prot_from_caching tests x86 > 3. */
+struct cpuinfo_x86 { u8 x86; u8 x86_vendor; u8 x86_model; };
+extern const struct cpuinfo_x86 ldrm_boot_cpu_data;
+#define boot_cpu_data ldrm_boot_cpu_data
+#define clflush_cache_range(a, s) do { (void)(a); (void)(s); } while (0)
+#define wbinvd_on_all_cpus() do { } while (0)
+/* debugfs files (registration, doc section 3): nothing is created. */
+#define debugfs_create_atomic_t(n, m, p, v) do { (void)(v); } while (0)
+#define debugfs_create_file(n, m, p, d, f) ((struct dentry *)NULL)
+#define debugfs_create_u32(n, m, p, v) do { (void)(v); } while (0)
+#define debugfs_create_bool(n, m, p, v) do { (void)(v); } while (0)
+#define DEFINE_SHOW_ATTRIBUTE(name) static const int name##_fops __attribute__((unused)) = 0
+/* Page faults of client mappings (mm/memory.c): ttm_bo_vm.c compiles
+ * unchanged; its vmf_insert_pfn_prot feeds the layer's mapping collector
+ * (mem.c), which a mapping request drives (doc 4.3); outside one it
+ * answers VM_FAULT_SIGBUS. */
+#define VM_FAULT_OOM 0x000001
+#define VM_FAULT_SIGBUS 0x000002
+#define VM_FAULT_MAJOR 0x000004
+#define VM_FAULT_HWPOISON 0x000010
+#define VM_FAULT_HWPOISON_LARGE 0x000020
+#define VM_FAULT_SIGSEGV 0x000040
+#define VM_FAULT_NOPAGE 0x000100
+#define VM_FAULT_LOCKED 0x000200
+#define VM_FAULT_RETRY 0x000400
+#define VM_FAULT_FALLBACK 0x000800
+#define VM_FAULT_DONE_COW 0x001000
+#define VM_FAULT_NEEDDSYNC 0x002000
+#define VM_FAULT_ERROR (VM_FAULT_OOM | VM_FAULT_SIGBUS | VM_FAULT_SIGSEGV | VM_FAULT_HWPOISON | \
+                        VM_FAULT_HWPOISON_LARGE | VM_FAULT_FALLBACK)
+#define FAULT_FLAG_WRITE 0x01
+#define FAULT_FLAG_MKWRITE 0x02
+#define FAULT_FLAG_ALLOW_RETRY 0x04
+#define FAULT_FLAG_RETRY_NOWAIT 0x08
+#define FAULT_FLAG_KILLABLE 0x10
+#define FAULT_FLAG_TRIED 0x20
+static inline bool fault_flag_allow_retry_first(unsigned int flags)
+{ return (flags & FAULT_FLAG_ALLOW_RETRY) && !(flags & FAULT_FLAG_TRIED); }
+struct mm_struct { int unused; };
+#define mmap_read_unlock(mm) do { (void)(mm); } while (0)
+#define mmap_read_lock(mm) do { (void)(mm); } while (0)
+#define is_cow_mapping(flags) (((flags) & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE)
+typedef struct { u64 val; } pfn_t;
+#define PFN_DEV (1ULL << 60)
+#define PFN_MAP (1ULL << 59)
+static inline pfn_t __pfn_to_pfn_t(unsigned long pfn, u64 flags) { pfn_t r = { pfn | flags }; return r; }
+vm_fault_t ldrm_vmf_insert_pfn_prot(struct vm_area_struct *, unsigned long addr, unsigned long pfn, pgprot_t);
+#define vmf_insert_pfn_prot(v, a, p, prot) ldrm_vmf_insert_pfn_prot((v), (a), (p), (prot))
+#define vmf_insert_pfn(v, a, p) ldrm_vmf_insert_pfn_prot((v), (a), (p), (v)->vm_page_prot)
+#define vmf_insert_mixed(v, a, pf) ldrm_vmf_insert_pfn_prot((v), (a), (unsigned long)((pf).val & ((1ULL << 52) - 1)), (v)->vm_page_prot)
+#define zap_vma_ptes(v, a, s) do { (void)(v); } while (0)
+
+/* ---- round 3: interrupts (doc 4.7; irq.c) --------------------------------
+ * kernel/irq/manage.c request_threaded_irq/free_irq on the owner's line
+ * through the platform (linuxdrm.h irq_attach), or a polled registration
+ * when no route is proven: the handler then runs at every wait step and
+ * linuxdrm_poll, in an interrupt frame. One action per device (the owner's
+ * function has one INTx line). */
+typedef irqreturn_t (*irq_handler_t)(int, void *);
+#define IRQF_SHARED 0x00000080
+#define IRQF_ONESHOT 0x00002000
+#define IRQF_NO_SUSPEND 0x00004000
+#define IRQ_NOTCONNECTED (1U << 31)
+int ldrm_request_threaded_irq(unsigned int irq, irq_handler_t handler, irq_handler_t thread_fn,
+                              unsigned long flags, const char *name, void *dev);
+const void *ldrm_free_irq(unsigned int irq, void *dev);
+void ldrm_disable_irq(unsigned int irq);
+void ldrm_enable_irq(unsigned int irq);
+void ldrm_synchronize_irq(unsigned int irq);
+#define request_irq(irq, h, f, n, d) ldrm_request_threaded_irq((irq), (h), NULL, (f), (n), (d))
+#define request_threaded_irq(irq, h, t, f, n, d) ldrm_request_threaded_irq((irq), (h), (t), (f), (n), (d))
+#define devm_request_irq(dv, irq, h, f, n, d) ldrm_request_threaded_irq((irq), (h), NULL, (f), (n), (d))
+#define free_irq(irq, d) ldrm_free_irq((irq), (d))
+#define disable_irq(irq) ldrm_disable_irq(irq)
+#define disable_irq_nosync(irq) ldrm_disable_irq(irq)
+#define enable_irq(irq) ldrm_enable_irq(irq)
+#define synchronize_irq(irq) ldrm_synchronize_irq(irq)
+#define synchronize_hardirq(irq) (ldrm_synchronize_irq(irq), true)
+
 /* ---- the rest of the kernel API a DRM core unit may name ---------------- */
 #define ERR_CAST_ciuki(p) ((void *)(p))
 #define get_random_u32() ldrm_get_random_u32()
@@ -1578,8 +1873,19 @@ typedef u32 depot_stack_handle_t;
 #define str_yes_no(v) ((v) ? "yes" : "no")
 #define str_on_off(v) ((v) ? "on" : "off")
 #define str_enabled_disabled(v) ((v) ? "enabled" : "disabled")
-#define kmap_local_page(p) ldrm_kmap_unsupported(p)
-void *ldrm_kmap_unsupported(struct page *);
+/* No highmem: a page is mapped at its linear address (round 3). */
+#define kmap(p) page_address(p)
+#define kunmap(p) ((void)(p))
+#define kmap_local_page(p) page_address(p)
+#define kmap_local_page_prot(p, prot) ((void)(prot), page_address(p))
+#define kmap_atomic(p) page_address(p)
+#define kmap_atomic_prot(p, prot) ((void)(prot), page_address(p))
+#define kunmap_local(a) ((void)(a))
+#define kunmap_atomic(a) ((void)(a))
+static inline void copy_highpage(struct page *to, struct page *from)
+{ memcpy(page_address(to), page_address(from), PAGE_SIZE); }
+#define clear_page(a) memset((a), 0, PAGE_SIZE)
+#define clear_highpage(p) clear_page(page_address(p))
 /* list.h comes with linux/kernel.h's closure in Linux (units such as
  * lib/test_xarray.c use LIST_HEAD without including it). */
 #include <linux/list.h>

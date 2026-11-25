@@ -11,10 +11,32 @@
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 /* The 2D lifecycle fixture does not exercise the independent 3D owner
  * (tests/host/vmwaresvga3d_owner_test.c does). */
-static unsigned stops3d;
+static unsigned stops3d, diagnostics;
 const struct render3d_backend *vmsvga3d_backend(void) { return 0; }
 void vmsvga3d_bind_vfs(struct vfs *v) { (void)v; }
-void vmsvga3d_boot_diagnostic(struct vmsvga_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
+void vmsvga3d_boot_diagnostic(struct vmsvga_engine *s,const struct fb_device *fb) { (void)s; (void)fb; diagnostics++; }
+/* fx-svga round 4: the 3D owner on the complete stack (vmwgfx_owner.c,
+ * tests/host/vmwgfx_owner_test.c runs it), faked at its boundary: what the
+ * 2D owner configures, and its stop's answer. */
+static struct {
+    struct vmsvga_gallium_host host;
+    int preflight, stop_error;
+    unsigned configures, forgets, stops;
+    bool selected, configured;
+} gal;
+static const struct render3d_backend gallium_sentinel;
+void vmsvga_gallium_configure(const struct vmsvga_gallium_host *h,int preflight,const struct vmw_port_caps *c)
+{
+    gal.host=*h; gal.preflight=preflight; gal.configures++; gal.configured=true;
+    gal.selected=!preflight && c && c->svga3d;
+}
+void vmsvga_gallium_forget(void) { gal.forgets++; gal.configured=gal.selected=false; }
+bool vmsvga_gallium_selected(void) { return gal.configured && gal.selected; }
+const struct render3d_backend *vmsvga_gallium_backend(void) { return &gallium_sentinel; }
+bool vmsvga_gallium_live(void) { return false; }
+int vmsvga_gallium_stop(void) { gal.stops++; return gal.stop_error; }
+void vmsvga_gallium_get_stats(struct vmsvga_gallium_stats *s)
+{ memset(s,0,sizeof(*s)); s->selected=vmsvga_gallium_selected(); s->preflight=gal.preflight; s->reason="fake"; }
 int vmsvga3d_owner_stop(struct vmsvga_engine *s) { CHECK(s==&engine); stops3d++; return 0; }
 const struct display_driver s3savage_driver={0};
 static struct resource resources[8];
@@ -62,11 +84,30 @@ static unsigned live_claims(void)
     for (unsigned i=1;i<ARRAY_SIZE(resources);i++) if (resources[i].owner && resources[i].state!=RS_RELEASED) n++;
     return n;
 }
-void *vmm_reserve_mmio(uint32_t size) { CHECK(size==sizeof(fake.fifo)); return fake.fifo; }
+/* fx-svga round 4: a second window, all of VRAM write-combined for the
+ * vmwgfx module (gallium_begin). */
+static uint8_t vram_va[16];
+static unsigned wc_aliases, wc_revokes;
+static bool wc_refuse;
+void *vmm_reserve_mmio(uint32_t size)
+{
+    if (size==g_boot.display.vram_bytes) return vram_va;
+    CHECK(size==sizeof(fake.fifo)); return fake.fifo;
+}
 void *vmm_replace_mmio(void *win,uint32_t capacity,uint32_t phys,uint32_t size)
 { CHECK(win==fake.fifo && capacity>=size && phys==0xe8000000 && size==sizeof(fake.fifo)); return win; }
 void vmm_revoke_mmio(void *win,uint32_t bytes)
-{ CHECK(win==fake.fifo && bytes==sizeof(fake.fifo) && owner_idle()); }
+{
+    if (win==vram_va) { CHECK(bytes==g_boot.display.vram_bytes); wc_revokes++; return; }
+    CHECK(win==fake.fifo && bytes==sizeof(fake.fifo) && owner_idle());
+}
+bool mtrr_framebuffer_extend(uint32_t phys,uint32_t bytes)
+{ CHECK(phys==0xe0000000u && bytes==g_boot.display.vram_bytes); return !wc_refuse; }
+void *vmm_alias_write_combined(void *win,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{
+    CHECK(win==vram_va && capacity==bytes && phys==0xe0000000u && bytes==g_boot.display.vram_bytes);
+    wc_aliases++; return win;
+}
 void framebuffer_write_drain(void) { fake_drain(&fake); }
 void klog(const char *fmt,...)
 {
@@ -179,6 +220,22 @@ int vmsvga_ddx_cursor_show(struct vmsvga_ddx *d,bool show)
     d->visible=show; return 0;
 }
 int vmsvga_ddx_dpms(struct vmsvga_ddx *d,int mode) { (void)d; (void)mode; return -EOPNOTSUPP; }
+/* ddx.c's 3D hand-over (cursor hidden, FIFO lent; back with a full update). */
+static unsigned lends, reclaims;
+static int lend_error;
+int vmsvga_ddx_lend(struct vmsvga_ddx *d)
+{
+    if (!d->screen) return -EIO;
+    if (lend_error) return lend_error;
+    if (d->fifo!=VMSVGA_DDX_FIFO_PRESENTER) return -EBUSY;
+    d->fifo=VMSVGA_DDX_FIFO_3D; d->visible=false; lends++; return 0;
+}
+int vmsvga_ddx_reclaim(struct vmsvga_ddx *d)
+{
+    if (!d->screen) return -EIO;
+    if (d->fifo!=VMSVGA_DDX_FIFO_3D) return 0;
+    d->fifo=VMSVGA_DDX_FIFO_PRESENTER; reclaims++; return 0;
+}
 void *vmsvga_ddx_arena_alloc(struct vmsvga_ddx_arena *a,size_t bytes) { (void)a; (void)bytes; CHECK(0); return 0; }
 void vmsvga_ddx_arena_free(struct vmsvga_ddx_arena *a,void *p) { (void)a; (void)p; CHECK(0); }
 int vmsvga_ddx_arena_reserve(struct vmsvga_ddx_arena *a) { a->backings++; return 0; }
@@ -191,23 +248,26 @@ uint8_t vmsvga_io_in8(uint16_t port) { (void)port; CHECK(0); return 0; }
 void vmsvga_io_out8(uint16_t port,uint8_t v) { (void)port; (void)v; CHECK(0); }
 uint32_t vmsvga_io_in32(uint16_t port) { (void)port; CHECK(0); return 0; }
 void vmsvga_io_out32(uint16_t port,uint32_t v) { (void)port; (void)v; CHECK(0); }
-static struct vmsvga_vmwgfx_counts *pre_counts;
 static uint32_t pre_index;
 static unsigned preflights;
+static int preflight_answer=-ENOSYS; /* stock QEMU v11; 0 with svga3d: an SVGA3D host */
 static uint32_t pre_read(void *ctx,uint32_t port)
 {
-    CHECK(ctx==&ports && port==0x4561u); pre_counts->value_reads++;
+    struct vmsvga_vmwgfx_port *v=ctx;
+    CHECK(v->ports==&ports && port==0x4561u); v->counts.value_reads++;
     return fake_read(&fake,pre_index);
 }
 static void pre_write(void *ctx,uint32_t port,uint32_t value)
 {
-    CHECK(ctx==&ports);
-    if (port==0x4560u) { pre_counts->index_selects++; pre_index=value; } else { pre_counts->value_writes++; CHECK(0); }
+    struct vmsvga_vmwgfx_port *v=ctx;
+    CHECK(v->ports==&ports);
+    if (port==0x4560u) { v->counts.index_selects++; pre_index=value; } else { v->counts.value_writes++; CHECK(0); }
 }
-struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_ports *p,struct vmsvga_vmwgfx_counts *c)
+/* io.c: one record per user, ctx is the record (counts never outlive it). */
+struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_vmwgfx_port *v)
 {
-    CHECK(p==&ports); pre_counts=c;
-    return (struct vmw_port_io){.ctx=p,.port_read=pre_read,.port_write=pre_write};
+    CHECK(v->ports==&ports);
+    return (struct vmw_port_io){.ctx=v,.port_read=pre_read,.port_write=pre_write};
 }
 /* The vmwgfx object's preflight on the stock QEMU v11 profile
  * (tests/host/test_vmwgfx_port.py runs the real one): SVGA_REG_ID, then
@@ -220,8 +280,9 @@ int vmw_port_preflight(const struct vmw_port_io *vio,const struct vmw_port_confi
     memset(c,0,sizeof(*c));
     vio->port_write(vio->ctx,cfg->io_base+SVGA_INDEX_PORT,SVGA_REG_ID); c->svga_id=vio->port_read(vio->ctx,cfg->io_base+SVGA_VALUE_PORT);
     vio->port_write(vio->ctx,cfg->io_base+SVGA_INDEX_PORT,SVGA_REG_CAPABILITIES); c->capabilities=vio->port_read(vio->ctx,cfg->io_base+SVGA_VALUE_PORT);
+    if (!preflight_answer) { c->pitchlock=c->svga3d=true; return 0; }
     c->refusal="no_pitchlock";
-    return -ENOSYS;
+    return preflight_answer;
 }
 
 static void setup(bool extended)
@@ -430,11 +491,70 @@ static void charged_loss(void)
     CHECK(!a->stop(a->ctx));
     puts("PASS VMware charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
 }
+/* fx-svga round 4: an SVGA3D host. The preflight passes, the 3D owner of
+ * the start is the complete stack: the family's backend is its, the f7-31
+ * qualification never runs, and the module's hold on the device (begin/end)
+ * is a VRAM claim beyond the scanout, a write-combined alias of all of VRAM
+ * and the DDX's FIFO lend, undone in reverse order; refusals leave nothing
+ * held; a lost module quarantines the owner; the stop asks the 3D owner
+ * first. */
+static void gallium_owner(void)
+{
+    setup(false);
+    preflights=0; preflighted=false; preflight_answer=0;
+    memset(&gal,0,sizeof(gal)); lends=reclaims=wc_aliases=wc_revokes=0; wc_refuse=false; lend_error=0;
+    diagnostics=0;
+    const struct accel_ops *ops=activate();
+    CHECK(gal.configures==1 && !gal.preflight && vmsvga_gallium_selected());
+    CHECK(vmwaresvga_driver.render3d->backend()==&gallium_sentinel);
+    const struct vmsvga_gallium_host *h=&gal.host;
+    CHECK(h->generation==fake.fb.generation && h->width==fake.fb.width && h->height==fake.fb.height && h->bpp==fake.fb.bpp);
+    CHECK(h->cfg.pci_device==0x0405 && h->cfg.io_base==0x4560 && h->cfg.vram_base==0xe0000000u &&
+          h->cfg.vram_bytes==g_boot.display.vram_bytes && h->cfg.fifo==fake.fifo && h->cfg.scanout_in_vram &&
+          h->cfg.scanout_bytes==((fake.fb.size+4095u)&~4095u) && !h->cfg.vram && h->begin && h->end && h->lost);
+    CHECK(h->io.port_read && h->io.port_write && h->io.bus_master==0);   /* the fixture's io: no PCI config */
+    record();
+    CHECK(!diagnostics);   /* one 3D owner per device: no f7-31 qualification */
+    /* begin: claim, alias, lend */
+    unsigned claims0=live_claims();
+    struct vmw_port_config cfg=h->cfg;
+    CHECK(!h->begin(h->ctx,&cfg) && cfg.vram==vram_va && ddx.fifo==VMSVGA_DDX_FIFO_3D && lends==1 && wc_aliases==1);
+    CHECK(live_claims()==claims0+1 && vram_claim>=0 && resources[vram_claim].start==0xe0000000u+h->cfg.scanout_bytes &&
+          resources[vram_claim].end==0xe0000000u+g_boot.display.vram_bytes && resources[vram_claim].state==RS_ACTIVE);
+    /* while lent: the cursor is the module's to leave alone, the owner idle */
+    struct accel_cursor c={0};
+    CHECK(ops->cursor_set(ops->ctx,&c)==-EBUSY && !owner_quarantined() && owner_idle());
+    /* end: alias revoked, claim released, FIFO reclaimed */
+    CHECK(!h->end(h->ctx) && ddx.fifo==VMSVGA_DDX_FIFO_PRESENTER && reclaims==1 && wc_revokes==1 && live_claims()==claims0);
+    CHECK(vram_claim<0);
+    /* refusals leave nothing held: no write-combined VRAM, a lend refused */
+    cfg=h->cfg; wc_refuse=true;
+    CHECK(h->begin(h->ctx,&cfg)==-EOPNOTSUPP && !cfg.vram && live_claims()==claims0 && ddx.fifo==VMSVGA_DDX_FIFO_PRESENTER);
+    wc_refuse=false; lend_error=-EIO;
+    CHECK(h->begin(h->ctx,&cfg)==-EIO && live_claims()==claims0 && wc_revokes==2);
+    lend_error=0;
+    /* the stop asks the 3D owner first: a module that keeps the device keeps the stop refused */
+    gal.stop_error=-EIO;
+    unsigned stops=fd.stops;
+    CHECK(ops->stop(ops->ctx)==-EIO && fd.stops==stops && gal.stops==1);
+    gal.stop_error=0;
+    CHECK(!ops->stop(ops->ctx) && gal.forgets==1 && !vmsvga_gallium_selected() && !ports.fifo);
+    CHECK(vmwaresvga_driver.render3d->backend()==vmsvga3d_backend());
+    /* a lost module quarantines the 2D owner */
+    setup(false); preflighted=false; preflight_answer=0; memset(&gal,0,sizeof(gal));
+    ops=activate();
+    gal.host.lost(gal.host.ctx,"vmwgfx_lost");
+    CHECK(owner_quarantined() && !strcmp(own.reason,"vmwgfx_lost") && !ops->capabilities(ops->ctx));
+    CHECK(!ops->stop(ops->ctx));
+    preflight_answer=-ENOSYS;
+    puts("PASS VMware 3D owner hand-over: preflight selects the complete stack, begin/end (VRAM claim, WC alias, "
+         "FIFO lend) in order, refusals hold nothing, lost module quarantines, stop asks the 3D owner first");
+}
 int main(void)
 {
-    CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend==vmsvga3d_backend);
+    CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend()==vmsvga3d_backend());
     CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"accel-3d-vmwaresvga-15ad-%04x.cfg"));
-    lifecycle(); preflight_record(); refusal(); failures(); charged_loss();
+    lifecycle(); preflight_record(); refusal(); failures(); charged_loss(); gallium_owner();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
     puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, DDX owner, transport sharing, quarantine)");
     return 0;

@@ -97,6 +97,14 @@ int main(int argc,char **argv) {
     window_model_case("Rage 128", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
+    /* fx-cxwglswap: this integration head has no kernel vblank callback.
+     * Procedure lookup and both WGL strings must reflect that absence. */
+    const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
+    const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
+    assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
+    assert(!strcmp(wgl_ext(),wgl_arb(model.dc)));
+    assert(!wglGetProcAddress("wglSwapIntervalEXT") && !wglGetProcAddress("wglGetSwapIntervalEXT"));
+
     uint16_t gamma[768];
     w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */
     assert(!GetDeviceGammaRamp(model.dc,gamma));w32_gdi_gamma_presenter(FALSE);

@@ -1,5 +1,12 @@
-"""fx-gpuplat round 2: the shared Linux v6.1.100 DRM service layer
+"""fx-gpuplat rounds 2-3: the shared Linux v6.1.100 DRM service layer
 (docs/design/gpu-platform-complete.md, sections 4 and 5).
+
+Round 3 adds TTM (drivers/gpu/drm/ttm, every unit of its Makefile with
+CONFIG_AGP), drm_vblank.c and drm_vblank_work.c, and the glue mem.c (page,
+DMA and io-mapping service, shrinkers, client-mapping collector), irq.c
+(request_irq on the owner's line or polled, the linuxdrm_irq seam,
+interrupt masking), firmware.c (request_firmware family) and agp.c (the
+upstream agp_* API over the agpgart port's seam).
 
 The upstream units of third_party/linux-drm-6.1.100 (the DRM core: drm_drv.c,
 drm_file.c, drm_ioctl.c, drm_auth.c, drm_gem.c, drm_vma_manager.c, drm_mm.c,
@@ -32,16 +39,23 @@ LINUX = ROOT / "third_party/linux-drm-6.1.100"
 DRM = LINUX / "drivers/gpu/drm"
 DMABUF = LINUX / "drivers/dma-buf"
 CORE_UNITS = ("drm_drv.c", "drm_file.c", "drm_ioctl.c", "drm_auth.c", "drm_gem.c", "drm_vma_manager.c",
-              "drm_mm.c", "drm_managed.c", "drm_print.c")
+              "drm_mm.c", "drm_managed.c", "drm_print.c",
+              # round 3 (doc 4.7): vblank counters, events and workers
+              "drm_vblank.c", "drm_vblank_work.c")
+# Round 3 (doc 4.4): TTM compiled once (drivers/gpu/drm/ttm/Makefile: ttm-y
+# plus ttm-$(CONFIG_AGP) += ttm_agp_backend.o).
+TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_bo_vm.c", "ttm_module.c", "ttm_execbuf_util.c",
+             "ttm_range_manager.c", "ttm_resource.c", "ttm_pool.c", "ttm_device.c", "ttm_sys_manager.c",
+             "ttm_agp_backend.c")
 FENCE_UNITS = ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c")
 LIB_UNITS = ("idr.c", "radix-tree.c", "xarray.c", "rbtree.c")
-GLUE = ("port.c", "device.c", "excluded.c")
+GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c")
 SEAM = ("linuxdrm_*",)
 
 
 def upstream():
-    return ([DRM / n for n in CORE_UNITS] + [DMABUF / n for n in FENCE_UNITS] +
-            [LINUX / "lib" / n for n in LIB_UNITS])
+    return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
+            [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS])
 
 
 def sources():
@@ -79,7 +93,8 @@ def flags(source=None):
                   "-Wno-shift-negative-value", "-Wno-pointer-sign", "-Wno-unknown-warning-option",
                   "-Wno-gnu-variable-sized-type-not-at-end", "-Wno-unused-label", "-Wno-unused-value",
                   "-Wno-address-of-packed-member", "-Wno-tautological-constant-out-of-range-compare",
-                  "-Wno-default-const-init-field-unsafe", "-Wno-default-const-init-var-unsafe"]
+                  "-Wno-default-const-init-field-unsafe", "-Wno-default-const-init-var-unsafe",
+                  "-Wno-unused-but-set-parameter"]
 
 
 def _combine_helper():

@@ -279,6 +279,15 @@ uint32_t ciuki_sf_single_mul(uint32_t a, uint32_t b)
 { return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
 uint32_t ciuki_sf_single_div(uint32_t a, uint32_t b)
 { return ciuki_sf_to_single(ciuki_sf_div(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+/* binary64 -> uint32, truncated; negative, NaN and below-one inputs give 0,
+ * above-range inputs saturate (fx-ddxsis). */
+uint32_t ciuki_sf_to_uint(uint64_t a)
+{
+    int e = exponent(a) - 1023;
+    if ((a & SIGN) || e < 0 || is_nan(a)) return 0;
+    if (e > 31) return UINT32_MAX;
+    return (uint32_t)(((a & FRAC) | HIDDEN) >> (52 - e));
+}
 
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
@@ -317,6 +326,12 @@ uint32_t __mulsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_mul(a, b); }
 uint32_t __divsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_div(a, b); }
 int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
 uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
+/* fx-ddxsis: unsigned conversions and binary32 equality. */
+unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
+unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
+uint32_t __floatunsisf(unsigned a) { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
+int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }

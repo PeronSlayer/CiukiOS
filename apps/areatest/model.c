@@ -1904,6 +1904,11 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             /* fall through */
         case AT_UI_MKDIR: case AT_UI_EXISTS: case AT_UI_ABSENT: case AT_UI_READONLY: case AT_UI_WRITABLE: case AT_UI_LINK: case AT_UI_ALIAS:
         ui_path_check:
+            if(verb==AT_UI_LINK && eq) {
+                *eq++=0;
+                if(!rel_valid(eq) || !strcmp(eq,"."))UI_FAIL("step %u: bad link target",k);
+                snprintf(st->value,sizeof(st->value),"%s",eq);
+            }
             if (!rel_valid(st->operand)) UI_FAIL("step %u: bad path %.40s", k, st->operand);
             if (!strcmp(st->operand, ".") && verb != AT_UI_COUNT && verb != AT_UI_DIRS && verb != AT_UI_LINK)
                 UI_FAIL("step %u: %s needs a name, not the folder", k, ui_verbs[verb]);
@@ -1921,7 +1926,8 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             if(strcmp(operand,"prepare") && strcmp(operand,"drivers") && strcmp(operand,"drain"))UI_FAIL("step %u: bad printqueue",k);
             break;
         case AT_UI_FIXTURE:
-            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif") && strcmp(operand,"list") && strcmp(operand,"zip")) UI_FAIL("step %u: unknown fixture",k);
+            if(strcmp(operand,"wallpaper") && strcmp(operand,"pif") && strcmp(operand,"list") && strcmp(operand,"cdrom") && strcmp(operand,"zip")) UI_FAIL("step %u: unknown fixture",k);
+            if(!strcmp(operand,"cdrom") && count) UI_FAIL("step %u: cdrom must be first",k);
             break;
         case AT_UI_PATH:
             if(!clipboard || !rel_valid(operand) || !strcmp(operand,".")) UI_FAIL("step %u: path needs clipempty and scratch name",k);

@@ -316,3 +316,61 @@ rounds 2 and 3):
 FIFO hand-over to a 3D owner (the vmwgfx kernel module, design S3) is the
 port's own entry pair (`vmware_port_fifo_release`/`_reclaim`), not a layer
 service.
+
+## SiS service additions (fx-ddxsis)
+
+The SiS 0.12.0 port uses this same native profile and 1.7.7 inventory. Optional
+`pci_at`/`pci_read` enumerate actual platform functions for upstream host-bridge
+UMA and quirk discovery. Iterators are bounded at 512 entries; catalogue
+records survive layout retirement and die at port destruction. `pci_write`
+applies only to a discovered catalogue function, with width/offset/ownership
+and writable-bit checks in the platform. Missing or refused access latches
+a fault. GPU decode/BAR writes remain refused. SiS permits only its upstream
+host-bridge arbitration fields and claims the 760 MIO byte separately.
+
+`edid.c` wraps the pristine server `interpret_edid.c` with base-block validation
+and owned input. SiS performs the wire DDC transactions in its upstream code;
+loading its `ddc` helper makes the parser available, without fabricating a
+monitor for an unavailable wire. `xf86SetDDCproperties` retains that monitor.
+The native mode validator follows 1.7.7 `xf86CheckModeForMonitor` sync ranges
+and 1% tolerance, scan flags, reduced blanking and pixel-clock limit, then the
+optional platform timing veto. Empty ranges add no artificial limit.
+
+`softfloat.c` supplies binary32 arithmetic/conversions/comparisons as well as
+binary64. `math.c` includes the already vendored Tiny Math Library unchanged,
+selecting its portable sqrt and wrapping its pow/sin/cos/fabs; all generated
+instructions remain subject to the no-FPU/SIMD audit. Symbols are private to
+each combined port, including symbols from included `.c` sources.
+
+A driver that deletes/replaces default modes opts into individually allocated
+mode records/names through `xddx_individual_modes`. Older drivers retain the
+compact pool to respect their existing platform arenas. Mode deletion checks
+allocation ownership. Entity instance records and cursor destruction now
+follow the registered objects' lifetimes. Gamma ramps use the registered
+palette callback. New X protocol vocabulary compiles upstream utility code;
+AddExtension records the registration without dispatch (the registry of the
+VMware DDX section; the native profile has no X clients).
+Linux file probes fail. Native VBE/int10 module calls fail if reached.
+
+See `sis-ddx-port.md` and the SiS `PATCHES.md` for source-specific choices and
+the platform's one-owner, DOS handoff, scratch-memory and failure contract.
+
+## One vocabulary for the VMware and SiS additions (fx-svga round 4, 2026-11-25)
+
+fx-svga rounds 2-3 and fx-ddxsis extended this layer in parallel; the
+integration merge keeps one definition of each record and service:
+
+- `ClientRec`, `CursorBits` and `CursorRec` live in `xddx_dix.h` with the
+  members both ports read, in xorg-server 1.7.7 order. `CursorBits.argb` is
+  unconditional and last (`sis_cursor.c` reads it outside `ARGB_CURSOR`).
+- `xReq`, `xGenericReply` (`data00`..`data05`, Xproto.h), the `REQUEST*`
+  macros, the two-argument `swapl`/`swaps` of 1.7.7 `misc.h` and
+  `int WriteToClient(ClientPtr, int, char *)` are in `xddx_dix.h`;
+  `ExtensionEntry` is the 1.7.7 record of `xddx_objects.h`.
+- `AddExtension` keeps the VMware registry (recorded, closed at generation
+  end, never dispatched); fx-ddxsis's refusing stub is removed. SiS calls it
+  only for its MergedFB pseudo-Xinerama (`sis_driver.c` SiSXineramaExtensionInit),
+  which now registers and is reset by `SiSXineramaResetProc` at generation end,
+  as dix `CloseDownExtensions` does; `serverGeneration` advances per generation.
+- `softfloat.c`: one `ciuki_sf_to_single`; the runtime names of both lanes.
+- `strcmp`, `strncmp`, `strcpy`, `strncpy`, `bzero`: one definition each.

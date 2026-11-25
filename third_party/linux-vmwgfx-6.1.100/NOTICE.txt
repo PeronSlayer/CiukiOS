@@ -5,9 +5,12 @@ Palo Alto, CA., USA, and others; device_include/*.h are MIT). The DRM core
 headers carry their own notices (GPL-2.0, GPL-2.0-or-later or MIT per file).
 Since fx-svga round 3 the shared DRM core units (drm_mm.c, drm_gem.c,
 drm_vma_manager.c, drivers/dma-buf/dma-fence*.c, dma-resv.c, lib/rbtree.c)
-are compiled from third_party/linux-drm-6.1.100, whose NOTICE.txt covers them. License texts:
+and, since round 4, the TTM units, drm_internal.h and the shared include/
+headers are used from third_party/linux-drm-6.1.100 (the shared linuxdrm
+layer), whose NOTICE.txt covers them. License texts:
 COPYING, LICENSES/preferred/GPL-2.0, LICENSES/preferred/MIT,
 LICENSES/exceptions/Linux-syscall-note (UAPI headers). The CiukiOS glue in
 src/kernel/drivers/video/vmwaresvga/vmwgfx/ is GPL-2.0-only (SPDX headers);
-pending.c contains a copy of vmw_cmd_describe (vmwgfx_execbuf.c, GPL-2.0 OR
-MIT) as listed in PATCHES.md.
+pending.c contains a copy of vmw_kms_cursor_snoop (vmwgfx_kms.c, GPL-2.0 OR
+MIT) and glue.c the dma_pool logic of mm/dmapool.c (GPL-2.0-only), as
+listed in PATCHES.md.

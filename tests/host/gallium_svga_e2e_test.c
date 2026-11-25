@@ -2,13 +2,15 @@
  * fx-svga round 2: end to end on the host. The CiukiOS Gallium module
  * (libciuki-gallium.so: Mesa 21.3.9 st/mesa + the unmodified svga pipe
  * driver and svga/drm winsys, family CG_FAMILY_SVGA, libdrm personality)
- * talks through cm_display.ioctl to the Linux 6.1.100 vmwgfx port
- * (libvmwgfx_port.so: vmw_port_open/ioctl/map), which drives the
+ * talks through cm_display.ioctl to the Linux 6.1.100 vmwgfx module on the
+ * shared linuxdrm layer (round 4: linuxdrm_open/ioctl, vmw_port_map,
+ * vmw_port_present), which drives the
  * independent SVGA II model of vmwgfx_svga_model.h. The channel is the
  * transport the CiukiOS kernel provides (docs/design/f7-family-vmware-svga3d.md
  * S8; the libdrm personality of the module is fx-gpuplat's libdrm.c): DRM
- * requests go 1:1 to vmw_port_ioctl with the argument copied in and the
- * _IOC_READ bytes copied back; CG_DRM_IOCTL_MAP (cg_drm.h) returns a
+ * requests go 1:1 to linuxdrm_ioctl with the argument copied in and the
+ * bytes upstream drm_ioctl wrote back (linuxdrm_ioctl_out) copied back;
+ * CG_DRM_IOCTL_MAP (cg_drm.h) returns a
  * contiguous CPU alias of the buffer object's own pages, CG_DRM_IOCTL_UNMAP
  * drops it.
  *
@@ -50,21 +52,53 @@
 
 static struct svga_model M;
 static struct vmw_port *port;
-static struct vmw_port_file *file;
+static struct linuxdrm_file *file;
 static bool verbose;
 static char last_log[256];
 
-/* ---- tracking heap (the port's kmalloc) ----------------------------------- */
-struct block { struct block *next; size_t bytes; };
+/* ---- tracking heap (the layer's platform alloc) ----------------------------- */
+struct block { struct block *next; size_t bytes; void *pc[6]; };
 static struct block *blocks;
-static unsigned live_blocks;
+static unsigned live_blocks, baseline_blocks;
 static void *t_alloc(void *ctx, size_t n)
 {
     (void)ctx;
     struct block *b = malloc(sizeof(*b) + n + 16);
     if (!b) return NULL;
     b->bytes = n; b->next = blocks; blocks = b; live_blocks++;
+    memset(b->pc, 0, sizeof(b->pc));
+    void **fp = __builtin_frame_address(0);
+    for (unsigned i = 0; i < 6 && fp && !((uintptr_t)fp & 7); i++) {
+        b->pc[i] = fp[1];
+        void **next = (void **)fp[0];
+        if (next <= fp) break;
+        fp = next;
+    }
     return (char *)(b + 1) + 16;
+}
+/* The layer's process-wide state that outlives a bind (as
+ * vmwgfx_port_test.c): upstream radix-tree's per-CPU preload pool
+ * (idr_preload) and the current task's struct pid (ldrm_set_pid). */
+extern void linuxdrm__idr_preload(unsigned int gfp);
+extern void linuxdrm__ldrm_set_pid(uint32_t pid);
+static bool allocated_in(const struct block *b, const void *fn)
+{
+    uintptr_t start = (uintptr_t)fn;
+    for (unsigned i = 0; i < 6; i++)
+        if ((uintptr_t)b->pc[i] >= start && (uintptr_t)b->pc[i] - start < 512) return true;
+    return false;
+}
+static unsigned module_blocks(void)
+{
+    unsigned n = 0, pids = 0;
+    for (struct block *b = blocks; b; b = b->next) {
+        bool pid = allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+        n += !pid && !allocated_in(b, (const void *)&linuxdrm__idr_preload);
+        pids += pid;
+    }
+    CHECK(pids <= 1);
+    CHECK(n <= live_blocks);
+    return n;
 }
 static void t_free(void *ctx, void *p)
 {
@@ -85,10 +119,11 @@ static uint8_t used[DMA_PAGES];
 static uint32_t alloc_bytes[DMA_PAGES];   /* size of the allocation starting at a page */
 static uint64_t dma_live_pages;
 
-static void *t_dma_alloc(void *ctx, size_t bytes, uint64_t *bus)
+static void *t_dma_alloc_run(void *ctx, uint32_t n, uint32_t limit, uint32_t *bus)
 {
     (void)ctx;
-    uint32_t n = (uint32_t)((bytes + 4095) / 4096);
+    size_t bytes = (size_t)n * 4096u;
+    if (!n || BUS_BASE + (uint64_t)DMA_PAGES * 4096 - 1 > limit) return NULL;
     for (uint32_t first = 0, run = 0, i = 0; i < DMA_PAGES; i++) {
         if (used[i]) { run = 0; first = i + 1; continue; }
         if (++run < n) continue;
@@ -97,8 +132,8 @@ static void *t_dma_alloc(void *ctx, size_t bytes, uint64_t *bus)
         model_lock(&M);
         memset(used + first, 1, n);
         uint8_t *v = kbase + (uint64_t)first * 4096;
-        memset(v, 0xa5, bytes);          /* the port must zero it (dma_alloc_coherent) */
-        *bus = BUS_BASE + (uint64_t)first * 4096;
+        memset(v, 0, bytes);             /* the layer's contract: zeroed pages */
+        *bus = (uint32_t)(BUS_BASE + (uint64_t)first * 4096);
         alloc_bytes[first] = (uint32_t)bytes;
         model_unlock(&M);
         dma_live_pages += n;
@@ -106,10 +141,11 @@ static void *t_dma_alloc(void *ctx, size_t bytes, uint64_t *bus)
     }
     return NULL;
 }
-static void t_dma_free(void *ctx, void *v, size_t bytes, uint64_t bus)
+static void t_dma_free_run(void *ctx, void *v, uint32_t bus, uint32_t n)
 {
     (void)ctx;
-    uint32_t first = (uint32_t)((bus - BUS_BASE) / 4096), n = (uint32_t)((bytes + 4095) / 4096);
+    size_t bytes = (size_t)n * 4096u;
+    uint32_t first = (uint32_t)((bus - BUS_BASE) / 4096);
     CHECK(bus >= BUS_BASE && first < DMA_PAGES && v == kbase + (uint64_t)first * 4096);
     CHECK(used[first] && alloc_bytes[first] == bytes);
     model_lock(&M);
@@ -118,12 +154,14 @@ static void t_dma_free(void *ctx, void *v, size_t bytes, uint64_t bus)
     model_unlock(&M);
     dma_live_pages -= n;
 }
+static void *t_dma_alloc(void *ctx, uint32_t *bus) { return t_dma_alloc_run(ctx, 1, 0xffffffffu, bus); }
+static void t_dma_free(void *ctx, void *v, uint32_t bus) { t_dma_free_run(ctx, v, bus, 1); }
 
 /* Multi-page kernel maps (vmap): the same aliasing as a client map. */
 static unsigned vmaps_live;
-static void *t_vmap(void *ctx, const uint64_t *bus, unsigned pages)
+static void *t_vmap(void *ctx, void *const *virt, const uint32_t *bus, uint32_t pages, int caching)
 {
-    (void)ctx;
+    (void)ctx; (void)virt; (void)caching;
     uint8_t *a = mmap(NULL, (size_t)pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (a == MAP_FAILED) return NULL;
     for (unsigned i = 0; i < pages; i++)
@@ -132,14 +170,14 @@ static void *t_vmap(void *ctx, const uint64_t *bus, unsigned pages)
     vmaps_live++;
     return a;
 }
-static void t_vunmap(void *ctx, void *a, unsigned pages) { (void)ctx; munmap(a, (size_t)pages * 4096); vmaps_live--; }
+static void t_vunmap(void *ctx, void *a, uint32_t pages) { (void)ctx; munmap(a, (size_t)pages * 4096); vmaps_live--; }
 
 /* ---- client mappings -------------------------------------------------------- */
 #define ALIASES 512
 struct alias { bool live, revoked; uint64_t handle, bytes; uint8_t *addr; };
 static struct alias aliases[ALIASES];
 static unsigned maps, unmaps, revocations, refaults, iomem_maps, max_pages_mapped;
-static uint64_t map_bus[1u << 16];
+static linuxdrm_u64 map_bus[1u << 16];
 
 /* vmw_port_map, then each page of the object at its place in the range. */
 static int map_pages(struct alias *a)
@@ -175,9 +213,9 @@ static struct alias *alias_at(const void *p)
 
 /* The port revokes [offset, offset + bytes) of the device's mmap space
  * (unmap_mapping_range of TTM's ttm_bo_unmap_virtual). */
-static void t_unmap(void *ctx, uint64_t offset, uint64_t bytes)
+static void t_unmap(void *ctx, const void *mapping, linuxdrm_u64 offset, linuxdrm_u64 bytes)
 {
-    (void)ctx;
+    (void)ctx; (void)mapping;
     for (unsigned i = 0; i < ALIASES; i++) {
         struct alias *a = &aliases[i];
         if (!a->live || a->revoked || a->handle >= offset + bytes || offset >= a->handle + a->bytes) continue;
@@ -204,9 +242,9 @@ static void on_segv(int sig, siginfo_t *si, void *uc)
 }
 
 /* ---- the kernel channel (cm_display.ioctl) --------------------------------- */
-static int u_read(void *ctx, void *dst, uint64_t a, uint32_t n) { (void)ctx; memcpy(dst, (const void *)(uintptr_t)a, n); return 0; }
-static int u_write(void *ctx, uint64_t a, const void *src, uint32_t n) { (void)ctx; memcpy((void *)(uintptr_t)a, src, n); return 0; }
-static const struct vmw_port_user USER = {NULL, u_read, u_write};
+static int u_read(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n) { (void)ctx; memcpy(dst, (const void *)(uintptr_t)a, n); return 0; }
+static int u_write(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n) { (void)ctx; memcpy((void *)(uintptr_t)a, src, n); return 0; }
+static const struct linuxdrm_user USER = {NULL, u_read, u_write};
 
 #define LOGN 4096
 static uint32_t req_log[LOGN];
@@ -270,14 +308,15 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
         return 0;
     }
     if (!file) {
-        int e = vmw_port_open(port, (uint32_t)getpid(), 1, &file);
+        int e = linuxdrm_open(vmw_port_device(port), (uint32_t)getpid(), 1, &file);
         if (e) return e;
     }
     uint8_t k[4096];
     if (bytes != _IOC_SIZE(request) || bytes > sizeof(k)) return -EINVAL;
     if (bytes) memcpy(k, argument, bytes);
-    int r = vmw_port_ioctl(file, request, bytes ? k : NULL, (uint32_t)bytes, (uint64_t)(uintptr_t)argument, &USER);
-    if (bytes && (_IOC_DIR(request) & _IOC_READ)) memcpy(argument, k, bytes);
+    int r = linuxdrm_ioctl(file, request, bytes ? k : NULL, (uint32_t)bytes, (linuxdrm_u64)(uintptr_t)argument, &USER);
+    uint32_t out = linuxdrm_ioctl_out(vmw_port_device(port), request, (uint32_t)bytes);
+    if (out) memcpy(argument, k, out);
     if (nreq < LOGN) { req_log[nreq] = request; req_ret[nreq] = r; }
     if (r && verbose)
         fprintf(stderr, "e2e: request %u %#010x (nr %#x) -> %d (port log: %s)\n", nreq, request, _IOC_NR(request), r,
@@ -296,7 +335,7 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
 /* ---- owner services ------------------------------------------------------------ */
 static uint32_t t_port_read(void *ctx, uint32_t p) { (void)ctx; return model_port_read_locked(&M, p); }
 static void t_port_write(void *ctx, uint32_t p, uint32_t v) { (void)ctx; model_port_write_locked(&M, p, v); }
-static uint64_t t_now(void *ctx) { (void)ctx; return M.clock_ns; }
+static linuxdrm_u64 t_now(void *ctx) { (void)ctx; return M.clock_ns; }
 static void t_delay(void *ctx, unsigned us) { (void)ctx; M.clock_ns += (uint64_t)us * 1000; }
 static void t_step(void *ctx) { (void)ctx; model_step_locked(&M); }
 static unsigned log_lines;
@@ -388,11 +427,16 @@ static void port_up(enum model_profile p)
     CHECK(vram_fd >= 0 && ftruncate(vram_fd, M.vram_bytes) == 0);
     M.vram = mmap(NULL, M.vram_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, vram_fd, 0);
     CHECK(M.vram != MAP_FAILED);
-    struct vmw_port_io io = {
-        .ctx = &M, .alloc = t_alloc, .free = t_free, .port_read = t_port_read, .port_write = t_port_write,
-        .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
-        .step = t_step, .log = t_log, .vmap = t_vmap, .vunmap = t_vunmap, .unmap = t_unmap,
+    /* The shared layer's platform (once per process), then the owner's
+     * port accessors (round 4: the module binds through linuxdrm). */
+    static const struct linuxdrm_platform platform = {
+        .ctx = &M, .alloc = t_alloc, .free = t_free, .now_ns = t_now, .delay_us = t_delay, .step = t_step,
+        .log = t_log, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .unmap = t_unmap,
+        .dma_alloc_run = t_dma_alloc_run, .dma_free_run = t_dma_free_run, .vmap = t_vmap, .vunmap = t_vunmap,
     };
+    CHECK_EQ(linuxdrm_init(&platform), 0);
+    baseline_blocks = module_blocks();
+    struct vmw_port_io io = { .ctx = &M, .port_read = t_port_read, .port_write = t_port_write };
     struct vmw_port_config cfg = {
         .pci_device = 0x0405, .subsystem_vendor = 0x15ad, .subsystem_device = 0x0405,
         .io_base = M.io_base, .vram_base = 0xe0000000u, .vram_bytes = M.vram_bytes,
@@ -628,7 +672,10 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     for (unsigned i = 0; i < ALIASES; i++) leftover += aliases[i].live;
     CHECK_EQ(leftover, 0);
     CHECK_EQ(maps, unmaps);
-    CHECK_EQ(vmw_port_close(file), 0);
+    struct linuxdrm_stats ls;
+    linuxdrm_get_stats(vmw_port_device(port), &ls);
+    unsigned ioctls = (unsigned)ls.ioctls;
+    CHECK_EQ(linuxdrm_close(file), 0);
     file = NULL;
     CHECK_EQ(vmw_port_idle(port, 2000), 0);
     struct vmw_port_stats s;
@@ -636,17 +683,18 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     CHECK(!s.lost);
     CHECK_EQ(M.bad_access, 0);
     CHECK_EQ(M.fifo_errors, 0);
-    unsigned pending = s.pending_calls, ioctls = s.ioctls;
+    unsigned pending = s.pending_calls;
     unsigned checked = M.pages_checked, mob_defines = M.mob_defines;
     int e = vmw_port_destroy(port);
     if (e) {
         vmw_port_get_stats(port, &s);
-        fprintf(stderr, "destroy %d: heap %llu dma %llu lost %d (%s)\n", e, (unsigned long long)s.heap_bytes,
-                (unsigned long long)s.dma_bytes, s.lost, last_log);
+        linuxdrm_get_stats(NULL, &ls);
+        fprintf(stderr, "destroy %d: heap %llu pages %u lost %d (%s)\n", e, (unsigned long long)ls.bytes_live,
+                ls.pages_live, s.lost, last_log);
     }
     CHECK_EQ(e, 0);
     port = NULL;
-    CHECK_EQ(live_blocks, 0);
+    CHECK_EQ(module_blocks(), baseline_blocks);
     CHECK_EQ(dma_live_pages, 0);
     CHECK_EQ(vmaps_live, 0);
     CHECK_EQ(M.mob_live, 0);
@@ -675,7 +723,6 @@ int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s vgpu10|legacy|vgpu10-readback|legacy-readback\n", argv[0]); return 2; }
     verbose = getenv("E2E_VERBOSE") != NULL;
-    if (getenv("E2E_DRM_DEBUG")) vmw_port_test_debug(1);
     if (!strcmp(argv[1], "vgpu10")) scenario(PROFILE_VBOX_VGPU10, "vgpu10", true);
     else if (!strcmp(argv[1], "legacy")) scenario(PROFILE_VBOX_LEGACY, "legacy", true);
     else if (!strcmp(argv[1], "vgpu10-readback")) scenario(PROFILE_VBOX_VGPU10, "vgpu10-readback", false);

@@ -388,7 +388,7 @@ def main() -> int:
     # fx-gap61 (tdfxddx): the X.Org 3dfx DDX (xf86-video-tdfx 1.5.0) on the
     # same layer, exporting only tdfx_port_*.
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
-                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py"):
+                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -410,26 +410,52 @@ def main() -> int:
         run(["clang", *CFLAGS, *vmware_ddx_recipe["flags"](KERNEL_FRAME_LIMIT), *vmware_ddx_recipe["includes"](), "-c", str(c), "-o", str(o)])
         vmware_ddx_objs.append(o)
     objs.append(vmware_ddx_recipe["combine"](run, vmware_ddx_objs, OBJ / "vmwaresvga_ddxport.o"))
-    # fx-svga: the Linux v6.1.100 vmwgfx module and its TTM/GEM/dma-buf
-    # closure, unmodified, over drivers/video/vmwaresvga/vmwgfx (port.c,
-    # drm_adapter.c, pending.c, device.c), compiled with the kernel flags
-    # into one object exporting only vmw_port_*. Round 3 (decision S11.8)
-    # links it with its first caller, vmwaresvga/driver.c, whose start runs
-    # the read-only vmw_port_preflight and records the outcome
-    # (docs/design/f7-family-vmware-svga3d.md S3/S5); vmw_port_create is not
-    # called at boot.
+    # fx-svga round 4: the shared Linux v6.1.100 DRM service layer
+    # (drivers/video/linuxdrm, fx-gpuplat; docs/design/gpu-platform-complete.md
+    # sections 4, 5 and 12) gets its kernel build step with its first whole
+    # module, vmwgfx. The layer's upstream units and glue are compiled with the
+    # kernel flags plus the layer's own (gnu11, -D__KERNEL__) and linked by
+    # scripts/linuxdrm_combine.py into one library object: the seam linuxdrm_*
+    # keeps its names, every Linux name is renamed into the linuxdrm__
+    # namespace (<object>.symbols). Its CiukiOS side, adapter.c (the
+    # V/drm/drm.h driver) and kernel.c (the kernel's linuxdrm_platform), are
+    # ordinary kernel files of the list below.
+    linuxdrm_recipe = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
+    linuxdrm_objs = []
+    for c in linuxdrm_recipe["sources"]():
+        o = OBJ / ("linuxdrm_lib_" + linuxdrm_recipe["unit_name"](c) + ".o")
+        run(["clang", *CFLAGS, *linuxdrm_recipe["flags"](c), *linuxdrm_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        linuxdrm_objs.append(o)
+    linuxdrm_lib = linuxdrm_recipe["combine"](run, linuxdrm_objs, OBJ / "linuxdrm.o")
+    objs.append(linuxdrm_lib)
+    linuxdrm_symbols = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))["library_symbols"](linuxdrm_lib)
+    # fx-svga: the Linux v6.1.100 vmwgfx module, unmodified, as a whole module
+    # of the layer (round 4: drivers/video/vmwaresvga/vmwgfx, its family
+    # overlay and glue; TTM, the DRM core, GEM, fences, pages/DMA and IRQ are
+    # the layer's), linked by combine_module against the library's renamed
+    # names and exporting only vmw_port_*. Its callers are
+    # vmwaresvga/driver.c (the read-only vmw_port_preflight at start) and
+    # vmwaresvga/vmwgfx_owner.c (vmw_port_create/destroy around the DDX's
+    # FIFO lend/reclaim, vmw_port_present for the clients' PRESENT request).
+    # The recipe's combine takes the library's symbols (round-4 signature).
     vmwgfx_recipe = runpy.run_path(str(SRC / "drivers/video/vmwaresvga/vmwgfx/build.py"))
     vmwgfx_objs = []
     for c in vmwgfx_recipe["sources"]():
         o = OBJ / ("vmwgfx_port_" + c.parent.name + "_" + c.stem + ".o")
         run(["clang", *CFLAGS, *vmwgfx_recipe["flags"](c), *vmwgfx_recipe["includes"](), "-c", str(c), "-o", str(o)])
         vmwgfx_objs.append(o)
-    objs.append(vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o"))
+    objs.append(vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o", linuxdrm_symbols))
     # Crystal: Linux CS4281/CS46xx, complete NEW_DSP and private platform glue.
     crystal_recipe = runpy.run_path(str(SRC / "drivers/crystal/build.py"))
     for c in crystal_recipe["sources"]():
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Maestro3/Allegro: unmodified Linux v6.12 maestro3.c and private glue.
+    maestro3_recipe = runpy.run_path(str(SRC / "drivers/maestro3/build.py"))
+    for c in maestro3_recipe["sources"]():
+        o = OBJ / ("maestro3_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *maestro3_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
@@ -450,14 +476,15 @@ def main() -> int:
                         "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c", "intel2d/intel3d.c",
                         "intel2d/intel3d_probe.c", "intel2d/intel3d_owner.c", "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
-                        "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c", "vmwaresvga/ddx.c",
-                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
+                        "sis/cursor.c", "sis/ddx.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c", "vmwaresvga/ddx.c",
+                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "vmwaresvga/vmwgfx_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/ddx.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c",)] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c")] +

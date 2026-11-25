@@ -13,7 +13,7 @@
  * The units: drm_mode_config.c, drm_crtc.c, drm_plane.c, drm_connector.c,
  * drm_encoder.c, drm_framebuffer.c, drm_property.c, drm_color_mgmt.c,
  * drm_atomic_uapi.c, drm_dumb_buffers.c, drm_lease.c (KMS: decision D3,
- * family lanes); drm_vblank.c (round 3, doc 4.7); drm_prime.c (refused);
+ * family lanes); drm_prime.c (refused);
  * drm_syncobj.c (when a module's userspace needs it, doc 4.5);
  * drm_client.c (fbdev emulation, not compiled); drm_cache.c (SSE4.1 copy
  * detection, not used); dma-buf.c (PRIME, refused). */
@@ -69,10 +69,6 @@ KMS_REFUSED(drm_mode_create_lease_ioctl)
 KMS_REFUSED(drm_mode_list_lessees_ioctl)
 KMS_REFUSED(drm_mode_get_lease_ioctl)
 KMS_REFUSED(drm_mode_revoke_lease_ioctl)
-/* drm_vblank.c: a device without vblank support (doc 4.7, round 3). */
-KMS_REFUSED(drm_wait_vblank_ioctl)
-KMS_REFUSED(drm_crtc_get_sequence_ioctl)
-KMS_REFUSED(drm_crtc_queue_sequence_ioctl)
 /* drm_prime.c: PRIME is refused (no cross-process buffer sharing, doc 4.2). */
 KMS_REFUSED(drm_prime_handle_to_fd_ioctl)
 KMS_REFUSED(drm_prime_fd_to_handle_ioctl)
@@ -89,14 +85,6 @@ KMS_REFUSED(drm_syncobj_signal_ioctl)
 KMS_REFUSED(drm_syncobj_timeline_signal_ioctl)
 KMS_REFUSED(drm_syncobj_query_ioctl)
 #undef KMS_REFUSED
-
-/* drm_vblank.c drm_legacy_modeset_ctl_ioctl: "If drm_vblank_init() hasn't
- * been called yet, just no-op". */
-int drm_legacy_modeset_ctl_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
-{
-    (void)dev; (void)data; (void)file_priv;
-    return 0;
-}
 
 /* ---- file and device bookkeeping of the excluded units -------------------- */
 void drm_syncobj_open(struct drm_file *file_private) { (void)file_private; }
@@ -167,3 +155,103 @@ void drm_client_dev_unregister(struct drm_device *dev) { (void)dev; }
 
 /* drm_cache.c: the SSE4.1 copy is never selected (no SIMD in the kernel). */
 void drm_memcpy_init_early(void) { }
+
+/* ---- round 3: what drm_vblank.c and ttm_bo_util.c call in units the layer
+ * does not compile yet (the KMS object core: drm_crtc.c, drm_mode_object.c,
+ * drm_modeset_lock.c, drm_modes.c, drm_lease.c; and drm_cache.c). Each is
+ * the upstream function's behaviour for the state in which the KMS core has
+ * registered no object (no CRTC list until a module's KMS objects exist,
+ * LINUXDRM_SVC_KMS), quoted from v6.1.100; the KMS round replaces them with
+ * the units themselves. */
+#include <drm/drm_crtc.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_modeset_lock.h>
+#include <linux/iosys-map.h>
+
+/* drm_crtc.c:87-96, walking dev->mode_config.crtc_list; a device whose
+ * module never initialised its mode config has no list and no CRTC. */
+struct drm_crtc *drm_crtc_from_index(struct drm_device *dev, int idx)
+{
+    struct drm_crtc *crtc;
+    if (!dev->mode_config.crtc_list.next) return NULL;
+    drm_for_each_crtc(crtc, dev)
+        if ((unsigned int)idx == crtc->index) return crtc;   /* upstream compares int with unsigned */
+    return NULL;
+}
+
+/* drm_mode_object.c:173-181 (__drm_mode_object_find over the mode config's
+ * object idr): no mode object is registered, so no id names one. */
+struct drm_mode_object *drm_mode_object_find(struct drm_device *dev, struct drm_file *file_priv, uint32_t id,
+                                             uint32_t type)
+{
+    (void)dev; (void)file_priv; (void)id; (void)type;
+    return NULL;
+}
+
+/* drm_modeset_lock.c:392-400 and 422-426, the acquire-context-free forms
+ * drm_vblank.c uses (an acquire context exists only with the KMS core). */
+int drm_modeset_lock(struct drm_modeset_lock *lock, struct drm_modeset_acquire_ctx *ctx)
+{
+    if (ctx) BUG();
+    ww_mutex_lock(&lock->mutex, NULL);
+    return 0;
+}
+
+void drm_modeset_unlock(struct drm_modeset_lock *lock)
+{
+    list_del_init(&lock->head);
+    ww_mutex_unlock(&lock->mutex);
+}
+
+/* drm_modes.c:939-945. */
+void drm_mode_copy(struct drm_display_mode *dst, const struct drm_display_mode *src)
+{
+    struct list_head head = dst->head;
+    *dst = *src;
+    dst->head = head;
+}
+
+/* drm_lease.c:126-140: without a lease (the layer refuses lease creation)
+ * every object is held. */
+bool drm_lease_held(struct drm_file *file_priv, int id)
+{
+    (void)id;
+    if (!file_priv) return true;
+    struct drm_master *master = drm_file_get_master(file_priv);
+    if (!master) return true;
+    WARN_ON(master->lessor);
+    drm_master_put(&master);
+    return true;
+}
+
+/* drm_cache.c drm_memcpy_from_wc (v6.1.100 lines 214-246 and the
+ * !has_movntdqa path of 305-330): the CiukiOS kernel has no SSE, so the
+ * movntdqa copy is never selected (drm_memcpy_init_early above leaves it
+ * off) and the fallback copies. One difference: upstream's bounce tail
+ * copies a whole MEMCPY_BOUNCE_SIZE block even when fewer bytes remain;
+ * here it copies the remaining bytes (TTM copies whole pages, so no tail
+ * is ever reached by the upstream callers). */
+#define LDRM_MEMCPY_BOUNCE_SIZE 128
+void drm_memcpy_from_wc(struct iosys_map *dst, const struct iosys_map *src, unsigned long len)
+{
+    WARN_ON(in_interrupt());
+    if (!dst->is_iomem && !src->is_iomem) {
+        memcpy(dst->vaddr, src->vaddr, len);
+    } else if (!src->is_iomem) {
+        iosys_map_memcpy_to(dst, 0, src->vaddr, len);
+    } else if (!dst->is_iomem) {
+        memcpy_fromio(dst->vaddr, src->vaddr_iomem, len);
+    } else {
+        char bounce[LDRM_MEMCPY_BOUNCE_SIZE];
+        void __iomem *s = src->vaddr_iomem;
+        void __iomem *d = dst->vaddr_iomem;
+        while (len) {
+            unsigned long n = len < LDRM_MEMCPY_BOUNCE_SIZE ? len : LDRM_MEMCPY_BOUNCE_SIZE;
+            memcpy_fromio(bounce, s, n);
+            memcpy_toio(d, bounce, n);
+            s = (char __iomem *)s + n;
+            d = (char __iomem *)d + n;
+            len -= n;
+        }
+    }
+}

@@ -109,6 +109,9 @@ const char *const *xddx_driver_modules(void);
 const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width);
 bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value);
 char **xddx_display_modes(const struct xddx_layout *, const struct xddx_mode *);
+/* A driver that deletes/replaces server modes needs separately freeable
+ * nodes/names. Older ports keep their compact contiguous default pools. */
+bool xddx_individual_modes(void);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
@@ -133,6 +136,7 @@ struct xddx {
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int private_indexes;
+    void *pci_devices; /* discovered read-only catalogue records */
     void *blocks; /* live X allocations */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
     unsigned long clock; /* layout use counter */

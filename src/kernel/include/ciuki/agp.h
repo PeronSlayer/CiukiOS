@@ -138,4 +138,19 @@ int ciuki_agp_ready(uint32_t handle) __attribute__((weak));
 int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes) __attribute__((weak));
 int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes) __attribute__((weak));
 void ciuki_agp_stats_get(struct ciuki_agp_stats *out) __attribute__((weak));
+/* fx-gpuplat round 3: AGP_USER_MEMORY objects whose pages the caller owns,
+ * for the shared Linux DRM layer's AGP seam (linuxdrm.h struct
+ * linuxdrm_agp: ttm_agp_backend.c, radeon_agp.c). Need the bridge acquired
+ * through ciuki_agp_drm_acquire. alloc: generic.c agp_allocate_memory with
+ * AGP_USER_(CACHED_)MEMORY, `pages` slots, a handle (never a drm_agp_mem
+ * handle); bind: the physical addresses enter the GATT at page pg_start
+ * (agp_bind_memory, CPU caches written back first, pages pinned while
+ * bound); unbind/free: as agp_unbind_memory/agp_free_memory, the caller's
+ * pages are never freed. flush: flush_agp_cache() (wbinvd), for CPU writes
+ * into bound pages after the bind. */
+int ciuki_agp_user_alloc(uint32_t pages, bool cached, uint32_t *handle) __attribute__((weak));
+int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys, uint32_t pages) __attribute__((weak));
+int ciuki_agp_user_unbind(uint32_t handle) __attribute__((weak));
+int ciuki_agp_user_free(uint32_t handle) __attribute__((weak));
+int ciuki_agp_flush(void) __attribute__((weak));
 #endif

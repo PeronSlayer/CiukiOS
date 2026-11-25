@@ -16,6 +16,7 @@
 #include "dos_identity.h"
 #include "dosvm_floppy.h"
 #include "dosvm_uart.h"
+#include "dosvm_area.h"
 #include <ciuki/dos_video_modes.h>
 int dosvm_game_remove_reserve(unsigned game);
 void dosvm_game_remove_release(unsigned game);
@@ -538,6 +539,7 @@ struct dosvm {
     bool fullscreen_suspended;
     bool window_marking;
     uint8_t window_idle; /* zero: default; otherwise sensitivity + 1 */
+    struct dosvm_area area_runtime; /* content-free self-test observations */
     /* fx-pif: POLICY guest_keys (CIUKI_DOSVM_KEY_*), the Windows shortcut keys
      * this program receives; and the CREATE conventional total in KB (640
      * unless limited), reported by INT 12h and 0040:0013. */

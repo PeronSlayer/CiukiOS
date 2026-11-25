@@ -46,13 +46,38 @@ class SvgaTests(unittest.TestCase):
     def test_registry_lifecycle(self):
         self.run_host('vmwaresvga_driver_test.c', [str(ROOT / 'src/kernel/drivers/video/registry.c')])
 
+    def test_vmwgfx_owner(self):
+        # fx-svga round 4: the SVGA II 3D owner on the complete stack
+        # (vmwgfx_owner.c) behind the real render3d DRM framework and the
+        # real linuxdrm adapter, the vmwgfx seam faked at its boundary;
+        # ASan+UBSan, three processes (the lost cases end the module).
+        video = ROOT / 'src/kernel/drivers/video'
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='vmwgfx-owner-', dir=folder) as tmp:
+            binary = Path(tmp) / 'test'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
+                '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/vmwgfx_owner_test.c'),
+                str(video / 'vmwaresvga/vmwgfx_owner.c'), str(video / 'linuxdrm/adapter.c'), str(video / 'drm/drm.c'),
+                str(video / 'render3d.c'), str(video / 'render3d_scalar.c'), '-o', str(binary)], check=True)
+            for mode in ([], ['lost-destroy'], ['lost-present']):
+                subprocess.run([str(binary), *mode], check=True)
+        # The family number the owner reports is the Gallium module's.
+        gallium = (ROOT / 'sdk/gallium/ciuki_gallium.h').read_text()
+        owner = (video / 'vmwaresvga/vmwgfx_owner.h').read_text()
+        import re
+        self.assertEqual(re.search(r'#define CG_FAMILY_SVGA\s+(\d+)u', gallium)[1],
+                         re.search(r'#define VMSVGA_GALLIUM_FAMILY (\d+)u', owner)[1])
+
     def test_target_units(self):
         spec = importlib.util.spec_from_file_location('svga_kernel_flags', ROOT / 'scripts/build_kernel.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
-        sources = [DRIVER / name for name in ('engine.c', 'driver.c', 'io.c', 'ddx.c')]
+        sources = [DRIVER / name for name in ('engine.c', 'driver.c', 'io.c', 'ddx.c', 'vmwgfx_owner.c')]
+        sources += [ROOT / 'src/kernel/drivers/video/linuxdrm' / name for name in ('adapter.c', 'kernel.c')]
         sources += [ROOT / 'src/kernel/drivers/video/registry.c', ROOT / 'src/kernel/core/hardware_check.c']
         with tempfile.TemporaryDirectory(prefix='vmwaresvga-target-', dir=folder) as tmp:
             for source in sources:
@@ -66,6 +91,13 @@ class SvgaTests(unittest.TestCase):
         self.assertIn('objs.append(vmware_ddx_recipe["combine"]', builder)
         self.assertIn('objs.append(vmwgfx_recipe["combine"]', builder)
         self.assertIn('vmw_port_preflight(', (DRIVER / 'driver.c').read_text())
+        # fx-svga round 4: the shared layer's build step, vmwgfx combined
+        # against its library symbols, the layer's kernel files and the 3D
+        # owner in the direct list.
+        self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
+        self.assertIn('vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o", linuxdrm_symbols)', builder)
+        self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
+        self.assertIn('("adapter.c", "kernel.c")', builder)
 
 
 if __name__ == '__main__':

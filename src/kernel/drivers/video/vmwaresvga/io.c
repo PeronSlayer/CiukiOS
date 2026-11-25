@@ -43,33 +43,47 @@ uint8_t vmsvga_io_in8(uint16_t port) { return inb(port); }
 void vmsvga_io_out8(uint16_t port,uint8_t value) { outb(port,value); }
 uint32_t vmsvga_io_in32(uint16_t port) { return inl(port); }
 void vmsvga_io_out32(uint16_t port,uint32_t value) { outl(port,value); }
-/* The vmwgfx port's preflight services (vmw_port.h): register access through
- * the claimed index/value pair, counted so the boot record shows that the
- * preflight only read (index selects are index-port writes, never register
- * writes). */
-static struct vmsvga_vmwgfx_counts *counts;
+/* The vmwgfx port's family services (vmw_port.h struct vmw_port_io): the
+ * claimed index/value pair, counted per user (the read-only preflight's
+ * record shows that it only read: index selects are index-port writes,
+ * never register writes; the module's own accesses are counted apart), and
+ * PCI bus mastering of the function. Memory, DMA, clock, log and interrupts
+ * of the module are the shared layer's kernel platform (fx-svga round 4,
+ * linuxdrm/kernel.c). */
 static uint32_t vmw_read(void *ctx,uint32_t port)
 {
-    struct vmsvga_ports *p=ctx;
-    if (port<p->base || port>=p->base+16u) { if (counts) counts->refused++; return UINT32_MAX; }
-    if (counts && port==p->base+SVGA_VALUE_PORT) counts->value_reads++;
+    struct vmsvga_vmwgfx_port *v=ctx;
+    if (port<v->ports->base || port>=v->ports->base+16u) { v->counts.refused++; return UINT32_MAX; }
+    if (port==v->ports->base+SVGA_VALUE_PORT) v->counts.value_reads++;
     return inl((uint16_t)port);
 }
 static void vmw_write(void *ctx,uint32_t port,uint32_t value)
 {
-    struct vmsvga_ports *p=ctx;
-    if (port<p->base || port>=p->base+16u) { if (counts) counts->refused++; return; }
-    if (counts) { if (port==p->base+SVGA_INDEX_PORT) counts->index_selects++; else counts->value_writes++; }
+    struct vmsvga_vmwgfx_port *v=ctx;
+    if (port<v->ports->base || port>=v->ports->base+16u) { v->counts.refused++; return; }
+    if (port==v->ports->base+SVGA_INDEX_PORT) v->counts.index_selects++; else v->counts.value_writes++;
     outl((uint16_t)port,value);
 }
-static void *vmw_alloc(void *ctx,size_t bytes) { (void)ctx; return kmalloc(bytes); }
-static void vmw_free(void *ctx,void *p) { (void)ctx; kfree(p); }
-static uint64_t vmw_now(void *ctx) { return now(ctx)*1000u; }
-static void vmw_delay(void *ctx,unsigned us) { (void)ctx; (void)hw_delay_us(us,HW_DELAY_STEP_US,0); }
-static void vmw_log(void *ctx,const char *text) { (void)ctx; klog("[vmwaresvga] vmwgfx %s",text); }
-struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_ports *ports,struct vmsvga_vmwgfx_counts *c)
+/* pci_set_master (drivers/pci/pci.c __pci_set_master): PCI_COMMAND bit 2 of
+ * the owner's function through configuration mechanism #1, as the rage128
+ * DRM platform does (rage128/mesa_platform.c r128_mesa_display_master). A
+ * function that does not answer, or whose memory decode is off, is left
+ * alone and counted. */
+static void vmw_bus_master(void *ctx)
 {
-    counts=c;
-    return (struct vmw_port_io){.ctx=ports,.alloc=vmw_alloc,.free=vmw_free,.port_read=vmw_read,.port_write=vmw_write,
-        .now_ns=vmw_now,.delay_us=vmw_delay,.log=vmw_log};
+    struct vmsvga_vmwgfx_port *v=ctx;
+    uint32_t address=0x80000004u|(uint32_t)v->bus<<16|(uint32_t)v->slot<<11|(uint32_t)v->function<<8;
+    uint32_t f=irq_save();
+    outl(0xcf8,address);
+    uint16_t old=cpu_inw(0xcfc);
+    if (old==0xffffu || !(old&2u)) v->counts.master_refused++;
+    else if (!(old&4u)) {
+        cpu_outw(0xcfc,(uint16_t)(old|4u));
+        if (cpu_inw(0xcfc)&4u) v->counts.master_enabled++; else v->counts.master_refused++;
+    }
+    irq_restore(f);
+}
+struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_vmwgfx_port *v)
+{
+    return (struct vmw_port_io){.ctx=v,.port_read=vmw_read,.port_write=vmw_write,.bus_master=vmw_bus_master};
 }

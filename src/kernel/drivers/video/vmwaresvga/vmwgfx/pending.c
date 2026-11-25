@@ -14,7 +14,8 @@
  *    !vmw_msg_enabled, vmwgfx_msg.c:501-502; vmw_msg_ioctl's channel-open
  *    failure -EINVAL, :580-583; mksstat without stats, :905-1000).
  *  - Client mmap and its dirty tracking (vmwgfx_ttm_glue.c,
- *    vmwgfx_page_dirty.c, ttm_bo_vm.c): the owner maps buffer-object pages
+ *    vmwgfx_page_dirty.c; ttm_bo_vm.c is the layer's since fx-gpuplat
+ *    round 3, its fault collector unused here): the owner maps buffer-object pages
  *    into the client (vmw_port_map, fx-gpuplat D2) instead of Linux page
  *    faults, so write-protect based dirty tracking (coherent buffer
  *    objects) cannot exist: vmw_bo_dirty_add refuses, which upstream
@@ -22,25 +23,22 @@
  *    resource fail with -ENOMEM, vmwgfx_surface.c:1525-1531,
  *    vmwgfx_validation.c:605-612); the other dirty helpers are only reached
  *    with vbo->dirty set and are therefore unreachable.
- *  - sync_file (drivers/dma-buf/sync_file.c): no fence file descriptors.
+ *  - sync_file (drivers/dma-buf/sync_file.c): no fence file descriptors
+ *    (the overlay refuses them, include/ciuki_vmwgfx_overlay.h).
  *
  * Every refusal is counted and logged once (ciuki_vmw_pending). Listed in
  * third_party/linux-vmwgfx-6.1.100/PATCHES.md and the design section S10. */
-#include "port.h"
+#include "vmwgfx_glue.h"
 #include "vmwgfx_kms.h"
 #include <drm/drm_file.h>
-#include <linux/sync_file.h>
 
 int ciuki_vmw_pending(const char *what)
 {
-    struct ciuki_vmw_port *p = ciuki_vmw_current;
-    char line[128];
-    if (p) {
-        p->pending_calls++;
-        if (p->pending_calls == 1 || p->pending_calls % 1024 == 0) {
-            ciuki_vmw_snprintf(line, sizeof(line), "vmwgfx: %s not ported, refused", what);
-            ciuki_vmw_log(line);
-        }
+    struct vmw_port *port = ciuki_vmw_port;
+    if (port) {
+        port->pending_calls++;
+        if (port->pending_calls == 1 || port->pending_calls % 1024 == 0)
+            pr_warn("vmwgfx: %s not ported, refused\n", what);
     }
     return -ENOSYS;
 }
@@ -247,12 +245,6 @@ int vmw_mmap(struct file *filp, struct vm_area_struct *vma)
     return ciuki_vmw_pending("vmw_mmap (client mappings are vmw_port_map's)");
 }
 
-int ttm_bo_mmap_obj(struct vm_area_struct *vma, struct ttm_buffer_object *bo)
-{
-    (void)vma; (void)bo;
-    return ciuki_vmw_pending("ttm_bo_mmap_obj (client mappings are vmw_port_map's)");
-}
-
 int vmw_bo_dirty_add(struct vmw_buffer_object *vbo)
 {
     (void)vbo;
@@ -269,11 +261,4 @@ void vmw_bo_dirty_unmap(struct vmw_buffer_object *vbo, pgoff_t start, pgoff_t en
 {
     (void)vbo; (void)start; (void)end;
     BUG();
-}
-
-/* ---- sync_file ---------------------------------------------------------------------- */
-struct dma_fence *sync_file_get_fence(int fd)
-{
-    (void)fd;
-    return NULL;   /* vmw_execbuf_ioctl: "Invalid in-fence" -EINVAL (vmwgfx_execbuf.c:4040-4046) */
 }

@@ -645,12 +645,21 @@ static int finish(void *opaque)
     return c->area->cost.error;
 }
 
+static int wait_swap(void *opaque) {
+    struct context *c=opaque;
+    return cm_dri_wait_swap(&c->area->platform,&c->drawable);
+}
+static int swap_interval(void *opaque,int interval) {
+    struct context *c=opaque;
+    return cm_dri_swap_interval(&c->area->display,&c->drawable,interval);
+}
 static int swap(void *opaque)
 {
     struct context *c = opaque;
     if (!c || !make_current(c)) return -EINVAL;
+    c->area->platform.vblank_error=0;
     c->area->api->SwapBuffers(&c->drawable);
-    return c->area->cost.error;
+    return c->area->platform.vblank_error?c->area->platform.vblank_error:c->area->cost.error;
 }
 
 static void cost(void *opaque, struct cm_cost *out)
@@ -672,4 +681,4 @@ static int share(void *a, void *b)
 }
 
 const struct cm_driver cm_radeon_driver = {CM_RADEON_DRIVER_ID, create, destroy, make_current, swap, finish, cost,
-                                           cm_radeon_wire_control, share, 262144};
+                                           cm_radeon_wire_control, share, 262144, .swap_interval=swap_interval, .wait_swap=wait_swap};

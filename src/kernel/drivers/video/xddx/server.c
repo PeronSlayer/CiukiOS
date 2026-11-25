@@ -8,6 +8,7 @@
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
 #include "shadowfb.h"
+#include <string.h>
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -75,20 +76,28 @@ static int result(struct xddx *p)
  * (xf86DefModeSet.c), typed M_T_DEFAULT. */
 static DisplayModePtr mode_pool(void)
 {
-    DisplayModePtr pool = xnfcalloc(sizeof(DisplayModeRec), NDEFMODES);
-    if (!pool) return NULL;
+    bool individual=xddx_individual_modes();
+    DisplayModePtr pool = individual ? NULL : xnfcalloc(sizeof(DisplayModeRec),NDEFMODES), previous = NULL;
+    if(!individual && !pool) return NULL;
     for (unsigned i = 0; i < NDEFMODES; i++) {
         const struct defmode *d = &defmodes[i];
-        DisplayModePtr m = &pool[i];
-        m->name = (char *)d->name;
+        DisplayModePtr m = individual ? xnfcalloc(sizeof(DisplayModeRec),1) : &pool[i];
+        if (!m) return NULL;
+        if(individual) {
+            size_t len = strlen(d->name) + 1;
+            m->name = xalloc(len);
+            if (!m->name) return NULL;
+            memcpy(m->name, d->name, len);
+        } else m->name=(char *)d->name;
         m->status = MODE_OK;
         m->type = M_T_DEFAULT;
         m->Clock = d->clock;
         m->HDisplay = d->h[0]; m->HSyncStart = d->h[1]; m->HSyncEnd = d->h[2]; m->HTotal = d->h[3];
         m->VDisplay = d->v[0]; m->VSyncStart = d->v[1]; m->VSyncEnd = d->v[2]; m->VTotal = d->v[3];
         m->Flags = d->flags;
-        m->prev = i ? &pool[i - 1] : NULL;
-        m->next = i + 1 < NDEFMODES ? &pool[i + 1] : NULL;
+        m->prev = previous;
+        if (previous) previous->next=m; else pool=m;
+        previous=m;
     }
     return pool;
 }
@@ -307,7 +316,8 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         s->pool = mode_pool();
         if (!s->pool) return -ENOMEM_;
         s->monitor.Modes = s->pool;
-        s->monitor.Last = &s->pool[NDEFMODES - 1];
+        s->monitor.Last = s->pool;
+        while (s->monitor.Last->next) s->monitor.Last=s->monitor.Last->next;
         s->conf.monitor = &s->monitor;
         s->conf.device = &s->device;
         s->conf.defaultdepth = (int)l->depth;

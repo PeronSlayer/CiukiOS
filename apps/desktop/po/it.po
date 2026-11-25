@@ -866,10 +866,6 @@ msgstr "Volume"
 msgid "Volume change failed"
 msgstr "Modifica del volume non riuscita"
 
-#: apps/desktop/desktop.c apps/desktop/shell_notify.h
-msgid "Graphics"
-msgstr "Grafica"
-
 #: apps/desktop/desktop.c
 #, c-format
 msgid "ScanDisk is checking drive %c: - %u%%.\nThis drive is read-only until the check finishes. You can keep using other drives."
@@ -2758,6 +2754,10 @@ msgid "(No programs)"
 msgstr "(Nessun programma)"
 
 #: apps/desktop/shell.c
+msgid "Collect logs for CiukiOS"
+msgstr "Raccogli i registri per CiukiOS"
+
+#: apps/desktop/shell.c
 msgid "Magnifier (on)"
 msgstr "Lente di ingrandimento (attiva)"
 
@@ -3727,6 +3727,10 @@ msgid "Drive %c: is running low on disk space.\nTo free space by deleting old or
 msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
 
 #: apps/desktop/shell.c
+msgid "&Later"
+msgstr "&Più tardi"
+
+#: apps/desktop/shell.c
 #, c-format
 msgid "Game data: %u bytes of %u MB"
 msgstr "Dati del gioco: %u byte su %u MB"
@@ -3804,6 +3808,10 @@ msgstr "Riprova"
 #: apps/desktop/shell.c apps/desktop/shell_notify.h
 msgid "Details"
 msgstr "Dettagli"
+
+#: apps/desktop/shell.c
+msgid "Collect &logs..."
+msgstr "Raccogli &registri..."
 
 #: apps/desktop/shell.c
 msgid "System Properties"
@@ -3997,6 +4005,10 @@ msgstr "Stampa non riuscita"
 #: apps/desktop/shell_notify.h
 msgid "Document printed"
 msgstr "Documento stampato"
+
+#: apps/desktop/shell_notify.h
+msgid "Graphics"
+msgstr "Grafica"
 
 #: apps/desktop/shell_notify.h
 msgid "Security"
@@ -4308,6 +4320,19 @@ msgid "Setup wants to restart CiukiOS. CiukiOS will close all Windows programs a
 msgstr "Il programma di installazione deve riavviare CiukiOS. CiukiOS chiuderà tutti i programmi Windows e completerà l'installazione."
 
 #: apps/desktop/win32_native.c
+#, c-format
+msgid "A program that Setup scheduled for the restart was started, but CiukiOS could not record whether it finished.\n\nDid %s finish?\n\nNo runs it again. Later asks again at your next logon."
+msgstr "Un programma pianificato dall'installazione per il riavvio è stato avviato, ma CiukiOS non ha potuto registrare se è terminato.\n\n%s è terminato?\n\nNo lo esegue di nuovo. Più tardi lo chiede di nuovo al prossimo accesso."
+
+#: apps/desktop/win32_native.c
+msgid "the program"
+msgstr "Il programma"
+
+#: apps/desktop/win32_native.c
+msgid "The answer could not be recorded"
+msgstr "Impossibile registrare la risposta"
+
+#: apps/desktop/win32_native.c
 msgid "Some changes made by a Setup program need an administrator. They stay pending until an administrator approves them."
 msgstr "Alcune modifiche di un programma di installazione richiedono un amministratore. Restano in sospeso finché un amministratore non le approva."
 
@@ -4322,22 +4347,6 @@ msgstr "Impossibile approvare le modifiche dell'installazione"
 #: apps/desktop/win32_native.c
 msgid "The changes were approved. CiukiOS completes them the next time it restarts."
 msgstr "Le modifiche sono state approvate. CiukiOS le completerà al prossimo riavvio."
-
-#: apps/desktop/win32_native.c
-msgid "A program that Setup scheduled for the restart was started, but CiukiOS could not record whether it finished.\n\nDid %s finish?\n\nNo runs it again. Later asks again at your next logon."
-msgstr "Un programma pianificato dall'installazione per il riavvio è stato avviato, ma CiukiOS non ha potuto registrare se è terminato.\n\n%s è terminato?\n\nNo lo esegue di nuovo. Più tardi lo chiede di nuovo al prossimo accesso."
-
-#: apps/desktop/win32_native.c
-msgid "the program"
-msgstr "Il programma"
-
-#: apps/desktop/win32_native.c
-msgid "The answer could not be recorded"
-msgstr "Impossibile registrare la risposta"
-
-#: apps/desktop/shell.c
-msgid "&Later"
-msgstr "&Più tardi"
 
 #: apps/desktop/win32_native.c
 msgid "Closing Windows programs..."

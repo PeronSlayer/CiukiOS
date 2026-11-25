@@ -123,7 +123,12 @@ def main():
         flags += gallium.SANITIZE
     family = out / 'gallium_svga_test'
     # The UAPI of the source tree, as scripts/headers_install.sh would install it (__user removed).
+    # vmwgfx_drm.h includes "drm.h" from its own directory, whose copy is the
+    # shared layer tree's since fx-svga round 4 (the vmwgfx import carries no
+    # duplicate): the quote search names it.
     subprocess.run(['clang', *flags, '-D__user=', '-isystem', str(ROOT / 'third_party/linux-vmwgfx-6.1.100/include/uapi'),
+                    '-iquote', str(ROOT / 'third_party/linux-drm-6.1.100/include/uapi/drm'),
+                    '-isystem', str(ROOT / 'third_party/linux-drm-6.1.100/include/uapi'),
                     str(ROOT / 'tests/host/gallium_svga_test.c'), str(out / 'libciuki-gallium.so'),
                     '-Wl,-rpath,' + str(out), '-o', str(family)], check=True)
     run(family, sanitize)

@@ -520,6 +520,14 @@ int main(int argc,char **argv) {
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
+    /* fx-cxwglswap: this integration head has no kernel vblank callback.
+     * Procedure lookup and both WGL strings must reflect that absence. */
+    const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
+    const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
+    assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
+    assert(!strcmp(wgl_ext(),wgl_arb(model.dc)));
+    assert(!wglGetProcAddress("wglSwapIntervalEXT") && !wglGetProcAddress("wglGetSwapIntervalEXT"));
+
     uint16_t gamma[768];
     /* fx-d3dsav round 2: the Savage family takes a 32 bpp lease's device ramp
      * in hardware: the bind sent the current ramp and registered the context

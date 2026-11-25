@@ -455,7 +455,7 @@ startup_title db 'CiukiOS ', CIUKI_VERSION, ' Startup Menu',13,10
 startup_failed db 'CiukiOS did not start successfully. Safe mode is selected.',13,10,0
 startup_items db 13,10
     db '  1. Normal',13,10
-    db '  2. Logged (boot log on screen)',13,10
+    db '  2. Logged (start with diagnostic logging)',13,10
     db '  3. Safe mode',13,10
     db '  4. Step-by-step confirmation',13,10
     db '  5. Command prompt only',13,10

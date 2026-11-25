@@ -19,8 +19,34 @@
 #include <unistd.h>
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 struct dcc_main { struct du_window window; struct du_ui ui; struct dcc_app app; int udp; uint32_t serial; };
+/* fx-pppqual round 2: this computer's name from the sharing record (Network,
+ * Identification), read-only; the default when there is none. */
+static int name_ok(const char *s)
+{
+    size_t n = strlen(s); if (!n || n > 15) return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 33 || (unsigned char)s[i] > 126) return 0;
+    return 1;
+}
+static void computer_name(char out[16])
+{
+    snprintf(out, 16, "%s", "CIUKIOS"); /* l10n-ignore: ns_defaults computer name */
+    struct ns_config *c = malloc(sizeof(*c)); if (!c) return;
+    char spelled[NS_PATH]; FILE *f = fopen(ciuki_settings_path(NS_CONFIG, spelled, sizeof(spelled)), "rb");
+    if (f) {
+        if (fread(c, 1, sizeof(*c), f) == sizeof(*c) && c->magic == 0x31534e43 && c->version == 2 &&
+            memchr(c->computer, 0, sizeof(c->computer)) && name_ok(c->computer)) snprintf(out, 16, "%s", c->computer);
+        fclose(f);
+    }
+    memset(c, 0, sizeof(*c)); free(c);
+}
+/* The Dial-Up Server and the DCC host challenge the caller with this
+ * computer's name (CHAP Name, RFC 1994 4.1): abi.h CIUKI_DUN_ANSWER. */
 static int call(void *ctx, unsigned op, struct ciuki_dialup *r)
-{ (void)ctx; return ciuki_dialup_control(op, r) ? -errno : 0; }
+{
+    (void)ctx;
+    if (op == CIUKI_DUN_CONNECT && (r->flags & (CIUKI_DUN_ANSWER | CIUKI_DUN_CABLE_HOST)) && !r->user[0]) computer_name(r->user);
+    return ciuki_dialup_control(op, r) ? -errno : 0;
+}
 static int query(void *ctx, uint32_t peer, const uint8_t *data, size_t n)
 {
     struct dcc_main *x = ctx;

@@ -1,36 +1,40 @@
-"""fx-svga: the Linux stable v6.1.100 vmwgfx port
-(docs/design/f7-family-vmware-svga3d.md, section "fx-svga").
+"""fx-svga: the Linux stable v6.1.100 vmwgfx module as a whole module of the
+shared Linux DRM layer (docs/design/f7-family-vmware-svga3d.md, section
+"fx-svga", S15; docs/design/gpu-platform-complete.md sections 4.1 and 12).
 
-Round 2: the whole vmwgfx module except its KMS display units
-(vmwgfx_kms.c, vmwgfx_ldu.c, vmwgfx_scrn.c, vmwgfx_stdu.c: decision S11.2 /
-fx-gpuplat D3), the hypervisor backdoor (vmwgfx_msg.c: decision S11.5) and
-the Linux client-mmap path (vmwgfx_ttm_glue.c, vmwgfx_page_dirty.c and TTM's
-ttm_bo_vm.c: page-table faults, replaced by the owner's client mapping of
-fx-gpuplat D2), together with the TTM core, the DRM GEM core
-(drm_gem.c, drm_vma_manager.c, drm_gem_ttm_helper.c, drm_mm.c), the dma-buf
-fence/reservation units and lib/rbtree.c, all compiled unmodified from
-third_party/linux-vmwgfx-6.1.100 against the Linux service headers of
-include/ (ciuki_vmwgfx_linux.h) and the vendored upstream headers. port.c
-implements those services, drm_adapter.c the DRM core subset of drm_drv.c,
-drm_file.c, drm_ioctl.c, drm_auth.c and drm_managed.c that vmwgfx calls
-(the thin adapter replaced by fx-gpuplat's linuxdrm, PATCHES.md "linuxdrm
-adapter"), pending.c the refusals of the units not compiled, device.c the
-seam (vmw_port.h). Everything is linked into one relocatable object that
-exports only vmw_port_*.
+Round 4: the module's upstream units (every vmwgfx unit except its KMS
+display units vmwgfx_kms.c, vmwgfx_ldu.c, vmwgfx_scrn.c, vmwgfx_stdu.c
+(decision S11.2 / fx-gpuplat D3), the hypervisor backdoor vmwgfx_msg.c
+(decision S11.5) and the Linux client-mmap dirty tracking
+vmwgfx_ttm_glue.c, vmwgfx_page_dirty.c (fx-gpuplat D2), plus the DRM helper
+library drm_gem_ttm_helper.c, which the layer does not compile) are
+compiled unmodified from third_party/linux-vmwgfx-6.1.100 against the
+layer's Linux service header (linuxdrm/include/ciuki_linuxdrm.h) with the
+family overlay include/ciuki_vmwgfx_overlay.h forced first. TTM, the DRM
+core (drm_drv.c, drm_file.c, drm_ioctl.c, drm_auth.c, drm_managed.c,
+drm_gem.c, drm_vma_manager.c, drm_mm.c), the dma-buf fences and
+reservations, lib/rbtree.c and every kernel service are the layer's
+(fx-gpuplat rounds 2-3); the port's own copies (round 2-3 port.c services,
+drm_adapter.c, ciuki_vmwgfx_linux.h, the TTM units) are gone.
 
-Round 3: scripts/build_kernel.py links the object into the kernel with its
-first caller, the SVGA II owner's read-only vmw_port_preflight at start
-(vmwaresvga/driver.c, design S14.7); nothing calls vmw_port_create at boot
-yet (the DMA, IRQ and client-mapping services come with fx-gpuplat's
-linuxdrm platform). tests/host/test_vmwgfx_port.py compiles it with the
-kernel flags and checks its exports and undefined symbols."""
+glue.c implements the overlay (the PCI function, the I/O-port BAR,
+dma_pool, wait entries, refusals), pending.c refuses the entry points of
+the units not compiled, device.c is the seam (vmw_port.h): the
+struct linuxdrm_module and its probe/remove glue around vmw_probe/vmw_remove.
+
+combine(): scripts/linuxdrm_combine.py combine_module against the layer's
+library object: the module's references to the layer's Linux names take
+the linuxdrm__ namespace, only vmw_port_* stays global. scripts/
+build_kernel.py links it after the layer, whose first module it is."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
+import importlib.util
 
 ROOT = Path(__file__).resolve().parents[6]
 HERE = Path(__file__).resolve().parent
 LINUX = ROOT / "third_party/linux-vmwgfx-6.1.100"
 VMWGFX = LINUX / "drivers/gpu/drm/vmwgfx"
+LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 VMWGFX_UNITS = ("vmwgfx_drv.c", "vmwgfx_cmd.c", "vmwgfx_cmdbuf.c", "vmwgfx_irq.c", "vmwgfx_fence.c",
                 "vmwgfx_devcaps.c", "ttm_object.c", "vmwgfx_execbuf.c", "vmwgfx_gmr.c", "vmwgfx_ioctl.c",
                 "vmwgfx_resource.c", "vmwgfx_ttm_buffer.c", "vmwgfx_overlay.c", "vmwgfx_gmrid_manager.c",
@@ -40,27 +44,14 @@ VMWGFX_UNITS = ("vmwgfx_drv.c", "vmwgfx_cmd.c", "vmwgfx_cmdbuf.c", "vmwgfx_irq.c
                 "vmwgfx_validation.c", "vmwgfx_streamoutput.c", "vmwgfx_system_manager.c", "vmwgfx_gem.c")
 # Linux 6.1.100 drivers/gpu/drm/vmwgfx/Makefile units NOT compiled (pending.c
 # refuses their entry points; design S10/S11): KMS display units, backdoor,
-# client mmap and its dirty tracking.
+# client mmap dirty tracking.
 VMWGFX_EXCLUDED = ("vmwgfx_kms.c", "vmwgfx_ldu.c", "vmwgfx_scrn.c", "vmwgfx_stdu.c", "vmwgfx_msg.c",
                    "vmwgfx_ttm_glue.c", "vmwgfx_page_dirty.c")
-TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_module.c", "ttm_execbuf_util.c",
-             "ttm_range_manager.c", "ttm_resource.c", "ttm_pool.c", "ttm_device.c", "ttm_sys_manager.c")
-TTM_EXCLUDED = ("ttm_bo_vm.c",)   # page faults of client mappings (fx-gpuplat D2)
-CORE_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/gpu/drm/drm_gem.c", "drivers/gpu/drm/drm_vma_manager.c",
-              "drivers/gpu/drm/drm_gem_ttm_helper.c", "drivers/dma-buf/dma-fence.c",
-              "drivers/dma-buf/dma-fence-array.c", "drivers/dma-buf/dma-fence-chain.c",
-              "drivers/dma-buf/dma-resv.c", "lib/rbtree.c")
-# Round 3 (design S7): the upstream units the port shares with fx-gpuplat's
-# linuxdrm layer are compiled from its tree (third_party/linux-drm-6.1.100,
-# the same Linux 6.1.100 bytes); this import no longer carries copies. They
-# are still compiled against this port's service header until the port binds
-# through linuxdrm (fx-gpuplat round 3: TTM, DMA, IRQ).
-LINUXDRM = ROOT / "third_party/linux-drm-6.1.100"
-SHARED_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/gpu/drm/drm_gem.c", "drivers/gpu/drm/drm_vma_manager.c",
-                "drivers/dma-buf/dma-fence.c", "drivers/dma-buf/dma-fence-array.c",
-                "drivers/dma-buf/dma-fence-chain.c", "drivers/dma-buf/dma-resv.c", "lib/rbtree.c")
-GLUE = ("port.c", "drm_adapter.c", "pending.c", "device.c")
+# DRM helper library units the module links that the layer does not compile.
+HELPER_UNITS = ("drivers/gpu/drm/drm_gem_ttm_helper.c",)
+GLUE = ("glue.c", "pending.c", "device.c")
 EXPORTS = ("vmw_port_*",)
+OVERLAY = HERE / "include/ciuki_vmwgfx_overlay.h"
 
 
 # Changes to upstream code (third_party/linux-vmwgfx-6.1.100/PATCHES.md,
@@ -69,6 +60,18 @@ EXPORTS = ("vmw_port_*",)
 # byte-identical to the release archive.
 PATCHES = {"drivers/gpu/drm/vmwgfx/vmwgfx_bo.c": ("0001-kernel-bo-gem-release.patch",)}
 PATCHED = ROOT / "build/external/linux-vmwgfx-6.1.100-ciuki"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def layer():
+    """The shared layer's recipe (src/kernel/drivers/video/linuxdrm/build.py)."""
+    return _load("linuxdrm_recipe", LAYER / "build.py")
 
 
 def patched(rel):
@@ -93,56 +96,85 @@ def patched(rel):
 
 
 def upstream():
-    rels = ([f"drivers/gpu/drm/vmwgfx/{n}" for n in VMWGFX_UNITS] + [f"drivers/gpu/drm/ttm/{n}" for n in TTM_UNITS]
-            + list(CORE_UNITS))
-    return [patched(r) if r in PATCHES else (LINUXDRM if r in SHARED_UNITS else LINUX) / r for r in rels]
+    rels = [f"drivers/gpu/drm/vmwgfx/{n}" for n in VMWGFX_UNITS] + list(HELPER_UNITS)
+    return [patched(r) if r in PATCHES else LINUX / r for r in rels]
 
 
 def sources():
     files = [HERE / n for n in GLUE] + upstream()
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
-        raise SystemExit(f"vmwgfx port: missing {missing}")
+        raise SystemExit(f"vmwgfx module: missing {missing}")
     return files
 
 
 def includes():
-    """The service headers first, then the vendored upstream trees as system
-    directories: the glue keeps the kernel's -Wall -Wextra -Werror for its own
-    code, while warnings Linux does not enable stay off inside the upstream
-    inline functions it includes (search order is unchanged: -I before
-    -isystem)."""
-    return ["-I", str(HERE / "include"), "-I", str(HERE), "-isystem", str(VMWGFX),
-            "-isystem", str(LINUX / "include"), "-isystem", str(LINUX / "include/uapi"),
-            "-isystem", str(LINUX / "drivers/gpu/drm")]
+    """The family overlay forced first, its few headers, then the layer's
+    include path (its service headers and the vendored Linux 6.1.100
+    headers of third_party/linux-drm-6.1.100), then the vmwgfx tree for the
+    headers only it carries (vmwgfx_drv.h and device_include/, drm_module.h,
+    drm_gem_ttm_helper.h, uapi/drm/vmwgfx_drm.h, ...), as system
+    directories: the glue keeps the kernel's warnings for its own code."""
+    # include/uapi/drm/vmwgfx_drm.h includes "drm.h" from its own directory;
+    # that directory's drm.h is the layer tree's copy (this import carries
+    # no duplicate), so the quote search names it (-iquote: quote includes
+    # only, after the including file's directory).
+    return ["-include", str(OVERLAY), "-I", str(HERE / "include"), "-I", str(HERE), *layer().includes(),
+            "-iquote", str(layer().LINUX / "include/uapi/drm"),
+            "-isystem", str(VMWGFX), "-isystem", str(LINUX / "include"), "-isystem", str(LINUX / "include/uapi")]
+
+
+def unit_name(source) -> str:
+    return Path(source).stem.replace("-", "_")
+
+
+def is_glue(source) -> bool:
+    return Path(source).parent == HERE
+
+
+# Warnings Linux itself does not enable for these files (Makefile.extrawarn
+# adds -Wextra only at W=1); the glue keeps the kernel's -Wall -Wextra -Werror.
+UPSTREAM_WARNINGS_OFF = ["-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function",
+                         "-Wno-unused-variable", "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable",
+                         "-Wno-implicit-fallthrough", "-Wno-pointer-sign", "-Wno-unused-const-variable",
+                         "-Wno-unused-label", "-Wno-gnu-variable-sized-type-not-at-end", "-Wno-unused-value",
+                         "-Wno-tautological-compare", "-Wno-shift-negative-value", "-Wno-initializer-overrides",
+                         "-Wno-unknown-warning-option", "-Wno-tautological-constant-out-of-range-compare",
+                         "-Wno-address-of-packed-member", "-Wno-gnu-folding-constant", "-Wno-pointer-to-int-cast",
+                         "-Wno-int-to-pointer-cast", "-Wno-unused-result", "-Wno-missing-braces",
+                         "-Wno-zero-length-array", "-Wno-microsoft-anon-tag",
+                         "-Wno-gnu-zero-variadic-macro-arguments", "-Wno-unused-but-set-parameter",
+                         "-Wno-null-pointer-arithmetic", "-Wno-compare-distinct-pointer-types", "-Wno-format",
+                         "-Wno-default-const-init-field-unsafe", "-Wno-default-const-init-var-unsafe",
+                         "-Wno-extra-semi",
+                         # the overlay is forced first, so a unit's own
+                         # `#define pr_fmt` (ttm_object.c) follows the layer's
+                         # default instead of preceding it; the unit's
+                         # definition applies to its code, as upstream
+                         "-Wno-macro-redefined"]
 
 
 def flags(source=None):
     """Linux v6.1 builds these files as GNU C (gnu11) with
-    -fno-strict-aliasing, -fno-delete-null-pointer-checks and without
-    -Wextra (scripts/Makefile.extrawarn adds it only at W=1). The unmodified
-    upstream units therefore get the warnings Linux itself does not enable
-    turned off; the glue keeps the kernel's -Wall -Wextra -Werror."""
-    out = ["-std=gnu11", "-D__KERNEL__", "-fno-delete-null-pointer-checks", "-fno-strict-aliasing"]
-    if source is not None and Path(source).parent != HERE:
-        out += ["-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function",
-                "-Wno-unused-variable", "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable",
-                "-Wno-implicit-fallthrough", "-Wno-pointer-sign", "-Wno-unused-const-variable",
-                "-Wno-unused-label", "-Wno-gnu-variable-sized-type-not-at-end", "-Wno-unused-value",
-                "-Wno-tautological-compare", "-Wno-shift-negative-value", "-Wno-initializer-overrides",
-                "-Wno-unknown-warning-option", "-Wno-tautological-constant-out-of-range-compare",
-                "-Wno-address-of-packed-member", "-Wno-gnu-folding-constant", "-Wno-pointer-to-int-cast",
-                "-Wno-int-to-pointer-cast", "-Wno-unused-result", "-Wno-missing-braces",
-                "-Wno-zero-length-array", "-Wno-microsoft-anon-tag", "-Wno-gnu-zero-variadic-macro-arguments",
-                "-Wno-unused-but-set-parameter", "-Wno-null-pointer-arithmetic",
-                "-Wno-compare-distinct-pointer-types", "-Wno-format"]
-    return out
+    -fno-strict-aliasing, -fno-strict-overflow and
+    -fno-delete-null-pointer-checks (Makefile KBUILD_CFLAGS), the layer's
+    flags. CIUKI_LDRM_UNIT names the unit's module_init entry
+    (ldrm_init_<unit>, ciuki_linuxdrm.h)."""
+    out = ["-std=gnu11", "-D__KERNEL__", "-fno-delete-null-pointer-checks", "-fno-strict-overflow",
+           "-fno-strict-aliasing"]
+    if source is None:
+        return out
+    out.append(f"-DCIUKI_LDRM_UNIT={unit_name(source)}")
+    if is_glue(source):
+        return out + ["-Wno-missing-field-initializers"]
+    return out + UPSTREAM_WARNINGS_OFF
 
 
-def combine(run, objects, output, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy"):
-    """Relocatable link; only the seam stays global (as nv2d/mesa)."""
-    whole = output.with_suffix(".whole.o")
-    run([*linker, "-r", "-o", str(whole), *map(str, objects)])
-    run([objcopy, "--wildcard", *(f"--keep-global-symbol={name}" for name in EXPORTS), str(whole), str(output)])
-    whole.unlink()
-    return output
+def combine(run, objects, output, library_symbols, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy",
+            nm="llvm-nm"):
+    """The module object: combine_module against the layer library whose
+    renamed names are library_symbols (scripts/linuxdrm_combine.py
+    library_symbols of the layer object); only vmw_port_* stays global.
+    Returns the output path."""
+    helper = _load("linuxdrm_combine", ROOT / "scripts/linuxdrm_combine.py")
+    return helper.combine_module(run, objects, Path(output), EXPORTS, list(library_symbols), linker, objcopy, nm)

@@ -1,0 +1,65 @@
+{
+  "driver": {
+    "repository": "https://github.com/torvalds/linux",
+    "tag": "v6.12",
+    "license": "GPL-2.0-or-later",
+    "selection": "sound/pci/maestro3.c (complete, unmodified) and LICENSES/preferred/GPL-2.0",
+    "verified": "git blob of sound/pci/maestro3.c checked against the GitHub contents API at ref v6.12 (sha f4d211970d7ec98bb626f1187edc8842c44c13ae, 81367 bytes)"
+  },
+  "firmware": {
+    "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+    "tag": "20241110",
+    "license": "WHENCE entry 'Driver: snd-maestro3': Licence: Unknown (retained verbatim in firmware/WHENCE.maestro3)",
+    "whence_full_sha256": "ee5ecafc17216e7cf787f6464bf77d6ef40a83a4aa145fa8bd58f0b202f596ed",
+    "whence_excerpt": "lines 28-42 of the tag's WHENCE, byte exact",
+    "runtime_images": [
+      "ess/maestro3_assp_kernel.fw",
+      "ess/maestro3_assp_minisrc.fw"
+    ]
+  },
+  "archives": [
+    {
+      "path": "linux-v6.12-maestro3-snapshot.tar.xz",
+      "sha256": "869c80c3ee2ee76dcbe8c926282a1f8ae2961fe9a9654834299789bf090231b2",
+      "kind": "deterministic source selection (tar --sort=name --mtime=@0, owner 0, xz -9e) of upstream/; not the full Linux release tarball"
+    },
+    {
+      "path": "linux-firmware-20241110-maestro3-snapshot.tar.xz",
+      "sha256": "548b4ada0299e90beec976ad7a770222f47a24eaf409c7cc94092985343cefed",
+      "kind": "deterministic selection of firmware/; not the full linux-firmware release"
+    }
+  ],
+  "files": [
+    {
+      "path": "upstream/sound/pci/maestro3.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/maestro3.c",
+      "sha256": "8697b3c165010e17238f397e16b9fc979609a2f7a4f086dcce4041a365317511",
+      "git_blob_sha1": "f4d211970d7ec98bb626f1187edc8842c44c13ae"
+    },
+    {
+      "path": "upstream/LICENSES/preferred/GPL-2.0",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/LICENSES/preferred/GPL-2.0",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+      "git_blob_sha1": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad"
+    },
+    {
+      "path": "firmware/ess/maestro3_assp_kernel.fw",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/ess/maestro3_assp_kernel.fw?h=20241110",
+      "sha256": "ab3eaddf365746e2e148b41993170703cb9e366136ed9f97ffe44dd0826b5699",
+      "git_blob_sha1": "91c714725db7d9b23bfc273d344eb684ac596a90"
+    },
+    {
+      "path": "firmware/ess/maestro3_assp_minisrc.fw",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/ess/maestro3_assp_minisrc.fw?h=20241110",
+      "sha256": "60fc961eeecf8c08113d5a0211209403c411bbd30b08e919d19d4b0851826552",
+      "git_blob_sha1": "5d70e378dbd684eaed8f0c4da7b0e6cf3ae23df2"
+    },
+    {
+      "path": "firmware/WHENCE.maestro3",
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/WHENCE?h=20241110",
+      "sha256": "cf61f10f17c4eaa14d61cb1bd06a15c495590b2fd02ec74d9da4682e12c8510d",
+      "git_blob_sha1": "b411204bcb4abbe3e61f46f64beab2c8eaa1fbca"
+    }
+  ],
+  "retrieved": "2026-11-25"
+}

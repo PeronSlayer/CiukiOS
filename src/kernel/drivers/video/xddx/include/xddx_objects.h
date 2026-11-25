@@ -43,56 +43,12 @@ PictureScreenPtr xddx_picture_screen(ScreenPtr);
 #define GetPictureScreen(s) xddx_picture_screen(s)
 #define REGION_EXTENTS(screen, region) (&(region)->extents)
 
-/* ---- cursorstr.h ---- */
-typedef struct _CursorBits {
-    unsigned char *source, *mask;
-    Bool emptyMask;
-    unsigned short width, height, xhot, yhot;
-    int refcnt;
-#ifdef ARGB_CURSOR
-    CARD32 *argb;
-#endif
-} CursorBits, *CursorBitsPtr;
-struct _CursorStub {
-    CursorBitsPtr bits;
-    unsigned short foreRed, foreGreen, foreBlue, backRed, backGreen, backBlue;
-    int refcnt;
-};
-typedef struct _CursorStub CursorRec;
+/* ---- cursorstr.h: CursorBits and CursorRec live in xddx_dix.h (fx-svga
+ * round 4: one definition with fx-ddxsis) ---- */
 int FreeCursor(pointer pCurs, XID cid); /* dix/cursor.c: drops one reference */
 
-/* ---- dixstruct.h, dix.h, misc.h, Xproto.h: protocol dispatch ---- */
-struct _ClientStub {
-    int index;
-    pointer requestBuffer;
-    Bool swapped;
-    XID errorValue;
-    int sequence;
-    int noClientException;
-    unsigned int req_len;
-};
-typedef struct _ClientStub ClientRec;
-typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
-typedef struct {
-    BYTE type, data1;
-    CARD16 sequenceNumber;
-    CARD32 length, data00, data01, data02, data03, data04, data05;
-} xGenericReply;
-#define X_Reply 1
-#define BadRequest 1
-#define BadWindow 3
-#define BadLength 16
-#define DixGetAttrAccess (1 << 4)
-#define REQUEST(type) type *stuff = (type *)client->requestBuffer
-#define REQUEST_SIZE_MATCH(req) if ((sizeof(req) >> 2) != client->req_len) return (BadLength)
-#define REQUEST_AT_LEAST_SIZE(req) if ((sizeof(req) >> 2) > client->req_len) return (BadLength)
-#define REQUEST_FIXED_SIZE(req, n) \
-    if (((sizeof(req) >> 2) > client->req_len) || (((sizeof(req) + (n) + 3) >> 2) != client->req_len)) return (BadLength)
-#define swapl(x, n) { \
-    n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[3]; ((char *)(x))[3] = n; \
-    n = ((char *)(x))[1]; ((char *)(x))[1] = ((char *)(x))[2]; ((char *)(x))[2] = n; }
-#define swaps(x, n) { n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[1]; ((char *)(x))[1] = n; }
-int WriteToClient(ClientPtr, int count, char *buf);
+/* ---- dixstruct.h, dix.h, misc.h, Xproto.h: ClientRec, xReq, xGenericReply,
+ * the REQUEST macros, swapl/swaps and WriteToClient live in xddx_dix.h ---- */
 /* misc.h:215-225 */
 void SwapShorts(short *list, unsigned long count);
 #define LengthRestS(stuff) ((client->req_len << 1) - (sizeof(*stuff) >> 1))

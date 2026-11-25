@@ -546,6 +546,82 @@ class SessionTests(Base):
         self.assertEqual(row['focus'], {'dos_box': True, 'record': VM_LINES[1]})
         self.assertIn('[dos-calibrate] vm=1 gen=7 frame=2 end', (session.output / (row['base'] + '.log')).read_text())
 
+    def test_fullscreen_prompt_changes_at_both_edges_settle_in_replay_and_exploration(self):
+        # fx-cxdosinst: C: at the first/last DOS prompt row changes only
+        # pixels the desktop pacing crop removes. Replay the real action
+        # shape with fresh idle records, no optional text records.
+        for replay in (False, True):
+            for y in (3, 387):
+                with self.subTest(replay=replay, y=y):
+                    value = short_steps()
+                    step = value['steps'][1]
+                    step.update(actions=[{'text': 'C:'}, {'keys': ['ret']}],
+                                settle={'kind': 'idle', 'seconds': 3, 'timeout': 12, 'changed': True})
+                    session, qmp = self.session(value, on_key={
+                        'ret#1': VM_LINES + ['[dosvm] fullscreen=1 vm=1 generation=7 mode=3']})
+                    if replay:
+                        shutil.rmtree(session.output)
+                        case = cal.bootstrap(value['title'])
+                        case['dos_install'] = {'title': value['title'], 'steps_identity': cal.steps_identity(value),
+                                               'steps': value['steps']}
+                        session = cal.InstallSession(case, 'abcd1234', self.root, self.catalog,
+                                                     read_ppm=runner.read_ppm)
+                        session.output.mkdir(exist_ok=True); session.prepared = True
+                        qmp.parser = session.parser
+                    before = ppm((0, 0, 0), 640, 400)
+                    pixels = bytearray(640 * 400 * 3)
+                    offset = (y * 640 + 10) * 3
+                    pixels[offset:offset + 3] = b'\xff\xff\xff'
+                    after = b'P6\n640 400\n255\n' + pixels
+                    original = qmp.command
+
+                    def command(name, arguments=None):
+                        if name == 'screendump' and session.phase != 'boot':
+                            qmp.frames = [after if session.index >= 1 else before]; qmp.shots = 0
+                        return original(name, arguments)
+
+                    qmp.command = command
+                    perf = '[dosvm] perf vm=1 gen=7 exits=6 busy_pm=1 idle_2f=0 idle_28=48 idle_16=0 idle_hlt=0'
+                    lines = [(0, 'L:CPU signature=1'), (0.1, 'SELECT_READY')]
+                    lines += [(t, perf) for t in range(1, 120)]
+                    drive(session, qmp, until=120, lines=lines)
+                    try:
+                        self.assertTrue(session.done, session.failed or session.pending())
+                        self.assertEqual(session.rows[1]['result'], 'idle')
+                        self.assertEqual(session.rows[1]['text_source'], 'unavailable')
+                        self.assertLess(session.rows[1]['elapsed'], 12)
+                    finally:
+                        shutil.rmtree(session.output)
+
+    def test_frame_crop_follows_only_our_vm_and_generation_and_returns_to_window(self):
+        session, qmp = self.session(short_steps())
+        session.vm = (1, 7)
+        before = ppm((0, 0, 0), 640, 400)
+        pixels = bytearray(640 * 400 * 3); pixels[0:3] = b'\xff\xff\xff'
+        after = b'P6\n640 400\n255\n' + pixels
+
+        def frames_differ():
+            qmp.frames = [before, after]; qmp.shots = 0
+            return session._frame(qmp) != session._frame(qmp)
+
+        self.assertFalse(frames_differ())  # desktop bars excluded in a window
+        for line in ('[dosvm] fullscreen=1 vm=2 generation=7 mode=3',
+                     '[dosvm] fullscreen=1 vm=1 generation=8 mode=3'):
+            session.parser.feed(line.encode() + b'\n')
+        session._observe()
+        self.assertFalse(frames_differ())
+        session.parser.feed(b'[dosvm] fullscreen=1 vm=1 generation=7 mode=3\n')
+        session._observe()
+        self.assertTrue(frames_differ())
+        session.parser.feed(b'[dosvm] fullscreen=0 vm=1 generation=7 result=0 suspended=0\n')
+        session._observe()
+        self.assertFalse(frames_differ())
+        # Same number of black cropped pixels, different display geometry.
+        qmp.frames = [before, ppm((0, 0, 0), 320, 736)]; qmp.shots = 0
+        self.assertNotEqual(session._frame(qmp), session._frame(qmp))  # geometry is part of a state
+        with patch.object(session.boot, '_pace_frame', return_value=None):
+            self.assertIsNone(session._frame(qmp))  # an unreadable picture never proves a change
+
     def test_a_stopped_dos_vm_ends_the_exploration_and_leaves_steps_not_run(self):
         value = short_steps()
         stop = ['[dosvm] lifecycle stage=stop vm=1 generation=7 reason=3 vector=13 eip=00001234']

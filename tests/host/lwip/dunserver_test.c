@@ -8,6 +8,10 @@
  * caller name, 169.254.55.1/.2, a TCP session to the server, monitoring
  * again after the caller hangs up, Disconnect User, a refused password that
  * keeps the server monitoring, and No caller access ending it normally.
+ * fx-pppqual round 2: the server role's user field is its computer name
+ * (1-15 characters 0x21-0x7e, refused otherwise), and the status shows
+ * monitoring as soon as the caller's Terminate-Request arrives, before the
+ * hang-up that follows LCP's Stopping timer.
  * Run through tests/host/lwip/dunserver_run.py with nice -n 19.
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
@@ -117,8 +121,12 @@ static int server(const char *password,uint32_t flags,int scenario)
     control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|CIUKI_DUN_CABLE_HOST,"",password,-EINVAL);
     control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|CIUKI_DUN_DEFAULT_ROUTE,"",password,-EINVAL);
     control(CIUKI_DUN_DISCONNECT,CIUKI_DUN_CALLER,"","",-EINVAL);
-    control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|flags,"",password,0);
+    control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|flags,"ABCDEFGHIJKLMNOP",password,-EINVAL);  /* 16 characters */
+    control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|flags,"DUN HOST",password,-EINVAL);
+    control(CIUKI_DUN_CONNECT,CIUKI_DUN_CABLE_HOST,"\tHOST",password,-EINVAL);
+    control(CIUKI_DUN_CONNECT,CIUKI_DUN_ANSWER|flags,scenario==1 ? "" : "DUNHOST",password,0);
     struct ciuki_dialup r=get();assert(r.state==CIUKI_DUN_DIALING && (r.flags&CIUKI_DUN_ANSWER));
+    assert(!strcmp(r.user,scenario==1 ? "" : "DUNHOST"));
     if(scenario==1) {
         /* The caller's password is refused: the server keeps monitoring. */
         uint64_t end=cu_now()+30000;
@@ -145,13 +153,19 @@ static int server(const char *password,uint32_t flags,int scenario)
             for(unsigned i=0;i<sizeof(blob);i++)assert(blob[i]==bulk_byte(i+7));
         }
         if(call==0) {
-            /* The caller hangs up: monitoring again (DIALING, no address). */
+            /* The caller hangs up: monitoring again (DIALING, no address)
+             * at the Terminate-Request, before the hang-up (DTR drop) at
+             * the end of LCP's Stopping timer. */
             netconn_close(client);netconn_delete(client);
+            r=wait_for(CIUKI_DUN_DIALING,0,20000);assert(!r.error && dtr_drops==0 && lease);
+            uint64_t end=cu_now()+20000;while(cu_now()<end && dtr_drops==0)cu_sleep(5);
             r=wait_for(CIUKI_DUN_DIALING,0,20000);assert(!r.error && dtr_drops==1 && lease);
         } else {
             /* Disconnect User: this call ends, the server keeps answering. */
             cu_sleep(300);
             control(CIUKI_DUN_DISCONNECT,CIUKI_DUN_CALLER,"","",0);
+            r=wait_for(CIUKI_DUN_DIALING,0,20000);assert(!r.error);
+            uint64_t end=cu_now()+20000;while(cu_now()<end && dtr_drops<2)cu_sleep(5);
             r=wait_for(CIUKI_DUN_DIALING,0,20000);assert(!r.error && dtr_drops==2);
             netconn_close(client);netconn_delete(client);
         }
@@ -160,7 +174,7 @@ static int server(const char *password,uint32_t flags,int scenario)
     control(CIUKI_DUN_DISCONNECT,0,"","",0);
     r=wait_for(CIUKI_DUN_OFFLINE,-1,20000);assert(!r.error && !lease && !owner.refs);
     netconn_delete(service);
-    printf("PASS dial-up server: RING/ATA/CONNECT, PPP server 169.254.55.1/.2, any caller name, TCP session, caller hang-up, Disconnect User, No caller access\n");
+    printf("PASS dial-up server: computer name, RING/ATA/CONNECT, PPP server 169.254.55.1/.2, any caller name, TCP session, caller hang-up (monitoring before the hang-up), Disconnect User, No caller access\n");
     return 0;
 }
 static int caller(const char *password,int scenario)

@@ -72,8 +72,15 @@ uint8_t vmsvga_io_in8(uint16_t);
 void vmsvga_io_out8(uint16_t, uint8_t);
 uint32_t vmsvga_io_in32(uint16_t);
 void vmsvga_io_out32(uint16_t, uint32_t);
-struct vmsvga_vmwgfx_counts { uint32_t index_selects, value_reads, value_writes, refused; };
+struct vmsvga_vmwgfx_counts { uint32_t index_selects, value_reads, value_writes, refused, master_enabled, master_refused; };
+/* fx-svga round 4: one record per user of the services (the preflight, then
+ * the module the 3D owner binds), so the counts never outlive their user. */
+struct vmsvga_vmwgfx_port {
+    struct vmsvga_ports *ports;
+    uint8_t bus, slot, function;
+    struct vmsvga_vmwgfx_counts counts;
+};
 struct vmw_port_io;
-struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_ports *, struct vmsvga_vmwgfx_counts *);
+struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_vmwgfx_port *);
 extern const struct display_driver vmwaresvga_driver;
 #endif

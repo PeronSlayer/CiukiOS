@@ -15,6 +15,9 @@ void *crystal_model_map(uint32_t,uint32_t,bool);
 void crystal_model_revoke(void *,uint32_t);
 int crystal_model_pin(struct mm_pin *);
 int crystal_model_unpin(struct mm_pin *,uint32_t);
+void maestro3_model_test(void);
+int maestro3_model_pin(struct mm_pin *);
+int maestro3_model_unpin(struct mm_pin *,uint32_t);
 static unsigned display_exit_calls;
 static uint32_t display_exit_pid;
 void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
@@ -1775,6 +1778,7 @@ static void test_persistence(void)
 int mm_pin(struct mm_pin *pin)
 {
     if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_pin(pin);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_pin(pin);
@@ -1783,6 +1787,7 @@ int mm_pin(struct mm_pin *pin)
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
     if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_unpin(pin,generation);
@@ -2043,6 +2048,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
     test_transient_transport();
@@ -2060,6 +2066,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_emu10k1_public();
     test_multiple_audio_devices();
     crystal_model_test();
+    maestro3_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}

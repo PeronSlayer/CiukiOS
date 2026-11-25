@@ -39,6 +39,19 @@ static void open_about(void *host)
     if (sysreq_launch(&m->window,&m->about_serial,"about")<0)
         du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("The About CiukiOS window could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
 }
+/* fx-testerlogs: Help > Collect logs for CiukiOS (DESK_LAUNCH "hwreport" "--collect"). */
+static void open_collect(void *host)
+{
+    struct help_main *m=host;
+    static const char program[]="hwreport", argument[]="--collect";
+    const size_t n=sizeof(program)-1, k=sizeof(argument)-1;
+    struct ciuki_message msg;
+    desk_message(&msg,DESK_LAUNCH,(unsigned)(12+n+4+k));
+    desk_put32(msg.data+4,0x434c4f47u); desk_put32(msg.data+8,(uint32_t)n); memcpy(msg.data+12,program,n);
+    desk_put32(msg.data+12+n,(uint32_t)k); memcpy(msg.data+16+n,argument,k);
+    if (du_window_queue(&m->window,&msg))
+        du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("Collect logs for CiukiOS could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
+}
 static void quit(void *host) { du_window_close(&((struct help_main *)host)->window); }
 static void print_request(void *host,const char *title,const char *text,size_t length)
 {
@@ -183,7 +196,7 @@ int main(int argc, char **argv)
     }
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     m->app.quit = quit; m->app.host = m; m->app.reopen_back=reopen_back;
-    m->app.printing=print_request; m->app.about=open_about; m->app.reload_current=reload_current; m->ui.event=print_event;
+    m->app.printing=print_request; m->app.about=open_about; m->app.collect=open_collect; m->app.reload_current=reload_current; m->ui.event=print_event;
     if (!test) m->app.external_open=external_open;
     m->window.message=message; m->window.user=m;
     if (path) {
