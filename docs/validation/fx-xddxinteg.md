@@ -501,3 +501,168 @@ the lane report `build/codex/fx-xddxinteg-report.md`, section "Round 3"; logs
   (`vmwaresvga`, `linuxdrm` missing from the test's family list; the test is
   identical to 3efaf07f8). Round 2's second failure there (`config.flip`) is
   fixed by the integration.
+
+## Round 4 (2026-11-25): CIRRUS.CKM is the X.Org Cirrus DDX
+
+`wt/beta-img53L` at 9372c8d2f (fx-kmod K1, fx-nv30 round 10, fx-cdfit, the SF3
+decoder fix and the Wine manifest hashes over 3efaf07f8) was merged into
+`wt/xddxinteg` as 4d9e83990. The lead's round-4 directive settles round 3's
+decision 1 by the accepted kernel-module contract (KM1, KM17): the DDX port
+lives inside its family module, so `CIRRUS.CKM` is built from the
+xf86-video-cirrus 1.5.3 DDX instead of the native `cirrus/engine.c`. Design
+text: [kernel-modules.md](../design/kernel-modules.md) section 11,
+[cirrus-ddx-port.md](../design/cirrus-ddx-port.md) "Loadable module
+CIRRUS.CKM", [xddx.md](../design/xddx.md) "A DDX port inside a loadable module".
+
+### Sources (round 4)
+
+- xf86-video-cirrus 1.5.3 (pinned release, `third_party/xf86-video-cirrus-1.5.3/upstream`):
+  `src/lg_driver.c` 492-499 (the GD5465 decodes the frame buffer in BAR 0 and
+  its registers in BAR 1, the other Laguna chips the reverse), 512-515 (the
+  frame buffer base from that BAR); `src/cir_pcirename.h` 162-165 (the Laguna
+  IDs 0x00d0, 0x00d4, 0x00d5, 0x00d6).
+- `docs/design/kernel-modules.md` KM1 (scope: DDX port in the family module),
+  KM2 (sections, relocations, one global), KM3 (descriptor, `init`/`exit`
+  rules, the `driver_data` analogue), KM4 (markers, the reviewed mutable data
+  list), KM7/KM8 (manifest, stubs and `owns()` before the load), KM9 step 11
+  and 15.1 (declarations, behavioural verify), KM10.4-10.7 (unbind, release,
+  hand-back, retained references), KM14 (build), KM17 (sizes, boot-map gate).
+- Linux v6.12 `include/linux/mod_devicetable.h` (`struct pci_device_id`,
+  `driver_data`) for the per-record datum; `drivers/video/fbdev/cirrusfb.c`
+  (the module's ID table) as K1 cited it.
+- CiukiOS `core/vmm.c` (the MMIO region 0xF8000000-0xFF800000 and its bump
+  allocator) and `core/display.c` `apply` (desktop modes through the video
+  BIOS only).
+
+### Conflicts and resolutions
+
+`git merge-tree --write-tree --name-only 0ec7c29e9 9372c8d2f`: 2 files.
+
+| File | Resolution |
+| --- | --- |
+| `tests/host/cirrus_driver_test.c` | Round 1's DDX owner test (the integration's hunks were against the native test) with fx-kmod's stub flow: a manifest fake with module.c's thirteen IDs and their framebuffer BARs, `kmod_enter`/`kmod_leave`, and the stub committed to the real provider before `start`. New scenarios: `stub_bar` (a Laguna GD5464 nominated through BAR 1; the frame in the wrong BAR nominates nothing), `module_exit` (windows given back once, only after the stop settled; the next load reserves again); `hang` asserts the failed stop is not transient. |
+| `tests/host/cirrus_presenter_test.c` (modify/delete) | Kept deleted: it is the native engine's presenter test (round 1 replaced the engine). The integration's change in it was the K1 marker-worker load through a fake loader, which `kmod_display_test.c` covers for the display class. |
+
+Auto-merged but not buildable as merged, fixed in the merge: `scripts/build_kernel.py`
+`MODULES` named the deleted `cirrus/engine.c`, and `cirrus/ddx.c` plus the
+port object would have stayed in `VMM.ELF` while `driver.c` moved to the
+module.
+
+### What changed (one module, the DDX inside)
+
+- **Recipe.** `MODULES` CIRRUS.CKM = `cirrus/driver.c`, `cirrus/ddx.c`,
+  `cirrus/module.c` and `recipes: drivers/video/cirrus/build.py`.
+  `module_port_object` builds the recipe exactly as the kernel loop builds a
+  built-in port; the kernel loop skips module recipes (`MODULE_RECIPES`).
+- **Manifest.** `module.c` declares the DDX provider: id `cirrus`, name
+  `Cirrus Logic GD54xx (X.Org DDX)`, `accel.cfg`, provider BAR 0, no 3D mask,
+  the thirteen IDs of `matches[]` in order. The three Laguna records
+  (`CKM_PCI_ID_BAR`) name BAR 1. That byte is the first reserved byte of
+  `ckm_meta_device`/`kmod_manifest_device` (sizes and manifest version
+  unchanged; 0 = the provider's BAR). The build accepts it on display PCI
+  records only (at most BAR 5). The registry stub's `owns()` reads it, and the
+  display class `verify` (KM9 step 15.1) refuses a load whose
+  `framebuffer_bar_for` disagrees (`meta field=framebuffer_bar`).
+- **Exports.** 17 imports the native module did not have: `__divdi3`,
+  `memcmp`, `memmove`, `strlen` (already exported), and the newly marked
+  `pci_count`, `pci_get`, `udelay`, `kpreempt_point`, `vmm_reserve_mmio`,
+  `vmm_replace_mmio`, `vmm_replace_framebuffer`, `vmm_revoke_mmio`,
+  `vmm_cache_alias_ok`, `vmm_release_mmio`, `dos_video_hardware_mode`,
+  `dos_video_firmware_mode`, and `g_boot` (reviewed mutable data, read only).
+- **Unload.** `vmm_release_mmio` returns a reserved window (the top one to the
+  bump pointer, the others to a 32-entry reuse table); `cirrus_module_exit`
+  releases the three windows once no alias is live.
+- **Hand-back.** No code change: the ladder sets desktop modes through the
+  video BIOS, the DDX `stop` (LeaveVT, alias revocation, claim release)
+  settles with 0, `-EIO` or `-ETIMEDOUT`, and the DDX has no `display_reset`,
+  as the native provider had none.
+- **Inherited fix.** `test_kmod_build.py`
+  `test_update_agent_applies_ckm_at_restart` wrote into its output folder
+  before any test had created it; it failed on a clean tree (it passed on
+  trees where an earlier run had left the folder).
+
+### Measurements (round 4)
+
+| Item | Value |
+| --- | --- |
+| `CIRRUS.CKM` (this source state) | 324,800 bytes; RO 252,056 bytes / 62 pages; RW 7,808 bytes / 2 pages; 53 imports; 6,103 relocations; band guard 62/1,024 |
+| Native `CIRRUS.CKM` (K1 record) | 20,800 bytes; 3 + 1 pages; 39 imports; 411 relocations |
+| Private xddx server copy inside the Cirrus port | about 196.7 KB of the port's 238.7 KB of objects (`xserver`, `monitor`, `server`, `ddc`, `softfloat`, `vgaHW`, regions, ...) |
+| Private kernel link of 9372c8d2f (integration head alone, `build_kernel.py --out`) | passes: `__kernel_end` physical 0x00c61000, boot-map headroom 2,711,552 bytes |
+| Private kernel link of the merged tree (`build_kernel.py --out`) | compiles and links (`--no-undefined`, the KM14 weak-reference and scanner checks, the module stage), then **fails the boot-map guard**: `__kernel_end` physical 0x00dfe000, headroom 1,019,904 bytes, required 2,097,152; the `.kmod_manifest` read-back after the guard was not reached |
+
+The 1,691,648 bytes of growth over the integration come from this lane's
+rounds 1-3, not from round 4 (which takes the 237,881-byte Cirrus port out
+of the image). Linked contributions, measured per object between the two
+private builds: the four new built-in DDX ports, trident 337,944, matrox
+315,190, rage128 247,997 and riva128 230,147 bytes (1,131,278 together); and
+the unified server inside the five ports the integration already linked,
+tdfx +120,936, vmwaresvga +120,886, mach64 +120,872, s3virge +120,770 and
+sis +111,171 bytes, because every port now carries the shared services one of
+the drivers needs. Round 2's one libm removed `sisddx_math.o` (15,293) and
+round 1 `trident_engine.o` (3,309). The kernel build has no section garbage
+collection, so each port links its whole private server.
+
+Rounds 1-3 never ran a full kernel link (their evidence was the i686 object
+compiles); this is the first measurement of the integrated image size.
+
+### Verification (round 4)
+
+Host evidence on 4d9e83990 (the merge) and 98119d0e7 (the inherited fixture
+fixes). Exact commands and exit codes: the lane report
+`build/codex/fx-xddxinteg-report.md`, section "Round 4"; logs
+`build/codex/xddxinteg-logs/r4a-*.log`, `r4-*.log` and `r4/`.
+
+- fx-kmod K1 suites with the DDX inside the module: `host_kmod_tests.sh`
+  24 groups, 0 failed (load, unload, hand-back, registry stubs, Device
+  Manager, attempt store, build); `test_kmod_build.py` 69 tests OK, including
+  the loader's own check/imports/place/validate on the real module.c's
+  `CIRRUS.CKM` (`RealModuleStage`) and on the fixture stage
+  (`LoaderAgreement`), and the per-device BAR records;
+  `test_kmod_exports.py` 37 tests OK (the 53 imports exported, `g_boot`
+  reviewed).
+- `kmod_display_test.c`: the per-device BAR (stub nomination, verify field
+  `framebuffer_bar`) and the CIRRUS.CKM declarations against the DDX
+  `driver.c` pass. `cirrus_driver_test.c` (`test_cirrus.py`): 14 scenarios
+  including `stub_bar`, `module_exit` and the non-transient `hang` stop.
+  `mtrr_test.c` (production `vmm.c`): window release, reuse, the ignored
+  invalid/repeated releases and 32 load/unload cycles without growth.
+  `ledger_test` (normal, strict), `kernel_pde_test`: exit 0.
+- Round 3's 36 suites plus `test_kmod_exports`, `test_kmod_build`,
+  `test_display_driver_names`, `test_display_fallback`,
+  `test_display_commands`, `test_accellost`, `test_dri1_irq`,
+  `test_presenter_display` (44, one at a time): 39 exit 0 at first. Four failed
+  on the merge commit and fail identically on 9372c8d2f
+  (`test_riva128`, `test_unichrome`, `test_mach64_ddx`, `record_scope_test`:
+  fx-kmod K1's `char[32]` reason copy, its file-scope `recorded` in
+  `registry.c`, and `probes/kmod_probe.c` missing from the probe ownership
+  list); they pass after 98119d0e7 (fixtures only). `test_presenter_display`
+  fails only on `test_window_present_families` (`vmwaresvga`, `linuxdrm`),
+  as in round 3, with the test identical to the integration.
+- Kernel i686 rules: `ddx_i686_r2.py` (14 ports, 4 KiB frame limit, no
+  FPU/SIMD, only allowed undefined symbols) and `mainlist_i686.py`: exit 0.
+  The private kernel link compiled every kernel unit and module unit with the
+  canonical rules (above).
+- `gen_api_reference.py --check`, `host_abi_tests.sh`: exit 0 (no
+  `abi.h` or public SDK header changed).
+- `native_layout_inventory.py --check-classes`: exit 1, 83 unclassified and
+  40 stale entries; the same command on 9372c8d2f (an extraction with its own
+  index) gives the same 83/40. Inherited (fx-cdfit, fx-nv30).
+- `host_kernel_tests.sh`: exit 1 after 75 s: `bootmap2` PASS, `native-layout`
+  FAIL (inherited, above), then the stop under `set -e` at
+  `audioroute_ids.inc`, which neither 9372c8d2f nor 3c16a9508 tracks, as in
+  rounds 2 and 3.
+- Loss checks over the true merge base 3efaf07f8, both sides: the
+  integration side reports only the intended rewrites (`cirrus/module.c`'s
+  native declarations, the native `cirrus_driver_test.c` hunks, the deleted
+  native presenter test); the round-3 side reports nothing. The lead's
+  `lost-lines.py HEAD 9372c8d2f`: nothing.
+
+### Integration head moved during the round
+
+At the end of the round `wt/beta-img53L` is 3c16a9508 (fx-i915 rounds 1-9
+merged after 9372c8d2f). `git merge-tree --write-tree --name-only
+98119d0e7 3c16a9508` reports no textual conflict. It is not merged here: the
+directive names the head with fx-kmod K1, fx-nv30 round 10 and fx-cdfit, and
+the boot-map result above decides how the integration proceeds.
+
