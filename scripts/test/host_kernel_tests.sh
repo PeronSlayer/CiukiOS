@@ -237,6 +237,8 @@ python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+# fx-svga round 1: the Linux 6.1.100 vmwgfx transport port against the SVGA II model.
+python3 -B "$root/tests/host/test_vmwgfx_port.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py

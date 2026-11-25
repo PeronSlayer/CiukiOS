@@ -463,3 +463,325 @@ results. A short Q1 recheck cannot establish an unmeasured full-size target.
 The host owner fixtures cover deferred execution, stale queued work and
 restored budget refusal; backend models remain host evidence, not silicon
 qualification. See [research and validation](../validation/f7-bgqual.md).
+
+
+## fx-svga: complete upstream stack (2026-11-25)
+
+Written 2026-11-25 (`date` checked: 00:50–01:46 CET) for directive
+[fx-svga](../directives/fx-svga.md), lane 11 of the hardware matrix
+(`build/codex/cxhwmatrix-report.md`, row "VMware SVGA II / SVGA3D", table
+"Exact graphics upstream inputs", lane `fx-svga-gallium`). Owner decision
+2026-11-25 00:30 (complete upstream Mesa driver + complete Linux DRM module +
+X.Org DDX, CiukiOS writes only platform glue) reverses D1 of 2026-11-22 for
+this family. This section is the contract of the replacement; sections 1–13
+and the f7-bgqual amendment above stay the record of the direct VGPU9
+backend (f7-31), which remains the production path until the replacement is
+admitted (round plan below). Nothing in this section is hypervisor evidence.
+
+### S1. Pinned inputs (verified 2026-11-25)
+
+| Input | Archive and SHA-256 | Verification | Imported as |
+| --- | --- | --- | --- |
+| Linux stable 6.1.100 | [linux-6.1.100.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz) `b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9` | same digest in kernel.org's signed [sha256sums.asc](https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc); every vendored file `cmp`-identical to the archive member | `third_party/linux-vmwgfx-6.1.100/` (104 files: the whole `drivers/gpu/drm/vmwgfx/` incl. `device_include/`, UAPI `vmwgfx_drm.h`/`drm.h`/`drm_mode.h`, the DRM/TTM/rbtree/dma-fence/dma-resv/iosys-map headers of the compile closure, `drm_mm.c`, `dma-fence.c`, `lib/rbtree.c`, COPYING, LICENSES) |
+| Mesa 21.3.9 (MG21) | [mesa-21.3.9.tar.xz](https://archive.mesa3d.org/older-versions/21.x/mesa-21.3.9.tar.xz) `91fe6f20339884e37a7c47bfba42fb1cd397512c9ed5ad423de369f047cd8b5c` | digest published in the [21.3.9 release notes](https://docs.mesa3d.org/relnotes/21.3.9.html); the lead's cached archive (`build/downloads/batch2/`) has it | `third_party/mesa-21.3.9-svga/` (133 files: `src/gallium/drivers/svga/` and `src/gallium/winsys/svga/` complete, `docs/drivers/svga3d.rst`, `docs/license.rst`), original paths so it merges into the shared MG21 tree of fx-gpuplat by a move |
+| xf86-video-vmware 13.4.0 | [xf86-video-vmware-13.4.0.tar.xz](https://www.x.org/releases/individual/driver/xf86-video-vmware-13.4.0.tar.xz) `aed31ee5ed5ecc6e2226705383e7ad06f7602c1376a295305f376b17af3eb81a` | refetched from x.org, identical to the cached copy (`build/downloads/f7-sources/xorg/`); detached `.sig` published alongside | `third_party/xf86-video-vmware-13.4.0/upstream/` (complete archive, 89 files) |
+| QEMU v11.0.0 `hw/display/vmware_vga.c` | [raw](https://raw.githubusercontent.com/qemu/qemu/v11.0.0/hw/display/vmware_vga.c) `486f6cc9159f5a3fc43b5bda8e4480897e042a0d9c21eb35854e632e173efceb` | behaviour reference only (not imported) | — |
+| VirtualBox `b6bea72` `DevVGA-SVGA.cpp` | [raw](https://raw.githubusercontent.com/VirtualBox/virtualbox/b6bea72111fcff48f31c57c9f66365b1d3301bb9/src/VBox/Devices/Graphics/DevVGA-SVGA.cpp) `61aac563fa517843a6438e47cc4fc08fe74a5b95597235280d0018e6c98a0c6d` | same digest as section 1's pin; behaviour reference only | — |
+
+v6.1 versus v6.1.100: `vmwgfx_cmd.c`, `vmwgfx_cmdbuf.c`, `vmwgfx_irq.c` and
+`vmwgfx_devcaps.c` are byte-identical (so section 1's v6.1 citations of them
+hold); `vmwgfx_fence.c`, `ttm_object.c`, `vmwgfx_drv.[ch]`, `vmwgfx_bo.c`,
+`vmwgfx_execbuf.c`, `vmwgfx_kms.[ch]`, the display units, `vmwgfx_surface.c`,
+`vmwgfx_resource.c` and `vmwgfx_validation.[ch]` changed; `vmwgfx_fb.c` and
+`vmwgfx_hashtab.[ch]` are gone in 6.1.100 (fbdev via the generic helper,
+`linux/hashtable.h`). The pin is 6.1.100 throughout.
+
+### S2. Component map of the complete stack
+
+```
+application (OpenGL / WGL, later Direct3D through wined3d)
+  -> Mesa st/mesa + Gallium core (MG21, fx-gpuplat 7.1)
+  -> Gallium "svga" pipe driver           third_party/mesa-21.3.9-svga/src/gallium/drivers/svga
+  -> "svga/drm" winsys (vmw_screen_ioctl.c: DRM_VMW_* ioctls through libdrm)
+  -> libdrm personality (fx-gpuplat 7.4) -> /dev/dri/card0 DEVCTL W32_RENDER3D, CIUKI_R3D_DRM CONTROL_REF
+  -> linuxdrm ioctl dispatch (fx-gpuplat 4.2) -> vmwgfx_drv.c vmw_ioctls[] (Linux 6.1.100, unchanged)
+  -> vmwgfx core: execbuf verifier, resources (contexts, surfaces, shaders, cotables), TTM BOs,
+     GMR/MOB managers, fences, FIFO / command buffers        third_party/linux-vmwgfx-6.1.100
+  -> SVGA II device (I/O BAR0 index/value/IRQ status, BAR1 VRAM, BAR2 FIFO; guest memory by GMR2/MOB
+     and command buffers by physical address)
+2D: xf86-video-vmware 13.4.0 on src/kernel/drivers/video/xddx (server ABI 1.7.7):
+     vmware_bootstrap.c tries the vmwgfx path (needs the kernel module's KMS, libdrm >= 2.4.38 and
+     xatracker >= 0.4.0, i.e. Mesa's Gallium "xa" frontend) and falls back to the legacy FIFO path
+     (src/vmware.c, vmwlegacy_hookup) -- configure.ac:115-153, vmware_bootstrap.c:232-258.
+```
+
+The family identity stays `15ad:0405` (SVGA II, I/O-port registers); SVGA3
+(`15ad:0406`, MMIO registers) is outside the hardware baseline and refused
+by the port's preflight (`pci_resources`).
+
+### S3. Device ownership (one display owner, one FIFO user)
+
+The SVGA FIFO has exactly one producer at a time. Today that is the native 2D
+engine (`vmwaresvga/engine.c`): a synchronous user that enables the FIFO
+(`CONFIG_DONE=1`) only around each packet and disables it again, so the
+host's framebuffer tracing shows the presenter's CPU writes (section "Implementation
+decisions" of [vmware-svga.md](vmware-svga.md)). vmwgfx instead owns the
+device for its whole lifetime: `vmw_device_init` saves ENABLE/CONFIG_DONE/
+TRACES, writes `ENABLE|HIDE`, sets TRACES to 0 whenever commands are
+supported (`uses_fb_traces = !vmw_cmd_supported() && SVGA_CAP_TRACES`,
+`vmwgfx_drv.c:430-457`), creates the FIFO with `CONFIG_DONE=1` and keeps it
+on until `vmw_device_fini` restores the saved values (`:459-482`).
+
+Contract for the handover (implemented by the owner integration round, not
+round 1): the 2D owner stops its engine (drain proof, FIFO disabled, cursor
+hidden) inside the presenter, then calls `vmw_port_create`; from then on the
+port is the only FIFO user and the 2D owner's fill/copy/cursor hooks route
+through the port's transport (`vmw_port_submit`) or are switched off. On
+`vmw_port_destroy` (mode change, DOS entry, quarantine) the saved register
+values come back and the 2D engine re-initialises its FIFO exactly as at
+boot (`vmsvga_engine_init` writes MIN/MAX/NEXT/STOP itself). With TRACES off
+the host no longer scans the framebuffer by itself: presentation needs
+`SVGA_CMD_UPDATE` for damaged rectangles (the legacy display unit's dirty
+path in `vmwgfx_ldu.c`, or the DDX legacy path's `vmwareSendSVGACmdUpdate`)
+or screen-object blits. Which of the two serves CiukiOS's presenter is
+decision S11.2. The port reproduces the Linux legacy-unit sequence after
+`vmw_device_init` (`__vmw_svga_enable`, `:1318-1331`: ENABLE without HIDE
+because the VRAM manager is in use by the scanout) when the owner's
+framebuffer lives in VRAM (`vmw_port_config.scanout_in_vram`).
+
+### S4. Round 1: the vmwgfx transport port
+
+Location `src/kernel/drivers/video/vmwaresvga/vmwgfx/` (recipe `build.py`,
+seam `vmw_port.h`). Compiled **unchanged** from the import:
+`vmwgfx_cmd.c` (FIFO create/reserve/commit/bounce/ping, fences, 3D support
+test), `vmwgfx_cmdbuf.c` (command-buffer manager: DMA pool, inline headers,
+contexts, submission, completion, error recovery, preemption),
+`vmwgfx_irq.c` (top half/thread, waiter masks, seqno and fallback waits),
+`vmwgfx_fence.c` (fence manager on `dma_fence`, goal interrupts, user fence
+objects), `vmwgfx_devcaps.c`, `ttm_object.c`, and the DRM core
+`drm_mm.c`, `drivers/dma-buf/dma-fence.c`, `lib/rbtree.c`. The vendored
+upstream headers are used as they are; `include/` holds the Linux service
+headers (`ciuki_vmwgfx_linux.h` plus one-line `linux/`, `asm/`, `trace/`
+headers), searched before the vendored trees, which are system directories
+so the glue keeps the kernel's `-Wall -Wextra -Werror`.
+
+Glue (every difference from upstream is listed in
+`third_party/linux-vmwgfx-6.1.100/PATCHES.md`):
+
+- `device.c`: read-only preflight; the steps of `vmw_driver_load`,
+  `vmw_request_device`, `vmw_device_init`, `vmw_device_fini`,
+  `vmw_release_device_*`, `vmw_write_driver_id` and `__vmw_svga_enable`
+  that are `static` in `vmwgfx_drv.c` are reproduced in upstream order with
+  their line numbers, until a later round compiles `vmwgfx_drv.c` itself;
+  the display-unit choice `vmw_kms_init` would make (`vmwgfx_kms.c:1998-2003`
+  with the predicates of `vmwgfx_stdu.c:1900-1905` and
+  `vmwgfx_scrn.c:930-936`) is computed for `vmw_supports_3d`.
+- `port.c`: the Linux services (log, 64-bit division, heap, coherent DMA
+  memory and `dma_pool` with `mm/dmapool.c` semantics, idr, SVGA port I/O
+  bounded to the claimed 16-port BAR, time, wait/wake with the Linux sleep
+  protocol, deferred work, IRQ registration and delivery, dma-buf refusals).
+- `pending.c`: refusal stubs (`-ENOSYS`, counted, logged once) for symbols of
+  units later rounds compile (TTM `ttm_bo_kmap/kunmap/put`,
+  `vmw_bo_create_kernel`, `vmw_mob_placement`, `vmw_execbuf_*`, DRM event
+  queue), plus a copy of upstream `vmw_cmd_describe`
+  (`vmwgfx_execbuf.c:3609-3651`) because command-buffer error recovery must
+  skip exactly the failing command; only its debug-name lookup differs.
+
+Execution model (the nouveau port's, `docs/validation/fx-mesanv.md`, also
+fx-gpuplat 4.5/4.7): one port operation at a time under the render3d
+reservation; locks are bookkeeping, bit operations on `irqthread_pending` are
+atomic because the top half may run in IRQ context. The upstream handler pair
+registered by `vmw_irq_install` is delivered either by the owner's interrupt
+attachment (`vmw_port_io.irq_attach` + `vmw_port_interrupt`, top half in IRQ
+context, thread at the next wait point) or polled at every wait point. Polled
+delivery leaves the device's INTx asserted between wait points, so it is only
+safe on a masked, unshared line; the owner integration must use the kernel
+IRQ framework with fx-gpuplat 4.7's storm guard.
+
+Failure containment (no new panic path): upstream `BUG()` unwinds through a
+`__builtin_setjmp` frame armed by every seam entry point, marks the port lost
+and returns `-EIO`; a lost port ends every wait at once, never returns DMA
+memory to the owner (`vmw_cmdbuf_remove_pool` frees the pool after a failed
+`vmw_cmdbuf_idle`; the glue checks idleness first and marks a non-draining
+device lost), restores ENABLE/CONFIG_DONE/TRACES and masks the interrupt.
+`vmw_device_fini`'s unbounded `while (vmw_read(SVGA_REG_BUSY))` is bounded by
+the port's 10 s device-lockup limit. All upstream waits keep their own
+timeouts (3 s FIFO space, 10 s command-buffer idle, `VMW_FENCE_WAIT_TIMEOUT`).
+
+Round-1 state of 3D: TTM, the GMR/MOB resource managers and KMS are not
+compiled, so `has_gmr = has_mob = false` (upstream's own "No GMR memory
+available" outcome) and the display unit is the legacy one; the original
+`vmw_supports_3d` therefore answers **false** on every host. The port is not
+linked into the kernel image in round 1 (`build.py` docstring): no owner
+binds it, and the host tests compile it with the kernel flags.
+
+### S5. Stock QEMU and other hosts (truthful refusal)
+
+QEMU v11.0.0 advertises only `RECT_COPY | RECT_FILL | CURSOR |
+CURSOR_BYPASS | CURSOR_BYPASS_2` (`vmware_vga.c:898-911`), reads 0 from
+`SVGA_REG_MEM_REGS` and `SVGA_REG_PITCHLOCK` (`:957-961`) and has no
+extended FIFO, IRQ mask or 3D. Upstream `vmw_driver_load` refuses such a
+device with "Hardware has no pitchlock" (`-ENOSYS`, `vmwgfx_drv.c:1002-1008`)
+because neither `SVGA_CAP_DISPLAY_TOPOLOGY`, `SVGA_CAP_PITCHLOCK` nor the FIFO
+pitchlock capability exists. `vmw_port_preflight` reproduces that decision
+before any write: on the QEMU v11 model it performs two index selects and two
+value reads (`SVGA_REG_ID`, `SVGA_REG_CAPABILITIES`), writes no register and
+leaves the FIFO untouched, and reports `no_pitchlock` with `svga3d=false`.
+The existing native 2D engine stays QEMU's owner and the f7-31 backend's
+`no_svga3d` refusal (sections 2 and 9) is unchanged. Hosts with pitchlock but
+without SVGA3D (no `SVGA_CAP_3D`, or a legacy hardware version below
+`SVGA3D_HWVERSION_WS8_B1`) are refused with `no_svga3d`: the owner keeps its
+2D engine; whether the vmwgfx module should also take 2D-only devices for the
+DDX's vmwgfx path is decision S11.3.
+
+VirtualBox VMSVGA (3D enabled, pinned source): device caps
+`DevVGA-SVGA.cpp:8076-8091` plus `SVGA_CAP_3D` (`:8133`), FIFO caps
+`:8137-8143`, hardware version WS8_B1 (`:8482-8483`); with `VMSVGA10` it adds
+`SVGA_CAP_GBOBJECTS | SVGA_CAP_CAP2_REGISTER | SVGA_CAP_DX` and the CAP2 bits
+(`:8102-8122`). The port loads on both models with command buffers, IRQ mask,
+fences and devcaps (legacy FIFO caps block, or the 262 `SVGA_REG_DEV_CAP`
+values).
+
+### S6. Host evidence of round 1
+
+`tests/host/test_vmwgfx_port.py` (registered in
+`scripts/test/host_kernel_tests.sh`): hashes of the three imports; every one
+of the model's 119 protocol numbers checked against the vendored header line
+it cites; the i686 kernel object (kernel flags incl. the frame limit, 12
+units, only `vmw_port_*` exported, only `memcpy/memset/strlen` and the stack
+protector needed, no FPU/SIMD); then 15 scenarios of the unmodified upstream
+units against `tests/host/vmwgfx_svga_model.h`, an independent SVGA II model
+written from the MIT headers' protocol documentation (register semantics,
+SYNC/BUSY/`SVGA_FIFO_BUSY`, fences and `SVGA_FIFO_FENCE_GOAL`,
+`SVGA_IRQSTATUS_PORT`, command buffers and device-context commands), with an
+optional concurrent host thread because a real host consumes the FIFO on its
+own CPU (`vmw_local_fifo_reserve` spins for `SVGA_FIFO_STOP` without a wait
+point when the reservation does not fit before it). Scenarios: QEMU v11, no
+3D, old hardware version (refusals); VirtualBox legacy synchronous and
+asynchronous command buffers (3001 commands in 893 buffers, IRQ-driven);
+command-buffer `COMMAND_ERROR` recovery through the upstream work item
+(preempt, restart, resume after the failing command); FIFO hosts with
+RESERVE, with bounce copies and without IRQ mask (wraps and space waits);
+VirtualBox VGPU10 devcaps; attached interrupt line; no DMA pool (upstream
+FIFO fallback); load failure; wedged device (bounded waits, lost, DMA
+retained); contained `BUG()`. ASan+UBSan with leak detection and UBSan-only
+tiers both pass. Model assumptions not stated by a header (a COMMAND_ERROR
+stops the context until restarted) are marked in the model.
+
+Findings recorded by these runs (upstream behaviour, not changed):
+
+1. `vmw_generic_waiter_add` writes `SVGA_IRQSTATUS_PORT` and
+   `SVGA_REG_IRQMASK` even on a device without `SVGA_CAP_IRQMASK`
+   (`vmwgfx_fence.c:178-191`, `vmw_fence_wait` via `vmw_seqno_waiter_add`); such a device
+   ignores them.
+2. Linux 6.1.100 `SVGA3D_DEVCAP_MAX` is 262 (`svga3d_devcaps.h:354`), Mesa
+   21.3.9's is 261 (`svga3d_devcaps.h:444`). Compatible: the winsys sizes its
+   array from `DRM_VMW_PARAM_3D_CAPS_SIZE` on guest-backed hosts
+   (`vmw_screen_ioctl.c:1128-1140`).
+3. `vmw_device_init` leaves `ENABLE|HIDE` set when `vmw_fifo_create` fails
+   (no `vmw_device_fini` on that path); the glue restores the saved values so
+   the owner's screen returns.
+
+### S7. Services needed from fx-gpuplat (migration of `include/`)
+
+The vmwgfx-local service layer is a round-1 stand-in with the same model as
+fx-gpuplat sections 4–6. When `src/kernel/drivers/video/linuxdrm/include`
+(fx-gpuplat round 2) exists, the port drops `ciuki_vmwgfx_linux.h`, its
+`port.c` services and its copies of `drm_mm.c`/`dma-fence.c`/`rbtree.c`, and
+registers `struct linuxdrm_module { "vmwgfx", CG_FAMILY_SVGA (13),
+LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ }`. Behaviour the shared layer must keep,
+proven necessary here: atomic bitops shared with the IRQ top half; Linux
+sleep protocol (`schedule_timeout` returns the remaining time after a
+wake-up, 0 at the timeout; wake-ups before the sleep return at once) because
+`dma_fence_default_wait` and `vmw_fence_wait` loop on it; `wait_event*` end
+at once on a lost device; untimed waits bounded; `dma_free_coherent` after a
+lost device retains the memory; `BUG()` contained per entry point;
+`dma_pool` boundary semantics (64-byte aligned `SVGACBHeader`s, 1 KiB inline
+buffers); coherent DMA below 4 GiB charged against the owner's budget; one
+legacy INTx vector (`pci_alloc_irq_vectors` with `PCI_IRQ_LEGACY`).
+
+### S8. Gallium svga + winsys (round 4 of this lane)
+
+On the MG21 core of fx-gpuplat (7.1–7.4): `cg_family` `CG_FAMILY_SVGA`
+whose `screen_create` does what Mesa's `pipe_vmwgfx_create_screen` does
+(`src/gallium/auxiliary/target-helpers/drm_helper.h`, MG21 core): the
+unmodified `svga_drm_winsys_screen_create(fd)` (`vmw_screen_dri.c:95`) on the
+libdrm personality's fd, then `svga_screen_create`; `present` blits the colour buffer into the
+display's shared surface and asks the kernel to present (fx-gpuplat 4.8,
+decision D3). The winsys needs the vmwgfx ioctls the kernel registers
+(`DRM_VMW_GET_PARAM`, `GET_3D_CAP`, `CREATE/UNREF_CONTEXT`, `GB_SURFACE_*`,
+`EXECBUF`, `FENCE_*`, `GB_BO`/`ALLOC_DMABUF`, `SYNCCPU`, shader and
+DX context ioctls); the libdrm personality supplies `drmCommandWrite*`,
+`drmIoctl` and BO mapping (fx-gpuplat D2). No Gallium code is compiled in
+round 1.
+
+### S9. 2D: xf86-video-vmware 13.4.0 (round 5 of this lane)
+
+Whole DDX on the shared xddx layer. The legacy path (`src/`) programs the FIFO
+itself and therefore excludes the kernel module (one FIFO user, S3); the
+vmwgfx path (`vmwgfx/`) runs on the kernel module's KMS and Mesa's `xa`
+frontend (`src/gallium/frontends/xa`, part of the MG21 tree but not of the
+fx-gpuplat core list). Server ABI gaps (the DDX targets newer servers than
+1.7.7 for the vmwgfx path, RandR 1.2+, DRI2/DRI3) are resolved once in xddx.
+No DDX code is compiled in round 1.
+
+### S10. Round plan
+
+1. Round 1 (this): contract, imports, transport port (S4), host model and
+   tests (S6), truthful QEMU refusal (S5).
+2. Round 2 (needs fx-gpuplat rounds 2–3): move onto `linuxdrm`; compile
+   `vmwgfx_drv.c`, TTM 6.1.100 and `vmwgfx_ttm_buffer.c`, `vmwgfx_bo.c`,
+   `vmwgfx_gmr.c`, `vmwgfx_gmrid_manager.c`, `vmwgfx_mob.c`,
+   `vmwgfx_system_manager.c`, `vmwgfx_page_dirty.c`, `vmwgfx_ttm_glue.c`,
+   `vmwgfx_gem.c`; replace pending.c; GMR2/MOB on the DMA service.
+3. Round 3: resources and execbuf — `vmwgfx_resource.c`, `vmwgfx_context.c`,
+   `vmwgfx_surface.c`, `vmwgfx_shader.c`, `vmwgfx_cotable.c`, `vmwgfx_so.c`,
+   `vmwgfx_binding.c`, `vmwgfx_validation.c`, `vmwgfx_execbuf.c`,
+   `vmwgfx_cmdbuf_res.c`, `vmwgfx_simple_resource.c`, `vmwgfx_va.c`,
+   `vmwgfx_streamoutput.c`, `vmwgfx_blit.c`, `vmwgfx_ioctl.c`,
+   `vmwgfx_prime.c` (refused), the `vmw_ioctls[]` table through linuxdrm 4.2.
+4. Round 4: Gallium svga + winsys (S8) through WGL; replay of real Mesa
+   command streams through the port's execbuf verifier into the model.
+5. Round 5: KMS units (`vmwgfx_kms.c`, `vmwgfx_ldu.c`, `vmwgfx_scrn.c`,
+   `vmwgfx_stdu.c`, `vmwgfx_overlay.c`) per decision S11.2/fx-gpuplat D3, the
+   DDX (S9), owner handover (S3), `vmwgfx_msg.c` (hypervisor backdoor:
+   decision S11.5).
+6. Round 6: retire the f7-31 direct backend once the complete stack is
+   admitted; the lead's evidence on VirtualBox (legacy and VGPU10) and VMware.
+
+### S11. Decisions needed
+
+1. **Guest-memory DMA by the virtual device.** Command buffers (already in
+   round 1, host-modelled only), GMR2 and MOBs hand guest physical pages to
+   the SVGA device. f7-31 excluded GMR/host-memory surfaces for its direct
+   backend; the complete vmwgfx needs them. Proposed: allowed for this family
+   only, pages from the owner's pinned DMA service, retained (never freed) on
+   a lost device, as implemented.
+2. **Presentation with TRACES off** (S3): the vmwgfx legacy/screen-object
+   KMS units as mode provider for the presenter, or the DDX legacy path's
+   `SVGA_CMD_UPDATE` damage, or keeping `SVGA_REG_TRACES` on (a deviation
+   from `vmw_device_init`). Linked to fx-gpuplat D3.
+3. **2D-only devices** (pitchlock, no SVGA3D): keep the native 2D engine
+   (round-1 behaviour) or let the vmwgfx module own them for the DDX's
+   vmwgfx path.
+4. **Placement of the service layer**: confirm the S7 migration (no fork of
+   the shared `linuxdrm` headers; the vmwgfx-local layer is deleted when they
+   land).
+5. **`vmwgfx_msg.c`** (VMware backdoor port 0x5658 `inl` with magic
+   registers, used for host logging and mksstat): compile with the backdoor
+   refused, or implement it (it is a hypervisor channel, not a PCI
+   resource).
+6. **VirtualBox VGPU10 default**: VirtualBox 7 defaults to VMSVGA10 (section
+   3); 3D there needs MOBs, DX contexts and SM4 shaders (rounds 2–4). Confirm
+   that the beta targets both VirtualBox backends and VMware.
+
+### S12. Evidence each piece needs
+
+| Piece | Host (lane) | QEMU (lead) | Hypervisor (lead/testers) |
+| --- | --- | --- | --- |
+| Imports, hashes, citations | done, `test_vmwgfx_port.py` | — | — |
+| Transport, fences, IRQ, command buffers, recovery | done against the model (S6) | — | VirtualBox legacy + VGPU10, VMware: serial log of `vmw_port_*` bring-up once an owner binds it |
+| Stock-QEMU refusal | done (QEMU v11 model) | `-vga vmware` boot smoke: `no_pitchlock`/2D engine unchanged, image SHA-256 | — |
+| TTM/GMR/MOB, resources, execbuf | rounds 2–3 | refusal smoke | VirtualBox/VMware 3D scenes |
+| Gallium svga, WGL | round 4 (stream replay) | — | GL/D3D applications on VirtualBox/VMware |
+| DDX, presentation, owner handover | round 5 | 2D on `-vga vmware` (legacy path) | modes, cursor, damage, DOS switch on hypervisors |
