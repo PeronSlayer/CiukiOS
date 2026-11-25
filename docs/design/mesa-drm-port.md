@@ -83,7 +83,11 @@ MiB at AGP 1x) through the Linux v6.1.100 agpgart port
 (`src/kernel/drivers/agp/`, `include/ciuki/agp.h`) when the bridge comes up;
 the kernel copies textures into its pages (`CIUKI_DRM_AGP_TEXTURE`) and the
 verifier binds AGP texture addresses to it. Command and vertex DMA stay off,
-as upstream does on SuperSavage. Its Linux verifier and fake-DMA buffering
+as upstream does on SuperSavage. Since fx-savagefam the module serves every chip
+the X.Org DDX runs DRI on (Savage3D/MX/IX with the S3D register set, the Savage4
+family, SuperSavage), each with the descriptors, clip emitter and checks of its
+register set, in upstream's `DmaMode "None"` (faked DMA) on every class
+([savage-family-3d.md](savage-family-3d.md)). Its Linux verifier and fake-DMA buffering
 stage output transactionally before the existing owner's bounded PIO transport.
 Invalid streams emit no prefix. Additional Ciuki checks bind destination/depth
 registers and complete texture footprints to those private extents.

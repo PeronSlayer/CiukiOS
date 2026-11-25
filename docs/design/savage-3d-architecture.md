@@ -588,3 +588,32 @@ records what the T23 measured against §6, §7 and §9.
   RE046-B and the img34 profile; confirmed by `mip_persp`/`mip_nearest`).
 - New, low: the D24 comparison ignored the programmed 1/8-pixel Y bias
   (modelled).
+
+## 11. fx-savagefam (2026-11-25): the other chip classes
+
+The Savage3D/MX/IX and the Savage4 family (Savage4, ProSavage, Twister,
+ProSavage DDR) now run the upstream Mesa 7.11.2 / Linux 6.1.100 stack as the
+X.Org DDX admits them, without this document's SuperSavage probe. Contract,
+sources and per-class table: [savage-family-3d.md](savage-family-3d.md). The
+facts this document lists for the SuperSavage that differ on those classes:
+
+- **Status and event registers.** The Savage3D series reads STATUS_WORD0
+  MM48C00 (`(s & 0x0008ffff) == 0x00080000` idle) and the event tag from
+  STATUS_WORD1 MM48C04 (Linux `savage_bci_wait_event_reg`); RE046-B's MM48C64
+  "same information" is a Savage4-family register (§3). The Savage4 family keeps
+  MM48C60/MM48C64 as the SuperSavage.
+- **3D register set and vertex.** Savage3D/MX/IX use the S3D set 0x18-0x38 and
+  an 8-dword vertex (no U1/V1); the Savage4 family uses the S4 set as the
+  SuperSavage (§1).
+- **Bitmap descriptors of the 3D buffers.** TILE_16BPP/TILE_32BPP (2/3) through
+  the Savage4, TILE_DEST (1) on ProSavage, Twister, ProSavage DDR and SuperSavage
+  (Linux `savage_do_init_bci`; §6 named only the SuperSavage value).
+- **Tiled CPU aperture.** MM48C40 offset `>> 5` on the Savage4 family, stride
+  field and unshifted offset on the Savage3D series (§6 named `>> 6` for the
+  SuperSavage); aperture at the framebuffer BAR + 32 MiB, pitch 0x2000 on the
+  Savage3D series.
+- **MM48C24 (§5)** stays untouched on every class but the SuperSavage, as in
+  every upstream driver.
+- **DMA (§8).** Upstream's default is command DMA on the Savage4 family and
+  vertex DMA on the Savage3D series; CiukiOS runs the upstream `DmaMode "None"`
+  (faked DMA through the PIO owner) on every class (savage-family-3d.md §5, D1).

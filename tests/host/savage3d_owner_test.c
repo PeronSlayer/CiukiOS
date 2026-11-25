@@ -129,6 +129,9 @@ int owner_enumeration_exchange(struct ciuki_w32_render3d_args *a,void *payload)
     return savage3d_owner_prepare(fb3.generation);
 }
 static uint32_t heap_first3=0x300000;
+/* fx-savagefam: the tiled aperture the owner claims (SuperSavage BAR2; the
+ * Savage4 family's BAR1 + 32 MiB in variant 88). */
+static uint32_t alias3=0xf0000000;
 static struct savage3d_device *observed3;
 /* fx-anim3d round 2 (83): the desktop's animation client. The owner's
  * write-combined alias of the claimed heap (mtrr_framebuffer_extend and
@@ -287,6 +290,15 @@ static void marker_deadline3(void)
 {
     const struct vfs_request *r=fs_request_current();
     if (!r) { assert(!worker_running3); return; } /* fixture-side retry setup */
+    if (!strcmp(r->operation,"3d-family-marker")) {
+        /* fx-savagefam (88, 89): the family session attempt, at a Mesa OPEN or
+         * its clean close (display worker), never from the boot worker nor
+         * under the presenter, bounded like the AGP attempt (2 s). */
+        assert((variant3==88 || variant3==89) && !presenter85 && !locked3 && !worker_running3 && mesa_client3 && r->background);
+        uint32_t left=blk_request_remaining_ms();
+        assert(left>0 && left<=2000 && !blk_request_interrupted());
+        return;
+    }
     if (!strcmp(r->operation,"agp-marker") || !strcmp(r->operation,"agp-fallback") ||
         !strcmp(r->operation,"shadow-marker") || !strcmp(r->operation,"shadow-fallback")) {
         /* fx-savageagp: an agp=1 Mesa open/close (the display worker),
@@ -296,7 +308,8 @@ static void marker_deadline3(void)
         /* fx-q3exit round 2 (lead decision 2): never under the presenter. */
         assert(!presenter85);
         assert(!locked3 && !worker_running3 && mesa_client3 && r->background &&
-            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() : (variant3>=74 && variant3<=76) || both3()));
+            (shadow ? variant3==77 || variant3==78 || both3() || variant3==81 || q3exit3() :
+                      (variant3>=74 && variant3<=76) || both3()));
         uint32_t left=blk_request_remaining_ms();
         assert(left>0 && left<=2000 && !blk_request_interrupted());
         /* fx-q3exit: the other thread runs while this one waits for the
@@ -378,7 +391,9 @@ void klog(const char *fmt,...)
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
-        strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ");
+        strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
+        ((variant3==88 || variant3==89) && (strstr(line,"[3d] family ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
+    if (strstr(line,"[3d] family ") || strstr(line,"source=upstream_dri")) assert(strlen(line)<254);
     /* fx-q3cpu round 5: the host owner has no shadow status page (hosted
      * builds take it only from savage3d_shadow_test_platform, which declines
      * before variant 77). */
@@ -632,7 +647,7 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *ow
         }
     assert(prepared3 && claimed3<ARRAY_SIZE(claims3));
     if (!(claimed3%2)) assert(first==0xe0000000+base3() && end==0xe0000000+engine3.cursor_offset);
-    else assert(first==0xf0000000 && end==0xf0800000);
+    else assert(first==alias3 && end==alias3+0x800000);
     unsigned i=claimed3++;
     claims3[i]=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7+i,.state=RS_CLAIMED};
     return (int)i;
@@ -672,9 +687,9 @@ int registry_quarantine(int h,gen_t generation)
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
-    assert(!locked3 && capacity>=bytes && (phys==0xe0000000+base3() || phys==0xf0000000));
+    assert(!locked3 && capacity>=bytes && (phys==0xe0000000+base3() || phys==alias3));
     if (phys==0xe0000000+base3()) heap_host3=p;   /* fx-anim3d round 2: the heap's host memory */
-    return variant3==4 && phys==0xf0000000 ? 0 : p;
+    return variant3==4 && phys==alias3 ? 0 : p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
 int savage2d_cache_transfer(void *ctx,bool take)
@@ -1054,7 +1069,7 @@ const char *savage3d_shadow_test_platform(volatile uint32_t **page,uint32_t *phy
 int ciuki_agp_pci_master(const struct ciuki_agp_pci *r)
 {
     agp_note74("pci_master;");
-    assert(r->vendor==0x5333 && r->device==0x8c2e && r->bus==pci3.bus && r->dev==pci3.dev && variant3>=77);
+    assert(r->vendor==0x5333 && r->device==pci3.device && r->bus==pci3.bus && r->dev==pci3.dev && variant3>=77);
     return 0;
 }
 int savage2d_shadow_enable(struct savage2d *e,volatile uint32_t *page,uint32_t phys)
@@ -2052,6 +2067,120 @@ static void mesa_mode73(struct render3d_service *client)
         assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,true,0,0));
     }
 }
+/* fx-savagefam (88): a Savage4 (8a22) admitted as the X.Org DDX admits
+ * DRI (docs/design/savage-family-3d.md section 3): the boot worker runs no
+ * native probe and writes no probe marker, proves and gives back the heap
+ * and the aperture at BAR1 + 32 MiB; a cached later generation rebinds
+ * without a worker. OPEN: Linux chipset 3, zpp = cpp only, no desktop
+ * animation client; the family session attempt is begun at OPEN and ended
+ * by the clean close; an earlier boot's unfinished session turns this
+ * boot's hardware GL off (software) and is cleared. */
+#define FAMILY_KEY88 "C:/system/settings/accel-3d-savagefam-5333-8a22.cfg"
+static void family88(void)
+{
+    pci3.device=0x8a22; pci3.bar[2]=0; alias3=0xe2000000;
+    engine3.chip=SAVAGE_4; engine3.cob_entries=SAVAGE_COB_BYTES/4; engine3.cob_offset=0xfe0000;
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(worker3 && !claimed3 && !prepared3);
+    unsigned packets=packets3;
+    worker_running3=true; worker3(0); worker_running3=false;
+    assert(!observed3 && engine3.render3d_qualified && !minimum_started3);   /* no native probe */
+    assert(!size_of(THREE_KEY) && packets3==packets && claimed3==2 && released3==2 && !prepared3 && !page_live3);
+    struct render3d_qualification_report report; render3d_qualification_report(&report);
+    assert(report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
+    worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
+    struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
+    struct render3d_host host={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
+    assert(!savage3d_owner_attach(client,&host,fb3.generation));
+    observed3=client->device;
+    assert(observed3 && observed3->qualified && observed3->upstream && observed3->engine==&engine3);
+    /* The native encoder stays the SuperSavage's: no native context admission. */
+    assert(!savage3d_backend()->qualified(observed3,fb3.generation));
+    assert(savage3d_backend()->drm_qualified(observed3,fb3.generation));
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb3.generation,.width=640,.height=480,.format=32,.levels=16,.bytes=sizeof(info)};
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
+    a.token=CIUKI_DRM_DESKTOP_TOKEN; a.levels=24;
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* D2 */
+    assert(!size_of(FAMILY_KEY88));
+    a.token=11; mesa_client3=true;
+    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if (opened) fprintf(stderr,"family88 open=%d\n",opened);
+    assert(!opened && client->drm && info.chipset==3 && info.color_bits==32 && info.depth_bits==24);
+    assert(size_of(FAMILY_KEY88));   /* the session attempt is on disk */
+    mesa_teardown3=true;
+    assert(!drm_close_service(client) && !client->drm);
+    mesa_teardown3=false;
+    assert(!size_of(FAMILY_KEY88));   /* ended by the clean close */
+    /* An earlier boot froze inside a session: this boot runs software. */
+    put(FAMILY_KEY88,"accel=attempt\n");
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
+    assert(!size_of(FAMILY_KEY88));   /* cleared: the next boot tries again */
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
+    mesa_client3=false;
+    assert(!render3d_close(client)); free(client);
+    assert(!shadow_attempts3);   /* the shadow status page is the SuperSavage's: no marker I/O */
+    assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+    puts("fx-savagefam: Savage4 admitted as upstream DRI (no probe or probe marker, BAR1+32 MiB aperture proved and given back), Mesa OPEN chipset 3 with zpp=cpp, no desktop client, session attempt begun/ended, an earlier unfinished session runs the boot on software PASS");
+}
+/* fx-savagefam (89): a Savage3D (8a20, Linux chipset 1, the S3D register
+ * set) admitted the same way. Framebuffer and MMIO share BAR0 (fb3.phys);
+ * the tiled aperture is BAR0 + 32 MiB (Linux savage_driver_firstopen,
+ * xf86-video-savage savage_driver.c 2957-2975); the off-screen heap stays
+ * inside the 16 MiB the Savage3D series' MM48C40 offset field can name
+ * (SAVAGEDRISetupTiledSurfaceRegs). OPEN gives Mesa chipset 1, zpp = cpp. */
+#define FAMILY_KEY89 "C:/system/settings/accel-3d-savagefam-5333-8a20.cfg"
+static void family89(void)
+{
+    pci3.device=0x8a20; pci3.bar[0]=0xe0000000; pci3.bar[1]=pci3.bar[2]=0; alias3=0xe2000000;
+    engine3.chip=SAVAGE_3D; engine3.cob_entries=SAVAGE_COB_BYTES/4; engine3.cob_offset=0xfe0000;
+    /* savage3d_family_heap: the Savage3D series' 16 MiB bound, the Savage4
+     * family's 32 MiB (DestCtrl/ZBufOffset); the SuperSavage keeps its own rule. */
+    struct render3d_extent extent; uint32_t need=0;
+    engine3.rows=engine3.height;   /* as the cache transfer leaves it for the admission */
+    assert(savage3d_family_heap(&engine3,&fb3,32u<<20,&extent,&need)==-EOPNOTSUPP);
+    assert(!savage3d_family_heap(&engine3,&fb3,16u<<20,&extent,&need) && extent.first==0x300000 &&
+           extent.first+extent.bytes==(engine3.cursor_offset&~4095u) && need<=extent.bytes);
+    engine3.chip=SAVAGE_4; assert(!savage3d_family_heap(&engine3,&fb3,32u<<20,&extent,&need));
+    engine3.chip=SAVAGE_SUPER; assert(savage3d_family_heap(&engine3,&fb3,16u<<20,&extent,&need)==-EOPNOTSUPP);
+    engine3.chip=SAVAGE_3D; engine3.rows=2048;
+    savage3d_boot_diagnostic(&engine3,&fb3);
+    assert(worker3 && !claimed3 && !prepared3);
+    unsigned packets=packets3;
+    worker_running3=true; worker3(0); worker_running3=false;
+    assert(!observed3 && engine3.render3d_qualified && !minimum_started3);   /* no native probe */
+    assert(packets3==packets && claimed3==2 && released3==2 && !prepared3 && !page_live3);
+    struct render3d_qualification_report report; render3d_qualification_report(&report);
+    assert(report.finished && report.qualified && !strcmp(report.reason,"upstream_dri"));
+    worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1 && !worker3);
+    struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
+    struct render3d_host host={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
+    assert(!savage3d_owner_attach(client,&host,fb3.generation));
+    observed3=client->device;
+    assert(observed3 && observed3->qualified && observed3->upstream && observed3->engine==&engine3);
+    assert(!savage3d_backend()->qualified(observed3,fb3.generation));
+    assert(savage3d_backend()->drm_qualified(observed3,fb3.generation));
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb3.generation,.width=640,.height=480,.format=16,.levels=24,.bytes=sizeof(info)};
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* zpp != cpp */
+    assert(!size_of(FAMILY_KEY89));
+    a.levels=16; mesa_client3=true;
+    int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if (opened) fprintf(stderr,"family89 open=%d\n",opened);
+    assert(!opened && client->drm && info.chipset==1 && info.color_bits==16 && info.depth_bits==16);
+    assert(size_of(FAMILY_KEY89));   /* the session attempt is on disk */
+    mesa_teardown3=true;
+    assert(!drm_close_service(client) && !client->drm);
+    mesa_teardown3=false;
+    assert(!size_of(FAMILY_KEY89));   /* ended by the clean close */
+    mesa_client3=false;
+    assert(!shadow_attempts3);
+    assert(!render3d_close(client)); free(client);
+    assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+    puts("fx-savagefam: Savage3D admitted as upstream DRI (BAR0 framebuffer, BAR0+32 MiB aperture, 16 MiB heap bound), Mesa OPEN chipset 1 RGB565/D16 with zpp=cpp, session attempt begun/ended, no shadow I/O PASS");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
@@ -2137,6 +2266,8 @@ int main(int argc,char **argv)
         puts("fx-q3cpu round 8: the shadow=1 area's fallback reads display3d.cfg back and takes only shadow one notch down (1 -> auto, 0 and auto kept); an unreadable file gets this boot's switches with shadow=auto PASS");
         return 0;
     }
+    if (variant3==88) { family88(); return 0; }
+    if (variant3==89) { family89(); return 0; }
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
     savage3d_boot_diagnostic(&engine3,&fb3);
     unsigned previous_logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);

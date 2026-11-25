@@ -72,6 +72,13 @@ subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/mesa_fifo_test.c'),
     str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(fifo)],check=True)
 subprocess.run([str(fifo)],check=True)
+# fx-savagefam: the per-class rules and the owner's Mesa transport per chip class.
+family=out/'savage_family_transport_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/savage_family_transport_test.c'),
+    str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(family)],check=True)
+subprocess.run([str(family)],check=True)
 # fx-savagecob: the same production owner with the upstream COB and a timed bus/GPU model.
 cob=out/'savage_cob_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

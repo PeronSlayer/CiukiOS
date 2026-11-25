@@ -281,6 +281,11 @@ struct render3d_backend {
     int (*present_copy)(void *, const struct render3d_resource *, struct render3d_resource *);
     int (*capture)(void *, struct render3d_resource *);
     int (*maintain)(void *);
+    /* fx-savagefam, optional: the DRM client path's admission when it is
+     * wider than the native contexts' (qualified). The Savage owner admits
+     * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
+     * stack only, not for its native encoder. NULL: qualified serves both. */
+    bool (*drm_qualified)(void *, uint32_t);
 };
 struct render3d_host {
     void *ctx;
