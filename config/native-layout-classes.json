@@ -20234,6 +20234,8 @@
     "scripts/test/dos_calibrate.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["9f7843c574c6df3dd3d79fe6017d92eef890c0f608ae8da3a6f5c4ab50891a2c", [738]],
+         ["c573359bcf6a71a0ad1ec4e870aafeb7739ef168b371bb57d8eaf60a5c283d78", [736]],
          ["086255372ac3fbdb3476f2e367885612f5b10b1c41e609c41887f8577360e107", [329]],
          ["09ac9d5f03d53589495c72d6f3dfee8baf4b4bd37a1a680b7a482d0f20b189bc", [548]],
          ["0b7589484aecefcfa8986e914fcff8bb773e77c20de2eaf816d80561cfbdfa4e", [85]],
@@ -27371,6 +27373,12 @@
          ["de1799835eadba3fdda966ad818fdb95a8455178c24ee2f1166adcd89ee3c312", [68]]
        ]}
     ],
+    "src/kernel/drivers/ata_amd.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2f20032ecaf0f0096dd616e5da0a8ac2db9f6c6b450d039d5daa8165c730e475", [16]]
+       ]}
+    ],
     "src/kernel/drivers/ata_chipset.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -27395,6 +27403,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["7a86efba8a9cd3d888c6a1f8002c00e50b68f5d6888032c971038568e689f693", [123]]
+       ]}
+    ],
+    "src/kernel/drivers/ata_nv.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["690caccbece4d561cd6190228ca122f5b67fef7dca27aa1320d1666e0e3b341a", [27]]
        ]}
     ],
     "src/kernel/drivers/ata_probe.c": [
@@ -27652,6 +27666,13 @@
          ["f27a921a3c4c15cfd9206a150d599c138a9271887d5ca2fc4a877e00ce915a13", [403]]
        ]}
     ],
+    "src/kernel/drivers/maestro3/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e6142a433d5d23cd4fa330f072f2d9abf9354a8c9157302ecd73773b4929b081", [103]],
+         ["911ac3d2e73134f9cc84c8edc7ff6f49f47c622be48a2e1a2738ae2d9a8c4941", [102]]
+       ]}
+    ],
     "src/kernel/drivers/media_cd.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -27704,6 +27725,25 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["b2038e0ab8bb518db68a6d94a6e381ac80444bc16360b72785f43d60a2ecf5c7", [155]],
          ["da3ea2cbe0a9861f0810aa2bb80a325b9822283ffd0b9aeabaf7aa9f588889ef", [7]]
+       ]}
+    ],
+    "src/kernel/drivers/net_forcedeth.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c8cad8224e0bb67df03a9e2e60380db1c0ccd22154d5f9e48d805ab8aa89cbfa", [80]],
+         ["5267bbba029d9ebc287911c4cbd167421690a11e5b6e52658b5177ba4cd64f03", [78]],
+         ["963266ba3ab57a31eae4b439992da06ccd7f2261b34f43ad5105ee977ed6694c", [76]]
+       ]}
+    ],
+    "src/kernel/drivers/net_r8169.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0b6e3cb87846354601527dceb3efdda4a8671201054b505db34b9ea6e981abd1", [327]],
+         ["ab1420ebe95e9a8519fc8a7cefebbc2910630fb3ae2f23267ecd2806936a77ba", [326]],
+         ["d947f5cdc7395c6c1cc83a91d599ec7fd53b81ecad9606072cb40b57058e1da0", [141]],
+         ["dea3f387ef8e2ce65b8fadcbaaff173a7f8a7eb571d3f3e1a3baeaa7781966f3", [63]],
+         ["9e4d97d11fe5ad2f9bf6befeb65d8f47295da6e99fe743345e5e8294325679e5", [62]],
+         ["c97f9b4d376dd1bfd396cab47215d329e893ab33233b046fb70e5a9843a91a3b", [61]]
        ]}
     ],
     "src/kernel/drivers/net_rhine.c": [
@@ -28600,7 +28640,6 @@
     "src/kernel/drivers/video/sis/engine.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["6d0c2d2915c2602a5b66161e1b969fa40be6a6c170ba6564ea994a04e7327e29", [26]]
        ]}
     ],
     "src/kernel/drivers/video/sis/mesa_drm.c": [
@@ -28617,7 +28656,6 @@
     "src/kernel/drivers/video/sis/register.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["47fe9074fbb400b71e667e33b111308696dc390da08041a8ac055715aa497da7", [111]],
          ["ca37a1eb66f1cf34eade0ecd809b820ee007fd9ce0faf6f3c5fd82f2a302953a", [41]]
        ]}
     ],
@@ -35243,6 +35281,13 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-mail round 2: vocabulary in mail code, comments and Help text (desktop protocol, IMAP RECENT/DONE commands, the word Pictures, .lnk as a file type), not a physical location.", "hits": [
          ["d81bb09cd953f25d886df21301e2add47ed0a5c31cd80c36e5c1809278348d52", [64]]
+       ]}
+    ],
+    "src/kernel/drivers/net_sis900_phy.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0fb1704d55c86adc6fa7bfaa6c8a5d842f9bab94c35ff6b2cfe348cfd5f2d581", [346]],
+         ["8d8433db4618c1086e6ffe452754699385291aef0c4753254a5dd8845379054d", [251]]
        ]}
     ],
     "src/kernel/drivers/optical.c": [
