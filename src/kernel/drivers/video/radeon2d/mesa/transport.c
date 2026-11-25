@@ -32,6 +32,9 @@ struct radeon_mesa_cp {
     uint32_t saved_agp_location, saved_agp_command, saved_bus_cntl, saved_gen_int_cntl;
     uint32_t saved_surface[RADEON_MAX_SURFACES][3];
     int saved, loaded, mastered, opened, initialized, broken;
+    /* fx-legacydrm round 3 (lead decision 6): between radeon_mesa_cp_suspend
+     * and radeon_mesa_cp_resume; the CP is stopped and submissions wait. */
+    int suspended;
 };
 
 /* fx-legacydrm: the hooks of Linux v4.4 radeon_drv.c's struct drm_driver
@@ -226,6 +229,7 @@ int radeon_mesa_cp_idle(struct radeon_mesa_cp *c)
 {
     drm_radeon_private_t *dev_priv = private(c);
     if (!dev_priv) return -ENODEV;
+    if (c->suspended) return 0;   /* stopped and idle before the suspend */
     ciuki_radeon_enter(&c->port);
     int e = radeon_do_wait_for_idle(dev_priv);
     ciuki_radeon_leave();
@@ -239,6 +243,7 @@ int radeon_mesa_cp_submit(struct radeon_mesa_cp *c, const uint32_t *words, unsig
     drm_radeon_private_t *dev_priv = private(c);
     if (!dev_priv || (n && !words) || n > RADEON_MESA_STAGING_BYTES / 4 || ndma > RADEON_MESA_BUFFERS ||
         (ndma && !dma)) return -EINVAL;
+    if (c->suspended) return -EAGAIN;   /* the DRI lock of the X server's LeaveVT */
     for (unsigned i = 0; i < ndma; i++) {
         const struct radeon_mesa_dma *d = &dma[i];
         if (!d->data || d->offset < RADEON_MESA_BUFFERS_OFFSET || d->bytes > RADEON_MESA_BUFFER_BYTES ||
@@ -268,6 +273,58 @@ int radeon_mesa_cp_submit(struct radeon_mesa_cp *c, const uint32_t *words, unsig
     if (!e) radeon_do_cp_stop(dev_priv);
     ciuki_radeon_leave();
     if (e) c->broken = 1;
+    return e;
+}
+
+/* fx-legacydrm round 3 (lead decision 6, "follow upstream"): the 3D client
+ * stays open across a suspend and the engine is restored with the upstream
+ * resume path. Linux v4.4 radeon_drv.c 294-321 (CONFIG_DRM_RADEON_UMS; that
+ * file is the Linux PCI/module registration this port does not compile, so
+ * the two bodies are transcribed here, unchanged): radeon_suspend disables
+ * all interrupts, radeon_resume writes irq_enable_reg back. The X.Org DDX
+ * stops the CP at LeaveVT (xf86-video-ati 6.14.6 RADEONLeaveVT ->
+ * RADEONDRIStop: DRM_RADEON_CP_STOP with flush and idle) and at EnterVT
+ * after the kernel's resume calls RADEONDRIResume (radeon_dri.c 1831-1863):
+ * DRM_RADEON_CP_RESUME -> the original radeon_cp_resume ->
+ * radeon_do_resume_cp (radeon_cp.c 1617-1649: PCI GART on, microcode
+ * reloaded, ring buffer re-initialised, engine reset, SW interrupt on). */
+int radeon_mesa_cp_suspend(struct radeon_mesa_cp *c)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv || c->suspended) return -EINVAL;
+    ciuki_radeon_enter(&c->port);
+    int e = 0;
+    /* The synchronous transport stops the CP after every submission: only
+     * a CP still running is idled and stopped (CP_STOP flush+idle). */
+    if (dev_priv->cp_running) {
+        e = radeon_do_cp_idle(dev_priv);
+        if (!e) radeon_do_cp_stop(dev_priv);
+    }
+    if (!e) {
+        /* radeon_suspend: "Disable *all* interrupts" (R100-R300: no
+         * R500_DxMODE_INT_MASK). */
+        RADEON_WRITE(RADEON_GEN_INT_CNTL, 0);
+    }
+    if (!e && c->port.fault) e = -EFAULT;
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    else c->suspended = 1;
+    return e;
+}
+
+int radeon_mesa_cp_resume(struct radeon_mesa_cp *c)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv || !c->suspended) return -EINVAL;
+    ciuki_radeon_enter(&c->port);
+    /* radeon_resume: "Restore interrupt registers". */
+    RADEON_WRITE(RADEON_GEN_INT_CNTL, dev_priv->irq_enable_reg);
+    /* RADEONDRIResume: DRM_RADEON_CP_RESUME. */
+    int e = radeon_cp_resume(&c->dev, NULL, &c->file);
+    if (!e && c->port.fault) e = -EFAULT;
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    else c->suspended = 0;
     return e;
 }
 

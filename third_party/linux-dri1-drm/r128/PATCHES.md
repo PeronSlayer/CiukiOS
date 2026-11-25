@@ -15,7 +15,10 @@ compile as upstream. The earlier guards are the fx-mesar128 port
 (`docs/validation/fx-mesar128.md`); the `r128_irq.c` include guard is
 fx-legacydrm (2026-11-25), which compiles the original interrupt and vblank
 functions into the CCE transport (`docs/design/mesa-drm-port.md`, section
-"fx-legacydrm"). `r128_drv.c` is unchanged and not compiled (Linux PCI and
+"fx-legacydrm"). fx-legacydrm round 3 moved the `r128_state.c` guard below
+`r128_getparam`, which the client verifier now compiles unchanged for
+GETPARAM `R128_PARAM_IRQ_NR` (the guard still excludes `r128_driver_preclose`,
+`r128_driver_lastclose` and the ioctl table). `r128_drv.c` is unchanged and not compiled (Linux PCI and
 module registration belong to the existing display owner).
 
 The `(1U << 31)` changes in `r128_drv.h` make the constants unsigned, as the
@@ -266,14 +269,14 @@ are unchanged.
  #include "r128_drv.h"
  
  /* ================================================================
-@@ -1578,6 +1581,7 @@
+@@ -1605,6 +1608,7 @@
  	return 0;
  }
  
 +#ifndef CIUKI_R128_DRM_PORT
- int r128_getparam(struct drm_device *dev, void *data, struct drm_file *file_priv)
+ void r128_driver_preclose(struct drm_device *dev, struct drm_file *file_priv)
  {
- 	drm_r128_private_t *dev_priv = dev->dev_private;
+ 	if (dev->dev_private) {
 @@ -1639,3 +1643,5 @@
  };
  

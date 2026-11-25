@@ -155,6 +155,17 @@ int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *, unsigned irq);
 int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *, struct dri1_wait_vblank *);
 /* The installed line (GETPARAM RADEON_PARAM_IRQ_NR's pdev->irq), 0 none. */
 unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *);
+/* fx-legacydrm round 3 (lead decision 6): power, as upstream. suspend: the
+ * CP idled and stopped if running (the DDX's LeaveVT CP_STOP), then the
+ * original radeon_suspend (GEN_INT_CNTL 0); submissions answer -EAGAIN
+ * until resume. resume: the original radeon_resume (irq_enable_reg back),
+ * then radeon_cp_resume -> radeon_do_resume_cp (PCI GART, microcode, ring
+ * buffer, engine reset, SW interrupt), as the DDX's EnterVT runs
+ * RADEONDRIResume. The client, its verifier, the GART heap and the
+ * interrupt stay. A failure marks the transport broken (the owner
+ * quarantines; nothing is freed). */
+int radeon_mesa_cp_suspend(struct radeon_mesa_cp *);
+int radeon_mesa_cp_resume(struct radeon_mesa_cp *);
 /* Stops the CP, disables the PCI GART and frees its pages; on failure all
  * DMA backing stays pinned. */
 int radeon_mesa_cp_destroy(struct radeon_mesa_cp *);

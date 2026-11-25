@@ -49,7 +49,7 @@ static uint32_t page(uint32_t n) { return (n+4095u)&~4095u; }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **out) {
     struct r1283d_device *d=s->device;struct r128_mesa_owner *o=d?d->mesa_owner:NULL;
     if(!o || !o->ready || o->generation!=s->generation || !o->transport.submit || !o->transport.idle ||
-       !o->initialize || !o->guards || !o->transfer || !o->present ||
+       !o->initialize || !o->guards || !o->transfer || (!o->present && !o->scanout) ||
        (a->format!=16 && a->format!=32) || (a->levels!=16 && a->levels!=24) ||
        !a->width || !a->height || a->width>2048 || a->height>2048 ||
        s->heap_first>=s->heap_end || (s->heap_first&4095u) || (s->heap_end&4095u) ||
@@ -80,6 +80,9 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     int e=section(o);
     if(!e) { e=o->initialize(o->transport.ctx,&config);unsection(o); }
     if(e) { r128_mesa_destroy(c->verifier);s->host.free(s->host.ctx,c);return e; }
+    /* fx-legacydrm round 3: GETPARAM IRQ_NR of the verifier is the line
+     * initialize installed (pdev->irq), as radeon's open does. */
+    r128_mesa_set_irq(c->verifier,o->irq);
     *out=c;return 0;
 }
 static int close_device(void *ctx) {
@@ -123,7 +126,13 @@ static int present(void *ctx,const struct fb_device *fb) {
     struct client *c=ctx;int e=section(c->owner);if(e) return e;
     e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
-    if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
+    if(!e && c->owner->scanout) {
+        /* fx-legacydrm round 3: the original r128_cce_dispatch_swap into the
+         * leased scanout, submitted through the owner's transport. */
+        uint32_t at=0,pitch=0;
+        e=c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch);
+        if(!e)e=r128_mesa_present(c->verifier,at,pitch);
+    } else if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
     if(e)quarantine(c);
     unsection(c->owner);return e;
 }

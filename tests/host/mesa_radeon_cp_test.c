@@ -176,6 +176,39 @@ static void lifecycle(const char *name, uint32_t family, int r200)
     assert(radeon_mesa_cp_gart_write_user(cp, 0, &user, 0x2000u, 4) == -14 && cp_user_reads == reads + 2);
     /* Ring wrap across many submissions: the original BEGIN_RING waits. */
     for (unsigned i = 0; i < 500; i++) assert(!radeon_mesa_cp_submit(cp, words, 40, NULL, 0));
+    /* fx-legacydrm round 3 (lead decision 6): a suspend keeps the transport
+     * (client, verifier, GART heap); the original radeon_suspend masks every
+     * interrupt; the power loss (modelled: microcode RAM, PCI GART, ring and
+     * interrupt registers cleared, bus mastering disabled again) is repaired
+     * by radeon_resume + radeon_cp_resume -> radeon_do_resume_cp. */
+    {
+        model.regs[GEN_INT_CNTL / 4] = 0x0201u;   /* vblank + crtc2 vblank enabled by a client */
+        assert(radeon_mesa_cp_resume(cp) == -22);  /* not suspended */
+        assert(!radeon_mesa_cp_suspend(cp) && !model.regs[GEN_INT_CNTL / 4] && model.regs[CSQ_CNTL / 4] == 0);
+        assert(radeon_mesa_cp_suspend(cp) == -22);
+        assert(radeon_mesa_cp_submit(cp, words, 40, NULL, 0) == -11 && !radeon_mesa_cp_idle(cp));
+        assert(!radeon_mesa_cp_gart_write(cp, 4096, texture, 16));   /* GART RAM survives: CPU writes allowed */
+        unsigned microcode = model.microcode;
+        model.regs[AIC_CNTL / 4] = model.regs[AIC_PT_BASE / 4] = model.regs[RB_BASE / 4] = 0;
+        model.regs[AIC_LO_ADDR / 4] = model.regs[AIC_HI_ADDR / 4] = model.regs[RB_CNTL / 4] = 0;
+        model.regs[RB_WPTR / 4] = model.regs[RB_RPTR / 4] = 0;
+        model.regs[BUS_CNTL / 4] = 0x40u;
+        model.regs[MC_AGP_LOCATION / 4] = 0x12345678u;
+        assert(!radeon_mesa_cp_resume(cp));
+        assert(model.microcode == microcode + 256 && model.last_high == hi && model.last_low == lo);
+        assert((model.regs[AIC_CNTL / 4] & 1u) && model.regs[AIC_PT_BASE / 4] &&
+               model.regs[AIC_LO_ADDR / 4] == GART && model.regs[MC_AGP_LOCATION / 4] == 0xffffffc0u);
+        assert(model.regs[RB_BASE / 4] == GART && !(model.regs[BUS_CNTL / 4] & 0x40u) && model.regs[RB_CNTL / 4]);
+        /* No interrupt installed: radeon_resume wrote irq_enable_reg (0) and
+         * radeon_irq_set_state(SW_INT_ENABLE) only records the bit, as
+         * Linux does without dev->irq_enabled. */
+        assert(!model.regs[GEN_INT_CNTL / 4]);
+        assert(model.regs[CSQ_CNTL / 4] == 0);                         /* engine reset: CP stopped */
+        unsigned starts = model.starts;
+        assert(!radeon_mesa_cp_submit(cp, words, 40, NULL, 0) && model.starts == starts + 1);
+        for (unsigned i = 0; i < 100; i++) assert(!radeon_mesa_cp_submit(cp, words, 40, NULL, 0));
+        model.regs[GEN_INT_CNTL / 4] = 0x4u;   /* the owner's value for the restoration check below */
+    }
     assert(!radeon_mesa_cp_destroy(cp));
     /* Linux leaves these changed; the desktop owner gets them back. */
     assert(!(model.regs[AIC_CNTL / 4] & 1u) && model.regs[MC_AGP_LOCATION / 4] == 0x12345678u &&
@@ -193,7 +226,8 @@ static void lifecycle(const char *name, uint32_t family, int r200)
     model.busy = 0;
     radeon_test_retained[r200] = cp; /* the owner's quarantine keeps it for the boot */
     printf("radeon transport %s: original microcode, new-memmap PCI GART, ring/scratch setup, per-submission "
-           "CP start/idle/stop, DMA buffer and GART heap copies, ring wrap, register restoration, timeout retention PASS\n",
+           "CP start/idle/stop, DMA buffer and GART heap copies, ring wrap, suspend/resume through the original "
+           "radeon_suspend/radeon_resume/radeon_do_resume_cp (fx-legacydrm round 3), register restoration, timeout retention PASS\n",
            name);
     free(fw);
 }
@@ -371,6 +405,24 @@ static void irq_path(void)
     assert(!dri1_irq_dispatch(&irq_core) && model.regs[GEN_INT_STATUS / 4] == 0xffffffffu);
     assert(irq_core.stats.handled == handled && irq_core.stats.vblanks[0] == vblanks);
     model.regs[GEN_INT_STATUS / 4] = saved_status;
+    /* fx-legacydrm round 3: across a suspend the interrupt stays installed;
+     * radeon_suspend masks every source, radeon_resume writes
+     * irq_enable_reg back (the SW interrupt and both vblank enables of the
+     * waits above), radeon_do_resume_cp's radeon_irq_set_state writes it
+     * again; vblank waits work after the resume. */
+    {
+        uint32_t enabled = model.regs[GEN_INT_CNTL / 4];
+        assert(enabled == (SW_INT | CRTC_VBLANK | CRTC2_VBLANK));
+        assert(!radeon_mesa_cp_suspend(cp) && !model.regs[GEN_INT_CNTL / 4] && irq_attached);
+        crtc_refresh();
+        assert(!(model.regs[GEN_INT_CNTL / 4]));
+        model.regs[GEN_INT_STATUS / 4] = 0;
+        model.regs[0x0700 / 4] = 0;            /* power loss: ring base */
+        assert(!radeon_mesa_cp_resume(cp) && model.regs[GEN_INT_CNTL / 4] == enabled && model.regs[0x0700 / 4] == GART);
+        w = (struct dri1_wait_vblank){DRI1_VBLANK_RELATIVE, 1, 0, 0};
+        uint32_t before = irq_core.stats.vblanks[0];
+        assert(!radeon_mesa_cp_wait_vblank(cp, &w) && irq_core.stats.vblanks[0] > before);
+    }
     /* Teardown: the original lastclose's radeon_do_cleanup_cp uninstalls the
      * interrupt (all off, the line freed) before the GART goes; the saved
      * GEN_INT_CNTL is restored for the desktop owner afterwards. */

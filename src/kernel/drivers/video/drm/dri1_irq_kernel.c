@@ -29,6 +29,11 @@ struct dri1_slot {
     gen_t generation;
     unsigned irq;
     bool claimed, attached, queues_ready;
+    /* fx-legacydrm round 3: the claim was quarantined (the chain detached
+     * the member of a stuck line): the line is masked for the boot and the
+     * registry refuses its release and any new claim of it, so the slot
+     * answers -EIO and the module keeps its no-IRQ path. */
+    bool quarantined;
     struct kwait queues[DRI1_KERNEL_QUEUES];
 };
 static struct dri1_slot slots[DRI1_SLOTS];
@@ -47,6 +52,7 @@ int dri1_kernel_claim(unsigned slot, const struct pci_func *f, const char *owner
 {
     if (slot >= DRI1_SLOTS || !f || !owner || !*owner || !(read_eflags() & 0x200)) return -EINVAL;
     struct dri1_slot *s = &slots[slot];
+    if (s->quarantined) return -EIO;
     if (s->claimed || s->attached) return -EBUSY;
     /* Only a firmware-proven level route: a guessed line is never claimed. */
     if (!f->irq_pin || !pci_irq_routed(f)) return -ENODEV;
@@ -89,6 +95,15 @@ int dri1_kernel_release(unsigned slot)
         if (!d || dri1_irq_detach(d) || s->attached) return -EBUSY;
         __atomic_store_n(&s->dev, NULL, __ATOMIC_RELEASE);
     }
+    if (s->quarantined) return -EIO;
+    /* A claim the registry quarantined (registry.c chain_quarantine on a
+     * stuck line, which also detached the member) can never be quiesced
+     * nor released: record it once instead of retrying at every close. */
+    const struct resource *r = registry_get((unsigned)s->claim);
+    if (r && r->generation == s->generation && r->state == RS_QUARANTINED) {
+        s->quarantined = true;
+        return -EIO;
+    }
     int e = registry_quiesce(s->claim, s->generation, detached_proof);
     if (!e) e = registry_release(s->claim, s->generation);
     if (e) return e;                  /* a quarantined claim stays recorded */
@@ -117,8 +132,13 @@ static int k_detach(void *ctx, unsigned slot, unsigned irq)
     struct dri1_slot *s = &slots[slot];
     if (!s->attached || irq != s->irq) return -EINVAL;
     /* The module masked its own sources (irq_uninstall) before this. A
-     * removal refused (a callback in flight) keeps the member: retry. */
+     * removal refused (a callback in flight) keeps the member: retry.
+     * -ENOENT (registry.h, fx-legacydrm round 3, lead decision 7): not a
+     * member any more, because the chain itself detached it (quarantined
+     * line or claim); its callback can no longer run, so the member is gone
+     * and the refused-removal state ends instead of pinning the slot. */
     int e = irq_chain_remove(irq, handlers[slot], s->owner);
+    if (e == -ENOENT) e = 0;
     if (!e) s->attached = false;
     return e;
 }

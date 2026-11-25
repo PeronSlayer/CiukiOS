@@ -6,6 +6,7 @@
 #ifndef CIUKI_RADEON_MESA_OWNER_H
 #define CIUKI_RADEON_MESA_OWNER_H
 #include <stdint.h>
+#include <stdbool.h>
 #include "mesa/radeon_mesa.h"
 #define RADEON_MESA_DRIVER_ID 7u /* sdk/mesa/drivers/radeon/wire.h CM_RADEON_DRIVER_ID */
 /* Client addressing limit of the shared device adapter (sdk/mesa/device.c). */
@@ -47,5 +48,9 @@ int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));
 int radeon_mesa_owner_reserve(void *) __attribute__((weak));
 void radeon_mesa_owner_unreserve(void *) __attribute__((weak));
 int radeon_mesa_owner_stop(void) __attribute__((weak));
+/* fx-legacydrm round 3 (lead decision 6): suspend (false) / resume (true)
+ * with the DRM client kept open; 0 without a client. The display owner's
+ * power path calls it with the presenter held (mesa-drm-port.md L.7.3). */
+int radeon_mesa_owner_power(bool) __attribute__((weak));
 void radeon_mesa_owner_lost(void *) __attribute__((weak));
 #endif

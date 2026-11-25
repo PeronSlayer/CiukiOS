@@ -63,14 +63,33 @@ int cm_r128_dma(int fd,drmDMAReqPtr request) {
 static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     struct context *c=opaque;
     if(c->cost.error) return c->cost.error;
-    if(cmd==DRM_R128_GETPARAM) {
-        if(bytes!=sizeof(drm_r128_getparam_t) || !data) return -EINVAL;
-        drm_r128_getparam_t *g=data;
-        if(g->param!=R128_PARAM_IRQ_NR || !g->value) return -EINVAL;
-        *(int *)g->value=0;return 0; /* No vblank/IRQ extension is exposed. */
-    }
     unsigned char *storage=c->wire.bytes;
     struct cm_r128_wire *w=(void *)storage;
+    if(cmd==DRM_R128_GETPARAM) {
+        /* fx-legacydrm round 3: the kernel runs the original r128_getparam
+         * (R128_PARAM_IRQ_NR: the line of the owner's installed interrupt,
+         * 0 without one). Pointer-free: argument[0] carries the parameter,
+         * the value returns in the frame word. A kernel that predates the
+         * routing refuses the command (-EOPNOTSUPP): no interrupt, as the
+         * local answer used to say. */
+        if(bytes!=sizeof(drm_r128_getparam_t) || !data) return -EINVAL;
+        drm_r128_getparam_t *g=data;
+        if(!g->value) return -EINVAL;
+        /* A capability context (cm_display.read_only, device.c
+         * cm_device_probe) has no DRM client (the kernel answers EACCES) and
+         * r128CreateScreen (r128_screen.c 118-131) fails on any error; it
+         * renders and waits for nothing: the no-interrupt answer, locally. */
+        if(c->display.read_only) {
+            if(g->param!=R128_PARAM_IRQ_NR) return -EINVAL;
+            *(int *)g->value=0;return 0;
+        }
+        memset(w,0,sizeof(*w));w->version=CM_R128_WIRE_VERSION;w->state=c->area->driver;
+        w->argument[0]=(uint32_t)g->param;w->vertex_bytes=0;
+        int e=c->display.ioctl(c->display.opaque,cmd,w,sizeof(*w));
+        if(e==-EOPNOTSUPP && g->param==R128_PARAM_IRQ_NR) { *(int *)g->value=0;return 0; }
+        if(!e) *(int *)g->value=(int)w->state.last_frame;
+        return e;
+    }
     memset(w,0,sizeof(*w));w->version=CM_R128_WIRE_VERSION;w->state=c->area->driver;
     unsigned payload=0;int discard=0;
     switch(cmd) {

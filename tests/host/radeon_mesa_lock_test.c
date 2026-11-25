@@ -119,7 +119,7 @@ void fbdev_render3d_yield(void) {
 bool fbdev_render3d_interrupted(void) { return false; }
 
 /* ---- the Linux v4.4 CP transport (mesa/transport.c), modelled ---- */
-struct radeon_mesa_cp { struct radeon_mesa_io io; void *gart; uint32_t gart_bus; uint32_t fence; bool running; };
+struct radeon_mesa_cp { struct radeon_mesa_io io; void *gart; uint32_t gart_bus; uint32_t fence; bool running, suspended; };
 struct radeon_mesa_cp *radeon_mesa_cp_create(const struct radeon_mesa_io *io,const struct radeon_mesa_chip *chip,const void *fw,size_t bytes) {
     (void)chip;(void)fw;(void)bytes;
     struct radeon_mesa_cp *c=io->alloc(io->ctx,sizeof(*c));if(!c)return NULL;
@@ -164,6 +164,20 @@ int radeon_mesa_cp_irq_init(struct radeon_mesa_cp *c,struct dri1_device *v,const
 int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *c,unsigned irq) { (void)c;(void)irq;return -EOPNOTSUPP; }
 int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *c,struct dri1_wait_vblank *w) { (void)c;(void)w;return -EOPNOTSUPP; }
 unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *c) { (void)c;return 0; }
+/* fx-legacydrm round 3: radeon_suspend masks every interrupt; the resume's
+ * radeon_do_resume_cp rewrites the ring base and, through its engine reset
+ * and ring initialisation, the 2D defaults (modelled as begin does). */
+int radeon_mesa_cp_suspend(struct radeon_mesa_cp *c) {
+    if(c->suspended)return -EINVAL;
+    c->io.write(c->io.ctx,0x0040,0);c->suspended=true;return 0;
+}
+int radeon_mesa_cp_resume(struct radeon_mesa_cp *c) {
+    if(!c->suspended)return -EINVAL;
+    c->io.write(c->io.ctx,0x0700,c->gart_bus);
+    c->io.write(c->io.ctx,0x16e0,0xc0ffee00u);
+    c->io.write(c->io.ctx,0x146c,0x12345678u);
+    c->suspended=false;return 0;
+}
 /* fx-legacydrm: the kernel IRQ glue (drm/dri1_irq_kernel.c): no firmware-
  * proven route in this model, so the module keeps its no-IRQ path. */
 const struct dri1_platform dri1_kernel_platform;
@@ -306,6 +320,23 @@ static void refused(void) {
     assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0));
     assert(sections_entered==1 && !unlocked && presenter_free());
 }
+/* fx-legacydrm round 3 (lead decision 6): the display's power transaction
+ * (the presenter held: no 3D section) suspends and resumes the module with
+ * the client kept; the 2D registers mesalock restores are given back after
+ * the resume's engine reset, and the client presents again afterwards. */
+static void power(void) {
+    me=9;holder=me;
+    uint32_t pitch=registers_model[0x16e0/4],master=registers_model[0x146c/4];
+    assert(radeon_mesa_owner_power(true)==-EINVAL);
+    assert(!radeon_mesa_owner_power(false) && platform.suspended && platform.cp && !registers_model[0x0040/4]);
+    assert(radeon_mesa_owner_power(false)==-EINVAL);
+    registers_model[0x0700/4]=0;pci_command&=~4u;           /* the power loss */
+    assert(!radeon_mesa_owner_power(true) && !platform.suspended && (pci_command&4u) && registers_model[0x0700/4]);
+    assert(registers_model[0x16e0/4]==pitch && registers_model[0x146c/4]==master);
+    holder=0;me=2;
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0) && !service->quarantined && platform.owner.ready);
+    assert(!unlocked && presenter_free());
+}
 static void fault(void) {
     me=2;stuck=1;uint32_t command=1;
     assert(dispatch(CIUKI_DRM_CONTROL,0,0,&command,4,1)==-EBUSY); /* the CP's own timeout */
@@ -320,6 +351,7 @@ int main(int argc,char **argv) {
     else if(!strcmp(argv[1],"refused"))refused();
     else if(!strcmp(argv[1],"fault")) { fault();fprintf(stderr,"radeon mesa lock %s: PASS\n",argv[1]);return 0; }
     else if(!strcmp(argv[1],"open")) { }
+    else if(!strcmp(argv[1],"power"))power();
     else return 2;
     teardown();
     fprintf(stderr,"radeon mesa lock %s: PASS\n",argv[1]);

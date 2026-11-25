@@ -5,6 +5,7 @@
 #include <GL/glext.h>
 #include "ciuki_mesa.h"
 #include "mesa_r128_mock.h"
+#include "src/kernel/include/ciuki/abi.h" /* ciuki_drm_wait_vblank (fx-legacydrm round 3) */
 static void triangle(void) {
     glBegin(GL_TRIANGLES);glColor4f(1,.5f,.25f,.5f);
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);glVertex3f(-.5f,-.5f,0);
@@ -91,8 +92,89 @@ static void attachment_transfers(void) {
     }
     puts("r128 attachments: packed/padded color, original tiled depth span copies, D16/D24S8 bytes, row crossing and bounds PASS");
 }
+/* fx-legacydrm round 3: GETPARAM is the original r128_getparam in the
+ * verifier (R128_PARAM_IRQ_NR = the owner's installed line), never a
+ * submission; PRESENT is the original r128_cce_dispatch_swap into the leased
+ * scanout, which leaves the client's own front/back and frame counter as
+ * they were. */
+static void getparam_and_present(void) {
+    struct mock m={.config=layout(),.dma_gpu=R128_CCE_VERTEX_GPU};
+    struct r128_mesa_host h={.ctx=&m,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=m.dma_gpu};
+    m.drm=r128_mesa_create(&h,&m.config);assert(m.drm);
+    struct cm_r128_wire w={.version=CM_R128_WIRE_VERSION};uint32_t f=7,d=7;
+    w.argument[0]=R128_PARAM_IRQ_NR;
+    assert(!r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d) && f==0 && !d);
+    r128_mesa_set_irq(m.drm,10);
+    assert(!r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d) && f==10);
+    r128_mesa_set_irq(m.drm,16);   /* not a PC/AT line */
+    assert(!r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d) && f==0);
+    r128_mesa_set_irq(m.drm,10);
+    w.argument[0]=99;assert(r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d)==-22);
+    w.argument[0]=R128_PARAM_IRQ_NR;w.argument[1]=1;
+    assert(r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d)==-22);
+    w.argument[1]=0;assert(r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w)+4,&f,&d)==-22);
+    w.state.pfAllowPageFlip=1;assert(r128_mesa_control(m.drm,DRM_R128_GETPARAM,&w,sizeof(w),&f,&d)==-22);
+    assert(!m.submits);
+    /* A client frame first: SWAP back -> private front, frame 1. */
+    memset(&w,0,sizeof(w));w.version=CM_R128_WIRE_VERSION;w.state.nbox=1;w.state.boxes[0]=(struct drm_clip_rect){0,0,640,480};
+    assert(!r128_mesa_control(m.drm,DRM_R128_SWAP,&w,sizeof(w),&f,&d) && f==1 && m.swaps==1 && m.registers[0x15e0/4]==1);
+    m.presenting=1;m.present_at=0;m.present_pitch=4096;
+    assert(!r128_mesa_present(m.drm,0,4096) && m.presents==1 && m.submits==2);
+    assert(m.registers[0x15e0/4]==2);   /* the swap's own LAST_FRAME_REG write */
+    unsigned submits=m.submits;
+    assert(r128_mesa_present(m.drm,0,0)==-22 && r128_mesa_present(m.drm,0,4100)==-22 &&
+           r128_mesa_present(m.drm,0,2048)==-22 && r128_mesa_present(m.drm,16,4096)==-22 &&
+           r128_mesa_present(m.drm,1u<<26,4096)==-22 && r128_mesa_present(m.drm,0,8192*4)==-22 && m.submits==submits);
+    m.present_at=0x40000;assert(!r128_mesa_present(m.drm,0x40000,4096) && m.presents==2);
+    m.fail_submit=1;assert(r128_mesa_present(m.drm,0x40000,4096)==-5 && m.presents==2);m.fail_submit=0;
+    m.presenting=0;
+    /* The client's next SWAP still targets its own front, frame 2: the
+     * presentation restored the pitch/offset words and the counter. */
+    assert(!r128_mesa_control(m.drm,DRM_R128_SWAP,&w,sizeof(w),&f,&d) && f==2 && m.swaps==2);
+    r128_mesa_destroy(m.drm);assert(!m.allocations);
+    puts("r128 GETPARAM (original r128_getparam, IRQ_NR = installed line, no submission) and PRESENT (original r128_cce_dispatch_swap into the leased scanout, client front/back/frame kept, bad pitch/offset refused before any submission) PASS");
+}
+/* fx-legacydrm round 3: CIUKI_DRM_WAIT_VBLANK as the kernel's shared core
+ * answers it: one vblank per call; a target ahead is a sleep (counted). */
+static uint32_t vbl_count;
+static unsigned vbl_queries,vbl_sleeps;
+static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w) {
+    (void)opaque;vbl_queries++;vbl_count++;
+    uint32_t want=w->type&1u?vbl_count+w->sequence:w->sequence;
+    if((uint32_t)(want-vbl_count)-1u<(1u<<23)) { vbl_sleeps++;vbl_count=want; }
+    w->type&=~1u;w->sequence=vbl_count;w->tval_sec=vbl_count/60u;w->tval_usec=vbl_count%60u*16666u;return 0;
+}
+/* Mesa r128 asks GETPARAM IRQ_NR at screen creation (r128_screen.c 118-131)
+ * and selects its vblank flags from it (r128_context.c 348-350): with the
+ * kernel's answer it leaves VBLANK_FLAG_NO_IRQ and follows vblank_mode,
+ * whose default is interval 0 (r128_screen.c 58): queries only, never a
+ * sleep per swap. */
+static void irq_replay(uint32_t irq) {
+    struct mock m={.config=layout(),.dma_gpu=R128_CCE_VERTEX_GPU};
+    struct r128_mesa_host h={.ctx=&m,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=m.dma_gpu};
+    m.drm=r128_mesa_create(&h,&m.config);assert(m.drm);r128_mesa_set_irq(m.drm,irq);
+    vbl_queries=vbl_sleeps=0;
+    unsigned char *fb=calloc(1,0x1000000);assert(fb);
+    struct cm_display d={.driver=6,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
+        .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
+        .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control,.wait_vblank=irq?wait_vblank:NULL};
+    struct cm_context *c=cm_create(&d,NULL);assert(c);
+    glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    for(unsigned i=0;i<3;i++) { glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();assert(!cm_finish(c) && !cm_swap(c)); }
+    assert(glGetError()==GL_NO_ERROR && m.swaps==3 && m.draws>=3);
+    printf("Mesa r128 IRQ_NR %u: GETPARAM x%u answered %u, %u vblank queries, %u sleeps\n",irq,m.getparams,m.irq_answer,
+           vbl_queries,vbl_sleeps);
+    /* Mesa asked the kernel (r128_screen.c 118) and got the installed line.
+     * The CiukiOS drawable has swap_interval 0 (no DRI swap-interval API;
+     * WGL_EXT_swap_control is another lane), so r128MakeCurrent skips
+     * driDrawableInitVBlank and no swap queries or sleeps. */
+    assert(m.getparams==1 && m.irq_answer==irq && !vbl_sleeps && !vbl_queries);
+    cm_destroy(c);r128_mesa_destroy(m.drm);assert(!m.allocations);free(m.saved);free(fb);
+}
 int main(void) {
     attachment_transfers();
+    getparam_and_present();
     setbuf(stdout,NULL);firmware();struct mock m={.config=layout(),.dma_gpu=R128_CCE_VERTEX_GPU};
     struct r128_mesa_host h={.ctx=&m,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=m.dma_gpu};
     m.drm=r128_mesa_create(&h,&m.config);assert(m.drm);
@@ -146,6 +228,21 @@ int main(void) {
     cm_get_cost(c,&cost);assert(!cost.software_spans && !cost.fallback_mask && !cost.error);
     assert(glGetError()==GL_NO_ERROR);
     printf("Mesa r128 share group: partner heap retired, shared texture uploaded again by survivor PASS\n");
-    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);cm_platform_shutdown();r128_mesa_destroy(m.drm);
+    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);
+    irq_replay(10);irq_replay(0);
+    {
+        /* fx-legacydrm round 3: a capability context (read_only, no DRM
+         * client) gets the no-interrupt answer locally; r128CreateScreen
+         * fails on any GETPARAM error and the kernel refuses a context
+         * without a client. Nothing reaches the device. */
+        unsigned getparams=m.getparams;
+        d.read_only=1;
+        struct cm_context *caps=cm_create(&d,NULL);
+        assert(caps && m.getparams==getparams);
+        cm_destroy(caps);d.read_only=0;
+        puts("Mesa r128 capability context: screen created with the local IRQ_NR answer, no device request PASS");
+    }
+    puts("Mesa r128 IRQ_NR answered by the kernel's r128_getparam (0 and 10), no vblank query or sleep on the swap-interval-0 drawable PASS");
+    cm_platform_shutdown();r128_mesa_destroy(m.drm);
     assert(!m.allocations);free(m.saved);free(pixels);free(fb);return 0;
 }

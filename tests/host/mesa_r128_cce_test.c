@@ -150,6 +150,28 @@ int main(void) {
     assert(!memcmp(m.dma[0].p,stream,9*4));
     assert(!memcmp(m.dma[0].p,(unsigned char *)m.dma[0].p+R128_CCE_RING_BYTES,128)); /* ring wrapped */
     assert(m.reg[0x704/4]==0x08000000u);
+    /* fx-legacydrm round 3 (lead decision 6): suspend keeps the transport;
+     * a modelled power loss (microcode RAM, PCI GART page, ring base and
+     * pointers, aperture routing, bus mastering, GEN_INT_CNTL) is repaired
+     * by r128_cce_resume through the original R128_INIT steps and the DDX's
+     * GEN_INT_CNTL write-back; submissions work again afterwards. */
+    {
+        m.reg[0x40/4]=1u;   /* the vblank interrupt a client enabled */
+        assert(r128_cce_resume(c)==-22);
+        assert(!r128_cce_suspend(c) && r128_cce_suspend(c)==-22 && !m.reg[0x7fc/4]);   /* PM4_MICRO_CNTL off */
+        unsigned before=m.submits;
+        assert(r128_cce_submit_private(c,stream,9,NULL,0)==-11 && m.submits==before && !r128_cce_wait_private(c));
+        unsigned fw=m.firmware,masters=m.masters;
+        m.reg[0x700/4]=m.reg[0x17c/4]=m.reg[0x710/4]=m.reg[0x714/4]=m.reg[0x40/4]=0;
+        m.reg[0xa18/4]=0;m.reg[0x178/4]=0;m.master=0;m.reg[0x30/4]=0x40u;   /* BUS_MASTER_DIS */
+        assert(!r128_cce_resume(c));
+        assert(m.firmware==fw+512 && m.reg[0x700/4]==0x02000000u && m.reg[0x17c/4]==m.dma[1].bus);
+        assert(m.reg[0xa18/4]==0x00e00000u && m.reg[0x178/4] && !(m.reg[0x30/4]&0x40u));
+        assert(m.master && m.masters==masters+2 && m.reg[0x40/4]==1u && !m.reg[0x710/4] && !m.reg[0x714/4]);
+        for(unsigned i=0;i<100;i++)assert(!r128_cce_submit_private(c,stream,9,vertices,sizeof(vertices)));
+        assert(m.submits==before+100);
+        m.reg[0x40/4]=0;
+    }
     unsigned submits=m.submits;
     assert(r128_cce_submit_private(c,stream,R128_CCE_RING_BYTES/4,NULL,0)==-22 && m.submits==submits);
     m.stuck=1;assert(r128_cce_submit_private(c,stream,9,NULL,0)==-16 && m.delays>=20000);
@@ -159,7 +181,9 @@ int main(void) {
     /* Table allocation failure: pinned command pages remain recoverable. */
     m.fail_alloc=2;c=r128_cce_create(&h,firmware,sizeof(firmware));assert(c);
     assert(r128_cce_begin(c)==-12 && !m.master);assert(!r128_cce_destroy_private(c) && !m.allocations);
-    puts("r128 PCI CCE: real upstream GART/firmware/init/start/stop/reset, private addresses, wrap, bounded timeout, pinned retention and release PASS");
+    puts("r128 PCI CCE: real upstream GART/firmware/init/start/stop/reset, private addresses, wrap, suspend/resume "
+         "(DDX LeaveVT/EnterVT with the original R128_INIT steps after a power loss, fx-legacydrm round 3), bounded "
+         "timeout, pinned retention and release PASS");
     /* fx-legacydrm: the original r128_irq.c on the shared DRI1 core. */
     irq_path(&h,firmware);
 }

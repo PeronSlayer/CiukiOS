@@ -36,6 +36,15 @@ int r128_cce_destroy_private(struct r128_cce *);
 struct dri1_device;
 struct dri1_platform;
 struct dri1_wait_vblank;
+/* fx-legacydrm round 3 (lead decision 6): power, as upstream (the DDX's
+ * LeaveVT/EnterVT with the module's own R128_INIT hardware steps after a
+ * power loss). suspend: CCE stopped with flush and idle, GEN_INT_CNTL
+ * remembered; submissions answer -EAGAIN. resume: aperture, PCI GART page,
+ * ring buffer, microcode, engine reset, bus mastering, GEN_INT_CNTL. The
+ * client, verifier, DMA pages and interrupt stay. Errors leave everything
+ * pinned (the platform quarantines). */
+int r128_cce_suspend(struct r128_cce *);
+int r128_cce_resume(struct r128_cce *);
 int r128_cce_irq_init(struct r128_cce *,struct dri1_device *,const struct dri1_platform *,unsigned slot);
 int r128_cce_irq_install(struct r128_cce *,unsigned irq);
 int r128_cce_wait_vblank(struct r128_cce *,struct dri1_wait_vblank *);

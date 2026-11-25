@@ -51,9 +51,14 @@ static void write_model(void *ctx,unsigned reg,uint32_t value) {
     if(reg==0x714 && value && !(value&0x80000000u)) {
         const uint32_t *ring=platform.dma[0].pointer;
         unsigned head=registers_model[0x710/4],mask=R128_CCE_RING_BYTES/4-1;
-        assert(((value-head)&mask)==7 && ring[head]==0xc0059b00u);
+        /* fx-legacydrm round 3: PRESENT is the original r128_cce_dispatch_swap
+         * run by the client's verifier: BITBLT_MULTI (7 words) then the swap's
+         * LAST_FRAME_REG write (PACKET0 0x15e0, 2 words). */
+        assert(((value-head)&mask)==9 && ring[head]==0xc0059b00u);
         assert((ring[(head+1)&mask]&0x72000000u)==0x72000000u); /* memory copy, clips/mask disabled */
-        assert(!(ring[(head+3)&mask]&0x1fffffu)); /* authenticated visible scanout only */
+        assert((ring[(head+2)&mask]&0x1fffffu)==0x101000u/32u); /* the client's private front */
+        assert(!(ring[(head+3)&mask]&0x1fffffu) && (ring[(head+3)&mask]>>21)==2560u/4u/8u); /* authenticated visible scanout only */
+        assert(ring[(head+7)&mask]==0x15e0u/4u);
     }
     if(reg==0x714 && !stuck)registers_model[0x710/4]=value&0x7fffffffu;
 }
@@ -133,6 +138,24 @@ int main(void) {
     assert(!drm_dispatch(s,10,&a,&pixel,4,&engine_model.fb,true));a.kind=CIUKI_DRM_READ;pixel=0;
     assert(!drm_dispatch(s,10,&a,&pixel,4,&engine_model.fb,true) && pixel==0x89abcdef);
     a.kind=CIUKI_DRM_PRESENT;a.bytes=0;assert(!drm_dispatch(s,10,&a,NULL,0,&engine_model.fb,true));
+    /* fx-legacydrm round 3 (lead decision 6): a power pass keeps the client:
+     * suspend stops nothing that runs (synchronous CCE) and remembers
+     * GEN_INT_CNTL; the modelled power loss clears the shared 2D registers,
+     * the microcode-visible ring state and bus mastering; resume repairs
+     * them, and the next PRESENT runs on the same client. */
+    {
+        in_section=1;
+        assert(r128_mesa_owner_power(true)==-EINVAL);
+        assert(!r128_mesa_owner_power(false) && platform.suspended && platform.cce);
+        assert(r128_mesa_owner_power(false)==-EINVAL);
+        for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)registers_model[shared_registers[i]/4]=0;
+        registers_model[0x700/4]=registers_model[0x17c/4]=0;pci_command&=~4u;
+        assert(!r128_mesa_owner_power(true) && !platform.suspended && (pci_command&4u));
+        assert(registers_model[0x700/4] && registers_model[0x17c/4]);
+        for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
+        in_section=0;
+    }
+    assert(!drm_dispatch(s,10,&a,NULL,0,&engine_model.fb,true) && !s->quarantined);
     stuck=1;assert(drm_dispatch(s,10,&a,NULL,0,&engine_model.fb,true)==-EBUSY && s->quarantined && !s->admission && !engine_model.cpu_safe);
     assert(drm_close_service(s)==-EBUSY && held_pins==2 && held_pages && !revoked);
     stuck=0;registers_model[0x710/4]=registers_model[0x714/4]&0x7fffffffu;
@@ -140,5 +163,7 @@ int main(void) {
     /* fx-legacydrm: the original r128_do_cleanup_cce uninstalled it; the claim went after. */
     assert(!irq_member && !irq_claims && !platform.owner.irq && !irq_bound);
     assert(!r128_mesa_owner_stop());free(s);free(vram);
-    puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, quarantine and deferred release PASS");
+    assert(!r128_mesa_owner_power(false));   /* no client: nothing to keep */
+    puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, "
+         "power pass keeping the client (fx-legacydrm round 3), quarantine and deferred release PASS");
 }

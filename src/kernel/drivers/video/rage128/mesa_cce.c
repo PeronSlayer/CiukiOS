@@ -42,6 +42,10 @@ struct r128_cce {
     uint32_t physical,saved_chunk,saved_aperture;
     int aperture_installed;
     int error,started;
+    /* fx-legacydrm round 3 (lead decision 6): between r128_cce_suspend and
+     * r128_cce_resume; gen_int_cntl is the DDX's info->gen_int_cntl. */
+    int suspended;
+    uint32_t gen_int_cntl;
 };
 _Static_assert(sizeof(struct r128_cce)+sizeof(drm_r128_private_t)+R128_CCE_DMA_BYTES+32768u<512u*1024u,"transport resident reservation");
 uint32_t r128_cce_mmio_read(struct r128_cce *c,unsigned reg) {
@@ -228,6 +232,7 @@ int r128_cce_begin(struct r128_cce *c) {
 }
 int r128_cce_wait_private(struct r128_cce *c) {
     if(!c || c->error)return c?c->error:-EINVAL;
+    if(c->suspended) return 0;   /* stopped and idle before the suspend */
     if(!c->started || !((drm_r128_private_t *)c->device.dev_private)->cce_running) return c->host.io.idle(c->host.io.ctx);
     int e=r128_hw_cce_idle(&c->device,NULL,NULL);
     return e?e:c->error;
@@ -235,6 +240,7 @@ int r128_cce_wait_private(struct r128_cce *c) {
 int r128_cce_submit_private(struct r128_cce *c,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes) {
     if(!c || !c->started || !words || !n || n>=R128_CCE_RING_BYTES/4 ||
        bytes>16384 || (bytes && !vertices))return -EINVAL;
+    if(c->suspended) return -EAGAIN;   /* the DRI lock of the DDX's LeaveVT */
     /* Callers pass the verifier's completed private staging only. Nothing is
      * published until its entire request has passed preflight/emission. */
     int e=r128_cce_wait_private(c);if(e)return e;
@@ -249,6 +255,53 @@ int r128_cce_submit_private(struct r128_cce *c,const uint32_t *words,unsigned n,
     r128_cce_mmio_write(c,R128_PM4_BUFFER_DL_WPTR,p->ring.tail);
     e=r128_cce_wait_private(c);if(e)return e;
     r128_do_cce_stop(p);return c->error;
+}
+/* fx-legacydrm round 3 (lead decision 6, "follow upstream"): the client
+ * stays open across a suspend. Linux v6.1.100 r128_drv.c has no suspend or
+ * resume hook: the X.Org DDX (xf86-video-r128 6.12.1) stops the CCE at
+ * LeaveVT (r128_driver.c 2843-2856: DRILock, R128CCEStop = DRM_R128_CCE_STOP
+ * with flush and idle, r128_accel.c 264-304) and at EnterVT writes back the
+ * GEN_INT_CNTL it read after drmCtlInstHandler (2822-2827, r128_dri.c
+ * 714-735) and starts the CCE. A power loss also clears what the module
+ * programmed once at R128_INIT (microcode RAM, PCI GART page, ring base and
+ * pointers, bus mastering): resume runs the hardware steps of the original
+ * r128_do_init_cce in its own order (r128_cce.c 586-605: R128_PCI_GART_PAGE,
+ * r128_cce_init_ring_buffer, r128_cce_load_microcode, r128_do_engine_reset,
+ * and the LAST_FRAME/LAST_DISPATCH writes before them), the platform's
+ * aperture routing of r128_cce_begin first. The synchronous transport starts
+ * the CCE per submission, so the DDX's CCE_START is the next submission's. */
+int r128_cce_suspend(struct r128_cce *c) {
+    if(!c || !c->started || c->error || c->suspended) return -EINVAL;
+    int e=r128_cce_wait_private(c);if(e) return e;
+    drm_r128_private_t *p=c->device.dev_private;
+    if(p->cce_running) {
+        drm_r128_cce_stop_t stop={.flush=1,.idle=1};
+        e=r128_hw_cce_stop(&c->device,&stop,NULL);if(e) return e;
+    }
+    c->gen_int_cntl=r128_cce_mmio_read(c,R128_GEN_INT_CNTL);
+    if(c->error) return c->error;
+    c->suspended=1;return 0;
+}
+int r128_cce_resume(struct r128_cce *c) {
+    if(!c || !c->started || c->error || !c->suspended) return -EINVAL;
+    drm_r128_private_t *dev_priv=c->device.dev_private;
+    int e=c->host.master(c->host.io.ctx,0);if(e) return e;
+    r128_cce_mmio_write(c,0x0a18,c->saved_chunk|0x00e00000u);
+    r128_cce_mmio_write(c,0x0178,R128_AGP_OFFSET);
+    R128_WRITE(R128_LAST_FRAME_REG,dev_priv->sarea_priv->last_frame);
+    R128_WRITE(R128_LAST_DISPATCH_REG,dev_priv->sarea_priv->last_dispatch);
+    R128_WRITE(R128_PCI_GART_PAGE,dev_priv->gart_info.bus_addr);
+    r128_cce_init_ring_buffer(&c->device,dev_priv);
+    e=r128_cce_load_microcode(dev_priv);
+    if(!e) e=r128_do_engine_reset(&c->device);
+    if(!e) e=c->error;
+    if(e) return e;
+    c->host.barrier(c->host.io.ctx);
+    e=c->host.master(c->host.io.ctx,1);if(e) return e;
+    /* R128EnterVT: "Need to make sure interrupts are enabled". */
+    R128_WRITE(R128_GEN_INT_CNTL,c->gen_int_cntl);
+    if(c->error) return c->error;
+    c->suspended=0;return 0;
 }
 int r128_cce_destroy_private(struct r128_cce *c) {
     if(!c)return 0;

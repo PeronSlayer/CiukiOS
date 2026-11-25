@@ -81,7 +81,7 @@ class Radeon(Family, unittest.TestCase):
     name = 'radeon'
     test = 'radeon_mesa_lock_test.c'
     units = ('radeon2d/mesa_owner.c', 'drm/drm.c')
-    scenarios = ('concurrent', 'refused', 'fault', 'open')
+    scenarios = ('concurrent', 'refused', 'fault', 'open', 'power')
     std = 'gnu11'
 
 

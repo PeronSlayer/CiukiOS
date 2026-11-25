@@ -22,7 +22,10 @@ int dri1_kernel_claim(unsigned slot, const struct pci_func *, const char *owner)
 int dri1_kernel_bind(unsigned slot, struct dri1_device *);
 /* -EBUSY while the module's interrupt is installed or its chain member's
  * removal is still refused (a refused free_irq of dri1_irq_uninstall is
- * retried here first); a failed quiesce quarantines the claim (registry)
- * and keeps it recorded here. */
+ * retried here first; a member the chain already detached counts as
+ * removed, registry.h -ENOENT); a failed quiesce quarantines the claim
+ * (registry) and keeps it recorded here. -EIO: the claim is quarantined
+ * (stuck line masked for the boot); dri1_kernel_claim then answers -EIO
+ * too, and the owner's module keeps its no-IRQ path. */
 int dri1_kernel_release(unsigned slot);
 #endif

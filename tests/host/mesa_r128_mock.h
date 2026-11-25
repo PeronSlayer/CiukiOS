@@ -21,6 +21,10 @@ struct mock {
     uint64_t uploaded;
     uint32_t registers[0x2000/4];
     int stuck,fail_submit;
+    /* fx-legacydrm round 3: r128_mesa_present's original swap into a leased
+     * scanout (card offset present_at, pitch present_pitch bytes). */
+    int presenting;uint32_t present_at,present_pitch;
+    unsigned getparams;uint32_t irq_answer;
     struct cm_r128_wire *saved;
     unsigned saved_command,saved_bytes;
 };
@@ -104,6 +108,14 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                     unsigned bpp=m->config.depth_bits==16?2:4;
                     assert(x+w<=m->config.width && y<m->config.height && h==1 && !p[at+4]);
                     memcpy(m->memory+dst,m->depth_pixels+(y*m->config.width+x)*bpp,w*bpp);
+                } else if(m->presenting) {
+                    /* The original swap: private front -> leased scanout, the
+                     * whole drawable, memory source, no clip/mask/brush. */
+                    unsigned bpp=m->config.color_bits/8;
+                    assert(src==m->config.front && dst==m->present_at && (p[at+2]>>21)==m->present_pitch/bpp/8);
+                    assert((p[at]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((p[at]>>8)&15u)==(bpp==4?6u:4u));
+                    assert(!p[at+3] && !p[at+4] && p[at+5]==(m->config.width<<16|m->config.height));
+                    m->presents++;
                 } else { assert(src==m->config.back && dst==m->config.front);m->swaps++; }
                 break;
             }
@@ -131,6 +143,7 @@ static int control(void *ctx,unsigned command,void *data,size_t bytes) {
     }
     uint32_t frame=0,dispatch=0;
     int e=r128_mesa_control(m->drm,command,data,(uint32_t)bytes,&frame,&dispatch);
+    if(command==DRM_R128_GETPARAM) { m->getparams++;if(!e)m->irq_answer=frame; }
     if(!e) { w->state.last_frame=frame;w->state.last_dispatch=dispatch; }return e;
 }
 #endif

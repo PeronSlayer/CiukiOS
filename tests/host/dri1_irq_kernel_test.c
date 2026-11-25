@@ -71,7 +71,8 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t h, const char *owner)
 int irq_chain_remove(unsigned irq, irq_chain_handler_t h, const char *owner)
 {
     if (remove_error) return remove_error;   /* a deferred pass in progress */
-    if (member != h || irq != member_irq || strcmp(owner, member_owner)) return -EINVAL;
+    /* registry.h (fx-legacydrm round 3): not a member is -ENOENT. */
+    if (member != h || irq != member_irq || strcmp(owner, member_owner)) return -ENOENT;
     member = NULL;
     return 0;
 }
@@ -178,9 +179,49 @@ int main(void)
     assert(!member && !slots[0].attached && !dev.irq_enabled && !dev.irq);
     add_error = 0;
     assert(!dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL) && !dri1_kernel_release(DRI1_DISPLAY_SLOT) && releases == 3);
+
+    /* fx-legacydrm round 3 (lead decision 7): the chain detached the member
+     * itself (a stuck line: chain_quarantine quarantines the claim and
+     * unpublishes every member). Before, the removal answered -EINVAL like a
+     * refusal and the slot stayed attached for the boot; now the removal
+     * answers -ENOENT, the member counts as gone, the core's device is
+     * unbound, and the quarantined claim is recorded once: -EIO at release
+     * and at every later claim, never a registry quiesce of it. */
+    status = 0; masked = 0;
+    assert(dri1_kernel_claim(DRI1_DISPLAY_SLOT, &pci, "radeon-dri1") == 11);
+    assert(!dri1_init(&dev, &drv, &dri1_kernel_platform, DRI1_DISPLAY_SLOT, 1));
+    assert(!dri1_kernel_bind(DRI1_DISPLAY_SLOT, &dev) && !dri1_irq_install(&dev, 11) && member);
+    member = NULL;                                   /* chain_detach */
+    res[slots[0].claim].state = RS_QUARANTINED;      /* chain_quarantine -> registry_quarantine */
+    int quiesces = quiesce_calls;
+    assert(!dri1_irq_uninstall(&dev) && masked && !dev.irq && !slots[0].attached);
+    assert(!dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL));
+    assert(dri1_kernel_release(DRI1_DISPLAY_SLOT) == -EIO && slots[0].quarantined && slots[0].claimed);
+    assert(dri1_kernel_release(DRI1_DISPLAY_SLOT) == -EIO && quiesce_calls == quiesces && releases == 3);
+    assert(dri1_kernel_claim(DRI1_DISPLAY_SLOT, &pci, "radeon-dri1") == -EIO && nres == 4);
+    status = 1;
+    assert(!line() && status == 1);                  /* nothing is dispatched any more */
+    /* The same recovery when the refusal came first: a deferred pass refused
+     * the removal, then the chain detached the member; the release retry
+     * sees -ENOENT and ends the refused state (here on slot 1, the spare). */
+    static struct dri1_device dev1;
+    struct dri1_driver drv1 = drv;
+    drv1.ctx = &dev1;
+    res[0].state = RS_RELEASED;                      /* model: free one record for the new claim */
+    nres = 0;
+    assert(dri1_kernel_claim(1, &pci, "radeon-dri1") == 11);
+    assert(!dri1_init(&dev1, &drv1, &dri1_kernel_platform, 1, 1));
+    assert(!dri1_kernel_bind(1, &dev1) && !dri1_irq_install(&dev1, 11) && member == handlers[1]);
+    remove_error = -EINVAL;
+    assert(dri1_irq_uninstall(&dev1) == -EBUSY && slots[1].attached);
+    assert(dri1_kernel_release(1) == -EBUSY);
+    remove_error = 0;
+    member = NULL;
+    res[slots[1].claim].state = RS_QUARANTINED;
+    assert(dri1_kernel_release(1) == -EIO && !slots[1].attached && !slots[1].dev && !dev1.irq);
     assert(!irq_depth);
     puts("dri1 kernel platform (fx-legacydrm): routed shareable claim, -ENODEV without a proven route, bound chain "
          "member, IRQ/thread wakes, refused free_irq gated then retried at release with the quiesce proof, "
-         "chain refusal PASS");
+         "chain refusal, member detached by the chain (-ENOENT) recovered and the quarantined claim recorded (-EIO) PASS");
     return 0;
 }

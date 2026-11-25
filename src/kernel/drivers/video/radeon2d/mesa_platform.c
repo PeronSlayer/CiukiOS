@@ -55,6 +55,9 @@ static struct {
      * RADEON_DRI1_SLOT); claimed while the line's registry claim is held. */
     struct dri1_device vbl;
     bool irq_claimed;
+    /* fx-legacydrm round 3: between radeon_mesa_owner_power(false) and (true). */
+    bool suspended;
+    uint32_t power_saved[ARRAY_SIZE(saved_2d)];
 } platform;
 #define RADEON_DRI1_SLOT DRI1_DISPLAY_SLOT
 #define RADEON_DRI1_OWNER "radeon-dri1"
@@ -184,6 +187,7 @@ static int submit(void *ctx, const uint32_t *words, unsigned n, const struct rad
 {
     (void)ctx;
     if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    if (platform.suspended) return -EAGAIN;   /* never reached: the power pass refuses 3D sections */
     save_2d();
     platform.engine->cpu_safe = false;
     int e = radeon_mesa_cp_submit(platform.cp, words, n, dma, ndma);
@@ -438,6 +442,42 @@ int radeon_mesa_owner_prepare(uint32_t generation)
         .leave = section_leave, .wait_vblank = wait_vblank};
     radeon3d_owner_bind_mesa(&platform.owner);
     return 0;
+}
+/* fx-legacydrm round 3 (lead decision 6; docs/design/mesa-drm-port.md
+ * L.7.3): the display owner's power pass with the DRM client kept open, as
+ * Linux and the X.Org DDX keep DRI1 clients across a suspend. Thread
+ * context, the presenter held by the display's power transaction (no 3D
+ * section can run), no client request in flight. Without a client the
+ * module has nothing to keep (0). suspend: the 2D registers mesalock
+ * restores are remembered, then radeon_mesa_cp_suspend (the DDX's CP_STOP,
+ * the original radeon_suspend). resume: PCI bus mastering on (the PCI
+ * command register a power loss cleared; Linux's pci_restore_state runs
+ * before the driver's resume), radeon_mesa_cp_resume (radeon_resume and
+ * radeon_cp_resume -> radeon_do_resume_cp, as RADEONDRIResume), then the 2D
+ * registers back and the 2D engine idle, as after every submission. Any
+ * failure is the owner's loss (quarantine, nothing freed). */
+int radeon_mesa_owner_power(bool resume)
+{
+    if (!platform.cp) return 0;
+    if (platform.lost || !valid() || platform.suspended == !resume) return platform.lost ? -EIO : -EINVAL;
+    int e;
+    if (!resume) {
+        for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++) platform.power_saved[i] = read_register(NULL, saved_2d[i]);
+        e = radeon_mesa_cp_suspend(platform.cp);
+        if (!e) platform.suspended = true;
+    } else {
+        e = radeon_mesa_display_master(1);
+        if (!e) platform.master = true;
+        if (!e) e = radeon_mesa_cp_resume(platform.cp);
+        if (!e) {
+            platform.suspended = false;
+            for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++) platform.saved[i] = platform.power_saved[i];
+            e = restore_2d();
+        }
+    }
+    klog("[3d] radeon-mesa power %s result=%d", resume ? "resume" : "suspend", e);
+    if (e) lost();
+    return e;
 }
 int radeon_mesa_owner_reserve(void *ctx) { (void)ctx; return platform.lost ? -EIO : 0; }
 void radeon_mesa_owner_unreserve(void *ctx) { (void)ctx; }
