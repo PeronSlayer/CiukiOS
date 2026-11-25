@@ -1,41 +1,35 @@
-"""f2-116 host evidence. UBSan by default, optional ASan with default leaks."""
+"""Production Cirrus DDX owner, leases, fallback and display transactions."""
 from pathlib import Path
-import importlib.util
-import os
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
-
 ROOT=Path(__file__).resolve().parents[2]
-
-class CirrusTests(unittest.TestCase):
-    def run_host(self, source, extra=()):
-        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='cirrus-',dir=folder) as directory:
-            binary=Path(directory)/'test'
-            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-                '-fsanitize='+('address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'),
-                '-fno-sanitize-recover=undefined',
-                '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                '-I',str(ROOT/'src/kernel/include'),str(ROOT/source),
-                str(ROOT/'src/kernel/drivers/video/cirrus/engine.c'),
-                *(str(ROOT/s) for s in extra),str(ROOT/'tests/host/display_driver_stubs.c'), '-o',str(binary)],check=True)
-            subprocess.run([str(binary)],check=True)
-
-    def test_engine(self):
-        self.run_host('tests/host/cirrus_engine_test.c',['src/kernel/drivers/video/swdib.c'])
-
-    def test_adapter(self):
-        self.run_host('tests/host/cirrus_driver_test.c',['src/kernel/drivers/video/registry.c'])
-
-    def test_presenter(self):
-        self.run_host('tests/host/cirrus_presenter_test.c')
-
-    def test_notice_payload(self):
-        spec=importlib.util.spec_from_file_location('cirrus_image_inventory',ROOT/'scripts/build_image.py')
-        module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        notices=module.desktop_license_payloads()
-        self.assertEqual(notices['/system/licenses/cirrusfb-v6.12-NOTICES.txt'],
-                         ROOT/'docs/licenses/cirrusfb-v6.12-NOTICES.txt')
-
-if __name__=='__main__': unittest.main()
+sys.path.insert(0,str(ROOT/'tests/host'))
+from test_cirrus_ddx import RECIPE,DDX,SAN,run
+class CirrusDriver(unittest.TestCase):
+    def test_scenarios(self):
+        folder=ROOT/'build/host';folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='cirrus-owner-',dir=folder) as temp:
+            out=Path(temp);objects=[]
+            for i,source in enumerate(RECIPE['sources']()):
+                obj=out/f'{i}.o'
+                run(['clang','-std=gnu99','-O1','-g','-w',*RECIPE['includes'](False),'-DHAVE_CONFIG_H',
+                     '-DHAVE_XORG_CONFIG_H','-fsanitize=address','-c',source,'-o',obj]);objects.append(obj)
+            binary=out/'owner'
+            video=ROOT/'src/kernel/drivers/video'
+            run(['clang','-std=c17','-D_DEFAULT_SOURCE','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+                 '-Wno-unused-parameter',*SAN,'-DCIRRUS_HOST','-I',ROOT/'src/kernel/include','-I',DDX/'ciuki',
+                 ROOT/'tests/host/cirrus_driver_test.c',video/'cirrus/driver.c',video/'cirrus/ddx.c',video/'registry.c',
+                 ROOT/'tests/host/display_driver_stubs.c',*objects,'-o',binary])
+            for scenario in ('identity','activation16','activation24','boot24','previous_attempt','claim_tail','map_regs',
+                             'refused_frame','mode_provider','mode_cache','hang','laguna_cursor_hang'):
+                with self.subTest(scenario=scenario):run([binary,scenario],timeout=30)
+    def test_target_glue(self):
+        build=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
+        with tempfile.TemporaryDirectory(prefix='cirrus-target-',dir=ROOT/'build/host') as t:
+            for name in ('driver','ddx'):
+                run(['clang',*build['CFLAGS'],'-I',ROOT/'src/kernel/include','-c',
+                     ROOT/f'src/kernel/drivers/video/cirrus/{name}.c','-o',Path(t)/f'{name}.o'])
+if __name__=='__main__':unittest.main()

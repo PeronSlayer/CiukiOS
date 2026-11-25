@@ -27,6 +27,8 @@ Bool noXvExtension, noPanoramiXExtension, noRenderExtension;
 int monitorResolution;
 
 #define P xddx_current
+/* monitor.c: EDID monitor sync/clock check of a port that enables DDC. */
+Bool xddx_monitor_mode_allowed(ScrnInfoPtr, DisplayModePtr);
 
 struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 {
@@ -40,6 +42,8 @@ void xddx_forget_screen(int index)
 }
 void xddx_reset_server(void)
 {
+    /* The next server generation never walks an old I2C bus list. */
+    xddx_i2c_forget(-1);
     for (unsigned i = 0; i < MAXSCREENS; i++) screens[i] = NULL;
     screenInfo.numScreens = 0;
     ConfiguredMonitor = NULL;
@@ -292,6 +296,12 @@ void xddx_wait_begin(void) { if (P) poll_reset(); }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
 __attribute__((weak)) bool xddx_individual_modes(void) { return false; }
+__attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
+{ return NULL; }
+__attribute__((weak)) bool xddx_writes_allowed(void) { return true; }
+struct xddx_input_info inputInfo;
+void miPointerGetPosition(void *device, int *x, int *y)
+{ if (x) *x = P ? P->cursor_x : 0; if (y) *y = P ? P->cursor_y : 0; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -342,6 +352,7 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 }
 void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 value)
 {
+    if (!xddx_writes_allowed()) return;
     unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
@@ -353,6 +364,8 @@ void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 va
  * an MMIO one; any other access ends the current wait. */
 static const struct xddx_wait *port_wait(unsigned long port, unsigned width)
 {
+    const struct xddx_wait *indexed = xddx_indexed_wait(port, width);
+    if (indexed) return indexed;
     for (unsigned i = 0; i < P->driver->wait_count; i++) {
         const struct xddx_wait *w = &P->driver->waits[i];
         if ((w->offset & XDDX_WAIT_PORT) && (w->offset & 0xffffu) == port && w->width == width) return w;
@@ -370,7 +383,7 @@ unsigned xddx_inb(unsigned long port)
     return P->sv->port_in(P->sv->ctx, (uint16_t)port);
 }
 void xddx_outb(unsigned long port, unsigned value)
-{ if (P && !(P->fault && xddx_driver_halt_on_fault())) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
+{ if (P && !(P->fault && xddx_driver_halt_on_fault()) && xddx_writes_allowed()) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
 unsigned xddx_inl(unsigned long port)
 {
     if (!P) return 0xffffffffu;
@@ -386,7 +399,7 @@ unsigned xddx_inl(unsigned long port)
 }
 void xddx_outl(unsigned long port, unsigned value)
 {
-    if (!P || (P->fault && xddx_driver_halt_on_fault())) return;
+    if (!P || (P->fault && xddx_driver_halt_on_fault()) || !xddx_writes_allowed()) return;
     poll_reset();
     if (P->sv->port_out32) { P->sv->port_out32(P->sv->ctx, (uint16_t)port, value); return; }
     for (unsigned b = 0; b < 4; b++) P->sv->port_out(P->sv->ctx, (uint16_t)(port + b), (uint8_t)(value >> (8 * b)));
@@ -428,6 +441,8 @@ int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size,
     *addr = frame ? P->fb_map : P->reg_map;
     return 0;
 }
+/* The platform leases this function before the native DDX is opened. */
+int pci_device_has_kernel_driver(struct pci_device *dev) { return !P || dev != &P->dev; }
 /* pciaccess 0.12 pci_device_map_legacy: only the 64 KiB VGA window (A0000h)
  * that drivers map for planar font and bank access. */
 int pci_device_map_legacy(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
@@ -654,6 +669,15 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
     return e;
 }
 struct pci_device *xf86GetPciInfoForEntity(int entityIndex) { return P ? &P->dev : NULL; }
+Bool xf86CheckPciMemBase(struct pci_device *dev, memType base)
+{
+    if (!P || dev != &P->dev || !base) return FALSE;
+    for (unsigned i = 0; i < 6; i++) if (dev->regions[i].base_addr == base) return TRUE;
+    return FALSE;
+}
+void xf86UnclaimPciSlot(struct pci_device *dev) {}
+pointer xf86LoadDrvSubModule(DriverPtr driver, const char *name)
+{ return xf86LoadSubModule(NULL, name); }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
 int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
 int xf86AllocateEntityPrivateIndex(void) { return 0; }
@@ -687,6 +711,12 @@ pointer xf86FindOption(pointer options, const char *name) { return NULL; }
 void xf86MarkOptionUsedByName(pointer options, const char *name) {}
 /* ValueUnion's Bool member is named `bool`; all members share offset 0. */
 static Bool *option_bool(OptionInfoPtr o) { return (Bool *)&o->value; }
+Bool xf86GetOptValULong(const OptionInfoRec *table, int token, unsigned long *value)
+{
+    for (const OptionInfoRec *o = table; o && o->name; o++)
+        if (o->token == token && o->found) { *value = o->value.num; return TRUE; }
+    return FALSE;
+}
 static const char *option_value(const char *name)
 {
     for (unsigned i = 0; P && i < P->option_count; i++)
@@ -700,6 +730,27 @@ static int number(const char *s, int *out)
     *out = v;
     return any && !*s;
 }
+/* xf86Option.c's OPTV_INTEGER uses strtoul(..., 0), including hexadecimal
+ * MemCFG options. Do not overflow the signed decimal frequency parser. */
+static bool option_ulong(const char *s, unsigned long *out)
+{
+    while (*s==' ' || *s=='\t') s++;
+    bool minus=*s=='-';
+    if (*s=='+' || *s=='-') s++;
+    unsigned base=10;
+    if (s[0]=='0' && (s[1]=='x' || s[1]=='X')) { base=16;s+=2; }
+    else if (s[0]=='0') base=8;
+    unsigned long value=0;bool any=false;
+    for (;*s;s++) {
+        unsigned digit=*s>='0' && *s<='9' ? (unsigned)(*s-'0') :
+            *s>='a' && *s<='f' ? (unsigned)(*s-'a')+10 :
+            *s>='A' && *s<='F' ? (unsigned)(*s-'A')+10 : 255;
+        if (digit>=base || value>(~0ul-digit)/base) return false;
+        value=value*base+digit;any=true;
+    }
+    if(any)*out=minus?0ul-value:value;
+    return any;
+}
 void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /* common/xf86Option.c ParseOptionValue */
 {
     for (OptionInfoPtr o = optinfo; o->name; o++) {
@@ -709,7 +760,7 @@ void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /
         int n = 0;
         switch (o->type) {
         case OPTV_INTEGER:
-            if (number(v, &n)) { o->value.num = n; o->found = TRUE; }
+            if (option_ulong(v, &o->value.num)) o->found = TRUE;
             break;
         case OPTV_STRING:
             if (*v) { o->value.str = (char *)v; o->found = TRUE; }
@@ -926,16 +977,25 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
                       int apertureSize, LookupModeFlags strategy)
 {
-    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || pitchInc % scrp->bitsPerPixel) return -1;
+    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 ||
+        (!linePitches && pitchInc % scrp->bitsPerPixel)) return -1;
     int pitch = virtualX > minPitch ? virtualX : minPitch;
-    if (virtualX <= 0 || pitch > maxPitch) return -1;
+    if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
+    /* xf86ValidateModes accepts a driver-supplied discrete pitch list
+     * instead of min/max. CiukiOS's frame already has its pitch: accept an
+     * exact list member, rather than silently rounding to another frame. */
+    if (linePitches) {
+        int i;
+        for (i = 0; linePitches[i] && linePitches[i] != pitch; i++) {}
+        if (!linePitches[i]) return -1;
+    } else if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
     int bytes = (scrp->bitsPerPixel + 7) / 8, count = 0, height = 0;
     DisplayModePtr first = NULL, last = NULL;
     for (DisplayModePtr m = availModes; m; m = m->next) {
         m->status = MODE_OK;
         if (m->HDisplay > virtualX) m->status = MODE_VIRTUAL_X;
         else if (virtualY > 0 && m->VDisplay > virtualY) m->status = MODE_VIRTUAL_Y;
-        else if (m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
+        else if (maxHeight > 0 && m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
         else if ((m->Flags & V_INTERLACE) && !clockRanges->interlaceAllowed) m->status = MODE_NO_INTERLACE;
         else if ((m->Flags & V_DBLSCAN) && !clockRanges->doubleScanAllowed) m->status = MODE_NO_DBLESCAN;
         else if (m->Clock < clockRanges->minClock) m->status = MODE_CLOCK_LOW;
@@ -948,6 +1008,7 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                  (unsigned)m->HTotal,(unsigned)m->VTotal)) m->status=MODE_BAD;
         else if (scrp->maxHValue > 0 && m->HTotal > scrp->maxHValue) m->status = MODE_BAD_HVALUE;
         else if (scrp->maxVValue > 0 && m->VTotal > scrp->maxVValue) m->status = MODE_BAD_VVALUE;
+        else if (xddx_driver_ddc() && !xddx_monitor_mode_allowed(scrp, m)) m->status = MODE_BAD;
         /* xf86InitialCheckModeForDriver's xf86CheckModeSize: the frame must fit
          * in videoRam. The aperture limit applies when the driver gives one;
          * xf86-video-tdfx passes a negative availableMem, which the real
@@ -1141,8 +1202,10 @@ Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen, int *size, int granulari
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)
 {
-    for (unsigned i=0; P && i<XDDX_MAX_SCREENS; i++)
-        if (P->screens[i].cursor==info) P->screens[i].cursor=NULL;
+    /* A DDX may free its cursor record in CloseScreen before the server's
+     * generation cleanup (Cirrus does); remove the registration first. */
+    for (unsigned i = 0; P && i < XDDX_MAX_SCREENS; i++)
+        if (P->screens[i].cursor == info) P->screens[i].cursor = NULL;
     xfree(info);
 }
 Bool xf86InitCursor(ScreenPtr pScreen, xf86CursorInfoPtr info) /* ramdac/xf86HWCurs.c xf86InitHardwareCursor */
@@ -1179,7 +1242,8 @@ Bool DGAInit(ScreenPtr pScreen, DGAFunctionPtr funcs, DGAModePtr modes, int num)
     return TRUE;
 }
 Bool ShadowFBInit(ScreenPtr pScreen, RefreshAreaFuncPtr refreshArea) { return FALSE; }
-int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors) { return 0; }
+int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
+{ if (Adaptors) *Adaptors = NULL; return 0; }
 Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);

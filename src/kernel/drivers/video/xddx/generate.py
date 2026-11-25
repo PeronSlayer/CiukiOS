@@ -391,7 +391,7 @@ def render(sources, patches):
 
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
-                'xf86PruneDuplicateModes')
+                'xf86PruneDuplicateModes', 'xf86ValidateModesSync')
 
 
 def mode_helpers():

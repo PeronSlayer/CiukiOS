@@ -340,12 +340,12 @@ unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
 unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
 uint32_t __floatunsisf(unsigned a) { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
-int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
 
 /* rint in the GTF generator uses the server's default nearest/even mode

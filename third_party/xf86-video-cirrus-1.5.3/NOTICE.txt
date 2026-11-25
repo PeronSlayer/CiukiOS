@@ -1,0 +1,14 @@
+xf86-video-cirrus 1.5.3 (X.Org).
+
+All imported source files are unmodified. Initial source inventory is the
+xf86-video-cirrus-1.5.3 Git tag (tree and file hashes in UPSTREAM.json).
+Official release archive comparison remains required; archive_verified is
+false until ciuki/generate.py --import-archive verifies the original bytes.
+
+Copyright notices and permission terms: upstream/COPYING and the header of
+every source. Contributors include Itai Nahshon, Corin Anderson, David
+Monniaux, the original Cirrus/MGA driver contributors, Adam Jackson and
+Red Hat (compat-api.h). Preserve every notice. CiukiOS glue is identified
+by SPDX headers. Generated views retain upstream text and notices; every
+adaptation is listed in PATCHES.md. Shared server code has its separate
+xorg-server-headers provenance and COPYING.

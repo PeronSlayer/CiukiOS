@@ -25,6 +25,7 @@ import importlib.util
 import json
 import os
 import re
+import os
 import runpy
 import subprocess
 import sys
@@ -70,6 +71,8 @@ class TdfxDdx(unittest.TestCase):
         cls.tmp.cleanup()
 
     def build(self, name, bits, test):
+        if bits == 32 and os.environ.get('CIUKI_SKIP_I386') == '1':
+            raise unittest.SkipTest('sandbox seccomp: lead runs i386 model outside')
         out = self.out / name
         out.mkdir()
         objects = []

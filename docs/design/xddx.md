@@ -434,3 +434,39 @@ existing Mach64 oracle are updated to this original upstream behavior.
 Source anchors: xorg-server 1.7.7 xf86pciBus.c `xf86ClaimPciSlot` and xf86Bus.c
 `xf86GetEntityInfo`; mach64 6.9.7 atimach64probe.c Mach64PciChipsets,
 atipreinit.c's pEntity->chipset, and atilock.c's chip-dependent BUS_CNTL setup.
+## Cirrus and native monitor services (fx-ddxcirrus)
+
+xf86-video-cirrus 1.5.3 is the sixth port (`cirrus_port_*`, native profile;
+[contract](cirrus-ddx-port.md)). Its common, Alpine and Laguna sources
+share the same server definitions. Cirrus enables the shared native I2C/DDC,
+EDID parser, DMT/quirks and CVT/GTF mode modules (`i2c.c`, `ddc.c`,
+`monitor.c`) with `xddx_driver_i2c`/`xddx_driver_ddc`; it first did so with
+a build flag `XDDX_NATIVE_DDC` and its own `monitor.c`, which fx-xddxinteg
+folded into those shared modules. Other recipes keep their existing monitor
+profile. Mode validation uses upstream monitor sync and pixel-clock limits;
+I2C registrations are removed before the screen's allocation owner is freed.
+
+The common compatibility additions are discrete pitch validation, 32-pixel
+and noninterleaved cursor realization, cursor-position reporting, unsigned
+numeric options, built-in driver-module registration and assigned-PCI-BAR
+checks. Binary32 arithmetic/narrowing uses the same integer soft-float
+runtime as binary64. Exact upstream function-body selections and all
+compilation-view changes are listed in the common server PATCHES.md.
+
+Optional weak `xddx_indexed_wait` and `xddx_writes_allowed` hooks supervise
+indexed engine status and suppress subsequent upstream writes after a
+latched fault. Defaults preserve existing ports. A fixed poll ceiling also
+bounds waits if the platform clock stops. The XAA copy bridge follows the
+server's same-row rightward striping for `ONLY_LEFT_TO_RIGHT_BITBLT`
+drivers; other copies retain the registered DGA callback.
+
+Cirrus's private kernel pool reserves NORMAL pages before hardware access;
+the shared allocator owns no system-wide reservation or memory limit.
+The Cirrus contract records the measured stress peak and release rules.
+`test_cirrus_ddx.py` covers all 13 exact chip ids, GD5446 PIO/MMIO pixels,
+mode/VT, panel, cursor, EDID and bounded waits. `test_cirrus.py` exercises
+the production resource and display transaction adapter. `test_xddx.py`
+audits exports/undefineds/no-FPU and links all six libraries, including
+definitions produced by included C compilation views. Source archive
+verification, i386/LSan, guest and physical-board qualification are
+separate evidence gates.

@@ -44,6 +44,13 @@ stay byte for byte upstream. These existing VESA adaptations are retained:
 | M1 | `vbeModes.c` `VBESetModeParameters` | `pMode->HSync`, `pMode->VRefresh` in floating point | rounded integer quotients | Used for the log line only. |
 | M2 | `vbeModes.c` `VBESetModeParameters` | `RefreshRate = ((double)PixelClock / (double)(HTotal * VTotal)) * 100` | the same quotient in 64-bit integers | As V1. |
 
+fx-ddxcirrus also listed here a view `xf86Modes-selected.c` (then patch N1:
+exact function bodies for HSync/VRefresh, default name, duplicate/equal,
+reduced blanking, list addition/pruning and monitor sync validation).
+fx-xddxinteg replaced it with the fx-ddxi740 selection `gen/mode_helpers.c.inc`
+(E1/E2/E6 below), to which `xf86ValidateModesSync` was added; the native view
+IDs N1-N5 now denote the vgaHW/I2C views of fx-ddxtrident/fx-ddxriva.
+
 Definitions the server layer supplies where the module expects server headers:
 `DEBUG_VERB` (2, defined by the including unit before `vbeModes.c`), and
 `DebugF(...)` expanding to nothing (its only use formats clocks as doubles).
@@ -115,6 +122,7 @@ integer soft runtime, not in upstream source. Differential native arithmetic
 and canonical target no-FPU/symbol gates cover this extension.
 
 ## EXA off-screen view (fx-deskaccel, 2026-11-18)
+
 
 `src/exa_offscreen.c` and `include/exa.h` (release paths `exa/exa_offscreen.c`,
 `exa/exa.h`) are imported byte for byte. `ciuki/generate.py` renders
@@ -288,3 +296,72 @@ the API's readable-128-byte buffer precondition. No X client protocol is
 implemented. The existing native DDC opt-in now advertises the complete
 reader/policy/property module; the default remains false for every current
 card. Firmware VBE/DDC and 3dfx's historical loader exception are unchanged.
+
+## Native monitor capability and Cirrus compatibility (fx-ddxcirrus)
+
+The Cirrus recipe selected a build flag `XDDX_NATIVE_DDC` with a Cirrus-only
+`xddx/monitor.c`. fx-xddxinteg: that flag and file are gone; Cirrus enables
+the shared fx-ddxi740 modules with `xddx_driver_i2c`/`xddx_driver_ddc`, the
+validation call below is a runtime `xddx_driver_ddc()` check, and its
+pristine views (I1 only) and selection N1 are the shared I1-I6/D1-D6/E1-E6
+views (`xf86ValidateModesSync` joined the E1 selection). Originally: Pristine 1.7.7 files added to this inventory are `xf86i2c.c`,
+`ddc.c`, `interpret_edid.c`, `xf86EdidModes.c`, `xf86Modes.c` and
+`xf86gtf.c`; the existing pristine `xf86cvt.c` is reused. Shared generated
+views apply I1 (the including `xddx/monitor.c` supplies headers); N1 selects
+exact utility function bodies from xf86Modes.c, leaving its unrelated X
+configuration parser and duplicate CRTC implementation out. EDID parsing,
+DMT data, established/standard/detailed modes, CVT/GTF arithmetic and monitor
+quirks remain upstream. Their floating arithmetic uses the shared integer
+runtime under target flags; binary32 narrowing and arithmetic bridges were
+added and tested against hardware rounding.
+
+`monitor.c` supplies integer-only width/height name formatting (the sole
+format used by these sources), string duplication/comparison on the X
+heap, nearest-even rint by IEEE binary64 bits, linear-list mode deletion,
+a modeline log no-op (no X protocol clients) and no-op X SIGIO exclusion
+(the platform serializes the caller). It forgets I2C registrations before
+freeing a screen's allocation owner. `xf86SetDDCproperties` calls the
+original xf86EdidMonitorSet in this profile, and mode validation uses the
+original xf86ValidateModesSync and maxPixClock. Other profiles retain their
+current DDC/I2C behavior.
+
+The common native services gained, without a new platform record:
+
+* `pci_device_has_kernel_driver`: the platform has already leased the
+  function; a different/unbound function is refused. `xf86CheckPciMemBase`
+  checks the assigned BARs without sizing or configuration writes.
+* `xf86LoadDrvSubModule` uses the same built-in module-name registrations;
+  `xf86IsPc98` is false (one definition, shared with fx-ddxtrident); `xf86UnclaimPciSlot` changes no platform leases.
+  `xf86GetOptValULong` reads a processed numeric option.
+* `inputstr.h`/`xf86Parser.h` supply the shared opaque native vocabulary;
+  `miPointerGetPosition` returns the server's recorded cursor coordinates.
+* An empty `xf86XVListGenericAdaptors` initializes its output to NULL, as
+  `common/xf86xv.c` does. Leaving that output uninitialized let Mach64's
+  unconditional adaptor-list cleanup free a stale stack pointer. The native
+  profile still has no XVideo client or generic adaptor dispatch.
+* `xf86ValidateModes` accepts discrete linePitches and zero unspecified
+  pitch/height maxima (Cirrus's calls); it verifies the existing frame's
+  exact pitch and its pitch increment. It never silently changes the frame.
+* Cursor realization accepts 32x32 and 64x64, and noninterleaved planes in
+  addition to existing interleaves. Cursor destruction removes its server
+  registration before freeing, since Cirrus frees its record in CloseScreen.
+  Cursor image loads start a fresh wait budget and report a new engine
+  fault from LoadCursorImage (Laguna uses HOST2SCR); an existing fault still
+  permits independent cursor-register operations as before. The kernel
+  quarantines a timed-out upload instead of declaring the CPU path safe.
+* Copies on a driver declaring `ONLY_LEFT_TO_RIGHT_BITBLT` follow
+  `xaa/xaaCpyArea.c`'s rightmost-first stripes for same-row rightward
+  overlap. The registered XAA callbacks receive strips at most 16 pixels
+  wide and no wider than the source/destination separation. Other copies
+  retain the driver's DGA helper. This preserves Laguna's XAA restriction.
+* Optional weak `xddx_indexed_wait` identifies indexed status reads, and
+  `xddx_writes_allowed` lets a faulted port suppress following writes in the
+  upstream callback. Defaults preserve other ports. Cirrus uses both: only
+  GR31 data reads are supervised as status, and a latched fault inhibits
+  more register writes. A poll ceiling also bounds a frozen clock (fx-xddxinteg: the shared
+  1,000,000-read bound of fx-ddxtrident, a multiple of the 64-read check);
+  timeout answers never establish CPU safety or authorize lease release.
+
+No imported header/source was edited. All included-C definitions are
+localized by each family's combined-object step and audited with nm and an
+actual link of the six libraries.
