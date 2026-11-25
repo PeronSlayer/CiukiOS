@@ -80,6 +80,40 @@ static const char *reg_sz(const char *key,const char *name){
     return 0;
 }
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"shim line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
+/* fx-peimage round 2: a VS_VERSIONINFO as the resource compiler writes it
+ * (Microsoft VS_VERSIONINFO, StringFileInfo, StringTable, String,
+ * VarFileInfo); German table first, the English (US) one named by the
+ * Translation when `translation`. */
+static uint8_t *vs_out;static unsigned vs_at;
+static void vs16(unsigned v){vs_out[vs_at]=(uint8_t)v;vs_out[vs_at+1]=(uint8_t)(v>>8);vs_at+=2;}
+static void vs32(uint32_t v){vs16(v&0xffff);vs16(v>>16);}
+static void vs_align(void){while(vs_at&3)vs_out[vs_at++]=0;}
+static unsigned vs_begin(const char *key,unsigned value,unsigned type){
+    vs_align();unsigned start=vs_at;vs16(0);vs16(value);vs16(type);
+    for(const char *k=key;;k++){vs16((uint8_t)*k);if(!*k)break;}
+    vs_align();return start;
+}
+static void vs_end(unsigned start){vs_out[start]=(uint8_t)(vs_at-start);vs_out[start+1]=(uint8_t)((vs_at-start)>>8);}
+static void vs_string(const char *key,const char *value){
+    unsigned n=(unsigned)strlen(value)+1,start=vs_begin(key,n,1);
+    for(unsigned i=0;i<n;i++)vs16((uint8_t)value[i]);
+    vs_end(start);
+}
+static uint32_t vs_build(uint8_t *out,int translation){
+    memset(out,0,1024);vs_out=out;vs_at=0;
+    unsigned root=vs_begin("VS_VERSION_INFO",52,0);
+    const uint32_t fixed[13]={0xfeef04bdu,0x10000u,0x00020002u,0x0bf70000u,0x00020002u,0x0bf70001u,0x3f,0,4,1,0,0,0};
+    for(unsigned i=0;i<13;i++)vs32(fixed[i]);
+    unsigned sfi=vs_begin("StringFileInfo",0,1),de=vs_begin("040704b0",0,1);
+    vs_string("CompanyName","Falsche Firma");vs_end(de);
+    unsigned us=vs_begin("040904B0",0,1);
+    vs_string("CompanyName","Nico Mak Computing, Inc.");vs_string("FileDescription","WinZip Self-Extractor");
+    vs_string("FileVersion","2.2.3063");vs_string("OriginalFilename","SETUP.EXE");
+    vs_string("ProductName","WinZip Self-Extractor   ");vs_string("ProductVersion","2.2 \xe9");
+    vs_end(us);vs_end(sfi);
+    if(translation){unsigned vfi=vs_begin("VarFileInfo",0,1),var=vs_begin("Translation",4,0);vs16(0x409);vs16(0x4b0);vs_end(var);vs_end(vfi);}
+    vs_end(root);return vs_at;
+}
 int main(int argc,char **argv){
     struct w32_teb teb={0};w32_model_teb=&teb;
     const struct w32_services services={.alloc=allocate,.free=release,.thread_id=tid,.diagnostic=diagnostic};w32_set_services(&services);
@@ -259,6 +293,50 @@ int main(int argc,char **argv){
         hl.timestamp=0x36580dc6u;CHECK(w32_shim_parse(text,(uint32_t)n,&hl,&hm)&&!hm.rank&&!hm.settings.mask&&!hm.registry[0]);
         hl.timestamp=0x36580dc5u;hl.exe="C:\\Games\\other.exe";CHECK(w32_shim_parse(text,(uint32_t)n,&hl,&hm)&&!hm.rank);
         puts("PASS fx-d3dinteg SHIMS.INI: retail hl.exe selects ddraw-wined3d@1, other identities none");
+    }
+    {   /* fx-peimage round 2: the Windows compatibility attributes (apphelp
+         * SdbGetFileAttributes): CheckSum, binary versions and version strings. */
+        static uint8_t blob[1024];
+        uint32_t used=vs_build(blob,1),plain=0;
+        struct w32_shim_identity v={.exe="D:\\SETUP.EXE",.timestamp=0x3a1b2c3d,.image_size=0x4003000,.file_size=67117056};
+        w32_shim_version_info(blob,used,&v);
+        CHECK(v.attributes==(W32_SHIM_ID_VERSION|W32_SHIM_ID_STRINGS)&&v.file_version[0]==0x00020002u&&v.file_version[1]==0x0bf70000u&&
+              v.product_version[0]==0x00020002u&&v.product_version[1]==0x0bf70001u);
+        CHECK(!strcmp(v.strings[W32_SHIM_COMPANY_NAME],"Nico Mak Computing, Inc.")&&!strcmp(v.strings[W32_SHIM_PRODUCT_NAME],"WinZip Self-Extractor")&&
+              !strcmp(v.strings[W32_SHIM_FILE_VERSION],"2.2.3063")&&!strcmp(v.strings[W32_SHIM_ORIGINAL_FILENAME],"SETUP.EXE")&&
+              !strcmp(v.strings[W32_SHIM_FILE_DESCRIPTION],"WinZip Self-Extractor")&&!v.strings[W32_SHIM_INTERNAL_NAME][0]);
+        CHECK(!strcmp(v.strings[W32_SHIM_PRODUCT_VERSION],"2.2 ?")); /* non-ASCII as '?' */
+        /* Without VarFileInfo\Translation: the first table (German). */
+        plain=vs_build(blob,0);struct w32_shim_identity w=v;w32_shim_version_info(blob,plain,&w);
+        CHECK(!strcmp(w.strings[W32_SHIM_COMPANY_NAME],"Falsche Firma")&&!w.strings[W32_SHIM_PRODUCT_NAME][0]);
+        /* Cut copies and garbage never read past the bytes held. */
+        used=vs_build(blob,1);
+        for(uint32_t n=0;n<=used;n++){uint8_t *cut=malloc(n?n:1);memcpy(cut,blob,n);w32_shim_version_info(cut,n,&w);free(cut);
+            if(n<92)CHECK(!(w.attributes&W32_SHIM_ID_VERSION));}
+        w32_shim_version_info(blob,used,&w);CHECK(w.attributes==v.attributes);
+        uint8_t noise[300];for(unsigned i=0;i<sizeof(noise);i++)noise[i]=(uint8_t)(i*37+11);
+        w32_shim_version_info(noise,sizeof(noise),&w);CHECK(!w.attributes&&!w.strings[0][0]&&!w.file_version[0]);
+        w32_shim_version_info(0,0,&w);CHECK(!w.attributes);
+        /* SHIMS.INI keys: every key must match; rank 3 from two header attributes. */
+        v.checksum=0x0012abcdu;v.attributes|=W32_SHIM_ID_CHECKSUM;v.sha256[0]=0;
+        const char *db2="[setup.exe]\nCheckSum=0x0012abcd\nbin-file-version=2.2.3063.0\nCompanyName=nico mak computing, inc.\nshims=heap-zero@1\n"
+                        "[SETUP.EXE]\nProductName=WinZip Self-Extractor\nshims=heap-zero@1\n"
+                        "[setup.exe]\nsha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nshims=heap-pad@1(8)\n";
+        struct w32_shim_match sm;
+        CHECK(w32_shim_parse(db2,(uint32_t)strlen(db2),&v,&sm)&&sm.rank==3&&!sm.conflicts&&sm.settings.mask==W32_SHIM_BIT(W32_SH_HEAP_ZERO));
+        v.file_version[1]++;CHECK(w32_shim_parse(db2,(uint32_t)strlen(db2),&v,&sm)&&sm.rank==2);v.file_version[1]--;
+        struct w32_shim_identity bare=v;bare.attributes=0;
+        CHECK(w32_shim_parse(db2,(uint32_t)strlen(db2),&bare,&sm)&&!sm.rank); /* no attributes: nothing matches */
+        /* A snapshot's SHA-256 still ranks first and counts conflicts; a paged image (empty) neither. */
+        memset(v.sha256,'a',64);v.sha256[64]=0;
+        CHECK(w32_shim_parse(db2,(uint32_t)strlen(db2),&v,&sm)&&sm.rank==4&&sm.settings.heap_pad==8);
+        v.sha256[0]='b';CHECK(w32_shim_parse(db2,(uint32_t)strlen(db2),&v,&sm)&&sm.rank==3&&sm.conflicts==1);
+        const char *bad2[]={"[x]\nbin-file-version=1.2.3\nshims=\n","[x]\nbin-file-version=1.2.3.65536\nshims=\n",
+            "[x]\nbin-file-version=1.2.3.4.5\nshims=\n","[x]\nbin-product-version=a.b.c.d\nshims=\n","[x]\nCompanyName=\nshims=\n",
+            "[x]\nCheckSum=0x1\nCheckSum=0x1\nshims=\n","[x]\nProductName=0123456789012345678901234567890123456789012345678901234567890123\nshims=\n"};
+        for(unsigned i=0;i<sizeof(bad2)/sizeof(*bad2);i++)CHECK(!w32_shim_parse(bad2[i],(uint32_t)strlen(bad2[i]),&v,&sm));
+        puts("PASS fx-peimage round 2 attributes: VS_VERSIONINFO fixed and string fields (Translation's table), cut and "
+             "noisy copies, CheckSum/bin-*-version/version-string keys, ranks, empty SHA-256 of a paged image");
     }
     puts("PASS all 13 shim versions, bounds, matching, precedence, conflict, hash, heap behavior and typed failures");return 0;
 }

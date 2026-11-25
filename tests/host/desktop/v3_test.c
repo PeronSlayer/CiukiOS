@@ -3280,6 +3280,9 @@ static int task_launch_record(struct desktop *p,const struct desk_program *progr
 { assert(p==&d && !strcmp(program->name,"tasks")); return 90; }
 static unsigned native_fault_closed;
 static int native_fault_close(uint32_t pid){native_fault_closed=pid;return 0;}
+/* fx-peimage round 2: the desktop's W32_REPORT_ANSWER, recorded. */
+static unsigned hard_answers;static uint32_t hard_last_id,hard_last;
+static int hard_answer(uint32_t id,uint32_t response){hard_answers++;hard_last_id=id;hard_last=response;return 0;}
 /* fx-wormsplay: the crash dialog of the program that has the foreground
  * opens in front of it with the focus (Windows 98's fault dialog; the
  * program's thread is held at the fault). */
@@ -3424,6 +3427,23 @@ static void frames(const char *folder)
             assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
             assert(strstr(d.sh.message_text,"SETUP.EXE is a 16-bit Windows program. It needs 16-bit Windows support"));
             key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
+        /* fx-peimage round 2: the system's "insert the disk" prompt: NT's {No Disk} / {Wrong Volume}
+         * wording with Windows 95's serial number; Retry (Enter) and Cancel (Esc, the button) answer. */
+        setup();{struct ciuki_w32_fault he={.kind=W32_REPORT_HARD_ERROR,.pid=42,.tid=43,.code=W32_HARD_ERROR_NO_DISK,.eip=77,.offset=3,.valid=0x1a2b3c4du};
+            he.registers[0]=1;strcpy(he.exe,"SETUP.EXE");strcpy(he.module,"WINZIPSE");
+            hard_answers=0;d.v3_hard_error=hard_answer;desk_w32_fault_dialog(&d,&he);
+            assert(d.v3_dialog_kind==DESK_DIALOG_HARD_ERROR&&d.v3_dialog_pid==42&&d.v3_restart_flags==77);
+            assert(!strcmp(d.sh.message_title,"SETUP.EXE - No Disk"));
+            assert(!strcmp(d.sh.message_text,"There is no disk in drive D:.\nInsert the disk labeled WINZIPSE (serial number 1A2B-3C4D) into drive D:, then click Retry."));
+            desk_redraw(&d);
+            key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind&&hard_answers==1&&hard_last_id==77&&hard_last==W32_HARD_ERROR_RETRY);flush();cleanup();}
+        setup();{struct ciuki_w32_fault he={.kind=W32_REPORT_HARD_ERROR,.pid=42,.code=W32_HARD_ERROR_WRONG_VOLUME,.eip=78,.offset=0};
+            strcpy(he.exe,"GAME.EXE");
+            hard_answers=0;d.v3_hard_error=hard_answer;desk_w32_fault_dialog(&d,&he);
+            assert(d.v3_dialog_kind==DESK_DIALOG_HARD_ERROR&&!strcmp(d.sh.message_title,"GAME.EXE - Wrong Volume"));
+            assert(!strcmp(d.sh.message_text,"The wrong disk is in drive A:.\nInsert the original disk into drive A:, then click Retry."));
+            desk_redraw(&d);
+            key(0x01,1);key(0x01,0);assert(!d.v3_dialog_kind&&hard_answers==1&&hard_last_id==78&&hard_last==W32_HARD_ERROR_CANCEL);flush();cleanup();}
         /* G13 (ER-1): a native program's fault, Windows 9x wording, Details and the crash file text. */
         setup();struct ciuki_w32_fault nf={.kind=W32_REPORT_NATIVE_FAULT,.pid=42,.tid=43,.code=14u|6u<<8,.eip=0x401234,.offset=0x10,.valid=3};
         strcpy(nf.exe,"crasher");nf.registers[7]=0xbffffff0;nf.stack[0]=0xdeadbeef;nf.stack[1]=0x01020304;

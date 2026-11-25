@@ -643,6 +643,10 @@ enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
 #define DESK_DIALOG_DISPLAY_RECOVERY 4
 /* fx-testerlogs: "Shut down failed" with OK and Collect logs for CiukiOS. */
 #define DESK_DIALOG_SHUTDOWN_FAILED 5
+/* fx-peimage round 2: the system's "insert the disk" prompt (kernel
+ * W32_REPORT_HARD_ERROR, Windows 9x volume tracking / NT {No Disk}): Retry
+ * and Cancel; v3_restart_flags holds the prompt's id. Closing it is Cancel. */
+#define DESK_DIALOG_HARD_ERROR 6
 enum { DESK_PART_WINDOW, DESK_PART_LEGACY, DESK_PART_WIN32 };
 enum { DESK_PART_WAITING, DESK_PART_QUERIED, DESK_PART_ASKING, DESK_PART_AGREED, DESK_PART_GONE };
 struct desk_session_part {
@@ -880,6 +884,7 @@ struct desktop {
     int v3_details_open;
     char v3_details[640];
     int (*v3_fault_close)(uint32_t);
+    int (*v3_hard_error)(uint32_t id, uint32_t response); /* fx-peimage round 2: W32_REPORT_ANSWER */
     uint32_t width, height, *pixels;
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
@@ -1868,6 +1873,9 @@ int desk_v3_mode(const struct ciuki_display_info *, unsigned w, unsigned h, unsi
 int desk_v3_dialog_accept(struct desktop *);
 struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
+/* fx-peimage round 2: answer the open DESK_DIALOG_HARD_ERROR prompt (Retry
+ * when retry, else Cancel) and forget it. */
+void desk_hard_error_answer(struct desktop *, int retry);
 void desk_links_refresh(struct desktop *);
 void desk_shell_icon_cells(struct desktop *, int (*xy)[2], unsigned count);   /* fx-deskicons: nearest free icon cells */
 int desk_link_launch(struct desktop *, unsigned);
