@@ -27514,6 +27514,26 @@
          ["351b0f1870f734dc12ce9db00ba31ca8331e961449f2734c8f3f2e41421b98d8", [150]]
        ]}
     ],
+    "src/kernel/drivers/audiotrident/compat/at_linux.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42568d286c8f924f7779f61a4681e3186c07bc0a9a560c08e573ec9827618a93", [196]]
+       ]}
+    ],
+    "src/kernel/drivers/audiotrident/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c905bcbc65b42be8d19314ee224fd1dd73ae929821289c8873f276b1025697a9", [148]],
+         ["f15ec4832b7004cd420013eb28f5bf572737e4c4487e88f8114d7fc0a1a93441", [147]]
+       ]}
+    ],
+    "src/kernel/drivers/audiotrident/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["67a609849922ecdf379dad32a48996c242c4612d8e1238c56ef3a2fdbf1dda0a", [108]],
+         ["911ac3d2e73134f9cc84c8edc7ff6f49f47c622be48a2e1a2738ae2d9a8c4941", [107]]
+       ]}
+    ],
     "src/kernel/drivers/cmipci.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -27589,11 +27609,6 @@
     "src/kernel/drivers/es137x.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["04fe0d8ad516d0c2d807c0af7e58e417f5542b6e45cffceed2e3ebdac6f14d8e", [169]],
-         ["7ac639f5e99d3d5104a5197628bab40ac041e20ad2bcb3d59449cbf7dfc5aa69", [172]],
-         ["8ee79c1e708d7f9829ae9050f7810033f7fc7c2772b911e32effcbf46b944e11", [226]],
-         ["c6600bba12278462f1a8a194f5d2e68ab31705d86893ea4a4d10327acabd199f", [227]],
-         ["d8048a1edfdb9ef310ade753080fc523f3e2e128239f56d63cabfe5a5931e3d1", [171]]
        ]}
     ],
     "src/kernel/drivers/fbdev.c": [
@@ -27924,11 +27939,6 @@
     "src/kernel/drivers/trident.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0a8697343263aaf0683d90c89e9e568f0204f7f9766ac8dd4b17671e8cc434f7", [168]],
-         ["893257d332a0280b8cedba646efe19018cd5a5773de0f5918b44cca6da30827b", [145]],
-         ["90f1c2270d8a5ac9fab4cb31ef0748de80bd0b9b99b2fe552529b049cd37b85a", [179]],
-         ["dac79eab002cd4506ef766773681af6d83edf2cee70b00e62930ec05215fbfa6", [180]],
-         ["f90bd8949cc7cc9439aeeb764bc0125f8d2b325d717de4430a7997a7502e4eec", [167]]
        ]}
     ],
     "src/kernel/drivers/via82xx.c": [
