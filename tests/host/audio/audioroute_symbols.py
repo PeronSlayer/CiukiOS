@@ -1,29 +1,15 @@
 """Check every whole object, before GC, including uncalled ALSA endpoints."""
-from collections import defaultdict
 from pathlib import Path
 import subprocess
 import sys
+from symbol_namespace import defined_symbols
 
 root = Path(__file__).resolve().parents[3]
 out = Path(sys.argv[1]).resolve()
 objects = [out / (u + '_i686.o') for u in ('intel8x0', 'via82xx', 'services', 'codec', 'native')]
 
 
-def defined(paths, strict=True):
-    symbols = defaultdict(list)
-    for path in paths:
-        result = subprocess.run(['nm', '-g', '--defined-only', str(path)],
-                                check=strict, text=True, capture_output=True)
-        if result.returncode != 0:
-            continue  # other suites' empty or half-written scratch objects (as crystal/maestro3)
-        for line in result.stdout.splitlines():
-            row = line.split()
-            if len(row) == 3 and row[1].upper() not in ('U', 'W', 'V'):
-                symbols[row[2]].append(str(path))
-    return symbols
-
-
-own = defined(objects)
+own, _ = defined_symbols(objects)
 assert not {k: v for k, v in own.items() if len(v) > 1}, 'duplicate in port'
 assert all(k.startswith('audioroute') for k in own), sorted(own)
 # The same host tree contains independent native/Crystal/Maestro3 libraries.
@@ -31,7 +17,7 @@ assert all(k.startswith('audioroute') for k in own), sorted(own)
 others = [p for base in (root / 'build/host', root / 'build/f0/obj')
           for suffix in ('*.o', '*.a') for p in base.rglob(suffix)
           if out not in p.resolve().parents]
-foreign = defined(others, strict=False)
+foreign, skipped = defined_symbols(others, foreign=True)
 assert not own.keys() & foreign.keys(), sorted(own.keys() & foreign.keys())
 shared = {'__stack_chk_fail', '__stack_chk_guard', 'memcpy', 'memset', 'strlen',
           'strncmp', 'ksnprintf', 'ac97_codec_lookup', 'kmutex_init',
@@ -51,5 +37,5 @@ for obj in objects:
             undefined.add(row[1])
 assert undefined <= own.keys() | shared, sorted(undefined - own.keys() - shared)
 print(f'audioroute nm PASS: {len(objects)} full units, {len(own)} globals; '
-      f'{len(others)} other objects/libraries, no collisions; '
+      f'{len(others)} other objects/libraries ({skipped} unreadable foreign objects skipped), no collisions; '
       'all private references resolved, shared kernel imports allowlisted')

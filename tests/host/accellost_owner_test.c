@@ -147,11 +147,22 @@ int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t
  * These callbacks must remain unreachable from the lost-stop path. */
 void kpreempt_point(void) { abort(); }
 const struct render3d_backend *tdfx3d_backend(void) { abort(); }
+#endif
+/* The other families' retained allocation callbacks have the same ASan
+ * requirement. No backend selection or allocation belongs to lost stop. */
+#if defined(LOST_RADEON)
+const struct render3d_backend *radeon3d_backend(void) { abort(); }
+#elif defined(LOST_MATROX)
+const struct render3d_backend *matrox3d_backend(void) { abort(); }
+#elif defined(LOST_SIS)
+const struct render3d_backend *sis3d_backend(void) { abort(); }
+#elif defined(LOST_UNICHROME)
+const struct render3d_backend *uc3d_backend(void) { abort(); }
+#endif
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
 { (void)bytes; (void)owner; abort(); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
 { (void)p; (void)bytes; (void)owner; abort(); }
-#endif
 
 int main(void)
 {

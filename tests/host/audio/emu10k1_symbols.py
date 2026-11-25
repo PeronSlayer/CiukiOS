@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check the linked namespace of every included upstream EMU translation unit."""
-from collections import defaultdict
 from pathlib import Path
 import runpy
 import subprocess
 import sys
+from symbol_namespace import defined_symbols
 
 root = Path(__file__).resolve().parents[3]
 out = Path(sys.argv[1])
@@ -13,26 +13,13 @@ objects = [out / ('emu10k1_' + p.stem + '_i686.o') for p in recipe['sources']()]
 assert all(p.is_file() for p in objects), objects
 
 
-def symbols(paths, strict=True):
-    result = defaultdict(list)
-    for path in paths:
-        run = subprocess.run(['nm', '-g', '--defined-only', str(path)], text=True, capture_output=True)
-        if run.returncode != 0 and not strict:
-            continue  # other suites' empty or half-written scratch objects (as crystal/maestro3)
-        assert run.returncode == 0, (path, run.stderr)
-        for line in run.stdout.splitlines():
-            row = line.split()
-            if len(row) == 3 and row[1].upper() not in ('U', 'W', 'V'):
-                result[row[2]].append(str(path))
-    return result
-
-
-own = symbols(objects)
+own, _ = defined_symbols(objects)
 assert not {name: paths for name, paths in own.items() if len(paths) != 1}
 assert all(name.startswith(('emu_linux_', 'emu10k1_')) for name in own), sorted(own)
 others = [p for base in (out, out.parent / 'f0/obj') for glob in ('*.o', '*.a')
           for p in base.rglob(glob) if not p.name.startswith('emu10k1_')]
-collisions = own.keys() & symbols(others, strict=False).keys()
+foreign, skipped = defined_symbols(others, foreign=True)
+collisions = own.keys() & foreign.keys()
 assert not collisions, sorted(collisions)
 unresolved = set()
 for path in objects:
@@ -59,5 +46,5 @@ native_imports = {
 allowed = set(' '.join(native_imports.values()).split())
 assert external <= allowed, sorted(external - allowed)
 print(f'EMU10K1 nm PASS: {len(objects)} units, {len(own)} globals, '
-      f'{len(others)} other objects/libraries, all internal references resolved; '
+      f'{len(others)} other objects/libraries ({skipped} unreadable foreign objects skipped), all internal references resolved; '
       f'{len(external)} audited native imports')

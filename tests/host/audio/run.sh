@@ -4,6 +4,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
 source "$root/tests/host/runner.sh"
+host_run_group audio-symbol-namespace python3 -B -m unittest tests.host.audio.test_symbol_namespace
 emu10k1_units="$(python3 - "$root" <<'PYEMU'
 from pathlib import Path
 import runpy
