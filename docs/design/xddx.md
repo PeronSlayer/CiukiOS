@@ -744,6 +744,8 @@ for UXA; it does not supply GC, Render, Damage, DRI2 or DRM/KMS services.
 
 ### fx-xddxinteg (merge 8/8)
 
+Validation record: [fx-xddxinteg](../validation/fx-xddxinteg.md).
+
 One server for nine native ports: the lane's EDID parser, EDID modes, mode
 helpers, CVT/GTF and vgaHW views are replaced by the shared ones, which gain
 its decoder corrections (PATCHES.md D7, E9, E10); its duplicate newlib import
