@@ -26,10 +26,12 @@
  * DEV_NEED_TIMERIRQ will not harm you on sane hardware, only generating a few
  * superfluous timer interrupts from the nic.
  */
+
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #define FORCEDETH_VERSION		"0.64"
 #define DRV_NAME			"forcedeth"
+
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/pci.h>
@@ -51,6 +53,7 @@
 #include <linux/prefetch.h>
 #include <linux/u64_stats_sync.h>
 #include <linux/io.h>
+
 #include <asm/irq.h>
 
 #define TX_WORK_PER_LOOP  NAPI_POLL_WEIGHT
@@ -59,6 +62,7 @@
 /*
  * Hardware access:
  */
+
 #define DEV_NEED_TIMERIRQ          0x0000001  /* set the timer irq flag in the irq mask */
 #define DEV_NEED_LINKTIMER         0x0000002  /* poll link settings. Relies on the timer irq */
 #define DEV_HAS_LARGEDESC          0x0000004  /* device supports jumbo frames and needs packet format 2 */
@@ -86,6 +90,7 @@
 #define DEV_NEED_PHY_INIT_FIX      0x0400000  /* device needs specific phy workaround */
 #define DEV_NEED_LOW_POWER_FIX     0x0800000  /* device needs special power up workaround */
 #define DEV_NEED_MSI_FIX           0x1000000  /* device needs msi workaround */
+
 enum {
 	NvRegIrqStatus = 0x000,
 #define NVREG_IRQSTAT_MIIEVENT	0x040
@@ -106,8 +111,10 @@ enum {
 #define NVREG_IRQ_TX_ALL		(NVREG_IRQ_TX_ERR|NVREG_IRQ_TX_OK|NVREG_IRQ_TX_FORCED)
 #define NVREG_IRQ_RX_ALL		(NVREG_IRQ_RX_ERROR|NVREG_IRQ_RX|NVREG_IRQ_RX_NOBUF|NVREG_IRQ_RX_FORCED)
 #define NVREG_IRQ_OTHER			(NVREG_IRQ_TIMER|NVREG_IRQ_LINK|NVREG_IRQ_RECOVER_ERROR)
+
 	NvRegUnknownSetupReg6 = 0x008,
 #define NVREG_UNKSETUP6_VAL		3
+
 /*
  * NVREG_POLL_DEFAULT is the interval length of the timer source on the nic
  * NVREG_POLL_DEFAULT=97 would result in an interval length of 1 ms
@@ -123,6 +130,7 @@ enum {
 #define NVREG_MISC1_PAUSE_TX	0x01
 #define NVREG_MISC1_HD		0x02
 #define NVREG_MISC1_FORCE	0x3b0f3c
+
 	NvRegMacReset = 0x34,
 #define NVREG_MAC_RESET_ASSERT	0x0F3
 	NvRegTransmitterControl = 0x084,
@@ -142,6 +150,7 @@ enum {
 #define NVREG_XMITCTL_DATA_ERROR	0x00020000
 	NvRegTransmitterStatus = 0x088,
 #define NVREG_XMITSTAT_BUSY	0x01
+
 	NvRegPacketFilterFlags = 0x8c,
 #define NVREG_PFF_PAUSE_RX	0x08
 #define NVREG_PFF_ALWAYS	0x7F0000
@@ -157,6 +166,7 @@ enum {
 #define NVREG_RCVCTL_RX_PATH_EN	0x01000000
 	NvRegReceiverStatus = 0x98,
 #define NVREG_RCVSTAT_BUSY	0x01
+
 	NvRegSlotTime = 0x9c,
 #define NVREG_SLOTTIME_LEGBF_ENABLED	0x80000000
 #define NVREG_SLOTTIME_10_100_FULL	0x00007f00
@@ -164,6 +174,7 @@ enum {
 #define NVREG_SLOTTIME_HALF		0x0000ff00
 #define NVREG_SLOTTIME_DEFAULT		0x00007f00
 #define NVREG_SLOTTIME_MASK		0x000000ff
+
 	NvRegTxDeferral = 0xA0,
 #define NVREG_TX_DEFERRAL_DEFAULT		0x15050f
 #define NVREG_TX_DEFERRAL_RGMII_10_100		0x16070f
@@ -182,6 +193,7 @@ enum {
 #define NVREG_MCASTMASKA_NONE		0xffffffff
 	NvRegMulticastMaskB = 0xBC,
 #define NVREG_MCASTMASKB_NONE		0xffff
+
 	NvRegPhyInterface = 0xC0,
 #define PHY_RGMII		0x10000000
 	NvRegBackOffControl = 0xC4,
@@ -189,6 +201,7 @@ enum {
 #define NVREG_BKOFFCTRL_SEED_MASK		0x000003ff
 #define NVREG_BKOFFCTRL_SELECT			24
 #define NVREG_BKOFFCTRL_GEAR			12
+
 	NvRegTxRingPhysAddr = 0x100,
 	NvRegRxRingPhysAddr = 0x104,
 	NvRegRingSizes = 0x108,
@@ -236,6 +249,7 @@ enum {
 #define NVREG_MIISTAT_MASK_ALL		0x000f
 	NvRegMIIMask = 0x184,
 #define NVREG_MII_LINKCHANGE		0x0008
+
 	NvRegAdapterControl = 0x188,
 #define NVREG_ADAPTCTL_START	0x02
 #define NVREG_ADAPTCTL_LINKUP	0x04
@@ -265,6 +279,7 @@ enum {
 #define NVREG_WAKEUPFLAGS_ACCEPT_WAKEUPPAT	0x02
 #define NVREG_WAKEUPFLAGS_ACCEPT_LINKCHANGE	0x04
 #define NVREG_WAKEUPFLAGS_ENABLE	0x1111
+
 	NvRegMgmtUnitGetVersion = 0x204,
 #define NVREG_MGMTUNITGETVERSION	0x01
 	NvRegMgmtUnitVersion = 0x208,
@@ -315,6 +330,7 @@ enum {
 	NvRegMSIXMap0 = 0x3e0,
 	NvRegMSIXMap1 = 0x3e4,
 	NvRegMSIXIrqStatus = 0x3f0,
+
 	NvRegPowerState2 = 0x600,
 #define NVREG_POWERSTATE2_POWERUP_MASK		0x0F15
 #define NVREG_POWERSTATE2_POWERUP_REV_A3	0x0001
@@ -339,6 +355,7 @@ union ring_type {
 	struct ring_desc *orig;
 	struct ring_desc_ex *ex;
 };
+
 #define FLAG_MASK_V1 0xffff0000
 #define FLAG_MASK_V2 0xffffc000
 #define LEN_MASK_V1 (0xffffffff ^ FLAG_MASK_V1)
@@ -354,6 +371,7 @@ union ring_type {
 #define NV_TX_UNDERFLOW		(1<<29)
 #define NV_TX_ERROR		(1<<30)
 #define NV_TX_VALID		(1<<31)
+
 #define NV_TX2_LASTPACKET	(1<<29)
 #define NV_TX2_RETRYERROR	(1<<18)
 #define NV_TX2_RETRYCOUNT_MASK	(0xF<<19)
@@ -371,7 +389,9 @@ union ring_type {
 #define NV_TX2_TSO_MAX_SIZE	(1<<NV_TX2_TSO_MAX_SHIFT)
 #define NV_TX2_CHECKSUM_L3	(1<<27)
 #define NV_TX2_CHECKSUM_L4	(1<<26)
+
 #define NV_TX3_VLAN_TAG_PRESENT (1<<18)
+
 #define NV_RX_DESCRIPTORVALID	(1<<16)
 #define NV_RX_MISSEDFRAME	(1<<17)
 #define NV_RX_SUBTRACT1		(1<<18)
@@ -385,6 +405,7 @@ union ring_type {
 #define NV_RX_ERROR		(1<<30)
 #define NV_RX_AVAIL		(1<<31)
 #define NV_RX_ERROR_MASK	(NV_RX_ERROR1|NV_RX_ERROR2|NV_RX_ERROR3|NV_RX_ERROR4|NV_RX_CRCERR|NV_RX_OVERFLOW|NV_RX_FRAMINGERR)
+
 #define NV_RX2_CHECKSUMMASK	(0x1C000000)
 #define NV_RX2_CHECKSUM_IP	(0x10000000)
 #define NV_RX2_CHECKSUM_IP_TCP	(0x14000000)
@@ -402,6 +423,7 @@ union ring_type {
 #define NV_RX2_ERROR		(1<<30)
 #define NV_RX2_AVAIL		(1<<31)
 #define NV_RX2_ERROR_MASK	(NV_RX2_ERROR1|NV_RX2_ERROR2|NV_RX2_ERROR3|NV_RX2_ERROR4|NV_RX2_CRCERR|NV_RX2_OVERFLOW|NV_RX2_FRAMINGERR)
+
 #define NV_RX3_VLAN_TAG_PRESENT (1<<16)
 #define NV_RX3_VLAN_TAG_MASK	(0x0000FFFF)
 
@@ -410,6 +432,7 @@ union ring_type {
 #define NV_PCI_REGSZ_VER2	0x2d4
 #define NV_PCI_REGSZ_VER3	0x604
 #define NV_PCI_REGSZ_MAX	0x604
+
 /* various timeout delays: all in usec */
 #define NV_TXRX_RESET_DELAY	4
 #define NV_TXSTOP_DELAY1	10
@@ -426,11 +449,13 @@ union ring_type {
 #define NV_MIIPHY_DELAY	10
 #define NV_MIIPHY_DELAYMAX	10000
 #define NV_MAC_RESET_DELAY	64
+
 #define NV_WAKEUPPATTERNS	5
 #define NV_WAKEUPMASKENTRIES	4
 
 /* General driver defaults */
 #define NV_WATCHDOG_TIMEO	(5*HZ)
+
 #define RX_RING_DEFAULT		512
 #define TX_RING_DEFAULT		256
 #define RX_RING_MIN		128
@@ -446,6 +471,7 @@ union ring_type {
 /* maximum mtu size */
 #define NV_PKTLIMIT_1	ETH_DATA_LEN	/* hard limit not known */
 #define NV_PKTLIMIT_2	9100	/* Actual limit according to NVidia: 9202 */
+
 #define OOM_REFILL	(1+HZ/20)
 #define POLL_WAIT	(1+HZ/100)
 #define LINK_TIMEOUT	(3*HZ)
@@ -461,6 +487,7 @@ union ring_type {
 #define DESC_VER_1	1
 #define DESC_VER_2	2
 #define DESC_VER_3	3
+
 /* PHY defines */
 #define PHY_OUI_MARVELL		0x5043
 #define PHY_OUI_CICADA		0x03f1
@@ -520,6 +547,7 @@ union ring_type {
 #define PHY_REALTEK_INIT10	0x0005
 #define PHY_REALTEK_INIT11	0x0200
 #define PHY_REALTEK_INIT_MSK1	0x0003
+
 #define PHY_GIGABIT	0x0100
 
 #define PHY_TIMEOUT	0x1
@@ -528,6 +556,7 @@ union ring_type {
 #define PHY_100	0x1
 #define PHY_1000	0x2
 #define PHY_HALF	0x100
+
 #define NV_PAUSEFRAME_RX_CAPABLE 0x0001
 #define NV_PAUSEFRAME_TX_CAPABLE 0x0002
 #define NV_PAUSEFRAME_RX_ENABLE  0x0004
@@ -535,6 +564,7 @@ union ring_type {
 #define NV_PAUSEFRAME_RX_REQ     0x0010
 #define NV_PAUSEFRAME_TX_REQ     0x0020
 #define NV_PAUSEFRAME_AUTONEG    0x0040
+
 /* MSI/MSI-X defines */
 #define NV_MSI_X_MAX_VECTORS  8
 #define NV_MSI_X_VECTORS_MASK 0x000f
@@ -542,6 +572,7 @@ union ring_type {
 #define NV_MSI_X_CAPABLE      0x0020
 #define NV_MSI_ENABLED        0x0040
 #define NV_MSI_X_ENABLED      0x0080
+
 #define NV_MSI_X_VECTOR_ALL   0x0
 #define NV_MSI_X_VECTOR_RX    0x0
 #define NV_MSI_X_VECTOR_TX    0x1
@@ -554,6 +585,7 @@ union ring_type {
 #define NV_RESTART_RX         0x2
 
 #define NV_TX_LIMIT_COUNT     16
+
 #define NV_DYNAMIC_THRESHOLD        4
 #define NV_DYNAMIC_MAX_QUIET_COUNT  2048
 
@@ -561,6 +593,7 @@ union ring_type {
 struct nv_ethtool_str {
 	char name[ETH_GSTRING_LEN];
 };
+
 static const struct nv_ethtool_str nv_estats_str[] = {
 	{ "tx_bytes" }, /* includes Ethernet FCS CRC */
 	{ "tx_zero_rexmt" },
@@ -586,6 +619,7 @@ static const struct nv_ethtool_str nv_estats_str[] = {
 	{ "rx_packets" },
 	{ "rx_errors_total" },
 	{ "tx_errors_total" },
+
 	/* version 2 stats */
 	{ "tx_deferral" },
 	{ "tx_packets" },
@@ -599,6 +633,7 @@ static const struct nv_ethtool_str nv_estats_str[] = {
 	{ "tx_multicast" },
 	{ "tx_broadcast" }
 };
+
 struct nv_ethtool_stats {
 	u64 tx_bytes; /* should be ifconfig->tx_bytes + 4*tx_packets */
 	u64 tx_zero_rexmt;
@@ -624,6 +659,7 @@ struct nv_ethtool_stats {
 	u64 rx_packets; /* should be ifconfig->rx_packets */
 	u64 rx_errors_total;
 	u64 tx_errors_total;
+
 	/* version 2 stats */
 	u64 tx_deferral;
 	u64 tx_packets; /* should be ifconfig->tx_packets */
@@ -637,6 +673,7 @@ struct nv_ethtool_stats {
 	u64 tx_multicast;
 	u64 tx_broadcast;
 };
+
 #define NV_DEV_STATISTICS_V3_COUNT (sizeof(struct nv_ethtool_stats)/sizeof(u64))
 #define NV_DEV_STATISTICS_V2_COUNT (NV_DEV_STATISTICS_V3_COUNT - 3)
 #define NV_DEV_STATISTICS_V1_COUNT (NV_DEV_STATISTICS_V2_COUNT - 6)
@@ -651,6 +688,7 @@ static const struct nv_ethtool_str nv_etests_str[] = {
 	{ "interrupt (offline)       " },
 	{ "loopback  (offline)       " }
 };
+
 struct register_test {
 	__u32 reg;
 	__u32 mask;
@@ -674,6 +712,7 @@ struct nv_skb_map {
 	struct ring_desc_ex *first_tx_desc;
 	struct nv_skb_map *next_tx_ctx;
 };
+
 struct nv_txrx_stats {
 	u64 stat_rx_packets;
 	u64 stat_rx_bytes; /* not always available in HW */
@@ -683,10 +722,12 @@ struct nv_txrx_stats {
 	u64 stat_tx_bytes;
 	u64 stat_tx_dropped;
 };
+
 #define nv_txrx_stats_inc(member) \
 		__this_cpu_inc(np->txrx_stats->member)
 #define nv_txrx_stats_add(member, count) \
 		__this_cpu_add(np->txrx_stats->member, (count))
+
 /*
  * SMP locking:
  * All hardware access under netdev_priv(dev)->lock, except the performance
@@ -707,6 +748,7 @@ struct nv_txrx_stats {
  * and are not subject to other synchronization techniques (single
  * update thread on the TX or RX paths).
  */
+
 /* in dev: base, irq */
 struct fe_priv {
 	spinlock_t lock;
@@ -732,6 +774,7 @@ struct fe_priv {
 	int intr_test;
 	int recover_error;
 	int quiet_count;
+
 	/* General data: RO fields */
 	dma_addr_t ring_addr;
 	struct pci_dev *pci_dev;
@@ -749,6 +792,7 @@ struct fe_priv {
 	int mgmt_sema;
 
 	void __iomem *base;
+
 	/* rx specific fields.
 	 * Locking: Within irq hander or disable_irq+spin_lock(&np->lock);
 	 */
@@ -765,6 +809,7 @@ struct fe_priv {
 	struct timer_list stats_poll;
 	u32 nic_poll_irq;
 	int rx_ring_size;
+
 	/* RX software stats */
 	struct u64_stats_sync swstats_rx_syncp;
 	struct nv_txrx_stats __percpu *txrx_stats;
@@ -781,6 +826,7 @@ struct fe_priv {
 	struct nv_skb_map *get_tx_ctx, *put_tx_ctx;
 	struct nv_skb_map *last_tx_ctx;
 	struct nv_skb_map *tx_skb;
+
 	union ring_type tx_ring;
 	u32 tx_flags;
 	int tx_ring_size;
@@ -802,6 +848,7 @@ struct fe_priv {
 
 	/* power saved state */
 	u32 saved_config_space[NV_PCI_REGSZ_MAX/4];
+
 	/* for different msi-x irq type */
 	char name_rx[IFNAMSIZ + 3];       /* -rx    */
 	char name_tx[IFNAMSIZ + 3];       /* -tx    */
@@ -813,6 +860,7 @@ struct fe_priv {
  * is stuck. Overridable with module param.
  */
 static int max_interrupt_work = 4;
+
 /*
  * Optimization can be either throuput mode or cpu mode
  *
@@ -825,6 +873,7 @@ enum {
 	NV_OPTIMIZATION_MODE_DYNAMIC
 };
 static int optimization_mode = NV_OPTIMIZATION_MODE_DYNAMIC;
+
 /*
  * Poll interval for timer irq
  *
@@ -851,6 +900,7 @@ enum {
 	NV_MSIX_INT_ENABLED
 };
 static int msix = NV_MSIX_INT_ENABLED;
+
 /*
  * DMA 64bit
  */
@@ -874,6 +924,7 @@ enum {
 	NV_CROSSOVER_DETECTION_ENABLED
 };
 static int phy_cross = NV_CROSSOVER_DETECTION_DISABLED;
+
 /*
  * Power down phy when interface is down (persists through reboot;
  * older Linux and other OSes may not power it up again)
@@ -895,6 +946,7 @@ static inline void pci_push(u8 __iomem *base)
 	/* force out pending posted writes */
 	readl(base);
 }
+
 static inline u32 nv_descr_getlength(struct ring_desc *prd, u32 v)
 {
 	return le32_to_cpu(prd->flaglen)
@@ -912,6 +964,7 @@ static bool nv_optimized(struct fe_priv *np)
 		return false;
 	return true;
 }
+
 static int reg_delay(struct net_device *dev, int offset, u32 mask, u32 target,
 		     int delay, int delaymax)
 {
@@ -926,6 +979,7 @@ static int reg_delay(struct net_device *dev, int offset, u32 mask, u32 target,
 	} while ((readl(base + offset) & mask) != target);
 	return 0;
 }
+
 #define NV_SETUP_RX_RING 0x01
 #define NV_SETUP_TX_RING 0x02
 
@@ -943,6 +997,7 @@ static void setup_hw_rings(struct net_device *dev, int rxtx_flags)
 {
 	struct fe_priv *np = get_nvpriv(dev);
 	u8 __iomem *base = get_hwbase(dev);
+
 	if (!nv_optimized(np)) {
 		if (rxtx_flags & NV_SETUP_RX_RING)
 			writel(dma_low(np->ring_addr), base + NvRegRxRingPhysAddr);
@@ -959,9 +1014,11 @@ static void setup_hw_rings(struct net_device *dev, int rxtx_flags)
 		}
 	}
 }
+
 static void free_rings(struct net_device *dev)
 {
 	struct fe_priv *np = get_nvpriv(dev);
+
 	if (!nv_optimized(np)) {
 		if (np->rx_ring.orig)
 			dma_free_coherent(&np->pci_dev->dev,
@@ -980,6 +1037,7 @@ static void free_rings(struct net_device *dev)
 	kfree(np->rx_skb);
 	kfree(np->tx_skb);
 }
+
 static int using_multi_irqs(struct net_device *dev)
 {
 	struct fe_priv *np = get_nvpriv(dev);
@@ -996,6 +1054,7 @@ static void nv_txrx_gate(struct net_device *dev, bool gate)
 	struct fe_priv *np = get_nvpriv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 powerstate;
+
 	if (!np->mac_in_use &&
 	    (np->driver_data & DEV_HAS_POWER_CNTRL)) {
 		powerstate = readl(base + NvRegPowerState2);
@@ -1010,6 +1069,7 @@ static void nv_txrx_gate(struct net_device *dev, bool gate)
 static void nv_enable_irq(struct net_device *dev)
 {
 	struct fe_priv *np = get_nvpriv(dev);
+
 	if (!using_multi_irqs(dev)) {
 		if (np->msi_flags & NV_MSI_X_ENABLED)
 			enable_irq(np->msi_x_entry[NV_MSI_X_VECTOR_ALL].vector);
@@ -1025,6 +1085,7 @@ static void nv_enable_irq(struct net_device *dev)
 static void nv_disable_irq(struct net_device *dev)
 {
 	struct fe_priv *np = get_nvpriv(dev);
+
 	if (!using_multi_irqs(dev)) {
 		if (np->msi_flags & NV_MSI_X_ENABLED)
 			disable_irq(np->msi_x_entry[NV_MSI_X_VECTOR_ALL].vector);
@@ -1036,6 +1097,7 @@ static void nv_disable_irq(struct net_device *dev)
 		disable_irq(np->msi_x_entry[NV_MSI_X_VECTOR_OTHER].vector);
 	}
 }
+
 /* In MSIX mode, a write to irqmask behaves as XOR */
 static void nv_enable_hw_interrupts(struct net_device *dev, u32 mask)
 {
@@ -1048,6 +1110,7 @@ static void nv_disable_hw_interrupts(struct net_device *dev, u32 mask)
 {
 	struct fe_priv *np = get_nvpriv(dev);
 	u8 __iomem *base = get_hwbase(dev);
+
 	if (np->msi_flags & NV_MSI_X_ENABLED) {
 		writel(mask, base + NvRegIrqMask);
 	} else {
@@ -1070,6 +1133,7 @@ static void nv_napi_disable(struct net_device *dev)
 
 	napi_disable(&np->napi);
 }
+
 #define MII_READ	(-1)
 /* mii_rw: read/write a register on the PHY.
  *
@@ -1088,12 +1152,14 @@ static int mii_rw(struct net_device *dev, int addr, int miireg, int value)
 		writel(NVREG_MIICTL_INUSE, base + NvRegMIIControl);
 		udelay(NV_MIIBUSY_DELAY);
 	}
+
 	reg = (addr << NVREG_MIICTL_ADDRSHIFT) | miireg;
 	if (value != MII_READ) {
 		writel(value, base + NvRegMIIData);
 		reg |= NVREG_MIICTL_WRITE;
 	}
 	writel(reg, base + NvRegMIIControl);
+
 	if (reg_delay(dev, NvRegMIIControl, NVREG_MIICTL_INUSE, 0,
 			NV_MIIPHY_DELAY, NV_MIIPHY_DELAYMAX)) {
 		retval = -1;
@@ -1108,6 +1174,7 @@ static int mii_rw(struct net_device *dev, int addr, int miireg, int value)
 
 	return retval;
 }
+
 static int phy_reset(struct net_device *dev, u32 bmcr_setup)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -1120,6 +1187,7 @@ static int phy_reset(struct net_device *dev, u32 bmcr_setup)
 
 	/* wait for 500ms */
 	msleep(500);
+
 	/* must wait till reset is deasserted */
 	while (miicontrol & BMCR_RESET) {
 		usleep_range(10000, 20000);
@@ -1130,6 +1198,7 @@ static int phy_reset(struct net_device *dev, u32 bmcr_setup)
 	}
 	return 0;
 }
+
 static int init_realtek_8211b(struct net_device *dev, struct fe_priv *np)
 {
 	static const struct {
@@ -1145,6 +1214,7 @@ static int init_realtek_8211b(struct net_device *dev, struct fe_priv *np)
 		{ PHY_REALTEK_INIT_REG1, PHY_REALTEK_INIT1 },
 	};
 	int i;
+
 	for (i = 0; i < ARRAY_SIZE(ri); i++) {
 		if (mii_rw(dev, np->phyaddr, ri[i].reg, ri[i].init))
 			return PHY_ERROR;
@@ -1163,9 +1233,11 @@ static int init_realtek_8211c(struct net_device *dev, struct fe_priv *np)
 	powerstate |= NVREG_POWERSTATE2_PHY_RESET;
 	writel(powerstate, base + NvRegPowerState2);
 	msleep(25);
+
 	powerstate &= ~NVREG_POWERSTATE2_PHY_RESET;
 	writel(powerstate, base + NvRegPowerState2);
 	msleep(25);
+
 	reg = mii_rw(dev, np->phyaddr, PHY_REALTEK_INIT_REG6, MII_READ);
 	reg |= PHY_REALTEK_INIT9;
 	if (mii_rw(dev, np->phyaddr, PHY_REALTEK_INIT_REG6, reg))
@@ -1182,6 +1254,7 @@ static int init_realtek_8211c(struct net_device *dev, struct fe_priv *np)
 	if (mii_rw(dev, np->phyaddr,
 		   PHY_REALTEK_INIT_REG1, PHY_REALTEK_INIT1))
 		return PHY_ERROR;
+
 	return 0;
 }
 
@@ -1204,6 +1277,7 @@ static int init_realtek_8201(struct net_device *dev, struct fe_priv *np)
 static int init_realtek_8201_cross(struct net_device *dev, struct fe_priv *np)
 {
 	u32 phy_reserved;
+
 	if (phy_cross == NV_CROSSOVER_DETECTION_DISABLED) {
 		if (mii_rw(dev, np->phyaddr,
 			   PHY_REALTEK_INIT_REG1, PHY_REALTEK_INIT3))
@@ -1219,6 +1293,7 @@ static int init_realtek_8201_cross(struct net_device *dev, struct fe_priv *np)
 			   PHY_REALTEK_INIT_REG1, PHY_REALTEK_INIT1))
 			return PHY_ERROR;
 	}
+
 	return 0;
 }
 
@@ -1226,6 +1301,7 @@ static int init_cicada(struct net_device *dev, struct fe_priv *np,
 		       u32 phyinterface)
 {
 	u32 phy_reserved;
+
 	if (phyinterface & PHY_RGMII) {
 		phy_reserved = mii_rw(dev, np->phyaddr, MII_RESV1, MII_READ);
 		phy_reserved &= ~(PHY_CICADA_INIT1 | PHY_CICADA_INIT2);
@@ -1241,12 +1317,14 @@ static int init_cicada(struct net_device *dev, struct fe_priv *np,
 	phy_reserved |= PHY_CICADA_INIT6;
 	if (mii_rw(dev, np->phyaddr, MII_SREVISION, phy_reserved))
 		return PHY_ERROR;
+
 	return 0;
 }
 
 static int init_vitesse(struct net_device *dev, struct fe_priv *np)
 {
 	u32 phy_reserved;
+
 	if (mii_rw(dev, np->phyaddr,
 		   PHY_VITESSE_INIT_REG1, PHY_VITESSE_INIT1))
 		return PHY_ERROR;
@@ -1301,6 +1379,7 @@ static int init_vitesse(struct net_device *dev, struct fe_priv *np)
 	if (mii_rw(dev, np->phyaddr,
 		   PHY_VITESSE_INIT_REG1, PHY_VITESSE_INIT10))
 		return PHY_ERROR;
+
 	return 0;
 }
 
@@ -1310,6 +1389,7 @@ static int phy_init(struct net_device *dev)
 	u8 __iomem *base = get_hwbase(dev);
 	u32 phyinterface;
 	u32 mii_status, mii_control, mii_control_1000, reg;
+
 	/* phy errata for E3016 phy */
 	if (np->phy_model == PHY_MODEL_MARVELL_E3016) {
 		reg = mii_rw(dev, np->phyaddr, MII_NCONFIG, MII_READ);
@@ -1343,6 +1423,7 @@ static int phy_init(struct net_device *dev)
 			}
 		}
 	}
+
 	/* set advertise register */
 	reg = mii_rw(dev, np->phyaddr, MII_ADVERTISE, MII_READ);
 	reg |= (ADVERTISE_10HALF | ADVERTISE_10FULL |
@@ -1356,6 +1437,7 @@ static int phy_init(struct net_device *dev)
 
 	/* get phy interface type */
 	phyinterface = readl(base + NvRegPhyInterface);
+
 	/* see if gigabit phy */
 	mii_status = mii_rw(dev, np->phyaddr, MII_BMSR, MII_READ);
 	if (mii_status & PHY_GIGABIT) {
@@ -1367,6 +1449,7 @@ static int phy_init(struct net_device *dev)
 			mii_control_1000 |= ADVERTISE_1000FULL;
 		else
 			mii_control_1000 &= ~ADVERTISE_1000FULL;
+
 		if (mii_rw(dev, np->phyaddr, MII_CTRL1000, mii_control_1000)) {
 			netdev_info(dev, "%s: phy init failed\n",
 				    pci_name(np->pci_dev));
@@ -1377,6 +1460,7 @@ static int phy_init(struct net_device *dev)
 
 	mii_control = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
 	mii_control |= BMCR_ANENABLE;
+
 	if (np->phy_oui == PHY_OUI_REALTEK &&
 	    np->phy_model == PHY_MODEL_REALTEK_8211 &&
 	    np->phy_rev == PHY_REV_REALTEK_8211C) {
@@ -1397,6 +1481,7 @@ static int phy_init(struct net_device *dev)
 			return PHY_ERROR;
 		}
 	}
+
 	/* phy vendor specific configuration */
 	if (np->phy_oui == PHY_OUI_CICADA) {
 		if (init_cicada(dev, np, phyinterface)) {
@@ -1428,6 +1513,7 @@ static int phy_init(struct net_device *dev)
 			}
 		}
 	}
+
 	/* some phys clear out pause advertisement on reset, set it back */
 	mii_rw(dev, np->phyaddr, MII_ADVERTISE, reg);
 
@@ -1441,11 +1527,13 @@ static int phy_init(struct net_device *dev)
 
 	return 0;
 }
+
 static void nv_start_rx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 rx_ctrl = readl(base + NvRegReceiverControl);
+
 	/* Already running? Stop it. */
 	if ((readl(base + NvRegReceiverControl) & NVREG_RCVCTL_START) && !np->mac_in_use) {
 		rx_ctrl &= ~NVREG_RCVCTL_START;
@@ -1460,11 +1548,13 @@ static void nv_start_rx(struct net_device *dev)
 	writel(rx_ctrl, base + NvRegReceiverControl);
 	pci_push(base);
 }
+
 static void nv_stop_rx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 rx_ctrl = readl(base + NvRegReceiverControl);
+
 	if (!np->mac_in_use)
 		rx_ctrl &= ~NVREG_RCVCTL_START;
 	else
@@ -1479,6 +1569,7 @@ static void nv_stop_rx(struct net_device *dev)
 	if (!np->mac_in_use)
 		writel(0, base + NvRegLinkSpeed);
 }
+
 static void nv_start_tx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -1491,11 +1582,13 @@ static void nv_start_tx(struct net_device *dev)
 	writel(tx_ctrl, base + NvRegTransmitterControl);
 	pci_push(base);
 }
+
 static void nv_stop_tx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 tx_ctrl = readl(base + NvRegTransmitterControl);
+
 	if (!np->mac_in_use)
 		tx_ctrl &= ~NVREG_XMITCTL_START;
 	else
@@ -1511,6 +1604,7 @@ static void nv_stop_tx(struct net_device *dev)
 		writel(readl(base + NvRegTransmitPoll) & NVREG_TRANSMITPOLL_MAC_ADDR_REV,
 		       base + NvRegTransmitPoll);
 }
+
 static void nv_start_rxtx(struct net_device *dev)
 {
 	nv_start_rx(dev);
@@ -1527,6 +1621,7 @@ static void nv_txrx_reset(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
+
 	writel(NVREG_TXRXCTL_BIT2 | NVREG_TXRXCTL_RESET | np->txrxctl_bits, base + NvRegTxRxControl);
 	pci_push(base);
 	udelay(NV_TXRX_RESET_DELAY);
@@ -1542,6 +1637,7 @@ static void nv_mac_reset(struct net_device *dev)
 
 	writel(NVREG_TXRXCTL_BIT2 | NVREG_TXRXCTL_RESET | np->txrxctl_bits, base + NvRegTxRxControl);
 	pci_push(base);
+
 	/* save registers since they will be cleared on reset */
 	temp1 = readl(base + NvRegMacAddrA);
 	temp2 = readl(base + NvRegMacAddrB);
@@ -1558,6 +1654,7 @@ static void nv_mac_reset(struct net_device *dev)
 	writel(temp1, base + NvRegMacAddrA);
 	writel(temp2, base + NvRegMacAddrB);
 	writel(temp3, base + NvRegTransmitPoll);
+
 	writel(NVREG_TXRXCTL_BIT2 | np->txrxctl_bits, base + NvRegTxRxControl);
 	pci_push(base);
 }
@@ -1569,6 +1666,7 @@ static void nv_update_stats(struct net_device *dev)
 	u8 __iomem *base = get_hwbase(dev);
 
 	lockdep_assert_held(&np->hwstats_lock);
+
 	/* query hardware */
 	np->estats.tx_bytes += readl(base + NvRegTxCnt);
 	np->estats.tx_zero_rexmt += readl(base + NvRegTxZeroReXmt);
@@ -1609,6 +1707,7 @@ static void nv_update_stats(struct net_device *dev)
 		np->estats.tx_carrier_errors +
 		np->estats.tx_excess_deferral +
 		np->estats.tx_retry_error;
+
 	if (np->driver_data & DEV_HAS_STATISTICS_V2) {
 		np->estats.tx_deferral += readl(base + NvRegTxDef);
 		np->estats.tx_packets += readl(base + NvRegTxFrame);
@@ -1618,12 +1717,14 @@ static void nv_update_stats(struct net_device *dev)
 		np->estats.rx_drop_frame += readl(base + NvRegRxDropFrame);
 		np->estats.rx_errors_total += np->estats.rx_drop_frame;
 	}
+
 	if (np->driver_data & DEV_HAS_STATISTICS_V3) {
 		np->estats.tx_unicast += readl(base + NvRegTxUnicast);
 		np->estats.tx_multicast += readl(base + NvRegTxMulticast);
 		np->estats.tx_broadcast += readl(base + NvRegTxBroadcast);
 	}
 }
+
 static void nv_get_stats(int cpu, struct fe_priv *np,
 			 struct rtnl_link_stats64 *storage)
 {
@@ -1631,6 +1732,7 @@ static void nv_get_stats(int cpu, struct fe_priv *np,
 	unsigned int syncp_start;
 	u64 rx_packets, rx_bytes, rx_dropped, rx_missed_errors;
 	u64 tx_packets, tx_bytes, tx_dropped;
+
 	do {
 		syncp_start = u64_stats_fetch_begin(&np->swstats_rx_syncp);
 		rx_packets       = src->stat_rx_packets;
@@ -1643,6 +1745,7 @@ static void nv_get_stats(int cpu, struct fe_priv *np,
 	storage->rx_bytes         += rx_bytes;
 	storage->rx_dropped       += rx_dropped;
 	storage->rx_missed_errors += rx_missed_errors;
+
 	do {
 		syncp_start = u64_stats_fetch_begin(&np->swstats_tx_syncp);
 		tx_packets  = src->stat_tx_packets;
@@ -1654,6 +1757,7 @@ static void nv_get_stats(int cpu, struct fe_priv *np,
 	storage->tx_bytes   += tx_bytes;
 	storage->tx_dropped += tx_dropped;
 }
+
 /*
  * nv_get_stats64: dev->ndo_get_stats64 function
  * Get latest stats value from the nic.
@@ -1667,6 +1771,7 @@ nv_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *storage)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	int cpu;
+
 	/*
 	 * Note: because HW stats are not always available and for
 	 * consistency reasons, the following ifconfig stats are
@@ -1680,6 +1785,7 @@ nv_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *storage)
 	/* software stats */
 	for_each_online_cpu(cpu)
 		nv_get_stats(cpu, np, storage);
+
 	/* If the nic supports hw counters then retrieve latest values */
 	if (np->driver_data & DEV_HAS_STATISTICS_V123) {
 		spin_lock_bh(&np->hwstats_lock);
@@ -1692,6 +1798,7 @@ nv_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *storage)
 
 		/* meaningful only when NIC supports stats v3 */
 		storage->multicast = np->estats.rx_multicast;
+
 		/* detailed rx_errors */
 		storage->rx_length_errors = np->estats.rx_length_error;
 		storage->rx_over_errors   = np->estats.rx_over_errors;
@@ -1706,6 +1813,7 @@ nv_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *storage)
 		spin_unlock_bh(&np->hwstats_lock);
 	}
 }
+
 /*
  * nv_alloc_rx: fill rx ring entries.
  * Return 1 if the allocations for the skbs failed and the
@@ -1719,6 +1827,7 @@ static int nv_alloc_rx(struct net_device *dev)
 	less_rx = np->get_rx.orig;
 	if (less_rx-- == np->rx_ring.orig)
 		less_rx = np->last_rx.orig;
+
 	while (np->put_rx.orig != less_rx) {
 		struct sk_buff *skb = netdev_alloc_skb(dev, np->rx_buf_sz + NV_RX_ALLOC_PAD);
 		if (likely(skb)) {
@@ -1750,6 +1859,7 @@ packet_dropped:
 	}
 	return 0;
 }
+
 static int nv_alloc_rx_optimized(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -1758,6 +1868,7 @@ static int nv_alloc_rx_optimized(struct net_device *dev)
 	less_rx = np->get_rx.ex;
 	if (less_rx-- == np->rx_ring.ex)
 		less_rx = np->last_rx.ex;
+
 	while (np->put_rx.ex != less_rx) {
 		struct sk_buff *skb = netdev_alloc_skb(dev, np->rx_buf_sz + NV_RX_ALLOC_PAD);
 		if (likely(skb)) {
@@ -1790,6 +1901,7 @@ packet_dropped:
 	}
 	return 0;
 }
+
 /* If rx bufs are exhausted called after 50ms to attempt to refresh */
 static void nv_do_rx_refill(struct timer_list *t)
 {
@@ -1806,6 +1918,7 @@ static void nv_init_rx(struct net_device *dev)
 
 	np->get_rx = np->rx_ring;
 	np->put_rx = np->rx_ring;
+
 	if (!nv_optimized(np))
 		np->last_rx.orig = &np->rx_ring.orig[np->rx_ring_size-1];
 	else
@@ -1813,6 +1926,7 @@ static void nv_init_rx(struct net_device *dev)
 	np->get_rx_ctx = np->rx_skb;
 	np->put_rx_ctx = np->rx_skb;
 	np->last_rx_ctx = &np->rx_skb[np->rx_ring_size-1];
+
 	for (i = 0; i < np->rx_ring_size; i++) {
 		if (!nv_optimized(np)) {
 			np->rx_ring.orig[i].flaglen = 0;
@@ -1835,6 +1949,7 @@ static void nv_init_tx(struct net_device *dev)
 
 	np->get_tx = np->tx_ring;
 	np->put_tx = np->tx_ring;
+
 	if (!nv_optimized(np))
 		np->last_tx.orig = &np->tx_ring.orig[np->tx_ring_size-1];
 	else
@@ -1847,6 +1962,7 @@ static void nv_init_tx(struct net_device *dev)
 	np->tx_change_owner = NULL;
 	np->tx_end_flip = NULL;
 	np->tx_stop = 0;
+
 	for (i = 0; i < np->tx_ring_size; i++) {
 		if (!nv_optimized(np)) {
 			np->tx_ring.orig[i].flaglen = 0;
@@ -1865,6 +1981,7 @@ static void nv_init_tx(struct net_device *dev)
 		np->tx_skb[i].next_tx_ctx = NULL;
 	}
 }
+
 static int nv_init_ring(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -1877,6 +1994,7 @@ static int nv_init_ring(struct net_device *dev)
 	else
 		return nv_alloc_rx_optimized(dev);
 }
+
 static void nv_unmap_txskb(struct fe_priv *np, struct nv_skb_map *tx_skb)
 {
 	if (tx_skb->dma) {
@@ -1891,6 +2009,7 @@ static void nv_unmap_txskb(struct fe_priv *np, struct nv_skb_map *tx_skb)
 		tx_skb->dma = 0;
 	}
 }
+
 static int nv_release_txskb(struct fe_priv *np, struct nv_skb_map *tx_skb)
 {
 	nv_unmap_txskb(np, tx_skb);
@@ -1906,6 +2025,7 @@ static void nv_drain_tx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	unsigned int i;
+
 	for (i = 0; i < np->tx_ring_size; i++) {
 		if (!nv_optimized(np)) {
 			np->tx_ring.orig[i].flaglen = 0;
@@ -1931,10 +2051,12 @@ static void nv_drain_tx(struct net_device *dev)
 	np->tx_change_owner = NULL;
 	np->tx_end_flip = NULL;
 }
+
 static void nv_drain_rx(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	int i;
+
 	for (i = 0; i < np->rx_ring_size; i++) {
 		if (!nv_optimized(np)) {
 			np->rx_ring.orig[i].flaglen = 0;
@@ -1956,6 +2078,7 @@ static void nv_drain_rx(struct net_device *dev)
 		}
 	}
 }
+
 static void nv_drain_rxtx(struct net_device *dev)
 {
 	nv_drain_tx(dev);
@@ -1973,6 +2096,7 @@ static void nv_legacybackoff_reseed(struct net_device *dev)
 	u32 reg;
 	u32 low;
 	int tx_status = 0;
+
 	reg = readl(base + NvRegSlotTime) & ~NVREG_SLOTTIME_MASK;
 	get_random_bytes(&low, sizeof(low));
 	reg |= low & NVREG_SLOTTIME_MASK;
@@ -1989,9 +2113,11 @@ static void nv_legacybackoff_reseed(struct net_device *dev)
 		nv_start_tx(dev);
 	nv_start_rx(dev);
 }
+
 /* Gear Backoff Seeds */
 #define BACKOFF_SEEDSET_ROWS	8
 #define BACKOFF_SEEDSET_LFSRS	15
+
 /* Known Good seed sets */
 static const u32 main_seedset[BACKOFF_SEEDSET_ROWS][BACKOFF_SEEDSET_LFSRS] = {
 	{145, 155, 165, 175, 185, 196, 235, 245, 255, 265, 275, 285, 660, 690, 874},
@@ -2002,6 +2128,7 @@ static const u32 main_seedset[BACKOFF_SEEDSET_ROWS][BACKOFF_SEEDSET_LFSRS] = {
 	{266, 265, 276, 586, 397, 208, 346, 355, 365, 376, 285, 396, 771, 700, 984},
 	{366, 365, 376, 686, 497, 308, 447, 455, 466, 476, 485, 496, 871, 800,  84},
 	{466, 465, 476, 786, 597, 408, 547, 555, 566, 576, 585, 597, 971, 900, 184} };
+
 static const u32 gear_seedset[BACKOFF_SEEDSET_ROWS][BACKOFF_SEEDSET_LFSRS] = {
 	{251, 262, 273, 324, 319, 508, 375, 364, 341, 371, 398, 193, 375,  30, 295},
 	{351, 375, 373, 469, 551, 639, 477, 464, 441, 472, 498, 293, 476, 130, 395},
@@ -2011,6 +2138,7 @@ static const u32 gear_seedset[BACKOFF_SEEDSET_ROWS][BACKOFF_SEEDSET_LFSRS] = {
 	{351, 375, 373, 469, 551, 639, 477, 464, 441, 472, 498, 293, 476, 130, 395},
 	{351, 375, 373, 469, 551, 639, 477, 464, 441, 472, 498, 293, 476, 130, 395},
 	{351, 375, 373, 469, 551, 639, 477, 464, 441, 472, 498, 293, 476, 130, 395} };
+
 static void nv_gear_backoff_reseed(struct net_device *dev)
 {
 	u8 __iomem *base = get_hwbase(dev);
@@ -2025,6 +2153,7 @@ static void nv_gear_backoff_reseed(struct net_device *dev)
 	miniseed1 &= 0x0fff;
 	if (miniseed1 == 0)
 		miniseed1 = 0xabc;
+
 	get_random_bytes(&miniseed2, sizeof(miniseed2));
 	miniseed2 &= 0x0fff;
 	if (miniseed2 == 0)
@@ -2042,6 +2171,7 @@ static void nv_gear_backoff_reseed(struct net_device *dev)
 		((miniseed3 & 0xF00) >> 8) |
 		 (miniseed3 & 0x0F0) |
 		 ((miniseed3 & 0x00F) << 8);
+
 	combinedSeed = ((miniseed1 ^ miniseed2_reversed) << 12) |
 		       (miniseed2 ^ miniseed3_reversed);
 
@@ -2050,11 +2180,13 @@ static void nv_gear_backoff_reseed(struct net_device *dev)
 		combinedSeed |= 0x08;
 	if ((combinedSeed & (NVREG_BKOFFCTRL_SEED_MASK << NVREG_BKOFFCTRL_GEAR)) == 0)
 		combinedSeed |= 0x8000;
+
 	/* No need to disable tx here */
 	temp = NVREG_BKOFFCTRL_DEFAULT | (0 << NVREG_BKOFFCTRL_SELECT);
 	temp |= combinedSeed & NVREG_BKOFFCTRL_SEED_MASK;
 	temp |= combinedSeed >> NVREG_BKOFFCTRL_GEAR;
 	writel(temp, base + NvRegBackOffControl);
+
 	/* Setup seeds for all gear LFSRs. */
 	get_random_bytes(&seedset, sizeof(seedset));
 	seedset = seedset % BACKOFF_SEEDSET_ROWS;
@@ -2065,6 +2197,7 @@ static void nv_gear_backoff_reseed(struct net_device *dev)
 		writel(temp, base + NvRegBackOffControl);
 	}
 }
+
 /*
  * nv_start_xmit: dev->hard_start_xmit function
  * Called with netif_tx_lock held.
@@ -2088,6 +2221,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	struct nv_skb_map *tmp_tx_ctx = NULL, *start_tx_ctx = NULL;
 	unsigned long flags;
 	netdev_tx_t ret = NETDEV_TX_OK;
+
 	/* add fragments to entries count */
 	for (i = 0; i < fragments; i++) {
 		u32 frag_size = skb_frag_size(&skb_shinfo(skb)->frags[i]);
@@ -2102,6 +2236,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		netif_stop_queue(dev);
 		np->tx_stop = 1;
 		spin_unlock_irqrestore(&np->lock, flags);
+
 		/* When normal packets and/or xmit_more packets fill up
 		 * tx_desc, it is necessary to trigger NIC tx reg.
 		 */
@@ -2111,6 +2246,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	spin_unlock_irqrestore(&np->lock, flags);
 
 	start_tx = put_tx = np->put_tx.orig;
+
 	/* setup the header buffer */
 	do {
 		bcnt = (size > NV_TX2_TSO_MAX_SIZE) ? NV_TX2_TSO_MAX_SIZE : size;
@@ -2124,6 +2260,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 			u64_stats_update_begin(&np->swstats_tx_syncp);
 			nv_txrx_stats_inc(stat_tx_dropped);
 			u64_stats_update_end(&np->swstats_tx_syncp);
+
 			ret = NETDEV_TX_OK;
 
 			goto dma_error;
@@ -2141,6 +2278,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		if (unlikely(np->put_tx_ctx++ == np->last_tx_ctx))
 			np->put_tx_ctx = np->tx_skb;
 	} while (size);
+
 	/* setup the fragments */
 	for (i = 0; i < fragments; i++) {
 		const skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
@@ -2150,6 +2288,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		do {
 			if (!start_tx_ctx)
 				start_tx_ctx = tmp_tx_ctx = np->put_tx_ctx;
+
 			bcnt = (frag_size > NV_TX2_TSO_MAX_SIZE) ? NV_TX2_TSO_MAX_SIZE : frag_size;
 			np->put_tx_ctx->dma = skb_frag_dma_map(
 							&np->pci_dev->dev,
@@ -2158,6 +2297,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 							DMA_TO_DEVICE);
 			if (unlikely(dma_mapping_error(&np->pci_dev->dev,
 						       np->put_tx_ctx->dma))) {
+
 				/* Unwind the mapped fragments */
 				do {
 					nv_unmap_txskb(np, start_tx_ctx);
@@ -2174,6 +2314,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 				goto dma_error;
 			}
+
 			np->put_tx_ctx->dma_len = bcnt;
 			np->put_tx_ctx->dma_single = 0;
 			put_tx->buf = cpu_to_le32(np->put_tx_ctx->dma);
@@ -2187,6 +2328,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 				np->put_tx_ctx = np->tx_skb;
 		} while (frag_size);
 	}
+
 	if (unlikely(put_tx == np->tx_ring.orig))
 		prev_tx = np->last_tx.orig;
 	else
@@ -2202,6 +2344,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	/* save skb in this slot's context area */
 	prev_tx_ctx->skb = skb;
+
 	if (skb_is_gso(skb))
 		tx_flags_extra = NV_TX2_TSO | (skb_shinfo(skb)->gso_size << NV_TX2_TSO_SHIFT);
 	else
@@ -2220,6 +2363,7 @@ static netdev_tx_t nv_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	np->put_tx.orig = put_tx;
 
 	spin_unlock_irqrestore(&np->lock, flags);
+
 txkick:
 	if (netif_queue_stopped(dev) || !netdev_xmit_more()) {
 		u32 txrxctl_kick;
@@ -2230,6 +2374,7 @@ dma_error:
 
 	return ret;
 }
+
 static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 					   struct net_device *dev)
 {
@@ -2251,6 +2396,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 	struct nv_skb_map *tmp_tx_ctx = NULL;
 	unsigned long flags;
 	netdev_tx_t ret = NETDEV_TX_OK;
+
 	/* add fragments to entries count */
 	for (i = 0; i < fragments; i++) {
 		u32 frag_size = skb_frag_size(&skb_shinfo(skb)->frags[i]);
@@ -2265,6 +2411,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 		netif_stop_queue(dev);
 		np->tx_stop = 1;
 		spin_unlock_irqrestore(&np->lock, flags);
+
 		/* When normal packets and/or xmit_more packets fill up
 		 * tx_desc, it is necessary to trigger NIC tx reg.
 		 */
@@ -2276,6 +2423,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 
 	start_tx = put_tx = np->put_tx.ex;
 	start_tx_ctx = np->put_tx_ctx;
+
 	/* setup the header buffer */
 	do {
 		bcnt = (size > NV_TX2_TSO_MAX_SIZE) ? NV_TX2_TSO_MAX_SIZE : size;
@@ -2289,6 +2437,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 			u64_stats_update_begin(&np->swstats_tx_syncp);
 			nv_txrx_stats_inc(stat_tx_dropped);
 			u64_stats_update_end(&np->swstats_tx_syncp);
+
 			ret = NETDEV_TX_OK;
 
 			goto dma_error;
@@ -2298,6 +2447,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 		put_tx->bufhigh = cpu_to_le32(dma_high(np->put_tx_ctx->dma));
 		put_tx->buflow = cpu_to_le32(dma_low(np->put_tx_ctx->dma));
 		put_tx->flaglen = cpu_to_le32((bcnt-1) | tx_flags);
+
 		tx_flags = NV_TX2_VALID;
 		offset += bcnt;
 		size -= bcnt;
@@ -2312,6 +2462,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 		skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
 		u32 frag_size = skb_frag_size(frag);
 		offset = 0;
+
 		do {
 			bcnt = (frag_size > NV_TX2_TSO_MAX_SIZE) ? NV_TX2_TSO_MAX_SIZE : frag_size;
 			if (!start_tx_ctx)
@@ -2324,6 +2475,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 
 			if (unlikely(dma_mapping_error(&np->pci_dev->dev,
 						       np->put_tx_ctx->dma))) {
+
 				/* Unwind the mapped fragments */
 				do {
 					nv_unmap_txskb(np, start_tx_ctx);
@@ -2337,6 +2489,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 				u64_stats_update_end(&np->swstats_tx_syncp);
 
 				ret = NETDEV_TX_OK;
+
 				goto dma_error;
 			}
 			np->put_tx_ctx->dma_len = bcnt;
@@ -2353,6 +2506,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 				np->put_tx_ctx = np->tx_skb;
 		} while (frag_size);
 	}
+
 	if (unlikely(put_tx == np->tx_ring.ex))
 		prev_tx = np->last_tx.ex;
 	else
@@ -2368,6 +2522,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 
 	/* save skb in this slot's context area */
 	prev_tx_ctx->skb = skb;
+
 	if (skb_is_gso(skb))
 		tx_flags_extra = NV_TX2_TSO | (skb_shinfo(skb)->gso_size << NV_TX2_TSO_SHIFT);
 	else
@@ -2382,6 +2537,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 		start_tx->txvlan = 0;
 
 	spin_lock_irqsave(&np->lock, flags);
+
 	if (np->tx_limit) {
 		/* Limit the number of outstanding tx. Setup all fragments, but
 		 * do not set the VALID bit on the first descriptor. Save a pointer
@@ -2391,6 +2547,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 		if (np->tx_pkts_in_progress == NV_TX_LIMIT_COUNT) {
 			if (!np->tx_change_owner)
 				np->tx_change_owner = start_tx_ctx;
+
 			/* remove VALID bit */
 			tx_flags &= ~NV_TX2_VALID;
 			start_tx_ctx->first_tx_desc = start_tx;
@@ -2411,6 +2568,7 @@ static netdev_tx_t nv_start_xmit_optimized(struct sk_buff *skb,
 	np->put_tx.ex = put_tx;
 
 	spin_unlock_irqrestore(&np->lock, flags);
+
 txkick:
 	if (netif_queue_stopped(dev) || !netdev_xmit_more()) {
 		u32 txrxctl_kick;
@@ -2431,6 +2589,7 @@ static inline void nv_tx_flip_ownership(struct net_device *dev)
 		np->tx_change_owner->first_tx_desc->flaglen |=
 			cpu_to_le32(NV_TX2_VALID);
 		np->tx_pkts_in_progress++;
+
 		np->tx_change_owner = np->tx_change_owner->next_tx_ctx;
 		if (np->tx_change_owner == np->tx_end_flip)
 			np->tx_change_owner = NULL;
@@ -2438,6 +2597,7 @@ static inline void nv_tx_flip_ownership(struct net_device *dev)
 		writel(NVREG_TXRXCTL_KICK|np->txrxctl_bits, get_hwbase(dev) + NvRegTxRxControl);
 	}
 }
+
 /*
  * nv_tx_done: check for completed packets, release the skbs.
  *
@@ -2456,6 +2616,7 @@ static int nv_tx_done(struct net_device *dev, int limit)
 	       (tx_work < limit)) {
 
 		nv_unmap_txskb(np, np->get_tx_ctx);
+
 		if (np->desc_ver == DESC_VER_1) {
 			if (flags & NV_TX_LASTPACKET) {
 				if (unlikely(flags & NV_TX_ERROR)) {
@@ -2464,6 +2625,7 @@ static int nv_tx_done(struct net_device *dev, int limit)
 						nv_legacybackoff_reseed(dev);
 				} else {
 					unsigned int len;
+
 					u64_stats_update_begin(&np->swstats_tx_syncp);
 					nv_txrx_stats_inc(stat_tx_packets);
 					len = np->get_tx_ctx->skb->len;
@@ -2483,6 +2645,7 @@ static int nv_tx_done(struct net_device *dev, int limit)
 						nv_legacybackoff_reseed(dev);
 				} else {
 					unsigned int len;
+
 					u64_stats_update_begin(&np->swstats_tx_syncp);
 					nv_txrx_stats_inc(stat_tx_packets);
 					len = np->get_tx_ctx->skb->len;
@@ -2500,6 +2663,7 @@ static int nv_tx_done(struct net_device *dev, int limit)
 		if (unlikely(np->get_tx_ctx++ == np->last_tx_ctx))
 			np->get_tx_ctx = np->tx_skb;
 	}
+
 	netdev_completed_queue(np->dev, tx_work, bytes_compl);
 
 	if (unlikely((np->tx_stop == 1) && (np->get_tx.orig != orig_get_tx))) {
@@ -2516,11 +2680,13 @@ static int nv_tx_done_optimized(struct net_device *dev, int limit)
 	int tx_work = 0;
 	struct ring_desc_ex *orig_get_tx = np->get_tx.ex;
 	unsigned long bytes_cleaned = 0;
+
 	while ((np->get_tx.ex != np->put_tx.ex) &&
 	       !((flags = le32_to_cpu(np->get_tx.ex->flaglen)) & NV_TX2_VALID) &&
 	       (tx_work < limit)) {
 
 		nv_unmap_txskb(np, np->get_tx_ctx);
+
 		if (flags & NV_TX2_LASTPACKET) {
 			if (unlikely(flags & NV_TX2_ERROR)) {
 				if ((flags & NV_TX2_RETRYERROR)
@@ -2532,6 +2698,7 @@ static int nv_tx_done_optimized(struct net_device *dev, int limit)
 				}
 			} else {
 				unsigned int len;
+
 				u64_stats_update_begin(&np->swstats_tx_syncp);
 				nv_txrx_stats_inc(stat_tx_packets);
 				len = np->get_tx_ctx->skb->len;
@@ -2547,6 +2714,7 @@ static int nv_tx_done_optimized(struct net_device *dev, int limit)
 			if (np->tx_limit)
 				nv_tx_flip_ownership(dev);
 		}
+
 		if (unlikely(np->get_tx.ex++ == np->last_tx.ex))
 			np->get_tx.ex = np->tx_ring.ex;
 		if (unlikely(np->get_tx_ctx++ == np->last_tx_ctx))
@@ -2561,6 +2729,7 @@ static int nv_tx_done_optimized(struct net_device *dev, int limit)
 	}
 	return tx_work;
 }
+
 /*
  * nv_tx_timeout: dev->tx_timeout function
  * Called with netif_tx_lock held.
@@ -2577,10 +2746,12 @@ static void nv_tx_timeout(struct net_device *dev, unsigned int txqueue)
 		status = readl(base + NvRegMSIXIrqStatus) & NVREG_IRQSTAT_MASK;
 	else
 		status = readl(base + NvRegIrqStatus) & NVREG_IRQSTAT_MASK;
+
 	netdev_warn(dev, "Got tx_timeout. irq status: %08x\n", status);
 
 	if (unlikely(debug_tx_timeout)) {
 		int i;
+
 		netdev_info(dev, "Ring at %lx\n", (unsigned long)np->ring_addr);
 		netdev_info(dev, "Dumping tx registers\n");
 		for (i = 0; i <= np->register_size; i += 32) {
@@ -2630,6 +2801,7 @@ static void nv_tx_timeout(struct net_device *dev, unsigned int txqueue)
 			}
 		}
 	}
+
 	spin_lock_irq(&np->lock);
 
 	/* 1) stop tx engine */
@@ -2643,6 +2815,7 @@ static void nv_tx_timeout(struct net_device *dev, unsigned int txqueue)
 		nv_tx_done(dev, np->tx_ring_size);
 	else
 		nv_tx_done_optimized(dev, np->tx_ring_size);
+
 	/* save current HW position */
 	if (np->tx_change_owner)
 		put_tx.ex = np->tx_change_owner->first_tx_desc;
@@ -2662,6 +2835,7 @@ static void nv_tx_timeout(struct net_device *dev, unsigned int txqueue)
 	netif_wake_queue(dev);
 	spin_unlock_irq(&np->lock);
 }
+
 /*
  * Called when the nic notices a mismatch between the actual data len on the
  * wire and the len indicated in the 802 header
@@ -2670,6 +2844,7 @@ static int nv_getlen(struct net_device *dev, void *packet, int datalen)
 {
 	int hdrlen;	/* length of the 802 header */
 	int protolen;	/* length as stored in the proto field */
+
 	/* 1) calculate len according to header */
 	if (((struct vlan_ethhdr *)packet)->h_vlan_proto == htons(ETH_P_8021Q)) {
 		protolen = ntohs(((struct vlan_ethhdr *)packet)->h_vlan_encapsulated_proto);
@@ -2680,6 +2855,7 @@ static int nv_getlen(struct net_device *dev, void *packet, int datalen)
 	}
 	if (protolen > ETH_DATA_LEN)
 		return datalen; /* Value in proto field not a len, no checks possible */
+
 	protolen += hdrlen;
 	/* consistency checks: */
 	if (datalen > ETH_ZLEN) {
@@ -2702,6 +2878,7 @@ static int nv_getlen(struct net_device *dev, void *packet, int datalen)
 		return datalen;
 	}
 }
+
 static void rx_missing_handler(u32 flags, struct fe_priv *np)
 {
 	if (flags & NV_RX_MISSEDFRAME) {
@@ -2718,6 +2895,7 @@ static int nv_rx_process(struct net_device *dev, int limit)
 	int rx_work = 0;
 	struct sk_buff *skb;
 	int len;
+
 	while ((np->get_rx.orig != np->put_rx.orig) &&
 	      !((flags = le32_to_cpu(np->get_rx.orig->flaglen)) & NV_RX_AVAIL) &&
 		(rx_work < limit)) {
@@ -2732,6 +2910,7 @@ static int nv_rx_process(struct net_device *dev, int limit)
 				 DMA_FROM_DEVICE);
 		skb = np->get_rx_ctx->skb;
 		np->get_rx_ctx->skb = NULL;
+
 		/* look at what we actually got: */
 		if (np->desc_ver == DESC_VER_1) {
 			if (likely(flags & NV_RX_DESCRIPTORVALID)) {
@@ -2803,6 +2982,7 @@ next_pkt:
 			np->get_rx.orig = np->rx_ring.orig;
 		if (unlikely(np->get_rx_ctx++ == np->last_rx_ctx))
 			np->get_rx_ctx = np->rx_skb;
+
 		rx_work++;
 	}
 
@@ -2821,6 +3001,7 @@ static int nv_rx_process_optimized(struct net_device *dev, int limit)
 	while ((np->get_rx.ex != np->put_rx.ex) &&
 	      !((flags = le32_to_cpu(np->get_rx.ex->flaglen)) & NV_RX2_AVAIL) &&
 	      (rx_work < limit)) {
+
 		/*
 		 * the packet is for us - immediately tear down the pci mapping.
 		 * TODO: check if a prefetch of the first cacheline improves
@@ -2831,6 +3012,7 @@ static int nv_rx_process_optimized(struct net_device *dev, int limit)
 				 DMA_FROM_DEVICE);
 		skb = np->get_rx_ctx->skb;
 		np->get_rx_ctx->skb = NULL;
+
 		/* look at what we actually got: */
 		if (likely(flags & NV_RX2_DESCRIPTORVALID)) {
 			len = flags & LEN_MASK_V2;
@@ -2853,6 +3035,7 @@ static int nv_rx_process_optimized(struct net_device *dev, int limit)
 					goto next_pkt;
 				}
 			}
+
 			if (((flags & NV_RX2_CHECKSUMMASK) == NV_RX2_CHECKSUM_IP_TCP) || /*ip and tcp */
 			    ((flags & NV_RX2_CHECKSUMMASK) == NV_RX2_CHECKSUM_IP_UDP))   /*ip and udp */
 				skb->ip_summed = CHECKSUM_UNNECESSARY;
@@ -2863,6 +3046,7 @@ static int nv_rx_process_optimized(struct net_device *dev, int limit)
 			prefetch(skb->data);
 
 			vlanflags = le32_to_cpu(np->get_rx.ex->buflow);
+
 			/*
 			 * There's need to check for NETIF_F_HW_VLAN_CTAG_RX
 			 * here. Even if vlan rx accel is disabled,
@@ -2871,6 +3055,7 @@ static int nv_rx_process_optimized(struct net_device *dev, int limit)
 			if (dev->features & NETIF_F_HW_VLAN_CTAG_RX &&
 			    vlanflags & NV_RX3_VLAN_TAG_PRESENT) {
 				u16 vid = vlanflags & NV_RX3_VLAN_TAG_MASK;
+
 				__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q), vid);
 			}
 			napi_gro_receive(&np->napi, skb);
@@ -2886,6 +3071,7 @@ next_pkt:
 			np->get_rx.ex = np->rx_ring.ex;
 		if (unlikely(np->get_rx_ctx++ == np->last_rx_ctx))
 			np->get_rx_ctx = np->rx_skb;
+
 		rx_work++;
 	}
 
@@ -2910,12 +3096,14 @@ static int nv_change_mtu(struct net_device *dev, int new_mtu)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	int old_mtu;
+
 	old_mtu = dev->mtu;
 	WRITE_ONCE(dev->mtu, new_mtu);
 
 	/* return early if the buffer sizes will not change */
 	if (old_mtu <= ETH_DATA_LEN && new_mtu <= ETH_DATA_LEN)
 		return 0;
+
 	/* synchronized against open : rtnl_lock() held by caller */
 	if (netif_running(dev)) {
 		u8 __iomem *base = get_hwbase(dev);
@@ -2949,6 +3137,7 @@ static int nv_change_mtu(struct net_device *dev, int new_mtu)
 		pci_push(base);
 		writel(NVREG_TXRXCTL_KICK|np->txrxctl_bits, get_hwbase(dev) + NvRegTxRxControl);
 		pci_push(base);
+
 		/* restart rx engine */
 		nv_start_rxtx(dev);
 		spin_unlock(&np->lock);
@@ -2968,6 +3157,7 @@ static void nv_copy_mac_to_hw(struct net_device *dev)
 	mac[0] = (dev->dev_addr[0] << 0) + (dev->dev_addr[1] << 8) +
 			(dev->dev_addr[2] << 16) + (dev->dev_addr[3] << 24);
 	mac[1] = (dev->dev_addr[4] << 0) + (dev->dev_addr[5] << 8);
+
 	writel(mac[0], base + NvRegMacAddrA);
 	writel(mac[1], base + NvRegMacAddrB);
 }
@@ -2986,6 +3176,7 @@ static int nv_set_mac_address(struct net_device *dev, void *addr)
 
 	/* synchronized against open : rtnl_lock() held by caller */
 	eth_hw_addr_set(dev, macaddr->sa_data);
+
 	if (netif_running(dev)) {
 		netif_tx_lock_bh(dev);
 		netif_addr_lock(dev);
@@ -3007,6 +3198,7 @@ static int nv_set_mac_address(struct net_device *dev, void *addr)
 	}
 	return 0;
 }
+
 /*
  * nv_set_multicast: dev->set_multicast function
  * Called with netif_tx_lock held.
@@ -3026,6 +3218,7 @@ static void nv_set_multicast(struct net_device *dev)
 		pff |= NVREG_PFF_PROMISC;
 	} else {
 		pff |= NVREG_PFF_MYADDR;
+
 		if (dev->flags & IFF_ALLMULTI || !netdev_mc_empty(dev)) {
 			u32 alwaysOff[2];
 			u32 alwaysOn[2];
@@ -3039,6 +3232,7 @@ static void nv_set_multicast(struct net_device *dev)
 				netdev_for_each_mc_addr(ha, dev) {
 					unsigned char *hw_addr = ha->addr;
 					u32 a, b;
+
 					a = le32_to_cpu(*(__le32 *) hw_addr);
 					b = le16_to_cpu(*(__le16 *) (&hw_addr[4]));
 					alwaysOn[0] &= a;
@@ -3068,12 +3262,14 @@ static void nv_set_multicast(struct net_device *dev)
 	nv_start_rx(dev);
 	spin_unlock_irq(&np->lock);
 }
+
 static void nv_update_pause(struct net_device *dev, u32 pause_flags)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 
 	np->pause_flags &= ~(NV_PAUSEFRAME_TX_ENABLE | NV_PAUSEFRAME_RX_ENABLE);
+
 	if (np->pause_flags & NV_PAUSEFRAME_RX_CAPABLE) {
 		u32 pff = readl(base + NvRegPacketFilterFlags) & ~NVREG_PFF_PAUSE_RX;
 		if (pause_flags & NV_PAUSEFRAME_RX_ENABLE) {
@@ -3103,6 +3299,7 @@ static void nv_update_pause(struct net_device *dev, u32 pause_flags)
 		}
 	}
 }
+
 static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -3112,6 +3309,7 @@ static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 
 	np->linkspeed = NVREG_LINKSPEED_FORCE|speed;
 	np->duplex = duplex;
+
 	/* see if gigabit phy */
 	mii_status = mii_rw(dev, np->phyaddr, MII_BMSR, MII_READ);
 	if (mii_status & PHY_GIGABIT) {
@@ -3126,6 +3324,7 @@ static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 			phyreg |= NVREG_SLOTTIME_1000_FULL;
 		writel(phyreg, base + NvRegSlotTime);
 	}
+
 	phyreg = readl(base + NvRegPhyInterface);
 	phyreg &= ~(PHY_HALF|PHY_100|PHY_1000);
 	if (np->duplex == 0)
@@ -3136,6 +3335,7 @@ static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 							NVREG_LINKSPEED_1000)
 		phyreg |= PHY_1000;
 	writel(phyreg, base + NvRegPhyInterface);
+
 	if (phyreg & PHY_RGMII) {
 		if ((np->linkspeed & NVREG_LINKSPEED_MASK) ==
 							NVREG_LINKSPEED_1000)
@@ -3146,6 +3346,7 @@ static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 		txreg = NVREG_TX_DEFERRAL_DEFAULT;
 	}
 	writel(txreg, base + NvRegTxDeferral);
+
 	if (np->desc_ver == DESC_VER_1) {
 		txreg = NVREG_TX_WM_DESC1_DEFAULT;
 	} else {
@@ -3163,6 +3364,7 @@ static void nv_force_linkspeed(struct net_device *dev, int speed, int duplex)
 	writel(np->linkspeed, base + NvRegLinkSpeed);
 	pci_push(base);
 }
+
 /**
  * nv_update_linkspeed - Setup the MAC according to the link partner
  * @dev: Network device to be configured
@@ -3189,6 +3391,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 	u32 control_1000, status_1000, phyreg, pause_flags, txreg;
 	u32 txrxFlags = 0;
 	u32 phy_exp;
+
 	/* If device loopback is enabled, set carrier on and enable max link
 	 * speed.
 	 */
@@ -3201,6 +3404,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 		}
 		return 1;
 	}
+
 	/* BMSR_LSTATUS is latched, read it twice:
 	 * we want the current value.
 	 */
@@ -3213,6 +3417,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 		retval = 0;
 		goto set_speed;
 	}
+
 	if (np->autoneg == 0) {
 		if (np->fixed_mode & LPA_100FULL) {
 			newls = NVREG_LINKSPEED_FORCE|NVREG_LINKSPEED_100;
@@ -3238,6 +3443,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 		retval = 0;
 		goto set_speed;
 	}
+
 	adv = mii_rw(dev, np->phyaddr, MII_ADVERTISE, MII_READ);
 	lpa = mii_rw(dev, np->phyaddr, MII_LPA, MII_READ);
 
@@ -3253,6 +3459,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 			goto set_speed;
 		}
 	}
+
 	/* FIXME: handle parallel detection properly */
 	adv_lpa = lpa & adv;
 	if (adv_lpa & LPA_100FULL) {
@@ -3271,6 +3478,7 @@ static int nv_update_linkspeed(struct net_device *dev)
 		newls = NVREG_LINKSPEED_FORCE|NVREG_LINKSPEED_10;
 		newdup = 0;
 	}
+
 set_speed:
 	if (np->duplex == newdup && np->linkspeed == newls)
 		return retval;
@@ -3287,6 +3495,7 @@ set_speed:
 		txrxFlags |= NV_RESTART_RX;
 		nv_stop_rx(dev);
 	}
+
 	if (np->gigabit == PHY_GIGABIT) {
 		phyreg = readl(base + NvRegSlotTime);
 		phyreg &= ~(0x3FF00);
@@ -3297,6 +3506,7 @@ set_speed:
 			phyreg |= NVREG_SLOTTIME_1000_FULL;
 		writel(phyreg, base + NvRegSlotTime);
 	}
+
 	phyreg = readl(base + NvRegPhyInterface);
 	phyreg &= ~(PHY_HALF|PHY_100|PHY_1000);
 	if (np->duplex == 0)
@@ -3306,6 +3516,7 @@ set_speed:
 	else if ((np->linkspeed & NVREG_LINKSPEED_MASK) == NVREG_LINKSPEED_1000)
 		phyreg |= PHY_1000;
 	writel(phyreg, base + NvRegPhyInterface);
+
 	phy_exp = mii_rw(dev, np->phyaddr, MII_EXPANSION, MII_READ) & EXPANSION_NWAY; /* autoneg capable */
 	if (phyreg & PHY_RGMII) {
 		if ((np->linkspeed & NVREG_LINKSPEED_MASK) == NVREG_LINKSPEED_1000) {
@@ -3327,6 +3538,7 @@ set_speed:
 			txreg = NVREG_TX_DEFERRAL_DEFAULT;
 	}
 	writel(txreg, base + NvRegTxDeferral);
+
 	if (np->desc_ver == DESC_VER_1) {
 		txreg = NVREG_TX_WM_DESC1_DEFAULT;
 	} else {
@@ -3342,12 +3554,14 @@ set_speed:
 	pci_push(base);
 	writel(np->linkspeed, base + NvRegLinkSpeed);
 	pci_push(base);
+
 	pause_flags = 0;
 	/* setup pause frame */
 	if (netif_running(dev) && (np->duplex != 0)) {
 		if (np->autoneg && np->pause_flags & NV_PAUSEFRAME_AUTONEG) {
 			adv_pause = adv & (ADVERTISE_PAUSE_CAP | ADVERTISE_PAUSE_ASYM);
 			lpa_pause = lpa & (LPA_PAUSE_CAP | LPA_PAUSE_ASYM);
+
 			switch (adv_pause) {
 			case ADVERTISE_PAUSE_CAP:
 				if (lpa_pause & LPA_PAUSE_CAP) {
@@ -3375,6 +3589,7 @@ set_speed:
 		}
 	}
 	nv_update_pause(dev, pause_flags);
+
 	if (txrxFlags & NV_RESTART_TX)
 		nv_start_tx(dev);
 	if (txrxFlags & NV_RESTART_RX)
@@ -3382,6 +3597,7 @@ set_speed:
 
 	return retval;
 }
+
 static void nv_linkchange(struct net_device *dev)
 {
 	if (nv_update_linkspeed(dev)) {
@@ -3405,6 +3621,7 @@ static void nv_link_irq(struct net_device *dev)
 {
 	u8 __iomem *base = get_hwbase(dev);
 	u32 miistat;
+
 	miistat = readl(base + NvRegMIIStatus);
 	writel(NVREG_MIISTAT_LINKCHANGE, base + NvRegMIIStatus);
 
@@ -3420,6 +3637,7 @@ static void nv_msi_workaround(struct fe_priv *np)
 	 */
 	if (np->msi_flags & NV_MSI_ENABLED) {
 		u8 __iomem *base = np->base;
+
 		writel(0, base + NvRegMSIIrqMask);
 		writel(NVREG_MSI_VECTOR_0_ENABLED, base + NvRegMSIIrqMask);
 	}
@@ -3428,6 +3646,7 @@ static void nv_msi_workaround(struct fe_priv *np)
 static inline int nv_change_interrupt_mode(struct net_device *dev, int total_work)
 {
 	struct fe_priv *np = netdev_priv(dev);
+
 	if (optimization_mode == NV_OPTIMIZATION_MODE_DYNAMIC) {
 		if (total_work > NV_DYNAMIC_THRESHOLD) {
 			/* transition to poll based interrupts */
@@ -3451,6 +3670,7 @@ static inline int nv_change_interrupt_mode(struct net_device *dev, int total_wor
 	}
 	return 0;
 }
+
 static irqreturn_t nv_nic_irq(int foo, void *data)
 {
 	struct net_device *dev = (struct net_device *) data;
@@ -3468,6 +3688,7 @@ static irqreturn_t nv_nic_irq(int foo, void *data)
 		return IRQ_NONE;
 
 	nv_msi_workaround(np);
+
 	if (napi_schedule_prep(&np->napi)) {
 		/*
 		 * Disable further irq's (msix not enabled with napi)
@@ -3478,6 +3699,7 @@ static irqreturn_t nv_nic_irq(int foo, void *data)
 
 	return IRQ_HANDLED;
 }
+
 /* All _optimized functions are used to help increase performance
  * (reduce CPU and increase throughput). They use descripter version 3,
  * compiler directives, and reduce memory accesses.
@@ -3487,6 +3709,7 @@ static irqreturn_t nv_nic_irq_optimized(int foo, void *data)
 	struct net_device *dev = (struct net_device *) data;
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
+
 	if (!(np->msi_flags & NV_MSI_X_ENABLED)) {
 		np->events = readl(base + NvRegIrqStatus);
 		writel(np->events, base + NvRegIrqStatus);
@@ -3506,6 +3729,7 @@ static irqreturn_t nv_nic_irq_optimized(int foo, void *data)
 		writel(0, base + NvRegIrqMask);
 		__napi_schedule(&np->napi);
 	}
+
 	return IRQ_HANDLED;
 }
 
@@ -3524,6 +3748,7 @@ static irqreturn_t nv_nic_irq_tx(int foo, void *data)
 		netdev_dbg(dev, "tx irq events: %08x\n", events);
 		if (!(events & np->irqmask))
 			break;
+
 		spin_lock_irqsave(&np->lock, flags);
 		nv_tx_done_optimized(dev, TX_WORK_PER_LOOP);
 		spin_unlock_irqrestore(&np->lock, flags);
@@ -3533,6 +3758,7 @@ static irqreturn_t nv_nic_irq_tx(int foo, void *data)
 			/* disable interrupts on the nic */
 			writel(NVREG_IRQ_TX_ALL, base + NvRegIrqMask);
 			pci_push(base);
+
 			if (!np->in_shutdown) {
 				np->nic_poll_irq |= NVREG_IRQ_TX_ALL;
 				mod_timer(&np->nic_poll, jiffies + POLL_WAIT);
@@ -3547,6 +3773,7 @@ static irqreturn_t nv_nic_irq_tx(int foo, void *data)
 
 	return IRQ_RETVAL(i);
 }
+
 static int nv_napi_poll(struct napi_struct *napi, int budget)
 {
 	struct fe_priv *np = container_of(napi, struct fe_priv, napi);
@@ -3561,6 +3788,7 @@ static int nv_napi_poll(struct napi_struct *napi, int budget)
 			spin_lock_irqsave(&np->lock, flags);
 			tx_work += nv_tx_done(dev, np->tx_ring_size);
 			spin_unlock_irqrestore(&np->lock, flags);
+
 			rx_count = nv_rx_process(dev, budget - rx_work);
 			retcode = nv_alloc_rx(dev);
 		} else {
@@ -3574,6 +3802,7 @@ static int nv_napi_poll(struct napi_struct *napi, int budget)
 		}
 	} while (retcode == 0 &&
 		 rx_count > 0 && (rx_work += rx_count) < budget);
+
 	if (retcode) {
 		spin_lock_irqsave(&np->lock, flags);
 		if (!np->in_shutdown)
@@ -3582,6 +3811,7 @@ static int nv_napi_poll(struct napi_struct *napi, int budget)
 	}
 
 	nv_change_interrupt_mode(dev, tx_work + rx_work);
+
 	if (unlikely(np->events & NVREG_IRQ_LINK)) {
 		spin_lock_irqsave(&np->lock, flags);
 		nv_link_irq(dev);
@@ -3604,6 +3834,7 @@ static int nv_napi_poll(struct napi_struct *napi, int budget)
 		napi_complete(napi);
 		return rx_work;
 	}
+
 	if (rx_work < budget) {
 		/* re-enable interrupts
 		   (msix not enabled in napi) */
@@ -3622,6 +3853,7 @@ static irqreturn_t nv_nic_irq_rx(int foo, void *data)
 	u32 events;
 	int i;
 	unsigned long flags;
+
 	for (i = 0;; i++) {
 		events = readl(base + NvRegMSIXIrqStatus) & NVREG_IRQ_RX_ALL;
 		writel(events, base + NvRegMSIXIrqStatus);
@@ -3637,6 +3869,7 @@ static irqreturn_t nv_nic_irq_rx(int foo, void *data)
 				spin_unlock_irqrestore(&np->lock, flags);
 			}
 		}
+
 		if (unlikely(i > max_interrupt_work)) {
 			spin_lock_irqsave(&np->lock, flags);
 			/* disable interrupts on the nic */
@@ -3656,6 +3889,7 @@ static irqreturn_t nv_nic_irq_rx(int foo, void *data)
 
 	return IRQ_RETVAL(i);
 }
+
 static irqreturn_t nv_nic_irq_other(int foo, void *data)
 {
 	struct net_device *dev = (struct net_device *) data;
@@ -3671,10 +3905,12 @@ static irqreturn_t nv_nic_irq_other(int foo, void *data)
 		netdev_dbg(dev, "irq events: %08x\n", events);
 		if (!(events & np->irqmask))
 			break;
+
 		/* check tx in case we reached max loop limit in tx isr */
 		spin_lock_irqsave(&np->lock, flags);
 		nv_tx_done_optimized(dev, TX_WORK_PER_LOOP);
 		spin_unlock_irqrestore(&np->lock, flags);
+
 		if (events & NVREG_IRQ_LINK) {
 			spin_lock_irqsave(&np->lock, flags);
 			nv_link_irq(dev);
@@ -3691,6 +3927,7 @@ static irqreturn_t nv_nic_irq_other(int foo, void *data)
 			/* disable interrupts on the nic */
 			writel(NVREG_IRQ_OTHER, base + NvRegIrqMask);
 			pci_push(base);
+
 			if (!np->in_shutdown) {
 				np->nic_poll_irq |= NVREG_IRQ_OTHER;
 				np->recover_error = 1;
@@ -3704,6 +3941,7 @@ static irqreturn_t nv_nic_irq_other(int foo, void *data)
 			/* disable interrupts on the nic */
 			writel(NVREG_IRQ_OTHER, base + NvRegIrqMask);
 			pci_push(base);
+
 			if (!np->in_shutdown) {
 				np->nic_poll_irq |= NVREG_IRQ_OTHER;
 				mod_timer(&np->nic_poll, jiffies + POLL_WAIT);
@@ -3725,6 +3963,7 @@ static irqreturn_t nv_nic_irq_test(int foo, void *data)
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 events;
+
 	if (!(np->msi_flags & NV_MSI_X_ENABLED)) {
 		events = readl(base + NvRegIrqStatus) & NVREG_IRQSTAT_MASK;
 		writel(events & NVREG_IRQ_TIMER, base + NvRegIrqStatus);
@@ -3744,6 +3983,7 @@ static irqreturn_t nv_nic_irq_test(int foo, void *data)
 
 	return IRQ_RETVAL(1);
 }
+
 static void set_msix_vector_map(struct net_device *dev, u32 vector, u32 irqmask)
 {
 	u8 __iomem *base = get_hwbase(dev);
@@ -3759,6 +3999,7 @@ static void set_msix_vector_map(struct net_device *dev, u32 vector, u32 irqmask)
 			msixmap |= vector << (i << 2);
 	}
 	writel(readl(base + NvRegMSIXMap0) | msixmap, base + NvRegMSIXMap0);
+
 	msixmap = 0;
 	for (i = 0; i < 8; i++) {
 		if ((irqmask >> (i + 8)) & 0x1)
@@ -3774,6 +4015,7 @@ static int nv_request_irq(struct net_device *dev, int intr_test)
 	int ret;
 	int i;
 	irqreturn_t (*handler)(int foo, void *data);
+
 	if (intr_test) {
 		handler = nv_nic_irq_test;
 	} else {
@@ -3782,6 +4024,7 @@ static int nv_request_irq(struct net_device *dev, int intr_test)
 		else
 			handler = nv_nic_irq;
 	}
+
 	if (np->msi_flags & NV_MSI_X_CAPABLE) {
 		for (i = 0; i < (np->msi_flags & NV_MSI_X_VECTORS_MASK); i++)
 			np->msi_x_entry[i].entry = i;
@@ -3846,6 +4089,7 @@ static int nv_request_irq(struct net_device *dev, int intr_test)
 					np->msi_flags &= ~NV_MSI_X_ENABLED;
 					goto out_err;
 				}
+
 				/* map interrupts to vector 0 */
 				writel(0, base + NvRegMSIXMap0);
 				writel(0, base + NvRegMSIXMap1);
@@ -3866,6 +4110,7 @@ static int nv_request_irq(struct net_device *dev, int intr_test)
 				np->msi_flags &= ~NV_MSI_ENABLED;
 				goto out_err;
 			}
+
 			/* map interrupts to vector 0 */
 			writel(0, base + NvRegMSIMap0);
 			writel(0, base + NvRegMSIMap1);
@@ -3878,6 +4123,7 @@ static int nv_request_irq(struct net_device *dev, int intr_test)
 
 	if (request_irq(np->pci_dev->irq, handler, IRQF_SHARED, dev->name, dev) != 0)
 		goto out_err;
+
 	return 0;
 out_free_tx:
 	free_irq(np->msi_x_entry[NV_MSI_X_VECTOR_TX].vector, dev);
@@ -3891,6 +4137,7 @@ static void nv_free_irq(struct net_device *dev)
 {
 	struct fe_priv *np = get_nvpriv(dev);
 	int i;
+
 	if (np->msi_flags & NV_MSI_X_ENABLED) {
 		for (i = 0; i < (np->msi_flags & NV_MSI_X_VECTORS_MASK); i++)
 			free_irq(np->msi_x_entry[i].vector, dev);
@@ -3904,6 +4151,7 @@ static void nv_free_irq(struct net_device *dev)
 		}
 	}
 }
+
 static void nv_do_nic_poll(struct timer_list *t)
 {
 	struct fe_priv *np = from_timer(np, t, nic_poll);
@@ -3918,6 +4166,7 @@ static void nv_do_nic_poll(struct timer_list *t)
 	 * reenable interrupts on the nic, we have to do this before calling
 	 * nv_nic_irq because that may decide to do otherwise
 	 */
+
 	if (!using_multi_irqs(dev)) {
 		if (np->msi_flags & NV_MSI_X_ENABLED)
 			irq = np->msi_x_entry[NV_MSI_X_VECTOR_ALL].vector;
@@ -3938,8 +4187,10 @@ static void nv_do_nic_poll(struct timer_list *t)
 			mask |= NVREG_IRQ_OTHER;
 		}
 	}
+
 	disable_irq_nosync_lockdep_irqsave(irq, &flags);
 	synchronize_irq(irq);
+
 	if (np->recover_error) {
 		np->recover_error = 0;
 		netdev_info(dev, "MAC in recoverable error state\n");
@@ -3973,6 +4224,7 @@ static void nv_do_nic_poll(struct timer_list *t)
 				writel(NVREG_IRQSTAT_MASK, base + NvRegIrqStatus);
 			else
 				writel(NVREG_IRQSTAT_MASK, base + NvRegMSIXIrqStatus);
+
 			/* restart rx engine */
 			nv_start_rxtx(dev);
 			spin_unlock(&np->lock);
@@ -3983,6 +4235,7 @@ static void nv_do_nic_poll(struct timer_list *t)
 
 	writel(mask, base + NvRegIrqMask);
 	pci_push(base);
+
 	if (!using_multi_irqs(dev)) {
 		np->nic_poll_irq = 0;
 		if (nv_optimized(np))
@@ -4003,8 +4256,10 @@ static void nv_do_nic_poll(struct timer_list *t)
 			nv_nic_irq_other(0, dev);
 		}
 	}
+
 	enable_irq_lockdep_irqrestore(irq, &flags);
 }
+
 #ifdef CONFIG_NET_POLL_CONTROLLER
 static void nv_poll_controller(struct net_device *dev)
 {
@@ -4020,6 +4275,7 @@ static void nv_do_stats_poll(struct timer_list *t)
 {
 	struct fe_priv *np = from_timer(np, t, stats_poll);
 	struct net_device *dev = np->dev;
+
 	/* If lock is currently taken, the stats are being refreshed
 	 * and hence fresh enough */
 	if (spin_trylock(&np->hwstats_lock)) {
@@ -4031,6 +4287,7 @@ static void nv_do_stats_poll(struct timer_list *t)
 		mod_timer(&np->stats_poll,
 			round_jiffies(jiffies + STATS_INTERVAL));
 }
+
 static void nv_get_drvinfo(struct net_device *dev, struct ethtool_drvinfo *info)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -4043,6 +4300,7 @@ static void nv_get_wol(struct net_device *dev, struct ethtool_wolinfo *wolinfo)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	wolinfo->supported = WAKE_MAGIC;
+
 	spin_lock_irq(&np->lock);
 	if (np->wolenabled)
 		wolinfo->wolopts = WAKE_MAGIC;
@@ -4054,6 +4312,7 @@ static int nv_set_wol(struct net_device *dev, struct ethtool_wolinfo *wolinfo)
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
 	u32 flags = 0;
+
 	if (wolinfo->wolopts == 0) {
 		np->wolenabled = 0;
 	} else if (wolinfo->wolopts & WAKE_MAGIC) {
@@ -4068,6 +4327,7 @@ static int nv_set_wol(struct net_device *dev, struct ethtool_wolinfo *wolinfo)
 	device_set_wakeup_enable(&np->pci_dev->dev, np->wolenabled);
 	return 0;
 }
+
 static int nv_get_link_ksettings(struct net_device *dev,
 				 struct ethtool_link_ksettings *cmd)
 {
@@ -4086,6 +4346,7 @@ static int nv_get_link_ksettings(struct net_device *dev,
 			netif_carrier_off(dev);
 		}
 	}
+
 	if (netif_carrier_ok(dev)) {
 		switch (np->linkspeed & (NVREG_LINKSPEED_MASK)) {
 		case NVREG_LINKSPEED_10:
@@ -4110,6 +4371,7 @@ static int nv_get_link_ksettings(struct net_device *dev,
 	}
 	cmd->base.speed = speed;
 	cmd->base.autoneg = np->autoneg;
+
 	advertising = ADVERTISED_MII;
 	if (np->autoneg) {
 		advertising |= ADVERTISED_Autoneg;
@@ -4134,6 +4396,7 @@ static int nv_get_link_ksettings(struct net_device *dev,
 		SUPPORTED_MII);
 	if (np->gigabit == PHY_GIGABIT)
 		supported |= SUPPORTED_1000baseT_Full;
+
 	cmd->base.phy_address = np->phyaddr;
 
 	ethtool_convert_legacy_u32_to_link_mode(cmd->link_modes.supported,
@@ -4152,6 +4415,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 	struct fe_priv *np = netdev_priv(dev);
 	u32 speed = cmd->base.speed;
 	u32 advertising;
+
 	ethtool_convert_link_mode_to_legacy_u32(&advertising,
 						cmd->link_modes.advertising);
 
@@ -4164,6 +4428,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 	}
 	if (cmd->base.autoneg == AUTONEG_ENABLE) {
 		u32 mask;
+
 		mask = ADVERTISED_10baseT_Half | ADVERTISED_10baseT_Full |
 			  ADVERTISED_100baseT_Half | ADVERTISED_100baseT_Full;
 		if (np->gigabit == PHY_GIGABIT)
@@ -4175,6 +4440,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 	} else if (cmd->base.autoneg == AUTONEG_DISABLE) {
 		/* Note: autonegotiation disable, speed 1000 intentionally
 		 * forbidden - no one should need that. */
+
 		if (speed != SPEED_10 && speed != SPEED_100)
 			return -EINVAL;
 		if (cmd->base.duplex != DUPLEX_HALF &&
@@ -4187,6 +4453,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 	netif_carrier_off(dev);
 	if (netif_running(dev)) {
 		unsigned long flags;
+
 		nv_disable_irq(dev);
 		netif_tx_lock_bh(dev);
 		netif_addr_lock(dev);
@@ -4206,10 +4473,12 @@ static int nv_set_link_ksettings(struct net_device *dev,
 		netif_addr_unlock(dev);
 		netif_tx_unlock_bh(dev);
 	}
+
 	if (cmd->base.autoneg == AUTONEG_ENABLE) {
 		int adv, bmcr;
 
 		np->autoneg = 1;
+
 		/* advertise only what has been requested */
 		adv = mii_rw(dev, np->phyaddr, MII_ADVERTISE, MII_READ);
 		adv &= ~(ADVERTISE_ALL | ADVERTISE_100BASE4 | ADVERTISE_PAUSE_CAP | ADVERTISE_PAUSE_ASYM);
@@ -4226,6 +4495,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 		if (np->pause_flags & NV_PAUSEFRAME_TX_REQ)
 			adv |=  ADVERTISE_PAUSE_ASYM;
 		mii_rw(dev, np->phyaddr, MII_ADVERTISE, adv);
+
 		if (np->gigabit == PHY_GIGABIT) {
 			adv = mii_rw(dev, np->phyaddr, MII_CTRL1000, MII_READ);
 			adv &= ~ADVERTISE_1000FULL;
@@ -4233,6 +4503,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 				adv |= ADVERTISE_1000FULL;
 			mii_rw(dev, np->phyaddr, MII_CTRL1000, adv);
 		}
+
 		if (netif_running(dev))
 			netdev_info(dev, "link down\n");
 		bmcr = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
@@ -4250,7 +4521,9 @@ static int nv_set_link_ksettings(struct net_device *dev,
 		}
 	} else {
 		int adv, bmcr;
+
 		np->autoneg = 0;
+
 		adv = mii_rw(dev, np->phyaddr, MII_ADVERTISE, MII_READ);
 		adv &= ~(ADVERTISE_ALL | ADVERTISE_100BASE4 | ADVERTISE_PAUSE_CAP | ADVERTISE_PAUSE_ASYM);
 		if (speed == SPEED_10 && cmd->base.duplex == DUPLEX_HALF)
@@ -4272,11 +4545,13 @@ static int nv_set_link_ksettings(struct net_device *dev,
 		}
 		mii_rw(dev, np->phyaddr, MII_ADVERTISE, adv);
 		np->fixed_mode = adv;
+
 		if (np->gigabit == PHY_GIGABIT) {
 			adv = mii_rw(dev, np->phyaddr, MII_CTRL1000, MII_READ);
 			adv &= ~ADVERTISE_1000FULL;
 			mii_rw(dev, np->phyaddr, MII_CTRL1000, adv);
 		}
+
 		bmcr = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
 		bmcr &= ~(BMCR_ANENABLE|BMCR_SPEED100|BMCR_SPEED1000|BMCR_FULLDPLX);
 		if (np->fixed_mode & (ADVERTISE_10FULL|ADVERTISE_100FULL))
@@ -4298,6 +4573,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 			}
 		}
 	}
+
 	if (netif_running(dev)) {
 		nv_start_rxtx(dev);
 		nv_enable_irq(dev);
@@ -4305,6 +4581,7 @@ static int nv_set_link_ksettings(struct net_device *dev,
 
 	return 0;
 }
+
 #define FORCEDETH_REGS_VER	1
 
 static int nv_get_regs_len(struct net_device *dev)
@@ -4319,6 +4596,7 @@ static void nv_get_regs(struct net_device *dev, struct ethtool_regs *regs, void 
 	u8 __iomem *base = get_hwbase(dev);
 	u32 *rbuf = buf;
 	int i;
+
 	regs->version = FORCEDETH_REGS_VER;
 	spin_lock_irq(&np->lock);
 	for (i = 0; i < np->register_size/sizeof(u32); i++)
@@ -4333,6 +4611,7 @@ static int nv_nway_reset(struct net_device *dev)
 
 	if (np->autoneg) {
 		int bmcr;
+
 		netif_carrier_off(dev);
 		if (netif_running(dev)) {
 			nv_disable_irq(dev);
@@ -4346,6 +4625,7 @@ static int nv_nway_reset(struct net_device *dev)
 			netif_tx_unlock_bh(dev);
 			netdev_info(dev, "link down\n");
 		}
+
 		bmcr = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
 		if (np->phy_model == PHY_MODEL_MARVELL_E3016) {
 			bmcr |= BMCR_ANENABLE;
@@ -4367,6 +4647,7 @@ static int nv_nway_reset(struct net_device *dev)
 	} else {
 		ret = -EINVAL;
 	}
+
 	return ret;
 }
 
@@ -4379,6 +4660,7 @@ static void nv_get_ringparam(struct net_device *dev,
 
 	ring->rx_max_pending = (np->desc_ver == DESC_VER_1) ? RING_MAX_DESC_VER_1 : RING_MAX_DESC_VER_2_3;
 	ring->tx_max_pending = (np->desc_ver == DESC_VER_1) ? RING_MAX_DESC_VER_1 : RING_MAX_DESC_VER_2_3;
+
 	ring->rx_pending = np->rx_ring_size;
 	ring->tx_pending = np->tx_ring_size;
 }
@@ -4392,6 +4674,7 @@ static int nv_set_ringparam(struct net_device *dev,
 	u8 __iomem *base = get_hwbase(dev);
 	u8 *rxtx_ring, *rx_skbuff, *tx_skbuff;
 	dma_addr_t ring_addr;
+
 	if (ring->rx_pending < RX_RING_MIN ||
 	    ring->tx_pending < TX_RING_MIN ||
 	    ring->rx_mini_pending != 0 ||
@@ -4404,6 +4687,7 @@ static int nv_set_ringparam(struct net_device *dev,
 	      ring->tx_pending > RING_MAX_DESC_VER_2_3))) {
 		return -EINVAL;
 	}
+
 	/* allocate new rings */
 	if (!nv_optimized(np)) {
 		rxtx_ring = dma_alloc_coherent(&np->pci_dev->dev,
@@ -4439,6 +4723,7 @@ static int nv_set_ringparam(struct net_device *dev,
 						  ring->tx_pending),
 						  rxtx_ring, ring_addr);
 		}
+
 		kfree(rx_skbuff);
 		kfree(tx_skbuff);
 		goto exit;
@@ -4462,6 +4747,7 @@ static int nv_set_ringparam(struct net_device *dev,
 	/* set new values */
 	np->rx_ring_size = ring->rx_pending;
 	np->tx_ring_size = ring->tx_pending;
+
 	if (!nv_optimized(np)) {
 		np->rx_ring.orig = (struct ring_desc *)rxtx_ring;
 		np->tx_ring.orig = &np->rx_ring.orig[np->rx_ring_size];
@@ -4472,6 +4758,7 @@ static int nv_set_ringparam(struct net_device *dev,
 	np->rx_skb = (struct nv_skb_map *)rx_skbuff;
 	np->tx_skb = (struct nv_skb_map *)tx_skbuff;
 	np->ring_addr = ring_addr;
+
 	memset(np->rx_skb, 0, sizeof(struct nv_skb_map) * np->rx_ring_size);
 	memset(np->tx_skb, 0, sizeof(struct nv_skb_map) * np->tx_ring_size);
 
@@ -4482,6 +4769,7 @@ static int nv_set_ringparam(struct net_device *dev,
 			if (!np->in_shutdown)
 				mod_timer(&np->oom_kick, jiffies + OOM_REFILL);
 		}
+
 		/* reinit nic view of the queues */
 		writel(np->rx_buf_sz, base + NvRegOffloadConfig);
 		setup_hw_rings(dev, NV_SETUP_RX_RING | NV_SETUP_TX_RING);
@@ -4490,6 +4778,7 @@ static int nv_set_ringparam(struct net_device *dev,
 		pci_push(base);
 		writel(NVREG_TXRXCTL_KICK|np->txrxctl_bits, get_hwbase(dev) + NvRegTxRxControl);
 		pci_push(base);
+
 		/* restart engines */
 		nv_start_rxtx(dev);
 		spin_unlock(&np->lock);
@@ -4506,6 +4795,7 @@ exit:
 static void nv_get_pauseparam(struct net_device *dev, struct ethtool_pauseparam* pause)
 {
 	struct fe_priv *np = netdev_priv(dev);
+
 	pause->autoneg = (np->pause_flags & NV_PAUSEFRAME_AUTONEG) != 0;
 	pause->rx_pause = (np->pause_flags & NV_PAUSEFRAME_RX_ENABLE) != 0;
 	pause->tx_pause = (np->pause_flags & NV_PAUSEFRAME_TX_ENABLE) != 0;
@@ -4515,6 +4805,7 @@ static int nv_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam* 
 {
 	struct fe_priv *np = netdev_priv(dev);
 	int adv, bmcr;
+
 	if ((!np->autoneg && np->duplex == 0) ||
 	    (np->autoneg && !pause->autoneg && np->duplex == 0)) {
 		netdev_info(dev, "can not set pause settings when forced link is in half duplex\n");
@@ -4524,6 +4815,7 @@ static int nv_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam* 
 		netdev_info(dev, "hardware does not support tx pause frames\n");
 		return -EINVAL;
 	}
+
 	netif_carrier_off(dev);
 	if (netif_running(dev)) {
 		nv_disable_irq(dev);
@@ -4542,6 +4834,7 @@ static int nv_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam* 
 		np->pause_flags |= NV_PAUSEFRAME_RX_REQ;
 	if (pause->tx_pause)
 		np->pause_flags |= NV_PAUSEFRAME_TX_REQ;
+
 	if (np->autoneg && pause->autoneg) {
 		np->pause_flags |= NV_PAUSEFRAME_AUTONEG;
 
@@ -4552,6 +4845,7 @@ static int nv_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam* 
 		if (np->pause_flags & NV_PAUSEFRAME_TX_REQ)
 			adv |=  ADVERTISE_PAUSE_ASYM;
 		mii_rw(dev, np->phyaddr, MII_ADVERTISE, adv);
+
 		if (netif_running(dev))
 			netdev_info(dev, "link down\n");
 		bmcr = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
@@ -4563,6 +4857,7 @@ static int nv_set_pauseparam(struct net_device *dev, struct ethtool_pauseparam* 
 			np->pause_flags |= NV_PAUSEFRAME_RX_ENABLE;
 		if (pause->tx_pause)
 			np->pause_flags |= NV_PAUSEFRAME_TX_ENABLE;
+
 		if (!netif_running(dev))
 			nv_update_linkspeed(dev);
 		else
@@ -4582,6 +4877,7 @@ static int nv_set_loopback(struct net_device *dev, netdev_features_t features)
 	unsigned long flags;
 	u32 miicontrol;
 	int err, retval = 0;
+
 	spin_lock_irqsave(&np->lock, flags);
 	miicontrol = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
 	if (features & NETIF_F_LOOPBACK) {
@@ -4626,6 +4922,7 @@ static int nv_set_loopback(struct net_device *dev, netdev_features_t features)
 	spin_lock_irqsave(&np->lock, flags);
 	nv_enable_irq(dev);
 	spin_unlock_irqrestore(&np->lock, flags);
+
 	return retval;
 }
 
@@ -4644,6 +4941,7 @@ static void nv_vlan_mode(struct net_device *dev, netdev_features_t features)
 	struct fe_priv *np = get_nvpriv(dev);
 
 	spin_lock_irq(&np->lock);
+
 	if (features & NETIF_F_HW_VLAN_CTAG_RX)
 		np->txrxctl_bits |= NVREG_TXRXCTL_VLANSTRIP;
 	else
@@ -4658,6 +4956,7 @@ static void nv_vlan_mode(struct net_device *dev, netdev_features_t features)
 
 	spin_unlock_irq(&np->lock);
 }
+
 static int nv_set_features(struct net_device *dev, netdev_features_t features)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -4673,6 +4972,7 @@ static int nv_set_features(struct net_device *dev, netdev_features_t features)
 
 	if (changed & NETIF_F_RXCSUM) {
 		spin_lock_irq(&np->lock);
+
 		if (features & NETIF_F_RXCSUM)
 			np->txrxctl_bits |= NVREG_TXRXCTL_RXCHECK;
 		else
@@ -4693,6 +4993,7 @@ static int nv_set_features(struct net_device *dev, netdev_features_t features)
 static int nv_get_sset_count(struct net_device *dev, int sset)
 {
 	struct fe_priv *np = netdev_priv(dev);
+
 	switch (sset) {
 	case ETH_SS_TEST:
 		if (np->driver_data & DEV_HAS_TEST_EXTENDED)
@@ -4712,6 +5013,7 @@ static int nv_get_sset_count(struct net_device *dev, int sset)
 		return -EOPNOTSUPP;
 	}
 }
+
 static void nv_get_ethtool_stats(struct net_device *dev,
 				 struct ethtool_stats *estats, u64 *buffer)
 	__acquires(&netdev_priv(dev)->hwstats_lock)
@@ -4725,6 +5027,7 @@ static void nv_get_ethtool_stats(struct net_device *dev,
 	       nv_get_sset_count(dev, ETH_SS_STATS)*sizeof(u64));
 	spin_unlock_bh(&np->hwstats_lock);
 }
+
 static int nv_link_test(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -4748,6 +5051,7 @@ static int nv_register_test(struct net_device *dev)
 
 	do {
 		orig_read = readl(base + nv_registers_test[i].reg);
+
 		/* xor with mask to toggle bits */
 		orig_read ^= nv_registers_test[i].mask;
 
@@ -4766,6 +5070,7 @@ static int nv_register_test(struct net_device *dev)
 
 	return 1;
 }
+
 static int nv_interrupt_test(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -4782,6 +5087,7 @@ static int nv_interrupt_test(struct net_device *dev)
 
 	/* flag to test interrupt handler */
 	np->intr_test = 0;
+
 	/* setup test irq */
 	save_msi_flags = np->msi_flags;
 	np->msi_flags &= ~NV_MSI_X_VECTORS_MASK;
@@ -4799,6 +5105,7 @@ static int nv_interrupt_test(struct net_device *dev)
 	msleep(100);
 
 	spin_lock_irq(&np->lock);
+
 	/* flag should be set within ISR */
 	testcnt = np->intr_test;
 	if (!testcnt)
@@ -4815,6 +5122,7 @@ static int nv_interrupt_test(struct net_device *dev)
 	nv_free_irq(dev);
 
 	np->msi_flags = save_msi_flags;
+
 	if (netif_running(dev)) {
 		writel(save_poll_interval, base + NvRegPollingInterval);
 		writel(NVREG_UNKSETUP6_VAL, base + NvRegUnknownSetupReg6);
@@ -4825,6 +5133,7 @@ static int nv_interrupt_test(struct net_device *dev)
 
 	return ret;
 }
+
 static int nv_loopback_test(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -4838,6 +5147,7 @@ static int nv_loopback_test(struct net_device *dev)
 	u32 filter_flags = 0;
 	u32 misc1_flags = 0;
 	int ret = 1;
+
 	if (netif_running(dev)) {
 		nv_disable_irq(dev);
 		filter_flags = readl(base + NvRegPacketFilterFlags);
@@ -4853,6 +5163,7 @@ static int nv_loopback_test(struct net_device *dev)
 	/* setup hardware for loopback */
 	writel(NVREG_MISC1_FORCE, base + NvRegMisc1);
 	writel(NVREG_PFF_ALWAYS | NVREG_PFF_LOOPBACK, base + NvRegPacketFilterFlags);
+
 	/* reinit nic view of the rx queue */
 	writel(np->rx_buf_sz, base + NvRegOffloadConfig);
 	setup_hw_rings(dev, NV_SETUP_RX_RING | NV_SETUP_TX_RING);
@@ -4862,6 +5173,7 @@ static int nv_loopback_test(struct net_device *dev)
 
 	/* restart rx engine */
 	nv_start_rxtx(dev);
+
 	/* setup packet for tx */
 	pkt_len = ETH_DATA_LEN;
 	tx_skb = netdev_alloc_skb(dev, pkt_len);
@@ -4880,6 +5192,7 @@ static int nv_loopback_test(struct net_device *dev)
 	pkt_data = skb_put(tx_skb, pkt_len);
 	for (i = 0; i < pkt_len; i++)
 		pkt_data[i] = (u8)(i & 0xff);
+
 	if (!nv_optimized(np)) {
 		np->tx_ring.orig[0].buf = cpu_to_le32(test_dma_addr);
 		np->tx_ring.orig[0].flaglen = cpu_to_le32((pkt_len-1) | np->tx_flags | tx_flags_extra);
@@ -4890,6 +5203,7 @@ static int nv_loopback_test(struct net_device *dev)
 	}
 	writel(NVREG_TXRXCTL_KICK|np->txrxctl_bits, get_hwbase(dev) + NvRegTxRxControl);
 	pci_push(get_hwbase(dev));
+
 	msleep(500);
 
 	/* check for rx of the packet */
@@ -4911,6 +5225,7 @@ static int nv_loopback_test(struct net_device *dev)
 		if (flags & NV_RX2_ERROR)
 			ret = 0;
 	}
+
 	if (ret) {
 		if (len != pkt_len) {
 			ret = 0;
@@ -4935,6 +5250,7 @@ static int nv_loopback_test(struct net_device *dev)
 	nv_txrx_reset(dev);
 	/* drain rx queue */
 	nv_drain_rxtx(dev);
+
 	if (netif_running(dev)) {
 		writel(misc1_flags, base + NvRegMisc1);
 		writel(filter_flags, base + NvRegPacketFilterFlags);
@@ -4952,10 +5268,12 @@ static void nv_self_test(struct net_device *dev, struct ethtool_test *test, u64 
 
 	count = nv_get_sset_count(dev, ETH_SS_TEST);
 	memset(buffer, 0, count * sizeof(u64));
+
 	if (!nv_link_test(dev)) {
 		test->flags |= ETH_TEST_FL_FAILED;
 		buffer[0] = 1;
 	}
+
 	if (test->flags & ETH_TEST_FL_OFFLINE) {
 		if (netif_running(dev)) {
 			netif_stop_queue(dev);
@@ -4977,6 +5295,7 @@ static void nv_self_test(struct net_device *dev, struct ethtool_test *test, u64 
 			netif_addr_unlock(dev);
 			netif_tx_unlock_bh(dev);
 		}
+
 		if (!nv_register_test(dev)) {
 			test->flags |= ETH_TEST_FL_FAILED;
 			buffer[1] = 1;
@@ -4996,6 +5315,7 @@ static void nv_self_test(struct net_device *dev, struct ethtool_test *test, u64 
 			test->flags |= ETH_TEST_FL_FAILED;
 			buffer[3] = 1;
 		}
+
 		if (netif_running(dev)) {
 			/* reinit driver view of the rx queue */
 			set_bufsize(dev);
@@ -5019,6 +5339,7 @@ static void nv_self_test(struct net_device *dev, struct ethtool_test *test, u64 
 		}
 	}
 }
+
 static void nv_get_strings(struct net_device *dev, u32 stringset, u8 *buffer)
 {
 	switch (stringset) {
@@ -5030,6 +5351,7 @@ static void nv_get_strings(struct net_device *dev, u32 stringset, u8 *buffer)
 		break;
 	}
 }
+
 static const struct ethtool_ops ops = {
 	.get_drvinfo = nv_get_drvinfo,
 	.get_link = ethtool_op_get_link,
@@ -5050,6 +5372,7 @@ static const struct ethtool_ops ops = {
 	.get_link_ksettings = nv_get_link_ksettings,
 	.set_link_ksettings = nv_set_link_ksettings,
 };
+
 /* The mgmt unit and driver use a semaphore to access the phy during init */
 static int nv_mgmt_acquire_sema(struct net_device *dev)
 {
@@ -5067,6 +5390,7 @@ static int nv_mgmt_acquire_sema(struct net_device *dev)
 
 	if (mgmt_sema != NVREG_XMITCTL_MGMT_SEMA_FREE)
 		return 0;
+
 	for (i = 0; i < 2; i++) {
 		tx_ctrl = readl(base + NvRegTransmitterControl);
 		tx_ctrl |= NVREG_XMITCTL_HOST_SEMA_ACQ;
@@ -5084,6 +5408,7 @@ static int nv_mgmt_acquire_sema(struct net_device *dev)
 
 	return 0;
 }
+
 static void nv_mgmt_release_sema(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -5099,6 +5424,7 @@ static void nv_mgmt_release_sema(struct net_device *dev)
 	}
 }
 
+
 static int nv_mgmt_get_version(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -5107,6 +5433,7 @@ static int nv_mgmt_get_version(struct net_device *dev)
 	u32 data_ready2 = 0;
 	unsigned long start;
 	int ready = 0;
+
 	writel(NVREG_MGMTUNITGETVERSION, base + NvRegMgmtUnitGetVersion);
 	writel(data_ready ^ NVREG_XMITCTL_DATA_START, base + NvRegTransmitterControl);
 	start = jiffies;
@@ -5121,6 +5448,7 @@ static int nv_mgmt_get_version(struct net_device *dev)
 
 	if (!ready || (data_ready2 & NVREG_XMITCTL_DATA_ERROR))
 		return 0;
+
 	np->mgmt_version = readl(base + NvRegMgmtUnitVersion) & NVREG_MGMTUNITVERSION;
 
 	return 1;
@@ -5137,6 +5465,7 @@ static int nv_open(struct net_device *dev)
 	/* power up phy */
 	mii_rw(dev, np->phyaddr, MII_BMCR,
 	       mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ) & ~BMCR_PDOWN);
+
 	nv_txrx_gate(dev, false);
 	/* erase previous misconfiguration */
 	if (np->driver_data & DEV_HAS_POWER_CNTRL)
@@ -5149,6 +5478,7 @@ static int nv_open(struct net_device *dev)
 
 	writel(0, base + NvRegTransmitterControl);
 	writel(0, base + NvRegReceiverControl);
+
 	writel(0, base + NvRegAdapterControl);
 
 	if (np->pause_flags & NV_PAUSEFRAME_TX_CAPABLE)
@@ -5164,10 +5494,12 @@ static int nv_open(struct net_device *dev)
 	writel(0, base + NvRegUnknownSetupReg6);
 
 	np->in_shutdown = 0;
+
 	/* give hw rings */
 	setup_hw_rings(dev, NV_SETUP_RX_RING | NV_SETUP_TX_RING);
 	writel(((np->rx_ring_size-1) << NVREG_RINGSZ_RXSHIFT) + ((np->tx_ring_size-1) << NVREG_RINGSZ_TXSHIFT),
 		base + NvRegRingSizes);
+
 	writel(np->linkspeed, base + NvRegLinkSpeed);
 	if (np->desc_ver == DESC_VER_1)
 		writel(NVREG_TX_WM_DESC1_DEFAULT, base + NvRegTxWatermark);
@@ -5182,6 +5514,7 @@ static int nv_open(struct net_device *dev)
 		      NV_SETUP5_DELAY, NV_SETUP5_DELAYMAX))
 		netdev_info(dev,
 			    "%s: SetupReg5, Bit 31 remained off\n", __func__);
+
 	writel(0, base + NvRegMIIMask);
 	writel(NVREG_IRQSTAT_MASK, base + NvRegIrqStatus);
 	writel(NVREG_MIISTAT_MASK_ALL, base + NvRegMIIStatus);
@@ -5192,6 +5525,7 @@ static int nv_open(struct net_device *dev)
 	writel(np->rx_buf_sz, base + NvRegOffloadConfig);
 
 	writel(readl(base + NvRegReceiverStatus), base + NvRegReceiverStatus);
+
 	get_random_bytes(&low, sizeof(low));
 	low &= NVREG_SLOTTIME_MASK;
 	if (np->desc_ver == DESC_VER_1) {
@@ -5221,6 +5555,7 @@ static int nv_open(struct net_device *dev)
 	writel(NVREG_MII_LINKCHANGE, base + NvRegMIIMask);
 	if (np->wolenabled)
 		writel(NVREG_WAKEUPFLAGS_ENABLE , base + NvRegWakeUpFlags);
+
 	i = readl(base + NvRegPowerState);
 	if ((i & NVREG_POWERSTATE_POWEREDUP) == 0)
 		writel(NVREG_POWERSTATE_POWEREDUP|i, base + NvRegPowerState);
@@ -5237,8 +5572,10 @@ static int nv_open(struct net_device *dev)
 
 	if (nv_request_irq(dev, 0))
 		goto out_drain;
+
 	/* ask for interrupts */
 	nv_enable_hw_interrupts(dev, np->irqmask);
+
 	spin_lock_irq(&np->lock);
 	writel(NVREG_MCASTADDRA_FORCE, base + NvRegMulticastAddrA);
 	writel(0, base + NvRegMulticastAddrB);
@@ -5250,6 +5587,7 @@ static int nv_open(struct net_device *dev)
 	 */
 	readl(base + NvRegMIIStatus);
 	writel(NVREG_MIISTAT_MASK_ALL, base + NvRegMIIStatus);
+
 	/* set linkspeed to invalid value, thus force nv_update_linkspeed
 	 * to init hw */
 	np->linkspeed = 0;
@@ -5266,6 +5604,7 @@ static int nv_open(struct net_device *dev)
 	}
 	if (oom)
 		mod_timer(&np->oom_kick, jiffies + OOM_REFILL);
+
 	/* start statistics timer */
 	if (np->driver_data & (DEV_HAS_STATISTICS_V1|DEV_HAS_STATISTICS_V2|DEV_HAS_STATISTICS_V3))
 		mod_timer(&np->stats_poll,
@@ -5284,6 +5623,7 @@ out_drain:
 	nv_drain_rxtx(dev);
 	return ret;
 }
+
 static int nv_close(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
@@ -5304,6 +5644,7 @@ static int nv_close(struct net_device *dev)
 	nv_update_pause(dev, 0); /* otherwise stop_tx bricks NIC */
 	nv_stop_rxtx(dev);
 	nv_txrx_reset(dev);
+
 	/* disable interrupts on the nic or we will lock up */
 	base = get_hwbase(dev);
 	nv_disable_hw_interrupts(dev, np->irqmask);
@@ -5314,6 +5655,7 @@ static int nv_close(struct net_device *dev)
 	nv_free_irq(dev);
 
 	nv_drain_rxtx(dev);
+
 	if (np->wolenabled || !phy_power_down) {
 		nv_txrx_gate(dev, false);
 		writel(NVREG_PFF_ALWAYS|NVREG_PFF_MYADDR, base + NvRegPacketFilterFlags);
@@ -5329,6 +5671,7 @@ static int nv_close(struct net_device *dev)
 
 	return 0;
 }
+
 static const struct net_device_ops nv_netdev_ops = {
 	.ndo_open		= nv_open,
 	.ndo_stop		= nv_close,
@@ -5345,6 +5688,7 @@ static const struct net_device_ops nv_netdev_ops = {
 	.ndo_poll_controller	= nv_poll_controller,
 #endif
 };
+
 static const struct net_device_ops nv_netdev_ops_optimized = {
 	.ndo_open		= nv_open,
 	.ndo_stop		= nv_close,
@@ -5361,6 +5705,7 @@ static const struct net_device_ops nv_netdev_ops_optimized = {
 	.ndo_poll_controller	= nv_poll_controller,
 #endif
 };
+
 static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 {
 	struct net_device *dev;
@@ -5377,6 +5722,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	if (!printed_version++)
 		pr_info("Reverse Engineered nForce ethernet driver. Version %s.\n",
 			FORCEDETH_VERSION);
+
 	dev = alloc_etherdev(sizeof(struct fe_priv));
 	err = -ENOMEM;
 	if (!dev)
@@ -5396,6 +5742,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		err = -ENOMEM;
 		goto out_alloc_percpu;
 	}
+
 	timer_setup(&np->oom_kick, nv_do_rx_refill, 0);
 	timer_setup(&np->nic_poll, nv_do_nic_poll, 0);
 	timer_setup(&np->stats_poll, nv_do_stats_poll, TIMER_DEFERRABLE);
@@ -5409,12 +5756,14 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	err = pci_request_regions(pci_dev, DRV_NAME);
 	if (err < 0)
 		goto out_disable;
+
 	if (id->driver_data & (DEV_HAS_VLAN|DEV_HAS_MSI_X|DEV_HAS_POWER_CNTRL|DEV_HAS_STATISTICS_V2|DEV_HAS_STATISTICS_V3))
 		np->register_size = NV_PCI_REGSZ_VER3;
 	else if (id->driver_data & DEV_HAS_STATISTICS_V1)
 		np->register_size = NV_PCI_REGSZ_VER2;
 	else
 		np->register_size = NV_PCI_REGSZ_VER1;
+
 	err = -EINVAL;
 	addr = 0;
 	for (i = 0; i < DEVICE_COUNT_RESOURCE; i++) {
@@ -5433,6 +5782,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	np->driver_data = id->driver_data;
 	/* copy of device id */
 	np->device_id = id->device;
+
 	/* handle different descriptor versions */
 	if (id->driver_data & DEV_HAS_HIGH_DMA) {
 		/* packet format 3: supports 40-bit addressing */
@@ -5454,6 +5804,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		np->desc_ver = DESC_VER_1;
 		np->txrxctl_bits = NVREG_TXRXCTL_DESC_1;
 	}
+
 	np->pkt_limit = NV_PKTLIMIT_1;
 	if (id->driver_data & DEV_HAS_LARGEDESC)
 		np->pkt_limit = NV_PKTLIMIT_2;
@@ -5470,6 +5821,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		dev->hw_features |= NETIF_F_HW_VLAN_CTAG_RX |
 				    NETIF_F_HW_VLAN_CTAG_TX;
 	}
+
 	dev->features |= dev->hw_features;
 
 	/* Add loopback capability to the device. */
@@ -5478,6 +5830,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	/* MTU range: 64 - 1500 or 9100 */
 	dev->min_mtu = ETH_ZLEN + ETH_FCS_LEN;
 	dev->max_mtu = np->pkt_limit;
+
 	np->pause_flags = NV_PAUSEFRAME_RX_CAPABLE | NV_PAUSEFRAME_RX_REQ | NV_PAUSEFRAME_AUTONEG;
 	if ((id->driver_data & DEV_HAS_PAUSEFRAME_TX_V1) ||
 	    (id->driver_data & DEV_HAS_PAUSEFRAME_TX_V2) ||
@@ -5492,6 +5845,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 
 	np->rx_ring_size = RX_RING_DEFAULT;
 	np->tx_ring_size = TX_RING_DEFAULT;
+
 	if (!nv_optimized(np)) {
 		np->rx_ring.orig = dma_alloc_coherent(&pci_dev->dev,
 						      sizeof(struct ring_desc) *
@@ -5516,6 +5870,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	np->tx_skb = kcalloc(np->tx_ring_size, sizeof(struct nv_skb_map), GFP_KERNEL);
 	if (!np->rx_skb || !np->tx_skb)
 		goto out_freering;
+
 	if (!nv_optimized(np))
 		dev->netdev_ops = &nv_netdev_ops;
 	else
@@ -5531,6 +5886,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	base = get_hwbase(dev);
 	np->orig_mac[0] = readl(base + NvRegMacAddrA);
 	np->orig_mac[1] = readl(base + NvRegMacAddrB);
+
 	/* check the workaround bit for correct mac address order */
 	txreg = readl(base + NvRegTransmitPoll);
 	if (id->driver_data & DEV_HAS_CORRECT_MACADDR) {
@@ -5570,6 +5926,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 			"%s: set workaround bit for reversed mac addr\n",
 			__func__);
 	}
+
 	if (is_valid_ether_addr(mac)) {
 		eth_hw_addr_set(dev, mac);
 	} else {
@@ -5587,6 +5944,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 
 	/* set mac address */
 	nv_copy_mac_to_hw(dev);
+
 	/* disable WOL */
 	writel(0, base + NvRegWakeUpFlags);
 	np->wolenabled = 0;
@@ -5602,6 +5960,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 			powerstate |= NVREG_POWERSTATE2_POWERUP_REV_A3;
 		writel(powerstate, base + NvRegPowerState2);
 	}
+
 	if (np->desc_ver == DESC_VER_1)
 		np->tx_flags = NV_TX_VALID;
 	else
@@ -5619,6 +5978,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		np->msi_flags |= NV_MSI_X_CAPABLE;
 #endif
 	}
+
 	if (optimization_mode == NV_OPTIMIZATION_MODE_CPU) {
 		np->irqmask = NVREG_IRQMASK_CPU;
 		if (np->msi_flags & NV_MSI_X_CAPABLE) /* set number of vectors */
@@ -5635,6 +5995,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		if (np->msi_flags & NV_MSI_X_CAPABLE) /* set number of vectors */
 			np->msi_flags |= 0x0003;
 	}
+
 	if (id->driver_data & DEV_NEED_TIMERIRQ)
 		np->irqmask |= NVREG_IRQ_TIMER;
 	if (id->driver_data & DEV_NEED_LINKTIMER) {
@@ -5651,6 +6012,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		    pci_dev->revision >= 0xA2)
 			np->tx_limit = 0;
 	}
+
 	/* clear phy state and temporarily halt phy interrupts */
 	writel(0, base + NvRegMIIMask);
 	phystate = readl(base + NvRegAdapterControl);
@@ -5660,6 +6022,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		writel(phystate, base + NvRegAdapterControl);
 	}
 	writel(NVREG_MIISTAT_MASK_ALL, base + NvRegMIIStatus);
+
 	if (id->driver_data & DEV_HAS_MGMT_UNIT) {
 		/* management unit running on the mac? */
 		if ((readl(base + NvRegTransmitterControl) & NVREG_XMITCTL_MGMT_ST) &&
@@ -5680,6 +6043,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 			}
 		}
 	}
+
 	/* find a suitable phy */
 	for (i = 1; i <= 32; i++) {
 		int id1, id2;
@@ -5695,11 +6059,13 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		spin_unlock_irq(&np->lock);
 		if (id2 < 0 || id2 == 0xffff)
 			continue;
+
 		np->phy_model = id2 & PHYID2_MODEL_MASK;
 		id1 = (id1 & PHYID1_OUI_MASK) << PHYID1_OUI_SHFT;
 		id2 = (id2 & PHYID2_OUI_MASK) >> PHYID2_OUI_SHFT;
 		np->phyaddr = phyaddr;
 		np->phy_oui = id1 | id2;
+
 		/* Realtek hardcoded phy id1 to all zero's on certain phys */
 		if (np->phy_oui == PHY_OUI_REALTEK2)
 			np->phy_oui = PHY_OUI_REALTEK;
@@ -5713,6 +6079,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		dev_info(&pci_dev->dev, "open: Could not find a valid PHY\n");
 		goto out_error;
 	}
+
 	if (!phyinitialized) {
 		/* reset it */
 		phy_init(dev);
@@ -5733,6 +6100,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		dev_info(&pci_dev->dev, "unable to register netdev: %d\n", err);
 		goto out_error;
 	}
+
 	netif_carrier_off(dev);
 
 	/* Some NICs freeze when TX pause is enabled while NIC is
@@ -5748,6 +6116,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 
 	dev_info(&pci_dev->dev, "ifname %s, PHY OUI 0x%x @ %d, addr %pM\n",
 		 dev->name, np->phy_oui, np->phyaddr, dev->dev_addr);
+
 	dev_info(&pci_dev->dev, "%s%s%s%s%s%s%s%s%s%s%sdesc-v%u\n",
 		 dev->features & NETIF_F_HIGHDMA ? "highdma " : "",
 		 dev->features & (NETIF_F_IP_CSUM | NETIF_F_SG) ?
@@ -5765,6 +6134,7 @@ static int nv_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 		 np->msi_flags & NV_MSI_CAPABLE ? "msi " : "",
 		 np->msi_flags & NV_MSI_X_CAPABLE ? "msi-x " : "",
 		 np->desc_ver);
+
 	return 0;
 
 out_error:
@@ -5786,10 +6156,12 @@ out_alloc_percpu:
 out:
 	return err;
 }
+
 static void nv_restore_phy(struct net_device *dev)
 {
 	struct fe_priv *np = netdev_priv(dev);
 	u16 phy_reserved, mii_control;
+
 	if (np->phy_oui == PHY_OUI_REALTEK &&
 	    np->phy_model == PHY_MODEL_REALTEK_8201 &&
 	    phy_cross == NV_CROSSOVER_DETECTION_DISABLED) {
@@ -5799,6 +6171,7 @@ static void nv_restore_phy(struct net_device *dev)
 		phy_reserved |= PHY_REALTEK_INIT8;
 		mii_rw(dev, np->phyaddr, PHY_REALTEK_INIT_REG2, phy_reserved);
 		mii_rw(dev, np->phyaddr, PHY_REALTEK_INIT_REG1, PHY_REALTEK_INIT1);
+
 		/* restart auto negotiation */
 		mii_control = mii_rw(dev, np->phyaddr, MII_BMCR, MII_READ);
 		mii_control |= (BMCR_ANRESTART | BMCR_ANENABLE);
@@ -5811,6 +6184,7 @@ static void nv_restore_mac_addr(struct pci_dev *pci_dev)
 	struct net_device *dev = pci_get_drvdata(pci_dev);
 	struct fe_priv *np = netdev_priv(dev);
 	u8 __iomem *base = get_hwbase(dev);
+
 	/* special op: write back the misordered MAC address - otherwise
 	 * the next nv_probe would see a wrong address.
 	 */
@@ -5826,6 +6200,7 @@ static void nv_remove(struct pci_dev *pci_dev)
 	struct fe_priv *np = netdev_priv(dev);
 
 	free_percpu(np->txrx_stats);
+
 	unregister_netdev(dev);
 
 	nv_restore_mac_addr(pci_dev);
@@ -5842,6 +6217,7 @@ static void nv_remove(struct pci_dev *pci_dev)
 	pci_disable_device(pci_dev);
 	free_netdev(dev);
 }
+
 #ifdef CONFIG_PM_SLEEP
 static int nv_suspend(struct device *device)
 {
@@ -5862,6 +6238,7 @@ static int nv_suspend(struct device *device)
 
 	return 0;
 }
+
 static int nv_resume(struct device *device)
 {
 	struct pci_dev *pdev = to_pci_dev(device);
@@ -5876,6 +6253,7 @@ static int nv_resume(struct device *device)
 
 	if (np->driver_data & DEV_NEED_MSI_FIX)
 		pci_write_config_dword(pdev, NV_MSI_PRIV_OFFSET, NV_MSI_PRIV_VALUE);
+
 	/* restore phy state, including autoneg */
 	phy_init(dev);
 
@@ -5889,9 +6267,11 @@ static int nv_resume(struct device *device)
 
 static SIMPLE_DEV_PM_OPS(nv_pm_ops, nv_suspend, nv_resume);
 #define NV_PM_OPS (&nv_pm_ops)
+
 #else
 #define NV_PM_OPS NULL
 #endif /* CONFIG_PM_SLEEP */
+
 #ifdef CONFIG_PM
 static void nv_shutdown(struct pci_dev *pdev)
 {
@@ -5908,6 +6288,7 @@ static void nv_shutdown(struct pci_dev *pdev)
 	 */
 	if (system_state != SYSTEM_POWER_OFF)
 		nv_restore_mac_addr(pdev);
+
 	pci_disable_device(pdev);
 	/*
 	 * Apparently it is not possible to reinitialise from D3 hot,
@@ -5921,6 +6302,7 @@ static void nv_shutdown(struct pci_dev *pdev)
 #else
 #define nv_shutdown NULL
 #endif /* CONFIG_PM */
+
 static const struct pci_device_id pci_tbl[] = {
 	{	/* nForce Ethernet Controller */
 		PCI_DEVICE(0x10DE, 0x01C3),
@@ -6084,6 +6466,7 @@ static const struct pci_device_id pci_tbl[] = {
 	},
 	{0,},
 };
+
 static struct pci_driver forcedeth_pci_driver = {
 	.name		= DRV_NAME,
 	.id_table	= pci_tbl,
@@ -6092,6 +6475,7 @@ static struct pci_driver forcedeth_pci_driver = {
 	.shutdown	= nv_shutdown,
 	.driver.pm	= NV_PM_OPS,
 };
+
 module_param(max_interrupt_work, int, 0);
 MODULE_PARM_DESC(max_interrupt_work, "forcedeth maximum events handled per interrupt");
 module_param(optimization_mode, int, 0);
@@ -6111,6 +6495,7 @@ MODULE_PARM_DESC(phy_power_down, "Power down phy and disable link when interface
 module_param(debug_tx_timeout, bool, 0);
 MODULE_PARM_DESC(debug_tx_timeout,
 		 "Dump tx related registers and ring when tx_timeout happens");
+
 module_pci_driver(forcedeth_pci_driver);
 MODULE_AUTHOR("Manfred Spraul <manfred@colorfullife.com>");
 MODULE_DESCRIPTION("Reverse Engineered nForce ethernet driver");

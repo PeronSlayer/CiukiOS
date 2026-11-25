@@ -4,6 +4,45 @@ The vendor `forcedeth.c` and Linux `GPL-2.0` file have no local source edits.
 The complete driver is retained for provenance/review. The platform translation
 is separate; it is not a claim that Linux's module API runs on CiukiOS.
 
+The Round 4 provenance correction supersedes the earlier snapshot's claim
+of exact original bytes: that snapshot removed upstream blank lines. The
+source and license now match Linux v6.12 Git blobs
+`720f577929dbf0a3386f84bf324e535e8e62b4c9` and
+`ff0812fd89cc41fc1b1ed6732a621057d30ed2ad`. All nonblank lines are identical
+to the earlier snapshot. The deterministic source subset, SHA-256 manifest
+and checksum list were regenerated from those exact originals; source tests
+check Git blob hashes, archive bytes and member metadata as well as SHA-256.
+Restoring upstream blank lines also restores upstream line numbers (the
+pre-scan shutdown starts at line 6016).
+
+The host source oracle compares all 459 nonblank, noncomment hardware
+declaration lines from `TX_WORK_PER_LOOP` through `NV_RESTART_RX` with
+`net_forcedeth_hw.h`. The only normalized adaptations are whitespace,
+comments, `__le32` to `uint32_t`, and unsigned one-bit shifts. This prevents
+the production driver and its shared-header register model from agreeing
+on an accidentally changed register, descriptor flag or PHY constant.
+
+The `fx-netfix` update supersedes the original two-ID restrictions below.
+All eleven `pci_tbl` entries through MCP04 use their upstream capability
+flags, descriptor-v1/v2/v3, error/length/last bits, watermark, slot-time and
+reset/setup/kick control bits. Descriptor-v3 uses 16-byte high/low/VLAN/flags
+records and zero high address registers on this 32-bit DMA platform. Eight
+RX/four TX slots still fit the same seven-page arena. Four outstanding
+single-frame TX descriptors cannot reach the upstream sixteen-packet
+CK804/MCP04 hardware limit; the large-ring ownership queue is unnecessary.
+No admitted ID has power-control, management-unit, MSI or TX-pause flags.
+RX checksum/TSO and VLAN acceleration stay disabled at the copied-frame seam.
+
+`nv_probe`'s MIIMask/AdapterControl.RUNNING/MIIStatus ordering now precedes
+all PHY accesses, including resume. V1 hardware statistics on CK804/MCP04
+are read-to-clear in `nv_update_stats` order, retained as 64-bit private
+counters, sampled once per second and on stop, and rebaselined on init.
+Hardware and descriptor error totals are merged by cumulative maximum;
+software packet/byte counters retain their copied-frame meaning. Alignment
+minus extra-byte errors are bounded against transient underflow. Timer IRQ
+is selected only by the upstream DEV_NEED_TIMERIRQ capability. Later donor
+IDs are ledgered as absent; no upstream original file is modified.
+
 All differences from upstream execution for the two selected early IDs:
 
 - The first two `pci_tbl` entries become `nf_match` (Ethernet class required).
@@ -11,7 +50,7 @@ All differences from upstream execution for the two selected early IDs:
   VLAN/TSO, jumbo, high-DMA, gear-mode, power-gating or TX-pause feature is
   advertised: upstream's two matched entries have none of those capability
   flags. PHY-dependent Gigabit/RGMII paths remain implemented.
-- Hardware declarations (upstream lines 56–554) become `net_forcedeth_hw.h`.
+- Hardware register, descriptor and PHY declarations become `net_forcedeth_hw.h`.
   `__le32` becomes `uint32_t` on the i686 little-endian target. Signed
   `(1<<n)` literals become `(1u<<n)` so bit 31 is defined under UBSan.
   The driver uses volatile ownership accesses and the existing DMA barrier.
