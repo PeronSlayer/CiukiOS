@@ -187,6 +187,11 @@ void hr_native_collect(struct hr_native *n)
     if (!ciuki_hardware_inventory(&n->hardware)) s->hardware=&n->hardware;
     n->display=(struct ciuki_display_info){.version=CIUKI_DISPLAY_VERSION,.size=sizeof(n->display)};
     if (!ciuki_display_query(&n->display)) s->display=&n->display;
+    /* fx-hwevidence: EDID/panel summary for the machine-readable manifest
+     * (same read-only query as Control Panel > Display); never required. */
+    n->monitor=(struct ciuki_monitor_info){.version=CIUKI_MONITOR_VERSION,.size=sizeof(n->monitor)};
+    if (!ciuki_display_monitor(&n->monitor) && n->monitor.version==CIUKI_MONITOR_VERSION &&
+        n->monitor.size==sizeof(n->monitor)) s->monitor=&n->monitor;
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);
     if (fd>=0) {
         n->network=(struct ciuki_net_state){.version=CIUKI_NET_VERSION,.size=sizeof(n->network)};
