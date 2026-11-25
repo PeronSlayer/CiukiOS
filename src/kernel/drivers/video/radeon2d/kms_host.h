@@ -38,8 +38,9 @@ struct radeon_kms_host_stats {
     bool started, held;
     const char *reason;
     uint32_t heap_first, heap_end, holds, refusals;
-    /* round 7: the module's on-demand aperture mappings (kms_vram.h io window) */
-    uint32_t io_window, io_live, io_total, io_wc, io_refusals, io_peak_pages;
+    /* round 7: the module's on-demand aperture mappings (round 8: the
+     * kernel's freeable ioremap, kms_vram.h; no io window) */
+    uint32_t io_live, io_total, io_wc, io_refusals, io_peak_pages;
 };
 void radeon_kms_host_get_stats(struct radeon_kms_host_stats *);
 #endif

@@ -118,7 +118,15 @@ uint32_t vmm_cache_pte(int mode);
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache);
 void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache);
 void vmm_vunmap(void *mapping, uint32_t count);
-struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused; };
+/* fx-r300 round 8 (lead decision D24; core/vmm.c): Linux ioremap_wc/
+ * ioremap_uc and iounmap for device memory (never RAM, never write-back) in
+ * the same vmap region, freed at vmm_iounmap; mode VMM_CACHE_WC or
+ * VMM_CACHE_UC, the PTE type the one every existing kernel alias of the
+ * frames has (Linux's memtype rule), *applied the effective type (WC or UC).
+ * NULL when refused. vmm_iounmap takes the address and bytes given/asked. */
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied);
+void vmm_iounmap(void *mapping, uint32_t bytes);
+struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused, ioremap_pages, ioremap_refused; };
 void vmm_cache_state(struct vmm_cache_stats *out);
 /* Stopped, exclusively owned DMA RAM only; no user aliases. Atomic refusal,
  * 1..32 pages below 16 MiB. UC must be restored before returning pages. */

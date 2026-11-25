@@ -23,25 +23,44 @@
  *                     A run whose pages are not write-back again at the free
  *                     (a refused restore) is retained, never freed
  *   set_caching       vmm_direct_caching with vmm_cache_pte (WC is PAT
- *                     index 1, mtrr.c; UC- without PAT): the direct map's
- *                     entries change, one type for every alias
+ *                     index 1, mtrr.c): the direct map's entries change,
+ *                     one type for every alias. Round 6 (N7): without PAT
+ *                     a WC request answers LINUXDRM_CACHING_KEPT_WB and the
+ *                     pages stay write-back (the layer flushes caches
+ *                     around AGP use), never UC-
  *   vmap, vunmap      vmm_vmap/vmm_vunmap with the pages' own direct-map
  *                     type (a list of mixed types is refused)
  *   ram_bytes         pmm_total_usable() pages
  *   unmap             linuxdrm_ciuki_revoke (adapter.c): every client
  *                     mapping of the range loses those pages
  *   irq_attach        the routed-line service a display owner installs with
- *                     linuxdrm_kernel_irq_route (fx-legacydrm's DRI1 core
- *                     through irq_kernel.c, once both are linked); without
- *                     one, or when it answers -ENODEV, -ENODEV: the module's
- *                     request_irq is the polled mode N9 (doc 12.5)
+ *                     linuxdrm_kernel_irq_route; without one (round 6) the
+ *                     default route of irq_kernel.c: the active device's
+ *                     owner function, found in the PCI registry, through
+ *                     fx-legacydrm's DRI1 core (dri1_kernel_claim); with
+ *                     neither, or when the route answers -ENODEV, -ENODEV:
+ *                     the module's request_irq is the polled mode N9 (doc
+ *                     12.5). irq_detach goes through the route that attached
  *   irq_save/restore  the uniprocessor kernel's interrupt masking (also the
  *                     DRI1 core's lock)
- *   wake, firmware, agp, hotplug: NULL. wake: polled handlers run inside
- *                     the waiting thread's own step. firmware: N6 (the
- *                     image firmware path of 4.9 is not linked yet). agp:
- *                     the first AGP module lane wires the agpgart seam.
- *                     hotplug: no PROVIDER module is linked yet. */
+ *   firmware          round 6 (N6): firmware_kernel.c, the FIRMWARE folder's
+ *                     file of the Linux name (one subfolder level,
+ *                     radeon/R300_cp.bin) after the size and SHA-256 check
+ *                     against the folder's manifest.txt
+ *   ioremap, iounmap  fx-r300 round 8 (lead decision D24, listed layer
+ *                     change): vmm_ioremap/vmm_iounmap (core/vmm.c), Linux
+ *                     ioremap_wc/ioremap_uc/iounmap of device memory in the
+ *                     vmap region, freed at the unmap; WC or UC only (a
+ *                     cached request is refused), the type an existing
+ *                     alias of the frames has
+ *   agp               fx-r300 round 8 (listed layer change): agp_kernel.c,
+ *                     the agpgart port's ciuki_agp_drm_* and ciuki_agp_user_*
+ *                     (doc 12.4), the bridge brought up at a whole module's
+ *                     first request with its owner function as the
+ *                     requester; cant_use_aperture 1
+ *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
+ *                     thread's own step. hotplug: no PROVIDER module is
+ *                     linked yet. */
 #ifndef CIUKI_LINUXDRM_KERNEL_H
 #define CIUKI_LINUXDRM_KERNEL_H
 #include <stdint.h>
@@ -54,6 +73,8 @@ struct linuxdrm_kernel_stats {
     uint32_t irq_polled;
     int init_result;            /* the first linuxdrm_init's answer, 1 before it ran */
     uint32_t caching_refused, vmap_refused;
+    uint32_t caching_kept_wb;   /* round 6 (N7): write-combining requests left write-back (no PAT) */
+    uint32_t ioremaps, ioremap_refused;   /* fx-r300 round 8 (D24): the platform's ioremap */
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */

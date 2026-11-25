@@ -110,7 +110,9 @@ void radeon_kms_default_params(struct radeon_kms_params *out)
     out->lockup_timeout_ms = RADEON_KMS_LOCKUP_TIMEOUT_DEFAULT;
     out->reset_limit = RADEON_KMS_RESET_LIMIT_DEFAULT;
     out->tt_pool_bytes = RADEON_KMS_TT_POOL_DEFAULT;
-    out->agpmode = -1;
+    /* Round 8 (owner decision 2026-11-25 15:32): AGP on by default, the
+     * highest mode detected (radeon.agpmode=0), not Linux v6.1.100's -1. */
+    out->agpmode = RADEON_KMS_AGPMODE_DEFAULT;
 }
 
 static void quarantine(const char *why)
@@ -234,7 +236,9 @@ static int ciuki_radeon_driver_load_kms(struct drm_device *ddev, unsigned long f
     rdev->mode_info.mode_config_initialized = true;
     /* The AGP head (upstream lines; round 4: CONFIG_AGP is the layer's, the
      * bridge is the platform's agpgart seam; radeon.agpmode=-1 still moves
-     * the board to the PCI GART in radeon_device_init). */
+     * the board to the PCI GART in radeon_device_init). Round 8: without a
+     * seam or a bridge the head is NULL, radeon_agp_init answers -ENODEV
+     * and r300_init/r420_init take the PCI GART (radeon_agp_disable). */
     if (pci_find_capability(pdev, PCI_CAP_ID_AGP)) rdev->agp = radeon_agp_head_init(ddev);
     if (rdev->agp)
         rdev->agp->agp_mtrr = arch_phys_wc_add(rdev->agp->agp_info.aper_base,
@@ -774,6 +778,17 @@ static void radeon_kms_io_unmap_bar(void *ctx, void *address, uint32_t bytes)
 }
 
 /* ---- load / unload ------------------------------------------------------------- */
+/* Round 8: the GART radeon_device_init left the board on (radeon_family.h
+ * bus flags; radeon_agp_disable turns RADEON_IS_AGP into _PCI or _PCIE). */
+static unsigned int gart_kind(const struct radeon_device *rdev)
+{
+    if (!rdev) return RADEON_KMS_GART_NONE;
+    if (rdev->flags & RADEON_IS_AGP) return RADEON_KMS_GART_AGP;
+    if (rdev->flags & RADEON_IS_PCIE) return RADEON_KMS_GART_PCIE;
+    if (rdev->flags & RADEON_IS_PCI) return RADEON_KMS_GART_PCI;
+    return RADEON_KMS_GART_NONE;
+}
+
 int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_kms_params *params)
 {
     const struct linuxdrm_platform *services = ciuki_radeon_kms_services();
@@ -790,11 +805,12 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
      * The round-5 refusal of every value but -1 (decision D15) is gone: the
      * layer re-binds the agp_memory of an object that returns to TT
      * (fx-gpuplat N8, linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch).
-     * The default stays upstream's -1 (radeon_drv.c 150, "AGP Mode (-1 ==
-     * PCI)": radeon_device_init moves an AGP board to the PCI GART,
-     * radeon_device.c 1342-1344); 0, 1, 2, 4 and 8 run the AGP GART through
-     * the bridge seam, and radeon_check_arguments (radeon_device.c
-     * 1139-1152) turns any other value into 0 with its warning, as on Linux. */
+     * -1 moves an AGP board to the PCI GART (radeon_device.c 1342-1344); 0,
+     * 1, 2, 4 and 8 run the AGP GART through the bridge seam, and
+     * radeon_check_arguments (radeon_device.c 1139-1152) turns any other
+     * value into 0 with its warning, as on Linux. Round 8 (owner decision
+     * 2026-11-25 15:32): the CiukiOS default is 0 (radeon_kms_default_params),
+     * not upstream's -1 (radeon_drv.c 150). */
     /* Round 5 (design 13.5): radeon_ring_test_lockup must flag a hang inside
      * the layer's bound on an unbounded wait (radeon_fence_wait_empty: the
      * session's drain, radeon_fence_driver_fini), else the layer's hung-wait
@@ -847,6 +863,8 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
     struct linuxdrm_owner o = {
         .size = sizeof(o), .name = "0000:01:00.0", .vendor = PCI_VENDOR_ID_ATI, .device = (u16)id->device,
         .bus = 1, .slot = 0, .function = 0, .pci_class = 0x030000, .irq = id->irq,
+        /* round 8: the AGP-mode quirk list matches these (radeon_agp.c 275-286) */
+        .subsystem_vendor = (u16)id->subsystem_vendor, .subsystem_device = (u16)id->subsystem_device,
         .vram_first = (u32)heap_first, .vram_bytes = (u32)(heap_end - heap_first),
         .ram_budget = (u32)dev.params.tt_pool_bytes,
     };
@@ -871,6 +889,17 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         dev.ld = NULL;
         check_layer();
         return r;
+    }
+    /* Round 8: which GART the load ended on, for tester logs (AGP is the
+     * default since the owner's decision of 2026-11-25 15:32; a failed AGP
+     * leaves upstream's own "Forcing AGP to PCI mode" line before this). */
+    if (dev.rdev) {
+        struct radeon_device *rdev = dev.rdev;
+        unsigned int g = gart_kind(rdev);
+        bool agp = g == RADEON_KMS_GART_AGP && rdev->agp;
+        pr_info("[3d] radeon-kms gart=%s agpmode=%d rate=%dx bridge_mode=0x%08x accel=%d\n",
+                g == RADEON_KMS_GART_AGP ? "agp" : g == RADEON_KMS_GART_PCIE ? "pcie" : "pci", dev.params.agpmode,
+                agp ? radeon_agpmode : 0, agp ? (unsigned int)rdev->agp->mode : 0u, rdev->accel_working ? 1 : 0);
     }
     return 0;
 }
@@ -937,6 +966,11 @@ void radeon_kms_status(struct radeon_kms_status *out)
     out->heap_end = end ? end : rdev->mc.real_vram_size;
     out->sclk_khz10 = rdev->clock.default_sclk;
     out->mclk_khz10 = rdev->clock.default_mclk;
+    out->gart = gart_kind(rdev);
+    if (out->gart == RADEON_KMS_GART_AGP && rdev->agp) {
+        out->agp_rate = (unsigned int)radeon_agpmode;
+        out->agp_command = (unsigned int)rdev->agp->mode;
+    }
 }
 
 void radeon_kms_poll(void)

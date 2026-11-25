@@ -349,27 +349,19 @@ def personality_tier(san):
 
 
 # fx-legacydrm's shared DRI1 interrupt core (doc 12.5, 13.4): in the tree
-# once wt/legacydrm is integrated; until then its files at the pinned commit
-# (the branch head that carries round 3, read-only with git show).
-DRI1_COMMIT = '6031aabebdab9eef0d7f9beaf72aa706dd26e9c2'
+# since the round-6 merge (fx-legacydrm round 5); the round-4/5 fallback to
+# the pinned wt/legacydrm commit read with git show is gone.
 DRI1_FILES = ('dri1_irq.h', 'dri1_irq.c', 'dri1_irq_kernel.h', 'dri1_irq_kernel.c')
 
 
 def dri1_tree(out):
-    """A directory D such that D/../drm/dri1_irq*.{c,h} are the core's
-    files: the tree's own linuxdrm directory once the core is in the tree,
-    else build/host/linuxdrm-dri1 with the pinned commit's files."""
+    """The layer's directory: LAYER/../drm/dri1_irq*.{c,h} are the core's
+    (out: unused since round 6)."""
+    del out
     drm = ROOT / 'src/kernel/drivers/video/drm'
-    if all((drm / n).exists() for n in DRI1_FILES):
-        return LAYER, 'in the tree'
-    base = out / 'src/kernel/drivers/video'
-    (base / 'linuxdrm').mkdir(parents=True, exist_ok=True)
-    (base / 'drm').mkdir(parents=True, exist_ok=True)
-    for n in DRI1_FILES:
-        data = subprocess.run(['git', '-C', ROOT, 'show', f'{DRI1_COMMIT}:src/kernel/drivers/video/drm/{n}'],
-                              check=True, capture_output=True).stdout
-        (base / 'drm' / n).write_bytes(data)
-    return base / 'linuxdrm', f'wt/legacydrm {DRI1_COMMIT[:9]} (git show)'
+    missing = [n for n in DRI1_FILES if not (drm / n).exists()]
+    assert not missing, f'the DRI1 core is not in the tree: {missing}'
+    return LAYER, 'in the tree'
 
 
 def irq_kernel_tier(san):
@@ -388,11 +380,12 @@ def irq_kernel_tier(san):
     kflags = load('bk', ROOT / 'scripts/build_kernel.py').CFLAGS
     for c in (LAYER / 'irq_kernel.c', tree.parent / 'drm/dri1_irq.c', tree.parent / 'drm/dri1_irq_kernel.c'):
         run(['clang', *kflags, *inc, '-c', c, '-o', out / (c.stem + '.o')])
-    # Round 5: irq_kernel.c compiles to nothing without the DRI1 core
-    # (__has_include); with it, the hooks are there.
+    # Round 6: irq_kernel.c is compiled unconditionally (the DRI1 core is in
+    # the tree); the hooks and the default route are there.
     defined = subprocess.run(['llvm-nm', '--defined-only', out / 'irq_kernel.o'], capture_output=True, text=True,
                              check=True).stdout
-    assert 'linuxdrm_kernel_irq_hooks' in defined and 'linuxdrm_kernel_irq_state' in defined, defined
+    assert all(n in defined for n in ('linuxdrm_kernel_irq_hooks', 'linuxdrm_kernel_irq_state',
+                                      'linuxdrm_kernel_irq_default')), defined
     print(f'linuxdrm kernel IRQ hooks on the DRI1 core ({origin}): host model and i686 kernel objects PASS',
           flush=True)
 

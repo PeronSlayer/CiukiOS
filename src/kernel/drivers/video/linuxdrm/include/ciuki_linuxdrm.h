@@ -1501,10 +1501,20 @@ static inline unsigned long resource_type(const struct resource *res) { return r
 #define DEVICE_COUNT_RESOURCE 11          /* PCI_NUM_RESOURCES: 6 BARs, the ROM, 4 bridge windows */
 #define PCI_ROM_RESOURCE 6
 #define PCI_CLASS_BRIDGE_HOST 0x0600      /* include/linux/pci_ids.h */
-/* include/linux/pci.h struct pci_bus: the members modules read (radeon's
- * pdev->bus->number, the AGP host bridge's bus). Round 6 (lead decision 3):
- * the layer's, not each module's. */
-struct pci_bus { unsigned char number; struct pci_dev *self; };
+/* include/linux/pci.h (v6.1.100) enum pci_bus_speed and struct pci_bus:
+ * the members modules read (radeon's pdev->bus->number, the AGP host
+ * bridge's bus, nouveau's PCIe link speed). Round 6 (lead decision 3): the
+ * layer's, not each module's. */
+enum pci_bus_speed {
+    PCI_SPEED_33MHz = 0x00, PCI_SPEED_66MHz = 0x01, PCI_SPEED_66MHz_PCIX = 0x02, PCI_SPEED_100MHz_PCIX = 0x03,
+    PCI_SPEED_133MHz_PCIX = 0x04, PCI_SPEED_66MHz_PCIX_ECC = 0x05, PCI_SPEED_100MHz_PCIX_ECC = 0x06,
+    PCI_SPEED_133MHz_PCIX_ECC = 0x07, PCI_SPEED_66MHz_PCIX_266 = 0x09, PCI_SPEED_100MHz_PCIX_266 = 0x0a,
+    PCI_SPEED_133MHz_PCIX_266 = 0x0b, AGP_UNKNOWN = 0x0c, AGP_1X = 0x0d, AGP_2X = 0x0e, AGP_4X = 0x0f, AGP_8X = 0x10,
+    PCI_SPEED_66MHz_PCIX_533 = 0x11, PCI_SPEED_100MHz_PCIX_533 = 0x12, PCI_SPEED_133MHz_PCIX_533 = 0x13,
+    PCIE_SPEED_2_5GT = 0x14, PCIE_SPEED_5_0GT = 0x15, PCIE_SPEED_8_0GT = 0x16, PCIE_SPEED_16_0GT = 0x17,
+    PCIE_SPEED_32_0GT = 0x18, PCIE_SPEED_64_0GT = 0x19, PCI_SPEED_UNKNOWN = 0xff,
+};
+struct pci_bus { unsigned char number; struct pci_dev *self; enum pci_bus_speed max_bus_speed; };
 struct pci_dev {
     struct device dev;                    /* the layer's device: the parent of the drm_device */
     struct pci_bus *bus;
@@ -1512,6 +1522,7 @@ struct pci_dev {
     unsigned short vendor, device, subsystem_vendor, subsystem_device;
     unsigned int class;                   /* class << 8 | prog_if, as Linux */
     u8 revision, hdr_type, pin, pm_cap;
+    u8 pcie_cap;                          /* round 6: the PCIe capability offset (0: not PCIe), Linux's */
     u64 dma_mask;
     unsigned int irq;
     struct resource resource[DEVICE_COUNT_RESOURCE];

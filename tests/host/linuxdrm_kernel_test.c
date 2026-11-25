@@ -131,6 +131,10 @@ static uint32_t *type_slot(uint32_t p)
     return NULL;
 }
 uint32_t ldk_test_direct_type(uint32_t p) { return *type_slot(p); }
+/* Round 6 (N7): whether PAT index 1 is write-combining (mtrr.c); the
+ * fixture's CPU has PAT unless a case clears it. */
+static bool cpu_pat = true;
+bool mtrr_pat_write_combining(void) { return cpu_pat; }
 /* PAT index 1 is WC (mtrr.c): PWT; UC: PCD|PWT; WB: 0 (vmm_cache_pte). */
 uint32_t vmm_cache_pte(int mode) { return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? PTE_PWT : 0; }
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
@@ -148,6 +152,24 @@ void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache)
     return vmap_area;
 }
 void vmm_vunmap(void *mapping, uint32_t count) { CHECK(mapping == vmap_area && count); vunmaps++; }
+/* fx-r300 round 8 (D24): core/vmm.c's device-memory ioremap, faked: one
+ * area, its last request kept; an uncached alias at 0xe0100000 makes a
+ * write-combining request uncached, as the kernel's memtype rule does. */
+static unsigned char ioremap_area[4 * 4096];
+static struct { uint32_t phys, bytes; int mode, live; unsigned maps, unmaps; } kio;
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    CHECK(mode == 1 || mode == 2);
+    if (kio.live || bytes > sizeof(ioremap_area) - (phys & 4095u)) return NULL;
+    kio.phys = phys; kio.bytes = bytes; kio.mode = mode; kio.live = 1; kio.maps++;
+    *applied = phys >= 0xe0100000u && phys < 0xe0101000u ? 2 : mode;
+    return ioremap_area + (phys & 4095u);
+}
+void vmm_iounmap(void *mapping, uint32_t bytes)
+{
+    CHECK(kio.live && mapping == ioremap_area + (kio.phys & 4095u) && bytes == kio.bytes);
+    kio.live = 0; kio.unmaps++;
+}
 
 /* ---- the adapter's side of client mappings (adapter.c), faked ---- */
 static const void *revoked_space;
@@ -247,6 +269,29 @@ static int route_detach(void *ctx, uint32_t irq)
     return rt.detach_answer;
 }
 
+/* Round 6: firmware_kernel.c (its own test, linuxdrm_firmware_kernel_test.c):
+ * the platform names it; the fixture answers no file. */
+int linuxdrm_kernel_firmware(void *ctx, const char *name, const void **data, size_t *bytes, void **cookie)
+{
+    (void)ctx; (void)name; *data = NULL; *bytes = 0; *cookie = NULL;
+    return -ENOENT;
+}
+void linuxdrm_kernel_firmware_release(void *ctx, void *cookie) { (void)ctx; (void)cookie; }
+/* fx-r300 round 8: the AGP seam (agp_kernel.c, its own test), by identity. */
+const struct linuxdrm_agp linuxdrm_kernel_agp = {0};
+
+/* Round 6: irq_kernel.c's default route (the active device's owner
+ * function through the DRI1 core), faked: NULL unless a test installs one. */
+static const struct linuxdrm_platform *default_route;
+static unsigned default_asks;
+static uint32_t default_irq;
+const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq)
+{
+    default_asks++;
+    default_irq = irq;
+    return default_route;
+}
+
 static void reset(void)
 {
     memset(used, 0, sizeof(used)); memset(isa_used, 0, sizeof(isa_used)); high_used = false;
@@ -273,7 +318,9 @@ int main(void)
           p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&
           p->irq_restore);
     CHECK(p->vmap && p->vunmap && p->set_caching && p->unmap);
-    CHECK(!p->firmware && !p->firmware_release && !p->agp && !p->wake && !p->hotplug);
+    CHECK(p->firmware == linuxdrm_kernel_firmware && p->firmware_release == linuxdrm_kernel_firmware_release);   /* round 6, N6 */
+    CHECK(p->agp == &linuxdrm_kernel_agp && p->ioremap && p->iounmap);   /* fx-r300 round 8 */
+    CHECK(!p->wake && !p->hotplug);   /* fx-r300 round 8: agp is the seam above */
     CHECK(p->ram_bytes(p->ctx) == 4096ull * 4096u);
     /* Clock: PIT ticks before the TSC is calibrated, monotonic after. */
     CHECK(p->now_ns(p->ctx) == 5000000ull);
@@ -371,6 +418,40 @@ int main(void)
     caching_error = 0;
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.caching_refused == 1 && st.vmap_refused == 1);
+    /* fx-r300 round 8 (D24): the platform's ioremap is the kernel's
+     * freeable device-memory mapping: WC and UC as asked (the address of the
+     * byte asked, its page offset kept), the applied type reported, cached
+     * and 64-bit requests refused, iounmap gives it back. */
+    int applied = -1;
+    char *io = p->ioremap(p->ctx, 0xe0000010ull, 8000, LINUXDRM_CACHING_WC, &applied);
+    CHECK(io == (char *)ioremap_area + 0x10 && kio.phys == 0xe0000010u && kio.bytes == 8000 && kio.mode == 1 &&
+          applied == LINUXDRM_CACHING_WC);
+    p->iounmap(p->ctx, io, 8000);
+    io = p->ioremap(p->ctx, 0xe0100000ull, 4096, LINUXDRM_CACHING_WC, &applied);
+    CHECK(io && applied == LINUXDRM_CACHING_UC);
+    p->iounmap(p->ctx, io, 4096);
+    io = p->ioremap(p->ctx, 0xe0200000ull, 4096, LINUXDRM_CACHING_UC, &applied);
+    CHECK(io && kio.mode == 2 && applied == LINUXDRM_CACHING_UC);
+    p->iounmap(p->ctx, io, 4096);
+    CHECK(!p->ioremap(p->ctx, 0xe0000000ull, 4096, LINUXDRM_CACHING_CACHED, &applied) &&
+          !p->ioremap(p->ctx, 0x100000000ull, 4096, LINUXDRM_CACHING_WC, &applied));
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(kio.maps == 3 && kio.unmaps == 3 && !kio.live && st.ioremaps == 3 && st.ioremap_refused == 2);
+    /* Round 6 (N7): a CPU without PAT keeps write-combining requests
+     * write-back (no direct-map change, never UC-); UC and WB still apply. */
+    cpu_pat = false;
+    c0 = caching_calls;
+    uint32_t type0 = ldk_test_direct_type(bus);
+    CHECK(p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) == LINUXDRM_CACHING_KEPT_WB && caching_calls == c0);
+    CHECK(ldk_test_direct_type(bus) == type0);                 /* the direct map is not touched */
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_UC) && caching_calls == c0 + 1 &&
+          ldk_test_direct_type(bus) == (PTE_PCD | PTE_PWT));
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) && ldk_test_direct_type(bus) == 0);
+    cpu_pat = true;
+    CHECK(type0 == PTE_PWT && !p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) &&
+          ldk_test_direct_type(bus) == type0);                 /* back to the WC page the next case frees */
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.caching_kept_wb == 1 && st.caching_refused == 1);
     /* A run still not write-back at its free (a refused restore) is kept:
      * never handed to the PMM with another type. */
     p->dma_free_run(p->ctx, wc, bus, 2);
@@ -406,6 +487,28 @@ int main(void)
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.irq_polled == 2);
     CHECK(!linuxdrm_kernel_irq_route(NULL) && p->irq_attach(p->ctx, 11) == -ENODEV && rt.attaches == 3);
+
+    /* ---- round 6: the default route when no owner installed one ---- */
+    unsigned asks = default_asks;
+    CHECK(default_irq == 11 && asks >= 1);                     /* the polled attach above asked it (NULL) */
+    struct linuxdrm_platform byfunc = { .ctx = &rt, .irq_attach = route_attach, .irq_detach = route_detach };
+    default_route = &byfunc;
+    CHECK(!p->irq_attach(p->ctx, 9) && rt.line == 9 && default_asks == asks + 1 && default_irq == 9);
+    CHECK(linuxdrm_kernel_irq_route(&route) == -EBUSY);        /* a line is attached through the default */
+    default_route = NULL;                                      /* detach goes through the route that attached */
+    CHECK(!p->irq_detach(p->ctx, 9) && !rt.line);
+    CHECK(!linuxdrm_kernel_irq_route(&route));                 /* an installed route is asked first */
+    CHECK(!p->irq_attach(p->ctx, 7) && rt.line == 7 && default_asks == asks + 1);
+    CHECK(!p->irq_detach(p->ctx, 7) && !rt.line && !linuxdrm_kernel_irq_route(NULL));
+    default_route = &byfunc;
+    rt.attach_answer = -ENODEV;                                /* the default's claim has no proven route */
+    linuxdrm_kernel_get_stats(&st);
+    uint32_t polled = st.irq_polled;
+    CHECK(p->irq_attach(p->ctx, 9) == -ENODEV);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.irq_polled == polled + 1);
+    rt.attach_answer = 0;
+    default_route = NULL;
 
     /* ---- round 5: the client-mapping hooks (doc 13.1, D2) ---- */
     struct linuxdrm_ciuki_owner o = {0};
@@ -448,6 +551,8 @@ int main(void)
     CHECK(!o.unmap_client(NULL, cookie) && area_unmaps == 1 && !map_released);
     area.release(area.object);
     CHECK(map_released == 1 && heap_live == heap0 && !locked);
+    printf("linuxdrm kernel platform (fx-r300 round 8, D24): ioremap/iounmap through the kernel's freeable "
+           "device-memory mappings (WC/UC, applied type, cached and 64-bit refused) PASS\n");
     printf("linuxdrm kernel platform (round 5): memory types, vmap with the pages' own type, non-WB runs retained, "
            "unmap revokes, IRQ route (attach/detach/busy/polled), client-mapping hooks (types, revoke, locked fault, "
            "foreign UNMAP, deferred release) PASS\n");

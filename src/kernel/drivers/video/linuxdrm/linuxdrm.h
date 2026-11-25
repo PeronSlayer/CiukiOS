@@ -74,7 +74,13 @@ struct linuxdrm_platform {
     void *(*vmap)(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching);
     void (*vunmap)(void *ctx, void *mapping, uint32_t count);
     /* x86 set_pages_array_wc/uc/wb (ttm_pool_apply_caching): 0 or -errno.
-     * NULL: the pages stay write-back (recorded once; doc 4.6). */
+     * NULL: the pages stay write-back (recorded once; doc 4.6). Round 6
+     * (lead decision N7): LINUXDRM_CACHING_KEPT_WB when a write-combining
+     * request leaves the pages write-back because the CPU has no PAT
+     * (never UC- instead); the layer then records them as cached (client
+     * mappings and views follow, no mixed alias) and writes the CPU caches
+     * back before each request while such pages are bound in the AGP
+     * aperture (doc 16.3). */
     int (*set_caching)(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching);
     /* si_meminfo totalram (ttm_global_init sizes TTM's pools from it). */
     linuxdrm_u64 (*ram_bytes)(void *ctx);
@@ -109,12 +115,28 @@ struct linuxdrm_platform {
      * mode provider probes again (doc 13.2). Called inside a layer
      * operation; it must not enter the layer. */
     void (*hotplug)(void *ctx, uint32_t connector_id);
+    /* ---- fx-r300 round 8 (appended, optional; lead decision D24; listed
+     * for fx-gpuplat's review, f7-family-radeon-r300.md 16.2) ----------------
+     * A freeable kernel mapping of device memory, as Linux ioremap_wc/
+     * ioremap_uc and iounmap (arch/x86/mm/ioremap.c __ioremap_caller:
+     * get_vm_area, then free_vm_area): bytes at bus address `bus`, caching
+     * LINUXDRM_CACHING_WC or _UC (a cached request is refused: device memory
+     * is never write-back); *applied the type the mapping got (an existing
+     * alias decides, Linux's memtype rule: WC may become UC, never the
+     * reverse); NULL when refused. iounmap takes the address and bytes
+     * ioremap gave/took. The layer calls them only for a range inside one of
+     * the owner's BARs that the owner neither maps whole (bar_map) nor maps
+     * itself (io_map), thread context, never with interrupts disabled. NULL:
+     * such ranges are refused as before. */
+    void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
+    void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
 #define LINUXDRM_CACHING_CACHED 0
 #define LINUXDRM_CACHING_WC     1
 #define LINUXDRM_CACHING_UC     2
+#define LINUXDRM_CACHING_KEPT_WB 1   /* set_caching's answer: write-combining unavailable, write-back kept (N7) */
 
 /* The AGP bridge as the agpgart port exports it (doc 4.6; the kernel:
  * ciuki_agp_* of src/kernel/include/ciuki/agp.h). The upstream agp_*
@@ -294,6 +316,11 @@ int linuxdrm_bind(const struct linuxdrm_module *, const struct linuxdrm_owner *,
 int linuxdrm_unbind(struct linuxdrm_device *);
 /* The bound device (NULL: none), for the adapter's control_out. */
 struct linuxdrm_device *linuxdrm_bound(void);
+/* Round 6: the device whose module runs now: the one being bound (its
+ * probe, which requests its interrupt and may wait for it, as Linux's
+ * probe does), else the bound one; NULL when neither. For the platform's
+ * interrupt route (linuxdrm/irq_kernel.c): linuxdrm_irq serves this device. */
+struct linuxdrm_device *linuxdrm_active(void);
 /* For the module's probe glue: the drm_device it registered (NULL before). */
 struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *);
 /* The owner's function as Linux's struct device (the probe's &pdev->dev:
@@ -348,6 +375,26 @@ int linuxdrm_call(int (*fn)(void *), void *arg);
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);
 int linuxdrm_quarantined(const struct linuxdrm_device *);
+/* Round 6 (fx-r300 D20; doc 16.7): the owner takes its bound device out of
+ * service, as a display owner does when it lost the hardware (its mapping
+ * revoked, a reset that failed): from then on the module's interrupt
+ * action is never dispatched (interrupt or polled mode, as a
+ * disable_irq_nosync would), and the clients' requests are refused with
+ * -EIO: linuxdrm_open, linuxdrm_ioctl (but DRM_IOCTL_GEM_CLOSE, which still
+ * releases), linuxdrm_map and the faults of existing mappings
+ * (linuxdrm_map_pages), linuxdrm_bo_vmap; linuxdrm_close and
+ * linuxdrm_unmap still release. Unlike the layer's own quarantine (a BUG
+ * or a hung wait, which keeps the module and everything for the boot), the
+ * owner's teardown still runs module code (linuxdrm_call: stopping the
+ * engine, forcing fence completion) and linuxdrm_unbind unloads it. The
+ * owner revokes its clients' mappings itself (the adapter's revoke). Never
+ * enters the module, never sleeps: callable in any context, also from the
+ * owner's interrupt-time loss detection and during a layer operation of
+ * the device (that operation runs to its end). 0; -EINVAL for a device
+ * that is not the bound one or the one being bound; again: 0, the first
+ * reason kept. */
+int linuxdrm_quarantine_by_owner(struct linuxdrm_device *, const char *reason);
+int linuxdrm_owner_lost(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt
@@ -459,6 +506,11 @@ struct linuxdrm_stats {
     /* round 5 (appended): the verifier sync service (linuxdrm_vsync) */
     uint32_t syncs, sync_refused;
     linuxdrm_u64 sync_wait_ns;
+    /* round 6 (appended, N7): write-combining requests left write-back (no
+     * PAT), cache write-backs before requests with such pages AGP-bound */
+    uint32_t caching_kept_wb, agp_coherence_flushes;
+    /* round 6 (appended, D20): owner quarantines, client requests refused by them */
+    uint32_t owner_lost, owner_lost_refusals;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

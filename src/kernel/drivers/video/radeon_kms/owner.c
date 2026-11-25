@@ -328,6 +328,7 @@ static int load_section(void)
         .device = o.host.device, .irq = o.host.irq,
         .bar = {o.host.aperture_base, 0, o.host.register_base},
         .bar_bytes = {o.host.aperture_bytes, 0, o.host.register_bytes},
+        .subsystem_vendor = o.host.subsystem_vendor, .subsystem_device = o.host.subsystem_device,   /* round 8 */
     };
     e = radeon_kms_load(&id, &o.params);
     struct radeon_kms_status st;

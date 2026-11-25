@@ -214,6 +214,7 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .park = h_park, .resume = h_resume, .change_pending = h_change_pending, .now_us = h_now_us,
         .scanout_width = scanout ? fb->width : 0, .scanout_height = scanout ? fb->height : 0,
         .scanout_pitch = scanout ? fb->pitch : 0, .scanout_cpp = scanout ? fb->bpp / 8u : 0,
+        .subsystem_vendor = h->subsystem_vendor, .subsystem_device = h->subsystem_device,   /* round 8 */
     };
 }
 

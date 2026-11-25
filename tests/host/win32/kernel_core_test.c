@@ -1663,6 +1663,13 @@ static void model_key_fill(const char *path, uint32_t size, struct file_image_ke
         .drive = 2, .drive_generation = model_drive_generation, .size = size,
         .parent = (uint32_t)object | 2u, .index = (uint32_t)(object >> 32) & 0xffffu, .first = (uint32_t)(object >> 48) | 2u };
 }
+/* fx-peimage (kernel_paged_test.inc): generated images past the snapshot
+ * bound, opened as paged files of a modelled fdtable.c backing. */
+struct big_image;
+static struct big_image *big_for(const char *path);
+static uint32_t big_file_bytes(const struct big_image *b);
+static void big_open(struct big_image *b, struct ciuki_file *out);
+static bool big_reopen_changed;
 int file_image_key_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
                       struct file_image_key *key)
 {
@@ -1672,6 +1679,7 @@ int file_image_key_as(struct px_node *cwd, const struct security_subject *subjec
     const struct model_key_file *f = model_key_file(path);
     if (f && f->gone) return -ENOENT;
     if (f && f->denied) return -EACCES;
+    if (big_for(path)) { model_key_fill(path, big_file_bytes(big_for(path)), key); return 0; }
     struct ciuki_file file = {0};
     int err = proc_get_file_ops()->open(cwd, path, &file); /* resolution only: not counted as a read */
     if (err) return err;
@@ -1685,6 +1693,16 @@ int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject 
     (void)subject;
     *key = (struct file_image_key){0};
     if (!model_keys) return -EOPNOTSUPP;
+    if (big_for(path)) {
+        const struct model_key_file *f = model_key_file(path);
+        if (f && f->gone) return -ENOENT;
+        if (f && f->denied) return -EACCES;
+        big_open(big_for(path), out);
+        model_key_reads++;
+        model_key_fill(path, big_file_bytes(big_for(path)), key);
+        if (big_reopen_changed) { big_reopen_changed = false; key->write_generation += 1000; }
+        return 0;
+    }
     int err = proc_get_file_ops()->open(cwd, path, out);
     if (err) return err;
     model_key_reads++;
@@ -2142,6 +2160,7 @@ static void test_exe_cache(void)
     w32_image_cache_flush();
     CHECK(!image_cache_valid());
 }
+#include "kernel_paged_test.inc"
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -2444,6 +2463,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_paged_image();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

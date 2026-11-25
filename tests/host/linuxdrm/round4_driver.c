@@ -37,7 +37,7 @@ struct r4_dev {
     unsigned objects, destroyed, moves, memcpy_moves;
 };
 static struct r4_dev *r4;
-struct r4_bo { struct ttm_buffer_object tbo; enum ttm_caching caching; };
+struct r4_bo { struct ttm_buffer_object tbo; enum ttm_caching caching; bool io_cached; };
 
 static struct ttm_tt *r4_tt_create(struct ttm_buffer_object *bo, uint32_t page_flags)
 {
@@ -89,7 +89,11 @@ static int r4_io_mem_reserve(struct ttm_device *bdev, struct ttm_resource *mem)
     if (mem->mem_type != TTM_PL_VRAM) return 0;
     mem->bus.offset = (u64)r4->owner->bar[0] + r4->owner->vram_first + ((u64)mem->start << PAGE_SHIFT);
     mem->bus.is_iomem = true;
-    mem->bus.caching = ttm_write_combined;
+    /* As radeon_ttm.c 288-295 and nouveau_bo.c 1129-1139: VRAM write-combined
+     * (round 6, test only: CIUKIMAP_IOCACHED asks for a cached I/O mapping,
+     * which the layer must refuse). */
+    struct r4_bo *b = mem->bo ? container_of(mem->bo, struct r4_bo, tbo) : NULL;
+    mem->bus.caching = b && b->io_cached ? ttm_cached : ttm_write_combined;
     return 0;
 }
 
@@ -135,10 +139,11 @@ static int create_ioctl(struct drm_device *dev, void *data, struct drm_file *fil
 {
     struct drm_ciukimap_create *a = data;
     u32 domain = a->domain & 0xffu;
-    if (!a->size || a->size > (64u << 20) || domain > CIUKIMAP_VRAM || (a->domain & ~0x1ffu)) return -EINVAL;
+    if (!a->size || a->size > (64u << 20) || domain > CIUKIMAP_VRAM || (a->domain & ~0x3ffu)) return -EINVAL;
     struct r4_bo *bo = kzalloc(sizeof(*bo), GFP_KERNEL);
     if (!bo) return -ENOMEM;
     bo->caching = (a->domain & CIUKIMAP_WC) ? ttm_write_combined : ttm_cached;
+    bo->io_cached = (a->domain & CIUKIMAP_IOCACHED) != 0;
     bo->tbo.base.funcs = &r4_gem_funcs;
     drm_gem_private_object_init(dev, &bo->tbo.base, PAGE_ALIGN(a->size));
     struct ttm_placement pl = placement_of(place_of(domain));

@@ -39,6 +39,10 @@ struct linuxdrm_device {
     struct drm_device *drm;             /* registered by the probe (drm_dev_register) */
     unsigned files;
     int quarantined;
+    /* Round 6 (fx-r300 D20, linuxdrm_quarantine_by_owner): taken out of
+     * service by its owner (lost hardware): no dispatch of its interrupt
+     * action, client requests refused; the owner's own calls still run. */
+    int owner_lost;
     /* The bytes of the last ioctl's argument written back into the call
      * window (upstream drm_ioctl's copy_to_user of out_size bytes), for
      * linuxdrm_ioctl_out; valid for reply_cmd until consumed. */
@@ -141,4 +145,10 @@ void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
 void ldrm_firmware_stats(struct linuxdrm_stats *);
 /* agp.c: the bridge is released at unbind if the module kept it. */
 void ldrm_agp_unbind(void);
+/* Round 6 (N7): mem.c, agp.c. Whether a write-combining request was left
+ * write-back (no PAT); the cache write-back before a client's request while
+ * such pages are AGP-bound, and its count. */
+int ldrm_mem_kept_wb(void);
+void ldrm_agp_coherence(void);
+uint32_t ldrm_agp_coherence_flushes(void);
 #endif

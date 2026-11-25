@@ -97,8 +97,7 @@ int radeon_kms_vram_plan(const struct radeon_kms_vram_in *in, struct radeon_kms_
 int radeon_kms_vram_take(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops,
                          const struct radeon_kms_vram_in *in, uint32_t phys)
 {
-    if (!h || !ops || !in || !ops->claim || !ops->release || !ops->reserve || !ops->map || !ops->revoke)
-        return -KV_EINVAL;
+    if (!h || !ops || !in || !ops->claim || !ops->release || !ops->ioremap || !ops->iounmap) return -KV_EINVAL;
     if (h->held) return -KV_EBUSY;
     if (!phys || (phys & (KV_PAGE - 1u)) || !in->vram || (uint64_t)phys + in->vram > 0x100000000ull) {
         h->reason = "layout";
@@ -114,16 +113,6 @@ int radeon_kms_vram_take(struct radeon_kms_vram_hold *h, const struct radeon_kms
     struct radeon_kms_vram_plan p;
     int e = radeon_kms_vram_plan(&q, &p);
     if (e) { h->plan = p; h->reason = p.refusal; return e; }
-    /* The io window is reserved once per boot (the kernel's virtual window
-     * allocator never frees), at most the aperture's size. */
-    if (!h->io.window) {
-        uint32_t capacity = (uint32_t)page_up(in->vram) < RADEON_KMS_IO_WINDOW ? (uint32_t)page_up(in->vram)
-                                                                                : RADEON_KMS_IO_WINDOW;
-        void *w = ops->reserve(ops->ctx, capacity);
-        if (!w) { h->reason = "window_reserve"; return -KV_ENOMEM; }
-        h->io.window = w;
-        h->io.capacity = capacity;
-    }
     int handle = -1;
     uint32_t generation = 0;
     e = ops->claim(ops->ctx, phys + p.first, phys + p.end, &handle, &generation);
@@ -153,65 +142,42 @@ int radeon_kms_vram_give(struct radeon_kms_vram_hold *h, const struct radeon_kms
     return e < 0 ? e : (e ? -KV_EIO : 0);
 }
 
-/* ---- the module's ioremaps (round 7) ------------------------------------------ */
-static bool page_used(const struct radeon_kms_io *io, uint32_t p) { return io->used[p >> 5] & (1u << (p & 31u)); }
-static void page_mark(struct radeon_kms_io *io, uint32_t first, uint32_t count, bool used)
-{
-    for (uint32_t p = first; p < first + count; p++) {
-        if (used) io->used[p >> 5] |= 1u << (p & 31u);
-        else io->used[p >> 5] &= ~(1u << (p & 31u));
-    }
-}
-
+/* ---- the module's ioremaps (round 7; round 8: the kernel's freeable ioremap) ---- */
 void *radeon_kms_io_map(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops, uint32_t offset,
                         uint32_t bytes, int caching, bool *wc)
 {
     bool ignored;
     if (!wc) wc = &ignored;
     *wc = false;
-    if (!h || !ops || !ops->map || !h->held || !h->io.window || !bytes || (uint64_t)offset + bytes > h->vram ||
+    if (!h || !ops || !ops->ioremap || !ops->iounmap || !h->held || !bytes || (uint64_t)offset + bytes > h->vram ||
         (caching != RADEON_KMS_IO_CACHED && caching != RADEON_KMS_IO_WC && caching != RADEON_KMS_IO_UC)) {
         if (h) h->io.refusals++;
         return 0;
     }
     struct radeon_kms_io *io = &h->io;
     unsigned slot = RADEON_KMS_IO_MAPS;
-    for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) if (!io->maps[i].pages) { slot = i; break; }
-    uint64_t span = page_up((uint64_t)(offset & (KV_PAGE - 1u)) + bytes);
-    uint32_t pages = (uint32_t)(span / KV_PAGE), need = pages + 1u;   /* + an unmapped guard page */
-    uint32_t total = io->capacity / KV_PAGE, first = total, run = 0;
-    for (uint32_t p = 0; slot < RADEON_KMS_IO_MAPS && need <= total && p < total; p++) {
-        if (page_used(io, p)) { run = 0; continue; }
-        if (++run == need) { first = p + 1u - need; break; }
-    }
-    if (first == total) { io->refusals++; return 0; }
-    void *at = (char *)io->window + (uint64_t)first * KV_PAGE;
+    for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) if (!io->maps[i].address) { slot = i; break; }
+    if (slot == RADEON_KMS_IO_MAPS) { io->refusals++; return 0; }
+    uint32_t pages = (uint32_t)(page_up((uint64_t)(offset & (KV_PAGE - 1u)) + bytes) / KV_PAGE) + 1u;   /* + guard */
     /* Never a weaker type than asked: an uncached request stays uncached; a
      * cached or write-combined one is write-combined where the kernel can,
      * else uncached (VRAM is never mapped write-back). */
-    void *v = ops->map(ops->ctx, at, pages * KV_PAGE, h->phys + offset, bytes, caching == RADEON_KMS_IO_UC, wc);
-    if (v != (char *)at + (offset & (KV_PAGE - 1u))) {
-        if (v) ops->revoke(ops->ctx, v, bytes);
-        *wc = false;
-        io->refusals++;
-        return 0;
-    }
+    void *v = ops->ioremap(ops->ctx, h->phys + offset, bytes, caching == RADEON_KMS_IO_UC, wc);
+    if (!v) { *wc = false; io->refusals++; return 0; }
     if (caching == RADEON_KMS_IO_UC && *wc) {   /* an op that ignored `uncached`: refused */
-        ops->revoke(ops->ctx, v, bytes);
+        ops->iounmap(ops->ctx, v, bytes);
         *wc = false;
         io->refusals++;
         return 0;
     }
-    page_mark(io, first, need, true);
-    io->maps[slot].first = first;
-    io->maps[slot].pages = need;
+    io->maps[slot].pages = pages;
     io->maps[slot].address = v;
     io->maps[slot].bytes = bytes;
     io->live++;
     io->total++;
     if (*wc) io->wc++;
     else io->uc++;
-    io->pages_live += need;
+    io->pages_live += pages;
     if (io->pages_live > io->peak_pages) io->peak_pages = io->pages_live;
     return v;
 }
@@ -222,12 +188,12 @@ void radeon_kms_io_unmap(struct radeon_kms_vram_hold *h, const struct radeon_kms
     if (!h || !ops || !address) return;
     struct radeon_kms_io *io = &h->io;
     for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) {
-        if (!io->maps[i].pages || io->maps[i].address != address || io->maps[i].bytes != bytes) continue;
-        ops->revoke(ops->ctx, address, bytes);
-        page_mark(io, io->maps[i].first, io->maps[i].pages, false);
+        if (io->maps[i].address != address || io->maps[i].bytes != bytes) continue;
+        ops->iounmap(ops->ctx, address, bytes);
         io->pages_live -= io->maps[i].pages;
         io->maps[i].pages = 0;
         io->maps[i].address = 0;
+        io->maps[i].bytes = 0;
         io->live--;
         return;
     }

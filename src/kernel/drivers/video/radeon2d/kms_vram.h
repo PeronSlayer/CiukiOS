@@ -27,13 +27,15 @@
  *    window is 120 MiB for every device, core/vmm.c 16-17, and an X800 has
  *    256 MiB), so the CPU mappings are made on demand, as Linux ioremap maps
  *    only what a caller asks for (TTM: ttm_bo_util.c ttm_bo_ioremap,
- *    ttm_kmap_iter_linear_io_init; the PCIE GART table's kmap): the io
- *    window below is one kernel virtual range reserved once per boot, in
- *    which each mapping takes a run of pages plus an unmapped guard page and
- *    gives them back at its iounmap (write-combined where the framebuffer
- *    MTRR covers the range, as radeon_bo_init's arch_phys_wc_add over the
- *    aperture, radeon_object.c 390-400; else uncached; never weaker than
- *    the caller asked).
+ *    ttm_kmap_iter_linear_io_init; the PCIE GART table's kmap). Round 8
+ *    (lead decision D24): each mapping is the kernel's freeable
+ *    device-memory ioremap (core/vmm.c vmm_ioremap, in the vmap region,
+ *    given back at its iounmap), no fixed window any more; write-combined
+ *    as Linux maps the aperture (radeon_bo_init: arch_phys_wc_add over the
+ *    aperture, radeon_object.c 390-400, an MTRR only on a CPU without PAT),
+ *    uncached when asked, never weaker than the caller asked; this file
+ *    keeps the owner's count of live mappings (its claim is released only
+ *    with none).
  *
  * Pure code: the kernel services come through struct radeon_kms_vram_ops
  * (kms_host.c supplies registry_*, vmm_* and mtrr_*), so the host tests run
@@ -46,11 +48,6 @@
 #define RADEON_KMS_VRAM_STOLEN (256u * 1024u)     /* radeon_ttm.c 714-716 */
 #define RADEON_KMS_VRAM_GART_MIB 64u              /* decision D6: radeon_kms_default_params gartsize_mib */
 #define RADEON_KMS_VRAM_BUSY_MAX 16u
-/* Round 7: the kernel virtual space of the module's on-demand ioremaps
- * (decision D24 requested: the largest object the module maps at once,
- * e.g. ttm_bo_move_memcpy of a VRAM object while the CP is stopped). */
-#define RADEON_KMS_IO_WINDOW (32u << 20)
-#define RADEON_KMS_IO_PAGES (RADEON_KMS_IO_WINDOW / 4096u)
 #define RADEON_KMS_IO_MAPS 16u                    /* the layer's LDRM_MAX_IOMAPS */
 /* linuxdrm.h LINUXDRM_CACHING_* (restated: this file includes no layer header) */
 #define RADEON_KMS_IO_CACHED 0
@@ -88,22 +85,17 @@ struct radeon_kms_vram_ops {
     int (*claim)(void *ctx, uint32_t start, uint32_t end, int *handle, uint32_t *generation);
     /* Its release once nothing maps it (else quarantined): 0 or -errno. */
     int (*release)(void *ctx, int handle, uint32_t generation);
-    /* A kernel virtual range of bytes (boot-long), NULL when none is left. */
-    void *(*reserve)(void *ctx, uint32_t bytes);
-    /* Maps [phys, phys + bytes) at window (page aligned, capacity bytes
-     * available there): uncached when `uncached`, else write-combined when
-     * the kernel can (*wc tells which). Returns the address of `phys`, NULL
-     * when refused (nothing mapped). */
-    void *(*map)(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool uncached, bool *wc);
-    void (*revoke)(void *ctx, void *mapped, uint32_t bytes);
+    /* Round 8 (D24): the kernel's freeable ioremap of [phys, phys + bytes):
+     * uncached when `uncached`, else write-combined when the kernel can (*wc
+     * tells which). Returns the address of `phys`, NULL when refused
+     * (nothing mapped); iounmap gives back what ioremap made. */
+    void *(*ioremap)(void *ctx, uint32_t phys, uint32_t bytes, bool uncached, bool *wc);
+    void (*iounmap)(void *ctx, void *mapped, uint32_t bytes);
 };
 
-/* The boot's io window (kernel virtual space, reserved at the first take). */
+/* The module's live ioremaps (round 8: no window; the kernel's vmap region). */
 struct radeon_kms_io {
-    void *window;
-    uint32_t capacity;
-    uint32_t used[RADEON_KMS_IO_PAGES / 32u];
-    struct { uint32_t first, pages; void *address; uint32_t bytes; } maps[RADEON_KMS_IO_MAPS];
+    struct { uint32_t pages; void *address; uint32_t bytes; } maps[RADEON_KMS_IO_MAPS];
     uint32_t live, total, refusals, wc, uc, peak_pages, pages_live;
 };
 
@@ -119,16 +111,15 @@ struct radeon_kms_vram_hold {
 };
 
 /* The heap planned against the live claims and claimed for the module
- * (round 7: nothing is mapped here; the io window is reserved at the first
- * take): 0, or -errno and nothing held. */
+ * (round 7: nothing is mapped here): 0, or -errno and nothing held. */
 int radeon_kms_vram_take(struct radeon_kms_vram_hold *, const struct radeon_kms_vram_ops *,
                          const struct radeon_kms_vram_in *, uint32_t phys);
 /* After the module is gone: its claim released. -EBUSY (nothing released)
  * while an io mapping is still live. */
 int radeon_kms_vram_give(struct radeon_kms_vram_hold *, const struct radeon_kms_vram_ops *);
 /* The module's ioremap of [offset, offset + bytes) of its aperture while the
- * hold exists: a CPU address of `offset`, or NULL (outside the aperture, the
- * window full, the kernel refused the mapping). caching: RADEON_KMS_IO_*. */
+ * hold exists: a CPU address of `offset`, or NULL (outside the aperture, 16
+ * mappings live, the kernel refused the mapping). caching: RADEON_KMS_IO_*. */
 void *radeon_kms_io_map(struct radeon_kms_vram_hold *, const struct radeon_kms_vram_ops *, uint32_t offset,
                         uint32_t bytes, int caching, bool *wc);
 /* Its iounmap: the same address and bytes io_map returned/took. */

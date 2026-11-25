@@ -91,12 +91,10 @@ extern void *gl_test_module_load(const char *name) __attribute__((weak));
 extern void *gl_test_module_symbol(void *module, const char *name) __attribute__((weak));
 extern void gl_test_module_free(void *module) __attribute__((weak));
 extern unsigned gl_test_module_option(char *value, unsigned bytes) __attribute__((weak));
-extern uint64_t gl_test_total_phys(void) __attribute__((weak));
 static void *load(const char *name) { return gl_test_module_load ? gl_test_module_load(name) : 0; }
 static void *symbol(void *m, const char *name) { return gl_test_module_symbol ? gl_test_module_symbol(m, name) : 0; }
 static void unload(void *m) { if (gl_test_module_free) gl_test_module_free(m); }
 static unsigned option(char *value, unsigned bytes) { return gl_test_module_option ? gl_test_module_option(value, bytes) : 0; }
-static uint64_t total_phys(void) { return gl_test_total_phys ? gl_test_total_phys() : 0; }
 #else
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
@@ -118,16 +116,6 @@ static unsigned option(char *value, unsigned bytes) {
         (DWORD (W32API *)(const char *, char *, DWORD))kernel32("GetEnvironmentVariableA");
     DWORD n = get ? get("CIUKI_GL_SOFTWARE", value, bytes) : 0;
     return n && n < bytes ? (unsigned)n : 0;
-}
-/* GlobalMemoryStatus dwTotalPhys (MEMORYSTATUS: dwLength, dwMemoryLoad,
- * dwTotalPhys, ... ; the Windows 98 record kernel32 fills). 0: unknown. */
-static uint64_t total_phys(void) {
-    struct { DWORD length, load, total_phys, avail_phys, total_page, avail_page, total_virt, avail_virt; } m = {0};
-    void (W32API *f)(void *) = (void (W32API *)(void *))kernel32("GlobalMemoryStatus");
-    if (!f) return 0;
-    m.length = sizeof(m);
-    f(&m);
-    return m.total_phys;
 }
 #endif
 
@@ -189,18 +177,9 @@ int gl_module_software_softpipe(void) {
         answer = n == sizeof(want) - 1;
         for (unsigned i = 0; answer && i < n; i++)
             answer = value[i] == want[i];
-        /* Lead decision (fx-gpuplat round 5, gpu-platform-complete.md
-         * 14.7): softpipe only on machines with 256 MB of physical RAM or
-         * more; upstream softpipe commits its texture tile caches per
-         * context (measured: about 57 MiB resident at the first context on
-         * the host twin, 204 MB of heap committed in the i686 PE DLL). A
-         * known total below GL_SOFTPIPE_MIN_PHYS keeps the fixed-function
-         * provider, recorded once. */
-        uint64_t phys = answer ? total_phys() : 0;
-        if (phys && phys < GL_SOFTPIPE_MIN_PHYS) {
-            answer = 0;
-            refusal(GL_MODULE_FAMILY_SOFTPIPE, gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "physical-ram", 0);
-        }
+        /* Owner decision 2026-11-25 14:35 (gpu-platform-complete.md 16.4):
+         * no RAM floor, softpipe is always available, as upstream (the
+         * round-5/6 physical-RAM refusal is gone). */
     }
     return answer;
 }

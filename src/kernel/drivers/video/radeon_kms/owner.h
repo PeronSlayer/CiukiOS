@@ -107,6 +107,9 @@ struct radeon_kms_owner_host {
     /* Round 7 (radeon_kms_platform scanout_*, design 15.5): radeon2d's
      * current scanout at VRAM offset 0; pitch 0: none. */
     unsigned int scanout_width, scanout_height, scanout_pitch, scanout_cpp;
+    /* Round 8 (appended): the function's subsystem IDs for upstream's
+     * AGP-mode quirk list (radeon_kms_identity). 0: none. */
+    unsigned int subsystem_vendor, subsystem_device;
 };
 /* Round 7: a parked claim with no request for this long, or with a mode
  * change waiting, is released by radeon_kms_owner_poll (radeon2d's

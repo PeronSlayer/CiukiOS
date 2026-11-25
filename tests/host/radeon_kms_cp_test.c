@@ -38,7 +38,7 @@
  * unless the board is set to stay busy (GA_BUSY, r300_asic_reset's failure
  * test). The model checks structure (what the CP would fetch and write),
  * not rendering or timing. */
-#define _GNU_SOURCE 1   /* memfd_create (round 7: the model VRAM the io window aliases) */
+#define _GNU_SOURCE 1   /* memfd_create (round 7: the model VRAM the on-demand aperture mappings alias) */
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -464,7 +464,17 @@ static struct {
     int present, acquired, enabled_mode, bound_objects, cant_use_aperture;
     struct { uint32_t pages; int used, bound; uint32_t pg_start; } obj[64];
     unsigned binds, unbinds, flushes;
+    /* round 8: the bridge as a test sets it (0: the i845 AGP 2.0 defaults
+     * below); gatt_dead: binds succeed but the GATT never translates (an
+     * AGP that fails underneath the driver: the CP cannot fetch) */
+    uint32_t mode, aperture_bytes, version_major;
+    uint16_t vendor, device;
+    int gatt_dead;
 } agpb;
+/* round 8: the chip's AGP_STATUS (0: the model's default) and the
+ * function's subsystem IDs given to the module (upstream's quirk list) */
+static uint32_t chip_agp_status;
+static unsigned subsys_vendor, subsys_device;
 static int a_acquire(void *ctx) { (void)ctx; if (agpb.acquired) return -16; agpb.acquired = 1; return 0; }
 static void a_release(void *ctx) { (void)ctx; agpb.acquired = 0; }
 static int a_info(void *ctx, struct linuxdrm_agp_info *i)
@@ -472,10 +482,11 @@ static int a_info(void *ctx, struct linuxdrm_agp_info *i)
     (void)ctx;
     if (!agpb.present) return -19;
     memset(i, 0, sizeof(*i));
-    i->mode = 0x1f000207u;                    /* AGP 2.0 status: 4x/2x/1x, fast writes, 32 requests */
-    i->aperture_base = AGP_APERTURE; i->aperture_bytes = GATT_PAGES * 4096u;
-    i->max_memory_pages = GATT_PAGES; i->vendor = 0x8086; i->device = 0x1a30;   /* an i845 host bridge */
-    i->version_major = 2;
+    i->mode = agpb.mode ? agpb.mode : 0x1f000207u;   /* AGP 2.0 status: 4x/2x/1x, fast writes, 32 requests */
+    i->aperture_base = AGP_APERTURE; i->aperture_bytes = agpb.aperture_bytes ? agpb.aperture_bytes : GATT_PAGES * 4096u;
+    i->max_memory_pages = i->aperture_bytes / 4096u;
+    i->vendor = agpb.vendor ? agpb.vendor : 0x8086; i->device = agpb.vendor ? agpb.device : 0x1a30;   /* an i845 */
+    i->version_major = agpb.version_major ? agpb.version_major : 2;
     i->cant_use_aperture = agpb.cant_use_aperture;
     return 0;
 }
@@ -491,7 +502,7 @@ static int a_bind(void *ctx, uint32_t handle, uint32_t pg_start, const uint32_t 
 {
     (void)ctx;
     if (handle >= 64 || !agpb.obj[handle].used || pg_start + pages > GATT_PAGES) return -22;
-    for (uint32_t i = 0; i < pages; i++) m.gatt[pg_start + i] = bus[i];
+    for (uint32_t i = 0; i < pages; i++) m.gatt[pg_start + i] = agpb.gatt_dead ? 0 : bus[i];
     agpb.obj[handle].bound = 1; agpb.obj[handle].pg_start = pg_start; agpb.binds++;
     return 0;
 }
@@ -619,7 +630,7 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
      * 0x0f5c, read by radeon_agp_init for families up to RV350,
      * radeon_agp.c 254-258): an AGP 2.0 signalling part, 4x/2x/1x, fast
      * writes, 4 GiB, side band, 32 requests. */
-    m.reg[0x0f5c / 4] = bus == RK_BUS_AGP ? 0x1f000237u : 0;
+    m.reg[0x0f5c / 4] = bus == RK_BUS_AGP ? (chip_agp_status ? chip_agp_status : 0x1f000237u) : 0;
     /* PCI configuration space: vendor/device, command (memory, I/O), status
      * with a capability list holding the bus's capability. */
     m.config[0] = 0x02; m.config[1] = 0x10; m.config[2] = (uint8_t)device; m.config[3] = (uint8_t)(device >> 8);
@@ -758,7 +769,8 @@ static int load_with(unsigned device, unsigned bus, int atom, const struct radeo
     model_reset(device, bus, family);
     make_rom(atom);
     struct radeon_kms_identity id = {.device = device, .irq = 11,
-                                     .bar = {APER_BASE, 0xd000, REG_BASE}, .bar_bytes = {VRAM_BYTES, 256, REG_BYTES}};
+                                     .bar = {APER_BASE, 0xd000, REG_BASE}, .bar_bytes = {VRAM_BYTES, 256, REG_BYTES},
+                                     .subsystem_vendor = subsys_vendor, .subsystem_device = subsys_device};
     return radeon_kms_load(&id, p);
 }
 
@@ -1546,10 +1558,13 @@ static void test_agp(void)
     struct radeon_kms_status st;
     memset(&agpb, 0, sizeof(agpb));
     agpb.present = 1;
-    /* radeon.agpmode=-1 (the v6.1.100 default, radeon_drv.c 150): radeon_agp_head_init reads
-     * the bridge (agp_find_bridge, agp_copy_info with the host bridge filled
-     * in), radeon_device_init moves the board to the PCI GART. */
-    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    /* radeon.agpmode=-1 (the v6.1.100 default, radeon_drv.c 150; round 8:
+     * no longer CiukiOS's): radeon_agp_head_init reads the bridge
+     * (agp_find_bridge, agp_copy_info with the host bridge filled in),
+     * radeon_device_init moves the board to the PCI GART. */
+    struct radeon_kms_params linux_default = params();
+    linux_default.agpmode = -1;
+    CHECK(load_with(0x4e48, RK_BUS_AGP, 0, &linux_default) == 0 && rk_status(&s) == 0);
     CHECK(s.agp_head && !(s.flags & 0x00080000u) && (s.flags & 0x00800000u) && s.accel_working);
     CHECK(!agpb.acquired && agpb.binds == 0 && !agpb.enabled_mode);
     unload_and_check();
@@ -1646,11 +1661,174 @@ static void test_agp(void)
     }
     agpb.present = 0;
     agpb.cant_use_aperture = 0;
-    printf("agp (round 7, agpmode as Linux): agpmode -1 (default) -> head from the bridge (i845 host bridge), PCI "
+    printf("agp (round 7, agpmode as Linux): agpmode -1 (Linux's default) -> head from the bridge (i845 host bridge), PCI "
            "GART; agpmode 4 with an aperture the CPU would use -> bridge enabled (mode %#x), the layer refuses the "
            "aperture mapping, upstream falls back to the PCI GART; agpmode 4/8/0 with cant_use_aperture -> AGP GART "
            "(%u modes, %u GATT binds, ring/IB/client object through the GATT; TT->SYSTEM->TT re-bound %u of 3, "
            "fx-gpuplat N8), all released PASS\n", enabled, modes, agp_binds, rebinds);
+}
+
+/* Round 8 (owner decision 2026-11-25 15:32): AGP on by default. The CiukiOS
+ * default radeon.agpmode is 0 (radeon_kms_default_params), the highest mode
+ * the bridge and the chip report as radeon_agp_init picks it (radeon_agp.c
+ * 253-301): families up to RV350 AND the chip's AGP_STATUS (with the v3 bit
+ * forced) with the bridge's status, later families take the bridge's status;
+ * AGP 3.0 -> 8x when offered, else 4x; AGP 2.0 -> 4x, 2x or 1x; the quirk
+ * list (host bridge + chip + subsystem) overrides the default; fast writes
+ * off. A failing AGP ends on the PCI (or PCIE) GART through upstream's own
+ * paths: radeon_agp_init's errors -> radeon_agp_disable in r300_init/
+ * r420_init, and radeon_device_init's retry when acceleration failed on AGP
+ * (radeon_device.c 1443-1453). The seam reports cant_use_aperture as the
+ * CiukiOS bridge does (TT pages through the kernel's linear map). */
+struct agp_case {
+    const char *name;
+    unsigned device;
+    uint32_t bridge_mode, chip_status;
+    unsigned bridge_version;
+    uint16_t host_vendor, host_device;
+    unsigned subsys_vendor, subsys_device;
+    int agpmode;                    /* 0: the default */
+    int rate;
+    uint32_t command;
+};
+static const struct agp_case agp_cases[] = {
+    /* AGP 2.0 i845 (4x/2x/1x), R350 4x/2x/1x: 4x */
+    {"R350, AGP 2.0 4x bridge", 0x4e48, 0x1f000207u, 0, 2, 0, 0, 0, 0, 0, 4, 0x1f000204u},
+    /* AGP 3.0 bridge offering 8x and 4x (status bit 3), R350: 8x */
+    {"R350, AGP 3.0 8x bridge", 0x4e48, 0x1f00021bu, 0, 3, 0x8086, 0x2578, 0, 0, 0, 8, 0x1f00020au},
+    /* AGP 3.0 bridge offering 4x only: 4x (AGPv3 4x is rate bit 0) */
+    {"R350, AGP 3.0 4x-only bridge", 0x4e48, 0x1f000219u, 0, 3, 0x8086, 0x2578, 0, 0, 0, 4, 0x1f000209u},
+    /* the chip limits (RV350 status 2x/1x on a 4x bridge): 2x */
+    {"RV350 2x chip, AGP 2.0 4x bridge", 0x4150, 0x1f000207u, 0x1f000233u, 2, 0, 0, 0, 0, 0, 2, 0x1f000202u},
+    /* a 1x-only bridge: 1x */
+    {"RV350, AGP 2.0 1x-only bridge", 0x4150, 0x1f000201u, 0, 2, 0, 0, 0, 0, 0, 1, 0x1f000201u},
+    /* R420 (after RV350): the bridge's status only, the chip register not read */
+    {"R420, AGP 3.0 8x bridge, chip register 2x", 0x4a49, 0x1f00021bu, 0x1f000233u, 3, 0x8086, 0x2578, 0, 0, 0, 8,
+     0x1f00020au},
+    /* the quirk list: Intel E7505 + RV350 AR 9600XT 1458:4038 "Needs AGPMode 4" (deb #515326) */
+    {"RV350 AR on E7505 (quirk)", 0x4152, 0x1f00021bu, 0, 3, 0x8086, 0x2550, 0x1458, 0x4038, 0, 4, 0x1f000209u},
+    /* another subsystem: no quirk, the bridge's best */
+    {"RV350 AR on E7505 (other board)", 0x4152, 0x1f00021bu, 0, 3, 0x8086, 0x2550, 0x1458, 0x4039, 0, 8, 0x1f00020au},
+    /* explicit rates: 2 on a 4x AGP 2.0 bridge; 4 on an 8x AGP 3.0 bridge; 8 on AGP 2.0 is "Illegal" -> 4 */
+    {"R350 agpmode=2, AGP 2.0", 0x4e48, 0x1f000207u, 0, 2, 0, 0, 0, 0, 2, 2, 0x1f000202u},
+    {"R350 agpmode=4, AGP 3.0 8x", 0x4e48, 0x1f00021bu, 0, 3, 0x8086, 0x2578, 0, 0, 4, 4, 0x1f000209u},
+    {"R350 agpmode=8, AGP 2.0 (illegal)", 0x4e48, 0x1f000207u, 0, 2, 0, 0, 0, 0, 8, 4, 0x1f000204u},
+};
+
+static void agp_bridge(const struct agp_case *c)
+{
+    memset(&agpb, 0, sizeof(agpb));
+    agpb.present = 1;
+    agpb.cant_use_aperture = 1;
+    agpb.mode = c->bridge_mode;
+    agpb.version_major = c->bridge_version;
+    agpb.vendor = c->host_vendor;
+    agpb.device = c->host_device;
+    chip_agp_status = c->chip_status;
+    subsys_vendor = c->subsys_vendor;
+    subsys_device = c->subsys_device;
+}
+
+static void agp_done(void)
+{
+    memset(&agpb, 0, sizeof(agpb));
+    chip_agp_status = 0;
+    subsys_vendor = subsys_device = 0;
+}
+
+static void test_agp_default(void)
+{
+    struct radeon_kms_params p = params();
+    struct radeon_kms_status st;
+    struct rk_status s;
+    unsigned selected = 0, fallbacks = 0;
+    CHECK(p.agpmode == 0 && RADEON_KMS_AGPMODE_DEFAULT == 0);
+    /* Mode selection: every case ends on the AGP GART with acceleration,
+     * the rate and the bridge command as upstream computes them. */
+    for (unsigned k = 0; k < sizeof(agp_cases) / sizeof(agp_cases[0]); k++) {
+        const struct agp_case *c = &agp_cases[k];
+        agp_bridge(c);
+        p = params();
+        if (c->agpmode) p.agpmode = c->agpmode;
+        int r = load_with(c->device, RK_BUS_AGP, 0, &p);
+        CHECK(r == 0 && rk_status(&s) == 0);
+        radeon_kms_status(&st);
+        bool ok = st.accel_working && st.gart == RADEON_KMS_GART_AGP && (int)st.agp_rate == c->rate &&
+                  st.agp_command == c->command && (uint32_t)agpb.enabled_mode == c->command && agpb.acquired &&
+                  s.gtt_start == AGP_APERTURE && s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end && agpb.binds >= 2;
+        if (!ok || verbose)
+            fprintf(stderr, "  agp %s: r %d accel %d gart %u rate %u command %#x bridge %#x (want %d/%#x)\n", c->name, r,
+                    st.accel_working, st.gart, st.agp_rate, st.agp_command, (unsigned)agpb.enabled_mode, c->rate,
+                    c->command);
+        CHECK(ok);
+        selected += ok;
+        unload_and_check();
+        CHECK(!agpb.acquired && agp_live() == 0);
+        agp_done();
+    }
+    /* Fallbacks with the default agpmode 0. (1) No bridge (the seam answers
+     * -ENODEV): radeon_agp_head_init gives no head, radeon_agp_init answers
+     * -ENODEV, r300_init takes the PCI GART. */
+    memset(&agpb, 0, sizeof(agpb));
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    bool f1 = st.accel_working && st.gart == RADEON_KMS_GART_PCI && !s.agp_head && !agpb.enabled_mode && !agpb.acquired;
+    CHECK(f1);
+    unload_and_check();
+    /* (2) The bridge held by another user (a classic DRI1 owner through
+     * ciuki_agp_drm_acquire): agp_backend_acquire NULL, -ENODEV, PCI GART;
+     * the other user's bridge untouched. */
+    agp_bridge(&agp_cases[0]);
+    agpb.acquired = 1;
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    bool f2 = st.accel_working && st.gart == RADEON_KMS_GART_PCI && s.agp_head && agpb.acquired && !agpb.enabled_mode &&
+              agpb.binds == 0;
+    CHECK(f2);
+    agpb.acquired = 0;
+    unload_and_check();
+    agp_done();
+    /* (3) An aperture below 32 MiB ("AGP aperture too small", -EINVAL,
+     * radeon_agp.c 245-251): the bridge released, PCI GART. */
+    agp_bridge(&agp_cases[0]);
+    agpb.aperture_bytes = 16u << 20;
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    bool f3 = st.accel_working && st.gart == RADEON_KMS_GART_PCI && !agpb.acquired && !agpb.enabled_mode;
+    CHECK(f3);
+    unload_and_check();
+    agp_done();
+    /* (4) AGP enabled but failing underneath (the GATT never translates:
+     * the CP cannot fetch its ring): the ring test fails, r300_startup
+     * turns acceleration off and releases the bridge (radeon_agp_fini),
+     * radeon_device_init resets the ASIC, finishes and retries with
+     * radeon_agp_disable: PCI GART, acceleration on, no AGP memory left. */
+    agp_bridge(&agp_cases[0]);
+    agpb.gatt_dead = 1;
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    bool f4 = st.accel_working && st.gart == RADEON_KMS_GART_PCI && agpb.enabled_mode == 0x1f000204 && !agpb.acquired &&
+              agp_live() == 0 && s.ring_gpu >= s.gtt_start && s.gtt_start != AGP_APERTURE;
+    if (!f4)
+        fprintf(stderr, "  agp dead GATT: accel %d gart %u bridge %#x acquired %d live %u\n", st.accel_working, st.gart,
+                (unsigned)agpb.enabled_mode, agpb.acquired, agp_live());
+    CHECK(f4);
+    CHECK(rk_idle() == 0);
+    unload_and_check();
+    agp_done();
+    /* (5) RV410 behind an AGP bridge chip, no host bridge: radeon_agp_disable
+     * forces such a board to the PCIE GART (radeon_asic.c 161-169). */
+    CHECK(load(0x5e4b, RK_BUS_AGP, 1) == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    bool f5 = st.accel_working && st.gart == RADEON_KMS_GART_PCIE && s.gart_pcie;
+    CHECK(f5);
+    unload_and_check();
+    fallbacks = (unsigned)f1 + f2 + f3 + f4 + f5;
+    printf("agp default (round 8, owner decision: agpmode 0): %u of %u mode selections as radeon_agp_init (AGP 2.0 "
+           "4x/2x/1x, AGP 3.0 8x/4x, chip status up to RV350, bridge status for R420, the E7505 quirk and its "
+           "non-match, explicit 2/4/8); %u of 5 fallbacks to the PCI/PCIE GART through upstream's paths (no bridge, "
+           "bridge held by another user, 16 MiB aperture, a dead GATT -> radeon_device_init retry, RV410 -> PCIE) "
+           "PASS\n", selected, (unsigned)(sizeof(agp_cases) / sizeof(agp_cases[0])), fallbacks);
 }
 
 /* The radeon2d handover (owner.c, round 4) with the real module on the model:
@@ -2330,38 +2508,32 @@ static int o_idle_backend(void *c)
     (void)c;
     return m.reg[CP_CSQ_CNTL / 4] || m.reg[MC_FB_LOCATION / 4] != r2d.memory_location ? -5 : 0;
 }
-/* Round 7: the kernel side of kms_vram.c's io window over the model: the
- * window is an inaccessible reservation; a mapping places the model VRAM's
- * pages there (MAP_FIXED aliases of the shared object, phys - APER_BASE),
- * a revoke makes them inaccessible again (a stray access faults, as the
- * kernel's unmapped pages do). */
+/* Round 7: the kernel side of radeon2d's on-demand aperture mappings over
+ * the model: a mapping places the model VRAM's pages at an address the
+ * host picks (shared aliases of the memory object, phys - APER_BASE), the
+ * unmap removes them (a stray access faults, as the kernel's unmapped pages
+ * do). Round 8 (lead decision D24): that is the kernel's freeable ioremap
+ * (core/vmm.c vmm_ioremap through kms_host.c), no reserved io window. */
 static int vram_fd = -1;
-static struct { unsigned reserves, maps, revokes, uncached, wc; size_t live; } vio;
-static void *vram_io_reserve(unsigned bytes)
-{
-    void *w = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (w == MAP_FAILED) return NULL;
-    vio.reserves++;
-    return w;
-}
-static void *vram_io_map(void *window, unsigned capacity, unsigned phys, unsigned bytes, int uncached, int *wc)
+static struct { unsigned maps, revokes, uncached, wc; size_t live; } vio;
+static void *vram_io_map(unsigned phys, unsigned bytes, int uncached, int *wc)
 {
     uint64_t first = (phys & ~4095u) - APER_BASE, span = ((phys & 4095u) + (uint64_t)bytes + 4095u) & ~4095ull;
-    if (phys < APER_BASE || first + span > VRAM_BYTES || span > capacity || ((uintptr_t)window & 4095u)) return NULL;
-    void *v = mmap(window, span, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, vram_fd, (off_t)first);
-    if (v != window) return NULL;
+    if (phys < APER_BASE || first + span > VRAM_BYTES) return NULL;
+    void *v = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_SHARED, vram_fd, (off_t)first);
+    if (v == MAP_FAILED) return NULL;
     vio.maps++;
     vio.live += span;
     if (uncached) vio.uncached++;
     else vio.wc++;
     *wc = !uncached;
-    return (char *)window + (phys & 4095u);
+    return (char *)v + (phys & 4095u);
 }
-static void vram_io_revoke(void *mapped, unsigned bytes)
+static void vram_io_unmap(void *mapped, unsigned bytes)
 {
     uintptr_t at = (uintptr_t)mapped & ~(uintptr_t)4095u;
     size_t span = (((uintptr_t)mapped & 4095u) + bytes + 4095u) & ~(size_t)4095u;
-    mmap((void *)at, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    CHECK(munmap((void *)at, span) == 0);
     vio.revokes++;
     vio.live -= span;
 }
@@ -2380,7 +2552,7 @@ static void test_backend_vram(void)
         .copy_to_user = p_to_user, .services = &services, .vram_hold = 1, .vram_bytes = VRAM_BYTES,
         .scanout_bytes = 8192, .cursor_offset = VRAM_BYTES - 4096, .busy_count = 2,
         .busy_first = {0, VRAM_BYTES - 4096}, .busy_end = {8192, VRAM_BYTES},
-        .io_reserve = vram_io_reserve, .io_map = vram_io_map, .io_revoke = vram_io_revoke};
+        .io_map = vram_io_map, .io_unmap = vram_io_unmap};
     struct rkb_vram v;
     struct rkb_stats bs;
     struct radeon_kms_file *f = NULL;
@@ -2404,8 +2576,7 @@ static void test_backend_vram(void)
      * replaced); the module's aperture is the whole VRAM, mapped on demand */
     CHECK(rkb_reserve() == 0 && radeon_kms_owner_state() == RADEON_KMS_LOADED);
     rkb_vram(&v);
-    CHECK(v.held && v.first == 16384 && v.end == VRAM_BYTES - 4096 && v.window == RADEON_KMS_IO_WINDOW &&
-          v.claims == 1 && v.live == 1 && v.reserves == 1);
+    CHECK(v.held && v.first == 16384 && v.end == VRAM_BYTES - 4096 && v.claims == 1 && v.live == 1);
     CHECK(m.reg[MC_FB_LOCATION / 4] == r2d.memory_location && r2d.quarantines == 0 && saved_2d_intact());
     struct radeon_kms_status st;
     radeon_kms_status(&st);
@@ -2453,13 +2624,14 @@ static void test_backend_vram(void)
     rkb_stats(&bs);
     CHECK(!bs.loaded && !v.held && v.io_live == 0 && vio.live == 0 && v.releases == 1 && v.live == 0 &&
           v.maps == v.revokes);
-    /* a second OPEN reuses the boot's io window; a foreign claim moves the heap */
+    /* a second OPEN maps on demand again (round 8: no io window to reuse);
+     * a foreign claim moves the heap */
     env.busy_count = 3;
     env.busy_first[2] = 1u << 20;
     env.busy_end[2] = 2u << 20;
     CHECK(rkb_reserve() == 0);
     rkb_vram(&v);
-    CHECK(v.held && v.reserves == 1 && vio.reserves == 1 && v.first == (2u << 20) && v.end == VRAM_BYTES - 4096);
+    CHECK(v.held && v.first == (2u << 20) && v.end == VRAM_BYTES - 4096 && v.io_live >= 1 && vio.live > 0);
     rkb_unreserve();
     CHECK(rkb_stop() == 0 && radeon_kms_owner_state() == RADEON_KMS_IDLE);
     rkb_vram(&v);
@@ -2471,7 +2643,8 @@ static void test_backend_vram(void)
            "first OPEN gives the module everything but radeon2d's 16 KiB part and cursor page (no cap) and the whole "
            "64 MiB as its aperture; the PCIE GART table is written through an on-demand WC mapping; a VRAM object "
            "moved to GTT while the CP is stopped is copied through a mapping of only that object (peak %u io pages); "
-           "the last CLOSE ends every mapping, then releases; the io window is the boot's PASS\n", v.io_peak_pages);
+           "the last CLOSE ends every mapping, then releases; a second OPEN maps on demand again (round 8, D24: the "
+           "kernel's freeable ioremap, no io window) PASS\n", v.io_peak_pages);
 }
 
 /* Round 7 (lead decision D23): the crash-safe attempt marker of the
@@ -2781,9 +2954,10 @@ int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
     setvbuf(stdout, NULL, _IONBF, 0);
-    /* Round 7: the model's VRAM is a shared memory object, so the io window
-     * of radeon2d's on-demand aperture mappings (kms_vram.c) maps real
-     * aliases of it, as the kernel maps BAR0 pages (vram_io_map below). */
+    /* Round 7: the model's VRAM is a shared memory object, so radeon2d's
+     * on-demand aperture mappings (kms_vram.c; round 8: the kernel's
+     * freeable ioremap) map real aliases of it, as the kernel maps BAR0
+     * pages (vram_io_map below). */
     vram_fd = memfd_create("radeon-kms-vram", 0);
     if (vram_fd < 0 || ftruncate(vram_fd, VRAM_BYTES)) return 2;
     m.vram = mmap(NULL, VRAM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, vram_fd, 0);
@@ -2823,6 +2997,7 @@ int main(int argc, char **argv)
     test_present();
     test_present_lockup();
     test_agp();
+    test_agp_default();
     test_owner();
     test_owner_round5();
     /* round 6 first: test_backend's lost device keeps the backend's 3D off

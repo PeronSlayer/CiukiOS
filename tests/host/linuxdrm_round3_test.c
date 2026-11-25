@@ -174,9 +174,14 @@ static void p_vunmap(void *c, void *map, uint32_t count)
     vmaps_live--;
 }
 
+/* Round 6 (N7): a CPU without PAT: write-combining requests answer
+ * LINUXDRM_CACHING_KEPT_WB and leave the pages write-back. */
+static int no_pat;
+static unsigned kept_wb_calls;
 static int p_set_caching(void *c, void *virt, uint32_t bus, uint32_t pages, int mode)
 {
     (void)c;
+    if (no_pat && mode == LINUXDRM_CACHING_WC) { kept_wb_calls++; return LINUXDRM_CACHING_KEPT_WB; }
     uint32_t i = (bus - BUS_BASE) / 4096;
     CHECK((unsigned char *)virt == arena + (size_t)i * 4096 && i + pages <= ARENA_PAGES && mode >= 0 && mode <= 2);
     for (uint32_t j = 0; j < pages; j++) caching[i + j] = (signed char)mode;
@@ -207,7 +212,10 @@ static void line_handler(int sig)
 {
     (void)sig;
     irqs_delivered++;
-    if (attached && linuxdrm_irq(dev)) irqs_claimed++;
+    /* Round 6: the platform's chain member enters the active device (the
+     * one being bound during its probe, else the bound one), as
+     * src/kernel/drivers/video/linuxdrm/irq_kernel.c lk_handler does. */
+    if (attached && linuxdrm_irq(linuxdrm_active())) irqs_claimed++;
 }
 
 static void assert_line(unsigned bits)
@@ -319,12 +327,33 @@ static int a_flush(void *c) { (void)c; agp_flushes++; return 0; }
 static const struct linuxdrm_agp agp_seam = { NULL, a_acquire, a_release, a_info, a_enable, a_alloc, a_bind, a_unbind, a_free,
                                               a_flush };
 
+/* fx-r300 round 8 (D24): the platform's freeable device-memory ioremap
+ * (the kernel: core/vmm.c vmm_ioremap), into a host area standing for the
+ * owner's unmapped BAR 1. */
+static unsigned char bar1_area[2 * 4096];
+static struct { linuxdrm_u64 bus; uint32_t bytes; int caching, live; unsigned maps, unmaps; } pio;
+static void *p_ioremap(void *c, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied)
+{
+    (void)c;
+    if (pio.live || (bus & 4095u) + bytes > sizeof(bar1_area)) return NULL;
+    pio.bus = bus; pio.bytes = bytes; pio.caching = caching; pio.live = 1; pio.maps++;
+    *applied = caching;
+    return bar1_area + (bus & 4095u);
+}
+static void p_iounmap(void *c, void *mapping, uint32_t bytes)
+{
+    (void)c;
+    CHECK(pio.live && mapping == bar1_area + (pio.bus & 4095u) && bytes == pio.bytes);
+    pio.live = 0; pio.unmaps++;
+}
+
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
     .dma_alloc_run = p_dma_alloc_run, .dma_free_run = p_dma_free_run, .vmap = p_vmap, .vunmap = p_vunmap,
     .set_caching = p_set_caching, .ram_bytes = p_ram,
     .irq_attach = p_irq_attach, .irq_detach = p_irq_detach, .irq_save = p_irq_save, .irq_restore = p_irq_restore,
     .wake = p_wake, .firmware = p_firmware, .firmware_release = p_firmware_release, .agp = &agp_seam,
+    .ioremap = p_ioremap, .iounmap = p_iounmap,
 };
 
 /* ---- the calling process's memory and the transport (as linuxdrm_test.c) ---- */
@@ -381,6 +410,7 @@ static struct linuxdrm_owner ttm_owner(void)
 {
     struct linuxdrm_owner o = { .size = sizeof(o), .name = "0000:01:00.0", .vendor = 0x1002, .device = 0x5960 };
     o.bar[0] = 0xd0000000u; o.bar_bytes[0] = 8u << 20; o.bar_map[0] = vram_bar;
+    o.bar[1] = 0xd8000000u; o.bar_bytes[1] = 1u << 20;   /* fx-r300 round 8: no bar_map, no io_map */
     o.vram_first = 2u << 20; o.vram_bytes = 1u << 20;
     o.ram_budget = 16u << 20;
     return o;
@@ -429,8 +459,14 @@ static void ttm_tests(void)
            rep.fault_pages);
     RUN(ciuki_r3_ttm_limits, &rep);
     CHECK(rep.coherent_bus < (1u << 24) && low_requests);
+    /* fx-r300 round 8 (D24): BAR 1 (not mapped by the owner, no io_map) went
+     * through the platform's ioremap, only the range asked for, WC then UC,
+     * each given back; a cached request never reached it. */
+    CHECK(pio.maps == 2 && pio.unmaps == 2 && !pio.live && pio.bus == 0xd8000000u + 0x2000u + 0x10u &&
+          pio.bytes == 64 && pio.caching == LINUXDRM_CACHING_UC && bar1_area[0x10] == 0x5a);
     printf("limits: object beyond the 16 MiB page budget -> %d; dma_set_mask 20-bit -EIO; 24-bit coherent "
-           "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs PASS\n",
+           "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs (fx-r300 "
+           "round 8: a BAR the owner does not map through the platform's freeable ioremap, WC/UC, cached refused) PASS\n",
            rep.budget_refusal, rep.coherent_bus);
     RUN(ciuki_r3_ttm_kernel_bo, NULL);
     printf("kernel-owned command memory (round 5, amendment 8): a ttm_bo_type_kernel object has no mmap offset "
@@ -486,6 +522,43 @@ static void agp_tests(void)
            "page %u after TT -> SYSTEM -> TT (twice, contents kept, N8), destroyed while bound without a leaked "
            "agp_memory; user types only, bridge limit, double bind -EINVAL, free unbinds; bridge released at unbind "
            "PASS\n", rep.bound_start, rep.bound_pages, rep.rebind_start);
+}
+
+/* Round 6 (lead decision N7): without PAT the AGP TT pages stay write-back
+ * (the layer records them cached), and while they are bound every client
+ * request first writes the CPU caches back (flush_agp_cache through the
+ * seam); with nothing bound, no write-back. */
+static void agp_wb_tests(void)
+{
+    struct linuxdrm_owner o = ttm_owner();
+    struct linuxdrm_file *f;
+    /* The global write-combined pools of ttm_pool keep pages the earlier
+     * cases made WC (with PAT): emptied first, so this case's pages are
+     * new (a CPU never loses PAT). */
+    (void)linuxdrm_shrink(~0ul);
+    no_pat = 1;
+    unsigned kept0 = kept_wb_calls;
+    CHECK(!linuxdrm_bind(&ciuki_r3_agp_module, &o, &dev));
+    int hold = 1;
+    RUN(ciuki_r3_agp_hold, &hold);
+    CHECK(kept_wb_calls > kept0 && stats().caching_kept_wb >= 1);
+    CHECK(!linuxdrm_open(dev, 78, 0, &f));
+    uint32_t va = ualloc(sizeof(struct drm_version));
+    unsigned flushes = agp_flushes;
+    uint32_t coherence = stats().agp_coherence_flushes;
+    CHECK(!xioctl(f, DRM_IOCTL_VERSION, va));
+    CHECK(agp_flushes == flushes + 1 && stats().agp_coherence_flushes == coherence + 1);
+    hold = 0;
+    RUN(ciuki_r3_agp_hold, &hold);
+    flushes = agp_flushes;
+    CHECK(!xioctl(f, DRM_IOCTL_VERSION, va));
+    CHECK(agp_flushes == flushes);                 /* nothing bound: no write-back */
+    CHECK(!linuxdrm_close(f));
+    unbind();
+    (void)linuxdrm_shrink(~0ul);                   /* its write-back pages leave the WC pools */
+    no_pat = 0;
+    printf("AGP without PAT (N7): the write-combined TT pages stay write-back (recorded cached, never UC-), a client "
+           "request while they are bound writes the CPU caches back first, none once unbound PASS\n");
 }
 
 /* ---- IRQ, vblank, firmware -------------------------------------------------------- */
@@ -573,12 +646,23 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
 }
 
 static void raise_line(void *ctx) { (void)ctx; assert_line(R3_HW_FENCE); }
+static void probe_raise(void) { assert_line(R3_HW_FENCE); }
 
 static void irq_tests(void)
 {
     struct linuxdrm_owner o = irq_owner(11);
     struct linuxdrm_file *f;
+    /* Round 6: an interrupt raised inside the probe, after its
+     * request_irq, is handled there (Linux delivers it at once). */
+    unsigned long long claimed_before = irqs_claimed;
+    ciuki_r3_probe_irq_hook = probe_raise;
+    CHECK(!linuxdrm_active());
     CHECK(!linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev));
+    ciuki_r3_probe_irq_hook = NULL;
+    CHECK(ciuki_r3_probe_handled == 1 && irqs_claimed == claimed_before + 1);
+    CHECK(linuxdrm_active() == dev && linuxdrm_bound() == dev);
+    printf("interrupt during the probe: raised after request_irq, handled before the probe returns "
+           "(linuxdrm_irq serves the device being bound, linuxdrm_active) PASS\n");
     CHECK(attached == 11 && stats().irq_mode == LINUXDRM_IRQ_INTERRUPT);
     CHECK(!linuxdrm_open(dev, 77, 0, &f));
     fence_round(f, "interrupt mode (request_irq on the owner's line, SIGUSR1 as the line)");
@@ -757,6 +841,48 @@ static void irq_bug(void)
            "answered not-mine, the interrupted wait ended by its own timeout, later requests -EIO PASS\n");
 }
 
+/* Round 6 (fx-r300 D20): the owner takes the bound device out of service.
+ * Its interrupt action is no longer dispatched (interrupt and polled), the
+ * clients' requests are refused (GEM_CLOSE, close still release), the
+ * owner's own calls still run and unbind unloads the module. */
+static int owner_call(void *arg) { return *(int *)arg; }
+static void owner_lost_tests(void)
+{
+    for (int polled = 0; polled < 2; polled++) {
+        struct linuxdrm_owner o = irq_owner(polled ? 0 : 11);
+        struct linuxdrm_file *f, *g;
+        CHECK(!linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev));
+        CHECK(!linuxdrm_open(dev, 79, 0, &f));
+        uint32_t seq = emit_fence(f);
+        CHECK(wait_fence(f, DRM_IOCTL_CIUKIR3_WAIT, seq, 5000) > 0);
+        struct linuxdrm_stats s0 = stats();
+        CHECK(linuxdrm_quarantine_by_owner((struct linuxdrm_device *)&o, "foreign") == -EINVAL);
+        CHECK(!linuxdrm_quarantine_by_owner(dev, "test: mapping revoked"));
+        CHECK(!linuxdrm_quarantine_by_owner(dev, "again") && stats().owner_lost == s0.owner_lost + 1);
+        CHECK(linuxdrm_owner_lost(dev) && !linuxdrm_quarantined(dev));
+        unsigned long long claimed = irqs_claimed, handled = stats().interrupts_handled;
+        if (!polled) assert_line(R3_HW_FENCE);           /* the line rises: the action is not entered */
+        else ciuki_r3_hw.status |= R3_HW_FENCE;
+        CHECK(!linuxdrm_poll(dev));                     /* polled progress runs, the polled action does not */
+        CHECK(irqs_claimed == claimed && stats().interrupts_handled == handled);
+        uint32_t a = ualloc(sizeof(struct drm_ciukir3_fence));
+        CHECK(xioctl(f, DRM_IOCTL_CIUKIR3_FENCE, a) == -EIO);
+        CHECK(linuxdrm_open(dev, 80, 0, &g) == -EIO);
+        uint32_t c = ualloc(sizeof(struct drm_gem_close));
+        ((struct drm_gem_close *)uptr(c))->handle = 12345;
+        CHECK(xioctl(f, DRM_IOCTL_GEM_CLOSE, c) == -EINVAL);   /* still dispatched: releases (here: no such handle) */
+        int value = 42;
+        CHECK(linuxdrm_call(owner_call, &value) == 42);       /* the owner's teardown still runs module code */
+        CHECK(stats().owner_lost_refusals >= s0.owner_lost_refusals + 2);
+        CHECK(!linuxdrm_close(f));
+        ciuki_r3_hw.status = 0;
+        unbind();                                       /* unloaded, not retained */
+        CHECK(!attached);
+    }
+    printf("owner quarantine (D20): the interrupt action no longer dispatched (interrupt and polled), requests and "
+           "opens -EIO, GEM_CLOSE and close still release, the owner's linuxdrm_call still runs, unbind unloads PASS\n");
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "main";
@@ -779,7 +905,9 @@ int main(int argc, char **argv)
         refusals();
         ttm_tests();
         agp_tests();
+        agp_wb_tests();
         irq_tests();
+        owner_lost_tests();
         vsync_tests();
         struct linuxdrm_stats s = stats();
         CHECK(s.warns == 0 && s.bugs == 0 && s.hangs == 0);    /* no upstream WARN on any path above */

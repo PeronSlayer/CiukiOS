@@ -28,16 +28,33 @@ def main():
              ROOT / 'src/kernel/include', ROOT / 'tests/host/linuxdrm_kernel_test.c', VIDEO / 'linuxdrm/kernel.c',
              '-o', binary])
         run([binary])
+        # Round 6 (N6): the kernel's firmware hook on a model of the
+        # FIRMWARE folder, with the kernel's own SHA-256.
+        fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'
+        run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/linuxdrm_firmware_kernel_test.c', VIDEO / 'linuxdrm/firmware_kernel.c',
+             ROOT / 'src/kernel/lib/sha256.c', '-o', fw])
+        run([fw])
+        # fx-r300 round 8: the kernel platform's AGP seam over a fake
+        # agpgart port and PCI registry (a second process: the refused
+        # bring-up, the seam's per-boot state).
+        agp = Path(tmp) / 'linuxdrm_agp_kernel_test'
+        run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/linuxdrm_agp_kernel_test.c', VIDEO / 'linuxdrm/agp_kernel.c', '-o', agp])
+        run([agp])
+        run([agp, 'refused'])
         kflags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
-        for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'vmwaresvga/vmwgfx_owner.c',
+        for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
+                       VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',
+                       VIDEO / 'vmwaresvga/vmwgfx_owner.c',
                        VIDEO / 'vmwaresvga/driver.c', VIDEO / 'vmwaresvga/io.c', VIDEO / 'vmwaresvga/ddx.c'):
             run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', source, '-o',
                  Path(tmp) / (source.parent.name + '_' + source.stem + '.o')])
         undefined = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                    check=True).stdout.split()
         assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig' in undefined, undefined
-    print('kernel files of the first whole module (kernel.c, adapter.c, vmwgfx_owner.c, driver.c, io.c, ddx.c) '
-          'build with the kernel flags PASS')
+    print('kernel files of the first whole module (kernel.c, adapter.c, irq_kernel.c, firmware_kernel.c, agp_kernel.c, '
+          'vmwgfx_owner.c, driver.c, io.c, ddx.c) build with the kernel flags PASS')
 
 
 main()

@@ -150,9 +150,6 @@ void gl_test_module_free(void *m) {
     unloads++;
     if (real_path) dlclose(m);
 }
-/* Round 5: GlobalMemoryStatus dwTotalPhys of the machine (0: unknown). */
-static uint64_t phys_bytes;
-uint64_t gl_test_total_phys(void) { return phys_bytes; }
 unsigned gl_test_module_option(char *value, unsigned bytes) {
     if (!option_value) return 0;
     unsigned n = (unsigned)strlen(option_value);
@@ -314,8 +311,6 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "option-other")) scenario_option("softpipe2", 0);
     else if (!strcmp(argv[1], "option-short")) scenario_option("soft", 0);
     else if (!strcmp(argv[1], "option-unset")) scenario_option(0, 0);
-    else if (!strcmp(argv[1], "option-128mb")) { phys_bytes = 128ull << 20; scenario_option("softpipe", 0); assert(records == 1); }
-    else if (!strcmp(argv[1], "option-256mb")) { phys_bytes = 248ull << 20; scenario_option("softpipe", 1); assert(records == 0); }
     else if (!strcmp(argv[1], "real") && argc > 2) scenario_real(argv[2]);
     else if (!strcmp(argv[1], "measure") && argc > 2) scenario_measure(argv[2]);
     else return 2;

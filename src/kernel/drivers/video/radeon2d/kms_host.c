@@ -5,8 +5,8 @@
  * its register window (the whole 64 KiB BAR2, engine.h radeon_register_bytes),
  * the video BIOS shadow, the bus-master bit of its PCI_COMMAND word, and - for
  * each module lifetime - the 3D heap (kms_vram.c) over the kernel's
- * resource registry; round 7: the module's on-demand aperture mappings in
- * one boot-long io window (virtual windows and MTRR). No
+ * resource registry; round 7: the module's on-demand aperture mappings;
+ * round 8 (D24): each one the kernel's freeable ioremap (core/vmm.c). No
  * register is programmed here. The backend lives in the staged
  * radeon_kms_staged.o (scripts/build_kernel.py stage_radeon_kms): until it
  * is linked every reference below is a weak NULL and start does nothing. */
@@ -33,9 +33,10 @@ extern int radeon_kms_backend_stop(void) __attribute__((weak));
 extern void radeon_kms_backend_forget(void) __attribute__((weak));
 extern bool radeon_kms_backend_attempt_retained(void) __attribute__((weak));
 extern int radeon_kms_owner_stop(void) __attribute__((weak));
-/* fx-animfluid round 4 (savage3d_owner.c, vmwaresvga/driver.c use them so). */
+/* fx-animfluid round 4 (savage3d_owner.c, vmwaresvga/driver.c use it so);
+ * round 8: mtrr.c's PAT state (fx-gpuplat round 4). */
 extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
-extern void *vmm_alias_write_combined(void *, uint32_t, uint32_t, uint32_t) __attribute__((weak));
+extern bool mtrr_pat_write_combining(void) __attribute__((weak));
 int radeon_mesa_display_write_byte(unsigned reg, uint8_t value);   /* driver.c */
 
 #define PCI_COMMAND_MASTER 4u
@@ -169,32 +170,34 @@ static int release(void *ctx, int handle, uint32_t generation)
     return e;
 }
 
-static void *reserve(void *ctx, uint32_t bytes) { (void)ctx; return vmm_reserve_mmio(bytes); }
-
-/* One on-demand mapping of the module's (round 7; kms_vram.c io window):
- * write-combined as Linux maps the aperture (radeon_bo_init:
- * arch_io_reserve_memtype_wc + arch_phys_wc_add over the whole aperture,
- * radeon_object.c 390-400) when the framebuffer MTRR covers the range (it
- * grows from the scanout's base: mtrr_framebuffer_extend) and the caller did
- * not ask for uncached, else uncached; in both cases only when no kernel
- * alias of those frames has another memory type. */
-static void *map(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
+/* One on-demand mapping of the module's (round 7; round 8, lead decision
+ * D24: the kernel's freeable ioremap, no fixed window): write-combined as
+ * Linux maps the aperture (radeon_bo_init: arch_io_reserve_memtype_wc +
+ * arch_phys_wc_add over the whole aperture, radeon_object.c 390-400) unless
+ * the caller asked for uncached. Linux's arch_phys_wc_add adds an MTRR only
+ * when the CPU has no PAT (arch/x86/kernel/cpu/mtrr/mtrr.c: "if
+ * (pat_enabled() || !mtrr_enabled()) return 0"); so here: without PAT the
+ * framebuffer MTRR grows from the scanout's base over the range
+ * (mtrr_framebuffer_extend), with PAT vmm_ioremap uses PAT WC. vmm_ioremap
+ * keeps the type every existing kernel alias of the frames has (fbdev's
+ * scanout alias included): never a mixed alias. */
+static void *io_remap(void *ctx, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
 {
     (void)ctx;
     *wc = false;
-    if (!uncached && mtrr_framebuffer_extend && vmm_alias_write_combined &&
-        mtrr_framebuffer_extend(k.fb_phys, phys + bytes - k.fb_phys) && vmm_cache_alias_ok(phys, bytes, 0)) {
-        void *v = vmm_alias_write_combined(window, capacity, phys, bytes);
-        if (v) { *wc = true; return v; }
-    }
-    if (!vmm_cache_alias_ok(phys, bytes, PTE_PCD | PTE_PWT)) return 0;
-    return vmm_replace_mmio(window, capacity, phys, bytes);
+    bool pat = mtrr_pat_write_combining && mtrr_pat_write_combining();
+    if (!uncached && !pat && mtrr_framebuffer_extend && phys >= k.fb_phys)
+        (void)mtrr_framebuffer_extend(k.fb_phys, phys + bytes - k.fb_phys);
+    int applied = VMM_CACHE_UC;
+    void *v = vmm_ioremap(phys, bytes, uncached ? VMM_CACHE_UC : VMM_CACHE_WC, &applied);
+    *wc = v && applied == VMM_CACHE_WC;
+    return v;
 }
 
-static void revoke(void *ctx, void *mapped, uint32_t bytes) { (void)ctx; vmm_revoke_mmio(mapped, bytes); }
+static void io_unremap(void *ctx, void *mapped, uint32_t bytes) { (void)ctx; vmm_iounmap(mapped, bytes); }
 
 static const struct radeon_kms_vram_ops vram_ops = {
-    .ctx = NULL, .busy = busy, .claim = claim, .release = release, .reserve = reserve, .map = map, .revoke = revoke,
+    .ctx = NULL, .busy = busy, .claim = claim, .release = release, .ioremap = io_remap, .iounmap = io_unremap,
 };
 
 /* ---- the backend's VRAM hooks (kms_owner.h vram_hold/vram_release) ---------- */
@@ -222,8 +225,8 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
     int e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
     const struct radeon_kms_vram_plan *p = &k.hold.plan;
     klog("[3d] radeon-kms vram result=%d reason=%s vram=%u reserved=%u heap=%u-%u back=%u depth=%u rest=%u "
-         "statics=%u io_window=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end, p->back,
-         p->depth, p->rest, p->statics, k.hold.io.capacity);
+         "statics=%u io_maps=%u io_peak_pages=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end,
+         p->back, p->depth, p->rest, p->statics, k.hold.io.live, k.hold.io.peak_pages);
     if (e) { k.refusals++; k.reason = k.hold.reason; return e; }
     k.holds++;
     k.reason = "held";
@@ -306,7 +309,8 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
         .irq = pci->irq_line, .aperture_base = bar0, .register_base = pci->bar[2] & ~15u,
         .register_window = registers, .register_bytes = register_bytes, .config = config, .rom = rom,
         .rom_release = rom_release, .write8 = write8, .services = linuxdrm_kernel_platform(),
-        .vram_hold = vram_hold, .vram_release = vram_release, .marker = marker};
+        .vram_hold = vram_hold, .vram_release = vram_release, .marker = marker,
+        .subsystem_vendor = pci->sub_vendor, .subsystem_device = pci->sub_device};   /* round 8: AGP quirks */
     radeon_kms_backend_configure(&host);
 }
 
@@ -345,7 +349,7 @@ void radeon_kms_host_forget(void)
 void radeon_kms_host_get_stats(struct radeon_kms_host_stats *out)
 {
     *out = (struct radeon_kms_host_stats){.started = k.started, .held = k.hold.held, .reason = k.reason,
-        .heap_first = k.hold.plan.first, .heap_end = k.hold.plan.end, .io_window = k.hold.io.capacity,
+        .heap_first = k.hold.plan.first, .heap_end = k.hold.plan.end,
         .io_live = k.hold.io.live, .io_total = k.hold.io.total, .io_wc = k.hold.io.wc, .io_refusals = k.hold.io.refusals,
         .io_peak_pages = k.hold.io.peak_pages, .holds = k.holds, .refusals = k.refusals};
 }

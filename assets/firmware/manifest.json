@@ -21,13 +21,13 @@
     },
     {
       "source": "radeon-r300/R300_cp.bin",
-      "path": "/System/firmware/R300_cp.bin",
+      "path": "/System/firmware/radeon/R300_cp.bin",
       "size": 2048,
       "sha256": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5"
     },
     {
       "source": "radeon-r300/R420_cp.bin",
-      "path": "/System/firmware/R420_cp.bin",
+      "path": "/System/firmware/radeon/R420_cp.bin",
       "size": 2048,
       "sha256": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"
     },
@@ -75,7 +75,7 @@
       "pinned_copy": "third_party/linux-firmware/radeon (UPSTREAM.json, SHA256SUMS; fx-r300 round 1), byte-identical",
       "whence": "WHENCE is the radeon section of the linux-firmware WHENCE (third_party/linux-firmware/radeon/WHENCE.radeon, unchanged); the WHENCE of commit 2b2c1f39 (sha256 e0c8571480d54e0ab6a9b3f3f960586bb951c392630356c0b3f0ca61b871c657) lists both files in that MIT section",
       "license": "MIT; Copyright 2007-2009 Advanced Micro Devices, Inc. (LICENSE = third_party/linux-firmware/radeon/COPYING.MIT)",
-      "loaded_by": "Linux v6.1.100 drivers/gpu/drm/radeon/r100.c r100_cp_init_microcode: radeon/R300_cp.bin for CHIP_R300/R350/RV350/RV380, radeon/R420_cp.bin for CHIP_R420/R423/RV410, through the shared layer request_firmware (flat name in the FIRMWARE folder, gpu-platform-complete.md N6)",
+      "loaded_by": "Linux v6.1.100 drivers/gpu/drm/radeon/r100.c r100_cp_init_microcode: radeon/R300_cp.bin for CHIP_R300/R350/RV350/RV380, radeon/R420_cp.bin for CHIP_R420/R423/RV410, through the shared layer request_firmware and the kernel's firmware hook: the Linux name below the FIRMWARE folder (/System/firmware/radeon/R300_cp.bin), checked against the folder's manifest.txt (lead decision N6, gpu-platform-complete.md 16.2)",
       "lane": "fx-r300 round 5 (directive item 3)"
     }
   }

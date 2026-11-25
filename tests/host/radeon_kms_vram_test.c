@@ -127,15 +127,15 @@ static void refusals(void)
            "PASS\n", big);
 }
 
-/* ---- take/give and the io window over fake kernel ops ------------------------------ */
+/* ---- take/give and the module's ioremaps over fake kernel ops ------------------------- */
 static struct {
-    unsigned reserves, claims, releases, maps, revokes, live, busy_calls;
-    int fail_claim, fail_map, map_elsewhere, release_error, truncated, no_wc, ignore_uncached;
-    uint32_t claim_start, claim_end, map_phys, map_bytes, reserve_bytes;
-    char *map_at;
+    unsigned claims, releases, maps, unmaps, live, busy_calls;
+    int fail_claim, fail_map, release_error, truncated, no_wc, ignore_uncached;
+    uint32_t claim_start, claim_end, map_phys, map_bytes;
     bool last_uncached;
+    uintptr_t next;                                  /* the fake kernel's next free address */
+    struct { void *at; uint32_t bytes; } maps_live[32];
 } f;
-static unsigned char io_space[RADEON_KMS_IO_WINDOW / 4096] __attribute__((aligned(4096)));   /* a token address space */
 static unsigned o_busy(void *c, uint32_t phys, uint32_t vram, struct radeon_kms_vram_busy *out, unsigned max)
 {
     (void)c; (void)phys; (void)vram;
@@ -155,22 +155,37 @@ static int o_claim(void *c, uint32_t start, uint32_t end, int *h, uint32_t *g)
 static int o_release(void *c, int h, uint32_t g)
 {
     (void)c;
-    CHECK(h == 7 && g == 42 && f.live == 1 && f.maps == f.revokes);   /* never released while mapped */
+    CHECK(h == 7 && g == 42 && f.live == 1 && f.maps == f.unmaps);   /* never released while mapped */
     f.releases++; f.live--;
     return f.release_error;
 }
-static void *o_reserve(void *c, uint32_t bytes) { (void)c; f.reserves++; f.reserve_bytes = bytes; return io_space; }
-static void *o_map(void *c, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
+/* Round 8 (D24): the kernel's freeable ioremap, faked: a token address per
+ * mapping (never dereferenced here), page runs plus a guard page, the
+ * sub-page offset kept, every live mapping remembered for its iounmap. */
+#define FAKE_IO_BASE 0x40000000u
+static void *o_ioremap(void *c, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
 {
     (void)c;
     if (f.fail_map) return NULL;
-    CHECK((uint64_t)(phys & 4095u) + bytes <= capacity && !((uintptr_t)window & 4095u));
-    f.maps++; f.map_phys = phys; f.map_bytes = bytes; f.map_at = window; f.last_uncached = uncached;
+    uintptr_t at = FAKE_IO_BASE + f.next;
+    f.next += ((phys & 4095u) + (uintptr_t)bytes + 4095u) / 4096u * 4096u + 4096u;
+    f.maps++; f.map_phys = phys; f.map_bytes = bytes; f.last_uncached = uncached;
     *wc = (!uncached || f.ignore_uncached) && !f.no_wc;
-    return (char *)window + (phys & 4095u) + (f.map_elsewhere ? 4096 : 0);
+    void *v = (void *)(at + (phys & 4095u));
+    for (unsigned i = 0; i < 32; i++)
+        if (!f.maps_live[i].at) { f.maps_live[i].at = v; f.maps_live[i].bytes = bytes; break; }
+    return v;
 }
-static void o_revoke(void *c, void *mapped, uint32_t bytes) { (void)c; (void)mapped; (void)bytes; f.revokes++; }
-static const struct radeon_kms_vram_ops ops = {NULL, o_busy, o_claim, o_release, o_reserve, o_map, o_revoke};
+static void o_iounmap(void *c, void *mapped, uint32_t bytes)
+{
+    (void)c;
+    unsigned found = 0;
+    for (unsigned i = 0; i < 32; i++)
+        if (f.maps_live[i].at == mapped && f.maps_live[i].bytes == bytes) { f.maps_live[i].at = NULL; found++; break; }
+    CHECK(found == 1);
+    f.unmaps++;
+}
+static const struct radeon_kms_vram_ops ops = {NULL, o_busy, o_claim, o_release, o_ioremap, o_iounmap};
 
 static void hold(void)
 {
@@ -179,16 +194,14 @@ static void hold(void)
     struct radeon_kms_vram_in in = {.vram = 64 * MIB, .scanout = 3 * MIB, .cursor = 64 * MIB - 4096, .width = 1024,
                                     .height = 768, .pitch = 4096, .cpp = 4};
     CHECK(radeon_kms_vram_take(&h, &ops, &in, phys) == 0 && h.held && h.vram == 64 * MIB);
-    CHECK(f.reserves == 1 && h.io.window == io_space && h.io.capacity == RADEON_KMS_IO_WINDOW &&
-          f.reserve_bytes == RADEON_KMS_IO_WINDOW && f.maps == 0);   /* round 7: nothing mapped at take */
+    CHECK(f.maps == 0);   /* round 7: nothing mapped at take; round 8: nothing reserved either */
     CHECK(f.claim_start == phys + h.plan.first && f.claim_end == phys + h.plan.end && h.plan.first == 6 * MIB &&
           h.plan.end == 64 * MIB - 4096);
     CHECK(radeon_kms_vram_take(&h, &ops, &in, phys) == -16);                  /* one hold at a time */
     CHECK(radeon_kms_vram_give(&h, &ops) == 0 && !h.held && f.releases == 1 && f.live == 0);
     CHECK(radeon_kms_vram_give(&h, &ops) == 0 && f.releases == 1);            /* idempotent */
-    /* the io window is the boot's: a second hold reuses it */
     in.scanout = 10 * MIB;
-    CHECK(radeon_kms_vram_take(&h, &ops, &in, phys) == 0 && f.reserves == 1 && h.plan.first == 10 * MIB);
+    CHECK(radeon_kms_vram_take(&h, &ops, &in, phys) == 0 && h.plan.first == 10 * MIB);
     CHECK(radeon_kms_vram_give(&h, &ops) == 0);
     in.scanout = 3 * MIB;
     /* refusals leave nothing held */
@@ -203,23 +216,19 @@ static void hold(void)
     f.release_error = -5;
     CHECK(radeon_kms_vram_give(&h, &ops) == -5 && !h.held && !strcmp(h.reason, "release"));
     f.release_error = 0;
-    /* a small board: the io window is no larger than its VRAM */
-    struct radeon_kms_vram_hold small = {.handle = -1};
-    in.vram = 16 * MIB;
-    in.cursor = 16 * MIB - 4096;
-    in.scanout = 1 * MIB;
-    in.width = 640; in.height = 480; in.pitch = 2560;
-    f.busy_calls = 0;
-    CHECK(radeon_kms_vram_take(&small, &ops, &in, phys) == 0 && small.io.capacity == 16 * MIB);
-    CHECK(radeon_kms_vram_give(&small, &ops) == 0);
-    printf("hold: io window reserved once per boot (32 MiB, at most the VRAM), claim only (nothing mapped at "
-           "take), give releases, one hold at a time; claim/inventory refusals leave nothing held PASS\n");
+    /* ops without the kernel's ioremap: refused before anything is claimed */
+    const struct radeon_kms_vram_ops no_io = {NULL, o_busy, o_claim, o_release, NULL, NULL};
+    unsigned claims = f.claims;
+    CHECK(radeon_kms_vram_take(&h, &no_io, &in, phys) == -22 && !h.held && f.claims == claims);
+    printf("hold: claim only (nothing mapped or reserved at take: round 8, no io window), give releases, one hold at "
+           "a time; claim/inventory refusals and ops without ioremap leave nothing held PASS\n");
 }
 
-/* The module's ioremaps (round 7): page runs plus a guard page, the
- * address of the requested byte, WC unless uncached was asked, refusals
- * outside the aperture or when the window is full, give refused while
- * mapped. */
+/* The module's ioremaps (round 7; round 8, lead decision D24: each one the
+ * kernel's freeable ioremap, no fixed window): the address of the requested
+ * byte, WC unless uncached was asked, an object of any size the kernel
+ * maps, refusals outside the aperture / for a weaker type / by the kernel,
+ * 16 live mappings at most, give refused while mapped. */
 static void io(void)
 {
     const uint32_t phys = 0xd0000000u;
@@ -232,39 +241,36 @@ static void io(void)
     CHECK(radeon_kms_vram_take(&h, &ops, &in, phys) == 0);
     /* the PCIE GART table (64 KiB at the heap's start), write-combined */
     char *a = radeon_kms_io_map(&h, &ops, h.plan.first, 64 * KIB, RADEON_KMS_IO_WC, &wc);
-    CHECK(a == (char *)io_space && wc && f.map_phys == phys + h.plan.first && f.map_bytes == 64 * KIB &&
+    CHECK(a == (char *)(uintptr_t)FAKE_IO_BASE && wc && f.map_phys == phys + h.plan.first && f.map_bytes == 64 * KIB &&
           !f.last_uncached && h.io.live == 1 && h.io.pages_live == 17);
-    /* an unaligned range: the address of its first byte, its pages after the guard */
+    /* an unaligned range: the address of its first byte, uncached as asked */
     char *b = radeon_kms_io_map(&h, &ops, 40 * MIB + 100, 8192, RADEON_KMS_IO_UC, &wc);
-    CHECK(b == (char *)io_space + 17 * 4096 + 100 && !wc && f.last_uncached && h.io.pages_live == 17 + 4);
-    /* an object of the heap's whole remaining size would not fit the window: refused */
-    CHECK(radeon_kms_io_map(&h, &ops, 8 * MIB, 40 * MIB, RADEON_KMS_IO_WC, &wc) == NULL && h.io.refusals == 2);
-    /* outside the aperture: refused */
-    CHECK(radeon_kms_io_map(&h, &ops, 64 * MIB - 4096, 8192, RADEON_KMS_IO_WC, &wc) == NULL && h.io.refusals == 3);
-    /* an op that maps write-combined although uncached was asked: refused, revoked */
-    unsigned rev = f.revokes;
+    CHECK(b == (char *)(uintptr_t)(FAKE_IO_BASE + 17 * 4096 + 100) && !wc && f.last_uncached &&
+          h.io.pages_live == 17 + 4);
+    /* round 8: a 40 MiB object maps (no 32 MiB window any more), and goes */
+    char *big = radeon_kms_io_map(&h, &ops, 8 * MIB, 40 * MIB, RADEON_KMS_IO_WC, &wc);
+    CHECK(big && wc && h.io.live == 3 && h.io.pages_live == 21 + 10241 && h.io.peak_pages == 21 + 10241);
+    radeon_kms_io_unmap(&h, &ops, big, 40 * MIB);
+    CHECK(h.io.live == 2 && h.io.pages_live == 21 && f.unmaps == 1);
+    /* outside the aperture: refused, the kernel never asked */
+    unsigned maps = f.maps;
+    CHECK(radeon_kms_io_map(&h, &ops, 64 * MIB - 4096, 8192, RADEON_KMS_IO_WC, &wc) == NULL && h.io.refusals == 2 &&
+          f.maps == maps);   /* the first refusal was the map before the hold */
+    /* an op that maps write-combined although uncached was asked: refused, unmapped */
     f.ignore_uncached = 1;
-    CHECK(radeon_kms_io_map(&h, &ops, 12 * MIB, 4096, RADEON_KMS_IO_UC, &wc) == NULL && f.revokes == rev + 1);
+    CHECK(radeon_kms_io_map(&h, &ops, 12 * MIB, 4096, RADEON_KMS_IO_UC, &wc) == NULL && f.unmaps == 2 &&
+          h.io.refusals == 3);
     f.ignore_uncached = 0;
-    /* a mapping the op placed elsewhere: refused, revoked */
-    f.map_elsewhere = 1;
-    CHECK(radeon_kms_io_map(&h, &ops, 12 * MIB, 4096, RADEON_KMS_IO_WC, &wc) == NULL && f.revokes == rev + 2);
-    f.map_elsewhere = 0;
-    f.maps -= 2;   /* the two refused mappings were revoked */
-    f.revokes -= 2;
-    /* an object of 8180 pages (+ its guard) while the first two live (21
-     * pages): refused (window full), then it fits once they are gone */
-    const uint32_t big = (RADEON_KMS_IO_PAGES - 12u) * 4096u;
-    CHECK(radeon_kms_io_map(&h, &ops, 8 * MIB, big, RADEON_KMS_IO_WC, &wc) == NULL);
+    /* the kernel refuses (vmap region full, a conflicting alias): refused */
+    f.fail_map = 1;
+    CHECK(radeon_kms_io_map(&h, &ops, 12 * MIB, 4096, RADEON_KMS_IO_WC, &wc) == NULL && h.io.refusals == 4);
+    f.fail_map = 0;
     /* give refused while mapped */
     CHECK(radeon_kms_vram_give(&h, &ops) == -16 && h.held && !strcmp(h.reason, "io_live"));
     radeon_kms_io_unmap(&h, &ops, a, 64 * KIB);
     radeon_kms_io_unmap(&h, &ops, b, 8192);
     radeon_kms_io_unmap(&h, &ops, b, 8192);   /* a second unmap of the same mapping: nothing */
-    CHECK(h.io.live == 0 && h.io.pages_live == 0 && f.revokes == 2);
-    char *c = radeon_kms_io_map(&h, &ops, 8 * MIB, big, RADEON_KMS_IO_WC, &wc);
-    CHECK(c == (char *)io_space && h.io.peak_pages == RADEON_KMS_IO_PAGES - 11u);
-    radeon_kms_io_unmap(&h, &ops, c, big);
+    CHECK(h.io.live == 0 && h.io.pages_live == 0 && f.unmaps == 4);
     /* the slot table: 16 live mappings at most (the layer's LDRM_MAX_IOMAPS) */
     void *many[17];
     unsigned mapped = 0;
@@ -274,12 +280,12 @@ static void io(void)
     }
     CHECK(mapped == RADEON_KMS_IO_MAPS && !many[16]);
     for (unsigned i = 0; i < 16; i++) radeon_kms_io_unmap(&h, &ops, many[i], 4096);
-    CHECK(h.io.live == 0 && radeon_kms_vram_give(&h, &ops) == 0 && f.live == 0);
+    CHECK(h.io.live == 0 && f.maps == f.unmaps && radeon_kms_vram_give(&h, &ops) == 0 && f.live == 0);
     CHECK(radeon_kms_io_map(&h, &ops, 8 * MIB, 4096, RADEON_KMS_IO_WC, &wc) == NULL);   /* no hold any more */
-    printf("io window: the PCIE GART table WC at the window's start, an unaligned UC range after its guard page, "
-           "refusals outside the aperture / for a too-large object / for a type weaker than asked / a misplaced "
-           "mapping, give refused while mapped, 16 live mappings at most, everything back after unmap (peak %u "
-           "pages) PASS\n", h.io.peak_pages);
+    printf("io maps (round 8: the kernel's freeable ioremap, no window): the PCIE GART table WC, an unaligned UC "
+           "range, a 40 MiB object mapped and given back, refusals outside the aperture / for a type weaker than "
+           "asked / by the kernel, give refused while mapped, 16 live mappings at most, everything back after unmap "
+           "(peak %u pages) PASS\n", h.io.peak_pages);
 }
 
 int main(void)

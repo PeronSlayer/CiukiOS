@@ -25,8 +25,9 @@ struct rkb_env {
     const struct linuxdrm_platform *services;
     /* round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops, the
      * live claims below. Round 7: the module's on-demand aperture mappings
-     * go through the test's io_reserve/io_map/io_revoke (aliases of the
-     * model's VRAM in the io window, radeon_kms_cp_test.c). */
+     * go through the test's io_map/io_unmap (aliases of the model's VRAM,
+     * radeon_kms_cp_test.c); round 8 (D24): the kernel's freeable ioremap,
+     * no io window. */
     int vram_hold, fail_claim, fail_map;
     unsigned vram_bytes, scanout_bytes, cursor_offset, busy_count;
     unsigned busy_first[4], busy_end[4];
@@ -35,13 +36,12 @@ struct rkb_env {
     /* round 7 (D23): the attempt marker (NULL: none) */
     int (*marker)(void *ctx, int clear, int *previous);
     unsigned long long (*now_us)(void *ctx);
-    void *(*io_reserve)(unsigned bytes);
-    void *(*io_map)(void *window, unsigned capacity, unsigned phys, unsigned bytes, int uncached, int *wc);
-    void (*io_revoke)(void *mapped, unsigned bytes);
+    void *(*io_map)(unsigned phys, unsigned bytes, int uncached, int *wc);
+    void (*io_unmap)(void *mapped, unsigned bytes);
 };
 struct rkb_vram {
     int held;
-    unsigned first, end, window, reserves, claims, releases, maps, revokes, live;
+    unsigned first, end, claims, releases, maps, revokes, live;
     unsigned io_live, io_total, io_wc, io_refusals, io_peak_pages;
     const char *reason;
 };

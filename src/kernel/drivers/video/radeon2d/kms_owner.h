@@ -109,6 +109,9 @@ struct radeon_kms_backend_host {
      * (clear true) after the clean unload or a bounded refusal. NULL: no
      * marker (the host tests of earlier rounds). */
     int (*marker)(void *ctx, bool clear, bool *previous);
+    /* Round 8 (appended): the function's subsystem IDs (pci_func sub_vendor,
+     * sub_device), for upstream's AGP-mode quirk list (radeon_agp.c 275-286). */
+    unsigned int subsystem_vendor, subsystem_device;
 };
 
 /* After radeon2d's activation of a start: replaces the previous start's

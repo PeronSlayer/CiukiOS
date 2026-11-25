@@ -333,6 +333,27 @@ bool w32_image_entry_mapped(const void *vfs, const void *volume, uint32_t parent
  * evict its write generation to the change floor (serial 0: none needed). */
 int file_image_key_watch(const struct file_image_key *, uint64_t *serial);
 void file_image_key_unwatch(const struct file_image_key *, uint64_t serial);
+/* fx-peimage (fdtable.c): a keyed open of a PE whose loader view exceeds
+ * CIUKI_ELF_BYTES_MAX returns a paged file: its read serves the loader view
+ * from the file on demand, through a backing the image section keeps. The
+ * backing is held by that file, each image cache reference and each mapped
+ * view; while held, the file is in use (writes and deletion refused, rename
+ * allowed, as for a mapped image). Unheld, it detaches and retains nothing.
+ * Reads: -ENXIO when the medium or volume is gone, -EIO on a read error. */
+struct file_image_backing;
+struct file_image_backing *file_image_backing_of(const struct ciuki_file *);
+int file_image_backing_read(struct file_image_backing *, uint32_t offset, void *dst, uint32_t bytes);
+void file_image_backing_get(struct file_image_backing *);
+void file_image_backing_put(struct file_image_backing *);
+int file_image_backing_hold(struct file_image_backing *);
+void file_image_backing_unhold(struct file_image_backing *);
+bool file_image_backing_attached(const struct file_image_backing *);
+uint32_t file_image_backing_bytes(const struct file_image_backing *);
+/* Move the attachment of fresh (a paged file of the same version, opened
+ * now) to a detached backing, with one hold for the caller. */
+int file_image_backing_adopt(struct file_image_backing *, const struct ciuki_file *fresh);
+/* The FAT file at this location is held by a paged image (posixpath.c). */
+bool file_image_backing_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first);
 /* The process's retained subject; NULL (denied) when it has none. Only a
  * standalone harness without proc/security.c attributes to PX_KERNEL. */
 const struct security_subject *px_process_subject(const struct process *);

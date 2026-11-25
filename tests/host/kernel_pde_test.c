@@ -56,6 +56,11 @@ bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
 /* Two memory types inside the 4 MiB block at `split`, when nonzero. */
 #define LARGE_PAGE_TEST 0x400000u
 static uint32_t mtrr_split;
+/* fx-r300 round 8: the framebuffer's write-combining MTRR range (mtrr.c
+ * mtrr_framebuffer_covers), as a test sets it; 0 bytes: none. */
+static uint32_t fbwc_base, fbwc_bytes;
+bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes)
+{ return fbwc_bytes && phys >= fbwc_base && (uint64_t)phys + bytes <= (uint64_t)fbwc_base + fbwc_bytes; }
 bool mtrr_range_uniform(uint32_t base, uint32_t size)
 { return !mtrr_split || mtrr_split + LARGE_PAGE_TEST <= base || base + size <= mtrr_split; }
 static uint32_t test_ro_start, test_ro_end;    /* kernel VAs of the read-only image */
@@ -408,6 +413,77 @@ static void cache_tests(void)
           (kpd[773] & PTE_PS));
     g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
 }
+/* fx-r300 round 8 (lead decision D24): vmm_ioremap/vmm_iounmap, Linux
+ * ioremap_wc/ioremap_uc/iounmap for device memory in the vmap region. */
+static void ioremap_tests(void)
+{
+    tlb_boot(true, true, KERNEL_VBASE + MIB(1), KERNEL_VBASE + 0x549000u);
+    pat_available = true;
+    const uint32_t bar = 0xE0000000u;
+    int applied = -1;
+    /* WC with the PAT, no MTRR: PAT index 1 (PWT), the sub-page offset kept,
+     * three pages for 8 KiB at +0x123, then an unmapped guard page. */
+    char *a = vmm_ioremap(bar + 0x123, 8192, VMM_CACHE_WC, &applied);
+    uint32_t va = (uint32_t)(uintptr_t)a & ~0xFFFu;
+    CHECK(a && va == VMAP_REGION && ((uintptr_t)a & 0xFFFu) == 0x123 && applied == VMM_CACHE_WC);
+    for (unsigned k = 0; k < 3; k++) CHECK(vmm_kernel_pte(va + k * PAGE_SIZE) == ((bar + k * PAGE_SIZE) | PTE_P | PTE_W | PTE_PWT | PTE_G));
+    CHECK(!(vmm_kernel_pte(va + 3 * PAGE_SIZE) & PTE_P));
+    /* vmap shares the region: the next mapping starts after the guard page. */
+    CHECK(!vmm_direct_caching(MIB(41), 1, PTE_PWT));
+    uint32_t frame[1] = { MIB(41) };
+    void *v = vmm_vmap(frame, 1, PTE_PWT);
+    CHECK((uint32_t)(uintptr_t)v == VMAP_REGION + 4 * PAGE_SIZE);
+    /* Uncached: PCD|PWT; a write-combining request on frames that already
+     * have an uncached alias gets uncached (Linux is_new_memtype_allowed),
+     * never a mixed alias. */
+    char *u = vmm_ioremap(bar + MIB(1), 4096, VMM_CACHE_UC, &applied);
+    uint32_t uva = (uint32_t)(uintptr_t)u;
+    CHECK(u && applied == VMM_CACHE_UC && vmm_kernel_pte(uva) == ((bar + MIB(1)) | PTE_P | PTE_W | PTE_PCD | PTE_PWT | PTE_G));
+    char *w = vmm_ioremap(bar + MIB(1), 4096, VMM_CACHE_WC, &applied);
+    CHECK(w && w != u && applied == VMM_CACHE_UC && (vmm_kernel_pte((uint32_t)(uintptr_t)w) & (PTE_PCD | PTE_PWT)) == (PTE_PCD | PTE_PWT));
+    /* ... and an uncached request on frames with a write-combined alias is
+     * refused (only UC would do, and it would be a second type). */
+    CHECK(!vmm_ioremap(bar + 0x1000, 4096, VMM_CACHE_UC, &applied) && applied == VMM_CACHE_UC);
+    /* Under the framebuffer's WC MTRR: PAT index 0, as fbdev's own alias
+     * (vmm_map_framebuffer), effectively WC (SDM Table 12-7). */
+    fbwc_base = bar + MIB(8); fbwc_bytes = MIB(8);
+    char *f = vmm_ioremap(bar + MIB(9), 16384, VMM_CACHE_WC, &applied);
+    CHECK(f && applied == VMM_CACHE_WC && vmm_kernel_pte((uint32_t)(uintptr_t)f) == ((bar + MIB(9)) | PTE_P | PTE_W | PTE_G));
+    /* Partly outside the MTRR range: PAT WC. */
+    char *g = vmm_ioremap(bar + MIB(16) - 4096, 8192, VMM_CACHE_WC, &applied);
+    CHECK(g && applied == VMM_CACHE_WC && (vmm_kernel_pte((uint32_t)(uintptr_t)g) & (PTE_PCD | PTE_PWT)) == PTE_PWT);
+    /* Without the PAT and outside the MTRR: UC- (PCD), effectively uncached. */
+    pat_available = false;
+    char *h = vmm_ioremap(bar + MIB(32), 4096, VMM_CACHE_WC, &applied);
+    CHECK(h && applied == VMM_CACHE_UC && (vmm_kernel_pte((uint32_t)(uintptr_t)h) & (PTE_PCD | PTE_PWT)) == PTE_PCD);
+    /* ... and under the MTRR: PAT 0, WC. */
+    char *h2 = vmm_ioremap(bar + MIB(10), 4096, VMM_CACHE_WC, &applied);
+    CHECK(h2 && applied == VMM_CACHE_WC && !(vmm_kernel_pte((uint32_t)(uintptr_t)h2) & (PTE_PCD | PTE_PWT)));
+    pat_available = true;
+    /* Refusals: RAM of the direct map, write-back, nothing, past 4 GiB, more
+     * than the region. */
+    struct vmm_cache_stats st0; vmm_cache_state(&st0);
+    CHECK(!vmm_ioremap(MIB(60), 4096, VMM_CACHE_WC, &applied) && !vmm_ioremap(bar, 4096, VMM_CACHE_WB, &applied));
+    CHECK(!vmm_ioremap(bar, 0, VMM_CACHE_WC, &applied) && !vmm_ioremap(0xFFFFF000u, 8192, VMM_CACHE_UC, &applied));
+    CHECK(!vmm_ioremap(bar, VMAP_PAGES * PAGE_SIZE, VMM_CACHE_WC, &applied));
+    struct vmm_cache_stats st1; vmm_cache_state(&st1);
+    CHECK(st1.ioremap_refused == st0.ioremap_refused + 5);
+    /* iounmap frees: PTEs gone, the space reused by the next mapping. */
+    CHECK(st1.ioremap_pages == 3 + 1 + 1 + 4 + 2 + 1 + 1);
+    vmm_iounmap(a, 8192);
+    for (unsigned k = 0; k < 3; k++) CHECK(!vmm_kernel_pte(va + k * PAGE_SIZE));
+    char *a2 = vmm_ioremap(bar + 0x40000, 4096, VMM_CACHE_WC, &applied);
+    CHECK((uint32_t)(uintptr_t)a2 == VMAP_REGION);
+    vmm_iounmap(a2, 4096); vmm_iounmap(u, 4096); vmm_iounmap(w, 4096); vmm_iounmap(f, 16384);
+    vmm_iounmap(g, 8192); vmm_iounmap(h, 4096); vmm_iounmap(h2, 4096);
+    vmm_vunmap(v, 1);
+    struct vmm_cache_stats st2; vmm_cache_state(&st2);
+    CHECK(st2.ioremap_pages == 0 && st2.vmap_pages == 0);
+    for (uint32_t p = 0; p < VMAP_PAGES / 32; p++) CHECK(vmap_used[p] == 0);
+    CHECK(!vmm_direct_caching(MIB(41), 1, 0));
+    fbwc_base = fbwc_bytes = 0;
+    g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
+}
 static void boot_map_exhaustion(void)
 {
     expected_panic = true;
@@ -425,6 +501,7 @@ int main(void)
     boot_map_exhaustion();
     tlb_tests();
     cache_tests();
+    ioremap_tests();
     total = replay(false, &spawn_errors, &index, &xor);
     printf("f6-21b negative control (PDE without the accessed flag): after the two spawns shared_kernel_errors=%u first=%u xor=%03x; "
            "after the jitter buffer and a syscall touch %u\n", spawn_errors, index, xor, total);
@@ -439,6 +516,7 @@ int main(void)
            "allocations (probe spawn, 256 KiB jitter buffer, syscall under a process CR3); fx-tlb 4 MiB/global kernel "
            "pages, W^X, holes, MTRR split, user entries never global, PSE/PGE fallbacks; fx-gpuplat round 4 memory types "
            "(PAT encodings, a 4 MiB split in every directory with a global flush, WBINVD, vmap guard/reuse/no mixed "
-           "alias); %u checks PASS\n", checks);
+           "alias); fx-r300 round 8 ioremap (WC by PAT or under the framebuffer MTRR, UC, the existing alias's type, RAM "
+           "and write-back refused, guard page, freed and reused, shared with vmap); %u checks PASS\n", checks);
     return 0;
 }

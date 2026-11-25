@@ -114,7 +114,7 @@ void radeon_engine_quarantine(struct radeon_engine *s, const char *reason)
 
 /* ---- round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops ------------ */
 static struct radeon_kms_vram_hold hold = {.handle = -1};
-static struct { unsigned reserves, claims, releases, maps, revokes, live; } vc;
+static struct { unsigned claims, releases, maps, revokes, live; } vc;
 static unsigned v_busy(void *ctx, uint32_t phys, uint32_t vram, struct radeon_kms_vram_busy *out, unsigned max)
 {
     (void)ctx; (void)phys; (void)vram;
@@ -140,29 +140,25 @@ static int v_release(void *ctx, int handle, uint32_t generation)
     vc.live--;
     return 0;
 }
-static void *v_reserve(void *ctx, uint32_t bytes)
-{
-    (void)ctx;
-    vc.reserves++;
-    return env->io_reserve ? env->io_reserve(bytes) : NULL;
-}
-static void *v_map(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
+/* Round 8 (D24): the kernel's freeable ioremap (kms_host.c io_remap over
+ * core/vmm.c vmm_ioremap), the test's io_map/io_unmap. */
+static void *v_ioremap(void *ctx, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
 {
     (void)ctx;
     int w = 0;
     if (env->fail_map || !env->io_map) return NULL;
-    void *v = env->io_map(window, capacity, phys, bytes, uncached, &w);
+    void *v = env->io_map(phys, bytes, uncached, &w);
     if (v) vc.maps++;
     *wc = w != 0;
     return v;
 }
-static void v_revoke(void *ctx, void *mapped, uint32_t bytes)
+static void v_iounmap(void *ctx, void *mapped, uint32_t bytes)
 {
     (void)ctx;
     vc.revokes++;
-    if (env->io_revoke) env->io_revoke(mapped, bytes);
+    if (env->io_unmap) env->io_unmap(mapped, bytes);
 }
-static const struct radeon_kms_vram_ops vops = {NULL, v_busy, v_claim, v_release, v_reserve, v_map, v_revoke};
+static const struct radeon_kms_vram_ops vops = {NULL, v_busy, v_claim, v_release, v_ioremap, v_iounmap};
 /* Round 7: the module's ioremaps (kms_host.c io_map/io_unmap, the same calls). */
 static void *g_io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
 {
@@ -198,9 +194,9 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
 static void vram_release(void *ctx) { (void)ctx; (void)radeon_kms_vram_give(&hold, &vops); }
 void rkb_vram(struct rkb_vram *out)
 {
-    *out = (struct rkb_vram){hold.held, hold.plan.first, hold.plan.end, hold.io.capacity, vc.reserves, vc.claims,
-                             vc.releases, vc.maps, vc.revokes, vc.live, hold.io.live, hold.io.total, hold.io.wc,
-                             hold.io.refusals, hold.io.peak_pages, hold.reason};
+    *out = (struct rkb_vram){hold.held, hold.plan.first, hold.plan.end, vc.claims, vc.releases, vc.maps, vc.revokes,
+                             vc.live, hold.io.live, hold.io.total, hold.io.wc, hold.io.refusals, hold.io.peak_pages,
+                             hold.reason};
 }
 
 /* ---- radeon2d's engine over the model ----------------------------------------- */

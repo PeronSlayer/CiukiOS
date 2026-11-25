@@ -8,6 +8,7 @@
 struct kernel_map_counters {
     unsigned refaults, refusals, revoked_pages, presents;
     unsigned records, maps, unmaps, revokes, slots, set_caching, runs_live, vmaps_live;
+    unsigned vram_maps;                /* round 6: VRAM frames mapped through the BAR window (D2 amended) */
 };
 /* A refused page fault (or any other SIGSEGV) siglongjmps to env (a
  * sigjmp_buf *) while armed; NULL disarms. */

@@ -219,10 +219,31 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
 }
 
 struct linuxdrm_device *linuxdrm_bound(void) { return ldrm.bound; }
+struct linuxdrm_device *linuxdrm_active(void) { return ldrm.binding ? ldrm.binding : ldrm.bound; }
 struct device *linuxdrm_parent_device(struct linuxdrm_device *dev) { return dev ? &dev->parent : NULL; }
 struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { return dev ? dev->drm : NULL; }
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
+
+/* Round 6 (fx-r300 D20): linuxdrm.h. Flags only (any context). */
+int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason)
+{
+    if (!ldrm.initialised || !dev || (dev != ldrm.bound && dev != ldrm.binding)) return -EINVAL;
+    unsigned long flags = ldrm_irq_save();
+    int first = !dev->owner_lost;
+    dev->owner_lost = 1;
+    if (first) ldrm.stats.owner_lost++;
+    ldrm_irq_restore(flags);
+    if (first) ldrm_record("[linuxdrm] device taken out of service by its owner: %.40s", reason ? reason : "lost");
+    return 0;
+}
+int linuxdrm_owner_lost(const struct linuxdrm_device *dev) { return dev ? dev->owner_lost : 0; }
+static int owner_lost_refusal(struct linuxdrm_device *dev)
+{
+    if (!dev->owner_lost) return 0;
+    ldrm.stats.owner_lost_refusals++;
+    return -EIO;
+}
 struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *file) { return file ? file->file.private_data : NULL; }
 
 /* ---- files ----------------------------------------------------------------- */
@@ -232,6 +253,7 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     struct linuxdrm_file *file;
     if (!dev || !out || dev != ldrm.bound) return -EINVAL;
     *out = NULL;
+    if (owner_lost_refusal(dev)) return -EIO;   /* round 6, D20 */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
@@ -311,6 +333,9 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     if (argument_bytes != _IOC_SIZE(cmd) || (argument_bytes && (!argument || !argument_address))) return -EINVAL;
     /* drm_ioctl takes the argument as unsigned long (u64_to_user_ptr). */
     if (argument_address != (unsigned long)argument_address) return -EFAULT;
+    /* Round 6 (D20): a device its owner took out of service refuses
+     * requests; GEM_CLOSE still releases the client's object. */
+    if (cmd != DRM_IOCTL_GEM_CLOSE && owner_lost_refusal(dev)) return -EIO;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) {
@@ -324,6 +349,7 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     ldrm_set_window(user, (uintptr_t)argument_address, argument, argument_bytes);
     ldrm.reply_bytes = 0;
     dev->ioctls++;
+    ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
     if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
         /* Global GEM names share buffers across files and processes: no
@@ -386,6 +412,7 @@ void linuxdrm_get_stats(const struct linuxdrm_device *dev, struct linuxdrm_stats
     *out = ldrm.stats;
     ldrm_mem_stats(out);
     ldrm_irq_stats(dev, out);
+    out->agp_coherence_flushes = ldrm_agp_coherence_flushes();
     ldrm_firmware_stats(out);
     out->ioctls = out->opens = out->closes = out->polls = 0;
     out->files_open = 0;

@@ -191,6 +191,10 @@ int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *
 struct radeon_kms_identity {
     unsigned int device, irq;
     unsigned long long bar[3], bar_bytes[3];
+    /* Round 8 (appended): the function's subsystem IDs (PCI 2Ch/2Eh), the
+     * pdev->subsystem_vendor/device radeon_agp_init matches against its
+     * AGP-mode quirk list (radeon_agp.c 46-134, 275-286). 0: no quirk. */
+    unsigned int subsystem_vendor, subsystem_device;
 };
 /* Module parameters, as radeon.<name>= on Linux (radeon_drv.c 146-200). */
 struct radeon_kms_params {
@@ -201,11 +205,19 @@ struct radeon_kms_params {
                                   * must flag a hang first for D7 to run (design section 13.5) */
     unsigned int reset_limit;    /* decision D7: GPU resets admitted per load before quarantine */
     unsigned long long tt_pool_bytes; /* the layer's page budget (owner.ram_budget; gpu-platform 4.4: 32 MiB) */
-    int agpmode;                 /* radeon.agpmode, upstream default -1 (radeon_drv.c 150: AGP boards use
-                                  * the PCI GART); round 7: every value as Linux (0/1/2/4/8 the AGP GART,
-                                  * others 0 by radeon_check_arguments), the layer re-binding AGP memory
-                                  * after an eviction (fx-gpuplat N8, decision D15 replaced) */
+    int agpmode;                 /* radeon.agpmode. Round 8 (owner decision 2026-11-25 15:32): CiukiOS
+                                  * default 0, AGP at the highest mode the bridge and the chip report
+                                  * (radeon_agp.c 253-301, the quirk list applied), a deliberate
+                                  * difference from Linux v6.1.100's -1 (radeon_drv.c 150: AGP boards on
+                                  * the PCI GART); a failing AGP falls back to the PCI (or PCIE) GART
+                                  * through upstream's own paths (r300_init/r420_init radeon_agp_disable
+                                  * after a failed radeon_agp_init; radeon_device_init's retry when
+                                  * acceleration fails on AGP, radeon_device.c 1443-1453). Every value as
+                                  * Linux (-1 the PCI GART, 1/2/4/8 a rate, others 0 by
+                                  * radeon_check_arguments); the layer re-binds AGP memory after an
+                                  * eviction (fx-gpuplat N8, patch 0001) */
 };
+#define RADEON_KMS_AGPMODE_DEFAULT 0
 #define RADEON_KMS_GARTSIZE_DEFAULT 64
 #define RADEON_KMS_RESET_LIMIT_DEFAULT 3
 #define RADEON_KMS_LOCKUP_TIMEOUT_DEFAULT 5000
@@ -219,7 +231,15 @@ struct radeon_kms_status {
     unsigned long long interrupts, interrupts_handled, interrupts_polled;
     unsigned int sclk_khz10, mclk_khz10;   /* rdev->clock.default_sclk/mclk (10 kHz units) */
     const char *quarantine_reason;
+    /* Round 8 (appended): the GART the load ended on (RADEON_KMS_GART_*),
+     * and on AGP the rate radeon_agp_init chose (1, 2, 4 or 8; radeon_agpmode
+     * after it) and the AGP mode word it wrote to the bridge (rdev->agp->mode). */
+    unsigned int gart, agp_rate, agp_command;
 };
+#define RADEON_KMS_GART_NONE 0
+#define RADEON_KMS_GART_AGP 1
+#define RADEON_KMS_GART_PCI 2
+#define RADEON_KMS_GART_PCIE 3
 /* radeon_driver_load_kms without the display path (decision D4): identity,
  * bus flags from the capability list, module parameters, then the upstream
  * radeon_device_init (radeon_get_bios, combios/atombios init, clock info,
