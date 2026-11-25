@@ -27,11 +27,20 @@ const struct render3d_backend *radeon_kms_host_backend(void);
 int radeon_kms_host_stop(void);
 /* After radeon2d's stop released its claims. */
 void radeon_kms_host_forget(void);
+/* Round 7 (D23): the store of the module's attempt marker (radeon2d's
+ * attempt_begin binds it, as radeon3d_bind_vfs), and whether an earlier
+ * boot's unfinished attempt keeps 3D off for this one. */
+struct vfs;
+void radeon_kms_host_bind_vfs(struct vfs *vfs);
+bool radeon_kms_host_attempt_retained(void);
 
 struct radeon_kms_host_stats {
-    bool started, held, wc;
+    bool started, held;
     const char *reason;
-    uint32_t heap_first, heap_end, window, holds, refusals;
+    uint32_t heap_first, heap_end, holds, refusals;
+    /* round 7: the module's on-demand aperture mappings (round 8: the
+     * kernel's freeable ioremap, kms_vram.h; no io window) */
+    uint32_t io_live, io_total, io_wc, io_refusals, io_peak_pages;
 };
 void radeon_kms_host_get_stats(struct radeon_kms_host_stats *);
 #endif

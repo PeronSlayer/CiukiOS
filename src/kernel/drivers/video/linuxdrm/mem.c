@@ -15,7 +15,9 @@
  *    platform's set_caching;
  *  - vmap (mm/vmalloc.c): a linear run maps at its linear address, any
  *    other page array through the platform's vmap;
- *  - ioremap/memremap/io_mapping only inside the owner's BARs;
+ *  - ioremap/memremap/io_mapping only inside the owner's BARs: from the
+ *    owner's whole-BAR mapping, else the owner's io_map (fx-r300 round 7),
+ *    else the platform's freeable ioremap (fx-r300 round 8, D24);
  *  - si_meminfo, shrinkers (linuxdrm_shrink), and the collector of the
  *    page faults a client mapping request drives (ttm_bo_vm.c's
  *    vmf_insert_pfn_prot).
@@ -50,7 +52,10 @@ static struct {
     uint32_t pages_live, pages_peak, refusals, runs_live;
     int caching_recorded, vmap_recorded;
     uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
-    struct { const volatile void *addr; size_t bytes; } iomaps[LDRM_MAX_IOMAPS];
+    /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
+     * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
+     * ioremap (fx-r300 round 8, D24; iounmap ends it). */
+    struct { const volatile void *addr; size_t bytes; uint8_t maker; } iomaps[LDRM_MAX_IOMAPS];
     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
     struct list_head shrinkers;
     struct ldrm_fault_sink *sink;
@@ -435,20 +440,50 @@ int ldrm_dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_dir
 }
 
 /* ---- io mappings: the owner's BARs only ---------------------------------------- */
+#define LDRM_IOMAP_BAR 0u        /* inside the owner's bar_map[] */
+#define LDRM_IOMAP_OWNER 1u      /* the owner's io_map (fx-r300 round 7) */
+#define LDRM_IOMAP_PLATFORM 2u   /* the platform's ioremap (fx-r300 round 8, D24) */
 void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
 {
-    (void)caching;   /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
     const struct linuxdrm_device *d = owner_device();
+    const struct linuxdrm_platform *p = ldrm.platform;
     if (!d || !size) return NULL;
     for (unsigned b = 0; b < 6; b++) {
         u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
-        if (!d->owner.bar_map[b] || !d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        /* A BAR the owner does not map whole is mapped on demand, only the
+         * range asked for, as Linux ioremap does: by the owner (linuxdrm.h
+         * io_map, fx-r300 round 7), else by the platform's freeable ioremap
+         * (fx-r300 round 8, lead decision D24). */
+        unsigned maker = d->owner.bar_map[b] ? LDRM_IOMAP_BAR
+                     : d->owner.io_map && d->owner.io_unmap ? LDRM_IOMAP_OWNER
+                     : p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u;
+        if (maker == ~0u || (maker != LDRM_IOMAP_BAR && size > UINT32_MAX)) continue;
         unsigned slot = LDRM_MAX_IOMAPS;
         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
         if (slot == LDRM_MAX_IOMAPS) return NULL;
-        void __iomem *v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        void __iomem *v;
+        if (maker == LDRM_IOMAP_BAR) {
+            /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
+            v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        } else if (maker == LDRM_IOMAP_OWNER) {
+            v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
+            if (!v) {
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
+                return NULL;
+            }
+        } else {
+            int applied = LINUXDRM_CACHING_UC;
+            v = caching == LINUXDRM_CACHING_CACHED ? NULL : (p->ioremap)(p->ctx, addr, (uint32_t)size, caching, &applied)   /* ioremap is a macro here */;
+            if (!v) {
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx (caching %d) refused by the platform",
+                            (unsigned long long)addr, size, caching);
+                return NULL;
+            }
+        }
         mem.iomaps[slot].addr = v;
         mem.iomaps[slot].bytes = size;
+        mem.iomaps[slot].maker = (uint8_t)maker;
         return v;
     }
     ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
@@ -459,7 +494,19 @@ void ldrm_iounmap(const volatile void __iomem *v)
 {
     if (!v) return;
     for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
-        if (mem.iomaps[i].addr == v) { mem.iomaps[i].addr = NULL; mem.iomaps[i].bytes = 0; return; }
+        if (mem.iomaps[i].addr != v) continue;
+        if (mem.iomaps[i].maker == LDRM_IOMAP_OWNER) {
+            const struct linuxdrm_device *d = owner_device();
+            if (d && d->owner.io_unmap)
+                d->owner.io_unmap(d->owner.io_ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
+        } else if (mem.iomaps[i].maker == LDRM_IOMAP_PLATFORM) {
+            const struct linuxdrm_platform *p = ldrm.platform;
+            if (p && p->iounmap) (p->iounmap)(p->ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
+        }
+        mem.iomaps[i].addr = NULL;
+        mem.iomaps[i].bytes = 0;
+        mem.iomaps[i].maker = LDRM_IOMAP_BAR;
+        return;
     }
     WARN(1, "iounmap of a mapping the layer did not make");
 }

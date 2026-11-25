@@ -115,6 +115,21 @@ struct linuxdrm_platform {
      * mode provider probes again (doc 13.2). Called inside a layer
      * operation; it must not enter the layer. */
     void (*hotplug)(void *ctx, uint32_t connector_id);
+    /* ---- fx-r300 round 8 (appended, optional; lead decision D24; listed
+     * for fx-gpuplat's review, f7-family-radeon-r300.md 16.2) ----------------
+     * A freeable kernel mapping of device memory, as Linux ioremap_wc/
+     * ioremap_uc and iounmap (arch/x86/mm/ioremap.c __ioremap_caller:
+     * get_vm_area, then free_vm_area): bytes at bus address `bus`, caching
+     * LINUXDRM_CACHING_WC or _UC (a cached request is refused: device memory
+     * is never write-back); *applied the type the mapping got (an existing
+     * alias decides, Linux's memtype rule: WC may become UC, never the
+     * reverse); NULL when refused. iounmap takes the address and bytes
+     * ioremap gave/took. The layer calls them only for a range inside one of
+     * the owner's BARs that the owner neither maps whole (bar_map) nor maps
+     * itself (io_map), thread context, never with interrupts disabled. NULL:
+     * such ranges are refused as before. */
+    void *(*ioremap)(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied);
+    void (*iounmap)(void *ctx, void *mapping, uint32_t bytes);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -192,6 +207,19 @@ struct linuxdrm_owner {
     uint32_t irq;
     uint32_t vram_first, vram_bytes;
     uint32_t ram_budget;
+    /* fx-r300 round 7 (appended, optional; f7-family-radeon-r300.md 15.3):
+     * on-demand io mappings of a BAR the owner does not map whole
+     * (bar_map[b] NULL), as Linux ioremap maps only the range a caller asks
+     * for (TTM: ttm_bo_util.c ttm_bo_ioremap, ttm_kmap_iter_linear_io_init;
+     * the module's own ioremap of the PCIE GART table). io_map returns a
+     * CPU mapping of [offset, offset + bytes) of BAR `bar` with `caching`
+     * (LINUXDRM_CACHING_*; the owner may give a stronger type, never a
+     * weaker one), NULL when refused; io_unmap ends it (the address io_map
+     * returned and the same bytes). Both run inside a layer operation and
+     * never re-enter the layer. NULL: only bar_map[] mappings exist. */
+    void *io_ctx;
+    void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
+    void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -265,6 +293,15 @@ struct linuxdrm_module {
     int (*probe)(struct linuxdrm_device *, const struct linuxdrm_owner *);
     void (*remove)(struct linuxdrm_device *);
     uint32_t kms;                       /* round 4: LINUXDRM_KMS_* (doc 13.2) */
+    /* fx-r300 round 7 (appended, optional; the rule of open item N5 this
+     * lane proposes, f7-family-radeon-r300.md 15.5): clients never create
+     * global names (GEM_FLINK stays -EOPNOTSUPP); a name exists only when
+     * the module made one for an object of its own, and a client's
+     * GEM_OPEN reaches upstream drm_gem_open_ioctl (DRM_AUTH: the master
+     * client) only when name_open admits that name for that file (0; else
+     * its -errno, nothing copied back). NULL: GEM_OPEN -EOPNOTSUPP as
+     * before. Called inside the ioctl's layer operation. */
+    int (*name_open)(struct linuxdrm_file *, uint32_t name);
 };
 
 /* Once, before the first bind: installs the platform and runs the core's

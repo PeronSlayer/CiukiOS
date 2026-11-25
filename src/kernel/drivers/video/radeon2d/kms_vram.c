@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 6: the VRAM radeon2d lends the R300/R4xx KMS module
- * (kms_vram.h has the sizes and their upstream lines). Pure code: no
- * register is programmed here and every kernel service comes through
- * struct radeon_kms_vram_ops. */
+ * fx-r300 rounds 6-7: the VRAM radeon2d lends the R300/R4xx KMS module and
+ * the module's on-demand aperture mappings (kms_vram.h has the sizes and
+ * their upstream lines). Pure code: no register is programmed here and
+ * every kernel service comes through struct radeon_kms_vram_ops. */
 #include "kms_vram.h"
 
 #define KV_EIO 5
@@ -14,28 +14,6 @@
 static uint64_t page_up(uint64_t v) { return (v + KV_PAGE - 1u) & ~(uint64_t)(KV_PAGE - 1u); }
 static uint64_t page_down(uint64_t v) { return v & ~(uint64_t)(KV_PAGE - 1u); }
 static uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1u) / a * a; }
-
-/* RADEONLog2 (radeon_exa.c 78-91): the index of the highest set bit. */
-static unsigned log2_floor(uint64_t v)
-{
-    unsigned bits = 0;
-    while (v >>= 1) bits++;
-    return bits;
-}
-
-/* The DDX's texture heap for what remains after the back and depth
- * buffers (radeon_exa.c 819-835): FBTexPercent percent, a whole number of
- * the texture regions, none below the minimum (the textures then live in
- * GTT, as the DDX's would in the GART). */
-static uint64_t textures(uint64_t rest)
-{
-    uint64_t t = rest / 100u * RADEON_KMS_VRAM_TEX_PERCENT;
-    if (t < RADEON_KMS_VRAM_TEX_REGIONS) return 0;
-    unsigned l = log2_floor(t / RADEON_KMS_VRAM_TEX_REGIONS);
-    if (l < RADEON_KMS_VRAM_TEX_LOG_MIN) l = RADEON_KMS_VRAM_TEX_LOG_MIN;
-    t = (t >> l) << l;
-    return t >= RADEON_KMS_VRAM_TEX_MIN ? t : 0;
-}
 
 static int refuse(struct radeon_kms_vram_plan *plan, const char *why, int e)
 {
@@ -96,36 +74,22 @@ int radeon_kms_vram_plan(const struct radeon_kms_vram_in *in, struct radeon_kms_
     plan->back = (uint32_t)back;
     plan->depth = (uint32_t)depth;
     plan->minimum = minimum > UINT32_MAX ? UINT32_MAX : (uint32_t)minimum;
-    if (minimum > RADEON_KMS_HEAP_MAX) return refuse(plan, "heap_cap", -KV_ENOMEM);
     if (reserved >= end) return refuse(plan, "no_room", -KV_ENOMEM);
-    /* The free runs of [reserved, end) between the live claims, each scored
-     * by the heap the DDX sizing gives it; the largest heap wins, the lower
-     * run on a tie (a smaller window). */
-    uint64_t best_first = 0, best_size = 0, best_tex = 0;
-    bool window_short = false;
+    /* Round 7 (D21/D22 replaced): the largest free run of [reserved, end)
+     * between the live claims is the heap, the lower one on a tie. */
+    uint64_t best_first = 0, best_size = 0;
     for (uint64_t at = skip_busy(in, reserved); at < end;) {
         uint64_t stop = run_stop(in, at, end), size = stop > at ? stop - at : 0;
-        if (size >= minimum) {
-            uint64_t tex = textures(size - minimum);
-            uint64_t want = minimum + tex;
-            if (want > RADEON_KMS_HEAP_MAX) { want = RADEON_KMS_HEAP_MAX; tex = want - minimum; }
-            if (in->window_max && at + want > in->window_max) {
-                window_short = true;
-                want = in->window_max > at ? page_down(in->window_max - at) : 0;
-                tex = want > minimum ? want - minimum : 0;
-            }
-            if (want >= minimum && want > best_size) { best_first = at; best_size = want; best_tex = tex; }
-        }
+        if (size >= minimum && size > best_size) { best_first = at; best_size = size; }
         /* Past the claim that ended the run (a claim starting inside the
          * page at `at` ends a run of no pages). */
         uint64_t next = skip_busy(in, stop > at ? stop : at + KV_PAGE);
         at = next > at ? next : at + KV_PAGE;
     }
-    if (!best_size) return refuse(plan, window_short ? "window" : "no_room", -KV_ENOMEM);
+    if (!best_size) return refuse(plan, "no_room", -KV_ENOMEM);
     plan->first = (uint32_t)best_first;
     plan->end = (uint32_t)(best_first + best_size);
-    plan->textures = (uint32_t)best_tex;
-    plan->target = (uint32_t)best_size;
+    plan->rest = (uint32_t)(best_size - minimum);
     plan->refusal = 0;
     return 0;
 }
@@ -133,50 +97,31 @@ int radeon_kms_vram_plan(const struct radeon_kms_vram_in *in, struct radeon_kms_
 int radeon_kms_vram_take(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops,
                          const struct radeon_kms_vram_in *in, uint32_t phys)
 {
-    if (!h || !ops || !in || !ops->claim || !ops->release || !ops->reserve || !ops->map || !ops->revoke)
-        return -KV_EINVAL;
+    if (!h || !ops || !in || !ops->claim || !ops->release || !ops->ioremap || !ops->iounmap) return -KV_EINVAL;
     if (h->held) return -KV_EBUSY;
-    if (h->window && h->phys != phys) { h->reason = "window_moved"; return -KV_EINVAL; }
-    if (!phys || (phys & (KV_PAGE - 1u)) || (uint64_t)phys + in->vram > 0x100000000ull) {
+    if (!phys || (phys & (KV_PAGE - 1u)) || !in->vram || (uint64_t)phys + in->vram > 0x100000000ull) {
         h->reason = "layout";
         return -KV_EINVAL;
     }
+    if (h->io.live) { h->reason = "io_live"; return -KV_EBUSY; }   /* unreachable: give refuses first */
     struct radeon_kms_vram_busy busy[RADEON_KMS_VRAM_BUSY_MAX];
     unsigned n = ops->busy ? ops->busy(ops->ctx, phys, in->vram, busy, RADEON_KMS_VRAM_BUSY_MAX) : 0;
     if (n > RADEON_KMS_VRAM_BUSY_MAX) { h->reason = "inventory"; return -KV_EBUSY; }
     struct radeon_kms_vram_in q = *in;
     q.busy = busy;
     q.busy_count = n;
-    /* The window is reserved once per boot (the kernel's virtual window
-     * allocator never frees): a later hold fits the first one's span. */
-    if (h->window && (!q.window_max || q.window_max > h->capacity)) q.window_max = h->capacity;
     struct radeon_kms_vram_plan p;
     int e = radeon_kms_vram_plan(&q, &p);
     if (e) { h->plan = p; h->reason = p.refusal; return e; }
-    if (!h->window) {
-        void *w = ops->reserve(ops->ctx, p.end);
-        if (!w) { h->reason = "window_reserve"; return -KV_ENOMEM; }
-        h->window = w;
-        h->capacity = p.end;
-        h->phys = phys;
-    }
     int handle = -1;
     uint32_t generation = 0;
     e = ops->claim(ops->ctx, phys + p.first, phys + p.end, &handle, &generation);
     if (e) { h->reason = "claim"; return e < 0 ? e : -KV_EBUSY; }
-    bool wc = false;
-    char *want = (char *)h->window + p.first;
-    void *mapped = ops->map(ops->ctx, want, h->capacity - p.first, phys + p.first, p.end - p.first, &wc);
-    if (mapped != want) {
-        if (mapped) ops->revoke(ops->ctx, mapped, p.end - p.first);
-        (void)ops->release(ops->ctx, handle, generation);
-        h->reason = "mapping";
-        return -KV_ENOMEM;
-    }
+    h->phys = phys;
+    h->vram = (uint32_t)page_down(in->vram);
     h->handle = handle;
     h->generation = generation;
     h->plan = p;
-    h->wc = wc;
     h->held = true;
     h->reason = 0;
     return 0;
@@ -186,12 +131,70 @@ int radeon_kms_vram_give(struct radeon_kms_vram_hold *h, const struct radeon_kms
 {
     if (!h || !ops) return -KV_EINVAL;
     if (!h->held) return 0;
-    /* The mapping goes first: the claim's release proof is that nothing of
-     * this owner maps the range any more. */
-    ops->revoke(ops->ctx, (char *)h->window + h->plan.first, h->plan.end - h->plan.first);
+    /* The claim's release proof is that nothing of this owner maps VRAM:
+     * a module that still maps (never after a clean unload, which iounmaps
+     * everything) keeps the claim. */
+    if (h->io.live) { h->reason = "io_live"; return -KV_EBUSY; }
     h->held = false;
     int e = ops->release(ops->ctx, h->handle, h->generation);
     h->handle = -1;
     if (e) h->reason = "release";
     return e < 0 ? e : (e ? -KV_EIO : 0);
+}
+
+/* ---- the module's ioremaps (round 7; round 8: the kernel's freeable ioremap) ---- */
+void *radeon_kms_io_map(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops, uint32_t offset,
+                        uint32_t bytes, int caching, bool *wc)
+{
+    bool ignored;
+    if (!wc) wc = &ignored;
+    *wc = false;
+    if (!h || !ops || !ops->ioremap || !ops->iounmap || !h->held || !bytes || (uint64_t)offset + bytes > h->vram ||
+        (caching != RADEON_KMS_IO_CACHED && caching != RADEON_KMS_IO_WC && caching != RADEON_KMS_IO_UC)) {
+        if (h) h->io.refusals++;
+        return 0;
+    }
+    struct radeon_kms_io *io = &h->io;
+    unsigned slot = RADEON_KMS_IO_MAPS;
+    for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) if (!io->maps[i].address) { slot = i; break; }
+    if (slot == RADEON_KMS_IO_MAPS) { io->refusals++; return 0; }
+    uint32_t pages = (uint32_t)(page_up((uint64_t)(offset & (KV_PAGE - 1u)) + bytes) / KV_PAGE) + 1u;   /* + guard */
+    /* Never a weaker type than asked: an uncached request stays uncached; a
+     * cached or write-combined one is write-combined where the kernel can,
+     * else uncached (VRAM is never mapped write-back). */
+    void *v = ops->ioremap(ops->ctx, h->phys + offset, bytes, caching == RADEON_KMS_IO_UC, wc);
+    if (!v) { *wc = false; io->refusals++; return 0; }
+    if (caching == RADEON_KMS_IO_UC && *wc) {   /* an op that ignored `uncached`: refused */
+        ops->iounmap(ops->ctx, v, bytes);
+        *wc = false;
+        io->refusals++;
+        return 0;
+    }
+    io->maps[slot].pages = pages;
+    io->maps[slot].address = v;
+    io->maps[slot].bytes = bytes;
+    io->live++;
+    io->total++;
+    if (*wc) io->wc++;
+    else io->uc++;
+    io->pages_live += pages;
+    if (io->pages_live > io->peak_pages) io->peak_pages = io->pages_live;
+    return v;
+}
+
+void radeon_kms_io_unmap(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops, void *address,
+                         uint32_t bytes)
+{
+    if (!h || !ops || !address) return;
+    struct radeon_kms_io *io = &h->io;
+    for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) {
+        if (io->maps[i].address != address || io->maps[i].bytes != bytes) continue;
+        ops->iounmap(ops->ctx, address, bytes);
+        io->pages_live -= io->maps[i].pages;
+        io->maps[i].pages = 0;
+        io->maps[i].address = 0;
+        io->maps[i].bytes = 0;
+        io->live--;
+        return;
+    }
 }

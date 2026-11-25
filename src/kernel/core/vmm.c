@@ -607,6 +607,93 @@ void vmm_vunmap(void *mapping, uint32_t count)
     irq_restore(flags);
 }
 
+/* fx-r300 round 8 (lead decision D24): a freeable kernel mapping of device
+ * memory, as Linux ioremap_wc/ioremap_uc and iounmap (arch/x86/mm/ioremap.c
+ * __ioremap_caller: get_vm_area_caller in the vmalloc space, then
+ * ioremap_page_range; iounmap: free_vm_area), in the vmap region above (the
+ * region vmap shares with it, as vmalloc space is shared on Linux), each
+ * mapping followed by an unmapped guard page and given back at
+ * vmm_iounmap. Only device memory: a frame of the direct map (RAM) is
+ * refused, as __ioremap_caller refuses RAM ("ioremap on RAM"), and so is a
+ * write-back request. The memory type follows Linux's memtype rule for an
+ * existing alias (memtype_reserve, is_new_memtype_allowed: a write-combining
+ * request may get uncached, never write-back): the PTE bits are the first
+ * candidate that every existing kernel alias of those frames already has
+ * (vmm_cache_alias_ok: never a mixed alias). Write-combining: PAT index 0
+ * when the framebuffer's write-combining MTRR covers the whole range (the
+ * type fbdev's own alias of the framebuffer has, vmm_map_framebuffer), then
+ * vmm_cache_pte(VMM_CACHE_WC) (PAT WC; UC- without PAT), then UC; uncached:
+ * UC only. *applied tells the effective type (VMM_CACHE_WC or VMM_CACHE_UC).
+ * Returns the address of `phys` (its offset in the page kept), NULL with
+ * nothing mapped. Thread context: the alias walk may yield. */
+static bool ioremap_wc_effective(uint32_t pte, bool covered)
+{
+    if (pte == 0 || pte == PTE_PCD) return covered;       /* PAT 0 or UC- under the WC MTRR */
+    return pte == PTE_PWT && mtrr_pat_write_combining(); /* PAT index 1 programmed WC */
+}
+
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    int ignored;
+    if (!applied) applied = &ignored;
+    *applied = VMM_CACHE_UC;
+    uint32_t base = PAGE_ALIGN_DOWN(phys);
+    uint64_t span64 = ((uint64_t)(phys - base) + bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (!bytes || (uint64_t)base + span64 > 0x100000000ull || span64 / PAGE_SIZE + 1 >= VMAP_PAGES ||
+        (mode != VMM_CACHE_WC && mode != VMM_CACHE_UC)) { cache_stats.ioremap_refused++; return 0; }
+    uint32_t span = (uint32_t)span64, count = span / PAGE_SIZE;
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t f = base + k * PAGE_SIZE;
+        if (f < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + f) & PTE_P)) { cache_stats.ioremap_refused++; return 0; }
+    }
+    bool covered = mode == VMM_CACHE_WC && mtrr_framebuffer_covers(base, span);
+    uint32_t candidates[3], n = 0, pte = 0;
+    if (mode == VMM_CACHE_WC) {
+        if (covered) candidates[n++] = 0;
+        candidates[n++] = vmm_cache_pte(VMM_CACHE_WC);
+    }
+    candidates[n++] = PTE_PCD | PTE_PWT;
+    bool found = false;
+    for (uint32_t c = 0; c < n && !found; c++)
+        if (vmm_cache_alias_ok(base, span, candidates[c])) { pte = candidates[c]; found = true; }
+    if (!found) { cache_stats.ioremap_refused++; return 0; }
+    uint32_t flags = irq_save(), first = VMAP_PAGES, run = 0, need = count + 1;   /* + the guard page */
+    for (uint32_t p = 0; p < VMAP_PAGES; p++) {
+        if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }
+        if (++run == need) { first = p + 1 - need; break; }
+    }
+    if (first == VMAP_PAGES) { irq_restore(flags); cache_stats.ioremap_refused++; return 0; }
+    for (uint32_t p = first; p < first + need; p++) vmap_used[p >> 5] |= 1u << (p & 31);
+    cache_stats.ioremap_pages += count;
+    irq_restore(flags);
+    uint32_t va = VMAP_REGION + first * PAGE_SIZE;
+    for (uint32_t k = 0; k < count; k++) {
+        kmap(va + k * PAGE_SIZE, base + k * PAGE_SIZE, PTE_W | pte);
+        if (!((k + 1) & 127u)) kpreempt_point();
+    }
+    *applied = ioremap_wc_effective(pte, covered) ? VMM_CACHE_WC : VMM_CACHE_UC;
+    return (void *)(uintptr_t)(va + (phys - base));
+}
+
+void vmm_iounmap(void *mapping, uint32_t bytes)
+{
+    uint32_t at = (uint32_t)(uintptr_t)mapping, va = PAGE_ALIGN_DOWN(at);
+    uint64_t span = ((uint64_t)(at - va) + bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (!bytes || va < VMAP_REGION || span / PAGE_SIZE + 1 >= VMAP_PAGES ||
+        (va - VMAP_REGION) / PAGE_SIZE + span / PAGE_SIZE + 1 > VMAP_PAGES) return;
+    uint32_t count = (uint32_t)(span / PAGE_SIZE), first = (va - VMAP_REGION) / PAGE_SIZE;
+    /* INVLPG for every page (kunmap): the next owner of the range may map
+     * other frames there (SDM Vol. 3A 4.10.4.1). */
+    for (uint32_t k = 0; k < count; k++) {
+        kunmap(va + k * PAGE_SIZE);
+        if (!((k + 1) & 127u)) kpreempt_point();
+    }
+    uint32_t flags = irq_save();
+    for (uint32_t p = first; p < first + count + 1; p++) vmap_used[p >> 5] &= ~(1u << (p & 31));
+    cache_stats.ioremap_pages -= count;
+    irq_restore(flags);
+}
+
 /* f3-46: replacement history is sampled (and A/D cleared) only for frames
  * of the replaceable owners, and never for a pinned frame. Device, kernel
  * and VM-private translations keep their bits for their owners: the DOS

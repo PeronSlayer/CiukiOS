@@ -2185,6 +2185,62 @@ Recorded by the R300 lane (round 2); it amends no decision of this contract.
   suspend/resume subset in full (radeon: the write-back page and the fence
   location, not only the CP), or ring bookkeeping goes stale.
 
+  Round 7 (f7-family-radeon-r300.md 15; owner decisions of 2026-11-25
+  14:35). Amendments implemented in the layer for this lane's needs, all
+  appended and optional (NULL keeps the previous behaviour; vmwgfx and the
+  layer's own suite unchanged and passing), listed for fx-gpuplat's review:
+  (i) `struct linuxdrm_owner.io_ctx/io_map/io_unmap`: `ldrm_ioremap` of a
+  BAR the owner does not map whole (`bar_map[b]` NULL) asks the owner for a
+  mapping of only that range and `ldrm_iounmap` gives it back (the iomap
+  slot remembers it), as Linux ioremap maps only what TTM asks for
+  (`ttm_bo_ioremap`, `ttm_kmap_iter_linear_io_init`); this replaces (f)
+  above: the R300 owner lends the whole VRAM aperture and maps on demand in
+  a 32 MiB io window (r300 D21/D22 replaced, D24). (j) `struct
+  linuxdrm_module.name_open`, the rule proposed for N5: clients never make
+  global names (`GEM_FLINK` stays `-EOPNOTSUPP`); `GEM_OPEN` reaches upstream
+  `drm_gem_open_ioctl` (still `DRM_AUTH`) only when the module admits the
+  name for that file, else its `-errno` (`linuxdrm/device.c`); radeon admits
+  only its scanout object's name, for the file its whole-mode layout named it
+  for (r300 D25). (k) `struct linuxdrm_ciuki_owner.poll`: `ld_poll` calls the
+  owner's maintenance before the layer's polled progress (an owner that parks
+  its 3D claim between requests releases it there, mesa-drm-port.md L.8.1).
+  (l) 14.4 says the upstream default of `radeon.agpmode` is AGP; Linux
+  v6.1.100 `radeon_drv.c` 150 has `radeon_agpmode = -1` ("AGP Mode (-1 ==
+  PCI)"): the lane keeps -1 as the default and admits 0/1/2/4/8 again (D15
+  replaced), the AGP GART re-binding through patch 0001 (host evidence: TT
+  → SYSTEM → TT objects re-bound and read by the CP, 3 of 3 modes).
+  (m) The fork of this round changed `sdk/gallium/frontend.c display_valid`
+  so a buffer-object family's display without process memory is valid
+  (device present, 16/32-bit colour): needed for any Gallium hardware
+  family's drawing context (r300 D26).
+
+  Round 8 (f7-family-radeon-r300.md 16; owner decision 2026-11-25 15:32,
+  lead decisions D24-D26). Layer changes implemented by this lane, listed
+  for fx-gpuplat's review (D28), each optional and appended: (n) a freeable
+  kernel ioremap (D24): `core/vmm.c vmm_ioremap/vmm_iounmap` (Linux
+  `ioremap_wc`/`ioremap_uc`/`iounmap` for device memory in the vmap region,
+  never RAM, never write-back, the PTE type every existing alias of the
+  frames has, freed at the unmap) and `struct linuxdrm_platform.ioremap/
+  iounmap`, which `ldrm_ioremap` uses for a range of an owner BAR that the
+  owner neither maps whole nor maps through `io_map` (still only inside the
+  owner's BARs; a cached request refused); this replaces (f) and the 32 MiB
+  window of (i): radeon2d's `io_map` is now a thin policy (aperture bounds,
+  16 live mappings, the count its claim release needs) over the same kernel
+  call. (o) The kernel platform's AGP seam (`linuxdrm/agp_kernel.c`, 12.4's
+  design, the slot kernel.h left to the first AGP module lane):
+  `ciuki_agp_drm_*` for acquire/release/info/enable, `ciuki_agp_user_*` for
+  memory, `ciuki_agp_flush`; the bridge brought up once per boot at the
+  first request of a whole module being bound, with its owner function as
+  the requester (`ciuki_agp_bringup`, then `ciuki_agp_set_master`); a
+  refused bring-up answers `-ENODEV` (radeon: PCI GART);
+  `cant_use_aperture` 1 (TT pages through the WC linear map). Only modules
+  declaring `LINUXDRM_SVC_AGP` reach it. (p) radeon's default agpmode is 0
+  (AGP at the highest mode, a deliberate difference from Linux's -1); the
+  lane's 14.4/(l) note on the upstream default stands for Linux, CiukiOS
+  now differs by owner decision. (q) Open for the layer: whether the
+  display3d.cfg `agp=` switch (the Savage client's, default 0) should gate
+  the whole-module seam (r300 D27).
+
 ## 16. Round 6: firmware hook, interrupt route, BAR sizing as Linux, one PCI vocabulary, VRAM mappings, AGP caching, owner quarantine (Interface)
 
 Round 6 (2026-11-25, directive "Round 6") merged `wt/beta-img53L` (fx-r300

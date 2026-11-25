@@ -198,8 +198,14 @@ static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w
         i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
         i->heap_first || i->heap_bytes || i->texture || i->texture_bytes || i->agp_texture || i->agp_texture_bytes ||
         i->aperture_pitch) { cm_device_close(d); return NULL; }
+    /* fx-r300 round 7: front and color_pitch are the family's own words
+     * (no heap offset here): for CG_FAMILY_R300 the GEM flink name of the
+     * owner's scanout object and its pitch, which the family imports for
+     * its GPU present (sdk/gallium/r300.c); 0 when not offered (svga's
+     * layout leaves both 0). */
     d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
-        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.opaque=d,.ioctl=control};
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,
+        .color_pitch=i->color_pitch,.opaque=d,.ioctl=control};
     return d;
 }
 static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {

@@ -371,7 +371,10 @@ static int ld_present_plane(void *priv, const struct fb_device *fb, uint32_t pla
 static int ld_poll(void *priv)
 {
     struct ldrm_client *c = priv;
-    return linuxdrm_poll(c->owner->device);
+    /* fx-r300 round 7: the owner's own maintenance first (adapter.h poll). */
+    int e = c->owner->poll ? c->owner->poll(c->owner->ctx) : 0;
+    int q = linuxdrm_poll(c->owner->device);
+    return q ? q : e;
 }
 
 const struct drm_driver linuxdrm_ciuki_driver = {

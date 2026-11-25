@@ -31,6 +31,7 @@
 #include "kernel.h"
 #include "irq_kernel.h"
 #include "firmware_kernel.h"
+#include "agp_kernel.h"
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
@@ -279,6 +280,24 @@ static void *ldk_vmap(void *ctx, void *const *pages, const uint32_t *bus, uint32
 
 static void ldk_vunmap(void *ctx, void *mapping, uint32_t count) { (void)ctx; vmm_vunmap(mapping, count); }
 
+/* fx-r300 round 8 (lead decision D24, a listed layer change): Linux
+ * ioremap_wc/ioremap_uc/iounmap through the kernel's freeable device-memory
+ * mappings (core/vmm.c vmm_ioremap, in the vmap region, never RAM, never
+ * write-back, the type every existing alias has). */
+static void *ldk_ioremap(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied)
+{
+    (void)ctx;
+    int mode = caching == LINUXDRM_CACHING_WC ? VMM_CACHE_WC : caching == LINUXDRM_CACHING_UC ? VMM_CACHE_UC : -1;
+    int type = VMM_CACHE_UC;
+    void *map = mode < 0 || bus > 0xffffffffull ? NULL : vmm_ioremap((uint32_t)bus, bytes, mode, &type);
+    if (applied) *applied = type == VMM_CACHE_WC ? LINUXDRM_CACHING_WC : LINUXDRM_CACHING_UC;
+    if (!map) ldk.stats.ioremap_refused++;
+    else ldk.stats.ioremaps++;
+    return map;
+}
+
+static void ldk_iounmap(void *ctx, void *mapping, uint32_t bytes) { (void)ctx; vmm_iounmap(mapping, bytes); }
+
 static linuxdrm_u64 ldk_ram_bytes(void *ctx)
 {
     (void)ctx;
@@ -332,7 +351,11 @@ static const struct linuxdrm_platform platform = {
     /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
      * against the folder's manifest (firmware_kernel.c). */
     .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,
-    .agp = NULL, .hotplug = NULL,
+    /* fx-r300 round 8 (owner decision 2026-11-25 15:32, AGP on by default for
+     * the R300/R4xx module): the agpgart port's seam (agp_kernel.c). */
+    .agp = &linuxdrm_kernel_agp, .hotplug = NULL,
+    /* fx-r300 round 8 (D24): device memory an owner does not map itself. */
+    .ioremap = ldk_ioremap, .iounmap = ldk_iounmap,
 };
 
 int linuxdrm_kernel_init(void)

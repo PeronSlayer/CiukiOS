@@ -81,6 +81,9 @@ extern void radeon_kms_host_start(struct radeon_engine *, const struct fb_device
 extern const struct render3d_backend *radeon_kms_host_backend(void) __attribute__((weak));
 extern int radeon_kms_host_stop(void) __attribute__((weak));
 extern void radeon_kms_host_forget(void) __attribute__((weak));
+/* fx-r300 round 7 (D23): the module's attempt marker store and its hold. */
+extern void radeon_kms_host_bind_vfs(struct vfs *) __attribute__((weak));
+extern bool radeon_kms_host_attempt_retained(void) __attribute__((weak));
 static const struct render3d_backend *family_backend(void)
 {
     const struct render3d_backend *b=radeon_kms_host_backend ? radeon_kms_host_backend() : 0;
@@ -412,6 +415,7 @@ out:
 static int attempt_begin(struct vfs *vfs)
 {
     if (radeon3d_bind_vfs) radeon3d_bind_vfs(vfs);
+    if (radeon_kms_host_bind_vfs) radeon_kms_host_bind_vfs(vfs);   /* fx-r300 round 7 (D23): the KMS module's marker */
     const char *reason;
     authorized=false;
     if (display_accel_disabled(&reason)) { decision=reason; return -EOPNOTSUPP; }
@@ -461,6 +465,9 @@ static bool summary(bool *ready, bool *used, const char **reason)
     *ready=prepared && engine.active && !engine.quarantined;
     *used=false; /* Only the generic completed presenter counters establish YES. */
     *reason=engine.quarantined && engine.reason ? engine.reason : decision;
+    /* fx-r300 round 7 (D23): 2D ready, 3D held by an earlier boot's
+     * unfinished attempt of the R300/R4xx module (as savage2d_summary). */
+    if (*ready && radeon_kms_host_attempt_retained && radeon_kms_host_attempt_retained()) *reason=DISPLAY_ATTEMPT_RETAINED;
     return true;
 }
 static void snapshot(struct ciuki_accel_info *out)
@@ -497,7 +504,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
 }
 const struct display_driver radeon2d_driver={
     .render3d=&render_family,
-    .id="radeon2d", .attempt_files={ATTEMPT_LEAF,"accel-3d-radeon-1002-%04x.cfg"},.attempt_3d_mask=1u<<1, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
+    .id="radeon2d", .attempt_files={ATTEMPT_LEAF,"accel-3d-radeon-1002-%04x.cfg","accel-3d-r300kms-1002-%04x.cfg"},.attempt_3d_mask=6u /* fx-r300 round 7 (D23): bits 1 and 2, the R100/R200 probe and the R300/R4xx module */, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
     .match_count=ARRAY_SIZE(matches), .framebuffer_bar=0, .probe=probe, .eligible=eligible,
     .start=start, .fallback=fallback, .attempt_begin=attempt_begin, .attempt_end=attempt_end,
     .attempt_failed=attempt_failed, .quarantine=quarantine, .recoverable=recoverable,.recover=recover,.summary=summary,

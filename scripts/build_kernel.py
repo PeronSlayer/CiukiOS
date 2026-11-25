@@ -191,7 +191,11 @@ KERNEL_LIBC = {"memcpy", "memset", "memmove", "memcmp", "strlen", "strcmp", "str
 KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_close", "render3d_close_retained",
                             "linuxdrm_ciuki_driver", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
                             "linuxdrm_kernel_init", "fbdev_render3d_enter", "fbdev_render3d_leave",
-                            "radeon_engine_idle", "radeon_engine_quarantine", "klog", "kmalloc", "kfree"}
+                            "radeon_engine_idle", "radeon_engine_quarantine", "klog", "kmalloc", "kfree",
+                            # round 7 (D19 replaced): the 3D claim parked between requests
+                            # (drivers/fbdev.c, mesa-drm-port.md L.8.1)
+                            "fbdev_render3d_park", "fbdev_render3d_park_screen", "fbdev_render3d_resume",
+                            "fbdev_change_pending"}
 
 
 # fx-r300 round 6 (directive item 2): the one step left. Everything else the
@@ -672,7 +676,7 @@ def main() -> int:
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +
