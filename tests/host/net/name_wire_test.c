@@ -76,10 +76,23 @@ int main(void)
     packet[at++]=192;packet[at++]=0;packet[at++]=2;packet[at++]=7;
     assert(cu_name_answer(packet,at,query,50,&ip,NULL,0) && ip==0x070200c0);
     packet[13]^=1;assert(!cu_name_answer(packet,at,query,50,&ip,NULL,0));
+    /* fx-resolvqual: negative answers (RFC 1002 4.2.14 NAM_ERR with a NULL
+     * RR; RFC 1035 Name Error), never taken for a positive one. */
+    assert(!cu_name_negative(packet,at,query,50));
+    memcpy(packet,query,50);packet[2]=0x85;packet[3]=0x83;packet[7]=1;at=12+34;
+    packet[at++]=0;packet[at++]=0x0a;packet[at++]=0;packet[at++]=1;memset(packet+at,0,6);at+=6;
+    assert(cu_name_negative(packet,at,query,50)==3 && !cu_name_answer(packet,at,query,50,&ip,NULL,0));
+    packet[1]^=1;assert(!cu_name_negative(packet,at,query,50));packet[1]^=1;
+    packet[2]=0x05;assert(!cu_name_negative(packet,at,query,50));            /* a request, not a response */
+    packet[2]=0xad;assert(!cu_name_negative(packet,at,query,50));            /* opcode 5 (registration) */
+    assert(!cu_name_negative(packet,11,query,50));
+    qn=cu_ptr_query(query,0x2358,0x030200c0);memcpy(packet,query,qn);packet[2]=0x81;packet[3]=0x83;
+    assert(cu_name_negative(packet,qn,query,qn)==3);packet[3]=0x82;assert(cu_name_negative(packet,qn,query,qn)==2);
     unsigned state=1;
     for(unsigned i=0;i<10000;i++) {
         for(unsigned j=0;j<sizeof(packet);j++) { state=state*1664525u+1013904223u;packet[j]=(unsigned char)(state>>24); }
         (void)cu_name_answer(packet,i%sizeof(packet),query,50,&ip,name,sizeof(name));
+        (void)cu_name_negative(packet,i%sizeof(packet),query,50);
     }
-    puts("PASS G26B LMHOSTS quoted/suffix/case/comments/bounds, HOSTS reverse, PTR/NBNS owner/ID/truncation/cycles and 10000 malformed packets");return 0;
+    puts("PASS G26B LMHOSTS quoted/suffix/case/comments/bounds, HOSTS reverse, PTR/NBNS owner/ID/truncation/cycles, negative answers (RFC 1002 4.2.14, RFC 1035 Name Error) and 10000 malformed packets");return 0;
 }

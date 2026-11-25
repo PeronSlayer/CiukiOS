@@ -34,6 +34,9 @@ int ciuki_lwip_strcmp(const char *, const char *);
 #define LWIP_PLATFORM_DIAG(x) ((void)0)
 #define LWIP_PLATFORM_ASSERT(message) ciuki_lwip_assert_fail(message)
 void ciuki_dns_servers_changed(void);
+/* fx-resolvqual (patch 0016): the outcome of a failed DNS lookup for the
+ * callbacks that follow (sockets.c); weak for harnesses without sockets.c. */
+void ciuki_dns_found_status(unsigned) __attribute__((weak));
 void ciuki_lwip_assert_fail(const char *);
 void ciuki_lwip_assert_core(void);
 void ciuki_lwip_mark_core(void);

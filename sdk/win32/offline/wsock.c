@@ -571,15 +571,47 @@ struct hosts_reader { int fd; unsigned at,count; char buffer[128]; };
 static int hosts_next(void *opaque) {
     struct hosts_reader *r=opaque; if(r->at==r->count) { int n=native(CIUKI_SYS_READ,(uintptr_t)r->fd,(uintptr_t)r->buffer,sizeof(r->buffer),0); if(n<=0)return -1; r->count=(unsigned)n; r->at=0; } return (unsigned char)r->buffer[r->at++];
 }
-static int resolve_local(const char *name,uint32_t *address) {
+/* fx-resolvqual: the NET_INFO record of adapter `index` (its configured
+ * host name is the DNS Configuration tab's Host), strings terminated. */
+static int ws_interface(unsigned index,struct ciuki_net_control *c)
+{
+    *c=(struct ciuki_net_control){.size=sizeof(*c),.version=1,.index=index};
+    if(native(CIUKI_SYS_NET_INFO,CIUKI_NET_INFO_CONFIG,(uintptr_t)c,sizeof(*c),0)<0)return 0;
+    c->config.hostname[sizeof(c->config.hostname)-1]=0;c->config.domain[sizeof(c->config.domain)-1]=0;return 1;
+}
+/* Microsoft TCP/IP host name resolution (KB 172218): "The client checks to
+ * see if the name queried is its own" before HOSTS, DNS and NetBIOS (MSTCP
+ * LocalPriority 499 < HostsPriority 500 < DNSPriority 2000 < NetbtPriority
+ * 2001). The own name is an adapter's host name, alone or with its domain. */
+static int ws_local_host(const char *name,uint32_t *address)
+{
+    struct ciuki_net_control c;if(!ws_interface(0,&c))return 0;
+    unsigned count=c.count;
+    for(unsigned i=0;i<count;i++) {
+        if((i && !ws_interface(i,&c)) || !c.address || !c.config.hostname[0])continue;
+        unsigned n=w32_strlen(c.config.hostname);
+        int same=!w32_stricmp(name,c.config.hostname);
+        if(!same && c.config.domain[0] && w32_strlen(name)>n && name[n]=='.') {
+            char host[64];w32_copy(host,name,n);host[n]=0;
+            same=!w32_stricmp(host,c.config.hostname) && !w32_stricmp(name+n+1,c.config.domain);
+        }
+        if(same) { *address=c.address;return 1; }
+    }
+    return 0;
+}
+/* canonical (optional): the official name of a HOSTS entry, the first name
+ * after its address (Microsoft Learn, hostent). */
+static int resolve_local_name(const char *name,uint32_t *address,char *canonical,unsigned cap) {
     if(!name||!*name)name="localhost";
     unsigned bytes=0; while(bytes<254&&name[bytes])bytes++; if(!bytes||bytes==254)return 0;
     uint32_t numeric=inet_addr(name); if(numeric!=~0u||!w32_strcmp(name,"255.255.255.255")) { *address=numeric; return 1; }
+    if(bytes<128 && ws_local_host(name,address))return 1;
     struct hosts_reader reader={.fd=native(CIUKI_SYS_OPEN,(uintptr_t)"/system/settings/HOSTS",O_RDONLY|O_CLOEXEC,0,0)};
-    if(reader.fd>=0) { int found=cu_hosts_lookup(hosts_next,&reader,name,address); release(reader.fd); if(found)return 1; }
+    if(reader.fd>=0) { int found=cu_hosts_lookup_name(hosts_next,&reader,name,address,canonical,cap); release(reader.fd); if(found)return 1; }
     if(!w32_stricmp(name,"localhost")) { *address=0x0100007f; return 1; }
     return 0;
 }
+static int resolve_local(const char *name,uint32_t *address) { return resolve_local_name(name,address,0,0); }
 static __attribute__((noinline)) int ws_name_exchange(const unsigned char *query,unsigned bytes,uint32_t server,unsigned port,uint32_t *address,char *hostname,unsigned capacity)
 {
     int fd=create_native(AF_INET,SOCK_DGRAM,IPPROTO_UDP);if(fd<0)return 0;
@@ -601,12 +633,37 @@ static __attribute__((noinline)) int ws_name_exchange(const unsigned char *query
             if(r<0)continue;
             if(length!=16 || from.family!=AF_INET || from.port!=peer.port || from.address!=server)continue;
             if(cu_name_answer(packet,(unsigned)r,query,bytes,address,hostname,capacity)) { release(fd);return 1; }
+            /* fx-resolvqual: a negative answer ends this server's attempts;
+             * a Name Error (RCODE 3) ends the lookup (-1). */
+            unsigned rcode=cu_name_negative(packet,(unsigned)r,query,bytes);
+            if(rcode) { release(fd);return rcode==3 ? -1 : 0; }
         }
     }
     release(fd);return 0;
 }
 static uint16_t name_transaction(void)
 { static uint32_t serial;return (uint16_t)(__atomic_add_fetch(&serial,1,__ATOMIC_RELAXED)^(uintptr_t)NtCurrentTeb()); }
+/* fx-resolvqual: LMHOSTS #INCLUDE targets (Windows 98 Resource Kit,
+ * Appendix F): a UNC \\server\share\file through the network redirector
+ * (//server/share/file), C:\path on the system drive, another drive letter
+ * its /mnt/<letter> mount, as the native resolver (sdk/libciuki/names.c). */
+struct ws_lmhosts { struct hosts_reader reader[CU_LMHOSTS_DEPTH]; unsigned used; };
+static void *ws_lmhosts_open(void *ctx,const char *dos)
+{
+    struct ws_lmhosts *l=ctx;if(l->used==CU_LMHOSTS_DEPTH)return 0;
+    char path[300];unsigned n=0;
+    if(dos[0] && dos[1]==':' && ((dos[0]|32)>='a' && (dos[0]|32)<='z')) {
+        if((dos[0]|32)!='c') { w32_copy(path,"/mnt/",5);path[5]=(char)(dos[0]|32);n=6; }
+        dos+=2;
+    }
+    for(;*dos && !cu_name_space((unsigned char)*dos) && *dos!='#' && n+1<sizeof(path);dos++)path[n++]=*dos=='\\'?'/':*dos;
+    if(!n || (*dos && !cu_name_space((unsigned char)*dos) && *dos!='#'))return 0;
+    path[n]=0;
+    int fd=native(CIUKI_SYS_OPEN,(uintptr_t)path,O_RDONLY|O_CLOEXEC,0,0);if(fd<0)return 0;
+    struct hosts_reader *r=&l->reader[l->used++];*r=(struct hosts_reader){.fd=fd};return r;
+}
+static void ws_lmhosts_close(void *ctx,void *file)
+{ struct ws_lmhosts *l=ctx;struct hosts_reader *r=file;release(r->fd);if(l->used)l->used--; }
 /* fx-bc-nw6: after DNS, Windows 98 resolves through NetBIOS: the name cache,
  * WINS and broadcast in the node type's order (b/p/m/h, DHCP option 46,
  * Resource Kit "Changing TCP/IP Node Types"), then LMHOSTS. The kernel
@@ -625,7 +682,10 @@ static int ws_netbios(const char *name,uint32_t *address)
         if(r>=0 && !q.retcode && q.length>=4) { *address=found[0];return 1; }
     }
     struct hosts_reader reader={.fd=native(CIUKI_SYS_OPEN,(uintptr_t)"/system/settings/LMHOSTS",O_RDONLY|O_CLOEXEC,0,0)};
-    if(reader.fd>=0) { int hit=cu_lmhosts_lookup(hosts_next,&reader,name,0x20,address);release(reader.fd);if(hit)return 1; }
+    if(reader.fd>=0) {
+        struct ws_lmhosts includes={.used=0};struct cu_lmhosts_io io={hosts_next,ws_lmhosts_open,ws_lmhosts_close,&includes};
+        int hit=cu_lmhosts_scan(&io,&reader,name,0x20,address,0,0);release(reader.fd);if(hit)return 1;
+    }
     return 0;
 }
 static int ws_reverse(uint32_t address,char *name,unsigned cap)
@@ -639,14 +699,16 @@ static int ws_reverse(uint32_t address,char *name,unsigned cap)
     unsigned count=c.count;for(unsigned i=0;i<count;i++) {
         c=(struct ciuki_net_control){.size=sizeof(c),.version=1,.index=i};
         if(native(CIUKI_SYS_NET_INFO,CIUKI_NET_INFO_CONFIG,(uintptr_t)&c,sizeof(c),0)<0)continue;
-        for(unsigned d=0;d<3;d++)if(c.dns[d] && ws_name_exchange(query,bytes,c.dns[d],53,0,name,cap))return 1;
+        /* Windows 98 asks the next DNS server only when one does not
+         * respond (Resource Kit, "Using DNS for Name Resolution"). */
+        for(unsigned d=0;d<3;d++)if(c.dns[d]) { int r=ws_name_exchange(query,bytes,c.dns[d],53,0,name,cap);if(r)return r>0; }
     }
     return 0;
 }
-static int resolve_pending(const char *name,uint32_t *address,struct ws_thread *t) {
+static int resolve_pending(const char *name,uint32_t *address,struct ws_thread *t,char *canonical,unsigned cap) {
     if(!name||!*name)name="localhost";
     unsigned bytes=0;while(bytes<254 && name[bytes])bytes++;if(!bytes || bytes==254)return 11001;
-    if(resolve_local(name,address))return 0;
+    if(resolve_local_name(name,address,canonical,cap))return 0;
     struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_START,.name=WP(name),.name_bytes=bytes+1};
     int r=native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);if(r<0)return win_error(-r);
     lock();t->dns_token=q.token;unlock();
@@ -661,21 +723,30 @@ static int resolve_pending(const char *name,uint32_t *address,struct ws_thread *
     if(q.status) { if(!cu_name_equal(name,"localhost") && ws_netbios(name,address))return 0;return q.status==1?11001:q.status==2?11002:11003; }
     *address=q.address;return 0;
 }
-static int resolve(const char *name,uint32_t *address)
+static int resolve_named(const char *name,uint32_t *address,char *canonical,unsigned cap)
 {
     struct ws_thread *t=thread_data();if(!t)return 10055;
     lock();if(starts)t->cancelled=0;unlock();
-    int error=resolve_pending(name,address,t);
+    int error=resolve_pending(name,address,t,canonical,cap);
     lock();if(t->cancelled || !starts)error=10004;t->blocked=0;t->dns_token=0;unlock();thread_done(t);return error;
 }
+static int resolve(const char *name,uint32_t *address) { return resolve_named(name,address,0,0); }
 void *W32API gethostbyname(const char *name) {
     if(!initialized())return 0; struct ws_thread *t=thread_data(); if(!t)return 0; uint32_t address;
-    int error=resolve(name,&address); if(error) { thread_done(t);fail(error); return 0; }
-    if(!name||!*name)name="localhost"; unsigned length=w32_strlen(name); w32_copy(t->name,name,length+1);
+    char canonical[254];canonical[0]=0;
+    int error=resolve_named(name,&address,canonical,sizeof(canonical)); if(error) { thread_done(t);fail(error); return 0; }
+    if(!name||!*name)name="localhost"; if(canonical[0])name=canonical; unsigned length=w32_strlen(name); w32_copy(t->name,name,length+1);
     t->address=address; t->aliases[0]=0; t->addresses[0]=(char *)&t->address; t->addresses[1]=0;
     t->host=(struct ws_hostent){t->name,t->aliases,AF_INET,4,t->addresses}; void *out=&t->host;thread_done(t);return out;
 }
-int W32API gethostname(char *out,int length) { if(!initialized())return -1; static const char name[]="CiukiOS"; if(!out||length<(int)sizeof(name))return fail(10014); w32_copy(out,name,sizeof(name)); return 0; }
+/* fx-resolvqual: the standard host name of the computer (Microsoft Learn,
+ * gethostname): the first adapter's configured host name, "CiukiOS" without one. */
+int W32API gethostname(char *out,int length)
+{
+    if(!initialized())return -1;
+    struct ciuki_net_control c;const char *name=ws_interface(0,&c) && c.count && c.config.hostname[0] ? c.config.hostname : "CiukiOS";
+    unsigned n=w32_strlen(name)+1;if(!out||length<(int)n)return fail(10014);w32_copy(out,name,n);return 0;
+}
 void *W32API getprotobyname(const char *name)
 {
     if(!initialized())return 0;
