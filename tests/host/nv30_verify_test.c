@@ -1,0 +1,422 @@
+/* SPDX-License-Identifier: MIT
+ * fx-nv30 round 3: unit test of the NV30/NV40 pushbuffer verifier
+ * (src/kernel/drivers/video/nv2d/nouveau61/verify.c). Each case builds a
+ * channel the way the nouveau DRM ABI does (the whole VRAM and GART DMA
+ * objects of nouveau_chan.c, notifier objects, the objects Gallium nv30
+ * creates in nv30_screen.c) and submits streams in the NV04 DMA format:
+ * the streams upstream emits are admitted, and every hostile variation is
+ * refused with the rule that applies, leaving the shadow state unchanged. */
+#include "verify.h"
+#include "methods.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int checks;
+#define CHECK(cond, ...)                                                                                       \
+    do {                                                                                                       \
+        if (!(cond)) {                                                                                         \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                               \
+            fprintf(stderr, __VA_ARGS__);                                                                      \
+            fputc('\n', stderr);                                                                               \
+            exit(1);                                                                                           \
+        }                                                                                                      \
+        checks++;                                                                                              \
+    } while (0)
+
+#define VRAM_BYTES (16u << 20)
+#define GART_BYTES (8u << 20)
+enum { H_NULL = 0x00000000, H_VRAM = 0xbeef0201, H_GART = 0xbeef0202, H_FENCE = 0xbeef1e00, H_NTFY = 0xbeef0301,
+       H_QUERY = 0xbeef0351, H_3D = 0xbeef3097, H_M2MF = 0xbeef3901, H_SF2D = 0xbeef6201, H_SWZ = 0xbeef5201,
+       H_SIFM = 0xbeef7701, H_GDI = 0xbeef4a01 };
+
+static uint8_t vram[VRAM_BYTES], gart[GART_BYTES];
+static int rd(void *ctx, uint32_t domain, uint64_t a, void *out, uint32_t n) {
+    (void)ctx;
+    uint64_t lim = domain == NV61_VFY_VRAM ? VRAM_BYTES : GART_BYTES;
+    if (a > lim || n > lim - a)
+        return -14;
+    memcpy(out, (domain == NV61_VFY_VRAM ? vram : gart) + a, n);
+    return 0;
+}
+static const struct nv61_vfy_reader reader = {NULL, rd, NULL}; /* static memory: nothing to execute first */
+
+/* stream builder */
+struct stream {
+    uint32_t w[512];
+    uint32_t n;
+};
+static void m(struct stream *s, uint32_t subc, uint32_t mthd, int count, ...) {
+    va_list ap;
+    va_start(ap, count);
+    s->w[s->n++] = (uint32_t)count << 18 | subc << 13 | mthd;
+    for (int i = 0; i < count; i++)
+        s->w[s->n++] = va_arg(ap, uint32_t);
+    va_end(ap);
+}
+static void end(struct stream *s) {
+    s->w[s->n++] = 0x00020000u;
+    s->w[s->n++] = 0;
+}
+
+/* Buffers: 0 the push buffer (GART), 1 colour 64x64 A8R8G8B8 swizzled
+ * (VRAM 0x100000, 16 KiB), 2 zeta (VRAM 0x104000, 16 KiB), 3 fragment
+ * program (VRAM 0x108000, 256 bytes), 4 vertex buffer (GART 0x200000, 72
+ * bytes: 3 vertices of 6 floats), 5 a texture (VRAM 0x110000, 8 KiB). The
+ * owner's scanout is VRAM 0 and is never a client buffer. */
+static const struct nv61_vfy_buffer bufs[] = {
+    {NV61_VFY_GART, 0x000000, 4096}, {NV61_VFY_VRAM, 0x100000, 16384}, {NV61_VFY_VRAM, 0x104000, 16384},
+    {NV61_VFY_VRAM, 0x108000, 256},  {NV61_VFY_GART, 0x200000, 72},    {NV61_VFY_VRAM, 0x110000, 8192},
+};
+
+static struct nv61_vfy *channel(uint32_t chipset) {
+    struct nv61_vfy *v = calloc(1, sizeof(*v));
+    nv61_vfy_init(v, chipset);
+    uint32_t c3d = chipset >= 0x40 ? 0x4097 : 0x0697;
+    CHECK(!nv61_vfy_add_dma(v, H_VRAM, NV61_VFY_VRAM, 1, 0, VRAM_BYTES - (512u << 10) - 1), "vram dma");
+    CHECK(!nv61_vfy_add_dma(v, H_GART, NV61_VFY_GART, 1, 0, GART_BYTES - 1), "gart dma");
+    CHECK(!nv61_vfy_add_dma(v, H_FENCE, NV61_VFY_GART, 0, 0x300000, 0x30001f), "fence");
+    CHECK(!nv61_vfy_add_dma(v, H_NTFY, NV61_VFY_GART, 0, 0x300020, 0x30003f), "notify");
+    CHECK(!nv61_vfy_add_dma(v, H_QUERY, NV61_VFY_GART, 0, 0x300040, 0x300fbf), "query");
+    CHECK(!nv61_vfy_add_object(v, H_NULL, 0x0030) && !nv61_vfy_add_object(v, H_3D, c3d) &&
+              !nv61_vfy_add_object(v, H_M2MF, 0x0039) && !nv61_vfy_add_object(v, H_SF2D, 0x0062) &&
+              !nv61_vfy_add_object(v, H_SWZ, chipset >= 0x40 ? 0x309e : 0x039e) &&
+              !nv61_vfy_add_object(v, H_SIFM, chipset >= 0x40 ? 0x3089 : 0x0389) &&
+              !nv61_vfy_add_object(v, H_GDI, 0x004a),
+          "objects");
+    CHECK(nv61_vfy_add_object(v, H_3D, c3d) == -22 && nv61_vfy_add_dma(v, H_VRAM, 1, 1, 0, 1) == -22,
+          "duplicate handles refused");
+    return v;
+}
+
+static int submit(struct nv61_vfy *v, const struct stream *s, uint32_t nbuf, struct nv61_vfy_fault *f) {
+    struct nv61_vfy_range r = {s->w, s->n};
+    return nv61_vfy_submit(v, bufs, nbuf, &r, 1, &reader, f);
+}
+
+/* The screen set-up of nv30_screen.c:695-723: bind, then the DMA objects. */
+static void setup(struct stream *s, int curie) {
+    m(s, 7, 0x0000, 1, H_3D);
+    m(s, 7, 0x0180, 13, H_NTFY, H_VRAM, H_GART, H_VRAM, H_NULL, H_VRAM, H_VRAM, H_VRAM, H_GART, H_FENCE, H_QUERY,
+      H_NULL, H_NULL);
+    if (curie)
+        m(s, 7, 0x01b4, 2, H_VRAM, H_VRAM);
+}
+/* A frame of nv30_state_validate.c: RT 64x64 swizzled at buffer 1/2, FP,
+ * vertex arrays, then clear and a draw of 3 vertices. */
+static void frame(struct stream *s, int curie, uint32_t color, uint32_t zeta, uint32_t fp, uint32_t vb, uint32_t count) {
+    m(s, 7, 0x0200, 3, 64u << 16, 64u << 16, 0x06060248u);   /* RT_HORIZ, RT_VERT, FORMAT swizzled A8R8G8B8 Z24S8 */
+    if (curie) {
+        m(s, 7, 0x022c, 1, 256u);
+        m(s, 7, 0x020c, 3, 256u, color, zeta);
+    } else {
+        m(s, 7, 0x020c, 3, 256u << 16 | 256u, color, zeta);
+    }
+    m(s, 7, 0x0220, 1, 1u);
+    m(s, 7, 0x08e4, 1, fp | 1u);                             /* FP_ACTIVE_PROGRAM DMA0 */
+    m(s, 7, 0x1740, 2, 0x1832u, 0x1832u);                     /* VTXFMT: stride 24, 3 x float */
+    m(s, 7, 0x1680, 2, 0x80000000u | (vb + 12), 0x80000000u | vb);
+    m(s, 7, 0x1d90, 2, 0xff0080ffu, 0xf3u);                   /* CLEAR_COLOR_VALUE, CLEAR_BUFFERS (0x1d94) */
+    m(s, 7, 0x1808, 1, 5u);
+    m(s, 7, 0x1814, 1, (count - 1) << 24);
+    m(s, 7, 0x1808, 1, 0u);
+}
+
+static void fragment_program(void) {
+    /* MOV R0, f[COL0]; END (the shape nvfx_fragprog.c emits; a CONST source
+     * pulls 16 more bytes) at buffer 3. */
+    uint32_t fp[8] = {0x01001e81, 0x1c9dc801, 0x0001c800, 0x0001c800};
+    memcpy(vram + 0x108000, fp, sizeof(fp));
+}
+
+#define EXPECT_REFUSED(v, s, nbuf, err, words)                                                                 \
+    do {                                                                                                       \
+        struct nv61_vfy_fault f_;                                                                              \
+        int e_ = submit(v, s, nbuf, &f_);                                                                      \
+        CHECK(e_ == (err) && f_.error == (err) && strstr(f_.rule, words), "%s: %d (%s)", #s, e_,               \
+              f_.rule ? f_.rule : "admitted");                                                                 \
+    } while (0)
+
+static void run(uint32_t chipset) {
+    int curie = chipset >= 0x40;
+    const char *label = curie ? "NV40" : "NV34";
+    fragment_program();
+    struct nv61_vfy *v = channel(chipset);
+    struct nv61_vfy_fault f;
+    struct stream s = {0};
+    setup(&s, curie);
+    frame(&s, curie, 0x100000, 0x104000, 0x108000, 0x200000, 3);
+    end(&s);
+    CHECK(!submit(v, &s, 6, &f), "[%s] upstream-shaped frame refused: %s (method %04x word %u)", label, f.rule,
+          f.mthd, f.word);
+    uint64_t launches = v->stats.launches;
+    CHECK(launches == 2, "[%s] %llu launches", label, (unsigned long long)launches);
+
+    /* 1. Render target over memory no buffer of the submission covers. */
+    struct stream t = {0};
+    frame(&t, curie, 0x000000, 0x104000, 0x108000, 0x200000, 3);   /* the owner's scanout at VRAM 0 */
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "COLOR0");
+    t.n = 0;
+    frame(&t, curie, 0x100000 + 64, 0x104000, 0x108000, 0x200000, 3); /* last 64 bytes past buffer 1 */
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "COLOR0");
+    t.n = 0;
+    frame(&t, curie, 0x100000, 0x104000, 0x108000, 0x200000, 3);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 3, -13, "fragment program");             /* FP buffer (3) not named this time */
+    /* 2. Vertex fetch past the vertex buffer (4 vertices from 3). */
+    t.n = 0;
+    frame(&t, curie, 0x100000, 0x104000, 0x108000, 0x200000, 4);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "vertex array");
+    /* 3. State left by an earlier submission names a buffer this one does
+     * not list: the draw is checked against this submission's buffers. */
+    t.n = 0;
+    m(&t, 7, 0x1d94, 1, 0xf0u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] clear with the inherited state: %s", label, f.rule);
+    EXPECT_REFUSED(v, &t, 1, -13, "COLOR0");
+    /* 4. A refused submission leaves the shadow unchanged. */
+    t.n = 0;
+    m(&t, 7, 0x0210, 1, 0x000000u);
+    m(&t, 7, 0x1d94, 1, 0xf0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "COLOR0");
+    CHECK(v->live.r3d[0x0210 / 4] == 0x100000, "[%s] refused state leaked into the shadow", label);
+    /* 5. Stream structure. */
+    t.n = 0;
+    m(&t, 7, 0x1d94, 1, 0xf0u);
+    CHECK(submit(v, &t, 6, &f) == -22 && strstr(f.rule, "suffix"), "[%s] range without the kernel suffix", label);
+    const uint32_t bad_headers[] = {0x20001000u /* old jump */, 0x00001001u /* jump */, 0x00001002u /* call */,
+                                    0x00020000u /* return */, 0x00010000u /* reserved bit 16 */};
+    for (unsigned i = 0; i < 5; i++) {
+        t.n = 0;
+        t.w[t.n++] = bad_headers[i];
+        end(&t);
+        EXPECT_REFUSED(v, &t, 6, -13, "jump");
+    }
+    t.n = 0;
+    t.w[t.n++] = 5u << 18 | 7u << 13 | 0x1d90;
+    t.w[t.n++] = 0;
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -22, "count");
+    /* 6. Subchannel/FIFO methods: the NV10 reference counter the kernel's
+     * fences read, the NV11 semaphores. */
+    const uint32_t fifo[] = {0x0050, 0x0060, 0x0064, 0x0068, 0x006c, 0x0004};
+    for (unsigned i = 0; i < 6; i++) {
+        t.n = 0;
+        m(&t, 7, fifo[i], 1, 0x7fffffffu);
+        end(&t);
+        EXPECT_REFUSED(v, &t, 6, -13, "FIFO");
+    }
+    /* 7. Binding: a handle the channel does not own, an object of a class
+     * without rules (GDI 0x004a), the NULL object, a second 3D object. */
+    const uint32_t binds[] = {0xdeadbeef, H_GDI, H_NULL, H_VRAM};
+    for (unsigned i = 0; i < 4; i++) {
+        t.n = 0;
+        m(&t, 3, 0x0000, 1, binds[i]);
+        end(&t);
+        EXPECT_REFUSED(v, &t, 6, -13, "bind");
+    }
+    CHECK(!nv61_vfy_add_object(v, 0xbeef3098, curie ? 0x4097 : 0x0697), "second 3D object created");
+    t.n = 0;
+    m(&t, 1, 0x0000, 1, 0xbeef3098u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "second 3D");
+    t.n = 0;
+    m(&t, 6, 0x0300, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "unbound");
+    /* 8. Methods outside the class definition. */
+    const uint32_t *table = curie ? nv61_vfy_curie_methods : nv61_vfy_rankine_methods;
+    uint32_t undefined = 0;
+    for (uint32_t mt = 0x100; mt < 0x2000 && !undefined; mt += 4)
+        if (!((table[mt / 128] >> ((mt / 4) % 32)) & 1))
+            undefined = mt;
+    t.n = 0;
+    m(&t, 7, undefined, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "not defined");
+    /* 9. DMA objects: the fence on the whole VRAM; an unknown-use DMA slot on
+     * VRAM; a DMA handle the channel does not own. */
+    t.n = 0;
+    m(&t, 7, 0x01a4, 1, H_VRAM);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "notifier object");
+    t.n = 0;
+    m(&t, 7, 0x0190, 1, H_VRAM);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "unknown use");
+    t.n = 0;
+    m(&t, 7, 0x0194, 1, 0xbeef0bad);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "no DMA object");
+    /* 10. Fence and query reports outside their notifier objects. */
+    t.n = 0;
+    m(&t, 7, 0x1d6c, 2, 0x20u, 1u);   /* FENCE_OFFSET 32 of a 32-byte notifier, FENCE_VALUE */
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "fence");
+    t.n = 0;
+    m(&t, 7, 0x1d6c, 2, 0x1cu, 1u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] fence inside its notifier: %s", label, f.rule);
+    t.n = 0;
+    m(&t, 7, 0x1800, 1, 0xf80u);       /* QUERY_GET: 16 bytes at 0xf80 of a 0xf80-byte notifier */
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "query");
+    /* 11. The fragment program must end inside its buffer. */
+    uint32_t noend[4] = {0x01001e80, 0x1c9dc801, 0x0001c800, 0x0001c800};
+    for (uint32_t o = 0; o < 256; o += 16)
+        memcpy(vram + 0x108000 + o, noend, 16);
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "fragment program");
+    fragment_program();
+    /* 12. Textures: an enabled 64x64 A8R8G8B8 swizzled texture (16 KiB) in
+     * the 8 KiB buffer 5 is refused; 32x32 (4 KiB) fits. */
+    for (int size = 64; size >= 32; size /= 2) {
+        t.n = 0;
+        if (curie)
+            m(&t, 7, 0x1a00, 7, 0x110000u, 0x00018529u, 0u, 0x80000000u, 0xaae4u, 0x01012000u,
+              (uint32_t)size << 16 | (uint32_t)size);
+        else
+            m(&t, 7, 0x1a00, 7, 0x110000u, 0x00000629u | (size == 64 ? 0x06600000u : 0x05500000u), 0u, 0x40000000u,
+              0xaae4u, 0x01012000u, 0u);
+        m(&t, 7, 0x1808, 2, 5u, 0u);
+        end(&t);
+        if (size == 64)
+            EXPECT_REFUSED(v, &t, 6, -13, "texture");
+        else
+            CHECK(!submit(v, &t, 6, &f), "[%s] 32x32 texture: %s", label, f.rule);
+    }
+    /* 12b. The size the hardware can fetch, not the bits upstream happens to
+     * set. RANKINE: NV30_3D_TEX_FORMAT_MIPMAP is bit 19 (bit 3 is NO_BORDER,
+     * always set upstream): a 32x32 texture in the last 4 KiB of buffer 5 is
+     * admitted as one level and refused as a mip chain (5460 bytes), also
+     * with NO_BORDER cleared. CURIE: a swizzled (non-LINEAR) NPOT 33x33
+     * texture is sized at 64x64 and refused where only 33x33 x 4 bytes fit;
+     * the same size LINEAR with upstream's 64-aligned pitch (192) fits. */
+    for (int k = 0; k < 2; k++) {
+        t.n = 0;
+        if (curie) {
+            uint32_t linear = k ? 0x2000u : 0u, off = k ? 0x110000u : 0x110000u + 8192u - 33u * 33u * 4u;
+            m(&t, 7, 0x1840, 1, 1u << 20 | (k ? 192u : 0u));
+            m(&t, 7, 0x1a00, 7, off, 0x00018529u | linear, 0u, 0x80000000u, 0xaae4u, 0x01012000u, 33u << 16 | 33u);
+        } else {
+            uint32_t fmt = 0x05500000u | 0x0621u | (k ? 0x8u : 0x00080000u);
+            m(&t, 7, 0x1a00, 7, 0x111000u, fmt, 0u, 0x40000000u, 0xaae4u, 0x01012000u, 0u);
+        }
+        m(&t, 7, 0x1808, 2, 5u, 0u);
+        end(&t);
+        if (!k)
+            EXPECT_REFUSED(v, &t, 6, -13, "texture outside");
+        else
+            CHECK(!submit(v, &t, 6, &f), "[%s] texture sized as the hardware fetches it (%d): %s", label, k, f.rule);
+    }
+    t.n = 0;
+    m(&t, 7, 0x1a0c, 1, 0u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] texture off: %s", label, f.rule);
+    /* 12c. VTXBUF bits 28-30 are outside the rnndb OFFSET mask: refused, not
+     * masked (the hardware may add them to the address). */
+    t.n = 0;
+    m(&t, 7, 0x1680, 1, 0x90000000u | 0x200000u);
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 7, 0x1814, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "VTXBUF bits 28-30");
+    /* 13. M2MF (NV03_M2MF, nv_m2mf.xml.h:125-153): 3 lines of 24 bytes from
+     * the 72-byte vertex buffer 4 into buffer 1 are admitted, also with a
+     * negative destination pitch; a fourth source line, or a destination
+     * that a negative pitch walks below buffer 1, are refused. */
+    for (int k = 0; k < 4; k++) {
+        t.n = 0;
+        m(&t, 2, 0x0000, 1, H_M2MF);
+        m(&t, 2, 0x0180, 3, H_NTFY, H_GART, H_VRAM);
+        uint32_t lines = k == 1 ? 4 : 3, out = k >= 2 ? 0x100000u + (k == 2 ? 2 : 1) * 256 : 0x100000u;
+        int32_t pitch = k >= 2 ? -256 : 256;
+        m(&t, 2, 0x030c, 8, 0x200000u, out, 24u, (uint32_t)pitch, 24u, lines, 0x101u, 0u);
+        end(&t);
+        if (k == 0 || k == 2)
+            CHECK(!submit(v, &t, 6, &f), "[%s] M2MF inside (%d): %s", label, k, f.rule);
+        else if (k == 1)
+            EXPECT_REFUSED(v, &t, 6, -13, "M2MF source");
+        else
+            EXPECT_REFUSED(v, &t, 6, -13, "M2MF destination");
+    }
+    /* 14. SIFM into a swizzled surface (nv30_transfer_rect_sifm): 64x64
+     * A8R8G8B8 into buffer 1 is admitted; the surface over buffer 2's end,
+     * a pattern object, or a SURFACE that is not a surface object are not. */
+    for (int k = 0; k < 4; k++) {
+        t.n = 0;
+        m(&t, 4, 0x0000, 1, H_SWZ);
+        m(&t, 4, 0x0184, 1, H_VRAM);
+        m(&t, 4, 0x0300, 2, 0x0606000au, k == 1 ? 0x104000u + 64 : 0x100000u);
+        m(&t, 5, 0x0000, 1, H_SIFM);
+        m(&t, 5, 0x0184, 1, H_VRAM);
+        m(&t, 5, 0x0198, 1, k == 3 ? H_M2MF : H_SWZ);
+        if (k == 2)
+            m(&t, 5, 0x0188, 1, H_GDI);
+        m(&t, 5, 0x0300, 8, 3u, 3u, 0u, 64u << 16 | 64u, 0u, 64u << 16 | 64u, 1u << 20, 1u << 20);
+        m(&t, 5, 0x0400, 4, 64u << 16 | 64u, 256u | 0x01000000u, 0x110000u - 0x10000u, 0u);
+        end(&t);
+        if (!k) {
+            CHECK(!submit(v, &t, 6, &f), "[%s] SIFM inside: %s", label, f.rule);
+        } else {
+            struct nv61_vfy_fault g;
+            int e = submit(v, &t, 6, &g);
+            CHECK(e == -13, "[%s] SIFM variant %d admitted", label, k);
+        }
+    }
+    /* 15. Inline elements and index buffers. */
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 7, 0x180c, 1, 0x00010000u);
+    m(&t, 7, 0x1810, 1, 2u);
+    m(&t, 7, 0x1808, 1, 0u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] elements 0-2: %s", label, f.rule);
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 7, 0x1810, 1, 3u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "vertex array");
+    uint16_t idx[4] = {0, 1, 2, 3};
+    memcpy(gart + 0x200000 + 64, idx, sizeof(idx));
+    for (int k = 0; k < 2; k++) {
+        t.n = 0;
+        m(&t, 7, 0x181c, 2, 0x200040u, 0x11u);   /* IDXBUF_OFFSET, FORMAT U16 DMA1 */
+        m(&t, 7, 0x1808, 1, 5u);
+        m(&t, 7, 0x1824, 1, (k ? 3u : 2u) << 24);
+        m(&t, 7, 0x1808, 1, 0u);
+        end(&t);
+        if (!k)
+            CHECK(!submit(v, &t, 6, &f), "[%s] index batch 0-2: %s", label, f.rule);
+        else
+            EXPECT_REFUSED(v, &t, 6, -13, "vertex array");
+    }
+    t.n = 0;
+    m(&t, 7, 0x1814, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -22, "outside VERTEX_BEGIN_END");
+    /* 16. GPUOBJ_FREE unbinds. */
+    nv61_vfy_remove(v, H_3D);
+    t.n = 0;
+    m(&t, 7, 0x1d94, 1, 0xf0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "unbound");
+    printf("PASS [%s] verifier: upstream-shaped frame admitted (%llu launches checked), %llu hostile or malformed "
+           "submissions refused with their rule, refused state never committed\n",
+           label, (unsigned long long)launches, (unsigned long long)v->stats.refused);
+    free(v);
+}
+
+int main(void) {
+    run(0x34);
+    run(0x40);
+    printf("nv30 verifier: %d checks PASS\n", checks);
+    return 0;
+}

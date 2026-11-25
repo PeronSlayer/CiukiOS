@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "nv30_gr3d_model.h"   /* round 3: the 3D engine behind PGRAPH */
 
 #define NV40GM_BAR0_BYTES (16u << 20)
 #define NV40GM_BAR2_BYTES (16u << 20)
@@ -56,6 +57,11 @@ struct nv40gm {
     uint8_t vga[2][3][256], vga_index[2][3];
     const uint8_t *prom;
     uint32_t prom_bytes, prom_reads;
+    /* Round 3: when set, the 3D-class methods PGRAPH receives on channel
+     * gr3d_chid also drive this 3D engine model, which reaches memory through
+     * the context DMA objects nvkm wrote (nv40gm_gr3d_dma). */
+    struct gr3d *gr3d;
+    int gr3d_chid;
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -285,6 +291,29 @@ static int nv40gm_ramht(struct nv40gm *g, int chid, uint32_t handle, uint32_t *i
     return -1;
 }
 
+/* Round 3: the memory behind a context DMA object as the GPU resolves it:
+ * the handle through the channel's RAMHT, then the object nvkm wrote
+ * (engine/dma/usernv04.c:59-127: word 0 class | 0x3000 | target << 16 |
+ * adjust << 20, word 1 limit, word 2 frame | RW). Only VRAM targets are
+ * modelled (the GART page table of the NV04 MMU is not). */
+struct nv40gm_gr3d_ctx { struct nv40gm *g; int chid; };
+static int nv40gm_ramht(struct nv40gm *g, int chid, uint32_t handle, uint32_t *inst, uint32_t *engine);
+static uint8_t *nv40gm_gr3d_dma(void *ctx, uint32_t handle, uint64_t offset, uint64_t bytes)
+{
+    struct nv40gm_gr3d_ctx *x = ctx;
+    struct nv40gm *g = x->g;
+    uint32_t inst, engine;
+    if (nv40gm_ramht(g, x->chid, handle, &inst, &engine))
+        return NULL;
+    uint32_t w0 = nv40gm_ri32(g, inst), limit = nv40gm_ri32(g, inst + 4), w2 = nv40gm_ri32(g, inst + 8);
+    if ((w0 & 0x3000u) != 0x3000u || ((w0 >> 16) & 3u) != 0)
+        return NULL;
+    uint64_t base = (uint64_t)(w2 & 0xfffff000u) + (w0 >> 20);
+    if (!bytes || offset + bytes - 1 > limit || base + offset + bytes > g->vram_bytes)
+        return NULL;
+    return g->vram + base + offset;
+}
+
 static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mthd, uint32_t data)
 {
     if (mthd == 0x0000) {
@@ -320,6 +349,12 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
     if (g->nlog < NV40GM_LOG) {
         struct nv40gm_method *m = &g->log[g->nlog++];
         m->chid = (uint32_t)chid; m->subc = subc; m->grclass = g->subc_class[chid][subc]; m->mthd = mthd; m->data = data;
+    }
+    uint32_t c = g->subc_class[chid][subc];
+    if (g->gr3d && chid == g->gr3d_chid && (c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497)) {
+        gr3d_method(g->gr3d, mthd, data);
+        if (g->gr3d->error[0])
+            nv40gm_fail(g, g->gr3d->error, mthd, data);
     }
 }
 

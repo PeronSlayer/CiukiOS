@@ -392,11 +392,18 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
 }
 /* fx-mesanv stage 2: on an NV04-NV2x board the 3D qualification is the
  * hardware probe of the nouveau port (the only path that admits the DRM
- * driver for this boot); other boards use the generic report. */
+ * driver for this boot); other boards use the generic report.
+ * fx-nv30 round 3 (D1/D2, gpuplat D7): PMC_BOOT_0 picks the one port of the
+ * board; NV30-NV4x/NV6x go to the Linux 6.1.100 port's probe
+ * (nouveau61_platform.c), never to the v3.3 one. Both probes are weak: a
+ * kernel built without a port reports -ENOSYS for its boards. */
 int nv2d_mesa_probe(uint32_t generation) __attribute__((weak)); /* absent from host fixtures */
+int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
 {
-    if(!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
+    int port=io_valid(NULL) ? nv2d_3d_port(read32(NULL,0)) : NV2D_3D_NONE;
+    if (port==NV2D_3D_NV61) return nv2d_nv61_probe ? nv2d_nv61_probe(fb->generation) : -ENOSYS;
+    if(port!=NV2D_3D_V33||!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
     return nv2d_mesa_probe(fb->generation);
 }
 const struct display_driver nv2d_driver={

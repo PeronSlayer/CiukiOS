@@ -55,6 +55,13 @@ struct nv2d {
     const char *reason;
 };
 unsigned nv2d_architecture(uint16_t);
+/* fx-nv30 decisions D1/D2 (gpuplat D7): the one 3D port of a board, chosen
+ * by its PMC_BOOT_0 exactly as nvkm_device_ctor decodes the chipset
+ * (Linux 6.1.100 nvkm/engine/device/base.c:2962-3005): NV04-NV2x the Linux
+ * v3.3 port (nv2d/mesa), NV30-NV4x and the NV6x IGPs the Linux 6.1.100 port
+ * (nv2d/nouveau61), anything else none. Never both on one device. */
+enum { NV2D_3D_NONE, NV2D_3D_V33, NV2D_3D_NV61 };
+int nv2d_3d_port(uint32_t boot0);
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
 uint32_t nv2d_tail_bytes(unsigned architecture);
 bool nv2d_format(const struct fb_device *);

@@ -201,6 +201,32 @@ static void policy_and_records(void)
     assert(!eligible(&fb) && !strcmp(declined,"boot_disabled"));
     assert(!claims && !maps && !file_ops);
 }
+/* fx-nv30 round 3 (D1/D2): PMC_BOOT_0 sends a board to exactly one 3D port
+ * probe, the Linux v3.3 one (NV04-NV2x, PCI IDs it admits) or the Linux
+ * 6.1.100 one (NV30-NV4x, NV6x IGPs); NV50+, NV03 and a lost device to none. */
+static unsigned mesa_probes, nv61_probes;
+int nv2d_mesa_probe(uint32_t generation) { (void)generation; mesa_probes++; return 0; }
+int nv2d_nv61_probe(uint32_t generation) { (void)generation; nv61_probes++; return 0; }
+static void route_3d(uint16_t id)
+{
+    static const struct { uint32_t boot0; int port; } route[]={
+        {0x20004000u,NV2D_3D_V33},{0x20104000u,NV2D_3D_V33},{0x025000a1u,NV2D_3D_V33},{0x02a000a1u,NV2D_3D_V33},
+        {0x030000a1u,NV2D_3D_NV61},{0x034000a1u,NV2D_3D_NV61},{0x040000a1u,NV2D_3D_NV61},{0x04e000a1u,NV2D_3D_NV61},
+        {0x063000a1u,NV2D_3D_NV61},{0x068000a1u,NV2D_3D_NV61},{0x050000a2u,NV2D_3D_NONE},{0x0ab000a1u,NV2D_3D_NONE},
+        {0x00000000u,NV2D_3D_NONE},{0xffffffffu,NV2D_3D_NONE}};
+    const struct pci_func *p=display_driver_owner();
+    uint32_t saved=m.regs[0];
+    assert(p && p->device==id);
+    for (unsigned i=0;i<ARRAY_SIZE(route);i++) {
+        m.regs[0]=route[i].boot0;mesa_probes=nv61_probes=0;
+        assert(nv2d_3d_port(route[i].boot0)==route[i].port);
+        int e=nv2d_driver.qualify_3d(p,&activation_fb);
+        int mesa=route[i].port==NV2D_3D_V33 && id>=0x0020 && id<0x0300;
+        assert(mesa_probes==(unsigned)mesa && nv61_probes==(route[i].port==NV2D_3D_NV61));
+        assert(e==(mesa || route[i].port==NV2D_3D_NV61 ? 0 : -ENOSYS));
+    }
+    m.regs[0]=saved;
+}
 static void activation(uint16_t id)
 {
     device_baseline(id);allow_maps=true;exists=false;file_size=0;
@@ -218,6 +244,7 @@ static void activation(uint16_t id)
     assert(info.ready && info.kind==CIUKI_ENGINE_NATIVE && !info.native_used && info.cpu_ready);
     assert(!strcmp(info.display_name,"NVIDIA TNT-GeForce6"));
     assert(!memcmp(saved,m.pixels,sizeof(saved)) && io_valid(NULL));
+    route_3d(id);
     assert(!attempt_end(&filesystem) && !file_size);
     assert(!ops->stop(ops->ctx));
     assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==ops);

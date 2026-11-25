@@ -19,7 +19,14 @@
    Round 2: the VBIOS, devinit, clock, GPIO, I2C (with drivers/i2c/algos/
    i2c-algo-bit.c), thermal, voltage, AGP, MPEG and PM units are compiled;
    the models show a VBIOS image through PROM, the owner's PCI ROM copy or
-   the platform shadow and a POSTed VGA CRTC."""
+   the platform shadow and a POSTed VGA CRTC.
+4. Round 3: methods.h is the output of gen_methods.py (upstream rnndb
+   headers); the verifier unit test (tests/host/nv30_verify_test.c) runs with
+   ASan/UBSan; the nv2d platform glue (nv2d/nouveau61_platform.c) compiles
+   with the kernel flags and every nv61_* it calls is exported by the
+   combined object; the nvkm test now also renders a triangle through the
+   channel nvkm created (tests/host/nv30_gr3d_model.h behind the model's
+   PGRAPH)."""
 from pathlib import Path
 import hashlib
 import importlib.util
@@ -74,6 +81,15 @@ def kernel_object():
     assert set(undefined) <= ALLOWED_UNDEFINED, sorted(set(undefined) - ALLOWED_UNDEFINED)
     print(f'i686 kernel object: {len(objs)} units ({len(recipe.upstream())} upstream, unmodified), '
           f'exports {len(exported)} nv61_* symbols, needs only {undefined} PASS', flush=True)
+    # Round 3: the owner's platform glue against the combined object.
+    glue = out / 'nv2d_nouveau61_platform.o'
+    subprocess.run(['clang', *kflags, '-I', str(ROOT / 'src/kernel/include'),
+                    '-c', str(PORT.parent / 'nouveau61_platform.c'), '-o', str(glue)], check=True)
+    wanted = sorted(line.split()[-1] for line in subprocess.run(['llvm-nm', '-u', str(glue)], capture_output=True,
+                    text=True, check=True).stdout.splitlines() if line.strip())
+    calls = [n for n in wanted if n.startswith('nv61_')]
+    assert calls and set(calls) <= set(exported), sorted(set(calls) - set(exported))
+    print(f'nv2d/nouveau61_platform.c: kernel flags, calls {len(calls)} nv61_* entry points, all exported PASS', flush=True)
 
 
 def host_build(san, out):
@@ -104,17 +120,34 @@ def host_build(san, out):
     return link, lib
 
 
+def check_methods():
+    subprocess.run([sys.executable, '-B', str(PORT / 'gen_methods.py'), '--check'], check=True, cwd=ROOT,
+                   capture_output=True)
+    print('methods.h: identical to gen_methods.py output from the Mesa 21.3.9 rnndb headers PASS', flush=True)
+
+
+def verifier_test(san, out):
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / 'nv30_verify_test'
+    subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=' + san,
+                    '-fno-sanitize-recover=undefined', '-I', str(PORT), str(ROOT / 'tests/host/nv30_verify_test.c'),
+                    str(PORT / 'verify.c'), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+
+
 def main():
     ubsan = '--ubsan' in sys.argv
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    check_methods()
+    verifier_test(san, out)
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
     link, lib = host_build(san, out)
     binary = out / 'nv30_port_test'
     subprocess.run(['clang', *link, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
-                    '-I', str(ROOT / 'tests/host'), str(ROOT / 'tests/host/nv30_port_test.c'), str(lib),
+                    '-I', str(ROOT / 'tests/host'), str(ROOT / 'tests/host/nv30_port_test.c'), str(lib), '-lm',
                     f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
 

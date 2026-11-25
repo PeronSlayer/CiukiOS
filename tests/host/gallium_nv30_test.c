@@ -18,14 +18,25 @@
  *
  * The fixture executes pushed ranges with the NV04 DMA method format (the
  * one tests/host/nv40_gpu_model.h decodes after nvkm), keeps a method log
- * per subchannel and class, and models only the engine effects the client
+ * per subchannel and class, and models the engine effects the client
  * depends on: the 3D object's FENCE_OFFSET/FENCE_VALUE write into its
  * DMA_FENCE notifier (what nv30_screen_fence_emit/update use,
  * nv30_screen.c:481-501) and M2MF linear copies (NV03_M2MF methods,
- * nv_m2mf.xml.h). It rasterizes nothing: pixel results are not evidence
- * here; the method stream is. The kernel side of the real path (upstream
- * nouveau DRM units on the shared linuxdrm/TTM services, executing through
- * nvkm) is round 3; tests/host/nv30_port_test.c covers nvkm submission. */
+ * nv_m2mf.xml.h).
+ *
+ * Round 3: GEM_PUSHBUF copies every pushed range into kernel memory, runs
+ * the CiukiOS verifier of the kernel port on the copies
+ * (src/kernel/drivers/video/nv2d/nouveau61/verify.c, gpuplat decision D5)
+ * and executes only the verified copies; the 3D methods drive the NV30/NV40
+ * 3D engine model (tests/host/nv30_gr3d_model.h), which runs the uploaded
+ * vertex and fragment programs and rasterizes into the fixture's VRAM. The
+ * test checks the rendered triangle pixel by pixel, its depth values, and
+ * the image the swap presents (NV34: upstream's CPU de-swizzle; NV40:
+ * upstream's 3D blit, executed by the model), and that the verifier refuses
+ * a hostile submission on the live channel without touching memory. The
+ * kernel side of the real path (upstream nouveau DRM units on the shared
+ * linuxdrm/TTM services, executing through nvkm) still waits for those
+ * services; tests/host/nv30_port_test.c covers nvkm submission. */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "ciuki_gallium.h"
@@ -38,11 +49,14 @@
 #undef NDEBUG
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "verify.h"
+#include "nv30_gr3d_model.h"
 
 /* ---------------------------------------------------------------- GL --- */
 #define TYPE(name) typedef __typeof__(name) name##_t
@@ -101,10 +115,18 @@ struct kobj {
     uint64_t start, limit;
 };
 enum { OBJ_DEVICE = 1, OBJ_ENGINE, OBJ_CTXDMA };
+struct kdev;
+struct gmem {
+    struct kdev *k;
+    int chan;
+};
 struct kchan {
     int live;
     uint32_t ntfy;          /* GEM handle of the notifier block */
     uint32_t heap;          /* nvkm_mm_head bump within PAGE_SIZE */
+    struct gr3d *gr;        /* round 3: the channel's PGRAPH 3D state (model) */
+    struct nv61_vfy *vfy;   /* round 3: the channel's verifier shadow */
+    struct gmem mem;
 };
 struct kmethod { uint32_t subc, grclass, mthd, data; };
 
@@ -132,6 +154,10 @@ struct kdev {
     uint64_t present_offset;
     const struct cm_display *display;
     unsigned char *framebuffer;
+    /* round 3: verifier and 3D model accounting */
+    uint32_t verified_ranges, verified_words, refusals;
+    int expect_refusal;
+    struct nv61_vfy_fault last_fault;
     char error[256];
 };
 
@@ -273,6 +299,41 @@ static unsigned char *dma_at(struct kdev *k, int chan, uint32_t handle, uint64_t
 
 static int is_3d(uint32_t c) { return c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497; }
 
+static uint8_t *gr3d_mem_cb(void *ctx, uint32_t handle, uint64_t offset, uint64_t bytes) {
+    struct gmem *m = ctx;
+    return dma_at(m->k, m->chan, handle, offset, bytes);
+}
+
+/* The verifier's view of GPU memory: the kernel reads VRAM and the GART
+ * pages it bound (after the D2 shadow flush of this submission), and before
+ * a draw it executes the verified prefix (verify.h nv61_vfy_reader.sync). */
+struct psync {
+    struct kdev *k;
+    int chan;
+    const struct nv61_vfy_range *vr;
+    uint32_t nranges, done_range, done_word, syncs;
+};
+static void run(struct kdev *k, int chan, const uint32_t *w, uint32_t words);
+static int fixture_sync(void *ctx, uint32_t range, uint32_t word) {
+    struct psync *p = ctx;
+    for (; p->done_range < range && p->done_range < p->nranges; p->done_range++, p->done_word = 0)
+        run(p->k, p->chan, p->vr[p->done_range].words + p->done_word, p->vr[p->done_range].count - p->done_word);
+    if (p->done_range == range && word > p->done_word) {
+        run(p->k, p->chan, p->vr[range].words + p->done_word, word - p->done_word);
+        p->done_word = word;
+    }
+    p->syncs++;
+    return p->k->error[0] ? -EIO : 0;
+}
+static int fixture_read(void *ctx, uint32_t domain, uint64_t address, void *out, uint32_t bytes) {
+    struct kdev *k = ((struct psync *)ctx)->k;
+    uint64_t limit = domain == NV61_VFY_VRAM ? VRAM_BYTES : GART_BYTES;
+    if (address > limit || bytes > limit - address)
+        return -EFAULT;
+    memcpy(out, (domain == NV61_VFY_VRAM ? k->vram : k->gart) + address, bytes);
+    return 0;
+}
+
 static void method(struct kdev *k, int chan, uint32_t subc, uint32_t mthd, uint32_t data) {
     if (mthd == 0) {
         struct kobj *o = obj_by_handle(k, chan, data);
@@ -295,6 +356,10 @@ static void method(struct kdev *k, int chan, uint32_t subc, uint32_t mthd, uint3
     if (!mthd || mthd < 0x100)
         return;
     if (is_3d(c)) {
+        struct gr3d *g = k->chans[chan].gr;
+        gr3d_method(g, mthd, data);
+        if (g->error[0])
+            fail(k, "3D model: %s", g->error);
         if (mthd == 0x01a4)       /* NV30_3D_DMA_FENCE */
             k->fence_dma[subc] = data;
         else if (mthd == 0x1d6c)  /* NV30_3D_FENCE_OFFSET */
@@ -424,16 +489,58 @@ static int pushbuf(struct kdev *k, struct drm_nouveau_gem_pushbuf *req) {
             }
             k->relocs_applied++;
         }
-    for (uint32_t i = 0; i < req->nr_push; i++) {
-        if (push[i].bo_index >= req->nr_buffers)
-            return -EINVAL;
-        struct kbo *b = bo_of(k, bo[push[i].bo_index].handle);
-        uint64_t len = push[i].length & 0x7fffffu;
-        if (push[i].offset + len > b->size || (push[i].offset | len) & 3)
-            return -EINVAL;
-        k->push_words += (uint32_t)(len / 4);
-        run(k, (int)req->channel, (const uint32_t *)(store(k, b) + push[i].offset), (uint32_t)(len / 4));
+    /* Round 3 (design section 15): every range is copied into kernel memory
+     * and verified there; only the verified copies are executed (the GPU
+     * never fetches from memory the client can still write). */
+    struct nv61_vfy_buffer *vb = calloc(req->nr_buffers ? req->nr_buffers : 1, sizeof(*vb));
+    struct nv61_vfy_range *vr = calloc(req->nr_push, sizeof(*vr));
+    uint32_t **copies = calloc(req->nr_push, sizeof(*copies));
+    assert(vb && vr && copies);
+    for (uint32_t i = 0; i < req->nr_buffers; i++) {
+        struct kbo *b = bo_of(k, bo[i].handle);
+        vb[i] = (struct nv61_vfy_buffer){b->domain == NOUVEAU_GEM_DOMAIN_VRAM ? NV61_VFY_VRAM : NV61_VFY_GART,
+                                         b->offset, b->size};
     }
+    for (uint32_t i = 0; i < req->nr_push && !ret; i++) {
+        struct kbo *b = push[i].bo_index < req->nr_buffers ? bo_of(k, bo[push[i].bo_index].handle) : NULL;
+        uint64_t len = push[i].length & 0x7fffffu;
+        if (!b || push[i].offset + len > b->size || (push[i].offset | len) & 3) {
+            ret = -EINVAL;
+            break;
+        }
+        copies[i] = malloc(len ? len : 4);
+        assert(copies[i]);
+        memcpy(copies[i], store(k, b) + push[i].offset, len);
+        vr[i] = (struct nv61_vfy_range){copies[i], (uint32_t)(len / 4)};
+    }
+    struct psync ps = {k, (int)req->channel, vr, req->nr_push, 0, 0, 0};
+    if (!ret) {
+        struct nv61_vfy_reader rd = {&ps, fixture_read, fixture_sync};
+        struct nv61_vfy_fault f;
+        ret = nv61_vfy_submit(k->chans[req->channel].vfy, vb, req->nr_buffers, vr, req->nr_push, &rd, &f);
+        if (ret) {
+            k->refusals++;
+            k->last_fault = f;
+            if (!k->expect_refusal)
+                fail(k, "verifier refused range %u word %u (subc %u class %04x method %04x data %08x): %s", f.range,
+                     f.word, f.subc, f.oclass, f.mthd, f.data, f.rule);
+        }
+    }
+    if (!ret) {
+        k->verified_ranges += req->nr_push;
+        for (uint32_t i = 0; i < req->nr_push; i++) {
+            k->verified_words += vr[i].count;
+            k->push_words += vr[i].count;
+        }
+        fixture_sync(&ps, req->nr_push, 0); /* the rest of the verified copies */
+    }
+    for (uint32_t i = 0; i < req->nr_push; i++)
+        free(copies[i]);
+    free(copies);
+    free(vr);
+    free(vb);
+    if (ret)
+        goto out_next;
     if (k->error[0])
         ret = -EIO;
 out_next:
@@ -478,6 +585,8 @@ static int nvif(struct kdev *k, void *data, size_t bytes) {
             if (!o)
                 return -ENOMEM;
             *o = (struct kobj){1, OBJ_ENGINE, chan, n->object, n->handle, n->oclass, 0, 0, 0};
+            if (nv61_vfy_add_object(k->chans[chan].vfy, n->handle, (uint32_t)n->oclass))
+                fail(k, "verifier: object %08x not recorded", n->handle);
             return 0;
         }
         if (v0->object != 0 || n->oclass != NV_DEVICE)
@@ -514,6 +623,8 @@ static int nvif(struct kdev *k, void *data, size_t bytes) {
         struct kobj *o = obj_by_id(k, v0->object);
         if (!o)
             return -ENOENT;
+        if (o->kind == OBJ_ENGINE && o->chan >= 0 && k->chans[o->chan].vfy)
+            nv61_vfy_remove(k->chans[o->chan].vfy, o->handle);
         o->live = 0;
         return 0;
     }
@@ -531,6 +642,8 @@ static void chan_free(struct kdev *k, int c) {
         n->kernel_ref = 0;
         bo_release(k, n);
     }
+    free(k->chans[c].gr);
+    free(k->chans[c].vfy);
     k->chans[c] = (struct kchan){0};
 }
 
@@ -584,7 +697,16 @@ static int drm_command(struct kdev *k, unsigned nr, void *arg, size_t bytes) {
             return e ? e : -ENOMEM;
         }
         ntfy->kernel_ref = 1;
-        k->chans[c] = (struct kchan){1, ntfy->handle, 0};
+        k->chans[c] = (struct kchan){1, ntfy->handle, 0, calloc(1, sizeof(struct gr3d)),
+                                     calloc(1, sizeof(struct nv61_vfy)), {k, c}};
+        struct kchan *kc = &k->chans[c];
+        assert(kc->gr && kc->vfy);
+        gr3d_init(kc->gr, k->chipset >= 0x40, &kc->mem, gr3d_mem_cb);
+        nv61_vfy_init(kc->vfy, k->chipset);
+        /* the channel's whole VRAM and GART DMA objects (nouveau_chan.c:405-445) */
+        if (nv61_vfy_add_dma(kc->vfy, init->fb_ctxdma_handle, NV61_VFY_VRAM, 1, 0, k->ram_user - 1) ||
+            nv61_vfy_add_dma(kc->vfy, init->tt_ctxdma_handle, NV61_VFY_GART, 1, 0, GART_BYTES - 1))
+            fail(k, "verifier: channel DMA objects not recorded");
         init->channel = c;
         /* Linux 6.1.100 default nouveau_vram_pushbuf=0: the kernel's push
          * buffer, hence the client's, lives in GART (nouveau_chan.c). */
@@ -613,6 +735,9 @@ static int drm_command(struct kdev *k, unsigned nr, void *arg, size_t bytes) {
                        n->offset + c->heap + info->size - 1);
         if (e)
             return e;
+        if (nv61_vfy_add_dma(c->vfy, info->handle, NV61_VFY_GART, 0, n->offset + c->heap,
+                             n->offset + c->heap + info->size - 1))
+            fail(k, "verifier: notifier %08x not recorded", info->handle);
         info->offset = c->heap;
         c->heap += info->size;
         return 0;
@@ -622,6 +747,7 @@ static int drm_command(struct kdev *k, unsigned nr, void *arg, size_t bytes) {
         struct kobj *o = f->channel >= 0 && f->channel < MAX_CHANS ? obj_by_handle(k, f->channel, f->handle) : NULL;
         if (!o)
             return -ENOENT;
+        nv61_vfy_remove(k->chans[f->channel].vfy, f->handle);
         o->live = 0;
         return 0;
     }
@@ -915,6 +1041,124 @@ static void notifier_created(struct kdev *k, uint32_t handle, uint64_t bytes) {
           "[%s] notifier %08x of %llu bytes", k->label, handle, (unsigned long long)bytes);
 }
 
+/* Round 3: the expected image of the test triangle. GL (8,8) (56,8) (32,56)
+ * in a 64x64 window with glOrtho(0, 64, 0, 64): the viewport flips y
+ * (nv30_validate_viewport: SCALE_Y -32, TRANSLATE_Y 32), so the window
+ * vertices are (8,56) (56,56) (32,8). A pixel is covered when its centre is
+ * strictly inside (no centre lies on an edge here; any that did would be
+ * skipped as ambiguous). Covered pixels carry the barycentric interpolation
+ * of the vertex colours (8 bits per channel, +-1 for rounding), the others
+ * the clear colour. Returns the number of covered pixels. */
+static uint32_t morton(uint32_t x, uint32_t y) {
+    uint32_t m = 0;
+    for (unsigned b = 0; b < 6; b++)
+        m |= ((x >> b) & 1u) << (2 * b) | ((y >> b) & 1u) << (2 * b + 1);
+    return m;
+}
+static int barycentric(double px, double py, double b[3]) {
+    static const double vx[3] = {8, 56, 32}, vy[3] = {56, 56, 8};
+    double area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vx[2] - vx[0]) * (vy[1] - vy[0]);
+    b[0] = ((vx[1] - px) * (vy[2] - py) - (vx[2] - px) * (vy[1] - py)) / area;
+    b[1] = ((vx[2] - px) * (vy[0] - py) - (vx[0] - px) * (vy[2] - py)) / area;
+    b[2] = 1.0 - b[0] - b[1];
+    double m = fmin(b[0], fmin(b[1], b[2]));
+    return fabs(m) < 1e-9 ? -1 : m > 0;
+}
+static unsigned check_triangle(struct kdev *k, const char *what, const unsigned char *img, uint32_t pitch,
+                               const uint32_t vcol[3], uint32_t clear) {
+    unsigned covered = 0;
+    for (uint32_t y = 0; y < 64; y++)
+        for (uint32_t x = 0; x < 64; x++) {
+            double b[3];
+            int in = barycentric(x + 0.5, y + 0.5, b);
+            if (in < 0)
+                continue;
+            uint32_t v;
+            memcpy(&v, img + (pitch ? (uint64_t)y * pitch + x * 4u : (uint64_t)morton(x, y) * 4u), 4);
+            v &= 0x00ffffffu;
+            if (!in) {
+                CHECK(v == clear, "[%s] %s: pixel (%u,%u) outside the triangle = %06x, clear colour %06x", k->label,
+                      what, x, y, v, clear);
+                continue;
+            }
+            covered++;
+            for (unsigned sh = 0; sh < 24; sh += 8) {
+                double e = 0;
+                for (unsigned i = 0; i < 3; i++)
+                    e += b[i] * (double)((vcol[i] >> sh) & 0xff);
+                int got = (int)((v >> sh) & 0xff), want = (int)lround(e);
+                CHECK(abs(got - want) <= 1, "[%s] %s: pixel (%u,%u) = %06x, channel %u expected %d", k->label, what, x,
+                      y, v, sh / 8, want);
+            }
+        }
+    return covered;
+}
+
+/* Round 3: a hostile submission on the live channel the client opened: the
+ * 3D object and VRAM DMA object it created, a clear of a render target
+ * placed over a buffer the submission does not name (another client's
+ * memory, or the owner's scanout). The verifier must refuse it before
+ * anything runs and leave memory as it was; the same stream aimed at a
+ * buffer it names is admitted and the model clears exactly that buffer. */
+static void hostile(struct kdev *k, uint32_t class3d) {
+    struct drm_nouveau_gem_new pb = {.info = {.size = 4096, .domain = NOUVEAU_GEM_DOMAIN_GART}};
+    struct drm_nouveau_gem_new victim = {.info = {.size = 65536, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
+    struct drm_nouveau_gem_new target = {.info = {.size = 16384, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
+    CHECK(!drm_command(k, DRM_NOUVEAU_GEM_NEW, &pb, sizeof(pb)) &&
+              !drm_command(k, DRM_NOUVEAU_GEM_NEW, &victim, sizeof(victim)) &&
+              !drm_command(k, DRM_NOUVEAU_GEM_NEW, &target, sizeof(target)),
+          "[%s] hostile: GEM_NEW", k->label);
+    memset(k->vram + victim.info.offset, 0x5a, 65536);
+    memset(k->vram + target.info.offset, 0, 16384);
+    uint32_t pitch = class3d >= 0x4097 ? 256 : 256u << 16 | 256;
+#define HDR(m, n) ((uint32_t)(n) << 18 | 7u << 13 | (m))
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uint64_t rt = attempt ? target.info.offset : victim.info.offset;
+        const uint32_t w[] = {HDR(0x0000, 1), 0xbeef3097, HDR(0x0194, 1), 0xbeef0201,
+                              HDR(0x0200, 3), 64u << 16, 64u << 16, 0x148, HDR(0x020c, 2), pitch, (uint32_t)rt,
+                              HDR(0x0220, 1), 1, HDR(0x1d90, 1), 0xffff00ffu, HDR(0x1d94, 1), 0xf0,
+                              0x00020000u, 0};
+        memcpy(k->gart + pb.info.offset, w, sizeof(w));
+        struct drm_nouveau_gem_pushbuf_bo bos[2] = {
+            {.handle = pb.info.handle, .valid_domains = NOUVEAU_GEM_DOMAIN_GART, .read_domains = NOUVEAU_GEM_DOMAIN_GART,
+             .presumed = {.valid = 1, .domain = NOUVEAU_GEM_DOMAIN_GART, .offset = pb.info.offset}},
+            {.handle = target.info.handle, .valid_domains = NOUVEAU_GEM_DOMAIN_VRAM,
+             .write_domains = NOUVEAU_GEM_DOMAIN_VRAM,
+             .presumed = {.valid = 1, .domain = NOUVEAU_GEM_DOMAIN_VRAM, .offset = target.info.offset}}};
+        struct drm_nouveau_gem_pushbuf_push push = {.bo_index = 0, .offset = 0, .length = sizeof(w)};
+        struct drm_nouveau_gem_pushbuf req = {.channel = 0, .nr_buffers = 2, .buffers = (uintptr_t)bos,
+                                              .nr_push = 1, .push = (uintptr_t)&push};
+        uint32_t refusals = k->refusals, clears = k->chans[0].gr->clears;
+        k->expect_refusal = 1;
+        int e = pushbuf(k, &req);
+        k->expect_refusal = 0;
+        if (!attempt) {
+            CHECK(e == -EACCES && k->refusals == refusals + 1 && k->chans[0].gr->clears == clears,
+                  "[%s] hostile clear over an unnamed buffer: GEM_PUSHBUF %d", k->label, e);
+            CHECK(k->last_fault.mthd == 0x1d94 && strstr(k->last_fault.rule, "COLOR0"),
+                  "[%s] refusal at method %04x: %s", k->label, k->last_fault.mthd, k->last_fault.rule);
+            for (uint32_t i = 0; i < 65536; i++)
+                CHECK(k->vram[victim.info.offset + i] == 0x5a, "[%s] the refused clear changed byte %u", k->label, i);
+        } else {
+            CHECK(!e && k->chans[0].gr->clears == clears + 1, "[%s] admitted clear: GEM_PUSHBUF %d (%s)", k->label, e,
+                  k->error);
+            for (uint32_t i = 0; i < 16384; i += 4) {
+                uint32_t v;
+                memcpy(&v, k->vram + target.info.offset + i, 4);
+                CHECK(v == 0xffff00ffu, "[%s] admitted clear: word %u = %08x", k->label, i / 4, v);
+            }
+        }
+    }
+#undef HDR
+    printf("PASS [%s] verifier: hostile clear over an unnamed VRAM buffer refused at CLEAR_BUFFERS (\"%s\"), "
+           "memory unchanged; the same clear of a named buffer admitted and rendered\n",
+           k->label, k->last_fault.rule);
+    struct drm_gem_close cl[3] = {{.handle = pb.info.handle}, {.handle = victim.info.handle},
+                                  {.handle = target.info.handle}};
+    for (int i = 0; i < 3; i++)
+        CHECK(!fixture_ioctl(k, DRM_IOCTL_GEM_CLOSE, &cl[i], sizeof(cl[i])), "[%s] GEM_CLOSE", k->label);
+}
+
 static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm) {
     const unsigned W = 64, H = 64;
     struct cm_display d = display_for(k, W, H);
@@ -1026,9 +1270,7 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
     CHECK(found == 3, "[%s] %u of 3 triangle positions reached the GPU", k->label, found);
 
     /* The back buffer the triangle went to: the last COLOR0_OFFSET before
-     * the draw. This fixture rasterizes nothing, so the test writes a known
-     * image into it: pixel (x, y) = 0xff000000 | y << 8 | x, stored where
-     * nv30 keeps a swizzled 2D surface (power-of-two render targets,
+     * the draw (nv30 keeps power-of-two render targets swizzled,
      * nv30_miptree.c:443-449; Morton order of nv30_transfer.c:558-582). */
     long color0 = -1;
     for (long i = 0; (i = find(k, (uint32_t)i + (color0 >= 0), class3d, 0x0210)) >= 0 && i < begin;)
@@ -1036,6 +1278,36 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
     CHECK(color0 >= 0, "[%s] no COLOR0_OFFSET before the draw", k->label);
     uint32_t back = k->log[color0].data;
     CHECK((uint64_t)back + W * H * 4 <= k->ram_user, "[%s] COLOR0_OFFSET %08x outside VRAM", k->label, back);
+
+    /* Round 3: the 3D model ran the uploaded vertex and fragment programs:
+     * the Gouraud triangle over the clear colour (0, 0.5, 1) -> 0x0080ff,
+     * and its depth 0.375 (z 0.25 -> -0.25 in NDC -> 0.5 * -0.25 + 0.5) in
+     * the Z24S8 zeta buffer cleared to 1.0. */
+    static const uint32_t gouraud[3] = {0xff0000, 0x00ff00, 0x0000ff};
+    unsigned covered = check_triangle(k, "first frame", k->vram + back, 0, gouraud, 0x0080ff);
+    CHECK(covered >= 1100 && covered <= 1200, "[%s] %u pixels covered", k->label, covered);
+    long zeta = -1;
+    for (long i = 0; (i = find(k, (uint32_t)i + (zeta >= 0), class3d, 0x0214)) >= 0 && i < begin;)
+        zeta = i++;
+    CHECK(zeta >= 0, "[%s] no ZETA_OFFSET before the draw", k->label);
+    uint32_t zinside = 0;
+    for (uint32_t y = 0; y < H; y++)
+        for (uint32_t x = 0; x < W; x++) {
+            double b[3];
+            int in = barycentric(x + 0.5, y + 0.5, b);
+            if (in < 0)
+                continue;
+            uint32_t z;
+            memcpy(&z, k->vram + k->log[zeta].data + (uint64_t)morton(x, y) * 4, 4);
+            uint32_t want = in ? (uint32_t)lround(0.375 * 0xffffff) : 0xffffffu;
+            CHECK((z & 0xff) == 0 && abs((int)(z >> 8) - (int)want) <= 1, "[%s] depth (%u,%u) = %08x, expected %06x",
+                  k->label, x, y, z, want);
+            zinside += in;
+        }
+    CHECK(zinside == covered, "[%s] depth written for %u of %u covered pixels", k->label, zinside, covered);
+    printf("PASS [%s] first frame rendered by the 3D model: %u pixels covered with the interpolated vertex colours, "
+           "depth 0.375 written, %u pixels at the clear colour (%u VP runs, %u FP runs)\n",
+           k->label, covered, W * H - covered, k->chans[0].gr->vp_runs, k->chans[0].gr->fp_runs);
 
     /* TTM may move an object between submissions (eviction). The fixture
      * moves the back buffer to another VRAM range; the next submission's
@@ -1070,14 +1342,10 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
             named++;
         }
     CHECK(named >= 1, "[%s] the second frame never named its colour buffer", k->label);
-    for (uint32_t y = 0; y < H; y++)
-        for (uint32_t x = 0; x < W; x++) {
-            uint32_t m = 0;
-            for (unsigned b = 0; b < 6; b++)
-                m |= ((x >> b) & 1u) << (2 * b) | ((y >> b) & 1u) << (2 * b + 1);
-            uint32_t v = 0xff000000u | y << 8 | x;
-            memcpy(k->vram + back + (uint64_t)m * 4, &v, 4);
-        }
+    /* The second frame: the current colour stays blue (glColor3f(0, 0, 1)). */
+    static const uint32_t blue[3] = {0x0000ff, 0x0000ff, 0x0000ff};
+    CHECK(check_triangle(k, "second frame", k->vram + back, 0, blue, 0x0080ff) == covered,
+          "[%s] second frame coverage", k->label);
     uint32_t maps_before = k->maps, flushes_before = k->shadow_flushes;
     uint32_t present_from = k->nlog;
     CHECK(cm_swap(c) == 0, "[%s] cm_swap", k->label);
@@ -1102,12 +1370,6 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
          * hold the linear image. */
         CHECK(k->maps >= maps_before + 2 && k->shadow_flushes > flushes_before,
               "[%s] the CPU copy did not go through two mapped objects", k->label);
-        for (uint32_t y = 0; y < H; y++)
-            for (uint32_t x = 0; x < W; x++) {
-                uint32_t v;
-                memcpy(&v, k->framebuffer + FRONT + (uint64_t)y * d.color_pitch + x * 4, 4);
-                CHECK(v == (0xff000000u | y << 8 | x), "[%s] presented pixel (%u,%u) = %08x", k->label, x, y, v);
-            }
     } else {
         /* CURIE copies with the 3D engine (nv30_transfer_rect_blit): the
          * scanout object is the colour target of the copy. */
@@ -1118,6 +1380,9 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
         CHECK(target, "[%s] no 3D copy into the scanout object (offset %#llx)", k->label,
               (unsigned long long)k->present_offset);
     }
+    /* Either way the display holds the rendered second frame, linear. */
+    CHECK(check_triangle(k, "presented image", k->framebuffer + FRONT, d.color_pitch, blue, 0x0080ff) == covered,
+          "[%s] presented coverage", k->label);
     for (uint32_t i = 0; i < FRONT; i++)
         CHECK(k->framebuffer[i] == GUARD, "[%s] guard before the plane", k->label);
     for (uint32_t y = 0; y < H; y++)
@@ -1138,6 +1403,15 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
            "%u fences, %u M2MF copies, %u maps (%u VRAM shadow flushes, %u refreshes), %u presents\n",
            k->label, class3d, k->ioctls, k->pushbufs, k->push_words, k->nlog, k->relocs_applied, k->fences,
            k->m2mf_copies, k->maps, k->shadow_flushes, k->shadow_refreshes, k->presents);
+    struct nv61_vfy *vf = k->chans[0].vfy;
+    CHECK(k->refusals == 0 && k->verified_ranges == vf->stats.ranges && vf->stats.launches > 0,
+          "[%s] verifier: %u refusals, %u ranges", k->label, k->refusals, k->verified_ranges);
+    printf("PASS [%s] verifier admitted every upstream submission: %u ranges, %u words, %llu methods, %llu binds, "
+           "%llu launches checked; 3D model: %u clears, %u triangles, %u pixels, %u texel fetches\n",
+           k->label, k->verified_ranges, k->verified_words, (unsigned long long)vf->stats.methods,
+           (unsigned long long)vf->stats.binds, (unsigned long long)vf->stats.launches, k->chans[0].gr->clears,
+           k->chans[0].gr->triangles, k->chans[0].gr->pixels, k->chans[0].gr->tex_fetches);
+    hostile(k, class3d);
 
     cm_destroy(c);
     CHECK(!k->error[0], "[%s] fixture error at teardown: %s", k->label, k->error);

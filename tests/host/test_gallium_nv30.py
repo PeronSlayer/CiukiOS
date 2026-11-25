@@ -69,14 +69,17 @@ def main():
     assert exported == BOUNDARY, f'exports differ: {sorted(exported ^ BOUNDARY)}'
     print(f'PASS module: {module.name} exports exactly the {len(BOUNDARY)} cm_* functions', flush=True)
     binary = out / 'gallium_nv30_test'
+    port = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
-             '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'),
+             '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-I', str(port),
+             '-I', str(ROOT / 'tests/host'),
              '-isystem', str(gallium.MESA / 'include'), '-isystem', str(ROOT / 'third_party/libdrm-headers'),
              '-isystem', str(gallium.LIBDRM / 'include/drm'), '-isystem', str(gallium.LIBDRM / 'nouveau')]
     if sanitize:
         flags += gallium.SANITIZE
-    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_nv30_test.c'), str(module),
-                    '-Wl,-rpath,' + str(out), '-o', str(binary)], check=True)
+    # round 3: the kernel port's pushbuffer verifier, compiled unchanged into the fixture
+    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_nv30_test.c'), str(port / 'verify.c'),
+                    str(module), '-lm', '-Wl,-rpath,' + str(out), '-o', str(binary)], check=True)
     env = dict(os.environ)
     for key in ('GALLIUM_DRIVER', 'NOUVEAU_LIBDRM_DEBUG', 'NV30_MAX_MSAA', 'NOUVEAU_LIBDRM_VRAM_LIMIT_PERCENT',
                 'NOUVEAU_LIBDRM_GART_LIMIT_PERCENT', 'NOUVEAU_SVM', 'NOUVEAU_MESA_DEBUG'):

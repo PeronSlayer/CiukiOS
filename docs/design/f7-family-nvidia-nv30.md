@@ -7,7 +7,12 @@ and the first host-tested submission path; **round 2** (section 14): the
 Gallium nv30 driver built from the shared Mesa tree, the libdrm 2.4.110
 personality, the nv30 family registered on the gpuplat seam with an end to
 end host test, and the round-2 kernel units (VBIOS, devinit, clocks, GPIO,
-I2C, thermal, voltage, AGP, MPEG, PM) brought up on the host models. Decisions marked *proposed*
+I2C, thermal, voltage, AGP, MPEG, PM) brought up on the host models;
+**round 3** (section 15): the CiukiOS pushbuffer verifier (gpuplat D5), a
+3D engine model and the first rendered triangle on the NV34/NV40 models
+(through the unmodified Mesa nv30 driver and through nvkm's own channel),
+nv2d routing NV30+ boards to `nv61_create` by PMC_BOOT_0, and the service
+inventory of the nouveau DRM units. Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -434,7 +439,8 @@ interface, not of silicon behaviour (`docs/design/test-architecture.md`).
 5. (Round 2) The frontend amendment (24-bit depth layout chosen as the DRI
    frontend does) and the three private personality requests MAP, UNMAP,
    PRESENT (`sdk/gallium/nouveau/cg_drm.h`) — fx-gpuplat to adopt, change
-   or replace (`gpu-platform-complete.md` section 11).
+   or replace (`gpu-platform-complete.md`, "Amendment requests from fx-nv30
+   round 2").
 6. (Round 2) The Mesa `st_glsl_to_tgsi` over-read (section 12 item 3): keep
    the sanitizer exemption, or apply the one-token listed fix in the
    shared tree (it affects every TGSI lane).
@@ -498,7 +504,8 @@ of it (the linker reports the duplicate names); (b) the MAP/UNMAP/PRESENT
 records (proposed here, `cg_drm.h`) need the platform's mapping service
 (4.3) and present path (4.8); (c) the PE profile needs a CRT descriptor
 for the device (round 4). Requests are listed in
-`docs/design/gpu-platform-complete.md` section 11.
+`docs/design/gpu-platform-complete.md`, "Amendment requests from fx-nv30
+round 2".
 
 ### 14.3 The nv30 family
 
@@ -575,3 +582,358 @@ model I2C slave is the next step), VBIOS init scripts on an un-POSTed
 secondary board, the thermal tables and fan control (NV43/NV44-class
 sensors), AGP (`pci/agp.c` compiled; its bridge seam is gpuplat 4.6), MPEG
 and PM engines (compiled and constructed, not used).
+
+## 15. Round 3 (2026-11-25, fx-nv30)
+
+Lead inputs: round 2 committed with the integration merge; directive section
+"Round 3": the round-3 units (TTM/GEM/BO on gpuplat's services as they
+land, the nouveau DRM ioctl surface, fences), the libdrm_nouveau
+personality and the nv30 family through sdk/gallium's seam, nv2d calling
+`nv61_create` for NV30+ boards, the verifier of gpuplat D5, host tests to a
+first rendered triangle. State of the platform: gpuplat's round 2 (DRM
+core, GEM, `drm_vma_manager`, `drm_mm`, dma-fence/resv, `linuxdrm` headers,
+commit 4776170b9) and round 3 (TTM, page/DMA/io service, AGP seam,
+IRQ/vblank, firmware, fe637d3ad) are committed on `wt/gpuplat` but not
+merged into `wt/nv30`; this lane cannot merge. The nouveau DRM units are
+therefore not built in this tree; a compile probe against gpuplat's
+committed layer (15.6) measures what the integration still needs, and
+everything else of the round is done on what exists.
+
+### 15.1 The pushbuffer verifier (gpuplat D5): contract
+
+**Why.** Linux 6.1.100 `nouveau_gem_ioctl_pushbuf`
+(`nouveau_gem.c:719-945`) validates the buffer list and applies relocations
+(`:643-717`, `:818`), then on NV25+ emits a CALL into the client's own push
+buffer (`:840-853`; JMP before NV25). Pre-NV50 boards have no per-channel
+address space: every channel's VRAM context DMA covers `[0, ram_user)` and
+the GART one the whole aperture (`nouveau_chan.c:405-445`). An unverified
+client can make PGRAPH, M2MF or the 2D engines read and write any VRAM — the
+owner's scanout at offset 0, other clients' buffers — and can write the
+NV10 reference counter (method 0x50) that the kernel's own fences read
+(`nv10_fence.c`), faking fence completion so buffers are freed under the
+GPU. Upstream accepts that trust model; CiukiOS does not (gpuplat D5).
+
+**Where.** `src/kernel/drivers/video/nv2d/nouveau61/verify.c` (kernel,
+freestanding, exports `nv61_vfy_*` from the port object). It runs in
+GEM_PUSHBUF after validation and relocation, on a **kernel-owned copy** of
+every pushed range, and the GPU executes the verified copy (the kernel CALLs
+its copy, not the client's buffer, so a later write by the client — GART
+pages are client-mapped under gpuplat D2 — cannot change what runs). When
+the unmodified `nouveau_gem.c` lands (15.6), this is one listed change at
+the CALL/JMP emission (`:840-905`): copy, verify, CALL the copy. *Proposed.*
+
+**Rules** (each refusal names its rule; errors are the Linux values the
+DRM ABI returns, `-EINVAL` for a malformed stream, `-EACCES` otherwise):
+
+| Area | Rule | Source |
+| --- | --- | --- |
+| Stream | only NV04 method headers (incrementing, non-incrementing); bits 0-1, 16-17, 29, 31 zero; no old jump, jump, call or return inside a range; the count stays in the range; every range ends with exactly the kernel suffix (RET 0x00020000, 0 on NV25+) | `nouveau_gem.c:931-945`, `pushbuf.c:716-720` (libdrm appends it) |
+| Subchannel | methods 0x0004-0x00fc refused (reference counter 0x50, NV11 semaphores 0x60-0x6c, ...); method 0 binds only an object this channel created whose class has rules; one 3D, one M2MF, one SIFM object per channel (their registers are shadowed) | `nv_object.xml.h:223-262`, `nv30_screen.c:632-815` |
+| Methods | a method is admitted only if the class group's table in `methods.h` has it | `gen_methods.py` (below) |
+| DMA objects | DMA methods name one of the channel's DMA objects or the NULL object; NOTIFY/FENCE/QUERY DMA only a notifier object (never the whole VRAM/GART one); DMA_UNK190/1AC/1B0 only NULL (upstream's binding) | `nv30_screen.c:695-723`, `nv30-40_3d.xml.h:89-117` |
+| 3D launches | CLEAR_BUFFERS: the enabled colour targets and (with depth/stencil bits) zeta; VERTEX_BEGIN_END: colour targets, zeta when a depth, depth-bounds or stencil test is on, the fragment program, every enabled texture; VB_VERTEX_BATCH, VB_ELEMENT_U16/U32 (with NV40 VB_ELEMENT_BASE), VB_INDEX_BATCH: every enabled vertex array over the element range; FENCE_VALUE, QUERY_GET, NOTIFY: inside their notifier | `nv30_state_validate.c`, `nv30_vbo.c:212-251`, `nv30_texture.c:236-300`, `nv30_miptree.c` (layout), `nv30-40_3d.xml.h` |
+| M2MF | BUF_NOTIFY: source and destination spans (signed pitch, line count, length x format increment) | `nv_m2mf.xml.h:78-153` |
+| 2D | surface objects keep their own state; SIFM POINT: source span, destination clipped inside the bound surface (swizzled: its size; linear: pitch x rows); pattern/ROP/beta objects refused | `nv01_2d.xml.h:219-301, 890-984`, `nv30_transfer.c` `nv30_transfer_rect_sifm` |
+| Memory | an address through the channel's VRAM/GART object must lie, with its whole extent, inside one buffer of **this** submission's list in the same domain; through a notifier object, inside that object's range. State left by an earlier submission is checked against the current list | — |
+| Shadow | per-channel copy of the registers above; a refused submission leaves it (and the hardware) as at its last sync point | — |
+
+**Method tables.** `gen_methods.py` reads the Mesa 21.3.9 rnndb headers of
+the shared tree (`nv30-40_3d.xml.h`, `nv01_2d.xml.h`, `nv_m2mf.xml.h`,
+`nv_object.xml.h`) and writes `methods.h` (the runner checks the file is the
+script's output). Admitted per group: RANKINE (0x0397/0x0497/0x0697) 743
+methods, CURIE (0x4097/0x4497) 761, M2MF 13, SURFACE_2D 9, SURFACE_SWZ 6,
+SIFM 22. Every method below 0x100 is excluded. The 3D groups also admit the
+42 method words the upstream driver writes without an rnndb name
+(`BEGIN_NV04(push, SUBC_3D(0x....), n)` in `nv30_*.c` and the scalar
+defines of `nv30_winsys.h`). 48 stripe members without any `__LEN`
+(fixed-function lights, register combiners, texture clip planes) are
+admitted at element 0 only. The NV40 vertex-texture stripes of
+`nv30_winsys.h` are not admitted: the driver exposes no vertex sampler
+(`nv30_screen.c:344-346`). Check: every method of the real Gallium streams
+(NV34 and NV40 frames, present paths) is admitted.
+
+**Content reads and sync.** Two checks read GPU memory: the fragment
+program scan (the GPU fetches 16-byte instructions, plus a 16-byte constant
+after an instruction with a CONST source, until the END bit,
+`nvfx_shader.h:177, 351-355`) and the maximum index of VB_INDEX_BATCH.
+Upstream writes both with M2MF copies earlier in the same submission
+(`nv30_fragprog.c:35-61` through `nouveau_buffer.c` transfers), so a scan
+before execution sees stale memory (the first host run refused upstream's
+own frame exactly there). The verifier therefore asks the kernel, before a
+burst that draws, to execute every verified word before that burst's header
+and wait for idle (`nv61_vfy_reader.sync`), commits its shadow at that
+point, and only then reads. Within one incrementing 3D burst nothing before
+VERTEX_BEGIN_END (0x1808) can write a client buffer (only QUERY_GET and
+NOTIFY, into notifier objects), so header granularity is sound. Cost: one
+GPU idle per drawing burst whose FP or index data must be read; a cache of
+scanned programs (address + buffer generation) is the obvious optimisation
+when real-board timing asks for it.
+
+**Known limits** (recorded, not hidden):
+
+1. The FP scan and the index scan are checked at submission; another
+   channel of the same client could rewrite that memory before the GPU
+   fetches it (GPU-to-GPU race), and so can the client's CPU when the
+   program or index buffer is in GART (client-mapped pages under gpuplat
+   D2; VRAM objects reach the GPU only through the kernel's shadow flush).
+   The GPU would then read past the buffer —
+   read-only, but an FP constant read from another client's memory can be
+   rendered into a pixel (information disclosure). Hardening: copy the
+   program and index data into kernel-owned memory at the sync point and
+   patch FP_ACTIVE_PROGRAM / IDXBUF_OFFSET in the verified copy. *Proposed
+   for round 4*, decision 3 below.
+2. Methods with unknown semantics are admitted because the rnndb defines
+   them for the class or the driver writes them (UNK names, ZCULL
+   0x1ea4-0x1eac, 0x1d80, 0x1f80-0x1fbc on RANKINE, the NV40 output-routing
+   words 0x1fc4-0x1fd4). Pinning raw methods to the values upstream writes
+   is possible; it is not done this round.
+3. Hardware assumptions a board must confirm: rendering is clipped to the
+   surface size (RT_HORIZ/RT_VERT, swizzled log2 sizes); zeta is not
+   touched when depth, depth-bounds and stencil tests are off (upstream's
+   3D blit leaves ZETA_OFFSET naming a buffer it does not list); DMA objects
+   bound to NULL are never used.
+4. Coverage gaps: texture units 8-15 are refused (the rnndb arrays stop at
+   8, `nv30-40_3d.xml.h:1637-1781`) although the driver exposes 16 fragment
+   samplers on NV40 (`nv30_screen.c:399-401`): a GL program using more than
+   8 textures on CURIE gets a refused submission. Index buffers in memory
+   need the reader (they are refused without one). The DDX's 2D classes
+   (IMAGE_BLIT, GDI, ...) get rules with the DDX (round 4); until then a
+   bind of them is refused.
+5. Packed fields are checked as the hardware can read them, never as
+   upstream happens to fill them (review correction, same round): the
+   RANKINE mip chain is selected by `NV30_3D_TEX_FORMAT_MIPMAP` (bit 19,
+   `nv30-40_3d.xml.h:1713`; bit 3 is NO_BORDER, which upstream always sets,
+   `nv30_texture.c:236`), and with it set the whole chain of the log2 base
+   sizes must fit (a partial chain, `GL_TEXTURE_MAX_LEVEL` below the full
+   chain, is refused unless its buffer covers the full chain: whether the
+   hardware stops fetching at the TEX_ENABLE MAX_LOD clamp is a board
+   question); CURIE swizzled (non-LINEAR) textures are sized at the next
+   power of two (upstream gives every NPOT texture a uniform pitch,
+   `nv30_miptree.c:443-468`, so no upstream stream is affected); VTXBUF words
+   with bits 28-30 set are refused because the rnndb OFFSET mask is
+   0x0fffffff (`nv30-40_3d.xml.h:1456`) and the hardware's use of those bits
+   is unknown — a vertex buffer at or above 256 MiB of VRAM is therefore
+   refused, which matters only on 512 MiB NV4x boards (the kernel can place
+   vertex buffers below 256 MiB, or a board shows the field width).
+
+### 15.2 The 3D engine model (test infrastructure)
+
+`tests/host/nv30_gr3d_model.h` executes the RANKINE/CURIE methods a
+channel's PGRAPH receives: vertex program upload and execution (both
+encodings, decoded as `nvfx_vertprog.c` emit_src/emit_dst/nvfx_vp_emit
+encode them; vector and scalar slots, swizzle, negate, abs, write masks,
+saturate, outputs per chip), fragment programs fetched from memory through
+the DMA selector (the `nvfx_fragprog.c` encoding, immediates, R/H register
+files, TEX/TXP nearest on A8R8G8B8 2D swizzled or linear/RECT), viewport
+transform, clears (colour mask, depth/stencil), triangle rasterization
+(TRIANGLES, STRIP, FAN, QUADS, POLYGON; centres at +0.5, top-left rule,
+perspective-correct interpolation, flat shading), depth test/write, colour
+mask, vertex fetch from VTXBUF/VTXFMT, inline VERTEX_DATA, VB_ELEMENT and
+immediate VTX_ATTR_* (2I/2F/3F/4F/4UB). Unmodelled features (blending,
+alpha/stencil test, culling, clipping of w <= 0, branches, condition codes,
+other texture formats and filters) raise an error instead of drawing an
+approximation. Memory is reached only through the context DMA objects the
+methods name. It is a model of the command interface the upstream driver
+programs, not of silicon (`docs/design/test-architecture.md`).
+
+### 15.3 Host evidence: the first rendered triangle
+
+- **Through the unmodified Mesa nv30 driver** (`tests/host/test_gallium_nv30.py`):
+  the round-2 fixture now copies every pushed range, runs the kernel
+  verifier on the copies with the sync contract above, executes only the
+  verified copies, and sends 3D methods to the model. GL frame of the test
+  (Gouraud triangle (8,8) (56,8) (32,56), depth test LESS, glOrtho 64x64):
+  on **NV34** and **NV40** the back buffer holds exactly the 1152 pixels
+  whose centres are inside, each with the barycentric interpolation of the
+  vertex colours (+-1 per channel), the other 2944 at the clear colour, and
+  the Z24S8 buffer holds depth 0.375 (z 0.25 through glOrtho and the depth
+  range) on exactly the covered pixels. The second frame (moved back buffer,
+  relocations applied) renders the blue triangle; the swap presents it:
+  NV34 through upstream's CPU de-swizzle, NV40 through upstream's 3D blit
+  (`nv30_transfer_rect_blit`: immediate-mode quad, RECT texture, the blit
+  fragment program) executed by the model — the display holds the rendered
+  image in both cases. The verifier admitted every upstream submission (NV34
+  4 ranges / 518 words, NV40 5 ranges / 810 words) and, on the live channel
+  the client opened, refused a clear aimed at a VRAM buffer the submission
+  does not name (memory unchanged) and admitted the same clear of a named
+  buffer.
+- **Through nvkm's own channel** (`tests/host/test_nv30_port.py`): on the
+  NV34 and NV40 GPU models, after the unmodified nvkm units created the
+  channel and the 3D object, a frame (render target, viewport, clear, the
+  vertex program words upstream emits for each chip, the fragment program in
+  VRAM, three inline vertices) goes through `nv61_chan_emit`/`kick`; the
+  model's DMA pusher fetches it, PGRAPH binds the object found in RAMHT, the
+  3D model resolves DMA_COLOR0/DMA_TEXTURE0 through RAMHT and the context
+  DMA words nvkm wrote (`usernv04.c:59-127`) and renders the same 1152-pixel
+  interpolated triangle.
+- **Verifier unit test** (`tests/host/nv30_verify_test.c`, both chips): an
+  upstream-shaped frame admitted; 44 hostile or malformed submissions
+  refused with their rule (render target over the scanout or one line past
+  its buffer, unlisted FP buffer, vertex fetch past the array, inherited
+  state against a shorter list, missing suffix, jump/call/return/reserved
+  headers, count overrun, FIFO methods, foreign/GDI/NULL/second-3D binds,
+  undefined method, fence/unknown DMA on the whole VRAM, foreign DMA handle,
+  fence and query past their notifier, FP without END, oversized texture,
+  M2MF source/destination spans incl. negative pitch, SIFM surface past its
+  buffer / pattern object / non-surface SURFACE, element and index batches
+  past the array, draws outside BEGIN/END, use after GPUOBJ_FREE, a RANKINE
+  mip chain that does not fit while its first level does, a CURIE swizzled
+  NPOT texture, VTXBUF bits 28-30), and the shadow never takes refused
+  state; a one-level RANKINE texture that exactly fills its buffer and a
+  CURIE LINEAR NPOT texture with upstream's pitch are admitted. Three
+  mutants of `verify.c` (bit 3 for the mip flag, no power-of-two sizing, no
+  VTXBUF bit check) each fail the test.
+
+### 15.4 nv2d: one 3D port per board
+
+`nv2d_3d_port(boot0)` (`nv2d/engine.c`) decodes PMC_BOOT_0 exactly as
+`nvkm_device_ctor` (`engine/device/base.c:2962-3005`): NV04-NV2x → the v3.3
+port, NV30-NV4x and NV63/67/68 → the 6.1.100 port, NV03, NV50+ and a lost
+device → none. `adapter.c` `qualify_3d` reads PMC_BOOT_0 through the
+owner's mapping and calls exactly one probe (both weak: a kernel without a
+port answers `-ENOSYS`); host test `tests/host/test_nv2d.py` (14 PMC_BOOT_0
+values on the four fixture boards: the right probe, once, never both).
+
+`nv2d/nouveau61_platform.c` `nv2d_nv61_probe`: inside one presenter 3D
+section the owner stops through its own path (as for the v3.3 port); the
+memory BARs are sized by the PCI procedure with decoding off and interrupts
+off (PCI 3.0 6.2.5.1; Linux `__pci_read_base`); the rest of BAR0 beyond the
+owner's 0x810000 claim (the NV04 USER area reaches 0x9fffff,
+`dmanv04.c:197`; NV40's 0xc1ffff, `dmanv40.c:224`) and the NV40 RAMIN BAR
+(`instmem/nv40.c:250-256`) are claimed for the probe only; BAR1 reaches only
+the 3D heap (D3); configuration writes other than the bus-master bit are
+refused, and the Command register is always written as a word, never
+with the Status register beside it (its error bits are write-1-to-clear,
+PCI 3.0 6.2.3; Linux uses `pci_write_config_word` in `pci_set_master` and
+`__pci_read_base`; review correction of this round); `nv61_create` runs the original bring-up, a DMA channel with an
+M2MF object fetches a bind and a NOP (GET reaches PUT), `nv61_destroy`
+releases everything, the owner takes the engines back. A passing probe
+returns `-EOPNOTSUPP` ("nvkm=pass drm=pending"): there is no render3d
+backend for these boards until the DRM units run (15.6). Compiled with the
+`scripts/build_kernel.py` flags and link-checked against the port object
+(every `nv61_*` it calls is exported). **Not added to
+`scripts/build_kernel.py`**: linking the port puts 211 units into the
+canonical kernel and no QEMU device can exercise it; decision 1 below.
+
+### 15.5 libdrm personality and the nv30 family
+
+Unchanged from round 2 (`sdk/gallium/nouveau/drm.c`, `nv30_family.c`); the
+family seam, personality and fixture now carry the verifier and the
+rendering model. They wait for gpuplat's shared personality (7.4) to
+replace `drm.c`'s libdrm functions.
+
+### 15.6 The nouveau DRM units: services they need
+
+The 18 units of `build.py` `LATER[3]` (vendored, unmodified) call, outside
+the port's own nvif/nvkm: 36 functions that gpuplat's round-2 sources
+define (dma_fence_* 11, dma_resv_* 9, drm_dev_* 6, drm_gem_* 4,
+drm_vma_node_* 3, `drm_ioctl`, `drm_drv_uses_atomic_modeset`); 42 TTM
+functions (gpuplat round 3: `ttm_device_init/fini`, `ttm_bo_init_validate`,
+`ttm_bo_validate`, `ttm_bo_kmap`, `ttm_bo_move_memcpy`,
+`ttm_bo_move_accel_cleanup`, `ttm_range_man_init`, `ttm_pool_alloc/free`,
+`ttm_sg_tt_init`, `ttm_agp_*`, `ttm_bo_vm_*`, `ttm_resource_*`, ...); 10
+found under no name in gpuplat round 2 (`dma_fence_is_signaled[_locked]`,
+`dma_resv_for_each_fence`, `dma_resv_iter_usage` — header inlines in
+Linux; `drm_gem_object_put`; `drm_prime_gem_destroy`,
+`drm_prime_pages_to_sg`, `drm_prime_sg_to_dma_addr_array` — refused PRIME
+paths, gpuplat 4.2; `drm_aperture_remove_conflicting_pci_framebuffers`,
+`drm_firmware_drivers_only` — registration the owner replaces); 11
+runtime-PM/vga_switcheroo calls (registration, replaced by the owner).
+When those services land: the units compile unmodified against
+`linuxdrm`'s headers, link against its object (gpuplat combine, names in
+`linuxdrm__`), the round-1 harness and `nvif_driver_nvkm` copy in
+`device.c` are deleted, the verifier hook goes into `nouveau_gem.c` (15.1,
+listed change), and the Gallium fixture is replaced by the real units on
+the nvkm models (the client test then runs end to end on nvkm). The
+upstream defect of section 12 item 1 (`nvif_driver_nvkm` without `.fini`)
+must be handled then.
+
+**Compile probe against gpuplat rounds 2-3 (2026-11-25).** The committed
+`wt/gpuplat` layer (`git archive wt/gpuplat src/kernel/drivers/video/linuxdrm
+third_party/linux-drm-6.1.100`, extracted under `build/host`, read-only,
+deleted afterwards) was put on the include path of the 18 units as
+`linuxdrm/build.py` orders it, followed by the nouveau Kbuild order; an
+overlay supplied each missing `<linux/...>` header as a one-line
+`#include <ciuki_linuxdrm.h>` (gpuplat's convention) and each missing
+`<drm/...>` header from the Linux 6.1 release archive. Compiled for i686
+with `-fsyntax-only` and implicit declarations, implicit int, int
+conversions and incompatible pointers as errors. Result:
+
+- **Covered by the layer:** every `drm_*`, `ttm_*`, `dma_fence_*`,
+  `dma_resv_*` and GEM/PRIME-fd call and every address-taken DRM/TTM helper
+  of the units is declared and defined, except the four of
+  `drm_gem_ttm_helper.c` (`drm_gem_ttm_dumb_map_offset`, `_mmap`, `_vmap`,
+  `_vunmap`; header `drm/drm_gem_ttm_helper.h`), an upstream unit gpuplat has
+  not vendored, and the already-known refused PRIME helpers
+  (`drm_prime_gem_destroy`, `drm_prime_pages_to_sg`,
+  `drm_prime_sg_to_dma_addr_array`) and registration functions
+  (`drm_aperture_remove_conflicting_pci_framebuffers`,
+  `drm_firmware_drivers_only`).
+- **Missing from the layer, all outside DRM:** the PCI device model
+  (`struct pci_dev`/`pci_driver`/`pci_device_id`, `to_pci_dev`,
+  `pci_get_drvdata`, `pci_enable_device`, `pci_set_master`, power states and
+  `pci_save/restore_state`, IDs), runtime PM (`pm_runtime_*`, 11 functions,
+  `struct dev_pm_ops`/`dev_pm_domain`), `platform_device`,
+  `vga_switcheroo_client_probe_defer`, I2C types (`struct i2c_adapter`,
+  `i2c_msg`, `i2c_board_info`, `i2c_driver`, `I2C_M_RD`, through
+  `nvkm/subdev/i2c.h`), the rbtree types through `nvkm/core/object.h`,
+  hrtimers (`schedule_hrtimeout`, `HRTIMER_MODE_REL`, legacy fence wait),
+  `struct mmu_notifier` (`nouveau_svm.h`, included by `nouveau_drv.h`),
+  `struct led_classdev` (`nouveau_led.h`), `get_task_comm`, `strcpy`,
+  `strncasecmp`, `is_swiotlb_active`. Most of these (PCI, I2C, platform
+  device, rbtree, PM ops) exist today in the port's own service header
+  `include/ciuki_nv61_linux.h`.
+- **Consequence:** one translation unit includes both nvkm headers and
+  DRM/TTM headers, so the module cannot use two Linux service universes
+  (two definitions of `struct mutex`, `struct list_head` users and the
+  allocation API across the nvif boundary). The integration is: after the
+  lead merges `wt/gpuplat` here, `ciuki_nv61_linux.h` becomes an addition on
+  top of `ciuki_linuxdrm.h` (only what nvkm needs beyond the layer: PCI device
+  model, I2C, VGA/PM stubs as recorded refusals), all 229 units (the 211 of the port object and the 18 DRM units) are rebuilt
+  on it, and the module links against the combined layer object
+  (`combine_module`). Decision 7 below.
+
+### 15.7 Decisions needed (round 3)
+
+1. **Kernel link of the port.** Add the nouveau61 object and
+   `nv2d/nouveau61_platform.c` to `scripts/build_kernel.py` now (the probe
+   runs on testers' NV30/NV40 boards and logs, 3D stays off) or after the
+   DRM units land. Cost: 211 units in the canonical kernel; QEMU cannot
+   exercise any of it.
+2. **The verifier hook** in `nouveau_gem.c` (copy, verify, CALL the copy) as
+   a listed upstream change, and its sync service (execute the verified
+   prefix, wait idle) — gpuplat should offer the sync as a generic DRM
+   service for every verifier that reads GPU memory (amendment 6 in
+   `gpu-platform-complete.md`, "Amendment requests from fx-nv30 round 3").
+3. **Hardening of content-dependent fetches** (15.1 limit 1): kernel-owned
+   copies of fragment programs and index data with the stream patched.
+4. **Texture units 8-15 on CURIE** (15.1 limit 4): extend the tables from a
+   second upstream definition (the DDX's `src/hwdefs`, envytools rnndb) or
+   accept the refusal.
+5. **PCI BAR sizes** as a kernel service recorded at enumeration
+   (amendment 7) instead of sizing in each platform.
+6. Still open: D1/D4 reviews are accepted; GeForce 7/IGP coverage (lane 0);
+   boards for evidence (NV3x, NV4x, bridged PCIe).
+7. **Merge `wt/gpuplat` (rounds 2-3) into `wt/nv30`** and accept the single
+   service header for the nouveau module (15.6 probe): `ciuki_nv61_linux.h`
+   rebased onto `ciuki_linuxdrm.h`, the PCI device model and runtime-PM
+   calls supplied by the nv2d owner as recorded no-ops or refusals (the
+   device is always active; no D3), `drm_gem_ttm_helper.c` vendored once in
+   gpuplat's `third_party/linux-drm-6.1.100` (every TTM module uses it;
+   amendment 9 in `gpu-platform-complete.md`). This is the first step of
+   the next round.
+8. **Mip chains and large VRAM** (15.1 limit 5): accept the refusal of
+   partial RANKINE chains and of vertex buffers at or above 256 MiB until a
+   board shows the hardware behaviour, or have the kernel place vertex and
+   index buffers below 256 MiB.
+
+### 15.8 Evidence each round-3 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| Verifier rules on upstream and hostile streams | done (unit test, live channel) | impossible (no NVIDIA device) | needed: assumptions of 15.1 limit 3 | yes (refusal records) |
+| First rendered triangle (Mesa nv30 and nvkm paths) | done (models) | impossible | needed: real pixels, NV3x and NV4x | yes |
+| nv2d routing by PMC_BOOT_0 | done (adapter fixture) | boot smoke only (no NVIDIA device) | needed | yes |
+| `nv2d_nv61_probe` (BAR sizing, claims, smoke) | compile + link check | impossible | needed (POSTed primary NV34, NV40; PCIe NV4x) | yes |
+| nouveau DRM units | compile probe against `wt/gpuplat` rounds 2-3 (15.6); build blocked on the merge and decision 7 | — | — | — |
+| Verifier corrections (mip flag, NPOT swizzle, VTXBUF bits) | done (unit test with mutants) | impossible | needed: MAX_LOD fetch limit, VTXBUF field width on a 512 MiB NV4x | — |

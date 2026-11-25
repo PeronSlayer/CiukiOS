@@ -271,6 +271,109 @@ static const char *const nv34_excluded[] = { "nv04_disp_new" };
 enum rom_source { ROM_PROM, ROM_PCI, ROM_PLATFORM };
 static const char *const rom_source_name[] = { "PROM", "PCIROM", "PLATFORM" };
 
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
+/* Round 3: a first rendered triangle through nvkm on the NV40/NV34 models.
+ * The channel nvkm created and the 3D object bound on it (above) receive a
+ * frame in the NV04 DMA format: render target and viewport state, a clear,
+ * the vertex program "MOV o[HPOS], v0; MOV o[COL0], v1" in each chip's
+ * encoding (the instruction words upstream emits: NV30 from nvfx_vertprog.c
+ * as traced from the Mesa 21.3.9 driver on the NV34 fixture, NV40 from
+ * nv30_transfer.c:91-100 and the same trace), the fragment program
+ * "MOV H0, f[COL0]; END" (nvfx_fragprog.c encoding, nvfx_shader.h:177-249)
+ * in VRAM, and three inline vertices (VERTEX_DATA) in clip space. The model
+ * decodes nothing nvkm prepared from nvkm's structures: the DMA objects are
+ * found through RAMHT and read from instance memory. */
+static void triangle(struct host *h, const struct chip *c, struct nv61_chan *chan, int chid)
+{
+    int curie = c->cls3d >= 0x4097;
+    struct gr3d *gr = calloc(1, sizeof(*gr));
+    struct nv40gm_gr3d_ctx gx = {&h->g, chid};
+    CHECK(gr != NULL, "%s: gr3d", c->name);
+    gr3d_init(gr, curie, &gx, nv40gm_gr3d_dma);
+    h->g.gr3d = gr;
+    h->g.gr3d_chid = chid;
+    const uint32_t fp[4] = {0x01003e81, 0x1c9dc801, 0x0001c800, 0x0001c800};
+    memcpy(h->g.vram + 0x100000, fp, sizeof(fp));
+    memset(h->g.vram + 0x200000, 0, 64 * 256);
+    const uint32_t vp30[2][4] = {{0x001f38d8, 0x0080001b, 0x0836106c, 0x2000f800},
+                                 {0x001f38d8, 0x0080021b, 0x0836106c, 0x2000f80d}};
+    const uint32_t vp40[2][4] = {{0x401f9c6c, 0x0040000d, 0x8106c083, 0x6041ff80},
+                                 {0x401f9c6c, 0x0040010d, 0x8106c083, 0x6041ef85}};
+    const float pos[3][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {0.0f, 0.75f}};
+    uint32_t w[200], n = 0;
+#define M(mthd, cnt) (w[n++] = (uint32_t)(cnt) << 18 | 7u << 13 | (mthd))
+    M(0x0000, 1); w[n++] = 0xbeef3097;
+    M(0x0184, 1); w[n++] = 0xbeef0201;            /* DMA_TEXTURE0: the VRAM ctxdma (fragment program) */
+    M(0x0194, 1); w[n++] = 0xbeef0201;            /* DMA_COLOR0 */
+    M(0x0200, 3); w[n++] = 64u << 16; w[n++] = 64u << 16; w[n++] = 0x148; /* RT 64x64 linear A8R8G8B8 */
+    M(0x020c, 1); w[n++] = curie ? 256u : 256u << 16 | 256u;
+    M(0x0210, 1); w[n++] = 0x200000;
+    M(0x0220, 1); w[n++] = 1;
+    M(0x0a20, 8); w[n++] = fbits(32); w[n++] = fbits(32); w[n++] = fbits(0.5f); w[n++] = 0;
+    w[n++] = fbits(32); w[n++] = fbits(-32); w[n++] = fbits(0.5f); w[n++] = 0;
+    M(0x0a00, 2); w[n++] = 64u << 16; w[n++] = 64u << 16;
+    M(0x08c0, 2); w[n++] = 4096u << 16; w[n++] = 4096u << 16;
+    M(0x0324, 1); w[n++] = 0x01010101;
+    M(0x1d90, 1); w[n++] = 0xff0080ffu;
+    M(0x1d94, 1); w[n++] = 0xf0;
+    M(0x1e9c, 1); w[n++] = 0;
+    for (int i = 0; i < 2; i++) {
+        M(0x0b80, 4);
+        for (int k = 0; k < 4; k++)
+            w[n++] = curie ? vp40[i][k] : vp30[i][k];
+    }
+    M(0x1ea0, 1); w[n++] = 0;
+    if (curie) {
+        M(0x1ff0, 2); w[n++] = 3; w[n++] = 1;     /* VP_ATTRIB_EN v0 v1, VP_RESULT_EN COL0 */
+    }
+    M(0x08e4, 1); w[n++] = 0x100000 | 1;          /* FP_ACTIVE_PROGRAM, DMA0 */
+    M(0x1740, 16);
+    for (int i = 0; i < 16; i++)
+        w[n++] = i < 2 ? 0x42u : 0x02u;           /* VTXFMT: v0, v1 4 x V32_FLOAT */
+    M(0x1808, 1); w[n++] = 5;
+    w[n++] = 0x40000000u | 24u << 18 | 7u << 13 | 0x1818;
+    for (int v = 0; v < 3; v++) {
+        w[n++] = fbits(pos[v][0]); w[n++] = fbits(pos[v][1]); w[n++] = 0; w[n++] = fbits(1);
+        for (int k = 0; k < 4; k++)
+            w[n++] = fbits(k == v || k == 3 ? 1.0f : 0.0f);
+    }
+    M(0x1808, 1); w[n++] = 0;
+#undef M
+    uint32_t get0 = nv61_chan_get(chan);
+    CHECK(nv61_chan_emit(chan, w, n) == 0 && nv61_chan_kick(chan) == 0, "%s: triangle submission", c->name);
+    CHECK(nv61_chan_get(chan) == get0 + n * 4, "%s: GET %u, want %u (%s)", c->name, nv61_chan_get(chan), get0 + n * 4,
+          h->g.error);
+    CHECK(!gr->error[0] && gr->clears == 1 && gr->triangles == 1 && gr->vertices == 3, "%s: model %s (%u clears, %u triangles)",
+          c->name, gr->error, gr->clears, gr->triangles);
+    static const double vx[3] = {8, 56, 32}, vy[3] = {56, 56, 8};
+    unsigned covered = 0;
+    for (uint32_t y = 0; y < 64; y++)
+        for (uint32_t x = 0; x < 64; x++) {
+            double px = x + 0.5, py = y + 0.5, b[3];
+            double area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vx[2] - vx[0]) * (vy[1] - vy[0]);
+            b[0] = ((vx[1] - px) * (vy[2] - py) - (vx[2] - px) * (vy[1] - py)) / area;
+            b[1] = ((vx[2] - px) * (vy[0] - py) - (vx[0] - px) * (vy[2] - py)) / area;
+            b[2] = 1.0 - b[0] - b[1];
+            double mn = b[0] < b[1] ? (b[0] < b[2] ? b[0] : b[2]) : (b[1] < b[2] ? b[1] : b[2]);
+            uint32_t v;
+            memcpy(&v, h->g.vram + 0x200000 + y * 256 + x * 4, 4);
+            if (mn < 0) {
+                CHECK((v & 0xffffff) == 0x0080ff, "%s: pixel (%u,%u) = %08x outside", c->name, x, y, v);
+                continue;
+            }
+            covered++;
+            for (int ch = 0; ch < 3; ch++) {
+                int got = (int)((v >> (16 - 8 * ch)) & 0xff), want = (int)(b[ch] * 255.0 + 0.5);
+                CHECK(got - want <= 1 && want - got <= 1, "%s: pixel (%u,%u) = %08x channel %d want %d", c->name, x,
+                      y, v, ch, want);
+            }
+        }
+    CHECK(covered == 1152 && gr->pixels == 1152, "%s: %u pixels covered, model wrote %u", c->name, covered, gr->pixels);
+    h->g.gr3d = NULL;
+    free(gr);
+}
+
 static void test_chip(const struct chip *c, enum rom_source source)
 {
     static uint8_t rom[VBIOS_BYTES];
@@ -464,6 +567,11 @@ static void test_chip(const struct chip *c, enum rom_source source)
     printf("%s submission: nvif channel %04x (first class nvkm accepts of NV40/NV17/NV10/NV03_CHANNEL_DMA), FIFO/RAMFC/ctxdma/RAMHT and "
            "graphics context as nvkm wrote them, PUT through the mapped USER area, %u methods decoded %s\n", c->name,
            ci.oclass, h.g.nlog, failures == section ? "PASS" : "FAIL");
+    section = failures;
+    triangle(&h, c, chan, ci.chid);
+    printf("%s triangle through nvkm: the channel's DMA pusher fed PGRAPH, the 3D model resolved DMA_COLOR0/TEXTURE0 "
+           "through RAMHT and the VRAM ctxdma nvkm wrote, ran the vertex and fragment programs and rendered the "
+           "interpolated triangle %s\n", c->name, failures == section ? "PASS" : "FAIL");
     section = failures;
 
     /* Ring wrap (nouveau_dma_wait: JMP to the start, PUT = SKIPS). */

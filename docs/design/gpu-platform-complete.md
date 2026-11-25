@@ -561,7 +561,11 @@ registered CiukiOS devices. `mmap` of a BO goes through the 4.3 rule.
 4. Round 4: ciuki-i686 and PE profiles of the Gallium core, `opengl32`
    module selection, size/memory measurements on the baseline.
 
-## 11. Amendment requests (fx-nv30 round 2, 2026-11-25; pending this lane and the lead)
+## Amendment requests from fx-nv30 round 2 (2026-11-25; pending this lane and the lead)
+
+Unnumbered so that they do not collide with this lane's own sections 11
+(round 2 record) and 12 (round 3 interface) on `wt/gpuplat`; items keep
+their numbers 1-9 across the two fx-nv30 lists.
 
 Requested by the NV30 lane under the rule of the introduction; already
 applied in `wt/nv30` where noted so its host tests run, to be adopted,
@@ -591,3 +595,32 @@ changed or replaced here.
 5. **Video layer**: the module links `libgalliumvl_stub` (upstream's choice
    for targets without a video front end) because hardware drivers
    reference `vl_*`.
+
+## Amendment requests from fx-nv30 round 3 (2026-11-25; pending this lane and the lead)
+
+6. **Verifier sync service** (4.2/4.3, decision D5): a CiukiOS verifier that
+   must read GPU memory (nouveau pre-NV50 fragment programs and index data,
+   written by M2MF earlier in the same submission) needs the DRM layer to
+   execute the verified prefix of a submission and wait for idle before the
+   read (`src/kernel/drivers/video/nv2d/nouveau61/verify.h`
+   `nv61_vfy_reader.sync`). Proposed as a generic service of the GEM_PUSHBUF
+   path, also usable by an i915 gen2/gen3 verifier.
+7. **PCI BAR sizes**: whole modules need `pci_resource_len`
+   (nvkm maps all of BAR0 and the NV40 RAMIN BAR). The registry records BAR
+   base values only (`core/registry.c` pci_scan); `nv2d/nouveau61_platform.c`
+   sizes the owner's BARs itself (decode off, interrupts off). Proposed: size
+   every memory BAR once at enumeration and publish the lengths.
+8. **Kernel-owned command memory**: the verified copies the GPU executes
+   (and, for decision 3 of fx-nv30 section 15.7, copies of fragment programs
+   and index data) must live in memory no client can map; TTM kernel BOs of
+   the module (`ttm_bo_init_validate` with a kernel-only placement) are the
+   expected form once TTM lands.
+9. **`drm_gem_ttm_helper.c`** (Linux v6.1.100 `drivers/gpu/drm`, with
+   `include/drm/drm_gem_ttm_helper.h`): the nouveau GEM object functions
+   and `struct drm_driver` take the addresses of `drm_gem_ttm_vmap`,
+   `drm_gem_ttm_vunmap`, `drm_gem_ttm_mmap` and
+   `drm_gem_ttm_dumb_map_offset` (`nouveau_gem.c:215-217`,
+   `nouveau_drm.c:1269`); a compile probe of the 18 nouveau DRM units
+   against this lane's committed rounds 2-3 found every other DRM/TTM/fence
+   function they use (fx-nv30 design section 15.6). Proposed: vendor the
+   unit once here, next to TTM, for every TTM module.

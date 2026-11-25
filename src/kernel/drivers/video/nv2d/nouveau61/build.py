@@ -15,7 +15,12 @@ object that exports only nv61_*, so the Linux v3.3 port of nv2d/mesa
 Round 2 adds the VBIOS, devinit, clock, GPIO, I2C, thermal, voltage, AGP,
 MPEG and performance-counter units (ROUND2) and drivers/i2c/algos/
 i2c-algo-bit.c. Units not yet compiled are listed in LATER with the round
-that adds them."""
+that adds them.
+
+Round 3 adds the CiukiOS pushbuffer verifier (verify.c, exports nv61_vfy_*).
+The nouveau DRM units of LATER[3] wait for the shared GPU platform's DRM
+core, GEM, dma-fence/resv and TTM (fx-gpuplat rounds 2-3, not landed here);
+the design document's section 15.6 lists the services they call."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 
@@ -86,7 +91,9 @@ LATER = {
        + _units("nvif", "conn disp outp"),
 }
 LIB = (LINUX / "lib/rbtree.c", LINUX / "drivers/i2c/algos/i2c-algo-bit.c")
-GLUE = ("port.c", "excluded.c", "device.c")
+# Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
+# generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).
+GLUE = ("port.c", "excluded.c", "device.c", "verify.c")
 
 
 def upstream():

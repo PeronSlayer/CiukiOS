@@ -258,6 +258,18 @@ uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
     else return 0;
     return nv2d_architecture(chip)>=0x30 ? chip : 0;
 }
+int nv2d_3d_port(uint32_t boot0)
+{
+    unsigned chipset;
+    if (boot0==0xffffffffu) return NV2D_3D_NONE;          /* lost device */
+    if (boot0&0x1f000000u) chipset=(boot0&0x1ff00000u)>>20;
+    else if ((boot0&0xff00fff0u)==0x20004000u) chipset=boot0&0x00f00000u ? 0x05 : 0x04;
+    else return NV2D_3D_NONE;                              /* NV03 and older */
+    if (chipset>=0x04 && chipset<=0x2a) return NV2D_3D_V33;
+    if ((chipset>=0x30 && chipset<=0x4f) || chipset==0x63 || chipset==0x67 || chipset==0x68)
+        return NV2D_3D_NV61;
+    return NV2D_3D_NONE;                                   /* NV50 and later */
+}
 uint32_t nv2d_tail_bytes(unsigned arch)
 { return arch>=0x40 ? NV2D_NV40_TAIL_BYTES : NV2D_TAIL_BYTES; }
 bool nv2d_format(const struct fb_device *f)
