@@ -12,6 +12,7 @@
 #include <ciuki/net_bridge.h>
 #include <ciuki/netlog.h>
 #include <ciuki/kpages.h>
+#include "net_sis900.h"
 
 #define NET_EIO 5
 #define NET_EBUSY 16
@@ -115,7 +116,7 @@ static bool native_destination(const struct netif *d, const struct net_packet *p
 static struct netif *proof_device;
 static const struct netif_driver *const net_drivers[] = {
     &net_e100, &net_rtl8139, &net_ne2000, &net_e1000, &net_pcnet,
-    &net_tulip, &net_3c90x, &net_rhine
+    &net_tulip, &net_3c90x, &net_rhine, &net_sis900
 };
 static const struct netif_driver *find_driver(const struct pci_func *p)
 {

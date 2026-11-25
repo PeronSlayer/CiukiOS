@@ -10,4 +10,4 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/net/net_test.c" \
     "$root/src/kernel/lib/fmt.c" \
     "$root/tests/host/security/subject_fixture.c" -o "$out/net_test"
-"$out/net_test"
+"$out/net_test" "$@"
