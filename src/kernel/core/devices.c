@@ -389,6 +389,7 @@ static void drivers(struct ciuki_devices_info *out)
         {"tulip", "Retained PCI binding; safe mode disables NIC activation"},
         {"3c905", "Retained PCI binding; safe mode disables NIC activation"},
         {"rhine", "Retained PCI binding; safe mode disables NIC activation"},
+        {"forcedeth", "nForce/MCP and nForce2 Ethernet; safe mode disables activation"},
         {"fdc", "82077-compatible floppy; exclusive removable media"},
         {"lpt", "Exclusive polled SPP/PS2/EPP/ECP; assigned resources only"},
         {"gameport", "Claimed analog game port; bounded RC sampling"},

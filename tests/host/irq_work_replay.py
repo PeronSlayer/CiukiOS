@@ -48,6 +48,27 @@ int main(int argc,char **argv) {{
     print('\n'.join(line for line in result.stdout.splitlines() if line.startswith(('f0-46 IRQ model', 'f0-46 timer cost', 'f0-46 VM catchup'))), flush=True)
 
 
+def replay_net(folder):
+    """Network-only replay, also used by focused NIC validation."""
+    replay(folder, 'net', 'net/net_test.c',
+           [('netif_irq', 'NIC-common-wrapper', 50),
+            ('e100_interrupt', 'e100', 50), ('rtl_interrupt', 'rtl8139', 50),
+            ('ne_interrupt', 'ne2000', 50), ('pc_interrupt', 'pcnet', 50),
+            ('e1_interrupt', 'e1000', 50), ('rh_interrupt', 'rhine', 50),
+            ('xl_interrupt', '3c90x', 50), ('tu_interrupt', 'tulip', 50),
+            ('nf_interrupt', 'forcedeth', 50)], ['model_read', 'model_write', 'nf_model_read', 'nf_model_write'],
+           ['src/kernel/lib/fmt.c'], text=f'''#include "{HOST / 'net/net_test.c'}"
+/* sec-k04: net_dev.c's Setup query asks the credential predicates. This IRQ
+ * replay issues no device control and links no credentials: fail closed. */
+bool security_process_live(const struct process *p) {{ (void)p;return false; }}
+bool security_system(const struct process *p) {{ (void)p;return false; }}
+uint32_t security_role(const struct process *p) {{ (void)p;return 0; }}
+void serial_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+void bootlog_capture(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+''')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='irq-work-', dir=OUT) as tmp:
@@ -148,22 +169,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *d) { memset(d,0,sizeof(*d))
                [('input_irq', 'i8042-capture', 93),  # reserve existing 7us data pacing
                 ('input_work', 'i8042-deferred-byte', 1000)],
                ['fake_read', 'fake_write'], ['tests/host/entropy/unavailable_stub.c'], argc=True, text=source)
-        replay(folder, 'net', 'net/net_test.c',
-               [('netif_irq', 'NIC-common-wrapper', 50),
-                ('e100_interrupt', 'e100', 50), ('rtl_interrupt', 'rtl8139', 50),
-                ('ne_interrupt', 'ne2000', 50), ('pc_interrupt', 'pcnet', 50),
-                ('e1_interrupt', 'e1000', 50), ('rh_interrupt', 'rhine', 50),
-                ('xl_interrupt', '3c90x', 50), ('tu_interrupt', 'tulip', 50)], ['model_read', 'model_write'],
-               ['src/kernel/lib/fmt.c'], text=f'''#include "{HOST / 'net/net_test.c'}"
-/* sec-k04: net_dev.c's Setup query asks the credential predicates. This IRQ
- * replay issues no device control and links no credentials: fail closed. */
-bool security_process_live(const struct process *p) {{ (void)p;return false; }}
-bool security_system(const struct process *p) {{ (void)p;return false; }}
-uint32_t security_role(const struct process *p) {{ (void)p;return 0; }}
-void serial_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-void bootlog_capture(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-''')
+        replay_net(folder)
         ata_fs = ['partition', 'fs_port', 'blkreq', 'cache', 'fat', 'path', 'vfs', 'fs_ro', 'iso9660', 'ntfs_fs', 'ntfs_ro', 'mount']
         # The full ATA fixture also checks the optical lifecycle against this
         # small authored data fixture, normally prepared by the enclosing suite.

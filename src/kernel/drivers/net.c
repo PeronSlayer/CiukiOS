@@ -115,7 +115,7 @@ static bool native_destination(const struct netif *d, const struct net_packet *p
 static struct netif *proof_device;
 static const struct netif_driver *const net_drivers[] = {
     &net_e100, &net_rtl8139, &net_ne2000, &net_e1000, &net_pcnet,
-    &net_tulip, &net_3c90x, &net_rhine
+    &net_tulip, &net_3c90x, &net_rhine, &net_forcedeth
 };
 static const struct netif_driver *find_driver(const struct pci_func *p)
 {
@@ -366,7 +366,7 @@ int netif_attach(struct netif *d, const struct pci_func *p, const struct net_io 
     /* Intel table 3 specifies 32 bytes. QEMU's eepro100 PCI_IO_SIZE is
      * 64 bytes: retain its complete decoding aperture on validated twins. */
     if (d->driver == &net_e100 && (g_boot.flags & CBI_F_SMBIOS_QEMU)) bytes = 64;
-    bool mmio = d->driver == &net_e1000;
+    bool mmio = d->driver == &net_e1000 || d->driver == &net_forcedeth;
     unsigned decode = mmio ? 2 : 1;
     uint32_t bar = p->bar[d->driver->bar], base = bar & (mmio ? ~15u : ~3u);
     bool valid_bar = mmio ? !(bar & 1) && ((bar & 6) == 0 || ((bar & 6) == 4 && !p->bar[1])) &&
