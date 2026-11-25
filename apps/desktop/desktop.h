@@ -641,6 +641,8 @@ struct desk_arrange_undo {
 #define DESK_SESSION_POLL_NS 20000000ull  /* Win32 broker status cadence */
 enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
 #define DESK_DIALOG_DISPLAY_RECOVERY 4
+/* fx-testerlogs: "Shut down failed" with OK and Collect logs for CiukiOS. */
+#define DESK_DIALOG_SHUTDOWN_FAILED 5
 enum { DESK_PART_WINDOW, DESK_PART_LEGACY, DESK_PART_WIN32 };
 enum { DESK_PART_WAITING, DESK_PART_QUERIED, DESK_PART_ASKING, DESK_PART_AGREED, DESK_PART_GONE };
 struct desk_session_part {

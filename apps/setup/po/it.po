@@ -1151,8 +1151,9 @@ msgid "Remove the CD and restart. The first boot finishes the hardware setup."
 msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione dell'hardware."
 
 #: apps/setup/pages.c
-msgid "The rescue console reads the disks without writing to them. Copy logs to USB saves SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log of an installed system to the first USB drive."
-msgstr "La console di ripristino legge i dischi senza scrivervi. Copia registri su USB salva SETUP.LOG, SETUP.STATE, HARDWARE.TXT e il registro di avvio di un sistema installato nella prima unità USB."
+msgid "The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP, the logs of the installed system with names, addresses and typed text removed, to the first USB drive: send it to the CiukiOS team."
+msgstr ""
+"La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB salva CIUKILOG.ZIP, i registri del sistema installato senza nomi, indirizzi e testo digitato, sulla prima unità USB: invialo al gruppo di CiukiOS."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."
@@ -1413,8 +1414,8 @@ msgid ", read-only"
 msgstr ", sola lettura"
 
 #: apps/setup/pages.c
-msgid "Copy logs to USB"
-msgstr "Copia registri su USB"
+msgid "Collect logs to USB"
+msgstr "Raccogli registri su USB"
 
 #: apps/setup/pages.c
 msgid "Save report to USB"
@@ -1837,3 +1838,45 @@ msgstr "Impossibile copiare %s su USB (errore %d)."
 #, c-format
 msgid "%u logs copied to %s; %u unavailable. ATA disks were read only."
 msgstr "%u registri copiati in %s; %u non disponibili. I dischi ATA sono stati solo letti."
+
+#: apps/setup/rescue.c
+msgid "Not enough memory to collect the logs."
+msgstr "Memoria insufficiente per raccogliere i registri."
+
+#: apps/setup/rescue.c
+msgid "No installed CiukiOS disk was found: nothing to collect."
+msgstr ""
+"Non è stato trovato alcun disco con CiukiOS installato: non c'è nulla da raccogliere."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "The logs of the installed system cannot be listed (error %d)."
+msgstr "Impossibile elencare i registri del sistema installato (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot save %s on the USB drive (error %d)."
+msgstr "Impossibile salvare %s sull'unità USB (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."
+msgstr ""
+"Registri raccolti in %s (%u KB); non è stato possibile leggere %u parti, vedere MANIFEST.TXT."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Logs collected in %s (%u KB). Send this file to the CiukiOS team."
+msgstr ""
+"Registri raccolti in %s (%u KB). Inviare questo file al gruppo di CiukiOS."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "The logs are too large for the rescue console (error %d)."
+msgstr ""
+"I registri sono troppo grandi per la console di ripristino (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Collecting the logs failed (error %d)."
+msgstr "Raccolta dei registri non riuscita (errore %d)."
