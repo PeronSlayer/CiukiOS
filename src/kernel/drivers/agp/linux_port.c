@@ -47,6 +47,10 @@ static struct ciuki_agp_status status = { .reason = "not_started" };
 static bool started, failed, drm_live;
 static struct drm_device drm;
 static char log_line[256];
+/* fx-gpuplat round 3: user-memory objects (ciuki_agp_user_*, below). */
+#define CIUKI_AGP_USER_MAX 64u
+static struct { struct agp_memory *m; uint32_t capacity; } user_mem[CIUKI_AGP_USER_MAX];
+static void user_shutdown(void);
 
 /* ---------------------------------------------------------------- log --- */
 static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -537,6 +541,7 @@ static void reset_port(void)
     device_count = 0; requester_dev = NULL; INIT_LIST_HEAD(&drivers);
     memset(maps, 0, sizeof(maps)); ram_dirty = false;
     memset(&drm, 0, sizeof(drm)); drm_live = false;
+    memset(user_mem, 0, sizeof(user_mem));
 }
 static void disable_with(const char *reason)
 {
@@ -680,6 +685,7 @@ void ciuki_agp_disable(const char *reason)
 void ciuki_agp_shutdown(void)
 {
     if (!drm_live) return;
+    user_shutdown();   /* fx-gpuplat round 3: user objects first (unpinned, slot arrays freed) */
     /* fx-gq3b: drm_legacy_agp_clear unbinds and frees every entry, then
      * modules_exit frees the GATT and the scratch page: unpin first. */
     if (drm.agp) {
@@ -806,6 +812,105 @@ int ciuki_agp_drm_free(uint32_t handle)
          stats.pinned_pages);
     return 0;
 }
+/* ------------------------------- fx-gpuplat round 3: user memory --- */
+/* AGP_USER_MEMORY objects whose pages the caller owns: the AGP seam of the
+ * shared Linux DRM layer (src/kernel/drivers/video/linuxdrm/linuxdrm.h
+ * struct linuxdrm_agp; ttm_agp_backend.c and radeon_agp.c call the
+ * upstream agp_* API there). The calls are generic.c v6.1.100 unchanged:
+ * agp_allocate_memory with type >= AGP_USER_TYPES (agp_generic_alloc_user:
+ * page slots, page_count 0), agp_bind_memory, agp_unbind_memory,
+ * agp_free_memory (agp_generic_free_by_type: the slot array, never the
+ * caller's pages). The bridge is the one ciuki_agp_drm_acquire gave the
+ * caller: user objects need it acquired, as drm_legacy_agp_alloc requires,
+ * so the classic users of the port and a whole module never share it.
+ * CiukiOS rules: the pages stay write-back (no PAT change of the linear
+ * map), so is_flushed is cleared before every bind and agp_bind_memory
+ * writes the CPU caches back (cache_flush, asm/agp.h flush_agp_cache:
+ * wbinvd); the pages are pinned while the GATT names them (fx-gq3b). */
+#define CIUKI_AGP_USER_HANDLE 0x40000000u   /* never a drm_agp_mem handle (those count from 1) */
+static struct agp_memory *user_entry(uint32_t handle, uint32_t *capacity)
+{
+    uint32_t i = handle - CIUKI_AGP_USER_HANDLE;
+    if (handle < CIUKI_AGP_USER_HANDLE || i >= CIUKI_AGP_USER_MAX || !user_mem[i].m) return NULL;
+    if (capacity) *capacity = user_mem[i].capacity;
+    return user_mem[i].m;
+}
+static int user_live(void) { int e = live(); return e ? e : (!drm.agp || !drm.agp->acquired) ? -EINVAL : 0; }
+int ciuki_agp_user_alloc(uint32_t pages, bool cached, uint32_t *handle)
+{
+    int e = user_live(); if (e) return fail("user_alloc", e);
+    if (!handle || !pages) return fail("user_alloc", -EINVAL);
+    for (uint32_t i = 0; i < CIUKI_AGP_USER_MAX; i++) if (!user_mem[i].m) {
+        struct agp_memory *m = agp_allocate_memory(agp_bridge, pages, cached ? AGP_USER_CACHED_MEMORY : AGP_USER_MEMORY);
+        if (!m) return fail("user_alloc", -ENOMEM);
+        user_mem[i].m = m; user_mem[i].capacity = pages;
+        *handle = CIUKI_AGP_USER_HANDLE + i; stats.allocs++;
+        emit("[agp] user alloc handle=%08x pages=%u cached=%d", *handle, pages, cached ? 1 : 0);
+        return 0;
+    }
+    return fail("user_alloc", -ENOSPC);
+}
+int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys, uint32_t pages)
+{
+    uint32_t capacity = 0;
+    int e = user_live(); if (e) return fail("user_bind", e);
+    struct agp_memory *m = user_entry(handle, &capacity);
+    if (!m || m->is_bound || !phys || pages > capacity) return fail("user_bind", -EINVAL);
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!phys[i] || (phys[i] & (PAGE_SIZE - 1))) return fail("user_bind", -EINVAL);
+        m->pages[i] = pfn_to_page(phys[i] >> PAGE_SHIFT);
+    }
+    m->page_count = pages;
+    m->is_flushed = false;
+    e = agp_bind_memory(m, pg_start);
+    publish();
+    if (e) { m->page_count = 0; return fail("user_bind", e); }
+    pin_memory(m, true);
+    stats.binds++; stats.bound_pages += pages;
+    emit("[agp] user bind handle=%08x pg_start=%u pages=%u pinned=%u", handle, pg_start, pages, stats.pinned_pages);
+    return 0;
+}
+int ciuki_agp_user_unbind(uint32_t handle)
+{
+    if (!drm_live) return fail("user_unbind", -ENODEV);
+    struct agp_memory *m = user_entry(handle, NULL);
+    if (!m) return fail("user_unbind", -EINVAL);
+    size_t pages = m->page_count;
+    int e = agp_unbind_memory(m);
+    publish();
+    if (e) return fail("user_unbind", e);
+    pin_memory(m, false);
+    stats.unbinds++; stats.bound_pages -= pages;
+    emit("[agp] user unbind handle=%08x pages=%u pinned=%u", handle, (unsigned)pages, stats.pinned_pages);
+    return 0;
+}
+int ciuki_agp_user_free(uint32_t handle)
+{
+    if (!drm_live) return fail("user_free", -ENODEV);
+    struct agp_memory *m = user_entry(handle, NULL);
+    if (!m) return fail("user_free", -EINVAL);
+    if (m->is_bound) { int e = ciuki_agp_user_unbind(handle); if (e) return e; }
+    m->page_count = 0;                 /* the caller's pages are not the port's to free */
+    agp_free_memory(m);
+    user_mem[handle - CIUKI_AGP_USER_HANDLE].m = NULL;
+    stats.frees++;
+    emit("[agp] user free handle=%08x", handle);
+    return 0;
+}
+/* asm/agp.h flush_agp_cache() for callers whose bound pages the CPU wrote
+ * after the bind (write-back pages, see above): wbinvd. */
+int ciuki_agp_flush(void)
+{
+    if (live()) return -ENODEV;
+    wbinvd();
+    return 0;
+}
+static void user_shutdown(void)
+{
+    for (uint32_t i = 0; i < CIUKI_AGP_USER_MAX; i++)
+        if (user_mem[i].m) (void)ciuki_agp_user_free(CIUKI_AGP_USER_HANDLE + i);
+}
+
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 1): the
  * requester's driver load without AGP. Linux runs it at DRM load whatever
  * the bus (drm_pci.c drm_legacy_get_pci_dev -> pci_enable_device, then

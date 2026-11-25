@@ -19,6 +19,17 @@ the libdrm personality and `sdk/mesa/device.c` in the Gallium module, and
 their host tests. TTM, DMA, AGP, IRQ/vblank, firmware and the kernel side
 of buffer-object mappings are round 3.
 
+Round 3 (2026-11-25, section 12) delivered, in the same layer: upstream TTM
+(every unit of `drivers/gpu/drm/ttm/Makefile` with `CONFIG_AGP`, unchanged),
+the page and DMA service (`mem.c`), the AGP seam (`agp.c` over new
+`ciuki_agp_user_*` entry points of the agpgart port), interrupts with a
+polled mode (`irq.c`, shaped as fx-legacydrm's `dri1_platform`), upstream
+`drm_vblank.c` and `drm_vblank_work.c` with kthread workers, the firmware
+loader API (`firmware.c`), the layer side of client mappings (the fault
+collector driven by upstream `ttm_bo_vm.c`), and their host tests. Section
+12 is the interface the lanes switch to; the kernel-side hooks still open
+are listed in 12.9.
+
 ## 1. Sources
 
 Primary sources read for this document (local copies are the pinned caches
@@ -312,6 +323,7 @@ upstream (CPU copy or the module's blit). The global page limit
 (`ttm_global` / pool shrinker) is set from the measured RAM budget of the
 hardware baseline, not a guess; until measured, the TT pool is capped at the
 current render3d resident ledger (32 MiB, `render3d-hardware-integration.md`).
+As built in round 3: section 12.2.
 
 ### 4.5 Fences and waits
 
@@ -352,6 +364,7 @@ the outermost operation or in `synchronize_rcu`.
   `radeon_agp.c` call, serialized with the Savage user through the same
   bridge ownership. Today's `ciuki_agp_drm_*` API stays for the classic
   ports.
+- As built in round 3: sections 12.3 (DMA/pages) and 12.4 (AGP).
 
 ### 4.7 IRQ and vblank
 
@@ -362,7 +375,8 @@ it is masked and the service falls back to polling, with a record).
 Polled mode is a full mode: `dma_fence` signalling and vblank counters are
 advanced from the wait loop and the display worker poll (nouveau_vieux's
 proven pattern). `drm_vblank.c` runs upstream for modules with KMS
-objects; `DRM_IOCTL_WAIT_VBLANK` with a timeout is bounded.
+objects; `DRM_IOCTL_WAIT_VBLANK` with a timeout is bounded. As built in
+round 3: section 12.5.
 
 ### 4.8 KMS objects and the display owner
 
@@ -403,7 +417,9 @@ same VFS call radeon and r128 already use, with the SHA-256 recorded in the
 image manifest from `third_party/linux-firmware` (for R300/R420:
 `radeon/R300_cp.bin`, `radeon/R420_cp.bin`, `radeon/RS690_cp.bin` named in
 `radeon/r100.c:54-58`). A missing or mismatching blob fails the module's
-init, which keeps the 2D owner and refuses 3D with a record.
+init, which keeps the 2D owner and refuses 3D with a record. As built in
+round 3: section 12.6 (the image's firmware folder is flat today, decision
+N6).
 
 ## 5. Shared Linux headers and objects
 
@@ -651,7 +667,7 @@ reserved with it. Syncobj stays out (no module needs it yet).
 | MG21 core + frontend + softpipe (round 1) | **done**: vendored hashes, generator equality with meson, exports, rendering cases, ASan/UBSan/LSan | not applicable until the CiukiOS profile exists | not applicable (software) |
 | Shared Linux service layer (round 2) | **done**: upstream KUnit `drm_mm_test.c` (19/19), `lib/test_xarray.c`, dma-buf selftests unchanged (5 kthread subtests not run); seam, files, ioctl permissions and copy rules, GEM, fences, BUG and hung-wait paths; adapter behind `V/drm/drm.c`; i686 kernel object; ASan/UBSan/LSan and UBSan tiers | boot smoke: classic ports unchanged (the layer is not linked into the kernel until round 3) | — |
 | libdrm personality + `device.c` in the module (round 2) | **done**: `-m32` end to end (libdrm → device.c → CONTROL_REF → drm.c → adapter → layer → upstream `drm_ioctl` → test module); module exports; classic `device.c` path (tdfx host test) | after the i686/PE profile (round 4) | — |
-| TTM/AGP/DMA/IRQ/firmware (round 3) | fixtures as above; AGP against the existing agpgart fixture | `vmware-svga` (refusal without SVGA3D), `ati-vga rv100` 2D only | AGP/IRQ need boards |
+| TTM/AGP/DMA/IRQ/firmware (round 3) | **done** (12.10): TTM placement, moves, eviction, pinning, pool caching and shrinker, execbuf/fences/delayed destroy, vmap, faults, limits, `use_dma_alloc`; AGP backend over a GATT fixture and the agpgart port's new scenario; interrupt and polled IRQ with vblank, masking, a timer-driven asynchronous stress, threaded handlers, refused detach, BUG in the handler; firmware API; i686 kernel object | the kernel link with the first module lane: `vmware-svga` (refusal without SVGA3D), `ati-vga rv100` 2D only | AGP (GATT, cache write-back), IRQ routing and PAT need boards |
 | R300/NV30/SVGA/i915 lanes | winsys + module through mocks (packet verifiers replayed, as the classic ports do) | VMware SVGA3D needs a real VMware/eligible host; QEMU has no R300/NV30/i915 3D | one board per family generation + tester logs |
 
 ## 9. Decisions needed
@@ -706,6 +722,35 @@ Round 2 asks the lead to confirm:
   name that is opened only in the file that made it. One rule is needed
   before i915 moves onto the layer.
 
+Round 3 asks the lead to decide:
+
+- **N6 firmware location.** 4.9 proposed `C:\WINDOWS\SYSTEM\CIUKI\FIRMWARE`;
+  the image already has one firmware folder, `FOLDER_ID_FIRMWARE` =
+  `/System/firmware`, flat (`scripts/build_image.py firmware_payloads`:
+  destinations are exactly `/System/firmware/<file>`, from
+  `assets/firmware/manifest.json` with size and SHA-256), which the classic
+  r128/radeon loaders read (`R100_cp.bin` flat). Linux names have a vendor
+  directory (`radeon/R300_cp.bin`, `nouveau/...`). Proposal: Linux names map
+  to subfolders of that folder (`/System/firmware/radeon/R300_cp.bin`), the
+  manifest rule grows to allow one subfolder level, and the kernel loader
+  checks size and SHA-256 against a manifest file the image build writes
+  into the folder; the classic flat files stay until their lanes move.
+- **N7 AGP pages stay write-back.** CiukiOS cannot change the caching of
+  linear-map pages (`vmm_cache_alias_ok` refuses mixed aliases), so
+  `set_pages_array_wc/uc` change nothing and the AGP seam writes the caches
+  back at every bind; a module writing bound pages afterwards must call the
+  upstream `flush_agp_cache()` before the device reads them (12.4). The
+  alternative is PAT support for direct-map pages in the kernel.
+- **N8 upstream AGP rebind behaviour** (12.4): v6.1.100 `ttm_agp_backend.c`
+  does not bind an object again after `ttm_agp_unbind` (it keeps `mem`).
+  The R300 lane decides whether radeon AGP keeps TT objects bound, avoids
+  TT -> SYSTEM moves, or carries a listed upstream patch.
+- **N9 polled request_irq on line 0** (12.5): the layer answers success
+  and runs the handler at wait steps when the owner has no proven route,
+  where Linux would fail `request_irq(0, ...)`. Confirm this deviation
+  (the alternative is to fail and keep the module without interrupts,
+  which radeon refuses at init).
+
 ## 10. Round plan of this lane
 
 1. Round 1 (this): contract, audit, MG21 core import and host build, softpipe
@@ -726,6 +771,14 @@ Round 3 also carries the kernel side of `CG_DRM_IOCTL_MAP/UNMAP/PRESENT`
 dma-buf/TTM upstream units it needs; round 4 the personality's descriptors
 in the PE profile.
 
+Round 3 as delivered (section 12): the layer-side services, their seam and
+tests; the layer side of mappings (fault collector). Still open and listed
+in 12.9: the kernel's platform hooks that need decisions or other lanes
+(IRQ attach after fx-legacydrm merges, firmware after N6, vmap and PAT in
+the kernel VM, the MAP/UNMAP/PRESENT kernel side and its `abi.h` records),
+and the KMS object core (`LINUXDRM_SVC_KMS`), which the next round brings
+with the first KMS module.
+
 ## 11. Round 2 record
 
 Files: `src/kernel/drivers/video/linuxdrm/` (`linuxdrm.h` seam, `port.c`
@@ -739,3 +792,292 @@ refusals, `adapter.c`/`adapter.h`, `build.py`, `include/`),
 runner, KUnit subset), `gallium_libdrm_{test,kernel,device}.c`,
 `tests/host/test_gallium_core.py` (exports). Verification:
 `build/codex/gpuplat-report.md`, round 2 section.
+
+## 12. Round 3: TTM, DMA, AGP, IRQ/vblank, firmware (Interface)
+
+Everything below is in `src/kernel/drivers/video/linuxdrm/` and compiled
+into the same combined object as round 2 (the seam keeps `linuxdrm_*`,
+every Linux name is in the `linuxdrm__` namespace). New upstream units
+(Linux v6.1.100, byte-identical, `third_party/linux-drm-6.1.100`): `ttm/`
+`ttm_tt.c ttm_bo.c ttm_bo_util.c ttm_bo_vm.c ttm_module.c
+ttm_execbuf_util.c ttm_range_manager.c ttm_resource.c ttm_pool.c
+ttm_device.c ttm_sys_manager.c ttm_agp_backend.c` (the `ttm-y` list of
+`drivers/gpu/drm/ttm/Makefile` plus `ttm-$(CONFIG_AGP)`), `drm_vblank.c`,
+`drm_vblank_work.c`; headers `include/drm/ttm/*.h`, `drm_vblank_work.h`,
+`drm_framebuffer.h`, `drm_modeset_helper_vtables.h`, `drm_sysfs.h`,
+`drm_encoder.h`, `drm_fourcc.h`, `uapi/drm/drm_fourcc.h`,
+`include/linux/firmware.h`. Configuration adds `CONFIG_DRM_TTM`,
+`CONFIG_AGP` and `CONFIG_FW_LOADER`. A module declares the services it uses
+(`LINUXDRM_SVC_TTM | AGP | IRQ | VBLANK | FIRMWARE`, `LINUXDRM_SVC_ROUND3`);
+a bind naming AGP or FIRMWARE without the platform's seam for them, or
+KMS, is refused (`-EOPNOTSUPP`, record).
+
+### 12.1 Platform record (appended to `struct linuxdrm_platform`)
+
+Every new hook is optional; NULL is a bounded refusal with one record.
+
+| Hook | Contract | Kernel implementation (planned with the first module lane, 12.9) |
+| --- | --- | --- |
+| `dma_alloc_run(ctx, pages, limit, &bus)` / `dma_free_run` | `pages` physically contiguous, pinned, zeroed pages, all below `limit` (the DMA mask), addressed linearly by the kernel; NULL when no such run exists | PMM runs as the r128/radeon pools allocate them (`pmm_alloc_contig`, `pmm_alloc_dma_run` below 16 MiB, `vmm_cache_alias_ok`, `mm_claim(MM_DMA)`, `mm_pin` with the owner's generation) |
+| `vmap(ctx, virt[], bus[], count, caching)` / `vunmap` | one kernel mapping of pages from several runs | none yet: needs a page-list mapping primitive in the kernel VM (12.9) |
+| `set_caching(ctx, virt, bus, pages, mode)` | x86 `set_pages_array_wc/uc/wb` | none: linear-map pages cannot change caching (N7) |
+| `ram_bytes` | `si_meminfo` total RAM | `pmm_total_usable()` pages |
+| `irq_attach/irq_detach(ctx, irq)`, `irq_save/irq_restore`, `wake` | 12.5 | after fx-legacydrm merges (12.5 table) |
+| `firmware(ctx, name, &data, &bytes, &cookie)` / `firmware_release` | the image's checked copy of a Linux firmware name | after N6 |
+| `agp` (`struct linuxdrm_agp`) | 12.4 | the agpgart port's `ciuki_agp_drm_*` and new `ciuki_agp_user_*`, `ciuki_agp_flush` |
+
+`alloc`/`free` and the DMA hooks may be called with interrupts disabled
+(from `linuxdrm_irq`); the kernel heap and PMM are IRQ-safe (`kheap.c`
+`irq_save`). `alloc` must serve the layer's largest requests (TTM page
+arrays, `kvmalloc_array(num_pages, sizeof(void *))`, and page-run
+descriptors: up to about 32 KiB for a 4 MiB run), so the kernel's `alloc`
+uses `kpages` above `KHEAP_MAX_REQUEST`.
+
+New seam functions: `int linuxdrm_irq(struct linuxdrm_device *)` (12.5),
+`unsigned long linuxdrm_shrink(unsigned long pages)` (12.2);
+`struct linuxdrm_stats` gains page, interrupt and firmware counters
+(appended).
+
+### 12.2 TTM
+
+Upstream TTM runs unchanged. What the layer supplies:
+
+- **Pages**: `alloc_pages(gfp, order)` from the page service (12.3), one
+  run per call; `ttm_pool` tries the highest order first and falls back to
+  smaller ones as on Linux when a run is refused (`__GFP_NORETRY` orders).
+  `struct page` has the upstream fields TTM touches (`private`, `lru`) and
+  belongs to its run (consecutive struct pages: `p + i` holds). No page is
+  highmem; `kmap*` return the linear address.
+- **Budget**: the pages of the layer (TT objects, the pool's cached pages,
+  coherent allocations, the dummy read page) are bounded by the bound
+  owner's `ram_budget` (doc 4.4; 32 MiB when 0). Beyond it `alloc_pages`
+  fails and TTM answers `-ENOMEM`. `si_meminfo` reports the platform's
+  RAM (`ram_bytes`), or twice the budget without it, so TTM's own limit
+  (half of RAM, `ttm_global_init`) is never below the budget. TTM's
+  swap-out to shmem is refused (`shmem_file_setup` answers `-EOPNOTSUPP`):
+  the budget, not swap, bounds TT memory; no swap-out runs below TTM's
+  limit.
+- **Memory types**: the module creates them as upstream drivers do;
+  the rule for VRAM is that its range manager covers exactly the owner's
+  3D heap (`ttm_range_man_init(bdev, TTM_PL_VRAM, false, vram_bytes >>
+  PAGE_SHIFT)`) and its `io_mem_reserve` reports `bus.offset = bar[n] +
+  vram_first + (start << PAGE_SHIFT)` (the test module does exactly that).
+  CPU moves (`ttm_bo_move_memcpy`) reach VRAM through `ioremap` of the
+  owner's BAR mapping (12.3).
+- **Caching**: `ttm_pool` keeps write-combined/uncached pages in its
+  global pools at free (`ttm_pool_type_give`) and gives them back through
+  its shrinker; `linuxdrm_shrink(pages)` runs the registered shrinkers
+  (`ttm_pool_shrinker_scan`), for the kernel's memory-pressure path.
+- **Work**: TTM's delayed destroy (`bdev->wq`) and the device's delayed
+  work run at the layer's deferred points (wait steps without a lock, the
+  end of each operation).
+
+Interface for the lanes: the upstream TTM API (`ttm_device_init`,
+`ttm_bo_init_reserved/validate`, `ttm_bo_validate`, `ttm_bo_kmap/vmap`,
+`ttm_range_man_init`, `ttm_eu_*`, `ttm_pool_*`, `ttm_agp_*`, `ttm_bo_vm_*`,
+`ttm_bo_mmap_obj`), unchanged; fx-r300's `radeon_kms/ttm.c` thin adapter is
+replaced by it (its listed differences disappear: `drm_mm` range manager,
+pages from the pool, pipelined moves through ghost objects, eviction waits).
+
+### 12.3 Page, DMA and io-mapping service (`mem.c`)
+
+- `dma_set_mask`/`dma_set_coherent_mask`: masks below 24 bits are `-EIO`
+  (`dma_supported`); the default is 32 bits.
+- `dma_alloc_attrs`/`dma_alloc_coherent`/`dma_alloc_wc`: one run of
+  `2^order` pages below the coherent mask (`GFP_DMA`: 16 MiB); `virt_to_page`
+  of the result works (the pool's `use_dma_alloc` path).
+- `dma_map_page`, `dma_map_sgtable`: direct mapping (bus = physical, x86
+  coherent, no IOMMU); a page above the device's mask is refused
+  (`DMA_MAPPING_ERROR`), never bounced (no swiotlb).
+- `vmap`: a page array that is one linear run maps at its linear address;
+  otherwise the platform's `vmap`, or NULL (TTM: `-ENOMEM`).
+- `ioremap`/`ioremap_wc`/`memremap`/`io_mapping_*`: only inside the owner's
+  BARs, at the owner's mapping (`bar_map[]`); anything else is refused
+  with a record. A module never maps memory its owner did not give it.
+- `set_pages_array_wc/uc/wb`, `set_pages_wb`: the platform's `set_caching`
+  per physically contiguous stretch; without it the pages stay write-back
+  and the first refusal is recorded (N7). Pages go back write-back when
+  freed (`ttm_pool_free_page` order).
+- `boot_cpu_data.x86` is 6 (the i686 baseline); `__fls(0)`/`__ffs(0)` are 0
+  (x86 `bsr`/`bsf` leave a value, `ttm_pool_alloc`'s loop step computes
+  `__fls(0)` after its last allocation).
+
+### 12.4 AGP seam
+
+`struct linuxdrm_agp` (linuxdrm.h): `acquire`, `release`, `info`, `enable`,
+`alloc(pages, cached, &handle)`, `bind(handle, pg_start, bus[], pages)`,
+`unbind`, `free`, `flush`. The layer implements the upstream
+`include/linux/agp_backend.h` API over it with `drivers/char/agp`
+semantics: `agp_find_bridge` (the bridge when one is up), `agp_backend_acquire`
+(NULL while held), `agp_copy_info` (`aper_size` in MiB), `agp_enable`,
+`agp_allocate_memory` (user types only: `agp_generic_alloc_user` objects
+whose pages the caller fills; other types refused, the classic DRI1
+users keep `ciuki_agp_drm_*`; the bridge's `max_memory_agp` checked first),
+`agp_bind_memory` (`-EINVAL` for NULL or bound), `agp_unbind_memory`
+(`-EINVAL` when unbound), `agp_free_memory` (unbinds first).
+`ttm_agp_backend.c` runs unchanged over it. A bridge the module kept at
+unbind is released with a record.
+
+The kernel side is the agpgart port (`src/kernel/include/ciuki/agp.h`):
+`acquire/release/info/enable` are the existing `ciuki_agp_drm_*` (the same
+`drm_legacy_agp_acquire` ownership as the Savage user, so a classic DRI1
+user and a whole module never share the bridge); `alloc/bind/unbind/free`
+are the new `ciuki_agp_user_*`, which run generic.c's
+`agp_allocate_memory(AGP_USER_(CACHED_)MEMORY)`, `agp_bind_memory`,
+`agp_unbind_memory`, `agp_free_memory` on the port's own objects with the
+caller's page addresses, pin the pages while bound (fx-gq3b) and never free
+them; `flush` is `ciuki_agp_flush` (`wbinvd`).
+
+CiukiOS rule (N7): the pages stay write-back, so the port clears
+`is_flushed` and `agp_bind_memory` writes the CPU caches back at every
+bind; CPU writes after the bind need the upstream `flush_agp_cache()`
+(asm/agp.h, `ldrm_agp_flush` -> `flush`) before the device reads them.
+
+Recorded upstream behaviour (N8): v6.1.100 `ttm_agp_unbind`
+(`ttm_agp_backend.c:87-99`) unbinds a bound object but keeps
+`agp_be->mem`, and `ttm_agp_bind` returns 0 at once while `mem` is set
+(`:58-59`), so after TT -> SYSTEM -> TT the pages are not entered into the
+GATT again (the host test shows the GATT empty and `ttm_agp_is_bound`
+true). Not changed here. (Whether mainline changed it was not checked:
+git.kernel.org refused the automated fetch, 2026-11-25.)
+
+### 12.5 IRQ and vblank
+
+`request_irq`/`request_threaded_irq`/`free_irq`/`disable_irq`/`enable_irq`/
+`synchronize_irq` (kernel/irq/manage.c semantics: `IRQ_NOTCONNECTED`
+-ENOTCONN, a shared interrupt needs a dev_id, a missing primary handler
+is `irq_default_primary_handler`, freeing a free IRQ warns). One action per
+device, on the owner's line only (`irq != owner.irq` is `-EINVAL`).
+
+- **Interrupt mode**: `irq_attach(ctx, irq)` succeeds; the platform's chain
+  member calls `linuxdrm_irq(dev)`, which runs the handler in an interrupt
+  frame (interrupts masked, `in_interrupt()` true, no user memory, a BUG
+  unwinds to the frame, quarantines the device and answers 0), then the irq
+  work it queued; a thread function (`IRQ_WAKE_THREAD`) runs afterwards as
+  a work item. `linuxdrm_irq` compares the device pointer with the bound
+  device before using it: a chain member that outlived an unbind is safe.
+- **Polled mode** (N9): owner line 0, no `irq_attach`, or `irq_attach`
+  answering `-ENODEV`: `request_irq` succeeds and the handler runs, in the
+  same interrupt frame, at every wait step and `linuxdrm_poll`.
+- **Masking**: `spin_lock_irqsave`/`spin_lock_irq`/`local_irq_save` and the
+  rwlock forms call the platform's `irq_save`/`irq_restore` (the
+  uniprocessor kernel's interrupt masking), so an interrupt never runs
+  inside a section that excludes it; the layer's own timer, work, irq-work,
+  kthread-work and page-run lists are updated masked. The rest of the
+  layer's single-thread state is LIFO-safe against an interrupt frame (it
+  restores everything it touched).
+- **Wakeups**: `wake_up*` from the handler set the waiting task running
+  and call the platform's `wake` (ends the thread's current wait step).
+- **free_irq** stops dispatch at once (Linux's `free_irq` cannot fail; the
+  module may free its state); a detach the platform refuses (`-EBUSY`, a
+  callback in flight) is retried at `linuxdrm_poll`, at unbind and at the
+  next bind, which answers `-EBUSY` until it succeeds.
+
+Alignment with fx-legacydrm (`wt/legacydrm` round 1, 6229ec572, read with
+`git show`, not merged here): its `dri1_irq.c` is the DRIVER_LEGACY path of
+the same upstream `drm_vblank.c`/`drm_irq.c` for the classic modules, which
+have their own `struct drm_device`; whole modules are DRIVER_MODESET and use
+upstream `drm_vblank.c` itself, so the two vblank cores do not overlap. The
+kernel platform is shared: the layer's IRQ hooks have the shape of
+`struct dri1_platform`, and the kernel implements them with
+`dri1_kernel.c` unchanged, on the display owner's slot:
+
+| linuxdrm hook | kernel implementation (fx-legacydrm) |
+| --- | --- |
+| `irq_attach(irq)` | `dri1_kernel_claim(DRI1_DISPLAY_SLOT, owner pci_func, owner)` (routed level line or `-ENODEV` -> polled), `dri1_init` of a `dri1_device` with 0 CRTCs whose `irq_handler` calls `linuxdrm_irq(bound device)`, `dri1_kernel_bind`, `dri1_irq_install(line)` |
+| `irq_detach(irq)` | `dri1_irq_uninstall` (stops dispatch; `-EBUSY` while the chain refuses), `dri1_irq_detach` on retry, then `dri1_kernel_bind(slot, NULL)`, `dri1_kernel_release` |
+| `irq_save`/`irq_restore` | `dri1_kernel_platform.lock/unlock` (`irq_save`/`irq_restore`) |
+| `wake` / `step` | `dri1_kernel_platform.wake` of a module queue / one `kwait` slice (`DRI1_WAIT_SLICE_MS`) |
+
+**vblank**: upstream `drm_vblank.c` and `drm_vblank_work.c`: `drm_vblank_init`,
+`drm_handle_vblank`/`drm_crtc_handle_vblank`, the `WAIT_VBLANK` ioctl
+(relative, absolute, `NEXTONMISS`, events into the file's event list,
+`_DRM_VBLANK_SIGNAL` -EINVAL, 3 s bound), `drm_vblank_get/put` with the off
+delay (`drm_vblank_offdelay`, 5000 ms, a timer at the deferred points),
+`drm_crtc_vblank_on/off`, vblank works on a per-CRTC kthread worker (run in
+thread context at the deferred points). The CRTCs are the module's KMS
+objects; until the KMS object core is compiled (`LINUXDRM_SVC_KMS`, next
+round), `excluded.c` answers the lookups `drm_vblank.c` makes with the
+upstream functions' behaviour for an empty object registry
+(`drm_crtc_from_index` walks the mode config's CRTC list, `drm_mode_object_find`
+finds nothing, `drm_lease_held` is true without a lease, the context-free
+`drm_modeset_lock`, `drm_mode_copy`). `CRTC_GET_SEQUENCE`/`QUEUE_SEQUENCE`
+answer `-ENOENT` until CRTC objects are registered.
+
+### 12.6 Firmware
+
+`include/linux/firmware.h` (CONFIG_FW_LOADER) with
+`drivers/base/firmware_loader/main.c` semantics: `request_firmware`,
+`firmware_request_nowarn`, `firmware_request_platform`,
+`request_firmware_direct`, `request_firmware_into_buf` (`-EFBIG` when the
+file does not fit), `request_partial_firmware_into_buf`,
+`request_firmware_nowait` (a work item; the callback gets NULL on
+failure), `release_firmware` (NULL allowed), `firmware_request_builtin`
+(none). `-EINVAL` for a NULL result pointer or an empty name, `*fw = NULL`
+on every failure, `-ENOENT` for a missing file. CiukiOS rules first: the
+name must be one the module declared (`struct linuxdrm_module.firmware`, the
+list the image build installs), else `-ENOENT`; it must be a plain relative
+name (`[A-Za-z0-9._+-]` components separated by `/`, no `.` or `..`), else
+`-EINVAL`; at most 16 MiB. No user-mode helper, sysfs fallback, cache or
+compressed variants (registration). The data stay in the platform's copy
+until `release_firmware`. The kernel hook reads the image's file after the
+size and SHA-256 check against the image manifest; its location is N6.
+
+### 12.7 Client mappings (layer side of `CG_DRM_IOCTL_MAP`)
+
+`ttm_bo_vm.c` compiles unchanged. Its `vmf_insert_pfn_prot` (and
+`vmf_insert_pfn`, `vmf_insert_mixed`) report each page frame and its
+caching (`LINUXDRM_CACHING_*`, from the pgprot bits that
+`pgprot_writecombine`/`pgprot_noncached` set) to the collector a mapping
+request installs (`ldrm_set_fault_sink`); outside a request they answer
+`VM_FAULT_SIGBUS`. A request runs the module's own mmap path
+(`drm_gem_mmap_obj` -> the object's `mmap`, `ttm_bo_mmap_obj`) and calls
+the VMA's `fault` for every page, so TT objects report their own page
+frames and VRAM objects the BAR frames (`is_iomem`). Under D2 the kernel
+side maps only frames that are pages of the object (TT/system) into the
+client and refuses BAR frames (VRAM objects get the RAM shadow of 4.3).
+The kernel side (the client page tables, revoke through `unmap`, the
+`abi.h` records) is 12.9.
+
+### 12.8 Execution model additions
+
+Interrupt frames (`ldrm_irq_frame`: `linuxdrm_irq` and polled runs) nest on
+the thread's frame; their leave runs only the irq work they queued;
+their unwind restores the thread's deferred-work state. `in_interrupt()`,
+`in_irq()`, `irqs_disabled()` reflect them. A wait inside an interrupt
+frame is a BUG ("scheduling while atomic"). kthread workers
+(`kthread_create_worker`, `kthread_queue_work`, `kthread_cancel_work_sync`,
+`kthread_flush_work(er)`, `kthread_destroy_worker`) run their work at the
+deferred points after timers, irq work and work items.
+
+### 12.9 Open, with the evidence each needs
+
+| Piece | Status | Needs |
+| --- | --- | --- |
+| Kernel `struct linuxdrm_platform` (alloc, clock, PMM runs, AGP mapping, log) | contract in 12.1; written with the first module lane that links the layer (`scripts/build_kernel.py`) | boot smoke with that module; tester logs |
+| Kernel IRQ hooks | mapping in 12.5 | fx-legacydrm merged; QEMU `vmware-svga` IRQ, then boards |
+| Kernel firmware hook | API done | N6; image build writes the manifest; boards (R300 microcode) |
+| Kernel `vmap` | refused today (contiguous runs work) | a page-list mapping primitive in the kernel VM |
+| `set_caching` / PAT | refused, pages write-back (N7) | PAT on direct-map pages, or N7 accepted |
+| MAP/UNMAP/PRESENT kernel side and `abi.h` records | layer collector done (12.7) | client page-table mapping and revoke in the kernel; N3 |
+| KMS object core (`drm_mode_config.c`, `drm_crtc.c`, ...), `drm_cache.c` (clflush, `drm_need_swiotlb`) | not compiled; provisional lookups in `excluded.c` | next round, with the first KMS module (D3) |
+| TTM KUnit tests | none upstream in v6.1 (they start in v6.4: `drivers/gpu/drm/ttm/tests`) | fixture tests (12.10) stand in |
+
+### 12.10 Round 3 record
+
+Files: `linuxdrm.h` (platform hooks, `struct linuxdrm_agp`, seam
+`linuxdrm_irq`/`linuxdrm_shrink`, stats), `include/ciuki_linuxdrm.h`
+(pages, DMA, io, vmap, sysinfo, shrinkers, VM faults, IRQ API and masking,
+kthread workers), `include/generated/autoconf.h`, `include/drm_trace.h`,
+`include/asm/agp.h` and one-line headers, `port.c`/`port.h` (interrupt
+frames, masked deferred lists, kthread workers), `mem.c`, `irq.c`,
+`firmware.c`, `agp.c`, `excluded.c` (KMS lookups, `drm_memcpy_from_wc`),
+`device.c` (services, unbind cleanup, stats), `build.py`;
+`src/kernel/drivers/agp/linux_port.c` and `src/kernel/include/ciuki/agp.h`
+(`ciuki_agp_user_*`, `ciuki_agp_flush`); `third_party/linux-drm-6.1.100`
+(34 new upstream files, notices, hashes, PATCHES.md items 16-27); tests
+`tests/host/linuxdrm/round3_driver.c`, `round3_test.h`,
+`tests/host/linuxdrm_round3_test.c`, `tests/host/test_linuxdrm.py`,
+`tests/host/linuxdrm_test.c` and `linuxdrm/test_driver.c` (refusal
+expectations), `tests/host/agp_test.c` (scenario `linuxdrm-user`).
+Verification: `build/codex/gpuplat-report.md`, round 3 section.

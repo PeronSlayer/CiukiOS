@@ -44,6 +44,7 @@ typedef unsigned long long linuxdrm_u64;
  * unmap revokes every client mapping of [offset, offset + bytes) of the
  * address space `mapping` (doc 4.3; drm_vma_node_unmap), may be NULL while
  * no client mapping exists. */
+struct linuxdrm_agp;
 struct linuxdrm_platform {
     void *ctx;
     void *(*alloc)(void *ctx, size_t bytes);
@@ -55,6 +56,94 @@ struct linuxdrm_platform {
     void *(*dma_alloc)(void *ctx, uint32_t *bus);
     void (*dma_free)(void *ctx, void *page, uint32_t bus);
     void (*unmap)(void *ctx, const void *mapping, linuxdrm_u64 offset, linuxdrm_u64 bytes);
+    /* ---- round 3 (appended; every hook optional, NULL is a bounded
+     * refusal recorded by the layer) ---------------------------------------
+     * Page service (doc 4.6). dma_alloc_run gives `pages` physically
+     * contiguous, pinned, zeroed 4 KiB pages whose bus addresses all lie
+     * below `limit` (the device's DMA mask, 0xffffffff for 32 bits) and
+     * which the kernel addresses linearly from the returned pointer; NULL
+     * when no such run exists (the layer then tries smaller runs, as
+     * ttm_pool does). Without it, dma_alloc serves single pages. alloc,
+     * free, log, wake and these two may be called with interrupts disabled
+     * (from linuxdrm_irq); the kernel heap and PMM are IRQ-safe. */
+    void *(*dma_alloc_run)(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus);
+    void (*dma_free_run)(void *ctx, void *virt, uint32_t bus, uint32_t pages);
+    /* vmap of pages that are not one linear run (ttm_bo_kmap of a TT
+     * object made of several runs): one kernel mapping of `count` pages,
+     * caching LINUXDRM_CACHING_*; NULL when the kernel cannot map them. */
+    void *(*vmap)(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching);
+    void (*vunmap)(void *ctx, void *mapping, uint32_t count);
+    /* x86 set_pages_array_wc/uc/wb (ttm_pool_apply_caching): 0 or -errno.
+     * NULL: the pages stay write-back (recorded once; doc 4.6). */
+    int (*set_caching)(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching);
+    /* si_meminfo totalram (ttm_global_init sizes TTM's pools from it). */
+    linuxdrm_u64 (*ram_bytes)(void *ctx);
+    /* Interrupts (doc 4.7), the shape of fx-legacydrm's dri1_platform
+     * (src/kernel/drivers/video/drm/dri1_irq.h): irq_attach binds the
+     * owner's routed PCI line to linuxdrm_irq (the kernel: the display
+     * owner's DRI1 slot, dri1_kernel_claim + dri1_irq_install); -ENODEV
+     * (no proven route) makes the module's request_irq a polled
+     * registration. irq_detach may refuse (-EBUSY, a callback in flight):
+     * the layer stops dispatching at once and retries at linuxdrm_poll and
+     * unbind, as dri1_irq_uninstall/dri1_irq_detach do. irq_save/irq_restore
+     * exclude the interrupt callback (spin_lock_irqsave: interrupt masking
+     * on the uniprocessor kernel); wake ends the thread's current wait step
+     * early (wake_up from the handler). */
+    int (*irq_attach)(void *ctx, uint32_t irq);
+    int (*irq_detach)(void *ctx, uint32_t irq);
+    unsigned long (*irq_save)(void *ctx);
+    void (*irq_restore)(void *ctx, unsigned long flags);
+    void (*wake)(void *ctx);
+    /* Firmware (doc 4.9): the image's copy of `name` (a Linux firmware
+     * name such as "radeon/R300_cp.bin"), already checked against the
+     * image manifest's SHA-256 by the kernel; 0 with data, bytes and a
+     * cookie for firmware_release, -ENOENT when the image has no such
+     * file, -EBADMSG when its hash does not match, other -errno. */
+    int (*firmware)(void *ctx, const char *name, const void **data, size_t *bytes, void **cookie);
+    void (*firmware_release)(void *ctx, void *cookie);
+    /* AGP (doc 4.6): the bridge seam of the agpgart port; NULL: no AGP. */
+    const struct linuxdrm_agp *agp;
+};
+
+/* Caching modes of vmap and set_caching (ttm_caching values renamed). */
+#define LINUXDRM_CACHING_CACHED 0
+#define LINUXDRM_CACHING_WC     1
+#define LINUXDRM_CACHING_UC     2
+
+/* The AGP bridge as the agpgart port exports it (doc 4.6; the kernel:
+ * ciuki_agp_* of src/kernel/include/ciuki/agp.h). The upstream agp_*
+ * entry points the modules and ttm_agp_backend.c call are the layer's,
+ * over these. acquire/release are agp_backend_acquire/release (one bridge
+ * user at a time, shared with the classic DRI1 users of the same port);
+ * info fills agp_kern_info's fields; enable is agp_enable; alloc creates
+ * an AGP_USER_MEMORY (cached: AGP_USER_CACHED_MEMORY) object whose pages
+ * the caller supplies at bind (agp_allocate_memory with type
+ * >= AGP_USER_TYPES, agp_generic_alloc_user); bind enters the bus
+ * addresses into the GATT at page pg_start (agp_bind_memory; the port
+ * writes back the CPU caches and pins the pages); unbind and free undo.
+ * flush is asm/agp.h flush_agp_cache() (wbinvd): the pages stay
+ * write-back on CiukiOS (no PAT change of the linear map), so a module
+ * whose CPU writes into bound pages after the bind must flush before the
+ * device reads them (doc 12.4). */
+struct linuxdrm_agp_info {
+    uint32_t mode;                     /* bridge AGP status (agp_kern_info.mode) */
+    uint32_t aperture_base, aperture_bytes;
+    uint32_t max_memory_pages, current_memory_pages;
+    uint16_t vendor, device;           /* host bridge */
+    uint32_t version_major, version_minor;
+    int cant_use_aperture;
+};
+struct linuxdrm_agp {
+    void *ctx;
+    int (*acquire)(void *ctx);
+    void (*release)(void *ctx);
+    int (*info)(void *ctx, struct linuxdrm_agp_info *);
+    int (*enable)(void *ctx, uint32_t mode);
+    int (*alloc)(void *ctx, uint32_t pages, int cached, uint32_t *handle);
+    int (*bind)(void *ctx, uint32_t handle, uint32_t pg_start, const uint32_t *bus, uint32_t pages);
+    int (*unbind)(void *ctx, uint32_t handle);
+    void (*free)(void *ctx, uint32_t handle);
+    int (*flush)(void *ctx);
 };
 
 /* The calling process's memory for one ioctl (V/drm/drm.h drm_user_copy,
@@ -101,6 +190,12 @@ struct linuxdrm_owner {
 #define LINUXDRM_SVC_KMS     0x0040u   /* decision D3, lanes */
 #define LINUXDRM_SVC_FIRMWARE 0x0080u  /* round 3 */
 #define LINUXDRM_SVC_ROUND2  (LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE)
+/* Round 3 provides TTM (with the page and DMA service), the AGP seam,
+ * IRQ (interrupt or polled), vblank (upstream drm_vblank.c; its CRTCs come
+ * from the KMS objects, LINUXDRM_SVC_KMS) and firmware. A bind that names
+ * AGP or FIRMWARE without the platform hook is refused (-EOPNOTSUPP). */
+#define LINUXDRM_SVC_ROUND3  (LINUXDRM_SVC_ROUND2 | LINUXDRM_SVC_TTM | LINUXDRM_SVC_AGP | LINUXDRM_SVC_IRQ | \
+                              LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE)
 
 struct drm_driver_linux;   /* upstream struct drm_driver (6.1.100) */
 struct drm_device;
@@ -184,6 +279,20 @@ int linuxdrm_call(int (*fn)(void *), void *arg);
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);
 int linuxdrm_quarantined(const struct linuxdrm_device *);
+/* Round 3 (doc 4.7): the interrupt callback of the device's line (the
+ * platform's chain member calls it with interrupts disabled). Runs the
+ * module's handler (request_irq/request_threaded_irq) in an interrupt
+ * frame: 1 when it claimed the interrupt (IRQ_HANDLED or IRQ_WAKE_THREAD),
+ * 0 otherwise (not attached, freed, disabled, quarantined, or IRQ_NONE).
+ * Never sleeps; a BUG in the handler quarantines the device and answers 0.
+ * The thread half of a threaded handler and the irq_work it queued run
+ * after it, outside the interrupt (irq work at its end, as
+ * kernel/irq_work.c's self-interrupt; thread functions as work items). */
+int linuxdrm_irq(struct linuxdrm_device *);
+/* Round 3 (doc 4.4): the registered shrinkers (ttm_pool's) release up to
+ * `pages` cached pages back to the platform; the pages freed. For the
+ * kernel's memory-pressure path; one layer operation. */
+unsigned long linuxdrm_shrink(unsigned long pages);
 
 struct linuxdrm_stats {
     linuxdrm_u64 operations, ioctls, opens, closes, polls;
@@ -191,7 +300,16 @@ struct linuxdrm_stats {
     uint32_t bugs, warns, hangs, records, records_dropped;
     uint32_t files_open, quarantined;
     char last_bug[64];
+    /* round 3 (appended): page service, interrupts, firmware */
+    uint32_t pages_live, pages_peak, page_refusals, runs_live;
+    uint32_t vmaps_live, ioremaps_live;
+    linuxdrm_u64 interrupts, interrupts_handled, interrupts_polled;
+    uint32_t irq_mode;                  /* LINUXDRM_IRQ_* of the bound device */
+    uint32_t firmware_loaded, firmware_refused;
 };
+#define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
+#define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */
+#define LINUXDRM_IRQ_POLLED    2u      /* no proven route: run at wait steps and polls */
 /* Process-wide counters of the layer, plus the device's (may be NULL). */
 void linuxdrm_get_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
 #endif
