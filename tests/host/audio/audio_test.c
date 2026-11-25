@@ -15,6 +15,9 @@ void *crystal_model_map(uint32_t,uint32_t,bool);
 void crystal_model_revoke(void *,uint32_t);
 int crystal_model_pin(struct mm_pin *);
 int crystal_model_unpin(struct mm_pin *,uint32_t);
+void emu10k1_model_test(void);
+int emu10k1_model_pin(struct mm_pin *);
+int emu10k1_model_unpin(struct mm_pin *,uint32_t);
 void maestro3_model_test(void);
 int maestro3_model_pin(struct mm_pin *);
 int maestro3_model_unpin(struct mm_pin *,uint32_t);
@@ -262,7 +265,7 @@ uint32_t pmm_alloc_dma_run(uint32_t pages,uint32_t alignment)
 #include "../../../src/kernel/drivers/sb16.c"
 #include "../../../src/kernel/drivers/via82xx.c"
 #include "../../../src/kernel/drivers/maestro.c"
-#include "../../../src/kernel/drivers/emu10k1.c"
+#include <ciuki/emu10k1.h>
 #include "../../../src/kernel/drivers/cmipci.c"
 #include "../../../src/kernel/drivers/ymfpci.c"
 #include "../../../src/kernel/drivers/trident.c"
@@ -1788,7 +1791,7 @@ static void test_persistence(void)
 #include "maestro_test.inc"
 #define mm_pin(...) emu_model_pin(__VA_ARGS__)
 #define mm_unpin(...) emu_model_unpin(__VA_ARGS__)
-#include "emu10k1_test.inc"
+
 #undef mm_pin
 #undef mm_unpin
 #define mm_pin(...) cmi_model_pin(__VA_ARGS__)
@@ -1809,7 +1812,7 @@ int mm_pin(struct mm_pin *pin)
     if(audio_dma.ops==&audioroute_native_ops) {pin->ticket=++audioroute_backend_pins;return 0;}
     if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_pin(pin);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_pin(pin);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_pin(pin);
     return voice_model_pin(pin);
@@ -1821,7 +1824,7 @@ int mm_unpin(struct mm_pin *pin,uint32_t generation)
     if(audio_dma.ops==&audioroute_native_ops) {CHECK(pin->ticket && pin->generation==generation && audioroute_backend_pins);audioroute_backend_pins--;pin->ticket=0;return 0;}
     if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_unpin(pin,generation);
     return voice_model_unpin(pin,generation);
@@ -2119,6 +2122,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_EMU10K1_ONLY")) { emu10k1_model_test(); goto security_done; }
     if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
@@ -2135,8 +2139,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_producer_lead();
     test_ac97_qualification();
     test_audioroute_backend();test_audioroute_ich_backend();
-    test_emu10k1();
-    test_emu10k1_public();
+    emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();
     maestro3_model_test();
@@ -2167,4 +2170,21 @@ void crystal_host_external_reset(void)
     for(unsigned i=0;i<8;i++)if(audio_dma.claims[i]>=0)
         audio_resources[audio_dma.claims[i]].state=RS_ACTIVE;
     audio_dma.state.quarantine=false;audio.quarantined=false;
+}
+
+/* Cold reset of the fake registry only: production has no quarantine reset. */
+void emu10k1_host_cold_reset(void)
+{
+    for(unsigned i=0;i<64;i++)if(audio_resources[i].state==RS_QUARANTINED)audio_resources[i].state=RS_ACTIVE;
+}
+
+void emu10k1_host_firmware_setup(void)
+{
+    const char *dirs[]={"/System","/System/firmware","/System/firmware/emu"};
+    for(unsigned i=0;i<ARRAY_SIZE(dirs);i++){int e=make_dir(dirs[i]);CHECK(!e || e==-EEXIST);}
+    struct vfs_table *table=NULL;CHECK(!vfs_table_open(&vfs,&table,2));
+    int fd=vfs_open(table,"C:\\System\\firmware\\emu\\hana.fw",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(fd>=0);
+    static const uint8_t payload[]={0x45,0x4d,0x55,0x10,0x42};size_t written;
+    CHECK(!vfs_write(table,fd,payload,sizeof(payload),&written) && written==sizeof(payload));
+    CHECK(!vfs_close(table,fd));vfs_table_close(&table);emu10k1_firmware_bind(&vfs);
 }

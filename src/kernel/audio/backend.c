@@ -217,7 +217,8 @@ int audio_dma_publish(struct audio_dma_device *d, const struct audio_frame *pcm)
         unsigned advance = e ? (elapsed * rate + 999) / 1000 : 0;
         unsigned distance = (slot * AUDIO_QUANTUM + AUDIO_HW_SLOTS * AUDIO_QUANTUM - d->last_frame) %
             (AUDIO_HW_SLOTS * AUDIO_QUANTUM);
-        bool owned = slot == d->last_frame / AUDIO_QUANTUM || distance <= advance + AUDIO_QUANTUM;
+        unsigned prefetch=emu10k1_kind(d->kind)?emu10k1_prefetch_frames(d):AUDIO_QUANTUM;
+        bool owned = slot == d->last_frame / AUDIO_QUANTUM || distance <= advance + prefetch;
         irq_restore(flags);
         if (owned) return -EAGAIN;
     }
@@ -228,6 +229,7 @@ int audio_dma_publish(struct audio_dma_device *d, const struct audio_frame *pcm)
             target[2*i+1]=(uint8_t)(((int32_t)pcm[i].right+32768)/256);
         }
     }else memcpy(d->pcm + slot * AUDIO_QUANTUM, pcm, AUDIO_QUANTUM * sizeof(*pcm));
+    if(emu10k1_kind(d->kind)){int e=emu10k1_publish(d,slot,pcm);if(e)return e;}
     __asm__ volatile("" ::: "memory");
     uint32_t flags = irq_save(); s->published++; irq_restore(flags);
     return 0;
@@ -449,7 +451,7 @@ static void backend_dma_shutdown(struct audio_dma_device *d)
         for (unsigned i=0;i<AUDIO_HW_BYTES/PAGE_SIZE;i++) { mm_free(d->cmi.phys+i*PAGE_SIZE,MM_DMA); audio.commitment_pages--; }
         d->cmi.phys=0; d->cmi.pcm=0;
     }
-    if (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || d->ops==&audioroute_native_ops) d->touched = false; /* MMIO is revoked; clean teardown is idempotent. */
+    if (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || emu10k1_kind(d->kind) || d->ops==&audioroute_native_ops) d->touched = false; /* MMIO is revoked; clean teardown is idempotent. */
 }
 static int backend_dma_init(struct audio_dma_device *d)
 {
@@ -491,8 +493,8 @@ static int backend_dma_init(struct audio_dma_device *d)
     if (!e && (d->kind >= AUDIO_TRIDENT_DX && d->kind <= AUDIO_ALI5451) && d->phys > audio_voice_mask(d) - (AUDIO_HW_BYTES - 1))
         e = -ENOMEM;
     if (!e) e = backend_claim(d, 4, RES_MMIO, d->phys, d->phys + d->dma_pages*PAGE_SIZE, false);
-    if (!e && d->ops!=&audioroute_native_ops && (d->kind == AUDIO_VIA686 || d->kind == AUDIO_VIA8233 || emu10k1_kind(d->kind) || d->kind == AUDIO_YMFPCI || d->kind==AUDIO_CS46XX)) {
-        d->desc_pages = d->kind==AUDIO_CS46XX ? 2 : emu10k1_kind(d->kind) ? emu10k1_aux_pages(d->kind) : 1;
+    if (!e && d->ops!=&audioroute_native_ops && (d->kind == AUDIO_VIA686 || d->kind == AUDIO_VIA8233 || d->kind == AUDIO_YMFPCI || d->kind==AUDIO_CS46XX)) {
+        d->desc_pages = d->kind==AUDIO_CS46XX ? 2 : 1;
         d->desc_phys = d->desc_pages == 1 ? pmm_alloc() : pmm_alloc_contig(d->desc_pages);
         if (!d->desc_phys) e = -ENOMEM;
         else { mm_claim(d->desc_phys,d->desc_pages,MM_DMA); d->desc = P2V(d->desc_phys);
@@ -594,7 +596,7 @@ int audio_backend_init(void)
         else if (via82xx_match(p, &d->kind)) { d->ops = &audioroute_native_ops; d->name = "via82xx"; d->bytes = 256; }
         else if (maestro_match(p, &d->kind)) { d->ops = &maestro_ops; d->name = "ess1978"; d->bytes = 256; }
         else if (maestro3_match(p, &d->kind)) { d->ops = &maestro3_ops; d->name = "maestro3"; d->bytes = 256; }
-        else if (emu10k1_match(p, &d->kind)) { d->ops = &emu10k1_ops; d->name = "emu10k1"; d->bytes = 32; }
+        else if (emu10k1_match(p, &d->kind)) { d->ops = &emu10k1_ops; d->name = "emu10k1"; d->bytes = emu10k1_io_bytes(p); }
         else if (cmipci_match(p, &d->kind)) { d->ops = &cmipci_ops; d->name = "cmipci"; d->bytes = 256; }
         else if (ymfpci_match(p, &d->kind)) { d->ops = &ymfpci_ops; d->name = "ymfpci"; d->bytes = 0x8000; }
         else if (crystal_match(p, &d->kind)) { d->ops=&crystal_ops; d->name=d->kind==AUDIO_CS4281 ? "cs4281" : "cs46xx"; d->bytes=4096; }
@@ -710,11 +712,11 @@ int audio_backend_suspend(void)
             if (!e) d->capture.running = false;
             kmutex_unlock(&d->register_lock);
         }
-        if (!e && d->emu.capture_running) e = emu10k1_capture_stop(d);
         if (!e && d->cmi.running) e = cmipci_capture_stop(d);
         if (!e) e = audio_dma_stop(d);
         if (e) { d->state.quarantine=true; d->ops->inhibit(d); }
         else e = d->ops->mute(d, true);
+        if(!e && emu10k1_kind(d->kind))e=emu10k1_power_suspend(d);
         d->state.ready=false;
     } else {
         e = ac97_stop(&ac97);
@@ -777,7 +779,6 @@ int audio_backend_resume(void)
             }
             kmutex_unlock(&d->register_lock);
         }
-        if (!e && sleep_dma.emu.capture_running) e = emu10k1_capture_start(d, sleep_dma.emu.capture_rate);
         if (!e && sleep_dma.cmi.running) e = cmipci_capture_start(d, sleep_dma.cmi.rate);
         if (e) {
             d->state.ready = false; d->state.quarantine = true; d->ops->inhibit(d);

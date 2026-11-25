@@ -16,7 +16,7 @@ static int playback_configure(struct audio_dma_device *d,const struct pci_func *
     else if(audioroute_native_match(p,&d->kind)){d->ops=&audioroute_native_ops;d->name=d->kind==AUDIO_ICH?"ac97":"via82xx";d->bytes=256;}
     else if(maestro_match(p,&d->kind)){d->ops=&maestro_ops;d->name="ess1978";d->bytes=256;}
     else if(maestro3_match(p,&d->kind)){d->ops=&maestro3_ops;d->name="maestro3";d->bytes=256;}
-    else if(emu10k1_match(p,&d->kind)){d->ops=&emu10k1_ops;d->name="emu10k1";d->bytes=32;}
+    else if(emu10k1_match(p,&d->kind)){d->ops=&emu10k1_ops;d->name="emu10k1";d->bytes=emu10k1_io_bytes(p);}
     else if(cmipci_match(p,&d->kind)){d->ops=&cmipci_ops;d->name="cmipci";d->bytes=256;}
     else if(ymfpci_match(p,&d->kind)){d->ops=&ymfpci_ops;d->name="ymfpci";d->bytes=0x8000;}
     else if(trident_match(p,&d->kind)){d->ops=&trident_ops;d->name="trident";d->bytes=256;}
@@ -212,9 +212,9 @@ static int playback_aux_suspend(void)
         if(d->capture.running && d->capture_ops){kmutex_lock(&d->register_lock);
             e=d->voice_codec_read(d,0x1a,&a->saved.capture.active_select);if(!e)e=d->voice_codec_read(d,0x1c,&a->saved.capture.active_gain);
             if(!e)e=d->capture_ops->halt(d);if(!e)d->capture.running=false;kmutex_unlock(&d->register_lock);}
-        if(!e && d->emu.capture_running)e=emu10k1_capture_stop(d);
         if(!e && d->cmi.running)e=cmipci_capture_stop(d);
-        if(!e)e=audio_dma_stop(d);if(!e)e=d->ops->mute(d,true);d->state.ready=false;
+        if(!e)e=audio_dma_stop(d);if(!e)e=d->ops->mute(d,true);
+        if(!e && emu10k1_kind(d->kind))e=emu10k1_power_suspend(d);d->state.ready=false;
         if(e){playback_aux_fail(a,e);return e;}
     }
     return 0;
@@ -246,7 +246,6 @@ static int playback_aux_resume(void)
             e=d->voice_codec_write(d,0x1a,a->saved.capture.active_select);if(!e)e=d->voice_codec_write(d,0x1c,a->saved.capture.active_gain);if(!e)e=d->capture_ops->start(d);
             if(!e){d->capture.running=true;d->capture.last_frame=0;d->capture.produced=d->capture.consumed=0;d->capture.phase=0;
                 memcpy(d->capture.saved,a->saved.capture.saved,sizeof(d->capture.saved));d->capture.observed=d->capture.progressed=d->io.now(d->io.cookie);}kmutex_unlock(&d->register_lock);}
-        if(!e && a->saved.emu.capture_running)e=emu10k1_capture_start(d,a->saved.emu.capture_rate);
         if(!e && a->saved.cmi.running)e=cmipci_capture_start(d,a->saved.cmi.rate);
         if(!e && (d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner){const void *owner=d->midi_owner;d->midi_owner=NULL;e=es137x_midi_open(d,owner);}
         if(e){playback_aux_fail(a,e);if(!first)first=e;}else{d->state.frame_base=a->output-(a->pending?AUDIO_QUANTUM:0);a->played=d->state.frame_base;a->drain_since=0;}

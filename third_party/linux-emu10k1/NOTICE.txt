@@ -1,0 +1,28 @@
+Linux ALSA EMU10K1 / Audigy / P16V / EMU10K1X
+
+Origin: https://github.com/torvalds/linux, tag v6.12.
+The complete sound/pci/emu10k1 directory and matching dependencies are
+preserved under upstream/. UPSTREAM.json identifies every file with its
+SHA-256, Git blob identity and source URL. DIRECTORY.json retains the upstream
+GitHub directory identities, independently checked against the downloaded bytes.
+The deterministic source-selection archive contains the exact upstream files;
+it is not a full Linux release tarball.
+
+Original authors, including Jaroslav Kysela, Takashi Iwai, Lee Revell,
+James Courtier-Dutton, Oswald Buddenhagen, Steve Ratcliffe, Creative Labs, Inc.,
+and the other
+contributors credited in the files, retain their original notices in full.
+The C sources and kernel headers are GPL-2.0-or-later. The UAPI headers are
+GPL-2.0+ WITH Linux-syscall-note. The upstream Makefile uses GPL-2.0.
+GPL version 2 is selected for linkage into CiukiOS; the original grants remain.
+The full GPL-2.0 text is upstream/LICENSES/preferred/GPL-2.0.
+
+The native adapter is src/kernel/drivers/emu10k1/. PATCHES.md inventories all
+platform substitutions and reproducible source changes. No Linux ioctl or
+other ALSA user ABI is added to the native SDK. Optional Linux procfs and
+sequencer source units are preserved with the directory, as selected by the
+upstream Makefile; their Linux endpoints are not published by CiukiOS.
+
+Professional E-MU FPGA images are separate firmware and are not part of the
+Linux source licence or this source archive. Consumer SB Live! and Audigy
+cards use the FX8010 program generated and loaded by emufx.c, not those images.

@@ -64,7 +64,8 @@ class LedgerTests(unittest.TestCase):
         (ROOT / "build/host").mkdir(parents=True, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="hwledger-", dir=ROOT / "build/host"))
         self.ledger = self.tmp / "ledger.json"
-        shutil.copy(hw.LEDGER, self.ledger)
+        # Ingest fixtures start without the repository's recorded evidence.
+        hw.save(hw.new_ledger(hw.load()["families"]), self.ledger)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -101,7 +102,9 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual([(e["label"], e["revision"]) for e in g4], [("G400", "00-7f"), ("G450", "80-ff")])
         self.assertEqual(len(fams["display.ati.rage-pro"]["ids"]) + len(fams["display.ati.rage-early"]["ids"]) +
                          len(fams["display.ati.mach64-2d"]["ids"]), 34)
-        self.assertEqual(ledger["evidence"], [])  # no evidence is invented by the generator
+        # A fresh generator invents no evidence; regeneration preserves records.
+        self.assertEqual(hw.new_ledger(ledger["families"])["evidence"], [])
+        self.assertEqual(hw.new_ledger(ledger["families"], ledger)["evidence"], ledger["evidence"])
 
     def test_round2_tiers_and_lanes(self):
         ledger = hw.load()

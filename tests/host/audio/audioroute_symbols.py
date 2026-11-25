@@ -9,11 +9,13 @@ out = Path(sys.argv[1]).resolve()
 objects = [out / (u + '_i686.o') for u in ('intel8x0', 'via82xx', 'services', 'codec', 'native')]
 
 
-def defined(paths):
+def defined(paths, strict=True):
     symbols = defaultdict(list)
     for path in paths:
         result = subprocess.run(['nm', '-g', '--defined-only', str(path)],
-                                check=True, text=True, capture_output=True)
+                                check=strict, text=True, capture_output=True)
+        if result.returncode != 0:
+            continue  # other suites' empty or half-written scratch objects (as crystal/maestro3)
         for line in result.stdout.splitlines():
             row = line.split()
             if len(row) == 3 and row[1].upper() not in ('U', 'W', 'V'):
@@ -29,7 +31,7 @@ assert all(k.startswith('audioroute') for k in own), sorted(own)
 others = [p for base in (root / 'build/host', root / 'build/f0/obj')
           for suffix in ('*.o', '*.a') for p in base.rglob(suffix)
           if out not in p.resolve().parents]
-foreign = defined(others)
+foreign = defined(others, strict=False)
 assert not own.keys() & foreign.keys(), sorted(own.keys() & foreign.keys())
 shared = {'__stack_chk_fail', '__stack_chk_guard', 'memcpy', 'memset', 'strlen',
           'strncmp', 'ksnprintf', 'ac97_codec_lookup', 'kmutex_init',
