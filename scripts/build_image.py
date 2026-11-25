@@ -282,6 +282,19 @@ def desktop_license_payloads():
     """Desktop dependencies' licence/notice/provenance inventory."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
+    # Retained binary inputs reconciled by fx-audiomore's integration inventory.
+    for name, source in (
+        ("Forcedeth-NOTICE.txt", "linux-forcedeth/README.md"),
+        ("Forcedeth-GPL-2.txt", "linux-forcedeth/GPL-2.0"),
+        ("PATA-AMD-NOTICE.txt", "linux-pata-amd/NOTICE.txt"),
+        ("PATA-AMD-GPL-2.txt", "linux-pata-amd/upstream/LICENSES/preferred/GPL-2.0"),
+        ("R8169-GPL-2.txt", "linux-r8169-6.12/COPYING"),
+        ("SiS900-NOTICE.txt", "linux-sis900/README.md"),
+        ("SiS900-GPL-2.txt", "linux-sis900/GPL-2.0"),
+        ("SiS-DDX-NOTICE.txt", "xf86-video-sis-0.12.0/NOTICE.txt"),
+        ("SiS-DDX-COPYING.txt", "xf86-video-sis-0.12.0/upstream/COPYING"),
+    ):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/TIFF-fax.txt"] = ROOT / "third_party/tiff/LICENSE"
     sources["/system/licenses/TIFF-fax-UPSTREAM.json"] = ROOT / "third_party/tiff/UPSTREAM.json"
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"

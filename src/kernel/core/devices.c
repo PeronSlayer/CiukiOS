@@ -509,13 +509,13 @@ void devices_snapshot(struct ciuki_devices_info *out)
         /* Cached identity only, even for a refused activation. No codec I/O
          * or activation during a Device Manager query, and no ABI changes. */
         if (selected && p->class_code==4) {
-            bool ich=equal(sound_driver,"ac97");
+            bool ich=equal(sound_driver,"ac97") && audio_dma.ops!=&audioroute_native_ops;
             uint32_t codec_id=ich ? ac97.codec_id : audio_dma.state.codec_id;
             const struct ac97_codec_policy *codec=ich ? &ac97.codec : &audio_dma.codec;
             const char *reason=audio.reason ? audio.reason : "discovered";
             const char *access=ich ? (ac97.failure.access ? ac97.failure.access : ac97.codec_error) : NULL;
             if (!bound) string(d->reason,sizeof(d->reason),reason);
-            if (codec_id && (ich || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
+            if (codec_id && (ich || audio_dma.kind==AUDIO_ICH || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
                 const struct ac97_codec_profile *profile=ac97_codec_lookup(codec_id);
                 unsigned rate=ich ? ac97.rate : audio_dma.state.rate;
                 ksnprintf(d->name,sizeof(d->name),"AC'97 %s (%08x)",profile->name,codec_id);

@@ -13,7 +13,7 @@ static uint32_t voice_read(void *cookie, uint16_t port, unsigned width)
 {
     struct voice_hw *h = cookie;
     if (port == 0xcfc) return h->cfg[(h->address & 255) / 4];
-    if (port == 0x4d0 || port == 0x4d1) return 255;
+    if (port == 0x4d0 || port == 0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     unsigned off = port - audio_dma.base;
     CHECK(off < 256);
     if (off == 0x80) return h->active[0];

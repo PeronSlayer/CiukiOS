@@ -15,7 +15,7 @@ uint32_t audio_voice_mask(const struct audio_dma_device *d)
 { return d->kind==AUDIO_SB16 || d->kind==AUDIO_SOLO1 ? 0xffffffu :
     audiomore_mmio(d->kind) || crystal_kind(d->kind) || d->kind==AUDIO_CMIPCI || d->kind==AUDIO_EMU10K2 || d->kind==AUDIO_YMFPCI ? UINT32_MAX :
     d->kind==AUDIO_ALI5451 || d->kind==AUDIO_EMU10K1 ? 0x7fffffffu :
-    d->kind==AUDIO_MAESTRO3 ? 0x0fffffffu : 0x3fffffffu; } /* maestro3.c: DMA_BIT_MASK(28) */
+    (d->kind==AUDIO_MAESTRO3 || d->kind==AUDIO_EMU10K1X) ? 0x0fffffffu : 0x3fffffffu; } /* maestro3.c: DMA_BIT_MASK(28) */
 
 /* All phases, including posted-write readback, share one 100-ms budget.
  * register_lock serializes transactions; IRQ paths never use this deadline. */
@@ -130,6 +130,12 @@ static int capture_close_locked(struct audio_dma_device *d)
         capture_quarantine(d, c->running ? "capture_stop_unproved" : "capture_codec_restore_failed");
         return -EIO;
     }
+    if (c->uncached) {
+        if (vmm_dma_uncached(c->phys,c->pages,false)) {
+            capture_quarantine(d,"capture_cache_restore_failed"); return -EIO;
+        }
+        c->uncached=false;
+    }
     if (mm_unpin && c->descriptor_pin.ticket) {
         e = mm_unpin(&c->descriptor_pin, c->descriptor_pin.generation);
         if (e) { capture_quarantine(d, "capture_unpin_failed"); return -EIO; }
@@ -186,7 +192,7 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
         c->phys=d->phys+MAESTRO_CAPTURE_OFFSET;c->pcm=P2V(c->phys);
     }
     if (!e && !c->phys) {
-        unsigned pages = AUDIO_HW_BYTES / PAGE_SIZE + ((d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233) ? 1u : 0u);
+        unsigned pages = AUDIO_HW_BYTES / PAGE_SIZE + ((d->ops!=&audioroute_native_ops && (d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233)) ? 1u : 0u);
         uint32_t phys = pmm_alloc_dma_run(pages, d->kind==AUDIO_SB16 ? pages : 1);
         if (!phys) e = -ENOMEM;
         else {
@@ -194,6 +200,10 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
             mm_claim(phys, pages, MM_DMA);
             audio.commitment_pages += pages;
             if (phys > audio_voice_mask(d) - (pages * PAGE_SIZE - 1)) e = -EIO;
+        }
+        if (!e && d->kind==AUDIO_ICH && d->pci.vendor==0x8086 && d->pci.device==0x7195) {
+            e=vmm_dma_uncached(phys,pages,true);
+            if (!e) c->uncached=true;
         }
         if (!e) {
             int h = registry_claim(RES_MMIO, phys, phys + pages * PAGE_SIZE, d->playback_owner[0]?d->playback_owner:d->name, false);
@@ -216,7 +226,7 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
             .boundary=d->kind==AUDIO_SB16 ? 65536u : 0,
             .direction=MM_PIN_FROM_DEVICE};
         e = mm_pin(&c->pin);
-        if (!e && (d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233)) {
+        if (!e && d->ops!=&audioroute_native_ops && (d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233)) {
             c->descriptor_pin=(struct mm_pin){.generation=c->generation,
                 .first_pfn=(c->phys+AUDIO_HW_BYTES)/PAGE_SIZE,.pages=1,
                 .address_mask=audio_voice_mask(d),.alignment=8,.direction=MM_PIN_TO_DEVICE};

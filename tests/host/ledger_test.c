@@ -31,6 +31,14 @@ static void write_cr3(uint32_t p) { cr3=p; reloads++; }
 static void invlpg(uint32_t p) { (void)p; invalidations++; }
 #define CR4_PSE (1u << 4)                 /* fx-tlb: vmm_init's CR4 writes; this fixture never boots it */
 #define CR4_PGE (1u << 7)
+#define CR0_CD (1u << 30)
+#define CR0_NW (1u << 29)
+static uint32_t read_cr0(void) { return 0; }
+static void write_cr0(uint32_t v) { (void)v; }
+static void wbinvd(void) { }
+static void cpuid(uint32_t leaf,uint32_t *a,uint32_t *b,uint32_t *c,uint32_t *d)
+{ (void)leaf; *a=*b=*c=*d=0; }
+static uint64_t rdmsr(uint32_t reg) { (void)reg; return 0; }
 static uint32_t read_cr4(void) { return 0; }
 static void write_cr4(uint32_t v) { (void)v; }
 struct ciuki_boot_info g_boot;

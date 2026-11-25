@@ -127,3 +127,83 @@ was therefore not triggered. Added declarations are kernel-private.
   behavior, and AWE instrument/effect output. Retain serial/disk logs and the
   exact image SHA-256. QEMU integration evidence cannot establish those board
   paths by itself.
+
+## Integration round (2026-11-25)
+
+Resolved all ten directed merge-conflict files with the union of audiomore,
+audioroute and complete EMU10K1 functionality. Private backend kinds keep
+Solo-1/Vortex at 20–23 and assign EMU10K1X 24. Both resource and suspend paths,
+source/notice catalogues, kernel objects and all test groups are retained;
+EMU10K1 owns its internal pages and native audioroute skips legacy descriptors.
+The audiomore fixture now returns valid ELCR F8h/DEh rather than floating FFh,
+which the incoming firmware-route qualification correctly refuses. No public
+ABI, SDK header, upstream source pin or panic path changes. Research and the
+pre-implementation decision are in the design document's integration section.
+
+Sequential verification at nice 19, with the user's sandbox-only
+`ASAN_OPTIONS=detect_leaks=0` exception:
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 bash tests/host/audio/run.sh` | 0 | 24 groups; production fixture 16,450,412 checks. Five driver namespace oracles pass, including 30 audiomore, 5 audioroute and 22 EMU10K1 target units; no external-symbol collisions. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 scripts/hwledger.py generate` | 0 | 94 families, 693 IDs; eight evidence entries retained. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 scripts/hwledger.py check` | 0 | Schema/source agreement. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B tests/host/test_hwledger.py` | 0 | 14 tests. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B -m unittest tests.host.test_release_beta.RepositoryInventoryTests` | 1 | 3/4 pass; existing non-audio import-classification omissions below. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B -m unittest tests.host.test_credits` | 0 | 10 tests. |
+
+The release inventory omits five existing imports from both parents:
+`linux-forcedeth`, `linux-pata-amd`, `linux-r8169-6.12`, `linux-sis900`,
+`xf86-video-sis-0.12.0`. The lead must reconcile their classifications and
+source/notice coverage; the full release inventory remains red. Audio entries
+and CD coverage pass. No non-audio shipping policy is inferred here.
+
+Exact commands/logs, source hashes and required unsandboxed LeakSanitizer/H1
+reruns are in `build/codex/audiomore-report.md`, Integration round. Conflict
+markers are gone; the shared index remains unmerged until the lead stages
+the resolutions. No QEMU, systemd scope, image build or Git mutation ran.
+
+## Round 2 (2026-11-25)
+
+The remaining release inventory omissions are resolved. The five retained
+imports (`linux-forcedeth`, `linux-pata-amd`, `linux-r8169-6.12`,
+`linux-sis900`, `xf86-video-sis-0.12.0`) already feed the kernel build.
+They now have binary classifications, complete source-CD tree coverage and
+nine exact installed notice/licence mappings. This follows existing build
+and licence facts; no new hardware or publishing policy was chosen. This
+section supersedes the Integration round's red inventory result and request
+for the lead to classify those imports.
+
+The design addition preceded the catalogue edits. Its primary-source links
+record the successful GitHub-connector retrieval of the v6.12 Solo-1, Vortex
+Makefile, ISA PnP, SB16, SB Makefile and EMU8000 sources after browser fetches
+failed, plus the ALSA lifecycle guide. The complete compile composition and
+native ownership behavior remain unchanged. No new vendor source, source
+hash, public ABI/SDK declaration or panic path was introduced.
+
+Sequential verification at nice 19, with the user's sandbox exception
+`ASAN_OPTIONS=detect_leaks=0` and ASan/UBSan retained:
+
+| Exact command | Exit | Result |
+| --- | --- | --- |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 bash tests/host/audio/run.sh` | 0 | 24/24 groups; production fixture 16,450,412 checks. All five namespace oracles pass; audiomore: 30 i686 units, 237 globals, 99 comparison objects/libraries, no duplicate external symbol or unresolved private reference; all 92 pinned source files/archive/patch and both SB16/AWE tables pass. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 bash tests/host/joystick/run.sh` | 0 | 4/4 groups. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 scripts/hwledger.py generate` | 0 | 94 families, 693 IDs, eight evidence entries retained; no ledger delta. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 scripts/hwledger.py check` | 0 | Schema/source agreement; separate upstream-root evidence still applies to upstream-only families. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B tests/host/test_hwledger.py` | 0 | 14 tests. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B -m unittest tests.host.test_release_beta.RepositoryInventoryTests` | 0 | 4/4 tests; full tracked inventory and source-CD coverage now green. |
+| `nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B -m unittest tests.host.test_credits tests.host.test_image_payloads.ImagePayloadTests.test_cmipci_notices_are_in_the_payload tests.host.test_image_payloads.ImagePayloadTests.test_tiff_fax_notice_and_source_provenance` | 0 | 12 tests. |
+| `nice -n 19 python3 -m py_compile scripts/build_image.py scripts/build_kernel.py scripts/hwledger.py src/kernel/drivers/audiomore/build.py tests/host/audio/audiomore_sources.py tests/host/audio/audiomore_symbols.py` | 0 | Recipes/oracles parse. |
+| `bash -n tests/host/audio/run.sh` | 0 | Shell syntax. |
+| `git diff --check` | 0 | No whitespace errors. |
+
+A separate host audit verifies all nine declared notice files exist and
+appear as exact source paths in `desktop_license_payloads()`; its complete
+command is reproduced in the report. No extra persistent test script was
+added for this catalogue correction.
+
+Implementation and sandbox verification are complete. The lead retains
+LeakSanitizer/H1 reruns, review/staging/merge completion, the canonical build,
+permitted acceptance and real-board/tester qualification. Exact unsandboxed
+commands and logs are in `build/codex/audiomore-report.md`, Round 2. No image
+or physical qualification is claimed and no hardware-ledger tier was raised.

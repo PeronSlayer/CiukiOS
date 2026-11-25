@@ -45,7 +45,7 @@ void audiomore_model_revoke(void *ptr,u32 bytes)
 static u32 io_read(void *c,u16 p,unsigned w)
 {
  (void)c;
- if(p==0x4d0 || p==0x4d1)return 255;
+ if(p==0x4d0 || p==0x4d1)return p==0x4d0 ? 0xf8 : 0xde;
  if(p==0xcfc){CHECK(w==4);if(m.bridge && ((m.address>>11)&31)==4)return m.bridge_config[(m.address&255)/4];if(((m.address>>11)&31)!=9)return (m.address&255)==0x60 ? 0x0b0b0b0b : 0;return m.config[(m.address&255)/4];}
  CHECK(!m.id && p>=0x1000 && p<0x1404);
  if(m.gone)return w==1 ? 255 : w==2 ? 65535 : UINT32_MAX;

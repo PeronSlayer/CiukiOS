@@ -185,3 +185,59 @@ The pinned files were acquired through GitHub's repository API after shell
 DNS and browser raw downloads failed. Each response's git-blob SHA-1 was
 verified before writing the selected v6.12 files; SHA-256 and the deterministic
 snapshot are the release inputs. See validation for implementation evidence.
+
+## Integration with audioroute and EMU10K1 (2026-11-25)
+
+Preserve all complete Linux v6.12 driver roots when resolving the integration
+merge. Keep Solo-1/Vortex kinds 20–23 and assign the new private EMU10K1X
+kind 24, so the audiomore range predicates remain exact. No public ABI or SDK
+header changes are required. Preserve both primary and auxiliary resource,
+IRQ-during-stop, suspend and teardown dispatch. EMU10K1 owns its internal
+pages; audioroute native controllers bypass legacy VIA descriptor allocation.
+
+The [ALSA driver guide](https://docs.kernel.org/sound/kernel-api/writing-an-alsa-driver.html)
+was rechecked online for resource ownership, component cleanup and IRQ/DMA
+lifecycle. The pinned v6.12
+[Vortex Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/au88x0/Makefile)
+and [EMU10K1 Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/Makefile)
+were compared locally with the independent build recipes: all three Vortex
+roots and every EMU10K1 unit remain compiled. Online retrieval of these exact
+tag URLs was unavailable in this session; no source pin or upstream code is
+changed. Retain both source/notice catalogues, every test group and the union
+of hardware-ledger rows; regenerate and check the ledger after resolution.
+
+## Round 2 inventory completion (2026-11-25)
+
+The integration report's five missing import classifications can be resolved
+from the existing build inputs without choosing a new distribution policy.
+The kernel recipe compiles the native forcedeth, r8169 and SiS900 adaptations,
+the pata_amd timing adapter and the SiS DDX composition. Their pinned source
+trees, original notices and licences already exist. Classify all five as
+binary inputs, include their complete trees in `CIUKIOS.ZIP`, and install
+the listed notices through `desktop_license_payloads()`. This applies the
+existing release inventory's corresponding-source rule; it does not expand
+any driver's admitted hardware or claim runtime qualification.
+
+The original-file notices and each import's `PATCHES.md` establish the exact
+licence/source mapping. Preserve the audio v6.12 pins and all complete build
+roots. Recheck upstream ownership/cleanup guidance in the
+[ALSA driver guide](https://docs.kernel.org/sound/kernel-api/writing-an-alsa-driver.html)
+and use the existing source/archive and `nm` oracles for byte identity and
+combined-library namespace evidence. No graphics ABI or shared GPU service
+is needed to finish this audio lane.
+
+The GitHub connector successfully retrieved the exact v6.12 primary sources
+in this round after browser URL fetches failed. The
+[Vortex Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/au88x0/Makefile)
+confirms three independent chip roots;
+[es1938.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/es1938.c)
+confirms its single 1969h ID, 24-bit DMA and native PM callbacks;
+[isapnp/core.c](https://github.com/torvalds/linux/blob/v6.12/drivers/pnp/isapnp/core.c)
+confirms serial isolation and descriptor parsing;
+[sb16.c](https://github.com/torvalds/linux/blob/v6.12/sound/isa/sb/sb16.c)
+confirms the distinct SB16/SBAWE card/logical-device tables. The
+[SB Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/isa/sb/Makefile)
+and [emu8000.c](https://github.com/torvalds/linux/blob/v6.12/sound/isa/sb/emu8000.c)
+confirm all five EMU8000 units and exclusive ownership of its three windows.
+These checks support retaining the current complete build composition and
+ownership adapters; they do not require another source patch or ABI.
