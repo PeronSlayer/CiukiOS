@@ -291,7 +291,14 @@ int biosvm_video_switch_timing(uint16_t id,const uint8_t crtc[59],uint8_t m[256]
  * failure, commit and recovery lines). */
 static unsigned panel_power_successes;
 static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[256];
+/* fx-kmod K1: the [kmod] records of the display class (kmod_display_test.c). */
+static char kmod_records[8][200];
+static unsigned kmod_record_count;
 void klog(const char *fmt, ...) {
+    if (!strncmp(fmt,"[kmod] ",7)) {
+        va_list ap;va_start(ap,fmt);
+        vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);
+    }
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
     if (strstr(fmt,"panel_power phase=%s source=savage-registers")) panel_power_successes++;
     if (strstr(fmt,"fullscreen_step=%s")) {

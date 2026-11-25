@@ -17,6 +17,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include "dri1_irq.h"
 #include "dri1_irq_kernel.h"
 
@@ -24,7 +25,7 @@
 
 struct dri1_slot {
     struct dri1_device *dev;   /* published while the chain member is attached */
-    const char *owner;         /* the display owner's registry name (pinned) */
+    char owner[32];            /* the display owner's registry name: a copy (KM10.7.1 rule 1) */
     int claim;
     gen_t generation;
     unsigned irq;
@@ -65,7 +66,7 @@ int dri1_kernel_claim(unsigned slot, const struct pci_func *f, const char *owner
         for (unsigned i = 0; i < DRI1_KERNEL_QUEUES; i++) kwait_init(&s->queues[i]);
         s->queues_ready = true;
     }
-    s->owner = owner;
+    ksync_copy_text(s->owner, sizeof(s->owner), owner);
     s->claim = h;
     s->generation = g;
     s->irq = f->irq_line;
@@ -192,4 +193,15 @@ int dri1_kernel_bind(unsigned slot, struct dri1_device *dev)
     if (s->attached) return -EBUSY;
     __atomic_store_n(&s->dev, dev, __ATOMIC_RELEASE);
     return 0;
+}
+
+/* fx-kmod KM10.7: slots whose published device (the module's dri1_device)
+ * lies in [lo, hi). The owner name is a copy; handlers and the platform are
+ * built in. Only the address is compared, the device is never read. */
+unsigned dri1_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < DRI1_SLOTS; i++)
+        n += ksync_addr_in((uintptr_t)__atomic_load_n(&slots[i].dev, __ATOMIC_ACQUIRE), lo, hi);
+    return n;
 }

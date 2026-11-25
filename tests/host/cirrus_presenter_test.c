@@ -33,8 +33,44 @@ const struct display_driver cirrus_driver={.id="cirrus",.name="Cirrus Logic GD54
     .matches=native_match,.match_count=1,.framebuffer_bar=0,.eligible=eligible_native,
     .start=start_native,.fallback=guard_native,.attempt_begin=marker_native,.attempt_end=marker_native,
     .attempt_failed=marker_native,.quarantine=quarantine_native,.snapshot=snapshot_native};
+/* fx-kmod K1: cirrus is a manifest stub; the marker worker loads it through the (fake) loader
+ * and the registry replaces the stub with this provider (kmod_display_test.c covers the worker). */
+#include <ciuki/kmod.h>
+static struct {
+    struct kmod_manifest_header header;
+    struct kmod_manifest_module module;
+    struct kmod_manifest_provider provider;
+    struct kmod_manifest_device device;
+} cirrus_mf;
+static struct kmod_manifest cirrus_view;
+const struct kmod_manifest *kmod_manifest(void)
+{
+    if (!cirrus_view.header) {
+        cirrus_mf.header=(struct kmod_manifest_header){.magic=KMOD_MANIFEST_MAGIC,.version=KMOD_MANIFEST_VERSION,
+            .module_count=1,.provider_count=1,.device_count=1};
+        strcpy(cirrus_mf.provider.id,"cirrus"); strcpy(cirrus_mf.provider.name,"Cirrus Logic GD54xx");
+        cirrus_mf.provider.class_id=CKM_DISPLAY;
+        cirrus_mf.device=(struct kmod_manifest_device){.kind=CKM_META_PCI,.vendor=0x1013,.device=0xb8,.class_code=3,
+            .class_mask=255,.subvendor=CKM_ANY16,.subdevice=CKM_ANY16};
+        cirrus_view=(struct kmod_manifest){.header=&cirrus_mf.header,.modules=&cirrus_mf.module,
+            .providers=&cirrus_mf.provider,.devices=&cirrus_mf.device};
+    }
+    return &cirrus_view;
+}
+int kmod_bind(uint32_t provider, const struct kmod_device *dev, uint32_t context, struct kmod_binding *out,
+    const void **ops, struct kmod_error *err)
+{
+    (void)err; CHECK(!provider && context==KMOD_CONTEXT_DISPLAY && dev->device==0xb8 && !locks);
+    *out=(struct kmod_binding){1,3}; *ops=&cirrus_driver; return 0;
+}
+void kmod_binding_commit(struct kmod_binding b) { (void)b; }
+bool kmod_enter(struct kmod_binding b) { return b.generation==3; }
+void kmod_leave(struct kmod_binding b) { CHECK(b.generation==3); }
+int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t dev,const char *legacy,bool clear,bool *previous,const char *diagnostic)
+{ (void)v;(void)id;(void)vendor;(void)dev;(void)legacy;(void)clear;(void)diagnostic; if (previous) *previous=false; return 0; }
 static void prepare_presenter(void)
 {
+    display_driver_unbind(); table_built=false;
     memset(&native,0,sizeof(native)); memset(&registers,0,sizeof(registers));
     memset(&g_boot,0,sizeof(g_boot)); g_boot.display.vram_bytes=4*1024*1024;
     device=fake_fb(&registers,32);

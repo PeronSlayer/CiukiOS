@@ -6,6 +6,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/task.h>
+#include <ciuki/kmod.h>
 
 extern char __text_start[], __rodata_end[];
 
@@ -88,6 +89,33 @@ static void kunmap(uint32_t va)
 
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 
+/* fx-kmod KM6. Kernel PDEs 768-1022 point at page tables shared by every
+ * address space and the kernel is uniprocessor: one PTE store plus one
+ * INVLPG per page reaches every context (no shootdown). */
+void vmm_kernel_protect(void *va, uint32_t pages, bool writable)
+{
+    uint32_t base = (uint32_t)(uintptr_t)va;
+    if ((base & 0xFFFu) || !pages || pages > (KMOD_BAND_END - KMOD_BAND_START) / PAGE_SIZE)
+        panic("vmm_kernel_protect: bad run %08x+%u", base, pages);
+    for (uint32_t i = 0; i < pages; i++) {
+        uint32_t v = base + i * PAGE_SIZE;
+        if (v < KERNEL_VBASE || !kmod_band_contains(V2P(v)))
+            panic("vmm_kernel_protect: %08x outside the module band", v);
+        uint32_t *pte = kpte_ptr(v);
+        if (!pte || !(*pte & PTE_P) || (*pte & ~0xFFFu) != V2P(v))
+            panic("vmm_kernel_protect: %08x has no 4 KiB direct-map leaf", v);
+        *pte = writable ? *pte | PTE_W : *pte & ~PTE_W;
+        invlpg(v);
+    }
+}
+
+bool vmm_kernel_page_readonly(uint32_t phys)
+{
+    if (!kpd || phys >= DIRECT_LIMIT) return false;
+    uint32_t pte = vmm_kernel_pte(KERNEL_VBASE + phys);
+    return (pte & PTE_P) && !(pte & PTE_W);
+}
+
 /* A 4 MiB page reads as the 4 KiB entry that would map the same byte, so
  * frame checks (ATA DMA, SMBIOS, NDIS residency) see one rule. */
 uint32_t vmm_kernel_pte(uint32_t va)
@@ -116,6 +144,10 @@ static bool direct_large(uint32_t b, uint64_t fb_start, uint64_t fb_end, uint32_
     /* DMA RAM needs mutable 4-KiB cache types (440MX erratum workaround).
      * Never split a shared kernel PDE after address spaces have cloned it. */
     if (!g_cpu_pse || b < 0x1000000u || e > DIRECT_LIMIT || (fb_end > fb_start && fb_start < e && fb_end > b))
+        return false;
+    /* fx-kmod KM6: module text in the band [16, 24 MiB) needs read-only
+     * 4 KiB leaves; a 4 MiB page would keep a writable alias of it. */
+    if (b < KMOD_BAND_END && e > KMOD_BAND_START)
         return false;
     *flags = PTE_W;
     if (KERNEL_RO_START < KERNEL_RO_END && b < ro_end && e > ro) {

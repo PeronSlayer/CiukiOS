@@ -36,6 +36,7 @@
 {"/CiukiOS/System/Licenses",NL_NS_COMPAT},
 {"/CiukiOS/System/Locale",NL_NS_COMPAT},
 {"/CiukiOS/System/Logs",NL_NS_COMPAT},
+{"/CiukiOS/System/Modules",NL_NS_COMPAT},
 {"/CiukiOS/System/NetSurf",NL_NS_COMPAT},
 {"/CiukiOS/System/Profiles/Default",NL_NS_DATA},
 {"/CiukiOS/System/Registry",NL_NS_COMPAT},

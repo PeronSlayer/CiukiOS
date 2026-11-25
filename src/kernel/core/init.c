@@ -4,6 +4,7 @@
  * Firmware input failure permits one native attempt with normal lease checks.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>
 #include <ciuki/files.h>
 #include <ciuki/clock.h>
 #include <ciuki/sntp.h>
@@ -333,6 +334,9 @@ void drivers_init(void)
     if (lpt_init && ports) lpt_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     int native_files = boot_storage ? files_bootstrap(&boot_storage->vfs) : -ENOMEM;
+    /* fx-kmod: the module manifest compiled into this kernel and the kmod
+     * worker, before the first class that can bind a module (KM8, KM12). */
+    if (kmod_init) kmod_init();
     klog("[init] files result=%d; audio init", native_files);
     splash_report(SPLASH_PHASE_FILES);
     if (audio_init && !skipped(BOOTSTAT_SOUND)) {
@@ -365,6 +369,12 @@ void drivers_init(void)
     /* fx-hungdump: the hung-task scan, the desktop liveness check and the
      * Alt+SysRq+T/W task dump. */
     if (hungtask_start) hungtask_start();
+    /* fx-kmod KM11: module code never runs before both have started. They
+     * stay after the USB handoff and the SMI attribution (hangdiag's
+     * tco_arm clears TCO_EN in SMI_EN, which smi_attribution_init samples),
+     * so the audio and network module loads run in this pass instead; the
+     * display module loads later, in its marker worker. */
+    if (kmod_boot_pass) kmod_boot_pass();
     /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
     registry_check_leaks("panel-detect");
     registry_check_leaks("probes");
