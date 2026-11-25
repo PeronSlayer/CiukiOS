@@ -278,9 +278,10 @@ class RealTree(unittest.TestCase):
     def test_cirrus_imports_are_exported(self):
         # fx-xddxinteg round 4: CIRRUS.CKM is the X.Org Cirrus DDX (driver.c, ddx.c, module.c and
         # the combined port object), measured from the built module (test_kmod_build.py: 53 imports).
-        cirrus = """__divdi3 __stack_chk_fail __stack_chk_guard __udivdi3 display_accel_disabled display_driver_select
-        display_pixel_mismatch dos_video_firmware_mode dos_video_hardware_mode fbdev_accel_probe fbdev_get
-        framebuffer_write_drain g_boot g_cpu_tsc g_ticks g_tsc_per_ms klog kpreempt_point ktime_cycles ledger_move
+        # fx-xddxinteg round 5: the boot record through the read-only accessor bootinfo_get, not g_boot.
+        cirrus = """__divdi3 __stack_chk_fail __stack_chk_guard __udivdi3 bootinfo_get display_accel_disabled
+        display_driver_select display_pixel_mismatch dos_video_firmware_mode dos_video_hardware_mode fbdev_accel_probe
+        fbdev_get framebuffer_write_drain g_cpu_tsc g_ticks g_tsc_per_ms klog kpreempt_point ktime_cycles ledger_move
         memcmp memcpy memmove memset native_layout_active pci_count pci_get pmm_alloc_normal_run pmm_free
         pmm_free_owned registry_activate registry_claim registry_get registry_quarantine registry_quiesce
         registry_release registry_valid strlen udelay vfs_close vfs_commit vfs_open vfs_stat vfs_table_destroy
@@ -288,9 +289,10 @@ class RealTree(unittest.TestCase):
         vmm_replace_mmio vmm_reserve_mmio vmm_revoke_mmio""".split()
         self.assertEqual(len(cirrus), 53)
         self.assertEqual([n for n in cirrus if n not in self.res["exports"]], [])
-        # g_boot is mutable data: exported only by its reviewed name (KM4).
-        self.assertIn("g_boot", K.REVIEWED_DATA)
-        self.assertEqual(self.res["exports"]["g_boot"]["kind"], "data")
+        # KM4 prefers an accessor to a mutable data export: g_boot is not exported, bootinfo_get is a function.
+        self.assertNotIn("g_boot", K.REVIEWED_DATA)
+        self.assertNotIn("g_boot", self.res["exports"])
+        self.assertEqual(self.res["exports"]["bootinfo_get"]["kind"], "code")
 
     def test_libc_set_and_checked_frees(self):
         _, libc = K.default_cflags()

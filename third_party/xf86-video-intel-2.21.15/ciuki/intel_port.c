@@ -73,7 +73,7 @@ static void generation_end(ScrnInfoPtr scrn, bool failed)
 static const struct xddx_wait waits[] = {
     { LP_RING + RING_HEAD, 32, true, 0, 0, 0 }
 };
-uint32_t xddx_wait_answer(const struct xddx_wait *w)
+static uint32_t wait_answer(const struct xddx_wait *w)
 {
     struct xddx *p = xddx_current;
     if (!p || w->offset != LP_RING + RING_HEAD) return w->done;
@@ -83,19 +83,19 @@ uint32_t xddx_wait_answer(const struct xddx_wait *w)
     I810Ptr i = s && s->scrn ? I810PTR(s->scrn) : NULL;
     return i && !((uintptr_t)i & 1) && i->LpRing ? (uint32_t)i->LpRing->tail : 0;
 }
-bool xddx_driver_vbe_ddc(void) { return true; }
+static bool driver_vbe_ddc(void) { return true; }
 /* After an engine timeout, release waits for the owner's gpu_quiesce proof
  * (xddx_release_ready) and never re-synchronizes the timed-out ring. */
-bool xddx_driver_timeout_proof(void) { return true; }
-bool xddx_release_ready(ScrnInfoPtr scrn)
+static bool driver_timeout_proof(void) { return true; }
+static bool release_ready(ScrnInfoPtr scrn)
 {
     (void)scrn;
     struct xddx *p = xddx_current;
     return p && ((!p->engine_timeouts && p->state != XDDX_BORROWED_3D) ||
                  (p->sv->gpu_quiesce && !p->sv->gpu_quiesce(p->sv->ctx)));
 }
-bool xddx_3d_supported(void) { return true; }
-int xddx_resume_2d(ScrnInfoPtr scrn)
+static bool supported_3d(void) { return true; }
+static int resume_2d(ScrnInfoPtr scrn)
 {
     /* Original I810DRISwapContext DRI_3D_SYNC action, after the native
      * owner's stop proof. The original XAA sync publishes the cache flush. */
@@ -106,8 +106,13 @@ int xddx_resume_2d(ScrnInfoPtr scrn)
     return 0;
 }
 static int last_row(ScrnInfoPtr s) { return I810PTR(s)->FbMemBox.y2 - 1; }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = { .wait_answer = wait_answer, .driver_vbe_ddc = driver_vbe_ddc,
+    .driver_timeout_proof = driver_timeout_proof, .release_ready = release_ready, .supported_3d = supported_3d,
+    .resume_2d = resume_2d };
 static const struct xddx_driver driver = { .driver = &record, .mode_valid = valid, .last_row = last_row, .generation_end = generation_end,
-    .waits = waits, .wait_count = sizeof(waits) / sizeof(*waits) };
+    .waits = waits, .wait_count = sizeof(waits) / sizeof(*waits), .hooks = &hooks };
 int intel_ddx_open(const struct xddx_pci *p, const struct xddx_services *s,
                    const struct xddx_option *o, unsigned n, struct xddx **out)
 { return xddx_open(&driver, p, s, o, n, out); }

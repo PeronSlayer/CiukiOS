@@ -678,3 +678,15 @@ upstream canonical-region invariant. Test that case and append-to-self.
 exact CT_* definitions into the native region header: these are X server
 internal clip-order tags (CT_UNSORTED=6, CT_YXBANDED=18), distinct from X
 protocol rectangle-order values. The host test asserts the pinned constants.
+
+## fx-xddxinteg round 5: one server for every port (no view change)
+
+No compilation view changes in this round. The hooks the views call
+(`xddx_driver_i2c` in I5, `xddx_driver_ddc`, `xddx_driver_halt_on_fault`,
+`xddx_wait_answer`, ...) keep their names and defaults; they are no longer
+replaced at link time by a port's own definition but dispatch to the hook the
+running port registers in its descriptor (`src/kernel/drivers/video/xddx/
+include/xddx.h` `struct xddx_hooks`), because the kernel now links one server
+for every native port (`xddx/build.py` `link_ports`, `docs/design/xddx.md`).
+The server is compiled with the default `xorg-server.h` configuration
+(`RENDER`, `PANORAMIX`; `include/cursor.h` 57-60 then defines `ARGB_CURSOR`).

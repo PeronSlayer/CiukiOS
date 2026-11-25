@@ -848,7 +848,11 @@ class KernelBuildWiring(unittest.TestCase):
             self.assertTrue((out / f).is_file(), f)
         # fx-xddxinteg round 4: the DDX module (its import set: test_kmod_exports.py RealTree).
         self.assertEqual(len(res["modules"][0].imports), 53)
-        self.assertEqual((res["modules"][0].ro_pages, res["modules"][0].rw_pages), (62, 2))
+        self.assertIn("bootinfo_get", res["modules"][0].imports)   # round 5: the accessor, not g_boot
+        self.assertNotIn("g_boot", res["modules"][0].imports)
+        # Round 5: the port links the shared server objects, collected to what
+        # Cirrus reaches (xddx/build.py link_ports): 45 RO pages (round 4: 62).
+        self.assertEqual((res["modules"][0].ro_pages, res["modules"][0].rw_pages), (45, 2))
         man = B.parse_manifest((out / "modules/manifest.bin").read_bytes())
         self.assertEqual([(d[3], d[12]) for d in man["devices"]], CIRRUS_DEVICES)
         self.assertEqual(B.parse_manifest((out / "modules/manifest.bin").read_bytes())["modules"][0]["name"], "CIRRUS.CKM")

@@ -62,15 +62,13 @@ static const struct xddx_wait waits[] = {
     {0x80a010, 16, true, 0xffff, 0, 1}, {0x80c010, 16, true, 0xffff, 0, 1},
     {0x4006b0, 32, true, 0, 0, 1}
 };
-static const struct xddx_driver driver = {&nv03, waits, sizeof(waits) / sizeof(*waits),
-    riva_port_mode_valid, generation_end, last_row, kept};
 static const char *const modules[] = {"ddc", NULL};
-const char *const *xddx_driver_modules(void) { return modules; }
+static const char *const *driver_modules(void) { return modules; }
 /* Shared native I2C/DDC/EDID modules (fx-xddxinteg; the lane used its own
  * xf86i2c view, a hand-written DDC reader and -DXDDX_REAL_I2C). */
-bool xddx_driver_i2c(void) { return true; }
-bool xddx_driver_ddc(void) { return true; }
-int xddx_driver_abort_start(ScrnInfoPtr s)
+static bool driver_i2c(void) { return true; }
+static bool driver_ddc(void) { return true; }
+static int driver_abort_start(ScrnInfoPtr s)
 {
     if (!s->vtSema) return 0; /* ScreenInit refused before mode programming. */
     RivaSync(s);
@@ -80,6 +78,12 @@ int xddx_driver_abort_start(ScrnInfoPtr s)
     s->vtSema=FALSE;
     return 0;
 }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.driver_modules = driver_modules, .driver_i2c = driver_i2c,
+    .driver_ddc = driver_ddc, .driver_abort_start = driver_abort_start};
+static const struct xddx_driver driver = {&nv03, waits, sizeof(waits) / sizeof(*waits),
+    riva_port_mode_valid, generation_end, last_row, kept, &hooks};
 
 /* Boot only: use the saved firmware mode with the driver's engine loader.
  * Explicit modes take the complete original RivaModeInit path. */
@@ -184,7 +188,7 @@ int riva_port_restore_failed(struct xddx *p)
      * leases. Restore here, retaining the checked maps until close/destroy. */
     if (!p->current || !p->current->failed_start) return 0;
     xddx_wait_begin();
-    return xddx_driver_abort_start(p->current->scrn);
+    return driver_abort_start(p->current->scrn);
 }
 int riva_port_fill(struct xddx *p,int x,int y,int w,int h,uint32_t c) { return xddx_fill(p,x,y,w,h,c); }
 int riva_port_copy(struct xddx *p,int x,int y,int dx,int dy,int w,int h) { return xddx_copy(p,x,y,dx,dy,w,h); }

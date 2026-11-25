@@ -8,6 +8,7 @@ DDX = ROOT / 'third_party/xf86-video-nv-2.1.17'
 XDDX = runpy.run_path(str(HERE.parent / 'xddx/build.py'))
 UPSTREAM = ('riva_cursor.c', 'riva_dac.c', 'riva_dga.c', 'riva_driver.c',
             'riva_hw.c', 'riva_setup.c', 'riva_shadow.c', 'riva_xaa.c')
+EXPORTS = 'riva_port_*'
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 
 def sources():
@@ -23,4 +24,4 @@ def flags(frame_limit):
     return XDDX['flags'](frame_limit)
 
 def combine(run, objects, output):
-    return XDDX['combine'](run, objects, output, 'riva_port_*')
+    return XDDX['combine'](run, objects, output, EXPORTS)

@@ -14,8 +14,10 @@ resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 `i2c.c` compiles the complete pinned native I2C protocol; pin callbacks stay
 in the upstream DDX. Screen eviction and
 server destruction unlink bus/device registries before freeing their arenas.
-Native ports explicitly opt in with `xddx_driver_i2c()` after
-qualifying pin resources and any probes enabled by successful registration.
+Native ports explicitly opt in with the `driver_i2c` member of their
+descriptor's `struct xddx_hooks` (`xddx_driver_i2c()` dispatches to it; one
+server serves every port since fx-xddxinteg round 5) after qualifying pin
+resources and any probes enabled by successful registration.
 
 `ddc.c` compiles the pinned DDC1/DDC2/E-EDID readers, EDID interpreter and
 printer and complete property module. `monitor.c` compiles the pinned EDID

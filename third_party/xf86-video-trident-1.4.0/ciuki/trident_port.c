@@ -8,8 +8,8 @@
 #include "trident.h"
 #include "trident_port.h"
 extern DriverRec TRIDENT;
-bool xddx_driver_i2c(void) { return true; } /* shared xddx/i2c.c capability */
-bool xddx_driver_ddc(void) { return true; } /* shared xddx/ddc.c: native DDC2 (fx-xddxinteg) */
+static bool driver_i2c(void) { return true; } /* shared xddx/i2c.c capability */
+static bool driver_ddc(void) { return true; } /* shared xddx/ddc.c: native DDC2 (fx-xddxinteg) */
 
 static bool device_valid(uint16_t id)
 {
@@ -59,9 +59,13 @@ static const struct xddx_wait waits[] = {
     {XDDX_WAIT_PORT|0x3da,8,false,0,8,0}, {XDDX_WAIT_PORT|0x3ba,8,false,0,8,0},
 };
 static const char *const modules[] = {"ddc", NULL};
-const char *const *xddx_driver_modules(void) { return modules; }
+static const char *const *driver_modules(void) { return modules; }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.driver_i2c = driver_i2c, .driver_ddc = driver_ddc,
+    .driver_modules = driver_modules};
 static const struct xddx_driver driver = {&TRIDENT, waits, sizeof(waits)/sizeof(*waits),
-    trident_port_mode_valid, generation_end, last_row, NULL};
+    trident_port_mode_valid, generation_end, last_row, NULL, &hooks};
 int trident_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
     const struct xddx_option *options, unsigned count, struct xddx **out)
 {

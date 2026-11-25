@@ -16,12 +16,12 @@ static FBAreaPtr cursor_areas[XDDX_MAX_SCREENS];
 int ciuki_r128_kept(void){return keep;}
 int ciuki_r128_loading(void){return loading;}
 static bool kept(void){return keep;}
-bool xddx_driver_i2c(void){return true;}
-bool xddx_driver_ddc(void){return true;} /* shared DDC module (fx-xddxinteg): native DDC2 reads */
-bool xddx_driver_halt_on_fault(void){return true;}
-bool xddx_wait_preserve_write(unsigned long at,unsigned width){return at==R128_CLOCK_CNTL_INDEX && width==8;}
+static bool driver_i2c(void){return true;}
+static bool driver_ddc(void){return true;} /* shared DDC module (fx-xddxinteg): native DDC2 reads */
+static bool driver_halt_on_fault(void){return true;}
+static bool wait_preserve_write(unsigned long at,unsigned width){return at==R128_CLOCK_CNTL_INDEX && width==8;}
 static const char *const modules[]={"ddc",NULL};
-const char *const *xddx_driver_modules(void){return modules;}
+static const char *const *driver_modules(void){return modules;}
 static const struct xddx_wait waits[]={
     {R128_GUI_STAT,32,true,64,0,0},
     {R128_PC_NGUI_CTLSTAT,32,true,0,0,0},
@@ -71,7 +71,11 @@ static void generation_end(ScrnInfoPtr s,bool failed)
     i->accel=NULL;
     xfree(cursor_areas[s->scrnIndex]);cursor_areas[s->scrnIndex]=NULL;
 }
-static const struct xddx_driver driver={&R128,waits,sizeof(waits)/sizeof(*waits),r128_port_mode_valid,generation_end,last_row,kept};
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks={.driver_i2c=driver_i2c,.driver_ddc=driver_ddc,.driver_halt_on_fault=driver_halt_on_fault,
+    .wait_preserve_write=wait_preserve_write,.driver_modules=driver_modules};
+static const struct xddx_driver driver={&R128,waits,sizeof(waits)/sizeof(*waits),r128_port_mode_valid,generation_end,last_row,kept,&hooks};
 int r128_port_open(const struct xddx_pci *pci,const struct xddx_services *sv,const struct xddx_option *o,unsigned n,struct xddx **out)
 {
     if(xddx_current)return -16;

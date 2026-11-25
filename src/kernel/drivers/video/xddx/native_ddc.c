@@ -108,4 +108,5 @@ void xf86ExecX86int10(xf86Int10InfoPtr info)
  * (header/checksum check D3, staged properties P1, the monitor_edid
  * catalogue below); vbeDoEDID frees a block the parser rejects. */
 
-__attribute__((weak)) bool xddx_driver_vbe_ddc(void) { return false; }
+__attribute__((weak)) bool xddx_driver_vbe_ddc(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_vbe_ddc); return h ? h() : false; }

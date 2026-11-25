@@ -140,10 +140,11 @@ static int claim(unsigned i,enum res_type t,uint32_t base,uint32_t bytes)
 static bool extent(uint32_t base,uint32_t bytes)
 {
     uint64_t end=(uint64_t)base+bytes;
+    const struct ciuki_boot_info *boot=bootinfo_get(); /* read-only accessor (kernel.h; a module import) */
     if(!bytes || base<0x100000 || end>UINT32_MAX ||
-        (base<g_boot.kernel_end && end>g_boot.kernel_start))return false;
-    for(unsigned i=0;i<g_boot.e820_count;i++){
-        const struct ciuki_e820 *r=&g_boot.e820[i];
+        (base<boot->kernel_end && end>boot->kernel_start))return false;
+    for(unsigned i=0;i<boot->e820_count;i++){
+        const struct ciuki_e820 *r=&boot->e820[i];
         if(r->type==CBI_E820_RAM && base<r->base+r->length && end>r->base)return false;
     }
     return true;
@@ -152,7 +153,7 @@ static int acquire(const struct pci_func *p,const struct fb_device *f)
 {
     if(acquired)return -EBUSY;
     unsigned fbbar=frame_bar(p),regbar=fbbar^1;
-    vram=g_boot.display.vram_bytes;framebuffer_phys=p->bar[fbbar]&~15u;register_phys=p->bar[regbar]&~15u;
+    vram=bootinfo_get()->display.vram_bytes;framebuffer_phys=p->bar[fbbar]&~15u;register_phys=p->bar[regbar]&~15u;
     reg_bytes=laguna(p->device)?0x4000:0x1000;
     if(!vram || vram>8u*1024*1024 || (vram&(PAGE_SIZE-1)) || f->phys!=framebuffer_phys ||
         f->size>=vram || !extent(framebuffer_phys,vram) ||
@@ -395,12 +396,12 @@ static bool mode_supported(const struct fb_device *f,uint16_t id)
 {
     const struct dos_video_mode *m=dos_video_mode(id);const struct pci_func *p=single_adapter();
     if(!m || !p || !f || !f->present || f->windowed || blocked || engine.quarantined ||
-        !g_boot.display.vram_bytes || (p->bar[frame_bar(p)]&~15u)!=f->phys ||
+        !bootinfo_get()->display.vram_bytes || (p->bar[frame_bar(p)]&~15u)!=f->phys ||
         (m->bpp!=8 && m->bpp!=16 && m->bpp!=24 && m->bpp!=32) || m->pitch%(m->bpp/8) ||
         (uint64_t)m->pitch*m->height>f->size)return false;
     struct xddx_layout l={m->bpp,m->bpp>=24?24:m->bpp,m->pitch/(m->bpp/8)};
     struct xddx_mode want={m->width,m->height,0};
-    return !cirrus_port_mode_valid(p->device,&l,&want,g_boot.display.vram_bytes/1024);
+    return !cirrus_port_mode_valid(p->device,&l,&want,bootinfo_get()->display.vram_bytes/1024);
 }
 static int mode_prepare(const struct fb_device *f,uint16_t id)
 {

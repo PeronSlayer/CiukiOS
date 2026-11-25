@@ -226,7 +226,8 @@ static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->dr
  * kernel owner's stop proof (xddx_release_ready) never synchronizes the
  * timed-out engine again. Other ports keep re-checking it (their checked
  * profile retains resources while the engine stays busy). */
-__attribute__((weak)) bool xddx_driver_timeout_proof(void) { return false; }
+__attribute__((weak)) bool xddx_driver_timeout_proof(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_timeout_proof); return h ? h() : false; }
 static bool engine_lost(const struct xddx *p) { return p->engine_timeouts && xddx_driver_timeout_proof(); }
 static void quiesce(struct xddx *p, struct xddx_screen *s)
 {

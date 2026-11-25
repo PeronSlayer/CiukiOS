@@ -5,10 +5,12 @@
 #include "xf86i2c.h"
 #include <string.h>
 
-/* Like the module-presence hook, this stays private in each port object.
- * Existing ports have not qualified the probes a successful registration
- * enables (e.g. Mach64 TV add-ons). New ports explicitly enable it. */
-__attribute__((weak)) bool xddx_driver_i2c(void) { return false; }
+/* Like the module-presence hook, a port opts in through its descriptor's
+ * hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5). Existing ports
+ * have not qualified the probes a successful registration enables (e.g.
+ * Mach64 TV add-ons). New ports explicitly enable it. */
+__attribute__((weak)) bool xddx_driver_i2c(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_i2c); return h ? h() : false; }
 
 #include "gen/xf86i2c.c.inc"
 

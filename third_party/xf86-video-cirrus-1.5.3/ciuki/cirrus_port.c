@@ -15,11 +15,11 @@ static bool laguna(unsigned device) { return device == 0xd0 || device == 0xd4 ||
 extern void ciuki_cirrus_laguna_info(ScrnInfoPtr, struct cirrus_info *);
 extern int ciuki_cirrus_laguna_keep(ScrnInfoPtr);
 int ciuki_cirrus_kept(void) { return keep; }
-bool xddx_writes_allowed(void) { return !xddx_current || !xddx_current->fault; }
+static bool writes_allowed(void) { return !xddx_current || !xddx_current->fault; }
 /* Shared native I2C/DDC/EDID monitor modules (fx-xddxinteg; formerly the
  * XDDX_NATIVE_DDC build flag with a Cirrus-only monitor.c). */
-bool xddx_driver_i2c(void) { return true; }
-bool xddx_driver_ddc(void) { return true; }
+static bool driver_i2c(void) { return true; }
+static bool driver_ddc(void) { return true; }
 /* Read-only check of the existing scanout. Registers retain the driver's
  * own SavedReg/ModeReg state (AlpSave/LgSave); only explicit modes execute
  * the mode-setting half of the upstream ModeInit. */
@@ -87,19 +87,23 @@ static void generation_end(ScrnInfoPtr s, bool failed)
 static int last_row(ScrnInfoPtr s) { return s->virtualY - 1; }
 static bool kept(void) { return keep; }
 static const char *const modules[] = {"cirrus_alpine", "cirrus_laguna", "ddc", NULL};
-const char *const *xddx_driver_modules(void) { return modules; }
+static const char *const *driver_modules(void) { return modules; }
 static const struct xddx_wait waits[] = {
     {0x140, 32, true, 0, 0, 0}, {0x40, 32, true, 0, 0, 0},
     {0x400, 8, true, 0, 0, 0}, {0x404, 8, true, 255, 0, 0}
 };
 static const struct xddx_wait indexed_status = {XDDX_WAIT_PORT | 0x3cf, 8, true, 0, 0, 0};
-const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
+static const struct xddx_wait *indexed_wait(unsigned long port, unsigned width)
 {
     struct xddx *p = xddx_current;
     return p && width == 8 && port == 0x3cf && p->sv->port_in(p->sv->ctx, 0x3ce) == 0x31 ? &indexed_status : NULL;
 }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.driver_i2c = driver_i2c, .driver_ddc = driver_ddc,
+    .driver_modules = driver_modules, .indexed_wait = indexed_wait, .writes_allowed = writes_allowed};
 static const struct xddx_driver driver = {&CIRRUS, waits, sizeof(waits)/sizeof(*waits),
-    cirrus_port_mode_valid, generation_end, last_row, kept};
+    cirrus_port_mode_valid, generation_end, last_row, kept, &hooks};
 int cirrus_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                      const struct xddx_option *o, unsigned n, struct xddx **out)
 { return xddx_open(&driver, pci, sv, o, n, out); }

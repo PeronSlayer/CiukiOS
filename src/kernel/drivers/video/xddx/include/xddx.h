@@ -99,11 +99,62 @@ struct xddx_driver {
      * server then skips its own colormap install and screen-saver unblank
      * after ScreenInit/EnterVT, which only a programmed mode needs. */
     bool (*scanout_kept)(void);
+    /* Optional (fx-xddxinteg round 5, appended): the port's server hooks
+     * (struct xddx_hooks). NULL: every hook has its default. The ports'
+     * positional initialisers name it (NULL for none): their strict host
+     * builds use -Wmissing-field-initializers. */
+    const struct xddx_hooks *hooks;
 };
-/* Link-time hooks of a driver port (fx-gap61 tdfxddx). xserver.c holds weak
- * defaults; a port that needs one defines it in its own port source, inside
- * its own combined object (build.py), so no other port and no positional
- * initialiser of the records above changes.
+/* The port hooks of one X server shared by every DDX port (fx-xddxinteg
+ * round 5). The kernel links ONE xddx server and every native DDX port
+ * against it (xddx/build.py link_ports), as one Xorg server process loads
+ * several driver modules; a hook is therefore registered per port in its
+ * descriptor, never defined as a global function (that would replace the
+ * hook of every port: link_ports refuses a port object that defines a
+ * server symbol). The server's functions below keep their names and
+ * defaults and dispatch to the hook of the port running the server
+ * (xddx_current->driver->hooks); a NULL member keeps the default. They are
+ * still weak, for the host harnesses (tests/host/xddx_*_test.c) that model
+ * a server without a port descriptor and replace one at link time.
+ * Members (default in parentheses):
+ *   driver_i2c, driver_ddc  opt-in to the shared I2C / DDC modules (false);
+ *   driver_vbe_ddc          opt-in to the DDC-only VBE broker (false);
+ *   driver_timeout_proof    no engine resync after a timeout (false);
+ *   driver_halt_on_fault, wait_preserve_write, mapping_kind,
+ *   driver_vram_kb, screen_dispose, wait_answer, driver_modules,
+ *   wait_port, wait_keep, display_modes, individual_modes, indexed_wait,
+ *   writes_allowed, driver_abort_start, release_ready, supported_3d (xddx_3d_supported),
+ *   resume_2d: the functions of the same xddx_ name described below. */
+struct xddx_hooks {
+    bool (*driver_i2c)(void);
+    bool (*driver_ddc)(void);
+    bool (*driver_vbe_ddc)(void);
+    bool (*driver_timeout_proof)(void);
+    bool (*driver_halt_on_fault)(void);
+    bool (*wait_preserve_write)(unsigned long, unsigned);
+    int (*mapping_kind)(uint64_t base, unsigned flags);
+    unsigned (*driver_vram_kb)(void);
+    void (*screen_dispose)(ScrnInfoPtr);
+    uint32_t (*wait_answer)(const struct xddx_wait *);
+    const char *const *(*driver_modules)(void);
+    const struct xddx_wait *(*wait_port)(unsigned long port, unsigned width);
+    bool (*wait_keep)(unsigned long port, unsigned width, uint32_t value);
+    char **(*display_modes)(const struct xddx_layout *, const struct xddx_mode *);
+    bool (*individual_modes)(void);
+    const struct xddx_wait *(*indexed_wait)(unsigned long port, unsigned width);
+    bool (*writes_allowed)(void);
+    int (*driver_abort_start)(ScrnInfoPtr);
+    bool (*release_ready)(ScrnInfoPtr);
+    bool (*supported_3d)(void);
+    int (*resume_2d)(ScrnInfoPtr);
+};
+/* The running port's hook `member`, or NULL (no server run, no hooks, or
+ * the default). */
+#define XDDX_HOOK(member) \
+    (xddx_current && xddx_current->driver && xddx_current->driver->hooks ? \
+     xddx_current->driver->hooks->member : NULL)
+/* Server hooks of a driver port (fx-gap61 tdfxddx; registered per port in
+ * struct xddx_hooks since fx-xddxinteg round 5, see above).
  *   xddx_wait_answer   the value that ends an expired wait (default: done);
  *                      xf86-video-tdfx's command FIFO read pointer must equal
  *                      the driver's write pointer for TDFXMakeSpace;
@@ -210,7 +261,7 @@ struct xddx {
 extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
-bool xddx_driver_vbe_ddc(void); /* link-time opt-in, default false */
+bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default false */
 bool xddx_vbe_ddc_available(void);
 bool xddx_ddc_enabled(void); /* ddc.c: xddx_driver_ddc() || xddx_vbe_ddc_available() */
 void xddx_reset_server(void);

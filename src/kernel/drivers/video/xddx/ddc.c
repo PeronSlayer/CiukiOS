@@ -9,7 +9,8 @@
 #include <string.h>
 #include <stdio.h>
 
-__attribute__((weak)) bool xddx_driver_ddc(void) { return false; }
+__attribute__((weak)) bool xddx_driver_ddc(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_ddc); return h ? h() : false; }
 
 /* The port opted into native DDC: I2C DDC2 (xddx_driver_ddc) or the
  * DDC-only VBE broker with its complete transport (fx-ddxintel). The

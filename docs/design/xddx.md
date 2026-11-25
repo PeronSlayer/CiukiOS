@@ -913,3 +913,117 @@ combined object's private xddx server, soft-float runtime and newlib
 selection travel with it; its undefined symbols stay `ALLOWED_UNDEFINED`,
 all of which the kernel exports. The first such family is Cirrus
 (`CIRRUS.CKM`).
+
+## One X server for every native port (fx-xddxinteg round 5, 2026-11-25)
+
+Round 4's integrated kernel failed the boot-map guard (headroom 1,019,904
+bytes, 2,097,152 required): every DDX port linked its own complete copy of
+the server (about 197 KB each). The lead's round-5 directive: one shared X
+server linked once, every DDX port linking against it, as one Xorg server
+loads many DDX modules (item B), and the port objects compiled with
+`-ffunction-sections`/`-fdata-sections` and collected with `--gc-sections`
+(item C).
+
+**Sources.**
+
+- xorg-server 1.7.7 (the pinned archive above, SHA-256 verified again in
+  this round): `hw/xfree86/loader/dlloader.c` 128-145, `DLLoadModule`
+  `dlopen`s each driver module into the one server process (`RTLD_LAZY`,
+  plus `RTLD_GLOBAL` on `LD_FLAG_GLOBAL`), and `DLFindSymbol` (105-126)
+  resolves names against the server first (`dlsym(RTLD_DEFAULT, ...)`);
+  `loadmod.c` 933 opens each module through `LoaderOpen` (`loader.c` 160).
+  One process, one copy of the server's code and globals, many drivers.
+- xorg-server 1.7.7 `include/xorg-server.h.in` 47 (`#undef PANORAMIX`),
+  52-53 (`/* Support RENDER extension */ #undef RENDER`), `configure.ac`
+  593, 1002, 1062 (both defined by a default configure), `include/cursor.h`
+  57-60 (`#ifdef RENDER` / `#define ARGB_CURSOR`): every driver of one server
+  sees one configuration through `xorg-server.h`.
+- ld.lld: `-r --gc-sections` is supported since
+  [D84131](https://reviews.llvm.org/D84131); a relocatable link has no
+  default entry, so the roots are given with `-u`
+  ([MaskRay, "Relocatable linking"](https://maskray.me/blog/2022-11-21-relocatable-linking),
+  [lld/test/ELF/relocatable-gc.s](https://src.rcs.uwaterloo.ca/xref/llvm-project/lld/test/ELF/relocatable-gc.s)).
+  The pinned LLD 23 behaves so (fixture in `tests/host/test_xddx.py`).
+- Windows 98 Resource Kit, chapter 24 (`wrkc24_3.htm`): one universal
+  display driver, the DIB engine, serves every display minidriver, which
+  adds only its hardware acceleration. The same split: one server, many
+  chip drivers.
+
+**The link (`xddx/build.py`).** `server_sources()` is the native profile's
+whole server once: `SHARED`, `native_services.c` (MGA's registrations),
+`edid.c` (the SiS EDID copy entry), the newlib `libm()` selection and Intel's
+`log`. `scripts/build_kernel.py` compiles it once per output directory
+(`xddx_server_objects`, `server_flags`, `server_includes`: no driver
+directory reaches it) and each port's own sources once (`ddx_port_objects`:
+the recipe's `sources()` minus the server's, `driver_sources`).
+`link_ports` then:
+
+1. links each port relocatably and makes every defined symbol but its
+   exports local (two upstream drivers may use one global name), refusing a
+   port that defines a symbol the server defines;
+2. links the server and the ports relocatably, keeping only the ports'
+   exports global (no other kernel code reaches an X or soft-float name, as
+   before);
+3. runs `--gc-sections` with the exports as the only roots (`-u`);
+4. merges the sections by kind (`.text`, `.rodata`, `.data`, `.bss`).
+
+The kernel links one object, `xddx_ports.o`, holding the server and the nine
+native ports built in (S3 ViRGE, Mach64, 3dfx, SiS, Rage 128, Trident, MGA,
+RIVA 128, VMware). VESA and Savage, whose firmware-profile server views are
+in their own translation unit, are each linked alone through the same step
+(`<family>_ddxport.o`). `combine()` keeps its meaning (one port with its own
+server copy) for the host tests and per-port checks.
+
+The kernel link itself does not take `--gc-sections`: with the same objects
+it would also drop 89 sections of 82 other kernel objects (ACPICA debug units,
+BearSSL helpers, `ndis_resident.o`'s and `fs/security_path.c`'s text,
+constant pools; 14,017 bytes of text measured on the merged tree), which is
+outside this directive's scope and unreviewed. The collection runs where the
+directive puts it, on the port objects, inside `link_ports`; the canonical
+kernel link, `linker.ld`, the FPU/SIMD audit, the symbol checks and the boot
+statics are unchanged.
+
+**Per-port server behaviour is registered, not linked.** The 21 link-time
+hooks (`xddx_driver_i2c`, `xddx_wait_answer`, `xddx_release_ready`, ...) were
+weak defaults that a port replaced inside its own combined object. With one
+server a global definition would replace the hook of every port, so a port
+now fills `struct xddx_hooks` and points its descriptor's new trailing member
+`hooks` at it (positional initialisers unchanged). The server functions keep
+their names and defaults and dispatch to `xddx_current->driver->hooks` (macro
+`XDDX_HOOK`); a NULL member keeps the default. They stay weak only for the
+host harnesses that model a server without a descriptor
+(`xddx_i2c_test.c`, `xddx_ddc_test.c`, `xddx_i2c_ddc_test.c`); `link_ports`
+refuses a kernel port that defines one.
+
+**One server run at a time.** The server state that Xorg keeps per process
+(`xf86Screens`, `screenInfo`, `serverGeneration`, the private-index
+counters, the I2C bus list, the DIX privates registry, `xddx_current`) now
+exists once in the kernel, as in one Xorg process. `xddx_open` already
+refused a second run (`-EBUSY`, "drivers keep per-process statics"); it now
+refuses it across ports. DM1 binds one display driver, the one owning the
+active VBE frame buffer, so two ports never run together; the driver
+statics stay in each port. A module's port (below) has its own copy.
+
+**Configuration.** The server is compiled with xorg-server.h's configuration
+(`SERVER_DEFINES`: `RENDER`, `PANORAMIX`; `ARGB_CURSOR` follows). Each port
+keeps its lane's driver configuration: VMware's recipe defines the same two
+macros, the others none, as qualified. Two records change layout with
+`RENDER`: `XAAInfoRec` (members 1254-1339 of `xaa.h` and the tail) and
+`xf86CursorInfoRec` (the ARGB tail). The server allocates both with the
+larger layout and reads no member that moves; `ServerConfiguration` in
+`tests/host/test_xddx.py` compiles all 40 server units in both
+configurations and allows code differences only in `XAACreateInfoRec`,
+`xf86CreateCursorInfoRec` (allocation sizes) and the ARGB cursor path
+(`xddx_cursor_load_argb`, `xddx_cursor_decide`, `cursor_record`), which only
+VMware's port calls. Building every port with `RENDER`, as upstream does,
+would compile the SiS and MGA Render/XAA paths (`sis310_accel.c`,
+`mga_storm.c` need `mipict.h` and the server's Render helpers) and the SiS
+and i810 ARGB cursors: a change of those drivers' qualified configuration,
+left as a decision for the lead.
+
+**A module's port.** KM1 ("Shared layers"): a module links a shared layer
+privately, and the contract has no imports between modules; the X server's
+names are not kernel exports (they are declared in pristine X headers, which
+cannot carry `CKM_EXPORT`, and the soft-float names must stay private).
+`CIRRUS.CKM` therefore links the same server objects privately through
+`link_ports` (`module_port_object`), collected to what Cirrus reaches.

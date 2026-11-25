@@ -374,25 +374,39 @@ OptionInfoPtr xf86TokenToOptinfo(const OptionInfoRec *table, int token)
 /* ---- device access (compiler.h, os-support) ---- */
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
 void xddx_wait_begin(void) { if (P) poll_reset(); }
-/* Weak defaults of the port link-time hooks (xddx.h). */
-__attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags) { return -1; }
-__attribute__((weak)) unsigned xddx_driver_vram_kb(void) { return 0; }
-__attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s) { (void)s; }
-__attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
-__attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
-__attribute__((weak)) const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width) { return NULL; }
-__attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value) { return false; }
-__attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m) { return NULL; }
-__attribute__((weak)) bool xddx_individual_modes(void) { return false; }
+/* The port hooks (xddx.h struct xddx_hooks): the running port's hook, else
+ * the default. Weak only for host harnesses without a port descriptor. */
+__attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags)
+{ int (*h)(uint64_t, unsigned) = XDDX_HOOK(mapping_kind); return h ? h(base, flags) : -1; }
+__attribute__((weak)) unsigned xddx_driver_vram_kb(void)
+{ unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
+__attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
+{ void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
+__attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
+{ uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
+__attribute__((weak)) const char *const *xddx_driver_modules(void)
+{ const char *const *(*h)(void) = XDDX_HOOK(driver_modules); return h ? h() : NULL; }
+__attribute__((weak)) const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width)
+{ const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(wait_port); return h ? h(port, width) : NULL; }
+__attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value)
+{ bool (*h)(unsigned long, unsigned, uint32_t) = XDDX_HOOK(wait_keep); return h ? h(port, width, value) : false; }
+__attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
+{ char **(*h)(const struct xddx_layout *, const struct xddx_mode *) = XDDX_HOOK(display_modes); return h ? h(l, m) : NULL; }
+__attribute__((weak)) bool xddx_individual_modes(void)
+{ bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
-{ return NULL; }
-__attribute__((weak)) bool xddx_writes_allowed(void) { return true; }
+{ const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(indexed_wait); return h ? h(port, width) : NULL; }
+__attribute__((weak)) bool xddx_writes_allowed(void)
+{ bool (*h)(void) = XDDX_HOOK(writes_allowed); return h ? h() : true; }
 struct xddx_input_info inputInfo;
 void miPointerGetPosition(void *device, int *x, int *y)
 { if (x) *x = P ? P->cursor_x : 0; if (y) *y = P ? P->cursor_y : 0; }
-__attribute__((weak)) int xddx_driver_abort_start(ScrnInfoPtr scrn) { return -95; }
-__attribute__((weak)) bool xddx_3d_supported(void) { return false; }
-__attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn) { (void)scrn; return -95; }
+__attribute__((weak)) int xddx_driver_abort_start(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(driver_abort_start); return h ? h(scrn) : -95; }
+__attribute__((weak)) bool xddx_3d_supported(void)
+{ bool (*h)(void) = XDDX_HOOK(supported_3d); return h ? h() : false; }
+__attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(resume_2d); return h ? h(scrn) : -95; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -423,9 +437,10 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     *value = xddx_wait_answer(w) ^ (P->toggle ? w->toggle : 0);
     return 1;
 }
-__attribute__((weak)) bool xddx_driver_halt_on_fault(void) { return false; }
+__attribute__((weak)) bool xddx_driver_halt_on_fault(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_halt_on_fault); return h ? h() : false; }
 __attribute__((weak)) bool xddx_wait_preserve_write(unsigned long at,unsigned width)
-{ (void)at; (void)width; return false; }
+{ bool (*h)(unsigned long, unsigned) = XDDX_HOOK(wait_preserve_write); return h ? h(at, width) : false; }
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 {
     if (P && P->sv->physical_read) {
@@ -1918,4 +1933,5 @@ int xddx_gettimeofday(struct timeval *tv)
 
 /* fx-ddxintel: release after an engine timeout or a 3D borrow needs the
  * port's owner proof; every other port releases at once. */
-__attribute__((weak)) bool xddx_release_ready(ScrnInfoPtr scrn) { (void)scrn; return true; }
+__attribute__((weak)) bool xddx_release_ready(ScrnInfoPtr scrn)
+{ bool (*h)(ScrnInfoPtr) = XDDX_HOOK(release_ready); return h ? h(scrn) : true; }

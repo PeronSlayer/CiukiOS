@@ -13,6 +13,7 @@
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %u [%s] %s\n",__LINE__,scenario,#c);exit(1);}}while(0)
 static const char *scenario;
 struct ciuki_boot_info g_boot;
+const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; } /* core/main.c's accessor */
 volatile uint64_t g_ticks;
 static struct cir_model hw;
 static struct fb_device fb;

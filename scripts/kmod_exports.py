@@ -60,10 +60,9 @@ FIELD_CODE, FIELD_STRING, FIELD_DATA, FIELD_ARRAY, FIELD_U32 = 1, 2, 3, 4, 5
 SCHEMA_NONE = 0xFFFF
 # Mutable data exports, allowed only by this reviewed name list (KM4). Anything
 # else that is marked and not `const` is refused.
-REVIEWED_DATA = {"g_ticks", "g_cpu_tsc", "g_tsc_per_ms", "__stack_chk_guard",
-                 # fx-xddxinteg round 4: read-only use by CIRRUS.CKM's DDX glue
-                 # (cirrus/driver.c: kernel_start/kernel_end, e820, display.vram_bytes).
-                 "g_boot"}
+REVIEWED_DATA = {"g_ticks", "g_cpu_tsc", "g_tsc_per_ms", "__stack_chk_guard"}
+# fx-xddxinteg round 5: g_boot is no longer exported; CIRRUS.CKM reads the boot
+# record through the read-only accessor bootinfo_get (kernel.h).
 # Compiler helpers and libc names that no kernel header declares. They get a
 # synthesized prototype (the contract: "compiler helpers get synthesized
 # prototypes"); a declaration found in the scanned headers wins.

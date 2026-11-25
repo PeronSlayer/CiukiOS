@@ -666,3 +666,122 @@ merged after 9372c8d2f). `git merge-tree --write-tree --name-only
 directive names the head with fx-kmod K1, fx-nv30 round 10 and fx-cdfit, and
 the boot-map result above decides how the integration proceeds.
 
+
+## Round 5 (2026-11-25): one X server for every port, collected port objects
+
+Round 4 (16c60162f) failed the boot-map guard because every DDX port linked
+its own complete server copy. The lead's round-5 directive: (B) one shared X
+server linked once, every DDX port linking against it; (C) the port objects
+compiled with `-ffunction-sections`/`-fdata-sections` and collected with
+`--gc-sections` where the kernel build's checks still hold; the kmod
+contract additions accepted, `g_boot` through a read-only accessor; merge
+`wt/beta-img53L` again. Design: [xddx.md](../design/xddx.md) "One X server
+for every native port", [kernel-modules.md](../design/kernel-modules.md)
+section 12.
+
+### Merge
+
+`wt/beta-img53L` at 3c16a9508 (fx-i915 rounds 8-9 over 9372c8d2f) merged
+as 7fa5fdd75 without a textual conflict (`git merge-tree --name-only`
+reports none). Auto-merged: `scripts/build_kernel.py` (`stage_i915`,
+`I915_LINK = True`), `scripts/test/host_kernel_tests.sh`,
+`tests/host/test_display_driver_model.py`, `config/native-layout-classes.json`.
+
+### Sources (round 5)
+
+- xorg-server 1.7.7 release archive, downloaded again from x.org into
+  `build/downloads/xorg-server-1.7.7-r5/` (SHA-256 54c4d32b...926ff, equal to
+  the recorded hash): `hw/xfree86/loader/dlloader.c` 105-145 (`DLFindSymbol`,
+  `DLLoadModule`: each driver module `dlopen`ed into the one server process,
+  names resolved against the server), `loadmod.c` 933, `loader.c` 160;
+  `include/xorg-server.h.in` 47, 52-53; `include/cursor.h` 57-60;
+  `configure.ac` 593, 1002, 1062.
+- ld.lld `-r --gc-sections`: [D84131](https://reviews.llvm.org/D84131),
+  [MaskRay, "Relocatable linking"](https://maskray.me/blog/2022-11-21-relocatable-linking)
+  (roots with `--entry`/`-u`), the lld test
+  [relocatable-gc.s](https://src.rcs.uwaterloo.ca/xref/llvm-project/lld/test/ELF/relocatable-gc.s);
+  checked on the pinned LLD 23.1.4 with a fixture (now in `test_xddx.py`).
+- Windows 98 Resource Kit chapter 24, `wrkc24_3.htm`: the DIB engine, one
+  universal display driver used by every display minidriver.
+- `docs/design/kernel-modules.md` KM1 ("Shared layers"), KM4 (markers,
+  reviewed data, accessors preferred), KM17.
+
+### Findings that shaped the change
+
+- **Server sources are port-independent.** Each port's preprocessed server
+  units were identical across the ten native recipes, except the VMware
+  port's, which passes `-DRENDER=1 -DPANORAMIX=1` (xorg-server.h's default
+  configuration) to every source of its object. So the server compiles once
+  without any driver directory.
+- **21 link-time hooks.** Ports replaced weak server defaults with their own
+  global definitions (Cirrus 5, MGA 6, Rage 128 5, RIVA 4, Trident 3, SiS 3,
+  3dfx 2, VMware 3, Intel 6; ViRGE and Mach64 none). With one server such a
+  definition would apply to every port, so the hooks became `struct
+  xddx_hooks`, registered in each port's descriptor; the server's functions
+  dispatch to the running port's member and keep their defaults.
+- **Configuration.** Compiling every server unit in both configurations
+  shows code differences only in `XAACreateInfoRec` and
+  `xf86CreateCursorInfoRec` (allocation sizes of `XAAInfoRec` and
+  `xf86CursorInfoRec`, whose layouts change with `RENDER`) and the ARGB
+  cursor path. The server is built with `RENDER`/`PANORAMIX`, allocates the
+  larger records and reads no member that moves, so ports with and without
+  the macros share it; a test pins this. Of the drivers, only SiS
+  (`sis310_accel.c`, `sis_cursor.c`, `sis_opt.c`), MGA (`mga_storm.c`), i810
+  (`i810_cursor.c`) and VMware compile differently with `RENDER`; SiS and MGA
+  then need `mipict.h` and Render helpers the server does not have.
+- **GC scope.** On the merged objects, `--gc-sections` on the whole kernel
+  link removes 89 sections of 82 non-port objects plus one port section (14,017 bytes of text in all):
+  ACPICA debug units, BearSSL helpers, `ndis_resident.o`'s and
+  `fs/security_path.c`'s text, constant pools, `.modinfo`. That is outside
+  the directive (port objects) and unreviewed, so the collection runs inside
+  the ports' own relocatable link (`link_ports`, `-r --gc-sections -u
+  <export>...`) and the canonical kernel link is unchanged.
+
+### What changed
+
+- `xddx/build.py`: `server_sources`, `driver_sources`, `uses_server`,
+  `server_flags` (`SERVER_DEFINES`, `SECTION_FLAGS`), `server_includes`,
+  `link_ports` (per-port localisation and the refusal of a port defining a
+  server symbol, one relocatable link, `-r --gc-sections` rooted at the
+  exports, sections merged by kind, undefined symbols checked).
+- `scripts/build_kernel.py`: `xddx_server_objects` (once per output
+  directory), `ddx_port_objects`, `xddx_family`; the kernel loop links the
+  nine native ports and the server as `xddx_ports.o`, VESA and Savage alone;
+  `module_port_object` links `CIRRUS.CKM`'s port with the same server
+  objects (KM1). The VMware DDX recipe joins the loop's recipe list.
+- `xddx.h`: `struct xddx_hooks`, `XDDX_HOOK`, the descriptor's trailing
+  `hooks`; server dispatchers in `xserver.c`, `server.c`, `i2c.c`, `ddc.c`,
+  `native_ddc.c`; the nine port glue files register their hooks (RIVA's
+  failed-start path calls its own `driver_abort_start`).
+- `bootinfo_get` (`kernel.h`, `core/main.c`); `cirrus/driver.c` uses it;
+  `g_boot` is no longer a module export.
+- `EXPORTS` constants added to the VESA, Savage and RIVA 128 recipes (the
+  others had them).
+- Tests: `test_xddx.py` `SharedServerTests` (kernel bundle and module port
+  through the build script's own functions; GC fixture; refusal fixture;
+  server configuration; hooks dispatch), `tests/host/xddx_hooks_test.c`,
+  `test_vmwaresvga.py` (the VMware DDX in the one bundle),
+  `test_kmod_exports.py` (`bootinfo_get`, no `g_boot`),
+  `cirrus_driver_test.c` (the accessor).
+
+### Measurements (round 5)
+
+Private kernel links (`scripts/build_kernel.py --out`, no image): base =
+the merge 7fa5fdd75 before the round-5 changes (`build/host/xi5/base`);
+round 5 = the final tree (`build/host/xi5/r5b`).
+
+| Item | Base (7fa5fdd75) | Round 5 |
+| --- | --- | --- |
+| `__kernel_end` (physical) | 0x00e5b000 | 0x00cdb000 |
+| Boot-map headroom (2,097,152 required) | 638,976: **fails** | 2,211,840: **passes** (114,688 to spare) |
+| `VMM.ELF` text / data / bss | 12,729,827 / 80,716 / 1,187,840 | 11,200,674 / 71,948 / 1,155,072 |
+| Nine native ports (ViRGE, Mach64, 3dfx, SiS, Rage 128, Trident, MGA, RIVA, VMware) | nine objects, each with its server: 2,764,535 / 29,636 / 41,745 | `xddx_ports.o`: 1,177,651 / 20,824 / 7,148 |
+| Same objects, one server, no GC (B alone) | | 1,202,998 / 20,956 / 7,135 |
+| VESA port object | 63,884 / 76 / 7,233 | 45,815 / 76 / 7,233 |
+| Savage port object | 124,928 / 0 / 4 | 124,931 / 0 / 4 |
+| `CIRRUS.CKM` | 324,800 bytes, RO 62 p, 6,103 relocs (round 4) | 244,508 bytes, RO 183,364 B / 45 p, RW 7,513 B / 2 p, 53 imports, 4,913 relocs |
+
+B (one server) saves 1,561,537 bytes of text; C (collection) another
+25,347 in the bundle and 18,069 in VESA (most of its private soft-float).
+fx-i915's linked module, new in this merge, costs 380,928 bytes of headroom
+(round 4's merged tree: 1,019,904).

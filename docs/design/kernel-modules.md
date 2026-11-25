@@ -3227,3 +3227,39 @@ DDX inside the module needed. Validation: `docs/validation/fx-xddxinteg.md`,
   bytes instead of 16,384; the DDX's 2 MiB NORMAL pool is reserved at start
   and returned at stop, as when it was built in. The kernel image loses the
   Cirrus port, its private xddx server and soft-float copy.
+
+## 12. Amendment: the boot record accessor and the shared X server objects (fx-xddxinteg round 5, 2026-11-25)
+
+The lead accepted section 11's contract additions (the per-device
+framebuffer BAR, `vmm_release_mmio`) and ruled on `g_boot`: KM4 prefers a
+read-only accessor to a mutable data export.
+
+- **`bootinfo_get` (KM4).** `kernel.h` declares
+  `CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);`, defined in
+  `core/main.c` beside `g_boot`. `g_boot` loses its `CKM_EXPORT` marker and
+  leaves `kmod_exports.py` `REVIEWED_DATA`, which is back to the four names
+  of the first list. `cirrus/driver.c` reads the kernel image range, the
+  E820 map and the VRAM size through the accessor. `CIRRUS.CKM` still has 53
+  imports: `bootinfo_get` replaces `g_boot`.
+- **The DDX port links the shared server objects (KM1, "Shared layers").**
+  The kernel now links one X server for its native DDX ports
+  ([xddx.md](xddx.md), "One X server for every native port"). A module does
+  not import it: the contract has no module-to-module imports, the server's
+  names are not kernel exports (they are declared in the pristine X headers,
+  which cannot carry `CKM_EXPORT`, and the soft-float names must stay
+  private), and KM1 links a shared layer privately into each module that
+  uses it. `module_port_object` links the same server objects the kernel
+  uses (compiled once per output directory) with the Cirrus port through
+  `xddx/build.py` `link_ports`: only `cirrus_port_*` stays global, the
+  sections no export reaches are dropped (`-r --gc-sections` rooted at the
+  exports), and the rest is merged into `.text`, `.rodata`, `.data` and
+  `.bss`, far inside `KMOD_ELF_SECTIONS_MAX` (256).
+- **Sizes (KM17), this source state.** `CIRRUS.CKM` 244,508 bytes (was
+  324,800); RO run 183,364 bytes, 45 pages (was 62); RW run 7,513 bytes,
+  2 pages; 53 imports; 4,913 relocations (was 6,103); band guard 45 of
+  1,024 pages.
+- **Importing the kernel's server instead** would save the private copy in
+  every display module once more families become modules. It needs a KM4
+  extension: an exported X server ABI versioned over the pristine headers'
+  type graph, and the soft-float runtime visible to modules. It is a
+  decision for the lead, not part of this contract.

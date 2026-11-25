@@ -8,7 +8,7 @@
 #include "mga.h"
 #include "mga_port.h"
 extern DriverRec MGA;
-void xddx_screen_dispose(ScrnInfoPtr s)
+static void screen_dispose(ScrnInfoPtr s)
 {
     MGAPtr t=s?MGAPTR(s):NULL;
     if(!t)return;
@@ -17,16 +17,16 @@ void xddx_screen_dispose(ScrnInfoPtr s)
     if(t->Maven_Bus)xf86DestroyI2CBusRec(t->Maven_Bus,TRUE,TRUE);
     t->DDC_Bus1=t->DDC_Bus2=t->Maven_Bus=NULL;
 }
-int xddx_mapping_kind(uint64_t base, unsigned flags)
+static int mapping_kind(uint64_t base, unsigned flags)
 { (void)flags; return xddx_current && base==xddx_current->pci.bar0 ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS; }
-unsigned xddx_driver_vram_kb(void)
+static unsigned driver_vram_kb(void)
 { return xddx_current ? (unsigned)(xddx_current->pci.bar_bytes[0]/1024) : 0; }
 static const char *const modules[]={"ddc",NULL};
 /* Shared native I2C/DDC/EDID modules (fx-xddxinteg; the lane compiled the
  * pristine xf86i2c/ddc/interpret_edid/print_edid sources in its recipe). */
-bool xddx_driver_i2c(void) { return true; }
-bool xddx_driver_ddc(void) { return true; }
-const char *const *xddx_driver_modules(void) { return modules; }
+static bool driver_i2c(void) { return true; }
+static bool driver_ddc(void) { return true; }
+static const char *const *driver_modules(void) { return modules; }
 int mga_port_mode_valid(uint16_t id, const struct xddx_layout *l, const struct xddx_mode *m, unsigned ram)
 {
     if (!l || !m || (id != 0x520 && id != 0x521 && id != 0x525 && id != 0x2527)) return -22;
@@ -58,8 +58,13 @@ static void generation_end(ScrnInfoPtr s,bool failed)
     t->AccelInfoRec=NULL;t->CursorInfoRec=NULL;t->ShadowPtr=NULL;t->DGAModes=NULL;
     t->adaptor=NULL;t->portPrivate=NULL;t->ScratchBuffer=NULL;
 }
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const struct xddx_hooks hooks = {.screen_dispose = screen_dispose, .mapping_kind = mapping_kind,
+    .driver_vram_kb = driver_vram_kb, .driver_i2c = driver_i2c, .driver_ddc = driver_ddc,
+    .driver_modules = driver_modules};
 static const struct xddx_driver driver = {
-    &MGA, waits, sizeof(waits)/sizeof(*waits), mga_port_mode_valid, generation_end, last_row, NULL
+    &MGA, waits, sizeof(waits)/sizeof(*waits), mga_port_mode_valid, generation_end, last_row, NULL, &hooks
 };
 int mga_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                   const struct xddx_option *opt, unsigned count, struct xddx **out)
