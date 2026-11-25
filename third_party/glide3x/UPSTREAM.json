@@ -12,7 +12,7 @@
   ],
   "build": "glide3x/h5/glide3/src/Makefile.linux with DRI=1, USE_X86 unset, TEXUS2 unset (sdk/mesa/drivers/tdfx/recipe.py checks the object list and CDEFS against it)",
   "hashes": "SHA256SUMS records the original bytes of every vendored file at the commit above",
-  "modified": ["glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))", "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; dated notice in the file header, license section 3.2(d))"],
+  "modified": ["glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))", "glide3x/h5/glide3/src/gpci.c (fx-tdfxall 2026-11-25: _grSstDetectResources also probes device 0x7; fx-tdfxold 2026-11-25: also device 0x4 after 0x5; dated notices in the file header, license section 3.2(d))"],
   "replaced_by_glue": ["swlibs/newpci/pcilib/fxlinux.c", "swlibs/fxmisc/linutil.c"],
   "license": "3DFX GLIDE Source Code General Public License (LICENSE)"
 }

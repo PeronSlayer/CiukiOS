@@ -64,9 +64,6 @@ int ciuki_vmw_pending(const char *what);
 /* drm_adapter.c: the devres release of the drm_device (drm_dev_put's last
  * reference after the module's remove); NULL: nothing allocated. */
 void ciuki_vmw_drm_release(struct drm_device *);
-/* struct file f_flags bit of vmw_port_open(master): drm_open makes the
- * file the device's master (drm_adapter.c, drm_master_open). */
-#define CIUKI_VMW_OPEN_MASTER 0x1u
 /* Page registry (port.c): every 4 KiB DMA page handed to Linux code. */
 void ciuki_vmw_pages_init(struct ciuki_vmw_port *);
 #endif

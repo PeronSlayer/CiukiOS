@@ -1,5 +1,11 @@
 /* Production registry + driver lifecycle, with fake PCI/resources and disk.
+ * fx-svga round 3: the 2D owner is the X.Org VMware DDX (ddx.c, faked here
+ * at its vmsvga_ddx_* boundary; tests/host/vmware_owner_test.c runs the
+ * real glue against the SVGA II model), the f7-31 transport (engine.c,
+ * real) shares the FIFO and re-bases after every DDX window, and the vmwgfx
+ * port's preflight runs once, read-only.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <stdarg.h>
 #include "vmwaresvga_fixture.h"
 #include "../../src/kernel/drivers/video/vmwaresvga/driver.c"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
@@ -11,13 +17,14 @@ void vmsvga3d_bind_vfs(struct vfs *v) { (void)v; }
 void vmsvga3d_boot_diagnostic(struct vmsvga_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
 int vmsvga3d_owner_stop(struct vmsvga_engine *s) { CHECK(s==&engine); stops3d++; return 0; }
 const struct display_driver s3savage_driver={0};
-static struct resource resources[4];
+static struct resource resources[8];
 static struct pci_func gpu;
 static unsigned gpu_count, claim_count, probes, commits, marker_size, disk_step;
 static unsigned disk_failure, claim_failure;
 static bool readonly_marker, stale, probe_unsafe, in_probe;
 static struct fat_volume volume;
 static struct vfs fs;
+static char last_log[512];
 unsigned pci_count(void) { return gpu_count; }
 const struct pci_func *pci_get(unsigned i) { return i<gpu_count ? &gpu : 0; }
 const struct resource *registry_get(unsigned i) { return i<ARRAY_SIZE(resources) ? &resources[i] : 0; }
@@ -26,6 +33,7 @@ bool registry_valid(int h,gen_t gen)
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *name,bool share)
 {
     CHECK(!share && start<end); claim_count++;
+    CHECK(!strncmp(name,"vmwaresvga-",11)); /* fbdev's leak report matches the driver id */
     if (claim_failure==claim_count) return -EBUSY;
     for (unsigned i=1;i<ARRAY_SIZE(resources);i++) if (!resources[i].owner || resources[i].state==RS_RELEASED) {
         gen_t gen=resources[i].generation+1;
@@ -48,19 +56,30 @@ int registry_release(int h,gen_t gen)
 }
 int registry_quarantine(int h,gen_t gen)
 { CHECK(resources[h].generation==gen); resources[h].state=RS_QUARANTINED; return 0; }
+static unsigned live_claims(void)
+{
+    unsigned n=0;
+    for (unsigned i=1;i<ARRAY_SIZE(resources);i++) if (resources[i].owner && resources[i].state!=RS_RELEASED) n++;
+    return n;
+}
 void *vmm_reserve_mmio(uint32_t size) { CHECK(size==sizeof(fake.fifo)); return fake.fifo; }
 void *vmm_replace_mmio(void *win,uint32_t capacity,uint32_t phys,uint32_t size)
 { CHECK(win==fake.fifo && capacity>=size && phys==0xe8000000 && size==sizeof(fake.fifo)); return win; }
 void vmm_revoke_mmio(void *win,uint32_t bytes)
-{ CHECK(win==fake.fifo && bytes==sizeof(fake.fifo) && engine.cpu_safe && !engine.pending); }
+{ CHECK(win==fake.fifo && bytes==sizeof(fake.fifo) && owner_idle()); }
 void framebuffer_write_drain(void) { fake_drain(&fake); }
-void klog(const char *fmt,...) { (void)fmt; CHECK(!in_probe); }
+void klog(const char *fmt,...)
+{
+    CHECK(!in_probe);
+    va_list ap; va_start(ap,fmt); vsnprintf(last_log,sizeof(last_log),fmt,ap); va_end(ap);
+}
+int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
 struct vmsvga_io vmsvga_port_io(struct vmsvga_ports *p)
 { CHECK(p->base==0x4560); return fake_io(); }
 const struct fb_device *fbdev_get(void) { return &fake.fb; }
 unsigned fbdev_native_capabilities(void)
-{ return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
-bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
+{ return owner_ops.capabilities ? owner_ops.capabilities(owner_ops.ctx) : 0; }
+bool fbdev_cpu_ready(void) { return owner_idle(); }
 int fbdev_accel_probe(const struct fb_device *fb,int (*fn)(void *),void *ctx)
 {
     CHECK(fb==&fake.fb && commits && marker_size && !in_probe); probes++; in_probe=true;
@@ -87,12 +106,133 @@ int vfs_truncate(struct vfs_table *table,int fd,uint64_t size)
 int vfs_commit(struct vfs_table *table,int fd)
 { CHECK(table==marker_table && fd==1); int e=disk(); if (!e) commits++; return e; }
 int vfs_close(struct vfs_table *table,int fd) { CHECK(table==marker_table && fd==1); return disk(); }
+
+/* ---- the DDX boundary (ddx.h), faked on the fixture's device ----
+ * A FIFO window of the real port reprograms MIN/MAX/NEXT_CMD/STOP
+ * (VMWAREInitFIFO), sends its commands and leaves NEXT_CMD == STOP with
+ * CONFIG_DONE 0 (VMWAREStopFIFO); the fake leaves exactly that state, and
+ * the owner's fifo_returned must let the real engine re-base. */
+static struct {
+    unsigned starts, stops, closes, sets, moves, shows, hides, windows;
+    int start_error, set_error, stop_error;
+    bool hw_cursor, leave_enabled, describe_refuse;
+} fd;
+bool vmsvga_ddx_describe(const struct fb_device *f,uint32_t vram,struct xddx_layout *l,struct xddx_mode *m)
+{
+    (void)vram;
+    if (fd.describe_refuse || !f || !f->present) return false;
+    *l=(struct xddx_layout){f->bpp,f->bpp==16 ? 16u : 24u,f->pitch/(f->bpp/8u)}; *m=(struct xddx_mode){f->width,f->height,0};
+    return true;
+}
+int vmsvga_ddx_start(struct vmsvga_ddx *d,const struct xddx_pci *pci,const struct fb_device *f,uint32_t vram)
+{
+    fd.starts++;
+    CHECK(d==&ddx && d->services==&services && d->fifo_returned && d->fifo_ctx==&engine && f==&fake.fb && vram);
+    CHECK(pci->vendor==0x15ad && pci->device==0x0405 && pci->bar0==0x4560 && pci->bar[0]==0x4560 && pci->bar_bytes[0]==16);
+    CHECK(pci->bar[1]==0xe0000000 && pci->bar[2]==0xe8000000 && pci->bar_bytes[2]==sizeof(fake.fifo));
+    CHECK(!fake.regs[SVGA_REG_CONFIG_DONE] && ports.fifo && claims[C_VGA]>=0 && claims[C_MONO]>=0);
+    d->port=(struct xddx *)&fd;
+    if (fd.start_error) {
+        d->reason="mode_refused";
+        if (fd.start_error==-ETIMEDOUT) { d->screen=true; d->fifo=VMSVGA_DDX_FIFO_DRIVER; fake.regs[SVGA_REG_CONFIG_DONE]=1; }
+        return fd.start_error;
+    }
+    d->screen=true; d->fifo=VMSVGA_DDX_FIFO_PRESENTER; d->reason="active";
+    return 0;
+}
+int vmsvga_ddx_stop(struct vmsvga_ddx *d)
+{
+    fd.stops++;
+    if (!d->screen) return 0;
+    if (d->fifo==VMSVGA_DDX_FIFO_3D) return -EBUSY;
+    if (fd.stop_error) return fd.stop_error;
+    d->screen=false; d->fifo=VMSVGA_DDX_FIFO_DRIVER; fake.regs[SVGA_REG_CONFIG_DONE]=0;
+    return 0;
+}
+void vmsvga_ddx_close(struct vmsvga_ddx *d) { fd.closes++; d->port=0; d->screen=false; d->fifo=VMSVGA_DDX_FIFO_DRIVER; }
+bool vmsvga_ddx_cpu_ready(const struct vmsvga_ddx *d) { return !d->screen || d->fifo!=VMSVGA_DDX_FIFO_DRIVER; }
+unsigned vmsvga_ddx_capabilities(const struct vmsvga_ddx *d)
+{ return d->screen && d->fifo!=VMSVGA_DDX_FIFO_3D && fd.hw_cursor ? 2u : 0; }
+int vmsvga_ddx_cursor_set(struct vmsvga_ddx *d,const struct accel_cursor *c)
+{
+    CHECK(c && d->screen);
+    fd.sets++;
+    if (d->fifo==VMSVGA_DDX_FIFO_3D) return -EBUSY;
+    /* one window: VMWAREInitFIFO, DEFINE_CURSOR consumed, VMWAREStopFIFO */
+    fd.windows++;
+    uint32_t min=fake.fifo[SVGA_FIFO_MIN] ? fake.fifo[SVGA_FIFO_MIN] : 16;
+    fake.fifo[SVGA_FIFO_MIN]=min; fake.fifo[SVGA_FIFO_MAX]=sizeof(fake.fifo);
+    fake.fifo[SVGA_FIFO_NEXT_CMD]=fake.fifo[SVGA_FIFO_STOP]=min+4u*(8u+128u+4096u)%(sizeof(fake.fifo)-min);
+    fake.regs[SVGA_REG_CONFIG_DONE]=fd.leave_enabled;
+    if (fd.set_error) { d->fifo=VMSVGA_DDX_FIFO_DRIVER; return fd.set_error; }
+    d->fifo=VMSVGA_DDX_FIFO_PRESENTER;
+    d->shape=true;
+    return d->fifo_returned(d->fifo_ctx);
+}
+int vmsvga_ddx_cursor_move(struct vmsvga_ddx *d,int32_t x,int32_t y)
+{ (void)x; (void)y; fd.moves++; return d->fifo==VMSVGA_DDX_FIFO_3D ? -EBUSY : d->shape ? 0 : -EINVAL; }
+int vmsvga_ddx_cursor_show(struct vmsvga_ddx *d,bool show)
+{
+    if (show) fd.shows++; else fd.hides++;
+    if (d->fifo==VMSVGA_DDX_FIFO_3D) return show ? -EBUSY : 0;
+    if (show && !d->shape) return -EOPNOTSUPP;
+    d->visible=show; return 0;
+}
+int vmsvga_ddx_dpms(struct vmsvga_ddx *d,int mode) { (void)d; (void)mode; return -EOPNOTSUPP; }
+void *vmsvga_ddx_arena_alloc(struct vmsvga_ddx_arena *a,size_t bytes) { (void)a; (void)bytes; CHECK(0); return 0; }
+void vmsvga_ddx_arena_free(struct vmsvga_ddx_arena *a,void *p) { (void)a; (void)p; CHECK(0); }
+int vmsvga_ddx_arena_reserve(struct vmsvga_ddx_arena *a) { a->backings++; return 0; }
+void vmsvga_ddx_arena_trim(struct vmsvga_ddx_arena *a) { a->releases++; }
+void vmware_port_info(const struct xddx *p,struct vmware_info *out)
+{ memset(out,0,sizeof(*out)); if (p) { out->width=fake.fb.width; out->height=fake.fb.height; out->bpp=fake.fb.bpp; } }
+/* The production port boundary of io.c: the DDX's raw port access is never
+ * reached through the fake DDX; the preflight's services read the fixture. */
+uint8_t vmsvga_io_in8(uint16_t port) { (void)port; CHECK(0); return 0; }
+void vmsvga_io_out8(uint16_t port,uint8_t v) { (void)port; (void)v; CHECK(0); }
+uint32_t vmsvga_io_in32(uint16_t port) { (void)port; CHECK(0); return 0; }
+void vmsvga_io_out32(uint16_t port,uint32_t v) { (void)port; (void)v; CHECK(0); }
+static struct vmsvga_vmwgfx_counts *pre_counts;
+static uint32_t pre_index;
+static unsigned preflights;
+static uint32_t pre_read(void *ctx,uint32_t port)
+{
+    CHECK(ctx==&ports && port==0x4561u); pre_counts->value_reads++;
+    return fake_read(&fake,pre_index);
+}
+static void pre_write(void *ctx,uint32_t port,uint32_t value)
+{
+    CHECK(ctx==&ports);
+    if (port==0x4560u) { pre_counts->index_selects++; pre_index=value; } else { pre_counts->value_writes++; CHECK(0); }
+}
+struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_ports *p,struct vmsvga_vmwgfx_counts *c)
+{
+    CHECK(p==&ports); pre_counts=c;
+    return (struct vmw_port_io){.ctx=p,.port_read=pre_read,.port_write=pre_write};
+}
+/* The vmwgfx object's preflight on the stock QEMU v11 profile
+ * (tests/host/test_vmwgfx_port.py runs the real one): SVGA_REG_ID, then
+ * SVGA_REG_CAPABILITIES, no pitch lock, nothing written. */
+int vmw_port_preflight(const struct vmw_port_io *vio,const struct vmw_port_config *cfg,struct vmw_port_caps *c)
+{
+    preflights++;
+    CHECK(in_probe==false && cfg->pci_device==0x0405 && cfg->io_base==0x4560 && cfg->fifo==fake.fifo &&
+          cfg->fifo_bytes==sizeof(fake.fifo) && cfg->fifo_base==0xe8000000 && cfg->vram_base==0xe0000000);
+    memset(c,0,sizeof(*c));
+    vio->port_write(vio->ctx,cfg->io_base+SVGA_INDEX_PORT,SVGA_REG_ID); c->svga_id=vio->port_read(vio->ctx,cfg->io_base+SVGA_VALUE_PORT);
+    vio->port_write(vio->ctx,cfg->io_base+SVGA_INDEX_PORT,SVGA_REG_CAPABILITIES); c->capabilities=vio->port_read(vio->ctx,cfg->io_base+SVGA_VALUE_PORT);
+    c->refusal="no_pitchlock";
+    return -ENOSYS;
+}
+
 static void setup(bool extended)
 {
     fake_setup(32,extended); fake.engine=&engine;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true; engine.reason="pending";
-    recoveries=0; claims[0]=claims[1]=-1; authorized=marker_owned=blocked=logged=logged_quarantine=false;
-    ports=(struct vmsvga_ports){0}; fifo_window=0; fifo_capacity=fifo_bytes=0;
+    memset(&ddx,0,sizeof(ddx)); memset(&fd,0,sizeof(fd)); fd.hw_cursor=true;
+    own=(__typeof__(own)){.reason="pending"};
+    recoveries=0; for (unsigned i=0;i<CLAIMS;i++) claims[i]=-1;
+    authorized=marker_owned=blocked=logged=logged_quarantine=false;
+    ports=(struct vmsvga_ports){0}; fifo_window=0; fifo_capacity=fifo_bytes=fifo_phys=0;
     claim_count=claim_failure=disk_failure=disk_step=commits=marker_size=probes=0;
     stale=probe_unsafe=readonly_marker=false;
     memset(resources,0,sizeof(resources));
@@ -108,28 +248,76 @@ static const struct accel_ops *activate(void)
     CHECK(display_driver_bind(&fake.fb)==&vmwaresvga_driver);
     CHECK(eligible(&fake.fb) && !attempt_begin(&fs) && authorized);
     CHECK(marker_size && !fake.writes && !fake.packets);
+    unsigned windows=fd.windows;
     const struct accel_ops *ops=start(&fake.fb,0);
-    CHECK(ops && probes==1 && !authorized && fake.packets==4 && engine.cpu_safe);
+    /* the DDX's window (an empty cursor defined, hidden), the transport's
+     * four comparison packets on the ring it took back, CPU safe */
+    CHECK(ops==&owner_ops && probes==1 && !authorized && engine.initialized && fake.packets==4 && owner_idle());
+    CHECK(fd.windows==windows+1 && !fake.regs[SVGA_REG_CONFIG_DONE] && live_claims()==4);
     CHECK(!attempt_end(&fs) && !marker_size && !marker_owned);
     return ops;
 }
 static void lifecycle(void)
 {
     setup(false);
+    preflights=0; preflighted=false;
     uint8_t saved[sizeof(fake.pixels)];
     for (unsigned i=0;i<sizeof(saved);i++) saved[i]=fake.pixels[i]=(uint8_t)(i*131+7);
     const struct accel_ops *ops=activate();
     CHECK(!memcmp(saved,fake.pixels,sizeof(saved))); /* activation restores exactly */
+    /* the vmwgfx preflight ran once: two register reads, no register write */
+    CHECK(preflights==1);
     struct ciuki_display_engine_info info;
     display_driver_refresh(); display_driver_info(&info);
     CHECK(!strcmp(info.driver_id,"vmwaresvga") && !strcmp(info.display_name,"VMware SVGA II"));
-    CHECK(info.kind==CIUKI_ENGINE_NATIVE && info.pci_vendor==0x15ad && info.pci_device==0x0405 && !info.native_used);
-    struct fb_rect r={0,0,4,4}; CHECK(!ops->fill_rect(ops->ctx,&r,0x123456));
-    display_driver_count(CIUKI_ENGINE_FILL,true); display_driver_info(&info);
-    CHECK(info.native_used && info.native[CIUKI_ENGINE_FILL]);
-    CHECK(!ops->stop(ops->ctx) && !ports.fifo && claims[0]<0 && claims[1]<0 && engine.cpu_safe);
-    CHECK(!attempt_begin(&fs)); CHECK(start(&fake.fb,0)); CHECK(!attempt_end(&fs)); /* fresh mode lease */
-    CHECK(!engine.ops.stop(&engine));
+    /* No rectangle primitive: the engine report names the software
+     * renderer for drawing, with the DDX's hardware cursor (registry.c
+     * display_driver_info: NATIVE needs capability bit 0). */
+    CHECK(info.kind==CIUKI_ENGINE_SOFTWARE && info.capabilities==2u && info.pci_vendor==0x15ad && info.pci_device==0x0405);
+    /* DDX: no 2D acceleration, the hardware cursor */
+    CHECK(ops->capabilities(ops->ctx)==2u);
+    struct fb_rect r={0,0,4,4};
+    unsigned packets=fake.packets,writes=fake.writes;
+    CHECK(ops->fill_rect(ops->ctx,&r,0x123456)==-EOPNOTSUPP && ops->copy_rect(ops->ctx,&r,4,4)==-EOPNOTSUPP);
+    CHECK(fake.packets==packets && fake.writes==writes); /* nothing submitted */
+    struct accel_cursor c={0};
+    unsigned windows=fd.windows;
+    CHECK(!ops->cursor_set(ops->ctx,&c) && fd.windows==windows+1 && ddx.shape);
+    CHECK(!ops->cursor_move(ops->ctx,5,6) && !ops->cursor_show(ops->ctx,true) && ddx.visible);
+    /* the transport still submits on its re-based ring after the window */
+    CHECK(!engine_probe(&engine) && fake.packets==packets+4 && owner_idle());
+    CHECK(!ops->cursor_off(ops->ctx) && !ddx.visible);
+    CHECK(ops->sync(ops->ctx)==0 && ops->cpu_ready(ops->ctx));
+    unsigned stops=fd.stops;
+    CHECK(!ops->stop(ops->ctx) && fd.stops==stops+1 && !ports.fifo && live_claims()==0 && owner_idle());
+    for (unsigned i=0;i<CLAIMS;i++) CHECK(claims[i]<0);
+    /* fresh mode lease: the port stays open, no second preflight */
+    CHECK(!attempt_begin(&fs)); CHECK(start(&fake.fb,0)==&owner_ops); CHECK(!attempt_end(&fs));
+    CHECK(preflights==1 && fd.closes==0 && fd.starts==2);
+    CHECK(!owner_ops.stop(owner_ops.ctx));
+    puts("PASS VMware owner lifecycle: DDX owner, 4 claims, vmwgfx preflight once (read-only), "
+         "no 2D primitive, cursor window + transport re-base, stop releases");
+}
+static void preflight_record(void)
+{
+    setup(false);
+    preflights=0; preflighted=false; last_log[0]=0;
+    CHECK(display_driver_bind(&fake.fb)==&vmwaresvga_driver && !attempt_begin(&fs));
+    /* inspect the preflight's own record: claims and FIFO mapped, nothing else */
+    claim_failure=0;
+    const struct accel_ops *ops=start(&fake.fb,0);
+    CHECK(ops && preflights==1);
+    CHECK(!owner_ops.stop(owner_ops.ctx));
+    /* the record line of the preflight is the first klog of start: re-run it */
+    preflighted=false;
+    ports.base=0x4560; ports.fifo=(volatile uint32_t *)fake.fifo; fifo_bytes=sizeof(fake.fifo); fifo_phys=0xe8000000;
+    unsigned writes=fake.writes;
+    vmwgfx_preflight(&gpu);
+    CHECK(strstr(last_log,"[vmwaresvga] vmwgfx preflight result=-38 refusal=no_pitchlock") &&
+          strstr(last_log,"reads=2 selects=2 writes=0 refused=0"));
+    CHECK(fake.writes==writes); /* no SVGA register written */
+    ports=(struct vmsvga_ports){0};
+    puts("PASS vmwgfx preflight record: no_pitchlock, 2 register reads, 2 index selects, 0 register writes");
 }
 static void refusal(void)
 {
@@ -146,68 +334,108 @@ static void refusal(void)
     setup(false); gpu.command=2; CHECK(!display_driver_bind(&fake.fb));
     setup(false); g_boot.flags|=CBI_F_SAFE_MODE; CHECK(!eligible(&fake.fb) && attempt_begin(&fs) && !claim_count && !disk_step);
     setup(false); strcpy(g_boot.options,"quiet accel=0"); CHECK(!eligible(&fake.fb) && attempt_begin(&fs) && !fake.writes);
+    /* a frame the DDX cannot attach to (below VMWAREPreInit's 800x600) */
+    setup(false); fd.describe_refuse=true; CHECK(!eligible(&fake.fb) && attempt_begin(&fs) && !claim_count);
     setup(false); marker_size=1; CHECK(attempt_begin(&fs) && blocked && !authorized && marker_size==1 && !claim_count && !fake.writes);
     for (unsigned fail=1;fail<=6;fail++) {
         setup(false); disk_failure=fail; CHECK(attempt_begin(&fs) && !authorized && !claim_count && !fake.writes);
     }
     setup(false); volume.readonly=true; CHECK(attempt_begin(&fs) && !authorized && !fake.writes);
-    for (unsigned fail=1;fail<=2;fail++) {
+    for (unsigned fail=1;fail<=4;fail++) {
         setup(false); CHECK(!attempt_begin(&fs)); claim_failure=fail;
-        CHECK(!start(&fake.fb,0) && !fake.packets && !ports.fifo && engine.cpu_safe);
+        CHECK(!start(&fake.fb,0) && !fake.packets && !ports.fifo && !fd.starts && live_claims()==0 && owner_idle());
     }
     setup(false); CHECK(!attempt_begin(&fs));
     g_boot.e820_count=1; g_boot.e820[0]=(struct ciuki_e820){.base=0xe8000000,.length=0x10000,.type=CBI_E820_RAM};
-    CHECK(!start(&fake.fb,0) && !ports.fifo && !fake.fifo_writes);
+    CHECK(!start(&fake.fb,0) && !ports.fifo && !fake.fifo_writes && !fd.starts);
+    /* The DDX refuses (mode, mapping): nothing kept, the port closed. */
+    setup(false); CHECK(!attempt_begin(&fs)); fd.start_error=-EIO;
+    CHECK(!start(&fake.fb,0) && fd.closes==1 && live_claims()==0 && !ports.fifo && owner_idle() && !engine.initialized);
+    /* The device stopped answering inside the DDX: no idle proof, claims
+     * kept, the guard refuses CPU access. */
+    setup(false); CHECK(!attempt_begin(&fs)); fd.start_error=-ETIMEDOUT;
+    CHECK(!start(&fake.fb,0) && owner_quarantined() && blocked && live_claims()==4);
+    fd.stop_error=-ETIMEDOUT; /* LeaveVT's bounded wait on the same device */
+    CHECK(fallback()==&owner_ops && !owner_ops.cpu_ready(owner_ops.ctx) && live_claims()==4);
+    fd.start_error=fd.stop_error=0; ddx.fifo=VMSVGA_DDX_FIFO_PRESENTER; fake.regs[SVGA_REG_CONFIG_DONE]=0;
+    CHECK(!owner_ops.stop(owner_ops.ctx) && live_claims()==0);
+    /* No RECT_FILL (VirtualBox): the transport does not qualify, the DDX
+     * still owns the screen; 3D stays refused (engine inactive). */
     setup(true); fake.regs[SVGA_REG_CAPABILITIES]&=~VMSVGA_CAP_FILL;
-    CHECK(!attempt_begin(&fs) && !start(&fake.fb,0) && !fake.writes && !fake.fifo_writes && !ports.fifo && engine.cpu_safe);
+    CHECK(!attempt_begin(&fs));
+    const struct accel_ops *ops=start(&fake.fb,0);
+    CHECK(ops==&owner_ops && !engine.initialized && !engine.active && !strcmp(own.engine_reason,"native_fill_unavailable"));
+    CHECK(!fake.fifo_writes && !fake.packets && ops->capabilities(ops->ctx)==2u && owner_idle());
+    CHECK(!attempt_end(&fs) && !ops->stop(ops->ctx) && live_claims()==0);
+    puts("PASS VMware owner refusals: identity, markers, 4 claims each refused cleanly, e820, DDX refusal and timeout, "
+         "transport without RECT_FILL");
 }
 static void failures(void)
 {
     setup(false); CHECK(!attempt_begin(&fs)); fake.corrupt_pixels=true;
-    CHECK(start(&fake.fb,0) && !engine.quarantined && engine.cpu_safe);
-    CHECK(marker_size && !attempt_end(&fs)); CHECK(!engine.ops.stop(&engine));
+    CHECK(start(&fake.fb,0) && !owner_quarantined() && owner_idle());
+    CHECK(marker_size && !attempt_end(&fs)); CHECK(!owner_ops.stop(owner_ops.ctx));
+    /* a wedged transport during activation */
     setup(false); CHECK(!attempt_begin(&fs)); fake.wedge=true;
-    CHECK(!start(&fake.fb,0) && engine.quarantined && !engine.cpu_safe && probe_unsafe && fallback()==&engine.ops);
-    CHECK(engine.ops.stop(&engine) && ports.fifo && claims[0]>=0 && claims[1]>=0);
+    CHECK(!start(&fake.fb,0) && engine.quarantined && !engine.cpu_safe && probe_unsafe && fallback()==&owner_ops);
+    CHECK(owner_ops.stop(owner_ops.ctx) && ports.fifo && live_claims()==4);
     CHECK(marker_size && attempt_end(&fs) && marker_size);
-    fake.wedge=false; CHECK(!engine.ops.stop(&engine) && !ports.fifo && engine.cpu_safe && !eligible(&fake.fb));
+    fake.wedge=false; CHECK(!owner_ops.stop(owner_ops.ctx) && !ports.fifo && owner_idle() && !eligible(&fake.fb));
+    /* the DDX left the FIFO enabled after its window: the transport refuses
+     * to re-base (quarantined), activation fails, the guard holds */
+    setup(false); CHECK(!attempt_begin(&fs)); fd.leave_enabled=true;
+    CHECK(!start(&fake.fb,0) && engine.quarantined && !strcmp(engine.reason,"foreign_fifo") && owner_quarantined());
+    fd.leave_enabled=false; fake.regs[SVGA_REG_CONFIG_DONE]=0;
+    /* a DDX window that did not give the FIFO back: no CPU safety */
+    setup(false); (void)activate();
+    fd.set_error=-ETIMEDOUT;
+    struct accel_cursor c={0};
+    CHECK(owner_ops.cursor_set(owner_ops.ctx,&c)==-ETIMEDOUT && owner_quarantined() && !owner_ops.cpu_ready(owner_ops.ctx));
+    CHECK(owner_ops.sync(owner_ops.ctx)==-EIO && !owner_ops.capabilities(owner_ops.ctx));
+    fd.stop_error=-ETIMEDOUT;
+    CHECK(owner_ops.stop(owner_ops.ctx)==-ETIMEDOUT && live_claims()==4);
+    fd.stop_error=0; fd.set_error=0; ddx.fifo=VMSVGA_DDX_FIFO_PRESENTER;
+    CHECK(!owner_ops.stop(owner_ops.ctx) && live_claims()==0);
     setup(false); (void)activate();
     /* A new marker clear failure quarantines and retains an idle-safe path. */
     marker_owned=true; marker_size=20; disk_failure=disk_step+4;
-    CHECK(attempt_end(&fs) && !engine.quarantined && !blocked && engine.cpu_safe);
-    CHECK(!engine.ops.stop(&engine));
+    CHECK(attempt_end(&fs) && !owner_quarantined() && !blocked && owner_idle());
+    CHECK(!owner_ops.stop(owner_ops.ctx));
+    puts("PASS VMware owner failures: wedged transport guarded, foreign FIFO refused, failed DDX window unsafe, marker");
 }
 static void charged_loss(void)
 {
     setup(false); const struct accel_ops *a=activate();
-    vmsvga_engine_quarantine(&engine,"render3d_fault"); fake.regs[SVGA_REG_CURSOR_ON]=1;
-    CHECK(!a->cursor_off(&engine) && !fake.regs[SVGA_REG_CURSOR_ON]);
-    CHECK(!a->stop(&engine) && !ports.fifo);
+    vmsvga_engine_quarantine(&engine,"render3d_fault");
+    CHECK(owner_quarantined() && !a->capabilities(a->ctx));
+    CHECK(!a->cursor_off(a->ctx) && !ddx.visible);
+    CHECK(!a->stop(a->ctx) && !ports.fifo);
     const char *why=0;
     CHECK(recoverable("mode_change",&why) && !recover(&why));
     resources[0].generation=++fake.fb.generation;
     CHECK(!attempt_begin(&fs)); a=start(&fake.fb,0);
-    CHECK(a && !attempt_end(&fs) && a->capabilities(&engine)==3);
+    CHECK(a && !attempt_end(&fs) && a->capabilities(a->ctx)==2u);
     struct accel_cursor c={0};
-    CHECK(!a->cursor_set(&engine,&c) && !a->cursor_move(&engine,2,2) && !a->cursor_show(&engine,true));
-    CHECK(engine.cursor_visible && !a->stop(&engine));
+    CHECK(!a->cursor_set(a->ctx,&c) && !a->cursor_move(a->ctx,2,2) && !a->cursor_show(a->ctx,true));
+    CHECK(ddx.visible && !a->stop(a->ctx));
     setup(false); a=activate();
     vmsvga_engine_quarantine(&engine,"render3d_fault");
     /* A queued writer, with the host no longer advancing its FIFO. */
-    engine.cpu_safe=false; engine.pending=true; fake.wedge=true; fake.regs[SVGA_REG_CURSOR_ON]=1;
+    engine.cpu_safe=false; engine.pending=true; fake.wedge=true;
     fake.configured=true; fake.regs[SVGA_REG_CONFIG_DONE]=1;
-    CHECK(a->stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && ports.fifo);
-    CHECK(!fake.regs[SVGA_REG_CURSOR_ON] && !a->capabilities(&engine));
-    CHECK(fallback()==&engine.ops && !engine.cpu_safe);
+    CHECK(a->stop(a->ctx)==-ETIMEDOUT && !engine.cpu_safe && ports.fifo);
+    CHECK(!a->capabilities(a->ctx));
+    CHECK(fallback()==&owner_ops && !owner_idle());
     CHECK(!recoverable("mode_change",&why)); fake.wedge=false;
-    CHECK(!a->stop(&engine));
+    CHECK(!a->stop(a->ctx));
     puts("PASS VMware charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
 }
 int main(void)
 {
     CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend==vmsvga3d_backend);
     CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"accel-3d-vmwaresvga-15ad-%04x.cfg"));
-    lifecycle(); refusal(); failures(); charged_loss();
+    lifecycle(); preflight_record(); refusal(); failures(); charged_loss();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
-    puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, activation, quarantine)"); return 0;
+    puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, DDX owner, transport sharing, quarantine)");
+    return 0;
 }

@@ -16,6 +16,11 @@
               variant profiles) with ASan/UBSan, and the same scenarios in a
               32-bit build without x87/SSE (the driver's float arithmetic on
               xddx/softfloat.c) with identical register-sequence digests;
+  owner       fx-svga round 3: drivers/video/vmwaresvga/ddx.c, the SVGA II 2D
+              owner's event mapping, on the real port and the same model
+              (attach and lend, cursor windows, damage windows, the 3D
+              hand-over of design S3, LeaveVT/EnterVT, refusals, a wedged
+              device) and the device work of each operation (measurement);
   target      every source compiles with the kernel's flags, the combined
               object exports only vmware_port_*, needs nothing but the
               kernel's C subset, and contains no FPU/SSE instruction.
@@ -69,7 +74,7 @@ class VmwareDdx(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def build(self, name, bits):
+    def build(self, name, bits, test='vmware_ddx_test.c', extra=()):
         out = self.out / name
         out.mkdir()
         objects = []
@@ -87,7 +92,7 @@ class VmwareDdx(unittest.TestCase):
             objects.append(obj)
         binary = out / 'test'
         common = ['-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', *STRICT, '-I', DDX / 'ciuki', '-I', HOST,
-                  '-I', ROOT / 'src/kernel/include', HOST / 'vmware_ddx_test.c', *objects, '-o', binary]
+                  '-I', ROOT / 'src/kernel/include', HOST / test, *extra, *objects, '-o', binary]
         run(['clang', *(SANITIZE if bits == 64 else ['-m32']), *common])
         return binary
 
@@ -179,6 +184,18 @@ class VmwareDdx(unittest.TestCase):
         self.assertGreaterEqual(len(outputs[64].splitlines()), 20)
         self.assertEqual(outputs[64], outputs[32], 'register sequences differ between the native and soft-float builds')
         print(f'register sequences: {len(outputs[64].splitlines())} digests equal in the native and soft-float builds')
+
+    def test_owner_glue(self):
+        # fx-svga round 3: drivers/video/vmwaresvga/ddx.c (the 2D owner's
+        # event mapping) on the real port and the same model, ASan/UBSan;
+        # --measure prints the device work of each owner operation.
+        binary = self.build('owner', 64, 'vmware_owner_test.c', [VIDEO / 'vmwaresvga/ddx.c'])
+        done = subprocess.run([str(binary), '--measure'], capture_output=True, text=True, timeout=600)
+        self.assertEqual(done.returncode, 0, done.stderr[-4000:] + done.stdout[-2000:])
+        self.assertIn(' 0 failures', done.stdout)
+        for line in done.stdout.splitlines():
+            if line.startswith('MEASURE') or line.startswith('vmware owner glue'):
+                print(line)
 
     def test_target_object(self):
         cflags, frame_limit = kernel_flags()

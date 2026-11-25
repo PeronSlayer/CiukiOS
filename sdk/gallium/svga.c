@@ -37,17 +37,28 @@
  *     target leaks it (svga_screen.c:1127-1130 frees only the screen);
  *   - have_coherent is cleared before the screen is created (below).
  *
- * Presentation (interim, fx-gpuplat D3 undecided, the vmwgfx KMS units are
- * not compiled): the finished colour resource is read back through the
- * driver's own transfer path (texture_map with PIPE_MAP_READ: the device
- * DMAs the surface into a guest buffer, svga_texture_transfer_map) and
- * copied by the CPU into the display plane of the cm_display, bounds
- * checked as the softpipe family's present is. It shows a frame the device
- * rendered; it is not a GPU present (no SVGA_CMD_UPDATE/screen-object blit),
- * and it costs one readback per frame. A buffer-object display of
- * sdk/mesa/device.c carries no plane: there present answers -EINVAL until
- * the kernel side of CG_DRM_IOCTL_PRESENT (gpu-platform-complete.md 4.8,
- * fx-gpuplat round 3) or D3 gives a GPU present. */
+ * Presentation (round 3, decision S11.2: a GPU present through
+ * CG_DRM_IOCTL_PRESENT, fx-gpuplat 4.8, with the linear-BO path from svga
+ * surfaces; CPU readback only until the kernel side answers). The finished
+ * colour resource is read through the driver's own transfer path
+ * (texture_map with PIPE_MAP_READ, svga_texture_transfer_map_dma,
+ * svga_resource_texture.c:270-330): the device writes the surface into a
+ * linear guest buffer object with SURFACE_DMA (svga_transfer_dma,
+ * SVGA3D_READ_HOST_VRAM). That buffer object (the transfer's hwbuf, its
+ * handle and offset from the winsys' own vmw_gmr_bufmgr_region_ptr,
+ * vmw_buffer.c:281-299) is then named in a CG_DRM_IOCTL_PRESENT record and
+ * the kernel shows it with the device (the vmwgfx port's vmw_port_present:
+ * SVGA_CMD_DEFINE_GMRFB + SVGA_CMD_BLIT_GMRFB_TO_SCREEN, the upstream
+ * screen-object path), at the place the kernel owner gives the client.
+ * When the kernel has no side for the request yet (-ENOTTY: upstream
+ * drm_ioctl's answer to a foreign ioctl type, until the request's records
+ * move into abi.h) or the host has no screen objects (-EOPNOTSUPP), and the
+ * transfer did not use one buffer for the whole frame (the direct map of a
+ * guest-backed host without gb_dma, or the split swbuf path), the CPU copies
+ * the mapped buffer into the display plane of the cm_display, bounds checked
+ * as the softpipe family's present is. A buffer-object display of
+ * sdk/mesa/device.c carries no plane: there the CPU fallback answers
+ * -EINVAL. Every other kernel answer is the present's result. */
 #include <errno.h>
 #include <stdbool.h>
 #include <string.h>
@@ -64,6 +75,7 @@
 #include "svga/svga_public.h"
 #include "svga/drm/svga_drm_public.h"
 #include "svga_winsys.h"
+#include "svga_transfer.h"
 
 #define VMWGFX_MIN_MINOR 17 /* first vmwgfx with DRM_VMW_MSG (vmw_screen_ioctl.c:1002-1003, vmw_msg.c:451) */
 
@@ -173,30 +185,68 @@ static bool format_presentable(enum pipe_format format, uint32_t color_bits) {
     return color_bits == 16 && format == PIPE_FORMAT_B5G6R5_UNORM;
 }
 
+/* The record of a screen of this family, NULL for a foreign screen. */
+static const struct svga_device *device_of(const struct pipe_screen *screen) {
+    const struct svga_device *dev = NULL;
+    simple_mtx_lock(&devices_lock);
+    for (unsigned i = 0; i < CG_DRM_DEVICES && !dev; i++)
+        if (devices[i].used && devices[i].screen == screen)
+            dev = &devices[i];
+    simple_mtx_unlock(&devices_lock);
+    return dev;
+}
+
+/* The GPU present of a finished READ transfer: the linear buffer object the
+ * device wrote the whole frame into (svga_transfer.c), shown by the kernel.
+ * -EOPNOTSUPP when the transfer has no such buffer object; else the
+ * kernel's answer. */
+static int gpu_present(int fd, const struct cm_display *d, struct pipe_transfer *transfer, unsigned bpp) {
+    uint32_t handle = 0, offset = 0;
+    int e = cg_svga_transfer_bo(transfer, &handle, &offset);
+    if (e)
+        return e;
+    struct cg_drm_present p = {
+        .handle = handle,
+        .offset = offset,
+        .pitch = transfer->stride,
+        .width = d->width,
+        .height = d->height,
+        .cpp = bpp,
+    };
+    return drmIoctl(fd, CG_DRM_IOCTL_PRESENT, &p) ? -errno : 0;
+}
+
 static int present(const struct cm_display *d, struct pipe_screen *screen, struct pipe_context *pipe,
                    struct pipe_resource *color) {
     if (!d || !screen || !pipe || !color || d->read_only)
         return -EINVAL;
     unsigned bpp = util_format_get_blocksize(color->format);
-    uint64_t last = (uint64_t)d->front + (uint64_t)(d->height - 1) * d->color_pitch + (uint64_t)d->width * bpp;
-    if (!d->framebuffer || !format_presentable(color->format, d->color_bits) || color->width0 != d->width ||
-        color->height0 != d->height || d->color_pitch < (uint64_t)d->width * bpp || last > d->framebuffer_bytes)
+    if (!format_presentable(color->format, d->color_bits) || color->width0 != d->width ||
+        color->height0 != d->height || !d->width || !d->height)
         return -EINVAL;
+    uint64_t last = (uint64_t)d->front + (uint64_t)(d->height - 1) * d->color_pitch + (uint64_t)d->width * bpp;
+    bool plane = d->framebuffer && d->color_pitch >= (uint64_t)d->width * bpp && last <= d->framebuffer_bytes;
+    const struct svga_device *dev = device_of(screen);
     struct pipe_box box;
     u_box_2d(0, 0, (int)d->width, (int)d->height, &box);
     struct pipe_transfer *transfer = NULL;
     const unsigned char *map = pipe->texture_map(pipe, color, 0, PIPE_MAP_READ, &box, &transfer);
     if (!map || !transfer)
         return -EIO;
-    int ret = 0;
-    if (transfer->stride < d->width * bpp) {
-        ret = -EIO;
-    } else {
-        /* Row 0 of a window-system colour buffer is the top row (st/mesa
-         * draws winsys framebuffers inverted), as in the softpipe family. */
-        for (uint32_t y = 0; y < d->height; y++)
-            memcpy(d->framebuffer + d->front + (size_t)y * d->color_pitch, map + (size_t)y * transfer->stride,
-                   (size_t)d->width * bpp);
+    int ret = dev ? gpu_present(dev->fd, d, transfer, bpp) : -EOPNOTSUPP;
+    if (ret == -ENOTTY || ret == -EOPNOTSUPP) {
+        if (!plane) {
+            ret = -EINVAL;
+        } else if (transfer->stride < d->width * bpp) {
+            ret = -EIO;
+        } else {
+            /* Row 0 of a window-system colour buffer is the top row (st/mesa
+             * draws winsys framebuffers inverted), as in the softpipe family. */
+            for (uint32_t y = 0; y < d->height; y++)
+                memcpy(d->framebuffer + d->front + (size_t)y * d->color_pitch, map + (size_t)y * transfer->stride,
+                       (size_t)d->width * bpp);
+            ret = 0;
+        }
     }
     pipe->texture_unmap(pipe, transfer);
     return ret;

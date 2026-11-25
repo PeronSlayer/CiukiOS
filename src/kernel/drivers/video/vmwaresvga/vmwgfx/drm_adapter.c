@@ -248,19 +248,25 @@ int drm_open(struct inode *inode, struct file *filp)
     }
     filp->private_data = file;
     file->filp = filp;
-    /* drm_master_open (drm_auth.c:325-345): a client asking for the lease
-     * becomes master; vmw_master_set is the driver's hook. */
-    if (drm_is_primary_client(file) && (filp->f_flags & CIUKI_VMW_OPEN_MASTER)) {
+    /* drm_master_open (drm_auth.c:333-352, from drm_open_helper when the
+     * file is a primary client): with no current master the file becomes
+     * it (drm_new_set_master; vmw_master_set is the driver's hook), else it
+     * holds a reference of the current master; render clients get no
+     * master object. Round 3: the same rule linuxdrm_open follows (its
+     * render flag), replacing round 2's explicit master flag. */
+    if (drm_is_primary_client(file)) {
         if (!adapter.master) {
             adapter.master = kzalloc(sizeof(*adapter.master), GFP_KERNEL);
-            if (adapter.master) { kref_init(&adapter.master->refcount); adapter.master->dev = dev; }
+            if (adapter.master) {
+                kref_init(&adapter.master->refcount);
+                adapter.master->dev = dev;
+                file->master = adapter.master;
+                file->is_master = 1;
+                if (dev->driver->master_set) dev->driver->master_set(dev, file, true);
+            }
         } else {
             kref_get(&adapter.master->refcount);
-        }
-        if (adapter.master) {
             file->master = adapter.master;
-            file->is_master = 1;
-            if (dev->driver->master_set) dev->driver->master_set(dev, file, true);
         }
     }
     mutex_lock(&dev->filelist_mutex);
@@ -308,11 +314,9 @@ int drm_release(struct inode *inode, struct file *filp)
     mutex_unlock(&dev->filelist_mutex);
     drm_events_release(file);                           /* drm_file_free :262 */
     if (drm_core_check_feature(dev, DRIVER_GEM)) drm_gem_release(dev, file);
-    if (file->is_master) {
-        if (dev->driver->master_drop) dev->driver->master_drop(dev, file);
-        drm_master_put(&file->master);
-        file->is_master = 0;
-    }
+    if (file->is_master && dev->driver->master_drop) dev->driver->master_drop(dev, file);
+    if (file->master) drm_master_put(&file->master);   /* drm_master_release (drm_auth.c:354-380) */
+    file->is_master = 0;
     if (dev->driver->postclose) dev->driver->postclose(dev, file);
     WARN_ON(!list_empty(&file->event_list));
     kfree(file);

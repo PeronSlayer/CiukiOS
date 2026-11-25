@@ -273,3 +273,46 @@ driver calls, in a way no other port's records or initialisers change:
 ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
+
+## VMware DDX (fx-svga, lane 11; lead decision S11.11, 2026-11-25)
+
+xf86-video-vmware 13.4.0 (legacy path; the vmwgfx/KMS path is refused at
+build time by upstream's own `configure.ac` logic) is the sixth port
+([f7-family-vmware-svga3d.md](f7-family-vmware-svga3d.md) S9, S14.7). It
+takes the layer as the 3dfx lane left it and adds, once for every port,
+with weak defaults or optional records so no earlier port's records,
+initialisers or digests change (their suites were re-run unchanged in fx-svga
+rounds 2 and 3):
+
+- **ShadowFB damage**: `ShadowFBInit2` and `xddx_damage_begin/_end`. A
+  driver whose host stops tracing the framebuffer once the command FIFO is on
+  (`svga_reg.h:1059-1062`) learns every rectangle the presenter draws; the
+  VMware DDX turns it into `SVGA_CMD_UPDATE` (`vmwareShadowUpdate`).
+- **Cursor**: `xddx_cursor_use` shows the core cursor record to the driver's
+  `UseHWCursor`; `HARDWARE_CURSOR_SOURCE_MASK_NOT_INTERLEAVED`;
+  `xddx_cursor_argb` + `xddx_cursor_load_argb` for `ARGB_CURSOR` servers
+  (`xf86Cursor.c:338-340`, `xf86HWCurs.c:131-145`; `-EOPNOTSUPP` elsewhere).
+  `xf86DestroyCursorInfoRec` called by the driver itself no longer frees the
+  record twice at generation end (found by ASan in `vmwareCursorCloseScreen`).
+- **Link-time port hooks** (weak defaults in `xserver.c`, effective only in
+  the port that defines them): `xddx_wait_port`, `xddx_wait_keep`,
+  `xddx_display_modes`.
+- **dix extension registry**: `AddExtension`, `CheckExtension`,
+  `xddx_extensions_close` (before CloseScreen and after a failed start);
+  `noPanoramiXExtension = TRUE` (the `os/utils.c` default).
+- **Options**: string option values are heap copies the driver may free
+  (`xf86Option.c:515-528` semantics; found by ASan at `vmware.c:1356`).
+- **Arithmetic**: binary32 soft-float for the `float` mode clock of
+  `vmwaremodes.c:136-137`: `ciuki_sf_to_single`,
+  `ciuki_sf_single_add/sub/mul/div` and the runtime names `__addsf3`,
+  `__subsf3`, `__mulsf3`, `__divsf3`, `__fixsfsi`, `__truncdfsf2` (double
+  rounding through binary64 is exact for these operations, 53 ≥ 2·24+2).
+- **Server fidelity and vocabulary**: `xf86ValidateModes` puts
+  Display-named modes first (`xf86Mode.c:1463-1475`); `xf86DuplicateMode`,
+  `xf86ModesAdd`, `xf86EnableDisableFBAccess`, `fbCreateDefColormap`, screen
+  `GetImage`/`CopyWindow`, `xstrdup`, `xf86BlockSIGIO`, `ARGB_CURSOR` under
+  `RENDER`, `strcpy/strncpy/strcmp/atoi`.
+
+FIFO hand-over to a 3D owner (the vmwgfx kernel module, design S3) is the
+port's own entry pair (`vmware_port_fifo_release`/`_reclaim`), not a layer
+service.

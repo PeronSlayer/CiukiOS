@@ -9,15 +9,8 @@
     "LICENSES/exceptions/Linux-syscall-note",
     "LICENSES/preferred/GPL-2.0",
     "LICENSES/preferred/MIT",
-    "drivers/dma-buf/dma-fence-array.c",
-    "drivers/dma-buf/dma-fence-chain.c",
-    "drivers/dma-buf/dma-fence.c",
-    "drivers/dma-buf/dma-resv.c",
-    "drivers/gpu/drm/drm_gem.c",
     "drivers/gpu/drm/drm_gem_ttm_helper.c",
     "drivers/gpu/drm/drm_internal.h",
-    "drivers/gpu/drm/drm_mm.c",
-    "drivers/gpu/drm/drm_vma_manager.c",
     "drivers/gpu/drm/ttm/ttm_bo.c",
     "drivers/gpu/drm/ttm/ttm_bo_util.c",
     "drivers/gpu/drm/ttm/ttm_bo_vm.c",
@@ -158,11 +151,24 @@
     "include/uapi/drm/drm.h",
     "include/uapi/drm/drm_fourcc.h",
     "include/uapi/drm/drm_mode.h",
-    "include/uapi/drm/vmwgfx_drm.h",
-    "lib/rbtree.c"
+    "include/uapi/drm/vmwgfx_drm.h"
   ],
   "build": "src/kernel/drivers/video/vmwaresvga/vmwgfx/build.py: the vmwgfx module (all units but KMS, msg, ttm_glue, page_dirty), the TTM core (all but ttm_bo_vm.c), drm_gem/drm_vma_manager/drm_gem_ttm_helper/drm_mm, dma-fence/-array/-chain, dma-resv and lib/rbtree unchanged, vmwgfx_bo.c through patches/0001 applied to a copy in build/external; against vmwgfx/include (CiukiOS Linux service headers) and the vendored headers here; one relocatable object exporting only vmw_port_*; compiled (staged, not linked) by scripts/build_kernel.py until an owner binds it",
   "hashes": "SHA256SUMS records the original upstream bytes of every file; tests/host/test_vmwgfx_port.py verifies them",
   "changes": "PATCHES.md: no vendored file is modified; one build-time patch (P1) and the glue with its differences are listed there",
-  "compiled": 50
+  "compiled": 50,
+  "shared_units": {
+    "tree": "third_party/linux-drm-6.1.100",
+    "paths": [
+      "drivers/gpu/drm/drm_mm.c",
+      "drivers/gpu/drm/drm_gem.c",
+      "drivers/gpu/drm/drm_vma_manager.c",
+      "drivers/dma-buf/dma-fence.c",
+      "drivers/dma-buf/dma-fence-array.c",
+      "drivers/dma-buf/dma-fence-chain.c",
+      "drivers/dma-buf/dma-resv.c",
+      "lib/rbtree.c"
+    ],
+    "note": "compiled from fx-gpuplat's linux-drm-6.1.100 import (byte-identical Linux 6.1.100 files, checked by tests/host/test_vmwgfx_port.py); removed from this import in fx-svga round 3 (design S7)"
+  }
 }

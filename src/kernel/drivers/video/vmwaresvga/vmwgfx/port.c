@@ -560,6 +560,15 @@ bool ciuki_vmw_is_lost(void) { return ciuki_vmw_current && ciuki_vmw_current->lo
 /* The device-lockup bound of untimed waits: vmw_cmdbuf_idle's 10 s. */
 long ciuki_vmw_wait_limit(void) { return 10 * HZ; }
 
+/* An untimed wait reached that bound (the device made no progress for 10 s
+ * of its time): the device is lost, as a failed vmw_cmdbuf_idle makes it
+ * (design S13.5); every later request of the port answers -EIO (S11.12). */
+void ciuki_vmw_wait_expired(void)
+{
+    if (!ciuki_vmw_is_lost())
+        ciuki_vmw_mark_lost("vmwgfx: an untimed wait reached the 10 s device-lockup bound, device lost");
+}
+
 /* One wait step: the owner lets the device progress (host: the model runs
  * and its clock advances), then a pending interrupt reaches the upstream
  * handler pair and due work runs. Nested steps (a wait inside the IRQ

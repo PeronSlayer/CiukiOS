@@ -241,7 +241,8 @@ python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
 # execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
 python3 -B "$root/tests/host/test_vmwgfx_port.py"
 python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
-# fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model.
+# fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
+# round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
 # fx-svga round 2: the svga Gallium family on the MG21 module and its libdrm personality (builds the Gallium core).
 python3 -B "$root/tests/host/test_gallium_svga.py"

@@ -124,6 +124,8 @@ struct vmw_port_stats {
     uint32_t sm_type, display_unit, max_gmr_ids, max_gmr_pages, max_mob_pages;
     uint32_t files_open, ioctls, vmaps, dma_pages, bo_count;
     uint64_t vram_bytes, tt_pages;
+    /* round 3 */
+    uint32_t presents;
 };
 
 struct vmw_port;
@@ -175,9 +177,12 @@ struct vmw_port_user {
 };
 struct vmw_port_file;
 /* The DRM file open of Linux (drm_open: drm_file, GEM handle table,
- * vmw_driver_open's TTM object file) for a client; master: the client
- * holds the display lease (drm_is_current_master, DRM_MASTER ioctls). */
-int vmw_port_open(struct vmw_port *, uint32_t pid, bool master, struct vmw_port_file **);
+ * vmw_driver_open's TTM object file) for a client, with linuxdrm_open's
+ * flag (round 3): render nonzero opens the render minor (DRM_RENDER_ALLOW
+ * ioctls only), zero the primary minor, where upstream drm_master_open
+ * makes the first client the device's master (drm_is_current_master,
+ * DRM_MASTER ioctls) and later ones hold a reference of it. */
+int vmw_port_open(struct vmw_port *, uint32_t pid, int render, struct vmw_port_file **);
 /* drm_release: vmw_postclose, every GEM handle and TTM base object of the
  * file. */
 int vmw_port_close(struct vmw_port_file *);
@@ -204,6 +209,23 @@ int vmw_port_ioctl(struct vmw_port_file *, uint32_t cmd, void *argument, uint32_
  * client's next access, as Linux faults the pages in again. */
 int vmw_port_map(struct vmw_port_file *, uint64_t offset, uint64_t *bus, uint32_t max_pages, uint32_t *pages,
                  bool *iomem);
+/* ---- presentation (round 3; decision S11.2, fx-gpuplat 4.8) ----------------
+ * The module side of CG_DRM_IOCTL_PRESENT: show width x height pixels of a
+ * linear colour buffer object of the file (the client's record: GEM handle,
+ * byte offset of the first pixel, pitch, bytes per pixel, as struct
+ * cg_drm_present) at (dst_x, dst_y) of screen 0, the mode the display owner
+ * set. The destination is the owner's (the client's lease or drawable),
+ * never the client's. The device copies the pixels (SVGA_CMD_DEFINE_GMRFB +
+ * SVGA_CMD_BLIT_GMRFB_TO_SCREEN, the upstream screen-object path); the call
+ * returns after the device has read them. -EOPNOTSUPP on a host without
+ * screen objects (the client keeps its CPU path), -EINVAL for a pixel size
+ * other than the mode's or a rectangle outside the screen or the object,
+ * -ESRCH for a handle the file does not hold, -EIO on a lost device. */
+struct vmw_port_present {
+    uint32_t handle, offset, pitch, width, height, cpp;
+    int32_t dst_x, dst_y;
+};
+int vmw_port_present(struct vmw_port_file *, const struct vmw_port_present *);
 void vmw_port_get_stats(const struct vmw_port *, struct vmw_port_stats *);
 #ifdef CIUKI_VMW_HOST_TEST
 int vmw_port_test_bug(struct vmw_port *);

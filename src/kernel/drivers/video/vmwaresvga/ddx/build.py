@@ -13,9 +13,11 @@ third_party/xorg-server-headers); ../../xddx/build.py compiles everything with
 the kernel's code-generation flags into one object exporting only
 vmware_port_*. Shared with tests/host/test_vmware_ddx.py.
 
-Not yet wired into scripts/build_kernel.py: the owner handover with the
-native 2D engine and the vmwgfx port (docs/design/f7-family-vmware-svga3d.md
-S3, S9) decides when this object replaces vmwaresvga/engine.c."""
+fx-svga round 3 (lead decision S11.3, "the DDX everywhere"): linked by
+scripts/build_kernel.py as vmwaresvga_ddxport.o; drivers/video/vmwaresvga/
+ddx.c maps the display events onto it and driver.c makes it the SVGA II 2D
+owner (docs/design/f7-family-vmware-svga3d.md S3, S9; build/codex/
+svga-r3-ddx.md until merged)."""
 # SPDX-License-Identifier: GPL-2.0-only
 import runpy
 from pathlib import Path

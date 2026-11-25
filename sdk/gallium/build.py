@@ -23,6 +23,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -52,8 +53,9 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
 # of the classic module (sdk/mesa/device.c, compiled unchanged into both
 # modules: docs/design/gpu-platform-complete.md 7.2).
 GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
-        # fx-svga round 2: the VMware SVGA3D family.
-        'svga.c']
+        # fx-svga round 2: the VMware SVGA3D family; round 3: the buffer
+        # object behind its READ transfers (the GPU present, decision S11.2).
+        'svga.c', 'svga_transfer.c']
 
 # Forced includes per library (C units only). fx-svga round 2: the svga/drm
 # winsys maps buffer objects with os_mmap/os_munmap on its DRM descriptor
@@ -88,20 +90,22 @@ UPSTREAM_SANITIZE = ['-fno-sanitize=null,object-size']
 # translate_sse vertex-fetch code generator: emit_1i (line 194-199) stores a
 # 32-bit immediate at the current byte of the instruction stream, which is
 # how x86 encodes it; UBSan's `alignment` check reports every such store.
-UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment'],
-                 # fx-svga round 2: st_translate_fragment_program passes its
-                 # inputMapping[VARYING_SLOT_MAX] (st_program.c:1058) to
-                 # st_translate_program, which copies VARYING_SLOT_TESS_MAX
-                 # bytes from it (st_glsl_to_tgsi.cpp:6669, 6705; introduced
-                 # by "st: Fix 64-bit vertex attrib index for TGSI path",
-                 # staging/21.3, October 2021): a 32-byte over-read of the
-                 # caller's frame on every TGSI fragment program (svga; not
-                 # softpipe, which takes NIR). The bytes land in the patch
-                 # varying slots of the copy, which a fragment program never
-                 # indexes. Without stack redzones in st_program.c the read
-                 # stays inside that frame and ASan keeps checking every
-                 # other access of the unit (third_party/mesa-21.3.9/PATCHES.md).
-                 'src:src/mesa/state_tracker/st_program.c': ['-mllvm', '-asan-stack=0']}
+UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment']}
+
+# Listed changes to upstream code (third_party/mesa-21.3.9/PATCHES.md,
+# "Changes to upstream files"): unified diffs against the vendored tree,
+# applied exactly (--fuzz=0) to a copy in build/external, which every
+# profile and tier compiles in place of the vendored file; the vendored
+# files stay byte-identical to the release archive. The copy is compiled
+# with -iquote of the vendored file's directory, so its quoted includes
+# resolve as they do for the original.
+# fx-svga round 3 (decision S11.13 of docs/design/f7-family-vmware-svga3d.md):
+# st_translate_program copied sizeof its own inputMapping[VARYING_SLOT_TESS_MAX]
+# from the caller's smaller array (st_glsl_to_tgsi.cpp:6705; callers
+# st_program.c:626 VERT_ATTRIB_MAX, :1058 VARYING_SLOT_MAX): the copy takes
+# only the caller's entries. No sanitizer exemption remains for it.
+PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch',)}
+PATCHED = ROOT / 'build/external/mesa-21.3.9-ciuki'
 
 
 def manifest():
@@ -197,6 +201,28 @@ def _source(ref, gen):
     return (MESA if kind == 'src' else gen) / rel
 
 
+def patched(ref):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the vendored
+    file or a patch changes."""
+    rel = ref.split(':', 1)[1]
+    src = MESA / rel
+    patches = [HERE / 'patches' / n for n in PATCHES[ref]]
+    key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + '.stamp')
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + '.new')
+    shutil.copyfile(src, staging)
+    for patch in patches:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    os.replace(staging, out)
+    stamp.write_text(json.dumps({'key': key}) + '\n')
+    return out
+
+
 def _toolchain(lang):
     return {'c': 'clang', 'asm': 'clang', 'c++': 'clang++'}[lang]
 
@@ -221,9 +247,13 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
             includes = [a for ref in g['includes'] for a in ('-I', _include(ref, gen))]
             for src in g['sources']:
                 path = _source(src, gen)
+                quote = []
+                if src in PATCHES:
+                    quote = ['-iquote', str(path.parent)]
+                    path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) if sanitize else []
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *includes,
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
                        '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     return out

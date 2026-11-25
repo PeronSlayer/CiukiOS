@@ -30,7 +30,9 @@ def load(name, path):
     return mod
 
 
-SCENARIOS = ('vgpu10', 'legacy')
+SCENARIOS = ('vgpu10', 'legacy',
+             # round 3: the kernel without CG_DRM_IOCTL_PRESENT (-ENOTTY): CPU readback
+             'vgpu10-readback', 'legacy-readback')
 
 
 def port_library(port_test, out):
@@ -67,13 +69,14 @@ def port_library(port_test, out):
 def main():
     gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
     port_test = load('vmwgfx_port_test', ROOT / 'tests/host/test_vmwgfx_port.py')
-    # Mesa 21.3.9's TGSI path over-reads a caller's stack array
-    # (st_glsl_to_tgsi.cpp:6669, 6705: memcpy of VARYING_SLOT_TESS_MAX bytes
-    # from st_program.c:1058's inputMapping[VARYING_SLOT_MAX]); svga takes
-    # that path, softpipe (NIR) does not. sdk/gallium/build.py builds
-    # st_program.c without stack redzones in the sanitizer tier
-    # (UNIT_SANITIZE, third_party/mesa-21.3.9/PATCHES.md), so the module's
-    # sanitizer tier runs here.
+    # Mesa 21.3.9's TGSI path over-read a caller's stack array
+    # (st_glsl_to_tgsi.cpp:6705: memcpy of VARYING_SLOT_TESS_MAX bytes from
+    # st_program.c:626's input_to_index[VERT_ATTRIB_MAX] or :1058's
+    # inputMapping[VARYING_SLOT_MAX]); svga takes that path, softpipe (NIR)
+    # does not. sdk/gallium/build.py compiles the listed fix (PATCHES,
+    # third_party/mesa-21.3.9/PATCHES.md; decision S11.13) with every
+    # sanitizer check of the tier on, so the module's sanitizer tier runs
+    # here without an exemption.
     sanitized = '--plain-module' not in sys.argv
     gout = ROOT / 'build/host' / ('gallium-core-sanitize' if sanitized else 'gallium-core')
     gallium.build(gout, sanitize=sanitized, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))

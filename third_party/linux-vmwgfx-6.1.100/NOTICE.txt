@@ -2,8 +2,10 @@ Linux stable v6.1.100 (kernel.org), the vmwgfx DRM driver and the DRM/TTM
 core files it is compiled with, imported unmodified at their kernel paths.
 vmwgfx is "GPL-2.0 OR MIT" (SPDX line of each file; Copyright VMware, Inc.,
 Palo Alto, CA., USA, and others; device_include/*.h are MIT). The DRM core
-headers, drm_mm.c, drivers/dma-buf/dma-fence.c and lib/rbtree.c carry their
-own notices (GPL-2.0, GPL-2.0-or-later or MIT per file). License texts:
+headers carry their own notices (GPL-2.0, GPL-2.0-or-later or MIT per file).
+Since fx-svga round 3 the shared DRM core units (drm_mm.c, drm_gem.c,
+drm_vma_manager.c, drivers/dma-buf/dma-fence*.c, dma-resv.c, lib/rbtree.c)
+are compiled from third_party/linux-drm-6.1.100, whose NOTICE.txt covers them. License texts:
 COPYING, LICENSES/preferred/GPL-2.0, LICENSES/preferred/MIT,
 LICENSES/exceptions/Linux-syscall-note (UAPI headers). The CiukiOS glue in
 src/kernel/drivers/video/vmwaresvga/vmwgfx/ is GPL-2.0-only (SPDX headers);

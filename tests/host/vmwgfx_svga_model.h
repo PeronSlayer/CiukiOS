@@ -47,6 +47,10 @@
 #define SVGA_REG_MAX_HEIGHT 5u                      /* mesa:svga_reg.h:131 SVGA_REG_MAX_HEIGHT */
 #define SVGA_REG_VRAM_SIZE 15u                      /* mesa:svga_reg.h:141 SVGA_REG_VRAM_SIZE */
 #define SVGA_REG_FB_SIZE 16u                        /* mesa:svga_reg.h:142 SVGA_REG_FB_SIZE */
+#define SVGA_REG_DEPTH 6u                           /* mesa:svga_reg.h:132 SVGA_REG_DEPTH */
+#define SVGA_REG_BITS_PER_PIXEL 7u                  /* mesa:svga_reg.h:133 SVGA_REG_BITS_PER_PIXEL */
+#define SVGA_REG_BYTES_PER_LINE 12u                 /* mesa:svga_reg.h:138 SVGA_REG_BYTES_PER_LINE */
+#define SVGA_REG_FB_OFFSET 14u                      /* mesa:svga_reg.h:140 SVGA_REG_FB_OFFSET */
 #define SVGA_REG_CAPABILITIES 17u                   /* mesa:svga_reg.h:147 SVGA_REG_CAPABILITIES */
 #define SVGA_REG_MEM_SIZE 19u                       /* mesa:svga_reg.h:149 SVGA_REG_MEM_SIZE */
 #define SVGA_REG_CONFIG_DONE 20u                    /* mesa:svga_reg.h:150 SVGA_REG_CONFIG_DONE */
@@ -122,9 +126,12 @@
 #define SVGA_FIFO_CAP_GMR2 0x100u                   /* mesa:svga_reg.h:1071 SVGA_FIFO_CAP_GMR2 */
 #define SVGA_FIFO_CAP_3D_HWVERSION_REVISED 0x100u   /* mesa:svga_reg.h:1072 SVGA_FIFO_CAP_3D_HWVERSION_REVISED */
 #define SVGA_FIFO_CAP_SCREEN_OBJECT_2 0x200u        /* mesa:svga_reg.h:1073 SVGA_FIFO_CAP_SCREEN_OBJECT_2 */
+#define SVGA_FIFO_CAP_SCREEN_OBJECT 0x80u           /* mesa:svga_reg.h:1070 SVGA_FIFO_CAP_SCREEN_OBJECT */
 #define SVGA_CMD_UPDATE 1u                          /* mesa:svga_reg.h:1294 SVGA_CMD_UPDATE */
 #define SVGA_CMD_RECT_COPY 3u                       /* mesa:svga_reg.h:1295 SVGA_CMD_RECT_COPY */
 #define SVGA_CMD_FENCE 30u                          /* mesa:svga_reg.h:1301 SVGA_CMD_FENCE */
+#define SVGA_CMD_DEFINE_GMRFB 36u                   /* mesa:svga_reg.h:1305 SVGA_CMD_DEFINE_GMRFB */
+#define SVGA_CMD_BLIT_GMRFB_TO_SCREEN 37u           /* mesa:svga_reg.h:1306 SVGA_CMD_BLIT_GMRFB_TO_SCREEN */
 #define SVGA_CB_MAX_QUEUED_PER_CONTEXT 32u          /* mesa:svga_reg.h:362 SVGA_CB_MAX_QUEUED_PER_CONTEXT */
 #define SVGA_CB_CONTEXT_MASK 0x3fu                  /* mesa:svga_reg.h:365 SVGA_CB_CONTEXT_MASK */
 #define SVGA_CB_CONTEXT_DEVICE 0x3fu                /* mesa:svga_reg.h:367 SVGA_CB_CONTEXT_DEVICE */
@@ -162,6 +169,7 @@
 #define SVGA_3D_CMD_SURFACE_DESTROY 1041u           /* linux:svga3d_cmd.h:47 SVGA_3D_CMD_SURFACE_DESTROY */
 #define SVGA_3D_CMD_SURFACE_DMA 1044u               /* linux:svga3d_cmd.h:50 SVGA_3D_CMD_SURFACE_DMA */
 #define SVGA_3D_CMD_CONTEXT_DESTROY 1046u           /* linux:svga3d_cmd.h:52 SVGA_3D_CMD_CONTEXT_DESTROY */
+#define SVGA_3D_CMD_SETRENDERSTATE 1049u            /* linux:svga3d_cmd.h:55 SVGA_3D_CMD_SETRENDERSTATE */
 #define SVGA_3D_CMD_SETRENDERTARGET 1050u           /* linux:svga3d_cmd.h:56 SVGA_3D_CMD_SETRENDERTARGET */
 #define SVGA_3D_CMD_CLEAR 1057u                     /* linux:svga3d_cmd.h:63 SVGA_3D_CMD_CLEAR */
 #define SVGA_3D_CMD_SET_OTABLE_BASE 1091u           /* linux:svga3d_cmd.h:99 SVGA_3D_CMD_SET_OTABLE_BASE */
@@ -306,6 +314,16 @@ struct svga_model {
     uint32_t cmd_count[SVGA_3D_CMD_MAX];   /* executed 3D commands by id */
     uint32_t last_payload[SVGA_3D_CMD_MAX][8], last_bytes[SVGA_3D_CMD_MAX];   /* the latest of each id */
     bool line;             /* INTx asserted: irq_status & IRQMASK */
+    /* round 3: presentation. The GMRFB (SVGA_CMD_DEFINE_GMRFB) and the
+     * BLIT_GMRFB_TO_SCREEN copies into screen 0, the legacy mode
+     * (mesa:svga_reg.h "SVGA_CMD_DEFINE_SCREEN": the GFB mode registers
+     * redefine screen #0); host-to-guest SURFACE_DMA writes a pattern derived
+     * from the surface id and the destination coordinates
+     * (model_surface_pattern), so readback and present checks compare
+     * device-written bytes. */
+    struct { uint32_t gmr, offset, pitch, format; bool set; } gmrfb;
+    uint32_t blits, blit_pixels, blit_rejects, dma_readbacks;
+    bool no_screen_objects;   /* test switch: refuse screen-object commands */
     /* Optional concurrent host thread: a real SVGA host consumes the FIFO on
      * its own CPU while the guest spins (vmw_local_fifo_reserve's wrapped
      * case waits for SVGA_FIFO_STOP without a wait step). Every model entry
@@ -422,6 +440,23 @@ static bool model_guest_ptr(struct svga_model *m, uint32_t gmr, uint32_t offset,
     return true;
 }
 
+/* The byte at `offset` of a guest pointer's memory (the framebuffer, or a
+ * defined GMR's page list); NULL outside it. */
+static uint8_t *model_guest_byte(struct svga_model *m, uint32_t gmr, uint64_t offset)
+{
+    if (gmr == SVGA_GMR_FRAMEBUFFER) return offset < m->vram_bytes ? m->vram + offset : NULL;
+    if (gmr >= MODEL_GMRS || !m->gmr[gmr].live || offset >= (uint64_t)m->gmr[gmr].pages * 4096) return NULL;
+    uint64_t ppn = m->gmr[gmr].ppn[offset / 4096];
+    uint8_t *page = ppn ? model_dma_ptr(m, ppn << 12, 4096) : NULL;
+    return page ? page + offset % 4096 : NULL;
+}
+
+/* What the model "renders": byte x of row y of surface sid. */
+static uint8_t model_surface_pattern(uint32_t sid, uint32_t x, uint32_t y)
+{
+    return (uint8_t)(sid * 37u + y * 7u + x * 3u + 1u);
+}
+
 /* Effect of a 3D command the model checks; false: the host rejects it. */
 static bool model_3d(struct svga_model *m, uint32_t id, const uint32_t *b, uint32_t bytes)
 {
@@ -471,7 +506,16 @@ static bool model_3d(struct svga_model *m, uint32_t id, const uint32_t *b, uint3
         uint32_t gmr = b[0], offset = b[1], pitch = b[2];
         const uint32_t *box = b + 7;                     /* x y z w h d srcx srcy srcz */
         uint64_t span = (uint64_t)(box[7] + (box[4] ? box[4] - 1 : 0)) * pitch + (uint64_t)(box[6] + box[3]) * 4;
-        return span <= 0xffffffffu && model_guest_ptr(m, gmr, offset, (uint32_t)span);
+        if (span > 0xffffffffu || !model_guest_ptr(m, gmr, offset, (uint32_t)span)) return false;
+        if (b[6] == SVGA3D_READ_HOST_VRAM) {             /* host -> guest: the surface's pixels */
+            m->dma_readbacks++;
+            for (uint32_t y = 0; y < box[4]; y++)
+                for (uint32_t x = 0; x < box[3] * 4; x++) {
+                    uint8_t *d = model_guest_byte(m, gmr, offset + (uint64_t)(box[7] + y) * pitch + box[6] * 4u + x);
+                    if (d) *d = model_surface_pattern(b[3], box[0] * 4u + x, box[1] + y);
+                }
+        }
+        return true;
     }
     default:
         return true;
@@ -518,6 +562,47 @@ static int model_command(struct svga_model *m, const uint32_t *w, unsigned avail
         if (esz == 2) m->remaps_ppn64++; else m->remaps_ppn32++;
         model_log(m, id, gid);
         return (int)(5 + entries * esz);
+    }
+    case SVGA_CMD_DEFINE_GMRFB:                          /* mesa:svga_reg.h SVGAFifoCmdDefineGMRFB */
+        if (!(m->fifo_caps & (SVGA_FIFO_CAP_SCREEN_OBJECT | SVGA_FIFO_CAP_SCREEN_OBJECT_2)) || m->no_screen_objects)
+            return 0;
+        if (avail < 5) return -1;
+        m->gmrfb.gmr = w[1]; m->gmrfb.offset = w[2]; m->gmrfb.pitch = w[3]; m->gmrfb.format = w[4];
+        m->gmrfb.set = true;
+        model_log(m, id, w[1]);
+        return 5;
+    case SVGA_CMD_BLIT_GMRFB_TO_SCREEN: {                /* mesa:svga_reg.h SVGAFifoCmdBlitGMRFBToScreen */
+        if (!(m->fifo_caps & (SVGA_FIFO_CAP_SCREEN_OBJECT | SVGA_FIFO_CAP_SCREEN_OBJECT_2)) || m->no_screen_objects)
+            return 0;
+        if (avail < 8) return -1;
+        int32_t sx = (int32_t)w[1], sy = (int32_t)w[2], l = (int32_t)w[3], t = (int32_t)w[4];
+        int32_t r = (int32_t)w[5], btm = (int32_t)w[6];
+        uint32_t screen = w[7];
+        uint32_t bpp = m->regs[SVGA_REG_BITS_PER_PIXEL], Bpp = (bpp + 7) / 8;
+        uint32_t sw = m->regs[SVGA_REG_WIDTH], sh = m->regs[SVGA_REG_HEIGHT];
+        uint32_t spitch = m->regs[SVGA_REG_PITCHLOCK] ? m->regs[SVGA_REG_PITCHLOCK] : sw * Bpp;
+        model_log(m, id, screen);
+        /* Only screen 0 exists (the legacy mode); the GMRFB must be defined
+         * and have the screen's bits per pixel (the device's own check). */
+        if (screen != 0 || !m->gmrfb.set || (m->gmrfb.format & 0xffu) != bpp) { m->blit_rejects++; return 8; }
+        /* Clip to the screen (the device clips; nothing to do when empty). */
+        int32_t cl = l < 0 ? 0 : l, ct = t < 0 ? 0 : t;
+        int32_t cr = r > (int32_t)sw ? (int32_t)sw : r, cb = btm > (int32_t)sh ? (int32_t)sh : btm;
+        if (cr <= cl || cb <= ct) return 8;
+        int32_t srcx = sx + (cl - l), srcy = sy + (ct - t);
+        if (srcx < 0 || srcy < 0) { m->blit_rejects++; return 8; }
+        for (int32_t y = ct; y < cb; y++)
+            for (uint32_t x = 0; x < (uint32_t)(cr - cl) * Bpp; x++) {
+                uint64_t so = (uint64_t)m->gmrfb.offset + (uint64_t)(srcy + (y - ct)) * m->gmrfb.pitch +
+                              (uint64_t)srcx * Bpp + x;
+                const uint8_t *src = model_guest_byte(m, m->gmrfb.gmr, so);
+                uint64_t dof = (uint64_t)m->regs[SVGA_REG_FB_OFFSET] + (uint64_t)y * spitch + (uint64_t)cl * Bpp + x;
+                if (!src || dof >= m->vram_bytes) { m->blit_rejects++; return 8; }
+                m->vram[dof] = *src;
+            }
+        m->blits++;
+        m->blit_pixels += (uint32_t)((cr - cl) * (cb - ct));
+        return 8;
     }
     case SVGA_CMD_FENCE:
         if (avail < 2) return -1;
@@ -691,6 +776,7 @@ static bool model_reg_valid(const struct svga_model *m, uint32_t r)
     case SVGA_REG_MAX_WIDTH: case SVGA_REG_MAX_HEIGHT: case SVGA_REG_VRAM_SIZE: case SVGA_REG_FB_SIZE:
     case SVGA_REG_CAPABILITIES: case SVGA_REG_MEM_SIZE: case SVGA_REG_CONFIG_DONE: case SVGA_REG_SYNC:
     case SVGA_REG_BUSY: case SVGA_REG_MEM_REGS: case SVGA_REG_PITCHLOCK:
+    case SVGA_REG_DEPTH: case SVGA_REG_BITS_PER_PIXEL: case SVGA_REG_BYTES_PER_LINE: case SVGA_REG_FB_OFFSET:
         return true;
     case SVGA_REG_IRQMASK: return true;   /* without SVGA_CAP_IRQMASK: ignored (model_value_write) */
     case SVGA_REG_TRACES: return m->caps & SVGA_CAP_TRACES || m->profile != PROFILE_QEMU_V11;
@@ -720,6 +806,11 @@ static uint32_t model_value_read(struct svga_model *m)
         uint32_t i = m->regs[SVGA_REG_DEV_CAP];
         return i < SVGA3D_DEVCAP_MAX ? m->devcaps[i] : 0;
     }
+    case SVGA_REG_BYTES_PER_LINE:   /* mesa:svga_reg.h: PITCHLOCK when set, else the mode's packed pitch */
+        return m->regs[SVGA_REG_PITCHLOCK] ? m->regs[SVGA_REG_PITCHLOCK]
+                                           : m->regs[SVGA_REG_WIDTH] * ((m->regs[SVGA_REG_BITS_PER_PIXEL] + 7) / 8);
+    case SVGA_REG_DEPTH:
+        return m->regs[SVGA_REG_BITS_PER_PIXEL] == 32 ? 24 : m->regs[SVGA_REG_BITS_PER_PIXEL];
     default: return m->regs[r];
     }
 }
@@ -744,7 +835,8 @@ static void model_value_write(struct svga_model *m, uint32_t v)
         m->busy = true;
         return;
     case SVGA_REG_BUSY: case SVGA_REG_CAPABILITIES: case SVGA_REG_MEM_SIZE: case SVGA_REG_VRAM_SIZE:
-    case SVGA_REG_MEM_REGS: case SVGA_REG_CAP2:
+    case SVGA_REG_MEM_REGS: case SVGA_REG_CAP2: case SVGA_REG_DEPTH: case SVGA_REG_BYTES_PER_LINE:
+    case SVGA_REG_FB_OFFSET:
         model_fail(m, "write of a read-only register");
         return;
     case SVGA_REG_IRQMASK:
@@ -924,6 +1016,7 @@ static void model_init(struct svga_model *m, enum model_profile p)
     m->regs[SVGA_REG_ID] = SVGA_ID_2;
     m->regs[SVGA_REG_ENABLE] = SVGA_REG_ENABLE_ENABLE;
     m->regs[SVGA_REG_WIDTH] = 1024; m->regs[SVGA_REG_HEIGHT] = 768;
+    m->regs[SVGA_REG_BITS_PER_PIXEL] = 32; m->regs[SVGA_REG_FB_OFFSET] = 0;
     m->regs[SVGA_REG_MAX_WIDTH] = 2368; m->regs[SVGA_REG_MAX_HEIGHT] = 1770;
     m->regs[SVGA_REG_VRAM_SIZE] = m->vram_bytes; m->regs[SVGA_REG_FB_SIZE] = m->vram_bytes;
     m->regs[SVGA_REG_CAPABILITIES] = m->caps;

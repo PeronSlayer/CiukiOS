@@ -21,7 +21,10 @@ the whole vmwgfx module except the units listed in "Not compiled"
 `ttm_sys_manager.c`), the DRM GEM core (`drm_gem.c`, `drm_vma_manager.c`,
 `drm_gem_ttm_helper.c`, `drm_mm.c`), `drivers/dma-buf/dma-fence.c`,
 `dma-fence-array.c`, `dma-fence-chain.c`, `dma-resv.c` and `lib/rbtree.c`:
-54 translation units with the glue.
+54 translation units with the glue. Since round 3 those eight shared units
+(all but `drm_gem_ttm_helper.c`) are compiled from fx-gpuplat's
+`third_party/linux-drm-6.1.100` (byte-identical) and this import no longer
+holds copies (design S7).
 
 ## Not compiled (entry points refused in `vmwgfx/pending.c`)
 
@@ -62,7 +65,7 @@ against the vendored tree, applied with `patch --fuzz=0`; `build.py`
 | 9 | `vmw_device_fini`'s `while (vmw_read(vmw, SVGA_REG_BUSY) != 0);` (`:465-467`) | Bounded in the I/O service (`port.c` `ciuki_vmw_inl`): a BUSY read that stays set takes a wait step each time and, past the 10 s device-lockup limit, marks the device lost (BUSY then reads 0 so the restores run). Upstream code unchanged. |
 | 10 | `vmw_cmdbuf_remove_pool` frees the pool after a failed `vmw_cmdbuf_idle` (`vmwgfx_cmdbuf.c:1377-1393`); TTM frees GMR/MOB-bound pages at release | Before the driver's `remove`, the port waits for the device to go idle within upstream's own 10 s bound (`vmw_cmdbuf_idle`, or `vmw_fallback_wait` on FIFO hosts) and marks a device that does not as lost, so no page the device may still access returns to the owner (item 17). |
 | 11 | Legacy display unit pins its framebuffer at the start of VRAM (`vmw_bo_pin_in_start_of_vram`, `vmwgfx_bo.c:186-236`) | The owner's scanout (`vmw_port_config.scanout_bytes` at VRAM offset 0) is reserved the same way: a VRAM BO pinned at the start of VRAM after the probe, released before `remove`. |
-| 12 | Clients open `/dev/dri/card0` or `renderD128` (`drm_stub_open` → `drm_open`), issue `ioctl`s through `vmw_unlocked_ioctl` → `drm_ioctl`, `mmap` BOs (`vmw_mmap`, faults) | `vmw_port_open(master)` opens the primary minor (lease holder, master) or the render minor; `vmw_port_ioctl` runs the driver's own `unlocked_ioctl` with the kernel's copy of the argument as `drm_ioctl`'s `copy_from_user`/`copy_to_user` window and the caller's accessors for every other user pointer; `vmw_port_map` performs `vmw_bo_vm_lookup` (`vmwgfx_ttm_glue.c:31-65`) and the steps of `ttm_bo_vm_fault_reserved` (`ttm_bo_vm.c:186-289`) for the whole object and returns its pages' bus addresses, or the BO's own aperture range with `iomem` set for a VRAM-resident BO (owner's D2 policy). |
+| 12 | Clients open `/dev/dri/card0` or `renderD128` (`drm_stub_open` → `drm_open`), issue `ioctl`s through `vmw_unlocked_ioctl` → `drm_ioctl`, `mmap` BOs (`vmw_mmap`, faults) | `vmw_port_open(render)` (round 3: `linuxdrm_open`'s flag and polarity) opens the render minor when `render` is nonzero, else the primary minor; `vmw_port_ioctl` runs the driver's own `unlocked_ioctl` with the kernel's copy of the argument as `drm_ioctl`'s `copy_from_user`/`copy_to_user` window and the caller's accessors for every other user pointer; `vmw_port_map` performs `vmw_bo_vm_lookup` (`vmwgfx_ttm_glue.c:31-65`) and the steps of `ttm_bo_vm_fault_reserved` (`ttm_bo_vm.c:186-289`) for the whole object and returns its pages' bus addresses, or the BO's own aperture range with `iomem` set for a VRAM-resident BO (owner's D2 policy). |
 
 ## linuxdrm adapter (`drm_adapter.c`; replaced by fx-gpuplat's `linuxdrm` when the port binds through it)
 
@@ -74,7 +77,7 @@ to the upstream lines its comment cites (`drm_drv.c`, `drm_file.c`,
 | # | Upstream | Difference |
 | --- | --- | --- |
 | 13 | `__devm_drm_dev_alloc`/`drm_dev_init`, `drm_dev_register/unregister`, `drm_dev_enter/exit`, `drm_managed.c` | One device per boot (one display owner); primary and render minors without chrdev/sysfs registration (CiukiOS's device node is the render3d service); an anonymous inode without a mapping (client mappings are the owner's); `drm_gem_init` upstream; the devres action is the port's `ciuki_vmw_drm_release`, run after `remove`; no hot-unplug (`drm_dev_enter` checks `unplugged`). `drm_aperture_remove_conflicting_pci_framebuffers` returns 0 (the owner hands over the framebuffer), `drm_firmware_drivers_only` false, hotplug uevents dropped. |
-| 14 | `drm_open`/`drm_file_alloc`/`drm_release`/`drm_file_free`, `drm_master_open`, `drm_auth.c` | `authenticated` is true (a DRM file exists only for a client holding the render3d lease, fx-gpuplat 4.2); the master is the file opened with `master` (one shared `drm_master`, `vmw_master_set/drop` called as upstream); release order upstream's (events, GEM handles, master, `postclose`). `drm_read` refused and `drm_poll` 0: CiukiOS clients do not read DRM events from a file; the event queue itself (`drm_event_reserve_init(_locked)`, `drm_event_cancel_free`, `drm_send_event_locked`, `drm_events_release`, `drm_file.c:205-227`, `:686-845`) is upstream's copy, with the reader wake-up as a plain wake-up. |
+| 14 | `drm_open`/`drm_file_alloc`/`drm_release`/`drm_file_free`, `drm_master_open`, `drm_auth.c` | `authenticated` is true (a DRM file exists only for a client holding the render3d lease, fx-gpuplat 4.2); the master follows upstream `drm_master_open` (`drm_auth.c:333-352`; round 3): the first primary client becomes the master (one shared `drm_master`, `vmw_master_set/drop` called as upstream), later primary clients hold a reference of it, render clients none; release order upstream's (events, GEM handles, master, `postclose`). `drm_read` refused and `drm_poll` 0: CiukiOS clients do not read DRM events from a file; the event queue itself (`drm_event_reserve_init(_locked)`, `drm_event_cancel_free`, `drm_send_event_locked`, `drm_events_release`, `drm_file.c:205-227`, `:686-845`) is upstream's copy, with the reader wake-up as a plain wake-up. |
 | 15 | `drm_ioctl.c` | `drm_ioctl`, `drm_ioctl_kernel`, `drm_ioctl_permit`, `drm_ioctl_flags`, `drm_copy_field`, `drm_version` upstream; the core table is the render subset (`VERSION`, `GET_CAP`, `SET_CLIENT_CAP` refused `-EOPNOTSUPP`, `GEM_CLOSE`, `PRIME_*` refused `-EOPNOTSUPP`; other core numbers have no function: `-EINVAL`); `drm_getcap` answers the non-KMS capabilities only (no mode objects). |
 | 16 | `drm_framebuffer_lookup`, `drm_mode_object_put`, `drm_modeset_lock_all/unlock_all`, `drm_prime_remove_buf_handle`, `drm_prime_pages_to_sg`, `drm_memcpy_from_wc`, `drm_print_bits`, debug printers | No mode object exists: the lookup returns NULL (`vmw_present_ioctl`/`vmw_present_readback_ioctl` answer upstream's `-ENOENT`); the locks are bookkeeping; PRIME has no buffers; `drm_memcpy_from_wc` is the upstream non-SSE4.1 fallback (plain copy); `drm.debug` is 0 (host tests can raise it). |
 
@@ -89,7 +92,7 @@ to the upstream lines its comment cites (`drm_drv.c`, `drm_file.c`,
 | 21 | dma-buf | `dma_buf_export` `-ENOSYS`, `dma_buf_get` `-EBADF`, `dma_buf_fd` `-ENOSYS`: no file descriptors cross the DEVCTL boundary, so PRIME fails cleanly; scatter-gather tables refused. |
 | 22 | `BUG()` | Unwinds to the active seam entry point (`__builtin_setjmp` frame), marks the port lost and returns `-EIO`; never a kernel panic. `WARN*` logs and counts. |
 | 23 | Interrupts | `pci_alloc_irq_vectors` grants one legacy INTx vector (the owner's line); `request_threaded_irq` records the handler pair and asks the owner to attach the line, else the pair is polled at every wait point. |
-| 24 | Waiting | Signals never arrive (interruptible waits behave as uninterruptible); untimed `wait_event*` are bounded by the device-lockup limit; every wait ends at once on a lost device. `call_rcu`/`kfree_rcu` run at once (no reader outlives an operation). |
+| 24 | Waiting | Signals never arrive (interruptible waits behave as uninterruptible); untimed `wait_event*` are bounded by the device-lockup limit, and (round 3, decision S11.12) one that reaches it marks the device lost (`ciuki_vmw_wait_expired`): the device made no progress for 10 s of its time, the bound upstream itself applies in `vmw_cmdbuf_idle`; every wait ends at once on a lost device. `vmw_port_ioctl` answers `-EIO` on a lost device and turns a kernel-internal restart code (`-ERESTARTSYS` .. `-ERESTART_RESTARTBLOCK`) into `-EINTR`, as Linux's syscall exit does for an interrupted call (`arch/x86/kernel/signal.c` `handle_signal`); before round 3 a wedged host gave the client `-ERESTARTSYS` (512) after 10 s (host scenario `wedged-client`). `call_rcu`/`kfree_rcu` run at once (no reader outlives an operation). |
 
 ## Copied upstream code in the glue
 
@@ -99,3 +102,11 @@ to the upstream lines its comment cites (`drm_drv.c`, `drm_file.c`,
 | 26 | DRM event queue (`drm_file.c:205-227`, `:686-845`), `drm_ioctl.c` functions (item 15) | `vmwgfx/drm_adapter.c` |
 
 The round-1 copy of `vmw_cmd_describe` is gone: `vmwgfx_execbuf.c` is compiled.
+
+## Round 3 glue (fx-svga round 3, 2026-11-25)
+
+| # | Upstream | CiukiOS |
+| --- | --- | --- |
+| 27 | Buffer-object framebuffers on screen objects: `vmw_kms_sou_do_bo_dirty` (`vmwgfx_scrn.c:1211-1250`) with `do_bo_define_gmrfb` (`:950-980`), `vmw_sou_bo_clip` (`:1172-1190`), `vmw_kms_helper_validation_finish` (`vmwgfx_kms.c:2475-2499`); screen objects need `has_gmr` and `SVGA_CAP_SCREEN_OBJECT_2` (`vmw_kms_sou_init_display`, `vmwgfx_scrn.c:925-940`) | `vmw_port_present` (`device.c`, the module side of `CG_DRM_IOCTL_PRESENT`, decision S11.2): the same steps for one clip of a client's linear BO, onto screen 0 = the mode the display owner set with the legacy registers (`svga_reg.h`, `SVGA_CMD_DEFINE_SCREEN`: the GFB mode registers redefine screen #0), at the owner's position; no screen object is defined (KMS units not compiled, fx-gpuplat D3 (b)); the call waits for the fence (the device has read the BO when it returns); `-EOPNOTSUPP` without screen objects. |
+| 28 | — | Untimed waits reaching the device-lockup bound mark the device lost; restart codes never leave `vmw_port_ioctl` (item 24). |
+

@@ -38,6 +38,11 @@ class SvgaTests(unittest.TestCase):
     def test_engine(self):
         self.run_host('vmwaresvga_engine_test.c')
 
+    def test_measure(self):
+        # fx-svga round 3 (decision S11.3, measured): engine.c's device work
+        # per 2D operation, beside test_vmware_ddx.py's owner measurement.
+        self.run_host('vmwaresvga_measure_test.c')
+
     def test_registry_lifecycle(self):
         self.run_host('vmwaresvga_driver_test.c', [str(ROOT / 'src/kernel/drivers/video/registry.c')])
 
@@ -47,15 +52,20 @@ class SvgaTests(unittest.TestCase):
         spec.loader.exec_module(module)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
-        sources = [DRIVER / name for name in ('engine.c', 'driver.c', 'io.c')]
+        sources = [DRIVER / name for name in ('engine.c', 'driver.c', 'io.c', 'ddx.c')]
         sources += [ROOT / 'src/kernel/drivers/video/registry.c', ROOT / 'src/kernel/core/hardware_check.c']
         with tempfile.TemporaryDirectory(prefix='vmwaresvga-target-', dir=folder) as tmp:
             for source in sources:
                 subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
                     '-c', str(source), '-o', str(Path(tmp) / (source.stem + '.o'))], check=True)
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
-        for name in ('engine.c', 'driver.c', 'io.c'):
+        for name in ('engine.c', 'driver.c', 'io.c', 'ddx.c'):
             self.assertIn('"vmwaresvga/' + name + '"', builder)
+        # fx-svga round 3: the DDX port object and the vmwgfx port object are
+        # linked (decision S11.8), the latter with its caller (driver.c).
+        self.assertIn('objs.append(vmware_ddx_recipe["combine"]', builder)
+        self.assertIn('objs.append(vmwgfx_recipe["combine"]', builder)
+        self.assertIn('vmw_port_preflight(', (DRIVER / 'driver.c').read_text())
 
 
 if __name__ == '__main__':

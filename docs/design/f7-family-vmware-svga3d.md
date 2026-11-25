@@ -549,6 +549,10 @@ decision S11.2. The port reproduces the Linux legacy-unit sequence after
 because the VRAM manager is in use by the scanout) when the owner's
 framebuffer lives in VRAM (`vmw_port_config.scanout_in_vram`).
 
+Round 3 (S14.7): the 2D owner is the DDX; the hand-over is
+`vmsvga_ddx_lend`/`vmsvga_ddx_reclaim` (`vmwaresvga/ddx.h`), and between its
+own operations the DDX lends the FIFO to the presenter (S14.7.1).
+
 ### S4. Round 1: the vmwgfx transport port
 
 Location `src/kernel/drivers/video/vmwaresvga/vmwgfx/` (recipe `build.py`,
@@ -718,6 +722,14 @@ units, its DRM core subset (`drm_adapter.c`) and its services from the
 shared layer, and its vendored copies of the eight files go. The Gallium side
 already uses fx-gpuplat's personality (S8).
 
+Round 3 (2026-11-25, S14.3): the eight shared units are compiled from
+fx-gpuplat's `third_party/linux-drm-6.1.100` and the port's copies are
+gone; `vmw_port_open` takes `linuxdrm_open`'s `render` flag with upstream
+`drm_master_open` semantics. fx-gpuplat round 3 (TTM, DMA, IRQ; its design
+section 12) was not committed when this lane merged the integration
+(`wt/beta-img53L` at `34fe94a89`), so the service header and `drm_adapter.c`
+stay; S14.3 maps every remaining service onto its published interface.
+
 ### S8. Gallium svga + winsys (round 2: built and registered)
 
 The svga pipe driver (`libsvga`, 57 units) and the svga/drm winsys
@@ -796,7 +808,7 @@ bytes}`) on the same channel. On CiukiOS the channel is the device registry's
 `CONTROL_REF` wire (`drm_wire.c`, `sdk/mesa/device.c` buffer-object device),
 and the kernel side of MAP is `vmw_port_map` (S13.4).
 
-Presentation (interim; fx-gpuplat D3 and S11.2 open, KMS units not compiled):
+Presentation (round 2 interim; superseded by the GPU present of S14.4):
 the colour resource is read back through the driver's own transfer path
 (`texture_map(PIPE_MAP_READ)`, a `SURFACE_DMA` from the host surface into a
 guest buffer) and copied by the CPU into the `cm_display` plane,
@@ -871,9 +883,8 @@ Host evidence: `tests/host/test_vmware_ddx.py` (13 scenarios, 5845 checks
 against an independent SVGA II 2D model with 84 cited protocol numbers, in
 the 64-bit ASan/UBSan and the 32-bit soft-float build with equal
 register-sequence digests; i686 object audit); every other DDX port's tests
-still pass. Not wired into the kernel image: the owner glue
-(`vmwaresvga/ddx.c`, as `mach64/ddx.c`) and the registry nomination follow
-decision S11.3.
+still pass. Round 3 (S14.7): the owner glue `vmwaresvga/ddx.c` (as
+`mach64/ddx.c`) makes the DDX the SVGA II 2D owner, and the object is linked.
 
 ### S10. Round plan
 
@@ -886,7 +897,10 @@ decision S11.3.
    Gallium family and winsys (S8) on fx-gpuplat's libdrm personality; the
    xf86-video-vmware legacy DDX on xddx (S9); host tests of each and end to
    end (S13.8).
-3. Round 3: move onto fx-gpuplat's `linuxdrm` as its round 3 lands (TTM, DMA,
+3. Round 3 (done as far as S14 lists: the shared units and the open flag moved,
+   the DDX owner, both objects linked with the preflight, the GPU present;
+   still open: the service move after fx-gpuplat round 3 is merged, and
+   `vmw_port_create` around the DDX hand-over). Originally: move onto fx-gpuplat's `linuxdrm` as its round 3 lands (TTM, DMA,
    IRQ services; S13.6), deleting the port's `include/`, `port.c` services and
    `drm_adapter.c`; the owner integration: `vmwaresvga/ddx.c` and the registry
    nomination (S11.3), the FIFO hand-over (S3) between the DDX and
@@ -1228,3 +1242,450 @@ upstream; the port's choice-only `vmw_kms_init` cannot fail). Gaps: the
 running (that object is compiled and audited only); `vmw_port_map` of VRAM
 depends on S11.7; KMS, cursor snooping consumers and
 fence events have no CiukiOS reader yet; no owner binds the port.
+
+### S14. Round 3 (2026-11-25)
+
+Written 2026-11-25 (`date`: 04:16–05:00 CET) for the directive's Round 3.
+The lead's decisions on S11 are applied as listed in S14.2.
+
+#### S14.1 Integration
+
+`git merge --no-commit --no-ff wt/beta-img53L` (at `34fe94a89`, merge base
+`f9b6527e9`) was run in this worktree as the Round 3 section asks. Two
+conflicts, both additive, were resolved in the working tree:
+`scripts/build_kernel.py` (this lane's staged vmwgfx step and the Crystal
+audio step of `wt/audiocrystal`) and `sdk/gallium/build.py` (this lane's svga
+libraries, glue and forced include on fx-gpuplat's round-2 file). Both files
+are still marked unmerged in the index (resolving them there is a `git add`,
+which is the lead's). The merge brings fx-gpuplat round 2 (`4776170b9`: the
+`linuxdrm` layer, `third_party/linux-drm-6.1.100`), fx-relbeta, fx-tdfxold and
+the hardware ledger; it does **not** bring fx-gpuplat round 3 (TTM, the DMA
+service, IRQ/vblank, firmware): that work was uncommitted in
+`CiukiOS-wt-gpuplat` at 03:56 CET, and its interface (its design section 12)
+was read there, read-only.
+
+#### S14.2 Decisions applied
+
+| Decision (lead, 2026-11-25 03:53) | Status after round 3 |
+| --- | --- |
+| S11.1 owner DMA pages, retained on device loss | as implemented (S13.5) |
+| S11.2 GPU present through `CG_DRM_IOCTL_PRESENT` with the linear-BO path, CPU readback until it lands | implemented on both sides with host evidence (S14.4); the CiukiOS dispatcher of the request is fx-gpuplat's (its 12.9) |
+| S11.3 the DDX everywhere, measured | the DDX is the SVGA II 2D owner; measured at the protocol boundary (S14.7.5); follow-up decisions R3-1, R3-2 (S14.9) |
+| S11.5 refuse vmwgfx < 2.17 and `vmwgfx_msg.c` | unchanged (S8, S13.1) |
+| S11.7 VRAM BO client mappings map the BO's BAR1 range, revoked on every move; RAM shadow only where upstream uses system memory | already the port's behaviour (`vmw_port_map` returns the aperture range with `iomem`, TTM moves revoke through `unmap`; S13.4, host scenario `legacy-client`); the owner's page-table side is fx-gpuplat 12.9 |
+| S11.8 staged object | linked now, with its first caller (the read-only preflight, S14.7.4) |
+| S11.9 Linux P1, S11.10 DDX item 8 | listed in the PATCHES.md files (unchanged) |
+| S11.11 xddx contract lines | `docs/design/xddx.md`, section "VMware DDX" |
+| S11.12 `-EIO` for a lost port | implemented and measured (S14.5) |
+| S11.13 Mesa TGSI over-read: listed backport, no sanitizer exemption | a listed patch with no exemption; the commit the decision names is the cause, not a fix (S14.6, reported) |
+| S11.14 `have_coherent` cleared until dirty tracking | unchanged (S8) |
+| F-G1 copy the display | the family keeps its copy; the copy inside `sdk/gallium/libdrm.c` is fx-gpuplat's to make (reported to that lane) |
+
+#### S14.3 Move onto `linuxdrm` (S7)
+
+Done now, without fx-gpuplat round 3:
+
+- The eight upstream units both layers compile (`drm_mm.c`, `drm_gem.c`,
+  `drm_vma_manager.c`, `dma-fence.c`, `dma-fence-array.c`,
+  `dma-fence-chain.c`, `dma-resv.c`, `lib/rbtree.c`) are compiled from
+  `third_party/linux-drm-6.1.100` (`build.py SHARED_UNITS`); the copies in
+  `third_party/linux-vmwgfx-6.1.100` are deleted (147 files remain, hashes and
+  `UPSTREAM.json` updated). `test_vmwgfx_port.py` checks them against
+  fx-gpuplat's `SHA256SUMS`.
+- `vmw_port_open(port, pid, int render, &file)`: the polarity and meaning of
+  `linuxdrm_open`'s flag. The render minor when `render` is nonzero; the
+  primary minor otherwise, where `drm_open` runs upstream `drm_master_open`
+  (`drm_auth.c:333-352`): the first primary client becomes the master, later
+  ones hold a reference of it (round 2 had an explicit master flag). The
+  CiukiOS adapter of `linuxdrm` opens every client on the primary minor
+  (`adapter.c` `ld_open`: `linuxdrm_open(device, 0, 0, ...)`), so the
+  binding keeps that rule.
+
+Still the port's own until the move (one module is compiled against one
+service header): `include/ciuki_vmwgfx_linux.h` with its one-line headers,
+the `port.c` services and `drm_adapter.c`. Where each goes, from
+fx-gpuplat's section 12 as published in its worktree:
+
+| Port service today | linuxdrm round 3 (fx-gpuplat 12.x) |
+| --- | --- |
+| TTM units compiled by the port (10 + `drm_gem_ttm_helper.c`) | the layer's TTM units (12.2); `vmwgfx` registers `LINUXDRM_SVC_TTM` |
+| `dma_alloc_coherent`/`dma_pool`/`virt_to_page` on `vmw_port_io.dma_alloc` (S13.2, `force_coherent`) | `mem.c` (12.3) on `linuxdrm_platform.dma_alloc_run`; `dma_pool` is not in its list yet (vmwgfx's command-buffer headers need it, `vmwgfx_cmdbuf.c`): to add there |
+| `vmap` through `vmw_port_io.vmap` | `linuxdrm_platform.vmap` (12.1) |
+| `request_threaded_irq` + `vmw_port_interrupt`, polled at wait steps | `irq.c` (12.5): `linuxdrm_irq`, polled mode N9 |
+| `unmap_mapping_range` → `vmw_port_io.unmap` | `linuxdrm_platform.unmap` and the layer's fault collector (12.7) |
+| `drm_adapter.c` (DRM core subset) | the layer's upstream `drm_drv.c`, `drm_file.c`, `drm_ioctl.c`, `drm_auth.c`, `drm_managed.c` |
+| bounded untimed waits that mark the device lost (S14.5), `BUG()` per entry point | the layer's execution model (4.5); the lost-device rule of S14.5 must be kept there |
+
+One seam difference remains: `linuxdrm_ioctl` and `struct linuxdrm_user`
+carry 32-bit user addresses; `vmw_port_ioctl`/`vmw_port_user` carry 64 bits.
+The 64 bits are what the LP64 end-to-end harness needs: Mesa's winsys
+writes host pointers into the uapi records (`drm_vmw_execbuf_arg.commands`,
+`drm_vmw_surface_create_req.size_addr`), which a 32-bit address cannot
+name, and the layer refuses addresses above 4 GiB
+(`ldrm_copy_from_user`). Proposal for fx-gpuplat (decision N-S1 below):
+widen the two address fields to `uint64_t` (a CiukiOS client's address is
+zero-extended; nothing else changes), or this lane's end-to-end tier moves
+to an ILP32 build of the Gallium module (Mesa's host profile has no 32-bit
+build today).
+
+#### S14.4 GPU present (S11.2)
+
+Kernel side (`vmw_port_present`, `device.c`; seam in `vmw_port.h`): the module
+side of `CG_DRM_IOCTL_PRESENT`. The client's record names a linear colour BO
+(handle, offset, pitch, width, height, bytes per pixel: `struct
+cg_drm_present`); the destination on screen 0 comes from the kernel owner
+(the client's lease or drawable), never from the client. The steps are
+upstream's buffer-object framebuffer path on screen objects,
+`vmw_kms_sou_do_bo_dirty` (`vmwgfx_scrn.c:1211-1250`) for one clip:
+`vmw_user_bo_lookup`, a validation context with the BO
+(`vmw_validation_add_bo`/`prepare`, placing it in VRAM or a GMR),
+`SVGA_CMD_DEFINE_GMRFB` with the BO's guest pointer plus the record's offset,
+bits per pixel and colour depth as `do_bo_define_gmrfb` sets them
+(`:950-980`, depth 24 for 32 bpp), one `SVGA_CMD_BLIT_GMRFB_TO_SCREEN` to
+screen 0 (`vmw_sou_bo_clip`, `:1172-1190`), then the fence of
+`vmw_kms_helper_validation_finish` (`vmwgfx_kms.c:2475-2499`). The call waits
+for that fence: the device has read the BO when it returns (svga_reg.h:
+"guaranteed to finish reading from the GMRFB by the time any subsequent FENCE
+commands are reached"), so the client may reuse its buffer at once.
+Upstream requires `has_gmr` and `SVGA_CAP_SCREEN_OBJECT_2` for these commands
+(`vmw_kms_sou_init_display`, `vmwgfx_scrn.c:925-940`); without them the answer
+is `-EOPNOTSUPP` and nothing is sent.
+
+No screen object is defined: the KMS units stay uncompiled (fx-gpuplat D3 (b)
+for this DDX), and the mode is the display owner's, set with the legacy
+registers. svga_reg.h (Mesa 21.3.9 copy, `:1556-1566`): when the GFB mode
+registers (WIDTH, HEIGHT, PITCHLOCK, BITS_PER_PIXEL) are modified "the SVGA
+device deletes all screens other than screen #0, and redefines screen #0
+according to the specified mode", and BLIT_GMRFB_TO_SCREEN "writes to the
+screen's base layer" (`:1664`). VirtualBox implements exactly that
+(`DevVGA-SVGA-cmd.cpp` at the pinned `b6bea72`, SHA-256
+`796d641681de3f68478bcfc92bf8ba43848e528f0e2d88dff3c1303a6e366529`, kept in
+`build/downloads/svga/vbox/`: `vmsvgaR3CmdDefineGMRFB` `:8266-8279`,
+`vmsvgaR3CmdBlitGMRFBToScreen` `:8282-8355`: the GMRFB bits per pixel must
+equal the screen's, the rectangle is clipped to the screen, the pixels are
+copied into the screen's VRAM at `offVRAM` through `vmsvgaR3GmrTransfer`, and
+the screen is updated), and both VirtualBox profiles advertise
+`SVGA_FIFO_CAP_SCREEN_OBJECT_2` (`DevVGA-SVGA.cpp:8137-8143`). The checks the
+port makes before sending: the mode's bits per pixel equal the record's
+(`SVGA_REG_BITS_PER_PIXEL`), the rectangle lies inside screen 0
+(`SVGA_REG_WIDTH/HEIGHT`), the record's last byte lies inside the BO, and the
+pitch covers a row.
+
+Gallium side (`sdk/gallium/svga.c`, `svga_transfer.c`): the family reads the
+finished colour resource through the driver's transfer path as in round 2
+(`texture_map(PIPE_MAP_READ)`: `SURFACE_DMA`, `SVGA3D_READ_HOST_VRAM`, into a
+linear winsys buffer), but presents the **buffer object** the device wrote,
+not a CPU copy: `cg_svga_transfer_bo` names the transfer's `hwbuf` region
+and offset with the winsys' `vmw_gmr_bufmgr_region_ptr` (`vmw_buffer.c:281-299`;
+the region handle is the BO's GEM handle), and the family sends
+`CG_DRM_IOCTL_PRESENT` on the display's channel. The CPU copy into the
+`cm_display` plane remains only for `-ENOTTY` (the kernel has no side for the
+request yet: upstream `drm_ioctl`'s answer to a foreign ioctl type) and
+`-EOPNOTSUPP` (no screen objects, or a transfer without one buffer for the
+whole frame: the direct map of a guest-backed host without `gb_dma`, or the
+split `swbuf` path, `svga_resource_texture.c:270-330`, `:502-566`). Every
+other kernel answer is the present's result. `svga_transfer.c` includes the
+driver's private header, so it builds where the svga driver's own units do
+(its CiukiOS i686 profile is fx-gpuplat round 4, S14.9); `svga.c` keeps to
+public headers.
+
+The CiukiOS dispatcher of the request (the `CONTROL_REF` wire routing
+`CG_DRM_IOCTL_PRESENT` to the module's hook with the lease's destination,
+and the record's move into `abi.h`) is fx-gpuplat 12.9 ("MAP/UNMAP/PRESENT
+kernel side"); until it lands the kernel answers `-ENOTTY` and the CPU path
+runs, as the decision says.
+
+#### S14.5 Lost device: `-EIO`, never an endless `-EBUSY` (S11.12)
+
+Measured first (host scenario `wedged-client`, VirtualBox legacy profile,
+command buffers asynchronous, the host stops processing): the client's
+`EXECBUF`s were accepted 256 times, then the command-buffer space wait
+(`wait_event_interruptible` in `vmwgfx_cmdbuf.c:830`, untimed upstream,
+bounded by the port at 10 s of device time) ended and the ioctl returned
+`-ERESTARTSYS` (512), a kernel-internal code no Linux caller ever sees and
+which Mesa's winsys would `abort()` on. Round 3 rule: an untimed wait that
+reaches the device-lockup bound marks the device lost
+(`ciuki_vmw_wait_expired`, `port.c`; the bound is upstream's own idle bound,
+`vmw_cmdbuf_idle`), so that request and every later one answer `-EIO`;
+`vmw_port_ioctl` additionally turns any restart code
+(`-ERESTARTSYS`..`-ERESTART_RESTARTBLOCK`) into `-EINTR`, as Linux's syscall
+exit does for an interrupted call (`arch/x86/kernel/signal.c`
+`handle_signal`). After the fix the same scenario ends with `-EIO` after 256
+accepted submissions and 10 s of device time, no `-EBUSY` at all; the file
+still closes, the port reports lost and keeps its DMA memory (S13.5).
+
+#### S14.6 Mesa TGSI over-read (S11.13)
+
+The decision asked for the upstream fix "st: Fix 64-bit vertex attrib index
+for TGSI path" (staging/21.3) as a listed backport with no sanitizer
+exemption. That commit (be6d584de43966ee58bf1fcac156ebf8040081d1, Neha
+Bhende, 2021-10-14, merge request 13363; its patch read from a mirror of the
+repository because gitlab.freedesktop.org and lists.freedesktop.org refused
+automated fetches) is the one that *introduced* the copy: it adds
+`uint8_t inputMapping[VARYING_SLOT_TESS_MAX]` and
+`memcpy(inputMapping, attrToIndex, sizeof(inputMapping))` to
+`st_translate_program`, and it is already in 21.3.9. Upstream never bounded
+the copy: 21.3.9 is the last 21.3 release and Mesa 22.2 removed the
+GLSL-to-TGSI path (GLSL always goes to NIR, TGSI drivers use `nir_to_tgsi`).
+Round 3 also found that the vertex caller over-reads too
+(`input_to_index[VERT_ATTRIB_MAX]`, 32 bytes, `st_program.c:626`), not only
+the fragment caller (`inputMapping[VARYING_SLOT_MAX]`, 64 bytes, `:1058`).
+Applied, within the decision's intent (a listed change in the shared tree, no
+exemption): `sdk/gallium/patches/0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch`
+copies only the caller's entries (`VERT_ATTRIB_MAX` for vertex programs,
+`VARYING_SLOT_MAX` for fragment programs, the whole array otherwise), so every
+index a program reads keeps its value. `sdk/gallium/build.py` applies it with
+`patch --fuzz=0` to `build/external/mesa-21.3.9-ciuki/` (the vendored file
+stays byte-identical) for every tier and profile (`PATCHES`); the
+`UNIT_SANITIZE` entry of round 2 is gone. The deviation from the decision's
+wording is reported to the lead.
+
+#### S14.7 DDX owner and the staged object (S11.3, S11.8)
+
+xf86-video-vmware 13.4.0's legacy path is the 2D owner of SVGA II
+(15ad:0405) in the kernel, as mach64 and tdfx run their DDX:
+`vmwaresvga/ddx.c`/`ddx.h` map the CiukiOS display events onto the port's
+upstream entry points, `vmwaresvga/driver.c` is reworked around it (the
+registry nomination stays `vmwaresvga_driver`), and `scripts/build_kernel.py`
+links the DDX object (`vmwaresvga_ddxport.o`) and the vmwgfx object
+(`vmwgfx_port.o`, no longer "staged"). The vmwgfx object's first caller is the
+owner's read-only `vmw_port_preflight` at its first start; nothing calls
+`vmw_port_create` at boot. The FIFO hand-over of S3 exists
+(`vmsvga_ddx_lend`/`vmsvga_ddx_reclaim`); the create/destroy around it comes
+with the kernel's DMA, IRQ and client-mapping services (the linuxdrm
+platform, next round). The f7-31 backend keeps working: its transport
+(`engine.c`) shares the FIFO with the DDX and re-bases its ring after every
+DDX window.
+
+##### S14.7.1 Why the FIFO is lent to the presenter between DDX operations
+
+Upstream, the legacy DDX keeps the FIFO enabled for the whole server run (`VMWAREInitFIFO` in
+ScreenInit/EnterVT) and reports every drawn rectangle through ShadowFB's callbacks
+(`VMWAREPreDirtyBBUpdate`/`VMWAREPostDirtyBBUpdate` → `SVGA_CMD_UPDATE`, `vmware.c:1159-1219`,
+registered with `ShadowFBInit2` at `:1487-1488`), because with the FIFO enabled the host no longer traces
+the framebuffer (`svga_reg.h:1059-1063`; stock QEMU v11 updates the screen from `SVGA_CMD_UPDATE` only
+while `config` is set, `vmware_vga.c:1138-1157`).
+
+The CiukiOS presenter draws by CPU from many paths (`drivers/fbdev.c`: presents, fills, console, native
+rows, flips) and has no ShadowFB role. It never reports rectangles to the accelerator: `accel_ops` has
+no damage hook, only `sync()`/`cpu_ready()` before CPU writes. The owner therefore keeps the device in
+the state the presenter has always relied on with SVGA II: the FIFO disabled, so the device presents
+CPU writes by framebuffer traces. `engine.c` did the same with its own FIFO
+("Implementation decisions" of `docs/design/vmware-svga.md`).
+
+The DDX enables the FIFO only for its own operations ("FIFO windows"):
+- open: `vmware_port_fifo_reclaim`, which is VMWAREEnterVT's FIFO step, `VMWAREInitFIFO`;
+- the driver's own code runs;
+- close: `vmware_port_fifo_release`, which proves the drain (`vmwareWaitForFB` and
+  `NEXT_CMD == STOP`) and then calls `VMWAREStopFIFO`.
+
+This changes only *when* the FIFO is enabled. No upstream byte changes. It is decision R3-1 (S14.9).
+
+##### S14.7.2 Event mapping (the `ddx.h` header comment has the table)
+
+| CiukiOS event | DDX entry point(s) | Device effect |
+| --- | --- | --- |
+| driver start | `vmware_port_attach` at the firmware's geometry: PreInit + ScreenInit, or EnterVT of the screen left before. The frame is kept (PATCHES.md item 6). Then `vmware_port_fifo_release`. | Mode registers rewritten with the same values, one full `SVGA_CMD_UPDATE`, FIFO drained and disabled. |
+| presenter CPU drawing | none | Traced by the device. |
+| fill / copy | none: 13.4.0's legacy path has no 2D acceleration (XAA was dropped). Capability bit 0 is never advertised, so fbdev's software renderer draws. | Traced CPU writes. |
+| cursor image | FIFO window: `vmware_port_cursor_colors`, then `vmware_port_cursor_image` (vmwareSetCursorColors/vmwareLoadCursorImage → `RedefineCursor`, `vmwarecurs.c:31-109`). The 32×32 CiukiOS cursor is converted to the X 64×64 source/mask bitmaps; the XOR pixels are the native pixel values. | `SVGA_CMD_DEFINE_CURSOR`, 64×64 at the screen's depth. |
+| cursor position / visibility | `vmware_port_cursor_move` / `_show`. These are register writes only (`vmwarecurs.c:194-262`), allowed while the FIFO is lent (PATCHES.md item 11, new). A hidden cursor only remembers its position, because `vmwareSetCursorPosition` also shows. | `SVGA_REG_CURSOR_ID/X/Y/ON` |
+| damage / full update | FIFO window: `vmware_port_damage_begin/_end` or `vmware_port_update_all`. | `SVGA_CMD_UPDATE` |
+| DPMS | none: the legacy path registers no DPMS function; the firmware's DPMS serves. | none |
+| stop (mode change, DOS entry, quarantine) | `vmware_port_fifo_reclaim` + `vmware_port_leave`: `VMWARELeaveVT` → `VMWARERestore`, which restores the SVGA and VGA registers PreInit saved and stops the FIFO as the firmware had it. The port stays open; the next start is EnterVT. | Firmware registers back. |
+| 3D owner (S3) | `vmsvga_ddx_lend`: cursor hidden, the FIFO already drained and disabled, every DDX call answers `-EBUSY`. `vmsvga_ddx_reclaim`: `VMWAREInitFIFO`, cursor redefined, `update_all`, lent to the presenter again. | as listed |
+
+Owner glue (`driver.c`):
+- claims: the SVGA I/O BAR (16 ports), the FIFO BAR range, and the VGA colour (3C0h–3DFh) and
+  monochrome (3B0h–3BBh) register files that vgaHW uses. Never 3BCh (LPT1).
+- services: `sv_map` returns the claimed FIFO mapping (`VMWAREInitFIFO`) and the presenter's mapping of
+  the frame (`VMWAREMapMem`; an attached screen never writes it). It refuses the A0000h window:
+  `vgaHWSaveFonts` maps it before it checks for a graphics mode, then saves nothing
+  (`third_party/xorg-server-headers/src/vgaHW.c:922-934`); on refusal it logs and returns.
+- port I/O: through `io.c` (`vmsvga_io_in8/out8/in32/out32`) after an ownership check.
+- X server records: a 256 KiB arena of NORMAL pages, as in mach64/tdfx. Peak measured at 77 128 bytes.
+
+##### S14.7.3 Two synchronous FIFO users: the DDX and the f7-31 transport
+
+The f7-31 backend (`vmwaresvga3d*.c`) stays the production 3D path until the complete stack is admitted
+(S10). Its transport, `engine.c` (`vmsvga_engine_submit3d`), assumes it owns the ring.
+
+- After every DDX window, `ddx.fifo_returned` calls the new `vmsvga_engine_rebase` (`engine.c:179`). It
+  requires CONFIG_DONE 0, BUSY 0 and `NEXT_CMD == STOP`, then rewrites MIN/MAX/NEXT_CMD/STOP as
+  `vmsvga_engine_init` does, with CPU safety withdrawn around the stores. Otherwise it quarantines the
+  engine (`foreign_fifo`), so 3D is refused.
+- The engine no longer owns the cursor (`engine.cursor = false`).
+- Its RECT_FILL/RECT_COPY are no longer the 2D path. They serve only the transport's self-test
+  (`engine_probe`, the 3D owner's D-F2 check after its batches) and the activation probe.
+- The engine is initialised only where it qualified before (RECT_FILL + RECT_COPY, a disabled idle
+  FIFO). On VirtualBox, which has no RECT_FILL (`DevVGA-SVGA.cpp:8077-8091`), the transport stays off
+  and 3D stays refused, as before. The difference is that VirtualBox now has a 2D owner (the DDX); before
+  this round, the whole driver refused there with `native_fill_unavailable`.
+- A 3D fault charged to the transport (`render3d_fault`) quarantines the owner as before, and recovery is
+  unchanged (`accel_recovery_allowed`).
+
+Activation probe (`driver.c:413`, presenter held, under `fbdev_accel_probe`):
+1. Read back that the device shows the presenter's frame with the FIFO lent: CONFIG_DONE 0, ENABLE 1,
+   WIDTH, HEIGHT, BITS_PER_PIXEL, BYTES_PER_LINE, FB_OFFSET 0.
+2. Run one DDX FIFO window (an empty cursor defined, hidden).
+3. Where the transport qualified, run its RECT_FILL/COPY comparison on the re-based ring.
+
+The stop authority is `runtime_stop` (`driver.c:289`), in this order: the 3D owner, the transport drain,
+the DDX stop (LeaveVT), then the leases.
+
+##### S14.7.4 The linked vmwgfx object and its preflight
+
+`scripts/build_kernel.py` now appends both objects to the link:
+- `vmwaresvga_ddxport.o`: the DDX recipe's units under the prefix `vmwareddx_`;
+- `vmwgfx_port.o`: the `staged` suffix is dropped.
+
+`vmwaresvga/ddx.c` joins the direct unit list.
+
+`driver.c:236` `vmwgfx_preflight` runs once per boot, at the first start. The FIFO mapping exists then,
+before the DDX touches the device. It passes a kernel `vmw_port_io` from `io.c`
+(`vmsvga_vmwgfx_io`: kmalloc/kfree, counted inl/outl bounded to the claimed 16 ports, ns clock,
+`hw_delay_us`, klog) and logs:
+
+`[vmwaresvga] vmwgfx preflight result=%d refusal=%s id=… caps=… caps2=… fifo_caps=… pitchlock=… svga3d=… gb=… cmdbuf=… hwversion=… reads=%u selects=%u writes=%u refused=%u`
+
+On the stock QEMU v11 profile, that line reads `result=-38 refusal=no_pitchlock … reads=2 selects=2
+writes=0`.
+
+Object sizes (kernel flags, `llvm-size`):
+
+| Object | text | data | bss | Undefined |
+| --- | --- | --- | --- | --- |
+| `vmwgfx_port.o` | 238 383 | 260 | 1 620 | `memcpy memset strlen __stack_chk_fail __stack_chk_guard` |
+| `vmwaresvga_ddxport.o` | 104 537 | 1 676 | 216 | the above plus `memmove __divdi3 __udivdi3` |
+
+The kernel defines every undefined symbol: `src/kernel/lib/string.c`, `divdi3.c` and `stackprot.c`.
+
+The image grows by about 336 KiB of text. Whether that fits under the boot-map guard
+(`check_boot_memory`: at least 2 MiB of headroom below 16 MiB) is shown only by the lead's canonical
+build. This fork did not run `scripts/build_kernel.py`.
+
+##### S14.7.5 Measurement (decision S11.3)
+
+Method: the device work of each owner operation, counted at the protocol boundary.
+- DDX owner: the real port against `tests/host/vmware_ddx_model.h`, from its event trace.
+  `test_vmware_ddx.py test_owner_glue`, run as `vmware_owner_test --measure`.
+- `engine.c`: the fixture model `tests/host/vmwaresvga_fixture.h`, with a counting register reader.
+  `test_vmwaresvga.py test_measure`.
+
+On a hypervisor every register access is two port I/Os (index, then value), each a VM exit. FIFO words
+are guest memory stores that the host parses. CPU bytes are guest stores into the frame; with traces,
+the host scans the dirty pages. Models, not hypervisor timings.
+
+| Operation | engine.c (native, RECT_* packets) | DDX owner (VirtualBox profile; QEMU v11 equal or one fewer access) |
+| --- | --- | --- |
+| fill of any size | 9 register accesses (18 port I/O), 7 FIFO stores (6 words + NEXT_CMD), 1 BUSY poll, **0 CPU bytes**; the host fills | **0 device accesses**; the presenter writes w·h·bpp/8 bytes (64×64×32: 16 384; 1024×768×32: 3 145 728), traced |
+| copy of any size | 9 register accesses, 8 FIFO stores, 1 BUSY poll, 0 CPU bytes | 0 device accesses; CPU reads and writes of the rectangle (software copy), traced |
+| full-frame present (CPU) | 3 145 728 CPU bytes (1024×768×32), traced | the same |
+| cursor image | 32×32: 11 register accesses (22 port I/O), 1 065 FIFO stores, 1 BUSY poll | 64×64 at screen depth in one FIFO window: 32 port I/O (16 index, 9 write, 7 read), 4 BUSY polls; 2 definitions when the colours change (8 464 FIFO words; xf86's order is SetCursorColors then LoadCursorImage), 1 definition otherwise (4 232 words) |
+| cursor move (visible) | 4 register accesses (8 port I/O: 2 writes + 2 read-backs) | 8 port I/O (4 index, 4 write) |
+| cursor show | 2 register accesses (4 port I/O) | 8 port I/O |
+| damage update | n/a (traced) | one FIFO window: 18–19 port I/O, 2 BUSY polls, 5 FIFO words |
+| driver start | engine init: register checks, ring set-up | attach + lend: 88 port I/O (43 index, 17 write, 28 read), 1 full update; EnterVT later: 52 port I/O |
+| stop | drain, FIFO disable | reclaim + LeaveVT: 45 port I/O |
+
+Reading of the numbers:
+- With the DDX everywhere, small fills and copies cost the guest less device work (none at all), and
+  large ones cost CPU stores into the frame that the host used to perform itself (RECT_FILL/RECT_COPY).
+  On QEMU, a full-screen 32-bit fill moves 3 MiB through the guest CPU and the dirty log, where
+  `engine.c` sent 6 words.
+- Cursor moves cost the same.
+- Cursor definitions cost about 4–8 times the FIFO words (64×64 instead of 32×32), at pointer-shape
+  changes only.
+
+No timing on real hypervisors was taken: the lead's QEMU smoke and the testers' VirtualBox and VMware
+sessions give that.
+
+#### S14.8 Host evidence (round 3)
+
+- `tests/host/test_vmwgfx_port.py` (ASan+UBSan+LSan, `--ubsan`, `--m32`): 21
+  scenarios, new `present` (a VRAM-resident BO, a GMR-bound BO of 300 pages
+  and an offset sub-rectangle shown at owner positions, screen bytes equal
+  the client's, 7 refusals that send nothing, `-EOPNOTSUPP` without screen
+  objects) and `wedged-client` (S14.5); `verifier` extended with the
+  `drm_master_open` rule; import hashes now 147 Linux files plus the 8 shared
+  units in fx-gpuplat's tree; 189 model constants against their header lines.
+- The model (`vmwgfx_svga_model.h`) gained screen 0 (`BITS_PER_PIXEL`,
+  `DEPTH`, `BYTES_PER_LINE`, `FB_OFFSET`), `DEFINE_GMRFB` and
+  `BLIT_GMRFB_TO_SCREEN` with VirtualBox's semantics, and writes a pattern
+  derived from the surface id on every host-to-guest `SURFACE_DMA`, so the
+  read-back and presented bytes are device-written bytes.
+- `tests/host/test_gallium_svga_e2e.py`: 4 scenarios, every part sanitized
+  and **no sanitizer exemption** in the Gallium module: `vgpu10` and
+  `legacy` present through the kernel (one `BLIT_GMRFB_TO_SCREEN` each,
+  4096 pixels on screen 0 equal to the device-written read-back buffer and to
+  the surface pattern, the client plane untouched); `vgpu10-readback` and
+  `legacy-readback` answer `-ENOTTY` and the CPU fallback fills the plane
+  with the same bytes.
+- `tests/host/test_gallium_svga.py`, `test_gallium_core.py` (both tiers)
+  with the patched unit; fx-gpuplat's `test_linuxdrm.py` on the merged tree.
+- DDX owner (S14.7): `tests/host/test_vmware_ddx.py` (7 tests, new
+  `test_owner_glue`: 348 checks of `vmwaresvga/driver.c` + `ddx.c` against the
+  2D model on the VirtualBox and QEMU v11 profiles, refusals, wedged device;
+  equal register-sequence digests in the 64-bit sanitizer and 32-bit
+  soft-float builds), `test_vmwaresvga.py` (5 tests, new `test_measure`, the
+  rewritten lifecycle test with the preflight record and the transport
+  re-base), `test_vmwaresvga3d.py` and `test_vmwaresvga3d_h1.py` (the f7-31
+  backend on the shared transport), `test_native_layout_inventory.py`.
+
+#### S14.9 Findings and gaps
+
+- `svga_transfer.c` does not compile with `ciuki-cc` (CiukiOS i686 sysroot):
+  the driver's private header pulls `util/u_thread.h`, which needs `SIGSYS`,
+  `pthread_barrier_t` and an operating-system choice for
+  `pthread_setname_np` (`u_thread.h:115`, `:150`, `:287`). The svga driver's
+  own units need the same (they include the same header); it belongs to the
+  CiukiOS profile of the Gallium module (fx-gpuplat round 4).
+- The GPU present path needs screen objects; a host with only the legacy
+  display unit keeps the CPU path (upstream has no device-side copy from a
+  BO to the legacy framebuffer: its legacy unit scans out of the BO itself).
+- The present waits for its fence (synchronous); a later round can return
+  the fence instead, as upstream's KMS callers do, once the CiukiOS
+  presenter can carry it.
+- Decision N-S1 (fx-gpuplat): widen `linuxdrm_user`/`linuxdrm_ioctl`
+  addresses to 64 bits, or an ILP32 end-to-end tier (S14.3).
+- fx-gpuplat round 3 (`fe637d3ad`) reached `wt/beta-img53L` (`356343f42`)
+  after this round's merge started (`34fe94a89`); the move of S14.3 needs
+  this merge committed and the integration merged again. The newer
+  integration commits and this round's lane files overlap in three files
+  only, all with additive changes on both sides: `scripts/build_kernel.py`,
+  `scripts/test/host_kernel_tests.sh`, `docs/design/xddx.md`.
+- `tests/host/test_display_driver_model.py` fails on the merged tree only
+  because of fx-gpuplat's `linuxdrm/*.c` (in no build step of
+  `scripts/build_kernel.py`, and `linuxdrm/device.c` does not preprocess with
+  the test's direct-driver flags); without `linuxdrm` the graph check finds
+  nothing missing, and `vmwaresvga/ddx.c` plus the four `vmwgfx/` glue units
+  are accounted for. The integration needs a build step or an exemption for
+  `linuxdrm` (it links with the first module that binds through it).
+
+Owner-integration findings and decisions (S14.7):
+
+- **R3-1** The CiukiOS presenter draws by CPU from many paths and has no
+  ShadowFB role (`accel_ops` has no damage hook), so the DDX lends the FIFO
+  to the presenter between its own operations and the device presents CPU
+  writes by traces, the state `engine.c` relied on. The alternative is a
+  presenter damage hook in `drivers/fbdev.c` (about 28 write paths), after
+  which the DDX keeps the FIFO enabled as upstream does and presents with
+  `SVGA_CMD_UPDATE`.
+- **R3-2** Measured (S14.7.5): with the DDX everywhere, large fills and
+  copies become guest CPU writes on hosts that offer `RECT_FILL/RECT_COPY`
+  (QEMU, VMware); confirm, or keep `engine.c`'s RECT_* where offered (a non-DDX
+  2D path, which rule 3 excludes).
+- **R3-3** The display-engine report reads "software renderer, pending" for an
+  owner with only the cursor (`registry.c display_driver_info`): wording.
+- **R3-4** The DDX's attach needs at least its default mode
+  (`vmware.c:630-643`, `VMW_MIN_INITIAL_*`, 800×600): a smaller firmware
+  desktop gets no owner (software renderer, no 3D), where `engine.c` accepted
+  any size.
+- VirtualBox now gets a 2D owner (the DDX), not 3D: the f7-31 transport still
+  requires `RECT_FILL`, which VirtualBox does not offer.
+- After a reclaim whose `VMWAREInitFIFO` wait times out, upstream still
+  enables the FIFO; the port keeps the fault latched and the owner is
+  quarantined for the boot (bounded, no panic; host scenario "wedged device").
+- The two linked objects add about 336 KiB of text; the boot-map headroom
+  (`check_boot_memory`) is shown only by the canonical build.
+

@@ -256,8 +256,13 @@ int vmware_port_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg)
     int e = xddx_cursor_colors(p, bg, fg); /* vmwareSetCursorColors redefines the cursor */
     return e ? e : outcome(p);
 }
-int vmware_port_cursor_move(struct xddx *p, int x, int y) { return fifo_lent ? -EBUSY_ : xddx_cursor_move(p, x, y); }
-int vmware_port_cursor_show(struct xddx *p, bool show) { return fifo_lent ? -EBUSY_ : xddx_cursor_show(p, show); }
+/* PATCHES.md item 11: position and visibility are register writes only
+ * (vmwareSetCursorPosition -> vmwareShowCursor/vmwareHideCursor ->
+ * vmwareWriteCursorRegs, vmwarecurs.c:194-262: SVGA_REG_CURSOR_ID/X/Y/ON),
+ * so they stay available while the FIFO is lent; the caller that lent it
+ * decides whether the cursor is still its own. */
+int vmware_port_cursor_move(struct xddx *p, int x, int y) { return xddx_cursor_move(p, x, y); }
+int vmware_port_cursor_show(struct xddx *p, bool show) { return xddx_cursor_show(p, show); }
 int vmware_port_dpms(struct xddx *p, int mode) { return fifo_lent ? -EBUSY_ : xddx_dpms(p, mode); }
 int vmware_port_blank(struct xddx *p, bool blank) { return fifo_lent ? -EBUSY_ : xddx_blank(p, blank); }
 int vmware_port_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb)

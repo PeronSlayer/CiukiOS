@@ -10,8 +10,14 @@ Round 1 delivered: this contract; the audit of the existing DRM layer; the
 Mesa 21.3.9 (MG21) Gallium core imported byte for byte with hashes and
 notices; a host build of that core with the CiukiOS frontend, the software
 winsys and softpipe behind the existing private `cm_*` boundary; host tests.
-Kernel services described below are **specified, not implemented** yet
-(rounds 2–3).
+
+Round 2 (2026-11-25, section 11) delivered the shared Linux v6.1.100 layer
+`src/kernel/drivers/video/linuxdrm` (DRM core, `drm_file`, ioctl dispatch,
+GEM, `drm_vma_manager`, `drm_mm`, idr/xarray, locks, waits, fences, the
+CiukiOS adapter `linuxdrm_ciuki_driver`), `scripts/linuxdrm_combine.py`,
+the libdrm personality and `sdk/mesa/device.c` in the Gallium module, and
+their host tests. TTM, DMA, AGP, IRQ/vblank, firmware and the kernel side
+of buffer-object mappings are round 3.
 
 ## 1. Sources
 
@@ -171,17 +177,48 @@ exported; the duplicated `combine()` becomes one helper,
 `scripts/linuxdrm_combine.py`, in round 2). It registers:
 
 ```c
-/* src/kernel/drivers/video/linuxdrm/linuxdrm.h (round 2) */
+/* src/kernel/drivers/video/linuxdrm/linuxdrm.h (round 2, implemented) */
 struct linuxdrm_module {
     const char *name;                       /* "radeon", "nouveau", "vmwgfx", "i915" */
     uint32_t family;                        /* ciuki_drm_info.driver, CG_FAMILY_* */
     const struct drm_driver_linux *driver;  /* the module's own struct drm_driver (6.1.100) */
     const char *const *firmware;            /* names the module requests, for the image manifest */
     uint32_t services;                      /* LINUXDRM_SVC_* bits it needs: TTM, AGP, IRQ, VBLANK, KMS */
+    int (*probe)(struct linuxdrm_device *, const struct linuxdrm_owner *);  /* NULL: generic */
+    void (*remove)(struct linuxdrm_device *);
 };
-int linuxdrm_bind(const struct linuxdrm_module *, struct render3d_service *, const struct linuxdrm_owner *);
+int linuxdrm_init(const struct linuxdrm_platform *);
+int linuxdrm_bind(const struct linuxdrm_module *, const struct linuxdrm_owner *, struct linuxdrm_device **);
+int linuxdrm_unbind(struct linuxdrm_device *);
+int linuxdrm_open(struct linuxdrm_device *, uint32_t pid, int render, struct linuxdrm_file **);
+int linuxdrm_close(struct linuxdrm_file *);
+int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                   uint32_t argument_address, const struct linuxdrm_user *);
+uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32_t argument_bytes);
+int linuxdrm_poll(struct linuxdrm_device *);
+/* src/kernel/drivers/video/linuxdrm/adapter.h: the CiukiOS side */
 extern const struct drm_driver linuxdrm_ciuki_driver; /* the one V/drm/drm.h adapter */
+int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *); /* service, device, layout, present hooks */
 ```
+
+**Amendment (round 2).** The round-1 sketch passed the render3d service to
+`linuxdrm_bind`. The layer is freestanding Linux-side code and never sees a
+CiukiOS framework type, so the service moved to the adapter's owner record
+(`linuxdrm_ciuki_register`: service, bound device, the owner's
+`ciuki_drm_info` layout and optional present hooks); `linuxdrm_bind` returns
+the device. The `struct linuxdrm_module` fields of round 1 keep their order;
+`probe`/`remove` are appended (the module's own probe glue, which runs the
+upstream `devm_drm_dev_alloc`/`drm_dev_register` unchanged). No lane calls
+`linuxdrm_bind` yet (checked in the r300, svga, nv30 and i915 worktrees on
+2026-11-25: svga and i915 mirror `linuxdrm_open/close/ioctl`, which are
+unchanged). The platform record (`struct linuxdrm_platform`: allocation,
+clock, delay, wait step, log, DMA page, client-mapping revoke) and the owner
+record (`struct linuxdrm_owner`: PCI identity, BARs and their mappings, IRQ
+line, the 3D VRAM range, RAM budget; `size` first, later rounds append)
+are in `linuxdrm.h`. A bind that names a service the layer does not provide
+yet (`LINUXDRM_SVC_TTM`, `AGP`, `IRQ`, `VBLANK`, `KMS`, `FIRMWARE` in round
+2) fails with `-EOPNOTSUPP` and a record, never a partial bind; a DRI1
+(`DRIVER_LEGACY`) driver is refused.
 
 `struct drm_driver_linux` is upstream's `struct drm_driver` renamed by the
 shared headers (CiukiOS already owns the name `drm_driver` in `V/drm/drm.h`).
@@ -211,6 +248,17 @@ ioctls provided: `VERSION`, `GET_CAP`, `SET_CLIENT_CAP`, `GEM_CLOSE`,
 `PRIME_*` (refused, `-EOPNOTSUPP`), `SYNCOBJ_*` (when 4.5 provides it),
 `MODE_*` (only as decision D3 allows). The private CiukiOS commands of the
 classic ports keep their numbers; new modules add none.
+
+Round 2 behaviour (host-tested): `DRM_ROOT_ONLY` ioctls answer `-EACCES`
+(no client is `capable(CAP_SYS_ADMIN)`); a hole in the core table and an
+unknown driver index `-EINVAL`; a foreign ioctl type `-ENOTTY`; `GET_CAP`
+reports 0 for `DRM_CAP_PRIME`, `DRM_CAP_SYNCOBJ` and
+`DRM_CAP_SYNCOBJ_TIMELINE` (the one change to a core ioctl's answer: the
+features are refused); `GEM_FLINK`/`GEM_OPEN` `-EOPNOTSUPP` with nothing
+copied back. The argument the transport copied must be exactly
+`_IOC_SIZE(cmd)` bytes; upstream `drm_ioctl` then zero-extends or truncates
+against the command table and its `copy_to_user` of the reply lands in the
+transport's copy (`linuxdrm_ioctl_out`), also after a handler error.
 
 ### 4.3 GEM objects and client mappings
 
@@ -243,6 +291,15 @@ Linux's `mmap` of a BO is provided (decision D2). Proposed rule:
   (nouveau pre-NV50 pushbufs, i915 gen2/gen3 batches) are a per-lane
   security decision (D5), not a property this layer can supply.
 
+The map request itself is a private ioctl of type `'C'` (`CG_DRM_IOCTL_MAP`
+/ `UNMAP`, records of `sdk/gallium/cg_drm.h`, as the fx-nv30 lane proposed
+them) on the same CONTROL_REF wire. Its kernel side (offset lookup with
+`drm_vma_offset_lookup_locked` and `drm_vma_node_is_allowed`, the object's
+pages, the client mapping and its revoke through `linuxdrm_platform.unmap`)
+needs the page service and lands in round 3, when the three records move
+into `abi.h`; until then the request reaches upstream `drm_ioctl`, which
+answers a foreign type with `-ENOTTY`.
+
 ### 4.4 TTM
 
 Upstream `drivers/gpu/drm/ttm/*.c` 6.1.100, compiled once. CiukiOS supplies
@@ -268,6 +325,20 @@ and fails the request with `-EBUSY`/`-ETIMEDOUT`. No new panic path:
 upstream `BUG_ON`/`WARN_ON` map to quarantine plus a record. RCU (used by
 `dma_fence_get_rcu`) is provided as the single-CPU kernel's trivial grace
 period, documented as such.
+
+Execution model as implemented (`include/ciuki_linuxdrm.h`, `port.c`): one
+layer operation at a time, entered through a `linuxdrm_*` seam function
+that establishes the unwind frame; locks are ownership checks (a
+self-deadlock is `BUG()`; ww_mutex is wait-die); `schedule_timeout` ends
+when `jiffies` (HZ 1000) has advanced by the timeout, so a wait of n
+jiffies lasts more than n-1 and at most n of them, as
+`kernel/time/timer.c`; the owner's step runs at every wait point; timers
+and work items run at wait points without a held lock and when the
+outermost operation leaves; `irq_work` runs as soon as the thread holds no
+lock, where `kernel/irq_work.c`'s self-interrupt would be taken (at once,
+or at the `spin_unlock_irqrestore` of the fence lock a callback queued it
+under; `dma-fence-chain.c` depends on it); RCU callbacks run at the end of
+the outermost operation or in `synchronize_rcu`.
 
 ### 4.6 DMA, GART and AGP
 
@@ -347,6 +418,23 @@ modules call is compiled from upstream once: `lib/idr.c`, `lib/xarray.c`,
 `drm_gem.c`, `drm_vma_manager.c`, `ttm/*.c`, `dma-buf/dma-fence.c`,
 `dma-resv.c`. Round 2 ports Linux 6.1's KUnit tests for these
 (`drivers/gpu/drm/tests/drm_mm_test.c` and friends) as host tests.
+
+Round 2 as built: `third_party/linux-drm-6.1.100` holds the 95 upstream
+files (archive SHA-256 as kernel.org publishes it, per-file hashes,
+notices, `PATCHES.md`: no byte changed); `linuxdrm/include/` 114 `linux/`
+and 12 `asm/` one-line headers onto `ciuki_linuxdrm.h`, `generated/autoconf.h`
+and the no-op dma_fence tracepoints; the compiled upstream units are
+`drm_drv.c drm_file.c drm_ioctl.c drm_auth.c drm_gem.c drm_vma_manager.c
+drm_mm.c drm_managed.c drm_print.c dma-fence.c dma-fence-array.c
+dma-fence-chain.c dma-fence-unwrap.c dma-resv.c idr.c radix-tree.c
+xarray.c rbtree.c` (`interval_tree.c` is not needed: `drm_mm` uses the
+`interval_tree_generic.h` template). `scripts/linuxdrm_combine.py` is the
+one object linker: `combine()` (the five per-port copies' behaviour),
+`combine_library()` (the layer: the `linuxdrm_*` seam keeps its names,
+every Linux name moves into the `linuxdrm__` namespace) and
+`combine_module()` (a whole module's references renamed the same way; a
+module that defines a layer name is refused). The existing ports keep
+their own `combine()` until their lanes move (section 2.4).
 
 ## 6. Ownership, quarantine and failure
 
@@ -428,6 +516,20 @@ library. Interface:
   correct while one module serves a process, which the rule above
   guarantees.
 
+Round 2 as built: the module compiles `sdk/mesa/device.c` unchanged in
+behaviour for the classic families and exports its `cm_device_*`
+functions (the 17 of `sdk/mesa/device.h`) beside the 11 `cm_*` ones,
+because `opengl32` opens devices through them; its device registry and the
+families' staging buffer stay local. The module's `cm_drivers[]`
+(`sdk/gallium/drm_wire.c`) lists the four reserved hardware families with
+one shared wire: CONTROL_REF, `resource` the unchanged Linux request,
+a `ciuki_drm_ioctl_ref` naming the caller's argument; a lane adds only its
+`cg_family`. `struct cm_driver` gains `buffer_objects` (appended; zero for
+every classic family): such a family's kernel layout reports no card heap,
+texture heap, AGP heap or aperture, and the device keeps no RAM images and
+no upload/span path (a DRI1 device of 1024x768 would otherwise commit about
+15 MiB of images that a GEM driver never uses).
+
 ### 7.3 Frontend and family seam
 
 `sdk/gallium/frontend.c` implements `cm_*` on the st_api like the upstream
@@ -484,6 +586,31 @@ These libraries are compiled from that release unchanged on top of the
 personality's `drmIoctl`. Fake fds stay `0x4300 + n` and name only
 registered CiukiOS devices. `mmap` of a BO goes through the 4.3 rule.
 
+**Amendment (round 2).** Fake descriptors cannot serve the Gallium winsys:
+the radeon, nouveau and svga winsys `dup()` the descriptor, `fstat()` it
+and `close()` their duplicate (`radeon_drm_winsys.c:832-848`,
+`nouveau_drm_winsys.c:52-75`, `vmw_screen.c:138-153`), and key their
+screen tables by `st_dev`/`st_ino`/`st_rdev` (`util/u_hash_table.c:57-90`).
+The personality (`sdk/gallium/libdrm.c`, `cg_drm.h`) therefore hands out
+real descriptors: `cg_drm_open(display)` opens a file whose identity names
+the display (host: `memfd_create`; CiukiOS native: `/dev/dri/card0`, one
+display owner per boot; PE profile: round 4), and every duplicate names
+the same display. The classic module keeps `0x4300 + n`
+(`sdk/mesa/dri_platform.c`). Implemented, with libdrm 2.4.110 `xf86drm.c`
+semantics: `drmIoctl` (bounded EINTR/EAGAIN restart),
+`drmCommand{None,Read,Write,WriteRead}`, `drmGetVersion`/`drmFreeVersion`,
+`drmGetCap`, `drmSetClientCap`, `drmPrime{HandleToFD,FDToHandle}`
+(forwarded; the kernel refuses), `drmCloseBufferHandle`, `drmOpen`
+(finds nothing: devices are opened only through the GL front end),
+`drmClose`, `drmMsg`; the set is what the four winsys and libdrm_radeon,
+libdrm_nouveau and libdrm_intel 2.4.110 call (grep of those sources,
+2026-11-25). `cg_drm_mmap`/`cg_drm_munmap` replace mmap/munmap in the
+upstream units that map buffer objects (`sdk/gallium/drm_platform.h`, a
+forced include each lane lists in its PATCHES.md): a DRM descriptor's map
+is a `CG_DRM_IOCTL_MAP` request (4.3), every other mapping the C
+library's. `CG_DRM_IOCTL_PRESENT` (show a linear colour BO, 4.8) is
+reserved with it. Syncobj stays out (no module needs it yet).
+
 ### 7.5 Software rendering, JIT and executable memory
 
 - softpipe is the MG21 software driver used here: deterministic,
@@ -522,7 +649,8 @@ registered CiukiOS devices. `mmap` of a BO goes through the 4.3 rule.
 | Piece | Host | QEMU device | Real board / tester log |
 | --- | --- | --- | --- |
 | MG21 core + frontend + softpipe (round 1) | **done**: vendored hashes, generator equality with meson, exports, rendering cases, ASan/UBSan/LSan | not applicable until the CiukiOS profile exists | not applicable (software) |
-| Shared Linux service layer (round 2) | Linux 6.1 KUnit tests ported (drm_mm, GEM handles, ioctl dispatch copy rules, fences) | boot smoke: classic ports unchanged | — |
+| Shared Linux service layer (round 2) | **done**: upstream KUnit `drm_mm_test.c` (19/19), `lib/test_xarray.c`, dma-buf selftests unchanged (5 kthread subtests not run); seam, files, ioctl permissions and copy rules, GEM, fences, BUG and hung-wait paths; adapter behind `V/drm/drm.c`; i686 kernel object; ASan/UBSan/LSan and UBSan tiers | boot smoke: classic ports unchanged (the layer is not linked into the kernel until round 3) | — |
+| libdrm personality + `device.c` in the module (round 2) | **done**: `-m32` end to end (libdrm → device.c → CONTROL_REF → drm.c → adapter → layer → upstream `drm_ioctl` → test module); module exports; classic `device.c` path (tdfx host test) | after the i686/PE profile (round 4) | — |
 | TTM/AGP/DMA/IRQ/firmware (round 3) | fixtures as above; AGP against the existing agpgart fixture | `vmware-svga` (refusal without SVGA3D), `ati-vga rv100` 2D only | AGP/IRQ need boards |
 | R300/NV30/SVGA/i915 lanes | winsys + module through mocks (packet verifiers replayed, as the classic ports do) | VMware SVGA3D needs a real VMware/eligible host; QEMU has no R300/NV30/i915 3D | one board per family generation + tester logs |
 
@@ -547,6 +675,37 @@ registered CiukiOS devices. `mmap` of a BO goes through the 4.3 rule.
   together with NV30/NV40 (one nouveau kernel module per boot).
 - **D8 firmware path** in the image (4.9 proposal).
 
+Lead decisions on D1–D8 (2026-11-25 01:29, directive round 2): D1 separate
+PE DLL per nominated family; D2 client mapping of GTT/system BO pages; D3
+per family following the chosen DDX release (KMS module as mode provider
+for xf86-video-intel 2.21.15 and nouveau 1.0.1, KMS objects never committed
+for ati 6.14.6 UMS and vmware 13.4.0 where UMS works); D4 softpipe joins
+the existing software provider (the faster fixed-function provider stays
+the default; softpipe serves GL beyond it, selectable), llvmpipe excluded;
+D5 a CiukiOS command verifier built from the upstream command definitions
+where upstream has none; D6 executable memory W^X (write, then execute,
+never both), generic path when unavailable; D7 NV04–NV2x stay on the v3.3
+port, NV30/NV40 on 6.1.100, one nouveau module per boot; D8 accepted.
+
+Round 2 asks the lead to confirm:
+
+- **N1** the `linuxdrm_bind`/`linuxdrm_ciuki_register` split of 4.1
+  (interface amendment; no lane calls `linuxdrm_bind` yet).
+- **N2** real descriptors instead of `0x4300 + n` in the Gallium module
+  (7.4 amendment), adopting fx-nv30's descriptor model and its three
+  private requests; nv30's `sdk/gallium/nouveau/{cg_drm.h,drm.c}` are then
+  superseded by `sdk/gallium/{cg_drm.h,libdrm.c}` (same names and records).
+- **N3** the MAP/UNMAP/PRESENT records move into `abi.h` with their kernel
+  side in round 3 (until then `-ENOTTY`).
+- **N4** the five dma-buf selftests that race kernel threads stay "not run"
+  on the single-threaded layer (the alternative is cooperative kernel
+  threads in the layer).
+- **N5** global GEM names: this layer refuses `GEM_FLINK`/`GEM_OPEN`
+  (section 3); fx-i915's interim DRM core
+  (`src/kernel/drivers/video/intel2d/i915/drm.c` in its worktree) accepts a
+  name that is opened only in the file that made it. One rule is needed
+  before i915 moves onto the layer.
+
 ## 10. Round plan of this lane
 
 1. Round 1 (this): contract, audit, MG21 core import and host build, softpipe
@@ -560,3 +719,23 @@ registered CiukiOS devices. `mmap` of a BO goes through the 4.3 rule.
    radeon) consumes them in its own lane.
 4. Round 4: ciuki-i686 and PE profiles of the Gallium core, `opengl32`
    module selection, size/memory measurements on the baseline.
+
+Round 3 also carries the kernel side of `CG_DRM_IOCTL_MAP/UNMAP/PRESENT`
+(with the page service and `abi.h` records), the layer's kernel link
+(`scripts/build_kernel.py`, with the first module that consumes it) and the
+dma-buf/TTM upstream units it needs; round 4 the personality's descriptors
+in the PE profile.
+
+## 11. Round 2 record
+
+Files: `src/kernel/drivers/video/linuxdrm/` (`linuxdrm.h` seam, `port.c`
+/`port.h` services, `device.c` seam and registration, `excluded.c`
+refusals, `adapter.c`/`adapter.h`, `build.py`, `include/`),
+`scripts/linuxdrm_combine.py`, `third_party/linux-drm-6.1.100/`,
+`sdk/gallium/{cg_drm.h,libdrm.c,drm_wire.c,drm_platform.h}`,
+`sdk/gallium/build.py` (glue list, exports), `sdk/mesa/{driver.h,device.c}`
+(`buffer_objects`), `tests/host/test_linuxdrm.py` with
+`linuxdrm_test.c`, `linuxdrm_adapter_test.c`, `linuxdrm/` (test driver,
+runner, KUnit subset), `gallium_libdrm_{test,kernel,device}.c`,
+`tests/host/test_gallium_core.py` (exports). Verification:
+`build/codex/gpuplat-report.md`, round 2 section.

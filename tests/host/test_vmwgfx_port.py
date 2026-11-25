@@ -34,7 +34,9 @@ MESA_SVGA = ('src/gallium/drivers/svga/', 'src/gallium/winsys/svga/')
 SCENARIOS = ('qemu', 'no3d', 'old3d', 'vbox', 'vbox-async', 'cberror', 'fifo-reserve', 'fifo-bounce',
              'fifo-noirq', 'gb', 'irq-attached', 'nodma', 'loadfail', 'wedged', 'bug',
              # round 2: clients through the module's ioctl table, TTM/GMR/MOB, resources, verifier
-             'gb-client', 'legacy-client', 'verifier', 'client-exit')
+             'gb-client', 'legacy-client', 'verifier', 'client-exit',
+             # round 3: the module side of CG_DRM_IOCTL_PRESENT (decision S11.2)
+             'present', 'wedged-client')
 HEADERS = {'mesa': ROOT / 'third_party/mesa-21.3.9/src/gallium/drivers/svga/include',
            'linux': ROOT / 'third_party/linux-vmwgfx-6.1.100/drivers/gpu/drm/vmwgfx/device_include'}
 
@@ -61,6 +63,17 @@ def check_hashes():
                    if p.is_file() and not str(p.relative_to(base)).startswith('ciuki/')} - meta
         assert present == listed, f'{rel}: unlisted {sorted(present - listed)[:5]} missing {sorted(listed - present)[:5]}'
         print(f'{rel}: {len(rows)} files match their recorded upstream hashes PASS', flush=True)
+    # Round 3 (design S7): the units shared with fx-gpuplat's linuxdrm layer
+    # come from its import, which records their upstream hashes.
+    recipe = load('vmw_port', PORT / 'build.py')
+    drm = recipe.LINUXDRM
+    drm_sums = {name.strip(): digest for digest, name in
+                (l.split(None, 1) for l in (drm / 'SHA256SUMS').read_text().splitlines() if l.strip())}
+    for rel in recipe.SHARED_UNITS:
+        assert not (ROOT / IMPORTS[0] / rel).exists(), f'{rel} still duplicated in {IMPORTS[0]}'
+        assert hashlib.sha256((drm / rel).read_bytes()).hexdigest() == drm_sums[rel], rel
+    print(f'{drm.relative_to(ROOT)}: the {len(recipe.SHARED_UNITS)} shared units match its recorded upstream hashes PASS',
+          flush=True)
     import json
     upstream = json.loads((MESA / 'UPSTREAM.json').read_text())
     assert upstream['archive_sha256'] == '91fe6f20339884e37a7c47bfba42fb1cd397512c9ed5ad423de369f047cd8b5c'

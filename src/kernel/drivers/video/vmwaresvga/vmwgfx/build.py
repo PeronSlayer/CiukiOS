@@ -18,9 +18,12 @@ adapter"), pending.c the refusals of the units not compiled, device.c the
 seam (vmw_port.h). Everything is linked into one relocatable object that
 exports only vmw_port_*.
 
-The object is not wired into scripts/build_kernel.py yet: no display owner
-binds it (design S3); tests/host/test_vmwgfx_port.py compiles it with the
-kernel flags and checks its exports."""
+Round 3: scripts/build_kernel.py links the object into the kernel with its
+first caller, the SVGA II owner's read-only vmw_port_preflight at start
+(vmwaresvga/driver.c, design S14.7); nothing calls vmw_port_create at boot
+yet (the DMA, IRQ and client-mapping services come with fx-gpuplat's
+linuxdrm platform). tests/host/test_vmwgfx_port.py compiles it with the
+kernel flags and checks its exports and undefined symbols."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 
@@ -47,6 +50,15 @@ CORE_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/gpu/drm/drm_gem.c", "drivers/
               "drivers/gpu/drm/drm_gem_ttm_helper.c", "drivers/dma-buf/dma-fence.c",
               "drivers/dma-buf/dma-fence-array.c", "drivers/dma-buf/dma-fence-chain.c",
               "drivers/dma-buf/dma-resv.c", "lib/rbtree.c")
+# Round 3 (design S7): the upstream units the port shares with fx-gpuplat's
+# linuxdrm layer are compiled from its tree (third_party/linux-drm-6.1.100,
+# the same Linux 6.1.100 bytes); this import no longer carries copies. They
+# are still compiled against this port's service header until the port binds
+# through linuxdrm (fx-gpuplat round 3: TTM, DMA, IRQ).
+LINUXDRM = ROOT / "third_party/linux-drm-6.1.100"
+SHARED_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/gpu/drm/drm_gem.c", "drivers/gpu/drm/drm_vma_manager.c",
+                "drivers/dma-buf/dma-fence.c", "drivers/dma-buf/dma-fence-array.c",
+                "drivers/dma-buf/dma-fence-chain.c", "drivers/dma-buf/dma-resv.c", "lib/rbtree.c")
 GLUE = ("port.c", "drm_adapter.c", "pending.c", "device.c")
 EXPORTS = ("vmw_port_*",)
 
@@ -83,7 +95,7 @@ def patched(rel):
 def upstream():
     rels = ([f"drivers/gpu/drm/vmwgfx/{n}" for n in VMWGFX_UNITS] + [f"drivers/gpu/drm/ttm/{n}" for n in TTM_UNITS]
             + list(CORE_UNITS))
-    return [patched(r) if r in PATCHES else LINUX / r for r in rels]
+    return [patched(r) if r in PATCHES else (LINUXDRM if r in SHARED_UNITS else LINUX) / r for r in rels]
 
 
 def sources():

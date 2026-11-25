@@ -25,7 +25,14 @@
  *
  * The model does not rasterize: rendering is checked as the verified
  * command streams the device received (ids, payloads, MOB/page checks),
- * never as pixels it did not compute. One scenario per invocation. */
+ * never as pixels it did not compute. A host-to-guest SURFACE_DMA writes a
+ * pattern derived from the surface id (model_surface_pattern), so the
+ * presented bytes are device-written bytes. Round 3: CG_DRM_IOCTL_PRESENT
+ * goes to vmw_port_present with the owner's placement (PRESENT_X,
+ * PRESENT_Y) on screen 0 (the GPU present, decision S11.2); the
+ * "-readback" scenarios answer it -ENOTTY as a kernel without the request's
+ * side does, so the family's CPU readback runs. One scenario per
+ * invocation. */
 #define _GNU_SOURCE
 #include "vmwgfx_svga_model.h"
 #include "vmw_port.h"
@@ -208,9 +215,28 @@ static unsigned nreq, execbufs, execbuf_fail;
 #define DRM_COMMAND_BASE_ 0x40u   /* include/uapi/drm/drm.h:1127 DRM_COMMAND_BASE */
 #define DRM_VMW_EXECBUF_ 12u      /* include/uapi/drm/vmwgfx_drm.h:57 DRM_VMW_EXECBUF */
 
+/* Round 3: the kernel side of CG_DRM_IOCTL_PRESENT, or -ENOTTY. */
+static bool kernel_present;
+enum { PRESENT_X = 32, PRESENT_Y = 16 };
+static unsigned presents_asked, presents_done;
+static struct cg_drm_present last_present;
+
 static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
 {
     (void)opaque;
+    if (request == CG_DRM_IOCTL_PRESENT) {
+        const struct cg_drm_present *pr = argument;
+        CHECK_EQ(bytes, sizeof(*pr));
+        presents_asked++;
+        last_present = *pr;
+        if (!kernel_present || !file) return -ENOTTY;   /* drm_ioctl: a foreign ioctl type */
+        struct vmw_port_present vp = {pr->handle, pr->offset, pr->pitch, pr->width, pr->height, pr->cpp,
+                                      PRESENT_X, PRESENT_Y};
+        int r = vmw_port_present(file, &vp);
+        if (r) fprintf(stderr, "e2e: PRESENT -> %d (port log: %s)\n", r, last_log);
+        else presents_done++;
+        return r;
+    }
     if (request == CG_DRM_IOCTL_UNMAP) {
         struct cg_drm_unmap *u = argument;
         CHECK_EQ(bytes, sizeof(*u));
@@ -244,7 +270,7 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
         return 0;
     }
     if (!file) {
-        int e = vmw_port_open(port, (uint32_t)getpid(), false, &file);
+        int e = vmw_port_open(port, (uint32_t)getpid(), 1, &file);
         if (e) return e;
     }
     uint8_t k[4096];
@@ -417,8 +443,9 @@ static void counts(const char *when)
 
 static float f32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
 
-static void scenario(enum model_profile profile, const char *name)
+static void scenario(enum model_profile profile, const char *name, bool gpu_present)
 {
+    kernel_present = gpu_present;
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_segv;
@@ -519,38 +546,55 @@ static void scenario(enum model_profile profile, const char *name)
         CHECK(M.cmd_count[SVGA_3D_CMD_DRAW_PRIMITIVES] >= 1);
         CHECK(M.cmd_count[SVGA_3D_CMD_SURFACE_DMA] >= 1);
     }
-    /* The plane holds what the readback transferred: the model keeps no
-     * pixel content of its own, so the colour surface's backing pages hold
-     * the bytes they were created with; the guards are intact. */
-    for (size_t i = 0; i < FRONT; i++) CHECK(plane[i] == 0xA5);
-    bool written = true;
-    for (unsigned y = 0; y < H; y++) {
-        for (unsigned x = W * 4; x < PITCH; x++) CHECK(plane[FRONT + (size_t)y * PITCH + x] == 0xA5);
-        for (unsigned x = 0; x < W * 4; x++) if (plane[FRONT + (size_t)y * PITCH + x] == 0xA5) written = false;
-    }
-    CHECK(written);
-    /* Every presented byte is a byte of the readback's guest buffer: the
-     * last SURFACE_DMA names it (SVGAGuestPtr gmrId, offset; pitch) and the
-     * present copied rows from that buffer's CPU mapping (svga.c present). */
+    /* Every presented byte is a byte the device wrote: the last
+     * SURFACE_DMA (SVGA3D_READ_HOST_VRAM) names the guest buffer (SVGAGuestPtr
+     * gmrId, offset; pitch) the model filled with the surface's pattern. */
+    const uint32_t *dmap = M.last_payload[SVGA_3D_CMD_SURFACE_DMA];
+    CHECK_EQ(dmap[6], SVGA3D_READ_HOST_VRAM);
+    uint32_t dgmr = dmap[0], doff = dmap[1], dpitch = dmap[2], dsid = dmap[3];
+    CHECK(dpitch >= W * 4);
+    CHECK(M.dma_readbacks >= 1);
     unsigned compared = 0;
-    {
-        const uint32_t *dmap = M.last_payload[SVGA_3D_CMD_SURFACE_DMA];
-        uint32_t gmr = dmap[0], off = dmap[1], pitch = dmap[2];
-        CHECK(pitch >= W * 4);
-        for (unsigned y = 0; y < H; y++) {
-            for (unsigned x = 0; x < W * 4; x += 4) {
-                uint64_t at = (uint64_t)off + (uint64_t)y * pitch + x;
-                const uint8_t *g;
-                if (gmr == SVGA_GMR_FRAMEBUFFER) g = M.vram + at;
-                else {
-                    CHECK(gmr < MODEL_GMRS && M.gmr[gmr].live && at / 4096 < M.gmr[gmr].pages);
-                    g = model_dma_ptr(&M, (M.gmr[gmr].ppn[at / 4096] << 12) + at % 4096, 4);
-                    CHECK(g);
-                }
-                CHECK(!memcmp(g, plane + FRONT + (size_t)y * PITCH + x, 4));
-                compared++;
+    for (unsigned y = 0; y < H; y++) {
+        for (unsigned x = 0; x < W * 4; x += 4) {
+            uint64_t at = (uint64_t)doff + (uint64_t)y * dpitch + x;
+            const uint8_t *g;
+            if (dgmr == SVGA_GMR_FRAMEBUFFER) g = M.vram + at;
+            else {
+                CHECK(dgmr < MODEL_GMRS && M.gmr[dgmr].live && at / 4096 < M.gmr[dgmr].pages);
+                g = model_dma_ptr(&M, (M.gmr[dgmr].ppn[at / 4096] << 12) + at % 4096, 4);
+                CHECK(g);
             }
+            for (unsigned b = 0; b < 4; b++) CHECK_EQ(g[b], model_surface_pattern(dsid, x + b, y));
+            const uint8_t *shown = gpu_present ? M.vram + (uint64_t)(PRESENT_Y + y) * 4096u + (uint64_t)PRESENT_X * 4u + x
+                                               : plane + FRONT + (size_t)y * PITCH + x;
+            CHECK(!memcmp(g, shown, 4));
+            compared++;
         }
+    }
+    CHECK(presents_asked >= 1);
+    CHECK_EQ(last_present.width, W);
+    CHECK_EQ(last_present.height, H);
+    CHECK_EQ(last_present.cpp, 4);
+    CHECK_EQ(last_present.pitch, dpitch);
+    if (gpu_present) {
+        /* The device copied the frame (DEFINE_GMRFB + BLIT_GMRFB_TO_SCREEN
+         * into screen 0 at the owner's place); the CPU wrote nothing into
+         * the client's plane. */
+        CHECK_EQ(presents_done, presents_asked);
+        CHECK(M.blits >= presents_done);
+        CHECK_EQ(M.blit_rejects, 0);
+        CHECK_EQ(M.gmrfb.pitch, dpitch);
+        for (size_t i = 0; i < plane_bytes; i++) CHECK(plane[i] == 0xA5);
+        CHECK_EQ(M.vram[(uint64_t)PRESENT_Y * 4096u + (uint64_t)(PRESENT_X - 1) * 4u], 0);   /* left of the rect */
+    } else {
+        /* -ENOTTY: the CPU copied the mapped buffer into the plane; the
+         * guards around the plane are intact; the device blitted nothing. */
+        CHECK_EQ(presents_done, 0);
+        CHECK_EQ(M.blits, 0);
+        for (size_t i = 0; i < FRONT; i++) CHECK(plane[i] == 0xA5);
+        for (unsigned y = 0; y < H; y++)
+            for (unsigned x = W * 4; x < PITCH; x++) CHECK(plane[FRONT + (size_t)y * PITCH + x] == 0xA5);
     }
     unsigned frame_reqs = nreq - create_reqs;
     if (getenv("E2E_REQUESTS")) {
@@ -613,10 +657,12 @@ static void scenario(enum model_profile profile, const char *name)
            "and context, %u for clear+triangle+swap (%u EXECBUF, all verified), %u client maps (largest %u pages, "
            "%u from VRAM, %u unmapped by the winsys), %u revocations and %u re-faults, %u MOBs live at the frame "
            "(%u MOB defines, %u guest "
-           "pages checked by the device), %u port refusals, %u port ioctls; presented %u pixels equal to the "
-           "readback DMA's guest buffer; teardown: no mapping, MOB, GMR, heap block or DMA page left\n",
+           "pages checked by the device), %u port refusals, %u port ioctls; %u presents (%s): %u pixels on %s equal "
+           "to the device-written readback buffer; teardown: no mapping, MOB, GMR, heap block or DMA page left\n",
            name, renderer, create_reqs, frame_reqs, execbufs, maps, max_pages_mapped, iomem_maps, unmaps, revocations,
-           refaults, mobs_peak, mob_defines, checked, pending, ioctls, compared);
+           refaults, mobs_peak, mob_defines, checked, pending, ioctls, presents_asked,
+           gpu_present ? "GPU: BLIT_GMRFB_TO_SCREEN" : "kernel -ENOTTY, CPU readback", compared,
+           gpu_present ? "screen 0" : "the client plane");
     munmap(M.vram, M.vram_bytes);
     M.vram = NULL;
     close(vram_fd);
@@ -627,11 +673,13 @@ static void scenario(enum model_profile profile, const char *name)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: %s vgpu10|legacy\n", argv[0]); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: %s vgpu10|legacy|vgpu10-readback|legacy-readback\n", argv[0]); return 2; }
     verbose = getenv("E2E_VERBOSE") != NULL;
     if (getenv("E2E_DRM_DEBUG")) vmw_port_test_debug(1);
-    if (!strcmp(argv[1], "vgpu10")) scenario(PROFILE_VBOX_VGPU10, "vgpu10");
-    else if (!strcmp(argv[1], "legacy")) scenario(PROFILE_VBOX_LEGACY, "legacy");
+    if (!strcmp(argv[1], "vgpu10")) scenario(PROFILE_VBOX_VGPU10, "vgpu10", true);
+    else if (!strcmp(argv[1], "legacy")) scenario(PROFILE_VBOX_LEGACY, "legacy", true);
+    else if (!strcmp(argv[1], "vgpu10-readback")) scenario(PROFILE_VBOX_VGPU10, "vgpu10-readback", false);
+    else if (!strcmp(argv[1], "legacy-readback")) scenario(PROFILE_VBOX_LEGACY, "legacy-readback", false);
     else { fprintf(stderr, "unknown scenario %s\n", argv[1]); return 2; }
     model_free(&M);
     return 0;

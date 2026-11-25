@@ -206,6 +206,8 @@ typedef long off_t;
 #define ECANCELED 125
 #define ERESTARTSYS 512
 #define ERESTARTNOINTR 513
+#define ERESTARTNOHAND 514         /* include/linux/errno.h */
+#define ERESTART_RESTARTBLOCK 516  /* include/linux/errno.h */
 #define ENOTSUPP 524
 #define MAX_ERRNO 4095
 #define IS_ERR_VALUE(x) unlikely((unsigned long)(void *)(x) >= (unsigned long)-MAX_ERRNO)
@@ -872,11 +874,18 @@ bool ciuki_vmw_is_lost(void);
 #define wait_event_lock_irq_timeout(q, cond, l, t) wait_event_timeout(q, cond, t)
 #define wait_event_interruptible_lock_irq_timeout(q, cond, l, t) wait_event_timeout(q, cond, t)
 /* Untimed waits: Linux sleeps forever; here they are bounded by the port's
- * device-lockup limit (ciuki_vmw_wait_limit, port.c) and a lost device
- * marks the port faulted instead of hanging the caller. */
+ * device-lockup limit (ciuki_vmw_wait_limit, port.c). A wait that reaches
+ * the bound means the device made no progress for that long: the port
+ * marks it lost (ciuki_vmw_wait_expired; round 3, decision S11.12) instead
+ * of hanging the caller, so every later request answers -EIO. */
 long ciuki_vmw_wait_limit(void);
-#define wait_event(q, cond) ((void)wait_event_timeout(q, cond, ciuki_vmw_wait_limit()))
-#define wait_event_interruptible(q, cond) (wait_event_timeout(q, cond, ciuki_vmw_wait_limit()) ? 0 : -ERESTARTSYS)
+void ciuki_vmw_wait_expired(void);
+#define __ciuki_vmw_wait_untimed(cond) ({ \
+    long _u = __ciuki_vmw_wait_event((cond), ciuki_vmw_wait_limit()); \
+    if (!_u) ciuki_vmw_wait_expired(); \
+    _u; })
+#define wait_event(q, cond) ((void)(q), (void)__ciuki_vmw_wait_untimed(cond))
+#define wait_event_interruptible(q, cond) ((void)(q), __ciuki_vmw_wait_untimed(cond) ? 0 : -ERESTARTSYS)
 #define wait_event_killable(q, cond) wait_event_interruptible(q, cond)
 #define wait_event_lock_irq(q, cond, l) wait_event(q, cond)
 struct completion { unsigned int done; struct wait_queue_head wait; };

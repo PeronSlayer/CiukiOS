@@ -586,7 +586,16 @@ static void test_refusals(void)
     CHECK_EQ(dev.width, 1024); CHECK_EQ(dev.enable, 1); /* the mode stays */
     CHECK_EQ(vmware_port_fifo_release(port), 0); /* no-op */
     CHECK_EQ(vmware_port_damage_end(port, 0, 0, 1, 1), -EBUSY);
-    CHECK_EQ(vmware_port_cursor_show(port, true), -EBUSY);
+    /* PATCHES.md item 11: position and visibility are cursor registers
+     * only, also while lent; the FIFO stays disabled and untouched. */
+    unsigned commands = dev.commands;
+    CHECK_EQ(vmware_port_cursor_move(port, 40, 30), 0);
+    CHECK_EQ(vmware_port_cursor_show(port, true), 0);
+    CHECK_EQ(dev.cursor_on, 1); CHECK_EQ(dev.cursor_x, 40); CHECK_EQ(dev.cursor_y, 30);
+    CHECK_EQ(vmware_port_cursor_show(port, false), 0);
+    CHECK_EQ(dev.cursor_on, 0);
+    CHECK_EQ(dev.config_done, 0); CHECK_EQ(dev.commands, commands);
+    CHECK_EQ(vmware_port_cursor_image(port, cur_src, cur_mask, 0, 0), -EBUSY); /* a FIFO command */
     CHECK_EQ(vmware_port_leave(port), -EBUSY);
     CHECK(info().fifo_releases >= 1);
     digest("release");

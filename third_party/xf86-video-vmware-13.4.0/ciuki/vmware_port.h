@@ -123,6 +123,8 @@ int vmware_port_cursor_image(struct xddx *, const uint8_t source[64 * 8], const 
 int vmware_port_cursor_argb(struct xddx *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
                             const uint32_t *argb);
 int vmware_port_cursor_colors(struct xddx *, uint32_t bg, uint32_t fg);
+/* Position and visibility: cursor registers only (vmwarecurs.c:194-262), so
+ * also while the FIFO is lent (PATCHES.md item 11). */
 int vmware_port_cursor_move(struct xddx *, int x, int y);
 int vmware_port_cursor_show(struct xddx *, bool);
 /* The legacy path registers no DPMS function (no xf86DPMSInit in vmware.c):

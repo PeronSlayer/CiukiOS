@@ -46,6 +46,7 @@ struct vmw_port {
      * FIFO-create failure, design S6 finding 3). */
     uint32_t saved_enable, saved_config_done, saved_traces;
     bool saved_traces_valid;
+    uint32_t presents;   /* round 3: vmw_port_present calls that showed a frame */
 };
 
 /* One DRM file of a client (Linux: the struct file of an open of
@@ -55,7 +56,7 @@ struct vmw_port_file {
     struct inode inode;
     struct file filp;
     uint32_t pid;
-    bool master;
+    bool render;
 };
 
 /* An upstream BUG() inside an entry point unwinds here (port.c). */
@@ -332,7 +333,7 @@ int vmw_port_destroy(struct vmw_port *port)
 
 /* ---- clients ----------------------------------------------------------------- */
 
-int vmw_port_open(struct vmw_port *port, uint32_t pid, bool master, struct vmw_port_file **out)
+int vmw_port_open(struct vmw_port *port, uint32_t pid, int render, struct vmw_port_file **out)
 {
     if (!port || !out) return -EINVAL;
     *out = NULL;
@@ -346,13 +347,15 @@ int vmw_port_open(struct vmw_port *port, uint32_t pid, bool master, struct vmw_p
         else {
             f->port = port;
             f->pid = pid;
-            f->master = master;
-            /* The primary minor for the lease holder (master), the render
-             * minor otherwise (DRM_RENDER_ALLOW ioctls only). */
-            f->inode.i_private = master || !drm->render ? drm->primary : drm->render;
+            f->render = render != 0;
+            /* linuxdrm_open: the render minor when render is nonzero and
+             * the driver has one (DRM_RENDER_ALLOW ioctls only), else the
+             * primary minor, where drm_open's drm_master_open makes the
+             * first client the master (drm_adapter.c). */
+            f->inode.i_private = render && drm->render ? drm->render : drm->primary;
             f->filp.f_inode = &f->inode;
             f->filp.f_op = drm->driver->fops;
-            f->filp.f_flags = master ? CIUKI_VMW_OPEN_MASTER : 0;
+            f->filp.f_flags = 0;
             e = drm->driver->fops->open(&f->inode, &f->filp);
             if (e) { kfree(f); f = NULL; }
         }
@@ -398,6 +401,14 @@ int vmw_port_ioctl(struct vmw_port_file *f, uint32_t cmd, void *argument, uint32
         p->arg = NULL;
         p->arg_bytes = 0;
         port_settle(port);
+        /* Linux never returns the kernel-internal restart codes to a
+         * caller: the syscall exit turns them into -EINTR (or restarts the
+         * call) when a signal interrupted the wait (arch/x86/kernel/signal.c
+         * handle_signal). A CiukiOS client has no signal here; such an
+         * answer can only come from a bounded wait, which marks the device
+         * lost (S11.12), so a lost device answers -EIO and anything else
+         * -EINTR. */
+        if (r <= -ERESTARTSYS && r >= -ERESTART_RESTARTBLOCK) r = -EINTR;
         if (p->lost) r = -EIO;
     }
     ciuki_vmw_leave();
@@ -460,6 +471,113 @@ int vmw_port_map(struct vmw_port_file *f, uint64_t offset, uint64_t *bus, uint32
     if (bo) ttm_bo_put(bo);
     port_settle(port);
     if (!e && port->p.lost) e = -EIO;
+    ciuki_vmw_leave();
+    return e;
+}
+
+/* ---- presentation (round 3) ---------------------------------------------------
+ * The module side of CG_DRM_IOCTL_PRESENT (fx-gpuplat 4.8, decision S11.2):
+ * the steps of vmw_kms_sou_do_bo_dirty (vmwgfx_scrn.c:1211-1250) for one
+ * clip of a buffer-object framebuffer: the object is validated into a GMR or
+ * VRAM (vmw_validation_add_bo/prepare, as upstream, :1225-1231), the GMRFB is
+ * defined on it (do_bo_define_gmrfb, :950-980: bits per pixel from the
+ * format, colour depth 24 for 32-bit), one BLIT_GMRFB_TO_SCREEN writes the
+ * rectangle into screen 0 (vmw_sou_bo_clip, :1172-1190), and the commands are
+ * fenced with the object (vmw_kms_helper_validation_finish,
+ * vmwgfx_kms.c:2475-2499). Screen objects are what upstream requires for
+ * these commands (vmw_kms_sou_init_display, vmwgfx_scrn.c:925-940: has_gmr
+ * and SVGA_CAP_SCREEN_OBJECT_2); without them the answer is -EOPNOTSUPP and
+ * the caller keeps its CPU path. Screen 0 is the mode the display owner set
+ * through the legacy registers: svga_reg.h ("SVGA_CMD_DEFINE_SCREEN",
+ * interaction with other registers) says the device redefines screen #0
+ * from WIDTH/HEIGHT/PITCHLOCK/BITS_PER_PIXEL whenever they change, and
+ * BLIT_GMRFB_TO_SCREEN writes that screen's base layer, so no screen object
+ * is defined here (the KMS units stay uncompiled, D3 (b)). CiukiOS
+ * difference: the call waits for the fence, so the frame has been read by
+ * the device when it returns and the client may reuse its buffer at once
+ * (upstream returns the fence to the KMS caller). */
+int vmw_port_present(struct vmw_port_file *f, const struct vmw_port_present *pr)
+{
+    if (!f || !pr || !pr->width || !pr->height || (pr->cpp != 2 && pr->cpp != 4) ||
+        (uint64_t)pr->pitch < (uint64_t)pr->width * pr->cpp || pr->dst_x < 0 || pr->dst_y < 0 ||
+        pr->width > 0x7fffffffu - (uint32_t)pr->dst_x || pr->height > 0x7fffffffu - (uint32_t)pr->dst_y)
+        return -EINVAL;
+    struct vmw_port *port = f->port;
+    PORT_ENTER(port, -EIO);
+    struct vmw_private *dev_priv = port->p.dev_priv;
+    struct drm_file *file_priv = f->filp.private_data;
+    struct vmw_buffer_object *vbo = NULL;
+    struct vmw_fence_obj *fence = NULL;
+    DECLARE_VAL_CONTEXT(val_ctx, NULL, 0);
+    bool listed = false, prepared = false;
+    int e = port->p.lost ? -EIO : (!port->probed ? -ENODEV : 0);
+    if (!e && (!dev_priv->has_gmr || !(dev_priv->capabilities & SVGA_CAP_SCREEN_OBJECT_2))) e = -EOPNOTSUPP;
+    uint32_t bpp = 0, depth = 0;
+    if (!e) {
+        /* Screen 0 as the owner set it (vmw_read, vmwgfx_drv.h:722). */
+        uint32_t sw = vmw_read(dev_priv, SVGA_REG_WIDTH), sh = vmw_read(dev_priv, SVGA_REG_HEIGHT);
+        bpp = vmw_read(dev_priv, SVGA_REG_BITS_PER_PIXEL);
+        depth = bpp == 32 ? 24 : vmw_read(dev_priv, SVGA_REG_DEPTH);
+        if (bpp != pr->cpp * 8 || (uint64_t)(uint32_t)pr->dst_x + pr->width > sw ||
+            (uint64_t)(uint32_t)pr->dst_y + pr->height > sh)
+            e = -EINVAL;
+    }
+    if (!e) e = vmw_user_bo_lookup(file_priv, pr->handle, &vbo);
+    if (!e) {
+        uint64_t last = (uint64_t)pr->offset + (uint64_t)pr->pitch * (pr->height - 1) + (uint64_t)pr->width * pr->cpp;
+        if (last > vbo->base.base.size) e = -EINVAL;
+    }
+    if (!e) { e = vmw_validation_add_bo(&val_ctx, vbo, false, false); listed = !e; }
+    if (!e) { e = vmw_validation_prepare(&val_ctx, NULL, false); prepared = !e; }
+    if (!e) {
+        struct {
+            uint32_t header;
+            SVGAFifoCmdDefineGMRFB body;
+        } *gmr = VMW_CMD_RESERVE(dev_priv, sizeof(*gmr));
+        if (!gmr) e = -ENOMEM;
+        else {
+            gmr->header = SVGA_CMD_DEFINE_GMRFB;
+            gmr->body.format.bitsPerPixel = bpp;
+            gmr->body.format.colorDepth = depth;
+            gmr->body.format.reserved = 0;
+            gmr->body.bytesPerLine = pr->pitch;
+            vmw_bo_get_guest_ptr(&vbo->base, &gmr->body.ptr);
+            gmr->body.ptr.offset += pr->offset;
+            vmw_cmd_commit(dev_priv, sizeof(*gmr));
+        }
+    }
+    if (!e) {
+        struct {
+            uint32_t header;
+            SVGAFifoCmdBlitGMRFBToScreen body;
+        } *blit = VMW_CMD_RESERVE(dev_priv, sizeof(*blit));
+        if (!blit) e = -ENOMEM;
+        else {
+            blit->header = SVGA_CMD_BLIT_GMRFB_TO_SCREEN;
+            blit->body.destScreenId = 0;
+            blit->body.srcOrigin.x = 0;
+            blit->body.srcOrigin.y = 0;
+            blit->body.destRect.left = pr->dst_x;
+            blit->body.destRect.top = pr->dst_y;
+            blit->body.destRect.right = pr->dst_x + (int32_t)pr->width;
+            blit->body.destRect.bottom = pr->dst_y + (int32_t)pr->height;
+            vmw_cmd_commit(dev_priv, sizeof(*blit));
+        }
+    }
+    if (prepared) {
+        /* vmw_kms_helper_validation_finish: fence, then the objects keep it. */
+        int fe = vmw_execbuf_fence_commands(NULL, dev_priv, &fence, NULL);
+        if (!e && fe) e = fe;
+        vmw_validation_done(&val_ctx, fence);
+    } else if (listed) {
+        vmw_validation_unref_lists(&val_ctx);
+    }
+    if (!e && fence) e = vmw_fence_obj_wait(fence, false, false, VMW_FENCE_WAIT_TIMEOUT);
+    if (fence) vmw_fence_obj_unreference(&fence);
+    if (vbo) vmw_user_bo_unref(&vbo);
+    if (!e) port->presents++;
+    port_settle(port);
+    if (port->p.lost) e = -EIO;
     ciuki_vmw_leave();
     return e;
 }
@@ -647,6 +765,7 @@ void vmw_port_get_stats(const struct vmw_port *port, struct vmw_port_stats *s)
 
     }
     s->scanout_reserved = port->scanout != NULL;
+    s->presents = port->presents;
     s->irq_installed = p->irq_registered;
     s->files_open = p->files_open;
     s->ioctls = p->ioctls;

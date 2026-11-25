@@ -1,0 +1,172 @@
+{
+  "driver": {
+    "repository": "https://github.com/torvalds/linux",
+    "tag": "v6.12",
+    "license": "GPL-2.0-or-later",
+    "selection": "sound/pci/cs4281.c, complete sound/pci/cs46xx/, include/sound/pcm-indirect.h, GPL-2.0 text"
+  },
+  "firmware": {
+    "repository": "https://github.com/alsa-project/alsa-firmware",
+    "tag": "v1.2.4",
+    "license": "top-level COPYING is GPL-2.0; no individual grant in CS46xx image headers; independent redistribution provenance unresolved",
+    "runtime_modules": [
+      "cwc4630",
+      "cwcasync",
+      "cwcsnoop",
+      "cwcbinhack",
+      "cwcdma"
+    ]
+  },
+  "archives": [
+    {
+      "path": "linux-v6.12-crystal-snapshot.tar.xz",
+      "sha256": "fc94958ac2b41d305e01f45a71a25cdadbbe1c1ad1b9f8af9abbd93034296e50",
+      "kind": "deterministic source selection, assembled from exact upstream blobs; not the full upstream release tarball"
+    },
+    {
+      "path": "alsa-firmware-v1.2.4-crystal-snapshot.tar.xz",
+      "sha256": "151542a009051f4e8b8ef5d7b4da94c46ec9c4b177ea2dfa477e2e3bb3b5ee2d",
+      "kind": "deterministic source selection, assembled from exact upstream blobs; not the full upstream release tarball"
+    }
+  ],
+  "files": [
+    {
+      "path": "upstream/LICENSES/preferred/GPL-2.0",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/LICENSES/preferred/GPL-2.0",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+      "git_blob_sha1": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad"
+    },
+    {
+      "path": "upstream/include/sound/pcm-indirect.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/pcm-indirect.h",
+      "sha256": "e2c3f98da154733ae41c0b9915e15311555cdba1468b255640337e1d9d9cadc7",
+      "git_blob_sha1": "98e06ea73b2bb6936300d6ba86646b2e55fd7284"
+    },
+    {
+      "path": "upstream/sound/pci/cs4281.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs4281.c",
+      "sha256": "67e999ab6ee9f323bab2e281dda71bd15a6d1d84bd2bcdd1c4c5f7c6178529af",
+      "git_blob_sha1": "0cc86e73cc62ec416fb5e4df9875956c382e67fd"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/Makefile",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/Makefile",
+      "sha256": "d30615370ee70f5c0b17dc63ac3580e4df87cbb64d3d4b8f62cc83ab3444f55e",
+      "git_blob_sha1": "3ed2ceb404e510e18512842277126cc22206492b"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx.c",
+      "sha256": "9a85a482eaa6f324b2488e7fc62db6d999f40a04c4a067f5f0263560d1167d78",
+      "git_blob_sha1": "8634004a606b627111ce149d9597dd34e044ad2b"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx.h",
+      "sha256": "1807302a340a71df147e285168bafabf791912846afae5a0d1b652073683d0c2",
+      "git_blob_sha1": "c4f0a0b9427052a4dc68de4233acca8282da2596"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx_dsp_scb_types.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx_dsp_scb_types.h",
+      "sha256": "f08b5caabed8031635bf8de06f6151e0bd896d3894e58898d93b3d62a67d45fa",
+      "git_blob_sha1": "7339c38570bec1031ee6e858322ef58d8f672a30"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx_dsp_spos.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx_dsp_spos.h",
+      "sha256": "aaead3a41ce7fd7d009df95dbe645bf88d4f5eaa28552d54ff27a2f1b15107bc",
+      "git_blob_sha1": "2fa9c7d6acc3c1c985c5a05f49935e7169cad67a"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx_dsp_task_types.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx_dsp_task_types.h",
+      "sha256": "f0d108bd3918f65113d126e100d8591f7341c046a8541543089cfc15f370838c",
+      "git_blob_sha1": "fcbd31e40c5a429c2e24a446d150d4f3f6ad2033"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx_lib.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx_lib.c",
+      "sha256": "91c9d978a597df8ea498004bef079ed244e664ecc338a84e4c7bed38c3af4194",
+      "git_blob_sha1": "f3a94bb537bd42997c8982da6b83ee4dc0c30cdb"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/cs46xx_lib.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/cs46xx_lib.h",
+      "sha256": "7b080ad4e2b97a8ce4d7ba755b0fc70ddad99ec491429b62c20837772d9bf8ba",
+      "git_blob_sha1": "6bcf2b636e8f9ca61616d570765a0b760998b0e3"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/dsp_spos.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/dsp_spos.c",
+      "sha256": "8565e648c1edf5fd86cff95f002a43c2487ea6b1a796f622605e8effe66514d3",
+      "git_blob_sha1": "1db6bc58d6a61ac589683a10295c8f9423e82d51"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/dsp_spos.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/dsp_spos.h",
+      "sha256": "08167c4975b9f099c7fbf292660cb6a0cc9a149b83111840e854cf88ebe2bb8d",
+      "git_blob_sha1": "a4853c748efee82cbf21e0611068fb40e7a27d98"
+    },
+    {
+      "path": "upstream/sound/pci/cs46xx/dsp_spos_scb_lib.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/cs46xx/dsp_spos_scb_lib.c",
+      "sha256": "3042cb731ae67b3ca50453935ba891ce6984b4257f3228b47f8e99e685317b42",
+      "git_blob_sha1": "1f90ca723f4df72006b072c6416f84e3c3344a46"
+    },
+    {
+      "path": "firmware/COPYING",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/COPYING",
+      "sha256": "29e8bd31315fdfdf8cb7044f07f30471f09acf92c3e9bc3f172b13df3d21c34c",
+      "git_blob_sha1": "b74ec10193386f8d40ec03912da17e010fa6cc40"
+    },
+    {
+      "path": "firmware/cs46xx/README",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/README",
+      "sha256": "4db1290d44c1cdc739152859394b72465deb8b9bb96cb9abccb7342e24613b55",
+      "git_blob_sha1": "658a5f33b5884cf83fc3b7c1d7fb8117e0767108"
+    },
+    {
+      "path": "firmware/cs46xx/cs46xx-fw.c",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cs46xx-fw.c",
+      "sha256": "61ba743af125f58494622854985f27551eec89af9312b1883d36e68a44e7bf8c",
+      "git_blob_sha1": "73891c66f33635812f17d5acfe8850efe1e91b15"
+    },
+    {
+      "path": "firmware/cs46xx/cs46xx_image.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cs46xx_image.h",
+      "sha256": "1c575ed7f1b3f986c528e59e8df1796d470762a46b3ac5b01d90161102bcb049",
+      "git_blob_sha1": "dc93f62db2c2b6ec624eda7bcb80a38baee5f47e"
+    },
+    {
+      "path": "firmware/cs46xx/cwc4630.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cwc4630.h",
+      "sha256": "b2918d6a9c13c0ab94ea8aeb31ee858839915eb1475636ae0b9dd0342d34b99f",
+      "git_blob_sha1": "37c4f1318dc5164509fc01a282f1bd19f152d232"
+    },
+    {
+      "path": "firmware/cs46xx/cwcasync.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cwcasync.h",
+      "sha256": "4cd67a50ac95e8c0d87160d9c2749aabc6dbd53e4b940a2cdc386dbbf39bd203",
+      "git_blob_sha1": "70e63e13c2b38a851dee95acc8e86587ec779c73"
+    },
+    {
+      "path": "firmware/cs46xx/cwcbinhack.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cwcbinhack.h",
+      "sha256": "20389deb27f527315b2373726b40ea8f9a7a2aeee431c9dcad09232db5712d2d",
+      "git_blob_sha1": "f4d93689cd49e664bc948e9288ca5f4e81ab9ac5"
+    },
+    {
+      "path": "firmware/cs46xx/cwcdma.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cwcdma.h",
+      "sha256": "efb3a169b9ad6ab4cd0924e875ad6e8f5c263cc5d96b0dcc02e8fe76d371474e",
+      "git_blob_sha1": "7ff0d45871610f4b767c7b26e9c294182678aea4"
+    },
+    {
+      "path": "firmware/cs46xx/cwcsnoop.h",
+      "url": "https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/cs46xx/cwcsnoop.h",
+      "sha256": "0591dc447a429a5d659241d77aeeda9355f5d92d6d81ac68f2427835707754d1",
+      "git_blob_sha1": "6929d0a5a3f30f0401bc881734ed171c8319254f"
+    }
+  ]
+}

@@ -324,6 +324,16 @@ def desktop_license_payloads():
         sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / f"third_party/{folder}/COPYING.GPL-2"
         sources[f"/system/licenses/{prefix}-UPSTREAM.json"] = ROOT / f"third_party/{folder}/UPSTREAM.json"
         sources[f"/system/licenses/{prefix}-SHA256SUMS.txt"] = ROOT / f"third_party/{folder}/SHA256SUMS"
+    # fx-relbeta: notices of the other imports compiled into shipped binaries
+    # (config/release-sources.json; the release dry run checks them byte for byte).
+    for name, source in (("exfatprogs-NOTICE.txt", "exfatprogs/NOTICE.txt"),
+                         ("exfatprogs-GPL-2.txt", "exfatprogs/COPYING"),
+                         ("parted-fatresize-NOTICE.txt", "parted-fatresize/NOTICE"),
+                         ("parted-fatresize-GPL-3.txt", "parted-fatresize/COPYING"),
+                         ("libdrm-nouveau-NOTICE.txt", "libdrm-nouveau/NOTICE.txt"),
+                         ("libtxc_dxtn-NOTICE.txt", "libtxc_dxtn/NOTICE.txt"),
+                         ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"

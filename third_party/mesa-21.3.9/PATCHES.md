@@ -13,7 +13,15 @@ generator).
 
 ## Changes to upstream files
 
-None. No vendored byte differs from the archive.
+No vendored byte differs from the archive. Listed changes are unified diffs
+in `sdk/gallium/patches/`, applied exactly (`patch --fuzz=0`) by
+`sdk/gallium/build.py` (`PATCHES`) to a copy in
+`build/external/mesa-21.3.9-ciuki/`, which every profile and sanitizer tier
+compiles instead of the vendored file:
+
+| Patch | File | Change | Why |
+| --- | --- | --- | --- |
+| `0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch` (fx-svga round 3, decision S11.13) | `src/mesa/state_tracker/st_glsl_to_tgsi.cpp` | `st_translate_program` copies from `attrToIndex` only the entries its caller's array has: `VERT_ATTRIB_MAX` for vertex programs, `VARYING_SLOT_MAX` for fragment programs, `sizeof(inputMapping)` (`VARYING_SLOT_TESS_MAX`) for the other stages | Upstream copied `sizeof` its own `inputMapping[VARYING_SLOT_TESS_MAX]` (96 bytes, `:6705`) from the vertex caller's `input_to_index[VERT_ATTRIB_MAX]` (32 bytes, `st_program.c:626`) and the fragment caller's `inputMapping[VARYING_SLOT_MAX]` (64 bytes, `st_program.c:1058`): a stack over-read on every TGSI vertex and fragment program (svga; softpipe takes NIR). See "fx-svga round 3" below for the provenance. |
 
 ## Build-time adaptations (outside the vendored bytes)
 
@@ -55,23 +63,9 @@ Build-time adaptations (outside the vendored bytes):
 | Forced include `sdk/gallium/drm_platform.h` in every C unit of `libsvgadrm` | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` | The rule of `docs/design/gpu-platform-complete.md` 7.4 (fx-gpuplat round 2): the winsys maps buffer objects with `os_mmap`/`os_munmap` on its DRM descriptor (`vmw_screen_ioctl.c:691`, `:664`, `:717`; `src/gallium/auxiliary/os/os_mman.h` inlines `mmap`/`munmap`), which the header binds to the module's libdrm personality (`cg_drm_mmap`/`cg_drm_munmap`, `sdk/gallium/libdrm.c`): a DRM descriptor's mapping becomes a `CG_DRM_IOCTL_MAP`/`UNMAP` request of its display, every other mapping stays the C library's. The winsys' other descriptor calls (`fstat`, `os_dupfd_cloexec`, `close`: `vmw_screen.c:138`, `:153`, `:190`, `:207`) act on the personality's real descriptor unchanged. |
 | svga glue include directories (`src/gallium/drivers/svga`, `.../svga/include`) | `sdk/gallium/build.py` `glue_command` | `svga.c` needs `svga_winsys.h` (`sws->have_coherent`, `sws->destroy`). |
 | `sws->have_coherent` cleared by the family before `svga_screen_create` | `sdk/gallium/svga.c` | The winsys sets it for every vmwgfx >= 2.16 (`vmw_screen_ioctl.c:1142-1143`); the driver then reports `PIPE_CAP_BUFFER_MAP_PERSISTENT_COHERENT` (`svga_screen.c:366-367`) and creates persistently mapped buffers as coherent surfaces (`svga_resource_buffer_upload.c:193-199`). The CiukiOS vmwgfx port refuses coherent buffer objects (no write-protect dirty tracking of client mappings yet, fx-gpuplat D2), so the family runs the winsys in its pre-2.16 state. No vendored byte changes. |
-| ASan stack redzones off for `src/mesa/state_tracker/st_program.c` (sanitizer tier only) | `sdk/gallium/build.py` `UNIT_SANITIZE` (`-mllvm -asan-stack=0`) | Upstream over-read, recorded below; without redzones in that unit the 32 bytes read past the array stay inside the same frame and every other access of the unit stays checked. Not applied to the plain tier or the CiukiOS profile. |
 
 Upstream behaviour recorded, not changed:
 
-- `st_translate_fragment_program` passes its `inputMapping[VARYING_SLOT_MAX]`
-  (`src/mesa/state_tracker/st_program.c:1058`) as `attrToIndex` to
-  `st_translate_program`, which copies `sizeof` its own
-  `inputMapping[VARYING_SLOT_TESS_MAX]` from it
-  (`src/mesa/state_tracker/st_glsl_to_tgsi.cpp:6669`, `:6705`): 96 bytes from a
-  64-byte array on every TGSI fragment program (ASan: stack-buffer-overflow,
-  `READ of size 96`, reached by the svga family's first `glClear`; softpipe
-  takes NIR and never reaches it). The extra bytes land in the copy's patch
-  varying slots (`VARYING_SLOT_PATCH0` and up), which a fragment program never
-  indexes, and the read stays inside the caller's frame. Introduced by
-  "st: Fix 64-bit vertex attrib index for TGSI path" (staging/21.3 backport,
-  <https://lists.freedesktop.org/archives/mesa-commit/2021-October/125233.html>;
-  main: <https://lists.freedesktop.org/archives/mesa-commit/2021-October/125217.html>).
 - The svga target leaks the winsys when `svga_screen_create` fails
   (`svga_screen.c:1127-1130`, `drm_helper.h:242-253`; the family destroys it).
 - `vmw_ioctl_command` retries `DRM_VMW_EXECBUF` forever on
@@ -81,3 +75,33 @@ Upstream behaviour recorded, not changed:
   VMware backdoor port from user mode (`vmw_msg.c:451-466`, reached from
   `svga_screen_create`), so the family refuses such kernels before the winsys
   runs.
+
+## fx-svga round 3: the TGSI input-mapping over-read (decision S11.13)
+
+Round 2 built `st_program.c` without ASan stack redzones (`UNIT_SANITIZE`)
+because `st_translate_program` (`src/mesa/state_tracker/st_glsl_to_tgsi.cpp:6669`,
+`:6705`) copies `sizeof` its own `inputMapping[VARYING_SLOT_TESS_MAX]` (96
+bytes) from the caller's array: `input_to_index[VERT_ATTRIB_MAX]` (32 bytes,
+`st_program.c:626`) for vertex programs and `inputMapping[VARYING_SLOT_MAX]`
+(64 bytes, `st_program.c:1058`) for fragment programs (ASan:
+`stack-buffer-overflow`, `READ of size 96`, at the svga family's first
+`glClear`). The lead's decision S11.13 (2026-11-25) asked for the upstream fix
+"st: Fix 64-bit vertex attrib index for TGSI path" as a listed backport and
+no sanitizer exemption. That commit is not a fix of this read: it is the
+commit that introduced it (be6d584de43966ee58bf1fcac156ebf8040081d1, Neha
+Bhende, 2021-10-14, main and staging/21.3, Part-of
+<https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/13363>; the patch
+text, read from a mirror of the repository because gitlab.freedesktop.org
+and lists.freedesktop.org refused the automated fetches, adds exactly the
+`inputMapping[VARYING_SLOT_TESS_MAX]` copy and the `memcpy`), and it is
+already part of 21.3.9. Upstream never bounded the copy afterwards: 21.3.9 is
+the last 21.3 release, and Mesa 22.2 removed the GLSL-to-TGSI path (GLSL is
+always translated to NIR, TGSI drivers use `nir_to_tgsi`). There is therefore
+no upstream fix to backport. The listed patch above is the minimal CiukiOS
+change with the decision's intent (a listed change in the shared tree, no
+sanitizer exemption): the copy takes only the entries each caller supplies,
+so the result is unchanged for every index a program reads
+(`t->inputMapping[attr]` with `attr` below the caller's bound). The
+`UNIT_SANITIZE` entry of round 2 is gone. This deviation from the wording of
+S11.13 is reported to the lead (fx-svga round 3 report).
+
