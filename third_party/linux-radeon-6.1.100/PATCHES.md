@@ -75,3 +75,41 @@ where Linux code would be, superseding the round-2 table above:
 | `radeon_kms/ttm.c` | `drivers/gpu/drm/ttm/` (thin adapter, round 2 semantics) | the layer compiles TTM |
 | `radeon_kms/device.c` | `radeon_pci_probe`/`_remove` on the layer's bind; `radeon_driver_load_kms`/`_unload_kms` without the display path (D4); `kms_driver`/`radeon_driver_kms_fops` copies with the `.open` hook, no `.lastclose`, an `unlocked_ioctl` wrapper (USERPTR refusal, D7 policy, D3 revoke on GEM_CLOSE) and no `.mmap`; the D3 mapping table | — (registration glue) |
 | ~~`radeon_kms/fence.c`, `radeon_kms/gem.c`~~ | removed in round 3: the layer's `dma-fence.c`, `dma-resv.c`, `drm_gem.c`, `drm_vma_manager.c` | — |
+
+## Round 4 (fx-r300, 2026-11-25)
+
+No upstream byte changed. Added unchanged from `linux-6.1.100.tar.xz`
+(SHA-256 `b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9`,
+the kernel.org `sha256sums.asc` value recorded in `UPSTREAM.json`):
+`drivers/gpu/drm/drm_gem_ttm_helper.c` and `include/drm/drm_gem_ttm_helper.h`
+(Linux's `drm_ttm_helper`, `drivers/gpu/drm/Makefile:55`; `radeon_gem.c`
+names `drm_gem_ttm_vmap/vunmap/mmap`), compiled into the module because the
+shared layer does not compile it. Since round 4 the module runs on the
+layer's compiled TTM (`drivers/gpu/drm/ttm`, every unit of its Makefile with
+`CONFIG_AGP`), page/DMA/io-mapping service, AGP seam (`CONFIG_AGP` is the
+layer's, so `radeon_agp.c` compiles with its upstream body), `request_irq`
+and `request_firmware`; round 3's thin TTM adapter and the family's DMA,
+firmware and interrupt glue are deleted. Build-level interpositions (the
+call is renamed for one unit at compile time by `build.py UNIT_DEFINES`; the
+glue calls the layer's upstream function and adds the CiukiOS rule):
+
+| Unit | Interposed call | Glue | Why |
+| --- | --- | --- | --- |
+| `radeon_ttm.c` | `ttm_range_man_init_nocheck`, `ttm_range_man_fini_nocheck` (via the inline `ttm_range_man_init/_fini`) | `device.c` `ciuki_radeon_kms_range_man_init/_fini` | the VRAM manager may hand out only the owner's 3D heap (gpu-platform-complete.md 12.2): the upstream manager is created, then the VRAM below and above the heap is held by pinned kernel objects created with the upstream `radeon_bo_create` before any other VRAM object; released before the upstream fini |
+| `radeon_agp.c` | `agp_copy_info` | `port.c` `ciuki_radeon_kms_agp_copy_info` | the layer's `agp_copy_info` leaves `agp_kern_info.device` NULL (its `struct pci_dev` is opaque) and `radeon_agp_head_info` dereferences it (lines 210-211); the glue fills it with the host bridge the platform's seam reports |
+
+The CiukiOS files that stand where Linux code would be, superseding the
+round-3 table:
+
+| CiukiOS file | Stands for | Until |
+| --- | --- | --- |
+| `radeon_kms/include/ciuki_radeon_kms_ldrm.h`, `_kms.h` (+ 28 one-line forwarders) | the Linux headers the layer does not carry: PCI and the pci_ids vendors `radeon_agp.c` names, byte order/`strlcpy`/wait-queue internals, the register-window `readl`/`writel` redirection, `asm/unaligned`, `list_sort`, `set_memory_uc/wb` (IGP-only, trapped), the userptr/display/I2C/ACPI/switcheroo declarations | — (family overlay) |
+| `radeon_kms/port.c` | the owner's PCI function, configuration space and expansion ROM, every register access through the owner's accessors, `list_sort`, the identity table, the `agp_copy_info` host bridge (above), `r100_cp_init_microcode`'s file name per family for the owner | — (platform glue) |
+| `radeon_kms/excluded.c` | the two traps; neutral answers on admitted paths (PM, UVD/VCE/VM, ATOM encoder/PLL, VGA/switcheroo clients, KMS poll/lock/DPMS/hot-plug, `drm_need_swiotlb`, `drm_firmware_drivers_only`); PRIME refusals. Round 4: `drm_vblank_init` and `drm_mode_object_find` are the layer's | the layer's KMS units if ever admitted |
+| `radeon_kms/device.c` | `radeon_pci_probe`/`_remove` on the layer's bind; `radeon_driver_load_kms`/`_unload_kms` without the display path (D4), with the upstream AGP head; `kms_driver`/`radeon_driver_kms_fops` copies (`.open` hook, no `.lastclose`, `unlocked_ioctl` wrapper: USERPTR refusal, D7 policy, D3 close on GEM_CLOSE, the private PRESENT, `-ENOTTY` for other non-DRM types; no `.mmap`); the VRAM heap reservation (above); the D3 mappings as vmas driven through the layer's fault collector; `radeon_kms_idle` | — (registration glue) |
+| `radeon_kms/owner.c` | the radeon2d handover (no Linux counterpart) | — |
+| ~~`radeon_kms/ttm.c`, `radeon_kms/adapter.h`, `include/ciuki_radeon_kms_ttm.h`, the TTM/firmware/swap/set_memory/encoder/fourcc/framebuffer forwarders~~ | removed in round 4: the layer's TTM, page/DMA, firmware and the vendored upstream headers | — |
+
+Upstream defects absorbed by the glue: `radeon_driver_unload_kms` frees
+`rdev->agp` only when `rdev->rmmio` was mapped (radeon_kms.c 69-81: the
+`done_free` path leaks the AGP head); the glue frees it on both paths.

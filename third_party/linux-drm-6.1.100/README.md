@@ -8,11 +8,17 @@ suites its host tier runs (`tests/host/test_linuxdrm.py`).
 
 - Compiled into the layer: `drivers/gpu/drm/` `drm_drv.c`, `drm_file.c`,
   `drm_ioctl.c`, `drm_auth.c`, `drm_gem.c`, `drm_vma_manager.c`, `drm_mm.c`,
-  `drm_managed.c`, `drm_print.c`; `drivers/dma-buf/` `dma-fence.c`,
+  `drm_managed.c`, `drm_print.c`, `drm_vblank.c`, `drm_vblank_work.c`;
+  `drivers/gpu/drm/ttm/` (every unit of its Makefile with `CONFIG_AGP`:
+  `ttm_tt.c`, `ttm_bo.c`, `ttm_bo_util.c`, `ttm_bo_vm.c`, `ttm_module.c`,
+  `ttm_execbuf_util.c`, `ttm_range_manager.c`, `ttm_resource.c`,
+  `ttm_pool.c`, `ttm_device.c`, `ttm_sys_manager.c`, `ttm_agp_backend.c`;
+  round 3); `drivers/dma-buf/` `dma-fence.c`,
   `dma-fence-array.c`, `dma-fence-chain.c`, `dma-fence-unwrap.c`,
   `dma-resv.c`; `lib/` `idr.c`, `radix-tree.c`, `xarray.c`, `rbtree.c`.
-- Included: the DRM core headers (`include/drm/`), the uapi
-  (`include/uapi/`), the self-contained library headers (`list.h`,
+- Included: the DRM core headers (`include/drm/`, with `include/drm/ttm/`
+  and the KMS headers `drm_vblank.c` reads), the uapi (`include/uapi/`),
+  `include/linux/firmware.h`, the self-contained library headers (`list.h`,
   `kref.h`, `rbtree*.h`, `xarray.h`, `idr.h`, `radix-tree.h`,
   `dma-fence*.h`, `dma-resv.h`, ...). Kernel infrastructure headers
   (allocation, locks, waits, time, user copy) are CiukiOS glue in

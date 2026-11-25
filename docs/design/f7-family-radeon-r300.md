@@ -557,3 +557,189 @@ sprite (2048 colour and 2048 depth writes on macro+micro-tiled buffers) without 
   needs a per-device step (owner record).
 - Neutral answers of 11.1 (`drm_vblank_init`, `drm_mode_object_find`, `drm_modeset_lock_all`,
   `drm_need_swiotlb`) belong in the layer's `excluded.c` once a second module needs them.
+
+## 12. Round 4 (2026-11-25)
+
+Directive "Round 4": move `radeon_kms` onto the layer's round-3 services (gpu-platform-complete.md section
+12: TTM, page/DMA/io-mapping, AGP, IRQ/vblank, firmware) and delete the duplicates; load the CP microcode
+through the layer's firmware service; fences and interrupts on the real line (D5); GPU reset (D7); the
+PRESENT path; the staged kernel object in the kernel build script; the radeon2d → r300 owner handover.
+The integration had moved (gpuplat round 3, tdfx lanes): `git merge --no-commit --no-ff wt/beta-img53L`
+gave one conflict, `docs/design/gpu-platform-complete.md`, resolved by keeping gpuplat's section 12 and
+renumbering this lane's note to 13.
+
+Sources read for this round (primary): Linux v6.1.100 `drivers/gpu/drm/radeon/` — `radeon_ttm.c` 70-80
+(`radeon_ttm_init_vram`), 268-320 (`radeon_ttm_io_mem_reserve`, AGP `is_iomem`), 690-760
+(`radeon_ttm_init`/`_fini`), `radeon_kms.c` 62-190 (load/unload with the AGP head), `radeon_agp.c` 130-160
+(`radeon_agp_head_init`, `cant_use_aperture` at 155), 196-215 (`radeon_agp_head_info`, `device` at 210-211),
+220-350 (`radeon_agp_init`, quirks 275-284), `radeon_device.c` 1342 (agpmode -1) and 1443-1453 (the AGP →
+PCI GART retry), `r300.c` 1334-1340 (MC AGP programming), 1412-1416 (`radeon_irq_kms_init` in
+`r300_startup`), 1543-1548 (`radeon_agp_init` in `r300_init`), `r100.c` 1012-1040
+(`r100_cp_init_microcode` names), `radeon_irq_kms.c` 199-218 (`radeon_irq_install`), 320-357,
+`radeon_fence.c` 480-500 (`radeon_irq_kms_sw_irq_get` only for unsignalled fences), `radeon_gem.c` 48-82
+(`radeon_gem_fault`, vm_ops), 268-291 (object funcs), 539-575 (`radeon_gem_wait_idle_ioctl`);
+`drivers/gpu/drm/drm_gem_ttm_helper.c` (whole file); the layer's vendored `ttm/ttm_range_manager.c` 60-95
+(`DRM_MM_INSERT_BEST`), `drm_mm.c` 305 (`best_hole`) and 514, `ttm/ttm_bo_vm.c` 186-300
+(`ttm_bo_vm_fault_reserved`), 358, 449 (`ttm_bo_mmap_obj`), `ttm/ttm_agp_backend.c` 50-99, `drm_gem.c` 1019
+(`drm_gem_mmap_obj`); gpuplat's `linuxdrm.h`, `ciuki_linuxdrm.h`, `mem.c`, `irq.c`, `firmware.c`, `agp.c`
+and gpu-platform-complete.md 12.1-12.10; AMD "R5xx Acceleration" v1.5 section 5.4 (the CP fetches the ring
+asynchronously: the model's `cp_async`).
+
+### 12.1 The module on the layer's services (duplicates deleted)
+
+| Service | Round 3 (family) | Round 4 |
+| --- | --- | --- |
+| TTM | thin `ttm.c`, `ciuki_radeon_kms_ttm.h`, 8 `drm/ttm/*` forwarders | the layer's compiled `drivers/gpu/drm/ttm` (12 units); `radeon_ttm.c`, `radeon_object.c` compile against the vendored `include/drm/ttm`; all three files and the forwarders deleted |
+| `drm_gem_ttm_helper.c` (`drm_gem_ttm_vmap/vunmap/mmap`) | in `ttm.c` | vendored unchanged into `third_party/linux-radeon-6.1.100` and compiled into the module (the layer does not compile Linux's `drm_ttm_helper`; D16) |
+| pages, coherent DMA, DMA masks, `dma_map_page` | `port.c` (`ciuki_radeon_kms_dma_alloc`, `alloc_page`, `dma_set_mask`) | the layer's `mem.c` (page runs from `dma_alloc_run`, the PCI GART table from `dma_alloc_coherent`, the dummy page through `dma_map_page`); deleted |
+| `ioremap` | `port.c` (register BAR, aperture) | the layer's (only inside the owner's BARs): `radeon_kms_load` passes `owner.bar_map[0]` = the aperture window and `bar_map[2]` = the lent register window; the overlay still redirects every `readl`/`writel` inside the register window to the owner's checked accessors (section 3.2) |
+| `request_irq`/`free_irq` | `port.c` (claim through `linuxdrm_call`, polled at each step) | the layer's `irq.c` (12.5: interrupt mode through `irq_attach`, polled on `-ENODEV`); deleted |
+| `request_firmware` | `port.c` (FIRMWARE folder hook of the radeon platform) | the layer's `firmware.c` (the module's list `radeon/R300_cp.bin`, `radeon/R420_cp.bin`; the kernel hook `firmware`); deleted |
+| AGP | `CONFIG_AGP` unset: empty `radeon_agp.c` bodies | the layer's `CONFIG_AGP` and agp_* API; `radeon_agp.c` with its upstream body; the load creates the AGP head as upstream (`radeon_agp_head_init`) |
+| vblank, mode objects | neutral `drm_vblank_init`, `drm_mode_object_find` in `excluded.c` | the layer's `drm_vblank.c` and its empty object registry; deleted from `excluded.c` |
+
+The module record is built at load: services `GEM | FENCE | TTM | IRQ | VBLANK | FIRMWARE`, plus `AGP` when
+the platform has a bridge seam. The radeon platform (`ciuki_radeon_kms.h`) keeps only the owner's own
+pieces — the register window and its accessors, configuration space, ROM, aperture, 3D heap, user copies,
+the fault report and the new `present` hook — and points at the kernel's `struct linuxdrm_platform`
+(`services`), which `radeon_kms_bind` installs once per boot (`linuxdrm_init`; a later bind must name the
+same record). The kernel tier proves it: 159 names come from the layer (among them `ttm_device_init`,
+`ttm_bo_init_validate`, `ttm_pool_alloc`, `ttm_bo_vm_fault_reserved`, `ttm_agp_tt_create`,
+`ldrm_alloc_pages`, `ldrm_dma_alloc_attrs`, `ldrm_ioremap`, `ldrm_request_threaded_irq`,
+`request_firmware`, `agp_copy_info`, `drm_vblank_init`), the module defines none of them, and no
+`ciuki_radeon_kms_*` copy of a DMA/firmware/IRQ/ioremap service is exported.
+
+### 12.2 The VRAM heap on the real TTM
+
+gpu-platform-complete.md 12.2: a module's VRAM manager covers exactly the owner's 3D heap. Upstream
+`radeon_ttm_init_vram` creates the range manager over the whole VRAM and `radeon_ttm_init` immediately
+allocates `stolen_vga_memory`, then `r300_startup` the PCIE GART table (both pinned VRAM, the table written
+by the CPU) — with the whole VRAM managed, the table would land in the live scanout. The call of
+`ttm_range_man_init_nocheck` from `radeon_ttm.c` is interposed at compile time (`build.py UNIT_DEFINES`):
+`ciuki_radeon_kms_range_man_init` runs the upstream function, then creates, with the upstream
+`radeon_bo_create` (kernel objects, VRAM domain: moved from SYSTEM with `ttm_bo_move_null`, no byte of VRAM
+written) and `ttm_bo_pin`, one object over `[0, heap_first)` and, after a placeholder over the heap, one
+over `[heap_end, vram)`; the range manager's `DRM_MM_INSERT_BEST` puts each at the start of the one hole
+that fits, and the result is checked (`-ENOSPC` otherwise). `ciuki_radeon_kms_range_man_fini` unpins and
+frees them before the upstream fini. Host evidence: the eviction test (8 MiB heap at 4 MiB of 64 MiB: every
+VRAM object, `stolen_vga_memory` and the PCIE GART table inside it; the first object evicted by the
+upstream blit, content kept) and the owner test (heap 4..12 MiB).
+
+### 12.3 Fences and interrupts on the real line (D5)
+
+`radeon_irq_install`'s `request_irq` reaches the layer, which attaches the owner's line (`irq_attach`) or,
+without a proven route (`-ENODEV`), registers a polled handler (N9). Host model of the line: level-triggered
+INTx asserted while `GEN_INT_STATUS & GEN_INT_CNTL` has the SW interrupt bit; the harness honours the
+layer's `irq_save`/`irq_restore` (the CPU's interrupt masking around `spin_lock_irqsave`) and delivers a
+line asserted while masked at the unmasking `irq_restore`. Because `radeon_fence_wait_seq_timeout` enables
+the SW interrupt only for an unsignalled fence (radeon_fence.c 480-500), the CP model runs the ring
+asynchronously in the D5 test (`cp_async`: when time passes, R5xx Acceleration 5.4), so the fence signals
+after the waiter enabled the interrupt. Result: 8 CS + wait rounds signalled by 9 interrupts through
+`linuxdrm_irq` (one taken at an unmask), none polled; `free_irq` at unload detaches the line even when the
+platform first refuses the detach (`-EBUSY`, retried by the layer); without a route the handler runs at the
+wait steps (`interrupts_polled`); an attach that fails otherwise makes `r300_startup` fail
+(`radeon_irq_kms_init`, r300.c 1412-1416): the device stays loaded without acceleration (bounded).
+
+### 12.4 GPU reset (D7)
+
+Unchanged policy on the real TTM: the upstream sequence (a lockup during `GEM_WAIT_IDLE` returns `-EBUSY`
+after the 30 s wait, the next wait resets through `radeon_gpu_reset` → `r300_asic_reset`/`r300_resume`,
+`-EAGAIN`), three resets admitted per load, the fourth (or a failed reset) quarantines the family. Round 4
+adds the chain to the display owner: the quarantine reports a fault, the owner goes LOST and quarantines
+radeon2d, whose recovery keeps the display on the VESA fallback (owner test: reset limit 0, one lockup).
+The `PRESENT` wait takes the same path (`-EDEADLK` → `radeon_gpu_reset` → `-EAGAIN`).
+
+### 12.5 CPU mappings (D3) through the layer's collector
+
+A mapping is a Linux vma kept by the glue: `radeon_kms_map` looks the offset up as `drm_gem_mmap` does,
+moves a VRAM object to GTT (D3; pinned VRAM refused), runs `drm_gem_mmap_obj` (→ `radeon_gem_object_mmap`
+→ `drm_gem_ttm_mmap` → `ttm_bo_mmap_obj`, which holds the object) and calls the vma's fault handler
+(`radeon_gem_fault` → `ttm_bo_vm_fault_reserved`) for every page not prefaulted, with the layer's collector
+(`ldrm_set_fault_sink`, 12.7) installed: the result is the page-frame list the kernel maps into the client
+(a BAR frame is refused). TTM's moves revoke the range through the layer (`ttm_bo_unmap_virtual` →
+`drm_vma_node_unmap` → the platform's `unmap`); `radeon_kms_fault` gives a page's frame again (a VRAM
+object migrates to GTT at fault time); `GEM_CLOSE` and the client's close revoke and close its vmas;
+`radeon_kms_unmap` closes one. The mapping record (`struct radeon_kms_mapping`) is now pages, caching and
+writability plus the frame array (TTM pool pages need not be one run).
+
+### 12.6 PRESENT (gpu-platform-complete.md 4.8)
+
+The Gallium personality's private `CG_DRM_IOCTL_PRESENT` (`_IOW('C', 3)`, `{handle, offset, pitch, width,
+height, cpp}`; record restated in `device.c` until gpuplat's N3 moves it into `abi.h`) is handled in the
+module's `unlocked_ioctl` wrapper: the object must be linear (no macro/micro tiling), cpp 4 (XRGB8888) or 2
+(RGB565), 1..4096 pixels, `pitch >= width * cpp`, inside the object; its pending GPU writes are waited for
+(`dma_resv_wait_timeout(DMA_RESV_USAGE_WRITE)`, 3 s, a lockup takes the D7 path), the object is reserved
+(it cannot move) and the radeon platform's `present` hook (the display owner) copies its rows into the
+scanout through an image whose `read_row` reads the object's own pages (TT/system, page by page) or its
+aperture window (CPU-visible VRAM). Every other request of a non-DRM type answers `-ENOTTY` (`drm_ioctl`
+would index its table by the number alone). The Gallium side (fork, `build/codex/r300-gallium-notes.md`
+round 4): `sdk/gallium/r300.c` blits the colour buffer into a per-screen linear GTT staging object with
+`pipe->blit` (util_blitter: a textured point), flushes and waits for the fence, then sends PRESENT
+(decisions D-G7..D-G9). Host evidence: PRESENT of CPU-written GTT and VRAM objects (rows equal), an RGB565
+window, eight refusals, no hook → `-EOPNOTSUPP`, and the recorded Gallium present stream
+(`tests/host/radeon_kms_r300_present.cs`: triangle, blit, `present` line) accepted by `r300_cs_parse` and
+shown; the blit's pixels are not checked (the 3D model has no texture sampling).
+
+### 12.7 AGP
+
+`radeon.agpmode` is a load parameter (default -1, upstream). Host evidence with a bridge seam (an i845 host
+bridge, 64 MiB aperture, GATT): agpmode -1 reads the head from the bridge (`radeon_agp_head_init`, the
+interposed `agp_copy_info` filling the host bridge) and keeps the PCI GART (radeon_device.c 1342); agpmode
+4 with a bridge that reports the aperture usable by the CPU enables the bridge (4x) but the CPU access to
+GTT objects needs an aperture mapping the layer refuses (`radeon_ttm_io_mem_reserve` sets `is_iomem =
+!cant_use_aperture`, radeon_agp.c 155), so `radeon_wb_init` fails and upstream retries on the PCI GART
+(radeon_device.c 1443-1453) — accelerated, bridge released; agpmode 4 with `cant_use_aperture` set (the
+CPU reaches AGP pages through the kernel's linear map) runs the AGP GART: `MC_AGP_LOCATION`/`AGP_BASE`
+programmed, the ring, IB pool and a client's GTT object bound into the GATT by `ttm_agp_backend`, the CP
+model fetching through the GATT. Decision D15 below.
+
+### 12.8 The radeon2d handover (owner.c)
+
+Lifecycle (owner.h): IDLE → prepare (identity, BIOS layout at BAR0, 3D heap inside VRAM, the family's
+microcode through the kernel's firmware hook; nothing touched) → PREPARED → load (2D engine idle and
+saved, port bound to radeon2d's accessors with the aperture, heap, ROM and present hook, upstream
+`radeon_device_init`, 2D context restored and re-proved idle; acceleration off → unloaded again) → LOADED
+(the module and its interrupt handler, timers and TTM objects live until unload) → enter/leave per 3D
+session (2D idle and saved / CP fences drained by `radeon_kms_idle`, 2D restored and idle) → unload or
+stop (refused while ACTIVE or a client is open; `radeon_device_fini`, port unbound, 2D restored, bus
+mastering off) → PREPARED/IDLE; any fault (lost mapping, upstream BUG, a GPU reset over the limit) → LOST
+with radeon2d quarantined (VESA fallback), stop unloads once no client is open. The owner test runs this
+on the model with the real module (it replaces round 1's fake `radeon_kms_owner_test.c`). The CiukiOS DRM
+wire reaches the loaded module through gpuplat's adapter: radeon2d registers `radeon_kms_layer_device()`
+with `linuxdrm_ciuki_register` while LOADED — kernel code that needs the render3d backend of 12.10.
+
+### 12.9 Staged kernel object
+
+`scripts/build_kernel.py stage_radeon_kms(obj_dir)` compiles the layer (its recipe), the radeon units and
+`owner.c` with the kernel CFLAGS, combines them (`combine_library`, `combine_module` with the 531 trap
+bindings), links `radeon_kms_staged.o` (layer + module + owner), checks that only the kernel libc is
+undefined and that it has no x87/MMX/SSE instruction; `main()` calls it into `build/f0/obj/radeon_kms/`.
+It is staged, not linked into `VMM.ELF`: nothing in the kernel can call it before the kernel's `struct
+linuxdrm_platform` (gpu-platform 12.1/12.9) and radeon2d's render3d backend exist, and linking unreachable
+code (430 KB text, 28 KB data, 20 KB bss: `llvm-size` of the staged object) would only cost boot memory.
+`test_radeon_kms.py`'s kernel tier runs this same function.
+
+### 12.10 Evidence (round 4) and what remains
+
+| Piece | Evidence | State |
+| --- | --- | --- |
+| Module on the layer's TTM/DMA/io/AGP/IRQ/vblank/firmware, staged object (only libc undefined, no FPU/SIMD) | host kernel tier (`build_kernel.py stage_radeon_kms`) | done |
+| Bring-up ×7, GEM, D3 on frame lists, eviction in the heap, D5 interrupt/polled, D6, D7 (incl. owner quarantine), triangle ×2, PRESENT, AGP modes, owner lifecycle, failures | host `-m32` ASan/UBSan/LSan and UBSan | done |
+| Gallium present path | host (`test_gallium_r300.py`, fork) | done |
+| Kernel `struct linuxdrm_platform` (PMM runs, IRQ through the DRI1 slot, firmware hook with the manifest, AGP seam with `cant_use_aperture`, revoke of client pages), radeon2d's render3d backend for R300+ registering with `linuxdrm_ciuki_register`, then the staged object in the `VMM.ELF` link | — | lead / gpuplat (12.9 of gpu-platform) |
+| `R300_cp.bin`/`R420_cp.bin` in the image's firmware folder (`build_image.py`, the firmware manifest, N6 name mapping) | — | lead |
+| Real CP/3D execution, interrupts and their routing, AGP bridges, reset and present on a live desktop | real boards (section 7) + tester logs | needed |
+
+Decisions requested (round 4):
+
+- **D15** AGP GART: keep `radeon.agpmode=-1` (PCI GART on AGP boards, upstream default) for the beta, or
+  let the kernel's bridge seam report `cant_use_aperture` (the layer maps no aperture) and offer agpmode 4.
+  Against enabling now: gpuplat's N8 (v6.1.100 `ttm_agp_unbind` keeps the memory, so an object that goes
+  TT → SYSTEM → TT is not re-entered in the GATT), no board evidence. Proposal: -1 for the beta.
+- **D16** (gpuplat) compile `drm_gem_ttm_helper.c` (Linux's `drm_ttm_helper`) once in the layer; this lane
+  vendors it until then (radeon, nouveau and vmwgfx all use it).
+- **D17** (gpuplat) `agp_copy_info` should fill `agp_kern_info.device` (backend.c sets the host bridge);
+  the layer cannot while `struct pci_dev` is opaque to it — the interposition stays until then.
+- **D18** PRESENT copies by CPU from GTT (the Gallium side blits into a GTT staging object, D-G8); a GPU
+  blit into the scanout would be new register programming. Keep the CPU copy for the beta.
+- Still open: D8-D14, D-G1-D-G9 (Gallium notes), gpuplat N3 (PRESENT/MAP/UNMAP records in `abi.h`).

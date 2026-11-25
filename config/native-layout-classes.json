@@ -27810,6 +27810,12 @@
          ["5bbc12b5a330d169f2cfdc1d8c670c31b18d47fe66e5715ad16cc0359f26ff91", [80]]
        ]}
     ],
+    "src/kernel/drivers/video/linuxdrm/firmware.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["ace11a01be5cdf9b8d7aca0a2a0ddb960e119d835e54987566a35e4aafd29518", [16]]
+       ]}
+    ],
     "src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

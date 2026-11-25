@@ -1,35 +1,29 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 3: the radeon family's additions to the shared Linux
+ * fx-r300 rounds 3-4: the radeon family's additions to the shared Linux
  * v6.1.100 service layer (src/kernel/drivers/video/linuxdrm,
- * docs/design/gpu-platform-complete.md sections 4-5).
+ * docs/design/gpu-platform-complete.md sections 4-5 and 12).
  *
- * Since round 3 the radeon units compile against the shared headers:
- * <ciuki_linuxdrm.h> (types, allocation, locks, waits, time, work, RCU,
- * user copies, files, the DRM core's mm declarations) and the upstream
- * DRM, dma-fence and dma-resv headers vendored in
- * third_party/linux-drm-6.1.100/include. The DRM core (drm_drv.c,
- * drm_file.c, drm_ioctl.c, drm_gem.c, drm_vma_manager.c, drm_mm.c) and the
- * fences (dma-fence.c, dma-resv.c) are the layer's compiled upstream units;
- * round 2's thin adapters gem.c and fence.c and the drm_ioctl copy in
- * device.c are gone (design f7-family-radeon-r300.md section 11).
+ * The radeon units compile against the shared headers: <ciuki_linuxdrm.h>
+ * (types, allocation, locks, waits, time, work, RCU, user copies, files,
+ * round 3: pages, DMA, io mappings, interrupts) and the upstream DRM, TTM,
+ * dma-fence, dma-resv, firmware and agp_backend headers vendored in
+ * third_party/linux-drm-6.1.100/include. Since round 4 TTM
+ * (drivers/gpu/drm/ttm), the page/DMA service, the AGP seam, request_irq
+ * and request_firmware are the layer's; round 3's thin TTM adapter and the
+ * family's DMA, firmware and interrupt glue are gone (design
+ * f7-family-radeon-r300.md section 12).
  *
- * What this header adds is what the layer does not provide (yet), each
- * implemented by the radeon glue (../port.c, ../ttm.c, ../excluded.c):
+ * What this header adds is what the layer does not provide, each
+ * implemented by the radeon glue (../port.c, ../excluded.c):
+ *  - small linux/ services the radeon units use and the layer's header
+ *    does not carry (byte order, strlcpy, wait-queue internals, ...);
  *  - PCI: the owner's function as struct pci_dev, configuration space,
  *    ROM image, MSI refusal (doc 4.1: the owner's identity, no discovery);
- *  - register access: ioremap of the register BAR returns the owner's
- *    lent mapping and every access inside it goes through the owner's
- *    validity-checked accessors (design section 3.2), so readl/writel are
- *    redirected below; other ioremaps (the VRAM aperture) are plain;
- *  - contiguous coherent DMA (the PCI GART table, the dummy and write-back
- *    pages: dma_alloc_coherent) and DMA pages (alloc_page), until the
- *    layer's DMA service (doc 4.6, gpuplat round 3) exists;
- *  - request_firmware and request_irq (doc 4.9, 4.7: gpuplat round 3);
- *  - TTM: the declarations of the thin adapter ../ttm.c (doc 4.4: the
- *    layer compiles drivers/gpu/drm/ttm in its round 3);
- *  - declarations of the display, I2C, ACPI, switcheroo and PM paths that
- *    radeon_mode.h and the BIOS units name (decision D4: never run; their
- *    functions are bound to the not-admitted trap).
+ *  - register access: the lent register window through the owner's
+ *    validity-checked accessors (design section 3.2);
+ *  - declarations of the userptr, display, I2C, ACPI, switcheroo and PM
+ *    paths that radeon_mode.h and the BIOS units name (decision D4: never
+ *    run; their functions are bound to the not-admitted trap).
  * Nothing here redefines a service of the shared header. */
 #ifndef CIUKI_RADEON_KMS_LDRM_H
 #define CIUKI_RADEON_KMS_LDRM_H
@@ -70,10 +64,6 @@ static inline size_t strlcpy(char *dest, const char *src, size_t size)
 /* sprintf: only the display path names it (connector names); bound to
  * the not-admitted trap (../build.py). */
 int sprintf(char *, const char *, ...) __printf(2, 3);
-/* include/linux/mmap_lock.h: the userptr paths that take it are refused
- * at dispatch (GEM_USERPTR, design 10.4). */
-static inline void mmap_read_lock(struct mm_struct *mm) { (void)mm; }
-static inline void mmap_read_unlock(struct mm_struct *mm) { (void)mm; }
 /* asm/cpufeature.h: radeon_device_is_virtual (radeon_device.c) asks for
  * the hypervisor bit. The baseline machines are bare metal and QEMU has no
  * R300/R4xx device (design section 7), so the answer is "no". */
@@ -104,14 +94,14 @@ u32 ciuki_radeon_kms_readl(const volatile void __iomem *addr);
 void ciuki_radeon_kms_writel(u32 value, volatile void __iomem *addr);
 u8 ciuki_radeon_kms_readb(const volatile void __iomem *addr);
 void ciuki_radeon_kms_writeb(u8 value, volatile void __iomem *addr);
-/* Pinned, coherent, physically contiguous pages below 1 GiB (the GART
- * table, the dummy page, the write-back page); *bus is the bus address. */
-void *ciuki_radeon_kms_dma_alloc(size_t bytes, dma_addr_t *bus);
-void ciuki_radeon_kms_dma_free(void *cpu, size_t bytes, dma_addr_t bus);
-void __iomem *ciuki_radeon_kms_ioremap(resource_size_t base, unsigned long size);
-void ciuki_radeon_kms_iounmap(volatile void __iomem *addr);
 
-/* ---- MMIO: the owner's lent register mapping (design section 3.2) -------- */
+/* ---- MMIO: the owner's lent register mapping (design section 3.2) --------
+ * ioremap is the layer's (only inside the owner's BARs, at the owner's
+ * mapping: BAR2 is the lent register window, BAR0 the VRAM aperture). Every
+ * register access inside the lent window goes through the owner's
+ * validity-checked accessors, so the layer's plain readl/writel are
+ * redirected; accesses elsewhere (the aperture: TTM copies, the PCIE GART
+ * table) stay plain, as on Linux. */
 #undef readl_relaxed
 #undef writel_relaxed
 #undef ioread32
@@ -124,64 +114,29 @@ void ciuki_radeon_kms_iounmap(volatile void __iomem *addr);
 #define writel_relaxed(v, a) ciuki_radeon_kms_writel((v), (a))
 #define ioread32(a) ciuki_radeon_kms_readl(a)
 #define iowrite32(v, a) ciuki_radeon_kms_writel((v), (a))
-#define ioremap(b, s) ciuki_radeon_kms_ioremap((b), (s))
-#define ioremap_wc(b, s) ciuki_radeon_kms_ioremap((b), (s))
-#define iounmap(a) ciuki_radeon_kms_iounmap(a)
 #define mmiowb() wmb()
-/* The i686 kernel maps the lent BARs itself; the module adds no MTRR or
- * PAT entry (arch_phys_wc_add 0 is "no handle", Linux without MTRR). */
-static inline int arch_phys_wc_add(unsigned long base, unsigned long size) { (void)base; (void)size; return 0; }
-static inline void arch_phys_wc_del(int handle) { (void)handle; }
-static inline int arch_io_reserve_memtype_wc(resource_size_t start, resource_size_t size) { (void)start; (void)size; return 0; }
-static inline void arch_io_free_memtype_wc(resource_size_t start, resource_size_t size) { (void)start; (void)size; }
-#define MEMREMAP_WB 1
-void *memremap(resource_size_t offset, size_t size, unsigned long flags);
-void memunmap(void *addr);
 
-/* ---- DMA (dma-mapping.h): pages of ../port.c until doc 4.6 lands --------- */
-struct page *ciuki_radeon_kms_alloc_page(gfp_t f);
-void ciuki_radeon_kms_free_page(struct page *p);
-#define alloc_page(f) ciuki_radeon_kms_alloc_page(f)
-#define __free_page(p) ciuki_radeon_kms_free_page(p)
-static inline dma_addr_t dma_map_page(struct device *d, struct page *p, size_t off, size_t size,
-                                      enum dma_data_direction dir)
-{ (void)d; (void)size; (void)dir; return p->bus_ciuki + (dma_addr_t)off; }
-static inline void dma_unmap_page(struct device *d, dma_addr_t a, size_t size, enum dma_data_direction dir)
-{ (void)d; (void)a; (void)size; (void)dir; }
-static inline int dma_mapping_error(struct device *d, dma_addr_t a) { (void)d; (void)a; return 0; }
-static inline void *dma_alloc_coherent(struct device *d, size_t size, dma_addr_t *bus, gfp_t f)
-{ (void)d; (void)f; return ciuki_radeon_kms_dma_alloc(size, bus); }
-static inline void dma_free_coherent(struct device *d, size_t size, void *cpu, dma_addr_t bus)
-{ (void)d; ciuki_radeon_kms_dma_free(cpu, size, bus); }
-int dma_set_mask(struct device *d, u64 mask);
-int dma_set_coherent_mask(struct device *d, u64 mask);
-int dma_set_mask_and_coherent(struct device *d, u64 mask);
-static inline bool dma_addressing_limited(struct device *dev) { (void)dev; return false; }
-#ifndef DMA_BIT_MASK
-#define DMA_BIT_MASK(n) (((n) == 64) ? ~0ULL : ((1ULL << (n)) - 1))
-#endif
+/* asm/set_memory.h set_memory_uc/wb: radeon_gart.c changes the GART table's
+ * caching for the RS400/RS480/RS690/RS740 IGPs only (radeon_gart.c 80-84,
+ * 105-109), which are outside the frozen list: bound to the not-admitted
+ * trap (../build.py), never reached by an admitted family. */
+int set_memory_uc(unsigned long addr, int numpages);
+int set_memory_wb(unsigned long addr, int numpages);
 /* EFI: the 1998-2004 baseline boots by BIOS only. */
 #define EFI_BOOT 0
 static inline bool efi_enabled(int feature) { (void)feature; return false; }
-/* swiotlb, IOMMU: none on the baseline. */
+/* swiotlb, IOMMU: none on the baseline (the layer maps directly and
+ * refuses a page above the mask, never bounces). */
 static inline bool is_swiotlb_active(struct device *dev) { (void)dev; return false; }
 static inline unsigned int swiotlb_max_segment(void) { return 0; }
 struct iommu_domain;
 static inline struct iommu_domain *iommu_get_domain_for_dev(struct device *dev) { (void)dev; return NULL; }
-/* asm/set_memory.h: the page attributes of TT pages are left to the i686
- * kernel's PAT-less mapping (write-back), as Linux on x86 without PAT. */
-static inline int set_memory_wc(unsigned long addr, int numpages) { (void)addr; (void)numpages; return 0; }
-static inline int set_memory_wb(unsigned long addr, int numpages) { (void)addr; (void)numpages; return 0; }
-static inline int set_memory_uc(unsigned long addr, int numpages) { (void)addr; (void)numpages; return 0; }
-static inline int set_pages_array_wb(struct page **pages, int addrinarray) { (void)pages; (void)addrinarray; return 0; }
 
 /* ---- the userptr helpers (GEM_USERPTR is refused at dispatch: no MMU
  * notifier, design 10.4); declared so radeon_ttm.c/radeon_gem.c compile
- * unchanged, bound to the not-admitted trap. ---------------------------- */
+ * unchanged, bound to the not-admitted trap. The scatterlist types and
+ * dma_map_sgtable are the layer's. ---------------------------------------- */
 #define FOLL_WRITE 0x01
-#define FAULT_FLAG_RETRY_NOWAIT 0x04
-struct scatterlist { unsigned long page_link; unsigned int offset, length; dma_addr_t dma_address; };
-struct sg_table { struct scatterlist *sgl; unsigned int nents, orig_nents; };
 struct sg_page_iter { struct scatterlist *sg; unsigned int sg_pgoffset, __nents; int __pg_advance; };
 struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr);
 long get_user_pages(unsigned long start, unsigned long nr_pages, unsigned int gup_flags, struct page **pages,
@@ -189,8 +144,6 @@ long get_user_pages(unsigned long start, unsigned long nr_pages, unsigned int gu
 int sg_alloc_table_from_pages(struct sg_table *sgt, struct page **pages, unsigned int n_pages, unsigned int offset,
                               unsigned long size, gfp_t gfp_mask);
 void sg_free_table(struct sg_table *table);
-int dma_map_sgtable(struct device *dev, struct sg_table *sgt, enum dma_data_direction dir, unsigned long attrs);
-void dma_unmap_sgtable(struct device *dev, struct sg_table *sgt, enum dma_data_direction dir, unsigned long attrs);
 void release_pages(struct page **pages, int nr);
 bool __sg_page_iter_next(struct sg_page_iter *piter);
 void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist, unsigned int nents,
@@ -203,25 +156,6 @@ static inline unsigned long untagged_addr(unsigned long addr) { return addr; }
 #endif
 struct mmu_interval_notifier;
 static inline void mmu_notifier_synchronize(void) {}
-
-/* ---- firmware (doc 4.9; ../port.c until the layer's loader lands) -------- */
-struct firmware { size_t size; const u8 *data; void *priv; };
-int ciuki_radeon_kms_request_firmware(const struct firmware **fw, const char *name, struct device *dev);
-void ciuki_radeon_kms_release_firmware(const struct firmware *fw);
-#define request_firmware(fw, n, d) ciuki_radeon_kms_request_firmware((fw), (n), (d))
-#define release_firmware(fw) ciuki_radeon_kms_release_firmware(fw)
-
-/* ---- interrupts (doc 4.7, decision D5; ../port.c until the layer's IRQ
- * service lands): the owner's claim, polled delivery otherwise ---------- */
-#define IRQF_SHARED 0x80
-#define IRQ_NOTCONNECTED (1U << 31)
-typedef irqreturn_t (*irq_handler_t)(int, void *);
-int ciuki_radeon_kms_request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name,
-                                 void *dev);
-void ciuki_radeon_kms_free_irq(unsigned int irq, void *dev);
-#define request_irq(i, h, f, n, d) ciuki_radeon_kms_request_irq((i), (h), (f), (n), (d))
-#define free_irq(i, d) ciuki_radeon_kms_free_irq((i), (d))
-static inline void synchronize_irq(unsigned int irq) { (void)irq; }
 
 /* ---- PCI: the owner's function (no discovery) ----------------------------- */
 struct dev_pm_ops {
@@ -246,8 +180,16 @@ struct pci_dev {
     size_t romlen;
 };
 #define PCI_ANY_ID (~0u)
+/* include/linux/pci_ids.h (Linux v6.1.100): the vendors the radeon units
+ * name (radeon_agp.c's host-bridge quirk table, radeon_device.c). */
 #define PCI_VENDOR_ID_ATI 0x1002
+#define PCI_VENDOR_ID_IBM 0x1014
+#define PCI_VENDOR_ID_DELL 0x1028
+#define PCI_VENDOR_ID_ASUSTEK 0x1043
+#define PCI_VENDOR_ID_SONY 0x104d
 #define PCI_VENDOR_ID_APPLE 0x106b
+#define PCI_VENDOR_ID_VIA 0x1106
+#define PCI_VENDOR_ID_INTEL 0x8086
 #define PCI_FUNC(devfn) ((devfn) & 0x07)
 #define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
 #define PCI_DEVFN(s, f) ((((s) & 0x1f) << 3) | ((f) & 0x07))
@@ -382,8 +324,20 @@ void list_sort(void *priv, struct list_head *head, list_cmp_func_t cmp);
 struct interval_tree_node { struct rb_node rb; unsigned long start, last, __subtree_last; };
 #define DECLARE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)]
 
-/* ---- AGP (radeon.agpmode=-1, the v6.1.100 default; CONFIG_AGP not set) --- */
+/* ---- AGP (round 4): CONFIG_AGP is set by the layer (its agp_* API over the
+ * agpgart port's seam, gpu-platform-complete.md 12.4); radeon_agp.c is
+ * compiled with its upstream body. radeon.agpmode=-1 (the v6.1.100 default)
+ * still moves AGP boards to the PCI GART (radeon_device.c 1342). The layer's
+ * agp_copy_info leaves agp_kern_info.device NULL (its struct pci_dev is
+ * opaque); radeon_agp_head_info dereferences it (radeon_agp.c 210-211, the
+ * host-bridge quirk table), so radeon_agp.c's calls reach ../port.c's
+ * ciuki_radeon_kms_agp_copy_info, which fills it (build.py UNIT_DEFINES,
+ * PATCHES.md). AGP CPU access: radeon_ttm_io_mem_reserve maps GTT objects
+ * through the aperture unless the bridge reports cant_use_aperture
+ * (radeon_agp.c 155); the layer maps no aperture (12.3), so the CiukiOS
+ * bridge seam reports it set (design 12.4). */
 #include <linux/agp_backend.h>
+int ciuki_radeon_kms_agp_copy_info(struct agp_bridge_data *bridge, struct agp_kern_info *info);
 
 /* ---- I2C, backlight, ACPI, misc device types the display paths embed ----- */
 struct i2c_adapter { struct device dev; void *algo_data; char name[48]; int class; };
@@ -409,5 +363,4 @@ struct platform_device;
 struct acpi_bus_event;
 
 #include "ciuki_radeon_kms_kms.h"
-#include "ciuki_radeon_kms_ttm.h"
 #endif

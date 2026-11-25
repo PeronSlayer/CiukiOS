@@ -8,7 +8,12 @@
  * The values describe what the layer provides, never what a full Linux
  * build would: no SMP (one CPU, polled execution model), no lockdep or
  * debug options, no legacy (DRI1) DRM core, no fbdev emulation, no
- * debugfs, no dynamic debug, no tracepoints, no module unloading. */
+ * debugfs, no dynamic debug, no tracepoints, no module unloading.
+ *
+ * Round 3 (doc 4.4-4.9): TTM (drivers/gpu/drm/ttm), the AGP backend of
+ * TTM (ttm_agp_backend.c, over the agpgart port's seam) and the firmware
+ * loader API (include/linux/firmware.h with CONFIG_FW_LOADER: the real
+ * declarations, served by linuxdrm/firmware.c, never the inline stubs). */
 #ifndef CIUKI_LINUXDRM_AUTOCONF_H
 #define CIUKI_LINUXDRM_AUTOCONF_H
 #define CONFIG_X86 1
@@ -25,4 +30,7 @@
 #define CONFIG_MMU 1
 #define CONFIG_DRM 1
 #define CONFIG_DMA_SHARED_BUFFER 1
+#define CONFIG_DRM_TTM 1
+#define CONFIG_AGP 1
+#define CONFIG_FW_LOADER 1
 #endif

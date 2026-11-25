@@ -1,4 +1,4 @@
-"""fx-r300 rounds 1-3: the Linux stable v6.1.100 radeon KMS units for
+"""fx-r300 rounds 1-4: the Linux stable v6.1.100 radeon KMS units for
 R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
 
 The upstream files in third_party/linux-radeon-6.1.100 are compiled
@@ -24,9 +24,15 @@ radeon_clocks.c) and radeon_agp.c (CONFIG_AGP is not set: its entry points
 are the empty upstream bodies). Round 3: GEM, the vma offset manager,
 dma-fence, dma-resv and the ioctl dispatch are the layer's compiled
 upstream units (round 2's thin adapters gem.c and fence.c and device.c's
-drm_ioctl copy are gone); ttm.c stays the thin TTM adapter until the layer
-compiles drivers/gpu/drm/ttm (design sections 10.3, 11); device.c is the
-probe/load/client/map glue on the layer's seam (linuxdrm.h)."""
+drm_ioctl copy are gone); device.c is the probe/load/client/map glue on the
+layer's seam (linuxdrm.h). Round 4 (design section 12): TTM
+(drivers/gpu/drm/ttm), the page/DMA service, the AGP seam, request_irq and
+request_firmware are the layer's compiled services (round 3's thin ttm.c
+and the family's DMA, firmware and interrupt glue are gone);
+drm_gem_ttm_helper.c (Linux's drm_ttm_helper, which the layer does not
+compile) is vendored and compiled unchanged here; CONFIG_AGP is the layer's,
+so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the two
+call-site interpositions (no upstream byte changes; PATCHES.md round 4)."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import re
@@ -39,6 +45,7 @@ LINUX_DRM = ROOT / "third_party/linux-drm-6.1.100"
 LINUX = ROOT / "third_party/linux-radeon-6.1.100"
 RADEON = LINUX / "drivers/gpu/drm/radeon"
 REG_TABLES = ("r100", "rn50", "r200", "r300", "r420")
+DRM = LINUX / "drivers/gpu/drm"
 UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "radeon_device.c", "radeon_gart.c",
                   "radeon_irq_kms.c", "radeon_ring.c", "radeon_ib.c", "radeon_fence.c", "radeon_sa.c",
                   "radeon_semaphore.c", "radeon_sync.c", "radeon_cs.c",
@@ -46,15 +53,30 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
                   "radeon_agp.c")
-GLUE_UNITS = ("port.c", "excluded.c", "ttm.c", "device.c")
+# Round 4: drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y of
+# drivers/gpu/drm/Makefile), compiled unchanged into the module.
+HELPER_UNITS = ("drm_gem_ttm_helper.c",)
+GLUE_UNITS = ("port.c", "excluded.c", "device.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
 GLUE_WITH_UPSTREAM = ("device.c",)
-# The thin service adapters and the upstream service each function stands
-# for (design sections 10.3 and 11); the shared layer replaces them. Round
-# 3: GEM, vma manager, dma-fence, dma-resv and drm_ioctl are the layer's.
-ADAPTERS = {"ttm.c": "drivers/gpu/drm/ttm/ (ttm_bo.c, ttm_bo_util.c, ttm_tt.c, ttm_resource.c, ttm_range_manager.c, "
-                     "ttm_sys_manager.c, ttm_device.c, ttm_pool.c, ttm_execbuf_util.c), drm_gem_ttm_helper.c"}
+# Thin service adapters left (design sections 10.3, 11, 12): none since
+# round 4 (TTM, DMA, AGP, IRQ and firmware are the layer's).
+ADAPTERS = {}
+# Call-site interpositions (design 12.2, PATCHES.md round 4): the upstream
+# call is renamed for one unit at compile time and reaches CiukiOS glue that
+# calls the layer's upstream function and adds the CiukiOS rule.
+#  - radeon_ttm.c's ttm_range_man_init/_fini (radeon_ttm_init_vram,
+#    radeon_ttm_fini): the VRAM range manager covers the owner's 3D heap only
+#    (gpu-platform-complete.md 12.2), so device.c reserves the VRAM outside
+#    the heap with pinned kernel objects before any other VRAM object exists;
+#  - radeon_agp.c's agp_copy_info: the layer leaves agp_kern_info.device NULL
+#    (its struct pci_dev is opaque); port.c fills it with the host bridge.
+UNIT_DEFINES = {
+    "radeon_ttm.c": ["-Dttm_range_man_init_nocheck=ciuki_radeon_kms_range_man_init",
+                     "-Dttm_range_man_fini_nocheck=ciuki_radeon_kms_range_man_fini"],
+    "radeon_agp.c": ["-Dagp_copy_info=ciuki_radeon_kms_agp_copy_info"],
+}
 
 # Every undefined symbol of the compiled units belongs to exactly one class
 # (classify() fails on anything else, so nothing is bound silently):
@@ -86,6 +108,7 @@ drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_hand
 pci_register_driver pci_unregister_driver
 find_vma get_user_pages sg_alloc_table_from_pages sg_free_table dma_map_sgtable dma_unmap_sgtable
 __sg_page_iter_start __sg_page_iter_next sg_page_iter_page set_page_dirty mark_page_accessed put_page release_pages
+set_memory_uc set_memory_wb
 """.split())
 # Round 3: the shared services are the layer's (classify's `shared`).
 SHARED = frozenset()
@@ -121,7 +144,7 @@ def trap_symbols(undefined, shared=()):
 
 
 def upstream_sources():
-    files = [RADEON / n for n in UPSTREAM_UNITS]
+    files = [RADEON / n for n in UPSTREAM_UNITS] + [DRM / n for n in HELPER_UNITS]
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
         raise SystemExit(f"radeon KMS port: missing {missing}")
@@ -150,11 +173,16 @@ def generate(out: Path, cc=("cc",)):
     return out
 
 
+def unit_defines(source) -> list:
+    """The call-site interpositions of one unit (UNIT_DEFINES)."""
+    return list(UNIT_DEFINES.get(Path(source).name, []))
+
+
 def includes(generated: Path):
     """The family overlay first, then the shared layer's headers (its
-    service header and the vendored upstream DRM/dma-fence headers), then
-    the radeon unit directory and the radeon-only upstream headers
-    (drm_pciids.h, drm_fixed.h, radeon_drm.h)."""
+    service header and the vendored upstream DRM/TTM/dma-fence headers),
+    then the radeon unit directory and the radeon-only upstream headers
+    (drm_pciids.h, drm_fixed.h, radeon_drm.h, drm_gem_ttm_helper.h)."""
     return ["-I", str(HERE / "include"), "-I", str(LAYER / "include"), "-I", str(LAYER),
             "-I", str(LINUX_DRM / "include"), "-I", str(LINUX_DRM / "include/uapi"), "-I", str(generated),
             "-I", str(RADEON), "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]

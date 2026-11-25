@@ -13,24 +13,29 @@ int tdfx3d_layout(void *ctx,struct render3d_resource *r)
         if (render3d_texture_shape(r) || r->width!=r->height ||
             r->width<4 || r->width>256 || (r->format!=R3D_RGB565 && r->format!=R3D_ARGB4444 &&
             !(d->chip==TDFX3D_VSA100 && (r->format==R3D_ARGB8888 || r->format==R3D_RGBA8888)))) return -EOPNOTSUPP;
-        r->reserved=2*(page((r->bytes/4)*texbytes(r))+8192u);
+        /* One guarded copy per texture unit (fx-tdfxold: one on Banshee). */
+        r->reserved=tdfx3d_tmus(d->chip)*(page((r->bytes/4)*texbytes(r))+8192u);
         return 0;
     }
     if (r->kind!=R3D_COLOR && r->kind!=R3D_COLOR565 && r->kind!=R3D_D16 &&
         r->kind!=R3D_LINEAR_COLOR && r->kind!=R3D_LINEAR565) return -EOPNOTSUPP;
-    unsigned b=(r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) ? 4 : d->chip==TDFX3D_VOODOO3 ? 2 : 4;
+    unsigned b=(r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) ? 4 : tdfx3d_h3(d->chip) ? 2 : 4;
     r->reserved=page(((r->width*b+15u)&~15u)*r->height)+8192;
     return 0;
 }
+/* Mirrored reservations split into one half per TMU (8 KiB alignment); a
+ * Banshee reservation is its single copy (page alignment). */
 uint32_t tdfx3d_texture_address(const struct tdfx3d_experiment *d,const struct render3d_resource *r,unsigned unit)
 {
-    if (!d || !r || unit>1 || !d->texture_first || (d->texture_first&8191u) ||
+    unsigned units=d ? tdfx3d_tmus(d->chip) : 1u;
+    uint32_t align=units==2 ? 8191u : 4095u;
+    if (!d || !r || unit>=units || !d->texture_first || (d->texture_first&8191u) ||
         !d->texture_bytes || d->texture_first<d->heap.first || (d->texture_bytes&8191u) || r->offset<d->texture_first ||
-        ((r->offset-d->texture_first)&8191u) || (r->reserved&8191u) || r->reserved<24576 ||
+        ((r->offset-d->texture_first)&align) || (r->reserved&align) || r->reserved<units*12288u ||
         (uint64_t)r->offset+r->reserved>(uint64_t)d->texture_first+d->texture_bytes ||
         (uint64_t)d->texture_first+d->texture_bytes>(uint64_t)d->heap.first+d->heap.bytes ||
         (uint64_t)d->texture_first+d->texture_bytes>0x1000000u) return 0;
-    return d->texture_first+unit*(d->texture_bytes/2)+(r->offset-d->texture_first)/2+4096;
+    return d->texture_first+unit*(d->texture_bytes/units)+(r->offset-d->texture_first)/units+4096;
 }
 static bool qualified(void *ctx,uint32_t generation)
 {
@@ -44,7 +49,7 @@ static int validate(void *ctx,const struct render3d_request *q,struct render3d_r
     struct tdfx3d_experiment *d=ctx;
     if (!qualified(d,d->generation)) return -ENODEV;
     if (r[0]->width>d->mode_width || r[0]->height>d->mode_height) return -EOPNOTSUPP;
-    if (d->chip==TDFX3D_VOODOO3 && (r[0]->kind!=R3D_COLOR565 ||
+    if (tdfx3d_h3(d->chip) && (r[0]->kind!=R3D_COLOR565 ||
         (r[3] && r[3]->kind!=R3D_LINEAR565))) return -EOPNOTSUPP;
     if (d->chip==TDFX3D_VSA100 && (r[0]->kind!=R3D_COLOR ||
         (r[3] && r[3]->kind!=R3D_LINEAR_COLOR))) return -EOPNOTSUPP;
@@ -89,10 +94,10 @@ static void caps(void *ctx,struct ciuki_r3d_caps *out)
     *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.generation=d->generation};
     if (!qualified(d,d->generation)) return;
     *out=(struct ciuki_r3d_caps){.version=CIUKI_R3D_VERSION,.generation=d->generation,
-        .features=TDFX3D_FEATURES,.max_size=R3D_MAX_SIZE,.max_width=d->mode_width,.max_height=d->mode_height,
+        .features=tdfx3d_backend_chip(d->chip)->features,.max_size=R3D_MAX_SIZE,.max_width=d->mode_width,.max_height=d->mode_height,
         .max_vertices=R3D_VERTICES,.max_pixel_work=4*d->mode_width*d->mode_height,
-        .texture_units=2,.texture_bytes=d->texture_bytes,.max_texture_size=256,
-        .depth_formats=CIUKI_R3D_D16,.color_formats=d->chip==TDFX3D_VOODOO3 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,
+        .texture_units=tdfx3d_tmus(d->chip),.texture_bytes=d->texture_bytes,.max_texture_size=256,
+        .depth_formats=CIUKI_R3D_D16,.color_formats=tdfx3d_h3(d->chip) ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,
         .texture_formats=CIUKI_R3D_RGB565|CIUKI_R3D_ARGB4444|
             (d->chip==TDFX3D_VSA100 ? CIUKI_R3D_ARGB8888|(1u<<R3D_RGBA8888) : 0),
         .depth_functions=255,.alpha_functions=255,
@@ -105,12 +110,20 @@ static int execute(void *ctx,const struct render3d_request *q,struct render3d_re
  * weak so the 3D fixtures that do not link the port keep a NULL DRM. */
 struct drm_driver;
 extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
+#define TDFX3D_BACKEND(mask) {.drm=&tdfx_mesa_drm_driver,.features=(mask),.qualified=qualified, \
+        .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave, \
+        .execute=execute, \
+        .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool, \
+        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach}
 const struct render3d_backend *tdfx3d_backend(void)
 {
-    static const struct render3d_backend b={.drm=&tdfx_mesa_drm_driver,.features=TDFX3D_FEATURES,.qualified=qualified,
-        .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave,
-        .execute=execute,
-        .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool,
-        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach};
+    static const struct render3d_backend b=TDFX3D_BACKEND(TDFX3D_FEATURES);
     return &b;
+}
+/* fx-tdfxold: Banshee has one TMU, so the second texture stage is not a
+ * hardware feature (render3d.c runtime filter, wire capability mask). */
+const struct render3d_backend *tdfx3d_backend_chip(enum tdfx3d_chip chip)
+{
+    static const struct render3d_backend single=TDFX3D_BACKEND(TDFX3D_FEATURES&~R3D_TEXTURE1);
+    return tdfx3d_tmus(chip)==1 ? &single : tdfx3d_backend();
 }

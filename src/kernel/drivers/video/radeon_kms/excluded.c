@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-3: the excluded paths of the Linux v6.1.100 radeon module
+ * fx-r300 rounds 1-4: the excluded paths of the Linux v6.1.100 radeon module
  * (docs/design/f7-family-radeon-r300.md sections 3.2, 10 and 11). Kinds:
  *  - traps: the functions of excluded ASIC families (R500, R600 and later,
  *    the IGPs, UVD/VCE/VM/DPM blocks) that radeon_asic.c's tables name, and
@@ -16,9 +16,16 @@
  *    name; the layer refuses the PRIME ioctls themselves.
  * Round 3: the DRM core functions round 2 refused here (drm_open,
  * drm_release, drm_poll, drm_read, drm_crtc_find, drm_handle_vblank) are
- * the shared layer's (linuxdrm). */
+ * the shared layer's (linuxdrm). Round 4: drm_vblank_init and
+ * drm_mode_object_find are the layer's too (its round 3). */
 #include "include/ciuki_radeon_kms_ldrm.h"
+/* radeon.h includes the upstream TTM headers, whose inline loops compare
+ * an int with an unsigned constant (ttm_resource.h 312); Linux builds them
+ * with -Wno-sign-compare (scripts/Makefile.extrawarn). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
 #include "radeon.h"
+#pragma clang diagnostic pop
 
 void ciuki_radeon_kms_fault(const char *what, const char *file, int line_no);
 int ciuki_radeon_kms_excluded(void);
@@ -70,24 +77,12 @@ int drm_helper_connector_dpms(struct drm_connector *connector, int mode)
 { (void)connector; (void)mode; refused("drm_helper_connector_dpms"); return -EOPNOTSUPP; }
 void drm_helper_resume_force_mode(struct drm_device *dev) { (void)dev; refused("drm_helper_resume_force_mode"); }
 
-/* drm_vblank.c (the layer's round 3, doc 4.7): radeon_irq_kms_init calls
- * drm_vblank_init(ddev, num_crtc). No vblank user is ever registered
- * (decision D4), so the device keeps num_crtcs 0: drm_dev_has_vblank is
- * false and the layer refuses the vblank ioctls, as upstream does for a
- * device without vblank support. */
-int drm_vblank_init(struct drm_device *dev, unsigned int num_vblanks)
-{ (void)dev; (void)num_vblanks; refused("drm_vblank_init"); return 0; }
-
-/* drm_mode_object.c (KMS objects: decision D3 of gpuplat, not compiled):
- * no mode object exists, so every lookup misses, as upstream's idr lookup
- * of an absent id. Reached by a client: r100_cs_packet_parse_vline (the CS
- * checker's vline wait, r100.c 1473, via drm_crtc_find) and RADEON_INFO
- * CRTC_FROM_ID answer -ENOENT/-EINVAL exactly as upstream on a device
- * without that CRTC; never a trap (a client must not be able to make the
- * owner quarantine the device). */
-struct drm_mode_object *drm_mode_object_find(struct drm_device *dev, struct drm_file *file_priv, uint32_t id,
-                                             uint32_t type)
-{ (void)dev; (void)file_priv; (void)id; (void)type; return NULL; }
+/* drm_vblank.c (radeon_irq_kms_init's drm_vblank_init) and
+ * drm_mode_object.c (drm_crtc_find of the CS checker's vline packet,
+ * r100.c 1473; RADEON_INFO CRTC_FROM_ID) are the layer's since its round 3
+ * (gpu-platform-complete.md 12.5): upstream drm_vblank_init and a mode-object
+ * registry without objects, so a client's lookup answers -ENOENT/-EINVAL,
+ * never a trap. */
 
 /* drm_cache.c drm_need_swiotlb (x86 without memory encryption: whether
  * iomem reaches beyond the DMA mask): the baseline machines have no

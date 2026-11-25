@@ -40,10 +40,25 @@
  *        radeon_drm_winsys.c:548-556); the X.Org DDX of the same chips asks
  *        and falls back to unaccelerated output
  *        (xf86-video-ati 6.14.6 src/radeon_kms.c RADEONIsAccelWorking).
- *  - present refuses (-EOPNOTSUPP): the kernel present path (a blit into
- *    the display owner's scanout buffer object, gpu-platform-complete.md
- *    4.8) is a later round of fx-r300, and a frame is never reported shown
- *    before it reached the display. */
+ *  - present (round 4; gpu-platform-complete.md 4.8, cg_drm.h): the
+ *    colour attachment is blitted by the GPU (pipe->blit: r300_blit ->
+ *    util_blitter_blit, a textured point sprite drawn by
+ *    r300_blitter_draw_rectangle, r300_blit.c:807-871, r300_render.c:
+ *    1143-1238) into one linear buffer object per screen, in the display's
+ *    format (XRGB8888 or RGB565); the context is flushed with a fence and
+ *    the fence awaited (bounded), so the blit is submitted and finished
+ *    before the kernel is asked; the object's GEM handle and pitch
+ *    (screen->resource_get_handle, WINSYS_HANDLE_TYPE_KMS,
+ *    r300_texture.c:1024-1041, radeon_drm_bo.c:1330-1365) go to the kernel
+ *    in one CG_DRM_IOCTL_PRESENT, whose display owner copies the rows into
+ *    its scanout. The object is linear because it is created with
+ *    PIPE_BIND_SCANOUT | PIPE_BIND_LINEAR (r300_texture.c:1137-1141) and
+ *    sits in GTT because its usage is PIPE_USAGE_STAGING
+ *    (r300_texture.c:1069-1072, r300_texture_desc.c:486-489): the owner's
+ *    CPU reads snooped system pages, never the VRAM aperture. One present
+ *    at a time (present_lock), so the shared object is never written by one
+ *    context while another presents it. A frame is reported shown only when
+ *    the kernel answered 0. */
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -52,7 +67,12 @@
 #include "radeon_drm.h"
 #include "ciuki_gallium.h"
 #include "cg_drm.h"
+#include "pipe/p_context.h"
 #include "pipe/p_screen.h"
+#include "pipe/p_state.h"
+#include "frontend/winsys_handle.h"
+#include "util/u_box.h"
+#include "util/u_inlines.h"
 #include "radeon/radeon_winsys.h"
 #include "radeon/drm/radeon_drm_public.h"
 #include "r300/r300_public.h"
@@ -106,7 +126,15 @@ static struct {
     void (*destroy)(struct pipe_screen *);
     int fd;
     struct cm_display display;
+    /* The linear GTT colour object present() blits into (NULL until the
+     * first present; recreated when the drawable's size or format
+     * changes). Released before the upstream destroy. */
+    struct pipe_resource *target;
 } screens[SCREENS];
+
+/* One present at a time, for every screen: blit, fence wait and the
+ * kernel's answer form one operation on the shared target object. */
+static simple_mtx_t present_lock = _SIMPLE_MTX_INITIALIZER_NP;
 
 static void slot_release(unsigned slot) {
     simple_mtx_lock(&lock);
@@ -123,8 +151,13 @@ static void screen_destroy(struct pipe_screen *screen) {
     simple_mtx_unlock(&lock);
     if (slot == SCREENS)
         return;
-    /* The upstream destroy still issues ioctls on the winsys' duplicate,
-     * which names this slot's display: close the device, then free the slot. */
+    /* The present target belongs to this screen: release it first (its
+     * GEM handle is closed by the winsys, which still exists). The upstream
+     * destroy still issues ioctls on the winsys' duplicate, which names this
+     * slot's display: close the device, then free the slot. */
+    simple_mtx_lock(&present_lock);
+    pipe_resource_reference(&screens[slot].target, NULL);
+    simple_mtx_unlock(&present_lock);
     screens[slot].destroy(screen);
     cg_drm_close(screens[slot].fd);
     slot_release(slot);
@@ -176,13 +209,123 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
     return screen;
 }
 
+/* How long a present waits for its blit (and for the CS queue to submit
+ * it): 2 s, the order of radeon's own lockup check (radeon_fence.c
+ * RADEON_FENCE_JIFFIES_TIMEOUT 500 ms, checked repeatedly). Beyond it the
+ * frame is not shown and the caller gets -ETIMEDOUT. */
+#define PRESENT_TIMEOUT_NS 2000000000ull
+
+/* The display formats a frame is shown in (ciuki_gallium.h: color_bits 32
+ * is XRGB8888 = B,G,R,X bytes, 16 is RGB565); 0 for anything else. */
+static enum pipe_format present_format(const struct cm_display *d, unsigned *cpp) {
+    if (d->color_bits == 32) {
+        *cpp = 4;
+        return PIPE_FORMAT_B8G8R8X8_UNORM;
+    }
+    if (d->color_bits == 16) {
+        *cpp = 2;
+        return PIPE_FORMAT_B5G6R5_UNORM;
+    }
+    *cpp = 0;
+    return PIPE_FORMAT_NONE;
+}
+
+/* The slot's target for a width x height frame in `format`: the existing
+ * one when it matches, else a new linear GTT object (the old one is
+ * released; a context that still references it in an unflushed stream
+ * keeps its buffer alive through the winsys' relocation references). */
+static struct pipe_resource *present_target(unsigned slot, struct pipe_screen *screen, enum pipe_format format,
+                                            unsigned width, unsigned height) {
+    struct pipe_resource *t = screens[slot].target;
+    if (t && t->format == format && t->width0 == width && t->height0 == height)
+        return t;
+    pipe_resource_reference(&screens[slot].target, NULL);
+    struct pipe_resource templat;
+    memset(&templat, 0, sizeof(templat));
+    templat.target = PIPE_TEXTURE_2D;
+    templat.format = format;
+    templat.width0 = width;
+    templat.height0 = (uint16_t)height;
+    templat.depth0 = 1;
+    templat.array_size = 1;
+    templat.usage = PIPE_USAGE_STAGING;
+    templat.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_LINEAR;
+    screens[slot].target = screen->resource_create(screen, &templat);
+    return screens[slot].target;
+}
+
 static int present(const struct cm_display *d, struct pipe_screen *screen, struct pipe_context *pipe,
                    struct pipe_resource *color) {
-    (void)d;
-    (void)screen;
-    (void)pipe;
-    (void)color;
-    return -EOPNOTSUPP;
+    if (!d || !screen || !pipe || !color || d->read_only)
+        return -EINVAL;
+    unsigned cpp = 0;
+    enum pipe_format format = present_format(d, &cpp);
+    unsigned width = color->width0, height = color->height0;
+    /* The kernel's bounds (CG_DRM_IOCTL_PRESENT: 1..4096 pixels per side). */
+    if (format == PIPE_FORMAT_NONE || !width || !height || width > 4096 || height > 4096)
+        return -EINVAL;
+    if (!screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_RENDER_TARGET))
+        return -EINVAL;
+    unsigned slot = SCREENS;
+    simple_mtx_lock(&lock);
+    for (unsigned i = 0; i < SCREENS; i++)
+        if (screens[i].busy && screens[i].screen == screen)
+            slot = i;
+    simple_mtx_unlock(&lock);
+    if (slot == SCREENS)
+        return -ENODEV;
+    int result;
+    simple_mtx_lock(&present_lock);
+    struct pipe_resource *target = present_target(slot, screen, format, width, height);
+    if (!target) {
+        result = -ENOMEM;
+        goto out;
+    }
+    /* GPU copy of the whole attachment, format converted by the blitter
+     * where the visual differs (B8G8R8A8 -> B8G8R8X8). */
+    struct pipe_blit_info blit;
+    memset(&blit, 0, sizeof(blit));
+    blit.dst.resource = target;
+    blit.dst.format = format;
+    u_box_2d(0, 0, (int)width, (int)height, &blit.dst.box);
+    blit.src.resource = color;
+    blit.src.format = color->format;
+    u_box_2d(0, 0, (int)width, (int)height, &blit.src.box);
+    blit.mask = PIPE_MASK_RGBA;
+    blit.filter = PIPE_TEX_FILTER_NEAREST;
+    pipe->blit(pipe, &blit);
+    struct pipe_fence_handle *fence = NULL;
+    pipe->flush(pipe, &fence, 0);
+    if (!fence) {
+        result = -EIO;
+        goto out;
+    }
+    bool done = screen->fence_finish(screen, NULL, fence, PRESENT_TIMEOUT_NS);
+    screen->fence_reference(screen, &fence, NULL);
+    if (!done) {
+        result = -ETIMEDOUT;
+        goto out;
+    }
+    struct winsys_handle handle;
+    memset(&handle, 0, sizeof(handle));
+    handle.type = WINSYS_HANDLE_TYPE_KMS;
+    if (!screen->resource_get_handle(screen, pipe, target, &handle, 0) || !handle.handle ||
+        handle.stride < width * cpp) {
+        result = -EIO;
+        goto out;
+    }
+    struct cg_drm_present request;
+    memset(&request, 0, sizeof(request));
+    request.handle = handle.handle;
+    request.offset = handle.offset;
+    request.pitch = handle.stride;
+    request.width = width;
+    request.height = height;
+    request.cpp = cpp;
+    result = drmIoctl(screens[slot].fd, CG_DRM_IOCTL_PRESENT, &request) ? -errno : 0;
+out:
+    simple_mtx_unlock(&present_lock);
+    return result;
 }
 
 const struct cg_family cg_r300_family = {

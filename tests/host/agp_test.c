@@ -863,6 +863,68 @@ static void scenario_agp_ready(void)
     puts("AGP fetch gate: refused unless bound, pinned and written back; refused after a fault PASS");
 }
 
+/* fx-gpuplat round 3: the user-memory entry points the shared Linux DRM
+ * layer's AGP seam calls for ttm_agp_backend.c (agp.h ciuki_agp_user_*):
+ * the caller's pages (here the model's RAM, as TTM's pool gives them)
+ * enter the GATT through agp_bind_memory with a cache write-back first,
+ * are pinned while bound, go back to the scratch page at unbind, and are
+ * never freed by the port; the bridge must be acquired; shutdown frees an
+ * object still bound. */
+static void scenario_linuxdrm_user(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    struct ciuki_agp_status st;
+    uint32_t h = 0, h2 = 0;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(ciuki_agp_user_alloc(4, false, &h) == -22);          /* bridge not acquired */
+    CHECK(!ciuki_agp_drm_acquire());
+    struct ciuki_agp_info info; CHECK(!ciuki_agp_drm_info(&info));
+    CHECK(!ciuki_agp_drm_enable((info.mode & ~7u) | 1u));
+    CHECK(!ciuki_agp_set_master());
+    CHECK(!ciuki_agp_user_alloc(8, false, &h) && h >= 0x40000000u);
+    uint32_t phys[8];
+    unsigned live_before = live_pages;
+    for (unsigned i = 0; i < 8; i++) { phys[i] = m_alloc_pages(NULL, 1, true); CHECK(phys[i]); }
+    /* CPU writes into the pages, not yet visible to the device. */
+    for (unsigned i = 0; i < 8; i++) cpu_ram[phys[i] - RAM_BASE] = (unsigned char)(0x30 + i);
+    unsigned flushes_before = flushes;
+    CHECK(ciuki_agp_user_bind(h, 16, phys, 9) == -22);          /* more pages than slots */
+    CHECK(!ciuki_agp_user_bind(h, 16, phys, 8));
+    CHECK(flushes > flushes_before);                            /* written back before the GATT names them */
+    for (unsigned i = 0; i < 8; i++) {
+        uint32_t e = dev_read32(st.gatt_phys + (16u + i) * 4u);
+        CHECK((e & ~0xfffu) == phys[i] && (e & 0xfffu) == 0x17u);
+        CHECK(dev_ram[phys[i] - RAM_BASE] == 0x30 + i);
+        CHECK(page_pinned(phys[i]));
+    }
+    CHECK(ciuki_agp_user_bind(h, 32, phys, 8) == -22);          /* already bound */
+    CHECK(logged("[agp] user bind handle=40000000 pg_start=16 pages=8"));
+    /* A CPU write after the bind: visible to the device after the flush. */
+    cpu_ram[phys[3] - RAM_BASE + 1] = 0x77;
+    CHECK(!ciuki_agp_flush());
+    CHECK(dev_ram[phys[3] - RAM_BASE + 1] == 0x77);
+    CHECK(!ciuki_agp_user_unbind(h));
+    uint32_t scratch = dev_read32(st.gatt_phys);
+    for (unsigned i = 0; i < 8; i++) {
+        CHECK(dev_read32(st.gatt_phys + (16u + i) * 4u) == scratch);
+        CHECK(!page_pinned(phys[i]));
+    }
+    CHECK(ciuki_agp_user_unbind(h) == -22);                     /* not bound */
+    CHECK(!ciuki_agp_user_free(h) && ciuki_agp_user_free(h) == -22);
+    CHECK(live_pages == live_before + 8);                       /* the caller's pages are the caller's */
+    /* An object still bound at shutdown: unpinned and freed by the port. */
+    CHECK(!ciuki_agp_user_alloc(2, true, &h2) && !ciuki_agp_user_bind(h2, 100, phys, 2));
+    CHECK(page_pinned(phys[0]));
+    CHECK(!ciuki_agp_drm_release());
+    ciuki_agp_shutdown();
+    CHECK(!page_pinned(phys[0]) && !page_pinned(phys[1]));
+    for (unsigned i = 0; i < 8; i++) m_free_pages(NULL, phys[i], 1);
+    CHECK(pinned_total == 0 && live_pages == 0 && live_allocs == 0);
+    puts("linuxdrm AGP seam: user objects (agp_generic_alloc_user) bound from the caller's pages with a write-back, "
+         "pinned while bound, scratch at unbind, caller's pages kept, acquire required, freed at shutdown PASS");
+}
+
 /* display3d.cfg (system_settings.h): both switches default off; an unknown
  * key or a value other than 0/1 invalidates the whole file. */
 static void scenario_switches(void)
@@ -933,6 +995,7 @@ int main(int argc, char **argv)
         {"gpu-pins", scenario_gpu_pins},
         {"t23-bridge-master", scenario_t23_bridge_master}, {"agp-ready", scenario_agp_ready},
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
+        {"linuxdrm-user", scenario_linuxdrm_user},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

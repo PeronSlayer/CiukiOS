@@ -1,62 +1,92 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 1: the R300/R4xx KMS 3D owner as a guest of the native
- * radeon2d display owner (docs/design/f7-family-radeon-r300.md section 6).
- * radeon2d keeps the PCI function, BAR2 mapping, framebuffer, cursor and
- * quarantine; this owner borrows the register mapping for a 3D session and
- * gives the engine back with radeon2d's 2D context restored. No PCI claim,
- * no second mapping, no interrupt line, no client mapping.
+ * fx-r300 rounds 1, 4: the R300/R4xx KMS 3D owner as a guest of the native
+ * radeon2d display owner (docs/design/f7-family-radeon-r300.md sections 6
+ * and 12.6). radeon2d keeps the PCI function, the BAR mappings, the
+ * framebuffer, the cursor, the 2D engine between 3D sessions and the
+ * quarantine (with its VESA fallback); this owner borrows the register
+ * window for the module's lifetime and the engine for each 3D session, and
+ * gives the engine back with radeon2d's 2D context restored.
  *
- * States: IDLE (nothing prepared) -> PREPARED (identity, firmware and memory
- * layout proved; the port is not bound) -> ACTIVE (2D engine idle and saved,
- * port bound to the lent mapping, upstream CP code may run) -> PREPARED
- * (leave: 2D restored and re-proved idle) ... LOST (a fault: radeon2d
- * quarantined, every later request refused for the boot). */
+ * Round 4 lifecycle (the module is bound from load to unload: its
+ * interrupt handler, timers, work items and TTM objects live that long):
+ *   IDLE -prepare-> PREPARED (identity, layout, the family's CP microcode
+ *     through the kernel's firmware service; nothing touched)
+ *   PREPARED -load-> LOADED (2D engine idle and its context saved, port
+ *     bound to the lent accessors, upstream radeon_device_init: CP up, 2D
+ *     context restored and idle re-proved; the CP is idle between sessions)
+ *   LOADED -enter-> ACTIVE (one 3D session: 2D idle, 2D context saved)
+ *   ACTIVE -leave-> LOADED (CP fences drained, 2D context restored, 2D idle)
+ *   LOADED -unload-> PREPARED (no client open: radeon_device_fini, port
+ *     unbound, 2D context restored, bus mastering off)
+ *   any -fault-> LOST (radeon2d quarantined: VESA fallback; every later
+ *     request refused for the boot; stop unloads once no client is open).
+ * The CiukiOS DRM wire reaches the loaded module through the layer's
+ * adapter: radeon2d registers radeon_kms_layer_device() with
+ * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1) while LOADED. */
 #ifndef CIUKI_RADEON_KMS_OWNER_H
 #define CIUKI_RADEON_KMS_OWNER_H
 #include "ciuki_radeon_kms.h"
 
-enum radeon_kms_owner_state { RADEON_KMS_IDLE, RADEON_KMS_PREPARED, RADEON_KMS_ACTIVE, RADEON_KMS_LOST };
+enum radeon_kms_owner_state {
+    RADEON_KMS_IDLE, RADEON_KMS_PREPARED, RADEON_KMS_LOADED, RADEON_KMS_ACTIVE, RADEON_KMS_LOST
+};
 
-/* What radeon2d lends. services carries the kernel services the port needs
- * (alloc/free, time, tick, DMA pages, PCI config of the owner's function,
- * user copies, log); the owner fills in the register, firmware, fault and
- * mapping members itself. */
+/* What radeon2d lends. */
 struct radeon_kms_owner_host {
-    struct radeon_kms_platform services;
-    unsigned int vendor, device;
-    unsigned long long aperture_base, register_base;  /* BAR0, BAR2 bus addresses */
-    void *register_window;                             /* radeon2d's BAR2 mapping */
+    void *ctx;
+    /* The kernel's shared Linux DRM services (pages, IRQ, firmware, AGP,
+     * revoke of client mappings; gpu-platform-complete.md 12.1). */
+    const struct linuxdrm_platform *services;
+    unsigned int vendor, device, irq;
+    unsigned long long aperture_base, aperture_bytes, register_base;  /* BAR0, BAR2 bus addresses */
+    void *aperture_window, *register_window;                          /* radeon2d's mappings */
     unsigned int register_bytes;
+    unsigned long long heap_first, heap_end;   /* radeon2d's 3D heap in VRAM (byte offsets) */
     unsigned int (*read)(void *ctx, unsigned int reg);
     void (*write)(void *ctx, unsigned int reg, unsigned int value);
     unsigned char (*read8)(void *ctx, unsigned int reg);
     int (*write8)(void *ctx, unsigned int reg, unsigned char value);
+    int (*config)(void *ctx, int write, unsigned int where, unsigned int bytes, unsigned int *value);
+    unsigned long (*copy_from_user)(void *ctx, void *to, unsigned long long from, unsigned long n);
+    unsigned long (*copy_to_user)(void *ctx, unsigned long long to, const void *from, unsigned long n);
+    int (*rom)(void *ctx, const unsigned char **data, size_t *bytes);
+    void (*rom_release)(void *ctx, const unsigned char *data, size_t bytes);
     /* radeon2d's mapping is still this generation's, the engine active and
      * not quarantined. */
     int (*valid)(void *ctx);
     /* radeon_engine_idle: 0 once the 2D engine proved idle. */
     int (*idle)(void *ctx);
-    /* Reads file (a FIRMWARE folder leaf, e.g. "R300_cp.bin") into buffer;
-     * *got is the file size even when it exceeds bytes. */
-    int (*read_firmware)(void *ctx, const char *file, unsigned char *buffer, unsigned int bytes, unsigned int *got);
-    /* radeon_engine_quarantine. */
+    /* radeon_engine_quarantine: the engine is lost for the boot; the
+     * display keeps its mode through radeon2d's VESA fallback. */
     void (*quarantine)(void *ctx, const char *reason);
+    /* PRESENT (radeon_kms_platform.present): optional. */
+    int (*present)(void *ctx, void *client, const struct radeon_kms_image *image);
+    /* Module parameters; NULL: radeon_kms_default_params. */
+    const struct radeon_kms_params *params;
 };
 
 /* Identity of the frozen list, MC_FB_LOCATION starting at BAR0 (the upstream
  * r300_mc_program then rewrites the same start: no display relocation,
- * decision D8), and the CP microcode files present in the FIRMWARE folder,
- * each a non-zero multiple of 8 bytes. -95 for devices outside the list
- * (R100/R200 stay with the DRI1 port), -19 for a refused layout, -2 when no
- * microcode file loads. The host is copied. */
+ * decision D8), the 3D heap inside VRAM, and the family's CP microcode
+ * through services->firmware (radeon/R300_cp.bin or radeon/R420_cp.bin, a
+ * non-zero multiple of 8 bytes, at most the 2 KiB of the ME RAM). -95 for
+ * devices outside the list (R100/R200 stay with the DRI1 port), -19 for a
+ * refused layout, -2 when the microcode does not load. The host is copied. */
 int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host);
-/* PREPARED -> ACTIVE: the 2D engine idle, its context saved, the port bound. */
+/* PREPARED -> LOADED. -errno and PREPARED (with a reason) when the device
+ * could not be loaded or 3D is not accelerated (the module is unloaded
+ * again); LOST when the lent mapping or the device failed underneath. */
+int radeon_kms_owner_load(void);
+/* LOADED -> ACTIVE: the 2D engine idle, its context saved. */
 int radeon_kms_owner_enter(void);
-/* ACTIVE -> PREPARED: 2D context restored and re-proved idle, port unbound.
- * The caller has stopped the CP (upstream r100_cp_disable) first. */
+/* ACTIVE -> LOADED: CP fences drained (bounded), 2D context restored and
+ * re-proved idle. */
 int radeon_kms_owner_leave(void);
-/* radeon2d's runtime_stop: -16 (EBUSY) while ACTIVE; else forgets the lent
- * mapping (IDLE). LOST stays LOST and answers 0 (nothing is held). */
+/* LOADED -> PREPARED: -16 (EBUSY) while a client is open. */
+int radeon_kms_owner_unload(void);
+/* radeon2d's runtime_stop: -16 (EBUSY) while ACTIVE or while a client is
+ * open; unloads a loaded module; else forgets the lent mapping (IDLE).
+ * LOST answers 0 once nothing is held (the module unloaded). */
 int radeon_kms_owner_stop(void);
 enum radeon_kms_owner_state radeon_kms_owner_state(void);
 const char *radeon_kms_owner_reason(void);

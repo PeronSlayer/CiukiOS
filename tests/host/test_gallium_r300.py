@@ -13,8 +13,9 @@ the CiukiOS Gallium module, built from the shared third_party/mesa-21.3.9.
 3. Build (sdk/gallium/build.py, ASan/UBSan unless --no-sanitize) and the
    module's exports: exactly the 11 cm_* functions.
 4. tests/host/gallium_r300_test.c through cm_* against a scripted radeon KMS
-   device (families, refusals, present refusal, no leaks; round 3: buffer
-   object mappings through the personality, the first triangle) plus
+   device (families, refusals, no leaks; round 3: buffer object mappings
+   through the personality, the first triangle; round 4: present = blit
+   into a linear GTT object + one CG_DRM_IOCTL_PRESENT, refusals) plus
    gallium_r300_seam.c (the module's device seam for CG_FAMILY_R300); the
    recorded glClear and triangle command streams must equal the fixtures the
    kernel half replays.
@@ -203,7 +204,11 @@ def main():
     # CPU-written contents (radeon_kms_r300_triangle_vbuf.cs), likewise.
     fixtures = {'R300_CS_DUMP': ROOT / 'tests/host/radeon_kms_r300_glclear.cs',
                 'R300_TRIANGLE_DUMP': ROOT / 'tests/host/radeon_kms_r300_triangle.cs',
-                'R300_TRIANGLE_VBUF_DUMP': ROOT / 'tests/host/radeon_kms_r300_triangle_vbuf.cs'}
+                'R300_TRIANGLE_VBUF_DUMP': ROOT / 'tests/host/radeon_kms_r300_triangle_vbuf.cs',
+                # Round 4: the triangle swapped (cm_swap -> the family's present): the
+                # same scene, the blit stream into the linear GTT target and the
+                # CG_DRM_IOCTL_PRESENT record (radeon_kms_r300_present.cs).
+                'R300_PRESENT_DUMP': ROOT / 'tests/host/radeon_kms_r300_present.cs'}
     recorded = {var: out / path.name for var, path in fixtures.items()}
     subprocess.run([str(binary)], check=True, env={**env, **{v: str(p) for v, p in recorded.items()}},
                    stdout=subprocess.DEVNULL)

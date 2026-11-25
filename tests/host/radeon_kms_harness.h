@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-2: plain-C interface between the host test
+ * fx-r300 rounds 1-4: plain-C interface between the host test
  * (radeon_kms_cp_test.c: libc, the CP/GART/BIOS model, assertions) and the
  * Linux-side harness (radeon_kms_harness.c, compiled with the port's Linux
  * service headers). Round 2: the device is loaded by the CiukiOS seam
@@ -23,7 +23,7 @@ struct rk_status {
     unsigned long long ring_gpu, wb_gpu, gtt_start, gtt_end, gtt_size, vram_start, vram_end, gart_table;
     unsigned long long stolen_vga_offset, gart_table_offset; /* VRAM byte offsets of the two kernel VRAM objects */
     unsigned long long last_fence_seq;
-    int gart_pcie, is_atom_bios, have_bios, needs_reset;
+    int gart_pcie, is_atom_bios, have_bios, needs_reset, agp_head;
     unsigned int default_sclk, default_mclk;
     const char *asic;               /* "r300_asic", "r300_asic_pcie", "r420_asic" */
 };

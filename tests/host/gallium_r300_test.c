@@ -27,11 +27,14 @@
  * screen and an OpenGL context for every admitted family with the family's
  * own name and limits, refuses what it must without aborting, keeps the
  * device's ioctl contract, maps buffer objects only through the
- * personality, never leaks a GEM handle, a mapping or a descriptor, reports
- * presentation as unsupported, reaches the r300 family through the
- * module's device seam (sdk/mesa/device.c, drm_wire.c), and records the
- * command streams of glClear and of a first triangle for the kernel-side
- * replay. It does not prove rendering (the kernel replay's model does). */
+ * personality, never leaks a GEM handle, a mapping or a descriptor,
+ * presents a frame as one blit stream into a linear GTT object followed by
+ * one CG_DRM_IOCTL_PRESENT (round 4; kernel refusals reach the caller),
+ * reaches the r300 family through the module's device seam
+ * (sdk/mesa/device.c, drm_wire.c), and records the command streams of
+ * glClear, of a first triangle and of the triangle presented for the
+ * kernel-side replay. It does not prove rendering (the kernel replay's
+ * model does). */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "GL/glext.h"
@@ -81,6 +84,16 @@ struct fake {
     /* What the command streams contained (pm4_check). */
     unsigned draw_immd, draw_vbuf, draw_indx, load_vbpntr;
     uint32_t colorpitch0, colorpitch_writes;
+    /* Round 4: the dump keeps only the first dump_cs_limit streams (0: all)
+     * and stops after the first present record; CG_DRM_IOCTL_PRESENT as
+     * the radeon_kms glue checks it (handle, linear object, cpp, bounds),
+     * answering present_answer when the request is valid. bo_written: a
+     * submitted stream relocated the object with a write domain. */
+    unsigned dump_cs_limit, dump_cs, dump_stopped;
+    unsigned char bo_written[HANDLES];
+    int present_answer;
+    unsigned presents, bad_present, present_unwritten;
+    struct cg_drm_present last_present;
 };
 
 /* include/drm/drm_vma_manager.h:40 (BITS_PER_LONG 32, the i686 kernel). */
@@ -267,7 +280,14 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
         f->bad_packet++;
         return -EINVAL;
     }
-    if (f->dump) {
+    if (relocs) {
+        const struct drm_radeon_cs_reloc *r = (const struct drm_radeon_cs_reloc *)(uintptr_t)relocs->chunk_data;
+        for (uint32_t i = 0; i < nrelocs; i++)
+            if (r[i].write_domain)
+                f->bo_written[r[i].handle] = 1;
+    }
+    if (f->dump && !f->dump_stopped && (!f->dump_cs_limit || f->dump_cs < f->dump_cs_limit)) {
+        f->dump_cs++;
         const struct drm_radeon_cs_reloc *r =
             relocs ? (const struct drm_radeon_cs_reloc *)(uintptr_t)relocs->chunk_data : NULL;
         uint32_t flags[2] = {0, 0};
@@ -296,6 +316,38 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
     f->cs_dw += ib->length_dw;
     f->cs_relocs += nrelocs;
     return 0;
+}
+
+/* cg_drm.h CG_DRM_IOCTL_PRESENT as the kernel's radeon glue checks it
+ * (fx-r300 round 4): a live handle of the caller, a linear object (no
+ * RADEON_TILING_MACRO/MICRO/MICRO_SQUARE), XRGB8888 or RGB565, 1..4096
+ * pixels per side, pitch >= width * cpp, the rows inside the object.
+ * The display owner's copy is the kernel's; the fake records the request
+ * (and, dumping, the replay line "present <handle> <offset> <pitch>
+ * <width> <height> <cpp>", after which the dump stops). */
+static int present(struct fake *f, const struct cg_drm_present *p) {
+    f->presents++;
+    uint32_t h = p->handle;
+    if (h >= HANDLES || !f->handle[h]) {
+        f->bad_present++;
+        return -ENOENT;
+    }
+    uint64_t last = (uint64_t)p->offset + (uint64_t)p->pitch * (p->height ? p->height - 1 : 0) +
+                    (uint64_t)p->width * p->cpp;
+    if ((f->bo_tiling[h] & (RADEON_TILING_MACRO | RADEON_TILING_MICRO | RADEON_TILING_MICRO_SQUARE)) ||
+        (p->cpp != 4 && p->cpp != 2) || !p->width || !p->height || p->width > 4096 || p->height > 4096 ||
+        p->pitch < p->width * p->cpp || last > f->bo_size[h]) {
+        f->bad_present++;
+        return -EINVAL;
+    }
+    if (!f->bo_written[h])
+        f->present_unwritten++; /* the blit did not reach the kernel before the present */
+    f->last_present = *p;
+    if (f->dump && !f->dump_stopped && (!f->dump_cs_limit || f->dump_cs < f->dump_cs_limit)) {
+        fprintf(f->dump, "present %u %u %u %u %u %u\n", h, p->offset, p->pitch, p->width, p->height, p->cpp);
+        f->dump_stopped = 1;
+    }
+    return f->present_answer;
 }
 
 static int info(struct fake *f, struct drm_radeon_info *a) {
@@ -423,6 +475,7 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
     }
     case CG_DRM_IOCTL_MAP: return map(f, arg);
     case CG_DRM_IOCTL_UNMAP: return unmap(f, arg);
+    case CG_DRM_IOCTL_PRESENT: return present(f, arg);
     case DRM_IOCTL_RADEON_GEM_WAIT_IDLE: f->wait_idle++; return 0;
     case DRM_IOCTL_RADEON_GEM_BUSY: {
         struct drm_radeon_gem_busy *b = arg;
@@ -586,7 +639,7 @@ static void refused(uint32_t pci_id, uint32_t minor, uint32_t accel, const char 
  *    tests/host/radeon_kms_r300_triangle_vbuf.cs (R300_TRIANGLE_VBUF_DUMP).
  * The kernel half replays them through the real radeon_cs_ioctl/
  * r300_cs_parse onto its CP and 3D model. */
-static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf) {
+static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf, int show) {
     static unsigned char memory[64 * 4 * 32 + 64];
     struct fake f;
     fake_init(&f, 0x4150);
@@ -596,11 +649,11 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
         f.dump = fopen(dump, "w");
         assert(f.dump);
         fprintf(f.dump,
-                "# fx-r300 round 3: the command streams Mesa 21.3.9 r300 submits for a first triangle on a 64x32\n"
+                "# fx-r300 round %s: the command streams Mesa 21.3.9 r300 submits for a first triangle on a 64x32\n"
                 "# double-buffered drawable, RV350 0x4150, DRM 2.50, RADEON_DEBUG=%s (linear colour buffer;\n"
                 "# Mesa micro-tiles the depth buffer regardless), %s.\n"
                 "# glViewport(0,0,64,32), glClearColor(0,0,0,1), glClear(GL_COLOR_BUFFER_BIT), glShadeModel(GL_FLAT),\n"
-                "# glColor3f(1,0,0), glBegin(GL_TRIANGLES) (-0.5,-0.5) (0.5,-0.5) (0,0.5) glEnd, glFlush.\n"
+                "# glColor3f(1,0,0), glBegin(GL_TRIANGLES) (-0.5,-0.5) (0.5,-0.5) (0,0.5) glEnd, glFlush%s.\n"
                 "# Recorded by tests/host/gallium_r300_test.c (%s) and compared byte for byte by\n"
                 "# tests/host/test_gallium_r300.py; replayed by the kernel half (tests/host/radeon_kms_cp_test.c).\n"
                 "# Records: device <pci id>; bo <handle> <bytes> <domain> <tiling flags> <pitch> (first relocation);\n"
@@ -608,8 +661,15 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
                 "# through its mapping (GEM_MMAP + CG_DRM_IOCTL_MAP) since the object's previous record, written\n"
                 "# before the cs that relocates it (objects start zeroed); cs <flags0> <flags1> <ib dwords>\n"
                 "# <relocs>; reloc <handle> <read domains> <write domain> <flags>; ib <8 hex dwords>; end.\n"
+                "%s"
                 "device 0x4150\n",
-                debug, path_text, dump_env);
+                show ? "4" : "3", debug, path_text,
+                show ? ",\n# then SwapBuffers (cm_swap -> the family's present, sdk/gallium/r300.c)" : "", dump_env,
+                show ? "# present <handle> <offset> <pitch> <width> <height> <cpp>: the CG_DRM_IOCTL_PRESENT the family\n"
+                       "# sent after its blit stream (the back buffer drawn as a textured point sprite into the linear\n"
+                       "# GTT object <handle>, the fence awaited): the kernel shows rows of <width> pixels of <cpp>\n"
+                       "# bytes, <pitch> bytes apart from byte <offset>, row 0 at the top; the record ends the file.\n"
+                     : "");
     }
     const char *saved = getenv("RADEON_DEBUG");
     char *restore = saved ? strdup(saved) : NULL;
@@ -645,6 +705,18 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
     End();
     Flush();
     assert(GetError() == GL_NO_ERROR);
+    if (show) {
+        int e = cm_swap(c);
+        struct cm_cost cost;
+        cm_get_cost(c, &cost);
+        assert(e == 0 && cost.error == 0 && cost.submissions == 1);
+        assert(f.presents == 1 && f.bad_present == 0 && f.present_unwritten == 0);
+        uint32_t h = f.last_present.handle;
+        assert(f.bo_domain[h] == RADEON_GEM_DOMAIN_GTT && f.bo_tiling[h] == 0 && f.bo_written[h]);
+        assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == 4 &&
+               f.last_present.offset == 0 && f.last_present.pitch >= 64 * 4);
+        assert(!f.dump || f.dump_stopped);
+    }
     cm_destroy(c); /* waits for the winsys CS queue */
     if (f.dump)
         fclose(f.dump);
@@ -698,6 +770,76 @@ static void map_refusals(void) {
     fake_fini(&f);
 }
 
+/* Round 4: an RGB565 drawable (cpp 2) and a single-buffered XRGB8888 one
+ * (glFinish -> st_manager_flush_frontbuffer -> the frontend's flush_front
+ * -> present of the front buffer). */
+static void present_formats(void) {
+    static unsigned char memory[64 * 4 * 32 + 64];
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClear_t *Clear = proc("glClear");
+    for (int single = 0; single < 2; single++) {
+        struct fake f;
+        fake_init(&f, 0x4150);
+        f.gb_pipes = 1;
+        struct cm_display d = display(&f, 0, memory, sizeof(memory) - 64);
+        if (!single) {
+            d.color_bits = 16;
+            d.depth_bits = 16;
+            d.stencil_bits = 0;
+            d.color_pitch = 64 * 2;
+        } else {
+            d.double_buffer = 0;
+        }
+        struct cm_context *c = cm_create(&d, NULL);
+        assert(c);
+        ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+        Clear(GL_COLOR_BUFFER_BIT);
+        int e = single ? cm_finish(c) : cm_swap(c);
+        struct cm_cost cost;
+        cm_get_cost(c, &cost);
+        printf("  present %s: %d, present %u (pitch %u %ux%u cpp %u)\n", single ? "single-buffered XRGB8888 (glFinish)"
+               : "RGB565", e, f.presents, f.last_present.pitch, f.last_present.width, f.last_present.height,
+               f.last_present.cpp);
+        unsigned cpp = single ? 4 : 2;
+        assert(e == 0 && cost.error == 0 && cost.submissions >= 1);
+        assert(f.presents >= 1 && f.bad_present == 0 && f.present_unwritten == 0);
+        uint32_t h = f.last_present.handle;
+        assert(f.bo_domain[h] == RADEON_GEM_DOMAIN_GTT && f.bo_tiling[h] == 0 && f.bo_written[h]);
+        assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == cpp);
+        assert(f.last_present.pitch >= 64 * cpp && (uint64_t)f.last_present.pitch * 32 <= f.bo_size[h]);
+        cm_destroy(c);
+        assert(f.live == 0 && f.bad_close == 0 && f.size_mismatch == 0 && f.other == 0);
+        fake_fini(&f);
+    }
+}
+
+/* Round 4: the kernel's answers reach the caller unchanged and a refused
+ * frame is never counted as shown. */
+static void present_refusals(void) {
+    static unsigned char memory[64 * 4 * 32 + 64];
+    static const int answers[] = {-EOPNOTSUPP, -ENODEV, -ETIMEDOUT, -EINVAL};
+    glClear_t *Clear = proc("glClear");
+    struct fake f;
+    fake_init(&f, 0x4150);
+    f.gb_pipes = 1;
+    struct cm_display d = display(&f, 0, memory, sizeof(memory) - 64);
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    for (unsigned i = 0; i < sizeof(answers) / sizeof(answers[0]); i++) {
+        f.present_answer = answers[i];
+        Clear(GL_COLOR_BUFFER_BIT);
+        int e = cm_swap(c);
+        struct cm_cost cost;
+        cm_get_cost(c, &cost);
+        assert(e == answers[i] && cost.error == answers[i] && cost.submissions == 0);
+        assert(f.presents == i + 1 && f.bad_present == 0);
+    }
+    printf("  present refusals: kernel -EOPNOTSUPP/-ENODEV/-ETIMEDOUT/-EINVAL returned by cm_swap, no frame counted\n");
+    cm_destroy(c);
+    assert(f.live == 0 && f.bad_close == 0);
+    fake_fini(&f);
+}
+
 int r300_seam_case(void); /* gallium_r300_seam.c */
 
 int main(void) {
@@ -723,14 +865,19 @@ int main(void) {
     printf("PASS refusals: old DRM, acceleration off, R5xx/R6xx/IGP/unknown IDs and a display without a "
            "device are refused before any buffer object, without abort\n");
 
-    /* A visible display: the family's present refuses, the display memory
-     * stays untouched and the error reaches the caller. */
+    /* A visible display (round 4): glClear, then SwapBuffers. The family
+     * blits the back buffer into its linear GTT object, waits for the
+     * fence and sends one CG_DRM_IOCTL_PRESENT; the copy into the display
+     * is the kernel owner's, so the process's display memory stays
+     * untouched. The dump (R300_CS_DUMP) keeps only the first stream: the
+     * glClear fixture of round 2 the kernel half replays. */
     {
         static unsigned char memory[64 * 4 * 32 + 64];
         memset(memory, 0x5a, sizeof(memory));
         struct fake f;
         fake_init(&f, 0x4150);
         f.gb_pipes = 1; /* RV350 (r300_gpu_init: one GB pipe), so the dump matches the kernel's answer */
+        f.dump_cs_limit = 1;
         const char *dump = getenv("R300_CS_DUMP");
         if (dump) {
             f.dump = fopen(dump, "w");
@@ -750,40 +897,58 @@ int main(void) {
         ClearColor(1.0f, 0.0f, 0.0f, 1.0f);
         Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         Flush();
+        unsigned cs_before = f.cs;
         int e = cm_swap(c);
         struct cm_cost cost;
         cm_get_cost(c, &cost);
-        printf("  present: cm_swap %d, cost.error %d; ioctls: create %u mmap %u cs %u (%u dwords, %u relocs) "
-               "wait_idle %u busy %u bad_packet %u bad_reloc %u\n",
-               e, cost.error, f.gem_create, f.mmap, f.cs, f.cs_dw, f.cs_relocs, f.wait_idle, f.busy, f.bad_packet,
-               f.bad_reloc);
-        assert(e == -EOPNOTSUPP && cost.error == -EOPNOTSUPP && cost.submissions == 0);
+        printf("  present: cm_swap %d, cost.error %d submissions %llu; ioctls: create %u mmap %u cs %u (%u dwords, "
+               "%u relocs) wait_idle %u busy %u present %u (handle %u pitch %u %ux%u cpp %u)\n",
+               e, cost.error, (unsigned long long)cost.submissions, f.gem_create, f.mmap, f.cs, f.cs_dw, f.cs_relocs,
+               f.wait_idle, f.busy, f.presents, f.last_present.handle, f.last_present.pitch, f.last_present.width,
+               f.last_present.height, f.last_present.cpp);
+        assert(e == 0 && cost.error == 0 && cost.submissions == 1);
+        assert(f.presents == 1 && f.bad_present == 0 && f.present_unwritten == 0);
+        assert(f.cs > cs_before);                                 /* the blit stream, submitted before the present */
+        uint32_t target = f.last_present.handle;
+        assert(f.bo_domain[target] == RADEON_GEM_DOMAIN_GTT);     /* PIPE_USAGE_STAGING: GTT */
+        assert(f.bo_tiling[target] == 0 && f.bo_written[target]); /* linear, written by the blit */
+        assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == 4);
+        assert(f.last_present.offset == 0 && f.last_present.pitch >= 64 * 4 && f.last_present.pitch % 4 == 0);
+        assert((uint64_t)f.last_present.pitch * 32 <= f.bo_size[target]);
+        /* A second frame reuses the target object. */
+        unsigned creates = f.gem_create;
+        e = cm_swap(c);
+        assert(e == 0 && f.presents == 2 && f.last_present.handle == target && f.gem_create == creates);
         for (unsigned i = 0; i < sizeof(memory); i++)
             assert(memory[i] == 0x5a);
         assert(f.bad_packet == 0 && f.bad_reloc == 0 && f.size_mismatch == 0 && f.other == 0);
         cm_destroy(c); /* waits for the winsys CS queue (radeon_drm_cs_destroy -> sync flush) */
         if (f.dump)
             fclose(f.dump);
-        assert(f.live == 0 && f.bad_close == 0);
+        assert(f.live == 0 && f.bad_close == 0);                  /* the target closed with the screen */
         /* glClear reached the device as one checked submission with relocations
          * (r300_clear: colour/depth clear through the CB/ZB, no CPU map). */
         assert(f.cs >= 1 && f.cs_relocs >= 1 && f.mmap == 0);
         assert(f.bad_packet == 0 && f.bad_reloc == 0);
         fake_fini(&f);
     }
-    printf("PASS present: refused with -EOPNOTSUPP (kernel present path not in this round), display memory "
-           "untouched, command streams well formed, no handle leaked\n");
+    present_formats();
+    present_refusals();
+    printf("PASS present: SwapBuffers/glFinish blit into a linear GTT object and one CG_DRM_IOCTL_PRESENT per "
+           "frame (XRGB8888 and RGB565, after the blit stream was submitted, target reused, closed with the "
+           "screen); kernel refusals reach cm_swap and cm_cost.error; display memory untouched\n");
 
     map_refusals();
     printf("PASS mappings: GEM_MMAP offsets as radeon_mode_dumb_mmap (ILP32 offset space), CG_DRM_IOCTL_MAP "
            "refuses non-node offsets, overlong and executable maps, keeps the object's memory across maps and "
            "until the last unmap\n");
-    triangle_case("notiling", "R300_TRIANGLE_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0);
+    triangle_case("notiling", "R300_TRIANGLE_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0, 0);
     triangle_case("notiling,noimmd", "R300_TRIANGLE_VBUF_DUMP",
-                  "immediate mode off (3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2 from the vertex buffer object)", 1);
+                  "immediate mode off (3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2 from the vertex buffer object)", 1, 0);
+    triangle_case("notiling", "R300_PRESENT_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0, 1);
     printf("PASS triangle: glClear + one flat triangle on a linear colour buffer, inline and from a vertex buffer "
            "object, buffer objects mapped only through the personality, every mapping, object and descriptor "
-           "released\n");
+           "released; the same scene swapped: one CG_DRM_IOCTL_PRESENT of the linear GTT blit target\n");
     r300_seam_case();
 
     cm_platform_shutdown();

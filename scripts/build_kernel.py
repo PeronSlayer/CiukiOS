@@ -180,6 +180,82 @@ def audit(elf: Path) -> None:
     print("[build-kernel] FPU/SIMD audit passed")
 
 
+KERNEL_LIBC = {"memcpy", "memset", "memmove", "memcmp", "strlen", "strcmp", "strncmp", "__stack_chk_fail",
+               "__stack_chk_guard", "__udivdi3", "__umoddi3", "__divdi3", "__moddi3"}
+
+
+def stage_radeon_kms(obj_dir: Path) -> dict:
+    """fx-r300 round 4: the staged kernel object of the R300/R4xx whole
+    module (docs/design/f7-family-radeon-r300.md section 12.7). The shared
+    Linux v6.1.100 DRM layer (src/kernel/drivers/video/linuxdrm/build.py) and
+    the radeon KMS units (src/kernel/drivers/video/radeon_kms/build.py, with
+    the radeon2d handover owner.c) are compiled with the kernel CFLAGS,
+    combined by scripts/linuxdrm_combine.py (the layer's names in its
+    linuxdrm__ namespace; the excluded and not-admitted symbols bound to the
+    module's two traps) and linked into one relocatable object whose only
+    undefined symbols are the kernel's libc helpers. It is staged, not
+    linked into VMM.ELF: the kernel's struct linuxdrm_platform and radeon2d's
+    render3d registration are not written yet (gpu-platform-complete.md
+    12.9), so nothing could call it. tests/host/test_radeon_kms.py runs this
+    same function for its kernel tier."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    layer = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
+    recipe = runpy.run_path(str(SRC / "drivers/video/radeon_kms/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+    port = SRC / "drivers/video/radeon_kms"
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lobjs = []
+    for c in layer["sources"]():
+        o = obj_dir / ("ldrm_" + layer["unit_name"](c) + ".o")
+        sh(["clang", *CFLAGS, *layer["flags"](c), *layer["includes"](), "-c", c, "-o", o])
+        lobjs.append(o)
+    lib = obj_dir / "linuxdrm.o"
+    combine["combine_library"](lambda cmd: sh(cmd), lobjs, lib, layer["SEAM"])
+    library = combine["library_symbols"](lib)
+    gen = recipe["generate"](obj_dir / "radeon_kms_gen")
+    objects = []
+    for c in recipe["sources"]():
+        upstream = c.parent != port or c.name in recipe["GLUE_WITH_UPSTREAM"]
+        flags = [*recipe["base_flags"](), *(recipe["flags"]() if upstream else ["-Wno-missing-field-initializers"]),
+                 *recipe["unit_defines"](c)]
+        o = obj_dir / ("radeon_kms_" + c.stem + ".o")
+        sh(["clang", *CFLAGS, *flags, *recipe["includes"](gen), "-I", port, "-c", c, "-o", o])
+        objects.append(o)
+    owner = obj_dir / "radeon_kms_owner.o"
+    sh(["clang", *CFLAGS, "-I", port, "-I", SRC / "drivers/video/linuxdrm", "-c", port / "owner.c", "-o", owner])
+    whole = obj_dir / "radeon_kms_units.o"   # combine_module uses <output>.whole.o itself
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", whole, *objects])
+    undefined = {line.split()[-1] for line in nm(whole, "-u")}
+    classes = recipe["classify"](undefined, library)
+    traps = recipe["trap_symbols"](undefined, library)
+    linker = ("ld.lld", "-m", "elf_i386", *(f"--defsym={s}={t}" for s, t in sorted(traps.items())))
+    module = combine["combine_module"](lambda cmd: sh(cmd), objects, obj_dir / "radeon_kms.o", recipe["EXPORTS"],
+                                       library, linker)
+    staged = obj_dir / "radeon_kms_staged.o"
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, lib, module, owner])
+    leftover = {line.split()[-1] for line in nm(staged, "-u")} - KERNEL_LIBC
+    if leftover:
+        raise SystemExit(f"radeon_kms staged object: undefined {sorted(leftover)}")
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(staged)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("radeon_kms staged object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    exported = sorted(line.split()[-1] for line in nm(staged, "-g", "--defined-only"))
+    print(f"[build-kernel] staged {staged.relative_to(ROOT) if staged.is_relative_to(ROOT) else staged}: layer "
+          f"{len(lobjs)} units + radeon {len(objects)} units + owner, {len(traps)} trap bindings, no FPU/SIMD, "
+          f"not linked into VMM.ELF")
+    return {"layer_objects": lobjs, "library": library, "objects": objects, "owner": owner, "whole": whole,
+            "undefined": undefined, "classes": classes, "traps": traps, "module": module, "staged": staged,
+            "exported": exported}
+
+
 def check_boot_memory(kernel_end: int) -> int:
     """Reject image growth that would consume the early DMA reserve."""
     if not KERNEL_VBASE + 0x100000 <= kernel_end <= 0xFFFFFFFF:
@@ -464,6 +540,10 @@ def main() -> int:
              f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
              "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-r300 round 4: the R300/R4xx whole module on the shared Linux DRM
+    # layer, staged (compiled, combined, checked), not linked (see
+    # stage_radeon_kms).
+    stage_radeon_kms(OBJ / "radeon_kms")
     elf = OUT / "VMM.ELF"
     # .f1probes is append-only in the linker script. Its objects must follow
     # the acceptance table, rather than the source filenames. Keep the

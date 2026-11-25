@@ -242,7 +242,7 @@ const struct linuxdrm_module ciuki_test_module_devm = {
 };
 const struct linuxdrm_module ciuki_test_module_ttm = {
     .name = "ciukitest-ttm", .family = 0x8002u, .driver = &ciukitest_driver,
-    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_TTM,
+    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_TTM | LINUXDRM_SVC_AGP | LINUXDRM_SVC_KMS,
 };
 const struct linuxdrm_module ciuki_test_module_legacy = {
     .name = "ciukilegacy", .family = 0x8002u, .driver = &ciukitest_legacy_driver, .services = 0,

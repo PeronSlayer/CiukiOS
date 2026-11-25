@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-3 host harness, Linux side. Compiled with the port's
- * Linux service headers (round 3: the shared layer's <ciuki_linuxdrm.h>
- * with the family overlay src/kernel/drivers/video/radeon_kms/include) and
- * linked with the unchanged Linux v6.1.100 radeon units, the shared layer
+ * fx-r300 rounds 1-4 host harness, Linux side. Compiled with the port's
+ * Linux service headers (the shared layer's <ciuki_linuxdrm.h> with the
+ * family overlay src/kernel/drivers/video/radeon_kms/include) and linked
+ * with the unchanged Linux v6.1.100 radeon units, the shared layer
  * (src/kernel/drivers/video/linuxdrm with the upstream DRM core, GEM, vma
- * manager, dma-fence and dma-resv units) and the CiukiOS glue (port.c,
- * excluded.c, ttm.c, device.c). Linux code that runs outside an ioctl runs
+ * manager, dma-fence, dma-resv and, since round 4, TTM units) and the
+ * CiukiOS glue (port.c, excluded.c, device.c). Linux code that runs outside an ioctl runs
  * as one layer operation (linuxdrm_call), as the owner's calls do.
  *
  * Round 1 repeated radeon_device_init here; round 2 loads the device with
@@ -15,8 +15,11 @@
  * structural checks. */
 #include "include/ciuki_radeon_kms_ldrm.h"
 #include "linuxdrm.h"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare" /* the upstream TTM headers (ttm_resource.h 312) */
 #include "radeon.h"
 #include "radeon_drv.h"
+#pragma clang diagnostic pop
 #include "ciuki_radeon_kms.h"
 #include "radeon_kms_harness.h"
 
@@ -64,6 +67,7 @@ int rk_status(struct rk_status *s)
     s->is_atom_bios = rdev->is_atom_bios;
     s->have_bios = rdev->bios != NULL;
     s->needs_reset = rdev->needs_reset;
+    s->agp_head = rdev->agp != NULL;
     s->default_sclk = rdev->clock.default_sclk;
     s->default_mclk = rdev->clock.default_mclk;
     s->asic = rdev->asic == NULL ? "none" : (rdev->family >= CHIP_R420 ? "r420_asic" :

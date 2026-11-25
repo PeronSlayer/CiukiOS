@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 3: the KMS declarations radeon_mode.h and the admitted BIOS
- * units name that the shared layer's vendored DRM headers do not carry
- * (drm_encoder.h, drm_framebuffer.h, drm_fourcc.h, drm_edid.h,
+ * fx-r300 rounds 3-4: the KMS declarations radeon_mode.h and the admitted
+ * BIOS units name that the shared layer's vendored DRM headers do not carry
+ * (drm_edid.h,
  * drm_dp_helper.h, drm_crtc_helper.h, drm_probe_helper.h, drm_fb_helper.h,
  * drm_debugfs.h, drm_aperture.h, drm_agpsupport.h of Linux v6.1.100):
  * structure and member names as upstream, reduced to the members the
@@ -17,48 +17,11 @@
 #include <drm/drm_connector.h>
 #include <drm/drm_modes.h>
 
-/* drm_encoder.h */
-struct drm_encoder_funcs;
-struct drm_encoder_helper_funcs;
-struct drm_encoder {
-    struct drm_device *dev;
-    struct list_head head;
-    struct drm_mode_object base;
-    char *name;
-    int encoder_type;
-    unsigned index;
-    u32 possible_crtcs;
-    u32 possible_clones;
-    struct drm_crtc *crtc;
-    struct list_head bridge_chain;
-    const struct drm_encoder_funcs *funcs;
-    const struct drm_encoder_helper_funcs *helper_private;
-};
-#define drm_for_each_encoder(encoder, dev) list_for_each_entry(encoder, &(dev)->mode_config.encoder_list, head)
-
-/* drm_fourcc.h, drm_framebuffer.h */
-struct drm_format_info {
-    u32 format; u8 depth; u8 num_planes;
-    union { u8 cpp[4]; u8 char_per_block[4]; };
-    u8 block_w[4]; u8 block_h[4]; u8 hsub, vsub; bool has_alpha, is_yuv, is_color_indexed;
-};
-struct drm_framebuffer_funcs;
-struct drm_framebuffer {
-    struct drm_device *dev;
-    struct list_head head;
-    struct drm_mode_object base;
-    char comm[TASK_COMM_LEN];
-    const struct drm_format_info *format;
-    const struct drm_framebuffer_funcs *funcs;
-    unsigned int pitches[4];
-    unsigned int offsets[4];
-    u64 modifier;
-    unsigned int width, height;
-    int flags;
-    int hot_x, hot_y;
-    struct list_head filp_head;
-    struct drm_gem_object *obj[4];
-};
+/* drm_encoder.h, drm_fourcc.h, drm_framebuffer.h: the upstream headers
+ * (vendored by the layer since its round 3). */
+#include <drm/drm_encoder.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
 
 /* drm_edid.h */
 #define EDID_LENGTH 128

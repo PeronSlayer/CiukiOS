@@ -21,7 +21,8 @@
    model of tests/host/radeon_kms_cp_test.c, with the R300 3D engine model
    (tests/host/radeon_kms_r300_model.c) behind the CP; each excluded or
    not-admitted symbol is a named trap (a trap that runs fails the test).
-4. The radeon2d handover owner (owner.c) on a fake radeon2d.
+4. The radeon2d handover owner (owner.c): round 4 runs it in the host tier,
+   loading the real module on the model through radeon2d's lent accessors.
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
@@ -122,66 +123,68 @@ def nm(path, *flags):
 def unit_flags(c):
     # Upstream units keep Linux's warning set (build.py flags()); the
     # CiukiOS glue builds with the plain kernel flags, except glue that
-    # includes an upstream unit (device.c: radeon_drv.c).
+    # includes an upstream unit (device.c: radeon_drv.c). Round 4: the
+    # call-site interpositions of build.py UNIT_DEFINES.
     upstream = c.parent != PORT or c.name in recipe["GLUE_WITH_UPSTREAM"]
-    return [*recipe["base_flags"](), *(recipe["flags"]() if upstream else ["-Wno-missing-field-initializers"])]
+    return [*recipe["base_flags"](), *(recipe["flags"]() if upstream else ["-Wno-missing-field-initializers"]),
+            *recipe["unit_defines"](c)]
 
 
 def kernel_tier():
-    kflags = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["CFLAGS"]
+    """Round 4: scripts/build_kernel.py stage_radeon_kms, the canonical
+    build's own recipe (the layer and the module with the kernel CFLAGS,
+    combine_module with the trap bindings, the staged relocatable object
+    with the owner), then the lane's structural checks on its results."""
     kdir = out / "kernel"
-    kdir.mkdir(exist_ok=True)
-    # The shared layer, exactly as its recipe builds it.
-    lobjs = []
-    for c in layer["sources"]():
-        o = kdir / ("ldrm_" + layer["unit_name"](c) + ".o")
-        run(["clang", *kflags, *layer["flags"](c), *layer["includes"](), "-c", c, "-o", o])
-        lobjs.append(o)
-    lib = kdir / "linuxdrm.o"
-    combine["combine_library"](lambda cmd: run(cmd), lobjs, lib, layer["SEAM"])
-    library = combine["library_symbols"](lib)
-    objects = []
-    for c in recipe["sources"]():
-        o = kdir / (c.stem + ".o")
-        run(["clang", *kflags, *unit_flags(c), *recipe["includes"](gen), "-I", PORT, "-c", c, "-o", o])
-        objects.append(o)
-    owner = kdir / "owner.o"
-    run(["clang", *kflags, "-I", PORT, "-c", PORT / "owner.c", "-o", owner])
-    whole = kdir / "radeon_kms.whole.o"
-    run(["ld.lld", "-m", "elf_i386", "-r", "-o", whole, *objects])
-    undefined = {l.split()[-1] for l in nm(whole, "-u")}
-    classes = recipe["classify"](undefined, library)
+    import contextlib
+    import io
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):   # the build script echoes every command
+        st = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["stage_radeon_kms"](kdir)
+    (out / "kernel-build.log").write_text(log.getvalue())
+    library, classes, undefined = st["library"], st["classes"], st["undefined"]
     count = {k: sum(1 for v in classes.values() if v == k) for k in ("excluded", "not_admitted", "shared", "libc")}
-    exported = [l.split()[-1] for l in nm(whole, "-g", "--defined-only")]
+    exported = [l.split()[-1] for l in nm(st["whole"], "-g", "--defined-only")]
     seam = sorted(s for s in exported if s.startswith("radeon_kms_"))
     assert {"radeon_kms_bind", "radeon_kms_unbind", "radeon_kms_poll", "radeon_kms_identify", "radeon_kms_load",
             "radeon_kms_unload", "radeon_kms_open", "radeon_kms_close", "radeon_kms_ioctl", "radeon_kms_map",
-            "radeon_kms_unmap", "radeon_kms_status", "radeon_kms_default_params", "radeon_kms_irq_poll",
-            "radeon_kms_layer_device"} <= set(seam), seam
+            "radeon_kms_unmap", "radeon_kms_fault", "radeon_kms_status", "radeon_kms_default_params",
+            "radeon_kms_layer_device", "radeon_kms_idle", "radeon_kms_firmware_name"} <= set(seam), seam
     # The module defines none of the layer's names (no private copy of a
     # shared service is left), and reaches the services it uses there.
     clash = sorted(set(exported) & set(library))
     assert not clash, f"radeon module defines shared-layer names: {clash[:10]}"
     used = sorted(s for s, c in classes.items() if c == "shared")
-    for name in ("drm_dev_alloc", "drm_dev_register", "drm_gem_handle_create", "drm_gem_object_lookup",
-                 "drm_vma_offset_add", "dma_fence_init", "dma_fence_signal", "dma_resv_add_fence", "drm_ioctl",
-                 "linuxdrm_bind", "linuxdrm_ioctl"):
-        assert name in used, f"{name} is not taken from the shared layer"
-    # Traps bound as the kernel link will bind them; then the namespace.
-    traps = recipe["trap_symbols"](undefined, library)
-    linker = ("ld.lld", "-m", "elf_i386", *(f"--defsym={s}={t}" for s, t in sorted(traps.items())))
-    module = combine["combine_module"](lambda cmd: run(cmd), objects, kdir / "radeon_kms.o", recipe["EXPORTS"], library,
-                                       linker)
-    linked = kdir / "radeon_kms.linked.o"
-    run(["ld.lld", "-m", "elf_i386", "-r", "-o", linked, lib, module])
-    leftover = {l.split()[-1] for l in nm(linked, "-u")} - KERNEL_LIBC
+    missing = [name for name in ("drm_dev_alloc", "drm_dev_register", "drm_gem_handle_create", "drm_gem_object_lookup",
+                 "drm_vma_offset_lookup_locked", "dma_fence_init", "dma_fence_signal", "dma_resv_add_fence", "drm_ioctl",
+                 "linuxdrm_bind", "linuxdrm_ioctl",
+                 # round 4: TTM, pages/DMA, IRQ, firmware, AGP, vblank, the fault collector
+                 "ttm_device_init", "ttm_bo_init_validate", "ttm_bo_validate", "ttm_pool_alloc", "ttm_bo_mmap_obj",
+                 "ttm_bo_vm_fault_reserved", "ttm_range_man_init_nocheck", "ttm_agp_tt_create", "ldrm_alloc_pages",
+                 "ldrm_dma_alloc_attrs", "ldrm_dma_map_page", "ldrm_ioremap", "ldrm_request_threaded_irq",
+                 "ldrm_free_irq", "request_firmware", "release_firmware", "agp_backend_acquire", "agp_copy_info",
+                 "drm_vblank_init", "ldrm_set_fault_sink") if name not in used]
+    assert not missing, f"not taken from the shared layer: {missing}"
+    # round 4: no family copy of a shared service is left (round 3's thin
+    # TTM adapter and the family's DMA/firmware/IRQ glue are gone).
+    for gone in ("ttm.c", "adapter.h", "include/ciuki_radeon_kms_ttm.h"):
+        assert not (PORT / gone).exists(), f"{gone} still present"
+    private = sorted(s for s in exported if s.startswith("ciuki_radeon_kms_") and
+                     any(k in s for k in ("dma_alloc", "request_firmware", "request_irq", "alloc_page", "ioremap")))
+    assert not private, f"family service copies left: {private}"
+    # The staged object: only the kernel libc left, the seam exported.
+    leftover = {l.split()[-1] for l in nm(st["staged"], "-u")} - KERNEL_LIBC
     assert not leftover, sorted(leftover)
-    owner_undefined = {l.split()[-1] for l in nm(owner, "-u")}
+    staged_exports = set(st["exported"])
+    assert {"radeon_kms_owner_prepare", "radeon_kms_owner_load", "radeon_kms_owner_stop", "radeon_kms_load",
+            "linuxdrm_init", "linuxdrm_irq"} <= staged_exports
+    owner_undefined = {l.split()[-1] for l in nm(st["owner"], "-u")}
     (out / "shared-services.txt").write_text("\n".join(used) + "\n")
-    print(f"kernel tier: layer {len(lobjs)} units combined ({len(library)} names in its namespace); radeon "
-          f"{len(objects)} units with the kernel CFLAGS, undefined {count} (all classified: {len(traps)} bound to the "
-          f"traps, {count['shared']} from the layer); combine_module + layer link leaves only the kernel libc; "
-          f"owner.o imports {len(owner_undefined)} kernel symbols PASS", flush=True)
+    print(f"kernel tier (scripts/build_kernel.py stage_radeon_kms): layer {len(st['layer_objects'])} units combined "
+          f"({len(library)} names in its namespace); radeon {len(st['objects'])} units with the kernel CFLAGS, undefined "
+          f"{count} (all classified: {len(st['traps'])} bound to the traps, {count['shared']} from the layer); staged "
+          f"object (layer + module + owner) leaves only the kernel libc, no FPU/SIMD; owner.o imports "
+          f"{len(owner_undefined)} symbols PASS", flush=True)
 
 
 def host_common():
@@ -245,9 +248,15 @@ def host_tier():
     plain = [*common, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", PORT, "-I", recipe["RADEON"],
              "-I", ROOT / "tests/host"]
     test = hdir / "radeon_kms_cp_test.o"
-    run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
+    run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
+    # Round 4: the radeon2d handover owner runs the real module on the model
+    # (owner tests of radeon_kms_cp_test.c, which replace round 1's
+    # radeon_kms_owner_test.c fake).
+    owner = hdir / "owner.o"
+    run(["clang", *plain, "-DCIUKI_RADEON_KMS_OWNER_HOST", "-I", LAYER, "-c", PORT / "owner.c", "-o", owner])
+    objects.append(owner)
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -278,26 +287,6 @@ def host_tier():
           f"to the two traps PASS", flush=True)
 
 
-def owner_tier():
-    common = host_common()
-    hdir = out / "owner"
-    hdir.mkdir(exist_ok=True)
-    lobjs = layer_host_objects(hdir, common)
-    flags = [*common, "-Wall", "-Wextra", "-Werror", "-DCIUKI_RADEON_KMS_OWNER_HOST"]
-    port = hdir / "owner_port.o"
-    run(["clang", *flags, "-ffreestanding", "-fno-sanitize=shift,alignment", "-Wno-unused-parameter",
-         *recipe["base_flags"](), "-Wno-missing-field-initializers", *recipe["includes"](gen), "-I", PORT,
-         "-c", PORT / "port.c", "-o", port])
-    objs = [port]
-    for c in (ROOT / "tests/host/radeon_kms_owner_test.c", PORT / "owner.c"):
-        o = hdir / (c.stem + ".o")
-        run(["clang", *flags, "-std=gnu11", "-I", PORT, "-I", ROOT / "tests/host", "-c", c, "-o", o])
-        objs.append(o)
-    binary = hdir / "radeon_kms_owner_test"
-    run(["clang", *link_flags(common), *objs, *lobjs, "-o", binary])
-    run([binary], cwd=ROOT, env=ENV)
-
-
 def model_tier():
     mdir = out / "model"
     mdir.mkdir(exist_ok=True)
@@ -314,5 +303,4 @@ if "--compile-only" in sys.argv:
     sys.exit(0)
 model_tier()
 host_tier()
-owner_tier()
 print("test_radeon_kms: PASS")

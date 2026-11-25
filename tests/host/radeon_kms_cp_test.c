@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-3 host test: the unchanged Linux v6.1.100 radeon units
+ * fx-r300 rounds 1-4 host test: the unchanged Linux v6.1.100 radeon units
  * on a register/CP/GART/BIOS model. Round 3: the units run on the shared
  * Linux DRM layer (src/kernel/drivers/video/linuxdrm: drm_drv/drm_file/
  * drm_ioctl/drm_gem/drm_vma_manager/dma-fence/dma-resv compiled from
@@ -15,7 +15,13 @@
  * TTM/GEM adapters (placement, eviction through the upstream blit,
  * delayed destroy), the CPU mappings of decision D3, the interrupt line of
  * decision D5, the GART size of decision D6 and the reset policy of
- * decision D7.
+ * decision D7. Round 4: TTM, the page/DMA service, request_irq, the
+ * firmware loader and the AGP seam are the layer's (this file is the
+ * kernel's struct linuxdrm_platform: page runs, a level-triggered line with
+ * the CPU's interrupt masking, the firmware hook, an AGP bridge with its
+ * GATT, the revoke hook); D3 mappings are page-frame lists from the
+ * upstream fault path; PRESENT, the VRAM heap reservation, the AGP modes
+ * and the radeon2d handover owner (owner.c) run on the model.
  *
  * The model is written from AMD's "R5xx Acceleration" v1.5 (chapter 5,
  * applicable to R3xx/R4xx per its section 1.4): the MicroEngine RAM write
@@ -40,6 +46,8 @@
 #include <string.h>
 #include "radeon_family.h"
 #include "ciuki_radeon_kms.h"
+#include "linuxdrm.h"
+#include "owner.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
 
@@ -60,6 +68,7 @@ enum {
     HOST_PATH_CNTL = 0x0130,
     SCRATCH_REG0 = 0x15e0, GB_PIPE_SELECT = 0x402c, RB3D_COLOR_CHANNEL_MASK = 0x4e0c, RB3D_COLOROFFSET0 = 0x4e28,
     PCIE_TX_GART_CNTL = 0x10, PCIE_TX_GART_BASE = 0x13, PCIE_TX_GART_START_LO = 0x14, PCIE_TX_GART_END_LO = 0x16,
+    MC_AGP_LOCATION = 0x014c, AGP_BASE = 0x0170,
 };
 #define RB_NO_UPDATE (1u << 27)
 #define RB_RPTR_WR_ENA (1u << 31)
@@ -78,7 +87,8 @@ enum {
 /* ---- the model ------------------------------------------------------------ */
 #define VRAM_BYTES (64u << 20)
 #define REG_BYTES 0x10000u
-#define DMA_SLOTS 256
+#define DMA_SLOTS 4096
+#define GATT_PAGES 16384 /* a 64 MiB AGP aperture */
 static struct {
     uint32_t reg[REG_BYTES / 4];
     uint32_t pcie[256], pll[64];
@@ -88,14 +98,21 @@ static struct {
     uint8_t *vram;
     uint8_t config[256];
     struct { void *cpu; uint64_t bus; size_t bytes; } dma[DMA_SLOTS];
+    uint32_t gatt[GATT_PAGES];          /* the AGP bridge's GATT (bus address per aperture page) */
     uint64_t next_bus, clock_us;
     int cp_dead, ib_dead, cp_hung, reset_fails;
     unsigned ring_packets, ib_runs, scratch_writebacks, unmapped, ib_reg_writes, sw_ints;
     unsigned blits, soft_resets, r3d_unsupported;
     unsigned long long blit_bytes;
     unsigned faults, depth;
+    int cp_pending;
     char last_fault[160];
 } m;
+/* The CP fetches the ring asynchronously (R5xx Acceleration 5.4): with
+ * cp_async the model runs it when time passes (a wait step or a delay of
+ * the module), not inside the WPTR write, so fences complete after the
+ * module started waiting and their SW interrupt reaches the line (D5). */
+static int cp_async;
 static uint8_t register_window[REG_BYTES];
 static struct r3d *r3d; /* the 3D engine behind the CP (round 3) */
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes);
@@ -109,12 +126,25 @@ static void *bus_ptr(uint64_t bus, size_t bytes)
     return NULL;
 }
 
+#define AGP_APERTURE 0xe0000000u
 static void *gpu_ptr(uint64_t addr, size_t bytes)
 {
     uint32_t fb = m.reg[MC_FB_LOCATION / 4];
     uint64_t fb_start = (uint64_t)(fb & 0xffff) << 16, fb_end = ((uint64_t)(fb >> 16) << 16) | 0xffff;
+    uint32_t agp = m.reg[MC_AGP_LOCATION / 4];
+    uint64_t agp_start = (uint64_t)(agp & 0xffff) << 16, agp_end = ((uint64_t)(agp >> 16) << 16) | 0xffff;
     if (addr >= fb_start && addr + bytes - 1 <= fb_end && addr - fb_start + bytes <= VRAM_BYTES)
         return m.vram + (addr - fb_start);
+    /* AGP (r300_mc_program: MC_AGP_LOCATION, AGP_BASE): the GPU address maps
+     * to the bridge aperture, which the GATT translates per page. */
+    if (agp && agp_end > agp_start && addr >= agp_start && addr <= agp_end) {
+        uint64_t aper = addr - agp_start + m.reg[AGP_BASE / 4], index = (aper - AGP_APERTURE) >> 12;
+        uint64_t span = ((addr & 0xfff) + bytes + 4095) >> 12;
+        if (aper < AGP_APERTURE || index + span > GATT_PAGES || !m.gatt[index]) return NULL;
+        for (uint64_t k = 1; k < span; k++)   /* a span over pages the GATT keeps contiguous */
+            if (m.gatt[index + k] != m.gatt[index] + 4096u * k) return NULL;
+        return bus_ptr((uint64_t)m.gatt[index] + (addr & 0xfff), bytes);
+    }
     if ((m.reg[AIC_CNTL / 4] & 1) && addr >= m.reg[AIC_LO_ADDR / 4] && addr <= m.reg[AIC_HI_ADDR / 4]) {
         uint64_t index = (addr - m.reg[AIC_LO_ADDR / 4]) >> 12;
         uint32_t *table = bus_ptr(m.reg[AIC_PT_BASE / 4], (index + 1) * 4);
@@ -259,9 +289,19 @@ static unsigned reg_read(void *ctx, unsigned reg)
     }
 }
 
+static void reg_store(unsigned reg, unsigned value);
+static void irq_check(void);
+/* Every register write of the module (through the owner's lent accessor):
+ * the model reacts, then the interrupt line is sampled (decision D5). */
 static void reg_write(void *ctx, unsigned reg, unsigned value)
 {
     (void)ctx;
+    reg_store(reg, value);
+    irq_check();
+}
+
+static void reg_store(unsigned reg, unsigned value)
+{
     if (reg >= REG_BYTES) return;
     switch (reg) {
     case CP_ME_RAM_ADDR: m.me_addr = value; return;
@@ -277,7 +317,8 @@ static void reg_write(void *ctx, unsigned reg, unsigned value)
     case CP_RB_WPTR:
         m.reg[reg / 4] = value;
         if (m.reg[CP_RB_CNTL / 4] & RB_RPTR_WR_ENA) m.rptr = m.reg[CP_RB_RPTR_WR / 4];
-        process_ring();
+        if (cp_async) m.cp_pending = 1;
+        else process_ring();
         return;
     default: m.reg[reg / 4] = value;
     }
@@ -290,37 +331,183 @@ static void reg_write8(void *ctx, unsigned reg, unsigned char value) { (void)ctx
 static unsigned long long live_allocs;
 static void *p_alloc(void *ctx, size_t n) { (void)ctx; live_allocs++; return malloc(n); }
 static void p_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static unsigned long long p_now(void *ctx) { (void)ctx; return m.clock_us; }
-static void p_delay(void *ctx, unsigned long us) { (void)ctx; m.clock_us += us; }
-static int p_tick(void *ctx) { (void)ctx; m.clock_us += 1000; return 0; }
-static void *p_dma_alloc(void *ctx, size_t bytes, unsigned long long *bus)
+static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return (linuxdrm_u64)m.clock_us * 1000u; }
+static void irq_check(void);
+static void cp_run(void)
 {
-    (void)ctx;
+    if (!m.cp_pending) return;
+    m.cp_pending = 0;
+    process_ring();
+}
+static void p_delay(void *ctx, unsigned us) { (void)ctx; m.clock_us += us; cp_run(); irq_check(); }
+/* One wait step of the owner: the model's clock advances 1 ms, the CP runs
+ * (cp_async), and the line is sampled. */
+static void p_step(void *ctx) { (void)ctx; m.clock_us += 1000; cp_run(); irq_check(); }
+
+/* ---- the layer's page service (linuxdrm.h dma_alloc_run, 12.1/12.3):
+ * physically contiguous runs, a bus address below the limit, a hole of one
+ * page between runs so that a walk past a run's end never lands in another. */
+static void *dma_take(size_t bytes, uint32_t limit, uint32_t *bus)
+{
     for (unsigned i = 0; i < DMA_SLOTS; i++)
         if (!m.dma[i].cpu) {
             size_t rounded = (bytes + 4095) & ~(size_t)4095;
+            if (m.next_bus + rounded - 1 > limit) return NULL;
             void *p = aligned_alloc(4096, rounded);
             if (!p) return NULL;
+            memset(p, 0, rounded);
             m.dma[i].cpu = p; m.dma[i].bus = m.next_bus; m.dma[i].bytes = rounded;
-            m.next_bus += rounded + 4096; /* a hole between allocations */
-            *bus = m.dma[i].bus;
+            m.next_bus += rounded + 4096;
+            *bus = (uint32_t)m.dma[i].bus;
             return p;
         }
     return NULL;
 }
-static void p_dma_free(void *ctx, void *cpu, size_t bytes, unsigned long long bus)
+static void dma_give(void *cpu, uint64_t bus)
 {
-    (void)ctx; (void)bytes;
     for (unsigned i = 0; i < DMA_SLOTS; i++)
         if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) { free(cpu); memset(&m.dma[i], 0, sizeof(m.dma[i])); return; }
     fprintf(stderr, "dma_free of an unknown block\n");
     failures++;
 }
+static void *p_dma_alloc(void *ctx, uint32_t *bus) { (void)ctx; return dma_take(4096, 0xffffffffu, bus); }
+static void p_dma_free(void *ctx, void *page, uint32_t bus) { (void)ctx; dma_give(page, bus); }
+static void *p_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
+{ (void)ctx; return dma_take((size_t)pages << 12, limit, bus); }
+static void p_dma_free_run(void *ctx, void *virt, uint32_t bus, uint32_t pages) { (void)ctx; (void)pages; dma_give(virt, bus); }
 static unsigned dma_live(void) { unsigned n = 0; for (unsigned i = 0; i < DMA_SLOTS; i++) n += m.dma[i].cpu != NULL; return n; }
+static linuxdrm_u64 p_ram_bytes(void *ctx) { (void)ctx; return 256ull << 20; }
+
+/* ---- decision D5: the PCI line (linuxdrm.h irq_attach, 12.5) ---------------
+ * Level-triggered INTx: asserted while GEN_INT_STATUS & GEN_INT_CNTL has a
+ * bit (the SW interrupt of the fence, r100_irq_set/r100_irq_ack). The CPU
+ * masks interrupts while the layer holds an irqsave lock (irq_save depth);
+ * a line asserted then is delivered at the irq_restore that unmasks, as on
+ * the i686. mode: 0 the line is attached (interrupt mode), 1 no proven
+ * route (-ENODEV: polled mode), 2 the attach fails otherwise. */
+static struct {
+    int mode, attached, detach_busy;
+    unsigned line, depth, delivered, claimed, masked_deliveries, attaches, detaches;
+    int pending;
+} irq;
+static int p_irq_attach(void *ctx, uint32_t line)
+{
+    (void)ctx;
+    if (irq.mode == 1) return -19;
+    if (irq.mode == 2) return -16;
+    irq.attached = 1; irq.line = line; irq.attaches++;
+    return 0;
+}
+static int p_irq_detach(void *ctx, uint32_t line)
+{
+    (void)ctx;
+    if (irq.detach_busy) { irq.detach_busy--; return -16; }
+    if (line == irq.line) { irq.attached = 0; irq.detaches++; }
+    return 0;
+}
+static int line_asserted(void) { return (m.reg[GEN_INT_STATUS / 4] & m.reg[GEN_INT_CNTL / 4] & SW_INT_TEST) != 0; }
+static void deliver(void)
+{
+    struct linuxdrm_device *d = radeon_kms_layer_device();
+    if (!d) return;
+    irq.depth++;                       /* the CPU masks interrupts for the handler */
+    int claimed = linuxdrm_irq(d);
+    irq.depth--;
+    irq.delivered++;
+    irq.claimed += (unsigned)claimed;
+}
+static void irq_check(void)
+{
+    if (!irq.attached || irq.mode != 0 || !line_asserted()) return;
+    if (irq.depth) { irq.pending = 1; return; }
+    deliver();
+}
+static unsigned long p_irq_save(void *ctx) { (void)ctx; return irq.depth++; }
+static void p_irq_restore(void *ctx, unsigned long flags)
+{
+    (void)ctx;
+    irq.depth = (unsigned)flags;
+    if (!irq.depth && irq.pending) {
+        irq.pending = 0;
+        if (irq.attached && irq.mode == 0 && line_asserted()) { irq.masked_deliveries++; deliver(); }
+    }
+}
+static void p_wake(void *ctx) { (void)ctx; }
+
+/* ---- the AGP bridge seam (linuxdrm.h struct linuxdrm_agp, 12.4) ----------- */
+static struct {
+    int present, acquired, enabled_mode, bound_objects, cant_use_aperture;
+    struct { uint32_t pages; int used, bound; uint32_t pg_start; } obj[64];
+    unsigned binds, unbinds, flushes;
+} agpb;
+static int a_acquire(void *ctx) { (void)ctx; if (agpb.acquired) return -16; agpb.acquired = 1; return 0; }
+static void a_release(void *ctx) { (void)ctx; agpb.acquired = 0; }
+static int a_info(void *ctx, struct linuxdrm_agp_info *i)
+{
+    (void)ctx;
+    if (!agpb.present) return -19;
+    memset(i, 0, sizeof(*i));
+    i->mode = 0x1f000207u;                    /* AGP 2.0 status: 4x/2x/1x, fast writes, 32 requests */
+    i->aperture_base = AGP_APERTURE; i->aperture_bytes = GATT_PAGES * 4096u;
+    i->max_memory_pages = GATT_PAGES; i->vendor = 0x8086; i->device = 0x1a30;   /* an i845 host bridge */
+    i->version_major = 2;
+    i->cant_use_aperture = agpb.cant_use_aperture;
+    return 0;
+}
+static int a_enable(void *ctx, uint32_t mode) { (void)ctx; agpb.enabled_mode = (int)mode; return 0; }
+static int a_alloc(void *ctx, uint32_t pages, int cached, uint32_t *handle)
+{
+    (void)ctx; (void)cached;
+    for (unsigned i = 0; i < 64; i++)
+        if (!agpb.obj[i].used) { agpb.obj[i].used = 1; agpb.obj[i].pages = pages; *handle = i; return 0; }
+    return -12;
+}
+static int a_bind(void *ctx, uint32_t handle, uint32_t pg_start, const uint32_t *bus, uint32_t pages)
+{
+    (void)ctx;
+    if (handle >= 64 || !agpb.obj[handle].used || pg_start + pages > GATT_PAGES) return -22;
+    for (uint32_t i = 0; i < pages; i++) m.gatt[pg_start + i] = bus[i];
+    agpb.obj[handle].bound = 1; agpb.obj[handle].pg_start = pg_start; agpb.binds++;
+    return 0;
+}
+static int a_unbind(void *ctx, uint32_t handle)
+{
+    (void)ctx;
+    if (handle >= 64 || !agpb.obj[handle].bound) return -22;
+    for (uint32_t i = 0; i < agpb.obj[handle].pages; i++) m.gatt[agpb.obj[handle].pg_start + i] = 0;
+    agpb.obj[handle].bound = 0; agpb.unbinds++;
+    return 0;
+}
+static void a_free(void *ctx, uint32_t handle) { (void)ctx; if (handle < 64) memset(&agpb.obj[handle], 0, sizeof(agpb.obj[0])); }
+static int a_flush(void *ctx) { (void)ctx; agpb.flushes++; return 0; }
+static const struct linuxdrm_agp agp_seam = {NULL, a_acquire, a_release, a_info, a_enable, a_alloc, a_bind, a_unbind,
+                                             a_free, a_flush};
+static unsigned agp_live(void) { unsigned n = 0; for (unsigned i = 0; i < 64; i++) n += agpb.obj[i].used; return n; }
+
+/* Decision D3: the layer's revoke of client mappings (drm_vma_node_unmap ->
+ * unmap_mapping_range) of the device's address space. */
+static struct { unsigned count; unsigned long long offset[64], bytes[64]; } revoked;
+/* A revoke of [offset, offset + bytes) among the last 64. */
+static int revoked_range(unsigned long long offset, unsigned long long bytes)
+{
+    for (unsigned i = 0; i < 64 && i < revoked.count; i++)
+        if (revoked.offset[i] == offset && revoked.bytes[i] == bytes) return 1;
+    return 0;
+}
+static void p_unmap(void *ctx, const void *mapping, linuxdrm_u64 offset, linuxdrm_u64 bytes)
+{
+    (void)ctx; (void)mapping;
+    revoked.offset[revoked.count % 64] = offset;
+    revoked.bytes[revoked.count % 64] = bytes;
+    revoked.count++;
+}
 
 static enum { FW_OK, FW_MISSING, FW_ODD } firmware_mode;
 static char firmware_last[64];
-static int p_firmware(void *ctx, const char *name, const unsigned char **data, size_t *bytes)
+static unsigned firmware_live;
+/* The kernel's firmware hook (linuxdrm.h firmware, 12.6): the image's copy
+ * of a Linux firmware name, here the vendored linux-firmware files. */
+static int p_firmware(void *ctx, const char *name, const void **data, size_t *bytes, void **cookie)
 {
     (void)ctx;
     snprintf(firmware_last, sizeof(firmware_last), "%s", name);
@@ -335,9 +522,11 @@ static int p_firmware(void *ctx, const char *name, const unsigned char **data, s
     if (firmware_mode == FW_ODD) n -= 1;
     *data = buf;
     *bytes = n;
+    *cookie = buf;
+    firmware_live++;
     return 0;
 }
-static void p_firmware_release(void *ctx, const unsigned char *data, size_t bytes) { (void)ctx; (void)bytes; free((void *)data); }
+static void p_firmware_release(void *ctx, void *cookie) { (void)ctx; if (cookie) { firmware_live--; free(cookie); } }
 static int p_config(void *ctx, int write, unsigned where, unsigned bytes, unsigned *value)
 {
     (void)ctx;
@@ -378,23 +567,6 @@ static int p_rom(void *ctx, const unsigned char **data, size_t *bytes)
     return 0;
 }
 static void p_rom_release(void *ctx, const unsigned char *data, size_t bytes) { (void)ctx; (void)data; (void)bytes; }
-
-/* Decision D5: a line the test raises when the model fired SW_INT. */
-static struct { int enabled, fail, claimed, released; unsigned line; int (*handler)(void *); void *arg; unsigned delivered; } irq;
-static int p_irq_claim(void *ctx, unsigned line, int (*handler)(void *), void *arg)
-{
-    (void)ctx;
-    if (irq.fail) return -16;
-    irq.claimed = 1; irq.line = line; irq.handler = handler; irq.arg = arg;
-    return 0;
-}
-static void p_irq_release(void *ctx, unsigned line) { (void)ctx; if (line == irq.line) { irq.claimed = 0; irq.released++; } }
-static void raise_line(void) { if (irq.claimed && (m.reg[GEN_INT_STATUS / 4] & SW_INT_TEST)) irq.delivered += (unsigned)irq.handler(irq.arg); }
-
-/* Decision D3: revokes the module asks for. */
-static struct { unsigned count; unsigned long long last_offset; void *last_client; } revoked;
-static void p_unmap_client(void *ctx, void *client, unsigned long long offset, unsigned pages)
-{ (void)ctx; (void)pages; revoked.count++; revoked.last_offset = offset; revoked.last_client = client; }
 
 #define REG_BASE 0xe9000000ull
 #define APER_BASE 0xd0000000ull
@@ -469,14 +641,42 @@ static void make_rom(int atom)
     }
 }
 
+/* The kernel's shared Linux DRM services (one per boot, 12.1). */
+static struct linuxdrm_platform services = {
+    .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = NULL,
+    .dma_alloc = p_dma_alloc, .dma_free = p_dma_free, .unmap = p_unmap, .dma_alloc_run = p_dma_alloc_run,
+    .dma_free_run = p_dma_free_run, .ram_bytes = p_ram_bytes, .irq_attach = p_irq_attach, .irq_detach = p_irq_detach,
+    .irq_save = p_irq_save, .irq_restore = p_irq_restore, .wake = p_wake, .firmware = p_firmware,
+    .firmware_release = p_firmware_release, .agp = &agp_seam,
+};
+
+/* PRESENT (gpu-platform-complete.md 4.8): the owner's scanout copy. */
+static struct {
+    int refuse;
+    unsigned calls, width, height, cpp, pitch;
+    void *client;
+    uint8_t rows[64 * 64 * 4];
+} shown;
+static int p_present(void *ctx, void *client, const struct radeon_kms_image *image)
+{
+    (void)ctx;
+    if (shown.refuse) return shown.refuse;
+    if (image->width * image->cpp > 256 || image->height > 64) return -22;
+    for (unsigned y = 0; y < image->height; y++) {
+        int e = image->read_row(image, y, shown.rows + (size_t)y * 256);
+        if (e) return e;
+    }
+    shown.calls++; shown.client = client;
+    shown.width = image->width; shown.height = image->height; shown.cpp = image->cpp; shown.pitch = image->pitch;
+    return 0;
+}
+
 static struct radeon_kms_platform platform = {
-    .alloc = p_alloc, .free = p_free, .read = reg_read, .write = reg_write, .read8 = reg_read8, .write8 = reg_write8,
-    .now_us = p_now, .delay_us = p_delay, .tick = p_tick, .dma_alloc = p_dma_alloc, .dma_free = p_dma_free,
-    .firmware = p_firmware, .firmware_release = p_firmware_release, .config = p_config, .copy_from_user = p_from_user,
-    .copy_to_user = p_to_user, .log = p_log, .fault = p_fault, .register_base = REG_BASE,
-    .register_window = register_window, .register_bytes = REG_BYTES,
+    .services = &services, .read = reg_read, .write = reg_write, .read8 = reg_read8, .write8 = reg_write8,
+    .config = p_config, .copy_from_user = p_from_user, .copy_to_user = p_to_user, .fault = p_fault,
+    .register_base = REG_BASE, .register_window = register_window, .register_bytes = REG_BYTES,
     .aperture_base = APER_BASE, .aperture_bytes = VRAM_BYTES, .rom = p_rom, .rom_release = p_rom_release,
-    .unmap_client = p_unmap_client,
+    .present = p_present,
 };
 
 static int firmware_matches(const char *file)
@@ -541,7 +741,8 @@ static void unload_and_check(void)
     radeon_kms_status(&st);
     CHECK(!st.loaded && st.bo_live == 0 && st.bo_delayed == 0 && st.maps_live == 0 && st.tt_pool_pages == 0);
     if (st.bo_live || st.bo_delayed) fprintf(stderr, "  leak: %llu objects, %llu delayed\n", st.bo_live, st.bo_delayed);
-    CHECK(dma_live() == 0);
+    CHECK(dma_live() == 0 && firmware_live == 0 && agp_live() == 0 && !irq.attached && !agpb.acquired);
+    if (dma_live()) fprintf(stderr, "  leak: %u page runs\n", dma_live());
     CHECK(radeon_kms_unbind() == 0);
     CHECK(radeon_kms_bind(&platform) == 0);
 }
@@ -550,6 +751,29 @@ static unsigned long long s_vram_start(void)
 {
     struct rk_status s;
     return rk_status(&s) ? 0 : s.vram_start;
+}
+
+/* Decision D3 (round 4): a mapping is a list of page frames (the layer's
+ * fault collector); the test reaches them through the bus addresses of its
+ * page runs, as the kernel maps them into a client. */
+static unsigned long pfns[4096];
+static uint8_t *pfn_ptr(unsigned long pfn) { return bus_ptr((uint64_t)pfn << 12, 4096); }
+static int map_copy(struct radeon_kms_file *f, unsigned long long offset, unsigned long long bytes, unsigned at,
+                    const void *data, int fill, size_t len)
+{
+    struct radeon_kms_mapping map;
+    int r = radeon_kms_map(f, offset, bytes, pfns, 4096, &map);
+    if (r) return r;
+    for (size_t done = 0; done < len;) {
+        size_t pos = at + done, n = 4096 - (pos & 4095);
+        if (n > len - done) n = len - done;
+        uint8_t *page = pfn_ptr(pfns[pos >> 12]);
+        if (!page) return -14;
+        if (data) memcpy(page + (pos & 4095), (const uint8_t *)data + done, n);
+        else memset(page + (pos & 4095), fill, n);
+        done += n;
+    }
+    return radeon_kms_unmap(f, offset);
 }
 
 /* ---- tests ----------------------------------------------------------------- */
@@ -616,9 +840,15 @@ static void test_bringup(const struct board *b)
     CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end);                                /* fetched through the GART */
     CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.scratch_writebacks >= 2 && m.unmapped == 0 && m.sw_ints >= 1);
     CHECK(s.last_fence_seq >= 1);
-    CHECK(!st.irq_line_claimed); /* no claim service: polled delivery (D5 fallback) */
+    /* Decision D5: the module's request_irq reached the owner's line (the
+     * layer's irq_attach); the ring/IB tests' fences were signalled by the
+     * (delivery: test_irq, with the CP running asynchronously). */
+    CHECK(st.irq_line_claimed && st.irq_mode == LINUXDRM_IRQ_INTERRUPT && irq.attached && irq.line == 11);
+    struct linuxdrm_stats ls;
+    linuxdrm_get_stats(radeon_kms_layer_device(), &ls);
     radeon_kms_counters(&k);
-    CHECK(k.faults == 0 && m.faults == 0 && k.firmware_loads == 1);
+    /* The CP microcode came through the layer's request_firmware (12.6). */
+    CHECK(k.faults == 0 && m.faults == 0 && ls.firmware_loaded >= 1 && ls.firmware_refused == 0 && firmware_live == 1);
     if (m.faults) fprintf(stderr, "  fault: %s\n", m.last_fault);
     printf("bring-up %s: %s, %s BIOS, %s GART %llu MiB, ring %#llx, heap [%#llx,%#llx), sclk %u, fence %llu, pipes %u PASS\n",
            b->name, s.asic, s.is_atom_bios ? "ATOM" : "COM", s.gart_pcie ? "PCIE" : "PCI", s.gtt_size >> 20, s.ring_gpu,
@@ -652,23 +882,52 @@ static void test_gem(const struct board *b)
     /* Decision D3: a GTT object maps its own pages; the GPU sees them
      * through the GART at the object's address. */
     CHECK(rk_gem_mmap(f, h_gtt, &off_gtt) == 0 && off_gtt >= 0x10000000ull);
-    CHECK(radeon_kms_map(f, off_gtt, 64 * 1024, &map) == 0 && map.kernel && map.pages == 16 && map.writable);
-    memset(map.kernel, 0xa5, 64 * 1024);
-    CHECK(gpu_ptr(gpu, 4096) == map.kernel && gpu_ptr(gpu + 15 * 4096, 4096) == (uint8_t *)map.kernel + 15 * 4096);
+    /* the upstream mmap path (radeon_gem_object_mmap -> ttm_bo_mmap_obj) and
+     * fault handler (radeon_gem_fault -> ttm_bo_vm_fault_reserved) give the
+     * object's own TT page frames to the layer's collector */
+    CHECK(radeon_kms_map(f, off_gtt, 64 * 1024, pfns, 4096, &map) == 0 && map.pages == 16 && map.writable &&
+          map.caching == LINUXDRM_CACHING_CACHED);
+    {
+        int seen = 1;
+        for (unsigned i = 0; i < 16; i++) {
+            uint8_t *page = pfn_ptr(pfns[i]);
+            if (!page) { seen = 0; break; }
+            memset(page, 0xa5, 4096);
+            seen &= gpu_ptr(gpu + 4096ull * i, 4096) == page;   /* the GART maps the same frames */
+        }
+        CHECK(seen);
+    }
+    CHECK(radeon_kms_unmap(f, off_gtt) == 0);
     /* A VRAM object moves to GTT when mapped (no aperture for clients). */
     CHECK(rk_gem_mmap(f, h_vram, &off_vram) == 0);
     unsigned blits0 = m.blits;
-    CHECK(radeon_kms_map(f, off_vram, 256 * 1024, &map) == 0 && map.pages == 64);
+    CHECK(radeon_kms_map(f, off_vram, 256 * 1024, pfns, 4096, &map) == 0 && map.pages == 64);
     CHECK(rk_bo_where(f, h_vram, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_TT && m.blits > blits0); /* upstream blit move */
-    for (unsigned i = 0; i < 256 * 1024; i += 4) ((uint32_t *)map.kernel)[i / 4] = 0xc0de0000u + i;
-    /* A CS that wants it in VRAM moves it back: the client's mapping is revoked. */
+    for (unsigned i = 0; i < 256 * 1024; i += 4) {
+        uint8_t *page = pfn_ptr(pfns[i >> 12]);
+        if (page) memcpy(page + (i & 4095), &(uint32_t){0xc0de0000u + i}, 4);
+    }
+    /* A CS that wants it in VRAM moves it back: the layer revokes the
+     * object's range (ttm_bo_unmap_virtual -> drm_vma_node_unmap). */
     unsigned rev0 = revoked.count;
     struct rk_reloc relocs[] = {{h_vram, 0, GEM_DOMAIN_VRAM, 0}};
     uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0x100, PACKET3(NOP, 0), 0};
     CHECK(rk_cs(f, ib, 4, relocs, 1) == 0);
     CHECK(rk_gem_wait_idle(f, h_vram) == 0);
     CHECK(rk_bo_where(f, h_vram, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_VRAM);
-    CHECK(revoked.count == rev0 + 1 && revoked.last_offset == off_vram && revoked.last_client == CLIENT_A);
+    CHECK(revoked.count > rev0 && revoked_range(off_vram, 256 * 1024));
+    /* The client touches its mapping again: the fault migrates the object
+     * back to GTT (D3) and gives the page's new frame. */
+    {
+        unsigned long frame = 0;
+        CHECK(radeon_kms_fault(f, off_vram, 3, &frame) == 0 && pfn_ptr(frame));
+        CHECK(rk_bo_where(f, h_vram, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_TT);
+        uint8_t *page = pfn_ptr(frame);
+        CHECK(page && *(uint32_t *)page == 0xc0de0000u + 3 * 4096);
+        CHECK(radeon_kms_unmap(f, off_vram) == 0);
+        CHECK(rk_cs(f, ib, 4, relocs, 1) == 0 && rk_gem_wait_idle(f, h_vram) == 0);
+        CHECK(rk_bo_where(f, h_vram, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_VRAM);
+    }
     CHECK(m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)(gpu + 0x100));
     {   /* the data followed the object through both moves (GPU blits) */
         uint32_t *vr = gpu_ptr(gpu, 256 * 1024);
@@ -682,7 +941,7 @@ static void test_gem(const struct board *b)
     CHECK(rk_info(f, INFO_GTT_USAGE, &v) == 0 && v >= 64 * 1024);
     /* Another client cannot map this client's object. */
     CHECK(radeon_kms_open((void *)0x2b, &g) == 0);
-    CHECK(radeon_kms_map(g, off_gtt, 4096, &map) == -13);  /* -EACCES: drm_vma_node_is_allowed */
+    CHECK(radeon_kms_map(g, off_gtt, 4096, pfns, 4096, &map) == -13);  /* -EACCES: drm_vma_node_is_allowed */
     unsigned hg;
     CHECK(rk_gem_create(g, 4096, GEM_DOMAIN_GTT, 0, &hg) == 0 && hg == 1); /* handles are per client */
     radeon_kms_close(g);
@@ -700,8 +959,14 @@ static void test_gem(const struct board *b)
     struct rk_reloc ghost[] = {{9, 0, GEM_DOMAIN_VRAM, 0}};
     CHECK(rk_cs(f, ib, 4, ghost, 1) == -2);
     /* Handle close revokes the client's mapping of it; a second close fails. */
+    CHECK(radeon_kms_map(f, off_gtt, 64 * 1024, pfns, 4096, &map) == 0);
     rev0 = revoked.count;
-    CHECK(rk_gem_close(f, h_gtt) == 0 && revoked.count == rev0 + 1);
+    struct radeon_kms_status live;
+    radeon_kms_status(&live);
+    CHECK(live.maps_live == 1);
+    CHECK(rk_gem_close(f, h_gtt) == 0 && revoked.count > rev0 && revoked_range(off_gtt, 64 * 1024));
+    radeon_kms_status(&live);
+    CHECK(live.maps_live == 0);
     CHECK(rk_gem_close(f, h_gtt) == -22);
     CHECK(radeon_kms_unload() == -16); /* a client is open */
     radeon_kms_close(f);
@@ -736,10 +1001,8 @@ static void test_eviction(void)
         CHECK(s.stolen_vga_offset >= (4ull << 20) && s.stolen_vga_offset + (256u << 10) <= (12ull << 20));
         CHECK(s.gart_table_offset >= (4ull << 20) && s.gart_table_offset < (12ull << 20));
     }
-    struct radeon_kms_mapping map;
     CHECK(rk_gem_create(f, 1 << 20, GEM_DOMAIN_VRAM, 0, &h[n]) == 0);
-    CHECK(rk_gem_mmap(f, h[n], &off) == 0 && radeon_kms_map(f, off, 1 << 20, &map) == 0);
-    memset(map.kernel, 0x5c, 1 << 20);
+    CHECK(rk_gem_mmap(f, h[n], &off) == 0 && map_copy(f, off, 1 << 20, 0, NULL, 0x5c, 1 << 20) == 0);
     struct rk_reloc rel[] = {{h[n], 0, GEM_DOMAIN_VRAM, 0}};
     uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
     CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && rk_gem_wait_idle(f, h[n]) == 0);
@@ -771,48 +1034,76 @@ static void test_eviction(void)
     CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
 }
 
-/* Decision D5: the PCI line through a claim service; polled otherwise. */
+/* Decision D5 (round 4): the PCI line through the layer's IRQ service
+ * (request_irq -> irq_attach; the kernel: the display owner's DRI1 slot,
+ * gpu-platform-complete.md 12.5); polled delivery when no route is proven. */
+static unsigned cs_and_wait(struct radeon_kms_file *f, unsigned h, unsigned rounds)
+{
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    unsigned ok = 0;
+    for (unsigned i = 0; i < rounds; i++) ok += rk_cs(f, ib, 4, rel, 1) == 0 && rk_gem_wait_idle(f, h) == 0;
+    return ok;
+}
+
 static void test_irq(void)
 {
     struct radeon_kms_file *f = NULL;
-    struct radeon_kms_status st;
-    struct radeon_kms_counters k0, k1;
-    platform.irq_claim = p_irq_claim;
-    platform.irq_release = p_irq_release;
-    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    struct radeon_kms_status st0, st;
+    unsigned h = 0;
+    /* Interrupt mode: the fence of every CS raises SW_INT; the handler
+     * (radeon_driver_irq_handler_kms -> r100_irq_process -> radeon_fence_process)
+     * runs from the line, in an interrupt frame of the layer. */
     memset(&irq, 0, sizeof(irq));
+    cp_async = 1;
     CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0);
+    radeon_kms_status(&st0);
+    CHECK(st0.irq_mode == LINUXDRM_IRQ_INTERRUPT && st0.irq_line_claimed && irq.attached && irq.line == 11 &&
+          rk_irq_line() == 11);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    unsigned d0 = irq.delivered;
+    CHECK(cs_and_wait(f, h, 8) == 8);
     radeon_kms_status(&st);
-    CHECK(st.irq_line_claimed && irq.claimed && irq.line == 11 && rk_irq_line() == 11);
-    CHECK(radeon_kms_open(CLIENT_A, &f) == 0);
-    unsigned h;
-    CHECK(rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
-    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
-    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
-    radeon_kms_counters(&k0);
-    CHECK(rk_cs(f, ib, 4, rel, 1) == 0);
-    raise_line(); /* the device interrupt the SW_INT_FIRE of the fence raised */
-    CHECK(irq.delivered >= 1);
-    CHECK(rk_gem_wait_idle(f, h) == 0);
-    radeon_kms_counters(&k1);
-    CHECK(k1.irq_lines > k0.irq_lines && k1.irq_polls == k0.irq_polls); /* the poll no longer calls the handler */
+    CHECK(irq.delivered > d0 && st.interrupts_handled > st0.interrupts_handled && st.interrupts_polled == 0);
+    /* A line asserted while the CPU masked it (the layer's spin_lock_irqsave
+     * around radeon_irq_set) is taken at the unmasking irq_restore. */
+    CHECK(irq.masked_deliveries >= 1);
+    unsigned long long delivered = irq.delivered, handled = st.interrupts_handled;
+    unsigned masked = irq.masked_deliveries;
     radeon_kms_close(f);
-    CHECK(radeon_kms_unload() == 0 && !irq.claimed && irq.released == 1);
-    CHECK(dma_live() == 0);
-    /* A claim that fails falls back to polled delivery. */
+    /* Unload frees the handler (free_irq): the line is detached, even when
+     * the platform first refuses the detach (a callback in flight). */
+    irq.detach_busy = 1;
+    CHECK(radeon_kms_unload() == 0 && !irq.attached && irq.detaches == 1);
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* No proven route: polled delivery at every wait step (N9). */
     memset(&irq, 0, sizeof(irq));
-    irq.fail = 1;
-    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    irq.mode = 1;
     CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0);
+    radeon_kms_status(&st0);
+    CHECK(st0.irq_mode == LINUXDRM_IRQ_POLLED && !st0.irq_line_claimed && st0.accel_working && !irq.attached);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    CHECK(cs_and_wait(f, h, 4) == 4);
     radeon_kms_status(&st);
-    CHECK(!st.irq_line_claimed && st.accel_working);
-    radeon_kms_counters(&k0);
-    CHECK(rk_idle() == 0);
+    CHECK(st.interrupts_polled > st0.interrupts_polled && irq.delivered == 0);
+    radeon_kms_close(f);
     unload_and_check();
-    platform.irq_claim = NULL;
-    platform.irq_release = NULL;
-    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
-    printf("irq (D5): line 11 claimed, fence signalled from the line, poll not used; failed claim -> polled delivery PASS\n");
+    /* An attach that fails otherwise: the module's request_irq fails and
+     * upstream radeon_irq_kms_init continues without interrupts; the fences
+     * are still signalled by the wait's own polling of the write-back. */
+    memset(&irq, 0, sizeof(irq));
+    irq.mode = 2;
+    int r = load(0x4e48, RK_BUS_AGP, 0);
+    radeon_kms_status(&st);
+    /* upstream r300_startup returns radeon_irq_kms_init's error (r300.c
+     * 1413-1416): r300_init turns acceleration off, the device stays loaded
+     * without 3D (bounded) */
+    CHECK(r == 0 && st.loaded && !st.accel_working && !st.irq_line_claimed && !irq.attached);
+    unload_and_check();
+    memset(&irq, 0, sizeof(irq));
+    cp_async = 0;
+    printf("irq (D5): interrupt mode on line 11 (%llu interrupts, %llu handled, %u taken at unmask), detach retried; "
+           "no route -> polled; failed attach -> acceleration off (%d), all released PASS\n", delivered, handled, masked, r);
 }
 
 /* Decision D6: radeon.gartsize through upstream radeon_check_arguments. */
@@ -906,6 +1197,15 @@ static void test_reset(void)
  * an object through its mapping, written here through the decision D3
  * mapping (GEM_MMAP offset, radeon_kms_map) before the next CS. */
 #define REPLAY_FILE "tests/host/radeon_kms_r300_glclear.cs"
+/* CG_DRM_IOCTL_PRESENT of sdk/gallium/cg_drm.h: _IOW('C', 3, 6 x u32). */
+#define CG_PRESENT_CMD ((1u << 30) | (24u << 16) | ((uint32_t)'C' << 8) | 3u)
+struct present_args { uint32_t handle, offset, pitch, width, height, cpp; };
+static int rk_present(struct radeon_kms_file *f, unsigned handle, unsigned offset, unsigned pitch, unsigned w,
+                      unsigned h, unsigned cpp)
+{
+    struct present_args a = {handle, offset, pitch, w, h, cpp};
+    return rk_raw(f, CG_PRESENT_CMD, &a);
+}
 #define ZB_DEPTHOFFSET 0x4f20
 struct replay_bo { unsigned old, handle, domain, tiling, pitch; unsigned long long size; };
 static int replay_file(const char *file, struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nbos, int shrink,
@@ -938,17 +1238,11 @@ static int replay_file(const char *file, struct radeon_kms_file *f, struct repla
             s = line + 5 + used;
             for (unsigned long v = strtoul(s, &e, 16); e != s && nd < 64; s = e, v = strtoul(s, &e, 16)) words[nd++] = (uint32_t)v;
             unsigned long long offset = 0;
-            struct radeon_kms_mapping map;
             CHECK(handle && rk_gem_mmap(f, handle, &offset) == 0);
             unsigned long long bytes = 0;
             for (unsigned i = 0; i < *nbos; i++) if (bos[i].handle == handle) bytes = bos[i].size;
             CHECK(bytes && off + 4ull * nd <= bytes);
-            if (radeon_kms_map(f, offset, bytes, &map) == 0) {
-                memcpy((uint8_t *)map.kernel + off, words, 4u * nd);
-                CHECK(radeon_kms_unmap(f, offset) == 0);
-            } else {
-                CHECK(!"map of a data record");
-            }
+            CHECK(map_copy(f, offset, bytes, off, words, 0, 4u * nd) == 0);
         } else if (!strncmp(line, "cs ", 3)) {
             sscanf(line + 3, "%u %u %u %u", &fl0, &fl1, &want_dw, &want_rel);
             ndw = nrel = 0;
@@ -961,6 +1255,14 @@ static int replay_file(const char *file, struct radeon_kms_file *f, struct repla
         } else if (!strncmp(line, "ib ", 3)) {
             char *s = line + 3, *e;
             for (unsigned long v = strtoul(s, &e, 16); e != s; s = e, v = strtoul(s, &e, 16)) ib[ndw++] = (uint32_t)v;
+        } else if (!strncmp(line, "present ", 8)) {
+            /* present <old-handle> <offset> <pitch> <width> <height> <cpp>
+             * (round 4, gallium_r300_test.c): CG_DRM_IOCTL_PRESENT */
+            unsigned h, off, pitch, w, hgt, cpp, handle = 0;
+            sscanf(line + 8, "%u %u %u %u %u %u", &h, &off, &pitch, &w, &hgt, &cpp);
+            for (unsigned i = 0; i < *nbos; i++) if (bos[i].old == h) handle = bos[i].handle;
+            result = rk_present(f, handle, off, pitch, w, hgt, cpp);
+            if (result) break;
         } else if (!strncmp(line, "end", 3)) {
             CHECK(ndw == want_dw && nrel == want_rel);
             result = rk_cs_flags(f, ib, ndw, relocs, nrel, fl0, fl1);
@@ -1089,6 +1391,310 @@ static void test_triangle(const char *file, const char *label)
     unload_and_check();
 }
 
+/* PRESENT (round 4, gpu-platform-complete.md 4.8): a client's linear colour
+ * buffer object shown through the owner's scanout copy. */
+static void test_present(void)
+{
+    struct radeon_kms_file *f = NULL;
+    struct radeon_kms_status st;
+    unsigned h = 0, h2 = 0, hv = 0, ht = 0, mem = 0;
+    unsigned long long off = 0, gpu = 0;
+    int pinned;
+    static uint32_t img[64 * 32];
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    memset(&shown, 0, sizeof(shown));
+    /* XRGB8888 64x32, pitch 256, in GTT: rows written through the D3 mapping */
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) img[y * 64 + x] = 0x00100000u | y << 8 | x;
+    CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &h) == 0 && rk_gem_mmap(f, h, &off) == 0);
+    CHECK(map_copy(f, off, 8192, 0, img, 0, sizeof(img)) == 0);
+    /* a CS that writes the object first: PRESENT waits for its fence */
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0);
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0);
+    CHECK(shown.calls == 1 && shown.client == CLIENT_A && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
+          shown.pitch == 256);
+    CHECK(!memcmp(shown.rows, img, sizeof(img)));
+    /* RGB565, a window of the object (offset one row, 31 rows) */
+    CHECK(rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h2) == 0 && rk_gem_mmap(f, h2, &off) == 0);
+    {
+        static uint16_t px[64 * 32];
+        for (unsigned i = 0; i < 64 * 32; i++) px[i] = (uint16_t)(i * 7);
+        CHECK(map_copy(f, off, 4096, 0, px, 0, sizeof(px)) == 0);
+        CHECK(rk_present(f, h2, 128, 128, 64, 31, 2) == 0 && shown.calls == 2 && shown.cpp == 2 && shown.height == 31);
+        int same = 1;
+        for (unsigned y = 0; y < 31; y++) same &= !memcmp(shown.rows + y * 256, px + (y + 1) * 64, 128);
+        CHECK(same);
+    }
+    /* a VRAM object: rows through the owner's aperture window */
+    CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_VRAM, 0, &hv) == 0 && rk_gem_mmap(f, hv, &off) == 0);
+    CHECK(map_copy(f, off, 8192, 0, img, 0, sizeof(img)) == 0);     /* D3: moves it to GTT */
+    struct rk_reloc relv[] = {{hv, 0, GEM_DOMAIN_VRAM, 0}};
+    CHECK(rk_cs(f, ib, 4, relv, 1) == 0);                            /* back to VRAM by the upstream blit */
+    CHECK(rk_bo_where(f, hv, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_VRAM);
+    CHECK(rk_present(f, hv, 0, 256, 64, 32, 4) == 0 && shown.calls == 3 && !memcmp(shown.rows, img, sizeof(img)));
+    /* refusals: never a partial copy */
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 3) == -22);              /* cpp */
+    CHECK(rk_present(f, h, 0, 200, 64, 32, 4) == -22);              /* pitch < width * cpp */
+    CHECK(rk_present(f, h, 256, 256, 64, 32, 4) == -22);            /* past the object */
+    CHECK(rk_present(f, h, 0, 256, 0, 32, 4) == -22);               /* empty */
+    CHECK(rk_present(f, 99, 0, 256, 64, 32, 4) == -2);              /* handle */
+    CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &ht) == 0 && rk_gem_set_tiling(f, ht, 1, 256) == 0);
+    CHECK(rk_present(f, ht, 0, 256, 64, 32, 4) == -22);             /* macro-tiled: not a linear buffer */
+    shown.refuse = -5;
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == -5);               /* the owner's answer */
+    shown.refuse = 0;
+    struct present_args a = {h, 0, 256, 64, 32, 4};
+    CHECK(rk_raw(f, (CG_PRESENT_CMD & ~0xffu) | 1u, &a) == -25);   /* another 'C' number (MAP is the transport's) */
+    CHECK(shown.calls == 3);
+    /* the Gallium present stream (sdk/gallium/r300.c, recorded by
+     * gallium_r300_test.c): the triangle, the util_blitter copy into the
+     * linear GTT object (a textured point the model does not sample), then
+     * the PRESENT of that object */
+    radeon_kms_close(f);
+    unload_and_check();
+    CHECK(load(0x4150, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);   /* the recording's RV350 */
+    struct replay_bo bos[16];
+    unsigned nbos = 0, n = 0;
+    int r = replay_file("tests/host/radeon_kms_r300_present.cs", f, bos, &nbos, 0, &n);
+    if (r) fprintf(stderr, "  present stream: %d after %u CS (%s)\n", r, n, m.last_fault);
+    CHECK(r == 0 && n >= 2 && shown.calls == 4 && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
+          shown.pitch == 256);
+    radeon_kms_status(&st);
+    CHECK(st.presents == 1 && !st.quarantined);
+    radeon_kms_close(f);
+    /* without the owner's hook: -EOPNOTSUPP */
+    unload_and_check();
+    platform.present = NULL;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &h) == 0 && rk_present(f, h, 0, 256, 64, 32, 4) == -95);
+    radeon_kms_close(f);
+    unload_and_check();
+    platform.present = p_present;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    printf("present: XRGB8888 GTT after its fence, RGB565 window, VRAM through the aperture, 8 refusals, the Gallium "
+           "r300 present stream (%u CS: triangle, blit, PRESENT) accepted and shown, no hook -> -EOPNOTSUPP PASS\n", n);
+}
+
+/* AGP (round 4): the layer's agp_* API over the bridge seam. */
+static void test_agp(void)
+{
+    struct rk_status s;
+    struct radeon_kms_status st;
+    memset(&agpb, 0, sizeof(agpb));
+    agpb.present = 1;
+    /* radeon.agpmode=-1 (the v6.1.100 default): radeon_agp_head_init reads
+     * the bridge (agp_find_bridge, agp_copy_info with the host bridge filled
+     * in), radeon_device_init moves the board to the PCI GART. */
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && rk_status(&s) == 0);
+    CHECK(s.agp_head && !(s.flags & 0x00080000u) && (s.flags & 0x00800000u) && s.accel_working);
+    CHECK(!agpb.acquired && agpb.binds == 0 && !agpb.enabled_mode);
+    unload_and_check();
+    /* radeon.agpmode=4 with a bridge whose aperture the CPU may use
+     * (agp_kern_info.cant_use_aperture 0, as drivers/char/agp reports for
+     * PC chipsets): radeon_agp_init acquires and enables the bridge (4x) and
+     * the AGP aperture becomes the GTT; the CPU then reaches GTT objects
+     * through the aperture (radeon_ttm_io_mem_reserve: is_iomem =
+     * !cant_use_aperture, radeon_agp_head_init copies it, radeon_agp.c 155),
+     * which the layer refuses to map (ioremap only inside the owner's BARs,
+     * 12.3): radeon_wb_init fails, r300_init turns acceleration off and
+     * releases the bridge (radeon_agp_fini), and upstream radeon_device_init
+     * retries on the PCI GART (radeon_device.c 1443-1453: radeon_asic_reset,
+     * radeon_fini, radeon_agp_disable, radeon_init), where it works. */
+    struct radeon_kms_params p = params();
+    p.agpmode = 4;
+    int r = load_with(0x4e48, RK_BUS_AGP, 0, &p);
+    CHECK(r == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    if (!(agpb.enabled_mode == 0x1f000204 && st.accel_working && !(s.flags & 0x00080000u) && (s.flags & 0x00800000u)))
+        fprintf(stderr, "  agp: r %d loaded %d accel %d flags %#x mode %#x binds %u ring %#llx gtt %#llx wb %d\n", r,
+                st.loaded, st.accel_working, s.flags, agpb.enabled_mode, agpb.binds, s.ring_gpu, s.gtt_start, s.wb_enabled);
+    CHECK(agpb.enabled_mode == 0x1f000204 && st.accel_working && st.loaded);          /* 4x, fast writes off */
+    CHECK(!(s.flags & 0x00080000u) && (s.flags & 0x00800000u) && !agpb.acquired);   /* PCI GART, bridge released */
+    CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end && s.gtt_start != AGP_APERTURE);
+    CHECK(rk_idle() == 0);
+    unsigned enabled = (unsigned)agpb.enabled_mode;
+    unload_and_check();
+    /* The CiukiOS bridge seam reports cant_use_aperture (the CPU reaches
+     * AGP pages through the kernel's linear map, never the aperture): the
+     * AGP GART runs. The ring, the IB pool and the write-back live in the
+     * aperture; ttm_agp_backend binds their pages into the GATT; a client's
+     * GTT object is bound too and the CP reaches its pages through the GATT. */
+    memset(&agpb, 0, sizeof(agpb));
+    agpb.present = 1;
+    agpb.cant_use_aperture = 1;
+    r = load_with(0x4e48, RK_BUS_AGP, 0, &p);
+    CHECK(r == 0 && rk_status(&s) == 0);
+    radeon_kms_status(&st);
+    CHECK(st.accel_working && (s.flags & 0x00080000u) && agpb.acquired && agpb.enabled_mode == 0x1f000204);
+    CHECK(s.gtt_start == AGP_APERTURE && s.gtt_size == GATT_PAGES * 4096ull && s.ring_gpu >= s.gtt_start &&
+          s.ring_gpu < s.gtt_end && agpb.binds >= 2 && m.reg[AGP_BASE / 4] == AGP_APERTURE);
+    {
+        struct radeon_kms_file *f = NULL;
+        unsigned h = 0, mem = 0;
+        unsigned long long off = 0, gpu = 0;
+        int pinned = 0;
+        struct radeon_kms_mapping map;
+        CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 16384, GEM_DOMAIN_GTT, 0, &h) == 0);
+        CHECK(rk_gem_mmap(f, h, &off) == 0 && radeon_kms_map(f, off, 16384, pfns, 4096, &map) == 0);
+        uint8_t *page = pfn_ptr(pfns[1]);
+        if (page) memset(page, 0x6b, 4096);
+        struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+        uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+        CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && rk_gem_wait_idle(f, h) == 0);
+        CHECK(rk_bo_where(f, h, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_TT && gpu >= AGP_APERTURE);
+        CHECK(page && gpu_ptr(gpu + 4096, 4096) == page && m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
+        CHECK(radeon_kms_unmap(f, off) == 0);
+        radeon_kms_close(f);
+    }
+    unsigned agp_binds = agpb.binds;
+    unload_and_check();
+    CHECK(!agpb.acquired && agp_live() == 0);
+    agpb.present = 0;
+    printf("agp: agpmode -1 -> head from the bridge (i845 host bridge), PCI GART; agpmode 4 with an aperture the CPU "
+           "would use -> bridge enabled (mode %#x), layer refuses the aperture mapping, upstream falls back to the PCI "
+           "GART; agpmode 4 with cant_use_aperture -> AGP GART runs (%u GATT binds, ring/IB/client object through the "
+           "GATT), all released PASS\n", enabled, agp_binds);
+}
+
+/* The radeon2d handover (owner.c, round 4) with the real module on the model:
+ * radeon2d's lent accessors are the model's registers. */
+void radeon_kms_owner_reset_for_test(void);
+static struct { int valid, busy, quarantines, idle_calls; const char *reason; } r2d;
+static unsigned o_read(void *c, unsigned reg) { return reg_read(c, reg); }
+static void o_write(void *c, unsigned reg, unsigned v) { reg_write(c, reg, v); }
+static unsigned char o_read8(void *c, unsigned reg) { return reg_read8(c, reg); }
+static int o_write8(void *c, unsigned reg, unsigned char v) { reg_write8(c, reg, v); return 0; }
+static int o_valid(void *c) { (void)c; return r2d.valid; }
+static int o_idle(void *c) { (void)c; r2d.idle_calls++; return r2d.busy ? -110 : 0; }
+static void o_quarantine(void *c, const char *why) { (void)c; r2d.quarantines++; r2d.reason = why; }
+static const unsigned saved_2d[] = {0x16e0, 0x142c, 0x1428, 0x16e8, 0x16ec, 0x16f0, 0x146c, 0x147c, 0x1478, 0x16cc,
+                                    0x16c0, 0x3428, 0x1c3c, 0x172c, 0x0b00};
+static struct radeon_kms_owner_host owner_host(unsigned device)
+{
+    struct radeon_kms_owner_host o = {
+        .services = &services, .vendor = 0x1002, .device = device, .irq = 11, .aperture_base = APER_BASE,
+        .aperture_bytes = VRAM_BYTES, .register_base = REG_BASE, .aperture_window = m.vram,
+        .register_window = register_window, .register_bytes = REG_BYTES, .heap_first = 4ull << 20,
+        .heap_end = 12ull << 20, .read = o_read, .write = o_write, .read8 = o_read8, .write8 = o_write8,
+        .config = p_config, .copy_from_user = p_from_user, .copy_to_user = p_to_user, .rom = p_rom,
+        .rom_release = p_rom_release, .valid = o_valid, .idle = o_idle, .quarantine = o_quarantine,
+        .present = p_present};
+    return o;
+}
+static void owner_board(unsigned device, unsigned bus)
+{
+    unsigned family = 0, flags = 0;
+    rk_identify(device, &family, &flags);
+    model_reset(device, bus, family);
+    make_rom(0);
+    memset(&r2d, 0, sizeof(r2d));
+    r2d.valid = 1;
+    for (unsigned i = 0; i < 15; i++) m.reg[saved_2d[i] / 4] = 0x2d000000u | i;   /* radeon2d's 2D context */
+    radeon_kms_owner_reset_for_test();
+}
+static int saved_2d_intact(void)
+{
+    for (unsigned i = 0; i < 15; i++) if (m.reg[saved_2d[i] / 4] != (0x2d000000u | i)) return 0;
+    return 1;
+}
+
+static void test_owner(void)
+{
+    struct radeon_kms_owner_host o;
+    struct radeon_kms_file *f = NULL;
+    struct radeon_kms_status st;
+    CHECK(radeon_kms_unbind() == 0);   /* the owner binds the port itself */
+    /* identity: R100/R200 stay with the DRI1 port */
+    owner_board(0x5144, RK_BUS_AGP); o = owner_host(0x5144);
+    CHECK(radeon_kms_owner_prepare(&o) == -95 && radeon_kms_owner_state() == RADEON_KMS_IDLE);
+    /* a BIOS layout with VRAM not at BAR0 is refused (no scanout relocation) */
+    owner_board(0x4e44, RK_BUS_AGP); m.reg[MC_FB_LOCATION / 4] = 0xdfffc000u; o = owner_host(0x4e44);
+    CHECK(radeon_kms_owner_prepare(&o) == -19 && !strcmp(radeon_kms_owner_reason(), "fb_location_not_aperture"));
+    /* no usable microcode through the kernel's firmware service */
+    owner_board(0x4e44, RK_BUS_AGP); o = owner_host(0x4e44);
+    firmware_mode = FW_MISSING;
+    CHECK(radeon_kms_owner_prepare(&o) == -2 && !strcmp(firmware_last, "radeon/R300_cp.bin"));
+    firmware_mode = FW_ODD;
+    owner_board(0x5549, RK_BUS_PCIE); o = owner_host(0x5549);
+    CHECK(radeon_kms_owner_prepare(&o) == -2 && !strcmp(firmware_last, "radeon/R420_cp.bin") && firmware_live == 0);
+    firmware_mode = FW_OK;
+    /* prepare, then a busy 2D engine refuses the load without touching anything */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);   /* the triangle recording's RV350 */
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_state() == RADEON_KMS_PREPARED && firmware_live == 0);
+    r2d.busy = 1;
+    CHECK(radeon_kms_owner_load() == -110 && radeon_kms_owner_state() == RADEON_KMS_PREPARED && m.me_words == 0);
+    r2d.busy = 0;
+    /* load: the module bound to radeon2d's accessors from now until unload;
+     * the CP runs, radeon2d's 2D context is back and idle */
+    CHECK(radeon_kms_owner_load() == 0 && radeon_kms_owner_state() == RADEON_KMS_LOADED);
+    radeon_kms_status(&st);
+    CHECK(st.loaded && st.accel_working && st.heap_first == 4ull << 20 && st.heap_end == 12ull << 20 &&
+          firmware_matches("R300_cp.bin") && saved_2d_intact() && (m.config[4] & 4) && radeon_kms_layer_device());
+    /* a session: a busy 2D engine refuses it; then enter, render, leave */
+    r2d.busy = 1;
+    CHECK(radeon_kms_owner_enter() == -110 && radeon_kms_owner_state() == RADEON_KMS_LOADED);
+    r2d.busy = 0;
+    CHECK(radeon_kms_owner_enter() == 0 && radeon_kms_owner_state() == RADEON_KMS_ACTIVE);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0);
+    struct replay_bo bos[16];
+    unsigned nbos = 0, n = 0;
+    int rr = replay_file("tests/host/radeon_kms_r300_triangle.cs", f, bos, &nbos, 0, &n);
+    if (rr) fprintf(stderr, "  owner replay: %d after %u CS\n", rr, n);
+    CHECK(rr == 0 && n >= 1);
+    uint32_t centre = 0;
+    CHECK(r3d_read_color(r3d, &r3d_mem, 32, 16, &centre) == 0 && (centre & 0x00ffffffu) == 0x00ff0000u);
+    CHECK(radeon_kms_owner_stop() == -16 && radeon_kms_owner_state() == RADEON_KMS_ACTIVE);  /* stop refused mid-session */
+    CHECK(radeon_kms_owner_leave() == 0 && radeon_kms_owner_state() == RADEON_KMS_LOADED && saved_2d_intact());
+    CHECK(radeon_kms_owner_stop() == -16 && radeon_kms_owner_state() == RADEON_KMS_LOADED);  /* a client is open */
+    radeon_kms_close(f);
+    /* stop: unload, radeon2d's 2D context, bus mastering off, nothing held */
+    CHECK(radeon_kms_owner_stop() == 0 && radeon_kms_owner_state() == RADEON_KMS_IDLE && r2d.quarantines == 0);
+    CHECK(saved_2d_intact() && !(m.config[4] & 4) && !radeon_kms_layer_device() && dma_live() == 0 &&
+          firmware_live == 0 && !irq.attached);
+    /* the lent mapping lost while loaded: radeon2d quarantined (VESA
+     * fallback), every later request refused, stop unloads */
+    owner_board(0x5b60, RK_BUS_PCIE); o = owner_host(0x5b60);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0);
+    r2d.valid = 0;
+    CHECK(radeon_kms_owner_enter() == -5 && radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.quarantines == 1 &&
+          !strcmp(r2d.reason, "lent_mapping_invalid"));
+    CHECK(radeon_kms_owner_prepare(&o) == -5 && radeon_kms_owner_load() == -5);
+    CHECK(radeon_kms_owner_stop() == 0 && !radeon_kms_layer_device() && dma_live() == 0);
+    /* an upstream BUG/WARN while loaded: the same quarantine, never a halt */
+    owner_board(0x4a49, RK_BUS_AGP); o = owner_host(0x4a49);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_owner_enter() == 0);
+    void ciuki_radeon_kms_fault(const char *what, const char *file, int line_no);
+    ciuki_radeon_kms_fault("bug", "r100.c", 1);
+    CHECK(radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.quarantines == 1 && !strcmp(r2d.reason, "bug"));
+    CHECK(radeon_kms_owner_stop() == 0 && !radeon_kms_layer_device() && dma_live() == 0);
+    /* Decision D7 under the owner: a lockup that upstream radeon_gpu_reset
+     * recovers, beyond the reset limit, quarantines the family; radeon2d's
+     * quarantine keeps the display on its VESA fallback. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    struct radeon_kms_params lp = params();
+    lp.lockup_timeout_ms = 200;
+    lp.reset_limit = 0;
+    o.params = &lp;
+    unsigned hh = 0;
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_owner_enter() == 0);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &hh) == 0);
+    int hr = hang_and_wait(f, hh);
+    CHECK(hr == -11 && m.soft_resets == 1 && radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.quarantines == 1 &&
+          !strcmp(r2d.reason, "gpu reset limit reached"));
+    CHECK(radeon_kms_owner_stop() == -16);   /* the client still holds the module */
+    radeon_kms_close(f);
+    CHECK(radeon_kms_owner_stop() == 0 && !radeon_kms_layer_device() && dma_live() == 0 && !irq.attached);
+    m.cp_hung = 0;
+    radeon_kms_owner_reset_for_test();
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("owner: R100/R200 refused, FB layout and firmware (through the kernel's firmware service) checks, busy-2D "
+           "refusals, load bound to radeon2d's accessors with the 3D heap, session renders the triangle, stop refused "
+           "while active or with a client, 15 2D registers restored, unload releases everything, lost mapping and BUG "
+           "quarantine radeon2d, a reset over the limit (D7) quarantines radeon2d (VESA fallback) PASS\n");
+}
+
 static void test_failures(void)
 {
     struct radeon_kms_file *f = NULL;
@@ -1153,6 +1759,7 @@ int main(int argc, char **argv)
     r3d = r3d_create();
     if (!r3d) return 2;
     platform.aperture_window = m.vram;
+    services.log = p_log;
     if (radeon_kms_bind(&platform)) return 2;
     /* The shared layer's own state lives until power-off, as Linux's
      * built-in DRM core does: radix_tree_init's node cache (linuxdrm_init),
@@ -1180,6 +1787,9 @@ int main(int argc, char **argv)
     test_replay();
     test_triangle("tests/host/radeon_kms_r300_triangle.cs", "3D_DRAW_IMMD_2");
     test_triangle("tests/host/radeon_kms_r300_triangle_vbuf.cs", "3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2");
+    test_present();
+    test_agp();
+    test_owner();
     test_failures();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);

@@ -121,11 +121,18 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     *out = NULL;
     if (!ldrm.initialised) return -ENODEV;
     if (ldrm.bound || ldrm.binding) return -EBUSY;
-    if (m->services & ~LINUXDRM_SVC_ROUND2) {
-        ldrm_record("[linuxdrm] %s: services 0x%x not provided yet (round 2 provides 0x%x)",
-                    m->name ? m->name : "module", m->services & ~LINUXDRM_SVC_ROUND2, LINUXDRM_SVC_ROUND2);
+    /* Round 3: everything but the KMS object core; AGP and firmware only
+     * with the platform's seam for them (doc 4.1). */
+    uint32_t provided = LINUXDRM_SVC_ROUND3;
+    if (!ldrm.platform->agp) provided &= ~LINUXDRM_SVC_AGP;
+    if (!ldrm.platform->firmware || !ldrm.platform->firmware_release) provided &= ~LINUXDRM_SVC_FIRMWARE;
+    if (m->services & ~provided) {
+        ldrm_record("[linuxdrm] %s: services 0x%x not provided (the layer provides 0x%x here)",
+                    m->name ? m->name : "module", m->services & ~provided, provided);
         return -EOPNOTSUPP;
     }
+    /* A detach of the previous module's interrupt still refused. */
+    if (ldrm_irq_busy()) return -EBUSY;
     int ret = ldrm_enter(&f, NULL);
     if (ret) return ret;
     struct linuxdrm_device *volatile dev = NULL;
@@ -159,6 +166,8 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     }
     if (ret) {
         ldrm_devres_release_all(&dev->parent);
+        (void)ldrm_irq_unbind(dev);
+        ldrm_agp_unbind();
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -180,9 +189,16 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
     if (dev->module->remove) dev->module->remove(dev); else generic_remove(dev);
     ldrm_devres_release_all(&dev->parent);
     ldrm_put_device(&dev->parent);
+    /* Round 3: what the module left behind is released with a record (an
+     * interrupt handler, the AGP bridge); pages still allocated stay and
+     * are recorded (doc section 6). A refused interrupt detach is retried
+     * at the next bind. */
+    (void)ldrm_irq_unbind(dev);
+    ldrm_agp_unbind();
     ldrm.bound = NULL;
     ldrm_kfree(dev);
     ldrm_leave(&f);
+    ldrm_mem_unbind_check();
     return 0;
 }
 
@@ -338,6 +354,9 @@ int linuxdrm_poll(struct linuxdrm_device *dev)
 void linuxdrm_get_stats(const struct linuxdrm_device *dev, struct linuxdrm_stats *out)
 {
     *out = ldrm.stats;
+    ldrm_mem_stats(out);
+    ldrm_irq_stats(dev, out);
+    ldrm_firmware_stats(out);
     out->ioctls = out->opens = out->closes = out->polls = 0;
     out->files_open = 0;
     if (dev) {

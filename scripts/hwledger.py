@@ -325,9 +325,24 @@ FAMILIES = [
     # ---------------- display: 3dfx
     F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
-          "absent", "the tdfx 3D owner admits Voodoo3/VSA-100 only (tdfx/tdfx3d.c:14-17 'Never add Banshee'); lead decision needed",
+          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): "
+          "0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only "
+          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md)",
+          "partial", D3D_SHARED),
+      source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")],
+      upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
+      notes="Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 "
+            "silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."),
+    # fx-tdfxold: the 3D-only pass-through add-in boards (no VGA/2D engine).
+    F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "",
+      gpu("absent", "no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
+          "the primary adapter (directive fx-tdfxold)",
+          "absent", "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); "
+          "its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)",
           "absent", D3D_NONE),
-      source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")]),
+      source=UP("linux-6.1/drivers/video/fbdev/sstfb.c", "sstfb_id_tbl", LINUX61),
+      ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
+      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
