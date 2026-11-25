@@ -1,0 +1,60 @@
+{
+ "purpose": "Pure-Python template engine the Mesa 21.3.9 generators import (fx-gpuplat); build hosts run them with PYTHONPATH set here, never installed.",
+ "packages": {
+  "mako": {
+   "url": "https://files.pythonhosted.org/packages/5a/09/e07c4b5579a79f4b16f8d4f29f6c54514ac787c4ad506b8c4f28a0e6b0bf/mako-1.4.3.tar.gz",
+   "archive_sha256": "cd6537fe88d5fec315c55c2f8529bc4ce7a9a352ad7db3eeaa6a66e2dd4ec37a",
+   "archive_prefix": "mako-1.4.3",
+   "pypi": "https://pypi.org/project/Mako/1.4.3/",
+   "files": {
+    "mako/__init__.py": "fdc7cb5837ace4f5db3649c25009a05d807c7a9bc947ced8a60886ee378528aa",
+    "mako/_ast_util.py": "494c5c7ba0f196cc8ede536261e094e935ea8f4ced9b4415093e40a07f207bc7",
+    "mako/ast.py": "f0248c12c8827349ea6d1b7d88dcf325743c589d04d50fcde63e982a5e44395b",
+    "mako/cache.py": "0e7a30b905b44dc9c06b9bb9b4d37b0ffaaf5a3a9f3ca72c4c80a202a7038e83",
+    "mako/cmd.py": "31fa4c68eee96d5158633cd268e97bbdbdea73208876a05b44b9a1478bf91d18",
+    "mako/codegen.py": "f271c29d3ec96cbaa76724beb38cea2e6dded99e428ce9a2163493c2024a7ae1",
+    "mako/compat.py": "134e6d20e349a7c9955c1ae709c1be777d9e0e1728ec5a931fd4fee07e6f6f0f",
+    "mako/exceptions.py": "85a18498d52e8047871b80443ddc0446c3aff96144e197142bf66507e8942ffe",
+    "mako/ext/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mako/ext/autohandler.py": "fb73f1eb1650bf5b388bba00fd755cf5ced725a86f84922c390f3ed0abb6f28b",
+    "mako/ext/babelplugin.py": "104d05bbfdd47623e97be8de361ee6dd329a17b8e5af79e551ff9d7b2ede171a",
+    "mako/ext/beaker_cache.py": "4ca18af1570ca3eb29c257039f004dfc6ea6856a93b12c0e9916e18c3315d93e",
+    "mako/ext/extract.py": "b42db339e98cc39e43d45a09c7b3a941b4e8ea3f1754f3e35f44892cf077f05f",
+    "mako/ext/linguaplugin.py": "58096c98a033702602d06e07267d73069c51c77d2c1315d4713dd84d7f4754dd",
+    "mako/ext/preprocessors.py": "6085d5d55a912ac2524f24282fddc722ac79bd125503d0ce47adfc2676cf3ff8",
+    "mako/ext/pygmentplugin.py": "6debc5e8ff46b7aa8ec87253e84c6d1a05054b0d07fa42abf37a992fd076afca",
+    "mako/ext/turbogears.py": "aec91370e5d31bf3a552375c45ca4853951110740686c32016bc6e2a6b5c74f3",
+    "mako/filters.py": "130e1fd9427461e525ee816c7d0a50b6d86c18f14bbc62629fff55880f0e5843",
+    "mako/lexer.py": "abb60094a1471624a1738fb6c888e64b7b1ce885eb590949aa97d1dfd2adf808",
+    "mako/lookup.py": "ce623f36bb75acb6800cc9b3db4c62a6f0a0b3f6d849dac35c02d6eee96b85e9",
+    "mako/parsetree.py": "c8518e095b1bd74c62192889d942a7f08ed7b524b9a89fc0dd67651278feff57",
+    "mako/pygen.py": "c80dd53c0e5015cfc1a61c8d050dec71a06c054077a3dbbc8a9cfe7e041d3106",
+    "mako/pyparser.py": "6c0319ab7a64674b58c3be700396c4ad5f0a9df91f6e679b0264a0642df3db66",
+    "mako/runtime.py": "f70786b1e414652845d04b6780e7b4fada2c16bac83c4f0a87ac9d7096bc9c46",
+    "mako/template.py": "bb81d4621716ab7bd2d12bce0cb64e3dd3092d1fa5c0712ab0b2b8f27db8951c",
+    "mako/testing/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mako/testing/_config.py": "93eaa99ec9db5d4a0dfb290c379051a60f388b5c74a7a52c01d74a427ac8cad5",
+    "mako/testing/assertions.py": "a5f6c697ce10956ed0586837fe5a37c0ff179c1015a3d023ccda766a39a7ec50",
+    "mako/testing/config.py": "c2661565fcc6bce2b7989519a739a03bcfa2220bda087e355a88b8c83a71aba1",
+    "mako/testing/exclusions.py": "0069858251838d3f14cb6a3a089e9408e81d8b931a7f3c89e713b882c0d390bc",
+    "mako/testing/fixtures.py": "9c4a7bc13bac7fb1349f743e047256dacfedd6fc74281f69a1a750d419882731",
+    "mako/testing/helpers.py": "8bee87f6c8a53a027202634de8ac81e65b623e87990283fce76aa8b4f9fc266b",
+    "mako/util.py": "3b9e00050ed1898ed77de1ae3f24a50b7339f2a358788750a32d1495cfc5d1ab",
+    "MAKO-LICENSE": "8c1d171bc5d341ad9cd33d5e2c39b96a82c7bd49b3ae89a470c37e5822232054"
+   }
+  },
+  "markupsafe": {
+   "url": "https://files.pythonhosted.org/packages/38/9b/e422a865e1d5d57d0e509b4e0bf1c1a70a7f6382c29a5aa428df994c8bc8/markupsafe-3.0.4.tar.gz",
+   "archive_sha256": "2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6",
+   "archive_prefix": "markupsafe-3.0.4",
+   "pypi": "https://pypi.org/project/MarkupSafe/3.0.4/",
+   "files": {
+    "markupsafe/__init__.py": "1f512743b0ba6e96c1d7a9450e425889e9978eb3d2d15e72dd57c8c47f518686",
+    "markupsafe/_native.py": "8522ecf099b3e5aa9acae7a780927791d4f93f0369056a4aae6412762a67742f",
+    "markupsafe/_speedups.pyi": "10d7756d87bb81b0547f6cb0c9858e194a675ce1cd27e7204cda9eb655bc8799",
+    "markupsafe/py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "MARKUPSAFE-LICENSE.txt": "489a8e1108509ed98a37bb983e11e0f7e1d31f0bd8f99a79c8448e7ff37d07ea"
+   }
+  }
+ }
+}
