@@ -12,6 +12,7 @@
 #define CIUKIMAP_TT     1u
 #define CIUKIMAP_VRAM   2u
 #define CIUKIMAP_WC     0x100u   /* create flag: TT pages write-combined (ttm_write_combined) */
+#define CIUKIMAP_IOCACHED 0x200u /* round 6, test only: a VRAM object whose io_mem caching is ttm_cached (the layer refuses its client mapping) */
 struct drm_ciukimap_create { __u32 size; __u32 domain; __u32 handle; __u32 pad; __u64 offset; };
 struct drm_ciukimap_move { __u32 handle; __u32 domain; };
 /* The kernel's own view of one word of the object (ttm_bo_kmap):

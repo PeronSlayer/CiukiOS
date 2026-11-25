@@ -1186,19 +1186,45 @@ def check_image(image, volume):
     print("T1 PASS: MBR, FAT32 geometry, fsck, loader size and CRC32")
 
 
-def firmware_payloads(folder=None):
-    """Ship pinned firmware and notices without enabling a hardware backend."""
+# fx-gpuplat round 6 (lead decision N6): a firmware file keeps its Linux
+# name below the FIRMWARE folder, with at most one subfolder level (the
+# vendor directory of linux-firmware: /System/firmware/radeon/R300_cp.bin for
+# request_firmware("radeon/R300_cp.bin")); the classic flat files stay. Each
+# component is a plain name of [A-Za-z0-9._+-] (the shared DRM layer's rule,
+# src/kernel/drivers/video/linuxdrm/firmware.c plain_name).
+FIRMWARE_ROOT = "/System/firmware/"
+FIRMWARE_MANIFEST = "manifest.txt"   # src/kernel/drivers/video/linuxdrm/firmware_kernel.h
+_FIRMWARE_COMPONENT = re.compile(r"[A-Za-z0-9._+-]+")
+
+
+def firmware_manifest_text(record):
+    """The FIRMWARE folder's manifest the kernel's firmware hook checks every
+    file against before a module gets it (firmware_kernel.c): one line per
+    installed file, `<sha256> <bytes> <name below the folder>`, sorted."""
+    lines = ["# CiukiOS firmware manifest 1: sha256 bytes name (scripts/build_image.py firmware_payloads)"]
+    for row in sorted(record["files"], key=lambda r: r["path"]):
+        lines.append(f'{row["sha256"]} {row["size"]} {row["path"][len(FIRMWARE_ROOT):]}')
+    return "\n".join(lines) + "\n"
+
+
+def firmware_payloads(folder=None, stage=None):
+    """Ship pinned firmware and notices without enabling a hardware backend.
+    With `stage` (a build folder), also the FIRMWARE folder's manifest.txt
+    (firmware_manifest_text), written there and installed beside the files."""
     folder = Path(folder) if folder is not None else ROOT / "assets/firmware"
     record = json.loads((folder / "manifest.json").read_text())
     require(record.get("schema") == 1 and record.get("files"), "firmware inventory")
     sources = {}
+    directories = {"/System", "/System/firmware"}
     for row in record["files"]:
         relative = Path(row["source"])
         path = row["path"]
         require(not relative.is_absolute() and ".." not in relative.parts,
                 "firmware source path")
-        require(path.startswith("/System/firmware/") and
-                len(Path(path).parts) == 4 and Path(path).name not in (".", ".."),
+        below = path[len(FIRMWARE_ROOT):].split("/") if path.startswith(FIRMWARE_ROOT) else []
+        require(1 <= len(below) <= 2 and
+                all(_FIRMWARE_COMPONENT.fullmatch(c) and c not in (".", "..") for c in below) and
+                below != [FIRMWARE_MANIFEST],
                 "firmware destination path")
         require(path.casefold() not in {name.casefold() for name in sources},
                 "duplicate firmware destination")
@@ -1207,7 +1233,17 @@ def firmware_payloads(folder=None):
         require(source.stat().st_size == row["size"] and sha256(source) == row["sha256"],
                 f"firmware identity: {relative}")
         sources[path] = source
-    return sources, {"/System", "/System/firmware"}, record
+        if len(below) == 2:
+            directories.add(FIRMWARE_ROOT + below[0])
+    if stage is not None:
+        stage = Path(stage)
+        stage.mkdir(parents=True, exist_ok=True)
+        manifest = stage / FIRMWARE_MANIFEST
+        text = firmware_manifest_text(record)
+        if not manifest.exists() or manifest.read_text() != text:
+            manifest.write_text(text)
+        sources[FIRMWARE_ROOT + FIRMWARE_MANIFEST] = manifest
+    return sources, directories, record
 
 
 def soundfont_inventory(folder=None):
@@ -1610,7 +1646,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     builtin_sources, builtin_directories, metadata["win32"] = win32_payloads()
     sources.update(builtin_sources)
     directories.update(builtin_directories)
-    firmware_sources, firmware_directories, metadata["firmware"] = firmware_payloads()
+    firmware_sources, firmware_directories, metadata["firmware"] = firmware_payloads(stage=out.parent / "firmware")
     sources.update(firmware_sources)
     directories.update(firmware_directories)
     bank_sources,metadata["soundfonts"]=soundfont_payloads()

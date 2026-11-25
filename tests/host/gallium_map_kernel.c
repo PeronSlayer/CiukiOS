@@ -148,10 +148,28 @@ struct slot {
 static struct slot slots[SLOTS];
 static unsigned refaults, refusals, revoked_pages, presents;
 
+/* Round 6 (D2 amended): BAR0 is part of the arena after the RAM pages, so
+ * a VRAM frame maps like a RAM one; the owner lends VRAM_FIRST ..
+ * VRAM_FIRST + VRAM_BYTES of it for 3D. */
+#define BAR0_PHYS 0xE0000000u
+#define BAR0_PAGES 2048u                           /* 8 MiB */
+#define VRAM_FIRST (1u << 20)
+#define VRAM_BYTES (4u << 20)
+static unsigned vram_maps;
 static void map_page(struct slot *s, uint32_t i, uint32_t frame)
 {
     CHECK(frame & LINUXDRM_CIUKI_FRAME_VALID);
     uint32_t phys = frame & ~0xFFFu;
+    if (phys >= BAR0_PHYS && phys < BAR0_PHYS + BAR0_PAGES * 4096u) {
+        /* A VRAM object's frame: only inside the lent 3D VRAM, write-combined. */
+        CHECK(phys >= BAR0_PHYS + VRAM_FIRST && phys < BAR0_PHYS + VRAM_FIRST + VRAM_BYTES);
+        CHECK((int)(frame & LINUXDRM_CIUKI_FRAME_CACHING) == LINUXDRM_CACHING_WC);
+        CHECK(!hm_map(s->va + (size_t)i * 4096u, ARENA_PAGES + (phys - BAR0_PHYS) / 4096u, (s->prot & 2u) != 0));
+        if (i < 64) s->present[i] = 1;
+        if (!i) s->caching = LINUXDRM_CACHING_WC;
+        vram_maps++;
+        return;
+    }
     CHECK(phys >= ARENA_PHYS && phys < ARENA_PHYS + ARENA_PAGES * 4096u);
     uint32_t page = (phys - ARENA_PHYS) / 4096u;
     CHECK(used[page]);                                     /* a live page of the layer */
@@ -258,16 +276,14 @@ static struct linuxdrm_ciuki_owner owner;
 
 void kernel_up(void)
 {
-    arena = hm_arena(ARENA_PAGES);
+    arena = hm_arena(ARENA_PAGES + BAR0_PAGES);
     CHECK(arena);
-    bar0 = aligned_alloc(4096, 8u << 20);
-    CHECK(bar0);
-    memset(bar0, 0, 8u << 20);
+    bar0 = arena + (size_t)ARENA_PAGES * 4096u;      /* round 6: BAR0 in the arena (VRAM client mappings) */
     CHECK(!hm_fault_handler(on_fault));
     CHECK(!linuxdrm_init(&platform));
     struct linuxdrm_owner o = { .size = sizeof(o), .name = "0000:01:00.0", .vendor = 0x1002, .device = 0x4e44,
-                                .bar = { 0xE0000000u }, .bar_bytes = { 8u << 20 }, .bar_map = { bar0 },
-                                .vram_first = 1u << 20, .vram_bytes = 4u << 20, .ram_budget = 8u << 20 };
+                                .bar = { BAR0_PHYS }, .bar_bytes = { BAR0_PAGES * 4096u }, .bar_map = { bar0 },
+                                .vram_first = VRAM_FIRST, .vram_bytes = VRAM_BYTES, .ram_budget = 8u << 20 };
     CHECK(!linuxdrm_bind(&ciuki_map_module, &o, &device));
     service = calloc(1, sizeof(*service));
     CHECK(service);
@@ -330,7 +346,7 @@ void kernel_map_counters(struct kernel_map_counters *c)
     *c = (struct kernel_map_counters){ .refaults = refaults, .refusals = refusals, .revoked_pages = revoked_pages,
                                        .presents = presents, .records = st.live, .maps = st.maps, .unmaps = st.unmaps,
                                        .revokes = st.revokes, .slots = live_slots, .set_caching = set_caching_calls,
-                                       .runs_live = runs_live, .vmaps_live = vmaps_live };
+                                       .runs_live = runs_live, .vmaps_live = vmaps_live, .vram_maps = vram_maps };
 }
 int kernel_map_caching(const void *address)
 {
@@ -368,6 +384,5 @@ void kernel_down(void)
     free(service);
     service = NULL;
     CHECK(runs_live == 0 && vmaps_live == 0);
-    free(bar0);
     hm_arena_close();
 }

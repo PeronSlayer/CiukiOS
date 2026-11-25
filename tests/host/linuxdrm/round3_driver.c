@@ -163,8 +163,10 @@ static struct ttm_device_funcs r3_ttm_funcs = {
     .io_mem_reserve = r3_io_mem_reserve,
 };
 
+/* Round 6 (N7 test): files of the TTM/AGP device (drm_open, drm_ioctl). */
+DEFINE_DRM_GEM_FOPS(r3_fops);
 static const struct drm_driver r3_ttm_driver = {
-    .driver_features = DRIVER_GEM | DRIVER_RENDER,
+    .driver_features = DRIVER_GEM | DRIVER_RENDER, .fops = &r3_fops,
     .name = "ciukittm", .desc = "round 3 TTM test", .date = "20261125",
 };
 
@@ -649,6 +651,25 @@ int ciuki_r3_ttm_kernel_bo(void *arg)
     return 0;
 }
 
+/* Round 6 (N7): ttm_agp_tt_create's TT is ttm_write_combined
+ * (ttm_agp_backend.c), so its pages ask the platform for write-combining
+ * (ttm_pool_apply_caching); the object stays bound until hold 0. */
+static struct r3_bo *agp_held;
+int ciuki_r3_agp_hold(void *arg)
+{
+    int hold = *(int *)arg, err;
+    if (!hold) {
+        T(agp_held);
+        ttm_bo_put(&agp_held->tbo);
+        agp_held = NULL;
+        return 0;
+    }
+    T(!agp_held);
+    agp_held = bo_create(4 * PAGE_SIZE, &place_tt, &err);
+    T(agp_held && !err && ttm_agp_is_bound(agp_held->tbo.ttm) && agp_held->tbo.ttm->caching == ttm_write_combined);
+    return 0;
+}
+
 /* AGP: the TTM AGP backend binds the object's pages through the layer's
  * agp_* into the platform's GATT; unbind clears; the semantics of the
  * upstream API around it. */
@@ -757,6 +778,9 @@ static void ri_signal(u32 done)
 }
 
 /* The module's primary handler: its own sources only (shared line). */
+void (*ciuki_r3_probe_irq_hook)(void);
+unsigned int ciuki_r3_probe_handled;
+
 static irqreturn_t ri_handler(int irq, void *arg)
 {
     struct r3_irq_dev *d = arg;
@@ -914,6 +938,13 @@ static int ri_probe_mode(struct linuxdrm_device *ldev, const struct linuxdrm_own
     ret = threaded ? request_threaded_irq(owner->irq, ri_handler, ri_thread, IRQF_SHARED, "ciukiirq", d)
                    : request_irq(owner->irq, ri_handler, IRQF_SHARED, "ciukiirq", d);
     if (ret) return ret;
+    /* Round 6: an interrupt between request_irq and the end of the probe
+     * (radeon's ring/IB tests wait for one) reaches the handler. */
+    if (ciuki_r3_probe_irq_hook) {
+        unsigned int before = ciuki_r3_hw.handled;
+        ciuki_r3_probe_irq_hook();
+        ciuki_r3_probe_handled += ciuki_r3_hw.handled - before;
+    }
     /* radeon_irq_kms_init's order: vblank, the handler, then the device. */
     ret = drm_dev_register(&d->drm, 0);
     if (ret) free_irq(owner->irq, d);

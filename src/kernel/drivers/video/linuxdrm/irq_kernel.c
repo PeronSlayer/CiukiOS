@@ -29,20 +29,21 @@
  * module's handler masks its own sources before its free_irq (Linux
  * semantics); the core's irq_uninstall hook is therefore empty.
  *
- * Round 5: listed in the kernel build (scripts/build_kernel.py) and
- * compiled only when fx-legacydrm's DRI1 core is in the tree
- * (__has_include below); without it the unit is empty and the kernel
- * platform stays in the polled mode (kernel.c linuxdrm_kernel_irq_route).
- * tests/host/test_linuxdrm.py builds it against that branch's files read
- * with git show. An owner installs these hooks with
- * linuxdrm_kernel_irq_hooks on a record of its own, then
- * linuxdrm_kernel_irq_route(that record) (kernel.h). */
+ * Round 5: listed in the kernel build (scripts/build_kernel.py). Round 6:
+ * fx-legacydrm's DRI1 core is in the tree (merged with its round 5) and
+ * linked with this unit unconditionally. The kernel platform's interrupt
+ * route (kernel.c ldk_irq_attach) is, in this order: the record an owner
+ * installed with linuxdrm_kernel_irq_route (these hooks filled by
+ * linuxdrm_kernel_irq_hooks on a record of its own), else the default
+ * route below (linuxdrm_kernel_irq_default: the active device's owner
+ * function found in the PCI registry, the same hooks), else the polled
+ * mode. So every whole module's request_irq reaches the line the same way,
+ * with no wiring in its owner. */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
 #include "linuxdrm.h"
 #include "irq_kernel.h"
-#if __has_include("../drm/dri1_irq.h")
 #include "../drm/dri1_irq.h"
 #include "../drm/dri1_irq_kernel.h"
 
@@ -53,14 +54,17 @@ static struct {
     uint32_t irq;
     bool attached, uninstalled;
     uint32_t polled;
+    uint32_t defaults, no_function;     /* round 6: default routes made, refused (no matching function) */
 } lk;
 
 static bool lk_handler(void *ctx)
 {
     (void)ctx;
-    /* IRQ context: linuxdrm_irq compares the pointer with the bound device
-     * before using it (a member that outlived an unbind is harmless). */
-    struct linuxdrm_device *d = linuxdrm_bound();
+    /* IRQ context: linuxdrm_irq compares the pointer with the device being
+     * bound or bound before using it (a member that outlived an unbind is
+     * harmless). Round 6: the active device, so a probe that waits for its
+     * own interrupt gets it (linuxdrm_active). */
+    struct linuxdrm_device *d = linuxdrm_active();
     return d && linuxdrm_irq(d) > 0;
 }
 static int lk_enable_vblank(void *ctx, unsigned pipe) { (void)ctx; (void)pipe; return -EINVAL; }
@@ -139,5 +143,35 @@ void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *s)
     s->attached = lk.attached;
     s->uninstalled = lk.uninstalled;
     s->polled = lk.polled;
+    s->defaults = lk.defaults;
+    s->no_function = lk.no_function;
 }
-#endif /* the DRI1 core is in the tree */
+
+/* Round 6: the default route. The device the layer binds or has bound
+ * (linuxdrm_active) names its PCI function in its owner record (bus, slot,
+ * function, vendor, device: struct linuxdrm_owner, filled from the
+ * registry's enumeration by every owner); its registry entry is the
+ * function the DRI1 core claims the line of (dri1_kernel_claim: the
+ * firmware-proven shareable route, or -ENODEV and the polled mode). A line
+ * that is not the function's own (the owner record and the registry
+ * disagree) or a function the registry does not list: NULL, polled. While
+ * the hooks hold a claim (attached), the route keeps the function it has. */
+const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq)
+{
+    static struct linuxdrm_platform route;
+    if (lk.attached) return route.irq_attach ? &route : NULL;
+    const struct linuxdrm_owner *o = linuxdrm_owner_of(linuxdrm_active());
+    if (!o) return NULL;
+    const struct pci_func *f = NULL;
+    for (unsigned i = 0, n = pci_count(); i < n && !f; i++) {
+        const struct pci_func *c = pci_get(i);
+        if (c && c->bus == o->bus && c->dev == o->slot && c->fn == o->function && c->vendor == o->vendor &&
+            c->device == o->device)
+            f = c;
+    }
+    if (!f || !irq || f->irq_line != irq) { lk.no_function++; return NULL; }
+    route = (struct linuxdrm_platform){ .ctx = NULL };
+    linuxdrm_kernel_irq_hooks(&route, f, o->name ? o->name : "linuxdrm");
+    lk.defaults++;
+    return &route;
+}

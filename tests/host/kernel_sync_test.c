@@ -52,6 +52,7 @@ static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; writes++; }
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; writes++; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; writes++; }   /* registry.c pci_write16 */
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; return calloc(1, n); }
 void kfree(void *p) { free(p); }
 

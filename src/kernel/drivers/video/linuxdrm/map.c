@@ -20,7 +20,9 @@
  * module's caching rules are upstream's. Each frame is reported with
  * whether it is one of the layer's own pages and the caching the page
  * service actually applied to it (doc 13.1: never a mixed alias); the
- * kernel side maps only the layer's pages (lead decision D2).
+ * kernel side maps the layer's pages (lead decision D2) and, since round 6
+ * (D2 amended), a VRAM object's frames in the owner's 3D VRAM through the
+ * BAR window, write-combined (vram_frame).
  * linuxdrm_unmap is the vma's close (ttm_bo_vm_close: the object
  * reference of the mapping), as munmap runs it.
  *
@@ -73,6 +75,29 @@ static int collect_insert(struct ldrm_fault_sink *s, unsigned long addr, unsigne
     return 0;
 }
 
+/* Lead decision D2, amended in round 6 (decision 5; doc 16.5): besides the
+ * layer's own pages, a client may map a VRAM object through the BAR
+ * window, as upstream nouveau and radeon fault it in (ttm_bo_vm.c 223-245:
+ * an is_iomem resource's frames are ttm_bo_io_mem_pfn with ttm_io_prot;
+ * radeon_ttm.c 288-295 and nouveau_bo.c 1129-1139: TTM_PL_VRAM at the
+ * aperture's bus address plus the object's offset, ttm_write_combined).
+ * The frame must lie in the VRAM the owner lent for 3D (vram_first ..
+ * vram_first + vram_bytes of one of its BARs: never its scanout, cursor,
+ * 2D reservations or registers) and be write-combined or uncached, never
+ * cached (an I/O frame is never write-back). */
+static bool vram_frame(const struct linuxdrm_owner *o, const struct linuxdrm_map_page *pg)
+{
+    if (pg->caching == LINUXDRM_CACHING_CACHED || !o->vram_bytes) return false;
+    for (unsigned b = 0; b < 6; b++) {
+        linuxdrm_u64 base = o->bar[b], end = base + o->bar_bytes[b];
+        linuxdrm_u64 first = base + o->vram_first, last = first + o->vram_bytes;
+        if (!o->bar_bytes[b] || first >= end) continue;
+        if (last > end) last = end;
+        if (pg->frame >= first && pg->frame + PAGE_SIZE <= last) return true;
+    }
+    return false;
+}
+
 int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
                  struct linuxdrm_mapping **out, const void **space)
 {
@@ -90,6 +115,7 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
     linuxdrm_u64 pgoff = offset >> PAGE_SHIFT;
     if (pgoff + (rounded >> PAGE_SHIFT) < pgoff || pgoff > ULONG_MAX - (rounded >> PAGE_SHIFT)) return -EOVERFLOW;
     struct linuxdrm_device *dev = file->device;
+    if (dev->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
@@ -131,6 +157,7 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
     struct ldrm_frame f;
     if (!m || !out || !count || first >= m->pages || count > m->pages - first) return -EINVAL;
     struct linuxdrm_file *file = m->file;
+    if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, file->device);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
@@ -159,7 +186,7 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
     }
     ldrm_set_fault_sink(NULL);
     for (uint32_t i = 0; i < count && !ret; i++)
-        if (!out[i].ram) ret = -EOPNOTSUPP;         /* a BAR (VRAM) frame: D2 */
+        if (!out[i].ram && !vram_frame(&file->device->owner, &out[i])) ret = -EOPNOTSUPP;
     ldrm_leave(&f);
     return ret;
 }
@@ -202,6 +229,7 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     struct ldrm_frame f;
     if (!file || !view) return -EINVAL;
     memset(view, 0, sizeof(*view));
+    if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, file->device);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
