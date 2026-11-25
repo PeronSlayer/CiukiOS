@@ -36,11 +36,47 @@ static int read_source(struct image_source *s,uint32_t at,uint32_t n) {
     if(at<sizeof(head)){unsigned take=sizeof(head)-at;if(take>n)take=n;memcpy(s->buffer,head+at,take);}
     return 0;
 }
+/* fx-peimage: a keyed open (the image cache's) of a PE whose view is past
+ * the snapshot bound gets a paged image: the snapshot keeps only the first
+ * run, the size is the view, the rest is read on demand from the file.
+ * Unsigned and signed (a certificate after an overlay) WinZip-like layouts,
+ * 64 MiB + 8 KiB of mapped payload; the plain open still refuses them. */
+static void paged_view(void) {
+    const unsigned pe=128, payload=64u*1024*1024+8192, raw=1024;
+    for(unsigned sign=0;sign<2;sign++) {
+        const uint32_t view=raw+payload, file_bytes=view+(sign ? 1024u*1024+8 : 0);
+        memset(head,0,sizeof(head));furthest=0;
+        head[0]='M';head[1]='Z';put32(60,pe);memcpy(head+pe,"PE\0\0",4);
+        put16(pe+6,2);put16(pe+20,224);put16(pe+24,0x10b);
+        put32(pe+84,512);put32(pe+116,16);
+        if(sign){put32(pe+152,view+1024*1024);put32(pe+156,8);}
+        memcpy(head+pe+248,".text",5);
+        put32(pe+256,4096);put32(pe+260,4096);put32(pe+264,512);put32(pe+268,512);
+        memcpy(head+pe+288,"_winzip_",8);
+        put32(pe+296,payload);put32(pe+300,8192);put32(pe+304,payload);put32(pe+308,raw);
+        put32(pe+324,0x42000040);
+        for(unsigned keyed=0;keyed<2;keyed++){
+            struct file_image *im=calloc(1,sizeof(*im));assert(im);im->bytes=file_bytes;
+            struct image_source source={.read=read_source,.buffer=buffer,.paged_ok=keyed};
+            int result=image_snapshot(im,&source);
+            assert(result==(keyed ? 0 : -ENOEXEC));
+            assert(furthest==BLKDEV_READ_BYTES);  /* neither reads past the first run */
+            if(keyed){
+                assert(im->paged && im->bytes==view && im->pages==BLKDEV_READ_BYTES/PAGE_SIZE && held==im->pages+1); /* + one list page */
+                uint8_t copy[sizeof(head)];
+                assert(!image_read(im,0,copy,sizeof(copy)) && !memcmp(copy,head,sizeof(head)));
+                assert(image_read(im,BLKDEV_READ_BYTES,copy,1)==-ENOEXEC); /* the backing's, not the snapshot's */
+            }
+            image_close(im);assert(!held);
+        }
+    }
+    puts("PASS fx-peimage paged view: 64 MiB+ signed/unsigned SFX views paged for keyed opens (first run only, size = view), refused by the plain open");
+}
 static void mapped_payload_boundary(void) {
     /* A packer can put its payload in a real, discardable PE section.
      * Unlike a certificate or overlay, that section belongs to the image.
-     * Do not claim the signed-overlay repair admits such a >32 MiB image,
-     * or discard its bytes to get around the binding snapshot limit. */
+     * fx-peimage: the plain (snapshot) open keeps refusing it past 32 MiB;
+     * only a keyed open pages it (paged_view above). */
     const unsigned pe=128, file_bytes=55647232;
     for(unsigned mapped=0;mapped<2;mapped++) {
         memset(head,0,sizeof(head));furthest=0;
@@ -63,7 +99,7 @@ static void mapped_payload_boundary(void) {
         assert(furthest==BLKDEV_READ_BYTES);
         image_close(im);assert(!held);
     }
-    puts("PASS mapped payload boundary: discardable section counts, overlay does not; >32 MiB remains unqualified");
+    puts("PASS mapped payload boundary: discardable section counts, overlay does not; the snapshot open refuses >32 MiB views");
 }
 static int snapshot_attempt(void) {
     struct file_image *im=calloc(1,sizeof(*im));assert(im);
@@ -124,6 +160,7 @@ int main(void) {
     image_close(im);assert(!held);
     }
     mapped_payload_boundary();
+    paged_view();
     snapshot_failure_cleanup();
-    puts("PASS signed installer snapshot: aligned/unaligned PE, overlay/certificate unread, original headers, unchanged 32 MiB cap, no leaked pages");
+    puts("PASS signed installer snapshot: aligned/unaligned PE, overlay/certificate unread, original headers, 32 MiB snapshot cap (paged above it for keyed opens), no leaked pages");
 }

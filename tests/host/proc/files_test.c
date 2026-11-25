@@ -1131,6 +1131,165 @@ static void test_launch_pe_view(void)
     puts("PASS q3exec PE snapshot: Win32 loader view (headers, sections, certificate), overlay unread and "
          "readable through a descriptor, 48.9 MB installer accepted, limit on the view, whole file for digests");
 }
+/* fx-peimage: the production paged image (fdtable.c) of a PE whose loader
+ * view exceeds the 32 MiB snapshot bound: on a generated ISO 9660 CD (no
+ * disc file: a 64 MiB + 8 KiB _winzip_-like section, as WinZip
+ * Self-Extractor's) and on the FAT32 fixture (32 MiB + 64 KiB, as large as
+ * the fixture volume allows) for the in-use rules. */
+#define PAGED_RAW 1024u
+static uint8_t paged_head[PAGED_RAW];
+static uint32_t paged_view_bytes, paged_file_bytes;
+static uint8_t paged_byte(uint32_t o) { return o < PAGED_RAW ? paged_head[o] : (uint8_t)(o * 7u + (o >> 12) * 13u + 1u); }
+static void paged_put16(uint8_t *p, uint32_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
+static void paged_put32(uint8_t *p, uint32_t v) { paged_put16(p,v); paged_put16(p+2,v>>16); }
+static void paged_make(uint32_t payload, bool sign)
+{
+    uint8_t *h = paged_head, *o = h + 0x98, *t = o + 224;
+    memset(h, 0, sizeof(paged_head));
+    paged_put16(h, 0x5a4d); paged_put32(h + 60, 0x80); paged_put32(h + 0x80, 0x4550); paged_put16(h + 0x84, 0x14c);
+    paged_put16(h + 0x86, 2); paged_put16(h + 0x94, 224); paged_put16(h + 0x96, 0x102);
+    paged_put16(o, 0x10b); paged_put32(o + 16, 0x1000); paged_put32(o + 28, 0x400000); paged_put32(o + 32, 4096);
+    paged_put32(o + 36, 512); paged_put32(o + 56, 0x2000 + ((payload + 4095) & ~4095u)); paged_put32(o + 60, 512);
+    paged_put16(o + 68, 2); paged_put32(o + 92, 16);
+    memcpy(t, ".text", 5); paged_put32(t + 8, 0x1000); paged_put32(t + 12, 0x1000); paged_put32(t + 16, 512);
+    paged_put32(t + 20, 512); paged_put32(t + 36, 0x60000020);
+    memcpy(t + 40, "_winzip_", 8); paged_put32(t + 48, payload); paged_put32(t + 52, 0x2000); paged_put32(t + 56, payload);
+    paged_put32(t + 60, PAGED_RAW); paged_put32(t + 76, 0x42000040);
+    h[512] = 0xc3;
+    paged_view_bytes = PAGED_RAW + payload;
+    paged_file_bytes = paged_view_bytes + (sign ? 1024u * 1024 + 8 : 0);
+    if (sign) { paged_put32(o + 96 + 4 * 8, paged_view_bytes + 1024 * 1024); paged_put32(o + 100 + 4 * 8, 8); }
+}
+static void paged_both32(uint8_t *p, uint32_t v) { paged_put32(p, v); for (unsigned i = 0; i < 4; i++) p[4 + i] = (uint8_t)(v >> (24 - 8 * i)); }
+static void paged_both16(uint8_t *p, uint32_t v) { paged_put16(p, v); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static void paged_record(uint8_t *r, uint32_t lba, uint32_t bytes, uint8_t flags, const char *name, unsigned n)
+{
+    r[0] = (uint8_t)(33 + n + !(n & 1)); paged_both32(r + 2, lba); paged_both32(r + 10, bytes);
+    r[18] = 125; r[19] = 11; r[20] = 25; r[25] = flags; paged_both16(r + 28, 1); r[32] = (uint8_t)n; memcpy(r + 33, name, n);
+}
+/* LBA 16 PVD, 17 terminator, 18 root directory, 19.. SETUP.EXE. */
+static int paged_disc_read(struct blkdev *b, uint64_t lba, uint32_t count, void *out)
+{
+    if (lba + count > b->capacity) return -FS_EIO;
+    for (uint32_t k = 0; k < count; k++) {
+        uint8_t *s = (uint8_t *)out + k * 2048; uint64_t at = lba + k;
+        memset(s, 0, 2048);
+        if (at == 16 || at == 17) {
+            s[0] = at == 16 ? 1 : 255; memcpy(s + 1, "CD001", 5); s[6] = 1;
+            if (at == 16) {
+                memset(s + 8, ' ', 64); memcpy(s + 40, "PAGED", 5);
+                paged_both32(s + 80, (uint32_t)b->capacity); paged_both16(s + 120, 1); paged_both16(s + 124, 1);
+                paged_both16(s + 128, 2048); paged_record(s + 156, 18, 2048, 2, "\0", 1); s[881] = 1;
+            }
+        } else if (at == 18) {
+            paged_record(s, 18, 2048, 2, "\0", 1); paged_record(s + 34, 18, 2048, 2, "\1", 1);
+            paged_record(s + 68, 19, paged_file_bytes, 0, "SETUP.EXE;1", 11);
+        } else if (at >= 19) {
+            uint64_t off = (at - 19) * 2048;
+            for (unsigned i = 0; i < 2048 && off + i < paged_file_bytes; i++) s[i] = paged_byte((uint32_t)(off + i));
+        }
+    }
+    return 0;
+}
+static void paged_probe(struct file_image_backing *k, const struct ciuki_file *f, uint32_t at)
+{
+    uint8_t got[64];
+    CHECK(!(f ? f->read(f->cookie, at, got, sizeof(got)) : file_image_backing_read(k, at, got, sizeof(got))));
+    for (unsigned i = 0; i < sizeof(got); i++) CHECK(got[i] == paged_byte(at + i));
+}
+static void test_paged_image(void)
+{
+    const struct security_subject *subject = px_process_subject(client);
+    paged_make(64u * 1024 * 1024 + 8192, true); /* signed: a certificate after a 1 MiB overlay */
+    const uint32_t view = paged_view_bytes;
+    struct blkdev b = { .read = paged_disc_read, .write = native_optical_write, .capacity = 19 + (paged_file_bytes + 2047) / 2048,
+                        .sector_size = 2048, .media_generation = 1 };
+    struct fs_ro_volume ro;
+    CHECK(!fs_ro_mount(&ro, &iso9660_ops, &cache, &b, 0, b.capacity)); CHECK(!vfs_attach_ro(&vfs, 4, &ro));
+    struct ciuki_file f; struct file_image_key key;
+    /* The snapshot open keeps the bound; the keyed (image cache) open pages.
+     * (The baseline follows the first resolution, which caches the node.) */
+    CHECK(file_image_open_as(client->cwd, subject, "/mnt/e/SETUP.EXE", false, &f) == -ENOEXEC);
+    unsigned pages = pages_used, heap = heap_blocks;
+    CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &f, &key));
+    struct file_image_backing *k = file_image_backing_of(&f);
+    CHECK(k && f.bytes == view && view < paged_file_bytes && key.kind == FILE_IMAGE_KEY_RO && key.size == paged_file_bytes);
+    CHECK(file_image_backing_attached(k) && file_image_backing_bytes(k) == view);
+    /* Held: the first run's snapshot pages, a list page and the run buffer. */
+    CHECK(pages_used - pages <= 2 * BLKDEV_READ_BYTES / PAGE_SIZE + 1);
+    paged_probe(k, &f, 0); paged_probe(k, &f, PAGED_RAW); paged_probe(k, &f, 40u * 1024 * 1024 + 77);
+    paged_probe(k, &f, view - 64);
+    uint8_t got[16];
+    CHECK(f.read(f.cookie, view - 8, got, 16) == -EIO); /* the overlay and certificate are no image bytes */
+    /* Holds: the last one detaches (no node, no run buffer); an adopt from a
+     * fresh open of the same version attaches it again. */
+    file_image_backing_get(k); CHECK(!file_image_backing_hold(k));
+    f.close(f.cookie);
+    CHECK(file_image_backing_attached(k)); paged_probe(k, 0, 33u * 1024 * 1024 + 5);
+    file_image_backing_unhold(k);
+    CHECK(!file_image_backing_attached(k) && file_image_backing_read(k, PAGED_RAW, got, 4) == -ENXIO);
+    CHECK(file_image_backing_hold(k) == -ENXIO);
+    CHECK(pages_used == pages && heap_blocks == heap + 1); /* only the backing object our reference keeps */
+    struct ciuki_file again; struct file_image_key key2;
+    CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &again, &key2) && file_image_key_equal(&key, &key2));
+    CHECK(!file_image_backing_adopt(k, &again) && file_image_backing_attached(k));
+    again.close(again.cookie);
+    paged_probe(k, 0, view - 64);
+    file_image_backing_unhold(k); file_image_backing_put(k);
+    CHECK(pages_used == pages && heap_blocks == heap);
+    /* Medium loss: a run not yet read fails with ENXIO (an in-page error). */
+    CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &f, &key));
+    k = file_image_backing_of(&f);
+    paged_probe(k, &f, view - 64);
+    b.media_generation++;
+    CHECK(file_image_backing_read(k, 30u * 1024 * 1024, got, 4) == -ENXIO && f.read(f.cookie, 10u * 1024 * 1024, got, 4) == -ENXIO);
+    CHECK(!f.read(f.cookie, 0, got, 4) && got[0] == 'M'); /* the validated headers stay readable */
+    f.close(f.cookie);
+    if (vfs_drive_present(&vfs, 4)) CHECK(!vfs_detach(&vfs, 4));
+    puts("PASS fx-peimage ISO 9660: 64 MiB+ signed SFX paged by the keyed open only (snapshot open refused), view bytes "
+         "read on demand, overlay/certificate outside, detach at the last hold, adopt, medium loss ENXIO, nothing leaked");
+    /* FAT32: in use while held (write and delete refused, rename allowed),
+     * free once released; refused while the file is open for writing. */
+    paged_make(CIUKI_ELF_BYTES_MAX + 64 * 1024, false);
+    /* 32 MiB of new clusters exceed the fake disk's undo journal (FAKE_LIMIT
+     * sectors): it is suspended for this file only. The final fake_reset
+     * restores the journalled sectors; host_kernel_tests.sh regenerates the
+     * fixtures after this harness. */
+    bool undo = disk[0].undo_enabled;
+    disk[0].undo_enabled = false;
+    int fd = file_open(client, "/paged.exe", O_CREAT | O_RDWR, 0666); CHECK(fd >= 0);
+    CHECK(!locked_truncate(file_fd(client, fd), paged_file_bytes));
+    CHECK(io(fd, paged_head, PAGED_RAW, true, true, 0) == (int)PAGED_RAW);
+    const uint32_t probes[] = { PAGED_RAW, 20u * 1024 * 1024 + 99, paged_view_bytes - 64 };
+    uint8_t chunk[64];
+    for (unsigned i = 0; i < ARRAY_SIZE(probes); i++) {
+        for (unsigned j = 0; j < sizeof(chunk); j++) chunk[j] = paged_byte(probes[i] + j);
+        CHECK(io(fd, chunk, sizeof(chunk), true, true, probes[i]) == (int)sizeof(chunk));
+    }
+    CHECK(file_image_open_keyed_as(client->cwd, subject, "/paged.exe", &f, &key) == -EACCES); /* open for writing */
+    CHECK(!locked_sync(file_fd(client, fd))); /* the new clusters on the disk, outside the journal */
+    CHECK(!file_close(client, fd));
+    pages = pages_used;
+    CHECK(!file_image_open_keyed_as(client->cwd, subject, "/paged.exe", &f, &key));
+    k = file_image_backing_of(&f);
+    CHECK(k && f.bytes == paged_view_bytes && key.kind == FILE_IMAGE_KEY_FAT && key.size == paged_file_bytes);
+    for (unsigned i = 0; i < ARRAY_SIZE(probes); i++) paged_probe(k, &f, probes[i]);
+    CHECK(file_open(client, "/paged.exe", O_RDWR, 0) == -EACCES);
+    CHECK(file_open(client, "/paged.exe", O_WRONLY | O_TRUNC, 0) == -EACCES);
+    CHECK(remove_path_native("/paged.exe", false) == -EACCES);
+    int reader = file_open(client, "/paged.exe", O_RDONLY, 0); CHECK(reader >= 0); CHECK(!file_close(client, reader));
+    CHECK(!rename_path("/paged.exe", "/paged2.exe"));
+    CHECK(file_open(client, "/paged2.exe", O_RDWR, 0) == -EACCES);
+    paged_probe(k, &f, probes[1]);
+    CHECK(!rename_path("/paged2.exe", "/paged.exe"));
+    f.close(f.cookie);
+    CHECK(pages_used == pages);
+    fd = file_open(client, "/paged.exe", O_RDWR, 0); CHECK(fd >= 0); CHECK(!file_close(client, fd));
+    CHECK(!remove_path_native("/paged.exe", false));
+    disk[0].undo_enabled = undo;
+    puts("PASS fx-peimage FAT32: paged view past 32 MiB, refused while open for writing; held: write and delete refused, "
+         "read and rename allowed; released: write and delete allowed");
+}
 static void test_launch_throughput(void)
 {
     const unsigned bytes=1024*1024;
@@ -2079,7 +2238,7 @@ int main(int argc, char **argv)
     test_security_cwd();
     test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_session_node(); test_dir_watch(); test_media_node();
     test_com_nodes(); test_lpt_nodes(); test_drm_node(); test_uname(); test_optical_native();
-    test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view();
+    test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view(); test_paged_image();
     test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();
     test_handover_source();   /* fx-xf5 round 3 */
     unsigned prior_pages = pages_used, prior_heap = heap_blocks;
