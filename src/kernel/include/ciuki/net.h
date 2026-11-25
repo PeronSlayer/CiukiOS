@@ -1,5 +1,5 @@
 /* Provisional F6 device seam; reconcile with network-contract.md at F6-00.
- * Sources: docs/validation/f6-01-nic-drivers.md. No imported driver code.
+ * Sources: docs/validation/f6-01-nic-drivers.md; forcedeth-contract.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_NET_H
 #define CIUKI_NET_H
@@ -107,6 +107,8 @@ int net_e100_media(struct netif *, unsigned, unsigned);
 int net_e1000_media(struct netif *, unsigned, unsigned);
 extern const struct netif_driver net_e100, net_rtl8139, net_ne2000;
 extern const struct netif_driver net_e1000, net_pcnet, net_tulip, net_3c90x, net_rhine;
+extern const struct netif_driver net_forcedeth;
+extern const struct netif_driver net_r8169;
 uint32_t net_read(struct netif *, unsigned reg, unsigned width);
 void net_write(struct netif *, unsigned reg, uint32_t value, unsigned width);
 void net_dma_barrier(void);

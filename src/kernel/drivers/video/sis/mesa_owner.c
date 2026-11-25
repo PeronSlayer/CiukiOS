@@ -73,4 +73,4 @@ static int transfer(void *ctx,uint32_t region,uint32_t at,void *p,uint32_t bytes
 static int present(void *ctx,const struct fb_device *fb) {
     struct client *c=ctx;return sis3d_mesa_present(c->device,&c->config,fb);
 }
-const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */};
+const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};

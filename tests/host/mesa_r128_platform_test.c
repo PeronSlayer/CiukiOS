@@ -349,6 +349,91 @@ int main(void) {
         assert(!r128_mesa_owner_stop());
         free(s);free(vram);next_pfn=0;
     }
+    /* fx-legacydrm round 5 (mesa-drm-port.md L.10): page flip on the
+     * production dispatcher, owner, platform, verifier and CCE transport. */
+    {
+        memset(&platform,0,sizeof(platform));platform.claim=-1;
+        memset(&engine_model,0,sizeof(engine_model));
+        engine_model.fb=(struct fb_device){.generation=7,.width=640,.height=480,.bpp=32,.size=0x100000,.phys=0xe0000000,.pitch=2560};
+        engine_model.active=true;engine_model.io=(struct r128_io){.read=read_model,.write=write_model,.now=now_model,.drain=drain_model,.valid=valid_io};
+        registers_model[0x224/4]=0;registers_model[0x228/4]=0x200u;   /* the console's scanout (a CNTL bit kept) */
+        vram=malloc(0xf00000);assert(vram);
+        s=calloc(1,sizeof(*s));assert(s);assert(!r128_mesa_owner_attach(s,&h,7));
+        struct ciuki_w32_render3d_args o={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,.width=640,.height=480,.format=32,.levels=24,
+            .generation=7,.token=4,.bytes=sizeof(info)};
+        /* QUERY plans no flip; a window drawable or the desktop's token
+         * (drm_dispatch) neither; an 80-byte record of an earlier SDK gets
+         * the same layout and no flag; a client smaller than the leased mode
+         * or a mode whose pitch is not the planes' neither. */
+        memset(&info,0xee,sizeof(info));
+        assert(!drm_dispatch_lease(s,10,&o,&info,sizeof(info),&engine_model.fb) && !info.flags);
+        o.kind=CIUKI_DRM_OPEN;memset(&info,0xee,sizeof(info));
+        assert(!drm_dispatch(s,10,&o,&info,sizeof(info),&engine_model.fb,true) && !info.flags);
+        struct ciuki_drm_info plain=info;
+        o.kind=CIUKI_DRM_CLOSE;o.bytes=0;assert(!drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true) && !held_pages);next_pfn=0;
+        o.kind=CIUKI_DRM_OPEN;o.bytes=CIUKI_DRM_INFO_V1_BYTES;o.context=0;memset(&info,0xee,sizeof(info));
+        assert(!drm_dispatch_lease(s,10,&o,&info,CIUKI_DRM_INFO_V1_BYTES,&engine_model.fb) && info.flags==0xeeeeeeeeu);
+        assert(!memcmp(&info,&plain,CIUKI_DRM_INFO_V1_BYTES-8) && info.back==plain.back);
+        o.kind=CIUKI_DRM_CLOSE;o.bytes=0;assert(!drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true) && !held_pages);next_pfn=0;
+        o.kind=CIUKI_DRM_OPEN;o.bytes=sizeof(info);o.context=0;o.width=320;o.height=240;
+        assert(!drm_dispatch_lease(s,10,&o,&info,sizeof(info),&engine_model.fb) && !info.flags);
+        o.kind=CIUKI_DRM_CLOSE;o.bytes=0;assert(!drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true) && !held_pages);next_pfn=0;
+        engine_model.fb.pitch=4096;   /* a padded scanout pitch: the planes' 2560 cannot be shown */
+        o.kind=CIUKI_DRM_OPEN;o.bytes=sizeof(info);o.context=0;o.width=640;o.height=480;
+        assert(!drm_dispatch_lease(s,10,&o,&info,sizeof(info),&engine_model.fb) && !info.flags);
+        struct cm_r128_wire *w=(void *)wire_bytes;
+        struct ciuki_w32_render3d_args f={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_CONTROL,.resource=DRM_R128_FLIP,.generation=7,
+            .token=4,.context=o.context,.bytes=sizeof(*w)};
+        memset(wire_bytes,0,sizeof(wire_bytes));w->version=CM_R128_WIRE_VERSION;
+        assert(drm_dispatch(s,10,&f,w,sizeof(*w),&engine_model.fb,true)==-EOPNOTSUPP && !s->quarantined);
+        o.kind=CIUKI_DRM_CLOSE;o.bytes=0;assert(!drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true) && !held_pages);next_pfn=0;
+        engine_model.fb.pitch=2560;
+        /* The full-screen lease's OPEN: the planes are scanouts, FLIP admitted. */
+        o.kind=CIUKI_DRM_OPEN;o.bytes=sizeof(info);o.context=0;
+        assert(!drm_dispatch_lease(s,10,&o,&info,sizeof(info),&engine_model.fb) && info.flags==CIUKI_DRM_INFO_PAGE_FLIP);
+        assert(info.front==plain.front && info.back==plain.back && info.color_pitch==2560);
+        f.context=o.context;
+        /* Three flips through the CCE model: r128_do_init_pageflip by MMIO
+         * at the first (the front shown, the latch on), then the ring's
+         * CRTC_OFFSET after WAIT_UNTIL_PAGE_FLIPPED: back, front, back. */
+        const uint32_t pages[3]={info.back,info.front,info.back};
+        for(unsigned i=0;i<3;i++) {
+            memset(wire_bytes,0,sizeof(wire_bytes));w->version=CM_R128_WIRE_VERSION;
+            w->state.pfAllowPageFlip=1;w->state.pfCurrentPage=(int)(i&1u);
+            assert(!drm_dispatch(s,10,&f,w,sizeof(*w),&engine_model.fb,true));
+            assert(registers_model[0x228/4]==(0x200u|(1u<<16)) && claim_parked && platform.retained);
+            cce_step();
+            assert(registers_model[0x224/4]==pages[i] && registers_model[0x1720/4]==1u);
+        }
+        /* fx-legacydrm round 5 (L.11): the display's kept power cycle does
+         * not keep a page-flipping client: refused, nothing touched, the
+         * owner not lost (the display's stop path decides). */
+        in_section=1;
+        assert(r128_mesa_owner_power(false)==-EBUSY && !platform.lost && !platform.suspended && platform.cce);
+        in_section=0;
+        /* PRESENT is refused before any section (no claim taken, no quarantine). */
+        unsigned r=resumes;
+        o.kind=CIUKI_DRM_PRESENT;o.bytes=0;
+        assert(drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true)==-EINVAL && resumes==r && !s->quarantined && claim_parked);
+        /* A refused close (the engine stuck) still writes the console's
+         * scanout back and keeps everything; the retry completes: the module's
+         * cleanup (page 0 by the ring, page 1 being shown), idle, the saved
+         * CRTC_OFFSET/CNTL again, then the release and the heap's return. */
+        stuck=1;o.kind=CIUKI_DRM_CLOSE;
+        assert(drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true)==-EBUSY && s->drm && s->quarantined && held_pins==2);
+        assert(registers_model[0x224/4]==0 && registers_model[0x228/4]==0x200u);
+        stuck=0;registers_model[0x710/4]=registers_model[0x714/4]&0x7fffffffu;
+        platform.lost=false;platform.owner.ready=1;engine_model.quarantined=false;engine_model.active=true;
+        s->quarantined=false;s->admission=true;   /* explicit requalification in the fixture */
+        assert(!drm_close_service(s) && !s->drm && !held_pins && !held_pages && !platform.cce);
+        assert(registers_model[0x224/4]==0 && registers_model[0x228/4]==0x200u && !claim_held);
+        assert(!r128_mesa_owner_stop());
+        free(s);free(vram);next_pfn=0;
+        puts("r128 page flip (fx-legacydrm round 5): a full-screen lease's OPEN only (not QUERY, a window or desktop "
+             "token, an 80-byte record, a smaller client or a padded scanout pitch), three original r128_cce_flip through "
+             "the CCE (init by MMIO, CRTC_OFFSET by the ring), PRESENT refused untouched, the close's cleanup restoring the "
+             "console scanout also when refused, heap returned after it PASS");
+    }
     assert(!allocations);
     puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, "
          "power pass keeping the client (fx-legacydrm round 3), quarantine and deferred release PASS");

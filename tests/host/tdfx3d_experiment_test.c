@@ -49,7 +49,11 @@ static uint32_t load(uint32_t off,unsigned b)
 { assert(off>=FIRST && (uint64_t)off+b<=FIRST+BYTES); uint32_t v=0; memcpy(&v,m.ram+(off-FIRST),b); return v; }
 static void store(uint32_t off,uint32_t value,unsigned b)
 { assert(off>=FIRST && (uint64_t)off+b<=FIRST+BYTES); memcpy(m.ram+(off-FIRST),&value,b); }
-static unsigned color_bytes(void) { return m.chip==TDFX3D_VOODOO3 ? 2 : 4; }
+/* fx-tdfxold: the model's own chip facts. Banshee and Voodoo3 render RGB565;
+ * Banshee has a single texture unit (no TMU1 register bank at 3D+0x1000). */
+static bool sixteen_bit(unsigned chip) { return chip==TDFX3D_VOODOO3 || chip==TDFX3D_BANSHEE; }
+static unsigned model_units(void) { return m.chip==TDFX3D_BANSHEE ? 1 : 2; }
+static unsigned color_bytes(void) { return sixteen_bit(m.chip) ? 2 : 4; }
 static uint32_t pack(unsigned c)
 { return ((c>>19)&31)*2048+((c>>10)&63)*32+((c>>3)&31); }
 static uint32_t expand(unsigned c)
@@ -224,8 +228,10 @@ static void write_reg(void *ctx,unsigned off,unsigned val)
     }
     assert(off>=0x200000 && !(off&3));
     unsigned r=off-0x200000;
+    /* A one-TMU chip has no TMU1 bank: any write there is a defect. */
+    assert(model_units()==2 || r<0x1000 || r>=0x1800);
     bool bank=false;
-    for (unsigned t=0x800;t<=0x1000;t+=0x800) {
+    for (unsigned t=0x800;t<=0x800*model_units();t+=0x800) {
         unsigned b=r-t;
         if ((b>=0x34 && b<=0x3c) || (b>=0x54 && b<=0x5c) ||
             (b>=0x74 && b<=0x7c) || (b>=0x300 && b<=0x30c)) bank=true;
@@ -313,9 +319,9 @@ static void restored(void)
 static void differential(void)
 {
     memcpy(expected_colors,colors,sizeof(colors)); memcpy(expected_depths,depths,sizeof(depths)); memcpy(expected_copies,copies,sizeof(copies));
-    if (device.chip==TDFX3D_VOODOO3) for (unsigned i=0;i<64*64;i++) expected_colors[i]=expand(pack(expected_colors[i]));
+    if (sixteen_bit(device.chip)) for (unsigned i=0;i<64*64;i++) expected_colors[i]=expand(pack(expected_colors[i]));
     reference_request=request;
-    if (device.chip==TDFX3D_VOODOO3) reference_request.clear_color=expand(pack(request.clear_color));
+    if (sixteen_bit(device.chip)) reference_request.clear_color=expand(pack(request.clear_color));
     struct render3d_job job={0};
     while (!render3d_scalar_slice(&reference_request,oracle_refs,&job,0)) {}
     assert(!tdfx3d_experiment_run(&device,&request,refs));
@@ -323,10 +329,10 @@ static void differential(void)
     assert(m.draws==request.count/3);
     for (unsigned i=0;i<64*64;i++) {
         unsigned expected=expected_colors[i];
-        if (device.chip==TDFX3D_VOODOO3) expected=expand(pack(expected));
+        if (sixteen_bit(device.chip)) expected=expand(pack(expected));
         for (unsigned shift=0;shift<32;shift+=8) {
             int a=(colors[i]>>shift)&255,b=(expected>>shift)&255;
-            if (device.chip==TDFX3D_VOODOO3 && shift<24) { unsigned step=shift==8 ? 2 : 3; a>>=step; b>>=step; }
+            if (sixteen_bit(device.chip) && shift<24) { unsigned step=shift==8 ? 2 : 3; a>>=step; b>>=step; }
             if (abs(a-b)>1) { fprintf(stderr,"pixel=%u chip=%u shift=%u %u != %u flags=%u compare=%u alpha=%u/%u blend=%u/%u\n",i,device.chip,shift,colors[i],expected,request.flags,request.state.depth_func,request.state.alpha_func,request.state.alpha_ref,request.state.source,request.state.destination); abort(); }
         }
         if (abs((int)depths[i]-(int)expected_depths[i])>1) { fprintf(stderr,"depth pixel=%u chip=%u flags=%u func=%u alpha=%u/%u %u != %u\n",i,device.chip,request.flags,request.state.depth_func,request.state.alpha_func,request.state.alpha_ref,depths[i],expected_depths[i]); abort(); }
@@ -336,7 +342,7 @@ static void differential(void)
 static void cases(void)
 {
     unsigned scenes=0;
-    for (unsigned chip=0;chip<2;chip++) {
+    for (unsigned chip=0;chip<3;chip++) {
         for (unsigned compare=0;compare<8;compare++) for (unsigned flat=0;flat<2;flat++) {
             setup(chip); request.state.depth_func=compare; request.state.flat=flat; request.flat_color[0]=0x7f83b949;
             request.clear_depth=flat ? 12000 : 30000; differential(); scenes++;
@@ -354,27 +360,28 @@ static void cases(void)
         }
     }
     /* H3's missing target alpha and operand-dependent RGB blend factors. */
+    for (unsigned chip=TDFX3D_VOODOO3;chip<=TDFX3D_BANSHEE;chip+=TDFX3D_BANSHEE)
     for (unsigned s=0;s<8;s++) for (unsigned d=0;d<8;d++) {
         if (s==R3D_SRC_COLOR || s==R3D_INV_SRC_COLOR || d==R3D_DST_COLOR || d==R3D_INV_DST_COLOR) continue;
-        setup(TDFX3D_VOODOO3); request.state.blend=1; request.state.source=s; request.state.destination=d;
+        setup(chip); request.state.blend=1; request.state.source=s; request.state.destination=d;
         request.state.flat=1; request.flat_color[0]=0x8060b0e0; differential(); scenes++;
     }
-    for (unsigned chip=0;chip<2;chip++) for (unsigned endpoint=0;endpoint<2;endpoint++) {
+    for (unsigned chip=0;chip<3;chip++) for (unsigned endpoint=0;endpoint<2;endpoint++) {
         setup(chip); request.count=0;
         request.flags=R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_COPY;
         request.clear_depth=endpoint ? 65535 : 0;
         request.clear_color=endpoint ? 0xffffffffu : 0xff000000u;
         differential(); scenes++;
     }
-    for (unsigned chip=0;chip<2;chip++) for (unsigned flags=1;flags<64;flags++) if (!(flags&R3D_TEXTURED)) {
+    for (unsigned chip=0;chip<3;chip++) for (unsigned flags=1;flags<64;flags++) if (!(flags&R3D_TEXTURED)) {
         setup(chip); device.sgram=false; m.sdram=true; request.flags=flags;
         if (!(flags&(R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE))) { refs[1]=oracle_refs[1]=0; request.depth=0; }
         if (!(flags&R3D_COPY)) { refs[3]=oracle_refs[3]=0; request.copy_target=0; }
         differential(); scenes++;
     }
     unsigned seed=0x34abc;
-    for (unsigned i=0;i<1000;i++) {
-        setup(i&1); request.state.depth_func=R3D_ALWAYS;
+    for (unsigned i=0;i<1500;i++) {
+        setup(i%3); request.state.depth_func=R3D_ALWAYS;
         unsigned base_z=random_word(&seed)%49152;
         for (unsigned j=0;j<3;j++) {
             request.vertices[j].x=(int32_t)(random_word(&seed)%1025)*4096;
@@ -385,13 +392,13 @@ static void cases(void)
         struct tdfx3d_commands image;
         if (!tdfx3d_encode(&device,&request,refs,&image)) { differential(); scenes++; }
     }
-    printf("PASS direct register differentials: %u scenes, both models, 5/6/5 oracle, flat/Gouraud, eight depth/alpha functions, native RGB blending, conversion copy\n",scenes);
+    printf("PASS direct register differentials: %u scenes, Voodoo3/VSA-100/Banshee models, 5/6/5 oracle, flat/Gouraud, eight depth/alpha functions, native RGB blending, conversion copy\n",scenes);
 }
 static void refusals(void)
 {
     unsigned seed=0x4fac2,refused=0;
     for (unsigned i=0;i<3000;i++) {
-        setup(i&1);
+        setup((i/12)%3);
         switch (i%12) {
         case 0: request.flags|=R3D_TEXTURED; break;
         case 1: request.state.source=R3D_DST_ALPHA; request.state.blend=1; break;
@@ -415,9 +422,9 @@ static void refusals(void)
     request.vertices[1].x=1024*4096; request.vertices[1].y=1023*4096;
     request.vertices[2].x=1023*4096; request.vertices[2].y=1022*4096;
     assert(tdfx3d_experiment_run(&device,&request,refs)==-EOPNOTSUPP && !m.writes && !m.memwrites);
-    for (unsigned i=0;i<12;i++) {
-        setup(i&1);
-        switch (i/2) {
+    for (unsigned i=0;i<18;i++) {
+        setup(i%3);
+        switch (i/3) {
         case 0: device.claimed=false; break;
         case 1: device.marker_fresh=false; break;
         case 2: device.shadow_valid=false; break;
@@ -428,15 +435,25 @@ static void refusals(void)
         assert(tdfx3d_experiment_run(&device,&request,refs)); assert(!m.writes && !m.memwrites);
     }
     for (unsigned i=0;i<50000;i++) {
-        unsigned reg=random_word(&seed),chip=i&1;
+        unsigned reg=random_word(&seed),chip=i%3;
         if (reg<0x200000 || reg>0x20130c || (reg&3)) assert(!tdfx3d_register_allowed(chip,reg,false));
         if (reg!=0x200080 && reg!=0x200120 && reg!=0x200124 && reg!=0x100070) assert(!tdfx3d_register_allowed(chip,reg,true));
     }
-    printf("PASS %u pre-emission refusals, 50000 whitelist inputs, missing claim/marker/shadow/loss/lock prerequisites\n",refused);
+    /* fx-tdfxold: Banshee's whitelist and shadow are Voodoo3's minus the
+     * TMU1 bank (3D+0x1000..0x17ff); TMU0 stays identical. */
+    struct tdfx3d_register v3[TDFX3D_REGISTERS],bs[TDFX3D_REGISTERS];
+    unsigned nv3=tdfx3d_shadow_registers(TDFX3D_VOODOO3,v3),nbs=tdfx3d_shadow_registers(TDFX3D_BANSHEE,bs),tmu1=0;
+    for (unsigned i=0;i<nv3;i++) if (v3[i].offset>=0x201000 && v3[i].offset<0x201800) tmu1++;
+    assert(nbs && tmu1 && nbs+tmu1==nv3);
+    for (unsigned i=0;i<nbs;i++) assert(bs[i].offset<0x201000 && tdfx3d_register_allowed(TDFX3D_VOODOO3,bs[i].offset,false));
+    for (unsigned r=0x201000;r<0x201800;r+=4) assert(!tdfx3d_register_allowed(TDFX3D_BANSHEE,r,false));
+    for (unsigned r=0x200800;r<0x201000;r+=4)
+        assert(tdfx3d_register_allowed(TDFX3D_BANSHEE,r,false)==tdfx3d_register_allowed(TDFX3D_VOODOO3,r,false));
+    printf("PASS %u pre-emission refusals, 50000 whitelist inputs (three chips), Banshee TMU1 bank absent (%u registers), missing claim/marker/shadow/loss/lock prerequisites\n",refused,tmu1);
 }
 static void failures(void)
 {
-    for (unsigned chip=0;chip<2;chip++) for (unsigned i=0;i<7;i++) {
+    for (unsigned chip=0;chip<3;chip++) for (unsigned i=0;i<7;i++) {
         setup(chip);
         switch (i) {
         case 0: m.busy=true; m.freeze=true; break;
@@ -459,14 +476,14 @@ static void failures(void)
         if (i==4) assert(device.guard_offset==resources[0].offset && !m.checks);
     }
     /* Fail FIFO room after every possible submission/restore register. */
-    for (unsigned chip=0;chip<2;chip++) for (unsigned memory=0;memory<2;memory++) for (unsigned at=1;at<110;at++) {
+    for (unsigned chip=0;chip<3;chip++) for (unsigned memory=0;memory<2;memory++) for (unsigned at=1;at<110;at++) {
         setup(chip); device.sgram=!memory; m.sdram=memory; m.launch_fault=at;
         int e=tdfx3d_experiment_run(&device,&request,refs);
         if (e) assert(device.lost && m.quarantines && !m.memreads);
         else restored();
         assert(m.reads<10000 && m.locks==m.unlocks);
     }
-    puts("PASS bounded stuck-clock/FIFO/dead-MMIO/launch/guard/2D/clock-reversal containment; 436 partial-write fault positions (SGRAM/SDRAM)");
+    puts("PASS bounded stuck-clock/FIFO/dead-MMIO/launch/guard/2D/clock-reversal containment; 654 partial-write fault positions (SGRAM/SDRAM, three chips)");
 }
 static void *allocate(void *ctx,size_t n) { (void)ctx; return calloc(1,n); }
 static void free_memory(void *ctx,void *ptr) { (void)ctx; free(ptr); }
@@ -478,7 +495,7 @@ static void fallback(void)
     const struct render3d_family family={.status=R3D_UNQUALIFIED,.backend=tdfx3d_backend,.potential_units=2,.potential_texture_size=2048};
     struct render3d_host host={0,allocate,free_memory,software_clock,0};
     struct render3d_service *service=calloc(1,sizeof(*service)); assert(service);
-    for (unsigned chip=0;chip<2;chip++) {
+    for (unsigned chip=0;chip<3;chip++) {
         setup(chip);
         render3d_init_family(service,&host,42,&family,&device,device.heap);
         struct render3d_caps caps; struct ciuki_r3d_caps detail;
@@ -505,7 +522,7 @@ static void fallback(void)
         assert(!render3d_close(service));
     }
     free(service);
-    puts("PASS unqualified service: zero hardware capabilities, hardware-required refusal, complete textured scalar fallback, zero MMIO/VRAM emissions on both models");
+    puts("PASS unqualified service: zero hardware capabilities, hardware-required refusal, complete textured scalar fallback, zero MMIO/VRAM emissions on all three models");
 }
 #include "tdfx3d_round2.inc"
 #ifdef TDFX3D_OWNER_HOST

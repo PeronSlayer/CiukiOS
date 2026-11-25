@@ -10,10 +10,10 @@ bool tdfx3d_precision_gate;
 #define BASE 0x200000u
 #define GUARD 0xa55ac33cu
 static bool chip_valid(enum tdfx3d_chip c)
-{ return c==TDFX3D_VOODOO3 || c==TDFX3D_VSA100; }
+{ return c==TDFX3D_VOODOO3 || c==TDFX3D_VSA100 || c==TDFX3D_BANSHEE; }
 static uint32_t pitch(const struct tdfx3d_experiment *d,const struct render3d_resource *r)
 {
-    unsigned bytes=(r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) ? 4 : d->chip==TDFX3D_VOODOO3 ? 2 : 4;
+    unsigned bytes=(r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) ? 4 : tdfx3d_h3(d->chip) ? 2 : 4;
     return (r->width*bytes+15u)&~15u;
 }
 static uint32_t payload(const struct render3d_resource *r) { return r->offset+4096; }
@@ -27,7 +27,8 @@ bool tdfx3d_register_allowed(enum tdfx3d_chip chip,uint32_t reg,bool command)
     if (reg<BASE) return false;
     uint32_t r=reg-BASE;
     if (command) return r==0x80 || r==0x120 || r==0x124;
-    for (unsigned bank=0x800;bank<=0x1000;bank+=0x800) {
+    /* fx-tdfxold: TMU1 (bank 0x1000) only where the chip has it. */
+    for (unsigned bank=0x800;bank<=0x800u*tdfx3d_tmus(chip);bank+=0x800) {
         uint32_t t=r-bank;
         if ((t>=0x34 && t<=0x3c) || (t>=0x54 && t<=0x5c) ||
             (t>=0x74 && t<=0x7c) || (t>=0x300 && t<=0x30c)) return true;
@@ -103,7 +104,7 @@ static int triangle(const struct tdfx3d_experiment *d,const struct render3d_requ
         int64_t p[3];
         unsigned shift=attr==0 ? 16 : attr==1 ? 8 : attr==2 ? 0 : 24;
         for (unsigned i=0;i<3;i++) {
-            if (attr==3) p[i]=d->chip==TDFX3D_VOODOO3 ? (int64_t)v[i].z*4096 : (int64_t)((v[i].z<<8)|(v[i].z>>8))*16;
+            if (attr==3) p[i]=tdfx3d_h3(d->chip) ? (int64_t)v[i].z*4096 : (int64_t)((v[i].z<<8)|(v[i].z>>8))*16;
             else p[i]=(int64_t)(((q->state.flat ? q->flat_color[first/3] : v[i].color)>>shift)&255)*4096;
         }
         int64_t dx=rounded(((p[1]-p[0])*y2-(p[2]-p[0])*y1)*16,area);
@@ -143,7 +144,7 @@ int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_reques
 {
     if (!d || !q || !r || !out || !chip_valid(d->chip) || !d->generation ||
         !d->heap.first || (d->heap.first&4095u) || !d->heap.bytes || (d->heap.bytes&4095u) ||
-        (uint64_t)d->heap.first+d->heap.bytes>(d->chip==TDFX3D_VOODOO3 ? 0x1000000u : 0x4000000u) ||
+        (uint64_t)d->heap.first+d->heap.bytes>(tdfx3d_h3(d->chip) ? 0x1000000u : 0x4000000u) ||
         !q->flags || (q->flags&~R3D_ALL_FEATURES) || render3d_validate_state(q) ||
         q->count>R3D_VERTICES || q->count%3 || q->clear_depth>65535) return -EINVAL;
     if (q->flags&~TDFX3D_FEATURES) return -EOPNOTSUPP;
@@ -152,6 +153,7 @@ int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_reques
         unsigned slot=unit ? 4 : 2,flag=unit ? R3D_TEXTURE1 : R3D_TEXTURED;
         uint32_t handle=unit ? q->texture1 : q->texture;
         if (!(q->flags&flag)) { if (r[slot] || handle) return -EINVAL; continue; }
+        if (unit>=tdfx3d_tmus(d->chip)) return -EOPNOTSUPP; /* fx-tdfxold: Banshee */
         if (!q->count || (unit && !(q->flags&R3D_TEXTURED)) || !r[slot] || r[slot]->handle!=handle) return -EINVAL;
         struct render3d_resource t=*r[slot];
         if (t.kind!=R3D_TEXTURE || !t.live || t.pending_free || !t.hardware || !t.shadow || !t.handle ||
@@ -200,7 +202,7 @@ int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_reques
     }
     struct tdfx3d_commands image={0};
     image.clear_color=q->clear_color;
-    image.clear_depth=d->chip==TDFX3D_VOODOO3 ? q->clear_depth : ((q->clear_depth<<8)|(q->clear_depth>>8));
+    image.clear_depth=tdfx3d_h3(d->chip) ? q->clear_depth : ((q->clear_depth<<8)|(q->clear_depth>>8));
     /* H3 fixed function: iterated colour passes through; clamp RGBA/Z,
      * disable fog, texture, dither, chroma, stipple, W/Z bias and Y inversion.
      * H3 h3defs.h:298-378,434-462. */
@@ -216,7 +218,7 @@ int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_reques
         if (q->state.sampler[0].combine==R3D_MODULATE) path|=1u<<10|1u<<13|1u<<19|1u<<22;
     }
     add(image.state,&image.states,0x104,path);
-    for (unsigned unit=0;unit<2;unit++) {
+    for (unsigned unit=0;unit<tdfx3d_tmus(d->chip);unit++) {
         uint32_t bank=0x800u<<unit;
         const struct render3d_resource *t=r[unit ? 4 : 2];
         uint32_t mode=0,lod=0,base=0;
@@ -297,7 +299,7 @@ static int clear(struct tdfx3d_experiment *d,const struct render3d_request *q,
         if (!e && (q->flags&R3D_CLEAR_COLOR)) e=write_reg(d,BASE+0x124,1,true);
         if (!e && (q->flags&R3D_CLEAR_DEPTH)) {
             uint32_t value=image->clear_depth;
-            if (d->chip==TDFX3D_VOODOO3)
+            if (tdfx3d_h3(d->chip))
                 value=((value&0xf800u)<<8)|((value&0x7e0u)<<5)|((value&31u)<<3);
             e=write_reg(d,BASE+0x148,value,false);
             if (!e) e=write_reg(d,BASE+0x1ec,payload(r[1]),false);
@@ -346,7 +348,7 @@ static int guards(struct tdfx3d_experiment *d,struct render3d_resource *const r[
 }
 static int upload(struct tdfx3d_experiment *d,const struct render3d_resource *r)
 {
-    unsigned bpp=d->chip==TDFX3D_VOODOO3 ? 2 : 4;
+    unsigned bpp=tdfx3d_h3(d->chip) ? 2 : 4;
     for (unsigned y=0;y<r->height;y++) {
       if (y && y%4==0) { int e=checkpoint(d); if (e) return e; }
       for (unsigned x=0;x<r->width;x++) {
@@ -365,7 +367,7 @@ static int upload(struct tdfx3d_experiment *d,const struct render3d_resource *r)
 }
 static int readback(struct tdfx3d_experiment *d,struct render3d_resource *r,struct render3d_resource *copy)
 {
-    unsigned bpp=d->chip==TDFX3D_VOODOO3 ? 2 : 4;
+    unsigned bpp=tdfx3d_h3(d->chip) ? 2 : 4;
     for (unsigned y=0;y<r->height;y++) {
       if (y && y%4==0) { int e=checkpoint(d); if (e) return e; }
       for (unsigned x=0;x<r->width;x++) {
@@ -395,16 +397,18 @@ static int readback(struct tdfx3d_experiment *d,struct render3d_resource *r,stru
     return 0;
 }
 /* The upload/flush protocol is the register sequence of H3 gsst.c:871-891.
- * Every invocation invalidates both TMU caches, including reused LRU slots. */
+ * Every invocation invalidates every TMU cache (both, or Banshee's one),
+ * including reused LRU slots. */
 static int textures(struct tdfx3d_experiment *d,struct render3d_resource *const r[R3D_REFS],
     const struct tdfx3d_commands *image,bool upload_data)
 {
     for (unsigned slot=2;slot<=4;slot+=2) if (r[slot]) {
         const struct render3d_resource *t=r[slot];
         unsigned bytes=(t->format==R3D_RGB565 || t->format==R3D_ARGB4444) ? 2 : 4;
-        for (unsigned unit=0;unit<2;unit++) {
+        unsigned units=tdfx3d_tmus(d->chip);
+        for (unsigned unit=0;unit<units;unit++) {
             uint32_t first=tdfx3d_texture_address(d,t,unit)-4096;
-            uint32_t data=first+4096,tail=first+t->reserved/2-4096;
+            uint32_t data=first+4096,tail=first+t->reserved/units-4096;
             if (upload_data) {
                 int e=write_reg(d,0x100070,0x100,true);
                 if (!e) e=fence(d);

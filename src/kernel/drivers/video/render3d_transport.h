@@ -10,7 +10,10 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
     switch (a->action) {
     case CIUKI_R3D_DRM:
         switch(a->kind) {
-        case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: return a->bytes==sizeof(struct ciuki_drm_info);
+        /* fx-legacydrm round 5: or the record of earlier SDKs, without
+         * flags (abi.h CIUKI_DRM_INFO_V1_BYTES). */
+        case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN:
+            return a->bytes==sizeof(struct ciuki_drm_info) || a->bytes==CIUKI_DRM_INFO_V1_BYTES;
         /* fx-q3cpu round 5: PRESENT_PLANE carries no payload either (the
          * plane is the resource); drm_dispatch checks it as PRESENT. */
         case CIUKI_DRM_CLOSE: case CIUKI_DRM_PRESENT: case CIUKI_DRM_PRESENT_PLANE: case CIUKI_DRM_PRESENT_WINDOW:
@@ -25,6 +28,7 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
         case CIUKI_DRM_PRESENT_BOXES: return a->bytes==sizeof(struct ciuki_present_drawable);
         /* fx-legacydrm: one ciuki_drm_wait_vblank (copied in and back). */
         case CIUKI_DRM_WAIT_VBLANK: return a->bytes==sizeof(struct ciuki_drm_wait_vblank);
+        case CIUKI_DRM_AGES: return a->bytes==sizeof(struct ciuki_drm_ages);
         default: return false;
         }
     case CIUKI_R3D_QUERY: return a->bytes==sizeof(struct ciuki_r3d_caps);

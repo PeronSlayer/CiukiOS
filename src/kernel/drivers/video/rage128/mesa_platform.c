@@ -43,6 +43,9 @@ static struct {
     bool retained,parked;
     uint32_t retained_saved[19];
     uint64_t queued_us;
+    /* fx-legacydrm round 5 (L.10, L.11): the open client was laid out for
+     * page flipping (initialize with c->flip), until the CCE's teardown. */
+    bool flip_open;
 } platform={.claim=-1};
 /* fx-legacydrm round 4: the hold of a drained parked claim before the display
  * worker releases it, Savage's SAVAGE3D_MESA_HOLD_US (fx-q3mesa3), and the
@@ -288,6 +291,7 @@ static int initialize(void *ctx,const struct r128_mesa_config *c) {
     }
     if(e){lost();return e;}
     irq_install();
+    platform.flip_open=c->flip!=0;
     e=guards(NULL,c);if(e)lost();return e;
 }
 static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
@@ -304,6 +308,23 @@ static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_de
     (void)ctx;if(!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
         fb->width<c->width || fb->height<c->height || !valid())return -EACCES;
     *at=0;*pitch=fb->pitch;return 0;
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): the module's
+ * page flip shows the client's front and back planes with the CRTC of the
+ * leased mode, so they must be what this mode's CRTC scans: the same size,
+ * pixel format and pitch (CRTC_PITCH, which the 2D owner qualified equal to
+ * fb.pitch, r128_engine_init), at offsets past the visible frame inside the
+ * card's 32 MiB CRTC_OFFSET range, 8-byte aligned (xf86-video-r128 6.12.1
+ * R128AdjustFrame: "Base &= ~7"). The dispatcher asks only for a present
+ * lease's OPEN of the mode's size and format (drm.c flip_lease). */
+static int flip_layout(void *ctx,const struct r128_mesa_config *c) {
+    (void)ctx;if(!valid())return -EACCES;
+    const struct fb_device *fb=&platform.engine->fb;
+    uint64_t plane=(uint64_t)c->color_pitch*((c->height+15u)&~15u);
+    if(fb->windowed || fb->bpp!=c->color_bits || fb->width!=c->width || fb->height!=c->height ||
+       fb->pitch!=c->color_pitch || ((c->front|c->back)&7u) || c->front<fb->size || c->back<fb->size ||
+       (uint64_t)c->front+plane>32u*1024u*1024u || (uint64_t)c->back+plane>32u*1024u*1024u)return -EINVAL;
+    return 0;
 }
 /* mesalock (docs/validation/mesalock.md): the CCE ring, its microcode
  * engine and the 2D registers saved and restored around each submission
@@ -386,6 +407,11 @@ _Static_assert(ARRAY_SIZE(shared_registers)==ARRAY_SIZE(platform.power_saved),"p
 int r128_mesa_owner_power(bool resume) {
     if(!platform.cce)return 0;
     if(platform.lost || !valid() || platform.suspended==!resume)return platform.lost?-EIO:-EINVAL;
+    /* fx-legacydrm round 5 (L.11): a page-flipping client is not kept
+     * across a power cycle (its scanout is the module's; the firmware's
+     * restore and r128_engine_init's scanout proof expect CRTC_OFFSET 0):
+     * refused, nothing touched; the display's stop path decides. */
+    if(!resume && platform.flip_open){klog("[3d] rage128-mesa power suspend result=%d reason=page-flip",-EBUSY);return -EBUSY;}
     int e=0;
     if(!resume) {
         /* fx-legacydrm round 4: a retained CCE is stopped by the suspend
@@ -439,7 +465,7 @@ static int teardown_cce(void) {
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)
         saved[j]=platform.retained?platform.retained_saved[j]:read_register(NULL,shared_registers[j]);
     int e=r128_cce_destroy_private(platform.cce);if(e){lost();return e;}platform.cce=NULL;
-    platform.retained=false;
+    platform.retained=false;platform.flip_open=false;
     irq_release();
     platform.engine->dma_idle=NULL;
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
@@ -503,10 +529,14 @@ int r128_mesa_owner_prepare(uint32_t generation) {
     if(end<=first || end-first<2u*1024u*1024u)return -ENOMEM;
     platform.engine=engine;
     platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory,
-            .buffer=buffer,.queue=queue,.ages=ages},
+            .buffer=buffer,.queue=queue,.ages=ages,
+            /* fx-legacydrm round 5: a flip client's CRTC_OFFSET/CNTL only
+             * (mesa_owner.c crtc_access filters every other register). */
+            .read=read_register,.write=write_register},
         .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
         .initialize=initialize,.guards=guards,.transfer=transfer,.scanout=scanout,
-        .enter=section_enter,.leave=section_leave,.wait_vblank=wait_vblank,.poll=poll,.release=release_op};
+        .enter=section_enter,.leave=section_leave,.wait_vblank=wait_vblank,.poll=poll,.release=release_op,
+        .flip_layout=flip_layout};
     platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
         .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
     return 0;

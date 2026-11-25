@@ -164,4 +164,4 @@ static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
     *w=(struct ciuki_drm_wait_vblank){v.type,v.sequence,v.tval_sec,v.tval_usec};
     return e;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank};
+const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

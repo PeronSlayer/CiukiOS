@@ -93,7 +93,7 @@ int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
     const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
-        command_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */};
+        command_ref,uc_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 class DisplayDriverTests(unittest.TestCase):
     def test_virge_functional_admission(self):
         self.run_host(['tests/host/s3virge_admission_test.c', 'src/kernel/drivers/video/swdib.c'],
-                      extra=['-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections'])
+                      functions=[('src/kernel/drivers/video/s3virge/driver.c',
+                                  'static int probe_pixels(void *ctx)\n',
+                                  'static const struct accel_ops *start(',
+                                  'virge_admission_fixture.inc')])
 
     def test_savage_fullscreen_stop(self):
         folder = ROOT / 'build/host'
@@ -224,11 +227,24 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertIn('display_attempt_marker(', sources, f'{name}: no attempt file and no keyed marker')
         print(f'Attempt files: {len(order)} registered drivers, {sum(map(len, declared.values()))} declarations PASS')
 
-    def run_host(self, sources, extra=(), wrapper=False, arguments=()):
+    def run_host(self, sources, extra=(), wrapper=False, arguments=(), functions=()):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='display-model-',dir=folder) as tmp:
             tmp = Path(tmp)
+            # These unit fixtures exercise one production function. Including
+            # the entire driver also roots its registration tables under ASan,
+            # so --gc-sections cannot isolate the unrelated hardware owner.
+            # Copy the exact source range, keep its original diagnostics, and
+            # instrument it normally; no sanitizer or linker check is disabled.
+            for path, first, following, name in functions:
+                source = (ROOT/path).read_text()
+                self.assertEqual(source.count(first), 1)
+                self.assertEqual(source.count(following), 1)
+                begin = source.index(first)
+                end = source.index(following, begin)
+                line = source.count('\n', 0, begin) + 1
+                (tmp/name).write_text(f'#line {line} "{ROOT/path}"\n'+source[begin:end])
             if wrapper:
                 source = (ROOT/'sdk/libciuki/posix.c').read_text()
                 first = source.index('int ciuki_display_engine_info(')
@@ -449,7 +465,10 @@ class DisplayDriverTests(unittest.TestCase):
 
     def test_adapter_cursor_evidence(self):
         self.run_host(['tests/host/display_adapter_test.c'],
-            ['-ffunction-sections','-fdata-sections','-Wl,--gc-sections'])
+            functions=[('src/kernel/drivers/video/s3savage/register.c',
+                        'static int cursor_test(',
+                        'extern void savage3d_desktop_presented(',
+                        'display_cursor_fixture.inc')])
 
     def test_sdk_protocol(self):
         self.run_host(['tests/host/display_query_test.c','apps/desktop/protocol.c'],wrapper=True)

@@ -34,16 +34,56 @@ struct model {
     int busy;
     unsigned char *gart;
     uint32_t gart_bus;
+    /* fx-legacydrm round 5: a CP that fetches the ring lazily (lazy): it
+     * consumes whole packets from rptr when RB_RPTR or RBBM_STATUS is read
+     * and it is not stalled, applying the scratch and GEN_INT_STATUS writes
+     * of its PACKET0s, as time passing on the real engine. */
+    int lazy, stalled;
+    uint32_t rptr, consumed;
 };
 static struct model model;
-struct radeon_mesa_cp *radeon_test_retained[2]; /* reachable: not a leak */
+struct radeon_mesa_cp *radeon_test_retained[3]; /* reachable: not a leak */
 
 static void *allocate(void *ctx, size_t n) { (void)ctx; void *p = calloc(1, n); if (p) model.allocations++; return p; }
 static void deallocate(void *ctx, void *p) { (void)ctx; if (p) { assert(model.allocations); model.allocations--; free(p); } }
+static void wr(void *ctx, unsigned reg, uint32_t v);
+/* One whole packet at rptr, if the writer has committed all of it. */
+static int cp_packet(void)
+{
+    const uint32_t *ring = (const uint32_t *)model.gart, mask = RADEON_MESA_RING_BYTES / 4 - 1;
+    uint32_t wptr = model.regs[RB_WPTR / 4] & mask, avail = (wptr - model.rptr) & mask;
+    if (!avail) return 0;
+    uint32_t h = ring[model.rptr & mask], kind = h >> 30, n = kind == 2 ? 0 : ((h >> 16) & 0x3fffu) + 1;
+    if (1 + n > avail) return 0;
+    if (kind == 0) {
+        unsigned reg = (h & 0x1fffu) * 4;
+        for (uint32_t i = 0; i < n; i++) {
+            unsigned r = (h & 0x8000u) ? reg : reg + 4 * i;
+            uint32_t v = ring[(model.rptr + 1 + i) & mask];
+            if ((r >= 0x15e0 && r <= 0x15ec) || r == GEN_INT_STATUS) wr(NULL, r, v);
+        }
+    }
+    model.rptr = (model.rptr + 1 + n) & mask;
+    model.consumed += 1 + n;
+    return 1;
+}
+static void cp_consume(uint32_t words)
+{
+    uint32_t start = model.consumed;
+    while (model.consumed - start < words && cp_packet()) {}
+}
 static uint32_t rd(void *ctx, unsigned reg)
 {
     (void)ctx;
     assert(reg < sizeof(model.regs) && !(reg & 3u));
+    if (model.lazy && reg == RBBM_STATUS) {
+        if (!model.stalled) cp_consume(~0u);
+        return model.rptr != (model.regs[RB_WPTR / 4] & (RADEON_MESA_RING_BYTES / 4 - 1)) ? 0x80000000u : 64u;
+    }
+    if (model.lazy && reg == RB_RPTR) {
+        if (!model.stalled) cp_consume(64);
+        return model.rptr;
+    }
     if (reg == RBBM_STATUS) return model.busy ? 0x80000000u : 64u;
     if (reg == RB_RPTR) return model.busy ? 0 : model.regs[RB_WPTR / 4]; /* instant consumption */
     if (reg == CLOCK_DATA) return model.pll[model.regs[CLOCK_INDEX / 4] & 0x1f];
@@ -264,10 +304,15 @@ static void chain(void)
         memcpy(tex.w.argument, a, sizeof(a));
         tex.w.payload_bytes = sizeof(tex.data);
         memset(tex.data, 0x3c, sizeof(tex.data));
-        memset(model.gart + RADEON_MESA_BUFFERS_OFFSET, 0, 1024);
+        /* radeon_freelist_get starts at ++last_buf: buffer 1 of the 4
+         * (fx-legacydrm round 5; buffer 0 with the single buffer before). */
+        unsigned char *first = model.gart + RADEON_MESA_BUFFERS_OFFSET + 1 * RADEON_MESA_BUFFER_BYTES;
+        memset(first, 0, 1024);
         struct radeon_mesa_result tr;
         assert(!radeon_mesa_control(v, 0x0e /* DRM_RADEON_TEXTURE */, &tex, sizeof(tex), &tr));
-        assert(!memcmp(model.gart + RADEON_MESA_BUFFERS_OFFSET, tex.data, sizeof(tex.data)));
+        assert(!memcmp(first, tex.data, sizeof(tex.data)));
+        /* The reply carries the module's SAREA counters (round 5). */
+        assert(tr.sarea[1] == 1 && tr.scratch[1] == 1);
     }
     struct { struct cm_radeon_wire w; uint32_t rect[5]; } k;
     memset(&k, 0, sizeof(k));
@@ -304,6 +349,184 @@ static void chain(void)
     assert(!model.allocations && !model.dma);
     free(fw);
     puts("radeon verifier+transport: original CLEAR dispatcher (PAINT_MULTI into the private front) and IRQ_EMIT software-interrupt age replayed through the real ring PASS");
+}
+
+/* fx-legacydrm round 5 (design L.9): the asynchronous transport under the
+ * verifier, on the lazy CP model. */
+static unsigned async_waits[5], async_hung;
+static int async_queue(void *ctx, const uint32_t *w, unsigned n, const struct radeon_mesa_dma *d, unsigned nd)
+{ (void)ctx; return radeon_mesa_cp_queue(chained, w, n, d, nd); }
+/* The platform's ages: read; while short of the target, time passes (the
+ * CP runs a slice) unless the engine is hung. */
+static int async_ages(void *ctx, uint32_t *scratch, unsigned reg, uint32_t target)
+{
+    (void)ctx;
+    int counted = 0;
+    for (unsigned pass = 0;; pass++) {
+        int e = radeon_mesa_cp_ages(chained, scratch);
+        if (e) return e;
+        if (reg >= 4 || scratch[reg] >= target) return 0;
+        if (!counted++) async_waits[reg]++;
+        if (async_hung || pass > 1000) return -16;
+        int stalled = model.stalled;
+        model.stalled = 0;
+        cp_consume(16);
+        model.stalled = stalled;
+    }
+}
+static unsigned pauses, pause_unstall_after;
+static int test_pause(void *ctx)
+{
+    (void)ctx;
+    if (++pauses >= pause_unstall_after) model.stalled = 0;
+    return pauses > 100;
+}
+static void async_transport(void)
+{
+    reset_model();
+    model.lazy = 1;
+    size_t bytes;
+    unsigned char *fw = firmware("R100_cp.bin", &bytes);
+    struct radeon_mesa_chip chip = {.pci_id = 0x5157, .family = 3, .mc_fb_location = MC, .config_aper_size = 0x04000000u};
+    model.regs[0x15ec / 4] = 4242;   /* LAST_SWI left by an earlier client */
+    chained = radeon_mesa_cp_create(&io, &chip, fw, bytes);
+    assert(chained && !radeon_mesa_cp_begin(chained) && !radeon_mesa_cp_running(chained));
+    /* radeon_test_writeback's 0xdeadbeef in LAST_DISPATCH and the earlier
+     * LAST_SWI are cleared at begin (all four ages start at 0). */
+    for (unsigned i = 0; i < 4; i++) assert(model.regs[0x15e0 / 4 + i] == 0);
+    struct radeon_mesa_config c = {.chip = chip, .width = 64, .height = 64, .color_bits = 32, .depth_bits = 24,
+        .heap_first = 0x200000, .heap_bytes = 0x400000, .front = 0x201000, .back = 0x212000, .depth = 0x223000,
+        .color_pitch = 256, .depth_pitch = 256, .texture = 0x240000, .texture_bytes = 0x100000};
+    struct radeon_mesa_host h = {.alloc = allocate, .free = deallocate, .submit = NULL, .idle = idle,
+                                 .gart_write = gart_write, .queue = async_queue, .ages = async_ages};
+    assert(!radeon_mesa_create(&h, &c));               /* submit is still required */
+    h.submit = submit;
+    h.ages = NULL;
+    assert(!radeon_mesa_create(&h, &c));               /* queue without ages */
+    h.ages = async_ages;
+    struct radeon_mesa *v = radeon_mesa_create(&h, &c);
+    assert(v);
+    memset(async_waits, 0, sizeof(async_waits));
+    /* A stalled engine: two CLEARs are queued, the CP started once and kept
+     * running, nothing waited for; the reply shows the hardware's
+     * LAST_CLEAR (0) and the module's SAREA last_clear (2). */
+    model.stalled = 1;
+    struct { struct cm_radeon_wire w; uint32_t rect[5]; } k;
+    memset(&k, 0, sizeof(k));
+    k.w.version = CM_RADEON_WIRE_VERSION;
+    k.w.argument[0] = 1; k.w.argument[1] = 0xff336699u; k.w.argument[3] = 0xffffffffu;
+    k.w.nbox = 1; k.w.boxes[0] = (struct cm_radeon_box){0, 0, 64, 64}; k.w.payload_bytes = sizeof(k.rect);
+    struct radeon_mesa_result r;
+    unsigned starts = model.starts, stops = model.stops;
+    assert(!radeon_mesa_control(v, 0x08 /* CLEAR */, &k, sizeof(k), &r));
+    assert(!radeon_mesa_control(v, 0x08 /* CLEAR */, &k, sizeof(k), &r));
+    assert(model.starts == starts + 1 && model.stops == stops && radeon_mesa_cp_running(chained));
+    assert(!model.consumed && r.scratch[2] == 0 && r.sarea[2] == 2);
+    /* Four textures take the four DMA buffers (1, 2, 3, 0; ages 1-4); the
+     * fifth waits until the hardware's LAST_DISPATCH frees buffer 1 (the
+     * CP fetched its blit), and lands there. */
+    struct { struct cm_radeon_wire w; unsigned char data[1024]; } tex;
+    memset(&tex, 0, sizeof(tex));
+    tex.w.version = CM_RADEON_WIRE_VERSION;
+    uint32_t ta[9] = {0xe0000000u + c.texture, 16, 6 /* ARGB8888 */, 256, 1, 0, 0, 256, 1};
+    memcpy(tex.w.argument, ta, sizeof(ta));
+    tex.w.payload_bytes = sizeof(tex.data);
+    for (unsigned i = 0; i < 4; i++) {
+        memset(tex.data, 0x10 + i, sizeof(tex.data));
+        assert(!radeon_mesa_control(v, 0x0e /* TEXTURE */, &tex, sizeof(tex), &r));
+        assert(r.sarea[1] == i + 1 && r.scratch[1] == 0);
+    }
+    assert(!model.consumed && !async_waits[1]);
+    for (unsigned i = 0; i < 4; i++)
+        assert(model.gart[RADEON_MESA_BUFFERS_OFFSET + ((i + 1) % 4) * RADEON_MESA_BUFFER_BYTES] == 0x10 + i);
+    memset(tex.data, 0x77, sizeof(tex.data));
+    assert(!radeon_mesa_control(v, 0x0e /* TEXTURE */, &tex, sizeof(tex), &r));
+    assert(async_waits[1] == 1 && model.regs[0x15e4 / 4] >= 1 && r.sarea[1] == 5);
+    assert(model.gart[RADEON_MESA_BUFFERS_OFFSET + 1 * RADEON_MESA_BUFFER_BYTES] == 0x77);
+    assert(model.gart[RADEON_MESA_BUFFERS_OFFSET + 2 * RADEON_MESA_BUFFER_BYTES] == 0x11); /* still pending: kept */
+    /* IRQ_EMIT on the stalled engine: sequence 1, LAST_SWI still 0; IRQ_WAIT
+     * (no interrupt installed) is the polled wait, then the original
+     * radeon_irq_wait on the snapshot answers 0. */
+    struct radeon_mesa_result emitted;
+    memset(&k, 0, sizeof(k));
+    k.w.version = CM_RADEON_WIRE_VERSION;
+    model.stalled = 1;
+    assert(!radeon_mesa_control(v, 0x16 /* IRQ_EMIT */, &k, sizeof(k.w), &emitted) && emitted.value == 1);
+    assert(emitted.scratch[3] == 0 && model.regs[0x15ec / 4] == 0);
+    k.w.argument[0] = 1;
+    assert(!radeon_mesa_control(v, 0x17 /* IRQ_WAIT */, &k, sizeof(k.w), &r));
+    assert(async_waits[3] == 1 && r.scratch[3] == 1 && (model.regs[GEN_INT_STATUS / 4] & SW_INT));
+    /* A hung engine: the bounded wait fails, nothing is waited for again. */
+    k.w.argument[0] = 2;
+    async_hung = 1;
+    assert(radeon_mesa_control(v, 0x17 /* IRQ_WAIT */, &k, sizeof(k.w), &r) == -16);
+    async_hung = 0;
+    /* CP_IDLE with a running CP: radeon_do_cp_idle, the CP kept running. */
+    model.stalled = 0;
+    memset(&k, 0, sizeof(k));
+    k.w.version = CM_RADEON_WIRE_VERSION;
+    assert(!radeon_mesa_control(v, 0x04 /* CP_IDLE */, &k, sizeof(k.w), &r));
+    assert(radeon_mesa_cp_running(chained) && r.scratch[1] == 5 && r.scratch[2] == 2);
+    /* Suspend idles and stops the CP and keeps the counters; a power loss
+     * clears the scratch registers; resume (radeon_do_resume_cp zeroes
+     * 0-2) writes them back. */
+    uint32_t before[4];
+    assert(!radeon_mesa_cp_ages(chained, before));
+    assert(!radeon_mesa_cp_suspend(chained) && !radeon_mesa_cp_running(chained));
+    for (unsigned i = 0; i < 4; i++) model.regs[0x15e0 / 4 + i] = 0;
+    assert(!radeon_mesa_cp_resume(chained));
+    uint32_t after[4];
+    assert(!radeon_mesa_cp_ages(chained, after) && !memcmp(before, after, sizeof(after)) && after[1] == 5 && after[3] == 1);
+    /* The next request starts the CP again; release idles and stops it. */
+    memset(&k, 0, sizeof(k));
+    k.w.version = CM_RADEON_WIRE_VERSION;
+    k.w.argument[0] = 1; k.w.argument[1] = 0xff000000u; k.w.argument[3] = 0xffffffffu;
+    k.w.nbox = 1; k.w.boxes[0] = (struct cm_radeon_box){0, 0, 64, 64}; k.w.payload_bytes = sizeof(k.rect);
+    starts = model.starts;
+    assert(!radeon_mesa_control(v, 0x08 /* CLEAR */, &k, sizeof(k), &r) && model.starts == starts + 1);
+    stops = model.stops;
+    assert(!radeon_mesa_cp_release(chained) && !radeon_mesa_cp_running(chained) && model.stops == stops + 1);
+    assert(!radeon_mesa_cp_release(chained) && model.stops == stops + 1);   /* nothing retained: no-op */
+    struct radeon_mesa_async_stats a;
+    radeon_mesa_get_async_stats(v, &a);
+    assert(a.buffer_waits == 1 && a.irq_waits == 2 && a.queued >= 8);
+    radeon_mesa_destroy(v);
+    assert(!radeon_mesa_cp_destroy(chained));
+    /* Ring space: a stalled CP and no pause refuses the rest of a request
+     * longer than the ring (-EBUSY, broken, retained); the words written
+     * never reach the unread head (BEGIN_RING's own wait would have). */
+    reset_model();
+    model.lazy = 1;
+    chained = radeon_mesa_cp_create(&io, &chip, fw, bytes);
+    assert(chained && !radeon_mesa_cp_begin(chained));
+    unsigned n = RADEON_MESA_RING_BYTES / 4 + 4096;
+    uint32_t *filler = malloc(n * 4);
+    assert(filler);
+    for (unsigned i = 0; i < n; i++) filler[i] = 0x80000000u;   /* CP_PACKET2 */
+    model.stalled = 1;
+    assert(radeon_mesa_cp_queue(chained, filler, n, NULL, 0) == -16);
+    uint32_t wptr = model.regs[RB_WPTR / 4];
+    assert(wptr != model.rptr && !model.consumed);
+    assert(radeon_mesa_cp_destroy(chained) == -5);   /* broken: everything stays pinned */
+    radeon_test_retained[2] = chained;
+    /* With the platform's pause the CP drains between waits: accepted. */
+    reset_model();
+    model.lazy = 1;
+    struct radeon_mesa_io paused = io;
+    paused.pause = test_pause;
+    pauses = 0; pause_unstall_after = 3;
+    chained = radeon_mesa_cp_create(&paused, &chip, fw, bytes);
+    assert(chained && !radeon_mesa_cp_begin(chained));
+    model.stalled = 1;
+    assert(!radeon_mesa_cp_queue(chained, filler, n, NULL, 0) && pauses >= 3);
+    assert(!radeon_mesa_cp_release(chained) && model.rptr == (model.regs[RB_WPTR / 4] & (RADEON_MESA_RING_BYTES / 4 - 1)));
+    assert(!radeon_mesa_cp_destroy(chained));
+    free(filler);
+    free(fw);
+    puts("radeon asynchronous CP (fx-legacydrm round 5): requests queued to the running CP without waiting, one start, "
+         "hardware ages beside the SAREA counters, 4 DMA buffers reused by LAST_DISPATCH (fifth waits), IRQ_WAIT polled "
+         "on LAST_SWI, hung wait bounded, CP_IDLE keeps the CP, suspend/resume keep the counters, release stops, "
+         "ring-space wait bounded (refused without pause, nothing over the unread head) PASS");
 }
 
 /* fx-legacydrm: the original radeon_irq.c of the transport on the shared
@@ -502,5 +725,6 @@ int main(void)
     chain();
     irq_path();
     irq_nr();
+    async_transport();
     return 0;
 }

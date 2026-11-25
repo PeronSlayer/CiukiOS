@@ -2054,11 +2054,67 @@ bool fbdev_flip_firmware_ready(void)
 {
     return initialized && device.present && !device.windowed && !changing && !acceleration && !accel_initializing;
 }
+/* fx-legacydrm round 5 (fbdev.h fbdev_power_begin): inside the power
+ * transaction; power_parked: the accelerator's power(false) succeeded (its
+ * engine idle, its 3D client suspended), so firmware video may run as after
+ * a stop, until its power(true). */
+static bool powering, power_parked;
 bool fbdev_firmware_ready(void)
 {
     /* A windowed desktop has no accelerator and no device mapping: its
      * presentation through the bank window is firmware video at any time. */
-    return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing);
+    return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
+        (changing && powering && power_parked);
+}
+int fbdev_power_begin(void)
+{
+    if (!initialized || !live() || device.windowed) return -ENODEV;
+    const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
+    if (!a || !a->power) return -EOPNOTSUPP;
+    /* P1: a parked 3D claim is released by its next request or the display
+     * worker's poll (the families' section_leave/poll read
+     * fbdev_change_pending), as for a mode change; then the job in flight
+     * is waited for, bounded as change_begin waits. */
+    __atomic_add_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    uint64_t started=g_ticks; unsigned sleeps=0;
+    while (__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current &&
+           sleeps<FBDEV_INFLIGHT_BOUND_MS && g_ticks-started<FBDEV_INFLIGHT_BOUND_MS) { sleeps++; task_sleep_ms(1); }
+    kmutex_lock(&presenter);
+    int e=changing || render3d_mode_waiting || accel_initializing || accel_inflight || render3d_preparing || batch_owner ||
+        drawing || acceleration!=a || !live() ? -EBUSY : 0;
+    if (!e) { changing=true; powering=true; power_parked=false; }
+    presenter_unlock();
+    __atomic_sub_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    klog("[display] power_begin result=%d waited_ms=%llu driver=%s",e,(unsigned long long)(g_ticks-started),
+        adapter ? adapter->id : "unbound");
+    return e;
+}
+int fbdev_power_accel(bool resume)
+{
+    kmutex_lock(&presenter);
+    const struct accel_ops *a=acceleration;
+    int e=!powering || !a || !a->power ? -ENODEV : 0;
+    if (!e) {
+        if (resume) power_parked=false;
+        e=a->power(a->ctx,resume);
+        if (!e && !resume) power_parked=true;
+        if (resume) batch_cursor_shape=false;   /* the engine hid its cursor; the desktop sets it again */
+    }
+    if (e && resume && a && powering) {
+        /* The 2D state is unproven after the cycle: the CPU path, as a
+         * failed stop's abandonment (the next mode change may recover it). */
+        if (adapter && adapter->quarantine) adapter->quarantine("power_resume_failed");
+        accel_block(); acceleration=0;
+    }
+    presenter_unlock();
+    klog("[display] power_accel phase=%s result=%d",resume ? "resume" : "suspend",e);
+    return e;
+}
+void fbdev_power_end(void)
+{
+    kmutex_lock(&presenter);
+    if (powering) { changing=false; powering=false; power_parked=false; }
+    presenter_unlock();
 }
 
 /* ---- fx-vesaddx: windowed (banked) frame buffer ----
@@ -3055,11 +3111,13 @@ void fbdev_flip_home(void)
  * its display start with register writes (accel_ops.panic_home; the Savage
  * owner's SavageAdjustFrame to row 0), whatever the bookkeeping says: a
  * flip interrupted between its register write and its record is homed too.
- * Families without accel_ops.flip never show another page. */
+ * fx-legacydrm round 5: also a family without accel_ops.flip whose DRI1
+ * module page-flips a Mesa client's planes (Rage 128, Radeon: r128_cce_flip,
+ * radeon_cp_flip) defines panic_home; the others never show another page. */
 void fbdev_panic_scanout_home(void)
 {
     const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
-    if (a && a->flip && a->panic_home) a->panic_home(a->ctx);
+    if (a && a->panic_home) a->panic_home(a->ctx);
     scanout_row=0; scanout_ops=0;
 }
 /* The "vbe" method's display start is VESAAdjustFrame through the BIOS VM,

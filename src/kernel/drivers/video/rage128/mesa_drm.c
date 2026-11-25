@@ -32,6 +32,10 @@ struct r128_mesa {
     unsigned char *vertices,*temp;
     unsigned temp_used;
     uint32_t last_frame,last_dispatch;
+    /* fx-legacydrm round 5 (L.10): a FLIP reached the module (its
+     * r128_do_init_pageflip may have programmed the CRTC): the saved console
+     * scanout is owed until r128_mesa_flip_cleanup proved it back. */
+    bool scanout_owed;
     int error;
     const struct r128_mesa_user *user; /* fx-q3cpu round 5: inside r128_mesa_control_ref only */
 };
@@ -88,7 +92,7 @@ static int config_valid(const struct r128_mesa_config *c) {
        (uint64_t)c->heap_first+c->heap_bytes>32u*1024*1024 ||
        c->color_pitch< c->width*(c->color_bits/8) || (c->color_pitch&31u) ||
        c->depth_pitch< c->width*(c->depth_bits==16?2:4) || (c->depth_pitch&31u) ||
-       c->color_pitch>8192 || c->depth_pitch>8192 || c->texture_bytes<65536) return 0;
+       c->color_pitch>8192 || c->depth_pitch>8192 || c->texture_bytes<65536 || c->flip>1) return 0;
     uint32_t at[5]={c->front,c->back,c->depth,c->texture,c->dma_first};
     uint64_t n[5]={(uint64_t)c->color_pitch*((c->height+15)&~15u),
         (uint64_t)c->color_pitch*((c->height+15)&~15u),
@@ -151,8 +155,12 @@ static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire 
     if(w->version!=CM_R128_WIRE_VERSION ||
        w->vertex_bytes>CM_R128_BUFFER_BYTES || payload_bytes!=w->vertex_bytes ||
        (!payload && payload_bytes && cmd!=DRM_R128_STIPPLE) ||
-       w->state.nbox>R128_NR_SAREA_CLIPRECTS || w->state.pfCurrentPage || w->state.pfAllowPageFlip ||
-       (w->state.dirty&~R128_UPLOAD_ALL)) return -EINVAL;
+       w->state.nbox>R128_NR_SAREA_CLIPRECTS || (w->state.dirty&~R128_UPLOAD_ALL)) return -EINVAL;
+    /* fx-legacydrm round 5 (L.10): a flip client's SAREA carries the DDX's
+     * pfAllowPageFlip (1) and the module's pfCurrentPage (0/1, which the
+     * module writes and never reads: its own current_page is used). */
+    if(m->config.flip ? (unsigned)w->state.pfAllowPageFlip>1u || (unsigned)w->state.pfCurrentPage>1u :
+       w->state.pfCurrentPage || w->state.pfAllowPageFlip) return -EINVAL;
     const drm_r128_sarea_t *s=&w->state;
     for(unsigned i=0;i<s->nbox;i++) {
         const struct drm_clip_rect *b=&s->boxes[i];
@@ -164,6 +172,7 @@ static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire 
     case DRM_R128_CCE_IDLE:used=0;break;
     case DRM_R128_GETPARAM:used=1;break;   /* fx-legacydrm round 3: argument[0] = param */
     case DRM_R128_SWAP:if(!s->nbox) return -EINVAL;break;
+    case DRM_R128_FLIP:if(!m->config.flip) return -EOPNOTSUPP;break;   /* fx-legacydrm round 5 */
     case DRM_R128_CLEAR:used=5;if(!s->nbox || (a[0]&~7u)) return -EINVAL;break;
     case DRM_R128_STIPPLE:expected=128;break;
     case DRM_R128_VERTEX:case DRM_R128_INDICES: {
@@ -268,6 +277,7 @@ static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wir
         m->buffer.bus_address=bus;m->map.offset=bus;
     }
     m->error=0;m->temp_used=0;m->state=w->state;m->state.last_frame=m->last_frame;m->state.last_dispatch=m->last_dispatch;
+    m->state.pfCurrentPage=m->upstream.current_page;   /* the module's, never the client's */
     /* Each copied submission is self-contained, including first-client clips. */
     m->state.dirty=R128_UPLOAD_ALL;
     m->upstream.ring.tail=0;m->upstream.ring.space=RING_WORDS*4;
@@ -305,6 +315,10 @@ static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wir
         drm_r128_clear_t c;memcpy(&c,a,sizeof(c));e=r128_cce_clear(&m->device,&c,&m->file);break;
     }
     case DRM_R128_SWAP:e=r128_cce_swap(&m->device,NULL,&m->file);break;
+    /* fx-legacydrm round 5 (L.10): the original r128_cce_flip; its first
+     * call runs r128_do_init_pageflip (CRTC_OFFSET/CNTL saved, the client's
+     * front shown, the flip latch on) through the host's CRTC access. */
+    case DRM_R128_FLIP:m->scanout_owed=true;e=r128_cce_flip(&m->device,NULL,&m->file);break;
     case DRM_R128_STIPPLE: {
         drm_r128_stipple_t s={m->user ? (void *)(uintptr_t)stipple_user : (void *)m->vertices};
         e=r128_cce_stipple(&m->device,&s,&m->file);break;
@@ -325,7 +339,8 @@ static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wir
      * client's spin on the copied register page always ends. */
     if(!e && async(m)) {
         uint32_t hw_dispatch=0;
-        e=m->host.ages(m->host.ctx,m->state.last_frame,cmd==DRM_R128_SWAP?R128_MAX_OUTSTANDING:UINT32_MAX,&done,&hw_dispatch);
+        e=m->host.ages(m->host.ctx,m->state.last_frame,
+                       cmd==DRM_R128_SWAP || cmd==DRM_R128_FLIP?R128_MAX_OUTSTANDING:UINT32_MAX,&done,&hw_dispatch);
     }
     if(e) { m->stats.rejected++;return e; }
     m->last_frame=m->state.last_frame;m->last_dispatch=m->state.last_dispatch;
@@ -375,7 +390,7 @@ void r128_mesa_get_stats(const struct r128_mesa *m,struct r128_mesa_stats *s) { 
  * swap's own LAST_FRAME_REG write is emitted; the client's frame counter is
  * left as its last SWAP set it (a presentation is not a client frame). */
 int r128_mesa_present(struct r128_mesa *m,uint32_t scanout,uint32_t pitch) {
-    if(!m) return -EINVAL;
+    if(!m || m->scanout_owed) return -EINVAL;   /* fx-legacydrm round 5: a flipping client presents by flipping */
     const struct r128_mesa_config *c=&m->config;
     unsigned bpp=c->color_bits/8;
     if(!pitch || pitch%(8u*bpp) || pitch/bpp/8u>0x3ffu || pitch/bpp<c->width ||
@@ -399,6 +414,38 @@ int r128_mesa_present(struct r128_mesa *m,uint32_t scanout,uint32_t pitch) {
     if(e) { m->stats.rejected++;return e; }
     m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
     return 0;
+}
+bool r128_mesa_flipping(const struct r128_mesa *m) { return m && m->scanout_owed; }
+/* fx-legacydrm round 5 (L.10, decision 2 of round 3: the revoke restores the
+ * console offset before the heap returns). Linux runs r128_do_cleanup_pageflip
+ * from r128_driver_preclose; X's front buffer, which its page 0 shows, is the
+ * console, so upstream ends there. Here page 0 is the client's private front
+ * plane: after the module's own cleanup is idle, the CRTC_OFFSET and
+ * CRTC_OFFSET_CNTL it saved at r128_do_init_pageflip (the console's scanout)
+ * are written again. On a failure (ring refused, engine not idle) they are
+ * still written, so the console shows if the engine stopped, and the error
+ * stands: the caller keeps the heap. A later call retries the remainder. */
+int r128_mesa_flip_cleanup(struct r128_mesa *m) {
+    if(!m) return -EINVAL;
+    if(!m->scanout_owed) return 0;
+    drm_r128_private_t *dev_priv=&m->upstream;
+    int e=0;
+    if(dev_priv->page_flipping) {
+        m->error=0;m->temp_used=0;
+        dev_priv->ring.tail=0;dev_priv->ring.space=RING_WORDS*4;
+        m->state.last_frame=m->last_frame;
+        e=r128_do_cleanup_pageflip(&m->device);
+        if(!e) e=m->error;
+        if(!e) e=submit_words(m,NULL,0);
+        if(!e) { m->last_frame=m->state.last_frame;m->stats.submissions++;m->stats.words+=dev_priv->ring.tail; }
+    }
+    if(!e) e=m->host.idle?m->host.idle(m->host.ctx):-EOPNOTSUPP;
+    m->error=0;
+    r128_mesa_write(m,R128_CRTC_OFFSET,dev_priv->crtc_offset);
+    r128_mesa_write(m,R128_CRTC_OFFSET_CNTL,dev_priv->crtc_offset_cntl);
+    if(!e) e=m->error;
+    if(e) { m->stats.rejected++;return e; }
+    m->scanout_owed=false;return 0;
 }
 int r128_mesa_load_microcode(const struct r128_mesa_host *h,const void *data,size_t bytes) {
     if(!h || !h->idle || !h->read || !h->write || !data || bytes!=2048) return -EINVAL;

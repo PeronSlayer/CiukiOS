@@ -20,6 +20,7 @@
  *    r200_blit emit raw CP type-0 packets that the DRI1 command-buffer
  *    protocol does not carry (the original verifier rejects them), so
  *    CopyTexSubImage/ReadPixels take Mesa's own meta/software paths. */
+#include <unistd.h> /* host sysconf enums precede the SDK ABI constants (usleep) */
 #include "driver.h"
 #include "dri_platform.h"
 #include "dri_util.h"
@@ -85,6 +86,7 @@ struct area {
     struct { uint32_t at, bytes; int maps, dirty; } ranges[RANGES];
     unsigned nranges;
     int everything;
+    int flipped; /* fx-legacydrm round 5: the module flipped at least once */
     union { struct cm_radeon_wire wire; unsigned char bytes[sizeof(struct cm_radeon_wire) + CM_RADEON_PAYLOAD_MAX]; } io;
 };
 
@@ -157,18 +159,43 @@ static int boxes_from_sarea(struct area *c, struct cm_radeon_wire *w)
     return 0;
 }
 
+/* The device's scratch registers as Mesa reads them: the register map's
+ * GUI_SCRATCH_REG0-3 and their writeback page. */
+static void scratch(struct area *a, const uint32_t *v)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        a->registers[RADEON_GUI_SCRATCH_REG0 / 4 + i] = v[i];
+        a->status[RADEON_SCRATCH_REG_OFFSET / 4 + i] = v[i];
+    }
+}
 /* Linux updates these through the shared SAREA and the scratch registers
- * (and their writeback page); the synchronous kernel returns them. */
+ * (and their writeback page). The synchronous kernel returned completed
+ * scratch only (SAREA = scratch); fx-legacydrm round 5: with its marker the
+ * kernel also returns the module's SAREA counters (what it dispatched),
+ * which an asynchronous CP completes later (wire.h). */
 static void publish(struct area *c, const struct cm_radeon_wire *w)
 {
     struct area *a = c;
-    for (unsigned i = 0; i < 4; i++) {
-        a->registers[RADEON_GUI_SCRATCH_REG0 / 4 + i] = w->argument[i];
-        a->status[RADEON_SCRATCH_REG_OFFSET / 4 + i] = w->argument[i];
+    scratch(a, w->argument);
+    int sarea = w->argument[9] == CM_RADEON_REPLY_SAREA;
+    a->sarea.driver.last_frame = w->argument[sarea ? 5 : 0];
+    a->sarea.driver.last_dispatch = w->argument[sarea ? 6 : 1];
+    a->sarea.driver.last_clear = w->argument[sarea ? 7 : 2];
+}
+/* fx-legacydrm round 5 (platform.h): Mesa's usleep in the R100/common
+ * units. Every live device's register copy is refreshed from the kernel's
+ * CIUKI_DRM_AGES first (a family without ages, or a capability context,
+ * keeps the copy the last reply left), then the thread sleeps. */
+int cm_radeon_usleep(useconds_t us)
+{
+    for (unsigned i = 0; i < 16; i++) {
+        struct area *a = areas[i];
+        if (!a || a->display.read_only || !a->display.ages) continue;
+        struct ciuki_drm_ages g = {0};
+        if (!a->display.ages(a->display.opaque, &g) && g.count >= 4) scratch(a, g.age);
     }
-    a->sarea.driver.last_frame = w->argument[0];
-    a->sarea.driver.last_dispatch = w->argument[1];
-    a->sarea.driver.last_clear = w->argument[2];
+#undef usleep
+    return usleep(us);
 }
 
 static int send(struct area *c, unsigned cmd, uint32_t payload)
@@ -403,6 +430,18 @@ static int command(void *opaque, unsigned cmd, void *data, size_t bytes)
         w = wire_begin(c);
         if ((e = boxes_from_sarea(c, w))) return e;
         return send(c, cmd, 0);
+    case DRM_RADEON_FLIP:
+        /* fx-legacydrm round 5 (mesa-drm-port.md L.10): radeonPageFlip's
+         * drmCommandNone, on a device the kernel laid out for flipping. The
+         * module's radeon_cp_dispatch_flip sets pfCurrentPage = 1 -
+         * pfCurrentPage in the SAREA Mesa reads next (radeon_common.c 567). */
+        if (bytes || !c->display.page_flip) return -EINVAL;
+        w = wire_begin(c);
+        if ((e = boxes_from_sarea(c, w))) return e;
+        if ((e = send(c, cmd, 0))) return e;
+        c->sarea.driver.pfCurrentPage = 1 - c->sarea.driver.pfCurrentPage;
+        c->flipped = 1;
+        return 0;
     case DRM_RADEON_TEXTURE:
         if (bytes != sizeof(drm_radeon_texture_t)) return -EINVAL;
         return texture(c, data);
@@ -452,7 +491,7 @@ static int command(void *opaque, unsigned cmd, void *data, size_t bytes)
         wire_begin(c);
         return send(c, cmd, 0);
     default:
-        return -EINVAL; /* FLIP (no page flipping), GEM_* (no kernel memory manager) */
+        return -EINVAL; /* GEM_* (no kernel memory manager) */
     }
 }
 
@@ -533,6 +572,11 @@ static struct area *area_open(const struct cm_display *d)
         .lock = &a->sarea.common.lock.lock, .major = 1, .minor = 34, .patch = 0};
     a->screen.fd = cm_dri_open(&a->platform);
     if (a->screen.fd < 0) { area_release(a); return NULL; }
+    /* fx-legacydrm round 5 (L.10): RADEONEnablePageFlip (xf86-video-ati
+     * 6.14.6 radeon_dri.c) sets the SAREA's pfState when the screen flips;
+     * Mesa's radeonUpdatePageFlipping (radeon_common.c 878-887) takes it into
+     * rfb->pf_active and radeonSwapBuffers then calls radeonPageFlip. */
+    if (d->page_flip && d->double_buffer && !d->read_only) a->sarea.driver.pfState = 1;
     a->screen.pSAREA = &a->sarea.common;
     a->screen.pDevPriv = &a->device;
     a->screen.devPrivSize = sizeof(a->device);
@@ -645,13 +689,27 @@ static int finish(void *opaque)
     return c->area->cost.error;
 }
 
+static int wait_swap(void *opaque) {
+    struct context *c=opaque;
+    return cm_dri_wait_swap(&c->area->platform,&c->drawable);
+}
+static int swap_interval(void *opaque,int interval) {
+    struct context *c=opaque;
+    /* fx-legacydrm round 5: radeon_common_context.c 842 keys vblank waits
+     * on the screen's IRQ_NR (the kernel's RADEON_PARAM_IRQ_NR answer). */
+    if(!c) return -EINVAL;
+    return cm_dri_swap_interval(&c->area->platform,&c->drawable,((radeonScreenPtr)c->area->screen.private)->irq,interval);
+}
 static int swap(void *opaque)
 {
     struct context *c = opaque;
     if (!c || !make_current(c)) return -EINVAL;
+    c->area->platform.vblank_error=0;
     c->area->api->SwapBuffers(&c->drawable);
-    return c->area->cost.error;
+    return c->area->platform.vblank_error?c->area->platform.vblank_error:c->area->cost.error;
 }
+
+static int flipped(void *opaque) { struct context *c = opaque; return c && c->area->flipped; }
 
 static void cost(void *opaque, struct cm_cost *out)
 {
@@ -672,4 +730,5 @@ static int share(void *a, void *b)
 }
 
 const struct cm_driver cm_radeon_driver = {CM_RADEON_DRIVER_ID, create, destroy, make_current, swap, finish, cost,
-                                           cm_radeon_wire_control, share, 262144};
+                                           cm_radeon_wire_control, share, 262144, .swap_interval=swap_interval, .wait_swap=wait_swap,
+                                           .flipped=flipped};

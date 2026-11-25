@@ -4,6 +4,7 @@
 #define CIUKI_R128_MESA_DRM_H
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 /* Conservative charge for transport, verifier and client staging; no RAM ceiling changes. */
 #define R128_MESA_RESIDENT_BYTES (1024u*1024u)
 struct r128_mesa;
@@ -40,6 +41,11 @@ struct r128_mesa_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
     uint32_t heap_first,heap_bytes,front,back,depth,color_pitch,depth_pitch;
     uint32_t texture,texture_bytes,dma_first;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): 1 when the
+     * owner laid front and back out as CRTC scanouts of the leased mode
+     * (abi.h CIUKI_DRM_INFO_PAGE_FLIP): DRM_R128_FLIP is admitted, and the
+     * host's read/write reach CRTC_OFFSET and CRTC_OFFSET_CNTL only. */
+    uint32_t flip;
 };
 struct r128_mesa_stats { uint64_t submissions,words,draws,rejected; };
 /* Installed only by the existing display owner after CCE/heap qualification.
@@ -82,6 +88,12 @@ struct r128_mesa_owner {
      * 2D registers back), which close runs inside its section. */
     int (*poll)(void *);
     int (*release)(void *);
+    /* fx-legacydrm round 5 (L.10), optional: 0 when the CRTC can scan out
+     * c's front and back planes in the current mode (its generation, size,
+     * pixel format and pitch; a full-screen lease's OPEN only). The
+     * transport's read/write then serve the verifier's CRTC_OFFSET and
+     * CRTC_OFFSET_CNTL accesses (r128_do_init_pageflip/cleanup_pageflip). */
+    int (*flip_layout)(void *,const struct r128_mesa_config *);
 };
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);
@@ -106,6 +118,18 @@ void r128_mesa_set_irq(struct r128_mesa *,uint32_t);
 /* fx-legacydrm round 3: the original r128_cce_dispatch_swap from the private
  * front buffer to the leased scanout (card offset, pitch in bytes). */
 int r128_mesa_present(struct r128_mesa *,uint32_t,uint32_t);
+/* fx-legacydrm round 5 (L.10): true once the client's first DRM_R128_FLIP
+ * ran r128_do_init_pageflip (until r128_mesa_flip_cleanup): the CRTC shows
+ * the client's planes and PRESENT is refused. */
+bool r128_mesa_flipping(const struct r128_mesa *);
+/* The client's preclose (Linux r128_driver_preclose): the original
+ * r128_do_cleanup_pageflip (the saved CRTC_OFFSET/CNTL back by MMIO, then
+ * page 0 by the ring when page 1 is shown), the words submitted and proven
+ * idle; then the saved registers written again, because page 0 here is the
+ * client's private front plane, not the console the X server's front buffer
+ * is. 0 without page flipping; an error leaves the scanout unproven (the
+ * caller quarantines and keeps the heap). */
+int r128_mesa_flip_cleanup(struct r128_mesa *);
 /* Runs the original firmware parser and write order using owner's bounded
  * idle and register callbacks. Exact firmware is kept in linux-firmware/r128. */
 int r128_mesa_load_microcode(const struct r128_mesa_host *,const void *,size_t);

@@ -20,8 +20,11 @@
 #define RADEON_MESA_RPTR_OFFSET 65536u        /* ring read pointer and scratch writeback */
 #define RADEON_MESA_BUFFERS_OFFSET 131072u    /* RADEON_MESA_BUFFERS x 64 KiB DMA buffers */
 #define RADEON_MESA_BUFFER_BYTES 65536u
-#define RADEON_MESA_BUFFERS 1u
-#define RADEON_MESA_HEAP_OFFSET 262144u       /* client GART heap (radeon_mem.c region GART) */
+/* fx-legacydrm round 5 (design L.8.1, L.9): 4 DMA buffers aged by the
+ * hardware's LAST_DISPATCH, so the asynchronous CP can read one while the
+ * next request fills another; the client heap moved from 256 to 384 KiB. */
+#define RADEON_MESA_BUFFERS 4u
+#define RADEON_MESA_HEAP_OFFSET 393216u       /* client GART heap (radeon_mem.c region GART) */
 #define RADEON_MESA_GART_BYTES 1048576u
 #define RADEON_MESA_HEAP_BYTES (RADEON_MESA_GART_BYTES - RADEON_MESA_HEAP_OFFSET)
 #define RADEON_MESA_STAGING_BYTES 262144u     /* verifier staging ring */
@@ -40,6 +43,11 @@ struct radeon_mesa_io {
     void *(*dma_alloc)(void *, uint32_t, uint32_t *);
     void (*dma_free)(void *, void *, uint32_t, uint32_t);
     void (*barrier)(void *);
+    /* fx-legacydrm round 5, optional: one step of a bounded wait of the
+     * asynchronous CP (ring space), outside nothing the caller holds but its
+     * own section: 0 to test again (after a presenter sleep), nonzero once
+     * the caller's bound has passed. NULL: no second test. */
+    int (*pause)(void *);
 };
 
 /* Chip identity, as Linux passes it to radeon_driver_load: family is the
@@ -62,6 +70,13 @@ struct radeon_mesa_config {
      * verifier's GETPARAM RADEON_PARAM_IRQ_NR answers (Linux pdev->irq);
      * 0: none installed (Mesa takes its no-IRQ path). */
     uint32_t irq;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): 1 when the
+     * owner laid front and back out as CRTC scanouts of the leased mode
+     * (abi.h CIUKI_DRM_INFO_PAGE_FLIP): DRM_RADEON_FLIP is admitted. The
+     * CRTC_OFFSET_CNTL and CRTC2_OFFSET_CNTL the owner read then seed the
+     * register file, which radeon_do_init_pageflip reads (RADEON_READ) to
+     * add the flip latch in the ring. */
+    uint32_t flip, crtc_offset_cntl, crtc2_offset_cntl;
 };
 
 /* staged_bytes (fx-q3cpu round 5): CONTROL_REF command-buffer bytes that
@@ -89,10 +104,32 @@ struct radeon_mesa_host {
      * CONTROL_REF GART write (gart_write then needs no kernel staging).
      * -EFAULT if the caller's range cannot be read. */
     int (*gart_write_user)(void *, uint32_t, const struct radeon_mesa_user *, uint32_t, uint32_t);
+    /* fx-legacydrm round 5 (lead decisions 1 and R4-1; mesa-drm-port.md
+     * L.8.1, L.9), optional, both or neither: the asynchronous CP.
+     * queue replaces submit: the DMA buffer copies, then the words to the
+     * running CP; nothing waits for the engine (ring space only, bounded).
+     * ages returns the hardware's SCRATCH_REG0-3 (GET_SCRATCH: LAST_FRAME,
+     * LAST_DISPATCH, LAST_CLEAR, LAST_SWI); with reg < 4 it first waits,
+     * bounded, until scratch[reg] >= target (upstream's unsigned tests:
+     * radeon_freelist_get, radeon_wait_irq, Mesa's frame and BO waits), on
+     * the module's software interrupt for reg 3 when one is installed.
+     * Never called inside the verifier's port section. */
+    int (*queue)(void *, const uint32_t *, unsigned, const struct radeon_mesa_dma *, unsigned);
+    int (*ages)(void *, uint32_t *, unsigned reg, uint32_t target);
+    /* fx-legacydrm round 5 (L.10), with config.flip: the console's scanout
+     * written back by the owner (CRTC_OFFSET/CNTL as the 2D owner qualified
+     * them, CRTC2's as read at OPEN), after the module's own flip-back. */
+    int (*scanout_home)(void *);
 };
 
-/* Results of one control (copied back to the client in the wire args). */
-struct radeon_mesa_result { uint32_t scratch[4]; uint32_t value; };
+/* fx-legacydrm round 5: ages() reg for "no wait". */
+#define RADEON_MESA_NO_WAIT 4u
+/* Results of one control (copied back to the client in the wire args).
+ * scratch: SCRATCH_REG0-3 as the client reads them (synchronous transport:
+ * the emulated completion; asynchronous: the hardware's); sarea: the
+ * module's SAREA last_frame/last_dispatch/last_clear (what it dispatched,
+ * fx-legacydrm round 5). */
+struct radeon_mesa_result { uint32_t scratch[4]; uint32_t value; uint32_t sarea[3]; };
 
 struct radeon_mesa;
 struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *, const struct radeon_mesa_config *);
@@ -112,12 +149,26 @@ int radeon_mesa_control_ref(struct radeon_mesa *, unsigned, const void *, uint32
 /* Raw byte access to a private extent (CIUKI_DRM_FRONT/BACK/DEPTH/TEXTURE). */
 int radeon_mesa_transfer(struct radeon_mesa *, uint32_t, uint32_t, void *, uint32_t, int);
 void radeon_mesa_get_stats(const struct radeon_mesa *, struct radeon_mesa_stats *);
+/* fx-legacydrm round 5: the asynchronous verifier's counts (host models). */
+struct radeon_mesa_async_stats { uint64_t queued, buffer_waits, irq_waits, frame_waits; };
+void radeon_mesa_get_async_stats(const struct radeon_mesa *, struct radeon_mesa_async_stats *);
 /* Bytes of verifier RAM one client charges (staging ring, buffers, arena). */
 uint32_t radeon_mesa_resident_bytes(void);
 /* PRESENT: the original radeon_cp_dispatch_swap with the private front
  * buffer as source and the leased scanout (card offset, pitch in bytes,
  * 64-byte multiple) as destination, one box of the drawable size. */
 int radeon_mesa_present(struct radeon_mesa *, uint32_t, uint32_t);
+/* fx-legacydrm round 5 (L.10): nonzero once a DRM_RADEON_FLIP reached the
+ * module (radeon_do_init_pageflip), until radeon_mesa_flip_cleanup: the CRTC
+ * may show the client's planes and PRESENT is refused. */
+int radeon_mesa_flipping(const struct radeon_mesa *);
+/* The client's close: radeon_master_destroy's flip back to page 0
+ * (radeon_cp_dispatch_flip when pfCurrentPage is 1) submitted and proven
+ * idle, radeon_driver_preclose's page_flipping = 0, then host.scanout_home
+ * (also after a failure: the error stands, the caller keeps the heap), since
+ * page 0 here is the client's private front, not the X server's front
+ * buffer. 0 without flipping. */
+int radeon_mesa_flip_cleanup(struct radeon_mesa *);
 
 /* Transport. */
 struct radeon_mesa_cp;
@@ -133,6 +184,21 @@ int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *, uint32_t, const void *, u
  * (copy_from_user straight into the GART pages); -EFAULT if unreadable. */
 int radeon_mesa_cp_gart_write_user(struct radeon_mesa_cp *, uint32_t, const struct radeon_mesa_user *, uint32_t, uint32_t);
 int radeon_mesa_cp_idle(struct radeon_mesa_cp *);
+/* fx-legacydrm round 5 (L.9): the asynchronous CP. queue copies the DMA
+ * buffers, starts the CP if stopped (radeon_do_cp_start) and writes the
+ * words with the original ring macros; it waits for ring space with the
+ * original radeon_wait_ring (bounded by io.pause) and refuses (-EBUSY,
+ * the rest unwritten) beyond, where upstream's BEGIN_RING ignores the
+ * timeout. The CP then keeps running. release: radeon_do_cp_idle (flush,
+ * purge, wait-until-idle) and radeon_do_cp_stop, the end of every
+ * synchronous submission. ages: GET_SCRATCH 0-3. wait_irq: the original
+ * radeon_irq_wait on the installed software interrupt (DRM_WAIT_ON 3 s);
+ * -EOPNOTSUPP without an installed interrupt. running: the CP retained. */
+int radeon_mesa_cp_queue(struct radeon_mesa_cp *, const uint32_t *, unsigned, const struct radeon_mesa_dma *, unsigned);
+int radeon_mesa_cp_release(struct radeon_mesa_cp *);
+int radeon_mesa_cp_ages(struct radeon_mesa_cp *, uint32_t *);
+int radeon_mesa_cp_wait_irq(struct radeon_mesa_cp *, uint32_t);
+int radeon_mesa_cp_running(const struct radeon_mesa_cp *);
 /* fx-legacydrm: the module's interrupt on the shared DRI1 core
  * (src/kernel/drivers/video/drm/dri1_irq.h), after radeon_mesa_cp_begin, as
  * the X.Org DDX calls drmCtlInstHandler after radeon_cp_init. irq_init

@@ -460,6 +460,10 @@ int w32_render3d_selftest(struct render3d_selftest *out,uint32_t timeout_ms)
 }
 static int drm_worker_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 { return drm_dispatch(s,pid,a,data,bytes,fb,true); }
+/* fx-legacydrm round 5: display_present_drm_control checked the present
+ * lease itself; its OPEN may be laid out for a page flip (drm.h). */
+static int drm_lease_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ return drm_dispatch_lease(s,pid,a,data,bytes,fb); }
 extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
 extern int display_present_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
@@ -507,7 +511,7 @@ void w32_render3d_poll(void)
                     display_drawable_drm_control && display_drawable_live && display_drawable_live(j->process,j->args.token,j->args.generation))
                 e=display_drawable_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
             else if(j->args.action==CIUKI_R3D_DRM)
-                e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
+                e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_lease_dispatch);
             else {
                 struct render3d_transport t={service,service,display_present_render3d};
                 e=render3d_transport_dispatch_staged(&t,j->process,&j->args,
@@ -619,7 +623,7 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
                 e=display_desktop_drm_control ?
                     display_desktop_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch) : -EACCES;
             else if (display_present_drm_live(pid,a->token,a->generation))
-                e=display_present_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
+                e=display_present_drm_control(service,pid,a,data,a->bytes,drm_lease_dispatch);
             else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))
                 e=display_drawable_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
             else e=-EACCES;
@@ -660,6 +664,23 @@ static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render
     a->result=!e; a->error=e<0 ? (uint32_t)-e : 0;
     return 0;
 }
+/* fx-legacydrm round 5: CIUKI_DRM_AGES (drm.h drm_ages), pointer-free: the
+ * kernel's record is copied out after every answer (_IOR); nothing of the
+ * caller's is read. Short: the whole call holds the service reservation. */
+static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
+{
+    struct ciuki_drm_ages g={0};
+    int e=a->bytes!=sizeof(g) ? -EINVAL : 0;
+    if (!e) {
+        service_enter();
+        e=!service || service->generation!=fbdev_get()->generation ? -EACCES :
+          drm_ages(service,t->process->pid,a,&g);
+        service_leave();
+        if (ua_write(t->process->memory,a->address,&g,sizeof(g))) e=-EFAULT;
+    }
+    a->result=!e; a->error=e<0 ? (uint32_t)-e : 0;
+    return 0;
+}
 extern void hangdiag_note_3d(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
@@ -674,6 +695,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         return direct_control(t,a,t_entry);
     if (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_WAIT_VBLANK)
         return direct_wait_vblank(t,a);
+    if (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_AGES)
+        return direct_ages(t,a);
     bool prepared=false;
     if ((a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_OPEN)) && render3d_native_prepare) {
         int e=render3d_native_prepare();

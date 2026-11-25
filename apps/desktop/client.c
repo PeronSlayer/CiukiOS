@@ -640,9 +640,9 @@ static void fg_state(struct desktop *d, int peer, uint32_t request)
  * window at X,Y in Win32 screen units, queued ahead of the request's RESULT.
  * fx-wormsmouse round 6: also a DESK_V3_WARP's, at the new pointer position
  * in the same turn as the warp (see the WARP case). */
-static void window_at_answer(struct desktop *d, int peer, uint32_t request, int32_t x, int32_t y)
+static void window_at_answer(struct desktop *d, int peer, uint32_t request, int32_t x, int32_t y, uint32_t below)
 {
-    int k=desk_win32_window_at(d,x,y);   /* round 3: Win32 window rectangles (protocol.h) */
+    int k=desk_win32_window_at(d,x,y,below);   /* round 3: Win32 window rectangles; round 7: below BELOW (protocol.h) */
     const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
     struct ciuki_message answer;
     desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,request,0,0);
@@ -3339,6 +3339,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int about_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "about") && desk_about_argument_valid(p.argument);
         /* fx-bc-ux1: Welcome's Internet and Maintenance buttons; CiukiOS Update's Restart Now. */
         int welcome_launch = p.opcode == DESK_LAUNCH && !c->taskman && desk_welcome_launch(c->application, p.title, p.argument);
+        /* fx-testerlogs: Help, the Hardware Report and any program may open Collect logs for CiukiOS (it saves only where the tester says). */
+        int collect_logs = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "hwreport") && !strcmp(p.argument, "--collect");
         int update_restart = p.opcode == DESK_LAUNCH && !c->taskman && desk_update_restart(c->application, p.title, p.argument);
         int browser_wallpaper=netsurf_wallpaper_request(c,&p);
         int terminal = c->program == DESK_APP_TERMINAL;
@@ -3367,7 +3369,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request && !collect_logs ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
@@ -5625,7 +5627,12 @@ void desk_power_tick(struct desktop *d)
         else if (error==EFBIG) snprintf(text,sizeof(text),"%s",_("Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."));
         else snprintf(text,sizeof(text),_("CiukiDOS mode could not be prepared (error %d): %s."),error,ciuki_strerror(error));
     }
-    else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
+    else {
+        snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
+        /* fx-testerlogs: a failed restart or shut down offers Collect logs for CiukiOS. */
+        desk_shell_notice_dialog(d,_("Shut Down CiukiOS"),text,DU_DLG_ICON_ERROR,DESK_DIALOG_SHUTDOWN_FAILED,0,0,NULL);
+        return;
+    }
     desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
 
@@ -7457,7 +7464,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if(p.opcode==DESK_V3_WINDOW_AT && !id && !generation) {   /* fx-xprocwin round 2: WindowFromPoint */
-        window_at_answer(d,peer,p.request,p.x,p.y);
+        window_at_answer(d,peer,p.request,p.x,p.y,p.values[0]);
         v3_reply(d,peer,&p,0);
         return 0;
     }
@@ -7847,7 +7854,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
              * answered in an earlier turn (desk_receive_turn reads at most
              * 16 packets a turn) before another client showed a window
              * there. USER queues the WM_MOUSEMOVE for it (protocol.h). */
-            if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y);
+            if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y,0);
         }
         desk_cursor_update(d); break;
     case DESK_V3_LEASE:

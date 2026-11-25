@@ -3869,7 +3869,8 @@ static void storage_timer(void *arg)
         storage_writer_progress(s,"boot-services");
         storage_boot_services_service(s);
         bool log_due=bootlog_due((uint32_t)now);
-        bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=1000;
+        /* fx-testerlogs: diagnostic logging writes the raw black box every 250 ms (the writer's idle cadence). */
+        bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=(bootlog_diagnostic() ? 250u : 1000u);
         if (due && !s->stopped) {
             /* Disk waits/writeback run on this P_DEVICE task, never on the
              * shared bounded work queue. fs_service/ATA yield within work. */

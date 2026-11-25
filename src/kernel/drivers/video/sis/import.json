@@ -84,5 +84,6 @@
     "register.c": "Linux PCI generation table; original CiukiOS resource, marker and registry glue"
   },
   "notice": "docs/licenses/sis-2d-NOTICES.txt",
-  "upstream_c_includes": false
+  "upstream_c_includes": false,
+  "status": "Retired donor-based 2D owner by fx-ddxsis; current runtime owner: whole xf86-video-sis 0.12.0 (docs/design/sis-ddx-port.md). Historical provenance retained."
 }

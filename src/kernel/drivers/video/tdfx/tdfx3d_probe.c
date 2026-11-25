@@ -17,8 +17,8 @@ static int create(struct scratch *p,struct tdfx3d_experiment *d,const struct ren
     render3d_init(p->s,h,d->generation,0,0,(struct render3d_extent){0});
     uint32_t context,id;
     int e=render3d_create_context(p->s,1,R3D_SOFTWARE,&context);
-    const enum render3d_kind kinds[]={d->chip==TDFX3D_VOODOO3 ? R3D_COLOR565 : R3D_COLOR,
-        R3D_D16,R3D_TEXTURE,d->chip==TDFX3D_VOODOO3 ? R3D_LINEAR565 : R3D_LINEAR_COLOR,R3D_TEXTURE};
+    const enum render3d_kind kinds[]={tdfx3d_h3(d->chip) ? R3D_COLOR565 : R3D_COLOR,
+        R3D_D16,R3D_TEXTURE,tdfx3d_h3(d->chip) ? R3D_LINEAR565 : R3D_LINEAR_COLOR,R3D_TEXTURE};
     uint16_t pixels[64];
     for (unsigned i=0;i<64;i++) pixels[i]=(i/8<4 ? (i%8<4 ? 0xf38b : 0xfc57) : (i%8<4 ? 0xf6d4 : 0xfbea));
     uint32_t at=d->heap.first,tex=d->texture_first;
@@ -60,7 +60,7 @@ static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const s
                 d->actual=((const uint32_t *)a->shadow)[n]; d->expected=((const uint32_t *)b->shadow)[n];
                 for (unsigned shift=0;shift<32;shift+=8) {
                     int a=(d->actual>>shift)&255,b=(d->expected>>shift)&255;
-                    if (d->chip==TDFX3D_VOODOO3 && shift<24) { unsigned bits=shift==8 ? 2 : 3; a>>=bits; b>>=bits; }
+                    if (tdfx3d_h3(d->chip) && shift<24) { unsigned bits=shift==8 ? 2 : 3; a>>=bits; b>>=bits; }
                     if (a-b < -1 || a-b>1) { if (oracle) return -EIO; d->oracle_mismatches++; break; }
                 }
             }
@@ -101,7 +101,9 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
             q->vertices[2]=(struct render3d_vertex){0,(int32_t)(h<<16),12000,65536,0xff80c040,8192,57344};
             q->state.depth_func=R3D_LESS;
             if (scene) { q->flags|=R3D_TEXTURED; q->texture=gpu.r[2]->handle; }
-            if (scene>=2) {
+            /* fx-tdfxold: Banshee has no second TMU; its Q2/Q3 scenes keep
+             * the single-unit texture (the encoder refuses TEXTURE1 there). */
+            if (scene>=2 && tdfx3d_tmus(d->chip)==2) {
                 q->flags|=R3D_TEXTURE1; q->texture1=gpu.r[4]->handle;
                 for (unsigned i=0;i<3;i++) { q->uv1[i][0]=q->vertices[i].u; q->uv1[i][1]=q->vertices[i].v; }
             }

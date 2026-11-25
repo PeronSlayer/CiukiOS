@@ -16,7 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 extern const struct __DriverAPIRec driDriverAPI;
-struct area { unsigned refs; drm_sarea_t common; drm_r128_sarea_t driver; uint32_t registers[0x4000/4]; };
+/* flipped (fx-legacydrm round 5): the device's module flipped at least once. */
+struct area { unsigned refs,flipped; drm_sarea_t common; drm_r128_sarea_t driver; uint32_t registers[0x4000/4]; };
 struct context {
     struct cm_display display;
     struct cm_dri_device platform;
@@ -127,6 +128,10 @@ static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
         payload=128;memcpy(storage+sizeof(*w),((drm_r128_stipple_t *)data)->mask,payload);break;
     case DRM_R128_SWAP:case DRM_R128_CCE_IDLE:
         if(bytes) return -EINVAL;break;
+    /* fx-legacydrm round 5 (L.10): r128PageFlip's drmCommandNone, on a
+     * device the kernel laid out for flipping only. */
+    case DRM_R128_FLIP:
+        if(bytes || !c->display.page_flip) return -EINVAL;break;
     default:return -ENOTSUP;
     }
     if((cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES || cmd==DRM_R128_BLIT) && payload) {
@@ -157,6 +162,11 @@ static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     c->area->driver.last_frame=dispatched;
     c->area->registers[R128_LAST_FRAME_REG/4]=completed;
     c->area->driver.ctx_owner=0;
+    /* fx-legacydrm round 5: the module's r128_cce_dispatch_flip sets
+     * pfCurrentPage = current_page = 1 - current_page (its first FLIP runs
+     * r128_do_init_pageflip, page 0, first): Mesa then flips its
+     * renderbuffers from this SAREA word (r128PageFlip, driFlipRenderbuffers). */
+    if(cmd==DRM_R128_FLIP) { c->area->driver.pfCurrentPage^=1;c->area->flipped=1; }
     c->cost.submissions++;c->cost.command_bytes+=sizeof(*w);c->cost.vertex_bytes+=payload;
     if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) c->cost.draws++;
     if(cmd==DRM_R128_BLIT) {
@@ -209,6 +219,11 @@ static void *create(const struct cm_display *d,void *sharing) {
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=command,
         .lock=&c->area->common.lock.lock,.major=2,.minor=5,.patch=0};
     c->screen.fd=cm_dri_open(&c->platform);if(c->screen.fd<0) goto fail;
+    /* fx-legacydrm round 5 (L.10): R128EnablePageFlip (xf86-video-r128
+     * 6.12.1 r128_dri.c) sets the SAREA's pfAllowPageFlip when the screen
+     * flips; Mesa's r128UpdatePageFlipping (r128_lock.c 49-57) takes it at
+     * the first hardware lock and r128SwapBuffers then calls r128PageFlip. */
+    if(d->page_flip && d->double_buffer && !d->read_only) c->area->driver.pfAllowPageFlip=1;
     c->screen.pSAREA=&c->area->common;c->screen.pDevPriv=&c->device;c->screen.devPrivSize=sizeof(c->device);
     c->screen.pFB=d->framebuffer;c->screen.fbSize=d->framebuffer_bytes;c->screen.fbWidth=d->width;
     c->screen.fbHeight=d->height;c->screen.fbStride=d->color_pitch;c->screen.fbBPP=d->color_bits;
@@ -297,10 +312,23 @@ static int finish(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
     _mesa_Finish();return c->cost.error;
 }
+static int wait_swap(void *opaque) {
+    struct context *c=opaque;
+    return cm_dri_wait_swap(&c->platform,&c->drawable);
+}
+static int swap_interval(void *opaque,int interval) {
+    struct context *c=opaque;
+    /* fx-legacydrm round 5: r128_context.c 348 keys vblank waits on the
+     * screen's IRQ_NR (the kernel's r128_getparam answer). */
+    if(!c || !c->screen_live) return -EINVAL;
+    return cm_dri_swap_interval(&c->platform,&c->drawable,((r128ScreenPtr)c->screen.private)->irq,interval);
+}
 static int swap(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
-    driDriverAPI.SwapBuffers(&c->drawable);return c->cost.error;
+    c->platform.vblank_error=0;
+    driDriverAPI.SwapBuffers(&c->drawable);return c->platform.vblank_error?c->platform.vblank_error:c->cost.error;
 }
+static int flipped(void *opaque) { struct context *c=opaque;return c && c->area->flipped; }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->cost;out->fallback_mask=((r128ContextPtr)c->context.driverPrivate)->Fallback;
 }
@@ -332,4 +360,4 @@ static int share(void *a,void *b) {
 }
 extern int cm_r128_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Rage 128 texture images reach the card by the kernel blit (DRM_R128_TEXTURE), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
-const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0};
+const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0, .swap_interval=swap_interval, .wait_swap=wait_swap, .flipped=flipped};

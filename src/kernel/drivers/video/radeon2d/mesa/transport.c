@@ -35,6 +35,9 @@ struct radeon_mesa_cp {
     /* fx-legacydrm round 3 (lead decision 6): between radeon_mesa_cp_suspend
      * and radeon_mesa_cp_resume; the CP is stopped and submissions wait. */
     int suspended;
+    /* fx-legacydrm round 5: SCRATCH_REG0-3 the CP had reached at the
+     * suspend's idle, written back after the resume's ring init. */
+    uint32_t suspend_scratch[4];
 };
 
 /* fx-legacydrm: the hooks of Linux v4.4 radeon_drv.c's struct drm_driver
@@ -187,6 +190,26 @@ int radeon_mesa_cp_begin(struct radeon_mesa_cp *c)
         e = radeon_cp_init(dev, &init, &c->file);
         c->initialized = !e;
     }
+    if (!e) {
+        /* fx-legacydrm round 5 (platform glue; two upstream gaps contained):
+         * - radeon_do_init_cp runs radeon_test_writeback (radeon_cp.c 1552,
+         *   865-877) after radeon_cp_init_ring_buffer zeroed the ages (1547,
+         *   837-844): SCRATCH_REG1 = LAST_DISPATCH_REG is left 0xdeadbeef
+         *   until the CP writes the first dispatch age, and while it reads
+         *   so radeon_freelist_get takes every pending DMA buffer as done
+         *   (age <= 0xdeadbeef), one the CP may still be reading;
+         * - LAST_SWI_REG (SCRATCH_REG3) keeps what an earlier client or the
+         *   BIOS left, while this client's verifier counts its IRQ_EMIT
+         *   sequence from 0 (radeon_driver_irq_postinstall's swi_emitted).
+         * The asynchronous transport answers the freelist, IRQ_WAIT and
+         * Mesa's BO ages from these registers: all four start at 0, as the
+         * verifier's SAREA and swi_emitted do. */
+        drm_radeon_private_t *dev_priv = dev->dev_private;
+        for (int i = 0; i < 4; i++) {
+            radeon_write_ring_rptr(dev_priv, RADEON_SCRATCHOFF(i), 0);
+            RADEON_WRITE(RADEON_SCRATCH_REG0 + 4 * i, 0);
+        }
+    }
     if (!e && c->port.fault) e = -EFAULT;
     ciuki_radeon_leave();
     if (e) c->broken = 1;
@@ -231,10 +254,116 @@ int radeon_mesa_cp_idle(struct radeon_mesa_cp *c)
     if (!dev_priv) return -ENODEV;
     if (c->suspended) return 0;   /* stopped and idle before the suspend */
     ciuki_radeon_enter(&c->port);
-    int e = radeon_do_wait_for_idle(dev_priv);
+    /* fx-legacydrm round 5: a retained CP still fetches: the CP_IDLE ioctl's
+     * radeon_do_cp_idle (flush, purge, wait-until-idle in the ring, then
+     * the engine's idle). A stopped CP: the engine's idle, as before. */
+    int e = dev_priv->cp_running ? radeon_do_cp_idle(dev_priv) : radeon_do_wait_for_idle(dev_priv);
+    if (!e && c->port.fault) e = -EFAULT;
     ciuki_radeon_leave();
     if (e) c->broken = 1;
     return e;
+}
+
+/* fx-legacydrm round 5 (lead decisions 1 and R4-1; design L.8.1, L.9): the
+ * asynchronous CP. The verifier's staged words and the DMA buffers it aged
+ * reach the running CP; nothing waits for the engine but ring space. The DMA
+ * buffers copied here are the ones the verifier's radeon_freelist_get handed
+ * out after the hardware's LAST_DISPATCH passed their previous age, so the
+ * CP no longer reads them. */
+int radeon_mesa_cp_queue(struct radeon_mesa_cp *c, const uint32_t *words, unsigned n,
+                         const struct radeon_mesa_dma *dma, unsigned ndma)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv || (n && !words) || n > RADEON_MESA_STAGING_BYTES / 4 || ndma > RADEON_MESA_BUFFERS ||
+        (ndma && !dma)) return -EINVAL;
+    if (c->suspended) return -EAGAIN;
+    for (unsigned i = 0; i < ndma; i++) {
+        const struct radeon_mesa_dma *d = &dma[i];
+        if (!d->data || d->offset < RADEON_MESA_BUFFERS_OFFSET || d->bytes > RADEON_MESA_BUFFER_BYTES ||
+            d->offset - RADEON_MESA_BUFFERS_OFFSET > RADEON_MESA_BUFFERS * RADEON_MESA_BUFFER_BYTES - d->bytes)
+            return -EINVAL;
+    }
+    for (unsigned i = 0; i < ndma; i++) memcpy(c->gart + dma[i].offset, dma[i].data, dma[i].bytes);
+    c->io.barrier(c->io.ctx);
+    ciuki_radeon_enter(&c->port);
+    if (!dev_priv->cp_running) radeon_do_cp_start(dev_priv);
+    int e = 0;
+    unsigned chunk = (RADEON_MESA_RING_BYTES / 4) / 4;
+    for (unsigned done = 0; done < n && !e;) {
+        unsigned k = n - done < chunk ? n - done : chunk;
+        /* BEGIN_RING's own test (radeon_drv.h 2071-2076: the request with
+         * its RADEON_RING_ALIGN padding must be below the free space), waited
+         * for here with the original radeon_wait_ring so that BEGIN_RING
+         * never waits: its wait ignores radeon_wait_ring's timeout and would
+         * write over unread commands. */
+        int need = (int)((RADEON_RING_ALIGN - ((dev_priv->ring.tail + k) & (RADEON_RING_ALIGN - 1)) + k) * sizeof(u32));
+        while (!e && dev_priv->ring.space <= need) {
+            COMMIT_RING();
+            if (!radeon_wait_ring(dev_priv, need)) break;
+            if (!c->io.pause || c->io.pause(c->io.ctx)) e = -EBUSY;
+        }
+        if (e) break;
+        RING_LOCALS;
+        BEGIN_RING(k);
+        OUT_RING_TABLE(words + done, k);
+        ADVANCE_RING();
+        COMMIT_RING();
+        done += k;
+    }
+    if (!e && c->port.fault) e = -EFAULT;
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    return e;
+}
+
+int radeon_mesa_cp_release(struct radeon_mesa_cp *c)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv) return -ENODEV;
+    if (c->suspended || !dev_priv->cp_running) return 0;
+    ciuki_radeon_enter(&c->port);
+    int e = radeon_do_cp_idle(dev_priv);
+    if (!e && c->port.fault) e = -EFAULT;
+    /* A CP that did not prove idle keeps running and owns its pages. */
+    if (!e) radeon_do_cp_stop(dev_priv);
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    return e;
+}
+
+int radeon_mesa_cp_ages(struct radeon_mesa_cp *c, uint32_t *scratch)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv || !scratch) return -ENODEV;
+    ciuki_radeon_enter(&c->port);
+    /* GET_SCRATCH for the three ages radeon_cp_init_ring_buffer writes back
+     * (SCRATCH_UMSK 0x7: registers 0-2 only); LAST_SWI_REG by MMIO, as the
+     * original radeon_wait_irq reads it (its writeback slot never updates). */
+    for (int i = 0; i < 3; i++) scratch[i] = GET_SCRATCH(dev_priv, i);
+    scratch[3] = RADEON_READ(RADEON_LAST_SWI_REG);
+    int e = c->port.fault ? -EFAULT : 0;
+    ciuki_radeon_leave();
+    return e;
+}
+
+/* The original IRQ_WAIT handler on the transport's device: radeon_wait_irq
+ * reads the hardware's LAST_SWI_REG and sleeps on the swi_queue the
+ * installed radeon_driver_irq_handler wakes (DRM_WAIT_ON, 3 s: -EBUSY). */
+int radeon_mesa_cp_wait_irq(struct radeon_mesa_cp *c, uint32_t sequence)
+{
+    if (!private(c) || !c->dev.vbl || !c->dev.vbl->irq_enabled) return -EOPNOTSUPP;
+    drm_radeon_irq_wait_t w = {.irq_seq = (int)sequence};
+    ciuki_radeon_enter(&c->port);
+    int e = radeon_irq_wait(&c->dev, &w, &c->file);
+    if (!e && c->port.fault) e = -EFAULT;
+    ciuki_radeon_leave();
+    return e;
+}
+
+int radeon_mesa_cp_running(const struct radeon_mesa_cp *c)
+{
+    const drm_radeon_private_t *dev_priv = c && c->initialized && !c->broken ? c->dev.dev_private : NULL;
+    return dev_priv && dev_priv->cp_running;
 }
 
 int radeon_mesa_cp_submit(struct radeon_mesa_cp *c, const uint32_t *words, unsigned n,
@@ -300,6 +429,9 @@ int radeon_mesa_cp_suspend(struct radeon_mesa_cp *c)
         e = radeon_do_cp_idle(dev_priv);
         if (!e) radeon_do_cp_stop(dev_priv);
     }
+    /* fx-legacydrm round 5: the counters every queued request reached. */
+    for (int i = 0; !e && i < 3; i++) c->suspend_scratch[i] = GET_SCRATCH(dev_priv, i);
+    if (!e) c->suspend_scratch[3] = RADEON_READ(RADEON_LAST_SWI_REG);
     if (!e) {
         /* radeon_suspend: "Disable *all* interrupts" (R100-R300: no
          * R500_DxMODE_INT_MASK). */
@@ -321,6 +453,21 @@ int radeon_mesa_cp_resume(struct radeon_mesa_cp *c)
     RADEON_WRITE(RADEON_GEN_INT_CNTL, dev_priv->irq_enable_reg);
     /* RADEONDRIResume: DRM_RADEON_CP_RESUME. */
     int e = radeon_cp_resume(&c->dev, NULL, &c->file);
+    if (!e) {
+        /* fx-legacydrm round 5 (platform glue): radeon_cp_init_ring_buffer
+         * zeroed LAST_FRAME/DISPATCH/CLEAR together with its SAREA copies
+         * (radeon_cp.c 837-852), and a power loss clears LAST_SWI_REG; here
+         * the SAREA and the buffer ages live in the client's verifier
+         * instance and the client's copy, which the transport's reset does
+         * not reach. Every request had completed at the suspend's idle: the
+         * counters it reached are written back, so the hardware's ages stay
+         * ordered with the verifier's (and Mesa's BO ages with LAST_SWI). */
+        drm_radeon_private_t *dev_priv = c->dev.dev_private;
+        for (int i = 0; i < 4; i++) {
+            radeon_write_ring_rptr(dev_priv, RADEON_SCRATCHOFF(i), c->suspend_scratch[i]);
+            RADEON_WRITE(RADEON_SCRATCH_REG0 + 4 * i, c->suspend_scratch[i]);
+        }
+    }
     if (!e && c->port.fault) e = -EFAULT;
     ciuki_radeon_leave();
     if (e) c->broken = 1;

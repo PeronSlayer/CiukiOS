@@ -144,6 +144,8 @@ def inputs():
     files.append(ROOT / "apps/w32srv/console_protocol.h")
     files.extend(p for p in (ROOT / "sdk/win32/lz32/mspack").iterdir() if p.is_file())
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
+    # fx-testerlogs round 2: hwreport's bundle.c decodes the raw boot status and black-box records.
+    files.extend(ROOT / "src/kernel/include/ciuki" / n for n in ("bootstat.h", "blackbox.h"))
     files.append(ROOT / "src/probes/desktop_v3/controller.h")
     files.append(ROOT / "src/probes/win32_installers/controller.h")
     files.append(ROOT / "src/probes/win32_restart/controller.h")
@@ -319,7 +321,8 @@ def build():
     sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/core.c", "../terminal/admin.c", *term_users, *term_system, *term_settings, "../terminal/providers.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/nettime.c", "../terminal/internet.c", "../terminal/disktools.c", *term_disk, "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
     sources["terminal"] = list(dict.fromkeys(sources["terminal"]))   # the modules may share a source
     sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
-    sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c", "../accessories/acc.c"]
+    sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
+                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c"]  # fx-testerlogs
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]

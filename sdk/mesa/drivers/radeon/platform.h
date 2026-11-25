@@ -15,4 +15,11 @@
  * SDK libc lacks; the adapter supplies the runtime yield (as mga). */
 int cm_radeon_yield(void);
 #define sched_yield cm_radeon_yield
+/* fx-legacydrm round 5 (lead decision R4-1 (b)): Mesa's legacy BO manager
+ * waits for a buffer's age by spinning on the register map's
+ * GUI_SCRATCH_REG3 with usleep(10) (radeon_bo_legacy.c legacy_wait_pending,
+ * 227-242). In Linux the map is the device's MMIO; here it is a RAM copy
+ * (radeon.c), which the adapter's usleep refreshes through the kernel's
+ * CIUKI_DRM_AGES before sleeping. No upstream line changes. */
+#define usleep cm_radeon_usleep
 #endif

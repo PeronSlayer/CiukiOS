@@ -109,7 +109,8 @@ All three releases are GitHub prereleases. Their assets use these prefixes:
 | `ciukios-1.0.0-beta.1-games-` | `disk.zip` | Sources, notices including all twenty original game terms, notes, checksums, variant manifest |
 | `ciukios-1.0.0-beta.1-vm-` | `qemu.zip`, `vmware.zip`, `virtualbox.zip`, `appliance.ova` | Base sources, notices, notes and checksums |
 
-Each prefix has `sources.zip`, `notices.zip`, `NOTES.md` and `SHA256SUMS`.
+Each prefix has `sources.zip`, `notices.zip`, `NOTES.md`, `TESTERS.md` (the tester
+guide, [beta-testers.md](beta-testers.md) at the source commit, byte for byte) and `SHA256SUMS`.
 Each release also uploads its own `RELEASE-NOTES.md` and `SHA256SUMS`, prepared
 under its `base`, `games` or `vm` subdirectory. The shared sources ZIP has
 identical bytes in all three releases; Games adds its original title notices.
@@ -140,6 +141,34 @@ python3 scripts/release_stable.py --version 1.0.0-beta.1 \
   --approved-games-image-sha256 <games-sha256>
 ```
 
+### Candidate dry run without the owner (fx-relbeta)
+
+Omit both `--approved-*` hashes for a candidate dry run. It reads no approval
+from `config/release-policy.json`, takes the candidate hashes from the build
+manifests, runs every audit below and prints the manifest of each artifact
+(final SHA-256 of copied files, members of the ZIP/OVA containers); publication
+stays refused until the owner approves both hashes. See
+[fx-relbeta validation](validation/fx-relbeta.md) for the edition matrix and the
+lead's QEMU checklist.
+
+```bash
+python3 scripts/release_stable.py --version 1.0.0-beta.1 --dry-run \
+  --manifest-out build/codex/relbeta-manifest.json [--with-conversions]
+```
+
+The candidate and approved dry runs also check, at the built commit:
+`config/release-sources.json` (every `third_party/` import and every local
+`build/downloads/` entry is classified; every import compiled into a shipped
+binary has its corresponding source in a verified `\SOURCES` archive and its
+notices installed byte for byte), the private-data scan of installed bytes
+(private keys, the owner's logs, build-host home paths, and the inventory's
+private roots such as `build/rskt` and the Win32 workloads), and the tester
+guide (install steps for every artifact, minimum hardware, Collect logs, and the
+`[REPORT-DESTINATION]` placeholder kept until the owner fills it in). Findings
+are listed together and refuse the run after the manifest is printed.
+`--with-conversions` also converts the VM disks under `build/codex` and records
+their hashes.
+
 Fetch tags before an offline preview. Dry run validates both disks and the CD,
 prints all three release identities and conversion/publication commands, and writes no
 release outputs or network requests. Exact existing tags are refused locally;
@@ -166,6 +195,7 @@ Host verification (one suite at a time):
 ```bash
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_games_edition.py' -v
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_release_stable.py' -v
+nice -n 19 python3 -m unittest discover -s tests/host -p 'test_release_beta.py' -v
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_image_*.py' -v
 ```
 

@@ -15,7 +15,14 @@
  *    memory between the read pointer and the first unwritten header;
  *  - the 2D engine (screen-to-screen blit, rectangle fill with mono 8x8
  *    pattern, host-to-screen 1 bpp expansion through the launch area,
- *    ROP3, clip0/clip1, blit directions) as tdfx_accel.c programs it.
+ *    ROP3, clip0/clip1, blit directions) as tdfx_accel.c programs it;
+ *  - fx-tdfxall: the slave VSA-100 dies of a Voodoo5 board as functions 1-3
+ *    of the master's device (Glide3x h5 minihwc.c:1779-1811 reads their
+ *    configuration as pciGetConfigData(deviceNum | chip << 13); the DDX's
+ *    TDFXFindChips counts the functions on the same bus/device), with the
+ *    SLI/AA configuration registers of tdfxdefs.h:234-381. Configuration
+ *    space only: a slave has no register or memory model, so any slave
+ *    mapping or access is a test failure.
  * The model executes commands on a private video memory so that the tests
  * compare pixels with an independent software reference. It is a test
  * double, never evidence about silicon. */
@@ -67,6 +74,12 @@ struct chip {
     uint32_t r2d[128];           /* 2D registers at 100000h (launch area 80h, pattern 100h) */
     uint32_t dac[512];
     uint32_t config[64];
+    /* fx-tdfxall: slave dies (die_config[1..3]; function 0 is config[]),
+     * die_mask bit n = function n answers; alias_functions: a single-function
+     * device that answers every function number with function 0. */
+    uint32_t die_config[4][64];
+    unsigned die_mask, die_reads;
+    bool alias_functions;
     /* VGA */
     uint8_t misc, sr_index, sr[256], cr_index, cr[256], gr_index, gr[256], ar_index, ar[32];
     bool ar_data;
@@ -556,6 +569,26 @@ __attribute__((unused)) static void chip_init(struct chip *c, uint16_t device, u
     c->sr[0] = 3; c->sr[1] = 0x01; c->sr[2] = 0x0f; c->sr[4] = 0x0e;
     for (unsigned i = 0; i < 512; i++) c->dac[i] = (uint32_t)(i * 0x010203u) & 0xffffff;
     for (unsigned i = 0; i < 768; i++) c->pal[i] = (uint8_t)(i & 63);
+}
+/* fx-tdfxall: configuration dword of function fn of the board. */
+__attribute__((unused)) static uint32_t chip_function_config(struct chip *c, unsigned fn, unsigned offset)
+{
+    if (offset > 252 || (offset & 3)) { CHIP_BAD(c, "config offset %x", offset); return UINT32_MAX; }
+    if (!fn || c->alias_functions) return c->config[offset / 4];
+    if (fn > 7 || !(c->die_mask & (1u << fn))) return UINT32_MAX; /* master abort */
+    c->die_reads++;
+    return c->die_config[fn][offset / 4];
+}
+/* A slave die as a powered-up Voodoo5 board presents it: same identity as
+ * the master, its own BAR window, no snooping, SLI or AA enabled. */
+__attribute__((unused)) static void chip_add_die(struct chip *c, unsigned fn)
+{
+    memcpy(c->die_config[fn], c->config, sizeof(c->config));
+    c->die_config[fn][4] = CHIP_BAR0 + 0x2000000u * fn;
+    c->die_config[fn][5] = (CHIP_BAR1 + 0x4000000u * fn) | 8u;
+    c->die_config[fn][16] = 0;
+    c->die_config[fn][32] = c->die_config[fn][35] = c->die_config[fn][37] = 0;
+    c->die_mask |= 1u << fn;
 }
 __attribute__((unused)) static void chip_firmware_mode(struct chip *c, unsigned width, unsigned height, unsigned bpp, unsigned pitch)
 {

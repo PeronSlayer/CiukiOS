@@ -549,6 +549,12 @@ static BOOL window_at_zero;
  * (DESK_V3_WINDOW_AT with the WARP's token, before its RESULT; protocol.h), chosen as a DESK_V3_WINDOW_AT
  * answer is; warp_answers counts them. */
 static UINT warp_answers;
+/* fx-wormsmouse round 7: window_at_order, when its count is set, is the desktop's stacking at the asked point,
+ * top first (handles of this process's and other processes' windows); the answer is its first entry, or the
+ * entry below the request's optional third word (protocol.h: a window passed over), 0 past the last one.
+ * window_at_below counts the requests that carried one; window_at_last_below is the last request's word. */
+static uint32_t window_at_order[8], window_at_last_below;
+static UINT window_at_order_count, window_at_below;
 static UINT desk_stall_op, desk_stalled;
 static BOOL desk_stalling;
 static struct ciuki_message desk_stalled_msgs[16];
@@ -720,10 +726,17 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   return r;
 }
 /* The desktop's DESK_V3_WINDOW_AT answer (token TOKEN) for screen point X,Y. */
-static struct ciuki_message fixture_window_at(DWORD token, int32_t x, int32_t y) {
+static struct ciuki_message fixture_window_at(DWORD token, int32_t x, int32_t y, uint32_t below) {
   struct u32_window *top = u32_pointer_top((POINT){x, y});
   uint32_t hwnd = window_at_by_point ? window_at_by_point(x, y)
                   : window_at_fixture ? window_at_fixture : window_at_zero || !top ? 0u : U32_PTR(top->handle);
+  if (window_at_order_count) { /* fx-wormsmouse round 7 */
+    UINT k = 0;
+    while (below && k < window_at_order_count && window_at_order[k] != below)
+      k++;
+    k = k < window_at_order_count ? k + (below ? 1u : 0u) : 0u; /* a window not in the stacking: from the top */
+    hwnd = k < window_at_order_count ? window_at_order[k] : 0u;
+  }
   struct ciuki_message answer;
   desk_v3_message(&answer, DESK_V3_WINDOW_AT, 12, token, 0, 0);
   desk_put32(answer.data + 16, hwnd);
@@ -909,14 +922,17 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         POINT o=u32_origin(target);
         CHECK(in_tail-in_head<256);
         incoming[in_tail++%256]=fixture_window_at(desk_get32(sent->data+4),o.x+(int32_t)desk_get32(sent->data+16),
-                                                  o.y+(int32_t)desk_get32(sent->data+20));
+                                                  o.y+(int32_t)desk_get32(sent->data+20),0);
         warp_answers++;
       }
     }
     if (sent->data[1]==DESK_V3_WINDOW_AT) {
       window_at_requests++;
+      CHECK(sent->length==DESK_V3_HEADER+8 || sent->length==DESK_V3_HEADER+12);   /* protocol.h; round 7: 12 */
+      window_at_last_below=sent->length==DESK_V3_HEADER+12 ? desk_get32(sent->data+24) : 0;
+      if (window_at_last_below) window_at_below++;
       struct ciuki_message answer=fixture_window_at(desk_get32(sent->data+4),(int32_t)desk_get32(sent->data+16),
-                                                    (int32_t)desk_get32(sent->data+20));
+                                                    (int32_t)desk_get32(sent->data+20),window_at_last_below);
       if (window_at_hold) {   /* fx-wormsmouse round 4: answered later (window_at_release) */
         window_at_hold--;
         CHECK(window_at_held+2<=8);
@@ -8551,6 +8567,7 @@ static void run(void) {
   test_wormsmouse_round4(); /* fx-wormsmouse round 4 */
   test_wormsmouse_round5(); /* fx-wormsmouse round 5 */
   test_wormsmouse_round6(); /* fx-wormsmouse round 6 */
+  test_wormsmouse_round7(); /* fx-wormsmouse round 7 */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

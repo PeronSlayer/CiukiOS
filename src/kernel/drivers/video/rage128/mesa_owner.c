@@ -65,6 +65,27 @@ static int ages(void *ctx,uint32_t frame,uint32_t outstanding,uint32_t *hw_frame
 static bool asynchronous(const struct r128_mesa_owner *o) {
     return o->transport.buffer && o->transport.queue && o->transport.ages;
 }
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): the only registers a flip
+ * client's module reaches by MMIO, r128_do_init_pageflip/cleanup_pageflip's
+ * CRTC_OFFSET and CRTC_OFFSET_CNTL (Linux v6.1.100 r128_drv.h 226-228).
+ * Every other access of the verifier answers 0 / is refused, as before.
+ * Allowed after a quarantine too (generation still current), so a failed
+ * client's close can still give the console its scanout back. */
+#define R128_FLIP_CRTC_OFFSET 0x0224u
+#define R128_FLIP_CRTC_OFFSET_CNTL 0x0228u
+static bool crtc_access(const struct client *c,unsigned reg) {
+    const struct r128_mesa_owner *o=c->owner;
+    return c->config.flip && (reg==R128_FLIP_CRTC_OFFSET || reg==R128_FLIP_CRTC_OFFSET_CNTL) &&
+        o->transport.read && o->transport.write && o->generation==c->service->generation;
+}
+static uint32_t crtc_read(void *ctx,unsigned reg) {
+    struct client *c=ctx;
+    return crtc_access(c,reg)?c->owner->transport.read(c->owner->transport.ctx,reg):0;
+}
+static int crtc_write(void *ctx,unsigned reg,uint32_t value) {
+    struct client *c=ctx;
+    return crtc_access(c,reg)?c->owner->transport.write(c->owner->transport.ctx,reg,value):-EACCES;
+}
 /* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
  * engine is one presenter 3D section of the owner. A refused section touched
  * nothing and is returned as is, without quarantine; errors inside it keep
@@ -96,10 +117,17 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .heap_first=config.heap_first,.heap_bytes=config.heap_bytes,.front=config.front,.back=config.back,.depth=config.depth,
         .color_pitch=config.color_pitch,.depth_pitch=config.depth_pitch,.texture=config.texture,.texture_bytes=config.texture_bytes,
         .aperture_pitch=8192};
+    /* fx-legacydrm round 5 (L.10): a full-screen lease OPEN (drm.c
+     * flip_lease) whose planes the CRTC can scan out flips; QUERY never. */
+    if(a->kind==CIUKI_DRM_OPEN && s->flip_lease && o->flip_layout && o->transport.read && o->transport.write &&
+       !o->flip_layout(o->transport.ctx,&config)) {
+        config.flip=1;i->flags=CIUKI_DRM_INFO_PAGE_FLIP;
+    }
     if(a->kind==CIUKI_DRM_QUERY) { *out=NULL;return 0; }
     struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));if(!c) return -ENOMEM;
     *c=(struct client){.service=s,.owner=o,.config=config};
     struct r128_mesa_host h={.ctx=c,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,
+        .read=config.flip?crtc_read:NULL,.write=config.flip?crtc_write:NULL,
         .dma_address=o->transport.dma_address,.memory=o->transport.memory?memory:NULL,
         .buffer=asynchronous(o)?buffer:NULL,.queue=asynchronous(o)?queue:NULL,.ages=asynchronous(o)?ages:NULL};
     c->verifier=r128_mesa_create(&h,&config);
@@ -117,6 +145,13 @@ static int close_device(void *ctx) {
     if(c->service->busy || c->service->queued) return -EBUSY;
     int e=section(c->owner);if(e) return e;
     e=idle(c);
+    /* fx-legacydrm round 5 (L.10, F4): the module's page-flip cleanup (the
+     * console's scanout back, proven idle) before the guards, the release
+     * and the heap's return; also after a failed idle, so the console's
+     * registers are written back at least (the error stands and keeps
+     * everything: quarantine, heap retained). */
+    int flipped=r128_mesa_flip_cleanup(c->verifier);
+    if(!e) e=flipped;
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
     /* fx-legacydrm round 4 (A2): the retained CCE given back before the
      * section is left (not parked) and the client freed. */
@@ -153,7 +188,11 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     unsection(c->owner);return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;int e=section(c->owner);if(e) return e;
+    struct client *c=ctx;
+    /* fx-legacydrm round 5 (L.10): a client that flipped shows its frames
+     * by flipping (abi.h CIUKI_DRM_INFO_PAGE_FLIP); nothing is touched. */
+    if(r128_mesa_flipping(c->verifier)) return -EINVAL;
+    int e=section(c->owner);if(e) return e;
     e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
     if(!e && c->owner->scanout) {
@@ -188,4 +227,4 @@ static int poll(void *ctx) {
     return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
 }
 const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,
-    control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank};
+    control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

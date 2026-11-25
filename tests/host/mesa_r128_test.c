@@ -6,6 +6,7 @@
 #include "ciuki_mesa.h"
 #include "mesa_r128_mock.h"
 #include "src/kernel/include/ciuki/abi.h" /* ciuki_drm_wait_vblank (fx-legacydrm round 3) */
+#include "mesa_swap_control.inc"
 static void triangle(void) {
     glBegin(GL_TRIANGLES);glColor4f(1,.5f,.25f,.5f);
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);glVertex3f(-.5f,-.5f,0);
@@ -144,6 +145,12 @@ static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w) {
     if((uint32_t)(want-vbl_count)-1u<(1u<<23)) { vbl_sleeps++;vbl_count=want; }
     w->type&=~1u;w->sequence=vbl_count;w->tval_sec=vbl_count/60u;w->tval_usec=vbl_count%60u*16666u;return 0;
 }
+/* fx-legacydrm round 5: the fx-cxwglswap oracle on the same hook, after
+ * the replay's own counter. */
+static int oracle_mode;
+static int replay_vblank(void *opaque,struct ciuki_drm_wait_vblank *w) {
+    return oracle_mode?test_vblank(opaque,w):wait_vblank(opaque,w);
+}
 /* Mesa r128 asks GETPARAM IRQ_NR at screen creation (r128_screen.c 118-131)
  * and selects its vblank flags from it (r128_context.c 348-350): with the
  * kernel's answer it leaves VBLANK_FLAG_NO_IRQ and follows vblank_mode,
@@ -158,9 +165,10 @@ static void irq_replay(uint32_t irq) {
     struct cm_display d={.driver=6,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
         .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
         .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
-        .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control,.wait_vblank=irq?wait_vblank:NULL};
+        .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control,.wait_vblank=irq?replay_vblank:test_vblank};
     struct cm_context *c=cm_create(&d,NULL);assert(c);
     glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    unsigned oracle_calls=vblank_calls;
     for(unsigned i=0;i<3;i++) { glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();assert(!cm_finish(c) && !cm_swap(c)); }
     assert(glGetError()==GL_NO_ERROR && m.swaps==3 && m.draws>=3);
     printf("Mesa r128 IRQ_NR %u: GETPARAM x%u answered %u, %u vblank queries, %u sleeps\n",irq,m.getparams,m.irq_answer,
@@ -169,7 +177,11 @@ static void irq_replay(uint32_t irq) {
      * The CiukiOS drawable has swap_interval 0 (no DRI swap-interval API;
      * WGL_EXT_swap_control is another lane), so r128MakeCurrent skips
      * driDrawableInitVBlank and no swap queries or sleeps. */
-    assert(m.getparams==1 && m.irq_answer==irq && !vbl_sleeps && !vbl_queries);
+    assert(m.getparams==1 && m.irq_answer==irq && !vbl_sleeps && !vbl_queries && vblank_calls==oracle_calls);
+    /* fx-legacydrm round 5 + fx-cxwglswap: swap control exists only with
+     * the kernel's interrupt (IRQ_NR != 0), on the one wait hook. */
+    if(irq) { oracle_mode=1;test_mesa_swap_control(c);test_mesa_swap_timeout(c);oracle_mode=0; }
+    else test_mesa_no_swap_control(c,1);
     cm_destroy(c);r128_mesa_destroy(m.drm);assert(!m.allocations);free(m.saved);free(fb);
 }
 /* fx-legacydrm round 4 (L.8.2): the asynchronous transport under real Mesa.
@@ -259,6 +271,82 @@ static void async_replay(void) {
     glDeleteTextures(1,&texture);cm_destroy(c);r128_mesa_destroy(m->drm);assert(!m->allocations);
     free(m->saved);free(pixels);free(fb);
 }
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): page flip under real Mesa.
+ * A full-screen lease's client (cm_display.page_flip, the kernel's
+ * CIUKI_DRM_INFO_PAGE_FLIP) advertises pfAllowPageFlip as R128EnablePageFlip
+ * does; Mesa's r128SwapBuffers then calls r128PageFlip, whose DRM_R128_FLIP
+ * runs the original r128_cce_flip: r128_do_init_pageflip at the first one
+ * (CRTC_OFFSET/CNTL saved by MMIO, the client's front shown, the flip
+ * latch on), then r128_cce_dispatch_flip (WAIT_UNTIL_PAGE_FLIPPED,
+ * CRTC_OFFSET of the other plane) per frame. Mesa draws and clears into the
+ * plane not shown (driFlipRenderbuffers on the SAREA's pfCurrentPage;
+ * r128_cce_dispatch_clear's page swap). No PRESENT; the close's cleanup gives
+ * the console its saved scanout back. */
+static void flip_replay(unsigned frames) {
+    struct mock m={.config=layout(),.dma_gpu=R128_CCE_VERTEX_GPU,.flip_allowed=1};
+    m.config.flip=1;
+    m.registers[0x224/4]=0;m.registers[0x228/4]=0x00000200u;   /* the console's scanout, a CNTL bit to keep */
+    struct r128_mesa_host h={.ctx=&m,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=m.dma_gpu,
+        .read=crtc_read,.write=crtc_write};
+    m.drm=r128_mesa_create(&h,&m.config);assert(m.drm);
+    unsigned char *fb=calloc(1,0x1000000);assert(fb);
+    struct cm_display d={.driver=6,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
+        .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
+        .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control,.page_flip=1};
+    struct cm_context *c=cm_create(&d,NULL);assert(c && !cm_flipped(c));
+    glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    for(unsigned f=0;f<frames;f++) {
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();
+        assert(!cm_swap(c) && glGetError()==GL_NO_ERROR);
+        /* page f+1 is shown: the back plane after odd flips, the front after even */
+        assert(m.registers[0x224/4]==((f&1u)?m.config.front:m.config.back));
+        assert(m.flips_seen==f+1 && cm_flipped(c));
+    }
+    assert(!cm_finish(c));
+    struct cm_cost cost;cm_get_cost(c,&cost);
+    assert(!cost.error && !cost.software_spans && !m.swaps && m.draws>=frames && m.clears>=frames);
+    /* r128_do_init_pageflip ran once: two MMIO reads, two writes (the front
+     * shown, CNTL with R128_CRTC_OFFSET_FLIP_CNTL added to what it read). */
+    assert(m.crtc_reads==2 && m.crtc_writes==2 && m.registers[0x228/4]==(0x00000200u|(1u<<16)));
+    /* Mesa drew into both planes, never the shown one (decode asserts it). */
+    assert(m.shown_draws[0] && (frames<2 || m.shown_draws[1]));
+    /* A flipping client presents by flipping only: PRESENT is refused
+     * before anything is staged. */
+    unsigned submits=m.submits;
+    assert(r128_mesa_flipping(m.drm) && r128_mesa_present(m.drm,0,2560)==-22 && m.submits==submits);
+    /* Hostile SAREA page words and a FLIP from a client not laid out for it. */
+    struct cm_r128_wire w={.version=CM_R128_WIRE_VERSION};uint32_t fr=0,di=0;
+    w.state.pfAllowPageFlip=2;assert(r128_mesa_control(m.drm,DRM_R128_FLIP,&w,sizeof(w),&fr,&di)==-22);
+    w.state.pfAllowPageFlip=1;w.state.pfCurrentPage=2;assert(r128_mesa_control(m.drm,DRM_R128_FLIP,&w,sizeof(w),&fr,&di)==-22);
+    w.state.pfCurrentPage=1;w.argument[0]=1;assert(r128_mesa_control(m.drm,DRM_R128_FLIP,&w,sizeof(w),&fr,&di)==-22);
+    assert(m.submits==submits);
+    /* The close's cleanup: the original r128_do_cleanup_pageflip (saved
+     * registers by MMIO, page 0 by the ring when page 1 is shown), idle, then
+     * the saved console scanout again (page 0 is the client's front here). */
+    unsigned flips=m.flips_seen;
+    m.stuck=1;assert(r128_mesa_flip_cleanup(m.drm)==-5);m.stuck=0;   /* not idle: the error stands... */
+    assert(m.registers[0x224/4]==0 && m.registers[0x228/4]==0x00000200u);   /* ...the console's registers written anyway */
+    assert(r128_mesa_flipping(m.drm));
+    assert(!r128_mesa_flip_cleanup(m.drm) && !r128_mesa_flipping(m.drm));   /* the retry completes */
+    assert(m.registers[0x224/4]==0 && m.registers[0x228/4]==0x00000200u);
+    assert(m.flips_seen==flips+(frames&1u));   /* the ring's own page-0 flip only when page 1 was shown */
+    submits=m.submits;assert(!r128_mesa_flip_cleanup(m.drm) && m.submits==submits);
+    printf("Mesa r128 page flip (%u frames): %u DRM_R128_FLIP, %u+%u draws into the hidden page, no swap blit, PRESENT refused, "
+           "console scanout restored PASS\n",frames,frames,m.shown_draws[0],m.shown_draws[1]);
+    cm_destroy(c);r128_mesa_destroy(m.drm);assert(!m.allocations);free(m.saved);free(fb);
+    /* A verifier not laid out for flipping refuses FLIP before anything is
+     * staged, and has no register access at all. */
+    struct mock n={.config=layout(),.dma_gpu=R128_CCE_VERTEX_GPU};
+    struct r128_mesa_host hn={.ctx=&n,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=n.dma_gpu};
+    n.drm=r128_mesa_create(&hn,&n.config);assert(n.drm);
+    struct cm_r128_wire v={.version=CM_R128_WIRE_VERSION};
+    assert(r128_mesa_control(n.drm,DRM_R128_FLIP,&v,sizeof(v),&fr,&di)==-95 && !n.submits && !r128_mesa_flipping(n.drm));
+    v.state.pfAllowPageFlip=1;assert(r128_mesa_control(n.drm,DRM_R128_CCE_IDLE,&v,sizeof(v),&fr,&di)==-22);
+    assert(!r128_mesa_flip_cleanup(n.drm));
+    struct r128_mesa_config bad=layout();bad.flip=2;assert(!r128_mesa_create(&hn,&bad));
+    r128_mesa_destroy(n.drm);assert(!n.allocations);
+}
 int main(void) {
     attachment_transfers();
     getparam_and_present();
@@ -270,6 +358,11 @@ int main(void) {
         .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
         .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
         .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control};
+    test_vblank_bridge();
+    struct cm_context *unsupported=cm_create(&d,NULL);assert(unsupported);
+    assert(!cm_swap_control(unsupported) && cm_set_swap_interval(unsupported,1)==-95);
+    cm_destroy(unsupported);
+    d.wait_vblank=test_vblank;
     struct cm_context *c=cm_create(&d,NULL);assert(c);
     glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
     GLuint textures[2];glGenTextures(2,textures);
@@ -315,9 +408,13 @@ int main(void) {
     cm_get_cost(c,&cost);assert(!cost.software_spans && !cost.fallback_mask && !cost.error);
     assert(glGetError()==GL_NO_ERROR);
     printf("Mesa r128 share group: partner heap retired, shared texture uploaded again by survivor PASS\n");
-    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);
+    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);
+    /* fx-legacydrm round 5: this screen's IRQ_NR is 0 (no interrupt
+     * installed): the wait hook alone gives no swap control. */
+    test_mesa_no_swap_control(c,1);cm_destroy(c);
     irq_replay(10);irq_replay(0);
     async_replay();
+    flip_replay(5);flip_replay(4);   /* fx-legacydrm round 5: the cleanup from page 1 and from page 0 */
     {
         /* fx-legacydrm round 3: a capability context (read_only, no DRM
          * client) gets the no-interrupt answer locally; r128CreateScreen

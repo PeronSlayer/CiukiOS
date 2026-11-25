@@ -79,7 +79,9 @@ struct accel_ops {
     /* fx-hlplay round 5, required with flip: the panic path's display start
      * reset to row 0 (core/console.c console_reclaim). Interrupts are off and
      * no lock is taken: register writes only, no engine wait, no allocation,
-     * whatever request the panic interrupted. */
+     * whatever request the panic interrupted. fx-legacydrm round 5: also
+     * without flip, for a family whose DRI1 module page-flips a Mesa client
+     * (fbdev_panic_scanout_home calls it whenever it is set). */
     void (*panic_home)(void *);
     /* fx-deskaccel round 6, optional, presenter held: the running CRTC's
      * vertical total, vertical sync start and displayed lines, read from the
@@ -99,8 +101,19 @@ struct accel_ops {
      * the driver; NULL when the rows are not CPU-reachable write-combined (no
      * lease, 3D owner, MTRR WC refused). fbdev writes them only after the
      * engine's queued work completed (sync, cpu_ready), as EXA's exaWaitSync
-     * before a CPU access, and drains the WC buffers afterwards. Last member. */
+     * before a CPU access, and drains the WC buffers afterwards. */
     uint8_t *(*offscreen_cpu)(void *, uint32_t *first, uint32_t *end, uint32_t *pitch);
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2),
+     * optional, presenter held by fbdev's power transaction (no 2D request,
+     * no 3D section runs): a power cycle with the mode, the framebuffer and
+     * its generation kept, instead of stop/start. resume false: the engine
+     * idle, the family's Mesa client kept (its DRI1 module's own suspend: the
+     * DDX's LeaveVT CP/CCE stop); resume true, after the firmware restored
+     * the same mode: the 2D state the engine programs at activation again,
+     * the cursor hidden for the desktop to set again, then the module's
+     * resume. -EBUSY when the client cannot be kept (the classic stop path
+     * then decides). Last member. */
+    int (*power)(void *, bool resume);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

@@ -2780,6 +2780,11 @@ refuses PAP, "Require encrypted password"), and after each call hangs up
 is connected the state stays DIALING ("Monitoring"). Administrators only.
 DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
 User") and keeps the server answering.
+fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+PPP Network phase (Terminate-Request, Disconnect User).
 
 ```c
 #define CIUKI_DUN_ANSWER 128u
@@ -10629,7 +10634,32 @@ its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping.
 ```c
 uint32_t agp_texture;
     uint32_t agp_texture_bytes;
+```
+
+fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10):
+CIUKI_DRM_INFO_* bits. QUERY and OPEN also take the
+CIUKI_DRM_INFO_V1_BYTES record of earlier SDKs (the members above
+only); such a caller gets the same layout and no flag.
+
+```c
+uint32_t flags;
 };
+
+#define CIUKI_DRM_INFO_V1_BYTES 80u
+```
+
+fx-legacydrm round 5: an OPEN through the present lease (not a window
+drawable, not the desktop's token) whose client is the leased mode's
+size and pixel format, on a DRI1 family whose module flips: its front and
+back planes are laid out as scanouts (the mode's pitch, the CRTC's offset
+alignment) and the module's page flip is admitted (Linux r128_cce_flip:
+the client's back plane becomes the CRTC scanout, the module's ring
+programs CRTC_OFFSET). A client that flipped presents only by flipping
+(PRESENT is refused); its close restores the console's scanout before its
+heap is freed.
+
+```c
+#define CIUKI_DRM_INFO_PAGE_FLIP 1u
 ```
 
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count
@@ -10699,6 +10729,28 @@ struct ciuki_drm_wait_vblank {
     uint32_t sequence;
     uint32_t tval_sec;
     uint32_t tval_usec;
+};
+```
+
+fx-legacydrm round 5 (lead decision R4-1 (b)): the family's completion
+ages, pointer-free. address/bytes name one ciuki_drm_ages, which the
+kernel fills and copies back (_IOR; the caller's bytes are not read).
+A DRI1 client reads these values from the device's registers directly in
+Linux (Mesa 7.11.2 radeon_bo_legacy.c legacy_get_current_age: MMIO
+GUI_SCRATCH_REG3; r128WaitForFrameCompletion: LAST_FRAME_REG); a CiukiOS
+client has no register mapping and refreshes its copy with this control
+while it waits. count: the ages filled, in the family's order (Radeon
+R100/R200: 4, SCRATCH_REG0-3 = LAST_FRAME, LAST_DISPATCH, LAST_CLEAR,
+LAST_SWI, as GET_SCRATCH reads them); unused entries 0. It never waits
+and never enters the engine's 3D section. EOPNOTSUPP for a family without
+ages.
+
+```c
+#define CIUKI_DRM_AGES 13u
+#define CIUKI_DRM_AGES_MAX 7u
+struct ciuki_drm_ages {
+    uint32_t count;
+    uint32_t age[CIUKI_DRM_AGES_MAX];
 };
 
 #define CIUKI_R3D_D16 1u
@@ -12179,6 +12231,12 @@ token, before the RESULT (0) of an accepted DESK_V3_WARP: the window at the
 pointer's new position, found in the turn that applies the warp. USER
 queues the warp's WM_MOUSEMOVE for that window, as Wine's set_cursor
 request moves the cursor and picks the receiver in one operation.
+fx-wormsmouse round 7: the request may carry 12 bytes: x, y and the HWND of
+a window USER passed over at the point (disabled, HTTRANSPARENT, nothing of
+its tree there); the answer is then the topmost window holding the point
+below that one in the desktop's order (the shell's areas still answer 0), as
+Wine 10.0 window_from_point walks the server's ordered list of the windows
+at the point. A window the desktop does not know (gone): from the top.
 
 ```c
 #define DESK_V3_WINDOW_AT 132u

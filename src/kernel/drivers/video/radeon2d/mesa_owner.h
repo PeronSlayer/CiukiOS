@@ -42,6 +42,21 @@ struct radeon_mesa_owner {
      * the module's interrupt path, not to the 2D state mesalock restores). */
     uint32_t irq;
     int (*wait_vblank)(void *, struct dri1_wait_vblank *);
+    /* fx-legacydrm round 5 (design L.8.1, L.9), optional: with the
+     * transport's queue/ages, the retained CP. enter resumes a parked claim;
+     * leave parks it while the CP runs the client's queued work; poll (the
+     * display worker's drm_driver.poll) releases a parked claim after the
+     * hold or for a pending mode change; release in close and power. */
+    int (*poll)(void *);
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10), optional,
+     * both or neither: flip_layout answers 0 when the CRTC can scan out c's
+     * front and back planes in the current mode (generation, size, format,
+     * pitch; CRTC2 off or absent, since radeon_cp_dispatch_flip moves both
+     * CRTCs) and fills c's crtc_offset_cntl/crtc2_offset_cntl with the
+     * registers' values; scanout_home writes the console's scanout back
+     * (CRTC_OFFSET 0 and CRTC_OFFSET_CNTL as qualified, CRTC2's as read). */
+    int (*flip_layout)(void *, struct radeon_mesa_config *);
+    int (*scanout_home)(void *);
 };
 extern const struct drm_driver radeon_mesa_drm_driver;
 int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));

@@ -974,20 +974,27 @@ static void test_wormsmouse_round6(void) {
   wmo_pump();
   CHECK(u32_foreground == front);
   g_ticks += 300;
-  window_at_fixture = U32_PTR(dis);
+  /* Round 7: the desktop's order at the point, D (or T), Under, the other
+   * process's window; USER asks below the window it passed over. */
+  window_at_order[0] = U32_PTR(dis);
+  window_at_order[1] = U32_PTR(under);
+  window_at_order[2] = U32_PTR(other);
+  window_at_order_count = 3;
+  asked = window_at_requests;
   at = WindowFromPoint((POINT){120, 120});
   if (at != under)
     printf("fx-wormsmouse round 6: the desktop names this process's disabled window: %s\n",
            at == dis ? "the disabled window" : "?");
-  CHECK(at == under);
+  CHECK(at == under && window_at_requests == asked + 2);
   g_ticks += 300;
-  window_at_fixture = U32_PTR(tra);
+  window_at_order[0] = U32_PTR(tra);
+  asked = window_at_requests;
   at = WindowFromPoint((POINT){200, 130});
-  window_at_fixture = 0;
+  window_at_order_count = 0;
   if (at != under)
     printf("fx-wormsmouse round 6: the desktop names this process's HTTRANSPARENT window: %s\n",
            at == tra ? "the transparent window" : "?");
-  CHECK(at == under);
+  CHECK(at == under && window_at_requests == asked + 2);
   CHECK(DestroyWindow(tra) && DestroyWindow(dis));
   wmo_pump();
   puts("PASS fx-wormsmouse round 6 USER: a window of this process the desktop names is checked as the local search "
@@ -1064,6 +1071,186 @@ static void test_wormsmouse_round6(void) {
   window_at_fixture = 0;
   xp_free(other);
   CHECK(DestroyWindow(front) && DestroyWindow(under));
+  discard();
+  CHECK(UnregisterClassA(tc.lpszClassName, 0));
+  CHECK(UnregisterClassA(c.lpszClassName, 0));
+  display_override[0] = saved_override[0];
+  display_override[1] = saved_override[1];
+  display_override[2] = saved_override[2];
+}
+
+/* fx-wormsmouse round 7 (fourth closure review, build/codex/review-wormsmouse-5.md): WindowFromPoint follows the
+ * desktop's order. The fixture's desktop answers from window_at_order (user32_test.c fixture_window_at). */
+/* N WindowFromPoint calls at P: w32srv requests, desktop questions (of them, BELOWS carried a window passed over),
+ * host microseconds per call. */
+static void wmo7_cost(const char *what, POINT p, HWND expect, UINT *rpcs, UINT *questions, UINT *belows) {
+  enum { N = 2000 };
+  UINT r0 = u32_directory_rpcs, q0 = window_at_requests, b0 = window_at_below;
+  UINT history = outgoing_count; /* the fixture's sent-message log (4096) is a test record, not the channel */
+  double t0 = wmo6_now_us();
+  for (UINT k = 0; k < N; k++) {
+    CHECK(WindowFromPoint(p) == expect);
+    outgoing_count = history;
+  }
+  double us = (wmo6_now_us() - t0) / N;
+  *rpcs = u32_directory_rpcs - r0;
+  *questions = window_at_requests - q0;
+  *belows = window_at_below - b0;
+  printf("TRACE fx-wormsmouse round 7 cost: WindowFromPoint %s: %u calls, %u w32srv requests, %u desktop questions "
+         "(%u below a window passed over), %.2f us per call (host)\n",
+         what, (unsigned)N, *rpcs, *questions, *belows, us);
+  fflush(stdout);
+}
+static void wmo7_order(UINT n, const HWND *h) {
+  for (UINT k = 0; k < n; k++)
+    window_at_order[k] = U32_PTR(h[k]);
+  window_at_order_count = n;
+}
+static const char *wmo7_name(HWND h, const HWND *known, const char *const *names, UINT n) {
+  for (UINT k = 0; k < n; k++)
+    if (h == known[k])
+      return names[k];
+  return h ? "?" : "NULL";
+}
+
+static void test_wormsmouse_round7(void) {
+  UINT saved_override[3] = {display_override[0], display_override[1], display_override[2]};
+  display_override[0] = 640;
+  display_override[1] = 480;
+  display_override[2] = 8;
+  discard();
+  WNDCLASSA c = {0};
+  c.lpfnWndProc = wmo_worms2_proc;
+  c.lpszClassName = "fx-wormsmouse round 7";
+  CHECK(RegisterClassA(&c));
+  WNDCLASSA tc = {0};
+  tc.lpfnWndProc = wmo6_transparent_proc;
+  tc.lpszClassName = "fx-wormsmouse round 7 transparent";
+  CHECK(RegisterClassA(&tc));
+
+  /* 1. The review's A/B scenario. A and B overlap; B was created later, so
+   * USER stacks it above A. The user clicks an exposed part of A: the
+   * desktop raises A (apps/desktop/input.c desk_focus) and USER activates
+   * it without restacking (u32_pointer_top still answers B at the
+   * overlap). Another process's window lies behind both. At the overlap
+   * the desktop names A: WindowFromPoint answers A's child there, or A.
+   * Before (round 6): the local search restarted from USER's top and
+   * answered B. */
+  HWND a = CreateWindowExA(0, c.lpszClassName, "A", WS_POPUP | WS_VISIBLE, 0, 0, 300, 200, 0, 0, 0, 0);
+  HWND b = CreateWindowExA(0, c.lpszClassName, "B", WS_POPUP | WS_VISIBLE, 200, 100, 300, 200, 0, 0, 0, 0);
+  CHECK(a && b);
+  HWND child = CreateWindowExA(0, c.lpszClassName, "A's child", WS_CHILD | WS_VISIBLE, 210, 110, 60, 60, a, 0, 0, 0);
+  CHECK(child);
+  ValidateRect(a, 0);
+  ValidateRect(b, 0);
+  ValidateRect(child, 0);
+  UINT gain[2] = {1, 1};
+  event(u32_window(a), DESK_V3_ACTIVATE, gain, 2);
+  u32_pump();
+  wmo_pump();
+  CHECK(u32_foreground == a && !u32_capture && !u32_display_leased());
+  POINT po = {230, 130}, pe = {280, 180};
+  struct u32_window *user_top = u32_pointer_top(po);
+  CHECK(user_top && user_top->handle == b); /* USER's own order: B above A */
+  RECT behind_r = {150, 50, 450, 350};
+  HWND behind = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, behind_r, behind_r, 50, 0, 0, "Behind");
+  const HWND names_h[] = {a, b, child, behind};
+  const char *const names[] = {"A", "B", "A's child", "the other process's window"};
+  wmo7_order(3, (const HWND[]){a, behind, b});
+  UINT asked = window_at_requests, belows = window_at_below;
+  HWND at = WindowFromPoint(po);
+  HWND at2 = WindowFromPoint(pe);
+  if (at != child || at2 != a)
+    printf("fx-wormsmouse round 7: the desktop names A over B at the overlap: %s over A's child, %s over A (%u desktop "
+           "questions)\n",
+           wmo7_name(at, names_h, names, 4), wmo7_name(at2, names_h, names, 4), window_at_requests - asked);
+  CHECK(at == child && at2 == a);
+  CHECK(window_at_requests == asked + 2 && window_at_below == belows);
+  puts("PASS fx-wormsmouse round 7 USER: WindowFromPoint honours the desktop's answer naming this process's window "
+       "(A raised over B in the desktop, not restacked in USER: A's child or A, not B)");
+
+  /* 2. The named window's tree passes the point on: the question goes down
+   * the desktop's order (DESK_V3_WINDOW_AT with the window passed over), as
+   * Wine's window_from_point walks the server's ordered list. T answers
+   * HTTRANSPARENT; D is disabled; U is this process's window under both in
+   * USER; G is another process's window. Desktop order T, G, U: G. Desktop
+   * order T, U, G: U. Before (round 6): the local search restarted and
+   * answered U whatever lay between. */
+  HWND u = CreateWindowExA(0, c.lpszClassName, "U", WS_POPUP | WS_VISIBLE, 320, 240, 300, 200, 0, 0, 0, 0);
+  HWND t = CreateWindowExA(0, tc.lpszClassName, "T", WS_POPUP | WS_VISIBLE, 340, 260, 100, 100, 0, 0, 0, 0);
+  HWND dis = CreateWindowExA(0, c.lpszClassName, "D", WS_POPUP | WS_VISIBLE | WS_DISABLED, 460, 260, 100, 100, 0, 0, 0,
+                             0);
+  CHECK(u && t && dis);
+  ValidateRect(u, 0);
+  ValidateRect(t, 0);
+  ValidateRect(dis, 0);
+  wmo_pump();
+  CHECK(u32_foreground == a);
+  RECT gr = {330, 250, 600, 400};
+  HWND g = xp_foreign(0, WS_POPUP | WS_VISIBLE, 0, 0, gr, gr, 51, 0, 0, "G");
+  const HWND names2_h[] = {u, t, dis, g};
+  const char *const names2[] = {"U", "T", "D", "G"};
+  POINT pt = {360, 280}, pd = {480, 280};
+  wmo7_order(3, (const HWND[]){t, g, u});
+  asked = window_at_requests;
+  belows = window_at_below;
+  at = WindowFromPoint(pt);
+  if (at != g)
+    printf("fx-wormsmouse round 7: the desktop names T (HTTRANSPARENT) over G over U: %s, %u desktop questions\n",
+           wmo7_name(at, names2_h, names2, 4), window_at_requests - asked);
+  CHECK(at == g && window_at_requests == asked + 2 && window_at_below == belows + 1 &&
+        window_at_last_below == U32_PTR(t));
+  wmo7_order(3, (const HWND[]){dis, g, u});
+  at = WindowFromPoint(pd);
+  if (at != g)
+    printf("fx-wormsmouse round 7: the desktop names D (disabled) over G over U: %s\n",
+           wmo7_name(at, names2_h, names2, 4));
+  CHECK(at == g && window_at_last_below == U32_PTR(dis));
+  wmo7_order(3, (const HWND[]){t, u, g});
+  CHECK(WindowFromPoint(pt) == u);
+  /* Nothing below T at the point in the desktop: no window. */
+  wmo7_order(1, (const HWND[]){t});
+  CHECK(!WindowFromPoint(pt));
+  /* A desktop whose answers never move down (the window passed over is
+   * named again): at most POINT_WALK questions, then the local search. */
+  wmo7_order(2, (const HWND[]){t, t});
+  asked = window_at_requests;
+  CHECK(WindowFromPoint(pt) == u && window_at_requests == asked + 8);
+  puts("PASS fx-wormsmouse round 7 USER: a desktop-named window of this process that passes the point on (HTTRANSPARENT, "
+       "disabled) sends the question down the desktop's order (another process's window or this process's window "
+       "below it, in the desktop's order); the walk is bounded");
+
+  /* 3. Cost. The common case, over the foreground window or a topmost
+   * window of this process with no other process's window there, asks the
+   * desktop nothing (one w32srv tree read); the named-window case asks once;
+   * the walk past a transparent window asks twice. */
+  HWND top = CreateWindowExA(WS_EX_TOPMOST, c.lpszClassName, "Topmost", WS_POPUP | WS_VISIBLE, 520, 20, 100, 60, 0, 0,
+                             0, 0);
+  CHECK(top);
+  ValidateRect(top, 0);
+  wmo_pump();
+  CHECK(u32_foreground == a);
+  UINT rpcs, questions;
+  wmo7_order(3, (const HWND[]){a, behind, b});
+  wmo7_cost("over the foreground window, no other process's window there", (POINT){50, 50}, a, &rpcs, &questions,
+            &belows);
+  CHECK(rpcs == 2000 && !questions);
+  wmo7_cost("over this process's topmost window, no other process's window there", (POINT){560, 40}, top, &rpcs,
+            &questions, &belows);
+  CHECK(rpcs == 2000 && !questions);
+  wmo7_cost("over the desktop-named window A, raised over B", po, child, &rpcs, &questions, &belows);
+  CHECK(!rpcs && questions == 2000 && !belows);
+  wmo7_order(3, (const HWND[]){t, g, u});
+  wmo7_cost("over T (HTTRANSPARENT) above another process's window", pt, g, &rpcs, &questions, &belows);
+  CHECK(questions == 4000 && belows == 2000);
+  puts("PASS fx-wormsmouse round 7 USER: WindowFromPoint's common case asks the desktop nothing (cost in the trace)");
+
+  window_at_order_count = 0;
+  window_at_last_below = 0;
+  xp_free(g);
+  xp_free(behind);
+  CHECK(DestroyWindow(top) && DestroyWindow(dis) && DestroyWindow(t) && DestroyWindow(u));
+  CHECK(DestroyWindow(b) && DestroyWindow(a));
   discard();
   CHECK(UnregisterClassA(tc.lpszClassName, 0));
   CHECK(UnregisterClassA(c.lpszClassName, 0));

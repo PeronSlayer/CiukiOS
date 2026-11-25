@@ -175,10 +175,32 @@ static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w)
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_WAIT_VBLANK,.bytes=sizeof(*w)};
     return exchange(opaque,&a,w);
 }
+/* fx-legacydrm round 5: CIUKI_DRM_AGES (pointer-free, copied out). */
+static int ages(void *opaque,struct ciuki_drm_ages *g)
+{
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_AGES,.bytes=sizeof(*g)};
+    return exchange(opaque,&a,g);
+}
 static int control(void *opaque,unsigned command,void *data,size_t bytes)
 {
     struct cm_device *d=opaque;
     return d->driver->wire_control(d,control_exchange,command,data,bytes);
+}
+/* fx-gpuplat round 2: a buffer-object family (cm_driver.buffer_objects).
+ * The lease is checked as for every family; the layout must carry no heap,
+ * texture heap, AGP heap or aperture, so nothing is allocated besides the
+ * device: the GEM objects live in the kernel module and the libdrm
+ * personality reaches them through display.ioctl. */
+static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w32_render3d_args *request,int probe) {
+    const struct ciuki_drm_info *i=&d->info;
+    if(i->version!=CIUKI_DRM_VERSION || (!probe && i->generation!=request->generation) ||
+        i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
+        i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
+        i->heap_first || i->heap_bytes || i->texture || i->texture_bytes || i->agp_texture || i->agp_texture_bytes ||
+        i->aperture_pitch) { cm_device_close(d); return NULL; }
+    d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.opaque=d,.ioctl=control};
+    return d;
 }
 static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {
     if(!call || !request) return NULL;
@@ -190,6 +212,7 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
     d->request.context=a.context; d->probe=probe;
     const struct ciuki_drm_info *i=&d->info;
     for(unsigned n=0;cm_drivers[n];n++) if(cm_drivers[n]->id==i->driver) d->driver=cm_drivers[n];
+    if(d->driver && d->driver->buffer_objects) return bo_device_open(d,request,probe);
     uint64_t end=(uint64_t)i->heap_first+i->heap_bytes;
     uint64_t alias=(uint64_t)i->aperture_pitch*i->height*5;
     if(i->version!=CIUKI_DRM_VERSION || !d->driver || (!probe && i->generation!=request->generation) ||
@@ -204,8 +227,9 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
         .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
-        .wait_vblank=probe?NULL:wait_vblank,
-        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
+        .wait_vblank=probe?NULL:wait_vblank,.ages=probe?NULL:ages,
+        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes,
+        .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP)};   /* fx-legacydrm round 5 */
     if(d->lazy) {
         d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
         d->display.framebuffer=image_map((size_t)end,i->texture);

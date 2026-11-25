@@ -10,6 +10,9 @@
 #include "mesa_owner.h"
 #include "../drm/drm.h"
 #include "../drm/dri1_irq.h"
+#include "../../../../../sdk/mesa/drivers/radeon/wire.h"
+/* third_party/linux-dri1-drm/radeon/radeon_drm.h DRM_RADEON_IRQ_WAIT. */
+#define RADEON_MESA_IRQ_WAIT 0x17u
 struct client {
     struct render3d_service *service;
     struct radeon_mesa_owner *owner;
@@ -30,6 +33,23 @@ static int live(struct client *c)
 {
     struct radeon_mesa_owner *o = c->owner;
     return o->ready && o->generation == c->service->generation ? 0 : -EACCES;
+}
+/* fx-legacydrm round 5 (L.9): the asynchronous transport of the owner. */
+static int queue(void *ctx, const uint32_t *w, unsigned n, const struct radeon_mesa_dma *d, unsigned nd)
+{
+    struct client *c = ctx;
+    int e = live(c);
+    if (!e) e = c->owner->transport.queue(c->owner->transport.ctx, w, n, d, nd);
+    if (e) quarantine(c);
+    return e;
+}
+static int ages(void *ctx, uint32_t *scratch, unsigned reg, uint32_t target)
+{
+    struct client *c = ctx;
+    int e = live(c);
+    if (!e) e = c->owner->transport.ages(c->owner->transport.ctx, scratch, reg, target);
+    if (e) quarantine(c);
+    return e;
 }
 static int submit(void *ctx, const uint32_t *w, unsigned n, const struct radeon_mesa_dma *d, unsigned nd)
 {
@@ -70,6 +90,15 @@ static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
     int e = c->owner->transport.memory(c->owner->transport.ctx, at, data, bytes, write);
     if (e) quarantine(c);
     return e;
+}
+/* fx-legacydrm round 5 (L.10): the console's scanout back after a flip
+ * client's flip-back; also after a quarantine (generation still current),
+ * so a failed client's close still gives the console its scanout. */
+static int scanout_home(void *ctx)
+{
+    struct client *c = ctx;
+    struct radeon_mesa_owner *o = c->owner;
+    return o->scanout_home && o->generation == c->service->generation ? o->scanout_home(o->transport.ctx) : -EACCES;
 }
 /* mesalock (docs/validation/mesalock.md): each DRM operation that reaches
  * the engine is one presenter 3D section of the owner. A refused section
@@ -117,6 +146,14 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     *c = (struct client){.service = s, .owner = o, .config = config};
     int e = section(o);
     if (e) { s->host.free(s->host.ctx, c); return e; }
+    /* fx-legacydrm round 5 (L.10): a full-screen lease OPEN (drm.c
+     * flip_lease) whose planes the CRTC can scan out flips (QUERY never);
+     * flip_layout reads CRTC registers, so inside the section. */
+    if (s->flip_lease && o->flip_layout && o->scanout_home && !o->flip_layout(o->transport.ctx, &config)) {
+        config.flip = 1;
+        c->config = config;
+        i->flags = CIUKI_DRM_INFO_PAGE_FLIP;
+    }
     e = o->initialize(o->transport.ctx, &config);
     if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     c->transport_live = 1;
@@ -124,7 +161,9 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     c->config.irq = o->irq <= 15 ? o->irq : 0;
     struct radeon_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
                                  .gart_write = gart_write, .memory = memory,
-                                 .gart_write_user = o->transport.gart_write_user ? gart_write_user : NULL};
+                                 .gart_write_user = o->transport.gart_write_user ? gart_write_user : NULL,
+                                 .scanout_home = c->config.flip ? scanout_home : NULL};
+    if (o->transport.queue && o->transport.ages) { h.queue = queue; h.ages = ages; }
     c->verifier = radeon_mesa_create(&h, &c->config);
     if (!c->verifier) {
         int lost = o->release(o->transport.ctx);
@@ -145,6 +184,12 @@ static int close_device(void *ctx)
     int e = section(c->owner);
     if (e) return e; /* refused: client, heap and transport untouched */
     e = idle(c);
+    /* fx-legacydrm round 5 (L.10, F4): the module's flip-back and the
+     * console's scanout before the guards, the release and the heap's
+     * return; also after a failed idle (the registers at least; the error
+     * keeps everything). */
+    int flipped = radeon_mesa_flip_cleanup(c->verifier);
+    if (!e) e = flipped;
     if (!e) e = c->owner->guards(c->owner->transport.ctx, &c->config);
     if (!e) e = c->owner->release(c->owner->transport.ctx);
     if (e) quarantine(c); /* the engine quarantine hides the cursor: inside the section */
@@ -154,21 +199,39 @@ static int close_device(void *ctx)
     c->service->host.free(c->service->host.ctx, c);
     return 0;
 }
+/* fx-legacydrm round 5: IRQ_WAIT touches no engine state (the verifier's
+ * handler on the scratch snapshot, the transport's sleep on its software
+ * interrupt or polled ages): no presenter section, so a parked claim's CP
+ * keeps running and the desktop presents meanwhile, as wait_vblank. */
+static bool sectioned(unsigned command) { return command != RADEON_MESA_IRQ_WAIT; }
+/* The results: the render3d arguments as before, and the module's SAREA
+ * counters in the kernel's copy of the record header (wire.h), which
+ * control_out copies back. */
+static void results(struct ciuki_w32_render3d_args *a, struct cm_radeon_wire *w, const struct radeon_mesa_result *r)
+{
+    a->sequence_lo = r->scratch[0];
+    a->sequence_hi = r->scratch[1];
+    a->ordinal_lo = r->scratch[2];
+    a->ordinal_hi = r->scratch[3];
+    a->pitch = r->value;
+    if (!w) return;
+    w->argument[5] = r->sarea[0];
+    w->argument[6] = r->sarea[1];
+    w->argument[7] = r->sarea[2];
+    w->argument[9] = CM_RADEON_REPLY_SAREA;
+}
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 {
     struct client *c = ctx;
     if (a->format) return -EINVAL;
     struct radeon_mesa_result r;
-    int e = section(c->owner);
+    bool locked = sectioned(a->resource);
+    int e = locked ? section(c->owner) : 0;
     if (e) return e;
     e = radeon_mesa_control(c->verifier, a->resource, data, bytes, &r);
-    unsection(c->owner);
+    if (locked) unsection(c->owner);
     if (e) return e;
-    a->sequence_lo = r.scratch[0];
-    a->sequence_hi = r.scratch[1];
-    a->ordinal_lo = r.scratch[2];
-    a->ordinal_hi = r.scratch[3];
-    a->pitch = r.value;
+    results(a, bytes >= sizeof(struct cm_radeon_wire) ? data : NULL, &r);
     return 0;
 }
 
@@ -179,18 +242,22 @@ static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struc
     if (a->format || a->bytes != sizeof(ref->ioctl)) return -EINVAL;
     struct radeon_mesa_user user = {ref->user->ctx, ref->user->read};
     struct radeon_mesa_result r;
-    int e = section(c->owner);
+    bool locked = sectioned(a->resource);
+    int e = locked ? section(c->owner) : 0;
     if (e) return e;
     e = radeon_mesa_control_ref(c->verifier, a->resource, ref->argument, ref->argument_bytes,
                                 ref->ioctl.data_address, ref->ioctl.data_bytes, &user, &r);
-    unsection(c->owner);
+    if (locked) unsection(c->owner);
     if (e) return e;
-    a->sequence_lo = r.scratch[0];
-    a->sequence_hi = r.scratch[1];
-    a->ordinal_lo = r.scratch[2];
-    a->ordinal_hi = r.scratch[3];
-    a->pitch = r.value;
+    results(a, ref->argument_bytes == sizeof(struct cm_radeon_wire) ? ref->argument : NULL, &r);
     return 0;
+}
+/* Linux drm_ioctl's out_size: the record header (the radeon wire's
+ * arguments carry the SAREA counters back, wire.h). */
+static uint32_t control_out(uint32_t command, const void *record, uint32_t bytes)
+{
+    (void)command;
+    return record && bytes >= sizeof(struct cm_radeon_wire) ? (uint32_t)sizeof(struct cm_radeon_wire) : 0u;
 }
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
 {
@@ -209,6 +276,8 @@ static int present(void *ctx, const struct fb_device *fb)
      * CRTC_OFFSET); the original swap blits with 64-byte pitch units. */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->color_bits || fb->width < k->width ||
         fb->height < k->height || (fb->pitch & 63u)) return -EACCES;
+    /* fx-legacydrm round 5 (L.10): a flipping client presents by flipping. */
+    if (radeon_mesa_flipping(c->verifier)) return -EINVAL;
     int e = section(c->owner);
     if (e) return e;
     e = idle(c);
@@ -231,7 +300,30 @@ static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
     *w = (struct ciuki_drm_wait_vblank){v.type, v.sequence, v.tval_sec, v.tval_usec};
     return e;
 }
+/* fx-legacydrm round 5 (L.8.1): the display worker's maintenance of a
+ * parked claim (drm_reap, under the service reservation). */
+static int poll(void *ctx)
+{
+    struct client *c = ctx;
+    return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
+}
+/* fx-legacydrm round 5 (lead decision R4-1 (b)): CIUKI_DRM_AGES, the
+ * hardware's SCRATCH_REG0-3 as Mesa reads GUI_SCRATCH_REG3 (its BO ages)
+ * from the register map in Linux; no section, no wait. A synchronous
+ * transport has no ages of its own: the replies carry them. */
+static int ages_op(void *ctx, struct ciuki_drm_ages *g)
+{
+    struct client *c = ctx;
+    if (!c || !c->owner->transport.ages) return -EOPNOTSUPP;
+    uint32_t scratch[4];
+    int e = live(c);
+    if (!e) e = c->owner->transport.ages(c->owner->transport.ctx, scratch, RADEON_MESA_NO_WAIT, 0);
+    if (e) return e;
+    g->count = 4;
+    for (unsigned i = 0; i < 4; i++) g->age[i] = scratch[i];
+    return 0;
+}
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, NULL,NULL /* fx-glwindow present_window */,
-                                                  control_ref, NULL /* results travel in the arguments */,
-                                                  wait_vblank};
+                                                  present, NULL, poll,NULL /* fx-glwindow present_window */,
+                                                  control_ref, control_out,
+                                                  wait_vblank, ages_op};
