@@ -18,6 +18,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/init.h>
 #include <ciuki/probe.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/task.h>
 
 static struct {
@@ -34,6 +35,7 @@ static void fixture_outb(uint16_t p, uint8_t v) { (void)p; (void)v; fixture_pic.
 static void fixture_outl(uint16_t p, uint32_t v) { (void)p; (void)v; fixture_pic.writes++; }
 static uint32_t fixture_inl(uint16_t p) { (void)p; return UINT32_MAX; }
 static uint16_t fixture_inw(uint16_t p) { (void)p; return UINT16_MAX; }
+static void fixture_outw(uint16_t p, uint16_t v) { (void)p; (void)v; fixture_pic.writes++; }
 static void fixture_mask(unsigned irq) { fixture_pic.masked[irq] = true; fixture_pic.masks++; }
 static void fixture_unmask(unsigned irq)
 {
@@ -122,6 +124,23 @@ static void fixture_seed(void) { }
 #define outl fixture_outl
 #define inl fixture_inl
 #define cpu_inw fixture_inw
+#define cpu_outw fixture_outw
+/* fx-gpuplat rounds 5-6: BAR sizing at enumeration (registry.c pci_size_bars
+ * and its helpers, pci_bar_bytes/pci_bar_flags). */
+#define pci_bar_size fixture_pci_bar_size
+#define pci_bar_flag fixture_pci_bar_flag
+#define pci_bars_sized fixture_pci_bars_sized
+#define pci_roms_sized fixture_pci_roms_sized
+#define pci_index fixture_pci_index
+#define pci_bar_bytes fixture_pci_bar_bytes
+#define pci_bar_flags fixture_pci_bar_flags
+#define pci_write fixture_pci_write
+#define pci_write16 fixture_pci_write16
+#define bar_size fixture_bar_size
+#define decode_bar fixture_decode_bar
+#define pci_read_base fixture_pci_read_base
+#define non_compliant_bars fixture_non_compliant_bars
+#define pci_size_bars fixture_pci_size_bars
 #define pic_mask fixture_mask
 #define pic_unmask fixture_unmask
 #define irq_set_handler fixture_handler
@@ -131,7 +150,10 @@ static void fixture_seed(void) { }
 #define kwork_yield fixture_yield
 #define g_boot fixture_boot
 #define stackprot_init fixture_seed
+#define registry_buffers_reserve fixture_buffers_reserve
 #include "../core/registry.c"
+#undef registry_buffers_reserve
+int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef res
 #undef nres
 #undef inventory_generation
@@ -194,6 +216,21 @@ static void fixture_seed(void) { }
 #undef outl
 #undef inl
 #undef cpu_inw
+#undef cpu_outw
+#undef pci_bar_size
+#undef pci_bar_flag
+#undef pci_bars_sized
+#undef pci_roms_sized
+#undef pci_index
+#undef pci_bar_bytes
+#undef pci_bar_flags
+#undef pci_write
+#undef pci_write16
+#undef bar_size
+#undef decode_bar
+#undef pci_read_base
+#undef non_compliant_bars
+#undef pci_size_bars
 #undef pic_mask
 #undef pic_unmask
 #undef irq_set_handler
@@ -340,7 +377,7 @@ static bool shared_fixture(void)
         rec_emit("registry", "DATA", "case=stuck_irq owner=fixture-b generation=%u passes=%llu unclaimed=%llu quarantined=%u eois=%u removed_a=1 masked=%u ok=%u",
                  fixture_registry_get((unsigned)b)->generation, s.passes, s.unclaimed, s.quarantined,
                  fixture_pic.eois, fixture_pic.masked[irq], ok);
-        ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -EINVAL && ok;
+        ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -ENOENT && ok; /* detached by the quarantine */
     }
     ok = !registry_quiesce(live, live_gen, probe_idle) && ok;
     ok = !registry_release(live, live_gen) && ok;
@@ -349,6 +386,7 @@ static bool shared_fixture(void)
 
 int probe_registry(void)
 {
+    if (!fixture_res) return -ENOMEM;
     rec_emit("registry", "BEGIN", 0);
     struct registry_stats before, after;
     registry_snapshot(&before);

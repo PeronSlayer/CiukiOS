@@ -74,7 +74,13 @@ struct linuxdrm_platform {
     void *(*vmap)(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching);
     void (*vunmap)(void *ctx, void *mapping, uint32_t count);
     /* x86 set_pages_array_wc/uc/wb (ttm_pool_apply_caching): 0 or -errno.
-     * NULL: the pages stay write-back (recorded once; doc 4.6). */
+     * NULL: the pages stay write-back (recorded once; doc 4.6). Round 6
+     * (lead decision N7): LINUXDRM_CACHING_KEPT_WB when a write-combining
+     * request leaves the pages write-back because the CPU has no PAT
+     * (never UC- instead); the layer then records them as cached (client
+     * mappings and views follow, no mixed alias) and writes the CPU caches
+     * back before each request while such pages are bound in the AGP
+     * aperture (doc 16.3). */
     int (*set_caching)(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching);
     /* si_meminfo totalram (ttm_global_init sizes TTM's pools from it). */
     linuxdrm_u64 (*ram_bytes)(void *ctx);
@@ -103,12 +109,19 @@ struct linuxdrm_platform {
     void (*firmware_release)(void *ctx, void *cookie);
     /* AGP (doc 4.6): the bridge seam of the agpgart port; NULL: no AGP. */
     const struct linuxdrm_agp *agp;
+    /* ---- round 4 (appended, optional) ----------------------------------------
+     * A KMS module's hotplug uevent (drm_sysfs_hotplug_event: connector 0;
+     * drm_sysfs_connector_hotplug_event: that connector's object id): the
+     * mode provider probes again (doc 13.2). Called inside a layer
+     * operation; it must not enter the layer. */
+    void (*hotplug)(void *ctx, uint32_t connector_id);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
 #define LINUXDRM_CACHING_CACHED 0
 #define LINUXDRM_CACHING_WC     1
 #define LINUXDRM_CACHING_UC     2
+#define LINUXDRM_CACHING_KEPT_WB 1   /* set_caching's answer: write-combining unavailable, write-back kept (N7) */
 
 /* The AGP bridge as the agpgart port exports it (doc 4.6; the kernel:
  * ciuki_agp_* of src/kernel/include/ciuki/agp.h). The upstream agp_*
@@ -148,11 +161,15 @@ struct linuxdrm_agp {
 
 /* The calling process's memory for one ioctl (V/drm/drm.h drm_user_copy,
  * restated so this header needs no framework header): read is
- * copy_from_user, write is copy_to_user, 0 or -EFAULT. */
+ * copy_from_user, write is copy_to_user, 0 or -EFAULT. Addresses are
+ * 64-bit, as the upstream uapi carries user pointers (__u64,
+ * u64_to_user_ptr): a CiukiOS client's 32-bit address is zero-extended;
+ * the LP64 host tiers pass their own pointers (fx-svga round 4, lead
+ * decision N-S1). */
 struct linuxdrm_user {
     void *ctx;
-    int (*read)(void *ctx, void *dst, uint32_t address, uint32_t bytes);
-    int (*write)(void *ctx, uint32_t address, const void *src, uint32_t bytes);
+    int (*read)(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes);
+    int (*write)(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes);
 };
 
 /* The display owner's view of the device the module drives (doc 4.1).
@@ -196,6 +213,34 @@ struct linuxdrm_owner {
  * AGP or FIRMWARE without the platform hook is refused (-EOPNOTSUPP). */
 #define LINUXDRM_SVC_ROUND3  (LINUXDRM_SVC_ROUND2 | LINUXDRM_SVC_TTM | LINUXDRM_SVC_AGP | LINUXDRM_SVC_IRQ | \
                               LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE)
+/* Round 4 adds the KMS object core (LINUXDRM_SVC_KMS: provided to every
+ * DRIVER_MODESET module) with a mode policy per module (struct
+ * linuxdrm_module.kms, lead decision D3). */
+#define LINUXDRM_SVC_ROUND4  (LINUXDRM_SVC_ROUND3 | LINUXDRM_SVC_KMS)
+/* struct linuxdrm_module.kms (doc 13.2): the mode policy of a
+ * DRIVER_MODESET module, checked before its probe and enforced by the
+ * layer. NONE (the zero of every record written before round 4) gives such
+ * a module OBJECTS, the policy that never commits; PROVIDER must be
+ * declared, with LINUXDRM_SVC_KMS; a policy on a driver without
+ * DRIVER_MODESET, or an unknown value, is refused (-EINVAL).
+ * - OBJECTS: the family's DDX release is UMS (ati 6.14.6, vmware 13.4.0
+ *   where UMS works): the module creates its mode objects (its CS checker
+ *   and fences need them) but nothing ever commits them: the commit ioctls
+ *   (SETCRTC, SETPLANE, CURSOR/CURSOR2, SETGAMMA, PAGE_FLIP, DIRTYFB,
+ *   SETPROPERTY, OBJ_SETPROPERTY, CREATE_LEASE, ATOMIC without TEST_ONLY)
+ *   answer -EACCES, and the module's own commit entry points (the mode
+ *   config's atomic_commit, each CRTC's set_config/page_flip/cursor/gamma,
+ *   each plane's update/disable) are wrapped to refuse (-EACCES, recorded),
+ *   so no in-kernel path commits either; linuxdrm_kms_open answers
+ *   -EACCES. The existing native or DDX owner keeps scanout.
+ * - PROVIDER: the family's DDX release requires KMS (xf86-video-intel
+ *   2.21.15, nouveau 1.0.1): the module is the family's mode provider. The
+ *   CiukiOS owner sets modes through linuxdrm_kms_* (an in-kernel client,
+ *   upstream drm_client.c), a KMS DDX as the DRM master through the
+ *   upstream ioctls; one display owner (doc 4.8). */
+#define LINUXDRM_KMS_NONE     0u
+#define LINUXDRM_KMS_OBJECTS  1u
+#define LINUXDRM_KMS_PROVIDER 2u
 
 struct drm_driver_linux;   /* upstream struct drm_driver (6.1.100) */
 struct drm_device;
@@ -219,6 +264,7 @@ struct linuxdrm_module {
     uint32_t services;
     int (*probe)(struct linuxdrm_device *, const struct linuxdrm_owner *);
     void (*remove)(struct linuxdrm_device *);
+    uint32_t kms;                       /* round 4: LINUXDRM_KMS_* (doc 13.2) */
 };
 
 /* Once, before the first bind: installs the platform and runs the core's
@@ -233,6 +279,11 @@ int linuxdrm_bind(const struct linuxdrm_module *, const struct linuxdrm_owner *,
 int linuxdrm_unbind(struct linuxdrm_device *);
 /* The bound device (NULL: none), for the adapter's control_out. */
 struct linuxdrm_device *linuxdrm_bound(void);
+/* Round 6: the device whose module runs now: the one being bound (its
+ * probe, which requests its interrupt and may wait for it, as Linux's
+ * probe does), else the bound one; NULL when neither. For the platform's
+ * interrupt route (linuxdrm/irq_kernel.c): linuxdrm_irq serves this device. */
+struct linuxdrm_device *linuxdrm_active(void);
 /* For the module's probe glue: the drm_device it registered (NULL before). */
 struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *);
 /* The owner's function as Linux's struct device (the probe's &pdev->dev:
@@ -242,6 +293,12 @@ struct device;
 struct device *linuxdrm_parent_device(struct linuxdrm_device *);
 /* The owner the device was bound with (for the module's probe glue). */
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *);
+/* For module glue that serves a request of the file outside drm_ioctl (the
+ * private 'C' requests the adapter routes, doc 4.3/4.8: fx-svga round 4
+ * vmw_port_present/vmw_port_map): the file's struct drm_file (the
+ * private_data drm_open set), NULL before. */
+struct drm_file;
+struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *);
 
 /* A client file: the chrdev open of Linux (drm_stub_open: the minor, the
  * driver's file_operations, their open, i.e. drm_open) on the primary
@@ -257,11 +314,13 @@ int linuxdrm_close(struct linuxdrm_file *);
  * argument (argument_bytes, which must equal _IOC_SIZE(cmd)) taken from
  * argument_address; upstream drm_ioctl's copy_from_user/copy_to_user of
  * the argument use that copy, every other user pointer goes through user.
- * 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
+ * argument_address is a user address as struct linuxdrm_user names it
+ * (64-bit, zero-extended for CiukiOS clients); one the layer's unsigned long
+ * cannot hold is -EFAULT. 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
  * are refused with -EOPNOTSUPP before dispatch, and GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
-                   uint32_t argument_address, const struct linuxdrm_user *user);
+                   linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's
@@ -279,6 +338,26 @@ int linuxdrm_call(int (*fn)(void *), void *arg);
  * Nonzero (-EIO) once the device is quarantined. */
 int linuxdrm_poll(struct linuxdrm_device *);
 int linuxdrm_quarantined(const struct linuxdrm_device *);
+/* Round 6 (fx-r300 D20; doc 16.7): the owner takes its bound device out of
+ * service, as a display owner does when it lost the hardware (its mapping
+ * revoked, a reset that failed): from then on the module's interrupt
+ * action is never dispatched (interrupt or polled mode, as a
+ * disable_irq_nosync would), and the clients' requests are refused with
+ * -EIO: linuxdrm_open, linuxdrm_ioctl (but DRM_IOCTL_GEM_CLOSE, which still
+ * releases), linuxdrm_map and the faults of existing mappings
+ * (linuxdrm_map_pages), linuxdrm_bo_vmap; linuxdrm_close and
+ * linuxdrm_unmap still release. Unlike the layer's own quarantine (a BUG
+ * or a hung wait, which keeps the module and everything for the boot), the
+ * owner's teardown still runs module code (linuxdrm_call: stopping the
+ * engine, forcing fence completion) and linuxdrm_unbind unloads it. The
+ * owner revokes its clients' mappings itself (the adapter's revoke). Never
+ * enters the module, never sleeps: callable in any context, also from the
+ * owner's interrupt-time loss detection and during a layer operation of
+ * the device (that operation runs to its end). 0; -EINVAL for a device
+ * that is not the bound one or the one being bound; again: 0, the first
+ * reason kept. */
+int linuxdrm_quarantine_by_owner(struct linuxdrm_device *, const char *reason);
+int linuxdrm_owner_lost(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt
@@ -294,6 +373,85 @@ int linuxdrm_irq(struct linuxdrm_device *);
  * kernel's memory-pressure path; one layer operation. */
 unsigned long linuxdrm_shrink(unsigned long pages);
 
+/* ---- round 4: client mappings and object views (doc 4.3, 12.7, 13.1) -----
+ * linuxdrm_map is mmap(2) of the file at the GEM object's fake offset
+ * (bytes rounded up to pages, at most 64 MiB, offset page-aligned) through
+ * the driver's own file_operations.mmap (drm_gem_mmap: lookup, the
+ * drm_vma_node_is_allowed check, the object's vm_ops), never executable.
+ * *space is the address_space the platform's unmap hook names when TTM
+ * revokes the object's mappings (drm_vma_node_unmap: the file's f_mapping,
+ * offsets in bytes of the fake offset space). The mapping holds the file:
+ * linuxdrm_close answers -EBUSY until every mapping of the file is
+ * unmapped. linuxdrm_map_pages runs the module's fault handler
+ * (ttm_bo_vm_fault) for pages [first, first + count) and reports each
+ * frame: physical address, whether it is a page of the layer's page
+ * service (ram) and the caching the page service applied to it (for ram
+ * frames; what the pgprot asked otherwise). -EOPNOTSUPP when a frame is not
+ * a layer page (a VRAM/BAR frame: lead decision D2), -EFAULT for SIGBUS,
+ * -ENOMEM for OOM. linuxdrm_unmap is the vma's close (munmap). */
+struct linuxdrm_mapping;
+struct linuxdrm_map_page {
+    linuxdrm_u64 frame;
+    int caching;                       /* LINUXDRM_CACHING_* */
+    int ram;                           /* a page of the layer's page service */
+    int valid;
+};
+int linuxdrm_map(struct linuxdrm_file *, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                 struct linuxdrm_mapping **, const void **space);
+int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count, struct linuxdrm_map_page *);
+int linuxdrm_unmap(struct linuxdrm_mapping *);
+uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *);   /* pages */
+/* A kernel view of the object behind a file's handle (drm_gem_object_lookup
+ * and drm_gem_vmap under the object's reservation), for PRESENT; release
+ * with linuxdrm_bo_vunmap. -ENOENT for an unknown handle. */
+struct linuxdrm_bo_view {
+    const void *pixels;
+    linuxdrm_u64 bytes;
+    int iomem;
+    void *priv[4];
+};
+int linuxdrm_bo_vmap(struct linuxdrm_file *, uint32_t handle, struct linuxdrm_bo_view *);
+void linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+
+/* ---- round 4: the mode provider's seam (doc 13.2; PROVIDER modules) -----
+ * The CiukiOS owner of a PROVIDER module sets modes as Linux's fbdev
+ * emulation does, through an in-kernel DRM client (drivers/gpu/drm/
+ * drm_client.c, drm_client_modeset.c, unchanged): linuxdrm_kms_open
+ * registers it (-EACCES for OBJECTS or non-KMS modules, -EOPNOTSUPP without
+ * dumb buffers); linuxdrm_kms_output probes connector `index` (the
+ * module's detect and get_modes: drm_helper_probe_single_connector_modes)
+ * and reports its status and up to `max` modes; linuxdrm_kms_set picks the
+ * outputs and modes for width x height (drm_client_modeset_probe), creates
+ * one XRGB8888 scanout framebuffer from a dumb buffer
+ * (drm_client_framebuffer_create) and commits (drm_client_modeset_commit),
+ * returning the scanout's kernel view; linuxdrm_kms_off turns the outputs
+ * off (drm_client_modeset_dpms); linuxdrm_kms_suspend/resume save and
+ * restore the whole display state around a DOS session's VGA ownership
+ * (drm_mode_config_helper_suspend/resume, doc 4.8). */
+struct linuxdrm_kms;
+struct linuxdrm_kms_mode {
+    uint32_t clock;                    /* kHz */
+    uint16_t hdisplay, hsync_start, hsync_end, htotal;
+    uint16_t vdisplay, vsync_start, vsync_end, vtotal;
+    uint32_t flags, type, vrefresh;
+    char name[32];
+};
+struct linuxdrm_kms_output {
+    uint32_t connector_id, connector_type;
+    uint32_t status;                   /* 1 connected, 2 disconnected, 3 unknown (drm_connector_status) */
+    uint32_t modes;                    /* modes the probe found (also beyond max) */
+    uint32_t width_mm, height_mm;
+    char name[32];
+};
+int linuxdrm_kms_open(struct linuxdrm_device *, struct linuxdrm_kms **);
+void linuxdrm_kms_close(struct linuxdrm_kms *);
+int linuxdrm_kms_output(struct linuxdrm_kms *, uint32_t index, struct linuxdrm_kms_output *,
+                        struct linuxdrm_kms_mode *modes, uint32_t max);
+int linuxdrm_kms_set(struct linuxdrm_kms *, uint32_t width, uint32_t height, void **pixels, uint32_t *pitch);
+int linuxdrm_kms_off(struct linuxdrm_kms *);
+int linuxdrm_kms_suspend(struct linuxdrm_device *);
+int linuxdrm_kms_resume(struct linuxdrm_device *);
+
 struct linuxdrm_stats {
     linuxdrm_u64 operations, ioctls, opens, closes, polls;
     linuxdrm_u64 allocations_live, bytes_live, allocation_failures;
@@ -306,10 +464,47 @@ struct linuxdrm_stats {
     linuxdrm_u64 interrupts, interrupts_handled, interrupts_polled;
     uint32_t irq_mode;                  /* LINUXDRM_IRQ_* of the bound device */
     uint32_t firmware_loaded, firmware_refused;
+    /* round 4 (appended): KMS */
+    uint32_t kms_policy, kms_refused, kms_hotplugs, kms_commits, kms_restores;
+    /* round 5 (appended): the verifier sync service (linuxdrm_vsync) */
+    uint32_t syncs, sync_refused;
+    linuxdrm_u64 sync_wait_ns;
+    /* round 6 (appended, N7): write-combining requests left write-back (no
+     * PAT), cache write-backs before requests with such pages AGP-bound */
+    uint32_t caching_kept_wb, agp_coherence_flushes;
+    /* round 6 (appended, D20): owner quarantines, client requests refused by them */
+    uint32_t owner_lost, owner_lost_refusals;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */
 #define LINUXDRM_IRQ_POLLED    2u      /* no proven route: run at wait steps and polls */
 /* Process-wide counters of the layer, plus the device's (may be NULL). */
 void linuxdrm_get_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
+
+/* ---- round 5: the verifier sync service (doc 14.2; fx-nv30 amendments 6
+ * and 10, lead decision D5) ------------------------------------------------
+ * A module whose kernel verifies command streams (a CiukiOS verifier built
+ * from the upstream command definitions, D5) and must read GPU memory that
+ * verified commands earlier in the same submission wrote has the verified
+ * prefix executed and the engines idle before the read. Called from the
+ * module's own code inside a layer operation (its ioctl), never from an
+ * interrupt: queue_prefix queues the verified words not yet queued, up to
+ * `word` of `range`, and returns a fence that signals when they completed
+ * (a reference the layer drops), NULL when nothing was queued, or an
+ * ERR_PTR; engines_idle (may be NULL) answers 0 when the engines the
+ * prefix used are idle, -EBUSY while they are not, another -errno to stop.
+ * The layer waits on the fence (dma_fence_wait_timeout, uninterruptible,
+ * timeout_ms: 1..LINUXDRM_UNBOUNDED_WAIT_MS) and then polls engines_idle at
+ * its wait steps within the same bound. 0 when both are done; an expired
+ * bound is a hung wait: the device is quarantined and the operation
+ * unwinds with -ETIMEDOUT (the caller never sees the return); -EIO when the
+ * device is already quarantined; -EINVAL for a bad record or outside an
+ * operation; queue_prefix's, the fence's or engines_idle's own error. */
+struct dma_fence;
+struct linuxdrm_vsync {
+    void *ctx;
+    struct dma_fence *(*queue_prefix)(void *ctx, uint32_t range, uint32_t word);
+    int (*engines_idle)(void *ctx);
+};
+int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
 #endif

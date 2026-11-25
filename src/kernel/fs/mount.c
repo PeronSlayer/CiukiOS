@@ -4,6 +4,8 @@
  * See tests/host/fs/STORAGE-VALIDATION.md for integration decisions.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/storage.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #include "native_layout.h"
 /* fx-usbstick round 4: the exfatprogs 1.4.5 mkfs.exfat port (fs/exfat/mkfs);
  * kernels and fixtures without it offer no exFAT FORMAT. */
@@ -76,7 +78,16 @@ bool native_migrate_hold(void) __attribute__((weak));
  * the first use, so every reference in this file is weak. */
 #pragma weak ntfs_ops
 
-static struct storage system_storage;
+static struct storage *system_storage;
+static struct system_storage_buffers {struct storage system;struct ciuki_scandisk reports[26];} *system_storage_backing;
+int storage_reserve(void)
+{
+    if (system_storage) return 0;
+    struct system_storage_buffers *storage=kpages_alloc(sizeof(*storage));
+    if (!storage) return -FS_ENOMEM;
+    system_storage_backing=storage;system_storage=&storage->system;
+    return 0;
+}
 /* fx-emptydrive: floppy drives found before storage_setup; it reserves them. */
 static uint8_t floppy_reserve_pending;
 /* The canonical storage instance owns the hardware sweep. Keep its cursor
@@ -88,13 +99,21 @@ static int volume_read(struct blkdev *,uint64_t,uint32_t,void *);
 static int volume_write(struct blkdev *, uint64_t, uint32_t, const void *);
 /* One pagefile per boot, on the configured fixed FAT volume. It remains
  * an active volume dependency through shutdown and standby. */
-static struct pagefile system_pagefile;
+static struct pagefile *pagefile_storage;
+#define system_pagefile (*pagefile_storage)
+int pagefile_reserve(void)
+{
+    if (pagefile_storage) return 0;
+    pagefile_storage=kpages_alloc(sizeof(*pagefile_storage));
+    return pagefile_storage ? 0 : -FS_ENOMEM;
+}
 static char system_pagefile_path[32];
-struct pagefile *storage_pagefile(void) { return system_pagefile.vfs ? &system_pagefile : 0; }
+struct pagefile *storage_pagefile(void) { return pagefile_storage && system_pagefile.vfs ? &system_pagefile : 0; }
 static bool pagefile_on(const struct storage *s, const struct fat_volume *fat)
-{ return system_pagefile.vfs==&s->vfs && (!fat || system_pagefile.volume==fat); }
+{ return pagefile_storage && s && system_pagefile.vfs==&s->vfs && (!fat || system_pagefile.volume==fat); }
 int storage_pagefile_bind(struct storage *s, unsigned d, const char *path)
 {
+    if (!pagefile_storage) return -FS_ENOMEM;
     struct storage_volume *v=storage_volume(s,d);
     /* Writable fixed FAT only: never removable, optical or NTFS media. */
     const char *reason=!v ? "absent" : v->error ? "error" : v->removable ? "removable" :
@@ -116,7 +135,7 @@ bool storage_volume_pagefile(const struct storage *s, const struct fat_volume *f
 
 uint64_t storage_sweep_writes(const struct storage_volume *v)
 {
-    return v == &system_storage.volumes[2] ? system_sweep_writes : 0;
+    return system_storage && v == &system_storage->volumes[2] ? system_sweep_writes : 0;
 }
 
 static struct blkdev *refresh_volume(struct storage_volume *v)
@@ -219,7 +238,7 @@ static int volume_write(struct blkdev *dev, uint64_t lba, uint32_t count, const 
     if (!e && (!v->read_gate || !blkdev_durable(p))) e = -FS_EROFS;
     if (!e) {
         v->writes += count;
-        if (v == cursor_volume && v == &system_storage.volumes[2])
+        if (v == cursor_volume && system_storage && v == &system_storage->volumes[2])
             system_sweep_writes += count;
         e = p->write(p, lba, count, buf);
     } else v->refused++;
@@ -277,7 +296,7 @@ static int ntfs_media(struct blkdev *dev)
 int storage_setup(struct storage *s, size_t bytes)
 {
     if (!s) return -FS_EINVAL;
-    if (s == &system_storage) system_sweep_writes = 0;
+    if (s == system_storage) system_sweep_writes = 0;
     memset(s, 0, sizeof(*s));
     int e = cache_init(&s->cache, bytes);
     if (e) return e;
@@ -285,7 +304,7 @@ int storage_setup(struct storage *s, size_t bytes)
     s->cache.lookup_current = lookup_cache_current;
     vfs_init(&s->vfs);
     s->next_drive = 3; s->ready = true;
-    if (s == &system_storage) {
+    if (s == system_storage) {
         /* fx-emptydrive: floppy drives the controller found first own A:/B:. */
         uint8_t pending = __atomic_exchange_n(&floppy_reserve_pending, 0, __ATOMIC_ACQ_REL);
         for (unsigned d = 0; d < 2; d++) if (pending & (1u << d)) s->vfs.slot_type[d] = VFS_SLOT_FLOPPY;
@@ -458,9 +477,9 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
      * A dirty or hard-error volume keeps the census, and the loader's
      * scheduled check still runs (boot_scandisk). */
     if (!e && v->fat.mount_pending && !s->setup_mode) (void)fat_trust_clean(&v->fat);
-    if (!e && boot && s==&system_storage && blackbox_bind)
+    if (!e && boot && s==system_storage && blackbox_bind)
         blackbox_bind(dev,part->start,part->count,blackbox_serial_replay);
-    if (!e && boot && s==&system_storage && bootstat_bind && v->fat.type==32) {
+    if (!e && boot && s==system_storage && bootstat_bind && v->fat.type==32) {
         int status=bootstat_bind(dev,part->start,part->count);
         if (status) klog("[bootstat] unavailable error=%d",status);
     }
@@ -2372,12 +2391,12 @@ void storage_reserve_slot_locked(struct storage *s, unsigned d, unsigned type)
 }
 void storage_reserve_floppy(unsigned d)
 {
-    struct storage *s=&system_storage;
+    struct storage *s=system_storage;
     if (d>=2) return;
     /* Before storage_setup the bit waits for it; recheck so a setup that
      * consumed the mask meanwhile cannot lose this drive. */
     __atomic_fetch_or(&floppy_reserve_pending,(uint8_t)(1u<<d),__ATOMIC_ACQ_REL);
-    if (!__atomic_load_n(&s->ready,__ATOMIC_ACQUIRE)) return;
+    if (!s || !__atomic_load_n(&s->ready,__ATOMIC_ACQUIRE)) return;
     uint8_t pending=__atomic_exchange_n(&floppy_reserve_pending,0,__ATOMIC_ACQ_REL);
     vfs_lock(&s->vfs,0);
     for (unsigned k=0;k<2;k++) if (pending & (1u<<k)) storage_reserve_slot_locked(s,k,VFS_SLOT_FLOPPY);
@@ -2541,7 +2560,7 @@ int storage_scandisk_offline_locked(struct storage *s, unsigned d, struct ciuki_
 #ifndef FS_HOST
 /* G14 ScanDisk at start (docs/design/startup-recovery.md 2.4): the reports
  * of this start, one per drive, for system call 99's REPORT. */
-static struct ciuki_scandisk scandisk_reports[26];
+#define scandisk_reports (system_storage_backing->reports)
 static bool scandisk_ran[26], scandisk_busy;
 static bool boot_option(const char *token)
 {
@@ -2560,7 +2579,7 @@ static bool boot_option(const char *token)
  * when the check was scheduled, unless Esc, autoscan=0, a test request. */
 static void boot_scandisk(struct storage *s, struct storage_volume *v, unsigned d)
 {
-    if (s != &system_storage || d >= 26 || scandisk_ran[d] || v->removable || v->optical || s->setup_mode) return;
+    if (s != system_storage || d >= 26 || scandisk_ran[d] || v->removable || v->optical || s->setup_mode) return;
     uint32_t flags = g_boot.flags;
     if ((flags & (CBI_F_TEST_REQUEST | CBI_F_SCANDISK_SKIP)) || boot_option("autoscan=0")) return;
     bool unclean = (v->fat.ro_reasons & (FAT_RO_DIRTY | FAT_RO_IO_FLAG | FAT_RO_CORRUPT | FAT_RO_COPIES | FAT_RO_LOST)) != 0;
@@ -2585,11 +2604,12 @@ static void boot_scandisk(struct storage *s, struct storage_volume *v, unsigned 
 }
 int storage_scandisk_report(unsigned d, struct ciuki_scandisk *out)
 {
+    if (!system_storage) return -FS_ENOMEM;
     if (d >= 26) return -FS_EINVAL;
-    vfs_lock(&system_storage.vfs,0);
+    vfs_lock(&system_storage->vfs,0);
     if (scandisk_ran[d]) *out = scandisk_reports[d];
     else { memset(out, 0, sizeof(*out)); out->version = CIUKI_SCANDISK_VERSION; out->size = sizeof(*out); out->drive = d; }
-    vfs_unlock(&system_storage.vfs);
+    vfs_unlock(&system_storage->vfs);
     return 0;
 }
 /* On demand (ScanDisk, Check Now, CHKDSK): a read-only check of a mounted
@@ -2599,7 +2619,8 @@ int storage_scandisk_report(unsigned d, struct ciuki_scandisk *out)
  * fixed volume in use needs is scheduled for the next start. */
 int storage_scandisk(unsigned d, struct ciuki_scandisk *r, bool *schedule)
 {
-    struct storage *s = &system_storage;
+    struct storage *s = system_storage;
+    if (!s) return -FS_ENOMEM;
     *schedule = false;
     if (d >= 26) return -FS_EINVAL;
     vfs_lock(&s->vfs,0);
@@ -3175,7 +3196,7 @@ static const char *writer_stage = "start";
 static struct task *writer_task;
 void storage_writer_progress(struct storage *s, const char *stage)
 {
-    if (s != &system_storage) return;
+    if (!s || s != system_storage) return;
     if (!strncmp(stage, "start", 6)) {
         /* The stall poll's persistence runs on its own flusher (blackbox.c). */
         if (blackbox_flusher_start) (void)blackbox_flusher_start();
@@ -3226,9 +3247,9 @@ int storage_stall_describe(const struct storage *s, uint32_t now, const char *st
 unsigned storage_stall_poll(uint32_t now)
 {
     static uint32_t reported;
-    struct storage *s = &system_storage;
+    struct storage *s = system_storage;
     struct task *w = __atomic_load_n(&writer_task, __ATOMIC_ACQUIRE);
-    if (!s->ready || s->stopped || !w) return 0;
+    if (!s || !s->ready || s->stopped || !w) return 0;
     uint32_t beat = __atomic_load_n(&writer_beat, __ATOMIC_ACQUIRE);
     if (!storage_stall_due(now, beat, &reported)) return 0;
     /* One consistent uniprocessor snapshot; nothing is taken or waited for. */
@@ -3332,7 +3353,7 @@ static void holder_text(char *out, size_t bytes, const char *text)
 }
 static void holder_begin(struct storage *s, const char *kind, unsigned drive)
 {
-    if (s!=&system_storage) return;
+    if (!s || s!=system_storage) return;
     memset(&last_holder,0,sizeof(last_holder));
     holder_text(last_holder.kind,sizeof(last_holder.kind),kind);
     last_holder.drive=drive; last_holder_valid=true;
@@ -3381,7 +3402,7 @@ static uint32_t shutdown_wait(void)
 int storage_shutdown(struct storage *s)
 {
     if (!s || !s->ready) return -FS_EINVAL;
-    bool readers=s==&system_storage && dosvm_image_shutdown;
+    bool readers=s==system_storage && dosvm_image_shutdown;
     if (readers) {
         uint32_t wait_ms=shutdown_wait();
         int e=dosvm_image_shutdown(wait_ms);
@@ -3487,13 +3508,13 @@ static int shutdown_volumes(struct storage *s)
         else if (!px_volume_holder || !px_volume_holder(&s->vfs,busy_ro ? 0 : s->vfs.volumes[h.drive],
                                                          busy_ro ? s->vfs.ro_volumes[h.drive] : 0,&h))
             holder_text(h.owner,sizeof(h.owner),"kernel");
-        if (s==&system_storage) { last_holder=h; last_holder_valid=true; }
+        if (s==system_storage) { last_holder=h; last_holder_valid=true; }
         klog("[storage] shutdown busy drive=%c holder=%s pid=%u process=%s owner=%s file=%s result=%d",
              'A'+h.drive, busy, h.pid, h.process[0] ? h.process : "-", h.owner[0] ? h.owner : "-",
              h.file[0] ? h.file : "-", -FS_EBUSY);
         s->writer_quiescing=false; vfs_unlock(&s->vfs); return -FS_EBUSY;
     }
-    if (s==&system_storage) last_holder_valid=false;
+    if (s==system_storage) last_holder_valid=false;
     s->stopped = true;
     s->writer_quiescing=false;
     uint32_t log_dirty=__atomic_load_n(&s->shutdown_log_dirty,__ATOMIC_ACQUIRE);
@@ -3526,8 +3547,8 @@ static int shutdown_volumes(struct storage *s)
 }
 void storage_destroy(struct storage *s)
 {
-    if (s==&system_storage && blackbox_reset) blackbox_reset();
-    if (s==&system_storage && bootstat_reset) bootstat_reset();
+    if (s && s==system_storage && blackbox_reset) blackbox_reset();
+    if (s && s==system_storage && bootstat_reset) bootstat_reset();
     if (!s || !s->ready) return;
     if (pagefile_on(s,0) && !pager_attach && pagefile_close) { pagefile_close(&system_pagefile); memset(&system_pagefile,0,sizeof(system_pagefile)); }
     for (unsigned i=0; i<STORAGE_DISKS; i++) if (s->optical[i].mounted) fs_ro_unmount(&s->optical[i]);
@@ -3536,11 +3557,11 @@ void storage_destroy(struct storage *s)
     vfs_destroy(&s->vfs); cache_destroy(&s->cache); s->ready = false;
     if (cdview_release) cdview_release(&s->boot_cd);
 }
-struct storage *storage_get(void) { return &system_storage; }
+struct storage *storage_get(void) { return system_storage_backing ? &system_storage_backing->system : 0; }
 bool storage_readonly_info(unsigned drive, char *text, unsigned bytes)
 {
-    if (!text || !bytes || drive>=26 || !system_storage.ready) return false;
-    const struct storage_volume *v=&system_storage.volumes[drive];
+    if (!text || !bytes || drive>=26 || (!system_storage || !system_storage->ready)) return false;
+    const struct storage_volume *v=&system_storage->volumes[drive];
     if (!v->present || (!v->error && !v->fat.readonly)) return false;
     /* An intentional read-only probe/reopen is not a failed write gate
      * (lead review of fx-scandiskskip: keep the exemption, or every
@@ -3663,7 +3684,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
     return e;
 }
 
-bool storage_setup_media_ready(void) { return system_storage.boot_cd.bound; }
+bool storage_setup_media_ready(void) { return system_storage && system_storage->boot_cd.bound; }
 int storage_setup_identify(struct storage *s, unsigned slot, struct blkdev *optical, uint64_t session,
                            const char *options, size_t options_size, const struct cdview_identity *kid)
 {
@@ -3788,13 +3809,14 @@ int storage_sync_within(uint32_t budget_ms)
 }
 int storage_sync(void)
 {
+    if (!system_storage) return -FS_ENOMEM;
     static const char marker[]="[storage] shutdown requested\n";
     if (blackbox_capture) blackbox_capture(marker,sizeof(marker)-1);
     int e=blackbox_checkpoint ? blackbox_checkpoint() : 0;
     if (e==-FS_EBUSY) { klog("[storage] shutdown refused stage=blackbox result=%d",e); return e; }
-    if (e) shutdown_log_failure(&system_storage,"blackbox",e,vfs_drive_mask(2));
-    e=storage_startup_log_shutdown(&system_storage);
-    if (e) { holder_begin(&system_storage,"startup-log",2); klog("[storage] shutdown refused stage=startup-log result=%d",e); return e; }
+    if (e) shutdown_log_failure(system_storage,"blackbox",e,vfs_drive_mask(2));
+    e=storage_startup_log_shutdown(system_storage);
+    if (e) { holder_begin(system_storage,"startup-log",2); klog("[storage] shutdown refused stage=startup-log result=%d",e); return e; }
     /* T23 c42f556e: the log's last writes wait for C: at most
      * storage_shutdown_wait_ms (a stuck holder of the drive); a timeout is a
      * refusal like EBUSY, not a log failure. */
@@ -3811,12 +3833,12 @@ int storage_sync(void)
      * after the first, refused, T23 power-off (image 9a60215f). Once the
      * log owner has retired, an error is advisory: commit/detach still run. */
     if (e==-FS_EBUSY) {
-        holder_begin(&system_storage,"bootlog",2);
+        holder_begin(system_storage,"bootlog",2);
         klog("[storage] shutdown refused stage=bootlog result=%d",e);
         return e;
     }
-    if (e) shutdown_log_failure(&system_storage,"bootlog",e,vfs_drive_mask(2));
-    e=storage_shutdown(&system_storage);
+    if (e) shutdown_log_failure(system_storage,"bootlog",e,vfs_drive_mask(2));
+    e=storage_shutdown(system_storage);
     if (e) klog("[storage] shutdown refused stage=volumes result=%d",e);
     if (!e) {
         static const char complete[]="[storage] shutdown complete\n";
@@ -3869,7 +3891,8 @@ static void storage_timer(void *arg)
         storage_writer_progress(s,"boot-services");
         storage_boot_services_service(s);
         bool log_due=bootlog_due((uint32_t)now);
-        bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=1000;
+        /* fx-testerlogs: diagnostic logging writes the raw black box every 250 ms (the writer's idle cadence). */
+        bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=(bootlog_diagnostic() ? 250u : 1000u);
         if (due && !s->stopped) {
             /* Disk waits/writeback run on this P_DEVICE task, never on the
              * shared bounded work queue. fs_service/ATA yield within work. */
@@ -3929,7 +3952,7 @@ static void startup_log_main(void *arg)
  * boots, whose writer is created by storage_init. */
 int storage_writer_start(struct storage *s)
 {
-    if (!s || s != &system_storage) return 0;
+    if (!s || s != system_storage) return 0;
     vfs_lock(&s->vfs,0);
     bool start = s->ready && !s->stopped && !s->cache.writer_online;
     if (start) s->cache.writer_online = true;
@@ -3948,7 +3971,8 @@ void storage_init(void)
     if (initialized) return;
     initialized = true;
     fs_calendar_init();
-    struct storage *s = &system_storage;
+    struct storage *s = system_storage;
+    if (!s) { klog("[storage] unavailable error=%d", -FS_ENOMEM); return; }
     struct mm_ledger memory; ledger_snapshot(&memory);
     uint32_t cache_bytes=cache_initial_bytes(memory.zone[ZONE_NORMAL].usable,
         memory.zone[ZONE_NORMAL].free,memory.high);

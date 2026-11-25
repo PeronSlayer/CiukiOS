@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-reboot-busy: the QEMU fx-ota end-to-end refusal (image acaf5993) on the
  * production storage, native namespace, file descriptions, credentials,
  * update staging and the power sequence's end stage (proc/power_end.c).

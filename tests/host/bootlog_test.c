@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production logger on a bounded byte-addressed VFS model. Real FAT reopen
  * and qualification checks remain in fs/test_storage.c. */
 #include <stdio.h>
@@ -539,6 +540,27 @@ static void nonblocking_records(void)
     CHECK(bootlog_shutdown()==-FS_EIO);
     puts("bootlog: nonblocking stage watermark, no producer I/O, commit-only turn, inactive/failed sink status PASS");
 }
+/* fx-testerlogs: "Start with diagnostic logging" drains every record at once
+ * (a statistic tail does not wait for its 10 s window) and reset clears it. */
+static void diagnostic_logging(void)
+{
+    reset_model(); CHECK(!bootlog_diagnostic()); CHECK(!bootlog_activate(&fs, true, 1));
+    bootlog_capture("first\n", 6); CHECK(!bootlog_drain());
+    bootlog_capture("[cpu] \n", 7); model_now = 999; CHECK(!bootlog_due(model_now));
+    CHECK(!bootlog_shutdown());
+    reset_model(); bootlog_set_diagnostic(true); CHECK(bootlog_diagnostic()); CHECK(!bootlog_activate(&fs, true, 1));
+    bootlog_capture("first\n", 6); CHECK(bootlog_due(model_now) && !bootlog_drain());
+    bootlog_capture("[cpu] \n", 7); CHECK(bootlog_due(model_now)); CHECK(!bootlog_drain());
+    CHECK(!snapshot().queued && !memcmp(disk, "first\n[cpu] \n", 13));
+    bootlog_capture_verbose("[usb] hid poll result=0\n", 24); CHECK(bootlog_due(model_now)); CHECK(!bootlog_drain());
+    /* A verbose record bypasses the prefix: it is in the runtime ring, on disk already. */
+    int found = 0;
+    for (size_t at = 0; !found && at + 24 <= BOOTLOG_PROTECTED + 4096; at++) found = !memcmp(disk + at, "[usb] hid poll result=0\n", 24);
+    CHECK(!snapshot().queued && found);
+    CHECK(!bootlog_shutdown());
+    reset_model(); CHECK(!bootlog_diagnostic());
+    puts("bootlog: fx-testerlogs diagnostic logging drains statistic and verbose records at once; reset clears it PASS");
+}
 static void batching_and_cadence(void)
 {
     reset_model(); CHECK(!bootlog_activate(&fs, true, 1));
@@ -1066,4 +1088,4 @@ static void terminal_shutdown_errors(void)
     reset_model();
     puts("PASS shutdown terminal errors: VFS busy, timeout and cancellation retire the sink, preserve the original error, never impersonate a live owner");
 }
-int main(void) { segments(); checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+int main(void) { segments(); checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();diagnostic_logging();runtime_summaries(); return 0; }

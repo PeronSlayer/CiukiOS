@@ -19,6 +19,9 @@ struct sis_mesa_host {
 };
 struct sis_mesa *sis_mesa_create(const struct sis_mesa_host *,const struct sis_mesa_config *);
 void sis_mesa_destroy(struct sis_mesa *);
+/* fx-legacydrm: drm_mm_takedown calls that found allocated nodes (Linux WARNs
+ * "Memory manager not clean during takedown"); 0 after every clean close. */
+unsigned sis_mesa_unclean_takedowns(void);
 int sis_mesa_control(struct sis_mesa *,unsigned,void *,uint32_t);
 bool sis_mesa_register(unsigned);
 struct drm_driver;

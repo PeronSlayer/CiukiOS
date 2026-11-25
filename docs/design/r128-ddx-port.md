@@ -73,6 +73,27 @@ private `ddx_reclaim` callback invalidates the DDX FIFO credit cache and runs
 its own idle sequence. Existing presenter exclusion and CCE teardown before
 LeaveVT remain. This is not an expansion of AGP/IRQ/flip admission.
 
+Amendment (fx-xddxinteg round 2, 2026-11-25). With fx-legacydrm round 4 the
+Mesa owner may keep the CCE running between requests (the retained claim);
+the reclaim also runs when that claim is released (A2) and after a power
+resume, both after the register set is restored. The DDX owner's
+`accel_ops` gain what the native owner (`engine.c`) has: `set_pause`,
+`wait_vblank` (upstream `R128WaitForVerticalSync` through
+`r128_port_wait_vblank`, bounded as a retrace wait), `panic_home`
+(`r128_engine_panic_home`: CCE micro-engine stopped, CRTC_OFFSET_CNTL and
+CRTC_OFFSET 0, register writes only) and `power`. xf86-video-r128 6.12.1
+registers no `PMEvent`, so the X server's power path (xorg-server 1.7.7
+`hw/xfree86/common/xf86PM.c` `suspend`/`resume`) is LeaveVT and EnterVT;
+R128LeaveVT stops the CCE before `R128Restore` and R128EnterVT starts it
+after the mode. The DDX owner's suspend therefore idles the engine, suspends
+the Mesa client (`r128_mesa_owner_power(false)`; a page-flipping client
+refuses with nothing touched), hides the cursor and runs LeaveVT; its resume
+re-attaches to the scanout the firmware restored (`r128_port_attach`, the
+same read-only proof as the owner's start), then resumes the client. A
+failed resume is the owner's loss. Host evidence: `r128_ddx_test.c`
+`binding` (order, port states, refusal, a resume whose restored scanout
+differs) and `mesa_r128_platform_test.c` (reclaim counts).
+
 The shared service adds pristine X server I2C, EDID parsing, EDID mode/quirk,
 CVT and GTF code. It implements CRTC/output dispatch once in xddx and adds a
 fallback from DGA hooks to XAA hooks for DDXs without DGA acceleration wrappers.

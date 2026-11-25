@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* fx-swpresent: the production lease copy present (core/display_present.c)
  * through the production fbdev/swdib writer and the existing display service
  * fixture (display_test.c). Pixels are compared with the cvp_surface_blit

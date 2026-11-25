@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fx-gpuplat rounds 2-3: host tier of the shared Linux v6.1.100 DRM service
+"""fx-gpuplat rounds 2-4: host tier of the shared Linux v6.1.100 DRM service
 layer (src/kernel/drivers/video/linuxdrm; docs/design/gpu-platform-complete.md
 sections 4, 5 and 8).
 
@@ -29,7 +29,17 @@ and "irqbug".
    kernel's 32-bit user addresses and ILP32 layer layout): libdrm calls ->
    sdk/mesa/device.c -> CONTROL_REF -> V/drm/drm.c -> adapter -> layer ->
    upstream drm_ioctl -> the test module (gallium_libdrm_test.c,
-   gallium_libdrm_kernel.c). --ubsan: the UBSan-only tiers."""
+   gallium_libdrm_kernel.c). Round 4: client mappings of buffer objects
+   end to end in the same tier (gallium_map_test.c, gallium_map_kernel.c,
+   linuxdrm/round4_driver.c: MAP/UNMAP/PRESENT, revoke on move, refault,
+   the D2/D6 refusals). Round 4 also builds the KMS object core (the
+   drm-y mode-setting units and drm_kms_helper-y of drivers/gpu/drm/Makefile
+   v6.1.100) into every tier, links the "ciukikms" test module
+   (linuxdrm/round4_kms.c) into the i686 object and runs
+   linuxdrm_kms_test.c: the D3 PROVIDER and OBJECTS policies (atomic and
+   legacy modules); and the kernel's interrupt hooks (irq_kernel.c) on
+   fx-legacydrm's DRI1 interrupt core (linuxdrm_irq_kernel_test.c).
+   --ubsan: the UBSan-only tiers."""
 from pathlib import Path
 import hashlib
 import importlib.util
@@ -120,6 +130,7 @@ def kernel_object():
             'release_firmware', 'agp_bind_memory', 'agp_backend_acquire', 'vmap',
             'ldrm_request_threaded_irq', 'ldrm_dma_alloc_attrs'} <= set(symbols)
     assert {'linuxdrm_irq', 'linuxdrm_shrink'} <= set(seam), seam
+    assert {'linuxdrm_map', 'linuxdrm_map_pages', 'linuxdrm_unmap', 'linuxdrm_bo_vmap', 'linuxdrm_bo_vunmap'} <= set(seam), seam
     missing = set(combine.undefined(lib)) - ALLOWED_UNDEFINED
     assert not missing, sorted(missing)
     # The CiukiOS adapter, as a normal kernel file (build_kernel.py's flags).
@@ -142,15 +153,30 @@ def kernel_object():
     r3_refs = combine.undefined(r3_module)
     assert {'linuxdrm__ttm_device_init', 'linuxdrm__drm_vblank_init', 'linuxdrm__request_firmware',
             'linuxdrm__ldrm_request_threaded_irq', 'linuxdrm__ttm_agp_tt_create'} <= set(r3_refs), r3_refs[:20]
+    # Round 4: the client-mapping test module (GEM mmap through TTM).
+    r4_obj = out / 'ciukimap_module.o'
+    run(['clang', *kflags, *recipe.flags(TESTS / 'round4_driver.c'), '-Wno-missing-field-initializers',
+         *recipe.includes(), '-I', TESTS, '-c', TESTS / 'round4_driver.c', '-o', r4_obj])
+    r4_module = combine.combine_module(lambda cmd: run(cmd), [r4_obj], out / 'ciukimap.o', ('ciuki_map_*',), symbols)
+    # Round 4: the KMS test module (atomic simple display pipe, dumb
+    # buffers, probe helpers) links against the KMS object core.
+    k4_obj = out / 'ciukikms_module.o'
+    run(['clang', *kflags, *recipe.flags(TESTS / 'round4_kms.c'), '-Wno-missing-field-initializers',
+         *recipe.includes(), '-I', TESTS, '-c', TESTS / 'round4_kms.c', '-o', k4_obj])
+    k4_module = combine.combine_module(lambda cmd: run(cmd), [k4_obj], out / 'ciukikms.o', ('ciuki_kms_*',), symbols)
+    k4_refs = combine.undefined(k4_module)
+    assert {'linuxdrm__drm_simple_display_pipe_init', 'linuxdrm__drm_atomic_helper_commit',
+            'linuxdrm__drm_helper_probe_single_connector_modes', 'linuxdrm__drm_gem_fb_create',
+            'linuxdrm__drm_add_modes_noedid', 'linuxdrm__drm_kms_helper_hotplug_event'} <= set(k4_refs), k4_refs[:20]
     linked = out / 'linked.o'
-    run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, r3_module, adapter])
+    run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, r3_module, r4_module, k4_module, adapter])
     leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,
                                                check=True).stdout.splitlines()[1].split()[:3])
     print(f'i686 kernel object: {len(objs)} units, seam {seam}, {len(symbols)} Linux names in the linuxdrm__ namespace, '
           f'needs only {sorted(set(combine.undefined(lib)))}; text+data+bss {size} bytes; adapter.c builds as a kernel '
-          f'file; two modules (the GEM test driver, the round-3 TTM/IRQ/vblank/firmware/AGP test modules) link with '
+          f'file; four modules (the GEM test driver, the round-3 TTM/IRQ/vblank/firmware/AGP test modules, the round-4 client-mapping and KMS modules) link with '
           f'combine_module PASS', flush=True)
 
 
@@ -222,7 +248,21 @@ def host_build(san, out):
     r3_tests = combine.combine_module(lambda cmd: run(cmd), r3_objs, out / 'tests_r3.o', ('main',), symbols, host_linker)
     r3_binary = out / 'linuxdrm_round3_test'
     run(['clang', *link_flags(common), r3_tests, lib, '-lm', '-o', r3_binary])
-    return binary, r3_binary
+    # Round 4: the KMS object core with the "ciukikms" module (PROVIDER and
+    # OBJECTS policies, doc 13.2) and its harness.
+    k4_objs = []
+    o = out / 't_round4_kms.o'
+    flags = [f for f in upstream_flags if not f.startswith('-DCIUKI_LDRM_UNIT=')] + ['-DCIUKI_LDRM_UNIT=round4_kms']
+    run(['clang', *common, *linux_side, *flags, *test_inc, '-c', TESTS / 'round4_kms.c', '-o', o])
+    k4_objs.append(o)
+    o = out / 'h_linuxdrm_kms_test.o'
+    run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', *host_inc, '-c',
+         ROOT / 'tests/host/linuxdrm_kms_test.c', '-o', o])
+    k4_objs.append(o)
+    k4_tests = combine.combine_module(lambda cmd: run(cmd), k4_objs, out / 'tests_kms.o', ('main',), symbols, host_linker)
+    kms_binary = out / 'linuxdrm_kms_test'
+    run(['clang', *link_flags(common), k4_tests, lib, '-lm', '-o', kms_binary])
+    return binary, r3_binary, kms_binary
 
 
 def personality_tier(san):
@@ -277,6 +317,77 @@ def personality_tier(san):
     binary = out / 'gallium_libdrm_test'
     run(['clang', *link_flags(common), tests, lib, '-o', binary])
     run([binary], cwd=ROOT, env=ENV)
+    # Round 4: client mappings end to end (gallium_map_test.c +
+    # gallium_map_kernel.c + the "ciukimap" TTM module, round4_driver.c):
+    # the same layer object, the personality, the adapter's MAP/UNMAP/
+    # PRESENT, real aliasing mappings of a memfd RAM arena and SIGSEGV as
+    # the page fault (ASan's own SEGV handler off for this binary).
+    map_objs = []
+    o = out / 't_round4_driver.o'
+    run(['clang', *common, *linux_side, *flags, '-DCIUKI_LDRM_UNIT=round4_driver', '-I', TESTS / 'include', '-I', TESTS,
+         *recipe.includes(), '-c', TESTS / 'round4_driver.c', '-o', o])
+    map_objs.append(o)
+    for c in (ROOT / 'tests/host/gallium_map_kernel.c', LAYER / 'adapter.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
+              ROOT / 'src/kernel/drivers/video/render3d.c', ROOT / 'src/kernel/drivers/video/render3d_scalar.c'):
+        o = out / ('m_' + c.stem + '.o')
+        std = '-std=gnu11' if c.parent == ROOT / 'tests/host' else '-std=c17'
+        run(['clang', *common, std, '-D__user=', '-Wall', '-Wextra', '-Werror', *kernel_inc, '-c', c, '-o', o])
+        map_objs.append(o)
+    for c in (ROOT / 'sdk/gallium/libdrm.c', ROOT / 'sdk/gallium/drm_wire.c', ROOT / 'sdk/mesa/device.c',
+              ROOT / 'tests/host/gallium_libdrm_device.c', ROOT / 'tests/host/gallium_map_test.c',
+              ROOT / 'tests/host/gallium_map_host.c'):
+        o = out / ('mu_' + c.stem + '.o')
+        run(['clang', *common, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', *user_inc,
+             '-c', c, '-o', o])
+        map_objs.append(o)
+    map_tests = combine.combine_module(lambda cmd: run(cmd), map_objs, out / 'map_tests.o', ('main',), symbols, linker)
+    map_binary = out / 'gallium_map_test'
+    run(['clang', *link_flags(common), map_tests, lib, '-o', map_binary])
+    map_env = dict(ENV, ASAN_OPTIONS=ENV['ASAN_OPTIONS'] + ':handle_segv=0:allow_user_segv_handler=1',
+                   UBSAN_OPTIONS=ENV['UBSAN_OPTIONS'] + ':handle_segv=0')
+    run([map_binary], cwd=ROOT, env=map_env)
+
+
+# fx-legacydrm's shared DRI1 interrupt core (doc 12.5, 13.4): in the tree
+# since the round-6 merge (fx-legacydrm round 5); the round-4/5 fallback to
+# the pinned wt/legacydrm commit read with git show is gone.
+DRI1_FILES = ('dri1_irq.h', 'dri1_irq.c', 'dri1_irq_kernel.h', 'dri1_irq_kernel.c')
+
+
+def dri1_tree(out):
+    """The layer's directory: LAYER/../drm/dri1_irq*.{c,h} are the core's
+    (out: unused since round 6)."""
+    del out
+    drm = ROOT / 'src/kernel/drivers/video/drm'
+    missing = [n for n in DRI1_FILES if not (drm / n).exists()]
+    assert not missing, f'the DRI1 core is not in the tree: {missing}'
+    return LAYER, 'in the tree'
+
+
+def irq_kernel_tier(san):
+    """The kernel's interrupt hooks (irq_kernel.c) on the DRI1 core:
+    linuxdrm_irq_kernel_test.c with registry/chain/kwait models, then
+    irq_kernel.c and the core's units with the kernel flags."""
+    out = ROOT / 'build/host/linuxdrm-dri1'
+    out.mkdir(parents=True, exist_ok=True)
+    tree, origin = dri1_tree(out)
+    inc = ['-I', LAYER, '-I', tree, '-I', ROOT / 'src/kernel/include']
+    binary = out / 'linuxdrm_irq_kernel_test'
+    run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=' + san,
+         '-fno-sanitize-recover=undefined', *inc, ROOT / 'tests/host/linuxdrm_irq_kernel_test.c',
+         tree.parent / 'drm/dri1_irq.c', '-o', binary])
+    run([binary], cwd=ROOT, env=ENV)
+    kflags = load('bk', ROOT / 'scripts/build_kernel.py').CFLAGS
+    for c in (LAYER / 'irq_kernel.c', tree.parent / 'drm/dri1_irq.c', tree.parent / 'drm/dri1_irq_kernel.c'):
+        run(['clang', *kflags, *inc, '-c', c, '-o', out / (c.stem + '.o')])
+    # Round 6: irq_kernel.c is compiled unconditionally (the DRI1 core is in
+    # the tree); the hooks and the default route are there.
+    defined = subprocess.run(['llvm-nm', '--defined-only', out / 'irq_kernel.o'], capture_output=True, text=True,
+                             check=True).stdout
+    assert all(n in defined for n in ('linuxdrm_kernel_irq_hooks', 'linuxdrm_kernel_irq_state',
+                                      'linuxdrm_kernel_irq_default')), defined
+    print(f'linuxdrm kernel IRQ hooks on the DRI1 core ({origin}): host model and i686 kernel objects PASS',
+          flush=True)
 
 
 def main():
@@ -284,13 +395,19 @@ def main():
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('linuxdrm-ubsan' if ubsan else 'linuxdrm-sanitize')
     check_hashes()
+    if '--personality-only' in sys.argv:            # iteration aid: tier 4 alone
+        personality_tier(san)
+        print(f'linuxdrm personality tier ({san}) PASS', flush=True)
+        return
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
-    binary, r3_binary = host_build(san, out)
+    binary, r3_binary, kms_binary = host_build(san, out)
     for mode in ('main', 'bug', 'hang'):
         run([binary, mode], cwd=ROOT, env=ENV)
-    for mode in ('main', 'irqbug'):
+    for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)
+    run([kms_binary], cwd=ROOT, env=ENV)
+    irq_kernel_tier(san)
     personality_tier(san)
     print(f'linuxdrm host tier ({san}) PASS', flush=True)
 

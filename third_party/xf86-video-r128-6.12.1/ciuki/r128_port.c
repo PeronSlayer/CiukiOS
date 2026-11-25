@@ -126,6 +126,19 @@ int r128_port_reclaim(struct xddx *p)
     R128InfoPtr i=R128PTR(p->current->scrn);i->fifo_slots=0;
     return xddx_sync(p);
 }
+/* fx-xddxinteg round 2: accel_ops.wait_vblank of the DDX owner is the
+ * driver's own R128WaitForVerticalSync (r128_driver.c:364-374, declared in
+ * r128.h:518): acknowledge GEN_INT_STATUS VSYNC, poll until the CRTC sets
+ * it. The poll is the waits[] retrace entry, so a missing vertical sync ends
+ * the wait without a fault, as upstream falls out after R128_TIMEOUT. */
+int r128_port_wait_vblank(struct xddx *p)
+{
+    if(!p || p!=xddx_current || !p->current || p->state!=XDDX_ACTIVE)return -19;
+    if(p->fault)return -5;
+    xddx_wait_begin();
+    R128WaitForVerticalSync(p->current->scrn);
+    return p->fault?-5:0;
+}
 void r128_port_info(const struct xddx *p,struct r128_port_info *out)
 {
     if(!out)return;memset(out,0,sizeof(*out));if(!p)return;

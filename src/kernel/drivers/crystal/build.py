@@ -8,4 +8,4 @@ def sources():
 
 
 def includes():
-    return ['-I', str(HERE / 'compat')]
+    return ['-I', str(HERE / 'compat'), '-I', str(HERE.parents[1] / 'include')]

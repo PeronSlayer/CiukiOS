@@ -64,6 +64,12 @@ struct xddx_screen {
     int linear_start, linear_end;
     unsigned char *cursor_bits;
     unsigned long last_use;
+    /* fx-svga round 2 (appended; the record is zero-filled, never
+     * initialised positionally): ShadowFBInit2's damage callbacks, and the
+     * cursor record the server role shows the driver's UseHWCursor
+     * (xddx_cursor_use; a CursorRec and its CursorBits on the server heap). */
+    void (*shadow_pre)(ScrnInfoPtr, int, BoxPtr), (*shadow_post)(ScrnInfoPtr, int, BoxPtr);
+    void *cursor_record;
 };
 /* A status register a driver polls in a wait loop, and the value that ends
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
@@ -106,7 +112,21 @@ struct xddx_driver {
  *   xddx_driver_vbe_ddc    opt-in to the VBE DDC-only broker service (false);
  *   xddx_driver_modules NULL-terminated names of further registration-only
  *                      server modules xf86LoadSubModule reports present
- *                      (xf86-video-tdfx fails PreInit without "ddc"). */
+ *                      (xf86-video-tdfx fails PreInit without "ddc");
+ *   xddx_wait_port     (fx-svga round 2) the wait a read of `port` belongs to
+ *                      when the static table has no entry for it: drivers
+ *                      whose status register sits behind an index/value port
+ *                      pair at a BAR-relative address (xf86-video-vmware
+ *                      vmwareWaitForFB: SVGA_REG_BUSY through the value port);
+ *   xddx_wait_keep     (fx-svga round 2) true when a port write is the index
+ *                      select of the wait in progress and therefore does not
+ *                      end it (the same driver's outl(indexReg, SVGA_REG_BUSY)
+ *                      before every inl(valueReg));
+ *   xddx_display_modes (fx-svga round 2) the Display subsection's Modes line
+ *                      of the server run that is about to PreInit `layout`
+ *                      for `mode` (NULL-terminated names, NULL: none, the
+ *                      default). xf86ValidateModes puts named modes first, as
+ *                      hw/xfree86/common/xf86Mode.c:1463-1475 does. */
 bool xddx_driver_halt_on_fault(void);
 bool xddx_wait_preserve_write(unsigned long, unsigned);
 int xddx_mapping_kind(uint64_t base, unsigned flags);
@@ -114,6 +134,9 @@ unsigned xddx_driver_vram_kb(void);
 void xddx_screen_dispose(ScrnInfoPtr);
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
+const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width);
+bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value);
+char **xddx_display_modes(const struct xddx_layout *, const struct xddx_mode *);
 /* A driver that deletes/replaces server modes needs separately freeable
  * nodes/names. Older ports keep their compact contiguous default pools. */
 bool xddx_individual_modes(void);
@@ -179,6 +202,10 @@ struct xddx {
     uint32_t planes[256];
     bool palette_valid, cursor_shown;
     int cursor_x, cursor_y;
+    /* fx-svga round 2 (appended): protocol extensions the driver registered
+     * in this server generation (AddExtension), most recent first. */
+    void *extensions;
+    unsigned extension_count, extension_replies;
 };
 extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
@@ -231,4 +258,16 @@ void xddx_wait_begin(void);
  * subdevice (xf86-video-tdfx Voodoo3 2000/3000). Without it only
  * PCI_MATCH_ANY subsystem entries match. */
 void xddx_subsystem(struct xddx *, uint16_t subvendor, uint16_t subdevice);
+/* dix CloseDownExtensions (dix/main.c:293, before the screens close): every
+ * registered extension's CloseDown, most recent first, then its record
+ * (fx-svga round 2). */
+void xddx_extensions_close(void);
+/* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
+ * (0, or -1: declined), and released when its screen closes. */
+int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
+void xddx_cursor_record_free(struct xddx_screen *);
+/* An ARGB cursor through UseHWCursorARGB/LoadCursorARGB (fx-svga round 2):
+ * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver. */
+int xddx_cursor_load_argb(struct xddx_screen *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                          const CARD32 *argb);
 #endif

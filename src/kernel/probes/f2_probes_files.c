@@ -18,20 +18,36 @@
  * https://www.cs.fsu.edu/~cop4610t/assignments/project3/spec/fatspec.pdf
  * Only touched sectors consume RAM. Fail the first write after the owning
  * entry's durability barrier; it never affects the canonical disk/controller. */
-static struct file_fault_disk {
+struct file_fault_disk {
     struct blkdev dev;
     struct { uint64_t lba; uint8_t bytes[512]; } sectors[32];
     unsigned used, failures;
     uint32_t size_before;
     bool armed;
-} fault_disk;
-static struct block_cache fault_cache;
-static struct fat_volume fault_volume;
+};
 /* Lead integration 2026-11-11 (boot-map guard): the 148 KiB disposable VFS is
  * allocated from NORMAL memory for the probe run, not resident in image BSS. */
 static struct vfs *fault_vfs;
-static struct px_namespace fault_space;
-static struct px_node fault_node;
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
+static struct file_probe_buffers {
+    struct file_fault_disk disk;
+    struct block_cache cache;
+    struct fat_volume volume;
+    struct px_namespace space;
+    struct px_node node;
+} *file_probe_storage;
+#define fault_disk (file_probe_storage->disk)
+#define fault_cache (file_probe_storage->cache)
+#define fault_volume (file_probe_storage->volume)
+#define fault_space (file_probe_storage->space)
+#define fault_node (file_probe_storage->node)
+int file_probe_buffers_reserve(void)
+{
+    if (file_probe_storage) return 0;
+    file_probe_storage=kpages_alloc(sizeof(*file_probe_storage));
+    return file_probe_storage ? 0 : -ENOMEM;
+}
 
 static uint8_t *fault_sector(uint64_t lba, bool create)
 {
@@ -83,6 +99,7 @@ static int fault_flush(struct blkdev *dev) { return dev->quarantined ? -FS_EIO :
 /* Also called by T0 against the identical production FAT/cache/fd path. */
 bool f2_files_post_commit_fault(void)
 {
+    if (!file_probe_storage) return false;
     memset(&fault_disk, 0, sizeof(fault_disk));
     fault_disk.dev = (struct blkdev){ .read = fault_read, .write = fault_write, .flush = fault_flush,
         .capacity = 66039, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_DISABLED };
@@ -437,6 +454,7 @@ static bool user_cases(struct process *owner)
 
 int probe_f2_fd_table(void)
 {
+    if (!file_probe_storage) return -ENOMEM;
     rec_emit("fd-table", "BEGIN", 0);
 #ifndef CIUKI_FILES_PAYLOAD_BIN
     rec_emit("fd-table", "ERROR", "status=not_run reason=files_payload_not_wired");

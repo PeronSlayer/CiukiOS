@@ -6255,7 +6255,24 @@ struct ciuki_drm_info {
      * its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping. */
     uint32_t agp_texture;
     uint32_t agp_texture_bytes;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10):
+     * CIUKI_DRM_INFO_* bits. QUERY and OPEN also take the
+     * CIUKI_DRM_INFO_V1_BYTES record of earlier SDKs (the members above
+     * only); such a caller gets the same layout and no flag. */
+    uint32_t flags;
 };
+_Static_assert(sizeof(struct ciuki_drm_info) == 84, "ciuki_drm_info frozen size");
+#define CIUKI_DRM_INFO_V1_BYTES 80u
+/* fx-legacydrm round 5: an OPEN through the present lease (not a window
+ * drawable, not the desktop's token) whose client is the leased mode's
+ * size and pixel format, on a DRI1 family whose module flips: its front and
+ * back planes are laid out as scanouts (the mode's pitch, the CRTC's offset
+ * alignment) and the module's page flip is admitted (Linux r128_cce_flip:
+ * the client's back plane becomes the CRTC scanout, the module's ring
+ * programs CRTC_OFFSET). A client that flipped presents only by flipping
+ * (PRESENT is refused); its close restores the console's scanout before its
+ * heap is freed. */
+#define CIUKI_DRM_INFO_PAGE_FLIP 1u
 /* CONTROL command streams: header, command_bytes, vertex_bytes, box_count
  * rectangles (8 bytes each), with no client pointers. Each length is checked
  * before replacing the upstream driver's native pointers with kernel RAM. */
@@ -6291,6 +6308,102 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+/* fx-gpuplat round 4, unified with fx-svga round 4 in round 5: the private
+ * requests of a whole Linux DRM module's client
+ * (docs/design/gpu-platform-complete.md 4.3, 4.8 and 13;
+ * f7-family-vmware-svga3d.md S14.4). They travel as CIUKI_DRM_CONTROL_REF:
+ * resource is the request below, the ciuki_drm_ioctl_ref names the record
+ * as its argument (argument_bytes = the record's size, data 0). Their type
+ * is 'C' (Linux DRM's own requests are type 'd', so the two never collide);
+ * the encoding is Linux _IOC. They are answered by the kernel adapter and
+ * never reach the module; an unknown 'C' request is ENOTTY, as Linux
+ * drm_ioctl answers a foreign ioctl.
+ * MAP maps the pages of the GEM object whose fake mmap offset is `offset`
+ * (drm_vma_node_offset_addr, from the module's own MAP_BO/MMAP ioctl) into
+ * the caller, as mmap(2) of the DRM descriptor maps it on Linux: `bytes`
+ * from the object's first page, page-aligned offset, prot PROT_READ or
+ * PROT_READ | PROT_WRITE (never PROT_EXEC: such a mapping is never made
+ * executable), pad 0; `address` (out) is the mapping in the caller. Only
+ * system/GTT pages of the object are mapped (lead decision D2); an object
+ * in VRAM answers EOPNOTSUPP (the RAM shadow of 4.3 serves it). The kernel
+ * revokes the mapping when the object moves, at the handle's close, at the
+ * client's close and at the lease's end; an access after a revoke faults
+ * the page in again from the object's new place while the client is open.
+ * UNMAP removes a MAP mapping [address, address + bytes) (whole mappings).
+ * PRESENT shows the caller's linear colour buffer object `handle` on its
+ * lease: width x height pixels of cpp bytes (2 or 4), pitch bytes apart,
+ * from byte offset. The destination is the kernel owner's (origin 0,0 of
+ * the client's lease), never the caller's: the owner shows it with the
+ * device (vmwgfx) or copies the rows into its scanout. Without an owner
+ * implementation the answer is ENOTTY and the client presents with the
+ * CPU. Nothing is copied back. */
+/* 64-bit members at the i686 alignment on every compiler (the host oracles
+ * compile abi.h natively): pack(4) as the other records with uint64_t. */
+#pragma pack(push, 4)
+struct ciuki_drm_map {
+    uint64_t offset;
+    uint64_t bytes;
+    uint32_t prot;
+    uint32_t pad;
+    uint64_t address;
+};
+struct ciuki_drm_unmap {
+    uint64_t address;
+    uint64_t bytes;
+};
+#pragma pack(pop)
+struct ciuki_drm_present {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_TYPE 0x43u                /* 'C' */
+#define CIUKI_DRM_IOCTL_MAP 0xC0204301u           /* _IOWR('C', 1, struct ciuki_drm_map) */
+#define CIUKI_DRM_IOCTL_UNMAP 0x40104302u         /* _IOW('C', 2, struct ciuki_drm_unmap) */
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u       /* _IOW('C', 3, struct ciuki_drm_present) */
+
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
+ * drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
+ * whose DRI1 family installed its module's interrupt (docs/design/
+ * mesa-drm-port.md, fx-legacydrm). address/bytes name one
+ * ciuki_drm_wait_vblank, copied in and copied back after the wait as an
+ * _IOWR argument (also after EBUSY). Request: type is _DRM_VBLANK_ABSOLUTE
+ * or _RELATIVE with NEXTONMISS, SECONDARY or high-CRTC bits (EVENT, FLIP and
+ * SIGNAL are refused, EINVAL), sequence the vblank count. Reply: sequence
+ * the count reached, tval_sec/tval_usec its time on the kernel's monotonic
+ * clock. It runs in the calling thread without the service reservation;
+ * EOPNOTSUPP when the family has no installed interrupt (Mesa's
+ * VBLANK_FLAG_NO_IRQ path), EBUSY after 3 s without the vblank. */
+#define CIUKI_DRM_WAIT_VBLANK 12u
+struct ciuki_drm_wait_vblank {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t tval_sec;
+    uint32_t tval_usec;
+};
+_Static_assert(sizeof(struct ciuki_drm_wait_vblank) == 16, "ciuki_drm_wait_vblank frozen size");
+/* fx-legacydrm round 5 (lead decision R4-1 (b)): the family's completion
+ * ages, pointer-free. address/bytes name one ciuki_drm_ages, which the
+ * kernel fills and copies back (_IOR; the caller's bytes are not read).
+ * A DRI1 client reads these values from the device's registers directly in
+ * Linux (Mesa 7.11.2 radeon_bo_legacy.c legacy_get_current_age: MMIO
+ * GUI_SCRATCH_REG3; r128WaitForFrameCompletion: LAST_FRAME_REG); a CiukiOS
+ * client has no register mapping and refreshes its copy with this control
+ * while it waits. count: the ages filled, in the family's order (Radeon
+ * R100/R200: 4, SCRATCH_REG0-3 = LAST_FRAME, LAST_DISPATCH, LAST_CLEAR,
+ * LAST_SWI, as GET_SCRATCH reads them); unused entries 0. It never waits
+ * and never enters the engine's 3D section. EOPNOTSUPP for a family without
+ * ages. */
+#define CIUKI_DRM_AGES 13u
+#define CIUKI_DRM_AGES_MAX 7u
+struct ciuki_drm_ages {
+    uint32_t count;
+    uint32_t age[CIUKI_DRM_AGES_MAX];
+};
+_Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

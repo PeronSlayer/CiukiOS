@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,8 +31,13 @@
 #define CG_DRM_MAPPINGS 256u
 #define CG_DRM_RESTARTS 65536u
 
+/* Round 5 (finding F-G1 of fx-svga): the device keeps its own copy of the
+ * display it was opened for; the frontend's cm_display (cm_create's
+ * argument) need not outlive the screen. A mapping keeps the two fields its
+ * UNMAP needs, so it outlives its device's close as well. */
 struct cg_device {
-    const struct cm_display *display;
+    bool used;
+    struct cm_display display;
     dev_t dev;
     ino_t ino;
     dev_t rdev;
@@ -40,7 +46,8 @@ struct cg_device {
 struct cg_mapping {
     void *address;
     size_t bytes;
-    const struct cm_display *display;
+    void *opaque;
+    int (*ioctl)(void *, unsigned, void *, size_t);
 };
 
 static struct cg_device devices[CG_DRM_DEVICES];
@@ -54,7 +61,7 @@ static struct cg_device *device_of(int fd) {
     if (fd < 0 || fstat(fd, &st))
         return NULL;
     for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
-        if (devices[i].display && devices[i].dev == st.st_dev && devices[i].ino == st.st_ino &&
+        if (devices[i].used && devices[i].dev == st.st_dev && devices[i].ino == st.st_ino &&
             devices[i].rdev == st.st_rdev)
             return &devices[i];
     return NULL;
@@ -62,7 +69,7 @@ static struct cg_device *device_of(int fd) {
 
 const struct cm_display *cg_drm_display(int fd) {
     struct cg_device *d = device_of(fd);
-    return d ? d->display : NULL;
+    return d ? &d->display : NULL;
 }
 
 int cg_drm_open(const struct cm_display *display) {
@@ -70,7 +77,7 @@ int cg_drm_open(const struct cm_display *display) {
         return -EINVAL;
     unsigned slot = CG_DRM_DEVICES;
     for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
-        if (!devices[i].display) {
+        if (!devices[i].used) {
             slot = i;
             break;
         }
@@ -79,10 +86,15 @@ int cg_drm_open(const struct cm_display *display) {
 #if defined(__linux__)
     /* Host profile: an anonymous file gives each display its own identity. */
     int fd = memfd_create("ciuki-drm", MFD_CLOEXEC);
+#elif defined(CIUKI_GALLIUM_PE)
+    /* PE profile (round 4): a DRM open description of the module's own
+     * descriptor layer (platform/pe_files.c); its duplicates, fstat and
+     * close are the module's, as the winsys call them. */
+    extern int ciuki_pe_drm_descriptor(void);
+    int fd = ciuki_pe_drm_descriptor();
 #else
-    /* CiukiOS: the render device itself, as the native GL clients open it
-     * (one display owner per boot, so one device file). The PE profile's
-     * descriptors are round 4 (doc 7.6). */
+    /* CiukiOS native: the render device itself, as the native GL clients
+     * open it (one display owner per boot, so one device file). */
     int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 #endif
     if (fd < 0)
@@ -94,18 +106,18 @@ int cg_drm_open(const struct cm_display *display) {
         return e;
     }
     for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
-        if (devices[i].display && devices[i].dev == st.st_dev && devices[i].ino == st.st_ino &&
+        if (devices[i].used && devices[i].dev == st.st_dev && devices[i].ino == st.st_ino &&
             devices[i].rdev == st.st_rdev) {
             close(fd); /* the same device file already names another display */
             return -EBUSY;
         }
-    devices[slot] = (struct cg_device){display, st.st_dev, st.st_ino, st.st_rdev, fd};
+    devices[slot] = (struct cg_device){true, *display, st.st_dev, st.st_ino, st.st_rdev, fd};
     return fd;
 }
 
 void cg_drm_close(int fd) {
     for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
-        if (devices[i].display && devices[i].fd == fd) {
+        if (devices[i].used && devices[i].fd == fd) {
             devices[i] = (struct cg_device){0};
             close(fd);
             return;
@@ -127,7 +139,7 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
         return -1;
     }
     for (unsigned n = 0;; n++) {
-        int e = d->display->ioctl(d->display->opaque, (unsigned)request, arg, bytes);
+        int e = d->display.ioctl(d->display.opaque, (unsigned)request, arg, bytes);
         if (!e)
             return 0;
         errno = e < 0 ? -e : EIO;
@@ -299,7 +311,7 @@ int drmOpen(const char *name, const char *busid) {
 /* xf86drm.c:1687-1700: forget the descriptor, close it. */
 int drmClose(int fd) {
     for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
-        if (devices[i].display && devices[i].fd == fd) {
+        if (devices[i].used && devices[i].fd == fd) {
             cg_drm_close(fd);
             return 0;
         }
@@ -338,12 +350,12 @@ void *cg_drm_mmap(void *address, size_t bytes, int prot, int flags, int fd, uint
         return MAP_FAILED;
     }
     struct cg_drm_map map = {.offset = offset, .bytes = bytes, .prot = (uint32_t)prot};
-    int e = d->display->ioctl(d->display->opaque, CG_DRM_IOCTL_MAP, &map, sizeof(map));
+    int e = d->display.ioctl(d->display.opaque, CG_DRM_IOCTL_MAP, &map, sizeof(map));
     if (e || !map.address || map.address != (uint64_t)(uintptr_t)map.address) {
         errno = e < 0 ? -e : EINVAL;
         return MAP_FAILED;
     }
-    mappings[slot] = (struct cg_mapping){(void *)(uintptr_t)map.address, bytes, d->display};
+    mappings[slot] = (struct cg_mapping){(void *)(uintptr_t)map.address, bytes, d->display.opaque, d->display.ioctl};
     return mappings[slot].address;
 }
 
@@ -354,10 +366,10 @@ int cg_drm_munmap(void *address, size_t bytes) {
                 errno = EINVAL;
                 return -1;
             }
-            const struct cm_display *display = mappings[i].display;
+            const struct cg_mapping m = mappings[i];
             struct cg_drm_unmap unmap = {(uint64_t)(uintptr_t)address, bytes};
             mappings[i] = (struct cg_mapping){0};
-            int e = display->ioctl(display->opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
+            int e = m.ioctl(m.opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
             if (e) {
                 errno = e < 0 ? -e : EIO;
                 return -1;

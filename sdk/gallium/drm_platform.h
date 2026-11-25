@@ -18,4 +18,13 @@ void *cg_drm_mmap(void *, size_t, int, int, int, uint64_t);
 int cg_drm_munmap(void *, size_t);
 #define mmap(a, s, p, f, fd, o) cg_drm_mmap((a), (s), (p), (f), (fd), (uint64_t)(o))
 #define munmap(a, s) cg_drm_munmap((a), (s))
+/* Round 4 (doc 13.3): a winsys' direct ioctl(2) on its DRM descriptor
+ * (radeon_drm_bo.c:1346 DRM_IOCTL_GEM_FLINK; libdrm's own requests already
+ * use drmIoctl, xf86drm.c:623-632) is the personality's drmIoctl as well:
+ * the PE profile has no ioctl(2) at all (msvcrt.dll exports none), and a
+ * DRM descriptor of the module speaks only through its display's ioctl
+ * path in every profile (doc 7.4). */
+#include <sys/ioctl.h> /* declared first, as above */
+int drmIoctl(int, unsigned long, void *);
+#define ioctl(fd, request, arg) drmIoctl((fd), (unsigned long)(request), (arg))
 #endif

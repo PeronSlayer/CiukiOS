@@ -315,7 +315,11 @@ void display_driver_info(struct ciuki_display_engine_info *out)
     out->version = CIUKI_DISPLAY_ENGINE_VERSION; out->size = sizeof(*out);
     out->generation=fbdev_get()->generation;
     out->capabilities=fbdev_native_capabilities();
-    if (ready && !(out->capabilities&1u)) reason="pending";
+    /* An owner without native rectangles is not ready. One whose only native
+     * capability is the cursor (bit 1: a DDX owner whose device presents the
+     * CPU's drawing; fx-svga decision R3-3) has finished its start:
+     * "cursor_only", not "pending" (the startup test has not run). */
+    if (ready && !(out->capabilities&1u)) reason=(out->capabilities&2u) ? "cursor_only" : "pending";
     ready=ready && (out->capabilities&1u);
     out->ready = ready; out->native_used = used;
     out->kind = ready ? CIUKI_ENGINE_NATIVE : fbdev_get()->present ? CIUKI_ENGINE_SOFTWARE : CIUKI_ENGINE_NONE;

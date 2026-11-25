@@ -16,7 +16,25 @@ struct r3_agp_report {
     unsigned int (*gatt_after_unbind)(void *ctx, unsigned int page);   /* the GATT entry at page */
     void *ctx;
     unsigned int rebind_gatt, rebind_bound;
+    /* round 5 (N8, patch 0001): the object back in TT has every page in the
+     * GATT at its new place; a second trip and a destroy while bound. */
+    unsigned int rebind_start, rebind_pages_ok, rebind_twice_ok;
 };
+/* Round 5: the verifier sync service (linuxdrm_vsync). */
+struct r3_vsync_report {
+    void (*emit)(void *ctx, unsigned int seq);   /* the host's hardware: completes fences up to seq */
+    void *ctx;
+    int mode;                                    /* R3_VSYNC_* */
+    int result;
+    unsigned int queued, idle_polls, seq, completed;   /* completed: the hardware passed seq at the return */
+};
+#define R3_VSYNC_FENCE 0     /* the prefix's fence completes; engines idle at the third poll */
+#define R3_VSYNC_NOTHING 1   /* nothing to queue (NULL); engines idle at the third poll */
+#define R3_VSYNC_ERROR 2     /* queue_prefix answers ERR_PTR(-ENOSPC) */
+#define R3_VSYNC_IDLE_ERR 3  /* engines_idle answers -EIO */
+#define R3_VSYNC_STUCK 4     /* a fence that never signals: hung wait */
+#define R3_VSYNC_BUSY 5      /* engines never idle: hung wait */
+int ciuki_r3_vsync(void *);
 struct r3_irq_report {
     unsigned int enables, disables, vblank_count, vblank_enabled;
     unsigned long long vblank_work_count;
@@ -44,7 +62,11 @@ int ciuki_r3_ttm_vmap(void *);
 int ciuki_r3_ttm_fault(void *);
 int ciuki_r3_ttm_limits(void *);
 int ciuki_r3_ttm_dma_alloc(void *);
+int ciuki_r3_ttm_kernel_bo(void *);
 int ciuki_r3_agp(void *);
+/* Round 6 (N7): a write-combined AGP TT object kept bound (hold 1) or
+ * destroyed (hold 0) across the test's requests. */
+int ciuki_r3_agp_hold(void *hold);
 int ciuki_r3_vblank_work(void *);
 int ciuki_r3_vblank_state(void *);
 int ciuki_r3_events(void *);
@@ -58,6 +80,11 @@ const struct linuxdrm_owner *r3_owner_of_irq(void);
 /* ciukiirq's register model (round3_driver.c). */
 struct r3_hw { unsigned int status, enable, fence_done, vblanks; unsigned int handled, none, threaded; };
 extern struct r3_hw ciuki_r3_hw;
+/* Round 6: called by the IRQ module's probe right after its request_irq
+ * (NULL: nothing): the test raises the line there, and the handler must
+ * run during the probe (linuxdrm_irq serves the device being bound). */
+extern void (*ciuki_r3_probe_irq_hook)(void);
+extern unsigned int ciuki_r3_probe_handled;
 #define R3_HW_VBLANK 1u
 #define R3_HW_FENCE 2u
 #define R3_HW_THREAD 4u

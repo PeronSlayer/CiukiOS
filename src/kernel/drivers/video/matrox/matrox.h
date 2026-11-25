@@ -27,6 +27,12 @@ struct matrox_engine {
     int (*ddx_restore)(struct matrox_engine *);
     int (*pause)(void *);
     void *pause_arg;
+    /* fx-legacydrm: a SOFTRAP in the primary stream (STATUS softrapen) stops
+     * the primary DMA until acknowledged. While the Mesa owner's device
+     * instance exists without an installed interrupt, dma_sync runs this
+     * service (the module's original handler, polled) for it. */
+    int (*dma_service)(void *);
+    void *dma_service_arg;
 };
 bool matrox_mode(const struct fb_device *, const struct pci_func *);
 bool matrox_probe(const struct pci_func *);

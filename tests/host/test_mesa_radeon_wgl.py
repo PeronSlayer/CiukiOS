@@ -35,6 +35,11 @@ for c in port['sources']():
     subprocess.run(['clang', '-std=gnu11', *common, '-fno-sanitize=shift', '-Wno-unused-parameter', *port['flags'](),
                     *port['includes'](), '-c', str(c), '-o', str(o)], check=True)
     port_objects.append(str(o))
+# fx-legacydrm: the shared DRI1 interrupt and vblank core the port calls.
+o = out / 'host_dri1_irq.o'
+subprocess.run(['clang', '-std=c17', *common, '-I', str(ROOT / 'src/kernel/include'), '-c',
+                str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'), '-o', str(o)], check=True)
+port_objects.append(str(o))
 flags = ['-std=c17', *common, '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST', '-Wno-unused-function',
          '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
          '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host'),

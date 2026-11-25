@@ -141,9 +141,17 @@ static bool visual_of(const struct cm_display *d, struct pipe_screen *screen, st
         v->depth_stencil_format = PIPE_FORMAT_NONE;
     else if (d->depth_bits == 16 && !d->stencil_bits)
         v->depth_stencil_format = PIPE_FORMAT_Z16_UNORM;
-    else if (d->depth_bits == 24 && (!d->stencil_bits || d->stencil_bits == 8))
-        v->depth_stencil_format = d->stencil_bits ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_Z24X8_UNORM;
-    else
+    else if (d->depth_bits == 24 && (!d->stencil_bits || d->stencil_bits == 8)) {
+        /* The 24-bit layout the screen supports, depth bits last when it
+         * can, as the DRI frontend chooses (Mesa 21.3.9
+         * src/gallium/frontends/dri/dri_screen.c:184-215 d/sd_depth_bits_last,
+         * 394-402): softpipe takes Z24X8/Z24S8, r300 only X8Z24/S8Z24
+         * (r300_texture.c:192-195). fx-r300 amendment, 2026-11-25. */
+        enum pipe_format last = d->stencil_bits ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_Z24X8_UNORM;
+        enum pipe_format first = d->stencil_bits ? PIPE_FORMAT_S8_UINT_Z24_UNORM : PIPE_FORMAT_X8Z24_UNORM;
+        v->depth_stencil_format =
+            screen->is_format_supported(screen, last, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_DEPTH_STENCIL) ? last : first;
+    } else
         return false;
     v->accum_format = PIPE_FORMAT_NONE;
     v->samples = 0;
@@ -344,6 +352,31 @@ int cm_swap(struct cm_context *c) {
     u_box_2d(0, 0, (int)c->display.width, (int)c->display.height, &box);
     c->st->pipe->resource_copy_region(c->st->pipe, front, 0, 0, 0, 0, back, 0, &box);
     return c->cost.error;
+}
+
+/* WGL_EXT_swap_control's driver interval (fx-cxwglswap boundary,
+ * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). No
+ * Gallium family of this module waits for a vertical blank yet: the
+ * kernel's vblank service is doc 12.5, and a family's winsys reaches it
+ * when its lane wires DRM_IOCTL_WAIT_VBLANK. The module answers as the
+ * classic loader answers for a driver without swap_interval/wait_swap: no
+ * control, and the Linux numbers that loader returns (-22 for a negative
+ * interval, -95 EOPNOTSUPP otherwise; literal, because the PE profile's
+ * <errno.h> is msvcrt's). opengl32 then paces the swaps itself
+ * (sdk/win32/opengl32/swap_control.c). */
+int cm_swap_control(struct cm_context *c) {
+    (void)c;
+    return 0;
+}
+
+int cm_set_swap_interval(struct cm_context *c, int interval) {
+    (void)c;
+    return interval < 0 ? -22 : -95;
+}
+
+int cm_wait_swap(struct cm_context *c) {
+    (void)c;
+    return -95;
 }
 
 void *cm_get_proc(const char *name) {

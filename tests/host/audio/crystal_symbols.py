@@ -1,27 +1,12 @@
 #!/usr/bin/env python3
 """Check the included Linux units' full external-symbol namespace with nm."""
-from collections import defaultdict
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
+from symbol_namespace import defined_symbols
 out = Path(sys.argv[1])
-def symbols(paths):
-    result = defaultdict(list)
-    for path in paths:
-        # Other suites' scratch objects under the same output tree can be empty or
-        # half-written by a concurrent run; nm cannot read them, and they cannot
-        # export a duplicate either (lead, 2026-11-25).
-        run = subprocess.run(['nm', '-g', '--defined-only', str(path)], text=True, capture_output=True)
-        if run.returncode != 0:
-            continue
-        text = run.stdout
-        for line in text.splitlines():
-            row = line.split()
-            if len(row) == 3 and row[1].upper() not in ('U', 'W', 'V'):
-                result[row[2]].append(str(path))
-    return result
 root = Path(__file__).resolve().parents[3]
 recipe = runpy.run_path(str(root / 'src/kernel/drivers/crystal/build.py'))
 sources = recipe['sources']()
@@ -36,7 +21,7 @@ for source in sources:
 upstream = root / 'third_party/linux-crystal/ciuki'
 expected = {upstream / 'cs4281.c', *list((upstream / 'cs46xx').glob('*.c'))}
 assert included == expected, (included, expected)
-own = symbols(objects)
+own, _ = defined_symbols(objects)
 assert not {k: v for k, v in own.items() if len(v) > 1}
 # All non-platform exports must belong to the upstream Crystal namespaces;
 # common ALSA/libc/Linux names here would duplicate other kernel libraries.
@@ -46,7 +31,7 @@ assert all(name.startswith(('crystal', 'snd_cs46xx_', 'cs46xx_')) for name in ow
 linked = [p for base in (out, out.parent / 'f0/obj') for pattern in ('*.o', '*.a')
           for p in base.rglob(pattern)]
 linked = [p for p in linked if not p.name.startswith('crystal_')]
-others = symbols(linked)
+others, skipped = defined_symbols(linked, foreign=True)
 assert not (own.keys() & others.keys()), sorted(own.keys() & others.keys())
 undefined = set()
 for path in objects:
@@ -56,4 +41,4 @@ for path in objects:
             undefined.add(row[1])
 assert undefined <= own.keys(), sorted(undefined - own.keys())
 print(f'Crystal nm namespace PASS: {len(objects)} units, {len(included)} upstream units, '
-      f'{len(own)} globals, {len(linked)} other objects/libraries; internal references resolved')
+      f'{len(own)} globals, {len(linked)} other objects/libraries ({skipped} unreadable foreign objects skipped); internal references resolved')

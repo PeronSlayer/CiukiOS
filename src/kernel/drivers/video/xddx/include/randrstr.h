@@ -10,6 +10,9 @@ typedef struct { double matrix[3][3]; } pixman_f_transform;
 typedef struct { int matrix[3][3]; } pixman_transform_t;
 typedef struct { PictTransform transform; pixman_f_transform f_transform, f_inverse; } RRTransformRec, *RRTransformPtr;
 Bool RRCrtcGammaSet(RRCrtcPtr, CARD16 *, CARD16 *, CARD16 *);
+/* randr/rrscreen.c (fx-svga round 2: xf86-video-vmware VMwareCtrl after a
+ * topology change); no RandR client is notified in the native profile. */
+void RRSendConfigNotify(ScreenPtr);
 #define RR_Rotate_0 1
 #define RANDR_12_INTERFACE 1
 #define RANDR_13_INTERFACE 1

@@ -1,0 +1,248 @@
+"""fx-r300 rounds 1-4: the Linux stable v6.1.100 radeon KMS units for
+R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
+
+The upstream files in third_party/linux-radeon-6.1.100 are compiled
+unmodified. Round 3: against the shared Linux DRM layer's headers
+(src/kernel/drivers/video/linuxdrm/include, <ciuki_linuxdrm.h>, and the
+vendored upstream DRM/dma-fence headers of third_party/linux-drm-6.1.100)
+with the family overlay include/ (ciuki_radeon_kms_ldrm.h: PCI, the lent
+register BAR, contiguous DMA, firmware, the interrupt line, the thin TTM
+declarations, the display/I2C declarations radeon_mode.h names), and linked
+against the layer's combined object (scripts/linuxdrm_combine.py
+combine_module: every Linux name the layer defines is reached in its
+linuxdrm__ namespace). The register-safety tables r100/rn50/r200/r300/r420_reg_safe.h are
+generated at build time by the upstream host program mkregtable.c from
+reg_srcs/<family>, exactly as the upstream Makefile rule
+$(obj)/%_reg_safe.h does. port.c implements the platform services the
+header declares; excluded.c is the excluded-family trap and the refusals of
+the excluded feature paths. Round 2 adds the memory manager and GEM front
+end (radeon_object.c, radeon_ttm.c, radeon_gem.c, radeon_prime.c), the KMS
+core (radeon_kms.c; radeon_drv.c is included unchanged by device.c for its
+static ioctl table and kms_driver), the BIOS-table units of decision D4
+(radeon_bios.c, radeon_combios.c, radeon_atombios.c, atom.c,
+radeon_clocks.c) and radeon_agp.c (CONFIG_AGP is not set: its entry points
+are the empty upstream bodies). Round 3: GEM, the vma offset manager,
+dma-fence, dma-resv and the ioctl dispatch are the layer's compiled
+upstream units (round 2's thin adapters gem.c and fence.c and device.c's
+drm_ioctl copy are gone); device.c is the probe/load/client/map glue on the
+layer's seam (linuxdrm.h). Round 4 (design section 12): TTM
+(drivers/gpu/drm/ttm), the page/DMA service, the AGP seam, request_irq and
+request_firmware are the layer's compiled services (round 3's thin ttm.c
+and the family's DMA, firmware and interrupt glue are gone);
+drm_gem_ttm_helper.c (Linux's drm_ttm_helper) is the layer's since the
+gpuplat round-6 merge (compiled once for every TTM module); CONFIG_AGP is the layer's,
+so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the
+call-site interpositions (no upstream byte changes; PATCHES.md rounds 4
+and 5)."""
+# SPDX-License-Identifier: GPL-2.0-only
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[5]
+HERE = Path(__file__).resolve().parent
+LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
+LINUX_DRM = ROOT / "third_party/linux-drm-6.1.100"
+LINUX = ROOT / "third_party/linux-radeon-6.1.100"
+RADEON = LINUX / "drivers/gpu/drm/radeon"
+REG_TABLES = ("r100", "rn50", "r200", "r300", "r420")
+DRM = LINUX / "drivers/gpu/drm"
+UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "radeon_device.c", "radeon_gart.c",
+                  "radeon_irq_kms.c", "radeon_ring.c", "radeon_ib.c", "radeon_fence.c", "radeon_sa.c",
+                  "radeon_semaphore.c", "radeon_sync.c", "radeon_cs.c",
+                  # round 2: memory manager and GEM front end, KMS core, BIOS tables (D4), AGP stubs
+                  "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
+                  "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
+                  "radeon_agp.c")
+# Round 4 compiled drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y
+# of drivers/gpu/drm/Makefile) here; since the gpuplat round-6 merge the
+# shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
+HELPER_UNITS = ()
+GLUE_UNITS = ("port.c", "excluded.c", "device.c")
+# Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
+# the upstream warning set of flags().
+GLUE_WITH_UPSTREAM = ("device.c",)
+# Thin service adapters left (design sections 10.3, 11, 12): none since
+# round 4 (TTM, DMA, AGP, IRQ and firmware are the layer's).
+ADAPTERS = {}
+# Call-site interpositions (design 12.2, PATCHES.md round 4): the upstream
+# call is renamed for one unit at compile time and reaches CiukiOS glue that
+# calls the layer's upstream function and adds the CiukiOS rule.
+#  - radeon_ttm.c's ttm_range_man_init/_fini (radeon_ttm_init_vram,
+#    radeon_ttm_fini): the VRAM range manager covers the owner's 3D heap only
+#    (gpu-platform-complete.md 12.2), so device.c reserves the VRAM outside
+#    the heap with pinned kernel objects before any other VRAM object exists;
+#  (round 6: radeon_agp.c's agp_copy_info interposition is gone: the layer
+#  fills agp_kern_info.device with the seam's host bridge since gpuplat
+#  round 5.)
+UNIT_DEFINES = {
+    "radeon_ttm.c": ["-Dttm_range_man_init_nocheck=ciuki_radeon_kms_range_man_init",
+                     "-Dttm_range_man_fini_nocheck=ciuki_radeon_kms_range_man_fini"],
+    # Round 5 (review finding 3): the lockup paths of the ioctls
+    # (radeon_cs.c 603/679 radeon_cs_handle_lockup, radeon_gem.c 261
+    # radeon_gem_handle_lockup) reach radeon_gpu_reset through device.c's
+    # ciuki_radeon_kms_gpu_reset, which refuses once the owner lost the
+    # device: radeon_ring_backup indexes the ring with the read-back
+    # rptr_save_reg before masking it (radeon_ring.c 304-330), and a lost
+    # device reads 0xffffffff.
+    "radeon_cs.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    "radeon_gem.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    # Round 6 (directive item 3): the R420-family CP errata pair of the
+    # upstream suspend/resume (r420.c 206-240, static) reached by device.c's
+    # CP park/unpark through two wrappers the forced first line declares
+    # (include/ciuki_radeon_kms_r420.h); r420.c itself is unchanged.
+    "r420.c": ["-include", str(HERE / "include/ciuki_radeon_kms_r420.h")],
+}
+
+# Every undefined symbol of the compiled units belongs to exactly one class
+# (classify() fails on anything else, so nothing is bound silently):
+#  - excluded: functions of the ASIC families/blocks outside the frozen list
+#    that radeon_asic.c's tables name; bound to ciuki_radeon_kms_excluded.
+#  - not_admitted: paths that are not admitted (round 2): the display path
+#    of decision D4 (modeset, connectors, encoders, I2C, backlight, vblank,
+#    fbdev), power-management clock changes, the module's self-test options
+#    and the GEM_USERPTR helpers (refused at dispatch: no MMU notifier);
+#    bound to ciuki_radeon_kms_not_admitted.
+#  - shared: the names the shared Linux DRM layer defines (its combined
+#    object's renamed globals, scripts/linuxdrm_combine.py library_symbols,
+#    passed to classify() as `shared`) and its seam (linuxdrm_*).
+#  - libc: the kernel's own string/stack-protector/64-bit division helpers.
+EXCLUDED_FAMILY = re.compile(r"^(r600|rv6xx|rv730|rv740|rv770|r520|rv515|rs400|rs600|rs690|rs780|evergreen|cayman|ni_|"
+                             r"si_|cik|ci_|kv_|sumo|trinity|btc_|cypress|uvd_v|vce_v|tn_|dce3_|dce4_|dce6_|dce8_|"
+                             r"avivo_|radeon_uvd_|radeon_vce_|radeon_vm_)")
+NOT_ADMITTED = frozenset("""
+atombios_get_backlight_level atombios_set_backlight_level radeon_legacy_get_backlight_level
+radeon_legacy_set_backlight_level radeon_benchmark radeon_test_moves radeon_test_syncing
+radeon_connector_hotplug radeon_crtc_handle_vblank radeon_update_display_priority radeon_fbdev_robj_is_fb
+radeon_fbdev_set_suspend radeon_pm_compute_clocks
+radeon_modeset_init radeon_modeset_fini radeon_add_atom_connector radeon_add_atom_encoder radeon_add_legacy_connector
+radeon_add_legacy_encoder radeon_link_encoder_connector radeon_get_encoder_enum radeon_align_pitch
+radeon_get_crtc_scanoutpos radeon_i2c_add radeon_i2c_create radeon_i2c_lookup radeon_i2c_put_byte
+drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose
+drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
+drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
+pci_register_driver pci_unregister_driver
+find_vma get_user_pages sg_alloc_table_from_pages sg_free_table dma_map_sgtable dma_unmap_sgtable
+__sg_page_iter_start __sg_page_iter_next sg_page_iter_page set_page_dirty mark_page_accessed put_page release_pages
+set_memory_uc set_memory_wb
+""".split())
+# Round 3: the shared services are the layer's (classify's `shared`).
+SHARED = frozenset()
+LIBC = frozenset("memcpy memset memmove memcmp strlen strcmp strncmp snprintf __stack_chk_fail __stack_chk_guard "
+                 "__udivdi3 __umoddi3 __divdi3 __moddi3".split())
+TRAPS = {"excluded": "ciuki_radeon_kms_excluded", "not_admitted": "ciuki_radeon_kms_not_admitted"}
+
+
+def classify(undefined, shared=()):
+    """Map each undefined symbol to its class; SystemExit on an unknown one.
+    shared: the names the shared layer's combined object defines."""
+    out, unknown = {}, []
+    shared = set(shared) | SHARED
+    for s in sorted(undefined):
+        if s in LIBC:
+            out[s] = "libc"
+        elif s in shared or s.startswith("linuxdrm_"):
+            out[s] = "shared"
+        elif s in NOT_ADMITTED:
+            out[s] = "not_admitted"
+        elif EXCLUDED_FAMILY.match(s):
+            out[s] = "excluded"
+        else:
+            unknown.append(s)
+    if unknown:
+        raise SystemExit(f"radeon KMS port: unclassified undefined symbols {unknown}")
+    return out
+
+
+def trap_symbols(undefined, shared=()):
+    """--defsym pairs binding the excluded and not-admitted symbols to their trap."""
+    return {s: TRAPS[c] for s, c in classify(undefined, shared).items() if c in TRAPS}
+
+
+def upstream_sources():
+    files = [RADEON / n for n in UPSTREAM_UNITS] + [DRM / n for n in HELPER_UNITS]
+    missing = [str(f) for f in files if not f.is_file()]
+    if missing:
+        raise SystemExit(f"radeon KMS port: missing {missing}")
+    return files
+
+
+def glue_sources():
+    return [HERE / n for n in GLUE_UNITS]
+
+
+def sources():
+    return upstream_sources() + glue_sources()
+
+
+def generate(out: Path, cc=("cc",)):
+    """Build mkregtable for the host and write <family>_reg_safe.h into out."""
+    out.mkdir(parents=True, exist_ok=True)
+    tool = out / "mkregtable"
+    subprocess.run([*cc, "-O1", "-o", str(tool), str(RADEON / "mkregtable.c")], check=True)
+    for family in REG_TABLES:
+        text = subprocess.run([str(tool), str(RADEON / "reg_srcs" / family)], check=True,
+                              capture_output=True, text=True).stdout
+        target = out / f"{family}_reg_safe.h"
+        if not target.exists() or target.read_text() != text:
+            target.write_text(text)
+    return out
+
+
+def unit_defines(source) -> list:
+    """The call-site interpositions of one unit (UNIT_DEFINES)."""
+    return list(UNIT_DEFINES.get(Path(source).name, []))
+
+
+def includes(generated: Path):
+    """The family overlay first, then the shared layer's headers (its
+    service header and the vendored upstream DRM/TTM/dma-fence headers),
+    then the radeon unit directory and the radeon-only upstream headers
+    (drm_pciids.h, drm_fixed.h, radeon_drm.h; drm_gem_ttm_helper.h is the
+    layer's)."""
+    return ["-I", str(HERE / "include"), "-I", str(LAYER / "include"), "-I", str(LAYER),
+            "-I", str(LINUX_DRM / "include"), "-I", str(LINUX_DRM / "include/uapi"), "-I", str(generated),
+            "-I", str(RADEON), "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]
+
+
+def owner_includes():
+    """The include path of the handover owner (owner.c) and of radeon2d's
+    backend (radeon2d/kms_owner.c): the port directory and the layer's
+    freestanding seam (linuxdrm.h), nothing of Linux (round 6: one list for
+    scripts/build_kernel.py stage_radeon_kms and the display model test)."""
+    return ["-I", str(HERE), "-I", str(LAYER)]
+
+
+def base_flags():
+    """What the shared layer builds every Linux-side unit with (linuxdrm
+    build.py flags(): Linux's gnu11, __KERNEL__, -fno-strict-overflow and
+    -fno-delete-null-pointer-checks), for the upstream units and the glue."""
+    return ["-std=gnu11", "-D__KERNEL__", "-fno-strict-overflow", "-fno-delete-null-pointer-checks"]
+
+
+def flags():
+    """Warnings the unmodified upstream sources do not clear under the
+    kernel's -Wall -Wextra -Werror (Linux builds drivers/gpu/drm/radeon with
+    -Wall plus its own set, without -Wextra, and with -Wno-sign-compare,
+    -Wno-missing-field-initializers and -Wno-unused-parameter in
+    scripts/Makefile.extrawarn's default level)."""
+    return ["-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
+            "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-Wno-implicit-fallthrough",
+            "-Wno-pointer-sign", "-Wno-unused-const-variable", "-Wno-unused-label", "-Wno-gnu-variable-sized-type-not-at-end",
+            "-Wno-shift-negative-value", "-Wno-address-of-packed-member", "-Wno-type-limits",
+            "-Wno-tautological-constant-out-of-range-compare", "-Wno-initializer-overrides",
+            "-Wno-default-const-init-field-unsafe", "-fno-strict-aliasing", "-fwrapv",
+            # Linux's top-level Makefile builds every unit with this; radeon_cs.c
+            # 551-552 forms &fpriv->vm from a NULL driver_priv on pre-Cayman
+            # parts before it tests RADEON_CS_USE_VM.
+            "-fno-delete-null-pointer-checks"]
+
+
+# Host-tier sanitizer exemptions for upstream idioms (see flags()): the
+# address radeon_cs_ib_vm_chunk (radeon_cs.c 551-552) and
+# radeon_gem_object_open/close (radeon_gem.c 203, 233) form from the NULL
+# driver_priv of a pre-Cayman file is never used.
+HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"]}
+
+
+EXPORTS = ("radeon_kms_*",)

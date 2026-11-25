@@ -74,6 +74,12 @@ const struct render3d_backend *BACKEND(void)
     static const struct render3d_backend backend={.qualified=healthy_qualified,.detach=healthy_detach};
     return &backend;
 }
+#if HEALTHY_FAMILY == 3
+/* The worker fixture seeds a qualified Voodoo3; model the backend selector
+ * at the same hardware seam as BACKEND above. */
+const struct render3d_backend *tdfx3d_backend_chip(enum tdfx3d_chip chip)
+{ assert(chip==TDFX3D_VOODOO3); return BACKEND(); }
+#endif
 static void *healthy_alloc(void *ctx,size_t bytes) { (void)ctx; return malloc(bytes); }
 static void healthy_free(void *ctx,void *p) { (void)ctx; free(p); }
 static uint64_t healthy_now(void *ctx) { (void)ctx; return 1; }

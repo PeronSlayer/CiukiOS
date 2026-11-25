@@ -23,6 +23,8 @@ struct rb_server {
     struct rb_kernel kernel;
     struct rb_broker broker;
     struct rb_client clients[RB_LINK_MAX];
+    /* Main's failed-commit retry bound, also applied after serving requests. */
+    uint64_t commit_not_before;
 };
 int rb_server_init(struct rb_server *,const struct rb_storage *,struct wr_server *,
                    int (*account)(void *,uint32_t,struct rb_identity *,int *),void *context);

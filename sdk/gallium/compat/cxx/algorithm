@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <algorithm> of the i686 profiles' C++ subset (README.md).
+// sort is a heap sort: O(n log n) comparisons, no recursion, unstable (as
+// std::sort may be); comp(a, b) means a orders before b.
+#ifndef CIUKI_CXX_ALGORITHM
+#define CIUKI_CXX_ALGORITHM
+#include <stddef.h>
+#include <utility>
+namespace std {
+template <class T> constexpr const T &min(const T &a, const T &b) { return b < a ? b : a; }
+template <class T> constexpr const T &max(const T &a, const T &b) { return a < b ? b : a; }
+struct __ciuki_less {
+    template <class A, class B> bool operator()(const A &a, const B &b) const { return a < b; }
+};
+template <class It, class Comp> void __ciuki_sift(It first, ptrdiff_t root, ptrdiff_t n, Comp &comp) {
+    for (;;) {
+        ptrdiff_t child = 2 * root + 1;
+        if (child >= n)
+            return;
+        if (child + 1 < n && comp(first[child], first[child + 1]))
+            child++;
+        if (!comp(first[root], first[child]))
+            return;
+        std::swap(first[root], first[child]);
+        root = child;
+    }
+}
+template <class It, class Comp> void sort(It first, It last, Comp comp) {
+    ptrdiff_t n = last - first;
+    for (ptrdiff_t i = n / 2; i-- > 0;)
+        __ciuki_sift(first, i, n, comp);
+    while (n > 1) {
+        --n;
+        std::swap(first[0], first[n]);
+        __ciuki_sift(first, 0, n, comp);
+    }
+}
+template <class It> void sort(It first, It last) { std::sort(first, last, __ciuki_less()); }
+}
+#endif

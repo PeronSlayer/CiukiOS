@@ -21,6 +21,8 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/timing.h>
 #include <ciuki/mm.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 
 #define ATA_ERR 0x01u
 #define ATA_DRQ 0x08u
@@ -31,7 +33,14 @@
 #define ATA_SRST 0x04u
 #define ATA_IDENTIFY 0xecu
 
-static struct ata_channel channels[ATA_CHANNELS];
+static struct ata_buffers {struct ata_channel channels[ATA_CHANNELS];} *ata_storage;
+#define channels (ata_storage->channels)
+int ata_buffers_reserve(void)
+{
+    if (ata_storage) return 0;
+    ata_storage=kpages_alloc(sizeof(*ata_storage));
+    return ata_storage ? 0 : -ENOMEM;
+}
 static int ata_emergency_write(struct blkdev *,uint64_t,const void *);
 static bool initialized;
 static int command_data(struct ata_device *, uint64_t, uint32_t, uint8_t *, bool);
@@ -1970,6 +1979,7 @@ int ata_standby_timer_all(uint32_t seconds, struct ata_standby_result *out)
     uint8_t count = ata_standby_count(seconds, &applied);
     *out = (struct ata_standby_result){0, 0, applied, 0};
     unsigned fixed = 0;
+    if (!ata_storage) return 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) for (unsigned u = 0; u < ATA_DEVICES; u++) {
         struct ata_channel *c = &channels[i];
         struct ata_device *d = &c->devices[u];
@@ -1990,6 +2000,7 @@ static bool power_context_lost;
 void ata_power_context_lost(void){power_context_lost=true;}
 bool ata_power_resume_ready(void)
 {
+    if (!ata_storage) return true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
         if (!c->discovered) continue;
@@ -2046,6 +2057,7 @@ static int ata_power_restore_device(struct ata_device *d, bool asleep)
 }
 int ata_power_resume(void)
 {
+    if (!ata_storage) return 0;
     int first = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
@@ -2070,6 +2082,7 @@ int ata_power_resume(void)
 }
 int ata_power_suspend(void)
 {
+    if (!ata_storage) return 0;
     if (!ata_power_resume_ready()) return -FS_EOPNOTSUPP;
     int e = 0;
     for (unsigned i = 0; !e && i < ATA_CHANNELS; i++) {
@@ -2245,6 +2258,7 @@ int ata_channel_power_fence(struct ata_channel *c)
  * fixed disk. Transient owners or BSY phases are not predicted. */
 int ata_power_quiesce_blocked(uint32_t *channel)
 {
+    if (!ata_storage) return 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         const struct ata_channel *c = &channels[i];
         if (!c->discovered || !c->stopped) continue;
@@ -2255,6 +2269,7 @@ int ata_power_quiesce_blocked(uint32_t *channel)
 }
 int ata_power_quiesce(void)
 {
+    if (!ata_storage) return 0;
     int e = 0;
     /* Each attempt names its own refusal: the first channel that refused. */
     uint32_t first = UINT32_MAX; const char *first_cause = NULL;
@@ -2271,6 +2286,7 @@ int ata_power_quiesce(void)
 }
 bool ata_registry_idle(int handle, gen_t generation)
 {
+    if (!ata_storage) return false;
     bool matched=false, idle=true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
@@ -2413,6 +2429,7 @@ static int activate_once(int h, gen_t generation)
 
 int ata_init(void)
 {
+    if (!ata_storage) return -ENOMEM;
     if (initialized)
         return 0;
     if (!(read_eflags() & 0x200) || !g_current)
@@ -2498,7 +2515,7 @@ int ata_init(void)
 
 struct ata_device *ata_device_get(unsigned channel, unsigned unit)
 {
-    if (!initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES)
+    if (!ata_storage || !initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES)
         return 0;
     struct ata_device *d = &channels[channel].devices[unit];
     /* PnP discovery may identify a disabled optical unit; binding/mounting
@@ -2509,13 +2526,14 @@ struct ata_device *ata_device_get(unsigned channel, unsigned unit)
 
 const struct ata_device *ata_inventory_get(unsigned channel, unsigned unit)
 {
-    if (!initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES) return 0;
+    if (!ata_storage || !initialized || channel >= ATA_CHANNELS || unit >= ATA_DEVICES) return 0;
     const struct ata_device *d = &channels[channel].devices[unit];
     return d->identified ? d : 0;
 }
 
 uint64_t ata_command_count(void)
 {
+    if (!ata_storage) return 0;
     uint64_t n = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++)
         n += channels[i].commands;

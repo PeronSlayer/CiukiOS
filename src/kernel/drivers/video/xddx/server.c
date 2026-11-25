@@ -7,6 +7,7 @@
  * beside it (xorg-server 1.7.7). It contains no register programming and
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
+#include "shadowfb.h"
 #include <string.h>
 #include "xddx_objects.h"
 
@@ -264,8 +265,10 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
     (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
+    xddx_cursor_record_free(s); /* fx-svga round 2: UseHWCursor's record */
     xddx_objects_screen_fini(&s->screen);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
+    s->shadow_pre = s->shadow_post = NULL;
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
@@ -281,6 +284,9 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
             if (e || p->fault) return e ? e : result(p);
         } else if (s->scrn->vtSema) s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
         s->scrn->vtSema = FALSE;
+        /* The failed generation ends: nothing it registered stays (fx-svga
+         * round 2, as xddx_enter's unretained failure). */
+        xddx_extensions_close();
     } else {
         /* fx-ddxintel: a port that needs its owner's stop proof after an
          * engine timeout never synchronizes the timed-out engine again. */
@@ -289,8 +295,10 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if (p->sv->physical_read && p->fault) return result(p);
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
-        /* dix CloseScreen at server reset. Drivers restore the saved mode only
-         * while the screen still owns the VT (vtSema). */
+        /* dix main(): CloseDownExtensions, then CloseScreen at server reset
+         * (fx-svga round 2). Drivers restore the saved mode only while the
+         * screen still owns the VT (vtSema). */
+        xddx_extensions_close();
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
         if (p->sv->physical_read && p->fault) return result(p);
     }
@@ -429,6 +437,9 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         s->display.virtualX = (int)l->pitch_pixels;
         s->display.virtualY = 0;
         s->display.defaultVisual = -1;
+        /* The Display subsection's Modes line, when the port gives one
+         * (xddx.h xddx_display_modes; NULL for every earlier port). */
+        s->display.modes = xddx_display_modes(l, want);
         scrn->monitor = &s->monitor;
         if (!scrn->PreInit(scrn, 0)) {
             /* A configuration whose PreInit failed is not kept. */
@@ -479,6 +490,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
                 return -EBUSY_;
             }
             if (scrn->vtSema) { scrn->LeaveVT(index, 0); scrn->vtSema = FALSE; }
+            xddx_extensions_close(); /* the generation ends: nothing it registered stays */
             release_maps(p);
             generation_end(p, s, true);
             s->xaa = NULL; s->exa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
@@ -851,6 +863,10 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     bool interleave1 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
     bool interleave32 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32;
     bool interleave64 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64;
+    /* xf86InitHardwareCursor (ramdac/xf86HWCurs.c:90-105, 1.7.7): a cursor
+     * without INTERLEAVE_* flags, e.g. HARDWARE_CURSOR_SOURCE_MASK_NOT_INTERLEAVED
+     * (xf86-video-vmware vmwarecurs.c, fx-svga round 2), is realized by
+     * RealizeCursorInterleave0: the whole first plane, then the second. */
     bool interleave0 = !(info->Flags & (HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1 |
         HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_8 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16 |
         HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64));
@@ -931,6 +947,31 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     else if (info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN) info->HideCursor(s->scrn);
     return p->sv->physical_read ? result(p) : 0;
 }
+int xddx_cursor_use(struct xddx *p, unsigned hot_x, unsigned hot_y)
+{
+    int e = 0;
+    struct xddx_screen *s = cursor(p, &e);
+    if (!s) return e;
+    if (hot_x >= (unsigned)s->cursor->MaxWidth || hot_y >= (unsigned)s->cursor->MaxHeight) return -EINVAL_;
+    /* xf86CursorSetCursor: a declined cursor is drawn in software. */
+    return xddx_cursor_decide(s, hot_x, hot_y) ? -EOPNOTSUPP_ : 0;
+}
+int xddx_cursor_argb(struct xddx *p, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                     const uint32_t *argb)
+{
+    int e = 0;
+    struct xddx_screen *s = cursor(p, &e);
+    if (!s) return e;
+    if (!argb || !width || !height || width > 0x7fff || height > 0x7fff || hot_x >= width || hot_y >= height)
+        return -EINVAL_;
+    bool shown = p->cursor_shown;
+    e = xddx_cursor_load_argb(s, width, height, hot_x, hot_y, argb);
+    if (e) return -EOPNOTSUPP_; /* declined (software cursor) or no ARGB cursors */
+    /* xf86SetCursor then shows it; here visibility stays the caller's. */
+    if (shown) s->cursor->ShowCursor(s->scrn);
+    else if (s->cursor->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN) s->cursor->HideCursor(s->scrn);
+    return p->sv->physical_read ? result(p) : 0; /* as the other cursor calls */
+}
 int xddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg)
 {
     int e = 0;
@@ -958,6 +999,24 @@ int xddx_cursor_show(struct xddx *p, bool show)
     if (!p->sv->physical_read || !p->fault) p->cursor_shown = show;
     return p->sv->physical_read ? result(p) : 0;
 }
+
+/* ---- damage (shadowfb/shadow.c) ---- */
+static int damage(struct xddx *p, int x, int y, int w, int h, bool after)
+{
+    struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
+    if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
+    if (!s->shadow_pre && !s->shadow_post) return -EOPNOTSUPP_;
+    if (p->fault) return result(p);
+    /* ShadowFB hands a driver boxes already clipped to the screen (TRIM_BOX). */
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->screen.width - w || y > s->screen.height - h) return -EINVAL_;
+    xddx_wait_begin();
+    BoxRec box = {(short)x, (short)y, (short)(x + w), (short)(y + h)};
+    RefreshAreaFuncPtr call = after ? s->shadow_post : s->shadow_pre;
+    if (call) call(s->scrn, 1, &box);
+    return result(p);
+}
+int xddx_damage_begin(struct xddx *p, int x, int y, int w, int h) { return damage(p, x, y, w, h, false); }
+int xddx_damage_end(struct xddx *p, int x, int y, int w, int h) { return damage(p, x, y, w, h, true); }
 
 /* ---- DPMS, blanking, palette ---- */
 int xddx_dpms(struct xddx *p, int mode)

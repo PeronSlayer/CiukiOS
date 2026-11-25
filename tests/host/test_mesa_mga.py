@@ -22,7 +22,7 @@ def target_compile():
         dis=subprocess.check_output(['objdump','-d',str(obj)],text=True)
         import re
         assert not re.search(r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b',dis),name
-    for relative in ('s3savage/mesa_drm.c','drm/drm.c'):
+    for relative in ('s3savage/mesa_drm.c','drm/drm.c','drm/dri1_irq.c','drm/dri1_irq_kernel.c'):
         obj=out/(relative.replace('/','_')+'.o');objects.append(obj)
         subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-c',
             str(ROOT/'src/kernel/drivers/video'/relative),'-o',str(obj)],check=True)
@@ -33,7 +33,7 @@ def target_compile():
             if len(parts)==3 and parts[1] not in ('W','V'):
                 if parts[2] in seen: raise RuntimeError('duplicate external '+parts[2])
                 seen[parts[2]]=obj
-    print('Nine canonical i686 Matrox/Savage/framework objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
+    print('Eleven canonical i686 Matrox/Savage/framework/DRI1 objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
 if '--compile-only' in sys.argv:
     target_compile();sys.exit(0)
 firmware=(ROOT/'src/kernel/drivers/video/matrox/warp_firmware.h').read_text()
@@ -53,6 +53,7 @@ if '--owner-only' not in sys.argv:
         '-fsanitize='+san,'-fno-sanitize-recover=undefined',
         *[a for p in [str(ROOT),str(ROOT/'sdk/mesa'),str(ROOT/'src/kernel/include'),*mesa.includes()] for a in ('-I',p)],
         str(ROOT/'tests/host/mesa_mga_test.c'),str(ROOT/'src/kernel/drivers/video/matrox/mesa_drm.c'),
+        str(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c'),
         str(lib),'-lm','-pthread','-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
 
@@ -77,7 +78,16 @@ subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall
     '-Wno-unused-function','-fsanitize='+san,'-fno-sanitize-recover=undefined',
     '-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'third_party/linux-dri1-drm/mga'),
     '-I',str(ROOT/'third_party/libdrm-headers'),str(ROOT/'tests/host/mesa_mga_owner_test.c'),
-    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c')],
+    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c','drm/dri1_irq.c')],
     '-lm','-o',str(owner)],check=True)
 subprocess.run([str(owner)],check=True)
+# fx-legacydrm round 2: the original mga_irq.c and fences on the shared DRI1 core.
+irq=out/'mesa_mga_irq_test'
+subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+san,'-fno-sanitize-recover=undefined',
+    '-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'third_party/linux-dri1-drm/mga'),
+    '-I',str(ROOT/'third_party/libdrm-headers'),str(ROOT/'tests/host/mesa_mga_irq_test.c'),
+    str(ROOT/'src/kernel/drivers/video/matrox/mesa_drm.c'),str(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c'),
+    '-o',str(irq)],check=True)
+subprocess.run([str(irq)],check=True)
 target_compile()

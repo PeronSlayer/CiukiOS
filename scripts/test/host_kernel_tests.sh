@@ -27,6 +27,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+if [[ ${1:-} == --bootmap2 ]]; then
+    host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+    host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+    host_summary bootmap2
+    exit 0
+fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
@@ -128,6 +134,7 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     set -- --dosvm
 fi
 if [[ ${1:-} != --dosvm ]]; then
+host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
 host_run_group native-layout group_native_layout
 python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"
@@ -163,6 +170,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_startup_menu.py
 # fx-selftest: model, check table (bare and T23 fakes), parser, loader entry.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_selftest.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_accreg.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
     "$root/tests/host/bootstat_test.c" "$root/src/kernel/core/bootstat.c" -o "$out/bootstat_test"
@@ -235,10 +243,14 @@ python3 -B "$root/tests/host/test_mesa_i810.py"
 python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
 python3 -B "$root/tests/host/test_mesa_unichrome.py"
 python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
+python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_radeon_kms.py"
+python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mach64.py"
@@ -249,6 +261,17 @@ python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+# fx-svga: the Linux 6.1.100 vmwgfx module (transport, TTM/GMR/MOB, resources,
+# execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
+python3 -B "$root/tests/host/test_vmwgfx_port.py"
+python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+# fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
+# round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
+nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
+# fx-svga round 2: the svga Gallium family on the MG21 module and its libdrm personality (builds the Gallium core).
+python3 -B "$root/tests/host/test_gallium_svga.py"
+# fx-svga round 2: Mesa svga -> libdrm personality -> Linux 6.1.100 vmwgfx port -> SVGA II model, all sanitized.
+python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
@@ -334,6 +357,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 "$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
 "$out/devices_test"
+# fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
+"$out/registry_bar_size_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
@@ -1139,6 +1167,12 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror \
     -I "$root/src/kernel/include" "$root/tests/host/proc/w32_spare_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/w32_spare_bench"
 "$out/w32_spare_bench"
+# fx-gpuplat round 4: device areas (a DRM buffer object's client mapping):
+# memory types, absent pages faulted through the owner, revoke, no pins.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_device_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_device_test"
+"$out/ua_device_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

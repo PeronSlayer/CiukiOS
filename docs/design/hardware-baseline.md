@@ -370,8 +370,16 @@ the families from the script's `FAMILIES` table and checks every ID against the
 driver's own match site (`display_match` tables, `SAVAGE_DEVICE`/`RADEON_CHIPS`
 X-macros, the `*_match`/`*_detect` functions); a driver ID in no family, a
 listed ID the driver does not match, or one ID claimed by two families stops
-generation. Families with no CiukiOS driver yet (RTL8169, SiS900, forcedeth,
-Crystal CS46xx/CS4281, AMD IDE) take their IDs from the Linux tables the matrix
+generation. The RTL8169 PCI aliases (including historical MAC 01/TBI),
+first PCIe MAC 11, SiS900/7016 and eleven forcedeth MACs through MCP04 now
+point at their production match sites (Linux v6.12 ports plus the historical
+Linux v2.6.20-rc7 MAC 01 adaptation).
+Their host models establish implementation coverage, not board qualification.
+Unported later r8169 PCIe and MCP51/later families have separate absent rows with
+the complete remaining v6.12 PCI tables; original 2004 RTL8168/8111 XID
+correspondence remains open (see `rtl8169-port.md`).
+Families with no CiukiOS driver yet (Crystal CS46xx/CS4281, AMD IDE)
+take their IDs from the Linux tables the matrix
 names; `check --upstream-root` re-verifies them against an extracted tree.
 
 **IDs.** A PCI/USB entry is vendor and device, optionally the subsystem
@@ -393,8 +401,20 @@ AC'97 codecs their register 7Ch/7Eh ID.
 exclusions, or not the mandated upstream stack), `fallback` (VESA, software GL,
 PIO), `absent` (the chip has the engine, CiukiOS has no path), `not-applicable`
 (no such engine; lead decision 2026-11-25 for Cirrus GD54xx and early Mach64
-GX/CX/VT), `undecided` (a lead decision is pending, e.g. Trio64, NeoMagic and
-HiQV 3D). Every tier carries its basis.
+GX/CX/VT, Trio64, NeoMagic MagicGraph and C&T HiQV), `undecided` (a lead
+decision is pending), `runtime` (PCX-bridged NVIDIA: the detected architecture
+selects the tier through the function's `runtime_families` mapping). Without
+that architecture in the field report, a runtime function cannot establish
+`works`. Every tier carries its basis. These are the Round 2 lead decisions
+of 2026-11-25; the schema retains the existing `not-applicable` spelling.
+
+Driver-matched IDs after 2004 remain in the ledger, tagged `beyond-baseline`
+with a `scope_basis` on the ID. This is coverage metadata, never evidence.
+Voodoo/Voodoo2 3D-only add-in boards remain baseline-era scope despite predating
+1998; their driver is absent and their 2D function is not applicable.
+Banshee/Velocity 3D remains absent pending the Glide3x h3 + Mesa tdfx lane.
+SB16 capture is implemented in `sb16.c` (DSP input and ISA DMA, including
+duplex); its field status stays untested until capture evidence arrives.
 
 **Evidence.** Each entry names the family, the ID entry, the observed IDs, the
 function (or `binding`), the result and its provenance: `host` (test name),

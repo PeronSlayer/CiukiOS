@@ -69,7 +69,7 @@ static struct ciuki_w32_render3d_args layout(const struct cm_comp_config *cfg)
     /* XRGB8888 colour (the desktop's depth) and a 16-bit Z the motion never
      * uses: the smallest layout of the screen's size, which leaves the card
      * texture heap the most (Linux savage_do_init_bci and Mesa need a depth
-     * plane; mesa_open accepts 32/16 on every qualified mode). */
+     * plane). Owners requiring upstream zpp = cpp negotiate D24 below. */
     /* fx-anim3d round 5: resource names the off-screen rows the desktop's 2D
      * cache keeps (abi.h; other tokens ignore it). */
     return (struct ciuki_w32_render3d_args){.token=cfg->token,.generation=cfg->generation,
@@ -85,9 +85,10 @@ int cm_comp_query(cm_exchange call, void *opaque, const struct cm_comp_config *c
      * a hardware render3d context has the device (drm.c), before any OPEN. */
     a.action=CIUKI_R3D_DRM; a.kind=CIUKI_DRM_QUERY; a.bytes=sizeof(info);
     int e=call(opaque,&a,&info);
+    if (e==-95) { a.levels=24; e=call(opaque,&a,&info); }
     if (e) return e;
     if (info.version!=CIUKI_DRM_VERSION || info.width!=cfg->width || info.height!=cfg->height ||
-        info.color_bits!=32 || info.depth_bits!=16) return -95;
+        info.color_bits!=32 || info.depth_bits!=a.levels) return -95;
     /* A family whose adapter this personality does not register (the
      * desktop links the Savage family alone) is not offered. */
     int known=0;
@@ -121,6 +122,9 @@ int cm_comp_open(struct cm_comp **out, cm_exchange call, void *opaque, const str
     c->exchange=call; c->opaque=opaque; c->width=cfg->width; c->height=cfg->height;
     struct ciuki_w32_render3d_args r=layout(cfg);
     c->device=cm_device_open_lazy(guard,c,&r);
+    if (!c->device && c->open_error==-95) {
+        r.levels=24; c->device=cm_device_open_lazy(guard,c,&r);
+    }
     if (!c->device) { int e=c->open_error ? c->open_error : -5; free(c); return e; }
     c->texture_bytes=cm_device_info(c->device)->texture_bytes;
     /* Drawn into the front plane: the 3D engine renders tiled planes only,

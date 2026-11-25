@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* Native management of the fixed bundled-game directories. fx-accuninst G10:
  * the unified base is only read; removal is the GONE<n>.FLG record that each
  * DOS view applies through its own journal (dosvm_titles.c).
@@ -46,7 +48,7 @@ int dosvm_titles_gone_read(struct vfs_table *t,unsigned game,uint32_t *first)
     *first=value; return 1;
 }
 /* One serialized owner-side mount, not one resident cache per operation. */
-static struct {
+struct program_buffers {
     struct vfs_table table;
     struct fat_volume fat;
     struct blkdev device;
@@ -55,7 +57,15 @@ static struct {
     uint32_t sectors;
     uint8_t hash_buffer[4096];
     bool busy;
-} owner;
+};
+static struct program_buffers *program_storage;
+#define owner (*program_storage)
+int program_buffers_reserve(void)
+{
+    if (program_storage) return 0;
+    program_storage=kpages_alloc(sizeof(*program_storage));
+    return program_storage ? 0 : -ENOMEM;
+}
 static int image_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
 {
     int e=blkdev_range(d,lba,count);if(e)return e;
@@ -108,6 +118,7 @@ int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const ch
     *step="request";*detail="none";
     if(!size || !game || game>CIUKI_DOSVM_GAME_COUNT)return -FS_EINVAL;
     *size=0;
+    if (!program_storage) { *step="memory";return -ENOMEM; }
     *step="reservation";
     int reservation=remove ? dosvm_game_remove_reserve(game) : 0;
     if(reservation)return reservation;

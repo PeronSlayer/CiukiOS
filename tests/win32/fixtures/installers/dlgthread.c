@@ -49,6 +49,7 @@ static void mark(const char *stage) {
 static volatile unsigned progress_count;
 static unsigned burst;
 static volatile unsigned worker_done;
+static HANDLE worker_thread;
 
 /* A DLGTEMPLATE with no controls, as the resource compiler writes it: the
  * 18-byte header, an empty menu, the default class and a title. */
@@ -77,8 +78,7 @@ static intptr_t W32API inner_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
   (void)lp;
   if (message == WM_START) {
     mark("START");
-    HANDLE t = CreateThread(0, 0, worker, 0, 0, 0);
-    if (t) CloseHandle(t);
+    worker_thread = CreateThread(0, 0, worker, 0, 0, 0);
     return 0;
   }
   if (message == WM_PROGRESS) {
@@ -122,6 +122,12 @@ int W32API entry(void) {
   while (*p) { if (p[0] == 'b' && p[1] == 'u' && p[2] == 'r' && p[3] == 's' && p[4] == 't') burst = 1; p++; }
   template_for(frame, 0x80000000u | 0x00C00000u | 0x00080000u | 0x80u | 0x10000000u, 200, 100); /* POPUP CAPTION SYSMENU MODALFRAME VISIBLE */
   intptr_t result = DialogBoxIndirectParamA(0, (const DLGTEMPLATE *)frame, 0, outer_proc, 0);
+  /* EndDialog runs inside the worker's synchronous send. The UI thread
+   * may return here before the sender resumes and sets worker_done. */
+  if (worker_thread) {
+    WaitForSingleObject(worker_thread, 60000);
+    CloseHandle(worker_thread);
+  }
   char text[16];
   text[0] = 'O'; text[1] = 'K'; text[2] = ' '; text[4] = ' '; text[6] = '\r'; text[7] = '\n';
   text[3] = (char)('0' + (result >= 0 && result < 10 ? result : 9));

@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Real process collector/ua_destroy and observer, with RAM/scheduler/pagefile
  * adapters. A progress page-in would suspend the foreign reader while the
  * title is collected; the observer must never enter that read.

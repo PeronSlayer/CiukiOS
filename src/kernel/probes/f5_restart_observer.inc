@@ -53,8 +53,9 @@ static struct process *restart_service(uint32_t desktop,uint32_t previous)
 static bool restart_link(struct vfs_table *t,unsigned checkpoint)
 {
     /* Probe task only, one caller at a time: the shortcut buffer stays off the 4 KiB kernel stack budget. */
-    static uint8_t b[4096];const char *path=(checkpoint&1)?W32_RESTART_GROUP "\\First.lnk":W32_RESTART_GROUP "\\Second.lnk";
-    int n=restart_read(t,path,b,sizeof(b));if(n<40||memcmp(b,"CIUKLNK3",8))return false;
+    if (!desktop_probe_storage) return false;
+    uint8_t *b=desktop_probe_storage->restart_link_bytes;const char *path=(checkpoint&1)?W32_RESTART_GROUP "\\First.lnk":W32_RESTART_GROUP "\\Second.lnk";
+    int n=restart_read(t,path,b,4096u);if(n<40||memcmp(b,"CIUKLNK3",8))return false;
     unsigned at=40;
     for(unsigned i=0;i<5;i++){
         unsigned size=(unsigned)b[16+i*4]|(unsigned)b[17+i*4]<<8|(unsigned)b[18+i*4]<<16|(unsigned)b[19+i*4]<<24;
@@ -68,6 +69,7 @@ static bool restart_release(struct process *p)
 {uint32_t one=1;return !ua_write(p->memory,W32_RESTART_RESULT_VA+offsetof(struct w32_restart_result,release),&one,4);}
 static int probe_w32_restart(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="w32-restart",*failure="controller_setup";rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();
     if(!display->present||(g_boot.flags&CBI_F_SAFE_MODE)||!native_payload_present()){
@@ -178,13 +180,13 @@ cleanup:
         /* Descendants include runonce.exe and its child; stop deepest first
          * so waiters cannot create new work during cleanup. */
         for(unsigned depth=0;depth<4;depth++){
-            static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+            struct ciuki_proc_record *children=desktop_probe_storage->snapshots[6];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
             for(unsigned i=0;i<n;i++){
                 struct process *p=proc_find(children[i].pid),*parent=p?proc_find(p->ppid):0;
                 if(p&&parent&&parent->ppid==server->pid)desktop_remove(parent,p);
             }
         }
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[7];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for(unsigned i=0;i<n;i++)if(children[i].ppid==server->pid)desktop_remove(server,proc_find(children[i].pid));
         desktop_remove(owner,server);
     }

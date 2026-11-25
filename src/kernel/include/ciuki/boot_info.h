@@ -69,6 +69,15 @@ static inline int cbi_quiet_console(uint32_t flags)
                       CBI_F_SELF_TEST));
 }
 
+/* fx-testerlogs: Startup menu 2 / key L, "Logged (start with diagnostic
+ * logging)": the screen log and the high-volume diagnostics together, not a
+ * test request. The boot log then writes through (bootlog.h) and the raw
+ * black box every 250 ms. No new flag bit: all 32 are defined. */
+static inline int cbi_diagnostic_logging(uint32_t flags)
+{
+    return (flags & (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE)) == (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE) &&
+           !(flags & CBI_F_TEST_REQUEST);
+}
 #define CBI_A20_ALREADY_ON     1u
 #define CBI_A20_INT15          2u
 #define CBI_A20_KBC            3u

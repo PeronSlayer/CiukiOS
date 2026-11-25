@@ -24,7 +24,9 @@ X DRI server extension) is absent: the existing Mesa/DRM CCE owner remains.
 | r128_cursor.c view | Select an area inside the separately leased 16 KiB VRAM tail | The original cursor offset calculation, upload and programming remain upstream; no overlap with Mesa. |
 
 The port descriptor, mode limits, firmware scanout validation, cursor tail
-placement, generation cleanup and wrappers live in ciuki/r128_port.c.
+placement, generation cleanup and wrappers live in ciuki/r128_port.c
+(fx-xddxinteg round 2 adds `r128_port_wait_vblank`, a call of the upstream
+`R128WaitForVerticalSync`).
 Hardware programming remains in the upstream units. xddx supplies CRTC/output
 callback ordering, pristine server I2C, DDC/E-EDID, EDID interpretation and EDID mode/CVT/GTF
 modules, XAA, VGA and cursor services. Bounded MMIO polling includes indirect

@@ -33,4 +33,5 @@ int r128_port_dpms(struct xddx *, int mode);
 int r128_port_blank(struct xddx *, bool);
 int r128_port_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
 int r128_port_reclaim(struct xddx *);
+int r128_port_wait_vblank(struct xddx *);
 #endif

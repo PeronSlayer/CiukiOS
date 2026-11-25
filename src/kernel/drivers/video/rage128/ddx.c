@@ -188,13 +188,73 @@ int r128_ddx_mode_end(void)
     if(!e)r128_ddx_close();return e;
 }
 static int reclaim_ddx(void *ctx) { (void)ctx;return r128_port_reclaim(port); }
+/* fx-xddxinteg round 2: the accel_ops the native owner (engine.c) has and
+ * the DDX owner must keep. set_pause (base 536f21b54): the 1 ms slices of
+ * r128_engine_idle_2d, which the Mesa owner's engine_idle runs on this
+ * engine record. wait_vblank (fx-deskaccel): the driver's own
+ * R128WaitForVerticalSync (r128_port_wait_vblank). panic_home (fx-legacydrm
+ * round 5): r128_engine_panic_home, register writes only. */
+static void set_pause_ddx(void *ctx,int (*pause)(void *),void *arg)
+{ struct r128_engine *s=ctx;s->pause=pause;s->pause_arg=arg; }
+static int wait_vblank_ddx(void *ctx)
+{
+    struct r128_engine *s=ctx;if(!s->active||s->quarantined)return -EOPNOTSUPP;
+    if(!access(s))return finish(s,-EIO);
+    /* Between power(false) and power(true) the VT is the firmware's. */
+    struct r128_port_info i;r128_port_info(port,&i);if(i.state!=XDDX_ACTIVE)return -EOPNOTSUPP;
+    return control_result(s,r128_port_wait_vblank(port));
+}
+/* fx-xddxinteg round 2: accel_ops.power (fx-legacydrm round 5 gave the
+ * native owner one: docs/design/mesa-drm-port.md L.11, L.7.3 P2). Presenter
+ * held by fbdev's power transaction. xf86-video-r128 6.12.1 registers no
+ * PMEvent, so xorg-server 1.7.7 hw/xfree86/common/xf86PM.c suspend() runs
+ * LeaveVT and resume() EnterVT; R128LeaveVT stops the CCE before
+ * R128Restore and R128EnterVT starts it after the mode (r128_driver.c). The
+ * Mesa owner keeps its DRI1 client across the pair (r128_mesa_owner_power:
+ * false is the CCE stop, -EBUSY for a page-flipping client, nothing touched;
+ * true the module's R128_INIT steps and the 2D registers back). suspend:
+ * the engine idle, the client suspended, the cursor hidden, LeaveVT (the
+ * PreInit firmware registers back). resume, after the firmware restored the
+ * same mode: the attachment the owner's start runs (r128_port_attach: the
+ * read-only proof of the restored scanout, then ScreenInit on it), the
+ * client resumed. A failure is the owner's loss, as every DDX failure. */
+extern int r128_mesa_owner_power(bool) __attribute__((weak));
+static int power_ddx(void *ctx,bool resume)
+{
+    struct r128_engine *s=ctx;
+    if(!s->active||s->quarantined||!port)return -ENODEV;
+    if(mode_lease)return -EBUSY;   /* an application mode: its own transaction */
+    if(!access(s))return finish(s,-EIO);
+    if(!resume) {
+        int e=sync_ddx(ctx);if(e)return e;
+        e=r128_mesa_owner_power?r128_mesa_owner_power(false):0;
+        if(e)return e;
+        e=r128_port_cursor_show(port,false);if(e && e!=-EOPNOTSUPP)return finish(s,e);
+        s->cursor_hidden=true;s->cursor_loaded=false;
+        return finish(s,r128_port_leave(port));
+    }
+    const struct fb_device *fb=&s->fb;
+    struct xddx_layout l={fb->bpp,fb->bpp==32||fb->bpp==24?24:fb->bpp==16&&fb->green_size==5?15:fb->bpp,fb->pitch/(fb->bpp/8)};
+    struct xddx_mode m={fb->width,fb->height,0};
+    s->cpu_safe=false;
+    int e=r128_port_attach(port,&l,&m);
+    if(!e) {
+        struct r128_port_info i;r128_port_info(port,&i);
+        if(!i.accel || i.pitch_bytes!=fb->pitch || i.width!=fb->width || i.height!=fb->height)e=-EIO;
+    }
+    if(e)return finish(s,e);
+    s->cursor_hidden=true;s->cursor_loaded=false;   /* the presenter sets it again */
+    e=r128_mesa_owner_power?r128_mesa_owner_power(true):0;
+    return e?e:finish(s,0);
+}
 int r128_ddx_start(struct r128_engine *s,const struct xddx_pci *pci,const struct xddx_services *sv,
                    const struct fb_device *fb,struct r128_io io)
 {
     if(!s || !fb || !r128_format(fb))return -EINVAL;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_ddx,.fill_rect=fill_ddx,.copy_rect=copy_ddx,
         .pattern_rect=pattern_ddx,.cursor_set=cursor_set_ddx,.cursor_move=cursor_move_ddx,.cursor_show=cursor_show_ddx,
-        .dpms=dpms_ddx,.stop=stop_ddx,.capabilities=caps_ddx,.cpu_ready=cpu_ready_ddx};
+        .dpms=dpms_ddx,.stop=stop_ddx,.capabilities=caps_ddx,.cpu_ready=cpu_ready_ddx,
+        .set_pause=set_pause_ddx,.wait_vblank=wait_vblank_ddx,.panic_home=r128_engine_panic_home,.power=power_ddx};
     if(!mode_lease)r128_ddx_close();
     s->fb=*fb;s->io=io;s->ddx_reclaim=reclaim_ddx;
     struct xddx_layout l={fb->bpp,fb->bpp==32||fb->bpp==24?24:fb->bpp==16&&fb->green_size==5?15:fb->bpp,fb->pitch/(fb->bpp/8)};

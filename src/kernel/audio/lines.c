@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/audio_backend.h>
 #include <ciuki/cpu.h>
+#include <ciuki/emu10k1.h>
 #pragma weak audio_playback_device
 static void line_defaults(void)
 {
@@ -35,6 +36,7 @@ static int native_mixer_write(struct audio_dma_device *d,unsigned reg,uint8_t va
  * monitor source still follows both master channels independently. */
 int audio_dma_master_locked(struct audio_dma_device *d,const struct ciuki_mixer_master *m)
 {
+    if(emu10k1_kind(d->kind))return emu10k1_master(d,m);
     static const uint16_t step2[32]={10000,7943,6310,5012,3981,3162,2512,1995,
         1585,1259,1000,794,631,501,398,316,251,200,158,126,100,79,63,50,40,32,25,20,16,13,10,8};
     static const uint16_t step15[32]={10000,8414,7079,5957,5012,4217,3548,2985,
@@ -237,6 +239,12 @@ static int line_control(struct ciuki_mixer_line *r, bool set,const struct ciuki_
         int e=native_mixer_line(d,r,set,master);if(e)return e;
         if(!set)audio.lines[line]=*r;
     }
+    if(set && line==CIUKI_MIXER_MIDI && audiomore_awe_ready(d)) {
+        kmutex_lock(&d->register_lock);
+        int e=native_mixer_write(d,0x34,r->mute ? 0 : (r->left*31/100)<<3);
+        if(!e)e=native_mixer_write(d,0x35,r->mute ? 0 : (r->right*31/100)<<3);
+        kmutex_unlock(&d->register_lock);if(e)return e;
+    }
     if (set) audio.lines[line]=*r;
     *r=audio.lines[line]; r->available=available;
     return 0;
@@ -362,7 +370,7 @@ int audio_midi_port(uint32_t identity)
     if(!identity)identity=audio.defaults.midi;
     for(unsigned slot=0;slot<3;slot++){
         struct audio_dma_device *d=slot?(audio_playback_device?audio_playback_device(slot):NULL):&audio_dma;
-        if(!d || !d->state.ready || d->state.quarantine || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371))continue;
+        if(!d || !d->state.ready || d->state.quarantine || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371 && !audiomore_midi_ready(d)))continue;
         uint32_t wanted=slot?device_endpoint_identity(&d->pci,d->kind,3):endpoint_identity(3);
         if(identity==wanted && endpoint_ready())return (int)slot+1;
     }
@@ -416,13 +424,13 @@ int audio_endpoint_control(struct ciuki_audio_endpoint *r)
                 unsigned at=0;struct audio_dma_device *device=NULL;
                 for(unsigned slot=0;slot<3;slot++){
                     struct audio_dma_device *d=slot?(audio_playback_device?audio_playback_device(slot):NULL):&audio_dma;
-                    if(!d || !d->state.ready || d->state.quarantine || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371))continue;
+                    if(!d || !d->state.ready || d->state.quarantine || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371 && !audiomore_midi_ready(d)))continue;
                     if(++at==index){device=d;physical=slot+1;break;}
                 }
                 if(!device)return -ENOENT;
                 identity=physical==1?endpoint_identity(3):device_endpoint_identity(&device->pci,device->kind,3);
                 *r=(struct ciuki_audio_endpoint){.version=1,.size=sizeof(*r),.role=role,.index=index,.identity=identity,.source=physical,.selected=(unsigned)audio_midi_port(0)==physical};
-                ksnprintf(r->name,sizeof(r->name),"AudioPCI external MIDI (%02x:%02x.%x)",device->pci.bus,device->pci.dev,device->pci.fn);return 0;
+                ksnprintf(r->name,sizeof(r->name),"%s MIDI (%02x:%02x.%x)",device->kind==AUDIO_SB16 ? "EMU8000" : device->name ? device->name : "AudioPCI",device->pci.bus,device->pci.dev,device->pci.fn);return 0;
             }
             source=physical;selected=(unsigned)audio_midi_port(0)==physical;
         }

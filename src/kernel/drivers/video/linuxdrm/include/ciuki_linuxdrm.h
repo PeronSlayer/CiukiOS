@@ -192,9 +192,20 @@ typedef struct { long counter; } atomic_long_t;
 #define __same_type(a, b) __builtin_types_compatible_p(__typeof__(a), __typeof__(b))
 #define __must_be_array(a) 0
 #define BUILD_BUG_ON_ZERO(e) ((int)(sizeof(struct { int:(-!!(e)); })))
-#define BUILD_BUG_ON(c) _Static_assert(!(c), "BUILD_BUG_ON(" #c ")")
-#define BUILD_BUG_ON_MSG(c, msg) _Static_assert(!(c), msg)
-#define BUILD_BUG_ON_NOT_POWER_OF_2(n) _Static_assert(((n) & ((n) - 1)) == 0, "power of two")
+/* Round 4: Linux's compiletime_assert (include/linux/compiler_types.h
+ * 343-367, build_bug.h 39-50): a call to an error-attributed function the
+ * optimiser removes when the condition folds to false, so conditions that
+ * are constant only after folding (drm_edid.c 4035: CEA mode table loads)
+ * are checked as upstream checks them. */
+#define __compiletime_error(msg) __attribute__((__error__(msg)))
+#define __ldrm_compiletime_assert(cond, msg, prefix, suffix) \
+    do { extern void prefix##suffix(void) __compiletime_error(msg); if (!(cond)) prefix##suffix(); } while (0)
+#define _ldrm_compiletime_assert(cond, msg, prefix, suffix) __ldrm_compiletime_assert(cond, msg, prefix, suffix)
+#define compiletime_assert(cond, msg) _ldrm_compiletime_assert(cond, msg, __ldrm_compiletime_assert_, __COUNTER__)
+#define BUILD_BUG_ON_MSG(c, msg) compiletime_assert(!(c), msg)
+#define BUILD_BUG_ON(c) BUILD_BUG_ON_MSG(c, "BUILD_BUG_ON failed: " #c)
+#define __BUILD_BUG_ON_NOT_POWER_OF_2(n) BUILD_BUG_ON(((n) & ((n) - 1)) != 0)
+#define BUILD_BUG_ON_NOT_POWER_OF_2(n) BUILD_BUG_ON((n) == 0 || (((n) & ((n) - 1)) != 0))
 #define BUILD_BUG() do { } while (0)
 #define static_assert(expr, ...) _Static_assert(expr, #expr)
 #define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
@@ -247,7 +258,11 @@ typedef struct { long counter; } atomic_long_t;
 #define clamp(val, lo, hi) min((__typeof__(val))max(val, lo), hi)
 #define clamp_t(type, val, lo, hi) min_t(type, max_t(type, val, lo), hi)
 #define clamp_val(val, lo, hi) clamp_t(__typeof__(val), val, lo, hi)
+/* lib/sort.c includes no header that defines swap() (its wrapper has a
+ * member called swap): the recipe builds it with CIUKI_LDRM_NO_SWAP. */
+#ifndef CIUKI_LDRM_NO_SWAP
 #define swap(a, b) do { __typeof__(a) __tmp = (a); (a) = (b); (b) = __tmp; } while (0)
+#endif
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define DIV_ROUND_UP_ULL(ll, d) ({ unsigned long long _tmp = (ll) + (d) - 1; ciuki_div_u64(_tmp, (d)); })
@@ -485,6 +500,9 @@ int ldrm_warn(const char *file, int line, const char *what);
 #define lock_map_acquire(m) do { } while (0)
 #define lock_map_release(m) do { } while (0)
 #define lock_acquire_shared_recursive(...) do { } while (0)
+#define lock_release(...) do { } while (0)
+#define _RET_IP_ ((unsigned long)__builtin_return_address(0))
+#define _THIS_IP_ ({ __label__ __here; __here: (unsigned long)&&__here; })
 #define might_lock(l) do { } while (0)
 #define might_lock_nested(l, s) do { } while (0)
 #define debug_check_no_locks_freed(a, l) do { } while (0)
@@ -648,6 +666,8 @@ struct rw_semaphore { unsigned int readers, writer; };
 void ldrm_lock_acquire(struct spinlock *);
 void ldrm_lock_release(struct spinlock *);
 bool ldrm_lock_try(struct spinlock *);
+struct mutex;
+bool ldrm_mutex_trylock(struct mutex *);
 void ldrm_mutex_lock(struct mutex *);
 void ldrm_mutex_unlock(struct mutex *);
 void ldrm_rw_acquire(unsigned int *readers, unsigned int *writer, bool write);
@@ -715,7 +735,7 @@ bool ldrm_irqs_disabled(void);
 #define mutex_lock_interruptible_nested(m, s) mutex_lock_interruptible(m)
 #define mutex_lock_killable(m) (ldrm_mutex_lock(m), 0)
 #define mutex_unlock(m) ldrm_mutex_unlock(m)
-#define mutex_trylock(m) ldrm_lock_try((struct spinlock *)(m))
+#define mutex_trylock(m) ldrm_mutex_trylock(m)
 #define mutex_is_locked(m) ((m)->held != 0)
 #define mutex_destroy(m) do { WARN_ON((m)->held); } while (0)
 #define drmm_mutex_init_ciuki(d, m) (mutex_init(m), 0)
@@ -942,7 +962,9 @@ static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
 static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 static inline int fls_long(unsigned long x) { return x ? BITS_PER_LONG - __builtin_clzl(x) : 0; }
 static inline unsigned long ffz(unsigned long w) { return __ffs(~w); }
-static inline unsigned int __ffs64(u64 w) { return (unsigned int)__builtin_ctzll(w); }
+/* fx-nv30 round 4 (amendment 13): total like __ffs above; nvkm's
+ * engine/device/user.c:329 evaluates __ffs64(0) and discards it. */
+static inline unsigned int __ffs64(u64 w) { return w ? (unsigned int)__builtin_ctzll(w) : 0; }
 static inline unsigned int hweight32(unsigned int w) { return (unsigned int)__builtin_popcount(w); }
 static inline unsigned int hweight64(u64 w) { return (unsigned int)__builtin_popcountll(w); }
 static inline unsigned long hweight_long(unsigned long w) { return (unsigned long)__builtin_popcountl(w); }
@@ -1334,7 +1356,10 @@ struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; }
 struct address_space { void *host; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
-              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping; };
+              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
+              /* fx-svga round 4: upstream's reference count (vmwgfx ttm_object.c
+               * get_dma_buf_unless_doomed reads it; the layer never shares a file) */
+              atomic_long_t f_count; };
 #define FMODE_READ 0x1
 #define FMODE_WRITE 0x2
 #define FMODE_UNSIGNED_OFFSET 0x2000
@@ -1386,11 +1411,17 @@ struct pci_dev;
 struct kobject { const char *name; };
 /* devres: the managed actions of a device (devm_add_action), released by
  * ldrm_devres_release_all when the owner unbinds the module. */
+struct device_driver;
 struct device { const char *init_name; void *driver_data; struct device *parent; dev_t devt;
                 struct kobject kobj; struct list_head devres_ciuki; bool registered_ciuki;
                 int refs_ciuki; void (*release)(struct device *); char name_ciuki[24];
                 /* round 3 (doc 4.6): dma_set_mask/dma_set_coherent_mask */
-                u64 *dma_mask; u64 coherent_dma_mask; u64 dma_mask_ciuki; };
+                u64 *dma_mask; u64 coherent_dma_mask; u64 dma_mask_ciuki;
+                /* round 4: the bound driver (i2c clients: drm_encoder_slave.c) */
+                struct device_driver *driver;
+                /* round 5: mm/dmapool.c's pools of the device (device_initialize
+                 * initialises the list, drivers/base/core.c:3152) */
+                struct list_head dma_pools; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -1403,6 +1434,107 @@ void ldrm_devres_release_all(struct device *);
 #define devm_add_action_or_reset(d, a, p) ({ int __r = ldrm_devm_add_action((d), (a), (p)); if (__r) (a)(p); __r; })
 #define sysfs_create_link(k, t, n) 0
 #define sysfs_remove_link(k, n) do { } while (0)
+/* ---- round 5: what mm/dmapool.c (compiled unchanged) needs --------------
+ * Device attributes (include/linux/device.h, sysfs.h): no sysfs, so a
+ * device file is accepted and never shown (dmapool.c's "pools" file). */
+struct attribute { const char *name; umode_t mode; };
+struct device_attribute {
+    struct attribute attr;
+    ssize_t (*show)(struct device *, struct device_attribute *, char *);
+    ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t);
+};
+#define __ATTR_RO(_name) { .attr = { .name = __stringify(_name), .mode = 0444 }, .show = _name##_show }
+#define DEVICE_ATTR_RO(_name) struct device_attribute dev_attr_##_name = __ATTR_RO(_name)
+#define device_create_file(d, a) ((void)(d), (void)(a), 0)
+#define device_remove_file(d, a) do { (void)(d); (void)(a); } while (0)
+/* drivers/base/devres.c: resources released with the device's managed
+ * actions (devm_add_action) at unbind, in reverse order of addition. */
+typedef void (*dr_release_t)(struct device *dev, void *res);
+typedef int (*dr_match_t)(struct device *dev, void *res, void *match_data);
+void *ldrm_devres_alloc(dr_release_t release, size_t size, gfp_t gfp);
+void ldrm_devres_add(struct device *dev, void *res);
+void ldrm_devres_free(void *res);
+int ldrm_devres_release(struct device *dev, dr_release_t release, dr_match_t match, void *match_data);
+#define devres_alloc(r, s, g) ldrm_devres_alloc((r), (s), (g))
+#define devres_add(d, r) ldrm_devres_add((d), (r))
+#define devres_free(r) ldrm_devres_free(r)
+#define devres_release(d, r, m, md) ldrm_devres_release((d), (r), (m), (md))
+/* include/linux/mm.h: CONFIG_INIT_ON_ALLOC_DEFAULT_ON and
+ * CONFIG_INIT_ON_FREE_DEFAULT_ON are off (the boot options too). */
+#define want_init_on_alloc(gfp) (((gfp) & __GFP_ZERO) != 0)
+#define want_init_on_free() false
+/* include/linux/dmapool.h (CONFIG_HAS_DMA): mm/dmapool.c of v6.1.100,
+ * compiled unchanged in the layer, over dma_alloc_coherent. */
+struct dma_pool;
+struct dma_pool *dma_pool_create(const char *name, struct device *dev, size_t size, size_t align, size_t allocation);
+void dma_pool_destroy(struct dma_pool *pool);
+void *dma_pool_alloc(struct dma_pool *pool, gfp_t mem_flags, dma_addr_t *handle);
+void dma_pool_free(struct dma_pool *pool, void *vaddr, dma_addr_t addr);
+struct dma_pool *dmam_pool_create(const char *name, struct device *dev, size_t size, size_t align, size_t allocation);
+void dmam_pool_destroy(struct dma_pool *pool);
+static inline void *dma_pool_zalloc(struct dma_pool *pool, gfp_t mem_flags, dma_addr_t *handle)
+{
+    return dma_pool_alloc(pool, mem_flags | __GFP_ZERO, handle);
+}
+/* ---- round 5: the PCI function vocabulary (include/linux/ioport.h and
+ * include/linux/pci.h, the members whole modules read; doc 14.8). One
+ * definition for every whole module (the vmwgfx, radeon and nouveau ports
+ * each carried their own): the layer fills the AGP host bridge that
+ * agp_copy_info returns (agp_kern_info.device, fx-r300 D17), and a
+ * module's glue fills its owner's function from struct linuxdrm_owner
+ * (identity, IRQ, BARs with their sizes: resource[], pci_resource_len).
+ * Linux's member names; members no module reads are left out. */
+struct resource { resource_size_t start, end; const char *name; unsigned long flags; };
+/* include/linux/ioport.h (v6.1.100) resource flags: the type and the
+ * memory attributes a BAR decode sets (drivers/pci/probe.c decode_bar,
+ * __pci_read_base; round 6, one vocabulary for every module). */
+#define IORESOURCE_TYPE_BITS 0x00001f00
+#define IORESOURCE_IO 0x00000100
+#define IORESOURCE_MEM 0x00000200
+#define IORESOURCE_PREFETCH 0x00002000
+#define IORESOURCE_READONLY 0x00004000
+#define IORESOURCE_SIZEALIGN 0x00040000
+#define IORESOURCE_MEM_64 0x00100000
+#define IORESOURCE_UNSET 0x20000000
+static inline resource_size_t resource_size(const struct resource *res) { return res->end - res->start + 1; }
+static inline unsigned long resource_type(const struct resource *res) { return res->flags & IORESOURCE_TYPE_BITS; }
+#define DEVICE_COUNT_RESOURCE 11          /* PCI_NUM_RESOURCES: 6 BARs, the ROM, 4 bridge windows */
+#define PCI_ROM_RESOURCE 6
+#define PCI_CLASS_BRIDGE_HOST 0x0600      /* include/linux/pci_ids.h */
+/* include/linux/pci.h (v6.1.100) enum pci_bus_speed and struct pci_bus:
+ * the members modules read (radeon's pdev->bus->number, the AGP host
+ * bridge's bus, nouveau's PCIe link speed). Round 6 (lead decision 3): the
+ * layer's, not each module's. */
+enum pci_bus_speed {
+    PCI_SPEED_33MHz = 0x00, PCI_SPEED_66MHz = 0x01, PCI_SPEED_66MHz_PCIX = 0x02, PCI_SPEED_100MHz_PCIX = 0x03,
+    PCI_SPEED_133MHz_PCIX = 0x04, PCI_SPEED_66MHz_PCIX_ECC = 0x05, PCI_SPEED_100MHz_PCIX_ECC = 0x06,
+    PCI_SPEED_133MHz_PCIX_ECC = 0x07, PCI_SPEED_66MHz_PCIX_266 = 0x09, PCI_SPEED_100MHz_PCIX_266 = 0x0a,
+    PCI_SPEED_133MHz_PCIX_266 = 0x0b, AGP_UNKNOWN = 0x0c, AGP_1X = 0x0d, AGP_2X = 0x0e, AGP_4X = 0x0f, AGP_8X = 0x10,
+    PCI_SPEED_66MHz_PCIX_533 = 0x11, PCI_SPEED_100MHz_PCIX_533 = 0x12, PCI_SPEED_133MHz_PCIX_533 = 0x13,
+    PCIE_SPEED_2_5GT = 0x14, PCIE_SPEED_5_0GT = 0x15, PCIE_SPEED_8_0GT = 0x16, PCIE_SPEED_16_0GT = 0x17,
+    PCIE_SPEED_32_0GT = 0x18, PCIE_SPEED_64_0GT = 0x19, PCI_SPEED_UNKNOWN = 0xff,
+};
+struct pci_bus { unsigned char number; struct pci_dev *self; enum pci_bus_speed max_bus_speed; };
+struct pci_dev {
+    struct device dev;                    /* the layer's device: the parent of the drm_device */
+    struct pci_bus *bus;
+    unsigned int devfn;
+    unsigned short vendor, device, subsystem_vendor, subsystem_device;
+    unsigned int class;                   /* class << 8 | prog_if, as Linux */
+    u8 revision, hdr_type, pin, pm_cap;
+    u8 pcie_cap;                          /* round 6: the PCIe capability offset (0: not PCIe), Linux's */
+    u64 dma_mask;
+    unsigned int irq;
+    struct resource resource[DEVICE_COUNT_RESOURCE];
+    unsigned int is_busmaster:1, msi_enabled:1, no_64bit_msi:1;
+    resource_size_t rom;                  /* a platform ROM copy not in a BAR (x86 pci_fixup_video); 0: none */
+    size_t romlen;
+};
+#define pci_resource_start(dev, bar) ((dev)->resource[(bar)].start)
+#define pci_resource_end(dev, bar) ((dev)->resource[(bar)].end)
+#define pci_resource_flags(dev, bar) ((dev)->resource[(bar)].flags)
+#define pci_resource_len(dev, bar) \
+    ((pci_resource_end((dev), (bar)) == 0) ? 0 : (pci_resource_end((dev), (bar)) - pci_resource_start((dev), (bar)) + 1))
 char *ldrm_kasprintf(gfp_t, const char *fmt, ...) __printf(2, 3);
 #define kasprintf ldrm_kasprintf
 struct file_operations { struct module *owner; loff_t (*llseek)(struct file *, loff_t, int);
@@ -1447,11 +1579,12 @@ static inline void memset_io(volatile void __iomem *d, int c, size_t n) { memset
 enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEVICE = 2, DMA_NONE = 3 };
 
 /* ---- mm: VMAs, pages, shmem (doc 4.3: mappings and pages are round 3) ----
- * Declarations the GEM core compiles against. The page and shmem services
- * (drm_gem_object_init's shmem backing, drm_gem_get_pages) arrive with the
- * DMA/page service of round 3; until then shmem_file_setup refuses with
- * -EOPNOTSUPP (recorded), so no shmem-backed object and no page array
- * exists, and the page helpers below are never reached with a page. */
+ * Declarations the GEM core compiles against. fx-nv30 round 4 (amendment 14
+ * of gpu-platform-complete.md): shmem_file_setup gives drm_gem_object_init's
+ * backing file to TTM modules that create their GEM objects with it
+ * (nouveau); the file never holds a page (shmem_read_mapping_page refuses,
+ * drm_gem_get_pages is no TTM module's path), so the page helpers below are
+ * never reached with a page. */
 #define VM_NONE 0x00000000UL
 #define VM_READ 0x00000001UL
 #define VM_WRITE 0x00000002UL
@@ -1536,8 +1669,8 @@ struct device_node;
 struct fwnode_handle;
 /* kthread workers (round 3, doc 4.7: drm_vblank_work.c's per-CRTC
  * worker). A worker is a queue of work run in thread context at the
- * layer's deferred points (wait steps without a held lock, the end of the
- * outermost operation), like the work queues; kthread_flush_worker and
+ * layer's deferred points (wait steps without a held spinlock: amendment
+ * 13, the end of the outermost operation), like the work queues; kthread_flush_worker and
  * kthread_cancel_work_sync run or drop queued work in the caller. */
 struct kthread_work;
 typedef void (*kthread_work_func_t)(struct kthread_work *work);
@@ -1886,4 +2019,219 @@ static inline void copy_highpage(struct page *to, struct page *from)
 /* list.h comes with linux/kernel.h's closure in Linux (units such as
  * lib/test_xarray.c use LIST_HEAD without including it). */
 #include <linux/list.h>
+
+/* ---- round 4: the KMS object core (doc 13.2) -----------------------------
+ * What drm_mode_config.c, drm_crtc.c, drm_connector.c, drm_edid.c,
+ * drm_modes.c, drm_atomic*.c and the drm_kms_helper units of Linux
+ * v6.1.100 call beyond rounds 2-3. */
+/* Byte order: x86 is little-endian (include/linux/byteorder/little_endian.h). */
+#define cpu_to_le16(x) ((__force __le16)(u16)(x))
+#define cpu_to_le32(x) ((__force __le32)(u32)(x))
+#define cpu_to_le64(x) ((__force __le64)(u64)(x))
+#define le16_to_cpu(x) ((__force u16)(__le16)(x))
+#define le32_to_cpu(x) ((__force u32)(__le32)(x))
+#define le64_to_cpu(x) ((__force u64)(__le64)(x))
+#define swab16(x) __builtin_bswap16((u16)(x))
+#define swab32(x) __builtin_bswap32((u32)(x))
+#define swab64(x) __builtin_bswap64((u64)(x))
+#define cpu_to_be16(x) ((__force __be16)swab16(x))
+#define cpu_to_be32(x) ((__force __be32)swab32(x))
+#define cpu_to_be64(x) ((__force __be64)swab64(x))
+#define be16_to_cpu(x) swab16((__force u16)(__be16)(x))
+#define be32_to_cpu(x) swab32((__force u32)(__be32)(x))
+#define be64_to_cpu(x) swab64((__force u64)(__be64)(x))
+/* lib/sort.c, lib/list_sort.c (compiled unchanged): the types of linux/types.h. */
+typedef int (*cmp_func_t)(const void *a, const void *b);
+typedef void (*swap_func_t)(void *a, void *b, int size);
+typedef int (*cmp_r_func_t)(const void *a, const void *b, const void *priv);
+typedef void (*swap_r_func_t)(void *a, void *b, int size, const void *priv);
+/* Strings (lib/string.c, lib/vsprintf.c, lib/kasprintf.c). */
+#define strcpy(d, s) ((char *)memcpy((d), (s), strlen(s) + 1))
+#define sprintf(b, ...) ldrm_snprintf((b), (size_t)0x7fffffff, __VA_ARGS__)
+static inline bool str_has_prefix(const char *str, const char *prefix)
+{ size_t n = strlen(prefix); return strncmp(str, prefix, n) == 0 ? n : 0; }
+long ldrm_simple_strtol(const char *cp, char **endp, unsigned int base);
+unsigned long ldrm_simple_strtoul(const char *cp, char **endp, unsigned int base);
+#define simple_strtol ldrm_simple_strtol
+#define simple_strtoul ldrm_simple_strtoul
+char *ldrm_kvasprintf(gfp_t gfp, const char *fmt, va_list ap) __printf(2, 0);
+#define kvasprintf ldrm_kvasprintf
+ssize_t ldrm_strscpy_pad(char *dest, const char *src, size_t count);
+#define strscpy_pad(d, s, n) ldrm_strscpy_pad((d), (s), (n))
+void *ldrm_memchr_inv(const void *start, int c, size_t bytes);
+#define memchr_inv ldrm_memchr_inv
+/* memdup_array_user (include/linux/string.h): n * size bytes from the caller. */
+void *ldrm_memdup_user(const void __user *src, size_t len);
+static inline void *memdup_array_user(const void __user *src, size_t n, size_t size)
+{
+    size_t bytes;
+    if (__builtin_mul_overflow(n, size, &bytes)) return (void *)(long)-EOVERFLOW;   /* ERR_PTR */
+    return ldrm_memdup_user(src, bytes);
+}
+#define oops_in_progress 0
+#define NOTIFY_DONE 0x0000
+#define NOTIFY_OK 0x0001
+/* dynamic debug class maps (no CONFIG_DYNAMIC_DEBUG_CORE: empty). */
+#ifndef DECLARE_DYNDBG_CLASSMAP
+#define DECLARE_DYNDBG_CLASSMAP(...) struct ldrm_dyndbg_unused
+#endif
+/* Descriptors: the layer has none (no fd table of its own; buffer sharing
+ * across processes is refused, doc 4.2), so explicit fences through sync
+ * files, lease files and their fds are refused at the first step, with
+ * upstream's own error paths (get_unused_fd_flags < 0, sync_file_create
+ * NULL -> -ENOMEM, sync_file_get_fence NULL -> -EINVAL). */
+static inline int get_unused_fd_flags(unsigned flags) { (void)flags; return -EMFILE; }
+static inline void put_unused_fd(unsigned int fd) { (void)fd; }
+static inline void fd_install(unsigned int fd, struct file *file) { (void)fd; (void)file; }
+static inline struct file *file_clone_open(struct file *file) { (void)file; return (struct file *)(long)-EOPNOTSUPP; }
+struct sync_file { struct file *file; char user_name[32]; struct dma_fence *fence; };
+static inline struct sync_file *sync_file_create(struct dma_fence *fence) { (void)fence; return NULL; }
+static inline struct dma_fence *sync_file_get_fence(int fd) { (void)fd; return NULL; }
+/* fbdev (CONFIG_FB off: drm_fb_helper.h's prototypes name these; KHZ2PICOS
+ * from include/uapi/linux/fb.h 240). video= options are never set. */
+struct fb_info;
+struct fb_var_screeninfo;
+struct fb_fix_screeninfo;
+struct fb_image;
+struct fb_fillrect;
+struct fb_copyarea;
+struct fb_cmap;
+struct fb_ops;
+struct dev_pm_domain;
+#define KHZ2PICOS(a) (1000000000UL / (a))
+#define PICOS2KHZ(a) (1000000000UL / (a))
+static inline int fb_get_options(const char *name, char **option) { (void)name; if (option) *option = NULL; return 0; }
+/* fwnode (no firmware nodes: connectors never have one). */
+struct fwnode_handle { struct fwnode_handle *secondary; struct device *dev; };
+#define fwnode_handle_put(f) do { (void)(f); } while (0)
+#define fwnode_handle_get(f) (f)
+#define to_pci_dev(d) container_of((d), struct pci_dev, dev)   /* round 5: the layer's struct pci_dev */
+#define DIV_ROUND_DOWN_ULL(ll, d) ({ unsigned long long _tmp = (ll); do_div(_tmp, d); _tmp; })
+/* kernel/workqueue.c current_work: the work item the calling worker runs. */
+struct work_struct *ldrm_current_work(void);
+#define current_work() ldrm_current_work()
+/* Modules are linked in: request_module finds nothing to load. */
+#define request_module(...) (-ENOENT)
+/* i2c (drivers/i2c/i2c-core-base.c semantics, i2c.c): adapters a module
+ * registers for DDC (i2c-algo-bit or its own algorithm) and i2c_transfer;
+ * no i2c client devices or drivers are instantiated (encoder slaves such
+ * as ch7006 are separate drivers: drm_i2c_encoder_init answers -ENODEV). */
+#include <uapi/linux/i2c.h>
+#define I2C_NAME_SIZE 20
+#define I2C_MODULE_PREFIX "i2c:"
+#define I2C_CLASS_HWMON (1 << 0)
+#define I2C_CLASS_DDC (1 << 3)
+#define I2C_CLASS_SPD (1 << 7)
+#define I2C_CLIENT_TEN 0x10
+#define I2C_LOCK_ROOT_ADAPTER 0x01
+#define I2C_LOCK_SEGMENT 0x02
+struct i2c_adapter;
+struct i2c_algorithm {
+    int (*master_xfer)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
+    int (*master_xfer_atomic)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
+    int (*smbus_xfer)(struct i2c_adapter *adap, u16 addr, unsigned short flags, char read_write, u8 command,
+                      int size, void *data);
+    int (*smbus_xfer_atomic)(struct i2c_adapter *adap, u16 addr, unsigned short flags, char read_write, u8 command,
+                             int size, void *data);
+    u32 (*functionality)(struct i2c_adapter *adap);
+};
+struct i2c_lock_operations {
+    void (*lock_bus)(struct i2c_adapter *, unsigned int flags);
+    int (*trylock_bus)(struct i2c_adapter *, unsigned int flags);
+    void (*unlock_bus)(struct i2c_adapter *, unsigned int flags);
+};
+struct i2c_adapter_quirks;
+struct i2c_adapter {
+    struct module *owner;
+    unsigned int class;
+    const struct i2c_algorithm *algo;
+    void *algo_data;
+    const struct i2c_lock_operations *lock_ops;
+    struct mutex bus_lock;
+    int timeout;                       /* jiffies */
+    int retries;
+    struct device dev;
+    unsigned long locked_flags;
+    int nr;
+    char name[48];
+    const struct i2c_adapter_quirks *quirks;
+    struct list_head ldrm_node;        /* the layer's adapter list */
+};
+#define to_i2c_adapter(d) container_of(d, struct i2c_adapter, dev)
+struct i2c_client {
+    unsigned short flags, addr;
+    char name[I2C_NAME_SIZE];
+    struct i2c_adapter *adapter;
+    struct device dev;
+    int init_irq, irq;
+};
+#define to_i2c_client(d) container_of(d, struct i2c_client, dev)
+struct i2c_board_info {
+    char type[I2C_NAME_SIZE];
+    unsigned short flags, addr;
+    const char *dev_name;
+    void *platform_data;
+    int irq;
+};
+#define I2C_BOARD_INFO(dev_type, dev_addr) .type = dev_type, .addr = (dev_addr)
+struct i2c_device_id { char name[I2C_NAME_SIZE]; unsigned long driver_data; };
+/* include/linux/device/driver.h (the members modules set: i2c drivers,
+ * pci_driver.driver.pm; round 5 adds pm for vmwgfx's dev_pm_ops). */
+struct dev_pm_ops;
+struct device_driver { const char *name; struct module *owner; const struct dev_pm_ops *pm; };
+struct i2c_driver {
+    unsigned int class;
+    int (*probe)(struct i2c_client *client, const struct i2c_device_id *id);
+    void (*remove)(struct i2c_client *client);
+    int (*probe_new)(struct i2c_client *client);
+    void (*shutdown)(struct i2c_client *client);
+    struct device_driver driver;
+    const struct i2c_device_id *id_table;
+};
+#define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
+static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }
+static inline void i2c_set_adapdata(struct i2c_adapter *a, void *data) { dev_set_drvdata(&a->dev, data); }
+static inline void *i2c_get_clientdata(const struct i2c_client *c) { return dev_get_drvdata(&c->dev); }
+static inline void i2c_set_clientdata(struct i2c_client *c, void *data) { dev_set_drvdata(&c->dev, data); }
+static inline bool i2c_client_has_driver(struct i2c_client *c) { (void)c; return false; }
+#define I2C_AQ_NO_CLK_STRETCH (1 << 4)
+#define I2C_AQ_NO_ZERO_LEN (I2C_AQ_NO_ZERO_LEN_READ | I2C_AQ_NO_ZERO_LEN_WRITE)
+#define I2C_AQ_NO_ZERO_LEN_READ (1 << 5)
+#define I2C_AQ_NO_ZERO_LEN_WRITE (1 << 6)
+struct i2c_adapter_quirks { u64 flags; int max_num_msgs; u16 max_write_len, max_read_len, max_comb_1st_msg_len,
+                            max_comb_2nd_msg_len; };
+static inline u8 i2c_8bit_addr_from_msg(const struct i2c_msg *msg)
+{ return (u8)((msg->addr << 1) | (msg->flags & I2C_M_RD ? 1 : 0)); }
+int i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
+int __i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
+int i2c_add_adapter(struct i2c_adapter *adap);
+int i2c_add_numbered_adapter(struct i2c_adapter *adap);
+void i2c_del_adapter(struct i2c_adapter *adap);
+void i2c_lock_bus(struct i2c_adapter *adap, unsigned int flags);
+int i2c_trylock_bus(struct i2c_adapter *adap, unsigned int flags);
+void i2c_unlock_bus(struct i2c_adapter *adap, unsigned int flags);
+static inline u32 i2c_get_functionality(struct i2c_adapter *a) { return a->algo->functionality(a); }
+static inline int i2c_check_functionality(struct i2c_adapter *a, u32 func) { return (func & i2c_get_functionality(a)) == func; }
+static inline struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *info)
+{ (void)a; (void)info; return (struct i2c_client *)(long)-ENODEV; }   /* ERR_PTR */
+static inline void i2c_unregister_device(struct i2c_client *c) { (void)c; }
+static inline int i2c_register_driver(struct module *owner, struct i2c_driver *driver)
+{ (void)owner; (void)driver; return -ENODEV; }
+static inline void i2c_del_driver(struct i2c_driver *driver) { (void)driver; }
+#define i2c_add_driver(d) i2c_register_driver(THIS_MODULE, d)
+static inline int i2c_master_send(const struct i2c_client *c, const char *buf, int count)
+{
+    struct i2c_msg m = { .addr = c->addr, .flags = c->flags & I2C_M_TEN, .len = (u16)count, .buf = (u8 *)buf };
+    int r = i2c_transfer(c->adapter, &m, 1);
+    return r == 1 ? count : (r < 0 ? r : -EIO);
+}
+static inline int i2c_master_recv(const struct i2c_client *c, char *buf, int count)
+{
+    struct i2c_msg m = { .addr = c->addr, .flags = (u16)((c->flags & I2C_M_TEN) | I2C_M_RD), .len = (u16)count,
+                         .buf = (u8 *)buf };
+    int r = i2c_transfer(c->adapter, &m, 1);
+    return r == 1 ? count : (r < 0 ? r : -EIO);
+}
+/* vga_switcheroo: no switcheroo client (CONFIG_VGA_SWITCHEROO off; the
+ * vendored header's stubs). */
 #endif

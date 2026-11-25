@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production VFS budget, VM producers, formatter and boot-log slot queue.
  * Stall the drain for five seconds; no device or guest image is needed.
  * SPDX-License-Identifier: GPL-2.0-only */

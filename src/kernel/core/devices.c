@@ -1,3 +1,4 @@
+#include <ciuki/boot_buffers.h>
 #include <ciuki/system_settings.h>
 /* Read-only inventory. Sources and invariants: docs/design/device-manager.md.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -52,13 +53,24 @@
 /* Like proc_list: UP, non-preemptible kernel, no waits between fill and copy.
  * Keeping these out of the 16 KiB task stack also avoids heap size limits. */
 bool selftest_device_state(char *, size_t, uint32_t *) __attribute__((weak));
-static struct registry_inventory_copy inventory;
+static struct devices_buffers {
+    struct registry_inventory_copy registry;
+    struct ciuki_firmware_page firmware;
+    struct ciuki_hardware_info hardware;
+} *devices_storage;
+#define device_inventory (devices_storage->registry)
+#define firmware_buffer (devices_storage->firmware)
+#define hardware_buffer (devices_storage->hardware)
+int devices_buffers_reserve(void)
+{
+    if (devices_storage) return 0;
+    devices_storage=kpages_alloc(sizeof(*devices_storage));
+    return devices_storage ? 0 : -ENOMEM;
+}
 /* fx-bootmap: the device-query snapshot (about 38 KB) is a NORMAL page run
  * taken by the first query (a syscall, task context) and kept; never image
  * storage in the 16 MiB boot map. */
 static struct ciuki_devices_info *query_buffer;
-static struct ciuki_firmware_page firmware_buffer;
-static struct ciuki_hardware_info hardware_buffer;
 extern bool storage_readonly_info(unsigned, char *, unsigned) __attribute__((weak));
 /* f9-01: Setup mode (core/setup_mode.c); absent in standalone harnesses. */
 extern bool setup_mode(void) __attribute__((weak));
@@ -127,8 +139,8 @@ static void resource(struct ciuki_device_record *d, unsigned type, uint64_t star
 static void owner_resources(struct ciuki_device_record *d, const char *owner)
 {
     if (!d) return;
-    for (unsigned k = 0; k < inventory.resource_count; k++) {
-        const struct resource *r = &inventory.resources[k];
+    for (unsigned k = 0; k < device_inventory.resource_count; k++) {
+        const struct resource *r = &device_inventory.resources[k];
         if (r->state == RS_RELEASED || !equal(r->owner, owner)) continue;
         resource(d, r->type, r->start, r->end, 0);
         if (r->generation > d->generation) d->generation = r->generation;
@@ -430,9 +442,10 @@ void devices_snapshot(struct ciuki_devices_info *out)
     memset(out, 0, sizeof(*out));
     out->version = CIUKI_DEVICES_VERSION; out->size = sizeof(*out);
     out->build_number = CIUKI_BUILD_NUMBER;
-    registry_inventory(&inventory);
-    out->generation = inventory.generation;
-    if (inventory.truncated) out->flags |= CIUKI_DEVICES_TRUNCATED;
+    if (!devices_storage) { out->flags|=CIUKI_DEVICES_TRUNCATED;return; }
+    registry_inventory(&device_inventory);
+    out->generation = device_inventory.generation;
+    if (device_inventory.truncated) out->flags |= CIUKI_DEVICES_TRUNCATED;
     out->boot_flags = g_boot.flags; out->input_policy = g_boot.input_policy;
     one_line(out->boot_options, sizeof(out->boot_options), g_boot.options);
     if (system_profile_index) {
@@ -465,16 +478,16 @@ void devices_snapshot(struct ciuki_devices_info *out)
 
     struct drivers_state state; drivers_snapshot(&state);
     struct i8042_stats input; i8042_snapshot(&input);
-    for (unsigned k = 0; k < inventory.resource_count; k++) {
-        const struct resource *r = &inventory.resources[k];
+    for (unsigned k = 0; k < device_inventory.resource_count; k++) {
+        const struct resource *r = &device_inventory.resources[k];
         if (r->state == RS_RELEASED) continue;
         struct ciuki_device_lease *l = &out->leases[out->lease_count++];
         string(l->owner, sizeof(l->owner), r->owner);
         l->type = r->type; l->state = r->state; l->generation = r->generation;
         l->start = r->start; l->end = r->end;
     }
-    for (unsigned k = 0; k < inventory.function_count; k++) {
-        const struct pci_func *p = &inventory.functions[k];
+    for (unsigned k = 0; k < device_inventory.function_count; k++) {
+        const struct pci_func *p = &device_inventory.functions[k];
         unsigned id = 0x10000u | ((unsigned)p->bus << 8) | ((unsigned)p->dev << 3) | p->fn;
         const struct pci_func *sound_pci=audio.backend_pci.vendor ? &audio.backend_pci : &ac97.pci;
         const char *sound_driver=audio.backend_name ? audio.backend_name : "ac97";
@@ -509,13 +522,13 @@ void devices_snapshot(struct ciuki_devices_info *out)
         /* Cached identity only, even for a refused activation. No codec I/O
          * or activation during a Device Manager query, and no ABI changes. */
         if (selected && p->class_code==4) {
-            bool ich=equal(sound_driver,"ac97");
+            bool ich=equal(sound_driver,"ac97") && audio_dma.ops!=&audioroute_native_ops;
             uint32_t codec_id=ich ? ac97.codec_id : audio_dma.state.codec_id;
             const struct ac97_codec_policy *codec=ich ? &ac97.codec : &audio_dma.codec;
             const char *reason=audio.reason ? audio.reason : "discovered";
             const char *access=ich ? (ac97.failure.access ? ac97.failure.access : ac97.codec_error) : NULL;
             if (!bound) string(d->reason,sizeof(d->reason),reason);
-            if (codec_id && (ich || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
+            if (codec_id && (ich || audio_dma.kind==AUDIO_ICH || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
                 const struct ac97_codec_profile *profile=ac97_codec_lookup(codec_id);
                 unsigned rate=ich ? ac97.rate : audio_dma.state.rate;
                 ksnprintf(d->name,sizeof(d->name),"AC'97 %s (%08x)",profile->name,codec_id);
@@ -548,14 +561,14 @@ void devices_snapshot(struct ciuki_devices_info *out)
     lpt_devices(out);
     /* Registry owners become legacy logical devices. Special owners below
      * are represented once by their actual backend rather than inferred PCI bindings. */
-    for (unsigned k = 0; k < inventory.resource_count; k++) {
-        const struct resource *r = &inventory.resources[k];
+    for (unsigned k = 0; k < device_inventory.resource_count; k++) {
+        const struct resource *r = &device_inventory.resources[k];
         if (r->state == RS_RELEASED || (fdc && equal(r->owner,"fdc")) || (com_logger && equal(r->owner,"uart")) ||
             (com_snapshot && !strncmp(r->owner,"com",3)) || (lpt_snapshot && !strncmp(r->owner,"lpt",3)) || equal(r->owner, "input") || equal(r->owner, "i8042") ||
             equal(r->owner, "firmware-input") || equal(r->owner, "boot-framebuffer") || equal(r->owner, "fbdev") ||
-            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "sb16")) continue;
+            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;
         bool seen = false;
-        for (unsigned j = 0; j < k; j++) if (inventory.resources[j].state != RS_RELEASED && equal(inventory.resources[j].owner, r->owner)) seen = true;
+        for (unsigned j = 0; j < k; j++) if (device_inventory.resources[j].state != RS_RELEASED && equal(device_inventory.resources[j].owner, r->owner)) seen = true;
         if (seen) continue;
         const char *driver = driver_for(r->owner);
         bool core = equal(driver, "pit") || equal(driver, "pic") || equal(driver, "rtc") || equal(driver, "isa-dma-guard");
@@ -569,8 +582,8 @@ void devices_snapshot(struct ciuki_devices_info *out)
         owner_resources(d, r->owner);
     }
     bool uart_found = false;
-    for (unsigned k = 0; k < inventory.resource_count; k++)
-        if (inventory.resources[k].state != RS_RELEASED && equal(inventory.resources[k].owner, "uart")) uart_found = true;
+    for (unsigned k = 0; k < device_inventory.resource_count; k++)
+        if (device_inventory.resources[k].state != RS_RELEASED && equal(device_inventory.resources[k].owner, "uart")) uart_found = true;
     if (!uart_found) append(out, 0x200ffu, CIUKI_DEVICE_PORT, CIUKI_BUS_LEGACY, "Serial port", "uart",
                             CIUKI_DEVICE_ABSENT, "No UART reservation from the loader.");
     struct ciuki_device_record *d = append(out, 0x30000, CIUKI_DEVICE_DISPLAY, CIUKI_BUS_LOADER,
@@ -726,6 +739,7 @@ int devices_query(uint32_t address, uint32_t bytes)
         irq_restore(flags);
         return copy_to_user(address, &out, sizeof(out));
     }
+    if (!devices_storage) return -ENOMEM;
     if (bytes == sizeof(hardware_buffer)) {
         struct process *p = proc_current();
         if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;

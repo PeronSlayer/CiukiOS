@@ -56,7 +56,7 @@ uint64_t game_now_ms(void) { return g_ticks; }
  * idle_wait (INT 28h), the state SHELL_READY reports. */
 static void game_prompt_idle(struct dosvm *v)
 {
-    v->idle.sleeping = true; v->idle.seen = true; v->idle.last_tick = g_ticks;
+    v->idle.sleeping = true; v->idle.seen = v->idle.input_wait = true; v->idle.last_tick = g_ticks;
     v->idle.reasons |= 1u << DOSVM_IDLE_28;
 }
 static void game_execute(struct dosvm *v)

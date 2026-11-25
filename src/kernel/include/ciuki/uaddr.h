@@ -15,6 +15,17 @@ struct ua_shared {
     void (*retain)(void *object);
     void (*release)(void *object);
     uint32_t (*page)(void *object, uint32_t index);
+    /* fx-gpuplat round 4 (appended; NULL for every other shared area):
+     * a device area whose pages its owner may revoke (ua_revoke_shared) and
+     * fault in again, as Linux's VM_PFNMAP|VM_IO vmas of a DRM buffer object
+     * (docs/design/gpu-platform-complete.md 13.1). With it, page() and
+     * fault() may return PTE_PCD/PTE_PWT in the frame's low bits (the
+     * page's memory type, vmm_cache_pte), page() may return 0 for an absent
+     * page, fault() runs in the faulting thread (it may sleep), returns 0
+     * with the frame or -errno (the access then faults: SIGSEGV), and the
+     * area is never pinned (ua_pin: -EFAULT, as get_user_pages refuses
+     * VM_IO|VM_PFNMAP, Linux mm/gup.c check_vma_flags). */
+    int (*fault)(void *object, uint32_t index, uint32_t *frame);
 };
 struct memory_object;
 struct ua_extent {
@@ -33,6 +44,7 @@ struct ua_extent {
     uint32_t page_index;
     struct uaddr *space;
     struct ua_extent *object_next;
+    uint32_t revokes;   /* fx-gpuplat round 4: ua_revoke_shared calls on this device area */
 };
 struct ua_pin {
     uint32_t base, end, prepared_end;
@@ -90,6 +102,13 @@ struct vfs_file_identity;
 void ua_backing_identity(struct uaddr *, uint32_t base, uint32_t bytes,
                           struct vfs_file_identity *, uint64_t generation, uint64_t page);
 int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes);
+/* fx-gpuplat round 4: the pages of [base, base + bytes) that belong to the
+ * device areas of `object` (ua_shared.fault set) become absent; a later
+ * access faults them in again through fault(). Never waits and never
+ * allocates (interrupts off for the walk, so the caller may be any thread
+ * holding the owner's lock: Linux unmap_mapping_range). The pages revoked,
+ * or -EINVAL. */
+int ua_revoke_shared(struct uaddr *u, uint32_t base, uint32_t bytes, const void *object);
 int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot);
 int32_t ua_brk(struct uaddr *u, uint32_t end);
 /* Internal release after a thread is stopped; never bypasses I/O pins. */

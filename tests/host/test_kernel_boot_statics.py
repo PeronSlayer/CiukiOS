@@ -34,20 +34,22 @@ BUILD = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
 LIMIT = 16 * 1024
 # Resident records of 16 KiB or more these units keep on purpose: the Savage
 # 2D owner record is used by the IRQ-side presenter paths and stays in .bss;
-# the boot log captures klog from the first line, before pmm_init.
+# the bounded UART fallback captures output before pmm_init.
 KEPT = {'src/kernel/drivers/video/s3savage/owner.c': {'engine'},
-        'src/kernel/core/bootlog.c': {'boot', 'ram'},
-        'src/kernel/core/blackbox.c': {'pending'}}
-# fx-bootmap round 1 remainder: audited, not moved yet (QEMU-only probe
-# fixtures); listed so the test still fails on anything new in these units.
-REMAINING = {'src/kernel/probes/f2_probes_files.c': {'fault_disk'},
-             'src/kernel/probes/f2_probes_desktop.c': {'title_obs'}}
+        'src/kernel/core/serial.c': {'early_uart_log'}}
 
 VIDEO = SRC / 'drivers/video'
 # The generic kernel units (build_kernel.py compiles them with the lwIP and
 # kernel include paths).
 GENERIC = [
-    SRC / 'core/timing.c',
+    SRC / 'core/timing.c', SRC / 'core/console.c', SRC / 'core/serial.c',
+    SRC / 'fs/owner_system.c', SRC / 'audio/vm_source.c', SRC / 'proc/lease_input.c',
+    SRC / 'core/registry.c', SRC / 'probes/registry_probe.c', SRC / 'fs/mount.c',
+    SRC / 'core/display_present.c', SRC / 'core/netlog.c', SRC / 'drivers/ata.c',
+    SRC / 'drivers/joystick_settings.c', SRC / 'audio/midi_service.c',
+    SRC / 'vm/dosvm_cdaudio.c', SRC / 'vm/dosvm_programs.c',
+    SRC / 'probes/play_observer.c', SRC / 'proc/win32/imagecache.c',
+    SRC / 'proc/win32/syscall.c',
     SRC / 'usb/usb_core.c',
     VIDEO / 'attempt.c', VIDEO / 'native.c',
     VIDEO / 'mach64/driver.c', VIDEO / 'mach64/ddx.c',
@@ -128,6 +130,8 @@ class KernelBootStaticsTest(unittest.TestCase):
         out.mkdir(parents=True, exist_ok=True)
         flags = generic_flags()
         units = [(c, flags) for c in GENERIC] + [mach64_preinit(), agp_port()]
+        units.append((SRC / 'drivers/audiomore/pnp_port.c',
+                      flags + ['-I', str(SRC / 'drivers/audiomore/compat')]))
         with tempfile.TemporaryDirectory(prefix='boot-statics-', dir=out) as directory:
             temp = Path(directory)
             units.append(acpi_inventory(temp))
@@ -147,7 +151,7 @@ class KernelBootStaticsTest(unittest.TestCase):
             name = str(source.relative_to(ROOT))
             with self.subTest(unit=name):
                 self.assertIsNotNone(found, f'{name} does not compile for the kernel:\n{error}')
-                allowed = KEPT.get(name, set()) | REMAINING.get(name, set())
+                allowed = KEPT.get(name, set())
                 found = [f'{symbol} ({size} bytes)' for symbol, size in found if symbol not in allowed]
                 self.assertEqual(found, [], f'{name} keeps boot-map image storage of 16 KiB or more')
 

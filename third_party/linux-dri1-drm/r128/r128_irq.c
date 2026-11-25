@@ -30,10 +30,12 @@
  *    Eric Anholt <anholt@FreeBSD.org>
  */
 
+#ifndef CIUKI_R128_DRM_PORT
 #include <drm/drm_device.h>
 #include <drm/drm_print.h>
 #include <drm/drm_vblank.h>
 #include <drm/r128_drm.h>
+#endif
 
 #include "r128_drv.h"
 

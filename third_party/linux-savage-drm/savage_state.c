@@ -222,6 +222,14 @@ static int savage_dispatch_state(drm_savage_private_t * dev_priv,
 		ret = savage_verify_state_s3d(dev_priv, start, count, regs);
 		if (ret != 0)
 			return ret;
+#ifdef CIUKI_DRM_PORT
+		/* CiukiOS (fx-savagefam): its own checks of this STATE command
+		 * and its register mirror (Savage3D register set), before the
+		 * words go out. */
+		ret = ciuki_savage_state(dev_priv, start, count, regs);
+		if (ret != 0)
+			return ret;
+#endif
 		/* scissor regs are emitted in savage_dispatch_draw */
 		if (start < SAVAGE_SCSTART_S3D) {
 			if (start + count > SAVAGE_SCEND_S3D + 1)

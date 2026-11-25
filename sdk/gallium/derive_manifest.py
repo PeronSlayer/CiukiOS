@@ -45,6 +45,22 @@ Mako; Python 3.12 removed distutils):
   PYTHONPATH=<pypath> ninja -C oracle src/gallium/targets/osmesa/libOSMesa.so.8.0.0
   python3 sdk/gallium/derive_manifest.py --oracle oracle --source src/mesa-21.3.9 \
     --vendor third_party/mesa-21.3.9
+
+fx-r300 lane (2026-11-25): the same configuration with
+-Dgallium-drivers=swrast,r300 (libdrm_radeon >= 2.4.71 found by pkg-config on
+the oracle host), built with
+
+  PYTHONPATH=<pypath> ninja -C oracle src/gallium/targets/osmesa/libOSMesa.so.8.0.0 \
+    src/gallium/drivers/r300/libr300.a src/gallium/winsys/radeon/drm/libradeonwinsys.a \
+    src/gallium/auxiliary/libgalliumvl_stub.a
+  python3 sdk/gallium/derive_manifest.py --oracle oracle --source src/mesa-21.3.9 \
+    --vendor third_party/mesa-21.3.9
+
+(the default library list is the core plus every lane of LANE_LIBRARIES).
+Before writing, the tool re-derives the core from the new oracle and refuses
+to change it: the host profile, the core libraries' units and the generators
+must equal the existing manifest's (core_identity; --allow-core-change is for
+the gpuplat lane itself). The r300 oracle met this with no difference.
 """
 from pathlib import Path
 import argparse
@@ -62,6 +78,30 @@ import sys
 CORE_LIBRARIES = ['libmesa_util', 'libmesa_format', 'libcompiler', 'libnir', 'libglcpp', 'libglsl',
                   'libglapi_static', 'libmesa_common', 'libmesa_sse41', 'libmesa_gallium', 'libgallium',
                   'libws_null', 'libsoftpipe', 'libosmesa_st']
+
+# Lane libraries: the Gallium hardware drivers and their winsys, as meson
+# names them (src/gallium/drivers/r300/meson.build `libr300`,
+# src/gallium/winsys/radeon/drm/meson.build `libradeonwinsys`). They follow
+# the core in the manifest; the core entries never change for a lane.
+# r300 calls the video-buffer helpers of src/gallium/auxiliary/vl (r300_screen.c
+# is_video_format_supported, get_video_param); with no video frontend in the
+# module the lane links upstream's own stub library for that case,
+# `libgalliumvl_stub` (src/gallium/auxiliary/meson.build:547, vl/vl_stubs.c),
+# as the pipe-loader and xa targets do (targets/pipe-loader/meson.build:34,
+# targets/xa/meson.build:45), instead of the dri target's full libgalliumvl.
+# fx-svga round 2: the svga pipe driver and its DRM winsys
+# (src/gallium/drivers/svga/meson.build `libsvga`,
+# src/gallium/winsys/svga/drm/meson.build `libsvgadrm`).
+LANE_LIBRARIES = {'r300': ['libr300', 'libradeonwinsys', 'libgalliumvl_stub'],
+                  'svga': ['libsvga', 'libsvgadrm']}
+# Upstream files a lane's host tests read that no library compiles: Mesa's
+# own unit tests of the lane (src/gallium/drivers/r300/meson.build
+# `r300_compiler_test`, built only with -Dbuild-tests=true).
+LANE_TEST_FILES = {'r300': ['src/gallium/drivers/r300/compiler/tests/' + f for f in (
+    'omod_two_writers.test', 'r300_compiler_tests.c', 'r300_compiler_tests.h',
+    'radeon_compiler_optimize_tests.c', 'radeon_compiler_regalloc_tests.c', 'radeon_compiler_util_tests.c',
+    'rc_test_helpers.c', 'rc_test_helpers.h', 'regalloc_tex_1d_swizzle.test', 'unit_test.c', 'unit_test.h')]}
+ALL_LIBRARIES = CORE_LIBRARIES + [lib for libs in LANE_LIBRARIES.values() for lib in libs]
 
 
 def ninja_edges(path):
@@ -322,6 +362,10 @@ def derive(oracle, source, libraries):
     # License texts of the vendored tree.
     for lic in ('docs/license.rst', 'VERSION'):
         vendor.add(lic)
+    # Host-test inputs of the lanes whose libraries are selected.
+    for lane, libs in LANE_LIBRARIES.items():
+        if set(libs) <= set(libraries):
+            vendor.update(LANE_TEST_FILES.get(lane, ()))
     return {
         'upstream': 'mesa-21.3.9',
         'libraries': libraries,
@@ -330,6 +374,22 @@ def derive(oracle, source, libraries):
         'generators': [gens[k] for k in sorted(gens)],
         'vendor': sorted(vendor),
     }
+
+
+def core_identity(new, old):
+    """Differences between the core part of two manifests: the host profile,
+    the generators and every CORE_LIBRARIES entry. Empty when a lane's oracle
+    left the shared core exactly as it was."""
+    diff = []
+    if new['host_profile'] != old['host_profile']:
+        a, b = set(old['host_profile']['defines']), set(new['host_profile']['defines'])
+        diff.append(f'host_profile: removed {sorted(a - b)} added {sorted(b - a)}')
+    if new['generators'] != old['generators']:
+        diff.append('generators')
+    for lib in CORE_LIBRARIES:
+        if new['units'].get(lib) != old['units'].get(lib):
+            diff.append('units:' + lib)
+    return diff
 
 
 ARCHIVE = {
@@ -439,11 +499,17 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--oracle', required=True, type=Path, help='configured and built meson build directory')
     ap.add_argument('--source', required=True, type=Path, help='the extracted, hash-checked upstream tree')
-    ap.add_argument('--libraries', nargs='*', default=CORE_LIBRARIES)
+    ap.add_argument('--libraries', nargs='*', default=ALL_LIBRARIES)
+    ap.add_argument('--allow-core-change', action='store_true',
+                    help='gpuplat only: accept a core that differs from the existing manifest')
     ap.add_argument('--out', type=Path, default=Path(__file__).resolve().parent / 'manifest.json')
     ap.add_argument('--vendor', type=Path, help='also copy the vendor list here (third_party/mesa-21.3.9)')
     args = ap.parse_args()
     manifest = derive(args.oracle, args.source, args.libraries)
+    if args.out.exists() and not args.allow_core_change:
+        changed = core_identity(manifest, json.loads(args.out.read_text()))
+        if changed:
+            raise SystemExit('the oracle changes the shared core entries: ' + '; '.join(changed))
     args.out.write_text(json.dumps(manifest, indent=1, sort_keys=False) + '\n')
     if args.vendor:
         old = args.vendor / 'UPSTREAM.json'

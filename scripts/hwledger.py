@@ -40,7 +40,7 @@ MANIFEST_SCHEMA = "ciukios-hwmanifest/1"
 FUNCTIONS = ("2d", "opengl", "direct3d", "audio_playback", "audio_capture", "network", "ata_modes",
              "usb", "input", "power", "optical")
 # Support tiers: what the code provides for the function, never what was observed.
-TIERS = ("implemented", "partial", "fallback", "absent", "not-applicable", "undecided")
+TIERS = ("implemented", "partial", "fallback", "absent", "not-applicable", "undecided", "runtime")
 # Evidence results. "bound": the driver started on that device, the function was
 # not exercised; "detected": the ID was seen without an owning driver.
 RESULTS = ("works", "partial", "fails", "bound", "detected")
@@ -101,6 +101,21 @@ class Source:
                 raise ValueError(f"{self.path}: table {self.name} not found")
             body = _braced(text, m.end())
             pairs = {(_num(v), _num(d)) for v, d in re.findall(r"\{\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)", body)}
+            # Complete Linux audio ports consume their upstream PCI tables
+            # directly. Resolve macros from the same pinned source tree.
+            linux_rows = re.findall(r"PCI_(VDEVICE|DEVICE)\(\s*(\w+)\s*,\s*(\w+)\s*\)", body)
+            if linux_rows:
+                header = next((parent / "include/linux/pci_ids.h" for parent in path.parents
+                               if (parent / "include/linux/pci_ids.h").is_file()), None)
+                if header is None:
+                    raise ValueError(f"{self.path}: missing pinned pci_ids.h")
+                definitions = dict(re.findall(r"^#define\s+(\w+)\s+(0x[0-9a-fA-F]+)\b", header.read_text(), re.M))
+                def number(value):
+                    return _num(definitions.get(value, value))
+                for macro, vendor, device in linux_rows:
+                    if macro == "VDEVICE":
+                        vendor = "PCI_VENDOR_ID_" + vendor
+                    pairs.add((number(vendor), number(device)))
             return pairs, None
         if self.kind == "xmacro":
             region = text
@@ -232,8 +247,8 @@ FAMILIES = [
            I("5333", "8904", "Trio3D"), I("5333", "8a13", "Trio3D/2X")]),
     F("display.s3.trio64", "display", "S3 Trio64 / Trio64V+ / Trio64V2", "s3trio64",
       gpu("partial", "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)",
-          "undecided", "2D/video chip without a 3D engine; not in the lead's not-applicable list: lead confirmation pending",
-          "undecided", D3D_NONE),
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)",
+          "not-applicable", D3D_NONE),
       source=T(V + "s3trio64/engine.c", "matches"),
       ids=[I("5333", "8811", "Trio32/64/64V+"), I("5333", "8814", "Trio64UV+"), I("5333", "8901", "Trio64V2/DX-GX")]),
     # ---------------- display: ATI
@@ -291,7 +306,7 @@ FAMILIES = [
       source=RADEON, groups={"R300": "R300 class"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
     F("display.ati.radeon-r4xx", "display", "ATI Radeon R420 / R423 / R430 (X800 family)", "radeon2d",
       gpu("partial", "native radeon2d engine on selected IDs",
-          "absent", "same Gallium r300 route; post-2004 breadth needs a scope decision",
+          "absent", "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)",
           "absent", D3D_NONE),
       source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
     # ---------------- display: NVIDIA
@@ -313,14 +328,14 @@ FAMILIES = [
       upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
     F("display.nvidia.nv3x-nv4x", "display", "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP", "nv2d",
       gpu("partial", "native nv2d engine",
-          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: scope decision",
+          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)",
           "absent", D3D_NONE),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
       upstream="MG21 drivers/nouveau/nv30 (proposed)"),
     F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)", "nv2d",
       gpu("partial", "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)",
-          "undecided", "architecture is resolved at run time (NV18 PCX 4300 vs NV3x/NV4x); tier follows the probed chip",
-          "undecided", "follows the probed chip"),
+          "runtime", "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
+          "runtime", "follows the detected architecture; no architecture in manifest means unresolved"),
       source=NV2D, vendor="10de", select=["00f0-00ff"]),
     # ---------------- display: 3dfx
     F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
@@ -335,7 +350,7 @@ FAMILIES = [
             "silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."),
     # fx-tdfxold: the 3D-only pass-through add-in boards (no VGA/2D engine).
     F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "",
-      gpu("absent", "no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
+      gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
           "the primary adapter (directive fx-tdfxold)",
           "absent", "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); "
           "its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)",
@@ -431,16 +446,18 @@ FAMILIES = [
            I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1"), I("1023", "8600", "CyberBlade/Ai1"),
            I("1023", "8620", "CyberBlade/i1 (Ai1 DSTN)"), I("1023", "8820", "CyberBlade XPAi1")]),
     F("display.vmware.svga", "display", "VMware SVGA II", "vmwaresvga",
-      gpu("partial", "native FIFO 2D; whole VMware DDX absent",
-          "partial", "direct SVGA3D lifecycle and FIFO submission backend, no Gallium svga/vmwgfx; a matching ID does not prove 3D caps (docs/design/f7-family-vmware-svga3d.md)",
+      gpu("partial", "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)",
+          "partial", "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)",
           "partial", D3D_SHARED),
-      source=T(V + "vmwaresvga/driver.c", "matches"), ids=[I("15ad", "0405", "SVGA II")]),
+      source=T(V + "vmwaresvga/driver.c", "matches"), ids=[I("15ad", "0405", "SVGA II")],
+      upstream="xf86-video-vmware 13.4.0, Linux v6.1.100 drivers/gpu/drm/vmwgfx, MG21 svga",
+      notes="R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D)."),
     F("display.neomagic", "display", "NeoMagic MagicGraph 128 / 128V / 128ZV / 128ZV+ / 128XD / 256AV / 256ZX / 256XL+", "neomagic",
       gpu("partial", "native 2D on an eligible VBE mode",
-          "undecided", "2D-only chips; not in the lead's not-applicable list: lead confirmation pending", "undecided", D3D_NONE),
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
       source=T(V + "neomagic/driver.c", "matches"), vendor="10c8", select=["0000-ffff"]),
     F("display.chips.hiqv", "display", "Chips & Technologies 65550 / 65554 / 65555 (HiQV)", "chipshiqv",
-      gpu("partial", "native HiQV 2D", "undecided", "2D-only chips; lead confirmation pending", "undecided", D3D_NONE),
+      gpu("partial", "native HiQV 2D", "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
       source=T(V + "chipshiqv/chipshiqv.c", "hiqv_matches"), vendor="102c", select=["0000-ffff"]),
     F("display.vesa", "display", "Any VBE 2.0+ adapter (generic framebuffer)", "vesa",
       gpu("fallback", "VBE linear framebuffer + shared software renderer (docs/design/hardware-baseline.md)",
@@ -456,11 +473,28 @@ FAMILIES = [
       {"audio_playback": fn("implemented", "intel8x0-derived engine with SiS layout"),
        "audio_capture": fn("implemented", "shared AC'97 capture path")},
       source=AC97, ids=[I("1039", "7012", "SiS7012")]),
-    F("audio.nvidia.nforce", "audio", "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 audio", "ac97",
+    F("audio.nvidia.nforce", "audio", "NVIDIA nForce / nForce2 / nForce3 audio", "ac97",
       {"audio_playback": fn("implemented", "intel8x0-derived IDs with separate route/quirks (docs/validation/f4-audio-second-set.md)"),
        "audio_capture": fn("implemented", "shared AC'97 capture path")},
       source=AC97, ids=[I("10de", "01b1", "nForce"), I("10de", "006a", "nForce2"), I("10de", "00da", "nForce3"),
-                        I("10de", "00ea", "nForce3 250"), I("10de", "008a", "MCP2S/nForce2 400")]),
+                        I("10de", "00ea", "nForce3 250"), I("10de", "008a", "MCP2S/nForce2 400")],
+      notes="MCP04/CK804/MCP51 share the upstream DEVICE_NFORCE layout; separate row audio.nvidia.mcp."),
+    F("audio.nvidia.mcp", "audio", "NVIDIA MCP04 / CK804 (nForce4) / MCP51 audio", "ac97",
+      {"audio_playback": fn("implemented", "DEVICE_NFORCE transport and firmware pin/bitmap route proof (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "shared AC97 copied capture")},
+      source=AC97, ids=[I("10de", "003a", "MCP04"), I("10de", "0059", "CK804"), I("10de", "026b", "MCP51")],
+      notes="Host register models only; analogue/IRQ/firmware qualification requires real boards or tester logs."),
+    F("audio.intel.ich-esb-440mx", "audio", "Intel 6300ESB / ICH6 / ICH7 / ESB2 and 440MX AC'97", "ac97",
+      {"audio_playback": fn("implemented", "D30IP/D30IR firmware routing; 6300ESB D31:F5; 440MX UC DMA cache lease (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "copied capture, 440MX UC DMA cache lease")},
+      source=AC97, ids=[I("8086", "25a6", "6300ESB"), I("8086", "266e", "ICH6"), I("8086", "27de", "ICH7"), I("8086", "2698", "ESB2"),
+                        I("8086", "7195", "440MX")],
+      notes="Host register/cache models only; real 440MX erratum relief and firmware routes need boards/tester logs."),
+    F("audio.amd.amd768-8111", "audio", "AMD-768 / AMD-8111 AC'97", "ac97",
+      {"audio_playback": fn("implemented", "DEVICE_INTEL layout with amd756/8111 PIRQ readback (docs/validation/fx-audioroute.md)"),
+       "audio_capture": fn("implemented", "shared AC97 copied capture")},
+      source=AC97, ids=[I("1022", "7445", "AMD-768"), I("1022", "746d", "AMD-8111")],
+      notes="Host router/transport fixtures only; board/tester IRQ and analogue evidence outstanding."),
     F("audio.ali.m5455", "audio", "ALi M5455 AC'97", "ac97",
       {"audio_playback": fn("implemented", "intel8x0 ALi layout"), "audio_capture": fn("implemented", "shared AC'97 capture path")},
       source=AC97, ids=[I("10b9", "5455", "M5455")]),
@@ -470,22 +504,38 @@ FAMILIES = [
       notes="Codec IDs are AC'97 registers 7Ch/7Eh, not PCI IDs; the device inventory does not report them yet, so bundles cannot attribute evidence to a codec."),
     F("audio.creative.sb16", "audio", "Creative Sound Blaster 16 (ISA)", "sb16",
       {"audio_playback": fn("implemented", "physical ISA DSP/DMA engine; fixed fallback resources must match the board"),
-       "audio_capture": fn("undecided", "capture path not recorded in the matrix: lead review")},
-      ids=[L("sb16", "Sound Blaster 16 (legacy ISA)")], bus="legacy"),
+       "audio_capture": fn("implemented", "16-bit ADC on DMA5 with copied capture (sb16.c sb_input_*)")},
+      ids=[L("sb16", "Sound Blaster 16 (legacy ISA)")] + [L("sb16-pnp-"+x.lower(), "ISA PnP card " + x + " (logical IDs verified by upstream table)") for x in ['CTLXXXX', 'CTL0024', 'CTL0025', 'CTL0026', 'CTL0027', 'CTL0028', 'CTL0029', 'CTL002a', 'CTL002b', 'CTL002c', 'CTL0035', 'CTL0039', 'CTL0042', 'CTL0043', 'CTL0044', 'CTL0045', 'CTL0046', 'CTL0047', 'CTL0048', 'CTL0051', 'CTL0054', 'CTL0070', 'CTL0080', 'CTL0086', 'CTL009a', 'CTL009c', 'CTL009d', 'CTL009e', 'CTL009f', 'CTL00b2', 'CTL00c1', 'CTL00c3', 'CTL00c5', 'CTL00c7', 'CTL00e4', 'CTL00e9', 'CTL00ed', 'CTL00f0', 'tBA03b0']], bus="legacy",
+      notes="Jumpered fallback and complete Linux v6.12 ISA PnP/SB16 tables; PnP cards must permit the exclusively claimed 220h/IRQ5/DMA1/DMA5 tuple. EMU8000/EMUX native MIDI with optional user-owned SFNT bank; no AWE suspend support upstream. See fx-audiomore validation."),
     F("audio.ess.maestro", "audio", "ESS Maestro-1 / Maestro-2 / Maestro-2E", "maestro",
       {"audio_playback": fn("implemented", "codec/APU/WaveCache engine (Linux v6.12 es1968.c)"),
        "audio_capture": fn("implemented", "recording and resume present")},
       source=M(DR + "maestro.c", "maestro_match"),
       ids=[I("1285", "0100", "Maestro-1"), I("125d", "1968", "Maestro-2"), I("125d", "1978", "Maestro-2E")],
-      notes="Maestro3, Solo1 and AudioDrive are other engines (no driver)."),
+      notes="Maestro3/Allegro: audio.ess.maestro3; Solo-1: audio.ess.solo1; ISA AudioDrive chips have no driver."),
+    F("audio.ess.maestro3", "audio", "ESS Maestro3 / Allegro / Canyon3D-2", "maestro3",
+      {"audio_playback": fn("implemented", "unmodified Linux v6.12 sound/pci/maestro3.c + ASSP firmware over native glue (docs/design/fx-audioqual-maestro3.md)"),
+       "audio_capture": fn("implemented", "upstream ADC1 client, copied capture")},
+      source=M(DR + "maestro3/native.c", "maestro3_match", ops=("case",)),
+      ids=[I("125d", "1988", "Allegro-1 (ES1988)"), I("125d", "1989", "Allegro (ES1989)"), I("125d", "1990", "Canyon3D-2LE"),
+           I("125d", "1992", "Canyon3D-2"), I("125d", "1998", "Maestro3 (ES1998)"), I("125d", "1999", "Maestro3-1"),
+           I("125d", "199a", "Maestro3 HW"), I("125d", "199b", "Maestro3-2")],
+      upstream="Linux v6.12 sound/pci/maestro3.c (git blob f4d21197); linux-firmware 20241110 ess/maestro3_assp_*.fw",
+      notes="Hardware-volume buttons only reset their counters (no ALSA control table); MPU-401 is not enabled upstream either."),
+    F("audio.ess.solo1", "audio", "ESS Solo-1 (ES1938/ES1946/ES1969)", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 es1938.c with native cyclic DMA"),
+       "audio_capture": fn("implemented", "upstream ADC and one-byte-skew copy callback")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("125d", "1969", "Solo-1")],
+      upstream="Linux v6.12 sound/pci/es1938.c",
+      notes="Upstream OPL3/MPU401/gameport and PM callbacks compiled; host evidence only, boards unqualified."),
     F("audio.ensoniq.es1370", "audio", "Ensoniq AudioPCI ES1370", "es137x",
       {"audio_playback": fn("implemented", "DAC/AK4531 cyclic DMA (Linux v6.12 ens1370.c)"),
-       "audio_capture": fn("implemented", "ADC path in es137x.c")},
-      source=M(DR + "es137x.c", "es137x_match"), ids=[I("1274", "5000", "ES1370")]),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "5000", "ES1370")]),
     F("audio.ensoniq.es1371", "audio", "Ensoniq/Creative ES1371 / ES1373 / CT5880", "es137x",
       {"audio_playback": fn("implemented", "SRC/AC'97 engine (Linux v6.12 ens1371.c)"),
-       "audio_capture": fn("implemented", "ADC path in es137x.c")},
-      source=M(DR + "es137x.c", "es137x_match"), ids=[I("1274", "1371", "ES1371/ES1373"), I("1274", "5880", "CT5880")]),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "1371", "ES1371/ES1373"), I("1274", "5880", "CT5880")]),
     F("audio.yamaha.ymfpci", "audio", "Yamaha DS-XG YMF724 / 740 / 744 / 754", "ymfpci",
       {"audio_playback": fn("implemented", "YMFPCI engine with vendored microcode (third_party/yamaha)"),
        "audio_capture": fn("implemented", "capture/restore/release present")},
@@ -496,31 +546,74 @@ FAMILIES = [
       {"audio_playback": fn("implemented", "VT82C686/VT8233-class engines (Linux v6.12 via82xx.c)"),
        "audio_capture": fn("implemented", "capture present")},
       source=M(DR + "via82xx.c", "via82xx_match"),
-      ids=[I("1106", "3058", "VT82C686"), I("1106", "3059", "VT8233", rev="20-20"), I("1106", "3059", "VT8233C", rev="30-30"),
-           I("1106", "3059", "VT8233A", rev="40-40"), I("1106", "3059", "VT8235", rev="50-50"), I("1106", "3059", "VT8237", rev="60-60")],
-      notes="3059 revisions outside 20/30/40/50/60 (VT8251/VT8233 variants) are refused by via82xx_match."),
+      ids=[I("1106", "3058", "VT82C686"), I("1106", "3059", "VT8233-class (all revisions)")],
+      notes="Linux via823x_cards: 10h pre-8233, 20h VT8233C, 30h VT8233, 40h VT8233A, 50h VT8235, 60h VT8237, 70h VT8251; unknown revisions use VT8233. Host admission covers every revision byte; board/tester evidence remains required."),
     F("audio.cmedia.cmipci", "audio", "C-Media CMI8338 / CMI8738", "cmipci",
       {"audio_playback": fn("implemented", "PCI DMA + mixer (Linux v6.12 cmipci.c)"), "audio_capture": fn("implemented", "capture present")},
       source=M(DR + "cmipci.c", "cmipci_match"),
       ids=[I("13f6", "0100", "CMI8338A"), I("13f6", "0101", "CMI8338B"), I("13f6", "0111", "CMI8738"), I("13f6", "0112", "CMI8738B"),
            I("10b9", "0111", "CMI8738 (ALi vendor ID)")]),
-    F("audio.crystal.cs46xx", "audio", "Cirrus Logic/Crystal CS4280 / CS4612 / CS4615 (SoundFusion)", "",
-      {"audio_playback": fn("absent", "no controller engine; codecs only (lane fx-audio-crystal)"),
-       "audio_capture": fn("absent", "no controller engine")},
-      source=UP("linux-6.1/sound/pci/cs46xx/cs46xx.c", "snd_cs46xx_ids", LINUX61),
+    F("audio.crystal.cs46xx", "audio", "Cirrus Logic/Crystal CS4280 / CS4612 / CS4615 (SoundFusion)", "crystal",
+      {"audio_playback": fn("implemented", "Linux v6.12 cs46xx/ with NEW_DSP firmware over native glue (third_party/linux-crystal)"),
+       "audio_capture": fn("implemented", "upstream capture PCM, copied capture")},
+      source=M(DR + "crystal/native.c", "crystal_match"),
       ids=[I("1013", "6001", "CS4280/CS4610"), I("1013", "6003", "CS4612/CS4614/CS4622/CS4624/CS4630"), I("1013", "6004", "CS4615")],
-      upstream="Linux v6.12 sound/pci/cs46xx (proposed)"),
-    F("audio.crystal.cs4281", "audio", "Cirrus Logic/Crystal CS4281", "",
-      {"audio_playback": fn("absent", "no controller engine (lane fx-audio-crystal)"), "audio_capture": fn("absent", "no controller engine")},
-      source=UP("linux-6.1/sound/pci/cs4281.c", "snd_cs4281_ids", LINUX61), ids=[I("1013", "6005", "CS4281")],
-      upstream="Linux v6.12 sound/pci/cs4281.c (proposed)"),
-    F("audio.creative.emu10k1", "audio", "Creative SB Live! (EMU10K1) / Audigy (EMU10K2)", "emu10k1",
-      {"audio_playback": fn("implemented", "EMU10K1/10K2 engine (Linux v6.12 emu10k1/)"), "audio_capture": fn("implemented", "capture present")},
-      source=M(DR + "emu10k1.c", "emu10k1_match"), ids=[I("1102", "0002", "EMU10K1"), I("1102", "0004", "EMU10K2 (Audigy)")],
-      notes="Audigy 2/ZS/LS, Value, CardBus and PCIe boards are other engines; emu10k1.c also refuses EMU10K2 boards by subsystem/revision."),
+      upstream="Linux v6.12 sound/pci/cs46xx"),
+    F("audio.crystal.cs4281", "audio", "Cirrus Logic/Crystal CS4281", "crystal",
+      {"audio_playback": fn("implemented", "Linux v6.12 sound/pci/cs4281.c over native glue (third_party/linux-crystal)"),
+       "audio_capture": fn("implemented", "upstream capture PCM, copied capture")},
+      source=M(DR + "crystal/native.c", "crystal_match"), ids=[I("1013", "6005", "CS4281")],
+      upstream="Linux v6.12 sound/pci/cs4281.c"),
+    F("audio.creative.emu10k1", "audio", "Creative SB Live! / Audigy / Audigy 2 and ZS", "emu10k1",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 EMU10K1 core, FX8010 default DSP patch and P16V 24-bit playback; host model"),
+       "audio_capture": fn("implemented", "upstream ADC PCM through native copied capture; host model")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0002", "EMU10K1"), I("1102", "0004", "Audigy / Audigy 2 / ZS, ordered upstream subsystem/revision table")],
+      upstream="Linux v6.12 sound/pci/emu10k1/ (complete directory, third_party/linux-emu10k1)",
+      notes="Host evidence only; analog routing, shared INTx and power need boards/tester logs. Professional E-MU FPGA boards require separately supplied firmware; no hardware legacy SB emulation."),
+    F("audio.creative.audigy2-value", "audio", "Creative Audigy 2 Value / Audigy 4 (CA0108)", "emu10k1",
+      {"audio_playback": fn("implemented", "upstream CA0108/P17V initialization, DSP and PCM; host model"),
+       "audio_capture": fn("implemented", "upstream ADC PCM and mixer; copied capture host model")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0008", "Audigy 2 Value SB0400 / CA0108")],
+      upstream="Linux v6.12 sound/pci/emu10k1/",
+      notes="Not CA0106 (1102:0007); no physical qualification claimed."),
+    F("audio.creative.emu10k1x", "audio", "Creative Dell Sound Blaster Live! (EMU10K1X)", "emu10k1",
+      {"audio_playback": fn("implemented", "complete upstream emu10k1x.c, native stereo PCM"),
+       "audio_capture": fn("implemented", "upstream capture PCM through native copied capture")},
+      source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0006", "EMU10K1X")],
+      upstream="Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
+      notes="Separate engine with no FX8010 DSP; board/tester evidence still needed."),
+    F("audio.ectiva.ev1938", "audio", "Ectiva EV1938 (ES1371 clone)", "es137x",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 CHIP1371: EV_1938_CODEC_MAGIC and revision quirks (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1102", "8938", "EV1938")],
+      upstream="Linux v6.12 sound/pci/ens1371.c (ens1370.c with CHIP1371)"),
+    F("audio.aureal.vortex1", "audio", "Aureal AU8820", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8820.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0001", "AU8820")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
+    F("audio.aureal.vortex2", "audio", "Aureal AU8830", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8830.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0002", "AU8830")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
+    F("audio.aureal.advantage", "audio", "Aureal AU8810", "audiomore",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 au8810.c and shared au88x0 sources"),
+       "audio_capture": fn("implemented", "upstream ADC client over native capture service")},
+      source=T(DR + "audiomore/native.c", "audiomore_ids"), ids=[I("12eb", "0003", "AU8810")],
+      upstream="Linux v6.12 sound/pci/au88x0/",
+      notes="Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."),
     F("audio.trident.4dwave", "audio", "Trident 4DWave DX / NX", "trident",
       {"audio_playback": fn("implemented", "Trident DX/NX engine (Linux v6.12 trident/)"), "audio_capture": fn("implemented", "capture present")},
-      source=M(DR + "trident.c", "trident_match"), ids=[I("1023", "2000", "4DWave DX"), I("1023", "2001", "4DWave NX")]),
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1023", "2000", "4DWave DX"), I("1023", "2001", "4DWave NX")],
+      notes="SiS 7018 (same upstream trident driver, SiS init path) is audio.sis.7018."),
+    F("audio.sis.7018", "audio", "SiS 7018 (Trident-derived) audio", "trident",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 Trident SI7018 reset, AC97 and PCM paths (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1039", "7018", "SI7018")],
+      upstream="Linux v6.12 sound/pci/trident/"),
     F("audio.ali.m5451", "audio", "ALi M5451", "ali5451",
       {"audio_playback": fn("implemented", "ALi5451 engine (Linux v6.12 ali5451/)"), "audio_capture": fn("implemented", "capture present")},
       source=M(DR + "ali5451.c", "ali5451_match", ops=("ne",)), ids=[I("10b9", "5451", "M5451")]),
@@ -534,14 +627,16 @@ FAMILIES = [
     F("net.realtek.8139", "network", "Realtek RTL8139 / 8139C / 8139D", "rtl8139",
       {"network": fn("implemented", "native ring driver (Linux v6.12 8139too.c)")},
       source=M(DR + "net_rtl8139.c", "rtl_match"), ids=[I("10ec", "8139", "RTL8139")]),
-    F("net.realtek.8169", "network", "Realtek RTL8169 / 8110 (PCI gigabit) and rebadges", "",
-      {"network": fn("absent", "no native path; NDIS candidates not admitted (lane fx-net-rtl8169)")},
-      source=UP("linux-6.1/drivers/net/ethernet/realtek/r8169_main.c", "rtl8169_pci_tbl", LINUX61),
+    F("net.realtek.8169", "network", "Realtek RTL8169 / 8110 PCI and first RTL8168 PCIe MAC", "r8169",
+      {"network": fn("implemented", "Linux v6.12 MAC 02-06/11 plus historical MAC 01/TBI PHY/start/DMA path; exact XID and applicable PHY/TBI required")},
+      source=M(DR + "net_r8169.c", "r69_match"),
       ids=[I("10ec", "8169", "RTL8169/8110S"), I("10ec", "8167", "RTL8169SC/8110SC"), I("10ec", "8129", "RTL8129 class"),
            I("1186", "4300", "D-Link DGE-528T"), I("1186", "4302", "D-Link DGE-530T rev C"), I("1259", "c107", "Allied Telesyn"),
-           I("16ec", "0116", "USR997902"), I("1737", "1032", "Linksys EG1032 v3", sv="ffff", sd="0024")],
-      notes="PCIe 8168/8136/8161/8125 parts are after 2004 and outside this row; 1737:1032 matches only subsystem device 0024 (any subsystem vendor; 'ffff' here means any).",
-      upstream="Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c (proposed)"),
+           I("16ec", "0116", "USR997902"), I("1737", "1032", "Linksys EG1032 v3", sv="ffff", sd="0024"),
+           I("10ec", "8168", "RTL8168 XID 300 only"), I("10ff", "8168", "NCube XID 300 only"),
+           I("0001", "8168", "XID 300 only", sv="ffff", sd="2410")],
+      notes="Only first PCIe MAC 11 (XID 300/7c8) admitted on 8168 identities; other PCIe revisions remain absent. Original 2004 RTL8168/8111 part/XID correspondence remains unproved. Subsystem vendor ffff means any.",
+      upstream="Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c"),
     F("net.3com.3c90x", "network", "3Com 3c905B / 3c905C / 3c920", "3c90x",
       {"network": fn("implemented", "native 3c90x (Linux v6.12 3c59x.c)")},
       source=M(DR + "net_3c90x.c", "xl_match"), ids=[I("10b7", "9050", "3c905 (Boomerang)"), I("10b7", "9055", "3c905B"),
@@ -556,17 +651,58 @@ FAMILIES = [
       {"network": fn("implemented", "native Rhine (Linux v6.12 via-rhine.c)")},
       source=M(DR + "net_rhine.c", "rh_match"), ids=[I("1106", "3043", "VT86C100A Rhine"), I("1106", "3065", "VT6102 Rhine II"),
                                                      I("1106", "3106", "VT6105 Rhine III")]),
-    F("net.sis.900", "network", "SiS 900 / 7016", "",
-      {"network": fn("absent", "no native driver (lane fx-net-sis900)")},
-      source=UP("linux-6.1/drivers/net/ethernet/sis/sis900.c", "sis900_pci_tbl", LINUX61),
-      ids=[I("1039", "0900", "SiS900"), I("1039", "7016", "SiS7016")], upstream="Linux v6.12 sis900.c (proposed)"),
-    F("net.nvidia.forcedeth", "network", "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet", "",
-      {"network": fn("absent", "no native driver (lane fx-net-forcedeth)")},
-      source=UP("linux-6.1/drivers/net/ethernet/nvidia/forcedeth.c", "pci_tbl", LINUX61),
+    F("net.sis.900", "network", "SiS 900 / 7016", "sis900",
+      {"network": fn("implemented", "Linux v6.12 sis900 MAC/PHY/DMA platform port")},
+      source=M(DR + "net_sis900.c", "sis_match"),
+      ids=[I("1039", "0900", "SiS900"), I("1039", "7016", "SiS7016")], upstream="Linux v6.12 sis900.c"),
+    F("net.nvidia.forcedeth", "network", "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet", "forcedeth",
+      {"network": fn("implemented", "Linux v6.12 forcedeth 0.64, all eleven MACs through MCP04, descriptor v1/v2/v3")},
+      source=M(DR + "net_forcedeth.c", "nf_match"),
       ids=[I("10de", "01c3", "nForce"), I("10de", "0066", "nForce2"), I("10de", "00d6", "nForce2 (MCP2A)"), I("10de", "0086", "nForce3"),
            I("10de", "008c", "nForce3 (MCP2S)"), I("10de", "00e6", "nForce3 250"), I("10de", "00df", "nForce3 250"),
            I("10de", "0056", "CK804"), I("10de", "0057", "CK804"), I("10de", "0037", "MCP04"), I("10de", "0038", "MCP04")],
-      notes="MCP51 (0268) and later are after 2004 and outside this row.", upstream="Linux v6.12 forcedeth.c (proposed)"),
+      notes="MCP51 (0268) and later are after 2004 and outside this row.", upstream="Linux v6.12 forcedeth.c"),
+    F("net.nvidia.forcedeth-later", "network", "NVIDIA MCP51 and later Ethernet (outside baseline)", "",
+      {"network": fn("absent", "later silicon; no platform sequences ported")},
+      source=UP("third_party/linux-forcedeth/forcedeth.c", "pci_tbl", "Linux v6.12 forcedeth 0.64, pinned original"),
+      ids=[I("10de", "0268", "MCP51"),
+           I("10de", "0269", "MCP51"),
+           I("10de", "0372", "MCP55"),
+           I("10de", "0373", "MCP55"),
+           I("10de", "03e5", "MCP61"),
+           I("10de", "03e6", "MCP61"),
+           I("10de", "03ee", "MCP61"),
+           I("10de", "03ef", "MCP61"),
+           I("10de", "0450", "MCP65"),
+           I("10de", "0451", "MCP65"),
+           I("10de", "0452", "MCP65"),
+           I("10de", "0453", "MCP65"),
+           I("10de", "054c", "MCP67"),
+           I("10de", "054d", "MCP67"),
+           I("10de", "054e", "MCP67"),
+           I("10de", "054f", "MCP67"),
+           I("10de", "07dc", "MCP73"),
+           I("10de", "07dd", "MCP73"),
+           I("10de", "07de", "MCP73"),
+           I("10de", "07df", "MCP73"),
+           I("10de", "0760", "MCP77"),
+           I("10de", "0761", "MCP77"),
+           I("10de", "0762", "MCP77"),
+           I("10de", "0763", "MCP77"),
+           I("10de", "0ab0", "MCP79"),
+           I("10de", "0ab1", "MCP79"),
+           I("10de", "0ab2", "MCP79"),
+           I("10de", "0ab3", "MCP79"),
+           I("10de", "0d7d", "MCP89")],
+      upstream="Linux v6.12 drivers/net/ethernet/nvidia/forcedeth.c, complete pci_tbl",
+      notes="All remaining upstream pci_tbl entries. No 1998-2004 MAC is hidden here; no hardware qualification claimed."),
+    F("net.realtek.r8169-later", "network", "Realtek r8169 later PCIe families (unported)", "",
+      {"network": fn("absent", "Later PCIe paths and firmware sequences not ported; see docs/design/rtl8169-port.md")},
+      source=UP("third_party/linux-r8169-6.12/upstream/r8169_main.c", "rtl8169_pci_tbl", "Linux v6.12 pinned original"),
+      ids=[I("10ec", "2502"), I("10ec", "2600"), I("10ec", "8136"), I("10ec", "8161"), I("10ec", "8162"),
+           I("10ec", "8125"), I("10ec", "8126"), I("10ec", "3000")],
+      upstream="Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c, rtl_chip_infos and rtl8169_pci_tbl",
+      notes="Absent named rtl_chip_infos MAC records: 07,08,09,10,14,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,46,48,51,52,53,61,63,65,66. Exact names and firmware operands: docs/design/rtl8169-port.md#complete-named-chip-accounting. Later XIDs sharing implemented PCI identities remain absent. Historical MAC 01/TBI is adapted separately in the implemented row."),
     F("net.amd.pcnet", "network", "AMD PCnet-PCI / PCnet-FAST (79C97x)", "pcnet",
       {"network": fn("implemented", "native PCnet (Linux v6.12 pcnet32.c)")},
       source=M(DR + "net_pcnet.c", "pc_match"), ids=[I("1022", "2000", "79C970/79C97x")]),
@@ -671,6 +807,18 @@ def entry_key(e):
             parts.append(f"{k}={e[k]}")
     return ":".join(parts)
 
+def beyond_baseline(entry):
+    """Known later refreshes retained from driver matches, without qualification."""
+    vendor, device = entry.get("vendor"), entry.get("device", "")
+    if vendor == "10de" and device:
+        n = int(device, 16)
+        if n in (0x0144, 0x0146, 0x0148, 0x0149, 0x0160, 0x0163, 0x0164, 0x0165,
+                 0x0166, 0x0167, 0x0168, 0x0169) or 0x0220 <= n <= 0x024f:
+            return "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
+    if vendor == "8086" and device in ("27df", "269e", "2850"):
+        return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
+    return None
+
 def build_families(root=ROOT, upstream_root=None):
     """(families for the ledger, errors). Hand-listed IDs are checked against the
     driver's own match site; selected IDs are taken from it."""
@@ -728,6 +876,15 @@ def build_families(root=ROOT, upstream_root=None):
             fam["upstream"] = spec["upstream"]
         if spec["notes"]:
             fam["notes"] = spec["notes"]
+        if fam["id"] == "display.nvidia.pcx-bridged":
+            for name in ("opengl", "direct3d"):
+                fam["functions"][name] = dict(fam["functions"][name], runtime_families={
+                    "NV04-NV05": "display.nvidia.nv04", "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x"})
+        for entry in ids:
+            basis = beyond_baseline(entry)
+            if basis:
+                entry["scope"], entry["scope_basis"] = "beyond-baseline", basis
         families.append(fam)
     for key, (found, used) in sorted(coverage.items()):
         used_devices = {d for v, d in used}
@@ -1249,8 +1406,19 @@ def check(ledger, root=ROOT, upstream_root=None):
                 errors.append(f"{fam['id']}: unknown function {name}")
         if any(f["tier"] in ("implemented", "partial") for f in fam["functions"].values()) and not fam["owner"]["driver"]:
             errors.append(f"{fam['id']}: a supported tier needs an owning driver")
-        if not fam["owner"]["driver"] and any(f["tier"] not in ("absent", "undecided") for f in fam["functions"].values()):
-            errors.append(f"{fam['id']}: no driver, so every tier must be absent or undecided")
+        if not fam["owner"]["driver"] and any(f["tier"] not in ("absent", "undecided", "not-applicable") for f in fam["functions"].values()):
+            errors.append(f"{fam['id']}: no driver, so every tier must be absent, undecided or not-applicable")
+        for name, function in fam["functions"].items():
+            targets = function.get("runtime_families", {})
+            if (function["tier"] == "runtime") != bool(targets):
+                errors.append(f"{fam['id']}.{name}: runtime tier needs runtime_families, other tiers forbid it")
+            for target in targets.values():
+                peer = next((f for f in ledger["families"] if f["id"] == target), None)
+                if not peer or name not in peer["functions"] or peer["functions"][name]["tier"] == "runtime":
+                    errors.append(f"{fam['id']}.{name}: invalid runtime family {target}")
+        for entry in fam["ids"]:
+            if (entry.get("scope") == "beyond-baseline") != bool(entry.get("scope_basis")):
+                errors.append(f"{fam['id']}: beyond-baseline needs scope_basis")
     if upstream_root:
         e2, n2 = check_upstream(ledger["families"], upstream_root)
         errors += e2
@@ -1276,7 +1444,8 @@ def entry_status(fam, entry_k, evidence):
         return "untested", per
     if fails and not works:
         return "fails", per
-    if not fails and wanted and all(n in works for n in wanted) and not any("partial" in per[n] for n in works):
+    unresolved = any(f["tier"] == "runtime" for f in fam["functions"].values())
+    if not fails and wanted and not unresolved and all(n in works for n in wanted) and not any("partial" in per[n] for n in works):
         return "works", per
     return "partial", per
 
@@ -1292,6 +1461,7 @@ def report(ledger, fmt="md", all_entries=False):
                               if e["family"] == fam["id"] and e["entry"] == k and e["tier"] in FIELD_TIERS} - {None})
             rows.append({"family": fam["id"], "class": fam["class"], "entry": k, "label": entry.get("label", ""),
                          "driver": fam["owner"]["driver"], "status": status,
+                         "scope": entry.get("scope", "baseline"), "scope_basis": entry.get("scope_basis"),
                          "functions": {n: sorted(r) for n, r in sorted(per.items())},
                          "tiers": {n: f["tier"] for n, f in fam["functions"].items()},
                          "lab_evidence": sorted({f"{e['tier']}:{e['function']}={e['result']}" for e in lab}),
@@ -1321,11 +1491,11 @@ def report(ledger, fmt="md", all_entries=False):
         if not sel:
             continue
         out += ["", f"## {title}: " + ("every ID entry" if all_entries else "devices with field reports"), "",
-                "| Family | ID entry | Device | Status | Field results | Lab evidence | Reports |",
-                "| --- | --- | --- | --- | --- | --- | --- |"]
+                "| Family | ID entry | Device | Scope | Status | Field results | Lab evidence | Reports |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for r in sel:
             res = "; ".join(f"{n}: {'/'.join(v)}" for n, v in r["functions"].items()) or "-"
-            out.append(f"| {r['family']} | `{r['entry']}` | {r['label'] or '-'} | {r['status']} | {res} | "
+            out.append(f"| {r['family']} | `{r['entry']}` | {r['label'] or '-'} | {r['scope']} | {r['status']} | {res} | "
                        f"{', '.join(r['lab_evidence']) or '-'} | {', '.join(r['reports']) or '-'} |")
     out += ["", "## Unknown devices (seen in reports, not in the ledger: no support claim)", ""]
     if unknown:

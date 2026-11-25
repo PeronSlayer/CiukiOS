@@ -29,6 +29,9 @@ struct mock {
      * the chunks, fences the closing submit calls. */
     unsigned continuing,in_more,continued,fences,open_state,open_clip;
     uint32_t open_mask;
+    /* fx-savagefam: the client's chip uses the Savage3D register set and
+     * its 8-dword vertex (Linux savage_state.c, SAVAGE_SKIP_ALL_S3D). */
+    unsigned s3d;
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
@@ -53,7 +56,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             if(reg<=0x35 && reg+n>0x36) clip_block=1;
             m->states++; at+=n;
         } else if((h&0xf8000000u)==0x80000000u) {
-            unsigned n=(h>>16)&255,stride=10-popcount(h&255);
+            unsigned n=(h>>16)&255,stride=m->s3d ? 8-popcount(h&0x3f) : 10-popcount(h&255);
             assert(n && n*stride<=count-at); m->triangles+=n/3; m->draws++;
             if(!state_block || !clip_block) m->delta_draws++;
             if(m->on_draw) m->on_draw(m,h,words+at,n,stride);

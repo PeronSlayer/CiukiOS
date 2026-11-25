@@ -39,19 +39,36 @@ struct linuxdrm_device {
     struct drm_device *drm;             /* registered by the probe (drm_dev_register) */
     unsigned files;
     int quarantined;
+    /* Round 6 (fx-r300 D20, linuxdrm_quarantine_by_owner): taken out of
+     * service by its owner (lost hardware): no dispatch of its interrupt
+     * action, client requests refused; the owner's own calls still run. */
+    int owner_lost;
     /* The bytes of the last ioctl's argument written back into the call
      * window (upstream drm_ioctl's copy_to_user of out_size bytes), for
      * linuxdrm_ioctl_out; valid for reply_cmd until consumed. */
     uint32_t reply_cmd, reply_bytes;
     int reply_valid;
     uint64_t ioctls, opens, closes, polls;
+    /* round 4 (kms.c): the OBJECTS policy's wrapped funcs, the owner's client */
+    void *kms_guard;
+    struct linuxdrm_kms *kms_client;
+    uint32_t kms_policy;                /* the effective LINUXDRM_KMS_* (ldrm_kms_policy) */
+    uint32_t kms_refused, kms_hotplugs, kms_commits, kms_restores;
 };
+/* kms.c (round 4): the D3 policy before the probe (the effective policy or
+ * -EINVAL), at bind, ioctl and unbind; hotplug. */
+int ldrm_kms_policy(const struct linuxdrm_module *);
+int ldrm_kms_bind(struct linuxdrm_device *);
+int ldrm_kms_ioctl_refused(const struct linuxdrm_device *, uint32_t cmd, const void *argument);
+void ldrm_kms_unbind(struct linuxdrm_device *);
+void ldrm_kms_hotplug(struct drm_device *, uint32_t connector_id);
 
 struct linuxdrm_file {
     struct linuxdrm_device *device;
     uint32_t pid;
     struct file file;
     struct inode inode;
+    unsigned mappings;                  /* round 4: live linuxdrm_map mappings (each holds the file) */
 };
 
 struct ldrm_state {
@@ -68,6 +85,10 @@ struct ldrm_state {
     /* Held locks, innermost last (the unwind releases the frame's). */
     struct spinlock *locks[LDRM_LOCK_DEPTH];
     unsigned nlocks;
+    /* fx-nv30 round 4 (amendment 13 of gpu-platform-complete.md): which held
+     * locks are sleeping locks (mutex, ww_mutex); a wait step under only
+     * those runs deferred work, as Linux's workqueue threads would. */
+    unsigned char lock_sleeping[LDRM_LOCK_DEPTH];
     uint32_t reply_bytes;               /* extent written into the window */
     struct linuxdrm_device *binding;    /* the bind in progress (drm_dev_register) */
     unsigned rcu_nesting, srcu_nesting;
@@ -113,10 +134,21 @@ int ldrm_irq_busy(void);
 struct ldrm_fault_sink { int (*insert)(struct ldrm_fault_sink *, unsigned long addr, unsigned long pfn, int caching); };
 void ldrm_set_fault_sink(struct ldrm_fault_sink *);
 void ldrm_mem_stats(struct linuxdrm_stats *);
+/* Round 4 (map.c): 1 when pfn is a page of the layer's page service, with
+ * the caching applied to it (LINUXDRM_CACHING_*: what set_pages_array_*
+ * achieved, not what a mapping's pgprot asked); 0 for any other frame (an
+ * owner BAR frame: VRAM). */
+int ldrm_pfn_caching(unsigned long pfn, int *caching);
 void ldrm_mem_unbind_check(void);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
 void ldrm_firmware_stats(struct linuxdrm_stats *);
 /* agp.c: the bridge is released at unbind if the module kept it. */
 void ldrm_agp_unbind(void);
+/* Round 6 (N7): mem.c, agp.c. Whether a write-combining request was left
+ * write-back (no PAT); the cache write-back before a client's request while
+ * such pages are AGP-bound, and its count. */
+int ldrm_mem_kept_wb(void);
+void ldrm_agp_coherence(void);
+uint32_t ldrm_agp_coherence_flushes(void);
 #endif

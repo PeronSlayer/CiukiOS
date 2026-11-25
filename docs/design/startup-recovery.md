@@ -145,7 +145,7 @@ CiukiOS 1.0.0 alpha Startup Menu
 ================================
 
   1. Normal
-  2. Logged (boot log on screen)
+  2. Logged (start with diagnostic logging)
   3. Safe mode
   4. Step-by-step confirmation
   5. Command prompt only

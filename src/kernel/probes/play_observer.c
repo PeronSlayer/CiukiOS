@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* docs/design/win32-play-gate.md and f4-audio-media-contract.md: bounded
  * measurements under the existing UP subsystem serialization. The controller,
  * never an IRQ/transport hook, owns rec_emit. SPDX-License-Identifier: GPL-2.0-only */
@@ -321,7 +323,15 @@ void play_publish_exit(struct play_observation *o, const char *name, play_emit e
 
 /* Production hook bridge. The selected controller owns this single resident
  * slot; no ordinary boot arms it, no PID-only lookup outlives the process. */
-struct play_observation play_runtime;
+static struct play_observation *play_runtime_storage;
+#define play_runtime (*play_runtime_storage)
+struct play_observation *play_runtime_get(void) { return play_runtime_storage; }
+int play_buffers_reserve(void)
+{
+    if (play_runtime_storage) return 0;
+    play_runtime_storage=kpages_alloc(sizeof(*play_runtime_storage));
+    return play_runtime_storage ? 0 : -ENOMEM;
+}
 static bool input_event(const char *text, const char *prefix, uint32_t values[4])
 {
     unsigned n=(unsigned)strlen(prefix);
@@ -347,6 +357,7 @@ static bool play_session(const struct process *p)
 }
 bool play_runtime_diagnostic(struct process *p, const char *text, uint32_t *enabled)
 {
+    if (!play_runtime_storage) { if (enabled) *enabled=0; return false; }
     if (strncmp(text,"play",4)) return false;
     struct play_observation *o=&play_runtime;
     if (!o->armed || p->personality!=PROC_WIN32 || play_cmp(p->w32_source_name,o->config.exe)) return true;
@@ -435,6 +446,7 @@ static void play_sample(void)
 }
 void play_runtime_sample(void)
 {
+    if (!play_runtime_storage) return;
     uint32_t flags=irq_save();
     bool active=play_runtime.armed && !play_runtime.measured && !play_runtime.stopped;
     bool starting=active && !play_runtime.playing;
@@ -447,6 +459,7 @@ void play_runtime_sample(void)
 }
 void play_runtime_stopping(struct process *p)
 {
+    if (!play_runtime_storage) return;
     struct play_observation *o=&play_runtime;
     if (!o->armed || o->pid!=p->pid || o->stopped || o->exit_ms) return;
     uint32_t f=irq_save();
@@ -462,6 +475,7 @@ void play_runtime_stopping(struct process *p)
 }
 void play_runtime_exit(struct process *p)
 {
+    if (!play_runtime_storage) return;
     struct play_observation *o=&play_runtime;
     if (!o->armed || o->pid!=p->pid || o->stopped) return;
     uint32_t f=irq_save();
@@ -485,19 +499,39 @@ void play_runtime_exit(struct process *p)
     irq_restore(f);
 }
 void play_runtime_input(struct process *p, uint32_t message, uint32_t key, uint32_t posted_ms)
-{ if (play_runtime.armed && play_runtime.pid==p->pid) play_input_delivered(&play_runtime,0,message,key,posted_ms,g_ticks); }
+{
+    if (!play_runtime_storage) return;
+    if (play_runtime.armed && play_runtime.pid==p->pid) play_input_delivered(&play_runtime,0,message,key,posted_ms,g_ticks);
+}
 void play_runtime_input_queued(struct process *p, uint32_t message, uint32_t key, uint32_t posted_ms)
-{ if (play_runtime.armed && play_runtime.pid==p->pid) play_input_queued(&play_runtime,0,message,key,posted_ms); }
+{
+    if (!play_runtime_storage) return;
+    if (play_runtime.armed && play_runtime.pid==p->pid) play_input_queued(&play_runtime,0,message,key,posted_ms);
+}
 void play_runtime_network(struct process *p, unsigned bytes)
-{ if (play_runtime.armed && play_runtime.playing && play_runtime.pid==p->pid && bytes) play_runtime.paths|=1u<<PLAY_NETWORK; }
+{
+    if (!play_runtime_storage) return;
+    if (play_runtime.armed && play_runtime.playing && play_runtime.pid==p->pid && bytes) play_runtime.paths|=1u<<PLAY_NETWORK;
+}
 uint32_t play_runtime_audio_pid(void)
-{ return play_runtime.armed && !play_runtime.measured && !play_runtime.stopped ? play_runtime.pid : 0; }
+{
+    if (!play_runtime_storage) return 0;
+    return play_runtime.armed && !play_runtime.measured && !play_runtime.stopped ? play_runtime.pid : 0;
+}
 void play_runtime_pcm(uint64_t first, unsigned frames, const uint32_t active[8], const uint32_t audible[8], unsigned starved)
-{ play_pcm_mixed(&play_runtime,first,frames,active,audible); if (play_runtime.playing) play_runtime.underruns+=starved; }
+{
+    if (!play_runtime_storage) return;
+    play_pcm_mixed(&play_runtime,first,frames,active,audible);
+    if (play_runtime.playing) play_runtime.underruns+=starved;
+}
 void play_runtime_retired(uint64_t played, uint64_t underruns, bool qualified)
-{ play_pcm_retired(&play_runtime,played,underruns,qualified); }
+{
+    if (!play_runtime_storage) return;
+    play_pcm_retired(&play_runtime,played,underruns,qualified);
+}
 void play_runtime_audio_discard(void)
 {
+    if (!play_runtime_storage) return;
     /* A rebase cannot prove playback of discarded client periods. Fail the
      * measurement and drop their receipts before the timeline can jump. */
     if (play_runtime.armed && play_runtime.playing && play_runtime.pcm_count) play_runtime.failed=true;
@@ -506,6 +540,7 @@ void play_runtime_audio_discard(void)
 
 void play_runtime_window(uint32_t pid, uint32_t sources)
 {
+    if (!play_runtime_storage) return;
     struct play_observation *o=&play_runtime;
     if (!o->armed || !o->playing || o->pid!=pid) return;
     if (!(sources & (o->config.renderer==PLAY_GL ? 2u : 1u))) return;
@@ -516,6 +551,7 @@ void play_runtime_window(uint32_t pid, uint32_t sources)
 
 void play_runtime_shims(struct process *p, uint32_t mask)
 {
+    if (!play_runtime_storage) return;
     if (play_runtime.armed && (!play_runtime.pid || play_runtime.pid==p->pid) &&
         play_session(p) &&
         !play_cmp(p->w32_source_name,play_runtime.config.exe)) play_runtime.shims=mask;
@@ -523,6 +559,7 @@ void play_runtime_shims(struct process *p, uint32_t mask)
 
 void play_runtime_stream(uint32_t generation, uint32_t rate, uint32_t channels)
 {
+    if (!play_runtime_storage) return;
     if (!play_runtime.armed || play_runtime.measured || play_runtime.stopped) return;
     play_runtime.stream_id=generation; play_runtime.rate=rate; play_runtime.channels=channels;
     play_runtime.audio_seen=true;

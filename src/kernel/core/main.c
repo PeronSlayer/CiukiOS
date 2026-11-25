@@ -2,9 +2,11 @@
  * "Early kernel sequence").
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
 #include <ciuki/mm.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/dosvm.h>
 #include <ciuki/task.h>
 #include <ciuki/probe.h>
@@ -70,10 +72,50 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     pmm_init();
     vmm_init();
     kheap_init();
-    /* fx-phantomclick: the HID parser pool is taken before any fragmentation. */
+    /* Preserve the existing large-run reservations before smaller residents. */
     if (ciuki_hid_platform_reserve) ciuki_hid_platform_reserve();
     if (dosvm_init())
         klog("[dosvm] NORMAL slot storage unavailable; DOS creation disabled");
+    /* Final map/heap are live; no scheduling or interrupts until all pointers
+     * are zeroed and published. Active backing precedes diagnostic workspaces;
+     * failed subsystems keep their unavailable state. */
+    static const struct {int (*reserve)(void);const char *name;} residents[] = {
+        {bootlog_reserve, "bootlog"},
+        {blackbox_reserve, "blackbox"},
+        {serial_reserve, "serial"},
+        {console_history_reserve, "console_history"},
+        {registry_buffers_reserve, "registry_buffers"},
+        {audiomore_pnp_reserve, "audiomore_pnp"},
+        {lease_input_reserve, "lease_input"},
+        {ata_buffers_reserve, "ata_buffers"},
+        {storage_reserve, "storage"},
+        {owner_system_reserve, "owner_system"},
+        {audio_vm_reserve, "audio_vm"},
+        {cdaudio_reserve, "cdaudio"},
+        {pagefile_reserve, "pagefile"},
+        {image_cache_reserve, "image_cache"},
+        {program_buffers_reserve, "program_buffers"},
+        {midi_queue_reserve, "midi_queue"},
+        {display_bands_reserve, "display_bands"},
+        {joystick_settings_reserve, "joystick_settings"},
+        {negative_cache_reserve, "negative_cache"},
+        {netlog_reserve, "netlog"},
+        {win32_activity_reserve, "win32_activity"},
+        {devices_buffers_reserve, "devices_buffers"},
+        {registry_fixture_buffers_reserve, "registry_fixture_buffers"},
+        {hardware_storage_reserve, "hardware_storage"},
+        {selftest_buffers_reserve, "selftest_buffers"},
+        {play_buffers_reserve, "play_buffers"},
+        {file_probe_buffers_reserve, "file_probe_buffers"},
+        {title_probe_buffers_reserve, "title_probe_buffers"},
+        {desktop_probe_buffers_reserve, "desktop_probe_buffers"},
+        {installer_title_buffers_reserve, "installer_title_buffers"},
+        {fat_probe_buffers_reserve, "fat_probe_buffers"},
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(residents);i++) {
+        int error=residents[i].reserve();
+        if (error) klog("[bootmap] %s unavailable error=%d",residents[i].name,error);
+    }
     df_tss_init(vmm_kernel_pd());
     /* A normal boot keeps the screen quiet (docs/boot.md); the decision is
      * logged so the serial capture shows which console behaviour applies. */
@@ -90,6 +132,13 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     vmm_tlb_state(&tlb);
     klog("[mm] tlb pse=%u pge=%u large_pages=%u large_ro=%u kernel_tables=%u cpuid_pse=%u cpuid_pge=%u",
          tlb.pse, tlb.pge, tlb.large, tlb.large_ro, tlb.tables, g_cpu_pse, g_cpu_pge);
+    /* fx-gpuplat round 5 (lead decision on round 4; gpu-platform-complete.md
+     * 14.6): PAT index 1 becomes write-combining at boot on CPUs that have
+     * PAT, as Linux programs it in the boot CPU's MTRR initialisation
+     * (arch/x86/kernel/cpu/mtrr/mtrr.c mtrr_bp_init -> mtrr_bp_pat_init ->
+     * pat_init), before any driver asks for a WC page; refused (and
+     * logged) on CPUs without PAT or with another owner's layout. */
+    (void)mtrr_pat_write_combining();
     /* fx-claude-exitcost: PVI is installed per PM return (dosvm_vme.inc
      * pvi_eligible); this boot line reports the policy, not a measurement.
      * The live outcome is vm_perf_pvi (checks, enabled, refusal reasons). */

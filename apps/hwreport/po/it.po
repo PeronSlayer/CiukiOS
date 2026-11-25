@@ -9,6 +9,252 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid " (%s free)"
+msgstr " (%s liberi)"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Documents%s"
+msgstr "Documenti%s"
+
+#: apps/hwreport/collect_ui.c
+msgid "USB stick"
+msgstr "chiavetta USB"
+
+#: apps/hwreport/collect_ui.c
+msgid "floppy disk"
+msgstr "dischetto"
+
+#: apps/hwreport/collect_ui.c
+msgid "disk"
+msgstr "disco"
+
+#: apps/hwreport/collect_ui.c
+msgid "ended normally"
+msgstr "terminato normalmente"
+
+#: apps/hwreport/collect_ui.c
+msgid "did not end normally"
+msgstr "non terminato normalmente"
+
+#: apps/hwreport/collect_ui.c
+msgid "running now"
+msgstr "in corso"
+
+#: apps/hwreport/collect_ui.c
+msgid "end not recorded"
+msgstr "fine non registrata"
+
+#: apps/hwreport/collect_ui.c
+msgid "One file, CIUKILOG.ZIP, with what the CiukiOS team needs to study a problem:"
+msgstr "Un solo file, CIUKILOG.ZIP, con ciò che serve al gruppo di CiukiOS per studiare un problema:"
+
+#: apps/hwreport/collect_ui.c
+msgid "- the hardware report, the installed build and the driver states;"
+msgstr "- il rapporto hardware, la build installata e lo stato dei driver;"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "- the logs of this boot, the previous one and the last failed one (%s);"
+msgstr "- i registri di questo avvio, del precedente e dell'ultimo non riuscito (%s);"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "- the logs of this boot and the previous one (%s);"
+msgstr "- i registri di questo avvio e del precedente (%s);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- the log of this boot (there is no earlier one);"
+msgstr "- il registro di questo avvio (non ce ne sono di precedenti);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- no boot log could be read (see the list);"
+msgstr "- non è stato possibile leggere alcun registro di avvio (vedere l'elenco);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- black box, crash, hang and startup records, the last self-test report."
+msgstr "- scatola nera, arresti anomali, blocchi e avvio, l'ultimo rapporto di autotest."
+
+#: apps/hwreport/collect_ui.c
+msgid "Removed before saving: user, computer and network names, user folders and"
+msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle e"
+
+#: apps/hwreport/collect_ui.c
+msgid "personal file names, addresses, e-mail and chat names, typed text."
+msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+
+#: apps/hwreport/collect_ui.c
+msgid "Program, module, symbol and shortcut names are kept, installed or portable."
+msgstr "Restano i nomi di programmi, moduli, simboli e collegamenti, anche portabili."
+
+#: apps/hwreport/collect_ui.c
+msgid "Nothing is sent anywhere: choose where to save the file, then send it yourself."
+msgstr "Nulla viene inviato: scegliere dove salvare il file, poi inviarlo di persona."
+
+#: apps/hwreport/collect_ui.c
+msgid "not present"
+msgstr "non presente"
+
+#: apps/hwreport/collect_ui.c
+msgid "needs an administrator"
+msgstr "richiede un amministratore"
+
+#: apps/hwreport/collect_ui.c
+msgid "cannot be read"
+msgstr "non leggibile"
+
+#: apps/hwreport/collect_ui.c
+msgid "left out: not the last failed boot"
+msgstr "escluso: non è l'ultimo avvio non riuscito"
+
+#: apps/hwreport/collect_ui.c
+msgid "left out: too large"
+msgstr "escluso: troppo grande"
+
+#: apps/hwreport/collect_ui.c
+msgid "partly read"
+msgstr "letto in parte"
+
+#: apps/hwreport/collect_ui.c
+msgid "saved"
+msgstr "salvato"
+
+#: apps/hwreport/collect_ui.c
+msgid "included"
+msgstr "incluso"
+
+#: apps/hwreport/collect_ui.c
+msgid "Smaller collection for this destination: the start and the end of each log."
+msgstr "Raccolta ridotta per questa destinazione: l'inizio e la fine di ogni registro."
+
+#: apps/hwreport/collect_ui.c
+msgid "Full collection."
+msgstr "Raccolta completa."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "About %s: not enough free space here."
+msgstr "Circa %s: spazio libero insufficiente qui."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "About %s (at most %s)."
+msgstr "Circa %s (al massimo %s)."
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Documents\\%s"
+msgstr "Documenti\\%s"
+
+#: apps/hwreport/collect_ui.c
+msgid "Cancelled. Nothing was saved."
+msgstr "Annullato. Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Not enough space on %s. Nothing was saved: choose another destination."
+msgstr "Spazio insufficiente su %s. Non è stato salvato nulla: scegliere un'altra destinazione."
+
+#: apps/hwreport/collect_ui.c
+msgid "The medium was removed or changed. Nothing was saved."
+msgstr "Il supporto è stato rimosso o sostituito. Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saving failed: %s (%d). Nothing was saved."
+msgstr "Salvataggio non riuscito: %s (%d). Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saved %s (%s). %u parts could not be collected: see the list."
+msgstr "Salvato %s (%s). Non è stato possibile raccogliere %u parti: vedere l'elenco."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saved %s (%s). Send this file to the CiukiOS team."
+msgstr "Salvato %s (%s). Inviare questo file al gruppo di CiukiOS."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Collecting and saving: %u%% (%s). Keep the medium connected."
+msgstr "Raccolta e salvataggio: %u%% (%s). Lasciare collegato il supporto."
+
+#: apps/hwreport/collect_ui.c
+msgid "No writable destination. Insert a USB stick or a floppy disk and open this window again."
+msgstr "Nessuna destinazione scrivibile. Inserire una chiavetta USB o un dischetto e riaprire questa finestra."
+
+#: apps/hwreport/collect_ui.c
+msgid "The logs cannot be listed. Restart the computer and try again."
+msgstr "Impossibile elencare i registri. Riavviare il computer e riprovare."
+
+#: apps/hwreport/collect_ui.c
+msgid "Reading the system logs needs an administrator: only the other parts will be saved."
+msgstr "Per leggere i registri di sistema serve un amministratore: verranno salvate solo le altre parti."
+
+#: apps/hwreport/collect_ui.c
+msgid "Review the list, choose where to save, then click Save."
+msgstr "Controllare l'elenco, scegliere dove salvare, poi fare clic su Salva."
+
+#: apps/hwreport/collect_ui.c
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/hwreport/collect_ui.c
+msgctxt "dialog:collect logs"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "dialog:collect logs"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP is replaced only by a complete new file; where that is not safe the new file is CIUKIL01.ZIP or the next free name."
+msgstr "Salvare CIUKILOG.ZIP su %s?\nUn CIUKILOG.ZIP già presente viene sostituito solo da un nuovo file completo; dove ciò non è sicuro il nuovo file si chiama CIUKIL01.ZIP o il nome libero successivo."
+
+#: apps/hwreport/collect_ui.c
+msgid "Collect logs for CiukiOS"
+msgstr "Raccogli i registri per CiukiOS"
+
+#: apps/hwreport/collect_ui.c
+msgid "Unable to start saving."
+msgstr "Impossibile avviare il salvataggio."
+
+#: apps/hwreport/collect_ui.c
+msgid "Collecting and saving: 0%. Keep the medium connected."
+msgstr "Raccolta e salvataggio: 0%. Lasciare collegato il supporto."
+
+#: apps/hwreport/collect_ui.c
+msgid "Save on:"
+msgstr "Salva su:"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/hwreport/collect_ui.c
+msgid "Looking for the logs and the hardware report..."
+msgstr "Ricerca dei registri e del rapporto hardware..."
+
+#: apps/hwreport/collect_ui.c apps/hwreport/main.c
+msgid "Unable to start collection worker."
+msgstr "Impossibile avviare l'operazione di raccolta."
+
 #: apps/hwreport/main.c
 msgid "Report preview: CIUKIREP.TXT."
 msgstr "Anteprima del rapporto: CIUKIREP.TXT."
@@ -17,10 +263,6 @@ msgstr "Anteprima del rapporto: CIUKIREP.TXT."
 #, c-format
 msgid "Full log preview %u/%u. Next preview cycles through all parts and the report."
 msgstr "Anteprima dei registri completi %u/%u. L'anteprima successiva scorre tutte le parti e il rapporto."
-
-#: apps/hwreport/main.c
-msgid "Unable to start collection worker."
-msgstr "Impossibile avviare l'operazione di raccolta."
 
 #: apps/hwreport/main.c
 msgid "Full logs unavailable (I/O, size limit or memory). Report can still be saved."
@@ -78,6 +320,14 @@ msgid "No writable drive found. Reopen after inserting a medium."
 msgstr "Nessuna unità scrivibile trovata. Riaprire dopo aver inserito un supporto."
 
 #: apps/hwreport/main.c
+msgid "The log collector could not be opened."
+msgstr "Impossibile aprire la raccolta dei registri."
+
+#: apps/hwreport/main.c
+msgid "Opening Collect logs for CiukiOS..."
+msgstr "Apertura di Raccogli i registri per CiukiOS..."
+
+#: apps/hwreport/main.c
 msgid "Include optional full logs"
 msgstr "Includi i registri completi facoltativi"
 
@@ -126,6 +376,10 @@ msgstr "Scrittura del rapporto in corso. Mantenere collegato il supporto fino al
 #: apps/hwreport/main.c
 msgid "Hardware Report"
 msgstr "Rapporto hardware"
+
+#: apps/hwreport/main.c
+msgid "Collect logs for CiukiOS..."
+msgstr "Raccogli i registri per CiukiOS..."
 
 #: apps/hwreport/main.c
 msgid "Next preview"

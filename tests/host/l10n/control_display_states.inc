@@ -102,6 +102,7 @@ static void display_states(const char *folder)
         {"safe_mode",N_("CiukiOS is running in Safe Mode"),0},
         {"startup_choice",N_("disabled at startup"),0},{"boot_disabled",N_("disabled at startup"),0},
         {"pending",N_("the startup test has not completed"),0},
+        {"cursor_only",N_("the hardware draws only the pointer"),0},
         {"no_driver",N_("no compatible hardware driver"),0},{"unsupported",N_("no compatible hardware driver"),0},
         {"config_unqualified",N_("this configuration has not passed the hardware test"),0},
         {"idle_timeout",N_("the driver stopped after a hardware error"),1},

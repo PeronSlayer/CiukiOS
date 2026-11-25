@@ -1,8 +1,8 @@
 /* Register models, strict resource lifetimes and production driver code.
  * SiS900 includes ported Linux hardware routines; see its pinned notices.
  * forcedeth retains its Linux GPL-2.0-or-later source and notices.
+ * Includes the GPL Linux-derived r8169 PCI port.
  * SPDX-License-Identifier: GPL-2.0-only */
- * Includes the GPL Linux-derived r8169 PCI port. SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,10 +176,10 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_tulip.c"
 #include "../../../src/kernel/drivers/net_3c90x.c"
 #include "../../../src/kernel/drivers/net_rhine.c"
-#include "../../../src/kernel/drivers/net_sis900.c"
+#include "reference/net_sis900.c"
 #include "../../../src/kernel/fs/fs_cmos.inc"
-#include "../../../src/kernel/drivers/net_forcedeth.c"
-#include "../../../src/kernel/drivers/net_r8169.c"
+#include "reference/net_forcedeth.c"
+#include "reference/net_r8169.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -1022,6 +1022,12 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--sis900")) {
         test_sis900(); printf("SiS900: %u checks PASS\n", checks); return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "--forcedeth")) {
+        test_forcedeth(); printf("forcedeth: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--r8169")) {
+        test_r8169(); printf("r8169: %u checks PASS\n", checks); return 0;
+    }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
     test_smi_budget();
@@ -1040,6 +1046,6 @@ int main(int argc, char **argv)
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
-    printf("net: %u checks PASS (production framework, nine NIC register/DMA models, ARP)\n", checks);
+    printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }

@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gpuplat round 4: the kernel's interrupt hooks of the shared Linux DRM
+ * layer (struct linuxdrm_platform irq_attach/irq_detach/irq_save/
+ * irq_restore; docs/design/gpu-platform-complete.md 12.5 and 13.4) on
+ * fx-legacydrm's shared DRI1 interrupt core (src/kernel/drivers/video/drm/
+ * dri1_irq.c and dri1_irq_kernel.c, unchanged), so a whole Linux module and
+ * a classic DRI1 module reach the PCI line the same way and never at once:
+ *
+ *   irq_attach(irq)  dri1_kernel_claim(DRI1_DISPLAY_SLOT, the owner's PCI
+ *                    function, its registry name): a firmware-proven,
+ *                    shareable level route or -ENODEV (no route; also -EIO,
+ *                    a line the registry quarantined) -> -ENODEV, which the
+ *                    layer turns into a polled registration (doc 12.5);
+ *                    then dri1_init of the slot's device, dri1_kernel_bind,
+ *                    dri1_irq_install(line): the chain member's callback is
+ *                    dri1_irq_dispatch -> this file's handler ->
+ *                    linuxdrm_irq(the bound device);
+ *   irq_detach(irq)  dri1_irq_uninstall (the member stops entering the
+ *                    layer at once, then free_irq), or dri1_irq_detach when
+ *                    an earlier removal was refused (-EBUSY: the layer
+ *                    retries at linuxdrm_poll, unbind and the next bind);
+ *                    then dri1_kernel_bind(slot, NULL), dri1_kernel_release;
+ *   irq_save/restore dri1_kernel_platform.lock/unlock (irq_save/irq_restore
+ *                    of the uniprocessor kernel).
+ *
+ * The slot's dri1_device declares one CRTC because dri1_init requires one;
+ * its vblank hooks refuse (-EINVAL): a whole module's vblank is upstream
+ * drm_vblank.c inside the layer (doc 12.5), never the DRI1 core's. The
+ * module's handler masks its own sources before its free_irq (Linux
+ * semantics); the core's irq_uninstall hook is therefore empty.
+ *
+ * Round 5: listed in the kernel build (scripts/build_kernel.py). Round 6:
+ * fx-legacydrm's DRI1 core is in the tree (merged with its round 5) and
+ * linked with this unit unconditionally. The kernel platform's interrupt
+ * route (kernel.c ldk_irq_attach) is, in this order: the record an owner
+ * installed with linuxdrm_kernel_irq_route (these hooks filled by
+ * linuxdrm_kernel_irq_hooks on a record of its own), else the default
+ * route below (linuxdrm_kernel_irq_default: the active device's owner
+ * function found in the PCI registry, the same hooks), else the polled
+ * mode. So every whole module's request_irq reaches the line the same way,
+ * with no wiring in its owner. */
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/registry.h>
+#include "linuxdrm.h"
+#include "irq_kernel.h"
+#include "../drm/dri1_irq.h"
+#include "../drm/dri1_irq_kernel.h"
+
+static struct {
+    const struct pci_func *func;
+    const char *owner;
+    struct dri1_device dev;
+    uint32_t irq;
+    bool attached, uninstalled;
+    uint32_t polled;
+    uint32_t defaults, no_function;     /* round 6: default routes made, refused (no matching function) */
+} lk;
+
+static bool lk_handler(void *ctx)
+{
+    (void)ctx;
+    /* IRQ context: linuxdrm_irq compares the pointer with the device being
+     * bound or bound before using it (a member that outlived an unbind is
+     * harmless). Round 6: the active device, so a probe that waits for its
+     * own interrupt gets it (linuxdrm_active). */
+    struct linuxdrm_device *d = linuxdrm_active();
+    return d && linuxdrm_irq(d) > 0;
+}
+static int lk_enable_vblank(void *ctx, unsigned pipe) { (void)ctx; (void)pipe; return -EINVAL; }
+static void lk_disable_vblank(void *ctx, unsigned pipe) { (void)ctx; (void)pipe; }
+
+static int lk_attach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    if (!lk.func || !lk.owner) return -ENODEV;
+    if (lk.attached) return -EBUSY;                 /* a refused removal still holds the slot */
+    int line = dri1_kernel_claim(DRI1_DISPLAY_SLOT, lk.func, lk.owner);
+    if (line == -ENODEV || line == -EIO) { lk.polled++; return -ENODEV; }
+    if (line < 0) return line;                     /* -EBUSY: the slot or the line is another owner's */
+    if ((uint32_t)line != irq) {                   /* the owner record names another line */
+        (void)dri1_kernel_release(DRI1_DISPLAY_SLOT);
+        return -EINVAL;
+    }
+    const struct dri1_driver driver = {
+        .ctx = NULL, .name = lk.owner, .irq_handler = lk_handler,
+        .enable_vblank = lk_enable_vblank, .disable_vblank = lk_disable_vblank,
+    };
+    int e = dri1_init(&lk.dev, &driver, &dri1_kernel_platform, DRI1_DISPLAY_SLOT, 1);
+    if (!e) e = dri1_kernel_bind(DRI1_DISPLAY_SLOT, &lk.dev);
+    if (!e) e = dri1_irq_install(&lk.dev, (unsigned)line);
+    if (e) {
+        (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL);
+        (void)dri1_kernel_release(DRI1_DISPLAY_SLOT);
+        return e;
+    }
+    lk.irq = (uint32_t)line;
+    lk.attached = true;
+    lk.uninstalled = false;
+    return 0;
+}
+
+static int lk_detach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    if (!lk.attached || irq != lk.irq) return -EINVAL;
+    if (!lk.uninstalled) {
+        lk.uninstalled = true;                      /* from here the member no longer enters the layer */
+        if (dri1_irq_uninstall(&lk.dev)) return -EBUSY;
+    } else if (dri1_irq_detach(&lk.dev)) {
+        return -EBUSY;
+    }
+    (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL);
+    /* -EIO: the registry quarantined the claim (a stuck line, masked for
+     * the boot); the member is gone either way and the slot records it. */
+    (void)dri1_kernel_release(DRI1_DISPLAY_SLOT);
+    lk.attached = false;
+    lk.uninstalled = false;
+    lk.irq = 0;
+    return 0;
+}
+
+static unsigned long lk_save(void *ctx) { (void)ctx; return dri1_kernel_platform.lock(dri1_kernel_platform.ctx); }
+static void lk_restore(void *ctx, unsigned long flags)
+{
+    (void)ctx;
+    dri1_kernel_platform.unlock(dri1_kernel_platform.ctx, (uint32_t)flags);
+}
+
+void linuxdrm_kernel_irq_hooks(struct linuxdrm_platform *p, const struct pci_func *func, const char *owner)
+{
+    lk.func = func;
+    lk.owner = owner;
+    p->irq_attach = lk_attach;
+    p->irq_detach = lk_detach;
+    p->irq_save = lk_save;
+    p->irq_restore = lk_restore;
+}
+
+void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *s)
+{
+    s->irq = lk.irq;
+    s->attached = lk.attached;
+    s->uninstalled = lk.uninstalled;
+    s->polled = lk.polled;
+    s->defaults = lk.defaults;
+    s->no_function = lk.no_function;
+}
+
+/* Round 6: the default route. The device the layer binds or has bound
+ * (linuxdrm_active) names its PCI function in its owner record (bus, slot,
+ * function, vendor, device: struct linuxdrm_owner, filled from the
+ * registry's enumeration by every owner); its registry entry is the
+ * function the DRI1 core claims the line of (dri1_kernel_claim: the
+ * firmware-proven shareable route, or -ENODEV and the polled mode). A line
+ * that is not the function's own (the owner record and the registry
+ * disagree) or a function the registry does not list: NULL, polled. While
+ * the hooks hold a claim (attached), the route keeps the function it has. */
+const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq)
+{
+    static struct linuxdrm_platform route;
+    if (lk.attached) return route.irq_attach ? &route : NULL;
+    const struct linuxdrm_owner *o = linuxdrm_owner_of(linuxdrm_active());
+    if (!o) return NULL;
+    const struct pci_func *f = NULL;
+    for (unsigned i = 0, n = pci_count(); i < n && !f; i++) {
+        const struct pci_func *c = pci_get(i);
+        if (c && c->bus == o->bus && c->dev == o->slot && c->fn == o->function && c->vendor == o->vendor &&
+            c->device == o->device)
+            f = c;
+    }
+    if (!f || !irq || f->irq_line != irq) { lk.no_function++; return NULL; }
+    route = (struct linuxdrm_platform){ .ctx = NULL };
+    linuxdrm_kernel_irq_hooks(&route, f, o->name ? o->name : "linuxdrm");
+    lk.defaults++;
+    return &route;
+}

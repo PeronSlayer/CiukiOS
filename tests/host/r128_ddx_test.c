@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 #include "r128_port.h"
 #include "../../src/kernel/drivers/video/rage128/ddx.h"
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#c);exit(1);}}while(0)
@@ -236,6 +237,20 @@ static void panel(void)
 }
 static bool io_live=true;
 static struct r128_arena arena;
+/* fx-xddxinteg round 2: the Mesa owner's power pass seen by the DDX owner's
+ * accel_ops.power. Each call records the port state it ran in. */
+extern struct xddx *xddx_current;
+static unsigned power_calls;
+static int power_resume[4],power_result;
+static enum xddx_state power_state[4];
+int r128_mesa_owner_power(bool resume)
+{
+    struct r128_port_info i;r128_port_info(xddx_current,&i);
+    CHECK(power_calls<4);power_resume[power_calls]=resume;power_state[power_calls]=i.state;power_calls++;
+    return power_result;
+}
+
+static int pause_model(void *arg){(void)arg;return 0;}
 static void *arena_alloc(void *ctx,size_t n){(void)ctx;return r128_arena_alloc(&arena,n);}
 static void arena_free(void *ctx,void *p,size_t n){(void)ctx;(void)n;r128_arena_free(&arena,p);}
 static uint32_t engine_read(void *ctx,unsigned reg){return rd(ctx,reg,32);}
@@ -272,6 +287,44 @@ static void binding(void)
     CHECK(engine.active && engine.cpu_safe && !engine.quarantined);
     engine.cpu_safe=false;CHECK(!engine.ops.cursor_move(&engine,5,6));CHECK(!engine.cpu_safe);
     CHECK(!engine.ops.sync(&engine) && engine.cpu_safe);
+    /* fx-xddxinteg round 2: the native owner's set_pause, wait_vblank,
+     * panic_home and power on the DDX owner. */
+    CHECK(engine.ops.set_pause && engine.ops.wait_vblank && engine.ops.panic_home && engine.ops.power);
+    engine.ops.set_pause(&engine,pause_model,&m);CHECK(engine.pause==pause_model && engine.pause_arg==&m);
+    m.regs[0x44/4]=0;CHECK(!engine.ops.wait_vblank(&engine));CHECK(m.regs[0x44/4]&4u);   /* VSYNC acknowledged */
+    CHECK(engine.active && engine.cpu_safe && !engine.quarantined);
+    m.regs[0x7fc/4]=1u<<30;m.regs[0x704/4]=1u<<31;m.regs[0x228/4]=3;m.regs[0x224/4]=4096;
+    engine.ops.panic_home(&engine);
+    CHECK(!m.regs[0x7fc/4] && m.regs[0x704/4]==1u<<27 && !m.regs[0x228/4] && !m.regs[0x224/4]);
+    m.regs[0x704/4]=0;
+    /* A page-flipping client refuses the suspend: nothing else happens. */
+    power_calls=0;power_result=-16;writes=m.writes;
+    CHECK(engine.ops.power(&engine,false)==-16);CHECK(power_calls==1 && !power_resume[0] && power_state[0]==XDDX_ACTIVE);
+    struct r128_port_info pi;r128_port_info(xddx_current,&pi);CHECK(pi.state==XDDX_ACTIVE);
+    CHECK(engine.active && !engine.quarantined);
+    /* suspend: the client's CCE stop while the DDX owns the VT, then
+     * LeaveVT (xf86PM.c suspend); resume: the restored scanout attached,
+     * then the client (xf86PM.c resume, R128EnterVT's CCE start). */
+    power_calls=0;power_result=0;
+    CHECK(!engine.ops.cursor_show(&engine,true));
+    CHECK(!engine.ops.power(&engine,false));CHECK(power_calls==1 && !power_resume[0] && power_state[0]==XDDX_ACTIVE);
+    r128_port_info(xddx_current,&pi);CHECK(pi.state==XDDX_AWAY);
+    CHECK(engine.active && engine.cpu_safe && engine.cursor_hidden && !engine.quarantined);
+    CHECK(engine.ops.wait_vblank(&engine)==-EOPNOTSUPP && !engine.quarantined);   /* the firmware's VT */
+    CHECK(!engine.ops.power(&engine,true));CHECK(power_calls==2 && power_resume[1] && power_state[1]==XDDX_ACTIVE);
+    r128_port_info(xddx_current,&pi);CHECK(pi.state==XDDX_ACTIVE && pi.accel && pi.pitch_bytes==2560);
+    CHECK(engine.active && engine.cpu_safe && engine.cursor_hidden && !engine.quarantined);
+    CHECK(engine.ops.capabilities(&engine)==3);
+    CHECK(!engine.ops.fill_rect(&engine,&r,0x5678));CHECK(!engine.ops.cursor_set(&engine,&cursor));
+    CHECK(!engine.ops.wait_vblank(&engine));
+    /* A resume whose restored scanout differs is the owner's loss. */
+    CHECK(!engine.ops.power(&engine,false));m.regs[0x224/4]=4096;
+    CHECK(engine.ops.power(&engine,true)<0);CHECK(engine.quarantined && !engine.active && !engine.cpu_safe);
+    CHECK(power_calls==3);m.regs[0x224/4]=0;
+    CHECK(engine.ops.power(&engine,true)==-ENODEV && engine.ops.power(&engine,false)==-ENODEV);
+    r128_ddx_close();CHECK(!arena.in_use && !arena.bytes);
+    memset(&engine,0,sizeof(engine));engine.cpu_safe=engine.cursor_hidden=true;engine.cursor_offset=VRAM-R128_PORT_TAIL_BYTES;
+    CHECK(!r128_ddx_start(&engine,&pci,&sv,&fb,io));CHECK(engine.ops.capabilities(&engine)==3);
     CHECK(!engine.ops.stop(&engine));r128_ddx_close();CHECK(!arena.in_use && !arena.bytes);
     for(unsigned action=0;action<5;action++) {
         memset(&engine,0,sizeof(engine));engine.cpu_safe=engine.cursor_hidden=true;

@@ -72,7 +72,7 @@ static void verdict(const char *check, int ok, const char *detail) {
 /* "<tag> <module suffix> <cwd suffix>" for a child at <dir>\<name> started in <cwd suffix>. */
 static void arguments(char *to, const char *tag, const char *directory_suffix, const char *name, const char *cwd_suffix, const char *mode) {
   unsigned n = put(to, 0, tag); n = put(to, n, " "); n = put(to, n, directory_suffix); n = put(to, n, "\\");
-  n = put(to, n, name); n = put(to, n, " "); n = put(to, n, cwd_suffix);
+  n = put(to, n, name); n = put(to, n, " \""); n = put(to, n, cwd_suffix); n = put(to, n, "\"");
   if (mode) { n = put(to, n, " "); put(to, n, mode); }
 }
 static int read_file(const char *path, char *out, unsigned cap) {
@@ -170,8 +170,12 @@ int W32API entry(void) {
       child_verdict("shellexec-dir", "four", 0);
     } }
   /* WinExec of a GUI child (user32 is loaded here, so kernel32 waits for its input idle). */
-  { char command[500], args[300]; unsigned k = put(command, 0, sub); k = put(command, k, "\\GUICHILD.EXE ");
-    arguments(args, "five", sub_suffix, "GUICHILD.EXE", "\\WINDOWS\\TEMP", strict ? "idle" : "gui"); put(command, k, args);
+  { char command[1024], args[700], inherited[260]; unsigned k = put(command, 0, sub); k = put(command, k, "\\GUICHILD.EXE ");
+    /* The child inherits the directory selected by SetCurrentDirectory.
+     * Native-layout views may resolve its compatibility spelling. */
+    DWORD cwd_length = GetCurrentDirectoryA(sizeof(inherited), inherited);
+    if (!cwd_length || cwd_length >= sizeof(inherited)) inherited[0] = 0;
+    arguments(args, "five", sub_suffix, "GUICHILD.EXE", inherited[0] ? inherited + 2 : "<invalid>", strict ? "idle" : "gui"); put(command, k, args);
     forget("C:\\WINDOWS\\TEMP\\CC-five.TXT"); forget("C:\\WINDOWS\\TEMP\\CC-five.END");
     DWORD r = WinExec(command, 1);
     if (r <= 31) verdict("winexec-gui-child", 0, "WinExec failed");

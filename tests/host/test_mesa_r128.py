@@ -20,7 +20,9 @@ def target_compile():
     objects=[]
     for unit in units+['drivers/video/rage128/driver.c','drivers/video/rage128/engine.c','drivers/video/rage128/ddx.c',
                        'drivers/video/s3savage/mesa_drm.c','drivers/video/rage128/mesa_cce.c',
-                       'drivers/video/rage128/mesa_platform.c']:
+                       'drivers/video/rage128/mesa_platform.c',
+                       # fx-legacydrm: the shared DRI1 interrupt and vblank core and its kernel platform.
+                       'drivers/video/drm/dri1_irq.c','drivers/video/drm/dri1_irq_kernel.c']:
         obj=out/(unit.replace('/','_')+'.o');objects.append(obj)
         subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/'src/kernel'/unit),'-o',str(obj)],check=True)
     seen={}
@@ -41,12 +43,14 @@ if selection in (None,'platform'):
     platform=out/'mesa_r128_platform_test'
     subprocess.run(['clang',*flags,'-Wno-unused-function',str(ROOT/'tests/host/mesa_r128_platform_test.c'),
         *[str(ROOT/'src/kernel'/u) for u in units if not u.endswith('rage3d.c')],
-        str(ROOT/'src/kernel/drivers/video/rage128/mesa_cce.c'),'-o',str(platform)],check=True)
+        str(ROOT/'src/kernel/drivers/video/rage128/mesa_cce.c'),str(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c'),
+        '-o',str(platform)],check=True)
     subprocess.run([str(platform)],check=True,cwd=ROOT)
 if selection in (None,'cce'):
     cce=out/'mesa_r128_cce_test'
     subprocess.run(['clang',*flags,str(ROOT/'tests/host/mesa_r128_cce_test.c'),
-        str(ROOT/'src/kernel/drivers/video/rage128/mesa_cce.c'),'-o',str(cce)],check=True)
+        str(ROOT/'src/kernel/drivers/video/rage128/mesa_cce.c'),str(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c'),
+        '-o',str(cce)],check=True)
     subprocess.run([str(cce)],check=True,cwd=ROOT)
 if selection in (None,'gl'):
     lib=mesa.build(out,sanitize=san)

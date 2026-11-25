@@ -32,6 +32,7 @@ struct ac97_device {
     struct ac97_codec_policy codec;
     uint16_t nam, nabm, nam_bytes, nabm_bytes, command, codec_caps, pcm_unity;
     uint32_t bdl_phys, payload_pages[8], generation, codec_id;
+    uint16_t uncached_pages; /* 440MX: bit 0 BDL, bits 1..8 PCM pages */
     struct ac97_bd *bdl;
     struct ac97_cursor irq_cursor;
     struct audio_frame *pcm[AC97_SLOTS];

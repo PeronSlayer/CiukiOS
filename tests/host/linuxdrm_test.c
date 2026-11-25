@@ -86,7 +86,13 @@ int ciuki_u_write(void *ctx, uint32_t a, const void *src, uint32_t n)
     memcpy(umem + (a - UBASE), src, n);
     return 0;
 }
-static const struct linuxdrm_user user = { NULL, ciuki_u_read, ciuki_u_write };
+/* struct linuxdrm_user carries 64-bit addresses (N-S1); the transport's
+ * (drm_user_copy, linuxdrm_adapter_test.c) are 32-bit. */
+static int u_read64(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
+{ return a > UINT32_MAX ? -14 : ciuki_u_read(ctx, dst, (uint32_t)a, n); }
+static int u_write64(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
+{ return a > UINT32_MAX ? -14 : ciuki_u_write(ctx, (uint32_t)a, src, n); }
+static const struct linuxdrm_user user = { NULL, u_read64, u_write64 };
 static uint32_t ualloc(uint32_t n)
 {
     uint32_t a = ubrk;
@@ -156,15 +162,16 @@ static void bind_refusals(void)
 {
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0", .vendor = 0x1234, .device = 0x5678 };
     struct linuxdrm_device *d = (void *)1;
-    /* Round 3 provides TTM; this process's platform has no AGP seam and no
-     * firmware hook, and no layer has the KMS object core yet. */
+    /* Round 3 provides TTM and round 4 the KMS object core; this
+     * process's platform has no AGP seam and no firmware hook, so a module
+     * asking for AGP is refused (the KMS bit is provided now). */
     CHECK(linuxdrm_bind(&ciuki_test_module_ttm, &owner, &d) == -95 && !d);
-    CHECK(strstr(last_log, "services 0x48 not provided"));
+    CHECK(strstr(last_log, "services 0x8 not provided"));
     CHECK(linuxdrm_bind(&ciuki_test_module_legacy, &owner, &d) == -95 && !d);
     CHECK(strstr(last_log, "legacy (DRI1) driver refused"));
     owner.size = 8;
     CHECK(linuxdrm_bind(&ciuki_test_module, &owner, &d) == -22);
-    printf("bind refusals: missing services (AGP without the platform seam, KMS), DRI1 driver, short owner record PASS\n");
+    printf("bind refusals: missing services (AGP without the platform seam), DRI1 driver, short owner record PASS\n");
 }
 
 static void generic_device(void)

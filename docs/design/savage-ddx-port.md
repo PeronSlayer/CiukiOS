@@ -202,3 +202,15 @@ Win32 GL family recipes link Savage DDX/owner helpers only for the Savage
 fixture. Other family fixtures provide their own hardware models and cannot
 supply Savage PCI/boot/preemption dependencies; they must remain independent.
 The existing per-family external-symbol audit stays enabled.
+
+### fx-savagefam (2026-11-25): DRI1 per chip class
+
+The DRI1 screen hooks above serve every chip the 2.3.9 `SavageScreenInit` runs
+DRI on (Savage3D, Savage/MX/IX, Savage4, ProSavage, Twister, ProSavage DDR,
+SuperSavage; not Savage2000), with the per-chip parts of `savage_dri.c` and
+`savage_accel.c` the 3D path needs (`SAVAGEDRISetupTiledSurfaceRegs`'
+Savage3D/MX branch and SuperSavage shift, `GetTileAperturePitch`, the aperture
+BAR, zpp = cpp) taken from the original source into
+`s3savage/savage_family.h`. The SuperSavage keeps its qualified path; the
+others are admitted with the X.Org conditions (DRI list, acceleration on, COB,
+`SavageCheckAvailableRamFor3D`). See [savage-family-3d.md](savage-family-3d.md).

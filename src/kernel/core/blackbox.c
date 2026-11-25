@@ -3,6 +3,7 @@
 #include <ciuki/blackbox.h>
 #include "../fs/blkdev.h"
 #include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #ifndef FS_HOST
 #include <ciuki/ata.h>
 #include <ciuki/sync.h>
@@ -12,13 +13,23 @@
 static struct blkdev *device;
 static uint64_t first_sector, sequence;
 static unsigned pending_head,pending_used,replay_used;
-/* pending captures klog from the first line (before pmm_init) and stays in
- * the image. fx-bootmap: the previous boot's replay text is read only when
+/* The 4 KiB early pending ring captures klog before pmm_init; its contents
+ * move in order to the full NORMAL ring before scheduling. fx-bootmap: the previous boot's replay text is read only when
  * the system volume binds (a task), so its buffer is a NORMAL page run taken
  * there and kept for the boot; never image storage in the 16 MiB boot map.
  * Without it the records are still echoed to the serial sink. */
 #define REPLAY_CAPACITY (BLACKBOX_REPLAY_BYTES+1u)
-static char pending[65536], *replay;
+static char early_pending[4096], *pending=early_pending, *replay;
+static unsigned pending_capacity=sizeof(early_pending);
+int blackbox_reserve(void)
+{
+    if (pending!=early_pending) return 0;
+    char *storage=kpages_alloc(65536);
+    if (!storage) return -FS_ENOMEM;
+    for (unsigned i=0;i<pending_used;i++) storage[i]=pending[(pending_head+i)%pending_capacity];
+    pending=storage;pending_head=0;pending_capacity=65536;
+    return 0;
+}
 static bool flushing;
 #ifdef FS_HOST
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
@@ -102,8 +113,8 @@ void blackbox_capture(const char *s, size_t n) {
     while (n) {
         unsigned take=n>256 ? 256 : (unsigned)n;uint32_t f=lock();
         for (unsigned i=0;i<take;i++) {
-            if (pending_used==sizeof(pending)) { pending_head=(pending_head+1)%sizeof(pending);pending_used--; }
-            pending[(pending_head+pending_used)%sizeof(pending)]=s[i];pending_used++;
+            if (pending_used==pending_capacity) { pending_head=(pending_head+1)%pending_capacity;pending_used--; }
+            pending[(pending_head+pending_used)%pending_capacity]=s[i];pending_used++;
         }
         unlock(f);s+=take;n-=take;
     }
@@ -123,9 +134,9 @@ static int flush_records(unsigned budget) {
         f=lock();n=pending_used>PAYLOAD ? PAYLOAD : pending_used;
         /* End at a record boundary whenever possible. */
         unsigned end=0;
-        for (unsigned i=0;i<n;i++) { data[i]=pending[(pending_head+i)%sizeof(pending)];if (data[i]=='\n') end=i+1; }
+        for (unsigned i=0;i<n;i++) { data[i]=pending[(pending_head+i)%pending_capacity];if (data[i]=='\n') end=i+1; }
         if (end) n=end;
-        if (n) { pending_head=(pending_head+n)%sizeof(pending);pending_used-=n; }
+        if (n) { pending_head=(pending_head+n)%pending_capacity;pending_used-=n; }
         unlock(f);if (!n) break;
         uint8_t b[512];uint64_t seq=++sequence;
         encode(b,seq,data,n);

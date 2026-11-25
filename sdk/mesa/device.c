@@ -169,6 +169,18 @@ void *cm_device_staging(void *opaque,size_t bytes) {
 }
 static int control_exchange(void *opaque,struct ciuki_w32_render3d_args *a,void *data)
 { return exchange(opaque,a,data); }
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the client (drmWaitVBlank). */
+static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w)
+{
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_WAIT_VBLANK,.bytes=sizeof(*w)};
+    return exchange(opaque,&a,w);
+}
+/* fx-legacydrm round 5: CIUKI_DRM_AGES (pointer-free, copied out). */
+static int ages(void *opaque,struct ciuki_drm_ages *g)
+{
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_AGES,.bytes=sizeof(*g)};
+    return exchange(opaque,&a,g);
+}
 static int control(void *opaque,unsigned command,void *data,size_t bytes)
 {
     struct cm_device *d=opaque;
@@ -215,7 +227,9 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
         .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
-        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
+        .wait_vblank=probe?NULL:wait_vblank,.ages=probe?NULL:ages,
+        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes,
+        .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP)};   /* fx-legacydrm round 5 */
     if(d->lazy) {
         d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
         d->display.framebuffer=image_map((size_t)end,i->texture);

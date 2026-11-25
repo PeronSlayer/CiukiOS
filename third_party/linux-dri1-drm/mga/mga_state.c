@@ -1001,7 +1001,6 @@ static int mga_dma_blit(struct drm_device *dev, void *data, struct drm_file *fil
 	return 0;
 }
 
-#ifndef CIUKI_MGA_DRM_PORT
 int mga_getparam(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
 	drm_mga_private_t *dev_priv = dev->dev_private;
@@ -1081,6 +1080,7 @@ file_priv)
 	return 0;
 }
 
+#ifndef CIUKI_MGA_DRM_PORT
 const struct drm_ioctl_desc mga_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MGA_INIT, mga_dma_init, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
 	DRM_IOCTL_DEF_DRV(MGA_FLUSH, mga_dma_flush, DRM_AUTH),
@@ -1099,4 +1099,4 @@ const struct drm_ioctl_desc mga_ioctls[] = {
 
 int mga_max_ioctl = ARRAY_SIZE(mga_ioctls);
 
-#endif /* Linux ioctl table and pointer-returning controls. */
+#endif /* Linux ioctl table: the CiukiOS owner dispatches the copied protocol. */

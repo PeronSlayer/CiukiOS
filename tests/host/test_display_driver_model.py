@@ -186,6 +186,26 @@ class DisplayDriverTests(unittest.TestCase):
                     # nv2d/mesa selects the Linux (not BSD) DRM headers with the
                     # recipe's -D__linux__, as the kernel build does.
                     if 'nv2d' in source.parts: extra += ['-D__linux__=1', '-D__KERNEL__']
+            elif source.parent == video / 'linuxdrm':
+                # fx-svga round 4: the shared Linux DRM layer is a recipe-built
+                # library one level down; its own units (not adapter.c or
+                # kernel.c, plain kernel files) use the recipe's include path,
+                # exactly as scripts/build_kernel.py compiles them.
+                recipe = runpy.run_path(str(source.parent / 'build.py'))
+                if source in recipe['sources']():
+                    extra = [str(f) for f in recipe['includes']()]
+            elif source.parent == video / 'radeon_kms':
+                # fx-r300 round 6: the R300/R4xx whole module is staged one
+                # level down (scripts/build_kernel.py stage_radeon_kms): its
+                # units use the recipe's flags and include path (with the
+                # generated register tables), owner.c the owner's include
+                # path, exactly as the stage compiles them.
+                recipe = runpy.run_path(str(source.parent / 'build.py'))
+                if source in recipe['sources']():
+                    generated = recipe['generate'](ROOT / 'build/host/display-model-radeon-kms-gen')
+                    extra = [*recipe['base_flags'](), *[str(f) for f in recipe['includes'](generated)]]
+                else:
+                    extra = [str(f) for f in recipe['owner_includes']()]
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):

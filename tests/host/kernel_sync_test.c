@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production F1 services with fake scheduler and PIC boundaries.
  * Build: scripts/test/host_kernel_tests.sh (ASan/UBSan).
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -52,6 +53,7 @@ static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; writes++; }
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; writes++; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; writes++; }   /* registry.c pci_write16 */
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; return calloc(1, n); }
 void kfree(void *p) { free(p); }
 
@@ -1167,7 +1169,7 @@ static void test_irq_chain(void)
     CHECK(registry_release(b, registry_get((unsigned)b)->generation) == -EINVAL);
     CHECK(registry_claim(RES_IRQ, 11, 12, "new-sharer", true) == -EINVAL);
     CHECK(irq_chain_add(11, irq_b, "irq-b") == -EINVAL);
-    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -EINVAL && masked[11]);
+    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -ENOENT && masked[11]); /* detached by the quarantine */
 
     /* Remaining handlers run in the worker after the aggregate IRQ budget. */
     a = irq_claim(10, "irq-a");
@@ -1197,7 +1199,7 @@ static void test_irq_chain(void)
     CHECK(calls_b == nb + 1 && !masked[10]);
     mask_before = masks; unmask_before = unmasks;
     CHECK(irq_chain_remove(10, irq_a, "irq-a") == 0);
-    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -EINVAL && !masked[10] && !handlers[10]);
+    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -ENOENT && !masked[10] && !handlers[10]); /* already removed */
     CHECK(masks == mask_before && unmasks == unmask_before);
     release_active(a);
 

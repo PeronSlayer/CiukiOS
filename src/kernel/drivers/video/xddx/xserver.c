@@ -19,7 +19,10 @@
 #include "xddx_modes.h"
 #include <sys/time.h>
 #include <stdio.h>
-#include <string.h>
+/* The protocol/extension/cursor-record vocabulary of fx-svga round 2
+ * (xf86-video-vmware); reached by ports through the extnsionst.h,
+ * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
+#include "xddx_protocol.h"
 
 struct xddx *xddx_current;
 /* common/xf86Globals.c: the private key of the ScrnInfoRec behind each
@@ -31,7 +34,10 @@ ScrnInfoPtr *xf86Screens = screens;
 ScreenInfo screenInfo;
 unsigned long serverGeneration = 1;
 xf86MonPtr ConfiguredMonitor;
-Bool noXvExtension, noPanoramiXExtension, noRenderExtension;
+/* os/utils.c:158,183,190: Render and Xv are on, the server's own Xinerama is
+ * off unless +xinerama is given (fx-svga round 2: xf86-video-vmware
+ * VMwareXinerama_ExtInit tests it). */
+Bool noXvExtension, noPanoramiXExtension = TRUE, noRenderExtension;
 int monitorResolution;
 
 #define P xddx_current
@@ -136,6 +142,15 @@ void *xddx_calloc(size_t count, size_t bytes)
     return xddx_alloc((unsigned long)(count * bytes), 1);
 }
 void *xddx_realloc_c(void *old, size_t bytes) { return xddx_realloc(old, (unsigned long)bytes); }
+char *xddx_strdup(const char *s) /* os/utils.c Xstrdup */
+{
+    if (!s) return NULL;
+    unsigned long n = 0;
+    while (s[n]) n++;
+    char *copy = xddx_alloc(n + 1, 0);
+    if (copy) bytes_copy(copy, s, n + 1);
+    return copy;
+}
 void *xddx_realloc(void *old, unsigned long bytes)
 {
     void *fresh = xddx_alloc(bytes, 0);
@@ -258,6 +273,24 @@ char *strstr(const char *haystack, const char *needle)
     return NULL;
 }
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
+/* fx-svga round 2: xf86-video-vmware VMWAREAddDisplayMode (strcpy),
+ * VMWAREParseTopologyElement (strncpy, atoi); strcmp is defined above. */
+char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) {} return r; }
+char *strncpy(char *d, const char *s, size_t n)
+{
+    size_t i = 0;
+    for (; i < n && s[i]; i++) d[i] = s[i];
+    for (; i < n; i++) d[i] = 0;
+    return d;
+}
+int atoi(const char *s)
+{
+    int v = 0, negative = 0;
+    while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++;
+    if (*s == '-' || *s == '+') negative = *s++ == '-';
+    for (; *s >= '0' && *s <= '9'; s++) v = v * 10 + (*s - '0');
+    return negative ? -v : v;
+}
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
 {
@@ -326,14 +359,8 @@ char *XNFprintf(const char *format, ...)
     va_end(args);
     return text;
 }
-char *xnfstrdup(const char *text)
-{
-    if (!text) return NULL;
-    size_t n = strlen(text) + 1;
-    char *copy = xalloc(n);
-    if (copy) memcpy(copy, text, n);
-    return copy;
-}
+/* xnfstrdup (fx-ddxintel) is os.h's macro over xddx_strdup (xddx_dix.h,
+ * fx-svga round 2): one copy routine, the same semantics. */
 void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
 
 /* xf86Option.c: option token lookup, including options not present in the
@@ -353,6 +380,9 @@ __attribute__((weak)) unsigned xddx_driver_vram_kb(void) { return 0; }
 __attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s) { (void)s; }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
+__attribute__((weak)) const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width) { return NULL; }
+__attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value) { return false; }
+__attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m) { return NULL; }
 __attribute__((weak)) bool xddx_individual_modes(void) { return false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
 { return NULL; }
@@ -476,7 +506,7 @@ static const struct xddx_wait *port_wait(unsigned long port, unsigned width)
         const struct xddx_wait *w = &P->driver->waits[i];
         if ((w->offset & XDDX_WAIT_PORT) && (w->offset & 0xffffu) == port && w->width == width) return w;
     }
-    return NULL;
+    return xddx_wait_port(port, width); /* a port the driver computes (fx-svga round 2) */
 }
 unsigned xddx_inb(unsigned long port)
 {
@@ -506,7 +536,9 @@ unsigned xddx_inl(unsigned long port)
 void xddx_outl(unsigned long port, unsigned value)
 {
     if (!P || (P->fault && xddx_driver_halt_on_fault()) || !xddx_writes_allowed()) return;
-    poll_reset();
+    /* The index select of a wait in progress is part of that wait
+     * (fx-svga round 2, xddx_wait_keep). */
+    if (!xddx_wait_keep(port, 32, value)) poll_reset();
     if (P->sv->port_out32) { P->sv->port_out32(P->sv->ctx, (uint16_t)port, value); return; }
     for (unsigned b = 0; b < 4; b++) P->sv->port_out(P->sv->ctx, (uint16_t)(port + b), (uint8_t)(value >> (8 * b)));
 }
@@ -768,8 +800,13 @@ int xf86StringToToken(SymTabPtr table, const char *string)
     for (i = 0; table[i].token >= 0 && xf86NameCmp(string, table[i].name); i++) {}
     return table[i].token;
 }
+/* xf86Helper.c:1444-1445 and :1583 (xorg-server 1.7.7): both lists are NULL
+ * unless something is found; drivers free them only when non-NULL
+ * (xf86-video-sis SISProbe frees usedChipsXGI after a vendor mismatch;
+ * fx-svga round 4 found it as a 32-bit SIGSEGV after the integration merge). */
 int xf86MatchDevice(const char *drivername, GDevPtr **driversectlist)
 {
+    if (driversectlist) *driversectlist = NULL;
     if (!P || !driversectlist) return 0;
     GDevPtr *list = xnfcalloc(sizeof(GDevPtr), 2);
     if (!list) return 0;
@@ -781,6 +818,7 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
                           PciChipsets *PCIchipsets, GDevPtr *devList, int numDevs,
                           DriverPtr drvp, int **foundEntities)
 {
+    *foundEntities = NULL;
     if (!P || P->pci.vendor != vendorID) return 0;
     for (PciChipsets *c = PCIchipsets; c->PCIid != -1; c++) {
         if (c->PCIid != P->pci.device) continue;
@@ -792,6 +830,9 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
     }
     return 0;
 }
+/* common/xf86Bus.c xf86EnableDisableFBAccess clips the root window away
+ * while the framebuffer is not accessible; there are no X windows here. */
+void xf86EnableDisableFBAccess(int scrnIndex, Bool enable) {}
 ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
                                 void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
 {
@@ -821,6 +862,10 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         scrn->display = &s->display;
         scrn->pScreen = &s->screen;
         scrn->drv = P->driver->driver;
+        /* common/xf86Init.c:1034 (InitOutput) gives every screen the
+         * server's default (fx-svga round 2: xf86-video-vmware
+         * VMWAREModeInit calls it around a mode change). */
+        scrn->EnableDisableFBAccess = xf86EnableDisableFBAccess;
         s->screen.myNum = (int)i;
         s->scrn = scrn;
         screens[i] = scrn;
@@ -957,11 +1002,18 @@ void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /
         case OPTV_INTEGER:
             if (option_ulong(v, &o->value.num)) o->found = TRUE;
             break;
+        /* String values: in the X server they are the screen's option list
+         * strings on the server heap (xf86Option.c:515-528 of 1.7.7, the list
+         * xf86CollectOptions built), and drivers may free what
+         * xf86GetOptValString returned (xf86-video-vmware VMWAREScreenInit,
+         * vmware.c:1356 and :1369; fx-svga round 2). Here each one is a heap
+         * copy of the platform's value; one the driver keeps goes with the
+         * configuration's other blocks. */
         case OPTV_STRING:
-            if (*v) { o->value.str = (char *)v; o->found = TRUE; }
+            if (*v && (o->value.str = xddx_strdup(v))) o->found = TRUE;
             break;
         case OPTV_ANYSTR:
-            o->value.str = (char *)v; o->found = TRUE;
+            if ((o->value.str = xddx_strdup(v))) o->found = TRUE;
             break;
         case OPTV_BOOLEAN:
             if (!*v || !xf86NameCmp(v, "1") || !xf86NameCmp(v, "on") || !xf86NameCmp(v, "true") || !xf86NameCmp(v, "yes")) { *option_bool(o) = TRUE; o->found = TRUE; }
@@ -1235,6 +1287,31 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         count++;
     }
     if (!count) { scrp->modes = NULL; return 0; }
+    /* hw/xfree86/common/xf86Mode.c:1463-1475 (fx-svga round 2): the modes the
+     * Display subsection names head the list, in its order; the others
+     * follow. Drivers take their initial mode and virtual size from the head
+     * (xf86-video-vmware VMWAREPreInit: pScrn->modes->HDisplay/VDisplay).
+     * Without names (every earlier port) the order is unchanged. */
+    if (modeNames && *modeNames) {
+        DisplayModePtr head = NULL, tail = NULL;
+        last->next = NULL;
+        for (int i = 0; modeNames[i]; i++) {
+            for (DisplayModePtr m = first, next; m; m = next) {
+                next = m->next;
+                if (!m->name || strcmp(m->name, modeNames[i])) continue;
+                if (m->prev) m->prev->next = m->next; else first = m->next;
+                if (m->next) m->next->prev = m->prev; else last = m->prev;
+                m->prev = tail; m->next = NULL;
+                if (tail) tail->next = m; else head = m;
+                tail = m;
+            }
+        }
+        if (head) {
+            tail->next = first;
+            if (first) first->prev = tail; else last = tail;
+            first = head;
+        }
+    }
     /* availModes was the pool's forward chain; relink only the valid ones. */
     last->next = first;
     first->prev = last;
@@ -1293,6 +1370,10 @@ static void block_handler(int index, pointer data, pointer timeout, pointer mask
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
 /* miScreenInit: CreateScreenResources; the screen pixmap header exists. */
 static Bool create_screen_resources(ScreenPtr pScreen) { return TRUE; }
+/* fbGetImage, fbCopyWindow: registrations a driver may wrap (fx-svga round
+ * 2). fbScreenInit assigns them. */
+static void get_image(DrawablePtr d, int sx, int sy, int w, int h, unsigned int format, unsigned long planes, char *out) {}
+static void copy_window(WindowPtr w, DDXPointRec old, RegionPtr source) {}
 Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp)
 {
     /* Native visual setup, borrowed screen header and CPU pixmap hooks. */
@@ -1317,6 +1398,8 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
         .width = (unsigned short)xsize, .height = (unsigned short)ysize,
         .pScreen = pScreen, .serialNumber = NEXT_SERIAL_NUMBER};
     pScreen->pixmap.refcnt = 1;
+    pScreen->GetImage = get_image;
+    pScreen->CopyWindow = copy_window;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1328,6 +1411,77 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     return TRUE;
 }
 Bool fbPictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats) { return TRUE; }
+/* fb/fbcmap_mi.c fbCreateDefColormap is miCreateDefColormap. */
+Bool fbCreateDefColormap(ScreenPtr pScreen) { return miCreateDefColormap(pScreen); }
+/* render/picturestr.h GetPictureScreenIfSet: fbPictureInit registers no
+ * Render screen, so there is none to wrap. */
+PictureScreenPtr xddx_picture_screen(ScreenPtr pScreen) { return NULL; }
+/* os-support xf86BlockSIGIO/xf86UnblockSIGIO: no input arrives from a signal
+ * handler here (xddx_dix.h). */
+int xf86BlockSIGIO(void) { return 0; }
+void xf86UnblockSIGIO(int wasset) {}
+
+/* xf86DuplicateMode and xf86ModesAdd, which fx-svga round 2 added here,
+ * are the pinned xf86Modes.c of monitor.c (gen/mode_helpers.c.inc). */
+
+/* ---- protocol extensions (dix/extension.c): registrations only ----
+ * A driver's AddExtension is recorded so that CheckExtension finds it and
+ * CloseDownExtensions runs its reset; no CiukiOS client sends X requests, so
+ * no dispatch entry is ever called (fx-svga round 2: xf86-video-vmware
+ * VMWARE_CTRL and its Xinerama). */
+struct extension { ExtensionEntry entry; struct extension *next; char name[32]; };
+ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*MainProc)(ClientPtr),
+                             int (*SwappedMainProc)(ClientPtr), void (*CloseDownProc)(ExtensionEntry *),
+                             unsigned short (*MinorOpcodeProc)(ClientPtr))
+{
+    if (!P || !name || !MainProc || !SwappedMainProc || !MinorOpcodeProc) return NULL; /* extension.c:83-84 */
+    struct extension *e = xcalloc(1, sizeof(*e));
+    if (!e) return NULL;
+    unsigned n = 0;
+    for (; name[n] && n + 1 < sizeof(e->name); n++) e->name[n] = name[n];
+    e->entry.name = e->name;
+    e->entry.index = (int)P->extension_count;
+    e->entry.base = 128 + (int)P->extension_count; /* EXTENSION_BASE */
+    e->entry.CloseDown = CloseDownProc;
+    e->entry.MinorOpcode = MinorOpcodeProc;
+    e->next = P->extensions;
+    P->extensions = e;
+    P->extension_count++;
+    return &e->entry;
+}
+ExtensionEntry *CheckExtension(const char *extname)
+{
+    for (struct extension *e = P ? P->extensions : NULL; e; e = e->next)
+        if (!strcmp(e->name, extname)) return &e->entry;
+    return NULL;
+}
+void xddx_extensions_close(void)
+{
+    while (P && P->extensions) {
+        struct extension *e = P->extensions;
+        P->extensions = e->next;
+        if (e->entry.CloseDown) e->entry.CloseDown(&e->entry);
+        xfree(e);
+    }
+    if (P) P->extension_count = 0;
+}
+unsigned short StandardMinorOpcode(ClientPtr client) { return ((xReq *)client->requestBuffer)->data; }
+int WriteToClient(ClientPtr who, int count, char *buf) { if (P) P->extension_replies++; return count; }
+int dixLookupWindow(WindowPtr *result, XID id, ClientPtr client, Mask access_mode)
+{ if (result) *result = NULL; if (client) client->errorValue = id; return BadWindow; }
+void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
+{
+    char n;
+    while (count--) { swaps(list, n); list++; }
+}
+void RRSendConfigNotify(ScreenPtr pScreen) {}
+void DamageDamageRegion(DrawablePtr pDrawable, RegionPtr pRegion) {}
+int FreeCursor(pointer value, XID cid) /* dix/cursor.c: the record is the server role's */
+{
+    CursorPtr c = value;
+    if (c && c->refcnt > 0) c->refcnt--;
+    return Success;
+}
 void xf86SetBlackWhitePixels(ScreenPtr pScreen) {}
 void xf86SetBackingStore(ScreenPtr pScreen) {}
 void xf86SetSilkenMouse(ScreenPtr pScreen) {}
@@ -1399,11 +1553,76 @@ Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
 }
 /* ---- cursor, DPMS, colormap, DGA, shadow, Xv registrations ---- */
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
+/* The core cursor the server role shows a driver's UseHWCursor (fx-svga
+ * round 2): the driver's maximum size, the caller's hotspot, no ARGB image.
+ * 0, or -1 when the driver declines or the record cannot be allocated. */
+struct cursor_record { CursorRec cursor; CursorBits bits; };
+static struct cursor_record *cursor_record(struct xddx_screen *s)
+{
+    struct cursor_record *r = s->cursor_record;
+    if (!r) {
+        r = xcalloc(1, sizeof(*r));
+        if (!r) return NULL;
+        r->cursor.bits = &r->bits;
+        r->cursor.refcnt = 1; /* the server's own reference */
+        r->bits.refcnt = 1;
+        s->cursor_record = r;
+    }
+    return r;
+}
+int xddx_cursor_decide(struct xddx_screen *s, unsigned hot_x, unsigned hot_y)
+{
+    xf86CursorInfoPtr info = s->cursor;
+    if (!info->UseHWCursor) return 0;
+    struct cursor_record *r = cursor_record(s);
+    if (!r) return -1;
+    r->bits.width = (unsigned short)info->MaxWidth;
+    r->bits.height = (unsigned short)info->MaxHeight;
+    r->bits.xhot = (unsigned short)hot_x;
+    r->bits.yhot = (unsigned short)hot_y;
+    return info->UseHWCursor(&s->screen, &r->cursor) ? 0 : -1;
+}
+void xddx_cursor_record_free(struct xddx_screen *s) { xfree(s->cursor_record); s->cursor_record = NULL; }
+/* An ARGB cursor (fx-svga round 2): ramdac/xf86Cursor.c:338-340
+ * (xorg-server 1.7.7) shows it to UseHWCursorARGB, then xf86SetCursor
+ * (xf86HWCurs.c:131-145) loads it with LoadCursorARGB instead of realizing a
+ * two-colour image. The record is the core cursor's (cursor_record);
+ * the image is the caller's for the duration of the call. 0, -1 when the
+ * driver declines (software cursor) or the record cannot be allocated, -2
+ * when the server has no ARGB cursors (built without RENDER, cursor.h) or
+ * the driver registered no ARGB entry points. */
+int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                          const CARD32 *argb)
+{
+#ifdef ARGB_CURSOR
+    xf86CursorInfoPtr info = s->cursor;
+    if (!info->UseHWCursorARGB || !info->LoadCursorARGB) return -2;
+    struct cursor_record *r = cursor_record(s);
+    if (!r) return -1;
+    r->bits.width = (unsigned short)width;
+    r->bits.height = (unsigned short)height;
+    r->bits.xhot = (unsigned short)hot_x;
+    r->bits.yhot = (unsigned short)hot_y;
+    r->bits.argb = (CARD32 *)argb;
+    int e = 0;
+    if (!info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
+    else {
+        if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
+        info->LoadCursorARGB(s->scrn, &r->cursor);
+    }
+    r->bits.argb = NULL;
+    return e;
+#else
+    return -2;
+#endif
+}
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)
 {
-    /* A DDX may free its cursor record in CloseScreen before the server's
-     * generation cleanup (Cirrus does); remove the registration first. */
-    for (unsigned i = 0; P && i < XDDX_MAX_SCREENS; i++)
+    /* A DDX may free its cursor record in its own CloseScreen before the
+     * server's generation cleanup (Cirrus; xf86-video-vmware
+     * vmwareCursorCloseScreen, fx-svga round 2): remove the registration
+     * first, so the server role no longer holds it. */
+    for (unsigned i = 0; P && info && i < XDDX_MAX_SCREENS; i++)
         if (P->screens[i].cursor == info) P->screens[i].cursor = NULL;
     xfree(info);
 }
@@ -1441,6 +1660,18 @@ Bool DGAInit(ScreenPtr pScreen, DGAFunctionPtr funcs, DGAModePtr modes, int num)
     return TRUE;
 }
 Bool ShadowFBInit(ScreenPtr pScreen, RefreshAreaFuncPtr refreshArea) { return FALSE; }
+/* shadowfb/shadow.c ShadowFBInit2 (fx-svga round 2): the layer that tells a
+ * driver which rectangles drawing touched. The callbacks are recorded; the
+ * server role calls them for the rectangles the platform reports
+ * (xddx_damage_begin/_end). At least one callback, as upstream (:171). */
+Bool ShadowFBInit2(ScreenPtr pScreen, RefreshAreaFuncPtr preRefreshArea, RefreshAreaFuncPtr postRefreshArea)
+{
+    struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
+    if (!s || (!preRefreshArea && !postRefreshArea)) return FALSE;
+    s->shadow_pre = preRefreshArea;
+    s->shadow_post = postRefreshArea;
+    return TRUE;
+}
 int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
 {
     /* Original xf86xv.c initializes the result even for an empty list. */
@@ -1555,15 +1786,11 @@ int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
     return 19;
 }
 
-/* Linux sisfb and X protocol extensions have no native counterpart. */
+/* Linux sisfb has no native counterpart. X protocol extensions: the
+ * registry above (AddExtension records, no dispatch). */
 int xddx_no_file_open(const char *path, int flags, ...) { return -1; }
 int xddx_no_file_close(int fd) { return -1; }
 int xddx_no_file_ioctl(int fd, unsigned long request, ...) { return -1; }
-ExtensionEntry *CheckExtension(const char *name) { return NULL; }
-ExtensionEntry *AddExtension(char *name, int events, int errors, int (*proc)(ClientPtr),
-    int (*swapped)(ClientPtr), void (*close)(ExtensionEntry *), unsigned short (*minor)(ClientPtr)) { return NULL; }
-unsigned short StandardMinorOpcode(ClientPtr client) { return 0; }
-void WriteToClient(ClientPtr client, int bytes, const void *data) { }
 
 /* The device section of the configuration being probed (fx-ddxmga: it carries
  * the measured videoRam); one native head serves every instance. */
@@ -1603,8 +1830,6 @@ Bool VBESetGetLogicalScanlineLength(vbeInfoPtr i, vbeScanwidthCommand c, int w, 
 
 /* The standard string subset remains private to each DDX combined object. */
 int strncmp(const char *a,const char *b,size_t n) { while(n--) { int d=(unsigned char)*a-(unsigned char)*b; if(d || !*a) return d; a++; b++; } return 0; }
-char *strcpy(char *out,const char *in) { char *p=out; do { *p++=*in; } while(*in++); return out; }
-char *strncpy(char *out,const char *in,size_t n) { char *p=out; while(n--) { *p++=*in; if(*in) in++; } return out; }
 void bzero(void *out,size_t n) { bytes_zero(out,n); }
 /* Options use decimal %d and %f only (sis_opt.c/sis_driver.c). Reject other
  * conversions without consuming an argument or writing partial results. */

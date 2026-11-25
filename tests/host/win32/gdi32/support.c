@@ -195,7 +195,8 @@ void *W32API GetProcAddress(void *m, const char *a) {
   return 0;
 }
 __attribute__((weak)) BOOL W32API FreeLibrary(void *module){(void)module;return 1;}
-void W32API SetLastError(DWORD e) { (void)e; }
+_Thread_local DWORD test_last_error;
+void W32API SetLastError(DWORD e) { test_last_error=e; }
 DWORD W32API GetTickCount(void) {
   struct timespec now;
   assert(!clock_gettime(CLOCK_MONOTONIC, &now));

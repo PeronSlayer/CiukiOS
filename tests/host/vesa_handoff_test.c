@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* fx-vesaddx: the production registry hands every adapter without an
  * admitted native mode provider to the generic VESA driver.
  * SPDX-License-Identifier: GPL-2.0-only */

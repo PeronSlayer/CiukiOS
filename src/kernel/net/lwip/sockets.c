@@ -1261,6 +1261,9 @@ int net_socket_listen(struct process *p, int fd, int backlog, const struct net_s
 }
 static int retry(struct process *p, int fd, struct request *r, unsigned timeout)
 {
+    /* SO_*TIMEO bounds blocking waits, not a nonblocking worker attempt.
+     * Queuing delay must not hide ready data or send-buffer capacity. */
+    if ((r->socket->flags & O_NONBLOCK) || (r->flags & MSG_DONTWAIT)) timeout = 0;
     unsigned gen = r->fd_generation; uint64_t end = timeout ? cu_now() + timeout : UINT64_MAX;
     r->deadline = end;
     for (;;) {

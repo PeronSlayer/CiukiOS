@@ -10,6 +10,7 @@
 #include "mesa_drm.h"
 #include "../drm/drm.h"
 #include "../render3d.h"
+#include "../drm/dri1_irq.h"
 struct client {
     struct render3d_service *service;
     struct mach64_mesa_owner *owner;
@@ -98,6 +99,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
          * idle before the client's memory is reused. */
         e=o->idle(o->ctx);
         if(e) quarantine(c,"open_idle",e);
+        if(o->release) o->release(o->ctx);   /* fx-legacydrm: the device's interrupt */
         unsection(o);
         s->host.free(s->host.ctx,c);return e?e:-EIO;
     }
@@ -117,6 +119,7 @@ static int close_device(void *ctx) {
     e=proof(c);
     if(e) { quarantine(c,"close_proof",e);unsection(c->owner);return e; } /* Retain client, heap and owner resources. */
     mach64_mesa_destroy(c->module); /* DRM_MACH64_CLEANUP_DMA */
+    if(c->owner->release) c->owner->release(c->owner->ctx);   /* fx-legacydrm: drmCtlUninstHandler */
     unsection(c->owner);
     c->service->host.free(c->service->host.ctx,c);return 0;
 }
@@ -125,6 +128,7 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
     struct mach64_mesa_stats before,after;
     int e=section(c->owner);if(e) return e;
     mach64_mesa_get_stats(c->module,&before);
+    mach64_mesa_set_irq(c->module,c->owner->irq);   /* fx-legacydrm: MACH64_PARAM_IRQ_NR */
     e=mach64_mesa_control(c->module,a->resource,data,bytes,&a->sequence_lo);
     mach64_mesa_get_stats(c->module,&after);
     /* A refusal (preflight or the module's vertex verification) leaves the
@@ -150,4 +154,14 @@ static int present(void *ctx,const struct fb_device *fb) {
     unsection(c->owner);
     return e;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK on the device's installed interrupt,
+ * in the calling thread without the reservation (Linux DRM_UNLOCKED). */
+static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
+    struct client *c=ctx;
+    if(!c || !c->owner->wait_vblank || !c->owner->irq) return -EOPNOTSUPP;
+    struct dri1_wait_vblank v={w->type,w->sequence,0,0};
+    int e=c->owner->wait_vblank(c->owner->ctx,&v);
+    *w=(struct ciuki_drm_wait_vblank){v.type,v.sequence,v.tval_sec,v.tval_usec};
+    return e;
+}
+const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

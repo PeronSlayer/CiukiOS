@@ -1,0 +1,25 @@
+Linux v6.12 audio and ISA Plug and Play sources
+https://github.com/torvalds/linux/tree/v6.12
+
+Complete ESS Solo-1 (es1938.c), Aureal AU8820/AU8830/AU8810 (au88x0/),
+ISA PnP enumeration and SB16 card tables, EMU8000, EMUX/soundfont, OPL3,
+MPU401 and MIDI sequencer utility code. Exact source selection and hashes:
+UPSTREAM.json, SHA256SUMS, linux-v6.12-audiomore-snapshot.tar.xz.
+
+Copyright and author notices are retained verbatim in every upstream file.
+Solo-1: Jaromir Koutek, Jaroslav Kysela, Thomas Sailer, Abramo Bagnara,
+Markus Gruber. Vortex: Manuel Jander, OpenVortex contributors including
+Jeff Muizelaar and Kester Maddock; A3D/equalizer contributors credited in
+those files. ISA PnP: Jaroslav Kysela and Linux PnP contributors. EMU8000,
+EMUX and soundfont: Takashi Iwai, Steve Ratcliffe and credited ALSA authors.
+OPL3/MPU401/MIDI utilities: Jaroslav Kysela, Takashi Iwai and credited ALSA
+authors. The source notices are authoritative for each file.
+
+Licences: GPL-2.0-only and GPL-2.0-or-later as marked per file. UAPI headers
+marked GPL-2.0+ WITH Linux-syscall-note retain that exception. See
+upstream/LICENSES/preferred/GPL-2.0 and
+upstream/LICENSES/exceptions/Linux-syscall-note.
+
+CiukiOS adaptations are GPL-2.0-only platform glue. Textual upstream changes
+are in ciuki.patch and described in PATCHES.md. No Creative instrument bank,
+commercial driver or firmware payload is included.

@@ -1,15 +1,16 @@
-Linux ALSA EMU10K1 / EMU10K2 adaptation notices
+Linux ALSA EMU10K1 / Audigy / P16V / EMU10K1X notices
 
 Origin: torvalds/linux, tag v6.12.
-Destination: src/kernel/drivers/emu10k1.c.
-Ciuki modifications: private stereo transport, generated DSP routing, kernel
-ADC copies, bounded register transactions, resource ownership and stop proof.
+The former adapted subset is superseded by the complete, hash-pinned directory
+and dependencies in third_party/linux-emu10k1/upstream/. Original copyright
+headers remain in every input; NOTICE.txt, UPSTREAM.json and PATCHES.md there
+record the complete import and every platform substitution. The sources compile
+through src/kernel/drivers/emu10k1/. Linux ioctl/ALSA device publication is not
+part of the CiukiOS SDK. GPL version 2 is selected for integration into the
+GPL-2.0-only kernel; the original later-version grants and UAPI syscall exception
+remain intact.
 
-Every donor file below contributes register definitions or bounded algorithms.
-No ALSA framework, professional E-MU FPGA firmware, or donor ioctl ABI is
-compiled into CiukiOS. The research downloads are not runtime dependencies.
-GPL version 2 is selected for integration into the GPL-2.0-only kernel; the
-original GPL-2.0-or-later grants and UAPI syscall exception are retained.
+Historical donor notices (also retained in the complete import):
 
 File: include/sound/emu10k1.h
 Tag: v6.12

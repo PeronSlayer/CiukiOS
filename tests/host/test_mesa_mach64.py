@@ -40,7 +40,7 @@ def target_compile():
     flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
     built = []
     for unit in ('mach64/mesa_owner.c', 'mach64/mesa_platform.c', 'mach64/driver.c', 'mach64/engine.c',
-                 'mach64/mach64_3d.c', 'mach64/mach64_3d_owner.c', 'drm/drm.c'):
+                 'mach64/mach64_3d.c', 'mach64/mach64_3d_owner.c', 'drm/drm.c', 'drm/dri1_irq.c', 'drm/dri1_irq_kernel.c'):
         obj = out / ('kernel_' + unit.replace('/', '_') + '.o')
         subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'), '-c', str(ROOT / VIDEO / unit), '-o', str(obj)], check=True)
         built.append(obj)
@@ -54,7 +54,9 @@ def target_compile():
     exported = [l.split()[2] for l in subprocess.check_output(['nm', '-g', '--defined-only', str(combined)], text=True).splitlines()]
     assert exported and all(n.startswith('mach64_mesa_') for n in exported), exported
     undefined = {l.split()[1] for l in subprocess.check_output(['nm', '-u', str(combined)], text=True).splitlines()}
-    assert undefined <= {'memcpy', 'memset', 'kvsnprintf', '__stack_chk_fail', '__stack_chk_guard'}, undefined
+    # fx-legacydrm: the device instance calls the shared DRI1 core (drm/dri1_irq.c).
+    assert undefined <= {'memcpy', 'memset', 'kvsnprintf', '__stack_chk_fail', '__stack_chk_guard', 'dri1_init',
+                         'dri1_irq_install', 'dri1_irq_uninstall', 'dri1_wait_vblank', 'dri1_handle_vblank'}, undefined
     seen = {}
     for obj in built:
         for line in subprocess.check_output(['nm', '-g', '--defined-only', str(obj)], text=True).splitlines():
@@ -78,12 +80,18 @@ if selection in (None, 'gl'):
     lib = mesa.build(out, sanitize=san)
     binary = out / 'mesa_mach64_test'
     subprocess.run(['clang', *flags, str(ROOT / 'tests/host/mesa_mach64_test.c'), str(ROOT / VIDEO / 'mach64/mesa_owner.c'),
-                    str(ROOT / VIDEO / 'drm/drm.c'), *port_objects, str(lib), '-lm', '-pthread', '-o', str(binary)], check=True)
+                    str(ROOT / VIDEO / 'drm/drm.c'), str(ROOT / VIDEO / 'drm/dri1_irq.c'), *port_objects, str(lib),
+                    '-lm', '-pthread', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT)
 if selection in (None, 'owner'):
     binary = out / 'mesa_mach64_owner_test'
     subprocess.run(['clang', *flags, '-Wno-unused-function', str(ROOT / 'tests/host/mesa_mach64_owner_test.c'),
-                    str(ROOT / VIDEO / 'mach64/mesa_owner.c'), str(ROOT / VIDEO / 'drm/drm.c'), *port_objects,
-                    '-o', str(binary)], check=True)
+                    str(ROOT / VIDEO / 'mach64/mesa_owner.c'), str(ROOT / VIDEO / 'drm/drm.c'),
+                    str(ROOT / VIDEO / 'drm/dri1_irq.c'), *port_objects, '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=ROOT)
+    # fx-legacydrm round 2: the original mach64_irq.c on the shared DRI1 core.
+    binary = out / 'mesa_mach64_irq_test'
+    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/mesa_mach64_irq_test.c'), str(ROOT / VIDEO / 'drm/dri1_irq.c'),
+                    *port_objects, '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT)
 target_compile()
