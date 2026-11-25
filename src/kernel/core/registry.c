@@ -6,6 +6,7 @@
  * (docs/design/device-firmware-ownership.md).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/cpu.h>
 #include <ciuki/registry.h>
 #include <ciuki/arch.h>
@@ -27,7 +28,13 @@ static unsigned nres;
 static uint32_t inventory_generation;
 static bool inventory_truncated;
 static bool idle_proven[MAX_RES];
-static const char *takeover_owner[MAX_RES];
+/* fx-kmod KM10.7.1 rule 1 (copy on retain): claim owners, takeover successors
+ * and IRQ members keep bounded copies of the names callers supply, so a
+ * module's strings are never read after the call. resource.owner points at
+ * the slot's own res_owner[] copy. A longer name shows `~` last. */
+#define OWNER_BYTES 32u
+static char res_owner[MAX_RES][OWNER_BYTES];
+static char takeover_owner[MAX_RES][OWNER_BYTES];
 static uint32_t takeover_revision[MAX_RES];
 static struct registry_stats counters;
 static struct pci_func *pci;
@@ -77,7 +84,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
     uint32_t f = irq_save();
     unsigned slot = nres;
     bool takeover = false;
-    const char *retained_peer = 0;
+    char retained_peer[OWNER_BYTES] = "";
     for (unsigned i = 0; i < nres; i++) {
         if (slot == nres && res[i].state == RS_RELEASED)
             slot = i;
@@ -85,16 +92,17 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
                             !same_owner(owner,res[i].owner) && irq_line_accepts_peer(start);
         bool shared = share && res[i].shareable && start == res[i].start && end == res[i].end &&
                       (res[i].state == RS_CLAIMED || res[i].state == RS_ACTIVE || retained_irq) && state == RS_CLAIMED;
-        if (shared && retained_irq && res[i].type == type) retained_peer=res[i].owner;
+        if (shared && retained_irq && res[i].type == type) ksync_copy_text(retained_peer,sizeof(retained_peer),res[i].owner);
         if (overlaps(&res[i], type, start, end) && state == RS_CLAIMED && !share &&
-            res[i].state == RS_QUARANTINED && takeover_owner[i] &&
+            res[i].state == RS_QUARANTINED && takeover_owner[i][0] &&
             same_owner(owner, takeover_owner[i]) && start == res[i].start && end == res[i].end) {
             slot = i;
             takeover = true;
             continue;
         }
         if (overlaps(&res[i], type, start, end) && !shared) {
-            const char *old_owner = res[i].owner;
+            char old_owner[OWNER_BYTES];
+            ksync_copy_text(old_owner, sizeof(old_owner), res[i].owner);
             counters.conflicts++;
             irq_restore(f);
             klog("[registry] conflict: %s wants %u:%x-%x held by %s reason=overlap",
@@ -111,9 +119,10 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
         irq_restore(f);
         return -ENOSPC;
     }
-    res[slot] = (struct resource){ type, start, end, owner, generation, state, share };
+    ksync_copy_text(res_owner[slot], OWNER_BYTES, owner);
+    res[slot] = (struct resource){ type, start, end, res_owner[slot], generation, state, share };
     idle_proven[slot] = false;
-    takeover_owner[slot] = 0;
+    takeover_owner[slot][0] = 0;
     if (slot == nres)
         nres++;
     if (takeover) counters.releases++;
@@ -122,7 +131,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
     if (state == RS_CLAIMED)
         counters.claims++;
     irq_restore(f);
-    if (retained_peer)
+    if (retained_peer[0])
         klog("[registry] stage=irq-member-admit irq=%u owner=%s retained=%s",start,owner,retained_peer);
     return (int)slot;
 }
@@ -151,7 +160,8 @@ int registry_claim_reserved(int h, gen_t generation, const char *owner)
         irq_restore(f);
         return -ENOSPC;
     }
-    res[h].owner = owner;
+    ksync_copy_text(res_owner[h], OWNER_BYTES, owner);
+    res[h].owner = res_owner[h];
     res[h].generation = next;
     res[h].state = RS_CLAIMED;
     inventory_generation++;
@@ -187,7 +197,7 @@ int registry_quarantine(int h, gen_t generation)
         counters.quarantines++;
         irq_quarantine_claim(h, generation);
     }
-    takeover_owner[h] = 0;
+    takeover_owner[h][0] = 0;
     takeover_revision[h]++;
     irq_restore(f);
     return 0;
@@ -214,7 +224,7 @@ int registry_offer_takeover(int h, gen_t generation, const char *successor,
     if (matches(h, generation) && res[h].state == RS_QUARANTINED &&
         takeover_revision[h] == revision) {
         e = idle ? 0 : -EFAULT;
-        if (idle) { takeover_owner[h] = successor; inventory_generation++; }
+        if (idle) { ksync_copy_text(takeover_owner[h], OWNER_BYTES, successor); inventory_generation++; }
     }
     irq_restore(f);
     return e;
@@ -297,12 +307,14 @@ unsigned registry_check_leaks(const char *owner)
     for (unsigned i = 0; i < nres; i++) {
         uint32_t f = irq_save();
         struct resource r = res[i];
-        bool leaked = same_owner(r.owner, owner) &&
+        char name[OWNER_BYTES];
+        ksync_copy_text(name, sizeof(name), r.owner);
+        bool leaked = same_owner(name, owner) &&
             (r.state == RS_CLAIMED || r.state == RS_ACTIVE || r.state == RS_QUIESCING);
         irq_restore(f);
         if (!leaked) continue;
         klog("[registry] leaked-claim owner=%s range=%u:%x-%x state=%d generation=%u",
-             r.owner, r.type, r.start, r.end, (int)r.state, r.generation);
+             name, r.type, r.start, r.end, (int)r.state, r.generation);
         leaks++;
     }
     return leaks;
@@ -690,7 +702,7 @@ __attribute__((no_stack_protector)) void registry_init(void)
  * a healthy worker continuation unmasks once afterwards (usb-contract.md). */
 struct irq_member {
     irq_chain_handler_t handler;
-    const char *owner;
+    char owner[OWNER_BYTES];            /* copy, KM10.7.1 rule 1 */
     int handle;
     gen_t generation;
     struct irq_budget budget;
@@ -771,7 +783,13 @@ static bool irq_claim_attached(int h, gen_t generation)
 
 static bool same_owner(const char *a, const char *b)
 {
-    return a && b && strncmp(a, b, strlen(a) + 1) == 0;
+    if (!a || !b) return false;
+    /* Both sides through the stored form, so a name longer than a copy
+     * compares equal to its own truncated copy. */
+    char x[OWNER_BYTES], y[OWNER_BYTES];
+    ksync_copy_text(x, sizeof(x), a);
+    ksync_copy_text(y, sizeof(y), b);
+    return strncmp(x, y, OWNER_BYTES) == 0;
 }
 
 static void chain_mask(unsigned irq)
@@ -819,7 +837,7 @@ static void chain_detach(unsigned irq, unsigned slot)
     /* IRQ removal only unpublishes. A later thread-context add initializes
      * the complete slot, including its strike history. */
     m->handler = 0;
-    m->owner = 0;
+    m->owner[0] = 0;
     c->stats.participants--;
     /* Reporting never changes the PIC transaction. On a full work ring the
      * retained names are retried by the next pass/continuation. */
@@ -1033,8 +1051,9 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         if (c->members[i].handler || c->detached[i][0])
             continue;
-        c->members[i] = (struct irq_member){ .handler=handler, .owner=owner,
+        c->members[i] = (struct irq_member){ .handler=handler,
             .handle=h, .generation=res[h].generation };
+        ksync_copy_text(c->members[i].owner, OWNER_BYTES, owner);
         c->stats.participants++;
         irq_set_handler(irq, chain_irq);
         if (!c->stats.deferred && c->stats.participants == 1) {
@@ -1079,6 +1098,20 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
      * caller that saw a refused removal can recover on this answer: nothing
      * can call its handler again. */
     return -ENOENT;
+}
+
+/* KM10.7: members whose handler lies in [lo, hi). Owners are copies. */
+unsigned irq_chain_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    if (!chains) return 0;
+    uint32_t f = irq_save();
+    for (unsigned irq = 0; irq < 16; irq++)
+        for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
+            n += chains[irq].members[i].handler &&
+                 ksync_addr_in((uintptr_t)chains[irq].members[i].handler, lo, hi);
+    irq_restore(f);
+    return n;
 }
 
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)

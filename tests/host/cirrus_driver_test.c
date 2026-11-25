@@ -77,8 +77,15 @@ static unsigned live_claims(void)
     return n;
 }
 
+static unsigned reserves,released;static uint32_t released_bytes;
 void *vmm_reserve_mmio(uint32_t n)
-{if(n==CIR_VRAM)return hw.vram;if(n==0x1000 || n==0x4000)return hw.regs;if(n==0x10000)return hw.vga;return NULL;}
+{reserves++;if(n==CIR_VRAM)return hw.vram;if(n==0x1000 || n==0x4000)return hw.regs;if(n==0x10000)return hw.vga;return NULL;}
+void vmm_release_mmio(void *w,uint32_t n)
+{
+    CHECK(!aliases);   /* every alias was revoked by the stop first */
+    CHECK((w==hw.vram && n==CIR_VRAM) || (w==hw.regs && (n==0x1000 || n==0x4000)) || (w==hw.vga && n==0x10000));
+    released++;released_bytes+=n;
+}
 void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
     CHECK(cap==bytes);
@@ -141,9 +148,70 @@ static void setup(unsigned bpp,unsigned width,unsigned height)
     pci[0]=(struct pci_func){.vendor=0x1013,.device=(uint16_t)device,.dev=1,.class_code=3,.command=3,.bar={CIR_FB|8,CIR_REG}};
     g_boot.display.vram_bytes=CIR_VRAM;volume.mounted=true;disk.volumes[2]=&volume;
 }
+/* fx-kmod K1 (fx-xddxinteg round 4): cirrus is a manifest stub until CIRRUS.CKM (the DDX
+ * driver, its port and module.c) is loaded. The loader is faked: the manifest carries
+ * module.c's thirteen ids in matches[] order with the Laguna framebuffer BAR per device,
+ * and a nominated stub is committed to the real provider as fbdev's marker worker does
+ * after kmod_bind (kmod_display_test.c covers the worker itself). */
+#include <ciuki/kmod.h>
+static const struct { uint16_t device; uint8_t bar; } module_ids[]={
+    {0x0038,0},{0x0040,0},{0x004c,0},{0x00a0,0},{0x00a4,0},{0x00a8,0},{0x00ac,0},
+    {0x00b8,0},{0x00bc,0},{0x00d0,1},{0x00d4,1},{0x00d5,1},{0x00d6,0}};
+#define MODULE_IDS (sizeof(module_ids)/sizeof(module_ids[0]))
+static struct {
+    struct kmod_manifest_header header;
+    struct kmod_manifest_module module;
+    struct kmod_manifest_provider provider;
+    struct kmod_manifest_device devices[MODULE_IDS];
+} cirrus_mf;
+static struct kmod_manifest cirrus_view;
+const struct kmod_manifest *kmod_manifest(void)
+{
+    if(!cirrus_view.header){
+        cirrus_mf.header=(struct kmod_manifest_header){.magic=KMOD_MANIFEST_MAGIC,.version=KMOD_MANIFEST_VERSION,
+            .module_count=1,.provider_count=1,.device_count=MODULE_IDS};
+        strcpy(cirrus_mf.provider.id,"cirrus");strcpy(cirrus_mf.provider.name,"Cirrus Logic GD54xx (X.Org DDX)");
+        strcpy(cirrus_mf.provider.attempt_files[0],"accel.cfg");cirrus_mf.provider.class_id=CKM_DISPLAY;
+        for(unsigned i=0;i<MODULE_IDS;i++)
+            cirrus_mf.devices[i]=(struct kmod_manifest_device){.kind=CKM_META_PCI,.vendor=0x1013,
+                .device=module_ids[i].device,.class_code=3,.class_mask=255,.subvendor=CKM_ANY16,.subdevice=CKM_ANY16,
+                .framebuffer_bar=module_ids[i].bar?CKM_FB_BAR(module_ids[i].bar):CKM_FB_BAR_PROVIDER};
+        cirrus_view=(struct kmod_manifest){.header=&cirrus_mf.header,.modules=&cirrus_mf.module,
+            .providers=&cirrus_mf.provider,.devices=cirrus_mf.devices};
+    }
+    return &cirrus_view;
+}
+bool kmod_enter(struct kmod_binding b){return b.generation==3;}
+void kmod_leave(struct kmod_binding b){CHECK(b.generation==3);}
+static const struct display_driver *bind_cirrus(const struct fb_device *f)
+{
+    const struct display_driver *d=display_driver_bind(f);
+    if(d && display_driver_is_stub(d)){
+        CHECK(!strcmp(d->id,"cirrus") && !d->probe && !d->start); /* nominated from declarative data alone */
+        CHECK(!display_driver_commit(d,&cirrus_driver,(struct display_binding_ref){1,3}));
+        d=display_driver_bind(f);
+    }
+    return d;
+}
+/* The manifest's records are the driver's: ids in matches[] order and the
+ * framebuffer BAR its framebuffer_bar_for answers (upstream lg_driver.c:
+ * the GD5465 keeps the frame buffer in BAR 0, the other Lagunas in BAR 1). */
+static void declarations(void)
+{
+    CHECK(cirrus_driver.match_count==MODULE_IDS);
+    for(unsigned i=0;i<MODULE_IDS;i++){
+        const struct display_match *m=&cirrus_driver.matches[i];
+        CHECK(m->vendor==0x1013 && m->device==module_ids[i].device && m->class_code==3 && m->class_mask==255);
+        struct pci_func p={.vendor=0x1013,.device=module_ids[i].device,.class_code=3};
+        CHECK(cirrus_driver.framebuffer_bar_for(&p)==module_ids[i].bar);
+    }
+    CHECK(!strcmp(cirrus_driver.id,"cirrus") && !strcmp(cirrus_driver.name,"Cirrus Logic GD54xx (X.Org DDX)") &&
+          !cirrus_driver.framebuffer_bar && !strcmp(cirrus_driver.attempt_files[0],"accel.cfg") &&
+          !cirrus_driver.attempt_3d_mask);
+}
 static const struct accel_ops *activate(void)
 {
-    CHECK(cirrus_driver.eligible(&fb));CHECK(display_driver_bind(&fb)==&cirrus_driver);
+    CHECK(cirrus_driver.eligible(&fb));CHECK(bind_cirrus(&fb)==&cirrus_driver);
     CHECK(!cirrus_driver.attempt_begin(&disk));CHECK(marker_durable);
     return cirrus_driver.start(&fb,&disk);
 }
@@ -156,6 +224,31 @@ int main(int argc,char **argv)
         CHECK(cirrus_driver.probe(&pci[0]));struct pci_func p=pci[0];p.device=0xb0;CHECK(!cirrus_driver.probe(&p));
         p=pci[0];p.command=0;CHECK(!cirrus_driver.probe(&p));
         functions=2;pci[1]=pci[0];CHECK(!cirrus_driver.eligible(&fb));CHECK(!aliases);free(hw.vram);
+    }else if(!strcmp(scenario,"stub_bar")){
+        /* The stub nominates from the manifest alone, with the per-device
+         * framebuffer BAR: a Laguna GD5464 decodes its frame in BAR 1. */
+        declarations();
+        pci[0]=(struct pci_func){.vendor=0x1013,.device=0xd4,.dev=1,.class_code=3,.command=3,.bar={CIR_REG,CIR_FB|8}};
+        const struct display_driver *d=display_driver_bind(&fb);
+        CHECK(d && display_driver_is_stub(d) && d->match_count==MODULE_IDS);
+        pci[0].bar[0]=CIR_FB|8;pci[0].bar[1]=CIR_REG;   /* the frame in the wrong BAR: no stub owns it */
+        CHECK(!display_driver_bind(&fb));
+        pci[0].bar[0]=CIR_REG;pci[0].bar[1]=CIR_FB|8;
+        CHECK(bind_cirrus(&fb)==&cirrus_driver && !display_driver_is_stub(&cirrus_driver));
+        CHECK(!hw.reads && !hw.writes && !aliases && !live_claims());free(hw.vram);
+    }else if(!strcmp(scenario,"module_exit")){
+        /* CIRRUS.CKM's exit gives the three windows of this load back, once,
+         * and only after the stop settled; the next load reserves again. */
+        const struct accel_ops *ops=activate();CHECK(ops && reserves==3 && aliases==3);
+        cirrus_module_exit();CHECK(!released);                 /* a live binding: nothing released */
+        cirrus_driver.record();CHECK(!cirrus_driver.attempt_end(&disk));
+        CHECK(!ops->stop(ops->ctx) && !aliases && !live_claims());
+        cirrus_module_exit();CHECK(released==3 && released_bytes==CIR_VRAM+0x1000+0x10000);
+        cirrus_module_exit();CHECK(released==3);               /* nothing left to give back */
+        CHECK(!cirrus_driver.attempt_begin(&disk));ops=cirrus_driver.start(&fb,&disk);
+        CHECK(ops && reserves==6 && aliases==3);
+        CHECK(!cirrus_driver.attempt_end(&disk) && !ops->stop(ops->ctx) && !aliases && !live_claims());
+        free(hw.vram);
     }else if(!strcmp(scenario,"previous_attempt")){
         marker_durable=3;CHECK(cirrus_driver.attempt_begin(&disk)<0);CHECK(!aliases);free(hw.vram);
     }else if(!strcmp(scenario,"claim_tail") || !strcmp(scenario,"map_regs") || !strcmp(scenario,"refused_frame")){
@@ -187,7 +280,10 @@ int main(int argc,char **argv)
                 struct accel_cursor cursor={0};CHECK(ops->cursor_set(ops->ctx,&cursor)==-ETIMEDOUT);
             }else CHECK(ops->sync(ops->ctx)<0);
             CHECK(!ops->cpu_ready(ops->ctx));
-            CHECK(ops->stop(ops->ctx)<0);CHECK(cirrus_driver.fallback()==ops);CHECK(aliases==3 && live_claims()==5);
+            /* KM10.4 step 3: a failed stop is settled, never transient (-EBUSY,
+             * -EAGAIN, -EINTR would promise a running, usable engine). */
+            int stopped=ops->stop(ops->ctx);CHECK(stopped<0 && stopped!=-EBUSY && stopped!=-EAGAIN && stopped!=-EINTR);
+            CHECK(cirrus_driver.fallback()==ops);CHECK(aliases==3 && live_claims()==5);
             /* The rejecting guard intentionally retains the faulted owner for
              * this boot. The lead reruns leak checking for healthy scenarios. */
             return 0;

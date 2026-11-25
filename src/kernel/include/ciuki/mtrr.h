@@ -4,6 +4,7 @@
 #define CIUKI_MTRR_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 /* Once, before the first LFB mapping; further calls reuse the boot decision.
  * False means keep UC. Does not change PAT or any valid BIOS range. */
@@ -32,6 +33,6 @@ bool mtrr_range_uniform(uint32_t base, uint32_t size);
  * pages: callers fall back to UC-, PCD alone, as Linux without PAT). Thread
  * context, UP; interrupts are off while it programs. */
 bool mtrr_pat_write_combining(void);
-void framebuffer_write_drain(void);
+CKM_EXPORT void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

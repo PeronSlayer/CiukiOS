@@ -159,6 +159,7 @@ them. Physical session placeholders receive the same treatment. See
 | 87 `BOOT` | `/` | Boot interfaces | `folder.boot` / Interfacce di avvio | SEALED | `/BOOT.CFG`, `/CIUKILDR` | - / - | -; - | data |
 | 88 `RECYCLE` | `/RECYCLER` | Recycle Bin | `folder.recycle` / Cestino | RECYCLERS | `/RECYCLED` | - / - | -; - | data |
 | 89 `PUBLIC` | `/<unmanaged-root>` | Unmanaged data | `folder.public` / Dati non gestiti | PUBLIC | - | - / - | -; - | data |
+| 90 `MODULES` | `Y/Modules` | Modules | `folder.modules` / Moduli | SEALED | `/System/Modules` | - / - | -; - | machine |
 
 Template lookup substitutes Y/Profiles/Default for P under authorization;
 SYSTEM has no personal profile. HOME is personal Documents; USERPROFILE and

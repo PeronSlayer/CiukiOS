@@ -23,7 +23,7 @@ class CirrusDriver(unittest.TestCase):
                  '-Wno-unused-parameter',*SAN,'-DCIRRUS_HOST','-I',ROOT/'src/kernel/include','-I',DDX/'ciuki',
                  ROOT/'tests/host/cirrus_driver_test.c',video/'cirrus/driver.c',video/'cirrus/ddx.c',video/'registry.c',
                  ROOT/'tests/host/display_driver_stubs.c',*objects,'-o',binary])
-            for scenario in ('identity','activation16','activation24','boot24','previous_attempt','claim_tail','map_regs',
+            for scenario in ('identity','stub_bar','module_exit','activation16','activation24','boot24','previous_attempt','claim_tail','map_regs',
                              'refused_frame','mode_provider','mode_cache','hang','laguna_cursor_hang'):
                 with self.subTest(scenario=scenario):run([binary,scenario],timeout=30)
     def test_target_glue(self):

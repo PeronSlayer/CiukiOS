@@ -3,6 +3,7 @@
  * use stb_vorbis. No exported decoder namespace is shared. */
 #ifndef CIUKI_SF3_DECODE_H
 #define CIUKI_SF3_DECODE_H
+#include <alloca.h> /* stb_vorbis temp_alloc, as apps/music/vorbis.c */
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
 #define stb_vorbis_get_info ciuki_sf3_stb_vorbis_get_info

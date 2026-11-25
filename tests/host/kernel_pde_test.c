@@ -214,14 +214,15 @@ static void tlb_boot(bool pse, bool pge, uint32_t ro_start, uint32_t ro_end)
     vmm_init();
     CHECK(host_cr3 == vmm_kernel_pd());
 }
+/* fx-kmod KM6: blocks 4 and 5 are the module band [16, 24 MiB), 4 KiB leaves. */
 static bool small_block(unsigned b, bool ro_block1)
-{ (void)ro_block1; return b < 4 || b == 6 || b == 8 || b == 25 || b >= 127; }
+{ (void)ro_block1; return b < 7 || b == 8 || b == 25 || b >= 127; }
 static void tlb_tests(void)
 {
     /* PSE and PGE, block 1 wholly read-only image (the layout that allows it). */
     tlb_boot(true, true, KERNEL_VBASE + MIB(4), KERNEL_VBASE + MIB(8));
     struct vmm_tlb t; vmm_tlb_state(&t);
-    CHECK(t.pse && t.pge && t.large == 120 && t.large_ro == 0 && t.tables == 255 - 120);
+    CHECK(t.pse && t.pge && t.large == 118 && t.large_ro == 0 && t.tables == 255 - 118);
     CHECK(cr4_at_load == CR4_PSE && host_cr4 == (CR4_PSE | CR4_PGE));    /* PSE before CR3, PGE after */
     for (unsigned b = 0; b < 255; b++) {
         uint32_t pde = kpd[768 + b];
@@ -301,7 +302,7 @@ static void tlb_tests(void)
      * read-only and writable bytes and stays 4 KiB, read-only text pages. */
     tlb_boot(true, true, KERNEL_VBASE + MIB(1), KERNEL_VBASE + 0x549000u);
     vmm_tlb_state(&t);
-    CHECK(t.large == 120 && t.large_ro == 0 && !(kpd[769] & PTE_PS));
+    CHECK(t.large == 118 && t.large_ro == 0 && !(kpd[769] & PTE_PS));
     CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(5)) == (MIB(5) | PTE_P | PTE_G));
     CHECK(vmm_kernel_pte(KERNEL_VBASE + 0x549000u) == (0x549000u | PTE_P | PTE_W | PTE_G));
 
@@ -314,7 +315,7 @@ static void tlb_tests(void)
     /* PSE without PGE (an i586 part): 4 MiB pages, nothing global. */
     tlb_boot(true, false, 0, 0);
     vmm_tlb_state(&t);
-    CHECK(t.pse && !t.pge && t.large == 120 && host_cr4 == CR4_PSE && cr4_at_load == CR4_PSE);
+    CHECK(t.pse && !t.pge && t.large == 118 && host_cr4 == CR4_PSE && cr4_at_load == CR4_PSE);
     CHECK(kpd[778] == ((10u << 22) | PTE_P | PTE_W | PTE_A | PTE_D | PTE_PS));
     CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(2)) == (MIB(2) | PTE_P | PTE_W));
 
@@ -407,10 +408,30 @@ static void cache_tests(void)
     CHECK(!vmm_direct_caching(MIB(41), 3, 0));
     as_destroy(&a); as_destroy(&b); as_destroy(&c);
     /* A read-only 4 MiB image page is never split (above 16 MiB: since
-     * fx-audioroute the first 16 MiB is never mapped with 4 MiB pages). */
-    tlb_boot(true, true, KERNEL_VBASE + MIB(20), KERNEL_VBASE + MIB(24));
-    CHECK((kpd[773] & (PTE_PS | PTE_W)) == PTE_PS && vmm_direct_caching(MIB(21), 1, PTE_PWT) == -EINVAL &&
-          (kpd[773] & PTE_PS));
+     * fx-audioroute the first 16 MiB is never mapped with 4 MiB pages; since
+     * fx-kmod neither is the module band, 16-24 MiB). */
+    tlb_boot(true, true, KERNEL_VBASE + MIB(28), KERNEL_VBASE + MIB(32));
+    CHECK((kpd[775] & (PTE_PS | PTE_W)) == PTE_PS && vmm_direct_caching(MIB(29), 1, PTE_PWT) == -EINVAL &&
+          (kpd[775] & PTE_PS));
+    /* fx-kmod KM6: the band is 4 KiB writable leaves even where a 4 MiB page
+     * would be allowed; vmm_kernel_protect flips W per leaf and back. */
+    tlb_boot(true, true, KERNEL_VBASE + MIB(1), KERNEL_VBASE + 0x549000u);
+    CHECK(!(kpd[772] & PTE_PS) && !(kpd[773] & PTE_PS) && (kpd[774] & PTE_PS) == 0 && (kpd[775] & PTE_PS));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(16)) == (MIB(16) | PTE_P | PTE_W | PTE_G));
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(24) - PAGE_SIZE) == ((MIB(24) - PAGE_SIZE) | PTE_P | PTE_W | PTE_G));
+    CHECK(!vmm_kernel_page_readonly(MIB(17)));
+    vmm_kernel_protect((void *)(uintptr_t)(KERNEL_VBASE + MIB(17)), 3, false);
+    for (unsigned k = 0; k < 3; k++)
+        CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(17) + k * PAGE_SIZE) == ((MIB(17) + k * PAGE_SIZE) | PTE_P | PTE_G));
+    CHECK(vmm_kernel_page_readonly(MIB(17)) && !vmm_kernel_page_readonly(MIB(17) + 3 * PAGE_SIZE));
+    vmm_kernel_protect((void *)(uintptr_t)(KERNEL_VBASE + MIB(17)), 3, true);
+    CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(17)) == (MIB(17) | PTE_P | PTE_W | PTE_G) && !vmm_kernel_page_readonly(MIB(17)));
+    expected_panic = true;
+    if (!setjmp(panic_return)) { vmm_kernel_protect((void *)(uintptr_t)(KERNEL_VBASE + MIB(40)), 1, false); CHECK(false); }
+    CHECK(strstr(panic_message, "outside the module band") != 0);
+    if (!setjmp(panic_return)) { vmm_kernel_protect((void *)(uintptr_t)(KERNEL_VBASE + MIB(24) - PAGE_SIZE), 2, false); CHECK(false); }
+    CHECK(strstr(panic_message, "outside the module band") != 0);
+    expected_panic = false;
     g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
 }
 /* fx-r300 round 8 (lead decision D24): vmm_ioremap/vmm_iounmap, Linux

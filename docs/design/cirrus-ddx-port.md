@@ -136,6 +136,29 @@ unsafe mappings and quarantined ownership rather than claiming idle. The
 adapter preserves the existing durable acceleration-attempt marker and
 the activation pixel probe.
 
+## Loadable module CIRRUS.CKM (fx-xddxinteg round 4, 2026-11-25)
+
+The DDX is fx-kmod's first loadable module (`docs/design/kernel-modules.md`
+KM1 and section 11). `CIRRUS.CKM` links `driver.c`, `ddx.c`, `module.c` and
+the combined port object of `build.py`; none of them is in `VMM.ELF`.
+
+- `module.c` declares the provider exactly as `driver.c`: id `cirrus`, name
+  `Cirrus Logic GD54xx (X.Org DDX)`, attempt leaf `accel.cfg`, provider BAR 0,
+  no 3D mask, and the thirteen IDs of `matches[]` in order. The Laguna
+  GD5462 (0x00d0), GD5464 (0x00d4) and GD5464BD (0x00d5) records name
+  framebuffer BAR 1 (`CKM_PCI_ID_BAR`), as `frame_bar` and upstream
+  `lg_driver.c` 492-499 do; the GD5465 (0x00d6) keeps BAR 0. The registry's
+  stub nominates a Laguna board from that record before the load, and the
+  class verify proves `framebuffer_bar_for` agrees after it.
+- The three kernel MMIO windows are reserved once per load (with the
+  capacity each was reserved with) and reused across starts and mode
+  transactions. The module's `exit`, `cirrus_module_exit`, gives them back
+  with `vmm_release_mmio` once every alias is revoked, so unloading and
+  reloading the module does not grow the MMIO region.
+- `stop` never returns a transient result: an engine fault or a failed
+  LeaveVT is settled (`-EIO`, `-ETIMEDOUT`), which the display hand-back
+  treats as the point of no return.
+
 The official release archive was unavailable during sandbox implementation.
 All 28 imported release-tag files match their recorded Git blob ids, and
 the shared server additions match the cached official 1.7.7 archive.

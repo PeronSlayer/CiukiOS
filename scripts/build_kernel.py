@@ -215,6 +215,175 @@ RADEON_KMS_LARGE_STATICS = {"pciidlist"}
 BOOT_STATICS_LIMIT = 16 * 1024
 
 
+# fx-nv30 round 7: the NV30-NV4x/G7x whole module (Linux v6.1.100 nouveau,
+# src/kernel/drivers/video/nv2d/nouveau61, docs/design/f7-family-nvidia-nv30.md
+# section 19) behind one switch, as RADEON_KMS_LINK. stage_nouveau61 always
+# compiles it, combines it against the shared layer library and dry-runs the
+# link (imports, duplicate definitions, large statics, no FPU/SIMD). With the
+# switch on, VMM.ELF gets the module and nv2d's platform glue
+# (nouveau61_platform.c): adapter.c's weak nv2d_nv61_probe and (round 8)
+# nv2d_nv61_backend then resolve; since round 10 (design 22.1) nv2d's 2D
+# start of an NV30+ board binds the module once per mode (after the
+# desktop's first frame, under an Automatic Skip Driver session marker),
+# it stays bound until the 2D owner's stop (mode change, DOS hand-off), and
+# GL clients open and close files on it behind the layer's adapter
+# (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
+# 20.4-20.5). Off until the lead's QEMU boot smoke and the owner's hardware
+# evidence of the bind.
+NOUVEAU61_LINK = False
+# fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
+# credits come with the link switch"): what the image credits and ships
+# because of NOUVEAU61_LINK, and nothing of it while the switch is off.
+# NOUVEAU61_CREDITS are the About rows (group 0, System: docs/credits.md with
+# Status "image" and apps/desktop/credits.inc, same order and text);
+# NOUVEAU61_NOTICES the module tree's notices in /system/licenses
+# (scripts/build_image.py desktop_license_payloads, the Radeon-KMS/VMWGFX
+# form; third_party/linux-nouveau-6.1.100 has no syscall-note file: its one
+# UAPI header, include/uapi/drm/nouveau_drm.h, carries an MIT notice).
+# tests/host/test_nv30_port.py check_link_records fails when the switch and
+# these records disagree, so flipping it without the rows (and the About
+# goldens re-pinned) is caught.
+NOUVEAU61_CREDITS = (
+    ("Linux nouveau DRM module (GeForce FX-7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+)
+NOUVEAU61_NOTICES = {
+    "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
+    "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
+    "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
+    "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+}
+# The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
+# engine, fbdev's presenter, the registry, the MMIO windows and their
+# write-combining aliases, render3d and the DRM framework's close, the
+# layer's kernel side outside its library: linuxdrm/adapter.c and kernel.c,
+# klog) besides the layer library's seam and the kernel libc.
+NOUVEAU61_OWNER_KERNEL_IMPORTS = {
+    "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
+    "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
+    "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
+    "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
+    "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
+    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
+    "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
+    "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
+    "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio",
+    # fx-nv30 round 10 (design 22.1): the bind once per mode after the
+    # desktop's first frame (the shared worker render3d_probe_worker.h: a
+    # kernel task, its wait and fbdev's mode pin) under the Automatic Skip
+    # Driver session marker (attempt.c, a bounded background VFS request).
+    "display_attempt_session", "fbdev_get", "fbdev_render3d_prepare", "fbdev_render3d_prepared",
+    "fs_request_enter", "fs_request_leave", "g_current", "kwait_init", "kwait_wait_until", "kwait_wake_all",
+    "task_create_kernel", "task_reap", "task_sleep_ms", "task_start", "task_yield"}
+# Upstream data the module keeps in .data/.bss at or above the boot-statics
+# limit (tests/host/test_kernel_boot_statics.py): none so far.
+NOUVEAU61_LARGE_STATICS = set()
+
+
+def stage_nouveau61(obj_dir: Path, library=None, kernel_objects=None, jobs: int = 1) -> dict:
+    """fx-nv30 round 7: the staged kernel object of the NV30-NV4x/G7x whole
+    module. The module's units (nv2d/nouveau61/build.py: nvkm, nvif, the
+    nouveau DRM units with the listed changes, the glue) are compiled with
+    the kernel CFLAGS and the recipe's flags, combined by
+    scripts/linuxdrm_combine.py combine_module against the shared layer's
+    library (only nv61_* stays global), and linked with nv2d's platform glue
+    (nouveau61_platform.c) into one relocatable object. With
+    library=(path, renamed names) and the kernel's other objects (main()),
+    its imports are checked against them and it may define nothing they
+    define; without (tests/host/test_nv30_port.py) the layer is compiled
+    here and linked in. jobs > 1 compiles the module's units in parallel
+    (the host test; the kernel build keeps one compiler at a time)."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    layer = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
+    recipe = runpy.run_path(str(SRC / "drivers/video/nv2d/nouveau61/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lobjs = []
+    if library is None:
+        for c in layer["sources"]():
+            o = obj_dir / ("ldrm_" + layer["unit_name"](c) + ".o")
+            sh(["clang", *CFLAGS, *layer["flags"](c), *layer["includes"](), "-c", c, "-o", o])
+            lobjs.append(o)
+        lib = obj_dir / "linuxdrm.o"
+        combine["combine_library"](lambda cmd: sh(cmd), lobjs, lib, layer["SEAM"])
+        names = combine["library_symbols"](lib)
+    else:
+        lib, names = library
+        names = list(names)
+    objects = [obj_dir / ("nouveau61_" + recipe["unit_name"](c) + ".o") for c in recipe["sources"]()]
+    commands = [["clang", *CFLAGS, *recipe["flags"](c), *recipe["includes"](), "-c", c, "-o", o]
+                for c, o in zip(recipe["sources"](), objects)]
+    if jobs > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(sh, commands))
+    else:
+        for cmd in commands:
+            sh(cmd)
+    module = recipe["combine"](lambda cmd: sh(cmd), objects, obj_dir / "nouveau61.o", names)
+    # nv2d's platform glue, an ordinary kernel file (a source list of the
+    # build graph: tests/host/test_display_driver_model.py reads it here).
+    owner_sources = [SRC / "drivers/video/nv2d" / name for name in ("nouveau61_platform.c",)]
+    owner = obj_dir / "nv2d_nouveau61_platform.o"
+    sh(["clang", *CFLAGS, "-I", SRC / "include", "-c", *owner_sources, "-o", owner])
+    staged = obj_dir / "nouveau61_staged.o"
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, *([lib] if library is None else []), module, owner])
+    namespaced = {combine["NAMESPACE"] + n for n in names}
+    undefined = {line.split()[-1] for line in nm(staged, "-u")}
+    leftover = undefined - KERNEL_LIBC - NOUVEAU61_OWNER_KERNEL_IMPORTS - namespaced
+    leftover -= {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
+    if leftover:
+        raise SystemExit(f"nouveau61 staged object: undefined {sorted(leftover)}")
+    exported = sorted(line.split()[-1] for line in nm(staged, "-g", "--defined-only"))
+    if library is not None:
+        foreign = [n for n in exported if not n.startswith(("nv61_", "nv2d_nv61_"))]
+        if foreign:
+            raise SystemExit(f"nouveau61 staged object: exports beyond nv61_*/nv2d_nv61_* {foreign[:12]}")
+    if kernel_objects is not None:
+        defined, strong = set(), set()
+        for o in kernel_objects:
+            for line in nm(o, "-g", "--defined-only"):
+                f = line.split()
+                defined.add(f[-1])
+                if len(f) == 3 and f[1] not in "wWvV":
+                    strong.add(f[-1])
+        missing = sorted(undefined - defined - KERNEL_LIBC)
+        if missing:
+            raise SystemExit(f"nouveau61 staged object: not defined by the kernel objects {missing[:12]}")
+        clash = sorted({line.split()[-1] for line in nm(staged, "-g", "--defined-only")
+                        if line.split()[1] not in "wWvV"} & strong)
+        if clash:
+            raise SystemExit(f"nouveau61 staged object: defined twice with the kernel objects {clash[:12]}")
+    large = []
+    for line in subprocess.check_output(["llvm-nm", "-S", "--defined-only", str(staged)], text=True).splitlines():
+        f = line.split()
+        if len(f) == 4 and f[2] in "bBdD" and int(f[1], 16) >= BOOT_STATICS_LIMIT:
+            large.append((f[3], int(f[1], 16)))
+    unexpected = sorted(n for n, _ in large if n not in NOUVEAU61_LARGE_STATICS and
+                        n[len(combine["NAMESPACE"]):] not in NOUVEAU61_LARGE_STATICS)
+    if library is not None and unexpected:
+        raise SystemExit(f"nouveau61 staged object: static objects of {BOOT_STATICS_LIMIT} bytes or more {unexpected}")
+    sizes = subprocess.check_output(["llvm-size", str(staged)], text=True).splitlines()[-1].split()[:3]
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(staged)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("nouveau61 staged object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    print(f"[build-kernel] staged {staged.relative_to(ROOT) if staged.is_relative_to(ROOT) else staged}: "
+          f"{'layer ' + str(len(lobjs)) + ' units + ' if library is None else 'against the shared layer library, '}"
+          f"nouveau61 {len(objects)} units + nv2d platform glue, no FPU/SIMD, text/data/bss {'/'.join(sizes)}, "
+          f"large statics {sorted(large)}, "
+          f"{'linked into VMM.ELF' if NOUVEAU61_LINK else 'not linked into VMM.ELF (NOUVEAU61_LINK)'}")
+    return {"layer_objects": lobjs, "library": names, "objects": objects, "module": module, "owner": owner,
+            "staged": staged, "undefined": undefined, "exported": exported, "sizes": [int(x) for x in sizes],
+            "large": large, "unexpected_large": unexpected}
+
+
 def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
     """fx-r300 rounds 4-5: the staged kernel object of the R300/R4xx whole
     module (docs/design/f7-family-radeon-r300.md sections 12.7 and 13.7).
@@ -339,6 +508,121 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
             "staged": staged, "exported": exported, "sizes": [int(x) for x in sizes], "large": large}
 
 
+# fx-kmod K1 (docs/design/kernel-modules.md KM14): loadable kernel driver modules.
+# Each module is an ld -r link of its family's objects, checked and packaged by
+# scripts/kmod_build.py into build/f0/modules/<NAME>.CKM (and <NAME>.dbg), and
+# described by the manifest compiled into VMM.ELF (.kmod_manifest, KM7). The
+# module sources are NOT compiled into the kernel: the kernel loop skips them.
+# drivers/video/cirrus/module.c is the descriptor (CKM_MODULE, CKM_PROVIDER,
+# CKM_PCI_IDS) of the display lane.
+# fx-xddxinteg round 4 (KM1: "the 2D driver, DDX port, ... one module per
+# family"): a module's "recipes" are DDX port recipes (drivers/video/<family>/
+# build.py, the xddx combine) whose combined object joins the module instead
+# of VMM.ELF; CIRRUS.CKM is the X.Org Cirrus DDX: its port object, its glue
+# ddx.c, the provider driver.c and the descriptor module.c.
+MODULES = [
+    {"name": "CIRRUS.CKM", "class": "display",
+     "sources": ["drivers/video/cirrus/driver.c", "drivers/video/cirrus/ddx.c", "drivers/video/cirrus/module.c"],
+     "recipes": ["drivers/video/cirrus/build.py"]},
+]
+MODULE_SOURCES = {rel for module in MODULES for rel in module["sources"]}
+MODULE_RECIPES = {rel for module in MODULES for rel in module.get("recipes", ())}
+
+
+def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None) -> Path:
+    """A module's DDX port recipe, exactly as the kernel loop builds a built-in
+    family's port (kernel CFLAGS, the recipe's flags at the kernel frame limit,
+    its includes, then its combine keeping only <family>_port_*), into
+    obj_dir/<family>_ddxport.o."""
+    run_cmd = run_cmd or run
+    recipe = runpy.run_path(str(SRC / recipe_path))
+    family = Path(recipe_path).parent.name
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    port_objs = []
+    for c in recipe["sources"]():
+        o = obj_dir / (family + "ddx_" + c.stem + ".o")
+        run_cmd(["clang", *CFLAGS, *recipe["flags"](KERNEL_FRAME_LIMIT), *recipe["includes"](), "-c", str(c), "-o", str(o)])
+        port_objs.append(o)
+    return recipe["combine"](run_cmd, port_objs, obj_dir / (family + "_ddxport.o"))
+
+
+def kernel_weak_undefined(objects) -> set[str]:
+    """Weak undefined symbols of the kernel's objects (KM14 step 4: none may name a module symbol)."""
+    weak = set()
+    for o in objects:
+        for line in subprocess.check_output(["llvm-nm", "-u", str(o)], text=True).splitlines():
+            f = line.split()
+            if len(f) == 2 and f[0] in ("w", "v"):
+                weak.add(f[1])
+    return weak
+
+
+def kernel_defined_symbols(objects, chunk: int = 200) -> set[str]:
+    """Global symbols the kernel's objects define (llvm-nm, in chunks)."""
+    names = set()
+    objects = [str(o) for o in objects]
+    for i in range(0, len(objects), chunk):
+        out = subprocess.check_output(["llvm-nm", "--defined-only", "-g", *objects[i:i + chunk]], text=True)
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) == 3:
+                names.add(f[2])
+    return names
+
+
+def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: Path | None = None,
+                  modules: list[dict] | None = None) -> dict:
+    """KM14 steps 2-5: generate the exports, schemas and type-graph versions,
+    compile and link each module, check it, write the manifest and the three
+    generated units. Returns the generated C files and the module records."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import kmod_build  # noqa: PLC0415
+    import kmod_exports  # noqa: PLC0415
+    gen, mods = out / "kmod-generated", out / "modules"
+    mods.mkdir(parents=True, exist_ok=True)
+    scan_work = work or (out / "kmod-scan")
+    res = kmod_exports.generate(gen, mods / "exports.tsv", CFLAGS, ["-I", str(SRC / "include")], KERNEL_LIBC, work=scan_work)
+    for leftover in sorted(scan_work.glob("*")):
+        leftover.unlink()
+    scan_work.rmdir()
+    exports = kmod_build.read_exports_tsv(mods / "exports.tsv")
+    ev, lv = res["exports_version"], res["layout_version"]
+    lwip = runpy.run_path(str(SRC / "net/lwip/build.py"))
+    includes = lwip["includes"](lwip["source"]())
+    defines = [f'-DCIUKI_BUILD_ID="{ident["id"]}"', f'-DCIUKI_BUILD_HEX8="{ident["hex"]}"',
+               f'-DCIUKI_VERSION="{ident["version"]}"', f'-DCIUKI_VERSION_FULL="{ident["full"]}"',
+               f'-DCIUKI_BUILD_EPOCH={ident["epoch"]}LL', f'-DCIUKI_BUILD_NUMBER={ident["number"]}',
+               f'-DCIUKI_BUILD_DIRTY={ident["dirty"]}']
+    built = []
+    for spec in (modules if modules is not None else MODULES):      # fixed order: reproducible bytes
+        mobj = obj / "kmod" / spec["name"].split(".")[0]
+        mobj.mkdir(parents=True, exist_ok=True)
+        objects = []
+        for rel in spec["sources"]:
+            c = SRC / rel
+            o = mobj / (c.parent.name + "_" + c.stem + ".o")
+            run(["clang", *CFLAGS, *includes, "-I", str(SRC / "net/lwip/libc"), *frame_flags(c), *defines,
+                 "-I", str(SRC / "include"), "-I", str(gen), "-c", str(c), "-o", str(o)])
+            objects.append(o)
+        for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
+            objects.append(module_port_object(recipe_path, mobj))
+        built.append(kmod_build.link_module(spec["name"], spec["class"], objects, mods, exports, ev, lv,
+                                            audit=audit_disassembly))
+    kmod_build.check_cross_module(built)
+    if kernel_objects is not None:
+        kmod_build.check_weak_references(kernel_weak_undefined(kernel_objects), built)
+    band = kmod_build.band_guard(built)
+    blob = kmod_build.pack_manifest(built, ev, lv)
+    (mods / "manifest.bin").write_bytes(blob)
+    (gen / "kmod_manifest.c").write_text(kmod_build.render_manifest_c(blob, f"{len(built)} module(s)"))
+    print("[build-kernel] " + kmod_build.report(built, blob, band).replace("\n", "\n[build-kernel] "))
+    print(f"[build-kernel] kmod exports={len(exports) - 1} schemas={len(res['schemas'])} exports_version={ev:08x} "
+          f"layout_version={lv:08x}")
+    return {"generated": [gen / "kmod_exports.c", gen / "kmod_schemas.c", gen / "kmod_manifest.c"], "modules": built,
+            "manifest": blob, "dir": gen, "exports": exports}
+
+
 def check_boot_memory(kernel_end: int) -> int:
     """Reject image growth that would consume the early DMA reserve."""
     if not KERNEL_VBASE + 0x100000 <= kernel_end <= 0xFFFFFFFF:
@@ -367,7 +651,17 @@ def audit_boot_memory(elf: Path) -> int:
     return check_boot_memory(int(ends[0], 16))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    global OUT, OBJ
+    import argparse
+    ap = argparse.ArgumentParser(description="Build Ciuki VMM (build/f0/VMM.ELF)")
+    ap.add_argument("--out", type=Path, help="private output directory instead of build/f0 (host checks)")
+    ap.add_argument("--modules-only", action="store_true",
+                    help="stop after the module stage (exports, schemas, module link and checks, manifest)")
+    args = ap.parse_args(argv)
+    if args.out:
+        OUT = args.out.resolve()
+        OBJ = OUT / "obj"
     check_toolchain()
     OBJ.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(OUT)
@@ -381,6 +675,13 @@ def main() -> int:
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
     if epoch < 0 or epoch > 0x7fffffffffffffff:
         raise SystemExit("invalid build epoch")
+    # fx-kmod KM14 steps 2-5, before the kernel objects: the generated units
+    # and the manifest depend on the headers and on the modules only.
+    kmod = build_modules(OUT, OBJ, {"id": bid, "hex": bhex, "version": version, "full": full_version, "epoch": epoch,
+                                    "number": number, "dirty": bdirty})
+    if args.modules_only:
+        print("[build-kernel] --modules-only: stopped after the module stage")
+        return 0
     payload = OUT / "payload.bin"
     run(["nasm", "-f", "bin", str(SRC / "probes" / "payload.asm"), "-o", str(payload)])
     # The interim native fixture is a NASM ELF file, with every public value
@@ -551,6 +852,8 @@ def main() -> int:
                         "drivers/video/rage128/build.py", "drivers/video/trident/build.py",
                         "drivers/video/cirrus/build.py", "drivers/video/matrox/build.py",
                         "drivers/video/riva128/build.py"):
+        if recipe_path in MODULE_RECIPES:   # fx-xddxinteg round 4: linked into its <NAME>.CKM (build_modules)
+            continue
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -664,6 +967,27 @@ def main() -> int:
         run(["nasm", "-f", "elf32", "-I", str(ROOT) + "/", f"-DPAYLOAD_BIN='{payload}'",
              str(asm), "-o", str(o)], cwd=ROOT)
         objs.append(o)
+    def kernel_cc(c: Path, o: Path, extra=()) -> None:
+        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"),
+             *(bear_recipe["includes"]() if c.name == "update_sign.c" else []),   # fx-ota: BearSSL headers
+             *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
+             f'-DCIUKI_VERSION="{version}"',
+             f'-DCIUKI_VERSION_FULL="{full_version}"',
+             f'-DCIUKI_PROC_PAYLOAD_BIN="{proc_payload}"',
+             f'-DCIUKI_SIGNAL_PAYLOAD_BIN="{signal_payload}"',
+             f'-DCIUKI_DESKTOP_PAYLOAD_BIN="{desktop_payload}"',
+             f'-DCIUKI_FILES_PAYLOAD_BIN="{files_payload}"',
+             f'-DCIUKI_AUDIO_PAYLOAD_BIN="{audio_payload}"',
+             f'-DCIUKI_W32_EXE_BIN="{w32_core["exe"]}"',
+             f'-DCIUKI_W32_LOADER_BIN="{w32_core["loader"]}"',
+             f'-DCIUKI_W32_CORE_BASE={w32_core["base"]}u',
+             f'-DCIUKI_W32_CORE_RESULT_RVA={w32_core["CoreResult"]}u',
+             f'-DCIUKI_W32_CORE_RELEASE_RVA={w32_core["CoreRelease"]}u',
+             f'-DCIUKI_SPLASH_BIN="{splash}"',
+             f"-DCIUKI_BUILD_EPOCH={epoch}LL", f"-DCIUKI_BUILD_NUMBER={number}",
+             f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
+             *extra, "-c", str(c), "-o", str(o)])
+
     for c in sorted(list((SRC / "core").glob("*.c")) + list((SRC / "lib").glob("*.c")) +
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
@@ -691,26 +1015,20 @@ def main() -> int:
                     [SRC / "drivers/video/chipshiqv" / name for name in ("hiqv_engine.c", "chipshiqv.c")] +
                     list((SRC / "fs").glob("*.c")) +
                     list((SRC / "usb").glob("*.c")) + list((SRC / "audio").glob("*.c")) + list((SRC / "proc").glob("*.c")) + list((SRC / "proc/win32").glob("*.c")) + list((SRC / "ndis").glob("*.c")) + list((SRC / "net").glob("*.c")) + list((SRC / "net/lwip").glob("*.c")) + list((SRC / "vm").glob("*.c"))):
+        rel = c.relative_to(SRC).as_posix()
+        if rel in MODULE_SOURCES:      # linked into <NAME>.CKM below (KM14 step 3), not into VMM.ELF
+            continue
         o = OBJ / (c.parent.name + "_" + c.stem + ".o")
-        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"),
-             *(bear_recipe["includes"]() if c.name == "update_sign.c" else []),   # fx-ota: BearSSL headers
-             *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
-             f'-DCIUKI_VERSION="{version}"',
-             f'-DCIUKI_VERSION_FULL="{full_version}"',
-             f'-DCIUKI_PROC_PAYLOAD_BIN="{proc_payload}"',
-             f'-DCIUKI_SIGNAL_PAYLOAD_BIN="{signal_payload}"',
-             f'-DCIUKI_DESKTOP_PAYLOAD_BIN="{desktop_payload}"',
-             f'-DCIUKI_FILES_PAYLOAD_BIN="{files_payload}"',
-             f'-DCIUKI_AUDIO_PAYLOAD_BIN="{audio_payload}"',
-             f'-DCIUKI_W32_EXE_BIN="{w32_core["exe"]}"',
-             f'-DCIUKI_W32_LOADER_BIN="{w32_core["loader"]}"',
-             f'-DCIUKI_W32_CORE_BASE={w32_core["base"]}u',
-             f'-DCIUKI_W32_CORE_RESULT_RVA={w32_core["CoreResult"]}u',
-             f'-DCIUKI_W32_CORE_RELEASE_RVA={w32_core["CoreRelease"]}u',
-             f'-DCIUKI_SPLASH_BIN="{splash}"',
-             f"-DCIUKI_BUILD_EPOCH={epoch}LL", f"-DCIUKI_BUILD_NUMBER={number}",
-             f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
-             "-c", str(c), "-o", str(o)])
+        kernel_cc(c, o)
+        objs.append(o)
+    # fx-kmod KM14 step 4/6: no built-in code names a module symbol, even weakly; the three
+    # generated units (exports, schemas, manifest) join the kernel.
+    import kmod_build  # noqa: PLC0415
+    kmod_build.check_weak_references(kernel_weak_undefined(objs), kmod["modules"])
+    kmod_build.check_scanners_defined(kmod["exports"], kernel_defined_symbols(objs))
+    for c in kmod["generated"]:
+        o = OBJ / ("kmodgen_" + c.stem + ".o")
+        run(["clang", *CFLAGS, "-I", str(SRC / "include"), "-c", str(c), "-o", str(o)])
         objs.append(o)
     # fx-r300 rounds 4-5: the R300/R4xx whole module on the shared Linux DRM
     # layer, staged (compiled, combined against the layer library built
@@ -719,6 +1037,11 @@ def main() -> int:
     staged_radeon_kms = stage_radeon_kms(OBJ / "radeon_kms", (linuxdrm_lib, linuxdrm_symbols), objs)
     if RADEON_KMS_LINK:
         objs.append(staged_radeon_kms["staged"])
+    # fx-nv30 round 7: the NV30-NV4x/G7x whole module, staged the same way
+    # (see stage_nouveau61) and linked only with NOUVEAU61_LINK.
+    staged_nouveau61 = stage_nouveau61(OBJ / "nouveau61", (linuxdrm_lib, linuxdrm_symbols), objs)
+    if NOUVEAU61_LINK:
+        objs.append(staged_nouveau61["staged"])
     elf = OUT / "VMM.ELF"
     # .f1probes is append-only in the linker script. Its objects must follow
     # the acceptance table, rather than the source filenames. Keep the
@@ -751,6 +1074,10 @@ def main() -> int:
          "-Map", str(OUT / "VMM.map"), "-o", str(elf), *map(str, objs)])
     audit_boot_memory(elf)
     audit(elf)
+    # KM7/KM14 step 6: the manifest section, read back with llvm-objcopy --dump-section.
+    kmod_build.check_vmm_manifest(elf, kmod["manifest"], OUT)
+    print(f"[build-kernel] .kmod_manifest verified in {elf.name}: {len(kmod['manifest'])} bytes, "
+          f"{len(kmod['modules'])} module(s)")
     clock_record = {"utc_epoch": epoch, "kernel_sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
                     "version": version, "version_full": full_version, "version_display": read_version()["display"],
                     "build_number": number}
@@ -761,4 +1088,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

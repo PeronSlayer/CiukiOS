@@ -34,6 +34,15 @@
 #include <ciuki/ledger.h>
 #include <ciuki/mm.h>
 #include <ciuki/display.h>
+#include <ciuki/kmod.h>
+#include <ciuki/kmod_request.h>
+/* fx-kmod K1: the catalogue reads the module manifest and status; a harness
+ * that links devices.c without the loader lists the built-in drivers only. */
+#pragma weak kmod_manifest
+#pragma weak kmod_module_status
+#pragma weak kmod_generation
+#pragma weak kmod_reason_name
+#pragma weak kmod_request_completions
 #pragma weak ledger_snapshot
 #pragma weak ledger_commit_headroom
 #pragma weak display_fullscreen_active
@@ -71,6 +80,7 @@ int devices_buffers_reserve(void)
  * taken by the first query (a syscall, task context) and kept; never image
  * storage in the 16 MiB boot map. */
 static struct ciuki_devices_info *query_buffer;
+static struct ciuki_driver_catalog *catalog_buffer;   /* fx-kmod K1: about 21 KB, taken by the first catalogue query */
 extern bool storage_readonly_info(unsigned, char *, unsigned) __attribute__((weak));
 /* f9-01: Setup mode (core/setup_mode.c); absent in standalone harnesses. */
 extern bool setup_mode(void) __attribute__((weak));
@@ -380,34 +390,37 @@ static void usb_devices(struct ciuki_devices_info *out)
         }
     }
 }
+/* The built-in drivers: the first sixteen are the version-3 rows in their
+ * fixed order, the rest are NIC and port rows included when detected.
+ * class_id feeds the KM13 catalogue (docs/design/kernel-modules.md). */
+static const struct builtin_driver { const char *name, *policy; unsigned class_id; } builtins[] = {
+        {"loader", "Firmware reservations retained", CIUKI_DEVICE_SYSTEM}, {"pic", "Core IRQ dispatcher", CIUKI_DEVICE_SYSTEM},
+        {"pit", "Core scheduler timer", CIUKI_DEVICE_SYSTEM}, {"rtc", "Native CMOS calendar; IRQ8 remains masked", CIUKI_DEVICE_SYSTEM},
+        {"uart", "Serial diagnostics; boot policy", CIUKI_DEVICE_PORT}, {"isa-dma-guard", "Inherited ISA DMA masked", CIUKI_DEVICE_SYSTEM},
+        {"pci-inventory", "Boot configuration only; no BAR sizing", CIUKI_DEVICE_SYSTEM},
+        {"fbdev", "Loader-selected VBE framebuffer", CIUKI_DEVICE_DISPLAY},
+        {"i8042", "Native PS/2 only when selected at boot", CIUKI_DEVICE_KEYBOARD},
+        {"firmware-input", "Sole firmware-first PS/2 controller lease", CIUKI_DEVICE_KEYBOARD},
+        {"ata-pio", "SFF ATA/ATAPI PIO/UDMA; disabled in safe mode", CIUKI_DEVICE_DISK},
+        {"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation", CIUKI_DEVICE_SOUND},
+        {"e100", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"rtl8139", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"ne2000", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"usb-host", "UHCI/OHCI/EHCI; HS hubs: split transactions; firmware-first", CIUKI_DEVICE_SYSTEM},
+        {"e1000", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"pcnet", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"tulip", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"3c905", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"rhine", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"sis900", "Retained PCI binding; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"forcedeth", "nForce/MCP and nForce2 Ethernet; safe mode disables activation", CIUKI_DEVICE_NETWORK},
+        {"r8169", "RTL8169/8110 PCI S/SB/SC; safe mode disables NIC activation", CIUKI_DEVICE_NETWORK},
+        {"fdc", "82077-compatible floppy; exclusive removable media", CIUKI_DEVICE_DISK},
+        {"lpt", "Exclusive polled SPP/PS2/EPP/ECP; assigned resources only", CIUKI_DEVICE_PORT},
+        {"gameport", "Claimed analog game port; bounded RC sampling", CIUKI_DEVICE_PORT},
+    };
 static void drivers(struct ciuki_devices_info *out)
 {
-    static const struct { const char *name, *policy; } builtins[] = {
-        {"loader", "Firmware reservations retained"}, {"pic", "Core IRQ dispatcher"},
-        {"pit", "Core scheduler timer"}, {"rtc", "Native CMOS calendar; IRQ8 remains masked"},
-        {"uart", "Serial diagnostics; boot policy"}, {"isa-dma-guard", "Inherited ISA DMA masked"},
-        {"pci-inventory", "Boot configuration only; no BAR sizing"},
-        {"fbdev", "Loader-selected VBE framebuffer"},
-        {"i8042", "Native PS/2 only when selected at boot"},
-        {"firmware-input", "Sole firmware-first PS/2 controller lease"},
-        {"ata-pio", "SFF ATA/ATAPI PIO/UDMA; disabled in safe mode"},
-        {"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation"},
-        {"e100", "Retained PCI binding; safe mode disables NIC activation"},
-        {"rtl8139", "Retained PCI binding; safe mode disables NIC activation"},
-        {"ne2000", "Retained PCI binding; safe mode disables NIC activation"},
-        {"usb-host", "UHCI/OHCI/EHCI; HS hubs: split transactions; firmware-first"},
-        {"e1000", "Retained PCI binding; safe mode disables NIC activation"},
-        {"pcnet", "Retained PCI binding; safe mode disables NIC activation"},
-        {"tulip", "Retained PCI binding; safe mode disables NIC activation"},
-        {"3c905", "Retained PCI binding; safe mode disables NIC activation"},
-        {"rhine", "Retained PCI binding; safe mode disables NIC activation"},
-        {"sis900", "Retained PCI binding; safe mode disables NIC activation"},
-        {"forcedeth", "nForce/MCP and nForce2 Ethernet; safe mode disables activation"},
-        {"r8169", "RTL8169/8110 PCI S/SB/SC; safe mode disables NIC activation"},
-        {"fdc", "82077-compatible floppy; exclusive removable media"},
-        {"lpt", "Exclusive polled SPP/PS2/EPP/ECP; assigned resources only"},
-        {"gameport", "Claimed analog game port; bounded RC sampling"},
-    };
     for (unsigned i = 0; i < ARRAY_SIZE(builtins); i++) {
         bool detected = false;
         for (unsigned k = 0; k < out->count; k++)
@@ -436,6 +449,92 @@ static void drivers(struct ciuki_devices_info *out)
             if (r->state != CIUKI_DEVICE_QUARANTINED) r->state = d->state;
         }
     }
+}
+/* ---- fx-kmod K1 (KM13): the driver catalogue ------------------------------
+ * One row per built-in driver, then one per provider of every manifest
+ * module (kmod_manifest(), kmod_module_status()); a row's bound_devices
+ * counts the inventory's device records that name it. The state mapping of
+ * a module row: DEFUNCT, else a last refusal -> SKIPPED (asd_skipped) or
+ * FAILED, else LIVE when it has a binding, LOADED when it is loaded without
+ * one (or going), AVAILABLE when it is not loaded. */
+static unsigned catalog_class(unsigned ckm_class)
+{ return ckm_class == CKM_DISPLAY ? CIUKI_DEVICE_DISPLAY : ckm_class == CKM_AUDIO ? CIUKI_DEVICE_SOUND :
+         ckm_class == CKM_NET ? CIUKI_DEVICE_NETWORK : CIUKI_DEVICE_SYSTEM; }
+static unsigned catalog_bound(const struct ciuki_devices_info *devices, const char *name)
+{
+    unsigned n = 0;
+    for (unsigned k = 0; k < devices->count; k++)
+        if (devices->devices[k].state != CIUKI_DEVICE_ABSENT && equal(devices->devices[k].driver, name)) n++;
+    return n;
+}
+/* "<step>:<reason>" or "<reason>": the reason is the part after the colon. */
+static bool reason_is(const char *text, const char *reason)
+{
+    if (!text || !reason) return false;
+    const char *tail = text;
+    for (const char *c = text; *c; c++) if (*c == ':') tail = c + 1;
+    return equal(tail, reason);
+}
+static unsigned catalog_module_state(const struct kmod_module_status *st)
+{
+    if (st->state == KMOD_DEFUNCT) return CIUKI_DRIVER_DEFUNCT;
+    if (st->reason[0]) return kmod_reason_name && reason_is(st->reason, kmod_reason_name(KMOD_R_ASD_SKIPPED)) ?
+                              CIUKI_DRIVER_SKIPPED : CIUKI_DRIVER_FAILED;
+    if (st->state == KMOD_LIVE || st->state == KMOD_GOING || st->state == KMOD_LOADING)
+        return st->state == KMOD_LIVE && st->bindings ? CIUKI_DRIVER_LIVE : CIUKI_DRIVER_LOADED;
+    return CIUKI_DRIVER_AVAILABLE;
+}
+static void catalog_build(char out[32], const struct kmod_module_status *st)
+{
+    static const char hex[] = "0123456789abcdef";
+    char id[17]; unsigned n = 0; bool any = false;
+    for (unsigned i = 0; i < 8; i++) { id[n++] = hex[st->sha256[i] >> 4]; id[n++] = hex[st->sha256[i] & 15]; any |= st->sha256[i] != 0; }
+    id[n] = 0;
+    /* 14 characters of the kernel build ID, '+', 16 hex digits: at most 31. */
+    unsigned w = 0; const char *b = CIUKI_BUILD_ID;
+    while (b[w] && w < (any ? 14u : 31u)) { out[w] = b[w]; w++; }
+    if (any) { out[w++] = '+'; for (unsigned i = 0; i < 16; i++) out[w++] = id[i]; }
+    out[w] = 0;
+}
+static struct ciuki_driver_entry *catalog_add(struct ciuki_driver_catalog *out)
+{
+    if (out->count == CIUKI_DRIVER_CATALOG_MAX) { out->flags |= CIUKI_DRIVER_CATALOG_TRUNCATED; return 0; }
+    struct ciuki_driver_entry *e = &out->entries[out->count++];
+    memset(e, 0, sizeof(*e));
+    return e;
+}
+void devices_catalog(struct ciuki_driver_catalog *out, const struct ciuki_devices_info *devices)
+{
+    memset(out, 0, sizeof(*out));
+    out->version = CIUKI_DRIVER_CATALOG_VERSION; out->size = sizeof(*out);
+    for (unsigned i = 0; i < ARRAY_SIZE(builtins); i++) {
+        struct ciuki_driver_entry *e = catalog_add(out); if (!e) break;
+        bool selected_audio = equal(builtins[i].name, "ac97") && audio.backend_name;
+        string(e->name, sizeof(e->name), selected_audio ? audio.backend_name : builtins[i].name);
+        string(e->build, sizeof(e->build), CIUKI_BUILD_ID);
+        string(e->policy, sizeof(e->policy), selected_audio ? "Selected PCM transport; safe mode disables activation" : builtins[i].policy);
+        e->kind = CIUKI_DRIVER_KIND_BUILTIN; e->class_id = builtins[i].class_id;
+        e->state = CIUKI_DRIVER_LIVE; e->bound_devices = catalog_bound(devices, e->name);
+    }
+    const struct kmod_manifest *m = kmod_manifest ? kmod_manifest() : 0;
+    if (m && m->header && kmod_module_status) {
+        for (unsigned p = 0; p < m->header->provider_count; p++) {
+            const struct kmod_manifest_provider *pr = &m->providers[p];
+            struct kmod_module_status st;
+            if (pr->module >= m->header->module_count || !kmod_module_status(pr->module, &st)) continue;
+            struct ciuki_driver_entry *e = catalog_add(out); if (!e) break;
+            string(e->name, sizeof(e->name), pr->id);
+            catalog_build(e->build, &st);
+            ksnprintf(e->policy, sizeof(e->policy), "Loadable driver: %s", pr->name);
+            string(e->file, sizeof(e->file), m->modules[pr->module].name);
+            string(e->reason, sizeof(e->reason), st.reason);
+            e->kind = CIUKI_DRIVER_KIND_MODULE; e->class_id = catalog_class(pr->class_id);
+            e->state = catalog_module_state(&st);
+            e->bound_devices = catalog_bound(devices, e->name);
+            e->loads = st.loads; e->unloads = st.unloads; e->ro_bytes = st.ro_bytes; e->rw_bytes = st.rw_bytes;
+        }
+    }
+    out->generation = (kmod_generation ? kmod_generation() : 0) + (kmod_request_completions ? kmod_request_completions() : 0);
 }
 void devices_snapshot(struct ciuki_devices_info *out)
 {
@@ -710,6 +809,12 @@ static void hardware_snapshot(struct ciuki_hardware_info *out)
         out->log_limit=BOOTLOG_LIMIT;
     }
 }
+/* Call 76 dispatches by buffer size: the catalogue must not collide. */
+_Static_assert(sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_devices_info) &&
+               sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_hardware_info) &&
+               sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_firmware_page) &&
+               sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_resource_status),
+               "call 76 size dispatch");
 int devices_query(uint32_t address, uint32_t bytes)
 {
     if (bytes == sizeof(struct ciuki_resource_status)) {
@@ -757,6 +862,19 @@ int devices_query(uint32_t address, uint32_t bytes)
         int error = copy_from_user(&firmware_buffer, address, 5 * sizeof(uint32_t));
         if (!error) error = firmware_inventory_page(&firmware_buffer);
         return error ? error : copy_to_user(address, &firmware_buffer, sizeof(firmware_buffer));
+    }
+    if (bytes == sizeof(*catalog_buffer)) {   /* fx-kmod K1: the driver catalogue (KM13) */
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[2];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_DRIVER_CATALOG_VERSION || header[1] != bytes) return -EINVAL;
+        if (!query_buffer && !(query_buffer = kpages_alloc(sizeof(*query_buffer)))) return -ENOMEM;
+        if (!catalog_buffer && !(catalog_buffer = kpages_alloc(sizeof(*catalog_buffer)))) return -ENOMEM;
+        devices_snapshot(query_buffer);
+        devices_catalog(catalog_buffer, query_buffer);
+        return copy_to_user(address, catalog_buffer, sizeof(*catalog_buffer));
     }
     if (bytes != sizeof(*query_buffer)) return -EINVAL;
     struct process *p = proc_current();

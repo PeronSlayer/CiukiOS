@@ -40,7 +40,10 @@ static uint32_t vram, reg_bytes, framebuffer_phys, register_phys;
 enum {C_COLOR,C_MONO,C_REGS,C_TAIL,C_VGA,NCLAIMS};
 static int claims[NCLAIMS]={-1,-1,-1,-1,-1};
 static gen_t generations[NCLAIMS];
+/* Reserved once per load (kernel windows are reusable), given back by the
+ * module's exit with the capacities they were reserved with. */
 static void *frame_window,*reg_window,*vga_window;
+static uint32_t frame_window_bytes,reg_window_bytes;
 static volatile uint8_t *frame_map,*reg_map,*vga_map;
 extern const struct display_driver cirrus_driver;
 static const struct display_match matches[]={
@@ -164,11 +167,13 @@ static int acquire(const struct pci_func *p,const struct fb_device *f)
     if(!e && register_phys)e=claim(C_REGS,RES_MMIO,register_phys,reg_bytes);
     if(!e)e=claim(C_VGA,RES_MMIO,0xa0000,0x10000);
     if(!e){
-        if(!frame_window)frame_window=vmm_reserve_mmio(vram);
-        if(register_phys && !reg_window)reg_window=vmm_reserve_mmio(reg_bytes);
+        if(!frame_window && (frame_window=vmm_reserve_mmio(vram)))frame_window_bytes=vram;
+        if(register_phys && !reg_window && (reg_window=vmm_reserve_mmio(reg_bytes)))reg_window_bytes=reg_bytes;
         if(!vga_window)vga_window=vmm_reserve_mmio(0x10000);
-        frame_map=frame_window?vmm_replace_framebuffer(frame_window,vram,framebuffer_phys,vram):0;
-        reg_map=register_phys && reg_window?vmm_replace_mmio(reg_window,reg_bytes,register_phys,reg_bytes):0;
+        frame_map=frame_window && vram<=frame_window_bytes?
+            vmm_replace_framebuffer(frame_window,frame_window_bytes,framebuffer_phys,vram):0;
+        reg_map=register_phys && reg_window && reg_bytes<=reg_window_bytes?
+            vmm_replace_mmio(reg_window,reg_window_bytes,register_phys,reg_bytes):0;
         vga_map=vga_window?vmm_replace_mmio(vga_window,0x10000,0xa0000,0x10000):0;
         if(!frame_map || (register_phys && !reg_map) || !vga_map)e=-ENOMEM;
     }
@@ -465,6 +470,18 @@ static int mode_lfb(struct display_lfb *out)
 }
 static const struct display_mode_provider modes={.supported=mode_supported,.prepare=mode_prepare,.begin=mode_begin,
     .write=mode_write,.end=mode_end,.lfb=mode_lfb,.set_mode=mode_set,.indexed_dac_bits=6};
+/* Every binding has ended (its stop revoked the three aliases and released
+ * the claims): the windows go back to the kernel. A live alias here would be
+ * a stop that did not settle, which keeps the binding quarantined and never
+ * reaches exit; the windows then stay reserved. */
+void cirrus_module_exit(void)
+{
+    if(frame_map || reg_map || vga_map || acquired)return;
+    if(frame_window)vmm_release_mmio(frame_window,frame_window_bytes);
+    if(reg_window)vmm_release_mmio(reg_window,reg_window_bytes);
+    if(vga_window)vmm_release_mmio(vga_window,0x10000);
+    frame_window=reg_window=vga_window=0;frame_window_bytes=reg_window_bytes=0;
+}
 const struct display_driver cirrus_driver={.id="cirrus",.name="Cirrus Logic GD54xx (X.Org DDX)",
     .matches=matches,.match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.framebuffer_bar_for=frame_bar,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,

@@ -24,7 +24,9 @@ static void test_irq_restore(uint32_t f) { (void)f; }
 #define irq_restore test_irq_restore
 #undef P2V
 static uint8_t descriptor_ram[5u<<20] __attribute__((aligned(4096)));
-#define P2V(p) ((void *)(descriptor_ram+((p)-0x1000000u)))
+/* fx-kmod KM6: the PFN descriptors sit at the top of RAM (pmm_init), so
+ * the window covers the last 5 MiB below 64 MiB. */
+#define P2V(p) ((void *)(descriptor_ram+((p)-(59u<<20))))
 #undef V2P
 #define V2P(v) ((uint32_t)0x100000u + (uint32_t)((uintptr_t)(v) & 0u))
 struct ciuki_boot_info g_boot;
@@ -55,7 +57,11 @@ int main(void)
     setvbuf(stdout,NULL,_IONBF,0);
     fresh();
     uint32_t normal = zone_normal(), dma = zone_dma();
-    uint32_t normal_first=4096+descriptor_bytes/PAGE_SIZE;
+    /* fx-kmod KM6: NORMAL starts at pfn 4096 with the descriptors at the
+     * top of RAM; ordinary requests take the module band [4096, 6144) last,
+     * so their first fit starts at outside_first. */
+    uint32_t normal_first=4096, outside_first=6144;
+    CHECK(descriptor_start == (64u<<20) - descriptor_bytes);
     CHECK(normal == 12288-descriptor_bytes/PAGE_SIZE && dma > 3000);               /* 16..64 MiB; the kernel image is reserved */
     CHECK(!pmm_alloc_contig(0));
     CHECK(!pmm_alloc_normal_run(0) && !pmm_alloc_normal_run(normal+1));
@@ -81,6 +87,7 @@ int main(void)
     CHECK(zone_normal() == normal - 57 && zone_dma() == dma);
     for (unsigned i = 0; i < 57; i++) CHECK(!pmm_page_free((run >> 12) + i));
     CHECK(pmm_page_free((run >> 12) - 1) || (run >> 12) == normal_first);
+    CHECK(run == outside_first * PAGE_SIZE);                                         /* band last */
     uint32_t next = pmm_alloc_contig(57); CHECK(next == run + 57 * PAGE_SIZE);     /* first fit, no overlap */
     uint32_t single = pmm_alloc(); CHECK(single && single != run && !(single >= run && single < next + 57 * PAGE_SIZE));
     release(single, 1);
@@ -119,7 +126,7 @@ int main(void)
     for (unsigned pfn = 256; pfn < 4096 - 3; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_DMA]--; ledger_alloc_page(pfn); }
     for (unsigned pfn = normal_first; pfn < normal_first + 3; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
     /* Free: DMA pfns 4093..4095 and NORMAL from 4099. NORMAL is searched first. */
-    uint32_t edge = pmm_alloc_contig(3); CHECK(edge == (normal_first+3u) * PAGE_SIZE);
+    uint32_t edge = pmm_alloc_contig(3); CHECK(edge == outside_first * PAGE_SIZE);     /* band last */
     release(edge, 3);
     for (unsigned pfn = normal_first + 3; pfn < 4096 + 12288; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
     uint32_t over = pmm_alloc_contig(4); CHECK(!over);                               /* 3 pages left below the boundary */
@@ -135,8 +142,9 @@ int main(void)
     self.cost = &probe; g_current = &self;
     for (unsigned i = 0; i < 10000; i++) CHECK(pmm_alloc());
     uint32_t frontier = 0;
-    for (uint32_t pfn = normal_first; pfn < 4096 + 12288 && !frontier; pfn++) if (!used(pfn)) frontier = pfn;
-    CHECK(frontier == normal_first + 10000);
+    for (uint32_t pfn = outside_first; pfn < 4096 + 12288 && !frontier; pfn++) if (!used(pfn)) frontier = pfn;
+    CHECK(frontier == outside_first + 10000);
+    for (uint32_t pfn = normal_first; pfn < outside_first; pfn++) CHECK(!used(pfn));   /* the band is untouched */
     probe = (struct cost_probe){0}; irq_sections = 0;
     uint32_t names = pmm_alloc_contig(2);
     CHECK(names == frontier * PAGE_SIZE);                                  /* the same first fit */
@@ -150,11 +158,11 @@ int main(void)
     release(relay, 16); release(names, 2);
     /* A page freed below the frontier lowers the hint; single pages refill
      * it and the next run again starts at the frontier. */
-    pmm_free((normal_first + 5000) * PAGE_SIZE);
+    pmm_free((outside_first + 5000) * PAGE_SIZE);
     probe = (struct cost_probe){0};
     pair = pmm_alloc_contig(2);
     CHECK(pair == frontier * PAGE_SIZE && probe.pmm_holes == 1);          /* first fit past the one-page hole */
-    CHECK(pmm_alloc() == (normal_first + 5000) * PAGE_SIZE);
+    CHECK(pmm_alloc() == (outside_first + 5000) * PAGE_SIZE);
     release(pair, 2);
     /* The hint now trails the frontier by the refilled hole's distance: those
      * words are loads only, never an IF-clear section each. */
@@ -166,7 +174,8 @@ int main(void)
     /* A stale hint (an IRQ free between two chunks of a running single-page
      * scan): the run below it is still found once nothing fits above. */
     for (uint32_t pfn = frontier; pfn < 4096 + 12288; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
-    uint32_t below = normal_first + 100;
+    for (uint32_t pfn = normal_first; pfn < outside_first; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
+    uint32_t below = outside_first + 100;
     for (unsigned i = 0; i < 2; i++) pmm_free((below + i) * PAGE_SIZE);
     hint[ZONE_NORMAL] = frontier;
     probe = (struct cost_probe){0};

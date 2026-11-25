@@ -13,6 +13,8 @@
 #include <ciuki/abi.h>
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
+#include <ciuki/sync.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/timing.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
@@ -85,7 +87,8 @@ static struct {
     char detail[16], phase_detail[16];
     volatile uint64_t last_3d, last_dos;
     char task3d[16];
-    const char *event_source, *event_reason;
+    /* fx-kmod KM10.7.1 rule 1: bounded copies, never the caller's pointers. */
+    char event_source[16], event_reason[32];
     volatile uint32_t event_pending;
     uint32_t event_logged;
     /* NMI */
@@ -441,7 +444,9 @@ static const char *frame_mode(const struct trap_frame *tf)
     if (tf->eflags & 0x20000u) return "v86";
     return (tf->cs & 3u) == 3u ? "user" : "kernel";
 }
-struct dump_buffers { char line[256], text[200], stack[160]; };
+struct dump_buffers { char line[256], text[200], stack[160], sym[200]; };
+/* KM12: loaded-module code, symbolized without touching module memory. */
+bool kmod_symbolize(uint32_t address, char *out, size_t size) __attribute__((weak));
 /* fx-hangdiag2: to_disk false keeps the dump in RAM, serial and the network
  * push. A raw black-box write is an ATA command issued behind the driver's
  * back with a 0.2 s port-poll budget (drivers/ata.c emergency_poll); a drive
@@ -482,15 +487,30 @@ static void dump(struct dump_buffers *b, const char *kind, const struct trap_fra
     if (tf && t && t->kstack && !(tf->eflags & 0x20000u) && !(tf->cs & 3u)) {
         uintptr_t lo = (uintptr_t)t->kstack, hi = lo + KSTACK_SIZE, ebp = tf->ebp;
         int at = ksnprintf(b->stack, sizeof(b->stack), "%08x", tf->eip);
+        uint32_t frames[9] = { tf->eip };
+        unsigned nframes = 1;
         for (unsigned i = 0; i < 8 && at > 0 && at < (int)sizeof(b->stack) - 10; i++) {
             if (ebp < lo || ebp + 8 > hi || (ebp & 3)) break;
             uint32_t next = ((const uint32_t *)ebp)[0], ret = ((const uint32_t *)ebp)[1];
             at += ksnprintf(b->stack + at, sizeof(b->stack) - (size_t)at, ",%08x", ret);
+            frames[nframes++] = ret;
             if (next <= ebp) break;
             ebp = next;
         }
         EMIT(b->line, "[hangdiag] stack %s", b->stack);
         disk_if(to_disk, b->line);
+        /* KM12: a frame inside a loaded module's text also prints as
+         * <NAME>+0x<off> (kmod_symbolize is NMI-safe). */
+        if (kmod_symbolize) {
+            int sat = 0;
+            b->sym[0] = 0;
+            for (unsigned i = 0; i < nframes && sat >= 0 && sat < (int)sizeof(b->sym) - 48; i++) {
+                char name[40];
+                if (!kmod_symbolize(frames[i], name, sizeof(name))) continue;
+                sat += ksnprintf(b->sym + sat, sizeof(b->sym) - (size_t)sat, "%s%08x=%s", sat ? "," : "", frames[i], name);
+            }
+            if (b->sym[0]) { EMIT(b->line, "[hangdiag] stack_modules %s", b->sym); disk_if(to_disk, b->line); }
+        }
     }
     hd_display_report report = hd.display;
     if (report && report(b->text, sizeof(b->text), false) > 0) {
@@ -594,6 +614,12 @@ void hangdiag_nmi(struct trap_frame *tf)
 }
 void hangdiag_touch(void) { hd_hard_touch(&hd.hard); }
 void hangdiag_display_reporter(hd_display_report fn) { hd.display = fn; }
+/* KM10.7: the display reporter is the only registration a module can make. */
+unsigned hangdiag_references(uint32_t lo, uint32_t hi)
+{
+    hd_display_report r = hd.display;   /* one read, as the NMI dump does */
+    return r && ksync_addr_in((uintptr_t)r, lo, hi);
+}
 void hangdiag_usb_reporter(hd_display_report fn) { hd.usb = fn; }
 
 /* ---- soft lockup (core/sched_watchdog.c, PIT interrupt) ---- */
@@ -651,7 +677,7 @@ void hangdiag_tick(const struct trap_frame *tf)
     if (hd.event_pending != hd.event_logged) {
         hd.event_logged = hd.event_pending;
         EMIT(line, "[hangdiag] event=%s source=%s reason=%s phase=%s", hd_event_name((enum hd_event)hd.event),
-             hd.event_source ? hd.event_source : "-", hd.event_reason ? hd.event_reason : "-", hd_phase_name((enum hd_phase)hd.phase));
+             hd.event_source[0] ? hd.event_source : "-", hd.event_reason[0] ? hd.event_reason : "-", hd_phase_name((enum hd_phase)hd.phase));
     }
     tick_phase(now);
     if (!hd.tco_armed || hd.tco_suspended) return;
@@ -683,8 +709,12 @@ void hangdiag_phase(enum hd_phase p, const char *detail)
 void hangdiag_event(enum hd_event e, const char *source, const char *reason)
 {
     if ((unsigned)e >= HD_EVENT_COUNT || e == HD_EVENT_NONE) return;
-    hd.event = (uint8_t)e; hd.event_source = source; hd.event_reason = reason;
+    uint32_t f = irq_save();
+    hd.event = (uint8_t)e;
+    ksync_copy_text(hd.event_source, sizeof(hd.event_source), source);
+    ksync_copy_text(hd.event_reason, sizeof(hd.event_reason), reason);
     hd.event_pending++;
+    irq_restore(f);
     wd_write();
 }
 void hangdiag_note_3d(void)

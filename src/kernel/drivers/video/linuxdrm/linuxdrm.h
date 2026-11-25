@@ -220,6 +220,14 @@ struct linuxdrm_owner {
     void *io_ctx;
     void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
+    /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
+     * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
+     * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
+     * write-combined or uncached only). Bit b set names BAR b; 0 (every
+     * owner before this field) keeps the layer's rule for every BAR. An
+     * owner whose register BARs are larger than vram_first (nouveau: BAR0,
+     * the NV40 RAMIN BAR) names its aperture only. */
+    uint32_t client_bars;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -439,7 +447,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
 int linuxdrm_unmap(struct linuxdrm_mapping *);
 uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *);   /* pages */
 /* A kernel view of the object behind a file's handle (drm_gem_object_lookup
- * and drm_gem_vmap under the object's reservation), for PRESENT; release
+ * and drm_gem_vmap, the module's callback taking the reservation as in
+ * v6.1.100: fx-nv30 amendment request 20), for PRESENT; release
  * with linuxdrm_bo_vunmap. -ENOENT for an unknown handle. */
 struct linuxdrm_bo_view {
     const void *pixels;

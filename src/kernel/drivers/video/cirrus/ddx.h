@@ -18,4 +18,7 @@ int cirrus_ddx_fill(struct cirrus_ddx *, const struct fb_rect *, uint32_t);
 int cirrus_ddx_copy(struct cirrus_ddx *, const struct fb_rect *, int32_t, int32_t);
 int cirrus_ddx_pattern(struct cirrus_ddx *, const struct fb_rect *, const uint8_t[8], uint32_t, uint32_t);
 int cirrus_ddx_cursor_set(struct cirrus_ddx *, const struct accel_cursor *);
+/* CIRRUS.CKM's exit (module.c; kernel-modules.md KM3, KM10.5 step 9): gives
+ * the kernel MMIO windows the provider reserved for this load back. */
+void cirrus_module_exit(void);
 #endif

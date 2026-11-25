@@ -902,3 +902,14 @@ is 82,104 bytes of 262,144 (fx-svga: 77,128).
   power resume run the DDX reclaim after the 2D registers are back, as its
   synchronous submit does ([r128-ddx-port.md](r128-ddx-port.md)).
 
+## A DDX port inside a loadable module (fx-xddxinteg round 4, 2026-11-25)
+
+A family whose driver is a loadable module (`docs/design/kernel-modules.md`
+KM1, section 11) links its port recipe into the module instead of
+`VMM.ELF`: `scripts/build_kernel.py` `MODULES[...]["recipes"]` names the
+recipe, `module_port_object` compiles it with the same flags and combine
+as the kernel loop, and the kernel loop skips it (`MODULE_RECIPES`). The
+combined object's private xddx server, soft-float runtime and newlib
+selection travel with it; its undefined symbols stay `ALLOWED_UNDEFINED`,
+all of which the kernel exports. The first such family is Cirrus
+(`CIRRUS.CKM`).
