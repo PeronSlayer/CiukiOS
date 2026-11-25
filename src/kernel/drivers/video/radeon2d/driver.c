@@ -71,11 +71,24 @@ extern void radeon3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int radeon3d_owner_stop(struct radeon_engine *) __attribute__((weak));
 extern int radeon_mesa_owner_stop(void) __attribute__((weak));
 /* fx-r300: the R300/R4xx KMS 3D owner (radeon_kms/owner.h), a guest of this
- * owner; refuses (-EBUSY) while its 3D session holds the engine. */
+ * owner; refuses (-EBUSY) while its 3D session holds the engine.
+ * Round 6: its render3d backend (kms_owner.c, staged with the module) is
+ * configured from each start by kms_host.c (kms_host.h); weak until the
+ * staged object is linked, then the family's backend on R300/R4xx. */
 extern int radeon_kms_owner_stop(void) __attribute__((weak));
+extern void radeon_kms_host_start(struct radeon_engine *, const struct fb_device *, const struct pci_func *, void *,
+                                  uint32_t, uint32_t) __attribute__((weak));
+extern const struct render3d_backend *radeon_kms_host_backend(void) __attribute__((weak));
+extern int radeon_kms_host_stop(void) __attribute__((weak));
+extern void radeon_kms_host_forget(void) __attribute__((weak));
+static const struct render3d_backend *family_backend(void)
+{
+    const struct render3d_backend *b=radeon_kms_host_backend ? radeon_kms_host_backend() : 0;
+    return b ? b : radeon3d_backend ? radeon3d_backend() : 0;
+}
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=6, .potential_texture_size=2048,
-    .backend=radeon3d_backend
+    .backend=family_backend
 };
 
 /* Discrete primary functions from Linux v6.12 radeonfb_pci_table.
@@ -181,6 +194,7 @@ static enum radeon_group chip_group(uint16_t device)
 static struct radeon_engine engine;
 static uint8_t *registers;
 static void *register_window, *cursor_window;
+static uint32_t register_bytes=RADEON_REGSIZE, register_capacity; /* fx-r300 round 6: engine.h radeon_register_bytes */
 static bool prepared, authorized, attempt_blocked;
 static int reg_claim=-1, cursor_claim=-1;
 static gen_t reg_generation, cursor_generation;
@@ -204,10 +218,10 @@ static bool probe(const struct pci_func *p)
         (p->bar[0] & 7u) || (p->bar[2] & 15u)) return false;
     bool found=false;
     for (unsigned i=0; i<ARRAY_SIZE(matches); i++) if (matches[i].device==p->device) found=true;
-    uint32_t base=p->bar[2] & ~15u;
-    if (!found || (base & (RADEON_REGSIZE-1u)) || !safe_range(base,RADEON_REGSIZE)) return false;
+    uint32_t base=p->bar[2] & ~15u, regs=radeon_register_bytes(chip_group(p->device));
+    if (!found || (base & (regs-1u)) || !safe_range(base,regs)) return false;
     uint32_t fb=p->bar[0] & ~15u, bytes=g_boot.display.vram_bytes;
-    return safe_range(fb,bytes) && !(base<(uint64_t)fb+bytes && (uint64_t)base+RADEON_REGSIZE>fb);
+    return safe_range(fb,bytes) && !(base<(uint64_t)fb+bytes && (uint64_t)base+regs>fb);
 }
 static bool eligible(const struct fb_device *d)
 {
@@ -242,7 +256,7 @@ static bool access_idle(int handle, gen_t generation)
         engine.cursor=0; return true;
     }
     if (handle==reg_claim && generation==reg_generation) {
-        if (registers) vmm_revoke_mmio(registers,RADEON_REGSIZE);
+        if (registers) vmm_revoke_mmio(registers,register_bytes);
         registers=0; return true;
     }
     return false;
@@ -273,11 +287,16 @@ static int runtime_stop(void *ctx)
         s->cpu_safe=false; radeon_engine_quarantine(s,"stop_unproved");
         return e ? e : hidden;
     }
-    if (radeon_kms_owner_stop) { int e=radeon_kms_owner_stop(); if (e) return e; }
+    /* fx-r300 round 6: the KMS backend closed and its module and VRAM
+     * given back first (kms_host.c), else the owner alone (round 5). */
+    if (radeon_kms_host_stop) { int e=radeon_kms_host_stop(); if (e) return e; }
+    else if (radeon_kms_owner_stop) { int e=radeon_kms_owner_stop(); if (e) return e; }
     if (radeon_mesa_owner_stop) { int e=radeon_mesa_owner_stop(); if (e) return e; }
     if (radeon3d_owner_stop) { int e=radeon3d_owner_stop(s); if (e) return e; }
     s->active=false;
-    return release_resources();
+    e=release_resources();
+    if (!e && radeon_kms_host_forget) radeon_kms_host_forget();
+    return e;
 }
 static const struct accel_ops *fallback(void)
 {
@@ -294,15 +313,19 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
     if (reg_claim>=0 || cursor_claim>=0) { decision="access_retained"; return 0; }
     const struct pci_func *p=display_driver_owner();
     if (!probe(p)) { decision="ownership_unproved"; return 0; }
-    uint32_t base=p->bar[2] & ~15u;
-    reg_claim=registry_claim(RES_MMIO,base,base+RADEON_REGSIZE,"radeon2d",false);
+    uint32_t base=p->bar[2] & ~15u, regs=radeon_register_bytes(chip_group(p->device));
+    reg_claim=registry_claim(RES_MMIO,base,base+regs,"radeon2d",false);
     if (reg_claim<0) { decision="register_claim_failed"; return 0; }
     reg_generation=registry_get((unsigned)reg_claim)->generation;
     if (registry_activate(reg_claim,reg_generation)) {
         registry_quarantine(reg_claim,reg_generation); decision="register_activation_failed"; return 0;
     }
-    if (!register_window) register_window=vmm_reserve_mmio(RADEON_REGSIZE);
-    registers=register_window ? vmm_replace_mmio(register_window,RADEON_REGSIZE,base,RADEON_REGSIZE) : 0;
+    if (!register_window || register_capacity<regs) {
+        register_window=vmm_reserve_mmio(regs);
+        register_capacity=register_window ? regs : 0;
+    }
+    registers=register_window ? vmm_replace_mmio(register_window,register_capacity,base,regs) : 0;
+    register_bytes=regs;
     if (!registers) { decision="register_mapping_failed"; (void)release_resources(); return 0; }
     if (radeon_engine_prepare(&engine,d,io,chip_group(p->device))) {
         decision="scanout_unqualified"; (void)release_resources(); return 0;
@@ -342,6 +365,9 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
         (void)fallback(); decision=engine.reason; return 0;
     }
     decision="none";
+    /* fx-r300 round 6: R300/R4xx: the KMS backend of this start (kms_host.c;
+     * nothing unless the staged module is linked). */
+    if (radeon_kms_host_start) radeon_kms_host_start(&engine,d,p,registers,register_bytes,vram);
     return &engine.ops;
 }
 static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
@@ -483,7 +509,7 @@ const struct display_driver radeon2d_driver={
  * existing owner's register mapping, never a second claim. */
 int radeon_mesa_display_write_byte(unsigned reg, uint8_t value)
 {
-    if (!registers || !engine.active || engine.quarantined || reg >= RADEON_REGSIZE) return -ENODEV;
+    if (!registers || !engine.active || engine.quarantined || reg >= register_bytes) return -ENODEV;
     ((volatile uint8_t *)registers)[reg]=value;
     return 0;
 }

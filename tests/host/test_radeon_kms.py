@@ -123,6 +123,44 @@ def pins():
     print(f"pins: {counts} files and both CP microcode files match; mkregtable tables generated PASS", flush=True)
 
 
+def r4xx_ids():
+    """Round 6 (directive item 3): the R4xx identities of the two upstream
+    tables agree. Linux v6.1.100 include/drm/drm_pciids.h groups the
+    X800/X850/X700 parts as CHIP_R420/CHIP_R423/CHIP_RV410 (radeon_asic.c
+    binds all three to r420_asic and r100_cp_init_microcode gives them
+    R420_cp.bin); Mesa 21.3.9 include/pci_ids/r300_pci_ids.h names the same
+    IDs R420/R423/R430/R480/R481/RV410, all is_r400 (r300_chipset.c 170).
+    Every Linux R4xx ID of the frozen list must be an R400 chip for Mesa
+    (else r300_parse_chipset would abort or pick the R300 limits); radeon2d's
+    native R4XX group (radeon2d/driver.c RADEON_CHIPS) must be inside it."""
+    import re
+    linux = {}
+    for dev, fam in re.findall(r"\{0x1002, 0x([0-9a-fA-F]{4}), PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_(\w+)",
+                               (ROOT / "third_party/linux-radeon-6.1.100/include/drm/drm_pciids.h").read_text()):
+        linux[int(dev, 16)] = fam
+    mesa = {int(d, 16): f for d, f in re.findall(r"CHIPSET\(0x([0-9A-Fa-f]{4}),\s*\w+,\s*(\w+)\)",
+                                                (ROOT / "third_party/mesa-21.3.9/include/pci_ids/r300_pci_ids.h").read_text())}
+    r400 = {"R420", "R423", "R430", "R480", "R481", "RV410"}
+    lx = {d: f for d, f in linux.items() if f in ("R420", "R423", "RV410")}
+    assert sum(1 for f in lx.values() if f == "R420") == 15 and sum(1 for f in lx.values() if f == "R423") == 22 \
+        and sum(1 for f in lx.values() if f == "RV410") == 12, lx
+    wrong = {hex(d): (f, mesa.get(d)) for d, f in lx.items() if mesa.get(d) not in r400}
+    assert not wrong, f"Linux R4xx IDs Mesa does not treat as R400: {wrong}"
+    # The X300-X600 (Linux CHIP_RV380, Mesa RV370/RV380) and the R300/R350/
+    # RV350 groups stay R300-class for Mesa (no R400 shader limits).
+    r3 = {d: f for d, f in linux.items() if f in ("R300", "R350", "RV350", "RV380")}
+    wrong3 = {hex(d): (f, mesa.get(d)) for d, f in r3.items() if mesa.get(d) not in ("R300", "R350", "RV350", "RV370", "RV380")}
+    assert not wrong3, f"Linux R3xx IDs Mesa does not treat as R300-class: {wrong3}"
+    # Mesa R400 IDs Linux does not list (the kernel identity refuses them).
+    extra = sorted(hex(d) for d, f in mesa.items() if f in r400 and d not in lx)
+    driver = (ROOT / "src/kernel/drivers/video/radeon2d/driver.c").read_text()
+    native = {int(d, 16) for d in re.findall(r"X\(0x([0-9a-f]{4}), R4XX\)", driver)}
+    assert native and native <= set(lx), sorted(hex(d) for d in native - set(lx))
+    print(f"r4xx ids: Linux CHIP_R420 15 / CHIP_R423 22 / CHIP_RV410 12 = {len(lx)} IDs, every one an R400 chip for "
+          f"Mesa ({', '.join(sorted({mesa[d] for d in lx}))}); {len(r3)} R3xx IDs R300-class; Mesa-only R400 IDs "
+          f"{extra or 'none'}; radeon2d's native R4XX group {len(native)} IDs inside the Linux list PASS", flush=True)
+
+
 def nm(path, *flags):
     return subprocess.check_output(["nm", *flags, str(path)], text=True).splitlines()
 
@@ -210,6 +248,43 @@ def kernel_tier():
             "linuxdrm_init", "linuxdrm_irq"} <= staged_exports
     owner_undefined = {l.split()[-1] for l in nm(st["owner"], "-u")}
     (out / "shared-services.txt").write_text("\n".join(used) + "\n")
+    # Round 6 (directive item 2): the link of the staged object against
+    # the kernel files it meets in VMM.ELF, dry: radeon2d (its driver, the
+    # KMS host and VRAM plan of this round) and the layer's kernel platform
+    # and adapter, compiled with the kernel CFLAGS. No strong name is
+    # defined twice, and every reference of radeon2d into the module
+    # (weak until linked) is defined by the staged object.
+    build = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))
+    video = ROOT / "src/kernel/drivers/video"
+    peers = []
+    for rel in ("radeon2d/driver.c", "radeon2d/engine.c", "radeon2d/cursor.c", "radeon2d/kms_host.c",
+                "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c"):
+        o = kdir / ("peer_" + rel.replace("/", "_") + ".o")
+        run(["clang", *build["CFLAGS"], "-I", ROOT / "src/kernel/include", "-c", video / rel, "-o", o])
+        peers.append(o)
+    staged_defs = {}
+    for line in nm(shared["staged"], "-g", "--defined-only"):
+        f = line.split()
+        staged_defs[f[-1]] = f[1]
+    clash, weak_refs, peer_defs = [], set(), set()
+    for o in peers:
+        for line in nm(o):
+            f = line.split()
+            if len(f) == 3 and f[1] in "TDBR":
+                peer_defs.add(f[2])
+                if f[2] in staged_defs and staged_defs[f[2]] not in "wWvV":
+                    clash.append(f"{o.name}:{f[2]}")
+            if len(f) == 2 and f[0] in "wv" and f[1].startswith("radeon_kms_"):
+                weak_refs.add(f[1])
+    assert not clash, clash
+    weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside VMM.ELF already
+    unresolved = sorted(n for n in weak_refs if n not in staged_defs)
+    assert weak_refs and not unresolved, unresolved
+    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's (after the firmware hook, N6)"
+    print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
+          f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
+          f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "
+          f"({', '.join(sorted(weak_refs))}) PASS", flush=True)
     print(f"kernel tier (scripts/build_kernel.py stage_radeon_kms): layer {len(st['layer_objects'])} units combined "
           f"({len(library)} names in its namespace); radeon {len(st['objects'])} units with the kernel CFLAGS, undefined "
           f"{count} (all classified: {len(st['traps'])} bound to the traps, {count['shared']} from the layer); staged "
@@ -300,9 +375,13 @@ def host_tier():
     glue = hdir / "radeon_kms_backend_glue.o"
     run(["clang", *kernel_host, "-std=gnu11", "-I", ROOT / "tests/host", "-c",
          ROOT / "tests/host/radeon_kms_backend_glue.c", "-o", glue])
+    # Round 6: radeon2d's VRAM plan and hold (a kernel file), driven by the
+    # glue over fake kernel ops.
+    vram = hdir / "kms_vram.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
-    backend_objects = [backend, glue]
+    backend_objects = [backend, glue, vram]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -333,6 +412,19 @@ def host_tier():
           f"to the two traps PASS", flush=True)
 
 
+def vram_tier():
+    """Round 6 (directive item 1): radeon2d's VRAM plan and hold for the
+    module (src/kernel/drivers/video/radeon2d/kms_vram.c) against the ati
+    6.14.6 DDX and Linux radeon sizes (tests/host/radeon_kms_vram_test.c)."""
+    vdir = out / "vram"
+    vdir.mkdir(exist_ok=True)
+    binary = vdir / "radeon_kms_vram_test"
+    run(["clang", "-O1", "-g", "-fsanitize=" + san, "-fno-sanitize-recover=undefined", "-std=gnu11", "-Wall", "-Wextra",
+         "-Werror", ROOT / "tests/host/radeon_kms_vram_test.c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c",
+         "-o", binary])
+    run([binary], cwd=ROOT, env=ENV)
+
+
 def model_tier():
     mdir = out / "model"
     mdir.mkdir(exist_ok=True)
@@ -344,9 +436,11 @@ def model_tier():
 
 
 pins()
+r4xx_ids()
 kernel_tier()
 if "--compile-only" in sys.argv:
     sys.exit(0)
+vram_tier()
 model_tier()
 host_tier()
 print("test_radeon_kms: PASS")

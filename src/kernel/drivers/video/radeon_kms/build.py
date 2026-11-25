@@ -86,6 +86,11 @@ UNIT_DEFINES = {
     # device reads 0xffffffff.
     "radeon_cs.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
     "radeon_gem.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    # Round 6 (directive item 3): the R420-family CP errata pair of the
+    # upstream suspend/resume (r420.c 206-240, static) reached by device.c's
+    # CP park/unpark through two wrappers the forced first line declares
+    # (include/ciuki_radeon_kms_r420.h); r420.c itself is unchanged.
+    "r420.c": ["-include", str(HERE / "include/ciuki_radeon_kms_r420.h")],
 }
 
 # Every undefined symbol of the compiled units belongs to exactly one class
@@ -196,6 +201,14 @@ def includes(generated: Path):
     return ["-I", str(HERE / "include"), "-I", str(LAYER / "include"), "-I", str(LAYER),
             "-I", str(LINUX_DRM / "include"), "-I", str(LINUX_DRM / "include/uapi"), "-I", str(generated),
             "-I", str(RADEON), "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]
+
+
+def owner_includes():
+    """The include path of the handover owner (owner.c) and of radeon2d's
+    backend (radeon2d/kms_owner.c): the port directory and the layer's
+    freestanding seam (linuxdrm.h), nothing of Linux (round 6: one list for
+    scripts/build_kernel.py stage_radeon_kms and the display model test)."""
+    return ["-I", str(HERE), "-I", str(LAYER)]
 
 
 def base_flags():

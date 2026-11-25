@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-r300 round 6 (directive items 1-2): radeon2d's kernel side of the
+ * R300/R4xx KMS render3d backend (kms_owner.c, staged with the module).
+ * driver.c reaches these through weak references; until the staged
+ * object is linked (only the kernel firmware hook, gpuplat N6, is left)
+ * radeon_kms_host_start finds no backend and does nothing. */
+#ifndef CIUKI_RADEON2D_KMS_HOST_H
+#define CIUKI_RADEON2D_KMS_HOST_H
+#include <stdbool.h>
+#include <stdint.h>
+
+struct radeon_engine;
+struct fb_device;
+struct pci_func;
+struct render3d_backend;
+
+/* After radeon2d's activation of a start on an R300/R4xx board: the
+ * backend configured with the engine, the function, radeon2d's register
+ * window (the whole 64 KiB BAR2) and the VRAM radeon2d vouches for; the
+ * heap and the aperture window are taken at the module's load (kms_vram.h). */
+void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device *fb, const struct pci_func *pci,
+                           void *registers, uint32_t register_bytes, uint32_t vram);
+/* The 3D backend of this start when the KMS module serves it, else NULL. */
+const struct render3d_backend *radeon_kms_host_backend(void);
+/* Before radeon2d's runtime_stop releases its claims: 0, -EBUSY
+ * (transient) or -EIO (the module keeps the device and its VRAM). */
+int radeon_kms_host_stop(void);
+/* After radeon2d's stop released its claims. */
+void radeon_kms_host_forget(void);
+
+struct radeon_kms_host_stats {
+    bool started, held, wc;
+    const char *reason;
+    uint32_t heap_first, heap_end, window, holds, refusals;
+};
+void radeon_kms_host_get_stats(struct radeon_kms_host_stats *);
+#endif

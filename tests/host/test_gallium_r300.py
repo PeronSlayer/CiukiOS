@@ -209,7 +209,11 @@ def main():
                 # Round 4: the triangle swapped (cm_swap -> the family's present): the
                 # same scene, the blit stream into the linear GTT target and the
                 # CG_DRM_IOCTL_PRESENT record (radeon_kms_r300_present.cs).
-                'R300_PRESENT_DUMP': ROOT / 'tests/host/radeon_kms_r300_present.cs'}
+                'R300_PRESENT_DUMP': ROOT / 'tests/host/radeon_kms_r300_present.cs',
+                # Round 6 (directive item 3): the triangle on an R4xx board (R420
+                # 0x4A49), the fragment shader through the R400 path
+                # (R400_US_CODE_BANK/EXT), replayed by the kernel half on R420.
+                'R300_TRIANGLE_R420_DUMP': ROOT / 'tests/host/radeon_kms_r420_triangle.cs'}
     recorded = {var: out / path.name for var, path in fixtures.items()}
     subprocess.run([str(binary)], check=True, env={**env, **{v: str(p) for v, p in recorded.items()}},
                    stdout=subprocess.DEVNULL)
