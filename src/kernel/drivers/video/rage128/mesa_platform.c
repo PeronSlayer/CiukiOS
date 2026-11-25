@@ -121,6 +121,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned n,const void *vertice
     int e=r128_cce_submit_private(platform.cce,words,n,vertices,bytes);
     if(e){lost();return e;}
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)if((e=write_register(NULL,shared_registers[i],saved[i])))break;
+    if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(!e)e=engine_idle(NULL);
     if(e)lost();return e;
 }
@@ -164,6 +165,7 @@ static int initialize(void *ctx,const struct r128_mesa_config *c) {
     if(!e)for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e)break;
     }
+    if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(e){lost();return e;}
     e=guards(NULL,c);if(e)lost();return e;
 }

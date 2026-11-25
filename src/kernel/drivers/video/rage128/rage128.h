@@ -32,6 +32,7 @@ struct r128_engine {
     void *pause_arg;
     int (*dma_idle)(void *);
     void *dma_context;
+    int (*ddx_reclaim)(void *); /* presenter held, CCE stopped and registers restored */
 };
 bool r128_format(const struct fb_device *);
 int r128_engine_init(struct r128_engine *, const struct fb_device *, struct r128_io,

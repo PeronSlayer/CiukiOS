@@ -24,6 +24,13 @@ static struct pci_func pci_model={.device=0x5046};
 static struct vfs vfs_model;
 static unsigned char *vram;
 static uint32_t registers_model[0x4000/4];
+static unsigned ddx_reclaims;
+static int ddx_reclaim_model(void *ctx)
+{
+    assert(ctx==&engine_model);
+    for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
+    ddx_reclaims++;return 0;
+}
 static int in_section;
 static unsigned next_pfn,held_pages,held_pins,allocations,revoked,stuck,valid_model=1;
 static bool pfn_live[256];
@@ -99,6 +106,7 @@ int main(void) {
     vram=malloc(0xf00000);assert(vram);resource_model.state=RS_RELEASED;
     engine_model.fb=(struct fb_device){.generation=7,.width=640,.height=480,.bpp=32,.size=0x100000,.phys=0xe0000000,.pitch=2560};
     engine_model.active=true;engine_model.io=(struct r128_io){.read=read_model,.write=write_model,.now=now_model,.drain=drain_model,.valid=valid_io};
+    engine_model.ddx_reclaim=ddx_reclaim_model;
     registers_model[0x1740/4]=64;registers_model[0x7b8/4]=128;
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)registers_model[shared_registers[i]/4]=0x12340000u+i;
     struct render3d_service *s=calloc(1,sizeof(*s));assert(s);
@@ -107,11 +115,13 @@ int main(void) {
     struct ciuki_drm_info info;
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&engine_model.fb,true) && held_pins==2 && held_pages && platform.cce);
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
+    assert(ddx_reclaims==1);
     assert(r128_mesa_owner_stop()==-EBUSY);
     uint32_t pixel=0x89abcdef;a.kind=CIUKI_DRM_UPLOAD;a.format=CIUKI_DRM_TEXTURE;a.resource=0;a.bytes=4;
     assert(!drm_dispatch(s,10,&a,&pixel,4,&engine_model.fb,true));a.kind=CIUKI_DRM_READ;pixel=0;
     assert(!drm_dispatch(s,10,&a,&pixel,4,&engine_model.fb,true) && pixel==0x89abcdef);
     a.kind=CIUKI_DRM_PRESENT;a.bytes=0;assert(!drm_dispatch(s,10,&a,NULL,0,&engine_model.fb,true));
+    assert(ddx_reclaims==2);
     stuck=1;assert(drm_dispatch(s,10,&a,NULL,0,&engine_model.fb,true)==-EBUSY && s->quarantined && !s->admission && !engine_model.cpu_safe);
     assert(drm_close_service(s)==-EBUSY && held_pins==2 && held_pages && !revoked);
     stuck=0;registers_model[0x710/4]=registers_model[0x714/4]&0x7fffffffu;

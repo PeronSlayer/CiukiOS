@@ -244,6 +244,39 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
     return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
 }
 
+/* binary64 -> binary32, round-to-nearest-even, including subnormals. */
+uint32_t ciuki_sf_to_single(uint64_t a)
+{
+    uint32_t sign=(uint32_t)(a>>32)&0x80000000u;
+    int e=exponent(a);
+    uint64_t sig=a&FRAC;
+    if(e==0x7ff)return sign|0x7f800000u|(sig?0x400000u:0);
+    if(!e)return sign; /* every binary64 subnormal underflows binary32 */
+    e=e-1023+127;sig|=HIDDEN;
+    if(e>=255)return sign|0x7f800000u;
+    int shift=29;
+    if(e<=0){shift+=1-e;e=0;}
+    if(shift>=64)return sign;
+    uint64_t kept=sig>>shift, rest=sig&((1ull<<shift)-1), half=1ull<<(shift-1);
+    if(rest>half || (rest==half && (kept&1)))kept++;
+    if(e && kept==(1u<<24)){kept>>=1;e++;}
+    return sign|((uint32_t)e<<23)+(uint32_t)(e?kept&0x7fffffu:kept);
+}
+uint32_t ciuki_sf_single_mul(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_div(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_div(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_sub(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_to_uint(uint64_t a)
+{
+    if(a&SIGN)return 0;
+    int e=exponent(a)-1023;
+    if(e<0)return 0;
+    if(e>31)return is_nan(a)?0:UINT32_MAX;
+    return (uint32_t)(((a&FRAC)|HIDDEN)>>(52-e));
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -273,6 +306,14 @@ int __gtdf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
+int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
+int __nesf2(uint32_t a,uint32_t b) { return order(ciuki_sf_from_single(a),ciuki_sf_from_single(b),1); }
+uint32_t __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
+uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
+uint32_t __mulsf3(uint32_t a,uint32_t b) { return ciuki_sf_single_mul(a,b); }
+uint32_t __divsf3(uint32_t a,uint32_t b) { return ciuki_sf_single_div(a,b); }
+uint32_t __addsf3(uint32_t a,uint32_t b) { return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t __subsf3(uint32_t a,uint32_t b) { return ciuki_sf_single_sub(a,b); }
 uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
@@ -280,3 +321,20 @@ int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
+
+/* rint in the GTF generator uses the server's default nearest/even mode. */
+static uint64_t round_integral(uint64_t a)
+{
+    int e=exponent(a)-1023;
+    if(e>=52)return a;
+    if(e<0)return (a&SIGN)|((a&~SIGN)>0x3fe0000000000000ull?0x3ff0000000000000ull:0);
+    unsigned shift=(unsigned)(52-e);
+    uint64_t mask=(1ull<<shift)-1,rest=a&mask,half=1ull<<(shift-1),v=a&~mask;
+    if(rest>half || (rest==half && ((v>>shift)&1)))v+=1ull<<shift;
+    return v;
+}
+double xddx_rint(double value)
+{
+    union { double d; uint64_t u; } bits={.d=value};
+    bits.u=round_integral(bits.u);return bits.d;
+}

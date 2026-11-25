@@ -30,6 +30,9 @@
 #define _X_ATTRIBUTE_PRINTF(a, b) __attribute__((format(printf, a, b)))
 #define _X_DEPRECATED
 #define _X_INTERNAL
+#define fabs __builtin_fabs
+double xddx_rint(double);
+#define rint xddx_rint
 #define _X_UNUSED __attribute__((unused))
 #define _XFUNCPROTOBEGIN
 #define _XFUNCPROTOEND
@@ -61,6 +64,10 @@ typedef CARD32 Time;
 typedef CARD32 Pixel;
 typedef CARD32 VisualID;
 typedef CARD32 Mask;
+typedef unsigned short Rotation;
+#define SubPixelUnknown 0
+#define SubPixelHorizontalRGB 1
+#define SubPixelNone 5
 typedef XID Window, Drawable, Font, Pixmap, Cursor, Colormap, GContext, KeySym;
 typedef unsigned char KeyCode;
 #ifndef TRUE
@@ -362,6 +369,8 @@ void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
+PixmapPtr GetScratchPixmapHeader(ScreenPtr,int,int,int,int,int,void *);
+void FreeScratchPixmapHeader(PixmapPtr);
 void SetTimeSinceLastInputEvent(void); /* os.h: the screen saver timer */
 /* servermd.h PixmapBytePad with the server's 32-bit scanline pad and its
  * default pixmap formats (depth 1 -> 1 bpp, 4 and 8 -> 8, 15 and 16 -> 16,

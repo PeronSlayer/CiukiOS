@@ -126,6 +126,7 @@ static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *
         /* Discard the least recently used configuration that does not own
          * the hardware: a server restart with another configuration. */
         unsigned index = (unsigned)(oldest - p->screens);
+        xddx_i2c_forget((int)index);
         xddx_free_owner(index + 1);
         xddx_forget_screen((int)index);
         unsigned char *raw = (unsigned char *)oldest;
@@ -264,6 +265,7 @@ void xddx_destroy(struct xddx *p)
     if (!p || p != xddx_current) return;
     (void)xddx_close(p);
     release_maps(p);
+    xddx_i2c_forget(-1);
     xddx_free_all();
     xddx_reset_server();
     xddx_current = NULL;
@@ -294,6 +296,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
      * slot be reused, and only then may another PreInit touch the chip. */
     if (p->current && (p->current->layout.bpp != l->bpp || p->current->layout.depth != l->depth ||
                        p->current->layout.pitch_pixels != l->pitch_pixels)) close_screen(p, p->current);
+    p->mode = *want;
     struct xddx_screen *s = screen_for(p, l);
     if (!s) return -ENOMEM_;
     ScrnInfoPtr scrn = s->scrn;
@@ -318,6 +321,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             release_maps(p);
             int e = p->fault ? result(p) : -ENODEV_;
             int index = scrn->scrnIndex; /* scrn is one of the blocks freed next */
+            xddx_i2c_forget(index);
             xddx_free_owner((unsigned long)index + 1);
             xddx_forget_screen(index);
             unsigned char *raw = (unsigned char *)s;
@@ -436,8 +440,13 @@ int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
     if (!s) return e;
     /* A driver may withhold solid fills on some chips while its DGA FillRect
      * still calls the hook. */
-    if (!s->xaa->SetupForSolidFill || !s->xaa->SubsequentSolidFillRect || !s->dga || !s->dga->FillRect) return -EOPNOTSUPP_;
-    s->dga->FillRect(s->scrn, x, y, w, h, pixel); /* the driver's DGA FillRect */
+    if (!s->xaa->SetupForSolidFill || !s->xaa->SubsequentSolidFillRect) return -EOPNOTSUPP_;
+    if (s->dga && s->dga->FillRect) s->dga->FillRect(s->scrn, x, y, w, h, pixel);
+    else {
+        s->xaa->SetupForSolidFill(s->scrn,(int)pixel,GXcopy,~0u);
+        s->xaa->SubsequentSolidFillRect(s->scrn,x,y,w,h);
+        SET_SYNC_FLAG(s->xaa);
+    }
     return finish(p, s);
 }
 int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
@@ -446,8 +455,13 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     struct xddx_screen *s = engine(p, dx, dy, w, h, &e);
     if (!s) return e;
     if (!engine(p, sx, sy, w, h, &e)) return e;
-    if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy || !s->dga || !s->dga->BlitRect) return -EOPNOTSUPP_;
-    s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy); /* the driver's DGA BlitRect */
+    if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy) return -EOPNOTSUPP_;
+    if (s->dga && s->dga->BlitRect) s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy);
+    else {
+        s->xaa->SetupForScreenToScreenCopy(s->scrn,dx>sx?-1:1,dy>sy?-1:1,GXcopy,~0u,-1);
+        s->xaa->SubsequentScreenToScreenCopy(s->scrn,sx,sy,dx,dy,w,h);
+        SET_SYNC_FLAG(s->xaa);
+    }
     return finish(p, s);
 }
 int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8], uint32_t fg, uint32_t bg)
@@ -579,8 +593,10 @@ static struct xddx_screen *cursor(struct xddx *p, int *error)
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (!s->cursor) { *error = -EOPNOTSUPP_; return NULL; }
-    /* The cursor registers involve no engine wait: an engine fault neither
-     * blocks nor is reported by them. */
+    /* Some drivers retain an independent cursor after an engine fault.
+     * Drivers opting into full hardware exclusion must also block the CPU
+     * upload to cursor VRAM, which bypasses the MMIO wrappers. */
+    if (p->fault && xddx_driver_halt_on_fault()) { *error = result(p); return NULL; }
     return s;
 }
 static uint32_t reverse_bits(uint32_t v)

@@ -273,3 +273,25 @@ driver calls, in a way no other port's records or initialisers change:
 ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
+
+
+## Rage 128 CRTC/output services (fx-ddxr128)
+
+The sixth native port is xf86-video-r128 6.12.1
+([r128-ddx-port.md](r128-ddx-port.md)). Its whole DDX uses the pristine 1.7.7
+CRTC/output interfaces, server I2C, DDC/E-EDID, EDID interpretation/mode quirks,
+CVT and GTF. `crtc.c` implements the single-desktop server callback order,
+CRTC cursor multiplexing and mode-list helpers; chip programming remains in
+the DDX. `xddx_fill`/`copy` can dispatch directly to XAA for a driver without
+DGA acceleration wrappers. No userspace or SDK ABI is changed.
+
+The optional family hooks enable I2C initialization and suppression of hardware
+accesses after a latched fault. They default false for existing ports. For families
+that opt in, suppression also rejects cursor requests before their CPU upload into
+VRAM; the independent-cursor policy remains available to other families. A separate
+hook preserves a status wait across writes to an indirect register index;
+R128 uses it for PLL atomic-update waits. The DDC compilation view adds an
+extension-buffer allocation failure guard. Soft-float adds binary32 arithmetic,
+conversions and nearest/even rint, with differential host checks and a target
+FPU-instruction audit. See the source inventories and PATCHES.md for the exact
+upstream inputs and adaptations.

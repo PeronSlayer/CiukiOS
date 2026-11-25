@@ -28,6 +28,7 @@ XSERVER = HEADERS
 INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
+    'ddc.c': (HEADERS / 'src/ddc.c', 'xorg-server-1.7.7/hw/xfree86/ddc/ddc.c'),
     'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
     'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
     'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
@@ -36,6 +37,11 @@ SOURCES = {
 # (id, file, upstream text, replacement); explained in
 # third_party/xorg-server-headers/PATCHES.md
 PATCHES = [
+    ('D1', 'ddc.c',
+     '\t    EDID_block = xrealloc(EDID_block, EDID1_LEN * (1+n));',
+     '\t    unsigned char *grown = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
+     '\t    if (!grown) { xfree(EDID_block); return NULL; }\n'
+     '\t    EDID_block = grown;'),
     ('B1', 'vbe.c',
      '    while (modes[i] != 0xffff)\n\ti++;\n    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
      '    while (i < XDDX_VBE_MODE_LIMIT && modes[i] != 0xffff)\n\ti++;\n'

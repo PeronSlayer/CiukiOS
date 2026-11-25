@@ -279,6 +279,9 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     *value = xddx_wait_answer(w) ^ (P->toggle ? w->toggle : 0);
     return 1;
 }
+__attribute__((weak)) bool xddx_driver_halt_on_fault(void) { return false; }
+__attribute__((weak)) bool xddx_wait_preserve_write(unsigned long at,unsigned width)
+{ (void)at; (void)width; return false; }
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 {
     const unsigned char *b = base;
@@ -289,6 +292,7 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
     for (unsigned i = 0; i < P->driver->wait_count; i++)
         if (P->driver->waits[i].offset == at && P->driver->waits[i].width == width) w = &P->driver->waits[i];
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     return P->sv->reg_read(P->sv->ctx, (uint32_t)at, width);
@@ -298,7 +302,8 @@ void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 va
     unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
-    poll_reset();
+    if (P->fault && xddx_driver_halt_on_fault()) return;
+    if (!xddx_wait_preserve_write((unsigned long)(b-P->reg_map)+offset,width)) poll_reset();
     P->sv->reg_write(P->sv->ctx, (uint32_t)((unsigned long)(b - P->reg_map) + offset), width, value);
 }
 /* A listed port-decoded status register (XDDX_WAIT_PORT) is supervised like
@@ -316,17 +321,19 @@ unsigned xddx_inb(unsigned long port)
     if (!P) return 0xff;
     const struct xddx_wait *w = port_wait(port, 8);
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value & 0xff;
     return P->sv->port_in(P->sv->ctx, (uint16_t)port);
 }
 void xddx_outb(unsigned long port, unsigned value)
-{ if (P) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
+{ if (P && !(P->fault && xddx_driver_halt_on_fault())) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
 unsigned xddx_inl(unsigned long port)
 {
     if (!P) return 0xffffffffu;
     const struct xddx_wait *w = port_wait(port, 32);
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     if (P->sv->port_in32) return P->sv->port_in32(P->sv->ctx, (uint16_t)port);
@@ -336,7 +343,7 @@ unsigned xddx_inl(unsigned long port)
 }
 void xddx_outl(unsigned long port, unsigned value)
 {
-    if (!P) return;
+    if (!P || (P->fault && xddx_driver_halt_on_fault())) return;
     poll_reset();
     if (P->sv->port_out32) { P->sv->port_out32(P->sv->ctx, (uint16_t)port, value); return; }
     for (unsigned b = 0; b < 4; b++) P->sv->port_out(P->sv->ctx, (uint16_t)(port + b), (uint8_t)(value >> (8 * b)));
@@ -578,6 +585,16 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
 struct pci_device *xf86GetPciInfoForEntity(int entityIndex) { return P ? &P->dev : NULL; }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
 int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
+int xf86AllocateEntityPrivateIndex(void) { return 0; }
+DevUnion *xf86GetEntityPrivate(int entity, int index)
+{
+    (void)entity;
+    return P && P->alloc_owner && index >= 0 && index < 8 ? &P->screens[P->alloc_owner-1].entity_private[index] : NULL;
+}
+Bool xf86IsEntityShared(int entity) { return FALSE; }
+int xf86GetNumEntityInstances(int entity) { return 1; }
+void xf86SetEntitySharable(int entity) {}
+void xf86SetEntityInstanceForScreen(ScrnInfoPtr s, int entity, int instance) {}
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
     /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
@@ -1081,15 +1098,7 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
                              int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
 
-/* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
-I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
-Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
-void xf86DestroyI2CBusRec(I2CBusPtr pI2CBus, Bool unalloc, Bool devs_too) { if (unalloc) xfree(pI2CBus); }
-Bool xf86I2CDevInit(I2CDevPtr pI2CDev) { return FALSE; }
-I2CDevPtr xf86I2CFindDev(I2CBusPtr bus, I2CSlaveAddr address) { return NULL; }
-int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus) *pppI2CBus = NULL; return 0; }
-xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
-xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
+/* ---- optional DDC registration and absent native VBE/int10 transport ---- */
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
 Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
@@ -1108,3 +1117,6 @@ void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
 xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
 void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
 pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
+
+void xf86PrintModeline(int index,DisplayModePtr mode) { (void)index; (void)mode; }
+void xf86XVFreeVideoAdaptorRec(XF86VideoAdaptorPtr a) { xfree(a); }
