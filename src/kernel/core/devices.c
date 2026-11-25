@@ -391,6 +391,7 @@ static void drivers(struct ciuki_devices_info *out)
         {"rhine", "Retained PCI binding; safe mode disables NIC activation"},
         {"sis900", "Retained PCI binding; safe mode disables NIC activation"},
         {"forcedeth", "nForce/MCP and nForce2 Ethernet; safe mode disables activation"},
+        {"r8169", "RTL8169/8110 PCI S/SB/SC; safe mode disables NIC activation"},
         {"fdc", "82077-compatible floppy; exclusive removable media"},
         {"lpt", "Exclusive polled SPP/PS2/EPP/ECP; assigned resources only"},
         {"gameport", "Claimed analog game port; bounded RC sampling"},

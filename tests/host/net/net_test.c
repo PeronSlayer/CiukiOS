@@ -2,6 +2,7 @@
  * SiS900 includes ported Linux hardware routines; see its pinned notices.
  * forcedeth retains its Linux GPL-2.0-or-later source and notices.
  * SPDX-License-Identifier: GPL-2.0-only */
+ * Includes the GPL Linux-derived r8169 PCI port. SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,6 +179,7 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_sis900.c"
 #include "../../../src/kernel/fs/fs_cmos.inc"
 #include "../../../src/kernel/drivers/net_forcedeth.c"
+#include "../../../src/kernel/drivers/net_r8169.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -855,6 +857,7 @@ static void test_public_state(void)
 #include "second_set_test.c"
 #include "sis900_test.inc"
 #include "forcedeth_test.inc"
+#include "r8169_test.inc"
 #include "e100_irq_test.c"
 #include "media_test.inc"
 static unsigned callback_work_us;
@@ -1033,6 +1036,7 @@ int main(int argc, char **argv)
     test_second_set();
     test_sis900();
     test_forcedeth();
+    test_r8169();
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
