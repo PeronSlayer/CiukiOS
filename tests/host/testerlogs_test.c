@@ -252,6 +252,7 @@ static const char boot0_head[]=
     "[display] driver=savage mode=1024x768x16 user=Mario\n"
     "[3d] render3d admission driver=savage result=0\n"
     "[audio] ac97 codec=AD1881A rate=48000\n"
+    "[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 user=Mario\n"
     "[net] dhcp state=bound iface=en0 ip=192.168.1.37 gw=192.168.1.1\n";
 static const char boot1_failed_next[]=
     "[hangdiag] previous boot: hardware watchdog reset after 3D (quake3.e) end=2 phase=3d event=2\n"
@@ -331,6 +332,7 @@ static void test_bundle(const char *zip_path)
     assert(!find(e,n,"LOGS/SETUP.LOG") && !find(e,n,"SYSTEM/BASE.TXT"));
     const struct entry *b=find(e,n,"BOOT/BOOT.LOG");
     assert(b->n>=290*1024 && strstr(b->data,"[ata] count=2 error=-5 path=/CiukiOS/Users/<user>/Documents/<name>.doc"));
+    assert(strstr(b->data,"[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 user=<user>"));
     const struct entry *sf=find(e,n,"LOGS/SFC.LOG"); assert(strstr(sf->data,"read error -5 after 30 bytes") && strstr(sf->data,"SFC check started"));
     const struct entry *st=find(e,n,"STATE/STATE.TXT"); assert(strstr(st->data,"Not collected: error -38"));
     const struct entry *hw=find(e,n,"HARDWARE/CIUKIREP.TXT"); assert(strstr(hw->data,"Computer <computer>"));
