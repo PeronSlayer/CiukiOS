@@ -61,7 +61,8 @@
     "third_party/xf86-video-savage-2.3.9 (fx-savageddx)",
     "apps/desktop/accel_offscreen.c (fx-deskaccel: EXA off-screen memory manager)",
     "third_party/xf86-video-sis-0.12.0 (fx-ddxsis)",
-    "third_party/xf86-video-r128-6.12.1 (fx-ddxr128)"
+    "third_party/xf86-video-r128-6.12.1 (fx-ddxr128)",
+    "third_party/xf86-video-trident-1.4.0 (fx-ddxtrident)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",

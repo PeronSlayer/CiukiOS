@@ -7,10 +7,14 @@ double cos(double);
 double floor(double);
 double ceil(double);
 double fabs(double);
-/* fabs is a sign-bit operation: ports that do not link the shared libm
- * (xddx/math.c) get it inline, without a library call. */
+double scalbn(double, int);
+double copysign(double, double);
+/* fabs and copysign are sign-bit operations: every caller gets the exact
+ * inline builtin, without a library call (ports that do not link a libm
+ * included). The newlib s_fabs.c/s_copysign.c of the shared import are
+ * therefore not compiled. */
 #define fabs(x) __builtin_fabs(x) /* identical in xddx_dix.h */
+#define copysign(x, y) __builtin_copysign(x, y)
 #define INFINITY (__builtin_inff())
 #define NAN (__builtin_nanf(""))
-#define copysign __builtin_copysign
 #endif

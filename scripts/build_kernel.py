@@ -389,7 +389,7 @@ def main() -> int:
     # same layer, exporting only tdfx_port_*.
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
                         "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py",
-                        "drivers/video/rage128/build.py"):
+                        "drivers/video/rage128/build.py", "drivers/video/trident/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -439,7 +439,7 @@ def main() -> int:
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_owner.c")] +
-                    [SRC / "drivers/video/trident" / name for name in ("engine.c", "driver.c")] +
+                    [SRC / "drivers/video/trident" / name for name in ("ddx.c", "driver.c")] +
                     [SRC / "drivers/video/neomagic" / name for name in ("driver.c", "engine.c", "cursor.c")] +
                     [SRC / "drivers/video/chipshiqv" / name for name in ("hiqv_engine.c", "chipshiqv.c")] +
                     list((SRC / "fs").glob("*.c")) +

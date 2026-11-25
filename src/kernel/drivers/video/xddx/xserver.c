@@ -8,6 +8,7 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include <string.h>
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -74,6 +75,7 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    xddx_i2c_forget(-1);
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
     if (P) P->pci_devices = NULL;
 }
@@ -81,6 +83,7 @@ void xddx_free_all(void)
  * and vgaHW records, its mode list) still holds. */
 void xddx_free_owner(unsigned long owner)
 {
+    if (owner) xddx_i2c_forget((int)owner - 1);
     for (struct block *b = P ? P->blocks : NULL, *next; b; b = next) {
         next = b->next;
         if (b->owner == owner) xddx_free(b + 1);
@@ -199,6 +202,11 @@ int strncasecmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+int strcmp(const char *a, const char *b)
+{
+    while (*a && (unsigned char)*a == (unsigned char)*b) { a++; b++; }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
@@ -264,13 +272,17 @@ __attribute__((weak)) bool xddx_individual_modes(void) { return false; }
  * driver does after its own timeout. */
 static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
 {
+    /* A request already failed; unwind further upstream sync loops without
+     * spending another budget. result() still returns the latched failure,
+     * so this answer never grants an idle proof to the platform. */
+    if (w->engine && P->fault) { *value = xddx_wait_answer(w); return 1; }
     if (P->poll != w && !(P->poll && w->group && P->poll->group == w->group)) {
         P->poll = w; P->polls = 0; P->poll_expired = false;
         P->poll_start = P->sv->now_us(P->sv->ctx);
     }
     if (!P->poll_expired && (++P->polls & 63u) == 0) {
         uint64_t budget = w->engine ? XDDX_ENGINE_BUDGET_US : XDDX_RETRACE_BUDGET_US;
-        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget) {
+        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget || P->polls >= 1000000u) {
             P->poll_expired = true;
             if (w->engine) { P->engine_timeouts++; if (!P->fault) P->fault = "engine_timeout"; }
             else P->retrace_timeouts++;
@@ -566,6 +578,9 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
 ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
                                 void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
 {
+    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
+        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
+
     /* One ScrnInfoRec per screen configuration the port prepared. */
     if (!P) return NULL;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
@@ -605,7 +620,7 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
     e->index = entityIndex;
     e->location.type = BUS_PCI;
     e->location.id.pci = &P->dev;
-    e->chipset = P->pci.device;
+    e->chipset = P->entity_chipset;
     e->active = TRUE;
     e->device = &P->screens[0].device;
     return e;
@@ -625,8 +640,9 @@ void xf86SetEntitySharable(int entity) {}
 void xf86SetEntityInstanceForScreen(ScrnInfoPtr s, int entity, int instance) {}
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
-    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
-     * BIOS (vbe, int10) and DDC probing belong to the CiukiOS firmware broker
+    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. Native
+     * I2C registration is an explicit capability. The video BIOS (vbe,
+     * int10) belongs to the CiukiOS firmware broker
      * and monitor service; like a server without those modules, the driver
      * then skips them. */
     static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
@@ -998,6 +1014,11 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->WakeupHandler = wakeup_handler;
     pScreen->GetScreenPixmap = get_screen_pixmap;
     pScreen->ModifyPixmapHeader = modify_pixmap_header;
+    pScreen->pixmap.drawable.pScreen = pScreen;
+    pScreen->pixmap.drawable.width = (unsigned)width;
+    pScreen->pixmap.drawable.height = (unsigned)ysize;
+    pScreen->pixmap.drawable.bitsPerPixel = (unsigned)bpp;
+    pScreen->pixmap.drawable.depth = (unsigned)scrn->depth;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1315,7 +1336,6 @@ Bool VBESetGetLogicalScanlineLength(vbeInfoPtr i, vbeScanwidthCommand c, int w, 
 { unreachable_firmware(); return FALSE; }
 
 /* The standard string subset remains private to each DDX combined object. */
-int strcmp(const char *a, const char *b) { while (*a && *a==*b) { a++; b++; } return (unsigned char)*a-(unsigned char)*b; }
 int strncmp(const char *a,const char *b,size_t n) { while(n--) { int d=(unsigned char)*a-(unsigned char)*b; if(d || !*a) return d; a++; b++; } return 0; }
 char *strcpy(char *out,const char *in) { char *p=out; do { *p++=*in; } while(*in++); return out; }
 char *strncpy(char *out,const char *in,size_t n) { char *p=out; while(n--) { *p++=*in; if(*in) in++; } return out; }
@@ -1347,3 +1367,68 @@ int xddx_sscanf(const char *in,const char *fmt,...)
 }
 void xf86PrintModeline(int index,DisplayModePtr mode) { (void)index; (void)mode; }
 void xf86XVFreeVideoAdaptorRec(XF86VideoAdaptorPtr a) { xfree(a); }
+/* EXA screen-pixmap services; unsupported optional modules are refused. */
+#include "exa.h"
+#include "shadow.h"
+pointer LoadSubModule(pointer mod, const char *name, const char **paths, const char **subdirs,
+    pointer options, const XF86ModReqInfo *req, int *major, int *minor)
+{
+    if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
+    if (major) *major = 1; if (minor) *minor = 0; return NULL;
+}
+void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
+ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
+Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr info)
+{
+    struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]);
+    if (!s || !info || info->exa_major != 2 || !info->WaitMarker || !info->PrepareSolid || !info->Solid ||
+        !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy) return FALSE;
+    s->exa = info; return TRUE;
+}
+void exaDriverFini(ScreenPtr screen)
+{ struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]); if (s) s->exa = NULL; }
+unsigned long exaGetPixmapOffset(PixmapPtr pixmap)
+{
+    struct xddx_screen *s = pixmap ? xddx_screen(xf86Screens[pixmap->drawable.pScreen->myNum]) : NULL;
+    if (!s || !s->exa) return 0;
+    return (unsigned long)((uintptr_t)pixmap->devPrivate.ptr - (uintptr_t)s->exa->memoryBase);
+}
+unsigned long exaGetPixmapPitch(PixmapPtr pixmap) { return pixmap ? (unsigned long)pixmap->devKind : 0; }
+Bool shadowSetup(ScreenPtr screen) { return FALSE; }
+Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, void *window, int rotate, void *closure)
+{ return FALSE; }
+void shadowRemove(ScreenPtr screen, PixmapPtr pixmap) {}
+Bool xf86IsPc98(void) { return FALSE; }
+void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
+void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),
+    void (*protect)(ScrnInfoPtr,Bool), void (*blank)(ScrnInfoPtr,Bool), IOADDRESS reg,
+    int mask, int known_index, int known_value)
+{ /* Only fixed-clock, pre-Blade chips call this unavailable probe. */
+    if (P && !P->fault) P->fault = "fixed_clock_probe_absent";
+}
+Bool xf86InitFBManagerLinear(ScreenPtr screen, int offset, int size) { return FALSE; }
+/* The only scanf format used by the native DDX inventory: GammaBrightness.
+ * Decimal gamma and a decimal signed integer; strict bounded input. */
+int xddx_scan_gamma(const char *text, double *real, int *integer)
+{
+    if (!text || !real || !integer) return 0;
+    unsigned pos = 0, digits = 0; double value = 0, place = 1; int sign = 1;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') { value = value * 10 + text[pos++] - '0'; digits++; }
+    if (text[pos] == '.') { pos++; while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') {
+        place *= 10; value += (text[pos++] - '0') / place; digits++; } }
+    if (!digits || pos >= 40) return 0;
+    *real = value * sign;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    sign = 1; if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    unsigned v = 0; digits = 0;
+    while (pos < 60 && text[pos] >= '0' && text[pos] <= '9') {
+        if (v > 214748363u) return 1;
+        v = v * 10 + (unsigned)(text[pos++] - '0'); digits++;
+    }
+    if (!digits || v > 2147483647u) return 1;
+    *integer = (int)v * sign; return 2;
+}
+
+/* fabs: the exact sign-bit builtin of libc/math.h and xddx_dix.h. */

@@ -109,7 +109,7 @@ class S3VirgeDdx(unittest.TestCase):
     def test_model_and_digests(self):
         golden = (HOST / 's3virge_ddx_golden.txt').read_text()
         self.assertGreater(len(golden.splitlines()), 900)
-        for bits in (64, 32):
+        for bits in ((64,) if os.environ.get('CIUKI_DDX_NATIVE_ONLY') == '1' else (64, 32)):
             with self.subTest(bits=bits):
                 binary = self.build(f'model{bits}', bits, 's3virge_ddx_test.c')
                 with self.subTest(stage='model'):

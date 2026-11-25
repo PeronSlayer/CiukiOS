@@ -59,7 +59,7 @@ port headers can be included together. A profile is a source composition,
 not a build-time OS/image variant. The native profile is the base for new
 chip ports. The firmware profile preserves the VESA broker, BIOS error
 latch, banked-window, text-font, refresh and monitor behaviour already
-covered by its host model. Native VBE/DDC module entry points remain absent
+covered by its host model. Native VBE firmware/DDC module entry points remain absent
 (the video BIOS *image* is a separate service: amendment 2026-11-20 below)
 when that profile does not have firmware support; merely supplying an
 `int10` callback does not enable those modules in the native profile.
@@ -332,3 +332,31 @@ extension-buffer allocation failure guard. Soft-float adds binary32 arithmetic,
 conversions and nearest/even rint, with differential host checks and a target
 FPU-instruction audit. See the source inventories and PATCHES.md for the exact
 upstream inputs and adaptations.
+## Trident additions
+
+The Trident port adds the shared native upstream I2C protocol and EDID
+interpreter, screen-pixmap EXA solid/copy/sync dispatch and interleave-32
+cursor conversion. EntityInfo's chipset is the bound PciChipsets token,
+which may differ from the PCI ID. Native VGA allocation and I2C delay
+compilation views are generated centrally; every change is in the server's
+PATCHES.md. Binary32 arithmetic extends the same integer runtime used by
+binary64. A stalled clock ends a status wait after one million reads; an
+already latched engine fault unwinds further waits without another budget.
+The error is retained, so no synthetic answer certifies hardware idle.
+The Trident platform retains unsafe leases and the rejecting CPU-access
+guard after failed engine/mode restoration. See `trident-ddx-port.md` for
+scope, exact upstream inputs and evidence boundaries.
+
+The entity-token correction also restores the original Mach64 PreInit path
+for PCI 1002:5654: Mach64PciChipsets identifies 264VT before chip-ID revision
+refines it to 264VT-B. A differential trace against the former PCI-ID-as-token
+behavior changes only BUS_CNTL writes at block-I/O offset A0h: bit 00100000h
+is cleared by the upstream early-VT bus setup, with two additional writes
+of that same register. The bit is BUS_FIFO_ERR_INT_EN on VT and
+BUS_MSTR_RD_MULT on VT-B; this port does not enable bus-master DMA. Mode,
+PLL, panel, DAC and engine-command sequences retain their assertions; 2D and
+cursor digests are unchanged. Exactly six 264VT-B lifecycle digests in the
+existing Mach64 oracle are updated to this original upstream behavior.
+Source anchors: xorg-server 1.7.7 xf86pciBus.c `xf86ClaimPciSlot` and xf86Bus.c
+`xf86GetEntityInfo`; mach64 6.9.7 atimach64probe.c Mach64PciChipsets,
+atipreinit.c's pEntity->chipset, and atilock.c's chip-dependent BUS_CNTL setup.

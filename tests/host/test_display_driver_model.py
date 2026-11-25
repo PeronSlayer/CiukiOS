@@ -327,7 +327,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/tdfx/driver.c',
             'drivers/video/tdfx/ddx.c',
             'drivers/video/trident/driver.c',
-            'drivers/video/trident/engine.c',
+            'drivers/video/trident/ddx.c',
             'drivers/video/unichrome/driver.c',
             'drivers/video/unichrome/engine.c',
             'drivers/video/vmwaresvga/driver.c',

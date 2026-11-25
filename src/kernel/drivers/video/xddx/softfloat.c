@@ -275,6 +275,8 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
 /* binary32 arithmetic: the binary64 operation of two widened binary32
  * operands is exact (mul) or rounds innocuously (p=53 >= 2*24+2), so one
  * final rounding to binary32 gives the correctly rounded result. */
+uint32_t ciuki_sf_single_add(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
 uint32_t ciuki_sf_single_mul(uint32_t a,uint32_t b)
 { return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
 uint32_t ciuki_sf_single_div(uint32_t a,uint32_t b)

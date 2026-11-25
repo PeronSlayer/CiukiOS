@@ -94,9 +94,10 @@ Pristine additions: `xf86Crtc.h`, `xf86RandR12.h`, `fbdevhw.h`, parser type
 headers, `xf86i2c.c`, `ddc.c`, `interpret_edid.c`, `xf86EdidModes.c`, `xf86gtf.c`.
 The already-vendored `xf86cvt.c` is now compiled in the native shared profile.
 The exact source paths and hashes are in the existing inventory. No upstream
-file is modified. `xddx/i2c.c` includes the pristine I2C implementation with
-an initialization wrapper (enabled by the family hook) and a lifetime cleanup
-hook; its strcmp and X_GETTIMEOFDAY dependencies use the shared services.
+file is modified. `xddx/i2c.c` includes the I2C implementation (since
+fx-xddxinteg its native view N2 below) with an initialization wrapper (enabled
+by the family hook `xddx_driver_i2c`) and a lifetime cleanup hook
+(`xddx_i2c_forget`); its strcmp dependency uses a private helper.
 The CRTC/output and mode-list services are implemented once in `xddx/crtc.c`
 against the pristine interface. The single-desktop profile has no RandR client
 protocol or rotation requests. All device register callbacks stay in the DDX.
@@ -118,3 +119,66 @@ This changes platform dispatch only; no upstream cursor sequence is edited.
 | Id | File | Upstream | Port | Reason |
 | --- | --- | --- | --- | --- |
 | D1 | `ddc.c`, `xf86DoEEDID` | Assign `xrealloc` directly to the live EDID pointer | Assign to a temporary; on failure free the old block and return NULL | A bounded kernel allocation failure must not become a NULL write during extension acquisition. |
+
+## Native Trident service additions (fx-ddxtrident)
+
+The pristine 1.7.7 `hw/xfree86/i2c/xf86i2c.c` and
+`hw/xfree86/ddc/interpret_edid.c` are added to this shared inventory.
+`xddx/generate.py` also writes native compilation views under `ciuki/gen/`:
+
+- N1, `vgaHW.c`: after the `vgaHWRec` xnfcalloc, return FALSE on NULL before
+  taking `&SavedReg`/`&ModeReg`. The native kernel cannot exit an X server
+  process on OOM. The allocation-failure sweep exposed this dereference.
+  (fx-ddxintel's `vga_native.c` made the same change; fx-xddxinteg keeps
+  this one view.)
+- N4, `vgaHW.c` (fx-ddxriva, merged into this view by fx-xddxinteg):
+  `vgaHWGetHWRec` frees the already allocated SavedReg/ModeReg register
+  arrays and clears the screen's vgaHW pointer before freeing the record when
+  the second allocation fails (upstream leaks them and leaves the pointer
+  dangling).
+- N5, `vgaHW.c` (fx-ddxriva, likewise): `vgaHWCopyReg` zeroes the destination
+  when its register allocation fails, so a later vgaHWFreeRegs never frees
+  pointers copied from the source.
+- N2, `xf86i2c.c`: replace only the default I2CUDelay time-of-day spin with
+  `xddx_usleep(usec)`, using the existing scheduler-aware platform delay.
+  The upstream protocol and timeout counts are unchanged. This also avoids
+  a stalled-clock loop in the delay itself.
+
+Shared native vocabulary/services now provide the screen pixmap drawable
+members, CreateScreenResources type, shadow declarations with unavailable
+registration, EXA registration and screen-pixmap solid/copy/sync dispatch,
+32-bit source/mask cursor interleaving, PC98 refusal, fixed-clock probe
+refusal, and the bounded GammaBrightness numeric parser. EXA offset/pitch
+queries use the registered screen pixmap; no offscreen X pixmap or Render
+client is claimed. The pristine I2C code uses the shared freestanding strcmp subset; its symbol
+is localized inside each port and adds no kernel library dependency.
+
+PciChipsets entity tokens are recorded when xf86ConfigPciEntity binds the
+PCI ID; xf86GetEntityInfo returns that token, rather than assuming it equals
+the PCI ID. Existing ViRGE tables happen to use equal values; Trident does not.
+DDC2 originally used a lane-local 128-byte reader; fx-xddxinteg replaced it
+with the shared pristine `ddc.c` module (fx-ddxr128, view D1):
+`xf86DoEDID_DDC2` runs upstream DDC2Init/DDC2Read with their retries and
+checksum check, keeps the EEPROM device registered on the bus as upstream does,
+and interprets through the shared parser. Native VBE remains unavailable; the
+Trident release only dispatches DDC2.
+
+The shared integer runtime gains binary32 narrowing/add/mul/div/conversion
+and equality comparison, tested against the host IEEE unit. The native wait
+supervisor has a one-million-read stalled-clock bound and unwinds later
+waits immediately after an engine fault while retaining the error latch;
+a synthetic status answer never becomes the platform's idle proof.
+All these changes affect platform/server services only. No imported file or
+chip register recipe is edited.
+
+N3, `xf86i2c.c`: gate native bus registration on a shared weak capability
+hook (default off, enabled by Trident), and add `xddx_i2c_forget(screen)` to
+unregister buses with the original DestroyI2CBusRec routine. fx-xddxinteg:
+both now live in the `xddx/i2c.c` wrapper of fx-ddxr128 (hook
+`xddx_driver_i2c`, which Trident defines), so the view carries only N2. The tracked allocator invokes it before a screen
+owner or the whole server is freed. This preserves earlier drivers' native
+I2C capability choice and prevents a stale global bus list across arena
+lifetimes. The cross-driver ASan regressions exposed that ownership gap.
+Default host gates still run their i386 models; `CIUKI_DDX_NATIVE_ONLY=1`
+only selects native model execution for a constrained host, without changing
+source compilation, goldens or sanitizer settings.

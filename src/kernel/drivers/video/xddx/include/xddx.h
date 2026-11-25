@@ -13,6 +13,7 @@
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
+#include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
 #define XDDX_ENGINE_BUDGET_US 500000u
@@ -34,6 +35,7 @@ struct xddx_screen {
     DevUnion entity_private[8];
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
+    ExaDriverPtr exa;
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -115,6 +117,7 @@ struct xddx {
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
+    int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
     int private_indexes;
     void *pci_devices; /* discovered read-only catalogue records */
     void *blocks; /* live X allocations */

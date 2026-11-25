@@ -12,9 +12,13 @@
  * Nothing here programs hardware. */
 #ifndef XDDX_DIX_H
 #define XDDX_DIX_H
+#define X_GETTIMEOFDAY(tv) gettimeofday((tv), NULL)
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
+double fabs(double);
+void xddx_i2c_forget(int);
+int xddx_scan_gamma(const char *, double *, int *);
 
 /* ---- configuration of the X server the drivers are built for ----
  * (a driver port's own config.h supplies its PACKAGE_VERSION macros) */
@@ -236,6 +240,7 @@ typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* pixmapstr.h: the members a driver touches on the screen pixmap
  * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
 struct _PixmapStub {
+    struct { ScreenPtr pScreen; unsigned width, height, depth, bitsPerPixel; } drawable;
     int devKind;
     DevUnion devPrivate;
 };
@@ -251,6 +256,7 @@ typedef struct _Screen {
     unsigned char rootDepth;
     CloseScreenProcPtr CloseScreen;
     SaveScreenProcPtr SaveScreen;
+    CreateScreenResourcesProcPtr CreateScreenResources;
     /* dix BlockHandler/WakeupHandler chain (miScreenInit installs no-ops;
      * xf86-video-tdfx wraps BlockHandler for its Xv timer). */
     ScreenBlockHandlerProcPtr BlockHandler;
