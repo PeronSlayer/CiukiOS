@@ -163,9 +163,19 @@ typedef void (*CopyWindowProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
-typedef struct _ClientStub *ClientPtr;
+typedef struct _ClientStub {
+    int index, noClientException;
+    unsigned int swapped;
+    unsigned int sequence;
+    void *requestBuffer;
+    unsigned int req_len;
+} *ClientPtr;
 typedef struct _ColormapStub *ColormapPtr;
-typedef struct _CursorStub *CursorPtr;
+typedef struct _CursorBitsStub {
+    unsigned short width, height, xhot, yhot;
+    CARD32 *argb;
+} *CursorBitsPtr;
+typedef struct _CursorStub { CursorBitsPtr bits; } *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
@@ -397,4 +407,32 @@ Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
 struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
+
+/* X protocol requests are never dispatched by the native profile. These
+ * checked records permit compiling extension sources; AddExtension refuses
+ * registration. xorg-server 1.7.7 dix.h / Xproto.h. */
+#define X_Reply 1
+#define BadRequest 1
+#define BadLength 16
+typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
+typedef struct { CARD8 type, data1; CARD16 sequenceNumber; CARD32 length, data[6]; } xGenericReply;
+#define REQUEST(type) type *stuff = (type *)client->requestBuffer
+#define REQUEST_SIZE_MATCH(type) do { if (client->req_len != sizeof(type)/4) return BadLength; } while (0)
+void WriteToClient(ClientPtr, int, const void *);
+static inline void xddx_swap16(void *p) { unsigned char *b=p; unsigned char t=b[0]; b[0]=b[1]; b[1]=t; }
+static inline void xddx_swap32(void *p) { unsigned char *b=p; unsigned char t=b[0]; b[0]=b[3]; b[3]=t; t=b[1]; b[1]=b[2]; b[2]=t; }
+#define swaps(p,n) xddx_swap16(p)
+#define swapl(p,n) xddx_swap32(p)
+struct pci_slot_match { uint32_t domain, bus, dev, func; intptr_t match_data; };
+struct pci_device_iterator;
+struct pci_device_iterator *pci_slot_match_iterator_create(const struct pci_slot_match *);
+struct pci_device *pci_device_next(struct pci_device_iterator *);
+void pci_iterator_destroy(struct pci_device_iterator *);
+int pci_device_cfg_write_u8(struct pci_device *, uint8_t, pciaddr_t);
+
+int xddx_no_file_open(const char *, int, ...);
+int xddx_no_file_close(int);
+int xddx_no_file_ioctl(int, unsigned long, ...);
+int xddx_sscanf(const char *, const char *, ...);
+struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *);
 #endif

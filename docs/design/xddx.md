@@ -273,3 +273,40 @@ driver calls, in a way no other port's records or initialisers change:
 ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
+
+## SiS service additions (fx-ddxsis)
+
+The SiS 0.12.0 port uses this same native profile and 1.7.7 inventory. Optional
+`pci_at`/`pci_read` enumerate actual platform functions for upstream host-bridge
+UMA and quirk discovery. Iterators are bounded at 512 entries; catalogue
+records survive layout retirement and die at port destruction. `pci_write`
+applies only to a discovered catalogue function, with width/offset/ownership
+and writable-bit checks in the platform. Missing or refused access latches
+a fault. GPU decode/BAR writes remain refused. SiS permits only its upstream
+host-bridge arbitration fields and claims the 760 MIO byte separately.
+
+`edid.c` wraps the pristine server `interpret_edid.c` with base-block validation
+and owned input. SiS performs the wire DDC transactions in its upstream code;
+loading its `ddc` helper makes the parser available, without fabricating a
+monitor for an unavailable wire. `xf86SetDDCproperties` retains that monitor.
+The native mode validator follows 1.7.7 `xf86CheckModeForMonitor` sync ranges
+and 1% tolerance, scan flags, reduced blanking and pixel-clock limit, then the
+optional platform timing veto. Empty ranges add no artificial limit.
+
+`softfloat.c` supplies binary32 arithmetic/conversions/comparisons as well as
+binary64. `math.c` includes the already vendored Tiny Math Library unchanged,
+selecting its portable sqrt and wrapping its pow/sin/cos/fabs; all generated
+instructions remain subject to the no-FPU/SIMD audit. Symbols are private to
+each combined port, including symbols from included `.c` sources.
+
+A driver that deletes/replaces default modes opts into individually allocated
+mode records/names through `xddx_individual_modes`. Older drivers retain the
+compact pool to respect their existing platform arenas. Mode deletion checks
+allocation ownership. Entity instance records and cursor destruction now
+follow the registered objects' lifetimes. Gamma ramps use the registered
+palette callback. New X protocol vocabulary compiles upstream utility code;
+AddExtension refuses registration, as the native profile has no X clients.
+Linux file probes fail. Native VBE/int10 module calls fail if reached.
+
+See `sis-ddx-port.md` and the SiS `PATCHES.md` for source-specific choices and
+the platform's one-owner, DOS handoff, scratch-memory and failure contract.

@@ -15,6 +15,15 @@ static struct pci_func pci3={.vendor=0x1039,.device=0x0300,.class_code=3,.comman
 static struct resource claim3;
 static unsigned claimed3,released3,quarantined3,variant3;
 static bool prepared3;
+static unsigned lends3, returns3;
+static bool ddx_lent3;
+static int ddx_lend3(struct sis_engine *engine,bool take)
+{
+    assert(engine==&sis_model.engine && sis_model.locks==1 && ddx_lent3!=take);
+    ddx_lent3=take;
+    if(take) lends3++; else returns3++;
+    return 0;
+}
 static void *allocations3[64];static unsigned allocation_count3;
 static uint32_t allocation_sizes3[64],page_bytes3;
 static void bgqual_observe(const char *line);
@@ -116,6 +125,7 @@ extern void sis3d_desktop_presented(uint32_t);
 int main(int argc,char **argv) {
     sis3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     assert(argc==2);variant3=(unsigned)atoi(argv[1]);reset();sis_model_init(256,64);
+    sis_model.engine.ddx_lend=ddx_lend3;
     sis_model.engine.cursor_offset=16u*1024*1024-4096;
     sis_model.engine.fb.phys=0xe0000000;
     sis_model.device.heap=(struct render3d_extent){65536,sis_model.engine.cursor_offset-65536};
@@ -130,7 +140,7 @@ int main(int argc,char **argv) {
     if(variant3!=3) sis3d_bind_vfs(&storage);
     sis3d_boot_diagnostic(&sis_model.engine,&sis_model.engine.fb);
     bgqual_drain(sis3d_desktop_presented,42);
-    assert(!prepared3 && !sis_model.locks);
+    assert(!prepared3 && !sis_model.locks && !ddx_lent3 && lends3==returns3);
     struct render3d_service *consumer=calloc(1,sizeof(*consumer));assert(consumer);
     struct render3d_host h={0,sis_model_alloc,sis_model_free,sis_model_now,0};
     int attached=sis3d_owner_attach(consumer,&h,42);
@@ -168,6 +178,7 @@ int main(int argc,char **argv) {
         assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
+    assert(!ddx_lent3 && lends3==returns3);
     free(consumer);
     if (variant3!=7) assert(!page_bytes3);
     /* Destroying the model represents reboot, including retained fault data. */
