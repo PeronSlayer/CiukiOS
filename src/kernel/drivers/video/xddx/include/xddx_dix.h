@@ -46,6 +46,8 @@ int xddx_scan_gamma(const char *, double *, int *);
 #define _X_DEPRECATED
 #define _X_INTERNAL
 #define fabs(x) __builtin_fabs(x) /* identical in libc/math.h */
+/* rint: newlib fdlibm s_rint.c under this private name (xddx/math/rint.c,
+ * in every port's shared sources; fx-xddxinteg round 2). */
 double xddx_rint(double);
 #define rint xddx_rint
 #define _X_UNUSED __attribute__((unused))

@@ -21,8 +21,7 @@ ALLOWED_UNDEFINED = XDDX["ALLOWED_UNDEFINED"]
 def sources():
     files = [(DDX / "ciuki/gen" / n) if n in GENERATED else (DDX / "upstream/src" / n) for n in UPSTREAM]
     return XDDX["sources"](files + [DDX / "ciuki" / n for n in PORT] +
-        [p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] + [p for p in sorted((MATH / "common").glob("*.c")) if p.name != "s_copysign.c"] +
-        [HERE.parent / "xddx/math/pow.c"])
+        XDDX["libm"]())  # the shared newlib selection (fx-xddxinteg round 2)
 
 
 def includes(freestanding=True):

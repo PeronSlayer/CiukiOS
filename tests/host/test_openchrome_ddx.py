@@ -153,9 +153,14 @@ class OpenChromeDdxTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xddx-binary32-', dir=folder) as tmp:
             binary = Path(tmp) / 'model'
+            # The one rint (fx-xddxinteg round 2): newlib s_rint.c via xddx/math/rint.c.
+            math = ROOT / 'third_party/newlib-xddx-math/upstream/newlib/libm'
+            rint = Path(tmp) / 'rint.o'
+            run(['clang', '-std=gnu99', '-O2', '-ffp-contract=off', '-w', *SANITIZE, '-I', VIDEO / 'xddx/math/include',
+                 '-I', math / 'common', '-c', VIDEO / 'xddx/math/rint.c', '-o', rint])
             run(['clang', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
-                 *SANITIZE, ROOT / 'tests/host/xddx_binary32_test.c',
-                 VIDEO / 'xddx/softfloat.c', '-lm', '-o', binary])
+                 *SANITIZE, ROOT / 'tests/host/xddx_binary32_test.c', ROOT / 'tests/host/xddx_rint_bits.c',
+                 VIDEO / 'xddx/softfloat.c', rint, '-lm', '-o', binary])
             run([binary], timeout=120)
 
     def test_target_objects_and_admission_refusal(self):

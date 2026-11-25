@@ -1,5 +1,5 @@
 {
-  "component": "Newlib fdlibm subset for xddx (fx-ddxtrident; e_log.c fx-ddxintel)",
+  "component": "Newlib fdlibm subset for xddx (fx-ddxtrident; e_log.c fx-ddxintel; s_rint.c and the SiS port fx-xddxinteg round 2): the one libm of every DDX port",
   "version": "4.5.0.20241231",
   "archive_url": "https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz",
   "archive_sha256": "33f12605e0054965996c25c1382b3e463b0af91799001f5bb8c0630f2ec8c852",
@@ -18,6 +18,7 @@
     "newlib/libm/common/fdlibm.h",
     "newlib/libm/common/s_scalbn.c",
     "newlib/libm/common/s_copysign.c",
+    "newlib/libm/common/s_rint.c",
     "COPYING.NEWLIB"
   ]
 }

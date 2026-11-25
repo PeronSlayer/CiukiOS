@@ -47,8 +47,9 @@ a second hardware engine.
 xddx sources and localizes every symbol except `sis_port_*`. Shared additions
 are EDID parsing, PCI catalogue/checked configuration access, gamma registration,
 mode lifetime/monitor checks, binary32 arithmetic, and portable math services;
-see `docs/design/sis-ddx-port.md` and `docs/design/xddx.md`. `math.c` includes
-the existing unchanged `third_party/jsvendor/libm.c`. The pristine server
+see `docs/design/sis-ddx-port.md` and `docs/design/xddx.md`. pow/sin/cos are
+the shared newlib selection (`xddx/build.py` `libm()`, fx-xddxinteg round 2;
+formerly `xddx/math.c` over `third_party/jsvendor/libm.c`). The pristine server
 parser is compiled once in the shared layer; `ciuki/config.h` maps this
 driver's `xf86InterpretEDID` call to the copying helper in `xddx/edid.c`. `test_xddx.py` audits external symbols with `llvm-nm`
 and actually links all six private port objects to detect collisions.

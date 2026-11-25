@@ -14,6 +14,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
+# The one libm of the DDX ports (fx-xddxinteg round 2, lead decision): newlib
+# 4.5.0.20241231 fdlibm, imported once (third_party/newlib-xddx-math).
+MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
 # One instance of each X server module per port (fx-xddxinteg): the I2C
 # protocol, the DDC readers/EDID parser/printer/properties (ddc.c), the EDID,
 # CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c), EXA
@@ -29,7 +32,8 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
           XSERVER / "ciuki/native_vbe.c",
-          XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c")
+          XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
+          HERE / "math/rint.c")  # newlib s_rint.c as xddx_rint: GTF in monitor.c
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
@@ -47,12 +51,23 @@ def sources(driver_sources, shared=SHARED):
     return files
 
 
+def libm():
+    """pow, sin, cos and their newlib kernels (e_sqrt, e_rem_pio2, k_*,
+    s_floor, s_scalbn) for a port whose driver calls them (Trident, SiS).
+    rint is in SHARED; log is Intel's (math/e_log.c + xddx/math/log.c);
+    fabs and copysign are the compiler's exact builtins (libc/math.h)."""
+    return ([p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] +
+            [MATH / "common/s_scalbn.c", HERE / "math/pow.c"])
+
+
 def includes(driver_dirs, freestanding=True):
     """Header search: the driver port's own directories first (its config.h),
     the C library subset (freestanding builds only), the X server service
-    shim, the unmodified X server headers."""
+    shim, the unmodified X server headers, then the newlib math headers
+    (fdlibm.h and the xddx/math/include shims; searched last, so no port
+    header is shadowed)."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
-        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE]
+        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common"]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 

@@ -5,7 +5,7 @@
 #include <string.h>
 #include <assert.h>
 #include <math.h>
-uint64_t ciuki_sf_rint(uint64_t);
+uint64_t xddx_rint_bits(uint64_t); /* newlib s_rint.c, tests/host/xddx_rint_bits.c */
 uint32_t ciuki_sf_single_add(uint32_t, uint32_t);
 uint32_t ciuki_sf_single_sub(uint32_t, uint32_t);
 uint32_t ciuki_sf_single_mul(uint32_t, uint32_t);
@@ -41,7 +41,7 @@ static void pair(uint32_t a, uint32_t b)
 int main(void)
 {
     static const double halves[]={0.,-0.,0.5,-0.5,1.5,-1.5,2.5,-2.5,3.5,-3.5,4503599627370495.5};
-    for(unsigned i=0;i<sizeof(halves)/sizeof(*halves);i++)assert(ciuki_sf_rint(u64(halves[i]))==u64(rint(halves[i])));
+    for(unsigned i=0;i<sizeof(halves)/sizeof(*halves);i++)assert(xddx_rint_bits(u64(halves[i]))==u64(rint(halves[i])));
     static const uint32_t edges[] = {0, 0x80000000,1,2,0x007fffff,0x00800000,0x00800001,
         0x3f000000,0x3f7fffff,0x3f800000,0x3f800001,0xbf800000,0x40000000,0x7f7fffff,
         0x7f800000,0xff800000,0x7fc00000,0x7f800001,0x4effffff,0x4f000000,0x4f7fffff};
@@ -53,7 +53,7 @@ int main(void)
         pair(a & 0x807fffffu, b & 0x80ffffffu);
         pair((a & 0x807fffffu) | 0x3f800000u, (b & 0x7fffffu) | 0x40000000u);
         volatile double d=f64(next());
-        uint64_t rounded = ciuki_sf_rint(u64(d)), expected = u64(rint(d));
+        uint64_t rounded = xddx_rint_bits(u64(d)), expected = u64(rint(d));
         assert(rounded == expected || ((rounded & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL &&
                                       (expected & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL));
         same("narrow",a,b,ciuki_sf_to_single(u64(d)),u32((float)d));

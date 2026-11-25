@@ -414,9 +414,10 @@ and 1% tolerance, scan flags, reduced blanking and pixel-clock limit, then the
 optional platform timing veto. Empty ranges add no artificial limit.
 
 `softfloat.c` supplies binary32 arithmetic/conversions/comparisons as well as
-binary64. `math.c` includes the already vendored Tiny Math Library unchanged,
-selecting its portable sqrt and wrapping its pow/sin/cos/fabs; all generated
-instructions remain subject to the no-FPU/SIMD audit. Symbols are private to
+binary64. SiS's pow/sin/cos came from the Tiny Math Library (`math.c`); since
+fx-xddxinteg round 2 they are the newlib selection every port shares
+(`xddx/build.py` `libm()`, below); all generated instructions remain subject
+to the no-FPU/SIMD audit. Symbols are private to
 each combined port, including symbols from included `.c` sources.
 
 A driver that deletes/replaces default modes opts into individually allocated
@@ -794,8 +795,8 @@ Validation record: [fx-xddxinteg](../validation/fx-xddxinteg.md).
 One server for nine native ports: the lane's EDID parser, EDID modes, mode
 helpers, CVT/GTF and vgaHW views are replaced by the shared ones, which gain
 its decoder corrections (PATCHES.md D7, E9, E10); its duplicate newlib import
-is removed (`e_log.c` joins `third_party/newlib-xddx-math`; `rint` is the
-one `ciuki_sf_rint`). Its AGP ledger, DDC-only VBE broker, DIX privates and
+is removed (`e_log.c` joins `third_party/newlib-xddx-math`; `rint` was the
+soft-float `ciuki_sf_rint` until round 2 made it newlib's `s_rint.c`). Its AGP ledger, DDC-only VBE broker, DIX privates and
 callbacks, CPU pixmaps, MI regions and XVideo clip are shared modules for
 every port. Upstream behaviour kept or restored where lanes differed:
 `fbScreenInit` installs the pinned `miModifyPixmapHeader`/`fbCreatePixmap`/
@@ -870,6 +871,16 @@ record or service, one definition remains:
   cursor calls.
 - **Soft-float.** One `ciuki_sf_single_add/sub/mul/div` (fx-ddxr128 and
   fx-svga had the same four).
+- **One libm for every DDX** (lead decision for round 2). newlib 4.5.0.20241231
+  fdlibm from the single import `third_party/newlib-xddx-math`: `rint` is
+  `s_rint.c` for every port (`xddx/math/rint.c` compiles it unchanged as
+  `xddx_rint`, in the shared sources; GTF in `monitor.c` calls it), replacing
+  the soft-float `ciuki_sf_rint`. pow/sin/cos and their kernels are one
+  selection, `xddx/build.py` `libm()`, linked by Trident and now SiS (whose
+  Tiny Math Library wrapper `xddx/math.c` is removed); `log` stays Intel's
+  `e_log.c`. The math headers are searched after the server's own
+  directories for every port, and the `sys/types.h` shim defers to the
+  system header in hosted host builds.
 
 The VMware port's suite passes on the unified server (its native and 32-bit
 soft-float builds give the same 23 register-sequence digests); its arena peak

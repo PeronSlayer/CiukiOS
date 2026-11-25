@@ -98,11 +98,13 @@ shared xddx layer. The SiS `config.h` routes the driver's own
 `xddx_interpret_edid_copy` (`xddx/edid.c`), which validates the 128-byte block
 and hands the upstream parser an owned copy (fx-xddxinteg). The
 shared binary64 runtime is extended with binary32 conversions/arithmetic,
-preserving the upstream float fields and expressions. Transcendentals use
-the already vendored [Bellard Tiny Math Library](https://bellard.org/quickjs/)
-(`third_party/jsvendor/libm.c`, original MIT and Sun notices), compiled into
-the private port object with the same soft-float code generation. No new PLL
-or scaler mathematics is substituted for upstream code.
+preserving the upstream float fields and expressions. Transcendentals (the
+driver calls `pow`, `sin` and `cos`) used the already vendored Bellard Tiny
+Math Library until fx-xddxinteg round 2; they are now the newlib 4.5.0.20241231
+fdlibm selection every DDX port shares (`third_party/newlib-xddx-math`,
+`xddx/build.py` `libm()`), compiled into the private port object with the same
+soft-float code generation. No new PLL or scaler mathematics is substituted for
+upstream code.
 
 ## Kernel event adapter and allocation lifetime
 

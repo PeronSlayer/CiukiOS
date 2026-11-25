@@ -54,7 +54,10 @@ class R128Ddx(unittest.TestCase):
         run([binary])
     def test_softfloat(self):
         binary=self.out/'softfloat'
-        run(['clang','-O1','-g',*SANITIZE,HOST/'r128_softfloat_test.c',VIDEO/'xddx/softfloat.c','-o',binary])
+        math=ROOT/'third_party/newlib-xddx-math/upstream/newlib/libm'
+        rint=self.out/'rint.o'   # the one rint: newlib s_rint.c (fx-xddxinteg round 2)
+        run(['clang','-O1','-g','-w',*SANITIZE,'-I',VIDEO/'xddx/math/include','-I',math/'common','-c',VIDEO/'xddx/math/rint.c','-o',rint])
+        run(['clang','-O1','-g',*SANITIZE,HOST/'r128_softfloat_test.c',VIDEO/'xddx/softfloat.c',rint,'-o',binary])
         run([binary])
     def test_target(self):
         k=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))

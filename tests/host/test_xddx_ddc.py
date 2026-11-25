@@ -27,7 +27,8 @@ def build_i386(out):
              '-std=gnu99', '-O2', '-g', '-Wno-everything',
              *RECIPE['includes']([], freestanding=True), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H']
     objects = []
-    for i, source in enumerate(RECIPE['SHARED']):
+    # tests/host/xddx_rint_bits.c: the newlib rint (SHARED) through the integer ABI.
+    for i, source in enumerate([*RECIPE['SHARED'], ROOT / 'tests/host/xddx_rint_bits.c']):
         obj = out / f'{i}.o'
         subprocess.run(['clang', *flags, '-c', source, '-o', obj], check=True)
         objects.append(obj)
@@ -56,7 +57,7 @@ class XddxDdcTests(unittest.TestCase):
                      '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
                      *RECIPE['includes']([], False)]
             objects = []
-            for i, source in enumerate(RECIPE['SHARED']):
+            for i, source in enumerate([*RECIPE['SHARED'], ROOT / 'tests/host/xddx_rint_bits.c']):
                 obj = out / f'{i}.o'
                 subprocess.run(['clang', *flags, '-Wno-everything', '-c', source, '-o', obj], check=True)
                 objects.append(obj)

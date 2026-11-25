@@ -89,13 +89,17 @@ class IntelDdx(unittest.TestCase):
             binary = Path(temp) / 'log'
             san = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
             # The pristine newlib e_log.c with the shared math configuration,
-            # the private xddx_log entry and the one rint (softfloat xddx_rint).
+            # the private xddx_log entry and the one rint (newlib s_rint.c through
+            # xddx/math/rint.c since fx-xddxinteg round 2).
             math = ROOT / 'third_party/newlib-xddx-math/upstream/newlib/libm'
             elog = Path(temp) / 'e_log.o'
+            rint = Path(temp) / 'rint.o'
             run(['clang', '-std=gnu99', '-O2', '-ffp-contract=off', '-w', *san, '-I', VIDEO / 'xddx/math/include',
                  '-I', math / 'common', '-c', math / 'math/e_log.c', '-o', elog])
+            run(['clang', '-std=gnu99', '-O2', '-ffp-contract=off', '-w', *san, '-I', VIDEO / 'xddx/math/include',
+                 '-I', math / 'common', '-c', VIDEO / 'xddx/math/rint.c', '-o', rint])
             run(['clang', '-std=c17', '-O2', '-ffp-contract=off', *san, ROOT / 'tests/host/xddx_log_test.c',
-                 VIDEO / 'xddx/math/log.c', VIDEO / 'xddx/softfloat.c', elog, '-lm', '-o', binary])
+                 VIDEO / 'xddx/math/log.c', VIDEO / 'xddx/softfloat.c', elog, rint, '-lm', '-o', binary])
             run([binary])
     def test_single(self):
         folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)

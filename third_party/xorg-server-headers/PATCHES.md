@@ -507,7 +507,7 @@ EM4 = the new E8. DDC18, EM5, CVT3, GTF3 and GTF4 only silenced warnings
 with those diagnostics suppressed, so they are not applied. `xddx_i2c_clear`
 is the shared `xddx_i2c_forget`; `xf86SetDDCproperties` is the shared
 `ddcProperty.c` view behind `xddx_driver_ddc`. The lane's GTF `rint` binding is
-the shared `xddx_rint` (`ciuki_sf_rint`). Native EXA registration, screen-pixmap
+the shared `xddx_rint` (newlib `s_rint.c` since fx-xddxinteg round 2). Native EXA registration, screen-pixmap
 dispatch and the nonmoving linear BO allocator remain shared glue in
 `xddx/{exa,fbman}.c` (since fx-xddxinteg they replace the fx-ddxtrident EXA
 registration and the linear-manager stub in `xserver.c`).
@@ -561,7 +561,7 @@ includes. All timing tables and GTF/CVT formulae remain original.
 | native_edid.c (additional changes; now D7 and E9's `xddx_decode_standard_timings`) | CVT descriptor codes start at byte 6; height high nibble shifts by four; aspect uses bits 3:2 (00/04/08/0c); nonempty means any nonzero byte and empty codes do not stop later ones. The original base standard decoder is also rendered under xddx_decode_standard_timings with explicit count for the temporary descriptor array. Layout/count checks follow Linux v6.1 drm_edid.h and drm_edid.c drm_cvt_modes/drm_est3_modes/do_standard_modes; no Linux timing code is imported. |
 | native_modes.c (removed: E1/E2/E6 mode helpers; `xf86SetModeDefaultName` in `monitor.c`) | Complete named routines from xf86Modes.c: xf86ModeHSync, xf86ModeVRefresh, xf86SetModeDefaultName, xf86DuplicateMode, xf86ModesEqual, xf86ModeIsReduced, xf86ModesAdd, xf86PruneDuplicateModes, xf86ValidateModesSync; xf86DeleteMode from xf86Mode.c. Original notices/#line locations retained; prepend shared declarations and check duplicate-mode allocation. Names are optional diagnostic allocations. |
 | native_xf86cvt.c (removed: E2/E7 of `monitor.c`'s view) | Complete xf86cvt.c. Use shared declarations in place of xf86Modes.h's unused parser/RandR dependencies. Check the mode allocation; do not memcpy a diagnostic name when its allocation failed. Original byte encoding in notices is preserved. |
-| native_xf86gtf.c (removed: E2/E7 of `monitor.c`'s view) | Complete xf86gtf.c. Same shared declarations and mode-allocation check. Its rint was the fdlibm s_rint.c of the lane's duplicate newlib import; since fx-xddxinteg GTF uses the one `xddx_rint` (`ciuki_sf_rint`), see third_party/newlib-xddx-math/PATCHES.md. |
+| native_xf86gtf.c (removed: E2/E7 of `monitor.c`'s view) | Complete xf86gtf.c. Same shared declarations and mode-allocation check. Its rint was the fdlibm s_rint.c of the lane's duplicate newlib import; GTF uses the one `xddx_rint`, which since fx-xddxinteg round 2 is that same s_rint.c from the single import (`xddx/math/rint.c`), see third_party/newlib-xddx-math/PATCHES.md. |
 
 The native server supplies bounded integer XNFprintf/xnfstrdup for mode
 names. Since fx-xddxinteg the i810 VBE path uses the shared

@@ -291,21 +291,6 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
 /* binary32 arithmetic (fx-ddxr128 and fx-svga round 2 added the same four
  * operations; one definition each, after ciuki_sf_to_single above). */
 
-/* Integral nearest-even rounding, preserving signed zero and quieting NaNs.
- * GTF uses rint() under the server's fixed round-to-nearest arithmetic. */
-uint64_t ciuki_sf_rint(uint64_t a)
-{
-    int exp = exponent(a) - 1023;
-    uint64_t sign = a & SIGN;
-    if (exp >= 52) return is_nan(a) ? a | 0x0008000000000000ull : a;
-    if (exp < -1) return sign;
-    if (exp == -1) return (a & FRAC) ? sign | 0x3ff0000000000000ull : sign;
-    uint64_t step = 1ull << (52 - exp), mask = step - 1;
-    uint64_t rem = a & mask, half = step >> 1;
-    uint64_t out = a & ~mask;
-    if (rem > half || (rem == half && (out & step))) out += step;
-    return out;
-}
 uint32_t ciuki_sf_single_from_uint(uint32_t a)
 { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 
@@ -319,8 +304,8 @@ uint32_t ciuki_sf_single_from_uint(uint32_t a)
 #if !defined(__i386__)
 #error "the run-time wrappers assume the i386 soft-float calling convention"
 #endif
-/* rint: xddx_rint below (one implementation, ciuki_sf_rint); fabs is the
- * exact builtin of libc/math.h (fx-xddxinteg). */
+/* rint is newlib's s_rint.c (xddx/math/rint.c, the one libm of every port,
+ * fx-xddxinteg round 2); fabs is the exact builtin of libc/math.h. */
 uint64_t __adddf3(uint64_t a, uint64_t b) { return ciuki_sf_add(a, b); }
 uint64_t __subdf3(uint64_t a, uint64_t b) { return ciuki_sf_sub(a, b); }
 uint64_t __muldf3(uint64_t a, uint64_t b) { return ciuki_sf_mul(a, b); }
@@ -362,10 +347,3 @@ int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
 
-/* rint in the GTF generator uses the server's default nearest/even mode
- * (fx-ddxr128 entry point, one implementation: ciuki_sf_rint above). */
-double xddx_rint(double value)
-{
-    union { double d; uint64_t u; } bits={.d=value};
-    bits.u=ciuki_sf_rint(bits.u);return bits.d;
-}

@@ -2,14 +2,14 @@
 #ifndef CIUKI_XDDX_MATH_H
 #define CIUKI_XDDX_MATH_H
 double pow(double, double);
-double sin(double);
+double sin(double);  /* pow, sin, cos: newlib (xddx/build.py libm()) */
 double cos(double);
 double floor(double);
 double ceil(double);
 double fabs(double);
 double scalbn(double, int);
 double sqrt(double);
-/* rint: xddx_dix.h maps it to xddx_rint (softfloat.c, ciuki_sf_rint). */
+/* rint: xddx_dix.h maps it to xddx_rint, newlib s_rint.c (xddx/math/rint.c). */
 double rint(double);
 double copysign(double, double);
 /* fabs and copysign are sign-bit operations: every caller gets the exact

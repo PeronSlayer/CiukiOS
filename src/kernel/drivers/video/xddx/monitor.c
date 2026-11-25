@@ -49,8 +49,9 @@ void xf86PrintModeline(int index, DisplayModePtr mode)
 Bool xf86ModeIsReduced(const DisplayModeRec *mode);
 DisplayModePtr xf86PruneDuplicateModes(DisplayModePtr modes);
 DisplayModePtr xf86GTFMode(int h, int v, float hz, int interlaced, int margins);
-/* rint is xddx_dix.h's xddx_rint (softfloat.c ciuki_sf_rint: integral
- * nearest-even, signed zero kept, NaN quieted) and fabs the exact builtin. */
+/* rint is xddx_dix.h's xddx_rint, newlib's fdlibm s_rint.c (xddx/math/rint.c,
+ * the one libm of every port since fx-xddxinteg round 2), and fabs the exact
+ * builtin. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsign-compare"
 /* Pinned CVT/GTF retain intermediate spreadsheet results for documentation. */

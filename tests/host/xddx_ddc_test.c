@@ -235,7 +235,7 @@ uint32_t ciuki_sf_single_div(uint32_t, uint32_t);
 uint32_t ciuki_sf_single_mul(uint32_t, uint32_t);
 uint32_t ciuki_sf_single_sub(uint32_t, uint32_t);
 uint32_t ciuki_sf_single_add(uint32_t, uint32_t);
-uint64_t ciuki_sf_rint(uint64_t);
+uint64_t xddx_rint_bits(uint64_t); /* newlib s_rint.c, tests/host/xddx_rint_bits.c */
 DisplayModePtr xf86DDCGetModes(int, xf86MonPtr);
 DisplayModePtr xf86GTFMode(int, int, float, int, int);
 void xf86EdidMonitorSet(int, MonPtr, xf86MonPtr);
@@ -246,7 +246,7 @@ static void check_rint(uint64_t u)
     double d; memcpy(&d, &u, sizeof(d));
     double rounded = nearbyint(d);
     uint64_t want; memcpy(&want, &rounded, sizeof(want));
-    uint64_t got = ciuki_sf_rint(u);
+    uint64_t got = xddx_rint_bits(u);
     assert(got == want || (isnan(d) && (got & 0x0008000000000000ull)));
 }
 static uint32_t float_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }

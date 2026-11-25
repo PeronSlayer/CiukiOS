@@ -30,6 +30,6 @@ int main(void)
         assert(bits(nearbyint(x)) == bits(xddx_rint(x)));
     }
     puts("xddx fdlibm log: 199999 differential values, <= 1 ULP PASS");
-    puts("xddx rint (soft-float, one implementation): 220000 random/tie/integral values, exact bits PASS");
+    puts("xddx rint (newlib s_rint.c, the one implementation): 220000 random/tie/integral values, exact bits PASS");
     return 0;
 }
