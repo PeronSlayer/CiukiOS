@@ -22092,6 +22092,10 @@
          ["ba35b51568e6156a9d163faa529aa3d191804e96f8115218b12f5b308f2d8ab8", [163]],
          ["ea5429ee4f50e2c64e1dfbda6917fc18b4399960e95c695e74ef38c6b67b0f25", [3]],
          ["f52a86f137b4a0362b39a2e3837b8712dac976d7135f832efcf94497d29a1c49", [112]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ced8d36f1266a647baadeacbbb424cb1a23ab2cf1258e800a898a7cd2088c5bc", [116]]
        ]}
     ],
     "sdk/mesa/drivers/mga/mga_wire.c": [
@@ -22147,6 +22151,10 @@
          ["662d8f5ca650dd21ec0d18e8e407d2cc403d66e8205cbe14ca8734c33c0fcef2", [3]],
          ["ee65510a2377f96c9da23740bb5e2634826557e335b8f56c1ff7c111c061b897", [63]],
          ["eea8d062b65b63eff6c5bcb8b8a7e81aa602c4b206695786349595a09237eaa0", [141]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c7d71b55843361abd994291da0811a464f424d84e86469acc5f612135d30cbec", [74]]
        ]}
     ],
     "sdk/mesa/drivers/r128/wire.c": [
@@ -22178,11 +22186,11 @@
     "sdk/mesa/drivers/radeon/wire.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c6114d065c11d63d1b2feb197c8bdb641a1890149892d7a2258c0230dc773c5e", [43]],
          ["6bc6fd2154db4635d9db6dfd25018888a92ac34529acb26d22ddda186c4ba866", [11]],
          ["90a457e9a8ac0f236cf5f3d56e3642fd3793cb7a671d49776552573e01f9d555", [14]],
          ["92a00f369a31658961d9b41de053a9ad42bfbd3e0ed54e169ab317c968936a21", [26]],
-         ["94bb9f9d39d406bb898a6a177b5c948360d8ad6a2c5f6e7a6cc0216a648ec9da", [27]],
-         ["c2bf87b5f1d059eee6d76b4f003a70b979c16b0d2cca2d342f39bb7f9e6b205a", [43]]
+         ["94bb9f9d39d406bb898a6a177b5c948360d8ad6a2c5f6e7a6cc0216a648ec9da", [27]]
        ]}
     ],
     "sdk/mesa/drivers/savage/savage.c": [
@@ -27591,6 +27599,7 @@
     "src/kernel/drivers/fbdev.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["1eca9dcda3857d35da29c1ef3b046c2cdd3b14824975789caa4c05f206b9a138", [2101]],
          ["146c71c775a87ed729eeffdd3cb026982df11a799748ac3cc2dd51934adc70e0", [1718]],
          ["f0bc20d6d8c252448bc5479bcd269d21e34fd6bfa9bdf4928b0794c8255ab7a2", [1725]],
          ["0996fa1d6d4c41476cfd0e151efd3a4e29633b4b4db8e68c3bda5ecb9e43921d", [1686]],
@@ -28086,8 +28095,8 @@
     "src/kernel/drivers/video/mach64/mesa_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["b13dbc9fab6c0935ea0251524c862d521ebcbc300879813b34072932aa539ccd", [4]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [14]],
-         ["8d633357591c7ccab5a68a546402865b77f4627f1424a0c0bff37c03c7455a60", [4]],
          ["a713c597c3fbb4406317bd7d6383e053f13ea0b069f09e152b32cd08587f5450", [157]]
        ]}
     ],
@@ -28263,6 +28272,7 @@
     "src/kernel/drivers/video/radeon2d/engine.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6c9eb476a353461c119035009121e222226a17ac1f33184be0db1b1c8c2560d4", [216]],
          ["3d20654d87aae66005f569d1d6b71812c50afa515a8a135209d9f14f99d78a0d", [333]],
          ["5bc0b14c7c05ece4289b56adcb0e5176e7c40667add38581764f0feab80091b9", [221]],
          ["5f930e86ecd88e4dadc6956f66717d16f3583bdb5b8f6b86eb59fbc200d7a277", [444]]
@@ -28290,11 +28300,22 @@
     "src/kernel/drivers/video/radeon2d/mesa/verifier.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9d9f3368196484c70e06051d3b31fc1680b84c78b1cda0e7d43a899492706257", [562]],
+         ["a589f906fac549084d6476979b2ca0f53b41441ace686c838986d1ccd27455f9", [427]],
          ["2072aaf8763fb355f87d3f61eab1fb1d63a75d37eb6f5de9003f7e67335b8ef4", [263]],
          ["6025b29bf16cd8ab2eb171c59a1f8d28f044f3567c091d70c7fce44342459bcd", [341]],
          ["c93da50a9a4b5496057f3663634cd7ac4ab7e30f6adf4c879246c770744aef00", [459]],
          ["180ccbdb50391eeb1ee5c6bf2263417d48b1cb8fa31cc401d11970344a2c5180", [479]],
          ["4766d5e8586acd301d0d561d603d9c619c2e33944b1d7d5f35d105c3a6adc7e6", [622]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon2d/mesa_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["426751910ded9528c63359981b27314768d9a68e543a74008f8e4ee419b99309", [259]],
+         ["349e81569ccd75ed477aec24b9291e3e577ecb9f114047e091697a1e2b672790", [257]],
+         ["e28342970de4513b2897a4ef15368d43950dee226305123607fe0e800f6fa8f4", [206]],
+         ["018f796b111d31079780b3788cd58f7b080bdee11f153aa5a5beb799f0ee68fc", [205]]
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/mesa_owner.h": [
@@ -28306,6 +28327,8 @@
     "src/kernel/drivers/video/radeon2d/mesa_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8f92c49518fcd43da2cecb38ca6e1e9433413e4a31b674744ab6e89be8ebe7dd", [662]],
+         ["2a5aea7b53b3a3bbaaf0ce84cb7d7664da30531c4882f594712c90eba37f933f", [529]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [13]],
          ["655565bb81f9a1c84227e0cd3869dd25502e81358f1b8666773d0c492d7a740f", [6]]
        ]},
@@ -28345,10 +28368,20 @@
          ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]]
        ]}
     ],
+    "src/kernel/drivers/video/rage128/engine.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c060801c795dac7975a3f46094d88372d699e50a4abeb9cd655959cd7fdcd0a8", [377]]
+       ]}
+    ],
     "src/kernel/drivers/video/rage128/mesa_cce.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["54d084d923ef2fc0da67759a563452baf677974e479a30277be5657f1cc67b17", [155]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["85c16ef79484c8f3a58fc601bc774d7e7cb8f5cca8884933dbf1c07957071883", [312]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/mesa_drm.h": [
@@ -28363,6 +28396,12 @@
          ["310fdba289a48aeffd11977fe4ebb8d6e7990633c633ecd85a0eb786a0280de5", [2]]
        ]}
     ],
+    "src/kernel/drivers/video/rage128/mesa_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a4140b2c8ff1f63f1c307b0923b207c7ae156d53bd673253de81014f30679585", [207]]
+       ]}
+    ],
     "src/kernel/drivers/video/rage128/mesa_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -28370,6 +28409,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["709352370fd7437cd61d2e5c96b1d14b3fa4532d453b97f78cabc29c0340b889", [347]],
          ["571a3896fe852eb3e9ea5315f405d07beb1d8bf88714aa8ce2e1fa62c04ff10b", [187]]
        ]},
       {"action": "reference", "folders": ["FIRMWARE"],
@@ -30800,6 +30840,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0b8aaceb1b018bfed8aabbe1ffc14e8cb465c5c70aeadc5d32b300914a378266", [6267]],
          ["0832319ed0f7097aa89a676251bdde8e920ad5871abc4b4f9752dcb8fc4723c1", [2882]],
          ["08b02cd603cd8903dd96fa99616e607bbfc83bd63486befb2379128732f4d5c0", [151]],
          ["0f6a5af72c2034c3cba19715f6ccfcb9fa5cb81017155bde5393f33e35d16367", [3244]],
@@ -30931,6 +30972,7 @@
     "src/kernel/include/ciuki/accel.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e6e36ff49f02cdc9a66fb6838e2472975bcbb2bdc4e45d435dd9a344f3f24a21", [113]],
          ["3437e8d5a612bed0970ec81fc2b72b0a252afed7f44d5a9969deadb80856d2bb", [49]],
          ["b3c632d6c89a6b4877489fc045ff02151c2cb1933cc6ffc9ffc0271b00bc6b19", [55]],
          ["bd4d8710ed1910604d4af05014bca07fce989bf535ee6c12c847fcaaa6aae39e", [59]],
@@ -34993,6 +35035,9 @@
     "src/kernel/drivers/video/drm/drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6bf723b154f3ec93dccaff0f9723a4602662f8a10c761313d8c840bb27b1f9e0", [372]],
+         ["ed645c9ae28a23fd2f82aa27c73282ef6e2dbac73c279818c7fe3ac4fb5e4621", [351]],
+         ["b9044d31f06073e5701612f2fe1796cb33fef3b693ef1006e70caf81242a3a33", [205]],
          ["9ac2f0775235adf726b1c6f11aefc0de4cd49210cf59a792a4a0c52150ee6314", [57]],
          ["21afd7ca326bd1ce6d0fb7100264dedd9cf6aaa4a05b33329aea679c57a7a643", [67]],
          ["0d93acb942cd0d9da0d054eff5bea73c57a553eae7ae7b44e1762cb1052322c2", [166]],
@@ -35020,6 +35065,9 @@
     "src/kernel/drivers/video/drm/drm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9c635819debfc4d279ebff927cf07eea4d76a3f86706e35cc31dc9da49967ab6", [102]],
+         ["355e686af649574eb784c499f03af169efca4bb6f18af50f43c4fa3aff27e9d0", [93]],
+         ["a6295b38a33c58597853a2be1b868071015ad5d03fcb9af3ed798663502efe6c", [89]],
          ["7042dad4f8af12d3cc046b3cf51fe006c3c1a1164e14f44c3e01aa032c6ff639", [85]],
          ["5e0820957cc8f2b0956a686f3517f8543a813ae9330956b409bdbed6cac9bbc4", [58]],
          ["b3568e68662abf0c0f28df65fa75e301d33142a215ede95ced5b554337d89ecf", [60]],
