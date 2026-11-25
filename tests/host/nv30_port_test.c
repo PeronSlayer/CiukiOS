@@ -1,0 +1,488 @@
+/* SPDX-License-Identifier: MIT
+ * fx-nv30 round 1: the unmodified Linux v6.1.100 nvkm/nvif units of the
+ * NV30/NV40 port (src/kernel/drivers/video/nv2d/nouveau61), built for the
+ * host by tests/host/test_nv30_port.py, driven on the NV40 and NV34 chips
+ * of tests/host/nv40_gpu_model.h through the port seam (nv61.h).
+ *
+ * Expected values are computed here from the cited upstream lines, not
+ * read back from nvkm's own structures. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "nv61.h"
+#include "nv40_gpu_model.h"
+
+static int failures;
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+struct host {
+    struct nv40gm g;
+    long mallocs, pages;
+    uint32_t next_bus;
+    int verbose, errors_logged;
+    uint32_t config_reads;
+};
+
+static void *h_alloc(void *c, size_t n) { struct host *h = c; h->mallocs++; return malloc(n); }
+static void h_free(void *c, void *p) { struct host *h = c; if (p) h->mallocs--; free(p); }
+
+static uint32_t h_read(void *c, int bar, uint32_t off)
+{
+    struct host *h = c;
+    uint32_t v = 0;
+    if (bar == 0) return nv40gm_read(&h->g, off);
+    if (bar == 1 && off <= h->g.vram_bytes - 4) { memcpy(&v, h->g.vram + off, 4); return v; }
+    if (bar == 2) return nv40gm_ri32(&h->g, off);
+    nv40gm_fail(&h->g, "read on an unexpected BAR", (uint32_t)bar, off);
+    return 0;
+}
+
+static void h_write(void *c, int bar, uint32_t off, uint32_t v)
+{
+    struct host *h = c;
+    if (bar == 0) { nv40gm_write(&h->g, off, v); return; }
+    if (bar == 1 && off <= h->g.vram_bytes - 4) { memcpy(h->g.vram + off, &v, 4); return; }
+    if (bar == 2) { nv40gm_wi32(&h->g, off, v); return; }
+    nv40gm_fail(&h->g, "write on an unexpected BAR", (uint32_t)bar, off);
+}
+
+static uint16_t h_read16(void *c, int bar, uint32_t off) { return (uint16_t)(h_read(c, bar, off & ~3u) >> ((off & 2) * 8)); }
+static uint8_t h_read8(void *c, int bar, uint32_t off) { return (uint8_t)(h_read(c, bar, off & ~3u) >> ((off & 3) * 8)); }
+static void h_write16(void *c, int bar, uint32_t off, uint16_t v)
+{
+    uint32_t w = h_read(c, bar, off & ~3u), s = (off & 2) * 8;
+    h_write(c, bar, off & ~3u, (w & ~(0xffffu << s)) | (uint32_t)v << s);
+}
+static void h_write8(void *c, int bar, uint32_t off, uint8_t v)
+{
+    uint32_t w = h_read(c, bar, off & ~3u), s = (off & 3) * 8;
+    h_write(c, bar, off & ~3u, (w & ~(0xffu << s)) | (uint32_t)v << s);
+}
+
+/* PCI configuration of a GeForce 6800 Ultra (10de:0040) on AGP: status bit
+ * 4 (capability list), capability pointer 0x44, AGP capability (id 2). */
+static int h_config_read(void *c, int where, uint32_t *val, int bytes)
+{
+    struct host *h = c;
+    uint32_t dw = 0;
+    h->config_reads++;
+    switch (where & ~3) {
+    case 0x00: dw = 0x004010de; break;
+    case 0x04: dw = 0x02b00007; break;
+    case 0x08: dw = 0x030000a1; break;
+    case 0x2c: dw = 0x00000000; break;
+    case 0x34: dw = 0x00000044; break;
+    case 0x44: dw = 0x00300002; break;
+    default: dw = 0; break;
+    }
+    *val = bytes == 4 ? dw : bytes == 2 ? (dw >> ((where & 2) * 8)) & 0xffff : (dw >> ((where & 3) * 8)) & 0xff;
+    return 0;
+}
+static int h_config_write(void *c, int where, uint32_t val, int bytes) { (void)c; (void)where; (void)val; (void)bytes; return 0; }
+static uint64_t h_now(void *c) { struct host *h = c; h->g.now_ns += 1000; return h->g.now_ns; }
+static void h_delay(void *c, unsigned us) { struct host *h = c; h->g.now_ns += (uint64_t)us * 1000; }
+static void *h_dma_alloc(void *c, uint32_t *bus)
+{
+    struct host *h = c;
+    void *p = aligned_alloc(4096, 4096);
+    if (!p) return NULL;
+    h->pages++;
+    *bus = 0x10000000u + h->next_bus;
+    h->next_bus += 4096;
+    return p;
+}
+static void h_dma_free(void *c, void *p, uint32_t bus) { struct host *h = c; (void)bus; if (p) h->pages--; free(p); }
+static int h_bus_master(void *c, int on) { (void)c; (void)on; return 0; }
+static void h_log(void *c, const char *text)
+{
+    struct host *h = c;
+    if (strstr(text, "error") || strstr(text, "fail") || strstr(text, "WARNING") || strstr(text, "BUG"))
+        h->errors_logged++;
+    if (h->verbose || strstr(text, "WARNING") || strstr(text, "BUG"))
+        printf("    log: %s\n", text);
+}
+
+static struct nv61_io make_io(struct host *h)
+{
+    struct nv61_io io = {0};
+    io.ctx = h;
+    io.alloc = h_alloc; io.free = h_free;
+    io.read = h_read; io.write = h_write; io.read16 = h_read16; io.write16 = h_write16;
+    io.read8 = h_read8; io.write8 = h_write8;
+    io.config_read = h_config_read; io.config_write = h_config_write;
+    io.now_ns = h_now; io.delay_us = h_delay;
+    io.dma_alloc = h_dma_alloc; io.dma_free = h_dma_free;
+    io.bus_master = h_bus_master; io.log = h_log;
+    return io;
+}
+
+#define VRAM (64u << 20)
+static void *cookies;
+
+static struct nv61_config make_config(void)
+{
+    struct nv61_config cfg = {0};
+    cfg.vendor = 0x10de; cfg.device = 0x0040; cfg.subsystem_vendor = 0x10de; cfg.subsystem_device = 0x0000;
+    cfg.revision = 0xa1; cfg.bus = 1; cfg.devfn = 0; cfg.agp = 1;
+    cfg.bar_bus[0] = 0xd0000000u; cfg.bar_bytes[0] = NV40GM_BAR0_BYTES;     /* registers */
+    cfg.bar_bus[1] = 0xc0000000u; cfg.bar_bytes[1] = VRAM;                  /* VRAM aperture */
+    cfg.bar_bus[2] = 0xd1000000u; cfg.bar_bytes[2] = NV40GM_BAR2_BYTES;     /* RAMIN aperture */
+    cfg.irq = 11;
+    cfg.cookie_base = (uintptr_t)cookies;
+    cfg.cookie_bytes = 96u << 20;
+    return cfg;
+}
+
+static void test_refusals(void)
+{
+    static const uint32_t foreign[] = { 0x025000a1, 0x20004000, 0x20104000, 0x050000a2, 0xffffffffu };
+    unsigned i;
+    for (i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
+        struct host h = {0};
+        struct nv61_io io;
+        struct nv61_config cfg = make_config();
+        struct nv61 *nv = (struct nv61 *)1;
+        int ret;
+        CHECK(nv40gm_init(&h.g, foreign[i], VRAM) == 0, "model");
+        io = make_io(&h);
+        ret = nv61_create(&io, &cfg, &nv);
+        CHECK(ret == -19 && nv == NULL, "boot0 %08x: nv61_create = %d, want -ENODEV", foreign[i], ret);
+        CHECK(h.g.reads == 1 && h.g.writes == 0 && h.config_reads == 0,
+              "boot0 %08x: %u reads, %u writes, %u config reads before refusal (want 1/0/0)",
+              foreign[i], h.g.reads, h.g.writes, h.config_reads);
+        CHECK(h.mallocs == 0, "boot0 %08x: %ld allocations left", foreign[i], h.mallocs);
+        nv40gm_free(&h.g);
+    }
+    printf("refusal: NV25, NV04, NV05, NV50 and a lost device are left to their owners before any write %s\n",
+           failures ? "FAIL" : "PASS");
+}
+
+static uint32_t bits_of(uint32_t v) { uint32_t n = 0; while (v) { n += v & 1; v >>= 1; } return n; }
+
+static int ramht_find(struct nv40gm *g, int chid, uint32_t handle, uint32_t *inst, uint32_t *engine)
+{
+    return nv40gm_ramht(g, chid, handle, inst, engine);
+}
+
+/* Per-chip expectations, each from the cited upstream lines. */
+struct chip {
+    const char *name;
+    uint32_t boot0;
+    uint16_t pci_device;
+    uint32_t chipset, card_type, family;   /* engine/device/base.c, engine/device/user.c:135-150 */
+    uint32_t reserved;                     /* instmem RAMIN reservation */
+    uint32_t chan_class, user_base, user_stride;
+    uint32_t ramht_reg, ramro_reg, ramfc_reg, ramfc_reg_value, ramfc_base, ramfc_size;
+    uint32_t fetch;                        /* RAMFC DMA_FETCH word at creation */
+    uint32_t fetch_offset;
+    uint32_t cls3d, foreign3d;
+    const char *const *excluded;
+    unsigned nexcluded;
+};
+
+static const char *const nv40_excluded[] = { "nvkm_bios_new", "nv40_clk_new", "nv1a_devinit_new", "nv10_gpio_new",
+    "nv04_i2c_new", "nv40_therm_new", "nv40_volt_new", "nv04_disp_new", "nv40_mpeg_new", "nv40_pm_new" };
+static const char *const nv34_excluded[] = { "nvkm_bios_new", "nv04_clk_new", "nv10_devinit_new", "nv10_gpio_new",
+    "nv04_i2c_new", "nv04_disp_new", "nv31_mpeg_new" };
+
+static void test_chip(const struct chip *c)
+{
+    struct host h = {0};
+    struct nv61_io io;
+    struct nv61_config cfg = make_config();
+    struct nv61 *nv = NULL;
+    struct nv61_stats st;
+    struct nv61_chan *chan = NULL;
+    struct nv61_chan_info ci;
+    uint32_t inst, engine, ramfc, grctx, push_inst, i, first, n;
+    int ret, section = failures;
+
+    h.verbose = getenv("NV30_VERBOSE") != NULL;
+    cfg.device = c->pci_device;
+    cfg.revision = (uint8_t)c->boot0;
+    if (c->chipset < 0x40) {
+        cfg.bar_bus[2] = 0; cfg.bar_bytes[2] = 0;   /* NV3x: no RAMIN BAR, PRAMIN in BAR0 */
+    }
+    CHECK(nv40gm_init(&h.g, c->boot0, VRAM) == 0, "model");
+    io = make_io(&h);
+    ret = nv61_create(&io, &cfg, &nv);
+    CHECK(ret == 0 && nv, "%s: nv61_create = %d", c->name, ret);
+    if (!nv) { nv40gm_free(&h.g); return; }
+    nv61_get_stats(nv, &st);
+    CHECK(st.chipset == c->chipset && st.chiprev == (c->boot0 & 0xff) && st.card_type == c->card_type,
+          "%s: chipset %02x rev %02x type %02x", c->name, st.chipset, st.chiprev, st.card_type);
+    CHECK(st.family == c->family, "%s: family %u, want %u", c->name, st.family, c->family);
+    CHECK(st.ram_size == VRAM, "%s: ram_size %llu", c->name, (unsigned long long)st.ram_size);
+    CHECK(st.ram_user == VRAM - c->reserved, "%s: ram_user %llx, want %x", c->name, (unsigned long long)st.ram_user,
+          VRAM - c->reserved);
+    CHECK(st.channels_max == 32, "%s: fifo channels %u", c->name, st.channels_max);
+    {
+        unsigned k, total = 0;
+        const char *name;
+        for (k = 0; (name = nv61_excluded_name(nv, k)); k++) {
+            unsigned j, ok = 0;
+            total++;
+            for (j = 0; j < c->nexcluded; j++)
+                ok |= !strcmp(c->excluded[j], name);
+            CHECK(ok, "%s: unexpected excluded entry point reached: %s", c->name, name);
+        }
+        CHECK(total == c->nexcluded && st.excluded_calls == c->nexcluded,
+              "%s: %u excluded entry points / %u calls (want the %u deferred chip-table units)", c->name, total,
+              st.excluded_calls, c->nexcluded);
+    }
+    CHECK(st.warnings == 0 && st.bugs == 0 && st.lock_faults == 0, "%s: warnings %llu bugs %llu lock faults %llu",
+          c->name, (unsigned long long)st.warnings, (unsigned long long)st.bugs, (unsigned long long)st.lock_faults);
+    /* nvkm initialises FIFO and PGRAPH on first use (core/engine.c
+     * nvkm_engine_ref): nothing of either is programmed yet. */
+    CHECK(h.g.regs[0x2210 / 4] == 0 && h.g.ucode_words == 0 && h.g.regs[0x400780 / 4] == 0,
+          "%s: FIFO/PGRAPH programmed before first use", c->name);
+    printf("%s bring-up: unmodified nvkm device/MC/timer/bus/PCI/FB/instmem/MMU via nvif, ram_user %llu KiB, "
+           "%u deferred units reported absent %s\n", c->name, (unsigned long long)st.ram_user / 1024, c->nexcluded,
+           failures == section ? "PASS" : "FAIL");
+    section = failures;
+
+    /* The channel of nouveau_channel_dma/nouveau_channel_init. */
+    ret = nv61_chan_new(nv, 0xbeef0201, 0xbeef0202, &chan);
+    CHECK(ret == 0 && chan, "%s: nv61_chan_new = %d", c->name, ret);
+    if (!chan) goto out;
+    nv61_chan_info(chan, &ci);
+    CHECK(ci.chid == 0 && ci.oclass == c->chan_class, "%s: chid %d class %04x", c->name, ci.chid, ci.oclass);
+    CHECK(ci.push_addr == st.ram_user - 0x10000, "%s: push buffer at %llx", c->name, (unsigned long long)ci.push_addr);
+    CHECK(h.g.regs[0x2210 / 4] == c->ramht_reg, "%s: RAMHT %08x", c->name, h.g.regs[0x2210 / 4]);
+    CHECK(h.g.regs[0x2218 / 4] == c->ramro_reg, "%s: RAMRO %08x", c->name, h.g.regs[0x2218 / 4]);
+    CHECK(h.g.regs[c->ramfc_reg / 4] == c->ramfc_reg_value, "%s: RAMFC register %08x", c->name, h.g.regs[c->ramfc_reg / 4]);
+    CHECK(h.g.regs[0x2500 / 4] == 1 && h.g.regs[0x3200 / 4] == 1 && h.g.regs[0x3250 / 4] == 1,
+          "%s: PFIFO caches/push/pull not enabled", c->name);
+    CHECK(h.g.regs[0x200 / 4] == 0xffffffffu, "%s: PMC_ENABLE %08x (mc/nv04.c:68)", c->name, h.g.regs[0x200 / 4]);
+    ramfc = c->ramfc_base + c->ramfc_size * (uint32_t)ci.chid;
+    CHECK(nv40gm_ri32(&h.g, ramfc + 0x00) == ci.push_addr && nv40gm_ri32(&h.g, ramfc + 0x04) == ci.push_addr,
+          "%s: RAMFC PUT/GET %08x %08x", c->name, nv40gm_ri32(&h.g, ramfc), nv40gm_ri32(&h.g, ramfc + 4));
+    CHECK(nv40gm_ri32(&h.g, ramfc + c->fetch_offset) == c->fetch, "%s: RAMFC DMA_FETCH %08x", c->name,
+          nv40gm_ri32(&h.g, ramfc + c->fetch_offset));
+    if (c->chipset >= 0x40)
+        CHECK(nv40gm_ri32(&h.g, ramfc + 0x3c) == 0x0001ffffu, "%s: RAMFC timeslice %08x", c->name,
+              nv40gm_ri32(&h.g, ramfc + 0x3c));
+    push_inst = (nv40gm_ri32(&h.g, ramfc + 0x0c) & (c->chipset >= 0x40 ? ~0u : 0xffffu)) << 4;
+    /* engine/dma/usernv04.c:83-88,104-127: NV_DMA_FROM_MEMORY (2) | VRAM (0x3000),
+     * limit ram_user - 1, RDWR (2) | offset 0 */
+    CHECK(nv40gm_ri32(&h.g, push_inst + 0) == 0x00003002u && nv40gm_ri32(&h.g, push_inst + 4) == st.ram_user - 1 &&
+          nv40gm_ri32(&h.g, push_inst + 8) == 0x00000002u && nv40gm_ri32(&h.g, push_inst + 12) == 0x00000002u,
+          "%s: push ctxdma %08x %08x %08x %08x", c->name, nv40gm_ri32(&h.g, push_inst), nv40gm_ri32(&h.g, push_inst + 4),
+          nv40gm_ri32(&h.g, push_inst + 8), nv40gm_ri32(&h.g, push_inst + 12));
+    CHECK(h.g.regs[0x2504 / 4] & 1u, "%s: PFIFO_MODE %08x: channel 0 not in DMA mode", c->name, h.g.regs[0x2504 / 4]);
+    CHECK(ramht_find(&h.g, 0, 0xbeef0201, &inst, &engine) == 0 && engine == 0 &&
+          nv40gm_ri32(&h.g, inst) == 0x0000303du, "%s: VRAM ctxdma 0xbeef0201 in RAMHT", c->name);
+    CHECK(ramht_find(&h.g, 0, 0xbeef0202, &inst, &engine) == 0 && engine == 0, "%s: GART ctxdma 0xbeef0202 in RAMHT",
+          c->name);
+
+    /* nouveau_abi16_ioctl_grobj_alloc: null, M2MF and the chip's 3D class */
+    CHECK(nv61_chan_object(chan, 0x00000000, 0x0030) == 0, "%s: NULL object", c->name);
+    CHECK(nv61_chan_object(chan, 0xbeef3901, 0x0039) == 0, "%s: M2MF object", c->name);
+    CHECK(nv61_chan_object(chan, 0xbeef3097, c->cls3d) == 0, "%s: 3D object %04x", c->name, c->cls3d);
+    CHECK(nv61_chan_object(chan, 0xbeef9997, c->foreign3d) != 0, "%s: foreign 3D class %04x accepted", c->name,
+          c->foreign3d);
+    CHECK(ramht_find(&h.g, 0, 0xbeef3097, &inst, &engine) == 0 && engine == 1 && nv40gm_ri32(&h.g, inst) == c->cls3d,
+          "%s: 3D object in RAMHT (engine %u, word0 %08x)", c->name, engine, nv40gm_ri32(&h.g, inst));
+    grctx = nv40gm_grctx(&h.g, 0);
+    if (c->chipset >= 0x40) {
+        CHECK(h.g.ucode_words > 64, "%s: ctxprog upload %u words (gr/ctxnv40.c)", c->name, h.g.ucode_words);
+        /* gr/nv40.c:75-87: the context's word 0 is its own address >> 4 */
+        CHECK(grctx && nv40gm_ri32(&h.g, grctx) == grctx >> 4, "%s: graphics context %08x (word0 %08x)", c->name,
+              grctx, nv40gm_ri32(&h.g, grctx));
+    } else {
+        /* gr/nv34.c:42: word 0x28 of the context holds 1 | chid << 24 */
+        CHECK(h.g.regs[0x400780 / 4] && grctx && nv40gm_ri32(&h.g, grctx + 0x28) == 0x00000001u,
+              "%s: channel context table %08x, context %08x (word 0x28 %08x)", c->name, h.g.regs[0x400780 / 4], grctx,
+              grctx ? nv40gm_ri32(&h.g, grctx + 0x28) : 0);
+    }
+
+    /* Submission: bind the 3D object on subchannel 7, three incrementing
+     * methods, a non-incrementing pair, the M2MF on subchannel 1, a FIFO
+     * reference. */
+    {
+        const uint32_t words[] = {
+            0x00040000u | 7u << 13 | 0x0000, 0xbeef3097,
+            0x000c0000u | 7u << 13 | 0x0180, 0xbeef0201, 0xbeef0201, 0xbeef0202,
+            0x40080000u | 7u << 13 | 0x1d70, 0x11111111, 0x22222222,
+            0x00040000u | 1u << 13 | 0x0000, 0xbeef3901,
+            0x00040000u | 1u << 13 | 0x0180, 0xbeef0202,
+            0x00040000u | 0u << 13 | 0x0050, 0xcafe0001,
+        };
+        const struct nv40gm_method want[] = {
+            {0, 7, c->cls3d, 0x0180, 0xbeef0201}, {0, 7, c->cls3d, 0x0184, 0xbeef0201},
+            {0, 7, c->cls3d, 0x0188, 0xbeef0202}, {0, 7, c->cls3d, 0x1d70, 0x11111111},
+            {0, 7, c->cls3d, 0x1d70, 0x22222222}, {0, 1, 0x0039, 0x0180, 0xbeef0202},
+        };
+        CHECK(nv61_chan_emit(chan, words, sizeof(words) / 4) == 0, "%s: emit", c->name);
+        CHECK(h.g.nlog == 0, "%s: the model ran before the kick", c->name);
+        CHECK(nv61_chan_kick(chan) == 0, "%s: kick", c->name);
+        CHECK(h.g.nlog == 6, "%s: %u methods reached PGRAPH, want 6 (%s)", c->name, h.g.nlog, h.g.error);
+        for (i = 0; i < 6 && i < h.g.nlog; i++)
+            CHECK(!memcmp(&h.g.log[i], &want[i], sizeof(want[i])),
+                  "%s: method %u: subc %u class %04x mthd %04x data %08x", c->name, i, h.g.log[i].subc,
+                  h.g.log[i].grclass, h.g.log[i].mthd, h.g.log[i].data);
+        CHECK(h.g.regs[0x3248 / 4] == 0xcafe0001u, "%s: reference counter %08x", c->name, h.g.regs[0x3248 / 4]);
+        CHECK(nv61_chan_get(chan) == (32 + sizeof(words) / 4) * 4, "%s: GET %u", c->name, nv61_chan_get(chan));
+        CHECK(h.g.binds == 2 && h.g.fifo_methods == 1 && h.g.errors == 0, "%s: binds %u fifo %u errors %u (%s)",
+              c->name, h.g.binds, h.g.fifo_methods, h.g.errors, h.g.error);
+    }
+    printf("%s submission: nvif channel %04x (first class nvkm accepts of NV40/NV17/NV10/NV03_CHANNEL_DMA), FIFO/RAMFC/ctxdma/RAMHT and "
+           "graphics context as nvkm wrote them, PUT through the mapped USER area, %u methods decoded %s\n", c->name,
+           ci.oclass, h.g.nlog, failures == section ? "PASS" : "FAIL");
+    section = failures;
+
+    /* Ring wrap (nouveau_dma_wait: JMP to the start, PUT = SKIPS). */
+    first = h.g.nlog;
+    n = 0;
+    for (i = 0; i < 120; i++) {
+        uint32_t batch[256], k;
+        batch[0] = 0x40000000u | 255u << 18 | 7u << 13 | 0x1d74;
+        for (k = 1; k < 256; k++)
+            batch[k] = n++;
+        if (nv61_chan_emit(chan, batch, 256) || nv61_chan_kick(chan)) {
+            CHECK(0, "%s: batch %u failed", c->name, i);
+            break;
+        }
+    }
+    CHECK(h.g.jumps >= 1, "%s: %u JMPs fetched after %u words", c->name, h.g.jumps, 120u * 256);
+    CHECK(h.g.nlog - first == n, "%s: %u wrapped methods, want %u (%s)", c->name, h.g.nlog - first, n, h.g.error);
+    for (i = 0; i < n && first + i < h.g.nlog; i++)
+        if (h.g.log[first + i].data != i || h.g.log[first + i].mthd != 0x1d74) {
+            CHECK(0, "%s: wrapped method %u: %04x %08x", c->name, i, h.g.log[first + i].mthd, h.g.log[first + i].data);
+            break;
+        }
+    CHECK(h.g.errors == 0, "%s: model errors %u (%s)", c->name, h.g.errors, h.g.error);
+    printf("%s ring: %u words through %u wraps in order %s\n", c->name, 120u * 256, h.g.jumps,
+           failures == section ? "PASS" : "FAIL");
+    section = failures;
+
+    /* Two channels with the same object handles, interleaved: every kick
+     * makes PFIFO leave one channel (RAMFC save) and load the other (RAMFC
+     * restore), and the RAMHT lookup must use the channel id. */
+    {
+        struct nv61_chan *chan2 = NULL;
+        struct nv61_chan_info ci2;
+        struct nv61_chan *chans[2];
+        uint32_t round, which, k, start = h.g.nlog, bad = 0;
+        ret = nv61_chan_new(nv, 0xbeef0201, 0xbeef0202, &chan2);
+        CHECK(ret == 0 && chan2, "%s: second channel = %d", c->name, ret);
+        if (chan2) {
+            nv61_chan_info(chan2, &ci2);
+            CHECK(ci2.chid == 1 && ci2.push_addr == ci.push_addr - 0x10000, "%s: second channel %d at %llx", c->name,
+                  ci2.chid, (unsigned long long)ci2.push_addr);
+            CHECK(nv61_chan_object(chan2, 0xbeef3097, c->cls3d) == 0, "%s: 3D object on the second channel", c->name);
+            CHECK(ramht_find(&h.g, 1, 0xbeef3097, &inst, &engine) == 0 && engine == 1 && nv40gm_grctx(&h.g, 1) &&
+                  nv40gm_grctx(&h.g, 1) != nv40gm_grctx(&h.g, 0), "%s: second channel object/context", c->name);
+            chans[0] = chan; chans[1] = chan2;
+            for (round = 0; round < 4; round++)
+                for (which = 0; which < 2; which++) {
+                    uint32_t words[2 + 1 + 16], m = 0;
+                    if (round == 0 && which == 1) {
+                        words[m++] = 0x00040000u | 7u << 13 | 0x0000;
+                        words[m++] = 0xbeef3097;
+                    }
+                    words[m++] = 0x40000000u | 16u << 18 | 7u << 13 | 0x1d78;
+                    for (k = 0; k < 16; k++)
+                        words[m++] = (which ? 0xb0000000u : 0xa0000000u) | round << 8 | k;
+                    if (nv61_chan_emit(chans[which], words, m) || nv61_chan_kick(chans[which]))
+                        bad++;
+                }
+            CHECK(!bad, "%s: %u interleaved submissions failed", c->name, bad);
+            CHECK(h.g.nlog - start == 4 * 2 * 16, "%s: %u interleaved methods, want 128 (%s)", c->name,
+                  h.g.nlog - start, h.g.error);
+            for (i = 0; i < 128 && start + i < h.g.nlog; i++) {
+                const struct nv40gm_method *mm = &h.g.log[start + i];
+                uint32_t r = i / 32, w = (i / 16) % 2, kk = i % 16;
+                uint32_t want = (w ? 0xb0000000u : 0xa0000000u) | r << 8 | kk;
+                if (mm->chid != w || mm->grclass != c->cls3d || mm->mthd != 0x1d78 || mm->data != want) {
+                    CHECK(0, "%s: interleaved method %u: chid %u class %04x mthd %04x data %08x (want chid %u data %08x)",
+                          c->name, i, mm->chid, mm->grclass, mm->mthd, mm->data, w, want);
+                    break;
+                }
+            }
+            CHECK(nv61_chan_get(chan) == nv40gm_ri32(&h.g, ramfc + 0x00) - (uint32_t)ci.push_addr,
+                  "%s: first channel GET %u after the switches (saved PUT %u)", c->name, nv61_chan_get(chan),
+                  nv40gm_ri32(&h.g, ramfc + 0x00) - (uint32_t)ci.push_addr);
+            CHECK((nv40gm_ri32(&h.g, ramfc + 0x0c) & 0xffff) == ((push_inst >> 4) & 0xffff),
+                  "%s: first channel's DMA instance %08x corrupted by the RAMFC save", c->name,
+                  nv40gm_ri32(&h.g, ramfc + 0x0c));
+            CHECK(h.g.errors == 0, "%s: model errors %u (%s)", c->name, h.g.errors, h.g.error);
+            nv61_chan_del(&chan2);
+            CHECK(ramht_find(&h.g, 1, 0xbeef3097, &inst, &engine) != 0 && ramht_find(&h.g, 0, 0xbeef3097, &inst, &engine) == 0,
+                  "%s: deleting channel 1 must remove only its own RAMHT entries", c->name);
+        }
+        printf("%s channels: two channels, same handles, 8 interleaved submissions with RAMFC save/restore %s\n",
+               c->name, failures == section ? "PASS" : "FAIL");
+        section = failures;
+    }
+
+    nv61_chan_del(&chan);
+    /* engine/fifo/dmanv04.c nv04_fifo_dma_fini + core/ramht.c remove */
+    CHECK(!(h.g.regs[0x2504 / 4] & 1u), "%s: channel 0 still in DMA mode after deletion", c->name);
+    CHECK(ramht_find(&h.g, 0, 0xbeef3097, &inst, &engine) != 0 && ramht_find(&h.g, 0, 0xbeef0201, &inst, &engine) != 0,
+          "%s: RAMHT entries survive the channel", c->name);
+    CHECK((h.g.regs[0x3204 / 4] & 31) == 31, "%s: CACHE1_PUSH1 %08x: null channel not loaded", c->name,
+          h.g.regs[0x3204 / 4]);
+out:
+    nv61_get_stats(nv, &st);
+    CHECK(st.warnings == 0 && st.bugs == 0 && st.lock_faults == 0, "%s: after the run: warnings %llu bugs %llu lock faults %llu",
+          c->name, (unsigned long long)st.warnings, (unsigned long long)st.bugs, (unsigned long long)st.lock_faults);
+    CHECK(st.excluded_calls == c->nexcluded, "%s: excluded calls %u after the run (a deferred unit was reached)",
+          c->name, st.excluded_calls);
+    ret = nv61_destroy(nv);
+    CHECK(ret == 0, "%s: nv61_destroy = %d (allocation or page leak, or quarantine)", c->name, ret);
+    CHECK(h.mallocs == 0 && h.pages == 0, "%s: %ld allocations and %ld pages left on the host", c->name, h.mallocs,
+          h.pages);
+    CHECK(h.g.errors == 0, "%s: model errors %u (%s)", c->name, h.g.errors, h.g.error);
+    printf("%s teardown: channel, objects, contexts, nvif client and nvkm device released, no allocation left %s\n",
+           c->name, failures == section ? "PASS" : "FAIL");
+    nv40gm_free(&h.g);
+}
+
+int main(void)
+{
+    cookies = mmap(NULL, 96u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (cookies == MAP_FAILED) {
+        printf("FAIL: cannot reserve the cookie range\n");
+        return 1;
+    }
+    {
+        /* NV40: instmem/nv40.c:127-140 for chipset 0x40, vs = hweight8(0x1540 >> 8) = 6:
+         * ((0x6aa0 * 6 + 16 KiB) * 32 + 512 KiB + 512 KiB) rounded to 4 KiB;
+         * RAMHT 0x8000 at 0x10000 (bits 12), RAMRO at 0x18000, RAMFC fixed at
+         * 0x20000 (fifo/nv40.c:96-108), DMA_FETCH 0x30000000 | 0x78 | 0x6000 |
+         * 0x80000 (fifo/dmanv40.c:247-252, regsnv04.h:60,81,95). */
+        uint32_t vs = bits_of((0x00003f0fu >> 8) & 0xff);
+        const struct chip nv40 = {
+            "NV40", 0x040000a1, 0x0040, 0x40, 0x40, 0x05,
+            ((0x6aa0u * vs + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+            0x406e, 0xc00000, 0x1000,
+            0x03030100, 0x18000 >> 8, 0x2220, 0x00030002, 0x20000, 128,
+            0x30086078, 0x18, 0x4097, 0x4497, nv40_excluded, 10,
+        };
+        /* NV34: instmem/nv04.c reserves 512 KiB, RAMHT 0x8000 at 0x10000,
+         * RAMFC 0x800 at 0x18000, RAMRO at 0x18800; NV03_PFIFO_RAMFC =
+         * 0x18000 >> 8 | 64-byte entries (fifo/nv17.c:63-68); DMA_FETCH
+         * 0x78 | 0x6000 | 0x80000 at +0x14 (fifo/dmanv17.c:81-87);
+         * NV17_CHANNEL_DMA 0x176e; RANKINE family 4; rankine class 0x0697. */
+        const struct chip nv34 = {
+            "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
+            0x176e, 0x800000, 0x10000,
+            0x03030100, 0x18800 >> 8, 0x2214, (0x18000 >> 8) | 0x00010000, 0x18000, 64,
+            0x00086078, 0x14, 0x0697, 0x4097, nv34_excluded, 7,
+        };
+        test_refusals();
+        test_chip(&nv40);
+        test_chip(&nv34);
+    }
+    munmap(cookies, 96u << 20);
+    if (failures) {
+        printf("%d check(s) FAILED\n", failures);
+        return 1;
+    }
+    printf("nv30 port: all checks PASS\n");
+    return 0;
+}

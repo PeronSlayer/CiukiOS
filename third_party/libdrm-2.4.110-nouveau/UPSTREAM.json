@@ -1,0 +1,33 @@
+{
+  "version": "libdrm 2.4.110 (libdrm_nouveau 2.x API, NVIF-aware since 2.4.66)",
+  "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz",
+  "archive_sha256": "eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737",
+  "released": "2022-02",
+  "fetched": "2026-11-25 (identical to the lead's cached build/downloads/batch2/libdrm-2.4.110.tar.xz)",
+  "paths": [
+    "include/drm/nouveau_drm.h",
+    "libdrm_lists.h",
+    "libdrm_macros.h",
+    "nouveau/Makefile.sources",
+    "nouveau/abi16.c",
+    "nouveau/bufctx.c",
+    "nouveau/meson.build",
+    "nouveau/nouveau-symbols.txt",
+    "nouveau/nouveau.c",
+    "nouveau/nouveau.h",
+    "nouveau/nvif/cl0080.h",
+    "nouveau/nvif/cl9097.h",
+    "nouveau/nvif/class.h",
+    "nouveau/nvif/if0002.h",
+    "nouveau/nvif/if0003.h",
+    "nouveau/nvif/ioctl.h",
+    "nouveau/nvif/unpack.h",
+    "nouveau/private.h",
+    "nouveau/pushbuf.c",
+    "xf86atomic.h"
+  ],
+  "consumers": "Mesa 21.3.9 meson.build:1597 (_drm_nouveau_ver = '2.4.102') for the Gallium nouveau driver and winsys; xf86-video-nouveau 1.0.1 (configure.ac: libdrm_nouveau >= 2.4.25, libdrm_nouveau 2.x calls nouveau_device_wrap/nouveau_client_new/nouveau_pushbuf_new/nouveau_bufctx_new)",
+  "kernel_abi": "nouveau DRM 1.3.1 of Linux 6.1.100: nouveau_drm_new selects NVIF for the device object (drm->version >= 0x01000301, nouveau.c:361); channels, engine objects and notifiers use the ABI16 ioctls (abi16.c)",
+  "coexistence": "third_party/libdrm-nouveau (libdrm 2.4.33, libdrm_nouveau 0.6 API) stays the NV04-NV2x client library; the two define the same external names and are never linked into one module (design document D4)",
+  "changes": "none; hashes in SHA256SUMS"
+}

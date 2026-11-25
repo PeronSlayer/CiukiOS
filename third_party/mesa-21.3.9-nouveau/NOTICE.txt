@@ -1,0 +1,98 @@
+Mesa 21.3.9 Gallium nouveau driver: the common nouveau units (without the NV84+ VP3 video units and the codegen test tool), the complete nv30/ directory (NV30-NV4x, "nv30" and "nv40" Gallium driver), and the nouveau DRM winsys, from https://archive.mesa3d.org/older-versions/21.x/mesa-21.3.9.tar.xz (SHA-256 91fe6f20339884e37a7c47bfba42fb1cd397512c9ed5ad423de369f047cd8b5c, as published in https://docs.mesa3d.org/relnotes/21.3.9.html). Mesa's licensing summary is docs/license.rst. SHA256SUMS records the upstream bytes; PATCHES.md lists every change (none). Original per-file notices follow (MIT).
+
+Files: src/gallium/drivers/nouveau/nouveau_fence.c
+/*
+ * Copyright 2010 Christoph Bumiller
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+Files: src/gallium/drivers/nouveau/nouveau_heap.c, src/gallium/drivers/nouveau/nouveau_heap.h
+/*
+ * Copyright 2007 Nouveau Project
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+Files: src/gallium/drivers/nouveau/nouveau_video.c
+/*
+ * Copyright 2011 Maarten Lankhorst
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+Files: src/gallium/drivers/nouveau/nv30/nv30_clear.c, src/gallium/drivers/nouveau/nv30/nv30_context.c, src/gallium/drivers/nouveau/nv30/nv30_draw.c, src/gallium/drivers/nouveau/nv30/nv30_format.c, src/gallium/drivers/nouveau/nv30/nv30_fragprog.c, src/gallium/drivers/nouveau/nv30/nv30_fragtex.c, src/gallium/drivers/nouveau/nv30/nv30_miptree.c, src/gallium/drivers/nouveau/nv30/nv30_push.c, src/gallium/drivers/nouveau/nv30/nv30_query.c, src/gallium/drivers/nouveau/nv30/nv30_resource.c, src/gallium/drivers/nouveau/nv30/nv30_screen.c, src/gallium/drivers/nouveau/nv30/nv30_state.c, src/gallium/drivers/nouveau/nv30/nv30_state_validate.c, src/gallium/drivers/nouveau/nv30/nv30_texture.c, src/gallium/drivers/nouveau/nv30/nv30_transfer.c, src/gallium/drivers/nouveau/nv30/nv30_vbo.c, src/gallium/drivers/nouveau/nv30/nv30_vertprog.c, src/gallium/drivers/nouveau/nv30/nv40_verttex.c
+/*
+ * Copyright 2012 Red Hat Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Authors: Ben Skeggs
+ *
+ */
+
+Files without their own notice (covered by the package licence above): src/gallium/drivers/nouveau/nouveau_buffer.c, src/gallium/drivers/nouveau/nouveau_buffer.h, src/gallium/drivers/nouveau/nouveau_context.h, src/gallium/drivers/nouveau/nouveau_debug.h, src/gallium/drivers/nouveau/nouveau_fence.h, src/gallium/drivers/nouveau/nouveau_gldefs.h, src/gallium/drivers/nouveau/nouveau_mm.c, src/gallium/drivers/nouveau/nouveau_mm.h, src/gallium/drivers/nouveau/nouveau_screen.c, src/gallium/drivers/nouveau/nouveau_screen.h, src/gallium/drivers/nouveau/nouveau_video.h, src/gallium/drivers/nouveau/nouveau_winsys.h, src/gallium/drivers/nouveau/nv17_mpeg.xml.h, src/gallium/drivers/nouveau/nv30/nv01_2d.xml.h, src/gallium/drivers/nouveau/nv30/nv30-40_3d.xml.h, src/gallium/drivers/nouveau/nv30/nv30_context.h, src/gallium/drivers/nouveau/nv30/nv30_format.h, src/gallium/drivers/nouveau/nv30/nv30_resource.h, src/gallium/drivers/nouveau/nv30/nv30_screen.h, src/gallium/drivers/nouveau/nv30/nv30_state.h, src/gallium/drivers/nouveau/nv30/nv30_transfer.h, src/gallium/drivers/nouveau/nv30/nv30_vertprog.h, src/gallium/drivers/nouveau/nv30/nv30_winsys.h, src/gallium/drivers/nouveau/nv30/nv40_vertprog.h, src/gallium/drivers/nouveau/nv30/nvfx_fragprog.c, src/gallium/drivers/nouveau/nv30/nvfx_shader.h, src/gallium/drivers/nouveau/nv30/nvfx_vertprog.c, src/gallium/drivers/nouveau/nv31_mpeg.xml.h, src/gallium/drivers/nouveau/nv_m2mf.xml.h, src/gallium/drivers/nouveau/nv_object.xml.h, src/gallium/winsys/nouveau/drm/nouveau_drm_public.h, src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c

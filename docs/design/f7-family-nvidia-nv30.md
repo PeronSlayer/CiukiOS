@@ -1,0 +1,409 @@
+# F7 NVIDIA GeForce FX / GeForce 6 (NV30–NV4x): complete upstream 3D stack
+
+Date: 2026-11-25 01:33 CET. Directive: [fx-nv30](../directives/fx-nv30.md)
+(lane 10 of the hardware matrix, `build/codex/cxhwmatrix-report.md`).
+Status: **contract (round 1)** — design, source import, kernel port plan
+and the first host-tested submission path. Decisions marked *proposed*
+need the lead's review before the rounds that depend on them.
+
+Owner decisions applied (2026-11-25 00:30, recorded in the directive's
+common context): the 1.0 beta needs complete hardware 3D for every
+graphics-card family through the complete upstream Mesa driver and its
+complete Linux DRM module (AGENTS.md driver rule 3), CiukiOS writing only
+platform glue and listing every upstream change; this reverses D1 of
+2026-11-22 and reopens the 2026-11-20 NVIDIA exception (whose full-module
+part is lane fx-nouveaufull; this lane covers what NV30/NV40 3D needs, and
+its unit list below is already the complete module for these chips).
+
+## 1. Boards and ownership
+
+The exact candidates are the NV3x/NV4x entries of the existing display
+owner's table, `src/kernel/drivers/video/nv2d/matches.h` (X.Org nv pin
+`0b6619fe`); product names from `nvkm/engine/device/pci.c` of Linux
+6.1.100. The PCI ID never selects the driver: the owner reads PMC_BOOT_0
+(BAR0 + 0) and the chipset (`(boot0 & 0x1ff00000) >> 20`,
+`nvkm/engine/device/base.c` `nvkm_device_ctor`) decides (D2).
+
+| Group | PCI IDs (vendor 10de) | Chipsets (PMC_BOOT_0) |
+| --- | --- | --- |
+| GeForce FX / Quadro FX, AGP/PCI (38) | 0301 0302 0308 0309 0311 0312 0314 031a 031b 031c 0320 0321 0322 0323 0324 0325 0326 0327 0328 032a 032b 032c 032d 0330 0331 0332 0333 0334 0338 033f 0341 0342 0343 0344 0347 0348 034c 034e | NV30, NV31, NV34, NV35, NV36 |
+| GeForce 6 / Quadro FX 4x0/NVS, AGP/PCIe (56) | 0040–0048, 004e, 00c0–00c3, 00c8, 00c9, 00cc–00ce, 0140–014f (without 014b), 0160–0169, 0211 0212 0215 0218 0221 0222, 0240 0241 0242 0244 0245 0247 | NV40, NV41, NV42, NV43, NV44, NV44A (0x4a), C51 (0x4e) |
+| Bridged PCIe/AGP (13): architecture only from PMC_BOOT_0 | 00f1 00f2 00f3 00f4 00f6 00f8 00f9 00fa 00fb 00fc 00fd 00fe 00ff | NV3x/NV4x behind BR02/HSI, **00ff is NV18** (goes to the v3.3 port) |
+
+Upstream nvkm and the Mesa nv30 driver also cover NV47/NV49/NV4B/NV4C and
+the NV63/NV67/NV68 IGPs (GeForce 7, 2005–2006). The port accepts every
+chipset its compiled units support (0x30–0x4f, 0x63, 0x67, 0x68), but
+admission stays the owner's ID table: extending it is lane 0's coverage
+decision (matrix decision 4), not this lane's.
+
+## 2. Upstream inputs (pins and hashes)
+
+| Component | Version | Archive and SHA-256 | Vendored at |
+| --- | --- | --- | --- |
+| Kernel module | Linux stable **6.1.100** `drivers/gpu/drm/nouveau` (nouveau DRM 1.3.1, NVIF/nvkm) | `linux-6.1.tar.xz` `2ca1f170…5b65a8b9` + `patch-6.1.100.xz` `6b901fd4…b173a95` (both in kernel.org `sha256sums.asc`; four files cross-checked against git.kernel.org tag v6.1.100) | `third_party/linux-nouveau-6.1.100/` (561 files) |
+| Client kernel library | **libdrm 2.4.110** libdrm_nouveau (2.x API) | `libdrm-2.4.110.tar.xz` `eecee4c4…f9737` (dri.freedesktop.org) | `third_party/libdrm-2.4.110-nouveau/` (20 files) |
+| GL driver | **Mesa 21.3.9** Gallium `nouveau` (nv30/ + common) and `winsys/nouveau/drm` | `mesa-21.3.9.tar.xz` `91fe6f20…8b5c` (docs.mesa3d.org relnotes) | `third_party/mesa-21.3.9-nouveau/` (57 files) |
+| 2D/KMS client | **xf86-video-nouveau 1.0.1** | `xf86-video-nouveau-1.0.1.tar.bz2` `0b27a3bb…f839f1` (x.org archive) | `third_party/xf86-video-nouveau-1.0.1/` (58 files) |
+
+Every directory has `SHA256SUMS` (upstream bytes), `NOTICE.txt` (original
+notices), `UPSTREAM.json` (source, selection, consumers) and `PATCHES.md`
+(changes: **none**). Full hashes are in each `UPSTREAM.json`.
+
+Why these pins: Mesa 21.3.9 is the lead's MG21 pin for Gallium families;
+its `meson.build:1597` needs libdrm_nouveau ≥ 2.4.102 and libdrm 2.4.110
+is its contemporary (cached by the lead, official hash verified). Linux
+6.1.100 is the lead's default kernel pin and carries the nouveau DRM 1.3.1
+ABI that libdrm 2.4.110 targets (`nouveau.c:361` selects NVIF for
+`version >= 0x01000301`). The DDX 1.0.1 (2012) calls the libdrm_nouveau
+2.x API (`nv_driver.c:578-585` `nouveau_device_wrap`, `nouveau_client_new`;
+`nv_dma.c:53-98` `nouveau_pushbuf_new`, `nouveau_bufctx_new`), which libdrm
+2.4.110 still provides; so the four inputs form one consistent stack. The
+classic Mesa 7.11.2 tree has no NV30+ driver (nouveau_vieux stops at NV2x),
+and the matrix pins NV30/NV40 to Gallium.
+
+## 3. Decisions
+
+**D1 — one Linux release per chip family, one ABI per board.** NV04–NV2x
+stay on the Linux v3.3 port (DRM 0.0.16, libdrm 2.4.33, Mesa 7.11.2
+nouveau_vieux, `nv2d/mesa`); NV30–NV4x use Linux 6.1.100 (DRM 1.3.1,
+libdrm 2.4.110, Mesa 21.3.9 nv30). *Proposed; needs review.* Reason: the
+v3.3 tree has no NV30+ engines (`third_party/linux-nouveau-3.3/UPSTREAM.json`
+"NV30+ engines" excluded), and its nouveau_vieux client cannot drive them;
+the 6.1.100 tree is the only release pinned for this lane that contains
+both the NV30/NV40 engines and the ABI the Gallium driver expects.
+Alternative considered: move NV04–NV2x to 6.1.100 too (nvkm still supports
+them and Mesa 21.3 still ships nouveau_vieux on libdrm 2.x). That would
+replace the M7 classic pin the lead set for NV04–NV2x and the finished
+v3.3 port; it is a lane-6 (fx-nouveaufull) question, recorded here as an
+option, not taken.
+
+**D2 — the display owner partitions boards by PMC_BOOT_0.** nv2d keeps the
+PCI function, scanout, cursor and VBE fallback for every NVIDIA board. It
+hands PFIFO, PGRAPH, PRAMIN/RAMIN and the RAMIN tail of VRAM to exactly one
+3D port: chipset 0x04–0x2a → `nv2d/mesa` (v3.3), 0x30–0x4f/0x63/0x67/0x68 →
+`nv2d/nouveau61` (6.1.100). `nv61_create` itself re-checks PMC_BOOT_0 and
+returns `-ENODEV` after that single read, before any write (host test:
+NV25, NV04, NV05, NV50 and an all-ones lost device each cause exactly one
+read and no write). Never two ABIs on one device, and never two kernel
+modules touching one PFIFO.
+
+**D3 — VRAM partition with the owner.** Pre-NV50 nouveau gives TTM a plain
+range manager over `[0, ram_user)` (`nouveau_ttm.c`), where `ram_user` is
+VRAM minus nvkm's RAMIN reservation (`nvkm/engine/device/user.c:158-162`;
+for NV40 `instmem/nv40.c:127-140`: per-channel graphics contexts, PCI(e)
+GART table, object storage — 6.5 MiB on a 6-vertex-unit NV40). The owner
+must therefore (a) never scan out of or allocate in `[ram_user, vram)`,
+and (b) hand its own scanout/cursor ranges to the platform's TTM VRAM
+manager as pinned reservations, as the v3.3 port does with
+`ciuki_nv_ttm_bo_init_mm`. Round 1's harness places each channel's 64 KiB
+push buffer in one of eight slots at the top of `ram_user`, a range nv2d
+never scans out of.
+
+**D4 — the two libdrm_nouveau versions never meet in one link unit.**
+libdrm 2.4.33 and 2.4.110 export the same names (`nouveau_bo_new`,
+`nouveau_device_open`, …). The NV30 client is built into the Gallium
+library of the shared GPU platform (lane fx-gpuplat), never into the Mesa
+7.11.2 SDK library that holds the 2.4.33 copy; the SDK's duplicate
+external-symbol gate (matrix "Exact lead host commands") must include the
+Gallium library. If the platform links both GL stacks into one module,
+the NV30 libdrm units get a forced-include rename header (glue, no
+upstream edit).
+
+**D5 — kernel symbol isolation.** As `nv2d/mesa` (exports only
+`nv_mesa_*`), the 6.1.100 port is one relocatable object that exports only
+`nv61_*` (`build.py` `combine`; the host test checks the i686 object).
+Until the platform publishes its shared DRM/TTM core, the port carries no
+DRM/TTM code at all; from round 3 it links against the platform's single
+6.1 DRM/TTM core instead of vendoring a second one.
+
+**D6 — kernel ABI = the unmodified nouveau DRM 1.3.1.** The client sees
+`drmGetVersion` 1.3.1 and the original `nouveau_ioctls[]`
+(`nouveau_drm.c:1184-1197`) plus the NVIF ioctl through `usif_ioctl`
+(`nouveau_usif.c`: ctxdma classes refused from userspace at lines 63-67,
+NV_DEVICE limited to the caller's device). The CiukiOS transport only
+copies records and user pointers (the platform's DRM file/ioctl service,
+the same model as the v3.3 port's CONTROL_REF). SVM ioctls belong to
+excluded Pascal+ units and return `-ENOSYS`.
+
+**D7 — no firmware files.** NV40-class PGRAPH context programs are
+generated at run time (`nvkm/engine/gr/ctxnv40.c`; the host test sees
+the upload through `NV40_PGRAPH_CTXCTL_UCODE_INDEX/DATA`), NV30–NV36 use
+the static context images of `gr/nv30.c`, `nv34.c`, `nv35.c`; no
+`request_firmware` call exists on these paths. (`firmware_request_nowarn`
+returns `-ENOENT` in the service layer.)
+
+**D8 — interrupts and bus mastering.** Round 1 never arms the PCI line:
+`request_irq` records nvkm's handler (`subdev/pci/base.c`) and the owner's
+poll (`nv61_poll`) or every wait point calls it, the model already used by
+the v3.3 port. Bus mastering is requested through the owner
+(`nv61_io.bus_master`) when nvkm calls `pci_set_master`; host-memory
+(GART/AGP) objects need the platform's page allocator and arrive in
+round 3. Real IRQ sharing is a platform service (fx-gpuplat).
+
+**D9 — failure is bounded and falls back.** No new panic path: `BUG()`
+marks the port quarantined and returns (`port.c ciuki_nv61_bug`); every
+seam call then refuses with `-EIO`, and the owner restores 2D/VBE as it
+does after a v3.3 quarantine. An I/O access outside every mapping is
+treated the same way (a stale or wild `__iomem` pointer can never reach
+memory: cookies live in an owner-reserved, never-mapped range).
+
+## 4. Architecture
+
+```
+GL app ── opengl32/WGL front end ── Gallium core + state tracker (fx-gpuplat, MG21)
+                                        └─ nv30 Gallium driver (third_party/mesa-21.3.9-nouveau)
+                                           └─ nouveau DRM winsys ── libdrm_nouveau 2.4.110
+                                              └─ CiukiOS DRM transport (copied ioctls, fx-gpuplat)
+kernel:   nouveau DRM units 6.1.100: abi16, gem, chan, dma, fence/nv17_fence, bo/ttm, usif/nvif
+             └─ DRM core / GEM / TTM / dma-fence / KMS helpers 6.1 (fx-gpuplat, one copy)
+          nvif (client library) ── nvkm (NV30/NV40 units) ── Linux services (nv2d/nouveau61/port.c)
+             └─ display owner nv2d: PCI function, BARs, scanout, VBE fallback, quarantine
+2D/KMS:   xf86-video-nouveau 1.0.1 (EXA nv30/nv40, drmmode on dispnv04) on xddx
+```
+
+## 5. Kernel port plan
+
+Unit lists live in `src/kernel/drivers/video/nv2d/nouveau61/build.py`
+(`ROUND1`, `LATER`); every upstream unit is compiled unmodified.
+
+| Round | Units | Lines | Needs | Evidence |
+| --- | --- | --- | --- | --- |
+| **1 (done)** | nvkm core (16), device base/pci/user/ctrl/acpi, DMA objects, FIFO nv04/nv10/nv17/nv40 + DMA channels, PGRAPH nv20/nv30/nv34/nv35/nv40/nv44 + ctxnv40 (+nv04/nv10 helpers they call), SW engine, bar/top bases, bus, FB/RAM nv04–nv4e, instmem nv04/nv40, MC, MMU nv04/nv41/nv44 + VMM, PCI + PCIe, timer; nvif client/device/driver/mem/mmu/notify/object/user/vmm; `lib/rbtree.c` | 122 units, 27,169 | service layer only | host (this round) |
+| 2 | VBIOS parser and shadows (`subdev/bios/*` without OF), devinit nv04–nv20/nv1a (POST of un-POSTed secondary boards), clocks nv04/nv40 + PLL, GPIO nv10, I2C nv04/nv4e + bit-banging, thermal nv40 (+ fan/ic), voltage nv40, AGP (`subdev/pci/agp.c`), MPEG nv31/nv40/nv44, PM counters nv40; nvif fifo/timer | 81 units, 16,020 | i2c core + i2c-algo-bit, ACPI (`shadowacpi`, ACPICA present), AGP bridge (existing `third_party/linux-agpgart` 6.1.100 port), a real VBIOS image for tests | host with captured VBIOS images; real board |
+| 3 | nouveau DRM: `nouveau_drm.c` (probe/open/ioctl table), `nouveau_abi16.c`, `nouveau_gem.c`, `nouveau_chan.c`, `nouveau_dma.c`, `nouveau_fence.c`, `nv04/nv10/nv17_fence.c`, `nouveau_bo.c`, `nouveau_bo0039.c` (M2MF moves), `nouveau_ttm.c`, `nouveau_mem.c`, `nouveau_vmm.c`, `nouveau_sgdma.c`, `nouveau_nvif.c`, `nouveau_usif.c`, `nouveau_prime.c` | 18 units, 7,455 | the platform's DRM core, GEM, TTM (range manager, tt pages, AGP backend), dma-fence/resv, ww_mutex, drm_file/ioctl dispatch, workqueues | host end to end with libdrm 2.4.110 and the nv30 driver; QEMU impossible (no NV device); real board |
+| 4 | KMS for pre-NV50: `dispnv04/*` (CRTC, DAC, DFP, TV nv04/nv17, cursor, overlay, arbitration, VGA state save/restore in `hw.c`), `nouveau_display.c`, `nouveau_connector.c`, `nouveau_fbcon.c`/`nv04_fbcon.c`, `nouveau_bios.c` (DCB/encoder tables), `nouveau_backlight.c`, `nouveau_acpi.c`, `nouveau_hwmon.c` (→ CiukiOS power interface), `nouveau_vga.c` (→ owner instead of vga_switcheroo/vgaarb); nvkm disp nv04 + nvif conn/disp/outp; CH7006/SIL164 encoders | 35 units, 15,739 (+ encoders) | KMS helpers (legacy `drm_crtc_helper`, EDID, mode config, fb helper), backlight, the display-owner switch from VBE/nv2d to KMS | host modeset model; real boards per output type |
+
+**Excluded upstream units and why** (never part of this module): NV50+
+display (`dispnv50/`, `nouveau_dp.c`), Pascal+ SVM/HMM (`nouveau_svm.c`,
+`nouveau_dmem.c`), `nouveau_led.c` (GP100 boards), `nouveau_platform.c`
+and `engine/device/tegra.c` (ARM SoCs), `nouveau_ioc32.c` (64-bit compat),
+`nouveau_debugfs.c` (diagnostics), every G80+ engine and subdevice
+(outside the 1998–2004 baseline). The 6.1.100 nouveau directory has 1,077
+source files; 561 are vendored.
+
+**What replaces Linux registration and what is a real feature path.**
+Replaced by glue: PCI driver registration/probe (the owner calls
+`nv61_create` with the function it owns), module init/params (owner
+config strings `cfg`/`dbg` = nouveau's `config=`/`debug=`), sysfs/hwmon
+(CiukiOS power interface), vga_switcheroo/vgaarb (the owner), fbdev
+console registration (the CiukiOS console stays the owner's). Real
+feature paths that must be ported, not stubbed: VBIOS/devinit (secondary
+and un-POSTed boards), clocks/PM (reclocking, thermal protection), AGP
+GART, interrupts (fences, PGRAPH traps, FIFO errors), KMS modesetting
+and its VGA save/restore (DOS hand-off), backlight on Go parts.
+
+**Round-1 stubs** (`excluded.c`, generated from the object's undefined
+symbols, the test fails if one is missing): 277 constructors return
+`-ENODEV` ("subdevice not present", `NVKM_LAYOUT_ONCE` in
+`engine/device/base.c`) — 16 are NV30–NV4x units of rounds 2/4, 261
+belong to other generations; 11 functions of round-2 units are reachable
+only through those absent subdevices (reclocking in `fb/ramnv40.c`, clock
+states in `engine/device/ctrl.c`, devinit/therm calls with a NULL
+subdevice, for which the stub does exactly what the upstream function
+does with NULL). On the host runs exactly the deferred chip-table
+constructors are reached (ten on NV40, seven on NV34) and nothing else.
+
+**Services the port needs from fx-gpuplat** (interface requests; the
+round-1 nvkm subset needs none of them): DRM device/file/ioctl dispatch
+with the copied-record transport; GEM handles and names; TTM 6.1
+(`ttm_device`, `ttm_bo_init_reserved/validate`, range manager, `ttm_tt`
+pages, `ttm_pool`, AGP backend); `dma_fence`/`dma_resv`/`ww_mutex`;
+`drm_mm`; workqueues and timers; i2c core + i2c-algo-bit; legacy KMS
+helpers; backlight. The round-1 Linux service header
+(`include/ciuki_nv61_linux.h`) is deliberately limited to what nvkm/nvif
+use and will be rebased onto the platform's shared Linux 6.1 headers when
+they exist, not grown into a second copy.
+
+## 6. The round-1 submission path (host-tested)
+
+`tests/host/test_nv30_port.py` builds the 122 unmodified units plus the
+glue twice: as the i686 kernel object with the `scripts/build_kernel.py`
+flags (exports only `nv61_*`; needs only `memcpy`, `memset`, `strcmp`,
+`strlen` and the stack protector), and for the host with ASan+UBSan
+(`--ubsan`: UBSan only) as a shared object linked with `-z defs`. The
+test program runs the same sequence on two chips of
+`tests/host/nv40_gpu_model.h`: an **NV40** (GeForce 6800 Ultra, 10de:0040;
+NV40 FIFO, 128-byte RAMFC, RAMIN behind BAR2, CURIE 0x4097, run-time
+ctxprog) and an **NV34** (GeForce FX 5200, 10de:0322; NV17-class FIFO,
+64-byte RAMFC, RAMIN in the BAR0 PRAMIN window, RANKINE 0x0697, PGRAPH
+channel-context table). The model implements the registers nvkm reads,
+the PFIFO context switch (the RAMFC layouts of `fifo/nv40.c:28-50` and
+`fifo/nv17.c:31-46`), the DMA pusher (NV04 method headers,
+non-incrementing methods, old JMP, NV25+ CALL/RET), the RAMHT lookup
+(`core/ramht.c` hash, both context formats of `fifo/dmanv40.c` and
+`fifo/dmanv04.c`) and a PGRAPH method log. It decodes what nvkm wrote to
+RAMIN; it never reads nvkm's structures. Expected values are computed in
+the test from the cited lines. Sequence and upstream correspondence:
+
+1. `nv61_create`: the detect-only then full `nvkm_device_pci_new` of
+   `nouveau_drm_probe` (`nouveau_drm.c:776-792`, mask `~0ULL`), then the
+   nvif part of `nouveau_cli_init`: `nvif_driver_init`, NV_DEVICE, MMU,
+   VMM (`nouveau_vmm_init`), MEM class. Checked: chipset/revision, card
+   type, family (CURIE 5 / RANKINE 4), 64 MiB, `ram_user` equal to the
+   value computed from `instmem/nv40.c:127-140` (6.5 MiB reserved) or
+   `instmem/nv04.c` (512 KiB), 32 channels, exactly the chip table's
+   deferred constructors reached (10 on NV40, 7 on NV34), no
+   warning/BUG/lock fault, FIFO/PGRAPH untouched until first use (nvkm
+   initialises engines lazily).
+2. `nv61_chan_new`: `nouveau_channel_prep` (VRAM push buffer, push ctxdma
+   `NV_DMA_FROM_MEMORY`), `nouveau_channel_dma` (class list NV40→NV03: the
+   NV40 accepts `NV40_CHANNEL_DMA` 0x406e, the NV34 refuses it and accepts
+   `NV17_CHANNEL_DMA` 0x176e), `nouveau_channel_init` (USER map, VRAM/GART
+   ctxdmas with the client's handles, the 32 skip words). Checked against
+   the cited lines: FIFO registers (RAMHT `0x03030100`; RAMRO; RAMFC
+   `0x00030002` on NV40, `0x00010180` on NV34; caches on), RAMFC words
+   (PUT/GET, DMA_FETCH `0x30086078` / `0x00086078`, NV40 timeslice), the
+   ctxdma words (`0x00003002`, limit, RDWR), DMA mode bit, RAMHT entries.
+3. `nv61_chan_object`: NULL (0x0030), M2MF (0x0039) and the chip's 3D
+   class as `nouveau_abi16_ioctl_grobj_alloc`; the other family's 3D class
+   is refused. Checked: RAMHT engine/class words; NV40: 99-word ctxprog
+   upload and the graphics context in RAMFC +0x38 whose word 0 is its own
+   address; NV34: the PGRAPH channel-context table and the context word
+   `gr/nv34.c:42` writes.
+4. `nv61_chan_emit`/`nv61_chan_kick`: OUT_RING and WRITE_PUT of
+   `nouveau_dma.h`, with `READ_GET`/`nouveau_dma_wait` reproduced from
+   `nouveau_dma.c:40-245`. Checked: six PGRAPH methods with the right
+   subchannel/class/method/data (incrementing and non-incrementing), the
+   bind of two subchannels, the reference counter method 0x50, GET = PUT;
+   then 30,720 words through a ring wrap (JMP to the start, PUT = skips)
+   in order.
+5. Two channels with the same object handles, eight interleaved
+   submissions: every kick makes the model leave one channel (RAMFC save)
+   and load the other (RAMFC restore); checked: per-channel method order
+   and class, the channel id in the RAMHT hash (same handle, two
+   entries), distinct graphics contexts, the first channel's saved
+   PUT/GET and DMA instance, and that deleting channel 1 removes only its
+   own RAMHT entries.
+6. Teardown: channel fini clears the DMA mode bit, RAMHT entries go,
+   the null channel is loaded; client, device and every allocation and
+   page are released (`nv61_destroy` returns 0, ASan leak check clean).
+7. Refusal: boards that are not this port's (NV25, NV04, NV05, NV50, a
+   lost device reading all ones) get `-ENODEV` after one register read and
+   no write, no PCI configuration access and no allocation left.
+
+The checks were themselves checked with model mutants (applied to a
+scratch copy, not committed): a wrong RAMHT fold, a RAMHT hash without
+the channel id, a missing JMP, a non-incrementing method decoder and a
+wrong NV3x USER stride each fail the test; swapping the NV17 DCOUNT
+field shifts is behaviourally equivalent (the model does not implement
+DCOUNT and the swapped save/restore round trip is self-consistent).
+
+nvkm's own log on both chips contains only the chip identification, the
+RAM line and upstream's "timer: unknown input clock freq" (the
+`nv04_timer_init`/`nv40_timer_init` warning when no core clock is known,
+which the clock subdevice of round 2 resolves).
+
+The channel/object/ring helpers are the only round-1 code that mirrors
+upstream DRM-side logic; round 3 deletes them in favour of the
+unmodified `nouveau_chan.c`, `nouveau_dma.c` and `nouveau_abi16.c`.
+
+## 7. Client plan (round 3)
+
+- Build `nv30/*.c` and the common nouveau units with the Gallium core of
+  fx-gpuplat; `nouveau_drm_winsys.c` is compiled unchanged and its
+  `nv50_screen_create`/`nvc0_screen_create` references are answered by
+  glue returning NULL (out-of-baseline chipsets; the winsys then reports
+  "unknown chipset" exactly as for unsupported hardware).
+- libdrm 2.4.110 personality: `drmGetVersion`, `drmCommandWrite[Read]`,
+  `drmIoctl`, `drmPrime*` (refused), `drmOpen/Close` bound to the CiukiOS
+  DRM transport; buffer mapping follows the platform's mapping policy
+  (the v3.3 port's shadow model, or a real BAR1/GART mapping if
+  fx-gpuplat admits client mappings).
+- WGL/opengl32 integration, render3d ownership and quarantine are the
+  platform's (one display owner, D2).
+- Video decode (`nouveau_video.c`, NV31/NV40 MPEG) is built with the
+  driver; its kernel engines are round 2.
+
+## 8. DDX plan (round 4)
+
+xf86-video-nouveau 1.0.1 requires `xorg-server >= 1.8`, KMS and DRI2; the
+shared `xddx` framework carries server headers 1.7.7. The gap is resolved
+once in xddx (lead rule), by auditing the 1.0.1 sources against the 1.7.7
+headers: expected items are the `compat-api.h` screen/scrn signatures
+(1.0.1 ships its own `compat-api.h`), `xf86CrtcConfig`/RandR 1.2 usage in
+`drmmode_display.c`, DRI2 `DRI2InfoRec` version fields, and the EXA
+version. Acceleration (`nv30_exa.c`, `nv40_exa.c`, `nv04_exa.c` for
+2D objects, `nv_accel_common.c`) runs on its own channel through libdrm
+2.4.110, sharing PGRAPH through nvkm's channel switching; nv2d's donor 2D
+then retires for these chips. Until round 4, nv2d keeps 2D/VBE.
+
+## 9. Firmware, clocks, modes, power, DOS hand-off
+
+- Firmware: none (D7).
+- Clocks: `clk/nv04.c` (NV30–NV36), `clk/nv40.c` (NV4x) with VBIOS PLL
+  limits and performance tables (round 2). Until then nvkm runs at the
+  BIOS-programmed clocks (no clk subdevice: no reclocking requested).
+- Modes: dispnv04 KMS (round 4); until then the owner's VBE modes.
+- Power/thermal: therm/volt/pm nv40 (round 2); laptop backlight
+  (`nouveau_backlight.c`, nv40 path) and ACPI (round 4).
+- DOS full-screen: refused while a nouveau client is open (current owner
+  rule); with KMS, the `dispnv04/hw.c` VGA state save/restore is used
+  around the switch, as in the nouveau complete-module plan.
+
+## 10. Evidence ladder
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| Source pins/hashes | done (test) | — | — | — |
+| nvkm NV40 bring-up and DMA-channel submission | done (model) | not possible: QEMU emulates no NVIDIA GPU | needed (NV40/NV43/NV44) | yes |
+| nvkm NV34 bring-up and DMA-channel submission (nv17 FIFO, nv04 instmem, nv3x PGRAPH) | done (model); NV30/NV31/NV35/NV36 compiled, not modelled | not possible | needed (FX 5200 0322/0320, FX 5700) | yes |
+| VBIOS/devinit/clocks/thermal | round 2 | not possible | needed (POSTed primary, secondary) | yes |
+| DRM ABI + libdrm 2.4.110 + Mesa nv30 | round 3 (host end to end) | not possible | needed (GL scenes, fences) | yes |
+| KMS/DDX/DOS hand-off | round 4 | not possible | needed per output type (VGA, DVI, TV) | yes |
+
+A host pass is evidence of the code paths against the documented
+interface, not of silicon behaviour (`docs/design/test-architecture.md`).
+
+## 11. Research sources
+
+- Linux stable 6.1.100 nouveau (vendored, hashes in `UPSTREAM.json`);
+  [kernel.org sha256sums.asc](https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc);
+  [git.kernel.org stable tree, v6.1.100](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/nouveau?h=v6.1.100).
+- [Mesa 21.3.9 release notes](https://docs.mesa3d.org/relnotes/21.3.9.html)
+  (archive hash), `meson.build:1597` (libdrm_nouveau requirement),
+  `src/gallium/drivers/nouveau/meson.build` (source list),
+  `winsys/nouveau/drm/nouveau_drm_winsys.c:88-117` (chipset dispatch).
+- [libdrm 2.4.110](https://dri.freedesktop.org/libdrm/) `nouveau/nouveau.c`
+  (NVIF/ABI16 selection), `abi16.c` (channel/grobj/notifier paths).
+- [xf86-video-nouveau 1.0.1](https://xorg.freedesktop.org/archive/individual/driver/)
+  `configure.ac:70-74`, `nv_driver.c`, `nv_dma.c`.
+- Windows 98 Resource Kit (owner's media, read-only):
+  `wrkc30_3.htm` "Supporting Accelerated Graphics Port" (SHA-256
+  `51c1d5d8…`): the OS enumerates and initialises AGP and owns the GART
+  mapping, drivers publish AGP heaps through DirectDraw — the model for
+  D8/round 2 (the OS, not the client, owns GART and heaps);
+  `wrkc12_1.htm:18-22` (`1baa4413…`): Direct3D exposes the adapter's
+  3D through the API — applications reach PGRAPH only through the GL/D3D
+  stack, never directly (D6); `wrkc24_1.htm:131` (`3cb5205d…`): PCI before
+  AGP resource assignment, consistent with the owner claiming the
+  function before any 3D port runs (D2).
+- Existing CiukiOS records: [nouveau complete-module plan](nouveau-complete-module-plan.md),
+  [NV04–NV20 family record](f7-family-nvidia-nv04-nv20.md),
+  [fx-mesanv](../validation/fx-mesanv.md), [Mesa DRM port](mesa-drm-port.md).
+
+## 12. Upstream defects found (contained in glue, upstream untouched)
+
+1. `nouveau_nvif.c` `nvif_driver_nvkm` has no `.fini`, but
+   `nvif/driver.c:51` calls `client->driver->fini` when `.init` fails
+   (e.g. `nvkm_client_new` out of memory): a NULL call on that error
+   path. Round 1's binding supplies a no-op `.fini`; round 3, which
+   compiles `nouveau_nvif.c` unchanged, must keep the allocation from
+   failing there or wrap the driver table. Recorded for upstream
+   comparison (later mainline replaced this code).
+2. `engine/device/user.c:329` evaluates `__ffs64(0)` (value discarded):
+   harmless with Linux's x86 `bsf`, undefined behaviour for a C builtin;
+   the service layer implements `__ffs`/`__ffs64` like the generic
+   `asm-generic/bitops/__ffs.h` (total), so no upstream change is needed.
+
+## 13. Decisions needed
+
+1. D1 (Linux release split by family) and D4 (never link both
+   libdrm_nouveau) — lead review; the D1 alternative (6.1.100 for all
+   NVIDIA) belongs to fx-nouveaufull.
+2. Coverage: whether NV47/NV49/NV4B/NV4C/NV63/NV67/NV68 (GeForce 7 and
+   IGPs, 2005–2006) join the owner's ID table (lane 0).
+3. Client buffer mapping policy (shadow copies as the v3.3 port, or real
+   BAR1/GART mappings) — fx-gpuplat's mapping service decides; it
+   affects round 3 performance.
+4. Hardware: at least one NV3x and one NV4x board (and ideally one
+   bridged PCIe part) for the round 2+ evidence; QEMU cannot provide it.
