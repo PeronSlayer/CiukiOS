@@ -13923,6 +13923,10 @@
          ["487875c5ff39ef8becf3b2ba184537f2d5ac7da53d83c4c091c5710ab776aaad", [451]],
          ["85d814d176a0adac1aaffe93310d6f9019526f50d97fdded7b4d15c7e49cddc1", [254]],
          ["c0ba07feb03f8a2e12fb806c1847072c660ea9cdc78b7d9aba42ee410ce24690", [441]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retained.", "hits": [
+         ["a2b643994b772be910f500e15c8d322f609e6fc98d60a735d9e2b43bef0a24ff", [896]]
        ]}
     ],
     "apps/setup/build_setup.py": [
@@ -14066,10 +14070,6 @@
        ]}
     ],
     "apps/setup/rescue.c": [
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4218f235ee70e38ea162a205adb0b61018ffbae8497c9e21668b2c95aa548d08", [71]]
-       ]},
       {"action": "reference", "folders": ["DESKTOP"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["e2dfc6d841731d22a92e3c50e84895708b7b1c40d5c605452e43f60b3bf2459e", [101]]
@@ -14081,8 +14081,7 @@
       {"action": "retain", "folders": ["LOGS"],
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
          ["33ff48cbf07346bb60ddfe0cc90c482efaae783f783c2e9832b2b61410fac84d", [122]],
-         ["82b2bc3c04befe1b86a10fb4c91331918709e6b50129dd7f6806735e221e9b63", [218]],
-         ["9c4a8e2e4c6fe6175ac3ccaef71b1acd37026eca7718dc589e574f2407fc9d1a", [221]]
+         ["82b2bc3c04befe1b86a10fb4c91331918709e6b50129dd7f6806735e221e9b63", [218]]
        ]},
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
@@ -14119,10 +14118,45 @@
          ["8d3273d3ae348fea21e5700b79fffb342f754387acae056ba2017171e514909d", [221]],
          ["0b72c5e1ef600c60be6f13cd5a645ce5c91c2b6b5032df9bbb9f9422496c1621", [123]]
        ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retained.", "hits": [
+         ["37de1cee5f54e6e41ccc22bc56af29d312a6df096eea566b28d8e6ea7bb034a1", [72]],
+         ["64849fa392f681102c706b307df4c735de5e09f3399f66d569f74ce096f225d9", [247]],
+         ["0440e85b0bebeff5142be060adfb86f4d4b18c5e293d572a0e033a30a89c1711", [316]]
+       ]},
       {"action": "retain", "folders": ["LOGS"],
-       "reason": "fx-testerlogs round 2 offline Rescue of an installed disk (no layout view): the machine logs' held Users\\u<uid> folders and each profile's Local Settings\\Application Data\\CiukiOS\\Logs (sec-sysvc A1-10) are listed read only under both the layout-0 and the native profile roots, as the Setup account repair does.", "hits": [
-         ["2067197155d0de333728354f115466642db44ce4b4ea804337c50120b703070a", [201]],
-         ["e443cd457da8788e78a645726dc6a858020ad9874047157e7897e64502f11aca", [205]]
+       "reason": "fx-testerlogs round 3 offline Rescue of an installed disk (no layout view): the program and system roots and each profile's AppData\\Installations ledger are listed read only under both the layout-0 and the native spelling, as the Setup account repair does.", "hits": [
+         ["2e2810ddfb85d34e635e279d9cf011d304e3501fe78613be7107926844aee36a", [193]]
+       ]},
+      {"action": "reference", "folders": ["USERS"],
+       "reason": "fx-testerlogs round 3 comment or diagnostic text naming a folder (the bundle's sources, the Rescue enumeration records, the installed-programs ledger); no file is opened, created or relocated here.", "hits": [
+         ["9a717dee28d8162af199819d27153fef72325584f016f72244355d480b93b6ab", [220]],
+         ["e1e4f9a1424e0c4c8a6b9fa75479122a38e65f03bd119a3e9ef5ff3e8af0e3b9", [221]],
+         ["4bedf115a7ae05ec3f9fa4e5601333fda76130a29d8e66fdb3921454ae307599", [229]]
+       ]},
+      {"action": "reference", "folders": ["APPDATA"],
+       "reason": "fx-testerlogs round 3 comment or diagnostic text naming a folder (the bundle's sources, the Rescue enumeration records, the installed-programs ledger); no file is opened, created or relocated here.", "hits": [
+         ["a97528008619f9c66701052304714d24cb77ff0da712ede3432dfefcafa277b1", [249]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "fx-testerlogs round 3 offline Rescue of an installed disk (no layout view): the program and system roots and each profile's AppData\\Installations ledger are listed read only under both the layout-0 and the native spelling, as the Setup account repair does.", "hits": [
+         ["d771791f1b1b88f89e10e474632faec62128c9d18461a178ab9567c69b81a5db", [270]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM", "PROGRAM_FILES"],
+       "reason": "fx-testerlogs round 3 offline Rescue of an installed disk (no layout view): the program and system roots and each profile's AppData\\Installations ledger are listed read only under both the layout-0 and the native spelling, as the Setup account repair does.", "hits": [
+         ["9b40728265c1cb466b4231e6b8675db3a6bf595a71ab1a2a4170c643110eaf3e", [271]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES"],
+       "reason": "fx-testerlogs round 3 offline Rescue of an installed disk (no layout view): the program and system roots and each profile's AppData\\Installations ledger are listed read only under both the layout-0 and the native spelling, as the Setup account repair does.", "hits": [
+         ["20aa9f6b2b8626dc817f714dccbf75e7e3d9de6d22eb8b9e88f101dbd89b12a2", [273]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "APPDATA"],
+       "reason": "fx-testerlogs round 3 offline Rescue of an installed disk (no layout view): the program and system roots and each profile's AppData\\Installations ledger are listed read only under both the layout-0 and the native spelling, as the Setup account repair does.", "hits": [
+         ["0bfe7158ef37d5d16494ad49fe3bad389b90e83d9815940126d4615d89447fed", [277]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "RECENT", "TEMP"],
+       "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
+         ["f40cf2f84d57e7479743686b038b1636242ac3afa41868eda4509e7e89dc9ce0", [249]]
        ]}
     ],
     "apps/setup/setup.c": [
@@ -28707,9 +28741,6 @@
        ]}
     ],
     "src/kernel/drivers/video/sis/engine.c": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-       ]}
     ],
     "src/kernel/drivers/video/sis/mesa_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -35750,7 +35781,6 @@
        ]},
       {"action": "reference", "folders": ["USER_LOGS"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["fbcb8c012e954ae365e74cbee32ceff8ef02f086e32cbf9bfdead19206652514", [285]],
          ["f849672c2d0a1def7547a7247b74c8aa9dc61298a002b322ca22e9b80f45fcf5", [43]]
        ]},
       {"action": "view", "folders": ["SYSTEM"],
@@ -35768,6 +35798,10 @@
       {"action": "reference", "folders": ["DESKTOP"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["d092297c5b30833d764c92955363ebd3cb49a1d45ede78447ffc528fe31b6b70", [485]]
+       ]},
+      {"action": "reference", "folders": ["USER_LOGS"],
+       "reason": "fx-testerlogs round 3 comment or diagnostic text naming a folder (the bundle's sources, the Rescue enumeration records, the installed-programs ledger); no file is opened, created or relocated here.", "hits": [
+         ["e06ec4a5212b1c9ec5f5a0a427db2c84fc35bf2f39ed2673bef2112b6f127a0c", [313]]
        ]}
     ],
     "apps/hwreport/bundle.h": [
@@ -35784,6 +35818,19 @@
       {"action": "reference", "folders": ["STARTUP"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["a4487dbe783ab0ddf4640165013e3b046da006528047a20aa71c93fc5ad87020", [178]]
+       ]},
+      {"action": "reference", "folders": ["APPDATA"],
+       "reason": "fx-testerlogs round 3 comment or diagnostic text naming a folder (the bundle's sources, the Rescue enumeration records, the installed-programs ledger); no file is opened, created or relocated here.", "hits": [
+         ["9c298b508c466a19ab4e05e4f603ddb82e7d3f4ef2e3e38dbc177b34b13cc977", [112]]
+       ]},
+      {"action": "reference", "folders": ["USERS"],
+       "reason": "fx-testerlogs round 3 comment or diagnostic text naming a folder (the bundle's sources, the Rescue enumeration records, the installed-programs ledger); no file is opened, created or relocated here.", "hits": [
+         ["21955dfb4442a4ede8b5a472327d4109b5322d6ae04659b9a93e3e0efc649329", [210]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "RECENT", "TEMP"],
+       "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
+         ["5a630502ca368d48cb3ff142e7c4a89bed2eb3dedbae49391044cb7e97280fff", [112]],
+         ["e9bbc4e988ae72fe2333bfee5af5c7b7f37fc05656d437f884fe765728add113", [113]]
        ]}
     ],
     "apps/hwreport/collect.c": [
@@ -35809,6 +35856,26 @@
        "reason": "fx-testerlogs save destination: the profile's Documents, else the shared /Documents compatibility spelling resolved by the kernel's view; the tester chooses it.", "hits": [
          ["92005f5161e37429f73bc24f8d4f7b281841d1b03d416315dbf03d3afc59fae6", [246]],
          ["3dc7894f4280ad3f860df45358a7b665b115e166e0f2edf7e6eb2cefafb55469", [247]]
+       ]},
+      {"action": "view", "folders": ["PROGRAM_FILES", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "fx-testerlogs round 3 (P1-2): read-only walk of the program and system roots in both spellings (layout 0 and native) for the names of installed program and module files, the provenance a program name needs in the archive; nothing is opened for write or relocated.", "hits": [
+         ["ebe964179069fd135986328001175e5a24b0b9c299cde1eee075870502a12be3", [139]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM", "PROGRAM_FILES"],
+       "reason": "fx-testerlogs round 3 (P1-2): read-only walk of the program and system roots in both spellings (layout 0 and native) for the names of installed program and module files, the provenance a program name needs in the archive; nothing is opened for write or relocated.", "hits": [
+         ["2cb35bebcd52bf085f5670296bd683e7aad700afd3da9556016169837071eb9b", [140]]
+       ]},
+      {"action": "view", "folders": ["APPDATA"],
+       "reason": "fx-testerlogs round 3 (P1-2): reads this profile's installed-programs ledger (Add/Remove Programs ownership records, AppData/Installations/*.own) through the committed profile root (USERPROFILE); read only.", "hits": [
+         ["814419f94ecf75bc7882eda625072291387afc38c4b9b28584fd54e0af89cf83", [158]]
+       ]},
+      {"action": "view", "folders": ["PROFILE"],
+       "reason": "fx-testerlogs round 3 (P1-2): reads this profile's installed-programs ledger (Add/Remove Programs ownership records, AppData/Installations/*.own) through the committed profile root (USERPROFILE); read only.", "hits": [
+         ["d755174747b55610a78c4222a685b67d8b4f1d3307a2af82811d91f25dec4d8a", [177]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "RECENT", "TEMP"],
+       "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
+         ["6a4c0847a6c0013db3d6a53e1e7d5573a393acd7bdb64be843e522d4bd1875d1", [138]]
        ]}
     ],
     "apps/hwreport/collect.h": [
@@ -35834,7 +35901,7 @@
        ]},
       {"action": "reference", "folders": ["COMMON_DOCUMENTS", "DOCUMENTS", "COMMON_DESKTOP"],
        "reason": "fx-testerlogs privacy-filter pattern table: lowercase spellings recognised in log text so that the names below them are replaced; never opened, created or relocated.", "hits": [
-         ["dfcac14404ead579806617d492bf0a2e701a826b2e9817060479c9464d6ef4d1", [273]]
+         ["4e494f609299bf868d891f7dbae8b0c1f6428b834799f8fd674d6ef7bc64ead1", [664]]
        ]},
       {"action": "reference", "folders": ["DOCUMENTS", "DESKTOP", "START_MENU", "STARTUP", "APPDATA"],
        "reason": "fx-testerlogs privacy-filter pattern table: lowercase spellings recognised in log text so that the names below them are replaced; never opened, created or relocated.", "hits": [
@@ -35848,22 +35915,15 @@
        ]},
       {"action": "reference", "folders": ["DESKTOP"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["d5b35606a49605535f4549ec5401e3716abe8bd9a7191b7953b9008b3d470563", [220]],
-         ["1444a1978cda7f167fcbdda3a9dc3f5275116829e652b54882a3282a0c816f03", [230]],
          ["9c9fe7aa12a7dbf69c44b9274896bae86402a84dafe3bf70a1875a31e406a410", [802]]
        ]},
       {"action": "reference", "folders": ["COMMANDS"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["10c3a1ed9bb20b9795de17c2063f1915a887e1a47621dce3e8c15459af9a28a6", [259]],
-         ["0e39b599e3330d06a5a564f4dc9e78b767a5f2f6f9d620ff064cec1fda9c3d73", [343]]
+         ["10c3a1ed9bb20b9795de17c2063f1915a887e1a47621dce3e8c15459af9a28a6", [259]]
        ]},
       {"action": "reference", "folders": ["HISTORY", "RECENT", "SENDTO", "NETHOOD", "PRINTHOOD", "LOGS", "NETSURF"],
        "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
          ["fab94d1e0e45348845d7a4da029dd332eba43a64a4c14d1e5fe3fa9418d63427", [474]]
-       ]},
-      {"action": "reference", "folders": ["COMPAT_WINDOWS", "CACHE"],
-       "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["020cef5a7b0f906d3c74bb7e14c1683351cb51ee7bb3e6babf0821af69af18e1", [475]]
        ]},
       {"action": "reference", "folders": ["PROGRAM_FILES", "SYSTEM"],
        "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
@@ -35881,6 +35941,38 @@
       {"action": "reference", "folders": ["PROGRAM_FILES", "COMPAT_WINDOWS", "SYSTEM"],
        "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
          ["cd4241936715126a1296be450a0bc5fccf7ced04bc3f6ee4d3e2fd76f8f601ef", [524]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
+         ["dcd6b074d1204009a4135c511c4082e6f83d90d7b1321376b8e6fb7858748256", [323]]
+       ]},
+      {"action": "reference", "folders": ["MUSIC"],
+       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
+         ["b48979e4e0d9b71fd4ab3c8642fe82338bc5f3d4fb46f801bf69a50809a5c7a1", [333]]
+       ]},
+      {"action": "reference", "folders": ["SHARED"],
+       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
+         ["b7bbea29b5123bf433d0ddfa7c474d998bed2170792d670ffd3476f3ceadbaa8", [364]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "CACHE"],
+       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
+         ["1a8930c40fe6d8f8fc8e87e9934e996f171510e0607278298a402a9a8c6163d9", [658]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "USERS", "DESKTOP", "COMMON_DESKTOP", "START_MENU", "COMMON_START_MENU", "APPDATA", "RECENT", "HISTORY", "NETHOOD", "SENDTO", "TEMP", "COOKIES", "FAVORITES", "DOCUMENTS"],
+       "reason": "fx-testerlogs round 3 class audit: the privacy filter's lowercase spellings of the Windows 98 per-user folders kept in C:\\WINDOWS (Resource Kit ch. 7 and ch. 5) and of the profile roots, recognised in log text or compared with directory entry names by the program walks' skip list; never opened, created or relocated.", "hits": [
+         ["108be09ed94f333cf93941f001f2f358de0a326ed08871082765e30d646f29d4", [658]],
+         ["1a072a29233cdd2d84aaaa99bff6411c522d877882083b44965e5b6ba105d959", [660]],
+         ["3e6b3ad03f4e3149d2303c77763c4b23184e5e85786d7946edf802c70b060e6c", [663]],
+         ["41deac933224f4d347a5904e8e332e735c880524fb03a5651d2d1b4815ff173d", [674]],
+         ["467db4db011d3f26e844b9515bf634ef808ef803e21090382caf5ff54f713a0c", [675]],
+         ["5380fe4245c16d1d1b043c205624e6ebdfb35c05207f24f8002d8a65d2790496", [665]],
+         ["61e706608885b43e242f65db80bbd904febe87fd7ba8e959de1fb1e6e1f5907c", [659]],
+         ["72bc8f60158dc223f744d77a358f1c46b63df962264095384519f0cf4a7d58b1", [666]],
+         ["7fc3c7c438ff85ee392dc71f9d8926653127db76865c5ae1bc46fa6d3671496b", [673]],
+         ["bfb6e1ed02aa02d51d7a64272097fa72809a6301b08a236910a3f401f031c323", [661]],
+         ["c4ef7023874a82c6d61752d33c89810a237e9eabf3059c783377f6de386a2ee3", [667]],
+         ["e299b79b45f3258b52e87b3ca1bca3ece291fe6d202540f1194e75fb9850d8dc", [670]],
+         ["f64b2a9578b52e9a24df8a8c0c4d492bc6b6cb3f9e3bacc90c41e48188836eca", [662]]
        ]}
     ]
   }

@@ -123,26 +123,6 @@ static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void
     if(disk_read_raw(disk,lba,count,buf)){const struct disk_error_info *e=disk_last_error();return e&&e->err?-e->err:-EIO;}
     return 0;
 }
-static int make_dir(void *ctx,const char *dos)
-{
-    (void)ctx;
-    if(!usb(dos))return -EROFS;
-    char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
-    return mkdir(name,0700)?-errno:0;
-}
-static int copy_file(void *ctx,const char *from,const char *to,char *buffer,size_t cap)
-{
-    (void)ctx;if(!usb(to))return -EROFS;
-    char source[512],dest[512];int r=path(source,sizeof(source),from);if(r)return r;r=path(dest,sizeof(dest),to);if(r)return r;
-    int in=open(source,O_RDONLY);if(in<0)return -errno;
-    int out=open(dest,O_WRONLY|O_CREAT|O_TRUNC,0600);if(out<0){r=-errno;close(in);return r;}
-    for(;;){ssize_t n=read(in,buffer,cap);if(n<0&&errno==EINTR)continue;if(n<=0){if(n<0)r=-errno;break;}
-        if(!usb(to)){r=-ENXIO;break;}
-        r=write_all(out,buffer,(size_t)n);if(r)break;}
-    if(!r&&!usb(to))r=-ENXIO;
-    if(!r&&fsync(out))r=-errno;
-    if(close(out)&&!r)r=-errno;if(close(in)&&!r)r=-errno;return r;
-}
 static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
     (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
@@ -340,7 +320,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }
