@@ -27496,6 +27496,26 @@
          ["5e50b766b0d359526fa20ead002e83d413cfddaac087594a1c300d3c7576dd12", [100]]
        ]}
     ],
+    "src/kernel/drivers/audiomore/awe_bank.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["14b3ed08af936126e8a9b0ed3f46b54cd262351f2ee0a515e3817cb3703c83cf", [16]]
+       ]}
+    ],
+    "src/kernel/drivers/audiomore/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d1b76f9dc7b237c47c7f2a19df144d9893149bfe70231a39acebecb2eda7dd79", [24]]
+       ]}
+    ],
+    "src/kernel/drivers/audiomore/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["3ee9fd90a95518b6f8e26f544150341595726108c6e8ea41c6b38f1433995452", [114]],
+         ["893ce6df1a4471829575843de0d8e2ef23a577fe04343e9af4b3fc26ca31f00f", [113]],
+         ["6180082a384214db6beab20637e058edec4603d18b64821f7c2861e929f98128", [112]]
+       ]}
+    ],
     "src/kernel/drivers/audioroute/compat/route_linux.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -28719,6 +28739,8 @@
     "src/kernel/drivers/video/s3savage/savage3d_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["53941effd89c76f0898ccc40d5a02e8fdc09dfe947fd5b59533975f85ba49189", [2991]],
+         ["159d7f9214f4ff915d0adbbef645a7feaa81e7f8add496e2becb32b6904cd1a8", [1894]],
          ["0421d932dc843e898fc25ce7cf3664147b3d21d9edf6be184c1fc396cf892a27", [694]],
          ["1e8233277137f07df1f825e6ba25c7304c9f1519e2a16154f02e160cd5f50c04", [1779]],
          ["2fa4166af7e823121ba8cd2598d1c48517743a26a8dee280b570e7d578ea30b9", [518]],
@@ -28775,6 +28797,13 @@
          ["be37df17dc09603e42a4243aae839eede25afdec99ae0a41558fd44b63d8f30c", [2647]],
          ["77553c387ce008a3da67159f62ed7c84c4a3f59ac509017be8502d6996787cc7", [1201]],
          ["913dde95be0e31da1f0790e1b219d797827ec2a2847d16858de09ba26f4fda76", [1200]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3savage/savage_family.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9ca9b5a90044e235253ed285a0489bc23044037d344fc147a72ea9ecc8d67ee4", [102]],
+         ["1cef8f0b0fda38100a9a5342874b52cc7841e663301209af87575375a2024c32", [101]]
        ]}
     ],
     "src/kernel/drivers/video/s3trio64/registers.h": [
