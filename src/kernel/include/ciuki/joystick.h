@@ -31,6 +31,8 @@ struct gameport_sample {
 /* IF remains enabled across the bounded RC loop. Gap-corrupted reads retry. */
 int gameport_measure(const struct gameport_io *, uint16_t, struct gameport_sample *);
 int gameport_admit(uint16_t base, const struct pci_func *, const struct gameport_io *);
+int gameport_admit_borrowed(uint16_t,const struct pci_func *,const struct gameport_io *,int,gen_t);
+void gameport_withdraw(uint16_t,const void *);
 int gameport_pci_base(const struct pci_func *, uint16_t *);
 void gameport_poll(void);
 void gameport_init(void);

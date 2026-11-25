@@ -64,6 +64,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
 | Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux shared DRM services | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-drm-6.1.100/NOTICE.txt` | image |
+| Linux Radeon KMS module | Linux v6.1.100 | MIT; GPL-2.0; UAPI exception | `third_party/linux-radeon-6.1.100/NOTICE.txt` | image |
+| Linux vmwgfx module | Linux v6.1.100 | GPL-2.0 OR MIT; per file | `third_party/linux-vmwgfx-6.1.100/NOTICE.txt` | image |
+| X.Org VMware DDX | 13.4.0 | MIT/X11 | `third_party/xf86-video-vmware-13.4.0/NOTICE.txt` | image |
+| libdrm Radeon surface allocator | 2.4.110 | MIT | `third_party/libdrm-2.4.110-radeon/NOTICE.txt` | image |
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
@@ -149,6 +153,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Crystal SoundFusion DSP images | ALSA firmware v1.2.4 | See provenance notice | `third_party/linux-crystal/NOTICE.txt` | image |
 | Linux AC97 controller drivers | Linux v6.12 | GPL-2.0+ / GPL-2.0 | `third_party/linux-audioroute/NOTICE.txt` | image |
 | Linux ESS Maestro3/Allegro driver | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-maestro3/NOTICE.txt` | image |
+| Linux Solo-1, Vortex and AWE drivers | Linux v6.12 | GPL-2.0 / GPL-2.0-or-later | `third_party/linux-audiomore/NOTICE.txt` | image |
 | ESS Maestro3 ASSP DSP images | linux-fw 20241110 | Unknown (linux-firmware) | `third_party/linux-maestro3/NOTICE.txt` | image |
 | Linux C-Media PCM register algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/linux-cmipci-v6.12-NOTICES.txt` | image |
 | TJpgDec | R0.03 | ChaN permissive | `third_party/tjpgd/README.md` | image |
@@ -227,3 +232,13 @@ in `src/kernel/drivers/emu10k1/`; original authors and grants are retained in
 The complete import also includes P16V, EMU10K1X, timer, MIDI, PCI registration,
 optional procfs/sequencer sources and the ALSA memory allocator. Native Linux
 procfs, hwdep, sequencer and rawmidi endpoints are not published.
+
+- `third_party/linux-audiomore` contains the complete [Linux v6.12 Solo-1](https://github.com/torvalds/linux/blob/v6.12/sound/pci/es1938.c), [Vortex](https://github.com/torvalds/linux/tree/v6.12/sound/pci/au88x0), [ISA PnP](https://github.com/torvalds/linux/tree/v6.12/drivers/pnp/isapnp), EMU8000/EMUX, OPL3 and MPU401 source selection with its original author notices, exact hashes, selected-source archive and documented platform changes. See `NOTICE.txt`, `PATCHES.md` and the validation record. No instrument bank is distributed.
+
+The retained source inventory also includes `third_party/linux-crystal`,
+`third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
+`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`,
+`third_party/linux-sis900`, `third_party/mesa-21.3.9`,
+`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`.
+Their original per-file grants and component notices remain in those trees;
+this source inventory does not confer runtime hardware qualification.

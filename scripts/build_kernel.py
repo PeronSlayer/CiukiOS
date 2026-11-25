@@ -604,6 +604,12 @@ def main() -> int:
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Complete additional baseline audio roots, with private Linux services.
+    audiomore_recipe = runpy.run_path(str(SRC / "drivers/audiomore/build.py"))
+    for c in audiomore_recipe["sources"]():
+        o = OBJ / ("audiomore_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *audiomore_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Complete Trident/AudioPCI drivers, privately namespaced Linux services.
     at_recipe = runpy.run_path(str(SRC / "drivers/audiotrident/build.py"))
     for c in at_recipe["sources"]():

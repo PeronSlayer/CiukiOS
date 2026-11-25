@@ -12,7 +12,9 @@ enum audio_backend_kind {
     AUDIO_MAESTRO1=7, AUDIO_MAESTRO2=8, AUDIO_MAESTRO2E=9,
     AUDIO_EMU10K1=10, AUDIO_EMU10K2=11, AUDIO_CMIPCI=12, AUDIO_YMFPCI=13,
     AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16,
-    AUDIO_CS4281=17, AUDIO_CS46XX=18, AUDIO_MAESTRO3=19, AUDIO_SIS7018=20, AUDIO_EMU10K1X=21
+    AUDIO_CS4281=17, AUDIO_CS46XX=18, AUDIO_MAESTRO3=19,
+    AUDIO_SOLO1=20, AUDIO_AU8820=21, AUDIO_AU8830=22, AUDIO_AU8810=23,
+    AUDIO_EMU10K1X=24, AUDIO_SIS7018=25
 };
 struct audio_transport {
     uint64_t published, retired, fetched, generation_fetched, frame_base;
@@ -146,7 +148,11 @@ int audio_backend_suspend(void);
 int audio_backend_resume(void);
 bool audio_backend_resume_ready(void);
 bool audio_backend_capture_active(void);
+int sb16_midi_prepare(struct audio_dma_device *);
 int sb16_restore(struct audio_dma_device *);
+int audiomore_isapnp_init(const struct ac97_io *);
+int audiomore_sb16_configure(struct audio_dma_device *);
+int audiomore_sb16_restore(struct audio_dma_device *);
 extern const struct audio_dma_ops es137x_ops, sb16_ops, via82xx_ops, cmipci_ops;
 bool cmipci_match(const struct pci_func *, enum audio_backend_kind *);
 extern const struct audio_dma_ops crystal_ops;
@@ -155,6 +161,17 @@ int crystal_resources(struct audio_dma_device *);
 int crystal_release(struct audio_dma_device *);
 static inline bool crystal_kind(enum audio_backend_kind k)
 { return k==AUDIO_CS4281 || k==AUDIO_CS46XX; }
+/* Complete Solo-1/Vortex roots and the ISA PnP/AWE private adapter. */
+extern const struct audio_dma_ops audiomore_ops;
+bool audiomore_match(const struct pci_func *,enum audio_backend_kind *);
+int audiomore_power_save(struct audio_dma_device *);
+bool audiomore_awe_ready(struct audio_dma_device *);
+int audiomore_resources(struct audio_dma_device *);
+int audiomore_release(struct audio_dma_device *);
+static inline bool audiomore_kind(enum audio_backend_kind k)
+{ return k>=AUDIO_SOLO1 && k<=AUDIO_AU8810; }
+static inline bool audiomore_mmio(enum audio_backend_kind k)
+{ return k>=AUDIO_AU8820 && k<=AUDIO_AU8810; }
 /* ESS Maestro3/Allegro/Canyon3D-2: unmodified Linux v6.12 maestro3.c. */
 extern const struct audio_dma_ops maestro3_ops;
 bool maestro3_match(const struct pci_func *, enum audio_backend_kind *);
@@ -170,6 +187,13 @@ bool ali5451_match(const struct pci_func *, enum audio_backend_kind *);
 bool es137x_match(const struct pci_func *, enum audio_backend_kind *);
 bool via82xx_match(const struct pci_func *, enum audio_backend_kind *);
 int es1370_mixer_write(struct audio_dma_device *,unsigned,unsigned);
+/* Private dispatch for upstream Solo-1/Vortex MPU and AWE EMUX endpoints. */
+bool audiomore_midi_ready(struct audio_dma_device *);
+int audiomore_midi_open(struct audio_dma_device *,const void *);
+int audiomore_midi_write(struct audio_dma_device *,const void *,uint8_t);
+bool audiomore_midi_pending(struct audio_dma_device *,const void *);
+void audiomore_midi_close(struct audio_dma_device *,const void *);
+int audiomore_awe_load_patch(struct audio_dma_device *,const void *,size_t);
 int es137x_midi_open(struct audio_dma_device *,const void *);
 int es137x_midi_write(struct audio_dma_device *,const void *,uint8_t);
 bool es137x_midi_pending(struct audio_dma_device *,const void *);

@@ -4028,9 +4028,204 @@
      "bus": "legacy",
      "driver": "sb16",
      "label": "Sound Blaster 16 (legacy ISA)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctlxxxx",
+     "label": "ISA PnP card CTLXXXX (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0024",
+     "label": "ISA PnP card CTL0024 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0025",
+     "label": "ISA PnP card CTL0025 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0026",
+     "label": "ISA PnP card CTL0026 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0027",
+     "label": "ISA PnP card CTL0027 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0028",
+     "label": "ISA PnP card CTL0028 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0029",
+     "label": "ISA PnP card CTL0029 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl002a",
+     "label": "ISA PnP card CTL002a (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl002b",
+     "label": "ISA PnP card CTL002b (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl002c",
+     "label": "ISA PnP card CTL002c (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0035",
+     "label": "ISA PnP card CTL0035 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0039",
+     "label": "ISA PnP card CTL0039 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0042",
+     "label": "ISA PnP card CTL0042 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0043",
+     "label": "ISA PnP card CTL0043 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0044",
+     "label": "ISA PnP card CTL0044 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0045",
+     "label": "ISA PnP card CTL0045 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0046",
+     "label": "ISA PnP card CTL0046 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0047",
+     "label": "ISA PnP card CTL0047 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0048",
+     "label": "ISA PnP card CTL0048 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0051",
+     "label": "ISA PnP card CTL0051 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0054",
+     "label": "ISA PnP card CTL0054 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0070",
+     "label": "ISA PnP card CTL0070 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0080",
+     "label": "ISA PnP card CTL0080 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl0086",
+     "label": "ISA PnP card CTL0086 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl009a",
+     "label": "ISA PnP card CTL009a (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl009c",
+     "label": "ISA PnP card CTL009c (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl009d",
+     "label": "ISA PnP card CTL009d (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl009e",
+     "label": "ISA PnP card CTL009e (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl009f",
+     "label": "ISA PnP card CTL009f (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00b2",
+     "label": "ISA PnP card CTL00b2 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00c1",
+     "label": "ISA PnP card CTL00c1 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00c3",
+     "label": "ISA PnP card CTL00c3 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00c5",
+     "label": "ISA PnP card CTL00c5 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00c7",
+     "label": "ISA PnP card CTL00c7 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00e4",
+     "label": "ISA PnP card CTL00e4 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00e9",
+     "label": "ISA PnP card CTL00e9 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00ed",
+     "label": "ISA PnP card CTL00ed (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-ctl00f0",
+     "label": "ISA PnP card CTL00f0 (logical IDs verified by upstream table)"
+    },
+    {
+     "bus": "legacy",
+     "driver": "sb16-pnp-tba03b0",
+     "label": "ISA PnP card tBA03b0 (logical IDs verified by upstream table)"
     }
    ],
-   "notes": "Only the jumpered/firmware-configured 220h/IRQ5/DMA1/DMA5 resources are admitted; ISA PnP enumeration (CTL00xx, AWE32/64) and the EMU8000 synth are absent."
+   "notes": "Jumpered fallback and complete Linux v6.12 ISA PnP/SB16 tables; PnP cards must permit the exclusively claimed 220h/IRQ5/DMA1/DMA5 tuple. EMU8000/EMUX native MIDI with optional user-owned SFNT bank; no AWE suspend support upstream. See fx-audiomore validation."
   },
   {
    "id": "audio.ess.maestro",
@@ -4159,22 +4354,21 @@
    "name": "ESS Solo-1 (ES1938/ES1946/ES1969)",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "audiomore",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/es1938.c",
-     "symbol": "snd_es1938_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "src/kernel/drivers/audiomore/native.c",
+     "symbol": "audiomore_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no driver; Linux v6.12 sound/pci/es1938.c is the port source"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 es1938.c with native cyclic DMA"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no driver"
+     "tier": "implemented",
+     "basis": "upstream ADC and one-byte-skew copy callback"
     }
    },
    "ids": [
@@ -4185,7 +4379,8 @@
      "label": "Solo-1"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/es1938.c"
+   "upstream": "Linux v6.12 sound/pci/es1938.c",
+   "notes": "Upstream OPL3/MPU401/gameport and PM callbacks compiled; host evidence only, boards unqualified."
   },
   {
    "id": "audio.ensoniq.es1370",
@@ -4636,25 +4831,24 @@
   {
    "id": "audio.aureal.vortex1",
    "class": "audio",
-   "name": "Aureal Vortex AU8820",
+   "name": "Aureal AU8820",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "audiomore",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/au88x0/au8820.c",
-     "symbol": "snd_vortex_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "src/kernel/drivers/audiomore/native.c",
+     "symbol": "audiomore_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8820.c) is the port source"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 au8820.c and shared au88x0 sources"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no driver"
+     "tier": "implemented",
+     "basis": "upstream ADC client over native capture service"
     }
    },
    "ids": [
@@ -4662,33 +4856,33 @@
      "bus": "pci",
      "vendor": "12eb",
      "device": "0001",
-     "label": "Vortex AU8820"
+     "label": "AU8820"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/au88x0/"
+   "upstream": "Linux v6.12 sound/pci/au88x0/",
+   "notes": "Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."
   },
   {
    "id": "audio.aureal.vortex2",
    "class": "audio",
-   "name": "Aureal Vortex 2 AU8830",
+   "name": "Aureal AU8830",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "audiomore",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/au88x0/au8830.c",
-     "symbol": "snd_vortex_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "src/kernel/drivers/audiomore/native.c",
+     "symbol": "audiomore_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8830.c)"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 au8830.c and shared au88x0 sources"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no driver"
+     "tier": "implemented",
+     "basis": "upstream ADC client over native capture service"
     }
    },
    "ids": [
@@ -4696,33 +4890,33 @@
      "bus": "pci",
      "vendor": "12eb",
      "device": "0002",
-     "label": "Vortex2 AU8830"
+     "label": "AU8830"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/au88x0/"
+   "upstream": "Linux v6.12 sound/pci/au88x0/",
+   "notes": "Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."
   },
   {
    "id": "audio.aureal.advantage",
    "class": "audio",
-   "name": "Aureal Vortex Advantage AU8810",
+   "name": "Aureal AU8810",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "audiomore",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/au88x0/au8810.c",
-     "symbol": "snd_vortex_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "src/kernel/drivers/audiomore/native.c",
+     "symbol": "audiomore_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8810.c)"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 au8810.c and shared au88x0 sources"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no driver"
+     "tier": "implemented",
+     "basis": "upstream ADC client over native capture service"
     }
    },
    "ids": [
@@ -4730,10 +4924,11 @@
      "bus": "pci",
      "vendor": "12eb",
      "device": "0003",
-     "label": "Vortex Advantage AU8810"
+     "label": "AU8810"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/au88x0/"
+   "upstream": "Linux v6.12 sound/pci/au88x0/",
+   "notes": "Host model only. Exact upstream VIA/AMD AGP bridge workaround uses a shared PCI CPU-access lease with masked restoration. No upstream PM callbacks; native resume rebuilds and proves DMA."
   },
   {
    "id": "audio.trident.4dwave",
