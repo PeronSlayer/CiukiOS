@@ -133,3 +133,30 @@ only in what `device.c` and `owner.c` do (see the design section); the
 CiukiOS defaults differ from upstream's module parameters in
 `radeon.lockup_timeout` (5000 ms, range 1..8000, decision D19b) and
 `radeon.agpmode` (only -1 admitted, D15).
+
+## Round 6 (fx-r300, 2026-11-25)
+
+No upstream byte changed, no upstream file added. One more build-level
+interposition (`build.py UNIT_DEFINES`): a forced first line for one unit.
+
+| Unit | Interposition | Glue | Why |
+| --- | --- | --- | --- |
+| `r420.c` | `-include radeon_kms/include/ciuki_radeon_kms_r420.h`: declares the unit's own static `r420_cp_errata_init`/`r420_cp_errata_fini` (defined unchanged later in the same unit, 206-240) and defines two exported wrappers `ciuki_radeon_kms_r420_cp_errata_init/_fini` | `device.c` CP park/unpark | on the families `radeon_asic_init` binds to `r420_asic` (CHIP_R420, CHIP_R423, CHIP_RV410; radeon_asic.c 2356-2365) upstream's CP stop and restart are `r420_suspend` (errata fini before `r100_cp_disable`, r420.c 339-343) and `r420_startup` (errata init right after `r100_cp_init`, 287-292): "RV410 and R420 can lock up if CP DMA to host memory happens while the 2D engine is busy" (210-215). The module restarts the CP for every 3D session (design 13.2), so both belong to the pair |
+
+Upstream functions the glue now calls in the CP park/unpark pair (design
+f7-family-radeon-r300.md 14.3): `radeon_wb_disable` after `r100_cp_disable`
+(r300.c 1473, r420.c 344) and `radeon_wb_init` + `radeon_fence_driver_start_ring`
+before `r100_cp_init` (r300.c 1402-1410, r420.c 267-275): `radeon_wb_init`
+clears the write-back page (radeon_device.c 494), so the CP's write-back copy
+of the ring's read pointer does not keep the previous session's value after
+`r100_cp_init` forces the hardware pointer to 0 (r100.c 1188-1192; read by
+`r100_gfx_get_rptr`, 1072-1083), and `radeon_fence_driver_start_ring` rewrites
+the last fence value there and takes its scratch register again
+(radeon_fence.c 816-853). The round-5 pair (CP only) failed at the third
+restart of an RV350 in the host model. GART and the interrupt handler stay
+enabled between sessions (upstream's suspend disables them because the device
+sleeps). The module's BAR0 length is now the CPU window radeon2d maps for it
+(the heap's end, design 14.1), which leaves `r300_mc_program`'s
+MC_FB_LOCATION top at max(CONFIG_MEMSIZE, CONFIG_APER_SIZE) (r100.c 2790-2816);
+the handover owner refuses a BIOS top that upstream would move (owner.c
+prepare, `mc_top_moves`).

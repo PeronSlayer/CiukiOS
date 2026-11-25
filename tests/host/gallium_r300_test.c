@@ -85,6 +85,7 @@ struct fake {
     /* What the command streams contained (pm4_check). */
     unsigned draw_immd, draw_vbuf, draw_indx, load_vbpntr;
     uint32_t colorpitch0, colorpitch_writes;
+    unsigned r400_code_bank, r400_code_ext; /* round 6: R400_US_CODE_BANK/EXT writes (Mesa r300_reg.h 2160-2164) */
     /* Round 4: the dump keeps only the first dump_cs_limit streams (0: all)
      * and stops after the first present record; CG_DRM_IOCTL_PRESENT as
      * the radeon_kms glue checks it (handle, linear object, cpp, bounds),
@@ -176,6 +177,10 @@ static int pm4_check(struct fake *f, const uint32_t *ib, uint32_t dw, uint32_t n
                 if ((one ? reg : reg + 4 * k) == 0x4E38) {
                     f->colorpitch0 = ib[i + 1 + k];
                     f->colorpitch_writes++;
+                } else if ((one ? reg : reg + 4 * k) == 0x46B8) {
+                    f->r400_code_bank++;
+                } else if ((one ? reg : reg + 4 * k) == 0x46BC) {
+                    f->r400_code_ext++;
                 }
         }
         i += count + 2;
@@ -566,7 +571,7 @@ static const struct family families[] = {
     {0x4A49, "ATI R420", 1},  /* Radeon X800 PRO (AGP), CHIP_R420 */
     {0x5548, "ATI R423", 1},  /* Radeon X800 (PCIe), CHIP_R423 */
     {0x5E4B, "ATI RV410", 1}, /* Radeon X700 PRO, CHIP_RV410 */
-    {0x554D, "ATI R430", 1},  /* Radeon X800 XL (AGP), Linux CHIP_R420 (decision D1) */
+    {0x554D, "ATI R430", 1},  /* Radeon X800 XL, Linux CHIP_R423 (decision D1; drm_pciids.h 112) */
     {0x5D4D, "ATI R480", 1},  /* Radeon X850 XT PE (PCIe), Linux CHIP_R423 (decision D1) */
 };
 
@@ -642,18 +647,33 @@ static void refused(uint32_t pci_id, uint32_t minor, uint32_t accel, const char 
  *    tests/host/radeon_kms_r300_triangle_vbuf.cs (R300_TRIANGLE_VBUF_DUMP).
  * The kernel half replays them through the real radeon_cs_ioctl/
  * r300_cs_parse onto its CP and 3D model. */
-static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf, int show) {
+/* Round 6 (directive item 3, R4xx): the board a scene is recorded on and
+ * what the kernel answers for it (RADEON_INFO_NUM_GB_PIPES): RV350 0x4150
+ * one GB pipe (r300_gpu_init); R420 0x4A49 (Radeon X800 PRO, AGP) the
+ * pipes r420_pipes_init reads from R400_GB_PIPE_SELECT (r420.c 103-111),
+ * which the kernel model reports as four. */
+struct chip {
+    uint32_t id;
+    unsigned gb_pipes;
+    const char *name, *round;
+    int r400;
+};
+static const struct chip rv350 = {0x4150, 1, "RV350", NULL, 0};
+static const struct chip r420 = {0x4A49, 4, "R420", "6", 1};
+
+static void triangle_on(const struct chip *chip, const char *debug, const char *dump_env, const char *path_text,
+                        int vbuf, int show) {
     static unsigned char memory[64 * 4 * 32 + 64];
     struct fake f;
-    fake_init(&f, 0x4150);
-    f.gb_pipes = 1; /* RV350: one GB pipe, as the kernel answers (r300_gpu_init) */
+    fake_init(&f, chip->id);
+    f.gb_pipes = chip->gb_pipes;
     const char *dump = getenv(dump_env);
     if (dump) {
         f.dump = fopen(dump, "w");
         assert(f.dump);
         fprintf(f.dump,
                 "# fx-r300 round %s: the command streams Mesa 21.3.9 r300 submits for a first triangle on a 64x32\n"
-                "# double-buffered drawable, RV350 0x4150, DRM 2.50, RADEON_DEBUG=%s (linear colour buffer;\n"
+                "# double-buffered drawable, %s 0x%04x, DRM 2.50, RADEON_DEBUG=%s (linear colour buffer;\n"
                 "# Mesa micro-tiles the depth buffer regardless), %s.\n"
                 "# glViewport(0,0,64,32), glClearColor(0,0,0,1), glClear(GL_COLOR_BUFFER_BIT), glShadeModel(GL_FLAT),\n"
                 "# glColor3f(1,0,0), glBegin(GL_TRIANGLES) (-0.5,-0.5) (0.5,-0.5) (0,0.5) glEnd, glFlush%s.\n"
@@ -665,14 +685,15 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
                 "# before the cs that relocates it (objects start zeroed); cs <flags0> <flags1> <ib dwords>\n"
                 "# <relocs>; reloc <handle> <read domains> <write domain> <flags>; ib <8 hex dwords>; end.\n"
                 "%s"
-                "device 0x4150\n",
-                show ? "4" : "3", debug, path_text,
+                "device 0x%04x\n",
+                chip->round ? chip->round : show ? "4" : "3", chip->name, chip->id, debug, path_text,
                 show ? ",\n# then SwapBuffers (cm_swap -> the family's present, sdk/gallium/r300.c)" : "", dump_env,
                 show ? "# present <handle> <offset> <pitch> <width> <height> <cpp>: the CG_DRM_IOCTL_PRESENT the family\n"
                        "# sent after its blit stream (the back buffer drawn as a textured point sprite into the linear\n"
                        "# GTT object <handle>, the fence awaited): the kernel shows rows of <width> pixels of <cpp>\n"
                        "# bytes, <pitch> bytes apart from byte <offset>, row 0 at the top; the record ends the file.\n"
-                     : "");
+                     : "",
+                chip->id);
     }
     const char *saved = getenv("RADEON_DEBUG");
     char *restore = saved ? strdup(saved) : NULL;
@@ -723,10 +744,19 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
     cm_destroy(c); /* waits for the winsys CS queue */
     if (f.dump)
         fclose(f.dump);
-    printf("  triangle (%s): cs %u (%u dwords, %u relocs), gem_mmap %u, maps %u unmaps %u, draws: IMMD_2 %u, "
-           "LOAD_VBPNTR %u + VBUF_2 %u, INDX_2 %u, RB3D_COLORPITCH0 0x%08x (%u writes)\n",
-           debug, f.cs, f.cs_dw, f.cs_relocs, f.mmap, f.maps, f.unmaps, f.draw_immd, f.load_vbpntr, f.draw_vbuf,
-           f.draw_indx, f.colorpitch0, f.colorpitch_writes);
+    printf("  triangle (%s, %s 0x%04x): cs %u (%u dwords, %u relocs), gem_mmap %u, maps %u unmaps %u, draws: IMMD_2 %u, "
+           "LOAD_VBPNTR %u + VBUF_2 %u, INDX_2 %u, RB3D_COLORPITCH0 0x%08x (%u writes), R400_US_CODE_BANK %u "
+           "R400_US_CODE_EXT %u\n",
+           debug, chip->name, chip->id, f.cs, f.cs_dw, f.cs_relocs, f.mmap, f.maps, f.unmaps, f.draw_immd,
+           f.load_vbpntr, f.draw_vbuf, f.draw_indx, f.colorpitch0, f.colorpitch_writes, f.r400_code_bank,
+           f.r400_code_ext);
+    /* Round 6: the R400 fragment shader path (r300_fs.c 331-336, 347-349,
+     * 388-391: US_CODE_EXT once, US_CODE_BANK per bank and the reset) only
+     * on is_r400 chips; the R300 register file has neither register. */
+    if (chip->r400)
+        assert(f.r400_code_bank >= 2 && f.r400_code_ext >= 1);
+    else
+        assert(f.r400_code_bank == 0 && f.r400_code_ext == 0);
     assert(f.cs >= 1 && f.bad_packet == 0 && f.bad_reloc == 0 && f.size_mismatch == 0 && f.other == 0);
     if (vbuf) /* the triangle from its vertex buffer object (the clear stays a blitter point, IMMD_2) */
         assert(f.load_vbpntr >= 1 && f.draw_vbuf >= 1);
@@ -737,6 +767,10 @@ static void triangle_case(const char *debug, const char *dump_env, const char *p
     assert(f.maps == f.unmaps);                                  /* every mapping released */
     assert(f.live == 0 && f.bad_close == 0 && f.mem_live == 0);  /* every object and its memory released */
     fake_fini(&f);
+}
+
+static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf, int show) {
+    triangle_on(&rv350, debug, dump_env, path_text, vbuf, show);
 }
 
 /* The mapping protocol of the fake itself (what the kernel's
@@ -975,6 +1009,12 @@ int main(void) {
     triangle_case("notiling,noimmd", "R300_TRIANGLE_VBUF_DUMP",
                   "immediate mode off (3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2 from the vertex buffer object)", 1, 0);
     triangle_case("notiling", "R300_PRESENT_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0, 1);
+    /* Round 6 (directive item 3): the same scene on an R4xx board, the
+     * fragment shader through the R400 path (tests/host/radeon_kms_r420_triangle.cs,
+     * replayed by the kernel half on its R420 board with R420_cp.bin and
+     * the r420 register table, and refused on an R300-family one). */
+    triangle_on(&r420, "notiling", "R300_TRIANGLE_R420_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)",
+                0, 0);
     printf("PASS triangle: glClear + one flat triangle on a linear colour buffer, inline and from a vertex buffer "
            "object, buffer objects mapped only through the personality, every mapping, object and descriptor "
            "released; the same scene swapped: one CG_DRM_IOCTL_PRESENT of the linear GTT blit target\n");
