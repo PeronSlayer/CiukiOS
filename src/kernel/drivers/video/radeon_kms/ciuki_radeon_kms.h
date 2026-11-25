@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 1: seam between the Linux v6.1.100 radeon KMS units (with
+ * fx-r300 rounds 1-2: seam between the Linux v6.1.100 radeon KMS units (with
  * their service header include/ciuki_radeon_kms_linux.h and port.c) and the
  * CiukiOS side (the radeon2d-hosted owner, owner.c, or a host test). Plain C
  * types only: this header is included both by translation units that use
  * the Linux fixed-width names and by units that use <stdint.h>.
  *
  * One device per boot (the baseline has one display owner); bind() installs
- * the services the port forwards every Linux call to. Nothing here maps a
- * client, probes PCI or installs an interrupt line. */
+ * the services the port forwards every Linux call to. Nothing here probes
+ * PCI. Round 2 adds the device load (radeon_device_init with the BIOS units,
+ * decision D4), the clients, the upstream ioctl dispatch, the buffer-object
+ * CPU mappings of decision D3, the interrupt line of decision D5, the GART
+ * size of decision D6 and the reset policy of decision D7
+ * (docs/design/f7-family-radeon-r300.md section 10). */
 #ifndef CIUKI_RADEON_KMS_H
 #define CIUKI_RADEON_KMS_H
 #include <stddef.h>
@@ -53,10 +57,38 @@ struct radeon_kms_platform {
     unsigned long long register_base;
     void *register_window;
     unsigned int register_bytes;
+    /* ---- round 2 ---- */
+    /* The owner's CPU mapping of the VRAM aperture (BAR0): ioremap inside
+     * [aperture_base, aperture_base + aperture_bytes) returns aperture_window
+     * + offset (TTM CPU copies and kmaps of VRAM objects, the PCIE GART
+     * table, upstream's BIOS-in-VRAM probe). NULL: no VRAM CPU access. */
+    unsigned long long aperture_base, aperture_bytes;
+    void *aperture_window;
+    /* The VRAM the TTM VRAM manager may hand out, byte offsets of VRAM
+     * [vram_heap_first, vram_heap_end) (gpu-platform-complete.md 4.4: the
+     * owner's 3D heap; the scanout, 2D cache rows and cursor page stay
+     * outside). Both 0: the whole VRAM (host tests only). */
+    unsigned long long vram_heap_first, vram_heap_end;
+    /* The expansion ROM image of the function (pci_map_rom: the legacy
+     * shadow at 0xC0000 for the boot VGA device, or a copy of the ROM BAR);
+     * 0 or -errno. Optional: without it radeon_get_bios finds no BIOS. */
+    int (*rom)(void *ctx, const unsigned char **data, size_t *bytes);
+    void (*rom_release)(void *ctx, const unsigned char *data, size_t bytes);
+    /* Decision D5: the PCI interrupt line through the shared IRQ service
+     * (gpu-platform-complete.md 4.7). claim returns 0 when the line is
+     * claimed; the service then calls handler(arg) for every interrupt and
+     * the handler returns 1 when the device raised it (IRQ_HANDLED). Absent
+     * or failing: polled delivery from the owner's poll and every wait tick. */
+    int (*irq_claim)(void *ctx, unsigned int line, int (*handler)(void *arg), void *arg);
+    void (*irq_release)(void *ctx, unsigned int line);
+    /* Decision D3: the module revokes a client mapping it granted
+     * (radeon_kms_map) when the object moves, its handle closes or the
+     * client closes; the platform removes the pages from the client. */
+    void (*unmap_client)(void *ctx, void *client, unsigned long long offset, unsigned int pages);
 };
 
 struct radeon_kms_counters {
-    unsigned long long reads, writes, faults, excluded_calls, irq_polls, work_runs, firmware_loads;
+    unsigned long long reads, writes, faults, excluded_calls, irq_polls, work_runs, firmware_loads, irq_lines;
 };
 
 /* 0, or -16 (EBUSY) while another platform is bound. */
@@ -72,4 +104,57 @@ void radeon_kms_counters(struct radeon_kms_counters *out);
  * -95 (EOPNOTSUPP) for every device outside the frozen list of
  * docs/design/f7-family-radeon-r300.md section 2. */
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags);
+
+/* ---- round 2: the device ---------------------------------------------------- */
+/* The owner's PCI function: BAR0 VRAM aperture, BAR1 I/O, BAR2 registers
+ * (R300/R4xx layout), the interrupt line (0: none). */
+struct radeon_kms_identity {
+    unsigned int device, irq;
+    unsigned long long bar[3], bar_bytes[3];
+};
+/* Module parameters, as radeon.<name>= on Linux (radeon_drv.c 146-176). */
+struct radeon_kms_params {
+    int gartsize_mib;            /* radeon.gartsize; decision D6: 64 (Linux "auto" gives 512) */
+    int lockup_timeout_ms;       /* radeon.lockup_timeout, upstream 10000 */
+    unsigned int reset_limit;    /* decision D7: GPU resets admitted per load before quarantine */
+    unsigned long long tt_pool_bytes; /* system pages the TT pool may hold (gpu-platform 4.4: 32 MiB) */
+};
+#define RADEON_KMS_GARTSIZE_DEFAULT 64
+#define RADEON_KMS_RESET_LIMIT_DEFAULT 3
+#define RADEON_KMS_TT_POOL_DEFAULT (32ull << 20)
+void radeon_kms_default_params(struct radeon_kms_params *out);
+struct radeon_kms_status {
+    int loaded, accel_working, quarantined, irq_line_claimed, is_atom_bios, have_bios;
+    unsigned int family, flags, resets, clients;
+    unsigned long long vram_bytes, gtt_bytes, heap_first, heap_end, tt_pool_pages;
+    unsigned long long bo_live, bo_delayed, maps_live, faults;
+    unsigned int sclk_khz10, mclk_khz10;   /* rdev->clock.default_sclk/mclk (10 kHz units) */
+    const char *quarantine_reason;
+};
+/* radeon_driver_load_kms without the display path (decision D4): identity,
+ * bus flags from the capability list, module parameters, then the upstream
+ * radeon_device_init (radeon_get_bios, combios/atombios init, clock info,
+ * TTM/GEM, GART, CP, IB tests). 0 with status.accel_working telling whether
+ * 3D is offered; -errno when the device could not be initialised at all
+ * (everything released). */
+int radeon_kms_load(const struct radeon_kms_identity *identity, const struct radeon_kms_params *params);
+/* radeon_device_fini after an idle proof; -EBUSY while a client is open. */
+int radeon_kms_unload(void);
+void radeon_kms_status(struct radeon_kms_status *out);
+/* Clients (one drm_file each; client is the platform's cookie). */
+struct radeon_kms_file;
+int radeon_kms_open(void *client, struct radeon_kms_file **out);
+void radeon_kms_close(struct radeon_kms_file *file);
+/* The upstream ioctl path (radeon_drm_ioctl -> drm_ioctl -> radeon_ioctls_kms
+ * or the core subset); arg is the caller's argument address, read and
+ * written through copy_from_user/copy_to_user. Return as Linux (0/-errno). */
+long radeon_kms_ioctl(struct radeon_kms_file *file, unsigned int cmd, unsigned long arg);
+/* Decision D3: a CPU mapping of the object whose GEM_MMAP offset is offset.
+ * GTT pages are handed out as they are; a VRAM object is moved to GTT first
+ * (pinned VRAM is refused). kernel/bus describe the pages; the mapping lasts
+ * until radeon_kms_unmap or a revoke (platform.unmap_client). */
+struct radeon_kms_mapping { void *kernel; const unsigned long long *bus; unsigned int pages; int writable; };
+int radeon_kms_map(struct radeon_kms_file *file, unsigned long long offset, unsigned long long bytes,
+                   struct radeon_kms_mapping *out);
+int radeon_kms_unmap(struct radeon_kms_file *file, unsigned long long offset);
 #endif

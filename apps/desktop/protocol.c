@@ -451,8 +451,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         for (unsigned k=0;k<7;k++) p->access_event[k]=desk_get32(b+4*k);
         expected=28; break;
     case DESK_V3_WINDOW_AT:   /* fx-xprocwin round 2 (protocol.h) */
-        if (n!=(client ? 8u : 12u) || m->fd_count || p->window_id || p->generation || !p->request) return 0;
-        if (client) { p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4); }
+        if ((client ? n!=8u && n!=12u : n!=12u) || m->fd_count || p->window_id || p->generation || !p->request) return 0;
+        /* fx-wormsmouse round 7: an optional third word, the window the answer lies below (protocol.h) */
+        if (client) { p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4); p->values[0]=n==12u ? desk_get32(b+8) : 0; }
         else { p->values[0]=desk_get32(b); p->values[1]=desk_get32(b+4); if (desk_get32(b+8)) return 0; }
         expected=n; break;
     case DESK_V3_FOREGROUND:   /* fx-xprocwin round 2 (protocol.h) */

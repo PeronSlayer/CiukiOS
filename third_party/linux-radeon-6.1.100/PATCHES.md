@@ -17,6 +17,9 @@ $(src)/reg_srcs/% $(obj)/mkregtable`): `r100_reg_safe.h`, `rn50_reg_safe.h`,
 program `mkregtable.c` (`src/kernel/drivers/video/radeon_kms/build.py
 generate`). The generated files are build outputs, never committed.
 
+Round 2 (2026-11-25) changes no upstream byte either; `SHA256SUMS` still
+verifies all 100 files.
+
 Compiled unchanged in round 1 (kernel CFLAGS and the host tier):
 `r100.c r200.c r300.c r420.c radeon_asic.c radeon_device.c radeon_gart.c
 radeon_irq_kms.c radeon_ring.c radeon_ib.c radeon_fence.c radeon_sa.c
@@ -25,15 +28,29 @@ service headers of `src/kernel/drivers/video/radeon_kms/include/`. Build
 flags differing from Linux's: warning suppressions only (`build.py flags()`),
 plus Linux's own `-fno-delete-null-pointer-checks`.
 
+Compiled unchanged from round 2 on, with the same flags: `radeon_object.c
+radeon_ttm.c radeon_gem.c radeon_prime.c radeon_kms.c radeon_bios.c
+radeon_combios.c radeon_atombios.c atom.c radeon_clocks.c radeon_agp.c`, and
+`radeon_drv.c`, which `src/kernel/drivers/video/radeon_kms/device.c` includes
+unchanged (its ioctl table and `struct drm_driver` are `static`), as round 1's
+host harness included `r300.c`/`r420.c`. Host sanitizer tier only:
+`radeon_gem.c` gets `-fno-sanitize=null` like `radeon_cs.c` (both form
+`&fpriv->vm` from the NULL `driver_priv` of a pre-Cayman file before testing
+the family).
+
 CiukiOS code that stands where Linux code would be (not a change to upstream,
 listed so nothing is hidden):
 
 | CiukiOS file | Stands for | Until |
 | --- | --- | --- |
-| `radeon_kms/params.c` | the `module_param` definitions of `radeon_drv.c` 146–176 (same defaults) | `radeon_drv.c` is compiled (round 2) |
-| `radeon_kms/port.c` | kernel services (slab, MMIO, firmware loader, PCI config, work queues, `list_sort`, polled `request_irq` delivery) | — (platform glue) |
-| `radeon_kms/excluded.c` | VGA arbiter/switcheroo clients and the display-only DRM helpers (neutral refusals); the two traps every excluded-family or not-admitted symbol is bound to | each admitted unit replaces its traps |
-| `tests/host/radeon_kms_harness.c` | host tests only: the TTM/GEM/dma-fence/dma-resv services and `radeon_object.c`'s API (a double) | fx-gpuplat's services (round 2) |
+| ~~`radeon_kms/params.c`~~ | removed in round 2: `radeon_drv.c` itself now defines the module parameters | — |
+| `radeon_kms/port.c` | kernel services (slab, MMIO, firmware loader, PCI config and expansion ROM, work queues, `list_sort`, `request_irq` on the platform's line claim with polled fallback, `__wake_up_common`, `schedule_timeout`) | — (platform glue) |
+| `radeon_kms/excluded.c` | VGA arbiter/switcheroo clients and the display-only DRM helpers (neutral refusals); round 2: neutral answers of `radeon_pm.c` (PM not admitted), `radeon_uvd.c`/`radeon_vce.c` handle frees and `radeon_vm.c` `radeon_vm_bo_invalidate` (no UVD/VCE/VM on R300/R4xx), `radeon_atom_encoder_init`/`radeon_atom_disp_eng_pll_init` (no encoder objects, no DCE4 PLL), the `drm_open/release/poll/read` file operations (registration); the two traps every excluded-family or not-admitted symbol is bound to | each admitted unit replaces its entries |
+| `radeon_kms/fence.c` | `drivers/dma-buf/dma-fence.c`, `dma-resv.c` (thin adapter) | fx-gpuplat compiles them once |
+| `radeon_kms/ttm.c` | `drivers/gpu/drm/ttm/` (thin adapter; differences in its header comment) | fx-gpuplat compiles TTM once |
+| `radeon_kms/gem.c` | `drm_gem.c`, `drm_vma_manager.c`, `drm_prime.c` refusals (thin adapter) and the decision-D3 mapping table | fx-gpuplat round 2-3 |
+| `radeon_kms/device.c` | `radeon_driver_load_kms` without the display path, `drm_ioctl.c` (`drm_ioctl`, `drm_version`, `drm_getcap`, `GEM_CLOSE`), `drm_file.c` open/close order | fx-gpuplat's shared dispatcher (4.2) for the `drm_ioctl.c` part |
+| `tests/host/radeon_kms_harness.c` | host tests only: builds ioctl arguments and reads the device record | — |
 
 Not imported (outside the frozen device list or later rounds' sources that are
 not part of this lane): see `UPSTREAM.json` `excluded_units`.

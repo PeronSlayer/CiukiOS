@@ -30,6 +30,16 @@ ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s ? 317 : 0; }
 static int loader_held, user_loaded, gl_loaded, winsock_loaded;
 static DWORD cleanup_tid, terminate_error;
 static int native_terminated;
+static unsigned condition_cleaned, comm_cleaned, mci_cleaned;
+void k32_condition_thread_cleanup(DWORD tid) {
+  CHECK(!loader_held && (native_terminated || tid == 7)); condition_cleaned++;
+}
+void k32_comm_thread_cleanup(DWORD tid) {
+  CHECK(!loader_held && (native_terminated || tid == 7)); comm_cleaned++;
+}
+static void W32API mci_cleanup(DWORD tid) {
+  CHECK(!loader_held && (native_terminated || tid == 7)); mci_cleaned++;
+}
 static uint32_t self_handle;
 static char order[64];
 static void note(char c) { size_t n = strlen(order); order[n] = c; order[n + 1] = 0; }
@@ -56,9 +66,11 @@ HANDLE W32API GetModuleHandleA(const char *name) {
   if (!strcmp(name, "user32.dll")) return user_loaded ? (HANDLE)(uintptr_t)0x100 : 0;
   if (!strcmp(name, "opengl32.dll")) return gl_loaded ? (HANDLE)(uintptr_t)0x200 : 0;
   if (!strcmp(name, "wsock32.dll")) return winsock_loaded ? (HANDLE)(uintptr_t)0x300 : 0;
+  if (!strcmp(name, "winmm.dll")) return (HANDLE)(uintptr_t)0x400;
   return 0;
 }
 void *W32API GetProcAddress(HANDLE module, const char *name) {
+  if (module == (HANDLE)(uintptr_t)0x400 && !strcmp(name, "CiukiMciThreadCleanup")) return (void *)mci_cleanup;
   if (module == (HANDLE)(uintptr_t)0x100 && !strcmp(name, "w32_user_thread_exit")) return (void *)user_exit;
   if (module == (HANDLE)(uintptr_t)0x200 && !strcmp(name, "CiukiGlThreadExit")) return (void *)gl_exit;
   if (module == (HANDLE)(uintptr_t)0x300 && !strcmp(name, "CiukiWinsockThreadExit")) return (void *)winsock_exit;
@@ -113,6 +125,7 @@ int main(void) {
   exit_thread();
   CHECK(!strcmp(order, "UDXT"));
   winsock_loaded=1;exit_thread();CHECK(!strcmp(order,"UDWXT"));winsock_loaded=0;
+  CHECK(condition_cleaned == 4 && comm_cleaned == 4 && mci_cleaned == 4);
   /* ExitProcess: ntdll's process exit, then the termination, nothing else. */
   order[0] = 0;
   if (!setjmp(exited)) ExitProcess(0x2a);
@@ -124,9 +137,11 @@ int main(void) {
   winsock_loaded=1;order[0]=0;SetLastError(123);
   CHECK(TerminateThread((HANDLE)(uintptr_t)0x444,9));
   CHECK(!strcmp(order,"KC") && cleanup_tid==42 && GetLastError()==123);
+  CHECK(condition_cleaned == 5 && comm_cleaned == 5 && mci_cleaned == 5);
   order[0]=0;cleanup_tid=0;terminate_error=5;native_terminated=0;
   CHECK(!TerminateThread((HANDLE)(uintptr_t)0x444,9));
   CHECK(!strcmp(order,"K") && !cleanup_tid && GetLastError()==5);
+  CHECK(condition_cleaned == 5 && comm_cleaned == 5 && mci_cleaned == 5);
   order[0]=0;terminate_error=0;
   CHECK(TerminateThread(GetCurrentThread(),9));
   CHECK(!strcmp(order,"CK") && cleanup_tid==7); /* real self-termination does not return */
@@ -143,6 +158,8 @@ int main(void) {
     CHECK(!TerminateThread((HANDLE)(uintptr_t)h,9));
     CHECK(!strcmp(order,"K") && !cleanup_tid && GetLastError()==terminate_error);
   }
+  CHECK(condition_cleaned == 7 && comm_cleaned == 7 && mci_cleaned == 7);
+  puts("PASS fx-cxstackrec cleanup dispatch: normal exit, stopped victim and self, failed termination leaves waiters live");
   puts("PASS kernel32 TerminateThread: stopped victim Winsock cleanup, failed termination preserved, self cleanup before termination, no DLL detach");
   return 0;
 }

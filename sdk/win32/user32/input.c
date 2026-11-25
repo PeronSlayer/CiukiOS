@@ -1590,12 +1590,15 @@ static BOOL foreign_covers(POINT p, BOOL topmost) {
 }
 /* The top-level window the desktop names at P (DESK_V3_WINDOW_AT); 0 when
  * the desktop did not answer. The wait releases USER: no window-table
- * pointer a caller holds is valid after it. */
-static BOOL desktop_window_at(POINT p, HWND *at) {
+ * pointer a caller holds is valid after it. Round 7: BELOW, when not 0, is
+ * a window passed over at P; the desktop names the next window down its
+ * order (protocol.h). */
+static BOOL desktop_window_at(POINT p, HWND below, HWND *at) {
   *at = 0;
-  uint8_t data[8];
+  uint8_t data[12];
   desk_put32(data, (uint32_t)p.x);
   desk_put32(data + 4, (uint32_t)p.y);
+  desk_put32(data + 8, U32_PTR(below));
   static struct u32_window context; /* see u32_input_setting: 4 KiB frame limit; always zero */
   w32_fill(&context, 0, sizeof(context));
   struct window_at_wait *wait = window_at_open();
@@ -1603,7 +1606,7 @@ static BOOL desktop_window_at(POINT p, HWND *at) {
     return 0;
   /* The token is stored before the wait pumps (u32_wire_token). */
   BOOL sent = u32_connected() &&
-              u32_wire_token(&context, DESK_V3_WINDOW_AT, data, sizeof(data), -1, &wait->token);
+              u32_wire_token(&context, DESK_V3_WINDOW_AT, data, below ? 12u : 8u, -1, &wait->token);
   BOOL answered = wait->answered;
   uint32_t hwnd = wait->hwnd;
   window_at_close(wait);
@@ -1693,6 +1696,30 @@ void u32_warp_result(const struct desk_packet *p) {
   u32_pointer = to;
   u32_pointer_warp_event(from, to, root);
 }
+/* fx-wormsmouse round 7: the window at P in the tree of this process's
+ * top-level window H, in Wine's candidate order (its children at P, then H:
+ * Wine 10.0 server/window.c get_window_children_from_point) with the local
+ * search's checks (point_candidate, point_transparent); 0 when the tree
+ * passes the point on. Round 5's point_within returned H itself, disabled
+ * or HTTRANSPARENT. */
+static HWND point_within(HWND h, POINT p) {
+  struct u32_window *w = u32_window(h);
+  if (w)
+    w = u32_root(w);
+  if (!w || w->destroying || !point_candidate(w, 0, p))
+    return 0;
+  h = w->handle;
+  RECT client;
+  GetClientRect(h, &client);
+  POINT o = u32_origin(w);
+  OffsetRect(&client, o.x, o.y);
+  HWND inner = PtInRect(&client, p) ? point_search(h, p, 1) : 0;
+  if (inner)
+    return inner;
+  return point_transparent(h, p) ? 0 : h;
+}
+/* Round 7: the most desktop questions one WindowFromPoint asks. */
+#define POINT_WALK 8u
 HWND W32API WindowFromPoint(POINT p) {
   U32_GUARD;
   HWND local = point_search(0, p, 0);
@@ -1729,25 +1756,45 @@ HWND W32API WindowFromPoint(POINT p) {
   }
   /* The desktop's answer decides (round 5, review finding 3): 0 (the shell,
    * the taskbar, a window without a Win32 identity) is no window; another
-   * process's window, its child at P. LOCAL is not used after the wait,
-   * which releases USER (another thread can destroy it). Round 6 (review 4,
-   * finding 2): when the desktop names this process's window, or gives no
-   * answer, the local search runs again after the wait, with every check it
-   * makes (hidden and disabled windows are no candidates, Microsoft Learn
-   * WindowFromPoint; WM_NCHITTEST HTTRANSPARENT passes to the window below,
-   * Wine 10.0 win32u/window.c window_from_point). Round 5 returned the named
-   * top-level window itself: a disabled one, or one answering HTTRANSPARENT,
-   * the local search had passed over. */
+   * process's window, its child at P (Wine: another thread's window is
+   * HTCLIENT, unasked). LOCAL is not used after the wait, which releases
+   * USER (another thread can destroy it).
+   * Round 7 (review 5): a window of this process the desktop names is the
+   * top of the candidates: its tree is searched, and nothing above it in
+   * USER's own z values counts. The desktop's order is authoritative: a
+   * window the user clicked is raised there (apps/desktop/input.c) while
+   * USER's activation does not restack it, so two overlapping windows of
+   * this process can be ordered differently in the two; round 6 restarted
+   * the whole local search and answered the window USER had on top. Within
+   * the named tree the local search's checks hold (round 6: hidden and
+   * disabled windows are no candidates, WM_NCHITTEST HTTRANSPARENT passes
+   * on). A tree that passes the point on sends the question down the
+   * desktop's order, below that window (protocol.h DESK_V3_WINDOW_AT, 12
+   * bytes), as Wine 10.0 win32u/window.c window_from_point walks the
+   * server's ordered list of the windows at the point (server/window.c
+   * get_window_children_from_point: a window's children at the point, then
+   * the window, top-level windows from the top down, every process's). Each
+   * answer lies strictly below the last, so the walk ends after at most one
+   * question per window at the point; POINT_WALK bounds it all the same (a
+   * window that vanished meanwhile restarts from the top), after which, or
+   * when the desktop does not answer, the local search decides. */
   root = 0;
   local = 0;
-  HWND at;
-  BOOL asked = desktop_window_at(p, &at);
-  SetLastError(saved);
-  if (asked && !at)
-    return 0;
-  HWND found = asked && !u32_window(at) ? u32_foreign_window_at(at, p) : 0;
-  if (!found)
-    found = point_search(0, p, 0);
+  HWND below = 0, at;
+  for (UINT step = 0; step < POINT_WALK; step++) {
+    BOOL asked = desktop_window_at(p, below, &at);
+    SetLastError(saved);
+    if (!asked)
+      break;
+    if (!at)
+      return 0;
+    HWND found = u32_window(at) ? point_within(at, p) : u32_foreign_window_at(at, p);
+    SetLastError(saved);
+    if (found)
+      return found;
+    below = at;
+  }
+  HWND found = point_search(0, p, 0);
   SetLastError(saved);
   return found;
 }

@@ -135,6 +135,8 @@ void free_irq(unsigned int irq, void *dev);
 #define ENOSPC 28
 #define ERANGE 34
 #define EDEADLK 35
+#define ENOTTY 25
+#define EMULTIHOP 72
 #define ENOSYS 38
 #define ENODATA 61
 #define ETIME 62
@@ -283,6 +285,7 @@ void ciuki_radeon_kms_iounmap(volatile void __iomem *addr);
 #define DRM_INFO(fmt, ...) ciuki_radeon_kms_log(2, fmt, ##__VA_ARGS__)
 #define DRM_DEBUG(fmt, ...) ciuki_radeon_kms_log(3, fmt, ##__VA_ARGS__)
 #define DRM_DEBUG_KMS(fmt, ...) ciuki_radeon_kms_log(3, fmt, ##__VA_ARGS__)
+#define DRM_DEBUG_VBL(fmt, ...) ciuki_radeon_kms_log(3, fmt, ##__VA_ARGS__)
 #define DRM_DEBUG_DRIVER(fmt, ...) ciuki_radeon_kms_log(3, fmt, ##__VA_ARGS__)
 #define DRM_DEV_ERROR(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #define DRM_WARN(fmt, ...) ciuki_radeon_kms_log(1, fmt, ##__VA_ARGS__)
@@ -331,6 +334,14 @@ char *strncpy(char *, const char *, size_t);
 int snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 int sprintf(char *, const char *, ...) __printf(2, 3);
 size_t strscpy(char *, const char *, size_t);
+/* lib/string.c strlcpy: copies at most size-1 bytes, always terminates,
+ * returns strlen(src). */
+static inline size_t strlcpy(char *dest, const char *src, size_t size)
+{
+    size_t ret = strlen(src);
+    if (size) { size_t len = ret >= size ? size - 1 : ret; memcpy(dest, src, len); dest[len] = '\0'; }
+    return ret;
+}
 static inline void memset_io(volatile void *p, int c, size_t n) { memset((void *)(uintptr_t)p, c, n); }
 static inline void memcpy_toio(volatile void *d, const void *s, size_t n) { memcpy((void *)(uintptr_t)d, s, n); }
 static inline void memcpy_fromio(void *d, const volatile void *s, size_t n) { memcpy(d, (const void *)(uintptr_t)s, n); }
@@ -338,6 +349,7 @@ static inline void memcpy_fromio(void *d, const volatile void *s, size_t n) { me
 #define PAGE_SHIFT 12
 #define PAGE_MASK (~(PAGE_SIZE - 1))
 #define PAGE_ALIGN(x) ALIGN(x, PAGE_SIZE)
+#define PFN_UP(x) (((x) + PAGE_SIZE - 1) >> PAGE_SHIFT)
 #define offset_in_page(p) ((unsigned long)(uintptr_t)(p) & ~PAGE_MASK)
 
 /* ---- linux/list.h ------------------------------------------------------ */
@@ -354,6 +366,10 @@ static inline void list_add_tail(struct list_head *n, struct list_head *h) { __l
 static inline void __list_del(struct list_head *prev, struct list_head *next) { next->prev = prev; prev->next = next; }
 static inline void list_del(struct list_head *e) { __list_del(e->prev, e->next); e->next = e->prev = NULL; }
 static inline void list_del_init(struct list_head *e) { __list_del(e->prev, e->next); INIT_LIST_HEAD(e); }
+static inline void list_replace(struct list_head *old, struct list_head *new)
+{ new->next = old->next; new->next->prev = new; new->prev = old->prev; new->prev->next = new; }
+#define list_for_each_entry_continue_reverse(pos, head, member) \
+    for (pos = list_prev_entry(pos, member); &pos->member != (head); pos = list_prev_entry(pos, member))
 static inline void list_move_tail(struct list_head *e, struct list_head *h) { __list_del(e->prev, e->next); list_add_tail(e, h); }
 static inline void list_move(struct list_head *e, struct list_head *h) { __list_del(e->prev, e->next); list_add(e, h); }
 static inline int list_empty(const struct list_head *h) { return READ_ONCE(h->next) == h; }
@@ -443,6 +459,7 @@ static inline int atomic_cmpxchg(atomic_t *v, int o, int n)
 static inline s64 atomic64_read(const atomic64_t *v) { return __atomic_load_n(&v->counter, __ATOMIC_SEQ_CST); }
 static inline void atomic64_set(atomic64_t *v, s64 i) { __atomic_store_n(&v->counter, i, __ATOMIC_SEQ_CST); }
 static inline void atomic64_add(s64 i, atomic64_t *v) { __atomic_add_fetch(&v->counter, i, __ATOMIC_SEQ_CST); }
+static inline s64 atomic64_add_return(s64 i, atomic64_t *v) { return __atomic_add_fetch(&v->counter, i, __ATOMIC_SEQ_CST); }
 static inline void atomic64_sub(s64 i, atomic64_t *v) { __atomic_sub_fetch(&v->counter, i, __ATOMIC_SEQ_CST); }
 static inline s64 atomic64_xchg(atomic64_t *v, s64 n) { return __atomic_exchange_n(&v->counter, n, __ATOMIC_SEQ_CST); }
 static inline s64 atomic64_cmpxchg(atomic64_t *v, s64 o, s64 n)
@@ -533,7 +550,20 @@ static inline void ndelay(unsigned long ns) { ciuki_radeon_kms_udelay((ns + 999u
 static inline void mdelay(unsigned long ms) { ciuki_radeon_kms_udelay(ms * 1000u); }
 static inline void msleep(unsigned int ms) { ciuki_radeon_kms_udelay((unsigned long)ms * 1000u); }
 static inline void usleep_range(unsigned long lo, unsigned long hi) { (void)hi; ciuki_radeon_kms_udelay(lo); }
-static inline long schedule_timeout(long t) { if (t > 0) ciuki_radeon_kms_udelay((unsigned long)t * 1000u); return 0; }
+/* kernel/time/timer.c schedule_timeout: sleep until woken or the timeout,
+ * return the jiffies left. Here one scheduler tick (which delivers the
+ * polled interrupt and due work, so a fence signalled meanwhile wakes the
+ * waiter's condition), then the remaining time. */
+static inline long schedule_timeout(long t)
+{
+    u64 start;
+    unsigned long elapsed;
+    if (t <= 0) return 0;
+    start = ciuki_radeon_kms_now_us();
+    (void)ciuki_radeon_kms_wait_tick();
+    elapsed = (unsigned long)((ciuki_radeon_kms_now_us() - start) / 1000u);
+    return t > (long)elapsed ? t - (long)elapsed : 0;
+}
 static inline long schedule_timeout_uninterruptible(long t) { return schedule_timeout(t); }
 static inline void schedule(void) { (void)ciuki_radeon_kms_wait_tick(); }
 static inline void cpu_relax(void) { barrier(); }
@@ -554,7 +584,7 @@ static inline int wake_up_process(struct task_struct *t) { (void)t; return 1; }
 /* A wait queue is a condition the waiter re-evaluates (Linux allows
  * spurious re-evaluation): wait_event_* poll the upstream condition once a
  * scheduler tick until it holds or the upstream timeout expires; wake_up_*
- * only count (design section 3.2, decision D5). */
+ * run the queue's entries (round 2; round 1 only counted) (design section 3.2, decision D5). */
 struct wait_queue_head { spinlock_t lock; struct list_head head; unsigned long wakes; };
 typedef struct wait_queue_head wait_queue_head_t;
 struct wait_queue_entry;
@@ -566,10 +596,13 @@ static inline void remove_wait_queue(wait_queue_head_t *q, wait_queue_entry_t *e
 static inline void __add_wait_queue(wait_queue_head_t *q, wait_queue_entry_t *e) { list_add(&e->entry, &q->head); }
 static inline void __remove_wait_queue(wait_queue_head_t *q, wait_queue_entry_t *e) { (void)q; list_del_init(&e->entry); }
 static inline void init_waitqueue_head(wait_queue_head_t *q) { q->lock.locked = 0; INIT_LIST_HEAD(&q->head); q->wakes = 0; }
-static inline void wake_up_all(wait_queue_head_t *q) { q->wakes++; }
-static inline void wake_up(wait_queue_head_t *q) { q->wakes++; }
-static inline void wake_up_all_locked(wait_queue_head_t *q) { q->wakes++; }
-static inline void wake_up_interruptible(wait_queue_head_t *q) { q->wakes++; }
+#define TASK_NORMAL (TASK_INTERRUPTIBLE | TASK_UNINTERRUPTIBLE)
+/* __wake_up_common (round 2): every entry's function runs, in ../port.c. */
+void ciuki_radeon_kms_wake_up(wait_queue_head_t *q);
+static inline void wake_up_all(wait_queue_head_t *q) { ciuki_radeon_kms_wake_up(q); }
+static inline void wake_up(wait_queue_head_t *q) { ciuki_radeon_kms_wake_up(q); }
+static inline void wake_up_all_locked(wait_queue_head_t *q) { ciuki_radeon_kms_wake_up(q); }
+static inline void wake_up_interruptible(wait_queue_head_t *q) { ciuki_radeon_kms_wake_up(q); }
 #define __ciuki_wait_event_timeout(cond, timeout, intr) ({                                     \
     long __left = (long)(timeout);                                                            \
     u64 __end = ciuki_radeon_kms_now_us() + (u64)__left * 1000u;                              \
@@ -646,7 +679,11 @@ void release_firmware(const struct firmware *fw);
 struct module;
 
 /* ---- device, PCI (the owner's identity; no discovery) ------------------ */
-struct dev_pm_ops { int (*suspend)(struct device *); int (*resume)(struct device *); };
+struct dev_pm_ops {
+    int (*suspend)(struct device *); int (*resume)(struct device *); int (*freeze)(struct device *);
+    int (*thaw)(struct device *); int (*poweroff)(struct device *); int (*restore)(struct device *);
+    int (*runtime_suspend)(struct device *); int (*runtime_resume)(struct device *); int (*runtime_idle)(struct device *);
+};
 struct dev_pm_domain { struct dev_pm_ops ops; };
 struct device { void *driver_data; const char *init_name; };
 static inline void *dev_get_drvdata(const struct device *d) { return d->driver_data; }
@@ -663,6 +700,8 @@ struct pci_dev {
     u64 dma_mask;
     resource_size_t resource_start[6], resource_len[6];
     bool msi_enabled, no_64bit_msi;
+    phys_addr_t rom;     /* platform ROM copy (none: 0) */
+    size_t romlen;
 };
 #define PCI_ANY_ID (~0u)
 #define PCI_VENDOR_ID_ATI 0x1002
@@ -707,12 +746,50 @@ static inline bool pci_is_thunderbolt_attached(struct pci_dev *p) { (void)p; ret
 int dma_set_mask_and_coherent(struct device *d, u64 mask);
 int pci_enable_msi(struct pci_dev *p);
 void pci_disable_msi(struct pci_dev *p);
+#define PCI_D3cold ((pci_power_t)4)
+#define PCI_DEVICE_ID_ATI_RADEON_QY 0x5159
+/* The expansion ROM image of the owner's function (pci_map_rom, the
+ * platform's rom service: the legacy VGA shadow or the ROM BAR copy). */
+void __iomem *pci_map_rom(struct pci_dev *pdev, size_t *size);
+void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom);
+#define MEMREMAP_WB 1
+void *memremap(resource_size_t offset, size_t size, unsigned long flags);
+void memunmap(void *addr);
+/* Registration (replaced by the display registry, design section 3.2):
+ * declared so radeon_drv.c compiles unchanged; module_init/module_exit do
+ * not reference the functions, so the pci_driver path is never emitted. */
+struct pci_driver {
+    const char *name;
+    const struct pci_device_id *id_table;
+    int (*probe)(struct pci_dev *dev, const struct pci_device_id *id);
+    void (*remove)(struct pci_dev *dev);
+    void (*shutdown)(struct pci_dev *dev);
+    struct { const struct dev_pm_ops *pm; } driver;
+};
+int pci_register_driver(struct pci_driver *drv);
+void pci_unregister_driver(struct pci_driver *drv);
+static inline void pci_ignore_hotplug(struct pci_dev *dev) { (void)dev; }
+static inline bool vga_switcheroo_client_probe_defer(struct pci_dev *pdev) { (void)pdev; return false; }
+static inline void mmu_notifier_synchronize(void) {}
+#define MODULE_DEVICE_TABLE(type, name)
+#define module_init(fn)
+#define module_exit(fn)
 /* linux/pm_runtime.h, linux/console.h: no runtime PM, no fbcon. */
 static inline void pm_runtime_put_noidle(struct device *d) { (void)d; }
 static inline void pm_runtime_get_noresume(struct device *d) { (void)d; }
 static inline int pm_runtime_get_sync(struct device *d) { (void)d; return 0; }
 static inline void pm_runtime_mark_last_busy(struct device *d) { (void)d; }
 static inline int pm_runtime_put_autosuspend(struct device *d) { (void)d; return 0; }
+static inline void pm_runtime_forbid(struct device *d) { (void)d; }
+static inline void pm_runtime_allow(struct device *d) { (void)d; }
+static inline void pm_runtime_use_autosuspend(struct device *d) { (void)d; }
+static inline void pm_runtime_set_autosuspend_delay(struct device *d, int delay) { (void)d; (void)delay; }
+static inline int pm_runtime_set_active(struct device *d) { (void)d; return 0; }
+static inline void pm_runtime_enable(struct device *d) { (void)d; }
+static inline void pm_runtime_disable(struct device *d) { (void)d; }
+static inline int pm_runtime_autosuspend(struct device *d) { (void)d; return 0; }
+#define DPM_FLAG_NO_DIRECT_COMPLETE (1u << 1)
+static inline void dev_pm_set_driver_flags(struct device *d, u32 flags) { (void)d; (void)flags; }
 static inline void console_lock(void) {}
 static inline void console_unlock(void) {}
 
@@ -754,6 +831,47 @@ int dma_set_coherent_mask(struct device *d, u64 mask);
 /* EFI: the 1998-2004 baseline boots by BIOS only. */
 #define EFI_BOOT 0
 static inline bool efi_enabled(int feature) { (void)feature; return false; }
+
+/* ---- memory types, MTRR/PAT (asm/io.h, asm/pgtable.h) ----------------------
+ * The i686 kernel maps the lent BARs itself; no MTRR or PAT entry is added
+ * by the module (arch_phys_wc_add returns 0: "no handle", as Linux without
+ * MTRR support). */
+typedef struct { unsigned long pgprot; } pgprot_t;
+static inline int arch_phys_wc_add(unsigned long base, unsigned long size) { (void)base; (void)size; return 0; }
+static inline void arch_phys_wc_del(int handle) { (void)handle; }
+static inline int arch_io_reserve_memtype_wc(resource_size_t start, resource_size_t size) { (void)start; (void)size; return 0; }
+static inline void arch_io_free_memtype_wc(resource_size_t start, resource_size_t size) { (void)start; (void)size; }
+static inline bool dma_addressing_limited(struct device *dev) { (void)dev; return false; }
+
+/* ---- userptr helpers (mm, scatterlists): the GEM_USERPTR path is refused
+ * at dispatch (no MMU notifier, design section 3.2); these are declared so
+ * radeon_ttm.c compiles unchanged and are bound to the not-admitted trap. */
+#define FOLL_WRITE 0x01
+#define FAULT_FLAG_RETRY_NOWAIT 0x04
+struct scatterlist { unsigned long page_link; unsigned int offset, length; dma_addr_t dma_address; };
+struct sg_table { struct scatterlist *sgl; unsigned int nents, orig_nents; };
+struct sg_page_iter { struct scatterlist *sg; unsigned int sg_pgoffset, __nents; int __pg_advance; };
+struct vm_area_struct;
+struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr);
+long get_user_pages(unsigned long start, unsigned long nr_pages, unsigned int gup_flags, struct page **pages,
+                    struct vm_area_struct **vmas);
+int sg_alloc_table_from_pages(struct sg_table *sgt, struct page **pages, unsigned int n_pages, unsigned int offset,
+                              unsigned long size, gfp_t gfp_mask);
+void sg_free_table(struct sg_table *table);
+int dma_map_sgtable(struct device *dev, struct sg_table *sgt, enum dma_data_direction dir, unsigned long attrs);
+void dma_unmap_sgtable(struct device *dev, struct sg_table *sgt, enum dma_data_direction dir, unsigned long attrs);
+void release_pages(struct page **pages, int nr);
+bool __sg_page_iter_next(struct sg_page_iter *piter);
+void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist, unsigned int nents, unsigned long pgoffset);
+struct page *sg_page_iter_page(struct sg_page_iter *piter);
+#define for_each_sgtable_page(sgt, piter, pgoffset) \
+    for (__sg_page_iter_start((piter), (sgt)->sgl, (sgt)->orig_nents, pgoffset); __sg_page_iter_next(piter);)
+int set_page_dirty(struct page *page);
+void mark_page_accessed(struct page *page);
+void put_page(struct page *page);
+static inline unsigned long untagged_addr(unsigned long addr) { return addr; }
+struct pid;
+static inline int task_pid_nr(struct task_struct *t) { return t->pid; }
 
 /* ---- uaccess ----------------------------------------------------------- */
 static inline unsigned long copy_from_user(void *to, const void __user *from, unsigned long n)
@@ -814,12 +932,13 @@ struct i2c_algo_bit_data {
 };
 struct i2c_msg { u16 addr, flags, len; u8 *buf; };
 struct i2c_client;
-struct i2c_board_info;
+#define I2C_NAME_SIZE 20
+struct i2c_board_info { char type[I2C_NAME_SIZE]; unsigned short flags; unsigned short addr; void *platform_data; int irq; };
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info);
 struct backlight_device;
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct mmu_interval_notifier;
 struct page;
-struct sg_table { void *sgl; unsigned int nents, orig_nents; };
 struct card_info;
 /* linux/vgaarb.h, linux/vga_switcheroo.h: no VGA arbiter client and no
  * switcheroo (single legacy GPU per machine in the baseline); ../excluded.c */

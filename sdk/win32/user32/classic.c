@@ -1081,6 +1081,39 @@ void u32_paint_frame(HWND h) {
              COLOR_BTNFACE);
   u32_band_release(root, dc);
 }
+/* A band release can present while USER is released. Keep the clip in the
+ * USER heap, including nested scopes; never publish the painting stack in
+ * a window another thread can draw. The newest live scope selects its clip. */
+struct frame_clip_scope {
+  struct frame_clip_scope *next;
+  HWND hwnd;
+  DWORD tid;
+  BOOL clipped;
+  struct u32_region region;
+};
+static struct frame_clip_scope *frame_clips;
+static void frame_clip_select(HWND hwnd) {
+  struct u32_window *w = u32_window(hwnd);
+  if (!w) return;
+  w->frame_clip = 0;
+  for (struct frame_clip_scope *s = frame_clips; s; s = s->next)
+    if (s->hwnd == hwnd) {
+      if (s->clipped) w->frame_clip = &s->region;
+      break;
+    }
+}
+void u32_frame_clip_cleanup(DWORD tid) {
+  struct frame_clip_scope **at = &frame_clips;
+  while (*at) {
+    struct frame_clip_scope *s = *at;
+    if (!tid || s->tid == tid) {
+      HWND hwnd = s->hwnd;
+      *at = s->next;
+      frame_clip_select(hwnd);
+      u32_free(s);
+    } else at = &s->next;
+  }
+}
 /* Wine handle_nc_paint: every default frame/band DC observes WM_NCPAINT's
  * screen-coordinate region. The scope includes menu painting and is saved
  * across nested callbacks; internal full-frame redraws keep their old path. */
@@ -1089,20 +1122,31 @@ void u32_paint_frame_region(HWND h, HRGN region) {
   if (!w || !region)
     return;
   u32_gdi_ensure();
-  struct u32_region clip = {0};
-  const struct u32_region *previous = w->frame_clip;
-  if (region != (HRGN)(uintptr_t)1) {
-    if (!u32_gdi || !u32_gdi->region_rects)
-      return;
-    clip.n = u32_gdi->region_rects(region, clip.r, U32_RECTS);
-    if (clip.n > U32_RECTS)
-      return;
-    w->frame_clip = &clip;
-  } else
+  struct frame_clip_scope *scope = u32_alloc(sizeof(*scope));
+  if (!scope) {
+    /* No scope storage: paint the whole frame unclipped (the region-1 case),
+     * which publishes nothing, then reselect any older live scope. */
     w->frame_clip = 0;
+    u32_paint_frame(h);
+    frame_clip_select(h);
+    return;
+  }
+  *scope = (struct frame_clip_scope){.hwnd = h, .tid = u32_tid(),
+                                    .clipped = region != (HRGN)(uintptr_t)1};
+  if (region != (HRGN)(uintptr_t)1) {
+    if (!u32_gdi || !u32_gdi->region_rects) { u32_free(scope); return; }
+    scope->region.n = u32_gdi->region_rects(region, scope->region.r, U32_RECTS);
+    if (scope->region.n > U32_RECTS) { u32_free(scope); return; }
+  }
+  scope->next = frame_clips;
+  frame_clips = scope;
+  frame_clip_select(h);
   u32_paint_frame(h);
-  if (u32_window(h) == w)
-    w->frame_clip = previous;
+  struct frame_clip_scope **at = &frame_clips;
+  while (*at && *at != scope) at = &(*at)->next;
+  if (*at) *at = scope->next;
+  frame_clip_select(h);
+  u32_free(scope);
 }
 UINT u32_hit_test(HWND h, POINT screen) {
   struct u32_window *w = u32_window(h);

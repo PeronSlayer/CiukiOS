@@ -1,0 +1,5556 @@
+{
+ "schema": "ciukios-hardware-support/1",
+ "generated_by": "scripts/hwledger.py generate (families: FAMILIES in that script, verified against the driver sources)",
+ "baseline": {
+  "years": "1998-2004",
+  "document": "docs/design/hardware-baseline.md#hardware-evidence",
+  "matrix": "fx-cxhwmatrix audit 2026-11-25 (docs/validation/fx-hwevidence.md)"
+ },
+ "families": [
+  {
+   "id": "display.s3.savage",
+   "class": "display",
+   "name": "S3 Savage3D / Savage4 / Savage/MX-IX / ProSavage / Twister / SuperSavage / Savage2000",
+   "bus": "pci",
+   "owner": {
+    "driver": "s3savage",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/s3savage/savage_ids.h",
+     "macro": "SAVAGE_DEVICE"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole X.Org savage 2.3.9 DDX port (docs/design/savage-ddx-port.md)"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 savage + Linux savage DRM verifier/PIO; vertex/BCI DMA off as upstream on SuperSavage, Linux lifecycle adapted (docs/validation/fx-mesasavage.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "WineD3D on Savage Mesa with truthful reduced TextureOpCaps (docs/design/direct3d-savage-qualification.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a20",
+     "label": "Savage3D"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a21",
+     "label": "Savage3D"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c10",
+     "label": "Savage/MX-IX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c11",
+     "label": "Savage/MX-IX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c12",
+     "label": "Savage/MX-IX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c13",
+     "label": "Savage/MX-IX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a22",
+     "label": "Savage4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a25",
+     "label": "ProSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a26",
+     "label": "ProSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8d01",
+     "label": "Twister"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8d02",
+     "label": "Twister"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8d03",
+     "label": "ProSavage DDR"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8d04",
+     "label": "ProSavage DDR"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c22",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c24",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c26",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2a",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2b",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2c",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2d",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2e",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c2f",
+     "label": "SuperSavage"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "9102",
+     "label": "Savage2000"
+    }
+   ],
+   "upstream": "M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9"
+  },
+  {
+   "id": "display.s3.virge",
+   "class": "display",
+   "name": "S3 ViRGE / VX / DX / GX / GX2 / MX, Trio3D",
+   "bus": "pci",
+   "owner": {
+    "driver": "s3virge",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/s3virge/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-s3virge 1.10.4 DDX (docs/design/f7-family-s3-virge.md)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "no Mesa 7.11.2/21.3 driver; Mesa 6.5.3 s3v is unfinished; source-archaeology lane (lead decision 2026-11-25)"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "5631",
+     "label": "ViRGE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "883d",
+     "label": "ViRGE/VX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a01",
+     "label": "ViRGE/DX-GX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a10",
+     "label": "ViRGE/GX2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c01",
+     "label": "ViRGE/MX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8c03",
+     "label": "ViRGE/MX+"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8904",
+     "label": "Trio3D"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8a13",
+     "label": "Trio3D/2X"
+    }
+   ],
+   "upstream": "xf86-video-s3virge 1.10.4"
+  },
+  {
+   "id": "display.s3.trio64",
+   "class": "display",
+   "name": "S3 Trio64 / Trio64V+ / Trio64V2",
+   "bus": "pci",
+   "owner": {
+    "driver": "s3trio64",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/s3trio64/engine.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)"
+    },
+    "opengl": {
+     "tier": "undecided",
+     "basis": "2D/video chip without a 3D engine; not in the lead's not-applicable list: lead confirmation pending"
+    },
+    "direct3d": {
+     "tier": "undecided",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8811",
+     "label": "Trio32/64/64V+"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8814",
+     "label": "Trio64UV+"
+    },
+    {
+     "bus": "pci",
+     "vendor": "5333",
+     "device": "8901",
+     "label": "Trio64V2/DX-GX"
+    }
+   ]
+  },
+  {
+   "id": "display.ati.mach64-2d",
+   "class": "display",
+   "name": "ATI Mach64 GX / CX / CT / ET / VT / VT3 / VT4",
+   "bus": "pci",
+   "owner": {
+    "driver": "mach64",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/mach64/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-mach64 6.9.7 DDX (docs/design/mach64-ddx-port.md)"
+    },
+    "opengl": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine (lead decision 2026-11-25: early Mach64 GX/CX/VT get no 3D)"
+    },
+    "direct3d": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4758",
+     "label": "Mach64 GX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4358",
+     "label": "Mach64 CX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4354",
+     "label": "Mach64 CT"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4554",
+     "label": "Mach64 ET"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5654",
+     "label": "Mach64 VT"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5655",
+     "label": "Mach64 VT3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5656",
+     "label": "Mach64 VT4"
+    }
+   ],
+   "upstream": "xf86-video-mach64 6.9.7"
+  },
+  {
+   "id": "display.ati.rage-early",
+   "class": "display",
+   "name": "ATI 3D Rage / Rage II / Rage II+DVD / Rage IIC / Rage LT",
+   "bus": "pci",
+   "owner": {
+    "driver": "mach64",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/mach64/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-mach64 6.9.7 DDX"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "3D engine present, but upstream DRI starts at the 3D Rage Pro (xf86-video-mach64 atiscreen.c:401-407); source-archaeology lane"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4754",
+     "label": "3D Rage I/II (GT)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4755",
+     "label": "3D Rage II+DVD"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4756",
+     "label": "3D Rage IIC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4757",
+     "label": "3D Rage IIC AGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4759",
+     "label": "3D Rage IIC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "475a",
+     "label": "3D Rage IIC AGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c47",
+     "label": "3D Rage LT"
+    }
+   ],
+   "upstream": "xf86-video-mach64 6.9.7"
+  },
+  {
+   "id": "display.ati.rage-pro",
+   "class": "display",
+   "name": "ATI 3D Rage Pro / Rage LT Pro / Rage XL-XC / Rage Mobility",
+   "bus": "pci",
+   "owner": {
+    "driver": "mach64",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/mach64/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-mach64 6.9.7 DDX, firmware scanout kept, LCD stretch"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 mach64 + drm.git libdrm-2.4.14 mach64 in MMIO pseudo-DMA mode; IRQ/bus-master DMA not admitted (docs/validation/fx-mesamach64.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4742",
+     "label": "3D Rage Pro AGP 2x (GB)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4744",
+     "label": "3D Rage Pro AGP 1x (GD)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4749",
+     "label": "3D Rage Pro (GI)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4750",
+     "label": "3D Rage Pro PCI (GP)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4751",
+     "label": "3D Rage Pro (GQ)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c42",
+     "label": "Rage LT Pro AGP 2x"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c44",
+     "label": "Rage LT Pro AGP 1x"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c49",
+     "label": "Rage LT Pro"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c50",
+     "label": "Rage LT Pro PCI"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c51",
+     "label": "Rage LT Pro"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "474c",
+     "label": "Rage XC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "474d",
+     "label": "Rage XL AGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "474e",
+     "label": "Rage XC AGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "474f",
+     "label": "Rage XC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4752",
+     "label": "Rage XL"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4753",
+     "label": "Rage XC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c4d",
+     "label": "Rage Mobility P/M AGP 2x"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c4e",
+     "label": "Rage Mobility L AGP 2x"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c52",
+     "label": "Rage Mobility P/M"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c53",
+     "label": "Rage Mobility L"
+    }
+   ],
+   "upstream": "M7 mach64/, drm.git ac71f0849928 shared-core/mach64_*, xf86-video-mach64 6.9.7"
+  },
+  {
+   "id": "display.ati.rage128",
+   "class": "display",
+   "name": "ATI Rage 128 / Rage 128 Pro / Rage Mobility 128",
+   "bus": "pci",
+   "owner": {
+    "driver": "rage128",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/rage128/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native donor-based 2D; whole xf86-video-r128 DDX not ported"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 r128 + Linux CCE/verifier/private PCI GART; AGP, IRQ/vblank, raw DMA and flips excluded (docs/validation/fx-mesar128.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c45"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c46"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4d46"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4d4c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5041"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5042"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5043"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5044"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5045"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5046"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5047"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5048"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5049"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "504f"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5050"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5051"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5052"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5053"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5054"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5055"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5056"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5057"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5058"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5245"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5246"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5247"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "524b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "524c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5345"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5346"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5347"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5348"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "534b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "534c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "534d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "534e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5446"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "544c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5452"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5453"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5454"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5455"
+    }
+   ],
+   "upstream": "M7 r128/, Linux v6.1.100 drivers/gpu/drm/r128"
+  },
+  {
+   "id": "display.ati.radeon-r100",
+   "class": "display",
+   "name": "ATI Radeon R100 / RV100 / RV200 (Radeon 7xxx, Mobility M6/M7)",
+   "bus": "pci",
+   "owner": {
+    "driver": "radeon2d",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/radeon2d/driver.c",
+     "symbol": "RADEON_CHIPS",
+     "macro": "X"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 radeon + Linux v4.4 DRI1 CP/PCI-GART port; no IGP GART/PCIe (docs/validation/fx-gap61-gpufam.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c59",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c5a",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5159",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "515a",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c57",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c58",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5157",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5158",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5144",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5145",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5146",
+     "label": "R100/RV100/RV200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5147",
+     "label": "R100/RV100/RV200"
+    }
+   ],
+   "upstream": "M7 radeon/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"
+  },
+  {
+   "id": "display.ati.radeon-r200",
+   "class": "display",
+   "name": "ATI Radeon R200 / RV250 / RV280 (Radeon 8500-9200, Mobility M9)",
+   "bus": "pci",
+   "owner": {
+    "driver": "radeon2d",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/radeon2d/driver.c",
+     "symbol": "RADEON_CHIPS",
+     "macro": "X"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 r200 + the same Linux v4.4 DRI1 module"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4242",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4243",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5148",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "514c",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "514d",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c64",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c65",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c66",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4c67",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4966",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4967",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5c61",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5c63",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5960",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5961",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5962",
+     "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5964",
+     "label": "R200/RV250/RV280"
+    }
+   ],
+   "upstream": "M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"
+  },
+  {
+   "id": "display.ati.radeon-r300",
+   "class": "display",
+   "name": "ATI Radeon R300 / R350 / RV350 / RV380 (Radeon 9500-9800, X300-X600)",
+   "bus": "pci",
+   "owner": {
+    "driver": "radeon2d",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/radeon2d/driver.c",
+     "symbol": "RADEON_CHIPS",
+     "macro": "X"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "needs Mesa 21.3 Gallium r300 + Linux 6.1 radeon KMS/TTM/GEM (lane fx-r300-gallium)"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4144",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4145",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4146",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4147",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e44",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e45",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e46",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e47",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e50",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e51",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e52",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e53",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e54",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e56",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4150",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4151",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4152",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4153",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4154",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4156",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4148",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4149",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "414a",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "414b",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e48",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e49",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e4a",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4e4b",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3e50",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3e54",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3150",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3154",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5b60",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5b62",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5b63",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5b64",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5b65",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5460",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5464",
+     "label": "R300 class"
+    }
+   ],
+   "upstream": "MG21 drivers/r300 (proposed)"
+  },
+  {
+   "id": "display.ati.radeon-r4xx",
+   "class": "display",
+   "name": "ATI Radeon R420 / R423 / R430 (X800 family)",
+   "bus": "pci",
+   "owner": {
+    "driver": "radeon2d",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/radeon2d/driver.c",
+     "symbol": "RADEON_CHIPS",
+     "macro": "X"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native radeon2d engine on selected IDs"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "same Gallium r300 route; post-2004 breadth needs a scope decision"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a49",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4e",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a50",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5548",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5549",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5551",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5552",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5554",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d57",
+     "label": "R4xx"
+    }
+   ],
+   "upstream": "MG21 drivers/r300 (proposed)"
+  },
+  {
+   "id": "display.nvidia.riva128",
+   "class": "display",
+   "name": "NVIDIA/SGS-Thomson RIVA 128 (NV03)",
+   "bus": "pci",
+   "owner": {
+    "driver": "riva128",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/riva128/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "independent native PIO owner derived from X.Org nv"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "R3D_NOT_IMPLEMENTED; no viable Mesa/DRM NV03 pair; source-archaeology lane"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "12d2",
+     "device": "0018",
+     "label": "RIVA 128/128ZX"
+    }
+   ]
+  },
+  {
+   "id": "display.nvidia.nv04",
+   "class": "display",
+   "name": "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0020"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0028"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0029"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "002a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "002c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "002d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00a0"
+    }
+   ],
+   "upstream": "M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"
+  },
+  {
+   "id": "display.nvidia.nv1x-nv2x",
+   "class": "display",
+   "name": "NVIDIA GeForce 256 / 2 / 4 MX / nForce IGP (NV1x), GeForce3 / 4 Ti (NV2x)",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native nv2d engine with generation-specific handoff"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "same nouveau_vieux client and partial v3.3 module; mobile backlight, clocks, BIOS scripts, DOS restore remain"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0100"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0101"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0103"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0110"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0111"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0112"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0113"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0150"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0151"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0152"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0153"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0170"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0171"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0172"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0173"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0174"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0175"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0176"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0177"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0178"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0179"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "017a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "017c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "017d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0181"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0182"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0183"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0185"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0186"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0187"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0188"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "018a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "018b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "018c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "018d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01a0"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01f0"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0200"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0201"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0202"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0203"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0250"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0251"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0253"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0258"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0259"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "025b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0281"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0282"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0286"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0288"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0289"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "028c"
+    }
+   ],
+   "upstream": "M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"
+  },
+  {
+   "id": "display.nvidia.nv3x-nv4x",
+   "class": "display",
+   "name": "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native nv2d engine"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: scope decision"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0040"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0041"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0042"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0043"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0044"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0045"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0046"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0047"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0048"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "004e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c0"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c8"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00c9"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00cc"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00cd"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00ce"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0140"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0141"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0142"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0143"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0144"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0145"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0146"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0147"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0148"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0149"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "014a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "014c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "014d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "014e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "014f"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0160"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0161"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0162"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0163"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0164"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0165"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0166"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0167"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0168"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0169"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0211"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0212"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0215"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0218"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0221"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0222"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0240"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0241"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0242"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0244"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0245"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0247"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0301"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0302"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0308"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0309"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0311"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0312"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0314"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "031a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "031b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "031c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0320"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0321"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0322"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0323"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0324"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0325"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0326"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0327"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0328"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "032a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "032b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "032c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "032d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0330"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0331"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0332"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0333"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0334"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0338"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "033f"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0341"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0342"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0343"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0344"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0347"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0348"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "034c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "034e"
+    }
+   ],
+   "upstream": "MG21 drivers/nouveau/nv30 (proposed)"
+  },
+  {
+   "id": "display.nvidia.pcx-bridged",
+   "class": "display",
+   "name": "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)"
+    },
+    "opengl": {
+     "tier": "undecided",
+     "basis": "architecture is resolved at run time (NV18 PCX 4300 vs NV3x/NV4x); tier follows the probed chip"
+    },
+    "direct3d": {
+     "tier": "undecided",
+     "basis": "follows the probed chip"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f6"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f8"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00f9"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00fa"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00fb"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00fc"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00fd"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00fe"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00ff"
+    }
+   ]
+  },
+  {
+   "id": "display.3dfx.banshee",
+   "class": "display",
+   "name": "3dfx Voodoo Banshee / Velocity",
+   "bus": "pci",
+   "owner": {
+    "driver": "tdfx",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/tdfx/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "the tdfx 3D owner admits Voodoo3/VSA-100 only (tdfx/tdfx3d.c:14-17 'Never add Banshee'); lead decision needed"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0003",
+     "label": "Voodoo Banshee"
+    },
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0004",
+     "label": "Velocity 100/200"
+    }
+   ]
+  },
+  {
+   "id": "display.3dfx.voodoo3",
+   "class": "display",
+   "name": "3dfx Voodoo3",
+   "bus": "pci",
+   "owner": {
+    "driver": "tdfx",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/tdfx/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-tdfx 1.5.0 DDX"
+    },
+    "opengl": {
+     "tier": "implemented",
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0005",
+     "label": "Voodoo3"
+    }
+   ],
+   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"
+  },
+  {
+   "id": "display.3dfx.vsa100",
+   "class": "display",
+   "name": "3dfx Voodoo4 / Voodoo5 (VSA-100)",
+   "bus": "pci",
+   "owner": {
+    "driver": "tdfx",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/tdfx/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "implemented",
+     "basis": "whole xf86-video-tdfx 1.5.0 DDX; slave dies hidden from the display selector"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0007",
+     "label": "Voodoo4 (VSA-100)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0009",
+     "label": "Voodoo5 (VSA-100)"
+    }
+   ],
+   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"
+  },
+  {
+   "id": "display.matrox.g200",
+   "class": "display",
+   "name": "Matrox G200 (PCI/AGP)",
+   "bus": "pci",
+   "owner": {
+    "driver": "matrox",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/matrox/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D; whole xf86-video-mga DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 mga + Linux WARP/DMA/private GART (docs/validation/fx-mesamga.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "102b",
+     "device": "0520",
+     "label": "G200 PCI"
+    },
+    {
+     "bus": "pci",
+     "vendor": "102b",
+     "device": "0521",
+     "label": "G200 AGP"
+    }
+   ],
+   "upstream": "M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga"
+  },
+  {
+   "id": "display.matrox.g400-g550",
+   "class": "display",
+   "name": "Matrox G400 / G450 / G550",
+   "bus": "pci",
+   "owner": {
+    "driver": "matrox",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/matrox/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D; later chips grouped behind G400 behaviour"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "same Mesa/MGA port; revisions, outputs, WARP and memory need board checks"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "102b",
+     "device": "0525",
+     "revision": "00-7f",
+     "label": "G400"
+    },
+    {
+     "bus": "pci",
+     "vendor": "102b",
+     "device": "0525",
+     "revision": "80-ff",
+     "label": "G450"
+    },
+    {
+     "bus": "pci",
+     "vendor": "102b",
+     "device": "2527",
+     "label": "G550"
+    }
+   ],
+   "upstream": "M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga",
+   "notes": "G400 and G450 share 0525; X.Org mga treats revision 0x80 and above as G450."
+  },
+  {
+   "id": "display.intel.i740",
+   "class": "display",
+   "name": "Intel i740",
+   "bus": "pci",
+   "owner": {
+    "driver": "i740",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/i740/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native LP_FIFO 2D, optional cursor"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; source-archaeology lane"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7800",
+     "label": "i740 AGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "00d1",
+     "label": "i740 PCI"
+    }
+   ]
+  },
+  {
+   "id": "display.intel.i810",
+   "class": "display",
+   "name": "Intel i810 / i810-DC100 / i810E / i815",
+   "bus": "pci",
+   "owner": {
+    "driver": "i810",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/i810/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D; whole xf86-video-intel legacy/i810 DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7121",
+     "label": "i810"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7123",
+     "label": "i810-DC100"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7125",
+     "label": "i810E"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1132",
+     "label": "i815"
+    }
+   ],
+   "upstream": "M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"
+  },
+  {
+   "id": "display.intel.gen2",
+   "class": "display",
+   "name": "Intel i830M / i845G / i855GM / i865G",
+   "bus": "pci",
+   "owner": {
+    "driver": "intel2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/intel2d/driver.c",
+     "symbol": "gen2_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "pre-upstream gen2 backend, texturing in software; the mandated Mesa 7.11.2 i915 + Linux i915 stack is absent (lane fx-intel-i915-complete)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "3577",
+     "label": "i830M"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2562",
+     "label": "i845G"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "3582",
+     "label": "i852GM/i855GM"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2572",
+     "label": "i865G"
+    }
+   ]
+  },
+  {
+   "id": "display.intel.i915g",
+   "class": "display",
+   "name": "Intel i915G (gen3)",
+   "bus": "pci",
+   "owner": {
+    "driver": "intel2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/intel2d/driver.c",
+     "symbol": "gen3_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native intel2d 2D"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "gen3_family R3D_NOT_IMPLEMENTED; needs Mesa i915 + Linux i915 (lane fx-intel-i915-complete)"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2582",
+     "label": "i915G"
+    }
+   ]
+  },
+  {
+   "id": "display.sis.300",
+   "class": "display",
+   "name": "SiS 300 / 305 / 540 / 630 / 730",
+   "bus": "pci",
+   "owner": {
+    "driver": "sis300",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/sis/register.c",
+     "symbol": "matches300"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D from SiS/fbdev/X.Org algorithms; whole SiS DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 sis + Linux allocator; AGP/queue/bump/palette not admitted; Ciuki verifier is local work (docs/validation/fx-mesasis.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0300",
+     "label": "SiS 300/305"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "5300",
+     "label": "SiS 540"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "6300",
+     "label": "SiS 630/730"
+    }
+   ],
+   "upstream": "M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis"
+  },
+  {
+   "id": "display.sis.315",
+   "class": "display",
+   "name": "SiS 315 / 330 / 650 / 661 / 740 / 741 / 760 family",
+   "bus": "pci",
+   "owner": {
+    "driver": "sis315",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/sis/register.c",
+     "symbol": "matches315"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D, separate descriptor"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "Mesa sis is not sis315; no complete Mesa/DRM pair; source-archaeology lane"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0310",
+     "label": "SiS 315H"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0315",
+     "label": "SiS 315"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0325",
+     "label": "SiS 315PRO"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "5315",
+     "label": "SiS 550"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "6325",
+     "label": "SiS 650/651/661/740/741/760"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0330",
+     "label": "SiS 330 (Xabre)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "6330",
+     "label": "SiS 661/741/760 (Mirage)"
+    }
+   ]
+  },
+  {
+   "id": "display.via.unichrome",
+   "class": "display",
+   "name": "VIA/S3 UniChrome / UniChrome Pro",
+   "bus": "pci",
+   "owner": {
+    "driver": "unichrome",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/unichrome/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D; no complete OpenChrome DDX"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3122",
+     "label": "UniChrome (CLE266)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "7205",
+     "label": "UniChrome (KM400/KN400)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3108",
+     "label": "UniChrome Pro (K8M800)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3118",
+     "label": "UniChrome Pro (CN400/PM800)"
+    }
+   ],
+   "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"
+  },
+  {
+   "id": "display.cirrus.gd54xx",
+   "class": "display",
+   "name": "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446",
+   "bus": "pci",
+   "owner": {
+    "driver": "cirrus",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/cirrus/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native blitter/cursor on an eligible VBE mode; whole Cirrus DDX absent"
+    },
+    "opengl": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine (lead decision 2026-11-25)"
+    },
+    "direct3d": {
+     "tier": "not-applicable",
+     "basis": "no 3D engine"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00a0",
+     "label": "GD5430/5440"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00a4",
+     "label": "GD5434"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00ac",
+     "label": "GD5436"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "00b8",
+     "label": "GD5446"
+    }
+   ]
+  },
+  {
+   "id": "display.trident.blade",
+   "class": "display",
+   "name": "Trident Blade3D / CyberBlade",
+   "bus": "pci",
+   "owner": {
+    "driver": "trident_blade",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/trident/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D; no complete Trident DDX"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 trident only historical; source-archaeology lane"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "9880",
+     "label": "Blade3D"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8400",
+     "label": "CyberBlade/i7"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8420",
+     "label": "CyberBlade/DSTN/i7"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8500",
+     "label": "CyberBlade/i1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8520",
+     "label": "CyberBlade/i1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8600",
+     "label": "CyberBlade/Ai1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8620",
+     "label": "CyberBlade/i1 (Ai1 DSTN)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "8820",
+     "label": "CyberBlade XPAi1"
+    }
+   ]
+  },
+  {
+   "id": "display.vmware.svga",
+   "class": "display",
+   "name": "VMware SVGA II",
+   "bus": "pci",
+   "owner": {
+    "driver": "vmwaresvga",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/vmwaresvga/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native FIFO 2D; whole VMware DDX absent"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "direct SVGA3D lifecycle and FIFO submission backend, no Gallium svga/vmwgfx; a matching ID does not prove 3D caps (docs/design/f7-family-vmware-svga3d.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "15ad",
+     "device": "0405",
+     "label": "SVGA II"
+    }
+   ]
+  },
+  {
+   "id": "display.neomagic",
+   "class": "display",
+   "name": "NeoMagic MagicGraph 128 / 128V / 128ZV / 128ZV+ / 128XD / 256AV / 256ZX / 256XL+",
+   "bus": "pci",
+   "owner": {
+    "driver": "neomagic",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/neomagic/driver.c",
+     "symbol": "matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native 2D on an eligible VBE mode"
+    },
+    "opengl": {
+     "tier": "undecided",
+     "basis": "2D-only chips; not in the lead's not-applicable list: lead confirmation pending"
+    },
+    "direct3d": {
+     "tier": "undecided",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0001"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0002"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0003"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0004"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0005"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0006"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0016"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0025"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10c8",
+     "device": "0083"
+    }
+   ]
+  },
+  {
+   "id": "display.chips.hiqv",
+   "class": "display",
+   "name": "Chips & Technologies 65550 / 65554 / 65555 (HiQV)",
+   "bus": "pci",
+   "owner": {
+    "driver": "chipshiqv",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/chipshiqv/chipshiqv.c",
+     "symbol": "hiqv_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native HiQV 2D"
+    },
+    "opengl": {
+     "tier": "undecided",
+     "basis": "2D-only chips; lead confirmation pending"
+    },
+    "direct3d": {
+     "tier": "undecided",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "102c",
+     "device": "00e0"
+    },
+    {
+     "bus": "pci",
+     "vendor": "102c",
+     "device": "00e4"
+    },
+    {
+     "bus": "pci",
+     "vendor": "102c",
+     "device": "00e5"
+    }
+   ]
+  },
+  {
+   "id": "display.vesa",
+   "class": "display",
+   "name": "Any VBE 2.0+ adapter (generic framebuffer)",
+   "bus": "pci",
+   "owner": {
+    "driver": "vesa",
+    "source": null
+   },
+   "functions": {
+    "2d": {
+     "tier": "fallback",
+     "basis": "VBE linear framebuffer + shared software renderer (docs/design/hardware-baseline.md)"
+    },
+    "opengl": {
+     "tier": "fallback",
+     "basis": "software rasterizer"
+    },
+    "direct3d": {
+     "tier": "fallback",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "class": "0300",
+     "label": "VGA-compatible display controller"
+    }
+   ]
+  },
+  {
+   "id": "audio.intel.ich-ac97",
+   "class": "audio",
+   "name": "Intel ICH / ICH0 / ICH2 / ICH3 / ICH4 / ICH5 AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "bounded DMA/codec engine, Linux v6.12 sound/pci/intel8x0.c model"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture and restore integrated (docs/validation/f4-31-audio-audit.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2415",
+     "label": "82801AA (ICH)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2425",
+     "label": "82801AB (ICH0)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2445",
+     "label": "82801BA (ICH2)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2485",
+     "label": "82801CA (ICH3)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24c5",
+     "label": "82801DB (ICH4)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24d5",
+     "label": "82801EB (ICH5)"
+    }
+   ]
+  },
+  {
+   "id": "audio.sis.7012",
+   "class": "audio",
+   "name": "SiS 7012 AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "intel8x0-derived engine with SiS layout"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "shared AC'97 capture path"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "7012",
+     "label": "SiS7012"
+    }
+   ]
+  },
+  {
+   "id": "audio.nvidia.nforce",
+   "class": "audio",
+   "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 audio",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "intel8x0-derived IDs with separate route/quirks (docs/validation/f4-audio-second-set.md)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "shared AC'97 capture path"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01b1",
+     "label": "nForce"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "006a",
+     "label": "nForce2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00da",
+     "label": "nForce3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00ea",
+     "label": "nForce3 250"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "008a",
+     "label": "MCP2S/nForce2 400"
+    }
+   ]
+  },
+  {
+   "id": "audio.ali.m5455",
+   "class": "audio",
+   "name": "ALi M5455 AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "intel8x0 ALi layout"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "shared AC'97 capture path"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "5455",
+     "label": "M5455"
+    }
+   ]
+  },
+  {
+   "id": "audio.ac97.codecs",
+   "class": "audio",
+   "name": "AC'97 codecs (AD188x/198x, ALC65x/85x, CMI9738/9, CS4297A/4299, VT1616, STAC97xx, WM97xx)",
+   "bus": "ac97",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "codec",
+     "path": "src/kernel/drivers/ac97_codec.c"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "per-codec quirk tables + generic fallback (ac97_codec.c, Linux v6.12 ac97_patch.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "ac97",
+     "codec": "41445340"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445348"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445360"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445361"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445363"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445370"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445372"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445374"
+    },
+    {
+     "bus": "ac97",
+     "codec": "41445375"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4720"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4721"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4722"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4723"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4760"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4780"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4781"
+    },
+    {
+     "bus": "ac97",
+     "codec": "414c4790"
+    },
+    {
+     "bus": "ac97",
+     "codec": "434d4941"
+    },
+    {
+     "bus": "ac97",
+     "codec": "434d4961"
+    },
+    {
+     "bus": "ac97",
+     "codec": "43525910"
+    },
+    {
+     "bus": "ac97",
+     "codec": "43525930"
+    },
+    {
+     "bus": "ac97",
+     "codec": "49434551"
+    },
+    {
+     "bus": "ac97",
+     "codec": "49434552"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c00"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c03"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c04"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c05"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c09"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c12"
+    },
+    {
+     "bus": "ac97",
+     "codec": "574d4c13"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847600"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847604"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847605"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847608"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847609"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847644"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847650"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847652"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847656"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847658"
+    },
+    {
+     "bus": "ac97",
+     "codec": "83847666"
+    }
+   ],
+   "notes": "Codec IDs are AC'97 registers 7Ch/7Eh, not PCI IDs; the device inventory does not report them yet, so bundles cannot attribute evidence to a codec."
+  },
+  {
+   "id": "audio.creative.sb16",
+   "class": "audio",
+   "name": "Creative Sound Blaster 16 (ISA)",
+   "bus": "legacy",
+   "owner": {
+    "driver": "sb16",
+    "source": null
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "physical ISA DSP/DMA engine; fixed fallback resources must match the board"
+    },
+    "audio_capture": {
+     "tier": "undecided",
+     "basis": "capture path not recorded in the matrix: lead review"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "driver": "sb16",
+     "label": "Sound Blaster 16 (legacy ISA)"
+    }
+   ]
+  },
+  {
+   "id": "audio.ess.maestro",
+   "class": "audio",
+   "name": "ESS Maestro-1 / Maestro-2 / Maestro-2E",
+   "bus": "pci",
+   "owner": {
+    "driver": "maestro",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/maestro.c",
+     "symbol": "maestro_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "codec/APU/WaveCache engine (Linux v6.12 es1968.c)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "recording and resume present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1285",
+     "device": "0100",
+     "label": "Maestro-1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1968",
+     "label": "Maestro-2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1978",
+     "label": "Maestro-2E"
+    }
+   ],
+   "notes": "Maestro3, Solo1 and AudioDrive are other engines (no driver)."
+  },
+  {
+   "id": "audio.ensoniq.es1370",
+   "class": "audio",
+   "name": "Ensoniq AudioPCI ES1370",
+   "bus": "pci",
+   "owner": {
+    "driver": "es137x",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/es137x.c",
+     "symbol": "es137x_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "DAC/AK4531 cyclic DMA (Linux v6.12 ens1370.c)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "ADC path in es137x.c"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1274",
+     "device": "5000",
+     "label": "ES1370"
+    }
+   ]
+  },
+  {
+   "id": "audio.ensoniq.es1371",
+   "class": "audio",
+   "name": "Ensoniq/Creative ES1371 / ES1373 / CT5880",
+   "bus": "pci",
+   "owner": {
+    "driver": "es137x",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/es137x.c",
+     "symbol": "es137x_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "SRC/AC'97 engine (Linux v6.12 ens1371.c)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "ADC path in es137x.c"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1274",
+     "device": "1371",
+     "label": "ES1371/ES1373"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1274",
+     "device": "5880",
+     "label": "CT5880"
+    }
+   ]
+  },
+  {
+   "id": "audio.yamaha.ymfpci",
+   "class": "audio",
+   "name": "Yamaha DS-XG YMF724 / 740 / 744 / 754",
+   "bus": "pci",
+   "owner": {
+    "driver": "ymfpci",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ymfpci.c",
+     "symbol": "ymfpci_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "YMFPCI engine with vendored microcode (third_party/yamaha)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture/restore/release present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "0004",
+     "label": "YMF724"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "000d",
+     "label": "YMF724F"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "000a",
+     "label": "YMF740"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "000c",
+     "label": "YMF740C"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "0010",
+     "label": "YMF744"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1073",
+     "device": "0012",
+     "label": "YMF754"
+    }
+   ]
+  },
+  {
+   "id": "audio.via.82xx",
+   "class": "audio",
+   "name": "VIA VT82C686 / VT8233 / VT8233A / VT8235 / VT8237 AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "via82xx",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/via82xx.c",
+     "symbol": "via82xx_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "VT82C686/VT8233-class engines (Linux v6.12 via82xx.c)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3058",
+     "label": "VT82C686"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3059",
+     "revision": "20-20",
+     "label": "VT8233"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3059",
+     "revision": "30-30",
+     "label": "VT8233C"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3059",
+     "revision": "40-40",
+     "label": "VT8233A"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3059",
+     "revision": "50-50",
+     "label": "VT8235"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3059",
+     "revision": "60-60",
+     "label": "VT8237"
+    }
+   ],
+   "notes": "3059 revisions outside 20/30/40/50/60 (VT8251/VT8233 variants) are refused by via82xx_match."
+  },
+  {
+   "id": "audio.cmedia.cmipci",
+   "class": "audio",
+   "name": "C-Media CMI8338 / CMI8738",
+   "bus": "pci",
+   "owner": {
+    "driver": "cmipci",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/cmipci.c",
+     "symbol": "cmipci_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "PCI DMA + mixer (Linux v6.12 cmipci.c)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "13f6",
+     "device": "0100",
+     "label": "CMI8338A"
+    },
+    {
+     "bus": "pci",
+     "vendor": "13f6",
+     "device": "0101",
+     "label": "CMI8338B"
+    },
+    {
+     "bus": "pci",
+     "vendor": "13f6",
+     "device": "0111",
+     "label": "CMI8738"
+    },
+    {
+     "bus": "pci",
+     "vendor": "13f6",
+     "device": "0112",
+     "label": "CMI8738B"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "0111",
+     "label": "CMI8738 (ALi vendor ID)"
+    }
+   ]
+  },
+  {
+   "id": "audio.crystal.cs46xx",
+   "class": "audio",
+   "name": "Cirrus Logic/Crystal CS4280 / CS4612 / CS4615 (SoundFusion)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/cs46xx/cs46xx.c",
+     "symbol": "snd_cs46xx_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no controller engine; codecs only (lane fx-audio-crystal)"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no controller engine"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "6001",
+     "label": "CS4280/CS4610"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "6003",
+     "label": "CS4612/CS4614/CS4622/CS4624/CS4630"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "6004",
+     "label": "CS4615"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/cs46xx (proposed)"
+  },
+  {
+   "id": "audio.crystal.cs4281",
+   "class": "audio",
+   "name": "Cirrus Logic/Crystal CS4281",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/cs4281.c",
+     "symbol": "snd_cs4281_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no controller engine (lane fx-audio-crystal)"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no controller engine"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1013",
+     "device": "6005",
+     "label": "CS4281"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/cs4281.c (proposed)"
+  },
+  {
+   "id": "audio.creative.emu10k1",
+   "class": "audio",
+   "name": "Creative SB Live! (EMU10K1) / Audigy (EMU10K2)",
+   "bus": "pci",
+   "owner": {
+    "driver": "emu10k1",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1.c",
+     "symbol": "emu10k1_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "EMU10K1/10K2 engine (Linux v6.12 emu10k1/)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0002",
+     "label": "EMU10K1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0004",
+     "label": "EMU10K2 (Audigy)"
+    }
+   ],
+   "notes": "Audigy 2/ZS/LS, Value, CardBus and PCIe boards are other engines; emu10k1.c also refuses EMU10K2 boards by subsystem/revision."
+  },
+  {
+   "id": "audio.trident.4dwave",
+   "class": "audio",
+   "name": "Trident 4DWave DX / NX",
+   "bus": "pci",
+   "owner": {
+    "driver": "trident",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/trident.c",
+     "symbol": "trident_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "Trident DX/NX engine (Linux v6.12 trident/)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "2000",
+     "label": "4DWave DX"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1023",
+     "device": "2001",
+     "label": "4DWave NX"
+    }
+   ]
+  },
+  {
+   "id": "audio.ali.m5451",
+   "class": "audio",
+   "name": "ALi M5451",
+   "bus": "pci",
+   "owner": {
+    "driver": "ali5451",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ali5451.c",
+     "symbol": "ali5451_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "ALi5451 engine (Linux v6.12 ali5451/)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "capture present"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "5451",
+     "label": "M5451"
+    }
+   ]
+  },
+  {
+   "id": "net.intel.e100",
+   "class": "network",
+   "name": "Intel PRO/100 (8255x)",
+   "bus": "pci",
+   "owner": {
+    "driver": "e100",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_e100.c",
+     "symbol": "e100_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native e100 with firmware/rings/MII (Linux v6.12 e100.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1030"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1031"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1032"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1033"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1034"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1038"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1039"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1209"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1229"
+    }
+   ]
+  },
+  {
+   "id": "net.intel.e1000",
+   "class": "network",
+   "name": "Intel PRO/1000 (8254x)",
+   "bus": "pci",
+   "owner": {
+    "driver": "e1000",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_e1000.c",
+     "symbol": "e1_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native e1000 (Linux v6.12 e1000/)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100f"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1015"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1016"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1017"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1026"
+    }
+   ]
+  },
+  {
+   "id": "net.realtek.8139",
+   "class": "network",
+   "name": "Realtek RTL8139 / 8139C / 8139D",
+   "bus": "pci",
+   "owner": {
+    "driver": "rtl8139",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_rtl8139.c",
+     "symbol": "rtl_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native ring driver (Linux v6.12 8139too.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8139",
+     "label": "RTL8139"
+    }
+   ]
+  },
+  {
+   "id": "net.realtek.8169",
+   "class": "network",
+   "name": "Realtek RTL8169 / 8110 (PCI gigabit) and rebadges",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/drivers/net/ethernet/realtek/r8169_main.c",
+     "symbol": "rtl8169_pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "no native path; NDIS candidates not admitted (lane fx-net-rtl8169)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8169",
+     "label": "RTL8169/8110S"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8167",
+     "label": "RTL8169SC/8110SC"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8129",
+     "label": "RTL8129 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1186",
+     "device": "4300",
+     "label": "D-Link DGE-528T"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1186",
+     "device": "4302",
+     "label": "D-Link DGE-530T rev C"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1259",
+     "device": "c107",
+     "label": "Allied Telesyn"
+    },
+    {
+     "bus": "pci",
+     "vendor": "16ec",
+     "device": "0116",
+     "label": "USR997902"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1737",
+     "device": "1032",
+     "subsystem_vendor": "ffff",
+     "subsystem_device": "0024",
+     "label": "Linksys EG1032 v3"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c (proposed)",
+   "notes": "PCIe 8168/8136/8161/8125 parts are after 2004 and outside this row; 1737:1032 matches only subsystem device 0024 (any subsystem vendor; 'ffff' here means any)."
+  },
+  {
+   "id": "net.3com.3c90x",
+   "class": "network",
+   "name": "3Com 3c905B / 3c905C / 3c920",
+   "bus": "pci",
+   "owner": {
+    "driver": "3c90x",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_3c90x.c",
+     "symbol": "xl_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native 3c90x (Linux v6.12 3c59x.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9050",
+     "label": "3c905 (Boomerang)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9055",
+     "label": "3c905B"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9200",
+     "label": "3c905C"
+    }
+   ]
+  },
+  {
+   "id": "net.dec.tulip",
+   "class": "network",
+   "name": "DEC 21140 / 21143 (Tulip)",
+   "bus": "pci",
+   "owner": {
+    "driver": "tulip",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_tulip.c",
+     "symbol": "tu_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native tulip, exact matches only (Linux v6.12 tulip/)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1011",
+     "device": "0009",
+     "label": "21140"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1011",
+     "device": "0019",
+     "label": "21142/21143"
+    }
+   ]
+  },
+  {
+   "id": "net.ne2000.pci",
+   "class": "network",
+   "name": "NE2000-compatible PCI (Realtek RTL8029)",
+   "bus": "pci",
+   "owner": {
+    "driver": "ne2000",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_ne2000.c",
+     "symbol": "ne_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native NE2000 PCI path (Linux v6.12 ne2k-pci.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8029",
+     "label": "RTL8029(AS)"
+    }
+   ]
+  },
+  {
+   "id": "net.via.rhine",
+   "class": "network",
+   "name": "VIA Rhine / Rhine II / Rhine III",
+   "bus": "pci",
+   "owner": {
+    "driver": "rhine",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_rhine.c",
+     "symbol": "rh_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native Rhine (Linux v6.12 via-rhine.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3043",
+     "label": "VT86C100A Rhine"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3065",
+     "label": "VT6102 Rhine II"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "3106",
+     "label": "VT6105 Rhine III"
+    }
+   ]
+  },
+  {
+   "id": "net.sis.900",
+   "class": "network",
+   "name": "SiS 900 / 7016",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/drivers/net/ethernet/sis/sis900.c",
+     "symbol": "sis900_pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "no native driver (lane fx-net-sis900)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "0900",
+     "label": "SiS900"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "7016",
+     "label": "SiS7016"
+    }
+   ],
+   "upstream": "Linux v6.12 sis900.c (proposed)"
+  },
+  {
+   "id": "net.nvidia.forcedeth",
+   "class": "network",
+   "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/drivers/net/ethernet/nvidia/forcedeth.c",
+     "symbol": "pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "no native driver (lane fx-net-forcedeth)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01c3",
+     "label": "nForce"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0066",
+     "label": "nForce2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00d6",
+     "label": "nForce2 (MCP2A)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0086",
+     "label": "nForce3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "008c",
+     "label": "nForce3 (MCP2S)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00e6",
+     "label": "nForce3 250"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00df",
+     "label": "nForce3 250"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0056",
+     "label": "CK804"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0057",
+     "label": "CK804"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0037",
+     "label": "MCP04"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0038",
+     "label": "MCP04"
+    }
+   ],
+   "upstream": "Linux v6.12 forcedeth.c (proposed)",
+   "notes": "MCP51 (0268) and later are after 2004 and outside this row."
+  },
+  {
+   "id": "net.amd.pcnet",
+   "class": "network",
+   "name": "AMD PCnet-PCI / PCnet-FAST (79C97x)",
+   "bus": "pci",
+   "owner": {
+    "driver": "pcnet",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/net_pcnet.c",
+     "symbol": "pc_match"
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "implemented",
+     "basis": "native PCnet (Linux v6.12 pcnet32.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "2000",
+     "label": "79C970/79C97x"
+    }
+   ]
+  },
+  {
+   "id": "storage.intel.piix",
+   "class": "storage",
+   "name": "Intel PIIX / PIIX3 / PIIX4 / ICH0-ICH6 IDE",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (chipset: piix)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_piix.c",
+     "symbol": "ata_piix_detect"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "PIO, bus-master DMA and chipset timings; PIIX3 no UDMA, 450NX erratum refused (ata_piix.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2411"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2421"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "244a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "244b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "245b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "248a"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "248b"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24c1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24ca"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24cb"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "24db"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "25a2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "266f"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "269e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27df"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2850"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7010"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7111"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7199"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7601"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "84ca"
+    }
+   ],
+   "notes": "UDMA ceiling per ID: see ata_piix_detect; 7010 (PIIX3) runs multiword DMA/PIO only."
+  },
+  {
+   "id": "storage.via",
+   "class": "storage",
+   "name": "VIA VT82C586 / 596 / 686 / 8231 / 8233 / 8235 / 8237 IDE",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (chipset: via)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_via.c",
+     "symbol": "ata_via_detect"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "bridge-keyed timings and UDMA ceilings (ata_via.c, Linux v6.12 pata_via.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "0571",
+     "label": "VT82C586/686/823x IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1106",
+     "device": "1571",
+     "label": "VT82C416/VT8235 IDE"
+    }
+   ]
+  },
+  {
+   "id": "storage.sis",
+   "class": "storage",
+   "name": "SiS 5513 IDE (5513 through 965 bridges)",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (chipset: sis)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_sis.c",
+     "symbol": "ata_sis_detect"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "bridge-keyed timings (ata_sis.c, Linux v6.12 pata_sis.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "5513",
+     "label": "SiS5513 IDE"
+    }
+   ]
+  },
+  {
+   "id": "storage.ali",
+   "class": "storage",
+   "name": "ALi M5229 IDE",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (chipset: ali)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_ali.c",
+     "symbol": "ata_ali_detect"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "timing/cable handling (ata_ali.c, Linux v6.12 pata_ali.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b9",
+     "device": "5229",
+     "label": "M5229"
+    }
+   ]
+  },
+  {
+   "id": "storage.nvidia.nforce",
+   "class": "storage",
+   "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 IDE",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (chipset: nv)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_nv.c",
+     "symbol": "ata_nv_detect"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "NVIDIA-only pata_amd adaptation, UDMA limits (ata_nv.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01bc",
+     "label": "nForce IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0065",
+     "label": "nForce2 IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0085",
+     "label": "nForce2-S IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00d5",
+     "label": "nForce3 IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "00e5",
+     "label": "nForce3-S IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0053",
+     "label": "CK804 IDE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0035",
+     "label": "MCP04 IDE"
+    }
+   ]
+  },
+  {
+   "id": "storage.amd",
+   "class": "storage",
+   "name": "AMD 755 / 756 / 766 / 768 / 8111 IDE",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (generic)",
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/drivers/ata/pata_amd.c",
+     "symbol": "amd",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "fallback",
+     "basis": "generic compatible IDE PIO only; no AMD timing adapter (lane fx-ata-amd)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7401",
+     "label": "AMD-755 (Cobra)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7409",
+     "label": "AMD-756 (Viper)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7411",
+     "label": "AMD-766"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7441",
+     "label": "AMD-768"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7469",
+     "label": "AMD-8111"
+    }
+   ],
+   "upstream": "Linux v6.12 pata_amd.c (proposed)"
+  },
+  {
+   "id": "storage.promise",
+   "class": "storage",
+   "name": "Promise Ultra33/66/100/133 and Ultra TX2/TX4 PATA",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (add-in: promise)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_addin.c",
+     "symbol": "ata_addin_match+pdc_new_id"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "old/new Promise PATA resources and timings; RAID personality not inferred (ata_addin.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "4d33",
+     "label": "Ultra33 (PDC20246)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "4d38",
+     "label": "Ultra66 (PDC20262)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "0d30",
+     "label": "Ultra100 (PDC20265)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "4d30",
+     "label": "Ultra100 (PDC20267)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "4d68",
+     "label": "Ultra100 TX2 (PDC20268)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "4d69",
+     "label": "Ultra133 TX2 (PDC20269)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "6269",
+     "label": "Ultra133 TX2 (PDC20271)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "1275",
+     "label": "PDC20275"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "5275",
+     "label": "PDC20276"
+    },
+    {
+     "bus": "pci",
+     "vendor": "105a",
+     "device": "7275",
+     "label": "PDC20277"
+    }
+   ]
+  },
+  {
+   "id": "storage.highpoint",
+   "class": "storage",
+   "name": "HighPoint HPT36x / HPT37x",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata (add-in: highpoint)",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ata_addin.c",
+     "symbol": "ata_addin_match+pdc_new_id"
+    }
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "implemented",
+     "basis": "HPT36x/37x timings and PLL rules by revision (ata_addin.c, ata_highpoint.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0004",
+     "revision": "00-02",
+     "label": "HPT366/368"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0004",
+     "revision": "03-04",
+     "label": "HPT370"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0004",
+     "revision": "05-05",
+     "label": "HPT370A"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0004",
+     "revision": "06-06",
+     "label": "HPT372N"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0005",
+     "label": "HPT372A/372N"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0008",
+     "label": "HPT374"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1103",
+     "device": "0009",
+     "label": "HPT372N"
+    }
+   ],
+   "notes": "0004 above revision 6 is refused (-EOPNOTSUPP, ata_addin.c:61); revisions per ata_addin.c:111-113."
+  },
+  {
+   "id": "storage.ata.generic",
+   "class": "storage",
+   "name": "Any compatibility-mode IDE controller (PIO)",
+   "bus": "pci",
+   "owner": {
+    "driver": "ata-pio",
+    "source": null
+   },
+   "functions": {
+    "ata_modes": {
+     "tier": "fallback",
+     "basis": "legacy 1F0h/170h task files, PIO only (docs/design/hardware-baseline.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "class": "0101",
+     "label": "IDE controller"
+    }
+   ]
+  },
+  {
+   "id": "optical.atapi",
+   "class": "storage",
+   "name": "ATAPI CD-ROM / CD-RW / DVD-ROM drives",
+   "bus": "legacy",
+   "owner": {
+    "driver": "optical",
+    "source": null
+   },
+   "functions": {
+    "optical": {
+     "tier": "implemented",
+     "basis": "ATAPI transport, ISO9660/Joliet, tray/media; no UDF/CSS (src/kernel/drivers/optical*.c)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "kind": "cdrom",
+     "label": "ATAPI optical drive"
+    }
+   ]
+  },
+  {
+   "id": "usb.uhci",
+   "class": "usb",
+   "name": "USB UHCI host controllers (Intel PIIX/ICH, VIA)",
+   "bus": "pci",
+   "owner": {
+    "driver": "uhci",
+    "source": null
+   },
+   "functions": {
+    "usb": {
+     "tier": "implemented",
+     "basis": "enumeration/transfers/IRQ/BIOS handoff/suspend (UHCI 1.1, Linux v6.12 uhci-hcd)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "class": "0c0300",
+     "label": "UHCI"
+    }
+   ]
+  },
+  {
+   "id": "usb.ohci",
+   "class": "usb",
+   "name": "USB OHCI host controllers (SiS, ALi, nVidia, NEC, OPTi)",
+   "bus": "pci",
+   "owner": {
+    "driver": "ohci",
+    "source": null
+   },
+   "functions": {
+    "usb": {
+     "tier": "implemented",
+     "basis": "HCD/completion and suspend/resume (OHCI 1.0a)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "class": "0c0310",
+     "label": "OHCI"
+    }
+   ]
+  },
+  {
+   "id": "usb.ehci",
+   "class": "usb",
+   "name": "USB 2.0 EHCI host controllers",
+   "bus": "pci",
+   "owner": {
+    "driver": "ehci",
+    "source": null
+   },
+   "functions": {
+    "usb": {
+     "tier": "implemented",
+     "basis": "high-speed transfers, TT/companion routing, suspend (EHCI 1.0)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "class": "0c0320",
+     "label": "EHCI"
+    }
+   ]
+  },
+  {
+   "id": "usb.hid",
+   "class": "usb",
+   "name": "USB HID keyboards, mice and game controllers",
+   "bus": "usb",
+   "owner": {
+    "driver": "usbhid",
+    "source": null
+   },
+   "functions": {
+    "input": {
+     "tier": "implemented",
+     "basis": "Linux v6.12 hid-core/hid-input/hid-generic port (docs/validation/fx-usbhid.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "usb",
+     "class": "03",
+     "label": "HID interface"
+    }
+   ]
+  },
+  {
+   "id": "usb.storage",
+   "class": "usb",
+   "name": "USB mass storage (bulk-only, SCSI transparent)",
+   "bus": "usb",
+   "owner": {
+    "driver": "usb-storage",
+    "source": null
+   },
+   "functions": {
+    "usb": {
+     "tier": "implemented",
+     "basis": "BOT/SCSI with Linux v6.12 unusual_devs quirks; no UAS"
+    }
+   },
+   "ids": [
+    {
+     "bus": "usb",
+     "class": "08",
+     "label": "Mass storage interface"
+    }
+   ]
+  },
+  {
+   "id": "input.ps2",
+   "class": "input",
+   "name": "PS/2 keyboard and mouse (i8042)",
+   "bus": "legacy",
+   "owner": {
+    "driver": "i8042",
+    "source": null
+   },
+   "functions": {
+    "input": {
+     "tier": "implemented",
+     "basis": "native i8042 with wheel/touchpad; firmware-first E500 rule"
+    }
+   },
+   "ids": [
+    {
+     "bus": "legacy",
+     "driver": "i8042",
+     "label": "native i8042"
+    },
+    {
+     "bus": "legacy",
+     "driver": "firmware-input",
+     "label": "firmware-owned input (E500 rule)"
+    }
+   ]
+  },
+  {
+   "id": "input.serial-mouse",
+   "class": "input",
+   "name": "Serial mice (Microsoft / Logitech / Mouse Systems / wheel)",
+   "bus": "legacy",
+   "owner": {
+    "driver": "serial",
+    "source": null
+   },
+   "functions": {
+    "input": {
+     "tier": "implemented",
+     "basis": "native COM ownership/probe and decoders (serial_protocol.c)"
+    }
+   },
+   "ids": [],
+   "notes": "The device inventory has no serial-mouse record; evidence can only come from host/QEMU/board records."
+  },
+  {
+   "id": "power.apm",
+   "class": "power",
+   "name": "APM 1.2 BIOS",
+   "bus": "platform",
+   "owner": {
+    "driver": "apm",
+    "source": null
+   },
+   "functions": {
+    "power": {
+     "tier": "partial",
+     "basis": "BIOS provider with fail-safe refusal; post-fix success not established (docs/validation/fx-apm2.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "platform",
+     "provider": "apm",
+     "label": "APM BIOS"
+    }
+   ]
+  },
+  {
+   "id": "power.acpi",
+   "class": "power",
+   "name": "ACPI (ACPICA 20260930)",
+   "bus": "platform",
+   "owner": {
+    "driver": "acpi",
+    "source": null
+   },
+   "functions": {
+    "power": {
+     "tier": "partial",
+     "basis": "ACPICA inventory/AML/EC/S5/S1/S3; sleep/resume not proven universally (docs/design/power-policy.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "platform",
+     "provider": "acpi",
+     "label": "ACPI firmware"
+    }
+   ]
+  }
+ ],
+ "evidence": [],
+ "unknown_devices": []
+}

@@ -17,6 +17,12 @@
 **
 ** COPYRIGHT 3DFX INTERACTIVE, INC. 1999, ALL RIGHTS RESERVE
 **
+** MODIFIED by CiukiOS on 2026-11-25 (3dfx GLIDE General Public License
+** section 3.2(d)): _grSstDetectResources also tries hwcInit(0x121a, 0x7),
+** a VSA-100 identity IS_NAPALM covers (fxhal.h SST_DEVICE_ID_L_AP..H_AP)
+** that the detection list did not probe. No other change.
+** See docs/validation/fx-mesatdfx.md.
+**
 ** $Log:
 **  44   3dfx      1.34.1.2.1.511/08/00 Drew McMinn     Create initialise read and
 **       use useAppGamma flag, to allow us to disable applications changing gamma
@@ -1066,6 +1072,7 @@ _grSstDetectResources(void)
     //FxU32 chipCount = 1; /* unused */
 
     if ((hInfo = hwcInit(0x121a, 0x9)) == NULL)
+    if ((hInfo = hwcInit(0x121a, 0x7)) == NULL)
     if ((hInfo = hwcInit(0x121a, 0x5)) == NULL) /* Voodoo3 */
     if ((hInfo = hwcInit(0x121a, 0x3)) == NULL)
       goto __errExit; 

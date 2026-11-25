@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 round 1: platform services of the Linux v6.1.100 radeon KMS port
- * (the functions include/ciuki_radeon_kms_linux.h declares), forwarded to
- * the bound struct radeon_kms_platform. Glue only: no radeon logic. The
- * device identity comes from the upstream drm_pciids.h table itself. */
+ * fx-r300 rounds 1-2: platform services of the Linux v6.1.100 radeon KMS
+ * port (the functions include/ciuki_radeon_kms_linux.h declares), forwarded
+ * to the bound struct radeon_kms_platform. Glue only: no radeon logic. The
+ * device identity comes from the upstream drm_pciids.h table itself. Round
+ * 2: the VRAM aperture mapping, the expansion ROM, the interrupt line of
+ * decision D5, wait-queue wake-ups that run their entries, the D3 revoke
+ * and the D7 quarantine hooks. */
 #include "include/ciuki_radeon_kms_linux.h"
 #include "radeon_family.h"
 #include <drm/drm_pciids.h>
@@ -19,7 +22,7 @@ struct workqueue_struct *system_power_efficient_wq = &queue;
 /* ---- binding -------------------------------------------------------------- */
 #define WORK_SLOTS 16
 static struct { struct work_struct *work; u64 due_us; } pending[WORK_SLOTS];
-static struct { irq_handler_t handler; void *dev; unsigned int irq; bool running; } line;
+static struct { irq_handler_t handler; void *dev; unsigned int irq; bool running, claimed; } line;
 
 int radeon_kms_bind(const struct radeon_kms_platform *p)
 {
@@ -120,6 +123,12 @@ int dma_set_coherent_mask(struct device *d, u64 mask) { return dma_set_mask_and_
 /* ---- registers (the lent BAR) and other kernel I/O mappings --------------- */
 void __iomem *ciuki_radeon_kms_ioremap(resource_size_t base, unsigned long size)
 {
+    /* The VRAM aperture (BAR0): the owner's CPU mapping of it, any range
+     * inside (TTM kmaps and copies, the PCIE GART table, the BIOS probe). */
+    if (bound && platform.aperture_window && base >= platform.aperture_base &&
+        base - platform.aperture_base < platform.aperture_bytes &&
+        size <= platform.aperture_bytes - (base - platform.aperture_base))
+        return (void __iomem *)((u8 *)platform.aperture_window + (base - platform.aperture_base));
     if (!bound || !base || base != platform.register_base || size > platform.register_bytes) {
         ciuki_radeon_kms_log(0, "radeon-kms: ioremap of %llx+%lx refused (only the owner's register BAR)\n",
                              (unsigned long long)base, size);
@@ -185,6 +194,23 @@ void ciuki_radeon_kms_writeb(u8 value, volatile void *addr)
     if (!platform.write8) { fault("write8_unavailable", __FILE__, __LINE__); return; }
     counters.writes++;
     platform.write8(platform.ctx, reg, value);
+}
+
+/* Register access for the glue itself (device.c's BIOS scratch save and
+ * restore), through the owner's accessors like every other access. */
+u32 ciuki_radeon_kms_reg_read(u32 reg);
+u32 ciuki_radeon_kms_reg_read(u32 reg)
+{
+    if (!bound || reg > platform.register_bytes - 4) return 0xffffffffu;
+    counters.reads++;
+    return platform.read(platform.ctx, reg);
+}
+void ciuki_radeon_kms_reg_write(u32 reg, u32 value);
+void ciuki_radeon_kms_reg_write(u32 reg, u32 value)
+{
+    if (!bound || reg > platform.register_bytes - 4) return;
+    counters.writes++;
+    platform.write(platform.ctx, reg, value);
 }
 
 /* ---- time, waits ---------------------------------------------------------- */
@@ -257,7 +283,7 @@ int pci_write_config_byte(const struct pci_dev *p, int where, u8 v) { (void)p; u
 int pci_write_config_word(const struct pci_dev *p, int where, u16 v) { (void)p; u32 x = v; return config(1, where, 2, &x); }
 int pci_write_config_dword(const struct pci_dev *p, int where, u32 v) { (void)p; return config(1, where, 4, &v); }
 
-/* drivers/pci/pci.c __pci_set_master: the command register's master bit. */
+/* drivers/pci/pci.c __pci_set_master: bit 2 (bus master) of config word 0x04. */
 static void set_master(struct pci_dev *p, bool on)
 {
     u16 cmd;
@@ -304,7 +330,26 @@ void pci_iounmap(struct pci_dev *p, void __iomem *a) { (void)p; (void)a; }
 int pci_enable_msi(struct pci_dev *p) { (void)p; return -EINVAL; /* R300/R4xx have no MSI capability in use */ }
 void pci_disable_msi(struct pci_dev *p) { (void)p; }
 
-/* ---- interrupt: polled delivery of the one handler (decision D5) ---------- */
+/* ---- interrupt (decision D5) ----------------------------------------------
+ * The PCI line through the shared IRQ service when the platform offers a
+ * claim: its contract (gpu-platform-complete.md 4.7, threaded delivery) is
+ * that the handler runs serialized with every other entry into the module
+ * (the service masks the level-triggered line until the handler acked the
+ * device, as Linux's IRQF_ONESHOT threaded handlers), so the module stays
+ * single-threaded. Without a claim, or when it fails, the handler is
+ * delivered by the owner's poll and every wait tick (polled mode). */
+static int line_entry(void *arg)
+{
+    irqreturn_t r;
+    (void)arg;
+    if (!line.handler || line.running) return 0;
+    line.running = true;
+    counters.irq_lines++;
+    r = line.handler((int)line.irq, line.dev);
+    line.running = false;
+    return r == IRQ_HANDLED;
+}
+
 int request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev)
 {
     (void)flags; (void)name;
@@ -312,13 +357,36 @@ int request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, co
     line.handler = handler;
     line.dev = dev;
     line.irq = irq;
-    ciuki_radeon_kms_log(2, "radeon-kms: interrupt handler for line %u delivered by the owner's poll\n", irq);
+    line.claimed = false;
+    if (irq && platform.irq_claim) {
+        int r = platform.irq_claim(platform.ctx, irq, line_entry, NULL);
+        line.claimed = r == 0;
+        if (r) ciuki_radeon_kms_log(1, "radeon-kms: claim of line %u failed (%d), polled delivery\n", irq, r);
+    }
+    if (!line.claimed)
+        ciuki_radeon_kms_log(2, "radeon-kms: interrupt handler for line %u delivered by the owner's poll\n", irq);
     return 0;
 }
 
 void free_irq(unsigned int irq, void *dev)
 {
-    if (line.handler && line.irq == irq && line.dev == dev) memset(&line, 0, sizeof(line));
+    if (!line.handler || line.irq != irq || line.dev != dev) return;
+    if (line.claimed && platform.irq_release) platform.irq_release(platform.ctx, irq);
+    memset(&line, 0, sizeof(line));
+}
+
+bool ciuki_radeon_kms_irq_claimed(void);
+bool ciuki_radeon_kms_irq_claimed(void) { return line.claimed; }
+
+/* include/linux/wait.h __wake_up_common for every entry (nr_exclusive 0):
+ * each entry's function runs (radeon_fence_check_signaled removes its
+ * own entry), so fences enabled for signalling are signalled. */
+void ciuki_radeon_kms_wake_up(struct wait_queue_head *q)
+{
+    struct wait_queue_entry *curr, *next;
+    q->wakes++;
+    list_for_each_entry_safe(curr, next, &q->head, entry)
+        if (curr->func(curr, TASK_NORMAL, 0, NULL) < 0) break;
 }
 
 /* ---- work items (run by the owner's poll, never concurrently) ------------- */
@@ -374,7 +442,7 @@ void flush_work(struct work_struct *w)
 void radeon_kms_poll(void)
 {
     if (!bound) return;
-    if (line.handler && !line.running) {
+    if (line.handler && !line.claimed && !line.running) {
         line.running = true;
         counters.irq_polls++;
         (void)line.handler((int)line.irq, line.dev);
@@ -384,6 +452,44 @@ void radeon_kms_poll(void)
     for (int i = 0; i < WORK_SLOTS; i++)
         if (pending[i].work && pending[i].due_us <= now) run(i);
 }
+
+/* ---- the expansion ROM (pci_map_rom) ------------------------------------------ */
+void __iomem *pci_map_rom(struct pci_dev *pdev, size_t *size)
+{
+    const unsigned char *data = NULL;
+    size_t bytes = 0;
+    (void)pdev;
+    *size = 0;
+    if (!bound || !platform.rom || platform.rom(platform.ctx, &data, &bytes) || !data) return NULL;
+    *size = bytes;
+    return (void __iomem *)(uintptr_t)data;
+}
+
+void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom)
+{
+    (void)pdev;
+    if (bound && rom && platform.rom_release) platform.rom_release(platform.ctx, (const unsigned char *)(uintptr_t)rom, 0);
+}
+
+/* No platform ROM copy exists (pdev->rom is 0); memremap is never reached. */
+void *memremap(resource_size_t offset, size_t size, unsigned long flags) { (void)offset; (void)size; (void)flags; return NULL; }
+void memunmap(void *addr) { (void)addr; }
+
+/* ---- round 2 hooks: VRAM heap, D3 revoke, D7 quarantine -------------------------- */
+void ciuki_radeon_kms_platform_heap(u64 *first, u64 *end);
+void ciuki_radeon_kms_platform_heap(u64 *first, u64 *end)
+{
+    *first = bound ? platform.vram_heap_first : 0;
+    *end = bound ? platform.vram_heap_end : 0;
+}
+
+void ciuki_radeon_kms_unmap_client(void *client, u64 offset, unsigned int pages)
+{
+    if (bound && platform.unmap_client) platform.unmap_client(platform.ctx, client, offset, pages);
+}
+
+void ciuki_radeon_kms_quarantine(const char *why);
+void ciuki_radeon_kms_quarantine(const char *why) { fault(why, __FILE__, __LINE__); }
 
 /* ---- lib/list_sort.c semantics: a stable sort (insertion; CS lists are
  * bounded by RADEON_CS_MAX_RELOCS... in practice tens of buffers). -------- */

@@ -40,6 +40,10 @@ static int exchange(const unsigned char *query,size_t size,const struct sockaddr
             if(length!=sizeof(from) || from.sin_family!=AF_INET || from.sin_port!=server->sin_port ||
                 (!broadcast && from.sin_addr.s_addr!=server->sin_addr.s_addr))continue;
             if(cu_name_answer(response,(size_t)bytes,query,size,address,hostname,cap)) { error=0;goto done; }
+            /* fx-resolvqual: a negative answer from the server asked ends
+             * its attempts; a Name Error (RCODE 3) is ENOENT. */
+            unsigned rcode=broadcast ? 0 : cu_name_negative(response,(size_t)bytes,query,size);
+            if(rcode) { error=rcode==3 ? ENOENT : EHOSTUNREACH;goto done; }
         }
     }
 done:
@@ -179,7 +183,8 @@ int ciuki_reverse4(uint32_t address,char *hostname,size_t cap)
         for(unsigned d=0;d<3;d++)if(c.dns[d]) {
             struct sockaddr_in server={.sin_family=AF_INET,.sin_port=htons(53),.sin_addr={.s_addr=c.dns[d]}};
             if(!exchange(query,size,&server,0,NULL,hostname,cap))return 0;
-            if(errno==EINTR)return -1;
+            /* A Name Error ends the lookup: no other DNS server is asked. */
+            if(errno==EINTR || errno==ENOENT)return -1;
         }
     }
     errno=EHOSTUNREACH;return -1;

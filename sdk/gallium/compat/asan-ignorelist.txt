@@ -1,0 +1,11 @@
+# fx-r300 (2026-11-25): AddressSanitizer exemption for one upstream Mesa
+# 21.3.9 over-read, host sanitizer tier only (sdk/gallium/build.py
+# UNIT_SANITIZE). st_translate_program (src/mesa/state_tracker/
+# st_glsl_to_tgsi.cpp:6704) copies sizeof(its inputMapping) =
+# VARYING_SLOT_TESS_MAX (96) bytes from the caller's attrToIndex, but the
+# fragment-program caller passes a VARYING_SLOT_MAX (64) byte array
+# (src/mesa/state_tracker/st_program.c:1058). The 32 extra bytes are never
+# used for a fragment program (its inputs are varying slots below 64).
+# Reached only by drivers whose preferred IR is TGSI (r300), not by softpipe.
+[address]
+fun:st_translate_program

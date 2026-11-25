@@ -171,6 +171,6 @@
     "vce_v2_0.c"
   ],
   "excluded_reason": "R500/R600+/IGP/DCE3+ ASICs, UVD/VCE/DMA/SMC/DPM blocks, VM, userptr, ATPX and ACPI handlers: not in the frozen PCI ID list (docs/design/f7-family-radeon-r300.md section 2); radeon_asic.c's tables for those ASICs are bound to one excluded-family trap at link time and radeon_asic_init is reached only for admitted IDs",
-  "changes": "none: PATCHES.md lists every change; round 1 changes no upstream byte",
+  "changes": "none: PATCHES.md lists every change; rounds 1 and 2 change no upstream byte",
   "license": "GPL-2.0 WITH Linux-syscall-note headers / MIT (per-file SPDX, see LICENSES)"
 }

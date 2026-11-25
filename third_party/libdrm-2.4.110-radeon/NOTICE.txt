@@ -1,3 +1,11 @@
 libdrm 2.4.110 radeon/radeon_surface.[ch] (Copyright 2011 Red Hat; Jerome
 Glisse, MIT), include/drm/radeon_drm.h (MIT, as its header states) and
 libdrm_macros.h (MIT). Each file keeps its own notice.
+
+fx-r300 round 2 additions, byte-exact from the same archive:
+include/drm/drm.h and xf86drm.h (Copyright 1999-2000 Precision Insight, Inc.;
+2000 VA Linux Systems, Inc.; MIT-style permission notice in each file),
+include/drm/drm_mode.h (Copyright (c) 2007 Dave Airlie, 2007 Jakob Bornecrantz,
+2008 Red Hat Inc., 2007-2008 Tungsten Graphics, Inc., 2007-2008 Intel Corporation; MIT-style notice in the
+file), radeon/r600_pci_ids.h (a list of PCI IDs without a notice; covered by the
+MIT terms of libdrm's radeon directory).

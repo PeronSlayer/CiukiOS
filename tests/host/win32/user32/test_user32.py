@@ -148,6 +148,8 @@ class User32Tests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
+        self.assertIn('PASS fx-cxstackrec clipboard: terminated RPC',output)
+        self.assertIn('PASS fx-cxstackrec frame clip: terminated painter',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
         # fx-turncost: the empty peek's scans cut, and its per-process record (2 s windows).

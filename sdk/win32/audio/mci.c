@@ -37,11 +37,11 @@ static void free_device(struct mci_device *d) {
   wa_free(d);
 }
 static uint64_t next_generation;
-/* Waiters own their result on the calling thread's stack. Completion
- * survives auto-close and an immediate reuse of the numerical device ID. */
+/* Wait results outlive a stopped caller's stack. Completion survives
+ * auto-close and immediate reuse of the numerical device ID. */
 struct wait_result {
   struct wait_result *next;
-  uint32_t id, serial, error;
+  uint32_t id, serial, error, tid;
   uint64_t generation;
 };
 static struct wait_result *waiters;
@@ -77,6 +77,23 @@ void mci_lock(void) {
   EnterCriticalSection(&mci_guard);
 }
 void mci_unlock(void) { LeaveCriticalSection(&mci_guard); }
+/* kernel32 calls this outside the loader lock, after a foreign victim has
+ * stopped, or on the exiting thread before its DLL detach notifications. */
+void W32API CiukiMciThreadCleanup(DWORD tid) {
+  if (__atomic_load_n(&mci_initialized, __ATOMIC_ACQUIRE) != 2) return;
+  /* A victim stopped inside the guard abandoned it (TerminateThread remarks:
+   * its critical section is not released). Nothing can traverse the list
+   * again, so do not block the terminating thread on it. */
+  if (__atomic_load_n(&mci_guard.OwningThread, __ATOMIC_ACQUIRE) == tid) return;
+  mci_lock();
+  struct wait_result **at = &waiters;
+  while (*at) {
+    struct wait_result *w = *at;
+    if (w->tid == tid) { *at = w->next; wa_free(w); }
+    else at = &w->next;
+  }
+  mci_unlock();
+}
 
 int mci_strieq(const char *a, const char *b) {
   for (;; a++, b++) {
@@ -664,8 +681,11 @@ uint32_t mci_execute(uint32_t id, uint32_t msg, uint32_t flags, void *parms,
        * interrupting the command (Platform SDK "The Wait Flag"). */
       uint32_t waiting = d->busy_serial;
       uint64_t generation = d->generation;
-      struct wait_result result = {waiters, id, waiting, 0, generation};
-      waiters = &result;
+      struct wait_result *result = wa_alloc(sizeof(*result));
+      if (!result) { mci_unlock(); return MCIERR_OUT_OF_MEMORY; }
+      *result = (struct wait_result){.next = waiters, .id = id, .serial = waiting,
+                                    .generation = generation, .tid = GetCurrentThreadId()};
+      waiters = result;
       while ((d = find_id(id)) && d->generation == generation &&
              d->busy && d->busy_serial == waiting) {
         int32_t break_key = d->break_key;
@@ -683,10 +703,11 @@ uint32_t mci_execute(uint32_t id, uint32_t msg, uint32_t flags, void *parms,
         if (broken)
           break;
       }
-      error = result.error;
+      error = result->error;
       struct wait_result **link = &waiters;
-      while (*link != &result) link = &(*link)->next;
-      *link = result.next;
+      while (*link && *link != result) link = &(*link)->next;
+      if (*link) *link = result->next;
+      wa_free(result);
     }
   }
   mci_unlock();

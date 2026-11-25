@@ -12155,6 +12155,12 @@ token, before the RESULT (0) of an accepted DESK_V3_WARP: the window at the
 pointer's new position, found in the turn that applies the warp. USER
 queues the warp's WM_MOUSEMOVE for that window, as Wine's set_cursor
 request moves the cursor and picks the receiver in one operation.
+fx-wormsmouse round 7: the request may carry 12 bytes: x, y and the HWND of
+a window USER passed over at the point (disabled, HTTRANSPARENT, nothing of
+its tree there); the answer is then the topmost window holding the point
+below that one in the desktop's order (the shell's areas still answer 0), as
+Wine 10.0 window_from_point walks the server's ordered list of the windows
+at the point. A window the desktop does not know (gone): from the top.
 
 ```c
 #define DESK_V3_WINDOW_AT 132u

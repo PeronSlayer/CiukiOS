@@ -1,6 +1,0 @@
-Mesa 21.3.9: src/gallium/drivers/r300 (with its compiler), src/gallium/winsys/
-radeon/drm, src/gallium/drivers/radeon/radeon_winsys.h and include/pci_ids/
-{r300,r600,radeonsi}_pci_ids.h. Each file keeps its own copyright notice (MIT/
-X11-style permission notices of Corbin Simpson, Marek Olšák, Nicolai Hähnle,
-Jerome Glisse, Advanced Micro Devices, VMware and others); docs/license.rst is
-Mesa's license summary.

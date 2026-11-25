@@ -12,7 +12,10 @@
  * programs a mode, and LeaveVT gives the firmware's registers back.
  * 3D: the Mesa 7.11.2 tdfx driver over the Linux tdfx DRM module and the
  * f7-28 owner (tdfx3d_owner.c, mesa_platform.c) borrow the DDX's command
- * FIFO through engine.fifo_release/fifo_reclaim. */
+ * FIFO through engine.fifo_release/fifo_reclaim.
+ * fx-tdfxall: a Voodoo5 board (two or four VSA-100 dies) is driven on its
+ * master die only, as the DDX and Glide's DRI build drive it, after a
+ * read-only proof that no die is in an SLI/AA configuration (topology). */
 #include "../pixel_diagnostic.h"
 #include "../accel_recovery.h"
 #include <ciuki/kernel.h>
@@ -325,26 +328,137 @@ static int hw_delay(void *ctx, uint32_t us) { (void)ctx; wait_us(us); return 0; 
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static const struct tdfx_io io = {.read = hw_read, .write = hw_write, .now = hw_now, .delay = hw_delay, .drain = drain};
 
+/* ---- board topology (fx-tdfxall) ----
+ * xf86-video-tdfx 1.5.0 and Glide3x h5 in its DRI build drive one VSA-100:
+ * TDFXFindChips counts the board's functions, then "Disable the secondary
+ * chips for now" (tdfx_driver.c:593-616); linhwc.c hwcInitRegisters sets
+ * numChips=1 (linhwc.c:317-318). A Voodoo5 board is therefore driven on its
+ * master die (function 0) only, after a read-only proof that no die takes
+ * part in SLI/AA: the bits TDFXDisableSLI (tdfx_sli.c:17-75) clears that make
+ * a die snoop the master or join the SLI/AA video and LFB paths. Dies are
+ * found as Glide's minihwc.c (configuration of functions 1 and 3 of the
+ * master's device, minihwc.c:1779-1811) and TDFXFindChips (functions on the
+ * same bus/device) find them. Never a configuration write, never a slave
+ * mapping. Offsets and bits: tdfxdefs.h:234-381 (Glide h3defs.h:1861-1922,
+ * cfgInitEnable shifted by 8). docs/design/f7-family-3dfx-voodoo.md fx-tdfxall. */
+#define TOPO_ID 0x00u
+#define TOPO_CLASS 0x08u
+#define TOPO_BAR0 0x10u
+#define TOPO_BAR1 0x14u
+#define TOPO_SUBSYSTEM 0x2cu
+#define TOPO_INIT_ENABLE 0x40u
+#define TOPO_PCI_DECODE 0x48u
+#define TOPO_VIDEO_CTRL0 0x80u
+#define TOPO_SLI_LFB_CTRL 0x8cu
+#define TOPO_AA_LFB_CTRL 0x94u
+#define TOPO_SNOOP 0x00007800u        /* CFG_SNOOP_EN, SNOOP_MEMBASE0_EN, SNOOP_MEMBASE1_EN, SNOOP_SLAVE */
+#define TOPO_MULTI_FUNCTION 0x10000000u /* CFG_MULTI_FUNCTION_DEV: exposes the slaves */
+#define TOPO_ENHANCED_VIDEO 0x00000003u /* CFG_ENHANCED_VIDEO_EN, CFG_ENHANCED_VIDEO_SLV */
+#define TOPO_SLI_LFB 0x1f000000u      /* NUMCHIPS_LOG2, CPU_WR_EN, DPTCH_WR_EN, CFG_SLI_RD_EN */
+#define TOPO_AA_LFB 0x1c000000u       /* CFG_AA_LFB_CPU_WR_EN, DPTCH_WR_EN, RD_EN */
+struct topology { unsigned dies; uint8_t bus, dev, fn; uint32_t decode, value; const char *reason; };
+static struct topology board = {.dies = 1}, board_logged;
+/* Glide3x h5 IS_NAPALM (minihwc.h:520-524, fxhal.h:51-55): device ids 6..15. */
+static bool napalm(uint32_t device) { return device >= 6 && device <= 15; }
+static const char *die_state(const struct pci_func *f, bool master, bool multichip, uint32_t *value)
+{
+    uint32_t init = pci_config(f, TOPO_INIT_ENABLE), video = pci_config(f, TOPO_VIDEO_CTRL0);
+    uint32_t sli = pci_config(f, TOPO_SLI_LFB_CTRL), aa = pci_config(f, TOPO_AA_LFB_CTRL);
+    if (init & TOPO_SNOOP) { *value = init; return "die_snoop"; }
+    if (master && !multichip && (init & TOPO_MULTI_FUNCTION)) { *value = init; return "multifunction"; }
+    if (video & TOPO_ENHANCED_VIDEO) { *value = video; return "die_video"; }
+    if (sli & TOPO_SLI_LFB) { *value = sli; return "die_sli"; }
+    if (aa & TOPO_AA_LFB) { *value = aa; return "die_aa"; }
+    return 0;
+}
+static bool refuse_topology(struct topology *t, const char *reason, const struct pci_func *at, unsigned fn,
+                            uint32_t value)
+{
+    t->reason = reason; t->bus = at->bus; t->dev = at->dev; t->fn = (uint8_t)fn; t->value = value;
+    return false;
+}
+static bool topology(const struct pci_func *p, struct topology *t)
+{
+    *t = (struct topology){.dies = 1};
+    unsigned found = 0;
+    if (napalm(p->device)) {
+        uint32_t id = pci_config(p, TOPO_ID), cls = pci_config(p, TOPO_CLASS), bar0 = pci_config(p, TOPO_BAR0),
+                 bar1 = pci_config(p, TOPO_BAR1), sub = pci_config(p, TOPO_SUBSYSTEM);
+        for (unsigned fn = 1; fn < 4; fn++) {
+            struct pci_func f = *p;
+            f.fn = (uint8_t)fn;
+            uint32_t other = pci_config(&f, TOPO_ID);
+            if ((other & 0xffffu) != 0x121au || !napalm(other >> 16)) continue;
+            /* A function that repeats function 0's whole identity and
+             * assignment is function 0 answering every function number. */
+            if (other == id && pci_config(&f, TOPO_CLASS) == cls && pci_config(&f, TOPO_BAR0) == bar0 &&
+                pci_config(&f, TOPO_BAR1) == bar1 && pci_config(&f, TOPO_SUBSYSTEM) == sub) continue;
+            found |= 1u << fn;
+        }
+    }
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *o = pci_get(i);
+        if (!o || o == p || o->vendor != 0x121a || !napalm(o->device)) continue;
+        if (o->bus == p->bus && o->dev == p->dev) {
+            if (o->fn == p->fn) continue; /* the inventory's own entry of the master */
+            if (!napalm(p->device) || o->fn > 3) return refuse_topology(t, "die_topology", o, o->fn, o->device);
+            found |= 1u << o->fn;
+            continue;
+        }
+        /* Another VSA-100 adapter is not driven, but none may snoop or
+         * join an SLI/AA chain either. */
+        uint32_t value = 0;
+        const char *why = die_state(o, false, true, &value);
+        if (why) return refuse_topology(t, why, o, o->fn, value);
+    }
+    t->dies = !found ? 1u : found == 2u ? 2u : found == 0xeu ? 4u : 0u;
+    if (!t->dies) return refuse_topology(t, "die_topology", p, 0, found);
+    /* Banshee and Voodoo3 have no SLI/AA configuration registers. */
+    if (!napalm(p->device)) return true;
+    uint32_t value = 0;
+    const char *why = die_state(p, true, t->dies > 1, &value);
+    if (why) return refuse_topology(t, why, p, 0, value);
+    for (unsigned fn = 1; fn < 4; fn++) if (found & (1u << fn)) {
+        struct pci_func f = *p;
+        f.fn = (uint8_t)fn;
+        if ((why = die_state(&f, false, true, &value))) return refuse_topology(t, why, p, fn, value);
+    }
+    t->decode = pci_config(p, TOPO_PCI_DECODE);
+    return true;
+}
+
+/* display_driver.h companion: a slave die of a Voodoo4/5 board, as
+ * TDFXFindChips counts them (same bus/device) and minihwc.c addresses them
+ * (functions 1-3). Counting only; probe's topology proof still decides. */
+static bool companion(const struct pci_func *master, const struct pci_func *f)
+{
+    return master && f && master->vendor == 0x121a && napalm(master->device) && !master->fn &&
+        f->vendor == 0x121a && napalm(f->device) && f->bus == master->bus && f->dev == master->dev &&
+        f->fn >= 1 && f->fn <= 3;
+}
+
 /* ---- identity ---- */
 static bool probe(const struct pci_func *p)
 {
-    if (!p || p->vendor != 0x121a || !tdfx_ddx_device(p->vendor, p->device) || p->class_code != 3 || p->header_type ||
-        p->fn || !(p->command & 2) || (p->bar[0] & 7u) || (p->bar[1] & 7u) || (p->bar[2] & 3u) != 1 || !(p->bar[2] & ~3u))
+    if (!p || p->vendor != 0x121a || !tdfx_ddx_device(p->vendor, p->device) || p->class_code != 3 ||
+        (p->header_type & 0x7fu) || p->fn || !(p->command & 2) || (p->bar[0] & 7u) || (p->bar[1] & 7u) ||
+        (p->bar[2] & 3u) != 1 || !(p->bar[2] & ~3u))
         return false;
-    /* upstream TDFXPciProbe/TDFXFindChips: one chip ("Disable the secondary
-     * chips for now"). A second VSA die, including a non-display-class
-     * function, is not silently treated as a single-chip adapter. */
-    for (unsigned i = 0; i < pci_count(); i++) {
-        const struct pci_func *other = pci_get(i);
-        if (other && other != p && other->vendor == 0x121a && (other->device == 7 || other->device == 9)) return false;
+    struct topology t;
+    bool ok = topology(p, &t);
+    /* A multi-function header is the board exposing its slave dies. */
+    if (ok && (p->header_type & 0x80u) && t.dies < 2) ok = refuse_topology(&t, "multifunction", p, 0, p->header_type);
+    if (!ok) {
+        /* One line per distinct refusal: probe runs on every eligibility check. */
+        if (board_logged.reason != t.reason || board_logged.bus != t.bus || board_logged.dev != t.dev ||
+            board_logged.fn != t.fn || board_logged.value != t.value) {
+            board_logged = t;
+            klog("[tdfx] board refused reason=%s pci=121a:%04x at=%02x:%02x.%u value=%08x fallback=firmware",
+                 t.reason, p->device, t.bus, t.dev, t.fn, t.value);
+        }
+        return false;
     }
-    if (p->device == 7 || p->device == 9) {
-        /* tdfxdefs.h: snooping/multifunction, enhanced-video SLI, SLI LFB
-         * chip count/dispatch/read, and AA LFB dispatch/read. Read only;
-         * never disable or reconfigure a multi-chip board to qualify. */
-        if ((pci_config(p, 0x40) & 0x10007800u) || (pci_config(p, 0x80) & 3u) ||
-            (pci_config(p, 0x8c) & 0x1f000000u) || (pci_config(p, 0x94) & 0x1c000000u)) return false;
-    }
+    board = t;
     return true;
 }
 static bool adopt(const struct pci_func *p, const struct fb_device *f)
@@ -529,11 +643,11 @@ static void start_log(int e, const struct fb_device *f)
     tdfx_port_info(ddx.port, &info);
     klog("[tdfx] start result=%d reason=%s pci=121a:%04x sub=%04x:%04x mode=%ux%ux%u pitch=%u kept=%u vram=%u "
          "ddx_vram_kb=%u maxclock=%u fifo=%x cursor=%x accel=%u hw_cursor=%u vga_window=%u config_writes_refused=%u "
-         "bios=%u/%s arena_peak=%u",
+         "bios=%u/%s arena_peak=%u dies=%u pci_decode=%08x",
          e, ddx.reason ? ddx.reason : "none", xpci.device, ddx.subvendor, ddx.subdevice, f->width, f->height, f->bpp,
          f->pitch, (unsigned)info.scanout_kept, vram, info.video_ram_kb, info.max_clock_khz, layout.fifo, layout.cursor,
          (unsigned)info.accel, (unsigned)info.hw_cursor, (unsigned)vga_window, info.config_writes, rom_bytes, rom_reason,
-         arena.peak);
+         arena.peak, board.dies, board.decode);
 }
 static const struct accel_ops *start(const struct fb_device *f, struct vfs *unused)
 {
@@ -556,6 +670,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         (void)sv_rom(0, probe_rom, sizeof(probe_rom)); /* records whether the image reaches the port */
     }
     engine.io = io;
+    engine.dies = board.dies;
     engine.cursor_offset = layout.fifo;
     engine.fifo_release = fifo_release; engine.fifo_reclaim = fifo_reclaim;
     engine.ops = (struct accel_ops){.ctx = &engine, .sync = op_sync, .copy_rect = op_copy, .fill_rect = op_fill,
@@ -739,13 +854,23 @@ static int frame_handle;
 static gen_t frame_generation;
 static bool published, restore_failed;
 
+/* fx-tdfxall: the inventory function 0 of f's device, when f is one of its
+ * slave dies (companion); the board counts as one display. */
+static bool slave_die(const struct pci_func *f)
+{
+    for (unsigned i = 0; f && f->fn && i < pci_count(); i++) {
+        const struct pci_func *master = pci_get(i);
+        if (master && master->class_code == 3 && companion(master, f)) return true;
+    }
+    return false;
+}
 static const struct pci_func *single_adapter(void)
 {
     const struct pci_func *found = 0;
     unsigned displays = 0;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *p = pci_get(i);
-        if (p && p->class_code == 3) { displays++; found = p; }
+        if (p && p->class_code == 3 && !slave_die(p)) { displays++; found = p; }
     }
     return displays == 1 && probe(found) ? found : 0;
 }
@@ -902,5 +1027,6 @@ const struct display_driver tdfx_driver = {
     .attempt_begin = attempt_begin, .attempt_end = attempt_end, .attempt_failed = attempt_failed,
     .desktop_presented = tdfx3d_desktop_presented, .record = record, .quarantine = quarantine,
     .recoverable = recoverable, .recover = recover, .summary = summary, .snapshot = snapshot,
-    .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = tdfx_cursor_check
+    .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = tdfx_cursor_check,
+    .companion = companion
 };
