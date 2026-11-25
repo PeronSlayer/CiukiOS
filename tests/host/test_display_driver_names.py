@@ -118,7 +118,7 @@ EXACT={
     'apps/hwreport/scrub.c': {
         # Privacy filter: the display drivers' own record tags and 3D probe
         # task names in its one table of CiukiOS components (log identity)
-        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"voodoo",D},',
+        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},',
         '"savage-3d-probe","unichrome-3d-probe",',
     },
     'apps/control/setting_search.h': {

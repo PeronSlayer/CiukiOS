@@ -342,7 +342,7 @@ static const struct component_tag { const char *name; unsigned flags; } componen
     {"vga",D},{"vm-audio",S},{"vmm",S},{"w32srv",S},{"win16",S|P},{"win32",S},{"winmm",S},{"work",S},
     /* The display drivers' own record tags, on one declarative line
      * (exact-line exemption in tests/host/test_display_driver_names.py). */
-    {"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"voodoo",D},
+    {"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},
     {0,0}};
 #undef I
 #undef S

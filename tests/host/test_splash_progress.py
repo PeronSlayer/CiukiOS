@@ -85,6 +85,9 @@ class SplashProgressTests(unittest.TestCase):
             self.assertNotIn('splash_report(', body[at:report], phase)
             self.assertLess(len(body[at:report]), 400, phase)
             position = report
+        diagnostic = body.index('bootlog_set_diagnostic(true);')
+        self.assertLess(body.index('splash_report(SPLASH_PHASE_DRIVERS);'), diagnostic)
+        self.assertLess(diagnostic, body.index('state.fb_sequence = 2;'))
         self.assertLess(body.index('splash_report(SPLASH_PHASE_ATA);'), body.index('storage_init();'))
         add = init.split('static void activation_add(struct activation_entry entry)', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('int phase = splash_storage_phase(entry.kind);', add)
