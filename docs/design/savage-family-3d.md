@@ -192,3 +192,30 @@ confirms the family and existing DRI/COB/DMA choices;
 is reachable. The directive's Linux stable v6.1.100 Savage tree and exact X.Org
 2.3.9 archive were attempted online but unavailable; their pinned inputs and
 hashes remain those of round 1. Round 2 changes platform persistence only.
+
+## 10. Round 3: upstream defaults and desktop admission (2026-11-25)
+
+The owner's Round 3 correction supersedes D2 and D6 and their earlier
+implementation/evidence rows above. Every admitted DRI class accepts the desktop
+animation token under the same durable two-failure session policy as other Mesa
+clients. The compositor keeps SuperSavage's 32/16 preference and negotiates
+32/24 on owners requiring upstream zpp = cpp, for QUERY and OPEN alike.
+
+Every DRI class attempts the upstream default system-memory shadow status page
+unless explicitly disabled or a real platform/functional failure refuses it.
+Keep the existing bus-master checks, bounded event/latency proof, durable shadow
+attempt and register-wait fallback. The proof emits a fresh, nonzero WAIT/event
+on every class with a requested page; it must never accept the initial zero
+word as completion. SuperSavage retains its existing event sequence.
+The optional framebuffer status area remains
+outside this correction. No tester-log prerequisite remains for these two paths.
+
+Source comparison before implementation: pinned X.Org 2.3.9
+`savage_dri.c` 649-686 enables ShadowStatus by default without a chip-class gate;
+`savage_accel.c` 126-195 programs both S3D/MX and S4-family pages with their own
+threshold encodings. Pinned Linux 6.1.100 `savage_bci.c` 859-880 selects shadow
+waits whenever the status map exists, with a per-class status mask. Online
+[upstream Linux mirror](https://kernel.googlesource.com/pub/scm/linux/kernel/git/gregkh/driver-core/+/7cfde0af731c14664e3882c7ba77ace1059f2c5e/drivers/gpu/drm/savage/savage_bci.c)
+confirms that dispatch; the exact stable tree and X.Org archive links in section
+1 were attempted but unavailable to the web tool. The official Mesa archive
+index in section 1 was reachable. Local pinned originals remain byte authority.

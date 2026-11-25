@@ -22,8 +22,8 @@
 | `mesa_savage_test.c family_frames` | The complete Mesa 7.11.2 Savage driver at Linux chipset 1-7, XRGB8888/D24S8 and RGB565/D16, through the pinned verifier: no rejection, no software fallback, the S3D register set (texture unit 0x1a-0x1c, scissor 0x35/0x36 with 11-bit Y) on Savage3D/MX/IX, the S4 set elsewhere, one texture unit on S3D, BD tile 3/2 through the Savage4 and 1 after, clear and swap | the silicon's rendering, timing or errata |
 | `mesa_savage_test.c s3d_rejections` | Upstream refusals on the S3D set (skip 0x40, selector 0x39, out-of-heap texture address) and the CiukiOS footprint checks (all mip levels without a maximum, 2048-byte incomplete 32 bpp tiles, paletted formats); Savage2000/unknown chipset refused | |
 | `savage_family_transport_test.c` | `savage_family.h` against hand-worked goldens for the 23 IDs; the production PIO owner on a Savage3D bus (status MM48C00, event MM48C04, no MM48C60/64 read, 8-dword framing, S3D skip refusal, give-back), on a Savage4 (S4 framing, MM48C64) and the Savage2000 refusal | the real MM48C04 behaviour of a Savage3D (no data book; Linux's register) |
-| `savage3d_owner_test.c` variant 88 | A Savage4 admitted as upstream DRI by the boot worker: no native probe, no probe marker, heap and BAR1+32 MiB aperture proved and given back; native contexts not admitted (`qualified` false, `drm_qualified` true); OPEN with chipset 3, zpp = cpp only, no desktop animation client; the session attempt begun at OPEN, ended at the clean close; an earlier boot's unfinished session turns the boot to software and is cleared | a real Savage4 board session |
-| `savage3d_owner_test.c` variant 89 | A Savage3D (8a20) admitted the same way: framebuffer and MMIO in BAR0, the tiled aperture at BAR0 + 32 MiB proved and given back, `savage3d_family_heap`'s 16 MiB bound of the Savage3D series (32 MiB refused; the Savage4 family accepts 32 MiB; the SuperSavage is refused there, it keeps its own rule); OPEN with chipset 1 at RGB565/D16, D24 with a 16 bpp colour refused (zpp = cpp), the session attempt begun and ended; no shadow-status marker I/O (variants 88 and 89) | a real Savage3D/MX/IX board session |
+| `savage3d_owner_test.c` variant 88 | A Savage4 admitted as upstream DRI by the boot worker: no native probe, no probe marker, heap and BAR1+32 MiB aperture proved and given back; native contexts not admitted (`qualified` false, `drm_qualified` true); OPEN with chipset 3, zpp = cpp, desktop animation admitted under the session marker; the session attempt begun at OPEN, ended at the clean close; an earlier boot's unfinished session turns the boot to software and is cleared | a real Savage4 board session |
+| `savage3d_owner_test.c` variant 89 | A Savage3D (8a20) admitted the same way: framebuffer and MMIO in BAR0, the tiled aperture at BAR0 + 32 MiB proved and given back, `savage3d_family_heap`'s 16 MiB bound of the Savage3D series (32 MiB refused; the Savage4 family accepts 32 MiB; the SuperSavage is refused there, it keeps its own rule); OPEN with chipset 1 at RGB565/D16, D24 with a 16 bpp colour refused (zpp = cpp), the session attempt begun and ended; desktop admission and shadow-page attempt begin/end (variants 88 and 89, updated in Round 3) | a real Savage3D/MX/IX board session |
 | Variants 1-87 of the same harness, `test_render3d.py`, the Savage DDX/owner/shadow/reset/qualification/cost suites | the SuperSavage path is unchanged | |
 
 ## Evidence still needed (per class)
@@ -65,3 +65,35 @@ Physical evidence remains required per the earlier table: reproduce the two
 hang/reboot cycle on a board/tester device, verify one software boot then a
 retry and persistent second-failure hold, then explicit Display properties or
 CIUKI-ACCEL RETRY and restart. SuperSavage's hardware path stays unchanged.
+
+## Round 3 — upstream shadow default and desktop animation
+
+Owner correction supersedes the former D2/D6 tester-log gates; contract section
+10 records the source comparison before implementation. Every admitted DRI
+class may use desktop hardware animation under Round 2's two-failure session
+policy. The compositor negotiates 32/24 where upstream zpp = cpp requires it;
+SuperSavage still prefers 32/16. The DRI status page is attempted by default on
+every class, subject to the same explicit switch, platform and functional checks.
+No board/tester confirmation gates these paths.
+
+The page proof now emits a fresh WAIT/event on every class with a requested
+page. Without that change, removing the chip refusal could accept the initial
+zero tag without any DMA delivery. The class model checks a real page event
+write and refuses a broken page, preserving register waits and an active,
+CPU-safe engine. Per-class MM48C10 encodings come from the real pinned DDX.
+The optional framebuffer status area remains separately qualified.
+
+The focused owner, Mesa, shadow, 2D owner, family/DDX, reset, qualification
+and cost commands passed. Exact commands are in the report's Round 3 table.
+The optional ASan owner harness retains its prior link failure; an extra broad
+render3d run was interrupted in the background-probe model and is incomplete.
+Coverage:
+owner variants 88/89 exercise desktop OPEN, clean session END and default shadow
+attempts; 90/91 retain the two-failure hold, including the desktop token.
+`mesa_anim3d_test.c` exercises QUERY/OPEN, textured alpha drawing and presentation
+through complete Mesa and the verifier at chipset 1-7, with no software spans,
+fallback or rejection. `savage_shadow_test.c` exercises page enable/proof/off and
+broken-page fallback for all seven DRI classes, alongside the existing T23 tests.
+Host models do not establish silicon timing or rendering correctness. LeakSanitizer
+and H1 evidence require the exact outside-sandbox commands in the report; no
+image, QEMU or hardware evidence is claimed in this round.
