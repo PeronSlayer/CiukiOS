@@ -1324,6 +1324,10 @@ nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
 # fx-peerqual: CiukiOS SMB client/server, names, passwords and LPT capture
 # against Samba in an isolated namespace (skips without Samba or namespaces).
 nice -n 19 python3 -B "$root/tests/host/net/test_peerqual.py"
+# fx-pppqual: Dial-Up client/server, Direct Cable Connection and PPTP against
+# pppd/chat 2.5.4 and pptpd 1.5.0 in an isolated namespace (skips without
+# pppd, chat or namespaces; PPTP needs the recorded pptpd tarball).
+nice -n 19 python3 -B "$root/tests/host/lwip/test_pppqual.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned
