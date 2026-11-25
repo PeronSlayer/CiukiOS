@@ -928,7 +928,14 @@ void st_action(struct st_app *a, int id)
         break;
     }
     case ST_ID_RESCUE: rescue_open(a); break;
-    case ST_ID_COPY_LOGS: st_rescue_copy(a, a->status_line, sizeof(a->status_line)); a->ui->dirty = 1; break;
+    case ST_ID_COPY_LOGS: {
+        /* fx-testerlogs: the filtered CIUKILOG.ZIP first (what testers send), then the existing raw copy. */
+        char collected[200];
+        int r = st_rescue_collect(a, collected, sizeof(collected));
+        st_rescue_copy(a, a->status_line, sizeof(a->status_line));
+        if (r != -1) snprintf(a->status_line, sizeof(a->status_line), "%s", collected);
+        a->ui->dirty = 1; break;
+    }
     case ST_ID_REPORT:
         if (a->page == ST_PAGE_RESCUE) { rescue_report(a); break; }
         st_record(a,"[rescue] action=hardware_view result=ok"); text_open(a, _("Hardware report"), NULL, a->report, a->report_length); break;

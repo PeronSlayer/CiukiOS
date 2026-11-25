@@ -537,7 +537,7 @@ CBI_F_SELF_TEST = 1 << 23
 CBI_F_SKIP_SHIFT = 24
 STARTUP_CHOICES = {
     1: ('Normal', 0),
-    2: ('Logged (boot log on screen)', CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE),
+    2: ('Logged (start with diagnostic logging)', CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE),  # fx-testerlogs
     3: ('Safe mode', CBI_F_SAFE_MODE | CBI_F_SAFE_STORAGE),
     4: ('Step-by-step confirmation', CBI_F_STEP),
     5: ('Command prompt only', CBI_F_CMD_ONLY),

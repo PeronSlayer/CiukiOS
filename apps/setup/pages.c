@@ -222,7 +222,7 @@ const char *st_help(enum st_page p)
     case ST_PAGE_SUMMARY: return _("Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
     case ST_PAGE_COPY: return _("Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again.");
     case ST_PAGE_RESTART: return _("Remove the CD and restart. The first boot finishes the hardware setup.");
-    case ST_PAGE_RESCUE: return _("The rescue console reads the disks without writing to them. Copy logs to USB saves SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log of an installed system to the first USB drive.");
+    case ST_PAGE_RESCUE: return _("The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP (the logs of the installed system, with names and addresses removed: send it to the CiukiOS team) and a copy of SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log to the first USB drive.");
     case ST_PAGE_TEXT: return _("Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page.");
     case ST_PAGE_STATUS: return _("Setup stopped on an answer-file status. Check the status and key, correct SETUP.INF and restart Setup. Rescue can save the diagnostics to USB.");
     case ST_PAGE_FAILED: return _("The page states whether the disk was changed. When installation did not complete, restart Setup from the CD to install again. Rescue can save the logs to USB.");
@@ -701,7 +701,7 @@ static void build_rescue(struct st_app *a)
     add(a, DU_CANVAS, ST_ID_REPAIR, a->r[4], NULL);
     add(a, DU_CANVAS, ST_ID_RECOVERY, a->r[5], NULL);   /* fx-bc-st2 */
     int x = CX + CW - BTN_W;
-    button(a, ST_ID_COPY_LOGS, x - 6 - 110 - 6 - 120, 120, _("Copy logs to USB"), 0, 0);
+    button(a, ST_ID_COPY_LOGS, x - 6 - 110 - 6 - 120, 120, _("Collect logs to USB"), 0, 0);
     button(a, ST_ID_REPORT, x - 6 - 110, 110, _("Hardware report"), 0, 0);
     button(a, ST_ID_CLOSE, x, BTN_W, _("Close"), 1, 0);
     du_focus(a->ui, ST_ID_COPY_LOGS);

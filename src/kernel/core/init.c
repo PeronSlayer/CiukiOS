@@ -20,6 +20,7 @@
 #include <ciuki/task.h>
 #pragma weak bootlog_snapshot
 #pragma weak bootlog_sync
+#pragma weak bootlog_set_diagnostic
 #pragma weak blackbox_checkpoint
 #pragma weak console_wake
 #include <ciuki/system_settings.h>
@@ -198,6 +199,11 @@ void drivers_init(void)
     state.flag_sequence = 1;
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
+    /* fx-testerlogs: "Start with diagnostic logging" (Startup menu 2). */
+    if (cbi_diagnostic_logging(state.boot_flags) && bootlog_set_diagnostic) {
+        bootlog_set_diagnostic(true);
+        klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
+    }
     splash_report(SPLASH_PHASE_DRIVERS);
     if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");

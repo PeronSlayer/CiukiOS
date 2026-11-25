@@ -3325,6 +3325,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int about_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "about") && desk_about_argument_valid(p.argument);
         /* fx-bc-ux1: Welcome's Internet and Maintenance buttons; CiukiOS Update's Restart Now. */
         int welcome_launch = p.opcode == DESK_LAUNCH && !c->taskman && desk_welcome_launch(c->application, p.title, p.argument);
+        /* fx-testerlogs: Help, the Hardware Report and any program may open Collect logs for CiukiOS (it saves only where the tester says). */
+        int collect_logs = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "hwreport") && !strcmp(p.argument, "--collect");
         int update_restart = p.opcode == DESK_LAUNCH && !c->taskman && desk_update_restart(c->application, p.title, p.argument);
         int browser_wallpaper=netsurf_wallpaper_request(c,&p);
         int terminal = c->program == DESK_APP_TERMINAL;
@@ -3353,7 +3355,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request && !collect_logs ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
@@ -5611,7 +5613,12 @@ void desk_power_tick(struct desktop *d)
         else if (error==EFBIG) snprintf(text,sizeof(text),"%s",_("Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."));
         else snprintf(text,sizeof(text),_("CiukiDOS mode could not be prepared (error %d): %s."),error,ciuki_strerror(error));
     }
-    else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
+    else {
+        snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
+        /* fx-testerlogs: a failed restart or shut down offers Collect logs for CiukiOS. */
+        desk_shell_notice_dialog(d,_("Shut Down CiukiOS"),text,DU_DLG_ICON_ERROR,DESK_DIALOG_SHUTDOWN_FAILED,0,0,NULL);
+        return;
+    }
     desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
 

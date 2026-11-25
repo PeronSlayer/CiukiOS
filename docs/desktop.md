@@ -46,6 +46,24 @@ prompt; an early-ending program may leave a Finished window so its output
 can be read. Game inclusion does not guarantee every sound, gameplay or LAN
 path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
 
+**Collect logs for CiukiOS** (Programs > Accessories > System Tools; also the
+Hardware Report window, Help's Help menu and the Collect logs button of a
+program error or a failed shut down) saves one file, `CIUKILOG.ZIP`, for a
+problem report: the hardware report, the build identity, the boot logs of
+this boot, the previous one and the last one that did not end normally, the
+black box, crash, hang and startup records, the last self-test report and the
+driver states. Choose the destination (USB stick, floppy, another or a mapped
+network drive, Documents); the window shows the size estimate, the progress
+and, afterwards, which parts could not be collected. User, computer and
+network names, user folders and file names, addresses, e-mail/IRC/Telegram
+names and typed text are removed before saving; nothing is uploaded. When the
+system does not start, Safe mode and the Setup CD's Rescue > Collect logs to
+USB save the same file, and Startup menu 2 "Logged (start with diagnostic
+logging)" keeps the most verbose records on disk for an early hang. See the
+[release notes](release-notes-1.0-beta.md) "How to report a problem";
+implementation and evidence: `apps/hwreport/bundle.[ch]`, `scrub.c`,
+`collect.[ch]`, `collect_ui.c`, [validation](validation/fx-testerlogs.md).
+
 ## f2-34 resize research (2026-10-12)
 
 Before implementation, the existing fixed CONFIGURE/client surfaces, frame hit

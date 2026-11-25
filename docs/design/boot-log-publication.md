@@ -181,3 +181,20 @@ only for a VM's first 20 s, and timed out (`docs/validation/fx-accdos.md`).
   (61 windows: 49 wire-only, 12 also on disk), `tests/host/serial_record_test.c`
   (`klog_wire` reaches neither the ring nor the black box), the DOSPROOF
   quiet-boot case in `tests/host/dosvm_dosproof_test.inc`.
+
+## Amendment fx-testerlogs (2026-11-25): diagnostic logging
+
+Startup menu choice 2 (and the L key) is now "Logged (start with diagnostic
+logging)", the CiukiOS form of Windows 98's "Logged (\Bootlog.txt)"
+(Resource Kit ch. 5 Table 5.15, `wrkc05_8.htm`; ch. 27 "To check whether a
+specific driver is stalling the computer", `wrkc27_3.htm`). Its flags are
+unchanged (`CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE`, no free bit remains);
+`cbi_diagnostic_logging` (boot_info.h) recognises the pair outside a test
+request and `drivers_init` sets `bootlog_set_diagnostic(true)`. Then every
+admitted record latches an immediate drain (no 10 s statistic coalescing) and
+the storage writer writes the raw black box every 250 ms instead of 1 s.
+Eviction classes and every size bound are unchanged: under saturation the
+oldest diagnostics still go first, so the newest records of an early hang
+survive. Host test: `tests/host/bootlog_test.c` `diagnostic_logging`.
+Hardware evidence of the cadence is still to be taken.
+

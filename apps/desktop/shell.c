@@ -1083,6 +1083,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (at >= 0 && !strcmp(programs[k].category, "system-tools"))
                 item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
+            /* fx-testerlogs: the beta testers' one action, beside the Hardware Report it extends. */
+            if (at >= 0 && !strcmp(programs[k].name, "hwreport"))
+                item(m, _("Collect logs for CiukiOS"), "package-x-generic", SH_ACT_COLLECT_LOGS, 0, 0);   /* its result: one ZIP */
         }
         if (program_index(d,"files")>=0)
             for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
@@ -2014,6 +2017,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         d->action = it->arg; break;
     case SH_ACT_ABOUT: desk_about(d); break;
     case SH_ACT_HELP: launch_named(d, "help", NULL); break;
+    case SH_ACT_COLLECT_LOGS: launch_named(d, "hwreport", "--collect"); break;   /* fx-testerlogs */
     case SH_ACT_DISK_TOOL:
         if (it->arg>=0 && (unsigned)it->arg<FM_DISK_TOOL_COUNT) launch_named(d,"files",fm_disk_tools[it->arg].argument);
         break;
@@ -6088,7 +6092,8 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     default: {
         int width,height;
         du_message_size(d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,d->sh.message_kind,d->sh.confirm==SH_CONFIRM_RESTART_UNCERTAIN ? 3 : d->sh.confirm ? 2 : 1,(int)d->width-20,&width,&height);
-        if(d->v3_dialog_kind==1){if(width<420)width=420;if(d->v3_details_open){width=610;height=320;}}
+        if(d->v3_dialog_kind==1){if(width<480)width=480;if(d->v3_details_open){width=610;height=320;}}
+        if(d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && width<340) width=340;
         *w=(uint32_t)width; *h=(uint32_t)height;
     }
     }
@@ -6498,7 +6503,9 @@ static struct desk_box end_task_box(const struct desktop *d, struct desk_box con
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    /* fx-testerlogs: a program fault has Close, Details and Collect logs; a failed shut down OK and Collect logs. */
+    int count=d->v3_dialog_kind==1 ? 3 : d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||
+              d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
@@ -6777,6 +6784,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         push_button(&c, message_button_box(d,content,0),
                     d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
+        if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,2),_("Collect &logs..."),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) push_button(&c,message_button_box(d,content,1),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
@@ -6922,6 +6931,10 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
         } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
             d->v3_dialog_kind=0; desk_request_close(d,index);
+        } else if ((d->v3_dialog_kind==1 && desk_contains(message_button_box(d,content,2),x,y)) ||
+                   (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && desk_contains(message_button_box(d,content,1),x,y))) {
+            /* fx-testerlogs: the dialog stays; the collector opens beside it. */
+            launch_named(d,"hwreport","--collect");
         }
         return 1;
     }
@@ -8023,6 +8036,9 @@ static int internal_key(struct desktop *d, int index, int code, int value)
             if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? label_key(C_("dialog:low disk","Disk &Cleanup"),code) : label_key(_("&Yes"),code))) confirm_answer(d,index,1);   /* Enter, Space, Y */
             else if (code==DU_KEY_ESC || code==0x31 || (d->sh.confirm!=SH_CONFIRM_CLEANUP && label_key(_("&No"),code))) confirm_answer(d,index,0);                      /* Esc, N */
             return 1;
+        }
+        if((d->v3_dialog_kind==1 || d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) && label_key(_("Collect &logs..."),code)){
+            launch_named(d,"hwreport","--collect"); return 1;   /* fx-testerlogs: L */
         }
         if(d->v3_dialog_kind==1&&(code==DU_KEY_TAB||code==0x20)){
             d->v3_details_open=!d->v3_details_open;

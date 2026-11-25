@@ -314,6 +314,8 @@ int st_view_click(struct st_view *, int x, int y);  /* entry index or -1 */
 const char *st_pool(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* rescue.c */
 int st_rescue_copy(struct st_app *, char *result, size_t cap);
+/* fx-testerlogs: CIUKILOG.ZIP (apps/hwreport/bundle.h) from the installed disk to the USB volume. */
+int st_rescue_collect(struct st_app *, char *result, size_t cap);
 int st_save_report(struct st_app *, char *result, size_t cap);
 int st_usb_volume(const struct st_app *);   /* index in volumes[] of the first USB FAT volume, or -1 */
 /* accounts.c (sec-user-02): seed recipe and confirmed lost-password repair */

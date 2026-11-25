@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: MIT
+ * fx-testerlogs: the running system's adapter (apps/hwreport/collect.c) on
+ * the host. Paths are redirected under argv[1]; the SYSTEM log service, the
+ * media device and the recovery calls are scripted. */
+#include "desktop/replay_base.h"
+#include <assert.h>
+#include <dirent.h>
+#include <stdarg.h>
+#include <sys/stat.h>
+static const char *root;
+static char *map(const char *path,char out[4096]) { snprintf(out,4096,"%s%s",root,path); return out; }
+static int t_open(const char *p,int flags,...)
+{ char m[4096]; mode_t mode=0; if (flags&O_CREAT) { va_list ap; va_start(ap,flags); mode=(mode_t)va_arg(ap,int); va_end(ap); }
+  if (!strcmp(p,"/dev/media")) return open("/dev/null",O_RDONLY); return open(map(p,m),flags,mode); }
+static FILE *t_fopen(const char *p,const char *mode) { char m[4096]; return fopen(map(p,m),mode); }
+static int t_stat(const char *p,struct stat *st) { char m[4096]; return stat(map(p,m),st); }
+static DIR *t_opendir(const char *p) { char m[4096]; return opendir(map(p,m)); }
+static int t_rename(const char *a,const char *b) { char x[4096],y[4096]; return rename(map(a,x),map(b,y)); }
+static int t_unlink(const char *a) { char x[4096]; return unlink(map(a,x)); }
+static size_t write_budget=(size_t)-1;
+static ssize_t t_write(int fd,const void *p,size_t n)
+{ if (n>write_budget) { errno=ENOSPC; return -1; } write_budget-=n; return write(fd,p,n); }
+#define open t_open
+#define fopen t_fopen
+#define stat(p,s) t_stat(p,s)
+#define opendir t_opendir
+#define rename t_rename
+#define unlink t_unlink
+#define write t_write
+#include "../../apps/hwreport/collect.c"
+#undef open
+#undef fopen
+#undef stat
+#undef opendir
+#undef rename
+#undef unlink
+#undef write
+#include "../../sdk/libzip/ciukizip.h"
+/* ---- scripted kernel ---- */
+static int log_service=1;           /* 1 serves <root>/logs, 0 ENOSYS, 2 EPERM */
+static uint32_t generation=5;
+static const char *logs_dir(char out[4096]) { snprintf(out,4096,"%s/system/logs",root); return out; }
+int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *buffer,size_t capacity,size_t *got,uint32_t *total)
+{
+    if (!log_service) { errno=ENOSYS; return -1; }
+    if (log_service==2) { errno=EPERM; return -1; }
+    assert(capacity<=CIUKI_SYSTEM_LOG_DATA_MAX);
+    char dir[4096],p[4096]; snprintf(p,sizeof(p),"%s/%s%s",logs_dir(dir),scope==CIUKI_SYSTEM_LOG_USER ? "user/" : "",name);
+    FILE *f=fopen(p,"rb"); if (!f) { errno=ENOENT; return -1; }
+    fseek(f,0,SEEK_END); long size=ftell(f); *total=(uint32_t)size; *got=0;
+    if (offset<(uint32_t)size && capacity) { fseek(f,(long)offset,SEEK_SET); *got=fread(buffer,1,capacity,f); }
+    fclose(f); return 0;
+}
+int ciuki_system_log_list(unsigned scope,unsigned index,char name[CIUKI_SYSTEM_LOG_NAME_MAX],uint32_t *total)
+{
+    if (!log_service) { errno=ENOSYS; return -1; }
+    if (log_service==2) { errno=EPERM; return -1; }
+    char dir[4096],p[4096]; snprintf(p,sizeof(p),"%s%s",logs_dir(dir),scope==CIUKI_SYSTEM_LOG_USER ? "/user" : "");
+    DIR *d=opendir(p); if (!d) { errno=ENOENT; return -1; }
+    struct dirent *e; unsigned at=0; int found=-1;
+    while ((e=readdir(d))) {
+        if (e->d_name[0]=='.' || !strcmp(e->d_name,"user") || at++!=index) continue;
+        snprintf(name,CIUKI_SYSTEM_LOG_NAME_MAX,"%s",e->d_name);
+        char q[4096]; snprintf(q,sizeof(q),"%s/%s",p,e->d_name); struct stat st; *total=stat(q,&st) ? 0 : (uint32_t)st.st_size; found=0; break;
+    }
+    closedir(d); if (found) errno=ENOENT; return found;
+}
+int ciuki_devctl(int fd,uint32_t op,void *out,uint32_t size)
+{
+    (void)fd;
+    if (op==MEDIA_GET_STATE) { assert(size==sizeof(struct ciuki_media_state)); struct ciuki_media_state *s=out;
+        s->removable_mask=1u<<5; s->type[5]=CIUKI_MEDIA_USB; s->generation[5]=generation; return 0; }
+    if (op==MEDIA_GET_SPACE) { struct ciuki_media_space *s=out; s->cluster_bytes=4096; s->total_clusters=1000; s->free_clusters=s->drive==5 ? 900 : 10; return 0; }
+    errno=ENOTTY; return -1;
+}
+int ciuki_recovery_status(struct ciuki_recovery_status *s) { s->boot_flags=CIUKI_BOOT_SAFE_MODE; s->failures=1; return 0; }
+int ciuki_hang_report(struct ciuki_hang_report *h) { h->end=CIUKI_HANG_END_WATCHDOG; snprintf(h->text,sizeof(h->text),"hardware watchdog reset after 3D"); return 0; }
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { r->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
+void hr_native_collect(struct hr_native *n) { (void)n; }
+int hr_format(const struct hr_source *s,char *out,size_t cap,size_t *length)
+{ (void)s; *length=(size_t)snprintf(out,cap,"CiukiOS Hardware Report\nComputer STUDIO-ROSSI\n"); return 0; }
+/* ---- fixture ---- */
+static void put(const char *path,const char *text)
+{
+    char p[4096]; snprintf(p,sizeof(p),"%s%s",root,path);
+    for (char *s=p+strlen(root)+1;*s;s++) if (*s=='/') { *s=0; mkdir(p,0700); *s='/'; }
+    FILE *f=fopen(p,"wb"); assert(f && fputs(text,f)>=0 && !fclose(f));
+}
+static char *entry(const char *zip,const char *name)
+{
+    char p[4096]; FILE *f=fopen(map(zip,p),"rb"); assert(f); fseek(f,0,SEEK_END); long n=ftell(f); fseek(f,0,SEEK_SET);
+    char *data=malloc((size_t)n); assert(data && fread(data,1,(size_t)n,f)==(size_t)n); fclose(f);
+    ciukizip *z=NULL; assert(ciukizip_open_mem(&z,data,(size_t)n,NULL)==CIUKIZIP_OK);
+    ciukizip_entry e; char *out=NULL;
+    if (ciukizip_locate(z,name,1,&e)==CIUKIZIP_OK) { out=malloc(e.uncompressed_size+1); size_t got=0;
+        assert(out && ciukizip_extract(z,NULL,out,e.uncompressed_size+1,&got)==CIUKIZIP_OK); out[got]=0; }
+    ciukizip_close(z); free(data); return out;
+}
+int main(int argc,char **argv)
+{
+    assert(argc==2); root=argv[1];
+    put("/system/logs/BOOT.LOG","Ciuki VMM F0 build 9\n[power] previous shutdown record=none replay=0\n[net] dhcp ip=10.0.0.7 owner=Rossi\n");
+    put("/system/logs/BOOT1.LOG","Ciuki VMM F0 build 8\n[ata] count=1\n");
+    put("/system/logs/BOOT.L01","[bootlog] segment seq=1 ms=5\n[display] mode_set result=0 owner=Rossi\n");
+    put("/system/logs/CRASH0.TXT","CiukiOS crash sequence=1\nexe=/CiukiOS/Users/Rossi/Giochi/gioco.exe\n");
+    put("/system/logs/user/WCRASH0.TXT","CiukiOS crash sequence=2\n");
+    put("/System/BUILD.TXT","schema=1\nsource_commit=unknown\n");
+    put("/CiukiOS/Users/Rossi/Documents/x.txt","x");
+    put("/CiukiOS/Users/Default/x.txt","x");
+    put("/mnt/f/.keep","");
+    put("/mnt/c/.keep","");
+    /* The sharing record (apps/netshare/share.h): computer, workgroup, a share. */
+    {
+        struct ns_config *c=calloc(1,sizeof(*c)); assert(c);
+        snprintf(c->computer,sizeof(c->computer),"STUDIO-ROSSI"); snprintf(c->workgroup,sizeof(c->workgroup),"CASA");
+        c->shares[0].present=1; snprintf(c->shares[0].name,sizeof(c->shares[0].name),"FotoMare");
+        /* Both spellings: a native session reads /CiukiOS/System/Settings (fx-folderids). */
+        static const char *const cfg[]={"/system/settings/sharing.cfg","/CiukiOS/System/Settings/sharing.cfg"};
+        for (unsigned k=0;k<2;k++) {
+            char p[4096]; put(cfg[k],""); FILE *f=fopen(map(cfg[k],p),"wb");
+            assert(f && fwrite(c,1,sizeof(*c),f)==sizeof(*c) && !fclose(f));
+        }
+        free(c);
+    }
+    setenv("USERNAME","Rossi",1); setenv("USERPROFILE","/CiukiOS/Users/Rossi",1);
+    struct hr_identity id; assert(!hr_collect_identity(&id));
+    int user=0,computer=0,share=0,generic=0;
+    for (unsigned i=0;i<id.count;i++) {
+        user|=!strcmp(id.words[i].text,"Rossi"); computer|=!strcmp(id.words[i].text,"STUDIO-ROSSI");
+        share|=!strcmp(id.words[i].text,"FotoMare")||!strcmp(id.words[i].text,"CASA"); generic|=!strcmp(id.words[i].text,"Default");
+    }
+    assert(user && computer && share && !generic);
+    unsetenv("USERPROFILE");   /* the rest: a layout-0 session (/system/logs) */
+    /* The log service: machine logs, then the caller's own as ulog:. */
+    struct hr_bundle_io io; hr_collect_io(&io);
+    char leaf[64]; uint64_t bytes=0; unsigned machine=0,user_logs=0;
+    for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { if (!strncmp(leaf,"ulog:",5)) user_logs++; else machine++; }
+    assert(machine==4 && user_logs==1);
+    assert(!io.size(io.ctx,"log:BOOT.LOG",&bytes) && bytes>40);
+    char buf[64]; size_t got=0; assert(!io.read(io.ctx,"log:BOOT.LOG",6,buf,4,&got) && got==4 && !memcmp(buf,"VMM ",4));
+    assert(io.size(io.ctx,"log:BOOT2.LOG",&bytes)==-ENOENT && !io.size(io.ctx,"file:/System/BUILD.TXT",&bytes));
+    /* An older kernel (ENOSYS): the LOGS folder itself; no user scope. */
+    log_service=0;
+    machine=0; for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { assert(strncmp(leaf,"ulog:",5)); machine++; }
+    if (machine!=5) fprintf(stderr,"folder entries %u\n",machine);
+    assert(machine==5 /* BOOT.LOG BOOT1.LOG BOOT.L01 CRASH0.TXT user/ */ && !io.size(io.ctx,"log:BOOT1.LOG",&bytes) && bytes==35);
+    assert(io.size(io.ctx,"ulog:WCRASH0.TXT",&bytes)==-ENOENT);
+    /* Not an administrator: the machine logs say EPERM, the rest is collected. */
+    log_service=2;
+    assert(io.size(io.ctx,"log:BOOT.LOG",&bytes)==-EPERM && !io.size(io.ctx,"file:/System/BUILD.TXT",&bytes));
+    log_service=1;
+    /* Prepare: Safe Mode from the boot flags, destinations, report and state. */
+    struct hr_collect *c=calloc(1,sizeof(*c)); struct hr_native *n=calloc(1,sizeof(*n)); assert(c && n);
+    hr_collect_prepare(c,n);
+    assert(c->mode==HR_MODE_SAFE && !c->plan_error && c->report && c->state && strstr(c->state,"[hangdiag] previous_end=watchdog"));
+    assert(c->dest_count>=1);
+    /* Destinations are probed through /mnt/<x> on the target; here: build them as listed. */
+    c->dest_count=2;
+    c->dests[0]=(struct hr_dest){.drive=5,.kind=HR_DEST_USB,.generation=5,.free=900u*4096u,.free_known=1}; snprintf(c->dests[0].root,sizeof(c->dests[0].root),"/mnt/f");
+    c->dests[1]=(struct hr_dest){.drive=2,.kind=HR_DEST_DRIVE,.free=10u*4096u,.free_known=1}; snprintf(c->dests[1].root,sizeof(c->dests[1].root),"/mnt/c");
+    hr_collect_select(c,1);   /* 40 KB free: the compact collection */
+    assert(c->level==HR_BUNDLE_COMPACT);
+    hr_collect_select(c,0);
+    assert(c->level==HR_BUNDLE_FULL && c->plan.boot_end[1]==HR_BOOT_FAILED);
+    assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP"));
+    char p[4096]; struct stat st; assert(stat(map("/mnt/f/CIUKILOG.TMP",p),&st) && errno==ENOENT);
+    char *boot=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG"); assert(boot && strstr(boot,"ip=<lan-ip> owner=<user>") && !strstr(boot,"Rossi")); free(boot);
+    char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"/CiukiOS/Users/<user>/<name>/<name>.exe")); free(crash);
+    char *ucrash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/USER-WCRASH0.TXT"); assert(ucrash); free(ucrash);
+    char *hw=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/CIUKIREP.TXT"); assert(hw && strstr(hw,"Computer <computer>")); free(hw);
+    char *state=entry("/mnt/f/CIUKILOG.ZIP","STATE/STATE.TXT"); assert(state && strstr(state,"safe_mode=1") && strstr(state,"(safe mode)")); free(state);
+    char *manifest=entry("/mnt/f/CIUKILOG.ZIP","MANIFEST.TXT"); assert(manifest && strstr(manifest,"mode=safe mode")); free(manifest);
+    /* The stick was replaced while writing: nothing published, the old archive kept, no temporary left. */
+    struct stat before; assert(!stat(map("/mnt/f/CIUKILOG.ZIP",p),&before));
+    generation=6; assert(hr_collect_save(c,NULL)==-ENODEV); generation=5;
+    struct stat after; assert(!stat(map("/mnt/f/CIUKILOG.ZIP",p),&after) && after.st_size==before.st_size);
+    assert(stat(map("/mnt/f/CIUKILOG.TMP",p),&st) && errno==ENOENT);
+    /* A full destination: ENOSPC, the temporary removed, the old archive kept. */
+    write_budget=2000; assert(hr_collect_save(c,NULL)==-ENOSPC); write_budget=(size_t)-1;
+    assert(stat(map("/mnt/f/CIUKILOG.TMP",p),&st) && errno==ENOENT);
+    assert(!stat(map("/mnt/f/CIUKILOG.ZIP",p),&after) && after.st_size==before.st_size);
+    /* Cancel from the window: nothing published. */
+    volatile int cancel=1; struct hr_bundle_progress prog={NULL,NULL,&cancel};
+    assert(hr_collect_save(c,&prog)==-ECANCELED && stat(map("/mnt/f/CIUKILOG.TMP",p),&st));
+    hr_collect_free(c); free(c); free(n);
+    puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
+    return 0;
+}

@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: MIT
+ * fx-testerlogs: "Collect logs for CiukiOS", one ZIP a beta tester sends us.
+ *
+ * Three layers, all host-testable and shared by the desktop program
+ * (hwreport --collect), Safe Mode (the same program) and the Setup CD
+ * Rescue page (apps/setup/rescue.c, reading the installed disk):
+ *  - hr_zip_*: a sequential PKWARE ZIP writer (APPNOTE 6.3.10 4.3.7 local
+ *    header, 4.3.12 central directory, 4.3.16 end record; method 0 stored or
+ *    8 deflated with the repository's stb DEFLATE, no data descriptors, no
+ *    ZIP64). Each entry is compressed whole before its header is written, so
+ *    the sink only appends: a file, a growing buffer, a USB-only host call.
+ *  - hr_scrub_*: the privacy filter. It replaces user, computer and network
+ *    names, profile paths and the names of files in user folders, IPv4/IPv6
+ *    and MAC addresses, e-mail, IRC/Telegram identifiers, URLs and host
+ *    names, and the values of keys that carry typed or personal text.
+ *  - hr_bundle_*: the plan (what exists, its size, which boots are kept)
+ *    and the writer (manifest, summary, each entry filtered and compressed,
+ *    progress, every unreadable part recorded and the rest still written).
+ * docs/validation/fx-testerlogs.md has the sources and the decisions. */
+#ifndef CIUKI_HWREPORT_BUNDLE_H
+#define CIUKI_HWREPORT_BUNDLE_H
+#include "report.h"
+#include <stdint.h>
+#include <stddef.h>
+
+/* ---- ZIP writer (archive.c) ---- */
+#define HR_ZIP_ENTRIES 96u
+#define HR_ZIP_NAME 48u
+#define HR_ZIP_ENTRY_MAX (16u * 1024u * 1024u) /* one entry, uncompressed */
+struct hr_zip_sink {
+    void *ctx;
+    int (*write)(void *, const void *, size_t); /* 0 or negative errno; all bytes or an error */
+};
+struct hr_zip_entry {
+    char name[HR_ZIP_NAME];
+    uint32_t crc, compressed, size, offset;
+    uint16_t method;
+};
+struct hr_zip {
+    const struct hr_zip_sink *sink;
+    uint16_t date, time; /* MS-DOS date/time of every entry */
+    uint32_t offset;     /* bytes written so far */
+    unsigned count;
+    int error;           /* first sink/limit error; every later call returns it */
+    struct hr_zip_entry entries[HR_ZIP_ENTRIES];
+};
+uint32_t hr_crc32_update(uint32_t crc, const void *data, size_t n); /* standard CRC-32, crc 0 to start */
+void hr_dos_time(int64_t unix_seconds, uint16_t *date, uint16_t *time); /* UTC; before 1980 -> 1980-01-01 */
+void hr_zip_begin(struct hr_zip *, const struct hr_zip_sink *, int64_t unix_seconds);
+/* Names: ASCII, at most HR_ZIP_NAME-1 bytes, '/' separated, no '..', no
+ * leading '/'. *stored_bytes (optional) receives the compressed size. */
+int hr_zip_add(struct hr_zip *, const char *name, const void *data, size_t n, uint32_t *stored_bytes);
+int hr_zip_end(struct hr_zip *);
+
+/* ---- Privacy filter (scrub.c) ---- */
+#define HR_ID_WORDS 64u
+#define HR_ID_LEN 64u
+enum { HR_ID_USER, HR_ID_COMPUTER, HR_ID_NETWORK, HR_ID_KINDS };
+struct hr_identity {
+    unsigned count;
+    struct { uint8_t kind, length; char text[HR_ID_LEN]; } words[HR_ID_WORDS];
+};
+/* Adds a known personal string (a user or profile name, the computer name,
+ * a workgroup, share or network name). Shorter than 2 bytes, generic names
+ * (Default, Public, All Users, ...) and duplicates are ignored (0). */
+int hr_identity_add(struct hr_identity *, unsigned kind, const char *text);
+enum {
+    HR_SCRUB_IDENTITY, HR_SCRUB_PATH, HR_SCRUB_ADDRESS, HR_SCRUB_MAC, HR_SCRUB_EMAIL,
+    HR_SCRUB_URL, HR_SCRUB_HOST, HR_SCRUB_HANDLE, HR_SCRUB_TEXT, HR_SCRUB_CONTROL, HR_SCRUB_KINDS
+};
+struct hr_scrub_counts { uint32_t kind[HR_SCRUB_KINDS]; uint32_t lines; };
+/* One line without its terminator; the output never holds a newline, a NUL
+ * or another control byte. -ENOSPC when it does not fit (nothing usable). */
+int hr_scrub_line(const struct hr_identity *, const char *in, size_t n, char *out, size_t cap, size_t *written,
+                  struct hr_scrub_counts *);
+/* Whole text, line by line. A text that does not fit is cut at a line
+ * boundary with a marker line and -EFBIG is returned with *written set. */
+int hr_scrub_text(const struct hr_identity *, const char *in, size_t n, char *out, size_t cap, size_t *written,
+                  struct hr_scrub_counts *);
+extern const char *const hr_scrub_names[HR_SCRUB_KINDS];
+
+/* ---- Bundle (bundle.c) ---- */
+/* Logical sources. "log:NAME" is a leaf of the machine LOGS folder (folder
+ * ID 64: BOOT.LOG, BOOT1.L03, SELFTEST.LOG, CRASH0.TXT, ...); "file:PATH"
+ * a path in the system's own spelling. The adapter maps both: the SYSTEM
+ * log service or the files on the desktop, the installed disk in Rescue. */
+struct hr_bundle_io {
+    void *ctx;
+    int (*size)(void *, const char *source, uint64_t *bytes);           /* -ENOENT when absent */
+    int (*read)(void *, const char *source, uint64_t offset, void *buf, size_t cap, size_t *got);
+    int (*list)(void *, unsigned index, char leaf[64], uint64_t *bytes); /* LOGS folder; -ENOENT past the end */
+};
+#define HR_BUNDLE_ITEMS 72u
+#define HR_BUNDLE_SOURCE 96u
+enum hr_item_kind { HR_ITEM_LOG, HR_ITEM_TEXT };
+enum hr_item_state { HR_ITEM_PLANNED, HR_ITEM_DONE, HR_ITEM_PARTIAL, HR_ITEM_MISSING, HR_ITEM_FAILED, HR_ITEM_OMITTED };
+enum hr_boot_end { HR_BOOT_UNKNOWN, HR_BOOT_RUNNING, HR_BOOT_CLEAN, HR_BOOT_FAILED, HR_BOOT_ABSENT };
+struct hr_bundle_item {
+    char zip_name[HR_ZIP_NAME];
+    char source[HR_BUNDLE_SOURCE];
+    uint8_t kind, state, boot; /* boot: 0..2 for boot logs and their segments, 255 otherwise */
+    uint32_t sequence;        /* segment order inside one boot */
+    uint64_t size;            /* source size from the plan */
+    uint64_t head, tail;      /* window read: [0,head) and [size-tail,size); head==size: whole */
+    uint64_t taken;           /* bytes actually read */
+    uint32_t stored, written; /* compressed and filtered sizes */
+    int error;
+    char note[40];            /* why OMITTED, MISSING or PARTIAL (English, MANIFEST.TXT) */
+};
+/* Budgets. FULL keeps every segment of the selected boots up to
+ * HR_BUNDLE_BOOT_MAX per boot (newest segments first); COMPACT keeps the head
+ * (protected prefix with the black-box replay) and the tail of each file and
+ * aims at a 1.44 MB floppy. */
+enum hr_bundle_level { HR_BUNDLE_FULL, HR_BUNDLE_COMPACT };
+#define HR_BUNDLE_BOOT_MAX (16u * 1024u * 1024u)
+#define HR_BUNDLE_HEAD (128u * 1024u)
+#define HR_BUNDLE_TAIL (192u * 1024u)
+#define HR_BUNDLE_OTHER_MAX (1024u * 1024u)   /* any other file, head and tail kept */
+#define HR_BUNDLE_COMPACT_OTHER (64u * 1024u)
+enum hr_bundle_mode { HR_MODE_DESKTOP, HR_MODE_SAFE, HR_MODE_RESCUE };
+struct hr_bundle_plan {
+    unsigned count, level, mode;
+    struct hr_bundle_item items[HR_BUNDLE_ITEMS];
+    uint8_t boot_end[3];    /* hr_boot_end of BOOT.LOG, BOOT1.LOG, BOOT2.LOG */
+    uint8_t boot_kept[3];
+    uint8_t boot_segments[3];
+    char boot_reason[3][96]; /* the record that decided boot_end (filtered) */
+    uint64_t raw;            /* bytes that will be read */
+    uint64_t estimate, upper;/* expected and worst ZIP size */
+    unsigned missing;        /* planned sources that do not exist */
+};
+/* Texts the caller generated (already formatted; filtered again here). */
+struct hr_bundle_extra { const char *zip_name, *text; size_t length; int error; };
+struct hr_bundle_progress {
+    void *ctx;
+    void (*step)(void *, unsigned item, unsigned items, uint64_t done, uint64_t total);
+    volatile int *cancel; /* nonzero: stop after the current entry (-ECANCELED) */
+};
+struct hr_bundle_result {
+    int error;               /* 0, or the error that stopped the archive (sink, memory, cancel) */
+    unsigned written, partial, missing, failed, omitted;
+    uint64_t bytes;          /* ZIP size */
+    struct hr_scrub_counts counts;
+};
+/* Builds the plan: the fixed list of sources, their sizes and the boot
+ * selection (current, previous and the last failed one). Never fails for an
+ * absent or unreadable source: it is marked and named in the manifest. */
+int hr_bundle_plan(const struct hr_bundle_io *, unsigned mode, unsigned level, struct hr_bundle_plan *);
+/* Writes MANIFEST.TXT, README.TXT, the extras and every planned item. */
+int hr_bundle_write(struct hr_bundle_plan *, const struct hr_bundle_io *, const struct hr_identity *,
+                    const struct hr_bundle_extra *, unsigned extras, const struct hr_zip_sink *,
+                    int64_t unix_seconds, const struct hr_bundle_progress *, struct hr_bundle_result *);
+/* The short summary the tester reviews before saving (what is included,
+ * what is removed). Same text as README.TXT's first part. */
+int hr_bundle_summary(const struct hr_bundle_plan *, char *out, size_t cap);
+/* File name on the destination: CIUKILOG.ZIP (8.3 for floppies and DOS). */
+#define HR_BUNDLE_FILE "CIUKILOG.ZIP"
+#define HR_BUNDLE_TEMP "CIUKILOG.TMP"
+#endif

@@ -194,10 +194,54 @@ The ready image uses the CiukiUser account described above. Device support depen
 
 Conversion and integrity tests do not establish Windows/macOS launcher or VirtualBox/VMware runtime qualification. Consult the evidence attached to the published release.
 
+## How to report a problem
+
+This beta is for testers: when something goes wrong on your computer, send us
+its logs. One action collects everything we need in one file.
+
+1. Open **Start > Programs > Accessories > System Tools > Collect logs for
+   CiukiOS**. The same window opens from Hardware Report, from the **Help**
+   menu of CiukiOS Help, and from the **Collect logs...** button of a program
+   error or of a failed shut down.
+2. Read the summary, choose where to save (a USB stick, a floppy disk,
+   another disk or a mapped network drive, or Documents) and click **Save**.
+   The window shows the expected size and the progress. On a floppy disk or a
+   nearly full stick it saves a smaller collection (the start and the end of
+   each log).
+3. Send the file **CIUKILOG.ZIP** together with a short description: what you
+   did, what you expected, what happened, and whether it happens again.
+
+Where to send it: **[REPORT-DESTINATION: the CiukiOS team fills this in]**.
+
+What the file contains: the hardware report, the installed build, the logs of
+this boot, the previous one and the last one that did not end normally, the
+black box, crash, hang and startup records, the last self-test report and the
+display, 3D, audio and network driver states. `MANIFEST.TXT` inside lists
+every part and says what could not be collected and why.
+
+Your privacy: before saving, CiukiOS removes user, computer and network names,
+user folders and the names of your files, IP and MAC addresses, e-mail, IRC
+and Telegram names, web addresses and anything typed (window titles,
+commands, keys). Nothing is sent automatically; the file stays where you
+saved it until you send it. Reading the system logs needs an administrator
+account; another account saves the other parts.
+
+When CiukiOS does not start:
+
+- Start it in **Safe mode** (hold Ctrl or press F8 at startup, choose 3) and
+  collect the logs there.
+- Or start the computer from the **Setup CD**, open **Rescue** and click
+  **Collect logs to USB**: it reads the installed disk without writing to it
+  and saves `CIUKILOG.ZIP` on the USB stick.
+- If the computer stops early during startup, choose **2. Logged (start with
+  diagnostic logging)** in the Startup menu once: the most detailed records
+  are written to the disk as they happen. Then start normally, in Safe mode or
+  from the Setup CD, and collect the logs.
+
 ## Known limitations
 
 - Twenty titles are bundled in Games edition, but the reviewed beta history records promoted gameplay calibration for sixteen. Jazz Jackrabbit, Raptor, Descent II demo and Wacky Wheels still need completed gameplay qualification; inclusion is not a compatibility guarantee.
-- Hardware qualification remains incomplete. The beta is a prerelease; adapter support, installers and applications need qualification on the actual configuration. Use the unattended self-test boot to collect hardware diagnostics.
+- Hardware qualification remains incomplete. The beta is a prerelease; adapter support, installers and applications need qualification on the actual configuration. Use the unattended self-test boot to collect hardware diagnostics, then Collect logs for CiukiOS (see "How to report a problem").
 - Accelerated 3D requires successful qualification and supported states. Software fallback may be slow. NVIDIA 3D is software-only and Matrox cannot accelerate the full Quake III state set.
 - Direct3D through wined3d and the remaining Win16 subsystem are deferred until after the beta. Supporting an InstallShield 5 NE bootstrap does not imply general Win16 compatibility.
 - The Win32 API and device support remain incomplete. WinINet has no TLS; NetSurf uses its separate BearSSL TLS 1.2 implementation.
