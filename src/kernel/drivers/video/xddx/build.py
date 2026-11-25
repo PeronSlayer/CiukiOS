@@ -16,10 +16,12 @@ ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
 # One instance of each X server module per port (fx-xddxinteg): the I2C
 # protocol, the DDC readers/EDID parser/printer/properties (ddc.c), the EDID,
-# CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c) and the
+# CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c), EXA
+# registration (exa.c), the linear offscreen manager (fbman.c) and the
 # native vgaHW view; see PATCHES.md for every generated adaptation.
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "crtc.c",
           HERE / "i2c.c", HERE / "ddc.c", HERE / "properties.c", HERE / "monitor.c",
+          HERE / "exa.c", HERE / "fbman.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.

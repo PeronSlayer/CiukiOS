@@ -239,6 +239,16 @@ int strncasecmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+char *strstr(const char *haystack, const char *needle)
+{
+    if (!*needle) return (char *)haystack;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *h == *n) { h++; n++; }
+        if (!*n) return (char *)haystack;
+    }
+    return NULL;
+}
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
@@ -792,7 +802,13 @@ void xf86UnclaimPciSlot(struct pci_device *dev) {}
 pointer xf86LoadDrvSubModule(DriverPtr driver, const char *name)
 { return xf86LoadSubModule(NULL, name); }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
-int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
+/* common/xf86Helper.c: xf86ScrnInfoPrivateCount lives as long as the X
+ * server process, like the static indexes drivers and vgaHW cache from it
+ * (vgaHWPrivateIndex, xf86CrtcConfigPrivateIndex). Here that is the life of
+ * the combined port object: a destroyed and re-probed port keeps those
+ * statics, so the counter is never reset. Eight slots (xf86AllocateScreen). */
+static int scrn_private_count;
+int xf86AllocateScrnInfoPrivateIndex(void) { return scrn_private_count < 8 ? scrn_private_count++ : -1; }
 /* Entity privates (common/xf86Bus.c): indexes are handed out in order and
  * kept across server generations of one server lifetime, as
  * xf86EntityPrivateCount is; a destroyed port is a new X server process
@@ -1206,9 +1222,14 @@ void UpdateCurrentTime(void) {}
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
+static Bool create_screen_resources(ScreenPtr pScreen) { return TRUE; }
 static Bool modify_pixmap_header(PixmapPtr pixmap, int width, int height, int depth, int bpp, int devKind, pointer bits)
 {
     if (!pixmap) return FALSE;
+    if (width > 0) pixmap->drawable.width = (unsigned short)width;
+    if (height > 0) pixmap->drawable.height = (unsigned short)height;
+    if (depth > 0) pixmap->drawable.depth = (unsigned char)depth;
+    if (bpp > 0) pixmap->drawable.bitsPerPixel = (unsigned char)bpp;
     if (devKind > 0) pixmap->devKind = devKind;
     if (bits) pixmap->devPrivate.ptr = bits;
     return TRUE;
@@ -1225,13 +1246,15 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->CloseScreen = close_screen;
     pScreen->BlockHandler = block_handler; /* miScreenInit: NoopDDA */
     pScreen->WakeupHandler = wakeup_handler;
+    pScreen->CreateScreenResources = create_screen_resources;
     pScreen->GetScreenPixmap = get_screen_pixmap;
     pScreen->ModifyPixmapHeader = modify_pixmap_header;
+    pScreen->pixmap.drawable.type = DRAWABLE_PIXMAP;
     pScreen->pixmap.drawable.pScreen = pScreen;
-    pScreen->pixmap.drawable.width = (unsigned)width;
-    pScreen->pixmap.drawable.height = (unsigned)ysize;
-    pScreen->pixmap.drawable.bitsPerPixel = (unsigned)bpp;
-    pScreen->pixmap.drawable.depth = (unsigned)scrn->depth;
+    pScreen->pixmap.drawable.width = (unsigned short)xsize;
+    pScreen->pixmap.drawable.height = (unsigned short)ysize;
+    pScreen->pixmap.drawable.depth = (unsigned char)scrn->depth;
+    pScreen->pixmap.drawable.bitsPerPixel = (unsigned char)bpp;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1316,14 +1339,6 @@ Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
     s->offscreen = (BoxRec){0, 0, (short)scrn->displayWidth, (short)(rows > 32767 ? 32767 : rows)};
     return TRUE;
 }
-FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen, int length, int granularity, MoveLinearCallbackProcPtr moveCB,
-                                        RemoveLinearCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenLinear(FBLinearPtr area) {}
-Bool xf86ResizeOffscreenLinear(FBLinearPtr resize, int size) { return FALSE; }
-Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen, int *size, int granularity, int priority)
-{ if (size) *size = 0; return FALSE; }
-
 /* ---- cursor, DPMS, colormap, DGA, shadow, Xv registrations ---- */
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)
@@ -1567,7 +1582,8 @@ int xddx_sscanf(const char *in,const char *fmt,...)
 void xf86XVFreeVideoAdaptorRec(XF86VideoAdaptorPtr a) { xfree(a); }
 /* EXA screen-pixmap services; unsupported optional modules are refused. */
 #include "exa.h"
-#include "shadow.h"
+#include "shadow.h" /* the pristine 1.7.7 header (fx-xddxinteg) */
+#include "damagestr.h"
 pointer LoadSubModule(pointer mod, const char *name, const char **paths, const char **subdirs,
     pointer options, const XF86ModReqInfo *req, int *major, int *minor)
 {
@@ -1575,27 +1591,15 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
     if (major) *major = 1; if (minor) *minor = 0; return NULL;
 }
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
-ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
-Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr info)
-{
-    struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]);
-    if (!s || !info || info->exa_major != 2 || !info->WaitMarker || !info->PrepareSolid || !info->Solid ||
-        !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy) return FALSE;
-    s->exa = info; return TRUE;
-}
-void exaDriverFini(ScreenPtr screen)
-{ struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]); if (s) s->exa = NULL; }
-unsigned long exaGetPixmapOffset(PixmapPtr pixmap)
-{
-    struct xddx_screen *s = pixmap ? xddx_screen(xf86Screens[pixmap->drawable.pScreen->myNum]) : NULL;
-    if (!s || !s->exa) return 0;
-    return (unsigned long)((uintptr_t)pixmap->devPrivate.ptr - (uintptr_t)s->exa->memoryBase);
-}
-unsigned long exaGetPixmapPitch(PixmapPtr pixmap) { return pixmap ? (unsigned long)pixmap->devKind : 0; }
+/* EXA registration, sync markers and pixmap offsets: exa.c; the linear
+ * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
 Bool shadowSetup(ScreenPtr screen) { return FALSE; }
-Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, void *window, int rotate, void *closure)
+Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, ShadowWindowProc window, int rotate, void *closure)
 { return FALSE; }
 void shadowRemove(ScreenPtr screen, PixmapPtr pixmap) {}
+/* damage.c 1.7.7 DamageRegion; reached only through a shadow buffer, which
+ * shadowSetup above never creates. */
+RegionPtr DamageRegion(DamagePtr pDamage) { return &pDamage->damage; }
 Bool xf86IsPc98(void) { return FALSE; }
 void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
 void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),
@@ -1604,7 +1608,6 @@ void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),
 { /* Only fixed-clock, pre-Blade chips call this unavailable probe. */
     if (P && !P->fault) P->fault = "fixed_clock_probe_absent";
 }
-Bool xf86InitFBManagerLinear(ScreenPtr screen, int offset, int size) { return FALSE; }
 /* The only scanf format used by the native DDX inventory: GammaBrightness.
  * Decimal gamma and a decimal signed integer; strict bounded input. */
 int xddx_scan_gamma(const char *text, double *real, int *integer)

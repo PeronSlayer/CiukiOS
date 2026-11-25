@@ -332,6 +332,8 @@ includes the complete `ddcProperty.c` view. No pristine source is modified.
 | E4 | `DDCModesFromEstIII` | Visit bit zero as well as bits 7..1, and reject reserved indices past the 44-entry table. Upstream misses one advertised mode per byte and can index beyond its table on malformed reserved bits. |
 | E5 | `DDCModesFromStandardTiming` | Pass the actual array length: five timings for a detailed descriptor, eight for the EDID base. Upstream uses eight for both, reading beyond the last detailed descriptor. All timing calculations and selection rules are retained. |
 | E6 | `xf86DeleteMode` | Free the record and name through `xddx_free_tracked`, which frees only live tracked blocks (fx-xddxinteg, from the fx-ddxsis deletion guard). Older ports keep their default modes in one compact pool with static names; upstream list unlinking is unchanged. Replaces the fx-ddxsis hand-written deletion and the fx-ddxr128/fx-ddxsis duplicates of the other selected helpers. |
+| E7 | `xf86CVTMode`, `xf86GTFMode` | Reject dimensions outside 8..8192 x 2..8192, negative or nonfinite refresh and refresh above 240 Hz before the arithmetic (GTF also a zero rate); return NULL (fx-ddxchrome CVT1/GTF1, shared since fx-xddxinteg). Upstream's integer products could overflow and its float comparisons trust signalling NaNs. |
+| E8 | `xf86DDCGetModes` | Return NULL for an absent decoded EDID before the vendor log line dereferences it (fx-ddxchrome EM4). |
 | P1 | `ddcProperty.c` entry and allocation | Rename the upstream entry to set_ddc_properties; flag a failed property allocation. Compile its unchanged EDID1/EDID2 checksum/name/length and DisplayID selection logic. Wrapper macros stage the monitor policy and up to two property updates; the public entry validates raw capacity and exact live screen identity, then commits with no further allocation. A failed request frees staged modes/values and preserves prior policy/properties. |
 
 The wrapper supplies xf86SetModeDefaultName with bounded integer name
@@ -392,7 +394,9 @@ The common native services gained, without a new platform record:
 * `xf86LoadDrvSubModule` uses the same built-in module-name registrations;
   `xf86IsPc98` is false (one definition, shared with fx-ddxtrident); `xf86UnclaimPciSlot` changes no platform leases.
   `xf86GetOptValULong` reads a processed numeric option.
-* `inputstr.h`/`xf86Parser.h` supply the shared opaque native vocabulary;
+* `inputstr.h` supplies the shared opaque native vocabulary (the lane's
+  opaque `xf86Parser.h` stand-in gave way to the pristine imported header in
+  fx-xddxinteg; `Rotation` comes from `xddx_dix.h`);
   `miPointerGetPosition` returns the server's recorded cursor coordinates.
 * An empty `xf86XVListGenericAdaptors` initializes its output to NULL, as
   `common/xf86xv.c` does. Leaving that output uninitialized let Mach64's
@@ -469,3 +473,53 @@ matching and register sequences; migrating them requires separate evidence.
 The native mode records do not carry a VScan override. No GPU register recipe
 or floating-point instruction is added; previous successful port digests
 remain the regression oracle.
+
+## OpenChrome source-compilation inventory
+
+Pristine xorg-server 1.7.7 headers `xf86Crtc.h`, `xf86RandR12.h`,
+`xf86Parser.h`, `xf86Optrec.h` and `shadow.h` are imported once for the
+OpenChrome 0.6.0 source compilation. Original paths and byte hashes are in
+UPSTREAM.json and SHA256SUMS. They are not edited and no compilation-view
+patch is applied to them. The shared xddx DIX wrappers supply the render,
+RandR and Damage types those declarations reference. These are compilation
+vocabulary; the corresponding services are still absent. This import does
+not advertise a working RandR/EXA/OpenChrome runtime owner.
+
+## Native I2C / DDC / mode views (fx-ddxchrome rounds 2-3)
+
+fx-ddxchrome generated its own views of `xf86i2c.c`, `ddc.c`,
+`interpret_edid.c`, `xf86Modes.c`, `xf86Mode.c`, `xf86cvt.c`, `xf86gtf.c` and
+`xf86EdidModes.c`, with native `i2c.c`, `ddc.c`, `edid.c`, `modes.c` and
+`edid_modes.c` wrappers. fx-xddxinteg keeps one view per upstream file (the
+fx-ddxi740 set above) and maps the lane's patch ids onto it:
+I2C1 = I2, I2C2 = I4, I2C3 = I5 (same `xddx_driver_i2c` hook);
+DDC1-DDC4, DDC7, DDC8, DDC11-DDC14, DDC16 = D2; DDC5, DDC6 = D4;
+DDC9, DDC10, DDC15 = D1 (plus the per-port DDC gate); DDC17 (base-block
+header) = D4's header check after the read, without an extra retry;
+MODE1, MODE2 = E2 (`xf86DuplicateMode`); MODE3 = E1, which now also selects
+`xf86ModeWidth`, `xf86ModeHeight` and `xf86ModeStatusToString`;
+CVT1, GTF1 = E2 plus the new E7 input validation; CVT2, GTF2, EM1-EM3 = E2;
+EM4 = the new E8. DDC18, EM5, CVT3, GTF3 and GTF4 only silenced warnings
+(signedness, unused spreadsheet temporaries); the shared views are compiled
+with those diagnostics suppressed, so they are not applied. `xddx_i2c_clear`
+is the shared `xddx_i2c_forget`; `xf86SetDDCproperties` is the shared
+`ddcProperty.c` view behind `xddx_driver_ddc`. The lane's GTF `rint` binding is
+the shared `xddx_rint` (`ciuki_sf_rint`). Native EXA registration, screen-pixmap
+dispatch and the nonmoving linear BO allocator remain shared glue in
+`xddx/{exa,fbman}.c` (since fx-xddxinteg they replace the fx-ddxtrident EXA
+registration and the linear-manager stub in `xserver.c`).
+
+Native `xddx/crtc.c` adapts the 1.7.7 `xf86Crtc.c` registration, identity-mode
+transaction, DPMS and EDID ownership sequences. Its source retains that file's
+Keith Packard / Red Hat copyright and permission notice. Native differences:
+bounded registration, checked allocation rollback, initialized unit gamma,
+checked private-index allocation, missing-hook refusal, identity-only rotation,
+latched-fault stops, array-mask repair on destruction, balanced raw EDID cleanup
+and compat-monitor borrowing. fx-xddxinteg merged it with the fx-ddxr128
+`crtc.c` into one file: these records/transactions (the 1.7.7 order: output
+and CRTC fixups, prepare, mode_set, initial gamma, commit, rollback on
+failure; DPMS outputs-last for On and first for Off) serve every port, and
+the fx-ddxr128 single-desktop services (initial configuration, desired
+modes, CRTC cursor fanout, kept firmware scanout, `randr_crtc` gamma bridge,
+fbdevhw refusal) are added on the same records. RandR protocol/screen setup
+and transform/rotation storage remain absent.

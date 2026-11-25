@@ -11,6 +11,7 @@
 #include "xf86cmap.h"
 #include "xf86xv.h"
 #include "xaa.h"
+#include "exa.h"
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
@@ -47,6 +48,8 @@ struct xddx_screen {
     int dga_count;
     int adaptor_count;
     BoxRec offscreen;
+    struct xddx_linear *linears;
+    int linear_start, linear_end;
     unsigned char *cursor_bits;
     unsigned long last_use;
 };
@@ -137,7 +140,6 @@ struct xddx {
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
-    int private_indexes;
     void *pci_devices; /* discovered read-only catalogue records */
     void *blocks; /* live X allocations */
     void *atoms; /* server-owned interned names, private to properties.c */
@@ -157,6 +159,9 @@ bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, i
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 void xddx_reset_server(void);
 void xddx_free_all(void);
+bool xddx_driver_i2c(void);
+Bool xddx_exa_pixmap_valid(PixmapPtr);
+void xddx_fbman_fini(struct xddx_screen *);
 void xddx_free_owner(unsigned long owner);
 void xddx_forget_screen(int index);
 void xddx_i2c_forget(int index);

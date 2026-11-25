@@ -588,3 +588,79 @@ applies the upstream tiny/stereo descriptor refusal. The two original mode
 source files are preserved in the sole server inventory for comparison;
 only these integer services are adapted, not the X RandR consumer or its
 floating-point mode generator. See the NV03 contract for the regressions.
+## OpenChrome source-compilation preparation (not runtime admission)
+
+[openchrome-ddx-port.md](openchrome-ddx-port.md) records the 0.6.0 source
+inventory, generated adaptations, upstream EXA command model and outstanding
+shared-service obligations. The five pristine CRTC/RandR/parser/shadow headers
+are imported once. Shared DIX render, drawable/pixmap, CreateScreenResources,
+RandR/Damage vocabulary and freestanding C declarations let every UMS source
+compile. They do not implement the absent services. Existing ports retain
+their service/lifecycle behaviour; the OpenChrome recipe rejects missing
+symbols and is absent from the canonical builder. No incomplete DDX owner is
+admitted through this preparation.
+
+## OpenChrome continuation: shared native services
+
+`fx-ddxchrome` round 2 adds native EXA registration and synchronous screen
+Solid/Copy dispatch, fb drawable/resource initialization, and an explicitly
+bounded linear BO allocator. Failed Prepare returns unsupported for software
+fallback. XAA pattern/expansion refuse EXA-only screens. The private native
+records remain confined to their combined family object.
+
+The pinned server's complete I2C module, DDC transfer module and EDID parser
+are imported once into the server inventory and compiled through exact-match
+views. Their bus/device lifetime follows the screen allocation owner; bounded
+default delays use the platform clock service. The view safety corrections,
+including fallible allocation and corrupt-EDID cleanup, are individually
+listed in `third_party/xorg-server-headers/PATCHES.md`. Binary32 compiler
+helpers now join the binary64 integer runtime; their target instructions and
+undefined symbols use the existing audits. Host differential tests and real
+upstream IGA timing/DPMS/cursor/extended-save models live in
+`tests/host/test_openchrome_ddx.py`.
+
+These are independently usable shared services. OpenChrome remains unadmitted:
+RandR/CRTC/output/cursor policy, retained PreInit mappings with a separate BLT
+aperture, PCI topology, complete DRI restoration and resource-backed ownership
+are still required. See `openchrome-ddx-port.md` and the lane report. No new
+service is allowed to turn incomplete runtime admission into a passing gate.
+
+## Native mode and CRTC services (fx-ddxchrome round 3)
+
+The lane's `modes.c` compiled named 1.7.7 mode helpers, complete CVT/GTF
+generators and integer-only mode diagnostics; its `edid_modes.c` compiled the
+complete pinned EDID modes module (monitor quirks, established/DMT/standard/
+detailed mode selection, duplicate pruning). Since fx-xddxinteg both live in the
+one shared `monitor.c` (E1 selection, now also `xf86ModeWidth`,
+`xf86ModeHeight`, `xf86ModeStatusToString`; E7 input validation; E8). The server inventory and exact-match
+patch list include each source and all allocation-failure corrections.
+The soft runtime's `rint` has the native fixed round-to-nearest-even contract;
+there is no floating environment API. The firmware compilation profile retains
+its existing integer timing implementation and does not link the native modes.
+
+`crtc.c` supplies bounded native CRTC/output registration, gamma storage,
+identity-rotation mode transactions, origin changes, output EDID ownership,
+DPMS and saver fanout. It preserves the pinned server's callback ordering.
+Rejected fixups and allocation failures restore metadata without committing;
+a transport fault suppresses later callbacks and returns failure, with no claim
+that partially written hardware has been restored. Platform quarantine and
+retained ownership are still required. Output mode discovery/assignment,
+RandR screen setup, rotations, cursor fanout and DRM handback are outstanding;
+the incomplete OpenChrome recipe remains barred from kernel admission.
+
+### fx-xddxinteg (merge 7/8)
+
+One module per X server source: the lane's I2C/DDC/EDID/mode views map onto the
+fx-ddxi740 shared views (PATCHES.md, "Native I2C / DDC / mode views"); `exa.c`
+and `fbman.c` replace the fx-ddxtrident EXA registration and the linear-manager
+stub in `xserver.c`; one `crtc.c` carries the lane's records and transactions
+plus the fx-ddxr128 single-desktop services. Upstream 1.7.7 behaviour restored
+where the lanes differed: a modeset on a CRTC no output uses disables unused
+functions and succeeds (`xf86CrtcSetModeTransform`, `xf86DisableUnusedFunctions`);
+`xf86AllocateScrnInfoPrivateIndex` counts for the process lifetime like
+`xf86ScrnInfoPrivateCount`, so the cached `vgaHWPrivateIndex` and
+`xf86CrtcConfigPrivateIndex` never collide after a port is re-probed;
+`DamagePtr` is `struct _damage *` and every port includes the pristine
+`shadow.h`; EXA two-direction copies keep the fx-ddxtrident rule, which is the
+`exaCopyNtoNTwoDir` decision (one blit in the vertical direction when the rows
+differ) instead of the lane's software fallback.

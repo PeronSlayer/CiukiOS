@@ -222,7 +222,7 @@ static void quiesce(struct xddx *p, struct xddx_screen *s)
         s->xaa->Sync(s->scrn);
         if (!p->sv->physical_read || !p->fault) s->xaa->NeedToSync = FALSE;
     }
-    if (s->exa) s->exa->WaitMarker(&s->screen, 0);
+    if (s->exa) { exaMarkSync(&s->screen); exaWaitSync(&s->screen); }
     /* Physical profile: a fault leaves the deferred sync/cursor state set. */
     if (p->sv->physical_read && p->fault) return;
     if (s->cursor && p->cursor_shown) {
@@ -247,6 +247,7 @@ static void release_maps(struct xddx *p)
 static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_start)
 {
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
+    xddx_fbman_fini(s);
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
@@ -418,7 +419,8 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
         scrn->vtSema = FALSE;
-        if (!scrn->ScreenInit(index, &s->screen, 0, NULL)) {
+        if (!scrn->ScreenInit(index, &s->screen, 0, NULL) ||
+            (s->screen.CreateScreenResources && !s->screen.CreateScreenResources(&s->screen))) {
             if (p->sv->physical_read) {
                 /* Do not attempt LeaveVT with a latched access fault or
                  * forget its VT obligation. No native drawing is admitted. */
@@ -500,16 +502,17 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
     if (p->fault) { *error = result(p); return NULL; }
     xddx_wait_begin();
     if (!s->xaa && !s->exa) { *error = -EOPNOTSUPP_; return NULL; }
+    if (s->exa && !xddx_exa_pixmap_valid(&s->screen.pixmap)) { *error = -EINVAL_; return NULL; }
     /* XAA clips every primitive to the screen before the driver sees it. */
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->scrn->displayWidth - w ||
-        y > p->driver->last_row(s->scrn) + 1 - h) { *error = -EINVAL_; return NULL; }
+        y > (s->exa ? s->screen.pixmap.drawable.height : p->driver->last_row(s->scrn) + 1) - h) { *error = -EINVAL_; return NULL; }
     return s;
 }
 static int finish(struct xddx *p, struct xddx_screen *s)
 {
     /* The CiukiOS 2D entry points are synchronous: XAA's deferred sync
      * (SET_SYNC_FLAG, then Sync before the next framebuffer access) runs now. */
-    if (s->exa) s->exa->WaitMarker(&s->screen, 0);
+    if (s->exa) { exaMarkSync(&s->screen); exaWaitSync(&s->screen); }
     else { s->xaa->Sync(s->scrn); s->xaa->NeedToSync = FALSE; }
     return result(p);
 }
@@ -530,7 +533,7 @@ int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
     if (s->exa) {
         PixmapPtr pixmap = &s->screen.pixmap;
         if (x > s->exa->maxX - w + 1 || y > s->exa->maxY - h + 1 ||
-            !s->exa->PrepareSolid(pixmap, GXcopy, ~0u, pixel)) return -EOPNOTSUPP_;
+            !s->exa->PrepareSolid(pixmap, GXcopy, ~0u, pixel)) return p->fault ? result(p) : -EOPNOTSUPP_;
         s->exa->Solid(pixmap, x, y, x+w, y+h); s->exa->DoneSolid(pixmap);
         return finish(p, s);
     }
@@ -556,7 +559,7 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
         int xdir = sx < dx ? -1 : 1, ydir = sy < dy ? -1 : 1;
         if (s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) xdir = ydir = sy < dy || (sy == dy && sx < dx) ? -1 : 1;
         if (sx > s->exa->maxX-w+1 || dx > s->exa->maxX-w+1 || sy > s->exa->maxY-h+1 || dy > s->exa->maxY-h+1 ||
-            !s->exa->PrepareCopy(pixmap, pixmap, xdir, ydir, GXcopy, ~0u)) return -EOPNOTSUPP_;
+            !s->exa->PrepareCopy(pixmap, pixmap, xdir, ydir, GXcopy, ~0u)) return p->fault ? result(p) : -EOPNOTSUPP_;
         s->exa->Copy(pixmap, sx, sy, dx, dy, w, h); s->exa->DoneCopy(pixmap);
         return finish(p, s);
     }

@@ -1,6 +1,9 @@
-/* Library sources use NDEBUG; no kernel panic path. SPDX-License-Identifier: MIT */
+/* Kernel DDX release profile; no process-abort or panic service. */
+#ifndef XDDX_ASSERT_H
+#define XDDX_ASSERT_H
 #ifdef NDEBUG
-#define assert(expr) ((void)0)
+#define assert(expression) ((void)0)
 #else
-#error "A DDX library must handle errors without assertions"
+#error DDX assertions require an explicitly selected release profile
+#endif
 #endif

@@ -178,6 +178,8 @@ python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
+nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"

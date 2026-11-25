@@ -1,0 +1,210 @@
+"""OpenChrome source integrity, target compilation and native/upstream models.
+
+This is not an admission/board qualification suite. The source recipe refuses
+runtime admission until the shared service and platform-boundary gaps close.
+No image build, H1 adapter, emulator or leak-detection override is used here.
+"""
+from pathlib import Path
+import hashlib
+import json
+import runpy
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+DDX = ROOT / 'third_party/xf86-video-openchrome-0.6.0'
+VIDEO = ROOT / 'src/kernel/drivers/video'
+RECIPE = runpy.run_path(str(VIDEO / 'unichrome/build.py'))
+SHA256 = 'da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75'
+SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+
+
+def run(args, **kwargs):
+    return subprocess.run(list(map(str, args)), check=True, **kwargs)
+
+
+class OpenChromeDdxTests(unittest.TestCase):
+    def test_archive_and_compilation_views(self):
+        run([sys.executable, '-B', DDX / 'ciuki/generate.py', '--check'])
+        record = json.loads((DDX / 'UPSTREAM.json').read_text())
+        archive = DDX / 'xf86-video-openchrome-0.6.0.tar.bz2'
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), SHA256)
+        self.assertEqual(record['archive_sha256'], SHA256)
+        # Compare each extracted byte with the actual release, not just a
+        # checksum list written from the same extraction.
+        extracted = set()
+        with tarfile.open(archive, 'r:bz2') as tar:
+            for member in tar:
+                if member.isdir():
+                    continue
+                self.assertTrue(member.isfile(), member.name)
+                name = Path(member.name).relative_to('xf86-video-openchrome-0.6.0')
+                self.assertNotIn('..', name.parts)
+                original = tar.extractfile(member).read()
+                path = DDX / 'upstream' / name
+                self.assertEqual(path.read_bytes(), original, str(name))
+                extracted.add(str(path.relative_to(DDX)))
+        self.assertEqual(extracted | {archive.name}, set(record['files']))
+        # Exactly the non-DRI C sources in the release Makefile.
+        makefile = (DDX / 'upstream/src/Makefile.am').read_text()
+        before_dri = makefile.split('openchrome_drv_la_SOURCES =', 1)[1].split('if DRI', 1)[0]
+        expected = [word for word in before_dri.split() if word.endswith('.c')]
+        self.assertEqual(list(RECIPE['UPSTREAM']), expected)
+        patches = runpy.run_path(str(DDX / 'ciuki/generate.py'))['PATCHES']
+        for path in (DDX / 'upstream/src').glob('*'):
+            if path.suffix in ('.c', '.h') and path.name not in patches:
+                self.assertEqual(path.read_bytes(), (DDX / 'ciuki/gen' / path.name).read_bytes(), path.name)
+        self.assertNotIn('unichrome/build.py', (ROOT / 'scripts/build_kernel.py').read_text())
+
+    def test_upstream_exa_model(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='openchrome-model-', dir=folder) as tmp:
+            objects = []
+            for name in ('via_exa.c', 'via_exa_h2.c', 'via_exa_h6.c', 'via_memcpy.c'):
+                obj = Path(tmp) / (name + '.o')
+                run(['clang', '-std=gnu99', '-O1', '-g', '-DCIUKI_NO_FPU',
+                     '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-ffunction-sections', '-fdata-sections',
+                     '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                     *RECIPE['includes'](False), '-c', DDX / 'ciuki/gen' / name, '-o', obj])
+                objects.append(obj)
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-DCIUKI_NO_FPU',
+                 '-Wall', '-Wextra', '-Werror', *SANITIZE, *RECIPE['includes'](False),
+                 ROOT / 'tests/host/openchrome_ddx_test.c', *objects, '-Wl,--gc-sections', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_upstream_display_model(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='openchrome-display-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            # This fixture calls private callbacks directly. Do not register
+            # unused callback tables: ASan otherwise retains the whole RandR
+            # dependency graph, including services this lane cannot admit.
+            text = (DDX / 'ciuki/gen/via_display.c').read_text()
+            text, count = re.subn(r'const xf86CrtcFuncsRec iga[12]_crtc_funcs = \{.*?\n\};',
+                                 '/* No RandR table registration in this unit fixture. */',
+                                 text, flags=re.S)
+            self.assertEqual(count, 2)
+            view = Path(tmp) / 'display.inc'
+            view.write_text(text)
+            run(['clang', '-std=gnu99', '-O1', '-g', '-DHAVE_CONFIG_H', '-ffunction-sections',
+                 '-fdata-sections', '-Wno-everything', '-Werror=implicit-function-declaration',
+                 *SANITIZE, *RECIPE['includes'](False), '-DCHROME_DISPLAY_SOURCE="' + str(view) + '"',
+                 ROOT / 'tests/host/openchrome_display_test.c', DDX / 'ciuki/gen/via_vgahw.c',
+                 '-Wl,--gc-sections', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_shared_modes_and_crtc(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-crtc-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['XDDX']['includes']([], False), ROOT / 'tests/host/xddx_crtc_test.c',
+                 # fx-xddxinteg: the production shared composition (monitor.c
+                 # holds the mode/CVT/GTF/EDID-mode views, ddc.c the EDID parser).
+                 *RECIPE['XDDX']['SHARED'],
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_shared_exa_dispatch(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-exa-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['XDDX']['includes']([], False), ROOT / 'tests/host/xddx_exa_test.c',
+                 *[VIDEO / 'xddx' / n for n in ('xserver.c', 'server.c', 'exa.c', 'fbman.c')],
+                 '-Wl,--gc-sections', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_shared_i2c_ddc(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-i2c-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['XDDX']['includes']([], False), ROOT / 'tests/host/xddx_i2c_ddc_test.c',
+                 *RECIPE['XDDX']['SHARED'],
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_shared_service_views(self):
+        generator = VIDEO / 'xddx/generate.py'
+        run([sys.executable, '-B', generator, '--check'])
+        shared = runpy.run_path(str(generator))
+        # I1 is the include-comment pass; E1/E6 are the mode_helpers() selection.
+        applied = {row[0] for row in shared['PATCHES']} | {'I1', 'E1', 'E6'}
+        documented = set(re.findall(r'^\| ([A-Z][A-Z0-9]*[0-9]) \|',
+                         (ROOT / 'third_party/xorg-server-headers/PATCHES.md').read_text(), re.M))
+        self.assertEqual(applied, documented)
+
+    def test_shared_binary32(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-binary32-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                 *SANITIZE, ROOT / 'tests/host/xddx_binary32_test.c',
+                 VIDEO / 'xddx/softfloat.c', '-lm', '-o', binary])
+            run([binary], timeout=120)
+
+    def test_target_objects_and_admission_refusal(self):
+        build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='openchrome-target-', dir=folder) as tmp:
+            out = Path(tmp)
+            objects = []
+            for index, source in enumerate(RECIPE['sources']()):
+                obj = out / f'{index}.o'
+                run(['clang', *build['CFLAGS'], *RECIPE['flags'](build['KERNEL_FRAME_LIMIT']),
+                     *RECIPE['includes'](), '-c', source, '-o', obj])
+                objects.append(obj)
+            # This real link catches the upstream tentative-definition bugs;
+            # accepting duplicate definitions would hide an invalid import.
+            combined = out / 'sources.o'
+            run(['ld.lld', '-m', 'elf_i386', '-r', *objects, '-o', combined])
+            listing = run(['llvm-nm', '-u', combined], capture_output=True, text=True).stdout
+            unresolved = {line.split()[-1] for line in listing.splitlines()} - RECIPE['ALLOWED_UNDEFINED']
+            print('OpenChrome outstanding service symbols: ' + ', '.join(sorted(unresolved)))
+            dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
+            self.assertEqual(build['audit_disassembly'](dis, {}), [])
+            # The incomplete source stack cannot accidentally be published
+            # as a kernel port through the normal recipe API.
+            with self.assertRaisesRegex(RuntimeError, 'OpenChrome not admitted'):
+                RECIPE['combine'](run, objects, out / 'openchrome_ddxport.o')
+            self.assertFalse((out / 'openchrome_ddxport.o').exists())
+            self.assertFalse((out / 'openchrome_ddxport.audit.o').exists())
+            # Localize the research object, then link it with all existing
+            # ports. nm and the actual link catch external collisions, including
+            # definitions from any included .c source. This does not admit it.
+            isolated = out / 'isolated.o'
+            run(['llvm-objcopy', '--wildcard', '--keep-global-symbol=chrome_port_*', combined, isolated])
+            symbols = run(['llvm-nm', '--defined-only', '--extern-only', isolated], capture_output=True, text=True).stdout
+            self.assertEqual(symbols.strip(), '')
+            ports = [isolated]
+            for family in ('vesa', 's3virge', 's3savage', 'mach64', 'tdfx'):
+                recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
+                units = []
+                for index, source in enumerate(recipe['sources']()):
+                    obj = out / f'{family}-{index}.o'
+                    run(['clang', *build['CFLAGS'], *recipe['flags'](build['KERNEL_FRAME_LIMIT']),
+                         *recipe['includes'](), '-c', source, '-o', obj])
+                    units.append(obj)
+                ports.append(recipe['combine'](run, units, out / (family + '.o')))
+            run(['ld.lld', '-m', 'elf_i386', '-r', *ports, '-o', out / 'all-ports.o'])
+            print('OpenChrome: 23 upstream source units, no FPU/SIMD, six source stacks linked; admission REFUSED as required')
+
+
+if __name__ == '__main__':
+    unittest.main()

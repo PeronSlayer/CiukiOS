@@ -8,6 +8,9 @@ double floor(double);
 double ceil(double);
 double fabs(double);
 double scalbn(double, int);
+double sqrt(double);
+/* rint: xddx_dix.h maps it to xddx_rint (softfloat.c, ciuki_sf_rint). */
+double rint(double);
 double copysign(double, double);
 /* fabs and copysign are sign-bit operations: every caller gets the exact
  * inline builtin, without a library call (ports that do not link a libm
@@ -17,4 +20,5 @@ double copysign(double, double);
 #define copysign(x, y) __builtin_copysign(x, y)
 #define INFINITY (__builtin_inff())
 #define NAN (__builtin_nanf(""))
+#define M_PI 3.14159265358979323846
 #endif

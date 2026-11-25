@@ -33,6 +33,7 @@ int xddx_scan_gamma(const char *, double *, int *);
 #define XvExtension 1
 #define XFreeXDGA 1
 #define DPMSExtension 1
+#define _X_INLINE inline
 #define _X_EXPORT
 #define _X_ATTRIBUTE_PRINTF(a, b) __attribute__((format(printf, a, b)))
 #define _X_DEPRECATED
@@ -197,6 +198,79 @@ typedef struct _CharInfoStub *CharInfoPtr;
 typedef struct _GlyphStub *GlyphPtr;
 typedef struct _GlyphListStub *GlyphListPtr;
 typedef struct _PictFormatStub *PictFormatPtr;
+/* Render protocol operations and packed pixman format codes (picture.h). */
+#define PICT_FORMAT(bpp,type,a,r,g,b) (((bpp)<<24)|((type)<<16)|((a)<<12)|((r)<<8)|((g)<<4)|(b))
+#define PICT_TYPE_A 1
+#define PICT_TYPE_ARGB 2
+#define PICT_TYPE_ABGR 3
+#define PICT_FORMAT_TYPE(f) (((f)>>16)&255)
+#define PICT_FORMAT_BPP(f) ((f)>>24)
+#define PICT_FORMAT_A(f) (((f)>>12)&15)
+#define PICT_FORMAT_R(f) (((f)>>8)&15)
+#define PICT_FORMAT_G(f) (((f)>>4)&15)
+#define PICT_FORMAT_B(f) ((f)&15)
+#define RepeatNormal 1
+#define RepeatPad 2
+#define RepeatReflect 3
+#define PictOpDisjointClear 16
+#define PictOpDisjointSrc 17
+#define PictOpDisjointDst 18
+#define PictOpConjointClear 32
+#define PictOpConjointSrc 33
+#define PictOpConjointDst 34
+#define PictOpClear 0
+#define PictOpSrc 1
+#define PictOpDst 2
+#define PictOpOver 3
+#define PictOpOverReverse 4
+#define PictOpIn 5
+#define PictOpInReverse 6
+#define PictOpOut 7
+#define PictOpOutReverse 8
+#define PictOpAtop 9
+#define PictOpAtopReverse 10
+#define PictOpXor 11
+#define PictOpAdd 12
+#define PictOpSaturate 13
+#define PICT_a8r8g8b8 PICT_FORMAT(32,2,8,8,8,8)
+#define PICT_x8r8g8b8 PICT_FORMAT(32,2,0,8,8,8)
+#define PICT_a8b8g8r8 PICT_FORMAT(32,3,8,8,8,8)
+#define PICT_x8b8g8r8 PICT_FORMAT(32,3,0,8,8,8)
+#define PICT_r5g6b5 PICT_FORMAT(16,2,0,5,6,5)
+#define PICT_b5g6r5 PICT_FORMAT(16,3,0,5,6,5)
+#define PICT_a1r5g5b5 PICT_FORMAT(16,2,1,5,5,5)
+#define PICT_x1r5g5b5 PICT_FORMAT(16,2,0,5,5,5)
+#define PICT_a1b5g5r5 PICT_FORMAT(16,3,1,5,5,5)
+#define PICT_x1b5g5r5 PICT_FORMAT(16,3,0,5,5,5)
+#define PICT_a4r4g4b4 PICT_FORMAT(16,2,4,4,4,4)
+#define PICT_a4b4g4r4 PICT_FORMAT(16,3,4,4,4,4)
+#define PICT_x4r4g4b4 PICT_FORMAT(16,2,0,4,4,4)
+#define PICT_x4b4g4r4 PICT_FORMAT(16,3,0,4,4,4)
+#define PICT_a8 PICT_FORMAT(8,1,8,0,0,0)
+#define PICT_a4 PICT_FORMAT(4,1,4,0,0,0)
+#define PICT_a1 PICT_FORMAT(1,1,1,0,0,0)
+#define PICT_r8g8b8 PICT_FORMAT(24,2,0,8,8,8)
+#define PICT_b8g8r8 PICT_FORMAT(24,3,0,8,8,8)
+typedef uint32_t PictFormatShort;
+typedef int32_t xFixed;
+typedef struct { xFixed matrix[3][3]; } PictTransform;
+struct pict_f_transform { double m[3][3]; };
+typedef void *PictFilterPtr;
+typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
+/* Private compilation vocabulary for RandR/EXA drivers. Native EXA screen
+ * dispatch exists; RandR and family admission remain separate services. */
+struct _DrawableStub {
+    unsigned char type, depth, bitsPerPixel;
+    unsigned short width, height;
+    short x, y;
+    ScreenPtr pScreen;
+};
+struct _PictureStub {
+    DrawablePtr pDrawable;
+    PictFormatShort format;
+    PictTransform *transform;
+    int repeat, repeatType, filter, componentAlpha;
+};
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
 typedef struct _PropertyStub *PropertyPtr;
@@ -219,6 +293,11 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
+#define NullBox ((BoxPtr)0)
+#define DRAWABLE_WINDOW 0
+#define DRAWABLE_PIXMAP 1
+void DamageDamageRegion(DrawablePtr, RegionPtr);
+#define REGION_INIT(screen, region, box, count) do { (region)->extents = (box) ? *(box) : (BoxRec){0,0,0,0}; (region)->data = NULL; } while (0)
 #define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
 #define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
 #define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
@@ -241,11 +320,10 @@ TimeStamp xddx_timestamp(void);
 #define LineSolid 0
 #define CoordModeOrigin 0
 #define CoordModePrevious 1
-#define NullBox ((BoxPtr)0)
 #define rgnIN 1
 #define rgnOUT 0
 #define rgnPART 2
-#define REGION_INIT(screen, r, box, count) do { REGION_NULL(screen,r); if (box) (r)->extents = *(box); } while (0)
+/* REGION_INIT: defined once above (miRegionInit with or without a box). */
 #define RECT_IN_REGION(screen,r,b) xddx_rect_in_region((r),(b))
 int xddx_rect_in_region(RegionPtr, BoxPtr);
 typedef struct {
@@ -259,7 +337,7 @@ struct _GCStub {
     RegionPtr pCompositeClip;
     GCOps *ops;
 };
-struct _DrawableStub { int x,y; ScreenPtr pScreen; };
+/* struct _DrawableStub: the DrawableRec subset defined above (fx-ddxchrome). */
 void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
 void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
 void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
@@ -280,7 +358,7 @@ typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* pixmapstr.h: the members a driver touches on the screen pixmap
  * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
 struct _PixmapStub {
-    struct { ScreenPtr pScreen; unsigned width, height, depth, bitsPerPixel; } drawable;
+    struct _DrawableStub drawable;
     int devKind;
     DevUnion devPrivate;
 };
@@ -345,6 +423,8 @@ struct pci_id_match {
     uint32_t device_class, device_class_mask;
     intptr_t match_data;
 };
+struct pci_device *pci_device_get_parent_bridge(struct pci_device *);
+struct pci_device *pci_device_find_by_slot(uint32_t, uint32_t, uint32_t, uint32_t);
 int pci_device_map_range(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
 int pci_device_map_legacy(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
 int pci_device_unmap_legacy(struct pci_device *, void *memory, pciaddr_t size);

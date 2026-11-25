@@ -6,6 +6,7 @@
 #define _PARSE_EDID_
 #include "gen/edid.h.inc"
 #include "xddx.h"
+#include "randrstr.h" /* RR_Rotate_* for xf86ModeWidth/Height (E1) */
 #include "xf86DDC.h"
 #include "xorgVersion.h"
 #include <string.h>
@@ -52,6 +53,15 @@ DisplayModePtr xf86GTFMode(int h, int v, float hz, int interlaced, int margins);
 #pragma GCC diagnostic ignored "-Wsign-compare"
 /* Pinned CVT/GTF retain intermediate spreadsheet results for documentation. */
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+/* fx-ddxchrome (E7): bound CVT/GTF's integer products and reject nonfinite or
+ * negative refresh rates without trusting comparisons on a signaling NaN. */
+static Bool xddx_cvt_valid(int w, int h, float rate)
+{
+    union { float f; uint32_t u; } r = { rate };
+    return w >= 8 && w <= 8192 && h >= 2 && h <= 8192 &&
+           !(r.u & 0x80000000u) && r.u < 0x7f800000u &&
+           (rate == 0 || (rate >= 1 && rate <= 240));
+}
 #include "gen/mode_helpers.c.inc"
 #include "gen/xf86cvt.c.inc"
 #include "gen/xf86gtf.c.inc"

@@ -299,6 +299,8 @@ uint64_t ciuki_sf_rint(uint64_t a)
     if (rem > half || (rem == half && (out & step))) out += step;
     return out;
 }
+uint32_t ciuki_sf_single_from_uint(uint32_t a)
+{ return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
@@ -310,6 +312,8 @@ uint64_t ciuki_sf_rint(uint64_t a)
 #if !defined(__i386__)
 #error "the run-time wrappers assume the i386 soft-float calling convention"
 #endif
+/* rint: xddx_rint below (one implementation, ciuki_sf_rint); fabs is the
+ * exact builtin of libc/math.h (fx-xddxinteg). */
 uint64_t __adddf3(uint64_t a, uint64_t b) { return ciuki_sf_add(a, b); }
 uint64_t __subdf3(uint64_t a, uint64_t b) { return ciuki_sf_sub(a, b); }
 uint64_t __muldf3(uint64_t a, uint64_t b) { return ciuki_sf_mul(a, b); }
@@ -340,6 +344,7 @@ unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
 unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
 uint32_t __floatunsisf(unsigned a) { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __unordsf2(uint32_t a, uint32_t b) { return ciuki_sf_compare(ciuki_sf_from_single(a), ciuki_sf_from_single(b)) == 2; }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
