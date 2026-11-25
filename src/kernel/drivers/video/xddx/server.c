@@ -188,6 +188,7 @@ static void quiesce(struct xddx *p, struct xddx_screen *s)
     /* XAALeaveVT / XAA's SwitchMode wrapper: sync a busy engine;
      * xf86CursorSwitchMode / xf86CursorLeaveVT: hide the hardware cursor. */
     if (s->xaa && s->xaa->Sync) { s->xaa->Sync(s->scrn); s->xaa->NeedToSync = FALSE; }
+    if (s->exa) s->exa->WaitMarker(&s->screen, 0);
     if (s->cursor && p->cursor_shown) { s->cursor->HideCursor(s->scrn); p->cursor_shown = false; }
 }
 static void release_maps(struct xddx *p)
@@ -216,7 +217,7 @@ static void close_screen(struct xddx *p, struct xddx_screen *s)
     s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
     release_maps(p);
     generation_end(p, s, false);
-    s->xaa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
+    s->xaa = NULL; s->exa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
     s->open = false;
     p->current = NULL;
     p->state = XDDX_CLOSED;
@@ -234,7 +235,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     if (!p) return -ENOMEM_;
     unsigned char *raw = (unsigned char *)p;
     for (size_t i = 0; i < sizeof(*p); i++) raw[i] = 0;
-    p->driver = driver;
+    p->driver = driver; p->entity_chipset = pci->device;
     p->sv = sv; p->pci = *pci; p->options = options; p->option_count = count;
     p->dev.vendor_id = pci->vendor; p->dev.device_id = pci->device; p->dev.revision = pci->revision;
     p->dev.device_class = 0x030000;
@@ -342,7 +343,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             if (scrn->vtSema) { scrn->LeaveVT(index, 0); scrn->vtSema = FALSE; }
             release_maps(p);
             generation_end(p, s, true);
-            s->xaa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
+            s->xaa = NULL; s->exa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
             return p->fault ? result(p) : -EIO_;
         }
         p->current = s;
@@ -406,7 +407,7 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (p->fault) { *error = result(p); return NULL; }
     xddx_wait_begin();
-    if (!s->xaa) { *error = -EOPNOTSUPP_; return NULL; }
+    if (!s->xaa && !s->exa) { *error = -EOPNOTSUPP_; return NULL; }
     /* XAA clips every primitive to the screen before the driver sees it. */
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->scrn->displayWidth - w ||
         y > p->driver->last_row(s->scrn) + 1 - h) { *error = -EINVAL_; return NULL; }
@@ -416,8 +417,8 @@ static int finish(struct xddx *p, struct xddx_screen *s)
 {
     /* The CiukiOS 2D entry points are synchronous: XAA's deferred sync
      * (SET_SYNC_FLAG, then Sync before the next framebuffer access) runs now. */
-    s->xaa->Sync(s->scrn);
-    s->xaa->NeedToSync = FALSE;
+    if (s->exa) s->exa->WaitMarker(&s->screen, 0);
+    else { s->xaa->Sync(s->scrn); s->xaa->NeedToSync = FALSE; }
     return result(p);
 }
 int xddx_sync(struct xddx *p)
@@ -425,7 +426,7 @@ int xddx_sync(struct xddx *p)
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     xddx_wait_begin();
-    if (!s->xaa) return 0;
+    if (!s->xaa && !s->exa) return 0;
     if (p->fault) return result(p);
     return finish(p, s);
 }
@@ -434,6 +435,13 @@ int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
+    if (s->exa) {
+        PixmapPtr pixmap = &s->screen.pixmap;
+        if (x > s->exa->maxX - w + 1 || y > s->exa->maxY - h + 1 ||
+            !s->exa->PrepareSolid(pixmap, GXcopy, ~0u, pixel)) return -EOPNOTSUPP_;
+        s->exa->Solid(pixmap, x, y, x+w, y+h); s->exa->DoneSolid(pixmap);
+        return finish(p, s);
+    }
     /* A driver may withhold solid fills on some chips while its DGA FillRect
      * still calls the hook. */
     if (!s->xaa->SetupForSolidFill || !s->xaa->SubsequentSolidFillRect || !s->dga || !s->dga->FillRect) return -EOPNOTSUPP_;
@@ -446,6 +454,15 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     struct xddx_screen *s = engine(p, dx, dy, w, h, &e);
     if (!s) return e;
     if (!engine(p, sx, sy, w, h, &e)) return e;
+    if (s->exa) {
+        PixmapPtr pixmap = &s->screen.pixmap;
+        int xdir = sx < dx ? -1 : 1, ydir = sy < dy ? -1 : 1;
+        if (s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) xdir = ydir = sy < dy || (sy == dy && sx < dx) ? -1 : 1;
+        if (sx > s->exa->maxX-w+1 || dx > s->exa->maxX-w+1 || sy > s->exa->maxY-h+1 || dy > s->exa->maxY-h+1 ||
+            !s->exa->PrepareCopy(pixmap, pixmap, xdir, ydir, GXcopy, ~0u)) return -EOPNOTSUPP_;
+        s->exa->Copy(pixmap, sx, sy, dx, dy, w, h); s->exa->DoneCopy(pixmap);
+        return finish(p, s);
+    }
     if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy || !s->dga || !s->dga->BlitRect) return -EOPNOTSUPP_;
     s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy); /* the driver's DGA BlitRect */
     return finish(p, s);
@@ -456,7 +473,7 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (!pat) return -EINVAL_;
-    if (!s->xaa->SetupForMono8x8PatternFill || !s->xaa->SubsequentMono8x8PatternFillRect) return -EOPNOTSUPP_;
+    if (!s->xaa || !s->xaa->SetupForMono8x8PatternFill || !s->xaa->SubsequentMono8x8PatternFillRect) return -EOPNOTSUPP_;
     /* XAAFillMono8x8PatternRectsScreenOrigin with HARDWARE_PATTERN_PROGRAMMED_BITS
      * | HARDWARE_PATTERN_SCREEN_ORIGIN and a pattern anchored at the screen
      * origin: row 0 in the low byte, no rotation; the leftmost pixel in each
@@ -543,12 +560,13 @@ int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits,
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (!bits || stride < (unsigned)(w + 7) / 8) return -EINVAL_;
+    if (!s->xaa) return -EOPNOTSUPP_;
     if ((!s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) &&
         s->xaa->SetupForScanlineCPUToScreenColorExpandFill && s->xaa->SubsequentScanlineCPUToScreenColorExpandFill &&
         s->xaa->SubsequentColorExpandScanline && s->xaa->NumScanlineColorExpandBuffers > 0 &&
         s->xaa->ScanlineColorExpandBuffers && s->xaa->ScanlineColorExpandBuffers[0])
         return expand_scanlines(p, s, x, y, w, h, bits, stride, fg, bg);
-    if (!s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) return -EOPNOTSUPP_;
+    if (!s->xaa || !s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) return -EOPNOTSUPP_;
     /* XAAWriteBitmapColorExpand, opaque (the driver sets NO_TRANSPARENCY). */
     s->xaa->SetupForCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
     s->xaa->SubsequentCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
@@ -563,7 +581,7 @@ int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, uns
     if (!s) return e;
     unsigned bytes = (unsigned)w * (s->layout.bpp / 8);
     if (!rows || stride < bytes || rop < GXclear || rop > GXset) return -EINVAL_;
-    if (!s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect ||
+    if (!s->xaa || !s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect ||
         ((s->xaa->ImageWriteFlags & NO_GXCOPY) && rop == GXcopy)) return -EOPNOTSUPP_;
     /* XAAWritePixmap. */
     s->xaa->SetupForImageWrite(s->scrn, rop, ~0u, -1, (int)s->layout.bpp, s->scrn->depth);
@@ -598,8 +616,9 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     xf86CursorInfoPtr info = s->cursor;
     if (!source || !mask || info->MaxWidth != 64 || info->MaxHeight != 64) return -EINVAL_;
     bool interleave1 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
+    bool interleave32 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32;
     bool interleave64 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64;
-    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1 && !interleave64) return -EOPNOTSUPP_;
+    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1 && !interleave32 && !interleave64) return -EOPNOTSUPP_;
     /* RealizeCursorInterleave0 for a 64x64 cursor: two 32-bit scanline units
      * per row, source plane then mask plane (swapped on request). */
     enum { WORDS = 128 };
@@ -627,6 +646,13 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
             unsigned v = 0;
             for (unsigned k = 0; k < 8; k++) v |= (a >> k & 1u) << (2 * k) | (b >> k & 1u) << (2 * k + 1);
             out[i * 2] = (unsigned char)v; out[i * 2 + 1] = (unsigned char)(v >> 8);
+        }
+    } else if (interleave32) {
+        for (unsigned i = 0; i < WORDS; i++) {
+            for (unsigned b = 0; b < 4; b++) {
+                out[i * 8 + b] = (unsigned char)(planes[i] >> (8 * b));
+                out[i * 8 + 4 + b] = (unsigned char)(planes[WORDS + i] >> (8 * b));
+            }
         }
     } else if (interleave64) {
         /* RealizeCursorInterleave64 (ramdac/xf86HWCurs.c, xorg-server 1.7.7):

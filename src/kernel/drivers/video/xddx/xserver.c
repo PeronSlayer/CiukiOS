@@ -8,6 +8,7 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include <string.h>
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -73,12 +74,14 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    xddx_i2c_forget(-1);
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
 }
 /* Everything one discarded screen configuration (ScrnInfoRec, its driver
  * and vgaHW records, its mode list) still holds. */
 void xddx_free_owner(unsigned long owner)
 {
+    if (owner) xddx_i2c_forget((int)owner - 1);
     for (struct block *b = P ? P->blocks : NULL, *next; b; b = next) {
         next = b->next;
         if (b->owner == owner) xddx_free(b + 1);
@@ -197,6 +200,11 @@ int strncasecmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+int strcmp(const char *a, const char *b)
+{
+    while (*a && (unsigned char)*a == (unsigned char)*b) { a++; b++; }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
@@ -251,6 +259,7 @@ void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
 void xddx_wait_begin(void) { if (P) poll_reset(); }
 /* Weak defaults of the port link-time hooks (xddx.h). */
+__attribute__((weak)) int xddx_native_i2c(void) { return 0; }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
@@ -261,13 +270,17 @@ __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL
  * driver does after its own timeout. */
 static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
 {
+    /* A request already failed; unwind further upstream sync loops without
+     * spending another budget. result() still returns the latched failure,
+     * so this answer never grants an idle proof to the platform. */
+    if (w->engine && P->fault) { *value = xddx_wait_answer(w); return 1; }
     if (P->poll != w && !(P->poll && w->group && P->poll->group == w->group)) {
         P->poll = w; P->polls = 0; P->poll_expired = false;
         P->poll_start = P->sv->now_us(P->sv->ctx);
     }
     if (!P->poll_expired && (++P->polls & 63u) == 0) {
         uint64_t budget = w->engine ? XDDX_ENGINE_BUDGET_US : XDDX_RETRACE_BUDGET_US;
-        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget) {
+        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget || P->polls >= 1000000u) {
             P->poll_expired = true;
             if (w->engine) { P->engine_timeouts++; if (!P->fault) P->fault = "engine_timeout"; }
             else P->retrace_timeouts++;
@@ -532,6 +545,9 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
 ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
                                 void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
 {
+    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
+        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
+
     /* One ScrnInfoRec per screen configuration the port prepared. */
     if (!P) return NULL;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
@@ -570,7 +586,7 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
     e->index = entityIndex;
     e->location.type = BUS_PCI;
     e->location.id.pci = &P->dev;
-    e->chipset = P->pci.device;
+    e->chipset = P->entity_chipset;
     e->active = TRUE;
     e->device = &P->screens[0].device;
     return e;
@@ -580,8 +596,9 @@ Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
 int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
-    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
-     * BIOS (vbe, int10) and DDC probing belong to the CiukiOS firmware broker
+    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. Native
+     * I2C registration is an explicit capability. The video BIOS (vbe,
+     * int10) belongs to the CiukiOS firmware broker
      * and monitor service; like a server without those modules, the driver
      * then skips them. */
     static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
@@ -919,6 +936,11 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->WakeupHandler = wakeup_handler;
     pScreen->GetScreenPixmap = get_screen_pixmap;
     pScreen->ModifyPixmapHeader = modify_pixmap_header;
+    pScreen->pixmap.drawable.pScreen = pScreen;
+    pScreen->pixmap.drawable.width = (unsigned)width;
+    pScreen->pixmap.drawable.height = (unsigned)ysize;
+    pScreen->pixmap.drawable.bitsPerPixel = (unsigned)bpp;
+    pScreen->pixmap.drawable.depth = (unsigned)scrn->depth;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1081,15 +1103,28 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
                              int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
 
-/* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
-I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
-Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
-void xf86DestroyI2CBusRec(I2CBusPtr pI2CBus, Bool unalloc, Bool devs_too) { if (unalloc) xfree(pI2CBus); }
-Bool xf86I2CDevInit(I2CDevPtr pI2CDev) { return FALSE; }
-I2CDevPtr xf86I2CFindDev(I2CBusPtr bus, I2CSlaveAddr address) { return NULL; }
-int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus) *pppI2CBus = NULL; return 0; }
+/* ---- Native DDC2 on the shared upstream I2C module; VBE stays absent. ---- */
 xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
-xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
+xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr bus)
+{
+    if (!P || !bus) return NULL;
+    I2CDevRec dev;
+    bytes_zero(&dev, sizeof(dev));
+    dev.DevName = "EDID"; dev.pI2CBus = bus; dev.SlaveAddr = 0xa0;
+    if (!xf86I2CDevInit(&dev)) return NULL;
+    Uchar *raw = xcalloc(1, 128);
+    I2CByte offset = 0;
+    Bool ok = raw && xf86I2CWriteRead(&dev, &offset, 1, raw, 128);
+    xf86DestroyI2CDevRec(&dev, FALSE);
+    if (!ok) { xfree(raw); return NULL; }
+    static const Uchar magic[] = {0,255,255,255,255,255,255,0};
+    unsigned sum = 0;
+    for (unsigned i = 0; i < 128; i++) sum += raw[i];
+    if ((sum & 255) || memcmp(raw, magic, sizeof(magic))) { xfree(raw); return NULL; }
+    xf86MonPtr mon = xf86InterpretEDID(scrnIndex, raw);
+    if (!mon) xfree(raw);
+    return mon;
+}
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
 Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
@@ -1108,3 +1143,71 @@ void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
 xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
 void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
 pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
+
+/* EXA screen-pixmap services; unsupported optional modules are refused. */
+#include "exa.h"
+#include "shadow.h"
+pointer LoadSubModule(pointer mod, const char *name, const char **paths, const char **subdirs,
+    pointer options, const XF86ModReqInfo *req, int *major, int *minor)
+{
+    if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
+    if (major) *major = 1; if (minor) *minor = 0; return NULL;
+}
+void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
+ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
+Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr info)
+{
+    struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]);
+    if (!s || !info || info->exa_major != 2 || !info->WaitMarker || !info->PrepareSolid || !info->Solid ||
+        !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy) return FALSE;
+    s->exa = info; return TRUE;
+}
+void exaDriverFini(ScreenPtr screen)
+{ struct xddx_screen *s = xddx_screen(xf86Screens[screen->myNum]); if (s) s->exa = NULL; }
+unsigned long exaGetPixmapOffset(PixmapPtr pixmap)
+{
+    struct xddx_screen *s = pixmap ? xddx_screen(xf86Screens[pixmap->drawable.pScreen->myNum]) : NULL;
+    if (!s || !s->exa) return 0;
+    return (unsigned long)((uintptr_t)pixmap->devPrivate.ptr - (uintptr_t)s->exa->memoryBase);
+}
+unsigned long exaGetPixmapPitch(PixmapPtr pixmap) { return pixmap ? (unsigned long)pixmap->devKind : 0; }
+Bool shadowSetup(ScreenPtr screen) { return FALSE; }
+Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update, void *window, int rotate, void *closure)
+{ return FALSE; }
+void shadowRemove(ScreenPtr screen, PixmapPtr pixmap) {}
+Bool xf86IsPc98(void) { return FALSE; }
+void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
+void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),
+    void (*protect)(ScrnInfoPtr,Bool), void (*blank)(ScrnInfoPtr,Bool), IOADDRESS reg,
+    int mask, int known_index, int known_value)
+{ /* Only fixed-clock, pre-Blade chips call this unavailable probe. */
+    if (P && !P->fault) P->fault = "fixed_clock_probe_absent";
+}
+Bool xf86InitFBManagerLinear(ScreenPtr screen, int offset, int size) { return FALSE; }
+/* The only scanf format used by the native DDX inventory: GammaBrightness.
+ * Decimal gamma and a decimal signed integer; strict bounded input. */
+int xddx_scan_gamma(const char *text, double *real, int *integer)
+{
+    if (!text || !real || !integer) return 0;
+    unsigned pos = 0, digits = 0; double value = 0, place = 1; int sign = 1;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') { value = value * 10 + text[pos++] - '0'; digits++; }
+    if (text[pos] == '.') { pos++; while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') {
+        place *= 10; value += (text[pos++] - '0') / place; digits++; } }
+    if (!digits || pos >= 40) return 0;
+    *real = value * sign;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    sign = 1; if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    unsigned v = 0; digits = 0;
+    while (pos < 60 && text[pos] >= '0' && text[pos] <= '9') {
+        if (v > 214748363u) return 1;
+        v = v * 10 + (unsigned)(text[pos++] - '0'); digits++;
+    }
+    if (!digits || v > 2147483647u) return 1;
+    *integer = (int)v * sign; return 2;
+}
+
+/* IEEE absolute value: also used by the pristine EDID interpreter. */
+double fabs(double x)
+{ union { double f; uint64_t u; } v = {x}; v.u &= 0x7fffffffffffffffull; return v.f; }

@@ -1,0 +1,1 @@
+No upstream file is modified. The math configuration selects IEEE binary64 little-endian and the original fdlibm algorithms. The kernel has no errno or FPU exception state; overflow and underflow helpers return the IEEE result. pow is the IEEE core without the userspace errno wrapper. All symbols are localized inside the family object.

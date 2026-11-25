@@ -419,6 +419,8 @@ def desktop_license_payloads():
     sources["/system/licenses/trident-blade-NOTICES.txt"] = ROOT / "docs/licenses/trident-blade-NOTICES.txt"
     sources["/system/licenses/trident-blade-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/trident-blade-import.json"] = ROOT / "src/kernel/drivers/video/trident/import.json"
+    sources["/system/licenses/trident-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-trident-1.4.0/upstream/COPYING"
+    sources["/system/licenses/trident-math-COPYING.txt"] = ROOT / "third_party/newlib-xddx-math/upstream/COPYING.NEWLIB"
     sources["/system/licenses/haiku-mach64-NOTICES.txt"] = ROOT / "docs/licenses/haiku-mach64-NOTICES.txt"
     sources["/system/licenses/haiku-rage128-NOTICES.txt"] = ROOT / "docs/licenses/haiku-rage128-NOTICES.txt"
     sources["/system/licenses/cirrusfb-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/cirrusfb-v6.12-NOTICES.txt"

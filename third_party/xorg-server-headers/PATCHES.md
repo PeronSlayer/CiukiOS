@@ -76,3 +76,53 @@ ExaOffscreenSwapIn and exaEnableDisableFBAccess (X VT/pixmap-migration
 lifecycle; an engine loss or offscreen epoch change re-initialises the
 manager). The shared `xddx/include/xserver.h` declares `ExaDriverRec` with
 the upstream field names and order of `struct _ExaDriver`.
+
+## Native Trident service additions (fx-ddxtrident)
+
+The pristine 1.7.7 `hw/xfree86/i2c/xf86i2c.c` and
+`hw/xfree86/ddc/interpret_edid.c` are added to this shared inventory.
+`xddx/generate.py` also writes native compilation views under `ciuki/gen/`:
+
+- N1, `vgaHW.c`: after the `vgaHWRec` xnfcalloc, return FALSE on NULL before
+  taking `&SavedReg`/`&ModeReg`. The native kernel cannot exit an X server
+  process on OOM. The allocation-failure sweep exposed this dereference.
+- N2, `xf86i2c.c`: replace only the default I2CUDelay time-of-day spin with
+  `xddx_usleep(usec)`, using the existing scheduler-aware platform delay.
+  The upstream protocol and timeout counts are unchanged. This also avoids
+  a stalled-clock loop in the delay itself.
+
+Shared native vocabulary/services now provide the screen pixmap drawable
+members, CreateScreenResources type, shadow declarations with unavailable
+registration, EXA registration and screen-pixmap solid/copy/sync dispatch,
+32-bit source/mask cursor interleaving, PC98 refusal, fixed-clock probe
+refusal, and the bounded GammaBrightness numeric parser. EXA offset/pitch
+queries use the registered screen pixmap; no offscreen X pixmap or Render
+client is claimed. The pristine I2C code uses the shared freestanding strcmp subset; its symbol
+is localized inside each port and adds no kernel library dependency.
+
+PciChipsets entity tokens are recorded when xf86ConfigPciEntity binds the
+PCI ID; xf86GetEntityInfo returns that token, rather than assuming it equals
+the PCI ID. Existing ViRGE tables happen to use equal values; Trident does not.
+DDC2 reads a checked 128-byte EDID base block through the original I2C
+protocol and original EDID interpreter. NACK, bad signature/checksum or
+unsupported EDID version returns no monitor. DDC1 and native VBE remain
+unavailable, as before; the Trident release only dispatches DDC2.
+
+The shared integer runtime gains binary32 narrowing/add/mul/div/conversion
+and equality comparison, tested against the host IEEE unit. The native wait
+supervisor has a one-million-read stalled-clock bound and unwinds later
+waits immediately after an engine fault while retaining the error latch;
+a synthetic status answer never becomes the platform's idle proof.
+All these changes affect platform/server services only. No imported file or
+chip register recipe is edited.
+
+N3, `xf86i2c.c`: gate native bus registration on the shared weak
+`xddx_native_i2c()` capability hook (default off, enabled by Trident), and
+append `xddx_i2c_forget(screen)` to unregister buses with the original
+DestroyI2CBusRec routine. The tracked allocator invokes it before a screen
+owner or the whole server is freed. This preserves earlier drivers' native
+I2C capability choice and prevents a stale global bus list across arena
+lifetimes. The cross-driver ASan regressions exposed that ownership gap.
+Default host gates still run their i386 models; `CIUKI_DDX_NATIVE_ONLY=1`
+only selects native model execution for a constrained host, without changing
+source compilation, goldens or sanitizer settings.

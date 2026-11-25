@@ -23,6 +23,7 @@ from pathlib import Path
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -115,7 +116,7 @@ class TdfxDdx(unittest.TestCase):
     def test_model_and_digests(self):
         golden = (HOST / 'tdfx_ddx_golden.txt').read_text()
         self.assertGreaterEqual(len(golden.splitlines()), 40)
-        for bits in (64, 32):
+        for bits in ((64,) if os.environ.get('CIUKI_DDX_NATIVE_ONLY') == '1' else (64, 32)):
             with self.subTest(bits=bits):
                 binary = self.build(f'model{bits}', bits, 'tdfx_ddx_test.c')
                 done = subprocess.run([str(binary)], capture_output=True, text=True)

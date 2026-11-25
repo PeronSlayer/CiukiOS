@@ -1,0 +1,22 @@
+{
+  "component": "Newlib fdlibm subset for xddx",
+  "version": "4.5.0.20241231",
+  "archive_url": "https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz",
+  "archive_sha256": "33f12605e0054965996c25c1382b3e463b0af91799001f5bb8c0630f2ec8c852",
+  "files": [
+    "newlib/libm/math/e_pow.c",
+    "newlib/libm/math/e_sqrt.c",
+    "newlib/libm/math/s_sin.c",
+    "newlib/libm/math/s_cos.c",
+    "newlib/libm/math/s_floor.c",
+    "newlib/libm/math/s_fabs.c",
+    "newlib/libm/math/e_rem_pio2.c",
+    "newlib/libm/math/k_rem_pio2.c",
+    "newlib/libm/math/k_sin.c",
+    "newlib/libm/math/k_cos.c",
+    "newlib/libm/common/fdlibm.h",
+    "newlib/libm/common/s_scalbn.c",
+    "newlib/libm/common/s_copysign.c",
+    "COPYING.NEWLIB"
+  ]
+}

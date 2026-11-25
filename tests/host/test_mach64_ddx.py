@@ -27,6 +27,7 @@
   wiring      the build and the removal of the Haiku-derived 2D owner.
 """
 from pathlib import Path
+import os
 import hashlib
 import importlib.util
 import re
@@ -156,7 +157,7 @@ class Mach64Ddx(unittest.TestCase):
     def test_model_and_digests(self):
         golden = (HOST / 'mach64_ddx_golden.txt').read_text()
         self.assertGreaterEqual(len(golden.splitlines()), 20)
-        for bits in (64, 32):
+        for bits in ((64,) if os.environ.get('CIUKI_DDX_NATIVE_ONLY') == '1' else (64, 32)):
             with self.subTest(bits=bits):
                 binary = self.build(f'model{bits}', bits, 'mach64_ddx_test.c')
                 done = subprocess.run([str(binary)], capture_output=True, text=True)

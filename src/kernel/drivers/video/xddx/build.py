@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c",
-          XSERVER / "src/vgaHW.c", XSERVER / "src/xaaROP.c")
+          XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c", XSERVER / "ciuki/gen/xf86i2c.c", XSERVER / "src/interpret_edid.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
