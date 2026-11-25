@@ -614,8 +614,8 @@ const char *savage2d_area_eligible(const struct savage2d *s,enum savage_chip chi
                                    const uint8_t *cursor,uint32_t cursor_offset)
 {
     (void)s;
-    /* The owner's event tags (and so the qualification) are SuperSavage's,
-     * as for the DRI page (shadow_qualify); upstream's area also needs the
+    /* This optional framebuffer area retains its SuperSavage qualification;
+     * the DRI page is enabled separately for every DRI class. The area needs the
      * COB for its threshold rule (bciThresholdHi, savage_driver.c 1926-1941). */
     if (chip!=SAVAGE_SUPER) return "chip";
     if (!cob_offset) return "no_cob";
@@ -834,10 +834,13 @@ static int render3d_hang(struct savage2d *s)
 }
 static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n, uint32_t wait, bool render3d)
 {
-    if (n > BCI_FIFO_WORDS - (s->supersavage ? 2u : 0u)) return -EINVAL;
+    /* A DRI status page must prove a fresh event on every supported class,
+     * as upstream ShadowWait/emit_event do, never the initial zero tag. */
+    bool event=s->supersavage || s->shadow_requested;
+    if (n > BCI_FIFO_WORDS - (event ? 2u : 0u)) return -EINVAL;
     if (sync_engine(s)) return -EIO;
     feed_restart();   /* fx-savageagp: words outside the feed accounting */
-    if (s->supersavage) {
+    if (event) {
         s->event_before = s->io.read32(s->io.ctx, savage_family_event_reg(s->chip));
         if (s->event_before == UINT32_MAX) return fail(s, "dead_event_mmio");
         s->event_tag = (uint16_t)(s->event_before + 1u);
@@ -848,7 +851,7 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
     s->cpu_safe = false;
     s->submitted = true;
     for (unsigned i = 0; i < n; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
-    if (s->supersavage) {
+    if (event) {
         /* X.Org ShadowWait / DRM emit_event: wait for the selected engines before
          * publishing the parser tag. Poll the MMIO tag without shadow DMA.
          * Keep the burst consecutive and below the no-COB on-chip capacity. */
@@ -857,8 +860,8 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
     }
     /* UC read flushes posted command writes before observing completion. */
     int err = wait_idle(s);
-    if (s->supersavage && initializing)
-        init_record("event", SAVAGE_EVENT_STATUS, 32, s->event_tag, s->event_status);
+    if (event && initializing)
+        init_record("event", savage_family_event_reg(s->chip), 32, s->event_tag, s->event_status);
     if (err) return render3d ? render3d_hang(s) : fault(s);
     return 0;
 }
@@ -1889,7 +1892,7 @@ static int shadow_off(struct savage2d *s,const char *reason)
 static const char *status_probe(struct savage2d *s,volatile uint32_t *words,uint32_t *word0,uint32_t *word1,
                                 uint64_t *lag,int *error)
 {
-    const char *refusal=!s->supersavage ? "chip" : !s->cob_entries ? "no_cob" :
+    const char *refusal=!savage_family_dri(s->chip) ? "chip" : !s->cob_entries ? "no_cob" :
         s->shadow_hi>=BCI_FIFO_WORDS+s->cob_entries ? "thresholds" : 0;
     bool seen=false;
     *word0=*word1=0; *lag=0; *error=0;

@@ -2944,16 +2944,6 @@ static void savage_shadow_screen(struct savage_mesa_client *m)
 static void savage_shadow_client(struct savage_mesa_client *m)
 {
     struct savage2d *engine=m->device->engine;
-    /* fx-savagefam: the shadow status page is the SuperSavage's (owner.c
-     * shadow_refusal "chip"): on every other class no marker I/O and no
-     * DMA page for a page the owner refuses anyway. Logged once. */
-    if (engine->chip!=SAVAGE_SUPER) {
-        if (!savage_shadow.logged_off) {
-            savage_shadow.logged_off=true;
-            klog("[3d] shadow screen on=0 reason=chip family=%s registers=mmio",savage_family_class(engine->chip));
-        }
-        return;
-    }
     if (system_shadow_switch()==SYSTEM_SHADOW_OFF) {
         if (!savage_shadow.logged_off) {
             savage_shadow.logged_off=true;
@@ -2990,11 +2980,10 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     bool upstream=d->upstream;
     if(upstream) {
         /* fx-savagefam: the X.Org DDX gives Mesa zpp = cpp (savage_dri.c
-         * 1102-1103): 16 bpp with D16, 32 bpp with D24/S8. The desktop's
-         * own animation client stays on the CPU on a chip without hardware
-         * evidence (docs/design/savage-family-3d.md, decision D2), and a
-         * boot whose OPEN found an unfinished earlier session runs software. */
-        if((a->format==16)!=(a->levels==16) || a->token==CIUKI_DRM_DESKTOP_TOKEN || savage3d_family_blocked())
+         * 1102-1103): 16 bpp with D16, 32 bpp with D24/S8, including
+         * the desktop client. The shared two-failure ASD policy contains
+         * unfinished sessions on every client (fx-savagefam round 3). */
+        if((a->format==16)!=(a->levels==16) || savage3d_family_blocked())
             return -EOPNOTSUPP;
     } else if(!d->fullsize_qualified || !d->perspective_qualified ||
         (a->format==16 && (!d->color565_qualified || a->levels==24)) ||
