@@ -1,0 +1,228 @@
+{
+  "repository": "https://github.com/torvalds/linux",
+  "tag": "v6.12",
+  "selection": "Complete sound/pci/emu10k1 directory, matching PCM/synth/SoundFont/MIDI headers and sound/synth/util_mem.c",
+  "archive": {
+    "path": "linux-v6.12-emu10k1-snapshot.tar.xz",
+    "sha256": "e8a9d937f977dc8d364f626d1b57593b5c9374707f81bc68fba23e036777cdcf",
+    "kind": "deterministic exact source selection; not the full Linux release tarball"
+  },
+  "files": [
+    {
+      "path": "upstream/LICENSES/exceptions/Linux-syscall-note",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/LICENSES/exceptions/Linux-syscall-note",
+      "sha256": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+      "git_blob_sha1": "9abdad71fafdf29de61157bfa9a31e244a32f5b8"
+    },
+    {
+      "path": "upstream/LICENSES/preferred/GPL-2.0",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/LICENSES/preferred/GPL-2.0",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+      "git_blob_sha1": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad"
+    },
+    {
+      "path": "upstream/include/sound/emu10k1.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/emu10k1.h",
+      "sha256": "66cd499c891e5278596315880ff3b72e722cc095608d1dc83f9800844aa9c69a",
+      "git_blob_sha1": "38db50b280eba5ad72100a0a44798d6ca2d5db75"
+    },
+    {
+      "path": "upstream/include/sound/emu10k1_synth.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/emu10k1_synth.h",
+      "sha256": "3eb52b72a8cbdd33428dfc276506aa531173920ca755c19734f06d8ebe3801d0",
+      "git_blob_sha1": "05af4f921fe156c9a02025e8eab0441bf0769f21"
+    },
+    {
+      "path": "upstream/include/sound/emux_legacy.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/emux_legacy.h",
+      "sha256": "ef73245e5721411c690bc65a0888ca5793aa7b570810cf6ea6a946bfc865a8b6",
+      "git_blob_sha1": "1127e30d33bbf306462e890411b6d9ecf157a859"
+    },
+    {
+      "path": "upstream/include/sound/emux_synth.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/emux_synth.h",
+      "sha256": "9d95e8a59e514d3ac1724a65364ccf2e574db8b2a3c33112b8d0e66f6ef5b961",
+      "git_blob_sha1": "3f7f365ed248cd82c0fd96c0414ccfdc2c4079ae"
+    },
+    {
+      "path": "upstream/include/sound/pcm-indirect.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/pcm-indirect.h",
+      "sha256": "e2c3f98da154733ae41c0b9915e15311555cdba1468b255640337e1d9d9cadc7",
+      "git_blob_sha1": "98e06ea73b2bb6936300d6ba86646b2e55fd7284"
+    },
+    {
+      "path": "upstream/include/sound/seq_device.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/seq_device.h",
+      "sha256": "bff07fdc34a0ca834192e824e75154c8ecc45d4274457d90dac0bb2579650923",
+      "git_blob_sha1": "dead74b022f4a31f6662a2bb60d9f20b7cf634cb"
+    },
+    {
+      "path": "upstream/include/sound/seq_midi_emul.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/seq_midi_emul.h",
+      "sha256": "a791201b9f09a735b9f6eae119a88f8ffff24b99095594649a5d3e1a25fc4cab",
+      "git_blob_sha1": "88799d1e1f53dfb695919241576213700757fa9f"
+    },
+    {
+      "path": "upstream/include/sound/soundfont.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/soundfont.h",
+      "sha256": "71378920c6a5c81cd564e06af98e1b4006f6d8a2aa8213508127f423c094aeb9",
+      "git_blob_sha1": "8a40cc15f66db7d4e791a5ed6be00e5cc6f6dc2e"
+    },
+    {
+      "path": "upstream/include/sound/util_mem.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/util_mem.h",
+      "sha256": "561644e521882042e68ece1f4d3e42bed4989c09572222eb47abf049e81ffe07",
+      "git_blob_sha1": "01310e08914382d64d70dc84c3f96809310400e8"
+    },
+    {
+      "path": "upstream/include/uapi/sound/emu10k1.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/uapi/sound/emu10k1.h",
+      "sha256": "59c4b1bdff1a8fab4ccec91037e206aa89ad38e7ebf8fb834bf17bf136ae9dac",
+      "git_blob_sha1": "4c32a116e7add4a6a6808516a1d20ab1703ad553"
+    },
+    {
+      "path": "upstream/include/uapi/sound/sfnt_info.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/uapi/sound/sfnt_info.h",
+      "sha256": "284e2abcbcbe52d171791b22e37bca64267aa6eb4fcc0c8fd2374ceaee9d2d9a",
+      "git_blob_sha1": "f2b5e13fb5a7e01f31f9c0048af285376b4add4c"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/Makefile",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/Makefile",
+      "sha256": "06bc5106955f813d25a6bd5f1d9beecfe247953405f26db6d48c59d46c380948",
+      "git_blob_sha1": "1f325abcb3ef43813a9e4d9806f0cf8688565e87"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1.c",
+      "sha256": "492d2b72f5b6a46901999a35fc30bc2f3f7bfbfc9e1f4eae9581b60b25119198",
+      "git_blob_sha1": "dadeda7758ceebce94d6205d38b0807b1e6c5587"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1_callback.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_callback.c",
+      "sha256": "2dbd8c3b6dc930bf5b4f75021f736fcc7e11e4467c26af6c2f07c4a0aab0d3a3",
+      "git_blob_sha1": "ef26e4d3e2a3bcf1e4f362780b9d142b25233e81"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1_main.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_main.c",
+      "sha256": "a3cdb0b4cc351d8561672244b9ad514dba3bc7236e0f2238c461c7a5c5e66cdc",
+      "git_blob_sha1": "5b8a5ba825bdb2555cec7a13def744b062b50fa5"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1_patch.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_patch.c",
+      "sha256": "6cc8d152e29147cd86a0742a4f5b4dab4b44c1420d1b973ebe15eea7257d5758",
+      "git_blob_sha1": "806b4f95cad1600a9990d6f1f8bec5df9509eb48"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1_synth.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_synth.c",
+      "sha256": "135d867be7b673c423b03111e8e98671fae0e5ea4fbe0900eba5c3e49bc0b019",
+      "git_blob_sha1": "68dfcb24b889266711db572ec1cc988e1f3ef0ce"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1_synth_local.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_synth_local.h",
+      "sha256": "77b5ab5a0a067fe69d24dceb674d93571855d25531d5e89b7329e19455b3e8ac",
+      "git_blob_sha1": "11373695344b1512dbcf1b6008c8bf1741619a1b"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emu10k1x.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1x.c",
+      "sha256": "95327ebde5d71ae50e33cdb52ff97b082dbb35cb897de20ac3bb2f031e7ee861",
+      "git_blob_sha1": "89043392f3ec73796eaedd612891a8227192aa5c"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emufx.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emufx.c",
+      "sha256": "4d2ea5a614f087c93e3b96ce0ef6b077afb4774d228a3cd89acacf1e910ef0c3",
+      "git_blob_sha1": "03efc317e05f78d67d2ec9ce12c9e087a0bd05e2"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emumixer.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emumixer.c",
+      "sha256": "6d632929b2f5a9be1c4cfc8b158e776371df4a603113a4e9eeb9960a6d5ab413",
+      "git_blob_sha1": "05b98d9b547b2a9ffd063649311887693b1b20de"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emumpu401.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emumpu401.c",
+      "sha256": "8cbd5f94258f3cbdfa6e29d5dd97d3919b56ab7e362612508bf097d336422d0a",
+      "git_blob_sha1": "747c34b3d566a4f3de3f24e916d4105cfdc3f149"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emupcm.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emupcm.c",
+      "sha256": "250294602f24c21fba11e1f56c8444106890228f529c77d8232fc6f7f6c69796",
+      "git_blob_sha1": "1bf6e3d652f81448a563edc9c930b84eadcef5f0"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/emuproc.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emuproc.c",
+      "sha256": "a3fb7cd9628ccd4d298a0315b56051201d4646a61d291e6814af8d66fdc43a06",
+      "git_blob_sha1": "737c28d31b41a39a4ca1ddb335df6b907c8e8a30"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/io.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/io.c",
+      "sha256": "d8d4e7c73fab3dae1a4702154965144b738d4f1a7dbea69174c2a8c864a6fefd",
+      "git_blob_sha1": "b60ab5671e00dccbf77397fce3cae8fe37ca78e3"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/irq.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/irq.c",
+      "sha256": "43a77f488461b4d63e14d67d5d9759e9fb11206e0387173fa48fb2597120d24b",
+      "git_blob_sha1": "71aa90b9cc88875dffcbeea75ccc4e4e453ff6d0"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/memory.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/memory.c",
+      "sha256": "c34aada5d317d1f12ccec3e4a7f9989002574494acecf57a3f87e74ab4a4cf5b",
+      "git_blob_sha1": "d29711777161c3559bd95d72599c74c3d157b84e"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/p16v.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/p16v.c",
+      "sha256": "f9a888a65a1513e750aab212e311b2f6d249ec0d754cbca627d78b2273e1f7eb",
+      "git_blob_sha1": "a9a75891f1da4716d0df1568a10a8fe9f36e2d57"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/p16v.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/p16v.h",
+      "sha256": "df681c32f7573c4c827ca9f8d0b6994c9c8acce7e1cedc269f1216de17b9adde",
+      "git_blob_sha1": "95ab8071751b7bdcf2f6fe12caa5ef1a272931a7"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/p17v.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/p17v.h",
+      "sha256": "77faa4333ff71e7d8188ed7e9c7145d823b24d917e390f57f9dd6f626010a16e",
+      "git_blob_sha1": "ee4f4ab4b79cd731d841dda239d6c35a3b6d62db"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/timer.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/timer.c",
+      "sha256": "54558786e9f697d4823152477090a9e2f54eceb7915e51ac9a34666f6b96a6b5",
+      "git_blob_sha1": "bb2478319361a8d395d9ac70abd1bd1117e55816"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/tina2.h",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/tina2.h",
+      "sha256": "19f3c2029cf38d7edba08c25c61be79b6624b625357d5caefc083ebd88516476",
+      "git_blob_sha1": "e3fcb290271ccd39846268d558284fbd37d3e55b"
+    },
+    {
+      "path": "upstream/sound/pci/emu10k1/voice.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/voice.c",
+      "sha256": "e03f22fc4e9dd79f6872863ce5cfed1d3b4d184e8be757ed0cf9606f732d65d7",
+      "git_blob_sha1": "77fb5427aaed587092f0aa1ca26a1f0939b20836"
+    },
+    {
+      "path": "upstream/sound/synth/util_mem.c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/synth/util_mem.c",
+      "sha256": "afb2f04c6444d3047dffd63b043e8b6813e985a67c65155ac30e71e2a16eb15a",
+      "git_blob_sha1": "304a8f1740c3852f990227dfebd2a478b1822c42"
+    }
+  ]
+}

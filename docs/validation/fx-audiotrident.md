@@ -110,3 +110,42 @@ sandbox instructions. Normal LeakSanitizer and i386 H1 reruns remain lead-owned
 outside the sandbox, followed by canonical integration and device/board
 evidence listed above. No new hardware qualification is claimed. No new
 implementation decision or cross-lane interface is needed.
+
+## Integration round
+
+Revalidated on 2026-11-25 after checking `date`. All ten directed conflict
+files now contain both ports' capabilities. SiS7018 retains private backend
+kind 20; EMU10K1X uses 21. Both whole-driver build recipes, models and target
+groups remain. Generic descriptor allocation excludes EMU10K1 and audioroute
+native ops; stopping IRQ and DMA allocation retain both lanes' rules.
+No public ABI/SDK header, upstream input or sanitizer default changed.
+
+Fresh sequential evidence, with the directed invocation-only
+`ASAN_OPTIONS=detect_leaks=0` sandbox exception:
+
+- Full audio suite: **23 groups, zero failures**, 16,345,324 production checks;
+  includes both upstream models, audioroute lifecycle/fault tests, i686
+  compilation and namespace audits. The final audiotrident `nm` audit checks
+  nine units/76 globals against 95 other objects/libraries without collisions
+  or unresolved private imports. EMU10K1 checks 22 units/176 globals;
+  audioroute checks five units/92 globals.
+- Ledger generation/current/schema/source checks pass: **94 families,
+  654 IDs**, all eight existing evidence entries retained. All **14** ledger
+  host tests pass. No vendor/device identity from either parent was lost;
+  audioroute supersedes the older unmatched Intel/NVIDIA rows.
+- Release inventory: **3/4 tests pass**. Both merge parents already omit
+  classifications for linux-forcedeth, linux-pata-amd, linux-r8169-6.12,
+  linux-sis900 and xf86-video-sis-0.12.0. No existing source or CD include
+  entry was lost in resolution; all integrated audio imports remain listed.
+- Credits: **9/10 tests pass**. Both parents already omit the
+  `third_party/mesa-21.3.9` reference reported by directory coverage.
+  Audio source inventory, dialog/document parity, widths and notice paths
+  pass. These repository-wide catalogue failures remain for their owning
+  integration lanes; they are not green evidence.
+
+Exact commands, results, logs, primary-source links and outside-sandbox
+LeakSanitizer/H1 reruns are in the report's Integration round section.
+No QEMU, systemd scope, image build, Git index/history mutation or diary edit
+was performed. The lead owns staging the marker-free files and completing
+the merge, the remaining catalogue reconciliation, and full-image/device
+qualification. No implementation decision is requested.

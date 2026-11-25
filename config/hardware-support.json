@@ -3641,30 +3641,29 @@
      "label": "MCP2S/nForce2 400"
     }
    ],
-   "notes": "MCP04/CK804/MCP51 are upstream DEVICE_NFORCE IDs refused by ac97.c supported() (f1-107 scope): audio.nvidia.mcp-unmatched."
+   "notes": "MCP04/CK804/MCP51 share the upstream DEVICE_NFORCE layout; separate row audio.nvidia.mcp."
   },
   {
-   "id": "audio.nvidia.mcp-unmatched",
+   "id": "audio.nvidia.mcp",
    "class": "audio",
    "name": "NVIDIA MCP04 / CK804 (nForce4) / MCP51 audio",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: f1-107 limited nForce to 01b1/006a/008a/00da/00ea; upstream intel8x0 DEVICE_NFORCE (lead decision, fx-audioqual)"
+     "tier": "implemented",
+     "basis": "DEVICE_NFORCE transport and firmware pin/bitmap route proof (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
     }
    },
    "ids": [
@@ -3687,30 +3686,29 @@
      "label": "MCP51"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c (same DEVICE_NFORCE class as matched nForce IDs)"
+   "notes": "Host register models only; analogue/IRQ/firmware qualification requires real boards or tester logs."
   },
   {
-   "id": "audio.intel.ich-unmatched",
+   "id": "audio.intel.ich-esb-440mx",
    "class": "audio",
    "name": "Intel 6300ESB / ICH6 / ICH7 / ESB2 and 440MX AC'97",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: ICH6+ AC'97 sits at D30:F2 (routing proof in ac97.c covers only D31:F5 ICH0-ICH5); 440MX needs upstream fix_nocache (write-combined DMA)"
+     "tier": "implemented",
+     "basis": "D30IP/D30IR firmware routing; 6300ESB D31:F5; 440MX UC DMA cache lease (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "copied capture, 440MX UC DMA cache lease"
     }
    },
    "ids": [
@@ -3745,7 +3743,7 @@
      "label": "440MX"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c (DEVICE_INTEL_ICH4 / DEVICE_INTEL + fix_nocache)"
+   "notes": "Host register/cache models only; real 440MX erratum relief and firmware routes need boards/tester logs."
   },
   {
    "id": "audio.amd.amd768-8111",
@@ -3753,22 +3751,21 @@
    "name": "AMD-768 / AMD-8111 AC'97",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: intel8x0 DEVICE_INTEL layout, but audio_pci.c has no AMD PIRQ router decoding (Linux arch/x86/pci/irq.c amd756 router)"
+     "tier": "implemented",
+     "basis": "DEVICE_INTEL layout with amd756/8111 PIRQ readback (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
     }
    },
    "ids": [
@@ -3785,7 +3782,7 @@
      "label": "AMD-8111"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c"
+   "notes": "Host router/transport fixtures only; board/tester IRQ and analogue evidence outstanding."
   },
   {
    "id": "audio.ali.m5455",
@@ -4354,39 +4351,10 @@
      "bus": "pci",
      "vendor": "1106",
      "device": "3059",
-     "revision": "20-20",
-     "label": "VT8233C"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "30-30",
-     "label": "VT8233"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "40-40",
-     "label": "VT8233A"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "50-50",
-     "label": "VT8235"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "60-60",
-     "label": "VT8237"
+     "label": "VT8233-class (all revisions)"
     }
    ],
-   "notes": "Revision labels follow Linux v6.12 via82xx.c via823x_cards (20h VT8233C, 30h VT8233). 3059 revisions 10h (pre-8233) and 70h (VT8251) are refused by via82xx_match."
+   "notes": "Linux via823x_cards: 10h pre-8233, 20h VT8233C, 30h VT8233, 40h VT8233A, 50h VT8235, 60h VT8237, 70h VT8251; unknown revisions use VT8233. Host admission covers every revision byte; board/tester evidence remains required."
   },
   {
    "id": "audio.cmedia.cmipci",
@@ -4525,24 +4493,24 @@
   {
    "id": "audio.creative.emu10k1",
    "class": "audio",
-   "name": "Creative SB Live! (EMU10K1) / Audigy (EMU10K2)",
+   "name": "Creative SB Live! / Audigy / Audigy 2 and ZS",
    "bus": "pci",
    "owner": {
     "driver": "emu10k1",
     "source": {
      "kind": "match",
-     "path": "src/kernel/drivers/emu10k1.c",
+     "path": "src/kernel/drivers/emu10k1/native.c",
      "symbol": "emu10k1_match"
     }
    },
    "functions": {
     "audio_playback": {
      "tier": "implemented",
-     "basis": "EMU10K1/10K2 engine (Linux v6.12 emu10k1/)"
+     "basis": "complete Linux v6.12 EMU10K1 core, FX8010 default DSP patch and P16V 24-bit playback; host model"
     },
     "audio_capture": {
      "tier": "implemented",
-     "basis": "capture present"
+     "basis": "upstream ADC PCM through native copied capture; host model"
     }
    },
    "ids": [
@@ -4556,10 +4524,11 @@
      "bus": "pci",
      "vendor": "1102",
      "device": "0004",
-     "label": "EMU10K2 (Audigy)"
+     "label": "Audigy / Audigy 2 / ZS, ordered upstream subsystem/revision table"
     }
    ],
-   "notes": "Audigy 2/ZS/LS, Value, CardBus and PCIe boards are other engines; emu10k1.c also refuses EMU10K2 boards by subsystem/revision."
+   "upstream": "Linux v6.12 sound/pci/emu10k1/ (complete directory, third_party/linux-emu10k1)",
+   "notes": "Host evidence only; analog routing, shared INTx and power need boards/tester logs. Professional E-MU FPGA boards require separately supplied firmware; no hardware legacy SB emulation."
   },
   {
    "id": "audio.creative.audigy2-value",
@@ -4567,22 +4536,21 @@
    "name": "Creative Audigy 2 Value / Audigy 4 (CA0108)",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "emu10k1",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/emu10k1/emu10k1.c",
-     "symbol": "snd_emu10k1_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: CA0108 needs the ca0108_chip paths of Linux emu10k1_main.c, absent from the adapted emu10k1.c"
+     "tier": "implemented",
+     "basis": "upstream CA0108/P17V initialization, DSP and PCM; host model"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "upstream ADC PCM and mixer; copied capture host model"
     }
    },
    "ids": [
@@ -4590,10 +4558,45 @@
      "bus": "pci",
      "vendor": "1102",
      "device": "0008",
-     "label": "Audigy 2 Value SB0400"
+     "label": "Audigy 2 Value SB0400 / CA0108"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/emu10k1/"
+   "upstream": "Linux v6.12 sound/pci/emu10k1/",
+   "notes": "Not CA0106 (1102:0007); no physical qualification claimed."
+  },
+  {
+   "id": "audio.creative.emu10k1x",
+   "class": "audio",
+   "name": "Creative Dell Sound Blaster Live! (EMU10K1X)",
+   "bus": "pci",
+   "owner": {
+    "driver": "emu10k1",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "complete upstream emu10k1x.c, native stereo PCM"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "upstream capture PCM through native copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0006",
+     "label": "EMU10K1X"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
+   "notes": "Separate engine with no FX8010 DSP; board/tester evidence still needed."
   },
   {
    "id": "audio.ectiva.ev1938",
@@ -6110,6 +6113,159 @@
    ]
   }
  ],
- "evidence": [],
+ "evidence": [
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-bffb15e761e18732"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-57273214804fd9f8"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-35993812fb747878"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e91cf9e15025188b"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-78ec3017b3ac3f5c"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e71ac18c7388bad0"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-dcb7e5ad5ac6b6d7"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-f3474c435c417bbc"
+  }
+ ],
  "unknown_devices": []
 }

@@ -95,6 +95,7 @@ TEXT_MISSING = ('[DOS text buffer not captured: this image emits no [dos-calibra
 TEXT_RECORD = re.compile(r'^(?:\[user \d+\] )?\[dos-calibrate\] vm=(\d+) gen=(\d+) frame=(\d+) (.*)$')
 # Existing kernel records (src/kernel/vm/dosvm_vga.c, dosvm.c).
 VIDEO_RECORD = re.compile(r'^\[dosvm-window\] video vm=(\d+) gen=(\d+) vbe=([0-9a-f]+) width=(\d+) height=(\d+) text=([01])$')
+FULLSCREEN_RECORD = re.compile(r'^\[dosvm\] fullscreen=([01]) vm=(\d+) generation=(\d+) ')
 # The VM's periodic counters (src/kernel/vm/dosvm_perf.inc perf_periodic, every DOSVM_SERIAL_INTERVAL):
 # idle_2f/idle_28 count the DOS idle interrupts of a prompt waiting for a line, idle_16 the
 # INT 16h keyboard waits and no-key polls, idle_hlt a HLT with interrupts enabled (dosvm.c idle_wait).
@@ -427,15 +428,18 @@ def decode_text(cells, columns):
 
 
 class VideoWatch:
-    """The DOS window's mode records ([dosvm-window] video, at most 32 per VM)."""
+    """The VM's bounded window mode records and unbounded full-screen transitions."""
     def __init__(self):
-        self.latest = None; self.records = 0
+        self.latest = None; self.records = 0; self.fullscreen = False
 
     def feed(self, line, identity):
         match = VIDEO_RECORD.match(line)
         if match and identity is not None and (int(match[1]), int(match[2])) == tuple(identity):
             self.records += 1
             self.latest = {'vbe': match[3], 'width': int(match[4]), 'height': int(match[5]), 'text': match[6] == '1'}
+        fullscreen = FULLSCREEN_RECORD.match(line)
+        if fullscreen and identity is not None and (int(fullscreen[2]), int(fullscreen[3])) == tuple(identity):
+            self.fullscreen = fullscreen[1] == '1'
 
     def text_phases(self):
         """True while the window is known to show a text mode, whose cursor and
@@ -724,8 +728,16 @@ class Session:
         return None
 
     def _frame(self, qmp):
-        state = self.boot._pace_hash(qmp, None)
-        return None if state is None else ('frame', state)
+        frame = self.boot._pace_frame(qmp)
+        if frame is None:
+            return None
+        state, width, height, pixels = frame
+        if self.video.fullscreen:
+            # The default pacing crop removes the desktop's top/bottom bars.
+            # On a DOS full screen those pixels contain the first/last prompt
+            # rows: dropping them makes a real command look unchanged.
+            state = acceptance.frame_hash(width, height, pixels, (0, 0, width, height))
+        return ('frame', width, height, state)
 
     def _capture(self, step, status, now, qmp):
         number = self.index + 1

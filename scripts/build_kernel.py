@@ -411,11 +411,25 @@ def main() -> int:
         o = OBJ / ("audiotrident_" + c.stem + ".o")
         run(["clang", *CFLAGS, *at_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
+    emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
+    for c in emu10k1_recipe["sources"]():
+        o = OBJ / ("emu10k1_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *emu10k1_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Maestro3/Allegro: unmodified Linux v6.12 maestro3.c and private glue.
     maestro3_recipe = runpy.run_path(str(SRC / "drivers/maestro3/build.py"))
     for c in maestro3_recipe["sources"]():
         o = OBJ / ("maestro3_" + c.stem + ".o")
         run(["clang", *CFLAGS, *maestro3_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Complete AC97 controller units and the private service boundary. Native
+    # selection is gated separately on the ownership integration/model.
+    audioroute_recipe = runpy.run_path(str(SRC / "drivers/audioroute/build.py"))
+    audioroute_includes = audioroute_recipe["prepare"](OBJ / "audioroute-generated")
+    for c in audioroute_recipe["sources"]():
+        o = OBJ / ("audioroute_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *audioroute_includes, "-c", str(c), "-o", str(o)])
         objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name

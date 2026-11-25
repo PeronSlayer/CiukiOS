@@ -88,3 +88,19 @@ unsigned; the exact transformation and every changed line are recorded in
 PATCHES.md and checked by a host oracle. This preserves i686 register words
 while removing upstream C signed-shift undefined behavior. No sanitizer
 suppression is used for these operations.
+
+## Integration with audioroute and EMU10K1
+
+Retain all three complete ports and their build units, model groups, source
+catalogue and credits. The upstream Makefiles and CHIP1371 wrapper linked
+above remain the source of the Trident/AudioPCI unit lists; the
+[EMU10K1 Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/Makefile)
+independently requires its core, P16V, synth and EMU10K1X units.
+
+Resolve the private backend-kind collision by preserving SiS7018 as 20 and
+assigning EMU10K1X 21. These are kernel-private dispatch values, with no
+public ABI or SDK change. Keep each port's DMA and teardown ownership:
+EMU10K1 allocates its own descriptor pages, audioroute native operations
+bypass the legacy descriptor allocator, and Trident/AudioPCI and audioroute
+may acknowledge their owned interrupts while stopping. Keep implemented
+ledger entries from both ports, without upgrading their evidence tiers.
