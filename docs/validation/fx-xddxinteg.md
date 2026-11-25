@@ -139,7 +139,7 @@ test compares bit for bit with the host `nearbyint`. SiS keeps its pre-existing
   the only Latin-1 upstream file, `xf86cvt.c`, has its two micro signs transcoded
   (PATCHES.md I1); no code byte changes.
 
-## Pre-existing failures (also on 536f21b54)
+## Pre-existing failures (inputs unchanged from 536f21b54)
 
 - `tests/host/test_sis_ddx.py` `test_soft_model` (i386 soft model): SIGSEGV on an
   extract of 536f21b54 as on the integrated tree.
@@ -150,6 +150,38 @@ test compares bit for bit with the host `nearbyint`. SiS keeps its pre-existing
   undefined) and `tests/host/test_accellost.py` (`tdfx3d_backend_chip` undefined):
   ungrouped steps of `host_kernel_tests.sh` whose sources this lane did not change;
   the first aborts the script under `set -e` at line 132.
+- `scripts/native_layout_inventory.py --check-classes`: 13 unclassified and 2 stale
+  entries in `ata_amd.c`, `ata_nv.c`, `net_forcedeth.c`, `net_r8169.c`,
+  `net_sis900_phy.inc`, `sis/engine.c` and `sis/register.c`. Neither those files nor their
+  entries in `config/native-layout-classes.json` differ from 536f21b54.
+- `test_presenter_display.py` `test_window_present_families` and
+  `test_klog_formats.py` (`%zu`/`%zx` in `linuxdrm/mem.c`): `drivers/video/linuxdrm`
+  (fx-gpuplat, in the base) is unchanged; no xddx or DDX format was reported.
+- `test_display_modes.py` `test_checkpoint_queue` and `test_hwreport.py`
+  `test_smbios_identity`: `task.h` declares `task_sleep_ms` `noinline` (fx-hungdump,
+  2f64b46e9) after the tests' own definitions (`-Wignored-attributes`).
+- `tests/host/devices_test.c` does not compile (unbalanced brace near line 208, as of
+  536f21b54), so `devices_test` exits 127; `irq_work_replay.py` stops at its net replay
+  (`tests/host/net/net_test.c`, same base merge). Its earlier firmware-input replay,
+  which compiles `vesa/ddx.c` with the xddx server, passed.
+
+## Full host suite
+
+`host_kernel_tests.sh` stops at its first ungrouped failure (line 132), so it was also run
+without stopping (`set -e` removed, invocation only). It covered lines 1-673 of the
+1414-line script. From line 684 on (the CPU/VME groups and the DOS VM part), only the
+steps that compile this lane's code ran: `v86_test` and the three `fwqueue` builds
+include `vesa/ddx.c`, and `irq_work_replay.py`. Every failure is one of those listed
+above. One step depends on the environment:
+`tests/host/desktop/control_completion_target.py` needs `build/tools/ciuki-sdk`, which
+this worktree does not have. The rest of the DOS VM part was not run.
+
+Within that part, only one source outside `drivers/video` reaches this lane's code:
+`src/kernel/vm/biosvm.c`, through `vesa/ddx.h` -> `xddx/include/xddx_services.h`. That
+header gains AGP, configuration-write, physical-access, EDID-notification and quiesce
+callbacks. `biosvm.c` builds its `struct xddx_services` with designated initializers,
+and it compiles with the kernel main-list rule, as do all 123 `drivers/video` units of
+that list (`-Werror`, 4 KiB frame limit).
 
 ## Evidence
 
