@@ -60,6 +60,17 @@ struct drm_driver {
      * handler, also after a handler error). A pure function of the command
      * and the record the caller sent; 0 or absent: nothing is copied back. */
     uint32_t (*control_out)(uint32_t command,const void *record,uint32_t bytes);
+    /* fx-legacydrm, optional: DRM_IOCTL_WAIT_VBLANK (Linux v6.1.100
+     * drm_wait_vblank_ioctl, DRM_UNLOCKED) on the family's installed module
+     * interrupt (dri1_irq.h dri1_wait_vblank). Runs in the calling thread
+     * without the service reservation, under a user reference (a close is
+     * refused meanwhile). Absent or no interrupt: -EOPNOTSUPP. */
+    int (*wait_vblank)(void *,struct ciuki_drm_wait_vblank *);
+    /* fx-legacydrm round 5, optional: CIUKI_DRM_AGES, the family's
+     * completion ages (abi.h ciuki_drm_ages) as the client would read them
+     * from the device's registers in Linux. Under the service reservation,
+     * never waits, never enters the 3D section. Absent: -EOPNOTSUPP. */
+    int (*ages)(void *,struct ciuki_drm_ages *);
 };
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
@@ -71,6 +82,27 @@ int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_rende
  * no DRM driver at all (drm_dispatch refuses that OPEN itself). */
 bool drm_window_open_refused(const struct render3d_service *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
+/* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): drm_dispatch for a
+ * caller whose authority is the present lease itself (display_present.c
+ * display_present_drm_control, checked by the caller): an OPEN of the
+ * leased mode's size and format may be laid out for the module's page flip
+ * (render3d_service flip_lease). Window drawables and the desktop's token
+ * keep drm_dispatch. */
+int drm_dispatch_lease(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *);
+/* fx-legacydrm: CIUKI_DRM_WAIT_VBLANK of the caller's client (not the
+ * desktop's). The caller holds what keeps the service alive (the transport's
+ * reservation); drm_wait_vblank takes a user reference, checks the client,
+ * then calls unlocked(ctx) exactly once (the caller releases the reservation
+ * there, as Linux runs a DRM_UNLOCKED ioctl without drm_global_mutex) and
+ * sleeps in the driver's wait_vblank. -EACCES for another client or a
+ * service being torn down, -EOPNOTSUPP without the driver's wait. */
+int drm_wait_vblank(struct render3d_service *,uint32_t pid,const struct ciuki_w32_render3d_args *,
+                    struct ciuki_drm_wait_vblank *,void (*unlocked)(void *),void *ctx);
+/* fx-legacydrm round 5: CIUKI_DRM_AGES of the caller's client (not the
+ * desktop's), under the caller's service reservation: the client's checks of
+ * drm_wait_vblank, then the driver's ages on a zeroed record. -EACCES for
+ * another client, -EOPNOTSUPP without the driver's ages. */
+int drm_ages(struct render3d_service *,uint32_t pid,const struct ciuki_w32_render3d_args *,struct ciuki_drm_ages *);
 /* fx-q3cpu round 5: the bytes of a CONTROL record (or CONTROL_REF
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);

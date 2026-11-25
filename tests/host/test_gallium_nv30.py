@@ -28,7 +28,10 @@ gallium = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gallium)
 
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc',
-            'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown'}
+            'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown',
+            # fx-cxwglswap's swap-control boundary (sdk/mesa/ciuki_mesa.h), as
+            # tests/host/test_gallium_core.py lists it (round-7 merge).
+            'cm_swap_control', 'cm_set_swap_interval', 'cm_wait_swap'}
 FAMILY_LIBRARIES = ('libnouveau', 'libnouveauwinsys', 'libgalliumvl_stub')
 # fx-gpuplat round 2: the module also exports the device adapter of
 # sdk/mesa/device.h (tests/host/test_gallium_core.py, the same rule).
@@ -51,7 +54,7 @@ def check_sources():
     nouveau = [rel for rel in files if rel.startswith(('src/gallium/drivers/nouveau/', 'src/gallium/winsys/nouveau/'))]
     for rel in nouveau:
         assert hashlib.sha256((gallium.MESA / rel).read_bytes()).hexdigest() == files[rel], rel
-    libdrm = gallium.LIBDRM
+    libdrm = gallium.LIBDRM_NV
     count = 0
     for line in filter(None, (libdrm / 'SHA256SUMS').read_text().split('\n')):
         digest, rel = line.split(None, 1)
@@ -79,7 +82,7 @@ def main():
              '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-I', str(port),
              '-I', str(ROOT / 'tests/host'),
              '-isystem', str(gallium.MESA / 'include'), '-isystem', str(ROOT / 'third_party/libdrm-headers'),
-             '-isystem', str(gallium.LIBDRM / 'include/drm'), '-isystem', str(gallium.LIBDRM / 'nouveau')]
+             '-isystem', str(gallium.LIBDRM_NV / 'include/drm'), '-isystem', str(gallium.LIBDRM_NV / 'nouveau')]
     if sanitize:
         flags += gallium.SANITIZE
     # round 3: the kernel port's pushbuffer verifier, compiled unchanged into the fixture

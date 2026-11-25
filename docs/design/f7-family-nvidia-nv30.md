@@ -29,7 +29,15 @@ v3.3 port (NV04-NV2x) adopts the DOS hand-off, the 3D heap claim of both
 ports lives with the port's load, a claim-release defect of the 6.1.100
 glue fixed, the NV47/NV49 and AGP NV4A models, and a correction to 17.5 (the
 round-5 NV4B/NV46 runs were AGP devices on the NV04 MMU; the PCIe GART path
-is now exercised and asserted). Decisions marked *proposed*
+is now exercised and asserted); **round 7** (section 19): the merge with
+fx-gpuplat round 5 (the layer's PCI vocabulary, BAR sizes, sync service, I2C
+core and helper adopted, the lane's copies deleted), client mappings through
+the layer's own MAP with the D2 amendment (VRAM through BAR1,
+write-combined), the unmodified Mesa nv30 driver drawing on the real units
+in a -m32 build of the Gallium module, the kernel link staged behind
+`NOUVEAU61_LINK`, and the owner's "trust the hardware" correction (16
+samplers, MAX_LOD-bounded RANKINE chains, vertex buffers at or above
+256 MiB). Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -1815,3 +1823,252 @@ paragraph). Plan unchanged (section 8).
 | Heap claim per load | done (adapter test; lock test) | boot smoke only | needed (a lease to a larger mode after a GL program) | yes (no `mode_refused` / claim conflict) |
 | 6.1.100 claim release | done (glue test against the real registry, mutants) | impossible | needed (`[3d] nouveau61 probe ... lost=0` at a self-test boot, 2D accelerated afterwards) | yes |
 | NV47/NV49/NV4A 3D | done (module, verifier, Mesa tiers; MMU path asserted) | impossible | needed (G70/G71 PCIe GART, NV44A on an AGP board) | yes |
+
+## 19. Round 7 (2026-11-25, fx-nv30)
+
+Directive section "Round 7" and its addendum (owner correction, 14:31).
+Worktree `wt/nv30` at 1a6d74e69 (round 6) with
+`git merge --no-commit --no-ff wt/beta-img53L` of 008d27d22 (fx-gpuplat round
+5 on the integration); nothing committed. fx-gpuplat round 6 reached the
+integration later (76ccc4bb2, merged at 8adc8d4e2) and is not in this merge
+(19.2, 19.8).
+
+### 19.1 The merge: the layer's versions win, the lane's copies go
+
+The 14 conflicting files are resolved with the layer's text for everything
+the layer owns and both sides' records for the rest:
+- `gpu-platform-complete.md`: the integration's sections 13-15 kept; this
+  lane's amendment requests renumbered 16-19 (with a status note: adopted or
+  replaced by section 14 and the D2 amendment); the round-7 requests are
+  section 20.
+- `linuxdrm/build.py`: the layer's (dma_pool, KMS units, listed patches).
+- `sdk/gallium`: `build.py` (r300/svga lane links and forced includes, the
+  nouveau libraries, `LIBDRM_NV` beside r300's `LIBDRM`, one include
+  helper for both system-include mappings), `families.c` (the D1 profile
+  shape with `CG_MODULE_FAMILY_NV30`), `frontend.c` (r300's identical depth
+  rule), `ciuki_gallium.h`, `manifest.json` (union of the three lanes'
+  derivations; the core identical), `derive_manifest.py` (`nouveau` lane in
+  `LANE_LIBRARIES`), `profiles.py` (the nouveau libraries and glue left out
+  of the softpipe and svga modules; a library two families share stays in
+  either's module).
+- `third_party/mesa-21.3.9`: `UPSTREAM.json` = union (2065 files, every hash
+  checked against the vendored bytes), `NOTICE.txt` = `derive_manifest.notice()`
+  on the union plus fx-gpuplat's two hand-written notes, `PATCHES.md` rows of
+  both lanes; the lane's sanitizer ignore list for `st_translate_program` is
+  deleted (listed patch 0001 bounds the copy).
+- `third_party/linux-drm-6.1.100`: `UPSTREAM.json`/`SHA256SUMS` = union
+  (229 files, hashes checked), `NOTICE.txt` = the integration's blocks plus
+  this lane's four headers.
+- A merge defect found by the -m32 build (19.3): `libdrm_commands` lost its
+  `return out` (it returned None); fixed.
+
+Adopted from the layer (deleted in the lane):
+- **PCI vocabulary** (14.3): `struct resource`, `struct pci_bus`,
+  `struct pci_dev`, `to_pci_dev`, `pci_resource_*`. The glue's own state
+  leaves the record: `pci_is_pcie` asks the owner's capability walk
+  (`nv61_config.pcie`), `pci_set_master` sets Linux's `is_busmaster`.
+  `max_bus_speed` (read by `nvkm/subdev/pci/pcie.c:137`) is amendment request
+  16; fx-gpuplat round 6 added the same member with Linux's whole enum, whose
+  text this tree now carries verbatim.
+- **BAR sizes** (14.10): `nouveau61_platform.c` reads `pci_bar_bytes`; its
+  own sizing writes at probe time are gone. `nv2d_nv61_platform_test.c` sizes
+  its function with the registry's `pci_size_bars` (the config model now
+  keeps the read-only Status half).
+- **Sync service** (14.2): `vpush.c` `vsync` is `linuxdrm_vsync` with
+  `queue_prefix` (the verified prefix, a fence behind it) and `engines_idle`
+  (one poll of NV04_PGRAPH_STATUS).
+- **I2C core and i2c-algo-bit** (fx-gpuplat round 4, `kms.c`, `KMS_EXTRA`):
+  the module's I2C core in `port.c`, its `<linux/i2c*.h>` overrides and its
+  compile of `i2c-algo-bit.c` are gone; `nv61_stats.i2c_adapters` counts
+  nvkm's bus and AUX lists. `therm/ic.c:76` needs `struct i2c_driver.detect`:
+  amendment request 17. `strcpy` is the layer's.
+- `drm_gem_ttm_helper.c` and libdrm were already the layer's (round 4/5).
+
+Defects of the merged tree, found by the module's host tier:
+- `ldrm_kms_policy` dereferenced `m->driver`, NULL for modules whose probe
+  registers the drm_device (amendment 11, adopted in 14.11): amendment
+  request 18 treats such a module as DRIVER_MODESET for the declaration
+  check; `ldrm_kms_bind` already drops a non-modeset driver to NONE.
+- The layer now runs the upstream KMS core in `drm_dev_register`, which needs
+  the mode configuration initialised; the headless `nouveau_display_create`
+  stand-in (`excluded_drm.c`) is now upstream's headless branch
+  (`nouveau_display.c:659-743` without a DCB entry: the display record,
+  `drm_mode_config_init`, nouveau's limits, `drm_mode_config_reset`) and
+  `nouveau_display_destroy` its cleanup.
+
+### 19.2 VRAM mapping per the D2 amendment
+
+The lead amended D2: a client may map a VRAM object through the BAR window,
+write-combined, as upstream nouveau does (`nouveau_bo.c:1128-1139`
+`nouveau_ttm_io_mem_reserve`: BAR1 + the object's VRAM offset,
+`ttm_write_combined`; `ttm_bo_vm.c` inserts that frame with `ttm_io_prot`).
+In the merged layer `linuxdrm_map_pages` still refused every non-RAM frame.
+Amendment request 19 (applied): `struct linuxdrm_owner.client_bars`
+(appended) names the BAR windows an owner lends for client mappings; a
+non-RAM frame is accepted only inside such a window with its `bar_map`, and
+only write-combined or uncached. An owner that names none keeps the
+refusal (gpuplat's own VRAM refusal test passes unchanged).
+`nouveau61_platform.c` names BAR1, whose window is the 3D heap (D3).
+
+The module test now maps through the layer's own MAP (`linuxdrm_map`,
+`linuxdrm_map_pages`), as the adapter's MAP runs it; the round-4/5 stand-in
+(`nv30_port_linux.c` `nv30t_map_op`/`nv30t_mmap_op`) is deleted, and a file's
+mappings end before its close (the layer refuses a close with live
+mappings, as Linux's vma holds the file). New section "VRAM MAP": a VRAM
+object's frames are BAR1 + its offset, write-combined; the client's stores
+land in the board's VRAM, the GPU's writes reach the client. The DOS
+hand-off's second generation binds an owner without a client window: the
+same MAP is refused while a GART object still maps.
+
+fx-gpuplat round 6 (76ccc4bb2, after this merge) implements the amendment
+as `vram_frame`: a frame inside `bar[b] + vram_first .. + vram_bytes` of any
+BAR, without an opt-in. That reading takes `bar[]` as the whole BAR, while
+this lane's owner lends only the heap window of BAR1 (`bar[1]` = BAR1 +
+heap_first, as `ldrm_ioremap` maps `[bar, bar + bar_bytes)` from `bar_map`,
+`mem.c:438-449`). After the next merge the layer's rule wins: the owner must
+then describe BAR1 from offset 0 with a mapping from offset 0 (fx-r300's
+workaround, gpu-platform-complete.md 15 (f)), or the layer gains a window
+field (fx-r300's request (f)). Decision needed 1.
+
+### 19.3 Mesa nv30 on the real units
+
+The unmodified Mesa 21.3.9 nv30 driver, the nouveau winsys and
+libdrm_nouveau now draw on the real nouveau units in one -m32 process
+(`tests/host/test_nv30_port.py --mesa`):
+- **Module build** (`gallium32`): the same manifest, sanitizer tier and glue
+  as `test_gallium_nv30.py`, compiled -m32 with what meson would answer for
+  a 32-bit x86 host (no x86-64 assembly, no SSE4.1 streaming loads, no
+  `__int128`), softpipe and the nv30 family only (`CG_MODULE_FAMILY_NV30`):
+  939 upstream + 8 glue units, a shared object exporting `cm_*`.
+- **Client** (`tests/host/nv30_mesa_client.c`): GL through `cm_get_proc`/
+  `cm_create`/`cm_swap`, the 64x64 frame of the fixture test.
+- **Display** (`nv30_port_test.c` `mesa_frame`, built with `-DNV30_MESA`):
+  Linux DRM requests go to a DRM file of the bound module as the transport
+  sends them; the personality's MAP/UNMAP go through the layer's MAP (19.2);
+  PRESENT runs as the adapter's CPU present (14.1): the writers' wait
+  (`GEM_CPU_PREP`), the object's kernel view (`linuxdrm_bo_vmap`), the rows
+  copied. The channel Mesa's winsys allocates drives the board model's 3D
+  engine.
+- **Board model**: the 3D engine's fence write (DMA_FENCE 0x01a4,
+  FENCE_OFFSET 0x1d6c, FENCE_VALUE 0x1d70 of nv30-40_3d.xml.h; Mesa's
+  `nv30_screen_fence_emit/update`, `nv30_screen.c:481-501`); the NV44 GART
+  flush completes (`vmmnv44.c` `nv44_vmm_flush` polls 0x100808 bit 0; the 142
+  WARNs of every earlier NV46 run were its 2-second timeouts).
+
+Result on NV34, NV40, NV4B, NV46, NV47, NV49, NV4A: `GL_RENDERER` NVxx,
+16 texture image units, every Mesa submission verified (3-5) and none
+refused, 2 fences, MAP/UNMAP balanced (NV34: 12 VRAM frames through BAR1,
+Mesa's CPU de-swizzle of the colour buffer), the swap presented with the
+1152 pixels of the triangle and the clear colour elsewhere.
+
+Found on the way, amendment request 20: `linuxdrm_bo_vmap` held the
+object's reservation around `drm_gem_vmap`, whose v6.1.100 TTM callback
+takes it itself (`drm_gem_ttm_helper.c:69`; callers do not hold it,
+`drm_client.c:347`), so every PRESENT of a nouveau (or vmwgfx: also
+`drm_gem_ttm_vmap`) object was a BUG of the layer's wait-die check
+(`port.c:678`) and quarantined the device. The integration still has it.
+
+### 19.4 The kernel link behind one switch
+
+`scripts/build_kernel.py` `stage_nouveau61` and `NOUVEAU61_LINK = False`
+(RADEON_KMS_LINK pattern): the canonical build compiles the module's 229
+units with the kernel CFLAGS, combines them against the layer library it
+built once (`combine_module`: only `nv61_*` global), links nv2d's platform
+glue, and dry-runs the link: every import is the layer's (namespaced or
+seam), the kernel libc or one of `NOUVEAU61_OWNER_KERNEL_IMPORTS` (29,
+checked against the kernel's objects), nothing defined twice, no data
+object of 16 KiB or more, no FPU/SIMD instruction. Measured: text 548 848,
+data 1 232, bss 5 084 bytes. With the switch on, adapter.c's weak
+`nv2d_nv61_probe` resolves: the 3D qualification of an NV30+ board binds
+the module (`linuxdrm_kernel_init` first, now called by the probe), makes
+one fence round trip and unbinds; the DOS hand-off is live. GL clients
+still get the software provider: no render3d backend registers the layer's
+adapter for these boards yet, and `ciukigl-nv30.dll` does not exist (19.5).
+`test_nv30_port.py` runs the stage against its layer library.
+
+### 19.5 Open: the render3d backend and the nv30 profile module
+
+- The render3d backend (radeon2d `kms_owner.c` pattern: register
+  `linuxdrm_ciuki_driver`, bind at the first OPEN in the presenter, layout
+  with `CG_FAMILY_NV30`) is the next kernel piece.
+- `profiles.py` lists the nv30 libraries and glue for the other modules;
+  `MODULE_FAMILIES` does not yet contain `nv30`: its module needs the 28
+  NV50+ codegen units excluded (R4-G2) while `nouveau_drm_winsys.c` still
+  references `nv50_screen_create`/`nvc0_screen_create`, and libdrm_nouveau
+  compiled with the profile flags.
+
+### 19.6 Owner correction: trust the hardware
+
+Replaces round-4 lead decisions 4 and 8:
+- **Samplers.** `nv30_family.c` no longer caps them: every screen answer is
+  upstream's, 16 fragment samplers (`nv30_screen.c:399-401`). The verifier
+  admits the texture methods of units 8-15 at the rnndb strides
+  (`gen_methods.py` `indexed_driver_methods`: TEX_* at 0x1a00 + 0x20*unit,
+  CURIE TEX_SIZE1 at 0x1840 + 4*unit, TEX_FILTER_OPTIMIZATION at 0xb00 +
+  4*unit, as `nv30_fragtex.c:90,126-143` writes them) and bounds each enabled
+  unit's fetch (`textures()` over `NV61_VFY_TEX_UNITS` = 16). RANKINE 819,
+  CURIE 845 methods admitted (747/765 before). envytools has no definition
+  of units 8-15: `rnndb/graph/nv30-40_3d.xml` at master, whose latest commit
+  is still 058c4f7092a2 (2015-06-29, "rnndb/nv40: add base vertex"), gives
+  the TEX arrays length 8, TEX_SIZE1 8 and TEX_FILTER_OPTIMIZATION 4; the
+  ranges units 8-15 take under those strides (0x1b00-0x1bff, 0x1860-0x187f,
+  0xb10-0xb3f) hold no other register, and the next ones (VTX_ATTR_4F
+  0x1c00, VTX_ATTR_2F 0x1880, UNK0B40 0xb40) start exactly where a 16th unit
+  ends. Decision needed 2.
+- **Partial RANKINE mip chains.** The levels the sampler reads are bounded
+  by TEX_ENABLE's MIPMAP_MAX_LOD (rnndb: bits 14-17 on RANKINE,
+  `nv30-40_3d.xml.h:1798-1799`), one more when upstream's fraction bits
+  (6-13, `nv30_fragtex.c:123`, `nv30_texture.c:178`) are set; the chain's
+  extent up to that level must lie in the buffer.
+- **Vertex buffers at or above 256 MiB.** VTXBUF's DMA1 is bit 31; OFFSET
+  is documented as bits 0-27 and 28-30 are undocumented; upstream relocates
+  the buffer's whole offset there (`nv30_vbo.c:158-161`,
+  `nv30_draw.c:130-134`), so bits 0-30 are read as the address and the fetch
+  must lie in one buffer of the submission. With it, every access through a
+  whole DMA object is also bounded by the object's limit (word 1 of the
+  ctxdma, `nvkm/engine/dma/usernv04.c:48,66`): the GPU faults past it.
+
+`nv30_verify_test.c` (793 checks): units 8 and 12 admitted and bounded, the
+MAX_LOD bounds (level 0 only fits, MAX_LOD 5 and 0.5 do not), a vertex array
+at 258 MiB admitted through a 512 MiB GART object and refused past its
+buffer or through the 8 MiB one. The Mesa tier reads
+`GL_MAX_TEXTURE_IMAGE_UNITS` = 16.
+
+### 19.7 Host evidence (round 7)
+
+`build/codex/nv30-report.md`, round 7 section, has the commands and exit
+codes: the module suite (both chip sets, kernel stage, 12 mutants, the Mesa
+tier), the verifier unit test, the Gallium fixture tier, the layer's
+suites (both tiers, kernel platform), vmwgfx, radeon (its tiers after a
+kernel-tier assertion that fails on the merged integration commit and is
+fixed upstream), nv2d, display driver model, boot statics.
+
+### 19.8 Decisions needed (round 7)
+
+1. **VRAM mapping rule after gpuplat round 6** (19.2): the owner describes
+   BAR1 from offset 0 (a VA window from offset 0 to the heap's end, only the
+   heap mapped) or the layer gains a mapped-window field; until the next
+   merge this tree keeps `client_bars`.
+2. **Units 8-15** (19.6): envytools defines 8; the admitted layout is the
+   rnndb stride as upstream addresses it. The lead may ask for a
+   hardware-trace confirmation (tester logs with a 16-unit program).
+3. **VTXBUF bits 28-30** (19.6): read as address bits, as upstream writes
+   them. If a board shows the hardware ignores them, the bound must use the
+   documented 28 bits instead (a refusal would then be wrong too).
+4. **Vendored duplicates**: `lib/rbtree.c` (round 4) and
+   `drivers/i2c/algos/i2c-algo-bit.c` (now) stay in
+   `third_party/linux-nouveau-6.1.100` though the layer compiles its
+   identical copies; delete both, or keep them as the lane's record.
+5. **One libdrm 2.4.110 tree**: `third_party/libdrm-2.4.110-nouveau` and
+   `-radeon` share only `libdrm_macros.h` (identical); merging them is a
+   cross-lane change.
+
+### 19.9 Evidence each round-7 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| Layer adoption (PCI, BAR sizes, sync, I2C) | done (module suite, platform test) | boot smoke of the canonical image (the registry's BAR line) | needed | yes (`[3d] nouveau61 probe ... bars=` equals the registry's sizes) |
+| VRAM MAP (D2) | done (layer MAP, BAR1 WC frames, refusal without a window) | impossible | needed (a GL program reading back VRAM, NV34 de-swizzle path) | yes |
+| Mesa nv30 on the real units | done (-m32, seven chips) | impossible | needed (the first GL frame on an FX/6/7 board) | yes |
+| Kernel link (NOUVEAU61_LINK) | staged and dry-run | boot smoke with the switch on (lead) | needed (probe at a self-test boot) | yes |
+| Owner correction (units, MAX_LOD, VTXBUF) | done (verifier unit test, Mesa tier unit count) | impossible | needed (a 16-unit program; a 512 MiB GeForce 7) | yes |

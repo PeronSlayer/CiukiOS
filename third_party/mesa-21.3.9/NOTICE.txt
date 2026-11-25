@@ -1,11 +1,11 @@
 Mesa 21.3.9 copyright and license notices (fx-gpuplat import). Per-file terms govern.
 The core is MIT (docs/license.rst, vendored). Other terms present in this subset:
 BSD-style (softfloat, xxhash, MLAA postprocess, float64.glsl), Boost Software
-License 1.0 (include/c11/threads*.h), Apache-2.0 (Vulkan headers, gl.xml registry),
+License 1.0 (include/c11/threads*.h), Apache-2.0 (Vulkan headers, gl.xml registry, include/GLES/glplatform.h),
 public domain (util/sha1). bison/flex output generated at build time keeps the
 generators' own skeleton exceptions.
 
-Files without a licence header (covered by docs/license.rst): VERSION, bin/git_sha1_gen.py, docs/license.rst, src/compiler/glsl/builtin_int64.h, src/compiler/nir/nir_builder_opcodes_h.py, src/compiler/nir/nir_constant_expressions.py, src/compiler/nir/nir_inline_helpers.h, src/compiler/nir/nir_intrinsics_c.py, src/compiler/nir/nir_intrinsics_h.py, src/compiler/nir/nir_intrinsics_indices_h.py, src/compiler/nir/nir_opcodes_h.py, src/compiler/spirv/spirv.core.grammar.json, src/compiler/spirv/spirv_info_c.py, src/compiler/spirv/vtn_gather_types_c.py, src/compiler/spirv/vtn_generator_ids_h.py, src/gallium/auxiliary/draw/draw_gs_tmp.h, src/gallium/auxiliary/draw/draw_prim_assembler_tmp.h, src/gallium/auxiliary/draw/draw_pt_decompose.h, src/gallium/auxiliary/draw/draw_so_emit_tmp.h, src/gallium/auxiliary/indices/u_indices_gen.py, src/gallium/auxiliary/indices/u_unfilled_gen.py, src/gallium/auxiliary/tgsi/tgsi_info_opcodes.h, src/gallium/auxiliary/util/u_box.h, src/gallium/auxiliary/util/u_dual_blend.h, src/gallium/auxiliary/util/u_network.c, src/gallium/auxiliary/util/u_network.h, src/gallium/auxiliary/util/u_threaded_context_calls.h, src/gallium/auxiliary/util/u_transfer.c, src/gallium/auxiliary/util/u_transfer.h, src/gallium/auxiliary/vl/vl_stubs.c, src/gallium/drivers/nouveau/codegen/lib/gf100.asm.h, src/gallium/drivers/nouveau/codegen/lib/gk104.asm.h, src/gallium/drivers/nouveau/codegen/lib/gk110.asm.h, src/gallium/drivers/nouveau/codegen/lib/gm107.asm.h, src/gallium/drivers/nouveau/codegen/nv50_ir_lowering_gm107.h, src/gallium/drivers/nouveau/codegen/nv50_ir_sched_gm107.h, src/gallium/drivers/nouveau/codegen/nv50_ir_serialize.cpp, src/gallium/drivers/nouveau/codegen/nv50_ir_target_gm107.h, src/gallium/drivers/nouveau/codegen/unordered_set.h, src/gallium/drivers/nouveau/nouveau_buffer.c, src/gallium/drivers/nouveau/nouveau_buffer.h, src/gallium/drivers/nouveau/nouveau_context.h, src/gallium/drivers/nouveau/nouveau_debug.h, src/gallium/drivers/nouveau/nouveau_fence.h, src/gallium/drivers/nouveau/nouveau_gldefs.h, src/gallium/drivers/nouveau/nouveau_mm.c, src/gallium/drivers/nouveau/nouveau_mm.h, src/gallium/drivers/nouveau/nouveau_screen.c, src/gallium/drivers/nouveau/nouveau_screen.h, src/gallium/drivers/nouveau/nouveau_video.h, src/gallium/drivers/nouveau/nouveau_winsys.h, src/gallium/drivers/nouveau/nv30/nv30_context.h, src/gallium/drivers/nouveau/nv30/nv30_format.h, src/gallium/drivers/nouveau/nv30/nv30_resource.h, src/gallium/drivers/nouveau/nv30/nv30_screen.h, src/gallium/drivers/nouveau/nv30/nv30_state.h, src/gallium/drivers/nouveau/nv30/nv30_transfer.h, src/gallium/drivers/nouveau/nv30/nv30_vertprog.h, src/gallium/drivers/nouveau/nv30/nv30_winsys.h, src/gallium/drivers/nouveau/nv30/nv40_vertprog.h, src/gallium/drivers/nouveau/nv30/nvfx_fragprog.c, src/gallium/drivers/nouveau/nv30/nvfx_shader.h, src/gallium/drivers/nouveau/nv30/nvfx_vertprog.c, src/gallium/drivers/nouveau/nv50/nv50_blit.h, src/gallium/drivers/nouveau/nv50/nv50_context.h, src/gallium/drivers/nouveau/nv50/nv50_push.c, src/gallium/drivers/nouveau/nv50/nv50_query.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw_metric.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw_sm.h, src/gallium/drivers/nouveau/nv50/nv50_resource.c, src/gallium/drivers/nouveau/nv50/nv50_resource.h, src/gallium/drivers/nouveau/nv50/nv50_screen.h, src/gallium/drivers/nouveau/nv50/nv50_state_validate.c, src/gallium/drivers/nouveau/nv50/nv50_stateobj.h, src/gallium/drivers/nouveau/nv50/nv50_stateobj_tex.h, src/gallium/drivers/nouveau/nv50/nv50_transfer.c, src/gallium/drivers/nouveau/nv50/nv50_transfer.h, src/gallium/drivers/nouveau/nv50/nv50_winsys.h, src/gallium/drivers/nouveau/nvc0/mme/com9097.mme.h, src/gallium/drivers/nouveau/nvc0/mme/com90c0.mme.h, src/gallium/drivers/nouveau/nvc0/mme/comc597.mme.h, src/gallium/drivers/nouveau/nvc0/nvc0_context.h, src/gallium/drivers/nouveau/nvc0/nvc0_macros.h, src/gallium/drivers/nouveau/nvc0/nvc0_program.h, src/gallium/drivers/nouveau/nvc0/nvc0_query.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw_metric.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw_sm.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_sw.h, src/gallium/drivers/nouveau/nvc0/nvc0_resource.c, src/gallium/drivers/nouveau/nvc0/nvc0_resource.h, src/gallium/drivers/nouveau/nvc0/nvc0_screen.h, src/gallium/drivers/nouveau/nvc0/nvc0_state_validate.c, src/gallium/drivers/nouveau/nvc0/nvc0_stateobj.h, src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c, src/gallium/drivers/nouveau/nvc0/nvc0_vbo_translate.c, src/gallium/drivers/nouveau/nvc0/nvc0_winsys.h, src/gallium/drivers/nouveau/nvc0/nve4_compute.h, src/gallium/drivers/nouveau/nvc0/qmd.h, src/gallium/drivers/softpipe/sp_public.h, src/gallium/drivers/softpipe/sp_quad_stipple.c, src/gallium/include/frontend/drm_driver.h, src/gallium/include/frontend/winsys_handle.h, src/gallium/winsys/nouveau/drm/nouveau_drm_public.h, src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c, src/mapi/glapi/gen/AMD_depth_clamp_separate.xml, src/mapi/glapi/gen/AMD_draw_buffers_blend.xml, src/mapi/glapi/gen/AMD_gpu_shader_int64.xml, src/mapi/glapi/gen/AMD_performance_monitor.xml, src/mapi/glapi/gen/APPLE_object_purgeable.xml, src/mapi/glapi/gen/APPLE_vertex_array_object.xml, src/mapi/glapi/gen/ARB_ES2_compatibility.xml, src/mapi/glapi/gen/ARB_ES3_compatibility.xml, src/mapi/glapi/gen/ARB_base_instance.xml, src/mapi/glapi/gen/ARB_bindless_texture.xml, src/mapi/glapi/gen/ARB_blend_func_extended.xml, src/mapi/glapi/gen/ARB_clear_buffer_object.xml, src/mapi/glapi/gen/ARB_clear_texture.xml, src/mapi/glapi/gen/ARB_clip_control.xml, src/mapi/glapi/gen/ARB_color_buffer_float.xml, src/mapi/glapi/gen/ARB_compressed_texture_pixel_storage.xml, src/mapi/glapi/gen/ARB_compute_shader.xml, src/mapi/glapi/gen/ARB_compute_variable_group_size.xml, src/mapi/glapi/gen/ARB_copy_buffer.xml, src/mapi/glapi/gen/ARB_copy_image.xml, src/mapi/glapi/gen/ARB_debug_output.xml, src/mapi/glapi/gen/ARB_depth_buffer_float.xml, src/mapi/glapi/gen/ARB_depth_clamp.xml, src/mapi/glapi/gen/ARB_direct_state_access.xml, src/mapi/glapi/gen/ARB_draw_buffers.xml, src/mapi/glapi/gen/ARB_draw_buffers_blend.xml, src/mapi/glapi/gen/ARB_draw_elements_base_vertex.xml, src/mapi/glapi/gen/ARB_draw_indirect.xml, src/mapi/glapi/gen/ARB_draw_instanced.xml, src/mapi/glapi/gen/ARB_framebuffer_no_attachments.xml, src/mapi/glapi/gen/ARB_framebuffer_object.xml, src/mapi/glapi/gen/ARB_get_program_binary.xml, src/mapi/glapi/gen/ARB_get_texture_sub_image.xml, src/mapi/glapi/gen/ARB_gl_spirv.xml, src/mapi/glapi/gen/ARB_gpu_shader5.xml, src/mapi/glapi/gen/ARB_gpu_shader_fp64.xml, src/mapi/glapi/gen/ARB_gpu_shader_int64.xml, src/mapi/glapi/gen/ARB_indirect_parameters.xml, src/mapi/glapi/gen/ARB_instanced_arrays.xml, src/mapi/glapi/gen/ARB_internalformat_query.xml, src/mapi/glapi/gen/ARB_internalformat_query2.xml, src/mapi/glapi/gen/ARB_invalidate_subdata.xml, src/mapi/glapi/gen/ARB_map_buffer_range.xml, src/mapi/glapi/gen/ARB_multi_bind.xml, src/mapi/glapi/gen/ARB_pipeline_statistics_query.xml, src/mapi/glapi/gen/ARB_program_interface_query.xml, src/mapi/glapi/gen/ARB_robustness.xml, src/mapi/glapi/gen/ARB_sample_shading.xml, src/mapi/glapi/gen/ARB_sampler_objects.xml, src/mapi/glapi/gen/ARB_seamless_cube_map.xml, src/mapi/glapi/gen/ARB_separate_shader_objects.xml, src/mapi/glapi/gen/ARB_shader_atomic_counters.xml, src/mapi/glapi/gen/ARB_shader_image_load_store.xml, src/mapi/glapi/gen/ARB_shader_storage_buffer_object.xml, src/mapi/glapi/gen/ARB_shader_subroutine.xml, src/mapi/glapi/gen/ARB_shading_language_include.xml, src/mapi/glapi/gen/ARB_sparse_buffer.xml, src/mapi/glapi/gen/ARB_spirv_extensions.xml, src/mapi/glapi/gen/ARB_sync.xml, src/mapi/glapi/gen/ARB_tessellation_shader.xml, src/mapi/glapi/gen/ARB_texture_barrier.xml, src/mapi/glapi/gen/ARB_texture_buffer_object.xml, src/mapi/glapi/gen/ARB_texture_buffer_range.xml, src/mapi/glapi/gen/ARB_texture_compression_rgtc.xml, src/mapi/glapi/gen/ARB_texture_cube_map_array.xml, src/mapi/glapi/gen/ARB_texture_float.xml, src/mapi/glapi/gen/ARB_texture_gather.xml, src/mapi/glapi/gen/ARB_texture_multisample.xml, src/mapi/glapi/gen/ARB_texture_rg.xml, src/mapi/glapi/gen/ARB_texture_rgb10_a2ui.xml, src/mapi/glapi/gen/ARB_texture_storage.xml, src/mapi/glapi/gen/ARB_texture_storage_multisample.xml, src/mapi/glapi/gen/ARB_texture_view.xml, src/mapi/glapi/gen/ARB_uniform_buffer_object.xml, src/mapi/glapi/gen/ARB_vertex_array_object.xml, src/mapi/glapi/gen/ARB_vertex_attrib_64bit.xml, src/mapi/glapi/gen/ARB_vertex_attrib_binding.xml, src/mapi/glapi/gen/ARB_vertex_type_2_10_10_10_rev.xml, src/mapi/glapi/gen/ARB_viewport_array.xml, src/mapi/glapi/gen/EXT_EGL_image_storage.xml, src/mapi/glapi/gen/EXT_direct_state_access.xml, src/mapi/glapi/gen/EXT_draw_buffers2.xml, src/mapi/glapi/gen/EXT_external_objects.xml, src/mapi/glapi/gen/EXT_external_objects_fd.xml, src/mapi/glapi/gen/EXT_framebuffer_object.xml, src/mapi/glapi/gen/EXT_gpu_shader4.xml, src/mapi/glapi/gen/EXT_multisampled_render_to_texture.xml, src/mapi/glapi/gen/EXT_packed_depth_stencil.xml, src/mapi/glapi/gen/EXT_provoking_vertex.xml, src/mapi/glapi/gen/EXT_separate_shader_objects.xml, src/mapi/glapi/gen/EXT_shader_image_load_store.xml, src/mapi/glapi/gen/EXT_texture_array.xml, src/mapi/glapi/gen/EXT_texture_integer.xml, src/mapi/glapi/gen/EXT_transform_feedback.xml, src/mapi/glapi/gen/EXT_vertex_attrib_64bit.xml, src/mapi/glapi/gen/EXT_window_rectangles.xml, src/mapi/glapi/gen/GL3x.xml, src/mapi/glapi/gen/GL4x.xml, src/mapi/glapi/gen/GREMEDY_string_marker.xml, src/mapi/glapi/gen/INTEL_performance_query.xml, src/mapi/glapi/gen/KHR_context_flush_control.xml, src/mapi/glapi/gen/KHR_debug.xml, src/mapi/glapi/gen/KHR_robustness.xml, src/mapi/glapi/gen/KHR_robustness_es.xml, src/mapi/glapi/gen/KHR_texture_compression_astc.xml, src/mapi/glapi/gen/NV_alpha_to_coverage_dither_control.xml, src/mapi/glapi/gen/NV_conditional_render.xml, src/mapi/glapi/gen/NV_copy_image.xml, src/mapi/glapi/gen/NV_half_float.xml, src/mapi/glapi/gen/NV_primitive_restart.xml, src/mapi/glapi/gen/NV_texture_barrier.xml, src/mapi/glapi/gen/NV_vdpau_interop.xml, src/mapi/glapi/gen/NV_viewport_swizzle.xml, src/mapi/glapi/gen/OES_EGL_image.xml, src/mapi/glapi/gen/OES_fixed_point.xml, src/mapi/glapi/gen/OES_single_precision.xml, src/mapi/glapi/gen/OES_texture_compression_astc.xml, src/mapi/glapi/gen/es_EXT.xml, src/mapi/glapi/gen/glX_API.xml, src/mapi/glapi/gen/gl_API.xml, src/mapi/glapi/gen/gl_and_es_API.xml, src/mapi/glapi/gen/gl_and_glX_API.xml, src/mapi/glapi/registry/gl.xml, src/mapi/u_current.h, src/mapi/u_execmem.h, src/mesa/main/es1_conversion.c, src/mesa/main/extensions_table.h, src/mesa/main/format_fallback.py, src/mesa/main/formats.csv, src/mesa/main/get_hash_params.py, src/mesa/state_tracker/st_atom_list.h, src/mesa/state_tracker/st_gl_api.h, src/util/format/u_format.csv, src/util/format/u_format_etc.c, src/util/format/u_format_pack.py, src/util/format/u_format_parse.py, src/util/format/u_format_table.py, src/util/format_srgb.py
+Files without a licence header (covered by docs/license.rst): VERSION, bin/git_sha1_gen.py, docs/license.rst, include/pci_ids/r300_pci_ids.h, include/pci_ids/r600_pci_ids.h, include/pci_ids/radeonsi_pci_ids.h, src/compiler/glsl/builtin_int64.h, src/compiler/nir/nir_builder_opcodes_h.py, src/compiler/nir/nir_constant_expressions.py, src/compiler/nir/nir_inline_helpers.h, src/compiler/nir/nir_intrinsics_c.py, src/compiler/nir/nir_intrinsics_h.py, src/compiler/nir/nir_intrinsics_indices_h.py, src/compiler/nir/nir_opcodes_h.py, src/compiler/spirv/spirv.core.grammar.json, src/compiler/spirv/spirv_info_c.py, src/compiler/spirv/vtn_gather_types_c.py, src/compiler/spirv/vtn_generator_ids_h.py, src/gallium/auxiliary/draw/draw_gs_tmp.h, src/gallium/auxiliary/draw/draw_prim_assembler_tmp.h, src/gallium/auxiliary/draw/draw_pt_decompose.h, src/gallium/auxiliary/draw/draw_so_emit_tmp.h, src/gallium/auxiliary/indices/u_indices_gen.py, src/gallium/auxiliary/indices/u_unfilled_gen.py, src/gallium/auxiliary/tgsi/tgsi_info_opcodes.h, src/gallium/auxiliary/util/u_blend.h, src/gallium/auxiliary/util/u_box.h, src/gallium/auxiliary/util/u_dual_blend.h, src/gallium/auxiliary/util/u_network.c, src/gallium/auxiliary/util/u_network.h, src/gallium/auxiliary/util/u_threaded_context_calls.h, src/gallium/auxiliary/util/u_transfer.c, src/gallium/auxiliary/util/u_transfer.h, src/gallium/auxiliary/vl/vl_stubs.c, src/gallium/drivers/nouveau/codegen/lib/gf100.asm.h, src/gallium/drivers/nouveau/codegen/lib/gk104.asm.h, src/gallium/drivers/nouveau/codegen/lib/gk110.asm.h, src/gallium/drivers/nouveau/codegen/lib/gm107.asm.h, src/gallium/drivers/nouveau/codegen/nv50_ir_lowering_gm107.h, src/gallium/drivers/nouveau/codegen/nv50_ir_sched_gm107.h, src/gallium/drivers/nouveau/codegen/nv50_ir_serialize.cpp, src/gallium/drivers/nouveau/codegen/nv50_ir_target_gm107.h, src/gallium/drivers/nouveau/codegen/unordered_set.h, src/gallium/drivers/nouveau/nouveau_buffer.c, src/gallium/drivers/nouveau/nouveau_buffer.h, src/gallium/drivers/nouveau/nouveau_context.h, src/gallium/drivers/nouveau/nouveau_debug.h, src/gallium/drivers/nouveau/nouveau_fence.h, src/gallium/drivers/nouveau/nouveau_gldefs.h, src/gallium/drivers/nouveau/nouveau_mm.c, src/gallium/drivers/nouveau/nouveau_mm.h, src/gallium/drivers/nouveau/nouveau_screen.c, src/gallium/drivers/nouveau/nouveau_screen.h, src/gallium/drivers/nouveau/nouveau_video.h, src/gallium/drivers/nouveau/nouveau_winsys.h, src/gallium/drivers/nouveau/nv30/nv30_context.h, src/gallium/drivers/nouveau/nv30/nv30_format.h, src/gallium/drivers/nouveau/nv30/nv30_resource.h, src/gallium/drivers/nouveau/nv30/nv30_screen.h, src/gallium/drivers/nouveau/nv30/nv30_state.h, src/gallium/drivers/nouveau/nv30/nv30_transfer.h, src/gallium/drivers/nouveau/nv30/nv30_vertprog.h, src/gallium/drivers/nouveau/nv30/nv30_winsys.h, src/gallium/drivers/nouveau/nv30/nv40_vertprog.h, src/gallium/drivers/nouveau/nv30/nvfx_fragprog.c, src/gallium/drivers/nouveau/nv30/nvfx_shader.h, src/gallium/drivers/nouveau/nv30/nvfx_vertprog.c, src/gallium/drivers/nouveau/nv50/nv50_blit.h, src/gallium/drivers/nouveau/nv50/nv50_context.h, src/gallium/drivers/nouveau/nv50/nv50_push.c, src/gallium/drivers/nouveau/nv50/nv50_query.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw_metric.h, src/gallium/drivers/nouveau/nv50/nv50_query_hw_sm.h, src/gallium/drivers/nouveau/nv50/nv50_resource.c, src/gallium/drivers/nouveau/nv50/nv50_resource.h, src/gallium/drivers/nouveau/nv50/nv50_screen.h, src/gallium/drivers/nouveau/nv50/nv50_state_validate.c, src/gallium/drivers/nouveau/nv50/nv50_stateobj.h, src/gallium/drivers/nouveau/nv50/nv50_stateobj_tex.h, src/gallium/drivers/nouveau/nv50/nv50_transfer.c, src/gallium/drivers/nouveau/nv50/nv50_transfer.h, src/gallium/drivers/nouveau/nv50/nv50_winsys.h, src/gallium/drivers/nouveau/nvc0/mme/com9097.mme.h, src/gallium/drivers/nouveau/nvc0/mme/com90c0.mme.h, src/gallium/drivers/nouveau/nvc0/mme/comc597.mme.h, src/gallium/drivers/nouveau/nvc0/nvc0_context.h, src/gallium/drivers/nouveau/nvc0/nvc0_macros.h, src/gallium/drivers/nouveau/nvc0/nvc0_program.h, src/gallium/drivers/nouveau/nvc0/nvc0_query.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw_metric.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_hw_sm.h, src/gallium/drivers/nouveau/nvc0/nvc0_query_sw.h, src/gallium/drivers/nouveau/nvc0/nvc0_resource.c, src/gallium/drivers/nouveau/nvc0/nvc0_resource.h, src/gallium/drivers/nouveau/nvc0/nvc0_screen.h, src/gallium/drivers/nouveau/nvc0/nvc0_state_validate.c, src/gallium/drivers/nouveau/nvc0/nvc0_stateobj.h, src/gallium/drivers/nouveau/nvc0/nvc0_transfer.c, src/gallium/drivers/nouveau/nvc0/nvc0_vbo_translate.c, src/gallium/drivers/nouveau/nvc0/nvc0_winsys.h, src/gallium/drivers/nouveau/nvc0/nve4_compute.h, src/gallium/drivers/nouveau/nvc0/qmd.h, src/gallium/drivers/r300/compiler/tests/omod_two_writers.test, src/gallium/drivers/r300/compiler/tests/regalloc_tex_1d_swizzle.test, src/gallium/drivers/r300/r300_public.h, src/gallium/drivers/softpipe/sp_public.h, src/gallium/drivers/softpipe/sp_quad_stipple.c, src/gallium/drivers/svga/include/includeCheck.h, src/gallium/drivers/svga/include/vmware_pack_begin.h, src/gallium/drivers/svga/include/vmware_pack_end.h, src/gallium/drivers/svga/svga_link.c, src/gallium/drivers/svga/svga_link.h, src/gallium/include/frontend/drm_driver.h, src/gallium/include/frontend/winsys_handle.h, src/gallium/winsys/nouveau/drm/nouveau_drm_public.h, src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c, src/gallium/winsys/radeon/drm/radeon_drm_public.h, src/mapi/glapi/gen/AMD_depth_clamp_separate.xml, src/mapi/glapi/gen/AMD_draw_buffers_blend.xml, src/mapi/glapi/gen/AMD_gpu_shader_int64.xml, src/mapi/glapi/gen/AMD_performance_monitor.xml, src/mapi/glapi/gen/APPLE_object_purgeable.xml, src/mapi/glapi/gen/APPLE_vertex_array_object.xml, src/mapi/glapi/gen/ARB_ES2_compatibility.xml, src/mapi/glapi/gen/ARB_ES3_compatibility.xml, src/mapi/glapi/gen/ARB_base_instance.xml, src/mapi/glapi/gen/ARB_bindless_texture.xml, src/mapi/glapi/gen/ARB_blend_func_extended.xml, src/mapi/glapi/gen/ARB_clear_buffer_object.xml, src/mapi/glapi/gen/ARB_clear_texture.xml, src/mapi/glapi/gen/ARB_clip_control.xml, src/mapi/glapi/gen/ARB_color_buffer_float.xml, src/mapi/glapi/gen/ARB_compressed_texture_pixel_storage.xml, src/mapi/glapi/gen/ARB_compute_shader.xml, src/mapi/glapi/gen/ARB_compute_variable_group_size.xml, src/mapi/glapi/gen/ARB_copy_buffer.xml, src/mapi/glapi/gen/ARB_copy_image.xml, src/mapi/glapi/gen/ARB_debug_output.xml, src/mapi/glapi/gen/ARB_depth_buffer_float.xml, src/mapi/glapi/gen/ARB_depth_clamp.xml, src/mapi/glapi/gen/ARB_direct_state_access.xml, src/mapi/glapi/gen/ARB_draw_buffers.xml, src/mapi/glapi/gen/ARB_draw_buffers_blend.xml, src/mapi/glapi/gen/ARB_draw_elements_base_vertex.xml, src/mapi/glapi/gen/ARB_draw_indirect.xml, src/mapi/glapi/gen/ARB_draw_instanced.xml, src/mapi/glapi/gen/ARB_framebuffer_no_attachments.xml, src/mapi/glapi/gen/ARB_framebuffer_object.xml, src/mapi/glapi/gen/ARB_get_program_binary.xml, src/mapi/glapi/gen/ARB_get_texture_sub_image.xml, src/mapi/glapi/gen/ARB_gl_spirv.xml, src/mapi/glapi/gen/ARB_gpu_shader5.xml, src/mapi/glapi/gen/ARB_gpu_shader_fp64.xml, src/mapi/glapi/gen/ARB_gpu_shader_int64.xml, src/mapi/glapi/gen/ARB_indirect_parameters.xml, src/mapi/glapi/gen/ARB_instanced_arrays.xml, src/mapi/glapi/gen/ARB_internalformat_query.xml, src/mapi/glapi/gen/ARB_internalformat_query2.xml, src/mapi/glapi/gen/ARB_invalidate_subdata.xml, src/mapi/glapi/gen/ARB_map_buffer_range.xml, src/mapi/glapi/gen/ARB_multi_bind.xml, src/mapi/glapi/gen/ARB_pipeline_statistics_query.xml, src/mapi/glapi/gen/ARB_program_interface_query.xml, src/mapi/glapi/gen/ARB_robustness.xml, src/mapi/glapi/gen/ARB_sample_shading.xml, src/mapi/glapi/gen/ARB_sampler_objects.xml, src/mapi/glapi/gen/ARB_seamless_cube_map.xml, src/mapi/glapi/gen/ARB_separate_shader_objects.xml, src/mapi/glapi/gen/ARB_shader_atomic_counters.xml, src/mapi/glapi/gen/ARB_shader_image_load_store.xml, src/mapi/glapi/gen/ARB_shader_storage_buffer_object.xml, src/mapi/glapi/gen/ARB_shader_subroutine.xml, src/mapi/glapi/gen/ARB_shading_language_include.xml, src/mapi/glapi/gen/ARB_sparse_buffer.xml, src/mapi/glapi/gen/ARB_spirv_extensions.xml, src/mapi/glapi/gen/ARB_sync.xml, src/mapi/glapi/gen/ARB_tessellation_shader.xml, src/mapi/glapi/gen/ARB_texture_barrier.xml, src/mapi/glapi/gen/ARB_texture_buffer_object.xml, src/mapi/glapi/gen/ARB_texture_buffer_range.xml, src/mapi/glapi/gen/ARB_texture_compression_rgtc.xml, src/mapi/glapi/gen/ARB_texture_cube_map_array.xml, src/mapi/glapi/gen/ARB_texture_float.xml, src/mapi/glapi/gen/ARB_texture_gather.xml, src/mapi/glapi/gen/ARB_texture_multisample.xml, src/mapi/glapi/gen/ARB_texture_rg.xml, src/mapi/glapi/gen/ARB_texture_rgb10_a2ui.xml, src/mapi/glapi/gen/ARB_texture_storage.xml, src/mapi/glapi/gen/ARB_texture_storage_multisample.xml, src/mapi/glapi/gen/ARB_texture_view.xml, src/mapi/glapi/gen/ARB_uniform_buffer_object.xml, src/mapi/glapi/gen/ARB_vertex_array_object.xml, src/mapi/glapi/gen/ARB_vertex_attrib_64bit.xml, src/mapi/glapi/gen/ARB_vertex_attrib_binding.xml, src/mapi/glapi/gen/ARB_vertex_type_2_10_10_10_rev.xml, src/mapi/glapi/gen/ARB_viewport_array.xml, src/mapi/glapi/gen/EXT_EGL_image_storage.xml, src/mapi/glapi/gen/EXT_direct_state_access.xml, src/mapi/glapi/gen/EXT_draw_buffers2.xml, src/mapi/glapi/gen/EXT_external_objects.xml, src/mapi/glapi/gen/EXT_external_objects_fd.xml, src/mapi/glapi/gen/EXT_framebuffer_object.xml, src/mapi/glapi/gen/EXT_gpu_shader4.xml, src/mapi/glapi/gen/EXT_multisampled_render_to_texture.xml, src/mapi/glapi/gen/EXT_packed_depth_stencil.xml, src/mapi/glapi/gen/EXT_provoking_vertex.xml, src/mapi/glapi/gen/EXT_separate_shader_objects.xml, src/mapi/glapi/gen/EXT_shader_image_load_store.xml, src/mapi/glapi/gen/EXT_texture_array.xml, src/mapi/glapi/gen/EXT_texture_integer.xml, src/mapi/glapi/gen/EXT_transform_feedback.xml, src/mapi/glapi/gen/EXT_vertex_attrib_64bit.xml, src/mapi/glapi/gen/EXT_window_rectangles.xml, src/mapi/glapi/gen/GL3x.xml, src/mapi/glapi/gen/GL4x.xml, src/mapi/glapi/gen/GREMEDY_string_marker.xml, src/mapi/glapi/gen/INTEL_performance_query.xml, src/mapi/glapi/gen/KHR_context_flush_control.xml, src/mapi/glapi/gen/KHR_debug.xml, src/mapi/glapi/gen/KHR_robustness.xml, src/mapi/glapi/gen/KHR_robustness_es.xml, src/mapi/glapi/gen/KHR_texture_compression_astc.xml, src/mapi/glapi/gen/NV_alpha_to_coverage_dither_control.xml, src/mapi/glapi/gen/NV_conditional_render.xml, src/mapi/glapi/gen/NV_copy_image.xml, src/mapi/glapi/gen/NV_half_float.xml, src/mapi/glapi/gen/NV_primitive_restart.xml, src/mapi/glapi/gen/NV_texture_barrier.xml, src/mapi/glapi/gen/NV_vdpau_interop.xml, src/mapi/glapi/gen/NV_viewport_swizzle.xml, src/mapi/glapi/gen/OES_EGL_image.xml, src/mapi/glapi/gen/OES_fixed_point.xml, src/mapi/glapi/gen/OES_single_precision.xml, src/mapi/glapi/gen/OES_texture_compression_astc.xml, src/mapi/glapi/gen/es_EXT.xml, src/mapi/glapi/gen/glX_API.xml, src/mapi/glapi/gen/gl_API.xml, src/mapi/glapi/gen/gl_and_es_API.xml, src/mapi/glapi/gen/gl_and_glX_API.xml, src/mapi/glapi/registry/gl.xml, src/mapi/u_current.h, src/mapi/u_execmem.h, src/mesa/main/es1_conversion.c, src/mesa/main/extensions_table.h, src/mesa/main/format_fallback.py, src/mesa/main/formats.csv, src/mesa/main/get_hash_params.py, src/mesa/state_tracker/st_atom_list.h, src/mesa/state_tracker/st_gl_api.h, src/util/format/u_format.csv, src/util/format/u_format_etc.c, src/util/format/u_format_pack.py, src/util/format/u_format_parse.py, src/util/format/u_format_table.py, src/util/format_srgb.py
 
 Files: include/GL/gl.h
 /*
@@ -81,6 +81,23 @@ Files: include/GL/osmesa.h
  * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
  * OTHER DEALINGS IN THE SOFTWARE.
  */
+
+Files: include/GLES/glplatform.h (ciuki-i686 and PE profiles only, fx-gpuplat round 4)
+/*
+** Copyright (c) 2017 The Khronos Group Inc.
+**
+** Licensed under the Apache License, Version 2.0 (the "License");
+** you may not use this file except in compliance with the License.
+** You may obtain a copy of the License at
+**
+**     http://www.apache.org/licenses/LICENSE-2.0
+**
+** Unless required by applicable law or agreed to in writing, software
+** distributed under the License is distributed on an "AS IS" BASIS,
+** WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+** See the License for the specific language governing permissions and
+** limitations under the License.
+*/
 
 Files: include/KHR/khrplatform.h
 /*
@@ -195,7 +212,7 @@ Files: include/c99_compat.h
  *
  **************************************************************************/
 
-Files: include/c99_math.h
+Files: include/c99_math.h, src/gallium/winsys/svga/drm/pb_buffer_simple_fenced.c
 /**************************************************************************
  *
  * Copyright 2007-2015 VMware, Inc.
@@ -339,6 +356,56 @@ Files: include/vulkan/vulkan_core.h
 **
 ** SPDX-License-Identifier: Apache-2.0
 */
+
+Files: src/amd/common/ac_gpu_info.h, src/amd/common/ac_surface.h
+/*
+ * Copyright © 2017 Advanced Micro Devices, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/amd/common/amd_family.h, src/gallium/drivers/r300/r300_cb.h, src/gallium/drivers/r300/r300_flush.c, src/gallium/drivers/r300/r300_screen.c, src/gallium/drivers/r300/r300_screen.h, src/gallium/drivers/r300/r300_texture.c, src/gallium/drivers/r300/r300_texture_desc.c, src/gallium/drivers/r300/r300_texture_desc.h, src/gallium/drivers/r300/r300_transfer.c, src/gallium/drivers/r300/r300_transfer.h
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2010 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
 
 Files: src/compiler/builtin_type_macros.h, src/compiler/glsl/builtin_functions.cpp, src/compiler/glsl/builtin_types.cpp, src/compiler/glsl/ir_equals.cpp, src/compiler/glsl/link_atomics.cpp, src/compiler/glsl/link_interface_blocks.cpp, src/compiler/glsl/link_uniform_block_active_visitor.cpp, src/compiler/glsl/link_uniform_block_active_visitor.h, src/compiler/glsl/lower_offset_array.cpp, src/compiler/glsl/lower_vector_derefs.cpp, src/compiler/glsl/lower_vector_insert.cpp, src/compiler/glsl/opt_flatten_nested_if_blocks.cpp, src/compiler/glsl/opt_flip_matrices.cpp, src/compiler/glsl/opt_vectorize.cpp
 /*
@@ -4768,7 +4835,7 @@ Files: src/gallium/auxiliary/tgsi/tgsi_exec.c, src/gallium/auxiliary/tgsi/tgsi_e
  * 
  **************************************************************************/
 
-Files: src/gallium/auxiliary/tgsi/tgsi_info.c, src/gallium/auxiliary/tgsi/tgsi_info.h, src/gallium/auxiliary/tgsi/tgsi_opcode_tmp.h, src/gallium/auxiliary/tgsi/tgsi_sanity.c, src/gallium/auxiliary/tgsi/tgsi_sanity.h, src/gallium/auxiliary/tgsi/tgsi_text.c, src/gallium/auxiliary/tgsi/tgsi_text.h, src/gallium/auxiliary/util/u_rect.h, src/gallium/include/pipe/p_config.h, src/mesa/state_tracker/st_gen_mipmap.h, src/util/u_debug.h, src/util/u_math.c, src/util/u_math.h, src/util/u_memory.h
+Files: src/gallium/auxiliary/tgsi/tgsi_info.c, src/gallium/auxiliary/tgsi/tgsi_info.h, src/gallium/auxiliary/tgsi/tgsi_opcode_tmp.h, src/gallium/auxiliary/tgsi/tgsi_sanity.c, src/gallium/auxiliary/tgsi/tgsi_sanity.h, src/gallium/auxiliary/tgsi/tgsi_text.c, src/gallium/auxiliary/tgsi/tgsi_text.h, src/gallium/auxiliary/util/u_rect.h, src/gallium/drivers/svga/svga_resource.h, src/gallium/include/pipe/p_config.h, src/mesa/state_tracker/st_gen_mipmap.h, src/util/u_debug.h, src/util/u_math.c, src/util/u_math.h, src/util/u_memory.h
 /**************************************************************************
  * 
  * Copyright 2008 VMware, Inc.
@@ -5154,7 +5221,7 @@ Files: src/gallium/auxiliary/util/u_compute.h
  *
  **************************************************************************/
 
-Files: src/gallium/auxiliary/util/u_debug_flush.c
+Files: src/gallium/auxiliary/util/u_debug_flush.c, src/gallium/auxiliary/util/u_debug_flush.h
 /**************************************************************************
  *
  * Copyright 2012 VMware, Inc.
@@ -5434,7 +5501,7 @@ Files: src/gallium/auxiliary/util/u_helpers.c, src/gallium/auxiliary/util/u_help
  *
  **************************************************************************/
 
-Files: src/gallium/auxiliary/util/u_index_modify.c, src/gallium/auxiliary/util/u_index_modify.h
+Files: src/gallium/auxiliary/util/u_index_modify.c, src/gallium/auxiliary/util/u_index_modify.h, src/gallium/drivers/r300/r300_defines.h, src/gallium/drivers/r300/r300_render_stencilref.c, src/gallium/drivers/r300/r300_render_translate.c
 /*
  * Copyright 2010 Marek Olšák <maraeo@gmail.com>
  *
@@ -8170,6 +8237,878 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
+Files: src/gallium/drivers/r300/compiler/memory_pool.c, src/gallium/drivers/r300/compiler/memory_pool.h, src/gallium/drivers/r300/compiler/r3xx_fragprog.c, src/gallium/drivers/r300/compiler/r3xx_vertprog.c, src/gallium/drivers/r300/compiler/r3xx_vertprog_dump.c, src/gallium/drivers/r300/compiler/radeon_code.h, src/gallium/drivers/r300/compiler/radeon_compiler.c, src/gallium/drivers/r300/compiler/radeon_compiler.h, src/gallium/drivers/r300/compiler/radeon_emulate_branches.c, src/gallium/drivers/r300/compiler/radeon_emulate_branches.h, src/gallium/drivers/r300/compiler/radeon_program_print.c
+/*
+ * Copyright 2009 Nicolai Hähnle <nhaehnle@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/compiler/r300_fragprog.c, src/gallium/drivers/r300/compiler/r300_fragprog.h, src/gallium/drivers/r300/compiler/r300_fragprog_emit.c, src/gallium/drivers/r300/compiler/r500_fragprog.h
+/*
+ * Copyright (C) 2005 Ben Skeggs.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/r300_fragprog_swizzle.c, src/gallium/drivers/r300/compiler/r300_fragprog_swizzle.h, src/gallium/drivers/r300/compiler/radeon_program.c, src/gallium/drivers/r300/compiler/radeon_program.h, src/gallium/drivers/r300/compiler/radeon_program_alu.c, src/gallium/drivers/r300/compiler/radeon_program_alu.h, src/gallium/drivers/r300/compiler/radeon_program_pair.h
+/*
+ * Copyright (C) 2008 Nicolai Haehnle.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/r500_fragprog.c
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/r500_fragprog_emit.c
+/*
+ * Copyright (C) 2005 Ben Skeggs.
+ *
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Adaptation and modification for ATI/AMD Radeon R500 GPU chipsets.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_code.c, src/gallium/drivers/r300/compiler/radeon_dataflow_deadcode.c, src/gallium/drivers/r300/compiler/radeon_opcodes.c, src/gallium/drivers/r300/compiler/radeon_opcodes.h, src/gallium/drivers/r300/compiler/radeon_pair_schedule.c, src/gallium/drivers/r300/compiler/radeon_pair_translate.c, src/gallium/drivers/r300/compiler/radeon_program_constants.h, src/gallium/drivers/r300/compiler/radeon_swizzle.h
+/*
+ * Copyright (C) 2009 Nicolai Haehnle.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_compiler_util.c, src/gallium/drivers/r300/compiler/radeon_compiler_util.h, src/gallium/drivers/r300/compiler/radeon_emulate_loops.c, src/gallium/drivers/r300/compiler/radeon_emulate_loops.h, src/gallium/drivers/r300/compiler/radeon_rename_regs.c, src/gallium/drivers/r300/compiler/radeon_rename_regs.h
+/*
+ * Copyright 2010 Tom Stellard <tstellar@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_dataflow.c, src/gallium/drivers/r300/compiler/radeon_dataflow.h, src/gallium/drivers/r300/compiler/radeon_optimize.c
+/*
+ * Copyright (C) 2009 Nicolai Haehnle.
+ * Copyright 2010 Tom Stellard <tstellar@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_dataflow_swizzles.c
+/*
+ * Copyright (C) 2009 Nicolai Haehnle.
+ * Copyright 2012 Advanced Micro Devices, Inc.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Authors:
+ * Nicolai Haehnle
+ * Tom Stellard <thomas.stellard@amd.com>
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_inline_literals.c, src/gallium/drivers/r300/compiler/radeon_regalloc.h, src/gallium/drivers/r300/compiler/radeon_vert_fc.c
+/*
+ * Copyright 2012 Advanced Micro Devices, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Author: Tom Stellard <thomas.stellard@amd.com>
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_list.c, src/gallium/drivers/r300/compiler/radeon_list.h, src/gallium/drivers/r300/compiler/radeon_pair_dead_sources.c, src/gallium/drivers/r300/compiler/radeon_variable.c, src/gallium/drivers/r300/compiler/radeon_variable.h, src/gallium/drivers/r300/compiler/tests/r300_compiler_tests.c, src/gallium/drivers/r300/compiler/tests/r300_compiler_tests.h, src/gallium/drivers/r300/compiler/tests/radeon_compiler_util_tests.c, src/gallium/drivers/r300/compiler/tests/unit_test.c, src/gallium/drivers/r300/compiler/tests/unit_test.h
+/*
+ * Copyright 2011 Tom Stellard <tstellar@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_pair_regalloc.c
+/*
+ * Copyright (C) 2009 Nicolai Haehnle.
+ * Copyright 2011 Tom Stellard <tstellar@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_program_pair.c
+/*
+ * Copyright (C) 2008-2009 Nicolai Haehnle.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_program_tex.c
+/*
+ * Copyright (C) 2010 Corbin Simpson
+ * Copyright (C) 2010 Marek Olšák <maraeo@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_program_tex.h
+/*
+ * Copyright (C) 2010 Corbin Simpson
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/radeon_remove_constants.c, src/gallium/drivers/r300/compiler/radeon_remove_constants.h
+/*
+ * Copyright (C) 2010 Marek Olšák <maraeo@gmail.com>
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/drivers/r300/compiler/tests/radeon_compiler_optimize_tests.c, src/gallium/drivers/r300/compiler/tests/radeon_compiler_regalloc_tests.c
+/*
+ * Copyright 2013 Advanced Micro Devices, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Author: Tom Stellard <thomas.stellard@amd.com>
+ */
+
+Files: src/gallium/drivers/r300/compiler/tests/rc_test_helpers.c, src/gallium/drivers/r300/compiler/tests/rc_test_helpers.h
+/*
+ * Copyright 2011 Tom Stellard <tstellar@gmail.com>
+ * Copyright 2013 Advanced Micro Devices, Inc.
+ *
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial
+ * portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE COPYRIGHT OWNER(S) AND/OR ITS SUPPLIERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Author: Tom Stellard <thomas.stellard@amd.com>
+ */
+
+Files: src/gallium/drivers/r300/r300_blit.c, src/gallium/drivers/r300/r300_shader_semantics.h
+/*
+ * Copyright 2009 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_chipset.c
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2011 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_chipset.h, src/gallium/drivers/r300/r300_context.c, src/gallium/drivers/r300/r300_context.h, src/gallium/drivers/r300/r300_cs.h, src/gallium/drivers/r300/r300_emit.h, src/gallium/drivers/r300/r300_texture.h
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_debug.c
+/*
+ * Copyright 2009 Nicolai Haehnle <nhaehnle@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_emit.c, src/gallium/drivers/r300/r300_hyperz.c, src/gallium/drivers/r300/r300_state.c, src/gallium/drivers/r300/r300_state_derived.c
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2009 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_fs.c, src/gallium/drivers/r300/r300_fs.h
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ *                Joakim Sindholt <opensource@zhasha.com>
+ * Copyright 2009 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_query.c
+/*
+ * Copyright 2009 Corbin Simpson <MostAwesomeDude@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_reg.h
+/**************************************************************************
+
+Copyright (C) 2004-2005 Nicolai Haehnle et al.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+on the rights to use, copy, modify, merge, publish, distribute, sub
+license, and/or sell copies of the Software, and to permit persons to whom
+the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+**************************************************************************/
+
+Files: src/gallium/drivers/r300/r300_render.c
+/*
+ * Copyright 2009 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2010 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_resource.c, src/gallium/drivers/r300/r300_screen_buffer.c, src/gallium/drivers/r300/r300_screen_buffer.h
+/*
+ * Copyright 2010 Red Hat Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Authors: Dave Airlie
+ */
+
+Files: src/gallium/drivers/r300/r300_state_inlines.h
+/*
+ * Copyright 2009 Joakim Sindholt <opensource@zhasha.com>
+ *                Corbin Simpson <MostAwesomeDude@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_tgsi_to_rc.c, src/gallium/drivers/r300/r300_tgsi_to_rc.h
+/*
+ * Copyright 2009 Nicolai Hähnle <nhaehnle@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDER(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_vs.c, src/gallium/drivers/r300/r300_vs.h
+/*
+ * Copyright 2009 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2009 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
+Files: src/gallium/drivers/r300/r300_vs_draw.c
+/**************************************************************************
+ * 
+ * Copyright 2009 Marek Olšák <maraeo@gmail.com>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ * 
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ * 
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+ * IN NO EVENT SHALL VMWARE AND/OR ITS SUPPLIERS BE LIABLE FOR
+ * ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ * 
+ **************************************************************************/
+
+Files: src/gallium/drivers/radeon/radeon_winsys.h
+/*
+ * Copyright 2008 Corbin Simpson <MostAwesomeDude@gmail.com>
+ * Copyright 2010 Marek Olšák <maraeo@gmail.com>
+ * Copyright 2018 Advanced Micro Devices, Inc.
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * on the rights to use, copy, modify, merge, publish, distribute, sub
+ * license, and/or sell copies of the Software, and to permit persons to whom
+ * the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHOR(S) AND/OR THEIR SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE. */
+
 Files: src/gallium/drivers/softpipe/sp_buffer.c, src/gallium/drivers/softpipe/sp_buffer.h, src/gallium/drivers/softpipe/sp_compute.c, src/gallium/drivers/softpipe/sp_image.c, src/gallium/drivers/softpipe/sp_image.h, src/gallium/drivers/softpipe/sp_state_image.c
 /*
  * Copyright 2016 Red Hat.
@@ -8450,30 +9389,399 @@ Files: src/gallium/drivers/softpipe/sp_texture.c
  * 
  **************************************************************************/
 
-Files: src/gallium/frontends/osmesa/osmesa.c
-/*
- * Copyright (c) 2013  Brian Paul   All Rights Reserved.
+Files: src/gallium/drivers/svga/include/VGPU10ShaderTokens.h, src/gallium/drivers/svga/include/svga3d_caps.h, src/gallium/drivers/svga/include/svga3d_limits.h, src/gallium/drivers/svga/include/svga3d_types.h
+/**********************************************************
+ * Copyright 2007-2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/include/svga3d_cmd.h, src/gallium/drivers/svga/include/svga3d_devcaps.h
+/**********************************************************
+ * Copyright 1998-2017 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/include/svga3d_dx.h
+/**********************************************************
+ * Copyright 2007-2017 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/include/svga3d_reg.h, src/gallium/drivers/svga/include/svga_reg.h
+/**********************************************************
+ * Copyright 1998-2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/include/svga3d_shaderdefs.h
+/**********************************************************
+ * Copyright 2007-2014 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/include/svga3d_surfacedefs.h
+/**************************************************************************
+ *
+ * Copyright © 1998-2015 VMware, Inc., Palo Alto, CA., USA
+ * All Rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
- * copy of this software and associated documentation files (the "Software"),
- * to deal in the Software without restriction, including without limitation
- * the rights to use, copy, modify, merge, publish, distribute, sublicense,
- * and/or sell copies of the Software, and to permit persons to whom the
- * Software is furnished to do so, subject to the following conditions:
+ * copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
  *
- * The above copyright notice and this permission notice shall be included
- * in all copies or substantial portions of the Software.
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
  *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
- * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
- * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
- * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
- * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
- * OTHER DEALINGS IN THE SOFTWARE.
- */
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ **************************************************************************/
 
-Files: src/gallium/include/frontend/api.h
+Files: src/gallium/drivers/svga/include/svga_types.h
+/**********************************************************
+ * Copyright 1998-2014 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_cmd.c, src/gallium/drivers/svga/svga_cmd.h, src/gallium/drivers/svga/svga_context.c, src/gallium/drivers/svga/svga_context.h, src/gallium/drivers/svga/svga_debug.h, src/gallium/drivers/svga/svga_draw.c, src/gallium/drivers/svga/svga_draw.h, src/gallium/drivers/svga/svga_draw_arrays.c, src/gallium/drivers/svga/svga_draw_elements.c, src/gallium/drivers/svga/svga_draw_private.h, src/gallium/drivers/svga/svga_hw_reg.h, src/gallium/drivers/svga/svga_pipe_blend.c, src/gallium/drivers/svga/svga_pipe_clear.c, src/gallium/drivers/svga/svga_pipe_constants.c, src/gallium/drivers/svga/svga_pipe_depthstencil.c, src/gallium/drivers/svga/svga_pipe_draw.c, src/gallium/drivers/svga/svga_pipe_flush.c, src/gallium/drivers/svga/svga_pipe_fs.c, src/gallium/drivers/svga/svga_pipe_misc.c, src/gallium/drivers/svga/svga_pipe_rasterizer.c, src/gallium/drivers/svga/svga_pipe_sampler.c, src/gallium/drivers/svga/svga_pipe_vertex.c, src/gallium/drivers/svga/svga_pipe_vs.c, src/gallium/drivers/svga/svga_resource_buffer.c, src/gallium/drivers/svga/svga_resource_buffer.h, src/gallium/drivers/svga/svga_resource_buffer_upload.c, src/gallium/drivers/svga/svga_resource_buffer_upload.h, src/gallium/drivers/svga/svga_resource_texture.c, src/gallium/drivers/svga/svga_resource_texture.h, src/gallium/drivers/svga/svga_sampler_view.c, src/gallium/drivers/svga/svga_sampler_view.h, src/gallium/drivers/svga/svga_screen.c, src/gallium/drivers/svga/svga_screen.h, src/gallium/drivers/svga/svga_screen_cache.c, src/gallium/drivers/svga/svga_screen_cache.h, src/gallium/drivers/svga/svga_state.c, src/gallium/drivers/svga/svga_state.h, src/gallium/drivers/svga/svga_state_constants.c, src/gallium/drivers/svga/svga_state_framebuffer.c, src/gallium/drivers/svga/svga_state_fs.c, src/gallium/drivers/svga/svga_state_need_swtnl.c, src/gallium/drivers/svga/svga_state_rss.c, src/gallium/drivers/svga/svga_state_tss.c, src/gallium/drivers/svga/svga_state_vdecl.c, src/gallium/drivers/svga/svga_state_vs.c, src/gallium/drivers/svga/svga_surface.c, src/gallium/drivers/svga/svga_surface.h, src/gallium/drivers/svga/svga_swtnl.h, src/gallium/drivers/svga/svga_swtnl_backend.c, src/gallium/drivers/svga/svga_swtnl_draw.c, src/gallium/drivers/svga/svga_swtnl_private.h, src/gallium/drivers/svga/svga_swtnl_state.c, src/gallium/drivers/svga/svga_tgsi.c, src/gallium/drivers/svga/svga_tgsi.h, src/gallium/drivers/svga/svga_tgsi_decl_sm30.c, src/gallium/drivers/svga/svga_tgsi_emit.h, src/gallium/drivers/svga/svga_tgsi_insn.c, src/gallium/drivers/svga/svga_winsys.h, src/gallium/drivers/svga/svgadump/svga_shader_dump.c, src/gallium/drivers/svga/svgadump/svga_shader_dump.h, src/gallium/drivers/svga/svgadump/svga_shader_op.c, src/gallium/drivers/svga/svgadump/svga_shader_op.h
+/**********************************************************
+ * Copyright 2008-2009 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_cmd_vgpu10.c
+/**********************************************************
+ * Copyright 2008-2013 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_format.c, src/gallium/drivers/svga/svga_format.h
+/**********************************************************
+ * Copyright 2011 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_mksstats.h
+/**********************************************************
+ * Copyright 2016 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_pipe_blit.c
+/**********************************************************
+ * Copyright 2008-2017 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_pipe_gs.c, src/gallium/drivers/svga/svga_pipe_streamout.c, src/gallium/drivers/svga/svga_state_gs.c, src/gallium/drivers/svga/svga_state_tgsi_transform.c, src/gallium/drivers/svga/svga_streamout.h
+/**********************************************************
+ * Copyright 2014 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_pipe_query.c
+/**********************************************************
+ * Copyright 2008-2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_pipe_ts.c, src/gallium/drivers/svga/svga_state_ts.c
+/**********************************************************
+ * Copyright 2018-2020 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_public.h, src/gallium/include/frontend/api.h
 /**********************************************************
  * Copyright 2010 VMware, Inc.  All rights reserved.
  *
@@ -8498,6 +9806,158 @@ Files: src/gallium/include/frontend/api.h
  * SOFTWARE.
  *
  **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_resource.c, src/gallium/drivers/svga/svga_shader.c, src/gallium/drivers/svga/svga_shader.h
+/**********************************************************
+ * Copyright 2008-2012 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svga_state_sampler.c
+/*
+ * Copyright 2013 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+Files: src/gallium/drivers/svga/svga_tgsi_vgpu10.c
+/**********************************************************
+ * Copyright 1998-2013 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svgadump/svga_dump.c, src/gallium/drivers/svga/svgadump/svga_dump.h
+/**********************************************************
+ * Copyright 2009 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/drivers/svga/svgadump/svga_shader.h
+/**********************************************************
+ * Copyright 2007-2009 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/frontends/osmesa/osmesa.c
+/*
+ * Copyright (c) 2013  Brian Paul   All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ * OTHER DEALINGS IN THE SOFTWARE.
+ */
 
 Files: src/gallium/include/frontend/sw_winsys.h
 /**************************************************************************
@@ -8583,6 +10043,334 @@ Files: src/gallium/include/pipe/p_shader_tokens.h
  * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  * 
+ **************************************************************************/
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_bo.c, src/gallium/winsys/radeon/drm/radeon_drm_cs.h
+/*
+ * Copyright © 2011 Marek Olšák <maraeo@gmail.com>
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_bo.h
+/*
+ * Copyright © 2008 Jérôme Glisse
+ * Copyright © 2011 Marek Olšák <maraeo@gmail.com>
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_cs.c
+/*
+ * Copyright © 2008 Jérôme Glisse
+ * Copyright © 2010 Marek Olšák <maraeo@gmail.com>
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_surface.c
+/*
+ * Copyright © 2014 Advanced Micro Devices, Inc.
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+/*
+ * Copyright © 2009 Corbin Simpson
+ * Copyright © 2011 Marek Olšák <maraeo@gmail.com>
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/radeon/drm/radeon_drm_winsys.h
+/*
+ * Copyright © 2009 Corbin Simpson
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS, AUTHORS
+ * AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ */
+
+Files: src/gallium/winsys/svga/drm/svga_drm_public.h
+/**********************************************************
+ * Copyright 2010-2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/winsys/svga/drm/vmw_buffer.c, src/gallium/winsys/svga/drm/vmw_buffer.h, src/gallium/winsys/svga/drm/vmw_context.c, src/gallium/winsys/svga/drm/vmw_context.h, src/gallium/winsys/svga/drm/vmw_fence.c, src/gallium/winsys/svga/drm/vmw_fence.h, src/gallium/winsys/svga/drm/vmw_screen.c, src/gallium/winsys/svga/drm/vmw_screen.h, src/gallium/winsys/svga/drm/vmw_screen_dri.c, src/gallium/winsys/svga/drm/vmw_screen_ioctl.c, src/gallium/winsys/svga/drm/vmw_screen_pools.c, src/gallium/winsys/svga/drm/vmw_screen_svga.c, src/gallium/winsys/svga/drm/vmw_shader.c, src/gallium/winsys/svga/drm/vmw_shader.h, src/gallium/winsys/svga/drm/vmw_surface.c, src/gallium/winsys/svga/drm/vmw_surface.h
+/**********************************************************
+ * Copyright 2009-2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/winsys/svga/drm/vmw_msg.c
+/*
+ * Copyright © 2016 VMware, Inc., Palo Alto, CA., USA
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ */
+
+Files: src/gallium/winsys/svga/drm/vmw_msg.h
+/*
+ * Copyright © 2016 VMware, Inc., Palo Alto, CA., USA
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * Based on code from vmware.c and vmmouse.c.
+ * Author:
+ *   Sinclair Yeh <syeh@vmware.com>
+ */
+
+Files: src/gallium/winsys/svga/drm/vmw_query.c, src/gallium/winsys/svga/drm/vmw_query.h
+/**********************************************************
+ * Copyright 2015 VMware, Inc.  All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person
+ * obtaining a copy of this software and associated documentation
+ * files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies
+ * of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+ * BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ * ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ *
+ **********************************************************/
+
+Files: src/gallium/winsys/svga/drm/vmwgfx_drm.h
+/**************************************************************************
+ *
+ * Copyright © 2009-2015 VMware, Inc., Palo Alto, CA., USA
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sub license, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the
+ * next paragraph) shall be included in all copies or substantial portions
+ * of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+ * THE COPYRIGHT HOLDERS, AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ * USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
  **************************************************************************/
 
 Files: src/gallium/winsys/sw/null/null_sw_winsys.c

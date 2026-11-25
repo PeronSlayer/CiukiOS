@@ -1,7 +1,9 @@
-/* Resource registry: legacy reservations before PCI, read-only PCI
- * inventory through configuration mechanism #1 (no BAR sizing, no
- * activation), transactional claims that fail without side effects on
- * overlap (docs/design/device-firmware-ownership.md).
+/* Resource registry: legacy reservations before PCI, the PCI inventory
+ * through configuration mechanism #1 (no activation; since fx-gpuplat
+ * round 5 every BAR of a type-0 function is sized once at enumeration,
+ * pci_size_bars, and published by pci_bar_bytes), transactional claims
+ * that fail without side effects on overlap
+ * (docs/design/device-firmware-ownership.md).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -11,6 +13,9 @@
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
 #include <ciuki/init.h>
+#ifndef ENOENT
+#define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
+#endif
 
 #define MAX_RES 64
 #define MAX_PCI 32
@@ -25,6 +30,11 @@ static uint32_t takeover_revision[MAX_RES];
 static struct registry_stats counters;
 static struct pci_func pci[MAX_PCI];
 static unsigned npci;
+/* fx-gpuplat round 5: the BAR sizes measured at enumeration (pci_size_bars),
+ * beside pci[] so struct pci_func (and the inventory copies owners keep on
+ * their stacks) keep their size. */
+static uint32_t pci_bar_size[MAX_PCI][6];
+static unsigned pci_bars_sized;
 static bool irq_claim_attached(int h, gen_t generation);
 static void irq_quarantine_claim(int h, gen_t generation);
 static bool same_owner(const char *a, const char *b);
@@ -322,6 +332,14 @@ const struct resource *registry_get(unsigned i) { return i < nres ? &res[i] : 0;
 unsigned pci_count(void) { return npci; }
 const struct pci_func *pci_get(unsigned i) { return i < npci ? &pci[i] : 0; }
 
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
+{
+    if (!f || bar >= 6) return 0;
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn) return pci_bar_size[i][bar];
+    return 0;
+}
+
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     uint32_t f = irq_save();
@@ -330,6 +348,81 @@ static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
     uint32_t v = inl(0xCFC);
     irq_restore(f);
     return v;
+}
+
+/* Configuration mechanism #1 dword write (PCI Local Bus 3.0 3.2.2.3.2);
+ * only pci_size_bars calls it, with interrupts off. */
+static void pci_write(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t v)
+{
+    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (off & 0xFC));
+    outl(0xCFC, v);
+}
+
+/* drivers/pci/probe.c pci_size (Linux v6.1.100): the lowest set bit of the
+ * significant bits the BAR answered with; 0 when nothing is decoded or the
+ * answer is inconsistent with the base. */
+static uint64_t bar_size(uint64_t base, uint64_t maxbase, uint64_t mask)
+{
+    uint64_t size = mask & maxbase;
+    if (!size) return 0;
+    size &= ~(size - 1);
+    if (base == maxbase && ((base | (size - 1)) & mask) != mask) return 0;
+    return size;
+}
+
+/* fx-gpuplat round 5 (fx-nv30 amendment 7, lead decision;
+ * gpu-platform-complete.md 14.10): every BAR of a type-0 function is sized
+ * once, here, as Linux v6.1.100 drivers/pci/probe.c __pci_read_base sizes it
+ * at enumeration and as Windows 98's PCI bus enumerator reports each
+ * device's resource requirements to the Configuration Manager (Windows 98
+ * Resource Kit ch. 28, "Configuration Manager"): memory and I/O decode off
+ * for the function (never for a host bridge: Linux quirk_mmio_always_on,
+ * drivers/pci/quirks.c), the BAR written with all ones, read back and
+ * restored (a 64-bit memory BAR with its upper half), the command register
+ * restored; interrupts off and no log line while decode is off. The status
+ * half of the command dword is written as zero (its bits are read-only or
+ * write-one-to-clear: nothing is acknowledged). A size of 0: no BAR, an
+ * all-ones answer, a 64-bit BAR above 4 GiB, or one of 2 GiB and more. */
+static void pci_size_bars(const struct pci_func *p, uint32_t out[6])
+{
+    uint32_t f = irq_save();
+    uint16_t cmd = (uint16_t)pci_read(p->bus, p->dev, p->fn, 0x04);
+    bool host_bridge = p->class_code == 0x06 && p->subclass == 0x00;
+    bool decode_off = !host_bridge && (cmd & 3u);
+    if (decode_off) pci_write(p->bus, p->dev, p->fn, 0x04, cmd & ~3u);
+    for (unsigned b = 0; b < 6; b++) {
+        uint8_t reg = (uint8_t)(0x10 + b * 4);
+        uint32_t l = pci_read(p->bus, p->dev, p->fn, reg);
+        pci_write(p->bus, p->dev, p->fn, reg, 0xFFFFFFFFu);
+        uint32_t sz = pci_read(p->bus, p->dev, p->fn, reg);
+        pci_write(p->bus, p->dev, p->fn, reg, l);
+        if (sz == 0xFFFFFFFFu) sz = 0;   /* PCI_POSSIBLE_ERROR: the device is not answering */
+        if (l == 0xFFFFFFFFu) l = 0;
+        uint64_t size;
+        bool wide = false;
+        if (l & 1u) {                    /* I/O: PCI_BASE_ADDRESS_IO_MASK within IO_SPACE_LIMIT */
+            size = bar_size(l & ~3u, sz & ~3u, 0xFFFCu);
+        } else {
+            uint64_t l64 = l & ~15u, sz64 = sz & ~15u, mask64 = 0xFFFFFFF0u;
+            wide = ((l >> 1) & 3u) == 2u && b < 5;   /* 64-bit memory: the upper half too */
+            if (wide) {
+                uint8_t hi = (uint8_t)(reg + 4);
+                uint32_t hl = pci_read(p->bus, p->dev, p->fn, hi);
+                pci_write(p->bus, p->dev, p->fn, hi, 0xFFFFFFFFu);
+                uint32_t hsz = pci_read(p->bus, p->dev, p->fn, hi);
+                pci_write(p->bus, p->dev, p->fn, hi, hl);
+                l64 |= (uint64_t)hl << 32;
+                sz64 |= (uint64_t)hsz << 32;
+                mask64 |= 0xFFFFFFFF00000000ull;
+            }
+            /* A base above 4 GiB is out of the 32-bit kernel's reach. */
+            size = sz64 && !(l64 >> 32) ? bar_size(l64, sz64, mask64) : 0;
+        }
+        out[b] = size && size < 0x80000000ull ? (uint32_t)size : 0;
+        if (wide) out[++b] = 0;          /* the upper half is not a BAR of its own */
+    }
+    if (decode_off) pci_write(p->bus, p->dev, p->fn, 0x04, cmd);
+    irq_restore(f);
 }
 
 bool registry_smi_snapshot(struct registry_smi *out)
@@ -396,6 +489,8 @@ static void pci_scan(void)
                 if ((p->header_type & 0x7F) == 0) {
                     for (int b = 0; b < 6; b++)
                         p->bar[b] = pci_read(bus, dev, fn, 0x10 + b * 4);
+                    pci_size_bars(p, pci_bar_size[p - pci]);
+                    for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
@@ -437,6 +532,7 @@ __attribute__((no_stack_protector)) void registry_init(void)
     dma_init();
     nres = 0;
     npci = 0;
+    pci_bars_sized = 0;
     inventory_truncated = false;
     memset(&counters, 0, sizeof(counters));
     static const struct { uint32_t s, e; const char *o; } legacy[] = {
@@ -466,7 +562,7 @@ __attribute__((no_stack_protector)) void registry_init(void)
     /* PCI BIOS reported configuration mechanism #1 (AL bit 0). */
     if ((g_boot.pci_bios & 1) && ((g_boot.pci_bios >> 8) & 1))
         pci_scan();
-    klog("[registry] %u reservations, %u PCI functions (read-only)", nres, npci);
+    klog("[registry] %u reservations, %u PCI functions, %u BARs sized", nres, npci, pci_bars_sized);
 }
 
 /* PCI 3.0 2.2.6 / ICH3-M 5.7.4.7-9: each level INTx member clears its
@@ -833,7 +929,12 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
         return 0;
     }
     irq_restore(f);
-    return -EINVAL;
+    /* fx-legacydrm round 3 (lead decision 7): not a member, distinct from
+     * the refusals above. The callback is unpublished: never added, already
+     * removed, or detached by chain_detach (a quarantined line or claim). A
+     * caller that saw a refused removal can recover on this answer: nothing
+     * can call its handler again. */
+    return -ENOENT;
 }
 
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)

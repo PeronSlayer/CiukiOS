@@ -219,6 +219,21 @@ and report WSAEINTR even after progress. Overlapped sends keep accumulating
 through their existing nonblocking worker and publish a partial completion
 count on a terminal error. SO_SNDTIMEO does not limit overlapped sends.
 
+The fx-netfix Round 8 regression found that the native adapter applied its
+socket-option deadline even to `O_NONBLOCK` and `MSG_DONTWAIT` attempts. A
+one-millisecond timeout could expire in the worker queue and reject an
+otherwise ready transfer. Microsoft's [setsockopt documentation](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-setsockopt)
+defines both SO_SNDTIMEO and SO_RCVTIMEO as blocking-call limits; its
+[send contract](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send)
+allows immediate partial progress when space is available. The native
+adapter must therefore omit those option deadlines for nonblocking attempts.
+Keep fd-generation, signal and abandonment cancellation checks, the facade's
+single blocking-call deadline, and the existing native blocking deadlines.
+Deterministic host checks hold ready native sends and receives in the worker
+queue beyond their option timeout for both forms of nonblocking operation;
+the existing queued blocking-receive deadline check must still refuse to
+consume data.
+
 ## A peer that goes away (fx-dplaylan round 5)
 
 Research checked 2026-11-24. Microsoft

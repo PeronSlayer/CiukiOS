@@ -4570,6 +4570,10 @@ msgid "the startup test has not completed"
 msgstr "il test di avvio non è ancora completato"
 
 #: apps/control/display.c
+msgid "the hardware draws only the pointer"
+msgstr "l'hardware disegna solo il puntatore"
+
+#: apps/control/display.c
 msgid "no compatible hardware driver"
 msgstr "nessun driver hardware compatibile"
 
@@ -4626,6 +4630,10 @@ msgstr "3D / OpenGL: accelerazione hardware disponibile"
 #: apps/control/display.c
 msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
 msgstr "3D / OpenGL: rendering software; hardware non qualificato"
+
+#: apps/control/display.c
+msgid "3D / OpenGL: software rendering: %s"
+msgstr "3D / OpenGL: rendering software: %s"
 
 #: apps/control/display.c
 msgid " (native)"

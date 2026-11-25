@@ -1,5 +1,49 @@
 # SiS900 platform adaptations from Linux v6.12
 
+Current production selection: whole Linux v6.12 units through `netlinux/`.
+The final Round 3 section supersedes the historical translated-adapter and
+not-yet-integrated accounts retained below.
+
+## fx-netport original-unit harness (not the production driver yet)
+
+`src/kernel/drivers/netlinux/sis900.c` compiles the complete donor through
+private Linux vocabulary and native service adapters. The immutable originals,
+archive and recorded hashes below remain unchanged. `netlinux/build.py`
+verifies them before generating build-local compiler inputs with exactly
+these substitutions:
+
+1. `sis900.h`: `NUM_TX_DESC` 16 to 4.
+2. `sis900.h`: `NUM_RX_DESC` 16 to 8.
+3. `sis900.c`: the TX queue wake predicate `cur_tx - dirty_tx <
+   NUM_TX_DESC - 4` to `cur_tx - dirty_tx < NUM_TX_DESC`. The old reserved
+   margin would make a four-entry stopped queue impossible to wake.
+
+4. `sis630e_get_mac_addr` delegates its bridge/CMOS transaction to
+   `nlc_linux_sis_apc`. That service uses the existing PCI inventory and RTC
+   owner, checks bridge enable/restore readback and restores the complete
+   saved bridge byte (including an initially set APC bit). Direct 70h/71h
+   accesses are removed from the generated compiler input.
+
+These preserve the seven-page arena ceiling (one descriptor page and twelve
+2 KiB copied buffers). The APC transaction has the explicit ownership/readback changes above. Private wrappers replace Linux allocation, skb, registration,
+PCI access, timers, locks and firmware interfaces; they preserve Ethernet
+headers at `eth_type_trans` for the native copied-frame seam. Optional Linux
+administrative entry points are not native SDK operations. Invalid permanent
+MACs are refused, and early `pci_set_master` is deferred to the native owner.
+
+The new host harness executes the original probe/open, rings, bidirectional
+traffic, interrupt, link timer, suspend, resume, close and remove. It does
+not replace `net_sis900.c` or qualify hardware. The wrapper first masks IRQs,
+executes original suspend, proves RX/TX/reset idle with a bounded wait, and
+uses original close to retire retained skbs. Resume uses original open and
+reattaches the device; original resume's unsafe ring overwrite is not invoked.
+The service fixture covers both APC bridge identities and full-byte restoration.
+Native registry integration and existing fault/stop regressions remain required
+before production replacement. The original ISR is invoked in worker
+context by the harness; a bounded native top half is still required.
+
+## Existing translated production adapter
+
 The three vendored input files and source archive are unchanged. The
 runtime port retains the complete Ethernet hardware paths requested by
 fx-netsis900. It does not implement a generic Linux driver environment.
@@ -80,3 +124,43 @@ fx-netsis900. It does not implement a generic Linux driver environment.
 The original `.c` is not textually included or linked. Runtime hardware
 routines have internal linkage; only `net_sis900` and the private multicast
 entry point are global. The report records an nm duplicate-symbol check.
+
+## fx-netport native IRQ and lifecycle boundary
+
+The private wrapper checks original coherent rings, descriptor links, live
+streaming extents and hardware descriptor-pointer ranges before the original
+handler can retire/rearm buffers. Its native top half only reads the
+read-to-clear status, saves causes and masks the device. The worker replays
+those causes once; original interrupt code, ring processing, timers and link
+recipes execute there. Native stop disables engines and samples bounded idle
+state before original close can unmap buffers. Failed proofs retain records
+and mappings for native quarantine. One bounded original close/open recovery
+is allowed per device lifetime, with copied queues discarded across the cycle.
+
+One additional generated-source substitution guards both status samples in
+`sis900_timer` through `nlc_sis_link_ready`: all-ones MDIO is a fault, and a
+reset/restart or incomplete autonegotiation reports down and rearms the
+original timer instead of reaching upstream's `WARN_ON`. Existing PHY
+selection, vendor recipes and mode-setting code remain in the original unit.
+No original source/archive bytes were changed. The translated production
+entry point has not yet been switched to these private native callbacks.
+
+## fx-netport Round 3 production selection (current)
+
+This section supersedes earlier statements that the translated entry point is
+still selected. `scripts/build_kernel.py` compiles the complete original units
+through `netlinux/`; the production `net_*.c` entry point is thin native glue.
+The previous translation is only a host reference fixture under
+`tests/host/net/reference/`, and is never a production compiler input.
+The actual network-framework harness links the production entry points and
+original units, testing attach/IRQ/worker/rings/link, repeated power transitions,
+receive-mode preservation and quarantine. The native seam reserves the final
+256 bytes of the existing descriptor page for checked receive-mode state;
+physical DMA pages remain seven. The private Linux service captures permanent
+addresses at registration, aligns multicast records for donor word accesses,
+and translates wrapping i686 timer deadlines into the native 64-bit epoch.
+No immutable donor/archive bytes or public ABI records were modified.
+
+The shared 64 KiB private-record limit charges rounded page allocations and
+heap classes including headers, rather than payload bytes. Host coverage
+checks exact exhaustion/refusal and cleanup without increasing the limit.

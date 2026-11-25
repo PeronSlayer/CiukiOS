@@ -28,6 +28,7 @@
 #include <core/tegra.h>
 #include <drm/drm_aperture.h>
 #include <drm/drm_prime.h>
+#include <drm/drm_mode_config.h>   /* round 7: the headless mode configuration */
 
 /* nouveau_connector.c and nouveau_fbcon.c module options (upstream defaults:
  * nouveau_connector.c:47-73, nouveau_fbcon.c:59-61), printed by
@@ -38,13 +39,66 @@ int nouveau_duallink = 1;
 int nouveau_hdmimhz = 0;
 int nouveau_nofbaccel = 0;
 
+/* Round 7: since fx-gpuplat round 4 the layer runs the upstream KMS core,
+ * so drm_dev_register of a DRIVER_MODESET driver validates and registers the
+ * mode configuration (drm_drv.c drm_dev_register -> drm_mode_config_validate,
+ * drm_modeset_register_all), which needs it initialised. Until the display
+ * units are compiled this is upstream's nouveau_display_create
+ * (nouveau_display.c:659-743) on its headless branch, the one Linux takes
+ * for a board whose VBIOS lists no DCB entry: the display record, the mode
+ * configuration with nouveau's limits for the family, no display object, no
+ * CRTC/encoder/connector, drm_mode_config_reset. Left out because they act
+ * only on connectors, which do not exist here: the scaling/DVI-I connector
+ * properties and the connector poll helper (drm_kms_helper_poll_init/
+ * disable). nouveau_mode_config_funcs (fb_create, output_poll_changed) lives
+ * in nouveau_display.c with the display units: no funcs record is set, and
+ * the layer's OBJECTS policy gives fb_create its refusal (kms.c
+ * ldrm_kms_bind). The record of the excluded display stays. */
 int nouveau_display_create(struct drm_device *dev)
 {
-    (void)dev;
+    struct nouveau_drm *drm = nouveau_drm(dev);
+    struct nouveau_display *disp;
+    int ret;
+
     ciuki_nv61_excluded("nouveau_display_create");   /* headless until dispnv04 */
+    disp = drm->display = kzalloc(sizeof(*disp), GFP_KERNEL);
+    if (!disp)
+        return -ENOMEM;
+    ret = drm_mode_config_init(dev);
+    if (ret) {
+        drm->display = NULL;
+        kfree(disp);
+        return ret;
+    }
+    dev->mode_config.min_width = 0;
+    dev->mode_config.min_height = 0;
+    if (drm->client.device.info.family < NV_DEVICE_INFO_V0_CELSIUS) {
+        dev->mode_config.max_width = 2048;
+        dev->mode_config.max_height = 2048;
+    } else {
+        /* Celsius to Curie (NV1x-NV4x, the chips this module binds) */
+        dev->mode_config.max_width = 4096;
+        dev->mode_config.max_height = 4096;
+    }
+    dev->mode_config.preferred_depth = 24;
+    dev->mode_config.prefer_shadow = 1;
+    dev->mode_config.async_page_flip = drm->client.device.info.chipset >= 0x11;
+    drm_mode_config_reset(dev);
     return 0;
 }
-void nouveau_display_destroy(struct drm_device *dev) { (void)dev; }
+
+/* nouveau_display_destroy (nouveau_display.c:754-775) of the headless record. */
+void nouveau_display_destroy(struct drm_device *dev)
+{
+    struct nouveau_drm *drm = nouveau_drm(dev);
+    struct nouveau_display *disp = drm->display;
+
+    if (!disp)
+        return;
+    drm_mode_config_cleanup(dev);
+    drm->display = NULL;
+    kfree(disp);
+}
 int nouveau_display_init(struct drm_device *dev, bool resume, bool runtime)
 { (void)dev; (void)resume; (void)runtime; return ciuki_nv61_excluded("nouveau_display_init"); }
 void nouveau_display_fini(struct drm_device *dev, bool suspend, bool runtime) { (void)dev; (void)suspend; (void)runtime; }

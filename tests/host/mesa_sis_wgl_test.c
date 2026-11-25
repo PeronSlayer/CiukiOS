@@ -85,7 +85,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
+    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

@@ -21,8 +21,17 @@ struct mock {
     uint64_t uploaded;
     uint32_t registers[0x2000/4];
     int stuck,fail_submit;
+    /* fx-legacydrm round 3: r128_mesa_present's original swap into a leased
+     * scanout (card offset present_at, pitch present_pitch bytes). */
+    int presenting;uint32_t present_at,present_pitch;
+    unsigned getparams;uint32_t irq_answer;
     struct cm_r128_wire *saved;
     unsigned saved_command,saved_bytes;
+    /* fx-legacydrm round 5 (L.10): a flip client. The ring may program
+     * CRTC_OFFSET (r128_cce_dispatch_flip); every draw and colour clear must
+     * target the plane the CRTC does not show. */
+    int flip_allowed;
+    unsigned flips_seen,crtc_reads,crtc_writes,shown_draws[2];
 };
 static struct r128_mesa_config layout(void) {
     return (struct r128_mesa_config){.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
@@ -44,7 +53,14 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
         n=((header>>16)&0x3fffu)+1;assert(n<=count-at);
         if(kind==0) {
             unsigned reg=(header&0x7ffu)*4;assert(reg+4*n<=sizeof(m->registers));
-            assert(reg!=0x224 && reg!=0x228); /* no scanout/page-flip programming */
+            /* no scanout/page-flip programming, except a flip client's
+             * CRTC_OFFSET (fx-legacydrm round 5); CNTL only by MMIO */
+            assert((reg!=0x224 || (m->flip_allowed && n==1)) && reg!=0x228);
+            if(reg==0x224) {
+                assert(p[at]==m->config.front || p[at]==m->config.back);
+                assert(at>=3 && p[at-3]==(0x00000000u|(0x1720u/4u)) && p[at-2]==1u); /* R128_WAIT_UNTIL_PAGE_FLIPPED first */
+                m->flips_seen++;
+            }
             if(reg==0x738) { /* IW_INDOFF / IW_INDSIZE */
                 assert(n==2 && !recursion && p[at]>=(m->dma_gpu?m->dma_gpu:m->config.dma_first));
                 unsigned offset=p[at]-(m->dma_gpu?m->dma_gpu:m->config.dma_first);
@@ -69,6 +85,10 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                 assert((control&15u)>=1 && (control&15u)<=7);
                 uint32_t dest=m->registers[0x1c80/4],z=m->registers[0x1c90/4];
                 assert((dest&0x1fffffu)==m->config.front/32 || (dest&0x1fffffu)==m->config.back/32);
+                if(m->flip_allowed && m->registers[0x224/4]) {
+                    assert((dest&0x1fffffu)*32u!=m->registers[0x224/4]);   /* never the shown page */
+                    m->shown_draws[(dest&0x1fffffu)*32u==m->config.back]++;
+                }
                 assert(z==m->config.depth);m->draws++;break;
             }
             case 0x9400: {
@@ -83,6 +103,8 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
             case 0x9a00: {
                 assert(n==5);unsigned target=(p[at+1]&0x1fffffu)*32;
                 assert(target==m->config.front || target==m->config.back || target==m->config.depth);
+                if(m->flip_allowed && m->registers[0x224/4] && target!=m->config.depth)
+                    assert(target!=m->registers[0x224/4]);   /* fx-legacydrm round 5: r128_cce_dispatch_clear's page swap */
                 assert((p[at+4]>>16)<=m->config.width && (p[at+4]&65535u)<=m->config.height);
                 if(target==m->config.depth)m->depth_clears++;
                 if(m->memory && target==m->config.depth) {
@@ -104,6 +126,14 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                     unsigned bpp=m->config.depth_bits==16?2:4;
                     assert(x+w<=m->config.width && y<m->config.height && h==1 && !p[at+4]);
                     memcpy(m->memory+dst,m->depth_pixels+(y*m->config.width+x)*bpp,w*bpp);
+                } else if(m->presenting) {
+                    /* The original swap: private front -> leased scanout, the
+                     * whole drawable, memory source, no clip/mask/brush. */
+                    unsigned bpp=m->config.color_bits/8;
+                    assert(src==m->config.front && dst==m->present_at && (p[at+2]>>21)==m->present_pitch/bpp/8);
+                    assert((p[at]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((p[at]>>8)&15u)==(bpp==4?6u:4u));
+                    assert(!p[at+3] && !p[at+4] && p[at+5]==(m->config.width<<16|m->config.height));
+                    m->presents++;
                 } else { assert(src==m->config.back && dst==m->config.front);m->swaps++; }
                 break;
             }
@@ -123,6 +153,16 @@ static int memory_transfer(void *ctx,uint32_t at,void *data,uint32_t bytes,int w
     if(write)memcpy(m->memory+at,data,bytes);else memcpy(data,m->memory+at,bytes);return 0;
 }
 static int idle(void *ctx) { return ((struct mock *)ctx)->stuck?-5:0; }
+/* fx-legacydrm round 5: the owner's CRTC-only register access of a flip
+ * client (mesa_owner.c crtc_access): other reads answer 0. */
+static uint32_t crtc_read(void *ctx,unsigned reg) {
+    struct mock *m=ctx;if(reg!=0x224 && reg!=0x228) return 0;
+    m->crtc_reads++;return m->registers[reg/4];
+}
+static int crtc_write(void *ctx,unsigned reg,uint32_t value) {
+    struct mock *m=ctx;assert(m->flip_allowed && (reg==0x224 || reg==0x228));
+    m->crtc_writes++;m->registers[reg/4]=value;return 0;
+}
 static int control(void *ctx,unsigned command,void *data,size_t bytes) {
     struct mock *m=ctx;struct cm_r128_wire *w=data;
     if(command==DRM_R128_VERTEX && bytes>sizeof(*w)) {
@@ -131,6 +171,7 @@ static int control(void *ctx,unsigned command,void *data,size_t bytes) {
     }
     uint32_t frame=0,dispatch=0;
     int e=r128_mesa_control(m->drm,command,data,(uint32_t)bytes,&frame,&dispatch);
+    if(command==DRM_R128_GETPARAM) { m->getparams++;if(!e)m->irq_answer=frame; }
     if(!e) { w->state.last_frame=frame;w->state.last_dispatch=dispatch; }return e;
 }
 #endif

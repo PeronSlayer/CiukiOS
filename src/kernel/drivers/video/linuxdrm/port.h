@@ -45,13 +45,26 @@ struct linuxdrm_device {
     uint32_t reply_cmd, reply_bytes;
     int reply_valid;
     uint64_t ioctls, opens, closes, polls;
+    /* round 4 (kms.c): the OBJECTS policy's wrapped funcs, the owner's client */
+    void *kms_guard;
+    struct linuxdrm_kms *kms_client;
+    uint32_t kms_policy;                /* the effective LINUXDRM_KMS_* (ldrm_kms_policy) */
+    uint32_t kms_refused, kms_hotplugs, kms_commits, kms_restores;
 };
+/* kms.c (round 4): the D3 policy before the probe (the effective policy or
+ * -EINVAL), at bind, ioctl and unbind; hotplug. */
+int ldrm_kms_policy(const struct linuxdrm_module *);
+int ldrm_kms_bind(struct linuxdrm_device *);
+int ldrm_kms_ioctl_refused(const struct linuxdrm_device *, uint32_t cmd, const void *argument);
+void ldrm_kms_unbind(struct linuxdrm_device *);
+void ldrm_kms_hotplug(struct drm_device *, uint32_t connector_id);
 
 struct linuxdrm_file {
     struct linuxdrm_device *device;
     uint32_t pid;
     struct file file;
     struct inode inode;
+    unsigned mappings;                  /* round 4: live linuxdrm_map mappings (each holds the file) */
 };
 
 struct ldrm_state {
@@ -117,6 +130,11 @@ int ldrm_irq_busy(void);
 struct ldrm_fault_sink { int (*insert)(struct ldrm_fault_sink *, unsigned long addr, unsigned long pfn, int caching); };
 void ldrm_set_fault_sink(struct ldrm_fault_sink *);
 void ldrm_mem_stats(struct linuxdrm_stats *);
+/* Round 4 (map.c): 1 when pfn is a page of the layer's page service, with
+ * the caching applied to it (LINUXDRM_CACHING_*: what set_pages_array_*
+ * achieved, not what a mapping's pgprot asked); 0 for any other frame (an
+ * owner BAR frame: VRAM). */
+int ldrm_pfn_caching(unsigned long pfn, int *caching);
 void ldrm_mem_unbind_check(void);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

@@ -177,9 +177,9 @@ void native_tests(const uint32_t *portrait)
         raw_fail=1;assert(h.read_sectors(NULL,0,2048,1,sector)==-EIO);raw_fail=0;
     }
     char large[70000];memset(large,'q',sizeof(large));put("mnt/e/SYSTEM/BOOT.LOG",large,sizeof(large));
-    assert(!h.copy_file(NULL,"E:\\SYSTEM\\BOOT.LOG","F:\\BOOT.LOG",data,sizeof(data)));
-    char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/mnt/f/BOOT.LOG");FILE *f=fopen(p,"rb");assert(f);for(unsigned i=0;i<sizeof(large);i++)assert(fgetc(f)=='q');assert(fgetc(f)==EOF);fclose(f);
-    assert(h.copy_file(NULL,"E:\\SYSTEM\\BOOT.LOG","E:\\SYSTEM\\COPY.LOG",data,sizeof(data))==-EROFS);
+    /* fx-testerlogs round 3: the raw copy (copy_file) is retired; a file larger than the caller's buffer is -EFBIG. */
+    assert(h.read_file(NULL,"E:\\SYSTEM\\BOOT.LOG",data,sizeof(data),&n)==-EFBIG);
+    char p[1024];
     assert(!h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)&&n==strlen(state)&&!memcmp(data,state,n));
     struct st_size s[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,s));assert(s[0].bytes==4097&&s[0].alloc_bytes==8192&&s[1].bytes==1024&&s[7].bytes==8180);
     struct st_disk d[4];assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);

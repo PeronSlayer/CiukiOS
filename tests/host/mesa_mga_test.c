@@ -89,6 +89,7 @@ int main(int argc,char **argv) {
             .aperture_bytes=8192*480*5,.aperture_pitch=8192,.opaque=&m,.ioctl=mga_mock_control};
         d.framebuffer=calloc(1,d.framebuffer_bytes);d.aperture=calloc(1,d.aperture_bytes);assert(d.framebuffer && d.aperture);
         struct cm_context *ctx=cm_create(&d,NULL);assert(ctx);
+        assert(m.getparams>=1);   /* fx-legacydrm: Mesa's MGA_PARAM_IRQ_NR answered by the original mga_getparam */
         struct clear_oracle oracle={.offsets={d.front,d.back,d.depth},.color_bits=d.color_bits,.depth_bits=d.depth_bits};
         clear_oracle_init(&oracle);m.oracle=&oracle;
         clear_rectangles(ctx,&oracle,d.depth_bits==16?0xffffu:0xffffff00u,d.stencil_bits);
@@ -135,8 +136,24 @@ int main(int argc,char **argv) {
         }
         triangle();glFinish();cm_get_cost(ctx,&small);assert(!small.error && !small.software_spans);
         glDeleteTextures(1,&extra);
-        glDeleteTextures(2,textures);cm_destroy(ctx);mga_mesa_destroy(m.drm);free(d.aperture);free(d.framebuffer);free(m.captured);
-        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets PASS\n",chip);
+        /* fx-legacydrm: every glFinish/swap fence is the original mga_set_fence:
+         * one SOFTRAP block per accepted SET_FENCE in the submitted stream. */
+        assert(m.fences>=2 && m.softraps==m.fences);
+        glDeleteTextures(2,textures);cm_destroy(ctx);
+        /* fx-legacydrm round 3: a capability context (read_only: no DRM
+         * client, WineD3D's adapter probe) creates its screen with the
+         * GETPARAM answers given locally (IRQ_NR 0, CARD_TYPE the chipset):
+         * mgaInitDriver fails on any GETPARAM error, and the kernel refuses
+         * a context without a client. Nothing reaches the device. */
+        {
+            unsigned getparams=m.getparams;
+            d.read_only=1;
+            struct cm_context *caps=cm_create(&d,NULL);
+            assert(caps && m.getparams==getparams);
+            cm_destroy(caps);d.read_only=0;
+        }
+        mga_mesa_destroy(m.drm);free(d.aperture);free(d.framebuffer);free(m.captured);
+        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets, capability context PASS\n",chip);
     }
     return 0;
 }

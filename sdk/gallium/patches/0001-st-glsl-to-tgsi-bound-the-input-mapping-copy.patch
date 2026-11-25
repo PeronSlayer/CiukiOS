@@ -1,0 +1,30 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md, S11.13 of
+docs/design/f7-family-vmware-svga3d.md). st_translate_program copied sizeof its own
+inputMapping[VARYING_SLOT_TESS_MAX] (96 bytes) from attrToIndex; the vertex caller
+passes input_to_index[VERT_ATTRIB_MAX] (32 bytes, st_program.c:626) and the fragment
+caller inputMapping[VARYING_SLOT_MAX] (64 bytes, st_program.c:1058). The copy now
+takes only the caller's entries. The over-read came with upstream commit
+be6d584de43966ee58bf1fcac156ebf8040081d1 ("st: Fix 64-bit vertex attrib index for
+TGSI path", main and staging/21.3, October 2021); upstream never changed the copy
+before the GLSL-to-TGSI path was removed in Mesa 22.2.
+
+--- a/src/mesa/state_tracker/st_glsl_to_tgsi.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_tgsi.cpp
+@@ -6702,7 +6702,16 @@
+       inputMapping[VERT_ATTRIB_EDGEFLAG] = numInputs;
+    }
+    else {
+-      memcpy(inputMapping, attrToIndex, sizeof(inputMapping));
++      /* CiukiOS (third_party/mesa-21.3.9/PATCHES.md): copy only the
++       * entries the caller's array has (st_program.c: VERT_ATTRIB_MAX
++       * for vertex programs, VARYING_SLOT_MAX for fragment programs,
++       * VARYING_SLOT_TESS_MAX for the other stages).
++       */
++      const size_t attrToIndexSize =
++         procType == PIPE_SHADER_VERTEX ? (size_t)VERT_ATTRIB_MAX :
++         procType == PIPE_SHADER_FRAGMENT ? (size_t)VARYING_SLOT_MAX :
++         sizeof(inputMapping);
++      memcpy(inputMapping, attrToIndex, attrToIndexSize);
+    }
+ 
+    t = CALLOC_STRUCT(st_translate);

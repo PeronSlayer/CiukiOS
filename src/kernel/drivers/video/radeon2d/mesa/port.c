@@ -276,6 +276,57 @@ struct platform_device *ciuki_radeon_platform_device(void)
     return &device;
 }
 
+/* fx-legacydrm: the module's wait queues, vblank and interrupt teardown on
+ * the shared DRI1 core (include/ciuki_radeon_linux.h). init_waitqueue_head
+ * runs in radeon_driver_irq_postinstall, inside the transport's
+ * dri1_irq_install (current_port is the transport's): the queue becomes a
+ * core queue. Elsewhere (the verifier) it stays unbound. */
+void ciuki_radeon_init_waitqueue(wait_queue_head_t *q)
+{
+    struct ciuki_radeon_port *p = current_port;
+    q->dev = NULL;
+    q->index = -1;
+    if (!p || !p->vbl) return;
+    int n = dri1_queue_init(p->vbl);
+    if (n >= 0) { q->dev = p->vbl; q->index = n; }
+}
+
+/* wake_up: IRQ context from radeon_driver_irq_handler; no current_port. */
+void ciuki_radeon_wake_up(wait_queue_head_t *q)
+{
+    if (q && q->dev && q->index >= 0) dri1_wake_up(q->dev, (unsigned)q->index);
+}
+
+bool ciuki_radeon_handle_vblank(struct drm_device *dev, unsigned crtc)
+{
+    return dev && dev->vbl ? dri1_handle_vblank(dev->vbl, crtc) : false;
+}
+
+u32 ciuki_radeon_vblank_count(struct drm_device *dev, unsigned crtc)
+{
+    return dev && dev->vbl ? (u32)dri1_vblank_count(dev->vbl, crtc) : 0u;
+}
+
+/* drm_vblank_init(dev, num_crtcs): the count the transport's dri1_init uses. */
+int ciuki_radeon_vblank_init(struct drm_device *dev, unsigned crtcs)
+{
+    if (!dev || !crtcs || crtcs > DRI1_CRTCS) return -EINVAL;
+    if (dev->port) dev->port->vblank_crtcs = crtcs;
+    return 0;
+}
+
+/* radeon_do_cleanup_cp: "if (dev->irq_enabled) drm_irq_uninstall(dev)".
+ * Without a core (the verifier) only the flag existed to clear. A refused
+ * free_irq leaves only a gated chain member (the core no longer enters the
+ * module once radeon_driver_irq_uninstall masked GEN_INT_CNTL), so the
+ * module's cleanup continues as in Linux; the platform retries the removal
+ * when it releases the line (dri1_kernel_release). */
+int ciuki_radeon_irq_uninstall(struct drm_device *dev)
+{
+    if (!dev->vbl) { dev->irq_enabled = 0; return 0; }
+    return dri1_irq_uninstall(dev->vbl);
+}
+
 /* drivers/gpu/drm/radeon/radeon_drv.c module parameter radeon_no_wb. */
 int radeon_no_wb;
 

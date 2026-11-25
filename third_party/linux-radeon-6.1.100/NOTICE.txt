@@ -1,0 +1,10 @@
+Linux stable v6.1.100 drivers/gpu/drm/radeon (subset for the R300/R350/RV350/
+RV380 and R420/R423/RV410 families), include/uapi/drm/radeon_drm.h,
+include/drm/drm_pciids.h and include/drm/drm_fixed.h. Each file keeps its own
+copyright and permission notice: the radeon files carry the MIT/X11-style
+permission notices of Advanced Micro Devices, Inc., ATI Technologies Inc.,
+Red Hat Inc., VA Linux Systems, Precision Insight, Tungsten Graphics, Jerome
+Glisse and the other listed authors (SPDX MIT where present); the files that
+carry no notice of their own (e.g. include/drm/drm_pciids.h) are part of the
+Linux kernel, distributed under GPL-2.0 (COPYING, LICENSES/preferred/GPL-2.0,
+LICENSES/exceptions/Linux-syscall-note, LICENSES/preferred/MIT).

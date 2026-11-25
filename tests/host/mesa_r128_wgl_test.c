@@ -14,6 +14,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include "tests/host/drm_transport_model.h"
+#include "src/kernel/drivers/video/drm/dri1_irq.h"
 #include <ciuki/fbdev.h>
 #define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
@@ -57,10 +58,28 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
 static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb) {
     (void)ctx;(void)c;assert(fb->generation==model.generation);model.presents++;return 0;
 }
+/* fx-legacydrm round 5: the r128 transport's drm_wait_vblank_ioctl (the
+ * shared DRI1 core) as a counter; a target ahead is reached at once. */
+static struct { uint32_t count; unsigned queries,waits,calls; int fail; } vbl;
+static int model_vblank(void *ctx,struct dri1_wait_vblank *w) {
+    (void)ctx;vbl.calls++;
+    if(vbl.fail) return vbl.fail;
+    if(w->type&~DRI1_VBLANK_RELATIVE) return -22;   /* one CRTC, no flags in this model */
+    int relative=(w->type&DRI1_VBLANK_RELATIVE)!=0;
+    uint32_t want=relative?vbl.count+w->sequence:w->sequence;
+    if(relative && !w->sequence) vbl.queries++;
+    else { vbl.waits++; if((int32_t)(want-vbl.count)>0) vbl.count=want; }
+    w->type&=~DRI1_VBLANK_RELATIVE;w->sequence=vbl.count;return 0;
+}
+/* fx-legacydrm round 5: the platform's layout check (mesa_platform.c
+ * flip_layout) is the production test's; here every plan is showable. */
+static int model_flip_layout(void *ctx,const struct r128_mesa_config *c) { (void)ctx;return c->color_pitch==2560u?0:-22; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    /* fx-legacydrm round 5: the leased mode as fbdev reports it (a flip
+     * lease needs its format and pitch; owners without flip_layout ignore). */
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-q3cpu round 5: through the production transport's copies. */
     int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
@@ -97,8 +116,9 @@ int main(int argc,char **argv) {
     window_model_case("Rage 128", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(gl_current()->mesa_private && model.opens==1);
-    /* fx-cxwglswap: this integration head has no kernel vblank callback.
-     * Procedure lookup and both WGL strings must reflect that absence. */
+    /* fx-cxwglswap, fx-legacydrm round 5: the device has the kernel's wait
+     * hook, but this owner installed no interrupt (IRQ_NR 0): procedure
+     * lookup and both WGL strings show no swap control. */
     const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
     const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
     assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
@@ -210,6 +230,81 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    {
+        /* fx-legacydrm round 5 + fx-cxwglswap, end to end: the 2D owner
+         * requalified for the new lease generation with its interrupt
+         * installed (IRQ_NR 10). WGL -> Mesa driWaitForVBlank -> libdrm
+         * drmWaitVBlank -> cm_device CIUKI_DRM_WAIT_VBLANK -> the transport's
+         * copies -> drm_wait_vblank (client checks) -> r128 owner ->
+         * the module's wait. */
+        assert(DeleteDC(model.dc));
+        model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+        pfd.dwFlags|=PFD_DOUBLEBUFFER;pfd.cDepthBits=24;pfd.cStencilBits=8;
+        format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+        owner.generation=model.generation;owner.irq=10;owner.wait_vblank=model_vblank;
+        unsigned opens=model.opens;
+        rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        assert(model.opens==opens+1);
+        const char *(W32API *ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
+        BOOL (W32API *set_interval)(int)=wglGetProcAddress("wglSwapIntervalEXT");
+        int (W32API *get_interval)(void)=wglGetProcAddress("wglGetSwapIntervalEXT");
+        assert(ext && strstr(ext(),"WGL_EXT_swap_control") && set_interval && get_interval && get_interval()==1);
+        w32_glViewport(0,0,640,480);
+        unsigned presents=model.presents,kernel=drm_model.vblank_waits;
+        /* Default interval 1: the first swap reads the counter, then waits one vblank. */
+        triangle();assert(w32_gl_swap(model.dc) && model.presents==presents+1);
+        assert(vbl.waits==1 && vbl.count==1 && vbl.queries==2 && drm_model.vblank_waits==kernel+3);
+        assert(set_interval(2) && get_interval()==2);
+        triangle();assert(w32_gl_swap(model.dc) && vbl.waits==2 && vbl.count==3);
+        assert(set_interval(9) && get_interval()==4);   /* clamped to the provider's maximum */
+        assert(set_interval(0) && get_interval()==0);
+        unsigned calls=vbl.calls;
+        triangle();assert(w32_gl_swap(model.dc) && vbl.calls==calls && model.presents==presents+3);
+        /* The kernel's 3 s bound (-EBUSY): the frame is still presented,
+         * swap control is withdrawn, later swaps make no kernel call. */
+        assert(set_interval(1));
+        vbl.fail=-16;calls=vbl.calls;
+        triangle();assert(w32_gl_swap(model.dc) && model.presents==presents+4 && vbl.calls==calls+1);
+        vbl.fail=0;calls=vbl.calls;
+        assert(!strstr(ext(),"WGL_EXT_swap_control") && !wglGetProcAddress("wglSwapIntervalEXT"));
+        assert(!set_interval(1));
+        triangle();assert(w32_gl_swap(model.dc) && vbl.calls==calls && model.presents==presents+5);
+        assert(w32_glGetError()==GL_NO_ERROR);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        printf("WGL_EXT_swap_control through CIUKI_DRM_WAIT_VBLANK: %u kernel waits, %u vblank waits, %u queries\n",
+               drm_model.vblank_waits-kernel,vbl.waits,vbl.queries);
+        puts("WGL swap control end to end on the kernel handler: interval 1/2/clamp/0, timeout fallback presents and withdraws PASS");
+    }
+    {
+        /* fx-legacydrm round 5 (mesa-drm-port.md L.10): page flip end to
+         * end. The owner can show the planes (flip_layout, CRTC register
+         * access): the lease's OPEN gets CIUKI_DRM_INFO_PAGE_FLIP, the SDK
+         * advertises pfAllowPageFlip, WGL's swap becomes Mesa's r128PageFlip
+         * (its driWaitForVBlank first, WGL's default interval 1) and its
+         * DRM_R128_FLIP; opengl32 sends no PRESENT; the close's cleanup gives
+         * the console its CRTC_OFFSET/CNTL back. */
+        assert(DeleteDC(model.dc));
+        model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+        format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+        owner.flip_layout=model_flip_layout;owner.transport.read=crtc_read;owner.transport.write=crtc_write;
+        model.gpu.flip_allowed=1;model.gpu.registers[0x224/4]=0;model.gpu.registers[0x228/4]=0;
+        unsigned opens=model.opens,presents=model.presents,flips=model.gpu.flips_seen,swaps=model.gpu.swaps,waits=vbl.waits;
+        rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        assert(model.opens==opens+1);
+        w32_glViewport(0,0,640,480);
+        for(unsigned f=0;f<6;f++) {
+            w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();assert(w32_gl_swap(model.dc));
+            assert(model.gpu.registers[0x224/4]==((f&1u)?model.gpu.config.front:model.gpu.config.back));
+        }
+        assert(w32_glGetError()==GL_NO_ERROR);
+        assert(model.presents==presents && model.gpu.flips_seen==flips+6 && model.gpu.swaps==swaps && vbl.waits>=waits+6);
+        assert(model.gpu.registers[0x228/4]==(1u<<16));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        assert(model.gpu.registers[0x224/4]==0 && model.gpu.registers[0x228/4]==0);
+        printf("WGL page flip: 6 swaps as DRM_R128_FLIP after %u vblank waits, 0 PRESENT, console scanout restored at close\n",
+               vbl.waits-waits);
+        puts("WGL -> Mesa r128PageFlip -> kernel r128_cce_flip on a full-screen lease, no PRESENT, cleanup at close PASS");
+    }
     assert(DeleteDC(model.dc));test_reset();free(model.gpu.depth_pixels);free(model.texture);free(model.service);assert(!model.gpu.allocations);
     /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF,
      * its vertices copied once by the kernel into the DMA buffer. */

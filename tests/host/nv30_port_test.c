@@ -323,10 +323,19 @@ static void p_vunmap(void *c, void *map, uint32_t count) { (void)c; munmap(map, 
 static int p_set_caching(void *c, void *v, uint32_t bus, uint32_t pages, int mode) { (void)c; (void)v; (void)bus; (void)pages; (void)mode; return 0; }
 static linuxdrm_u64 p_ram(void *c) { (void)c; return 256ull << 20; }
 
-/* Client mappings the test made (the stand-in of nv30_port_linux.c): the
- * layer revokes them through `unmap` (drm_vma_node_unmap, TTM moves). */
+/* Client mappings the test made (round 7: through the layer's MAP,
+ * map_offset below): the layer revokes them through `unmap`
+ * (drm_vma_node_unmap, TTM moves). */
 #define MAPPINGS 64
-static struct mapping { unsigned char *va; uint64_t offset, bytes; int revoked; } maps[MAPPINGS];
+static struct mapping {
+    unsigned char *va;
+    uint64_t offset, bytes;
+    int revoked;
+    struct linuxdrm_file *file;
+    struct linuxdrm_mapping *m;        /* the layer's vma (holds the object and the file) */
+} maps[MAPPINGS];
+/* Round 7: what the layer's MAP returned (the D2 amendment). */
+static unsigned vram_frames, vram_frames_wc, ram_frames;
 static unsigned revocations;
 static void p_unmap(void *c, const void *space, linuxdrm_u64 offset, linuxdrm_u64 bytes)
 {
@@ -347,17 +356,19 @@ static const struct linuxdrm_platform platform = {
 };
 
 /* ---- the client process ----------------------------------------------------- */
-static int u_read(void *ctx, void *dst, uint32_t a, uint32_t n)
+/* Round 7: the layer names user addresses as linuxdrm_u64 (fx-svga round 4,
+ * lead decision N-S1); this -m32 process keeps them below 4 GiB. */
+static int u_read(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
 {
     (void)ctx;
-    if (a < 0x10000u || (uint64_t)a + n > 0x100000000ull) return -EFAULT;
+    if (a < 0x10000u || a + n > 0x100000000ull) return -EFAULT;
     memcpy(dst, (const void *)(uintptr_t)a, n);
     return 0;
 }
-static int u_write(void *ctx, uint32_t a, const void *src, uint32_t n)
+static int u_write(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
 {
     (void)ctx;
-    if (a < 0x10000u || (uint64_t)a + n > 0x100000000ull) return -EFAULT;
+    if (a < 0x10000u || a + n > 0x100000000ull) return -EFAULT;
     memcpy((void *)(uintptr_t)a, src, n);
     return 0;
 }
@@ -380,60 +391,74 @@ static int kioctl(struct linuxdrm_file *f, uint32_t cmd, void *arg)
     return r;
 }
 
-/* The frames a mapping op reported (req->pfn), mapped into the test
- * process: arena pages through ramfd, BAR1 through vramfd. */
-static void *map_frames(const struct nv30t_map *req, int slot)
+/* Round 7: client mappings through the layer's own MAP (fx-gpuplat round 4,
+ * linuxdrm/map.c), as the adapter's CIUKI_DRM_IOCTL_MAP runs it: linuxdrm_map
+ * is mmap(2) of the DRM file (nouveau_driver_fops.mmap = drm_gem_mmap,
+ * nouveau_drm.c:1233), linuxdrm_map_pages faults every page through
+ * nouveau's handler (nouveau_ttm_fault -> ttm_bo_vm_fault_reserved). Under
+ * the D2 amendment a VRAM object's frames are BAR1 frames of the owner's
+ * client window, write-combined (nouveau_ttm_io_mem_reserve). The frames
+ * are mapped into this process from the memfds, as the kernel's
+ * map_client maps them into a CiukiOS process (linuxdrm/kernel.c
+ * k_map_client): arena pages through ramfd, BAR1 through vramfd. The
+ * round-4/5 stand-in (nv30_port_linux.c nv30t_map_op/nv30t_mmap_op) is gone. */
+static struct linuxdrm_map_page map_out[NV30T_MAP_PAGES];
+static void *map_offset(struct linuxdrm_file *f, uint64_t offset, uint64_t bytes)
 {
-    unsigned char *va = mmap(NULL, (size_t)req->pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (va == MAP_FAILED)
-        return NULL;
-    for (unsigned i = 0; i < req->pages; i++) {
-        uint64_t bus = (uint64_t)req->pfn[i] << 12;
-        int fd = -1;
-        off_t off = 0;
-        if (bus >= BUS_BASE && bus < BUS_BASE + (uint64_t)ARENA_PAGES * 4096) { fd = ramfd; off = (off_t)(bus - BUS_BASE); }
-        else if (bus >= BAR1_BUS && bus < BAR1_BUS + (uint64_t)VRAM) { fd = vramfd; off = (off_t)(bus - BAR1_BUS); }
-        if (fd < 0 || mmap(va + (size_t)i * 4096, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off) == MAP_FAILED) {
-            munmap(va, (size_t)req->pages * 4096);
-            return NULL;
-        }
-    }
-    maps[slot] = (struct mapping){va, req->offset, (uint64_t)req->pages * 4096, 0};
-    return va;
-}
-
-static void *map_req(struct nv30t_map *req, int (*op)(void *))
-{
+    struct linuxdrm_mapping *m = NULL;
     int slot = -1;
     for (int i = 0; i < MAPPINGS; i++)
         if (!maps[i].va) { slot = i; break; }
-    if (slot < 0 || linuxdrm_call(op, req))
+    if (slot < 0 || !bytes || bytes > (uint64_t)NV30T_MAP_PAGES * 4096 || linuxdrm_map(f, offset, bytes, 1, &m, NULL))
         return NULL;
-    return map_frames(req, slot);
+    uint32_t pages = linuxdrm_map_size(m);
+    if (linuxdrm_map_pages(m, 0, pages, map_out)) {
+        linuxdrm_unmap(m);
+        return NULL;
+    }
+    unsigned char *va = mmap(NULL, (size_t)pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (va == MAP_FAILED) {
+        linuxdrm_unmap(m);
+        return NULL;
+    }
+    for (uint32_t i = 0; i < pages; i++) {
+        uint64_t bus = map_out[i].frame;
+        int fd = -1;
+        off_t off = 0;
+        if (map_out[i].ram && bus >= BUS_BASE && bus < BUS_BASE + (uint64_t)ARENA_PAGES * 4096) {
+            fd = ramfd; off = (off_t)(bus - BUS_BASE);
+            ram_frames++;
+        } else if (!map_out[i].ram && bus >= BAR1_BUS && bus < BAR1_BUS + (uint64_t)VRAM) {
+            fd = vramfd; off = (off_t)(bus - BAR1_BUS);
+            vram_frames++;
+            vram_frames_wc += map_out[i].caching == LINUXDRM_CACHING_WC;
+        }
+        if (fd < 0 || mmap(va + (size_t)i * 4096, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off) == MAP_FAILED) {
+            munmap(va, (size_t)pages * 4096);
+            linuxdrm_unmap(m);
+            return NULL;
+        }
+    }
+    maps[slot] = (struct mapping){va, offset, (uint64_t)pages * 4096, 0, f, m};
+    return va;
 }
 
+/* A GEM object's mapping by handle: its mmap offset (GEM_INFO map_handle,
+ * nouveau_gem.c nouveau_gem_info), then MAP. */
 static void *map_bo(struct linuxdrm_file *f, uint32_t handle, uint32_t bytes)
 {
-    static struct nv30t_map req;
-    memset(&req, 0, sizeof(req));
-    req.file = f;
-    req.handle = handle;
-    req.pages = (bytes + 4095) / 4096;
-    return map_req(&req, nv30t_map_op);
+    struct drm_nouveau_gem_info info = { .handle = handle };
+    if (kioctl(f, IOC_GEM_INFO, &info))
+        return NULL;
+    return map_offset(f, info.map_handle, bytes);
 }
 
-/* Round 5: mmap(2) of the DRM file at a GEM mmap offset (libdrm_nouveau's
- * nouveau_bo_map through the personality's MAP request). */
-static void *map_offset(struct linuxdrm_file *f, uint64_t offset, uint64_t bytes)
+static void unmap_slot(int i)
 {
-    static struct nv30t_map req;
-    if (!bytes || bytes > (uint64_t)NV30T_MAP_PAGES * 4096)
-        return NULL;
-    memset(&req, 0, sizeof(req));
-    req.file = f;
-    req.offset = offset;
-    req.pages = (unsigned)((bytes + 4095) / 4096);
-    return map_req(&req, nv30t_mmap_op);
+    munmap(maps[i].va, maps[i].bytes);
+    if (maps[i].m)
+        linuxdrm_unmap(maps[i].m);   /* the vma's close: the object reference of the mapping */
+    maps[i] = (struct mapping){0};
 }
 
 static int unmap_address(void *va, uint64_t bytes)
@@ -442,20 +467,30 @@ static int unmap_address(void *va, uint64_t bytes)
         if (maps[i].va && maps[i].va == va) {
             if ((bytes + 4095) / 4096 * 4096 != maps[i].bytes)
                 return -EINVAL;
-            munmap(maps[i].va, maps[i].bytes);
-            maps[i].va = NULL;
+            unmap_slot(i);
             return 0;
         }
     return -EINVAL;
 }
 
+/* A file's mappings end before its close (linuxdrm_close refuses a file
+ * with live mappings: each vma holds it, as in Linux). */
+static unsigned unmap_file(struct linuxdrm_file *f)
+{
+    unsigned n = 0;
+    for (int i = 0; i < MAPPINGS; i++)
+        if (maps[i].va && maps[i].file == f) {
+            unmap_slot(i);
+            n++;
+        }
+    return n;
+}
+
 static void unmap_all(void)
 {
     for (int i = 0; i < MAPPINGS; i++)
-        if (maps[i].va) {
-            munmap(maps[i].va, maps[i].bytes);
-            maps[i].va = NULL;
-        }
+        if (maps[i].va)
+            unmap_slot(i);
 }
 
 /* ---- VBIOS (round 2) -------------------------------------------------------
@@ -547,6 +582,7 @@ static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_firs
     o.vram_first = heap_first;
     o.vram_bytes = heap_bytes;
     o.ram_budget = 32u << 20;
+    o.client_bars = 1u << 1;   /* round 7: the D2 amendment, as nouveau61_platform.c owner_of */
     return o;
 }
 
@@ -709,7 +745,63 @@ static void client_close(struct client *cl, const struct chip *c)
 {
     struct drm_nouveau_channel_free cf = { cl->chan };
     CHECK(kioctl(cl->f, IOC_CHANNEL_FREE, &cf) == 0, "%s: CHANNEL_FREE", c->name);
+    (void)unmap_file(cl->f);
     CHECK(linuxdrm_close(cl->f) == 0, "%s: close", c->name);
+}
+
+/* Round 7: the D2 amendment (fx-gpuplat round 6 decision 5; the layer's
+ * bar_frame, amendment request 19): a VRAM object mapped by its client
+ * through the layer's MAP is BAR1 of the owner's client window,
+ * write-combined, as upstream nouveau maps it (nouveau_ttm_io_mem_reserve:
+ * BAR1 + the object's VRAM offset, ttm_write_combined). The client's stores
+ * land in the board's VRAM at the object's offset, the GPU's writes reach
+ * the client; `refused`: the owner named no client window, so the same MAP
+ * is refused (the RAM-shadow rule of D2) while a GART object still maps. */
+static void vram_map(struct client *cl, const struct chip *c, int refused)
+{
+    uint32_t h = 0, g = 0;
+    uint64_t off = 0;
+    unsigned frames = vram_frames, wc = vram_frames_wc;
+    CHECK(gem_new(cl, 3 * 4096, NOUVEAU_GEM_DOMAIN_VRAM, &h, &off) == 0, "%s: VRAM object", c->name);
+    uint32_t *p = map_bo(cl->f, h, 3 * 4096);
+    if (refused) {
+        CHECK(!p && vram_frames == frames, "%s: VRAM MAP admitted without a client window", c->name);
+        CHECK(gem_new(cl, 4096, NOUVEAU_GEM_DOMAIN_GART, &g, NULL) == 0, "%s: GART object", c->name);
+        uint32_t *q = map_bo(cl->f, g, 4096);
+        CHECK(q != NULL, "%s: GART MAP refused", c->name);
+        if (q) {
+            q[0] = 0x600df00du;
+            unmap_address(q, 4096);
+        }
+        struct drm_gem_close cg = { .handle = g };
+        CHECK(kioctl(cl->f, DRM_IOCTL_GEM_CLOSE, &cg) == 0, "%s: GEM_CLOSE", c->name);
+    } else {
+        CHECK(p != NULL && vram_frames == frames + 3 && vram_frames_wc == wc + 3,
+              "%s: VRAM MAP: %u BAR1 frames, %u write-combined", c->name, vram_frames - frames, vram_frames_wc - wc);
+        CHECK(off >= HEAP_FIRST && off + 3 * 4096 <= HEAP_FIRST + HEAP_BYTES, "%s: VRAM object at %llx outside the heap",
+              c->name, (unsigned long long)off);
+        for (unsigned i = 0; p && i < 3; i++)
+            CHECK(map_out[i].frame == BAR1_BUS + off + i * 4096u && !map_out[i].ram &&
+                      map_out[i].caching == LINUXDRM_CACHING_WC,
+                  "%s: VRAM frame %u = %llx (want BAR1 + %llx), ram %d caching %d", c->name, i,
+                  (unsigned long long)map_out[i].frame, (unsigned long long)(off + i * 4096u), map_out[i].ram,
+                  map_out[i].caching);
+        if (p) {
+            for (unsigned i = 0; i < 3 * 1024; i += 211)
+                p[i] = 0xd2a00000u + i;
+            for (unsigned i = 0; i < 3 * 1024; i += 211) {
+                uint32_t v;
+                memcpy(&v, vram + off + i * 4u, 4);
+                CHECK(v == 0xd2a00000u + i, "%s: client store %u not in VRAM (%08x)", c->name, i, v);
+            }
+            uint32_t gpu = 0x0b1e55edu;
+            memcpy(vram + off + 4096 + 64, &gpu, 4);       /* as the GPU writes the object */
+            CHECK(p[1024 + 16] == gpu, "%s: VRAM write not seen by the client", c->name);
+            unmap_address(p, 3 * 4096);
+        }
+    }
+    struct drm_gem_close cl0 = { .handle = h };
+    CHECK(kioctl(cl->f, DRM_IOCTL_GEM_CLOSE, &cl0) == 0, "%s: GEM_CLOSE", c->name);
 }
 
 /* The round-3 triangle frame, now from a client buffer object through
@@ -1151,7 +1243,8 @@ static void indexed_triangle(struct client *cl, const struct chip *c)
  * libdrm_nouveau over gpuplat's personality) on a DRM file of the bound
  * module. Its display ioctl reaches this file as the CiukiOS transport does
  * (kioctl: one copy of the argument, the reply bytes back), its MAP/UNMAP
- * requests are mmap(2)/munmap(2) of the file (nv30t_mmap_op). */
+ * requests are the layer's MAP/UNMAP (round 7: map_offset, linuxdrm_map, the D2
+ * amendment for VRAM objects). */
 struct lhost {
     struct linuxdrm_file *f;
     struct gr3d *gr;
@@ -1228,6 +1321,150 @@ static void libdrm_client(const struct chip *c, uint64_t vram_available)
            r.drm_version & 0xff, r.chipset, r.channel, failures == section ? "PASS" : "FAIL");
     free(h.gr);
 }
+
+#ifdef NV30_MESA
+/* ---- round 7: Mesa 21.3.9 nv30 on the real units -----------------------------
+ * Directive (round 7): the unmodified Mesa nv30 driver, the nouveau DRM
+ * winsys and libdrm_nouveau inside the -m32 Gallium module
+ * (test_nv30_port.py --mesa), driven through cm_* by
+ * tests/host/nv30_mesa_client.c, on a DRM file of the bound module. The
+ * display's requests: the Linux DRM ones to the file as the transport sends
+ * them (kioctl); the personality's MAP/UNMAP through the layer's MAP with the
+ * D2 amendment (map_offset); PRESENT as the adapter's CPU present runs it
+ * (gpu-platform-complete.md 14.1, linuxdrm_ciuki_present_view): the
+ * writers' wait (GEM_CPU_PREP), the object's kernel view (linuxdrm_bo_vmap),
+ * every row inside it copied into the host's image. The channel Mesa's
+ * winsys allocates (CHANNEL_ALLOC) drives the board model's 3D engine. */
+#include "nv30_mesa_client.h"
+#include "cg_drm.h"
+struct mhost {
+    struct linuxdrm_file *f;
+    struct gr3d *gr;
+    struct nv40gm_gr3d_ctx gx;
+    int chid;
+    uint32_t image[64 * 64];
+    unsigned presents, width, height, present_errors;
+};
+static int m_ioctl(void *ctx, unsigned request, void *arg, size_t size)
+{
+    struct mhost *h = ctx;
+    if (request == CG_DRM_IOCTL_MAP) {
+        struct cg_drm_map *m = arg;
+        if (size != sizeof(*m) || m->pad || !m->prot)
+            return -EINVAL;
+        void *va = map_offset(h->f, m->offset, m->bytes);
+        if (!va)
+            return -EFAULT;
+        m->address = (uint32_t)(uintptr_t)va;
+        return 0;
+    }
+    if (request == CG_DRM_IOCTL_UNMAP) {
+        const struct cg_drm_unmap *u = arg;
+        return size == sizeof(*u) ? unmap_address((void *)(uintptr_t)u->address, u->bytes) : -EINVAL;
+    }
+    if (request == CG_DRM_IOCTL_PRESENT) {
+        const struct cg_drm_present *q = arg;
+        struct linuxdrm_bo_view view;
+        if (size != sizeof(*q) || q->cpp != 4 || !q->width || !q->height || q->width > 64 || q->height > 64 ||
+            q->pitch < q->width * 4) {
+            h->present_errors++;
+            return -EINVAL;
+        }
+        struct drm_nouveau_gem_cpu_prep prep = { q->handle, 0 };   /* the writers' wait */
+        int e = kioctl(h->f, IOC_GEM_CPU_PREP, &prep);
+        if (!e)
+            e = linuxdrm_bo_vmap(h->f, q->handle, &view);
+        if (e) {
+            h->present_errors++;
+            return e;
+        }
+        if ((uint64_t)q->offset + (uint64_t)(q->height - 1) * q->pitch + q->width * 4u > view.bytes) {
+            linuxdrm_bo_vunmap(h->f, &view);
+            h->present_errors++;
+            return -EINVAL;
+        }
+        for (uint32_t y = 0; y < q->height; y++)
+            memcpy(&h->image[y * 64], (const uint8_t *)view.pixels + q->offset + y * q->pitch, q->width * 4u);
+        linuxdrm_bo_vunmap(h->f, &view);
+        h->presents++;
+        h->width = q->width;
+        h->height = q->height;
+        return 0;
+    }
+    int e = kioctl(h->f, request, arg);
+    if (!e && request == IOC_CHANNEL_ALLOC) {
+        /* the winsys' channel (libdrm abi16.c abi16_chan_nv04): the 3D engine model follows it */
+        h->chid = ((struct drm_nouveau_channel_alloc *)arg)->channel;
+        h->gx = (struct nv40gm_gr3d_ctx){&H.g, h->chid};
+        gr3d_init(h->gr, h->gr->curie, &h->gx, nv40gm_gr3d_dma);
+        H.g.gr3d = h->gr;
+        H.g.gr3d_chid = h->chid;
+    }
+    return e;
+}
+static const uint32_t *m_presented(void *ctx, unsigned *w, unsigned *hh, unsigned *pitch)
+{
+    struct mhost *h = ctx;
+    *w = h->width; *hh = h->height; *pitch = 64;
+    return h->presents ? h->image : NULL;
+}
+
+static void mesa_frame(const struct chip *c)
+{
+    struct mhost h = {0};
+    struct nv30m_host host = {&h, m_ioctl, m_presented};
+    struct nv30m_result r;
+    struct nv61_stats st0, st1;
+    int section = failures;
+    unsigned frames = vram_frames;
+    uint32_t fences = H.g.fences;
+    h.gr = calloc(1, sizeof(*h.gr));
+    h.chid = -1;
+    CHECK(h.gr && linuxdrm_open(DEV, 102, 1, &h.f) == 0, "%s: Mesa file", c->name);
+    if (!h.gr || !h.f) {
+        free(h.gr);
+        return;
+    }
+    h.gr->curie = c->cls3d >= 0x4097;
+    nv61_get_stats(NV, &st0);
+    int ret = nv30m_frame(&host, c->chipset, &r);
+    nv61_get_stats(NV, &st1);
+    char want[8];
+    snprintf(want, sizeof(want), "NV%02X", c->chipset);
+    CHECK(ret == 0, "%s: Mesa client failed at line %d (%s); model %s; gr3d %s", c->name, r.failed_line,
+          r.failed ? r.failed : "", H.g.error, h.gr->error);
+    CHECK(!strcmp(r.renderer, want) && !strcmp(r.vendor, "nouveau") && r.texture_units == 16,
+          "%s: GL_RENDERER %s GL_VENDOR %s GL_MAX_TEXTURE_IMAGE_UNITS %u (upstream 16)", c->name, r.renderer, r.vendor,
+          r.texture_units);
+    CHECK(r.gl_error == 0 && r.swap == 0 && h.presents >= 1 && !h.present_errors && h.width == 64 && h.height == 64,
+          "%s: GL error %x, swap %d, %u presents (%u refused) %ux%u", c->name, r.gl_error, r.swap, h.presents,
+          h.present_errors, h.width, h.height);
+    /* 64x64 = 4096 pixels: the 1152 the triangle covers (the frame of the
+     * module test, tests/host/nv30_port_test.c frame_bad), the rest the clear
+     * colour; the centroid mixes all three vertex colours. */
+    CHECK(r.covered == 1152 && r.clear_pixels == 4096 - 1152, "%s: presented frame: %u covered, %u clear", c->name,
+          r.covered, r.clear_pixels);
+    CHECK(((r.centroid >> 16) & 0xff) > 0x30 && ((r.centroid >> 8) & 0xff) > 0x30 && (r.centroid & 0xff) > 0x30,
+          "%s: centroid colour %08x", c->name, r.centroid);
+    CHECK(h.chid >= 0 && h.gr->triangles >= 1 && !h.gr->error[0] && !H.g.error[0], "%s: model: channel %d, %u "
+          "triangles, gr3d %s, board %s", c->name, h.chid, h.gr->triangles, h.gr->error, H.g.error);
+    CHECK(H.g.fences > fences, "%s: no FENCE_VALUE reached the notifier", c->name);
+    CHECK(st1.verified_pushes > st0.verified_pushes && st1.refused_pushes == st0.refused_pushes,
+          "%s: Mesa's submissions: %u verified, %u refused", c->name, st1.verified_pushes - st0.verified_pushes,
+          st1.refused_pushes - st0.refused_pushes);
+    CHECK(r.maps >= 1 && r.maps == r.unmaps, "%s: Mesa MAP %u UNMAP %u", c->name, r.maps, r.unmaps);
+    CHECK(!unmap_file(h.f) && linuxdrm_close(h.f) == 0, "%s: Mesa file close", c->name);
+    H.g.gr3d = NULL;
+    printf("%s Mesa 21.3.9 nv30 (-m32 Gallium module) on the real units: GL_RENDERER %s, %u texture image units, the "
+           "frame (clear, Gouraud "
+           "triangle, depth test) drawn by the board model through nouveau_gem_ioctl_pushbuf with the verifier "
+           "(%u verified submissions, %u fences), %u MAP/%u UNMAP through the layer's MAP (%u VRAM frames through "
+           "BAR1), cm_swap presented through the object's kernel view: %u pixels covered, centroid %06x %s\n", c->name,
+           r.renderer, r.texture_units, st1.verified_pushes - st0.verified_pushes, H.g.fences - fences, r.maps, r.unmaps,
+           vram_frames - frames, r.covered, r.centroid & 0xffffffu, failures == section ? "PASS" : "FAIL");
+    free(h.gr);
+}
+#endif
 
 static unsigned log_count(const char *needle)
 {
@@ -1510,6 +1747,8 @@ static void test_dos_handoff(const struct chip *c)
 
     CHECK(board_up(c, ROM_PROM) == 0, "model");
     for (int generation = 0; generation < 2; generation++) {
+        /* round 7: the new generation's owner names no client window */
+        o.client_bars = generation ? 0 : 1u << 1;
         ret = nv61_bind(&io, &cfg, &o, &nv);
         CHECK(ret == 0 && nv, "%s: DOS hand-off: bind of generation %d = %d", c->name, generation, ret);
         if (!nv)
@@ -1526,6 +1765,7 @@ static void test_dos_handoff(const struct chip *c)
         CHECK(kioctl(cl.f, IOC_GROBJ_ALLOC, &go) == 0, "%s: GROBJ 3D", c->name);
         CHECK(quick_clear(&cl, c, generation ? 0xff445566u : 0xff112233u) == 0,
               "%s: DOS hand-off: clear in generation %d (%s)", c->name, generation, H.g.error);
+        vram_map(&cl, c, generation);
         if (!generation) {
             /* the owner stop with a client still open: refused, nothing changed */
             CHECK(nv61_unbind(nv) == -EBUSY && nv61_smoke(nv) == 0 && quick_clear(&cl, c, 0xff778899u) == 0,
@@ -1673,6 +1913,12 @@ static void test_chip(const struct chip *c, enum rom_source source)
             printf("%s client: DRM file, GETPARAM, CHANNEL_ALLOC (pushbuf in GART, suffix RET), GROBJ M2MF/3D, foreign "
                    "class refused, NOTIFIEROBJ %s\n", c->name, failures == section ? "PASS" : "FAIL");
             section = failures;
+            vram_map(&cl, c, 0);
+            printf("%s VRAM MAP (D2 amendment): a VRAM object mapped through the layer's MAP is BAR1 of the owner's "
+                   "client window, write-combined; the client's stores land in VRAM at the object's offset, the GPU's "
+                   "writes reach the client (so far %u layer pages and %u BAR1 frames mapped) %s\n", c->name,
+                   ram_frames, vram_frames, failures == section ? "PASS" : "FAIL");
+            section = failures;
             triangle(&cl, c);
             indexed_triangle(&cl, c);
             hostile(&cl, c);
@@ -1682,6 +1928,9 @@ static void test_chip(const struct chip *c, enum rom_source source)
             client_close(&cl, c);
         }
         libdrm_client(c, info.vram_available);
+#ifdef NV30_MESA
+        mesa_frame(c);
+#endif
         unmap_all();
     }
 

@@ -130,8 +130,15 @@ static int inside(struct ctx *c, uint32_t handle, uint64_t offset, uint64_t byte
         *domain = d->domain;
     if (address)
         *address = d->start + offset;
+    /* Round 7: the DMA object's limit bounds every access through it, a
+     * whole object's too (word 1 of the ctxdma is its limit, nvkm
+     * engine/dma/usernv04.c:48 and :66 nv04_dmaobj_bind; an access past it
+     * faults instead of fetching), so a
+     * buffer of the submission beyond it is not reached through it. */
+    if (offset + bytes - 1 > d->limit - d->start)
+        return refuse(c, VFY_EACCES, rule);
     if (!d->whole)
-        return offset + bytes - 1 <= d->limit - d->start ? 0 : refuse(c, VFY_EACCES, rule);
+        return 0;
     uint64_t a = d->start + offset;
     for (uint32_t i = 0; i < c->nbuf; i++) {
         const struct nv61_vfy_buffer *b = &c->buf[i];
@@ -139,26 +146,6 @@ static int inside(struct ctx *c, uint32_t handle, uint64_t offset, uint64_t byte
             return 0;
     }
     return refuse(c, VFY_EACCES, rule);
-}
-
-/* inside() without the refusal: 1 when [offset, offset + bytes) of the DMA
- * object lies in one buffer of the submission (or in a notifier). */
-static int fits(struct ctx *c, uint32_t handle, uint64_t offset, uint64_t bytes)
-{
-    const struct nv61_vfy_dma *d = dma_of(c->v, handle);
-    if (!d || offset > (1ull << 40) || bytes > (1ull << 40))
-        return 0;
-    if (!bytes)
-        bytes = 1;
-    if (!d->whole)
-        return offset + bytes - 1 <= d->limit - d->start;
-    uint64_t a = d->start + offset;
-    for (uint32_t i = 0; i < c->nbuf; i++) {
-        const struct nv61_vfy_buffer *b = &c->buf[i];
-        if (b->domain == d->domain && a >= b->offset && a + bytes <= b->offset + b->size)
-            return 1;
-    }
-    return 0;
 }
 
 static int read_gpu(struct ctx *c, uint32_t domain, uint64_t address, void *out, uint32_t bytes)
@@ -378,16 +365,27 @@ static int texture(struct ctx *c, int curie, uint32_t unit)
         if (dims == 3)
             d = 1u << lw;
         /* NV30_3D_TEX_FORMAT_MIPMAP (0x00080000, nv30-40_3d.xml.h:1713; bit 3
-         * is NO_BORDER, which upstream always sets, nv30_texture.c:236): the
-         * full chain of the log2 base sizes. */
+         * is NO_BORDER, which upstream always sets, nv30_texture.c:236): a
+         * chain of the log2 base sizes, of which the sampler reads the levels
+         * up to TEX_ENABLE's MIPMAP_MAX_LOD (round 7, owner correction:
+         * trust the hardware). rnndb documents MAX_LOD as the integer field
+         * of bits 14-17 on RANKINE (nv30-40_3d.xml.h:1798-1799; envytools
+         * rnndb/graph/nv30-40_3d.xml TEX_ENABLE, 058c4f7092a2); upstream
+         * writes the clamped LOD in 1/256 steps at bit 6 (nv30_fragtex.c:123,
+         * nv30_texture.c:178), so bits 6-13 are its fraction, and a
+         * fractional maximum lets a trilinear fetch blend in the next level:
+         * one more level then. GL's LOD clamp (minification never selects a
+         * level above MAX_LOD) gives the bound; capped by the full chain. */
         if (f & 0x00080000u) {
-            uint32_t m = lu > lv ? lu : lv;
-            levels = (dims == 3 && lw > m ? lw : m) + 1;
+            uint32_t m = lu > lv ? lu : lv, en = R(base + 0xc);
+            uint32_t full = (dims == 3 && lw > m ? lw : m) + 1;
+            uint32_t reach = ((en >> 14) & 0xf) + 1 + ((en & 0x3fc0u) ? 1 : 0);
+            levels = reach < full ? reach : full;
         }
     }
     if (!w || !h || !d || !levels || levels > 13 || w > 4096 || h > 4096 || d > 512)
         return refuse(c, VFY_EACCES, "texture size not admitted");
-    uint64_t size = 0, size0 = 0;
+    uint64_t size = 0;
     for (uint32_t l = 0; l < levels; l++) {
         uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1, ld = d >> l ? d >> l : 1;
         uint64_t nbx = cpp & 0x100 ? (lw + 3) / 4 : lw, nby = cpp & 0x100 ? (lh + 3) / 4 : lh;
@@ -395,25 +393,21 @@ static int texture(struct ctx *c, int curie, uint32_t unit)
         if (pitch && nbx * (cpp & 0xff) > pitch)
             return refuse(c, VFY_EACCES, "linear texture wider than its pitch");
         size += lp * nby * ld;
-        if (!l)
-            size0 = size;
     }
-    if (cube) {
+    if (cube)
         size = (pitch ? size : (size + 127) & ~127ull) * 6;
-        size0 = (pitch ? size0 : (size0 + 127) & ~127ull) * 6;
-    }
-    /* Lead decision 8 (round 4): a RANKINE mip chain shorter than the full
-     * chain of its log2 sizes stays refused, with its own record, until a
-     * board shows whether the MAX_LOD clamp bounds the fetch. */
-    if (!curie && levels > 1 && !fits(c, dma, R(base), size) && fits(c, dma, R(base), size0))
-        return refuse(c, VFY_EACCES, "partial RANKINE mip chain (refused until a board shows the MAX_LOD fetch limit)");
+    /* round 7: a partial RANKINE chain is bounded by MAX_LOD above, not refused */
     return inside(c, dma, R(base), size, "texture outside its buffer", 0, 0);
 }
 
 static int textures(struct ctx *c)
 {
     int curie = c->s->subc_class[c->subc] >= 0x4097;
-    for (uint32_t u = 0; u < 8; u++) {   /* NV30_3D_TEX_*__LEN (nv30-40_3d.xml.h:1637-1781) */
+    /* Round 7 (owner correction: trust the hardware): the units the family
+     * reports, upstream's 16 fragment samplers (nv30_screen.c:399-401), at
+     * the rnndb stride 0x20 from 0x1a00 (TEX_SIZE1 at 0x1840 + 4*unit on
+     * CURIE); gen_methods.py indexed_driver_methods admits their methods. */
+    for (uint32_t u = 0; u < NV61_VFY_TEX_UNITS; u++) {
         uint32_t en = R(0x1a0c + 0x20 * u);
         if (en & (curie ? 0x80000000u : 0x40000000u)) {
             int e = texture(c, curie, u);
@@ -448,15 +442,22 @@ static int vertices(struct ctx *c, int64_t lo, int64_t hi)
         uint32_t comp = vtx_comp(fmt & 0xf), vb = R(0x1680 + 4 * i);
         if (!comp)
             return refuse(c, VFY_EACCES, "vertex format not admitted");
-        /* NV30_3D_VTXBUF_OFFSET__MASK is 0x0fffffff (nv30-40_3d.xml.h:1456);
-         * bits 28-30 are undefined, so whether the hardware adds them to the
-         * address is unknown: refused rather than masked. */
-        if (vb & 0x70000000u)
-            return refuse(c, VFY_EACCES, "VTXBUF bits 28-30 outside the rnndb OFFSET mask (a vertex buffer at or above 256 MiB)");
+        /* VTXBUF (nv30-40_3d.xml.h:1454-1457; envytools rnndb
+         * graph/nv30-40_3d.xml 058c4f7092a2): DMA1 is bit 31 (the
+         * DMA_VTXBUF1 object, else DMA_VTXBUF0); OFFSET is documented as bits
+         * 0-27, bits 28-30 are undocumented. Round 7 (owner correction:
+         * trust the hardware; replaces the round-4 refusal): upstream
+         * relocates the buffer's whole offset into the word with DMA1 OR'd
+         * in (nv30_vbo.c:158-161 PUSH_RESRC ... NOUVEAU_BO_LOW, 0,
+         * NV30_3D_VTXBUF_DMA1; nv30_draw.c:130-134), so a buffer at or above
+         * 256 MiB of its DMA object (a 512 MiB GeForce 7 board's VRAM, the
+         * NV41/NV44 512 MiB GART) sets them; they are read as the address
+         * the driver wrote (bits 0-30), and the whole fetch must lie inside
+         * one buffer of the submission there. */
         uint64_t elem = (fmt & 0xf) == 0 ? 4 : (uint64_t)size * comp;
         uint64_t first = (uint64_t)lo * stride, bytes = (uint64_t)(hi - lo) * stride + elem;
         uint32_t dma = vb & 0x80000000u ? R(0x01a0) : R(0x019c);
-        int e = inside(c, dma, (vb & 0x0fffffff) + first, bytes, "vertex array outside its buffer", 0, 0);
+        int e = inside(c, dma, (vb & 0x7fffffffu) + first, bytes, "vertex array outside its buffer", 0, 0);
         if (e)
             return e;
     }
@@ -918,17 +919,9 @@ static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
     int g = group_of(c->v, cls);
     const uint32_t *t = table_of(g);
     if (!t || mthd >= 0x2000 || !((t[mthd / 128] >> ((mthd / 4) % 32)) & 1)) {
-        /* Round 4 (lead decision 4): Mesa's nv30 driver indexes the
-         * texture methods by unit (nv30_fragtex.c), but no upstream
-         * definition covers units 8-15 (TEX blocks 0x1b00-0x1bff,
-         * TEX_FILTER_OPTIMIZATION 0x0b20-0x0b3c, CURIE TEX_SIZE1
-         * 0x1860-0x187c): the rnndb arrays stop at 8, in Mesa's header and in
-         * envytools rnndb/graph/nv30-40_3d.xml at 058c4f7092a2 (2015-06-29).
-         * The family reports 8 fragment samplers, so upstream never gets
-         * here; the refusal names the reason for a client that does. */
-        if ((g == G_RANKINE || g == G_CURIE) && ((mthd >= 0x1b00 && mthd < 0x1c00) || (mthd >= 0x0b20 && mthd < 0x0b40) ||
-                                                 (g == G_CURIE && mthd >= 0x1860 && mthd < 0x1880)))
-            return refuse(c, VFY_EACCES, "texture units 8-15 have no upstream method definition (rnndb TEX arrays stop at 8)");
+        /* Round 7: units 8-15 are admitted at the rnndb stride
+         * (gen_methods.py indexed_driver_methods; round-4 decision 4, which
+         * refused them, is replaced by the owner's correction). */
         return refuse(c, VFY_EACCES, "method not defined for the bound class (methods.h)");
     }
     switch (g) {

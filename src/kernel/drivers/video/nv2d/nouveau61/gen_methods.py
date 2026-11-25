@@ -128,23 +128,60 @@ def raw_driver_methods():
     return found
 
 
+def fragment_samplers():
+    """The fragment sampler count upstream reports for every nv30/nv40 3D
+    class (nv30_screen.c:399-401, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS and
+    MAX_SAMPLER_VIEWS of PIPE_SHADER_FRAGMENT): the largest of the counts the
+    screen returns (the vertex stage returns 0, nv30_screen.c:344-346)."""
+    text = (NOUVEAU / "nv30/nv30_screen.c").read_text()
+    counts = [int(n) for n in re.findall(
+        r"case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:\s*case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:\s*return (\d+);", text)]
+    if not counts:
+        raise SystemExit("nv30_screen.c: no fragment sampler count")
+    return max(counts)
+
+
 def indexed_driver_methods(methods, values):
-    """Round 4 (lead decision 4): arrays the driver indexes by texture unit
-    beyond their own __LEN. nv30_fragtex.c:139-140 writes
-    TEX_FILTER_OPTIMIZATION(unit) for every enabled unit, and units reach
-    the TEX block's NV30_3D_TEX_OFFSET__LEN (8; the family reports 8
-    fragment samplers, sdk/gallium/nouveau/nv30_family.c), while the rnndb
-    gives TEX_FILTER_OPTIMIZATION a __LEN of 4 (nv30-40_3d.xml.h:1277-1279;
-    envytools rnndb/graph/nv30-40_3d.xml at 058c4f7092a2, 2015-06-29, the
-    latest revision of that file, defines the same 4). Units 8-15 stay
-    refused: no upstream definition (the rnndb TEX arrays stop at 8)."""
+    """Texture-unit methods the driver writes beyond the rnndb array
+    lengths: ({offsets for both 3D groups}, {CURIE-only offsets}).
+
+    Round 7 (owner correction, directive addendum 2026-11-25 14:31: trust the
+    hardware; replaces round-4 lead decision 4): the family reports
+    upstream's sampler count, fragment_samplers() = 16 on every nv30/nv40
+    class, and nv30_fragtex.c validates each dirty unit with
+    NV30_3D(TEX_OFFSET(unit)) and the 7 registers after it (one 8-method
+    burst, :126-137), NV30_3D(TEX_FILTER_OPTIMIZATION(unit)) (:139-140),
+    NV30_3D(TEX_ENABLE(unit)) for a disabled unit (:142-143) and, on CURIE,
+    NV40_3D(TEX_SIZE1(unit)) (:90-91). The rnndb arrays (Mesa's
+    nv30-40_3d.xml.h; envytools rnndb/graph/nv30-40_3d.xml at its latest
+    revision, 058c4f7092a2 of 2015-06-29) give the per-unit addressing:
+    TEX_OFFSET..TEX_BORDER_COLOR at 0x1a00 + 0x20*unit, TEX_SIZE1 at 0x1840 +
+    4*unit, TEX_FILTER_OPTIMIZATION at 0xb00 + 4*unit; their lengths stop at
+    8, 8 and 4 units, and the address ranges units 8-15 occupy under those
+    strides (0x1b00-0x1bff, 0x1860-0x187f, 0xb10-0xb3f) hold no other register
+    in either file (the next ones are VTX_ATTR_4F at 0x1c00, VTX_ATTR_2F at
+    0x1880 and UNK0B40 at 0xb40, exactly where a 16th unit ends). Units up to
+    the reported count are admitted at those offsets; what the GPU then
+    reads is bounded per enabled unit by verify.c textures()."""
     text = (NOUVEAU / "nv30/nv30_fragtex.c").read_text()
-    if "NV30_3D(TEX_FILTER_OPTIMIZATION(unit))" not in text:
-        return set()
-    offsets = methods["NV30_3D_TEX_FILTER_OPTIMIZATION"]          # the header's array, expanded to __LEN
-    base, stride = offsets[0], offsets[1] - offsets[0]
-    return {(base + stride * u, "nv30_fragtex.c") for u in range(values["NV30_3D_TEX_FILTER_OPTIMIZATION__LEN"],
-                                                                  values["NV30_3D_TEX_OFFSET__LEN"])}
+    needed = ("BEGIN_NV04(push, NV30_3D(TEX_OFFSET(unit)), 8);", "NV30_3D(TEX_FILTER_OPTIMIZATION(unit))",
+              "NV30_3D(TEX_ENABLE(unit))", "NV40_3D(TEX_SIZE1(unit))")
+    missing = [n for n in needed if n not in text]
+    if missing:
+        raise SystemExit(f"nv30_fragtex.c: no {missing}")
+    units = fragment_samplers()
+
+    def unit_offsets(name, count):
+        offs = methods[name]                         # the header's array, expanded to __LEN
+        base, stride = offs[0], offs[1] - offs[0]
+        return {(base + stride * u, "nv30_fragtex.c") for u in range(count)}
+
+    both = set()
+    for name in ("NV30_3D_TEX_OFFSET", "NV30_3D_TEX_FORMAT", "NV30_3D_TEX_WRAP", "NV30_3D_TEX_ENABLE",
+                 "NV30_3D_TEX_SWIZZLE", "NV30_3D_TEX_FILTER", "NV30_3D_TEX_NPOT_SIZE", "NV30_3D_TEX_BORDER_COLOR",
+                 "NV30_3D_TEX_FILTER_OPTIMIZATION"):
+        both |= unit_offsets(name, units)
+    return both, unit_offsets("NV40_3D_TEX_SIZE1", units)
 
 
 def build():
@@ -153,7 +190,8 @@ def build():
     for methods, _ in parsed.values():
         every.update(methods)
     objvalues = parsed["object"][1]
-    raw = raw_driver_methods() | indexed_driver_methods(parsed["3d"][0], parsed["3d"][1])
+    units_both, units_curie = indexed_driver_methods(parsed["3d"][0], parsed["3d"][1])
+    raw = raw_driver_methods() | units_both
     out, summary = [], []
     for cname, classes, prefixes, is3d in GROUPS:
         for oname, oclass in classes:
@@ -173,7 +211,7 @@ def build():
                 bits[off // 128] |= 1 << ((off // 4) % 32)
         rawn = 0
         if is3d:
-            for off, _ in sorted(raw):
+            for off, _ in sorted(raw | (units_curie if cname == "NV61_VFY_CURIE" else set())):
                 if 0x100 <= off < LIMIT and not off % 4:
                     bits[off // 128] |= 1 << ((off // 4) % 32)
                     rawn += 1

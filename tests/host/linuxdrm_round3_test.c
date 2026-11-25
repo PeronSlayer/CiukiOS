@@ -345,7 +345,13 @@ static int u_write(void *ctx, uint32_t a, const void *src, uint32_t n)
     memcpy(umem + (a - UBASE), src, n);
     return 0;
 }
-static const struct linuxdrm_user user = { NULL, u_read, u_write };
+/* struct linuxdrm_user carries 64-bit addresses (N-S1); this harness's
+ * memory lies below 4 GiB. */
+static int u_read64(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
+{ return a > UINT32_MAX ? -14 : u_read(ctx, dst, (uint32_t)a, n); }
+static int u_write64(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
+{ return a > UINT32_MAX ? -14 : u_write(ctx, (uint32_t)a, src, n); }
+static const struct linuxdrm_user user = { NULL, u_read64, u_write64 };
 static uint32_t ualloc(uint32_t n)
 {
     uint32_t a = ubrk;
@@ -426,6 +432,9 @@ static void ttm_tests(void)
     printf("limits: object beyond the 16 MiB page budget -> %d; dma_set_mask 20-bit -EIO; 24-bit coherent "
            "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs PASS\n",
            rep.budget_refusal, rep.coherent_bus);
+    RUN(ciuki_r3_ttm_kernel_bo, NULL);
+    printf("kernel-owned command memory (round 5, amendment 8): a ttm_bo_type_kernel object has no mmap offset "
+           "(no client MAP can name it), kmapped in TT, VRAM and SYSTEM with its contents kept PASS\n");
     unbind();
     s = stats();
     CHECK(s.pages_live == 0 && s.runs_live == 0 && s.vmaps_live == 0 && s.ioremaps_live == 0 && !vmaps_live);
@@ -463,19 +472,20 @@ static void agp_tests(void)
     RUN(ciuki_r3_agp, &rep);
     CHECK(rep.direct_ok && rep.unbinds >= 1);
     /* The bound pages were in the GATT (checked against the bus addresses
-     * the test kept), the rebind after a move out of TT did not enter
-     * them again (upstream ttm_agp_backend.c, recorded). */
-    CHECK(rep.rebind_gatt == 0 && rep.rebind_bound == 1);
+     * the test kept); round 5 (N8, patch 0001): the move back into TT
+     * entered every page again at the new place, twice, and the object
+     * destroyed while bound left no agp_memory (checked below). */
+    CHECK(rep.rebind_gatt != 0 && rep.rebind_bound == 1 && rep.rebind_pages_ok && rep.rebind_twice_ok);
     CHECK(agp_flushes == 1);                       /* flush_agp_cache() from the module */
     for (unsigned i = 0; i < GATT_ENTRIES; i++) CHECK(!gatt[i]);     /* unbound: cleared */
     unbind();
     CHECK(!agp_acquired && agp_current == 0 && stats().allocations_live == live0 && !stats().pages_live);
     for (unsigned h = 0; h < 64; h++) CHECK(!agp_mem[h].used);
-    printf("AGP (ttm_agp_backend.c unchanged over the layer's agp_*): find/acquire/copy_info/enable, a TT object "
-           "bound at GATT page %u with its %u page bus addresses, unbound on leaving TT, freed; user types only, "
-           "bridge limit, double bind -EINVAL, free unbinds; bridge released at unbind; upstream behaviour recorded: "
-           "after TT -> SYSTEM -> TT ttm_agp_bind returns 0 without entering the pages again PASS\n",
-           rep.bound_start, rep.bound_pages);
+    printf("AGP (ttm_agp_backend.c with the listed patch 0001 over the layer's agp_*): find/acquire/copy_info/enable, "
+           "a TT object bound at GATT page %u with its %u page bus addresses, unbound on leaving TT, bound again at "
+           "page %u after TT -> SYSTEM -> TT (twice, contents kept, N8), destroyed while bound without a leaked "
+           "agp_memory; user types only, bridge limit, double bind -EINVAL, free unbinds; bridge released at unbind "
+           "PASS\n", rep.bound_start, rep.bound_pages, rep.rebind_start);
 }
 
 /* ---- IRQ, vblank, firmware -------------------------------------------------------- */
@@ -660,13 +670,69 @@ static void irq_tests(void)
            "for it (-EBUSY) PASS\n");
 }
 
+/* Round 5: the verifier sync service (linuxdrm_vsync, doc 14.2) in polled
+ * mode: the prefix's fence completes through the hardware model at the
+ * layer's wait steps, then the engines are polled idle. */
+static void vsync_emit(void *ctx, unsigned seq) { (void)ctx; fence_emitted = seq; }
+static void vsync_tests(void)
+{
+    struct linuxdrm_owner o = irq_owner(0);
+    CHECK(!linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev));
+    struct linuxdrm_stats s0 = stats();
+    struct r3_vsync_report r = { .emit = vsync_emit, .mode = R3_VSYNC_FENCE };
+    RUN(ciuki_r3_vsync, &r);
+    if (r.result || r.queued != 1 || !r.completed || r.idle_polls != 3)
+        fprintf(stderr, "vsync: result %d queued %u seq %u completed %u polls %u done %u\n", r.result, r.queued, r.seq,
+                r.completed, r.idle_polls, ciuki_r3_hw.fence_done);
+    CHECK(!r.result && r.queued == 1 && r.completed && r.idle_polls == 3);
+    r = (struct r3_vsync_report){ .emit = vsync_emit, .mode = R3_VSYNC_NOTHING };
+    RUN(ciuki_r3_vsync, &r);
+    CHECK(!r.result && r.queued == 1 && !r.seq && r.idle_polls == 3);
+    r = (struct r3_vsync_report){ .emit = vsync_emit, .mode = R3_VSYNC_ERROR };
+    RUN(ciuki_r3_vsync, &r);
+    CHECK(r.result == -ENOSPC && !r.idle_polls);
+    r = (struct r3_vsync_report){ .emit = vsync_emit, .mode = R3_VSYNC_IDLE_ERR };
+    RUN(ciuki_r3_vsync, &r);
+    CHECK(r.result == -EIO && r.idle_polls == 1 && !linuxdrm_quarantined(dev));
+    /* Outside an operation (the host thread, no entry frame): refused. */
+    const struct linuxdrm_vsync v = { NULL, NULL, NULL };
+    CHECK(linuxdrm_vsync(&v, 0, 0, 100) == -EINVAL);
+    struct linuxdrm_stats s = stats();
+    CHECK(s.syncs == s0.syncs + 2 && s.sync_refused == s0.sync_refused + 1 + 4 * 4 && s.sync_wait_ns > s0.sync_wait_ns);
+    CHECK(!linuxdrm_quarantined(dev) && s.hangs == s0.hangs);
+    unbind();
+    printf("verifier sync (linuxdrm_vsync): the prefix's fence completed by the hardware at wait steps, engines "
+           "polled idle (3 polls); nothing queued; queue_prefix and engines_idle errors returned; NULL record, no "
+           "queue_prefix, zero/unbounded timeout and a call outside an operation refused; counted PASS\n");
+}
+
+/* The hung cases (separate processes: the device stays quarantined). */
+static void vsync_hang(int busy)
+{
+    struct linuxdrm_owner o = irq_owner(0);
+    CHECK(!linuxdrm_bind(&ciuki_r3_irq_module, &o, &dev));
+    struct r3_vsync_report r = { .emit = vsync_emit, .mode = busy ? R3_VSYNC_BUSY : R3_VSYNC_STUCK, .result = 1 };
+    CHECK(linuxdrm_call(ciuki_r3_vsync, &r) == -ETIMEDOUT);
+    struct linuxdrm_stats s = stats();
+    CHECK(r.result == 1 && r.queued == 1 && s.hangs == 1 && linuxdrm_quarantined(dev) && !s.syncs);
+    CHECK(busy ? r.idle_polls > 3 : !r.idle_polls);
+    /* Later syncs on the quarantined device: -EIO without queueing. */
+    r = (struct r3_vsync_report){ .emit = vsync_emit, .mode = R3_VSYNC_FENCE };
+    CHECK(linuxdrm_call(ciuki_r3_vsync, &r) == -EIO || r.result == -EIO);
+    printf("verifier sync %s: hung wait after the bound, device quarantined, the operation unwound with "
+           "-ETIMEDOUT, later syncs -EIO PASS\n", busy ? "(engines never idle)" : "(prefix never completes)");
+}
+
 static void refusals(void)
 {
     struct linuxdrm_owner o = irq_owner(0);
     struct linuxdrm_module m = ciuki_r3_irq_module;
-    m.services |= LINUXDRM_SVC_KMS;
-    CHECK(linuxdrm_bind(&m, &o, &dev) == -EOPNOTSUPP && strstr(last_log, "services 0x40 not provided"));
-    printf("bind refusal: KMS objects (decision D3, not in the layer yet) PASS\n");
+    /* Round 4: the KMS object core is provided; a module that asks to be
+     * the mode provider must declare the service (doc 13.2). */
+    m.services &= ~LINUXDRM_SVC_KMS;
+    m.kms = LINUXDRM_KMS_PROVIDER;
+    CHECK(linuxdrm_bind(&m, &o, &dev) == -EINVAL && strstr(last_log, "mode provider without LINUXDRM_SVC_KMS"));
+    printf("bind refusal: a D3 mode provider without LINUXDRM_SVC_KMS (round 4) PASS\n");
 }
 
 static void irq_bug(void)
@@ -714,10 +780,13 @@ int main(int argc, char **argv)
         ttm_tests();
         agp_tests();
         irq_tests();
+        vsync_tests();
         struct linuxdrm_stats s = stats();
         CHECK(s.warns == 0 && s.bugs == 0 && s.hangs == 0);    /* no upstream WARN on any path above */
     } else if (!strcmp(mode, "irqbug")) {
         irq_bug();
+    } else if (!strcmp(mode, "vsyncstuck") || !strcmp(mode, "vsyncbusy")) {
+        vsync_hang(!strcmp(mode, "vsyncbusy"));
     } else {
         fprintf(stderr, "unknown mode %s\n", mode);
         return 2;

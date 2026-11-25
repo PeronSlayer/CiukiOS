@@ -69,6 +69,14 @@ void agp_backend_release(struct agp_bridge_data *b)
     bridge.acquired = 0;
 }
 
+/* drivers/char/agp/backend.c agp_copy_info: info->device is the bridge's
+ * PCI function (bridge->dev); radeon_agp_head_info reads its vendor and
+ * device for the host-bridge quirk table (radeon_agp.c 210-211, 275-284).
+ * Round 5 (fx-r300 D17): the function the platform's seam reports, with no
+ * subsystem ids (a quirk keyed by a subsystem does not match: the upstream
+ * default mode applies). */
+static struct pci_dev host_bridge;
+
 int agp_copy_info(struct agp_bridge_data *b, struct agp_kern_info *info)
 {
     const struct linuxdrm_agp *a = seam();
@@ -85,6 +93,12 @@ int agp_copy_info(struct agp_bridge_data *b, struct agp_kern_info *info)
     info->current_memory = (int)i.current_memory_pages;
     info->cant_use_aperture = i.cant_use_aperture != 0;
     info->page_mask = ~0UL;
+    memset(&host_bridge, 0, sizeof(host_bridge));
+    host_bridge.vendor = i.vendor;
+    host_bridge.device = i.device;
+    host_bridge.class = PCI_CLASS_BRIDGE_HOST << 8;
+    host_bridge.hdr_type = 0;
+    info->device = &host_bridge;
     bridge.max_pages = i.max_memory_pages;
     bridge.current_pages = i.current_memory_pages;
     return 0;

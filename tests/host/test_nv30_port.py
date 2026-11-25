@@ -16,8 +16,8 @@
    tests/host/nv30_port_test.c on the NV40 and NV34 chips of
    tests/host/nv40_gpu_model.h (bring-up through nvif, DMA channel, objects,
    submission, ring wrap, teardown) plus the refusal of foreign boards.
-   Round 2: the VBIOS, devinit, clock, GPIO, I2C (with drivers/i2c/algos/
-   i2c-algo-bit.c), thermal, voltage, AGP, MPEG and PM units are compiled;
+   Round 2: the VBIOS, devinit, clock, GPIO, I2C (round 7: on the layer's
+   I2C core and i2c-algo-bit.c), thermal, voltage, AGP, MPEG and PM units are compiled;
    the models show a VBIOS image through PROM, the owner's PCI ROM copy or
    the platform shadow and a POSTed VGA CRTC.
 4. Round 3: methods.h is the output of gen_methods.py (upstream rnndb
@@ -26,7 +26,12 @@
    with the kernel flags and every nv61_* it calls is exported by the
    combined object; the nvkm test now also renders a triangle through the
    channel nvkm created (tests/host/nv30_gr3d_model.h behind the model's
-   PGRAPH)."""
+   PGRAPH).
+5. Round 7 (--mesa): the unmodified Mesa 21.3.9 nv30 driver in a -m32 build of
+   the Gallium module (softpipe + nv30) drives GL on the real units of every
+   chip (tests/host/nv30_mesa_client.c), MAP/UNMAP through the layer's MAP with
+   the D2 amendment (VRAM through BAR1, write-combined), PRESENT through the
+   object's kernel view."""
 from pathlib import Path
 import hashlib
 import importlib.util
@@ -79,8 +84,8 @@ KERNEL_UNDEFINED = ALLOWED_UNDEFINED | {'__udivdi3', '__umoddi3', '__divdi3', '_
 
 
 def kernel_object():
-    """Round 4: the 229 units of the whole module (nvkm, nvif, the nouveau
-    DRM units, i2c-algo-bit, the glue) with the kernel's flags, linked
+    """Round 4: the units of the whole module (nvkm, nvif, the nouveau DRM
+    units, the glue; round 7: i2c-algo-bit is the layer's) with the kernel's flags, linked
     against the shared layer's combined object (combine_module): the module
     defines no layer name, its references to the layer take the linuxdrm__
     namespace, it exports only nv61_*, and what stays undefined is the
@@ -126,6 +131,23 @@ def kernel_object():
     calls = [n for n in wanted if n.startswith('nv61_')]
     assert calls and set(calls) <= set(exported), sorted(set(calls) - set(exported))
     print(f'nv2d/nouveau61_platform.c: kernel flags, calls {len(calls)} nv61_* entry points, all exported PASS', flush=True)
+    # Round 7: the kernel build's own stage (scripts/build_kernel.py
+    # stage_nouveau61, the object NOUVEAU61_LINK links) against the same layer
+    # library: every import is the layer's (namespaced or seam), the kernel
+    # libc or a listed kernel name; exports only nv61_*/nv2d_nv61_*; no large
+    # static beyond the listed ones; no FPU/SIMD instruction.
+    bk = load('bk_stage', ROOT / 'scripts/build_kernel.py')
+    st = bk.stage_nouveau61(out / 'stage', library=(lib, symbols), jobs=int(os.environ.get('NV30_JOBS', '4')))
+    assert st['exported'] and not st['unexpected_large'], (st['exported'][:8], st['unexpected_large'])
+    seam = set(combine.defined_globals(lib))      # the layer library's own (non-namespaced) names
+    kernel_names = sorted(n for n in st['undefined'] if not n.startswith('linuxdrm__') and n not in seam and
+                          n not in bk.KERNEL_LIBC)
+    assert set(kernel_names) == bk.NOUVEAU61_OWNER_KERNEL_IMPORTS, \
+        sorted(set(kernel_names) ^ bk.NOUVEAU61_OWNER_KERNEL_IMPORTS)
+    print(f'scripts/build_kernel.py stage_nouveau61: {len(st["objects"])} units + nv2d platform glue staged against '
+          f'the layer library, exports {st["exported"]}, imports {len(kernel_names)} listed kernel names, '
+          f'text/data/bss {st["sizes"]}, large statics {st["large"]}, no FPU/SIMD; NOUVEAU61_LINK={bk.NOUVEAU61_LINK} '
+          f'PASS', flush=True)
 
 
 def upstream_san(source):
@@ -203,7 +225,7 @@ def host_build(san, out):
         subprocess.run(['clang', *common, *lib_flags, '-fno-sanitize=function,shift,pointer-overflow',
                         '-fno-sanitize=nonnull-attribute', *spec['defines'],
                         '-include', str(ROOT / 'sdk/gallium/drm_platform.h'), *lib_inc, '-c',
-                        str(gallium.LIBDRM / src), '-o', str(obj)], check=True)
+                        str(gallium.LIBDRM_NV / src), '-o', str(obj)], check=True)
         user.append(obj)
     personality_inc = ['-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'),
                        '-I', str(ROOT / 'third_party/libdrm-headers')]
@@ -213,7 +235,7 @@ def host_build(san, out):
     user.append(obj)
     obj = out / 'nv30_libdrm_client.o'
     subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
-                    *personality_inc, '-I', str(gallium.LIBDRM / 'nouveau'), '-I', str(gallium.LIBDRM / 'include/drm'),
+                    *personality_inc, '-I', str(gallium.LIBDRM_NV / 'nouveau'), '-I', str(gallium.LIBDRM_NV / 'include/drm'),
                     '-I', str(ROOT / 'tests/host'), '-c', str(ROOT / 'tests/host/nv30_libdrm_client.c'),
                     '-o', str(obj)], check=True)
     user.append(obj)
@@ -230,6 +252,98 @@ def host_build(san, out):
     link = dict(recipe=recipe, combine=combine, common=common, linux_side=linux_side, linker=linker, units=units,
                 objs=objs, lib=lib, symbols=symbols, test=test, user=user)
     return binary, link
+
+
+# Round 7 (directive: Mesa nv30 on the real nouveau units): the Gallium
+# module -m32 in the module test's process. The layer's transport names
+# user memory by 32-bit address (fx-gpuplat 7.6), so the 64-bit host module
+# of test_gallium_nv30.py cannot reach the real units; this is the same
+# manifest, the same sanitizer tier and the same glue, compiled -m32 with
+# what meson would answer for a 32-bit x86 host instead of the oracle's
+# x86-64 values (no x86-64 assembly, no SSE4.1 streaming loads, no
+# __int128), and only softpipe and the nv30 family (CG_MODULE_FAMILY_NV30,
+# the D1 module shape of profiles.py): the r300 and svga families stay out.
+HOST64_ONLY = {'-DUSE_X86_64_ASM', '-DUSE_SSE41', '-DHAVE_UINT128'}
+MESA32_OMITTED = {'libmesa_sse41', 'libr300', 'libradeonwinsys', 'libsvga', 'libsvgadrm', 'libdrm_radeon'}
+MESA32_GLUE_OMITTED = {'r300.c', 'svga.c', 'svga_transfer.c'}
+
+
+def gallium32(out):
+    """The -m32 ASan/UBSan Gallium module (softpipe + nv30) as a shared
+    object exporting cm_*; returns its path."""
+    gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
+    folder = (out / 'gallium32').resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    m = gallium.manifest()
+    gallium.generate(folder, m)
+
+    def m32(cmd):
+        cmd = [a for a in cmd if a not in HOST64_ONLY]
+        return [cmd[0], '-m32'] + cmd[1:]
+
+    jobs = [(lib, obj, m32(cmd), path) for lib, obj, cmd, path in gallium.unit_commands(folder, sanitize=True, m=m)
+            if lib not in MESA32_OMITTED and not str(path).endswith('.S')]
+    # libdrm_nouveau: libdrm_macros.h:76-80 needs a 64-bit off_t (meson's always-on LFS).
+    jobs = [(lib, obj, cmd + ['-D_FILE_OFFSET_BITS=64'] if lib == 'libdrm_nouveau' else cmd, path)
+            for lib, obj, cmd, path in jobs]
+    glue_sources = [g for g in gallium.GLUE if g not in MESA32_GLUE_OMITTED]
+    for src in glue_sources:
+        obj, cmd = gallium.glue_command(folder, src, True, m)
+        cmd = m32(cmd)
+        if src == 'families.c':
+            cmd.insert(2, '-DCG_MODULE_FAMILY_NV30')
+        jobs.append(('glue', obj, cmd, gallium.HERE / src))
+    with ThreadPoolExecutor(max(1, int(os.environ.get('NV30_JOBS', '4')))) as pool:
+        rebuilt = sum(pool.map(gallium._compile, jobs))
+    by_lib = {}
+    for lib, obj, _, _ in jobs:
+        by_lib.setdefault(lib, []).append(obj)
+    libdir = folder / 'lib'
+    for lib, objs in by_lib.items():
+        target = libdir / (('libciuki-gallium-glue' if lib == 'glue' else lib) + '.a')
+        if rebuilt or not target.exists():
+            gallium._archive(target, objs)
+    exports = folder / 'exports.map'
+    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
+    module = folder / 'libciuki-gallium32.so'
+    libs = [libdir / (lib + '.a') for lib in gallium.LANE_LINK + gallium.LINK_ORDER if lib in by_lib]
+    subprocess.run(['clang++', '-m32', '-shared', '-o', str(module), '-Wl,--version-script=' + str(exports),
+                    '-Wl,--gc-sections', '-Wl,--whole-archive', str(libdir / 'libciuki-gallium-glue.a'),
+                    '-Wl,--no-whole-archive', '-Wl,--start-group', *map(str, libs), '-Wl,--end-group', '-lm',
+                    '-pthread', '-ldl', '-fsanitize=address,undefined'], check=True)
+    print(f'Gallium module -m32 (softpipe + nv30, ASan/UBSan): {len(jobs) - len(glue_sources)} upstream units + '
+          f'{len(glue_sources)} glue units ({rebuilt} compiled) -> {module.relative_to(ROOT)}', flush=True)
+    return module
+
+
+def mesa_tier(link, out):
+    """Round 7: the module test rebuilt with -DNV30_MESA (its mesa_frame
+    section per chip, tests/host/nv30_mesa_client.c) and linked with the -m32
+    Gallium module; run on both chip sets. Returns nothing; raises on failure."""
+    module32 = gallium32(out)
+    gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
+    common = link['common']
+    inc = ['-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'tests/host')]
+    client = out / 'nv30_mesa_client.o'
+    subprocess.run(['clang', *common, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', *inc,
+                    '-isystem', str(gallium.MESA / 'include'), '-c', str(ROOT / 'tests/host/nv30_mesa_client.c'),
+                    '-o', str(client)], check=True)
+    test = out / 'nv30_port_test_mesa.o'
+    subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-DNV30_MESA', '-Wall', '-Wextra', '-Werror',
+                    '-I', str(PORT), '-I', str(LAYER), *inc,
+                    '-I', str(ROOT / 'third_party/libdrm-2.4.110-nouveau/include/drm'),
+                    '-I', str(ROOT / 'third_party/libdrm-headers'),
+                    '-c', str(ROOT / 'tests/host/nv30_port_test.c'), '-o', str(test)], check=True)
+    binary = out / 'nv30_port_test_mesa'
+    subprocess.run(['clang', *link_flags(common), str(test), str(client), *map(str, link['user']),
+                    str(out / 'nouveau61.o'), str(link['lib']), str(module32), '-Wl,-rpath,' + str(module32.parent),
+                    '-lm', '-pthread', '-o', str(binary)], check=True)
+    env = dict(ENV)
+    for key in ('GALLIUM_DRIVER', 'NOUVEAU_LIBDRM_DEBUG', 'NV30_MAX_MSAA', 'NOUVEAU_LIBDRM_VRAM_LIMIT_PERCENT',
+                'NOUVEAU_LIBDRM_GART_LIMIT_PERCENT', 'NOUVEAU_SVM', 'NOUVEAU_MESA_DEBUG', 'NV30_CHIP_SET'):
+        env.pop(key, None)
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
 
 
 def check_listed_changes():
@@ -369,6 +483,8 @@ def main():
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(ENV, NV30_CHIP_SET='g7x'))
     if '--no-mutants' not in sys.argv:
         module_mutants(link, out)
+    if '--mesa' in sys.argv and not ubsan:
+        mesa_tier(link, out)
 
 
 main()

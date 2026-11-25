@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <cstring> of the i686 profiles' C++ subset (README.md):
+// the C header, its names also in std.
+#ifndef CIUKI_CXX_CSTRING
+#define CIUKI_CXX_CSTRING
+#include <string.h>
+namespace std {
+using ::memchr; using ::memcmp; using ::memcpy; using ::memmove; using ::memset; using ::strchr;
+using ::strcmp; using ::strcpy; using ::strlen; using ::strncmp; using ::strstr;
+}
+#endif

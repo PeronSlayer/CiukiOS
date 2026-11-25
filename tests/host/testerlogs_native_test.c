@@ -19,6 +19,10 @@ static DIR *t_opendir(const char *p) { char m[4096]; return opendir(map(p,m)); }
  * MS-DOS rename does, and then fails the retry (EIO), so a writer that
  * deletes the old archive before its rename loses it. */
 static int rename_mode;
+/* Round 3 (review-testerlogs-2 P2-7): an archive name that is visible and
+ * empty when the completed temporary is renamed over it (a reservation a
+ * terminated collector would leave behind as an invalid CIUKILOG.ZIP). */
+static unsigned visible_empty;
 static int t_rename(const char *a,const char *b)
 {
     char x[4096],y[4096]; struct stat st;
@@ -26,6 +30,8 @@ static int t_rename(const char *a,const char *b)
         if (!stat(map(b,y),&st)) { errno=EEXIST; return -1; }
         errno=EIO; return -1;
     }
+    size_t k=strlen(b);
+    if (k>4 && !strcmp(b+k-4,".ZIP") && !stat(map(b,y),&st) && !st.st_size) visible_empty++;
     return rename(map(a,x),map(b,y));
 }
 static int t_unlink(const char *a) { char x[4096]; return unlink(map(a,x)); }
@@ -38,6 +44,7 @@ static ssize_t t_write(int fd,const void *p,size_t n)
     void (*hook)(void)=during_write; during_write=NULL; if (hook) hook();
     return write(fd,p,n);
 }
+#define hr_format t_hr_format
 #define open t_open
 #define fopen t_fopen
 #define stat(p,s) t_stat(p,s)
@@ -46,6 +53,7 @@ static ssize_t t_write(int fd,const void *p,size_t n)
 #define unlink t_unlink
 #define write t_write
 #include "../../apps/hwreport/collect.c"
+#undef hr_format
 #undef open
 #undef fopen
 #undef stat
@@ -102,9 +110,17 @@ int ciuki_recovery_status(struct ciuki_recovery_status *s) { s->boot_flags=CIUKI
 int ciuki_hang_report(struct ciuki_hang_report *h) { h->end=CIUKI_HANG_END_WATCHDOG; snprintf(h->text,sizeof(h->text),"hardware watchdog reset after 3D"); return 0; }
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { r->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
 /* Round 2 (review finding 5): the SMBIOS vendor equals an account's name. */
-static struct ciuki_hardware_info hardware={.vendor="IBM",.product="2647LG4"};
-void hr_native_collect(struct hr_native *n) { n->source.hardware=&hardware; }
-int hr_format(const struct hr_source *s,char *out,size_t cap,size_t *length)
+static struct ciuki_hardware_info hardware={.version=CIUKI_HARDWARE_VERSION,.size=sizeof(hardware),
+    .smbios_valid=1,.vendor="IBM",.product="2647LG4"};
+static struct ciuki_devices_info devices={.version=CIUKI_DEVICES_VERSION,.size=sizeof(devices),.count=2,
+    .devices={
+        {.id=1,.bus_type=CIUKI_BUS_PCI,.vendor=0x5333,.device=0x8c2e,.sub_vendor=0x1014,.sub_device=0x01fc,
+         .revision=5,.pci_class=3,.class_id=CIUKI_DEVICE_DISPLAY,.state=CIUKI_DEVICE_READY,
+         .name="IBM",.driver="s3savage",.reason="owner Rossi ip=10.0.0.7"},
+        {.id=2,.bus_type=CIUKI_BUS_USB,.vendor=0x046d,.device=0xc52b,.class_id=CIUKI_DEVICE_MOUSE,
+         .state=CIUKI_DEVICE_READY,.name="USB Receiver",.driver="usbhid"}}};
+void hr_native_collect(struct hr_native *n) { n->source.hardware=&hardware; n->source.devices=&devices; }
+int t_hr_format(const struct hr_source *s,char *out,size_t cap,size_t *length)
 { (void)s; *length=(size_t)snprintf(out,cap,"CiukiOS Hardware Report\nComputer STUDIO-ROSSI\nVendor: IBM\nProduct: 2647LG4\nOwner: IBM\n"); return 0; }
 /* ---- fixture ---- */
 static void put(const char *path,const char *text)
@@ -153,6 +169,28 @@ int main(int argc,char **argv)
     put("/CiukiOS/Users/IBM/x.txt","x");   /* an account named like the hardware vendor */
     put("/mnt/f/.keep","");
     put("/mnt/c/.keep","");
+    /* Round 3 (P1-2): programs under the program and system roots, a file
+     * that is not a program, and this profile's installed-programs ledger. */
+    put("/Programs/desktop","ELF");
+    put("/Programs/readme.txt","not a program");
+    put("/Program Files/Valve/hl.exe","MZ");
+    put("/Games/Worms/WA.EXE","MZ");
+    put("/Windows/System/opengl32.dll","MZ");
+    /* Class audit (round 3): per-user folders inside the program and system
+     * roots (Windows 98 keeps Desktop, Recent, Temp, ... in C:\WINDOWS): their
+     * files are the user's and gain no provenance. */
+    put("/Windows/Desktop/diario.exe","MZ");
+    put("/Windows/Temp/preventivo.exe","MZ");
+    put("/Windows/Profiles/Rossi/Desktop/segreto.exe","MZ");
+    {
+        static unsigned char own[600+272];
+        memcpy(own,"CIUKOWN1",8); own[596]=1; snprintf((char *)own+600,260,"/mnt/e/Custom/Example/APP.EXE");
+        put("/CiukiOS/Users/Rossi/AppData/Installations/example.own","");
+        char p[4096]; FILE *f=fopen(map("/CiukiOS/Users/Rossi/AppData/Installations/example.own",p),"wb");
+        assert(f && fwrite(own,1,sizeof(own),f)==sizeof(own) && !fclose(f));
+    }
+    put("/system/logs/CRASH1.TXT","CiukiOS crash sequence=3\nExecutable: hl.exe\nPID: 9 TID: 9\n");
+    put("/system/logs/CRASH2.TXT","CiukiOS crash sequence=4\nExecutable: diario_privato.exe\nPID: 10 TID: 10\n");
     /* The sharing record (apps/netshare/share.h): computer, workgroup, a share. */
     {
         struct ns_config *c=calloc(1,sizeof(*c)); assert(c);
@@ -174,12 +212,23 @@ int main(int argc,char **argv)
         share|=!strcmp(id.words[i].text,"FotoMare")||!strcmp(id.words[i].text,"CASA"); generic|=!strcmp(id.words[i].text,"Default");
     }
     assert(user && computer && share && !generic);
+#ifdef HR_ID_PROGRAMS
+    {   /* Round 3 (P1-2): the names with provenance. */
+        static const char *const want[]={"desktop","hl.exe","WA.EXE","opengl32.dll","APP.EXE",0};
+        for (unsigned w=0;want[w];w++) { int found=0; for (unsigned i=0;i<id.program_count;i++) found|=!strcmp(id.programs[i],want[w]); assert(found); }
+        for (unsigned i=0;i<id.program_count;i++) assert(strcmp(id.programs[i],"readme.txt") && strcmp(id.programs[i],"example.own"));
+        for (unsigned i=0;i<id.program_count;i++)
+            if (!strcmp(id.programs[i],"diario.exe") || !strcmp(id.programs[i],"preventivo.exe") || !strcmp(id.programs[i],"segreto.exe")) {
+                fprintf(stderr,"a user's file gained provenance: %s\n",id.programs[i]); assert(!"per-user folders skipped by the program walk");
+            }
+    }
+#endif
     unsetenv("USERPROFILE");   /* the rest: a layout-0 session (/system/logs) */
     /* The log service: machine logs, then the caller's own as ulog:. */
     struct hr_bundle_io io; hr_collect_io(&io);
     char leaf[64]; uint64_t bytes=0; unsigned machine=0,user_logs=0;
     for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { if (!strncmp(leaf,"ulog:",5)) user_logs++; else machine++; }
-    assert(machine==4 && user_logs==1);
+    assert(machine==6 && user_logs==1);
     assert(!io.size(io.ctx,"log:BOOT.LOG",&bytes) && bytes>40);
     char buf[64]; size_t got=0; assert(!io.read(io.ctx,"log:BOOT.LOG",6,buf,4,&got) && got==4 && !memcmp(buf,"VMM ",4));
     assert(io.size(io.ctx,"log:BOOT2.LOG",&bytes)==-ENOENT && !io.size(io.ctx,"file:/System/BUILD.TXT",&bytes));
@@ -187,7 +236,7 @@ int main(int argc,char **argv)
     log_service=0;
     machine=0; for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { assert(strncmp(leaf,"ulog:",5)); machine++; }
     if (machine!=5) fprintf(stderr,"folder entries %u\n",machine);
-    assert(machine==5 /* BOOT.LOG BOOT1.LOG BOOT.L01 CRASH0.TXT user/ */ && !io.size(io.ctx,"log:BOOT1.LOG",&bytes) && bytes==35);
+    assert(machine==7 /* BOOT.LOG BOOT1.LOG BOOT.L01 CRASH0-2.TXT user/ */ && !io.size(io.ctx,"log:BOOT1.LOG",&bytes) && bytes==35);
     assert(io.size(io.ctx,"ulog:WCRASH0.TXT",&bytes)==-ENOENT);
     /* Not an administrator: the machine logs say EPERM, the rest is collected. */
     log_service=2;
@@ -204,6 +253,9 @@ int main(int argc,char **argv)
     c->dests[1]=(struct hr_dest){.drive=2,.kind=HR_DEST_DRIVE,.free=10u*4096u,.free_known=1}; snprintf(c->dests[1].root,sizeof(c->dests[1].root),"/mnt/c");
     hr_collect_select(c,1);   /* 40 KB free: the compact collection */
     assert(c->level==HR_BUNDLE_COMPACT);
+    assert(!hr_collect_save(c,NULL));
+    char *compact=entry("/mnt/c/CIUKILOG.ZIP","HARDWARE/HWMANIFEST.JSON");
+    assert(compact && strstr(compact,HR_MANIFEST_SCHEMA)); free(compact);
     hr_collect_select(c,0);
     assert(c->level==HR_BUNDLE_FULL && c->plan.boot_end[1]==HR_BOOT_FAILED);
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP"));
@@ -211,6 +263,13 @@ int main(int argc,char **argv)
     char *boot=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG"); assert(boot && strstr(boot,"ip=<lan-ip> owner=<user>") && !strstr(boot,"Rossi")); free(boot);
     char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"/CiukiOS/Users/<user>/<name>/<name>.exe")); free(crash);
     char *ucrash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/USER-WCRASH0.TXT"); assert(ucrash); free(ucrash);
+    /* Round 3 (P1-2): an installed game's name stays, a private program's does not. */
+    char *kept=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH1.TXT"),*private=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH2.TXT");
+#ifdef HR_ID_PROGRAMS
+    assert(private && strstr(private,"Executable: <program>.exe") && !strstr(private,"diario"));
+    assert(kept && strstr(kept,"Executable: hl.exe"));
+#endif
+    free(kept); free(private);
     char *hw=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/CIUKIREP.TXT"); assert(hw && strstr(hw,"Computer <computer>"));
     /* Round 2 (finding 5): the vendor stays; the same word as a name elsewhere does not. */
     assert(strstr(hw,"Vendor: IBM") && strstr(hw,"Product: 2647LG4") && strstr(hw,"Owner: <user>")); free(hw);
@@ -256,16 +315,29 @@ int main(int argc,char **argv)
     assert(hr_collect_save(c,NULL)<0 && same_file("/mnt/f/CIUKILOG.ZIP","/mnt/f/KEEP.ZIP") && !temporaries("/mnt/f"));
     assert(stat(map("/mnt/f/CIUKIL01.ZIP",p),&st));   /* the reservation was ours and is gone */
     rename_mode=0;
-    /* Not FAT (NTFS, a share, no answer): no replacement; the next free name. */
+    /* Not FAT (NTFS, a share, no answer): no replacement; the next free name,
+     * taken by one rename of the completed temporary (round 3, P2-7: no
+     * empty archive is ever visible under a final name). */
+    visible_empty=0;
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKIL01.ZIP") && same_file("/mnt/f/CIUKILOG.ZIP","/mnt/f/KEEP.ZIP"));
+    assert(!visible_empty);
     char *next=entry("/mnt/f/CIUKIL01.ZIP","MANIFEST.TXT"); assert(next); free(next);
     filesystem_f=NULL;
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKIL02.ZIP") && !temporaries("/mnt/f"));
     filesystem_f="FAT32";
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP") && !temporaries("/mnt/f"));
     free(second);
+    /* An unavailable generated record remains a partial collection: the
+     * archive is published with the same missing-entry accounting and note. */
+    c->manifest_error=-ENOMEM;
+    assert(!hr_collect_save(c,NULL) && c->result.missing);
+    char *missing=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/HWMANIFEST.JSON");
+    assert(missing && strstr(missing,"Not collected: error")); free(missing);
+    c->manifest_error=0;
+    assert(!hr_collect_save(c,NULL));
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");
+    puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename (no empty archive visible), programs with provenance from the roots and the ledger, a private program's name replaced");
     return 0;
 }

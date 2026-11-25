@@ -31,7 +31,6 @@ struct ciuki_nv61_env {
     struct nv61_stats stats;
     const void *platform_rom;   /* io.rom(ctx, 1) at bind */
     size_t platform_rom_bytes;
-    int i2c_adapters;           /* registered i2c adapters */
     struct device *pci_device;  /* &pdev->dev of the owner's function */
     struct pci_driver *pci_driver; /* nouveau_drm_init's pci_register_driver */
 };

@@ -4,7 +4,8 @@
  * Linux 6.1.100 port (nv2d/nouveau61_platform.c) against the real resource
  * registry (src/kernel/core/registry.c). The module (nv61_*), the 2D owner's
  * hand-off (adapter.c) and the heap claim are modelled; the PCI function is a
- * configuration-space model answering BAR sizing as PCI 3.0 6.2.5.1.
+ * configuration-space model answering BAR sizing as PCI 3.0 6.2.5.1 (round 7:
+ * sized by the registry's enumeration, pci_size_bars, as at boot).
  *
  * Before round 6 claim_release called registry_release on the ACTIVE claims
  * claim_map had activated; core/registry.c accepts only a CLAIMED claim or a
@@ -43,6 +44,10 @@ static void outl(uint16_t port, uint32_t v)
     if (i >= 4 && i < 10) {                       /* BARs: the size mask answers all ones */
         uint32_t size = cfg_bar_size[i - 4];
         cfg[i] = size ? (v & ~(size - 1u)) | (cfg[i] & 15u) : 0;
+        return;
+    }
+    if (i == 1) {                                 /* Status: read-only/write-one-to-clear, nothing set here */
+        cfg[1] = (cfg[1] & 0xffff0000u) | (v & 0xffffu);
         return;
     }
     cfg[i] = v;
@@ -168,6 +173,8 @@ int nv61_smoke(struct nv61 *n) { assert(n == port_cookie); return smoke_result; 
 void nv61_get_stats(const struct nv61 *n, struct nv61_stats *s) { (void)n; memset(s, 0, sizeof(*s)); s->chipset = 0x40; }
 struct linuxdrm_device *nv61_device(struct nv61 *n) { (void)n; return (struct linuxdrm_device *)&engine; }
 int linuxdrm_quarantined(const struct linuxdrm_device *d) { (void)d; return 0; }
+static unsigned kernel_inits;
+int linuxdrm_kernel_init(void) { kernel_inits++; return 0; }   /* round 7: before every bind */
 int render3d_close(struct render3d_service *s) { (void)s; abort(); }   /* no consumer before the kernel link */
 bool render3d_close_retained(const struct render3d_service *s, int e) { (void)s; (void)e; abort(); }
 
@@ -208,6 +215,14 @@ static void board(void)
     cfg[4] = BAR0; cfg[5] = BAR1 | 8u; cfg[6] = BAR2;
     cfg_bar_size[0] = 16u << 20; cfg_bar_size[1] = 256u << 20; cfg_bar_size[2] = 16u << 20;
     cfg[0x34 / 4] = 0;                    /* no capability (the list is empty) */
+    /* Round 7: the registry's enumeration sizes the BARs (core/registry.c
+     * pci_size_bars, fx-gpuplat round 5) and the glue reads pci_bar_bytes. */
+    npci = 0;
+    pci[npci++] = function;
+    pci_size_bars(&pci[0], pci_bar_size[0]);
+    assert(pci_bar_bytes(&function, 0) == (16u << 20) && pci_bar_bytes(&function, 1) == (256u << 20) &&
+           pci_bar_bytes(&function, 2) == (16u << 20) && pci_bar_bytes(&function, 3) == 0);
+    assert(cfg[4] == BAR0 && cfg[5] == (BAR1 | 8u) && cfg[6] == BAR2 && (cfg[1] & 0xffffu) == 7u);
     engine = (struct nv2d){.active = true, .cpu_safe = true, .device = 0x0040, .architecture = 0x40};
     engine.io = (struct nv2d_io){.read = engine_read, .valid = engine_valid};
     engine.fb = (struct fb_device){.generation = 7, .width = 1024, .height = 768, .bpp = 32, .pitch = 4096,
@@ -225,7 +240,7 @@ static void passing_probes(void)
     /* every claim of the probe released, after its idle proof */
     assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin") && !heap_live && heap_releases == 1);
     assert(!mapped && revokes == 2 && reserves == before + 3);   /* two windows and the cookie */
-    assert(strstr(log_text, "lost=0 drm=bound"));
+    assert(strstr(log_text, "lost=0 drm=bound") && kernel_inits == 1);
     /* the second probe reuses the windows (and the cookie) */
     log_text[0] = 0;
     e = nv2d_nv61_probe(7);
@@ -247,7 +262,7 @@ static void test_owner_stop(void)
     nv.bar0_tail.handle = nv.ramin.handle = -1;
     assert(!nv2d_mesa_view(&nv.view) && !layout() && !nv2d_nv61_lend(owner_stop, NULL));
     struct nv61_config c;
-    size_bars();
+    bar_sizes();
     assert(!config_of(&c) && !map_windows(&c, true));
     struct linuxdrm_owner o;
     owner_of(&c, &o);

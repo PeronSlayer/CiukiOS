@@ -11,9 +11,9 @@
  *  - inside one fbdev presenter 3D section (mesalock, mesa_platform.c), the
  *    2D owner stops through its own path and lends PFIFO, PGRAPH and RAMIN
  *    (nv2d_mesa_stop: idle proof, cursor hidden, inactive);
- *  - the memory BARs are sized by the PCI procedure (PCI Local Bus 3.0
- *    6.2.5.1, as Linux drivers/pci/probe.c __pci_read_base: memory decoding
- *    off, all ones written, read back, restored) with interrupts off;
+ *  - the memory BAR sizes are the registry's (round 7: measured once at
+ *    enumeration, core/registry.c pci_size_bars, as Linux
+ *    drivers/pci/probe.c __pci_read_base; fx-gpuplat round 5, 14.10);
  *  - the owner's BAR0 claim covers 0x000000-0x80ffff; the rest of BAR0
  *    (nvkm maps the whole BAR, engine/device/base.c:2917-2921; the NV04 USER
  *    area of fifo/dmanv04.c:197 reaches 0x9fffff, the NV40 one of
@@ -28,9 +28,9 @@
  *    NV17 fences: nouveau_drm_device_init), nv61_smoke makes one fence round
  *    trip on the kernel channel (DMA fetch from the GART push buffer, PFIFO
  *    reference counter), nv61_unbind runs nouveau_drm_remove; the pages,
- *    time, waits and log are the layer's kernel platform (linuxdrm_init by
- *    the layer's kernel integration, fx-gpuplat); without it the bind
- *    answers -ENODEV and the probe says so;
+ *    time, waits and log are the layer's kernel platform (round 7: the
+ *    probe calls linuxdrm_kernel_init, once per boot, before the bind; a
+ *    failed initialisation fails the probe with its error);
  *  - the owner takes the engines back (nv2d_mesa_restart: setup and DM9
  *    comparison again), or stays quarantined when the port was lost.
  * The render3d backend of these boards is the layer's adapter
@@ -49,6 +49,7 @@
 #include "nv2d.h"
 #include "nouveau61/nv61.h"
 #include "../linuxdrm/linuxdrm.h"
+#include "../linuxdrm/kernel.h"      /* round 7: linuxdrm_kernel_init */
 #include "../render3d.h"
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
@@ -100,7 +101,6 @@ static uint32_t cfg_address(int where)
     return 0x80000000u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8 | ((uint32_t)where & 0xfcu);
 }
 static uint32_t cfg_read32(int where) { outl(0xcf8, cfg_address(where)); return inl(0xcfc); }
-static void cfg_write32(int where, uint32_t v) { outl(0xcf8, cfg_address(where)); outl(0xcfc, v); }
 /* The Command register is written as a word (Linux pci_write_config_word):
  * a dword write would also write the Status register, whose error bits are
  * write-1-to-clear (PCI Local Bus 3.0 6.2.3), and clear them. */
@@ -146,36 +146,17 @@ static int bus_master(void *ctx, int enabled)
     return e;
 }
 
-/* PCI 3.0 6.2.5.1 / Linux __pci_read_base: decoding off, all ones, read,
- * restore. Runs with interrupts off while the 2D owner is stopped, so no
- * CPU access can hit a BAR in between. 64-bit BARs take two slots. */
-static void size_bars(void)
+/* Round 7 (fx-gpuplat round 5, gpu-platform-complete.md 14.10): the BAR
+ * sizes are the registry's, measured once at enumeration as Linux
+ * drivers/pci/probe.c __pci_read_base does (core/registry.c pci_size_bars);
+ * the probe no longer sizes them itself (its own sizing writes ran with the
+ * 2D owner stopped, rounds 3-6). I/O BARs stay 0 here: the module reaches
+ * the VGA ports through the owner (nv61_io port_in/port_out), never an I/O
+ * BAR; the upper half of a 64-bit BAR is 0 in the registry too. */
+static void bar_sizes(void)
 {
-    uint32_t f = irq_save();
-    uint16_t cmd = (uint16_t)cfg_read32(4);
-    cfg_write_command(cmd & (uint16_t)~3u);
-    for (int b = 0; b < 6; b++) {
-        int where = 0x10 + 4 * b;
-        uint32_t old = cfg_read32(where);
-        nv.bar_bytes[b] = 0;
-        if (old & 1u) continue;                     /* I/O BAR */
-        cfg_write32(where, 0xffffffffu);
-        uint32_t mask = cfg_read32(where) & ~15u;
-        cfg_write32(where, old);
-        if ((old & 6u) == 4u && b < 5) {            /* 64-bit: the upper half */
-            uint32_t hi = cfg_read32(where + 4);
-            cfg_write32(where + 4, 0xffffffffu);
-            uint32_t hm = cfg_read32(where + 4);
-            cfg_write32(where + 4, hi);
-            if (hi || hm != 0xffffffffu) mask = 0;  /* above 4 GiB: not reachable here */
-            nv.bar_bytes[b] = mask ? ~mask + 1u : 0;
-            nv.bar_bytes[++b] = 0;
-            continue;
-        }
-        nv.bar_bytes[b] = mask ? ~mask + 1u : 0;
-    }
-    cfg_write_command(cmd);
-    irq_restore(f);
+    for (unsigned b = 0; b < 6; b++)
+        nv.bar_bytes[b] = (nv.pci->bar[b] & 1u) ? 0 : pci_bar_bytes(nv.pci, b);
 }
 
 /* The VA window is reserved once per claim slot and reused by every later
@@ -403,6 +384,10 @@ static void owner_of(const struct nv61_config *c, struct linuxdrm_owner *o)
     o->bar[1] = c->bar_bus[1] + nv.heap_first;
     o->bar_bytes[1] = nv.heap_bytes;
     o->bar_map[1] = (void *)nv.heap;
+    /* Round 7 (the D2 amendment): clients may map VRAM objects of the heap
+     * window through BAR1, write-combined, as upstream nouveau does
+     * (nouveau_bo.c nouveau_ttm_io_mem_reserve); nothing else of the board. */
+    o->client_bars = 1u << 1;
 }
 
 /* The port's teardown, shared by the probe's end and the owner stop: the
@@ -496,14 +481,18 @@ int nv2d_nv61_probe(uint32_t generation)
         lent = !e;
     }
     if (!e) {
-        size_bars();
+        bar_sizes();
         e = config_of(&cfg);
     }
     if (!e) e = map_windows(&cfg, nv2d_architecture(nv.view.device) >= 0x40 || (nv.view.device & 0xfff0) == 0x00f0);
     if (!e) {
         struct linuxdrm_owner owner;
         owner_of(&cfg, &owner);
-        e = created = nv61_bind(&io, &cfg, &owner, &port);
+        /* Round 7: the layer's kernel platform, once per boot (linuxdrm/
+         * kernel.c; fx-gpuplat round 5, one platform for every module): the
+         * module's bind needs it (-ENODEV, "layer-absent", without). */
+        e = linuxdrm_kernel_init();
+        if (!e) e = created = nv61_bind(&io, &cfg, &owner, &port);
         if (!e) {
             nv.port = port;
             e = nv61_smoke(port);

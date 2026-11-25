@@ -39,13 +39,6 @@ int ciuki_nv61_strncasecmp(const char *a, const char *b, size_t n)
 int ciuki_nv61_strcasecmp(const char *a, const char *b) { return ciuki_nv61_strncasecmp(a, b, (size_t)-1); }
 
 
-char *ciuki_nv61_strcpy(char *d, const char *s)
-{
-    char *r = d;
-    while ((*d++ = *s++))
-        ;
-    return r;
-}
 
 char *ciuki_nv61_kstrndup(const char *s, size_t max, gfp_t gfp)
 {
@@ -413,18 +406,28 @@ int ciuki_nv61_pci_find_capability(struct pci_dev *p, int cap)
 
 int ciuki_nv61_pci_enable_device(struct pci_dev *p)
 {
-    /* The owner enabled memory decoding when it claimed the function. */
-    p->enabled = 1;
+    /* The owner enabled memory decoding when it claimed the function
+     * (round 7: the layer's struct pci_dev has no enable count; nothing of
+     * the module reads one). */
+    (void)p;
     return 0;
 }
 
-void ciuki_nv61_pci_disable_device(struct pci_dev *p) { p->enabled = 0; }
+void ciuki_nv61_pci_disable_device(struct pci_dev *p) { (void)p; }
 
 void ciuki_nv61_pci_set_master(struct pci_dev *p)
 {
     struct ciuki_nv61_env *e = env();
     if (e->io.bus_master && e->io.bus_master(e->io.ctx, 1) == 0)
-        p->master = 1;
+        p->is_busmaster = 1;   /* drivers/pci/pci.c __pci_set_master */
+}
+
+/* Round 7: pci_is_pcie of the layer's struct pci_dev (which has no pcie_cap):
+ * the owner's capability walk (nv61_config.pcie) for the owner's function. */
+bool ciuki_nv61_pci_is_pcie(const struct pci_dev *p)
+{
+    struct ciuki_nv61_env *e = env();
+    return e && p && &p->dev == e->pci_device && e->cfg.pcie;
 }
 
 
@@ -444,22 +447,7 @@ void ciuki_nv61_pm_call(const char *what)
     (void)what;
 }
 
-int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
-{
-    /* drivers/i2c/i2c-core-base.c __i2c_transfer without the bus lock (one
-     * executor) and without retries on -EAGAIN beyond adap->retries. */
-    int ret = -EOPNOTSUPP, tries;
-    if (!adap->algo || !adap->algo->master_xfer)
-        return -EOPNOTSUPP;
-    for (tries = 0; tries <= adap->retries; tries++) {
-        ret = adap->algo->master_xfer(adap, msgs, num);
-        if (ret != -EAGAIN)
-            break;
-    }
-    return ret;
-}
-
-/* ---- round 2: io_mapping, PCI ROM, I2C core, thermal power-off ----------- */
+/* ---- round 2: io_mapping, PCI ROM, thermal power-off (round 7: the I2C core is the layer's) ----------- */
 
 
 /* drivers/pci/rom.c: the owner copies the expansion ROM (it enables and
@@ -497,52 +485,6 @@ void ciuki_nv61_pci_unmap_rom(struct pci_dev *p, void __iomem *rom)
 {
     (void)p;
     ciuki_nv61_iounmap(rom);
-}
-
-/* drivers/i2c/i2c-core-base.c i2c_register_adapter: a default timeout of
- * one second (HZ jiffies) and a bus number; no device scan, no sysfs. */
-int i2c_add_adapter(struct i2c_adapter *adap)
-{
-    struct ciuki_nv61_env *e = env();
-    if (!adap->algo)
-        return -EINVAL;
-    if (!adap->timeout)
-        adap->timeout = HZ;
-    adap->nr = e->i2c_adapters++;
-    return 0;
-}
-
-int i2c_add_numbered_adapter(struct i2c_adapter *adap)
-{
-    return i2c_add_adapter(adap);
-}
-
-void i2c_del_adapter(struct i2c_adapter *adap)
-{
-    struct ciuki_nv61_env *e = env();
-    if (e->i2c_adapters)
-        e->i2c_adapters--;
-    adap->algo = NULL;
-}
-
-/* i2c_new_client_device without a driver match: CiukiOS has none of the
- * Linux I2C hwmon client drivers therm/ic.c looks for (lm90, adt7473...),
- * so the client is created unbound and nvkm keeps its internal sensor. */
-struct i2c_client *ciuki_nv61_i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info)
-{
-    struct i2c_client *c = kzalloc(sizeof(*c), GFP_KERNEL);
-    if (!c)
-        return ERR_PTR(-ENOMEM);
-    c->flags = info->flags;
-    c->addr = info->addr;
-    strscpy(c->name, info->type, sizeof(c->name));
-    c->adapter = adap;
-    return c;
-}
-
-void ciuki_nv61_i2c_unregister_device(struct i2c_client *client)
-{
-    kfree(client);
 }
 
 /* therm/temp.c: the GPU passed its critical temperature. The owner powers

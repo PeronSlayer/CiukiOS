@@ -61,11 +61,12 @@ const struct display_driver s3savage_driver = {
     .render3d=&render_family,
     .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */
     .id="s3savage", .attempt_files={"accel.cfg",
-        "accel-3d-s3savage-5333-%04x.cfg"},
+        "accel-3d-s3savage-5333-%04x.cfg", "accel-3d-savagefam-5333-%04x.cfg"},
     /* fx-q3lease3: the 3D owner's marker guards 3D only (fx-3dgate). Without
      * this bit a BEGIN left by a storage timeout vetoed every later 2D
      * activation, so no mode set after the boot probe had 2D or Mesa. */
-    .attempt_3d_mask=1u<<1, .name="S3 Savage", .matches=matches,
+    .attempt_3d_mask=6u, /* bits 1 and 2: probe and family session */
+    .name="S3 Savage", .matches=matches,
     .match_count=sizeof(matches)/sizeof(matches[0]), .framebuffer_bar=1,
     .probe=savage2d_supported, .eligible=savage2d_eligible,
     .start=savage2d_init, .fallback=savage2d_fallback_ops,

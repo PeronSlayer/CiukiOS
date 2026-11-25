@@ -33,6 +33,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/hangdiag.h>
+#include "../../src/kernel/drivers/video/attempt_session.h"
 
 void display_attempt_host_boot(void);
 bool native_layout_active(void) { return false; }
@@ -577,8 +578,100 @@ static void parser(void)
     display_attempt_panic_parse(big,sizeof(big),DISPLAY_ATTEMPT_WORKER,&p); assert(!p.found);
     puts("panic parser: last-record PANIC, context/stack/registers walk, worker and boot stacks, interrupt-like, prefix-only names, cut records, bounded PASS");
 }
+
+#define FAMILY "C:/System/Settings/accel-3d-savagefam-5333-8c2e.cfg"
+#define FAMILY_RECORD "C:/System/Settings/accel-3d-savagefam-5333-8c2e-asd.cfg"
+static const struct display_driver family_decl={.id="s3savage",
+    .attempt_files={"accel-3d-savagefam-5333-%04x.cfg"},.attempt_3d_mask=1};
+static bool session_begin(void)
+{
+    bool previous=false;
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous));
+    return previous;
+}
+static void family_sessions(void)
+{
+    bool retained=false;
+    fresh(10);
+    assert(!session_begin() && size_of(FAMILY)); /* hangs */
+    next_boot(false,HD_EVENT_LOCKUP,0);
+    assert(session_begin() && !size_of(FAMILY)); /* software boot, durable first count */
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"failures=01"));
+    assert(session_begin() && !size_of(FAMILY)); /* client restart cannot retry */
+    /* A successful 2D activation must neither end nor erase session history. */
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    savage_begin(); savage_clear();
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin() && size_of(FAMILY)); /* retry, hangs again */
+    next_boot(false,HD_EVENT_LOCKUP,0);
+    assert(session_begin() && size_of(FAMILY));
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"failures=02"));
+    unsigned before=writes;
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(session_begin() && size_of(FAMILY) && writes==before);
+    /* Another device's request is consumed, leaving this device held. */
+    put(DISPLAY_RETRY_PATH,"driver=s3savage\npci=5333:8a22\n");
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    assert(size_of(FAMILY) && size_of(FAMILY_RECORD));
+    put(DISPLAY_RETRY_PATH,savage_request);
+    assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+    assert(!size_of(FAMILY) && !size_of(FAMILY_RECORD) && !size_of(DISPLAY_RETRY_PATH));
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    /* A successful retry ends the failure run only after a clean boot. */
+    fresh(20); put(FAMILY,"accel=attempt\n");
+    assert(session_begin());
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin());
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    assert(strstr(files[file(FAMILY_RECORD)].disk,"phase=3"));
+    next_boot(false,HD_EVENT_NONE,0);
+    assert(!session_begin() && !size_of(FAMILY_RECORD));
+    assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    fresh(50); put(FAMILY,"accel=attempt\n");
+    volume.readonly=true;
+    unsigned before_readonly=writes;
+    assert(session_begin() && size_of(FAMILY) && writes==before_readonly);
+    volume.readonly=false;
+    fresh(60); history_linked=false; put(FAMILY,"accel=attempt\n");
+    assert(session_begin() && size_of(FAMILY) && !size_of(FAMILY_RECORD));
+    puts("Savage session ASD: software boot, retry, second hang held, 2D independent, device retry, clean success history PASS");
+}
+
+static void family_storage_cuts(void)
+{
+    for (unsigned cut=1; cut<=40; cut++) {
+        fresh(30); put(FAMILY,"accel=attempt\n");
+        fail_step=cut; step=0;
+        bool previous=false;
+        (void)display_attempt_session(&storage,"3d-savagefam",&savage_pci,false,&previous);
+        next_boot(false,HD_EVENT_NONE,0);
+        (void)session_begin();
+        int index=file(FAMILY_RECORD);
+        assert(index>=0 && strstr(files[index].disk,"failures=01"));
+    }
+    for (unsigned cut=1; cut<=36; cut++) {
+        fresh(40);
+        put(FAMILY,"accel=attempt\n");
+        put(FAMILY_RECORD,"failures=02\nexempt=0\nboot=0000000039\nphase=0\n");
+        put(DISPLAY_RETRY_PATH,savage_request);
+        fail_step=cut; step=0;
+        bool retained=false;
+        (void)display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained);
+        next_boot(false,HD_EVENT_NONE,0);
+        assert(!display_attempt_prepare(&storage,&family_decl,&savage_pci,false,&retained) && !retained);
+        assert(!size_of(FAMILY) && !size_of(FAMILY_RECORD) && !size_of(DISPLAY_RETRY_PATH));
+        assert(!session_begin());
+        assert(!display_attempt_session(&storage,"3d-savagefam",&savage_pci,true,0));
+    }
+    puts("Savage session ASD storage cuts: 40 count/rearm/BEGIN cuts never double count, 36 device retry cuts clear marker and history before consume PASS");
+}
+
 static const struct { const char *name; void (*run)(void); } groups[]={
-    {"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
+    {"family_sessions",family_sessions},{"family_cuts",family_storage_cuts},{"trial",trial_sequence},{"installed",installed_on_trial_machine},{"two_failures",two_failures},
     {"attribution",attribution},{"breadcrumb",breadcrumb},{"scope",same_boot_and_scope},
     {"count_cut",count_cut},{"cuts_first_count",cuts_first_count},{"pending_begin",pending_begin},{"cuts_clear",cuts_clear},
     {"cuts_limit",cuts_limit},{"cuts_resume",cuts_resume},{"same_boot",same_boot_repeat},

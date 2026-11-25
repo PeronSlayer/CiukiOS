@@ -292,7 +292,7 @@ class RenderTests(unittest.TestCase):
         # desktop's stale revalidation, game 2's QUERY before its lease's 2D
         # activation): the worker answers at once, admission_pending says
         # transient until the lease's activation is reported and admitted.
-        for variant in range(1,88):
+        for variant in range(1,92):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

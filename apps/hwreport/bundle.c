@@ -172,17 +172,21 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
     for (unsigned k=0;k<3;k++) {
         char source[32]; snprintf(source,sizeof(source),"log:%s",boot_main[k]);
         main_error[k]=io->size(io->ctx,source,&main_size[k]);
-        p->boot_end[k]=main_error[k] ? HR_BOOT_ABSENT : HR_BOOT_UNKNOWN;
     }
-    /* Segments and the other machine logs, as the LOGS folder lists them. */
-    unsigned count=0;
-    char crash[24][64]; uint64_t crash_bytes[24]; unsigned crashes=0;
+    /* Segments and the other machine logs, as the LOGS folder lists them.
+     * Round 3: a listing error and the entries over the plan's limits are
+     * named in the manifest (after the boots, below), never dropped. */
+    unsigned count=0, segments_over=0, crashes_over=0; int list_error=0;
+    char crash[24][64]; unsigned crashes=0;
     for (unsigned i=0;io->list && i<1024;i++) {
         char leaf[64]; uint64_t bytes=0;
-        if (io->list(io->ctx,i,leaf,&bytes)) break;
+        int e=io->list(io->ctx,i,leaf,&bytes);
+        if (e) { if (e!=-ENOENT) list_error=e; break; }
         leaf[63]=0;
         unsigned number=0; int boot=segment_of(leaf,&number);
-        if (boot>=0 && count<48) {
+        if (boot>=0 && count>=48) segments_over++;
+        else if (boot<0 && crash_leaf(leaf) && crashes>=24) crashes_over++;
+        else if (boot>=0) {
             struct segment *s=&segments[count];
             s->boot=(unsigned)boot; s->number=number; s->bytes=bytes; snprintf(s->leaf,sizeof(s->leaf),"%s",leaf);
             /* "[bootlog] segment seq=<n> ms=<uptime>" (boot-log-publication.md, fx-t23logs D2). */
@@ -196,8 +200,8 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             if (got<sizeof(key) || memcmp(head,key,sizeof(key)-1)) continue;
             head[got]=0; s->sequence=(uint32_t)strtoul(head+sizeof(key)-1,NULL,10);
             count++;
-        } else if (crash_leaf(leaf) && crashes<24) {
-            snprintf(crash[crashes],sizeof(crash[crashes]),"%s",leaf); crash_bytes[crashes++]=bytes;
+        } else if (crash_leaf(leaf)) {
+            snprintf(crash[crashes++],sizeof(crash[0]),"%s",leaf);
         }
     }
     for (unsigned i=1;i<count;i++)   /* by boot, then sequence */
@@ -206,21 +210,32 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             struct segment t=segments[j]; segments[j]=segments[j-1]; segments[j-1]=t;
         }
     for (unsigned i=0;i<count;i++) p->boot_segments[segments[i].boot]++;
+    /* Round 3 (P2-9): a boot is there when its main log or a segment is;
+     * an unreadable main log does not discard its readable segments. */
+    int present[3];
+    for (unsigned k=0;k<3;k++) {
+        present[k]=!main_error[k] || p->boot_segments[k];
+        p->boot_end[k]=present[k] ? HR_BOOT_UNKNOWN : HR_BOOT_ABSENT;
+    }
     /* How each kept boot ended. */
     for (unsigned k=1;k<3;k++) {
-        if (main_error[k]) { snprintf(p->boot_reason[k],sizeof(p->boot_reason[k]),"not present"); continue; } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+        if (!present[k]) { snprintf(p->boot_reason[k],sizeof(p->boot_reason[k]),"not present"); continue; } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
         size_t got=0; char source[32]; snprintf(source,sizeof(source),"log:%s",boot_main[k-1]);
         if (main_error[k-1] || read_all(io,source,0,scratch,HEAD_PROBE,&got)) {
             p->boot_end[k]=HR_BOOT_UNKNOWN; snprintf(p->boot_reason[k],sizeof(p->boot_reason[k]),"the next boot's log is not readable"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
         } else p->boot_end[k]=(uint8_t)classify_from_next(scratch,got,p->boot_reason[k],sizeof(p->boot_reason[k]));
     }
-    if (main_error[0]) snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"not present (error %d)",main_error[0]); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+    int newest0=-1;   /* the newest readable segment of boot 0 */
+    for (unsigned i=0;i<count;i++) if (!segments[i].boot && !segments[i].error) newest0=(int)i;
+    if (!present[0]) snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"not present (error %d)",main_error[0]); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
     else if (mode!=HR_MODE_RESCUE) { p->boot_end[0]=HR_BOOT_RUNNING; snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"this boot (running)"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
-    else {
+    else if (main_error[0] && newest0<0) {
+        p->boot_end[0]=HR_BOOT_UNKNOWN; snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"its log is not readable"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+    } else {
         /* Its newest file: the last segment of boot 0, or BOOT.LOG. */
         char source[32]; uint64_t size=main_size[0];
         snprintf(source,sizeof(source),"log:%s",boot_main[0]);
-        for (unsigned i=0;i<count;i++) if (!segments[i].boot && !segments[i].error) { snprintf(source,sizeof(source),"log:%s",segments[i].leaf); size=segments[i].bytes; }
+        if (newest0>=0) { snprintf(source,sizeof(source),"log:%s",segments[newest0].leaf); size=segments[newest0].bytes; }
         uint64_t from=size>TAIL_PROBE ? size-TAIL_PROBE : 0; size_t got=0;
         if (read_all(io,source,from,scratch,(size_t)(size-from),&got)) {
             p->boot_end[0]=HR_BOOT_UNKNOWN; snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"its log is not readable"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
@@ -230,9 +245,9 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
     /* Current and previous boot always; the older one only when it is the
      * last failed boot (the previous one did not fail and it did not end
      * cleanly). */
-    p->boot_kept[0]=!main_error[0];
-    p->boot_kept[1]=!main_error[1];
-    p->boot_kept[2]=!main_error[2] && p->boot_end[1]!=HR_BOOT_FAILED && p->boot_end[2]!=HR_BOOT_CLEAN;
+    p->boot_kept[0]=(uint8_t)present[0];
+    p->boot_kept[1]=(uint8_t)present[1];
+    p->boot_kept[2]=present[2] && p->boot_end[1]!=HR_BOOT_FAILED && p->boot_end[2]!=HR_BOOT_CLEAN;
     for (unsigned k=0;k<3;k++) {
         char zip[HR_ZIP_NAME], source[32];
         snprintf(zip,sizeof(zip),"BOOT/%s",boot_main[k]); snprintf(source,sizeof(source),"log:%s",boot_main[k]);
@@ -242,9 +257,8 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             m->state=main_error[k]==-ENOENT ? HR_ITEM_MISSING : HR_ITEM_FAILED; m->error=main_error[k];
             if (main_error[k]==-ENOENT) p->missing++;
             snprintf(m->note,sizeof(m->note),main_error[k]==-ENOENT ? "not present" : "cannot be read (error %d)",main_error[k]); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
-            continue;
-        }
-        m->size=main_size[k];
+            if (!present[k]) continue;
+        } else m->size=main_size[k];
         unsigned first=p->count, segs=0;
         for (unsigned i=0;i<count;i++) if (segments[i].boot==k) {
             snprintf(zip,sizeof(zip),"BOOT/%s",segments[i].leaf); snprintf(source,sizeof(source),"log:%s",segments[i].leaf);
@@ -257,13 +271,13 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             }
         }
         if (!p->boot_kept[k]) {
-            m->state=HR_ITEM_OMITTED; snprintf(m->note,sizeof(m->note),"not the last failed boot"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+            if (m->state==HR_ITEM_PLANNED) { m->state=HR_ITEM_OMITTED; snprintf(m->note,sizeof(m->note),"not the last failed boot"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             for (unsigned i=first;i<first+segs;i++) if (p->items[i].state==HR_ITEM_PLANNED) { p->items[i].state=HR_ITEM_OMITTED; snprintf(p->items[i].note,sizeof(p->items[i].note),"not the last failed boot"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             continue;
         }
         if (level==HR_BUNDLE_COMPACT) {
             /* The protected prefix (black-box replay, startup) and the newest records. */
-            window(m,HR_BUNDLE_HEAD,segs ? 0 : HR_BUNDLE_TAIL);
+            if (m->state==HR_ITEM_PLANNED) window(m,HR_BUNDLE_HEAD,segs ? 0 : HR_BUNDLE_TAIL);
             unsigned newest=first+segs;   /* the newest readable segment */
             for (unsigned i=first;i<first+segs;i++) if (p->items[i].state==HR_ITEM_PLANNED) newest=i;
             for (unsigned i=first;i<first+segs;i++) {
@@ -273,8 +287,8 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
                 else { s->state=HR_ITEM_OMITTED; snprintf(s->note,sizeof(s->note),"compact collection"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             }
         } else {
-            window(m,m->size,0);
-            uint64_t used=m->size;
+            uint64_t used=0;
+            if (m->state==HR_ITEM_PLANNED) { window(m,m->size,0); used=m->size; }
             for (unsigned i=first+segs;i-->first;) {   /* newest first */
                 struct hr_bundle_item *s=&p->items[i];
                 if (s->state!=HR_ITEM_PLANNED) continue;
@@ -296,7 +310,9 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         if (it && !probe(io,it,p)) window(it,other/2,other/2);
     }
     /* Dr. Watson's place: the crash reports (fault-reporting.md, CRASHn.TXT
-     * native and WCRASHn.TXT Win32, held ones below Users/u<uid>/). */
+     * native and WCRASHn.TXT Win32, held ones below Users/u<uid>/). Round 3
+     * (P2-8): each one is probed like every other source, so an unreadable
+     * report is failed with its error, never an empty success. */
     for (unsigned i=0;i<crashes;i++) {
         char zip[HR_ZIP_NAME], source[96];
         const char *leaf=crash[i], *slash=strrchr(leaf,'/'), *scheme=strchr(leaf,':'), *last=strrchr(leaf,':');
@@ -308,14 +324,29 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         snprintf(source,sizeof(source),"%s%s",scheme ? "" : "log:",leaf);
         struct hr_bundle_item *it=add(p,zip,source,HR_ITEM_TEXT,255);
         if (!it) break;
-        it->size=crash_bytes[i]; window(it,other/2,other/2);
+        if (!probe(io,it,p)) window(it,other/2,other/2);
     }
+    /* Round 3 (P2-10): what the listing could not deliver. */
+    if (list_error) (void)hr_bundle_plan_failed(p,"LOGS/","dir:log:",list_error,NULL);
+    if (segments_over) { char note[40]; snprintf(note,sizeof(note),"%u more segments not listed",segments_over); (void)hr_bundle_plan_failed(p,"BOOT/","dir:log:",0,note); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+    if (crashes_over) { char note[40]; snprintf(note,sizeof(note),"%u more crash reports not listed",crashes_over); (void)hr_bundle_plan_failed(p,"CRASH/","dir:log:",0,note); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
     for (unsigned i=0;i<p->count;i++) if (p->items[i].state==HR_ITEM_PLANNED) p->raw+=p->items[i].head+p->items[i].tail;
     /* Estimate: kernel records compress about 5:1 with the fixed-Huffman
      * DEFLATE (measured on trial logs, docs/validation/fx-testerlogs.md);
      * the upper bound assumes 2:1 plus headers and the generated texts. */
     p->estimate=p->raw/5+(uint64_t)p->count*128u+96u*1024u;
     p->upper=p->raw/2+(uint64_t)p->count*256u+256u*1024u;
+    return 0;
+}
+
+int hr_bundle_plan_failed(struct hr_bundle_plan *p,const char *zip,const char *source,int error,const char *note)
+{
+    if (!p || !zip || !source || error>0) return -EINVAL;
+    struct hr_bundle_item *it=add(p,zip,source,HR_ITEM_TEXT,255);
+    if (!it) return -ENOSPC;
+    it->state=error ? HR_ITEM_FAILED : HR_ITEM_OMITTED; it->error=error;
+    if (note) snprintf(it->note,sizeof(it->note),"%s",note);
+    else snprintf(it->note,sizeof(it->note),error ? "cannot be listed (error %d)" : "not listed",error); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
     return 0;
 }
 
@@ -377,7 +408,10 @@ static void digest(struct writer *w,unsigned boot,const char *line,size_t n)
         }
     }
     if (boot!=0 || !w->rings) return;
-    static const char *const display[]={"[display]","[accel]","[vesa]","[agp]","[savage-ddx]","[mach64]","[s3virge]","[tdfx]","[asd]",0};
+    static const char *const display[]={"[display]","[accel]","[vesa]","[agp]","[asd]",
+        /* the display drivers' own record tags (exact-line exemption in tests/host/test_display_driver_names.py) */
+        "[savage-ddx]","[mach64]","[s3virge]","[tdfx]",
+        0};
     static const char *const three[]={"[3d]","[render3d]","[drm]","[opengl]",0};
     static const char *const audio[]={"[audio]","[ac97]","[sb16]","[emu10k1]","[cmipci]","[maestro]",0};
     static const char *const network[]={"[net]","[ndis]","[network]",0};
@@ -538,7 +572,8 @@ int hr_bundle_summary(const struct hr_bundle_plan *p,char *out,size_t cap)
             "- display, 3D, audio and network driver states and the installed build identity\r\n\r\n" /* l10n-ignore: archive text */
             "Removed or replaced before saving: user and computer names, profile paths and the names of\r\n" /* l10n-ignore: archive text */
             "files in user folders, IP and MAC addresses, network and share names, e-mail, IRC and Telegram\r\n" /* l10n-ignore: archive text */
-            "identifiers, web addresses and host names, and anything typed (titles, commands, keys).\r\n" /* l10n-ignore: archive text */
+            "identifiers, web addresses and host names, the names of programs that are not installed,\r\n" /* l10n-ignore: archive text */
+            "what programs printed and anything typed (titles, commands, keys).\r\n" /* l10n-ignore: archive text */
             "Nothing was sent anywhere: this file stays where it was saved until you send it.\r\n"); /* l10n-ignore: archive text */
     return 0;
 }

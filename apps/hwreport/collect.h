@@ -25,6 +25,9 @@ struct hr_collect {
     char *report, *state;
     size_t report_length, state_length;
     int report_error, state_error, plan_error;
+    char *manifest;     /* HARDWARE/HWMANIFEST.JSON, filtered with the other extras */
+    size_t manifest_length;
+    int manifest_error;
     struct hr_bundle_result result;
     int saved;          /* 0, or the error of the last save */
     char saved_path[128];
@@ -44,4 +47,8 @@ void hr_collect_free(struct hr_collect *);
 /* Host tests reuse the source adapter over a folder (no log service). */
 void hr_collect_io(struct hr_bundle_io *);
 int hr_collect_identity(struct hr_identity *);
+/* Round 3 (P1-2): the names of the program and module files under the
+ * program and system roots and in this profile's installed-programs ledger
+ * (hr_collect_identity calls it). */
+void hr_collect_programs(struct hr_identity *);
 #endif

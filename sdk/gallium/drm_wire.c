@@ -25,6 +25,22 @@
 #include "cg_drm.h"
 #include "driver.h"
 
+/* Round 4: the private records are abi.h's (cg_drm.h restates them). */
+#define CG_SAME(a, b, f) (__builtin_offsetof(struct a, f) == __builtin_offsetof(struct b, f))
+_Static_assert(CG_DRM_IOCTL_MAP == CIUKI_DRM_IOCTL_MAP && CG_DRM_IOCTL_UNMAP == CIUKI_DRM_IOCTL_UNMAP &&
+               CG_DRM_IOCTL_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "private request numbers");
+_Static_assert(sizeof(struct cg_drm_map) == sizeof(struct ciuki_drm_map) && CG_SAME(cg_drm_map, ciuki_drm_map, offset) &&
+               CG_SAME(cg_drm_map, ciuki_drm_map, bytes) && CG_SAME(cg_drm_map, ciuki_drm_map, prot) &&
+               CG_SAME(cg_drm_map, ciuki_drm_map, pad) && CG_SAME(cg_drm_map, ciuki_drm_map, address), "map record");
+_Static_assert(sizeof(struct cg_drm_unmap) == sizeof(struct ciuki_drm_unmap) &&
+               CG_SAME(cg_drm_unmap, ciuki_drm_unmap, address) && CG_SAME(cg_drm_unmap, ciuki_drm_unmap, bytes),
+               "unmap record");
+_Static_assert(sizeof(struct cg_drm_present) == sizeof(struct ciuki_drm_present) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, handle) && CG_SAME(cg_drm_present, ciuki_drm_present, offset) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, pitch) && CG_SAME(cg_drm_present, ciuki_drm_present, width) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, height) && CG_SAME(cg_drm_present, ciuki_drm_present, cpp),
+               "present record");
+
 static int cg_drm_wire(void *opaque, cm_exchange exchange, unsigned request, void *data, size_t bytes) {
     if (bytes != CG_DRM_IOC_SIZE(request) || bytes > CIUKI_DRM_IOCTL_ARGUMENT_MAX || (bytes && !data))
         return -EINVAL;

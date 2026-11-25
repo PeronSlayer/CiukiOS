@@ -304,9 +304,46 @@ static void vblank(void)
     CHECK(engine.ops.wait_vblank(&engine)==-EOPNOTSUPP);
     tests++;
 }
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): the panic path's display
+ * start with a Mesa client's planes on the CRTC (r128_cce_flip): register
+ * writes only, the CCE stopped first (r128_do_cce_stop), then the scanout
+ * r128_engine_init qualified (CRTC_OFFSET_CNTL 0, CRTC_OFFSET 0). */
+static void panic_home(void)
+{
+    fixture(32,true);
+    CHECK(engine.ops.panic_home && !engine.ops.flip);
+    f.regs[0x7fc/4]=1u<<30; f.regs[0x704/4]=0x80000000u; f.regs[0x224/4]=0x22f000u; f.regs[0x228/4]=1u<<16;
+    unsigned drains=f.drains; f.count=0;
+    engine.ops.panic_home(&engine);
+    CHECK(f.count==4); trace(0,0x7fc,0); trace(1,0x704,1u<<27); trace(2,0x228,0); trace(3,0x224,0);
+    CHECK(f.drains==drains);
+    tests++;
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): accel_ops.power. Suspend
+ * idles the engine (no Mesa owner linked here: nothing else); resume after
+ * the firmware restored the mode runs r128_engine_init again: the scanout
+ * proof, the 2D defaults, the cursor hidden for the desktop to set again. */
+static void power_cycle(void)
+{
+    fixture(32,true);
+    CHECK(engine.ops.power);
+    f.count=0;
+    CHECK(!engine.ops.power(&engine,false));
+    engine.cursor_loaded=true;
+    f.regs[0x16e4/4]=0;   /* DEFAULT_PITCH lost in the power cycle */
+    f.count=0;
+    CHECK(!engine.ops.power(&engine,true) && engine.active && !engine.quarantined && !engine.cursor_loaded);
+    CHECK(f.regs[0x16e4/4]==f.fb.pitch/32); /* 8-pixel units at 32 bpp */
+    /* A restored CRTC the 2D owner cannot prove (a moved scanout) fails
+     * the resume; fbdev then quarantines the accelerator. */
+    f.regs[0x224/4]=0x1000;
+    CHECK(engine.ops.power(&engine,true)==-EOPNOTSUPP);
+    tests++;
+}
 int main(void)
 {
     commands(16); commands(32); refusals(); cursors(16); cursors(32); timeouts(); scanout_refusal(); rgb555(); cce_retention(); vblank();
+    panic_home(); power_cycle();
     printf("rage128 engine: %u groups passed\n",tests);
     return 0;
 }

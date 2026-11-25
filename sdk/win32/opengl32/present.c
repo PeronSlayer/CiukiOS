@@ -417,6 +417,8 @@ BOOL gl_present(struct gl_context *c, int front) {
     return 0;
   int mesa=gl_mesa_present(c,front);
   if(mesa>=0) return mesa;
+  /* fx-gpuplat round 4: a softpipe frame is in the RAM back buffer. */
+  if(mesa==-2) front=0;
   gl_hw_probe(c);
   const uint32_t *source = front ? c->front_color : c->back_color;
   bind_user();

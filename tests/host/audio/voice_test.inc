@@ -13,18 +13,19 @@ static uint32_t voice_read(void *cookie, uint16_t port, unsigned width)
 {
     struct voice_hw *h = cookie;
     if (port == 0xcfc) return h->cfg[(h->address & 255) / 4];
-    if (port == 0x4d0 || port == 0x4d1) return 255;
+    if (port == 0x4d0 || port == 0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     unsigned off = port - audio_dma.base;
     CHECK(off < 256);
     if (off == 0x80) return h->active[0];
     if (off == 0xb4 && !vh_ali()) return h->active[1];
+    if(off==0x80 || off==0xb4)return h->active[off==0xb4];
     if (off == 0xc8) return h->dead_timer ? 0 : h->timer;
     if (off == 0xa0 && width == 1) return h->selected;
     if (off == 0x98) return h->pending[0];
     if (off == 0xd8) return h->pending[1];
     if (off == 0xb0) return (h->pending[0] || h->pending[1] ? 0x20 : 0) | h->regs[off / 4];
     if (off == 0xc0 && width == 2) return 16383 - h->capture_frame * 2;
-    if (off >= 0xe0) return h->voices[h->selected][(off - 0xe0) / 4];
+    if (off >= 0xe0) {uint32_t v=h->voices[h->selected][(off-0xe0)/4]>>((off&3)*8);return width==1 ? v&255 : width==2 ? v&65535 : v;}
     if ((h->codec_busy || h->tick<h->codec_busy_until) && (off == 0x44 || off == (vh_nx() ? 0x48u : 0x40u)))
         return vh_nx() ? 0xc00 : 0x8000;
     uint32_t v = h->regs[off / 4] >> ((off & 3) * 8);
@@ -57,7 +58,7 @@ static void voice_write(void *cookie, uint16_t port, uint32_t value, unsigned wi
         return;
     }
     if (off == 0xa0 && width == 1) { h->selected = value; CHECK(value < 64); return; }
-    if (off >= 0xe0) { h->voices[h->selected][(off - 0xe0) / 4] = value; return; }
+    if (off >= 0xe0) {unsigned sh=(off&3)*8;uint32_t mask=width==4 ? UINT32_MAX : ((1u<<(width*8))-1)<<sh;uint32_t *v=&h->voices[h->selected][(off-0xe0)/4];*v=(*v&~mask)|(value<<sh);return;}
     if (off == 0x80 || (off == 0xb4 && !vh_ali())) {
         unsigned bank = off == 0xb4;
         h->active[bank] |= value; h->starts++;
@@ -173,7 +174,7 @@ static void test_voice_engines(void)
     test_ali_voice_routes();
     static struct audio_frame marker[256], captured[512];
     for (unsigned i = 0; i < 256; i++) marker[i] = (struct audio_frame){1234, -2345};
-    for (unsigned variant = 0; variant < 4; variant++) {
+    for (unsigned variant = 2; variant < 4; variant++) {
         enum audio_backend_kind kind = variant < 2 ? AUDIO_TRIDENT_DX + variant : AUDIO_ALI5451;
         voice_setup(kind, variant == 3 ? 2 : 1);
         if(kind==AUDIO_ALI5451) vh.regs[0xd4/4]=1u<<31; /* idle PCM-in routing is not active DMA */
@@ -320,10 +321,10 @@ static void test_voice_engines(void)
     struct pci_func invalid = {.vendor=0x10b9,.device=0x5455,.class_code=4,.subclass=1};
     enum audio_backend_kind kind;
     CHECK(!ali5451_match(&invalid, &kind)); invalid.vendor = 0x1039; invalid.device = 0x7018;
-    CHECK(!trident_match(&invalid, &kind));
+    CHECK(trident_match(&invalid, &kind) && kind==AUDIO_SIS7018);
     dma_selected = false; memset(&audio_dma, 0, sizeof(audio_dma)); memset(&ac97, 0, sizeof(ac97));
     audio.backend_pci = (struct pci_func){0}; audio.backend_name = 0; audio.backend_touched = false;
     audio.error = 0; audio.ready = audio.running = audio.quarantined = false; memset(&audio.caps, 0, sizeof(audio.caps));
     CHECK(pages_used == baseline && !audio.commitment_pages);
-    puts("f1-120 DX/NX/M5451 rev1/rev2: voice packing, codec, PCM wrap, capture copy/generations, IRQ ownership, stop and permanent quarantine PASS");
+    puts("f1-120 M5451 rev1/rev2 (Trident superseded by upstream model): voice packing, codec, PCM wrap, capture copy/generations, IRQ ownership, stop and permanent quarantine PASS");
 }

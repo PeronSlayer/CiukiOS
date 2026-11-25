@@ -29,7 +29,7 @@ static int checks;
 #define GART_BYTES (8u << 20)
 enum { H_NULL = 0x00000000, H_VRAM = 0xbeef0201, H_GART = 0xbeef0202, H_FENCE = 0xbeef1e00, H_NTFY = 0xbeef0301,
        H_QUERY = 0xbeef0351, H_3D = 0xbeef3097, H_M2MF = 0xbeef3901, H_SF2D = 0xbeef6201, H_SWZ = 0xbeef5201,
-       H_SIFM = 0xbeef7701, H_GDI = 0xbeef4a01 };
+       H_SIFM = 0xbeef7701, H_GDI = 0xbeef4a01, H_BIG = 0xbeef0203 };
 
 static uint8_t vram[VRAM_BYTES], gart[GART_BYTES];
 static int rd(void *ctx, uint32_t domain, uint64_t a, void *out, uint32_t n) {
@@ -68,6 +68,8 @@ static void end(struct stream *s) {
 static const struct nv61_vfy_buffer bufs[] = {
     {NV61_VFY_GART, 0x000000, 4096}, {NV61_VFY_VRAM, 0x100000, 16384}, {NV61_VFY_VRAM, 0x104000, 16384},
     {NV61_VFY_VRAM, 0x108000, 256},  {NV61_VFY_GART, 0x200000, 72},    {NV61_VFY_VRAM, 0x110000, 8192},
+    /* round 7: 6 a vertex buffer at 258 MiB of a 512 MiB GART DMA object (H_BIG) */
+    {NV61_VFY_GART, 0x10200000, 72},
 };
 
 static struct nv61_vfy *channel(uint32_t chipset) {
@@ -82,6 +84,8 @@ static struct nv61_vfy *channel(uint32_t chipset) {
     CHECK(!nv61_vfy_add_dma(v, H_FENCE, NV61_VFY_GART, 0, 0x300000, 0x30001f), "fence");
     CHECK(!nv61_vfy_add_dma(v, H_NTFY, NV61_VFY_GART, 0, 0x300020, 0x30003f), "notify");
     CHECK(!nv61_vfy_add_dma(v, H_QUERY, NV61_VFY_GART, 0, 0x300040, 0x300fbf), "query");
+    /* round 7: the NV41/NV44 GART's 512 MiB (nvkm mmu nv41/nv44 limits) */
+    CHECK(!nv61_vfy_add_dma(v, H_BIG, NV61_VFY_GART, 1, 0, (512u << 20) - 1), "512 MiB GART dma");
     CHECK(!nv61_vfy_add_object(v, H_NULL, 0x0030) && !nv61_vfy_add_object(v, H_3D, c3d) &&
               !nv61_vfy_add_object(v, H_M2MF, 0x0039) && !nv61_vfy_add_object(v, H_SF2D, 0x0062) &&
               !nv61_vfy_add_object(v, H_SWZ, chipset >= 0x40 ? 0x309e : 0x039e) &&
@@ -327,38 +331,96 @@ static void run(uint32_t chipset) {
         end(&t);
         if (!k && curie)
             EXPECT_REFUSED(v, &t, 6, -13, "texture outside");
-        else if (!k)   /* round 4, lead decision 8: level 0 fits, the chain does not */
-            EXPECT_REFUSED(v, &t, 6, -13, "partial RANKINE mip chain");
-        else
+        else   /* round 7: RANKINE MAX_LOD 0 (TEX_ENABLE 0x40000000): the sampler reads level 0 only */
             CHECK(!submit(v, &t, 6, &f), "[%s] texture sized as the hardware fetches it (%d): %s", label, k, f.rule);
     }
+    /* 12e. Round 7 (owner correction: trust the hardware; was lead decision
+     * 8's refusal of a partial RANKINE chain): the levels the sampler reads
+     * are bounded by TEX_ENABLE's MIPMAP_MAX_LOD (rnndb bits 14-17), one
+     * more for a fractional maximum (bits 6-13, nv30_fragtex.c:123). The
+     * 32x32 mip chain in the last 4 KiB of buffer 5: MAX_LOD 0 reads 4096
+     * bytes (admitted above); MAX_LOD 5 the full 5460-byte chain and MAX_LOD
+     * 0.5 two levels (5120 bytes): both outside. */
+    if (!curie)
+        for (int k = 0; k < 2; k++) {
+            t.n = 0;
+            m(&t, 7, 0x1a00, 7, 0x111000u, 0x05500000u | 0x0621u | 0x00080000u, 0u,
+              0x40000000u | (k ? 0x2000u : 5u << 14), 0xaae4u, 0x01012000u, 0u);
+            m(&t, 7, 0x1808, 1, 5u);
+            m(&t, 7, 0x1808, 1, 0u);
+            end(&t);
+            EXPECT_REFUSED(v, &t, 6, -13, "texture outside");
+        }
     t.n = 0;
     m(&t, 7, 0x1a0c, 1, 0u);
     end(&t);
     CHECK(!submit(v, &t, 6, &f), "[%s] texture off: %s", label, f.rule);
-    /* 12d. Round 4 (lead decision 4): TEX_FILTER_OPTIMIZATION of units 4-7,
-     * which nv30_fragtex.c writes for every enabled unit, is admitted; units
-     * 8-15 have no upstream definition and are refused with their rule. */
+    /* 12d. TEX_FILTER_OPTIMIZATION of units 4-7, which nv30_fragtex.c writes
+     * for every enabled unit, is admitted. Round 7 (owner correction: the
+     * family reports upstream's 16 samplers): units 8-15 at the rnndb
+     * strides are admitted (a disabled unit 8, its filter optimisation), and
+     * an enabled unit 12 is bounded like unit 0: 32x32 in buffer 5 fits,
+     * 64x64 does not. */
     t.n = 0;
     m(&t, 7, 0x0b14, 1, 0x00002dc4u);
     end(&t);
     CHECK(!submit(v, &t, 6, &f), "[%s] TEX_FILTER_OPTIMIZATION(5): %s", label, f.rule);
     t.n = 0;
     m(&t, 7, 0x1b0c, 1, 0u);
+    m(&t, 7, 0x0b20, 1, 0x00002dc4u);
     end(&t);
-    EXPECT_REFUSED(v, &t, 6, -13, "texture units 8-15");
+    CHECK(!submit(v, &t, 6, &f), "[%s] TEX_ENABLE(8), TEX_FILTER_OPTIMIZATION(8): %s", label, f.rule);
+    for (int size = 64; size >= 32; size /= 2) {
+        t.n = 0;
+        if (curie) {
+            m(&t, 7, 0x1870, 1, 1u << 20);   /* TEX_SIZE1(12) */
+            m(&t, 7, 0x1b80, 7, 0x110000u, 0x00018529u, 0u, 0x80000000u, 0xaae4u, 0x01012000u,
+              (uint32_t)size << 16 | (uint32_t)size);
+        } else {
+            m(&t, 7, 0x1b80, 7, 0x110000u, 0x00000629u | (size == 64 ? 0x06600000u : 0x05500000u), 0u, 0x40000000u,
+              0xaae4u, 0x01012000u, 0u);
+        }
+        m(&t, 7, 0x1808, 1, 5u);
+        m(&t, 7, 0x1808, 1, 0u);
+        end(&t);
+        if (size == 64)
+            EXPECT_REFUSED(v, &t, 6, -13, "texture outside");
+        else
+            CHECK(!submit(v, &t, 6, &f), "[%s] unit 12 32x32 texture: %s", label, f.rule);
+    }
     t.n = 0;
-    m(&t, 7, 0x0b20, 1, 0u);
+    m(&t, 7, 0x1b8c, 1, 0u);
     end(&t);
-    EXPECT_REFUSED(v, &t, 6, -13, "texture units 8-15");
-    /* 12c. VTXBUF bits 28-30 are outside the rnndb OFFSET mask: refused, not
-     * masked (the hardware may add them to the address). */
+    CHECK(!submit(v, &t, 6, &f), "[%s] unit 12 off: %s", label, f.rule);
+    /* 12c. Round 7 (owner correction: trust the hardware; was the round-4
+     * refusal of VTXBUF bits 28-30): the offset upstream relocates (bits
+     * 0-30, nv30_vbo.c:158-161) is the address. A vertex array at 258 MiB
+     * with no buffer there is outside; through the 512 MiB GART object with
+     * buffer 6 there it is admitted; a fetch past buffer 6's end is not. */
     t.n = 0;
     m(&t, 7, 0x1680, 1, 0x90000000u | 0x200000u);
     m(&t, 7, 0x1808, 1, 5u);
     m(&t, 7, 0x1814, 1, 0u);
     end(&t);
-    EXPECT_REFUSED(v, &t, 6, -13, "VTXBUF bits 28-30");
+    EXPECT_REFUSED(v, &t, 7, -13, "vertex array outside");
+    for (int k = 0; k < 2; k++) {
+        t.n = 0;
+        m(&t, 7, 0x01a0, 1, H_BIG);
+        m(&t, 7, 0x1680, 1, 0x90000000u | (0x200000u + (k ? 64u : 12u)));
+        m(&t, 7, 0x1808, 1, 5u);
+        m(&t, 7, 0x1814, 1, 0u);
+        m(&t, 7, 0x1808, 1, 0u);
+        end(&t);
+        if (!k)
+            CHECK(!submit(v, &t, 7, &f), "[%s] vertex array at 258 MiB: %s", label, f.rule);
+        else
+            EXPECT_REFUSED(v, &t, 7, -13, "vertex array outside");
+    }
+    t.n = 0;                             /* the frame's vertex buffers again */
+    m(&t, 7, 0x01a0, 1, H_GART);
+    m(&t, 7, 0x1680, 2, 0x80000000u | (0x200000u + 12u), 0x80000000u | 0x200000u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] VTXBUF restored: %s", label, f.rule);
     /* 13. M2MF (NV03_M2MF, nv_m2mf.xml.h:125-153): 3 lines of 24 bytes from
      * the 72-byte vertex buffer 4 into buffer 1 are admitted, also with a
      * negative destination pitch; a fourth source line, or a destination

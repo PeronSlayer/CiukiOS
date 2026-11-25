@@ -28,7 +28,10 @@
  * the copies; a partial range ends at a RET written into the copy over the
  * header at `word`, restored after the wait), fenced, waited for, and the
  * graphics engine is waited idle (PGRAPH_STATUS, NV04_PGRAPH_STATUS
- * 0x400700, as nvkm's gr/nv04.c nv04_gr_idle polls it).
+ * 0x400700, as nvkm's gr/nv04.c nv04_gr_idle polls it). Since round 7 the
+ * wait and the idle poll are the layer's sync service (linuxdrm_vsync,
+ * gpu-platform-complete.md 14.2): its bounded uninterruptible fence wait
+ * and its hung-wait quarantine.
  *
  * Fragment programs (lead decision 3; design section 16.5): the verifier
  * hands every 16 bytes its scan read to own_append, so the copy in the
@@ -73,6 +76,7 @@
 #include "verify.h"
 #include "ciuki_nv61_vpush.h"
 #include "port.h"
+#include <linuxdrm.h>          /* round 7: the layer's sync service (linuxdrm_vsync) */
 
 #define VCHANS 32                      /* PFIFO channels of NV40 (fifo/nv40.c) */
 #define PREAMBLE 2u                    /* spare words before each range copy */
@@ -311,6 +315,7 @@ static int sync_objects(struct nouveau_drm *drm, struct nouveau_abi16_chan *ac, 
 struct reader_ctx {
     struct ciuki_nv61_vpush *vp;
     struct nouveau_channel *chan;
+    int partial;                       /* round 7: vsync_queue ended a copy with a RET */
 };
 
 static int vreader_read(void *ctx, u32 domain, u64 address, void *out, u32 bytes)
@@ -382,39 +387,51 @@ static int queue_prefix(struct ciuki_nv61_vpush *vp, struct nouveau_channel *cha
 }
 
 /* NV04_PGRAPH_STATUS (0x400700) reads 0 when every PGRAPH unit is idle
- * (nvkm/engine/gr/nv04.c nv04_gr_idle). */
-static int engines_idle(struct nouveau_drm *drm)
+ * (nvkm/engine/gr/nv04.c nv04_gr_idle). Round 7: one poll; the layer's sync
+ * service (linuxdrm_vsync) repeats it at its wait steps within its bound. */
+static int vsync_idle(void *ctx)
 {
-    struct nvif_object *dev = &drm->client.device.object;
-    unsigned long until = jiffies + msecs_to_jiffies(VSYNC_TIMEOUT_MS);
+    struct reader_ctx *rc = ctx;
+    struct nvif_object *dev = &rc->vp->drm->client.device.object;
     if (!dev->map.ptr)
         return 0;
-    while (nvif_rd32(dev, 0x400700)) {
-        if (time_after(jiffies, until))
-            return -ETIMEDOUT;
-        udelay(1);
-    }
-    return 0;
+    return nvif_rd32(dev, 0x400700) ? -EBUSY : 0;
+}
+
+/* Round 7: queue_prefix of the layer's sync service (fx-gpuplat round 5,
+ * gpu-platform-complete.md 14.2): the verified words before (range, word)
+ * queued (queue_prefix above), then a fence emitted behind them on the same
+ * channel. The fence is emitted even when nothing new was queued: it then
+ * covers the channel's earlier work, which a read of GPU memory written by
+ * an earlier submission also needs. The layer takes a reference of the
+ * fence's dma_fence and drops it after the wait. */
+static struct dma_fence *vsync_queue(void *ctx, uint32_t range, uint32_t word)
+{
+    struct reader_ctx *rc = ctx;
+    struct nouveau_fence *fence = NULL;
+    struct dma_fence *f;
+    int partial = queue_prefix(rc->vp, rc->chan, range, word), ret;
+    if (partial < 0)
+        return ERR_PTR(partial);
+    rc->partial = partial;
+    ret = nouveau_fence_new(rc->chan, false, &fence);
+    if (ret)
+        return ERR_PTR(ret);
+    f = dma_fence_get(&fence->base);
+    nouveau_fence_unref(&fence);
+    return f;
 }
 
 static int vsync(void *ctx, u32 range, u32 word)
 {
     struct reader_ctx *rc = ctx;
     struct ciuki_nv61_vpush *vp = rc->vp;
-    struct nouveau_fence *fence = NULL;
-    int partial, ret;
+    const struct linuxdrm_vsync service = {.ctx = rc, .queue_prefix = vsync_queue, .engines_idle = vsync_idle};
+    int ret;
 
-    partial = queue_prefix(vp, rc->chan, range, word);
-    if (partial < 0)
-        return partial;
-    ret = nouveau_fence_new(rc->chan, false, &fence);
-    if (!ret) {
-        ret = nouveau_fence_wait(fence, false, false);
-        nouveau_fence_unref(&fence);
-    }
-    if (!ret)
-        ret = engines_idle(vp->drm);
-    if (partial)
+    rc->partial = 0;
+    ret = linuxdrm_vsync(&service, range, word, VSYNC_TIMEOUT_MS);
+    if (rc->partial)
         vp->map[vp->partial_at] = vp->partial_saved;
     vp->syncs++;
     ciuki_nv61_env->stats.verifier_syncs++;

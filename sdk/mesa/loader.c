@@ -35,6 +35,7 @@ int cm_wait_swap(struct cm_context *c) {
     return cm_swap_control(c)?c->driver->wait_swap(c->private):-95;
 }
 int cm_swap(struct cm_context *c) { return c?c->driver->swap(c->private):-22; }
+int cm_flipped(struct cm_context *c) { return c && c->driver->flipped && c->driver->flipped(c->private); }
 void *cm_get_proc(const char *name) {
     /* Upstream's mangled glapi lookup expects the same prefix as its C
      * symbols, even though public WGL procedure names retain "gl". */

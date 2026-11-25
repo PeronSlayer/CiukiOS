@@ -348,6 +348,50 @@ static int stop(void *ctx)
     if (!e) s->cursor_loaded=false;
     return e;
 }
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): accel_ops.
+ * panic_home without flip. A Mesa client's DRI1 module may have the CRTC on
+ * the client's planes (Linux r128_cce_flip); the panic screen is drawn at
+ * row 0. Interrupts off, no lock, no wait: the CCE's microengine is stopped
+ * first as Linux r128_do_cce_stop does (PM4_MICRO_CNTL 0, PM4_BUFFER_CNTL
+ * NONPM4|NOUPDATE: r128_cce.c 249-256), so no queued flip moves the scanout
+ * again, then the scanout r128_engine_init qualified: CRTC_OFFSET_CNTL 0
+ * (no flip latch) and CRTC_OFFSET 0. The 2D owner never runs the CCE. */
+#define R128_PANIC_PM4_MICRO_CNTL 0x07fcu
+#define R128_PANIC_PM4_NOUPDATE (1u<<27)
+static void panic_home(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if (!s->io.write) return;
+    wr(s,R128_PANIC_PM4_MICRO_CNTL,0);
+    wr(s,R128_PM4_BUFFER_CNTL,R128_PANIC_PM4_NOUPDATE);
+    wr(s,R128_CRTC_OFFSET_CNTL,0);
+    wr(s,R128_CRTC_OFFSET,0);
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2):
+ * accel_ops.power, presenter held by fbdev's power transaction. suspend:
+ * the 2D engine idle, then the Mesa owner keeps its client
+ * (r128_mesa_owner_power(false): the DDX's CCE stop; 0 without a client,
+ * -EBUSY for a page-flipping one). resume, after the firmware restored the
+ * same mode: r128_engine_init again on the same framebuffer and register
+ * window (its read-only scanout proof of the restored CRTC, the 2D defaults,
+ * the cursor hidden for the desktop to set again), then the owner's
+ * r128_mesa_owner_power(true) (the module's R128_INIT steps). */
+extern int r128_mesa_owner_power(bool) __attribute__((weak));
+static int power(void *ctx, bool resume)
+{
+    struct r128_engine *s=ctx;
+    if (s->quarantined || !s->active) return -ENODEV;
+    if (!resume) {
+        int e=sync_engine(s);
+        if (e) return e;
+        return r128_mesa_owner_power ? r128_mesa_owner_power(false) : 0;
+    }
+    struct fb_device fb=s->fb;
+    s->cursor_loaded=false;
+    int e=r128_engine_init(s,&fb,s->io,s->cursor,s->cursor_offset);
+    if (!e && r128_mesa_owner_power) e=r128_mesa_owner_power(true);
+    return e;
+}
 static unsigned caps(void *ctx)
 {
     struct r128_engine *s=ctx;
@@ -367,7 +411,7 @@ int r128_engine_init(struct r128_engine *s, const struct fb_device *d, struct r1
     s->io=io; s->fb=*d; s->cursor=cursor; s->cursor_offset=cursor_offset;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.panic_home=panic_home,.power=power,
         .wait_vblank=wait_vblank};
     s->reason="unsupported_scanout";
     /* Read-only scanout proof. Nonzero offsets/tiling and CRTC2 ownership

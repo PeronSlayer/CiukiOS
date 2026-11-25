@@ -105,8 +105,10 @@ LATER = {
        + _units("dispnv04", "arb crtc cursor dac dfp disp hw overlay tvmodesnv17 tvnv04 tvnv17")
        + _units("nvif", "conn disp outp"),
 }
-# lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice).
-LIB = (LINUX / "drivers/i2c/algos/i2c-algo-bit.c",)
+# lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice);
+# round 7: so is drivers/i2c/algos/i2c-algo-bit.c (fx-gpuplat round 4 compiles
+# it once in the layer, linuxdrm/build.py KMS_EXTRA, with the I2C core).
+LIB = ()
 LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
 # generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).

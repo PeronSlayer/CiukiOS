@@ -595,7 +595,7 @@ struct dosvm {
     const struct task *present_waiter;
     bool present_dispatch;
     struct {
-        bool sleeping, seen;
+        bool sleeping, seen, input_wait;
         uint64_t last_tick, poll_tick;
         uint32_t events, blocks, reasons, count[DOSVM_IDLE_REASONS], polls, busy_permille;
         /* Observe the real INT 16h return, including guest IVT hooks. Fixed

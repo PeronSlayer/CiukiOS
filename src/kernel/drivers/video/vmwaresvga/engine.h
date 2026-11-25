@@ -54,8 +54,33 @@ int vmsvga_engine_cursor_test(struct vmsvga_engine *, uint64_t,
 #define VMSVGA_WAIT3D_LIMIT_US 1000000u
 int vmsvga_engine_submit3d(struct vmsvga_engine *, const uint32_t *, unsigned,
                            uint32_t fence, unsigned wait_us);
+/* fx-svga round 3: the transport shares the FIFO with the 2D owner, the
+ * X.Org VMware DDX (ddx.c), each user synchronous and the FIFO disabled
+ * between uses. After the DDX's own FIFO window (VMWAREInitFIFO rewrote
+ * MIN/MAX/NEXT_CMD/STOP and its commands advanced NEXT_CMD and the host's
+ * STOP) the engine takes its ring back exactly as vmsvga_engine_init set it,
+ * provided the device proves the FIFO disabled, idle and drained; otherwise
+ * the engine is quarantined (no 3D submission). */
+int vmsvga_engine_rebase(struct vmsvga_engine *);
 /* Production port/mapping boundary; replaced by fake registers on the host. */
 struct vmsvga_ports { uint16_t base; volatile uint32_t *fifo; };
 struct vmsvga_io vmsvga_port_io(struct vmsvga_ports *);
+/* fx-svga round 3 (io.c): raw port access for the DDX's X server role
+ * (driver.c checks ownership first) and the vmwgfx preflight's services
+ * (vmwgfx/vmw_port.h), which count what the preflight did. */
+uint8_t vmsvga_io_in8(uint16_t);
+void vmsvga_io_out8(uint16_t, uint8_t);
+uint32_t vmsvga_io_in32(uint16_t);
+void vmsvga_io_out32(uint16_t, uint32_t);
+struct vmsvga_vmwgfx_counts { uint32_t index_selects, value_reads, value_writes, refused, master_enabled, master_refused; };
+/* fx-svga round 4: one record per user of the services (the preflight, then
+ * the module the 3D owner binds), so the counts never outlive their user. */
+struct vmsvga_vmwgfx_port {
+    struct vmsvga_ports *ports;
+    uint8_t bus, slot, function;
+    struct vmsvga_vmwgfx_counts counts;
+};
+struct vmw_port_io;
+struct vmw_port_io vmsvga_vmwgfx_io(struct vmsvga_vmwgfx_port *);
 extern const struct display_driver vmwaresvga_driver;
 #endif

@@ -71,7 +71,6 @@ int ciuki_nv61_strncasecmp(const char *, const char *, size_t);
 int ciuki_nv61_strcasecmp(const char *, const char *);
 size_t ciuki_nv61_strcspn(const char *, const char *);
 size_t ciuki_nv61_strlcpy(char *, const char *, size_t);
-char *ciuki_nv61_strcpy(char *, const char *);
 char *ciuki_nv61_kstrndup(const char *, size_t, gfp_t);
 int ciuki_nv61_kstrtol(const char *, unsigned int, long *);
 int ciuki_nv61_kstrtoul(const char *, unsigned int, unsigned long *);
@@ -81,7 +80,7 @@ int ciuki_nv61_kstrtoul(const char *, unsigned int, unsigned long *);
 #ifndef strlcpy
 #define strlcpy ciuki_nv61_strlcpy
 #endif
-#define strcpy ciuki_nv61_strcpy
+/* strcpy: the layer's (ciuki_linuxdrm.h, lib/string.c semantics), round 7 */
 #define kstrndup ciuki_nv61_kstrndup
 #ifndef kstrtol
 #define kstrtol ciuki_nv61_kstrtol
@@ -276,16 +275,14 @@ void ciuki_nv61_outb(u8 v, unsigned long port);
 #define PCI_D3hot 3
 #define PCI_D3cold 4
 typedef int pci_power_t;
-#ifndef IORESOURCE_MEM
-#define IORESOURCE_IO 0x00000100
-#define IORESOURCE_MEM 0x00000200
-#endif
-#define DEVICE_COUNT_RESOURCE 12
-struct resource { resource_size_t start, end; const char *name; unsigned long flags; };
-/* include/linux/pci.h enum pci_bus_speed values (the PCIe subset). */
-enum pci_bus_speed { PCIE_SPEED_2_5GT = 0x14, PCIE_SPEED_5_0GT = 0x15, PCIE_SPEED_8_0GT = 0x16,
-                     PCIE_SPEED_16_0GT = 0x17, PCI_SPEED_UNKNOWN = 0xff };
-struct pci_bus { unsigned char number; struct pci_dev *self; enum pci_bus_speed max_bus_speed; };
+/* Round 7 (fx-gpuplat round 5, doc 14.3 and 14.12): struct resource, the
+ * IORESOURCE_* flags, struct pci_bus, struct pci_dev, to_pci_dev and the
+ * pci_resource_* accessors are the layer's PCI function vocabulary
+ * (ciuki_linuxdrm.h); this header keeps only what nouveau needs beyond it.
+ * The layer's struct pci_bus carries max_bus_speed (nvkm/subdev/pci/pcie.c:137
+ * reads it) with Linux's whole enum pci_bus_speed: the text fx-gpuplat round
+ * 6 put on the integration (8adc8d4e2), adopted verbatim (this lane's
+ * amendment request 16, gpu-platform-complete.md section 20). */
 struct pci_device_id {
     u32 vendor, device, subvendor, subdevice, class, class_mask;
     kernel_ulong_t driver_data;
@@ -293,25 +290,6 @@ struct pci_device_id {
 #define PCI_DEVICE(vend, dev) .vendor = (vend), .device = (dev), .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
 #define PCI_DEVICE_CLASS(dev_class, dev_class_mask) .class = (dev_class), .class_mask = (dev_class_mask), \
     .vendor = PCI_ANY_ID, .device = PCI_ANY_ID, .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
-struct pci_dev {
-    struct device dev;          /* the layer's device: parent of the drm_device */
-    struct pci_bus *bus;
-    unsigned int devfn;
-    unsigned short vendor, device, subsystem_vendor, subsystem_device;
-    unsigned int class;
-    u8 revision;
-    unsigned int irq;
-    struct resource resource[DEVICE_COUNT_RESOURCE];
-    unsigned int is_pcie:1, msi_enabled:1, enabled:1, master:1;
-    u8 agp_cap;
-    u64 dma_mask;
-    u8 pm_cap;                  /* nouveau_drm.c:756 hides it on Optimus laptops */
-    /* the platform ROM image (x86: the boot VGA device's shadow at 0xC0000,
-     * arch/x86/pci/fixup.c pci_fixup_video) that bios/shadowpci.c
-     * platform_init ioremaps; 0 when the owner has none. */
-    resource_size_t rom;
-    size_t romlen;
-};
 struct pci_driver {
     const char *name;
     const struct pci_device_id *id_table;
@@ -324,14 +302,11 @@ struct pci_driver {
  * its I2C adapters; ciuki_nv61_is_pci tells them apart. */
 bool ciuki_nv61_is_pci(const struct device *);
 #define dev_is_pci(d) ciuki_nv61_is_pci(d)
-#define to_pci_dev(d) container_of((d), struct pci_dev, dev)
-static inline resource_size_t pci_resource_start(const struct pci_dev *p, int bar) { return p->resource[bar].start; }
-static inline resource_size_t pci_resource_end(const struct pci_dev *p, int bar) { return p->resource[bar].end; }
-static inline unsigned long pci_resource_flags(const struct pci_dev *p, int bar) { return p->resource[bar].flags; }
-static inline resource_size_t pci_resource_len(const struct pci_dev *p, int bar)
-{ return p->resource[bar].end ? p->resource[bar].end - p->resource[bar].start + 1 : 0; }
 static inline int pci_domain_nr(const struct pci_bus *b) { (void)b; return 0; }
-static inline bool pci_is_pcie(const struct pci_dev *p) { return p->is_pcie; }
+/* include/linux/pci.h pci_is_pcie (!!pci_pcie_cap): the owner's capability
+ * walk (struct nv61_config pcie) answers for the owner's function. */
+bool ciuki_nv61_pci_is_pcie(const struct pci_dev *p);
+#define pci_is_pcie(p) ciuki_nv61_pci_is_pcie(p)
 int ciuki_nv61_pci_read_config(const struct pci_dev *p, int where, u32 *val, int bytes);
 int ciuki_nv61_pci_write_config(const struct pci_dev *p, int where, u32 val, int bytes);
 static inline int pci_read_config_byte(const struct pci_dev *p, int w, u8 *v) { u32 x = 0; int r = ciuki_nv61_pci_read_config(p, w, &x, 1); *v = (u8)x; return r; }
@@ -465,95 +440,16 @@ void ciuki_nv61_orderly_poweroff(bool force);
 /* ---- linux/power_supply.h -------------------------------------------------- */
 static inline bool power_supply_is_system_supplied(void) { return true; }
 
-/* ---- linux/i2c.h, linux/i2c-algo-bit.h: the records nvkm's I2C subdevice
- * embeds; the I2C core (i2c_transfer through the adapter's algorithm) is in
- * port.c, as drivers/i2c/i2c-core-base.c __i2c_transfer. */
-#define I2C_M_RD 0x0001
-#define I2C_M_TEN 0x0010
-#define I2C_M_DMA_SAFE 0x0200
-#define I2C_M_RECV_LEN 0x0400
-#define I2C_M_NO_RD_ACK 0x0800
-#define I2C_M_IGNORE_NAK 0x1000
-#define I2C_M_REV_DIR_ADDR 0x2000
-#define I2C_M_NOSTART 0x4000
-#define I2C_M_STOP 0x8000
-#define I2C_SMBUS_BLOCK_MAX 32
-#define I2C_FUNC_I2C 0x00000001
-#define I2C_FUNC_10BIT_ADDR 0x00000002
-#define I2C_FUNC_PROTOCOL_MANGLING 0x00000004
-#define I2C_FUNC_NOSTART 0x00000010
-#define I2C_FUNC_SMBUS_BLOCK_PROC_CALL 0x00008000
-#define I2C_FUNC_SMBUS_READ_BLOCK_DATA 0x01000000
-#define I2C_FUNC_SMBUS_EMUL 0x0eff0008
-#define I2C_FUNC_SMBUS_EMUL_ALL (I2C_FUNC_SMBUS_EMUL | I2C_FUNC_SMBUS_READ_BLOCK_DATA | I2C_FUNC_SMBUS_BLOCK_PROC_CALL)
-#define I2C_AQ_NO_CLK_STRETCH 0x00000040
-#define I2C_MODULE_PREFIX "i2c:"
-#define I2C_NAME_SIZE 20
-#define I2C_CLASS_DDC (1 << 3)
-struct i2c_adapter_quirks { u64 flags; int max_num_msgs; u16 max_write_len, max_read_len, max_comb_1st_msg_len, max_comb_2nd_msg_len; };
-struct i2c_msg { u16 addr; u16 flags; u16 len; u8 *buf; };
-struct i2c_adapter;
-struct i2c_algorithm {
-    int (*master_xfer)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
-    int (*master_xfer_atomic)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
-    u32 (*functionality)(struct i2c_adapter *adap);
-};
-struct i2c_adapter {
-    struct module *owner;
-    unsigned int class;
-    const struct i2c_algorithm *algo;
-    const struct i2c_adapter_quirks *quirks;
-    void *algo_data;
-    int timeout, retries;
-    struct device dev;
-    int nr;
-    char name[48];
-};
-struct i2c_board_info { char type[I2C_NAME_SIZE]; unsigned short flags; unsigned short addr; void *platform_data; int irq; };
-#define I2C_BOARD_INFO(dev_type, dev_addr) .type = dev_type, .addr = (dev_addr)
-struct device_driver { const char *name; };
-/* The client's device carries only what therm/ic.c reads (dev.driver: a
- * client without a bound Linux driver is not a monitoring device). */
-struct i2c_client { unsigned short flags; unsigned short addr; char name[I2C_NAME_SIZE]; struct i2c_adapter *adapter;
-                    struct { struct device_driver *driver; void *driver_data; } dev; };
-struct i2c_algo_bit_data {
-    void *data;
-    void (*setsda)(void *data, int state);
-    void (*setscl)(void *data, int state);
-    int (*getsda)(void *data);
-    int (*getscl)(void *data);
-    int (*pre_xfer)(struct i2c_adapter *);
-    void (*post_xfer)(struct i2c_adapter *);
-    int udelay;
-    int timeout;
-    bool can_do_atomic;
-};
-static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return a->dev.driver_data; }
-static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
-int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
-#define i2c_transfer(a, m, n) ciuki_nv61_i2c_transfer((a), (m), (n))
-static inline u8 i2c_8bit_addr_from_msg(const struct i2c_msg *msg)
-{ return (u8)((msg->addr << 1) | (msg->flags & I2C_M_RD)); }
-/* Real functions (i2c-algo-bit.c passes i2c_add_adapter as a pointer). */
-int i2c_add_adapter(struct i2c_adapter *adap);
-int i2c_add_numbered_adapter(struct i2c_adapter *adap);
-void i2c_del_adapter(struct i2c_adapter *adap);
-struct i2c_driver {
-    int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
-    struct device_driver driver;
-};
-#define to_i2c_driver(d) container_of((d), struct i2c_driver, driver)
-/* A client device on an adapter. No Linux I2C client driver (lm90,
- * adt7475, ...) exists in CiukiOS, so the client has no driver. */
-struct i2c_client *ciuki_nv61_i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info);
-void ciuki_nv61_i2c_unregister_device(struct i2c_client *client);
-#define i2c_new_client_device(a, i) ciuki_nv61_i2c_new_client_device((a), (i))
-#define i2c_unregister_device(c) ciuki_nv61_i2c_unregister_device(c)
-int i2c_bit_add_bus(struct i2c_adapter *);
-int i2c_bit_add_numbered_bus(struct i2c_adapter *);
-extern const struct i2c_algorithm i2c_bit_algo;
-static inline int i2c_register_driver(struct module *m, struct i2c_driver *d) { (void)m; (void)d; return -ENODEV; }
-static inline void i2c_del_driver(struct i2c_driver *d) { (void)d; }
+/* ---- linux/i2c.h, linux/i2c-algo-bit.h ------------------------------------
+ * Round 7: the I2C core is the layer's (fx-gpuplat round 4, ciuki_linuxdrm.h
+ * and linuxdrm/kms.c: i2c_add_adapter, i2c_del_adapter, i2c_transfer as
+ * drivers/i2c/i2c-core-base.c, no client drivers: i2c_new_client_device
+ * answers ERR_PTR(-ENODEV), so therm/ic.c keeps nvkm's internal sensor as
+ * before), and so is drivers/i2c/algos/i2c-algo-bit.c (compiled once in the
+ * layer, its header the vendored include/linux/i2c-algo-bit.h). The module's
+ * own copies are gone. nvkm/subdev/therm/ic.c:76 reads
+ * to_i2c_driver(...)->detect: the layer's struct i2c_driver carries Linux's
+ * detect member since this lane's amendment request 17 (doc section 20). */
 struct clk;
 struct regulator;
 struct reset_control;

@@ -94,6 +94,13 @@ struct nv40gm {
      * ctxdma page-table (scatter-gather) resolutions of the NV04 MMU that
      * AGP boards without a PCIE GART use (NV34, NV40, NV45, NV4A). */
     uint32_t gart_walks, sg_fetches;
+    /* Round 7: the 3D engine's fence write (nv30-40_3d.xml.h DMA_FENCE
+     * 0x01a4, FENCE_OFFSET 0x1d6c, FENCE_VALUE 0x1d70; Mesa's
+     * nv30_screen_fence_emit/update, nv30_screen.c:481-501): FENCE_VALUE is
+     * written at DMA_FENCE + FENCE_OFFSET when PGRAPH reaches it, on every
+     * channel (instance addresses resolved through RAMHT). */
+    uint32_t fence_dma[NV40GM_CHANNELS], fence_offset[NV40GM_CHANNELS];
+    uint32_t fences, last_fence;
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -566,10 +573,25 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
         nv40gm_m2mf(g, chid, mthd, data);
         return;
     }
-    if (g->gr3d && chid == g->gr3d_chid && (c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497)) {
+    int is3d = c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497;
+    if (g->gr3d && chid == g->gr3d_chid && is3d) {
         gr3d_method(g->gr3d, mthd, data);
         if (g->gr3d->error[0])
             nv40gm_fail(g, g->gr3d->error, mthd, data);
+    }
+    if (is3d && mthd == 0x01a4) {
+        g->fence_dma[chid] = nv40gm_handle_inst(g, chid, data);
+    } else if (is3d && mthd == 0x1d6c) {
+        g->fence_offset[chid] = data;
+    } else if (is3d && mthd == 0x1d70) {
+        uint8_t *n = g->fence_dma[chid] ? nv40gm_ctxdma(g, g->fence_dma[chid], g->fence_offset[chid], 4) : NULL;
+        if (!n) {
+            nv40gm_fail(g, "3D: FENCE_VALUE outside its DMA_FENCE object", g->fence_offset[chid], data);
+            return;
+        }
+        memcpy(n, &data, 4);
+        g->fences++;
+        g->last_fence = data;
     }
 }
 
@@ -735,6 +757,12 @@ static void nv40gm_write(struct nv40gm *g, uint32_t off, uint32_t v)
     case 0x400100: g->regs[off / 4] &= ~v; return;  /* PGRAPH_INTR */
     case 0x009100: g->regs[off / 4] &= ~v; return;  /* PTIMER_INTR_0 */
     case 0x001100: g->regs[off / 4] &= ~v; return;  /* PBUS_INTR_0 */
+    /* Round 7: the NV44 GART TLB flush (vmmnv44.c nv44_vmm_flush: 0x100814 =
+     * limit - 4096, 0x100808 = 0x20, poll bit 0, then 0): the model has no
+     * TLB, so the flush is complete at once (bit 0 set), as nvkm waits for
+     * the hardware to report it. Before, every NV44-MMU flush ran into
+     * nvkm_msec's 2-second timeout (the WARN at vmmnv44.c:193). */
+    case 0x100808: g->regs[off / 4] = (v & 0x20u) ? v | 1u : v; return;
     case 0x400324: g->regs[off / 4] = v; return;    /* CTXCTL_UCODE_INDEX */
     case 0x400328:                                  /* CTXCTL_UCODE_DATA, index auto-increments */
         g->ucode_words++;

@@ -12,6 +12,14 @@
 #include <time.h>
 #include <w32/opengl32.h>
 
+/* All fixture families share the clock behind production gl_now_ms and
+ * gl_pause_ms. Zero means no clock; swap-control tests select their own. */
+static uint64_t mixed_clock_ms;
+extern unsigned gl_swap_test_active;
+extern uint64_t gl_swap_test_ms;
+void gl_test_clock_pause(unsigned ms) { if(mixed_clock_ms) mixed_clock_ms+=ms; }
+uint64_t gl_test_now_ms(void) { return gl_swap_test_active?gl_swap_test_ms:mixed_clock_ms; }
+
 #define QUADS 800
 unsigned gl_sw_test_cpu(unsigned caps) {
   return getenv("CIUKI_GL_TEST_SCALAR") ? 0 : caps;
@@ -714,6 +722,8 @@ void gl_i810_positive(void) {
   gl_hardware_native(0); gl_kernel_mode(640,480);
   puts("RGB565 production GL positive PASS: native qualification, typed resources, two GPU triangles/lossless texture upload, scalar frame equality");
 }
+/* No mixed-clock replay in the i810 build either (as ea71bf23e for the other kernel families). */
+void gl_test_clock_pause(unsigned ms) { (void)ms; }
 
 #elif defined(GL_KERNEL_FAMILY_RAGE128)
 
@@ -772,6 +782,8 @@ void gl_quake3_rage128(void) {
 }
 
 void gl_quake3_savage(int default_format) { assert(!default_format); gl_quake3_rage128(); }
+/* No mixed-clock replay in the Rage 128 build either. */
+void gl_test_clock_pause(unsigned ms) { (void)ms; }
 
 #else
 /* Complete H1 frames through production GL/GDI/wire and fake Savage packets.
@@ -981,11 +993,6 @@ void gl_quake3_lease_flow(int default_format) {
  * frames; a fully fogged frame triggers whole CPU frames (hysteresis) that
  * end when the state returns; a real fault (the kernel drops the context)
  * still retires hardware for good. */
-static uint64_t mixed_clock_ms;
-extern unsigned gl_swap_test_active;
-extern uint64_t gl_swap_test_ms;
-void gl_test_clock_pause(unsigned ms) { if(mixed_clock_ms) mixed_clock_ms+=ms; }
-uint64_t gl_test_now_ms(void) { return gl_swap_test_active?gl_swap_test_ms:mixed_clock_ms; }
 static void large_texture(unsigned name, unsigned size) {
   unsigned char *data = malloc(size * size * 4); assert(data);
   for (unsigned i = 0; i < size * size; i++) {

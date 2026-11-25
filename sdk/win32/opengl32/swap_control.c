@@ -44,7 +44,7 @@ static int timed_wait_available(void) {
 }
 static int supported(struct gl_context *c) {
   if(!c || c->capability || !c->doublebuffer) return 0;
-  return c->mesa_private?gl_mesa_swap_control(c):timed_wait_available();
+  return c->mesa_private && !gl_mesa_software(c)?gl_mesa_swap_control(c):timed_wait_available();
 }
 static const char *W32API extensions_ext(void) {
   GL_GUARD;
@@ -71,7 +71,7 @@ static BOOL W32API swap_interval(int interval) {
   if(!d) { SetLastError(1425); return 0; } /* ERROR_DC_NOT_FOUND */
   if(!supported(c)) { SetLastError(50); return 0; } /* ERROR_NOT_SUPPORTED */
   if(interval>SWAP_MAX_INTERVAL) interval=SWAP_MAX_INTERVAL;
-  if(c->mesa_private && !gl_mesa_swap_interval(c,interval)) {
+  if(c->mesa_private && !gl_mesa_software(c) && !gl_mesa_swap_interval(c,interval)) {
     SetLastError(1425); return 0;
   }
   d->interval=interval;
@@ -100,7 +100,7 @@ int gl_swap_wait(struct gl_context *c) {
   if(!d) return 1; /* No advertised control after table exhaustion. */
   /* Apply on every swap: another context may have last used this window,
    * or the bound context may have moved to a different drawable. */
-  if(c->mesa_private) return gl_mesa_swap_interval(c,d->interval);
+  if(c->mesa_private && !gl_mesa_software(c)) return gl_mesa_swap_interval(c,d->interval);
   if(!d->interval) return 1;
   int hz=GetDeviceCaps(c->dc,116); /* VREFRESH; 0/1 is firmware default. */
   /* The software presenter uses a 60 Hz timer grid when the running mode

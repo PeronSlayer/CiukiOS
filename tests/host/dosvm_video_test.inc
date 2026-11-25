@@ -1019,7 +1019,7 @@ static void test_client_boundary(void)
         CHECK(!create_window(0, running ? "Running" : "Idle", &w));
         v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
         CHECK(!dosvm_disk_write(v, 9, sector));
-        v->info.dos_ready = true; v->idle.seen = true; v->idle.last_tick = g_ticks;
+        v->info.dos_ready = true; v->idle.seen = v->idle.input_wait = true; v->idle.last_tick = g_ticks;
         v->exec_pending = (uint8_t)running;
         CHECK(dosvm_shell_idle(v) == !running);
         v->idle.sleeping=true;

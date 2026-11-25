@@ -56,14 +56,17 @@ driver states. Choose the destination (USB stick, floppy, another or a mapped
 network drive, Documents); the window shows the size estimate, the progress
 and, afterwards, which parts could not be collected. User, computer and
 network names, user folders and file names, addresses, e-mail/IRC/Telegram
-names, typed text, keys pressed, window titles and program output are removed
-before saving; nothing is uploaded. An earlier `CIUKILOG.ZIP` is replaced only
+names, typed text, keys pressed, window titles, program output and the names
+of programs that are not installed are removed before saving; nothing is
+uploaded. An earlier `CIUKILOG.ZIP` is replaced only
 by a complete new file; where that cannot be done safely (an NTFS disk, a
 network drive) the new file is `CIUKIL01.ZIP` or the next free name, and the
 window names it. When the
 system does not start, Safe mode and the Setup CD's Rescue > Collect logs to
-USB save the same file, and Startup menu 2 "Logged (start with diagnostic
-logging)" keeps the most verbose records on disk for an early hang. See the
+USB save the same file (Rescue shows the expected size first, then the
+progress; Cancel or Esc stops it with nothing saved), and Startup menu 2
+"Logged (start with diagnostic logging)" keeps the most verbose records on
+disk for an early hang. See the
 [release notes](release-notes-1.0-beta.md) "How to report a problem";
 implementation and evidence: `apps/hwreport/bundle.[ch]`, `scrub.c`,
 `collect.[ch]`, `collect_ui.c`, [validation](validation/fx-testerlogs.md).

@@ -53,16 +53,78 @@ TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_bo_vm.c", "ttm_module
 # for every TTM module (nouveau takes their addresses, nouveau_gem.c:215-217,
 # nouveau_drm.c:1269).
 TTM_HELPER_UNITS = ("drm_gem_ttm_helper.c",)
+# fx-gpuplat round 5 (doc 14.3): the DMA pool allocator (mm/Makefile:
+# obj-$(CONFIG_DMA_POOL) += dmapool.o), compiled once for every module that
+# carves small coherent blocks (vmwgfx_cmdbuf.c's command-buffer headers).
+MM_UNITS = ("dmapool.c",)
 FENCE_UNITS = ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c")
 LIB_UNITS = ("idr.c", "radix-tree.c", "xarray.c", "rbtree.c")
-GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c")
+# Round 4 (doc 13.2): the KMS object core as drivers/gpu/drm/Makefile v6.1.100
+# builds it: the mode-setting units of drm-y and every unit of
+# drm_kms_helper-y (drm_fb_helper.o only with CONFIG_DRM_FBDEV_EMULATION, off:
+# the display owner keeps the console, doc 4.8), with what they link:
+# drivers/video/hdmi.c (CONFIG_HDMI), lib/sort.c, lib/list_sort.c, and the
+# DDC bit-banging algorithm the modules' i2c buses use (drivers/i2c/algos/
+# i2c-algo-bit.c, CONFIG_I2C_ALGOBIT).
+KMS_UNITS = ("drm_crtc.c", "drm_fourcc.c", "drm_modes.c", "drm_edid.c", "drm_displayid.c", "drm_modeset_lock.c",
+             "drm_atomic.c", "drm_bridge.c", "drm_framebuffer.c", "drm_connector.c", "drm_blend.c", "drm_encoder.c",
+             "drm_mode_object.c", "drm_property.c", "drm_plane.c", "drm_color_mgmt.c", "drm_dumb_buffers.c",
+             "drm_mode_config.c", "drm_lease.c", "drm_writeback.c", "drm_client.c", "drm_client_modeset.c",
+             "drm_atomic_uapi.c")
+KMS_HELPER_UNITS = ("drm_bridge_connector.c", "drm_crtc_helper.c", "drm_encoder_slave.c", "drm_flip_work.c",
+                    "drm_probe_helper.c", "drm_plane_helper.c", "drm_atomic_helper.c", "drm_kms_helper_common.c",
+                    "drm_simple_kms_helper.c", "drm_modeset_helper.c", "drm_gem_atomic_helper.c",
+                    "drm_gem_framebuffer_helper.c", "drm_atomic_state_helper.c", "drm_damage_helper.c",
+                    "drm_format_helper.c", "drm_self_refresh_helper.c", "drm_rect.c")
+KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist.c", "drivers/i2c/algos/i2c-algo-bit.c")
+# Listed changes to upstream code (third_party/linux-drm-6.1.100/PATCHES.md,
+# "Patches", round 5): unified diffs against the vendored tree, applied
+# exactly (--fuzz=0) to a copy in build/external that every build of the
+# layer compiles in place of the vendored file; the vendored files stay
+# byte-identical to the release archive. N8 (lead decision, round 5): an
+# object moved back into TT is bound into the GATT again.
+PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",)}
+PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
+GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c")
 SEAM = ("linuxdrm_*",)
 
 
-def upstream():
+def patched(path):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the
+    vendored file or a patch changes; `path` is the vendored file."""
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    rel = Path(path).relative_to(LINUX).as_posix()
+    patches = [HERE / "patches" / n for n in PATCHES[rel]]
+    key = hashlib.sha256(Path(path).read_bytes() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + ".stamp")
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + ".new")
+    shutil.copyfile(path, staging)
+    for patch in patches:
+        subprocess.run(["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-i", str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    staging.replace(out)
+    stamp.write_text(json.dumps({"key": key}) + "\n")
+    return out
+
+
+def _vendored_upstream():
     return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
-            [DRM / n for n in TTM_HELPER_UNITS] +
-            [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS])
+            [DRM / n for n in TTM_HELPER_UNITS] + [LINUX / "mm" / n for n in MM_UNITS] +
+            [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS] +
+            [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA])
+
+
+def upstream():
+    """The upstream units, a patched copy in place of each unit PATCHES
+    lists."""
+    return [patched(f) if f.relative_to(LINUX).as_posix() in PATCHES else f for f in _vendored_upstream()]
 
 
 def sources():
@@ -94,6 +156,15 @@ def flags(source=None):
         out.append(f"-DCIUKI_LDRM_UNIT={unit_name(source)}")
     if source is not None and Path(source).parent == HERE:
         return out + ["-Wno-missing-field-initializers"]
+    # Round 4: lib/sort.c names a struct member swap and includes no header
+    # that defines Linux's swap() macro (PATCHES.md).
+    if source is not None and Path(source).name == "sort.c":
+        out.append("-DCIUKI_LDRM_NO_SWAP")
+    # Kbuild force-includes include/linux/compiler_types.h into every unit
+    # (scripts/Makefile.lib c_flags); drm_atomic_uapi.c's first header,
+    # drm_atomic_uapi.h, relies on it for __must_check.
+    if source is not None and Path(source).name == "drm_atomic_uapi.c":
+        out += ["-include", "linux/compiler_types.h"]
     return out + ["-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
                   "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable",
                   "-Wno-unused-const-variable", "-Wno-unneeded-internal-declaration",

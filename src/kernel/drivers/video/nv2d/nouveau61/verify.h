@@ -40,6 +40,9 @@
 
 #define NV61_VFY_MAX_OBJECTS 24
 #define NV61_VFY_MAX_DMAS 16
+/* Round 7: the texture units the verifier checks (upstream's 16 fragment
+ * samplers, nv30_screen.c:399-401; owner correction "trust the hardware"). */
+#define NV61_VFY_TEX_UNITS 16u
 #define NV61_VFY_VRAM 1u
 #define NV61_VFY_GART 2u
 /* Round 4 review: the value a shadow register takes when the object it

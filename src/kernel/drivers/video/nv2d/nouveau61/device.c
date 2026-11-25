@@ -27,6 +27,7 @@
 #include <subdev/clk.h>
 #include "subdev/clk/priv.h" /* struct nvkm_clk_func: whether the chip's clock unit reads back */
 #include <subdev/therm.h>
+#include <subdev/i2c.h>      /* round 7: nv61_stats.i2c_adapters from nvkm's bus/aux lists */
 #include <engine/fifo.h>
 #include "nouveau_drv.h"
 #include "nouveau_bo.h"
@@ -127,7 +128,6 @@ static int nv61_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner 
     nv->pdev.revision = cfg->revision;
     nv->pdev.class = owner->pci_class;
     nv->pdev.irq = cfg->irq;
-    nv->pdev.is_pcie = cfg->pcie ? 1 : 0;
     nv->pdev.dma_mask = DMA_BIT_MASK(32);
     /* The PLATFORM VBIOS source (bios/shadowpci.c platform_init ioremaps
      * pdev->rom); the owner supplies the image of the boot VGA device's
@@ -425,6 +425,18 @@ static int read_stats(void *arg)
     }
     if (device->therm)
         s->temperature = nvkm_therm_temp_get(device->therm);
+    /* Round 7: the registered adapters are nvkm's own buses and AUX
+     * channels (i2c/bus.c nvkm_i2c_bus_init, aux.c: each one registered
+     * with the layer's i2c_add_adapter, unlinked when deleted). */
+    if (device->i2c) {
+        struct nvkm_i2c_bus *bus;
+        struct nvkm_i2c_aux *aux;
+        s->i2c_adapters = 0;
+        list_for_each_entry(bus, &device->i2c->bus, head)
+            s->i2c_adapters++;
+        list_for_each_entry(aux, &device->i2c->aux, head)
+            s->i2c_adapters++;
+    }
     return 0;
 }
 
@@ -433,7 +445,6 @@ void nv61_get_stats(const struct nv61 *nv, struct nv61_stats *s)
     struct stats_call c = {nv, s};
     *s = nv->env.stats;
     s->clk_core_khz = s->clk_shader_khz = s->clk_mem_khz = s->temperature = -ENODEV;
-    s->i2c_adapters = (u32)nv->env.i2c_adapters;
     s->excluded_calls = nv->env.excluded_count;
     if (nv->ldev && !linuxdrm_quarantined(nv->ldev))
         (void)linuxdrm_call(read_stats, &c);

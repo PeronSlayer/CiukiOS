@@ -55,6 +55,13 @@ backend is DRM-only and attaches only after the hardware probe of the
 self-test check `display.3d_qualification` passed in this boot; without it
 (and on NV3x+) the paragraph below holds.
 
+NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
+`nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
+`nouveau61_platform.c`. The canonical build stages it
+(`scripts/build_kernel.py` `stage_nouveau61`) and links it into VMM.ELF only
+with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); until its render3d
+backend exists, GL on these boards stays on the software provider.
+
 
 This family explicitly selects software 3D. The inspected nouveau_vieux and
 Linux sources require channel/PGRAPH context machinery beyond this 2D PIO

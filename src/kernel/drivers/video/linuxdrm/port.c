@@ -5,6 +5,7 @@
  * sections 4 and 6). Freestanding: only the platform of linuxdrm.h. */
 #include "port.h"
 #include <linux/list.h>
+#include <linux/dma-fence.h>
 
 struct ldrm_state ldrm;
 
@@ -876,6 +877,51 @@ void ldrm_wake_up(struct wait_queue_head *wq, unsigned int mode, int nr, void *k
     }
 }
 
+/* ---- round 5: the verifier sync service (linuxdrm.h, doc 14.2) ---------- */
+int linuxdrm_vsync(const struct linuxdrm_vsync *v, uint32_t range, uint32_t word, unsigned timeout_ms)
+{
+    struct ldrm_frame *f = ldrm.frame;
+    struct linuxdrm_device *dev;
+    struct dma_fence *fence;
+    unsigned long deadline;
+    u64 start;
+    if (!v || !v->queue_prefix || !timeout_ms || timeout_ms > LINUXDRM_UNBOUNDED_WAIT_MS || !f || ldrm.in_irq) {
+        ldrm.stats.sync_refused++;
+        return -EINVAL;
+    }
+    dev = f->device ? f->device : ldrm.bound;
+    if (dev && dev->quarantined) {
+        ldrm.stats.sync_refused++;
+        return -EIO;
+    }
+    start = ldrm_now_ns();
+    deadline = ldrm_jiffies() + msecs_to_jiffies(timeout_ms);
+    fence = v->queue_prefix(v->ctx, range, word);
+    if (IS_ERR(fence)) return (int)PTR_ERR(fence);
+    if (fence) {
+        long r = dma_fence_wait_timeout(fence, false, msecs_to_jiffies(timeout_ms));
+        dma_fence_put(fence);
+        if (r < 0) return (int)r;
+        if (!r) {
+            ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+            ldrm_hang(__FILE__, __LINE__);     /* the prefix never completed */
+        }
+    }
+    while (v->engines_idle) {
+        int e = v->engines_idle(v->ctx);
+        if (!e) break;
+        if (e != -EBUSY) return e;
+        if (time_after_eq(ldrm_jiffies(), deadline)) {
+            ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+            ldrm_hang(__FILE__, __LINE__);     /* the engines never went idle */
+        }
+        ldrm_wait_step();
+    }
+    ldrm.stats.syncs++;
+    ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+    return 0;
+}
+
 /* ---- timers, work, irq work ---------------------------------------------- */
 static void lists_ready(void)
 {
@@ -982,11 +1028,23 @@ bool ldrm_cancel_delayed_work(struct delayed_work *dw)
     return ldrm_cancel_work(&dw->work) || timer;
 }
 
+/* Round 4: kernel/workqueue.c current_work (drm_probe_helper.c asks
+ * whether it runs inside its own output-poll work). */
+static struct work_struct *running_work;
+struct work_struct *ldrm_current_work(void) { return running_work; }
+static void run_work(struct work_struct *w)
+{
+    struct work_struct *outer = running_work;
+    running_work = w;
+    w->func(w);
+    running_work = outer;
+}
+
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
     if (!ldrm_cancel_work(w)) return false;
-    w->func(w);
+    run_work(w);
     return true;
 }
 
@@ -1122,7 +1180,7 @@ static void run_deferred(int at_wait)
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { w->func(w); continue; }
+        if (w) { run_work(w); continue; }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
@@ -1249,8 +1307,8 @@ unsigned long ldrm_copy_from_user(void *to, const void __user *from, unsigned lo
     if (!n) return 0;
     void *k = in_window(a, n);
     if (k) { memcpy(to, k, n); return 0; }
-    if (!ldrm.user || !ldrm.user->read || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->read(ldrm.user->ctx, to, (uint32_t)a, (uint32_t)n)) {
+    if (!ldrm.user || !ldrm.user->read || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->read(ldrm.user->ctx, to, (linuxdrm_u64)a, (uint32_t)n)) {
         memset(to, 0, n);
         return n;
     }
@@ -1268,8 +1326,8 @@ unsigned long ldrm_copy_to_user(void __user *to, const void *from, unsigned long
         if (end > ldrm.reply_bytes) ldrm.reply_bytes = end;
         return 0;
     }
-    if (!ldrm.user || !ldrm.user->write || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->write(ldrm.user->ctx, (uint32_t)a, from, (uint32_t)n)) return n;
+    if (!ldrm.user || !ldrm.user->write || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->write(ldrm.user->ctx, (linuxdrm_u64)a, from, (uint32_t)n)) return n;
     return 0;
 }
 
@@ -1400,6 +1458,7 @@ void ldrm_device_initialize(struct device *d)
 {
     d->refs_ciuki = 1;
     if (!d->devres_ciuki.next) INIT_LIST_HEAD(&d->devres_ciuki);
+    if (!d->dma_pools.next) INIT_LIST_HEAD(&d->dma_pools);   /* round 5: core.c:3152 */
 }
 
 struct device *ldrm_get_device(struct device *d)
@@ -1427,6 +1486,69 @@ int ldrm_devm_add_action(struct device *d, void (*action)(void *), void *data)
     r->data = data;
     list_add(&r->node, &d->devres_ciuki);    /* released in reverse order */
     return 0;
+}
+
+/* ---- round 5: devres nodes (drivers/base/devres.c semantics) ------------
+ * A resource is one allocation: the layer's managed-action node (released
+ * by ldrm_devres_release_all with every devm action, in reverse order),
+ * the release function and the caller's data. */
+struct ldrm_devres_node {
+    struct ldrm_devres base;
+    struct device *dev;
+    dr_release_t release;
+    unsigned long long data[];          /* ARCH_KMALLOC_MINALIGN: 8 */
+};
+
+static void devres_run(void *p)
+{
+    struct ldrm_devres_node *n = p;
+    n->release(n->dev, n->data);
+}
+
+void *ldrm_devres_alloc(dr_release_t release, size_t size, gfp_t gfp)
+{
+    struct ldrm_devres_node *n;
+    if (!release || size > (size_t)INT_MAX) return NULL;
+    n = ldrm_kmalloc(sizeof(*n) + size, gfp | __GFP_ZERO);
+    if (!n) return NULL;
+    INIT_LIST_HEAD(&n->base.node);
+    n->base.action = devres_run;
+    n->base.data = n;
+    n->release = release;
+    return n->data;
+}
+
+void ldrm_devres_add(struct device *d, void *res)
+{
+    struct ldrm_devres_node *n = container_of(res, struct ldrm_devres_node, data);
+    if (!d->devres_ciuki.next) INIT_LIST_HEAD(&d->devres_ciuki);
+    n->dev = d;
+    list_add(&n->base.node, &d->devres_ciuki);
+}
+
+void ldrm_devres_free(void *res)
+{
+    struct ldrm_devres_node *n;
+    if (!res) return;
+    n = container_of(res, struct ldrm_devres_node, data);
+    BUG_ON(!list_empty(&n->base.node));      /* devres.c:225: still registered */
+    ldrm_kfree(n);
+}
+
+int ldrm_devres_release(struct device *d, dr_release_t release, dr_match_t match, void *match_data)
+{
+    struct ldrm_devres *r;
+    if (!d->devres_ciuki.next) return -ENOENT;
+    list_for_each_entry(r, &d->devres_ciuki, node) {      /* the newest first, as find_dr */
+        struct ldrm_devres_node *n = r->data;
+        if (r->action != devres_run || n->release != release) continue;
+        if (match && !match(d, n->data, match_data)) continue;
+        list_del_init(&r->node);
+        release(d, n->data);
+        ldrm_kfree(n);
+        return 0;
+    }
+    return -ENOENT;
 }
 
 void ldrm_devres_release_all(struct device *d)
