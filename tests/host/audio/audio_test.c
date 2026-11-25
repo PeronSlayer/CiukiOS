@@ -16,6 +16,11 @@ void crystal_model_revoke(void *,uint32_t);
 int crystal_model_pin(struct mm_pin *);
 int crystal_model_unpin(struct mm_pin *,uint32_t);
 void maestro3_model_test(void);
+void audiotrident_model_test(void);
+int audiotrident_model_pin(struct mm_pin *);
+int audiotrident_model_unpin(struct mm_pin *,uint32_t);
+static bool audiotrident_kind(enum audio_backend_kind k)
+{return k==AUDIO_ES1370 || k==AUDIO_ES1371 || k==AUDIO_TRIDENT_DX || k==AUDIO_TRIDENT_NX || k==AUDIO_SIS7018;}
 int maestro3_model_pin(struct mm_pin *);
 int maestro3_model_unpin(struct mm_pin *,uint32_t);
 static unsigned display_exit_calls;
@@ -1777,6 +1782,7 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_pin(pin);
     if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
@@ -1786,6 +1792,7 @@ int mm_pin(struct mm_pin *pin)
 }
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_unpin(pin,generation);
     if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
@@ -2036,7 +2043,7 @@ static void test_ich_input(void) {
 int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    CHECK(argc==3);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
+    CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
@@ -2048,6 +2055,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }
     if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
@@ -2067,6 +2075,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_multiple_audio_devices();
     crystal_model_test();
     maestro3_model_test();
+    audiotrident_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}

@@ -4196,9 +4196,9 @@
    "owner": {
     "driver": "es137x",
     "source": {
-     "kind": "match",
-     "path": "src/kernel/drivers/es137x.c",
-     "symbol": "es137x_match"
+     "kind": "table",
+     "path": "third_party/linux-audiotrident/upstream/sound/pci/ens1370.c",
+     "symbol": "snd_audiopci_ids"
     }
    },
    "functions": {
@@ -4208,7 +4208,7 @@
     },
     "audio_capture": {
      "tier": "implemented",
-     "basis": "ADC path in es137x.c"
+     "basis": "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)"
     }
    },
    "ids": [
@@ -4228,9 +4228,9 @@
    "owner": {
     "driver": "es137x",
     "source": {
-     "kind": "match",
-     "path": "src/kernel/drivers/es137x.c",
-     "symbol": "es137x_match"
+     "kind": "table",
+     "path": "third_party/linux-audiotrident/upstream/sound/pci/ens1370.c",
+     "symbol": "snd_audiopci_ids"
     }
    },
    "functions": {
@@ -4240,7 +4240,7 @@
     },
     "audio_capture": {
      "tier": "implemented",
-     "basis": "ADC path in es137x.c"
+     "basis": "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)"
     }
    },
    "ids": [
@@ -4601,22 +4601,21 @@
    "name": "Ectiva EV1938 (ES1371 clone)",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "es137x",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/ens1370.c",
-     "symbol": "snd_audiopci_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "third_party/linux-audiotrident/upstream/sound/pci/ens1370.c",
+     "symbol": "snd_audiopci_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: needs ens1371 EV_1938_CODEC_MAGIC codec access, absent from es137x.c"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 CHIP1371: EV_1938_CODEC_MAGIC and revision quirks (fx-audiotrident)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "complete upstream capture through copied native input (fx-audiotrident)"
     }
    },
    "ids": [
@@ -4739,9 +4738,9 @@
    "owner": {
     "driver": "trident",
     "source": {
-     "kind": "match",
-     "path": "src/kernel/drivers/trident.c",
-     "symbol": "trident_match"
+     "kind": "table",
+     "path": "third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c",
+     "symbol": "snd_trident_ids"
     }
    },
    "functions": {
@@ -4776,22 +4775,21 @@
    "name": "SiS 7018 (Trident-derived) audio",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "trident",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/trident/trident.c",
-     "symbol": "snd_trident_ids",
-     "upstream": true
+     "kind": "table",
+     "path": "third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c",
+     "symbol": "snd_trident_ids"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: needs the SI7018 paths of Linux trident_main.c (snd_trident_sis_init, AC'97 ports), absent from trident.c"
+     "tier": "implemented",
+     "basis": "complete Linux v6.12 Trident SI7018 reset, AC97 and PCM paths (fx-audiotrident)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "complete upstream capture through copied native input (fx-audiotrident)"
     }
    },
    "ids": [

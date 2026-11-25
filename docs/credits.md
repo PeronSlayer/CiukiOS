@@ -143,6 +143,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Linux AC'97 driver adaptations | v6.12 | GPL-2.0-or-later / GPL-2.0 | `docs/licenses/linux-ac97-NOTICES.txt` | image |
 | TinySoundFont | 0.9 | MIT | `sdk/win32/audio/tsf/LICENSE` | image |
 | Linux ESS Maestro PCM algorithms | v6.12 / v2.6.18 | GPL-2.0-or-later | `docs/licenses/maestro-NOTICES.txt` | image |
+| Linux Trident and AudioPCI drivers | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-audiotrident/NOTICE.txt` | image |
 | Linux ESS Maestro3/Allegro driver | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-maestro3/NOTICE.txt` | image |
 | ESS Maestro3 ASSP DSP images | linux-fw 20241110 | Unknown (linux-firmware) | `third_party/linux-maestro3/NOTICE.txt` | image |
 | Linux C-Media PCM register algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/linux-cmipci-v6.12-NOTICES.txt` | image |

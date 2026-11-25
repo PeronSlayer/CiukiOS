@@ -192,8 +192,18 @@ class LedgerTests(unittest.TestCase):
                 dst = root / spec_["source"].path
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / spec_["source"].path, dst)
+        # Vendored PCI table macros resolve through their pinned header.
+        dependency = "third_party/linux-audiotrident/upstream/include/linux/pci_ids.h"
+        dst = root / dependency
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / dependency, dst)
         families, errors = hw.build_families(root)
         self.assertEqual(errors, [])
+        # A macro-only upstream ID change must be detected too.
+        dst.write_text(dst.read_text().replace("0x7018", "0x7019"))
+        _, macro_errors = hw.build_families(root)
+        self.assertIn("audio.sis.7018: 1039:7018 is not matched", "\n".join(macro_errors))
+        shutil.copy(ROOT / dependency, dst)
         cirrus = root / "src/kernel/drivers/video/cirrus/driver.c"
         cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bc,3,255}"))
         ids = root / "src/kernel/drivers/video/s3savage/savage_ids.h"
