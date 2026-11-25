@@ -4,6 +4,15 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
 source "$root/tests/host/runner.sh"
+emu10k1_units="$(python3 - "$root" <<'PYEMU'
+from pathlib import Path
+import runpy
+import sys
+recipe = runpy.run_path(str(Path(sys.argv[1]) / 'src/kernel/drivers/emu10k1/build.py'))
+print(' '.join(path.stem for path in recipe['sources']()))
+PYEMU
+)"
+read -r -a emu10k1_units <<< "$emu10k1_units"
 target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
  -fno-pic -fno-pie -fno-builtin -mno-sse -mno-sse2 -mno-mmx -mno-80387
  -fstack-protector-strong -mstack-protector-guard=global -mstack-alignment=4
@@ -44,6 +53,18 @@ build_test() {
   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
   -I "$root/src/kernel/drivers/maestro3/compat" \
   -c "$root/tests/host/audio/maestro3_test.c" -o "$out/maestro3_test.o"
+ local -a emu10k1_objects=()
+ for unit in "${emu10k1_units[@]}"; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/emu10k1/compat" \
+   -c "$root/src/kernel/drivers/emu10k1/$unit.c" -o "$out/emu10k1_$unit.o"
+  emu10k1_objects+=("$out/emu10k1_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/emu10k1/compat" \
+  -c "$root/tests/host/audio/emu10k1_test.c" -o "$out/emu10k1_test.o"
  clang -std=c17 -g -Wall -Wextra -Werror "$@" \
  -include "$root/apps/desktop/master_registry.h" -c "$root/sdk/libreg/transport.c" -o "$out/audio_preference_transport.o"
  clang -std=c17 -g -Wall -Wextra -Werror -Wno-macro-redefined "$@" \
@@ -53,7 +74,7 @@ build_test() {
  -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=fs_lock_acquired \
  -DFS_HOST -DCIUKI_DEVICE_PREFERENCES_TEST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" -I "$pref_include" \
  "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
- "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
+ "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "$out/emu10k1_test.o" "${emu10k1_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
  "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/midi_service.c" "$root/src/kernel/audio/opl3.c" \
  "$root/src/kernel/lib/sha256.c" \
@@ -74,6 +95,12 @@ if [[ ${1:-} == --dosproof ]]; then
  host_summary audio-publication
  exit
 fi
+if [[ ${1:-} == --emu10k1 ]]; then
+ export CIUKI_EMU10K1_ONLY=1
+ host_run_group emu10k1 group_audio
+ host_summary emu10k1
+ exit
+fi
 if [[ ${1:-} == --maestro3 ]]; then
  export CIUKI_MAESTRO3_ONLY=1
  host_run_group maestro3 group_audio
@@ -84,6 +111,23 @@ if [[ ${1:-} == --crystal ]]; then
  export CIUKI_CRYSTAL_ONLY=1
  host_run_group crystal group_audio
  host_summary crystal
+ exit
+fi
+group_emu10k1_target() {
+ python3 -B -m unittest tests.host.audio.test_emu10k1_sources
+ for unit in "${emu10k1_units[@]}"; do
+  clang "${target_flags[@]}" -I "$root/src/kernel/drivers/emu10k1/compat" \
+   -c "$root/src/kernel/drivers/emu10k1/$unit.c" -o "$out/emu10k1_${unit}_i686.o"
+ done
+ for unit in backend voice lines audio_dev; do
+  clang "${target_flags[@]}" -Wno-unused-parameter \
+   -c "$root/src/kernel/audio/$unit.c" -o "$out/audio_${unit}_i686.o"
+ done
+ python3 "$root/tests/host/audio/emu10k1_symbols.py" "$out"
+}
+if [[ ${1:-} == --emu10k1-target ]]; then
+ host_run_group emu10k1-target group_emu10k1_target
+ host_summary emu10k1-target
  exit
 fi
 host_run_group audio group_audio
@@ -216,6 +260,7 @@ group_maestro3_target() {
  python3 "$root/tests/host/audio/maestro3_symbols.py" "$out"
 }
 host_run_group maestro3-target group_maestro3_target
+host_run_group emu10k1-target group_emu10k1_target
 
 group_render_codegen() {
 # Pin the gain operation's actual lowering, including the high half needed

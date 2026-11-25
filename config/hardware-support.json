@@ -4525,24 +4525,24 @@
   {
    "id": "audio.creative.emu10k1",
    "class": "audio",
-   "name": "Creative SB Live! (EMU10K1) / Audigy (EMU10K2)",
+   "name": "Creative SB Live! / Audigy / Audigy 2 and ZS",
    "bus": "pci",
    "owner": {
     "driver": "emu10k1",
     "source": {
      "kind": "match",
-     "path": "src/kernel/drivers/emu10k1.c",
+     "path": "src/kernel/drivers/emu10k1/native.c",
      "symbol": "emu10k1_match"
     }
    },
    "functions": {
     "audio_playback": {
      "tier": "implemented",
-     "basis": "EMU10K1/10K2 engine (Linux v6.12 emu10k1/)"
+     "basis": "complete Linux v6.12 EMU10K1 core, FX8010 default DSP patch and P16V 24-bit playback; host model"
     },
     "audio_capture": {
      "tier": "implemented",
-     "basis": "capture present"
+     "basis": "upstream ADC PCM through native copied capture; host model"
     }
    },
    "ids": [
@@ -4556,10 +4556,11 @@
      "bus": "pci",
      "vendor": "1102",
      "device": "0004",
-     "label": "EMU10K2 (Audigy)"
+     "label": "Audigy / Audigy 2 / ZS, ordered upstream subsystem/revision table"
     }
    ],
-   "notes": "Audigy 2/ZS/LS, Value, CardBus and PCIe boards are other engines; emu10k1.c also refuses EMU10K2 boards by subsystem/revision."
+   "upstream": "Linux v6.12 sound/pci/emu10k1/ (complete directory, third_party/linux-emu10k1)",
+   "notes": "Host evidence only; analog routing, shared INTx and power need boards/tester logs. Professional E-MU FPGA boards require separately supplied firmware; no hardware legacy SB emulation."
   },
   {
    "id": "audio.creative.audigy2-value",
@@ -4567,22 +4568,21 @@
    "name": "Creative Audigy 2 Value / Audigy 4 (CA0108)",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "emu10k1",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/emu10k1/emu10k1.c",
-     "symbol": "snd_emu10k1_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: CA0108 needs the ca0108_chip paths of Linux emu10k1_main.c, absent from the adapted emu10k1.c"
+     "tier": "implemented",
+     "basis": "upstream CA0108/P17V initialization, DSP and PCM; host model"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "upstream ADC PCM and mixer; copied capture host model"
     }
    },
    "ids": [
@@ -4590,10 +4590,45 @@
      "bus": "pci",
      "vendor": "1102",
      "device": "0008",
-     "label": "Audigy 2 Value SB0400"
+     "label": "Audigy 2 Value SB0400 / CA0108"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/emu10k1/"
+   "upstream": "Linux v6.12 sound/pci/emu10k1/",
+   "notes": "Not CA0106 (1102:0007); no physical qualification claimed."
+  },
+  {
+   "id": "audio.creative.emu10k1x",
+   "class": "audio",
+   "name": "Creative Dell Sound Blaster Live! (EMU10K1X)",
+   "bus": "pci",
+   "owner": {
+    "driver": "emu10k1",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "complete upstream emu10k1x.c, native stereo PCM"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "upstream capture PCM through native copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0006",
+     "label": "EMU10K1X"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
+   "notes": "Separate engine with no FX8010 DSP; board/tester evidence still needed."
   },
   {
    "id": "audio.ectiva.ev1938",
@@ -6112,6 +6147,159 @@
    ]
   }
  ],
- "evidence": [],
+ "evidence": [
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-bffb15e761e18732"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-57273214804fd9f8"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-35993812fb747878"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e91cf9e15025188b"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-78ec3017b3ac3f5c"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e71ac18c7388bad0"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-dcb7e5ad5ac6b6d7"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-f3474c435c417bbc"
+  }
+ ],
  "unknown_devices": []
 }

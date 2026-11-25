@@ -56,6 +56,8 @@
                        "notices": ["third_party/linux-firmware/matrox/LICENSE.mga", "third_party/linux-firmware/r128/COPYING.MIT", "third_party/linux-firmware/radeon/COPYING.MIT"]},
     "linux-hid": {"licence": "GPL-2.0 (Linux v6.12)", "shipped": "binary", "in": ["VMM.ELF"], "source": "CIUKIOS.ZIP",
                   "notices": ["third_party/linux-hid/NOTICE.txt", "third_party/linux-hid/COPYING.GPL-2"]},
+    "linux-emu10k1": {"licence": "GPL-2.0-or-later; UAPI: GPL-2.0+ WITH Linux-syscall-note", "shipped": "binary", "in": ["VMM.ELF emu10k1"], "source": "CIUKIOS.ZIP",
+                       "notices": ["third_party/linux-emu10k1/NOTICE.txt", "third_party/linux-emu10k1/upstream/LICENSES/preferred/GPL-2.0"]},
     "linux-maestro3": {"licence": "GPL-2.0-or-later (Linux v6.12 maestro3.c); ESS ASSP images: linux-firmware WHENCE 'Licence: Unknown'", "shipped": "binary", "in": ["VMM.ELF maestro3"], "source": "CIUKIOS.ZIP",
                        "notices": ["third_party/linux-maestro3/NOTICE.txt", "third_party/linux-maestro3/upstream/LICENSES/preferred/GPL-2.0", "third_party/linux-maestro3/firmware/WHENCE.maestro3"]},
     "linux-nouveau-3.3": {"licence": "MIT (Linux v3.3 nouveau)", "shipped": "binary", "in": ["VMM.ELF nv2d"], "source": "CIUKIOS.ZIP",

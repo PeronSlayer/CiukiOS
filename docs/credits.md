@@ -137,7 +137,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | ALSA ALi ali5451.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | Linux ALi PCI IRQ readback | Linux v6.12 | GPL-2.0 | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | stb_image | 2.30 | MIT or Public Domain | `third_party/stb/LICENSE` | image |
-| ALSA EMU10K1/10K2 driver algorithms | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/emu10k1-NOTICES.txt` | image |
+| Linux EMU10K1/Audigy/P16V/EMU10K1X | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-emu10k1/NOTICE.txt` | image |
 | stb_vorbis and dr_libs | pinned | MIT or Unlicense | `third_party/audio/README.md` | image |
 | minimp3 | ea99364f | CC0 1.0 | `third_party/minimp3/LICENSE` | image |
 | Linux AC'97 driver adaptations | v6.12 | GPL-2.0-or-later / GPL-2.0 | `docs/licenses/linux-ac97-NOTICES.txt` | image |
@@ -181,7 +181,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
   Linux v6.12 `include/linux/pci_ids.h` (GPL-2.0). Original headers and the
   exact donor blob are recorded in the notice; no ALSA framework is imported.
 - The CiukiOS code is GPL-2.0 (`LICENSE`); the SDK and `libciuki` are MIT (`sdk/LICENSE`). Code ported into the unified DOS kernel is GPL-2.0-or-later by the owner's grant.
-- The EMU10K1 adaptation retains every imported file's origin, tag, blob identity and original header in `docs/licenses/emu10k1-NOTICES.txt`: Linux v6.12 `sound/pci/emu10k1/{emu10k1_main,emupcm,emufx,io,memory,irq,voice,emumixer}.c`, `include/sound/emu10k1.h` and `include/uapi/sound/emu10k1.h`. The last file retains GPL-2.0+ WITH Linux-syscall-note; no upstream ioctl ABI is imported.
+- The complete Linux v6.12 EMU10K1 directory and dependencies are retained in `third_party/linux-emu10k1/`, with the source archive, hashes, original headers and patch inventory. The UAPI header retains GPL-2.0+ WITH Linux-syscall-note; its Linux ioctl interface is private and unpublished.
 
 - The Ciuki portrait is a separate project asset, not part of Tango's Public Domain release, and must not be redrawn or replaced. Tango authors and the source archive hash are in `assets/icons/README.md` and `assets/icons/CREDITS.TXT`.
 - The Ciuki cursor SVGs and generated rasters are original project artwork drawn by OpenAI Codex for CiukiOS (2026-10-22), GPL-2.0. No Apple artwork is included. The inactive DMZ-White (CC BY-SA 3.0, Novell) and Hackneyed (MIT, Richard Ferreira) notices remain in `assets/cursors/` with their retained material.
@@ -202,14 +202,15 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 
 ## EMU source origins
 
-EMU donor file credits (all Linux **v6.12**, algorithms/constants adapted into
-`src/kernel/drivers/emu10k1.c`; original authors and grants retained in the notice):
+Complete Linux **v6.12** driver sources are compiled through the private adapter
+in `src/kernel/drivers/emu10k1/`; original authors and grants are retained in
+`third_party/linux-emu10k1/NOTICE.txt` and every upstream source header:
 
-| Imported source portion | Origin |
+| Source responsibility | Origin |
 | --- | --- |
 | Initialization, board boundary | [sound/pci/emu10k1/emu10k1_main.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emu10k1_main.c) |
 | Voice/cache/capture programming | [sound/pci/emu10k1/emupcm.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emupcm.c) |
-| DSP instruction generation and routing | [sound/pci/emu10k1/emufx.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emufx.c) |
+| Complete default DSP patch and loader | [sound/pci/emu10k1/emufx.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emufx.c) |
 | Indexed register and codec access | [sound/pci/emu10k1/io.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/io.c) |
 | Page table encoding | [sound/pci/emu10k1/memory.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/memory.c) |
 | Interrupt causes and acknowledgement | [sound/pci/emu10k1/irq.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/irq.c) |
@@ -217,3 +218,7 @@ EMU donor file credits (all Linux **v6.12**, algorithms/constants adapted into
 | Analog output selection | [sound/pci/emu10k1/emumixer.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emumixer.c) |
 | Engine register definitions | [include/sound/emu10k1.h](https://github.com/torvalds/linux/blob/v6.12/include/sound/emu10k1.h) |
 | DSP opcodes, operands and debug definitions | [include/uapi/sound/emu10k1.h](https://github.com/torvalds/linux/blob/v6.12/include/uapi/sound/emu10k1.h) |
+
+The complete import also includes P16V, EMU10K1X, timer, MIDI, PCI registration,
+optional procfs/sequencer sources and the ALSA memory allocator. Native Linux
+procfs, hwdep, sequencer and rawmidi endpoints are not published.
