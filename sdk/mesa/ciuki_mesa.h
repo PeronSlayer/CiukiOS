@@ -26,6 +26,11 @@ struct cm_display {
     /* Optional: span access restricted to a plane mask (bit 0 front, 1 back,
      * 2 depth); NULL means span() moves all three planes. */
     int (*span_planes)(void *,int,unsigned);
+    /* Primary CRTC only, libdrm sequence semantics. Relative 0 queries the
+     * counter; absolute waits use the wrapping 32-bit sequence. No signals
+     * or secondary CRTC requests. Returns native negative errno. */
+    int (*wait_vblank)(void *,int relative,uint32_t sequence,uint32_t *reply);
+
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);
@@ -34,6 +39,10 @@ void cm_destroy(struct cm_context *);
 int cm_make_current(struct cm_context *);
 int cm_swap(struct cm_context *);
 int cm_finish(struct cm_context *);
+int cm_swap_control(struct cm_context *);
+int cm_set_swap_interval(struct cm_context *,int);
+int cm_wait_swap(struct cm_context *); /* Selected-plane present without a DRI buffer swap. */
+
 void *cm_get_proc(const char *);
 int cm_share(struct cm_context *,struct cm_context *);
 void cm_error(unsigned);

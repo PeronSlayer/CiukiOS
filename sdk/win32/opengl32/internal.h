@@ -188,6 +188,11 @@ void gl_render_size(unsigned *, unsigned *);
 void gl_release_present(struct gl_context *);
 BOOL gl_present(struct gl_context *, int);
 struct gl_context *gl_current(void);
+void *gl_wgl_extension(const char *);
+int gl_swap_wait(struct gl_context *);
+void gl_swap_completed(struct gl_context *);
+void gl_swap_shutdown(void);
+
 void gl_error(struct gl_context *, unsigned);
 void *gl_alloc(unsigned);
 void gl_dealloc(void *);

@@ -17,7 +17,13 @@ static unsigned query_error;
  * (a mode's admission completing meanwhile), the queries answered, and the
  * selection point's pauses. */
 static unsigned busy_until_pauses, queries, pauses;
-void gl_test_pause_ms(unsigned ms) { (void)ms; pauses++; }
+extern unsigned gl_swap_test_active;
+extern uint64_t gl_swap_test_ms;
+extern void gl_test_clock_pause(unsigned);
+void gl_test_pause_ms(unsigned ms) {
+  if(gl_swap_test_active) gl_swap_test_ms+=ms;
+  else { pauses++; gl_test_clock_pause(ms); }
+}
 static unsigned opens;
 static int open_error;
 static unsigned open_attempts;
