@@ -2516,12 +2516,12 @@
      "basis": "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "the tdfx 3D owner admits Voodoo3/VSA-100 only (tdfx/tdfx3d.c:14-17 'Never add Banshee'); lead decision needed"
+     "tier": "implemented",
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): 0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only Glide/Mesa hunks (docs/validation/fx-tdfxold.md)"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
     }
    },
    "ids": [
@@ -2537,7 +2537,53 @@
      "device": "0004",
      "label": "Velocity 100/200"
     }
-   ]
+   ],
+   "upstream": "M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
+   "notes": "Retail Velocity 100/200 boards also report 121a:0005 with subsystems 121a:004b/004c (pci.ids): Voodoo3 silicon, both TMUs used as by Glide/Mesa on Linux (the Windows driver turned the second off)."
+  },
+  {
+   "id": "display.3dfx.voodoo-graphics",
+   "class": "display",
+   "name": "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/drivers/video/fbdev/sstfb.c",
+     "symbol": "sstfb_id_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "absent",
+     "basis": "no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on the primary adapter (directive fx-tdfxold)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0001",
+     "label": "Voodoo Graphics"
+    },
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0002",
+     "label": "Voodoo2"
+    }
+   ],
+   "upstream": "Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"
   },
   {
    "id": "display.3dfx.voodoo3",
