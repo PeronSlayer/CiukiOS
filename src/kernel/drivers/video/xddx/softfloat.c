@@ -272,6 +272,15 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
     if (e > 31) return UINT32_MAX;
     return (uint32_t)(((a & FRAC) | HIDDEN) >> (52 - e));
 }
+/* binary32 arithmetic: the binary64 operation of two widened binary32
+ * operands is exact (mul) or rounds innocuously (p=53 >= 2*24+2), so one
+ * final rounding to binary32 gives the correctly rounded result. */
+uint32_t ciuki_sf_single_mul(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_div(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_div(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_sub(uint32_t a,uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
 
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
@@ -320,3 +329,20 @@ int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
+
+/* rint in the GTF generator uses the server's default nearest/even mode. */
+static uint64_t round_integral(uint64_t a)
+{
+    int e=exponent(a)-1023;
+    if(e>=52)return a;
+    if(e<0)return (a&SIGN)|((a&~SIGN)>0x3fe0000000000000ull?0x3ff0000000000000ull:0);
+    unsigned shift=(unsigned)(52-e);
+    uint64_t mask=(1ull<<shift)-1,rest=a&mask,half=1ull<<(shift-1),v=a&~mask;
+    if(rest>half || (rest==half && ((v>>shift)&1)))v+=1ull<<shift;
+    return v;
+}
+double xddx_rint(double value)
+{
+    union { double d; uint64_t u; } bits={.d=value};
+    bits.u=round_integral(bits.u);return bits.d;
+}

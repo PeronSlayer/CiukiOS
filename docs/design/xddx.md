@@ -285,8 +285,9 @@ and writable-bit checks in the platform. Missing or refused access latches
 a fault. GPU decode/BAR writes remain refused. SiS permits only its upstream
 host-bridge arbitration fields and claims the 760 MIO byte separately.
 
-`edid.c` wraps the pristine server `interpret_edid.c` with base-block validation
-and owned input. SiS performs the wire DDC transactions in its upstream code;
+`edid.c` provides `xddx_interpret_edid_copy`: base-block validation and owned
+input in front of the pristine server `interpret_edid.c`, which the shared layer
+compiles once (fx-xddxinteg); SiS selects it in its `config.h`. SiS performs the wire DDC transactions in its upstream code;
 loading its `ddc` helper makes the parser available, without fabricating a
 monitor for an unavailable wire. `xf86SetDDCproperties` retains that monitor.
 The native mode validator follows 1.7.7 `xf86CheckModeForMonitor` sync ranges
@@ -310,3 +311,24 @@ Linux file probes fail. Native VBE/int10 module calls fail if reached.
 
 See `sis-ddx-port.md` and the SiS `PATCHES.md` for source-specific choices and
 the platform's one-owner, DOS handoff, scratch-memory and failure contract.
+
+## Rage 128 CRTC/output services (fx-ddxr128)
+
+The sixth native port is xf86-video-r128 6.12.1
+([r128-ddx-port.md](r128-ddx-port.md)). Its whole DDX uses the pristine 1.7.7
+CRTC/output interfaces, server I2C, DDC/E-EDID, EDID interpretation/mode quirks,
+CVT and GTF. `crtc.c` implements the single-desktop server callback order,
+CRTC cursor multiplexing and mode-list helpers; chip programming remains in
+the DDX. `xddx_fill`/`copy` can dispatch directly to XAA for a driver without
+DGA acceleration wrappers. No userspace or SDK ABI is changed.
+
+The optional family hooks enable I2C initialization and suppression of hardware
+accesses after a latched fault. They default false for existing ports. For families
+that opt in, suppression also rejects cursor requests before their CPU upload into
+VRAM; the independent-cursor policy remains available to other families. A separate
+hook preserves a status wait across writes to an indirect register index;
+R128 uses it for PLL atomic-update waits. The DDC compilation view adds an
+extension-buffer allocation failure guard. Soft-float adds binary32 arithmetic,
+conversions and nearest/even rint, with differential host checks and a target
+FPU-instruction audit. See the source inventories and PATCHES.md for the exact
+upstream inputs and adaptations.

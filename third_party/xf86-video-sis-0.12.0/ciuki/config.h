@@ -29,4 +29,7 @@
 #define calloc xddx_calloc
 #define realloc xddx_realloc_c
 #define free xddx_free
+/* SiSDoPrivateDDC passes a stack buffer: the shared pristine EDID parser
+ * receives an owned, base-block-checked copy (xddx/edid.c). */
+#define xf86InterpretEDID xddx_interpret_edid_copy
 #endif

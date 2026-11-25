@@ -14,4 +14,4 @@
 double pow(double x, double y) { return js_pow(x, y); }
 double sin(double x) { return js_sin(x); }
 double cos(double x) { return js_cos(x); }
-double fabs(double x) { return js_fabs(x); }
+double (fabs)(double x) { return js_fabs(x); }

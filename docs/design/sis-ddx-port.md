@@ -92,8 +92,11 @@ mirror, TV, DDC and bridge code remain present. SIMD memcpy probing selects
 the upstream portable libc branch. BIOS scratch access requires a leased
 firmware service rather than a direct low-memory mapping.
 
-EDID parsing uses the pristine 1.7.7 `interpret_edid.c`; the service copies and
-validates the 128-byte EDID before handing it to the upstream parser. The
+EDID parsing uses the pristine 1.7.7 `interpret_edid.c`, compiled once in the
+shared xddx layer. The SiS `config.h` routes the driver's own
+`xf86InterpretEDID` call (a stack buffer in `SiSDoPrivateDDC`) to
+`xddx_interpret_edid_copy` (`xddx/edid.c`), which validates the 128-byte block
+and hands the upstream parser an owned copy (fx-xddxinteg). The
 shared binary64 runtime is extended with binary32 conversions/arithmetic,
 preserving the upstream float fields and expressions. Transcendentals use
 the already vendored [Bellard Tiny Math Library](https://bellard.org/quickjs/)

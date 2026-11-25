@@ -53,7 +53,8 @@ class XddxTests(unittest.TestCase):
                  '-fsyntax-only', header])
             ports, exported = [], set()
             for family, prefix in (('vesa', 'vesa_ddx_'), ('s3virge', 's3v_port_'), ('s3savage', 'savage_ddx_'),
-                                   ('mach64', 'm64_port_'), ('tdfx', 'tdfx_port_'), ('sis', 'sis_port_')):
+                                   ('mach64', 'm64_port_'), ('tdfx', 'tdfx_port_'), ('sis', 'sis_port_'),
+                                   ('rage128', 'r128_port_')):
                 recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
                 objects = []
                 for index, source in enumerate(recipe['sources']()):
