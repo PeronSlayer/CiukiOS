@@ -6,6 +6,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
+#include <ciuki/sync.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/win32.h>
 #include <ciuki/input.h>
 #include <ciuki/joystick.h>
@@ -248,6 +250,22 @@ void gameport_withdraw(uint16_t base,const void *context)
   ports[i].io=(struct gameport_io){0};ports[i].claim=-1;
  }
  irq_restore(flags);
+}
+/* fx-kmod KM10.7: borrowed ports whose callbacks or context lie in [lo, hi)
+ * (the audio module's gameport_admit_borrowed registration, KM10.7 table).
+ * The module's port record is addressed only through these four pointers. */
+unsigned gameport_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t flags = irq_save();
+    for (unsigned i = 0; i < GAMEPORTS; i++) {
+        const struct gameport_io *io = &ports[i].io;
+        if (!ports[i].used) continue;
+        n += ksync_addr_in((uintptr_t)io->read, lo, hi) || ksync_addr_in((uintptr_t)io->trigger, lo, hi) ||
+             ksync_addr_in((uintptr_t)io->clock, lo, hi) || ksync_addr_in((uintptr_t)io->context, lo, hi);
+    }
+    irq_restore(flags);
+    return n;
 }
 void gameport_poll(void)
 {

@@ -26,9 +26,18 @@ BLACKBOX_FIRST = 32
 BLACKBOX_SECTORS = 128
 # G14 boot-status sector CBS1 (src/kernel/include/ciuki/bootstat.h).
 BOOTSTAT_SECTOR = 9
+# fx-kmod KM11/R2-2: the raw CKA1 attempt store of audio/network modules,
+# partition sectors 10 and 11 (docs/design/kernel-modules.md KM11). The
+# image carries them as zero; the kernel binds and adopts them (all-zero
+# only with the black-box descriptor present).
+ATTEMPT_STORE_SECTOR = 10
+ATTEMPT_STORE_SECTORS = 2
+# fx-kmod KM7/KM15: kernel modules live in /system/Modules (folder ID 90,
+# /CiukiOS/System/Modules on a native layout); the dbg sidecars stay out.
+MODULES_DIR = "/system/Modules"
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
-SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
+SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
@@ -1101,6 +1110,65 @@ def initialize_blackbox(volume):
         stream.write(bytes(BLACKBOX_SECTORS * SECTOR))
 
 
+def kmod_module():
+    spec = importlib.util.spec_from_file_location("image_kmod_build", ROOT / "scripts/kmod_build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def module_payloads(kernel):
+    """fx-kmod KM15: the .CKM files of build/f0/modules (beside the complete
+    kernel) as image payloads, checked against the manifest compiled into that
+    kernel: every manifest module has its file with the recorded size and
+    SHA-256, no unlisted .CKM exists, and a kernel from before K1 (no
+    .kmod_manifest section) carries none. The .dbg sidecars stay out of the
+    image (like symbol-map.json.gz). Returns (sources, directories, records)
+    where each record is {name, class, sha256, ro_pages, rw_pages, ids}."""
+    kb = kmod_module()
+    folder = Path(kernel).parent / "modules"
+    files = sorted(folder.glob("*.CKM")) if folder.is_dir() else []
+    manifest = kb.manifest_of_kernel(kernel)
+    errors = kb.closure_errors(manifest, {f"{MODULES_DIR.lower()}/{p.name.lower()}": (p.stat().st_size, sha256(p)) for p in files})
+    require(not errors, "kernel modules: " + "; ".join(errors))
+    records = []
+    classes = {v: k for k, v in kb.CKM_CLASS.items()}
+    for m in (manifest["modules"] if manifest else []):
+        providers = manifest["providers"][m["first_provider"]:m["first_provider"] + m["provider_count"]]
+        devices = manifest["devices"][m["first_device"]:m["first_device"] + m["device_count"]]
+        ids = [f"{'pci' if d[0] == kb.CKM_META_PCI else 'isapnp'}:{d[2]:04x}:{d[3]:04x}" for d in devices]
+        records.append({"name": m["name"], "class": classes[m["class_id"]], "sha256": m["sha256"].hex(),
+                        "ro_pages": m["ro_pages"], "rw_pages": m["rw_pages"], "providers": [p["id"] for p in providers],
+                        "ids": ids})
+    sources = {f"{MODULES_DIR}/{p.name}": p for p in files}
+    return sources, ({MODULES_DIR} if files else set()), records
+
+
+def check_modules_image(image, installed_kernel, payloads, placed=None):
+    """fx-kmod KM15 T1: read the INSTALLED kernel's manifest and the module files
+    back from the final disk (same bytes, same size, no unlisted .CKM in the
+    modules folder)."""
+    kb = kmod_module()
+    manifest = kb.manifest_of_kernel(installed_kernel)
+    volume = f"{image}@@{PART_LBA * SECTOR}"
+    first = f"{MODULES_DIR}/{manifest['modules'][0]['name']}" if manifest and manifest["modules"] else MODULES_DIR + "/x"
+    folder = (placed or {}).get(first, first).rsplit("/", 1)[0]
+    listing = subprocess.run(["mdir", "-a", "-b", "-i", volume, "::" + folder], cwd=ROOT,
+                             capture_output=True, text=True).stdout.splitlines()
+    on_disk = {line.rstrip("/").rsplit("/", 1)[-1].lower() for line in listing if line.lower().endswith(".ckm")}
+    listed = {m["name"].lower() for m in (manifest["modules"] if manifest else [])}
+    require(on_disk == listed, f"modules folder holds {sorted(on_disk)}, the kernel manifest lists {sorted(listed)}")
+    for m in (manifest["modules"] if manifest else []):
+        path = f"{MODULES_DIR}/{m['name']}"
+        data = subprocess.run(["mcopy", "-i", volume, "::" + (placed or {}).get(path, path), "-"],
+                              cwd=ROOT, check=True, capture_output=True).stdout
+        require(len(data) == m["file_size"] and hashlib.sha256(data).digest() == m["sha256"],
+                f"module {m['name']} on the disk differs from the kernel manifest")
+    require(not [p for p in payloads if p["path"].lower().endswith(".ckm")] or manifest is not None,
+            "a .CKM payload with a kernel that has no manifest")
+    print(f"T1 PASS: {len(listed)} kernel module(s) match the manifest in the installed kernel")
+
+
 def bootstat_record():
     """A clean CBS1 record: CRC-32 over bytes 0-3 and 5-507 (byte 4 is the loader's)."""
     record = bytearray(SECTOR)
@@ -1117,6 +1185,16 @@ def initialize_bootstat(volume):
         require(stream.read(SECTOR) == bytes(SECTOR), "boot-status sector free")
         stream.seek(BOOTSTAT_SECTOR * SECTOR)
         stream.write(bootstat_record())
+
+
+def initialize_attempt_store(volume):
+    """fx-kmod KM11: partition sectors 10-11 (the CKA1 store) are zero in a new image."""
+    with volume.open("r+b") as stream:
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        require(stream.read(ATTEMPT_STORE_SECTORS * SECTOR) == bytes(ATTEMPT_STORE_SECTORS * SECTOR),
+                "attempt-store sectors free")
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        stream.write(bytes(ATTEMPT_STORE_SECTORS * SECTOR))
 
 
 def stage_sfc(directory, sources, exclude=frozenset()):
@@ -1179,6 +1257,9 @@ def check_image(image, volume):
         require(stream.read(BLACKBOX_SECTORS * SECTOR) == bytes(BLACKBOX_SECTORS * SECTOR), "blackbox empty ring")
         stream.seek(BOOTSTAT_SECTOR * SECTOR)
         require(stream.read(SECTOR) == bootstat_record(), "boot-status sector")
+        stream.seek(ATTEMPT_STORE_SECTOR * SECTOR)
+        require(stream.read(ATTEMPT_STORE_SECTORS * SECTOR) == bytes(ATTEMPT_STORE_SECTORS * SECTOR),
+                "attempt-store sectors (CKA1, KM11) are zero")
         stream.seek(6 * SECTOR)
         require(stream.read(SECTOR) == bpb, "backup BPB")
         require(stream.read(SECTOR) == fsinfo, "backup FSInfo")
@@ -1725,12 +1806,17 @@ def build_with_stage(kernel, out, boot_cfg, stage):
             "-n", "CIUKIOS", volume)
         initialize_blackbox(volume)
         initialize_bootstat(volume)
+        initialize_attempt_store(volume)
         # sec-user-02: the ready seed bound to this formatted volume's identity.
         provision_sources, provision_directories, metadata["provisioning"] = ready_provisioning(scratch / "provision", volume)
         sources.update(provision_sources)
         directories.update(provision_directories)
         refuse_shared_executables(sources)
         sources.update({"/system/VMM.ELF": installed_kernel, "/system/BOOT.CFG": cfg})
+        # fx-kmod KM15: the kernel modules and the manifest record that describes them.
+        module_sources, module_directories, metadata["modules"] = module_payloads(kernel)
+        sources.update(module_sources)
+        directories.update(module_directories)
         # Stage final installed bytes after stripping and provisioning. SFC,
         # BUILD and SETUP describe this map later; including them here would
         # create a digest cycle. The active bridge remains on layout zero.
@@ -1817,6 +1903,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
                 cursor = hole
         check_image(candidate, volume)
         check_payloads(candidate, disk_payloads, disk_directories)
+        check_modules_image(candidate, installed_kernel, disk_payloads, placed)
         verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
         # The symbol map reads staged sources (SFC.LST and other scratch files of this

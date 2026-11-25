@@ -1588,6 +1588,15 @@ of the Win32 file service over the VFS watch registry (vfs.h).
 
 ```c
 CIUKI_SYS_MAILSLOT = 105,
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13): the driver control
+request. ebx = struct ciuki_driver_control *, ecx = its size. The call
+number was free on `main` (ends at 101) and on every local branch
+(the integration head ends at 105) when K1 landed.
+
+```c
+CIUKI_SYS_DRIVER_CONTROL = 106,
 };
 ```
 
@@ -2397,6 +2406,244 @@ struct ciuki_devices_info {
     uint32_t cpu_cache_l2_kb;
     uint32_t cpu_cache_l3_kb;
     uint32_t build_number;
+};
+```
+
+fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call
+76 beside ciuki_devices_info (which stays at version 3, offsets
+unchanged). The caller sets version and size in the header of a
+sizeof(struct ciuki_driver_catalog) buffer; the kernel fills it whole.
+One row per built-in driver and one per provider of every module in the
+kernel's manifest, in that order; more than CIUKI_DRIVER_CATALOG_MAX rows
+set CIUKI_DRIVER_CATALOG_TRUNCATED. generation advances on every module
+load, unload, refusal and control request completion. A later version
+appends fields only.
+
+```c
+#define CIUKI_DRIVER_CATALOG_VERSION 1u
+#define CIUKI_DRIVER_CATALOG_MAX 96u
+#define CIUKI_DRIVER_KIND_BUILTIN 0u
+#define CIUKI_DRIVER_KIND_MODULE 1u
+#define CIUKI_DRIVER_LIVE 0u
+```
+
+built in, or a module loaded and bound
+
+```c
+#define CIUKI_DRIVER_AVAILABLE 1u
+```
+
+a module in the manifest, not loaded
+
+```c
+#define CIUKI_DRIVER_LOADED 2u
+```
+
+a module loaded with no binding (transient)
+
+```c
+#define CIUKI_DRIVER_FAILED 3u
+```
+
+the last load or unload was refused: see reason
+
+```c
+#define CIUKI_DRIVER_SKIPPED 4u
+```
+
+its device-keyed ASD record holds it off
+
+```c
+#define CIUKI_DRIVER_DEFUNCT 5u
+```
+
+KM10.8: memory kept until restart
+
+```c
+#define CIUKI_DRIVER_CATALOG_TRUNCATED 1u
+struct ciuki_driver_entry {
+    char name[32];
+```
+
+provider ID or built-in name
+
+```c
+char build[32];
+```
+
+kernel build ID; a module adds "+" and its SHA-256 prefix
+
+```c
+char policy[64];
+    char file[16];
+```
+
+"SAVAGE.CKM"; empty for a built-in driver
+
+```c
+char reason[48];
+```
+
+last refusal, e.g. "hash" or "busy_stream"
+
+```c
+uint32_t kind;
+```
+
+CIUKI_DRIVER_KIND_*
+
+```c
+uint32_t class_id;
+```
+
+CIUKI_DEVICE_*
+
+```c
+uint32_t state;
+```
+
+CIUKI_DRIVER_*
+
+```c
+uint32_t bound_devices;
+    uint32_t loads;
+```
+
+this boot
+
+```c
+uint32_t unloads;
+```
+
+this boot
+
+```c
+uint32_t ro_bytes;
+    uint32_t rw_bytes;
+};
+struct ciuki_driver_catalog {
+    uint32_t version;
+    uint32_t size;
+    uint32_t count;
+    uint32_t flags;
+```
+
+CIUKI_DRIVER_CATALOG_TRUNCATED
+
+```c
+uint32_t generation;
+    uint32_t reserved[3];
+    struct ciuki_driver_entry entries[96];
+};
+```
+
+fx-kmod K1 (KM13): the privileged driver control request, system call 106.
+Administrators and SYSTEM only (as call 99 SETTING). The kernel owns a
+request from submission to completion: it keeps no pointer into the
+caller, a caller that exits leaves it to run, and the call returns
+-EINPROGRESS (status QUEUED or RUNNING, request_id set) when wait_ms ends
+first. Return values: 0 with status DONE (result, step and reason final),
+or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
+-EBUSY (a conflicting request on the same target; request_id is the
+running one); -EAGAIN (all eight request slots busy, nothing persisted);
+-EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
+found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+on every return that carries a request. UNBIND_DEVICE persists
+`disabled=1` for device_id before it queues, BIND_DEVICE persists
+`disabled=0` and, when name holds a provider ID ("-" for none), the driver
+override (KM10.2, "persist first").
+
+```c
+#define CIUKI_DRIVER_CONTROL_VERSION 1u
+#define CIUKI_DRIVER_UNLOAD_MODULE   1u
+#define CIUKI_DRIVER_LOAD_MODULE     2u
+#define CIUKI_DRIVER_UNBIND_DEVICE   3u
+#define CIUKI_DRIVER_BIND_DEVICE     4u
+#define CIUKI_DRIVER_QUERY_REQUEST   5u
+```
+
+read a request by request_id
+
+```c
+#define CIUKI_DRIVER_CANCEL_REQUEST  6u
+```
+
+only while QUEUED
+
+```c
+#define CIUKI_DRIVER_REQ_QUEUED      1u
+#define CIUKI_DRIVER_REQ_RUNNING     2u
+#define CIUKI_DRIVER_REQ_DONE        3u
+```
+
+result, step and reason are final
+
+```c
+#define CIUKI_DRIVER_REQ_CANCELLED   4u
+#define CIUKI_DRIVER_REQ_EXPIRED     5u
+```
+
+the id is no longer held
+
+```c
+#define CIUKI_DRIVER_WAIT_MAX_MS 10000u
+struct ciuki_driver_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+```
+
+CIUKI_DRIVER_*_MODULE .. CIUKI_DRIVER_CANCEL_REQUEST
+
+```c
+uint32_t device_id;
+```
+
+the Device Manager id, for the device actions
+
+```c
+char name[16];
+```
+
+NAME.CKM for the module actions; provider ID for BIND_DEVICE
+
+```c
+uint32_t wait_ms;
+```
+
+in: 0..CIUKI_DRIVER_WAIT_MAX_MS
+
+```c
+uint32_t request_id;
+```
+
+in: QUERY and CANCEL; out: the request's id
+
+```c
+uint32_t status;
+```
+
+out: CIUKI_DRIVER_REQ_*
+
+```c
+int32_t result;
+```
+
+out: final when status is DONE
+
+```c
+uint32_t step;
+```
+
+out: the KM10 step reached
+
+```c
+char reason[48];
+```
+
+out: the KM10.8 reason
+
+```c
 };
 ```
 
@@ -13632,6 +13879,28 @@ a bounded boot-log snapshot. No firmware evaluation or device activation.
 
 ```c
 int ciuki_hardware_inventory(struct ciuki_hardware_info *info);
+```
+
+fx-kmod K1 (docs/design/kernel-modules.md KM13). Version 1, exact
+sizeof(*catalog); same call 76: one row per built-in driver and per
+provider of every loadable module, more than the sixteen rows of
+ciuki_devices. Set version=CIUKI_DRIVER_CATALOG_VERSION and
+size=sizeof(*catalog) first. Returns 0, or -1 with errno.
+
+```c
+int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
+```
+
+Call 106: a driver control request (administrators and SYSTEM). Set
+version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
+when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the
+record is valid also when errno is EINPROGRESS (the wait ended first: the
+request continues, ask again with CIUKI_DRIVER_QUERY_REQUEST), EBUSY (a
+conflicting request runs: its id is in request_id) or EALREADY (cancel came
+too late).
+
+```c
+int ciuki_driver_control(struct ciuki_driver_control *control);
 #endif
 ```
 

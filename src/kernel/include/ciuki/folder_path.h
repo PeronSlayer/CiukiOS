@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 #include "../../../shared/native_locations.h"
 
 /* Machine folder IDs (config/native-layout-folders.json). */
@@ -37,8 +38,9 @@
 #define FOLDER_ID_DOS 70u
 #define FOLDER_ID_WIN16 71u
 #define FOLDER_ID_WIN32 72u
+#define FOLDER_ID_MODULES 90u   /* fx-kmod KM7: Y/Modules, the .CKM kernel modules (SEALED, machine) */
 
-bool native_layout_active(void) __attribute__((weak));
+CKM_EXPORT bool native_layout_active(void) __attribute__((weak));
 /* The folder alone ("/CiukiOS/System/Settings" or "/System/Settings"), NULL
  * for an ID without a machine location. */
 static inline const char *folder_machine_path(uint32_t id)

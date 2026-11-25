@@ -27,6 +27,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+# fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
+# Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
+if [[ ${1:-} == --kmod ]]; then
+    bash "$root/scripts/test/host_kmod_tests.sh"
+    exit $?
+fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
     host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
@@ -1433,5 +1439,7 @@ bash "$root/tests/host/dos/run_dos_extenders.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# fx-kmod K1 (also alone with --kmod).
+bash "$root/scripts/test/host_kmod_tests.sh"
 
 exit "$dosvm_status"

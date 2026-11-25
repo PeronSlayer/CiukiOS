@@ -339,6 +339,95 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
             "staged": staged, "exported": exported, "sizes": [int(x) for x in sizes], "large": large}
 
 
+# fx-kmod K1 (docs/design/kernel-modules.md KM14): loadable kernel driver modules.
+# Each module is an ld -r link of its family's objects, checked and packaged by
+# scripts/kmod_build.py into build/f0/modules/<NAME>.CKM (and <NAME>.dbg), and
+# described by the manifest compiled into VMM.ELF (.kmod_manifest, KM7). The
+# module sources are NOT compiled into the kernel: the kernel loop skips them.
+# drivers/video/cirrus/module.c is the descriptor (CKM_MODULE, CKM_PROVIDER,
+# CKM_PCI_IDS) of the display lane.
+MODULES = [
+    {"name": "CIRRUS.CKM", "class": "display",
+     "sources": ["drivers/video/cirrus/engine.c", "drivers/video/cirrus/driver.c", "drivers/video/cirrus/module.c"]},
+]
+MODULE_SOURCES = {rel for module in MODULES for rel in module["sources"]}
+
+
+def kernel_weak_undefined(objects) -> set[str]:
+    """Weak undefined symbols of the kernel's objects (KM14 step 4: none may name a module symbol)."""
+    weak = set()
+    for o in objects:
+        for line in subprocess.check_output(["llvm-nm", "-u", str(o)], text=True).splitlines():
+            f = line.split()
+            if len(f) == 2 and f[0] in ("w", "v"):
+                weak.add(f[1])
+    return weak
+
+
+def kernel_defined_symbols(objects, chunk: int = 200) -> set[str]:
+    """Global symbols the kernel's objects define (llvm-nm, in chunks)."""
+    names = set()
+    objects = [str(o) for o in objects]
+    for i in range(0, len(objects), chunk):
+        out = subprocess.check_output(["llvm-nm", "--defined-only", "-g", *objects[i:i + chunk]], text=True)
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) == 3:
+                names.add(f[2])
+    return names
+
+
+def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: Path | None = None,
+                  modules: list[dict] | None = None) -> dict:
+    """KM14 steps 2-5: generate the exports, schemas and type-graph versions,
+    compile and link each module, check it, write the manifest and the three
+    generated units. Returns the generated C files and the module records."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import kmod_build  # noqa: PLC0415
+    import kmod_exports  # noqa: PLC0415
+    gen, mods = out / "kmod-generated", out / "modules"
+    mods.mkdir(parents=True, exist_ok=True)
+    scan_work = work or (out / "kmod-scan")
+    res = kmod_exports.generate(gen, mods / "exports.tsv", CFLAGS, ["-I", str(SRC / "include")], KERNEL_LIBC, work=scan_work)
+    for leftover in sorted(scan_work.glob("*")):
+        leftover.unlink()
+    scan_work.rmdir()
+    exports = kmod_build.read_exports_tsv(mods / "exports.tsv")
+    ev, lv = res["exports_version"], res["layout_version"]
+    lwip = runpy.run_path(str(SRC / "net/lwip/build.py"))
+    includes = lwip["includes"](lwip["source"]())
+    defines = [f'-DCIUKI_BUILD_ID="{ident["id"]}"', f'-DCIUKI_BUILD_HEX8="{ident["hex"]}"',
+               f'-DCIUKI_VERSION="{ident["version"]}"', f'-DCIUKI_VERSION_FULL="{ident["full"]}"',
+               f'-DCIUKI_BUILD_EPOCH={ident["epoch"]}LL', f'-DCIUKI_BUILD_NUMBER={ident["number"]}',
+               f'-DCIUKI_BUILD_DIRTY={ident["dirty"]}']
+    built = []
+    for spec in (modules if modules is not None else MODULES):      # fixed order: reproducible bytes
+        mobj = obj / "kmod" / spec["name"].split(".")[0]
+        mobj.mkdir(parents=True, exist_ok=True)
+        objects = []
+        for rel in spec["sources"]:
+            c = SRC / rel
+            o = mobj / (c.parent.name + "_" + c.stem + ".o")
+            run(["clang", *CFLAGS, *includes, "-I", str(SRC / "net/lwip/libc"), *frame_flags(c), *defines,
+                 "-I", str(SRC / "include"), "-I", str(gen), "-c", str(c), "-o", str(o)])
+            objects.append(o)
+        built.append(kmod_build.link_module(spec["name"], spec["class"], objects, mods, exports, ev, lv,
+                                            audit=audit_disassembly))
+    kmod_build.check_cross_module(built)
+    if kernel_objects is not None:
+        kmod_build.check_weak_references(kernel_weak_undefined(kernel_objects), built)
+    band = kmod_build.band_guard(built)
+    blob = kmod_build.pack_manifest(built, ev, lv)
+    (mods / "manifest.bin").write_bytes(blob)
+    (gen / "kmod_manifest.c").write_text(kmod_build.render_manifest_c(blob, f"{len(built)} module(s)"))
+    print("[build-kernel] " + kmod_build.report(built, blob, band).replace("\n", "\n[build-kernel] "))
+    print(f"[build-kernel] kmod exports={len(exports) - 1} schemas={len(res['schemas'])} exports_version={ev:08x} "
+          f"layout_version={lv:08x}")
+    return {"generated": [gen / "kmod_exports.c", gen / "kmod_schemas.c", gen / "kmod_manifest.c"], "modules": built,
+            "manifest": blob, "dir": gen, "exports": exports}
+
+
 def check_boot_memory(kernel_end: int) -> int:
     """Reject image growth that would consume the early DMA reserve."""
     if not KERNEL_VBASE + 0x100000 <= kernel_end <= 0xFFFFFFFF:
@@ -367,7 +456,17 @@ def audit_boot_memory(elf: Path) -> int:
     return check_boot_memory(int(ends[0], 16))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    global OUT, OBJ
+    import argparse
+    ap = argparse.ArgumentParser(description="Build Ciuki VMM (build/f0/VMM.ELF)")
+    ap.add_argument("--out", type=Path, help="private output directory instead of build/f0 (host checks)")
+    ap.add_argument("--modules-only", action="store_true",
+                    help="stop after the module stage (exports, schemas, module link and checks, manifest)")
+    args = ap.parse_args(argv)
+    if args.out:
+        OUT = args.out.resolve()
+        OBJ = OUT / "obj"
     check_toolchain()
     OBJ.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(OUT)
@@ -381,6 +480,13 @@ def main() -> int:
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
     if epoch < 0 or epoch > 0x7fffffffffffffff:
         raise SystemExit("invalid build epoch")
+    # fx-kmod KM14 steps 2-5, before the kernel objects: the generated units
+    # and the manifest depend on the headers and on the modules only.
+    kmod = build_modules(OUT, OBJ, {"id": bid, "hex": bhex, "version": version, "full": full_version, "epoch": epoch,
+                                    "number": number, "dirty": bdirty})
+    if args.modules_only:
+        print("[build-kernel] --modules-only: stopped after the module stage")
+        return 0
     payload = OUT / "payload.bin"
     run(["nasm", "-f", "bin", str(SRC / "probes" / "payload.asm"), "-o", str(payload)])
     # The interim native fixture is a NASM ELF file, with every public value
@@ -661,6 +767,27 @@ def main() -> int:
         run(["nasm", "-f", "elf32", "-I", str(ROOT) + "/", f"-DPAYLOAD_BIN='{payload}'",
              str(asm), "-o", str(o)], cwd=ROOT)
         objs.append(o)
+    def kernel_cc(c: Path, o: Path, extra=()) -> None:
+        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"),
+             *(bear_recipe["includes"]() if c.name == "update_sign.c" else []),   # fx-ota: BearSSL headers
+             *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
+             f'-DCIUKI_VERSION="{version}"',
+             f'-DCIUKI_VERSION_FULL="{full_version}"',
+             f'-DCIUKI_PROC_PAYLOAD_BIN="{proc_payload}"',
+             f'-DCIUKI_SIGNAL_PAYLOAD_BIN="{signal_payload}"',
+             f'-DCIUKI_DESKTOP_PAYLOAD_BIN="{desktop_payload}"',
+             f'-DCIUKI_FILES_PAYLOAD_BIN="{files_payload}"',
+             f'-DCIUKI_AUDIO_PAYLOAD_BIN="{audio_payload}"',
+             f'-DCIUKI_W32_EXE_BIN="{w32_core["exe"]}"',
+             f'-DCIUKI_W32_LOADER_BIN="{w32_core["loader"]}"',
+             f'-DCIUKI_W32_CORE_BASE={w32_core["base"]}u',
+             f'-DCIUKI_W32_CORE_RESULT_RVA={w32_core["CoreResult"]}u',
+             f'-DCIUKI_W32_CORE_RELEASE_RVA={w32_core["CoreRelease"]}u',
+             f'-DCIUKI_SPLASH_BIN="{splash}"',
+             f"-DCIUKI_BUILD_EPOCH={epoch}LL", f"-DCIUKI_BUILD_NUMBER={number}",
+             f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
+             *extra, "-c", str(c), "-o", str(o)])
+
     for c in sorted(list((SRC / "core").glob("*.c")) + list((SRC / "lib").glob("*.c")) +
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
@@ -688,26 +815,20 @@ def main() -> int:
                     [SRC / "drivers/video/chipshiqv" / name for name in ("hiqv_engine.c", "chipshiqv.c")] +
                     list((SRC / "fs").glob("*.c")) +
                     list((SRC / "usb").glob("*.c")) + list((SRC / "audio").glob("*.c")) + list((SRC / "proc").glob("*.c")) + list((SRC / "proc/win32").glob("*.c")) + list((SRC / "ndis").glob("*.c")) + list((SRC / "net").glob("*.c")) + list((SRC / "net/lwip").glob("*.c")) + list((SRC / "vm").glob("*.c"))):
+        rel = c.relative_to(SRC).as_posix()
+        if rel in MODULE_SOURCES:      # linked into <NAME>.CKM below (KM14 step 3), not into VMM.ELF
+            continue
         o = OBJ / (c.parent.name + "_" + c.stem + ".o")
-        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"),
-             *(bear_recipe["includes"]() if c.name == "update_sign.c" else []),   # fx-ota: BearSSL headers
-             *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
-             f'-DCIUKI_VERSION="{version}"',
-             f'-DCIUKI_VERSION_FULL="{full_version}"',
-             f'-DCIUKI_PROC_PAYLOAD_BIN="{proc_payload}"',
-             f'-DCIUKI_SIGNAL_PAYLOAD_BIN="{signal_payload}"',
-             f'-DCIUKI_DESKTOP_PAYLOAD_BIN="{desktop_payload}"',
-             f'-DCIUKI_FILES_PAYLOAD_BIN="{files_payload}"',
-             f'-DCIUKI_AUDIO_PAYLOAD_BIN="{audio_payload}"',
-             f'-DCIUKI_W32_EXE_BIN="{w32_core["exe"]}"',
-             f'-DCIUKI_W32_LOADER_BIN="{w32_core["loader"]}"',
-             f'-DCIUKI_W32_CORE_BASE={w32_core["base"]}u',
-             f'-DCIUKI_W32_CORE_RESULT_RVA={w32_core["CoreResult"]}u',
-             f'-DCIUKI_W32_CORE_RELEASE_RVA={w32_core["CoreRelease"]}u',
-             f'-DCIUKI_SPLASH_BIN="{splash}"',
-             f"-DCIUKI_BUILD_EPOCH={epoch}LL", f"-DCIUKI_BUILD_NUMBER={number}",
-             f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
-             "-c", str(c), "-o", str(o)])
+        kernel_cc(c, o)
+        objs.append(o)
+    # fx-kmod KM14 step 4/6: no built-in code names a module symbol, even weakly; the three
+    # generated units (exports, schemas, manifest) join the kernel.
+    import kmod_build  # noqa: PLC0415
+    kmod_build.check_weak_references(kernel_weak_undefined(objs), kmod["modules"])
+    kmod_build.check_scanners_defined(kmod["exports"], kernel_defined_symbols(objs))
+    for c in kmod["generated"]:
+        o = OBJ / ("kmodgen_" + c.stem + ".o")
+        run(["clang", *CFLAGS, "-I", str(SRC / "include"), "-c", str(c), "-o", str(o)])
         objs.append(o)
     # fx-r300 rounds 4-5: the R300/R4xx whole module on the shared Linux DRM
     # layer, staged (compiled, combined against the layer library built
@@ -748,6 +869,10 @@ def main() -> int:
          "-Map", str(OUT / "VMM.map"), "-o", str(elf), *map(str, objs)])
     audit_boot_memory(elf)
     audit(elf)
+    # KM7/KM14 step 6: the manifest section, read back with llvm-objcopy --dump-section.
+    kmod_build.check_vmm_manifest(elf, kmod["manifest"], OUT)
+    print(f"[build-kernel] .kmod_manifest verified in {elf.name}: {len(kmod['manifest'])} bytes, "
+          f"{len(kmod['modules'])} module(s)")
     clock_record = {"utc_epoch": epoch, "kernel_sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
                     "version": version, "version_full": full_version, "version_display": read_version()["display"],
                     "build_number": number}
@@ -758,4 +883,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

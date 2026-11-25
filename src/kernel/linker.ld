@@ -55,6 +55,19 @@ SECTIONS
         __f6probes_start = .;
         KEEP(*(.f6probes))
         __f6probes_end = .;
+    } :rodata
+
+    /* fx-kmod KM7: the module manifest (scripts/kmod_build.py, generated
+     * kmod_manifest.c) is its own output section so that tools can read it
+     * by name (llvm-objcopy --dump-section .kmod_manifest=<file>, which finds
+     * output sections, not linker boundary symbols). It follows .rodata in
+     * the same read-only program header; __rodata_end (the end of the range
+     * vmm.c maps read-only) moves to its end. */
+    .kmod_manifest ALIGN(4) : AT(ADDR(.kmod_manifest) - KERNEL_VBASE)
+    {
+        __kmod_manifest_start = .;
+        KEEP(*(.kmod_manifest))
+        __kmod_manifest_end = .;
         __rodata_end = .;
     } :rodata
 

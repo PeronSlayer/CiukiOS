@@ -165,7 +165,12 @@ int main(void)
 
     /* A second session on a new claim: ordinary uninstall, unbind, release. */
     status = 0; masked = 0;
-    assert(dri1_kernel_claim(DRI1_DISPLAY_SLOT, &pci, "radeon-dri1") == 11 && inits == DRI1_KERNEL_QUEUES);
+    /* fx-kmod KM10.7.1 rule 1: the slot keeps a copy of the owner name, so a
+     * module buffer poisoned after the call is never read. */
+    char module_owner[16] = "radeon-dri1";
+    assert(dri1_kernel_claim(DRI1_DISPLAY_SLOT, &pci, module_owner) == 11 && inits == DRI1_KERNEL_QUEUES);
+    memset(module_owner, 'X', sizeof(module_owner) - 1);
+    assert(!strcmp(slots[0].owner, "radeon-dri1") && slots[0].owner != module_owner);
     assert(!dri1_init(&dev, &drv, &dri1_kernel_platform, DRI1_DISPLAY_SLOT, 1));
     int pre = preinstalled;   /* also the refused installs ran the preinstall, as Linux's request_irq failures */
     assert(pre == 3 && !dri1_kernel_bind(DRI1_DISPLAY_SLOT, &dev) && !dri1_irq_install(&dev, 11) && preinstalled == pre + 1);
@@ -219,6 +224,14 @@ int main(void)
     member = NULL;
     res[slots[1].claim].state = RS_QUARANTINED;
     assert(dri1_kernel_release(1) == -EIO && !slots[1].attached && !slots[1].dev && !dev1.irq);
+    /* fx-kmod KM10.7: the scanner counts a slot whose published device lies in
+     * the range and ignores every other range. */
+    assert(!dri1_kernel_bind(1, &dev1));
+    assert(dri1_references((uint32_t)(uintptr_t)&dev1, (uint32_t)(uintptr_t)&dev1 + sizeof(dev1)) == 1);
+    assert(dri1_references((uint32_t)(uintptr_t)&dev1 + sizeof(dev1), (uint32_t)(uintptr_t)&dev1 + 2 * sizeof(dev1)) == 0);
+    assert(dri1_references(0, 0) == 0);
+    assert(!dri1_kernel_bind(1, NULL));
+    assert(dri1_references(0, UINT32_MAX) == 0);
     assert(!irq_depth);
     puts("dri1 kernel platform (fx-legacydrm): routed shareable claim, -ENODEV without a proven route, bound chain "
          "member, IRQ/thread wakes, refused free_irq gated then retried at release with the quiesce proof, "

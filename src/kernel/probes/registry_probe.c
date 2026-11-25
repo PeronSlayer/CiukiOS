@@ -68,6 +68,7 @@ static void fixture_seed(void) { }
 #define inventory_truncated fixture_inventory_truncated
 #define idle_proven fixture_idle_proven
 #define takeover_owner fixture_takeover_owner
+#define res_owner fixture_res_owner
 #define takeover_revision fixture_takeover_revision
 #define counters fixture_counters
 #define pci fixture_pci
@@ -119,6 +120,7 @@ static void fixture_seed(void) { }
 #define irq_chain_pending fixture_irq_chain_pending
 #define irq_chain_resolve_pending fixture_irq_chain_resolve_pending
 #define irq_chain_snapshot fixture_irq_chain_snapshot
+#define irq_chain_references fixture_irq_chain_references
 #define irq_chain_spurious fixture_irq_chain_spurious
 #define outb fixture_outb
 #define outl fixture_outl
@@ -160,6 +162,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef inventory_truncated
 #undef idle_proven
 #undef takeover_owner
+#undef res_owner
 #undef takeover_revision
 #undef counters
 #undef pci
@@ -211,6 +214,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef irq_chain_pending
 #undef irq_chain_resolve_pending
 #undef irq_chain_snapshot
+#undef irq_chain_references
 #undef irq_chain_spurious
 #undef outb
 #undef outl
