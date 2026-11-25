@@ -3641,30 +3641,29 @@
      "label": "MCP2S/nForce2 400"
     }
    ],
-   "notes": "MCP04/CK804/MCP51 are upstream DEVICE_NFORCE IDs refused by ac97.c supported() (f1-107 scope): audio.nvidia.mcp-unmatched."
+   "notes": "MCP04/CK804/MCP51 share the upstream DEVICE_NFORCE layout; separate row audio.nvidia.mcp."
   },
   {
-   "id": "audio.nvidia.mcp-unmatched",
+   "id": "audio.nvidia.mcp",
    "class": "audio",
    "name": "NVIDIA MCP04 / CK804 (nForce4) / MCP51 audio",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: f1-107 limited nForce to 01b1/006a/008a/00da/00ea; upstream intel8x0 DEVICE_NFORCE (lead decision, fx-audioqual)"
+     "tier": "implemented",
+     "basis": "DEVICE_NFORCE transport and firmware pin/bitmap route proof (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
     }
    },
    "ids": [
@@ -3687,30 +3686,29 @@
      "label": "MCP51"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c (same DEVICE_NFORCE class as matched nForce IDs)"
+   "notes": "Host register models only; analogue/IRQ/firmware qualification requires real boards or tester logs."
   },
   {
-   "id": "audio.intel.ich-unmatched",
+   "id": "audio.intel.ich-esb-440mx",
    "class": "audio",
    "name": "Intel 6300ESB / ICH6 / ICH7 / ESB2 and 440MX AC'97",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: ICH6+ AC'97 sits at D30:F2 (routing proof in ac97.c covers only D31:F5 ICH0-ICH5); 440MX needs upstream fix_nocache (write-combined DMA)"
+     "tier": "implemented",
+     "basis": "D30IP/D30IR firmware routing; 6300ESB D31:F5; 440MX UC DMA cache lease (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "copied capture, 440MX UC DMA cache lease"
     }
    },
    "ids": [
@@ -3745,7 +3743,7 @@
      "label": "440MX"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c (DEVICE_INTEL_ICH4 / DEVICE_INTEL + fix_nocache)"
+   "notes": "Host register/cache models only; real 440MX erratum relief and firmware routes need boards/tester logs."
   },
   {
    "id": "audio.amd.amd768-8111",
@@ -3753,22 +3751,21 @@
    "name": "AMD-768 / AMD-8111 AC'97",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "ac97",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/intel8x0.c",
-     "symbol": "snd_intel8x0_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "not matched: intel8x0 DEVICE_INTEL layout, but audio_pci.c has no AMD PIRQ router decoding (Linux arch/x86/pci/irq.c amd756 router)"
+     "tier": "implemented",
+     "basis": "DEVICE_INTEL layout with amd756/8111 PIRQ readback (docs/validation/fx-audioroute.md)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "not matched"
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
     }
    },
    "ids": [
@@ -3785,7 +3782,7 @@
      "label": "AMD-8111"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/intel8x0.c"
+   "notes": "Host router/transport fixtures only; board/tester IRQ and analogue evidence outstanding."
   },
   {
    "id": "audio.ali.m5455",
@@ -4354,39 +4351,10 @@
      "bus": "pci",
      "vendor": "1106",
      "device": "3059",
-     "revision": "20-20",
-     "label": "VT8233C"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "30-30",
-     "label": "VT8233"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "40-40",
-     "label": "VT8233A"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "50-50",
-     "label": "VT8235"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "60-60",
-     "label": "VT8237"
+     "label": "VT8233-class (all revisions)"
     }
    ],
-   "notes": "Revision labels follow Linux v6.12 via82xx.c via823x_cards (20h VT8233C, 30h VT8233). 3059 revisions 10h (pre-8233) and 70h (VT8251) are refused by via82xx_match."
+   "notes": "Linux via823x_cards: 10h pre-8233, 20h VT8233C, 30h VT8233, 40h VT8233A, 50h VT8235, 60h VT8237, 70h VT8251; unknown revisions use VT8233. Host admission covers every revision byte; board/tester evidence remains required."
   },
   {
    "id": "audio.cmedia.cmipci",

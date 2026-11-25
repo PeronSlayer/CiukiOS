@@ -10,7 +10,8 @@ bool via82xx_match(const struct pci_func *p, enum audio_backend_kind *kind)
 {
     if (p->vendor!=0x1106 || p->class_code!=4 || p->subclass!=1) return false;
     if (p->device==0x3058) *kind=AUDIO_VIA686;
-    else if (p->device==0x3059 && (p->revision==0x20 || p->revision==0x30 || p->revision==0x40 || p->revision==0x50 || p->revision==0x60)) *kind=AUDIO_VIA8233;
+    /* Linux via823x_cards: unknown revisions use TYPE_VIA8233. */
+    else if (p->device==0x3059) *kind=AUDIO_VIA8233;
     else return false;
     return true;
 }

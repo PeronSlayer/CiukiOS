@@ -320,10 +320,11 @@ class LedgerTests(unittest.TestCase):
         ledger = hw.load(self.ledger)
         got = {(e["family"], e["entry"], e["result"]) for e in ledger["evidence"]}
         self.assertIn(("display.matrox.g400-g550", "pci:102b:0525:rev80-ff", "bound"), got)       # G450 by revision
-        self.assertIn(("audio.via.82xx", "pci:1106:3059:rev50-50", "bound"), got)                 # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "bound"), got)                          # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "detected"), got)                       # pre-8233, fx-audioroute
         self.assertIn(("net.realtek.8169", "pci:10ec:8169", "detected"), got)                     # no driver: detected only
         unknown = {(u["device"]["vendor"], u["device"]["device"], u["device"]["revision"]) for u in ledger["unknown_devices"]}
-        self.assertEqual(unknown, {("1106", "3059", "10"), ("1103", "0004", "07")})               # refused revisions stay unknown
+        self.assertEqual(unknown, {("1103", "0004", "07")})                                    # foreign RAID stays unknown
         fam = next(f for f in ledger["families"] if f["id"] == "net.realtek.8169")
         self.assertEqual(hw.entry_status(fam, "pci:10ec:8169", ledger["evidence"])[0], "untested")
 
