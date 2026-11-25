@@ -1228,7 +1228,7 @@ __attribute__((noinline)) static int verify_udma(struct ata_device *d, int mode,
     if (!e) e = poll_status(d, start, deadline, 0, ATA_DRQ);
     disarm(c);
     if (e) return e;
-    if (ata_dma_mode(data) != mode || memcmp(data + 20, before + 20, 20) ||
+    if (ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV) != mode || memcmp(data + 20, before + 20, 20) ||
         memcmp(data + 46, before + 46, 48) || memcmp(data + 120, before + 120, 4) ||
         memcmp(data + 200, before + 200, 8)) {
         c->fault_cause = "mode_verify";
@@ -2024,6 +2024,26 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
     if (e==1) {d->power_sleep_refused=true;e=-FS_EOPNOTSUPP;}
     return e;
 }
+static int ata_power_restore_device(struct ata_device *d, bool asleep)
+{
+    struct ata_channel *c = d->channel;
+    if (c->stopped || c->quiescing) return -FS_EQUARANTINED;
+    int e = asleep ? ata_power_command(d, 0xe1) : 0;
+    if (!e && power_context_lost && d->power_timing_valid) e = ata_chipset_restore(d);
+    if (!e && power_context_lost && d->dma_enabled) e = ata_power_command(d, 0xef);
+    if (!e && power_context_lost && !d->atapi && d->multiple_sectors) e = ata_power_command(d, 0xc6);
+    if (!e && power_context_lost && !d->atapi) e = ata_power_command(d, 0xe3);
+    if (e && power_context_lost) {
+        /* A partially restored timing/mode is not a qualified PIO fallback.
+         * Contain it before ordinary I/O can leave the channel sleep fence. */
+        for (unsigned u = 0; u < ATA_DEVICES; u++) c->devices[u].dma_enabled = false;
+        if (!c->stopped) {
+            c->fault_cause = "power_mode_restore";
+            (void)failure(d, now(c), alternate(c));
+        }
+    }
+    return e;
+}
 int ata_power_resume(void)
 {
     int first = 0;
@@ -2038,12 +2058,7 @@ int ata_power_resume(void)
             struct ata_device *d=&c->devices[u];
             if(!power_asleep[i][u] && !(power_context_lost && d->identified && d->present))continue;
             int e=restore;
-            if(!e && power_asleep[i][u])e=ata_power_command(d,0xe1);
-            if(!e && power_context_lost && d->power_timing_valid)e=ata_chipset_program(c,&d->power_timing);
-            if(!e && power_context_lost && d->dma_enabled)e=ata_power_command(d,0xef);
-            if(e && power_context_lost)d->dma_enabled=false;
-            if(!e && power_context_lost && !d->atapi && d->multiple_sectors)e=ata_power_command(d,0xc6);
-            if(!e && power_context_lost && !d->atapi)e=ata_power_command(d,0xe3);
+            if(!e)e=ata_power_restore_device(d,power_asleep[i][u]);
             if (e && !first) first = e;
             power_asleep[i][u] = false;
         }

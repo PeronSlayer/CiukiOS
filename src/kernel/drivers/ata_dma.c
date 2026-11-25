@@ -25,23 +25,27 @@ int ata_dma_prd(struct ata_prd *prd, unsigned capacity, uint32_t phys, uint32_t 
     return (int)needed;
 }
 
-int ata_dma_restore_mode(int mode, const uint8_t data[512])
+static int dma_restore_mode(int mode, const uint8_t data[512], bool cable_required)
 {
     uint16_t supported = fs_rd16(data + 88 * 2) & 0x7f;
     uint16_t cable = fs_rd16(data + 93 * 2);
     if (mode < 0 || mode > 6 || !(fs_rd16(data + 49 * 2) & 0x100) || !(fs_rd16(data + 53 * 2) & 4) ||
         (supported & ((1u << (mode + 1)) - 1)) != ((1u << (mode + 1)) - 1) ||
-        (mode > 2 && ((cable & 0xc000) != 0x4000 || !(cable & 0x2000)))) return -1;
+        (cable_required && mode > 2 && ((cable & 0xc000) != 0x4000 || !(cable & 0x2000)))) return -1;
     return mode;
 }
-int ata_dma_mode(const uint8_t data[512])
+int ata_dma_restore_mode(int mode, const uint8_t data[512])
+{ return dma_restore_mode(mode, data, true); }
+int ata_dma_mode_cable(const uint8_t data[512], bool cable_required)
 {
     uint16_t selected = fs_rd16(data + 88 * 2) >> 8;
     if (!selected || (selected & (selected - 1)) || (fs_rd16(data + 63 * 2) & 0x700)) return -1;
     unsigned mode = 0;
     while ((1u << mode) != selected) mode++;
-    return ata_dma_restore_mode((int)mode, data);
+    return dma_restore_mode((int)mode, data, cable_required);
 }
+int ata_dma_mode(const uint8_t data[512])
+{ return ata_dma_mode_cable(data, true); }
 
 uint16_t ata_dma_pci_base(const struct pci_func *p, unsigned channel)
 {
