@@ -116,7 +116,7 @@ class DownloadAcceptance(unittest.TestCase):
                       'ret#2': ['[user 8] [desktop] window pid=9 window=4 owner=0 modal=0 state=shown title=CiukNote_-_beta-small.txt']},
             'large': {'ret#1': [prefix + 'saved bytes=33554432']},
             'chunked': {'ret#1': [prefix + 'saved bytes=33554432']},
-            'cancel': {'esc': [prefix + 'cancel phase=progress']},
+            'cancel': {'delete': [prefix + 'cancel phase=progress']},
             'duplicate': {'ret#1': [prefix + 'save-error errno=17'], 'ret#2': [prefix + 'saved bytes=1024']},
             'denied': {'ret#1': [prefix + 'save-error errno=13'], 'ret#2': [prefix + 'saved bytes=1024']},
             'cancel-save': {'esc': [prefix + 'cancel phase=save']},
