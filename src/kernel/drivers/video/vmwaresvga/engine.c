@@ -176,6 +176,23 @@ int vmsvga_engine_submit3d(struct vmsvga_engine *s,const uint32_t *words,unsigne
     W(s,SVGA_REG_SYNC,1);
     return wait_fence(s,fence,wait_us);
 }
+int vmsvga_engine_rebase(struct vmsvga_engine *s)
+{
+    if (!s || !s->initialized) return -EINVAL;
+    if (!s->cpu_safe || s->pending) return -EBUSY;
+    if (!valid(s)) { s->cpu_safe=false; return fault(s,"resource_revoked"); }
+    if (R(s,SVGA_REG_CONFIG_DONE) || R(s,SVGA_REG_BUSY) ||
+        FR(s,SVGA_FIFO_NEXT_CMD)!=FR(s,SVGA_FIFO_STOP)) return fault(s,"foreign_fifo");
+    /* The ring registers are the engine's while it rewrites them: CPU
+     * safety is withdrawn around the stores, as around a packet. */
+    s->cpu_safe=false;
+    FW(s,SVGA_FIFO_MIN,s->min); FW(s,SVGA_FIFO_MAX,s->fifo_size);
+    if (s->fifo_caps&SVGA_FIFO_CAP_RESERVE) FW(s,SVGA_FIFO_RESERVED,0);
+    drain(s);
+    FW(s,SVGA_FIFO_NEXT_CMD,s->min); FW(s,SVGA_FIFO_STOP,s->min); drain(s);
+    s->next=s->min; s->cpu_safe=true;
+    return 0;
+}
 static bool rect(struct vmsvga_engine *s,const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&

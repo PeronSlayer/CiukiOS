@@ -17933,6 +17933,12 @@
          ["e35d4cbca398ef983a7acef7c5478565d0bcca1b62ab61c6b7b5c6b985970326", [479]]
        ]}
     ],
+    "config/hardware-support.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cc46d41abcbd25914f869e571dea09a799308a3633f979e7cdbe4118c81bf7b2", [3344]]
+       ]}
+    ],
     "config/l10n.json": [
       {"action": "reference", "folders": ["LOCALE"],
        "reason": "Translation extraction inputs are source resource paths, not installed namespace locations.", "hits": [
@@ -19298,6 +19304,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["aed695c0aadbe62540aeff26d0e3a7243f363047d7fe345eb65402cb8408b1be", [34]]
+       ]}
+    ],
+    "scripts/hwledger.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fbab1bfce879ed6446b194ecde29a0943a44f91e57843158c4eed9747fe5b360", [439]]
        ]}
     ],
     "scripts/inspect_input_snapshot.py": [
@@ -28297,6 +28309,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ab1a93034ea8d9c8f549a18060d1421abc786f256f6b85f7ca8d77a748a5d8c1", [106]],
          ["c477f94d23dd1b584e79d80cd41a90b6e47d17553dd7dcf47fb6038c5cdca31b", [138]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["48fc6242db57cdf7086716104453cbd1d0efe10a7f1db42f3a7e97438dc15db2", [321]]
        ]}
     ],
     "src/kernel/drivers/video/render3d.c": [
@@ -28997,6 +29013,38 @@
          ["560fe549a51a4ba490154d5d11b5e2d3fc194d2ea55d474de1de99cd8e4a166d", [10]]
        ]}
     ],
+    "src/kernel/drivers/video/vmwaresvga/vmwgfx/device.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["f32a2aef496ae9fbd4ea5fa77cf3b2411702e48c81ae002f4bd8bf8ece7e5641", [8]],
+         ["8ad553a3a259e642792ef19ef2a6762847f7df421f3354484950475fd3438adf", [17]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["ffde2797b1d2b661f6e440bdf93eb284dc841cddf4de0e91b38e43ba3bf0b1b6", [16]]
+       ]}
+    ],
+    "src/kernel/drivers/video/vmwaresvga/vmwgfx/include/ciuki_vmwgfx_overlay.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["47b955ac2a333c77f7dc37b393055c75a8f4f3a7d93b367ab391a1c47ac106fa", [40]],
+         ["5d207fefe1eba34efb3390a6b88511d0ebdda21845bc7359f1e58113d9b52ff8", [162]],
+         ["623e4f6da89d04bc97b878fbcc46b3136107f029975c58591958b12e7c74a8a1", [230]]
+       ]}
+    ],
+    "src/kernel/drivers/video/vmwaresvga/vmwgfx/patches/0001-kernel-bo-gem-release.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["868b7e9bdcc216a35803986cc5392c1917e5c042044a0d110c62886ad458dcd4", [11]]
+       ]}
+    ],
+    "src/kernel/drivers/video/vmwaresvga/vmwgfx/vmw_port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["91dcd3163f736818da8161641f38ebc65c40932c81e8745bbd09c02a6cb68aa1", [29]],
+         ["13e98725b1478946082cce22086c7022a86a7e0040d3c6ebeac842cff5af3830", [146]]
+       ]}
+    ],
     "src/kernel/drivers/video/xddx/README.md": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
@@ -29023,7 +29071,9 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["6e38c8b3f01298918a2023b8a2d1b73b4e48ab699e553f8faaa727727e130d39", [82]],
-         ["c3d936d03976d7f331faa603872f3e4713b1c4b9266a31ab5ae5e5078c1bf7c1", [130]]
+         ["c3d936d03976d7f331faa603872f3e4713b1c4b9266a31ab5ae5e5078c1bf7c1", [130]],
+         ["530a5414b11cf0f73c0bf290c8f703385eaafb9b8612a9aadacd9fa99035032e", [145]],
+         ["31866fc851f177fe06ef35819400322d62d7a70c510cc607bf4e3af1b720fd19", [167]]
        ]}
     ],
     "src/kernel/drivers/ymfpci.c": [

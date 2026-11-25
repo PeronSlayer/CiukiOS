@@ -186,6 +186,14 @@ class DisplayDriverTests(unittest.TestCase):
                     # nv2d/mesa selects the Linux (not BSD) DRM headers with the
                     # recipe's -D__linux__, as the kernel build does.
                     if 'nv2d' in source.parts: extra += ['-D__linux__=1', '-D__KERNEL__']
+            elif source.parent == video / 'linuxdrm':
+                # fx-svga round 4: the shared Linux DRM layer is a recipe-built
+                # library one level down; its own units (not adapter.c or
+                # kernel.c, plain kernel files) use the recipe's include path,
+                # exactly as scripts/build_kernel.py compiles them.
+                recipe = runpy.run_path(str(source.parent / 'build.py'))
+                if source in recipe['sources']():
+                    extra = [str(f) for f in recipe['includes']()]
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):

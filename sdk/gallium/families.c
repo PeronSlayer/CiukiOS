@@ -6,4 +6,5 @@
 #include "ciuki_gallium.h"
 #include <stddef.h>
 
-const struct cg_family *const cg_families[] = {&cg_softpipe_family, NULL};
+/* fx-svga round 2: VMware SVGA3D (svga.c). */
+const struct cg_family *const cg_families[] = {&cg_softpipe_family, &cg_svga_family, NULL};

@@ -238,6 +238,17 @@ python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+# fx-svga: the Linux 6.1.100 vmwgfx module (transport, TTM/GMR/MOB, resources,
+# execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
+python3 -B "$root/tests/host/test_vmwgfx_port.py"
+python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+# fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
+# round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
+nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
+# fx-svga round 2: the svga Gallium family on the MG21 module and its libdrm personality (builds the Gallium core).
+python3 -B "$root/tests/host/test_gallium_svga.py"
+# fx-svga round 2: Mesa svga -> libdrm personality -> Linux 6.1.100 vmwgfx port -> SVGA II model, all sanitized.
+python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py

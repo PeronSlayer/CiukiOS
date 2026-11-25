@@ -10682,6 +10682,30 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+```
+
+fx-svga round 4 (docs/design/gpu-platform-complete.md 4.8,
+f7-family-vmware-svga3d.md S14.4): the private PRESENT request of a
+whole Linux module's client, a CONTROL_REF whose resource is
+CIUKI_DRM_IOCTL_PRESENT (_IOW('C', 3, struct ciuki_drm_present); DRM's own
+ioctls are type 'd', so 'C' never collides) and whose argument is this
+record: width x height pixels of cpp bytes of a linear colour buffer
+object (GEM handle) of the caller, pitch bytes apart, from byte offset.
+The destination is the kernel owner's (the client's lease, origin 0,0 of
+the leased scanout), never the caller's. Without an owner implementation
+the answer is ENOTTY, Linux drm_ioctl's answer to a foreign ioctl type,
+and the client presents with the CPU. Nothing is copied back.
+
+```c
+struct ciuki_drm_present {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

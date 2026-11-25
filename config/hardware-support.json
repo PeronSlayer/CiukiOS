@@ -3321,11 +3321,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native FIFO 2D; whole VMware DDX absent"
+     "basis": "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "direct SVGA3D lifecycle and FIFO submission backend, no Gallium svga/vmwgfx; a matching ID does not prove 3D caps (docs/design/f7-family-vmware-svga3d.md)"
+     "basis": "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3339,7 +3339,9 @@
      "device": "0405",
      "label": "SVGA II"
     }
-   ]
+   ],
+   "upstream": "xf86-video-vmware 13.4.0, Linux v6.1.100 drivers/gpu/drm/vmwgfx, MG21 svga",
+   "notes": "R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D)."
   },
   {
    "id": "display.neomagic",
