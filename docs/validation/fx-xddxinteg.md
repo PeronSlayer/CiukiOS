@@ -187,3 +187,148 @@ that list (`-Werror`, 4 KiB frame limit).
 
 See the lane report `build/codex/fx-xddxinteg-report.md` (verification table with the
 exact commands and exit codes) and the per-run logs `build/codex/xddxinteg-logs/`.
+
+## Round 2 (2026-11-25): the integration merged into the unified server
+
+`wt/beta-img53L` at 0de6c51da (92 commits over 536f21b54: fx-svga round 4 with
+the VMware DDX on xddx, fx-legacydrm rounds 5-6, fx-r300, fx-gpuplat rounds 5-6,
+fx-bootmap2, the audio and NIC ports) was merged into `wt/xddxinteg`; its two
+later commits (7d6880dfc: an Italian catalogue line and a Mesa radeon glue
+signature, no xddx or DDX file) in a second merge. Design text:
+[xddx.md](../design/xddx.md) "The VMware DDX on the unified server" and
+[r128-ddx-port.md](../design/r128-ddx-port.md) amendment.
+
+### Sources (round 2)
+
+- xorg-server 1.7.7 (archive above): `include/os.h:79-80,223-224` (`xstrdup`,
+  `xnfstrdup` macros over `Xstrdup`/`XNFstrdup`), `hw/xfree86/ramdac/xf86HWCurs.c:90-105`
+  (`RealizeCursorInterleave0` for a cursor without INTERLEAVE flags),
+  `dix/main.c` (`CloseDownExtensions` before the screens' `CloseScreen`),
+  `hw/xfree86/common/xf86PM.c` `suspend()`/`resume()` (LeaveVT/EnterVT for a
+  driver without `PMEvent`), `include/scrnintstr.h` (`GetImageProcPtr`,
+  `CopyWindowProcPtr`).
+- xf86-video-r128 6.12.1 (pinned release in `third_party/xf86-video-r128-6.12.1`):
+  `r128_driver.c:364-374` `R128WaitForVerticalSync` (declared `r128.h:518`),
+  `R128LeaveVT`/`R128EnterVT` (CCE stop before `R128Restore`, CCE start after
+  the mode); no `PMEvent` in the driver.
+- newlib 4.5.0.20241231 (archive above, SHA-256 `33f12605...c852` re-checked):
+  `newlib/libm/common/s_rint.c` (fdlibm 5.1 93/09/24, TWO52 method, Sun
+  notice); xf86-video-sis 0.12.0 `upstream/src/*.c` calls `pow` (8), `sin` (4)
+  and `cos` (3) and no other libm function.
+- Windows 98 Resource Kit ch. 24 (`build/rskt/wrkc24_3.htm`): one display
+  engine below every minidriver, as round 1 recorded; unchanged.
+
+### Conflicts and resolutions
+
+`git merge-tree --write-tree --name-only 6ee7c5478 0de6c51da`: 15 files.
+
+| File | Resolution |
+| --- | --- |
+| `xddx/include/xddx_objects.h` (add/add) | fx-ddxintel's CPU pixmap/private header kept (the generated DIX/FB views include it); fx-svga's protocol header becomes `xddx_protocol.h` without the records the shared headers define (`DrawableRec`, the Render picture record, `REGION_EXTENTS`, `Rotation`, `DamageDamageRegion`, a `XF86ConfMonitorPtr` stub); `ExtensionEntry.devPrivates` is `PrivateRec *` as 1.7.7. `extnsionst.h`, `cursorstr.h`, `panoramiXproto.h` include it. |
+| `xddx/include/randrstr.h`, `damage.h` (add/add) | The shared headers kept; `RRSendConfigNotify` added to `randrstr.h`. fx-svga's `xddx/include/xf86Parser.h` wrapper (not a conflict, but it shadowed the pristine 1.7.7 `xf86Parser.h` OpenChrome needs) removed. |
+| `xddx/include/xddx_dix.h` | The forward-declared GC of fx-ddxmga; the 1.7.7 `GetImageProcPtr`/`CopyWindowProcPtr`; the MI region API of fx-ddxintel instead of the extent-only `REGION_*` macros; one `xf86BlockSIGIO` declaration. |
+| `xddx/include/xddx.h` | Both hook lists (`xddx_driver_halt_on_fault`, ... and `xddx_wait_port`, `xddx_wait_keep`, `xddx_display_modes`); both appended `struct xddx` members (`cursor_x/y`, the extension registry). |
+| `xddx/include/libc/string.h` | One declaration each. |
+| `xddx/server.c` | Retained-failure lifecycle of round 1 plus `CloseDownExtensions` before `CloseScreen` and for a closed retained failure; UseHWCursor record freed before the screen's objects; interleave-0 (`NOT_INTERLEAVED`) is the shared path (xf86HWCurs.c), fx-svga's planar branch removed; `xddx_cursor_argb` reports checked-profile faults. |
+| `xddx/xserver.c` | `xddx_outl` keeps the halt and `xddx_writes_allowed` gates and adds `xddx_wait_keep`; `fbScreenInit` keeps the pinned pixmap routines and adds `GetImage`/`CopyWindow`; `xf86XVListGenericAdaptors` clears its result; `ShadowFBInit2`; cursor-record destruction comment merged. Duplicates the auto-merge left: `strcmp`, `xf86XVFreeVideoAdaptorRec`, `xf86XVFillKeyHelperDrawable`, `xf86DuplicateMode`/`xf86ModesAdd` (the pinned `xf86Modes.c` of `monitor.c` stays), fx-ddxintel's `xnfstrdup` function (os.h macro over the one `xddx_strdup`). |
+| `xddx/softfloat.c` (auto-merged) | fx-ddxr128's and fx-svga's identical `ciuki_sf_single_add/sub/mul/div`: one set. |
+| `scripts/build_kernel.py` | Round 1's `cirrus/ddx.c`, `rage128/ddx.c` units plus `vmwaresvga/ddx.c`, `vmwaresvga/vmwgfx_owner.c`. |
+| `config/native-layout-classes.json` | Union of both sides' `scripts/build_image.py` LICENSES hits. |
+| `docs/design/xddx.md` | Both sections; the rename recorded. |
+| `tests/host/cirrus_presenter_test.c`, `trident_driver_test.c` (modify/delete) | Kept deleted (round 1 replaced them; nothing references them). The integration's change was only fx-bootmap2's `boot_buffers_fixture.h` include. |
+| `tests/host/test_mesa_mga.py` | Seven Matrox objects (round 1's `ddx`) plus the integration's DRI1 IRQ units: "Eleven canonical i686 ... objects". |
+| `tests/host/mesa_r128_platform_test.c` | The integration's asynchronous-CCE and power scenario, with round 1's DDX reclaim counted at every point the 2D register set comes back (see below). |
+
+### Capabilities carried over (integration fixes in the merge)
+
+- **Rage 128 owner operations.** The integration gave the native Rage 128
+  owner (`rage128/engine.c`) `power` and `panic_home` (fx-legacydrm round 5);
+  it already had `wait_vblank` (fx-deskaccel) and `set_pause`. Round 1 made
+  the DDX the owner (`rage128/ddx.c`), whose `accel_ops` had none of the four,
+  so fbdev's power transaction would have answered `-EOPNOTSUPP` and the panic
+  path would not stop the CCE. The DDX owner now has all four (design:
+  r128-ddx-port.md amendment): `power` as xf86PM.c runs a driver without
+  `PMEvent`, with the Mesa client kept across the pair; `wait_vblank` the
+  driver's `R128WaitForVerticalSync` (`r128_port_wait_vblank`); `panic_home`
+  the native register-only sequence (`r128_engine_panic_home`); `set_pause`
+  for `r128_engine_idle_2d`.
+- **Rage 128 DDX reclaim.** The Mesa owner's asynchronous release (A2) and its
+  power resume restore the 2D register set like the synchronous submit, and
+  now run round 1's `ddx_reclaim` after it.
+- **Audit of the class.** Every DDX 2D owner's `accel_ops` against the
+  native owner it replaced (base 536f21b54) and the integration: Matrox,
+  Trident, Riva, mach64, tdfx, S3 ViRGE, SiS, i740, VMware keep every
+  operation of their native owner. Cirrus's DDX owner has no `set_pause`; its
+  only consumer was the native engine's own waits, which the DDX replaced
+  (xddx bounds the DDX's waits; Cirrus has no 3D owner), so nothing is lost.
+
+### One libm for every DDX (lead decision for round 2)
+
+The directive's round-2 note settles round 1's decisions 1 and 4: rint and the
+SiS libm move onto the single newlib import.
+
+- `newlib/libm/common/s_rint.c` joins `third_party/newlib-xddx-math` byte for
+  byte from the pinned archive (SHA-256
+  `3633f5718162e03569b4d9e2ad9f14ae50101b86eb865f911b2353ccf5bc7a97`, recorded in
+  SHA256SUMS and UPSTREAM.json). `xddx/math/rint.c` compiles it unchanged as
+  `xddx_rint` (the name `xddx_dix.h` maps `rint` to) in the shared sources of
+  every port; on the kernel target its TWO52 additions call the soft-float
+  `__adddf3`/`__subdf3`. The soft-float `ciuki_sf_rint` is removed.
+- SiS takes `pow`, `sin` and `cos` (the only libm calls of xf86-video-sis 0.12.0)
+  from the same selection as Trident, now one helper (`xddx/build.py`
+  `libm()`): `math/*.c` without `s_fabs.c`/`e_log.c`, `common/s_scalbn.c`,
+  `xddx/math/pow.c`. The Tiny Math Library wrapper `xddx/math.c` is removed
+  (`third_party/jsvendor` keeps its web-worker users).
+- Every port's include list ends with `xddx/math/include` and `libm/common`;
+  the `sys/types.h` shim defers to the system header in hosted host builds.
+- Tests: the binary32 (OpenChrome), r128 soft-float and Intel log tests link
+  the newlib `rint` and compare it with the host's `rint`/`nearbyint`; the DDC
+  test's i386 build reaches the soft-float `rint` through
+  `tests/host/xddx_rint_bits.c` (an integer-ABI wrapper compiled with the
+  target objects' flags: those objects return a double in EDX:EAX).
+- Kernel object sizes (`llvm-size`, kernel flags, combined port): SiS text
+  646,381 -> 641,824 bytes; Trident 329,701 -> 329,624.
+
+### Measurements
+
+- VMware DDX arena peak on the unified server: 82,104 of 262,144 bytes (fx-svga
+  round 3 on its own layer: 77,128).
+- Rage 128 DDX model arena peak (64-bit host build): 251,072 of 262,144 bytes;
+  the same model on 6ee7c5478 gives 250,816. The +256 bytes are
+  `sizeof(struct xddx)` (18,336 -> 18,592), fx-svga's appended members.
+
+### Verification (round 2)
+
+Host evidence on d1dc07f30 (exact commands and exit codes: the lane report
+`build/codex/fx-xddxinteg-report.md`, section "Round 2"; logs
+`build/codex/xddxinteg-logs/r2d-*.log`).
+
+- The round-1 list plus the round-2 inputs, 31 host suites: all exit 0
+  (xddx, I2C, DDC, VESA, Savage, display driver model, Rage 128 DDX and
+  driver, Trident x2, Cirrus x2, MGA x2, Riva x2, OpenChrome, Unichrome,
+  Intel x2, mach64, S3 ViRGE, tdfx, SiS, VMware DDX, VMware SVGA, Mesa r128,
+  Mesa r128 WGL, Mesa MGA, record scope, Gallium svga). Round 1's SiS i386 and
+  display-driver-model failures are fixed by the integration.
+- The Rage 128 DDX model also as the 32-bit soft-float build (`CIUKI_DDX_I386=1`):
+  exit 0.
+- Kernel i686 rules: 14 combined ports (frame limit 4 KiB, no FPU/SIMD, only
+  the allowed undefined symbols; OpenChrome admission refused) and 133
+  main-list video units plus `vm/biosvm.c`: no failure.
+- `gen_api_reference.py --check` and `host_abi_tests.sh`: exit 0.
+- `native_layout_inventory.py --check-classes`: 5 unclassified and 4 stale
+  entries, all in files and class entries identical to `wt/beta-img53L`.
+- `host_kernel_tests.sh`: stops at `test_play_observer.py`
+  (`audioroute_ids.inc` is tracked by no commit of the integration); the
+  steps that compile video/xddx/DDX/presenter code were run without stopping
+  (see the report). Every step that compiles this lane's code passed: the DDX,
+  Rage 128, Matrox, Savage, EDID, render3d target-object, fbdev and deskaccel
+  steps, `v86_test`, the three `fwqueue` builds and the firmware-input IRQ
+  replay over `vesa/ddx.c`. The failures there have inputs identical to the
+  integration: `test_rage3d.py` (`tests/host/win32/gl/quake3.c` defines
+  `gl_test_clock_pause` twice), `test_presenter_display.py` (its `\.flip\s*=`
+  pattern matches `config.flip` in `radeon2d/mesa_owner.c`; window-present
+  families without `vmwaresvga`/`linuxdrm`) and `irq_work_replay.py`'s net
+  replay (`tests/host/net/net_test.c`).
+- Loss checks in both directions over the true merge base 536f21b54: every
+  missing line is a recorded deduplication.
+
