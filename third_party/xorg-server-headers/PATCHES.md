@@ -1,5 +1,64 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## Native multi-aperture and NV03 additions
+
+The pristine inventory additionally imports `hw/xfree86/i2c/xf86i2c.c` and
+`hw/xfree86/fbdevhw/fbdevhw.h` from the same pinned archive. The latter is
+interface vocabulary only: Linux fbdev entry points return refusal.
+fx-ddxriva's `xddx/i2c_generate.py` generated two native views under
+`xddx/ciuki/gen/` (described below as the lane wrote them). fx-xddxinteg
+folded both into the single shared views: the vgaHW fixes are patches N4/N5
+of `third_party/xorg-server-headers/ciuki/gen/vgaHW.c` (with fx-ddxtrident's
+N1), the delay is fx-ddxi740's I2 of `xddx/gen/xf86i2c.c.inc`, bus teardown
+is `xddx_i2c_forget`, and NV03 enables the shared I2C/DDC modules with
+`xddx_driver_i2c`/`xddx_driver_ddc` instead of `XDDX_REAL_I2C`; the script,
+its views and `xddx/unsupported.c` (whose fbdev refusals are in `crtc.c`) are
+removed.
+
+- `xf86i2c.c`: unused `validate.h`/`resource.h` includes are comments; the
+  default time-spinning `I2CUDelay` body calls the bounded platform delay;
+  `xddx_i2c_reset` clears the module's bus list at server teardown or a failed
+  PreInit. The complete upstream I2C master and administration code remains.
+  Only a port selecting `XDDX_REAL_I2C` links it; existing profiles retain
+  their absent-I2C behavior and register sequences.
+- `vgaHW.c`: `vgaHWGetHWRec` refuses a NULL private allocation; on register
+  allocation failure it frees both partial register sets and clears the
+  private pointer. `vgaHWCopyReg` clears the destination after a failed
+  allocation instead of retaining aliases of the source arrays. These are
+  recoverable failures where upstream assumes non-failing X allocations.
+  All native ports share this view; successful register sequences are
+  unchanged. The remaining VGA module is byte-for-byte upstream.
+
+The shared native server adds optional physical-address MMIO callbacks and
+a bounded ledger for multiple overlapping PCI maps, retaining every map's
+physical origin. Width, overflow and PCI extent checks precede access. A
+fault suppresses further writes; checked mappings survive a failed hardware
+start until the platform completes an idle proof/restoration. Waits have
+an iteration cap as well as their existing elapsed-time budgets. Cursor
+callbacks in the checked profile return latched access failures; legacy
+profiles retain independent cursor hiding after engine faults.
+For the checked native profile, a failed drain stops mode/VT/close before
+disposal, and a failed restoration retains the active screen and mappings
+for retry. The private `xddx_destroy` returns negative errno and retains a
+checked port when close fails; the driver's
+CloseScreen view must return before disposal on an access fault. Legacy
+reset-on-leave behavior is unchanged.
+Incomplete checked ScreenInit now remains the current owner in state CLOSED
+with a private failed-start marker. Enter/close/destroy use the optional
+`xddx_driver_abort_start` hook before freeing its records/maps; the weak
+default refuses recovery. NV03 supplies original idle/LeaveVT operations.
+The common code never calls an uninstalled CloseScreen wrapper and never
+overwrites the retained snapshot during a new ScreenInit.
+32x32 interleave-32 conversion is
+added alongside the existing formats. Private GC vocabulary and explicit
+unavailable fallbacks do not add a native X window consumer.
+
+`xddx/ddc.c` implements DDC2/E-DDC through that original I2C master, validates
+checksums, retains up to eight raw blocks (complete flag only when all were
+read), and installs base/CTA detailed timings as monitor modes. Missing,
+stuck or invalid EDID leaves the default catalogue. Unknown extension data
+is retained without a false claim that it was decoded into panel policy.
+
 **No upstream file is modified.** The imported files are taken byte for byte from
 `xorg-server-1.7.7.tar.bz2` (SHA-256
 `54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`);
@@ -391,3 +450,22 @@ with each platform provider; it serves the bound function, while fx-ddxsis's
 `pci_write` serves discovered catalogue functions (both in
 `pci_device_cfg_write_bits`). See `docs/design/xddx.md` and
 `third_party/xf86-video-mga-2.0.1/PATCHES.md` for the complete boundary.
+
+## Native scan timing services (fx-ddxriva round 4)
+
+The byte-exact `src/xf86EdidModes.c` and `src/xf86Modes.c` are retained for
+comparison in the single server inventory, not compiled as another X server.
+The lane's `xddx/ddc.c` adapted the integer `DDCModeDoInterlaceQuirks` CEA
+conversion and `DDCModeFromDetailedTiming` tiny/stereo refusals with the
+upstream MIT notice. fx-xddxinteg: that hand-written reader/converter gave way
+to the shared upstream modules (ddc.c over the D1-D6/P1 views, monitor.c over
+xf86EdidModes.c E1-E6, which contains those same upstream functions); NV03
+enables them with `xddx_driver_i2c`/`xddx_driver_ddc`.
+The checked physical-address profile in `xddx/server.c` computes refresh as integer millihertz with the original
+`xf86ModeVRefresh` interlace/doublescan factors before rounding. At equal
+nominal refresh it prefers a native scan over its generated doublescan alias.
+Legacy profiles and the default-catalogue predicate retain their previous
+matching and register sequences; migrating them requires separate evidence.
+The native mode records do not carry a VScan override. No GPU register recipe
+or floating-point instruction is added; previous successful port digests
+remain the regression oracle.

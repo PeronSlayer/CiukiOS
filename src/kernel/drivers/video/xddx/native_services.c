@@ -29,14 +29,10 @@ XAACachePlanarMonoStippleProc XAAGetCachePlanarMonoStipple(void) { return no_cac
  * cannot be called through xddx_port; unsupported native requests punt before
  * submission. Catch a server integration error instead of fabricating pixels. */
 static void absent_gc(void) { if(xddx_current && !xddx_current->fault) xddx_current->fault="x_gc_dispatch_absent"; }
-void miPolyArc(DrawablePtr d,GCPtr gc,int n,xArc *a) { (void)d;(void)gc;(void)n;(void)a;absent_gc(); }
-void miZeroPolyArc(DrawablePtr d,GCPtr gc,int n,xArc *a) { miPolyArc(d,gc,n,a); }
+/* miPolyArc, miZeroPolyArc, miPolyPoint, XAAGetFallbackOps: shared xserver.c. */
 Bool miZeroArcSetup(xArc *arc,miZeroArcRec *info,Bool ok360)
 { (void)arc;(void)ok360; unsigned char *p=(unsigned char *)info;
   for(size_t i=0;i<sizeof(*info);i++) p[i]=0; absent_gc(); return FALSE; }
-static void absent_point(DrawablePtr d,GCPtr gc,int mode,int n,xPoint *a)
-{ (void)d;(void)gc;(void)mode;(void)n;(void)a;absent_gc(); }
-GCOps *XAAGetFallbackOps(void) { static GCOps ops={miPolyArc,absent_point};return &ops; }
 int xddx_rect_in_region(RegionPtr r,BoxPtr b)
 { if(!r||!b) return rgnOUT;
   if(b->x1>=r->extents.x1 && b->y1>=r->extents.y1 && b->x2<=r->extents.x2 && b->y2<=r->extents.y2) return rgnIN;

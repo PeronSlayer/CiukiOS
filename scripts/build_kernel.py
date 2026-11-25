@@ -390,7 +390,8 @@ def main() -> int:
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
                         "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py",
                         "drivers/video/rage128/build.py", "drivers/video/trident/build.py",
-                        "drivers/video/cirrus/build.py", "drivers/video/matrox/build.py"):
+                        "drivers/video/cirrus/build.py", "drivers/video/matrox/build.py",
+                        "drivers/video/riva128/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []

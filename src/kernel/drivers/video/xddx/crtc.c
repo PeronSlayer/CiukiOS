@@ -87,7 +87,7 @@ Bool xf86InitialConfiguration(ScrnInfoPtr s, Bool canGrow)
      * Preserve the requested pitch established by xf86SetDepthBpp. */
     s->modes=modes;
     s->virtualX=s->display->virtualX;
-    s->virtualY=(int)xddx_current->mode.height;
+    s->virtualY=(int)xddx_current->requested.height;
     return TRUE;
 }
 Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, int x, int y)

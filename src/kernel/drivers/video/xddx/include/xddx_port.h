@@ -64,7 +64,8 @@ int xddx_open(const struct xddx_driver *, const struct xddx_pci *, const struct 
 int xddx_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
 int xddx_leave(struct xddx *);
 int xddx_close(struct xddx *);
-void xddx_destroy(struct xddx *);
+/* Checked close failure retains the port and leases for retry. */
+int xddx_destroy(struct xddx *);
 enum xddx_state xddx_state(const struct xddx *);
 /* 2D. -EOPNOTSUPP: the driver does not offer the primitive on this chip or
  * depth (nothing was written). -ETIMEDOUT: the engine did not answer; the

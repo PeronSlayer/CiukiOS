@@ -73,7 +73,8 @@
     "third_party/xf86-video-trident-1.4.0 (fx-ddxtrident)",
     "xddx native I2C/DDC prerequisites (fx-ddxi740)",
     "third_party/xf86-video-cirrus-1.5.3 (fx-ddxcirrus, native DDC profile)",
-    "third_party/xf86-video-mga-2.0.1 (fx-ddxmga)"
+    "third_party/xf86-video-mga-2.0.1 (fx-ddxmga)",
+    "third_party/xf86-video-nv-2.1.17 (fx-ddxriva)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",

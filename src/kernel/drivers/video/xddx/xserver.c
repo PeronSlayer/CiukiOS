@@ -285,6 +285,16 @@ void FatalError(const char *format, ...)
 }
 int xf86GetVerbosity(void) { return 0; }
 void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips) {}
+/* X protocol GC dispatch is absent in the native server: no X client creates
+ * a GC, so these registrations (XAA ValidatePolyArc/PolyPoint of fx-ddxriva
+ * and fx-ddxmga) cannot be reached through xddx_port. Latch a fault instead
+ * of fabricating pixels if an integration error ever calls them. */
+static void absent_gc(void) { if (P && !P->fault) P->fault = "x_gc_dispatch_absent"; }
+void miPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { (void)d; (void)gc; (void)n; (void)a; absent_gc(); }
+void miZeroPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { miPolyArc(d, gc, n, a); }
+void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, xPoint *a)
+{ (void)d; (void)gc; (void)mode; (void)n; (void)a; absent_gc(); }
+GCOps *XAAGetFallbackOps(void) { static GCOps ops = {miPolyArc, miPolyPoint}; return &ops; }
 void xf86PrintDepthBpp(ScrnInfoPtr scrp) {}
 void xf86PrintModes(ScrnInfoPtr scrp) {}
 void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
@@ -305,6 +315,7 @@ __attribute__((weak)) bool xddx_writes_allowed(void) { return true; }
 struct xddx_input_info inputInfo;
 void miPointerGetPosition(void *device, int *x, int *y)
 { if (x) *x = P ? P->cursor_x : 0; if (y) *y = P ? P->cursor_y : 0; }
+__attribute__((weak)) int xddx_driver_abort_start(ScrnInfoPtr scrn) { return -95; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -340,6 +351,31 @@ __attribute__((weak)) bool xddx_wait_preserve_write(unsigned long at,unsigned wi
 { (void)at; (void)width; return false; }
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 {
+    if (P && P->sv->physical_read) {
+        uintptr_t address = (uintptr_t)base;
+        if ((width != 8 && width != 16 && width != 32) || offset > UINTPTR_MAX - address) goto bad_read;
+        address += offset;
+        for (unsigned i = 0; i < 32; i++) {
+            uintptr_t start = (uintptr_t)P->maps[i].address;
+            uint32_t bytes = P->maps[i].bytes;
+            if (!start || address < start || width / 8 > bytes || address - start > bytes - width / 8) continue;
+            uint64_t physical = P->maps[i].physical + address - start;
+            const struct xddx_wait *w = NULL;
+            for (unsigned j = 0; j < P->driver->wait_count; j++)
+                if (physical >= P->pci.bar0 && physical - P->pci.bar0 == P->driver->waits[j].offset &&
+                    width == P->driver->waits[j].width) w = &P->driver->waits[j];
+            CARD32 value = 0xffffffffu;
+            if (P->fault) return w ? xddx_wait_answer(w) : value;
+            if (!w) poll_reset();
+            else if (poll_supervise(w, &value)) return value;
+            if (!P->sv->physical_read(P->sv->ctx, physical, width, &value)) return value;
+            if (!P->fault) P->fault = "mmio_read_failed";
+            return w ? xddx_wait_answer(w) : 0xffffffffu;
+        }
+bad_read:
+        if (!P->fault) P->fault = "mmio_read_bounds";
+        return 0xffffffffu;
+    }
     const unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return 0xffffffffu;
@@ -356,6 +392,24 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 value)
 {
     if (!xddx_writes_allowed()) return;
+    if (P && P->sv->physical_write) {
+        uintptr_t address = (uintptr_t)base;
+        if (P->fault) return;
+        if ((width != 8 && width != 16 && width != 32) || offset > UINTPTR_MAX - address) goto bad_write;
+        address += offset;
+        for (unsigned i = 0; i < 32; i++) {
+            uintptr_t start = (uintptr_t)P->maps[i].address;
+            uint32_t bytes = P->maps[i].bytes;
+            if (!start || address < start || width / 8 > bytes || address - start > bytes - width / 8) continue;
+            poll_reset();
+            if (P->sv->physical_write(P->sv->ctx, P->maps[i].physical + address - start, width, value) && !P->fault)
+                P->fault = "mmio_write_failed";
+            return;
+        }
+bad_write:
+        if (!P->fault) P->fault = "mmio_write_bounds";
+        return;
+    }
     unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
@@ -435,6 +489,32 @@ static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsi
 int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
 {
     if (!P || dev != &P->dev || !addr) return 22;
+    *addr = NULL;
+    if (P->sv->physical_read && P->sv->physical_write) {
+        if (!size || size > UINT32_MAX || base > UINT64_MAX - size) return 22;
+        bool inside = false;
+        for (unsigned i = 0; i < 6; i++) {
+            const struct pci_mem_region *r = &dev->regions[i];
+            if (!r->is_IO && r->size >= size && base >= r->base_addr && base - r->base_addr <= r->size - size)
+                inside = true;
+        }
+        if (!inside || P->fault) return 22;
+        for (unsigned i = 0; i < 32; i++) if (!P->maps[i].address) {
+            enum xddx_map_kind kind = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS;
+            void *mapping = NULL;
+            if (P->sv->map(P->sv->ctx, kind, base, (uint32_t)size, &mapping) || !mapping) {
+                P->fault = "mmio_map_failed";
+                return 12;
+            }
+            P->maps[i].address = *addr = mapping;
+            P->maps[i].physical = base;
+            P->maps[i].bytes = (uint32_t)size;
+            P->maps[i].kind = kind;
+            return 0;
+        }
+        P->fault = "mmio_map_limit";
+        return 12;
+    }
     /* Video memory is what drivers map write-combined; otherwise the first
      * mapping is the register aperture and a further one video memory
      * (xf86-video-tdfx TDFXMapMem maps BAR0 then BAR1, both only
@@ -471,6 +551,14 @@ int pci_device_unmap_legacy(struct pci_device *dev, void *memory, pciaddr_t size
 int pci_device_unmap_range(struct pci_device *dev, void *memory, pciaddr_t size)
 {
     if (!P || !memory) return 0; /* upstream unmaps a framebuffer PreInit never mapped */
+    if (P->sv->physical_read) {
+        for (unsigned i = 0; i < 32; i++) if (P->maps[i].address == memory && P->maps[i].bytes == size) {
+            P->sv->unmap(P->sv->ctx, P->maps[i].kind, memory, (uint32_t)size);
+            P->maps[i].address = NULL;
+            return 0;
+        }
+        return 22;
+    }
     if (memory == P->reg_map) {
         P->sv->unmap(P->sv->ctx, XDDX_MAP_REGISTERS, memory, (uint32_t)P->reg_bytes);
         P->reg_map = NULL; P->reg_bytes = 0;

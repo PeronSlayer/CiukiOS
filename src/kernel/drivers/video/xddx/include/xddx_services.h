@@ -118,5 +118,11 @@ struct xddx_services {
      * failures latch a fault. This does not grant GPU BAR/decode writes. */
     int (*pci_write)(void *, uint8_t bus, uint8_t device, uint8_t function,
                      unsigned offset, unsigned width, uint32_t value);
+    /* Native multi-aperture profile. Each PCI map is tracked separately;
+     * accesses carry its validated physical address, including register
+     * windows in a framebuffer BAR. Both callbacks are required together.
+     * Negative errno latches a fault and suppresses further writes. */
+    int (*physical_read)(void *, uint64_t address, unsigned width, uint32_t *value);
+    int (*physical_write)(void *, uint64_t address, unsigned width, uint32_t value);
 };
 #endif

@@ -24,6 +24,7 @@
 
 struct xddx_screen {
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
+    bool failed_start; /* checked ScreenInit retains the saved state for recovery */
     struct xddx_layout layout;
     ScrnInfoPtr scrn;
     ScreenRec screen;
@@ -102,6 +103,9 @@ bool xddx_individual_modes(void);
  * no register writes and no recursion into supervised accesses. */
 const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width);
 bool xddx_writes_allowed(void);
+/* Failed checked ScreenInit has no installed CloseScreen wrapper. Restore
+ * through the original driver's idle/LeaveVT hooks before disposing it. */
+int xddx_driver_abort_start(ScrnInfoPtr);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
@@ -110,11 +114,18 @@ struct xddx {
     const struct xddx_option *options;
     unsigned option_count;
     struct xddx_screen screens[XDDX_MAX_SCREENS];
-    struct xddx_screen *current; /* owns the hardware (active or away) */
+    struct xddx_screen *current; /* owns hardware, including an incomplete start */
     enum xddx_state state;
     struct xddx_mode mode;
+    struct xddx_mode requested; /* the xddx_enter request being configured */
     unsigned char *reg_map, *fb_map, *vga_map;
     unsigned long reg_bytes, fb_bytes, vga_bytes;
+    struct {
+        void *address;
+        uint64_t physical;
+        uint32_t bytes;
+        enum xddx_map_kind kind;
+    } maps[32]; /* physical_read/write profile: independent PCI mappings */
     /* wait supervision */
     const struct xddx_wait *poll;
     unsigned polls;

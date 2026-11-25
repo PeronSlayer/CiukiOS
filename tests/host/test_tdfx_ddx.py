@@ -20,6 +20,7 @@
               nothing else from the port.
 """
 from pathlib import Path
+import os
 import hashlib
 import importlib.util
 import json
@@ -121,6 +122,8 @@ class TdfxDdx(unittest.TestCase):
         self.assertGreaterEqual(len(golden.splitlines()), 40)
         for bits in ((64,) if os.environ.get('CIUKI_DDX_NATIVE_ONLY') == '1' else (64, 32)):
             with self.subTest(bits=bits):
+                if bits == 32 and os.environ.get("CIUKI_SKIP_H1") == "1":
+                    self.skipTest("i386 H1 execution excluded; lead reruns outside sandbox")
                 binary = self.build(f'model{bits}', bits, 'tdfx_ddx_test.c')
                 done = subprocess.run([str(binary)], capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr[-4000:])

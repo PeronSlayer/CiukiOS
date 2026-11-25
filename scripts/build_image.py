@@ -296,7 +296,8 @@ def desktop_license_payloads():
     # fx-redsmisc: the other X.Org DDX drivers compiled into the kernel (scripts/build_kernel.py) keep their
     # upstream MIT/X11 notices in the image as well (docs/credits.md, System).
     for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0"),
-                         ("Cirrus", "xf86-video-cirrus-1.5.3")):
+                         ("Cirrus", "xf86-video-cirrus-1.5.3"),
+                         ("Riva128", "xf86-video-nv-2.1.17")):
         sources[f"/system/licenses/{name}-DDX-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
         sources[f"/system/licenses/{name}-DDX-COPYING.txt"] = ROOT / "third_party" / folder / "upstream/COPYING"
         sources[f"/system/licenses/{name}-DDX-UPSTREAM.json"] = ROOT / "third_party" / folder / "UPSTREAM.json"

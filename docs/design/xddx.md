@@ -510,3 +510,81 @@ handback. `test_xddx.py` now includes all six port headers and relocatably
 links their isolated objects together. `test_mga_ddx.py` additionally links
 MGA's DDX and its existing Linux DRM/owner glue together, so included C
 translation units cannot introduce duplicate external symbols.
+## NV03 DDX extension (fx-ddxriva)
+
+The sixth port is the complete xf86-video-nv 2.1.17 `riva_sources` closure
+([contract](riva128-ddx-port.md), [patches](../../third_party/xf86-video-nv-2.1.17/PATCHES.md)).
+Only NV03 `12d2:0018` is admitted by its descriptor. A complete release-tag
+inventory is authenticated; the exact release archive remains a separate
+admission gate recorded explicitly in its UPSTREAM.json.
+
+The optional `physical_read/physical_write` pair selects checked native
+multi-aperture mapping. A 32-entry ledger retains each PCI mapping's physical
+origin, length and kind, even when small windows overlap a full BAR mapping.
+Bounds, alignment in the platform, integer overflow and PCI extents are
+checked. Physical-address access avoids confusing NV03's BAR1 instance
+memory with its BAR0 MMIO. A failed callback latches a fault; further writes
+are suppressed. A partial hardware start retains checked maps until the
+owner completes a fresh upstream idle proof and restoration. Other profiles
+keep their existing register/framebuffer mapping behavior.
+
+The same retention rule applies to checked mode switches, LeaveVT,
+CloseScreen and destruction: failed quiesce stops the transition before
+the old screen is replaced, marked away or disposed. A failed restoration
+also leaves the screen and VT flag active for retry; a checked driver's
+CloseScreen must refuse before freeing or unmapping if restoration fails.
+Destroy returns negative errno and retains a checked port whose close failed.
+The caller must retry after an idle proof; it may not release the backing
+leases while that port remains live. NV03's view implements that guard.
+Legacy profiles retain their existing driver-specific reset-on-leave paths.
+
+A failed checked ScreenInit is retained as `current` with `failed_start`
+set and state CLOSED, which refuses drawing. Its CloseScreen wrapper might
+not exist yet. Before enter/close/destroy releases that owner, the private
+`xddx_driver_abort_start(ScrnInfoPtr)` hook must prove idle and restore it
+through the original driver's hooks. The weak default returns refusal;
+NV03 implements RivaSync followed by LeaveVT and clears vtSema only on
+success. Only then does common failed-generation cleanup release its maps
+and records. This also prevents a retry from overwriting the firmware
+snapshot. No public ABI record or SDK entry point is involved.
+
+The NV03 compilation view translates every register lvalue to checked MMIO;
+its platform may consequently use opaque physical-address tokens for those
+maps, backed by the owner's small UC windows. It must refuse ShadowFB and
+rotation, whose direct framebuffer consumers cannot use such tokens. The
+legacy VGA font aperture is always a real mapped alias under its own lease.
+
+Status supervision now has a 1,048,576-read cap as well as elapsed-time
+budgets. A frozen clock cannot hang a driver. The platform's existing pause
+hook yields between 1 ms polling slices without dropping drawing ownership.
+Cursor callbacks return latched faults and support 32x32 interleave-32 in
+addition to the existing cursor layouts.
+
+The pinned server's complete I2C master and fbdev interface header are added
+to the sole upstream inventory. NV03 first selected the original master with a
+build flag `XDDX_REAL_I2C` and a lane-local DDC2/E-DDC reader (eight raw EDID
+blocks, base/CTA detailed modes); since fx-xddxinteg it enables the shared
+upstream I2C/DDC/EDID modules (`xddx_driver_i2c`/`xddx_driver_ddc`), whose
+E-EDID reader and EDID mode policy are the pinned server's own. Unknown extension payloads remain raw data. NV03
+has no upstream panel-scaling path, so none is fabricated from EDID.
+
+All native ports use one generated view of vgaHW.c with recoverable
+allocation-failure guards; successful VGA sequences remain unchanged.
+`xddx/generate.py --check` verifies the native views (fx-xddxinteg; the lane
+used `xddx/i2c_generate.py`). The firmware `.inc`
+generator remains separate. `test_xddx.py` now audits and relocatably links
+all six namespaces, including any imported/included C symbols.
+
+The checked physical-address profile's refresh matching uses the integer equivalent of X server 1.7.7
+`xf86ModeVRefresh`, including interlace and doublescan factors before rounding.
+At the same integer refresh, an ordinary scan takes precedence over its
+generated doublescan alias; small doublescan-only modes stay available.
+Legacy profiles and the default-catalogue predicate retain their qualified
+matching. Extending scan-factor matching to them changes ViRGE low-clock
+PLL selection and requires separate review and regression evidence.
+The DDC adapter follows `DDCModeDoInterlaceQuirks` for all seven CEA field-height
+tuples and retains the interlace flag for other detailed timings. It also
+applies the upstream tiny/stereo descriptor refusal. The two original mode
+source files are preserved in the sole server inventory for comparison;
+only these integer services are adapted, not the X RandR consumer or its
+floating-point mode generator. See the NV03 contract for the regressions.

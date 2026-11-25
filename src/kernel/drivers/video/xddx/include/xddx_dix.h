@@ -261,6 +261,7 @@ struct _GCStub {
 };
 struct _DrawableStub { int x,y; ScreenPtr pScreen; };
 void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
+void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
 void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
 void XAAMoveDWORDS(CARD32 *,const CARD32 *,int);
 GCOps *XAAGetFallbackOps(void);
