@@ -129,7 +129,7 @@ static int submit(void *ctx, const uint32_t *words, unsigned count, const void *
 }
 static void *host_alloc(void *c, size_t n) { (void)c; return calloc(1, n); }
 static void host_free(void *c, void *p) { (void)c; free(p); }
-static const struct mga_mesa_host host = {NULL, host_alloc, host_free, submit};
+static const struct mga_mesa_host host = {NULL, host_alloc, host_free, submit, NULL, NULL};
 static const struct mga_mesa_config config = {
     .chipset = MGA_CARD_TYPE_G400, .width = 640, .height = 480, .color_bits = 32, .depth_bits = 24,
     .heap_first = 0x200000, .heap_bytes = 0xe00000, .front = 0x201000, .back = 0x32f000, .depth = 0x45d000,

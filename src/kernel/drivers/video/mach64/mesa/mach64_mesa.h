@@ -40,6 +40,16 @@ struct mach64_mesa_host {
     int (*restore)(void *);
     /* Optional: one original DRM_INFO/DRM_ERROR line, without newline. */
     void (*log)(void *, const char *);
+    /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.4), optional,
+     * both or neither: pinned, physically contiguous DMA memory below 4 GiB
+     * whose bus address is a multiple of align (the 16 KiB descriptor ring,
+     * the DMA buffers, mach64_bm_dma_test's page). With them the instance
+     * requests the DDX's default MACH64_MODE_DMA_ASYNC on a PCI board
+     * (xf86-video-mach64 6.9.7 aticonfig.c 375): the module's own
+     * mach64_bm_dma_test decides, and falls back to pseudo-DMA by itself.
+     * The host must have PCI bus mastering on before mach64_mesa_create. */
+    void *(*dma_alloc)(void *, uint32_t bytes, uint32_t align, uint32_t *bus);
+    void (*dma_free)(void *, void *, uint32_t bytes, uint32_t bus);
 };
 /* Offsets are absolute VRAM bytes; pitches are pixels (multiples of 8), as
  * ATIDRIServerInfoRec front/back/depthPitch. Depth is always 16-bit
@@ -104,4 +114,22 @@ uint32_t mach64_mesa_irq_vblanks(const struct mach64_mesa *);
 void mach64_mesa_set_irq(struct mach64_mesa *client, unsigned line);
 /* Registers the module may write in pseudo-DMA mode (port allow-list). */
 int mach64_mesa_writable(unsigned);
+/* fx-legacydrm round 6 (L.12.4): the registers a bus-master instance also
+ * writes by MMIO: DST_HEIGHT_WIDTH (mach64_ring_resume's kick) and
+ * PAT_REG0/PAT_REG1 (mach64_bm_dma_test, restored at its end). */
+int mach64_mesa_bm_register(unsigned);
+/* 1 when the module runs bus-master DMA (its DMA test passed): requests
+ * return without waiting for the engine and the descriptor ring keeps
+ * running between them; 0 in pseudo-DMA mode (every request synchronous,
+ * the 2D context restored at its end, as before). */
+int mach64_mesa_bus_master(const struct mach64_mesa *);
+/* The end of a bus-master instance's run (the owner's release, L.8.1 A2):
+ * the original mach64_do_dma_idle (ring drained, mach64_ring_stop: SRC_CNTL
+ * 0 and BUS_MASTER_DIS, the used buffers released), then the host's
+ * restore (the 2D context, ATIMach64Sync). A failure is a fault: the engine
+ * state is unknown and the owner quarantines. Pseudo-DMA: 0. */
+int mach64_mesa_release(struct mach64_mesa *);
+/* Descriptors queued and not yet fetched, or the engine active (register
+ * reads; inside the owner's section). Pseudo-DMA: 0. */
+int mach64_mesa_busy(struct mach64_mesa *);
 #endif

@@ -1314,6 +1314,77 @@ int matrox3d_mesa_submit(struct matrox3d_device *d,const struct mga_mesa_config 
     if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
     leave(d);return e;
 }
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2). */
+int matrox3d_mesa_section(struct matrox3d_device *d,bool *resumed)
+{
+    if(resumed) *resumed=false;
+    if(!d) return -EINVAL;
+    if(d->ring_parked) {
+        d->ring_parked=false;
+        if(!d->locked && d->memory.resume && !d->memory.resume(d->memory.ctx,d->generation)) {
+            d->locked=true;if(resumed) *resumed=true;return 0;
+        }
+    }
+    return enter(d);
+}
+void matrox3d_mesa_unsection(struct matrox3d_device *d,bool park)
+{
+    if(park && d->memory.park && d->memory.resume && !d->lost) {
+        d->locked=false;d->ring_parked=true;d->memory.park(d->memory.ctx);return;
+    }
+    leave(d);
+}
+/* matrox3d_mesa_submit's preamble, once for the retained ring: the same
+ * engine idle, 2D owner's 3D baseline and WARP setup (mga_warp_init, as
+ * upstream's mga_do_init_dma runs it once), PRIMPTR off; the ring's own
+ * start (mga_ring_start: PRIMADDRESS) and kicks follow in the caller. */
+int matrox3d_mesa_ring_begin(struct matrox3d_device *d,const struct mga_mesa_config *c,struct mga_mesa_drm *module)
+{
+    if(!d || !c || !module || !d->locked || !qualified(d,d->generation)) return -EINVAL;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    int e=matrox_engine_sync(d->engine);
+    if(!e) {
+        d->dirty|=MATROX3D_DIRTY_STATE;
+        e=matrox_engine_reserve(d->engine,5);
+        if(!e) e=mga_mesa_warp_initialize ? mga_mesa_warp_initialize(module,d->engine->io.ctx,d->engine->io.read32,d->engine->io.write32) : -EOPNOTSUPP;
+        if(!e) e=emit(d,M_MACCESS,(c->color_bits==16?1u:2u)|(c->depth_bits==16?0u:24u));
+        if(!e) e=emit(d,M_PITCH,c->color_pitch/(c->color_bits/8));
+        if(!e) e=emit(d,M_YDSTORG,0);
+        if(!e) e=emit(d,M_DSTORG,c->front);
+        if(!e) e=emit(d,M3D_ZORG,c->depth);
+        if(!e) e=emit(d,M_CXBNDRY,(c->width-1u)<<16);
+        if(!e) e=emit(d,M_YTOP,0);
+        if(!e) e=emit(d,M_YBOT,(c->height-1u)*(c->color_pitch/(c->color_bits/8)));
+        if(!e) e=flush(d);
+        if(!e) {
+            d->engine->io.write32(d->engine->io.ctx,0x1e50,0);   /* PRIMPTR: no status DMA writes */
+            d->engine->io.drain(d->engine->io.ctx);
+            d->engine->cpu_safe=false;d->engine->dma_pending=true;
+        }
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    return e;
+}
+int matrox3d_mesa_ring_end(struct matrox3d_device *d,const struct mga_mesa_config *c)
+{
+    if(!d || !c || !d->locked) return -EINVAL;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    d->engine->dma_pending=true;
+    int e=matrox_engine_dma_sync(d->engine);
+    if(!e) e=sync(d);
+    if(d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined) {
+        pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        int restored=emit(d,c->chipset==1?0x1dc0:0x1dd8,0);
+        if(!restored) restored=flush(d);
+        if(!restored) {
+            d->engine->io.write32(d->engine->io.ctx,0x1e70,0);
+            restored=restore_state(d);
+        }
+        if(!restored) d->dirty=0;else e=restored;
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    return e;
+}
 int matrox3d_mesa_transfer(struct matrox3d_device *d,const struct mga_mesa_config *c,unsigned region,
     uint32_t first,void *data,uint32_t bytes,bool write)
 {

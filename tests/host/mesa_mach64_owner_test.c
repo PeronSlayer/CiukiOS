@@ -43,6 +43,81 @@ static bool qualified(void *device, uint32_t gen)
 static int reserve(void *device) { (void)device; reserves++; return 0; }
 static void unreserve(void *device) { (void)device; unreserves++; }
 static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
+/* fx-legacydrm round 6 (L.12.4): the platform's bus-master ops, modelled:
+ * the PCI bus-master bit, the retained run (released by drop and poll with
+ * the real module's mach64_mesa_release). */
+static int master_bit, master_calls;
+static struct mach64_mesa *retained_run;
+static unsigned retains, drops, released_runs;
+static int bm_master(void *ctx, int on) { (void)ctx; master_bit = on; master_calls++; return 0; }
+static void bm_retain(void *ctx, struct mach64_mesa *m) { (void)ctx; retained_run = m; if (m) retains++; }
+static int bm_drop(void *ctx)
+{
+    (void)ctx; drops++;
+    if (!retained_run) return 0;
+    struct mach64_mesa *m = retained_run; retained_run = NULL;
+    int e = mach64_mesa_release(m);
+    if (!e) released_runs++;
+    return e;
+}
+static int bm_poll(void *ctx) { return bm_drop(ctx); }   /* the hold expired */
+static bool live_lease(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return true; }
+static void bus_master_owner(void)
+{
+    struct mock *m = &gpu; memset(m, 0, sizeof(*m));
+    m->vram = malloc(MOCK_VRAM); assert(m->vram); memset(m->vram, 0xdd, MOCK_VRAM);
+    struct mach64_mesa_host bm = mock_bus_master(m, 2);
+    struct mach64_mesa_owner o = {.ctx = m, .chipset = 0x4c4d, .generation = 7, .ready = 1, .read = mock_read,
+        .write = mock_write, .delay = mock_delay, .memory = mock_memory, .restore = mock_restore, .log = mock_log,
+        .idle = owner_idle, .initialize = init, .guards = guards, .present = present, .lost = lost,
+        .dma_alloc = bm.dma_alloc, .dma_free = bm.dma_free, .master = bm_master, .retain = bm_retain,
+        .drop = bm_drop, .poll = bm_poll};
+    struct mach64_mesa_device d = {.owner = &o, .heap_first = 0x96000, .heap_bytes = 0x7fe000 - 0x96000};
+    const struct render3d_backend backend = {.drm = &mach64_mesa_drm_driver, .qualified = qualified, .reserve = reserve, .unreserve = unreserve};
+    struct render3d_service *s = calloc(1, sizeof(*s)); assert(s);
+    s->backend = &backend; s->device = &d; s->generation = 7; s->admission = true; s->heap_first = 0x96000; s->heap_end = 0x7fe000;
+    s->host = (struct render3d_host){.ctx = m, .alloc = mock_alloc, .free = mock_free};
+    struct fb_device fb = {.width = 640, .height = 480, .bpp = 16, .generation = 7}; struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = 4, .generation = 7,
+        .width = 640, .height = 480, .format = 16, .levels = 16, .bytes = sizeof(info)};
+    unsigned presented_before = presented;
+    /* OPEN: bus mastering on before the module's DMA test; the DDX's
+     * asynchronous mode kept. */
+    assert(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && master_bit == 1 && m->bm_kicks == 1);
+    assert(mock_logged(m, "[3d] mach64-mesa dma mode=bus-master-async") || mock_logged(m, "DMA test succeeded"));
+    /* CONTROL: the run continues after the request and is handed to the
+     * platform (its claim would park). */
+    struct cm_mach64_wire w = {.version = 1, .argument = {MACH64_BACK | MACH64_DEPTH, 0, 0, 640, 480, 0x1234, 0xffff},
+        .state = {.boxes = {{0, 0, 640, 480}}, .nbox = 1, .context_state = {.dp_write_mask = 0xffffffffu,
+            .sc_left_right = 639u << 16, .sc_top_bottom = 479u << 16}}};
+    a.kind = CIUKI_DRM_CONTROL; a.resource = DRM_MACH64_CLEAR; a.format = 0; a.bytes = sizeof(w);
+    unsigned restores = m->restores;
+    assert(!drm_dispatch(s, 10, &a, &w, sizeof(w), &fb, true) && retained_run && retains == 1 && m->restores == restores);
+    /* The display worker's poll ends the run (the module's idle, the 2D
+     * context restored). */
+    drm_reap(s, live_lease);
+    assert(s->drm && !retained_run && released_runs == 1 && !m->bm_running && m->restores == restores + 1);
+    a.resource = DRM_MACH64_CLEAR;
+    assert(!drm_dispatch(s, 10, &a, &w, sizeof(w), &fb, true) && retained_run);
+    /* PRESENT drops the run before the 2D blit to the scanout. */
+    a.kind = CIUKI_DRM_PRESENT; a.bytes = 0;
+    assert(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !retained_run && presented == presented_before + 1);
+    assert(!m->bm_running && m->clears >= 4 && m->restores > restores);
+    /* A transfer drops it too; then CLOSE: dropped, proven idle, the DMA
+     * memory returned and bus mastering off. */
+    a.kind = CIUKI_DRM_CONTROL; a.resource = DRM_MACH64_SWAP; a.bytes = sizeof(w);
+    struct cm_mach64_wire swap = {.version = 1, .state = {.boxes = {{0, 0, 640, 480}}, .nbox = 1}};
+    assert(!drm_dispatch(s, 10, &a, &swap, sizeof(swap), &fb, true) && retained_run);
+    uint32_t pixel = 0; a.kind = CIUKI_DRM_READ; a.format = CIUKI_DRM_BACK; a.bytes = 4; a.resource = 0;
+    assert(!drm_dispatch(s, 10, &a, &pixel, 4, &fb, true) && !retained_run && !m->bm_running);
+    assert(!drm_dispatch(s, 10, &a, &pixel, 4, &fb, true));
+    a.kind = CIUKI_DRM_CONTROL; a.resource = DRM_MACH64_SWAP; a.format = 0; a.bytes = sizeof(swap);
+    assert(!drm_dispatch(s, 10, &a, &swap, sizeof(swap), &fb, true) && retained_run);
+    assert(!drm_close_service(s) && !s->drm && !retained_run && master_bit == 0 && !m->allocations && !m->bm_running);
+    assert(released_runs >= 3 && drops > released_runs && master_calls == 2 && !s->quarantined);
+    free(s); free(m->vram);
+    puts("mach64 owner bus master (fx-legacydrm round 6): PCI bus mastering on before the DMA test, the run handed to the platform after each request with no restore, PRESENT/transfer/close ending it first (idle, 2D restored), DMA memory returned and bus mastering off at close PASS");
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -136,4 +211,5 @@ int main(void)
     assert(!s->drm && !m->allocations && unreserves == reserves && guards_checked >= 4 && idles >= 4);
     free(s); free(m->vram);
     puts("mach64 owner/dispatcher: lease, pid, token, generation, handles, D16-only query, extents, guards, retention and quarantine PASS");
+    bus_master_owner();
 }

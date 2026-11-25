@@ -123,6 +123,12 @@ void ciuki_dev_printk(const struct device *, const char *level, const char *fmt,
 #define WARN_ON_ONCE(c) WARN_ON(c)
 #define BUG_ON(c) do { if (c) ciuki_agp_bug(#c); } while (0)
 void ciuki_agp_bug(const char *);
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.5): the
+ * intel-gtt.c hunks of an integrated i81x requester. table: the firmware's
+ * PGETBL_CTL (enabled, the table kept, S1); owned: the GTT entry range
+ * agpgart may clear and bind (S2). */
+bool ciuki_agp_i81x_table(u32 pgetbl_ctl);
+void ciuki_agp_i81x_owned(int *start, int *end);
 
 /* ---- current task (generic.c prints current->comm) --------------------- */
 struct task_struct { char comm[16]; };

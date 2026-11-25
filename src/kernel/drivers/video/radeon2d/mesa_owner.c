@@ -188,7 +188,11 @@ static int close_device(void *ctx)
      * console's scanout before the guards, the release and the heap's
      * return; also after a failed idle (the registers at least; the error
      * keeps everything). */
+    int was_flipping = radeon_mesa_flipping(c->verifier);
     int flipped = radeon_mesa_flip_cleanup(c->verifier);
+    /* fx-legacydrm round 6 (R5-6): scanout_home wrote the console's scanout
+     * (also after a failure): captures and the pointer follow row 0 again. */
+    if (was_flipping && c->owner->shown) c->owner->shown(c->owner->transport.ctx, 0, 0);
     if (!e) e = flipped;
     if (!e) e = c->owner->guards(c->owner->transport.ctx, &c->config);
     if (!e) e = c->owner->release(c->owner->transport.ctx);
@@ -220,6 +224,14 @@ static void results(struct ciuki_w32_render3d_args *a, struct cm_radeon_wire *w,
     w->argument[7] = r->sarea[2];
     w->argument[9] = CM_RADEON_REPLY_SAREA;
 }
+/* fx-legacydrm round 6 (R5-6): the plane a flipping client's last request
+ * left on screen, told to the owner inside the section. */
+static void shown(struct client *c)
+{
+    uint32_t offset, frame;
+    if (c->owner->shown && radeon_mesa_shown(c->verifier, &offset, &frame))
+        c->owner->shown(c->owner->transport.ctx, offset, frame);
+}
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 {
     struct client *c = ctx;
@@ -229,6 +241,7 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
     int e = locked ? section(c->owner) : 0;
     if (e) return e;
     e = radeon_mesa_control(c->verifier, a->resource, data, bytes, &r);
+    if (locked) shown(c);
     if (locked) unsection(c->owner);
     if (e) return e;
     results(a, bytes >= sizeof(struct cm_radeon_wire) ? data : NULL, &r);
@@ -247,6 +260,7 @@ static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struc
     if (e) return e;
     e = radeon_mesa_control_ref(c->verifier, a->resource, ref->argument, ref->argument_bytes,
                                 ref->ioctl.data_address, ref->ioctl.data_bytes, &user, &r);
+    if (locked) shown(c);
     if (locked) unsection(c->owner);
     if (e) return e;
     results(a, ref->argument_bytes == sizeof(struct cm_radeon_wire) ? ref->argument : NULL, &r);

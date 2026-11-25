@@ -119,6 +119,20 @@ static void lsc_hw_tracked(uint32_t generation);
 /* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
  * proven park or its release (implementation below). */
 static void lsc_settle(bool released);
+/* fx-legacydrm round 6 (lead decision R5-6; mesa-drm-port.md L.12.1): the
+ * page a DRI1 module's page flip shows (Rage 128 r128_cce_dispatch_flip,
+ * Radeon radeon_cp_dispatch_flip, i810 i810_dma_dispatch_flip): one of the
+ * client's private planes, OFFSET bytes from the framebuffer's start, set by
+ * the family inside its 3D section (fbdev_render3d_scanout). settled: the
+ * engine executed that flip, so nothing the client queued writes the page
+ * until its next flip. Screen reads and the lease's software pointer
+ * (slot 2) follow it while it is live (this generation, this accelerator). */
+static struct module_page_state {
+    uint32_t generation, offset;
+    const struct accel_ops *ops;
+    bool settled;
+} module_page;
+static bool module_page_live(void);
 /* The engine page's window (lsc_map): weak for the fixtures that link
  * fbdev without the MMIO window service; the kernel always has it. */
 #pragma weak vmm_reserve_mmio
@@ -792,6 +806,7 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
     if (!pixels) return -EINVAL;
     kmutex_lock(&presenter);
     int e=0;
+    bool borrowed=false;
     struct fb_rect r={0,(int32_t)first,(int32_t)device.width,(int32_t)rows};
     if (!live() || generation!=device.generation) e=-EIO;
     else if (!device.mapped || (device.bpp!=8 && device.bpp!=16 && device.bpp!=32) ||
@@ -799,9 +814,16 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
              (uint64_t)device.pitch*device.height>device.size ||
              !rows || first>device.height || rows>device.height-first ||
              (uint64_t)device.width*rows*(device.bpp/8)>capacity) e=-EINVAL;
-    else if (!present_begin(&device,&r)) e=-EAGAIN;
+    /* fx-legacydrm round 6 (R5-6): through a parked 3D claim too, when its
+     * owner proved at the park that nothing it queued writes the screen
+     * (present_begin_cpu, as the CPU presents and the pointer borrow it):
+     * a running asynchronous game (Rage 128 CCE, Radeon CP) keeps its claim
+     * parked between frames, and every capture was refused -EAGAIN. Its
+     * engine is the client's and is never synchronised from here. */
+    else if (!present_begin_cpu(&r,&borrowed)) e=-EAGAIN;
     else {
-        if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+        if (!borrowed && acceleration &&
+            (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
         /* fx-hlplay round 5: the page on screen. */
         bool windowed=false;
         const volatile uint8_t *shown=e ? 0 : capture_page(first,rows,&windowed);
@@ -824,7 +846,7 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
         if (windowed) vmm_revoke_mmio(capture_window,capture_capacity);
         /* fx-gamecursor2: screen reads exclude the software pointer. */
         if (!e) lsc_capture_patch(pixels,device.width*(device.bpp/8),first,rows);
-        (void)present_end(&device,&r,false);
+        present_end_cpu(&r,borrowed);
     }
     presenter_unlock();
     return e;
@@ -2840,24 +2862,44 @@ static void flip_timing_init(bool engine)
  * those rows made for this read (*windowed: revoke it afterwards). The rows
  * stay the owner's: nothing is written and the engine is idle (sync). */
 extern void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes) __attribute__((weak));
-static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed)
+/* An uncached alias of BYTES of the framebuffer's memory from byte AT
+ * (capture_window, revoked by the caller); 0 outside VRAM or the window. */
+static uint8_t *vram_window(uint64_t at, uint32_t bytes)
 {
-    uint32_t row=0;
-    if (lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown) row=lease_flip.shown;
-    else if (scanout_row && scanout_ops && scanout_ops==acceleration && scanout_generation==device.generation)
-        row=scanout_row;
-    if (!row) return device.mapped+(size_t)first*device.pitch;
-    if (lease_flip.mapped && row==lease_flip.shown) return lease_flip.mapped+(size_t)(row+first)*device.pitch;
-    uint64_t end=(uint64_t)(row+first+rows)*device.pitch;
-    if (!vmm_replace_mmio || !change_capacity || !device.phys || (uint64_t)rows*device.pitch+PAGE_SIZE>change_capacity ||
+    uint64_t end=at+bytes;
+    if (!vmm_replace_mmio || !vmm_reserve_mmio || !change_capacity || !device.phys ||
+        (uint64_t)bytes+PAGE_SIZE>change_capacity ||
         (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return 0;
     if (!capture_window) {
         capture_capacity=change_capacity;
         capture_window=vmm_reserve_mmio(capture_capacity);
         if (!capture_window) return 0;
     }
-    uint8_t *mapped=vmm_replace_mmio(capture_window,capture_capacity,
-                                     device.phys+(row+first)*device.pitch,rows*device.pitch);
+    return vmm_replace_mmio(capture_window,capture_capacity,(uint32_t)(device.phys+at),bytes);
+}
+static bool module_page_live(void)
+{
+    return module_page.offset && module_page.generation==device.generation && module_page.ops &&
+        module_page.ops==acceleration && !device.windowed;
+}
+static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed)
+{
+    /* fx-legacydrm round 6 (R5-6): a DRI1 module's flipped plane is what the
+     * CRTC shows; read only once its flip ran (capture holds the drawing
+     * claim, or borrows a parked one whose owner proved its queue). */
+    if (module_page_live()) {
+        if (!module_page.settled) return 0;
+        uint8_t *mapped=vram_window((uint64_t)module_page.offset+(uint64_t)first*device.pitch,rows*device.pitch);
+        *windowed=mapped!=0;
+        return mapped;
+    }
+    uint32_t row=0;
+    if (lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown) row=lease_flip.shown;
+    else if (scanout_row && scanout_ops && scanout_ops==acceleration && scanout_generation==device.generation)
+        row=scanout_row;
+    if (!row) return device.mapped+(size_t)first*device.pitch;
+    if (lease_flip.mapped && row==lease_flip.shown) return lease_flip.mapped+(size_t)(row+first)*device.pitch;
+    uint8_t *mapped=vram_window((uint64_t)(row+first)*device.pitch,rows*device.pitch);
     *windowed=mapped!=0;
     return mapped;
 }
@@ -3119,6 +3161,7 @@ void fbdev_panic_scanout_home(void)
     const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
     if (a && a->panic_home) a->panic_home(a->ctx);
     scanout_row=0; scanout_ops=0;
+    module_page.offset=0;   /* fx-legacydrm round 6: panic_home showed row 0 */
 }
 /* The "vbe" method's display start is VESAAdjustFrame through the BIOS VM,
  * which a panic may have interrupted: the fatal screen, drawn into row 0,
@@ -3184,7 +3227,7 @@ static struct {
     uint32_t w, h, serial;
     uint32_t palette[256];        /* the program's (indexed leases) */
     uint32_t argb[LCUR_MAX * LCUR_MAX];
-    struct lcur_saved page[2];    /* [0] row 0, [1] the flip's second page */
+    struct lcur_saved page[3];    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
     struct fbdev_lease_cursor_stats stats;
 } lsc;
 static bool lsc_lease(uint32_t generation)
@@ -3206,6 +3249,7 @@ static uint32_t lsc_native(uint32_t rgb)
 }
 static unsigned lsc_shown(void)
 {
+    if (module_page_live()) return 2u;   /* fx-legacydrm round 6 (R5-6) */
     return lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown==lease_flip.row ? 1u : 0u;
 }
 static bool lsc_usable(void)
@@ -3222,19 +3266,18 @@ static bool lsc_map(unsigned slot, uint32_t first, uint32_t rows, struct lcur_pa
     *p=(struct lcur_page){.pitch=device.pitch,.width=device.width,.height=device.height,.first=first,.rows=rows};
     if (!lsc_usable() || !rows || first>device.height || rows>device.height-first) return false;
     if (!slot) { p->base=device.mapped+(size_t)first*device.pitch; return true; }
-    if (!lease_flip.row || lease_flip.generation!=device.generation) return false;
-    if (lease_flip.mapped) { p->base=lease_flip.mapped+(size_t)(lease_flip.row+first)*device.pitch; return true; }
-    uint64_t end=(uint64_t)(lease_flip.row+first+rows)*device.pitch;
-    if (!vmm_replace_mmio || !vmm_reserve_mmio || !vmm_revoke_mmio || !change_capacity || !device.phys ||
-        (uint64_t)rows*device.pitch+PAGE_SIZE>change_capacity ||
-        (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return false;
-    if (!capture_window) {
-        capture_capacity=change_capacity;
-        capture_window=vmm_reserve_mmio(capture_capacity);
-        if (!capture_window) return false;
+    uint64_t at;
+    if (slot==2) {
+        /* fx-legacydrm round 6 (R5-6): the module's plane, once its flip ran. */
+        if (!module_page_live() || !module_page.settled) return false;
+        at=(uint64_t)module_page.offset+(uint64_t)first*device.pitch;
+    } else {
+        if (!lease_flip.row || lease_flip.generation!=device.generation) return false;
+        if (lease_flip.mapped) { p->base=lease_flip.mapped+(size_t)(lease_flip.row+first)*device.pitch; return true; }
+        at=(uint64_t)(lease_flip.row+first)*device.pitch;
     }
-    uint8_t *m=vmm_replace_mmio(capture_window,capture_capacity,device.phys+(lease_flip.row+first)*device.pitch,
-                                rows*device.pitch);
+    if (!vmm_revoke_mmio) return false;
+    uint8_t *m=vram_window(at,rows*device.pitch);
     if (!m) return false;
     *windowed=true; p->base=m;
     return true;
@@ -3364,6 +3407,10 @@ static int lsc_sync(unsigned slot)
 {
     bool want=lsc.sw && lsc.visible && lsc.shape && !lsc.excluded;
     if (lsc_current(slot)) { lsc_paid(slot); return 0; }
+    /* fx-legacydrm round 6 (R5-6): a module plane whose flip is still queued
+     * may still be drawn by the engine: the pointer waits for the family's
+     * settle (its flip age, fbdev_render3d_scanout) and is owed meanwhile. */
+    if (slot==2 && !(module_page_live() && module_page.settled)) { lsc_owe(); return 0; }
     int e=lsc_cpu();
     if (!e) e=lsc_restore(slot);
     if (!e && want) e=lsc_draw(slot);
@@ -3491,7 +3538,7 @@ void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
     kmutex_lock(&presenter);
     lsc.generation=generation==device.generation ? generation : 0;
     lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
-    lsc.page[0].drawn=lsc.page[1].drawn=false; lsc.serial++;
+    lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
     memset(lsc.palette,0,sizeof(lsc.palette));   /* the lease's palette starts black (display_present.c grant) */
     lsc.stats=(struct fbdev_lease_cursor_stats){0};
     presenter_unlock();
@@ -3501,7 +3548,7 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
     kmutex_lock(&presenter);
     /* fx-hlcursor: which pointer showed it when the lease ended. */
     lsc.stats.final=lsc.sw && lsc.visible && lsc.shape ? 1u : !lsc.sw && lsc.hw_visible ? 2u : 0u;
-    if (lsc_lease(device.generation) && (lsc.page[0].drawn || lsc.page[1].drawn)) {
+    if (lsc_lease(device.generation) && (lsc.page[0].drawn || lsc.page[1].drawn || lsc.page[2].drawn)) {
         /* The program's last frame, without the pointer, until the desktop's
          * mode and picture return. */
         struct fb_rect busy; bool borrowed;
@@ -3510,6 +3557,9 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
             int e=lsc_cpu();
             if (!e) e=lsc_restore(0);
             if (!e) e=lsc_restore(1);
+            /* fx-legacydrm round 6: a module plane still shown (its client
+             * not closed yet); a plane no longer shown is the client's. */
+            if (!e && module_page_live() && module_page.settled) e=lsc_restore(2);
             framebuffer_write_drain();
             lsc_error(e);
             lsc_end(&busy,borrowed);
@@ -3517,7 +3567,7 @@ void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
     }
     if (out) *out=lsc.stats;
     lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.excluded=0;
-    lsc.page[0].drawn=lsc.page[1].drawn=false;
+    lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false;
     presenter_unlock();
 }
 void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256])
@@ -3537,7 +3587,7 @@ void fbdev_lease_cursor_exclude(uint32_t generation)
     kmutex_lock(&presenter);
     if (lsc_lease(generation)) {
         lsc.excluded++;
-        if (lsc.page[0].drawn || lsc.page[1].drawn) {
+        if (lsc.page[0].drawn || lsc.page[1].drawn || lsc.page[2].drawn) {
             struct fb_rect busy; bool borrowed;
             int e=0;
             /* fx-hlcursor: through a parked 3D claim that proved the scanout
@@ -3547,11 +3597,12 @@ void fbdev_lease_cursor_exclude(uint32_t generation)
                 e=lsc_cpu();
                 if (!e) e=lsc_restore(0);
                 if (!e) e=lsc_restore(1);
+                if (!e && module_page_live() && module_page.settled) e=lsc_restore(2);   /* fx-legacydrm round 6 */
                 framebuffer_write_drain();
                 lsc_end(&busy,borrowed);
             } else lsc_owe();   /* fx-glqual: settled at the include's draw */
             /* Never leave a save-under the engine may overwrite. */
-            lsc_error(e); lsc_forget(0); lsc_forget(1);
+            lsc_error(e); lsc_forget(0); lsc_forget(1); lsc_forget(2);
             lsc.stats.excludes++;
         }
     }
@@ -3608,3 +3659,31 @@ done:
     return e;
 }
 /* --- fx-gamecursor2 (end) --- */
+/* fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
+ * L.12.1). Inside the family's 3D section (presenter and drawing claim the
+ * family's). A flip to another page voids the save-under of the page the
+ * CRTC leaves: that plane is the client's back buffer again and its next
+ * frame covers it (restoring the saved pixels would race the engine's
+ * drawing there); the pointer is owed on the new page until it settles. */
+void fbdev_render3d_scanout(uint32_t offset, bool settled)
+{
+    bool live=module_page_live();
+    if (live && module_page.offset==offset) {
+        if (settled) module_page.settled=true;
+        return;
+    }
+    if (!live && !offset) return;
+    lsc_forget(2);
+    module_page=(struct module_page_state){.generation=offset ? device.generation : 0,.offset=offset,
+        .ops=offset ? acceleration : 0,.settled=settled};
+    if (lsc_lease(device.generation) && lsc.sw && lsc.visible && lsc.shape && !lsc.excluded &&
+        !lsc_current(lsc_shown())) lsc_owe();
+}
+/* Presenter held: the lease's software pointer waits for the module's
+ * queued flip (the family then waits for that flip before it parks, so the
+ * pointer is drawn on the page the user sees). */
+bool fbdev_render3d_pointer_owed(void)
+{
+    return module_page_live() && !module_page.settled && lsc_lease(device.generation) && lsc.sw && lsc.visible &&
+        lsc.shape && !lsc.excluded;
+}

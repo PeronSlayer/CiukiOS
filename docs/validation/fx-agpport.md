@@ -446,3 +446,41 @@ pin check) and the model's `m_free_pages`, which now refuses a pinned page
 in every scenario. Expected T23 record with the Quake III client:
 `[agp] bind handle=1 ... pinned=4161` (64 GATT + 1 scratch + 4096).
 
+
+## Amendment 2026-11-25 (fx-legacydrm round 6): the integrated i810/i815 GTT
+
+Decision record and sources: `docs/design/mesa-drm-port.md` L.12.5 (lead decision
+R6-1 pending in the fx-legacydrm round-6 report). Item 2 above (the integrated
+device hidden from `find_gmch`) still holds for every other requester. An
+integrated i810/i815 graphics device may now be the requester itself, as the
+Linux i810 DRM takes its ring, buffers and planes from agpgart memory bound by
+`intel-gtt.c`'s `i81x_gtt_driver`:
+
+- its display owner first calls `ciuki_agp_i81x_range(first, entries)`: the GTT
+  entries agpgart may clear and bind (after the firmware framebuffer's last
+  entry, before the 2D owner's private pages); without it the bring-up stops
+  with `[agp] disabled reason=i81x_range_missing`;
+- the device has no AGP capability: `agp_intel_probe` takes the 82810/82815 host
+  bridge and `intel_gmch_probe` finds the device through `find_gmch`;
+- four `CIUKI_AGP_PORT` hunks in `intel-gtt.c`: `i810_setup` keeps the
+  firmware's live table (no new table, no PGETBL_CTL write; a disabled table is
+  refused with `[agp] i81x refused pgetbl_ctl=...`, after which upstream tries the
+  bridge as a plain AGP bridge and stops with `reason=no_bridge` before any write),
+  `i810_cleanup` neither clears PGETBL_CTL nor frees the table, the first insert
+  clears only the owned range (`[agp] i81x clear first=... entries=...`), and
+  `intel_gtt_teardown_scratch_page` clears its pointer: an upstream double free
+  contained (removing the fake AGP bridge runs `intel_gtt_cleanup` from
+  `agp_backend_cleanup` and then `intel_gmch_remove`, which frees the scratch page
+  again; found by the fixture's page accounting at shutdown);
+- the aperture is the device's own GMADR, already the display owner's: no
+  `agp-aperture` claim; the firmware table is never pinned or freed; the AGP
+  command readback of `ciuki_agp_drm_enable` does not apply (no AGP registers);
+- a bind (`ciuki_agp_drm_bind`, `ciuki_agp_user_bind`) outside the owned range is
+  refused before agpgart writes anything (`[agp] error op=bind_range`).
+
+New log line: `[agp] i81x firmware gtt=<phys> owned_first=<n> owned_entries=<n>`.
+Host evidence: `tests/host/agp_test.c` scenarios `i810`, `i810-no-range`,
+`i810-gtt-off` (PGETBL_CTL and every firmware/2D entry kept through bring-up,
+binds and shutdown; only the owned range cleared to the scratch page and bound
+with `i810_write_entry`; out-of-range binds refused). Real i810/i815 evidence is
+still needed; no consumer calls it yet (the i810 asynchronous ring of L.12.5).
