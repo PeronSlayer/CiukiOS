@@ -51,3 +51,16 @@ Leak detection was disabled only through the explicitly authorised command-line
 environment in this sandbox. Exact commands, results and outside-sandbox reruns
 are in `build/codex/hwhook-report.md`; the lead must rerun both suites with
 LeakSanitizer enabled. No H1 gates were run.
+
+Integration round (2026-11-25): retained both the round-3 adapter assertions
+and the manifest-to-ledger fixture when resolving the test conflict. The merged
+collector still passes the manifest through the ordinary generated-text privacy
+filter. Round-3 privacy/publication regressions and ledger ingestion pass
+together (5 testerlogs tests, 14 hwledger tests). The incoming VMware driver's
+`vmwaresvga` tag was added to the existing device-record class and the exact
+declarative display-tag allowlist was kept current; tag coverage remains enforced.
+All four collector/filter/formatter/bundle sources compile for i686 with warnings
+as errors and the 4 KiB frame limit. An additional display-name policy test fails
+on incoming R300/Radeon KMS sources outside this hook; details and lead rerun
+commands are in the report's Integration round section. LeakSanitizer/H1 and
+image/hardware evidence remain outside this sandbox run.

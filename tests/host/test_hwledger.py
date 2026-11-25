@@ -64,7 +64,8 @@ class LedgerTests(unittest.TestCase):
         (ROOT / "build/host").mkdir(parents=True, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="hwledger-", dir=ROOT / "build/host"))
         self.ledger = self.tmp / "ledger.json"
-        shutil.copy(hw.LEDGER, self.ledger)
+        # Ingest fixtures start without the repository's recorded evidence.
+        hw.save(hw.new_ledger(hw.load()["families"]), self.ledger)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -96,12 +97,20 @@ class LedgerTests(unittest.TestCase):
             self.assertIn(fid, fams)
         self.assertEqual(fams["display.cirrus.gd54xx"]["functions"]["opengl"]["tier"], "not-applicable")
         self.assertEqual(fams["display.s3.virge"]["functions"]["opengl"]["tier"], "absent")
-        self.assertEqual(fams["net.realtek.8169"]["owner"]["driver"], None)
+        for family, driver in (("net.realtek.8169", "r8169"), ("net.sis.900", "sis900"),
+                               ("net.nvidia.forcedeth", "forcedeth")):
+            self.assertEqual(fams[family]["owner"]["driver"], driver)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "implemented")
+        for family in ("net.realtek.r8169-later", "net.nvidia.forcedeth-later"):
+            self.assertEqual(fams[family]["owner"]["driver"], None)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "absent")
         g4 = [e for e in fams["display.matrox.g400-g550"]["ids"] if e["device"] == "0525"]
         self.assertEqual([(e["label"], e["revision"]) for e in g4], [("G400", "00-7f"), ("G450", "80-ff")])
         self.assertEqual(len(fams["display.ati.rage-pro"]["ids"]) + len(fams["display.ati.rage-early"]["ids"]) +
                          len(fams["display.ati.mach64-2d"]["ids"]), 34)
-        self.assertEqual(ledger["evidence"], [])  # no evidence is invented by the generator
+        # A fresh generator invents no evidence; regeneration preserves records.
+        self.assertEqual(hw.new_ledger(ledger["families"])["evidence"], [])
+        self.assertEqual(hw.new_ledger(ledger["families"], ledger)["evidence"], ledger["evidence"])
 
     def test_round2_tiers_and_lanes(self):
         ledger = hw.load()
@@ -218,6 +227,7 @@ class LedgerTests(unittest.TestCase):
         edited = copy.deepcopy(base)
         fam = next(f for f in edited["families"] if f["id"] == "net.sis.900")
         fam["functions"]["network"]["tier"] = "implemented"
+        fam["owner"]["driver"] = None
         self.assertIn("net.sis.900: a supported tier needs an owning driver", "\n".join(self.errors(edited)))
         edited = copy.deepcopy(base)
         edited["families"][0]["functions"]["opengl"]["tier"] = "works"
@@ -320,10 +330,11 @@ class LedgerTests(unittest.TestCase):
         ledger = hw.load(self.ledger)
         got = {(e["family"], e["entry"], e["result"]) for e in ledger["evidence"]}
         self.assertIn(("display.matrox.g400-g550", "pci:102b:0525:rev80-ff", "bound"), got)       # G450 by revision
-        self.assertIn(("audio.via.82xx", "pci:1106:3059:rev50-50", "bound"), got)                 # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "bound"), got)                          # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "detected"), got)                       # pre-8233, fx-audioroute
         self.assertIn(("net.realtek.8169", "pci:10ec:8169", "detected"), got)                     # no driver: detected only
         unknown = {(u["device"]["vendor"], u["device"]["device"], u["device"]["revision"]) for u in ledger["unknown_devices"]}
-        self.assertEqual(unknown, {("1106", "3059", "10"), ("1103", "0004", "07")})               # refused revisions stay unknown
+        self.assertEqual(unknown, {("1103", "0004", "07")})                                    # foreign RAID stays unknown
         fam = next(f for f in ledger["families"] if f["id"] == "net.realtek.8169")
         self.assertEqual(hw.entry_status(fam, "pci:10ec:8169", ledger["evidence"])[0], "untested")
 

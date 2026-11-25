@@ -42,7 +42,7 @@ static u16 kdata(unsigned address) {return m.data[address-DATA_FIRST];}
 static u32 io_read(void *cookie,u16 port,unsigned width)
 {
     (void)cookie;
-    if(port==0x4d0 || port==0x4d1)return 255;
+    if(port==0x4d0 || port==0x4d1)return port==0x4d0 ? 0xf8 : 0xde;
     if(port==0xcfc){CHECK(width==4);return m.config[(m.address&255)/4];}
     CHECK(port>=BASE && port<BASE+256);
     unsigned off=port-BASE;

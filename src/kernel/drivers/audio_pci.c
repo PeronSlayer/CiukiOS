@@ -1,5 +1,5 @@
 /* Firmware PCI INTx routes; no route writes. SPDX-License-Identifier: GPL-2.0-only
- * ALi/VIA route decoding adapted from Linux v6.12 arch/x86/pci/irq.c,
+ * ALi/VIA/AMD route decoding adapted from Linux v6.12 arch/x86/pci/irq.c,
  * (c) 1999--2000 Martin Mares <mj@ucw.cz>, upstream GPL-2.0.
  * See docs/licenses/linux-ac97-NOTICES.txt and f1-120-alsa-NOTICES.txt. */
 #include <ciuki/kernel.h>
@@ -24,6 +24,7 @@ void audio_pci_write(const struct ac97_io *io, const struct pci_func *p, unsigne
 static uint16_t audio_le16(const uint8_t *p) { return (uint16_t)p[0] | (uint16_t)p[1] << 8; }
 static bool audio_pir_route(const struct ac97_io *io, const struct pci_func *p, const uint8_t *table, unsigned available)
 {
+    if (!p->irq_pin || p->irq_pin > 4 || p->irq_line >= 16 || !(0xdef8u & (1u << p->irq_line))) return false;
     if (available < 32 || memcmp(table, "$PIR", 4) || audio_le16(table + 4) != 0x100) return false;
     unsigned size = audio_le16(table + 6);
     if (size < 48 || size > available || size > 4096 || size % 16) return false;
@@ -32,7 +33,8 @@ static bool audio_pir_route(const struct ac97_io *io, const struct pci_func *p, 
     const struct pci_func *router = 0;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *r = pci_get(i);
-        if (r->bus == table[8] && (r->dev * 8u + r->fn) == table[9] && r->class_code == 6 && r->subclass == 1) router = r;
+        /* AMD's router is its PM/SMBus function, not the ISA bridge. */
+        if (r->bus == table[8] && (r->dev * 8u + r->fn) == table[9]) router = r;
     }
     if (!router || audio_le16(table+12)!=router->vendor || audio_le16(table+14)!=router->device) return false;
     for (unsigned i = 32; i < size; i += 16) {
@@ -44,6 +46,16 @@ static bool audio_pir_route(const struct ac97_io *io, const struct pci_func *p, 
         if (router->vendor == 0x8086 && link >= 0x60 && link <= 0x63) {
             route = (audio_pci_read(io, router, link) >> ((link & 3) * 8)) & 255;
             return route == p->irq_line;
+        }
+        if (router->vendor == 0x1022 && (router->device == 0x740b || router->device == 0x7413 ||
+            router->device == 0x7443 || router->device == 0x746b)) {
+            /* Complete amd756 read decoder: A/B at 56h, C/D at 57h.
+             * 746b follows AMD-8111 24674 DevB:3x56; see fx-audioroute. */
+            if (link > 4) return false;
+            unsigned index = link - 1, reg = 0x56 + index / 2;
+            uint32_t value = audio_pci_read(io, router, reg);
+            if (value == UINT32_MAX) return false;
+            return ((value >> ((reg & 3) * 8 + (index & 1) * 4)) & 15) == p->irq_line;
         }
         if (router->vendor == 0x1106 && link <= 4 &&
             (router->device == 0x0686 || router->device == 0x3074 || router->device == 0x3147 || router->device == 0x3177 || router->device==0x3227)) {
@@ -72,14 +84,18 @@ static bool audio_pir_route(const struct ac97_io *io, const struct pci_func *p, 
         /* nForce firmware tables describe chipset-private links. Require the
          * BIOS-assigned line, matching pin bitmap and ELCR; never steer it. */
         return router->vendor == 0x10de && p->vendor == 0x10de &&
-               (p->device == 0x01b1 || p->device == 0x006a || p->device==0x008a || p->device==0x00da || p->device==0x00ea);
+               (p->device == 0x01b1 || p->device == 0x006a || p->device==0x008a || p->device==0x00da || p->device==0x00ea ||
+                p->device==0x003a || p->device==0x0059 || p->device==0x026b);
     }
     return false;
 }
 bool audio_pci_routed(const struct ac97_io *io, const struct pci_func *p)
 {
     if (!p->irq_pin || p->irq_pin > 4 || p->irq_line >= 16 || !(0xdef8u & (1u << p->irq_line))) return false;
-    if (!(io->read(io->cookie, 0x4d0 + p->irq_line / 8, 1) & (1u << (p->irq_line % 8)))) return false;
+    unsigned elcr = io->read(io->cookie, 0x4d0 + p->irq_line / 8, 1);
+    /* FFh cannot be an ELCR image: fixed-edge IRQ bits read zero. A
+     * floating bus must not qualify an otherwise plausible BIOS route. */
+    if (elcr >= 0xff || !(elcr & (1u << (p->irq_line % 8)))) return false;
     if (!p->bus && (g_boot.flags & CBI_F_SMBIOS_QEMU)) {
         for (unsigned i = 0; i < pci_count(); i++) {
             const struct pci_func *r = pci_get(i);

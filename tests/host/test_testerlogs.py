@@ -1,6 +1,9 @@
 """fx-testerlogs: Collect logs for CiukiOS (bundle, privacy filter, adapters); no guest image.
 
 testerlogs_review_test.c: the reproductions of the round-1 design review.
+testerlogs_review3_test.c: the reproductions of the round-2 design review
+(build/codex/review-testerlogs-2.md, round 3); the tag table and the kernel
+task names of scrub.c are checked against the sources.
 testerlogs_test.c: the ZIP writer read back by the XF-6 reader, the privacy
 filter fixtures, the boot selection and every failure path; the archive it
 writes is opened here again with Python's zipfile (CRC of every member) and
@@ -11,6 +14,7 @@ Safe Mode, atomic save, medium change, full disk, cancel)."""
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -75,6 +79,51 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("\n0 of ", result.stdout)
             self.assertNotIn("FAIL", result.stdout)
 
+    def test_review3_reproductions(self):
+        """Round 3: build/codex/review-testerlogs-2.md P1-1..P1-5 and the bundle
+        parts of P2-8..P2-10 (against the round-2 sources 31 of its 37
+        round-2-buildable cases fail)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-review3-", dir=parent) as temp:
+            binary = Path(temp) / "review3"
+            build(temp, ROOT / "tests/host/testerlogs_review3_test.c", binary)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("\n0 of ", result.stdout)
+            self.assertNotIn("FAIL", result.stdout)
+
+    # Bracketed literals of the sources that are not record tags: key hints
+    # and check boxes of UI text ("[b]", "[x]"), array or format fragments
+    # ("[i]", "[name]", "[file0]"), a listbox entry ("[directory]"), web
+    # page console output a NetSurf port prints ("[error]") and this test's
+    # own comments.
+    NOT_TAGS = {"b", "d", "i", "k", "x", "id", "obj", "name", "file0", "i-7", "at-n", "tag", "directory", "error",
+                "console", "blackbox"}
+
+    def test_component_tags_cover_the_sources(self):
+        """Round 3 (P1-1): every "[tag]" format string of src/kernel, apps and sdk
+        is in scrub.c's one component table (or listed above as not a tag), and
+        every kernel task name literal is in its kernel_tasks table."""
+        scrub = (ROOT / "apps/hwreport/scrub.c").read_text()
+        table = re.search(r"component_tags\[\]=\{(.*?)\{0,0\}\};", scrub, re.S).group(1)
+        tags = set(re.findall(r'\{"([a-z0-9-]+)",', table))
+        numbered = set(re.findall(r'\{"([a-z0-9-]+)",[^}]*NUMBERED', table))
+        tasks = set(re.findall(r'"([a-z0-9_.-]+)"', re.search(r"kernel_tasks\[\]=\{(.*?)0\};", scrub, re.S).group(1)))
+        found, dynamic, literal_tasks = set(), set(), set()
+        for tree in ("src/kernel", "apps", "sdk"):
+            for path in (ROOT / tree).rglob("*"):
+                if path.suffix not in (".c", ".h", ".inc") or not path.is_file():
+                    continue
+                text = path.read_text(errors="replace")
+                found.update(re.findall(r'"\[([a-z0-9][a-z0-9_-]*)\]', text))
+                dynamic.update(re.findall(r'"\[([a-z0-9_-]*)%[0-9]*[ud]\]', text))
+                literal_tasks.update(re.findall(r'(?:task_create_kernel|task_create_user|sys_thread_new)\(\s*"([^"]+)"', text))
+        missing = sorted(t for t in found - self.NOT_TAGS if t not in tags and t.rstrip("0123456789") not in numbered)
+        self.assertEqual(missing, [], "record tags missing from scrub.c component_tags")
+        self.assertEqual(sorted(dynamic - numbered - {""}), [], "numbered tags missing")   # "[%u]" is an index, not a tag
+        self.assertEqual(sorted(literal_tasks - tasks), [], "kernel task names missing from scrub.c kernel_tasks")
+
     def test_collect_adapter(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +139,7 @@ class TesterLogs(unittest.TestCase):
                                     env={**os.environ, "TMPDIR": temp})
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
+            self.assertIn("PASS collect adapter round 3", result.stdout)
             archive = root / "mnt/f/CIUKILOG.ZIP"
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())

@@ -15,6 +15,7 @@ struct mga_mock {
     struct mga_mesa_drm *drm;
     struct mga_mesa_config config;
     unsigned submits,triangles,uploads,swaps,words,pipes;
+    unsigned getparams,fences,softraps;   /* fx-legacydrm: GETPARAM/SET_FENCE through the kernel module */
     unsigned char *captured;unsigned captured_bytes;
     unsigned registers[0x1000];
 };
@@ -37,6 +38,7 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
             unsigned selector=(selectors>>(8*j))&255u;
             unsigned reg=(selector&128u?0x2c00u:0x1c00u)+((selector&127u)*4u),v=p[at+1+j];
             m->registers[reg/4]=v;
+            if(reg==0x2c48) m->softraps++;   /* mga_set_fence's SOFTRAP (fx-legacydrm) */
             if(m->oracle && reg==0x1d00) {
                 struct clear_oracle *o=m->oracle;
                 unsigned xy=m->registers[0x1c84/4],yh=m->registers[0x1c88/4];
@@ -81,6 +83,13 @@ static int mga_mock_control(void *p,unsigned cmd,void *data,size_t bytes) {
         memcpy(m->captured,data,bytes);m->captured_bytes=(unsigned)bytes;
     }
     int error=mga_mesa_control(m->drm,cmd,data,(unsigned)bytes);
+    if(!error && cmd==DRM_MGA_GETPARAM) {
+        const uint32_t *words=(const uint32_t *)((const unsigned char *)data+sizeof(struct cm_mga_wire));
+        assert(bytes==sizeof(struct cm_mga_wire)+8+sizeof(drm_mga_sarea_t));
+        if(words[0]==MGA_PARAM_IRQ_NR) assert(words[1]==0);   /* no device instance: no line */
+        m->getparams++;
+    }
+    if(!error && cmd==DRM_MGA_SET_FENCE) m->fences++;
     if(error) {
         const struct cm_mga_wire *h=data;
         const drm_mga_sarea_t *s=(const void *)((const unsigned char *)data+sizeof(*h)+h->argument_bytes);

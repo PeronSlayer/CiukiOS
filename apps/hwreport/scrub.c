@@ -7,7 +7,7 @@
  * stays only when it has a diagnostic shape in a record whose format is
  * known:
  *   numbers, hex registers, versions, sizes, ratios, times, PCI ids    kept
- *   code literals (savage, bound, FAT32, en0, fpu_cw(37f), hl.exe)      kept
+ *   code literals (savage, bound, FAT32, en0, fpu_cw(37f))              kept
  *   vendor/product/model strings of hardware records                    kept verbatim
  *   anything else (capitalised words, spaces, non-ASCII, punctuation)   <text>
  * and whatever identifies the person, the machine's name, its network or
@@ -20,8 +20,31 @@
  *   program output ([console] lines that are not our own records)      <program output, N bytes>
  *   window titles and classes, typed text, passwords                   title=<text> class=<text>
  *   input events (USB usage, scan codes, key bytes)                     usage=<input>
- *   program names not shaped like a code identifier, or holding a name   Executable: <program>.exe
- * Loopback, unspecified and netmask addresses stay: they are not personal. */
+ * Loopback, unspecified and netmask addresses stay: they are not personal.
+ *
+ * Round 3 (build/codex/review-testerlogs-2.md, lead decisions):
+ *   P1-1 one table of the record tags CiukiOS components write
+ *        (component_tags); only those keep their prose. Console or debug
+ *        output led by any other tag is program output; a top-level record
+ *        with an unknown tag keeps its key names and filtered values, every
+ *        other run of words is <text>.
+ *   P1-2 a program or module name stays only with provenance: a path under
+ *        the program or system roots, a name of the kernel's own tasks, or a
+ *        name in hr_identity.programs (the files found under those roots and
+ *        the installed-programs ledger); else <program>.ext. That covers the
+ *        crash-report labels, the process keys (exe= module= task= ...) and
+ *        every executable-shaped token.
+ *   P1-3 personal fields have no exception: user=, password=, text=, ...
+ *        are replaced whatever the value, numbers and "0" included; numeric
+ *        names stay in the identity list.
+ *   P1-4 a dotted name with an alphabetic last label is a host in every
+ *        record; two labels are kept only in the area self-test's own
+ *        records (its dotted ids), and a file extension exempts a name only
+ *        inside a token parsed as a file path (a path field, the value of a
+ *        file key).
+ *   P1-5 UNC paths: \\<computer>\<share>\... (the remote names), the rest
+ *        as a user's files. Also IPX addresses and the MAC-shaped node
+ *        numbers of the network records. */
 #include "bundle.h"
 #include <errno.h>
 #include <stdio.h>
@@ -70,13 +93,11 @@ int hr_identity_add(struct hr_identity *id,unsigned kind,const char *text)
     if (!id || kind>=HR_ID_KINDS || !text) return -EINVAL;
     size_t n=trimmed(&text);
     if (n<2 || n>=HR_ID_LEN || in_list(text,n,generic_names)) return 0;
-    int letters=0;
     for (size_t i=0;i<n;i++) {
         unsigned char c=(unsigned char)text[i];
         if (c<32 || c==127) return -EINVAL;
-        letters|=!digit(c);
     }
-    if (!letters) return 0; /* a bare number would erase counters */
+    /* Round 3 (P1-3): a numeric name ("123456") stays in the list. */
     for (unsigned i=0;i<id->count;i++) if (id->words[i].length==n && ieq(id->words[i].text,text,n)) return 0;
     if (id->count==HR_ID_WORDS) return -ENOSPC;
     id->words[id->count].kind=(uint8_t)kind; id->words[id->count].length=(uint8_t)n;
@@ -95,6 +116,86 @@ int hr_identity_protect(struct hr_identity *id,const char *text)
     memcpy(id->hardware[id->hardware_count].text,text,n); id->hardware[id->hardware_count].text[n]=0; id->hardware_count++;
     return 0;
 }
+/* The report's hardware labels (report.c hr_format, English and the Italian
+ * catalog apps/hwreport/po/it.po). */
+static const char *const report_cpu_labels[]={"Vendor","Brand","Produttore","Marchio",0}; /* l10n-ignore: report.c labels matched in archive text */
+static const char *const report_smbios_labels[]={"Vendor","Product","BIOS vendor","BIOS version","BIOS date","Produttore","Prodotto", /* l10n-ignore: report.c labels matched in archive text */
+    "Produttore del BIOS","Versione del BIOS","Data del BIOS",0}; /* l10n-ignore: report.c labels matched in archive text */
+int hr_identity_protect_report(struct hr_identity *id,const char *text,size_t n)
+{
+    if (!id || (n && !text)) return -EINVAL;
+    const char *const *labels=NULL; int e=0;
+    for (size_t at=0;at<n;) {
+        size_t end=at; while (end<n && text[end]!='\n') end++;
+        size_t stop=end; if (stop>at && text[stop-1]=='\r') stop--;
+        const char *line=text+at; size_t k=stop-at;
+        /* "[CPU]", "[SMBIOS]", "[PCI devices]": the report's section headings (never translated). */
+        if (k>=2 && line[0]=='[' && line[k-1]==']')
+            labels=k==5 && !memcmp(line,"[CPU]",5) ? report_cpu_labels : k==8 && !memcmp(line,"[SMBIOS]",8) ? report_smbios_labels : NULL;
+        else if (labels) {
+            size_t colon=0; while (colon+1<k && !(line[colon]==':' && line[colon+1]==' ')) colon++;
+            if (colon+1<k && in_list(line,colon,labels)) {
+                char value[HR_ID_LEN]; size_t v=k-colon-2; if (v>=sizeof(value)) v=sizeof(value)-1;
+                memcpy(value,line+colon+2,v); value[v]=0;
+                int r=hr_identity_protect(id,value); if (r && !e) e=r;
+            }
+        }
+        at=end<n ? end+1 : end;
+    }
+    return e==-EINVAL ? 0 : e;
+}
+/* Executable and module extensions (bundle.h hr_program_file). */
+static const char *const program_extensions[]={"exe","com","bat","pif","scr","cmd",0};
+static const char *const module_extensions[]={"dll","drv","sys","vxd","ocx","cpl","acm","ax","tlb","386","nls",0};
+static size_t extension_of(const char *s,size_t n)   /* index after the last '.', or n */
+{
+    size_t dot=n; while (dot && s[dot-1]!='.' && !sep(s[dot-1])) dot--;
+    return dot && s[dot-1]=='.' ? dot : n;
+}
+static int program_extension(const char *s,size_t n)
+{
+    size_t e=extension_of(s,n);
+    return e<n && (in_list(s+e,n-e,program_extensions) || in_list(s+e,n-e,module_extensions));
+}
+int hr_program_file(const char *name)
+{
+    if (!name) return 0;
+    size_t n=strlen(name), e=extension_of(name,n);
+    return n && (e==n || program_extension(name,n));
+}
+int hr_identity_program(struct hr_identity *id,const char *path)
+{
+    if (!id || !path) return -EINVAL;
+    const char *base=path; for (const char *p=path;*p;p++) if (sep(*p)) base=p+1;
+    size_t n=strlen(base);
+    if (!n || n>=HR_PROGRAM_LEN || !hr_program_file(base)) return 0;
+    for (size_t i=0;i<n;i++) if ((unsigned char)base[i]<33 || base[i]==127) return 0;
+    for (unsigned i=0;i<id->program_count;i++) if (strlen(id->programs[i])==n && ieq(id->programs[i],base,n)) return 0;
+    if (id->program_count==HR_ID_PROGRAMS) { id->program_overflow++; return -ENOSPC; }
+    memcpy(id->programs[id->program_count],base,n); id->programs[id->program_count][n]=0; id->program_count++;
+    return 0;
+}
+/* apps/control/programs_owned.inc: struct own_header {char magic[8],
+ * name[64], key[260], location[260]; uint32_t kind, count;} (600 bytes),
+ * then count struct own_file {char path[260]; uint32_t shared, size, hash;}
+ * (272 bytes each), at most CP_PROGRAM_FILES_MAX (1024). */
+#define OWN_HEADER 600u
+#define OWN_FILE 272u
+#define OWN_PATH 260u
+#define OWN_FILES_MAX 1024u
+int hr_identity_programs_own(struct hr_identity *id,const void *record,size_t n)
+{
+    const unsigned char *r=record;
+    if (!id || !r || n<OWN_HEADER || memcmp(r,"CIUKOWN1",8)) return -EINVAL;
+    uint32_t count=(uint32_t)r[596]|(uint32_t)r[597]<<8|(uint32_t)r[598]<<16|(uint32_t)r[599]<<24;
+    if (count>OWN_FILES_MAX || n<OWN_HEADER+(size_t)count*OWN_FILE) return -EINVAL;
+    for (uint32_t i=0;i<count;i++) {
+        char path[OWN_PATH];
+        memcpy(path,r+OWN_HEADER+(size_t)i*OWN_FILE,OWN_PATH); path[OWN_PATH-1]=0;
+        (void)hr_identity_program(id,path);
+    }
+    return 0;
+}
 
 /* ---- output ---- */
 struct out { char *p; size_t n,cap; int full; };
@@ -111,8 +212,13 @@ struct st {
     struct out o;
     struct hr_scrub_counts *c;
     unsigned record;      /* REC_* of the record being scanned */
+    int file_value;       /* scanning the value of a file key: a name.ext is a file name */
 };
-enum { REC_INPUT=1, REC_SYSTEM=2, REC_DEVICE=4 };
+/* REC_UNKNOWN: a tag not in component_tags (sticky for the rest of the
+ * line); REC_PROCESS: its name=/from=/to=/top= name a program or task;
+ * REC_NETWORK: src=/dst=/node= hold link addresses; REC_SELFTEST: the area
+ * self-test's dotted ids. */
+enum { REC_INPUT=1, REC_SYSTEM=2, REC_DEVICE=4, REC_UNKNOWN=8, REC_PROCESS=16, REC_NETWORK=32, REC_SELFTEST=64 };
 
 /* ---- shapes ---- */
 /* A code word: ASCII letters, digits and '_' only; lower-case led
@@ -187,12 +293,79 @@ static int version_like(const char *v,size_t n)
     for (size_t k=0;k<n;k++) if (!alnum(v[k]) && v[k]!='.' && v[k]!='-' && v[k]!='_') return 0;
     return 1;
 }
-/* "-", "0", "none", "unknown": an absent value is not personal. */
+/* "-", "0", "none", "unknown": an absent register or count is not personal
+ * (never used for personal fields since round 3, P1-3). */
 static int absent(const char *v,size_t n)
 {
     static const char *const words[]={"-","0","none","unknown","n/a","null","(null)","?",0};
     return !n || in_list(v,n,words);
 }
+
+/* ---- record tags (round 3, P1-1) ----
+ * The one table of the record tags CiukiOS components write: the kernel
+ * (src/kernel), its programs (apps) and its libraries (sdk), "[ata%u]" and
+ * "[en%u]" as numbered entries. tests/host/test_testerlogs.py checks that
+ * every "[tag]" format string of those trees is here (or in its list of
+ * literals that are not record tags). Classes: I input events (every
+ * per-event field is a keystroke), D device (hardware identification
+ * kept), S system; P process names, N link addresses, T self-test ids. */
+#define I REC_INPUT
+#define S REC_SYSTEM
+#define D (REC_SYSTEM|REC_DEVICE)
+#define P REC_PROCESS
+#define N REC_NETWORK
+#define T REC_SELFTEST
+#define NUMBERED 0x80u
+static const struct component_tag { const char *name; unsigned flags; } component_tags[]={
+    {"3d",D},{"ac97",D},{"accel",D},{"access",S},{"accounts",S},{"acpi",D},{"agp",D},{"apic",D},{"apm",D},
+    {"areatest",S|T},{"asd",S},{"ata",D|NUMBERED},{"audio",D},{"autoplay",S},{"backlight",D},{"battery",D},
+    {"biosvm",S},{"bootlog",S},{"bootstat",S},{"browser-test",S},{"build",S},{"cache",S},{"cdview",S},
+    {"cmipci",D},{"com",D},{"control",S},{"cpu",D|P},{"dde",S},{"ddraw",S},{"desktop",S},{"deskui",S},
+    {"devices",D},{"disk",S},{"display",D},{"dos-ipx",S|N},{"dos-output",S},{"dosarea",S},{"dosbox",S},
+    {"dosproof",S},{"dosvm",S},{"dosvm-window",S},{"dpmi",S},{"drm",D},{"ec",D},{"emu10k1",D},
+    {"en",D|N|NUMBERED},{"entropy",S},{"es1968",D},{"exfat",S},{"fault",S|P},{"files",S},{"firstboot",S},
+    {"floppy",D},{"format",S},{"fwdelivery",I},{"fwinput",I},{"fwinput-adapter",I},{"game-ports",S},
+    {"gameport",D},{"gfxdemo",S},{"gl",S},{"hangdiag",S|P},{"help",S},{"hid",D},{"hpet",D},{"hungtask",S|P},
+    {"hwcheck",S},{"i8042",D},{"i915",D},{"init",S},{"input",I},{"irq",D},{"joystick",I},
+    {"joystick-settings",I},{"kbd",I},{"kernel",S|P},{"keyboard",I},{"launch",S|P},{"launch-detail",S|P},
+    {"launch-image",S|P},{"launch-io",S|P},{"launch-stage",S|P},{"layout",S},{"linuxdrm",D},{"loader",S},
+    {"logon",S},{"logon-ui",S},{"logview",S},{"lpt",D},{"maestro",D},
+    {"mem",S},{"midi",S},{"mm",S},{"music",S},{"ndis",D|N},{"net",D|N},{"netlog",S|N},{"netshare",S|N},
+    {"netsurf",S|N},{"network",S|N},{"nouveau",D},{"ntfs",S},{"opengl",D},{"operator",S},{"optical",D},
+    {"owner",S},{"pager",S},{"pci",D},{"pic",D},{"pit",D},{"pmm",S},{"pnp",D},{"pointer",I},{"power",S|P},
+    {"probe",S},{"proc",S|P},{"ps2",I},{"records",S},{"registry",S},{"render3d",D},
+    {"rename",S},{"rescue",S},{"resize",S},{"safe",S},
+    {"sb16",D},{"scandisk",S},{"sched",S|P},{"security",S},{"selector",S},{"selftest",S|T},{"serial",D},
+    {"settings",S},{"setup",S},{"shell-links",S},{"smbios",D},{"sound",D},{"sshd",S|N},
+    {"storage",S},{"supervisor",S|P},{"sysvc",S},{"thermal",D},{"time",S},{"update",S},
+    {"update-trace",S},{"usb",D},{"usb-hid",I},{"usb-storage",D},{"user32",S},{"v86",S},{"vesa",D},
+    {"vga",D},{"vm-audio",S},{"vmm",S},{"w32srv",S},{"win16",S|P},{"win32",S},{"winmm",S},{"work",S},
+    /* The display drivers' own record tags, on one declarative line
+     * (exact-line exemption in tests/host/test_display_driver_names.py). */
+    {"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},
+    {0,0}};
+#undef I
+#undef S
+#undef D
+#undef P
+#undef N
+#undef T
+/* The kernel's own task names (task_create_kernel, task_create_user and
+ * lwIP sys_thread_new literals; lwIP's default TCPIP_THREAD_NAME): a task=
+ * value naming one of them is the kernel's, not a program the user ran.
+ * "usb-" names a USB host worker per controller ("usb-00:1d.0"), "ata" a
+ * channel ("ata0"); tests/host/test_testerlogs.py checks the literals. */
+static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-survivor","audio-refill","bios-input","blackbox","com-pnp",
+    "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery",
+    "display-watchdog","display-window","dos-image","dosvm","entropy","f3-heartbeat","f3-starve-heartbeat",
+    "firmware-queue","floppy","gameport","hungtask","idle","input-survivor","internet-time","jitter",
+    "joystick-settings","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
+    "pagerman","pid1-reaper","pointer","power-flush","power-policy","power-quiesce","probes","quiet-watchdog",
+    "reclaim","selftest-watchdog","share-notify","startup-log","storage-io","storage-writer",
+    "tcpip_thread","thinkpad-volume","usb-hid","vm-cdaudio","vm-cdread","vm-clock",
+    /* The display drivers' 3D probe tasks (exact-line exemption, as above). */
+    "savage-3d-probe","unichrome-3d-probe",
+    0};
 
 /* ---- recognisers: each returns the length matched at s (0: none) ---- */
 /* "[ata]", "[usb-storage]": a record tag, a code literal. */
@@ -203,6 +376,27 @@ static size_t tag_at(const char *s,size_t n)
     while (i<n && i<34 && ((s[i]>='a' && s[i]<='z') || digit(s[i]) || s[i]=='-' || s[i]=='_')) i++;
     return i>1 && i<n && s[i]==']' ? i+1 : 0;
 }
+/* REC_* of the tag s[0..m) ("[ata1]"), REC_UNKNOWN when not in the table. */
+static unsigned tag_record(const char *s,size_t m)
+{
+    if (m<3) return REC_UNKNOWN;
+    const char *t=s+1; size_t n=m-2;
+    for (unsigned i=0;component_tags[i].name;i++) {
+        size_t k=strlen(component_tags[i].name);
+        if (n<k || memcmp(t,component_tags[i].name,k)) continue;
+        if (n==k) return component_tags[i].flags&~NUMBERED;
+        if (component_tags[i].flags&NUMBERED) {
+            size_t d=k; while (d<n && digit(t[d])) d++;
+            if (d==n && d-k<=2) return component_tags[i].flags&~NUMBERED;
+        }
+    }
+    return REC_UNKNOWN;
+}
+static int known_tag(const char *s,size_t n)
+{
+    size_t m=tag_at(s,n);
+    return m && !(tag_record(s,m)&REC_UNKNOWN);
+}
 /* "key=" with a code-literal key name. */
 static size_t key_at(const char *s,size_t n,size_t *key_length)
 {
@@ -212,33 +406,8 @@ static size_t key_at(const char *s,size_t n,size_t *key_length)
     if (i<n && s[i]=='=' && s[i-1]!='.' && s[i-1]!='-') { *key_length=i; return i+1; }
     return 0;
 }
-/* Records of input events: every per-event field is a keystroke. */
-static const char *const input_tags[]={"input","kbd","keyboard","ps2","fwdelivery","fwinput","fwinput-adapter",
-    "pointer","usb-hid","joystick","joystick-settings",0};
-/* Identified records (the tags of the kernel's and the system programs' own
- * format strings, src/kernel/{drivers,usb,net,core,fs,vm,proc} and
- * apps/desktop): a number in their register-like keys (command, token,
- * key, class, serial, report, input, ...) comes from an integer conversion,
- * never from typed text. Device records also keep their hardware
- * identification strings (vendor, product, model, codec, name) verbatim. */
-static const char *const device_tags[]={"3d","accel","agp","ata","audio","ac97","sb16","emu10k1","cmipci","maestro","es1968",
-    "backlight","com","display","ec","floppy","gameport","lpt","mach64","mach64-drm","net","ndis","en0","en1","optical","pci",
-    "s3virge","savage","savage-ddx","smbios","tdfx","usb","usb-storage","hid","acpi","apm","cpu","irq","serial","vesa","i8042",
-    "render3d","drm","opengl","apic","pic","pit","hpet","pnp","battery","thermal","sound","radeon","nouveau","i915","voodoo","vga",0};
-static const char *const system_tags[]={"kernel","mem","mm","pager","power","sched","storage","vm-audio","biosvm","v86","dpmi",
-    "exfat","ntfs","format","disk","scandisk","owner","sysvc","registry","hangdiag","hungtask","bootstat","asd","bootlog","entropy",
-    "hwcheck","init","records","cache","probe","selftest","dosvm","dosvm-window","work","desktop","win32","win16","user32","files",
-    "control","logview","layout","launch","launch-stage","launch-detail","launch-image","launch-io","proc","update","setup",
-    "settings","time","security","supervisor","fault","areatest","gl",0};
-static unsigned tag_record(const char *s,size_t m)
-{
-    if (m<3) return 0;
-    if (in_list(s+1,m-2,input_tags)) return REC_INPUT;
-    if (in_list(s+1,m-2,device_tags)) return REC_SYSTEM|REC_DEVICE;
-    if (in_list(s+1,m-2,system_tags)) return REC_SYSTEM;
-    return 0;
-}
-enum { K_PLAIN, K_TEXT, K_USER, K_HOST, K_URL, K_NETWORK, K_MAC, K_INPUT, K_REGISTER, K_HWID, K_VERSION, K_COUNT, K_SYMBOL };
+enum { K_PLAIN, K_TEXT, K_USER, K_HOST, K_URL, K_NETWORK, K_MAC, K_INPUT, K_REGISTER, K_HWID, K_VERSION, K_COUNT, K_SYMBOL,
+       K_PROGRAM, K_FILE, K_LINK };
 static unsigned key_class(const char *k,size_t n,unsigned record)
 {
     static const char *const text[]={"title","caption","text","typed","query","search","cmdline","commandline","args","argv",
@@ -251,7 +420,9 @@ static unsigned key_class(const char *k,size_t n,unsigned record)
         "peer_name",0};
     static const char *const url[]={"url","uri","href","referer","referrer",0};
     static const char *const network[]={"ssid","essid","wlan","wifi","share","sharename",0};
-    static const char *const mac[]={"mac","hwaddr","ether","lladdr","bssid",0};
+    static const char *const mac[]={"mac","hwaddr","ether","lladdr","bssid","node",0};
+    /* Link addresses of the network records ("[dos-ipx] src=000c29abcdef dst=..."). */
+    static const char *const link[]={"src","dst","source","dest","station",0};
     static const char *const input[]={"usage","set1","set2","scancode","scan_code","keycode","key_code","vk","vkey",
         "virtual_key","char","chars","ascii","unicode","codepoint",0};
     static const char *const input_record[]={"byte","last_byte","held","key","keys","value","code","make","break","data",
@@ -265,18 +436,30 @@ static unsigned key_class(const char *k,size_t n,unsigned record)
      * opengl32.dll, NtWaitForSingleObject): code, of any letter case. */
     static const char *const symbol[]={"symbol","api","dll","fn","func","function","import","export","entry","thunk","method",
         "longest","ordinal",0};
+    /* Round 3 (P1-2): keys whose value names a program, a module or a task. */
+    static const char *const program[]={"exe","image","module","program","process","task","resched_task","comm","app",
+        "application","executable","binary",0};
+    static const char *const process_record[]={"name","from","to","top",0};
+    /* Round 3 (P1-4): keys whose value is a file name or a path. */
+    static const char *const file[]={"file","filename","fname","path","target","log","script","library","driver","font",
+        "archive","config","ini","source","src","dest","dst",0};
     if (in_list(k,n,input) || ((record&REC_INPUT) && in_list(k,n,input_record))) return K_INPUT;
+    /* A self-test figure "line=0" (self-test.md section 4) is a line number. */
+    if ((record&REC_SELFTEST) && !(record&REC_UNKNOWN) && n==4 && ieq(k,"line",4)) return K_PLAIN;
     if (in_list(k,n,text)) return K_TEXT;
     if (in_list(k,n,user)) return K_USER;
     if (in_list(k,n,host)) return K_HOST;
     if (in_list(k,n,url)) return K_URL;
     if (in_list(k,n,network)) return K_NETWORK;
     if (in_list(k,n,mac)) return K_MAC;
+    if ((record&REC_NETWORK) && in_list(k,n,link)) return K_LINK;
     if (n==5 && ieq(k,"bytes",5)) return K_COUNT;
     if (in_list(k,n,reg)) return K_REGISTER;
     if (in_list(k,n,hwid) || ((record&REC_DEVICE) && n==4 && ieq(k,"name",4))) return K_HWID;
     if (in_list(k,n,symbol)) return K_SYMBOL;
     if (in_list(k,n,version)) return K_VERSION;
+    if (in_list(k,n,program) || ((record&REC_PROCESS) && in_list(k,n,process_record))) return K_PROGRAM;
+    if (in_list(k,n,file) || (n>5 && ieq(k+n-5,"_file",5)) || (n>5 && ieq(k+n-5,"_path",5))) return K_FILE;
     return K_PLAIN;
 }
 /* Extent of a value that may hold spaces: up to the next " key=" or
@@ -307,15 +490,17 @@ static size_t url_at(const char *s,size_t n,size_t *scheme)
 }
 /* RFC 5322 atext plus '.': the unquoted local part of an address. */
 static int local_c(int c) { return alnum(c) || (unsigned char)c>=0x80 || (c && strchr("!#$%&'*+-/=?^_`{|}~.",c)); }
-/* File extensions of the files CiukiOS logs about: "quake3.exe",
- * "BOOT.LOG" and "opengl32.dll" are file names, not host names. */
+/* File extensions of the files CiukiOS logs about. Round 3 (P1-4): they
+ * exempt a dotted name from being a host only inside a token parsed as a
+ * file path (a path field, the value of a file key: st.file_value). */
 static const char *const extensions[]={"exe","dll","sys","drv","vxd","bat","pif","scr","cpl","ocx","ax","acm","tlb","386","log",
     "txt","cfg","ini","inf","dat","bin","img","iso","zip","cab","cup","tmp","bak","sav","wad","pak","pk3","pk4","bsp","mdl","wav",
     "mid","midi","mp3","ogg","mod","s3m","xm","voc","bmp","png","jpg","jpeg","gif","pcx","tga","ico","cur","ani","ttf","fon",
     "fnt","hlp","chm","htm","html","css","js","json","xml","doc","rtf","pdf","lnk","sh","py","c","h","o","a","so","elf","sts",
     "state","reg","pol","dmp","wlg","grp","lst","map","pal","lmp","cue","toc","mpg","avi","mov","mkv","mp4","fli","flc","smk",
     "bik","lha","lzh","arj","rar","gz","bz2","xz","tar","7z","md","csv","conf","cnf","dsk","vhd","qcow2","ovl","ovr","drv16",
-    "nls","fot","tsk","grx","efi","cat","manifest","mui","msc","msi","msp","nt","old","new","sfn","run","req","ack","cancel",0};
+    "nls","fot","tsk","grx","efi","cat","manifest","mui","msc","msi","msp","nt","old","new","sfn","run","req","ack","cancel",
+    "com","own","rem",0};
 /* A domain name: labels of letters, digits, '-' and UTF-8 bytes (IDN),
  * a last label of two or more letters (any top-level domain). */
 static size_t domain_at(const char *s,size_t n,size_t *labels_out,size_t *last_out)
@@ -338,22 +523,15 @@ static size_t domain_at(const char *s,size_t n,size_t *labels_out,size_t *last_o
     if (last_out) *last_out=last;
     return i;
 }
-/* A host name outside an address: any top-level domain, except a file name
- * ("name.ext" with a known extension; ".com" only in capitals, the MS-DOS
- * spelling, since COMMAND.COM and example.com look alike). Two labels
- * count only where_two is set: the system programs' own records use dotted
- * identifiers ("games.worms", "q3.timedemo" of the area self-test), while
- * the network records print host names in prose ("[net] resolver %s"). */
-static size_t host_at(const char *s,size_t n,int two_labels)
+/* Round 3 (P1-4): a host name of any valid form, in every record. Not a
+ * host: two labels in the area self-test's own records (its dotted ids,
+ * "games.worms"), and a name.ext inside a token parsed as a file path. */
+static size_t host_at(const struct st *x,const char *s,size_t n)
 {
     size_t labels=0,last=0, m=domain_at(s,n,&labels,&last);
-    if (!m || (labels==2 && !two_labels)) return 0;
-    size_t tl=m-last;
-    if (in_list(s+last,tl,extensions)) return 0;
-    if (tl==3 && ieq(s+last,"com",3) && labels==2) {
-        int caps=1; for (size_t k=0;k<m;k++) if (lower_c((unsigned char)s[k])) caps=0;
-        if (caps) return 0;
-    }
+    if (!m) return 0;
+    if (labels==2 && (x->record&REC_SELFTEST) && !(x->record&REC_UNKNOWN)) return 0;
+    if (x->file_value && in_list(s+last,m-last,extensions)) return 0;
     return m;
 }
 static size_t email_at(const char *s,size_t n)
@@ -412,6 +590,17 @@ static size_t mac_at(const char *s,size_t n)
     if (n>17 && (hexd(s[17]) || s[17]==separator || wordc(s[17]))) return 0;
     return 17;
 }
+/* Round 3: an IPX address "network.node[:socket]" (8 hex, 12 hex, 4 hex;
+ * lwIP sockets.c): its node number is the MAC. */
+static size_t ipx_at(const char *s,size_t n)
+{
+    if (n<21 || s[8]!='.') return 0;
+    for (unsigned k=0;k<21;k++) if (k!=8 && !hexd(s[k])) return 0;
+    size_t i=21;
+    if (i+5<=n && s[i]==':' && hexd(s[i+1]) && hexd(s[i+2]) && hexd(s[i+3]) && hexd(s[i+4])) i+=5;
+    if (i<n && (wordc(s[i]) || s[i]=='.')) return 0;
+    return i;
+}
 /* RFC 4291 section 2.2: eight groups, one "::", or six groups and a dotted
  * IPv4 tail ("::ffff:192.0.2.1", "2001:db8::192.0.2.1"). */
 static size_t ipv6_at(const char *s,size_t n,int *keep)
@@ -464,15 +653,35 @@ static int netmask(const unsigned o[4])
 /* ---- paths ---- */
 /* Profile anchors: the next component is an account's folder. */
 static const char *const user_anchors[]={"/ciukios/users/","/documents and settings/","/windows/profiles/","/profiles/","/users/","/home/",0};
-/* Shared and personal data folders: what follows are the user's files. */
-static const char *const data_anchors[]={"/ciukios/shared/documents/","/shared/documents/","/shared/desktop/","/my documents/","/documents/",0};
+/* Shared and personal data folders: what follows are the user's files.
+ * Round 3 class audit: the Windows 98 per-user folders that live in the
+ * Windows folder itself when profiles are not personalized (Windows 98
+ * Resource Kit ch. 7, User Profiles: Application Data, Cookies, Desktop,
+ * Favorites, History, My Documents, NetHood, Recent, Start Menu, Temporary
+ * Internet Files; ch. 5: TEMP=C:\WINDOWS\TEMP; SendTo), which CiukiOS's
+ * compatibility aliases use too (native-layout-contract.md: /Windows/Desktop,
+ * /Windows/Start Menu). path_at runs before the program root "/windows/". */
+static const char *const data_anchors[]={"/ciukios/shared/documents/","/shared/documents/","/shared/desktop/","/my documents/","/documents/",
+    "/windows/application data/","/windows/cookies/","/windows/desktop/","/windows/favorites/","/windows/history/", /* l10n-ignore: folder names matched in log text */
+    "/windows/my documents/","/windows/nethood/","/windows/recent/","/windows/start menu/","/windows/temporary internet files/", /* l10n-ignore: folder names matched in log text */
+    "/windows/temp/","/windows/sendto/",0};
+/* Folders the program walks (collect.c, rescue.c) never enter: the profile
+ * roots and the per-user folders above, so a file a user put inside a
+ * program or system root (C:\WINDOWS\Desktop) gains no provenance. */
+int hr_program_folder_skip(const char *name)
+{
+    static const char *const skip[]={"profiles","users","documents and settings","application data","cookies","desktop", /* l10n-ignore: folder names on disk */
+        "favorites","history","my documents","nethood","recent","start menu","temporary internet files","temp","sendto", /* l10n-ignore: folder names on disk */
+        "local settings",0}; /* l10n-ignore: folder names on disk */
+    return name && in_list(name,strlen(name),skip);
+}
 /* Folder names CiukiOS and Windows create inside a profile; never an
  * account (the component right after a profile root is always <user>). */
 static const char *const kept_folders[]={"desktop","documents","my documents","pictures","my pictures","music","my music", /* l10n-ignore: folder names matched in English log text */
     "videos","my videos","downloads","appdata","application data","local","local settings","roaming","temp","start menu", /* l10n-ignore: folder names matched in English log text */
     "programs","startup","favorites","templates","settings","registry","restart","saves","selftest","shared","cookies",
     "history","recent","sendto","nethood","printhood","temporary internet files","ciukios","logs","crash","netsurf", /* l10n-ignore: folder names matched in English log text */
-    "microsoft","windows","cache",0};
+    "microsoft","windows","cache","installations",0};
 /* Bytes that cannot be part of a FAT long name (Microsoft FAT specification,
  * section 7): a path field ends there. Spaces, commas, apostrophes,
  * semicolons, brackets and '=' are valid name bytes. */
@@ -483,6 +692,24 @@ static void put_extension(struct out *o,const char *s,size_t n)
     if (dot<2 || n-dot<1 || n-dot>4) return;
     for (size_t k=dot;k<n;k++) if (!alnum(s[k])) return;
     put(o,s+dot-1,n-dot+1);
+}
+/* The components of a user's files from s[from] to s[stop): system folder
+ * names kept, others <name>, the last one keeps its extension. */
+static int put_components(struct st *x,const char *s,size_t from,size_t stop,int first_user)
+{
+    int first=1, changed=0;
+    for (size_t i=from;i<stop;) {
+        size_t start=i; while (i<stop && !sep(s[i])) i++;
+        size_t length=i-start;
+        if (length) {
+            if (first && first_user) { puts_(&x->o,"<user>"); changed=1; }
+            else if (in_list(s+start,length,kept_folders)) put(&x->o,s+start,length);
+            else { puts_(&x->o,"<name>"); changed=1; if (i>=stop) put_extension(&x->o,s+start,length); }
+            first=0;
+        }
+        if (i<stop) { putc_(&x->o,s[i]); i++; }
+    }
+    return changed;
 }
 /* At a separator: a profile or data-folder path, taken whole up to `end`
  * (its field's end) or the first byte no FAT name can hold. The account
@@ -499,19 +726,39 @@ static size_t path_at(struct st *x,const char *s,size_t end)
     while (stop>anchor && s[stop-1]==' ') stop--;
     if (stop==anchor || sep(s[anchor])) return 0;
     put(&x->o,s,anchor);
-    int first=1, changed=0;
-    for (size_t i=anchor;i<stop;) {
-        size_t start=i; while (i<stop && !sep(s[i])) i++;
-        size_t length=i-start;
-        if (length) {
-            if (first && user) { puts_(&x->o,"<user>"); changed=1; }
-            else if (in_list(s+start,length,kept_folders)) put(&x->o,s+start,length);
-            else { puts_(&x->o,"<name>"); changed=1; if (i>=stop) put_extension(&x->o,s+start,length); }
-            first=0;
-        }
-        if (i<stop) { putc_(&x->o,s[i]); i++; }
+    if (put_components(x,s,anchor,stop,user)) x->c->kind[HR_SCRUB_PATH]++;
+    return stop;
+}
+/* Round 3 (P1-5): a UNC path ([MS-DTYP] UNC: "\\" host-name "\" share-name
+ * ["\" object-name]; also //host/share/... and the Win32 long form
+ * \\?\UNC\host\share\...): the host and share names are replaced
+ * (<computer>, <share>) whatever they are, the rest as a user's files.
+ * "\\.\" and other "\\?\" paths (Win32 device and file namespace
+ * prefixes) are not UNC: 0, and the path after the prefix is scanned. */
+static size_t prose_path_end(const char *s,size_t n);
+static size_t unc_at(struct st *x,const char *s,size_t left,int value_mode)
+{
+    size_t end=left;
+    if (end<3 || !sep(s[0]) || s[1]!=s[0]) return 0;
+    size_t host=2;
+    if (end>8 && s[2]=='?' && sep(s[3]) && ieq(s+4,"UNC",3) && sep(s[7])) host=8;
+    else if ((s[2]=='.' || s[2]=='?') && end>3 && sep(s[3])) return 0;
+    if (!(alnum(s[host]) || (unsigned char)s[host]>=0x80 || s[host]=='-' || s[host]=='_')) return 0;
+    /* The host: a name or an address (an IPv6 address holds ':'); the rest
+     * of the path ends where a path field ends (prose: the next key or tag). */
+    size_t computer=host; while (computer<end && !sep(s[computer]) && s[computer]!=' ' && (!fat_invalid(s[computer]) || s[computer]==':')) computer++;
+    if (computer==host) return 0;
+    if (!value_mode) end=computer+prose_path_end(s+computer,left-computer);
+    size_t stop=computer; while (stop<end && !fat_invalid(s[stop])) stop++;
+    while (stop>computer && s[stop-1]==' ') stop--;
+    put(&x->o,s,host); puts_(&x->o,"<computer>");
+    if (computer<stop) {
+        putc_(&x->o,s[computer]);
+        size_t share=computer+1; while (share<stop && !sep(s[share])) share++;
+        if (share>computer+1) puts_(&x->o,"<share>");
+        if (share<stop) { putc_(&x->o,s[share]); (void)put_components(x,s,share+1,stop,0); }
     }
-    if (changed) x->c->kind[HR_SCRUB_PATH]++;
+    x->c->kind[HR_SCRUB_PATH]++;
     return stop;
 }
 /* Installed programs and system files (native-layout-contract.md machine
@@ -599,9 +846,68 @@ static int has_identity(const struct hr_identity *id,const char *s,size_t n)
     }
     return 0;
 }
+/* Round 3 (P1-2): the provenance of a bare program, module or task name.
+ * Kept: a kernel task (kernel_tasks, "ata0", "usb-00:1d.0"), or a name in
+ * id->programs (exactly, without its extension "hl" for "hl.exe", or cut
+ * to six bytes or more as records truncate names: "quake3.e", "storage-").
+ * Never when a known personal name is inside. */
+static int prefix_of(const char *s,size_t n,const char *name)
+{
+    size_t k=strlen(name);
+    if (n==k) return ieq(s,name,n);
+    if (n<k && n>=6) return ieq(s,name,n);
+    size_t e=extension_of(name,k);   /* "hl" for "hl.exe" */
+    return e<k && n==e-1 && ieq(s,name,n);
+}
+static int known_program(const struct hr_identity *id,const char *s,size_t n)
+{
+    if (!n || n>=96 || has_identity(id,s,n)) return 0;
+    for (unsigned i=0;kernel_tasks[i];i++) if (prefix_of(s,n,kernel_tasks[i])) return 1;
+    if (n>4 && ieq(s,"usb-",4)) {                                          /* "usb-%02x:%02x.%u" host workers */
+        size_t k=4; while (k<n && (hexd(s[k]) || s[k]==':' || s[k]=='.')) k++;
+        if (k==n && hexd(s[4])) return 1;
+    }
+    if (n>=4 && n<=5 && ieq(s,"ata",3) && digit(s[3]) && (n==4 || digit(s[4]))) return 1;
+    for (unsigned i=0;id && i<id->program_count;i++) if (prefix_of(s,n,id->programs[i])) return 1;
+    return 0;
+}
+/* A program name without provenance: "<program>" and its extension. */
+static void put_program(struct st *x,const char *s,size_t n)
+{
+    size_t e=extension_of(s,n);
+    puts_(&x->o,"<program>");
+    if (e<n) put_extension(&x->o,s,n);
+    x->c->kind[HR_SCRUB_PROGRAM]++;
+}
+/* A token of program-name bytes at s: "hl.exe", "quake3.e", "storage-writer". */
+static size_t program_token(const char *s,size_t n)
+{
+    size_t i=0;
+    while (i<n && (alnum(s[i]) || (unsigned char)s[i]>=0x80 || strchr("_.-$~!",s[i]))) i++;
+    while (i && s[i-1]=='.') i--;
+    return i;
+}
+/* An executable or module name in a value or in prose: "name.exe",
+ * "lib.dll". 0 when s does not start one. */
+static size_t program_name_at(const char *s,size_t n)
+{
+    size_t m=program_token(s,n);
+    if (!m || (m<n && (wordc(s[m]) || s[m]=='@'))) return 0;
+    size_t e=extension_of(s,m);
+    if (e>=m || e<2) return 0;
+    return program_extension(s,m) ? m : 0;
+}
+
+/* An executable's name (exe com bat pif scr cmd): never a symbol to keep. */
+static int executable_name(const char *s,size_t n)
+{
+    size_t e=extension_of(s,n);
+    return e<n && in_list(s+e,n-e,program_extensions);
+}
 
 /* ---- scanning ---- */
 static void value(struct st *x,const char *in,size_t n,size_t *at,unsigned kc,const char *key,size_t kl);
+static void program_value(struct st *x,const char *s,size_t n);
 /* Scans in[from,to). Prose (value_mode 0) keeps its words; a value
  * (value_mode 1) keeps only code words, anything else is <text>. */
 static void scan(struct st *x,const char *in,size_t from,size_t to,int value_mode)
@@ -613,11 +919,19 @@ static void scan(struct st *x,const char *in,size_t from,size_t to,int value_mod
         unsigned char ch=(unsigned char)s[0];
         if (ch<32 || ch==127) { putc_(o,ch=='\t' ? ' ' : '?'); if (ch!='\t') c->kind[HR_SCRUB_CONTROL]++; i++; continue; }
         size_t m,kl=0,scheme=0; unsigned o4[4]; int keep=0; unsigned kind=0;
-        if (!value_mode && boundary && (m=tag_at(s,left))) { put(o,s,m); x->record=tag_record(s,m); i+=m; continue; }
+        if (!value_mode && boundary && (m=tag_at(s,left))) {
+            /* Round 3 (P1-1): an unknown tag stays unknown for the rest of the line. */
+            put(o,s,m); x->record=(x->record&REC_UNKNOWN) ? REC_UNKNOWN : tag_record(s,m); i+=m; continue;
+        }
         if (!value_mode && boundary && in[i>0 ? i-1 : 0]!='.' && (m=key_at(s,left,&kl))) {
             put(o,s,m); i+=m;
             value(x,in,to,&i,key_class(s,kl,x->record),s,kl);
             continue;
+        }
+        /* Round 3 (P1-1): the prose of an unknown record is not kept. */
+        if (!value_mode && (x->record&REC_UNKNOWN) && ch!=' ') {
+            m=value_extent(s,left); if (!m) m=1;
+            puts_(o,"<text>"); c->kind[HR_SCRUB_TEXT]++; i+=m; continue;
         }
         if (boundary && (m=url_at(s,left,&scheme))) {
             put(o,s,scheme); puts_(o,"<url>"); c->kind[HR_SCRUB_URL]++; i+=m; continue;
@@ -628,11 +942,14 @@ static void scan(struct st *x,const char *in,size_t from,size_t to,int value_mod
             puts_(o,"<email>"); c->kind[HR_SCRUB_EMAIL]++; i+=m; continue;
         }
         if ((!i || (!local_c(in[i-1]) && in[i-1]!='@')) && (m=handle_at(s,left))) { puts_(o,"@<handle>"); c->kind[HR_SCRUB_HANDLE]++; i+=m; continue; }
-        if (sep(ch) && (m=path_at(x,s,value_mode ? left : prose_path_end(s,left)))) { i+=m; continue; }
-        if (sep(ch) && (!i || !wordc(in[i-1]) || in[i-1]==':') && (m=program_path_at(x,s,value_mode ? left : prose_path_end(s,left)))) { i+=m; continue; }
+        size_t path_end=sep(ch) ? (value_mode ? left : prose_path_end(s,left)) : 0;
+        if (sep(ch) && (!i || (in[i-1] && strchr(" \t=\"'(<[,;",in[i-1]))) && (m=unc_at(x,s,left,value_mode))) { i+=m; continue; }
+        if (sep(ch) && (m=path_at(x,s,path_end))) { i+=m; continue; }
+        if (sep(ch) && (!i || !wordc(in[i-1]) || in[i-1]==':') && (m=program_path_at(x,s,path_end))) { i+=m; continue; }
         if (boundary && (!i || (in[i-1]!=':' && in[i-1]!='-' && in[i-1]!='.' && !hexd(in[i-1]))) && (m=mac_at(s,left))) {
             puts_(o,"<mac>"); c->kind[HR_SCRUB_MAC]++; i+=m; continue;
         }
+        if (boundary && (m=ipx_at(s,left))) { puts_(o,"<ipx>"); c->kind[HR_SCRUB_ADDRESS]++; i+=m; continue; }
         if ((boundary || ch==':') && (!i || (in[i-1]!=':' && in[i-1]!='.' && !hexd(in[i-1]))) && (m=ipv6_at(s,left,&keep))) {
             if (keep) put(o,s,m); else { puts_(o,"<ipv6>"); c->kind[HR_SCRUB_ADDRESS]++; }
             i+=m; continue;
@@ -651,7 +968,19 @@ static void scan(struct st *x,const char *in,size_t from,size_t to,int value_mod
             static const char *const names[HR_ID_KINDS]={"<user>","<computer>","<network>"};
             puts_(o,names[kind]); c->kind[HR_SCRUB_IDENTITY]++; i+=m; continue;
         }
-        if (boundary && (!i || (in[i-1]!='/' && in[i-1]!='\\' && in[i-1]!='.')) && (m=host_at(s,left,x->record!=REC_SYSTEM))) {
+        /* Round 3 (P1-2): an executable or module name (in a path component
+         * too: its folder is filtered by the path rules) needs provenance. */
+        if ((boundary || (i && sep(in[i-1]))) && (m=program_name_at(s,left))) {
+            size_t e=extension_of(s,m);
+            if (known_program(x->id,s,m)) put(o,s,m);
+            else if (ieq(s+e,"com",3) && m-e==3) {           /* also a top-level domain: example.com */
+                int caps=1; for (size_t k=0;k<m;k++) if (lower_c((unsigned char)s[k])) caps=0;
+                if (caps) put_program(x,s,m); else { puts_(o,"<host>"); c->kind[HR_SCRUB_HOST]++; }
+            }
+            else put_program(x,s,m);
+            i+=m; continue;
+        }
+        if (boundary && (!i || (in[i-1]!='/' && in[i-1]!='\\' && in[i-1]!='.')) && (m=host_at(x,s,left))) {
             puts_(o,"<host>"); c->kind[HR_SCRUB_HOST]++; i+=m; continue;
         }
         /* The rest of a word at once: a match starts only at a boundary. */
@@ -670,6 +999,7 @@ static void scan(struct st *x,const char *in,size_t from,size_t to,int value_mod
 static void value(struct st *x,const char *in,size_t n,size_t *at,unsigned kc,const char *key,size_t kl)
 {
     struct out *o=&x->o; struct hr_scrub_counts *c=x->c;
+    (void)key; (void)kl;
     const char *v=in+*at; size_t vl=n-*at;
     int quoted=vl && (v[0]=='"' || v[0]=='\'');
     size_t open=quoted ? 1 : 0, close=0, extent;
@@ -677,6 +1007,7 @@ static void value(struct st *x,const char *in,size_t n,size_t *at,unsigned kc,co
     else {
         /* One token, or (keys of text, a path) the field up to the next key. */
         int wide=kc==K_TEXT || kc==K_USER || kc==K_HOST || kc==K_URL || kc==K_NETWORK || kc==K_INPUT || kc==K_REGISTER || kc==K_COUNT ||
+                 kc==K_PROGRAM ||   /* round 3: "app=My Game" is one name */
                  (vl && (sep(v[0]) || (vl>2 && alpha(v[0]) && v[1]==':' && sep(v[2]))));
         extent=wide ? value_extent(v,vl) : 0;
         if (!wide) while (extent<vl && v[extent]!=' ') extent++;
@@ -684,75 +1015,103 @@ static void value(struct st *x,const char *in,size_t n,size_t *at,unsigned kc,co
     }
     const char *body=v+open; size_t bl=(quoted ? close : extent)-open;
     if (bl>vl) bl=0;
-    static const char *const placeholder[]={"","<text>","<user>","<host>","<url>","<network>","<mac>","<input>","<text>","","","<text>"};
-    static const unsigned counter[]={HR_SCRUB_TEXT,HR_SCRUB_TEXT,HR_SCRUB_IDENTITY,HR_SCRUB_HOST,HR_SCRUB_URL,HR_SCRUB_IDENTITY,
-        HR_SCRUB_MAC,HR_SCRUB_INPUT,HR_SCRUB_TEXT,HR_SCRUB_TEXT,HR_SCRUB_TEXT,HR_SCRUB_TEXT};
+    const char *placeholder="<text>"; unsigned counter=HR_SCRUB_TEXT;
+    switch (kc) {
+    case K_USER: placeholder="<user>"; counter=HR_SCRUB_IDENTITY; break;
+    case K_NETWORK: placeholder="<network>"; counter=HR_SCRUB_IDENTITY; break;
+    case K_HOST: placeholder="<host>"; counter=HR_SCRUB_HOST; break;
+    case K_URL: placeholder="<url>"; counter=HR_SCRUB_URL; break;
+    case K_MAC: case K_LINK: placeholder="<mac>"; counter=HR_SCRUB_MAC; break;
+    case K_INPUT: placeholder="<input>"; counter=HR_SCRUB_INPUT; break;
+    default: break;
+    }
     int keep_raw=0, replace=0;
     switch (kc) {
-    case K_INPUT: replace=bl>0; break;                       /* a key, a scan code: always */
-    case K_TEXT: replace=!absent(body,bl); break;            /* typed text, titles, passwords: always */
-    case K_USER: case K_NETWORK: replace=!absent(body,bl) && !(!quoted && numeric(body,bl,0)); break;
-    case K_HOST: case K_URL: case K_MAC: replace=!absent(body,bl); break;
+    /* Round 3 (P1-3): personal fields have no exception, "0" and numbers included. */
+    case K_INPUT: case K_TEXT: case K_USER: case K_NETWORK: case K_HOST: case K_URL: case K_MAC: replace=bl>0; break;
+    /* A network record's src=/dst=: a link address when it has one's shape
+     * (12 hex digits as "[dos-ipx]" prints a node, a MAC, an IPX address);
+     * anything else is filtered as a file value. */
+    case K_LINK: {
+        size_t h=0; while (h<bl && hexd(body[h])) h++;
+        replace=(h==12 && bl==12) || mac_at(body,bl)==bl || ipx_at(body,bl)==bl;
+        if (!replace) kc=K_FILE;
+        break;
+    }
     case K_REGISTER: replace=!absent(body,bl) && !(!quoted && (x->record&REC_SYSTEM) && numeric(body,bl,1)); break;
     case K_COUNT: replace=!absent(body,bl) && !(!quoted && numeric(body,bl,1)); break;
     case K_HWID: keep_raw=(x->record&REC_DEVICE) && printable(v,extent); break;
-    case K_SYMBOL: keep_raw=symbol_token(body,bl) && !quoted && !has_identity(x->id,body,bl); break;
+    case K_SYMBOL: keep_raw=symbol_token(body,bl) && !quoted && !has_identity(x->id,body,bl) && !executable_name(body,bl); break;
     case K_VERSION: keep_raw=version_like(body,bl); break;
     default: break;
     }
-    (void)key; (void)kl;
     if (replace) {
         if (quoted) putc_(o,v[0]);
-        puts_(o,placeholder[kc]); c->kind[counter[kc]]++;
+        puts_(o,placeholder); c->kind[counter]++;
         if (quoted && close<vl) putc_(o,v[0]);
         *at+=extent; return;
     }
     if (keep_raw) { put(o,v,extent); *at+=extent; return; }
-    /* Allow-list: a code token stays (known names replaced inside it), a
-     * path or an address is filtered field-wide, anything else is <text>
-     * keeping a file extension. */
     if (quoted) putc_(o,v[0]);
-    int addressy=0; unsigned kind=0;
-    for (size_t k=0;k<bl;k++) if (sep(body[k]) || body[k]=='@' || body[k]==':' || body[k]=='.') addressy=1;
-    if (!bl) {}
-    else if (identity_at(x->id,body,bl,&kind)==bl) {     /* the whole value is a known name */
-        static const char *const names[HR_ID_KINDS]={"<user>","<computer>","<network>"};
-        puts_(o,names[kind]); c->kind[HR_SCRUB_IDENTITY]++;
-    }
-    else if (addressy || code_token(body,bl)) scan(x,in,(size_t)(body-in),(size_t)(body-in)+bl,1);
+    if (kc==K_PROGRAM && bl) program_value(x,body,bl);
     else {
-        puts_(o,"<text>"); c->kind[HR_SCRUB_TEXT]++;
-        size_t dot=bl; while (dot && body[dot-1]!='.' && body[dot-1]!=' ') dot--;
-        if (dot && body[dot-1]=='.') put_extension(o,body,bl);
+        /* Allow-list: a code token stays (known names replaced inside it), a
+         * path or an address is filtered field-wide, anything else is <text>
+         * keeping a file extension. */
+        int addressy=0; unsigned kind=0;
+        for (size_t k=0;k<bl;k++) if (sep(body[k]) || body[k]=='@' || body[k]==':' || body[k]=='.') addressy=1;
+        if (!bl) {}
+        else if (identity_at(x->id,body,bl,&kind)==bl) {     /* the whole value is a known name */
+            static const char *const names[HR_ID_KINDS]={"<user>","<computer>","<network>"};
+            puts_(o,names[kind]); c->kind[HR_SCRUB_IDENTITY]++;
+        }
+        else if (addressy || code_token(body,bl)) {
+            int saved=x->file_value; x->file_value=kc==K_FILE;
+            scan(x,in,(size_t)(body-in),(size_t)(body-in)+bl,1);
+            x->file_value=saved;
+        }
+        else {
+            puts_(o,"<text>"); c->kind[HR_SCRUB_TEXT]++;
+            size_t dot=bl; while (dot && body[dot-1]!='.' && body[dot-1]!=' ') dot--;
+            if (dot && body[dot-1]=='.') put_extension(o,body,bl);
+        }
     }
     if (quoted && close<vl) putc_(o,v[0]);
     *at+=extent;
+}
+/* Round 3 (P1-2): the value of a process key (exe=, module=, task=, ...):
+ * "name", "name+offset", "name#id", "name:detail" or a path. A number stays,
+ * a path follows the path rules, a bare name needs provenance. */
+static void program_value(struct st *x,const char *s,size_t n)
+{
+    if (sep(s[0]) || (n>2 && alpha(s[0]) && s[1]==':' && sep(s[2]))) {
+        int saved=x->file_value; x->file_value=1;
+        scan(x,s,0,n,1);
+        x->file_value=saved; return;
+    }
+    size_t m=program_token(s,n);
+    if (!m) { scan(x,s,0,n,1); return; }
+    if (numeric(s,m,0) || absent(s,m)) put(&x->o,s,m);   /* a pid, "-" or "none": no name */
+    else if (known_program(x->id,s,m)) put(&x->o,s,m);
+    else put_program(x,s,m);
+    if (m<n) scan(x,s,m,n,1);
 }
 
 /* ---- known line formats ---- */
 static int starts(const char *s,size_t n,const char *prefix) { size_t k=strlen(prefix); return n>=k && !memcmp(s,prefix,k); }
 /* A program name from a crash report (fault-reporting: win32_crash.c
  * "Executable: %.63s", fault_text.h "Program: %.63s (PID ...)"): the name
- * of a program the user ran, possibly from a user folder. Replaced, the
- * extension kept; the boot log's start record (exe=<full path>, filtered by
- * folder) and the PID identify the program. */
+ * of a program the user ran, possibly from a user folder. Round 3 (P1-2):
+ * kept only with provenance (known_program), else <program>.ext; a path
+ * follows the path rules. */
 static void program_name(struct st *x,const char *s,size_t n)
 {
     while (n && s[n-1]==' ') n--;
-    if (absent(s,n)) { put(&x->o,s,n); return; }
+    if (!n) return;
     size_t base=n; while (base && !sep(s[base-1])) base--;
-    /* The shape of a code identifier ("hl.exe", "quake3.exe", "WA.EXE"),
-     * no known name inside: the same rule as a name= value of a record. */
-    if (!base && code_token(s,n) && !memchr(s,' ',n) && !memchr(s,',',n) && !has_identity(x->id,s,n)) { put(&x->o,s,n); return; }
-    puts_(&x->o,"<program>"); put_extension(&x->o,s+base,n-base); x->c->kind[HR_SCRUB_PROGRAM]++;
-}
-/* Modules of the system (DLL, driver) keep their name; a program module is a program name. */
-static void module_name(struct st *x,const char *s,size_t n)
-{
-    static const char *const system[]={"dll","drv","sys","vxd","ocx","cpl","acm","ax","tlb","386","nls",0};
-    size_t dot=n; while (dot && s[dot-1]!='.') dot--;
-    if (dot && dot<n && in_list(s+dot,n-dot,system) && symbol_token(s,n) && !has_identity(x->id,s,n)) { put(&x->o,s,n); return; }
-    program_name(x,s,n);
+    if (base) { int saved=x->file_value; x->file_value=1; scan(x,s,0,n,1); x->file_value=saved; return; }
+    if (known_program(x->id,s,n)) { put(&x->o,s,n); return; }
+    put_program(x,s,n);
 }
 static int crash_line(struct st *x,const char *in,size_t n)
 {
@@ -765,17 +1124,33 @@ static int crash_line(struct st *x,const char *in,size_t n)
     if (starts(in,n,"Module: ")) {
         size_t end=8; while (end+3<=n && memcmp(in+end," + ",3)) end++;
         if (end+3>n) end=n;
-        puts_(&x->o,"Module: "); module_name(x,in+8,end-8); scan(x,in,end,n,0); return 1;
+        puts_(&x->o,"Module: "); program_name(x,in+8,end-8); scan(x,in,end,n,0); return 1;
     }
     return 0;
 }
-/* Area self-test reports (docs/design/area-selftest.md grammar): the check
- * and row identifiers are the model's own, kept as they are. */
+/* Self-test reports, the area self-test's (docs/design/area-selftest.md:
+ * CHECK, ROW, SHOT, RUNNING) and the T-boot self-test's SELFTEST.LOG
+ * (docs/design/self-test.md section 4: PASS|FAIL|SKIP|STALLED <id> and the
+ * "<id> key=..." detail lines): the check and row identifiers are the
+ * models' own, kept as they are, and the rest is a self-test record (its
+ * dotted ids are not host names, P1-4). */
+static size_t dotted_id(const char *in,size_t n)
+{
+    size_t i=0, dots=0;
+    if (!n || !lower_c((unsigned char)in[0])) return 0;
+    while (i<n && (lower_c((unsigned char)in[i]) || digit(in[i]) || in[i]=='_' || in[i]=='.')) { dots+=in[i]=='.'; i++; }
+    return dots && in[i-1]!='.' && i<n && in[i]==' ' ? i : 0;
+}
 static size_t selftest_line(struct st *x,const char *in,size_t n)
 {
     unsigned words=0;
     if (starts(in,n,"CHECK ") || starts(in,n,"ROW ")) words=3;
-    else if (starts(in,n,"SHOT ") || starts(in,n,"RUNNING ")) words=2;
+    else if (starts(in,n,"SHOT ") || starts(in,n,"RUNNING ") || starts(in,n,"PASS ") || starts(in,n,"FAIL ") ||
+             starts(in,n,"SKIP ") || starts(in,n,"STALLED ")) words=2;
+    else {
+        size_t k=0, d=dotted_id(in,n);
+        if (d && key_at(in+d+1,n-d-1,&k)) { put(&x->o,in,d); x->record=REC_SYSTEM|REC_SELFTEST; return d; }
+    }
     if (!words) return 0;
     size_t i=0;
     for (unsigned w=0;w<words && i<n;w++) {
@@ -785,7 +1160,7 @@ static size_t selftest_line(struct st *x,const char *in,size_t n)
         while (i<n && in[i]==' ') i++;
     }
     for (size_t k=0;k<i;k++) if ((unsigned char)in[k]<32) return 0;
-    put(&x->o,in,i); return i;
+    put(&x->o,in,i); x->record=REC_SYSTEM|REC_SELFTEST; return i;
 }
 /* "[areatest] begin|end|phase|pid|heartbeat <check id>" (apps/areatest
  * mark(), games.inc): the model's own lower-case dotted identifier, kept
@@ -798,7 +1173,7 @@ static size_t areatest_id(struct st *x,const char *in,size_t n)
         if (!starts(in,n,verbs[v])) continue;
         size_t e=k; while (e<n && (lower_c((unsigned char)in[e]) || digit(in[e]) || in[e]=='.' || in[e]=='_' || in[e]=='-')) e++;
         if (e==k || (e<n && in[e]!=' ')) return 0;
-        put(&x->o,in,e); x->record=REC_SYSTEM; return e;
+        put(&x->o,in,e); x->record=REC_SYSTEM|REC_SELFTEST; return e;
     }
     return 0;
 }
@@ -891,11 +1266,12 @@ static int manifest_line(struct st *x,const char *in,size_t n)
  * "[user N]" line (sys_debug_write, core/syscall.c) that is not one of our
  * own records ("[console] [desktop] ...", "[user 97] [areatest] ...",
  * "[console] sectest ...") is what a program printed, possibly what the
- * user typed. */
+ * user typed. Round 3 (P1-1): only a tag of component_tags makes it one of
+ * our records; "[console] [chat] ..." is program output. */
 static int structured_console(const char *s,size_t n)
 {
     static const char *const tools[]={"sectest ","ciuki-update ",0};
-    if (tag_at(s,n)) return 1;
+    if (known_tag(s,n)) return 1;
     for (unsigned i=0;tools[i];i++) if (starts(s,n,tools[i])) return 1;
     return 0;
 }
@@ -912,7 +1288,7 @@ int hr_scrub_line(const struct hr_identity *id,const char *in,size_t n,char *out
 {
     struct hr_scrub_counts ignored; if (!c) { memset(&ignored,0,sizeof(ignored)); c=&ignored; }
     if (!written || (!outp && cap) || (n && !in)) return -EINVAL;
-    struct st x={id,{outp,0,cap,0},c,0};
+    struct st x={id,{outp,0,cap,0},c,0,0};
     size_t i=0;
     while (n-i>=11 && !memcmp(in+i,"[blackbox] ",11)) { put(&x.o,in+i,11); i+=11; }
     size_t wrapper=n-i>=10 && !memcmp(in+i,"[console] ",10) ? 10 : user_wrapper(in+i,n-i);

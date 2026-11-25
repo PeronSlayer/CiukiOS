@@ -306,6 +306,13 @@ struct render3d_service {
      * resource): the backend's reserve leaves them to the 2D owner and
      * claims only the rest of the heap. 0 otherwise. */
     uint32_t keep_rows;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): during a
+     * DRM OPEN only, true when it came through the present lease
+     * (drm_dispatch_lease), its record has the flags member, and the
+     * client is the leased mode's size and pixel format: the family's
+     * open may lay the client out for its module's page flip
+     * (CIUKI_DRM_INFO_PAGE_FLIP). false otherwise. */
+    bool flip_lease;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.

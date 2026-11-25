@@ -53,5 +53,33 @@
       "sha256": "1a28b21e32518dfe0c16b108aa3d9a5df1625952607d12ac1c4b3fd2ff5d9d1f"
     }
   },
-  "archive_sha256": "38afd5e86230b9f884d2e7cf59522fa09de29f5d3fb1d4787f0a3a279b4866a6"
+  "archive_sha256": "38afd5e86230b9f884d2e7cf59522fa09de29f5d3fb1d4787f0a3a279b4866a6",
+  "historical_adaptation": {
+    "version": "Linux v2.6.20-rc7, r8169 2.2LK",
+    "path": "drivers/net/r8169.c",
+    "git_blob_sha1": "577babd4c9386559001b725e030f9b56b878a894",
+    "url": "https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/tags/v2.6.20-rc7/drivers/net/r8169.c",
+    "coverage": "MAC 01 no-vendor-batch/PCIMulRW-without-PLL and TBI reset/negotiation/link behavior, adapted in net_r8169.c",
+    "availability": "Original source and license fetched through the GitHub blob/contents API, verified by Git blob SHA-1 and SHA-256; preserved locally in a separate historical subset archive. The v6.12 source/archive is unchanged.",
+    "archive": "linux-r8169-v2.6.20-rc7-source.tar.xz",
+    "archive_kind": "Reproducible historical source subset; original file bytes unchanged; not the full Linux release.",
+    "archive_sha256": "c627e82aa3e142e9b9d44b57f02befacd0fd227aeb1082f74cac580e58d262da",
+    "files": {
+      "historical/COPYING": {
+        "path": "COPYING",
+        "git_blob_sha1": "ca442d313d86dc67e0a2e5d584b465bd382cbf5c",
+        "sha256": "af8067302947c01fd9eee72befa54c7e3ef8a48fecde7fd71277f2290b2bf0f7"
+      },
+      "historical/r8169-v2.6.20-rc7.c": {
+        "path": "drivers/net/r8169.c",
+        "git_blob_sha1": "577babd4c9386559001b725e030f9b56b878a894",
+        "sha256": "61b0553b4f89d5b1ef2a1cfe36a1231dc2017e3d2efddb87feaecb156517788c"
+      }
+    },
+    "license": "GPL-2.0-only; see historical/COPYING and MODULE_LICENSE(\"GPL\") in the original source.",
+    "retrieval_urls": [
+      "https://api.github.com/repos/torvalds/linux/git/blobs/577babd4c9386559001b725e030f9b56b878a894",
+      "https://github.com/torvalds/linux/blob/v2.6.20-rc7/COPYING"
+    ]
+  }
 }

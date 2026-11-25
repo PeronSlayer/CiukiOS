@@ -1,0 +1,15 @@
+{
+  "version": "Linux v6.12",
+  "source": "https://github.com/torvalds/linux/tree/v6.12",
+  "retrieval": "GitHub contents API at v6.12; complete unchanged units in a deterministic selected-source archive",
+  "files": {
+    "upstream/LICENSES/preferred/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+    "upstream/arch/x86/pci/irq.c": "5c6f0f1a8ddf525d866feef8059e455614aa4e5ce7d9db4ecf73016253b75a51",
+    "upstream/include/linux/pci_ids.h": "eea958f8ad7bc107fd5547455d4ff50ae00eeecd5d964f85b6ef8468e3ab6901",
+    "upstream/include/sound/ac97/regs.h": "d5822ac65587a6fb6ae01c7a952bb54911449d3fdb0c0468fa689ebe64e33825",
+    "upstream/include/sound/ac97_codec.h": "1e628b003004842b3e53d4820d2c651dca118735bb9d11f799531746bb8fa4e1",
+    "upstream/sound/pci/intel8x0.c": "7373fdc05f6985f8d71036eebfd724289fc20924e19237acaf80f714019ab2b7",
+    "upstream/sound/pci/via82xx.c": "15c4e45fe4488ce4dc9eb2677147eb6be3f350e646cb8929daf4d95ecff2043d",
+    "linux-v6.12-audioroute-sources.tar.xz": "9f80476d4cd9a0eb80f8b712068041dd8a4eb222e85681cd2fc78cf6aa45c6c0"
+  }
+}

@@ -1209,8 +1209,8 @@ unsigned long ldrm_copy_from_user(void *to, const void __user *from, unsigned lo
     if (!n) return 0;
     void *k = in_window(a, n);
     if (k) { memcpy(to, k, n); return 0; }
-    if (!ldrm.user || !ldrm.user->read || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->read(ldrm.user->ctx, to, (uint32_t)a, (uint32_t)n)) {
+    if (!ldrm.user || !ldrm.user->read || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->read(ldrm.user->ctx, to, (linuxdrm_u64)a, (uint32_t)n)) {
         memset(to, 0, n);
         return n;
     }
@@ -1228,8 +1228,8 @@ unsigned long ldrm_copy_to_user(void __user *to, const void *from, unsigned long
         if (end > ldrm.reply_bytes) ldrm.reply_bytes = end;
         return 0;
     }
-    if (!ldrm.user || !ldrm.user->write || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->write(ldrm.user->ctx, (uint32_t)a, from, (uint32_t)n)) return n;
+    if (!ldrm.user || !ldrm.user->write || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->write(ldrm.user->ctx, (linuxdrm_u64)a, from, (uint32_t)n)) return n;
     return 0;
 }
 

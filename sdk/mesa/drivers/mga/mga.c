@@ -90,11 +90,35 @@ static int mga_command(void *ctx,unsigned command,void *data,size_t size) {
         c->occupied|=1u<<slot;r->request_list[0]=(int)slot;r->request_sizes[0]=CM_MGA_BUFFER_BYTES;r->granted_count=1;return 0;
     }
     if(command==DRM_MGA_GETPARAM && size==sizeof(drm_mga_getparam_t)) {
+        /* fx-legacydrm: the kernel runs the original mga_getparam (IRQ_NR is
+         * the line of the owner's installed interrupt, 0 without one). The
+         * copied protocol is pointer-free: {param, value} as two 32-bit
+         * words, the value coming back in the reply. */
         drm_mga_getparam_t *p=data;if(!p->value) return -EINVAL;
-        if(p->param==MGA_PARAM_IRQ_NR) *(int *)p->value=0;
-        else if(p->param==MGA_PARAM_CARD_TYPE) *(int *)p->value=c->display.chipset;
-        else return -EINVAL;
-        return 0;
+        /* fx-legacydrm round 3: a capability context (cm_display.read_only,
+         * device.c cm_device_probe) has no DRM client, so the kernel refuses
+         * it (EACCES), and mgaInitDriver (mga_xmesa.c 210-225) fails the
+         * screen on any GETPARAM error. It renders and waits for nothing:
+         * answer as a module without an interrupt (IRQ_NR 0) and the
+         * chipset, as this file did before the routing; likewise when the
+         * kernel predates the routing (EOPNOTSUPP). */
+        if(c->display.read_only) {
+            if(p->param==MGA_PARAM_IRQ_NR) { *(int *)p->value=0;return 0; }
+            if(p->param==MGA_PARAM_CARD_TYPE) { *(int *)p->value=(int)c->display.chipset;return 0; }
+            return -EINVAL;
+        }
+        const size_t bytes=sizeof(struct cm_mga_wire)+8+sizeof(c->area->driver);
+        unsigned char *wire=malloc(bytes);if(!wire) return -ENOMEM;
+        struct cm_mga_wire header={8,sizeof(c->area->driver),0,0};
+        uint32_t words[2]={(uint32_t)p->param,0};
+        memcpy(wire,&header,sizeof(header));memcpy(wire+sizeof(header),words,sizeof(words));
+        memcpy(wire+sizeof(header)+sizeof(words),&c->area->driver,sizeof(c->area->driver));
+        int e=c->display.ioctl(c->display.opaque,command,wire,bytes);
+        if(!e) { memcpy(words,wire+sizeof(header),sizeof(words));*(int *)p->value=(int)words[1]; }
+        free(wire);
+        if(e==-EOPNOTSUPP && p->param==MGA_PARAM_IRQ_NR) { *(int *)p->value=0;return 0; }
+        if(e==-EOPNOTSUPP && p->param==MGA_PARAM_CARD_TYPE) { *(int *)p->value=(int)c->display.chipset;return 0; }
+        return e;
     }
     if(c->cost.error) return c->cost.error;
     unsigned payload=0,index=0,discard=0;

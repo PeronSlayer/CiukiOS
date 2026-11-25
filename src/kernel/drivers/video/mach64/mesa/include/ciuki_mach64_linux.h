@@ -177,6 +177,10 @@ struct drm_device {
     unsigned long agp_buffer_token;
     int irq;
     struct ciuki_mach64_port *port;
+    /* fx-legacydrm: the shared DRI1 interrupt and vblank core of the device
+     * instance (src/kernel/drivers/video/drm/dri1_irq.h); NULL for clients. */
+    struct dri1_device *vbl;
+    int irq_enabled;
 };
 struct drm_ioctl_desc { unsigned int cmd; int (*func)(struct drm_device *, void *, struct drm_file *); int flags; };
 #define DRM_AUTH 1
@@ -202,9 +206,15 @@ drm_local_map_t *ciuki_mach64_findmap(struct drm_device *, unsigned long);
 #define DRM_LOCK() ((void)0)
 #define DRM_UNLOCK() ((void)0)
 
-/* ---- interrupts and vblank (never installed by the port) ------------------- */
+/* ---- interrupts and vblank ---------------------------------------------------
+ * fx-legacydrm: mach64_irq.c runs on the shared DRI1 core through the port's
+ * device instance (mach64_mesa_irq_*); a client instance never installs one:
+ * its dev->irq is the device's line only while the original mach64_getparam
+ * reads it, so mach64_do_cleanup_dma's "if (dev->irq) drm_irq_uninstall"
+ * never applies to a client. */
+#include "../../../drm/dri1_irq.h"
 #define DRM_IRQ_ARGS int irq, void *arg
-#define drm_handle_vblank(dev, crtc) ((void)(dev), (void)(crtc))
+#define drm_handle_vblank(dev, crtc) ((dev)->vbl ? (void)dri1_handle_vblank((dev)->vbl, (unsigned)(crtc)) : (void)0)
 #define drm_irq_uninstall(dev) ((void)((dev)->irq = 0))
 
 #endif

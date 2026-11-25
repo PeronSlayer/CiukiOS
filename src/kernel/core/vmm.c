@@ -102,8 +102,8 @@ void vmm_tlb_state(struct vmm_tlb *out) { *out = tlb; }
 /* fx-tlb: a 4 MiB direct-map page for the physical block at `b` only when
  * one PDE can carry exactly what the 4 KiB entries would: every byte is
  * E820 RAM and no other descriptor touches it (the 4 KiB map covers RAM
- * only); no framebuffer alias; not the first 4 MiB (fixed MTRRs and the
- * uncached A0000-FFFFF window; Linux arch/x86/mm/init.c split_mem_range);
+ * only); no framebuffer alias; not the first 16 MiB (mutable DMA cache
+ * types, fixed MTRRs and the uncached A0000-FFFFF window);
  * one MTRR type (SDM Vol. 3A 12.11.9, Pentium III erratum E106); wholly
  * inside or wholly outside the read-only image (CR0.WP keeps W^X).
  * *flags gets PTE_W, or 0 for a read-only block. */
@@ -111,7 +111,9 @@ static bool direct_large(uint32_t b, uint64_t fb_start, uint64_t fb_end, uint32_
 {
     uint64_t e = (uint64_t)b + LARGE_PAGE, at = b;
     uint32_t ro = V2P(KERNEL_RO_START), ro_end = V2P(KERNEL_RO_END);
-    if (!g_cpu_pse || b < LARGE_PAGE || e > DIRECT_LIMIT || (fb_end > fb_start && fb_start < e && fb_end > b))
+    /* DMA RAM needs mutable 4-KiB cache types (440MX erratum workaround).
+     * Never split a shared kernel PDE after address spaces have cloned it. */
+    if (!g_cpu_pse || b < 0x1000000u || e > DIRECT_LIMIT || (fb_end > fb_start && fb_start < e && fb_end > b))
         return false;
     *flags = PTE_W;
     if (KERNEL_RO_START < KERNEL_RO_END && b < ro_end && e > ro) {
@@ -152,6 +154,53 @@ bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags)
         }
     }
     return true;
+}
+
+int vmm_dma_uncached(uint32_t physical, unsigned pages, bool uncached)
+{
+    if (!pages || pages > 32 || physical < 0x100000u || (physical & 4095) ||
+        physical >= 0x1000000u || pages > (0x1000000u - physical) / PAGE_SIZE) return -EINVAL;
+    uint32_t a,b,c,d;
+    cpuid(1,&a,&b,&c,&d);
+    if (d & (1u<<16)) {
+        if (!(d & (1u<<5))) return -EINVAL;
+        uint64_t pat=rdmsr(0x277);
+        if ((pat & 255)!=6 || ((pat>>24)&255)!=0) return -EINVAL;
+    }
+    uint32_t end = physical + pages * PAGE_SIZE;
+    /* Validate every target and every kernel alias before the first mutation.
+     * DMA ownership excludes user mappings; callers hold their device lock. */
+    for (uint32_t p = physical; p < end; p += PAGE_SIZE) {
+        uint32_t *pte = kpte_ptr(KERNEL_VBASE + p);
+        if (!pte || (*pte & (~4095u | PTE_P | PTE_W | PTE_U | 0x80u)) != (p | PTE_P | PTE_W)) return -EINVAL;
+    }
+    for (unsigned i = 768; i < 1023; i++) if (kpd[i] & PTE_P) {
+        if (kpd[i] & PTE_PS) {
+            uint32_t p = kpd[i] & ~(LARGE_PAGE - 1);
+            if (p < end && (uint64_t)p + LARGE_PAGE > physical) return -EINVAL;
+            continue;
+        }
+        uint32_t *pt = table_va(kpd[i] & ~4095u);
+        for (unsigned j = 0; j < 1024; j++) {
+            uint32_t p = pt[j] & ~4095u, va = (i << 22) | (j << 12);
+            if ((pt[j] & PTE_P) && p >= physical && p < end && va != KERNEL_VBASE + p) return -EINVAL;
+        }
+        kpreempt_point();
+    }
+    /* UP kernel: caller's private DMA allocation cannot acquire another
+     * alias while this finite cache/TLB transition excludes interrupts. */
+    uint32_t irq = irq_save(), cr0 = read_cr0();
+    write_cr0((cr0 | CR0_CD) & ~CR0_NW);
+    wbinvd();
+    for (uint32_t p = physical; p < end; p += PAGE_SIZE) {
+        uint32_t *pte = kpte_ptr(KERNEL_VBASE + p);
+        *pte = (*pte & ~(PTE_PCD | PTE_PWT)) | (uncached ? PTE_PCD | PTE_PWT : 0);
+        invlpg(KERNEL_VBASE + p);
+    }
+    wbinvd();
+    write_cr0(cr0);
+    irq_restore(irq);
+    return 0;
 }
 
 void vmm_init(void)

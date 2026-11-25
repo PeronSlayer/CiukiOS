@@ -111,6 +111,53 @@ static void queue_races(void)
     CHECK(!file_close(&client,sender) && !file_close(&client,receiver));drain();
     puts("PASS Amendment 1.2 queued receive signal/deadline/process-stop/termination: no dequeue, pinned outputs drain safely");
 }
+struct nonblocking_timeout_job {
+    int fd, result;
+    unsigned flags;
+    bool send;
+    char value;
+    struct ciuki_sockaddr_in address;
+};
+static void *nonblocking_timeout_worker(void *arg)
+{
+    struct nonblocking_timeout_job *j=arg;
+    j->result=net_socket_io(&client,j->fd,&j->value,1,j->flags,
+                           j->send?&j->address:NULL,j->send,NULL);
+    return NULL;
+}
+static void nonblocking_timeouts(void)
+{
+    /* Force the worker past SO_*TIMEO before it attempts ready I/O.
+     * O_NONBLOCK and MSG_DONTWAIT must both ignore these blocking limits. */
+    for(unsigned send=0;send<2;send++)for(unsigned explicit=0;explicit<2;explicit++) {
+        int sender=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);
+        int receiver=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);
+        CHECK(sender>=0 && receiver>=0);
+        struct ciuki_sockaddr_in a=address(31021);
+        CHECK(!net_socket_bind(&client,receiver,&a,NULL));
+        if(!send)CHECK(net_socket_io(&client,sender,"q",1,0,&a,true,NULL)==1);
+        int fd=send?sender:receiver;
+        if(!explicit)*net_socket_flags(fds[fd].object)|=O_NONBLOCK;
+        struct ciuki_socket_timeval timeout={.microseconds=1000};unsigned length=sizeof(timeout);
+        CHECK(!net_socket_option(&client,fd,1,SOL_SOCKET,send?SO_SNDTIMEO:SO_RCVTIMEO,&timeout,&length,NULL));
+        if(!send) {
+            struct ciuki_pollfd pollfd={receiver,POLLIN,0};
+            CHECK(net_poll(&client,&pollfd,1,1000,NULL)==1);
+        }
+        struct nonblocking_timeout_job job={.fd=fd,.flags=explicit?MSG_DONTWAIT:0,
+                                            .send=send,.value=send?'q':0,.address=a};
+        arm(1);pthread_t worker;CHECK(!pthread_create(&worker,NULL,nonblocking_timeout_worker,&job));
+        await_pause();cu_sleep(20);resume();CHECK(!pthread_join(worker,NULL));
+        CHECK(job.result==1 && job.value=='q');
+        if(send) {
+            struct ciuki_pollfd pollfd={receiver,POLLIN,0};char value=0;
+            CHECK(net_poll(&client,&pollfd,1,1000,NULL)==1);
+            CHECK(net_socket_io(&client,receiver,&value,1,MSG_DONTWAIT,NULL,false,NULL)==1 && value=='q');
+        }
+        CHECK(!file_close(&client,sender) && !file_close(&client,receiver));drain();
+    }
+    puts("PASS nonblocking socket timeouts: delayed ready send/receive ignores SO_SNDTIMEO/SO_RCVTIMEO for O_NONBLOCK and MSG_DONTWAIT");
+}
 static void connect_error_race(void)
 {
     int fd=net_socket_create(&client,AF_INET,SOCK_STREAM,0);CHECK(fd>=0);

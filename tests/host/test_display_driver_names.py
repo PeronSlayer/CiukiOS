@@ -110,6 +110,17 @@ EXACT={
         'const char *via=p.provider==CIUKI_POWER_PROVIDER_ACPI ? " (ACPI)" : p.provider==CIUKI_POWER_PROVIDER_APM ? " (APM 1.2)" : "";',
         'p.ownership==CIUKI_POWER_QUARANTINED ? _("Uncertain; claims retained") : _("Pending"),via,p.error);',   # fx-l10n: marked for translation
     },
+    'apps/hwreport/bundle.c': {
+        # Collect logs for CiukiOS: the display drivers' own record tags that
+        # select the display driver-state digest (log identity, not policy)
+        '"[savage-ddx]","[mach64]","[s3virge]","[tdfx]",',
+    },
+    'apps/hwreport/scrub.c': {
+        # Privacy filter: the display drivers' own record tags and 3D probe
+        # task names in its one table of CiukiOS components (log identity)
+        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},',
+        '"savage-3d-probe","unichrome-3d-probe",',
+    },
     'apps/control/setting_search.h': {
         # Font-search translation: Italian "and so on", not the VIA chipset.
         '{CP_FONTS, "Hide Variations (Bold, Italic, etc.) | Nascondi varianti (Grassetto, Corsivo e così via)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */',

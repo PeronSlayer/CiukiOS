@@ -47,4 +47,8 @@ void hr_collect_free(struct hr_collect *);
 /* Host tests reuse the source adapter over a folder (no log service). */
 void hr_collect_io(struct hr_bundle_io *);
 int hr_collect_identity(struct hr_identity *);
+/* Round 3 (P1-2): the names of the program and module files under the
+ * program and system roots and in this profile's installed-programs ledger
+ * (hr_collect_identity calls it). */
+void hr_collect_programs(struct hr_identity *);
 #endif

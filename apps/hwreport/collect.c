@@ -129,6 +129,55 @@ static void folder_names(struct hr_identity *id,const char *path)
     while ((e=readdir(d))) if (e->d_name[0]!='.') (void)hr_identity_add(id,HR_ID_USER,e->d_name);
     closedir(d);
 }
+/* ---- the programs with provenance (round 3, review-testerlogs-2 P1-2) ----
+ * A program or module name stays in the archive only when its file lies
+ * under the program or system roots (native-layout-contract.md machine
+ * folders, both spellings) or the installed-programs ledger lists it (the
+ * Add/Remove Programs ownership records of this profile). The walk is
+ * bounded: depth 3, PROGRAM_WALK entries in all; what it does not reach is
+ * replaced, never kept. It never enters a profile root or a per-user folder
+ * (hr_program_folder_skip: /Windows/Profiles, /Windows/Desktop, ...). */
+#define PROGRAM_WALK 6144u
+static const char *const program_roots[]={"/Programs","/Program Files","/Games","/Windows","/System","/CiukiOS/Programs",
+    "/CiukiOS/System","/CiukiOS/Program Files",0};
+static void program_walk(struct hr_identity *id,const char *folder,unsigned depth,unsigned *budget)
+{
+    DIR *d=opendir(folder); if (!d) return;
+    struct dirent *e;
+    while (*budget && (e=readdir(d))) {
+        if (e->d_name[0]=='.') continue;
+        (*budget)--;
+        char path[320]; struct stat st;
+        if (snprintf(path,sizeof(path),"%s/%s",folder,e->d_name)>=(int)sizeof(path) || stat(path,&st)) continue;
+        if (S_ISDIR(st.st_mode)) { if (depth && !hr_program_folder_skip(e->d_name)) program_walk(id,path,depth-1,budget); }
+        else if (S_ISREG(st.st_mode)) (void)hr_identity_program(id,e->d_name);
+    }
+    closedir(d);
+}
+static void program_ledger(struct hr_identity *id,const char *profile)
+{
+    char folder[256];
+    if (!profile || snprintf(folder,sizeof(folder),"%s/AppData/Installations",profile)>=(int)sizeof(folder)) return;
+    DIR *d=opendir(folder); if (!d) return;
+    struct dirent *e; unsigned records=0;
+    void *buf=malloc(600u+1024u*272u);
+    while (buf && records<64 && (e=readdir(d))) {
+        size_t k=strlen(e->d_name);
+        if (k<5 || strcmp(e->d_name+k-4,".own")) continue;
+        char path[320]; if (snprintf(path,sizeof(path),"%s/%s",folder,e->d_name)>=(int)sizeof(path)) continue;
+        FILE *f=fopen(path,"rb"); if (!f) continue;
+        size_t n=fread(buf,1,600u+1024u*272u,f); fclose(f);
+        (void)hr_identity_programs_own(id,buf,n); records++;
+    }
+    free(buf); closedir(d);
+}
+void hr_collect_programs(struct hr_identity *id)
+{
+    unsigned budget=PROGRAM_WALK;
+    for (unsigned i=0;program_roots[i];i++) program_walk(id,program_roots[i],3,&budget);
+    if (!budget) id->program_overflow++;
+    program_ledger(id,getenv("USERPROFILE"));
+}
 int hr_collect_identity(struct hr_identity *id)
 {
     memset(id,0,sizeof(*id));
@@ -156,6 +205,7 @@ int hr_collect_identity(struct hr_identity *id)
         }
         free(c); fclose(f);
     }
+    hr_collect_programs(id);
     return 0;
 }
 
@@ -337,11 +387,14 @@ static int same_medium(const struct hr_dest *d)
  *    complete one, never removed first;
  *  - any other or unknown filesystem (NTFS removes the target before the
  *    rename, posixpath.c ro_rename_inner; network shares; no answer): no
- *    replacement at all. The first free name of CIUKILOG.ZIP, CIUKIL01.ZIP
- *    ... CIUKIL99.ZIP is reserved with O_EXCL and the temporary renamed over
- *    that empty reservation, so an earlier archive is never touched.
- * Every failure removes this collection's own temporary (and reservation)
- * and nothing else. */
+ *    replacement at all. Round 3 (review-testerlogs-2 P2-7): the completed
+ *    temporary takes the first free name of CIUKILOG.ZIP, CIUKIL01.ZIP ...
+ *    CIUKIL99.ZIP with one rename; no empty reservation is created, so an
+ *    interrupted collection never leaves an invalid archive under a final
+ *    name. CiukiOS has no rename that refuses an existing target, so the
+ *    name is checked free just before the rename: only a second collection
+ *    publishing the same name in between could take it (bundle.h).
+ * Every failure removes this collection's own temporary and nothing else. */
 static unsigned temporary_serial;
 static int create_temporary(const char *root,char *path,size_t cap)
 {
@@ -371,12 +424,10 @@ static int publish(const struct hr_dest *d,const char *temporary,char *final,siz
     for (unsigned k=0;k<100;k++) {
         int n=k ? snprintf(final,cap,"%s/CIUKIL%02u.ZIP",d->root,k) : snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root);
         if (n<0 || n>=(int)cap) return -ENAMETOOLONG;
-        int fd=open(final,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if (fd<0) { if (errno==EEXIST) continue; return -errno; }
-        close(fd);
-        if (!rename(temporary,final)) return 0;
-        int e=-errno; (void)unlink(final);   /* our own empty reservation */
-        return e;
+        struct stat st;
+        if (!stat(final,&st)) continue;            /* taken: never replaced */
+        if (errno!=ENOENT) return -errno;
+        return rename(temporary,final) ? -errno : 0;
     }
     return -EEXIST;
 }

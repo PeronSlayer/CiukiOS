@@ -4570,6 +4570,10 @@ msgid "the startup test has not completed"
 msgstr "il test di avvio non è ancora completato"
 
 #: apps/control/display.c
+msgid "the hardware draws only the pointer"
+msgstr "l'hardware disegna solo il puntatore"
+
+#: apps/control/display.c
 msgid "no compatible hardware driver"
 msgstr "nessun driver hardware compatibile"
 
