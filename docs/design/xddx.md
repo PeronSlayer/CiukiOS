@@ -64,6 +64,59 @@ covered by its host model. Native VBE/DDC module entry points remain absent
 when that profile does not have firmware support; merely supplying an
 `int10` callback does not enable those modules in the native profile.
 
+## Native DDC reader prerequisite (fx-ddxi740 round 3)
+
+The native `ddc.c` wrapper compiles the complete pinned server `ddc.c`,
+`interpret_edid.c` and `print_edid.c`, with the parse vocabulary from its
+`edid.h`. Pristine bytes and build files are in the common inventory;
+every generated adaptation is in the shared `PATCHES.md`. DDC1 framing and DDC2/E-EDID address, segment and retry
+sequences remain upstream. Recoverable allocation cleanup and validation
+reject malformed base blocks, CEA lengths and failed extension reads.
+The raw-block API requires a readable 128-byte base block; complete flags
+require storage for all advertised extensions. On parser failure the
+caller retains its raw buffer; readers free their unsuccessful buffers.
+On success the caller owns the returned monitor and raw allocation.
+
+The private `xddx_native_ddc_enabled()` link-time hook defaults to false;
+ports opt in after qualifying pin callbacks and bounded retrace waits.
+Round 5 completes `ddcProperty.c`, native atom/pending-property storage and
+`xf86EdidMonitorSet`. The same opt-in now advertises the full module.
+Existing ports retain the disabled default (including 3dfx's registration
+exception); firmware monitor paths are preserved. Shared host tests do not
+qualify an i740 adapter.
+
+Binary32 EDID fields/quirks use integer narrowing, division, multiplication
+and subtraction in the shared soft runtime, with ties-to-even rounding.
+[LLVM compiler-rt's narrowing implementation](https://raw.githubusercontent.com/llvm/llvm-project/main/compiler-rt/lib/builtins/fp_trunc_impl.inc)
+is the primary comparison for rounding/subnormal/NaN rules. Differential
+host tests and target no-FPU/symbol checks cover the extension. No LLVM
+source is copied. The pinned X server release remains the source of all
+DDC sequences and EDID interpretation, as required by the project boundary.
+
+## Native EDID monitor policy and properties (fx-ddxi740 round 5)
+
+`monitor.c` compiles the complete pinned `xf86EdidModes.c`, CVT and GTF
+algorithms plus the explicitly inventoried mode-list helpers from the same
+archive. Keep upstream DMT precedence, timing revision policy, preferred
+mode quirks, established/detailed/CVT/EstIII support, physical size and
+range extraction/guessing. Two descriptor bounds defects are recorded in
+`PATCHES.md`: five versus eight standard timings and reserved EstIII bits.
+Integral rounding uses integer nearest-even arithmetic; compare with
+[LLVM libc's nearest-integer implementation](https://raw.githubusercontent.com/llvm/llvm-project/main/libc/src/__support/FPUtil/NearestIntegerOperations.h).
+No LLVM code is imported. Existing native mode validation/CRTC helpers and
+firmware timing policy are unchanged.
+
+`xf86SetDDCproperties` stages new modes and the pinned property's EDID1/2
+selection before committing monitor policy and pending root-property
+values together. All allocation failures preserve previous values/list
+links and release temporary allocations. Names may remain interned after
+failure. New records and properties belong to the target screen; the EDID
+record/raw allocation remain caller-owned. Validate complete/EDID2 raw
+capacity before copying; a base EDID1 caller must supply 128 readable bytes.
+Property storage is an internal server service, with no X client protocol.
+DisplayID remains the pinned module's explicit no-op. Qualification still
+requires each card's pin/retrace resources and real monitor evidence.
+
 ## Platform services and ownership
 
 - `ctx`, `alloc` and `free` are common. `free` receives exactly the number
@@ -93,6 +146,27 @@ when that profile does not have firmware support; merely supplying an
 Services unused by a profile can be NULL; each profile validates its
 required set on open. There are no new panic paths. Error cleanup returns
 allocations and mappings through the same platform that supplied them.
+
+Native I2C now compiles the complete X server 1.7.7 `xf86i2c.c` through
+`i2c.c` and a reproducible compilation view. Bus registration is functional;
+the link-time `xddx_native_i2c_enabled()` hook defaults to false until a
+port qualifies its pin resources and newly reachable probe paths. This
+preserves existing reviewed register traces (Mach64 otherwise probes TV
+add-ons as soon as registration succeeds). The protocol fixture opts in;
+the future i740 adapter must qualify that opt-in. Chip callbacks still own
+the pins. The only I2C
+protocol adaptations are the existing platform delay in place of the
+wall-clock busy wait, a positive rise/fall countdown step, and a recoverable
+allocation failure in bus enumeration (negative result, NULL output).
+Bus initialization rejects NULL and revalidates callbacks when retried
+after a failed initialization, even if upstream already installed its
+generic transaction callback.
+Screen allocation reclamation first unlinks its bus/device registry entries
+(by screen index or tracked allocation owner, including global/static buses);
+server destruction unlinks all entries before freeing its allocation arena.
+This also supports static bus records: unlinking does not free records;
+the allocation arena frees only records it owns. See the server `PATCHES.md`
+and `tests/host/test_xddx_i2c.py`. This is not DDC/EDID admission.
 
 ## Arithmetic and private symbols
 

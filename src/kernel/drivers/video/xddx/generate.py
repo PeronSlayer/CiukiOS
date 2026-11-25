@@ -28,14 +28,246 @@ XSERVER = HEADERS
 INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
+    **{n: (HEADERS / 'src' / n, 'xorg-server-1.7.7/hw/xfree86/modes/' + n)
+       for n in ('xf86EdidModes.c', 'xf86cvt.c', 'xf86gtf.c')},
     'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
     'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
     'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
     'vbeModes.c': (HEADERS / 'src/vbeModes.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.c'),
+    'xf86i2c.c': (HEADERS / 'src/xf86i2c.c', 'xorg-server-1.7.7/hw/xfree86/i2c/xf86i2c.c'),
+    **{n: (HEADERS / ('include/' if n.endswith('.h') else 'src/') / n,
+           'xorg-server-1.7.7/hw/xfree86/ddc/' + n)
+       for n in ('edid.h', 'ddc.c', 'interpret_edid.c', 'print_edid.c', 'ddcProperty.c')},
 }
 # (id, file, upstream text, replacement); explained in
 # third_party/xorg-server-headers/PATCHES.md
 PATCHES = [
+    ('E5', 'xf86EdidModes.c',
+     'DDCModesFromStandardTiming(struct std_timings *timing, ddc_quirk_t quirks,\n'
+     '\t\t\t   int timing_level, Bool rb)',
+     'DDCModesFromStandardTiming(struct std_timings *timing, ddc_quirk_t quirks,\n'
+     '\t\t\t   int timing_level, Bool rb, int count)'),
+    ('E5', 'xf86EdidModes.c', '    for (i = 0; i < STD_TIMINGS; i++) {',
+     '    for (i = 0; i < count; i++) {'),
+    ('E5', 'xf86EdidModes.c', '\t\t\t\t\t      quirks, timing_level, rb);',
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);'),
+    ('E5', 'xf86EdidModes.c',
+     'DDCModesFromStandardTiming(DDC->timings2, quirks, timing_level, rb);',
+     'DDCModesFromStandardTiming(DDC->timings2, quirks, timing_level, rb, STD_TIMINGS);'),
+
+    ('P1', 'ddcProperty.c',
+     '    if (!(atom_data = xalloc(size*sizeof(CARD8))))\n\treturn;',
+     '    if (!(atom_data = xalloc(size*sizeof(CARD8)))) {\n'
+     '        property_stage->failed = true; return; /* CiukiOS P1 */\n    }'),
+    ('P1', 'ddcProperty.c', 'xf86SetDDCproperties(ScrnInfoPtr pScrn, xf86MonPtr DDC)',
+     'set_ddc_properties(ScrnInfoPtr pScrn, xf86MonPtr DDC)'),
+
+    ('E2',
+     'xf86cvt.c',
+     '    DisplayModeRec  *Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    DisplayModeRec  *Mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n'
+     '    if (!Mode) return NULL;'),
+    ('E2',
+     'xf86cvt.c',
+     '        Mode->name = xnfalloc(strlen(Name) + 1);',
+     '        Mode->name = mode_alloc(strlen(Name) + 1, FALSE);\n'
+     '        if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('E2',
+     'xf86gtf.c',
+     '    DisplayModeRec *mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    DisplayModeRec *mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n'
+     '    if (!mode) return NULL;'),
+    ('E2',
+     'xf86gtf.c',
+     '    xf86SetModeDefaultName(mode);',
+     '    xf86SetModeDefaultName(mode);\n    if (!mode->name) { xfree(mode); return NULL; }'),
+    ('E2',
+     'xf86EdidModes.c',
+     '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    Mode = mode_alloc(sizeof(DisplayModeRec), TRUE);\n    if (!Mode) return NULL;'),
+    ('E2',
+     'xf86EdidModes.c',
+     '    xf86SetModeDefaultName(Mode);',
+     '    xf86SetModeDefaultName(Mode);\n    if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('E2',
+     'xf86EdidModes.c',
+     '\t    Mode->HDisplay = 1366;',
+     '            if (!Mode) continue; /* CiukiOS E2 */\n\t    Mode->HDisplay = 1366;'),
+    ('E3',
+     'xf86EdidModes.c',
+     'xf86EdidMonitorSet(int scrnIndex, MonPtr Monitor, xf86MonPtr DDC)',
+     'edid_monitor_set(int scrnIndex, MonPtr Monitor, xf86MonPtr DDC)'),
+    ('E4',
+     'xf86EdidModes.c',
+     '    for (i = 0; i < 6; i++) {\n\tfor (j = 7; j > 0; j--) {',
+     '    for (i = 0; i < 6; i++) {\n\tfor (j = 7; j >= 0; j--) {'),
+    ('E4',
+     'xf86EdidModes.c',
+     '\t\tm = (i * 8) + (7 - j);',
+     '\t\tm = (i * 8) + (7 - j);\n'
+     '                if ((unsigned)m >= sizeof(EstIIIModes) / sizeof(*EstIIIModes)) continue;'),
+    ('D1',
+     'ddc.c',
+     'xf86DoEDID_DDC1(\n'
+     '    int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, \n'
+     '    unsigned int (*DDC1Read)(ScrnInfoPtr)\n'
+     ')\n'
+     '{\n',
+     'xf86DoEDID_DDC1(\n'
+     '    int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, \n'
+     '    unsigned int (*DDC1Read)(ScrnInfoPtr)\n'
+     ')\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex)) return NULL; /* CiukiOS D1 */\n'),
+    ('D1',
+     'ddc.c',
+     'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n{\n',
+     'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex) || !pBus || !pBus->I2CWriteRead || !pBus->I2CStop '
+     '|| !pBus->I2CAddress) return NULL; /* CiukiOS D1 */\n'),
+    ('D1',
+     'ddc.c',
+     'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n{\n',
+     'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n'
+     '{\n'
+     '    if (!xddx_ddc_screen_valid(scrnIndex) || !pBus || !pBus->I2CWriteRead || !pBus->I2CStop '
+     '|| !pBus->I2CAddress) return NULL; /* CiukiOS D1 */\n'),
+    ('D2',
+     'ddc.c',
+     '    if (!d_new) return NULL;',
+     '    if (!d_new) { xfree(s_block); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    if (!s_ptr) return NULL;',
+     '    if (!s_ptr) { xfree(s_block); xfree(d_new); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    s_start = find_start(s_ptr);\n    if (s_start==-1) return NULL;',
+     '    if (!s_ptr) return NULL; /* CiukiOS D2 */\n'
+     '    s_start = find_start(s_ptr);\n'
+     '    if (s_start==-1) { xfree(s_ptr); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    d_block=xalloc(EDID1_LEN);\n    if (!d_block) return NULL;',
+     '    d_block=xcalloc(1, EDID1_LEN);\n    if (!d_block) { xfree(s_ptr); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    if (d_block && DDC_checksum(d_block,EDID1_LEN)) return NULL;',
+     '    if (DDC_checksum(d_block,EDID1_LEN)) { xfree(d_block); return NULL; }'),
+    ('D2',
+     'ddc.c',
+     '    options = xnfalloc(sizeof(DDCOptions));',
+     '    options = xalloc(sizeof(DDCOptions));\n    if (!options) return NULL; /* CiukiOS D2 */'),
+    ('D2',
+     'ddc.c',
+     '\tdev = xf86CreateI2CDevRec();\n\tdev->DevName',
+     '\tdev = xf86CreateI2CDevRec();\n\tif (!dev) return NULL; /* CiukiOS D2 */\n\tdev->DevName'),
+    ('D2',
+     'ddc.c',
+     '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n\t    return NULL;',
+     '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n'
+     '\t    xf86DestroyI2CDevRec(dev, TRUE); /* CiukiOS D2 */\n'
+     '\t    return NULL;'),
+    ('D2',
+     'ddc.c',
+     '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);',
+     '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);\n'
+     '\tif (!tmp) xfree(EDID_block); /* CiukiOS D2 */'),
+    ('D3',
+     'interpret_edid.c',
+     '    if (!block) return NULL;',
+     '    if (!block || !xddx_edid_base_valid(block)) return NULL; /* CiukiOS D3 */'),
+    ('D3',
+     'interpret_edid.c',
+     '    if (! (m = xnfcalloc(sizeof(xf86Monitor),1))) return NULL;',
+     '    if (! (m = xcalloc(sizeof(xf86Monitor),1))) return NULL;'),
+    ('D4',
+     'ddc.c',
+     '\t    EDID_block = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
+     '\n'
+     '\t    for (i = 0; i < n; i++)\n'
+     '\t\tDDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)));',
+     '            unsigned char *grown = xrealloc(EDID_block, EDID1_LEN * (1+n));\n'
+     '            if (!grown) { xfree(EDID_block); return NULL; } /* CiukiOS D4 */\n'
+     '            EDID_block = grown;\n'
+     '            for (i = 0; i < n; i++) {\n'
+     '                if (!DDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)))) {\n'
+     '                    xfree(EDID_block);\n'
+     '                    return NULL;\n'
+     '                }\n'
+     '            }'),
+    ('D4',
+     'ddc.c',
+     '    if (DDC2Read(dev, 0, EDID_block)) {',
+     '    if (DDC2Read(dev, 0, EDID_block) && xddx_edid_base_valid(EDID_block)) {'),
+    ('D2',
+     'ddc.c',
+     '    if (tmp && complete)\n',
+     '    if (!tmp) xfree(EDID_block); /* CiukiOS D2 */\n    if (tmp && complete)\n'),
+    ('D5',
+     'ddc.c',
+     '    sigio = xf86BlockSIGIO();',
+     '    sigio = 0; /* CiukiOS D5: no SIGIO handlers in the kernel. */'),
+    ('D5', 'ddc.c', '    xf86UnblockSIGIO(sigio);', '    (void)sigio; /* CiukiOS D5 */'),
+    ('D6', 'edid.h', '(x[3] << 24)', '((Uint)x[3] << 24)'),
+    ('D6',
+     'interpret_edid.c',
+     '    m->no_sections = (int)*(char *)SECTION(NO_EDID,block);',
+     '    m->no_sections = (int)*SECTION(NO_EDID,block); /* CiukiOS D6 */'),
+    ('D6', 'interpret_edid.c', '    char *edid = NULL;', '    unsigned char *edid = NULL;'),
+    ('D6', 'interpret_edid.c', '    edid = (char *)mon->rawData;', '    edid = mon->rawData;'),
+    ('D6',
+     'interpret_edid.c',
+     '    if (!mon->no_sections)',
+     '    if (mon->no_sections <= 0 || mon->no_sections > 255)'),
+    ('D6',
+     'interpret_edid.c',
+     '    if (version < 3 || offset < 4)',
+     '    if (version < 3 || offset < 4 || offset > 127)'),
+    ('D6',
+     'interpret_edid.c',
+     '       char *x = edid + i;',
+     '       unsigned char *x = edid + i;\n'
+     '       int length = x[0] & 0x1f;\n'
+     '       if (i + 1 + length > offset) return FALSE; /* CiukiOS D6 */'),
+    ('D6',
+     'interpret_edid.c',
+     '       if ((x[0] & 0xe0) >> 5 == 0x03) {',
+     '       if ((x[0] & 0xe0) >> 5 == 0x03 && length >= 3) {'),
+    ('I5', 'xf86i2c.c',
+     'xf86I2CBusInit(I2CBusPtr b) \n{\n',
+     'xf86I2CBusInit(I2CBusPtr b) \n{\n'
+     '    if (!xddx_native_i2c_enabled() || !b) return FALSE; /* CiukiOS I5 */\n'),
+    ('I6', 'xf86i2c.c',
+     '    if (b->I2CWriteRead == NULL) \n',
+     '    if (b->I2CWriteRead == NULL || b->I2CWriteRead == I2CWriteRead) /* CiukiOS I6 */\n'),
+    ('I2', 'xf86i2c.c',
+     '  struct timeval begin, cur;\n  long d_secs, d_usecs;\n  long diff;\n\n'
+     '  if (usec > 0) {\n    X_GETTIMEOFDAY(&begin);\n    do {\n'
+     '      /* It would be nice to use {xf86}usleep, \n'
+     '       * but usleep (1) takes >10000 usec !\n       */\n'
+     '      X_GETTIMEOFDAY(&cur);\n      d_secs  = (cur.tv_sec - begin.tv_sec);\n'
+     '      d_usecs = (cur.tv_usec - begin.tv_usec);\n'
+     '      diff = d_secs*1000000 + d_usecs;\n'
+     '    } while (diff>=0 && diff< (usec + 1));\n  }\n',
+     '  /* CiukiOS I2: platform delay terminates even if now_us is frozen. */\n'
+     '  if (usec > 0) xddx_usleep((unsigned int)usec + 1);\n'),
+    ('I3', 'xf86i2c.c',
+     '    if (b->HoldTime < 2) b->HoldTime = 5;\n',
+     '    if (b->HoldTime < 2) b->HoldTime = 5;\n'
+     '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME; /* CiukiOS I3 */\n'),
+    ('I4', 'xf86i2c.c',
+     '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
+     '\t(*pppI2CBus)[n - 1] = pI2CBus;\n',
+     '        I2CBusPtr *next = xrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
+     '        if (!next) { /* CiukiOS I4: no fatal allocator in the kernel. */\n'
+     '            xfree(*pppI2CBus);\n'
+     '            *pppI2CBus = NULL;\n'
+     '            return -1;\n'
+     '        }\n'
+     '        *pppI2CBus = next;\n'
+     '\t(*pppI2CBus)[n - 1] = pI2CBus;\n'),
     ('B1', 'vbe.c',
      '    while (modes[i] != 0xffff)\n\ti++;\n    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
      '    while (i < XDDX_VBE_MODE_LIMIT && modes[i] != 0xffff)\n\ti++;\n'
@@ -157,6 +389,40 @@ def render(sources, patches):
     return out
 
 
+MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
+                'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
+                'xf86PruneDuplicateModes')
+
+
+def mode_helpers():
+    parts = ['/* Generated by generate.py from pinned mode helper inputs.\n'
+             ' * Patches applied: E1 E2. See PATCHES.md. Do not edit. */\n']
+    for source, names in (('xf86Modes.c', MODE_HELPERS), ('xf86Mode.c', ('xf86DeleteMode',))):
+        path = HEADERS / 'src' / source
+        text = path.read_text(encoding='latin-1')
+        label = 'xorg-server-1.7.7/hw/xfree86/' + ('common/' if source == 'xf86Mode.c' else 'modes/') + source
+        parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
+        parts.append(text[:text.index('*/') + 2] + '\n')
+        for name in names:
+            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void)\n' + name + r'\(.*?^}', text, re.S))
+            if len(matches) != 1:
+                raise ValueError('helper selection does not match once: ' + name)
+            match = matches[0]
+            body = match.group()
+            if name == 'xf86DuplicateMode':
+                for old, new in (
+                    ('    pNew = xnfalloc(sizeof(DisplayModeRec));',
+                     '    pNew = mode_alloc(sizeof(DisplayModeRec), FALSE);\n    if (!pNew) return NULL;'),
+                    ('xnfstrdup(pMode->name)', 'mode_strdup(pMode->name)'),
+                    ('    return pNew;', '    if (!pNew->name) { xfree(pNew); return NULL; }\n    return pNew;'),
+                ):
+                    if body.count(old) != 1:
+                        raise ValueError('helper E2 does not match exactly once')
+                    body = body.replace(old, new)
+            parts.append('#line %d "%s"\n%s\n' % (text.count('\n', 0, match.start()) + 1, label, body))
+    return ''.join(parts).encode('latin-1')
+
+
 def write(folder, views, check):
     for name, content in views.items():
         path = folder / (name + '.inc')  # .inc: never picked up as a kernel source
@@ -175,7 +441,9 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     trees = [(ROOT / a) if not Path(a).is_absolute() else Path(a) for a in args] or [XSERVER, ROOT / 'third_party/xf86-video-vesa-2.3.0', ROOT / 'third_party/xf86-video-s3virge-1.10.4']
     counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
-    write(HERE / 'gen', render(SOURCES, PATCHES), '--check' in sys.argv)
+    views = render(SOURCES, PATCHES)
+    views['mode_helpers.c'] = mode_helpers()
+    write(HERE / 'gen', views, '--check' in sys.argv)
     target = HERE / 'defmodes.inc'
     text = defmodes()
     if '--check' in sys.argv:

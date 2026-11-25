@@ -33,6 +33,7 @@ struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 }
 void xddx_forget_screen(int index)
 {
+    xddx_properties_forget_screen(index);
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
 void xddx_reset_server(void)
@@ -73,12 +74,41 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    xddx_i2c_forget_screen(-1);
+    if (P) {
+        P->atoms = NULL;
+        P->atom_count = 0;
+        for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) P->properties[i] = NULL;
+    }
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
 }
 /* Everything one discarded screen configuration (ScrnInfoRec, its driver
  * and vgaHW records, its mode list) still holds. */
+bool xddx_allocation_owned_by(const void *p, unsigned long owner)
+{
+    /* Records may be static: never inspect a presumed allocation header. */
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) return b->owner == owner;
+    return false;
+}
+unsigned long xddx_allocation_bytes(const void *p)
+{
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) return b->bytes;
+    return 0;
+}
+bool xddx_allocation_set_owner(const void *p, unsigned long owner)
+{
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) { b->owner = owner; return true; }
+    return false;
+}
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && owner && owner <= XDDX_MAX_SCREENS) {
+        xddx_i2c_forget_screen((int)owner - 1);
+        xddx_properties_forget_screen((int)owner - 1);
+    }
     for (struct block *b = P ? P->blocks : NULL, *next; b; b = next) {
         next = b->next;
         if (b->owner == owner) xddx_free(b + 1);
@@ -188,6 +218,11 @@ int strcasecmp(const char *a, const char *b)
         int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
         if (x != y || !x) return x - y;
     }
+}
+int strcmp(const char *a, const char *b)
+{
+    for (; *a && *a == *b; a++, b++) {}
+    return (unsigned char)*a - (unsigned char)*b;
 }
 int strncasecmp(const char *a, const char *b, size_t n)
 {
@@ -580,10 +615,9 @@ Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
 int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
-    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
-     * BIOS (vbe, int10) and DDC probing belong to the CiukiOS firmware broker
-     * and monitor service; like a server without those modules, the driver
-     * then skips them. */
+    /* Firmware modules remain with the BIOS broker. Native DDC is present
+     * only after the port qualifies pin resources and bounded retrace. */
+    if (!xf86NameCmp(name, "ddc") && xddx_native_ddc_enabled()) return (pointer)1;
     static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
@@ -939,12 +973,6 @@ int xddx_region_equal(RegionPtr a, RegionPtr b)
     return a->extents.x1 == b->extents.x1 && a->extents.y1 == b->extents.y1 &&
            a->extents.x2 == b->extents.x2 && a->extents.y2 == b->extents.y2 && !a->data && !b->data;
 }
-Atom MakeAtom(const char *string, unsigned length, Bool makeit)
-{
-    Atom a = 5381;
-    for (unsigned i = 0; i < length; i++) a = a * 33 + (unsigned char)string[i];
-    return a | 0x10000u;
-}
 
 /* ---- acceleration (xaa/xaaInit.c, common/xf86fbman.c) ---- */
 XAAInfoRecPtr XAACreateInfoRec(void)
@@ -1081,17 +1109,8 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
                              int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
 
-/* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
-I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
-Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
-void xf86DestroyI2CBusRec(I2CBusPtr pI2CBus, Bool unalloc, Bool devs_too) { if (unalloc) xfree(pI2CBus); }
-Bool xf86I2CDevInit(I2CDevPtr pI2CDev) { return FALSE; }
-I2CDevPtr xf86I2CFindDev(I2CBusPtr bus, I2CSlaveAddr address) { return NULL; }
-int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus) *pppI2CBus = NULL; return 0; }
-xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
-xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
-xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
-Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
+/* ---- Native VBE remains unavailable (see xf86LoadSubModule).
+ * Opt-in native DDC and monitor policy live in ddc.c/monitor.c. ---- */
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
 xf86MonPtr vbeDoEDID(vbeInfoPtr pVbe, pointer pDDCModule) { return NULL; }
 void vbeFree(vbeInfoPtr pVbe) {}
