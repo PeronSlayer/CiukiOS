@@ -20,7 +20,17 @@
  * reads and then continues; the port bounds the same wait by time. */
 #define XDDX_RETRACE_BUDGET_US 40000u
 
+#define XDDX_AGP_ALLOCATIONS 16u
+struct xddx_agp_allocation {
+    bool live, bound;
+    int key;
+    uint32_t bytes, offset;
+};
 struct xddx_screen {
+    struct xddx_pixmap_node *pixmaps;
+    AgpInfo agp_info;
+    struct xddx_agp_allocation agp[XDDX_AGP_ALLOCATIONS];
+    bool failed_start; /* failed ScreenInit held until teardown is safe */
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
     struct xddx_layout layout;
     ScrnInfoPtr scrn;
@@ -81,16 +91,26 @@ struct xddx_driver {
  *   xddx_wait_answer   the value that ends an expired wait (default: done);
  *                      xf86-video-tdfx's command FIFO read pointer must equal
  *                      the driver's write pointer for TDFXMakeSpace;
+ *   xddx_release_ready refusal retains mappings/backing before VT restore,
+ *                      CloseScreen or failed-start cleanup (default: true);
+ *   xddx_native_ddc    opt-in to the VBE DDC-only broker service (false);
  *   xddx_driver_modules NULL-terminated names of further registration-only
  *                      server modules xf86LoadSubModule reports present
  *                      (xf86-video-tdfx fails PreInit without "ddc"). */
+bool xddx_release_ready(ScrnInfoPtr);
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
+/* Optional 3D borrow/return capability and original driver action after
+ * the serialized owner stops. Weak defaults: false / EOPNOTSUPP. No
+ * platform mapping or reset belongs in the hook. Zero after refresh/flush. */
+bool xddx_3d_supported(void);
+int xddx_resume_2d(ScrnInfoPtr);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
     struct pci_device dev;
+    struct pci_device host_bridge;
     const struct xddx_option *options;
     unsigned option_count;
     struct xddx_screen screens[XDDX_MAX_SCREENS];
@@ -109,6 +129,7 @@ struct xddx {
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
+    unsigned agp_owner; /* screen index + 1; zero: released */
     int private_indexes;
     void *blocks; /* live X allocations */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
@@ -122,6 +143,8 @@ struct xddx {
 extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
+bool xddx_native_ddc(void); /* link-time opt-in, default false */
+bool xddx_ddc_available(void);
 void xddx_reset_server(void);
 void xddx_free_all(void);
 void xddx_free_owner(unsigned long owner);

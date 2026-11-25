@@ -145,7 +145,10 @@ typedef enum {
     X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR, X_WARNING,
     X_INFO, X_NONE, X_NOT_IMPLEMENTED, X_UNKNOWN = -1
 } MessageType; /* os.h */
-typedef void *DevPrivateKey;
+typedef int *DevPrivateKey;
+typedef struct _Private PrivateRec;
+typedef struct _CallbackList *CallbackListPtr;
+typedef void (*CallbackProcPtr)(CallbackListPtr *, pointer, pointer);
 typedef struct { int numerator, denominator; } XvRationalRec;
 #define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
 #define _X_ATTRIBUTE_MALLOC
@@ -181,7 +184,7 @@ typedef struct _NewClientInfoStub NewClientInfoRec;
 typedef struct _SpriteStub *SpritePtr;
 typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
 typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
-typedef struct { short x, y; unsigned short width, height; } xRectangle;
+typedef struct { short x, y; unsigned short width, height; } xRectangle, *xRectanglePtr;
 typedef struct { short x1, y1, x2, y2; } xSegment;
 typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
 typedef struct { short x, y; } xPoint;
@@ -194,14 +197,7 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
-#define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
-#define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
-#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
-#define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
-#define REGION_UNINIT(screen, region) ((void)(region)) /* no allocated rectangle data */
-#define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
-#define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
-int xddx_region_equal(RegionPtr, RegionPtr);
+#include "native_regions.h"
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
 
@@ -216,13 +212,26 @@ typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
-/* pixmapstr.h: the members a driver touches on the screen pixmap
- * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
+/* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
+typedef struct _DrawableStub {
+    unsigned char type, class, depth, bitsPerPixel;
+    XID id;
+    short x, y;
+    unsigned short width, height;
+    ScreenPtr pScreen;
+    unsigned long serialNumber;
+} DrawableRec;
 struct _PixmapStub {
+    DrawableRec drawable;
+    PrivateRec *devPrivates;
+    int refcnt;
     int devKind;
     DevUnion devPrivate;
+    unsigned usage_hint;
 };
 typedef struct _PixmapStub PixmapRec;
+typedef PixmapPtr (*CreatePixmapProcPtr)(ScreenPtr, int, int, int, unsigned);
+typedef Bool (*DestroyPixmapProcPtr)(PixmapPtr);
 typedef PixmapPtr (*GetScreenPixmapProcPtr)(ScreenPtr);
 typedef Bool (*ModifyPixmapHeaderProcPtr)(PixmapPtr, int width, int height, int depth, int bitsPerPixel,
                                           int devKind, pointer pPixData);
@@ -240,6 +249,11 @@ typedef struct _Screen {
     ScreenWakeupHandlerProcPtr WakeupHandler;
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
+    CreatePixmapProcPtr CreatePixmap;
+    DestroyPixmapProcPtr DestroyPixmap;
+    PrivateRec *devPrivates;
+    PixmapPtr pScratchPixmap;
+    unsigned int totalPixmapSize;
     pointer devPrivate;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
 } ScreenRec;
@@ -251,6 +265,22 @@ typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
 typedef int (*ProcFunctionPtr)(ClientPtr);
 typedef struct _OsTimerRec *OsTimerPtr;
 typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+
+/* X server 1.7.7 os-support/xf86_OSproc.h AGP ABI. */
+typedef struct _AgpInfo {
+    CARD32 bridgeId, agpMode;
+    unsigned long base, size, totalPages, systemPages, usedPages;
+} AgpInfo, *AgpInfoPtr;
+Bool xf86AgpGARTSupported(void);
+AgpInfoPtr xf86GetAGPInfo(int);
+Bool xf86AcquireGART(int);
+Bool xf86ReleaseGART(int);
+int xf86AllocateGARTMemory(int, unsigned long, int, unsigned long *);
+Bool xf86DeallocateGARTMemory(int, int);
+Bool xf86BindGARTMemory(int, int, unsigned long);
+Bool xf86UnbindGARTMemory(int, int);
+Bool xf86GARTCloseScreen(int);
+void dixFreePrivates(PrivateRec *);
 
 /* ---- libpciaccess ---- */
 typedef uint64_t pciaddr_t;
@@ -293,6 +323,7 @@ int pci_device_read_rom(struct pci_device *, void *buffer);
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+struct pci_device *xddx_host_bridge(void);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
 

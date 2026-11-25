@@ -1,0 +1,370 @@
+# Intel DDX port contract (fx-ddxintel)
+
+The selected source is the complete [xf86-video-intel 2.21.15 release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+SHA-256 `7d5a140f82a72fd1cbc8a664d66c3d4eca47ee240ca4927b8a98d7af6f65d6fc`.
+The archive, pristine extracted tree, license, file inventory and adaptation
+ledger live in `third_party/xf86-video-intel-2.21.15/`.
+
+## Source decisions before implementation
+
+`src/legacy/i810/Makefile.am` selects the i810/i815 mode, cursor, ring,
+memory, watermark, video, XAA and DGA sources. `lg_i810_init` installs the
+actual driver's lifecycle callbacks. Its driver-private pointer must start
+with the low bit set, as the upstream `intel_module.c` does, for
+`I810GetRec` to allocate it. i810 requires AGP allocation and binding even
+for 2D; a framebuffer mapping alone cannot satisfy `I810PreInit`.
+
+`src/uxa/Makefile.am`, `intel_driver.c`, `intel_display.c` and
+`configure.ac` select a different path for gen2/gen3: UXA, libdrm >= 2.4.20,
+libdrm-intel >= 2.4.29, GEM buffer management and DRM KMS. The 2.21.15 UXA
+driver has no gen2 UMS mode-setting replacement. Do not silently select
+2.9.1, reuse the native donor engine, invent GGTT publication, or translate
+KMS calls into guessed register writes. fx-i915 owns GEM/GGTT/KMS and the
+single DRM device; the DDX must borrow its authenticated display context.
+
+The [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+defines Probe, PreInit, ScreenInit, EnterVT, LeaveVT and CloseScreen. Exact
+server signatures follow the shared pinned 1.7.7 headers, not the online
+1.9.3 document. Missing server services belong in `xddx` once. The native profile now offers opt-in VBE DDC through the firmware broker;
+Intel is its first native consumer. It does not offer firmware modesetting
+to native drivers. Production still needs the typed AGP and broker wiring.
+The local Windows 98 Resource Kit, `wrkc24_3.htm`, “Display Driver
+Overview” (lines 202–212), describes shared DIB drawing services and generic
+VGA fallback after display-driver initialization failure. This supports
+shared software drawing/recovery outside each chip port; it supplies no
+Intel register or X.Org ABI specification.
+
+## Ownership and admission
+
+There is one display owner. The DDX runs only with the platform's existing
+PCI, VGA, MMIO, aperture and AGP/DRM leases. No second AGP allocator may
+publish a GTT beside the kernel provider. AGP allocation, bind/unbind,
+acquire/release and information queries must be serviced by that provider,
+with partial acquisition unwound on failure. UXA BOs, relocations, fences,
+KMS CRTCs/connectors, cursor BOs and DPMS use the same DRM context as the
+family's Mesa owner. An unavailable service refuses admission; it never
+reports successful acceleration, invents memory, or panics.
+
+The driver's LeaveVT restores its saved hardware state before firmware/DOS
+borrows the device; EnterVT rebinds and restores the graphics state before
+drawing resumes. The 3D handback synchronizes outstanding 2D work and
+restores the driver's ring/engine state. Failure is bounded and returns to
+the existing VESA/software policy. Native donor ownership is replaced only
+when the whole selected source path and its platform dependencies pass the
+host gates, so an incomplete port cannot displace a working fallback.
+
+## Evidence required
+
+Host tests must check pristine archive/file hashes, source composition,
+upstream register sequences in a fake PCI/MMIO/AGP model, supported chip
+IDs, modes, XAA/UXA drawing, cursor, DPMS, VT cycles, failed allocations and
+mapping/bind failures. Compile under canonical kernel flags, audit no FPU
+and allowed undefined symbols, use nm and a combined relocatable link with
+the existing DDX ports. Keep all X and included-C globals private.
+LSan and i386 H1 remain lead reruns outside the sandbox. QEMU has no
+emulated i810/gen2/gen3 board: runtime Intel evidence needs real boards or
+tester logs; generic QEMU VGA cannot qualify this family.
+
+## Implemented host candidate and shared services
+
+The legacy candidate compiles all eight non-X-DRI i386/XAA/DGA C sources,
+plus original chipset tables/detection from intel_module.c, on the native
+xddx profile. It exports only `intel_ddx_*`. Its private header is not an SDK
+or syscall ABI. The source views and their complete change list are in
+`third_party/xf86-video-intel-2.21.15/PATCHES.md`.
+
+The shared optional AGP callbacks expose information, acquire/release,
+typed allocation/free and bind/unbind through the one `xddx_services`
+record. All callbacks are required together. A per-screen 16-entry ledger
+tracks key zero correctly, rejects unaligned/out-of-aperture operations,
+keeps failed binds allocated for eventual cleanup, and never frees bound
+objects. Failed unbind/free/release retains its ledger and owner;
+`xddx_try_destroy` returns an error and retains the instance/backing for
+retry. `intel_ddx_destroy` uses this checked interface. Old ports have no
+AGP ledger entries and keep their existing void destruction interface.
+
+The host bridge is a separate read-only callback for domain 0, bus 0,
+device 0, function 0. The shared adapter checks the PCI host-bridge class
+and transports aligned configuration reads; a missing bridge or failed
+SMRAM_MISCC read refuses Intel PreInit. No PCI configuration write or GTT
+publication workaround is added.
+
+Two server dispatch corrections were checked against the cached primary
+xorg-server 1.7.7 source, not against a new chip recipe:
+
+- `xaaCpyArea.c`, XAADoBitBlt/XAAScreenToScreenBitBlt: independent horizontal
+  and vertical directions for overlapping drawables. The new shared
+  `xddx_copy_area` exposes its single-rectangle four-direction dispatch to
+  Intel. The existing ports retain their DGA helper dispatch and golden
+  sequences. Intel's DGA helper selected forward x for a downward diagonal
+  copy, which, with its upstream eight-pixel narrow-blit workaround,
+  corrupted the independently modelled overlapping image.
+- `xaaBitmap.c`: reload `ScanlineColorExpandBuffers[bufferNo]` each row,
+  after the previous SubsequentColorExpandScanline callback. Intel rotates
+  buffer[0]; caching that pointer in the shared loop wrote later rows into
+  stale staging storage. Drivers with fixed staging buffers keep their
+  original behavior.
+
+The i810 clock's logarithm uses the pristine fdlibm implementation from the
+[newlib 4.5.0.20241231 release](https://sourceware.org/newlib/download.html),
+archive SHA-256 `33f12605e0054965996c25c1382b3e463b0af91799001f5bb8c0630f2ec8c852`.
+Its exact archive/notices and sole include/namespace adaptation live in
+`third_party/xddx-libm/`. The existing shared soft-float runtime supplies
+binary64 arithmetic on i386; there is no replacement PLL algorithm.
+The [newlib upstream logarithm history](https://sourceware.org/legacy-ml/newlib/2018/msg00448.html)
+distinguishes its newer implementation from the explicitly selected
+`__OBSOLETE_MATH` fdlibm path.
+
+The lane is **not admitted**. Neither the fx-i915 directive/interface nor
+an i915 GEM/KMS implementation is present in this checkout. The existing
+kernel AGP seam has untyped normal allocations and does not expose the
+physical address needed for legacy type-2 cursor allocation. Native VBE
+DDC is host-tested through the shared broker seam; production wiring remains.
+Kernel resource glue, Mesa handback, UXA/pixmap/DRM
+services and their host/hardware gates remain required before replacing
+`i810/driver.c` or `intel2d/driver.c`. The recipe is tested directly and is
+not added to the canonical image build or display registry prematurely.
+
+Optional cursor allocation/bind failure follows I810UseHWCursor's refusal:
+the native cursor registration is removed, and image requests return
+EOPNOTSUPP without modifying the visible framebuffer. The host model covers
+both optional failures and all mandatory map/bind/acquire failures. AGP
+release refuses bound allocations, and binding rejects overlap with another
+live bound allocation before reaching the provider.
+
+## Continuation contracts
+
+Allocation failure is recoverable at every legacy host allocation ordinal,
+including allocations the X server called xnfalloc/xnfcalloc (which normally
+terminate a process). Compilation views must check these results before use
+and return the upstream initialization failure; the server unwinds the failed
+generation and its AGP ledger. A host sweep must fail each allocation in an
+initial enter, then prove cleanup and a fresh open/enter/destroy succeed.
+Optional cursor/XVideo/DGA allocation failure may keep the screen usable.
+No allocation failure may leave the saved firmware state replaced after the
+instance is destroyed.
+
+Native VBE DDC is an opt-in shared server capability, separate from native
+mode programming. The Intel legacy driver uses the pinned server's actual
+VBEInit/vbeDoEDID/vbeFree sequence, through the existing firmware broker
+callbacks and checked low-memory allocations. No BIOS is executed without
+that complete capability; no firmware mode switch is offered implicitly.
+The pinned EDID parser is shared, with header/checksum validation before
+parsing, and base-block ownership held by the X allocation ledger. Display
+mode/timing policy remains the platform monitor service's decision.
+
+An expired/synthetic engine wait is never teardown authority. After any
+engine timeout the Intel port refuses VT leave, close, layout replacement
+and destruction until the platform's optional gpu_quiesce callback proves
+that all GPU/3D users of these mappings and AGP objects have stopped. This
+callback belongs to the single kernel display/DRM owner and must complete
+within its bounded stop budget; absence/refusal retains the whole instance,
+mappings and AGP ledger. It must not revoke them before returning. The
+server must not call the driver's unbind/restore/free callbacks on refusal.
+No second owner or reset recipe is implemented by the DDX.
+
+The native DDC views select `vbe.c` from its beginning through the complete
+`vbeDoEDID`, ending before `GET_UNALIGNED2`; the rest remains the firmware
+profile's service. `interpret_edid.c` is imported byte for byte from the
+same verified 1.7.7 archive. The generated parser renames its unchecked
+entry to `xddx_parse_edid`; `xf86InterpretEDID` checks the base block first.
+Its original floats remain floats; the shared runtime adds binary32
+conversion/arithmetic, checked differentially against the host. The native
+monitor service records the original physical dimensions and passes the
+validated 128-byte block synchronously to `monitor_edid`. Optional
+`mode_allowed` and `timing_allowed` veto default modes before hardware use.
+Round 3 adds the pinned server's full base-block modeline catalogue below;
+extension transport and mobile gen2/gen3 output discovery remain in the
+upstream UXA/KMS path.
+
+### Cross-lane interfaces still required
+
+The [Linux 6.1 i915 documentation](https://docs.kernel.org/6.1/gpu/i915.html)
+describes shared display/GEM driver infrastructure and symmetric ownership
+of hardware access. The exact calls below are read from the pinned Intel
+2.21.15 `src/uxa/{intel_driver,intel_display,intel_memory,intel_batchbuffer}.c`,
+not inferred from another chipset's API. No fx-i915/gpuplat implementation
+or agreed native libdrm-intel transport exists in this worktree.
+
+| Owner | Required contract |
+| --- | --- |
+| Kernel AGP / fx-legacydrm | Implement the existing `xddx_services.agp_*` callbacks against the same kernel AGP context as Mesa i810. Types 0 normal, 1 local dcache (optional), 2 physical contiguous cursor; exact key/size/physical address and bind/unbind accounting. `ciuki_agp_drm_alloc(bytes, handle)` currently exposes only normal memory and cannot supply type 2. Keep pins on failed cleanup. |
+| Display owner / fx-gpuplat | Supply existing leased map/port/config/clock services, `host_config_read`, firmware broker real-page callbacks and `monitor_edid`/mode/timing policy. `gpu_quiesce(ctx)` returns 0 only after all 2D/3D GPU access stopped and keeps backing/leases through saved-state restore. A timeout or lease revocation returns an error with every object retained. Serialize Mesa stop, DDX leave, firmware/DOS, DDX enter and Mesa resume under that owner. |
+| fx-i915 | One authenticated native display DRM context, shared by UXA and Mesa, with generation and lifetime references. Provide ioctl, CPU/GTT mmap/unmap and event/poll transport for compatible complete libdrm-intel (>=2.4.29) and libdrm (>=2.4.20). The DDX borrows it instead of opening a second card/master. Errors must remain negative errno; no success stubs. |
+| fx-i915 GEM | Actual BO create/close, pwrite/pread/mmap/GTT mapping, domains/cache publication, tiling/swizzle, busy/wait, relocation/aperture validation, execbuffer and throttle. Intel batch submission uses `drm_intel_bo_mrb_exec`; i865 restricts its batch to one 4 KiB page in upstream `bo_alloc`. Preserve this code. |
+| fx-i915 KMS | GETRESOURCES/CRTC/CONNECTOR/ENCODER/PROPERTY/BLOB/FB, SETCRTC, ADDFB/RMFB, cursor/move, gamma, connector properties/DPMS, pageflip and DRM event delivery, master borrow/release, original console state restore. `intel_mode_init` uses KMS even on gen2; a legacy MMIO fill engine cannot supply it. |
+| Shared xddx server ABI | Import/implement once: pinned `xf86Crtc.h`, `xf86RandR12.h`, `dri2.h`, `damage.h`, Render picture/glyph/transform services; Screen/GC lifetimes, CPU fallback/composite regions; CRTC/output/mode discovery and RandR properties; block-handler/event integration. Round 4 supplies real CPU pixmap/private lifetimes and exact native pixmap records; round 5 supplies integer regions, span clipping and the original XVideo clip helper. Remaining Screen/GC/Render vocabulary still cannot execute `uxa.c`, `uxa-accel.c`, `uxa-render.c`, `uxa-glyphs.c` or `uxa-unaccel.c`. GEM BO access also needs fx-i915. No per-card substitute server is added. |
+
+The next dependent implementation step is the shared UXA server vocabulary
+and complete libdrm-intel transport, then compilation of **all** C files of
+`src/uxa/Makefile.am` with the selected features (not only the i830/i915
+render emitters), followed by actual upstream model sequences and native
+owner wiring. Until that exists the candidate refuses gen2/gen3 before any
+register/AGP operation. This is an integration dependency record, not a
+request to change the upstream pin or to weaken the lane's acceptance gate.
+
+### Round 3 independent completion contract
+
+The primary pinned X server sources `hw/xfree86/modes/xf86EdidModes.c`,
+`xf86Modes.c`, `xf86cvt.c`, `xf86gtf.c` and `common/xf86Mode.c` define the
+native monitor catalogue: established/DMT, standard GTF/CVT, detailed
+and descriptor timings, deduplication, preferred modes and monitor ranges.
+Use that code in the shared native server, with checked allocation returns,
+rather than restricting Intel to the default mode table. The original
+`ddc/ddcProperty.c:xf86SetDDCproperties` calls `xf86EdidMonitorSet` before
+installing X properties; the native profile needs that catalogue call and
+has no X clients/root-window properties. Keep the existing monitor service's
+veto and reject malformed/unsupported modes before any register programming.
+The full base-block catalogue is independent of GEM/KMS; extension-block
+transport and mobile UXA output discovery remain dependencies.
+
+Sources: [X.Org server release index](https://www.x.org/releases/individual/xserver/),
+[pinned 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+[X.Org lifecycle/mode validation](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The cgit source browser was unavailable; inspect byte-verified files from the
+cached primary archive, not a newer server. Preserve the GTF algorithm's
+round-to-nearest calls through the same newlib fdlibm release as the PLL
+logarithm, and check the freestanding result for FPU and symbol collisions.
+Host evidence must exercise actual non-default modelines, duplicate/default
+selection, monitor-range/policy refusal, malformed descriptors and every
+allocation ordinal, then rerun the existing DDX ports.
+
+The native 2D/3D handoff uses the upstream legacy driver's
+`I810DRISwapContext` DRI_3D_SYNC action: `I810RefreshRing` reads the shared
+head/tail and recalculates software ring space. The native display owner
+serializes `intel_ddx_handoff_3d` and `intel_ddx_handback_2d` with Mesa. The
+first flushes 2D and suspends DDX entry points; the second requires the
+existing `gpu_quiesce` stop proof, refreshes the ring with the original
+routine and flushes before enabling 2D again. No new ring, GTT or DRM device
+is created. Failed proof leaves 3D ownership and all backing retained.
+Close while handed off also requires this proof before the upstream saved
+state restore. A provider without the stop callback cannot hand off.
+This closes the host-side ownership seam only: shared real ring/backing,
+DRI1 DMA/SAREA/IRQ/pageflip and Mesa integration still belong to the agreed
+legacy DRM context and must be completed before production admission.
+
+The pinned monitor helpers also need bounded decoder corrections before
+use with arbitrary EDID: descriptor standard timings contain six records,
+not the base block's eight, while the pinned ABI stores only five; established-III must include bit zero and bound
+its reserved tail bits to the actual DMT table; CVT descriptor codes start
+at byte 6, use a four-bit height shift and aspect bits 3:2. These are
+byte-layout/array-bound corrections, with unchanged timing generation.
+They are checked against the primary Linux v6.1
+[`drm_edid.c`, drm_cvt_modes/do_established_modes](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_edid.c)
+and its [EDID layout](https://raw.githubusercontent.com/torvalds/linux/v6.1/include/drm/drm_edid.h),
+then enumerated in the generated-view ledger and host-tested, including
+last-slot descriptors and reserved timing bits. A base-only raw block never
+authorizes scanning advertised but unread extension bytes.
+
+### Round 4 shared object lifetime contract
+
+The next independent UXA prerequisite is real CPU pixmap and DIX private
+storage, shared by all native DDX ports. Import the pinned 1.7.7
+`dix/privates.c`, the generic callback-manager section of `dix/dixutils.c`,
+`dix/pixmap.c`, the create/destroy section of `fb/fbpixmap.c` and
+`miModifyPixmapHeader` from `mi/miscrinit.c`. Keep pristine source bytes and
+notices in the existing X server inventory, with deterministic compilation
+views and an exhaustive adaptation ledger. These routines establish real
+reference counts, per-object private ownership, scratch-header reuse and
+pixel storage; they do not provide Render, GC drawing or GEM/KMS.
+
+Use the pinned DrawableRec/PixmapRec fields and 32-bit scanline padding.
+Reject negative/oversized geometry, unsupported depths/bpp and arithmetic
+overflow before allocating or modifying a header. The screen pixmap still
+borrows the provider's framebuffer and must never free it. Heap pixmaps own
+their inline pixels; replacing their CPU pointer never transfers ownership
+of external pixels. A scratch header borrows pixels and is detached before
+being cached. Shared generation cleanup releases scratch headers and object
+privates before the heap ledger releases a screen configuration.
+
+Use the actual 1.7.7 int-pointer DevPrivateKey API (the Intel compatibility
+header selects it), including requested zeroed storage, init/delete callbacks,
+growth and reset. Unknown/invalid keys and resource types fail recoverably;
+unsupported object offset types report -1, with no invented window/GC ABI.
+Allocation failures preserve old tables/slots and permit retry. Callback
+deletion during dispatch follows upstream deferred deletion, without invoking
+callbacks already deleted by an earlier callback. Global descriptors and
+callback-list tracking belong to the one driver instance rather than an
+evictable screen allocation owner. Reset descriptors only after freeing all
+object privates; clear descriptor sizes/callbacks before key reuse.
+
+Sources: the [pinned primary archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2)
+listed in the [official release index](https://www.x.org/releases/individual/xserver/),
+and the [X.Org lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+Exact code/layouts use 1.7.7; the online design describes 1.9.3. Intel's
+pristine `src/uxa/{uxa,intel_uxa}.c` and `src/compat-api.h` establish this
+dependency independently of DRM. Host gates must exercise real pixels,
+refcounts, scratch reuse/failure, callback mutation, key/table growth,
+every allocation failure, reset/reopen and generation teardown. UXA remains
+unadmitted until its remaining server and DRM dependencies are implemented.
+
+The changed object/stack layout exposed a shared XVideo enumeration defect
+under the Mach64 regression: `xf86XVListGenericAdaptors` returned zero without
+initializing its output. The pinned `hw/xfree86/common/xf86xv.c` initializes
+`*adaptors = NULL` before enumeration. The native no-client implementation
+must do that too; a caller may free the returned empty list. Test this
+output contract directly and keep all existing Mach64 register goldens.
+
+### Round 5 shared clipping contract
+
+UXA uses full y-x-banded regions, not an extent-only clip. Replace shared
+shallow copies/no-op release/empty-as-one-box macros with the pinned X server
+1.7.7 `regionstr.h` and `mi/miregion.c` routines. Import the pristine files
+into the existing source inventory and generate separate compilation views.
+The pinned server delegates boolean region operations to pixman; reuse the
+repository's exact pixman 0.46.4 `pixman-region.c` integer algorithm with
+16-bit coordinates, 32-bit overflow intermediates and the pinned region
+record layout. Keep its source bytes/notices unchanged. Generate the integer
+view from that source, excluding only floating entry points, bitmap-image
+conversion and diagnostic printing, which these server routines do not use.
+Do not create another per-card clipping algorithm or another pixman library.
+
+The source decisions follow the [X server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+Intel's pristine `src/uxa/{uxa-accel,uxa-render,uxa-unaccel}.c`, the
+[pixman primary release index](https://www.cairographics.org/releases/)
+and the existing `third_party/pixman/README.md` pin and source hashes.
+The internet indices were checked; exact server routine inspection uses the
+hash-verified primary archive. This is the same CPU-service separation as
+Windows 98 Resource Kit Display Driver Overview, `wrkc24_3.htm:202–212`.
+GEM/KMS/Mesa sharing still requires the single fx-i915 context described
+above; regions cannot substitute for that transport.
+
+Empty and broken regions need distinct static sentinels. Allocation failure
+returns the upstream broken-region signal, retains valid sources, and must
+never lead to a panic or an unbounded retry. Use the existing tracked heap
+so generation eviction releases driver-private region storage. Bound native
+rectangle counts and allocation growth before arithmetic, retain signed
+16-bit translation clipping, and test deep copies, aliased boolean operations,
+append/validate overlap, unsorted/degenerate boxes, spans, independent pixel
+membership, coordinate boundaries and each allocation failure. Run all earlier
+native DDX goldens and combined nm/FPU checks. This supplies clipping only;
+Screen/GC/Render/Damage/DRI2/CRTC/DRM and production admission remain required.
+
+The first allocation sweep exposes a pinned `miRegionValidate` double-free:
+`ri[0].reg` takes the input storage but `badreg` keeps the same pointer and
+frees it again on `bail`. Match the already-vendored pixman 0.46.4 validator:
+empty the original immediately after transferring it to the work list,
+and enter cleanup after a failed union round. This preserves its original
+band/overlap algorithm while correcting temporary ownership on OOM.
+The same failure sweep also finds lost temporary storage in pinned
+`miRegionOp`: it returns directly after an allocation failure and ignores
+append/overlap callback errors. Follow pixman's common `bail` path for all
+these cases, free the detached old destination there, and mark the result
+broken before any coalescing can access failed storage. Keep this correction
+in the deterministic view, with every upstream change in PATCHES.md.
+
+The newly usable region intersection also permits the original pinned
+`xf86XVClipVideoHelper` in `hw/xfree86/common/xf86xv.c` to replace the native
+unconditional-success placeholder. Use the original source/destination
+16.16 scaling, source-limit rounding and in-place region intersection.
+Reject empty/broken regions, nonpositive dimensions, disjoint destination
+or source bounds and unrepresentable 16.16 source spans before arithmetic.
+Replace signed source shifts with multiplication and use a wide delta to
+avoid overflow; return failure if region intersection fails. Preserve holes
+in the original clipping region and verify scaling, negative source clipping,
+empty/refused inputs and intersection OOM. Color-key painting still needs the
+shared GC renderer; supplying clipping does not claim that renderer exists.
+A YXBANDED rectangle list with zero-sized entries can leave just one valid
+box. Normalize it to the compact one-box representation before returning,
+as pixman's init_rects does, rather than leaving a noncanonical allocated
+one-box region. Cover that case and append-to-self/overlap validation.

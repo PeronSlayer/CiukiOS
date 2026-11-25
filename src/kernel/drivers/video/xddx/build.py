@@ -14,8 +14,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
-SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c",
-          XSERVER / "src/vgaHW.c", XSERVER / "src/xaaROP.c")
+SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c", HERE / "softfloat.c",
+          XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
+          XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
+          XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
+          XSERVER / "ciuki/native_vbe.c", XSERVER / "ciuki/native_edid.c",
+          XSERVER / "ciuki/native_edid_modes.c", XSERVER / "ciuki/native_modes.c",
+          XSERVER / "ciuki/native_xf86cvt.c", XSERVER / "ciuki/native_xf86gtf.c",
+          ROOT / "third_party/xddx-libm/ciuki/rint.c",
+          XSERVER / "ciuki/vga_native.c", XSERVER / "src/xaaROP.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
@@ -38,7 +45,7 @@ def includes(driver_dirs, freestanding=True):
     the C library subset (freestanding builds only), the X server service
     shim, the unmodified X server headers."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
-        HERE / "include", XSERVER / "include", HERE]
+        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 

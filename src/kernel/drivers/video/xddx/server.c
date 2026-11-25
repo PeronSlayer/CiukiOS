@@ -7,6 +7,7 @@
  * beside it (xorg-server 1.7.7). It contains no register programming and
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
+#include "xddx_objects.h"
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -94,16 +95,24 @@ static DisplayModePtr mode_pool(void)
 static DisplayModePtr find_mode(ScrnInfoPtr scrn, const struct xddx_mode *want)
 {
     DisplayModePtr best = NULL, m = scrn->modes;
-    int target = (int)(want->refresh ? want->refresh : 60) * 1000, distance = 0;
+    int64_t target = (int64_t)(want->refresh ? want->refresh : 60) * 1000, distance = 0;
     if (!m) return NULL;
     do {
         if (m->HDisplay == (int)want->width && m->VDisplay == (int)want->height) {
-            int r = refresh_of(m->Clock, m->HTotal, m->VTotal, m->Flags);
-            int d = r > target ? r - target : target - r;
-            if (want->refresh && (r + 500) / 1000 != (int)want->refresh) { m = m->next; continue; }
+            int64_t r = refresh_of(m->Clock, m->HTotal, m->VTotal, m->Flags);
+            int64_t d = r > target ? r - target : target - r;
+            if (want->refresh && (r + 500) / 1000 != want->refresh) { m = m->next; continue; }
             /* No request: 60 Hz, else the lowest rate above it. */
             if (!want->refresh && r < target - 500) d += 1000000;
-            if (!best || d < distance) { best = m; distance = d; }
+            /* A monitor's actual timing wins over the default table at
+             * the same requested (rounded) rate, even if the default's
+             * frequency is a few millihertz closer to the integer. */
+            int rank = ((r + 500) / 1000 == target / 1000 && (m->type & M_T_DRIVER)) ? 1 : 0;
+            int best_rank = best && ((refresh_of(best->Clock, best->HTotal, best->VTotal, best->Flags) + 500) / 1000 == target / 1000 &&
+                (best->type & M_T_DRIVER)) ? 1 : 0;
+            if (!best || rank > best_rank || (rank == best_rank && d < distance)) {
+                best = m; distance = d;
+            }
         }
         m = m->next;
     } while (m && m != scrn->modes);
@@ -203,14 +212,27 @@ static void release_maps(struct xddx *p)
 static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_start)
 {
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
+    (void)xf86GARTCloseScreen(s->scrn->scrnIndex);
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
+    xddx_objects_screen_fini(&s->screen);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
 }
-static void close_screen(struct xddx *p, struct xddx_screen *s)
+static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
-    if (!s->open) return;
-    if (p->state == XDDX_ACTIVE) quiesce(p, s);
+    if (!s->open && !s->failed_start) return 0;
+    if (p->state == XDDX_ACTIVE && !p->engine_timeouts) quiesce(p, s);
+    if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+    if (s->failed_start) {
+        if (s->scrn->vtSema) s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
+        s->scrn->vtSema = FALSE;
+        release_maps(p);
+        generation_end(p, s, true);
+        s->failed_start = false;
+        s->xaa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
+        p->current = NULL; p->state = XDDX_CLOSED;
+        return 0;
+    }
     /* dix CloseScreen at server reset. Drivers restore the saved mode only
      * while the screen still owns the VT (vtSema). */
     s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
@@ -221,6 +243,7 @@ static void close_screen(struct xddx *p, struct xddx_screen *s)
     p->current = NULL;
     p->state = XDDX_CLOSED;
     serverGeneration++;
+    return 0;
 }
 
 int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, const struct xddx_services *sv,
@@ -248,6 +271,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
         p->screens[i].device.chipRev = -1;
     }
     xddx_current = p;
+    InitRegions();
     xddx_reset_server();
     /* PROBE_DETECT: match the PCI id against the driver's table, allocate nothing. */
     if (!driver_probe(p, PROBE_DETECT)) {
@@ -261,13 +285,24 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
 enum xddx_state xddx_state(const struct xddx *p) { return p ? p->state : XDDX_CLOSED; }
 void xddx_destroy(struct xddx *p)
 {
-    if (!p || p != xddx_current) return;
-    (void)xddx_close(p);
+    (void)xddx_try_destroy(p);
+}
+int xddx_try_destroy(struct xddx *p)
+{
+    if (!p || p != xddx_current) return -EINVAL_;
+    int closed = xddx_close(p);
+    if (p->current) return closed ? closed : -EBUSY_;
     release_maps(p);
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+        if (p->screens[i].used && !xf86GARTCloseScreen((int)i)) return -EIO_;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+        xddx_objects_screen_fini(&p->screens[i].screen);
+    xddx_objects_reset();
     xddx_free_all();
     xddx_reset_server();
     xddx_current = NULL;
     p->sv->free(p->sv->ctx, p, sizeof(*p));
+    return 0;
 }
 void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 {
@@ -280,20 +315,24 @@ int xddx_close(struct xddx *p)
     if (!p || p != xddx_current) return -EINVAL_;
     xddx_wait_begin();
     p->fault = NULL;
-    if (p->current) close_screen(p, p->current);
+    if (p->current) { int e = close_screen(p, p->current); if (e) return e; }
     return result(p);
 }
 
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
+    if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
     p->fault = NULL;
     /* The screen that owns the hardware is closed first: only then may its
      * slot be reused, and only then may another PreInit touch the chip. */
     if (p->current && (p->current->layout.bpp != l->bpp || p->current->layout.depth != l->depth ||
-                       p->current->layout.pitch_pixels != l->pitch_pixels)) close_screen(p, p->current);
+                       p->current->layout.pitch_pixels != l->pitch_pixels)) {
+        int e = close_screen(p, p->current); if (e) return e;
+    }
+    if (p->current && p->current->failed_start) return -EBUSY_;
     struct xddx_screen *s = screen_for(p, l);
     if (!s) return -ENOMEM_;
     ScrnInfoPtr scrn = s->scrn;
@@ -315,6 +354,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->monitor = &s->monitor;
         if (!scrn->PreInit(scrn, 0)) {
             /* A configuration whose PreInit failed is not kept. */
+            if (!xf86GARTCloseScreen(scrn->scrnIndex)) return -EIO_;
             release_maps(p);
             int e = p->fault ? result(p) : -ENODEV_;
             int index = scrn->scrnIndex; /* scrn is one of the blocks freed next */
@@ -339,6 +379,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         if (!scrn->ScreenInit(index, &s->screen, 0, NULL)) {
             /* Undo what a failed server start leaves: the mode (if it was
              * written), the driver's records, the mappings. */
+            if (!xddx_release_ready(scrn)) {
+                p->current = s; s->failed_start = true;
+                return -EBUSY_;
+            }
             if (scrn->vtSema) { scrn->LeaveVT(index, 0); scrn->vtSema = FALSE; }
             release_maps(p);
             generation_end(p, s, true);
@@ -387,7 +431,8 @@ int xddx_leave(struct xddx *p)
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
     p->fault = NULL;
-    quiesce(p, s);
+    if (!p->engine_timeouts) quiesce(p, s);
+    if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. */
     s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
@@ -429,6 +474,34 @@ int xddx_sync(struct xddx *p)
     if (p->fault) return result(p);
     return finish(p, s);
 }
+int xddx_handoff_3d(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->state != XDDX_ACTIVE) return -EBUSY_;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce ||
+        !p->current->xaa || !p->current->xaa->Sync) return -EOPNOTSUPP_;
+    if (p->engine_timeouts) return -EIO_;
+    int e = xddx_sync(p);
+    if (e) return e;
+    p->state = XDDX_BORROWED_3D;
+    return 0;
+}
+int xddx_handback_2d(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->state != XDDX_BORROWED_3D) return -EBUSY_;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
+    /* No read, write or synthetic wait before the owner proves all GPU
+     * users stopped. On refusal the exact borrowed state is retained. */
+    int e = p->sv->gpu_quiesce(p->sv->ctx);
+    if (e) return e;
+    if (p->engine_timeouts || p->fault) return -EIO_;
+    xddx_wait_begin();
+    e = xddx_resume_2d(p->current->scrn);
+    if (e || p->fault) return e ? e : result(p);
+    p->state = XDDX_ACTIVE;
+    return 0;
+}
 int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 {
     int e = 0;
@@ -448,6 +521,25 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     if (!engine(p, sx, sy, w, h, &e)) return e;
     if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy || !s->dga || !s->dga->BlitRect) return -EOPNOTSUPP_;
     s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy); /* the driver's DGA BlitRect */
+    return finish(p, s);
+}
+/* xaaCpyArea.c: XAADoBitBlt selects xdir and ydir independently for
+ * overlapping drawables; XAAScreenToScreenBitBlt dispatches a single box.
+ * DGA's BlitRect may choose different directions and is not CopyArea. */
+int xddx_copy_area(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
+{
+    int e = 0;
+    struct xddx_screen *s = engine(p, dx, dy, w, h, &e);
+    if (!s) return e;
+    if (!engine(p, sx, sy, w, h, &e)) return e;
+    XAAInfoRecPtr a = s->xaa;
+    int xdir = sx < dx ? -1 : 1, ydir = sy < dy ? -1 : 1;
+    if (!a->SetupForScreenToScreenCopy || !a->SubsequentScreenToScreenCopy ||
+        ((a->CopyAreaFlags & ONLY_TWO_BITBLT_DIRECTIONS) && xdir != ydir) ||
+        ((a->CopyAreaFlags & ONLY_LEFT_TO_RIGHT_BITBLT) && xdir != 1)) return -EOPNOTSUPP_;
+    a->SetupForScreenToScreenCopy(s->scrn, xdir, ydir, GXcopy, ~0u, -1);
+    a->SubsequentScreenToScreenCopy(s->scrn, sx, sy, dx, dy, w, h);
+    SET_SYNC_FLAG(a);
     return finish(p, s);
 }
 int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8], uint32_t fg, uint32_t bg)
@@ -518,8 +610,11 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
     if (flags & TRIPLE_BITS_24BPP) return -EOPNOTSUPP_;
     xaa->SetupForScanlineCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
     xaa->SubsequentScanlineCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
-    unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
     for (int row = 0; row < h; row++) {
+        /* The driver may rotate buffer[0] in SubsequentColorExpandScanline
+         * (i810 scratch-ring staging), as XAA re-reads it for each row. */
+        unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
+        if (!buffer) return -EIO_;
         const uint8_t *in = bits + (size_t)row * stride;
         for (unsigned i = 0; i < padded; i++) {
             uint8_t v = i < bytes ? in[i] : 0;

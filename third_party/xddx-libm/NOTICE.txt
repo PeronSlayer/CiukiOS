@@ -1,0 +1,9 @@
+The retained newlib archive is newlib 4.5.0.20241231, from sourceware.org.
+newlib/libm/math/e_log.c and newlib/libm/common/s_rint.c are compiled
+through the documented views.
+Copyright (C) 1993 Sun Microsystems, Inc. All rights reserved.
+Permission to use, copy, modify, and distribute this software is freely
+granted, provided that the notice is preserved. The complete original
+notice is in upstream/e_log.c; upstream/COPYING.NEWLIB records the archive's
+license notices. The original fdlibm.h is retained for provenance only.
+CiukiOS compilation vocabulary is MIT licensed, separately from upstream.

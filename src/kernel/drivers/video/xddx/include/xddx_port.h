@@ -52,7 +52,7 @@ struct xddx_mode {
     unsigned width, height;
     unsigned refresh; /* Hz; 0 selects the 60 Hz entry (or the nearest above) */
 };
-enum xddx_state { XDDX_CLOSED, XDDX_ACTIVE, XDDX_AWAY };
+enum xddx_state { XDDX_CLOSED, XDDX_ACTIVE, XDDX_AWAY, XDDX_BORROWED_3D };
 #define XDDX_MAX_SCREENS 6u
 struct xddx;
 struct xddx_driver;
@@ -65,13 +65,26 @@ int xddx_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode
 int xddx_leave(struct xddx *);
 int xddx_close(struct xddx *);
 void xddx_destroy(struct xddx *);
+/* Checked destruction for providers whose teardown can fail (AGP). On
+ * error the instance and outstanding resources remain live for a retry;
+ * the platform must retain their leases/backing. Success invalidates p. */
+int xddx_try_destroy(struct xddx *);
 enum xddx_state xddx_state(const struct xddx *);
 /* 2D. -EOPNOTSUPP: the driver does not offer the primitive on this chip or
  * depth (nothing was written). -ETIMEDOUT: the engine did not answer; the
  * fault is latched and the caller must stop using the engine. */
 int xddx_sync(struct xddx *);
+/* Serialized by the single display/DRM owner. Handoff flushes 2D; handback
+ * requires gpu_quiesce's bounded stop proof and the driver's original ring
+ * refresh. Refusal retains ownership/backing; never call Mesa concurrently.
+ * Ports without the driver hook/proof capability return EOPNOTSUPP. */
+int xddx_handoff_3d(struct xddx *);
+int xddx_handback_2d(struct xddx *);
 int xddx_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int xddx_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
+/* XAA CopyArea dispatch for one clipped rectangle (xaaCpyArea.c), with
+ * independently selected horizontal/vertical overlap directions. */
+int xddx_copy_area(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int xddx_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);
 /* bits: w x h, MSB first, each row padded to 32 bits (stride in bytes). */
 int xddx_expand(struct xddx *, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg);

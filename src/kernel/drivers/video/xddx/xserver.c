@@ -8,12 +8,16 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include "xddx_objects.h"
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
 #include "shadowfb.h"
 #include "xf86fbman.h"
+#include "xddx_modes.h"
 #include <sys/time.h>
+#include <stdio.h>
+#include <string.h>
 
 struct xddx *xddx_current;
 static ScrnInfoPtr screens[MAXSCREENS];
@@ -245,7 +249,35 @@ int xf86GetVerbosity(void) { return 0; }
 void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips) {}
 void xf86PrintDepthBpp(ScrnInfoPtr scrp) {}
 void xf86PrintModes(ScrnInfoPtr scrp) {}
+void xf86PrintModeline(int index, DisplayModePtr mode) {}
+char *XNFprintf(const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    va_list copy; va_copy(copy, args);
+    int n = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    char *text = n >= 0 ? xalloc((unsigned long)n + 1) : NULL;
+    if (text) vsnprintf(text, (size_t)n + 1, format, args);
+    va_end(args);
+    return text;
+}
+char *xnfstrdup(const char *text)
+{
+    if (!text) return NULL;
+    size_t n = strlen(text) + 1;
+    char *copy = xalloc(n);
+    if (copy) memcpy(copy, text, n);
+    return copy;
+}
 void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
+
+/* xf86Option.c: option token lookup, including options not present in the
+ * user configuration (their table default still has a value). */
+OptionInfoPtr xf86TokenToOptinfo(const OptionInfoRec *table, int token)
+{
+    if (table) for (; table->name; table++) if (table->token == token) return (OptionInfoPtr)table;
+    return NULL;
+}
 
 /* ---- device access (compiler.h, os-support) ---- */
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
@@ -253,6 +285,8 @@ void xddx_wait_begin(void) { if (P) poll_reset(); }
 /* Weak defaults of the port link-time hooks (xddx.h). */
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
+__attribute__((weak)) bool xddx_3d_supported(void) { return false; }
+__attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn) { (void)scrn; return -95; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -443,8 +477,21 @@ unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max)
 int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o)
 {
     if (v) *v = 0;
+    if (P && dev == &P->host_bridge && v && !(o & 3) && o <= 252 && P->sv->host_config_read)
+        return P->sv->host_config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
     if (!P || dev != &P->dev || !v || (o & 3) || o > 252 || !P->sv->config_read) return 19;
     return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+}
+struct pci_device *xddx_host_bridge(void)
+{
+    uint32_t id = 0, cls = 0;
+    if (!P || !P->sv->host_config_read || P->sv->host_config_read(P->sv->ctx, 0, &id) ||
+        P->sv->host_config_read(P->sv->ctx, 8, &cls) || (id & 0xffff) == 0xffff ||
+        (cls >> 16) != 0x0600) return NULL;
+    P->host_bridge.vendor_id = (uint16_t)id;
+    P->host_bridge.device_id = (uint16_t)(id >> 16);
+    P->host_bridge.device_class = cls >> 8;
+    return &P->host_bridge;
 }
 int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
 {
@@ -580,13 +627,14 @@ Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
 int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
-    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
-     * BIOS (vbe, int10) and DDC probing belong to the CiukiOS firmware broker
-     * and monitor service; like a server without those modules, the driver
-     * then skips them. */
+    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c.
+     * VBE DDC is offered only to an opted-in port with the complete broker
+     * transport; the firmware profile owns all other VBE operations. */
     static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
+    if (xddx_ddc_available() && (!xf86NameCmp(name, "vbe") || !xf86NameCmp(name, "int10") || !xf86NameCmp(name, "ddc")))
+        return (pointer)1;
     /* Further registration-only modules the driver descriptor names. */
     for (const char *const *m = xddx_driver_modules(); m && *m; m++)
         if (!xf86NameCmp(name, *m)) return (pointer)1;
@@ -834,8 +882,20 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         else if (scrp->videoRam > 0 && (long)pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
                  (long)scrp->videoRam * 1024) m->status = MODE_MEM;
         else if (apertureSize > 0 && (long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
+        else if (P->sv->mode_allowed && !P->sv->mode_allowed(P->sv->ctx, (unsigned)m->HDisplay, (unsigned)m->VDisplay)) m->status = MODE_BAD;
+        else if (P->sv->timing_allowed && !P->sv->timing_allowed(P->sv->ctx, (uint32_t)m->Clock * 1000, (unsigned)m->HTotal, (unsigned)m->VTotal)) m->status = MODE_BAD;
         else if (scrp->ValidMode) m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
         if (m->status != MODE_OK) continue;
+        if (scrp->monitor && scrp->monitor->DDC &&
+            scrp->monitor->nHsync && scrp->monitor->nVrefresh) {
+            DisplayModePtr next = m->next;
+            m->next = NULL;
+            xf86ValidateModesSync(scrp, m, scrp->monitor);
+            m->next = next;
+            if (m->status != MODE_OK) continue;
+        }
+        if (scrp->monitor && scrp->monitor->DDC && scrp->monitor->maxPixClock > 0 &&
+            m->Clock > scrp->monitor->maxPixClock) { m->status = MODE_CLOCK_HIGH; continue; }
         if (m->VDisplay > height) height = m->VDisplay;
         m->prev = last;
         if (last) last->next = m; else first = m;
@@ -854,7 +914,7 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
     return count;
 }
 
-/* ---- screen objects (dix, mi, fb): registrations only ---- */
+/* ---- screen services: visual registrations and real CPU pixmap lifetime ---- */
 void miClearVisualTypes(void) {}
 Bool miSetVisualTypes(int depth, int visuals, int bitsPerRGB, int preferredVis) { return TRUE; }
 Bool miSetPixmapDepths(void) { return TRUE; }
@@ -870,7 +930,8 @@ void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias) {}
 void SetTimeSinceLastInputEvent(void) {}
 int xddx_pixmap_byte_pad(int width, int depth)
 {
-    int bpp = depth == 1 ? 1 : depth <= 8 ? 8 : depth <= 16 ? 16 : 32;
+    int bpp = xddx_bits_per_pixel(depth);
+    if (!bpp || width < 0 || width > (0x7fffffff - 31) / bpp) return 0;
     return ((width * bpp + 31) >> 5) << 2;
 }
 /* common/xf86Init.c: CiukiOS never ends the server process under a driver. */
@@ -893,21 +954,14 @@ Bool xf86LoaderCheckSymbol(const char *name)
 /* dix/events.c UpdateCurrentTime: currentTime is read from the platform
  * clock whenever it is used (xddx_timestamp). */
 void UpdateCurrentTime(void) {}
-/* fb/fbscreen.c fbGetScreenPixmap and mi/miscrinit.c miModifyPixmapHeader:
- * the screen pixmap only records the frame the driver gives it. */
+/* fb/fbscreen.c fbGetScreenPixmap: the screen header borrows the frame
+ * the driver gives it. CPU pixmaps use the pinned DIX/FB routines. */
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
-static Bool modify_pixmap_header(PixmapPtr pixmap, int width, int height, int depth, int bpp, int devKind, pointer bits)
-{
-    if (!pixmap) return FALSE;
-    if (devKind > 0) pixmap->devKind = devKind;
-    if (bits) pixmap->devPrivate.ptr = bits;
-    return TRUE;
-}
 Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp)
 {
-    /* fb's one effect the driver depends on: the screen's visual list. */
+    /* Native visual setup, borrowed screen header and CPU pixmap hooks. */
     ScrnInfoPtr scrn = xf86Screens[pScreen->myNum];
     struct xddx_screen *s = xddx_screen(scrn);
     if (!s) return FALSE;
@@ -918,7 +972,15 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->BlockHandler = block_handler; /* miScreenInit: NoopDDA */
     pScreen->WakeupHandler = wakeup_handler;
     pScreen->GetScreenPixmap = get_screen_pixmap;
-    pScreen->ModifyPixmapHeader = modify_pixmap_header;
+    pScreen->ModifyPixmapHeader = miModifyPixmapHeader;
+    pScreen->CreatePixmap = fbCreatePixmap;
+    pScreen->DestroyPixmap = fbDestroyPixmap;
+    pScreen->totalPixmapSize = sizeof(PixmapRec);
+    pScreen->pixmap.drawable = (DrawableRec){.type = DRAWABLE_PIXMAP,
+        .depth = (unsigned char)scrn->depth, .bitsPerPixel = (unsigned char)bpp,
+        .width = (unsigned short)xsize, .height = (unsigned short)ysize,
+        .pScreen = pScreen, .serialNumber = NEXT_SERIAL_NUMBER};
+    pScreen->pixmap.refcnt = 1;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -934,11 +996,6 @@ void xf86SetBlackWhitePixels(ScreenPtr pScreen) {}
 void xf86SetBackingStore(ScreenPtr pScreen) {}
 void xf86SetSilkenMouse(ScreenPtr pScreen) {}
 void *xf86GetPointerScreenFuncs(void) { return NULL; }
-int xddx_region_equal(RegionPtr a, RegionPtr b)
-{
-    return a->extents.x1 == b->extents.x1 && a->extents.y1 == b->extents.y1 &&
-           a->extents.x2 == b->extents.x2 && a->extents.y2 == b->extents.y2 && !a->data && !b->data;
-}
 Atom MakeAtom(const char *string, unsigned length, Bool makeit)
 {
     Atom a = 5381;
@@ -1054,7 +1111,12 @@ Bool DGAInit(ScreenPtr pScreen, DGAFunctionPtr funcs, DGAModePtr modes, int num)
     return TRUE;
 }
 Bool ShadowFBInit(ScreenPtr pScreen, RefreshAreaFuncPtr refreshArea) { return FALSE; }
-int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors) { return 0; }
+int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
+{
+    /* Original xf86xv.c initializes the result even for an empty list. */
+    if (Adaptors) *Adaptors = NULL;
+    return 0;
+}
 Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
@@ -1070,9 +1132,9 @@ int xf86XVRegisterGenericAdaptorDriver(xf86XVInitGenericAdaptorPtr InitFunc) { r
 Bool xf86XVRegisterOffscreenImages(ScreenPtr pScreen, XF86OffscreenImagePtr images, int num) { return TRUE; }
 XF86VideoAdaptorPtr xf86XVAllocateVideoAdaptorRec(ScrnInfoPtr pScrn) { return xcalloc(1, sizeof(XF86VideoAdaptorRec)); }
 /* The X video extension has no CiukiOS client: PutImage is never dispatched. */
-Bool xf86XVClipVideoHelper(BoxPtr dst, INT32 *xa, INT32 *xb, INT32 *ya, INT32 *yb, RegionPtr reg, INT32 width, INT32 height)
-{ return FALSE; }
 void xf86XVFillKeyHelper(ScreenPtr pScreen, CARD32 key, RegionPtr clipboxes) {}
+/* Same undispatched XVideo window helper; no CiukiOS overlay client. */
+void xf86XVFillKeyHelperDrawable(DrawablePtr drawable, CARD32 key, RegionPtr clipboxes) {}
 void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, int h, int w)
 {
     const unsigned char *s = src; unsigned char *d = dst;
@@ -1091,20 +1153,10 @@ int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus)
 xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
 xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
-Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
-vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
-xf86MonPtr vbeDoEDID(vbeInfoPtr pVbe, pointer pDDCModule) { return NULL; }
-void vbeFree(vbeInfoPtr pVbe) {}
-/* The vbe and int10 modules are absent in the native profile (VBEInit
- * returns NULL), so no driver holds a vbeInfoRec or an xf86Int10InfoRec to
- * pass these. They latch a fault if reached anyway. */
+/* The native VBE profile is DDC-only. Mode queries/changes remain absent
+ * even when a driver holds its DDC record. Latch a fault on misuse. */
 static void unreachable_firmware(void) { if (P && !P->fault) P->fault = "firmware_module_absent"; }
 Bool VBEGetVBEMode(vbeInfoPtr pVbe, int *mode) { unreachable_firmware(); return FALSE; }
 Bool VBESetVBEMode(vbeInfoPtr pVbe, int mode, VbeCRTCInfoBlock *crtc) { unreachable_firmware(); return FALSE; }
-void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
-/* xf86InitInt10: the int10 module is absent in the native profile
- * (xf86LoadSubModule), so a driver that checks the load never calls it;
- * otherwise it answers as a failed soft boot does. */
-xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
-void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
-pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
+
+__attribute__((weak)) bool xddx_release_ready(ScrnInfoPtr scrn) { (void)scrn; return true; }
