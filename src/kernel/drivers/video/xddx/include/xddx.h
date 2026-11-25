@@ -13,8 +13,10 @@
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
+#include "xddx_io.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
+#define XDDX_SCRN_PRIVATES 32
 #define XDDX_ENGINE_BUDGET_US 500000u
 /* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
  * reads and then continues; the port bounds the same wait by time. */
@@ -35,6 +37,7 @@ struct xddx_screen {
     XAAInfoRecPtr xaa;
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
+    bool fb_access_disabled;
     xf86LoadPaletteProc *load_palette;
     int palette_bits, palette_colors;
     DGAFunctionPtr dga;
@@ -86,7 +89,12 @@ struct xddx_driver {
  *                      (xf86-video-tdfx fails PreInit without "ddc"). */
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
+const char *const *xddx_server_modules(void);
 struct xddx {
+    bool discovery_dispatch;
+    unsigned long discovery_failures;
+    unsigned long alloc_failures; /* source-service transactional OOM detection */
+    struct xddx_file *files[8];
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
@@ -106,11 +114,22 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    int libc_errno; /* private DRM/libc error slot under the display lease */
+    unsigned long mode_effects; /* hardware callback attempts, for mode-failure quarantine */
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
-    int private_indexes;
+    DevUnion *entity_privates;
+    int entity_private_count;
+    bool entity_shared, entity_sharable, entity_primary_initialized;
+    OsTimerPtr timers;
+    struct xddx_randr *randr_screens; /* owned native registries, detach before heap release */
+    struct xddx_native_cursor *crtc_cursors;
+    struct _Damage *damages;
+    struct xddx_shadow *shadows;
+    unsigned damage_dispatch;
     void *blocks; /* live X allocations */
+    struct _I2CBusRec *i2c_buses; /* optional shared upstream I2C service */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
     unsigned long clock; /* layout use counter */
     /* server.c working storage (too large for kernel stack frames) */
@@ -120,11 +139,23 @@ struct xddx {
     bool palette_valid, cursor_shown;
 };
 extern struct xddx *xddx_current;
+Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 void xddx_reset_server(void);
 void xddx_free_all(void);
 void xddx_free_owner(unsigned long owner);
+void xddx_shadow_release(unsigned long owner);
+void xddx_shadow_forget(DrawablePtr);
+void xddx_damage_forget(DrawablePtr);
+void xddx_damage_release(unsigned long owner);
+void xddx_timer_check(void);
+void xddx_timer_release(unsigned long owner);
+void xddx_i2c_release(int screen); /* -1: all; detach before heap reclamation */
+void xddx_randr_release(unsigned long owner); /* ~0ul: all; before heap reclamation */
+void xddx_randr_notify(ScrnInfoPtr);
+void xddx_cursors_release(unsigned long owner);
+void xddx_cursors_detach(ScrnInfoPtr);
 void xddx_forget_screen(int index);
 /* Every server request starts its status waits afresh (fx-gap61 tdfxddx):
  * a driver whose engine commands go to a command FIFO in video memory polls

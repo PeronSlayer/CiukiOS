@@ -27,6 +27,7 @@
 #define XFreeXDGA 1
 #define DPMSExtension 1
 #define _X_EXPORT
+#define _X_INLINE inline
 #define _X_ATTRIBUTE_PRINTF(a, b) __attribute__((format(printf, a, b)))
 #define _X_DEPRECATED
 #define _X_INTERNAL
@@ -43,6 +44,7 @@
 #define MAXFORMATS 8
 
 /* ---- Xmd.h / X.h / misc.h ---- */
+typedef unsigned short Rotation;
 typedef uint8_t CARD8;
 typedef uint16_t CARD16;
 typedef uint32_t CARD32;
@@ -75,6 +77,7 @@ typedef unsigned char KeyCode;
 #define BadValue 2
 #define BadMatch 8
 #define BadAlloc 11
+#define BadAccess 10
 #define BadImplementation 17
 #define LSBFirst 0
 #define MSBFirst 1
@@ -159,13 +162,16 @@ typedef struct _PixmapStub *PixmapPtr;
 typedef struct _GCStub { int unused; } GC, *GCPtr;
 typedef void (*GetImageProcPtr)(void);
 typedef void (*GetSpansProcPtr)(void);
-typedef void (*CopyWindowProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
 typedef struct _ClientStub *ClientPtr;
 typedef struct _ColormapStub *ColormapPtr;
 typedef struct _CursorStub *CursorPtr;
+/* Borrowed native upload view, the consumed cursorstr.h members only. No X
+ * cursor resource/refcount API is implemented at this private boundary. */
+typedef struct { unsigned short width, height; CARD32 *argb; } XddxCursorBits;
+struct _CursorStub { XddxCursorBits *bits; };
 typedef struct _PictureStub *PicturePtr;
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
@@ -194,11 +200,34 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
+typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec, RegionPtr);
+#ifdef XDDX_EXTENDED_I2C
+RegionPtr xddx_region_create(const BoxRec *, int);
+void xddx_region_destroy(RegionPtr);
+#define REGION_CREATE(screen, box, count) xddx_region_create((box), (count))
+#define REGION_DESTROY(screen, region) xddx_region_destroy(region)
+void xddx_region_init(RegionPtr, const BoxRec *);
+void xddx_region_uninit(RegionPtr);
+Bool xddx_region_copy(RegionPtr, const RegionRec *);
+Bool xddx_region_union(RegionPtr, const RegionRec *, const RegionRec *);
+Bool xddx_region_subtract(RegionPtr, const RegionRec *, const RegionRec *);
+void xddx_region_translate(RegionPtr, int, int);
+#define REGION_NULL(screen, region) xddx_region_init((region), NULL)
+#define REGION_EMPTY(screen, region) xddx_region_uninit(region)
+#define REGION_COPY(screen, dst, src) xddx_region_copy((dst), (src))
+#define REGION_UNINIT(screen, region) xddx_region_uninit(region)
+#define REGION_UNION(screen, dst, a, b) xddx_region_union((dst), (a), (b))
+#define REGION_SUBTRACT(screen, dst, a, b) xddx_region_subtract((dst), (a), (b))
+#define REGION_TRANSLATE(screen, region, x, y) xddx_region_translate((region), (x), (y))
+#define REGION_NOTEMPTY(screen, region) (REGION_NUM_RECTS(region) != 0)
+#define REGION_EXTENTS(screen, region) (&(region)->extents)
+#else
 #define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
 #define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
-#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
 #define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
 #define REGION_UNINIT(screen, region) ((void)(region)) /* no allocated rectangle data */
+#endif
+#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
 #define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
 #define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
 int xddx_region_equal(RegionPtr, RegionPtr);
@@ -218,9 +247,18 @@ typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer)
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* pixmapstr.h: the members a driver touches on the screen pixmap
  * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
+struct _DrawableStub {
+    ScreenPtr pScreen;
+    unsigned short width, height;
+    unsigned char depth, bitsPerPixel, type;
+    short x, y;
+};
 struct _PixmapStub {
+    struct _DrawableStub drawable;
     int devKind;
     DevUnion devPrivate;
+    pointer exa_driver_private; /* borrowed payload; no EXA allocation/migration */
+    struct xddx *exa_instance;
 };
 typedef struct _PixmapStub PixmapRec;
 typedef PixmapPtr (*GetScreenPixmapProcPtr)(ScreenPtr);
@@ -234,14 +272,20 @@ typedef struct _Screen {
     unsigned char rootDepth;
     CloseScreenProcPtr CloseScreen;
     SaveScreenProcPtr SaveScreen;
+    CreateScreenResourcesProcPtr CreateScreenResources;
     /* dix BlockHandler/WakeupHandler chain (miScreenInit installs no-ops;
      * xf86-video-tdfx wraps BlockHandler for its Xv timer). */
     ScreenBlockHandlerProcPtr BlockHandler;
     ScreenWakeupHandlerProcPtr WakeupHandler;
     GetScreenPixmapProcPtr GetScreenPixmap;
+    PixmapPtr (*GetWindowPixmap)(WindowPtr);
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
+    PixmapPtr (*CreatePixmap)(ScreenPtr, int, int, int, unsigned);
+    Bool (*DestroyPixmap)(PixmapPtr);
     pointer devPrivate;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
+    pointer randr_private; /* optional native record registry; no X endpoint */
+    pointer shadow_private; /* optional native packed-shadow registration */
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -251,6 +295,13 @@ typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
 typedef int (*ProcFunctionPtr)(ClientPtr);
 typedef struct _OsTimerRec *OsTimerPtr;
 typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+#define TimerAbsolute (1 << 0)
+#define TimerForceOld (1 << 1)
+Bool TimerForce(OsTimerPtr);
+void TimerCancel(OsTimerPtr);
+void TimerFree(OsTimerPtr);
+void TimerCheck(void);
+OsTimerPtr TimerSet(OsTimerPtr, int, CARD32, OsTimerCallback, pointer);
 
 /* ---- libpciaccess ---- */
 typedef uint64_t pciaddr_t;
@@ -292,6 +343,8 @@ int pci_device_read_rom(struct pci_device *, void *buffer);
  * validated as the drivers validate the int10 copy (55h AAh, nonzero size
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
+int pci_device_cfg_read(struct pci_device *, void *, pciaddr_t, pciaddr_t, pciaddr_t *);
+int pci_device_cfg_write(struct pci_device *, const void *, pciaddr_t, pciaddr_t, pciaddr_t *);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
@@ -358,6 +411,24 @@ void *xddx_realloc_c(void *old, size_t bytes);
 #define VIDMEM_READONLY 0x20
 void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
+typedef struct _XvPort *XvPortPtr;
+typedef struct _XvAdaptor *XvAdaptorPtr;
+typedef struct _XvImage *XvImagePtr;
+#define DRAWABLE_WINDOW 0
+#define DRAWABLE_PIXMAP 1
+pointer exaGetPixmapDriverPrivate(PixmapPtr);
+Bool xddx_region_intersect(RegionPtr, RegionPtr, RegionPtr);
+#ifdef XDDX_EXTENDED_I2C
+#define REGION_INIT(screen, region, box, size) xddx_region_init((region), (box))
+#else
+#define REGION_INIT(screen, region, box, size) ((region)->extents = *(box), (region)->data = NULL)
+#endif
+#define REGION_INTERSECT(screen, dst, a, b) xddx_region_intersect((dst), (a), (b))
+char *xstrdup(const char *);
+char *XNFprintf(const char *, ...) _X_ATTRIBUTE_PRINTF(1, 2);
+#define xnfstrdup(s) xstrdup(s)
+PixmapPtr GetScratchPixmapHeader(ScreenPtr, int, int, int, int, int, pointer);
+void FreeScratchPixmapHeader(PixmapPtr);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
 void NoopDDA(void); /* dix.h */

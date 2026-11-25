@@ -14,6 +14,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
+# Opt-in shared math composition, using the SDK's exact newlib pin. This is
+# not part of SHARED: existing driver objects retain their source inventories.
+LIBM = ROOT / 'third_party/newlib-ddx-libm'
+MATH_SOURCES = tuple(LIBM / 'ciuki/gen' / n for n in (
+    's_floor.c', 's_ceil.c', 's_fabs.c', 'sf_frexp.c', 's_lrint.c', 's_rint.c',
+    's_sin.c', 's_cos.c', 'e_log.c', 'e_pow.c', 'e_fmod.c', 'e_rem_pio2.c',
+    'k_rem_pio2.c', 'k_sin.c', 'k_cos.c', 's_scalbn.c', 's_copysign.c', 'e_sqrt.c'))
+MATH_NAMES = ('floor', 'ceil', 'fabs', 'frexpf', 'lrint', 'rint', 'sin', 'cos',
+              'log', 'pow', 'fmod', 'scalbn', 'copysign')
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c",
           XSERVER / "src/vgaHW.c", XSERVER / "src/xaaROP.c")
 # What a driver's combined object may leave undefined: the kernel's C

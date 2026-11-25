@@ -23,8 +23,8 @@ class XddxTests(unittest.TestCase):
     def test_single_upstream_inventory(self):
         record = json.loads((SERVER / 'UPSTREAM.json').read_text())
         listed = dict(reversed(row.split('  ', 1)) for row in (SERVER / 'SHA256SUMS').read_text().splitlines())
-        self.assertEqual(listed, record['files'])
-        self.assertEqual(set(listed), set(record['original_paths']))
+        self.assertEqual(listed, {**record['files'], record['archive']: record['archive_sha256']})
+        self.assertEqual(set(record['files']), set(record['original_paths']))
         # No duplicated VBE header or COPYING from the two imports.
         originals = list(record['original_paths'].values())
         self.assertEqual(len(originals), len(set(originals)))

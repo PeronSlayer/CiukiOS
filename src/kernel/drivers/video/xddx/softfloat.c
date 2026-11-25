@@ -244,6 +244,65 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
     return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
 }
 
+/* binary64 -> binary32, including gradual underflow. Keep one sticky bit
+ * before the final nearest/even rounding; never cast through an integer. */
+uint32_t ciuki_sf_to_single(uint64_t a)
+{
+    uint32_t sign = (uint32_t)(a >> 32) & 0x80000000u;
+    int e = exponent(a);
+    uint64_t sig = a & FRAC;
+    if (e == 0x7ff) return sign | 0x7f800000u | (sig ? 0x400000u | (uint32_t)(sig >> 29) : 0);
+    if (!e) return sign; /* even the largest binary64 subnormal rounds to zero */
+    e -= 1023;
+    sig |= HIDDEN;
+    if (e > 127) return sign | 0x7f800000u;
+    int drop = 29 + (e < -126 ? -126 - e : 0);
+    /* A 53-bit significand shifted by >=54 is below half of the least
+     * binary32 subnormal. Avoid oversized shifts for very small doubles. */
+    if (drop > 53) return sign;
+    uint64_t kept = sig >> drop, rest = sig & ((1ull << drop) - 1);
+    uint64_t half = 1ull << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1))) kept++;
+    if (e < -126) return sign | (uint32_t)kept;
+    if (kept == 0x1000000) { kept >>= 1; e++; }
+    if (e > 127) return sign | 0x7f800000u;
+    return sign | (uint32_t)(e + 127) << 23 | ((uint32_t)kept & 0x7fffffu);
+}
+uint32_t ciuki_sf_single_add(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_sub(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_mul(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_div(uint32_t a, uint32_t b)
+{
+    /* Widening a quotient rounded to nearest could lose a decisive sticky
+     * bit. Divide normalized 24-bit significands directly, retaining it. */
+    uint64_t x = ciuki_sf_from_single(a), y = ciuki_sf_from_single(b);
+    int xe = exponent(x), ye = exponent(y);
+    if (!xe || !ye || xe == 0x7ff || ye == 0x7ff)
+        return ciuki_sf_to_single(ciuki_sf_div(x, y));
+    uint64_t xs = ((x & FRAC) | HIDDEN) >> 29;
+    uint64_t ys = ((y & FRAC) | HIDDEN) >> 29;
+    int e = xe - ye;
+    if (xs < ys) { xs <<= 1; e--; }
+    uint64_t num = xs << 31;
+    uint64_t q = num / ys;
+    q |= (num % ys) != 0;
+    /* Exact encoding of the quotient's leading 32 bits plus sticky in a
+     * binary64. It has more than enough bits for binary32 subnormal rounding. */
+    return ciuki_sf_to_single(((x ^ y) & SIGN) | (uint64_t)(e + 1023) << 52 |
+                              ((q & 0x7fffffffull) << 21));
+}
+uint32_t ciuki_sf_to_uint(uint64_t a)
+{
+    if (is_nan(a) || (a & SIGN)) return 0;
+    int e = exponent(a) - 1023;
+    if (e < 0) return 0;
+    if (e > 31) return UINT32_MAX;
+    return (uint32_t)(((a & FRAC) | HIDDEN) >> (52 - e));
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -274,9 +333,21 @@ int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
 uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
+uint32_t __floatunsisf(unsigned v) { return ciuki_sf_to_single(ciuki_sf_from_uint(v)); }
+uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
+uint32_t __addsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_add(a, b); }
+uint32_t __subsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_sub(a, b); }
+uint32_t __mulsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_mul(a, b); }
+uint32_t __divsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_div(a, b); }
+int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
+unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
+unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __unordsf2(uint32_t a, uint32_t b) { return ciuki_sf_compare(ciuki_sf_from_single(a), ciuki_sf_from_single(b)) == 2; }
 #endif

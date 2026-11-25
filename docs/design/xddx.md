@@ -273,3 +273,126 @@ driver calls, in a way no other port's records or initialisers change:
 ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
+
+## Radeon source compilation stage (fx-ddxradeon)
+
+The full ATI 6.14.6 release is retained, with a compilation inventory for all
+26 unconditional UMS sources. Its shared header/vocabulary additions are listed
+in the server PATCHES.md. `radeon2d/ddx_build.py` is intentionally outside the
+canonical build. Round 2 supplies opt-in shared upstream I2C/E-DDC/EDID/CVT
+and mode utilities, binary32 runtime, tracked strings and PCI block-read
+services. The native profile selects these using XDDX_EXTENDED_I2C and
+`extended.c`; existing ports keep their existing service profile. I2C bus
+registrations belong to each server instance and detach before heap teardown.
+Compilation and source-model checks still leave unresolved RandR lifecycle,
+libm, X DRI/EXA and R300 KMS services. The operational Radeon owner has not
+been replaced.
+The current boundary and KMS coordination requirements are in
+[radeon-ddx-port.md](radeon-ddx-port.md). No new service is advertised as
+implemented simply because its declaration exists.
+
+## Radeon continuation: opt-in CRTC, timer, multimedia and math services
+
+The native shared layer now supplies instance-owned PCI entity private arrays,
+separate sharable/shared/primary-init state and globally stable bounded screen
+private indices (the pinned modules cache those indices in statics). Scratch
+pixmaps own headers only; framebuffer disable/enable preserves the saved pixel
+pointer across repeated calls. Static loader requests negotiate the pinned
+XAA 1.2.1/video ABI 6.0 metadata and refuse missing modules or unsupported
+requirements. These are private server records, with no SDK ABI change.
+
+The opt-in extended composition includes selected complete 1.7.7 CRTC record
+and DPMS functions plus complete FI1236/MSP3430/TDA9885/UDA1380 I2C modules.
+The sole server manifest/patch ledger covers every imported byte and view.
+CRTC DPMS preserves the VT check and power ordering. Timers are per-instance,
+detach before screen heap release, preserve callback allocation ownership,
+handle 32-bit clock wrap, and run through the native BlockHandler. A consumer
+must periodically dispatch that handler; these services do not claim a complete
+RandR/Xv event server or a working card without its runtime acceptance gates.
+
+Optional MATH_SOURCES in build.py selects 18 complete generic fdlibm sources
+from the SDK-pinned newlib 4.5.0.20241231 archive, retained with notices and
+hashes in third_party/newlib-ddx-libm. libm.c supplies IEEE-core aliases for
+log/pow/fmod. The existing soft-float runtime supplies fixed nearest/even
+arithmetic; no process errno/fenv endpoint is claimed. The sources are separate
+objects and acquire no new kernel-undefined allowlist entries. See the
+[newlib libm manual](https://sourceware.org/newlib/libm.html) and that import's
+PATCHES.md. Host differential checks and target no-FPU/nm/link audits qualify
+only these services, not an admitted Radeon lifecycle.
+
+The extended composition also provides pinned output records, EDID mode/quirk
+algorithms, GTF and native RandR property records. The source selections and
+all allocation/cleanup/bounds corrections are in the shared server patch
+ledger. Native output creation clones the pinned option schema without an
+xorg.conf Monitor parser. Property changes store current/pending values,
+call the driver's property callbacks and increment a native notification
+serial; no X protocol event endpoint is implied. EDID mode discovery fails
+atomically if any nested allocation fails. These records do not supply
+screen setup, mode commit/rollback or hardware cursor distribution.
+
+Private optional xddx_services.file_open/file_read/file_close use opaque
+read-only handles. Open returns negative errno on failure, read returns a
+byte count or negative errno, and close relinquishes the handle even when it
+reports failure. The shared io.c owns at most eight streams per instance,
+supports partial reads and closes streams before their screen heap is freed.
+Missing callbacks and write modes fail. These private kernel records are not
+SDK declarations. No native owner currently supplies the callbacks. The
+same opt-in service provides the three Radeon integer option conversions
+(%d/%u and literals) with checked overflow; it does not interpose host libc.
+
+The private per-screen RandR registry borrows its CRTC/output arrays. It must
+be initialized once, populated by the future CRTC ScreenInit provider and
+detached before those objects are freed. Selected pinned FirstOutput/GammaSet
+and native gamma dispatch routines preserve primary/CRTC order, VT refusal
+of hardware accesses and inactive-CRTC storage. Gamma resize uses the new
+plane count; OOM and a hardware fault latch propagate failure. This registry
+does not implement mode commit, screen publication or rollback.
+
+
+Continuation round 5 adds pinned CRTC mode dispatch and a native screen/cursor
+binding, with the detailed contract in radeon-ddx-port.md and every source
+adaptation in the server ledger. Allocation/fixup refusal restores the software
+mode; hardware callback faults stop dispatch and require owner quarantine.
+Desired/single-mode failures restore saved mode/route records. Identity rotation
+is the only admitted path while the rotation/shadow engine is absent. Native
+screen records have independent gamma/property storage, transactional creation,
+wrapped resource/close hooks, and detach before native record/owner destruction.
+The CRTC cursor binding retains realized mono/ARGB images and positions for
+reload without an X input device, preserves hidden visibility and refuses VT,
+transform, missing-callback and faulted requests. Its private ARGB upload view
+has no X cursor resource or refcount ownership. All these services remain opt-in;
+they do not admit the incomplete Radeon owner or replace canonical scanout.
+
+
+The round-6 opt-in composition adds true 16-bit region storage using the
+repository's pristine pixman 0.46.4 core, pinned-server damage reporting and
+packed shadow copies. See radeon-ddx-port.md for the preimplementation contract
+and primary-source decisions. Native registrations are explicit pixmap damage;
+there is no X window/GC interception or implicit client rendering endpoint.
+Allocation failure preserves regions and suppresses callbacks; failed shadow
+copies retain dirty state. Per-screen hooks and per-instance ownership detach
+before close or heap release. Nonidentity rotation is still refused.
+
+The Radeon staged composition now also uses shared initial.c, dga.c and video.c.
+Initial output configuration selects pinned server 1.7.7 whole definitions and
+runs before CRTC activation with bounded callback/allocation-failure recovery.
+Native key fill uses CPU pixmaps with explicit damage; EXA payloads are borrowed
+instance-bound slots; absent XvMC registration is refused faithfully. These are
+private kernel records, not public SDK/ABI additions. Exact adaptations and
+limits are in third_party/xorg-server-headers/PATCHES.md and
+radeon-ddx-port.md. Their UMS symbol closure does not admit the full conditional
+EXA/DRI/KMS composition or replace the operational Radeon display owner.
+
+The round-8 Radeon source stage additionally compiles the conditional DRI1 path.
+Shared native DRI record helpers retain the pinned 1.7.7 signatures and SAREA
+layout. Screen registration refuses the absent full DRI context/drawable/GLX
+provider before publishing hooks or touching DRM. This does not replace the
+existing authenticated DRI1 owner seam. See radeon-ddx-port.md for the contract
+and the exact provider obligations; neither compilation nor a native refusal
+test admits that conditional composition into the canonical image.
+
+The same source stage now compiles the complete conditional EXA group, with
+RENDER and all included render functions. Private picture vocabulary and
+screen pixmap callback declarations follow retained 1.7.7 inputs. Pinned EXA
+allocation/stride utilities and owned region headers are shared; they do not
+register an EXA screen, migrate a pixmap or dispatch hardware rendering.

@@ -1,0 +1,198 @@
+# ATI 6.14.6 compilation-stage adaptations
+
+No upstream file is modified. The complete release archive and extracted
+inventory are checked byte for byte by `tests/host/test_radeon_ddx.py`.
+This is a source-compilation stage, **not a complete or admitted Radeon DDX**.
+The current recipe compiles all 26 unconditional UMS sources plus the shared
+server sources. The opt-in source-stage recipes also compile DRI1 and all
+12 EXA units with RENDER enabled. KMS is retained but not yet compiled.
+DRI1/EXA still have unresolved providers; no runtime admission follows.
+
+1. `ciuki/config.h` selects the xddx 1.7.7 native vocabulary, XAA, ARGB
+   cursors and no KMS. CIUKI_DDX_DRI1 enables XF86DRI/DAMAGE with the pinned
+   DRI/SAREA declarations; CIUKI_DDX_EXA additionally enables USE_EXA/RENDER
+   and supplies the missing shared math prototypes. DRI1 also supplies the
+   original Bool R600LoadShaders(ScrnInfoPtr) declaration, which upstream
+   hides under USE_EXA despite its DRI1-only call site. The default has no DRI. The ATOM interpreter uses the
+   upstream Makefile's `DISABLE_EASF`, `ENABLE_ALL_SERVICE_FUNCTIONS`,
+   `ATOM_BIOS`, `ATOM_BIOS_PARSER`, `DRIVER_PARSER` definitions. `LINUX`
+   prevents CD_Common_Types.h from redefining the already supplied stdint
+   types; it enables no Linux platform service. BO-domain constants 0x2/0x4
+   are exactly `radeon_drm.h`'s GTT/VRAM values (arguments to the upstream
+   UMS allocator, not a GEM implementation). Host I/O and libm declarations
+   do not supply endpoints or make them available in the kernel.
+2. The standard allocator names map to the one shared xddx allocation
+   tracker, as in the tdfx port. The inventory source and host test undefine
+   them before accessing platform records with a `free` member.
+3. `ciuki/generate.py` applies checked, exact-match compilation views to
+   references upstream left outside XF86DRI guards:
+   - `radeon_accel.c`: guard the DRI-only RADEONDRMGetNumPipes definition;
+     return zero command-buffer space when there is no X DRI command buffer.
+     Move the unchanged CPU-only RADEONCopySwap definition out of the DRI-only
+     block: upstream UMS textured-video code calls it with DRI disabled too.
+   - `radeon_driver.c`: guard cp/dri frees; the no-DRI R600 shadow fallback
+     condition is unconditional (pre-R500 baseline unaffected).
+   - `radeon_crtc.c`: no-DRI R600 rotation refusal does not access the absent
+     directRenderingEnabled field (pre-R500 baseline unaffected).
+   - `radeon_pm.c`: PCIe lane adjustment needs the DRI cardType field and is
+     guarded with XF86DRI. This stage does not claim PCIe PM qualification.
+   - `radeon_textured_video.c`: guard the R600 Xv DMA branch; no-DRI uses
+     upstream's CPU copy branch. Declare radeonGetPixmapOffset before its
+     included C use (upstream's declaration is inside USE_EXA).
+4. `radeon_atombios.c`: explicitly cast `&Record->sucI2cId` to its byte
+   representation. Same address and byte read; fixes current Clang's
+   incompatible-pointer diagnostic, without altering the ATOM data layout.
+5. No register sequence, PLL calculation, chip table, mode/output/panel
+   algorithm or cursor image format is replaced. XAA, common functions and
+   textured-video included C files remain upstream code. Target relocatable
+   linkage detects duplicate definitions before symbol localization; the
+   source-stage object exposes only `radeon_ddx_card_info`, a source-inventory
+   query based directly on upstream's generated RADEONCards table. This query
+   is not runtime detection or evidence of hardware support.
+6. `legacy_crtc.c`: both static PLLWriteUpdate helpers return Bool. Replace
+   their unbounded indexed busy loops with `ciuki_radeon_wait_pll`; propagate
+   failure from their two callers before writing the atomic update. The
+   `ciuki/radeon_wait.c` platform helper uses the original RADEONINPLL routine,
+   the shared 500 ms engine budget, and a million-iteration ceiling when the
+   monotonic clock stops. It latches `pll_timeout` without a panic. All other
+   PLL/CRTC register accesses remain upstream code. No lifecycle or quarantine
+   admission follows from this source-stage bound.
+
+Shared server header imports/vocabulary are documented in
+`third_party/xorg-server-headers/PATCHES.md`. The unresolved-dependency audit
+is `build/codex/radeon-ddx-dependencies.txt`. Do not add this stage's recipe to
+`scripts/build_kernel.py` or replace the native owner until the full lifecycle,
+DDC/EDID, acceleration, ownership, failure and KMS gates pass.
+
+7. `atombios_crtc.c` and `atombios_output.c`: seven process-exit calls on
+   unknown command-table versions latch FatalError and return immediately.
+   Void helpers return void; digital_setup returns ATOM_FAILED. Mode-setting
+   callers check the latched fault before continuing. RHDAtomBiosFunc refuses
+   further ATOMBIOS_EXEC requests while faulted; teardown remains callable.
+   The helper ciuki_radeon_faulted uses the same current-instance fault as the
+   existing wait supervisor. No panic or process-exit replacement is added.
+8. `ciuki/atombios.h` includes the pristine ATOM header and replaces only
+   GetIndexIntoMasterTable with compiler offsetof divided by sizeof(USHORT).
+   The record layout/table index is unchanged; upstream's member access and
+   subtraction through null pointers triggers UBSan even for constant indices.
+   This wrapper is internal DDX vocabulary, not an SDK header.
+
+Round 3 also supplies real shared entity/loader/scratch-pixmap/FB-access,
+selected CRTC and timer routines and complete multimedia I2C module views;
+see the single server PATCHES.md. These resolve source dependencies but do
+not replace the unresolved server/DRM services or admit the runtime owner.
+
+## Round 4: custom EDID, integer options and Theatre modules
+
+The recipe also builds all three multimedia implementations from src/Makefile.am:
+theatre_detect.c, theatre.c and theatre200.c. Their loadable-module entry
+records are replaced by the private static loader inventory and dispatcher
+in ciuki/theatre_dispatch.c. Both complete algorithm modules export the same
+15 function names upstream; generated prefixes xddx_rt100_/xddx_rt200_ isolate
+them before compilation, including their header prototypes. The dispatcher
+selects only the detected RT100/RT200 ID. It refuses calls while the existing
+fault latch is set and marks initialization as failed. Unsupported IDs latch
+a fault. This is module dispatch, not replacement register code.
+
+All 16 generated C views are checked against exact source fragments by
+ciuki/generate.py; no upstream file is modified. New adaptations:
+
+- radeon_modes.c, legacy_output.c, radeon_output.c: the three sscanf calls use
+  the shared private integer scanner, supporting exactly the consumed %d/%u
+  and literal separators, with overflow refusal and host libc comparisons.
+- radeon_output.c custom EDID: clone the immutable option before temporary
+  token delimiters; free the clone on every exit. Check EDID allocation,
+  exact 128-byte read, complete eight-byte header, base checksum and decode
+  result before publishing custom_edid. Free bytes on every refusal. The
+  digital/analog override remains upstream. Private file-open/read/close
+  replace Unix calls. The Linux-only lid-file path uses the same private
+  streams; a missing file provider supplies no invented /proc or lid state.
+- theatre_detect.c: check allocation and GET_TYPE ioctl; initialize/terminate
+  the type string. ID and revision accesses remain upstream.
+- radeon_bios.c: snapshot the stack-backed hard-coded EDID before returning
+  a parsed monitor. radeon_atombios.c: snapshot framebuffer/scratch EDID and
+  reject fake panel records shorter than 128 bytes before parser reads.
+  radeon_modes.c: transfer successfully parsed panel EDID through SetEDID
+  (releasing the old record) and free its owned input on parse failure.
+- radeon_output.c: custom monitor clones own independent raw bytes through
+  shared xddx_edid_clone; refuse allocation failure. Free old custom records
+  on replacement and destroy, and raw bytes plus records for rejected or
+  ignored monitors. The shared xddx_edid_copy/clone helpers check allocation,
+  preserve parsed metadata and bound complete extension copies. The pinned
+  parser's borrowed-input semantics stay unchanged; the new owned snapshots
+  prevent stack lifetime defects and shared-raw double frees at output teardown.
+- theatre.c and theatre200.c: include shared math/stdio declarations and map
+  usleep to the platform delay. Read helpers initialize their output; VIP
+  read/write failure latches the existing fault and refuses further accesses.
+  RT200 FIFO helpers also validate optional callbacks. Addresses, masks,
+  clock/filter/scaler algorithms and transfer order stay upstream.
+- Both Theatre modules: make RT_RegMap and RT_RegDef static; remove unused
+  enum variable a. These accidental cross-module global collisions are
+  checked by raw nm and actual linkage before localization. Tables are unchanged.
+- theatre200.c: restore the DSP wait's commented-out 10,000-poll bound;
+  stop on an existing fault, latch timeout and return zero (not DSP_OK)
+  before consuming a reply that did not arrive. No synthetic completion.
+- theatre200.c: use the shared private read-only stream and integer conversion
+  names on host and target. Bound segment count to 64 and aggregate payload
+  to 1 MiB; require nonzero payloads and ASCII four-byte word alignment.
+  Zero each segment; link it into the cleanup list immediately after
+  allocation and remove later duplicate linking. Header/data allocation/read
+  failure reclaims every partial node. Unknown file types fail. The binary/
+  ASCII decoding, DSP download/CRC protocol and transfer sequences stay upstream.
+
+The optional shared file provider still needs runtime platform integration.
+No firmware payload is added; fixtures use synthetic bytes. Tests cover
+RT100/RT200 detection/dispatch/hue sequences, VIP failure, stopped DSP,
+missing firmware, binary/ASCII parsing, binary truncation and allocation
+refusal, sizes/alignment and cleanup. No real capture/tuner/firmware claim.
+
+## Round 7: refused XvMC registration cleanup
+
+`radeon_video.c` is now a checked compilation view. When xf86XvMCScreenInit
+returns FALSE, destroy the just-created adaptor with the pinned server's
+xf86XvMCDestroyAdaptorRec. This closes the caller's allocation leak on the
+native server's absent-XvMC-provider path. Successful registration and every
+hardware/video algorithm remain unchanged. No upstream file is modified.
+
+
+## Round 8: DRI1 and full EXA source compositions
+
+The default no-DRI composition remains separate. The DRI1 composition builds
+radeon_dri.c and every unconditional unit with XF86DRI/DAMAGE. The EXA
+composition adds all 12 Makefile.am EXA units, including all RENDER and
+included-C definitions, plus the shared pinned EXA allocator/stride helpers.
+Private native DRI screen registration refuses the absent full provider.
+Version/record utilities alone do not advertise GLX or DRM availability.
+The existing libdrm 2.4.134 declaration tree is reused unchanged; it is not a
+kernel DRM provider. Raw nm duplicate audits run before localization, and real
+six-port relocatable links check every composition's external coexistence.
+
+Every new ATI compilation-view change is listed here:
+
+- radeon_dri.c: check allocation in the legacy bus-ID formatting branch and
+  check the result of either bus-ID path before drmOpen; check both bus-ID
+  paths in RADEONDRIScreenInit and destroy/clear the info record on failure;
+  destroy/clear the info record when SAREA sizing refuses; clear the Radeon
+  pDRIInfo member after failed DRIScreenInit frees that record. The device
+  private remains explicitly freed by that failure path. Register, CP, GART,
+  IRQ, context, visual and page-flipping algorithms are retained.
+- legacy_crtc.c: replace its raw Unix ioctl with the actual declared drmIoctl
+  consumer function; the unused sys/ioctl.h include is replaced by a comment.
+  This remains an unresolved native DRM service, never a host syscall.
+- radeon_exa.c: a compilation view routes both included radeon_exa_funcs.c
+  instances through the checked included-C view. No algorithm is replaced.
+- radeon_exa_funcs.c: clear accel_state->exa immediately after freeing it on
+  failed exaDriverInit, in both MMIO/CP instantiations. Repeated refused
+  initialization no longer leaves a freed driver record for teardown.
+- radeon_exa_shared.c: refuse failed CreatePixmap before migration or access
+  to the new pixmap. The original solid-pixmap fill and failure cleanup remain.
+
+There are now 21 checked ATI C views. Native fixtures test actual refused DRI1
+initialization, early allocation failure/retry, visual generation, source EXA
+eligibility, memory setup and failed EXA registration. Test-only hardware/DRM
+aliases abort on any unexpected call; they are absent from the target recipe.
+They are not functioning DRM/GLX/EXA backends. Source-stage dependencies are
+recorded separately in radeon-{dri1,exa}-dependencies.txt under build/codex.
+KMS, native EXA migration/render dispatch, full owner lifecycle and hardware
+admission remain unfinished. Original CP retry loops require owner supervision
+before their runtime use; the source-stage profile does not execute them.
