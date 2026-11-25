@@ -163,7 +163,7 @@ static uint32_t scan_pixel(unsigned x, unsigned y) { uint32_t v; memcpy(&v, M.sc
 int main(void)
 {
     setbuf(stdout, NULL);
-    M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
+    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     assert(M.window && M.scan);
     uint8_t *window_memory = M.window, *scan_memory = M.scan;
@@ -179,8 +179,8 @@ int main(void)
         .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8};
     memset(M.scan, 0x11, own.fb.size);
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
-    assert(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
-                          WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, 0x3582));
+    assert(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
+                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, 0x3582));
     assert(!intel_engine_start(&own.engine) && !intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
     /* The self-test check's hardware probe qualifies the backend. */
     int e = intel_i915_probe(model.generation);
@@ -246,7 +246,7 @@ int main(void)
         }
     }
     /* Every swap is one PRESENT: the client's back buffer read by the
-     * module's GEM PREAD into the leased scanout. The triangle's lower-left
+     * module's GTT view copy (round 7; GEM PREAD before) into the leased scanout. The triangle's lower-left
      * half (window coordinates; the scanout's row 0 is the top) is the
      * modulated colour, the corner the clear colour. */
     uint32_t inside = scan_pixel(SW / 2u - 16u, SH / 2u + 16u), corner = scan_pixel(SW - 4u, 4u);

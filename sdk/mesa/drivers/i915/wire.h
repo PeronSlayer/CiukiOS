@@ -29,6 +29,12 @@
 #define CM_I915_DRIVER_ID 15u     /* next free private id after nouveau (10); 11-14 are Gallium families */
 #define CM_I915_PRESENT 0x40184303u /* struct cm_i915_present (CIUKI_DRM_IOCTL_PRESENT) */
 #define CM_I915_ARGUMENT_MAX 4096u /* CIUKI_DRM_IOCTL_ARGUMENT_MAX */
+/* Round 7: the adapter's GTT_COPY request (abi.h CIUKI_DRM_IOCTL_GTT_COPY,
+ * struct ciuki_drm_gtt_copy; tests/host/test_i915_port.py checks this copy):
+ * the fenced GTT view of a tiled object, which libdrm's map_gtt shows on
+ * Linux. */
+#define CM_I915_GTT_COPY 0x40204304u
+#define CM_I915_GTT_COPY_MAX (4u << 20) /* CIUKI_DRM_GTT_COPY_MAX (linuxdrm/adapter.h) */
 struct cm_i915_request {
     uint32_t command;              /* the Linux ioctl number, or CM_I915_PRESENT */
     uint32_t bytes;                /* _IOC_SIZE(command) */
@@ -39,4 +45,13 @@ struct cm_i915_present {
     uint32_t offset;               /* first byte of the frame in the object */
     uint32_t pitch, width, height, cpp;
 };
+#pragma pack(push, 4)
+struct cm_i915_gtt_copy {
+    uint32_t handle;
+    uint32_t write;                /* 1: data -> object, 0: object -> data */
+    uint64_t offset;               /* a byte of the object's fenced (linear) view */
+    uint64_t bytes;
+    uint64_t data;                 /* the caller's buffer */
+};
+#pragma pack(pop)
 #endif

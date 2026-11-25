@@ -279,3 +279,31 @@ __asm__(".text\n"
         "    movl 4(%eax), %eax\n"
         "    pushl %eax\n"
         "    ret\n");
+
+/* fx-i915 round 7: the two POSIX calls libdrm 2.4.110 libdrm_intel makes
+ * that msvcrt.dll does not export (sdk/mesa/compat-pe/msvcrt-exports.json).
+ * getpagesize: the i386 page, as sysconf(_SC_PAGESIZE) answers
+ * (above). posix_memalign (POSIX.1-2008): the block must be
+ * releasable with free() (libdrm frees it so, intel_bufmgr_gem.c 997, 1989),
+ * and msvcrt's free accepts only its own malloc blocks, whose alignment is
+ * 8 bytes on i386; a larger alignment is answered ENOMEM ("insufficient
+ * memory ... with the requested alignment"), a non-power-of-two multiple
+ * of sizeof(void *) EINVAL. Its one caller, has_userptr (980), runs only at
+ * a first drm_intel_bo_alloc_userptr (check_bo_alloc_userptr 1015-1026),
+ * which Mesa's Gallium i915 never makes, and then reports no userptr
+ * support without asking the kernel; the CiukiOS i915 module has none
+ * either (its I915_GEM_USERPTR table entry is NULL, intel2d/i915/device.c,
+ * which drm_ioctl answers -EINVAL), although Linux v6.1.100 offers it on
+ * gen2/gen3 (has_snoop, i915_pci.c 187/208/247; i915_gem_userptr_ioctl). */
+int getpagesize(void) { return 4096; }
+int posix_memalign(void **out, size_t alignment, size_t size) {
+    if (!alignment || (alignment & (alignment - 1)) || alignment % sizeof(void *))
+        return EINVAL;
+    if (alignment > 8)
+        return ENOMEM;
+    void *p = malloc(size ? size : 1);
+    if (!p)
+        return ENOMEM;
+    *out = p;
+    return 0;
+}

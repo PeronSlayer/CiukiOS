@@ -28,12 +28,50 @@ def variables(path):
     return lambda key: expand(key).split()
 
 
+# Listed changes to the shared classic core (third_party/mesa-7.11.2/
+# CORE-PATCHES.md): unified diffs against the vendored tree, applied exactly
+# (--fuzz=0) to a copy in build/external/mesa-7.11.2-core-ciuki, which every
+# classic driver, profile and tier compiles in place of the vendored file;
+# the vendored files stay byte-identical to the release archive (as the i915
+# recipe's PATCHES, drivers/i915/recipe.py).
+# fx-i915 round 7 (lead directive): the backport of upstream Mesa commit
+# c4629ad3f944 (Chris Forbes, 2013-04-01, "mesa: don't memcmp() off the end
+# of a cache key."): _mesa_search_program_cache compared a cached key with
+# memcmp(.., keysize) of the caller's size, reading past a shorter cached
+# key (tests/host/test_mesa_prog_cache.py).
+CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',)}
+CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
+
+
+def core_patched(rel):
+    """The patched copy of a vendored core unit (CORE_PATCHES), rebuilt when
+    the vendored file or a patch changes."""
+    import hashlib
+    import shutil
+    src = MESA / rel
+    patches = [HERE / 'patches' / n for n in CORE_PATCHES[rel]]
+    key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
+    out = CORE_PATCHED / rel
+    stamp = out.with_name(out.name + '.stamp')
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + '.new')
+    shutil.copyfile(src, staging)
+    for patch in patches:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    os.replace(staging, out)
+    stamp.write_text(json.dumps({'key': key}) + '\n')
+    return out
+
+
 def sources():
     mesa = variables(MESA / 'src/mesa/sources.mak')
     # fx-d3dsav: main/dlopen.c is replaced by dxtn.c, which links libtxc_dxtn
     # (third_party/libtxc_dxtn) as the "libtxc_dxtn.so" texcompress_s3tc.c opens.
-    result = [MESA / 'src/mesa' / p for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key)
-              if p != 'main/dlopen.c']
+    result = [core_patched('src/mesa/' + p) if 'src/mesa/' + p in CORE_PATCHES else MESA / 'src/mesa' / p
+              for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key) if p != 'main/dlopen.c']
     glsl = variables(MESA / 'src/glsl/Makefile')
     result += [MESA / 'src/glsl' / p for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
     result += [MESA / 'src/glsl/builtin_function.cpp']

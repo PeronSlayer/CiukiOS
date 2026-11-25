@@ -112,10 +112,29 @@ def present_record():
         '_Static_assert(CM_I915_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "request");\n'
         '_Static_assert(sizeof(struct cm_i915_present) == sizeof(struct ciuki_drm_present), "size");\n'
         + ''.join(f'_Static_assert(offsetof(struct cm_i915_present, {f}) == offsetof(struct ciuki_drm_present, {f}), "{f}");\n'
-                  for f in ('handle', 'offset', 'pitch', 'width', 'height', 'cpp')))
+                  for f in ('handle', 'offset', 'pitch', 'width', 'height', 'cpp'))
+        # Round 7: GTT_COPY, the same way.
+        + '_Static_assert(CM_I915_GTT_COPY == CIUKI_DRM_IOCTL_GTT_COPY, "gtt request");\n'
+        '_Static_assert(sizeof(struct cm_i915_gtt_copy) == sizeof(struct ciuki_drm_gtt_copy), "gtt size");\n'
+        + ''.join(f'_Static_assert(offsetof(struct cm_i915_gtt_copy, {f}) == offsetof(struct ciuki_drm_gtt_copy, {f}), "{f}");\n'
+                  for f in ('handle', 'write', 'offset', 'bytes', 'data')))
     run(['clang', '--target=i686-unknown-elf', '-ffreestanding', '-std=c17', '-Wall', '-Werror', '-fsyntax-only',
          '-I', ROOT / 'sdk/mesa/drivers/i915', '-I', ROOT / 'src/kernel/include', '-x', 'c', '-'], input=snippet, text=True)
-    print('PRESENT request: sdk/mesa/drivers/i915/wire.h equals abi.h (number, size, 6 field offsets) PASS', flush=True)
+    # Round 7: the Gallium client's copy (sdk/gallium/cg_drm.h) too.
+    gallium = ('#include <stddef.h>\n#include "cg_drm.h"\n#include <ciuki/abi.h>\n'
+               '_Static_assert(CG_DRM_IOCTL_GTT_COPY == CIUKI_DRM_IOCTL_GTT_COPY, "gtt request");\n'
+               '_Static_assert(sizeof(struct cg_drm_gtt_copy) == sizeof(struct ciuki_drm_gtt_copy), "gtt size");\n'
+               + ''.join(f'_Static_assert(offsetof(struct cg_drm_gtt_copy, {f}) == offsetof(struct ciuki_drm_gtt_copy, {f}), "{f}");\n'
+                         for f in ('handle', 'write', 'offset', 'bytes', 'data')))
+    run(['clang', '--target=i686-unknown-elf', '-ffreestanding', '-std=c17', '-Wall', '-Werror', '-fsyntax-only',
+         '-I', ROOT / 'sdk/gallium', '-I', ROOT / 'sdk/mesa', '-I', ROOT / 'src/kernel/include', '-x', 'c', '-'],
+        input=gallium, text=True)
+    adapter = re.search(r'#define CIUKI_DRM_GTT_COPY_MAX (\S+)', (LAYER / 'adapter.h').read_text())[1]
+    wire = re.search(r'#define CM_I915_GTT_COPY_MAX (\S+)', (ROOT / 'sdk/mesa/drivers/i915/wire.h').read_text())[1]
+    cg = re.search(r'#define CG_DRM_GTT_COPY_MAX (\S+)', (ROOT / 'sdk/gallium/cg_drm.h').read_text())[1]
+    assert adapter == wire == cg, (adapter, wire, cg)
+    print('PRESENT and GTT_COPY requests: sdk/mesa/drivers/i915/wire.h and (GTT_COPY) sdk/gallium/cg_drm.h equal abi.h '
+          '(numbers, sizes, 6 + 5 field offsets, the adapter\'s GTT_COPY bound) PASS', flush=True)
 
 
 def run(cmd, **kw):
@@ -317,24 +336,14 @@ def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
     run(['clang', *link, *objs, module, lib, mlib, '-lm', '-pthread', '-o', e2e])
     for o in objs:
         o.unlink()
-    # Round 6: the E7221 runs Mesa 7.11.2's i915 context, the first context of
-    # this lane that keeps fixed-function fragment programs (Mesa's
-    # _MaintainTexEnvProgram), and src/mesa/program/prog_cache.c
-    # _mesa_search_program_cache (shared classic core, 173-190) compares a
-    # cached key with memcmp(.., keysize) without checking the cached key's
-    # own size: a read past a shorter cached key (heap-buffer-overflow), an
-    # upstream defect fixed after 7.11.2 (Chris Forbes, mesa-dev 2013-03/04,
-    # "check the key blob itself"; Mesa 21.3.9 prog_cache.c 179-191 compares
-    # keysize first). The shared core is not this lane's to patch: until the
-    # lead decides the backport (report, decisions), ASan is told to skip
-    # memcmp called from that one function only (interceptor_via_fun); every
-    # other memcmp and every other report stays fatal.
-    supp = out / 'mesa_i915_asan.supp'
-    supp.write_text('# fx-i915 round 6: Mesa 7.11.2 prog_cache.c keysize defect (test_i915_port.py)\n'
-                    'interceptor_via_fun:_mesa_search_program_cache\n')
+    # Round 7: the E7221 runs Mesa 7.11.2's i915 context, the first context of
+    # this lane that keeps fixed-function fragment programs; round 6 found the
+    # shared classic core's prog_cache.c keysize over-read there and suppressed
+    # it. The core now compiles the listed backport of upstream Mesa commit
+    # c4629ad3f944 (third_party/mesa-7.11.2/CORE-PATCHES.md, its own test
+    # tests/host/test_mesa_prog_cache.py): no suppression, every ASan report
+    # is fatal.
     env = dict(ENV)
-    if 'address' in san:
-        env['ASAN_OPTIONS'] = ENV['ASAN_OPTIONS'] + ':suppressions=' + str(supp)
     subprocess.run([str(e2e)], check=True, cwd=ROOT, env=env)
     print('PASS i915 module: Mesa 7.11.2 end to end through the layer adapter and the intel2d platform', flush=True)
 

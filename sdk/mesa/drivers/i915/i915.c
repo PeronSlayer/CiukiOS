@@ -26,18 +26,21 @@
  *    record with the Linux ioctl number (wire.h); drmIoctl's return
  *    convention (-1 and errno) is kept.
  *  - Maps (GEM_MMAP's CPU address, the GTT map token of GEM_MMAP_GTT): a
- *    private RAM shadow per object. Blocks the client changed are copied to
- *    the kernel object (PWRITE) at SW_FINISH and before an EXECBUFFER2 that
+ *    private RAM copy per object and view. Blocks the client changed are
+ *    copied to the kernel object at SW_FINISH and before an EXECBUFFER2 that
  *    names the object; a SET_DOMAIN of an object the GPU may have written
- *    (a relocation write domain, or a DRI2 buffer) reads it back (PREAD)
- *    after the kernel's own wait. No client maps the aperture, the GTT or a
- *    register.
- *  - Tiling: SET_TILING is answered with I915_TILING_NONE (no fence or
- *    detiled GTT view exists for a copied map), which the driver accepts as
- *    the effective mode for named buffers (intel_regions.c keeps the mode
- *    the kernel returns); round 6: the buffers Mesa allocates itself are
- *    untiled through the driconf option texture_tiling (acquire_device),
- *    because libdrm's alloc_tiled keeps the requested mode.
+ *    (a relocation write domain, or a DRI2 buffer) reads it back after the
+ *    kernel's own wait. The CPU view (GEM_MMAP) is the object's raw bytes
+ *    (PWRITE/PREAD); the GTT view of a tiled object is what Linux's fenced
+ *    GTT map shows (round 7: the adapter's GTT_COPY request, the kernel's
+ *    fence emulation with the machine's bit-6 swizzle; Linux's PREAD/PWRITE
+ *    are raw, "requiring manual detiling by the client", i915_gem.c
+ *    776-781); an untiled object's GTT view is its CPU view. No client
+ *    maps the aperture, the GTT or a register.
+ *  - Tiling (round 7): SET_TILING and GET_TILING are the kernel's
+ *    (i915_gem_tiling.c), the effective mode kept per object; Mesa's
+ *    driconf texture_tiling keeps upstream's default (true): rounds 2-6
+ *    answered TILING_NONE locally and round 6 set the option false.
  * GL state, texture layout, TNL and command generation stay in Mesa. */
 #include "driver.h"
 #include "dri_platform.h"
@@ -64,12 +67,23 @@ extern const struct __DriverAPIRec driDriverAPI;
  * a Linux ioctl number (the CiukiOS sysroots have no <linux/ioctl.h>). */
 #define IOC_SIZE(request) ((uint32_t)(((request) >> 16) & 0x3fffu))
 #define IOC_READWRITE(nr, size) ((3u << 30) | ((uint32_t)(size) << 16) | ((uint32_t)'d' << 8) | (uint32_t)(nr))
+/* A map's private copy of an object (header): data is what the client
+ * sees, image the kernel's bytes as last exchanged, stale one bit per block
+ * whose kernel copy is unknown. */
+struct view { unsigned char *data, *image, *stale; };
 struct bo {
     struct bo *next;
     uint32_t handle, size;
     uint32_t name, opens;                 /* process-local name; GEM_OPEN references */
     int named, gpu_written;
-    unsigned char *shadow, *image, *stale; /* stale: kernel copy of a block unknown (1 bit per block) */
+    /* Round 7: the kernel's tiling of the object (SET_TILING's or
+     * GET_TILING's answer, i915_gem_tiling.c: the effective mode). raw is
+     * the CPU view (GEM_MMAP, drm_intel_bo_map: PREAD/PWRITE's raw bytes);
+     * gtt is a tiled object's fenced GTT view (GEM_MMAP_GTT,
+     * drm_intel_gem_bo_map_gtt: GTT_COPY). An untiled object's GTT view is
+     * its raw view, as on Linux. */
+    uint32_t tiling, stride;
+    struct view raw, gtt;
 };
 struct device {
     struct device *next;
@@ -111,9 +125,10 @@ static struct bo *track(struct device *d,uint32_t handle,uint32_t size) {
     if(size) b->size=size;
     return b;
 }
-static void release_shadow(struct bo *b) {
-    free(b->shadow);free(b->image);free(b->stale);b->shadow=b->image=b->stale=NULL;
+static void release_view(struct view *v) {
+    free(v->data);free(v->image);free(v->stale);v->data=v->image=v->stale=NULL;
 }
+static void release_shadow(struct bo *b) { release_view(&b->raw);release_view(&b->gtt); }
 static void forget(struct device *d,uint32_t handle) {
     for(struct bo **p=&d->bos;*p;p=&(*p)->next) if((*p)->handle==handle) {
         struct bo *b=*p;*p=b->next;release_shadow(b);free(b);return;
@@ -126,46 +141,83 @@ static int call(struct device *d,uint32_t command,void *argument,uint32_t bytes)
     return d->display.ioctl(d->display.opaque,command,&request,sizeof(request));
 }
 static int fatal(struct device *d,int e) { if(e && !d->cost.error) d->cost.error=e; return e; }
-static int bo_write(struct device *d,struct bo *b,uint32_t at,uint32_t n) {
-    struct drm_i915_gem_pwrite w={.handle=b->handle,.offset=at,.size=n,.data_ptr=(uintptr_t)(b->shadow+at)};
-    int e=call(d,DRM_IOCTL_I915_GEM_PWRITE,&w,sizeof(w));
+static int tiled(const struct bo *b) { return b->tiling!=I915_TILING_NONE; }
+/* Bytes of a view to or from the kernel: PWRITE/PREAD for the raw view,
+ * GTT_COPY for a tiled object's GTT view. */
+static int exchange(struct device *d,struct bo *b,struct view *v,uint32_t at,uint32_t n,int write) {
+    int e;
+    if(v==&b->gtt) {
+        struct cm_i915_gtt_copy c={.handle=b->handle,.write=(uint32_t)write,.offset=at,.bytes=n,.data=(uintptr_t)(v->data+at)};
+        e=call(d,CM_I915_GTT_COPY,&c,sizeof(c));
+    } else if(write) {
+        struct drm_i915_gem_pwrite w={.handle=b->handle,.offset=at,.size=n,.data_ptr=(uintptr_t)(v->data+at)};
+        e=call(d,DRM_IOCTL_I915_GEM_PWRITE,&w,sizeof(w));
+    } else {
+        struct drm_i915_gem_pread r={.handle=b->handle,.offset=at,.size=n,.data_ptr=(uintptr_t)(v->data+at)};
+        e=call(d,DRM_IOCTL_I915_GEM_PREAD,&r,sizeof(r));
+    }
     if(e) return fatal(d,e);
-    memcpy(b->image+at,b->shadow+at,n);d->cost.upload_bytes+=n;
+    memcpy(v->image+at,v->data+at,n);
+    if(write) d->cost.upload_bytes+=n;
     return 0;
 }
-/* Copy the blocks the client changed (or whose kernel copy is unknown). */
-static int flush(struct device *d,struct bo *b) {
-    if(!b || !b->shadow) return 0;
+/* Copy the blocks the client changed (or whose kernel copy is unknown);
+ * *wrote tells whether anything went to the kernel. */
+static int flush_view(struct device *d,struct bo *b,struct view *v,int *wrote) {
+    if(!v->data) return 0;
     uint32_t start=0,run=0;
     for(uint32_t at=0;at<b->size;at+=BLOCK) {
         uint32_t n=b->size-at<BLOCK?b->size-at:BLOCK,block=at/BLOCK;
-        int dirty=((b->stale[block/8]>>(block%8))&1) || memcmp(b->shadow+at,b->image+at,n);
+        int dirty=((v->stale[block/8]>>(block%8))&1) || memcmp(v->data+at,v->image+at,n);
         if(dirty && run && start+run==at && run+n<=CM_I915_RANGE_BYTES) run+=n;
         else if(dirty) {
-            if(run) { int e=bo_write(d,b,start,run);if(e) return e; }
+            if(run) { int e=exchange(d,b,v,start,run,1);if(e) return e;*wrote=1; }
             start=at;run=n;
         }
-        if(dirty) b->stale[block/8]&=(unsigned char)~(1u<<(block%8));
+        if(dirty) v->stale[block/8]&=(unsigned char)~(1u<<(block%8));
     }
-    return run?bo_write(d,b,start,run):0;
+    if(!run) return 0;
+    *wrote=1;
+    return exchange(d,b,v,start,run,1);
 }
-static int refetch(struct device *d,struct bo *b) {
-    if(!b->shadow) return 0;
-    struct drm_i915_gem_pread r={.handle=b->handle,.offset=0,.size=b->size,.data_ptr=(uintptr_t)b->shadow};
-    int e=call(d,DRM_IOCTL_I915_GEM_PREAD,&r,sizeof(r));
-    if(e) return fatal(d,e);
-    memcpy(b->image,b->shadow,b->size);
-    memset(b->stale,0,(b->size/BLOCK+8)/8);b->gpu_written=0;
+static int refetch_view(struct device *d,struct bo *b,struct view *v) {
+    if(!v->data) return 0;
+    uint32_t chunk=v==&b->gtt?CM_I915_GTT_COPY_MAX:b->size;
+    for(uint32_t at=0;at<b->size;at+=chunk) {
+        int e=exchange(d,b,v,at,b->size-at<chunk?b->size-at:chunk,0);
+        if(e) return e;
+    }
+    memset(v->stale,0,(b->size/BLOCK+8)/8);
     return 0;
 }
-static void *shadow_of(struct device *d,uint32_t handle) {
+/* Both views to the kernel. When one view's bytes went to the kernel while
+ * the other exists, the other is read again (the two show the same
+ * object). */
+static int flush(struct device *d,struct bo *b) {
+    if(!b) return 0;
+    int raw=0,gtt=0,e=flush_view(d,b,&b->raw,&raw);
+    if(!e) e=flush_view(d,b,&b->gtt,&gtt);
+    if(!e && raw && b->gtt.data) e=refetch_view(d,b,&b->gtt);
+    if(!e && gtt && b->raw.data) e=refetch_view(d,b,&b->raw);
+    return e;
+}
+static int refetch(struct device *d,struct bo *b) {
+    int e=refetch_view(d,b,&b->raw);
+    if(!e) e=refetch_view(d,b,&b->gtt);
+    if(!e) b->gpu_written=0;
+    return e;
+}
+static void *view_of(struct device *d,uint32_t handle,int gtt) {
     struct bo *b=find(d,handle);
     if(!b || !b->size) return NULL;
-    if(!b->shadow) {
-        b->shadow=calloc(1,b->size);b->image=calloc(1,b->size);b->stale=calloc(1,(b->size/BLOCK+8)/8);
-        if(!b->shadow || !b->image || !b->stale || refetch(d,b)) { release_shadow(b);return NULL; }
+    struct view *v=gtt && tiled(b)?&b->gtt:&b->raw;
+    if(!v->data) {
+        /* The other view's changes reach the kernel first. */
+        if(flush(d,b)) return NULL;
+        v->data=calloc(1,b->size);v->image=calloc(1,b->size);v->stale=calloc(1,(b->size/BLOCK+8)/8);
+        if(!v->data || !v->image || !v->stale || refetch_view(d,b,v)) { release_view(v);return NULL; }
     }
-    return b->shadow;
+    return v->data;
 }
 static int execbuffer(struct device *d,struct drm_i915_gem_execbuffer2 *eb) {
     struct drm_i915_gem_exec_object2 *objs=(void *)(uintptr_t)eb->buffers_ptr;
@@ -187,12 +239,25 @@ static int execbuffer(struct device *d,struct drm_i915_gem_execbuffer2 *eb) {
     d->cost.submissions++;d->cost.command_bytes+=eb->batch_len;d->cost.draws++;
     return 0;
 }
+/* Round 7: the kernel's tiling answer, kept per object. A change of an
+ * object whose GTT view exists: its bytes go to the kernel first and the
+ * view is dropped (the next map reads it in the new layout). */
+static int set_tiling(struct device *d,uint32_t handle,uint32_t tiling,uint32_t stride) {
+    struct bo *b=find(d,handle);
+    if(!b) return 0;
+    if(b->tiling!=tiling || b->stride!=stride) {
+        int e=flush(d,b);if(e) return e;
+        release_view(&b->gtt);
+    }
+    b->tiling=tiling;b->stride=stride;
+    return 0;
+}
 static int dispatch(struct device *d,unsigned long request,void *arg) {
     if(d->cost.error) return d->cost.error;
     switch(request) {
     case DRM_IOCTL_I915_GEM_MMAP: {
         struct drm_i915_gem_mmap *m=arg;
-        void *s=shadow_of(d,m->handle);
+        void *s=view_of(d,m->handle,0);
         if(!s || m->offset>find(d,m->handle)->size || m->size>find(d,m->handle)->size-m->offset) return -EINVAL;
         m->addr_ptr=(uintptr_t)s+m->offset;
         return 0;
@@ -203,10 +268,19 @@ static int dispatch(struct device *d,unsigned long request,void *arg) {
         m->offset=(uint64_t)GTT_TOKEN+((uint64_t)m->handle<<12);
         return 0;
     }
+    /* Round 7: the kernel's own SET_TILING/GET_TILING (i915_gem_tiling.c:
+     * i915_tiling_ok, the fence geometry, the machine's bit-6 swizzle); the
+     * effective mode is kept for the object's views. */
     case DRM_IOCTL_I915_GEM_SET_TILING: {
         struct drm_i915_gem_set_tiling *t=arg;
-        t->tiling_mode=I915_TILING_NONE;t->swizzle_mode=I915_BIT_6_SWIZZLE_NONE;
-        return 0;
+        int e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        return set_tiling(d,t->handle,t->tiling_mode,t->stride);
+    }
+    case DRM_IOCTL_I915_GEM_GET_TILING: {
+        struct drm_i915_gem_get_tiling *t=arg;
+        int e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        struct bo *b=find(d,t->handle);
+        return set_tiling(d,t->handle,t->tiling_mode,b?b->stride:0);
     }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2: return execbuffer(d,arg);
     case DRM_IOCTL_I915_GEM_CREATE: {
@@ -241,7 +315,7 @@ static int dispatch(struct device *d,unsigned long request,void *arg) {
         struct bo *b=find(d,((struct drm_i915_gem_set_domain *)arg)->handle);
         int e=b?flush(d,b):0;if(e) return e;
         e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
-        if(b && b->shadow && (b->gpu_written || b->named)) { e=refetch(d,b);if(b->named) d->cost.software_spans++; }
+        if(b && (b->raw.data || b->gtt.data) && (b->gpu_written || b->named)) { e=refetch(d,b);if(b->named) d->cost.software_spans++; }
         return e;
     }
     case DRM_IOCTL_I915_GEM_PREAD: {
@@ -252,11 +326,13 @@ static int dispatch(struct device *d,unsigned long request,void *arg) {
         struct drm_i915_gem_pwrite *w=arg;struct bo *b=find(d,w->handle);
         int e=b?flush(d,b):0;if(e) return e;
         e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
-        if(b && b->shadow && w->offset<=b->size && w->size<=b->size-w->offset) {
-            memcpy(b->shadow+w->offset,(const void *)(uintptr_t)w->data_ptr,w->size);
-            memcpy(b->image+w->offset,b->shadow+w->offset,w->size);
+        if(b && b->raw.data && w->offset<=b->size && w->size<=b->size-w->offset) {
+            memcpy(b->raw.data+w->offset,(const void *)(uintptr_t)w->data_ptr,w->size);
+            memcpy(b->raw.image+w->offset,b->raw.data+w->offset,w->size);
         }
-        return 0;
+        /* The raw bytes changed under a tiled object's GTT view. */
+        if(b && b->gtt.data) e=refetch_view(d,b,&b->gtt);
+        return e;
     }
     default:
         return call(d,(uint32_t)request,arg,IOC_SIZE(request));
@@ -299,16 +375,16 @@ void *cm_i915_mmap(void *address,size_t size,int prot,int flags,int fd,uint64_t 
     struct device *d=by_fd(fd);
     uint32_t handle=offset>=GTT_TOKEN?(uint32_t)((offset-GTT_TOKEN)>>12):0;
     struct bo *b=d && handle?find(d,handle):NULL;
-    void *s=b && size && size<=b->size?shadow_of(d,handle):NULL;
+    void *s=b && size && size<=b->size?view_of(d,handle,1):NULL;
     if(!s) { errno=EINVAL;return (void *)(uintptr_t)-1; /* MAP_FAILED */ }
     return s;
 }
-/* The CPU and GTT maps of an object share its shadow, which lives until
- * the object is closed (libdrm unmaps both views before GEM_CLOSE). */
+/* An object's views live until the object is closed (libdrm unmaps both
+ * maps before GEM_CLOSE). */
 int cm_i915_munmap(void *address,size_t size) {
     (void)size;
     for(struct device *d=devices;d;d=d->next) for(struct bo *b=d->bos;b;b=b->next)
-        if(b->shadow && b->shadow==address) return 0;
+        if((b->raw.data && b->raw.data==address) || (b->gtt.data && b->gtt.data==address)) return 0;
     return -1;
 }
 int pci_system_init(void) { return ENOSYS; }
@@ -405,21 +481,17 @@ static struct device *acquire_device(const struct cm_display *s) {
     d->configs=driDriverAPI.InitScreen2(&d->screen);
     if(!d->configs) { release_device(d);return NULL; }
     d->screen_live=1;
-    /* Round 6: the driconf option texture_tiling (intel_screen.c 54, default
-     * true; what a drirc sets, as the Savage adapter sets its options:
-     * savage.c 167-168) is false here. With it Mesa asks X tiling for every
-     * texture at least 64 texels wide and every framebuffer-object
-     * renderbuffer (intel_mipmap_tree.c 121-131, intel_fbo.c 162-172) and
-     * keeps the requested mode whatever SET_TILING answers (libdrm 2.4.33
-     * drm_intel_gem_bo_alloc_tiled hands *tiling_mode back unchanged), so it
-     * programs MS3_TILED_SURFACE / BUF_3D_TILED_SURFACE over objects this
-     * personality fills linearly (its maps are RAM shadows: no fence, no
-     * detiled GTT view, header) and the kernel's verifier refuses tiled maps
-     * and buffers (verifier.c). Untiled is the layout the personality and
-     * the verifier have always assumed (rounds 2-5); Mesa's untiled paths are
-     * upstream's own (the option exists to select them). */
-    struct intel_screen *is=d->screen.private;
-    if(!is || !cm_option_set(&is->optionCache,"texture_tiling",0)) { release_device(d);return NULL; }
+    /* Round 7 (lead directive: upstream's default): the driconf options keep
+     * Mesa 7.11.2's defaults, texture_tiling true (intel_screen.c 54-56;
+     * the release ships no drirc, and its driconf has no chip-specific
+     * default: intel_context.c 866-867 reads the option for every chip).
+     * Mesa then asks X tiling for every texture at least 64 texels wide and
+     * every framebuffer-object renderbuffer (intel_mipmap_tree.c 124-130,
+     * intel_fbo.c 162-172); the kernel answers SET_TILING, Mesa maps those
+     * objects through the GTT (intel_regions.c 121-122) and the GTT view is
+     * the kernel's fence emulation (GTT_COPY, header). Round 6 set the
+     * option false. */
+    if(!d->screen.private) { release_device(d);return NULL; }
     return d;
 }
 static void destroy(void *opaque);

@@ -139,6 +139,9 @@ struct i915_port_stats {
     /* round 6 (appended): gen3 sequential indirect primitives admitted
      * (Mesa 7.11.2's classic i915 context, verifier.c check_vertices3) */
     uint32_t indirect_prims;
+    /* round 7 (appended): GTT_COPY requests served (i915_port_gtt_copy) and
+     * the bytes of tiled objects they moved through the fence emulation */
+    uint32_t gtt_copies, gtt_tiled_bytes;
 };
 struct i915_port;
 
@@ -158,6 +161,22 @@ struct linuxdrm_device *i915_port_device(const struct i915_port *);
  * caller then needs no Linux UAPI header. 0 or -errno. */
 int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
                     const struct linuxdrm_user *);
+/* Round 7 (contract 18.3): CIUKI_DRM_IOCTL_GTT_COPY of the platform's
+ * gtt_copy hook: `bytes` of the file's object `handle` at byte `offset` of
+ * its fenced GTT view, read into (write false) or written from (write true)
+ * the caller's memory at `data` through `user`. The view is what a CPU
+ * access through Linux's fenced GTT mapping (gem/i915_gem_mman.c vm_fault_gtt
+ * with the object's fence register) sees: an untiled object's
+ * bytes as they are; an X-tiled object's linear rows, each byte at its
+ * place in the tiles (gen2 128 x 16, gen3 512 x 8 bytes) with the
+ * machine's bit-6 swizzle, bit 17 taken from each page's physical address
+ * (ggtt bit_6_swizzle_x, intel_ggtt_fencing.c detect_bit_6_swizzle).
+ * Waits and cache maintenance as i915_gem_shmem_pread/pwrite. 0, -ENOENT,
+ * -EINVAL (range, read-only object), -EOPNOTSUPP (Y tiling, or a swizzle
+ * Linux could not detect: GEM_QUIRK_PIN_SWIZZLED_PAGES), -EFAULT, or the
+ * wait's error. */
+int i915_port_gtt_copy(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t data,
+                       bool write, const struct linuxdrm_user *);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

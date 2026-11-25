@@ -433,8 +433,12 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
                 out.append((lib, obj, cmd, path))
     # libdrm_radeon (LIBDRM_RADEON) is a host-module input: the profile
     # modules leave the r300 family out until its lane adds its module
-    # (profiles.FAMILY_LIBRARIES, lead decision D1).
-    return out + (libdrm_commands(folder, sanitize) if profile == 'host' else [])
+    # (profiles.FAMILY_LIBRARIES, lead decision D1). fx-i915 round 7: a
+    # profile module compiles the libdrm libraries of its own family
+    # (profile_libdrm_commands: libdrm_intel for the i915 module).
+    if profile == 'host':
+        return out + libdrm_commands(folder, sanitize)
+    return out + profile_libdrm_commands(folder, profile, family)
 
 
 def libdrm_commands(folder, sanitize=False):
@@ -460,11 +464,50 @@ def libdrm_commands(folder, sanitize=False):
     return out
 
 
-def libdrm_config(folder):
+def profile_libdrm_commands(folder, profile, family):
+    """fx-i915 round 7: [(library, object, argv, source)] for the libdrm
+    libraries a profile module's family links (profiles.FAMILY_LIBRARIES:
+    libdrm_intel for the i915 module, ciukigl-i915.dll): the units and flags
+    of libdrm's meson build (LIBDRM_INTEL) with the profile's toolchain, as
+    the manifest units get it (profiles.unit_flags drops -fPIC, -O3 becomes
+    the SDK's -O2, PE drops -fvisibility=hidden; profiles.target_flags), its
+    config.h (libdrm_config with the profile's answers) and the forced
+    includes that bind its mmap/munmap/ioctl to the personality
+    (LIBRARY_FORCED_INCLUDES)."""
+    folder = Path(folder).resolve()
+    out = []
+    for lib, spec in LIBDRM_LIBRARIES.items():
+        if lib not in profiles.FAMILY_LIBRARIES.get(family, ()):
+            continue
+        config = folder / 'gen' / spec['config'] / 'config.h'
+        flags = profiles.unit_flags(profile, spec['flags']) + profiles.target_flags(profile, 'c')
+        includes = [a for d in spec['includes'] for a in ('-I', str(d))]
+        for rel in spec['sources']:
+            path = spec['tree'] / rel
+            obj = folder / 'obj' / lib / (rel.replace('/', '_') + '.o')
+            cmd = ['clang', *flags, '-include', str(config),
+                   *LIBRARY_FORCED_INCLUDES.get(lib, []), *includes,
+                   '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+            out.append((lib, obj, cmd, path))
+    return out
+
+
+# fx-i915 round 7: the config.h answers a profile changes (libdrm's meson
+# probes them on the build host; the host profile keeps the oracle's). PE:
+# COFF has no ELF visibility (meson's cc.has_function_attribute('visibility')
+# answers no for windows targets; libdrm_macros.h then defines drm_private
+# empty), as profiles.PROBES answers HAVE_FUNC_ATTRIBUTE_VISIBILITY for Mesa.
+LIBDRM_PROFILE_CONFIG = {'pe': {'HAVE_VISIBILITY': 0}}
+
+
+def libdrm_config(folder, profile='host'):
     """Write each libdrm library's config.h (its 'config_h') when it differs."""
     for spec in LIBDRM_LIBRARIES.values():
         config = Path(folder).resolve() / 'gen' / spec['config'] / 'config.h'
-        text = '#pragma once\n' + spec['config_h']
+        body = spec['config_h']
+        for name, value in LIBDRM_PROFILE_CONFIG.get(profile, {}).items():
+            body = body.replace(f'#define {name} 1\n', f'#define {name} {value}\n')
+        text = '#pragma once\n' + body
         if not config.exists() or config.read_text() != text:
             config.parent.mkdir(parents=True, exist_ok=True)
             config.write_text(text)
@@ -627,6 +670,10 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
     # as glue_command gives the host module.
     includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
                  '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
+    # fx-i915 round 7: the i915 family's glue (i915.c: i915_drm_winsys.h and
+    # libdrm_intel's intel_bufmgr.h, the libpciaccess declarations it
+    # answers), as glue_command gives the host module.
+    includes += ['-isystem', str(LIBDRM_INTEL_TREE / 'intel'), '-I', str(HERE / 'compat/i915')]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + ('-cxx' if lang == 'c++' else '') + '.o')
     cmd = ['clang++' if lang == 'c++' else 'clang', *flags, *profiles.profile_defines(profile, m),
            profiles.family_define(family), *includes, *profiles.target_flags(profile, lang),
@@ -651,6 +698,7 @@ def build_profile(folder, profile, jobs=4, family='softpipe'):
         fcntl.flock(lock, fcntl.LOCK_EX)
         m = manifest()
         generate(folder, m)
+        libdrm_config(folder, profile)
         jobs_list = unit_commands(folder, profile=profile, m=m, family=family)
         sources = profile_glue_sources(profile, family)
         glue = [profile_glue_command(folder, s, profile, m, family) for s in sources]

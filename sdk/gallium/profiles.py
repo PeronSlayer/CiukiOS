@@ -172,7 +172,11 @@ FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915
 # unreachable: the PE link refuses an undefined name (link_pe), the native
 # module's link test runs ciuki-cc --no-undefined (test_gallium_profiles.py).
 FAMILY_EXCLUDED_UNITS = {}
-MODULE_FAMILIES = ('softpipe', 'svga')
+# fx-i915 round 7: the gen3 family's module, ciukigl-i915.dll (opengl32's
+# gl_module_dll for GL_MODULE_FAMILY_I915): softpipe + Mesa's driver_i915 +
+# libdrm 2.4.110 libdrm_intel compiled for the profile (build.py
+# profile_libdrm_commands), its glue i915.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915')
 
 
 def module_name(family):

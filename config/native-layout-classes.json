@@ -21696,7 +21696,13 @@
          ["b2c1548da8793ba8783d944b975b0ef92736f284cdb15441d69b90531c49845c", [559]],
          ["1f5a548460a1540e9ea31951403209ffc1f425dd964c76550b985368939e2d25", [546]],
          ["d130f753939d119162e2a83b14647efd7687214096f398c4275a8d9c976bd31a", [528]],
-         ["0332c407cc4e0a948e4f3977ae8175bd79153a7ee556ca576d64650a94853cca", [371]],
+         ["5caaa176cef03832216f1a76f462191d5d5091eb326286267e7aac0d061d7813", [436]],
+         ["67d810eef92b4ed7e54fd2fd1614898c6a173349df0e1bf4b13be9ec055d5a6c", [472]],
+         ["73942eabc38ceef12ebf51533a4e2c35e77583b19f76ab3d3346c2708216823b", [469]],
+         ["8790e53eb36277ed5e4f65695e7e274d2d03f04609dbc42476167e65eb45924b", [480]],
+         ["8e5d4113262c617df8690dae9af29600de2082f26137ad2a01c413cfbe55f650", [473]],
+         ["f5be835c3e9520813416eb5520ef28cfa7aa43b94c1cb948978d293733ff6173", [499]],
+         ["f931a873b5210917180406803826dbe9e4e8ce953422097a80e1430b42bd925a", [483]],
          ["24a37f649a265537730db4c75bb7878550561494e6c64fc1c2c69263c5e9bbd0", [360]],
          ["6ce01ec2a81622e1c6c148838eab1dc17973204cb0bbae4f9ab2dabd8eef6f61", [359]],
          ["e4b189e3b30099bbc3f15868515f81f894a92114ba7593cd5295d8ad22d7fe4d", [355]],
@@ -28412,6 +28418,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["cfe6a3a12c4fa257f7c995d7899cf1ccca77b7b3e2e87f1327c0100f4d091f07", [4]],
+         ["2215e90d7c21b63e633cbccd9e21ce206d548b23217021037bad6a4ccbf57291", [62]],
          ["1a909d115639c21a921bb3c4fd1755b01f2a1fee192d024c9c035ecb45c54e0c", [5]],
          ["916c57c8acab90cee0c2ba67b19e5e122395344033013ec378dcda90a4f13039", [24]],
          ["fe81a1909524d7f6b2f40228a2467a759bf938234d8256a8ad9572f3f08cc4d4", [35]],
@@ -29114,7 +29121,7 @@
     "src/kernel/drivers/video/s3savage/savage3d_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["53941effd89c76f0898ccc40d5a02e8fdc09dfe947fd5b59533975f85ba49189", [2991]],
+         ["02f7040207bbb1d768c74d3544ec0e90729237ec0614610842a8ea86693d4a24", [2984]],
          ["159d7f9214f4ff915d0adbbef645a7feaa81e7f8add496e2becb32b6904cd1a8", [1894]],
          ["0421d932dc843e898fc25ce7cf3664147b3d21d9edf6be184c1fc396cf892a27", [694]],
          ["1e8233277137f07df1f825e6ba25c7304c9f1519e2a16154f02e160cd5f50c04", [1779]],

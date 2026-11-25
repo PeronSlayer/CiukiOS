@@ -22,7 +22,14 @@
  *   GEM_GET_APERTURE      256 MiB, all available;
  *   GEM_CREATE            size rounded up to pages (i915_gem_create.c),
  *                         -EINVAL for 0;
- *   GEM_SET_TILING        I915_TILING_NONE only (counted otherwise);
+ *   GEM_SET_TILING        fx-i915 round 7: NONE, or X with a power-of-two
+ *                         stride of 512..8192 bytes (gem/i915_gem_tiling.c
+ *                         i915_tiling_ok on gen3), kept per object; Y
+ *                         -EINVAL (the client asks X: i915_debug.c 54);
+ *                         swizzle NONE (a single-channel board);
+ *   CG_DRM_IOCTL_GTT_COPY round 7: the object's fenced GTT view, X tiles of
+ *                         512 x 8 bytes (i915_port_gtt_copy's geometry
+ *                         without a swizzle);
  *   GEM_MADVISE           retained = 1; GEM_BUSY busy = 0; SET_DOMAIN,
  *                         SW_FINISH, THROTTLE, WAIT 0;
  *   CG_DRM_IOCTL_PRESENT  0 when the record names a live object that holds
@@ -45,6 +52,7 @@
 struct object {
     unsigned char *memory; /* NULL: free handle */
     uint64_t size, gtt;
+    uint32_t tiling, stride; /* round 7: SET_TILING */
 };
 
 struct stub {
@@ -54,6 +62,7 @@ struct stub {
     uint32_t next;
     uint64_t next_gtt;
     unsigned live;
+    unsigned tiled_objects, gtt_copies; /* round 7 */
 };
 
 static struct object *object(struct stub *s, uint32_t handle) {
@@ -231,21 +240,57 @@ static int stub_ioctl(void *ctx, unsigned long request, void *arg) {
         return 0;
     case DRM_IOCTL_I915_GEM_SET_TILING: {
         struct drm_i915_gem_set_tiling *t = arg;
-        if (!object(s, t->handle))
+        struct object *o = object(s, t->handle);
+        if (!o)
             return -ENOENT;
-        if (t->tiling_mode != I915_TILING_NONE)
+        if (t->tiling_mode == I915_TILING_X &&
+            (t->stride < 512 || t->stride > 8192 || (t->stride & (t->stride - 1))))
             return -EINVAL;
+        if (t->tiling_mode != I915_TILING_NONE && t->tiling_mode != I915_TILING_X)
+            return -EINVAL;
+        o->tiling = t->tiling_mode;
+        o->stride = t->tiling_mode == I915_TILING_NONE ? 0 : t->stride;
+        t->stride = o->stride;
         t->swizzle_mode = I915_BIT_6_SWIZZLE_NONE;
-        t->stride = 0;
+        s->tiled_objects += o->tiling != I915_TILING_NONE;
         return 0;
     }
     case DRM_IOCTL_I915_GEM_GET_TILING: {
         struct drm_i915_gem_get_tiling *t = arg;
-        if (!object(s, t->handle))
+        struct object *o = object(s, t->handle);
+        if (!o)
             return -ENOENT;
-        t->tiling_mode = I915_TILING_NONE;
+        t->tiling_mode = o->tiling;
         t->swizzle_mode = I915_BIT_6_SWIZZLE_NONE;
         t->phys_swizzle_mode = I915_BIT_6_SWIZZLE_NONE;
+        return 0;
+    }
+    case CG_DRM_IOCTL_GTT_COPY: {
+        const struct cg_drm_gtt_copy *c = arg;
+        struct object *o = object(s, c->handle);
+        if (!o)
+            return -ENOENT;
+        if (c->write > 1 || !c->bytes || c->bytes > CG_DRM_GTT_COPY_MAX || c->offset > o->size ||
+            c->bytes > o->size - c->offset || !c->data)
+            return -EINVAL;
+        unsigned char *data = (unsigned char *)(uintptr_t)c->data;
+        for (uint64_t k = 0; k < c->bytes; k++) {
+            uint64_t l = c->offset + k, t = l;
+            if (o->tiling == I915_TILING_X) {
+                uint64_t y = l / o->stride, xb = l % o->stride;
+                t = (y / 8) * o->stride * 8 + (xb / 512) * 4096 + (y % 8) * 512 + xb % 512;
+            }
+            if (t >= o->size) {                 /* the fence region's scratch page */
+                if (!c->write)
+                    data[k] = 0;
+                continue;
+            }
+            if (c->write)
+                o->memory[t] = data[k];
+            else
+                data[k] = o->memory[t];
+        }
+        s->gtt_copies++;
         return 0;
     }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2:

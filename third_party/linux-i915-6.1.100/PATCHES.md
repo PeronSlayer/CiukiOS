@@ -63,12 +63,22 @@ copies (the test checks it) but are compiled once, by the layer.
   syncobj, PRIME, dumb buffers, mmap and the ioctls of units not compiled:
   NULL entries, which `drm_ioctl` answers `-EINVAL`), the
   `struct linuxdrm_module` and its probe/remove glue around `linuxdrm_bind`.
+  Round 7: `i915_port_gtt_copy` (the adapter's GTT_COPY request, the platform's
+  PRESENT), the fenced GTT view of an object a CiukiOS client cannot map: the
+  fence's X-tile address translation (`i915_tiling_ok`'s tile widths) and the
+  module's detected bit-6 swizzle (`detect_bit_6_swizzle`), bit 17 from each
+  page's physical address as `i915_gem_object_do_bit_17_swizzle` reads it,
+  with `i915_gem_shmem_pread/pwrite`'s waits, locking and cache rule
+  (contract 18.3).
 - `src/kernel/drivers/video/intel2d/i915/{probe,region,verifier,selftest}.c`:
   the probe/teardown order on the display owner's lease (`i915_driver_probe`'s
   GEM/GT subset with `devm_drm_dev_alloc`, the polled interrupt handler), the
   window-backed system region (pages from the layer as
   `i915_gem_internal.c` takes them), the CiukiOS batch verifier, the hardware
-  probe — each naming the upstream function and lines it follows.
+  probe — each naming the upstream function and lines it follows. Round 7:
+  the verifier admits tiled maps and 3D buffers with whole tile rows (fenced
+  addressing still refused); the gen2 prologue turns the depth and stencil
+  tests and writes off (contract 18.5).
 - `src/kernel/drivers/video/intel2d/i915/excluded.c`: the functions of units
   not compiled, classified ABSENT (the upstream gen2/gen3 no-op), REFUSED
   (uAPI features CiukiOS does not offer) or EXCLUDED (paths gen2/gen3 never

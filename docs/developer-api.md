@@ -10787,6 +10787,35 @@ _IOW('C', 2, struct ciuki_drm_unmap)
 
 _IOW('C', 3, struct ciuki_drm_present)
 
+fx-i915 round 7 (docs/design/f7-family-intel-gen2-gen3.md 18.3): GTT_COPY
+reads or writes `bytes` bytes of the caller's GEM object `handle` as a CPU
+access through the object's fenced GTT mapping sees them (Linux v6.1.100
+I915_GEM_MMAP_GTT and its fault handler: a tiled object's fence detiles,
+the hardware applying the bit-6 swizzle of the machine): `offset` is a
+byte of that linear view, `data` the caller's buffer (a CiukiOS user
+address, copied by the kernel), `write` 1 copies data into the object, 0
+the object into data (any other value: -EINVAL). A CiukiOS client never
+maps the aperture, and Linux's PREAD/PWRITE move raw bytes ("requiring
+manual detiling by the client", i915_gem.c 776-781) whose bit-17 swizzle
+depends on each page's physical address, which only the kernel knows. The owner answers it
+(linuxdrm adapter gtt_copy hook); without the hook -ENOTTY. Waits for the
+GPU as PREAD/PWRITE do. Nothing is copied back (_IOW).
+
+```c
+#pragma pack(push, 4)
+struct ciuki_drm_gtt_copy {
+    uint32_t handle;
+    uint32_t write;
+    uint64_t offset;
+    uint64_t bytes;
+    uint64_t data;
+};
+#pragma pack(pop)
+#define CIUKI_DRM_IOCTL_GTT_COPY 0x40204304u
+```
+
+_IOW('C', 4, struct ciuki_drm_gtt_copy)
+
 fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
 drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
 whose DRI1 family installed its module's interrupt (docs/design/

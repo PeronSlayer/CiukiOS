@@ -520,7 +520,18 @@ static void scenario_verifier_state(void)
         { "16x16 2D map", S1_16, S2_64, 0, false, true, 0, MIP_NEAREST | ((4u * 4u) << 3) },
         { "16x16 map as a cube (faces)", S1_16, S2_64, 0x3f, false, true, -EACCES, 0 },
         { "16x16 map as a cube (vector coordinates)", S1_16, S2_64, 0, true, true, -EACCES, 0 },
-        { "tiled map", S1_16 | 2u, S2_64, 0, false, true, -EACCES, 0 },
+        /* Round 7: tiled maps (TM0S1_TILED_SURFACE) are admitted with the
+         * tile rows they touch (gen2 tiles 128 x 16 bytes): a pitch that is
+         * not a whole number of tiles is refused; a 16x16 chain in pitch 128
+         * (32 rows = two tile rows, 4096 bytes) fits; a 10-row map in pitch
+         * 384 fits untiled (9 * 384 + 64 bytes) but its tile row (16 rows,
+         * 6144 bytes) does not. */
+        { "tiled map, pitch 64 (half a tile)", S1_16 | 2u, S2_64, 0, false, true, -EACCES, 0 },
+        { "tiled 16x16 map with its chain, pitch 128", S1_16 | 2u, S2_128, 0, false, true, 0,
+          MIP_NEAREST | ((4u * 4u) << 3) },
+        { "16x10 map, pitch 384, untiled", (9u << 21) | (15u << 10) | (3u << 6), 95u << 21, 0, false, true, 0, 0 },
+        { "16x10 map, pitch 384, tiled (its tile row past the object)", (9u << 21) | (15u << 10) | (3u << 6) | 2u,
+          95u << 21, 0, false, true, -EACCES, 0 },
         /* 256x1, pitch 256: a 9-level chain of 2 rows each (18 rows, 5376
          * bytes), beyond the object; twice the height (512) is not. */
         { "256x1 map (9-level chain)", (255u << 10) | (3u << 6), 63u << 21, 0, false, true, -EACCES, MIP_NEAREST | ((8u * 4u) << 3) },
@@ -544,12 +555,22 @@ static void scenario_verifier_state(void)
         CHECK(!bo_wait(f, batch, 100000000) && !M.error);
         CHECK(M.g3d.prims == prims + (e == 0));
     }
-    /* A tiled colour buffer. */
+    /* Round 7: a tiled colour buffer (pitch 256, two gen2 tiles) is
+     * admitted and drawn in tiles; one whose pitch is not a whole number of
+     * tiles, and a fenced one (BUF_3D_USE_FENCE), are refused. */
     unsigned n = batch_3d(w, r, &nr, surf, 0, 0, 0, 0, false);
+    unsigned tiled_pixels = M.g3d.tiled_pixels;
     w[1] |= 1u << 22;
+    CHECK(exec_rel(f, batch, w, n, r, nr) == 0);
+    CHECK(!bo_wait(f, batch, 100000000) && !M.error && M.g3d.tiled_pixels > tiled_pixels);
+    n = batch_3d(w, r, &nr, surf, 0, 0, 0, 0, false);
+    w[1] = (w[1] & ~0x3ffcu) | 192u | (1u << 22);
+    CHECK(exec_rel(f, batch, w, n, r, nr) == -EACCES);
+    n = batch_3d(w, r, &nr, surf, 0, 0, 0, 0, false);
+    w[1] |= (1u << 22) | (1u << 23);
     CHECK(exec_rel(f, batch, w, n, r, nr) == -EACCES);
     i915_port_stats(p, &st);
-    CHECK(st.refused_batches == st0.refused_batches + 12 && !st.faults);
+    CHECK(st.refused_batches == st0.refused_batches + 14 && !st.faults);
     /* The prologue is the first thing of every shadow: the last batch the
      * hardware ran starts with LOAD_STATE_IMMEDIATE_2 for map 0. */
     CHECK(M.batches && rd32(M.batch_start[(M.batches - 1) % 16]) == ((3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << 11) | 4u));
@@ -558,7 +579,7 @@ static void scenario_verifier_state(void)
     CHECK(!i915_port_destroy(p));
     check_handback();
     printf("PASS i915 port verifier (round 2 review, round 3 decision 9): signed pitches as the BLT PRMs define them (XY rectangle, address-register rows), Mesa flipped copy admitted, text-blit negative pitch refused, negative coordinates, mip-chain and "
-           "cube map extents at the primitive, tiling refused, texture-state prologue first in every shadow (%u refused)\n",
+           "cube map extents at the primitive, round 7: tiled maps and buffers with their tile rows (fenced and part-tile pitches refused), texture-state prologue first in every shadow (%u refused)\n",
            st.refused_batches - st0.refused_batches);
 }
 
@@ -724,8 +745,9 @@ static void gen3_run(uint16_t device, uint16_t bridge, const char *platform)
     }
     struct { const char *what; int kind; } rel3[] = {
         { "64x64 map beyond the 4 KiB object", 0 }, { "32x32 map declared CUBE (4x the rows)", 1 },
-        { "TEXLD on an undeclared sampler", 2 }, { "tiled map", 3 }, { "depth test without a depth buffer", 4 },
-        { "indirect 3DPRIMITIVE", 5 },
+        { "TEXLD on an undeclared sampler", 2 }, { "tiled map, pitch 32 (part of a 512-byte tile)", 3 },
+        { "depth test without a depth buffer", 4 }, { "indirect 3DPRIMITIVE", 5 },
+        { "fenced map (MS3_USE_FENCE_REGS)", 6 },
     };
     for (unsigned i = 0; i < sizeof(rel3) / sizeof(rel3[0]); i++) {
         switch (rel3[i].kind) {
@@ -734,6 +756,7 @@ static void gen3_run(uint16_t device, uint16_t bridge, const char *platform)
         case 2: n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 0, 0, false); break;
         case 3: n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 2u, 0, true); break;
         case 4: n = g3_flat(w, r, &nr, surf, (1u << 2) | (1u << 19)); break;
+        case 6: n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 4u, 0, true); break;
         default:
             n = g3_flat(w, r, &nr, surf, 1u << 2);
             for (unsigned k = 0; k < n; k++) if (w[k] == ((3u << 29) | (0x1fu << 24) | 8u)) { w[k] |= 1u << 23; break; }
@@ -749,9 +772,30 @@ static void gen3_run(uint16_t device, uint16_t bridge, const char *platform)
     e = exec_rel(f, batch, w, n, r, nr);
     if (e) { fprintf(stderr, "gen3 32x32 2D map: %d %s\n", e, M.lastlog); exit(1); }
     CHECK(!bo_wait(f, surf, 100000000) && !M.error);
+    /* Round 7: an X-tiled map (MS3_TILED_SURFACE, pitch 1024: two 512 x 8
+     * gen3 tiles across) in an 8 KiB object is admitted, and the model
+     * samples it in tiles: texel (x, y) lies at y * 512 + 4x of tile 0, not
+     * at y * 1024 + 4x. */
+    uint32_t tex8 = bo_create(f, 8192);
+    static uint8_t tiled[8192];
+    memset(tiled, 0, sizeof(tiled));
+    for (uint32_t y = 0; y < 8; y++) for (uint32_t x = 0; x < 8; x++) { uint32_t v = g3_texel(x, y); memcpy(tiled + y * 512 + x * 4, &v, 4); }
+    struct drm_i915_gem_pwrite tw8 = { .handle = tex8, .size = sizeof(tiled), .data_ptr = (uintptr_t)tiled };
+    CHECK(!ioc(f, DRM_IOCTL_I915_GEM_PWRITE, &tw8));
+    unsigned tiled_texels = M.g3.tiled_texels;
+    n = g3_textured(w, r, &nr, surf, tex8, 8, 8, 1024, 2u, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 tiled map: %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error && M.g3.tiled_texels >= tiled_texels + 64);
+    for (uint32_t y = 0; y < 8; y++) {
+        CHECK(!bo_pread(f, surf, y * 256, px, sizeof(px)));
+        for (uint32_t x = 0; x < 8; x++)
+            if (px[x] != g3_texel(x, y)) { fprintf(stderr, "gen3 tiled texel (%u,%u): %08x, expected %08x\n", x, y, px[x], g3_texel(x, y)); exit(1); }
+    }
+    bo_close(f, tex8);
     i915_port_stats(p, &st);
     unsigned refused = st.refused_batches - refused0;
-    CHECK(refused == 13 && !st.faults && !M.unpublished_tails && !M.gtt_outside);
+    CHECK(refused == 14 && !st.faults && !M.unpublished_tails && !M.gtt_outside);
     bo_close(f, tex); bo_close(f, surf); bo_close(f, batch); bo_close(f, target);
     CHECK(!linuxdrm_close(f));
     e = i915_port_destroy(p);
@@ -759,7 +803,8 @@ static void gen3_run(uint16_t device, uint16_t bridge, const char *platform)
     CHECK(!e);
     check_handback();
     printf("PASS i915 port %04x (%s): flush page %s at %08x, engine up, 4 blits read back with a flush-page write per request, "
-           "flat and textured 3D batches rendered by the model and read back, %u gen3 verifier refusals, prologue first, hand-back\n",
+           "flat and textured 3D batches rendered by the model and read back (round 7: an X-tiled map sampled in tiles), %u gen3 "
+           "verifier refusals, prologue first, hand-back\n",
            device, platform, cfg.ifp_bus ? "assigned by the platform" : "enabled by the firmware", IFP_BUS, refused);
 }
 static void scenario_gen3(void)
@@ -987,8 +1032,8 @@ static void scenario_handover(void)
         .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16, .green_size = 8,
         .green_pos = 8, .blue_size = 8};
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
-    CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
-                         WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, 0x3582));
+    CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
+                         WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, 0x3582));
     /* A foreign valid entry in the middle of the aperture: the window is
      * the longest run of invalid entries below the owner's own (decision 2). */
     M.gtt[0x4000] = 0x01234001u;
@@ -1063,8 +1108,8 @@ static void scenario_handover_gen3(void)
         .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16, .green_size = 8,
         .green_pos = 8, .blue_size = 8};
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish3, o_status, o_now, o_relax, o_valid};
-    CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
-                         WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, 0x27a2));
+    CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
+                         WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, 0x27a2));
     CHECK(!intel_engine_start(&engine));
     CHECK(!intel_engine_selfcheck(&engine, o_now(0) + INTEL_WAIT_US));
     struct fb_rect r = {0, 0, 8, 4};
@@ -1104,7 +1149,7 @@ static void scenario_handover_gen3(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
+    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
     model_platform_init();

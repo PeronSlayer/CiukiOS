@@ -22,6 +22,17 @@ the vendored file below stays byte-identical to the archive.
   (`tests/host/mesa_i915_kernel_test.c`: a 2D map and a cube map drawn with
   the same combiner); the i830 context (gen2) has no fragment programs.
 
+## Round 7 (2026-11-25): no new patch
+
+The driconf option `texture_tiling` keeps Mesa 7.11.2's default (true,
+`intel_screen.c` 54-56; no chip-specific default, no drirc in the release):
+round 6's override in the personality is gone, and the personality gives
+tiled objects the fenced GTT view Linux gives them (the adapter's GTT_COPY
+request; `docs/design/f7-family-intel-gen2-gen3.md` 18.2-18.4). The shared
+classic core's `prog_cache.c` backport is listed in `CORE-PATCHES.md`
+(cross-driver). The one i915 patch above is kept (owner decision 2026-11-25
+16:10).
+
 ## Unchanged files
 
 `src/mesa/drivers/dri/i915/` (51 sources and its Makefile) and the

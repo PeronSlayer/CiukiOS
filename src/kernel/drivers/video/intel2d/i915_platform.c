@@ -32,10 +32,15 @@
  *   2D self-check under the presenter). A lost or quarantined module keeps
  *   the owner stopped and everything the layer allocated retained.
  * - PRESENT (CIUKI_DRM_IOCTL_PRESENT, the X server's DRI2SwapBuffers): the
- *   client's linear colour object is read with the module's GEM PREAD
- *   (i915_gem_pread_ioctl waits for its rendering first) straight into the
- *   leased scanout at (0,0), inside the presenter section; the sink accepts
- *   only the scanout's visible rows.
+ *   client's colour object is read through its fenced GTT view (round 7:
+ *   i915_port_gtt_copy, which waits for its rendering first as GEM PREAD
+ *   does; an untiled object's view is its bytes) straight into the leased
+ *   scanout at (0,0), inside the presenter section; the sink accepts only
+ *   the scanout's visible rows.
+ * - GTT_COPY (CIUKI_DRM_IOCTL_GTT_COPY, round 7): what a client's map of a
+ *   tiled object through the fenced GTT shows on Linux (drm_intel_gem_bo_
+ *   map_gtt), copied by the module with the fence's address translation and
+ *   the machine's bit-6 swizzle (i915_port_gtt_copy), inside the section.
  * - Admission: a DRM-only render3d backend (no native features), qualified
  *   only after this boot's hardware probe passed: the self-test check (3d,
  *   display_driver.qualify_3d) hands the engine over, binds the module,
@@ -314,10 +319,15 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     bool whole = r->pitch == fb->pitch && r->width == fb->width;
     int e = section_enter();
     if (e) return e;                                        /* a refused section touched nothing */
+    /* Round 7: the rows of the object's fenced GTT view (i915_port_gtt_copy):
+     * what the display engine scans out of a tiled buffer, and an untiled
+     * object's own bytes (the GEM PREAD of rounds 4-6). Mesa 21.3.9's
+     * Gallium i915 tiles window colour buffers X (i9x5_display_target_layout,
+     * i915_resource_texture.c 226-253). */
     for (uint32_t y = 0; !e && y < r->height; y++) {
         uint64_t bytes = whole ? (uint64_t)r->pitch * (r->height - 1u) + row : row;
-        e = i915_port_pread(file, r->handle, (uint64_t)r->offset + (uint64_t)y * r->pitch, bytes,
-                            (linuxdrm_u64)(uintptr_t)(fb->mapped + (uintptr_t)y * fb->pitch), &user);
+        e = i915_port_gtt_copy(file, r->handle, (uint64_t)r->offset + (uint64_t)y * r->pitch, bytes,
+                               (linuxdrm_u64)(uintptr_t)(fb->mapped + (uintptr_t)y * fb->pitch), false, &user);
         if (whole) break;
     }
     section_leave();
@@ -326,6 +336,22 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         platform.present_failures++;
         if (e == -EIO) lose("present_lost");
     }
+    return e;
+}
+
+/* GTT_COPY (round 7, contract 18.3): the fenced GTT view of a client's
+ * object, copied by the module (i915_port_gtt_copy) inside the owner's
+ * section, as PRESENT. */
+static int gtt_copy(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_gtt_copy *r,
+                    const struct linuxdrm_user *user)
+{
+    (void)ctx;
+    if (!platform.port || platform.lost) return -ENODEV;
+    int e = section_enter();
+    if (e) return e;
+    e = i915_port_gtt_copy(file, r->handle, r->offset, r->bytes, r->data, r->write != 0, user);
+    section_leave();
+    if (e == -EIO) lose("gtt_copy_lost");
     return e;
 }
 
@@ -360,7 +386,7 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     /* No VRAM heap: GEM objects live in the layer's pages, bound in the window. */
     render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform, (struct render3d_extent){0, 0});
     platform.owner = (struct linuxdrm_ciuki_owner){.service = s, .device = NULL, .ctx = &platform, .layout = layout,
-                                                   .present_bo = present_bo};
+                                                   .present_bo = present_bo, .gtt_copy = gtt_copy};
     int e = linuxdrm_ciuki_register(&platform.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     platform.registered = true;

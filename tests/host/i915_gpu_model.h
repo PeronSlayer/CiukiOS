@@ -29,7 +29,15 @@
 #define ENTRIES (APERTURE / 4096u)
 #define WINDOW_FIRST 0x6000u          /* GTT entry of the leased window (96 MiB) */
 #define WINDOW_PAGES 512u             /* 2 MiB: ring, HWS, 256 KiB scratch, GGTT scratch, objects */
-#define WINDOW_BUS 0x07a00000u
+/* Round 7: the model's RAM for the layer's page runs, apart from the GTT
+ * window of the port-only configurations: tiled objects are a power of two
+ * of at least 512 KiB (gen2) or 1 MiB (gen3) (libdrm 2.4.33
+ * drm_intel_gem_bo_tile_size; Linux i915_gem_fence_size), so Mesa's tiled
+ * textures and renderbuffers need more than the 2 MiB of rounds 2-6. Bus
+ * addresses from 64 MiB: bit 17 alternates every 32 pages (the bit-17
+ * swizzle cases). */
+#define RAM_PAGES 8192u
+#define WINDOW_BUS 0x04000000u
 #define OWNER_PAGES INTEL_DMA_PAGES       /* the 2D owner's ring, HWS and scratch follow the window */
 #define SCAN_BUS 0x00100000u              /* the firmware scanout behind GTT entries 0..0x1ff */
 #define SCAN_BYTES (0x200u * 4096u)
@@ -53,7 +61,8 @@
 struct blit { uint32_t op, dst, src, width, height, dpitch, spitch, color, cpp, mask; };
 /* gen2 3D state the model keeps (i915_gen2_3d below). */
 struct gen2_3d { uint32_t color_base, color_pitch, depth_base, depth_pitch, dst_vars, vft0, vft1;
-                 int32_t dr_xmin, dr_ymin, dr_xmax, dr_ymax, dr_ox, dr_oy; unsigned prims, tris, rects, pixels, states, unknown; };
+                 int32_t dr_xmin, dr_ymin, dr_xmax, dr_ymax, dr_ox, dr_oy; unsigned prims, tris, rects, pixels, states, unknown;
+                 uint32_t color_tiled; unsigned tiled_pixels; };   /* round 7: BUF_INFO tiled colour buffer */
 /* gen3 3D state the model keeps (gen3_3d_command below). */
 struct gen3_3d {
     uint32_t color_base, color_pitch, depth_base, depth_pitch, dst_vars;
@@ -73,13 +82,15 @@ struct gen3_3d {
     uint8_t stype[16];
     unsigned depth_pass, depth_fail, depth_writes, blended, alpha_killed, cube_texels, volume_texels;
     unsigned indirect;                               /* round 6: sequential indirect primitives drawn */
+    uint32_t color_tiled, depth_tiled;               /* round 7: BUFFER_INFO tiled (1 X) */
+    unsigned tiled_texels, tiled_pixels;
 };
 struct model {
     uint16_t device, bridge;
     bool gen3;
     uint32_t regs[MMIO_BYTES / 4];
     uint32_t gtt[ENTRIES];
-    uint8_t *window;                  /* the leased pages, then the 2D owner's 25 (4 KiB aligned) */
+    uint8_t *window;                  /* RAM_PAGES of RAM, then the 2D owner's 25 (4 KiB aligned) */
     uint8_t *scan;                    /* the scanout */
     uint64_t clock;
     bool hic_stuck, hang, lost;
@@ -95,8 +106,8 @@ struct model {
     unsigned mirrored;      /* XY_SRC_COPY_BLTs with exactly one negative pitch */
     unsigned allocs, frees;
     /* Decision 2 (round 3): the port's page runs come from the first
-     * WINDOW_PAGES pages of `window`; the lease window the port may write. */
-    unsigned char run_used[WINDOW_PAGES];
+     * RAM_PAGES pages of `window` (round 7: apart from the GTT window). */
+    unsigned char run_used[RAM_PAGES];
     unsigned runs_live, run_pages, run_refusals;
     bool run_fail;
     uint32_t win_first, win_pages;
@@ -107,6 +118,7 @@ struct model {
     uint32_t ifpaddr, gdrst;       /* gen3: the host bridge's I915_IFPADDR, the GPU's GDRST */
     unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
     uint32_t outside_last;         /* the last one (bit 31: a write) */
+    unsigned fenced_spans, swizzled_spans;   /* round 7: blit bytes through a fence; tiled accesses the bit-6 swizzle moved */
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -116,7 +128,7 @@ static struct model M;
 static uint8_t *bus_ptr(uint32_t bus, uint32_t bytes)
 {
     if (bus >= SCAN_BUS && bus + (uint64_t)bytes <= SCAN_BUS + (uint64_t)SCAN_BYTES) return M.scan + (bus - SCAN_BUS);
-    if (bus < WINDOW_BUS || bus + (uint64_t)bytes > WINDOW_BUS + (uint64_t)(WINDOW_PAGES + OWNER_PAGES) * 4096u) return NULL;
+    if (bus < WINDOW_BUS || bus + (uint64_t)bytes > WINDOW_BUS + (uint64_t)(RAM_PAGES + OWNER_PAGES) * 4096u) return NULL;
     return M.window + (bus - WINDOW_BUS);
 }
 static uint8_t *gpu_ptr(uint32_t gpu, uint32_t bytes)
@@ -138,19 +150,114 @@ static void hws_store(uint32_t offset, uint32_t v)
     memcpy(p, &v, 4);
     M.stores++;
 }
+/* ---- round 7: tiling, fences and the bit-6 swizzle ------------------------
+ * X tiles: tile_width bytes by tile_height rows, row-major inside the tile,
+ * the tiles of a tile row side by side across the pitch (gen2 128 x 16,
+ * gen3 512 x 8: Linux v6.1.100 gem/i915_gem_tiling.c i915_tiling_ok;
+ * xf86-video-intel 2.21.15 sna/kgem.c kgem_get_tile_size). The 3D engine
+ * reads a surface's own tiled bits; the BLT reaches tiled surfaces through
+ * the fence registers (i915_reg.h 899-920 FENCE_REG, I830/I915_FENCE_*;
+ * gt/intel_ggtt_fencing.c i830_write_fence_reg, i915_write_fence_reg).
+ * The swizzle (gen3, DCC at MCHBAR 0x10200, intel_mchbar_regs.h 36-42;
+ * detect_bit_6_swizzle 570-738, the 9xx branch 666-735): single or asymmetric channels none;
+ * interleaved with XOR disabled bit 6 ^= bit 9 ^ bit 10; else with bit 11 or
+ * bit 17 of the address as well. The model applies it to the bus address
+ * of every tiled access, as the memory controller places the GPU's tiled
+ * data relative to the CPU's view (Linux's do_bit_17_swizzle). Y tiling is
+ * not modelled (a frame that uses it is a model error). */
+static uint32_t x_tile_offset(uint32_t xb, uint32_t y, uint32_t pitch, uint32_t tw, uint32_t th)
+{
+    return (y / th) * pitch * th + (xb / tw) * tw * th + (y % th) * tw + xb % tw;
+}
+static uint32_t model_swizzle(uint32_t bus)
+{
+    if (!M.gen3) return bus;
+    uint32_t dcc = M.regs[0x10200u / 4];
+    if ((dcc & 3u) != 2u) return bus;
+    uint32_t b = ((bus >> 9) ^ (bus >> 10)) & 1u;
+    if (!(dcc & (1u << 10))) b ^= (dcc & (1u << 9)) ? (bus >> 17) & 1u : (bus >> 11) & 1u;
+    if (b) M.swizzled_spans++;
+    return bus ^ (b << 6);
+}
+/* A tiled access of `bytes` (inside one 64-byte half of a tile row) at
+ * GTT address `gpu`. */
+static uint8_t *tiled_ptr(uint32_t gpu, uint32_t bytes)
+{
+    uint32_t e = gpu >> 12;
+    if (e >= ENTRIES || !(M.gtt[e] & 1u) || ((gpu & 63u) + bytes) > 64u) return NULL;
+    return bus_ptr(model_swizzle((M.gtt[e] & ~4095u) + (gpu & 4095u)), bytes);
+}
+static uint32_t gen3_tw(void) { return M.gen3 ? 512u : 128u; }
+static uint32_t gen3_th(void) { return M.gen3 ? 8u : 16u; }
+/* A surface byte (xb, y) of an X-tiled surface at base/pitch. */
+static uint8_t *surface_ptr(uint32_t base, uint32_t pitch, bool tiled, uint32_t xb, uint32_t y, uint32_t bytes)
+{
+    if (!tiled) return gpu_ptr(base + y * pitch + xb, bytes);
+    return tiled_ptr(base + x_tile_offset(xb, y, pitch, gen3_tw(), gen3_th()), bytes);
+}
+/* The fence covering a GTT address (0 none): its start, size and pitch. */
+static bool model_fence(uint32_t gpu, uint32_t *start, uint32_t *pitch)
+{
+    unsigned n = M.gen3 && (M.device == 0x2772 || M.device == 0x27a2 || M.device == 0x27ae) ? 16u : 8u;
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t v = M.regs[(0x2000u + ((i & 8u) << 9) + (i & 7u) * 4u) / 4];
+        if (!(v & 1u)) continue;
+        if (v & (1u << 12)) { M.error = "Y-tiled fence not modelled"; return false; }
+        uint32_t s = v & (M.gen3 ? 0x0ff00000u : 0x07f80000u), size = (M.gen3 ? 1u << 20 : 1u << 19) << ((v >> 8) & 0xfu);
+        if (gpu >= s && gpu - s < size) { *start = s; *pitch = (M.gen3 ? 512u : 128u) << ((v >> 4) & 0xfu); return true; }
+    }
+    return false;
+}
+/* A BLT access: through a fence when one covers the address (at most to the
+ * end of the 64-byte half of the tile row), else linear. *n: the bytes the
+ * pointer covers. */
+static uint8_t *blt_ptr(uint32_t gpu, uint32_t want, uint32_t *n)
+{
+    uint32_t start, pitch;
+    if (model_fence(gpu, &start, &pitch)) {
+        uint32_t l = gpu - start, y = l / pitch, xb = l % pitch;
+        *n = want < 64u - (xb & 63u) ? want : 64u - (xb & 63u);
+        M.fenced_spans++;
+        return tiled_ptr(start + x_tile_offset(xb, y, pitch, gen3_tw(), gen3_th()), *n);
+    }
+    *n = want < 64u - (gpu & 63u) ? want : 64u - (gpu & 63u);
+    return gpu_ptr(gpu, *n);
+}
+static int blt_read(uint8_t *dst, uint32_t gpu, uint32_t bytes)
+{
+    for (uint32_t k = 0, n; k < bytes; k += n) {
+        uint8_t *p = blt_ptr(gpu + k, bytes - k, &n);
+        if (!p) return -1;
+        memcpy(dst + k, p, n);
+    }
+    return 0;
+}
+static int blt_write(uint32_t gpu, const uint8_t *src, uint32_t bytes)
+{
+    for (uint32_t k = 0, n; k < bytes; k += n) {
+        uint8_t *p = blt_ptr(gpu + k, bytes - k, &n);
+        if (!p) return -1;
+        memcpy(p, src + k, n);
+    }
+    return 0;
+}
 static void blit_exec(const struct blit *b)
 {
+    static uint8_t row[65536];
     if (M.nblits < 32) M.blits[M.nblits++] = *b;
+    if (b->width > sizeof(row)) { M.error = "blit row wider than modelled"; return; }
     for (uint32_t y = 0; y < b->height; y++) {
-        uint8_t *d = gpu_ptr(b->dst + y * b->dpitch, b->width);
-        if (!d) { M.error = "blit destination fault"; return; }
+        uint32_t d = b->dst + y * b->dpitch;
         uint32_t cpp = b->cpp ? b->cpp : 4, mask = b->cpp ? b->mask : ~0u;
-        if (b->op == 0x40) for (uint32_t x = 0; x + cpp <= b->width; x += cpp) {
-            uint32_t v = 0; memcpy(&v, d + x, cpp);
-            v = (v & ~mask) | (b->color & mask);
-            memcpy(d + x, &v, cpp);
-        }
-        else { uint8_t *s = gpu_ptr(b->src + y * b->spitch, b->width); if (!s) { M.error = "blit source fault"; return; } memmove(d, s, b->width); }
+        if (b->op == 0x40) {
+            if (blt_read(row, d, b->width)) { M.error = "blit destination fault"; return; }
+            for (uint32_t x = 0; x + cpp <= b->width; x += cpp) {
+                uint32_t v = 0; memcpy(&v, row + x, cpp);
+                v = (v & ~mask) | (b->color & mask);
+                memcpy(row + x, &v, cpp);
+            }
+        } else if (blt_read(row, b->src + y * b->spitch, b->width)) { M.error = "blit source fault"; return; }
+        if (blt_write(d, row, b->width)) { M.error = "blit destination fault"; return; }
     }
 }
 /* ---- gen2 3D (i830 class): the subset a classic Mesa 7.11.2 frame uses.
@@ -182,8 +289,9 @@ static void gen2_pixel(int32_t x, int32_t y, uint32_t color)
     x += g->dr_ox; y += g->dr_oy;
     if (x < g->dr_xmin || x > g->dr_xmax || y < g->dr_ymin || y > g->dr_ymax) return;
     uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
-    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)y * g->color_pitch + (uint32_t)x * cpp, cpp);
+    uint8_t *p = surface_ptr(g->color_base, g->color_pitch, g->color_tiled, (uint32_t)x * cpp, (uint32_t)y, cpp);
     if (!p) { M.error = "3D color write fault"; return; }
+    g->tiled_pixels += g->color_tiled != 0;
     if (cpp == 4) memcpy(p, &color, 4);
     else { uint16_t v = (uint16_t)(((color >> 8) & 0xf800) | ((color >> 5) & 0x07e0) | ((color >> 3) & 0x1f)); memcpy(p, &v, 2); }
     g->pixels++;
@@ -253,8 +361,8 @@ static int gen2_3d_command(uint32_t at)
     else if (op == 0x0a) g->vft1 = dw0;                                  /* 3DSTATE_VFT1 */
     else if (op == 0x1d && sub == 0x8e) {                                /* 3DSTATE_BUF_INFO */
         uint32_t dw1 = rd32(at + 4), addr = rd32(at + 8), id = (dw1 >> 24) & 0xf;
-        if (dw1 & (1u << 22)) { M.error = "tiled 3D buffer (the port refuses tiling)"; return -1; }
-        if (id == 3) { g->color_base = addr; g->color_pitch = dw1 & 0x3ffc; }
+        if ((dw1 & (1u << 22)) && (dw1 & (1u << 21))) { M.error = "Y-tiled 3D buffer not modelled"; return -1; }
+        if (id == 3) { g->color_base = addr; g->color_pitch = dw1 & 0x3ffc; g->color_tiled = (dw1 >> 22) & 1u; }
         else if (id == 7) { g->depth_base = addr; g->depth_pitch = dw1 & 0x3ffc; }
     } else if (op == 0x1d && sub == 0x85) g->dst_vars = rd32(at + 4); /* 3DSTATE_DST_BUF_VARS */
     else if (op == 0x1d && sub == 0x80) {                                /* 3DSTATE_DRAW_RECT */
@@ -385,7 +493,11 @@ static void g3_sample(uint32_t sampler, const float coord[4], float out[4])
         y = q * slice + g3_texel_index(coord[1], h, (ss3 >> 9) & 7);
         g->volume_texels++;
     } else { M.error = "sampler type not modelled"; return; }
-    uint32_t t = rd32(base + y * pitch + x * 4u);
+    if ((ms3 & 3u) == 3u) { M.error = "Y-tiled texture map not modelled"; return; }
+    uint8_t *tp = surface_ptr(base, pitch, ms3 & 2u, x * 4u, y, 4);   /* round 7: MS3_TILED_SURFACE */
+    if (!tp) { M.error = "texture read fault"; return; }
+    uint32_t t; memcpy(&t, tp, 4);
+    g->tiled_texels += (ms3 & 2u) != 0;
     uint32_t a = t >> 24, b2 = (t >> 16) & 0xff, b1 = (t >> 8) & 0xff, b0 = t & 0xff;
     float r, gg, bb;
     if (mt == 0 || mt == 2) { r = b2; gg = b1; bb = b0; } else { r = b0; gg = b1; bb = b2; }   /* ARGB / ABGR */
@@ -507,7 +619,7 @@ static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
     if (s6 & ((1u << 19) | (1u << 3))) {
         uint32_t fmt = (g->dst_vars >> 2) & 3, cpp = fmt == 2 ? 4 : 2, max = fmt == 2 ? 0xffffffu : 0xffffu;
         if (fmt == 1) { M.error = "16-bit float depth not modelled"; return; }
-        uint8_t *dp = gpu_ptr(g->depth_base + (uint32_t)y * g->depth_pitch + (uint32_t)x * cpp, cpp);
+        uint8_t *dp = surface_ptr(g->depth_base, g->depth_pitch, g->depth_tiled, (uint32_t)x * cpp, (uint32_t)y, cpp);
         if (!dp) { M.error = "3D depth access fault"; return; }
         uint32_t stored = 0;
         memcpy(&stored, dp, cpp);
@@ -522,8 +634,9 @@ static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
     }
     if (!(s6 & (1u << 2))) return;                                   /* S6_COLOR_WRITE_ENABLE */
     uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
-    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)y * g->color_pitch + (uint32_t)x * cpp, cpp);
+    uint8_t *p = surface_ptr(g->color_base, g->color_pitch, g->color_tiled, (uint32_t)x * cpp, (uint32_t)y, cpp);
     if (!p) { M.error = "3D color write fault"; return; }
+    g->tiled_pixels += g->color_tiled != 0;
     uint32_t old = 0;
     memcpy(&old, p, cpp);
     float dst[4];
@@ -658,9 +771,9 @@ static int gen3_3d_command(uint32_t at)
     switch (sub) {
     case 0x8e: {                                                /* BUFFER_INFO */
         uint32_t dw1 = rd32(at + 4), addr = rd32(at + 8), id = (dw1 >> 24) & 0xf;
-        if (dw1 & (1u << 22)) { M.error = "tiled 3D buffer (the port refuses tiling)"; return -1; }
-        if (id == 3) { g->color_base = addr; g->color_pitch = dw1 & 0x3ffc; }
-        else if (id == 7) { g->depth_base = addr; g->depth_pitch = dw1 & 0x3ffc; }
+        if ((dw1 & (1u << 22)) && (dw1 & (1u << 21))) { M.error = "Y-tiled 3D buffer not modelled"; return -1; }
+        if (id == 3) { g->color_base = addr; g->color_pitch = dw1 & 0x3ffc; g->color_tiled = (dw1 >> 22) & 1u; }
+        else if (id == 7) { g->depth_base = addr; g->depth_pitch = dw1 & 0x3ffc; g->depth_tiled = (dw1 >> 22) & 1u; }
         break;
     }
     case 0x85: g->dst_vars = rd32(at + 4); break;
@@ -959,7 +1072,7 @@ static bool valid(void *ctx) { return !M.lost; }
 static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 {
     if (M.run_fail) { M.run_refusals++; return NULL; }
-    for (uint32_t first = 0; pages && first + pages <= WINDOW_PAGES; first++) {
+    for (uint32_t first = 0; pages && first + pages <= RAM_PAGES; first++) {
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
         if (n == pages) {
@@ -978,7 +1091,7 @@ static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
 {
     uint32_t first = (bus - WINDOW_BUS) / 4096u;
-    if (bus < WINDOW_BUS || (bus & 4095u) || first + pages > WINDOW_PAGES || cpu != M.window + (size_t)first * 4096u) {
+    if (bus < WINDOW_BUS || (bus & 4095u) || first + pages > RAM_PAGES || cpu != M.window + (size_t)first * 4096u) {
         M.error = "run_free of a foreign run"; return;
     }
     for (uint32_t i = 0; i < pages; i++) {
@@ -1025,7 +1138,7 @@ static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
     uint8_t *w = M.window, *scan = M.scan;
     uint64_t clock = M.clock;                            /* time never runs backwards */
     memset(&M, 0, sizeof(M));
-    M.window = w; M.scan = scan; M.clock = clock; memset(M.window, 0xa5, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
+    M.window = w; M.scan = scan; M.clock = clock; memset(M.window, 0xa5, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.regs[0x2090 / 4] = 0x01ffffc0u;                    /* INSTDONE: idle */
     M.device = device; M.bridge = bridge; M.gen3 = gen3;
     M.win_first = WINDOW_FIRST; M.win_pages = WINDOW_PAGES;

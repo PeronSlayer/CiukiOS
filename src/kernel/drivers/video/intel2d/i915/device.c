@@ -323,6 +323,164 @@ int i915_port_pread(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, u
     return linuxdrm_ioctl(f, DRM_IOCTL_I915_GEM_PREAD, &pr, sizeof(pr), (linuxdrm_u64)(uintptr_t)&pr, user);
 }
 
+/* ---- round 7: GTT_COPY, the fenced GTT view of an object (i915_port.h) ----
+ * Upstream clients read and write a tiled object through
+ * drm_intel_gem_bo_map_gtt: a CPU mapping of the aperture whose fault
+ * handler (gem/i915_gem_mman.c vm_fault_gtt 293-, i915_vma_pin_fence 392)
+ * pins the object mappable with a fence register, so the fence turns the linear CPU
+ * addresses into the tiled, swizzled layout the GPU uses. No CiukiOS client
+ * maps the aperture (contract 4.3), and Linux's PREAD/PWRITE move raw bytes
+ * ("pread/pwrite currently are reading and writing from the CPU perspective,
+ * requiring manual detiling by the client", i915_gem.c 776-781; for a tiled
+ * object they never take the fenced GTT path: i915_gem_gtt_prepare 324). So
+ * the kernel performs the fence's address translation for the copy, on the
+ * object's own pages, with the module's own geometry and swizzle:
+ *  - X tiles are tile_width bytes by tile_height rows, row-major inside the
+ *    tile, the tiles of one tile row side by side: 128 x 16 on gen2 (Linux
+ *    gem/i915_gem_tiling.c i915_tiling_ok 148-153: tile_width 128 for GRAPHICS_VER 2; libdrm 2.4.33
+ *    drm_intel_gem_bo_alloc_tiled height alignment 16; xf86-video-intel
+ *    2.21.15 sna/kgem.c kgem_get_tile_size 128 x 16 = 2048 below gen 030),
+ *    512 x 8 on gen3 (the same sources: 512, 8, 4096);
+ *  - the bit-6 swizzle the module detected (ggtt->bit_6_swizzle_x,
+ *    gt/intel_ggtt_fencing.c detect_bit_6_swizzle 570-738: none on gen2 (626-632) and
+ *    single or asymmetric channels; bits 9/10, 9/10/11 or 9/10/17 on dual
+ *    interleaved 9xx memory, 666-735), bit 17 from the page's physical address as
+ *    Linux's own bit-17 handling takes it (gt/intel_ggtt_fencing.c
+ *    i915_gem_object_do_bit_17_swizzle 776-798: page_to_phys(page) >> 17);
+ *  - bytes of the view beyond the object (the fence covers a power-of-two
+ *    region, the rest of the vma node maps the scratch page) read as zero and
+ *    are not written;
+ *  - Y tiling: -EOPNOTSUPP (no upstream client of these chips allocates Y
+ *    objects: Mesa 7.11.2 intel_mipmap_tree.c 124-130 and intel_fbo.c
+ *    162-172 ask X below gen 4; Mesa 21.3.9's Gallium i915 asks Y only
+ *    without I915_USE_BLITTER, whose default is on: i915_debug.c 54).
+ * Locking, waits and cache maintenance are i915_gem_shmem_pread/pwrite's
+ * (i915_gem.c 227-277, 651-708) and the ioctls' waits (pread: interruptible;
+ * pwrite: all fences). */
+struct gtt_copy_args {
+    struct linuxdrm_file *f;
+    u32 handle;
+    u64 offset, bytes, data;
+    bool write;
+    const struct linuxdrm_user *user;
+};
+#define GTT_COPY_CHUNK 64u          /* the swizzle's granule: bit 6 moves whole 64-byte halves */
+#define GTT_COPY_BOUNCE 4096u
+static u8 gtt_bounce[GTT_COPY_BOUNCE];
+/* The object byte of view byte L: the tiled address before the swizzle. */
+static u64 gtt_tiled(u64 l, u32 stride, u32 tw, u32 th)
+{
+    u64 y = div_u64(l, stride);
+    u32 xb = (u32)(l - y * stride);
+    u64 band = div_u64(y, th);
+    u32 row = (u32)(y - band * th);
+    return band * stride * th + (u64)(xb / tw) * tw * th + (u64)row * tw + xb % tw;
+}
+static u32 gtt_swizzle(u32 mode, u64 address, phys_addr_t phys)
+{
+    u64 a = address;
+    u32 b9 = (a >> 9) & 1, b10 = (a >> 10) & 1, b11 = (a >> 11) & 1, b17 = (u32)((phys >> 17) & 1);
+    switch (mode) {
+    case I915_BIT_6_SWIZZLE_9: return b9 << 6;
+    case I915_BIT_6_SWIZZLE_9_10: return (b9 ^ b10) << 6;
+    case I915_BIT_6_SWIZZLE_9_11: return (b9 ^ b11) << 6;
+    case I915_BIT_6_SWIZZLE_9_10_11: return (b9 ^ b10 ^ b11) << 6;
+    case I915_BIT_6_SWIZZLE_9_17: return (b9 ^ b17) << 6;
+    case I915_BIT_6_SWIZZLE_9_10_17: return (b9 ^ b10 ^ b17) << 6;
+    default: return 0;
+    }
+}
+static int gtt_copy_fn(void *arg)
+{
+    struct gtt_copy_args *a = arg;
+    struct drm_file *file = linuxdrm_drm_file(a->f);
+    struct drm_i915_gem_object *obj = file ? i915_gem_object_lookup(file, a->handle) : NULL;
+    if (!obj) return -ENOENT;
+    struct drm_i915_private *i915 = to_i915(obj->base.dev);
+    unsigned int tiling = i915_gem_object_get_tiling(obj), stride = i915_gem_object_get_stride(obj);
+    unsigned int needs_clflush = 0;
+    u32 tw = 0, th = 0, mode = I915_BIT_6_SWIZZLE_NONE;
+    int ret = -EINVAL;
+    if (range_overflows_t(u64, a->offset, a->bytes, obj->base.size) ||
+        (a->write && i915_gem_object_is_readonly(obj)))
+        goto out;
+    ret = -ENODEV;
+    if (!i915_gem_object_has_struct_page(obj)) goto out;
+    if (tiling == I915_TILING_X) {
+        ret = -EOPNOTSUPP;
+        if (i915->gem_quirks & GEM_QUIRK_PIN_SWIZZLED_PAGES) {
+            ciuki_i915_log("[i915] GTT_COPY: the machine's bit-6 swizzle is unknown (MCHBAR unreadable)\n");
+            goto out;
+        }
+        tw = GRAPHICS_VER(i915) == 2 ? 128u : 512u;
+        th = GRAPHICS_VER(i915) == 2 ? 16u : 8u;
+        mode = GRAPHICS_VER(i915) == 2 ? I915_BIT_6_SWIZZLE_NONE : to_gt(i915)->ggtt->bit_6_swizzle_x;
+        ret = -EINVAL;
+        if (!stride || stride % tw) goto out;        /* i915_tiling_ok refuses it: never set */
+    } else if (tiling != I915_TILING_NONE) {
+        ret = -EOPNOTSUPP;
+        goto out;
+    }
+    ret = i915_gem_object_wait(obj, I915_WAIT_INTERRUPTIBLE | (a->write ? I915_WAIT_ALL : 0), MAX_SCHEDULE_TIMEOUT);
+    if (ret) goto out;
+    ret = i915_gem_object_lock_interruptible(obj, NULL);
+    if (ret) goto out;
+    ret = i915_gem_object_pin_pages(obj);
+    if (ret) { i915_gem_object_unlock(obj); goto out; }
+    ret = a->write ? i915_gem_object_prepare_write(obj, &needs_clflush) : i915_gem_object_prepare_read(obj, &needs_clflush);
+    if (ret) { i915_gem_object_unpin_pages(obj); i915_gem_object_unlock(obj); goto out; }
+    i915_gem_object_finish_access(obj);
+    i915_gem_object_unlock(obj);
+    for (u64 done = 0; !ret && done < a->bytes;) {
+        u32 span = (u32)min_t(u64, a->bytes - done, GTT_COPY_BOUNCE);
+        if (a->write) ret = a->user->read(a->user->ctx, gtt_bounce, a->data + done, span);
+        for (u32 k = 0; !ret && k < span;) {
+            u64 l = a->offset + done + k;
+            u32 n = min_t(u32, span - k, GTT_COPY_CHUNK - (u32)(l & (GTT_COPY_CHUNK - 1)));
+            u64 t = tiling == I915_TILING_NONE ? l : gtt_tiled(l, stride, tw, th);
+            if (t >= obj->base.size) {                   /* the scratch page of the fence region */
+                if (!a->write) memset(gtt_bounce + k, 0, n);
+                k += n;
+                continue;
+            }
+            if (tiling == I915_TILING_NONE) n = min_t(u32, n, PAGE_SIZE - (u32)(t & ~PAGE_MASK));
+            struct page *page = i915_gem_object_get_page(obj, (unsigned long)(t >> PAGE_SHIFT));
+            if (mode != I915_BIT_6_SWIZZLE_NONE) t ^= gtt_swizzle(mode, t, page_to_phys(page));
+            u8 *vaddr = (u8 *)kmap(page) + (t & ~PAGE_MASK);
+            if (a->write) {
+                if (needs_clflush & CLFLUSH_BEFORE) drm_clflush_virt_range(vaddr, n);
+                memcpy(vaddr, gtt_bounce + k, n);
+                if (needs_clflush & CLFLUSH_AFTER) drm_clflush_virt_range(vaddr, n);
+            } else {
+                if (needs_clflush) drm_clflush_virt_range(vaddr, n);
+                memcpy(gtt_bounce + k, vaddr, n);
+            }
+            kunmap(page);
+            k += n;
+        }
+        if (!ret && !a->write) ret = a->user->write(a->user->ctx, a->data + done, gtt_bounce, span);
+        if (ret) ret = -EFAULT;
+        done += span;
+    }
+    if (a->write) i915_gem_object_flush_frontbuffer(obj, ORIGIN_CPU);
+    i915_gem_object_unpin_pages(obj);
+    if (!ret && ciuki_i915_current) {
+        ciuki_i915_current->stats.gtt_copies++;
+        if (tiling != I915_TILING_NONE) ciuki_i915_current->stats.gtt_tiled_bytes += (u32)a->bytes;
+    }
+out:
+    i915_gem_object_put(obj);
+    return ret;
+}
+int i915_port_gtt_copy(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t data,
+                       bool write, const struct linuxdrm_user *user)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!f || !user || !bytes) return -EINVAL;
+    struct gtt_copy_args a = { f, handle, offset, bytes, data, write, user };
+    return run(p, gtt_copy_fn, &a);
+}
+
 int i915_port_poll(struct i915_port *p)
 {
     if (!p || !p->ldev) return -EINVAL;

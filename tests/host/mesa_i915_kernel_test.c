@@ -9,7 +9,8 @@
  * the owner's present_bo, CLOSE = the file's release) and the intel2d
  * owner's i915 platform (src/kernel/drivers/video/intel2d/i915_platform.c:
  * the hardware probe that qualifies the backend, the render3d reserve =
- * engine hand-over + module bind, present_bo = GEM PREAD into the scanout,
+ * engine hand-over + module bind, present_bo = the object's GTT view into
+ * the scanout (round 7: i915_port_gtt_copy; GEM PREAD before),
  * unreserve = unbind + take-back), into the Linux v6.1.100 i915 module
  * (src/kernel/drivers/video/intel2d/i915) running on the gen2 model of
  * i915_gpu_model.h. The intel2d owner's lease services (driver.c
@@ -189,7 +190,7 @@ static void h_free(void *ctx, void *p) { (void)ctx; free(p); }
 /* The kernel side of the wire: the production transport's copies
  * (render3d_transport.c: the argument copied once, the family's out bytes
  * copied back) around the DRM driver's control_ref. */
-static unsigned swaps, refused, ioctls, global_names;
+static unsigned swaps, refused, ioctls, global_names, gtt_copies;
 static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes)
 {
     const struct cm_i915_request *r = data;
@@ -204,6 +205,12 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
     case DRM_IOCTL_I915_GEM_PWRITE: case DRM_IOCTL_I915_GEM_PREAD: {
         struct drm_i915_gem_pwrite *w = (void *)copy;
         w->data_ptr = token((void *)(uintptr_t)w->data_ptr, w->size);
+        break;
+    }
+    case CM_I915_GTT_COPY: {                              /* round 7: the fenced GTT view's bytes */
+        struct cm_i915_gtt_copy *g = (void *)copy;
+        g->data = token((void *)(uintptr_t)g->data, g->bytes);
+        gtt_copies++;
         break;
     }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2: {
@@ -238,10 +245,14 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
 }
 
 static void gen3_scenes(const char *name);
-static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t scan_pitch)
+static void tiled_scenes(const char *name, bool gen3);
+static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t scan_pitch, uint32_t dcc)
 {
     bool gen3 = device == 0x258a;
     model_reset(device, bridge, gen3);
+    /* Round 7: the memory configuration Linux reads at the GGTT's fence
+     * setup (DCC, intel_mchbar_regs.h 36-42; detect_bit_6_swizzle). */
+    M.regs[0x10200u / 4] = dcc;
     memset(&own, 0, sizeof(own));
     own.device = device; own.bridge = bridge; own.gen3 = gen3;
     if (gen3) M.ifpaddr = IFP_BUS | 1u;                 /* driver.c start(): the owner enabled its flush page */
@@ -253,8 +264,8 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
         .green_size = 8, .green_pos = 8, .blue_size = 8};
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, gen3 ? o_publish3 : o_publish, o_status, o_now,
                                  o_relax, o_valid};
-    CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
-                         WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, device));
+    CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
+                         WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
     /* The self-test check's hardware probe qualifies the backend for this
@@ -282,7 +293,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     e = linuxdrm_ciuki_driver.open(svc, &oa, &info, &client);
     if (e) { fprintf(stderr, "%s: OPEN %d %s\n", name, e, M.lastlog); exit(1); }
     CHECK(client && info.driver == CM_I915_DRIVER_ID && info.chipset == device);
-    swaps = refused = ioctls = global_names = user_reads = user_writes = 0;
+    swaps = refused = ioctls = global_names = user_reads = user_writes = gtt_copies = 0;
     const unsigned w = 64, h = 48;
     struct cm_display d = {.driver = info.driver, .chipset = info.chipset, .width = w, .height = h, .color_bits = 32,
         .depth_bits = 24, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8, .color_pitch = info.color_pitch,
@@ -397,6 +408,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
         exit(1);
     }
     if (gen3) gen3_scenes(name);
+    tiled_scenes(name, gen3);
     struct i915_port_stats st;
     CHECK(!intel_i915_stats(&st));
     /* Owner decision 2026-11-25 14:35: the chip's whole GTT aperture, no
@@ -439,10 +451,13 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
            "unreserve = unbind + take-back; %u verified batches (run from the shadow), %u ioctls through the layer's CiukiOS "
            "adapter (family %u; %u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, "
            "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels and the kernel present "
-           "(present_bo, GEM PREAD into the scanout) agree (scanout pitch %u); RAM budget %u pages%s\n", device, name, renderer,
+           "(present_bo, the object's GTT view into the scanout) agree (scanout pitch %u); RAM budget %u pages%s; round 7: %u GTT_COPY "
+           "requests (%u tiled bytes through the fence emulation), %u fenced blit spans, %u bit-6-swizzled tiled accesses "
+           "(DCC %08x)\n", device, name, renderer,
            st.verified_batches, ioctls, info.driver, user_reads, user_writes, prims, tris, pixels,
            states, M.nblits, M.mirrored, scan_pitch, st.ram_pages,
-           gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "");
+           gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "",
+           gtt_copies, st.gtt_tiled_bytes, M.fenced_spans, M.swizzled_spans, dcc);
     if (gen3) printf("  %s: %u indirect primitives verified (vertex buffers inside the client), %u drawn by the model; "
                      "%u texels, %u cube texels; %u flush-page writes\n", name, st.indirect_prims, M.g3.indirect,
                      M.g3.texels, M.g3.cube_texels, M.ifp_writes);
@@ -485,11 +500,11 @@ static void gen3_scenes(const char *name)
     /* (2) A 64x16 map without mip filtering (GL_NEAREST minification): Mesa
      * keeps its miptree at level 0 (16 rows) while MS4 MAX_LOD carries the
      * texture object's whole chain (i915_texstate.c 185-190): the sampler's
-     * MIPFILTER_NONE bounds the read to level 0. 64 texels wide: with
-     * upstream's default driconf Mesa would allocate it X-tiled
-     * (intel_mipmap_tree.c 121-131) and program MS3_TILED_SURFACE, which the
-     * verifier refuses; the personality's texture_tiling = false (i915.c
-     * acquire_device, round 6) keeps it linear. */
+     * MIPFILTER_NONE bounds the read to level 0. 64 texels wide: round 7,
+     * upstream's default driconf texture_tiling, Mesa allocates it X-tiled
+     * (intel_mipmap_tree.c 124-130) and programs MS3_TILED_SURFACE: the
+     * verifier bounds its tile rows, the model samples it in tiles. */
+    unsigned tiled_texels = M.g3.tiled_texels;
     static uint32_t flat[64 * 16];
     for (unsigned i = 0; i < 64 * 16; i++) flat[i] = 0xff000000u | ((i % 64) * 4u << 16) | (i / 64) * 16u;
     glBindTexture(GL_TEXTURE_2D, t[1]);
@@ -499,9 +514,11 @@ static void gen3_scenes(const char *name)
     glBegin(GL_QUADS); glTexCoord2f(0, 0); glVertex2f(0, 16); glTexCoord2f(1, 0); glVertex2f(64, 16);
     glTexCoord2f(1, 1); glVertex2f(64, 32); glTexCoord2f(0, 1); glVertex2f(0, 32); glEnd();
     glReadPixels(40, 16 + 9, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &px);
-    if (glGetError() != GL_NO_ERROR || refused != refused0 || M.error || (px & 0xffffff) != texel_at(flat, 64, 40, 9)) {
-        fprintf(stderr, "%s: map without mip filtering: refused %u, model %s, pixel %08x want %08x, %s\n", name,
-                refused - refused0, M.error ? M.error : "-", px, texel_at(flat, 64, 40, 9), M.lastlog);
+    if (glGetError() != GL_NO_ERROR || refused != refused0 || M.error || (px & 0xffffff) != texel_at(flat, 64, 40, 9) ||
+        M.g3.tiled_texels == tiled_texels) {
+        fprintf(stderr, "%s: map without mip filtering: refused %u, model %s, pixel %08x want %08x, tiled texels %u, %s\n", name,
+                refused - refused0, M.error ? M.error : "-", px, texel_at(flat, 64, 40, 9), M.g3.tiled_texels - tiled_texels,
+                M.lastlog);
         exit(1);
     }
     glDisable(GL_TEXTURE_2D);
@@ -553,25 +570,141 @@ static void gen3_scenes(const char *name)
                 M.g3.pixels - pixels, green, kept, st.clamped_rects, M.lastlog);
         exit(1);
     }
-    printf("  %s: wide mip-mapped map (915 layout), a map without mip filtering under a whole-chain MAX_LOD, and a "
-           "rendering into mip level 1 (drawing offset 32 rows, 256 pixels, level 0 untouched) through the verifier; a 64-wide "
-           "map untiled (driconf texture_tiling false)\n", name);
+    printf("  %s: wide mip-mapped map (915 layout), a map without mip filtering under a whole-chain MAX_LOD (64 wide: "
+           "X-tiled, sampled in tiles), and a rendering into mip level 1 (drawing offset 32 rows, 256 pixels, level 0 "
+           "untouched) through the verifier\n", name);
+}
+
+/* Round 7 (lead directive): Mesa 7.11.2 with its default driconf
+ * texture_tiling (intel_screen.c 54-56): X tiles for textures at least 64
+ * texels wide and for framebuffer-object renderbuffers (intel_mipmap_tree.c
+ * 124-130, intel_fbo.c 162-172). The kernel's SET_TILING; uploads and reads
+ * through the GTT view (intel_regions.c 121-122: drm_intel_gem_bo_map_gtt,
+ * the kernel's GTT_COPY); clears and copies by the BLT through the fence
+ * registers (intel_blit.c OUT_RELOC_FENCED); the 3D engine reading and
+ * drawing tiled surfaces through their own tiled bits. Every chip; on the
+ * E7221 also under the dual-channel swizzles (main). */
+static void tiled_scenes(const char *name, bool gen3)
+{
+    unsigned refused0 = refused, copies0 = gtt_copies, fenced0 = M.fenced_spans;
+    unsigned pixels0 = gen3 ? M.g3.tiled_pixels : M.g3d.tiled_pixels, texels0 = M.g3.tiled_texels;
+    struct i915_port_stats st0, st;
+    CHECK(!intel_i915_stats(&st0));
+    /* (1) A 64x32 texture: uploaded and read back through the GTT view. */
+    static uint32_t img[64 * 32], back[64 * 32];
+    for (unsigned i = 0; i < 64 * 32; i++) img[i] = 0xff000000u | ((i % 64) * 4u << 16) | ((i / 64) * 8u << 8) | 0x40u;
+    GLuint tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 32, 0, GL_BGRA, GL_UNSIGNED_BYTE, img);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    memset(back, 0, sizeof(back));
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, back);
+    unsigned same = 0;
+    for (unsigned i = 0; i < 64 * 32; i++) same += back[i] == img[i];
+    /* (2) Drawn 1:1 into the window (the gen3 model samples it in tiles;
+     * the gen2 model draws flat: its batches only pass the verifier). */
+    glViewport(0, 0, 64, 48);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, 64, 0, 48, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS); glTexCoord2f(0, 0); glVertex2f(0, 0); glTexCoord2f(1, 0); glVertex2f(64, 0);
+    glTexCoord2f(1, 1); glVertex2f(64, 32); glTexCoord2f(0, 1); glVertex2f(0, 32); glEnd();
+    glDisable(GL_TEXTURE_2D);
+    /* Whole images are compared: a CPU/GPU disagreement on the bit-6
+     * swizzle moves every other 64-byte half of a tile row, so a few probes
+     * could miss it. */
+    static uint32_t frame[64 * 32];
+    glReadPixels(0, 0, 64, 32, GL_BGRA, GL_UNSIGNED_BYTE, frame);
+    unsigned drawn_ok = 0;
+    for (unsigned i = 0; i < 64 * 32; i++) drawn_ok += (frame[i] & 0xffffff) == (img[i] & 0xffffff);
+    uint32_t drawn = frame[21 * 64 + 37];
+    /* (3) A 64x32 RGBA8 renderbuffer (X-tiled): cleared red (a fenced BLT),
+     * a green quad over its left half (the 3D engine in tiles), read back
+     * through the GTT view. */
+    GLuint fbo, rb;
+    glGenFramebuffersEXT(1, &fbo);
+    glGenRenderbuffersEXT(1, &rb);
+    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, rb);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, 64, 32);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_RENDERBUFFER_EXT, rb);
+    GLenum status = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+    glViewport(0, 0, 64, 32);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, 64, 0, 32, -1, 1);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor3f(0, 1, 0);
+    glBegin(GL_QUADS); glVertex2f(0, 0); glVertex2f(32, 0); glVertex2f(32, 32); glVertex2f(0, 32); glEnd();
+    glReadPixels(0, 0, 64, 32, GL_BGRA, GL_UNSIGNED_BYTE, frame);
+    unsigned rb_ok = 0;
+    for (unsigned i = 0; i < 64 * 32; i++) rb_ok += (frame[i] & 0xffffff) == (i % 64 < 32 ? 0x00ff00u : 0xff0000u);
+    uint32_t left = frame[8 * 64 + 8], right = frame[20 * 64 + 48];
+    /* (4) The renderbuffer copied into the tiled texture (BLT, both through
+     * fences) and read back. */
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 64, 32);
+    glFinish();
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    memset(back, 0, sizeof(back));
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, back);
+    unsigned copy_ok = 0;
+    for (unsigned i = 0; i < 64 * 32; i++) copy_ok += (back[i] & 0xffffff) == (i % 64 < 32 ? 0x00ff00u : 0xff0000u);
+    glDeleteFramebuffersEXT(1, &fbo);
+    glDeleteRenderbuffersEXT(1, &rb);
+    glDeleteTextures(1, &tex);
+    glClearColor(0, 0, 1, 1);
+    glViewport(0, 0, 64, 48);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, 64, 0, 48, -1, 1);
+    CHECK(!intel_i915_stats(&st));
+    unsigned tiled_pixels = (gen3 ? M.g3.tiled_pixels : M.g3d.tiled_pixels) - pixels0;
+    if (status != GL_FRAMEBUFFER_COMPLETE_EXT || glGetError() != GL_NO_ERROR || refused != refused0 || M.error ||
+        same != 64 * 32 || (gen3 && drawn_ok != 64 * 32) || (gen3 && M.g3.tiled_texels == texels0) ||
+        rb_ok != 64 * 32 || copy_ok != 64 * 32 ||
+        gtt_copies == copies0 || st.gtt_tiled_bytes == st0.gtt_tiled_bytes || !tiled_pixels || M.fenced_spans == fenced0) {
+        fprintf(stderr, "%s: tiled scenes: FBO status %04x, GL error, refused %u, model %s, texture round trip %u of 2048, drawn "
+                "%u of 2048 (%08x want %08x), renderbuffer %u of 2048 (left %08x right %08x), copied %u of 2048 (%08x %08x), "
+                "GTT_COPY %u (%u tiled bytes), tiled pixels %u, tiled texels %u, fenced spans %u, %s\n", name, status,
+                refused - refused0, M.error ? M.error : "-", same, drawn_ok, drawn, img[21 * 64 + 37], rb_ok, left, right, copy_ok,
+                back[8 * 64 + 8], back[20 * 64 + 48], gtt_copies - copies0,
+                st.gtt_tiled_bytes - st0.gtt_tiled_bytes, tiled_pixels, M.g3.tiled_texels - texels0, M.fenced_spans - fenced0,
+                M.lastlog);
+        exit(1);
+    }
+    printf("  %s: texture_tiling (upstream default): a 64x32 X-tiled texture uploaded and read back through the kernel's "
+           "fenced GTT view (%u GTT_COPY, %u tiled bytes)%s, an X-tiled renderbuffer cleared by a fenced BLT and drawn in "
+           "tiles (%u tiled pixels), read back whole, copied into the tiled texture through two fences (%u fenced spans) and "
+           "read back whole\n", name,
+           gtt_copies - copies0, st.gtt_tiled_bytes - st0.gtt_tiled_bytes,
+           gen3 ? ", sampled in tiles by the 3D engine (the whole 64x32 image)" : "", tiled_pixels, M.fenced_spans - fenced0);
 }
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
+    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
     model_platform_init();
-    run(0x3577, 0x3575, "830M", 512);      /* lead decision 7: the 2D owner admits it */
-    run(0x2562, 0x2560, "845G", 256);
-    run(0x3582, 0x3580, "855GM", 512);
-    run(0x2572, 0x2570, "865G", 256);      /* lead decision 7 */
-    run(0x258a, 0x2588, "E7221", 512);     /* round 6: the classic driver's i915 context on gen3 */
+    run(0x3577, 0x3575, "830M", 512, 0);      /* lead decision 7: the 2D owner admits it */
+    run(0x2562, 0x2560, "845G", 256, 0);
+    run(0x3582, 0x3580, "855GM", 512, 0);
+    run(0x2572, 0x2570, "865G", 256, 0);      /* lead decision 7 */
+    run(0x258a, 0x2588, "E7221", 512, 0);     /* round 6: the classic driver's i915 context on gen3 */
+    CHECK(!M.swizzled_spans);                 /* single channel: no swizzle (model_reset clears the counts per run) */
+    /* Round 7: dual-channel interleaved memory (DCC addressing mode 2,
+     * intel_mchbar_regs.h 37-42): with the channel XOR disabled the GPU's
+     * bit-6 swizzle is bits 9/10 (I915_BIT_6_SWIZZLE_9_10); with it enabled
+     * on bit 17 the CPU adds bit 17 (9_10_17, which GET_TILING reports as
+     * 9_10: the GTT view needs each page's physical address). */
+    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10", 512, 2u | (1u << 10));
+    CHECK(M.swizzled_spans);
+    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10/17", 512, 2u | (1u << 9));
+    CHECK(M.swizzled_spans);
     free(w); free(scan);
     printf("PASS mesa i915 -> layer adapter -> intel2d i915 platform -> Linux v6.1.100 i915 module: Mesa 7.11.2 i830 end to end on the gen2 model, "
-           "its i915 context on the E7221 (gen3 model)\n");
+           "its i915 context on the E7221 (gen3 model; round 7: tiled textures and renderbuffers by upstream's default, also "
+           "under the 9/10 and 9/10/17 swizzles)\n");
     return 0;
 }

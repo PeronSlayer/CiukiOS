@@ -67,28 +67,25 @@
  *    for) is refused with -ENODEV, Linux's answer for a device without
  *    legacy CPU maps (v6.1.100 gem/i915_gem_mman.c i915_gem_mmap_ioctl).
  *
- *  - Tiling. Objects are never tiled: a tiled object's shadow would need
- *    the fence-detiled view only a GTT mapping gives. The driver asks the
- *    winsys for tiling through i915_winsys.buffer_create_tiled, whose
- *    contract lets the winsys answer I915_TILE_NONE (i915_winsys.h:147-156)
- *    and whose answer the driver uses for the surface and sampler state
- *    (i915_resource_texture.c:951-952, i915_surface.c:422-432,
- *    i915_state_sampler.c:263-279). The family therefore decorates that one
- *    entry of the winsys table: the request reaches the upstream winsys as
- *    I915_TILE_NONE. Answering the kernel's SET_TILING with
- *    I915_TILING_NONE instead (as the gen2 client does) would be wrong
- *    here: drm_intel_bo_alloc_tiled does not report the kernel's mode back
- *    (intel_bufmgr_gem.c:838-887) and the winsys returns the mode it asked
- *    for (i915_drm_buffer.c:72-82), so the driver would program tiled
- *    surfaces on linear objects; window colour buffers ask for X tiling
- *    regardless of I915_NO_TILING (i9x5_display_target_layout,
- *    i915_resource_texture.c:226-253). A SET_TILING other than NONE is
- *    refused with -EINVAL (i915_gem_set_tiling_ioctl's answer to a mode it
- *    cannot give).
+ *  - Tiling (fx-i915 round 7, lead directive: upstream's default). The
+ *    driver tiles as Mesa 21.3.9 does by default (I915_NO_TILING unset,
+ *    I915_USE_BLITTER set: i915_debug.c 52-62; i915_texture_tiling,
+ *    i915_resource_texture.c 163-180: X tiles for every 2D, cube and volume
+ *    texture; window colour buffers X, i9x5_display_target_layout 226-253);
+ *    the winsys' buffer_create_tiled reaches the kernel's SET_TILING
+ *    (libdrm 2.4.110 drm_intel_bo_alloc_tiled), whose answer is kept per
+ *    object. A tiled object's shadow is its fenced GTT view, which the
+ *    winsys' drm_intel_gem_bo_map_gtt shows on Linux: it is exchanged with
+ *    the kernel through CG_DRM_IOCTL_GTT_COPY (the kernel's fence emulation
+ *    with the machine's bit-6 swizzle) instead of GEM_PWRITE/PREAD, which
+ *    move raw bytes on Linux ("requiring manual detiling by the client",
+ *    i915_gem.c 776-781). Rounds 4-6 decorated buffer_create_tiled to ask
+ *    I915_TILE_NONE and refused a SET_TILING other than NONE.
  *
  *  - Present (gpu-platform-complete.md 4.8, cg_drm.h). The colour
- *    attachment is already a linear system-memory object in the display's
- *    format, so no blit is needed: the context is flushed with a fence, the
+ *    attachment is already a system-memory object in the display's format
+ *    (round 7: X-tiled; the kernel's present reads its GTT view), so no blit
+ *    is needed: the context is flushed with a fence, the
  *    fence awaited, and the object's GEM handle and pitch
  *    (resource_get_handle, WINSYS_HANDLE_TYPE_KMS, i915_resource_texture.c:
  *    768-782, i915_drm_buffer.c:154-155) go to the kernel in one
@@ -173,6 +170,7 @@ struct bo {
     bool dirty;             /* unmapped; the whole shadow is newer than the kernel object */
     bool stale;             /* the GPU may have written the object since the shadow was read */
     bool kernel_data;       /* the kernel object was ever written (else it is zero pages) */
+    bool tiled;             /* round 7: the kernel's SET_TILING answer is not NONE (the shadow is the GTT view) */
 };
 
 struct device {
@@ -183,8 +181,6 @@ struct device {
     struct cm_display kernel;      /* the display as the frontend gave it: the kernel's ioctl path */
     struct cm_display personality; /* the display the descriptor names: ioctl = the family's interposer */
     struct i915_winsys *iws;
-    struct i915_winsys_buffer *(*create_tiled)(struct i915_winsys *, unsigned *, unsigned,
-                                               enum i915_winsys_buffer_tile *, enum i915_winsys_buffer_type);
     void *(*map)(struct i915_winsys *, struct i915_winsys_buffer *, bool);
     /* The driver's context entry points the family decorates (contexts). */
     struct pipe_context *(*context_create)(struct pipe_screen *, void *, unsigned);
@@ -231,6 +227,25 @@ static void bo_forget(struct device *d, uint32_t handle) {
         }
 }
 
+/* Round 7: a tiled object's shadow (its GTT view) to or from the kernel. */
+static int bo_gtt_copy(struct device *d, struct bo *b, uint32_t at, uint32_t bytes, bool write) {
+    for (uint32_t done = 0; done < bytes;) {
+        uint32_t n = bytes - done < CG_DRM_GTT_COPY_MAX ? bytes - done : CG_DRM_GTT_COPY_MAX;
+        struct cg_drm_gtt_copy c;
+        memset(&c, 0, sizeof(c));
+        c.handle = b->handle;
+        c.write = write;
+        c.offset = at + done;
+        c.bytes = n;
+        c.data = (uint64_t)(uintptr_t)(b->shadow + at + done);
+        int e = kernel(d, CG_DRM_IOCTL_GTT_COPY, &c);
+        if (e)
+            return e;
+        done += n;
+    }
+    return 0;
+}
+
 static int bo_pwrite(struct device *d, struct bo *b, uint32_t at, uint32_t bytes) {
     struct drm_i915_gem_pwrite w;
     memset(&w, 0, sizeof(w));
@@ -238,7 +253,7 @@ static int bo_pwrite(struct device *d, struct bo *b, uint32_t at, uint32_t bytes
     w.offset = at;
     w.size = bytes;
     w.data_ptr = (uint64_t)(uintptr_t)(b->shadow + at);
-    int e = kernel(d, DRM_IOCTL_I915_GEM_PWRITE, &w);
+    int e = b->tiled ? bo_gtt_copy(d, b, at, bytes, true) : kernel(d, DRM_IOCTL_I915_GEM_PWRITE, &w);
     if (!e) {
         b->kernel_data = true;
         if (b->image)
@@ -253,7 +268,7 @@ static int bo_pread(struct device *d, struct bo *b) {
     r.handle = b->handle;
     r.size = b->size;
     r.data_ptr = (uint64_t)(uintptr_t)b->shadow;
-    int e = kernel(d, DRM_IOCTL_I915_GEM_PREAD, &r);
+    int e = b->tiled ? bo_gtt_copy(d, b, 0, b->size, false) : kernel(d, DRM_IOCTL_I915_GEM_PREAD, &r);
     if (!e) {
         b->stale = false;
         if (b->image)
@@ -467,10 +482,33 @@ static int interposer(void *opaque, unsigned request, void *arg, size_t bytes) {
         }
         break;
     }
-    case DRM_IOCTL_I915_GEM_SET_TILING:
-        e = ((struct drm_i915_gem_set_tiling *)arg)->tiling_mode == I915_TILING_NONE ? kernel(d, request, arg)
-                                                                                    : -EINVAL;
+    case DRM_IOCTL_I915_GEM_SET_TILING: {
+        /* Round 7: the kernel's own answer (i915_gem_tiling.c), kept per
+         * object. A shadow kept across the change goes to the kernel in
+         * the old layout first and is read again in the new one. */
+        struct drm_i915_gem_set_tiling *s = arg;
+        struct bo *b = bo_find(d, s->handle);
+        e = b && b->shadow ? bo_upload(d, b, false) : 0;
+        if (!e)
+            e = kernel(d, request, arg);
+        if (!e && b) {
+            bool tiled = s->tiling_mode != I915_TILING_NONE;
+            if (tiled != b->tiled && b->shadow) {
+                b->tiled = tiled;
+                e = bo_pread(d, b);
+            }
+            b->tiled = tiled;
+        }
         break;
+    }
+    case DRM_IOCTL_I915_GEM_GET_TILING: {
+        struct drm_i915_gem_get_tiling *g = arg;
+        e = kernel(d, request, arg);
+        struct bo *b = e ? NULL : bo_find(d, g->handle);
+        if (b)
+            b->tiled = g->tiling_mode != I915_TILING_NONE;
+        break;
+    }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2:
     case DRM_IOCTL_I915_GEM_EXECBUFFER2_WR:
         e = gem_execbuffer(d, request, arg);
@@ -504,7 +542,9 @@ static int interposer(void *opaque, unsigned request, void *arg, size_t bytes) {
             e = kernel(d, request, arg);
         if (!e && b) {
             b->kernel_data = true;
-            if (b->shadow && w->offset <= b->size && w->size <= b->size - w->offset) {
+            if (b->shadow && b->tiled)
+                e = bo_pread(d, b); /* round 7: raw bytes under a GTT view */
+            else if (b->shadow && w->offset <= b->size && w->size <= b->size - w->offset) {
                 memcpy(b->shadow + w->offset, (const void *)(uintptr_t)w->data_ptr, (size_t)w->size);
                 if (b->image)
                     memcpy(b->image + w->offset, b->shadow + w->offset, (size_t)w->size);
@@ -536,18 +576,6 @@ static struct device *device_of_winsys(const struct i915_winsys *iws) {
         if (devices[i].busy && devices[i].iws == iws)
             return &devices[i];
     return NULL;
-}
-
-/* i915_winsys.h:147-156: "If tiling is no possible, *tiling will be set to
- * I915_TILE_NONE". */
-static struct i915_winsys_buffer *buffer_create_untiled(struct i915_winsys *iws, unsigned *stride, unsigned height,
-                                                        enum i915_winsys_buffer_tile *tiling,
-                                                        enum i915_winsys_buffer_type type) {
-    struct device *d = device_of_winsys(iws);
-    if (!d)
-        return NULL;
-    *tiling = I915_TILE_NONE;
-    return d->create_tiled(iws, stride, height, tiling, type);
 }
 
 /* The mapping's purpose, which the upstream winsys drops (i915_drm_buffer.c:
@@ -683,9 +711,7 @@ static struct pipe_screen *screen_create(const struct cm_display *display) {
             /* Unmap when the last user unmaps (see the head of this file). */
             drm_intel_bufmgr_gem_set_vma_cache_size(i915_drm_winsys(iws)->gem_manager, 0);
             d->iws = iws;
-            d->create_tiled = iws->buffer_create_tiled;
             d->map = iws->buffer_map;
-            iws->buffer_create_tiled = buffer_create_untiled;
             iws->buffer_map = buffer_map;
             screen = i915_screen_create(iws);
             if (!screen)

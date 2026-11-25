@@ -37,10 +37,13 @@
  *    the extent the command can touch, inside one GGTT binding of an object
  *    of the submitting DRM file that this execbuffer lists (active on the
  *    request until it retires; client_ranges). A primitive requires the
- *    colour and depth buffers and the drawing rectangle to be set in the
- *    same batch (gen2 has no context image: state left by another client
- *    is never used), which Mesa's i830 path does (i830_new_batch marks all
- *    state dirty).
+ *    colour buffer and the drawing rectangle to be set in the same batch
+ *    (gen2 has no context image: state left by another client is never
+ *    used), which Mesa's i830 path does (i830_new_batch marks all state
+ *    dirty); round 7: the depth buffer too when the batch enabled a depth
+ *    or stencil test or write (the prologue turns all four off), as gen3,
+ *    because Mesa emits no depth BUF_INFO for a framebuffer object without
+ *    depth (i830_vtbl.c 507-512).
  *  - Texture state (round 2 review): gen2 keeps the texture map, cube and
  *    coordinate-set state of the previous batch, possibly another
  *    client's. Every shadow therefore starts with a kernel prologue that
@@ -51,9 +54,12 @@
  *    i915_miptree_layout_2d (the layout Mesa 7.11.2 uses on gen2,
  *    intel_mipmap_tree.c 91-94), or for a unit with cube faces enabled or
  *    vector coordinates the cube layout of i915_miptree_layout_cube (4 x dim
- *    rows of a double pitch, 127-128). Tiled or fenced maps and tiled 3D
- *    buffers are refused: the SDK personality never creates tiling
- *    (sdk/mesa/drivers/i915/i915.c SET_TILING).
+ *    rows of a double pitch, 127-128). Round 7: tiled maps and tiled 3D
+ *    buffers are admitted with the tile rows they can touch (tiled_extent,
+ *    below); maps and buffers addressed through the fence registers
+ *    (TM0S0_USE_FENCE, BUF_3D_USE_FENCE, MS3_USE_FENCE_REGS) stay refused:
+ *    no upstream driver sets them, and their extent would be the fence
+ *    registers' rather than the command's.
  *  - Blit pitches and coordinates (round 3, lead decision 9): BR13/BR11
  *    pitches are signed 16-bit and read as the Intel BLT documentation
  *    defines them. Address-register blits (COLOR_BLT, SRC_COPY_BLT): the
@@ -96,7 +102,10 @@
 #define BATCH_MAX (64u * 1024u)
 #define RECORDS 64u
 #define UNITS 4u                         /* gen2 texture map units (i830_reg.h LOAD_TEXTURE_MAP0 << unit) */
-#define PROLOGUE_DWORDS (UNITS * 8u)     /* per unit: LOAD_STATE_IMMEDIATE_2 (6), MAP_CUBE (1), MAP_COORD_SET (1) */
+/* Per unit: LOAD_STATE_IMMEDIATE_2 (6), MAP_CUBE (1), MAP_COORD_SET (1);
+ * round 7: ENABLES_1 and ENABLES_2 (depth and stencil test and write off),
+ * MI_NOOP to a multiple of 16 dwords (the batch's 64-byte alignment). */
+#define PROLOGUE_DWORDS 48u
 #define PROLOGUE_BYTES (PROLOGUE_DWORDS * 4u)
 #define MAPS3 16u                        /* gen3 texture maps and samplers (i915_reg.h 3DSTATE_MAP_STATE mask, 16 bits) */
 /* gen3 prologue (round 4): MAP_STATE (2 + 3 x 16), SAMPLER_STATE (2 + 3 x 16),
@@ -294,10 +303,53 @@ static int check_2d(const u32 *w, u32 at, u32 len, u32 *setup)
     return refuse("2D command not admitted", at, dw0);
 }
 
+/* ---- round 7: tiled surfaces (lead directive: texture_tiling as upstream's
+ * default) ---------------------------------------------------------------
+ * Mesa 7.11.2 tiles every texture at least 64 texels wide and every
+ * framebuffer-object renderbuffer X (intel_mipmap_tree.c 124-130, intel_fbo.c
+ * 162-172) and programs the surface's own tiled bits (i830_texstate.c
+ * 168-172 TM0S1_TILED_SURFACE/TILE_WALK, i915_texstate.c 175-179
+ * MS3_TILED_SURFACE/TILE_WALK, i915_vtbl.c 528-534 and i830_vtbl.c
+ * BUF_3D_TILED_SURFACE/TILE_WALK_Y); Mesa 21.3.9's Gallium i915 does the same
+ * (i915_texture_tiling, i915_state_static.c). The 3D engine then addresses
+ * the surface in tiles: a tile is tile_width bytes by tile_height rows, the
+ * tiles of one tile row side by side across the pitch, so rows [0, R) of a
+ * surface at base B with pitch P lie in the tile rows [0, ceil(R / th)):
+ * P * ALIGN(R, th) bytes from B. The geometry is the module's own (Linux
+ * v6.1.100 gem/i915_gem_tiling.c i915_tiling_ok 148-153: tile width 128 on
+ * gen2, 128 for Y on the 945 class (HAS_128_BYTE_Y_TILING), else 512) with
+ * the tile size of the generation (2 KiB on gen2, 4 KiB on gen3: libdrm
+ * 2.4.33 drm_intel_gem_bo_alloc_tiled height alignments 16 and 8/32,
+ * xf86-video-intel 2.21.15 sna/kgem.c kgem_get_tile_size). A pitch that is
+ * not a whole number of tiles is refused (Linux never tiles one:
+ * i915_tiling_ok; libdrm rounds it up). A base that is not tile-aligned
+ * (Mesa 7.11.2 i830_texstate.c 153-157: "probably broken for tiled images
+ * with a non-page-aligned offset", the texture's base level) is bounded
+ * whichever way the hardware reads it: from the tile boundary below the base
+ * (low bits ignored) to the base plus the tile rows (an added offset). */
+struct tiling { u32 tw, th, bytes; };   /* tw 0: linear */
+static struct tiling tile_geometry(bool tiled, bool walk_y)
+{
+    if (!tiled) return (struct tiling){ 0, 1, 1 };
+    if (!V->gen3) return (struct tiling){ 128, 16, 2048 };
+    if (walk_y && V->i945) return (struct tiling){ 128, 32, 4096 };
+    return (struct tiling){ 512, 8, 4096 };
+}
+/* [align_down(base, tile), base + bytes) inside one client binding. */
+static bool tiled_owned(u32 base, u64 bytes, const struct tiling *g)
+{
+    u32 lo = g->tw ? base & ~(g->bytes - 1) : base;
+    return (u64)base + bytes <= (u64)U32_MAX + 1 && owned(lo, (u64)base - lo + bytes);
+}
+
 /* The 3D state a primitive depends on, set in this batch. */
 struct state3d {
     u32 cbuf, cpitch, dbuf, dpitch, dst_vars, rect_at;
+    struct tiling ctile, dtile;              /* round 7: the buffers' tiling (BUF_INFO) */
     bool have_cbuf, have_dbuf, have_rect;
+    /* Round 7: the depth/stencil tests and writes this batch enabled
+     * (_3DSTATE_ENABLES_1/2; the prologue turned all four off). */
+    bool depth_test, depth_write, stencil_test, stencil_write;
     u32 xmax, ymax, ox, oy;
     /* Per map unit, set in this batch (the prologue reset the rest). */
     struct { u32 s0, s1, s2, s3; bool loaded; } map[UNITS];
@@ -336,7 +388,7 @@ static u32 map_top_level(u32 s2, u32 s3)
     u32 top = V->gen2_quarter_lod ? (((s3 >> 3) & 0x3f) + 3) / 4 : (s3 >> 5) & 0x3f;
     return top + base;
 }
-static u64 map_extent(u32 s1, u32 s2, u32 s3, bool cube)
+static u64 map_extent(u32 s1, u32 s2, u32 s3, bool cube, const struct tiling *g)
 {
     u32 h = ((s1 >> 21) & 0x7ff) + 1, w = ((s1 >> 10) & 0x7ff) + 1, pitch = (((s2 >> 21) & 0x7ff) + 1) * 4;
     u32 fmt = (s1 >> 6) & 7, mt = (s1 >> 3) & 7;
@@ -359,6 +411,7 @@ static u64 map_extent(u32 s1, u32 s2, u32 s3, bool cube)
             if (d <= 1 || l >= top) break;
         }
     }
+    if (g->tw) return ALIGN(rows, (u64)g->th) * pitch;       /* round 7: whole tile rows */
     return (rows - 1) * pitch + (cube ? 2 : 1) * row;
 }
 static int check_maps(const struct state3d *s, u32 at, u32 dw0)
@@ -366,9 +419,14 @@ static int check_maps(const struct state3d *s, u32 at, u32 dw0)
     for (unsigned u = 0; u < UNITS; u++) {
         if (!s->map[u].loaded) continue;
         bool cube = s->cube_faces[u] || s->vector[u];
-        u64 bytes = map_extent(s->map[u].s1, s->map[u].s2, s->map[u].s3, cube);
+        /* Round 7: TM0S1_TILED_SURFACE (1) and TM0S1_TILE_WALK (0),
+         * i830_reg.h 577-578; the pitch a whole number of tiles. */
+        struct tiling g = tile_geometry(s->map[u].s1 & 2u, s->map[u].s1 & 1u);
+        u32 pitch = (((s->map[u].s2 >> 21) & 0x7ff) + 1) * 4;
+        if (g.tw && pitch % g.tw) return refuse("tiled texture map pitch not a whole number of tiles", at, dw0);
+        u64 bytes = map_extent(s->map[u].s1, s->map[u].s2, s->map[u].s3, cube, &g);
         u32 base = s->map[u].s0 & 0xfffffffcu;
-        if (!owned(base, bytes)) {
+        if (!tiled_owned(base, bytes, &g)) {
             /* The record a tester log needs to tell a client's layout from
              * the verifier's reading of it. */
             ciuki_i915_log("[i915] map unit %u: base %08x S1 %08x S2 %08x S3 %08x cube %d extent %llu, client binding end %08x\n",
@@ -394,11 +452,15 @@ static int check_maps(const struct state3d *s, u32 at, u32 dw0)
  * outside the buffer is still refused (no upstream driver programs one).
  * The round-2..5 reading (max + origin) narrowed such renderings to
  * nothing. */
-static bool buffer_limits(u32 base, u32 pitch, u32 cpp, const struct state3d *s, u32 *xmax, u32 *ymax)
+/* Round 7: a tiled buffer's rows are whole tile rows inside the binding,
+ * from its base (tiled_owned: the tile boundary below the base too). */
+static bool buffer_limits(u32 base, u32 pitch, u32 cpp, const struct tiling *g, const struct state3d *s, u32 *xmax,
+                          u32 *ymax)
 {
     u32 end = owned_end(base);
     if (!end || !pitch || pitch / cpp <= s->ox) return false;
-    u32 rows = (end - base) / pitch;
+    if (g->tw && (pitch % g->tw || !tiled_owned(base, 1, g))) return false;
+    u32 rows = g->tw ? (u32)(div_u64(end - base, (u64)pitch * g->th) * g->th) : (end - base) / pitch;
     if (rows <= s->oy) return false;
     *xmax = min(*xmax, pitch / cpp - 1);
     *ymax = min(*ymax, rows - 1);
@@ -413,7 +475,9 @@ static int check_buffers(struct state3d *s, u32 at, u32 dw0)
 {
     u32 ccpp = ((s->dst_vars >> 8) & 0xf) == 3 ? 4 : 2, dcpp = ((s->dst_vars >> 2) & 3) >= 2 ? 4 : 2;
     u32 xmax = s->xmax, ymax = s->ymax;
-    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, s, &xmax, &ymax) || !buffer_limits(s->dbuf, s->dpitch, dcpp, s, &xmax, &ymax))
+    bool depth = s->depth_test || s->depth_write || s->stencil_test || s->stencil_write;
+    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, &s->ctile, s, &xmax, &ymax) ||
+        (depth && !buffer_limits(s->dbuf, s->dpitch, dcpp, &s->dtile, s, &xmax, &ymax)))
         return refuse("3D buffer outside the client", at, dw0);
     if (xmax != s->xmax || ymax != s->ymax) {
         V->words[s->rect_at] = (ymax << 16) | xmax;
@@ -457,7 +521,12 @@ static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
     if (op == 0x1f) {                                    /* 3DPRIMITIVE */
         if (dw0 & (1u << 23)) return refuse("indirect 3DPRIMITIVE (gen2 classic Mesa is inline only)", at, dw0);
         if (((dw0 >> 18) & 0x1f) > 0x8) return refuse("3DPRIMITIVE type not admitted", at, dw0);
-        if (!s->have_cbuf || !s->have_dbuf || !s->have_rect) return refuse("primitive before the buffers of this batch", at, dw0);
+        /* Round 7: the depth buffer only when a depth or stencil test or
+         * write is on (Mesa 7.11.2 i830_vtbl.c 507-512 emits no depth
+         * BUF_INFO for a framebuffer without depth, as gen3's rule). */
+        bool depth = s->depth_test || s->depth_write || s->stencil_test || s->stencil_write;
+        if (!s->have_cbuf || (depth && !s->have_dbuf) || !s->have_rect)
+            return refuse("primitive before the buffers of this batch", at, dw0);
         int e = check_maps(s, at, dw0);
         return e ? e : check_buffers(s, at, dw0);
     }
@@ -476,6 +545,16 @@ static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
         }
         return refuse("3DSTATE 0x1c not admitted", at, dw0);
     }
+    /* Round 7: _3DSTATE_ENABLES_1 (0x03) and _ENABLES_2 (0x04), single
+     * dwords with a modify bit above each value bit (i830_reg.h 106-152):
+     * stencil test 21/20 and depth test 1/0; stencil write 21/20 and depth
+     * write 1/0. */
+    if (op == 0x03 || op == 0x04) {
+        bool *stencil = op == 0x03 ? &s->stencil_test : &s->stencil_write, *depth = op == 0x03 ? &s->depth_test : &s->depth_write;
+        if (dw0 & (1u << 21)) *stencil = dw0 & (1u << 20);
+        if (dw0 & (1u << 1)) *depth = dw0 & 1u;
+        return 0;
+    }
     if (op != 0x1d) {                                    /* decode_3d_i830 single-dword states */
         static const u8 single[] = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x15, 0x16 };
         for (unsigned i = 0; i < ARRAY_SIZE(single); i++) if (single[i] == op) return 0;
@@ -485,9 +564,13 @@ static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
     case 0x8e: {                                         /* 3DSTATE_BUF_INFO */
         if (len != 3) break;
         u32 id = (w[at + 1] >> 24) & 0xf, pitch = w[at + 1] & 0x3ffc;
-        if (w[at + 1] & (1u << 22)) return refuse("tiled 3D buffer (BUF_3D_TILED_SURFACE)", at, dw0);
-        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->have_cbuf = true; }
-        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->have_dbuf = true; }
+        /* Round 7: BUF_3D_TILED_SURFACE (22) and TILE_WALK_Y (21) admitted
+         * (buffer_limits bounds the tile rows); BUF_3D_USE_FENCE (23)
+         * refused (intel_reg.h 214-217). */
+        if (w[at + 1] & (1u << 23)) return refuse("fenced 3D buffer (BUF_3D_USE_FENCE)", at, dw0);
+        struct tiling g = tile_geometry(w[at + 1] & (1u << 22), w[at + 1] & (1u << 21));
+        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->ctile = g; s->have_cbuf = true; }
+        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->dtile = g; s->have_dbuf = true; }
         else return refuse("BUF_INFO buffer id not admitted", at, dw0);
         return owned(w[at + 2], 1) ? 0 : refuse("BUF_INFO outside the client", at, dw0);
     }
@@ -513,8 +596,10 @@ static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
             if (!(dw0 & (1u << (11 + unit)))) continue;
             if (i + 5 > len) return refuse("LOAD_STATE_IMMEDIATE_2 length", at, dw0);
             u32 s0 = w[at + i], s1 = w[at + i + 1], s2 = w[at + i + 2], s3 = w[at + i + 3];
-            /* TM0S0_USE_FENCE, TM0S1_TILED_SURFACE (i830_reg.h 526, 577). */
-            if ((s0 & 2u) || (s1 & 2u)) return refuse("tiled or fenced texture map", at, dw0);
+            /* TM0S0_USE_FENCE (i830_reg.h 526) refused; round 7: a tiled map
+             * (TM0S1_TILED_SURFACE, 577) is checked with its tile rows at
+             * each primitive (check_maps). */
+            if (s0 & 2u) return refuse("fenced texture map (TM0S0_USE_FENCE)", at, dw0);
             /* The extent depends on cube state that may follow in the
              * batch: checked at each primitive (check_maps). */
             s->map[unit].s0 = s0; s->map[unit].s1 = s1; s->map[unit].s2 = s2; s->map[unit].s3 = s3;
@@ -633,6 +718,7 @@ static u32 command_len(u32 dw0)
 #define LSI_S6 6u
 struct state915 {
     u32 cbuf, cpitch, dbuf, dpitch, dst_vars, rect_at;
+    struct tiling ctile, dtile;          /* round 7: the buffers' tiling (BUFFER_INFO) */
     bool have_cbuf, have_dbuf, have_rect, have_clear;
     u32 xmax, ymax, ox, oy;
     u32 s5, s6, clear_flags;
@@ -719,7 +805,7 @@ static u32 pot(u32 v) { u32 r = 1; while (r < v) r <<= 1; return r; }
  * map has one (Mesa: "i915 doesn't support NPOT with mipmaps", 294-303);
  * otherwise up to MS4 MAX_LOD in quarter levels, rounded up (Mesa programs
  * num_levels * 4, 291). 0: not admitted. */
-static u64 map_extent3(u32 ms3, u32 ms4, u32 type, bool i945)
+static u64 map_extent3(u32 ms3, u32 ms4, u32 type, bool i945, const struct tiling *g)
 {
     u32 w = ((ms3 >> 10) & 0x7ff) + 1, h = ((ms3 >> 21) & 0x7ff) + 1, pitch = (((ms4 >> 21) & 0x7ff) + 1) * 4;
     u32 max_lod = (ms4 >> 9) & 0x3f, d = (ms4 & 0xff) + 1, bpb, bw, bh;
@@ -781,6 +867,7 @@ static u64 map_extent3(u32 ms3, u32 ms4, u32 type, bool i945)
     }
     if (!rows) return 0;
     u64 last = cols * bpb;
+    if (g->tw) return last > pitch ? 0 : ALIGN(rows, (u64)g->th) * pitch;    /* round 7: whole tile rows */
     return (rows - 1) * pitch + max((u64)pitch, last);
 }
 static int check_maps3(const struct state915 *s, u32 at, u32 dw0)
@@ -793,8 +880,13 @@ static int check_maps3(const struct state915 *s, u32 at, u32 dw0)
         /* Round 6: SS2 MIP_FILTER NONE (i915_reg.h 666-670) reads the base
          * level only: the map is checked with MAX_LOD 0. */
         u32 ms4 = (s->ss2[n] >> 20) & 3 ? s->map[m].ms4 : s->map[m].ms4 & ~(0x3fu << 9);
-        u64 bytes = map_extent3(s->map[m].ms3, ms4, s->sampler_type[n], V->i945);
-        if (!bytes || !owned(s->map[m].ms2 & 0xfffffffcu, bytes)) {
+        /* Round 7: MS3_TILED_SURFACE (1) and MS3_TILE_WALK (0), i915_reg.h
+         * 635-636; the pitch a whole number of tiles. */
+        struct tiling g = tile_geometry(s->map[m].ms3 & 2u, s->map[m].ms3 & 1u);
+        if (g.tw && ((((s->map[m].ms4 >> 21) & 0x7ff) + 1) * 4) % g.tw)
+            return refuse("tiled texture map pitch not a whole number of tiles", at, dw0);
+        u64 bytes = map_extent3(s->map[m].ms3, ms4, s->sampler_type[n], V->i945, &g);
+        if (!bytes || !tiled_owned(s->map[m].ms2 & 0xfffffffcu, bytes, &g)) {
             /* Round 6: the record a tester log needs (as gen2's check_maps). */
             ciuki_i915_log("[i915] sampler %u map %u: MS2 %08x MS3 %08x MS4 %08x SS2 %08x type %u extent %llu, "
                            "client binding end %08x\n", n, m, s->map[m].ms2, s->map[m].ms3, s->map[m].ms4, s->ss2[n],
@@ -814,8 +906,8 @@ static int check_buffers3(struct state915 *s, bool depth, u32 at, u32 dw0)
     u32 ccpp = cfmt == 0 ? 1 : (cfmt == 3 || cfmt == 10) ? 4 : 2, dcpp = ((s->dst_vars >> 2) & 3) == 2 ? 4 : 2;
     u32 xmax = s->xmax, ymax = s->ymax;
     struct state3d g = { .ox = s->ox, .oy = s->oy };
-    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, &g, &xmax, &ymax) ||
-        (depth && !buffer_limits(s->dbuf, s->dpitch, dcpp, &g, &xmax, &ymax)))
+    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, &s->ctile, &g, &xmax, &ymax) ||
+        (depth && !buffer_limits(s->dbuf, s->dpitch, dcpp, &s->dtile, &g, &xmax, &ymax)))
         return refuse("3D buffer outside the client", at, dw0);
     if (xmax != s->xmax || ymax != s->ymax) {
         V->words[s->rect_at] = (ymax << 16) | xmax;
@@ -911,9 +1003,12 @@ static int check_3d_gen3(const u32 *w, u32 at, u32 len, struct state915 *s)
     case 0x8e: {                                         /* 3DSTATE_BUFFER_INFO (i915_reg.h 92-102) */
         if (len != 3) break;
         u32 id = (w[at + 1] >> 24) & 0xf, pitch = w[at + 1] & 0x3ffc;
-        if (w[at + 1] & ((1u << 22) | (1u << 23))) return refuse("tiled or fenced 3D buffer", at, dw0);
-        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->have_cbuf = true; }
-        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->have_dbuf = true; }
+        /* Round 7: tiled buffers admitted (BUF_3D_TILED_SURFACE 22,
+         * TILE_WALK_Y 21), fenced ones refused (BUF_3D_USE_FENCE 23). */
+        if (w[at + 1] & (1u << 23)) return refuse("fenced 3D buffer (BUF_3D_USE_FENCE)", at, dw0);
+        struct tiling g = tile_geometry(w[at + 1] & (1u << 22), w[at + 1] & (1u << 21));
+        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->ctile = g; s->have_cbuf = true; }
+        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->dtile = g; s->have_dbuf = true; }
         else return refuse("BUFFER_INFO buffer id not admitted", at, dw0);
         return owned(w[at + 2], 1) ? 0 : refuse("BUFFER_INFO outside the client", at, dw0);
     }
@@ -951,7 +1046,7 @@ static int check_3d_gen3(const u32 *w, u32 at, u32 len, struct state915 *s)
             if (!(mask & (1u << m))) continue;
             if (i + 3 > len) return refuse("MAP_STATE length", at, dw0);
             u32 ms2 = w[at + i], ms3 = w[at + i + 1], ms4 = w[at + i + 2];
-            if (ms3 & 6u) return refuse("tiled or fenced texture map", at, dw0);     /* MS3_USE_FENCE_REGS, MS3_TILED_SURFACE */
+            if (ms3 & 4u) return refuse("fenced texture map (MS3_USE_FENCE_REGS)", at, dw0);   /* round 7: tiled admitted */
             if (ms4 & (1u << 8)) return refuse("MS4 mip layout bit (Mesa programs none)", at, dw0);
             if (!owned(ms2 & 0xfffffffcu, 1)) return refuse("MAP_STATE outside the client", at, dw0);
             s->map[m].ms2 = ms2; s->map[m].ms3 = ms3; s->map[m].ms4 = ms4; s->map[m].loaded = true;
@@ -1093,6 +1188,13 @@ static void build_prologue(struct verifier *v, u32 scratch)
         v->prologue[k++] = (3u << 29) | (0x1cu << 24) | (0x01u << 19) | (u << 16) | (1u << 15) | (1u << 14) |
                            (1u << 7) | (1u << 3);        /* MAP_COORD_SET: normalised cartesian, wrap */
     }
+    /* Round 7: _3DSTATE_ENABLES_1 DISABLE_STENCIL_TEST | DISABLE_DEPTH_TEST
+     * and _3DSTATE_ENABLES_2 DISABLE_STENCIL_WRITE | DISABLE_DEPTH_WRITE
+     * (Mesa 7.11.2 i830_reg.h 106-152): the depth buffer is untouched until
+     * the batch enables one of them (state3d depth_use). */
+    v->prologue[k++] = (3u << 29) | (0x03u << 24) | (1u << 21) | (1u << 1);
+    v->prologue[k++] = (3u << 29) | (0x04u << 24) | (1u << 21) | (1u << 1);
+    while (k < PROLOGUE_DWORDS) v->prologue[k++] = 0;    /* MI_NOOP */
 }
 
 /* The gen3 prologue (gen3 block above): all 16 maps 1x1 32-bit ARGB8888

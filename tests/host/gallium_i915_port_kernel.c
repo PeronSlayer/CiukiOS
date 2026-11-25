@@ -14,8 +14,8 @@
  * (_IOC_SIZE bytes), linuxdrm_ioctl with this process's memory as the user
  * copies, linuxdrm_ioctl_out's bytes copied back (also after an error, as
  * drm_ioctl does). CG_DRM_IOCTL_PRESENT is served as the kernel platform's
- * present hook serves it (intel2d/i915_platform.c): GEM_PREAD of the
- * client's object into the scanout (i915_port_pread), row by row, after
+ * present hook serves it (intel2d/i915_platform.c): round 7, the object's
+ * GTT view (i915_port_gtt_copy) into the scanout, row by row, after
  * which the client touches no plane; with GALLIUM_I915_KERNEL_NO_PRESENT it
  * answers -ENOTTY (a kernel without the request). close: linuxdrm_close,
  * i915_port_destroy (proven idle, every window entry and register put back,
@@ -146,7 +146,7 @@ struct shim {
     struct linuxdrm_file *file;
     uint32_t pci;
     unsigned flags;
-    unsigned live, presents;
+    unsigned live, presents, gtt_copies;
     bool bound, platform;
 };
 static unsigned char *shim_scan;            /* the leased scanout the present writes (the platform's fb) */
@@ -197,6 +197,14 @@ static int shim_ioctl(void *ctx, unsigned long request, void *arg)
         if (s->flags & GALLIUM_I915_KERNEL_NO_PRESENT) return -ENOTTY;
         return present(s, arg);
     }
+    if (cmd == 0x40204304u) {                                  /* round 7: CG_DRM_IOCTL_GTT_COPY (cg_drm.h, abi.h) */
+        const struct ciuki_drm_gtt_copy *c = arg;
+        int e = s->platform ? own.owner->gtt_copy(own.owner->ctx, s->file, c, &USER)
+                            : i915_port_gtt_copy(s->file, c->handle, c->offset, c->bytes, c->data, c->write != 0, &USER);
+        if (!e) s->gtt_copies++;
+        if (M.error) { fprintf(stderr, "gallium e2e: model error %s after GTT_COPY\n", M.error); exit(1); }
+        return e;
+    }
     unsigned char *copy = calloc(1, n ? n : 1);
     if (!copy) return -ENOMEM;
     if (n) memcpy(copy, arg, n);
@@ -213,17 +221,19 @@ static int shim_ioctl(void *ctx, unsigned long request, void *arg)
 static int present(struct shim *s, const struct cg_drm_present_record *p)
 {
     if (s->platform) {
-        /* The production present: the platform's present_bo (GEM PREAD of
-         * the client's object into the leased scanout at (0,0)); then the
+        /* The production present: the platform's present_bo (round 7: the
+         * GTT view of the client's object into the leased scanout at (0,0)); then the
          * scanout rows must be the object's. */
         struct ciuki_drm_present r = {p->handle, p->offset, p->pitch, p->width, p->height, p->cpp};
         int e = own.owner->present_bo(own.owner->ctx, s->file, &r, &own.info);
         if (e) return e;
         unsigned char *row = malloc((size_t)p->width * p->cpp);
         CHECK(row);
+        /* Round 7: compared with the object's GTT view (an X-tiled window
+         * colour buffer). */
         for (uint32_t y = 0; y < p->height; y++) {
-            int r2 = i915_port_pread(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch, (uint64_t)p->width * p->cpp,
-                                     (uint64_t)(uintptr_t)row, &USER);
+            int r2 = i915_port_gtt_copy(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch,
+                                        (uint64_t)p->width * p->cpp, (uint64_t)(uintptr_t)row, false, &USER);
             CHECK(!r2 && !memcmp(row, own.fb.mapped + (size_t)y * own.fb.pitch, (size_t)p->width * p->cpp));
         }
         free(row);
@@ -233,9 +243,9 @@ static int present(struct shim *s, const struct cg_drm_present_record *p)
     if (!p->width || !p->height || !p->cpp || (uint64_t)p->width * p->cpp > p->pitch) return -EINVAL;
     uint32_t row = p->width * p->cpp;
     if ((uint64_t)row * p->height > SHIM_SCAN_BYTES) return -EINVAL;
-    for (uint32_t y = 0; y < p->height; y++) {
-        int e = i915_port_pread(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch, row,
-                                (uint64_t)(uintptr_t)(shim_scan + (size_t)y * row), &SCAN);
+    for (uint32_t y = 0; y < p->height; y++) {                 /* round 7: the GTT view, as present_bo reads it */
+        int e = i915_port_gtt_copy(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch, row,
+                                   (uint64_t)(uintptr_t)(shim_scan + (size_t)y * row), false, &SCAN);
         if (e) return e;
     }
     s->presents++;
@@ -286,6 +296,11 @@ static void model_coverage(const struct shim *s)
         printf("  model %04x: depth test pass %u fail %u, depth writes %u, blended %u, alpha-test kills %u, "
                "cube texels %u, volume texels %u\n", s->pci, g->depth_pass, g->depth_fail, g->depth_writes, g->blended,
                g->alpha_killed, g->cube_texels, g->volume_texels);
+    /* Round 7: upstream's default tiling reached the 3D engine (X-tiled
+     * colour buffer and textures, read in tiles by the model). */
+    if (g->tiled_pixels || g->tiled_texels || M.fenced_spans)
+        printf("  model %04x: tiled pixels %u, tiled texels %u, fenced blit spans %u, swizzled accesses %u\n", s->pci,
+               g->tiled_pixels, g->tiled_texels, M.fenced_spans, M.swizzled_spans);
 }
 
 static void shim_close(void *ctx)
@@ -299,6 +314,7 @@ static void shim_close(void *ctx)
         if (e) { fprintf(stderr, "gallium e2e: destroy %04x: %d %s %s\n", s->pci, e, M.error ? M.error : "-", M.lastlog); exit(1); }
         if (M.allocs != M.frees) model_dump_live();     /* diagnosis before check_handback's verdict */
         check_handback();
+        for (uint32_t i = WINDOW_PAGES; i < M.win_pages; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);   /* round 7: the whole lease */
     }
     free(s);
 }
@@ -334,8 +350,8 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
         .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish3, o_status, o_now, o_relax, o_valid};
-    CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
-                         WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, own.device));
+    CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
+                         WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
     int e = intel_i915_probe(own.fb.generation);
@@ -371,7 +387,7 @@ int gallium_i915_kernel_open(struct gallium_i915_kernel *k, uint32_t pci_device,
     k->ctx = s;
     k->renders = 1;
     if (!M.window) {
-        M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
+        M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
         M.scan = aligned_alloc(4096, SCAN_BYTES);
         shim_scan = aligned_alloc(4096, SHIM_SCAN_BYTES);
         CHECK(M.window && M.scan && shim_scan);
@@ -383,6 +399,18 @@ int gallium_i915_kernel_open(struct gallium_i915_kernel *k, uint32_t pci_device,
     model_reset((uint16_t)pci_device, bridge, gen3);
     if ((flags & GALLIUM_I915_KERNEL_PLATFORM) && gen3) return platform_open(s, k);
     struct i915_port_config cfg = config((uint16_t)pci_device, bridge, gen3);
+    /* Round 7: the lease of production (owner decision 2026-11-25 14:35:
+     * the chip's whole aperture for 3D), here every GTT entry from
+     * WINDOW_FIRST to the end of the model's aperture (32 MiB) and the
+     * model's RAM for the page runs. Upstream's default tiling makes every
+     * gen3 texture and window colour buffer an X-tiled object whose fenced
+     * binding is a power of two of at least 1 MiB, aligned to its size
+     * (Linux v6.1.100 gem/i915_gem_tiling.c i915_gem_fence_size and
+     * i915_gem_fence_alignment); the 2 MiB window of rounds 4-6 has no room
+     * for two of them beside the ring (execbuffer -ENOSPC). */
+    cfg.gtt_count = ENTRIES - WINDOW_FIRST;
+    cfg.ram_pages = RAM_PAGES;
+    M.win_pages = cfg.gtt_count;
     int e = i915_port_create(&IO, &cfg, &s->port);
     if (e) { fprintf(stderr, "gallium e2e: create %04x: %d (%s) %s\n", pci_device, e, M.error ? M.error : "-", M.lastlog); exit(1); }
     e = linuxdrm_open(i915_port_device(s->port), 77, 0, &s->file);

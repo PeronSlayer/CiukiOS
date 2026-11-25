@@ -1381,3 +1381,174 @@ case), which `sdk/win32/opengl32/module.c` already names for family 14.
    in the personality and fence-aware checks in the verifier.
 5. The shared classic core's `prog_cache.c` defect: backport the upstream fix as a
    listed change to the classic-Mesa SDK (cross-lane), or keep the host-test suppression.
+
+## 18. Round 7 amendment (2026-11-25 18:55)
+
+Directive section "Round 7" (2026-11-25 16:14). Owner decision (16:10): the listed Mesa
+patch for the fragment-program re-upload is kept (17.2, `0001-i915-upload-program-
+declarations.patch`). The other items follow upstream; no lead choice.
+
+### 18.1 Kept as upstream programs them (17.2)
+
+- **915-class mip layout**: the classic driver's `i915_miptree_layout_2d` (Mesa 7.11.2
+  and 21.3.9 `i915_tex_layout.c`), as in 17.2; round 7 adds the tiled reading (18.5).
+- **Drawing rectangle**: maximum = offset + size - 1 in absolute buffer coordinates, as
+  Mesa 7.11.2 `i915_vtbl.c` 664-669, `i830_vtbl.c` and Mesa 21.3.9 `i915_state_static.c`
+  123-125 program it (17.2, `buffer_limits`).
+
+### 18.2 `texture_tiling`: upstream's default
+
+- **Mesa 7.11.2 classic (gen2 and E7221)**: the driconf option is declared with default
+  true (`intel_screen.c` 54-56) and read for every chip (`intel_context.c` 866-867); no
+  chip-specific default exists, and `MesaLib-7.11.2.tar.bz2` (SHA-256 57746aa8…5357)
+  ships no drirc. With it Mesa asks X tiling for every uncompressed texture at least 64
+  texels wide (`intel_mipmap_tree.c` 124-130) and every renderbuffer below gen 4
+  (`intel_fbo.c` 162-172), and maps tiled regions through the GTT
+  (`intel_regions.c` 121-124, `drm_intel_gem_bo_map_gtt`). The personality no longer sets
+  the option (round 6 set it false).
+- **Mesa 21.3.9 Gallium i915 (915G/915GM/945G/945GM/945GME)**: `I915_NO_TILING` unset =
+  tiling on, `I915_USE_BLITTER` default true = X tiles (`i915_debug.c` 51-62);
+  `i915_texture_tiling` (`i915_resource_texture.c` 163-180) tiles every 2D, cube and
+  volume texture X, and window colour buffers take `i9x5_display_target_layout` (226-253:
+  X). The glue no longer decorates `buffer_create_tiled` (rounds 4-6 asked
+  `I915_TILE_NONE`).
+- **What tiling needs on Linux**: the client sees a tiled object through its fenced GTT
+  mapping (the fault handler pins the object mappable with a fence register:
+  `gem/i915_gem_mman.c` `vm_fault_gtt` 293-, `i915_vma_pin_fence` 392), while
+  PREAD/PWRITE move raw bytes ("pread/pwrite currently are reading and writing from the
+  CPU perspective, requiring manual detiling by the client", `i915_gem.c` 776-781). No
+  CiukiOS client maps the aperture (contract 4.3), and the raw bytes of a tiled object
+  carry the machine's bit-6 swizzle, whose bit-17 form depends on each page's physical
+  address (`gt/intel_ggtt_fencing.c` `i915_gem_object_do_bit_17_swizzle` 775-798), which
+  only the kernel knows. Hence 18.3.
+
+### 18.3 GTT_COPY: the fenced GTT view as a private request
+
+New private request of the linuxdrm adapter (`abi.h`): `CIUKI_DRM_IOCTL_GTT_COPY` =
+`_IOW('C', 4, struct ciuki_drm_gtt_copy)` = 0x40204304, the next free private number
+after `PRESENT` ('C' 3) on the integration head (`main` has no private DRM request; no
+other lane branch uses 'C' 4). Record (packed 4, 32 bytes): `handle`, `write`,
+`offset`, `bytes`, `data`. `abi_layout_test.c` carries the size, alignment, five offsets
+and the number; `docs/developer-api.md` is regenerated.
+
+- **Semantics**: copies `bytes` bytes of the caller's GEM object at byte `offset` of the
+  view a CPU access through Linux's fenced GTT mapping sees, into (`write` 0) or from
+  (`write` 1) the caller's memory at `data`. An untiled object's view is its bytes; an
+  X-tiled object's view is its linear rows, each byte at its place in the tiles with the
+  machine's swizzle.
+- **Geometry**: X tiles are tile_width bytes by tile_height rows, row-major in the tile,
+  the tiles of a tile row side by side: 128 x 16 on gen2, 512 x 8 on gen3 (Linux
+  `gem/i915_gem_tiling.c` `i915_tiling_ok` 148-155; libdrm 2.4.33/2.4.110
+  `drm_intel_gem_bo_alloc_tiled` height alignments; xf86-video-intel 2.21.15
+  `sna/kgem.c` `kgem_get_tile_size`). View bytes past the object (the fence region is a
+  power of two of at least 512 KiB on gen2 and 1 MiB on gen3, `i915_gem_fence_size` 55-83,
+  the rest of the vma node maps the scratch page) read as zero and are not written.
+- **Swizzle**: the module's own detection, `ggtt->bit_6_swizzle_x`
+  (`detect_bit_6_swizzle` 570-738: none on gen2, 626-632; on 9xx by DCC, 666-735: single
+  or asymmetric channels none, interleaved 9/10, 9/10/11 or 9/10/17), applied to each
+  64-byte span with bit 17 of the page's physical address. A machine whose swizzle Linux
+  could not detect (`GEM_QUIRK_PIN_SWIZZLED_PAGES`: DCC unreadable or an unknown mode)
+  gets `-EOPNOTSUPP` for tiled objects and the log line `[i915] GTT_COPY: the machine's
+  bit-6 swizzle is unknown (MCHBAR unreadable)`. Y tiling: `-EOPNOTSUPP` (no upstream
+  client of these chips allocates Y with its defaults: 18.2).
+- **Waits, locking, caches**: as `i915_gem_shmem_pread/pwrite` (`i915_gem.c` 227-277,
+  651-708): object wait (interruptible; all fences for a write), lock, pin pages,
+  `prepare_read/prepare_write`, finish access, unlock, copy with the clflush rule, unpin;
+  `flush_frontbuffer(ORIGIN_CPU)` after a write. One request moves at most
+  `CIUKI_DRM_GTT_COPY_MAX` = 4 MiB (`linuxdrm/adapter.h`; the personalities split larger
+  views), through a 4 KiB bounce inside the module's serialised call.
+- **Path**: adapter `ld_private` checks the record (write 0/1, 1..4 MiB, no wrap) and
+  calls the owner's new optional `gtt_copy` hook with the caller's memory (`-ENOTTY`
+  without it); the gen2/gen3 platform (`i915_platform.c`) runs `i915_port_gtt_copy`
+  inside the presenter section, a lost device answering `-ENODEV`/`-EIO` as PRESENT does.
+  Errors: `-ENOENT`, `-EINVAL` (range, read-only object), `-EOPNOTSUPP`, `-EFAULT`, the
+  wait's error.
+- **PRESENT** now reads the colour object's GTT view (the scanout shows what the display
+  engine would read of a tiled buffer; an untiled object's view is the PREAD of rounds
+  4-6).
+
+### 18.4 The two personalities
+
+- **Classic** (`sdk/mesa/drivers/i915/i915.c`): `SET_TILING`/`GET_TILING` are the
+  kernel's, the effective mode and stride kept per object. Each object has up to two
+  private views: the CPU view (`GEM_MMAP`, `drm_intel_bo_map`: PREAD/PWRITE) and, for a
+  tiled object, the GTT view (`GEM_MMAP_GTT`, `drm_intel_gem_bo_map_gtt`: GTT_COPY). When
+  one view's bytes go to the kernel the other is read again; a PWRITE re-reads a GTT view;
+  a tiling change flushes and drops the GTT view. `CM_I915_GTT_COPY` in `wire.h` is checked
+  against `abi.h` by `test_i915_port.py`.
+- **Gallium** (`sdk/gallium/i915.c`, `cg_drm.h` `CG_DRM_IOCTL_GTT_COPY`, checked the same
+  way): the kernel's SET/GET_TILING answer kept per object; a tiled object's shadow is its
+  GTT view (GTT_COPY instead of PWRITE/PREAD); a layout change uploads the shadow in the
+  old layout and reads it in the new; a PWRITE under a GTT view re-reads it.
+
+### 18.5 Verifier: tiled surfaces
+
+- Tiled texture maps (gen2 `TM0S1_TILED_SURFACE`/`TILE_WALK`, gen3 `MS3_TILED_SURFACE`/
+  `TILE_WALK`) and tiled 3D buffers (`BUF_3D_TILED_SURFACE`/`TILE_WALK_Y`) are admitted;
+  the extent is whole tile rows (rows [0, R) at base B, pitch P: P x ALIGN(R, th) bytes),
+  the tile geometry the module's (gen2 128 x 16 = 2 KiB; gen3 X and 915-class Y 512 x 8,
+  945-class Y 128 x 32 = 4 KiB: `i915_tiling_ok` and libdrm's height alignments); a pitch
+  that is not a whole number of tiles is refused; a base that is not tile-aligned (Mesa
+  7.11.2 `i830_texstate.c` 153-157) is bounded from the tile boundary below it to the base
+  plus the tile rows. Fence-addressed maps and buffers (`TM0S0_USE_FENCE`,
+  `MS3_USE_FENCE_REGS`, `BUF_3D_USE_FENCE`) stay refused (no upstream driver sets them;
+  their extent would be the fence registers'). `XY_SRC_TILED`/`XY_DST_TILED` stay refused
+  (17.2): the gen2/gen3 BLT reaches tiled surfaces through the fences the kernel programs
+  for `EXEC_OBJECT_NEEDS_FENCE` objects.
+- Gen2: a primitive needs the depth buffer of its batch only when the batch enabled a
+  depth or stencil test or write (Mesa 7.11.2 `i830_vtbl.c` 507-512 emits no depth
+  `BUF_INFO` for a framebuffer object without depth, gen3's rule since round 4). The gen2
+  prologue now also turns the four off (`_3DSTATE_ENABLES_1/2`, `i830_reg.h` 106-152) and
+  is padded with `MI_NOOP` to 48 dwords (64-byte multiple).
+
+### 18.6 Shared classic core: `prog_cache.c` backport
+
+Listed change of the classic-Mesa SDK (`third_party/mesa-7.11.2/CORE-PATCHES.md`,
+`sdk/mesa/patches/0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch`): upstream Mesa
+commit `c4629ad3f9440ec7ad3d9f4881d0aba41a93f2f5` (Chris Forbes, authored 2013-04-01,
+committed 2013-04-06, Reviewed-by Paul Berry; hunks identical to the upstream commit,
+checked on https://android.googlesource.com/platform/external/mesa3d/+/c4629ad3f9440ec7ad3d9f4881d0aba41a93f2f5;
+thread https://lists.freedesktop.org/archives/mesa-dev/2013-March/036949.html). `sdk/mesa/
+build.py` (`CORE_PATCHES`, `core_patched`) applies it with `patch --fuzz=0` to a copy in
+`build/external/mesa-7.11.2-core-ciuki/` that every classic driver, profile and tier
+compiles; the vendored file stays byte-identical to the release. Own test:
+`tests/host/test_mesa_prog_cache.py` (the patched copy passes three lookups under
+ASan/UBSan; the release file stops with `heap-buffer-overflow` in
+`_mesa_search_program_cache` on each). The round-6 ASan suppression is gone.
+
+### 18.7 `ciukigl-i915.dll` on fx-gpuplat's PE profile
+
+`profiles.MODULE_FAMILIES` adds `i915`: the module is softpipe + Mesa's `driver_i915` +
+the `i915/drm` winsys + libdrm 2.4.110 `libdrm_intel`, with `i915.c` as its glue, the name
+`opengl32/module.c` gives family 14. `build.py` `profile_libdrm_commands` compiles the
+family's libdrm libraries with the profile's toolchain and libdrm's meson units/flags
+(PE: `HAVE_VISIBILITY` 0, as meson answers for Windows targets); `pe_runtime.c` adds the
+two POSIX calls libdrm_intel makes that msvcrt.dll does not export: `getpagesize` (4096)
+and `posix_memalign` (alignment up to msvcrt's 8 bytes, else `ENOMEM`; its one caller,
+libdrm's `has_userptr`, runs only at a first `drm_intel_bo_alloc_userptr`, which Mesa's
+Gallium i915 never makes, and then reports no userptr; the CiukiOS module has no USERPTR,
+its table entry being NULL, although Linux offers it on gen2/gen3: `has_snoop`). Audit
+(`test_gallium_profiles.py`): i386 DLL, subsystem 4.0, base 0x6A000000, exactly the 31
+boundary exports, 86 msvcrt names (all in Wine 10.0's msvcrt.spec) and 23 reviewed
+kernel32 names, i686/x87 only; the i915 and libdrm_intel functions only in this module.
+Wine 10: the DLL loads by name, the boundary resolves, a softpipe frame through it is
+correct, it unloads. The image does not package any `ciukigl-*.dll` yet
+(`scripts/build_image.py`): fx-gpuplat's integration.
+
+### 18.8 Model and harness
+
+`tests/host/i915_gpu_model.h`: X tiles for the 3D engine (surfaces and maps), the fence
+registers for the BLT, the bit-6 swizzle by DCC (bits 9/10, 9/10/11, 9/10/17) on the bus
+address, 32 MiB of model RAM for the layer's page runs apart from the GTT window, tiled
+pixel/texel and fenced-span counters. The Gallium end-to-end harness leases the whole
+model aperture above the window start (32 MiB) as production leases the chip's aperture
+(16.1): with tiling the 2 MiB window of rounds 4-6 left no room for two 1 MiB-aligned
+fence regions (execbuffer `-ENOSPC`, which the winsys only logs: the test now fails on
+any refused submission or GTT copy).
+
+### 18.9 Evidence boundary
+
+Host model only. Silicon still needed (board or tester logs): everything of 17.7, plus
+tiled rendering and sampling on gen2 and gen3, the BLT through fences, GTT_COPY against
+real swizzled memory (a dual-channel interleaved 915/945 board: DCC 9/10/17), and the
+present of an X-tiled colour buffer.

@@ -11,7 +11,8 @@ i686 profiles and of opengl32's GL module selection
    installed SDK's ciuki-cc (static, --no-undefined) and without it (the
    baseline), and the sizes are recorded.
 3. pe: ciukigl-softpipe.dll (and, round 5, the svga family's
-   ciukigl-svga.dll: softpipe + svga, lead decision D1) is an i386 DLL for subsystem 4.0 at the reviewed
+   ciukigl-svga.dll: softpipe + svga, lead decision D1; fx-i915 round 7, the
+   gen3 family's ciukigl-i915.dll: softpipe + i915 + libdrm_intel) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -38,7 +39,9 @@ i686 profiles and of opengl32's GL module selection
    platform/cxx_runtime.cpp linked without any C++ library.
 
 Measurements are written to build/host/gallium-profiles/measurements.json
-and printed as MEASURE lines. Options: --no-wine skips step 5."""
+and printed as MEASURE lines. Options: --no-wine skips step 5; --pe-family
+NAME runs steps 3 and 5 for one family only (fx-i915 round 7: step 5 also
+loads ciukigl-i915.dll under Wine and draws the softpipe frame through it)."""
 from pathlib import Path
 import importlib.util
 import json
@@ -210,8 +213,15 @@ def pe_profile(family='softpipe'):
     tzcnt = audit_pe(dll, folder / (name + '.map'))
     # The module carries softpipe and its own family only (profiles.FAMILY_*).
     functions = {f for _, _, f in text_functions(folder / (name + '.map'))[1]}
+    # libdrm's units keep libdrm's meson flags (no -ffunction-sections): its
+    # functions are the map's public symbols, not .text$ sections.
+    functions |= set(re.findall(r'^\s*0001:[0-9a-f]{8}\s+_(\w+)\s', (folder / (name + '.map')).read_text(), re.M))
     assert 'softpipe_create_screen' in functions, name
-    for other, probe in (('svga', 'svga_screen_create'),):
+    # fx-i915 round 7: ciukigl-i915.dll carries Mesa's driver_i915 and
+    # libdrm 2.4.110 libdrm_intel (profile_libdrm_commands); no other module
+    # does.
+    for other, probe in (('svga', 'svga_screen_create'), ('i915', 'i915_screen_create'),
+                         ('i915', 'drm_intel_bufmgr_gem_init'), ('i915', 'i915_drm_winsys_create')):
         assert (probe in functions) == (other == family), (name, probe)
     sections = {s: size for s, (size, _) in pe_sections(dll).items()}
     image = int(re.search(r'SizeOfImage: (\d+)', headers)[1])
@@ -272,24 +282,29 @@ def import_library(stem, dll, names):
     return library
 
 
-def wine_run():
+def wine_run(family='softpipe'):
     wine = shutil.which('wine')
     if not wine or '--no-wine' in sys.argv:
         print('SKIP wine: no wine on this host' if not wine else 'SKIP wine: --no-wine', flush=True)
         return
-    obj = OUT / 'wine-test.obj'
-    exe = OUT / 'gallium-wine-test.exe'
+    # fx-i915 round 7: a hardware family's module (its own PE folder,
+    # pe_profile) is loaded by its own name and draws the softpipe frame it
+    # also carries; the softpipe module keeps the round-4 names.
+    dll = profiles.module_name(family) + '.dll'
+    suffix = '' if family == 'softpipe' else '-' + family
+    obj = OUT / f'wine-test{suffix}.obj'
+    exe = OUT / f'gallium-wine-test{suffix}.exe'
     run(['clang', '--target=i686-pc-windows-msvc', '-O1', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
          '-mno-sse', '-nostdinc', '-isystem', profiles.resource_include(), '-Wall', '-Wextra', '-Werror',
-         '-I', ROOT / 'sdk/mesa', '-c', ROOT / 'tests/host/gallium_pe_wine.c', '-o', obj])
+         f'-DCIUKIGL_DLL="{dll}"', '-I', ROOT / 'sdk/mesa', '-c', ROOT / 'tests/host/gallium_pe_wine.c', '-o', obj])
     k32 = import_library(OUT / 'wtk32', 'kernel32.dll', ['LoadLibraryA@4', 'GetProcAddress@8', 'FreeLibrary@4',
                                                          'GetStdHandle@4', 'WriteFile@20', 'ExitProcess@4'])
     crt = import_library(OUT / 'wtcrt', 'msvcrt.dll', ['_heapwalk'])
     run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no', '/subsystem:console,4.0',
          '/out:' + str(exe), obj, k32, crt])
-    stage = OUT / 'wine-run'
+    stage = OUT / f'wine-run{suffix}'
     stage.mkdir(exist_ok=True)
-    shutil.copy2(PE / 'ciukigl-softpipe.dll', stage)
+    shutil.copy2((PE if family == 'softpipe' else PE.with_name(PE.name + suffix)) / dll, stage)
     shutil.copy2(exe, stage)
     prefix = ROOT / 'build/host/wine-gallium-prefix'
     prefix.mkdir(parents=True, exist_ok=True)
@@ -301,8 +316,8 @@ def wine_run():
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
     assert sum(l.startswith('PASS') for l in lines) == 5, lines
     heap = {m[1]: int(m[2]) for l in lines for m in [re.match(r'HEAP (\S+) bytes=(\d+)', l)] if m}
-    MEASURE['pe_wine_msvcrt_heap'] = heap
-    print(f'PASS wine: ciukigl-softpipe.dll loaded by name, softpipe frame correct; msvcrt heap in use '
+    MEASURE['pe_wine_msvcrt_heap' + suffix.replace('-', '_')] = heap
+    print(f'PASS wine: {dll} loaded by name, softpipe frame correct; msvcrt heap in use '
           f'after context creation {heap.get("after-context", 0) - heap.get("after-initialize", 0)} bytes',
           flush=True)
 
@@ -386,11 +401,24 @@ def platform_units():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    # fx-i915 round 7: --pe-family NAME builds and audits one family's PE
+    # module only (the focused run of a family lane); the default runs every
+    # step below.
+    if '--pe-family' in sys.argv:
+        family = sys.argv[sys.argv.index('--pe-family') + 1]
+        assert family in profiles.MODULE_FAMILIES, family
+        pe_profile(family)
+        wine_run(family)
+        print('MEASURE ' + json.dumps(MEASURE, sort_keys=True), flush=True)
+        print(f'PASS test_gallium_profiles (pe {family} only)', flush=True)
+        return
     native_profile()
     pe_profile()
     pe_profile('svga')
+    pe_profile('i915')
     record_layouts()
     wine_run()
+    wine_run('i915')
     module_selection()
     platform_units()
     (OUT / 'measurements.json').write_text(json.dumps(MEASURE, indent=1, sort_keys=True) + '\n')

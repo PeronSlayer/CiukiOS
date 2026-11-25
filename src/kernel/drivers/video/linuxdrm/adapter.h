@@ -35,6 +35,9 @@
  *   destination is never the client's. Without the hook the answer is
  *   -ENOTTY (the Gallium families keep their CPU path). Nothing is copied
  *   back (_IOW).
+ * - fx-i915 round 7: GTT_COPY (struct ciuki_drm_gtt_copy) goes to the
+ *   owner's gtt_copy hook with the caller's memory (the transport of
+ *   linuxdrm_ioctl), -ENOTTY without it; nothing is copied back (_IOW).
  *
  * fx-svga round 4: an owner may register before its module is bound
  * (device NULL): QUERY then plans layouts and OPEN answers ENODEV until the
@@ -92,7 +95,18 @@ struct linuxdrm_ciuki_owner {
      * runs only for -ENOTTY and -EOPNOTSUPP). */
     int (*present_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present *record,
                       const struct ciuki_drm_info *lease);
+    /* fx-i915 round 7 (appended, optional): CIUKI_DRM_IOCTL_GTT_COPY of the
+     * client's file (abi.h: the bytes of an object as its fenced GTT
+     * mapping shows them). `record` is the kernel's copy, already checked
+     * (write 0 or 1, bytes 1..CIUKI_DRM_GTT_COPY_MAX, no wrap); `user` the
+     * caller's memory (record->data), as linuxdrm_ioctl's transport. 0 or
+     * -errno. NULL: -ENOTTY. */
+    int (*gtt_copy)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_gtt_copy *record,
+                    const struct linuxdrm_user *user);
 };
+/* The largest GTT_COPY one request moves (bounded work per call: the
+ * personality splits larger views). */
+#define CIUKI_DRM_GTT_COPY_MAX (4u << 20)
 
 extern const struct drm_driver linuxdrm_ciuki_driver;
 /* One display owner per boot: -EBUSY while another is registered; -EINVAL

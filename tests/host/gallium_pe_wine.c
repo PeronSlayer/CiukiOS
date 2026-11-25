@@ -5,9 +5,15 @@
  * the software family into process memory and checks the pixels. Built by
  * tests/host/test_gallium_profiles.py and run under the host's Wine (Wine's
  * msvcrt.dll and kernel32.dll stand for CiukiOS's, which are Wine-derived);
- * no C runtime: kernel32 only. Output: one line per check, exit code 0. */
+ * no C runtime: kernel32 only. Output: one line per check, exit code 0.
+ * fx-i915 round 7: CIUKIGL_DLL names the module (default the softpipe one);
+ * a hardware family's module (ciukigl-i915.dll: softpipe + i915 +
+ * libdrm_intel) carries softpipe too, so the same frame runs through it. */
 #include <stdint.h>
 #include "ciuki_mesa.h"
+#ifndef CIUKIGL_DLL
+#define CIUKIGL_DLL "ciukigl-softpipe.dll"
+#endif
 
 typedef void *HANDLE;
 typedef unsigned long DWORD;
@@ -80,7 +86,7 @@ static void fail(const char *why, unsigned code) {
 void __stdcall entry(void) {
     uint32_t blocks;
     number("HEAP before-load bytes=", heap_bytes(&blocks));
-    void *module = LoadLibraryA("ciukigl-softpipe.dll");
+    void *module = LoadLibraryA(CIUKIGL_DLL);
     if (!module) fail("LoadLibraryA", 1);
     void (*initialize)(void) = (void (*)(void))GetProcAddress(module, "cm_platform_initialize");
     struct cm_context *(*create)(const struct cm_display *, struct cm_context *) =
