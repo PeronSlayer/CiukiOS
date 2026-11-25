@@ -94,6 +94,11 @@ struct r128_mesa_owner {
      * transport's read/write then serve the verifier's CRTC_OFFSET and
      * CRTC_OFFSET_CNTL accesses (r128_do_init_pageflip/cleanup_pageflip). */
     int (*flip_layout)(void *,const struct r128_mesa_config *);
+    /* fx-legacydrm round 6 (lead decision R5-6; L.12.1), optional: inside
+     * the client's section, after a request of a flipping client, the card
+     * offset of the plane its last queued flip shows and that flip's frame
+     * age (r128_mesa_shown); offset 0 after the close's flip cleanup. */
+    void (*shown)(void *,uint32_t offset,uint32_t frame);
 };
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);
@@ -122,6 +127,11 @@ int r128_mesa_present(struct r128_mesa *,uint32_t,uint32_t);
  * ran r128_do_init_pageflip (until r128_mesa_flip_cleanup): the CRTC shows
  * the client's planes and PRESENT is refused. */
 bool r128_mesa_flipping(const struct r128_mesa *);
+/* fx-legacydrm round 6 (R5-6): while flipping, the card offset of the plane
+ * the module's last flip shows (r128_cce_dispatch_flip: back_offset when its
+ * current_page became 1, front_offset when it became 0; r128_do_init_pageflip
+ * front_offset) and that flip's frame age (LAST_FRAME_REG once it ran). */
+bool r128_mesa_shown(const struct r128_mesa *,uint32_t *offset,uint32_t *frame);
 /* The client's preclose (Linux r128_driver_preclose): the original
  * r128_do_cleanup_pageflip (the saved CRTC_OFFSET/CNTL back by MMIO, then
  * page 0 by the ring when page 1 is shown), the words submitted and proven

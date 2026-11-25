@@ -40,7 +40,8 @@
     "include/uapi/linux/pci_regs.h": "478d833202c71397923bda057c20aa72e98edfe2250e0af55cbc3f613f9b6bca"
   },
   "ciuki_changes": {
-    "drivers/char/agp/nvidia-agp.c": "nvidia_tlbflush: after the upstream 3 s warning, CIUKI_AGP_PORT calls ciuki_agp_bug and leaves the loop (a write-back that never completes is a device fault, never a hang)"
+    "drivers/char/agp/nvidia-agp.c": "nvidia_tlbflush: after the upstream 3 s warning, CIUKI_AGP_PORT calls ciuki_agp_bug and leaves the loop (a write-back that never completes is a device fault, never a hang)",
+    "drivers/char/agp/intel-gtt.c": "fx-legacydrm round 6 (2026-11-25, docs/design/mesa-drm-port.md L.12.5), four CIUKI_AGP_PORT hunks for an integrated i81x requester: i810_setup keeps the firmware's live table (no alloc_gatt_pages, no PGETBL_CTL write; ciuki_agp_i81x_table checks it is enabled, S1); i810_cleanup neither clears PGETBL_CTL nor frees the table (S1); intel_fake_agp_insert_entries clears only the range the display owner gave (ciuki_agp_i81x_owned, S2). The desktop scans out the VBE framebuffer through the firmware's entries: CiukiOS has no i810 mode-setting DDX that would allocate its own front buffer in agpgart memory. Fourth hunk: intel_gtt_teardown_scratch_page clears intel_private.scratch_page after the free (an upstream double free contained: removing the fake AGP bridge runs intel_gtt_cleanup from agp_backend_cleanup, then intel_gmch_remove frees the scratch page again)."
   },
   "not_ported": {
     "drivers/char/agp/frontend.c": "/dev/agpgart userspace interface (CONFIG_DRM_LEGACY frontend): CiukiOS exports no AGP mapping or ioctl to processes",

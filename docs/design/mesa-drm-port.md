@@ -583,9 +583,9 @@ its `PATCHES.md`; verifier `rage128/mesa_drm.c`, CCE transport `mesa_cce.c`).
 | WAIT_VBLANK | `drm_wait_vblank_ioctl` via `mga_enable_vblank` | **C (r2)** | `matrox/mesa_owner.c wait_vblank` -> device instance -> core |
 | PCI DMA bootstrap | `mga_do_pci_dma_bootstrap` 631-718 | S | pinned contiguous RAM (`mesa_owner.c` 74-80); no GART in MGA PCI mode |
 | AGP | `mga_do_agp_dma_bootstrap` 457-608, AGP branches of bootstrap/cleanup | M | shared agpgart service exists (`include/ciuki/agp.h`); real AGP board |
-| Primary DMA | `mga_do_dma_flush` 105 (P bookkeeping), wrap start/end 160-215, `mga_do_dma_reset` 77 | S/M | one 16 KiB stream per request, owner kick and poll (`matrox3d.c` 1295-1300); M: retained primary ring, async |
+| Primary DMA | `mga_do_dma_flush` 105 (P bookkeeping), wrap start/end 160-215, `mga_do_dma_reset` 77 | **C (r6)** | L.12.2: the retained primary ring (`matrox/mesa_dma.c`, the original flush/wrap over the real MMIO, `PRIMADDRESS` kept between requests), the L.8.1 claim; the synchronous 16 KiB stream remains for a verifier without the asynchronous ops; host; real board |
 | WARP | `mga_warp_install_microcode` 49, `mga_warp_init` 136 | P/S | installed per client (`mga_do_init_dma` per client instance), `mga_warp_init` run per submission because the 2D owner restores its registers in between (upstream once): S, the same programming repeated |
-| DMA buffers | freelist 247-387, `mga_dma_buffers` 1113 | S | client RAM slots copied per command |
+| DMA buffers | freelist 247-387, `mga_dma_buffers` 1113 | **C (r6)** / N (ioctl) | L.12.2: 4 x 64 KiB buffers of the original `mga_freelist_get/put`, aged by the primary head (`AGE_BUFFER`/`TEST_AGE`); `DRM_MGA_DMA` (`mga_dma_buffers`) stays N: each request carries a copy |
 | Page flip | none upstream (swap is a blit) | N | |
 
 **Intel i810/i815** — Linux v6.1.100 `drivers/gpu/drm/i810` (`i810/mesa_drm.c`). No `DRIVER_HAVE_IRQ` upstream: interrupt
@@ -612,8 +612,10 @@ tests: one of the two must go at integration (lead decision, L.6). AGP command r
 (`via_dmablit*` 1559-2264) and the XvMC futex: M/N (DDX/XvMC consumers only, no GL client).
 
 **ATI Mach64 Rage Pro/LT Pro/Mobility** — drm.git libdrm-2.4.14 `shared-core/mach64_*` (`mach64/mesa/`). MMIO
-pseudo-DMA (`mach64_do_dispatch_pseudo_dma` 1223): S (DDX `DMAMode "mmio"`). Bus-master DMA (`mach64_bm_dma_test`
-821, BM branches of `mach64_ring_start/resume`, DMA_ASYNC accounting): M (kick/test registers not allow-listed).
+pseudo-DMA (`mach64_do_dispatch_pseudo_dma` 1223): S (DDX `DMAMode "mmio"`; since round 6 only the fallback when the
+module's DMA test fails). Bus-master DMA (`mach64_bm_dma_test` 821, BM branches of `mach64_ring_start/resume`,
+DMA_ASYNC accounting): **C (r6)**, L.12.4 (the DDX default `DMAMode "async"`, kick/test registers admitted for a
+bus-master instance, the whole-run vertex check, the retained claim).
 AGP (dma.c 1080-1118, 1384-1392): M. Interrupt and vblank (`mach64_irq.c` 43-159): **C (r2)**, compiled unmodified, run on
 the shared core through the port's device instance (`mach64_mesa_irq_*`, L.6), whose only writable register is
 `CRTC_INT_CNTL`; client instances keep the pseudo-DMA allow-list without it. `MACH64_PARAM_IRQ_NR` (`mach64_getparam`,
@@ -679,7 +681,12 @@ Round 4 evidence list (lead). QEMU-observable:
 
 ### L.5 Round plan
 
-Round 5 (2026-11-25, this): directive "Round 5" (L.9). Closed: one `wait_vblank` hook for the kernel's
+Round 6 (2026-11-25, this): directive "Round 6" (L.12). Closed: R5-6 (captures, the SSH snapshot and the lease
+pointer follow the module's shown page, L.12.1); R5-2 (the Radeon GART heap at the DDX default, L.12.3); MGA retained
+primary DMA with the original freelist (L.12.2); Mach64 bus-master DMA, the DDX's default (L.12.4). Written, not
+implemented: the i810 GTT (two substitutions, decision R6-1), its asynchronous ring and page flip (L.12.5).
+
+Round 5 (2026-11-25, closed): directive "Round 5" (L.9). Closed: one `wait_vblank` hook for the kernel's
 `CIUKI_DRM_WAIT_VBLANK` and fx-cxwglswap's WGL interval pacing (L.9.1); the pointer-free `CIUKI_DRM_AGES` = 13 (L.9.2,
 lead decision R4-1 (b)); the Radeon R100/R200 asynchronous CP with the upstream DMA buffer lifecycle (L.9.3); R4-2
 measured (L.9.4); page flip for Rage 128 and Radeon R100/R200 through the full-screen lease (L.10, ABI flag
@@ -1372,3 +1379,190 @@ failure and a quarantined client, bounded.
   the CPU path), `rage128_engine_test.c` and `radeon2d_test.c` power cycles, the platforms' flip refusals.
 - QEMU (lead): an S3 cycle on the `ati-vga` twins with a GL client at the desktop's mode (its next request served, the
   desktop's 2D and cursor back). Real boards: S3 with a client open.
+
+### L.12 Round 6 (2026-11-25): what the user sees while a module flips, the Radeon GART heap, MGA, Mach64 and i810 DMA
+
+Directive section "Round 6" (2026-11-25 09:57). Lead decisions on round 5: R5-1 interval 1 stays the default; R5-2 the
+Radeon GART heap at the xf86-video-ati 6.14.6 DDX default; R5-3 the two contained radeon gaps accepted; R5-5 private
+planes with the console restore at close; R5-6 screen capture, the SSH snapshot and the lease software pointer follow
+the page being scanned out; R5-7, R5-8 and R5-9 accepted. This round: R5-6, MGA/Mach64/i810 asynchronous DMA per L.8.1
+(i810 after its GTT), i810 page flip.
+
+#### L.12.1 R5-6: captures and the lease pointer follow the module's shown page (implemented)
+
+- Display side (`drivers/fbdev.c`, `include/ciuki/fbdev.h`): `fbdev_render3d_scanout(offset, settled)`, called by the
+  family inside its 3D section (presenter held) after a request of a flipping client, records the plane the module's
+  last queued flip shows (`offset` bytes from the framebuffer's start; 0 = row 0 again) and whether the engine executed
+  that flip (`settled`). It is live only for this generation, this accelerator and a non-windowed framebuffer
+  (`module_page_live`).
+- Screen reads (`capture_page`: the desktop's CAPTURE and the SSH snapshot through `fbdev_capture_rows`) read the shown
+  plane through the uncached capture window (`vram_window`, shared with the VBE flip's second page) once it is settled;
+  an unsettled plane answers `-EAGAIN`/no rows (the retry sees it settled). `fbdev_capture_rows` now goes through a
+  parked 3D claim whose owner proved that nothing it queued writes the screen (`present_begin_cpu`, as the CPU presents
+  and the pointer do): with the asynchronous CCE/CP a running game keeps its claim parked between frames, and every
+  capture was refused before. The client's engine is never synchronised from there.
+- The lease's software pointer (fx-gamecursor2) gets a third save-under slot for the module's plane (`lsc.page[2]`):
+  drawn once the plane is settled, owed while the flip is queued (`lsc_owe`). A flip to another page voids the
+  save-under of the page the CRTC leaves (that plane is the client's back buffer again and its next frame covers it;
+  writing the saved pixels back would race the engine's drawing). `fbdev_render3d_pointer_owed` tells the family that a
+  software pointer waits for the queued flip; the family then waits for that flip's frame age (bounded, the owner's
+  loss beyond 2 s, as its other waits) before it parks, so the pointer is drawn on the page the user sees.
+- Families: Rage 128 (`r128_mesa_shown`: `r128_cce_dispatch_flip`'s `current_page` back/front offset and the frame age,
+  settled once `LAST_FRAME_REG` reached it) and Radeon (`radeon_mesa_shown`: SAREA `pfCurrentPage`, `back_offset` /
+  `front_offset`, settled at `SCRATCH_REG0` = LAST_FRAME). The owners' `shown` op runs after each locked request; the
+  close's flip cleanup and the platform's release/teardown say 0 (row 0) before the heap returns; a release idles every
+  flip (settled). `fbdev_panic_scanout_home` resets the record (panic_home showed row 0). i810 joins when its flip lands
+  (L.12.5).
+- Evidence: host `display_present_frames_test.c` (real fbdev.c: captures and the pointer on the client plane, only once
+  settled, the plane left behind never written back, row 0 again at the cleanup, panic home), `mesa_r128_platform_test.c`
+  (production r128 platform with the CCE model: unsettled without a wait while the engine is late, the park only after
+  `LAST_FRAME_REG` reached the flip while the pointer is owed, settled by the poll's release, row 0 at close also when
+  refused), `radeon_mesa_lock_test.c flip` (the record written inside the claim, the same rules on SCRATCH_REG0).
+
+#### L.12.2 MGA G200/G400 retained primary DMA (implemented)
+
+Sources: Linux v6.1.100 `mga_dma.c` 55-104 (`mga_do_wait_for_idle`), 105-159 (`mga_do_dma_flush`), 160-215 (wrap
+start/end), 247-387 (freelist), 897-934 (`mga_do_init_dma`'s primary setup), `mga_drv.h` 370-390 (`TEST_AGE`,
+`AGE_BUFFER`), `mga_state.c` 655-663, 702-709, 755-761 (the discard of a dispatched buffer), 1037-1081 (fences),
+`mga_irq.c` 79, 128-131; xf86-video-mga 2.0.1 `mga_dri.c` 326-335 (1 MiB primary, 128 x 64 KiB buffers); Mesa 7.11.2
+`mgaioctl.c` 493-495 (glFinish: SET_FENCE then WAIT_FENCE).
+- `matrox/mesa_dma.c` (new) compiles `mga_dma.c`'s primary stream and freelist a second time over the owner's real MMIO
+  (`CIUKI_MGA_DRM_FREELIST`; the guard listed in `third_party/linux-dri1-drm/mga/PATCHES.md`; the copies get their own
+  names in `mesa_drm_port.h`). Ring: 64 KiB in the client's pinned DMA RAM after the 32 KiB WARP pages; 4 x 64 KiB
+  buffers (the upstream size; Rage 128 keeps 8, Radeon 4, L.9.4). `mga_ring_start` replays `mga_do_init_dma`'s primary
+  steps (idle, PRIMADDRESS | DMA_GENERAL, the primary fields, high_mark, the SAREA wrap/frame ages, a fresh freelist);
+  `PRIMPTR` stays 0 (upstream's `#if 0`: no status writes).
+- Verifier (`mesa_drm.c`): with the host's optional `buffer`/`queue`, VERTEX, INDICES and ILOAD reserve a buffer from
+  the original `mga_freelist_get` before emitting (its bus address in SECADDRESS/SETUPADDRESS/SRCORG); a refusal emits
+  nothing and keeps the reservation (A4). `queue` copies the data into the buffer, appends the checked words and kicks
+  them with the original `FLUSH_DMA` (no wait); the dispatched buffer is aged (`AGE_BUFFER`) and put back
+  (`mga_freelist_put`).
+- Space rule (platform glue, L.12.2-S1): upstream emits while wrapped once high_mark bytes are free and ages those
+  dispatches with `last_wrap`, which `wrap_end` increments when the engine reaches the end; `TEST_AGE` could then hand out
+  a buffer while the engine only starts the part that reads it. Here nothing is appended while the ring is wrapped: the
+  request waits for the engine to finish the end and for `mga_ring_service`'s original `wrap_end` (`-EBUSY` meanwhile).
+- Owner (`mesa_owner.c`): the L.8.1 claim through `matrox3d_mesa_section/unsection` (park/resume of the 2D owner's
+  memory ops), `ring_begin` (`matrox3d_mesa_submit`'s preamble once: idle, 3D baseline, `mga_warp_init`, PRIMPTR off),
+  the display worker's `poll` (20 ms hold or a pending mode change), release = drain (wrap ends, soft traps), the
+  primary DMA's idle proof, the 2D state restored, bus mastering off. Transfers, PRESENT (before the 2D blit), guards,
+  open of another client and close release first. Waits are bounded (2 s) with presenter sleeps.
+- Contained upstream gap (L.12.2-S2): `mga_driver_fence_wait` is satisfied once `last_fence_retired` reaches N
+  (`mga_irq.c` 128-131), but fence N's own SOFTRAP raises it from N to N+1 (`mga_irq.c` 79), so Mesa's glFinish could
+  return before its last batch. The owner waits (bounded, presenter sleeps) for fence N's own trap
+  (`last_fence_retired > N`), then the original `mga_wait_fence` answers unchanged.
+- Evidence: host `mesa_mga_owner_test.c` (the original FLUSH_DMA kicking without waiting, the claim parked and resumed,
+  SOFTRAP fences retired by the bounded WAIT_FENCE service, the poll's release after the hold, six ILOADs through the
+  original freelist against a late engine with intact texels, PRESENT releasing first, the original wrap around the
+  ring, a stuck engine's release kept pinned); `mesa_mga_test.c` (real Mesa G200/G400 through the asynchronous host).
+  No QEMU model: a real G200/G400 board.
+
+#### L.12.3 R5-2: the Radeon GART heap (implemented)
+
+`radeon2d/mesa/radeon_mesa.h`: the client GART heap is the GART texture area of the xf86-video-ati 6.14.6 default
+layout for R100/R200 (`radeon_driver.c` 2438-2445 `RADEON_DEFAULT_GART_SIZE` 8 MB, `RADEON_DEFAULT_RING_SIZE` 1 MB,
+`RADEON_DEFAULT_BUFFER_SIZE` 2 MB; `radeon_dri.c` 653-680 `RADEONDRIInitGARTValues`: the ring map 1 MiB + 4 KiB, the
+read-pointer page, 2 MiB of buffers, the rest 8 MiB - 3 MiB - 8 KiB rounded down to the texture granularity
+2^`RADEONMinBits((s - 1) / 64)` = 128 KiB: 39 x 128 KiB = 5111808 bytes). The ring and the 4 DMA buffers keep this
+port's measured sizes; the private GART grows to hold the DDX's heap after them (5.25 MiB, was 1 MiB with 640 KiB).
+Cost: one physically contiguous, pinned 5.25 MiB allocation per open client (below 1 GiB); a failed allocation refuses
+the OPEN, bounded (the client falls back to software), as before.
+
+#### L.12.4 Mach64 bus-master DMA (implemented)
+
+Sources: drm.git libdrm-2.4.14 `shared-core/mach64_dma.c` 116-140 (`mach64_wait_ring`), 142-175 (`mach64_ring_idle`),
+195-227 (`mach64_do_dma_flush`, `mach64_do_dma_idle`), 662-702 (`BEGIN_RING`/`ADVANCE_RING`: the previous
+descriptor's EOL cleared while the bus master may run), 709-805 (`mach64_add_buf_to_ring`,
+`mach64_add_hostdata_buf_to_ring`), 821-1005 (`mach64_bm_dma_test`), 1007-1220 (`mach64_do_dma_init`: the DMA test and
+its MMIO fallback), 1223-1366 (`mach64_do_dispatch_pseudo_dma`: `reg += 4` per value, 1344), 1555-1700 (completion
+reclaim, freelist); `mach64_drv.h` 539-686 (`mach64_ring_start/resume/tick/stop`, `mach64_update_ring_snapshot`);
+`mach64_state.c` 486-546 (`copy_from_user_vertex`), 548-630 (`mach64_dma_dispatch_vertex`); xf86-video-mach64 6.9.7
+`aticonfig.c` 375/441-446 (`DMAMode` default "async"), `atidri.c` 762-777 (16 KiB `DRM_CONSISTENT` descriptor ring),
+878-883 (PCI DMA buffers `DRM_PCI_BUFFER_RO`), 841-842 (`is_pci`, `dma_mode`).
+- Mode: the DDX's default, `MACH64_MODE_DMA_ASYNC`, on a PCI board (`is_pci`; AGP stays M). The module's own
+  `mach64_bm_dma_test` decides; when it fails the module falls back to pseudo-DMA by itself (upstream) and the port
+  keeps today's synchronous path for that client. The platform never forces MMIO when bus mastering is available.
+- Memory (`mach64/mesa_platform.c`): the 16 KiB descriptor ring at a 16 KiB-aligned bus address (the DRM's
+  `_DRM_CONSISTENT` map is size-aligned) and 8 x 16 KiB DMA buffers (`MACH64_BUFFER_SIZE`; the DDX adds
+  `bufferMapSize / MACH64_BUFFER_SIZE` of them) in one physically contiguous, pinned allocation below 4 GiB, plus the DMA
+  test's 4 KiB data page (`drm_pci_alloc`); descriptors carry their real bus addresses. PCI bus mastering on while a
+  bus-master client is open (as `pci_set_master` at the DRM's load), off at the last release.
+- Allow-list (`mesa/port.c`): a bus-master instance adds exactly the registers its bus-master path writes by MMIO:
+  `DST_HEIGHT_WIDTH` (the kick of `mach64_ring_resume`) and `PAT_REG0/PAT_REG1` (the DMA test, restored at its end).
+  No CRTC, PLL, LCD, clock, memory-controller or interrupt register.
+- What the chip fetches (port policy, L.12.4-S1): in pseudo-DMA mode every register a buffer names passed the port's
+  allow-list at write time; with bus mastering the chip executes the buffers itself, and `ADVANCE_RING` links new
+  descriptors into a running chain without any MMIO write the port could check. Upstream's `copy_from_user_vertex`
+  checks only the first register of each run (`mach64_state.c` 517-520), while the run writes `count` consecutive
+  registers (`mach64_do_dispatch_pseudo_dma` 1344: `reg += 4`): a run starting at 0x1c0 with a count above 1 reaches
+  `SETUP_CNTL` and beyond. The port's preflight therefore checks every register of every run of a VERTEX payload
+  against upstream's own setup-engine set (DMA indices 0x190-0x1c0 and 0x1ca-0x1cf) before the module runs, in both
+  modes; the module's own emissions (state, scissor, clear, swap, blit setup) name only its constant targets, and
+  HOSTDATA descriptors feed the host-data FIFO.
+- Retained claim (L.8.1): the bus master runs between requests under a parked claim (the 2D owner's MMIO must not run
+  while it fetches: its GUI FIFO is shared); the first request after a release saves nothing (the 2D context is
+  restored by `m64_dri_restore` at release, as `ATIMach64Sync` after `DRM_MACH64_IDLE`); the display worker's poll
+  releases after 20 ms or at once for a pending mode change; release = the module's `mach64_do_dma_idle` (ring idle,
+  `mach64_ring_stop`: SRC_CNTL 0 and BUS_MASTER_DIS, the used buffers released) then the 2D owner's restore.
+  PRESENT, transfers, guards, close and the open of another client release first. Waits (the module's freelist and
+  ring waits, Mesa's `FRAMES_QUEUED` throttle) are bounded by the module's `usec_timeout` and the port's call budget,
+  with a presenter sleep per elapsed millisecond.
+- Implementation: `mach64/mesa/port.c` (host `dma_alloc`/`dma_free`; `drm_pci_alloc` for the DMA test;
+  `instance_writable`; `vertex_runs_valid` in preflight; `mach64_mesa_bus_master`/`_release`/`_busy`; the
+  post-request idle and restore only in pseudo-DMA mode; a create that fails after the DMA test runs upstream's
+  `mach64_do_engine_reset` before the memory returns, and retains it if even that cannot reach the chip),
+  `mach64/mesa_owner.c` (bus mastering on before the module's INIT when the owner offers the ops, off after a
+  fallback or the destroy; `retain` after each request; `drop` before transfer, PRESENT, close and open; `poll`),
+  `mach64/mesa_platform.c` (`dma_alloc` with the alignment's slack trimmed, `mm_pin` to-device; the PCI command
+  register's bus-master bit; the kick/test registers admitted only while it is on; `retain`/`drop`/`poll` and the
+  parked section as the Rage 128 platform; the module's delays sleep the presenter once per elapsed millisecond
+  inside a section). No upstream line changed (`mach64/UPSTREAM.json` admission note amended).
+- Evidence: host (the register mock's bus-master descriptor engine consuming the ring two status reads per
+  descriptor behind, executing the buffers' register runs and HOSTDATA, asserting every executed register is in
+  the allow-list; real Mesa 7.11.2 mach64 replayed in both modes; the DMA test on the engine and its fallback; a
+  stalled engine's bounded release and reset; the hostile runs 0x1c0..SETUP_CNTL refused before the module runs;
+  the owner's open/retain/drop/close with the real module; the lock model's parked runs, the poll's hold and the
+  mode-change release with the real platform); real Rage Pro/LT Pro/Mobility board (no QEMU model).
+
+#### L.12.5 i810/i815: GTT, asynchronous ring and page flip (contract)
+
+Sources: Linux v6.1.100 `drivers/char/agp/intel-gtt.c` 173-211 (`i810_setup`/`i810_cleanup`: its own 64 KiB table
+written to PGETBL_CTL), 213-234 (`i810_insert_dcache_entries`), 322-337 (`i810_write_entry`), 517-547
+(`intel_gtt_mappable_entries`: SMRAM_MISCC 32/64 MiB), 602-669 (`intel_gtt_init`), 897-960
+(`intel_fake_agp_insert_entries`: the first insert clears the whole aperture with the scratch page when
+`clear_fake_agp`); `drivers/gpu/drm/i810/i810_dma.c` 287-320 (`i810_freelist_init`: the buffers' `in_use` words in the
+hardware status page), 322-426 (`i810_dma_initialize`: ring and buffers in the AGP aperture, the status page at
+HWS_PGA 0x2080), 716-794 (`i810_dma_dispatch_vertex`: `CMD_OP_BATCH_BUFFER` and `CMD_STORE_DWORD_IDX` of
+`I810_BUF_FREE`), 796-840 (`i810_dma_dispatch_flip`), 1165-1201 (page flip init/cleanup/ioctl); xf86-video-intel
+2.21.15 `src/legacy/i810/i810_dri.c` 395-680 (the DDX's AGP allocations: dcache, back, depth, sysmem bound at 0 holding
+front, ring, `I810_DMA_BUF_NR x I810_DMA_BUF_SZ` buffers and textures), 755-830 (buffer and ring maps).
+- GTT (prerequisite, as upstream: the i810 DRM gets every buffer it reads from agpgart memory bound by intel-gtt's
+  `i81x_gtt_driver`). The agpgart port (`drivers/agp`, fx-agpport) already compiles `intel-gtt.c`; its PCI view hides
+  the integrated device (`fx-agpport.md` item 2), so `intel_gmch_probe` never takes it. Two substitutions are needed,
+  both outside upstream lines: (S1) `i810_setup` allocates a fresh table and writes it to PGETBL_CTL, which would
+  unmap the firmware's VBE framebuffer the desktop scans out (Linux's DDX sets its own mode in agpgart memory; CiukiOS
+  has no i810 mode-setting DDX, matrix row "whole Intel DDX absent"): the seam's `alloc_gatt_pages` for an i81x
+  requester returns the firmware's live table, so the original write of PGETBL_CTL rewrites the same value; (S2) the
+  first insert's `intel_gtt_clear_range(0, mappable)` would also clear the firmware's entries: the range the seam lets
+  agpgart own starts after the firmware framebuffer's last entry and ends before the 2D owner's private pages. Every
+  insert/remove after that is the original `intel_fake_agp_insert_entries`/`remove_entries` with `i810_write_entry`.
+  Whether S1/S2 are acceptable, or the lane must wait for an i810 DDX port that owns the whole aperture, is decision
+  R6-1 of the round-6 report.
+- Implemented in round 6 (the GTT only): the S1/S2 hunks plus a fourth one, an upstream double free contained
+  (`intel_gtt_teardown_scratch_page` clears its pointer: removing the fake AGP bridge runs `intel_gtt_cleanup` from
+  `agp_backend_cleanup`, then `intel_gmch_remove` frees the scratch page again), listed in
+  `third_party/linux-agpgart/UPSTREAM.json`; the seam (`ciuki_agp_i81x_range`, the requester without an AGP
+  capability, no aperture claim, binds outside the range refused); host evidence `agp_test.c` scenarios `i810`,
+  `i810-no-range`, `i810-gtt-off` (`docs/validation/fx-agpport.md` amendment). No consumer yet: the i810 3D owner keeps
+  its BIOS-backed reservation until the asynchronous ring lands (round 7).
+- Asynchronous ring (after the GTT): the LP ring, the hardware status page and `I810_DMA_BUF_NR`-style buffers in
+  agpgart memory bound into the owner's GTT range; VERTEX dispatched as upstream does (`CMD_OP_BATCH_BUFFER` of the
+  buffer's aperture address, `CMD_STORE_DWORD_IDX` of `I810_BUF_FREE` into its status-page word), the buffer reused when
+  its word is free again (`i810_freelist_get`); the L.8.1 retained claim (park, poll, release = ring drained, the 2D
+  owner's registers back).
+- Page flip (after the async ring): `i810_do_init_pageflip`/`i810_dma_dispatch_flip`/`i810_do_cleanup_pageflip`
+  (still behind the port's `CIUKI_DRM_PORT` guard in `i810_dma.c`; moving it needs the port's `LOCK_TEST_WITH_RETURN`
+  and a caller, or the unused statics fail the build), on the L.10 lease contract (private planes in the GTT
+  range, `CMD_OP_FRONTBUFFER_INFO` of the plane, the console's scanout written back at close) and L.12.1's shown page.
+- Evidence: host (the agp fixture with an i81x GMCH model: the firmware table kept, only the owned range cleared,
+  inserts/removes with `i810_write_entry`; the ring model consuming batch buffers and writing the status words); real
+  i810/i815 board (no QEMU model).

@@ -142,6 +142,15 @@ int fbdev_render3d_sleep(void) { assert(in_section);sleeps++;clock_us+=1000;retu
 bool fbdev_change_pending(void) { return change_pending; }
 void fbdev_render3d_yield(void) { assert(in_section); }
 bool fbdev_render3d_interrupted(void) { return false; }
+/* fx-legacydrm round 6 (R5-6): the display's record of the plane the
+ * module's flip shows, and its software pointer waiting for it. */
+static uint32_t shown_offset_seen=UINT32_MAX;
+static int shown_settled_seen,pointer_owed_model;
+static unsigned shown_calls;
+void fbdev_render3d_scanout(uint32_t offset,bool settled) {
+    assert(in_section);shown_offset_seen=offset;shown_settled_seen=settled;shown_calls++;
+}
+bool fbdev_render3d_pointer_owed(void) { assert(in_section);return pointer_owed_model && shown_offset_seen && !shown_settled_seen; }
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags) { assert(phys && bytes && !flags);return true; }
 int mm_pin(struct mm_pin *p) { assert(p->generation==7 && p->alignment==4096 && p->address_mask==UINT32_MAX);p->ticket=++held_pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t generation) { assert(!(pci_command&4) && p->ticket && generation==7 && held_pins);p->ticket=0;held_pins--;return 0; }
@@ -397,14 +406,27 @@ int main(void) {
          * at the first (the front shown, the latch on), then the ring's
          * CRTC_OFFSET after WAIT_UNTIL_PAGE_FLIPPED: back, front, back. */
         const uint32_t pages[3]={info.back,info.front,info.back};
+        /* fx-legacydrm round 6 (R5-6): each FLIP tells the display the plane
+         * it shows. The engine is late (cce_hold): unsettled, no wait, unless
+         * the lease's software pointer is owed (the second flip): then the
+         * claim parks only once LAST_FRAME_REG reached the flip's frame. */
+        cce_hold=100000;
         for(unsigned i=0;i<3;i++) {
             memset(wire_bytes,0,sizeof(wire_bytes));w->version=CM_R128_WIRE_VERSION;
             w->state.pfAllowPageFlip=1;w->state.pfCurrentPage=(int)(i&1u);
+            unsigned slept=sleeps,calls=shown_calls;
+            pointer_owed_model=i==1;
+            if(i==1)cce_hold=5;
             assert(!drm_dispatch(s,10,&f,w,sizeof(*w),&engine_model.fb,true));
             assert(registers_model[0x228/4]==(0x200u|(1u<<16)) && claim_parked && platform.retained);
+            assert(shown_offset_seen==pages[i] && platform.shown_offset==pages[i] && shown_calls>calls);
+            if(i==1)assert(shown_settled_seen && platform.shown_settled && sleeps>slept && registers_model[0x15e0/4]==platform.shown_frame);
+            else assert(!shown_settled_seen && sleeps==slept);
+            if(i==1)cce_hold=100000;
             cce_step();
             assert(registers_model[0x224/4]==pages[i] && registers_model[0x1720/4]==1u);
         }
+        pointer_owed_model=0;cce_hold=0;
         /* fx-legacydrm round 5 (L.11): the display's kept power cycle does
          * not keep a page-flipping client: refused, nothing touched, the
          * owner not lost (the display's stop path decides). */
@@ -415,6 +437,10 @@ int main(void) {
         unsigned r=resumes;
         o.kind=CIUKI_DRM_PRESENT;o.bytes=0;
         assert(drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true)==-EINVAL && resumes==r && !s->quarantined && claim_parked);
+        /* fx-legacydrm round 6 (R5-6): the display worker's release (the CCE
+         * idle ran every flip) settles the shown plane. */
+        clock_us+=R128_MESA_HOLD_US+1000;
+        assert(!poll(NULL) && !claim_held && !platform.retained && shown_settled_seen && shown_offset_seen==info.back);
         /* A refused close (the engine stuck) still writes the console's
          * scanout back and keeps everything; the retry completes: the module's
          * cleanup (page 0 by the ring, page 1 being shown), idle, the saved
@@ -422,6 +448,7 @@ int main(void) {
         stuck=1;o.kind=CIUKI_DRM_CLOSE;
         assert(drm_dispatch(s,10,&o,NULL,0,&engine_model.fb,true)==-EBUSY && s->drm && s->quarantined && held_pins==2);
         assert(registers_model[0x224/4]==0 && registers_model[0x228/4]==0x200u);
+        assert(shown_offset_seen==0 && shown_settled_seen && !platform.shown_offset);   /* R5-6: row 0 followed again */
         stuck=0;registers_model[0x710/4]=registers_model[0x714/4]&0x7fffffffu;
         platform.lost=false;platform.owner.ready=1;engine_model.quarantined=false;engine_model.active=true;
         s->quarantined=false;s->admission=true;   /* explicit requalification in the fixture */
@@ -433,6 +460,10 @@ int main(void) {
              "token, an 80-byte record, a smaller client or a padded scanout pitch), three original r128_cce_flip through "
              "the CCE (init by MMIO, CRTC_OFFSET by the ring), PRESENT refused untouched, the close's cleanup restoring the "
              "console scanout also when refused, heap returned after it PASS");
+        puts("r128 page flip shown plane (fx-legacydrm round 6, R5-6): each flip tells the display the plane it shows, "
+             "unsettled without a wait while the engine is late, the claim parked only after LAST_FRAME_REG reached the "
+             "flip while the lease's software pointer is owed, settled by the poll's release, row 0 at the close also "
+             "when refused PASS");
     }
     assert(!allocations);
     puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, "

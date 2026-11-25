@@ -170,6 +170,17 @@ int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst);
  * job or parked between its requests); grants.c grant_present waits for its
  * running job, bounded, instead of refusing the desktop's present. */
 bool fbdev_render3d_claimed(void);
+/* fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
+ * L.12.1): a DRI1 module's page flip shows one of its client's private
+ * planes. Inside the family's 3D section (presenter held), after the module
+ * queued a flip: OFFSET is that plane's byte offset from the framebuffer's
+ * start (0: row 0 again, after the module's cleanup or a release); settled:
+ * the engine has executed the flip. Screen captures (CAPTURE, the SSH
+ * snapshot) and the lease's software pointer then follow the page the CRTC
+ * shows. pointer_owed: the software pointer waits for the queued flip (the
+ * family waits for it, bounded, before it parks). */
+void fbdev_render3d_scanout(uint32_t offset, bool settled);
+bool fbdev_render3d_pointer_owed(void);
 /* Internal bounded native row upload, <=256 pixels. Generation checked
  * under the presenter lock, acceleration drained, WC writes drained. */
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,

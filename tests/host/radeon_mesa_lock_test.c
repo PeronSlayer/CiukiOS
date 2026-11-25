@@ -41,7 +41,9 @@
 #undef CLOCKS_PER_SEC
 #include <ciuki/kernel.h>
 #define CIUKI_CPU_H
-_Alignas(4096) static unsigned char physical_ram[2u*1024u*1024u];
+/* fx-legacydrm round 6 (R5-2): 8 MiB, the 5.25 MiB private GART of the
+ * ati 6.14.6 DDX's default texture heap and the PCI GART table. */
+_Alignas(4096) static unsigned char physical_ram[8u*1024u*1024u];
 #define V2P(p) ((uint32_t)((unsigned char *)(p)-physical_ram)+0x100000u)
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
@@ -111,7 +113,7 @@ volatile uint8_t *radeon3d_owner_heap(uint32_t generation,struct render3d_extent
 void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *o) { device3d.mesa_owner=o; }
 const struct pci_func *display_driver_owner(void) { return &pci_model; }
 uint32_t pmm_alloc_contig(uint32_t pages) {
-    if(next_pfn+pages>512)return 0;
+    if(next_pfn+pages>sizeof(physical_ram)/4096u)return 0;
     unsigned first=next_pfn;next_pfn+=pages;return 0x100000+first*4096;
 }
 void pmm_free(uint32_t phys) { (void)phys; }
@@ -156,6 +158,14 @@ void fbdev_render3d_yield(void) {
     pthread_mutex_lock(&presenter);holder=me;
 }
 bool fbdev_render3d_interrupted(void) { return false; }
+/* fx-legacydrm round 6 (R5-6): the display's record of the module's shown
+ * plane, written inside the claim (presenter held by this thread). */
+static uint32_t shown_offset_seen=UINT32_MAX;
+static int shown_settled_seen,pointer_owed_model;
+void fbdev_render3d_scanout(uint32_t offset,bool settled) {
+    assert(holder==me && claim_held);shown_offset_seen=offset;shown_settled_seen=settled;
+}
+bool fbdev_render3d_pointer_owed(void) { assert(holder==me);return pointer_owed_model && shown_offset_seen && !shown_settled_seen; }
 
 /* ---- the Linux v4.4 CP transport (mesa/transport.c), modelled ---- */
 struct radeon_mesa_cp { struct radeon_mesa_io io; void *gart; uint32_t gart_bus; uint32_t fence; bool running, suspended; };
@@ -302,6 +312,12 @@ void radeon_mesa_get_stats(const struct radeon_mesa *m,struct radeon_mesa_stats 
  * cleanup ends with the owner's scanout_home, as verifier.c's does. */
 static int stub_flipped;
 int radeon_mesa_flipping(const struct radeon_mesa *m) { (void)m;return stub_flipped; }
+/* fx-legacydrm round 6 (R5-6): the plane the stub's last flip shows. */
+static uint32_t stub_shown_offset,stub_shown_frame;
+int radeon_mesa_shown(const struct radeon_mesa *m,uint32_t *offset,uint32_t *frame) {
+    (void)m;if(!stub_flipped || !stub_shown_offset)return 0;
+    *offset=stub_shown_offset;*frame=stub_shown_frame;return 1;
+}
 int radeon_mesa_flip_cleanup(struct radeon_mesa *m) {
     if(!stub_flipped)return 0;
     int e=m->h.scanout_home?m->h.scanout_home(m->h.ctx):-EOPNOTSUPP;
@@ -559,11 +575,25 @@ static void flip(void) {
     stub_flipped=1;
     registers_model[0x224/4]=info.back;registers_model[0x228/4]=1u<<16;
     registers_model[0x324/4]=info.back;registers_model[0x328/4]=0x100u|(1u<<16);
+    /* fx-legacydrm round 6 (R5-6): a flipping client's request tells the
+     * display the plane its last flip shows; LAST_FRAME (SCRATCH_REG0)
+     * behind that flip: unsettled; the lease's pointer owed: the claim parks
+     * only after the hardware reached it. */
+    uint32_t payload=0;
+    stub_shown_offset=info.back;stub_shown_frame=7;registers_model[SCRATCH/4]=6;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&payload,4,1) && shown_offset_seen==info.back && !shown_settled_seen);
+    assert(claim_parked && platform.retained && !platform.shown_settled);
+    registers_model[SCRATCH/4]=7;stub_shown_frame=8;pointer_owed_model=1;
+    stub_shown_offset=info.front;
+    registers_model[SCRATCH/4]=8;   /* the model's CP already ran the second flip: no sleep needed */
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&payload,4,1) && shown_offset_seen==info.front && shown_settled_seen);
+    pointer_owed_model=0;
     unsigned sections=sections_entered;
     assert(dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0,0)==-EINVAL && sections_entered==sections && !service->quarantined);
     /* L.11: the kept power cycle refuses a page-flipping client untouched. */
     assert(radeon_mesa_owner_power(false)==-EBUSY && !platform.lost && !platform.suspended && platform.cp);
     assert(!drm_close_service(service) && !held_pins && !(next_pfn=0) && !service->drm && !stub_flipped);
+    assert(shown_offset_seen==0 && shown_settled_seen && !platform.shown_offset);   /* R5-6: row 0 again */
     assert(!registers_model[0x224/4] && !registers_model[0x228/4]);
     assert(registers_model[0x324/4]==0x1234000u && registers_model[0x328/4]==0x100u);
     assert(!engine_model.scanout_lent && !unlocked && presenter_free());
@@ -581,7 +611,7 @@ static void flip(void) {
     assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true));
     base.context=a.context;
     fprintf(stderr,"flip: lease-only layout, CRTC2 rule, scanout lent to the module until the release, PRESENT refused, "
-        "console scanout restored at close\n");
+        "console scanout restored at close, shown plane told to the display (R5-6)\n");
 }
 int main(int argc,char **argv) {
     assert(argc==2);

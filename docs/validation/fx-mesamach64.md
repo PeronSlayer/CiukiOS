@@ -198,3 +198,41 @@ trips, sharing, front-buffer flush, permanent software fallback). ASan/UBSan
 with leak detection and an independent UBSan tier; Mesa also builds for the PE
 personality and the native SDK. Host evidence is not raster, timing or hardware
 qualification.
+
+## Amendment 2026-11-25 (fx-legacydrm round 6): bus-master DMA, the DDX's default
+
+Decision record and sources: `docs/design/mesa-drm-port.md` L.12.4. Item 2 above
+is superseded where the owner offers pinned DMA memory (the kernel platform
+always does): the instance requests `MACH64_MODE_DMA_ASYNC`, the default of
+xf86-video-mach64 6.9.7 (`aticonfig.c` 375), with `is_pci = 1`; the descriptor
+ring (16 KiB, size-aligned bus address, as the DRM's `_DRM_CONSISTENT` map) and
+the eight 16 KiB buffers are pinned, physically contiguous memory with their real
+bus addresses, and PCI bus mastering is on while such a client is open. The
+module's own `mach64_bm_dma_test` decides; when it fails the module falls back
+to pseudo-DMA by itself and the instance runs exactly as item 2 describes.
+Item 4's allow-list gains, for a bus-master instance only, `DST_HEIGHT_WIDTH`
+(the kick) and `PAT_REG0/1` (the DMA test). Because the chip then executes the
+buffers itself, the port's preflight checks every register of every run of a
+VERTEX payload against upstream's setup-engine set (`copy_from_user_vertex`
+checks only a run's first register; a run writes `count` consecutive
+registers): a run that starts in the set and reaches `SETUP_CNTL` or beyond is
+refused before the module runs, in both modes. Requests return while the bus
+master runs; the claim is parked between requests and the display worker's poll
+releases it after 20 ms (or at once for a mode change): release = the module's
+`mach64_do_dma_idle`, then the 2D context restored. PRESENT, transfers, close and
+another client's open end the run first. New log lines:
+
+```text
+[3d] mach64-mesa bus-master enable=<0|1> result=<errno>
+[3d] mach64-mesa dma mode=<bus-master-async|pseudo-dma>
+[mach64-drm] DMA test succeeded, using asynchronous DMA mode
+[mach64-drm] DMA test failed (ret=<n>), using pseudo-DMA mode
+```
+
+A release failure adds `[3d] mach64-mesa quarantine reason=bus_master_release`.
+Host evidence (`build/codex/legacydrm-report.md`, round 6): the real Mesa session
+again against the mock's bus-master descriptor engine running two status reads
+behind per descriptor (every register it executes inside the allow-list), the
+DMA test and its fallback, a stalled engine's bounded release with upstream's
+reset, the owner's open/retain/present/transfer/close, and the lock model's
+parked runs. Real Rage Pro / LT Pro / Mobility evidence is still needed.

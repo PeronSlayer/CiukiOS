@@ -75,12 +75,17 @@ static void indexed_and_blit(struct mga_mock *m) {
 }
 int main(int argc,char **argv) {
     (void)argc;(void)argv;setbuf(stdout,NULL);
-    for(unsigned mode=0;mode<6;mode++) {
+    /* fx-legacydrm round 6 (L.12.2): modes 6-11 replay the same real GL
+     * through the verifier's asynchronous host (buffer reservation, queue):
+     * every SECADDRESS/SETUPADDRESS and index address relocated to the
+     * reserved buffer. */
+    for(unsigned run=0;run<12;run++) {
+        unsigned mode=run%6;bool async=run>=6;
         unsigned chip=(mode%2)+1;
         struct mga_mock m={.config=mga_layout(chip)};
         m.config.color_bits=mode>=4?16:32;m.config.depth_bits=mode>=2?16:24;
         m.config.color_pitch=640*(m.config.color_bits/8);m.config.depth_pitch=640*(m.config.depth_bits==16?2:4);
-        struct mga_mesa_host host={&m,mga_allocate,mga_free,mga_decode};
+        struct mga_mesa_host host={&m,mga_allocate,mga_free,mga_decode,async?mga_buffer:NULL,async?mga_queue:NULL};
         m.drm=mga_mesa_create(&host,&m.config);assert(m.drm);
         struct cm_display d={.driver=CM_MGA_FAMILY,.chipset=chip,.width=640,.height=480,.color_bits=m.config.color_bits,.depth_bits=m.config.depth_bits,
             .double_buffer=1,.alpha_bits=m.config.color_bits==32?8:0,.stencil_bits=chip==2 && m.config.depth_bits==24?8:0,
@@ -152,8 +157,10 @@ int main(int argc,char **argv) {
             assert(caps && m.getparams==getparams);
             cm_destroy(caps);d.read_only=0;
         }
+        if(async) assert(m.reservations>=4 && m.queues==m.submits && !m.reserved);
         mga_mesa_destroy(m.drm);free(d.aperture);free(d.framebuffer);free(m.captured);
-        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets, capability context PASS\n",chip);
+        printf("Mesa MGA chip %u real GL -> Linux verifier -> independent packets, capability context%s PASS\n",chip,
+               async?", asynchronous host (buffers reserved and relocated, fx-legacydrm round 6)":"");
     }
     return 0;
 }

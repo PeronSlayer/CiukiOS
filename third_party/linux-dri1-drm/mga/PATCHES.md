@@ -19,7 +19,7 @@ sections L.3 and L.6).
 | `mga_drv.c` | no | Linux PCI/module registration: vendored, not compiled |
 | `mga_drm.h` | yes | `drm.h` include guarded; `__struct_group` fallback for the copied UAPI |
 | `mga_drv.h` | yes | Linux includes guarded (the port header instead); `port` member of `drm_mga_private_t`; `MGA_READ/WRITE` through the port; `DMAREG(reg3) << 24`, `MGA_CLIPDIS` and `MGA_MAP1_ENABLE` as unsigned |
-| `mga_dma.c` | yes | `linux/delay.h` guarded; freelist, bootstrap, init/cleanup and the Linux lifecycle guarded (the owner's) |
+| `mga_dma.c` | yes | `linux/delay.h` guarded; bootstrap, init/cleanup and the Linux lifecycle guarded (the owner's). Round 6 (fx-legacydrm, 2026-11-25): the freelist section (`mga_freelist_init/cleanup/get/put`) has its own guard, compiled when `CIUKI_MGA_DRM_FREELIST` is defined: the retained primary DMA unit `src/kernel/drivers/video/matrox/mesa_dma.c` compiles the primary stream and the freelist over the real MMIO (design L.12.2); the verifier unit still excludes it |
 | `mga_state.c` | yes | the Linux ioctl table guarded (the owner dispatches the copied protocol). Round 2: `mga_getparam`, `mga_set_fence` and `mga_wait_fence` compiled (the guard moved below them) |
 | `mga_warp.c` | yes | Linux firmware/module includes guarded (the port supplies `request_ihex_firmware`) |
 
@@ -139,11 +139,21 @@ Generated with `diff -u <original> <vendored>` for each changed file (2026-11-25
  	DRM_DEBUG("done.\n");
  }
  
-+#ifndef CIUKI_MGA_DRM_PORT
++#if !defined(CIUKI_MGA_DRM_PORT) || defined(CIUKI_MGA_DRM_FREELIST)
  /* ================================================================
   * Freelist management
   */
-@@ -1166,3 +1169,5 @@
+@@ -382,7 +385,9 @@
+ 
+ 	return 0;
+ }
++#endif
+ 
++#ifndef CIUKI_MGA_DRM_PORT
+ /* ================================================================
+  * DMA initialization, cleanup
+  */
+@@ -1166,3 +1171,5 @@
  	drm_mga_private_t *dev_priv = dev->dev_private;
  	return mga_do_wait_for_idle(dev_priv);
  }

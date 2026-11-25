@@ -3,12 +3,22 @@
 #define CIUKI_MGA_MESA_DRM_H
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 struct mga_mesa_drm;
 struct mga_mesa_host {
     void *ctx;
     void *(*alloc)(void *,size_t);
     void (*free)(void *,void *);
     int (*submit)(void *,const uint32_t *,unsigned,const void *,unsigned,const void *,unsigned);
+    /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2), optional,
+     * both or neither: the retained primary DMA (matrox/mesa_dma.h). buffer
+     * reserves the DMA buffer a request's vertices, indices or ILOAD texels
+     * go to (the original mga_freelist_get; its bus address is what the
+     * emitters write into SECADDRESS/SETUPADDRESS/SRCORG); queue copies the
+     * request's data into that buffer and appends the checked words to the
+     * running ring (no wait). Without them submit runs each request alone. */
+    int (*buffer)(void *,uint32_t *bus);
+    int (*queue)(void *,const uint32_t *,unsigned,const void *,unsigned);
 };
 struct mga_mesa_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
@@ -26,6 +36,14 @@ int mga_mesa_control(struct mga_mesa_drm *,unsigned,void *,uint32_t);
  * the SAREA copy upstream updated (Linux shares the SAREA with the client). */
 uint32_t mga_mesa_reply_bytes(uint32_t,const void *,uint32_t);
 int mga_mesa_warp_initialize(struct mga_mesa_drm *,void *,uint32_t (*)(void *,unsigned),void (*)(void *,unsigned,uint32_t));
+/* fx-legacydrm round 6: the client's WARP microcode image (MGA_WARP_UCODE_SIZE
+ * bytes, mga_warp_install_microcode's), copied into the pinned WARP pages
+ * when the retained ring starts. */
+const void *mga_mesa_microcode(const struct mga_mesa_drm *,uint32_t *bytes);
+/* fx-legacydrm round 6: DRM_MGA_WAIT_FENCE, and its fence in a well-formed
+ * record (the owner's bounded wait before the original mga_wait_fence). */
+bool mga_mesa_is_wait_fence(unsigned cmd);
+bool mga_mesa_fence_request(const void *record,uint32_t bytes,uint32_t *fence);
 void mga_mesa_get_stats(const struct mga_mesa_drm *,struct mga_mesa_stats *);
 /* fx-legacydrm (docs/design/mesa-drm-port.md L.6): the owner's device
  * instance, which holds what Linux keeps once per device: the fences

@@ -25,8 +25,20 @@
  * next request fills another; the client heap moved from 256 to 384 KiB. */
 #define RADEON_MESA_BUFFERS 4u
 #define RADEON_MESA_HEAP_OFFSET 393216u       /* client GART heap (radeon_mem.c region GART) */
-#define RADEON_MESA_GART_BYTES 1048576u
-#define RADEON_MESA_HEAP_BYTES (RADEON_MESA_GART_BYTES - RADEON_MESA_HEAP_OFFSET)
+/* fx-legacydrm round 6, lead decision R5-2: the client GART heap is the
+ * GART texture area of the xf86-video-ati 6.14.6 DDX's default layout for
+ * R100/R200 (radeon_driver.c 2438-2445: RADEON_DEFAULT_GART_SIZE 8 MB,
+ * RADEON_DEFAULT_RING_SIZE 1 MB, RADEON_DEFAULT_BUFFER_SIZE 2 MB,
+ * radeon_dri.h 42-46; radeon_dri.c 653-680 RADEONDRIInitGARTValues: ring
+ * map 1 MiB + 4 KiB, the read-pointer page, 2 MiB of buffers, the rest
+ * s = 8 MiB - 3 MiB - 8 KiB = 5234688 rounded down to its texture
+ * granularity 2^RADEONMinBits((s - 1) / 64) = 2^17: 39 x 128 KiB). The
+ * ring and the 4 DMA buffers keep this port's measured sizes (L.9.4); the
+ * private GART grows to hold the DDX's heap after them (5.25 MiB, was
+ * 1 MiB with a 640 KiB heap). */
+#define RADEON_MESA_DDX_GART_TEX_BYTES 5111808u
+#define RADEON_MESA_HEAP_BYTES RADEON_MESA_DDX_GART_TEX_BYTES
+#define RADEON_MESA_GART_BYTES (RADEON_MESA_HEAP_OFFSET + RADEON_MESA_HEAP_BYTES)
 #define RADEON_MESA_STAGING_BYTES 262144u     /* verifier staging ring */
 
 /* Owner services. read/write/write8 are the existing owner's bounded MMIO
@@ -162,6 +174,12 @@ int radeon_mesa_present(struct radeon_mesa *, uint32_t, uint32_t);
  * module (radeon_do_init_pageflip), until radeon_mesa_flip_cleanup: the CRTC
  * may show the client's planes and PRESENT is refused. */
 int radeon_mesa_flipping(const struct radeon_mesa *);
+/* fx-legacydrm round 6 (lead decision R5-6; L.12.1): while flipping, the
+ * VRAM offset of the plane the module's last radeon_cp_dispatch_flip shows
+ * (back_offset once pfCurrentPage became 1, front_offset once it became 0;
+ * frame x/y are 0 here) and that flip's frame age (LAST_FRAME = SCRATCH_REG0
+ * once it ran). 0 without a flip. */
+int radeon_mesa_shown(const struct radeon_mesa *, uint32_t *offset, uint32_t *frame);
 /* The client's close: radeon_master_destroy's flip back to page 0
  * (radeon_cp_dispatch_flip when pfCurrentPage is 1) submitted and proven
  * idle, radeon_driver_preclose's page_flipping = 0, then host.scanout_home

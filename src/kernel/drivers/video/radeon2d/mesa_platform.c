@@ -71,6 +71,11 @@ static struct {
      * registers radeon_cp_dispatch_flip also writes; their values at OPEN. */
     bool crtc2;
     uint32_t crtc2_offset, crtc2_offset_cntl;
+    /* fx-legacydrm round 6 (R5-6; L.12.1): the plane the module's last
+     * queued flip shows (VRAM offset, 0: row 0), its frame age, and whether
+     * the hardware's LAST_FRAME (SCRATCH_REG0) has passed it. */
+    uint32_t shown_offset, shown_frame;
+    bool shown_settled;
 } platform;
 /* The hold of a drained parked claim before the display worker releases it
  * (Savage's SAVAGE3D_MESA_HOLD_US, r128 R128_MESA_HOLD_US) and the bound of
@@ -79,6 +84,10 @@ static struct {
 #define RADEON_MESA_WAIT_US 2000000u
 extern bool fbdev_change_pending(void) __attribute__((weak));
 extern int fbdev_render3d_sleep(void) __attribute__((weak));
+/* fx-legacydrm round 6 (R5-6): weak for the fixtures without the display's
+ * page tracking. */
+extern void fbdev_render3d_scanout(uint32_t, bool) __attribute__((weak));
+extern bool fbdev_render3d_pointer_owed(void) __attribute__((weak));
 #define RADEON_DRI1_SLOT DRI1_DISPLAY_SLOT
 #define RADEON_DRI1_OWNER "radeon-dri1"
 
@@ -276,6 +285,46 @@ static int ages(void *ctx, uint32_t *scratch, unsigned reg, uint32_t target)
         else delay_us(NULL, 1000);
     }
 }
+/* fx-legacydrm round 6 (R5-6; L.12.1): the shown plane is settled once the
+ * hardware's LAST_FRAME reached its flip's frame. */
+static void shown_settle(void)
+{
+    if (!platform.shown_offset || platform.shown_settled) return;
+    platform.shown_settled = true;
+    if (fbdev_render3d_scanout) fbdev_render3d_scanout(platform.shown_offset, true);
+}
+static bool shown_passed(void)
+{
+    uint32_t scratch[4] = {0};
+    return platform.cp && !radeon_mesa_cp_ages(platform.cp, scratch) &&
+        (int32_t)(scratch[0] - platform.shown_frame) >= 0;
+}
+/* The owner's op (mesa_owner.c shown), inside the client's section after a
+ * flipping client's request, and with offset 0 after its flip cleanup. */
+static void shown_op(void *ctx, uint32_t offset, uint32_t frame)
+{
+    (void)ctx;
+    if (offset == platform.shown_offset && frame == platform.shown_frame) return;
+    platform.shown_offset = offset;
+    platform.shown_frame = frame;
+    platform.shown_settled = !offset || !platform.retained || shown_passed();
+    if (fbdev_render3d_scanout) fbdev_render3d_scanout(offset, platform.shown_settled);
+}
+/* Before a parked claim: the lease's software pointer waits for the queued
+ * flip (fbdev_render3d_pointer_owed); the wait for its frame (bounded, the
+ * owner's loss beyond RADEON_MESA_WAIT_US) is paid only while a software
+ * pointer is shown over a flipping client. */
+static void shown_wait(void)
+{
+    if (!platform.shown_offset || platform.shown_settled || !fbdev_render3d_pointer_owed ||
+        !fbdev_render3d_pointer_owed()) return;
+    uint64_t start = now_us();
+    while (!shown_passed()) {
+        if (!valid() || platform.lost || now_us() - start >= RADEON_MESA_WAIT_US) { lost(); return; }
+        wait_step();
+    }
+    shown_settle();
+}
 /* L.8.1 release: the module's idle and CP stop, the 2D owner's registers
  * back, its engine idle. Presenter held (the client's section). */
 static int release_cp(void)
@@ -286,6 +335,7 @@ static int release_cp(void)
     if (!e) e = restore_2d();
     if (e) { lost(); return e; }
     platform.retained = false;
+    shown_settle(); /* fx-legacydrm round 6: radeon_do_cp_idle ran every flip */
     return 0;
 }
 static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
@@ -386,6 +436,11 @@ static int release(void *ctx)
      * first request saved; radeon_mesa_cp_destroy idles and stops it. */
     if (!platform.retained) save_2d();
     platform.retained = false;
+    /* fx-legacydrm round 6: never leave fbdev following a plane whose heap
+     * may be reused (the close's cleanup normally said 0 already). */
+    if (platform.shown_offset && fbdev_render3d_scanout) fbdev_render3d_scanout(0, true);
+    platform.shown_offset = platform.shown_frame = 0;
+    platform.shown_settled = false;
     int e = radeon_mesa_cp_destroy(platform.cp);
     klog("[3d] radeon-mesa release result=%d", e);
     if (e) { lost(); return e; }
@@ -552,6 +607,10 @@ static void section_leave(void *ctx)
     bool keep = platform.retained && !platform.lost && platform.owner.ready;
     if (keep && fbdev_change_pending && fbdev_change_pending()) keep = !release_cp() && platform.retained;
     if (keep) {
+        shown_wait(); /* fx-legacydrm round 6 (R5-6) */
+        keep = !platform.lost;
+    }
+    if (keep) {
         fbdev_render3d_park_screen(true);
         platform.parked = true;
         fbdev_render3d_park();
@@ -647,7 +706,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
         .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
         .leave = section_leave, .wait_vblank = wait_vblank, .poll = poll,
-        .flip_layout = flip_layout, .scanout_home = scanout_home};
+        .flip_layout = flip_layout, .scanout_home = scanout_home, .shown = shown_op};
     radeon3d_owner_bind_mesa(&platform.owner);
     return 0;
 }

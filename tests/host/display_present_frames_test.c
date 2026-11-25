@@ -538,13 +538,16 @@ static unsigned claim_caps(void *c) { (void)c; return 0; }
  * offscreen rows (fbdev capture_page); the fixture's VRAM is flip_vram. */
 static uint8_t capture_token[4096];
 static unsigned capture_maps;
+/* fx-legacydrm round 6: bytes of flip_vram (0: one page and 32 rows). */
+static size_t flip_vram_bytes;
 static void *capture_reserve(uint32_t cap)
 { return cap==change_capacity ? capture_token : 0; }
 void *vmm_replace_mmio(void *p, uint32_t cap, uint32_t phys, uint32_t bytes)
 {
     const struct fb_device *f=fbdev_get();
     uint32_t second=f->phys+f->pitch*f->height;
-    assert(p==capture_token && cap==change_capacity && phys>=second && phys+bytes<=second+f->pitch*(f->height+32));
+    size_t span=flip_vram_bytes ? flip_vram_bytes : (size_t)f->pitch*(f->height+32);
+    assert(p==capture_token && cap==change_capacity && phys>=second && phys+bytes<=second+span);
     capture_maps++;
     return flip_vram+(phys-second);
 }
@@ -1741,6 +1744,144 @@ static void lease_cursor_parked_3d(void)
          "the client's engine never synchronised), no error when nothing needs drawing");
 }
 #endif
+#ifndef FLIP_VBE_FIXTURE
+/* --- fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
+ * L.12.1): a DRI1 module's page flip (Rage 128 r128_cce_dispatch_flip,
+ * Radeon radeon_cp_dispatch_flip) shows one of its client's private planes,
+ * at a byte offset that is not a row of the visible page. The family tells
+ * fbdev (fbdev_render3d_scanout) inside its 3D section; screen captures and
+ * the lease's software pointer follow the plane the CRTC shows, the pointer
+ * only once the flip ran (settled), and the plane the CRTC leaves is the
+ * client's again (its save-under dropped, never written back). */
+static void plane_is(const uint8_t *page, const uint8_t *frame, bool pointer, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    uint8_t *saved=expected; bool on=cursor_on;
+    expected=(uint8_t *)frame; cursor_on=pointer;
+    cursor_reference();
+    expected=saved; cursor_on=on;
+    for (unsigned y=0;y<f->height;y++)
+        for (unsigned x=0;x<f->width*(f->bpp/8);x++)
+            if ((page[(size_t)y*f->pitch+x]^with_cursor[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
+                printf("FAIL fx-legacydrm %s: row %u byte %u got %02x expected %02x (pointer %s at %d,%d)\n",what,y,x,
+                       page[(size_t)y*f->pitch+x],with_cursor[(size_t)y*f->pitch+x],pointer ? "on" : "off",cursor_x,cursor_y);
+                exit(1);
+            }
+}
+static void capture_is(const uint8_t *frame, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    unsigned bytes=f->width*(f->bpp/8);
+    uint8_t *got=malloc((size_t)f->width*f->height*4); assert(got);
+    assert(!fbdev_capture_rows(f->generation,0,f->height,got,f->width*f->height*4));
+    for (unsigned y=0;y<f->height;y++)
+        if (memcmp(got+(size_t)y*bytes,frame+(size_t)y*f->pitch,bytes)) {
+            printf("FAIL fx-legacydrm %s: capture row %u\n",what,y); exit(1);
+        }
+    free(got);
+}
+static void module_flip(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    size_t plane=(size_t)f->pitch*f->height;
+    flip_vram_bytes=2*plane+(size_t)f->pitch*32;
+    flip_vram=calloc(1,flip_vram_bytes); assert(flip_vram);
+    acceleration=&parked_sw; reserve_hook=capture_reserve;
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    cursor_page_is(0,"module: row 0 before the first flip");
+    /* The client's two planes, page-aligned past the visible frame (not on
+     * a row boundary), each holding one rendered frame. */
+    uint32_t a=(uint32_t)plane+4096u, b=a+(uint32_t)plane+8192u;
+    uint8_t *pa=flip_vram+4096, *pb=flip_vram+plane+12288;
+    uint8_t *fa=malloc(plane), *fb=malloc(plane); assert(fa && fb);
+    for (size_t i=0;i<plane;i++) { fa[i]=(uint8_t)rnd(); fb[i]=(uint8_t)rnd(); }
+    memcpy(pa,fa,plane); memcpy(pb,fb,plane);
+    unsigned syncs=parked_syncs, errors=lsc.stats.errors;
+
+    /* 1. A FLIP queued to plane A: the pointer is owed there, not drawn while
+     *    the engine may still render A; the capture refuses, and a move is
+     *    answered without pixels. */
+    assert(!fbdev_render3d_enter(held.generation));
+    syncs=parked_syncs;   /* the section's own entry synchronised the 2D engine */
+    fbdev_render3d_scanout(a,false);
+    assert(lsc_shown()==2 && fbdev_render3d_pointer_owed());
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    plane_is(pa,fa,false,"queued flip: no pointer on the plane the engine may still draw");
+    cursor_page_is(0,"queued flip: row 0 keeps its pointer and save-under");
+    uint8_t *got=malloc((size_t)f->width*f->height*4); assert(got);
+    assert(fbdev_capture_rows(f->generation,0,f->height,got,f->width*f->height*4)==-EIO);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,120,70,0));
+    plane_is(pa,fa,false,"queued flip: a move waits");
+
+    /* 2. Settled (the family waited for the flip's frame): the park draws
+     *    the pointer on A where it is now; captures read A without it; moves
+     *    go through the borrowed claim, no engine synchronisation. */
+    assert(!fbdev_render3d_resume(held.generation));
+    fbdev_render3d_scanout(a,true);
+    assert(!fbdev_render3d_pointer_owed());
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    plane_is(pa,fa,true,"settled flip: pointer on the shown plane");
+    capture_is(fa,"settled flip: the shown plane, pointer excluded");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,300,200,0));
+    plane_is(pa,fa,true,"settled flip: moved on the shown plane");
+    assert(!fbdev_cursor_track(held.generation,310,210)); cursor_x=310; cursor_y=210;
+    plane_is(pa,fa,true,"settled flip: tracked on the shown plane");
+
+    /* 3. The next flip to B: A becomes the client's back buffer (its
+     *    save-under dropped: the pointer's pixels stay until the client's
+     *    next frame there); B gets the pointer once its flip ran. */
+    assert(!fbdev_render3d_resume(held.generation));
+    fbdev_render3d_scanout(b,false);
+    assert(fbdev_render3d_pointer_owed() && !lsc.page[2].drawn);
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    plane_is(pb,fb,false,"second flip queued: B untouched");
+    plane_is(pa,fa,true,"second flip queued: A left as it was (never restored over the client's drawing)");
+    assert(!fbdev_render3d_resume(held.generation));
+    memcpy(pa,fa,plane);   /* the client's next frame into A */
+    fbdev_render3d_scanout(b,true);
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    plane_is(pb,fb,true,"second flip settled: pointer on B");
+    plane_is(pa,fa,false,"second flip settled: A is the client's");
+    capture_is(fb,"second flip settled: capture of B");
+
+    /* 4. The module's cleanup (close): row 0 shows again, with the pointer
+     *    where it is now once the claim is released; B is the client's. */
+    assert(!fbdev_render3d_resume(held.generation));
+    fbdev_render3d_scanout(0,true);
+    assert(lsc_shown()==0 && !lsc.page[2].drawn && !fbdev_render3d_pointer_owed());
+    fbdev_render3d_leave();
+    cursor_page_is(0,"cleanup: row 0 with the pointer at its current position");
+    capture_is(expected,"cleanup: capture of row 0");
+    assert(parked_syncs>=syncs && lsc.stats.errors==errors && !lsc.stats.busy);
+
+    /* 5. The panic path homes the module's page without a lock. */
+    assert(!fbdev_render3d_enter(held.generation));
+    fbdev_render3d_scanout(a,true);
+    assert(module_page_live());
+    fbdev_panic_scanout_home();
+    assert(!module_page_live() && lsc_shown()==0);
+    fbdev_render3d_leave();
+    /* 6. Another accelerator (or a new generation) is never followed. */
+    assert(!fbdev_render3d_enter(held.generation));
+    fbdev_render3d_scanout(a,true);
+    assert(module_page_live());
+    fbdev_render3d_scanout(0,true);
+    fbdev_render3d_leave();
+    assert(!module_page_live());
+
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"module: hidden");
+    acceleration=NULL; unlease();
+    free(got); free(fa); free(fb); free(flip_vram); flip_vram=0; flip_vram_bytes=0; reserve_hook=0;
+    free(with_cursor); with_cursor=0;
+    puts("PASS fx-legacydrm round 6 (R5-6) module page flip: captures and the lease's software pointer follow the "
+         "client plane the CRTC shows (byte offset), the pointer only once the flip ran, the plane left behind "
+         "is the client's (save-under dropped, never written back), row 0 again at the cleanup, panic home");
+}
+#endif
 #ifdef FLIP_VBE_FIXTURE
 /* fx-scperf: T23 trial upd12q, StarCraft's 640x480x8 lease on the mode the
  * native Savage driver set ("mode_path ... path=native-driver"): no
@@ -2243,6 +2384,7 @@ int main(int argc, char **argv)
     soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE
     lease_cursor_parked_3d();
+    module_flip();
     refresh_query_test();
     marker_test();
 #endif

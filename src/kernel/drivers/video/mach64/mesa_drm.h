@@ -53,6 +53,24 @@ struct mach64_mesa_owner {
     void (*release)(void *);
     int (*wait_vblank)(void *, struct dri1_wait_vblank *);
     uint32_t irq;
+    /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.4), optional,
+     * all or none: bus-master DMA. dma_alloc/dma_free back the instance's
+     * descriptor ring, DMA buffers and DMA-test page (mach64_mesa_host);
+     * master is the PCI command register's bus-master bit (pci_set_master at
+     * the DRM's load), on before a bus-master instance is created and off
+     * after its destroy or its fallback to pseudo-DMA. The retained claim
+     * of L.8.1, inside the client's section: retain hands the platform the
+     * instance whose bus master runs after this request (the section then
+     * parks instead of leaving; NULL: none, it leaves), drop ends such a run
+     * (mach64_mesa_release, a failure is the owner's loss) before any path
+     * that uses the engine or the heap itself, and poll is the display
+     * worker's drm_driver.poll (the hold, a pending mode change). */
+    void *(*dma_alloc)(void *, uint32_t, uint32_t, uint32_t *);
+    void (*dma_free)(void *, void *, uint32_t, uint32_t);
+    int (*master)(void *, int);
+    void (*retain)(void *, struct mach64_mesa *);
+    int (*drop)(void *);
+    int (*poll)(void *);
 };
 struct mach64_mesa_device {
     struct mach64_mesa_owner *owner;
