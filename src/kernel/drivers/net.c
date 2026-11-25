@@ -115,7 +115,7 @@ static bool native_destination(const struct netif *d, const struct net_packet *p
 static struct netif *proof_device;
 static const struct netif_driver *const net_drivers[] = {
     &net_e100, &net_rtl8139, &net_ne2000, &net_e1000, &net_pcnet,
-    &net_tulip, &net_3c90x, &net_rhine
+    &net_tulip, &net_3c90x, &net_rhine, &net_r8169
 };
 static const struct netif_driver *find_driver(const struct pci_func *p)
 {
