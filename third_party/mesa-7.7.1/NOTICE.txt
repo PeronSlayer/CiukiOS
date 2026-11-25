@@ -1,0 +1,29 @@
+Mesa 7.7.1 fxMesa (3dfx Glide driver) copyright and license notices. Per-file terms govern.
+
+Source: https://archive.mesa3d.org/older-versions/7.x/7.7.1/MesaLib-7.7.1.tar.bz2
+(SHA-256 in UPSTREAM.json; SHA256SUMS records the bytes of every file kept here, all unmodified).
+
+src/mesa/drivers/glide/*, src/mesa/drivers/x11/xm_glide.c, xm_glide.h:
+  Copyright (C) 1999-2006 Brian Paul. All Rights Reserved.
+  Authors: David Bucciarelli, Brian Paul, Daryll Strauss, Keith Whitwell, Daniel Borca, Hiroshi Morii.
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+  associated documentation files (the "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+  following conditions: The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+  KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+  PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL BRIAN PAUL BE LIABLE FOR ANY CLAIM, DAMAGES OR
+  OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+src/mesa/drivers/x11/fxmesa.h:
+  Copyright (C) 1995-2001 Brian Paul. GNU Library General Public License, version 2 or (at your option)
+  any later version; the full text is docs/COPYING.
+
+docs/license.html is Mesa's own license overview; docs/README.3DFX is the upstream user documentation of
+the driver (MESA_GLX_FX fullscreen / window modes). configs/linux-glide is the upstream build
+configuration of the Glide driver, kept as the reference for the CiukiOS build recipe.
+
+The driver is a client of the 3dfx Glide library (third_party/glide3x, 3DFX GLIDE Source Code General
+Public License); no Glide code is contained in these files.

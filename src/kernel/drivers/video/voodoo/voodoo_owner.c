@@ -1,0 +1,351 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-voodoo12: kernel owner of a Voodoo Graphics / Voodoo2 board
+ * (voodoo_owner.h). Session lifecycle, the relay (second display owner) and
+ * the two replay transports:
+ *   - Voodoo Graphics: verified records become direct MMIO stores, each one
+ *     after PCI FIFO room is known (status & 0x3f), as Glide sst1's
+ *     GR_CHECK_FOR_ROOM / _grSpinFifo do (sst1 fxglide.h:1471-1478);
+ *   - Voodoo2: verified packets go into the kernel's memory command FIFO
+ *     (voodoo_cmdfifo_enable) through the CPU window at BAR0 + 2 MiB, as
+ *     Glide cvg writes its own ring (cvg fxglide.h:1900-1935 HW_FIFO_PTR,
+ *     fifo.c _FifoMakeRoom). The ring is drained before it wraps, so the
+ *     reader never runs ahead of the writer; Glide's local jump is replaced
+ *     by the kernel's own.
+ * Every wait has a deadline; a failed wait gives the monitor back (relay to
+ * VGA, voodoo_exit) and ends the session. */
+#include "voodoo_owner.h"
+#include "voodoo_regs.h"
+
+#define EINVAL_ 22
+#define EBUSY_ 16
+#define ENODEV_ 19
+#define EPIPE_ 32
+#define EACCES_ 13
+#define ETIMEDOUT_ 110
+#define ENOSPC_ 28
+#define RING_END_ADJUST 16u          /* cvg fxglide.h FIFO_END_ADJUST: nop + jmp + pad */
+
+static uint32_t rd(struct voodoo_owner *o, uint32_t at) { return o->io.read(o->io.ctx, at); }
+static void wr(struct voodoo_owner *o, uint32_t at, uint32_t v) { o->io.write(o->io.ctx, at, v); }
+static uint64_t now(struct voodoo_owner *o) { return o->io.now(o->io.ctx); }
+
+int voodoo_pick_board(const struct voodoo_pci_id *ids, unsigned count, unsigned *others)
+{
+    int pick = -1;
+    unsigned extra = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (voodoo_chip_of(ids[i].vendor, ids[i].device) == VOODOO_NONE) continue;
+        if (pick < 0) pick = (int)i; else extra++;
+    }
+    if (others) *others = extra;
+    return pick;
+}
+
+int voodoo_owner_claim(struct voodoo_owner *o, const struct voodoo_io *io, uint16_t device, uint8_t revision,
+                       const struct voodoo_display *display)
+{
+    if (!o || !io || !display || !display->acquire || !display->release) return -EINVAL_;
+    if (voodoo_chip_of(0x121au, device) == VOODOO_NONE) return -ENODEV_;
+    unsigned char *p = (unsigned char *)o;
+    for (unsigned long i = 0; i < sizeof(*o); i++) p[i] = 0;
+    o->io = *io; o->display = *display; o->device = device; o->revision = revision; o->state = VOODOO_IDLE;
+    return 0;
+}
+
+void voodoo_owner_info(const struct voodoo_owner *o, struct cm_voodoo_info *i)
+{
+    const struct voodoo_board *b = &o->board;
+    *i = (struct cm_voodoo_info){.device = o->device, .revision = o->revision, .dac = (uint32_t)b->dac,
+        .fbi_mb = b->fbi_mem_mb, .tmus = b->tmus, .tmu_mb = {b->tmu_mem_mb[0], b->tmu_mem_mb[1]},
+        .width = b->mode ? b->mode->width : 0u, .height = b->mode ? b->mode->height : 0u,
+        .refresh = b->mode ? b->mode->refresh : 0u, .ncol = b->ncol, .naux = b->naux,
+        .mem_offset = b->mode ? b->mode->mem_offset : 0u, .fifo_start = b->fifo_start, .fifo_bytes = b->fifo_size,
+        .fullscreen = o->fullscreen, .lost = o->state == VOODOO_LOST};
+}
+
+static void give_monitor_back(struct voodoo_owner *o)
+{
+    if (o->board.mapped) {
+        if (o->board.fault) voodoo_exit(&o->board, o->board.reason);
+        else voodoo_relay(&o->board, true);
+    }
+    if (o->fullscreen) o->stats.relay_vga++;
+    o->fullscreen = false;
+    if (o->display_held) { o->display_held = false; o->display.release(o->display.ctx); }
+}
+void voodoo_owner_revoke(struct voodoo_owner *o, const char *reason, bool kill)
+{
+    if (!o || o->state == VOODOO_ABSENT) return;
+    o->stats.revokes++;
+    give_monitor_back(o);
+    if (kill && o->state == VOODOO_SESSION) { o->state = VOODOO_LOST; o->lost_reason = reason ? reason : "revoked"; }
+}
+static int lost(struct voodoo_owner *o, const char *why)
+{
+    voodoo_exit(&o->board, why);
+    voodoo_owner_revoke(o, why, true);
+    return -EPIPE_;
+}
+static int live(struct voodoo_owner *o, uint32_t session)
+{
+    if (o->state == VOODOO_LOST && o->session == session) return -EPIPE_;
+    if (o->state != VOODOO_SESSION) return -ENODEV_;
+    return o->session == session ? 0 : -EACCES_;
+}
+
+/* ---- Voodoo2 ring ---- */
+static uint32_t ring_reader(struct voodoo_owner *o)
+{
+    return rd(o, (uint32_t)VR_CMDFIFORDPTR << 2) - o->board.fifo_start;
+}
+static int ring_wait(struct voodoo_owner *o, uint32_t want)
+{
+    uint64_t start = now(o);
+    for (uint32_t n = 0;; n++) {
+        if (ring_reader(o) == want) return 0;
+        o->stats.waits++;
+        if (n >= VOODOO_READ_CAP || now(o) - start > VOODOO_WAIT_US) return -ETIMEDOUT_;
+    }
+}
+static int ring_put(struct voodoo_owner *o, const uint32_t *w, uint32_t n)
+{
+    uint32_t bytes = n * 4u, size = o->board.fifo_size - RING_END_ADJUST;
+    if (bytes > size) return -ENOSPC_;
+    if (o->ring_at + bytes > size) {
+        /* Drain, then the local jump to the ring start (cvg fxglide.h
+         * SSTCP_PKT0_JMP_LOCAL, address in words), executed at once. */
+        if (ring_wait(o, o->ring_at)) return -ETIMEDOUT_;
+        wr(o, VD_CMDFIFO_ADDR + o->ring_at, VD_PKT0_JMP_LOCAL << 3 | ((o->board.fifo_start >> 2) << 6));
+        if (ring_wait(o, 0)) return -ETIMEDOUT_;
+        o->ring_at = 0;
+    }
+    for (uint32_t i = 0; i < n; i++) wr(o, VD_CMDFIFO_ADDR + o->ring_at + 4u * i, w[i]);
+    o->ring_at += bytes;
+    o->stats.replayed_words += n;
+    return 0;
+}
+/* Whole packets only; a long stream is split at packet boundaries. */
+static int ring_submit(struct voodoo_owner *o, const uint32_t *w, uint32_t n)
+{
+    for (uint32_t at = 0; at < n;) {
+        uint32_t len = voodoo_packet_words(w + at, n - at), run = 0;
+        if (!len) return -EINVAL_;
+        while (at + run + len <= n && (run + len) * 4u <= (o->board.fifo_size - RING_END_ADJUST) / 2u) {
+            run += len;
+            len = at + run < n ? voodoo_packet_words(w + at + run, n - at - run) : 0;
+            if (!len) break;
+        }
+        if (!run) run = voodoo_packet_words(w + at, n - at);
+        int e = ring_put(o, w + at, run);
+        if (e) return e;
+        at += run;
+    }
+    return 0;
+}
+static int ring_idle(struct voodoo_owner *o)
+{
+    const uint32_t nop = 0;                          /* SSTCP_PKT0_NOP */
+    if (ring_put(o, &nop, 1) || ring_wait(o, o->ring_at)) return -ETIMEDOUT_;
+    return voodoo_idle(&o->board) ? -ETIMEDOUT_ : 0;
+}
+
+/* ---- Voodoo Graphics direct stores ---- */
+static int room(struct voodoo_owner *o)
+{
+    if (o->fifo_free) { o->fifo_free--; return 0; }
+    uint64_t start = now(o);
+    for (uint32_t n = 0;; n++) {
+        uint32_t f = voodoo_fifo_free(&o->board);
+        if (f) { o->fifo_free = f - 1u; return 0; }
+        o->stats.waits++;
+        if (n >= VOODOO_READ_CAP || now(o) - start > VOODOO_WAIT_US) return -ETIMEDOUT_;
+    }
+}
+static int direct_submit(struct voodoo_owner *o, const uint32_t *w, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k += 2) {
+        uint32_t at = w[k] & 0xffffffu;
+        if (room(o)) return -ETIMEDOUT_;
+        if (w[k] & VOODOO_REC_16BIT) o->io.write16(o->io.ctx, at, w[k + 1] & 0xffffu);
+        else wr(o, at, w[k + 1]);
+    }
+    o->stats.replayed_words += n / 2u;
+    return 0;
+}
+static int engine_idle(struct voodoo_owner *o)
+{
+    o->fifo_free = 0;
+    if (o->board.cmdfifo) return ring_idle(o);
+    return voodoo_idle(&o->board) ? -ETIMEDOUT_ : 0;
+}
+/* One register store by the kernel inside the session (lfbMode for the
+ * window copy): through the ring on Voodoo2, direct on Voodoo Graphics. */
+static int kernel_store(struct voodoo_owner *o, uint32_t reg, uint32_t v)
+{
+    if (o->board.cmdfifo) {
+        const uint32_t pkt[2] = {1u | (reg << 3) | (VD_CHIP_FBI << 11) | (1u << 16), v};
+        return ring_put(o, pkt, 2);
+    }
+    if (room(o)) return -ETIMEDOUT_;
+    wr(o, reg << 2, v);
+    return 0;
+}
+
+int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_open *a,
+                      struct cm_voodoo_info *info)
+{
+    if (!o || !a || !session || (a->flags & ~CM_VOODOO_OPEN_FULLSCREEN)) return -EINVAL_;
+    if (o->state == VOODOO_SESSION || o->state == VOODOO_LOST) { o->stats.refused_opens++; return -EBUSY_; }
+    if (o->state != VOODOO_IDLE) return -ENODEV_;
+    int e = voodoo_board_init(&o->board, &o->io, o->device, o->revision);
+    if (!e) e = voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
+    if (!e && o->board.chip == VOODOO_CVG) e = voodoo_cmdfifo_enable(&o->board);
+    if (e) {
+        if (o->board.mapped && !o->board.fault) voodoo_board_shutdown(&o->board);
+        else if (o->board.mapped || o->board.fault) voodoo_exit(&o->board, o->board.reason);
+        o->stats.refused_opens++;
+        return e;
+    }
+    struct voodoo_layout l;
+    voodoo_layout_of(&o->board, &l);
+    voodoo_verify_init(&o->verifier, &l);
+    o->state = VOODOO_SESSION; o->session = session; o->ring_at = 0; o->fifo_free = 0; o->lost_reason = 0;
+    o->stats.opens++;
+    if (a->flags & CM_VOODOO_OPEN_FULLSCREEN) voodoo_owner_relay(o, session, true);
+    if (info) voodoo_owner_info(o, info);
+    return 0;
+}
+
+int voodoo_owner_relay(struct voodoo_owner *o, uint32_t session, bool fullscreen)
+{
+    int e = live(o, session);
+    if (e) return e;
+    if (fullscreen == o->fullscreen) return 0;
+    if (!fullscreen) { give_monitor_back(o); return 0; }
+    e = o->display.acquire(o->display.ctx);
+    if (e) return e;
+    o->display_held = true;
+    e = voodoo_relay(&o->board, false);                       /* grSstControl(GR_CONTROL_ACTIVATE) */
+    if (e) { give_monitor_back(o); return e; }
+    o->fullscreen = true;
+    o->stats.relay_3d++;
+    return 0;
+}
+
+int voodoo_owner_submit(struct voodoo_owner *o, uint32_t session, bool packets, const uint32_t *w, uint32_t n)
+{
+    int e = live(o, session);
+    if (e) return e;
+    e = packets ? voodoo_verify_packets(&o->verifier, w, n) : voodoo_verify_records(&o->verifier, w, n);
+    /* A packet the kernel ring cannot hold is refused before any store (a
+     * small command FIFO behind large buffers, e.g. 2 MiB at 800x600). */
+    for (uint32_t at = 0; !e && packets && at < o->verifier.replay_words;) {
+        uint32_t len = voodoo_packet_words(w + at, o->verifier.replay_words - at);
+        if (!len || len * 4u > o->board.fifo_size - RING_END_ADJUST) e = -EINVAL_;
+        at += len ? len : 1u;
+    }
+    if (e) { o->stats.refused++; o->verifier.stats.refused++; return e; }
+    if (packets) e = ring_submit(o, w, o->verifier.replay_words);
+    else if (o->board.cmdfifo) {
+        /* Glide cvg's LFB/texture stores inside grLfbLock: the ring is
+         * drained, then sst1InitLfbLock/Unlock (util.c:820-935) bracket the
+         * direct stores; the records carry no register store (verifier). */
+        e = ring_idle(o);
+        if (!e) e = voodoo_lfb_lock(&o->board);
+        if (!e) e = direct_submit(o, w, n);
+        if (!e) e = voodoo_lfb_unlock(&o->board);
+    } else e = direct_submit(o, w, n);
+    if (e) return lost(o, "replay_timeout");
+    voodoo_verify_commit(&o->verifier);
+    o->stats.submits++;
+    return 0;
+}
+
+int voodoo_owner_idle(struct voodoo_owner *o, uint32_t session)
+{
+    int e = live(o, session);
+    if (e) return e;
+    return engine_idle(o) ? lost(o, "idle_timeout") : 0;
+}
+
+/* The window copy of xm_glide.c FXgetImage (grLfbReadRegion of the front
+ * buffer, 16-bit pixels): lfbMode 565 + read front, after an idle, rows of
+ * the visible screen only; the client's lfbMode is restored. */
+int voodoo_owner_read(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_read *r, uint16_t *out,
+                      uint32_t out_pixels)
+{
+    int e = live(o, session);
+    if (e) return e;
+    const struct voodoo_layout *l = &o->verifier.l;
+    if (!r || !out || !r->width || !r->height || r->x >= l->width || r->y >= l->height || r->width > l->width - r->x ||
+        r->height > l->height - r->y || (uint64_t)r->width * r->height > out_pixels) return -EINVAL_;
+    uint32_t saved = o->verifier.cur[0][VR_LFBMODE];
+    if (kernel_store(o, VR_LFBMODE, VD_LFB_565) || engine_idle(o)) return lost(o, "read_timeout");
+    for (uint32_t y = 0; y < r->height; y++)
+        for (uint32_t x = 0; x < r->width; x++) {
+            uint32_t at = VD_LFB_ADDR + (r->y + y) * VD_LFB_STRIDE + (r->x + x) * 2u;
+            uint32_t word = rd(o, at & ~3u);
+            out[y * r->width + x] = (uint16_t)((at & 2u) ? word >> 16 : word);
+        }
+    if (kernel_store(o, VR_LFBMODE, saved)) return lost(o, "read_timeout");
+    return 0;
+}
+
+int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
+{
+    if (!o || (o->state != VOODOO_SESSION && o->state != VOODOO_LOST) || o->session != session) return -EINVAL_;
+    give_monitor_back(o);
+    if (o->board.fault) voodoo_exit(&o->board, o->board.reason);
+    else {
+        if (o->board.cmdfifo) ring_idle(o);
+        voodoo_video_close(&o->board);
+        voodoo_board_shutdown(&o->board);
+    }
+    o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0;
+    o->stats.closes++;
+    return 0;
+}
+
+int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned command, void *data, uint32_t bytes)
+{
+    if (!o) return -EINVAL_;
+    switch (command) {
+    case CM_VOODOO_QUERY:
+        if (!data || bytes != sizeof(struct cm_voodoo_info)) return -EINVAL_;
+        voodoo_owner_info(o, data);
+        return 0;
+    case CM_VOODOO_OPEN: {
+        if (!data || bytes != sizeof(struct cm_voodoo_info) || sizeof(struct cm_voodoo_open) > bytes) return -EINVAL_;
+        struct cm_voodoo_open a = *(const struct cm_voodoo_open *)data;
+        return voodoo_owner_open(o, session, &a, data);
+    }
+    case CM_VOODOO_RECORDS:
+    case CM_VOODOO_PACKETS: {
+        const struct cm_voodoo_submit *s = data;
+        if (!data || bytes < 12u || s->flags || !s->words || s->words > VOODOO_MAX_WORDS ||
+            bytes != 8u + s->words * 4u) return -EINVAL_;
+        return voodoo_owner_submit(o, session, command == CM_VOODOO_PACKETS, s->data, s->words);
+    }
+    case CM_VOODOO_RELAY:
+        if (!data || bytes != sizeof(struct cm_voodoo_relay)) return -EINVAL_;
+        return voodoo_owner_relay(o, session, ((const struct cm_voodoo_relay *)data)->fullscreen != 0);
+    case CM_VOODOO_READ: {
+        const struct cm_voodoo_read *r = data;
+        if (!data || bytes < sizeof(*r)) return -EINVAL_;
+        struct cm_voodoo_read q = *r;
+        return voodoo_owner_read(o, session, &q, (uint16_t *)((unsigned char *)data + sizeof(*r)),
+                                 (bytes - (uint32_t)sizeof(*r)) / 2u);
+    }
+    case CM_VOODOO_GAMMA: {
+        const struct cm_voodoo_gamma *g = data;
+        int e = live(o, session);
+        if (e) return e;
+        if (!data || bytes != sizeof(*g)) return -EINVAL_;
+        if (o->board.cmdfifo && ring_idle(o)) return lost(o, "gamma_timeout");
+        return voodoo_gamma(&o->board, g->red, g->green, g->blue) ? lost(o, "gamma") : 0;
+    }
+    case CM_VOODOO_IDLE: return voodoo_owner_idle(o, session);
+    case CM_VOODOO_CLOSE: return voodoo_owner_close(o, session);
+    default: return -EINVAL_;
+    }
+}

@@ -2612,7 +2612,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)"
+     "basis": "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; round 1 has the contract, Glide3x sst1/cvg and Mesa 7.7.1 drivers/glide vendored and the kernel owner (src/kernel/drivers/video/voodoo, host chip model) not yet bound at boot; no GL provider yet (docs/design/f7-family-3dfx-voodoo.md fx-voodoo12)"
     },
     "direct3d": {
      "tier": "absent",
@@ -2633,7 +2633,7 @@
      "label": "Voodoo2"
     }
    ],
-   "upstream": "Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"
+   "upstream": "Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"
   },
   {
    "id": "display.3dfx.voodoo3",

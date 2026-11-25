@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-voodoo12: kernel owner of one Voodoo Graphics (121a:0001) or Voodoo2
+ * (121a:0002) add-in board. Decisions of the owner (2026-11-25 20:00):
+ *   1. clients submit verified streams (voodoo_verify.h);
+ *   2. PCI configuration writes (initEnable, VCLK) only here, in the
+ *      upstream sequences (voodoo_hw.c);
+ *   3. second display owner: while a session holds the pass-through relay
+ *      the monitor shows the board; the desktop presenter grants it
+ *      (display ops) and gets it back on exit, crash and mode change;
+ *   5. one board, its own detection; a second board is reported, untouched.
+ * Host-testable: hardware through struct voodoo_io, the desktop through
+ * struct voodoo_display. The kernel binding (PCI claim of BAR0, the DRM
+ * control dispatch, the process-exit and presenter hooks) is the next lane
+ * of the contract and is not in this file. */
+#ifndef CIUKI_VOODOO_OWNER_H
+#define CIUKI_VOODOO_OWNER_H
+#include "voodoo_hw.h"
+#include "voodoo_verify.h"
+#include "voodoo_wire.h"
+
+struct voodoo_display {
+    void *ctx;
+    /* The desktop yields the monitor to the board (fullscreen 3D): 0 or
+     * -errno (mode change in progress, DOS full screen, another owner). */
+    int (*acquire)(void *ctx);
+    /* The relay is back on the primary adapter. Never fails. */
+    void (*release)(void *ctx);
+};
+enum voodoo_owner_state { VOODOO_ABSENT, VOODOO_IDLE, VOODOO_SESSION, VOODOO_LOST };
+struct voodoo_owner_stats {
+    uint64_t opens, closes, refused_opens, relay_3d, relay_vga, revokes, submits, refused, replayed_words, waits;
+};
+struct voodoo_owner {
+    struct voodoo_board board;
+    struct voodoo_verifier verifier;
+    struct voodoo_display display;
+    struct voodoo_io io;
+    uint16_t device;
+    uint8_t revision;
+    enum voodoo_owner_state state;
+    uint32_t session;             /* client id (process), 0 none */
+    bool fullscreen, display_held;
+    uint32_t ring_at;             /* Voodoo2 ring write offset, bytes from fifo_start */
+    uint32_t fifo_free;           /* Voodoo Graphics: PCI FIFO entries known free */
+    const char *lost_reason;
+    struct voodoo_owner_stats stats;
+};
+/* Identity only (sstfb_id_tbl: 121a:0001, 121a:0002); no hardware access. */
+int voodoo_owner_claim(struct voodoo_owner *, const struct voodoo_io *, uint16_t device, uint8_t revision,
+                       const struct voodoo_display *);
+int voodoo_owner_open(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_open *, struct cm_voodoo_info *);
+int voodoo_owner_relay(struct voodoo_owner *, uint32_t session, bool fullscreen);
+int voodoo_owner_submit(struct voodoo_owner *, uint32_t session, bool packets, const uint32_t *, uint32_t words);
+int voodoo_owner_read(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_read *, uint16_t *out,
+                      uint32_t out_pixels);
+int voodoo_owner_idle(struct voodoo_owner *, uint32_t session);
+int voodoo_owner_close(struct voodoo_owner *, uint32_t session);
+/* The relay goes back to the primary adapter at once, without waiting on
+ * the engine. kill: the session is over (process exit or crash, board
+ * fault); otherwise (desktop mode change) the session continues windowed
+ * and may ask for the relay again. Never fails. */
+void voodoo_owner_revoke(struct voodoo_owner *, const char *reason, bool kill);
+void voodoo_owner_info(const struct voodoo_owner *, struct cm_voodoo_info *);
+/* Wire dispatch (voodoo_wire.h): data is the kernel's copy of the request. */
+int voodoo_owner_control(struct voodoo_owner *, uint32_t session, unsigned command, void *data, uint32_t bytes);
+
+/* Decision 5: of the 3D-only boards found, the first in bus order is used;
+ * the others are reported and left alone. Returns the index or -1. */
+struct voodoo_pci_id { uint16_t vendor, device; };
+int voodoo_pick_board(const struct voodoo_pci_id *, unsigned count, unsigned *others);
+#endif

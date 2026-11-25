@@ -352,12 +352,13 @@ FAMILIES = [
     F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "",
       gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
           "the primary adapter (directive fx-tdfxold)",
-          "absent", "upstream pair recorded (Mesa 7.7.1 drivers/glide + Glide3x sst1/cvg + Device3Dfx /dev/3dfx or Linux sstfb); "
-          "its integration needs owner decisions (docs/design/f7-family-3dfx-voodoo.md, fx-tdfxold)",
+          "absent", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; round 1 has the contract, Glide3x "
+          "sst1/cvg and Mesa 7.7.1 drivers/glide vendored and the kernel owner (src/kernel/drivers/video/voodoo, host chip model) "
+          "not yet bound at boot; no GL provider yet (docs/design/f7-family-3dfx-voodoo.md fx-voodoo12)",
           "absent", D3D_NONE),
       source=UP("linux-6.1/drivers/video/fbdev/sstfb.c", "sstfb_id_tbl", LINUX61),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
-      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg (proposed)"),
+      upstream="Mesa 7.7.1 src/mesa/drivers/glide, Glide3x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
