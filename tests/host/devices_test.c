@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* F2-41: production inventory and syscall marshalling, synthetic retained
  * hardware/registry state. Never device I/O or guest evidence.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -27,6 +28,7 @@ static void irq_restore(uint32_t);
 #include <ciuki/display_driver.h>
 #include <ciuki/ac97.h>
 #include <ciuki/audio_backend.h>
+const struct audio_dma_ops audioroute_native_ops = {0};
 #include <ciuki/net.h>
 #include <ciuki/usb.h>
 #include <ciuki/com.h>
@@ -207,13 +209,11 @@ static const struct ciuki_device_record *device(unsigned id)
 static void second_nic_catalogue(void)
 {
     static const struct netif_driver new_drivers[] = {
-        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}, {.name="sis900"}, {.name="forcedeth"}
+        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}, {.name="sis900"}, {.name="forcedeth"}, {.name="r8169"}
     };
     struct pci_func saved[2] = {pci[0],pci[1]};
     assert(!net_count() && !net_get(0));
     for (unsigned n = 0; n < ARRAY_SIZE(new_drivers); n++) {
-        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}, {.name="r8169"}
-    for (unsigned n = 0; n < sizeof(new_drivers) / sizeof(new_drivers[0]); n++) {
         nic_context.driver = &new_drivers[n]; nic_context.pci = pci[0];
         nic_context.ready = nic_context.running = true; nic_context.quarantined = false;
         nic_context.reason = "ready"; nic_count = 1;
@@ -323,6 +323,11 @@ static void resource_query_test(void)
 }
 int main(void)
 {
+    struct devices_buffers *bootmap_backing=devices_storage;
+    devices_storage=NULL;
+    devices_snapshot(&snapshot);
+    assert(snapshot.flags & CIUKI_DEVICES_TRUNCATED);
+    devices_storage=bootmap_backing;
     resource_query_test();
     hardware_active=true;
     user_hardware=(struct ciuki_hardware_info){.version=3,.size=sizeof(user_hardware)};

@@ -21,6 +21,8 @@
 #include "owner_vfs.h"
 #include "owner_channel.h"
 #include "owner_system.h"
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include "native_namespace.h"
 #pragma weak native_layout_views /* harnesses without the layout-1 view table */
 #pragma weak policy_native_prepare
@@ -45,7 +47,7 @@
 #define ACCOUNT_BLOB_MAX (ACCOUNT_ENROLL_BYTES+64u)
 #define SNAPSHOT_MAX (160u+112u*OWNER_PROFILES+160u*OWNER_ROOTS+OWNER_RETAIN*(8u+OWNER_REQUEST_MAX+OWNER_REPLY_MAX))
 
-static struct owner_system {
+struct owner_system {
     struct vfs *vfs;
     unsigned drive;
     uint64_t volume, mount;
@@ -57,15 +59,24 @@ static struct owner_system {
     int state, error;
     bool table_ready, readonly, bound;
     bool fresh; /* fx-acc28: this boot's first RESERVE created the store */
-} sys;
+};
+static struct owner_system *system_owner;
+#define sys (*system_owner)
+int owner_system_reserve(void)
+{
+    if (system_owner) return 0;
+    system_owner=kpages_alloc(sizeof(*system_owner));
+    return system_owner ? 0 : -ENOMEM;
+}
 
-int owner_system_state(void) { return sys.state; }
-uint64_t owner_system_volume(void) { return sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+int owner_system_state(void) { return system_owner ? sys.state : OWNER_SYSTEM_FAILED; }
+uint64_t owner_system_volume(void) { return !system_owner || sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
 static int ev_current(void *,uint64_t *,uint8_t[32]);
 /* fx-layout-exec: the committed OWNER and ACCOUNT generations the update
  * agent seals into a layout migration request. -EAGAIN: no open store. */
 int owner_system_generations(uint64_t *accounts,uint64_t *owners)
 {
+    if (!system_owner) return -ENOMEM;
     if(!accounts || !owners) return -EINVAL;
     *accounts=*owners=0;
     if(sys.state!=OWNER_SYSTEM_OPEN || sys.store.busy || sys.store.active || sys.store.candidate) return -EAGAIN;
@@ -310,6 +321,7 @@ static bool boot_consumed(void)
  * boot's RESERVE opened the store and ACCOUNT has not consumed the seed. */
 bool owner_system_provisioning(void)
 {
+    if (!system_owner) return false;
     if(sys.state==OWNER_SYSTEM_UNPROVISIONED) return true;
     return sys.state==OWNER_SYSTEM_OPEN && sys.fresh && !boot_consumed();
 }
@@ -397,6 +409,7 @@ static void pin_hook(bool install)
 }
 int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readonly)
 {
+    if (!system_owner) return -ENOMEM;
     if(!v || drive>=26 || sys.vfs) return -EINVAL;
     memset(&sys,0,sizeof(sys));
     sys.vfs=v; sys.drive=drive; sys.volume=volume; sys.readonly=readonly;
@@ -435,6 +448,7 @@ int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readon
 }
 void owner_system_detach(void)
 {
+    if (!system_owner) return;
     if(!sys.vfs) return;
     owner_service_dispatcher(0);
     if(sys.bound) { vfs_lock(sys.vfs,0); if(sys.vfs->policy[sys.drive]==&sys.policy) policy_unbind_locked(sys.vfs,sys.drive); vfs_unlock(sys.vfs); }
@@ -444,6 +458,7 @@ void owner_system_detach(void)
 }
 int owner_system_profile(uint32_t uid,struct ciuki_security_profile *out)
 {
+    if (!system_owner) return -ENOMEM;
     if(!out || sys.state!=OWNER_SYSTEM_OPEN) return -ENOENT;
     struct owner_record r; int e=owner_profile(&sys.store,uid,&r); if(e) return e;
     size_t n=strlen(r.binding.path);
@@ -481,6 +496,7 @@ static void store_leave(void) { __atomic_store_n(&sys.store.busy,false,__ATOMIC_
  * rolled-back store. */
 int owner_system_account(uint32_t uid,uint32_t *groups,uint32_t *flags)
 {
+    if (!system_owner) return -ENOMEM;
     if(!groups || !flags) return -EINVAL;
     if(sys.state!=OWNER_SYSTEM_OPEN) return -ENOENT;
     if(!store_enter()) return -EBUSY;
@@ -619,6 +635,7 @@ static int query(const struct security_subject *subject,const uint8_t *q,size_t 
 }
 int owner_system_dispatch(const struct security_subject *subject,const void *wire,size_t n,void *reply,size_t cap,size_t *bytes)
 {
+    if (!system_owner) { if (bytes) *bytes=0; return -ENOMEM; }
     if(!bytes) return -EINVAL;
     *bytes=0;
     if(!wire || !reply || n<12) return -EINVAL;

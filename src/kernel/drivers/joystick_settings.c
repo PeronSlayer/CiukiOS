@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* Identity-bound joystick INI records. All storage runs in a dedicated worker.
  * Research/format: docs/design/peripheral-driver-coverage.md, f1-113b.
  * Newly authored, no donor implementation. SPDX-License-Identifier: GPL-2.0-only */
@@ -29,7 +31,13 @@ struct preference_slot {
 };
 _Static_assert(sizeof(struct calibration)==148,"private calibration file layout");
 _Static_assert(sizeof(struct preference)==72,"private preference file layout");
-static struct calibration_slot controllers[JOY_SETTINGS_CONTROLLERS];
+static struct calibration_slot *controllers;
+int joystick_settings_reserve(void)
+{
+    if (controllers) return 0;
+    controllers=kpages_alloc(sizeof(*controllers)*JOY_SETTINGS_CONTROLLERS);
+    return controllers ? 0 : -ENOMEM;
+}
 static struct preference_slot games[JOY_SETTINGS_GAMES+1];
 static struct joystick_settings_io storage;
 static bool started;
@@ -133,6 +141,7 @@ static bool valid_preference(const struct preference *p)
 }
 static struct calibration_slot *controller(const uint8_t id[32])
 {
+    if (!controllers) return 0;
     struct calibration_slot *empty=0;
     for (unsigned i=0;i<JOY_SETTINGS_CONTROLLERS;i++) {
         struct calibration_slot *s=&controllers[i];
@@ -156,6 +165,7 @@ static int identity(uint32_t device, uint32_t generation, uint8_t id[32])
 }
 int joystick_settings_calibrate(const struct ciuki_joystick_control *c)
 {
+    if (!controllers) return -ENOMEM;
     if (!started) return -EAGAIN;
     uint8_t id[32]; int e=identity(c->device,c->generation,id); if (e) return e;
     struct calibration_slot *s=controller(id); if (!s) return -ENOSPC;
@@ -169,6 +179,7 @@ int joystick_settings_calibrate(const struct ciuki_joystick_control *c)
 }
 int joystick_settings_mode(uint32_t device, uint32_t generation, unsigned mode)
 {
+    if (!controllers) return -ENOMEM;
     if (!started) return -EAGAIN;
     if (device<CIUKI_GAMEPORT_FIRST || mode>1) return -EINVAL;
     unsigned base=CIUKI_GAMEPORT_FIRST+((device-CIUKI_GAMEPORT_FIRST)&~1u);
@@ -185,6 +196,7 @@ int joystick_settings_mode(uint32_t device, uint32_t generation, unsigned mode)
 }
 int joystick_settings_route(unsigned game, const struct ciuki_joystick_control *c)
 {
+    if (!controllers) return -ENOMEM;
     if (!started) return -EAGAIN;
     if (game>JOY_SETTINGS_GAMES || c->mode>1 || (c->session && c->session!=joystick_session())) return -EINVAL;
     struct preference p={0};
@@ -202,9 +214,9 @@ int joystick_settings_route(unsigned game, const struct ciuki_joystick_control *
 }
 void joystick_settings_status(struct ciuki_joystick_control *c)
 {
-    c->minimum=last_error;
+    c->minimum=controllers ? last_error : -ENOMEM;
     for (unsigned i=0;i<=JOY_SETTINGS_GAMES;i++) c->buttons+=games[i].revision!=games[i].saved;
-    for (unsigned i=0;i<JOY_SETTINGS_CONTROLLERS;i++) c->buttons+=controllers[i].revision!=controllers[i].saved;
+    for (unsigned i=0;controllers && i<JOY_SETTINGS_CONTROLLERS;i++) c->buttons+=controllers[i].revision!=controllers[i].saved;
 }
 static int resolve(const uint8_t id[32], uint32_t *device, uint32_t *generation)
 {
@@ -240,6 +252,7 @@ bool joystick_settings_game(unsigned game, struct joystick_route *r)
 }
 int joystick_settings_get_game(struct ciuki_joystick_control *c)
 {
+    if (!controllers) return -ENOMEM;
     if (!started) return -EAGAIN;
     if (!c->axis || c->axis>JOY_SETTINGS_GAMES) return -EINVAL;
     const struct preference *p=&games[c->axis].value;
@@ -296,6 +309,7 @@ static bool scope_live(void)
 static int scope_switch(uint32_t session, struct security_subject *subject,
                         int (*bind)(void *, struct joystick_settings_io *), void *ctx)
 {
+    if (!controllers) return -ENOMEM;
     struct joystick_settings_io next=machine_storage;
     int e=session ? security_subject_get(subject) : 0;
     if (e) return e;
@@ -307,7 +321,7 @@ static int scope_switch(uint32_t session, struct security_subject *subject,
     uint32_t flags=irq_save();
     struct security_subject *old=scope_subject;
     scope_session=session; scope_subject=session ? subject : 0; storage=next;
-    memset(controllers,0,sizeof(controllers)); memcpy(games,loaded,sizeof(games)); last_error=0;
+    memset(controllers,0,(sizeof(*controllers)*JOY_SETTINGS_CONTROLLERS)); memcpy(games,loaded,sizeof(games)); last_error=0;
     irq_restore(flags);
     if (old && security_subject_put) security_subject_put(old);
     klog("[joystick-settings] scope session=%u",session);
@@ -316,6 +330,7 @@ static int scope_switch(uint32_t session, struct security_subject *subject,
 int joystick_settings_scope(uint32_t session, struct security_subject *subject,
                             int (*bind)(void *, struct joystick_settings_io *), void *ctx)
 {
+    if (!controllers) return -ENOMEM;
     if (!started) return -EAGAIN;
     uint32_t flags=irq_save();
     bool current=scope_session==session;
@@ -362,8 +377,9 @@ static void load_games(struct preference_slot out[JOY_SETTINGS_GAMES+1], bool le
 }
 void joystick_settings_start(const struct joystick_settings_io *io)
 {
+    if (!controllers) { started=false;last_error=-ENOMEM;return; }
     /* Only initialization or the host's reboot model calls this function. */
-    started=false; memset(controllers,0,sizeof(controllers)); memset(games,0,sizeof(games));
+    started=false; memset(controllers,0,(sizeof(*controllers)*JOY_SETTINGS_CONTROLLERS)); memset(games,0,sizeof(games));
     last_error=0; storage=*io; machine_storage=*io; /* sec-user-05 */
     if (scope_subject && security_subject_put) security_subject_put(scope_subject);
     scope_session=0; scope_subject=0;
@@ -412,6 +428,7 @@ static void attach(uint32_t device, uint32_t generation)
 }
 static void save_dirty(void)
 {
+    if (!controllers) return;
     for (unsigned i=0;i<JOY_SETTINGS_CONTROLLERS;i++) {
         struct calibration_slot *s=&controllers[i];
         uint32_t flags=irq_save(), rev=s->revision, seq=s->sequence;

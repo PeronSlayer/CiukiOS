@@ -13,6 +13,7 @@
 #include <ciuki/fbdev.h>
 #include <ciuki/timing.h>
 #include <ciuki/selftest.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/folder_path.h>
 #include <ciuki/version.h>
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
@@ -26,14 +27,25 @@
 static bool active, finished, no_desktop;
 static char run_id[9];
 static struct selftest_summary summary;
-static struct selftest_result results1[PHASE_MAX], results2[PHASE_MAX];
+static struct selftest_buffers {
+    struct selftest_result results1[PHASE_MAX], results2[PHASE_MAX];
+    char details[SELFTEST_DETAIL_BYTES];
+} *selftest_storage;
+#define results1 (selftest_storage->results1)
+#define results2 (selftest_storage->results2)
+#define details (selftest_storage->details)
+int selftest_buffers_reserve(void)
+{
+    if (selftest_storage) return 0;
+    selftest_storage=kpages_alloc(sizeof(*selftest_storage));
+    return selftest_storage ? 0 : -ENOMEM;
+}
 /* fx-bootmap: the report text exists only on the self-test boot: a NORMAL
  * page run taken by selftest_before_desktop and kept for that boot; never
  * image storage in the 16 MiB boot map. */
 static char *log_text;
 static size_t log_used;
 static bool log_truncated;
-static char details[SELFTEST_DETAIL_BYTES];
 static size_t details_used;
 static const char *running;
 static uint64_t running_since;
@@ -274,6 +286,7 @@ static void run_phase(unsigned phase, const struct selftest_check *checks, unsig
 void selftest_before_desktop(void)
 {
     if (!(g_boot.flags & CBI_F_SELF_TEST) || active) return;
+    if (!selftest_storage) { klog("[selftest] unavailable error=%d", -ENOMEM);return; }
     uint64_t seed = g_cpu_tsc ? read_tsc_serialized() : g_ticks * 2654435761u;
     ksnprintf(run_id, sizeof(run_id), "%08x", (uint32_t)(seed ^ (seed >> 32)));
     rec_set_run(run_id);

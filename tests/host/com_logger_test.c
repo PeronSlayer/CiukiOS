@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Both production drivers share one IRQ dispatcher and independent UARTs.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define COM_WITH_LOGGER

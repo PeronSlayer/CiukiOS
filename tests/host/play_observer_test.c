@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Actual mixer, stream enqueue, process-clock accounting and observer bridge.
  * Only RAM, scheduling, process lookup and the record sink are adapted.
  * SPDX-License-Identifier: GPL-2.0-only */

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production controller/decoders and registry with fake hardware/time.
  * scripts/test/host_kernel_tests.sh, ASan/UBSan.
  * SPDX-License-Identifier: GPL-2.0-only */

@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-instacc round 2: the owned restart journals end to end on the
  * production REGISTRY broker (broker.c), journal library (restart.c,
  * restart_store.c, restart_posix.c), restart engine (restart_work.c), the

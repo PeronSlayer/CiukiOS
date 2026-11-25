@@ -115,10 +115,11 @@ static unsigned installer_journal(const uint8_t *bytes,unsigned count)
 }
 static bool installer_report_stage(unsigned stage,unsigned code,unsigned registry_errors)
 {
+    if (!desktop_probe_storage) return false;
     struct installer_observation o={.exit_code=code,.registry_errors=registry_errors};
-    static uint8_t bytes[4096];unsigned count;
+    uint8_t *bytes=desktop_probe_storage->installer_bytes;unsigned count;
     unsigned journal=0;
-    if((stage==4 || stage==7) && !installer_bytes(installer_paths[10],bytes,sizeof(bytes),&count)){
+    if((stage==4 || stage==7) && !installer_bytes(installer_paths[10],bytes,4096u,&count)){
         journal=installer_journal(bytes,count);
         o.contents|=journal&(IF_LINE_APPLIED|IF_RETIRED);
     }
@@ -130,7 +131,7 @@ static bool installer_report_stage(unsigned stage,unsigned code,unsigned registr
             if(installer_executable(installer_paths[i],i==1?INSTALLER_CHILD_SIZE:INSTALLER_UNINSTALL_SIZE,
                                      i==1?INSTALLER_CHILD_FNV:INSTALLER_UNINSTALL_FNV))o.contents|=1u<<i;
         }else if(i!=11){
-            if(installer_bytes(installer_paths[i],bytes,sizeof(bytes),&count)){o.registry_errors++;continue;}
+            if(installer_bytes(installer_paths[i],bytes,4096u,&count)){o.registry_errors++;continue;}
             bool valid=false;
             if(i==0)valid=installer_text(bytes,count,INSTALLER_PAYLOAD);
             if(i==3 || i==4)valid=installer_link(bytes,count);
@@ -154,6 +155,7 @@ static unsigned installer_errors(void)
 {return installer_result.errors[0]+installer_result.errors[1]+installer_result.errors[2]+installer_result.errors[3];}
 static int probe_w32_installer_nsis(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="w32-installer-nsis";rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();struct storage *storage=storage_get();
     if(!display->present || (g_boot.flags&CBI_F_SAFE_MODE) || !native_payload_present() ||
@@ -188,7 +190,7 @@ static int probe_w32_installer_nsis(void)
 cleanup:
     native_reports.active=false;native_reports.installer=false;
     if(server){
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[8];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for(unsigned i=0;i<listed;i++)if(children[i].ppid==server->pid)desktop_remove(server,proc_find(children[i].pid));
         desktop_remove(owner,server);

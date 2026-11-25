@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* w32srv registry directory commit (apps/w32srv/directory.c save(),
  * apps/w32srv/storage.c wr_commit()) replayed on the production FAT32/VFS
  * code exactly as apps/w32srv/posix_io.c issues it:

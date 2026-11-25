@@ -11,6 +11,8 @@
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
 #include <ciuki/init.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #ifndef ENOENT
 #define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
 #endif
@@ -18,7 +20,7 @@
 #define MAX_RES 64
 #define MAX_PCI 32
 
-static struct resource res[MAX_RES];
+static struct resource *res;
 static unsigned nres;
 static uint32_t inventory_generation;
 static bool inventory_truncated;
@@ -26,7 +28,7 @@ static bool idle_proven[MAX_RES];
 static const char *takeover_owner[MAX_RES];
 static uint32_t takeover_revision[MAX_RES];
 static struct registry_stats counters;
-static struct pci_func pci[MAX_PCI];
+static struct pci_func *pci;
 static unsigned npci;
 static bool irq_claim_attached(int h, gen_t generation);
 static void irq_quarantine_claim(int h, gen_t generation);
@@ -54,6 +56,7 @@ bool registry_valid(int h, gen_t generation)
 static int claim(enum res_type type, uint32_t start, uint32_t end, const char *owner,
                  bool share, enum res_state state)
 {
+    if (!res) return -ENOMEM;
     if (type > RES_MMIO || (int)type < 0 || end <= start || !owner || !*owner ||
         (type == RES_PORT && end > 0x10000) ||
         (type == RES_IRQ && (end > 16 || end - start != 1)) ||
@@ -307,8 +310,8 @@ void registry_inventory(struct registry_inventory_copy *out)
     out->function_count = npci;
     out->truncated = inventory_truncated;
     out->generation = inventory_generation;
-    memcpy(out->resources, res, nres * sizeof(res[0]));
-    memcpy(out->functions, pci, npci * sizeof(pci[0]));
+    if (nres) memcpy(out->resources, res, nres * sizeof(res[0]));
+    if (npci) memcpy(out->functions, pci, npci * sizeof(pci[0]));
     irq_restore(f);
 }
 
@@ -442,6 +445,7 @@ __attribute__((no_stack_protector)) void registry_init(void)
     npci = 0;
     inventory_truncated = false;
     memset(&counters, 0, sizeof(counters));
+    if (!res) return;
     static const struct { uint32_t s, e; const char *o; } legacy[] = {
         { 0x20, 0x22, "pic" }, { 0xA0, 0xA2, "pic" },
         { 0x40, 0x44, "timer" }, { 0x61, 0x62, "timer/speaker" },
@@ -484,7 +488,7 @@ struct irq_member {
     struct irq_budget budget;
     uint32_t pending_token;
 };
-static struct irq_chain {
+struct irq_chain {
     struct irq_member members[IRQ_CHAIN_MAX];
     struct irq_chain_stats stats;
     unsigned next;
@@ -494,10 +498,21 @@ static struct irq_chain {
     char detached[IRQ_CHAIN_MAX][32];
     uint64_t budget_us, budget_work_us;
     uint32_t budget_site;
-} chains[16];
+};
+static struct irq_chain *chains;
+int registry_buffers_reserve(void)
+{
+    if (res) return 0;
+    struct registry_buffers {struct resource resources[MAX_RES];struct pci_func functions[MAX_PCI];struct irq_chain irq[16];};
+    struct registry_buffers *storage=kpages_alloc(sizeof(*storage));
+    if (!storage) return -ENOMEM;
+    res=storage->resources;pci=storage->functions;chains=storage->irq;
+    return 0;
+}
 
 bool irq_chain_pending(unsigned irq,int handle,gen_t generation,uint32_t token)
 {
+    if (!chains) return false;
     if(irq>=16 || !token) return false;
     struct irq_chain *c=&chains[irq];
     if(!c->servicing || c->executing_slot<0 || c->executing_slot>=(int)IRQ_CHAIN_MAX) return false;
@@ -509,6 +524,7 @@ bool irq_chain_pending(unsigned irq,int handle,gen_t generation,uint32_t token)
 
 bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t generation,uint32_t token,bool recognized)
 {
+    if (!chains) return false;
     if(irq>=16 || !token) return false;
     uint32_t f=irq_save();
     struct irq_chain *c=&chains[irq];
@@ -526,6 +542,7 @@ bool irq_chain_resolve_pending(unsigned irq,int handle,gen_t generation,uint32_t
 
 static bool irq_line_accepts_peer(unsigned irq)
 {
+    if (!chains) return false;
     /* A retained member is not exclusive ownership of a still-used line.
      * Do not resurrect an empty/unsafe line or the quarantined owner. */
     return irq<16 && chains[irq].stats.participants && !chains[irq].stats.quarantined;
@@ -533,6 +550,7 @@ static bool irq_line_accepts_peer(unsigned irq)
 
 static bool irq_claim_attached(int h, gen_t generation)
 {
+    if (!chains) return false;
     if (res[h].type != RES_IRQ)
         return false;
     struct irq_chain *c = &chains[res[h].start];
@@ -550,6 +568,7 @@ static bool same_owner(const char *a, const char *b)
 
 static void chain_mask(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     if (!c->masked) {
         pic_mask(irq);
@@ -559,6 +578,7 @@ static void chain_mask(unsigned irq)
 
 static void chain_detached_report(void *arg)
 {
+    if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
     uint32_t f = irq_save();
@@ -580,6 +600,7 @@ static void chain_detached_report(void *arg)
 
 static void chain_detach(unsigned irq, unsigned slot)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     struct irq_member *m = &c->members[slot];
     if (!m->handler) return;
@@ -602,6 +623,7 @@ static void chain_detach(unsigned irq, unsigned slot)
 
 static void chain_quarantine(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     chain_mask(irq);
     if (c->stats.quarantined)
@@ -618,6 +640,7 @@ static void chain_quarantine(unsigned irq)
 
 static void irq_quarantine_claim(int h, gen_t generation)
 {
+    if (!chains) return;
     if (res[h].type != RES_IRQ) return;
     unsigned irq = res[h].start;
     struct irq_chain *c = &chains[irq];
@@ -629,6 +652,7 @@ static void irq_quarantine_claim(int h, gen_t generation)
 
 static void chain_service(unsigned irq, bool hard_irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     struct irq_stamp start = irq_budget_stamp();
     c->servicing = true;
@@ -686,6 +710,7 @@ static void chain_service(unsigned irq, bool hard_irq)
 
 static void chain_finish(unsigned irq)
 {
+    if (!chains) return;
     struct irq_chain *c = &chains[irq];
     if(c->pending) {
         c->stats.pending_passes++;
@@ -704,6 +729,7 @@ static void chain_finish(unsigned irq)
 
 static void chain_resume(void *arg)
 {
+    if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
     if (c->next < IRQ_CHAIN_MAX && !c->stats.quarantined) {
@@ -736,6 +762,7 @@ static void chain_resume(void *arg)
 
 static void chain_irq(struct trap_frame *tf)
 {
+    if (!chains) return;
     unsigned irq = tf->vector - 0x20;
     struct irq_chain *c = &chains[irq];
     if (c->stats.quarantined || c->stats.deferred)
@@ -766,6 +793,7 @@ static void chain_irq(struct trap_frame *tf)
 
 int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
 {
+    if (!chains) return -ENOMEM;
     /* These are the chipset-routable legacy PCI lines. No ELCR mutation. */
     if (irq >= 16 || irq == 0 || irq == 1 || irq == 2 || irq == 8 || irq == 13 ||
         !handler || !owner || !*owner || !(read_eflags() & 0x200) || !g_cpu_tsc || !g_tsc_per_ms)
@@ -814,6 +842,7 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
 
 int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owner)
 {
+    if (!chains) return -ENOMEM;
     if (irq >= 16 || !handler || !owner || !(read_eflags() & 0x200))
         return -EINVAL;
     struct irq_chain *c = &chains[irq];
@@ -846,6 +875,7 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
 
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)
 {
+    if (!chains) return false;
     if (irq >= 16 || !out)
         return false;
     uint32_t f = irq_save();
@@ -855,6 +885,7 @@ bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)
 }
 void irq_chain_spurious(unsigned irq)
 {
+    if (!chains) return;
     if (irq >= 16) return;
     uint32_t f = irq_save();
     chains[irq].stats.spurious++;

@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Real objects, copies, fd inheritance, presenter and framing on fake RAM.
  * The optional integration build additionally exercises the proposed uaddr
  * hook, kept outside the directive's allowed production files.

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Registry + production NV3 lifecycle with fake register/VFS/resource services.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "riva128_fixture.h"

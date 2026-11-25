@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production logger on a bounded byte-addressed VFS model. Real FAT reopen
  * and qualification checks remain in fs/test_storage.c. */
 #include <stdio.h>

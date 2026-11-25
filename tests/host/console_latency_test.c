@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production console with counted row claims and a RAM framebuffer.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -158,4 +159,5 @@ int main(void)
     flags=0x200;allow_irq_off=false;
     puts("PASS windowed console: 8/16/24/32-bit RAM rendering, no RAM unmap, IF-clear panic to bank zero without claim/yield/BIOS, guarded aperture and unavailable-bank refusal");
     puts("console latency: <=8 cells/one scanline per call, IF enabled, claim released before yield, scroll, busy/grant retry, pinned-page silence and panic PASS");
+    return 0;
 }

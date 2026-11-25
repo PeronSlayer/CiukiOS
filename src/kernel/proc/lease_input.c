@@ -118,6 +118,8 @@
 #include <ciuki/task.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/lease_input.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #include <ciuki/input.h>
 #include <ciuki/work.h>
 #include <ciuki/timing.h>
@@ -147,17 +149,25 @@ static struct {
     int32_t origin_x, origin_y;
     uint32_t scale;
     struct ptrack pos;
+    unsigned head, count, asked;
+    bool warped;                      /* fx-wormsmouse: a SetCursorPos since the arm */
+    int32_t warp_x, warp_y;           /* its client position */
+    uint32_t warp_sequence;           /* the route's record sequence at that warp */
+} lease;
+static struct lease_buffers {
     struct ciuki_input_event ring[LEASE_RING];
     uint64_t queued_at[LEASE_RING];   /* fx-scperf: stamp_now() of each record */
     /* fx-sclat: stamp_now() of the first message call of the program that
      * could have taken the record; set for the first `asked` records from
      * head (queueing order: always a prefix of the ring). */
     uint64_t asked_at[LEASE_RING];
-    unsigned head, count, asked;
-    bool warped;                      /* fx-wormsmouse: a SetCursorPos since the arm */
-    int32_t warp_x, warp_y;           /* its client position */
-    uint32_t warp_sequence;           /* the route's record sequence at that warp */
-} lease;
+} *lease_buffers;
+int lease_input_reserve(void)
+{
+    if (lease_buffers) return 0;
+    lease_buffers=kpages_alloc(sizeof(*lease_buffers));
+    return lease_buffers ? 0 : -ENOMEM;
+}
 /* fx-sclat: the holder's threads that make message calls, by Win32 thread
  * id: when each one's last call ended, and whether it waits for messages
  * now. Least recently used replaced; a thread seen for the first time
@@ -233,8 +243,8 @@ static void mark_asked(uint64_t before, uint64_t at)
 {
     while (lease.asked < lease.count) {
         unsigned i = (lease.head + lease.asked) % LEASE_RING;
-        if (lease.queued_at[i] >= before) break;
-        lease.asked_at[i] = at; lease.asked++;
+        if (lease_buffers->queued_at[i] >= before) break;
+        lease_buffers->asked_at[i] = at; lease.asked++;
     }
 }
 static bool poller_waiting(void)
@@ -287,12 +297,12 @@ static void wake_locked(void)
 static void make_room(void)
 {
     unsigned victim = 0;
-    while (victim < lease.count && lease.ring[(lease.head + victim) % LEASE_RING].type == CIUKI_INPUT_BUTTON) victim++;
+    while (victim < lease.count && lease_buffers->ring[(lease.head + victim) % LEASE_RING].type == CIUKI_INPUT_BUTTON) victim++;
     if (victim == lease.count) victim = 0;
     for (unsigned k = victim; k > 0; k--) {
-        lease.ring[(lease.head + k) % LEASE_RING] = lease.ring[(lease.head + k - 1) % LEASE_RING];
-        lease.queued_at[(lease.head + k) % LEASE_RING] = lease.queued_at[(lease.head + k - 1) % LEASE_RING];
-        lease.asked_at[(lease.head + k) % LEASE_RING] = lease.asked_at[(lease.head + k - 1) % LEASE_RING];
+        lease_buffers->ring[(lease.head + k) % LEASE_RING] = lease_buffers->ring[(lease.head + k - 1) % LEASE_RING];
+        lease_buffers->queued_at[(lease.head + k) % LEASE_RING] = lease_buffers->queued_at[(lease.head + k - 1) % LEASE_RING];
+        lease_buffers->asked_at[(lease.head + k) % LEASE_RING] = lease_buffers->asked_at[(lease.head + k - 1) % LEASE_RING];
     }
     if (victim < lease.asked) lease.asked--;   /* fx-sclat: the asked prefix loses the victim */
     lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.lost++;
@@ -303,11 +313,11 @@ static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uin
     if (lease.count == LEASE_RING) make_room();
     unsigned at = (lease.head + lease.count) % LEASE_RING;
     /* fx-scperf: generation names the route's target window (abi.h). */
-    lease.ring[at] = (struct ciuki_input_event){
+    lease_buffers->ring[at] = (struct ciuki_input_event){
         .sequence = ++lease.sequence, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = lease.window, .type = type,
         .monotonic_ns = tick * UINT64_C(1000000), .code = code, .value = value, .value2 = value2 };
     uint64_t now = stamp_now();
-    lease.queued_at[at] = now;
+    lease_buffers->queued_at[at] = now;
     lease.count++;
     /* fx-sclat: a thread of the holder waits for messages: this record (and
      * any older one not yet passed) is asked for from now; what follows is
@@ -398,6 +408,7 @@ void lease_input_disarm(const char *reason)
 }
 int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
 {
+    if (!lease_buffers) return -ENOMEM;
     if (!desktop || s->size != sizeof(*s)) return -EINVAL;
     uint32_t g = irq_save();
     const char *reason = kernel_reason; kernel_reason = 0;
@@ -594,9 +605,9 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
         bool position = false;   /* fx-wormsmouse: a position record after a warp */
         int32_t warp_x = 0, warp_y = 0;
         if (have) {
-            queued = lease.queued_at[lease.head];
-            if (lease.asked) { asked = lease.asked_at[lease.head]; lease.asked--; }   /* fx-sclat */
-            e = lease.ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++;
+            queued = lease_buffers->queued_at[lease.head];
+            if (lease.asked) { asked = lease_buffers->asked_at[lease.head]; lease.asked--; }   /* fx-sclat */
+            e = lease_buffers->ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++;
             if (e.type == CIUKI_INPUT_BUTTON && e.code >= 1 && e.code <= 3) {
                 uint32_t mask = 1u << (e.code - 1);
                 if (e.value) lease.read_buttons |= mask; else lease.read_buttons &= ~mask;
@@ -620,10 +631,10 @@ static int read_records(struct process *p, uint32_t events, uint32_t capacity, b
                 /* fx-sclat: the oldest record again, so asked stays a
                  * prefix: a call that passed the newer records during the
                  * copy passed this older one too (their stamp). */
-                if (!asked && lease.asked) asked = lease.asked_at[lease.head];
-                lease.head = (lease.head + LEASE_RING - 1) % LEASE_RING; lease.ring[lease.head] = e; lease.count++;
-                lease.queued_at[lease.head] = queued;
-                if (asked) { lease.asked_at[lease.head] = asked; lease.asked++; }
+                if (!asked && lease.asked) asked = lease_buffers->asked_at[lease.head];
+                lease.head = (lease.head + LEASE_RING - 1) % LEASE_RING; lease_buffers->ring[lease.head] = e; lease.count++;
+                lease_buffers->queued_at[lease.head] = queued;
+                if (asked) { lease_buffers->asked_at[lease.head] = asked; lease.asked++; }
             } else lease.lost++;
             irq_restore(f);
             break;
@@ -683,11 +694,11 @@ static void warp_locked(int32_t cx, int32_t cy)
      * asked records a prefix (push asks for the new one when a thread of
      * the holder waits for messages). */
     unsigned seg = lease.count, keep, merged = 0, hardware = 0, asked_gone = 0;
-    while (seg && lease.ring[(lease.head + seg - 1) % LEASE_RING].type == CIUKI_INPUT_MOTION) seg--;
+    while (seg && lease_buffers->ring[(lease.head + seg - 1) % LEASE_RING].type == CIUKI_INPUT_MOTION) seg--;
     keep = seg;
     for (unsigned k = seg; k < lease.count; k++) {
         unsigned i = (lease.head + k) % LEASE_RING;
-        const struct ciuki_input_event *e = &lease.ring[i];
+        const struct ciuki_input_event *e = &lease_buffers->ring[i];
         if (!e->code) {
             merged++;
             if (k < lease.asked) asked_gone++;
@@ -698,7 +709,7 @@ static void warp_locked(int32_t cx, int32_t cy)
         }
         if (keep != k) {
             unsigned j = (lease.head + keep) % LEASE_RING;
-            lease.ring[j] = *e; lease.queued_at[j] = lease.queued_at[i]; lease.asked_at[j] = lease.asked_at[i];
+            lease_buffers->ring[j] = *e; lease_buffers->queued_at[j] = lease_buffers->queued_at[i]; lease_buffers->asked_at[j] = lease_buffers->asked_at[i];
         }
         keep++;
     }

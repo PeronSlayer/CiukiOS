@@ -73,6 +73,7 @@ static int probe_optical(void)
     for (; slot<4; slot++) { d=ata_device_get(slot/2,slot%2); if (d && d->atapi) break; }
     if (slot==4) { rec_emit("optical","DATA","status=not_run reason=device_absent"); rec_emit("optical","END","status=NOT_RUN reason=device_absent"); return 0; }
     struct storage *s=storage_get(); unsigned drive=26;
+    if (!s) return -ENOMEM;
     for (unsigned i=3; i<26; i++) if (s->vfs.ro_volumes[i] && s->vfs.ro_volumes[i]->dev==&d->block) drive=i;
     rec_emit("optical","DATA","case=device slot=%u type=%u packet_bytes=%u block_size=%u generation=%u",slot,d->packet_type,d->packet_bytes,d->block.sector_size,d->block.media_generation);
     if (drive==26) {
@@ -250,6 +251,7 @@ static int probe_ntfs_ro(void)
 {
     rec_emit("ntfs-ro","BEGIN",0);
     struct storage *s=storage_get(); unsigned slot=0;
+    if (!s) return -ENOMEM;
     while (slot<STORAGE_NTFS && !s->ntfs[slot].present) slot++;
     if (slot==STORAGE_NTFS) {
         rec_emit("ntfs-ro","DATA","status=not_run reason=fixtures_absent");
@@ -388,6 +390,7 @@ static int probe_media_remove(void)
 {
     rec_emit("media-remove","BEGIN",0);
     struct storage *s=storage_get(); unsigned drive=26;
+    if (!s) return -ENOMEM;
     uint64_t deadline=deadline_after_ms(20000);
     while (deadline_after_ms(0)<deadline && drive==26) {
         vfs_lock(&s->vfs,0);

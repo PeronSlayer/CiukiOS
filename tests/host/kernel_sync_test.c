@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production F1 services with fake scheduler and PIC boundaries.
  * Build: scripts/test/host_kernel_tests.sh (ASan/UBSan).
  * SPDX-License-Identifier: GPL-2.0-only */

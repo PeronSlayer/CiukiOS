@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production ATA/partition views with scripted task-file, IRQ and clock.
  * The real sync/registry services execute against a fake scheduler/PIC.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -5,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/ata.h>
 #include <ciuki/blkpart.h>
 #include <ciuki/registry.h>
@@ -1507,6 +1509,11 @@ static void test_profile_optical_binding(void)
 }
 int main(int argc, char **argv)
 {
+    struct ata_buffers *bootmap_backing=ata_storage;
+    ata_storage=NULL;
+    CHECK(ata_init()==-ENOMEM && !ata_device_get(0,0) && !ata_command_count());
+    CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
+    ata_storage=bootmap_backing;
     if (argc == 2) {
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);

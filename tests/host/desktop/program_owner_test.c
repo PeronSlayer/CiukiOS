@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Actual owner provider over nested fixture FAT/VFS volumes. */
 #define CIUKI_CPU_H
 #include <stdint.h>
@@ -72,6 +73,12 @@ static int partitioned(void)
 }
 int main(int argc,char **argv)
 {
+    struct program_buffers *bootmap_backing=program_storage;
+    program_storage=NULL;
+    uint32_t bootmap_size=1;const char *bootmap_step,*bootmap_detail;
+    assert(dosvm_game_program_checked(1,false,&bootmap_size,&bootmap_step,&bootmap_detail)==-ENOMEM);
+    assert(!bootmap_size && !strcmp(bootmap_step,"memory"));
+    program_storage=bootmap_backing;
     if(argc==3 && !strcmp(argv[2],"partitioned")){assert(!fake_open(&disk,argv[1]));return partitioned();}
     assert(argc==2 && !fake_open(&disk,argv[1]));
     assert(!cache_init(&storage.cache,128*1024));

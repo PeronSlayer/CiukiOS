@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* H07 sec-sysvc2: Registry Checker in the production SYSTEM registry broker
  * (apps/registry/broker.c, checker.c) driven through the production client
  * (apps/sysrecovery/regcheck.c, built with RC_REMOTE_TEST so root "" is a

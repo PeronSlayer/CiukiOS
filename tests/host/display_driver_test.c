@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Integrated production registry/fbdev/swdib with a recording adapter.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_FIXTURE_REAL
