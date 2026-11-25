@@ -1140,6 +1140,7 @@ static void test_launch_pe_view(void)
 #define PAGED_RAW 1024u
 static uint8_t paged_head[PAGED_RAW];
 static uint32_t paged_view_bytes, paged_file_bytes;
+static const char *paged_disc_label = "PAGED"; /* fx-peimage round 2: another disc's PVD label */
 static uint8_t paged_byte(uint32_t o) { return o < PAGED_RAW ? paged_head[o] : (uint8_t)(o * 7u + (o >> 12) * 13u + 1u); }
 static void paged_put16(uint8_t *p, uint32_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
 static void paged_put32(uint8_t *p, uint32_t v) { paged_put16(p,v); paged_put16(p+2,v>>16); }
@@ -1178,7 +1179,7 @@ static int paged_disc_read(struct blkdev *b, uint64_t lba, uint32_t count, void 
         if (at == 16 || at == 17) {
             s[0] = at == 16 ? 1 : 255; memcpy(s + 1, "CD001", 5); s[6] = 1;
             if (at == 16) {
-                memset(s + 8, ' ', 64); memcpy(s + 40, "PAGED", 5);
+                memset(s + 8, ' ', 64); memcpy(s + 40, paged_disc_label, strlen(paged_disc_label));
                 paged_both32(s + 80, (uint32_t)b->capacity); paged_both16(s + 120, 1); paged_both16(s + 124, 1);
                 paged_both16(s + 128, 2048); paged_record(s + 156, 18, 2048, 2, "\0", 1); s[881] = 1;
             }
@@ -1230,7 +1231,7 @@ static void test_paged_image(void)
     file_image_backing_unhold(k);
     CHECK(!file_image_backing_attached(k) && file_image_backing_read(k, PAGED_RAW, got, 4) == -ENXIO);
     CHECK(file_image_backing_hold(k) == -ENXIO);
-    CHECK(pages_used == pages && heap_blocks == heap + 1); /* only the backing object our reference keeps */
+    CHECK(pages_used == pages && heap_blocks == heap + 2); /* only the backing our reference keeps and its path */
     struct ciuki_file again; struct file_image_key key2;
     CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &again, &key2) && file_image_key_equal(&key, &key2));
     CHECK(!file_image_backing_adopt(k, &again) && file_image_backing_attached(k));
@@ -1246,6 +1247,53 @@ static void test_paged_image(void)
     CHECK(file_image_backing_read(k, 30u * 1024 * 1024, got, 4) == -ENXIO && f.read(f.cookie, 10u * 1024 * 1024, got, 4) == -ENXIO);
     CHECK(!f.read(f.cookie, 0, got, 4) && got[0] == 'M'); /* the validated headers stay readable */
     f.close(f.cookie);
+    {   /* fx-peimage round 2: Retry of the "insert the disk" prompt
+         * (file_image_backing_medium): an empty drive is ENXIO ({No Disk}),
+         * another disc EXDEV ({Wrong Volume}); the same disc again (same
+         * Windows 9x ISO serial, PVD identity, extent and size) attaches the
+         * held backing to the reinserted disc's file and reads go on. */
+        static struct fs_ro_volume other, back;
+        if (vfs_drive_present(&vfs, 4)) CHECK(!vfs_detach(&vfs, 4)); /* the changed medium above */
+        b.media_generation++;
+        CHECK(!fs_ro_mount(&ro, &iso9660_ops, &cache, &b, 0, b.capacity)); CHECK(!vfs_attach_ro(&vfs, 4, &ro));
+        CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &f, &key));
+        k = file_image_backing_of(&f);
+        const uint32_t serial = ro.volume_serial;
+        CHECK(k && k->path && strlen(k->path) == 16 && !memcmp(k->path, "/mnt/e/", 7) && k->serial_valid && k->serial == serial &&
+              !strcmp(k->label, "PAGED"));
+        file_image_backing_get(k); CHECK(!file_image_backing_hold(k)); /* a mapped view's hold */
+        f.close(f.cookie);
+        struct file_image_medium m;
+        CHECK(!file_image_backing_medium(k, client->cwd, subject, &m)); /* still there */
+        CHECK(!vfs_detach(&vfs, 4)); /* removed */
+        CHECK(file_image_backing_read(k, 30u * 1024 * 1024, got, 4) == -ENXIO);
+        CHECK(file_image_backing_medium(k, client->cwd, subject, &m) == -ENXIO && m.drive == 4 && m.serial == serial &&
+              m.serial_valid && !strcmp(m.label, "PAGED"));
+        paged_disc_label = "OTHER"; b.media_generation++;
+        CHECK(!fs_ro_mount(&other, &iso9660_ops, &cache, &b, 0, b.capacity)); CHECK(!vfs_attach_ro(&vfs, 4, &other));
+        CHECK(other.volume_serial != serial);
+        CHECK(file_image_backing_medium(k, client->cwd, subject, &m) == -EXDEV);
+        CHECK(file_image_backing_read(k, 30u * 1024 * 1024, got, 4) == -ENXIO);
+        CHECK(!vfs_detach(&vfs, 4));
+        paged_disc_label = "PAGED"; b.media_generation++;
+        CHECK(!fs_ro_mount(&back, &iso9660_ops, &cache, &b, 0, b.capacity)); CHECK(!vfs_attach_ro(&vfs, 4, &back));
+        CHECK(back.volume_serial == serial);
+        /* The mount's first resolution caches its node (see above). */
+        CHECK(!file_image_open_keyed_as(client->cwd, subject, "/mnt/e/SETUP.EXE", &f, &key)); f.close(f.cookie);
+        heap = heap_blocks; pages = pages_used;
+        CHECK(!file_image_backing_medium(k, client->cwd, subject, &m) && file_image_backing_attached(k));
+        /* The dead attachment and its removed disc's node went, the fresh
+         * open's file is closed: one block fewer (the node's), same pages. */
+        CHECK(heap_blocks == heap - 1 && pages_used == pages);
+        heap = heap_blocks;
+        paged_probe(k, 0, 30u * 1024 * 1024 + 3); paged_probe(k, 0, view - 64);
+        CHECK(!file_image_backing_medium(k, client->cwd, subject, &m)); /* live: nothing to do */
+        file_image_backing_unhold(k); file_image_backing_put(k);
+        CHECK(heap_blocks == heap - 3 && pages_used <= pages); /* the backing, its path, its attachment (and run) */
+        CHECK(!vfs_detach(&vfs, 4)); /* no node held */
+        printf("PASS fx-peimage round 2 ISO 9660 reinsertion: empty drive ENXIO, another disc EXDEV, the same disc "
+               "(serial %04X-%04X, the backing's absolute path) reattached and read\n", serial >> 16, serial & 0xffffu);
+    }
     if (vfs_drive_present(&vfs, 4)) CHECK(!vfs_detach(&vfs, 4));
     puts("PASS fx-peimage ISO 9660: 64 MiB+ signed SFX paged by the keyed open only (snapshot open refused), view bytes "
          "read on demand, overlay/certificate outside, detach at the last hold, adopt, medium loss ENXIO, nothing leaked");

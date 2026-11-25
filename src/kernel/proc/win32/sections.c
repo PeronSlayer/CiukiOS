@@ -40,6 +40,8 @@ static void paged_unregister(struct section_data *s);
 #pragma weak file_image_backing_attached
 #pragma weak file_image_backing_bytes
 #pragma weak ua_w32_shared_frame
+#pragma weak file_image_backing_medium
+#pragma weak w32_hard_error
 static struct w32_view *view_at(struct uaddr *u, uint32_t va)
 {
     struct process *p = w32_process_for_memory(u);
@@ -1213,6 +1215,58 @@ bool w32_view_paged(struct uaddr *u, uint32_t va)
     struct w32_view *v = view_at(u, va);
     const struct section_data *s = v && v->section ? v->section->u.section : 0;
     return s && s->paged;
+}
+/* fx-peimage round 2: the medium of the paged image mapped at va is gone
+ * (w32_fault). Windows 9x asks for the disk and goes on once it is back
+ * (volume tracking: the disk with the same serial number; Microsoft KB
+ * Q129973, KB 150582); Windows NT raises {No Disk} or {Wrong Volume} and its
+ * file system resubmits the read after Retry. So: while the disk is not
+ * back, the "insert the disk" prompt (w32_hard_error); Retry looks for the
+ * same file on the same disk (file_image_backing_medium) and, attached
+ * again, the access is retried; Cancel (or no prompt possible) leaves -ENXIO
+ * for STATUS_IN_PAGE_ERROR. Prompts are serialized system-wide; a thread
+ * that faults meanwhile waits for the open prompt and looks again. */
+static bool w32_media_prompting;
+static struct kwait media_prompt_done;
+static bool media_prompt_free(void *arg)
+{
+    const struct process *p = arg;
+    return !w32_media_prompting || p->state != PROC_LIVE;
+}
+int w32_paged_media_prompt(struct proc_thread *t, uint32_t va)
+{
+    struct process *p = t->process;
+    struct w32_view *v = view_at(p->memory, va);
+    const struct section_data *s = v && v->section ? v->section->u.section : 0;
+    struct w32_object *o = s && s->paged ? v->section : 0;
+    if (!o || !file_image_backing_medium || !w32_hard_error)
+        return -ENXIO;
+    w32_retain(o);
+    struct file_image_backing *b = s->backing;
+    int err = -ENXIO;
+    while (p->state == PROC_LIVE) {
+        if (w32_media_prompting) {
+            kwait_wait_until(&media_prompt_done, media_prompt_free, p, w32_now() + 1000);
+            continue;
+        }
+        struct file_image_medium m;
+        int state = file_image_backing_medium(b, p->cwd, p->subject, &m);
+        if (!state) {
+            err = 0;
+            break;
+        }
+        if (state != -ENXIO && state != -EXDEV)
+            break;
+        w32_media_prompting = true;
+        uint32_t answer = w32_hard_error(t, state == -EXDEV ? W32_HARD_ERROR_WRONG_VOLUME : W32_HARD_ERROR_NO_DISK,
+                                         m.drive, m.serial, m.serial_valid, m.label);
+        w32_media_prompting = false;
+        kwait_wake_all(&media_prompt_done);
+        if (answer != W32_HARD_ERROR_RETRY)
+            break;
+    }
+    w32_release(o);
+    return err;
 }
 uint32_t w32_image_paged_trim(uint32_t want)
 {

@@ -3765,7 +3765,8 @@ Installers and games of the period exceed 32 MiB.
    namespace lock is released, and the key is compared again under it, so
    no write can fall between the bytes validated and hashed and the bytes
    paged later. Read-only-provider volumes cannot be written.
-4. **Identity.** The entry's digest is the SHA-256 of the whole loader view,
+4. **Identity.** (Superseded by round 2, point R1 below: a paged view is
+   never hashed.) The entry's digest is the SHA-256 of the whole loader view,
    streamed through the backing once at the miss (no copy), so the
    W32_COMPAT action 1 fingerprint and SHIMS.INI `sha256` keys mean what they
    mean for snapshots. For the EXE path the digest is computed before the
@@ -3813,6 +3814,8 @@ Installers and games of the period exceed 32 MiB.
    readable; there is no reinsert prompt and a reinserted medium is a new
    attachment (the image keeps failing until it is started again). An
    unhandled in-page error ends the process through the ordinary crash path.
+   (Superseded by round 2, points R4-R5 below: a removed or changed medium
+   first gets the "insert the disk" prompt; Cancel gives this error.)
 10. **Not copied.** `W32_LDR_OPEN` of a retained paged image path is refused
     with `STATUS_INVALID_IMAGE_FORMAT` (it would copy the file into the
     process); ntdll binds it through `W32_LDR_HEADERS`. A paged file the
@@ -3832,3 +3835,201 @@ Installers and games of the period exceed 32 MiB.
   serialization (as small DLLs are); the EXE path hashes before it.
 
 Host evidence: `docs/validation/fx-peimage.md`.
+
+## fx-peimage round 2 — the compatibility identity and a removed medium as Windows does them (2026-11-25)
+
+Directive `docs/directives/fx-peimage.md`, section "Round 2" (lead,
+2026-11-25 14:53): follow Windows 98/NT on the open points of round 1.
+Points R1-R6 supersede round 1's contract points 4 and 9 where they differ.
+
+### Research (round 2)
+
+- Windows' application compatibility matching identifies a program by
+  attributes of the file, not a hash of all of it: "Matching information
+  for a given application may include the file name, its size, a checksum
+  of the files contents, the file version, and similar kinds of data"
+  ([Windows XP application compatibility technologies](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-xp/bb457032(v=technet.10))).
+  [SdbGetFileAttributes](https://learn.microsoft.com/en-us/windows/win32/devnotes/sdbgetfileattributes)
+  ("Retrieves the attribute data for the specified file") returns
+  [ATTRINFO](https://learn.microsoft.com/en-us/windows/win32/devnotes/attrinfo)
+  records; Microsoft Learn does not list the attribute set. The open
+  implementation is ReactOS
+  [apphelp sdbfileattr.c](https://github.com/reactos/reactos/blob/795f69c63fa83b751aed7d7aa3cb845b49759f1c/dll/appcompat/apphelp/sdbfileattr.c)
+  (28 attributes): `TAG_SIZE` = the file size, `TAG_PE_CHECKSUM` =
+  `OptionalHeader.CheckSum`, `TAG_LINK_DATE` = `FileHeader.TimeDateStamp`,
+  `TAG_BIN_FILE_VERSION`/`TAG_BIN_PRODUCT_VERSION` from `VS_FIXEDFILEINFO`,
+  and the strings `PRODUCT_VERSION`, `FILE_DESCRIPTION`, `COMPANY_NAME`,
+  `PRODUCT_NAME`, `FILE_VERSION`, `ORIGINAL_FILENAME`, `INTERNAL_NAME`,
+  `LEGAL_COPYRIGHT`, read through `GetFileVersionInfoW` and
+  `VerQueryValueW("\\VarFileInfo\\Translation")`, then
+  `"\\StringFileInfo\\%04x%04x\\%s"`. It maps the file as a section, so only
+  the pages it reads are read (`TAG_CHECKSUM` sums 4 KiB from offset 0x200).
+- Wine 10.0 has no matching (`dlls/apphelp/apphelp.spec`: `@ stub
+  SdbGetFileAttributes`, `@ stub SdbGetMatchingExe`). Its
+  [kernelbase version.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/version.c)
+  `GetFileVersionInfo` maps the image (`LoadLibraryExW(...,
+  LOAD_LIBRARY_AS_IMAGE_RESOURCE)`) or, failing that, reads the DOS and NT
+  headers, the section table, the resource section and then only the
+  version data (`find_version_resource`): never the whole file.
+- Field definitions: [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+  (`TimeDateStamp`: "when the file was created"; `CheckSum`: "The image file
+  checksum"), [VS_FIXEDFILEINFO](https://learn.microsoft.com/en-us/windows/win32/api/verrsrc/ns-verrsrc-vs_fixedfileinfo),
+  [VS_VERSIONINFO](https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo),
+  [String](https://learn.microsoft.com/en-us/windows/win32/menurc/string-str)
+  (CompanyName, FileDescription, FileVersion, InternalName,
+  OriginalFilename, ProductName, ProductVersion) and
+  [VerQueryValue](https://learn.microsoft.com/en-us/windows/win32/api/winver/nf-winver-verqueryvaluew).
+- Windows 98 Resource Kit (`build/rskt`, searched for critical error, hard
+  error, insert, retry, removable media, volume tracking): no section
+  describes the prompt for a medium removed under a running program. Related:
+  ch. 10 "Disks and File Systems" (`wrkc10_5.htm`): "Windows 98 recalculates
+  the disk geometry every time a media change is detected"; ch. 28 "Memory
+  Paging" (`wrkc28_4.htm`) and ch. 26 "Optimizing Paging" (`wrkc26_4.htm`):
+  executables are demand-paged from their files.
+- Windows 9x volume tracking, Microsoft KB: Q129973 (Windows 95) "Error
+  reading disk in drive <x>: Please insert disk with serial number <n> in
+  drive <x> Press ENTER for OK or ESC to cancel"
+  ([archive](https://jeffpar.github.io/kbarchive/kb/129/Q129973/)); 150582
+  (Windows 95/98/Me): the Volume Tracking Driver "displays a text-mode blue
+  screen prompting users to either insert the original disk or cancel"
+  ([archive](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/150/582.HTM));
+  Windows 95 Resource Kit: "the Windows 95 volume tracker ensures that the
+  correct media is in the device and reports improper media removal or
+  insertion" ([mirror](https://techshelps.github.io/MSDN/DNWIN95/HTML/S652E.HTM));
+  137869 (Windows 95/98): "SYSTEM ERROR" with Retry/Cancel, "clicking Cancel
+  repeatedly will eventually return control to the program"
+  ([archive](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/137/869.HTM));
+  Q69027 (Windows 3.x, the INT 24h model): "Cannot read from drive A:
+  (Cancel) (Retry)" ([archive](https://jeffpar.github.io/kbarchive/kb/069/Q69027/)).
+- Windows NT: [MS-ERREF NTSTATUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+  `0xC0000013 STATUS_NO_MEDIA_IN_DEVICE` "{No Disk} There is no disk in the
+  drive. Insert a disk into drive %hs.", `0xC0000012 STATUS_WRONG_VOLUME`
+  "{Wrong Volume} The wrong volume is in the drive. Insert volume %hs into
+  drive %hs.", `0xC0000006 STATUS_IN_PAGE_ERROR`;
+  [IoIsErrorUserInduced](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ioiserroruserinduced)
+  (no media, wrong volume, verify required, device not ready and others are
+  caused by the user);
+  [IoRaiseHardError](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-ioraiseharderror)
+  (a dialog box "warns the user that a device I/O error has occurred";
+  with hard errors disabled the request completes at once); Microsoft's
+  [fastfat fatdata.c](https://github.com/microsoft/Windows-driver-samples/blob/96eb96dfb613e4c745db6bd1f53a92fe7e2290fc/filesys/fastfat/fatdata.c)
+  pop-up: "The Irp will be completed by Io or resubmitted" (Retry resubmits
+  the read); [hard error popup mode](https://learn.microsoft.com/en-us/troubleshoot/windows/win32/hard-error-popup-mode)
+  mode 0 "serializes the errors and waits for a response".
+- [SetErrorMode](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-seterrormode):
+  `SEM_FAILCRITICALERRORS` "The system does not display the
+  critical-error-handler message box. Instead, the system sends the error to
+  the calling process"; "A child process inherits the error mode of its
+  parent process" (CreateProcess `CREATE_DEFAULT_ERROR_MODE` opts out).
+- Wine's hard-error handling: none. Wine 10.0 `NtRaiseHardError`
+  (`dlls/ntdll/unix/system.c`) is a `FIXME` stub returning
+  `STATUS_NOT_IMPLEMENTED`; `SetErrorMode` (`dlls/kernelbase/process.c`)
+  only stores the mode with `NtSetInformationProcess(...,
+  ProcessDefaultHardErrorMode, ...)`; krnl386 has no INT 24h handler.
+  ReactOS `IopRaiseHardError` is unimplemented (its user-mode side maps
+  `OptionRetryCancel` to `MB_RETRYCANCEL` and `IDRETRY` to `ResponseRetry`).
+
+### Contract (round 2)
+
+R1. **No whole-file read at the first start.** A paged view is never
+   hashed: its section gets a unique identity (SHA-256 of the version key and
+   a serial, compared only by its own views' `w32_image_view_present`), so a
+   cold start reads only the pages the loader and the program touch.
+   W32_COMPAT action 1 returns an empty SHA-256 for a paged image (its
+   timestamp, SizeOfImage and file size as before); snapshots keep their
+   SHA-256 (the cache digest they are read for anyway).
+
+R2. **Compatibility attributes.** W32_COMPAT action 3
+   (`W32_COMPAT_ATTRIBUTES`, `struct ciuki_w32_compat_attributes`,
+   `ciuki/w32_diagnostics.h`) returns, for action 1's source (the retained
+   spawn entry, the spawn snapshot or a `source` buffer): the file size
+   (action 1's: the loader view), `TimeDateStamp` (LINK_DATE),
+   `SizeOfImage`, `CheckSum` (PE_CHECKSUM) and the first 2,048 bytes of the
+   RT_VERSION data (`VS_VERSIONINFO`; name ID 1, else the first name;
+   language neutral, else 0x409, else the first), with the flags
+   `W32_COMPAT_HAS_VERSION` and `W32_COMPAT_VERSION_TRUNCATED`. It reads the
+   headers, the resource directory and the version data only (an image's
+   RVAs directly, a snapshot's through its section table). Malformed
+   resource data leaves the version out; a read error fails the call with
+   `STATUS_IN_PAGE_ERROR`, and ntdll then fails the start as action 1 would.
+
+R3. **ntdll identity and keys.** `struct w32_shim_identity` carries the
+   CheckSum, the binary file and product versions and the strings
+   CompanyName, FileDescription, FileVersion, InternalName,
+   OriginalFilename, ProductName, ProductVersion (ASCII, other characters
+   '?', trailing blanks removed, at most 63 bytes) from the StringTable of
+   the first `VarFileInfo\Translation` entry, else the first table, as
+   apphelp queries them. SHIMS.INI and the AppCompat override accept the
+   keys `CheckSum`, `bin-file-version`, `bin-product-version` (a.b.c.d,
+   decimal, each 0-65535) and the seven string names (values compared
+   case-insensitively); every key present must match. Rank: `sha256` 4; two
+   or more header attributes (TimeDateStamp, SizeOfImage, CheckSum, binary
+   versions, strings) 3; one 2; `file-size` alone 1 (the existing database
+   ranks unchanged). A `sha256` entry never matches a paged image (it has no
+   SHA-256) and never counts as a conflict for it.
+
+R4. **"Insert the disk".** When a page of a paged image view cannot be read
+   because its medium is gone (a user-mode fault, `-ENXIO`), the faulting
+   thread asks for the disk, as Windows 9x volume tracking and NT's
+   {No Disk}/{Wrong Volume} hard errors do. The kernel queues a
+   `W32_REPORT_HARD_ERROR` record (status `0xC0000013` for an empty drive,
+   `0xC0000012` for another disk; drive, volume serial, label, program) to
+   the desktop through the crash mailbox and waits. The desktop shows
+   "<program> - No Disk" or "<program> - Wrong Volume": "There is no disk in
+   drive D:. Insert the disk labeled LABEL (serial number XXXX-XXXX) into
+   drive D:, then click Retry." with **Retry** and **Cancel** (closing it,
+   Esc included, is Cancel), and answers `W32_REPORT_ANSWER` (the desktop
+   only, the same user). Retry looks for the same file on the same disk
+   (R5): found, the access is retried and the page read; not yet, the prompt
+   comes again (with the wrong-volume text for another disk). Cancel, the
+   process ending, the desktop going away, no desktop, or
+   `SEM_FAILCRITICALERRORS` in the process's error mode give
+   `STATUS_IN_PAGE_ERROR` as in round 1. Prompts are serialized system-wide
+   (NT hard-error mode 0); a thread faulting meanwhile waits for the open
+   prompt and then looks again. Read errors (`-EIO`) and kernel reads of a
+   paged view (system calls, HEADERS, action 3) do not prompt. Records:
+   `[win32] hard-error pid= tid= status= drive= serial= id=` and
+   `... response=retry|cancel`, `[proc] image paged reattached drive=
+   serial= bytes=`, desktop `[desktop] hard-error id= response= error=`.
+
+R5. **Same disk, same file.** The backing records at the open the file's
+   absolute path, its version key and its volume's identity (FAT: the BPB
+   serial and label; ISO 9660: the Windows 9x volume-descriptor checksum
+   serial, the PVD identity and the label). Retry opens that path again,
+   resolved and authorized as the faulting process (the image open's share
+   rule included), and accepts it only with the same drive, serial, (ISO)
+   PVD identity, file identity (FAT: first cluster, directory slot, size,
+   write date and time; ISO: directory-record identity and size) and view
+   size. Then the dead attachment (node, run) is released and the
+   reinserted file's attachment serves the existing sections (resident
+   pages stay; the in-use rules apply to the file again). An empty drive is
+   `-ENXIO` (No Disk), any other disk or file there `-EXDEV` (Wrong
+   Volume). The image cache entry keyed to the old attachment is stale for
+   new starts.
+
+R6. **Error mode in the kernel.** `SetErrorMode`/`GetErrorMode` use
+   `W32_SYSTEM` action `W32_S_ERROR_MODE` (`ciuki/w32_core.h`; bits
+   `SEM_FAILCRITICALERRORS` 1, `SEM_NOGPFAULTERRORBOX` 2,
+   `SEM_NOALIGNMENTFAULTEXCEPT` 4, `SEM_NOOPENFILEERRORBOX` 0x8000; other
+   bits error 87, kernel32 masks them); a child inherits the mode unless
+   created with `CREATE_DEFAULT_ERROR_MODE`.
+
+### Departures and limits (round 2)
+
+- Windows 9x shows volume tracking's prompt as a text-mode blue screen
+  (OK/Cancel); CiukiOS shows a desktop message box with NT's wording, the 9x
+  serial number and Retry/Cancel (the directive's "hard-error message box
+  with Retry/Cancel").
+- SIZE is action 1's file size, the loader view (a certificate or overlay
+  after it is not counted); apphelp's SIZE is the whole file. apphelp's
+  `TAG_CHECKSUM` (a rotated sum of 4 KiB at 0x200), `LEGAL_COPYRIGHT`,
+  `VERDATEHI/LO`, `VERFILEOS/TYPE`, `VER_LANGUAGE` and the `UPTO_*` forms
+  are not keys.
+- Version values compare exactly (no wildcards, no partial versions).
+- Only user-mode faults prompt; a system call copying from a paged view whose
+  medium is gone fails with an access violation as before.
+- The host harness covers ISO 9660 reinsertion on the production backing;
+  FAT reinsertion uses the same code with the FAT key and the BPB serial (no
+  removable FAT fixture in the host harness).
+
+Host evidence: `docs/validation/fx-peimage.md`, section "Round 2".
