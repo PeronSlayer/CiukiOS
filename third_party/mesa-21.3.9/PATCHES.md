@@ -32,6 +32,7 @@ answers.
 | Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110-radeon` (`radeon`, `include/drm`, root) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
 | ASan lifted for `st_translate_program` only (`compat/asan-ignorelist.txt`, host sanitizer tier) | `sdk/gallium/build.py` `UNIT_SANITIZE` (fx-r300) | `src/mesa/state_tracker/st_glsl_to_tgsi.cpp:6704` copies 96 bytes from the fragment caller's 64-byte `inputMapping` (`st_program.c:1058`); reached only by TGSI drivers (r300). Upstream defect, bytes 64-95 unused for fragment programs. |
 | UBSan `nonnull-attribute` off for `libr300` (host sanitizer tier) | `sdk/gallium/build.py` `LIBRARY_SANITIZE` (fx-r300) | `src/gallium/drivers/r300/compiler/radeon_code.c:71` and similar list growth copy zero bytes from a NULL list. |
+| `-include sdk/gallium/drm_platform.h` for `libradeonwinsys` (every profile) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDE` (fx-r300, round 3) | `src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473` maps a buffer object with `os_mmap` (= `mmap`, `src/gallium/auxiliary/os/os_mman.h:61-62`) on its DRM descriptor and unmaps it at 373 and 605; fx-gpuplat's `drm_platform.h` binds `mmap`/`munmap` to the module's libdrm personality (`cg_drm_mmap`/`cg_drm_munmap`, a `CG_DRM_IOCTL_MAP`/`UNMAP` request for a DRM descriptor, the C library's call otherwise). `libr300` and libdrm's `radeon_surface.c` map nothing. |
 
 ## fx-r300 lane (2026-11-25)
 
@@ -49,3 +50,8 @@ the over-read above, and a 24-byte leak per pre-R500 context
 (`r300_render_stencilref.c:130` allocates `r300->stencilref_fallback`, which
 `r300_destroy_context` never frees; suppressed by name in
 `tests/host/test_gallium_r300.py`).
+
+Round 3 (2026-11-25): the lane's thin libdrm personality (`sdk/gallium/drm_thin.[ch]`) is
+removed; `sdk/gallium/r300.c` opens its device through fx-gpuplat's `libdrm.c`/`cg_drm.h`, and
+the radeon winsys maps buffer objects through it (the forced include above). No vendored byte
+differs from the archive.

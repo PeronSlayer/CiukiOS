@@ -299,7 +299,7 @@ that a build or test reads are in the shared tree with the same SHA-256 (checked
 removed. Glue: `sdk/gallium/r300.c` (`cg_r300_family`, CG_FAMILY_R300 = 11; screen from the unchanged
 `radeon_drm_winsys_create(fd, config, r300_screen_create)`), `sdk/gallium/drm_thin.[ch]` (thin libdrm
 personality until fx-gpuplat's, gpu-platform-complete.md 7.4). Details, Mesa defects found and decisions:
-`build/codex/r300-gallium-notes.md`, gpu-platform-complete.md section 11.
+`build/codex/r300-gallium-notes.md`, gpu-platform-complete.md section 12 (section 11 until the round-3 merge with gpuplat round 2).
 
 ### 10.3 Kernel units and the thin service adapters
 
@@ -410,3 +410,150 @@ ioctl with `-ENODEV` except `GEM_CLOSE`, and refuses new clients.
   that its first 256 KiB is otherwise unused.
 - Gallium half: D-G1–D-G5 of `build/codex/r300-gallium-notes.md` (frontend depth-format amendment, two Mesa
   defects, ACCEL_WORKING2 refusal, libdrm pin; D-G4 is answered by 10.4).
+
+## 11. Round 3 (2026-11-25)
+
+Directive amendment "Round 3" of [fx-r300](../directives/fx-r300.md) (lead, 03:29): merge the integration
+(`wt/beta-img53L`: fx-gpuplat round 2's shared Linux 6.1.100 DRM layer `src/kernel/drivers/video/linuxdrm`),
+move the radeon services onto it where it provides them, then the CS ioctl with the upstream checker, CP
+ring and IB submission with the R300 microcode, and the r300 Gallium family through `sdk/gallium`'s seam with
+the radeon winsys, to a first rendered triangle in the host model. Sections 1–10 stay the earlier record;
+where 11 differs it supersedes them (10.3's `fence.c`/`gem.c`/`device.c` rows and 10.2's `drm_thin.[ch]`).
+
+### 11.1 The module on the shared layer
+
+The 26 upstream radeon units (and `radeon_drv.c` through `device.c`) now compile against the layer's
+headers: `<ciuki_linuxdrm.h>` and the upstream DRM/dma-fence headers vendored in
+`third_party/linux-drm-6.1.100/include`, with the layer's flags (`-std=gnu11 -D__KERNEL__
+-fno-strict-overflow -fno-delete-null-pointer-checks`, build.py `base_flags`). Taken from the layer's
+compiled upstream units (87 names, the kernel tier lists them in `build/host/radeon-kms-sanitize/
+shared-services.txt`): the DRM core (`drm_dev_alloc`, `drm_dev_register`, `drm_open`/`drm_release`,
+`drm_ioctl` with its core table and `drm_ioctl_permit`), GEM (`drm_gem_*`, per-file idr handles),
+`drm_vma_manager` (fake offsets, `drm_vma_node_is_allowed`), `dma-fence`, `dma-resv`, and the layer's
+services (allocation, locks, waits, `schedule_timeout`, timers, work items, RCU, user copies). Removed:
+round 2's thin adapters `radeon_kms/gem.c` and `radeon_kms/fence.c`, the `drm_ioctl` copy in `device.c`,
+the family-local `ciuki_radeon_kms_linux.h`/`ciuki_radeon_kms_drm.h` and 47 forwarding headers that
+shadowed shared ones.
+
+What the layer does not provide yet stays family glue, in one overlay header
+(`radeon_kms/include/ciuki_radeon_kms_ldrm.h`, plus `_kms.h` for the KMS declarations the vendored DRM headers
+lack and `_ttm.h` for the thin TTM declarations), implemented in `port.c`, `ttm.c`, `excluded.c`:
+
+| Service | Family glue now | Replaced by |
+| --- | --- | --- |
+| PCI function, config space, ROM, MSI refusal | `port.c` (owner's identity, no discovery) | — (the owner's) |
+| register BAR access (`ioremap` + `readl/writel` through the owner's validity-checked accessors, section 3.2) | `port.c`, macros in the overlay | — (owner policy) |
+| contiguous coherent DMA (`dma_alloc_coherent`, `alloc_page`) | `port.c` | layer DMA service (gpuplat 4.6, round 3) |
+| `request_firmware` | `port.c` (FIRMWARE folder) | layer firmware loader (4.9, round 3) |
+| `request_irq`, polled delivery (D5) | `port.c`; a claimed line runs the handler as one layer operation (`linuxdrm_call`); unclaimed: at every layer wait step and the owner's poll | layer IRQ service (4.7, round 3; D10) |
+| TTM | thin `ttm.c` (round 2 semantics, now over the shared `drm_gem_object`/`dma_resv`/`drm_vma_manager`) | layer TTM (4.4, round 3) |
+| KMS/vblank/modeset helpers reached by admitted paths | neutral answers in `excluded.c` (`drm_vblank_init` 0 without a vblank record, `drm_mode_object_find` NULL, `drm_modeset_lock_all` no-op, `drm_need_swiotlb` false, VGA/switcheroo clients, KMS poll) | layer KMS/vblank units if D3/D4 ever admit them |
+
+The kernel link is gpuplat's `combine_module`: the radeon object's references to the 459 names of the
+layer's object are renamed into the `linuxdrm__` namespace, 532 excluded/not-admitted symbols are bound to
+the two traps with `--defsym`, and module + layer link with nothing undefined but the kernel's libc
+(`test_radeon_kms.py` kernel tier). Not yet in `scripts/build_kernel.py`: the layer's own kernel link is
+added "by the first family lane whose module consumes it" (gpuplat build.py); that is this lane, but the
+canonical build is the lead's, so the link lines are listed as a remaining step (11.7).
+
+### 11.2 Registration, clients and dispatch
+
+`radeon_kms_load` binds the module (`linuxdrm_bind`) with `struct linuxdrm_module radeon` (family 11 =
+CG_FAMILY_R300, services GEM|FENCE, firmware `radeon/R300_cp.bin`, `radeon/R420_cp.bin`). Its probe does
+what `radeon_pci_probe` does (radeon_drv.c 286–345): the owner's function as `struct pci_dev`
+(`device_initialize`d), `drm_dev_alloc(&driver, &pdev->dev)`, `pci_enable_device`, `drm_dev_register(ddev,
+family|flags)`; its remove is `drm_put_dev`. The driver record is a copy of `kms_driver` with:
+
+- `.load`/`.unload`: `radeon_driver_load_kms`/`_unload_kms` without `radeon_modeset_init`, ACPI and PX
+  (decision D4), saving/restoring the BIOS scratch registers (10.5) and initialising the mode-config object
+  lists empty as `drm_mode_config_init` leaves them (radeon_gpu_reset's `r100_hpd_fini` walks them);
+- `.open` wrapped to learn the client's `drm_file`; `.lastclose` dropped (`drm_fb_helper_lastclose`: no fbdev);
+- `.fops` a copy of `radeon_driver_kms_fops` whose `unlocked_ioctl` wraps `radeon_drm_ioctl` with the
+  `GEM_USERPTR` refusal, the decision-D7 reset policy, and the D3 revoke on `GEM_CLOSE` (gpuplat 4.3: a
+  client's CPU mappings of an object end with its handle; upstream `drm_gem_handle_delete` would keep an
+  mmap alive); `.mmap` NULL (no Linux vma, D3).
+
+Clients open the **render minor** (`linuxdrm_open(…, render = 1)`): every ioctl the Mesa winsys uses is
+`DRM_RENDER_ALLOW`; on the primary minor only the first client becomes master and authenticated
+(`drm_master_open`), so a second GL client would get `-EACCES` for every `DRM_AUTH` ioctl. Consequences seen
+through the real `drm_ioctl_permit`: a DRI1 number without `DRM_RENDER_ALLOW` (`RADEON_CP_IDLE`) answers
+`-EACCES` before `drm_invalid_op`. `radeon_kms_ioctl` copies the argument once and hands it to
+`linuxdrm_ioctl` with the caller's memory as a `linuxdrm_user` (32-bit addresses, as the CiukiOS transport);
+the reply bytes are `linuxdrm_ioctl_out`'s. An argument above 4096 bytes (`CIUKI_DRM_IOCTL_ARGUMENT_MAX`) is
+refused with `-EINVAL`.
+
+### 11.3 Findings of the move (upstream behaviour that round 2's headers hid)
+
+- **A lockup does not wake a `GEM_WAIT_IDLE` waiter.** `radeon_fence_check_lockup` (radeon_fence.c 267–307)
+  sets `needs_reset` and wakes `fence_queue`; `dma_resv_wait_timeout` → `radeon_fence_default_wait`
+  (1058–1098) sleeps on the fence callback, so the wait runs its whole 30 s (`30 * HZ`, radeon_gem.c) and
+  returns `-EBUSY`; the next wait sees `needs_reset` before sleeping (`-EDEADLK`) and
+  `radeon_gem_handle_lockup` resets (`-EAGAIN`). Round 2's `schedule_timeout` returned after one tick, which
+  is not Linux and hid the 30 s wait. The D7 test now follows the upstream sequence. Consequence for the
+  desktop (decision D12): a client blocked in `GEM_WAIT_IDLE` on a hung GPU waits 30 s before the reset can
+  run.
+- The layer's per-CPU radix-tree preload pool (11 nodes on ILP32, filled by `idr_preload` in
+  `drm_minor_alloc`), `radix_tree_init`'s cache and the task's pid record live until power-off, as in Linux;
+  everything a bind or a client allocates is released again (host-tested against a warm-up baseline).
+
+### 11.4 The CS ioctl, the checker and the CP
+
+Unchanged upstream path, now behind the layer's `drm_ioctl`: `radeon_cs_ioctl` copies the chunks through the
+module's own `copy_from_user`, `radeon_cs_parser_relocs` looks up every handle in the client's GEM idr,
+`r300_cs_parse` checks every type-0 write against `r300_reg_safe_bm`/`r420_reg_safe_bm`, relocates the
+colour/depth/texture/vertex addresses and runs `r100_cs_track_check` on the footprints; only then
+`radeon_ib_schedule` puts `CP_IB_BASE`/`CP_IB_BUFSZ` on the ring the CP runs with the R300/R420 microcode
+(`r100_cp_load_microcode`, ME RAM equal to the firmware file, host-tested per family). The vline wait packet
+of the checker (`r100_cs_packet_parse_vline` → `drm_crtc_find`) answers `-ENOENT` (no CRTC object), never a
+trap a client could trigger.
+
+### 11.5 Gallium seam and the first rendered triangle (host model)
+
+Gallium side (the round-3 fork, `build/codex/r300-gallium-notes.md` round 3): `sdk/gallium/r300.c` opens its
+device with gpuplat's libdrm personality (`cg_drm.h`, `libdrm.c`; `drm_thin.[ch]` removed) and keeps its own
+copy of the display for the screen's lifetime (gpuplat's `cg_drm_open` stores the caller's pointer, and the
+frontend passes a stack copy — decision D-G6); `drm_platform.h` is forced into the radeon winsys units so
+`os_mmap` of a BO becomes `CG_DRM_IOCTL_MAP`; the family is resolved through `families.c` and the
+CONTROL_REF wire of `drm_wire.c` (`cm_drivers[]`, buffer objects), tested with `-m32` for the wire.
+
+Host model (`tests/host/radeon_kms_r300_model.[ch]`): a functional model of the R300/R4xx 3D pipeline (VAP
+with the PVS interpreter, GA/SU/SC rasterisation with the edge rules, RS, the R300 US ALU, ZB, RB3D) written
+from AMD's "R5xx Acceleration" v1.5 (VAP/PVS chapter 7, packets 6.2.3, surface layout 4.1–4.4) and "R3xx 3D
+Register Reference" (US, RS, GA/SU/SC, RB3D, ZB), with the points where only Mesa documents a detail marked
+MESA-ONLY (notes `build/codex/r300-model-notes.md`). The CP model hands it every register write and type-3
+packet it executes.
+
+Result (`test_radeon_kms.py`, host tier, `-m32`, ASan+UBSan+LSan and UBSan): Mesa 21.3.9 r300's
+`glClear` + red `GL_TRIANGLES` streams on a 64×32 drawable (`tests/host/radeon_kms_r300_triangle.cs`: inline
+`3D_DRAW_IMMD_2`; `..._triangle_vbuf.cs`: `3D_LOAD_VBPNTR` + `3D_DRAW_VBUF_2` from a GTT vertex buffer whose
+contents are written through the D3 mapping) go through GEM_CREATE/SET_TILING/GEM_MMAP, `radeon_cs_ioctl`
+with `r300_cs_parse`, the IB on the CP ring loaded with `R300_cp.bin`, and render **256 red pixels** (the
+analytic area of the clip-space triangle on that viewport, top-left fill rule) inside x 16..46, y 8..23,
+1792 black, nothing else. The standalone model test renders the same two triangles and the `glClear` point
+sprite (2048 colour and 2048 depth writes on macro+micro-tiled buffers) without the kernel.
+
+### 11.6 Evidence (round 3)
+
+| Piece | Evidence | State |
+| --- | --- | --- |
+| Radeon units on the shared layer, kernel CFLAGS, combine_module + layer link with only libc left | host (`test_radeon_kms.py` kernel tier) | done |
+| Bring-up ×7 boards, GEM, D3, eviction, D5, D6, D7 (upstream sequence), glClear replay, failures on the layer | host `-m32` ASan/UBSan and UBSan | done |
+| Mesa r300 triangle → checker → IB → CP → pixels (both draw paths) | host model | done |
+| Gallium r300 on gpuplat's personality, seam registration, wire | host (`test_gallium_r300.py`) | done |
+| Real CP/3D execution, tiling layout, BIOS tables of real boards, interrupts, reset on a live desktop | real boards + tester logs | needed |
+
+### 11.7 Remaining and decisions (round 3)
+
+- Kernel link: add the layer object and `radeon_kms` (combine_module, the trap `--defsym` list) to
+  `scripts/build_kernel.py`, and `R300_cp.bin`/`R420_cp.bin` to `build_image.py`'s FIRMWARE folder — lead's
+  canonical build.
+- Owner lifecycle (round 4): the port bound from load to unload, `linuxdrm_ciuki_register` for the CiukiOS
+  wire (`radeon_kms_layer_device`), enter/leave saving only the 2D context.
+- D12 the 30 s `GEM_WAIT_IDLE` on a hung GPU (11.3): keep upstream, or let the owner's lockup check wake the
+  waiters (a CiukiOS change of upstream behaviour).
+- D13 (for gpuplat) the adapter opens CiukiOS clients on the primary minor (adapter.h); a second client is
+  then unauthenticated for `DRM_AUTH` ioctls. Proposal: render minor for `DRIVER_RENDER` modules.
+- D14 (for gpuplat) `linuxdrm_platform.step` is global; with several whole modules the polled IRQ of each
+  needs a per-device step (owner record).
+- Neutral answers of 11.1 (`drm_vblank_init`, `drm_mode_object_find`, `drm_modeset_lock_all`,
+  `drm_need_swiotlb`) belong in the layer's `excluded.c` once a second module needs them.

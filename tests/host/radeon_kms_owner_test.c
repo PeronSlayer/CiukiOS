@@ -14,10 +14,10 @@ void radeon_kms_owner_reset_for_test(void);
 /* port.c (Linux side) entry points the upstream code uses, plain types */
 unsigned int ciuki_radeon_kms_readl(const volatile void *addr);
 void ciuki_radeon_kms_writel(unsigned int value, volatile void *addr);
-void ciuki_radeon_kms_bug(const char *file, int line);
+void ciuki_radeon_kms_fault(const char *what, const char *file, int line);
 struct firmware_k { size_t size; const unsigned char *data; void *priv; };
-int request_firmware(const struct firmware_k **fw, const char *name, void *dev);
-void release_firmware(const struct firmware_k *fw);
+int ciuki_radeon_kms_request_firmware(const struct firmware_k **fw, const char *name, void *dev); /* request_firmware (port.c) */
+void ciuki_radeon_kms_release_firmware(const struct firmware_k *fw);
 
 static struct {
     unsigned int reg[0x4000];
@@ -116,9 +116,9 @@ int main(void)
     CHECK(r2d.reg[0x146c / 4] == 0xbad00006u);
     /* the CP microcode files Linux asks for are served from the FIRMWARE folder copies */
     const struct firmware_k *fw = 0;
-    CHECK(request_firmware(&fw, "radeon/R420_cp.bin", 0) == 0 && fw && fw->size == 2048);
-    release_firmware(fw);
-    CHECK(request_firmware(&fw, "radeon/R520_cp.bin", 0) != 0 && !fw);
+    CHECK(ciuki_radeon_kms_request_firmware(&fw, "radeon/R420_cp.bin", 0) == 0 && fw && fw->size == 2048);
+    ciuki_radeon_kms_release_firmware(fw);
+    CHECK(ciuki_radeon_kms_request_firmware(&fw, "radeon/R520_cp.bin", 0) != 0 && !fw);
     command |= 4; /* upstream r100_cp_init's pci_set_master */
     /* radeon2d's stop is refused while the session is live */
     CHECK(radeon_kms_owner_stop() == -16 && radeon_kms_owner_state() == RADEON_KMS_ACTIVE);
@@ -138,7 +138,7 @@ int main(void)
     /* an upstream BUG/WARN in a session: same quarantine, never a halt */
     reset(); h = host(0x4150);
     CHECK(radeon_kms_owner_prepare(&h) == 0 && radeon_kms_owner_enter() == 0);
-    ciuki_radeon_kms_bug("r100.c", 1);
+    ciuki_radeon_kms_fault("bug", "r100.c", 1); /* an upstream BUG the layer recorded (device.c check_layer) */
     CHECK(radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.quarantines == 1 && !strcmp(r2d.quarantine_reason, "bug"));
     radeon_kms_owner_reset_for_test();
     if (failures) { fprintf(stderr, "radeon_kms_owner_test: %d failure(s)\n", failures); return 1; }

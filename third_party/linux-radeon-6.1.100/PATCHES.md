@@ -54,3 +54,24 @@ listed so nothing is hidden):
 
 Not imported (outside the frozen device list or later rounds' sources that are
 not part of this lane): see `UPSTREAM.json` `excluded_units`.
+
+## Round 3 (fx-r300, 2026-11-25)
+
+No upstream byte changed. Since round 3 the units listed above compile against
+the shared Linux DRM layer's headers (`src/kernel/drivers/video/linuxdrm/include`,
+`<ciuki_linuxdrm.h>`, and the upstream headers vendored unchanged in
+`third_party/linux-drm-6.1.100/include`) with the layer's flags (`-std=gnu11
+-D__KERNEL__ -fno-strict-overflow -fno-delete-null-pointer-checks`) plus the
+warning suppressions of `build.py flags()`, and link against the layer's
+compiled upstream DRM core, GEM, vma manager, dma-fence and dma-resv
+(`scripts/linuxdrm_combine.py combine_module`). The CiukiOS files that stand
+where Linux code would be, superseding the round-2 table above:
+
+| CiukiOS file | Stands for | Until |
+| --- | --- | --- |
+| `radeon_kms/include/ciuki_radeon_kms_ldrm.h`, `_kms.h`, `_ttm.h` (+ 42 one-line forwarders) | the Linux headers the layer does not carry: PCI, firmware, IRQ, DMA, asm/unaligned, list_sort, the display/I2C/ACPI/switcheroo declarations `radeon_mode.h` names, the TTM declarations of `ttm.c` | the layer's round 3 (TTM, DMA, IRQ, firmware) |
+| `radeon_kms/port.c` | the owner's PCI function, register BAR and VRAM aperture, contiguous DMA, firmware loader, `request_irq` (claimed line through `linuxdrm_call`, polled fallback), expansion ROM, `list_sort`; installs the layer's platform | — (platform glue) |
+| `radeon_kms/excluded.c` | the two traps; neutral answers on admitted paths (PM, UVD/VCE/VM, ATOM encoder/PLL, VGA/switcheroo clients, KMS poll/lock/DPMS/hot-plug, `drm_vblank_init`, `drm_mode_object_find`, `drm_need_swiotlb`, `drm_firmware_drivers_only`); PRIME refusals | the layer's KMS/vblank units if ever admitted |
+| `radeon_kms/ttm.c` | `drivers/gpu/drm/ttm/` (thin adapter, round 2 semantics) | the layer compiles TTM |
+| `radeon_kms/device.c` | `radeon_pci_probe`/`_remove` on the layer's bind; `radeon_driver_load_kms`/`_unload_kms` without the display path (D4); `kms_driver`/`radeon_driver_kms_fops` copies with the `.open` hook, no `.lastclose`, an `unlocked_ioctl` wrapper (USERPTR refusal, D7 policy, D3 revoke on GEM_CLOSE) and no `.mmap`; the D3 mapping table | — (registration glue) |
+| ~~`radeon_kms/fence.c`, `radeon_kms/gem.c`~~ | removed in round 3: the layer's `dma-fence.c`, `dma-resv.c`, `drm_gem.c`, `drm_vma_manager.c` | — |

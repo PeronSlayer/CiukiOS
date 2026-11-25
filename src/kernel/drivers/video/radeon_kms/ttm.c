@@ -19,7 +19,7 @@
  *    (ttm_mem_evict_wait_busy), answering -EBUSY as upstream does when no
  *    busy object exists.
  * fx-gpuplat replaces this file with drivers/gpu/drm/ttm/ compiled once. */
-#include "include/ciuki_radeon_kms_linux.h"
+#include "include/ciuki_radeon_kms_ldrm.h"
 #include "adapter.h"
 
 struct radeon_kms_adapter_counters ciuki_radeon_kms_adapter;
@@ -278,10 +278,10 @@ int ttm_pool_alloc(struct ttm_pool *pool, struct ttm_tt *tt, struct ttm_operatio
     b->cpu = ciuki_radeon_kms_dma_alloc(b->bytes, &b->bus); /* zeroed: TTM_TT_FLAG_ZERO_ALLOC holds for every tt */
     if (!b->cpu) { kfree(b); return -ENOMEM; }
     for (u32 i = 0; i < tt->num_pages; i++) {
-        b->pages[i].virtual = (u8 *)b->cpu + ((size_t)i << PAGE_SHIFT);
-        b->pages[i].bus = b->bus + ((dma_addr_t)i << PAGE_SHIFT);
+        b->pages[i].virtual_ciuki = (u8 *)b->cpu + ((size_t)i << PAGE_SHIFT);
+        b->pages[i].bus_ciuki = b->bus + ((dma_addr_t)i << PAGE_SHIFT);
         tt->pages[i] = &b->pages[i];
-        if (tt->dma_address) tt->dma_address[i] = b->pages[i].bus;
+        if (tt->dma_address) tt->dma_address[i] = b->pages[i].bus_ciuki;
     }
     pool->pages += tt->num_pages;
     ciuki_radeon_kms_adapter.tt_pages = pool->pages;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * fx-r300 round 2: the Gallium r300 family of the CiukiOS module (ATI
+ * fx-r300 rounds 2-3: the Gallium r300 family of the CiukiOS module (ATI
  * Radeon R300/R350/RV350/RV380 and R420/R423/RV410; contract
  * docs/design/f7-family-radeon-r300.md, gpu-platform-complete.md 7.3).
  *
@@ -12,10 +12,19 @@
  * build) and the driconf option cache (config->options; r300 reads none).
  *
  * CiukiOS glue around that call (no upstream logic changed):
- *  - the device descriptor comes from the thin libdrm personality
- *    (drm_thin.h; gpuplat's personality later) and stays open while the
- *    screen lives: screen->destroy is wrapped to close it after the upstream
- *    destroy (the winsys keeps and closes its own duplicate);
+ *  - the device descriptor comes from the module's libdrm personality
+ *    (fx-gpuplat round 2: libdrm.c, cg_drm.h; round 3 of this lane replaced
+ *    the lane's thin drm_thin.c with it) and stays open while the screen
+ *    lives: screen->destroy is wrapped to close it after the upstream
+ *    destroy (the winsys keeps and closes its own duplicate). cg_drm_open
+ *    keeps the cm_display POINTER it is given, and the frontend passes its
+ *    caller's display (cm_create's argument, a local of cm_device_context),
+ *    so this file opens the device on its own copy of the display, which
+ *    lives in the screen's slot until the device is closed;
+ *  - buffer objects are mapped through the personality: the radeon winsys
+ *    units are compiled with drm_platform.h forced in (sdk/gallium/build.py
+ *    LIBRARY_FORCED_INCLUDE), so radeon_bo_do_map's os_mmap of the DRM
+ *    descriptor (radeon_drm_bo.c:473) is a CG_DRM_IOCTL_MAP request;
  *  - three probes refuse a device before the upstream code runs, because
  *    upstream does not fail boundedly there:
  *      DRM_IOCTL_VERSION must answer: the winsys dereferences drmGetVersion's
@@ -42,7 +51,7 @@
 #include <xf86drm.h>
 #include "radeon_drm.h"
 #include "ciuki_gallium.h"
-#include "drm_thin.h"
+#include "cg_drm.h"
 #include "pipe/p_screen.h"
 #include "radeon/radeon_winsys.h"
 #include "radeon/drm/radeon_drm_public.h"
@@ -86,31 +95,39 @@ static bool info(int fd, uint32_t request, uint32_t *value) {
     return drmCommandWriteRead(fd, DRM_RADEON_INFO, &q, sizeof(q)) == 0;
 }
 
-/* Open screens and their device descriptors (one per display device). */
+/* Open screens, their device descriptors and the display copy each
+ * descriptor names (one per display device). A slot is reserved (busy)
+ * from the start of screen_create until its screen is destroyed. */
 #define SCREENS 16
 static simple_mtx_t lock = _SIMPLE_MTX_INITIALIZER_NP;
 static struct {
+    bool busy;
     struct pipe_screen *screen;
     void (*destroy)(struct pipe_screen *);
     int fd;
+    struct cm_display display;
 } screens[SCREENS];
 
+static void slot_release(unsigned slot) {
+    simple_mtx_lock(&lock);
+    memset(&screens[slot], 0, sizeof(screens[slot]));
+    simple_mtx_unlock(&lock);
+}
+
 static void screen_destroy(struct pipe_screen *screen) {
-    void (*destroy)(struct pipe_screen *) = NULL;
-    int fd = -1;
+    unsigned slot = SCREENS;
     simple_mtx_lock(&lock);
     for (unsigned i = 0; i < SCREENS; i++)
-        if (screens[i].screen == screen) {
-            destroy = screens[i].destroy;
-            fd = screens[i].fd;
-            memset(&screens[i], 0, sizeof(screens[i]));
-            break;
-        }
+        if (screens[i].busy && screens[i].screen == screen)
+            slot = i;
     simple_mtx_unlock(&lock);
-    if (destroy)
-        destroy(screen);
-    if (fd >= 0)
-        cg_drm_close(fd);
+    if (slot == SCREENS)
+        return;
+    /* The upstream destroy still issues ioctls on the winsys' duplicate,
+     * which names this slot's display: close the device, then free the slot. */
+    screens[slot].destroy(screen);
+    cg_drm_close(screens[slot].fd);
+    slot_release(slot);
 }
 
 static struct pipe_screen *screen_create(const struct cm_display *d) {
@@ -118,14 +135,21 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
         return NULL;
     simple_mtx_lock(&lock);
     unsigned slot = 0;
-    while (slot < SCREENS && screens[slot].screen)
+    while (slot < SCREENS && screens[slot].busy)
         slot++;
+    if (slot < SCREENS) {
+        screens[slot].busy = true;
+        screens[slot].display = *d;
+        screens[slot].fd = -1;
+    }
     simple_mtx_unlock(&lock);
     if (slot == SCREENS)
         return NULL;
-    int fd = cg_drm_open(d);
-    if (fd < 0)
+    int fd = cg_drm_open(&screens[slot].display);
+    if (fd < 0) {
+        slot_release(slot);
         return NULL;
+    }
     struct pipe_screen *screen = NULL;
     drmVersionPtr version = drmGetVersion(fd);
     uint32_t id = 0, accel = 0;
@@ -140,17 +164,10 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
     drmFreeVersion(version);
     if (!screen) {
         cg_drm_close(fd);
+        slot_release(slot);
         return NULL;
     }
     simple_mtx_lock(&lock);
-    while (slot < SCREENS && screens[slot].screen)
-        slot++;
-    if (slot == SCREENS) { /* filled meanwhile: refuse rather than leak the descriptor */
-        simple_mtx_unlock(&lock);
-        screen->destroy(screen);
-        cg_drm_close(fd);
-        return NULL;
-    }
     screens[slot].screen = screen;
     screens[slot].destroy = screen->destroy;
     screens[slot].fd = fd;

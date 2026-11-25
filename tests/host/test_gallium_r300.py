@@ -13,7 +13,14 @@ the CiukiOS Gallium module, built from the shared third_party/mesa-21.3.9.
 3. Build (sdk/gallium/build.py, ASan/UBSan unless --no-sanitize) and the
    module's exports: exactly the 11 cm_* functions.
 4. tests/host/gallium_r300_test.c through cm_* against a scripted radeon KMS
-   device (families, refusals, present refusal, no leaks).
+   device (families, refusals, present refusal, no leaks; round 3: buffer
+   object mappings through the personality, the first triangle) plus
+   gallium_r300_seam.c (the module's device seam for CG_FAMILY_R300); the
+   recorded glClear and triangle command streams must equal the fixtures the
+   kernel half replays.
+4b. Round 3: gallium_r300_wire.c, -m32 with sdk/gallium/drm_wire.c: the
+   registry's CG_FAMILY_R300 buffer-object driver and its CONTROL_REF wire
+   with 32-bit argument addresses.
 5. Mesa's own r300 compiler unit tests (meson `r300_compiler_test`,
    src/gallium/drivers/r300/meson.build), built from the vendored sources
    against the lane's libr300.
@@ -134,6 +141,22 @@ def compiler_tests(out, sanitize):
           f'{subtests}/{subtests} subtests')
 
 
+def wire_test(out, sanitize):
+    """4b: gallium_r300_wire.c -m32 with drm_wire.c (no Mesa code)."""
+    header = (gallium.LIBDRM / 'include/drm/radeon_drm.h').read_text()
+    info = int(re.search(r'#define DRM_RADEON_INFO\s+0x([0-9a-fA-F]+)', header)[1], 16)
+    test = (ROOT / 'tests/host/gallium_r300_wire.c').read_text()
+    assert f"('d' << 8) | 0x{0x40 + info:02x}u" in test, 'RADEON_INFO_REQUEST differs from radeon_drm.h'
+    flags = ['-m32', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
+             '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include')]
+    if sanitize:
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
+    binary = out / 'gallium_r300_wire'
+    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_r300_wire.c'), str(ROOT / 'sdk/gallium/drm_wire.c'),
+                    '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+
 def main():
     sanitize = '--no-sanitize' not in sys.argv
     check_vendored()
@@ -142,20 +165,22 @@ def main():
     module = gallium.build(out, sanitize=sanitize, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
     exported = set(subprocess.run(['nm', '-D', '--defined-only', '--format=just-symbols', str(module)],
                                   check=True, capture_output=True, text=True).stdout.split())
-    assert exported == core_test.BOUNDARY, f'exports differ: {sorted(exported ^ core_test.BOUNDARY)}'
+    boundary = core_test.BOUNDARY | core_test.DEVICE  # fx-gpuplat round 2: the device adapter is in the module
+    assert exported == boundary, f'exports differ: {sorted(exported ^ boundary)}'
     linked = subprocess.run(['nm', '--defined-only', '--format=just-symbols', str(module)],
                             check=True, capture_output=True, text=True).stdout.split()
     for symbol in ('r300_screen_create', 'radeon_drm_winsys_create', 'radeon_surface_manager_new', 'drmIoctl'):
         assert symbol in linked, symbol
     print(f'PASS module: {module.name} links r300 + radeon winsys + libdrm_radeon and exports exactly the '
-          f'{len(core_test.BOUNDARY)} cm_* functions')
+          f'{len(core_test.BOUNDARY)} cm_* functions and the {len(core_test.DEVICE)} cm_device_* functions')
     binary = out / 'gallium_r300_test'
     flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
-             '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-isystem', str(gallium.MESA / 'include'),
-             '-isystem', str(gallium.LIBDRM / 'include/drm')]
+             '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include'),
+             '-isystem', str(gallium.MESA / 'include'), '-isystem', str(gallium.LIBDRM / 'include/drm')]
     if sanitize:
         flags += gallium.SANITIZE
-    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_r300_test.c'), str(module), '-pthread',
+    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_r300_test.c'),
+                    str(ROOT / 'tests/host/gallium_r300_seam.c'), str(module), '-pthread',
                     '-Wl,-rpath,' + str(out), '-o', str(binary)], check=True)
     env = dict(os.environ)
     env.pop('GALLIUM_DRIVER', None)
@@ -173,11 +198,19 @@ def main():
     # radeon_cs_ioctl/r300_cs_parse (tests/host/radeon_kms_cp_test.c
     # test_replay) is the fixture tests/host/radeon_kms_r300_glclear.cs: the
     # stream this build records now must equal it byte for byte.
-    fixture = ROOT / 'tests/host/radeon_kms_r300_glclear.cs'
-    recorded = out / 'radeon_kms_r300_glclear.cs'
-    subprocess.run([str(binary)], check=True, env={**env, 'R300_CS_DUMP': str(recorded)}, stdout=subprocess.DEVNULL)
-    assert recorded.read_bytes() == fixture.read_bytes(), f'{recorded} differs from {fixture}'
-    print(f'PASS replay fixture: the recorded glClear command stream equals {fixture.relative_to(ROOT)}')
+    # Round 3: the first triangle's streams, inline vertices
+    # (radeon_kms_r300_triangle.cs) and from the vertex buffer object with its
+    # CPU-written contents (radeon_kms_r300_triangle_vbuf.cs), likewise.
+    fixtures = {'R300_CS_DUMP': ROOT / 'tests/host/radeon_kms_r300_glclear.cs',
+                'R300_TRIANGLE_DUMP': ROOT / 'tests/host/radeon_kms_r300_triangle.cs',
+                'R300_TRIANGLE_VBUF_DUMP': ROOT / 'tests/host/radeon_kms_r300_triangle_vbuf.cs'}
+    recorded = {var: out / path.name for var, path in fixtures.items()}
+    subprocess.run([str(binary)], check=True, env={**env, **{v: str(p) for v, p in recorded.items()}},
+                   stdout=subprocess.DEVNULL)
+    for var, fixture in fixtures.items():
+        assert recorded[var].read_bytes() == fixture.read_bytes(), f'{recorded[var]} differs from {fixture}'
+        print(f'PASS replay fixture: the recorded {var} command stream equals {fixture.relative_to(ROOT)}')
+    wire_test(out, sanitize)
     if '--no-compiler-tests' not in sys.argv:
         compiler_tests(out, sanitize)
     print('PASS test_gallium_r300' + (' (ASan/UBSan)' if sanitize else ''))

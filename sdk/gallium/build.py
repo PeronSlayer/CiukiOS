@@ -53,9 +53,15 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
 # driver_r300 = libr300 + libradeonwinsys, src/gallium/meson.build:69-72).
 LANE_LINK = ['libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon']
 
-# CiukiOS glue (platform code, MIT): frontend, software winsys, families, the
-# thin libdrm personality (drm_thin.c) and the r300 family (r300.c).
-GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'drm_thin.c', 'r300.c']
+# CiukiOS glue (platform code, MIT): frontend, software winsys, families;
+# fx-gpuplat round 2: the libdrm personality, the device registry with the
+# CONTROL_REF wire of the hardware families, and the copied-device adapter
+# of the classic module (sdk/mesa/device.c, compiled unchanged into both
+# modules: docs/design/gpu-platform-complete.md 7.2); fx-r300: the r300
+# family (r300.c, on the personality since round 3; its round-2 thin
+# personality drm_thin.c is gone).
+GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
+        'r300.c']
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -96,6 +102,17 @@ UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-saniti
 # check reports; a zero-length copy touches no memory, and ASan keeps every
 # real access checked.
 LIBRARY_SANITIZE = {'libr300': ['-fno-sanitize=nonnull-attribute']}
+
+# Per-library forced includes of the lane libraries (every profile). The
+# radeon winsys maps buffer objects with os_mmap on its DRM descriptor
+# (src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473, unmaps at 373 and 605;
+# os_mmap is mmap, src/gallium/auxiliary/os/os_mman.h:61-62): fx-gpuplat's
+# drm_platform.h binds mmap/munmap to the module's libdrm personality
+# (cg_drm_mmap/cg_drm_munmap, cg_drm.h), which turns a mapping of a DRM
+# descriptor into a CG_DRM_IOCTL_MAP request and hands every other mapping to
+# the C library. libr300 and libdrm_radeon (radeon_surface.c) map nothing.
+# Listed in third_party/mesa-21.3.9/PATCHES.md (fx-r300, round 3).
+LIBRARY_FORCED_INCLUDE = {'libradeonwinsys': ['-include', str(HERE / 'drm_platform.h')]}
 
 
 def manifest():
@@ -257,7 +274,8 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
                 path = _source(src, gen)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) + LIBRARY_SANITIZE.get(lib, []) if sanitize else []
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *includes,
+                forced = LIBRARY_FORCED_INCLUDE.get(lib, [])
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *forced, *includes,
                        '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     return out + libdrm_commands(folder, sanitize)
@@ -328,7 +346,8 @@ def glue_command(folder, source, sanitize=False, m=None):
         flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE
     # Upstream directories are system headers for the glue: -Wextra applies
     # to CiukiOS code, not to upstream inline helpers.
-    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa')]
+    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
+                '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
     # The personality implements libdrm 2.4.110's xf86drm.h API for radeon_drm.h ioctls.
@@ -390,7 +409,11 @@ def link_module(folder, sanitize=False):
     front end (both define gl* entry points, _mesa_* and _glapi_*)."""
     folder = Path(folder).resolve()
     exports = folder / 'exports.map'
-    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    *;\n};\n')
+    # The cm_* boundary of ciuki_mesa.h and the device adapter of
+    # sdk/mesa/device.h (opengl32 opens devices through it); the module's
+    # device registry and the families' staging buffer stay local (an exact
+    # name in local: wins over the global wildcard).
+    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
     module = folder / 'libciuki-gallium.so'
     staging = folder / 'libciuki-gallium.so.new'
     cmd = ['clang++', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),

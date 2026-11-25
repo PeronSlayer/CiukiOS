@@ -1,0 +1,29 @@
+# Linux v6.1.100: shared DRM service layer inputs
+
+The Linux stable v6.1.100 files the shared Linux DRM service layer of
+CiukiOS (`src/kernel/drivers/video/linuxdrm`, contract
+[gpu-platform-complete.md](../../docs/design/gpu-platform-complete.md)
+sections 4 and 5) compiles or includes **unchanged**, plus the upstream test
+suites its host tier runs (`tests/host/test_linuxdrm.py`).
+
+- Compiled into the layer: `drivers/gpu/drm/` `drm_drv.c`, `drm_file.c`,
+  `drm_ioctl.c`, `drm_auth.c`, `drm_gem.c`, `drm_vma_manager.c`, `drm_mm.c`,
+  `drm_managed.c`, `drm_print.c`; `drivers/dma-buf/` `dma-fence.c`,
+  `dma-fence-array.c`, `dma-fence-chain.c`, `dma-fence-unwrap.c`,
+  `dma-resv.c`; `lib/` `idr.c`, `radix-tree.c`, `xarray.c`, `rbtree.c`.
+- Included: the DRM core headers (`include/drm/`), the uapi
+  (`include/uapi/`), the self-contained library headers (`list.h`,
+  `kref.h`, `rbtree*.h`, `xarray.h`, `idr.h`, `radix-tree.h`,
+  `dma-fence*.h`, `dma-resv.h`, ...). Kernel infrastructure headers
+  (allocation, locks, waits, time, user copy) are CiukiOS glue in
+  `src/kernel/drivers/video/linuxdrm/include/` instead.
+- Host tests only: `drivers/gpu/drm/tests/drm_mm_test.c` (KUnit),
+  `drivers/gpu/drm/lib/drm_random.[ch]`, `lib/test_xarray.c`, the dma-buf
+  selftests (`selftest.[ch]`, `selftests.h`, `st-dma-fence*.c`,
+  `st-dma-resv.c`), `lib/math/prime_numbers.c`, `lib/math/int_sqrt.c`.
+
+`UPSTREAM.json` records the archive, its SHA-256 as kernel.org publishes
+it, and every file's SHA-256; `SHA256SUMS` the same per-file hashes (the
+host tier checks them). `NOTICE.txt` keeps each file's notice; `COPYING`
+and `LICENSES/` are upstream's. `PATCHES.md` lists the build-time
+adaptations (no file here is modified).

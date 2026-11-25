@@ -1,15 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-2 host harness, Linux side. Compiled with the port's
- * Linux service headers (src/kernel/drivers/video/radeon_kms/include) and
- * linked with the unchanged Linux v6.1.100 radeon units and the CiukiOS
- * glue (port.c, excluded.c, fence.c, ttm.c, gem.c, device.c).
+ * fx-r300 rounds 1-3 host harness, Linux side. Compiled with the port's
+ * Linux service headers (round 3: the shared layer's <ciuki_linuxdrm.h>
+ * with the family overlay src/kernel/drivers/video/radeon_kms/include) and
+ * linked with the unchanged Linux v6.1.100 radeon units, the shared layer
+ * (src/kernel/drivers/video/linuxdrm with the upstream DRM core, GEM, vma
+ * manager, dma-fence and dma-resv units) and the CiukiOS glue (port.c,
+ * excluded.c, ttm.c, device.c). Linux code that runs outside an ioctl runs
+ * as one layer operation (linuxdrm_call), as the owner's calls do.
  *
  * Round 1 repeated radeon_device_init here; round 2 loads the device with
  * the CiukiOS seam (radeon_kms_load: upstream radeon_device_init, the BIOS
  * units and the TTM/GEM adapters), so this file only builds ioctl
  * arguments in its own memory and reads the device record for the test's
  * structural checks. */
-#include "include/ciuki_radeon_kms_linux.h"
+#include "include/ciuki_radeon_kms_ldrm.h"
+#include "linuxdrm.h"
 #include "radeon.h"
 #include "radeon_drv.h"
 #include "ciuki_radeon_kms.h"
@@ -209,24 +214,38 @@ int rk_cs_flags(struct radeon_kms_file *f, const unsigned int *ib, unsigned int 
 
 /* The client's object (as drm_gem_object_lookup sees it): where it lives. */
 struct drm_file *ciuki_radeon_kms_file_drm(struct radeon_kms_file *f);
-int rk_bo_where(struct radeon_kms_file *f, unsigned int handle, unsigned int *mem_type, unsigned long long *gpu, int *pinned)
+struct where { struct radeon_kms_file *f; unsigned int handle, mem_type; unsigned long long gpu; int pinned; };
+static int where_call(void *arg)
 {
-    struct drm_file *drm = ciuki_radeon_kms_file_drm(f);
-    struct drm_gem_object *obj = drm_gem_object_lookup(drm, handle);
+    struct where *w = arg;
+    struct drm_gem_object *obj = drm_gem_object_lookup(ciuki_radeon_kms_file_drm(w->f), w->handle);
     struct radeon_bo *bo;
     if (!obj) return -ENOENT;
     bo = gem_to_radeon_bo(obj);
-    *mem_type = bo->tbo.resource->mem_type;
-    *gpu = radeon_bo_gpu_offset(bo);
-    *pinned = bo->tbo.pin_count != 0;
+    w->mem_type = bo->tbo.resource->mem_type;
+    w->gpu = radeon_bo_gpu_offset(bo);
+    w->pinned = bo->tbo.pin_count != 0;
     drm_gem_object_put(obj);
     return 0;
 }
+int rk_bo_where(struct radeon_kms_file *f, unsigned int handle, unsigned int *mem_type, unsigned long long *gpu, int *pinned)
+{
+    struct where w = {f, handle, 0, 0, 0};
+    int r = linuxdrm_call(where_call, &w);
+    *mem_type = w.mem_type;
+    *gpu = w.gpu;
+    *pinned = w.pinned;
+    return r;
+}
 
+static int idle_call(void *arg)
+{
+    return radeon_fence_wait_empty(arg, RADEON_RING_TYPE_GFX_INDEX);
+}
 int rk_idle(void)
 {
     struct radeon_device *rdev = ciuki_radeon_kms_rdev();
-    return rdev ? radeon_fence_wait_empty(rdev, RADEON_RING_TYPE_GFX_INDEX) : -ENODEV;
+    return rdev ? linuxdrm_call(idle_call, rdev) : -ENODEV;
 }
 
 unsigned int rk_irq_line(void)

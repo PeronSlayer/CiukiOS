@@ -1,10 +1,16 @@
-"""fx-r300 rounds 1-2: the Linux stable v6.1.100 radeon KMS units for
+"""fx-r300 rounds 1-3: the Linux stable v6.1.100 radeon KMS units for
 R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
 
 The upstream files in third_party/linux-radeon-6.1.100 are compiled
-unmodified against the Linux service headers of include/
-(ciuki_radeon_kms_linux.h, family-local until fx-gpuplat publishes the shared
-ones). The register-safety tables r100/rn50/r200/r300/r420_reg_safe.h are
+unmodified. Round 3: against the shared Linux DRM layer's headers
+(src/kernel/drivers/video/linuxdrm/include, <ciuki_linuxdrm.h>, and the
+vendored upstream DRM/dma-fence headers of third_party/linux-drm-6.1.100)
+with the family overlay include/ (ciuki_radeon_kms_ldrm.h: PCI, the lent
+register BAR, contiguous DMA, firmware, the interrupt line, the thin TTM
+declarations, the display/I2C declarations radeon_mode.h names), and linked
+against the layer's combined object (scripts/linuxdrm_combine.py
+combine_module: every Linux name the layer defines is reached in its
+linuxdrm__ namespace). The register-safety tables r100/rn50/r200/r300/r420_reg_safe.h are
 generated at build time by the upstream host program mkregtable.c from
 reg_srcs/<family>, exactly as the upstream Makefile rule
 $(obj)/%_reg_safe.h does. port.c implements the platform services the
@@ -15,9 +21,12 @@ core (radeon_kms.c; radeon_drv.c is included unchanged by device.c for its
 static ioctl table and kms_driver), the BIOS-table units of decision D4
 (radeon_bios.c, radeon_combios.c, radeon_atombios.c, atom.c,
 radeon_clocks.c) and radeon_agp.c (CONFIG_AGP is not set: its entry points
-are the empty upstream bodies). fence.c, ttm.c and gem.c are the thin
-adapters for the dma-fence/dma-resv, TTM and GEM services fx-gpuplat will
-compile once (design section 10.3); device.c is the load/ioctl/map glue."""
+are the empty upstream bodies). Round 3: GEM, the vma offset manager,
+dma-fence, dma-resv and the ioctl dispatch are the layer's compiled
+upstream units (round 2's thin adapters gem.c and fence.c and device.c's
+drm_ioctl copy are gone); ttm.c stays the thin TTM adapter until the layer
+compiles drivers/gpu/drm/ttm (design sections 10.3, 11); device.c is the
+probe/load/client/map glue on the layer's seam (linuxdrm.h)."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import re
@@ -25,6 +34,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[5]
 HERE = Path(__file__).resolve().parent
+LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
+LINUX_DRM = ROOT / "third_party/linux-drm-6.1.100"
 LINUX = ROOT / "third_party/linux-radeon-6.1.100"
 RADEON = LINUX / "drivers/gpu/drm/radeon"
 REG_TABLES = ("r100", "rn50", "r200", "r300", "r420")
@@ -35,17 +46,15 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
                   "radeon_agp.c")
-GLUE_UNITS = ("port.c", "excluded.c", "fence.c", "ttm.c", "gem.c", "device.c")
+GLUE_UNITS = ("port.c", "excluded.c", "ttm.c", "device.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
 GLUE_WITH_UPSTREAM = ("device.c",)
 # The thin service adapters and the upstream service each function stands
-# for (design section 10.3); fx-gpuplat's shared services replace them.
-ADAPTERS = {"fence.c": "drivers/dma-buf/dma-fence.c, dma-resv.c",
-            "ttm.c": "drivers/gpu/drm/ttm/ (ttm_bo.c, ttm_bo_util.c, ttm_tt.c, ttm_resource.c, ttm_range_manager.c, "
-                     "ttm_sys_manager.c, ttm_device.c, ttm_pool.c, ttm_execbuf_util.c), drm_gem_ttm_helper.c",
-            "gem.c": "drivers/gpu/drm/drm_gem.c, drm_vma_manager.c, drm_prime.c (refusals)",
-            "device.c": "drivers/gpu/drm/drm_ioctl.c (drm_ioctl, drm_version, drm_getcap, GEM_CLOSE), drm_file.c"}
+# for (design sections 10.3 and 11); the shared layer replaces them. Round
+# 3: GEM, vma manager, dma-fence, dma-resv and drm_ioctl are the layer's.
+ADAPTERS = {"ttm.c": "drivers/gpu/drm/ttm/ (ttm_bo.c, ttm_bo_util.c, ttm_tt.c, ttm_resource.c, ttm_range_manager.c, "
+                     "ttm_sys_manager.c, ttm_device.c, ttm_pool.c, ttm_execbuf_util.c), drm_gem_ttm_helper.c"}
 
 # Every undefined symbol of the compiled units belongs to exactly one class
 # (classify() fails on anything else, so nothing is bound silently):
@@ -56,8 +65,9 @@ ADAPTERS = {"fence.c": "drivers/dma-buf/dma-fence.c, dma-resv.c",
 #    fbdev), power-management clock changes, the module's self-test options
 #    and the GEM_USERPTR helpers (refused at dispatch: no MMU notifier);
 #    bound to ciuki_radeon_kms_not_admitted.
-#  - shared: none since round 2 (the thin adapters fence.c, ttm.c and gem.c
-#    implement the fx-gpuplat services in-family until those land).
+#  - shared: the names the shared Linux DRM layer defines (its combined
+#    object's renamed globals, scripts/linuxdrm_combine.py library_symbols,
+#    passed to classify() as `shared`) and its seam (linuxdrm_*).
 #  - libc: the kernel's own string/stack-protector/64-bit division helpers.
 EXCLUDED_FAMILY = re.compile(r"^(r600|rv6xx|rv730|rv740|rv770|r520|rv515|rs400|rs600|rs690|rs780|evergreen|cayman|ni_|"
                              r"si_|cik|ci_|kv_|sumo|trinity|btc_|cypress|uvd_v|vce_v|tn_|dce3_|dce4_|dce6_|dce8_|"
@@ -71,24 +81,28 @@ radeon_modeset_init radeon_modeset_fini radeon_add_atom_connector radeon_add_ato
 radeon_add_legacy_encoder radeon_link_encoder_connector radeon_get_encoder_enum radeon_align_pitch
 radeon_get_crtc_scanoutpos radeon_i2c_add radeon_i2c_create radeon_i2c_lookup radeon_i2c_put_byte
 drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose i2c_new_client_device sprintf
+drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
+drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
+pci_register_driver pci_unregister_driver
 find_vma get_user_pages sg_alloc_table_from_pages sg_free_table dma_map_sgtable dma_unmap_sgtable
 __sg_page_iter_start __sg_page_iter_next sg_page_iter_page set_page_dirty mark_page_accessed put_page release_pages
 """.split())
-# Round 2: the shared services are the thin adapters (fence.c, ttm.c, gem.c);
-# no symbol is left for fx-gpuplat to supply at link time.
+# Round 3: the shared services are the layer's (classify's `shared`).
 SHARED = frozenset()
 LIBC = frozenset("memcpy memset memmove memcmp strlen strcmp strncmp snprintf __stack_chk_fail __stack_chk_guard "
                  "__udivdi3 __umoddi3 __divdi3 __moddi3".split())
 TRAPS = {"excluded": "ciuki_radeon_kms_excluded", "not_admitted": "ciuki_radeon_kms_not_admitted"}
 
 
-def classify(undefined):
-    """Map each undefined symbol to its class; SystemExit on an unknown one."""
+def classify(undefined, shared=()):
+    """Map each undefined symbol to its class; SystemExit on an unknown one.
+    shared: the names the shared layer's combined object defines."""
     out, unknown = {}, []
+    shared = set(shared) | SHARED
     for s in sorted(undefined):
         if s in LIBC:
             out[s] = "libc"
-        elif s in SHARED:
+        elif s in shared or s.startswith("linuxdrm_"):
             out[s] = "shared"
         elif s in NOT_ADMITTED:
             out[s] = "not_admitted"
@@ -101,9 +115,9 @@ def classify(undefined):
     return out
 
 
-def trap_symbols(undefined):
+def trap_symbols(undefined, shared=()):
     """--defsym pairs binding the excluded and not-admitted symbols to their trap."""
-    return {s: TRAPS[c] for s, c in classify(undefined).items() if c in TRAPS}
+    return {s: TRAPS[c] for s, c in classify(undefined, shared).items() if c in TRAPS}
 
 
 def upstream_sources():
@@ -137,8 +151,20 @@ def generate(out: Path, cc=("cc",)):
 
 
 def includes(generated: Path):
-    return ["-I", str(HERE / "include"), "-I", str(generated), "-I", str(RADEON),
-            "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]
+    """The family overlay first, then the shared layer's headers (its
+    service header and the vendored upstream DRM/dma-fence headers), then
+    the radeon unit directory and the radeon-only upstream headers
+    (drm_pciids.h, drm_fixed.h, radeon_drm.h)."""
+    return ["-I", str(HERE / "include"), "-I", str(LAYER / "include"), "-I", str(LAYER),
+            "-I", str(LINUX_DRM / "include"), "-I", str(LINUX_DRM / "include/uapi"), "-I", str(generated),
+            "-I", str(RADEON), "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]
+
+
+def base_flags():
+    """What the shared layer builds every Linux-side unit with (linuxdrm
+    build.py flags(): Linux's gnu11, __KERNEL__, -fno-strict-overflow and
+    -fno-delete-null-pointer-checks), for the upstream units and the glue."""
+    return ["-std=gnu11", "-D__KERNEL__", "-fno-strict-overflow", "-fno-delete-null-pointer-checks"]
 
 
 def flags():

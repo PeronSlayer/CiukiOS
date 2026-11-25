@@ -6,21 +6,37 @@
  * v6.1.100 drivers/gpu/drm/radeon for an R300/R4xx board (radeon_kms.c
  * radeon_info_ioctl 238-640, radeon_gem.c GEM_INFO/CREATE/SET_TILING/
  * WAIT_IDLE/BUSY/USERPTR, drm_ioctl.c drm_version/drm_copy_field, KMS driver
- * version 2.50.0 of radeon_drv.c). GEM_MMAP is refused (no CPU mapping
- * service in this round, gpu-platform-complete.md 4.3), so nothing here
- * needs a buffer object's memory. The CS ioctl's chunks are checked for
+ * version 2.50.0 of radeon_drv.c). The CS ioctl's chunks are checked for
  * structure (chunk ids, PM4 packet headers per AMD "R5xx Acceleration" v1.5
  * section 5 / Linux r100.c r100_cs_packet_parse, relocation handles alive).
+ *
+ * Round 3: CPU mappings of buffer objects. GEM_MMAP answers the object's
+ * fake offset as Linux radeon_gem_mmap_ioctl -> radeon_mode_dumb_mmap ->
+ * radeon_bo_mmap_offset (drm_vma_node_offset_addr: the node's first page,
+ * assigned when the object is created, in the ILP32 kernel's offset space
+ * that starts at DRM_FILE_PAGE_OFFSET_START, include/drm/drm_vma_manager.h
+ * 39-41), -ENOENT for an unknown handle. The mapping itself is fx-gpuplat's
+ * private CG_DRM_IOCTL_MAP/UNMAP (sdk/gallium/cg_drm.h), which the winsys
+ * reaches through os_mmap/os_munmap (radeon_drm_bo.c:473, 373, 605) bound to
+ * the personality by drm_platform.h: as drm_gem_mmap (drm_gem.c:1078-1120)
+ * the offset must be exactly a node's first page and the length must fit
+ * the node (-EINVAL otherwise); the memory is the object's own, persistent
+ * across maps, never executable (gpu-platform-complete.md 4.3).
  *
  * What it proves (host): the shared-tree r300 + winsys build creates a
  * screen and an OpenGL context for every admitted family with the family's
  * own name and limits, refuses what it must without aborting, keeps the
- * device's ioctl contract, never leaks a GEM handle or a descriptor, and
- * reports presentation as unsupported. It does not prove rendering. */
+ * device's ioctl contract, maps buffer objects only through the
+ * personality, never leaks a GEM handle, a mapping or a descriptor, reports
+ * presentation as unsupported, reaches the r300 family through the
+ * module's device seam (sdk/mesa/device.c, drm_wire.c), and records the
+ * command streams of glClear and of a first triangle for the kernel-side
+ * replay. It does not prove rendering (the kernel replay's model does). */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "GL/glext.h"
 #include "ciuki_gallium.h"
+#include "cg_drm.h"
 #include "drm.h"
 #include "radeon_drm.h"
 #undef NDEBUG
@@ -32,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #define HANDLES 4096
 
@@ -52,7 +69,22 @@ struct fake {
     uint64_t bo_size[HANDLES];
     uint32_t bo_domain[HANDLES], bo_tiling[HANDLES], bo_pitch[HANDLES];
     unsigned char bo_dumped[HANDLES];
+    /* Round 3: mmap offsets (bytes; the node's first page << 12), the
+     * objects' memory (allocated at the first map, kept until the handle is
+     * closed and the last mapping is gone) and, for the dump, the contents
+     * at the last record. */
+    uint64_t bo_offset[HANDLES], next_page;
+    unsigned char *bo_mem[HANDLES], *bo_snap[HANDLES];
+    unsigned bo_maps[HANDLES];
+    unsigned char bo_closed[HANDLES];
+    unsigned maps, unmaps, bad_map, bad_unmap, mem_live;
+    /* What the command streams contained (pm4_check). */
+    unsigned draw_immd, draw_vbuf, draw_indx, load_vbpntr;
+    uint32_t colorpitch0, colorpitch_writes;
 };
+
+/* include/drm/drm_vma_manager.h:40 (BITS_PER_LONG 32, the i686 kernel). */
+#define FILE_PAGE_OFFSET_START ((0xFFFFFFFul >> 12) + 1)
 
 static void fake_init(struct fake *f, uint32_t pci_id) {
     memset(f, 0, sizeof(*f));
@@ -65,6 +97,22 @@ static void fake_init(struct fake *f, uint32_t pci_id) {
     f->vram = 128u << 20;
     f->gart = 64u << 20; /* fx-r300 decision D6: 64 MiB GART by default */
     f->next = 1;
+    f->next_page = FILE_PAGE_OFFSET_START;
+}
+
+static void bo_free(struct fake *f, uint32_t h) {
+    if (f->bo_mem[h])
+        f->mem_live--;
+    free(f->bo_mem[h]);
+    free(f->bo_snap[h]);
+    f->bo_mem[h] = f->bo_snap[h] = NULL;
+}
+
+/* Everything a fake still holds; the device must have released it all. */
+static void fake_fini(struct fake *f) {
+    for (uint32_t h = 0; h < HANDLES; h++)
+        bo_free(f, h);
+    pthread_mutex_destroy(&f->lock);
 }
 
 static uint32_t *u32_at(uint64_t p) { return (uint32_t *)(uintptr_t)p; }
@@ -84,7 +132,7 @@ static void copy_field(char *to, __kernel_size_t *len, const char *value) {
  * is the type-3 NOP (opcode 0x10) whose payload is the byte offset of the
  * relocation in the reloc chunk (r100.c r100_cs_packet_next_reloc,
  * radeon_drm_cs.c radeon_drm_cs_add_buffer: index * RELOC_DWORDS). */
-static int pm4_check(const uint32_t *ib, uint32_t dw, uint32_t nrelocs) {
+static int pm4_check(struct fake *f, const uint32_t *ib, uint32_t dw, uint32_t nrelocs) {
     uint32_t i = 0;
     while (i < dw) {
         uint32_t h = ib[i], type = h >> 30, count = (h >> 16) & 0x3fff;
@@ -101,9 +149,93 @@ static int pm4_check(const uint32_t *ib, uint32_t dw, uint32_t nrelocs) {
             if (offset % 4 || offset / 4 >= nrelocs)
                 return -1;
         }
+        if (type == 3) { /* r300_reg.h R300_PACKET3_3D_* opcodes */
+            uint32_t op = (h >> 8) & 0xff;
+            f->draw_immd += op == 0x35;
+            f->load_vbpntr += op == 0x2f;
+            f->draw_vbuf += op == 0x34;
+            f->draw_indx += op == 0x36;
+        }
+        if (type == 0) { /* RB3D_COLORPITCH0 (0x4E38), one register or consecutive ones */
+            uint32_t reg = (h & 0x1fff) << 2, one = (h >> 15) & 1;
+            for (uint32_t k = 0; k <= count; k++)
+                if ((one ? reg : reg + 4 * k) == 0x4E38) {
+                    f->colorpitch0 = ib[i + 1 + k];
+                    f->colorpitch_writes++;
+                }
+        }
         i += count + 2;
     }
     return 0;
+}
+
+/* Round 3 fixture records: every dword of a relocated object that the CPU
+ * changed through a mapping since the object's last record, in runs of at
+ * most 8, as "data <handle> <byte offset> <dwords>". */
+static void dump_data(struct fake *f, uint32_t h) {
+    if (!f->bo_mem[h])
+        return;
+    const uint32_t *now = (const uint32_t *)f->bo_mem[h], *was = (const uint32_t *)f->bo_snap[h];
+    size_t n = (size_t)(f->bo_size[h] / 4);
+    for (size_t i = 0; i < n;) {
+        if (now[i] == was[i]) {
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && j - i < 8 && now[j] != was[j])
+            j++;
+        fprintf(f->dump, "data %u %zu", h, i * 4);
+        for (size_t k = i; k < j; k++)
+            fprintf(f->dump, " %08x", now[k]);
+        fprintf(f->dump, "\n");
+        i = j;
+    }
+    memcpy(f->bo_snap[h], f->bo_mem[h], (size_t)f->bo_size[h]);
+}
+
+/* cg_drm.h CG_DRM_IOCTL_MAP: drm_gem_mmap's exact lookup of the node at
+ * the offset (drm_vma_offset_exact_lookup_locked), the length within the
+ * node, read/write only. */
+static int map(struct fake *f, struct cg_drm_map *m) {
+    f->maps++;
+    uint32_t h = 0;
+    for (uint32_t i = 1; i < f->next && !h; i++)
+        if (f->handle[i] && f->bo_offset[i] == m->offset)
+            h = i;
+    uint64_t node = h ? (f->bo_size[h] + 4095) / 4096 : 0;
+    if (!h || m->offset % 4096 || !m->bytes || (m->bytes + 4095) / 4096 > node ||
+        (m->prot & ~(uint32_t)(PROT_READ | PROT_WRITE))) {
+        f->bad_map++;
+        return -EINVAL;
+    }
+    if (!f->bo_mem[h]) {
+        f->bo_mem[h] = calloc(1, (size_t)node * 4096);
+        f->bo_snap[h] = calloc(1, (size_t)node * 4096);
+        if (!f->bo_mem[h] || !f->bo_snap[h]) {
+            free(f->bo_mem[h]);
+            free(f->bo_snap[h]);
+            f->bo_mem[h] = f->bo_snap[h] = NULL;
+            return -ENOMEM;
+        }
+        f->mem_live++;
+    }
+    f->bo_maps[h]++;
+    m->address = (uint64_t)(uintptr_t)f->bo_mem[h];
+    return 0;
+}
+
+static int unmap(struct fake *f, const struct cg_drm_unmap *u) {
+    f->unmaps++;
+    for (uint32_t h = 1; h < f->next; h++)
+        if (f->bo_mem[h] && (uint64_t)(uintptr_t)f->bo_mem[h] == u->address && f->bo_maps[h] && u->bytes &&
+            (u->bytes + 4095) / 4096 <= (f->bo_size[h] + 4095) / 4096) {
+            if (!--f->bo_maps[h] && f->bo_closed[h])
+                bo_free(f, h); /* the mapping held the closed object's pages */
+            return 0;
+        }
+    f->bad_unmap++;
+    return -EINVAL;
 }
 
 static int cs(struct fake *f, struct drm_radeon_cs *a) {
@@ -131,7 +263,7 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
                 return -ENOENT;
             }
     }
-    if (pm4_check(u32_at(ib->chunk_data), ib->length_dw, nrelocs)) {
+    if (pm4_check(f, u32_at(ib->chunk_data), ib->length_dw, nrelocs)) {
         f->bad_packet++;
         return -EINVAL;
     }
@@ -151,6 +283,8 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
                 fprintf(f->dump, "bo %u %llu %u %u %u\n", r[i].handle, (unsigned long long)f->bo_size[r[i].handle],
                         f->bo_domain[r[i].handle], f->bo_tiling[r[i].handle], f->bo_pitch[r[i].handle]);
             }
+        for (uint32_t i = 0; i < nrelocs; i++)
+            dump_data(f, r[i].handle);
         fprintf(f->dump, "cs %u %u %u %u\n", flags[0], flags[1], ib->length_dw, nrelocs);
         for (uint32_t i = 0; i < nrelocs; i++)
             fprintf(f->dump, "reloc %u %u %u %u\n", r[i].handle, r[i].read_domains, r[i].write_domain, r[i].flags);
@@ -230,6 +364,10 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
         }
         f->handle[c->handle] = 0;
         f->live--;
+        if (f->bo_maps[c->handle])
+            f->bo_closed[c->handle] = 1; /* Linux: the mapping keeps the object until munmap */
+        else
+            bo_free(f, c->handle);
         return 0;
     }
     case DRM_IOCTL_RADEON_INFO: return info(f, arg);
@@ -252,6 +390,10 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
         f->handle[c->handle] = 1;
         f->bo_size[c->handle] = c->size;
         f->bo_domain[c->handle] = c->initial_domain;
+        /* ttm_bo_init_reserved -> drm_vma_offset_add: the node is the
+         * object's page count, from the start of the offset space up. */
+        f->bo_offset[c->handle] = f->next_page * 4096;
+        f->next_page += (c->size + 4095) / 4096;
         if (++f->live > f->max_live)
             f->max_live = f->live;
         return 0;
@@ -270,7 +412,17 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
         }
         return t->handle < HANDLES && f->handle[t->handle] ? 0 : -ENOENT;
     }
-    case DRM_IOCTL_RADEON_GEM_MMAP: f->mmap++; return -EOPNOTSUPP;
+    case DRM_IOCTL_RADEON_GEM_MMAP: {
+        /* radeon_gem_mmap_ioctl -> radeon_mode_dumb_mmap (radeon_gem.c:483-510) */
+        struct drm_radeon_gem_mmap *m = arg;
+        f->mmap++;
+        if (m->handle >= HANDLES || !f->handle[m->handle])
+            return -ENOENT;
+        m->addr_ptr = f->bo_offset[m->handle];
+        return 0;
+    }
+    case CG_DRM_IOCTL_MAP: return map(f, arg);
+    case CG_DRM_IOCTL_UNMAP: return unmap(f, arg);
     case DRM_IOCTL_RADEON_GEM_WAIT_IDLE: f->wait_idle++; return 0;
     case DRM_IOCTL_RADEON_GEM_BUSY: {
         struct drm_radeon_gem_busy *b = arg;
@@ -310,7 +462,8 @@ static unsigned open_fds(void) {
 
 #define TYPE(name) typedef __typeof__(name) name##_t
 TYPE(glGetString); TYPE(glGetIntegerv); TYPE(glGetProgramivARB); TYPE(glGetError); TYPE(glClearColor);
-TYPE(glClear); TYPE(glFinish); TYPE(glFlush);
+TYPE(glClear); TYPE(glFinish); TYPE(glFlush); TYPE(glViewport); TYPE(glShadeModel); TYPE(glBegin); TYPE(glEnd);
+TYPE(glColor3f); TYPE(glVertex2f);
 
 static void *proc(const char *name) {
     void *p = cm_get_proc(name);
@@ -399,7 +552,7 @@ static void family_case(const struct family *fam) {
     assert(f.gem_create >= 1 && f.live >= 1);    /* the drawable's attachments */
     cm_destroy(c);
     assert(f.live == 0 && f.bad_close == 0);     /* every GEM handle closed with the screen */
-    pthread_mutex_destroy(&f.lock);
+    fake_fini(&f);
 }
 
 static void refused(uint32_t pci_id, uint32_t minor, uint32_t accel, const char *what) {
@@ -413,8 +566,139 @@ static void refused(uint32_t pci_id, uint32_t minor, uint32_t accel, const char 
            minor, accel, f.version, f.info, f.gem_info, f.gem_create);
     assert(!c);
     assert(f.gem_create == 0 && f.live == 0);
-    pthread_mutex_destroy(&f.lock);
+    fake_fini(&f);
 }
+
+/* The first triangle (fx-r300 round 3): glClear to black, then one flat red
+ * triangle with clip-space vertices (-0.5,-0.5), (0.5,-0.5), (0,0.5) on the
+ * 64x32 drawable of the RV350 board, linear colour surface
+ * (RADEON_DEBUG=notiling, r300_debug.c:47, read by r300_init_debug when the
+ * screen is created; r300_setup_tiling still micro-tiles the depth buffer,
+ * r300_texture_desc.c:494-497). Two recordings:
+ *  - default draw path: three vertices are few enough for
+ *    r300_draw_arrays_immediate (r300_render.c:316-330, 336-401), which
+ *    copies them out of the mapped vertex buffer into a 3D_DRAW_IMMD_2
+ *    packet: tests/host/radeon_kms_r300_triangle.cs (R300_TRIANGLE_DUMP);
+ *  - RADEON_DEBUG=notiling,noimmd (r300_debug.c:48): the vertex buffer
+ *    object itself is relocated by 3D_LOAD_VBPNTR and drawn with
+ *    3D_DRAW_VBUF_2 (r300_draw_arrays, r300_emit_vertex_arrays), so its
+ *    CPU-written contents are recorded as data lines:
+ *    tests/host/radeon_kms_r300_triangle_vbuf.cs (R300_TRIANGLE_VBUF_DUMP).
+ * The kernel half replays them through the real radeon_cs_ioctl/
+ * r300_cs_parse onto its CP and 3D model. */
+static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf) {
+    static unsigned char memory[64 * 4 * 32 + 64];
+    struct fake f;
+    fake_init(&f, 0x4150);
+    f.gb_pipes = 1; /* RV350: one GB pipe, as the kernel answers (r300_gpu_init) */
+    const char *dump = getenv(dump_env);
+    if (dump) {
+        f.dump = fopen(dump, "w");
+        assert(f.dump);
+        fprintf(f.dump,
+                "# fx-r300 round 3: the command streams Mesa 21.3.9 r300 submits for a first triangle on a 64x32\n"
+                "# double-buffered drawable, RV350 0x4150, DRM 2.50, RADEON_DEBUG=%s (linear colour buffer;\n"
+                "# Mesa micro-tiles the depth buffer regardless), %s.\n"
+                "# glViewport(0,0,64,32), glClearColor(0,0,0,1), glClear(GL_COLOR_BUFFER_BIT), glShadeModel(GL_FLAT),\n"
+                "# glColor3f(1,0,0), glBegin(GL_TRIANGLES) (-0.5,-0.5) (0.5,-0.5) (0,0.5) glEnd, glFlush.\n"
+                "# Recorded by tests/host/gallium_r300_test.c (%s) and compared byte for byte by\n"
+                "# tests/host/test_gallium_r300.py; replayed by the kernel half (tests/host/radeon_kms_cp_test.c).\n"
+                "# Records: device <pci id>; bo <handle> <bytes> <domain> <tiling flags> <pitch> (first relocation);\n"
+                "# data <handle> <byte offset> <up to 8 hex dwords>: dwords of a relocated object the CPU changed\n"
+                "# through its mapping (GEM_MMAP + CG_DRM_IOCTL_MAP) since the object's previous record, written\n"
+                "# before the cs that relocates it (objects start zeroed); cs <flags0> <flags1> <ib dwords>\n"
+                "# <relocs>; reloc <handle> <read domains> <write domain> <flags>; ib <8 hex dwords>; end.\n"
+                "device 0x4150\n",
+                debug, path_text, dump_env);
+    }
+    const char *saved = getenv("RADEON_DEBUG");
+    char *restore = saved ? strdup(saved) : NULL;
+    assert(!saved || restore);
+    setenv("RADEON_DEBUG", debug, 1);
+    struct cm_display d = display(&f, 0, memory, sizeof(memory) - 64);
+    struct cm_context *c = cm_create(&d, NULL);
+    if (restore)
+        setenv("RADEON_DEBUG", restore, 1);
+    else
+        unsetenv("RADEON_DEBUG");
+    free(restore);
+    assert(c);
+    glViewport_t *Viewport = proc("glViewport");
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClear_t *Clear = proc("glClear");
+    glShadeModel_t *ShadeModel = proc("glShadeModel");
+    glColor3f_t *Color3f = proc("glColor3f");
+    glBegin_t *Begin = proc("glBegin");
+    glVertex2f_t *Vertex2f = proc("glVertex2f");
+    glEnd_t *End = proc("glEnd");
+    glFlush_t *Flush = proc("glFlush");
+    glGetError_t *GetError = proc("glGetError");
+    Viewport(0, 0, 64, 32);
+    ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    Clear(GL_COLOR_BUFFER_BIT);
+    ShadeModel(GL_FLAT);
+    Color3f(1.0f, 0.0f, 0.0f);
+    Begin(GL_TRIANGLES);
+    Vertex2f(-0.5f, -0.5f);
+    Vertex2f(0.5f, -0.5f);
+    Vertex2f(0.0f, 0.5f);
+    End();
+    Flush();
+    assert(GetError() == GL_NO_ERROR);
+    cm_destroy(c); /* waits for the winsys CS queue */
+    if (f.dump)
+        fclose(f.dump);
+    printf("  triangle (%s): cs %u (%u dwords, %u relocs), gem_mmap %u, maps %u unmaps %u, draws: IMMD_2 %u, "
+           "LOAD_VBPNTR %u + VBUF_2 %u, INDX_2 %u, RB3D_COLORPITCH0 0x%08x (%u writes)\n",
+           debug, f.cs, f.cs_dw, f.cs_relocs, f.mmap, f.maps, f.unmaps, f.draw_immd, f.load_vbpntr, f.draw_vbuf,
+           f.draw_indx, f.colorpitch0, f.colorpitch_writes);
+    assert(f.cs >= 1 && f.bad_packet == 0 && f.bad_reloc == 0 && f.size_mismatch == 0 && f.other == 0);
+    if (vbuf) /* the triangle from its vertex buffer object (the clear stays a blitter point, IMMD_2) */
+        assert(f.load_vbpntr >= 1 && f.draw_vbuf >= 1);
+    else
+        assert(f.draw_immd >= 2 && f.load_vbpntr == 0 && f.draw_vbuf == 0); /* clear point + triangle inline */
+    assert(f.colorpitch_writes && !(f.colorpitch0 & (7u << 16))); /* COLORTILE, COLORMICROTILE off */
+    assert(f.mmap >= 1 && f.maps >= 1 && f.bad_map == 0 && f.bad_unmap == 0);
+    assert(f.maps == f.unmaps);                                  /* every mapping released */
+    assert(f.live == 0 && f.bad_close == 0 && f.mem_live == 0);  /* every object and its memory released */
+    fake_fini(&f);
+}
+
+/* The mapping protocol of the fake itself (what the kernel's
+ * CG_DRM_IOCTL_MAP must refuse, gpu-platform-complete.md 4.3). */
+static void map_refusals(void) {
+    struct fake f;
+    fake_init(&f, 0x4150);
+    struct drm_radeon_gem_create cr = {.size = 8192, .initial_domain = RADEON_GEM_DOMAIN_GTT};
+    assert(fake_ioctl(&f, DRM_IOCTL_RADEON_GEM_CREATE, &cr, sizeof(cr)) == 0);
+    struct drm_radeon_gem_mmap mm = {.handle = cr.handle};
+    assert(fake_ioctl(&f, DRM_IOCTL_RADEON_GEM_MMAP, &mm, sizeof(mm)) == 0);
+    assert(mm.addr_ptr == FILE_PAGE_OFFSET_START * 4096);
+    struct drm_radeon_gem_mmap bad = {.handle = 999};
+    assert(fake_ioctl(&f, DRM_IOCTL_RADEON_GEM_MMAP, &bad, sizeof(bad)) == -ENOENT);
+    struct cg_drm_map m = {.offset = mm.addr_ptr + 4096, .bytes = 4096, .prot = PROT_READ};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_MAP, &m, sizeof(m)) == -EINVAL);           /* not a node start */
+    m = (struct cg_drm_map){.offset = mm.addr_ptr, .bytes = 3 * 4096, .prot = PROT_READ};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_MAP, &m, sizeof(m)) == -EINVAL);           /* longer than the node */
+    m = (struct cg_drm_map){.offset = mm.addr_ptr, .bytes = 8192, .prot = PROT_READ | PROT_EXEC};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_MAP, &m, sizeof(m)) == -EINVAL);           /* never executable */
+    m = (struct cg_drm_map){.offset = mm.addr_ptr, .bytes = 8192, .prot = PROT_READ | PROT_WRITE};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_MAP, &m, sizeof(m)) == 0 && m.address);
+    ((uint32_t *)(uintptr_t)m.address)[1] = 0xabcd;
+    struct cg_drm_map again = {.offset = mm.addr_ptr, .bytes = 4096, .prot = PROT_READ};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_MAP, &again, sizeof(again)) == 0 && again.address == m.address);
+    assert(((uint32_t *)(uintptr_t)again.address)[1] == 0xabcd);                   /* the object's own memory */
+    struct drm_gem_close cl = {.handle = cr.handle};
+    assert(fake_ioctl(&f, DRM_IOCTL_GEM_CLOSE, &cl, sizeof(cl)) == 0 && f.mem_live == 1); /* mapped: kept */
+    struct cg_drm_unmap u = {m.address, 8192};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_UNMAP, &u, sizeof(u)) == 0 && f.mem_live == 1);
+    u = (struct cg_drm_unmap){again.address, 4096};
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_UNMAP, &u, sizeof(u)) == 0 && f.mem_live == 0); /* last mapping */
+    assert(fake_ioctl(&f, CG_DRM_IOCTL_UNMAP, &u, sizeof(u)) == -EINVAL);
+    fake_fini(&f);
+}
+
+int r300_seam_case(void); /* gallium_r300_seam.c */
 
 int main(void) {
     unsigned fds = open_fds();
@@ -485,10 +769,22 @@ int main(void) {
          * (r300_clear: colour/depth clear through the CB/ZB, no CPU map). */
         assert(f.cs >= 1 && f.cs_relocs >= 1 && f.mmap == 0);
         assert(f.bad_packet == 0 && f.bad_reloc == 0);
-        pthread_mutex_destroy(&f.lock);
+        fake_fini(&f);
     }
     printf("PASS present: refused with -EOPNOTSUPP (kernel present path not in this round), display memory "
            "untouched, command streams well formed, no handle leaked\n");
+
+    map_refusals();
+    printf("PASS mappings: GEM_MMAP offsets as radeon_mode_dumb_mmap (ILP32 offset space), CG_DRM_IOCTL_MAP "
+           "refuses non-node offsets, overlong and executable maps, keeps the object's memory across maps and "
+           "until the last unmap\n");
+    triangle_case("notiling", "R300_TRIANGLE_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0);
+    triangle_case("notiling,noimmd", "R300_TRIANGLE_VBUF_DUMP",
+                  "immediate mode off (3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2 from the vertex buffer object)", 1);
+    printf("PASS triangle: glClear + one flat triangle on a linear colour buffer, inline and from a vertex buffer "
+           "object, buffer objects mapped only through the personality, every mapping, object and descriptor "
+           "released\n");
+    r300_seam_case();
 
     cm_platform_shutdown();
     assert(open_fds() == fds);

@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-2 host test: the unchanged Linux v6.1.100 radeon units
- * on a register/CP/GART/BIOS model. Round 1: CP microcode load, ring start
+ * fx-r300 rounds 1-3 host test: the unchanged Linux v6.1.100 radeon units
+ * on a register/CP/GART/BIOS model. Round 3: the units run on the shared
+ * Linux DRM layer (src/kernel/drivers/video/linuxdrm: drm_drv/drm_file/
+ * drm_ioctl/drm_gem/drm_vma_manager/dma-fence/dma-resv compiled from
+ * upstream), the device is bound through the layer (linuxdrm_bind with the
+ * module's probe), and the CP hands every register write and type-3 packet
+ * to the R300 3D engine model (radeon_kms_r300_model.c), so the Mesa r300
+ * triangle streams render pixels after the real radeon_cs_ioctl and
+ * r300_cs_parse accepted them. Round 1: CP microcode load, ring start
  * and test, IB pool and test, fences, the CS checker. Round 2: the device
  * loaded through radeon_kms_load (upstream radeon_device_init with the
  * BIOS-table units of decision D4 reading a synthetic COMBIOS or ATOM ROM),
@@ -34,6 +41,7 @@
 #include "radeon_family.h"
 #include "ciuki_radeon_kms.h"
 #include "radeon_kms_harness.h"
+#include "radeon_kms_r300_model.h"
 
 static int failures;
 int rk_trap_failures; /* named trap stubs that ran (radeon_kms_traps.c) */
@@ -83,12 +91,15 @@ static struct {
     uint64_t next_bus, clock_us;
     int cp_dead, ib_dead, cp_hung, reset_fails;
     unsigned ring_packets, ib_runs, scratch_writebacks, unmapped, ib_reg_writes, sw_ints;
-    unsigned blits, soft_resets;
+    unsigned blits, soft_resets, r3d_unsupported;
     unsigned long long blit_bytes;
     unsigned faults, depth;
     char last_fault[160];
 } m;
 static uint8_t register_window[REG_BYTES];
+static struct r3d *r3d; /* the 3D engine behind the CP (round 3) */
+static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes);
+static const struct r3d_mem r3d_mem = {NULL, mem_ptr};
 
 static void *bus_ptr(uint64_t bus, size_t bytes)
 {
@@ -122,6 +133,8 @@ static void *gpu_ptr(uint64_t addr, size_t bytes)
     return NULL;
 }
 
+static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes) { (void)ctx; return gpu_ptr(addr, bytes); }
+
 static uint32_t fetch(uint64_t addr)
 {
     uint32_t *p = gpu_ptr(addr, 4);
@@ -138,6 +151,7 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
     if (from_ib) m.ib_reg_writes++;
     if (reg == GEN_INT_STATUS) { if (value & SW_INT_FIRE) { m.reg[reg / 4] |= SW_INT_TEST; m.sw_ints++; } return; }
     m.reg[reg / 4] = value;
+    if (r3d) r3d_write(r3d, reg, value);
     if (reg >= SCRATCH_REG0 && reg < SCRATCH_REG0 + 32) {
         unsigned n = (reg - SCRATCH_REG0) / 4;
         if (m.reg[SCRATCH_UMSK / 4] & (1u << n)) {
@@ -177,38 +191,44 @@ static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rpt
             *rptr = (*rptr + 1) & mask;
             cp_write((h & 0x7ff) << 2, a, !ring);
             cp_write(((h >> 11) & 0x7ff) << 2, b, !ring);
-        } else if (type == 3 && ((h >> 8) & 0xff) == BITBLT_MULTI) {
-            /* 6.2.2.9: GUI_CONTROL, SETUP_BODY (per its bits 0-3, no brush
-             * for BRUSH_TYPE 15), then (SRC_X|SRC_Y, DST_X|DST_Y, W|H) triples;
-             * X in [31:16], Y in [15:0], W in [29:16], H in [13:0]. */
-            uint32_t body[64], n = count < 64 ? count : 64, k = 0, src_po = 0, dst_po = 0;
+        } else if (type == 3) {
+            /* The packet body as the CP fetches it. */
+            static uint32_t body[1u << 16];
+            uint32_t op = (h >> 8) & 0xff, n = count < (1u << 16) ? count : (1u << 16);
             for (uint32_t i = 0; i < count; i++) {
                 uint32_t v = fetch(base + 4ull * (*rptr & mask));
                 *rptr = (*rptr + 1) & mask;
                 if (i < n) body[i] = v;
             }
-            uint32_t gui = body[k++];
-            if (gui & 1) src_po = body[k++];
-            if (gui & 2) dst_po = body[k++];
-            if (gui & 4) k++;
-            if (gui & 8) k += 2;
-            uint32_t bpp = ((gui >> 8) & 0xf) == 6 ? 4 : 2;
-            uint64_t src = (uint64_t)(src_po & 0x3fffff) << 10, dst = (uint64_t)(dst_po & 0x3fffff) << 10;
-            uint32_t sp = ((src_po >> 22) & 0xff) * 64, dp = ((dst_po >> 22) & 0xff) * 64;
-            for (; k + 3 <= n; k += 3) {
-                uint32_t sx = body[k] >> 16, sy = body[k] & 0x3fff, dx = body[k + 1] >> 16, dy = body[k + 1] & 0x3fff;
-                uint32_t w = (body[k + 2] >> 16) & 0x3fff, hgt = body[k + 2] & 0x3fff;
-                for (uint32_t row = 0; row < hgt; row++) {
-                    uint8_t *s = gpu_ptr(src + (uint64_t)(sy + row) * sp + sx * bpp, (size_t)w * bpp);
-                    uint8_t *d = gpu_ptr(dst + (uint64_t)(dy + row) * dp + dx * bpp, (size_t)w * bpp);
-                    if (!s || !d) { m.unmapped++; continue; }
-                    memmove(d, s, (size_t)w * bpp);
-                    m.blit_bytes += (size_t)w * bpp;
+            if (op == BITBLT_MULTI) {
+                /* 6.2.2.9: GUI_CONTROL, SETUP_BODY (per its bits 0-3, no brush
+                 * for BRUSH_TYPE 15), then (SRC_X|SRC_Y, DST_X|DST_Y, W|H) triples;
+                 * X in [31:16], Y in [15:0], W in [29:16], H in [13:0]. */
+                uint32_t k = 0, src_po = 0, dst_po = 0;
+                uint32_t gui = body[k++];
+                if (gui & 1) src_po = body[k++];
+                if (gui & 2) dst_po = body[k++];
+                if (gui & 4) k++;
+                if (gui & 8) k += 2;
+                uint32_t bpp = ((gui >> 8) & 0xf) == 6 ? 4 : 2;
+                uint64_t src = (uint64_t)(src_po & 0x3fffff) << 10, dst = (uint64_t)(dst_po & 0x3fffff) << 10;
+                uint32_t sp = ((src_po >> 22) & 0xff) * 64, dp = ((dst_po >> 22) & 0xff) * 64;
+                for (; k + 3 <= n; k += 3) {
+                    uint32_t sx = body[k] >> 16, sy = body[k] & 0x3fff, dx = body[k + 1] >> 16, dy = body[k + 1] & 0x3fff;
+                    uint32_t w = (body[k + 2] >> 16) & 0x3fff, hgt = body[k + 2] & 0x3fff;
+                    for (uint32_t row = 0; row < hgt; row++) {
+                        uint8_t *s = gpu_ptr(src + (uint64_t)(sy + row) * sp + sx * bpp, (size_t)w * bpp);
+                        uint8_t *d = gpu_ptr(dst + (uint64_t)(dy + row) * dp + dx * bpp, (size_t)w * bpp);
+                        if (!s || !d) { m.unmapped++; continue; }
+                        memmove(d, s, (size_t)w * bpp);
+                        m.blit_bytes += (size_t)w * bpp;
+                    }
+                    m.blits++;
                 }
-                m.blits++;
+            } else if (r3d && n == count) {
+                /* NOP and the 3D packets: the 3D engine model (round 3). */
+                if (r3d_packet3(r3d, op, body, n, &r3d_mem) < 0) m.r3d_unsupported++;
             }
-        } else if (type == 3) {
-            *rptr = (*rptr + count) & mask; /* NOP and 3D packets: no register state in the model */
         }
         if (!ring && *rptr >= dwords) break;
     }
@@ -330,10 +350,13 @@ static unsigned long p_from_user(void *ctx, void *to, unsigned long long from, u
 static unsigned long p_to_user(void *ctx, unsigned long long to, const void *from, unsigned long n)
 { (void)ctx; if (!n) return 0; if (!to) return n; memcpy((void *)(uintptr_t)to, from, n); return 0; }
 static bool verbose;
-static void p_vlog(void *ctx, int level, const char *fmt, va_list ap)
+static void p_log(void *ctx, const char *line)
 {
     (void)ctx;
-    if (verbose || level == 0) { fprintf(stderr, "  [linux %d] ", level); vfprintf(stderr, fmt, ap); }
+    /* The layer's bounded records (printk levels in the text); errors and
+     * the layer's own BUG/WARN records always, the rest with -v. */
+    if (verbose || strstr(line, "BUG") || strstr(line, "WARN") || strstr(line, "<3>") || strstr(line, "error"))
+        fprintf(stderr, "  [linux] %s\n", line);
 }
 static void p_fault(void *ctx, const char *what, const char *file, int line)
 {
@@ -381,6 +404,7 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
     memset(&m, 0, sizeof(m));
     m.vram = vram;
     memset(m.vram, 0, VRAM_BYTES);
+    if (r3d) r3d_reset(r3d);
     m.next_bus = 0x01000000;
     /* A card the BIOS posted (VBE mode on CRTC 1). */
     m.reg[CRTC_GEN_CNTL / 4] = 1u << 25;            /* RADEON_CRTC_EN */
@@ -449,7 +473,7 @@ static struct radeon_kms_platform platform = {
     .alloc = p_alloc, .free = p_free, .read = reg_read, .write = reg_write, .read8 = reg_read8, .write8 = reg_write8,
     .now_us = p_now, .delay_us = p_delay, .tick = p_tick, .dma_alloc = p_dma_alloc, .dma_free = p_dma_free,
     .firmware = p_firmware, .firmware_release = p_firmware_release, .config = p_config, .copy_from_user = p_from_user,
-    .copy_to_user = p_to_user, .vlog = p_vlog, .fault = p_fault, .register_base = REG_BASE,
+    .copy_to_user = p_to_user, .log = p_log, .fault = p_fault, .register_base = REG_BASE,
     .register_window = register_window, .register_bytes = REG_BYTES,
     .aperture_base = APER_BASE, .aperture_bytes = VRAM_BYTES, .rom = p_rom, .rom_release = p_rom_release,
     .unmap_client = p_unmap_client,
@@ -667,8 +691,12 @@ static void test_gem(const struct board *b)
     CHECK(rk_gem_flink(f, h_gtt) == -95); /* global names */
     CHECK(rk_prime_export(f, h_gtt) == -95);
     CHECK(rk_cp_init(f) == -13);          /* DRM_ROOT_ONLY */
-    CHECK(rk_cp_idle(f) == -22);          /* drm_invalid_op (DRI1 number) */
-    CHECK(rk_raw(f, 0x12345678u, NULL) == -25); /* not a DRM ioctl: -ENOTTY */
+    /* Round 3: clients are render-minor files of the layer, so upstream
+     * drm_ioctl_permit answers a DRI1 number without DRM_RENDER_ALLOW with
+     * -EACCES (drm_ioctl.c 547-549) before drm_invalid_op would run. */
+    CHECK(rk_cp_idle(f) == -13);
+    CHECK(rk_raw(f, 0x00007a01u, NULL) == -25); /* _IO('z', 1), not a DRM ioctl: drm_ioctl -ENOTTY */
+    CHECK(rk_raw(f, 0x12345678u, NULL) == -22); /* a 4660-byte argument: over CIUKI_DRM_IOCTL_ARGUMENT_MAX */
     struct rk_reloc ghost[] = {{9, 0, GEM_DOMAIN_VRAM, 0}};
     CHECK(rk_cs(f, ib, 4, ghost, 1) == -2);
     /* Handle close revokes the client's mapping of it; a second close fails. */
@@ -803,6 +831,14 @@ static void test_gartsize(void)
 
 /* Decision D7: lockup -> upstream radeon_gpu_reset (r300_asic_reset,
  * r300_resume) -> -EAGAIN; bounded retries, then quarantine. */
+/* Linux v6.1.100 sequence: GEM_WAIT_IDLE waits through
+ * dma_resv_wait_timeout -> radeon_fence_default_wait (radeon_fence.c
+ * 1058-1098), which the lockup work does not wake (radeon_fence_check_lockup,
+ * 267-307, sets needs_reset and wakes fence_queue only): the first wait ends
+ * at its 30 s timeout (the model's clock) with -EBUSY and needs_reset set;
+ * the next wait sees needs_reset before sleeping (-EDEADLK) and
+ * radeon_gem_handle_lockup resets the GPU (-EAGAIN on success). Round 2's
+ * service header woke every tick, which hid the first, timed-out wait. */
 static int hang_and_wait(struct radeon_kms_file *f, unsigned h)
 {
     struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
@@ -810,6 +846,8 @@ static int hang_and_wait(struct radeon_kms_file *f, unsigned h)
     m.cp_hung = 1;
     int r = rk_cs(f, ib, 4, rel, 1);
     if (r) return r;
+    r = rk_gem_wait_idle(f, h);
+    if (r != -16) return r ? r : -1000;
     return rk_gem_wait_idle(f, h);
 }
 
@@ -826,6 +864,8 @@ static void test_reset(void)
     for (unsigned i = 1; i <= RADEON_KMS_RESET_LIMIT_DEFAULT; i++) {
         int r = hang_and_wait(f, h);
         radeon_kms_status(&st);
+        if (verbose) fprintf(stderr, "  reset %u: r %d resets %u q %d accel %d soft %u hung %d\n", i, r, st.resets,
+                             st.quarantined, st.accel_working, m.soft_resets, m.cp_hung);
         CHECK(r == -11 && st.resets == i && !st.quarantined && st.accel_working); /* -EAGAIN after a good reset */
         CHECK(m.soft_resets == i && !m.cp_hung);
     }
@@ -859,17 +899,20 @@ static void test_reset(void)
     CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
 }
 
-/* The command stream Mesa 21.3.9 r300 submits for glClear (recorded by
+/* The command streams Mesa 21.3.9 r300 submits (recorded by
  * tests/host/gallium_r300_test.c, R300_CS_DUMP), replayed through the real
  * radeon_cs_ioctl and r300_cs_parse with objects of the recorded sizes,
- * domains and tiling. */
+ * domains and tiling; `data` records (round 3) are what the CPU wrote into
+ * an object through its mapping, written here through the decision D3
+ * mapping (GEM_MMAP offset, radeon_kms_map) before the next CS. */
 #define REPLAY_FILE "tests/host/radeon_kms_r300_glclear.cs"
 #define ZB_DEPTHOFFSET 0x4f20
 struct replay_bo { unsigned old, handle, domain, tiling, pitch; unsigned long long size; };
-static int replay(struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nbos, int shrink, unsigned *submitted)
+static int replay_file(const char *file, struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nbos, int shrink,
+                       unsigned *submitted)
 {
-    FILE *fp = fopen(REPLAY_FILE, "r");
-    char line[512];
+    FILE *fp = fopen(file, "r");
+    static char line[4096];
     static uint32_t ib[16384];
     struct rk_reloc relocs[64];
     unsigned ndw = 0, nrel = 0, want_dw = 0, want_rel = 0, fl0 = 0, fl1 = 0;
@@ -884,6 +927,28 @@ static int replay(struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nb
             if (shrink && b->tiling) b->size /= 2; /* a colour/depth buffer half the size the stream needs */
             CHECK(rk_gem_create(f, b->size, b->domain, 0, &b->handle) == 0);
             if (b->tiling || b->pitch) CHECK(rk_gem_set_tiling(f, b->handle, b->tiling, b->pitch) == 0);
+        } else if (!strncmp(line, "data ", 5)) {
+            /* data <old-handle> <byte-offset> <hex dwords...> */
+            unsigned h, off, handle = 0, nd = 0;
+            int used = 0;
+            uint32_t words[64];
+            char *s, *e;
+            if (sscanf(line + 5, "%u %u %n", &h, &off, &used) < 2) { CHECK(0); continue; }
+            for (unsigned i = 0; i < *nbos; i++) if (bos[i].old == h) handle = bos[i].handle;
+            s = line + 5 + used;
+            for (unsigned long v = strtoul(s, &e, 16); e != s && nd < 64; s = e, v = strtoul(s, &e, 16)) words[nd++] = (uint32_t)v;
+            unsigned long long offset = 0;
+            struct radeon_kms_mapping map;
+            CHECK(handle && rk_gem_mmap(f, handle, &offset) == 0);
+            unsigned long long bytes = 0;
+            for (unsigned i = 0; i < *nbos; i++) if (bos[i].handle == handle) bytes = bos[i].size;
+            CHECK(bytes && off + 4ull * nd <= bytes);
+            if (radeon_kms_map(f, offset, bytes, &map) == 0) {
+                memcpy((uint8_t *)map.kernel + off, words, 4u * nd);
+                CHECK(radeon_kms_unmap(f, offset) == 0);
+            } else {
+                CHECK(!"map of a data record");
+            }
         } else if (!strncmp(line, "cs ", 3)) {
             sscanf(line + 3, "%u %u %u %u", &fl0, &fl1, &want_dw, &want_rel);
             ndw = nrel = 0;
@@ -905,6 +970,11 @@ static int replay(struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nb
     }
     fclose(fp);
     return result;
+}
+
+static int replay(struct radeon_kms_file *f, struct replay_bo *bos, unsigned *nbos, int shrink, unsigned *submitted)
+{
+    return replay_file(REPLAY_FILE, f, bos, nbos, shrink, submitted);
 }
 
 static void test_replay(void)
@@ -941,6 +1011,81 @@ static void test_replay(void)
     radeon_kms_close(f);
     printf("replay: Mesa 21.3.9 r300 glClear stream (%u CS, %u objects) accepted by radeon_cs_ioctl/r300_cs_parse, "
            "colour and depth relocated, executed; with half-size buffers refused before the CP PASS\n", n, nbos);
+    unload_and_check();
+}
+
+
+/* Round 3: the first rendered triangle in the host model. Mesa 21.3.9 r300's
+ * glClear + glBegin(GL_TRIANGLES) red triangle on a 64x32 drawable
+ * (tests/host/radeon_kms_r300_triangle*.cs, recorded by
+ * gallium_r300_test.c), through GEM_CREATE/SET_TILING/GEM_MMAP + the D3
+ * mapping for the vertex data, radeon_cs_ioctl with r300_cs_parse, the IB
+ * on the CP ring loaded with R300_cp.bin, and the 3D engine model: the
+ * colour buffer must hold the black clear and a red triangle covering the
+ * clip-space triangle (-0.5,-0.5) (0.5,-0.5) (0,0.5) on a 64x32 viewport,
+ * 256 pixels of area. */
+#define RB3D_COLORPITCH0 0x4e38
+static void test_triangle(const char *file, const char *label)
+{
+    struct radeon_kms_file *f = NULL;
+    struct replay_bo bos[16];
+    unsigned nbos = 0, n = 0;
+    struct r3d_stats st0, st;
+    CHECK(load(0x4150, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    r3d_get_stats(r3d, &st0);
+    unsigned ib0 = m.ib_runs, uns0 = m.r3d_unsupported;
+    int r = replay_file(file, f, bos, &nbos, 0, &n);
+    CHECK(r == 0 && n >= 1 && nbos >= 2);
+    CHECK(rk_idle() == 0 && m.ib_runs == ib0 + n);
+    r3d_get_stats(r3d, &st);
+    if (st.unsupported != st0.unsupported) fprintf(stderr, "  model: %s\n", st.last_unsupported);
+    CHECK(st.unsupported == st0.unsupported && m.r3d_unsupported == uns0);
+    CHECK(st.draws > st0.draws && st.triangles > st0.triangles);
+    /* The colour buffer the CP received is one of the replayed objects
+     * (r300_packet0_check relocated RB3D_COLOROFFSET0). */
+    int colour = 0;
+    for (unsigned i = 0; i < nbos; i++) {
+        unsigned mem;
+        unsigned long long gpu;
+        int pinned;
+        CHECK(rk_bo_where(f, bos[i].handle, &mem, &gpu, &pinned) == 0);
+        colour |= m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu;
+    }
+    CHECK(colour);
+    unsigned red = 0, black = 0, other = 0, outside = 0, minx = 64, maxx = 0, miny = 32, maxy = 0;
+    unsigned widest_row = 0, widest = 0;
+    for (unsigned y = 0; y < 32; y++) {
+        unsigned row = 0;
+        for (unsigned x = 0; x < 64; x++) {
+            uint32_t v = 0;
+            if (r3d_read_color(r3d, &r3d_mem, x, y, &v)) { other++; continue; }
+            if ((v & 0x00ffffffu) == 0x00ff0000u) {
+                red++; row++;
+                if (x < minx) minx = x;
+                if (x > maxx) maxx = x;
+                if (y < miny) miny = y;
+                if (y > maxy) maxy = y;
+                if (x < 15 || x > 48 || y < 7 || y > 24) outside++;
+            } else if ((v & 0x00ffffffu) == 0) {
+                black++;
+            } else {
+                other++;
+            }
+        }
+        if (row > widest) { widest = row; widest_row = y; }
+    }
+    uint32_t centre = 0, corner = 1;
+    CHECK(r3d_read_color(r3d, &r3d_mem, 32, 16, &centre) == 0 && (centre & 0x00ffffffu) == 0x00ff0000u);
+    CHECK(r3d_read_color(r3d, &r3d_mem, 1, 1, &corner) == 0 && (corner & 0x00ffffffu) == 0);
+    /* The analytic area is 256 pixels; the edge pixels decide the rest
+     * (pixel-centre sampling of a 32-pixel base and two 16-pixel slopes). */
+    CHECK(red >= 200 && red <= 320 && outside == 0 && other == 0 && red + black == 64 * 32);
+    CHECK(widest >= 28 && (widest_row <= 9 || widest_row >= 22)); /* the base row is one of the two horizontal edges */
+    printf("triangle (%s): Mesa 21.3.9 r300 stream (%u CS, %u objects) accepted by radeon_cs_ioctl/r300_cs_parse, "
+           "run from the IB by the CP with R300_cp.bin, rendered by the 3D model: %u red pixels in x %u..%u y %u..%u "
+           "(base row %u, %u wide), %u black, %u draws/%u triangles PASS\n", label, n, nbos, red, minx, maxx, miny, maxy,
+           widest_row, widest, black, st.draws - st0.draws, st.triangles - st0.triangles);
+    radeon_kms_close(f);
     unload_and_check();
 }
 
@@ -1005,8 +1150,24 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     m.vram = aligned_alloc(4096, VRAM_BYTES);
     if (!m.vram) return 2;
+    r3d = r3d_create();
+    if (!r3d) return 2;
     platform.aperture_window = m.vram;
     if (radeon_kms_bind(&platform)) return 2;
+    /* The shared layer's own state lives until power-off, as Linux's
+     * built-in DRM core does: radix_tree_init's node cache (linuxdrm_init),
+     * the per-CPU radix-tree preload pool idr_preload fills in
+     * drm_minor_alloc (RADIX_TREE_PRELOAD_SIZE = 11 nodes on ILP32,
+     * lib/radix-tree.c) and the current task's pid record of drm_open. One
+     * warm-up bind/open/close/unbind cycle reaches that state; after it,
+     * everything a bind or a client allocates must be released again. */
+    {
+        struct radeon_kms_file *warm = NULL;
+        if (load(0x4150, RK_BUS_AGP, 0) || radeon_kms_open(CLIENT_A, &warm)) return 2;
+        radeon_kms_close(warm);
+        unload_and_check();
+    }
+    const unsigned long long layer_allocs = live_allocs;
     test_identity();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
     test_gem(&boards[3]); /* RV380, PCIE GART */
@@ -1017,13 +1178,17 @@ int main(int argc, char **argv)
     test_gartsize();
     test_reset();
     test_replay();
+    test_triangle("tests/host/radeon_kms_r300_triangle.cs", "3D_DRAW_IMMD_2");
+    test_triangle("tests/host/radeon_kms_r300_triangle_vbuf.cs", "3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2");
     test_failures();
     CHECK(radeon_kms_unbind() == 0);
-    CHECK(live_allocs == 0);
+    CHECK(live_allocs == layer_allocs);
     CHECK(rk_trap_failures == 0);
-    if (live_allocs) fprintf(stderr, "  %llu allocations still live\n", live_allocs);
+    if (live_allocs != layer_allocs)
+        fprintf(stderr, "  %llu allocations still live (layer boot state %llu)\n", live_allocs, layer_allocs);
     void *vram = m.vram;
     free(vram);
+    r3d_destroy(r3d);
     if (failures) { fprintf(stderr, "radeon_kms_cp_test: %d failure(s)\n", failures); return 1; }
     printf("radeon_kms_cp_test: PASS\n");
     return 0;

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-r300 rounds 1-2: seam between the Linux v6.1.100 radeon KMS units (with
- * their service header include/ciuki_radeon_kms_linux.h and port.c) and the
- * CiukiOS side (the radeon2d-hosted owner, owner.c, or a host test). Plain C
- * types only: this header is included both by translation units that use
- * the Linux fixed-width names and by units that use <stdint.h>.
+ * fx-r300 rounds 1-3: seam between the Linux v6.1.100 radeon KMS units (on
+ * the shared Linux DRM layer since round 3: src/kernel/drivers/video/
+ * linuxdrm, plus the family overlay include/ciuki_radeon_kms_ldrm.h and
+ * port.c) and the CiukiOS side (the radeon2d-hosted owner, owner.c, or a
+ * host test). Plain C types only: this header is included both by
+ * translation units that use the Linux fixed-width names and by units that
+ * use <stdint.h>.
  *
  * One device per boot (the baseline has one display owner); bind() installs
  * the services the port forwards every Linux call to. Nothing here probes
@@ -42,10 +44,13 @@ struct radeon_kms_platform {
     /* PCI configuration space of the owner's function (no other device). */
     int (*config)(void *ctx, int write, unsigned int where, unsigned int bytes, unsigned int *value);
     /* The current ioctl caller's memory (the transport's drm_user_copy);
-     * both return the bytes not copied, as Linux. */
+     * both return the bytes not copied, as Linux. Addresses are the 32-bit
+     * user addresses of CiukiOS (the layer's struct linuxdrm_user). */
     unsigned long (*copy_from_user)(void *ctx, void *to, unsigned long long from, unsigned long n);
     unsigned long (*copy_to_user)(void *ctx, unsigned long long to, const void *from, unsigned long n);
-    void (*vlog)(void *ctx, int level, const char *fmt, va_list ap);
+    /* One bounded record line of the module or the layer (round 3: the
+     * layer's printk/dev_* records, struct linuxdrm_platform.log). */
+    void (*log)(void *ctx, const char *line);
     /* An upstream BUG/WARN, an excluded path that ran, or an MMIO access
      * outside the lent BAR: the owner quarantines the 3D service. */
     void (*fault)(void *ctx, const char *what, const char *file, int line);
@@ -91,13 +96,22 @@ struct radeon_kms_counters {
     unsigned long long reads, writes, faults, excluded_calls, irq_polls, work_runs, firmware_loads, irq_lines;
 };
 
-/* 0, or -16 (EBUSY) while another platform is bound. */
+/* 0, or -16 (EBUSY) while another platform is bound. The first bind also
+ * initialises the shared Linux DRM layer (linuxdrm_init) with a platform
+ * that forwards to the bound radeon platform (one display owner per boot). */
 int radeon_kms_bind(const struct radeon_kms_platform *platform);
 /* Refused (-16) while work items or the interrupt handler are registered. */
 int radeon_kms_unbind(void);
-/* The owner's poll: delivers the polled interrupt (the handler request_irq
- * registered, as if its line fired) and runs due work items. */
+/* The owner's poll (linuxdrm_poll): one wait step (the polled interrupt:
+ * the handler request_irq registered, as if its line fired) and the
+ * layer's due timers and work items. */
 void radeon_kms_poll(void);
+/* The polled interrupt alone, for the layer's wait steps (port.c). */
+void radeon_kms_irq_poll(void);
+/* The bound device of the shared layer (NULL: not loaded), for the owner's
+ * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1). */
+struct linuxdrm_device;
+struct linuxdrm_device *radeon_kms_layer_device(void);
 void radeon_kms_counters(struct radeon_kms_counters *out);
 /* Linux v6.1.100 drm_pciids.h identity of an admitted device: family is a
  * radeon_family value, flags the RADEON_* flags of the table entry.
@@ -151,9 +165,10 @@ void radeon_kms_close(struct radeon_kms_file *file);
 long radeon_kms_ioctl(struct radeon_kms_file *file, unsigned int cmd, unsigned long arg);
 /* Decision D3: a CPU mapping of the object whose GEM_MMAP offset is offset.
  * GTT pages are handed out as they are; a VRAM object is moved to GTT first
- * (pinned VRAM is refused). kernel/bus describe the pages; the mapping lasts
- * until radeon_kms_unmap or a revoke (platform.unmap_client). */
-struct radeon_kms_mapping { void *kernel; const unsigned long long *bus; unsigned int pages; int writable; };
+ * (pinned VRAM is refused). kernel/first_bus describe the pages (one
+ * contiguous block in the thin TTM adapter); the mapping lasts until
+ * radeon_kms_unmap or a revoke (platform.unmap_client). */
+struct radeon_kms_mapping { void *kernel; unsigned long long first_bus; unsigned int pages; int writable; };
 int radeon_kms_map(struct radeon_kms_file *file, unsigned long long offset, unsigned long long bytes,
                    struct radeon_kms_mapping *out);
 int radeon_kms_unmap(struct radeon_kms_file *file, unsigned long long offset);

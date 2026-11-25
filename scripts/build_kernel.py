@@ -399,6 +399,12 @@ def main() -> int:
         # "<family>_ddxport.o": "<family>_ddx.o" is the object name of the
         # family's own drivers/video/<family>/ddx.c glue in the list below.
         objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddxport.o")))
+    # Crystal: Linux CS4281/CS46xx, complete NEW_DSP and private platform glue.
+    crystal_recipe = runpy.run_path(str(SRC / "drivers/crystal/build.py"))
+    for c in crystal_recipe["sources"]():
+        o = OBJ / ("crystal_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
