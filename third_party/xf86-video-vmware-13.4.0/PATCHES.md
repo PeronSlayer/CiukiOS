@@ -1,14 +1,55 @@
 # xf86-video-vmware 13.4.0 in CiukiOS: changes to upstream
 
-**No upstream file is modified and none is compiled yet.** `upstream/` is the
-release archive (`xf86-video-vmware-13.4.0.tar.xz`, SHA-256
+**No upstream file is modified.** `upstream/` is the release archive
+(`xf86-video-vmware-13.4.0.tar.xz`, SHA-256
 `aed31ee5ed5ecc6e2226705383e7ad06f7602c1376a295305f376b17af3eb81a`, fetched
 from <https://www.x.org/releases/individual/driver/>) byte for byte;
-`SHA256SUMS` lists all 89 files and `tests/host/test_vmwgfx_port.py` verifies
-them.
+`SHA256SUMS` lists all 89 files and `ciuki/generate.py --check` (run by
+`tests/host/test_vmware_ddx.py`) verifies them.
 
-The whole DDX is ported in fx-svga round 5 on `src/kernel/drivers/video/xddx`
-(`docs/design/f7-family-vmware-svga3d.md`, section fx-svga S9): the legacy
-FIFO path (`src/`) and the vmwgfx path (`vmwgfx/`, kernel module KMS, libdrm,
-Mesa `xa`), selected as `src/vmware_bootstrap.c:232-258` does. Every change
-needed then is recorded here.
+fx-svga round 2 compiles the **legacy path** of the DDX on the shared X server
+layer `src/kernel/drivers/video/xddx` (server ABI 1.7.7): every `.c` file of
+`vmware_drv_la_SOURCES` (`upstream/src/Makefile.am:37-64`): `bits2pixels.c`,
+`vmware.c`, `vmwarecurs.c`, `vmwarectrl.c`, `vmwarexinerama.c`,
+`vmwarevideo.c`, `vmwaremodes.c`, `vmware_bootstrap.c`, `vmware_common.c`.
+Recipe: `src/kernel/drivers/video/vmwaresvga/ddx/build.py` (one relocatable
+object, only `vmware_port_*` global). `vmware.c` is compiled from the
+generated view `ciuki/gen/vmware.c`: the upstream file plus the exact-match
+insertions below (items 5–8), each marked `CiukiOS view (PATCHES.md item N)`;
+no upstream line is removed or edited. The vmwgfx path (`vmwgfx/`, `saa/`)
+is not compiled (item 1).
+
+## Items
+
+| # | Where | What and why |
+| --- | --- | --- |
+| 1 | `ciuki/config.h` | What autoconf would write for an i386 host with xorg-server 1.7.7, libpciaccess and **neither libdrm nor xatracker**: `HAVE_XORG_SERVER_1_1_0/1_2_0/1_5_0/1_7_0` (`configure.ac:75-90`; `>= 1.12.0` at `:92` fails). `BUILD_VMWGFX` stays undefined: `configure.ac:116-117` (`PKG_CHECK_MODULES([LIBDRM]...)`) and `:119-128` (`xatracker >= 0.4.0`, Mesa's Gallium `xa` frontend) set `BUILD_VMWGFX=no`, so `:151-153` never runs `AC_DEFINE([BUILD_VMWGFX])`. `vmware_bootstrap.c` then hooks the legacy path (`:296-300` `VMwarePciProbe` → `vmwlegacy_hookup`; `:232-258` `VMwarePreinitStub` logs "Driver was compiled without KMS- and 3D support."). This matches fx-gpuplat lead decision D3 (2026-11-25): vmware 13.4.0 where UMS works keeps modes in the DDX. |
+| 2 | recipe flags (`DEFINES`) | `-DRENDER=1 -DPANORAMIX=1` for every source of the object: what xorg-server 1.7.7's generated `xorg-server.h` defines for a default build (`xorg-server-1.7.7/configure.ac:1062` `AC_DEFINE(RENDER)`, `:1002` `AC_DEFINE(PANORAMIX)` with Xinerama on by default). With `RENDER`, `xddx_dix.h` defines `ARGB_CURSOR` as `include/cursor.h:58-60` does, so `xf86CursorInfoRec` has one layout in the driver and the server role and the alpha cursor (`vmwarecurs.c:143-191`, `:316-320`) is compiled. |
+| 3 | `ciuki/config.h` | 13.4.0 calls the C allocator (xorg-server 1.13 removed `xalloc`) and mixes it with X server allocations (`xnfcalloc`'ed `driverPrivate` released with `free()` in `VMWAREFreeRec`); `malloc/calloc/realloc/free` name the one X server heap of the port. |
+| 4 | `ciuki/vmware_port.c` (`xddx_wait_port`, `xddx_wait_keep`) | `vmwareWaitForFB` (`vmware.c:200-204`) loops on `SVGA_REG_BUSY` without a bound, through the index/value port pair (`outl(indexReg, SVGA_REG_BUSY)` before every `inl(valueReg)`). The two link-time hooks of `xddx.h` make that loop one supervised engine wait: the index write of the wait does not end it, and past `XDDX_ENGINE_BUDGET_US` the read is answered 0 with the fault `engine_timeout` latched (the port then refuses FIFO work; host test "wedged device"). No upstream byte changes. |
+| 5 | `ciuki/gen/vmware.c` (3 insertions), `ciuki_vmware_fifo_mapped` | `VMWAREInitFIFO` returns `void` and keeps a stale pointer when `pci_device_map_range` fails (`vmware.c:1062-1071`), and `VMWAREScreenInit` ignores `VMWAREMapMem`'s result (`:1408`) before `memset(pVMWARE->FbBase, ...)`. The view ends `VMWAREScreenInit` (after `VMWAREInitFIFO` and after `VMWAREMapMem`) and `VMWAREEnterVT` with `FALSE` instead of dereferencing a mapping the platform refused. Host tests "FIFO mapping refused", "framebuffer mapping refused". |
+| 6 | `ciuki/gen/vmware.c` (1 insertion), `vmware_port_attach` | An attached screen (the firmware/presenter frame at the device's current size, the driver's own default mode, `vmware.c:630-643`) keeps its frame: the `memset` of `FbSize` bytes at `:1413` is skipped; the full-screen `SVGA_CMD_UPDATE` that follows shows the kept frame. Explicit modes clear as upstream. |
+| 7 | `ciuki/gen/vmware.c` (2 functions appended) | `ciuki_vmware_stop_fifo`/`ciuki_vmware_init_fifo` call the static `VMWAREStopFIFO`/`VMWAREInitFIFO` for the FIFO hand-over to the vmwgfx kernel port (one FIFO user, `docs/design/f7-family-vmware-svga3d.md` S3): `vmware_port_fifo_release` drains (`vmwareWaitForFB` and `NEXT_CMD == STOP`) before stopping; `vmware_port_fifo_reclaim` is `VMWAREEnterVT`'s FIFO step. |
+| 8 | `ciuki/gen/vmware.c` (1 insertion) | `VMWAREPreInit` saves the VGA state (`VMWARESave` → `vgaHWSave`, `vmware.c:372-376`) before anything sets `hwp->IOBase`: only `VMWAREScreenInit` calls `vgaHWGetIOBase` (`:1393-1394`), and xorg-server 1.7.7's `vgaHWGetHWRec` leaves it 0 (`third_party/xorg-server-headers/src/vgaHW.c:1625-1716`). The CRTC index/data and input-status-1 accesses would then address ports 04h, 05h and 0Ah, the ISA DMA controller. The view calls `vgaHWGetIOBase` right after `vgaHWGetHWRec`. Upstream defect, found by the host model (it flagged the read of port 0Ah). |
+| 9 | `ciuki/vmware_port.c` (`xddx_display_modes`) | An explicit mode is a server run whose `Display` subsection names it (`hw/xfree86/common/xf86Mode.c:1463-1475` puts named modes first), so `VMWAREPreInit` takes its size as the virtual size (`vmware.c:699-701`); the legacy driver never programs less than its virtual size (`VMWAREModeInit`, `:884-885`), so a smaller explicit mode is a new server generation. |
+| 10 | `ciuki/vmware_port.c` (`generation_end`) | `VMWAREScreenInit` appends its default modes and the hardware maximum to `pScrn->modes` at every generation (`vmware.c:1548-1560`, untimed `VMWAREAddDisplayMode` entries). In a server that lives as long as the kernel they would accumulate; the closed generation's entries are removed, and the driver's pointers to records the server freed are cleared. |
+
+## Server-side (xddx) additions this port uses
+
+Recorded in `src/kernel/drivers/video/xddx/` (shared, used by no earlier port
+unless stated; every earlier DDX host test still passes):
+`ShadowFBInit2` damage callbacks (`xddx_damage_begin/_end`); the
+`HARDWARE_CURSOR_SOURCE_MASK_NOT_INTERLEAVED` realization; `xddx_cursor_use`
+(the core cursor record shown to `UseHWCursor`) and `xddx_cursor_argb`
+(`UseHWCursorARGB`/`LoadCursorARGB`, `ARGB_CURSOR` servers only);
+`xf86DestroyCursorInfoRec` by the driver itself (`vmwareCursorCloseScreen`) no
+longer double-frees the server role's record; option strings are heap copies
+the driver may free (`vmware.c:1356`, `:1369`); dix `AddExtension`/
+`CheckExtension`/`CloseDownExtensions` registrations (VMWARE_CTRL, VMware
+Xinerama), `noPanoramiXExtension = TRUE` as `os/utils.c` defaults;
+`xf86DuplicateMode`, `xf86ModesAdd`, `xf86EnableDisableFBAccess`,
+`fbCreateDefColormap`, `GetImage`/`CopyWindow` screen hooks, `xstrdup`,
+`xf86BlockSIGIO`; `strcpy`/`strncpy`/`strcmp`/`atoi` in the C subset; and
+binary32 soft-float (`__addsf3`/`__subsf3`/`__mulsf3`/`__divsf3`/`__fixsfsi`/
+`__truncdfsf2`) for `vmwaremodes.c:132-137` (a `float` mode clock), checked
+against the host's arithmetic.

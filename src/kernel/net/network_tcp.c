@@ -162,10 +162,15 @@ static int netbios_name(const char *name,ip_addr_t *ip)
             if(r) { e=error(r); break; }
             unsigned bytes=netbuf_len(response); uint32_t address=0;
             bool valid=netbuf_fromport(response)==137 && bytes<=1536 && (flood || ip_addr_cmp(netbuf_fromaddr(response),&target));
+            bool negative=false;
             if(valid) { netbuf_copy(response,reply,(uint16_t)bytes);
+                negative=!flood && cu_name_negative(reply,bytes,query,query_bytes)!=0;
                 valid=cu_name_answer(reply,bytes,query,query_bytes,&address,0,0)!=0; }
             netbuf_delete(response);
             if(valid) { ip_addr_set_ip4_u32(ip,address); fs_contig_free(reply,1536); netconn_delete(conn); return 0; }
+            /* fx-resolvqual: a WINS negative answer (RFC 1002 4.2.14): the
+             * node type's next step at once (KB 119493). */
+            if(negative) { attempt=which*3+2; break; }
         }
     }
     fs_contig_free(reply,1536); netconn_delete(conn); return e ? e : -ENOENT;

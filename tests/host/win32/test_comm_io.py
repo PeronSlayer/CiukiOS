@@ -26,6 +26,9 @@ class Kernel32CommIoTests(unittest.TestCase):
         result = subprocess.run([program], capture_output=True, text=True, timeout=120,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxstackrec COM: terminated synchronous read/write/event', result.stdout)
+        self.assertIn('PASS fx-cxstackrec COM: overlapped issuer stopped before its worker, cleaner stopped holding the table lock',
+                      result.stdout)
         for part in ('overlapped ReadFile', 'overlapped WriteFile', 'PurgeComm', 'ReadFileEx', 'non-overlapped',
                      'io workers='):
             self.assertIn('PASS kernel32 comm ' + part, result.stdout)

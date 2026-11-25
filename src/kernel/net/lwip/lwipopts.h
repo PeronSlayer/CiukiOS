@@ -147,6 +147,7 @@ extern void *ciuki_lwip_heap;
 #define LWIP_HOOK_DHCP_PARSE_OPTION(n,d,s,m,t,o,l,p,a) do {(void)(m);ciuki_stack_dhcp_option(ip_current_input_netif(),t,o,l,p,a);}while(0)
 #define LWIP_HOOK_DHCP_DNS_SERVER(n, i, a) ciuki_stack_dhcp_dns(n, i, a)
 #define LWIP_HOOK_DNS_SERVER_CHANGED() ciuki_dns_servers_changed()
+#define LWIP_HOOK_DNS_FOUND_STATUS(s) do { if (ciuki_dns_found_status) ciuki_dns_found_status(s); } while (0)
 #define LWIP_ERRNO_INCLUDE <ciuki/abi.h>
 #define LWIP_HOOK_IP4_INPUT(p,n) ((ciuki_dun_input ? ciuki_dun_input(n) : 0) || (ciuki_nbt_input ? ciuki_nbt_input(p,n) : 0))
 /* PPTP host route to the tunnel server and class route (pptp.c). */

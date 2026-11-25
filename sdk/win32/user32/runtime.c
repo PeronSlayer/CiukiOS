@@ -858,6 +858,10 @@ static void cleanup_thread(DWORD tid, UINT mode) {
   /* The victim's WinEvent callbacks may address reclaimed thread state.
    * Remove them before destruction publishes any window events. */
   u32_winevent_cleanup(tid);
+  /* fx-cxstackrec: the victim's clipboard RPC and frame-clip scopes are USER
+   * heap records; drop them before any window is destroyed or repainted. */
+  u32_clip_rpc_cleanup(tid);
+  u32_frame_clip_cleanup(tid);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && (!tid || w->tid == tid)) {

@@ -191,6 +191,8 @@ class Media(unittest.TestCase):
         exe = compile_program('mci', [HERE / 'mci_test.c', *MCI_SOURCES])
         stdout, trace = self.run_harness(exe, 'mci')
         self.assertIn('PASS MCI', stdout)
+        self.assertIn('PASS fx-cxstackrec MCI: terminated waiter', stdout)
+        self.assertIn('PASS fx-cxstackrec MCI: cleanup does not wait for a guard its stopped victim abandoned', stdout)
         golden(self, 'mci.txt', trace)
         for name in ('ima.pcm frames=0..6060', 'ima.pcm frames=1000..2000', 'msadpcm.pcm frames=0..3000',
                      'alaw.pcm frames=0..3001', 'alaw.pcm frames=700..1900', 'ulaw.pcm frames=0..3001'):
@@ -581,7 +583,7 @@ class Media(unittest.TestCase):
         exports = {d['name']: {n for e in census.inspect((out / d['path']).read_bytes())['exports'] for n in e['names']}
                    for d in store['dlls']}
         self.assertEqual(exports['mciavi32.dll'], {'CiukiMciDriver'})
-        self.assertTrue({'mciSendStringA', 'mciSendStringW', 'mciSendCommandA', 'mciSendCommandW', 'mciGetDeviceIDA',
+        self.assertTrue({'CiukiMciThreadCleanup', 'mciSendStringA', 'mciSendStringW', 'mciSendCommandA', 'mciSendCommandW', 'mciGetDeviceIDA',
                          'mciGetDeviceIDW', 'mciGetErrorStringA', 'mciGetErrorStringW', 'mciGetCreatorTask',
                          'mciSetYieldProc', 'mciGetYieldProc', 'mciExecute', 'midiStreamOpen'} <= exports['winmm.dll'])
         for dll in ('winmm.dll', 'mciavi32.dll', 'msvfw32.dll', 'msacm32.dll', 'avifil32.dll'):

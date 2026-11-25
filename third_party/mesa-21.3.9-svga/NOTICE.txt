@@ -1,5 +1,0 @@
-Mesa 21.3.9 (mesa3d.org), the Gallium "svga" driver and its "svga/drm"
-winsys, imported unmodified at their archive paths. MIT license; Copyright
-VMware, Inc. and other contributors as stated in each file's header (see
-also docs/license.rst). The VMware SVGA protocol headers under
-src/gallium/drivers/svga/include are MIT (VMware, Inc.).

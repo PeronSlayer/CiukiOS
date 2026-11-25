@@ -90,11 +90,12 @@ void tdfx_engine_quarantine(struct tdfx_engine *e,const char *why)
 { assert(e==&owner_engine && why); e->active=e->cpu_safe=false; e->quarantined=true; m.quarantines++; }
 void kpreempt_point(void) { assert(m.locks==m.unlocks); }
 static void bgqual_observe(const char *line);
-static char owner_result[768];
+static char owner_result[768],owner_armed[768];
 void klog(const char *fmt,...) {
     assert(m.locks==m.unlocks); char line[768]; va_list ap; va_start(ap,fmt);
     vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); bgqual_observe(line);
     if (strstr(line,"[3d] probe driver=tdfx result=")) strcpy(owner_result,line);
+    if (strstr(line,"[3d] probe driver=tdfx phase=armed")) strcpy(owner_armed,line);
 }
 #define BGQUAL_CLOCK m.clock
 #define BGQUAL_LOCKED (m.locks!=m.unlocks)
@@ -115,6 +116,12 @@ int main(int argc,char **argv)
         .fb={.phys=0xe0000000,.size=FIRST-8192,.width=96,.height=80,.bpp=h3 ? 16 : 32,.generation=42,
              .red_pos=h3 ? 11 : 16,.red_size=h3 ? 5 : 8,.green_pos=h3 ? 5 : 8,.green_size=h3 ? 6 : 8,.blue_size=h3 ? 5 : 8}};
     owner_pci=(struct pci_func){.vendor=0x121a,.device=h3 ? 5 : 9,.bar={0xf0000000,0xe0000000}};
+    /* fx-tdfxall: h5-v4 is the DDX's Voodoo4 identity 121a:0007; h5-v5 a
+     * Voodoo5 5500 whose 2D owner proved two dies out of SLI/AA and drives
+     * the master die (engine.dies); h5-banshee stays outside the owner. */
+    if (strstr(scenario,"v4")) owner_pci.device=7;
+    if (strstr(scenario,"v5")) owner_engine.dies=2;
+    if (strstr(scenario,"banshee")) owner_pci.device=3;
     g_boot.display.vram_bytes=FIRST+BYTES;
     memcpy(g_boot.options,"3d=probe",9);
     if (strstr(scenario,"retained")) previous_marker=true;
@@ -162,7 +169,13 @@ int main(int argc,char **argv)
     }
     bool forced=strstr(scenario,"forced")!=0;
     bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed") ||
-        !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx");
+        !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx") || !strcmp(scenario,"h5-v4") || !strcmp(scenario,"h5-v5");
+    if (strstr(scenario,"v4") || strstr(scenario,"v5")) {
+        char want[64];
+        snprintf(want,sizeof(want),"pci=121a:%04x revision=0 dies=%u ",owner_pci.device,owner_engine.dies);
+        assert(strstr(owner_armed,want) && strstr(owner_result,"result=qualified reason=Q1_Q4"));
+    }
+    if (strstr(scenario,"banshee")) assert(!owner_armed[0] && strstr(owner_result,"result=refused reason=identity_mode_store") && !m.writes);
     if (good) {
         assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);
         struct ciuki_r3d_caps caps; render3d_backend_caps(s,&caps); assert(caps.features);

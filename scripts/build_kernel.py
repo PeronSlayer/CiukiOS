@@ -399,6 +399,21 @@ def main() -> int:
         # "<family>_ddxport.o": "<family>_ddx.o" is the object name of the
         # family's own drivers/video/<family>/ddx.c glue in the list below.
         objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddxport.o")))
+    # fx-svga (staged, not linked): the Linux v6.1.100 vmwgfx module and its
+    # TTM/GEM/dma-buf closure, unmodified, over drivers/video/vmwaresvga/
+    # vmwgfx (port.c, drm_adapter.c, pending.c, device.c). Every canonical
+    # build compiles it with the kernel flags and combines it into one object
+    # exporting only vmw_port_*, but no owner binds it yet
+    # (docs/design/f7-family-vmware-svga3d.md S3/S11), so the object is not
+    # part of the kernel image: appending it to objs is the owner-integration
+    # round's step, together with its caller.
+    vmwgfx_recipe = runpy.run_path(str(SRC / "drivers/video/vmwaresvga/vmwgfx/build.py"))
+    vmwgfx_objs = []
+    for c in vmwgfx_recipe["sources"]():
+        o = OBJ / ("vmwgfx_port_" + c.parent.name + "_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *vmwgfx_recipe["flags"](c), *vmwgfx_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        vmwgfx_objs.append(o)
+    vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port_staged.o")
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")

@@ -7,7 +7,7 @@
  * SVGA_FIFO_FENCE_GOAL, interrupts (SVGA_IRQSTATUS_PORT, SVGA_REG_IRQMASK),
  * command buffers (SVGA_REG_COMMAND_LOW/HIGH, SVGACBHeader status codes) and
  * the device context commands. Every protocol number below names its line
- * in the vendored headers ("mesa:" = third_party/mesa-21.3.9-svga/src/gallium/
+ * in the vendored headers ("mesa:" = third_party/mesa-21.3.9/src/gallium/
  * drivers/svga/include, "linux:" = third_party/linux-vmwgfx-6.1.100/drivers/
  * gpu/drm/vmwgfx/device_include); test_vmwgfx_port.py checks each citation.
  *
@@ -149,7 +149,75 @@
 #define SVGA3D_FIFO_CAPS_RECORD_DEVCAPS 0x100u      /* linux:svga_reg.h:502 SVGA3D_FIFO_CAPS_RECORD_DEVCAPS */
 #define SVGA_3D_CMD_BASE 1040u                      /* mesa:svga3d_cmd.h:59 SVGA_3D_CMD_BASE */
 #define SVGA_3D_CMD_CONTEXT_DEFINE 1045u            /* mesa:svga3d_cmd.h:66 SVGA_3D_CMD_CONTEXT_DEFINE */
-#define SVGA_3D_CMD_MAX 1276u                       /* mesa:svga3d_cmd.h:331 SVGA_3D_CMD_MAX */
+#define SVGA_3D_CMD_MAX 1303u                       /* linux:svga3d_cmd.h:329 SVGA_3D_CMD_MAX */
+/* fx-svga round 2: GMR2, guest-backed objects and the commands whose
+ * device-visible effect the model checks (Linux 6.1.100 device headers). */
+#define SVGA_CMD_DEFINE_GMR2 41u                    /* linux:svga_reg.h:653 SVGA_CMD_DEFINE_GMR2 */
+#define SVGA_CMD_REMAP_GMR2 42u                     /* linux:svga_reg.h:654 SVGA_CMD_REMAP_GMR2 */
+#define SVGA_REMAP_GMR2_PPN32 0u                    /* linux:svga_reg.h:852 SVGA_REMAP_GMR2_PPN32 */
+#define SVGA_REMAP_GMR2_VIA_GMR 0x1u                /* linux:svga_reg.h:853 SVGA_REMAP_GMR2_VIA_GMR */
+#define SVGA_REMAP_GMR2_PPN64 0x2u                  /* linux:svga_reg.h:854 SVGA_REMAP_GMR2_PPN64 */
+#define SVGA_REMAP_GMR2_SINGLE_PPN 0x4u             /* linux:svga_reg.h:855 SVGA_REMAP_GMR2_SINGLE_PPN */
+#define SVGA_3D_CMD_SURFACE_DEFINE 1040u            /* linux:svga3d_cmd.h:46 SVGA_3D_CMD_SURFACE_DEFINE */
+#define SVGA_3D_CMD_SURFACE_DESTROY 1041u           /* linux:svga3d_cmd.h:47 SVGA_3D_CMD_SURFACE_DESTROY */
+#define SVGA_3D_CMD_SURFACE_DMA 1044u               /* linux:svga3d_cmd.h:50 SVGA_3D_CMD_SURFACE_DMA */
+#define SVGA_3D_CMD_CONTEXT_DESTROY 1046u           /* linux:svga3d_cmd.h:52 SVGA_3D_CMD_CONTEXT_DESTROY */
+#define SVGA_3D_CMD_SETRENDERTARGET 1050u           /* linux:svga3d_cmd.h:56 SVGA_3D_CMD_SETRENDERTARGET */
+#define SVGA_3D_CMD_CLEAR 1057u                     /* linux:svga3d_cmd.h:63 SVGA_3D_CMD_CLEAR */
+#define SVGA_3D_CMD_SET_OTABLE_BASE 1091u           /* linux:svga3d_cmd.h:99 SVGA_3D_CMD_SET_OTABLE_BASE */
+#define SVGA_3D_CMD_DESTROY_GB_MOB 1094u            /* linux:svga3d_cmd.h:103 SVGA_3D_CMD_DESTROY_GB_MOB */
+#define SVGA_3D_CMD_DEFINE_GB_SURFACE 1097u         /* linux:svga3d_cmd.h:107 SVGA_3D_CMD_DEFINE_GB_SURFACE */
+#define SVGA_3D_CMD_DESTROY_GB_SURFACE 1098u        /* linux:svga3d_cmd.h:108 SVGA_3D_CMD_DESTROY_GB_SURFACE */
+#define SVGA_3D_CMD_BIND_GB_SURFACE 1099u           /* linux:svga3d_cmd.h:109 SVGA_3D_CMD_BIND_GB_SURFACE */
+#define SVGA_3D_CMD_DEFINE_GB_CONTEXT 1107u         /* linux:svga3d_cmd.h:118 SVGA_3D_CMD_DEFINE_GB_CONTEXT */
+#define SVGA_3D_CMD_DESTROY_GB_CONTEXT 1108u        /* linux:svga3d_cmd.h:119 SVGA_3D_CMD_DESTROY_GB_CONTEXT */
+#define SVGA_3D_CMD_BIND_GB_CONTEXT 1109u           /* linux:svga3d_cmd.h:120 SVGA_3D_CMD_BIND_GB_CONTEXT */
+#define SVGA_3D_CMD_SET_OTABLE_BASE64 1115u         /* linux:svga3d_cmd.h:128 SVGA_3D_CMD_SET_OTABLE_BASE64 */
+#define SVGA_3D_CMD_DEFINE_GB_SURFACE_V2 1134u      /* linux:svga3d_cmd.h:154 SVGA_3D_CMD_DEFINE_GB_SURFACE_V2 */
+#define SVGA_3D_CMD_DEFINE_GB_MOB64 1135u           /* linux:svga3d_cmd.h:155 SVGA_3D_CMD_DEFINE_GB_MOB64 */
+#define SVGA_3D_CMD_DEFINE_GB_SURFACE_V4 1267u      /* linux:svga3d_cmd.h:304 SVGA_3D_CMD_DEFINE_GB_SURFACE_V4 */
+/* fx-svga round 2, end-to-end (Gallium svga through the port): DX and
+ * guest-backed image commands the harness counts. */
+#define SVGA_3D_CMD_PRESENT 1058u                   /* linux:svga3d_cmd.h:64 SVGA_3D_CMD_PRESENT */
+#define SVGA_3D_CMD_SET_SHADER 1061u                /* linux:svga3d_cmd.h:67 SVGA_3D_CMD_SET_SHADER */
+#define SVGA_3D_CMD_DRAW_PRIMITIVES 1063u           /* linux:svga3d_cmd.h:69 SVGA_3D_CMD_DRAW_PRIMITIVES */
+#define SVGA_3D_CMD_UPDATE_GB_IMAGE 1101u           /* linux:svga3d_cmd.h:111 SVGA_3D_CMD_UPDATE_GB_IMAGE */
+#define SVGA_3D_CMD_READBACK_GB_IMAGE 1103u         /* linux:svga3d_cmd.h:113 SVGA_3D_CMD_READBACK_GB_IMAGE */
+#define SVGA_3D_CMD_DX_DEFINE_CONTEXT 1143u         /* linux:svga3d_cmd.h:166 SVGA_3D_CMD_DX_DEFINE_CONTEXT */
+#define SVGA_3D_CMD_DX_DESTROY_CONTEXT 1144u        /* linux:svga3d_cmd.h:167 SVGA_3D_CMD_DX_DESTROY_CONTEXT */
+#define SVGA_3D_CMD_DX_BIND_CONTEXT 1145u           /* linux:svga3d_cmd.h:168 SVGA_3D_CMD_DX_BIND_CONTEXT */
+#define SVGA_3D_CMD_DX_SET_SHADER 1150u             /* linux:svga3d_cmd.h:173 SVGA_3D_CMD_DX_SET_SHADER */
+#define SVGA_3D_CMD_DX_DRAW 1152u                   /* linux:svga3d_cmd.h:175 SVGA_3D_CMD_DX_DRAW */
+#define SVGA_3D_CMD_DX_DRAW_INDEXED 1153u           /* linux:svga3d_cmd.h:176 SVGA_3D_CMD_DX_DRAW_INDEXED */
+#define SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS 1158u     /* linux:svga3d_cmd.h:181 SVGA_3D_CMD_DX_SET_VERTEX_BUFFERS */
+#define SVGA_3D_CMD_DX_SET_RENDERTARGETS 1161u      /* linux:svga3d_cmd.h:184 SVGA_3D_CMD_DX_SET_RENDERTARGETS */
+#define SVGA_3D_CMD_DX_CLEAR_RENDERTARGET_VIEW 1176u /* linux:svga3d_cmd.h:199 SVGA_3D_CMD_DX_CLEAR_RENDERTARGET_VIEW */
+#define SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE 1182u     /* linux:svga3d_cmd.h:205 SVGA_3D_CMD_DX_UPDATE_SUBRESOURCE */
+#define SVGA_3D_CMD_DX_READBACK_SUBRESOURCE 1183u   /* linux:svga3d_cmd.h:206 SVGA_3D_CMD_DX_READBACK_SUBRESOURCE */
+#define SVGA_3D_CMD_DX_DEFINE_RENDERTARGET_VIEW 1187u /* linux:svga3d_cmd.h:210 SVGA_3D_CMD_DX_DEFINE_RENDERTARGET_VIEW */
+#define SVGA_3D_CMD_DX_DEFINE_SHADER 1201u          /* linux:svga3d_cmd.h:224 SVGA_3D_CMD_DX_DEFINE_SHADER */
+#define SVGA_3D_CMD_DX_BIND_SHADER 1203u            /* linux:svga3d_cmd.h:226 SVGA_3D_CMD_DX_BIND_SHADER */
+#define SVGA_3D_CMD_DX_SET_COTABLE 1207u            /* linux:svga3d_cmd.h:230 SVGA_3D_CMD_DX_SET_COTABLE */
+#define SVGA3D_MOBFMT_PT_0 0u                       /* linux:svga3d_types.h:1513 SVGA3D_MOBFMT_PT_0 */
+#define SVGA3D_MOBFMT_PT_1 1u                       /* linux:svga3d_types.h:1515 SVGA3D_MOBFMT_PT_1 */
+#define SVGA3D_MOBFMT_PT_2 2u                       /* linux:svga3d_types.h:1516 SVGA3D_MOBFMT_PT_2 */
+#define SVGA3D_MOBFMT_RANGE 3u                      /* linux:svga3d_types.h:1517 SVGA3D_MOBFMT_RANGE */
+#define SVGA3D_MOBFMT_PT64_0 4u                     /* linux:svga3d_types.h:1518 SVGA3D_MOBFMT_PT64_0 */
+#define SVGA3D_MOBFMT_PT64_1 5u                     /* linux:svga3d_types.h:1519 SVGA3D_MOBFMT_PT64_1 */
+#define SVGA3D_MOBFMT_PT64_2 6u                     /* linux:svga3d_types.h:1520 SVGA3D_MOBFMT_PT64_2 */
+#define SVGA3D_MOBFMT_EMPTY 7u                      /* linux:svga3d_types.h:1522 SVGA3D_MOBFMT_EMPTY */
+#define SVGA_OTABLE_DX_MAX 6u                       /* linux:svga3d_types.h:1481 SVGA_OTABLE_DX_MAX */
+#define SVGA_GMR_NULL 0xffffffffu                   /* linux:svga_reg.h:237 SVGA_GMR_NULL */
+#define SVGA_GMR_FRAMEBUFFER 0xfffffffeu            /* linux:svga_reg.h:238 SVGA_GMR_FRAMEBUFFER */
+#define SVGA3D_INVALID_ID 0xffffffffu               /* linux:svga3d_types.h:40 SVGA3D_INVALID_ID */
+#define SVGA3D_X8R8G8B8 1u                          /* linux:svga3d_types.h:146 SVGA3D_X8R8G8B8 */
+#define SVGA3D_A8R8G8B8 2u                          /* linux:svga3d_types.h:149 SVGA3D_A8R8G8B8 */
+#define SVGA3D_CLEAR_COLOR 0x1u                     /* linux:svga3d_types.h:905 SVGA3D_CLEAR_COLOR */
+#define SVGA3D_RT_COLOR0 2u                         /* linux:svga3d_types.h:916 SVGA3D_RT_COLOR0 */
+#define SVGA3D_WRITE_HOST_VRAM 1u                   /* linux:svga3d_types.h:1409 SVGA3D_WRITE_HOST_VRAM */
+#define SVGA3D_READ_HOST_VRAM 2u                    /* linux:svga3d_types.h:1410 SVGA3D_READ_HOST_VRAM */
+#define MODEL_GMRS 8192u                            /* the model's SVGA_REG_GMR_MAX_IDS */
+#define MODEL_MOBS 16384u
 
 /* SVGACBHeader with the SVGA_CAP_CMD_BUFFERS_2 offset field (linux:
  * svga_reg.h:296-311; Mesa 21.3.9's older header has mustBeZero[8] there). */
@@ -172,7 +240,7 @@ _Static_assert(sizeof(struct model_cb_header) == 64, "SVGACBHeader is 64 bytes")
  * (test convention: a syntactically valid header the host rejects). */
 #define MODEL_POISON 0xdeadbeefu
 #define MODEL_LOG 16384
-#define MODEL_DMA 2048
+#define MODEL_DMA 4096
 
 enum model_profile {
     PROFILE_QEMU_V11,      /* stock QEMU v11.0.0 -vga vmware */
@@ -219,6 +287,24 @@ struct svga_model {
     uint32_t bad_access, fifo_errors, fifo_wraps, irqs_raised;
     uint32_t ignored_irq;  /* IRQ register/port accesses on a host without SVGA_CAP_IRQMASK */
     uint32_t fifo_initial[SVGA_FIFO_NUM_REGS];
+    /* round 2: BAR1 contents (the owner's mapping, vmw_port_config.vram),
+     * GMRs, MOBs and object tables as the device holds them. Every guest page
+     * a GMR, MOB or page table names must be a live DMA page of the guest. */
+    uint8_t *vram;
+    /* Optional guest-memory window (end-to-end harness): one contiguous bus
+     * range at `window`, page i live while window_live[i] is nonzero; checked
+     * before the per-allocation table. */
+    uint8_t *window;
+    const uint8_t *window_live;
+    uint64_t window_bus, window_bytes;
+    struct model_region { uint32_t pages; uint64_t *ppn; bool live; } *gmr, *mob;
+    struct { uint32_t bytes, pages; bool set; } otable[SVGA_OTABLE_DX_MAX];
+    uint32_t pages_checked, gmr_defines, gmr_remaps, mob_defines, mob_destroys, otable_sets, otable_clears;
+    uint32_t gmr_live, mob_live, dma_to_vram, dma_to_gmr, bind_checks;
+    uint32_t pt_formats;               /* bit n: an SVGAMobFormat n page table was walked */
+    uint32_t remaps_ppn32, remaps_ppn64;
+    uint32_t cmd_count[SVGA_3D_CMD_MAX];   /* executed 3D commands by id */
+    uint32_t last_payload[SVGA_3D_CMD_MAX][8], last_bytes[SVGA_3D_CMD_MAX];   /* the latest of each id */
     bool line;             /* INTx asserted: irq_status & IRQMASK */
     /* Optional concurrent host thread: a real SVGA host consumes the FIFO on
      * its own CPU while the guest spins (vmw_local_fifo_reserve's wrapped
@@ -248,6 +334,12 @@ static void model_raise(struct svga_model *m, uint32_t flag)
 
 static uint8_t *model_dma_ptr(struct svga_model *m, uint64_t bus, size_t bytes)
 {
+    if (m->window && bus >= m->window_bus && bytes <= m->window_bytes && bus - m->window_bus <= m->window_bytes - bytes) {
+        uint64_t off = bus - m->window_bus;
+        for (uint64_t pg = off / 4096; pg < (off + (bytes ? bytes : 1) + 4095) / 4096; pg++)
+            if (!m->window_live[pg]) return NULL;
+        return m->window + off;
+    }
     for (unsigned i = 0; i < m->ndma; i++) {
         struct model_dma *d = &m->dma[i];
         if (d->live && bus >= d->bus && bytes <= d->bytes && bus - d->bus <= d->bytes - bytes)
@@ -261,6 +353,131 @@ static void model_log(struct svga_model *m, uint32_t id, uint32_t arg)
     if (m->nlog + 2 <= MODEL_LOG) { m->log[m->nlog++] = id; m->log[m->nlog++] = arg; }
 }
 
+/* ---- guest memory descriptors (round 2) -------------------------------------
+ * A page table (SVGAMobFormat, linux:svga3d_types.h:1510-1523): PT_n holds
+ * 32-bit PPNs, PT64_n 64-bit PPNs, depth n levels of 4 KiB table pages above
+ * the data pages; PT_0/PT64_0 name the single data page itself; RANGE is a
+ * physically contiguous run. Fills ppn[] (data pages) when given. */
+static bool model_page_ok(struct svga_model *m, uint64_t ppn)
+{
+    m->pages_checked++;
+    return model_dma_ptr(m, ppn << 12, 4096) != NULL;
+}
+static bool model_pt_walk(struct svga_model *m, uint32_t fmt, uint64_t base, uint32_t bytes, uint64_t *ppn)
+{
+    uint32_t pages = (bytes + 4095) / 4096, esz, depth;
+    if (fmt < 32) m->pt_formats |= 1u << fmt;
+    if (fmt == SVGA3D_MOBFMT_EMPTY) return bytes == 0;
+    if (fmt == SVGA3D_MOBFMT_RANGE) {
+        for (uint32_t i = 0; i < pages; i++) { if (!model_page_ok(m, base + i)) return false; if (ppn) ppn[i] = base + i; }
+        return true;
+    }
+    if (fmt <= SVGA3D_MOBFMT_PT_2) { esz = 4; depth = fmt - SVGA3D_MOBFMT_PT_0; }
+    else if (fmt >= SVGA3D_MOBFMT_PT64_0 && fmt <= SVGA3D_MOBFMT_PT64_2) { esz = 8; depth = fmt - SVGA3D_MOBFMT_PT64_0; }
+    else return false;
+    uint32_t per = 4096 / esz;
+    if (depth == 0) {
+        if (pages > 1 || !model_page_ok(m, base)) return false;
+        if (ppn && pages) ppn[0] = base;
+        return true;
+    }
+    uint32_t span = depth == 1 ? 1 : per;             /* data pages per root entry */
+    if (pages > per * span) return false;
+    const uint8_t *root = model_dma_ptr(m, base << 12, 4096);
+    if (!root) return false;
+    m->pages_checked++;
+    for (uint32_t i = 0, done = 0; done < pages; i++) {
+        uint64_t e = esz == 8 ? ((const uint64_t *)root)[i] : ((const uint32_t *)root)[i];
+        if (depth == 1) {
+            if (!model_page_ok(m, e)) return false;
+            if (ppn) ppn[done] = e;
+            done++;
+            continue;
+        }
+        const uint8_t *pt = model_dma_ptr(m, e << 12, 4096);
+        if (!pt) return false;
+        m->pages_checked++;
+        for (uint32_t j = 0; j < per && done < pages; j++, done++) {
+            uint64_t d = esz == 8 ? ((const uint64_t *)pt)[j] : ((const uint32_t *)pt)[j];
+            if (!model_page_ok(m, d)) return false;
+            if (ppn) ppn[done] = d;
+        }
+    }
+    return true;
+}
+
+static void model_region_free(struct model_region *r) { free(r->ppn); r->ppn = NULL; r->pages = 0; r->live = false; }
+
+/* SVGAGuestPtr of a SURFACE_DMA (linux:svga3d_types.h SVGAGuestPtr): the
+ * framebuffer (VRAM offset) or a defined GMR; the transfer must stay in it. */
+static bool model_guest_ptr(struct svga_model *m, uint32_t gmr, uint32_t offset, uint32_t bytes)
+{
+    if (gmr == SVGA_GMR_FRAMEBUFFER) { m->dma_to_vram++; return offset <= m->vram_bytes && bytes <= m->vram_bytes - offset; }
+    if (gmr >= MODEL_GMRS || !m->gmr[gmr].live) return false;
+    m->dma_to_gmr++;
+    uint64_t end = (uint64_t)offset + bytes;
+    if (end > (uint64_t)m->gmr[gmr].pages * 4096) return false;
+    for (uint64_t pg = offset / 4096; pg < (end + 4095) / 4096; pg++)
+        if (!m->gmr[gmr].ppn[pg] || !model_page_ok(m, m->gmr[gmr].ppn[pg])) return false;
+    return true;
+}
+
+/* Effect of a 3D command the model checks; false: the host rejects it. */
+static bool model_3d(struct svga_model *m, uint32_t id, const uint32_t *b, uint32_t bytes)
+{
+    if (id < SVGA_3D_CMD_MAX) {
+        m->cmd_count[id]++;
+        m->last_bytes[id] = bytes;
+        memcpy(m->last_payload[id], b, (bytes < 32 ? bytes : 32) & ~3u);
+    }
+    switch (id) {
+    case SVGA_3D_CMD_SET_OTABLE_BASE:                    /* linux:svga3d_cmd.h:1087-1094, PPN32 base */
+    case SVGA_3D_CMD_SET_OTABLE_BASE64: {                /* linux:svga3d_cmd.h:1097-1104, PPN64 base */
+        bool wide = id == SVGA_3D_CMD_SET_OTABLE_BASE64;
+        if (bytes < (wide ? 24u : 20u)) return false;
+        uint32_t type = b[0], size = b[wide ? 3 : 2], fmt = b[wide ? 5 : 4];
+        uint64_t base = wide ? (b[1] | (uint64_t)b[2] << 32) : b[1];
+        if (type >= SVGA_OTABLE_DX_MAX) return false;
+        m->otable_sets++;
+        if (!size) { m->otable[type].set = false; m->otable_clears++; return true; }
+        if (!model_pt_walk(m, fmt, base, size, NULL)) return false;
+        m->otable[type].set = true; m->otable[type].bytes = size; m->otable[type].pages = (size + 4095) / 4096;
+        return true;
+    }
+    case SVGA_3D_CMD_DEFINE_GB_MOB64: {                  /* linux:svga3d_cmd.h:1138-1144 */
+        if (bytes < 20) return false;
+        uint32_t mobid = b[0], fmt = b[1], size = b[4];
+        uint64_t base = b[2] | (uint64_t)b[3] << 32;
+        if (mobid >= MODEL_MOBS || m->mob[mobid].live) return false;
+        uint32_t pages = (size + 4095) / 4096;
+        uint64_t *ppn = calloc(pages ? pages : 1, sizeof(*ppn));
+        if (!ppn || !model_pt_walk(m, fmt, base, size, ppn)) { free(ppn); return false; }
+        m->mob[mobid] = (struct model_region){pages, ppn, true};
+        m->mob_defines++; m->mob_live++;
+        return true;
+    }
+    case SVGA_3D_CMD_DESTROY_GB_MOB:
+        if (bytes < 4 || b[0] >= MODEL_MOBS || !m->mob[b[0]].live) return false;
+        model_region_free(&m->mob[b[0]]);
+        m->mob_destroys++; m->mob_live--;
+        return true;
+    case SVGA_3D_CMD_BIND_GB_SURFACE:                    /* {sid, mobid} */
+    case SVGA_3D_CMD_BIND_GB_CONTEXT:                    /* {cid, mobid, validContents} */
+        if (bytes < 8) return false;
+        m->bind_checks++;
+        return b[1] == SVGA3D_INVALID_ID || (b[1] < MODEL_MOBS && m->mob[b[1]].live);
+    case SVGA_3D_CMD_SURFACE_DMA: {                      /* SVGA3dCmdSurfaceDMA + SVGA3dCopyBox[] + suffix */
+        if (bytes < 28 + 36 + 12) return false;
+        uint32_t gmr = b[0], offset = b[1], pitch = b[2];
+        const uint32_t *box = b + 7;                     /* x y z w h d srcx srcy srcz */
+        uint64_t span = (uint64_t)(box[7] + (box[4] ? box[4] - 1 : 0)) * pitch + (uint64_t)(box[6] + box[3]) * 4;
+        return span <= 0xffffffffu && model_guest_ptr(m, gmr, offset, (uint32_t)span);
+    }
+    default:
+        return true;
+    }
+}
+
 /* One command at words[0..avail); returns its length in words, 0 for a
  * command the host rejects, -1 when it is incomplete. */
 static int model_command(struct svga_model *m, const uint32_t *w, unsigned avail)
@@ -270,6 +487,38 @@ static int model_command(struct svga_model *m, const uint32_t *w, unsigned avail
     switch (id) {
     case SVGA_CMD_UPDATE: if (avail < 5) return -1; model_log(m, id, w[1]); return 5;
     case SVGA_CMD_RECT_COPY: if (avail < 7) return -1; model_log(m, id, w[1]); return 7;
+    case SVGA_CMD_DEFINE_GMR2:                           /* linux:svga_reg.h SVGAFifoCmdDefineGMR2 */
+        if (avail < 3) return -1;
+        if (w[1] >= MODEL_GMRS) return 0;
+        model_region_free(&m->gmr[w[1]]);
+        if (w[2]) {
+            m->gmr[w[1]].ppn = calloc(w[2], sizeof(uint64_t));
+            if (!m->gmr[w[1]].ppn) return 0;
+            m->gmr[w[1]].pages = w[2]; m->gmr[w[1]].live = true;
+        }
+        m->gmr_defines++;
+        model_log(m, id, w[1]);
+        return 3;
+    case SVGA_CMD_REMAP_GMR2: {                          /* linux:svga_reg.h:858-865 + PPN array */
+        if (avail < 5) return -1;
+        uint32_t gid = w[1], flags = w[2], first = w[3], n = w[4];
+        uint32_t esz = (flags & SVGA_REMAP_GMR2_PPN64) ? 2 : 1;
+        uint32_t entries = (flags & SVGA_REMAP_GMR2_SINGLE_PPN) ? 1 : n;
+        if (flags & SVGA_REMAP_GMR2_VIA_GMR) return 0;   /* not used by vmwgfx (vmw_gmr2_bind) */
+        if (avail < 5 + entries * esz) return -1;
+        if (gid >= MODEL_GMRS || !m->gmr[gid].live || first > m->gmr[gid].pages || n > m->gmr[gid].pages - first) return 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t k = (flags & SVGA_REMAP_GMR2_SINGLE_PPN) ? 0 : i;
+            uint64_t ppn = esz == 2 ? (w[5 + 2 * k] | (uint64_t)w[6 + 2 * k] << 32) : w[5 + k];
+            if (flags & SVGA_REMAP_GMR2_SINGLE_PPN) ppn += i;
+            if (!model_page_ok(m, ppn)) return 0;
+            m->gmr[gid].ppn[first + i] = ppn;
+        }
+        m->gmr_remaps++;
+        if (esz == 2) m->remaps_ppn64++; else m->remaps_ppn32++;
+        model_log(m, id, gid);
+        return (int)(5 + entries * esz);
+    }
     case SVGA_CMD_FENCE:
         if (avail < 2) return -1;
         /* mesa:svga_reg.h:1508-1520: copy the fence into SVGA_FIFO_FENCE,
@@ -287,6 +536,7 @@ static int model_command(struct svga_model *m, const uint32_t *w, unsigned avail
             if (bytes & 3) return 0;
             if (avail < 2 + bytes / 4) return -1;
             if (bytes >= 4 && w[2] == MODEL_POISON) return 0;
+            if (!model_3d(m, id, w + 2, bytes)) { fprintf(stderr, "model: 3D command %u rejected\n", id); return 0; }
             model_log(m, id, bytes >= 4 ? w[2] : 0);
             return (int)(2 + bytes / 4);
         }
@@ -668,6 +918,9 @@ static void model_init(struct svga_model *m, enum model_profile p)
         break;
     }
     m->fifo = calloc(m->fifo_bytes / 4, 4);
+    m->gmr = calloc(MODEL_GMRS, sizeof(*m->gmr));
+    m->mob = calloc(MODEL_MOBS, sizeof(*m->mob));
+    m->vram = calloc(1, m->vram_bytes);
     m->regs[SVGA_REG_ID] = SVGA_ID_2;
     m->regs[SVGA_REG_ENABLE] = SVGA_REG_ENABLE_ENABLE;
     m->regs[SVGA_REG_WIDTH] = 1024; m->regs[SVGA_REG_HEIGHT] = 768;
@@ -713,6 +966,10 @@ static void model_free(struct svga_model *m)
 {
     model_stop_thread(m);
     free(m->fifo); m->fifo = NULL;
+    for (unsigned i = 0; m->gmr && i < MODEL_GMRS; i++) model_region_free(&m->gmr[i]);
+    for (unsigned i = 0; m->mob && i < MODEL_MOBS; i++) model_region_free(&m->mob[i]);
+    free(m->gmr); free(m->mob); free(m->vram);
+    m->gmr = m->mob = NULL; m->vram = NULL;
     pthread_mutex_destroy(&m->lock);
 }
 #endif

@@ -21,7 +21,10 @@ enum { K_NONE, K_LISTEN, K_RECV, K_RECVANY, K_DGRECV, K_DGRECVBC, K_RESOLVE };
 #define INCOMING_MS 30000u
 #define CALL_MS 30000u
 #define HANGUP_MS 20000u
-#define CACHE_MS 600000u
+/* fx-resolvqual: Windows 98 MSTCP CacheTimeout default, 360,000 ms (Resource
+ * Kit chapter 31, "TCP/IP Registry Key Entries": "Specifies how long NetBIOS
+ * names are cached ... The default is 360,000 milliseconds (6 minutes)"). */
+#define CACHE_MS 360000u
 #define WINS_TTL 300000u /* seconds requested from WINS, as NetBT */
 
 static uint64_t now(struct nb_engine *e) { return e->ops.now(e->ops.ctx); }
@@ -889,7 +892,10 @@ static void name_response(struct nb_engine *e, const uint8_t *p, unsigned bytes,
             }
             q->status_bytes = NB_ADAPTER_STATUS + keep * NB_NAME_BUFFER; q->found = true; query_finish(e, q); return;
         }
-        if (!same(q->name, name) || type != 0x20) return;
+        /* fx-resolvqual: RFC 1002 4.2.14 NEGATIVE NAME QUERY RESPONSE
+         * carries its RR as type NULL (0x000A), TTL 0, no data (Samba nmbd
+         * sends exactly that); a positive answer is type NB (0x0020). */
+        if (!same(q->name, name) || (type != 0x20 && !(rcode && type == 0x0a))) return;
         bool from_wins = q->phase == 0 && from == e->config.wins[q->server];
         if (q->phase == 0 && !from_wins) return;
         if (rcode) {

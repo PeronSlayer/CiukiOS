@@ -40,6 +40,7 @@
 #define CONFIG_64BIT 1
 #endif
 #define BITS_PER_LONG (__SIZEOF_LONG__ * 8)
+#define BITS_PER_TYPE(type) (sizeof(type) * 8)   /* linux/bitops.h */
 #define BITS_PER_BYTE 8
 #define PAGE_SHIFT 12
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
@@ -271,7 +272,10 @@ size_t ciuki_vmw_strscpy(char *, const char *, size_t);
 #define hweight_long(x) ((unsigned)__builtin_popcountl(x))
 #define ffs(x) __builtin_ffs(x)
 static inline unsigned long __ffs(unsigned long x) { return (unsigned long)__builtin_ctzl(x); }
-static inline unsigned long __fls(unsigned long x) { return BITS_PER_LONG - 1 - (unsigned long)__builtin_clzl(x); }
+/* include/asm-generic/bitops/__fls.h generic___fls: 0 for 0 (the x86 bsr
+ * result is undefined there; ttm_pool_alloc evaluates __fls(0) in its loop
+ * step right before the loop ends, ttm_pool.c:446-448). */
+static inline unsigned long __fls(unsigned long x) { return x ? BITS_PER_LONG - 1 - (unsigned long)__builtin_clzl(x) : 0; }
 static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
 static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 static inline int fls_long(unsigned long x) { return x ? BITS_PER_LONG - __builtin_clzl(x) : 0; }
@@ -335,8 +339,15 @@ int ciuki_vmw_warn(const char *file, int line);
 #define MODULE_PARM_DESC(n, s)
 #define MODULE_DEVICE_TABLE(t, n)
 #define MODULE_IMPORT_NS(n)
-#define module_param_named(n, v, t, p)
-#define module_param(v, t, p)
+/* Module parameters (moduleparam.h): each one gets an accessor
+ * ciuki_vmw_param_<name>() returning the parameter variable, which the
+ * glue sets before module_init the way a Linux command line
+ * `vmwgfx.<name>=<value>` would (only vmwgfx.force_coherent=1 is set,
+ * device.c; the combined object keeps these symbols local). */
+#define module_param_named(n, v, t, p) \
+    __typeof__(v) *ciuki_vmw_param_##n(void); \
+    __typeof__(v) *ciuki_vmw_param_##n(void) { return &(v); }
+#define module_param(v, t, p) module_param_named(v, v, t, p)
 struct module;
 
 /* ---- printk and device messages: the owner's log callback (port.c) ------- */
@@ -1008,9 +1019,6 @@ void ciuki_vmw_free_page(struct page *);
 #define kunmap_atomic(a) ((void)(a))
 #define kmap_local_page_prot(p, prot) page_address(p)
 #define kmap_atomic_prot(p, prot) page_address(p)
-void *ciuki_vmw_vmap(struct page **, unsigned int);
-#define vmap(pages, n, f, prot) ciuki_vmw_vmap((pages), (n))
-#define vunmap(a) ((void)(a))
 #define VM_MAP 0
 #define set_page_dirty(p) ((void)(p))
 #define set_page_dirty_lock(p) ((void)(p))
@@ -1056,7 +1064,6 @@ static inline void writel(u32 v, volatile void __iomem *a) { *(volatile u32 *)a 
 #define memcpy_toio(d, s, n) memcpy((void *)(d), (s), (n))
 #define memcpy_fromio(d, s, n) memcpy((d), (const void *)(s), (n))
 #define memset_io(d, c, n) memset((void *)(d), (c), (n))
-#define ioremap(a, n) ((void __iomem *)0)
 #define iounmap(a) ((void)(a))
 #define MEMREMAP_WB 1
 
@@ -1093,7 +1100,13 @@ struct device {
 #define dev_set_drvdata(d, p) ((d)->driver_data = (p))
 #define get_device(d) (d)
 #define put_device(d) ((void)(d))
-struct pci_dev { struct device dev; unsigned short vendor, device, subsystem_vendor, subsystem_device; unsigned int irq; };
+/* The owner's view of the function (fx-gpuplat 4.1 linuxdrm_owner): BARs
+ * as the owner found and claimed them; the module never scans PCI. */
+struct resource { resource_size_t start, end; unsigned long flags; };
+struct pci_dev {
+    struct device dev; unsigned short vendor, device, subsystem_vendor, subsystem_device;
+    unsigned int irq; u8 revision; struct resource resource[6]; bool is_busmaster;
+};
 #define to_pci_dev(d) container_of((d), struct pci_dev, dev)
 #define PCI_IRQ_LEGACY (1 << 0)
 #define PCI_IRQ_MSI (1 << 1)
@@ -1145,7 +1158,6 @@ unsigned long ciuki_vmw_copy_from_user(void *, const void __user *, unsigned lon
 #define copy_from_user(d, s, n) ciuki_vmw_copy_from_user((d), (s), (n))
 #define u64_to_user_ptr(x) ((void __user *)(uintptr_t)(x))
 #define put_user(v, p) (ciuki_vmw_copy_to_user((p), &(__typeof__(*(p))){(v)}, sizeof(*(p))) ? -EFAULT : 0)
-struct file_operations { struct module *owner; };
 typedef unsigned int __poll_t;
 struct pid;
 struct cred;
@@ -1163,7 +1175,10 @@ struct sync_file;
 #define NUMA_NO_NODE (-1)
 #define MAX_ORDER 11
 #define is_vmalloc_or_module_addr(a) 0
-#define capable(c) 1
+/* Clients of the DRM device are applications: no CiukiOS client holds
+ * CAP_SYS_ADMIN (fx-gpuplat 4.2: DRM_ROOT_ONLY is refused for clients), so
+ * vmw_generic_ioctl's DRM_VMW_UPDATE_LAYOUT check refuses non-masters. */
+#define capable(c) 0
 #define CAP_SYS_ADMIN 21
 #define S_IRUGO 0444
 #define S_IWUSR 0200
@@ -1176,5 +1191,322 @@ struct sync_file;
 #define register_pm_notifier(n) ((void)(n), 0)
 #define unregister_pm_notifier(n) ((void)(n), 0)
 #define num_physpages_unused 0
+
+
+/* ==== fx-svga round 2: TTM, buffer objects, GMR/MOB, resources, ioctls =====
+ * Services of Linux v6.1.100 the TTM core (drivers/gpu/drm/ttm), the
+ * vmwgfx buffer-object, GMR/MOB, resource, execbuf and ioctl units, the
+ * DRM vma manager and dma-resv/dma-fence-array call. Same rules as above:
+ * Linux semantics, every difference stated here and in PATCHES.md. */
+typedef unsigned int uint;                         /* include/linux/types.h */
+#define TASK_COMM_LEN 16
+#define __KERNEL_DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))   /* include/uapi/linux/const.h */
+#define PFN_ALIGN(x) (((unsigned long)(x) + (PAGE_SIZE - 1)) & PAGE_MASK)   /* include/linux/pfn.h */
+#define PFN_DOWN(x) ((x) >> PAGE_SHIFT)
+#define PHYS_PFN(x) ((unsigned long)((x) >> PAGE_SHIFT))
+#define EMULTIHOP 72
+#define EMFILE 24
+#define O_CLOEXEC 02000000
+#define list_for_each_entry_continue_reverse(pos, head, member) \
+    for (pos = list_prev_entry(pos, member); !list_entry_is_head(pos, head, member); pos = list_prev_entry(pos, member))
+/* include/linux/list.h list_bulk_move_tail */
+static inline void list_bulk_move_tail(struct list_head *head, struct list_head *first, struct list_head *last)
+{
+    first->prev->next = last->next; last->next->prev = first->prev;
+    head->prev->next = first; first->prev = head->prev;
+    last->next = head; head->prev = last;
+}
+#define lockdep_is_held(l) 1
+#define rcu_replace_pointer(rcu_ptr, ptr, c) ({ __typeof__(ptr) __tmp = (rcu_ptr); (rcu_ptr) = (ptr); __tmp; })
+static inline void *krealloc_array(void *p, size_t n, size_t s, gfp_t f)
+{ size_t b; if (__builtin_mul_overflow(n, s, &b)) return NULL; return ciuki_vmw_krealloc(p, b, f); }
+static inline void bitmap_set(unsigned long *map, unsigned int start, unsigned int len)
+{ for (unsigned int i = 0; i < len; i++) map[(start + i) / BITS_PER_LONG] |= 1UL << ((start + i) % BITS_PER_LONG); }
+static inline void bitmap_clear(unsigned long *map, unsigned int start, unsigned int len)
+{ for (unsigned int i = 0; i < len; i++) map[(start + i) / BITS_PER_LONG] &= ~(1UL << ((start + i) % BITS_PER_LONG)); }
+/* include/linux/string.h memdup_user / memdup_array_user (mm/util.c). */
+void *ciuki_vmw_memdup_user(const void __user *, size_t);
+#define memdup_user(s, n) ciuki_vmw_memdup_user((s), (n))
+static inline void *memdup_array_user(const void __user *src, size_t n, size_t size)
+{ size_t b; if (__builtin_mul_overflow(n, size, &b)) return ERR_PTR(-EOVERFLOW); return ciuki_vmw_memdup_user(src, b); }
+/* arch/x86: ttm_prot_from_caching tests the CPU family (i686: family 6). */
+struct cpuinfo_x86 { u8 x86; };
+extern struct cpuinfo_x86 boot_cpu_data;
+
+/* ---- memory size (ttm_global_init) ------------------------------------------
+ * si_meminfo reports twice the owner's ram_budget as total RAM, so TTM's own
+ * rule "pool and TT pages at most half of system memory" (ttm_device.c:83-92)
+ * caps TTM at the budget the owner reserved (fx-gpuplat 4.4). */
+struct sysinfo { unsigned long totalram, freeram, sharedram, bufferram, totalswap, freeswap, totalhigh, freehigh; unsigned int mem_unit; };
+void ciuki_vmw_si_meminfo(struct sysinfo *);
+#define si_meminfo(s) ciuki_vmw_si_meminfo(s)
+
+/* ---- debugfs: not built (as CONFIG_DEBUG_FS=n, include/linux/debugfs.h) ---- */
+#define debugfs_create_dir(n, p) ((struct dentry *)ERR_PTR(-ENODEV))
+#define debugfs_create_file(n, m, p, d, f) ((struct dentry *)ERR_PTR(-ENODEV))
+#define debugfs_create_atomic_t(n, m, p, v) do { (void)(v); } while (0)
+#define debugfs_create_u32(n, m, p, v) do { (void)(v); } while (0)
+#define debugfs_create_bool(n, m, p, v) do { (void)(v); } while (0)
+#define debugfs_remove(d) do { (void)(d); } while (0)
+#define debugfs_remove_recursive(d) do { (void)(d); } while (0)
+#define DEFINE_SHOW_ATTRIBUTE(n) static const int n##_fops_unused __attribute__((unused)) = 0
+
+/* ---- shrinkers: no memory-pressure reclaim; the budget above bounds TTM ---- */
+struct shrink_control { gfp_t gfp_mask; int nid; unsigned long nr_to_scan, nr_scanned; };
+struct shrinker {
+    unsigned long (*count_objects)(struct shrinker *, struct shrink_control *);
+    unsigned long (*scan_objects)(struct shrinker *, struct shrink_control *);
+    long batch; int seeks; unsigned flags;
+};
+#define DEFAULT_SEEKS 2
+#define SHRINK_STOP (~0UL)
+#define SHRINK_EMPTY (~0UL - 1)
+#define register_shrinker(s, ...) ((void)(s), 0)
+#define unregister_shrinker(s) ((void)(s))
+#define synchronize_shrinkers() do { } while (0)
+
+/* ---- ida (lib/idr.c semantics over the port's idr) --------------------------- */
+#define ida_init(i) ciuki_vmw_idr_init_base(&(i)->idr, 0)
+#define ida_destroy(i) ciuki_vmw_idr_destroy(&(i)->idr)
+#define ida_alloc_range(i, mn, mx, f) ciuki_vmw_idr_alloc(&(i)->idr, (void *)(i), (int)(mn), (int)(mx) + 1, (f))
+#define ida_alloc_max(i, mx, f) ida_alloc_range((i), 0, (mx), (f))
+#define ida_alloc_min(i, mn, f) ida_alloc_range((i), (mn), INT_MAX - 1, (f))
+#define ida_alloc(i, f) ida_alloc_range((i), 0, INT_MAX - 1, (f))
+#define ida_free(i, id) ((void)ciuki_vmw_idr_remove(&(i)->idr, (unsigned long)(id)))
+
+/* ---- pages from the owner's DMA service (TTM pool, dma_alloc_attrs) ----------
+ * The port selects vmwgfx's vmw_dma_alloc_coherent mode (module parameter
+ * force_coherent=1, vmwgfx_drv.c:661-668), so ttm_pool allocates every TT
+ * page with dma_alloc_attrs and finds its struct page with virt_to_page
+ * (ttm_pool.c:101-124). Higher orders carrying DMA_ATTR_NO_WARN are refused
+ * and ttm_pool_alloc falls back to single pages (ttm_pool.c:444-449); every
+ * page is a pinned 4 KiB page below 4 GiB with its bus address. */
+#define DMA_ATTR_WEAK_ORDERING (1UL << 1)
+#define DMA_ATTR_WRITE_COMBINE (1UL << 2)
+#define DMA_ATTR_NO_KERNEL_MAPPING (1UL << 4)
+#define DMA_ATTR_SKIP_CPU_SYNC (1UL << 5)
+#define DMA_ATTR_FORCE_CONTIGUOUS (1UL << 6)
+#define DMA_ATTR_NO_WARN (1UL << 8)
+void *ciuki_vmw_dma_alloc_attrs(struct device *, size_t, dma_addr_t *, gfp_t, unsigned long);
+void ciuki_vmw_dma_free_attrs(struct device *, size_t, void *, dma_addr_t, unsigned long);
+#define dma_alloc_attrs(d, n, h, f, a) ciuki_vmw_dma_alloc_attrs((d), (n), (h), (f), (a))
+#define dma_free_attrs(d, n, v, h, a) ciuki_vmw_dma_free_attrs((d), (n), (v), (h), (a))
+struct page *ciuki_vmw_virt_to_page(const void *);
+#define virt_to_page(v) ciuki_vmw_virt_to_page(v)
+#define vmalloc_to_page(v) ciuki_vmw_virt_to_page(v)
+#define clear_highpage(p) memset(page_address(p), 0, PAGE_SIZE)
+/* x86 set_memory_* page attributes: CiukiOS maps RAM write-back and the
+ * SVGA device is a virtual device reading guest memory coherently. */
+#define set_pages_wb(p, n) ((void)(p), 0)
+#define set_pages_array_wc(p, n) ((void)(p), 0)
+#define set_pages_array_uc(p, n) ((void)(p), 0)
+#define set_pages_array_wb(p, n) ((void)(p), 0)
+static inline dma_addr_t dma_map_page(struct device *d, struct page *p, size_t off, size_t n, enum dma_data_direction dir)
+{ (void)d; (void)n; (void)dir; return p->bus + (dma_addr_t)off; }
+#define dma_unmap_page(d, a, n, dir) do { (void)(a); } while (0)
+#define dma_get_max_seg_size(d) ((unsigned int)U32_MAX)
+#define dma_max_mapping_size(d) ((size_t)U32_MAX)
+/* Scatter-gather tables serve vmwgfx's vmw_dma_map_bind/populate modes,
+ * which the port never selects (above): the calls refuse. */
+int ciuki_vmw_sg_refused(void);
+#define sg_alloc_table_from_pages_segment(t, p, n, o, s, m, g) ((void)(t), ciuki_vmw_sg_refused())
+#define sg_free_table(t) do { (void)(t); } while (0)
+#define dma_map_sgtable(d, t, dir, a) ((void)(t), ciuki_vmw_sg_refused())
+#define dma_unmap_sgtable(d, t, dir, a) do { (void)(t); } while (0)
+#define __sg_page_iter_start(it, sgl, n, o) do { (void)(it); } while (0)
+#define __sg_page_iter_dma_next(it) ((void)(it), false)
+#define sg_page_iter_dma_address(it) ((void)(it), (dma_addr_t)0)
+#define sg_next(s) ((void)(s), (struct scatterlist *)NULL)
+#define sg_dma_len(s) ((s)->length)
+#define sg_dma_address(s) ((s)->dma_address)
+
+/* ---- kernel mappings ---------------------------------------------------------
+ * vmap maps scattered pages into one contiguous kernel range (TTM kmap of a
+ * multi-page buffer object, ttm_bo_util.c:331-345) through the owner's page
+ * mapping service; ioremap/memremap of a bus range return the owner's
+ * mapping of BAR1 (VRAM) at that offset, NULL outside it. */
+/* Real functions (port.c): struct members named vmap/vunmap (drm_gem
+ * object functions) must not meet a function-like macro. */
+void *vmap(struct page **, unsigned int, unsigned long, pgprot_t);
+void vunmap(const void *);
+void __iomem *ciuki_vmw_ioremap(resource_size_t, unsigned long);
+#define ioremap(a, n) ciuki_vmw_ioremap((a), (n))
+#define ioremap_wc(a, n) ciuki_vmw_ioremap((a), (n))
+#define ioremap_cache(a, n) ciuki_vmw_ioremap((a), (n))
+#define MEMREMAP_WT 2
+#define MEMREMAP_WC 4
+#define memremap(a, n, f) ((void *)ciuki_vmw_ioremap((a), (n)))
+#define memunmap(a) ((void)(a))
+struct io_mapping { resource_size_t base; unsigned long size; pgprot_t prot; void __iomem *iomem; };
+#define io_mapping_map_local_wc(m, off) ((void __iomem *)((u8 __iomem *)(m)->iomem + (off)))
+#define io_mapping_unmap_local(v) ((void)(v))
+#define io_mapping_map_wc(m, off, n) io_mapping_map_local_wc((m), (off))
+#define io_mapping_unmap(v) ((void)(v))
+
+/* ---- files (struct file of the DRM device; no shmem, no fd export) -----------
+ * TT swap-out (ttm_tt_swapout) needs shmem backing store, which CiukiOS does
+ * not have: shmem_file_setup fails with -ENOSPC and the BO stays resident
+ * (TTM handles the failure, ttm_bo.c:1180-1187). Fence file descriptors
+ * (sync_file, DRM_VMW_EXECBUF_FLAG_EXPORT_FENCE_FD) cross no CiukiOS process
+ * boundary: get_unused_fd_flags refuses with -EMFILE before anything is
+ * created, so execbuf fails before submitting. */
+struct file_operations {
+    struct module *owner;
+    loff_t (*llseek)(struct file *, loff_t, int);
+    ssize_t (*read)(struct file *, char __user *, size_t, loff_t *);
+    __poll_t (*poll)(struct file *, struct poll_table_struct *);
+    long (*unlocked_ioctl)(struct file *, unsigned int, unsigned long);
+    long (*compat_ioctl)(struct file *, unsigned int, unsigned long);
+    int (*mmap)(struct file *, struct vm_area_struct *);
+    int (*open)(struct inode *, struct file *);
+    int (*release)(struct inode *, struct file *);
+};
+struct inode { struct address_space *i_mapping; void *i_private; };
+struct file {
+    atomic_long_t f_count;
+    void *private_data;
+    const struct file_operations *f_op;
+    struct address_space *f_mapping;
+    struct inode *f_inode;
+    fmode_t f_mode;
+    unsigned int f_flags;
+};
+#define FMODE_READ 0x1
+#define FMODE_WRITE 0x2
+#define noop_llseek NULL
+#define file_inode(f) ((f)->f_inode)
+#define fput(f) do { (void)(f); } while (0)
+#define get_file(f) (f)
+#define get_unused_fd_flags(fl) (-EMFILE)
+#define put_unused_fd(fd) do { (void)(fd); } while (0)
+#define fd_install(fd, f) do { (void)(fd); (void)(f); } while (0)
+struct file *ciuki_vmw_shmem_file_setup(const char *, loff_t, unsigned long);
+#define shmem_file_setup(n, s, f) ciuki_vmw_shmem_file_setup((n), (s), (f))
+#define shmem_read_mapping_page_gfp(m, i, g) ((struct page *)ERR_PTR(-ENOSPC))
+#define mapping_gfp_mask(m) GFP_KERNEL
+#define VM_NORESERVE 0x00200000
+
+
+/* ---- PCI driver vocabulary (vmwgfx_drv.c registration and resources) ---------
+ * Registration is CiukiOS's (fx-gpuplat section 3): pci_register_driver
+ * records the module's pci_driver for the port glue, which calls its probe
+ * once with the owner's pci_dev and the matching id_table entry. Regions are
+ * the owner's (claimed before the bind); resources come from its view;
+ * bus mastering is requested from the owner (the SVGA device reads command
+ * buffers, GMR and MOB pages from guest memory; decision S11.1). */
+#define PCI_ANY_ID (~0U)
+#define PCI_VENDOR_ID_VMWARE 0x15ad          /* include/linux/pci_ids.h */
+struct pci_device_id { u32 vendor, device, subvendor, subdevice, class_, class_mask; unsigned long driver_data; };
+#define PCI_DEVICE(vend, dev) .vendor = (vend), .device = (dev), .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
+typedef struct pm_message { int event; } pm_message_t;
+struct dev_pm_ops {
+    int (*prepare)(struct device *); void (*complete)(struct device *);
+    int (*suspend)(struct device *); int (*resume)(struct device *);
+    int (*freeze)(struct device *); int (*thaw)(struct device *);
+    int (*poweroff)(struct device *); int (*restore)(struct device *);
+};
+struct device_driver { const char *name; const struct dev_pm_ops *pm; };
+struct pci_driver {
+    const char *name;
+    const struct pci_device_id *id_table;
+    int (*probe)(struct pci_dev *, const struct pci_device_id *);
+    void (*remove)(struct pci_dev *);
+    struct device_driver driver;
+};
+int ciuki_vmw_pci_register_driver(struct pci_driver *);
+#define pci_register_driver(d) ciuki_vmw_pci_register_driver(d)
+#define pci_unregister_driver(d) do { (void)(d); } while (0)
+#define module_init(fn) int ciuki_module_init_##fn(void) { return fn(); }
+#define module_exit(fn) void ciuki_module_exit_##fn(void) { fn(); }
+#define module_driver(__driver, __register, __unregister, ...) \
+    static int __driver##_init(void) { return __register(&(__driver), ##__VA_ARGS__); } \
+    module_init(__driver##_init); \
+    static void __driver##_exit(void) { __unregister(&(__driver), ##__VA_ARGS__); } \
+    module_exit(__driver##_exit);
+#define pci_resource_start(d, b) ((d)->resource[(b)].start)
+#define pci_resource_len(d, b) ((d)->resource[(b)].end ? (d)->resource[(b)].end - (d)->resource[(b)].start + 1 : 0)
+#define pci_request_regions(d, n) ((void)(d), 0)
+#define pci_release_regions(d) do { (void)(d); } while (0)
+void ciuki_vmw_pci_set_master(struct pci_dev *);
+#define pci_set_master(d) ciuki_vmw_pci_set_master(d)
+#define pcim_enable_device(d) ((void)(d), 0)
+#define pci_set_drvdata(d, p) ((d)->dev.driver_data = (p))
+#define pci_get_drvdata(d) ((d)->dev.driver_data)
+/* Power management arrives with the power lane (fx-gpuplat section 3):
+ * the PM entry points are compiled, never called; the PCI PM services
+ * refuse. */
+#define PCI_D0 0
+#define PCI_D3hot 3
+#define pci_save_state(d) ((void)(d), -ENOSYS)
+#define pci_restore_state(d) do { (void)(d); } while (0)
+#define pci_disable_device(d) do { (void)(d); } while (0)
+#define pci_enable_device(d) ((void)(d), -ENOSYS)
+#define pci_set_power_state(d, s) ((void)(d), -ENOSYS)
+#define PM_HIBERNATION_PREPARE 0x0001
+#define PM_POST_HIBERNATION 0x0002
+#define PM_SUSPEND_PREPARE 0x0003
+#define PM_POST_SUSPEND 0x0004
+#define PM_RESTORE_PREPARE 0x0005
+#define PM_POST_RESTORE 0x0006
+/* devm_memremap of the FIFO BAR (vmw_setup_pci_resources): the owner's
+ * mapping; devm_ioremap (SVGA3 MMIO, refused by the preflight) has none. */
+#define devm_memremap(dev, a, n, f) ({ void *_m = (void *)ciuki_vmw_ioremap((a), (n)); _m ? _m : ERR_PTR(-ENXIO); })
+#define devm_ioremap(dev, a, n) ((void)(dev), (void __iomem *)NULL)
+
+
+/* ---- mm vocabulary of drm_gem.c (Linux v6.1.100 include/linux/mm*.h) ---------
+ * Client mappings are the CiukiOS kernel's (fx-gpuplat decision D2); the
+ * Linux mmap/fault paths of drm_gem.c are compiled but the port never
+ * calls them. shmem-backed GEM objects (drm_gem_object_init,
+ * drm_gem_get_pages) have no backing store here and fail with -ENOSPC;
+ * vmwgfx buffer objects are TTM objects (drm_gem_private_object_init). */
+typedef unsigned long vm_flags_t;
+struct vm_area_struct {
+    unsigned long vm_start, vm_end, vm_pgoff;
+    vm_flags_t vm_flags;
+    pgprot_t vm_page_prot;
+    const struct vm_operations_struct *vm_ops;
+    void *vm_private_data;
+    struct file *vm_file;
+    struct mm_struct *vm_mm;
+};
+struct vm_operations_struct {
+    void (*open)(struct vm_area_struct *);
+    void (*close)(struct vm_area_struct *);
+    vm_fault_t (*fault)(struct vm_fault *);
+    vm_fault_t (*page_mkwrite)(struct vm_fault *);
+    int (*access)(struct vm_area_struct *, unsigned long, void *, int, int);
+};
+#define VM_READ 0x00000001
+#define VM_WRITE 0x00000002
+#define VM_EXEC 0x00000004
+#define VM_SHARED 0x00000008
+#define VM_MAYWRITE 0x00000020
+#define VM_IO 0x00004000
+#define VM_DONTEXPAND 0x00040000
+#define VM_DONTDUMP 0x04000000
+#define VM_PFNMAP 0x00000400
+#define VM_MIXEDMAP 0x10000000
+#define vm_get_page_prot(f) ((pgprot_t){ (f) })
+static inline unsigned long vma_pages(const struct vm_area_struct *v) { return (v->vm_end - v->vm_start) >> PAGE_SHIFT; }
+static inline const char *str_yes_no(bool v) { return v ? "yes" : "no"; }
+#define PAGEVEC_SIZE 15
+struct pagevec { unsigned char nr; bool percpu_pvec_drained; struct page *pages[PAGEVEC_SIZE]; };
+static inline void pagevec_init(struct pagevec *pv) { pv->nr = 0; pv->percpu_pvec_drained = false; }
+static inline unsigned pagevec_count(struct pagevec *pv) { return pv->nr; }
+static inline unsigned pagevec_add(struct pagevec *pv, struct page *pg) { pv->pages[pv->nr++] = pg; return PAGEVEC_SIZE - pv->nr; }
+static inline void __pagevec_release(struct pagevec *pv) { for (unsigned i = 0; i < pv->nr; i++) put_page(pv->pages[i]); pv->nr = 0; }
+#define check_move_unevictable_pages(pv) do { (void)(pv); } while (0)
+#define mapping_set_unevictable(m) do { (void)(m); } while (0)
+#define mapping_clear_unevictable(m) do { (void)(m); } while (0)
+#define mapping_gfp_constraint(m, f) (f)
+#define shmem_read_mapping_page(m, i) ((struct page *)ERR_PTR(-ENOSPC))
+#define unrcu_pointer(p) (p)
+int ciuki_vmw_idr_for_each(const struct idr *, int (*)(int, void *, void *), void *);
+#define idr_for_each(i, f, d) ciuki_vmw_idr_for_each((i), (f), (d))
+struct kthread_worker { int unused; };
+struct kthread_work { int unused; };
+#define kthread_flush_worker(w) do { (void)(w); } while (0)
+#define kthread_destroy_worker(w) do { (void)(w); } while (0)
 
 #endif

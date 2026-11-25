@@ -1,20 +1,26 @@
-"""fx-svga round 1: the Linux stable v6.1.100 vmwgfx port, transport layer
+"""fx-svga: the Linux stable v6.1.100 vmwgfx port
 (docs/design/f7-family-vmware-svga3d.md, section "fx-svga").
 
-The upstream files in third_party/linux-vmwgfx-6.1.100 listed below (the
-vmwgfx FIFO, command-buffer, IRQ, fence, device-capability and TTM base
-object units, and the DRM core drm_mm.c, drivers/dma-buf/dma-fence.c and
-lib/rbtree.c they need) are compiled unmodified against the Linux service
-headers of include/ (ciuki_vmwgfx_linux.h, ciuki_vmwgfx_drm.h) and the
-vendored upstream DRM/TTM headers. port.c implements those services,
-pending.c the refusal stubs of the vmwgfx units that later rounds port
-(buffer objects, TTM placement, execbuf, KMS, surfaces/contexts), and
-device.c the seam (vmw_port.h). Everything is linked into one relocatable
-object that exports only vmw_port_*.
+Round 2: the whole vmwgfx module except its KMS display units
+(vmwgfx_kms.c, vmwgfx_ldu.c, vmwgfx_scrn.c, vmwgfx_stdu.c: decision S11.2 /
+fx-gpuplat D3), the hypervisor backdoor (vmwgfx_msg.c: decision S11.5) and
+the Linux client-mmap path (vmwgfx_ttm_glue.c, vmwgfx_page_dirty.c and TTM's
+ttm_bo_vm.c: page-table faults, replaced by the owner's client mapping of
+fx-gpuplat D2), together with the TTM core, the DRM GEM core
+(drm_gem.c, drm_vma_manager.c, drm_gem_ttm_helper.c, drm_mm.c), the dma-buf
+fence/reservation units and lib/rbtree.c, all compiled unmodified from
+third_party/linux-vmwgfx-6.1.100 against the Linux service headers of
+include/ (ciuki_vmwgfx_linux.h) and the vendored upstream headers. port.c
+implements those services, drm_adapter.c the DRM core subset of drm_drv.c,
+drm_file.c, drm_ioctl.c, drm_auth.c and drm_managed.c that vmwgfx calls
+(the thin adapter replaced by fx-gpuplat's linuxdrm, PATCHES.md "linuxdrm
+adapter"), pending.c the refusals of the units not compiled, device.c the
+seam (vmw_port.h). Everything is linked into one relocatable object that
+exports only vmw_port_*.
 
-Round 1 does not wire the object into scripts/build_kernel.py: no display
-owner binds it yet (see the design document); tests/host/test_vmwgfx_port.py
-compiles it with the kernel flags and checks its exports."""
+The object is not wired into scripts/build_kernel.py yet: no display owner
+binds it (design S3); tests/host/test_vmwgfx_port.py compiles it with the
+kernel flags and checks its exports."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 
@@ -22,15 +28,62 @@ ROOT = Path(__file__).resolve().parents[6]
 HERE = Path(__file__).resolve().parent
 LINUX = ROOT / "third_party/linux-vmwgfx-6.1.100"
 VMWGFX = LINUX / "drivers/gpu/drm/vmwgfx"
-VMWGFX_UNITS = ("vmwgfx_cmd.c", "vmwgfx_cmdbuf.c", "vmwgfx_irq.c", "vmwgfx_fence.c",
-                "vmwgfx_devcaps.c", "ttm_object.c")
-CORE_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/dma-buf/dma-fence.c", "lib/rbtree.c")
-GLUE = ("port.c", "pending.c", "device.c")
+VMWGFX_UNITS = ("vmwgfx_drv.c", "vmwgfx_cmd.c", "vmwgfx_cmdbuf.c", "vmwgfx_irq.c", "vmwgfx_fence.c",
+                "vmwgfx_devcaps.c", "ttm_object.c", "vmwgfx_execbuf.c", "vmwgfx_gmr.c", "vmwgfx_ioctl.c",
+                "vmwgfx_resource.c", "vmwgfx_ttm_buffer.c", "vmwgfx_overlay.c", "vmwgfx_gmrid_manager.c",
+                "vmwgfx_bo.c", "vmwgfx_context.c", "vmwgfx_surface.c", "vmwgfx_prime.c", "vmwgfx_mob.c",
+                "vmwgfx_shader.c", "vmwgfx_cmdbuf_res.c", "vmwgfx_cotable.c", "vmwgfx_so.c",
+                "vmwgfx_binding.c", "vmwgfx_simple_resource.c", "vmwgfx_va.c", "vmwgfx_blit.c",
+                "vmwgfx_validation.c", "vmwgfx_streamoutput.c", "vmwgfx_system_manager.c", "vmwgfx_gem.c")
+# Linux 6.1.100 drivers/gpu/drm/vmwgfx/Makefile units NOT compiled (pending.c
+# refuses their entry points; design S10/S11): KMS display units, backdoor,
+# client mmap and its dirty tracking.
+VMWGFX_EXCLUDED = ("vmwgfx_kms.c", "vmwgfx_ldu.c", "vmwgfx_scrn.c", "vmwgfx_stdu.c", "vmwgfx_msg.c",
+                   "vmwgfx_ttm_glue.c", "vmwgfx_page_dirty.c")
+TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_module.c", "ttm_execbuf_util.c",
+             "ttm_range_manager.c", "ttm_resource.c", "ttm_pool.c", "ttm_device.c", "ttm_sys_manager.c")
+TTM_EXCLUDED = ("ttm_bo_vm.c",)   # page faults of client mappings (fx-gpuplat D2)
+CORE_UNITS = ("drivers/gpu/drm/drm_mm.c", "drivers/gpu/drm/drm_gem.c", "drivers/gpu/drm/drm_vma_manager.c",
+              "drivers/gpu/drm/drm_gem_ttm_helper.c", "drivers/dma-buf/dma-fence.c",
+              "drivers/dma-buf/dma-fence-array.c", "drivers/dma-buf/dma-fence-chain.c",
+              "drivers/dma-buf/dma-resv.c", "lib/rbtree.c")
+GLUE = ("port.c", "drm_adapter.c", "pending.c", "device.c")
 EXPORTS = ("vmw_port_*",)
 
 
+# Changes to upstream code (third_party/linux-vmwgfx-6.1.100/PATCHES.md,
+# "Patches"): unified diffs against the vendored tree, applied exactly
+# (--fuzz=0) to a copy in build/external; the vendored files stay
+# byte-identical to the release archive.
+PATCHES = {"drivers/gpu/drm/vmwgfx/vmwgfx_bo.c": ("0001-kernel-bo-gem-release.patch",)}
+PATCHED = ROOT / "build/external/linux-vmwgfx-6.1.100-ciuki"
+
+
+def patched(rel):
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    src = LINUX / rel
+    patches = [HERE / "patches" / n for n in PATCHES[rel]]
+    key = hashlib.sha256(src.read_bytes() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + ".stamp")
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, out)
+    for patch in patches:
+        subprocess.run(["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "-i", str(patch)],
+                       cwd=PATCHED, check=True, stdout=subprocess.DEVNULL)
+    stamp.write_text(json.dumps({"key": key}) + "\n")
+    return out
+
+
 def upstream():
-    return [VMWGFX / n for n in VMWGFX_UNITS] + [LINUX / n for n in CORE_UNITS]
+    rels = ([f"drivers/gpu/drm/vmwgfx/{n}" for n in VMWGFX_UNITS] + [f"drivers/gpu/drm/ttm/{n}" for n in TTM_UNITS]
+            + list(CORE_UNITS))
+    return [patched(r) if r in PATCHES else LINUX / r for r in rels]
 
 
 def sources():
@@ -48,7 +101,8 @@ def includes():
     inline functions it includes (search order is unchanged: -I before
     -isystem)."""
     return ["-I", str(HERE / "include"), "-I", str(HERE), "-isystem", str(VMWGFX),
-            "-isystem", str(LINUX / "include"), "-isystem", str(LINUX / "include/uapi")]
+            "-isystem", str(LINUX / "include"), "-isystem", str(LINUX / "include/uapi"),
+            "-isystem", str(LINUX / "drivers/gpu/drm")]
 
 
 def flags(source=None):

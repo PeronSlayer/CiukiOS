@@ -24,6 +24,13 @@
 #define HAVE_XEXTPROTO_71 1
 #define XORG_VERSION_CURRENT 10707000
 #define XvExtension 1
+/* include/cursor.h:58-60: alpha cursors exist in a server built with Render.
+ * A port whose driver's config.h takes RENDER from xorg-server.h passes
+ * -DRENDER to every source of its combined object (its build.py), so that
+ * xf86CursorInfoRec has one layout in the driver and in the server role. */
+#ifdef RENDER
+#define ARGB_CURSOR
+#endif
 #define XFreeXDGA 1
 #define DPMSExtension 1
 #define _X_EXPORT
@@ -132,6 +139,9 @@ typedef unsigned char KeyCode;
 #define XvPlanar 1
 #define XvTopToBottom 0
 #define XvBottomToTop 1
+#define XvBadAlloc 5 /* Xv.h */
+#define DRAWABLE_WINDOW 0 /* pixmap.h */
+#define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #define MAXSHORT 32767
@@ -157,9 +167,7 @@ typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
 typedef struct _GCStub { int unused; } GC, *GCPtr;
-typedef void (*GetImageProcPtr)(void);
 typedef void (*GetSpansProcPtr)(void);
-typedef void (*CopyWindowProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
@@ -194,6 +202,12 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
+/* scrnintstr.h (fx-svga round 2): the two screen functions a driver wraps
+ * to exclude its hardware cursor from framebuffer reads (xf86-video-vmware
+ * vmwarecurs.c vmwareCursorHookWrappers). */
+typedef void (*GetImageProcPtr)(DrawablePtr, int sx, int sy, int w, int h, unsigned int format,
+                                unsigned long planeMask, char *pdstLine);
+typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prgnSrc);
 #define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
 #define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
 #define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
@@ -242,6 +256,10 @@ typedef struct _Screen {
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     pointer devPrivate;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
+    /* fb's fbGetImage and fbCopyWindow (fbScreenInit): registrations a
+     * driver may wrap (fx-svga round 2). Last members. */
+    GetImageProcPtr GetImage;
+    CopyWindowProcPtr CopyWindow;
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -349,6 +367,17 @@ void xddx_free(void *);
 void *xddx_malloc(size_t bytes);
 void *xddx_calloc(size_t count, size_t bytes);
 void *xddx_realloc_c(void *old, size_t bytes);
+/* os.h xstrdup/xnfstrdup (os/utils.c Xstrdup, XNFstrdup): a copy on the X
+ * server heap, NULL for NULL (fx-svga round 2). */
+char *xddx_strdup(const char *);
+#define xstrdup(s) xddx_strdup(s)
+#define xnfstrdup(s) xddx_strdup(s)
+/* xf86_OSproc.h: drivers bracket an index/value register pair against the
+ * SIGIO input handler (xf86-video-vmware vmwareReadReg/vmwareWriteReg).
+ * CiukiOS delivers no input from a signal handler: every entry into a port
+ * runs under the presenter's lock, so there is nothing to block. */
+int xf86BlockSIGIO(void);
+void xf86UnblockSIGIO(int);
 /* xf86_OSproc.h */
 #define VIDMEM_FRAMEBUFFER 0x01
 #define VIDMEM_MMIO 0x02
@@ -387,6 +416,7 @@ void miInitializeBackingStore(ScreenPtr);
 Bool miDCInitialize(ScreenPtr, miPointerScreenFuncPtr);
 Bool fbScreenInit(ScreenPtr, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp);
 Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
+Bool fbCreateDefColormap(ScreenPtr); /* fb.h: miCreateDefColormap */
 #define DEGREES_0 0
 #define DEGREES_90 1
 #define DEGREES_180 2

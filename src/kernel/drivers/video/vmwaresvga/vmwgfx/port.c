@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-svga round 1: implementations of the Linux services declared in
- * include/ciuki_vmwgfx_linux.h and of the DRM core entry points the
- * unmodified vmwgfx transport units call outside the compiled set
- * (drm_print.c's __drm_err/___drm_dbg/drm_printf, the dma-buf export
- * refusals). Semantics follow Linux v6.1.100; each difference is stated
+ * fx-svga: implementations of the Linux services declared in
+ * include/ciuki_vmwgfx_linux.h (round 1: heap, coherent DMA, dma_pool, idr,
+ * SVGA port I/O, time, waits, work, IRQ, dma-buf refusals; round 2: DMA
+ * page descriptors, dma_alloc_attrs, vmap, ioremap of the owner's BARs,
+ * user copies, PCI registration, memory size). Semantics follow Linux v6.1.100; each difference is stated
  * next to the item and in docs/design/f7-family-vmware-svga3d.md (fx-svga).
  * Freestanding: only memcpy/memset/memmove/memcmp/strlen from the platform. */
 #include "port.h"
@@ -157,9 +157,20 @@ void __drm_err(const char *fmt, ...)
     va_end(ap);
 }
 
+#ifdef CIUKI_VMW_HOST_TEST
+int ciuki_vmw_drm_debug;     /* host tests only: drm.debug=0xff (vmw_port_test_debug) */
+#endif
 void ___drm_dbg(struct _ddebug *desc, enum drm_debug_category category, const char *fmt, ...)
 {
     (void)desc; (void)category; (void)fmt;
+#ifdef CIUKI_VMW_HOST_TEST
+    if (ciuki_vmw_drm_debug) {
+        va_list ap;
+        va_start(ap, fmt);
+        vlog(NULL, "[drm:debug] ", fmt, ap);
+        va_end(ap);
+    }
+#endif
 }
 
 void drm_printf(struct drm_printer *pr, const char *fmt, ...)
@@ -487,17 +498,41 @@ void ciuki_vmw_idr_destroy(struct idr *idr)
 }
 
 /* ---- SVGA I/O ports ------------------------------------------------------ */
+/* SVGA_REG_BUSY: vmw_device_fini spins `while (vmw_read(vmw,
+ * SVGA_REG_BUSY) != 0);` without a bound (vmwgfx_drv.c:466-467). The I/O
+ * service bounds every such spin instead of changing upstream code: a BUSY
+ * read that stays set lets the device progress (one wait step) and after
+ * the port's lockup limit marks the device lost; on a lost device BUSY
+ * reads return 0, so the caller's restores still run. */
 u32 ciuki_vmw_inl(unsigned long port)
 {
     struct ciuki_vmw_port *p = ciuki_vmw_current;
     if (!p || port < p->cfg.io_base || port - p->cfg.io_base >= 16) { ciuki_vmw_warn(__FILE__, __LINE__); return 0; }
-    return p->io.port_read(p->io.ctx, (u32)port);
+    bool busy_reg = port == p->cfg.io_base + SVGA_VALUE_PORT && p->last_index == SVGA_REG_BUSY;
+    if (busy_reg && p->lost) return 0;
+    u32 v = p->io.port_read(p->io.ctx, (u32)port);
+    if (busy_reg) {
+        if (!v) { p->busy_seen = false; return 0; }
+        if (!p->busy_seen) { p->busy_seen = true; p->busy_since = jiffies; }
+        else if (time_after_eq(jiffies, p->busy_since + (unsigned long)ciuki_vmw_wait_limit())) {
+            ciuki_vmw_mark_lost("vmwgfx: SVGA_REG_BUSY never cleared, device lost");
+            return 0;
+        }
+        ciuki_vmw_wait_step();
+    }
+    return v;
 }
 
 void ciuki_vmw_outl(u32 value, unsigned long port)
 {
     struct ciuki_vmw_port *p = ciuki_vmw_current;
     if (!p || port < p->cfg.io_base || port - p->cfg.io_base >= 16) { ciuki_vmw_warn(__FILE__, __LINE__); return; }
+    /* vmw_read selects the index before every value read, so a BUSY spin
+     * re-selects SVGA_REG_BUSY each turn: only another index ends it. */
+    if (port == p->cfg.io_base + SVGA_INDEX_PORT) {
+        if (value != SVGA_REG_BUSY) p->busy_seen = false;
+        p->last_index = value;
+    }
     p->io.port_write(p->io.ctx, (u32)port, value);
 }
 
@@ -703,3 +738,266 @@ void dma_buf_put(struct dma_buf *buf)
     (void)buf;
     ciuki_vmw_warn(__FILE__, __LINE__);
 }
+
+/* ==== round 2 ================================================================ */
+
+/* ---- DMA page descriptors -------------------------------------------------
+ * struct page of a 4 KiB page from the owner's DMA service: TTM's pool
+ * (vmw_dma_alloc_coherent mode) finds it with virt_to_page, alloc_page
+ * returns one. Kept in a small hash by kernel address. */
+struct page_ent { struct hlist_node node; struct page page; };
+
+void ciuki_vmw_pages_init(struct ciuki_vmw_port *p)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(p->pages); i++) INIT_HLIST_HEAD(&p->pages[i]);
+    INIT_LIST_HEAD(&p->vmaps);
+}
+
+static unsigned page_bucket(const void *v) { return (unsigned)(((uintptr_t)v >> PAGE_SHIFT) & 63); }
+
+static struct page *page_register(struct ciuki_vmw_port *p, void *v, dma_addr_t bus)
+{
+    struct page_ent *e = ciuki_vmw_kmalloc(sizeof(*e), GFP_KERNEL | __GFP_ZERO);
+    if (!e) return NULL;
+    e->page.virtual = v;
+    e->page.bus = bus;
+    INIT_LIST_HEAD(&e->page.lru);
+    atomic_set(&e->page._refcount, 1);
+    hlist_add_head(&e->node, &p->pages[page_bucket(v)]);
+    p->dma_pages++;
+    return &e->page;
+}
+
+static struct page_ent *page_find(struct ciuki_vmw_port *p, const void *v)
+{
+    struct page_ent *e;
+    hlist_for_each_entry(e, &p->pages[page_bucket(v)], node)
+        if (e->page.virtual == v) return e;
+    return NULL;
+}
+
+static void page_unregister(struct ciuki_vmw_port *p, struct page_ent *e)
+{
+    hlist_del(&e->node);
+    p->dma_pages--;
+    ciuki_vmw_kfree(e);
+}
+
+/* dma_alloc_attrs (kernel/dma/mapping.c): coherent memory; a single page
+ * also gets its struct page. Multi-page requests with DMA_ATTR_NO_WARN are
+ * the TTM pool's opportunistic higher orders (ttm_pool.c:101-110): refused,
+ * the pool falls back to order 0. */
+void *ciuki_vmw_dma_alloc_attrs(struct device *dev, size_t n, dma_addr_t *handle, gfp_t gfp, unsigned long attrs)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    if (!p || (n > PAGE_SIZE && (attrs & DMA_ATTR_NO_WARN))) return NULL;
+    void *v = ciuki_vmw_dma_alloc_coherent(dev, n, handle, gfp);
+    if (v && PAGE_ALIGN(n) == PAGE_SIZE && !page_register(p, v, *handle)) {
+        ciuki_vmw_dma_free_coherent(dev, n, v, *handle);
+        return NULL;
+    }
+    return v;
+}
+
+void ciuki_vmw_dma_free_attrs(struct device *dev, size_t n, void *v, dma_addr_t handle, unsigned long attrs)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    (void)attrs;
+    if (!p || !v) return;
+    if (PAGE_ALIGN(n) == PAGE_SIZE) {
+        struct page_ent *e = page_find(p, v);
+        if (e) page_unregister(p, e);
+    }
+    ciuki_vmw_dma_free_coherent(dev, n, v, handle);
+}
+
+/* virt_to_page of a page the port did not hand out is a Linux programming
+ * error (it would compute an unrelated struct page): contained as BUG. */
+struct page *ciuki_vmw_virt_to_page(const void *v)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    struct page_ent *e = p ? page_find(p, (const void *)((uintptr_t)v & PAGE_MASK)) : NULL;
+    if (!e) BUG();
+    return &e->page;
+}
+
+struct page *ciuki_vmw_alloc_page(gfp_t gfp)
+{
+    dma_addr_t bus;
+    void *v = ciuki_vmw_dma_alloc_attrs(NULL, PAGE_SIZE, &bus, gfp, 0);
+    return v ? ciuki_vmw_virt_to_page(v) : NULL;
+}
+
+void ciuki_vmw_free_page(struct page *pg)
+{
+    if (!pg) return;
+    if (atomic_read(&pg->_refcount) > 1) { atomic_dec(&pg->_refcount); return; }
+    ciuki_vmw_dma_free_attrs(NULL, PAGE_SIZE, pg->virtual, pg->bus, 0);
+}
+
+/* ---- vmap ------------------------------------------------------------------
+ * One page needs no new mapping (its kernel address); more pages go through
+ * the owner's page-mapping service with their bus addresses. */
+struct vmap_ent { struct list_head link; void *addr; unsigned pages; };
+
+void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    (void)flags; (void)prot;
+    if (!p || !count) return NULL;
+    if (count == 1) return page_address(pages[0]);
+    if (!p->io.vmap) return NULL;
+    uint64_t *bus = ciuki_vmw_kmalloc(count * sizeof(*bus), GFP_KERNEL);
+    struct vmap_ent *e = ciuki_vmw_kmalloc(sizeof(*e), GFP_KERNEL);
+    if (!bus || !e) { ciuki_vmw_kfree(bus); ciuki_vmw_kfree(e); return NULL; }
+    for (unsigned i = 0; i < count; i++) bus[i] = pages[i]->bus;
+    e->addr = p->io.vmap(p->io.ctx, bus, count);
+    ciuki_vmw_kfree(bus);
+    if (!e->addr) { ciuki_vmw_kfree(e); return NULL; }
+    e->pages = count;
+    list_add(&e->link, &p->vmaps);
+    p->vmap_count++;
+    return e->addr;
+}
+
+void vunmap(const void *addr)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    struct vmap_ent *e;
+    if (!p || !addr) return;
+    list_for_each_entry(e, &p->vmaps, link) {
+        if (e->addr == addr) {
+            list_del(&e->link);
+            p->vmap_count--;
+            if (p->io.vunmap) p->io.vunmap(p->io.ctx, e->addr, e->pages);
+            ciuki_vmw_kfree(e);
+            return;
+        }
+    }
+    /* A single-page vmap is the page's own address: nothing to undo. */
+}
+
+/* ---- ioremap/memremap of the owner's BARs ----------------------------------
+ * VRAM (BAR1) and the FIFO (BAR2) are mapped by the owner; any other range
+ * (or past the mapped length) has no mapping and returns NULL. */
+void __iomem *ciuki_vmw_ioremap(resource_size_t addr, unsigned long size)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    if (!p) return NULL;
+    u64 a = addr, n = size;
+    if (p->cfg.vram && a >= p->cfg.vram_base && a - p->cfg.vram_base <= p->cfg.vram_bytes &&
+        n <= p->cfg.vram_bytes - (a - p->cfg.vram_base))
+        return (void __iomem *)((volatile u8 *)p->cfg.vram + (uintptr_t)(a - p->cfg.vram_base));
+    if (p->cfg.fifo && a >= p->cfg.fifo_base && a - p->cfg.fifo_base <= p->cfg.fifo_bytes &&
+        n <= p->cfg.fifo_bytes - (a - p->cfg.fifo_base))
+        return (void __iomem *)((volatile u8 *)p->cfg.fifo + (uintptr_t)(a - p->cfg.fifo_base));
+    return NULL;
+}
+
+/* ---- memory size (see the header: twice the budget) ------------------------ */
+void ciuki_vmw_si_meminfo(struct sysinfo *si)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    memset(si, 0, sizeof(*si));
+    si->mem_unit = PAGE_SIZE;
+    si->totalram = p ? (unsigned long)(((u64)p->cfg.ram_budget * 2) >> PAGE_SHIFT) : 0;
+    si->freeram = si->totalram;
+}
+
+/* ---- registration and PCI ----------------------------------------------------- */
+int ciuki_vmw_pci_register_driver(struct pci_driver *drv)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    if (!p || p->pci_driver) return -EBUSY;
+    p->pci_driver = drv;
+    return 0;
+}
+
+void ciuki_vmw_pci_set_master(struct pci_dev *pdev)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    if (p && p->io.bus_master) p->io.bus_master(p->io.ctx);
+    pdev->is_busmaster = true;
+}
+
+/* ---- user memory of the ioctl in progress --------------------------------------
+ * The ioctl argument itself was copied in once by the caller (drm_ioctl's
+ * copy_from_user/copy_to_user of `arg` resolve to that copy); any other
+ * user pointer inside an argument (command streams, size arrays, fence
+ * replies) goes through the caller's memory accessors. Return values are
+ * Linux's: the number of bytes not copied. */
+static bool in_argument(const struct ciuki_vmw_port *p, u64 a, unsigned long n)
+{
+    return p->arg && a >= p->arg_address && a - p->arg_address <= p->arg_bytes &&
+           n <= p->arg_bytes - (a - p->arg_address);
+}
+
+unsigned long ciuki_vmw_copy_from_user(void *dst, const void __user *src, unsigned long n)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    u64 a = (u64)(uintptr_t)src;
+    if (!n) return 0;
+    if (!p || n > U32_MAX) return n;
+    if (in_argument(p, a, n)) { memcpy(dst, (u8 *)p->arg + (a - p->arg_address), n); return 0; }
+    if (!p->user || !p->user->read) return n;
+    return p->user->read(p->user->ctx, dst, a, (u32)n) ? n : 0;
+}
+
+unsigned long ciuki_vmw_copy_to_user(void __user *dst, const void *src, unsigned long n)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    u64 a = (u64)(uintptr_t)dst;
+    if (!n) return 0;
+    if (!p || n > U32_MAX) return n;
+    if (in_argument(p, a, n)) { memcpy((u8 *)p->arg + (a - p->arg_address), src, n); return 0; }
+    if (!p->user || !p->user->write) return n;
+    return p->user->write(p->user->ctx, a, src, (u32)n) ? n : 0;
+}
+
+void *ciuki_vmw_memdup_user(const void __user *src, size_t n)
+{
+    void *d = ciuki_vmw_kmalloc(n, GFP_KERNEL);
+    if (!d) return ERR_PTR(-ENOMEM);
+    if (ciuki_vmw_copy_from_user(d, src, n)) { ciuki_vmw_kfree(d); return ERR_PTR(-EFAULT); }
+    return d;
+}
+
+/* ---- bits, idr walk -------------------------------------------------------------- */
+unsigned long ciuki_vmw_find_next_bit(const unsigned long *a, unsigned long size, unsigned long off, bool set)
+{
+    for (; off < size; off++)
+        if (((a[off / BITS_PER_LONG] >> (off % BITS_PER_LONG)) & 1) == (unsigned long)set) return off;
+    return size;
+}
+
+int ciuki_vmw_idr_for_each(const struct idr *idr, int (*fn)(int, void *, void *), void *data)
+{
+    for (unsigned i = 0; i < idr->size; i++) {
+        if (!idr->slots[i]) continue;
+        int r = fn((int)(i + idr->base), idr->slots[i], data);
+        if (r) return r;
+    }
+    return 0;
+}
+
+/* ---- refusals with a record -------------------------------------------------------- */
+int ciuki_vmw_sg_refused(void)
+{
+    return ciuki_vmw_pending("scatter-gather DMA mapping (vmw_dma_map_bind/populate; the port uses coherent pages)");
+}
+
+struct file *ciuki_vmw_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
+{
+    (void)name; (void)size; (void)flags;
+    ciuki_vmw_log("vmwgfx: no shmem backing store, TT swap-out refused");
+    return ERR_PTR(-ENOSPC);
+}
+
+void ciuki_vmw_unmap_mapping_range(struct address_space *mapping, loff_t start, loff_t len, int even_cows)
+{
+    struct ciuki_vmw_port *p = ciuki_vmw_current;
+    (void)mapping; (void)even_cows;
+    if (p && p->io.unmap) p->io.unmap(p->io.ctx, (u64)start, (u64)len);
+}
+
+struct cpuinfo_x86 boot_cpu_data = { 6 };

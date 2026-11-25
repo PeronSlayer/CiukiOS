@@ -381,12 +381,23 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
  * pop-up with its exact frame, so that rectangle is the desktop's frame for
  * every window; unlike desk_hit, the resize margin outside the frame and the
  * desktop web icons are no window. The shell's own areas answer -1. */
-int desk_win32_window_at(const struct desktop *d, int32_t x, int32_t y)
+int desk_win32_window_at(const struct desktop *d, int32_t x, int32_t y, uint32_t below)
 {
     if (d->shell && desk_start_contains(d,x,y)) return -1;
+    /* fx-wormsmouse round 7: BELOW names the Win32 window (DESK_V3_WIN32_HWND)
+     * USER passed over at the point (disabled, HTTRANSPARENT, nothing under
+     * it): the answer is the next window down the desktop's order, as Wine
+     * 10.0 win32u/window.c window_from_point walks the server's ordered list
+     * of the windows at the point (server/window.c
+     * get_window_children_from_point). A window no longer known: from the top. */
+    const struct desk_client *limit=0;
+    for (int i=0;below && i<DESK_CLIENTS && !limit;i++)
+        if (d->clients[i].window && d->clients[i].v3_win32_hwnd==below)
+            limit=&d->clients[i];
     int best=-1;
     for (int i=0;i<DESK_CLIENTS;i++) if (desk_scene_visible(d,&d->clients[i]) &&
-        desk_contains(d->clients[i].frame,x,y) && (best<0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best=i;
+        desk_contains(d->clients[i].frame,x,y) && (!limit || desk_layer_above(limit,&d->clients[i])) &&
+        (best<0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best=i;
     if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_TOPBAR)) && desk_taskbar_above(d,best)) return -1;
     return best;
 }

@@ -1,144 +1,279 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-svga round 1: the symbols the compiled vmwgfx units reference from
- * units that later rounds port unchanged (TTM buffer objects, vmwgfx_bo.c /
- * vmwgfx_ttm_buffer.c placements, vmwgfx_execbuf.c, the DRM core event
- * queue of drm_file.c). Each refuses the way the upstream caller already
- * handles a failure, counts the call and logs it once; no stub pretends to
- * succeed. The host tests assert that the round-1 transport scenarios never
- * reach them (stats.pending_calls == 0). Replacement plan per symbol:
- * docs/design/f7-family-vmware-svga3d.md, fx-svga section, "Round plan". */
+ * fx-svga round 2: the entry points of the Linux v6.1.100 vmwgfx units the
+ * port does not compile (build.py VMWGFX_EXCLUDED / TTM_EXCLUDED):
+ *
+ *  - KMS display units (vmwgfx_kms.c, vmwgfx_ldu.c, vmwgfx_scrn.c,
+ *    vmwgfx_stdu.c): decision S11.2 / fx-gpuplat D3 is open, so no mode
+ *    object exists. vmw_kms_init makes upstream's display-unit choice (the
+ *    predicates of vmw_kms_stdu_init_display, vmw_kms_sou_init_display and
+ *    the legacy fallback, vmwgfx_kms.c:1998-2003) without creating units;
+ *    everything that walks CRTCs finds none, as upstream does on a device
+ *    with zero CRTCs; vmw_kms_cursor_snoop is upstream's (pure memory).
+ *  - Hypervisor backdoor (vmwgfx_msg.c, decision S11.5): upstream's answers
+ *    when the backdoor is unavailable (vmw_host_printf -ENODEV when
+ *    !vmw_msg_enabled, vmwgfx_msg.c:501-502; vmw_msg_ioctl's channel-open
+ *    failure -EINVAL, :580-583; mksstat without stats, :905-1000).
+ *  - Client mmap and its dirty tracking (vmwgfx_ttm_glue.c,
+ *    vmwgfx_page_dirty.c, ttm_bo_vm.c): the owner maps buffer-object pages
+ *    into the client (vmw_port_map, fx-gpuplat D2) instead of Linux page
+ *    faults, so write-protect based dirty tracking (coherent buffer
+ *    objects) cannot exist: vmw_bo_dirty_add refuses, which upstream
+ *    reports to the caller (coherent surfaces and validation of a coherent
+ *    resource fail with -ENOMEM, vmwgfx_surface.c:1525-1531,
+ *    vmwgfx_validation.c:605-612); the other dirty helpers are only reached
+ *    with vbo->dirty set and are therefore unreachable.
+ *  - sync_file (drivers/dma-buf/sync_file.c): no fence file descriptors.
+ *
+ * Every refusal is counted and logged once (ciuki_vmw_pending). Listed in
+ * third_party/linux-vmwgfx-6.1.100/PATCHES.md and the design section S10. */
 #include "port.h"
+#include "vmwgfx_kms.h"
 #include <drm/drm_file.h>
+#include <linux/sync_file.h>
 
 int ciuki_vmw_pending(const char *what)
 {
     struct ciuki_vmw_port *p = ciuki_vmw_current;
-    char line[96];
-    if (p && !p->pending_calls++) {
-        ciuki_vmw_snprintf(line, sizeof(line), "vmwgfx: %s needs a later port round, refused", what);
-        ciuki_vmw_log(line);
+    char line[128];
+    if (p) {
+        p->pending_calls++;
+        if (p->pending_calls == 1 || p->pending_calls % 1024 == 0) {
+            ciuki_vmw_snprintf(line, sizeof(line), "vmwgfx: %s not ported, refused", what);
+            ciuki_vmw_log(line);
+        }
     }
     return -ENOSYS;
 }
 
-/* vmwgfx_ttm_buffer.c: no MOB placement exists before the TTM round. The
- * only round-1 reader is vmw_cmdbuf_set_pool_size's MOB fallback, which
- * requires has_mob (false until then). */
-struct ttm_placement vmw_mob_placement = { 0 };
+/* ---- KMS ------------------------------------------------------------------ */
 
-/* vmwgfx_bo.c: kernel buffer objects need TTM (round 2). */
-int vmw_bo_create_kernel(struct vmw_private *dev_priv, unsigned long size,
-                         struct ttm_placement *placement, struct ttm_buffer_object **p_bo)
+/* vmw_kms_init (vmwgfx_kms.c:1974-2009): the display-unit choice only. */
+int vmw_kms_init(struct vmw_private *dev_priv)
 {
-    (void)dev_priv; (void)size; (void)placement;
-    *p_bo = NULL;
-    return ciuki_vmw_pending("vmw_bo_create_kernel");
+    if (dev_priv->has_mob && (dev_priv->capabilities & SVGA_CAP_GBOBJECTS))       /* vmwgfx_stdu.c:1900-1905 */
+        dev_priv->active_display_unit = vmw_du_screen_target;
+    else if (dev_priv->has_gmr && (dev_priv->capabilities & SVGA_CAP_SCREEN_OBJECT_2)) /* vmwgfx_scrn.c:930-936 */
+        dev_priv->active_display_unit = vmw_du_screen_object;
+    else                                                                           /* vmwgfx_ldu.c */
+        dev_priv->active_display_unit = vmw_du_legacy;
+    return 0;
 }
 
-/* drivers/gpu/drm/ttm/ttm_bo_util.c, ttm_bo.c (round 2). */
-int ttm_bo_kmap(struct ttm_buffer_object *bo, unsigned long start_page,
-                unsigned long num_pages, struct ttm_bo_kmap_obj *map)
+int vmw_kms_close(struct vmw_private *dev_priv)
 {
-    (void)bo; (void)start_page; (void)num_pages;
-    memset(map, 0, sizeof(*map));
-    return ciuki_vmw_pending("ttm_bo_kmap");
+    (void)dev_priv;
+    return 0;
 }
 
-void ttm_bo_kunmap(struct ttm_bo_kmap_obj *map)
+/* vmwgfx_kms.c:2027-2063 with an empty CRTC list. */
+int vmw_kms_cursor_bypass_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    (void)map;
-    (void)ciuki_vmw_pending("ttm_bo_kunmap");
+    struct drm_vmw_cursor_bypass_arg *arg = data;
+    (void)dev; (void)file_priv;
+    return (arg->flags & DRM_VMW_CURSOR_BYPASS_ALL) ? 0 : -ENOENT;
 }
 
-void ttm_bo_put(struct ttm_buffer_object *bo)
+/* vmwgfx_kms.c:2214-2240: walks display units (none). */
+void vmw_kms_cursor_post_execbuf(struct vmw_private *dev_priv) { (void)dev_priv; }
+/* vmwgfx_kms.c:365-381: walks CRTCs (none). */
+void vmw_kms_legacy_hotspot_clear(struct vmw_private *dev_priv) { (void)dev_priv; }
+/* vmwgfx_kms.c: drm_atomic_helper_shutdown of no CRTCs. */
+void vmw_kms_lost_device(struct drm_device *dev) { (void)dev; }
+/* Power management is the owner's (DOS switch, design S3): never called. */
+int vmw_kms_suspend(struct drm_device *dev) { (void)dev; return ciuki_vmw_pending("vmw_kms_suspend"); }
+int vmw_kms_resume(struct drm_device *dev) { (void)dev; return ciuki_vmw_pending("vmw_kms_resume"); }
+
+/* Reached only with a KMS framebuffer, which drm_framebuffer_lookup never
+ * returns (drm_adapter.c). */
+int vmw_kms_present(struct vmw_private *dev_priv, struct drm_file *file_priv, struct vmw_framebuffer *vfb,
+                    struct vmw_surface *surface, uint32_t sid, int32_t destX, int32_t destY,
+                    struct drm_vmw_rect *clips, uint32_t num_clips)
 {
-    (void)bo;
-    (void)ciuki_vmw_pending("ttm_bo_put");
+    (void)dev_priv; (void)file_priv; (void)vfb; (void)surface; (void)sid; (void)destX; (void)destY;
+    (void)clips; (void)num_clips;
+    return ciuki_vmw_pending("vmw_kms_present");
 }
 
-/* vmwgfx_execbuf.c:3609-3651, copied: vmw_cmdbuf_work_func uses it to skip
- * exactly the failing command after SVGA_CB_STATUS_COMMAND_ERROR, so the
- * sizes must be upstream's. The one change: a 3D command's name comes from
- * the static vmw_cmd_entries table of the not yet compiled execbuf unit; it
- * is only printed by VMW_DEBUG_USER, so a fixed "SVGA_3D_CMD" stands in. */
-bool vmw_cmd_describe(const void *buf, u32 *size, char const **cmd)
+int vmw_kms_readback(struct vmw_private *dev_priv, struct drm_file *file_priv, struct vmw_framebuffer *vfb,
+                     struct drm_vmw_fence_rep __user *user_fence_rep, struct drm_vmw_rect *vclips,
+                     uint32_t num_clips)
 {
-	u32 cmd_id = ((u32 *) buf)[0];
+    (void)dev_priv; (void)file_priv; (void)vfb; (void)user_fence_rep; (void)vclips; (void)num_clips;
+    return ciuki_vmw_pending("vmw_kms_readback");
+}
 
-	if (cmd_id >= SVGA_CMD_MAX) {
-		SVGA3dCmdHeader *header = (SVGA3dCmdHeader *) buf;
+/* DRM_VMW_UPDATE_LAYOUT (master only) programs display units. */
+int vmw_kms_update_layout_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    (void)dev; (void)data; (void)file_priv;
+    return ciuki_vmw_pending("DRM_VMW_UPDATE_LAYOUT (KMS display units)");
+}
 
-		*size = header->size + sizeof(SVGA3dCmdHeader);
-		cmd_id = header->id;
-		if (cmd_id >= SVGA_3D_CMD_MAX)
-			return false;
+/* vmw_kms_cursor_snoop (vmwgfx_kms.c:270-357), copied unchanged: the
+ * legacy cursor snooper copies a cursor surface's DMA into its image. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"   /* Linux builds vmwgfx_kms.c without -Wextra */
+void vmw_kms_cursor_snoop(struct vmw_surface *srf,
+			  struct ttm_object_file *tfile,
+			  struct ttm_buffer_object *bo,
+			  SVGA3dCmdHeader *header)
+{
+	struct ttm_bo_kmap_obj map;
+	unsigned long kmap_offset;
+	unsigned long kmap_num;
+	SVGA3dCopyBox *box;
+	unsigned box_count;
+	void *virtual;
+	bool dummy;
+	struct vmw_dma_cmd {
+		SVGA3dCmdHeader header;
+		SVGA3dCmdSurfaceDMA dma;
+	} *cmd;
+	int i, ret;
 
-		*cmd = "SVGA_3D_CMD";
-		return true;
+	(void)tfile;
+	cmd = container_of(header, struct vmw_dma_cmd, header);
+
+	/* No snooper installed */
+	if (!srf->snooper.image)
+		return;
+
+	if (cmd->dma.host.face != 0 || cmd->dma.host.mipmap != 0) {
+		DRM_ERROR("face and mipmap for cursors should never != 0\n");
+		return;
 	}
 
-	switch (cmd_id) {
-	case SVGA_CMD_UPDATE:
-		*cmd = "SVGA_CMD_UPDATE";
-		*size = sizeof(u32) + sizeof(SVGAFifoCmdUpdate);
-		break;
-	case SVGA_CMD_DEFINE_GMRFB:
-		*cmd = "SVGA_CMD_DEFINE_GMRFB";
-		*size = sizeof(u32) + sizeof(SVGAFifoCmdDefineGMRFB);
-		break;
-	case SVGA_CMD_BLIT_GMRFB_TO_SCREEN:
-		*cmd = "SVGA_CMD_BLIT_GMRFB_TO_SCREEN";
-		*size = sizeof(u32) + sizeof(SVGAFifoCmdBlitGMRFBToScreen);
-		break;
-	case SVGA_CMD_BLIT_SCREEN_TO_GMRFB:
-		*cmd = "SVGA_CMD_BLIT_SCREEN_TO_GMRFB";
-		*size = sizeof(u32) + sizeof(SVGAFifoCmdBlitGMRFBToScreen);
-		break;
-	default:
-		*cmd = "UNKNOWN";
-		*size = 0;
-		return false;
+	if (cmd->header.size < 64) {
+		DRM_ERROR("at least one full copy box must be given\n");
+		return;
 	}
 
-	return true;
+	box = (SVGA3dCopyBox *)&cmd[1];
+	box_count = (cmd->header.size - sizeof(SVGA3dCmdSurfaceDMA)) /
+			sizeof(SVGA3dCopyBox);
+
+	if (cmd->dma.guest.ptr.offset % PAGE_SIZE ||
+	    box->x != 0    || box->y != 0    || box->z != 0    ||
+	    box->srcx != 0 || box->srcy != 0 || box->srcz != 0 ||
+	    box->d != 1    || box_count != 1 ||
+	    box->w > 64 || box->h > 64) {
+		/* TODO handle none page aligned offsets */
+		/* TODO handle more dst & src != 0 */
+		/* TODO handle more then one copy */
+		DRM_ERROR("Can't snoop dma request for cursor!\n");
+		DRM_ERROR("(%u, %u, %u) (%u, %u, %u) (%ux%ux%u) %u %u\n",
+			  box->srcx, box->srcy, box->srcz,
+			  box->x, box->y, box->z,
+			  box->w, box->h, box->d, box_count,
+			  cmd->dma.guest.ptr.offset);
+		return;
+	}
+
+	kmap_offset = cmd->dma.guest.ptr.offset >> PAGE_SHIFT;
+	kmap_num = (64*64*4) >> PAGE_SHIFT;
+
+	ret = ttm_bo_reserve(bo, true, false, NULL);
+	if (unlikely(ret != 0)) {
+		DRM_ERROR("reserve failed\n");
+		return;
+	}
+
+	ret = ttm_bo_kmap(bo, kmap_offset, kmap_num, &map);
+	if (unlikely(ret != 0))
+		goto err_unreserve;
+
+	virtual = ttm_kmap_obj_virtual(&map, &dummy);
+
+	if (box->w == 64 && cmd->dma.guest.pitch == 64*4) {
+		memcpy(srf->snooper.image, virtual, 64*64*4);
+	} else {
+		/* Image is unsigned pointer. */
+		for (i = 0; i < box->h; i++)
+			memcpy(srf->snooper.image + i * 64,
+			       virtual + i * cmd->dma.guest.pitch,
+			       box->w * 4);
+	}
+
+	srf->snooper.age++;
+
+	ttm_bo_kunmap(&map);
+err_unreserve:
+	ttm_bo_unreserve(bo);
+}
+#pragma GCC diagnostic pop
+
+/* ---- hypervisor backdoor (vmwgfx_msg.c) ------------------------------------- */
+int vmw_host_printf(const char *fmt, ...)
+{
+    (void)fmt;
+    return -ENODEV;                       /* !vmw_msg_enabled, vmwgfx_msg.c:501-502 */
 }
 
-int vmw_execbuf_fence_commands(struct drm_file *file_priv, struct vmw_private *dev_priv,
-                               struct vmw_fence_obj **p_fence, uint32_t *p_handle)
+int vmw_msg_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    (void)file_priv; (void)dev_priv;
-    *p_fence = NULL;
-    if (p_handle) *p_handle = 0;
-    return ciuki_vmw_pending("vmw_execbuf_fence_commands");
+    (void)dev; (void)data; (void)file_priv;
+    (void)ciuki_vmw_pending("DRM_VMW_MSG (hypervisor backdoor)");
+    return -EINVAL;                       /* vmw_open_channel failure, vmwgfx_msg.c:580-583, 611-614 */
 }
 
-int vmw_execbuf_copy_fence_user(struct vmw_private *dev_priv, struct vmw_fpriv *vmw_fp,
-                                int ret, struct drm_vmw_fence_rep __user *user_fence_rep,
-                                struct vmw_fence_obj *fence, uint32_t fence_handle,
-                                int32_t out_fence_fd)
+int vmw_mksstat_remove_all(struct vmw_private *dev_priv)
 {
-    (void)dev_priv; (void)vmw_fp; (void)user_fence_rep; (void)fence; (void)fence_handle; (void)out_fence_fd;
-    (void)ciuki_vmw_pending("vmw_execbuf_copy_fence_user");
-    return ret;
+    (void)dev_priv;
+    return 0;                             /* nothing was ever added */
 }
 
-/* drivers/gpu/drm/drm_file.c: the event queue of a DRM file arrives with
- * the ioctl round (fence events of vmw_fence_event_ioctl). */
-int drm_event_reserve_init(struct drm_device *dev, struct drm_file *file_priv,
-                           struct drm_pending_event *p, struct drm_event *e)
+int vmw_mksstat_reset_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    (void)dev; (void)file_priv; (void)p; (void)e;
-    return ciuki_vmw_pending("drm_event_reserve_init");
+    (void)dev; (void)data; (void)file_priv;
+    return 0;                             /* vmw_mksstat_remove_all of nothing */
 }
 
-void drm_event_cancel_free(struct drm_device *dev, struct drm_pending_event *p)
+int vmw_mksstat_add_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    (void)dev; (void)p;
-    (void)ciuki_vmw_pending("drm_event_cancel_free");
+    (void)dev; (void)data; (void)file_priv;
+    return ciuki_vmw_pending("DRM_VMW_MKSSTAT_ADD (hypervisor statistics)");
 }
 
-void drm_send_event_locked(struct drm_device *dev, struct drm_pending_event *e)
+int vmw_mksstat_remove_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    (void)dev; (void)e;
-    (void)ciuki_vmw_pending("drm_send_event_locked");
+    (void)dev; (void)data; (void)file_priv;
+    return -EINVAL;                       /* no such descriptor (vmwgfx_msg.c:1160-1180) */
+}
+
+/* ---- client mmap ----------------------------------------------------------------- */
+int vmw_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+    (void)filp; (void)vma;
+    return ciuki_vmw_pending("vmw_mmap (client mappings are vmw_port_map's)");
+}
+
+int ttm_bo_mmap_obj(struct vm_area_struct *vma, struct ttm_buffer_object *bo)
+{
+    (void)vma; (void)bo;
+    return ciuki_vmw_pending("ttm_bo_mmap_obj (client mappings are vmw_port_map's)");
+}
+
+int vmw_bo_dirty_add(struct vmw_buffer_object *vbo)
+{
+    (void)vbo;
+    (void)ciuki_vmw_pending("coherent buffer objects (vmw_bo_dirty_add: no write-protect tracking)");
+    return -ENOMEM;
+}
+
+/* Only reached when vbo->dirty is set, which vmw_bo_dirty_add never does. */
+void vmw_bo_dirty_scan(struct vmw_buffer_object *vbo) { (void)vbo; BUG(); }
+void vmw_bo_dirty_transfer_to_res(struct vmw_resource *res) { (void)res; BUG(); }
+void vmw_bo_dirty_clear_res(struct vmw_resource *res) { (void)res; BUG(); }
+void vmw_bo_dirty_release(struct vmw_buffer_object *vbo) { (void)vbo; BUG(); }
+void vmw_bo_dirty_unmap(struct vmw_buffer_object *vbo, pgoff_t start, pgoff_t end)
+{
+    (void)vbo; (void)start; (void)end;
+    BUG();
+}
+
+/* ---- sync_file ---------------------------------------------------------------------- */
+struct dma_fence *sync_file_get_fence(int fd)
+{
+    (void)fd;
+    return NULL;   /* vmw_execbuf_ioctl: "Invalid in-fence" -EINVAL (vmwgfx_execbuf.c:4040-4046) */
 }

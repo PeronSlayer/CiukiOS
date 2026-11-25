@@ -22,7 +22,9 @@ RECIPE = runpy.run_path(str(VIDEO / 'tdfx/build.py'))
 SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
 STRICT = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
 SCENARIOS = ('identity', 'activation16', 'activation32', 'previous_attempt', 'mode_provider', 'claim_top', 'map_regs',
-             'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang')
+             'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang',
+             # fx-tdfxall: Voodoo4 0007, Voodoo5 boards with two and four dies, topology refusals
+             'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology')
 
 
 def run(argv, **kw):
@@ -61,6 +63,32 @@ class TdfxDriver(unittest.TestCase):
                 done = subprocess.run([str(self.binary), name], capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr[-3000:])
                 self.assertIn(f'tdfx driver {name}: PASS', done.stderr)
+
+    def test_upstream_single_chip_facts(self):
+        """fx-tdfxall: the vendored upstream sources this lane relies on.
+        Both DRI-side upstreams drive one VSA-100 die; SLI/AA lives only in
+        Glide's non-DRI hwc; the 0007 identity hunks are present."""
+        glide = ROOT / 'third_party/glide3x/glide3x/h5'
+        src = DDX / 'upstream/src'
+        linhwc = (glide / 'minihwc/linhwc.c').read_text(errors='replace')
+        self.assertIn('hInfo.boardInfo[0].h3nwaySli=1;', linhwc)
+        self.assertIn('Determine the number of chips on the board XXX */\n  bInfo->pciInfo.numChips=1;', linhwc)
+        makefile = (glide / 'glide3/src/Makefile.linux').read_text(errors='replace')
+        dri = makefile[makefile.index('ifeq ($(DRI),1)\nGLIDE_OBJECTS'):]
+        self.assertLess(dri.index('linhwc.o'), dri.index('else'))
+        self.assertGreater(dri.index('lin_mode.o'), dri.index('else'))
+        gsst = (glide / 'glide3/src/gsst.c').read_text(errors='replace')
+        self.assertIn('gc->chipCount = gc->bInfo->pciInfo.numChips ;', gsst)
+        driver = (src / 'tdfx_driver.c').read_text(errors='replace')
+        self.assertIn('/* Disable the secondary chips for now */\n  pTDFX->numChips=1;', driver)
+        self.assertRegex(driver, r'#if 0\n  if \(pTDFX->numChips>1\) \{\n    if \(xf86ReturnOptValBool\(pTDFX->Options, OPTION_NO_SLI')
+        self.assertIn('the FullScreen DRI code is dead', (src / 'tdfx_dri.c').read_text(errors='replace'))
+        gpci = (glide / 'glide3/src/gpci.c').read_text(errors='replace')
+        self.assertIn('hwcInit(0x121a, 0x9)) == NULL)\n    if ((hInfo = hwcInit(0x121a, 0x7)) == NULL)', gpci)
+        self.assertIn('MODIFIED by CiukiOS on 2026-11-25', gpci)
+        mesa = ROOT / 'third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx'
+        self.assertIn('#define PCI_CHIP_VOODOO4\t0x0007', (mesa / 'tdfx_context.h').read_text())
+        self.assertIn('   case PCI_CHIP_VOODOO4:\n   case PCI_CHIP_VOODOO5:', (mesa / 'tdfx_context.c').read_text())
 
     def test_target_objects(self):
         spec = importlib.util.spec_from_file_location('tdfx_flags', ROOT / 'scripts/build_kernel.py')

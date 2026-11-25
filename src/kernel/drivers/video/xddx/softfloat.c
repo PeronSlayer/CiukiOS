@@ -244,6 +244,42 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
     return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
 }
 
+/* binary64 -> binary32, rounded to nearest, ties to even; overflow gives
+ * infinity, results below the binary32 normal range are subnormal or zero, a
+ * NaN stays a quiet NaN with the top bits of its payload. The binary32
+ * operations below compute exactly in binary64 or round once there and then
+ * round here: with 53 >= 2 * 24 + 2 significand bits that double rounding
+ * equals a single correct rounding for +, -, * and / (S. A. Figueroa, "When
+ * is double rounding innocuous?", ACM SIGNUM Newsletter 30(3), 1995). Used
+ * by xf86-video-vmware vmwaremodes.c vmwareAddDefaultMode ("dynamic.Clock =
+ * dynamic.VRefresh * dynamic.VTotal * dynamic.HTotal / 1000", a float field;
+ * fx-svga round 2). */
+uint32_t ciuki_sf_to_single(uint64_t a)
+{
+    uint32_t sign = (uint32_t)(a >> 32) & 0x80000000u;
+    int exp = exponent(a);
+    uint64_t frac = a & FRAC;
+    if (exp == 0x7ff) return sign | 0x7f800000u | (frac ? 0x400000u | (uint32_t)(frac >> 29) : 0u);
+    if (!exp) return sign; /* binary64 subnormals: below half the least binary32 subnormal */
+    int e = exp - 0x3ff + 127, shift = 29, field = e - 1;
+    if (e >= 0xff) return sign | 0x7f800000u;
+    if (e < 1) { shift += 1 - e; field = 0; }
+    if (shift >= 54) return sign; /* less than half the least subnormal */
+    uint64_t sig = frac | HIDDEN, kept = sig >> shift, rest = sig & ((1ull << shift) - 1u), half = 1ull << (shift - 1);
+    if (rest > half || (rest == half && (kept & 1u))) kept++;
+    /* the hidden bit (or a subnormal's carry into it) adds one to the field */
+    uint64_t bits = ((uint64_t)field << 23) + kept;
+    return bits >= 0x7f800000u ? sign | 0x7f800000u : sign | (uint32_t)bits;
+}
+uint32_t ciuki_sf_single_add(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_sub(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_mul(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_div(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_div(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -274,6 +310,13 @@ int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
 uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
+/* binary32 arithmetic (fx-svga round 2, see ciuki_sf_to_single). */
+uint32_t __addsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_add(a, b); }
+uint32_t __subsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_sub(a, b); }
+uint32_t __mulsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_mul(a, b); }
+uint32_t __divsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_div(a, b); }
+int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
+uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }

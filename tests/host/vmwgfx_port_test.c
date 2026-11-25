@@ -5,9 +5,15 @@
  * vmwgfx_svga_model.h. One scenario per invocation (argv[1]); the runner is
  * tests/host/test_vmwgfx_port.py. Every allocation the port makes goes
  * through a tracking allocator: healthy scenarios end with none live. */
+#define _GNU_SOURCE      /* dladdr (allocation sites in VMWGFX_VERBOSE runs) */
 #include "vmwgfx_svga_model.h"
 #include "vmw_port.h"
+/* Linux 6.1.100 UAPI as vendored (include/uapi/drm): scripts/headers_install.sh
+ * strips __user when installing it for user space; the test does the same. */
+#define __user
+#include "vmwgfx_drm.h"
 #include <errno.h>
+#include <dlfcn.h>
 #include <stdarg.h>
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -21,7 +27,7 @@ static unsigned interrupts_delivered, log_lines;
 static char last_log[256];
 
 /* ---- tracking allocator -------------------------------------------------- */
-struct block { struct block *next; size_t bytes; };
+struct block { struct block *next; size_t bytes; void *pc[6]; };
 static struct block *blocks;
 static unsigned live_blocks;
 static void *t_alloc(void *ctx, size_t n)
@@ -30,6 +36,16 @@ static void *t_alloc(void *ctx, size_t n)
     struct block *b = malloc(sizeof(*b) + n + 16);
     if (!b) return NULL;
     b->bytes = n; b->next = blocks; blocks = b; live_blocks++;
+    memset(b->pc, 0, sizeof(b->pc));
+    if (verbose) {                        /* VMWGFX_VERBOSE: who allocated what is left (frame-pointer walk) */
+        void **fp = __builtin_frame_address(0);
+        for (unsigned i = 0; i < 6 && fp && !((uintptr_t)fp & 7); i++) {
+            b->pc[i] = fp[1];
+            void **next = (void **)fp[0];
+            if (next <= fp) break;           /* the outermost frame */
+            fp = next;
+        }
+    }
     return (char *)(b + 1) + 16;
 }
 static void t_free(void *ctx, void *p)
@@ -56,18 +72,27 @@ static uint32_t t_port_read(void *ctx, uint32_t p) { (void)ctx; return model_por
 static void t_port_write(void *ctx, uint32_t p, uint32_t v) { (void)ctx; model_port_write_locked(&M, p, v); }
 static uint64_t t_now(void *ctx) { (void)ctx; return M.clock_ns; }
 static void t_delay(void *ctx, unsigned us) { (void)ctx; M.clock_ns += (uint64_t)us * 1000; }
+/* Bus addresses below 4 GiB, a guard page between allocations; slots of
+ * freed allocations are reused (a freed bus range never is). */
 static uint64_t next_bus = 0x10000000;
+static uint64_t dma_budget_used, dma_budget = UINT64_MAX;
 static void *t_dma_alloc(void *ctx, size_t bytes, uint64_t *bus)
 {
     (void)ctx;
-    void *v = aligned_alloc(4096, bytes);
+    size_t rounded = (bytes + 4095) & ~(size_t)4095;
+    if (dma_budget_used + rounded > dma_budget) return NULL;
+    void *v = aligned_alloc(4096, rounded);
     if (!v) return NULL;
     memset(v, 0xa5, bytes);    /* the port must zero it (dma_alloc_coherent) */
     model_lock(&M);
-    if (M.ndma >= MODEL_DMA) { model_unlock(&M); free(v); return NULL; }
+    unsigned slot = M.ndma;
+    for (unsigned i = 0; i < M.ndma; i++) if (!M.dma[i].live) { slot = i; break; }
+    if (slot >= MODEL_DMA || next_bus + rounded > 0xfffff000u) { model_unlock(&M); free(v); return NULL; }
     *bus = next_bus;
-    M.dma[M.ndma++] = (struct model_dma){next_bus, v, bytes, true};
-    next_bus += (bytes + 0xfffff) & ~(uint64_t)0xfffff;
+    M.dma[slot] = (struct model_dma){next_bus, v, bytes, true};
+    if (slot == M.ndma) M.ndma++;
+    next_bus += rounded + 4096;
+    dma_budget_used += rounded;
     model_unlock(&M);
     return v;
 }
@@ -78,7 +103,9 @@ static void t_dma_free(void *ctx, void *v, size_t bytes, uint64_t bus)
     for (unsigned i = 0; i < M.ndma; i++)
         if (M.dma[i].live && M.dma[i].virt == v) {
             CHECK_EQ(M.dma[i].bus, bus); CHECK_EQ(M.dma[i].bytes, bytes);
-            M.dma[i].live = false; model_unlock(&M); free(v); return;
+            M.dma[i].live = false;
+            dma_budget_used -= (bytes + 4095) & ~(size_t)4095;
+            model_unlock(&M); free(v); return;
         }
     model_unlock(&M);
     fprintf(stderr, "dma_free of unknown memory\n");
@@ -101,12 +128,15 @@ static void t_log(void *ctx, const char *s)
     if (verbose) printf("  [port] %s\n", s);
 }
 
+static unsigned revocations;
+static void t_unmap(void *ctx, uint64_t offset, uint64_t bytes) { (void)ctx; (void)offset; (void)bytes; revocations++; }
+
 static struct vmw_port_io io(void)
 {
     struct vmw_port_io o = {
         .ctx = &M, .alloc = t_alloc, .free = t_free, .port_read = t_port_read, .port_write = t_port_write,
         .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
-        .step = t_step, .log = t_log,
+        .step = t_step, .log = t_log, .unmap = t_unmap,
     };
     if (attached) { o.irq_attach = t_irq_attach; o.irq_detach = t_irq_detach; }
     return o;
@@ -118,10 +148,20 @@ static struct vmw_port_config config(void)
         .io_base = M.io_base, .vram_base = 0xe0000000u, .vram_bytes = M.vram_bytes,
         .fifo_base = 0xfe000000u, .fifo_bytes = M.fifo_bytes, .fifo = M.fifo,
         .irq = 11, .ram_budget = 8u << 20, .scanout_in_vram = true,
+        .vram = M.vram, .scanout_bytes = 1024u * 768u * 4u,
     };
 }
 
 /* ---- helpers ------------------------------------------------------------------- */
+static void create_ready(void)
+{
+    struct vmw_port_io o = io();
+    struct vmw_port_config c = config();
+    int e = vmw_port_create(&o, &c, &port);
+    if (e) fprintf(stderr, "create: %d, last log: %s\n", e, last_log);
+    CHECK_EQ(e, 0);
+    CHECK(port);
+}
 static void create_ok(enum model_profile p)
 {
     model_init(&M, p);
@@ -134,13 +174,30 @@ static void create_ok(enum model_profile p)
 }
 static void destroy_ok(void)
 {
-    CHECK_EQ(vmw_port_destroy(port), 0);
+    int e = vmw_port_destroy(port);
+    if (e) {
+        struct vmw_port_stats s;
+        vmw_port_get_stats(port, &s);
+        fprintf(stderr, "destroy %d: lost %d fault %s heap %llu dma %llu pages %u pending %u last log: %s\n", e, s.lost,
+                s.fault ? s.fault : "-", (unsigned long long)s.heap_bytes, (unsigned long long)s.dma_bytes,
+                s.dma_pages, s.pending_calls, last_log);
+        for (struct block *b = blocks; b && verbose; b = b->next) {
+            fprintf(stderr, "  live block %zu bytes\n", b->bytes);
+            for (unsigned i = 0; i < 6; i++) {
+                Dl_info di;
+                if (b->pc[i] && dladdr(b->pc[i], &di) && di.dli_fname)
+                    fprintf(stderr, "    %s+0x%lx\n", di.dli_fname, (unsigned long)((char *)b->pc[i] - (char *)di.dli_fbase));
+            }
+        }
+    }
+    CHECK_EQ(e, 0);
     port = NULL;
     CHECK_EQ(live_blocks, 0);
     for (unsigned i = 0; i < M.ndma; i++) CHECK(!M.dma[i].live);
 }
 static void stats(struct vmw_port_stats *s) { vmw_port_get_stats(port, s); }
 
+static unsigned count_cmd(unsigned from, uint32_t id);
 static unsigned expect_pos;
 static void expect_reset(void) { expect_pos = 0; }
 static void expect_log(uint32_t id, uint32_t arg)
@@ -249,7 +306,10 @@ static void scenario_vbox(bool async)
     CHECK(M.running[0]);                       /* vmw_cmdbuf_startstop(enable) */
     CHECK(M.regs[SVGA_REG_IRQMASK] & SVGA_IRQFLAG_ERROR);
     CHECK(s.dma_bytes >= (1u << 20));          /* 256 pages of command-buffer pool */
-    CHECK(!vmw_port_supports_3d(port));        /* legacy display unit until GMRs exist */
+    CHECK(s.has_gmr && !s.has_mob);
+    CHECK_EQ(s.display_unit, 2);               /* vmw_du_screen_object: GMRs + SCREEN_OBJECT_2 */
+    CHECK(s.scanout_reserved);
+    CHECK(vmw_port_supports_3d(port));         /* vmw_supports_3d: WS8_B1, not the legacy unit */
     CHECK_EQ(M.writes_by_reg[SVGA_REG_GUEST_DRIVER_ID], 0);
     uint32_t size = 0;
     CHECK_EQ(vmw_port_devcaps(port, false, NULL, 0, &size), 0);
@@ -381,13 +441,16 @@ static void scenario_gb(void)
     CHECK_EQ(size, SVGA3D_DEVCAP_MAX * 4);
     CHECK(!memcmp(caps, M.devcaps, size));
     CHECK_EQ(M.writes_by_reg[SVGA_REG_GUEST_DRIVER_ID], 2);   /* LINUX, then SUBMIT */
-    CHECK(!vmw_port_supports_3d(port));        /* guest-backed hosts need MOBs (has_mob) */
+    CHECK(vmw_port_supports_3d(port));         /* MOBs exist and SVGA3D_DEVCAP_3D is set */
+    CHECK_EQ(vmw_port_idle(port, 2000), 0);    /* the load's object-table commands executed */
+    CHECK_EQ(count_cmd(0, SVGA_3D_CMD_SET_OTABLE_BASE64), SVGA_OTABLE_DX_MAX);
+    unsigned mark = M.nlog;
     submit_3d(0x777, 4, true);
     uint32_t seq = fence_and_wait();
-    expect_reset(); expect_log(SVGA_3D_CMD_CONTEXT_DEFINE, 0x777); expect_log(SVGA_CMD_FENCE, seq);
+    expect_pos = mark; expect_log(SVGA_3D_CMD_CONTEXT_DEFINE, 0x777); expect_log(SVGA_CMD_FENCE, seq);
     common_healthy();
     destroy_ok();
-    printf("PASS gb: %u devcaps (Linux 6.1.100 SVGA3D_DEVCAP_MAX; Mesa 21.3.9 has 261) through SVGA_REG_DEV_CAP, guest driver id written, 3D refused until MOBs exist\n", SVGA3D_DEVCAP_MAX);
+    printf("PASS gb: %u devcaps (Linux 6.1.100 SVGA3D_DEVCAP_MAX; Mesa 21.3.9 has 261) through SVGA_REG_DEV_CAP, guest driver id written, vmw_supports_3d true with MOBs\n", SVGA3D_DEVCAP_MAX);
 }
 
 static void scenario_attached(void)
@@ -441,7 +504,7 @@ static void scenario_loadfail(void)
     CHECK_EQ(M.regs[SVGA_REG_CONFIG_DONE], 0);
     CHECK_EQ(live_blocks, 0);
     CHECK_EQ(M.bad_access, 0);
-    printf("PASS loadfail: FIFO larger than the mapping refused before vmw_device_init, nothing left\n");
+    printf("PASS loadfail: SVGA_REG_MEM_SIZE larger than the owner's FIFO mapping refused by the preflight (fifo_mapping), no register written, nothing left\n");
 }
 
 static void scenario_wedged(void)
@@ -492,10 +555,427 @@ static void scenario_bug(void)
     printf("PASS bug: upstream BUG() contained (%s), later calls refused, teardown -EIO, %u records reclaimed\n", fault, n);
 }
 
+/* ---- round 2: clients through the module's own ioctl table ------------------ */
+/* The ioctl numbers exactly as vmwgfx_drv.c:60-160 builds them (the module's
+ * vmw_generic_ioctl compares the whole number, direction and size included). */
+#define VMW_IOCTL_GET_PARAM DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_GET_PARAM, struct drm_vmw_getparam_arg)
+#define VMW_IOCTL_ALLOC_DMABUF DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_ALLOC_DMABUF, union drm_vmw_alloc_dmabuf_arg)
+#define VMW_IOCTL_CREATE_CONTEXT DRM_IOR(DRM_COMMAND_BASE + DRM_VMW_CREATE_CONTEXT, struct drm_vmw_context_arg)
+#define VMW_IOCTL_UNREF_CONTEXT DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_UNREF_CONTEXT, struct drm_vmw_context_arg)
+#define VMW_IOCTL_CREATE_SURFACE DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_CREATE_SURFACE, union drm_vmw_surface_create_arg)
+#define VMW_IOCTL_UNREF_SURFACE DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_UNREF_SURFACE, struct drm_vmw_surface_arg)
+#define VMW_IOCTL_EXECBUF DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_EXECBUF, struct drm_vmw_execbuf_arg)
+#define VMW_IOCTL_GET_3D_CAP DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_GET_3D_CAP, struct drm_vmw_get_3d_cap_arg)
+#define VMW_IOCTL_FENCE_WAIT DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_FENCE_WAIT, struct drm_vmw_fence_wait_arg)
+#define VMW_IOCTL_FENCE_UNREF DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_FENCE_UNREF, struct drm_vmw_fence_arg)
+#define VMW_IOCTL_GB_SURFACE_CREATE DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_GB_SURFACE_CREATE, union drm_vmw_gb_surface_create_arg)
+#define VMW_IOCTL_MSG DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_MSG, struct drm_vmw_msg_arg)
+
+/* The client's memory: the test process's own; addresses below 64 KiB fault. */
+static int t_user_read(void *ctx, void *dst, uint64_t a, uint32_t n)
+{
+    (void)ctx;
+    if (a < 65536) return -EFAULT;
+    memcpy(dst, (const void *)(uintptr_t)a, n);
+    return 0;
+}
+static int t_user_write(void *ctx, uint64_t a, const void *src, uint32_t n)
+{
+    (void)ctx;
+    if (a < 65536) return -EFAULT;
+    memcpy((void *)(uintptr_t)a, src, n);
+    return 0;
+}
+static const struct vmw_port_user USER = {NULL, t_user_read, t_user_write};
+
+/* One ioctl as the CiukiOS transport makes it: the argument copied into a
+ * kernel buffer, the _IOC_READ bytes copied back afterwards. */
+static int vioctl(struct vmw_port_file *f, uint32_t cmd, void *arg)
+{
+    uint32_t n = _IOC_SIZE(cmd);
+    uint8_t k[256];
+    CHECK(n <= sizeof(k));
+    if (n) memcpy(k, arg, n);
+    int r = vmw_port_ioctl(f, cmd, n ? k : NULL, n, (uint64_t)(uintptr_t)arg, &USER);
+    if (n && (_IOC_DIR(cmd) & _IOC_READ)) memcpy(arg, k, n);
+    return r;
+}
+static uint64_t getparam(struct vmw_port_file *f, uint32_t param)
+{
+    struct drm_vmw_getparam_arg a = {.param = param};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_GET_PARAM, &a), 0);
+    return a.value;
+}
+static unsigned count_cmd(unsigned from, uint32_t id)
+{
+    unsigned n = 0;
+    for (unsigned i = from; i + 1 < M.nlog; i += 2) if (M.log[i] == id) n++;
+    return n;
+}
+static uint32_t first_arg(unsigned from, uint32_t id)
+{
+    for (unsigned i = from; i + 1 < M.nlog; i += 2) if (M.log[i] == id) return M.log[i + 1];
+    fprintf(stderr, "command %u not in the device log\n", id);
+    exit(1);
+}
+static void settle(void)
+{
+    for (unsigned i = 0; i < 64; i++) { CHECK_EQ(vmw_port_poll(port), 0); model_step_locked(&M); }
+    CHECK_EQ(vmw_port_idle(port, 2000), 0);
+}
+static uint32_t alloc_bo(struct vmw_port_file *f, uint32_t bytes, uint64_t *map_handle)
+{
+    union drm_vmw_alloc_dmabuf_arg bo = {.req = {.size = bytes}};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_ALLOC_DMABUF, &bo), 0);
+    CHECK(bo.rep.handle != 0);
+    *map_handle = bo.rep.map_handle;
+    return bo.rep.handle;
+}
+static void gem_close(struct vmw_port_file *f, uint32_t handle)
+{
+    struct drm_gem_close c = {.handle = handle};
+    CHECK_EQ(vioctl(f, DRM_IOCTL_GEM_CLOSE, &c), 0);
+}
+static int execbuf(struct vmw_port_file *f, const uint32_t *cmds, uint32_t bytes, struct drm_vmw_fence_rep *rep)
+{
+    struct drm_vmw_execbuf_arg eb = {
+        .commands = (uintptr_t)cmds, .command_size = bytes, .fence_rep = (uintptr_t)rep,
+        .version = DRM_VMW_EXECBUF_VERSION, .context_handle = SVGA3D_INVALID_ID, .imported_fence_fd = -1,
+    };
+    if (rep) { memset(rep, 0, sizeof(*rep)); rep->error = -EFAULT; }
+    return vioctl(f, VMW_IOCTL_EXECBUF, &eb);
+}
+static void fence_wait_unref(struct vmw_port_file *f, uint32_t handle)
+{
+    struct drm_vmw_fence_wait_arg w = {.handle = handle, .timeout_us = 2000000, .flags = DRM_VMW_FENCE_FLAG_EXEC};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_FENCE_WAIT, &w), 0);
+    struct drm_vmw_fence_arg u = {.handle = handle};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_FENCE_UNREF, &u), 0);
+}
+
+/* VirtualBox VGPU10: guest-backed objects. Object tables and the command-
+ * buffer pool live in MOBs; a client allocates, maps and fills a buffer
+ * object, creates a context and a surface, renders through EXECBUF (the
+ * upstream verifier translates its handles, the module defines and binds
+ * the resources and their backing MOBs on the device), waits for the fence
+ * and releases everything. */
+static void scenario_gb_client(void)
+{
+    create_ok(PROFILE_VBOX_VGPU10);
+    M.cb_sync = false;
+    CHECK_EQ(vmw_port_idle(port, 2000), 0);
+    struct vmw_port_stats s;
+    stats(&s);
+    CHECK(s.has_mob && s.has_gmr && s.scanout_reserved);
+    CHECK_EQ(s.display_unit, 3);               /* vmw_du_screen_target */
+    CHECK(vmw_port_supports_3d(port));
+    for (unsigned t = 0; t < SVGA_OTABLE_DX_MAX; t++) CHECK(M.otable[t].set);   /* vmw_otables_setup */
+    /* VMW_PPN_SIZE is sizeof(unsigned long) (vmwgfx_mob.c): 32-bit page tables
+     * on ILP32 (the i686 kernel, the --m32 host build), 64-bit ones on LP64. */
+    uint32_t pt_wide = (1u << SVGA3D_MOBFMT_PT64_0) | (1u << SVGA3D_MOBFMT_PT64_1) | (1u << SVGA3D_MOBFMT_PT64_2);
+    uint32_t pt_narrow = (1u << SVGA3D_MOBFMT_PT_0) | (1u << SVGA3D_MOBFMT_PT_1) | (1u << SVGA3D_MOBFMT_PT_2);
+    if (sizeof(long) == 4) { CHECK(M.pt_formats & pt_narrow); CHECK(!(M.pt_formats & pt_wide)); }
+    else { CHECK(M.pt_formats & pt_wide); CHECK(!(M.pt_formats & pt_narrow)); }
+    CHECK(s.cmdbuf);                           /* DMA pool first; a MOB only if DMA fails (vmw_cmdbuf_set_pool_size) */
+    unsigned boot_mobs = M.mob_live;
+
+    struct vmw_port_file *f = NULL, *g = NULL;
+    CHECK_EQ(vmw_port_open(port, 100, false, &f), 0);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D), 1);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_HW_CAPS), M.caps);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_DX), 1);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_SCREEN_TARGET), 1);
+    /* A client that has not asked for MOB memory gets the legacy-compatible
+     * caps record (vmwgfx_devcaps.c:109-123: header, pairs, one word); the
+     * MAX_MOB_MEMORY query makes the file gb_aware (vmwgfx_ioctl.c:88-89). */
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D_CAPS_SIZE), 8 + SVGA3D_DEVCAP_MAX * 8 + 4);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_MAX_MOB_MEMORY), (uint64_t)M.regs[SVGA_REG_GBOBJECT_MEM_SIZE_KB] * 1024);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D_CAPS_SIZE), SVGA3D_DEVCAP_MAX * 4);
+    static uint32_t caps[SVGA3D_DEVCAP_MAX];
+    struct drm_vmw_get_3d_cap_arg c3 = {.buffer = (uintptr_t)caps, .max_size = sizeof(caps)};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_GET_3D_CAP, &c3), 0);
+    CHECK(!memcmp(caps, M.devcaps, sizeof(caps)));
+
+    uint64_t map = 0, bus[8];
+    uint32_t np = 0;
+    bool iomem = true;
+    uint32_t bo = alloc_bo(f, 3 * 4096, &map);
+    CHECK_EQ(vmw_port_map(f, map, bus, 8, &np, &iomem), 0);
+    CHECK_EQ(np, 3);
+    CHECK(!iomem);                             /* vmw_sys_placement on guest-backed hosts */
+    for (unsigned i = 0; i < 3; i++) {
+        uint8_t *pg = model_dma_ptr(&M, bus[i], 4096);
+        CHECK(pg);
+        CHECK_EQ(pg[0], 0);                    /* zeroed pages */
+        memset(pg, 0x40 + (int)i, 4096);
+    }
+    CHECK_EQ(vmw_port_open(port, 101, false, &g), 0);
+    CHECK_EQ(vmw_port_map(g, map, bus, 8, &np, &iomem), -EACCES);   /* no handle in that file */
+    CHECK_EQ(vmw_port_close(g), 0);
+
+    unsigned mark = M.nlog;
+    struct drm_vmw_context_arg ctx = {0};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
+    union drm_vmw_gb_surface_create_arg srf = {.req = {
+        .format = SVGA3D_A8R8G8B8, .mip_levels = 1, .buffer_handle = SVGA3D_INVALID_ID,
+        .base_size = {64, 64, 1, 0}}};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_GB_SURFACE_CREATE, &srf), 0);
+    uint32_t cmds[] = {
+        SVGA_3D_CMD_SETRENDERTARGET, 20, (uint32_t)ctx.cid, SVGA3D_RT_COLOR0, srf.rep.handle, 0, 0,
+        /* SVGA3dCmdClear (cid, clearFlag, color, depth, stencil) + one SVGA3dRect */
+        SVGA_3D_CMD_CLEAR, 36, (uint32_t)ctx.cid, SVGA3D_CLEAR_COLOR, 0xff00ff00u, 0x3f800000u, 0, 0, 0, 64, 64,
+    };
+    struct drm_vmw_fence_rep rep;
+    CHECK_EQ(execbuf(f, cmds, sizeof(cmds), &rep), 0);
+    CHECK_EQ(rep.error, 0);
+    CHECK(rep.handle != 0);
+    fence_wait_unref(f, rep.handle);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DEFINE_GB_CONTEXT), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_BIND_GB_CONTEXT), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DEFINE_GB_SURFACE) + count_cmd(mark, SVGA_3D_CMD_DEFINE_GB_SURFACE_V2) +
+             count_cmd(mark, SVGA_3D_CMD_DEFINE_GB_SURFACE_V4), 1);
+    CHECK(count_cmd(mark, SVGA_3D_CMD_BIND_GB_SURFACE) >= 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_SETRENDERTARGET), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_CLEAR), 1);
+    /* The verifier replaced the client's handle by the id the module defined. */
+    CHECK_EQ(first_arg(mark, SVGA_3D_CMD_SETRENDERTARGET), first_arg(mark, SVGA_3D_CMD_DEFINE_GB_CONTEXT));
+    CHECK_EQ(first_arg(mark, SVGA_3D_CMD_CLEAR), first_arg(mark, SVGA_3D_CMD_DEFINE_GB_CONTEXT));
+    CHECK(M.mob_live >= boot_mobs + 2);        /* context and surface backups bound as MOBs */
+    unsigned mobs_used = M.mob_live;
+
+    struct drm_vmw_surface_arg us = {.sid = (int32_t)srf.rep.handle};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_SURFACE, &us), 0);
+    CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
+    gem_close(f, bo);
+    CHECK_EQ(vmw_port_close(f), 0);
+    settle();
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_CONTEXT), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_SURFACE), 1);
+    stats(&s);
+    CHECK_EQ(s.files_open, 0);
+    common_healthy();
+    unsigned checked = M.pages_checked, defines = M.mob_defines;
+    destroy_ok();
+    CHECK_EQ(M.mob_live, 0);                   /* every MOB destroyed on the device */
+    for (unsigned t = 0; t < SVGA_OTABLE_DX_MAX; t++) CHECK(!M.otable[t].set);   /* SET_OTABLE_BASE, size 0 */
+    CHECK_EQ(M.otable_clears, SVGA_OTABLE_DX_MAX);
+    printf("PASS gb-client (%u-bit page tables): VGPU10 load with %u object tables on validated page tables, screen-target unit, "
+           "SM type %u; client BO mapped (3 pages), context+surface defined and bound to MOBs (%u live at peak, "
+           "%u MOB defines), SETRENDERTARGET/CLEAR with device ids, fence waited, all destroyed on release; "
+           "%u guest pages checked by the device model, %u ioctls\n",
+           (unsigned)(sizeof(long) * 8), (unsigned)SVGA_OTABLE_DX_MAX, s.sm_type, mobs_used, defines, checked, s.ioctls);
+}
+
+/* VirtualBox legacy (no guest-backed objects) with 4 MiB of VRAM, 3 MiB of
+ * which is the owner's scanout: one buffer object fits in VRAM (the client
+ * mapping is the aperture range, reported as iomem), the next does not and
+ * stays in system memory; SURFACE_DMA from each reaches the device through
+ * the framebuffer GMR and through a GMR2 the module defines and remaps. */
+static void scenario_legacy_client(void)
+{
+    model_init(&M, PROFILE_VBOX_LEGACY);
+    M.vram_bytes = 4u << 20;
+    M.regs[SVGA_REG_VRAM_SIZE] = M.regs[SVGA_REG_FB_SIZE] = M.vram_bytes;
+    M.regs[SVGA_REG_MEMORY_SIZE] = M.vram_bytes + (256u << 20);
+    M.cb_sync = false;
+    create_ready();
+    struct vmw_port_stats s;
+    stats(&s);
+    CHECK(s.has_gmr && !s.has_mob && s.scanout_reserved);
+    CHECK_EQ(s.display_unit, 2);
+    CHECK(vmw_port_supports_3d(port));
+    struct vmw_port_file *f = NULL;
+    CHECK_EQ(vmw_port_open(port, 200, false, &f), 0);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_3D), 1);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_DX), 0);
+    CHECK_EQ(getparam(f, DRM_VMW_PARAM_FIFO_HW_VERSION), M.hwversion);
+
+    unsigned mark = M.nlog;
+    struct drm_vmw_context_arg ctx = {0};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
+    CHECK_EQ(vmw_port_idle(port, 2000), 0);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_CONTEXT_DEFINE), 1);  /* legacy: defined at creation (vmw_context_init) */
+    static struct drm_vmw_size size = {64, 64, 1, 0};
+    union drm_vmw_surface_create_arg srf = {.req = {
+        .format = SVGA3D_A8R8G8B8, .mip_levels = {1}, .size_addr = (uintptr_t)&size}};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_SURFACE, &srf), 0);
+
+    uint64_t map1 = 0, map2 = 0;
+    static uint64_t bus[256];
+    uint32_t np = 0;
+    bool iomem = true;
+    /* A new BO starts in system pages: ttm_bo_validate finds the initial
+     * system resource compatible with vmw_vram_sys_placement's busy
+     * placement (ttm_resource_compat, TTM 6.1), so nothing moves yet. */
+    uint32_t bo1 = alloc_bo(f, 512u << 10, &map1);
+    CHECK_EQ(vmw_port_map(f, map1, bus, 256, &np, &iomem), 0);
+    CHECK(!iomem);
+    CHECK_EQ(np, 128);
+    for (unsigned i = 0; i < np; i++) memset(model_dma_ptr(&M, bus[i], 4096), 0x5a, 4096);
+    uint32_t bo2 = alloc_bo(f, 768u << 10, &map2);
+    CHECK_EQ(vmw_port_map(f, map2, bus, 256, &np, &iomem), 0);
+    CHECK(!iomem);
+    CHECK_EQ(np, 192);
+    for (unsigned i = 0; i < np; i++) CHECK(model_dma_ptr(&M, bus[i], 4096));
+
+    uint32_t dma[2][2 + 7 + 9 + 3];
+    for (unsigned k = 0; k < 2; k++) {
+        uint32_t *c = dma[k];
+        c[0] = SVGA_3D_CMD_SURFACE_DMA; c[1] = (7 + 9 + 3) * 4;
+        c[2] = k ? bo2 : bo1; c[3] = 0; c[4] = 256;               /* guest: BO handle, offset, pitch */
+        c[5] = (uint32_t)srf.rep.sid; c[6] = 0; c[7] = 0;            /* host image */
+        c[8] = SVGA3D_WRITE_HOST_VRAM;
+        uint32_t box[9] = {0, 0, 0, 64, 64, 1, 0, 0, 0};
+        memcpy(c + 9, box, sizeof(box));
+        c[18] = 12; c[19] = k ? (768u << 10) : (512u << 10); c[20] = 0;   /* SVGA3dCmdSurfaceDMASuffix */
+    }
+    struct drm_vmw_fence_rep rep;
+    unsigned before_revoke = revocations;
+    CHECK_EQ(execbuf(f, &dma[0][0], sizeof(dma), &rep), 0);
+    CHECK_EQ(rep.error, 0);
+    fence_wait_unref(f, rep.handle);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_SURFACE_DEFINE), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_SURFACE_DMA), 2);
+    CHECK_EQ(first_arg(mark, SVGA_3D_CMD_SURFACE_DMA), SVGA_GMR_FRAMEBUFFER);
+    CHECK(M.dma_to_vram >= 1 && M.dma_to_gmr >= 1);
+    CHECK(M.gmr_defines >= 1 && M.gmr_remaps >= 1);
+    if (sizeof(long) == 4) CHECK(M.remaps_ppn32 && !M.remaps_ppn64);   /* SVGA_REMAP_GMR2_PPN32 on ILP32 */
+    else CHECK(M.remaps_ppn64 && !M.remaps_ppn32);
+    /* Validation for SURFACE_DMA (vmw_vram_gmr_placement) moved BO1 into the
+     * free MiB of VRAM (its bytes copied there) and bound BO2 as a GMR; each
+     * move revoked the client mapping (ttm_bo_unmap_virtual). */
+    CHECK(revocations >= before_revoke + 2);
+    CHECK_EQ(vmw_port_map(f, map1, bus, 256, &np, &iomem), 0);
+    CHECK(iomem);
+    CHECK(bus[0] >= 0xe0000000u + (3u << 20) && bus[0] + (np * 4096ull) <= 0xe0000000u + M.vram_bytes);
+    CHECK_EQ(M.vram[bus[0] - 0xe0000000u + 4095], 0x5a);   /* ttm_bo_move_memcpy carried the data */
+    CHECK_EQ(vmw_port_map(f, map2, bus, 256, &np, &iomem), 0);
+    CHECK(!iomem);                             /* GMR-bound: still the BO's own system pages */
+    uint32_t gmrs = M.gmr_defines;
+
+    struct drm_vmw_surface_arg us = {.sid = srf.rep.sid};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_SURFACE, &us), 0);
+    CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
+    gem_close(f, bo1);
+    gem_close(f, bo2);
+    CHECK_EQ(vmw_port_close(f), 0);
+    settle();
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_SURFACE_DESTROY), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_CONTEXT_DESTROY), 1);
+    unsigned live_gmrs = 0;
+    for (unsigned i = 0; i < MODEL_GMRS; i++) live_gmrs += M.gmr[i].live;
+    CHECK_EQ(live_gmrs, 0);                    /* vmw_gmr_unbind: DEFINE_GMR2 with 0 pages */
+    common_healthy();
+    unsigned checked = M.pages_checked;
+    destroy_ok();
+    printf("PASS legacy-client: screen-object unit, scanout pinned at VRAM 0; two BOs created in system pages and "
+           "client-mapped; SURFACE_DMA validation moved one into VRAM (data copied, remapped as aperture/iomem) and "
+           "bound the other as a GMR2 (%u defines, %u remaps, %u guest pages checked), mappings revoked on each move, "
+           "context/surface/GMRs destroyed on release\n",
+           gmrs, M.gmr_remaps, checked);
+}
+
+/* The upstream command verifier and the DRM core: what a client cannot do
+ * reaches neither the device nor another client. */
+static void scenario_verifier(void)
+{
+    create_ok(PROFILE_VBOX_VGPU10);
+    M.cb_sync = false;
+    struct vmw_port_file *f = NULL;
+    CHECK_EQ(vmw_port_open(port, 300, false, &f), 0);
+    struct drm_vmw_context_arg ctx = {0};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
+    settle();
+    unsigned mark = M.nlog;
+    struct drm_vmw_fence_rep rep;
+    unsigned refused = 0;
+    /* 1. a surface handle the client does not hold */
+    uint32_t bad_sid[] = {SVGA_3D_CMD_SETRENDERTARGET, 20, (uint32_t)ctx.cid, SVGA3D_RT_COLOR0, 0x7777, 0, 0};
+    CHECK(execbuf(f, bad_sid, sizeof(bad_sid), &rep) < 0); refused++;
+    /* 2. a context handle the client does not hold */
+    uint32_t bad_cid[] = {SVGA_3D_CMD_CLEAR, 36, 0x6666, SVGA3D_CLEAR_COLOR, 0, 0, 0, 0, 0, 1, 1};
+    CHECK(execbuf(f, bad_cid, sizeof(bad_cid), &rep) < 0); refused++;
+    /* 3. a header claiming more bytes than the stream holds */
+    uint32_t overrun[] = {SVGA_3D_CMD_CLEAR, 4096, (uint32_t)ctx.cid, SVGA3D_CLEAR_COLOR};
+    CHECK(execbuf(f, overrun, sizeof(overrun), &rep) < 0); refused++;
+    /* 4. a 2D command a client may not send (vmw_cmd_check_not_3d) */
+    uint32_t not3d[] = {SVGA_CMD_RECT_COPY, 0, 0, 1, 1, 8, 8};
+    CHECK(execbuf(f, not3d, sizeof(not3d), &rep) < 0); refused++;
+    /* 5. a command stream at an address the client cannot read */
+    struct drm_vmw_execbuf_arg eb = {.commands = 4096, .command_size = 64, .version = DRM_VMW_EXECBUF_VERSION,
+                                     .context_handle = SVGA3D_INVALID_ID, .imported_fence_fd = -1};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_EXECBUF, &eb), -EFAULT); refused++;
+    /* 6. an ioctl number whose size does not match the module's table */
+    struct drm_vmw_context_arg wide[2] = {{0}};
+    CHECK_EQ(vmw_port_ioctl(f, DRM_IOWR(DRM_COMMAND_BASE + DRM_VMW_CREATE_CONTEXT, struct drm_vmw_context_arg[2]),
+                            wide, sizeof(wide), (uintptr_t)wide, &USER), -EINVAL); refused++;
+    /* 7. the hypervisor backdoor (decision S11.5) and PRIME export */
+    struct drm_vmw_msg_arg msg = {.send = (uintptr_t)"log hello", .send_only = 1};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_MSG, &msg), -EINVAL); refused++;
+    struct drm_prime_handle ph = {.handle = 1};
+    CHECK_EQ(vioctl(f, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph), -EOPNOTSUPP); refused++;
+    /* 8. a render client is not the master: DRM_MASTER ioctls refused */
+    struct drm_vmw_update_layout_arg layout = {0};
+    CHECK_EQ(vioctl(f, DRM_IOW(DRM_COMMAND_BASE + DRM_VMW_UPDATE_LAYOUT, struct drm_vmw_update_layout_arg), &layout),
+             -EACCES); refused++;
+    CHECK_EQ(M.nlog, mark);                    /* nothing reached the device */
+    /* The core table answers through upstream drm_version. */
+    char name[16] = {0};
+    struct drm_version v = {.name_len = sizeof(name) - 1, .name = name};
+    CHECK_EQ(vioctl(f, DRM_IOCTL_VERSION, &v), 0);
+    CHECK(!strcmp(name, "vmwgfx"));
+    CHECK_EQ(v.version_major, 2);
+    CHECK_EQ(vioctl(f, VMW_IOCTL_UNREF_CONTEXT, &ctx), 0);
+    CHECK_EQ(vmw_port_close(f), 0);
+    struct vmw_port_stats s;
+    stats(&s);
+    CHECK(!s.lost);
+    CHECK_EQ(M.bad_access, 0);
+    CHECK_EQ(M.fifo_errors, 0);
+    destroy_ok();
+    printf("PASS verifier: %u malformed or unauthorised requests refused (bad surface/context handles, overrun, "
+           "illegal 2D command, unreadable stream, wrong ioctl size, backdoor, PRIME, master-only), none reached "
+           "the device; DRM_IOCTL_VERSION answers vmwgfx %u.%u.%u\n",
+           refused, v.version_major, v.version_minor, v.version_patchlevel);
+}
+
+/* A client that exits without releasing anything: the file release
+ * (drm_release -> vmw_postclose, GEM handles, TTM base objects) destroys
+ * its resources on the device, and the port unloads with nothing left. */
+static void scenario_client_exit(void)
+{
+    create_ok(PROFILE_VBOX_VGPU10);
+    M.cb_sync = false;
+    struct vmw_port_file *f = NULL;
+    CHECK_EQ(vmw_port_open(port, 400, false, &f), 0);
+    CHECK_EQ(vmw_port_destroy(port), -EBUSY);  /* a file is open */
+    unsigned mark = M.nlog;
+    struct drm_vmw_context_arg ctx = {0};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_CREATE_CONTEXT, &ctx), 0);
+    union drm_vmw_gb_surface_create_arg srf = {.req = {
+        .format = SVGA3D_X8R8G8B8, .mip_levels = 1, .buffer_handle = SVGA3D_INVALID_ID, .base_size = {128, 32, 1, 0}}};
+    CHECK_EQ(vioctl(f, VMW_IOCTL_GB_SURFACE_CREATE, &srf), 0);
+    uint64_t map;
+    (void)alloc_bo(f, 5 * 4096, &map);
+    uint32_t cmds[] = {SVGA_3D_CMD_SETRENDERTARGET, 20, (uint32_t)ctx.cid, SVGA3D_RT_COLOR0, srf.rep.handle, 0, 0};
+    struct drm_vmw_fence_rep rep;
+    CHECK_EQ(execbuf(f, cmds, sizeof(cmds), &rep), 0);   /* fence object left unreferenced by the client */
+    CHECK_EQ(vmw_port_close(f), 0);
+    settle();
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_CONTEXT), 1);
+    CHECK_EQ(count_cmd(mark, SVGA_3D_CMD_DESTROY_GB_SURFACE), 1);
+    common_healthy();
+    destroy_ok();
+    CHECK_EQ(M.mob_live, 0);
+    printf("PASS client-exit: open file blocks unload (-EBUSY); a client exiting with a context, a surface, a BO "
+           "and a fence held has all of them destroyed by the file release, then the port unloads clean\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s scenario\n", argv[0]); return 2; }
     verbose = getenv("VMWGFX_VERBOSE") != NULL;
+    if (getenv("VMWGFX_DRM_DEBUG")) vmw_port_test_debug(1);
     const char *s = argv[1];
     if (!strcmp(s, "qemu")) scenario_refusal(PROFILE_QEMU_V11, -ENOSYS, "no_pitchlock");
     else if (!strcmp(s, "no3d")) scenario_refusal(PROFILE_NO3D, -ENODEV, "no_svga3d");
@@ -512,6 +992,10 @@ int main(int argc, char **argv)
     else if (!strcmp(s, "loadfail")) scenario_loadfail();
     else if (!strcmp(s, "wedged")) scenario_wedged();
     else if (!strcmp(s, "bug")) scenario_bug();
+    else if (!strcmp(s, "gb-client")) scenario_gb_client();
+    else if (!strcmp(s, "legacy-client")) scenario_legacy_client();
+    else if (!strcmp(s, "verifier")) scenario_verifier();
+    else if (!strcmp(s, "client-exit")) scenario_client_exit();
     else { fprintf(stderr, "unknown scenario %s\n", s); return 2; }
     if (verbose) printf("  %u port log lines\n", log_lines);
     model_free(&M);

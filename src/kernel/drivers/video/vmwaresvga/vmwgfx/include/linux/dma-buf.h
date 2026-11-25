@@ -9,7 +9,6 @@
 #define CIUKI_VMW_DMA_BUF_H
 #include <ciuki_vmwgfx_linux.h>
 #include <linux/iosys-map.h>
-struct file { atomic_long_t f_count; void *private_data; };
 struct dma_buf_ops {
     bool cache_sgt_mapping;
     int (*attach)(struct dma_buf *, struct dma_buf_attachment *);

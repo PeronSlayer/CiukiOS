@@ -26,6 +26,11 @@ struct tdfx3d_plan {
     struct tdfx3d_region color[2], depth, linear, tmu[2];
     uint32_t color_pitch, depth_pitch, linear_pitch;
 };
+/* fx-tdfxall: the f7-28 chip class of a PCI identity. 121a:0005 is Voodoo3;
+ * 121a:0007 and 121a:0009 are VSA-100 (Glide3x h5 IS_NAPALM, fxhal.h "H4+
+ * 6-9"; xf86-video-tdfx tdfx.h PCI_CHIP_VOODOO4/5). Banshee and Velocity
+ * stay outside this owner. -EOPNOTSUPP leaves out unchanged. */
+int tdfx3d_chip_of(uint16_t vendor, uint16_t device, enum tdfx3d_chip *out);
 int tdfx3d_chip_limits(uint16_t vendor, uint16_t device, struct tdfx3d_limits *);
 /* Proposed format restriction only; this never establishes qualification. */
 bool tdfx3d_framebuffer_format(enum tdfx3d_chip, const struct fb_device *);

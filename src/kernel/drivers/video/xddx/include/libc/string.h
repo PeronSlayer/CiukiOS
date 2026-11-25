@@ -11,4 +11,8 @@ size_t strlen(const char *);
 int strcasecmp(const char *, const char *); /* <strings.h>, "C" locale */
 char *strerror(int);
 int strncasecmp(const char *, const char *, size_t);
+/* fx-svga round 2 (xf86-video-vmware vmware.c, vmware_common.c) */
+char *strcpy(char *, const char *);
+char *strncpy(char *, const char *, size_t);
+int strcmp(const char *, const char *);
 #endif
