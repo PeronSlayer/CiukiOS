@@ -144,6 +144,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | TinySoundFont | 0.9 | MIT | `sdk/win32/audio/tsf/LICENSE` | image |
 | Linux ESS Maestro PCM algorithms | v6.12 / v2.6.18 | GPL-2.0-or-later | `docs/licenses/maestro-NOTICES.txt` | image |
 | Linux ESS Maestro3/Allegro driver | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-maestro3/NOTICE.txt` | image |
+| Linux Solo-1, Vortex and AWE drivers | Linux v6.12 | GPL-2.0 / GPL-2.0-or-later | `third_party/linux-audiomore/NOTICE.txt` | image |
 | ESS Maestro3 ASSP DSP images | linux-fw 20241110 | Unknown (linux-firmware) | `third_party/linux-maestro3/NOTICE.txt` | image |
 | Linux C-Media PCM register algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/linux-cmipci-v6.12-NOTICES.txt` | image |
 | TJpgDec | R0.03 | ChaN permissive | `third_party/tjpgd/README.md` | image |
@@ -217,3 +218,13 @@ EMU donor file credits (all Linux **v6.12**, algorithms/constants adapted into
 | Analog output selection | [sound/pci/emu10k1/emumixer.c](https://github.com/torvalds/linux/blob/v6.12/sound/pci/emu10k1/emumixer.c) |
 | Engine register definitions | [include/sound/emu10k1.h](https://github.com/torvalds/linux/blob/v6.12/include/sound/emu10k1.h) |
 | DSP opcodes, operands and debug definitions | [include/uapi/sound/emu10k1.h](https://github.com/torvalds/linux/blob/v6.12/include/uapi/sound/emu10k1.h) |
+
+- `third_party/linux-audiomore` contains the complete [Linux v6.12 Solo-1](https://github.com/torvalds/linux/blob/v6.12/sound/pci/es1938.c), [Vortex](https://github.com/torvalds/linux/tree/v6.12/sound/pci/au88x0), [ISA PnP](https://github.com/torvalds/linux/tree/v6.12/drivers/pnp/isapnp), EMU8000/EMUX, OPL3 and MPU401 source selection with its original author notices, exact hashes, selected-source archive and documented platform changes. See `NOTICE.txt`, `PATCHES.md` and the validation record. No instrument bank is distributed.
+
+The retained source inventory also includes `third_party/linux-crystal`,
+`third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
+`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`,
+`third_party/linux-sis900`, `third_party/mesa-21.3.9`,
+`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`.
+Their original per-file grants and component notices remain in those trees;
+this source inventory does not confer runtime hardware qualification.

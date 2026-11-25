@@ -317,6 +317,14 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
+    # fx-audiomore: notices for the complete additional baseline audio ports.
+    for name, source in (("AudioMore-NOTICE.txt", "NOTICE.txt"),
+                         ("AudioMore-GPL-2.txt", "upstream/LICENSES/preferred/GPL-2.0"),
+                         ("AudioMore-Linux-syscall-note.txt", "upstream/LICENSES/exceptions/Linux-syscall-note"),
+                         ("AudioMore-UPSTREAM.json", "UPSTREAM.json"),
+                         ("AudioMore-SHA256SUMS.txt", "SHA256SUMS"),
+                         ("AudioMore-PATCHES.txt", "PATCHES.md")):
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party/linux-audiomore" / source
     # fx-usbstick: Linux v6.12.118 exFAT (fs/exfat, fs/nls/nls_base.c) and the
     # usb-storage unusual-devices table (unusual_devs.h, usb_usual.h) in the kernel.
     for prefix, folder in (("LinuxExFAT", "linux-exfat"), ("LinuxUSBStorage", "linux-usb-storage")):

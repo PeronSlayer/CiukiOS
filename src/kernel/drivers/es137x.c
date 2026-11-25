@@ -232,6 +232,7 @@ const struct audio_dma_ops es137x_ops={es_prepare,es_start,es_halt,es_cursor,es_
  * owns this native UART. Poll TXRDY once per byte, never sleep in the mixer. */
 int es137x_midi_open(struct audio_dma_device *d,const void *owner)
 {
+    if(d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371)return audiomore_midi_open(d,owner);
     if(!owner || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371))return -EOPNOTSUPP;
     kmutex_lock(&d->register_lock);
     int e=!d->state.ready || d->state.quarantine ? -ENODEV : d->midi_owner ? -EBUSY : 0;
@@ -246,6 +247,7 @@ int es137x_midi_open(struct audio_dma_device *d,const void *owner)
 }
 int es137x_midi_write(struct audio_dma_device *d,const void *owner,uint8_t byte)
 {
+    if(d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371)return audiomore_midi_write(d,owner,byte);
     kmutex_lock(&d->register_lock);
     int e=d->midi_owner!=owner || !d->state.ready || d->state.quarantine ? -ENODEV : 0;
     if(!e) {
@@ -274,11 +276,13 @@ static void es_midi_pump(struct audio_dma_device *d)
 }
 bool es137x_midi_pending(struct audio_dma_device *d,const void *owner)
 {
+    if(d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371)return audiomore_midi_pending(d,owner);
     uint32_t f=irq_save();bool pending=d->midi_owner==owner && d->midi_count;
     irq_restore(f);return pending;
 }
 void es137x_midi_close(struct audio_dma_device *d,const void *owner)
 {
+    if(d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371){audiomore_midi_close(d,owner);return;}
     kmutex_lock(&d->register_lock);
     if(d->midi_owner==owner) {
         uint32_t f=irq_save();audio_hw_write(d,9,0,1);

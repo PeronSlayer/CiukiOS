@@ -15,6 +15,7 @@ static int playback_configure(struct audio_dma_device *d,const struct pci_func *
     if(es137x_match(p,&d->kind)){d->ops=&es137x_ops;d->name="es137x";d->bytes=64;}
     else if(via82xx_match(p,&d->kind)){d->ops=&via82xx_ops;d->name="via82xx";d->bytes=256;}
     else if(maestro_match(p,&d->kind)){d->ops=&maestro_ops;d->name="ess1978";d->bytes=256;}
+    else if(audiomore_match(p,&d->kind)){d->ops=&audiomore_ops;d->name=d->kind==AUDIO_SOLO1 ? "solo1" : "vortex";d->bytes=d->kind==AUDIO_SOLO1 ? 64 : 4096;}
     else if(maestro3_match(p,&d->kind)){d->ops=&maestro3_ops;d->name="maestro3";d->bytes=256;}
     else if(emu10k1_match(p,&d->kind)){d->ops=&emu10k1_ops;d->name="emu10k1";d->bytes=32;}
     else if(cmipci_match(p,&d->kind)){d->ops=&cmipci_ops;d->name="cmipci";d->bytes=256;}
@@ -24,6 +25,7 @@ static int playback_configure(struct audio_dma_device *d,const struct pci_func *
     else return -ENODEV;
     if(!system_admit(system_pci_id(p->bus,p->dev,p->fn),d->name))return -ENODEV;
     d->pci=*p;d->command=p->command;d->state.irq=p->irq_line;
+    if(audiomore_kind(d->kind))return audiomore_resources(d);
     if(d->kind==AUDIO_YMFPCI)return ymfpci_resources(d);
     uint32_t base=p->bar[0]&~(uint32_t)(d->bytes-1);
     if((p->header_type&0x7f) || !(p->bar[0]&1) || (p->bar[0]&(d->bytes-2)) || !base || base>0x10000u-d->bytes)return -ENODEV;
@@ -153,7 +155,7 @@ static bool playback_aux_active(unsigned endpoint)
 static void playback_aux_fail(struct playback_aux *a,int error)
 {
     struct audio_dma_device *d=&a->device;
-    if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner)es137x_midi_close(d,d->midi_owner);
+    if(d->midi_owner)es137x_midi_close(d,d->midi_owner);
     int stop=d->capture.phys?audio_capture_shutdown(d):0;
     if(!stop)stop=audio_dma_stop(d);a->error=error?error:-EIO;d->state.ready=false;
     if(stop){d->state.quarantine=true;d->ops->inhibit(d);audio.quarantined=true;
@@ -204,7 +206,7 @@ static int playback_aux_suspend(void)
     for(unsigned i=0;i<auxiliary_count;i++){
         struct playback_aux *a=&auxiliary[i];struct audio_dma_device *d=&a->device;if(!a->admitted || a->asleep)continue;
         if(a->error || d->state.quarantine)return -EIO;
-        if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner){const void *owner=d->midi_owner;es137x_midi_close(d,owner);d->midi_owner=owner;}
+        if(d->midi_owner){const void *owner=d->midi_owner;es137x_midi_close(d,owner);d->midi_owner=owner;}
         a->saved=*d;a->asleep=true;
         if(maestro_kind(d->kind)){int save=maestro_power_save(d);if(save){a->asleep=false;return save;}}
         int e=0;
@@ -213,7 +215,7 @@ static int playback_aux_suspend(void)
             if(!e)e=d->capture_ops->halt(d);if(!e)d->capture.running=false;kmutex_unlock(&d->register_lock);}
         if(!e && d->emu.capture_running)e=emu10k1_capture_stop(d);
         if(!e && d->cmi.running)e=cmipci_capture_stop(d);
-        if(!e)e=audio_dma_stop(d);if(!e)e=d->ops->mute(d,true);d->state.ready=false;
+        if(!e)e=audio_dma_stop(d);if(!e)e=d->ops->mute(d,true);if(!e && audiomore_kind(d->kind))e=audiomore_power_save(d);d->state.ready=false;
         if(e){playback_aux_fail(a,e);return e;}
     }
     return 0;
@@ -245,7 +247,7 @@ static int playback_aux_resume(void)
                 memcpy(d->capture.saved,a->saved.capture.saved,sizeof(d->capture.saved));d->capture.observed=d->capture.progressed=d->io.now(d->io.cookie);}kmutex_unlock(&d->register_lock);}
         if(!e && a->saved.emu.capture_running)e=emu10k1_capture_start(d,a->saved.emu.capture_rate);
         if(!e && a->saved.cmi.running)e=cmipci_capture_start(d,a->saved.cmi.rate);
-        if(!e && (d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_owner){const void *owner=d->midi_owner;d->midi_owner=NULL;e=es137x_midi_open(d,owner);}
+        if(!e && d->midi_owner){const void *owner=d->midi_owner;d->midi_owner=NULL;e=es137x_midi_open(d,owner);}
         if(e){playback_aux_fail(a,e);if(!first)first=e;}else{d->state.frame_base=a->output-(a->pending?AUDIO_QUANTUM:0);a->played=d->state.frame_base;a->drain_since=0;}
         a->asleep=false;
     }

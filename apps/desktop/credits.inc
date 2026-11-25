@@ -113,6 +113,7 @@ CREDIT(4, "Linux AC'97 driver adaptations", "v6.12", "GPL-2.0-or-later / GPL-2.0
 CREDIT(4, "TinySoundFont", "0.9", "MIT")
 CREDIT(4, "Linux ESS Maestro PCM algorithms", "v6.12 / v2.6.18", "GPL-2.0-or-later")
 CREDIT(4, "Linux ESS Maestro3/Allegro driver", "Linux v6.12", "GPL-2.0-or-later")
+CREDIT(4, "Linux Solo-1, Vortex and AWE drivers", "Linux v6.12", "GPL-2.0 / GPL-2.0-or-later")
 CREDIT(4, "ESS Maestro3 ASSP DSP images", "linux-fw 20241110", "Unknown (linux-firmware)")
 CREDIT(4, "Linux C-Media PCM register algorithms", "v6.12", "GPL-2.0-or-later")
 CREDIT(4, "TJpgDec", "R0.03", "ChaN permissive")

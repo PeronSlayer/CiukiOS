@@ -18,6 +18,12 @@ int crystal_model_unpin(struct mm_pin *,uint32_t);
 void maestro3_model_test(void);
 int maestro3_model_pin(struct mm_pin *);
 int maestro3_model_unpin(struct mm_pin *,uint32_t);
+void audiomore_model_test(void);
+void audiomore_awe_model_test(void);
+int audiomore_model_pin(struct mm_pin *);
+int audiomore_model_unpin(struct mm_pin *,uint32_t);
+void *audiomore_model_map(uint32_t,uint32_t,bool);
+void audiomore_model_revoke(void *,uint32_t);
 static unsigned display_exit_calls;
 static uint32_t display_exit_pid;
 void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
@@ -147,6 +153,8 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint6
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+bool registry_valid(int h,gen_t generation)
+{return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state==RS_ACTIVE;}
 int registry_activate(int h,gen_t generation)
 {
     CHECK(h>=0&&h<64&&audio_resources[h].generation==generation&&audio_resources[h].state==RS_CLAIMED);
@@ -1777,6 +1785,7 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_pin(pin);
     if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
@@ -1786,6 +1795,7 @@ int mm_pin(struct mm_pin *pin)
 }
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_unpin(pin,generation);
     if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
@@ -2047,6 +2057,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
     if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
@@ -2067,6 +2078,8 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_multiple_audio_devices();
     crystal_model_test();
     maestro3_model_test();
+    audiomore_model_test();
+    audiomore_awe_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}
@@ -2095,3 +2108,6 @@ void crystal_host_external_reset(void)
         audio_resources[audio_dma.claims[i]].state=RS_ACTIVE;
     audio_dma.state.quarantine=false;audio.quarantined=false;
 }
+
+void crystal_host_bridge(const struct pci_func *bridge)
+{second_pci_count=bridge ? 2 : 1;if(bridge)second_pci[1]=*bridge;}
