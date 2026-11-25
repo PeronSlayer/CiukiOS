@@ -1151,9 +1151,9 @@ msgid "Remove the CD and restart. The first boot finishes the hardware setup."
 msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione dell'hardware."
 
 #: apps/setup/pages.c
-msgid "The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP (the logs of the installed system, with names and addresses removed: send it to the CiukiOS team) and a copy of SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log to the first USB drive."
+msgid "The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP, the logs of the installed system with names, addresses and typed text removed, to the first USB drive: send it to the CiukiOS team."
 msgstr ""
-"La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB salva CIUKILOG.ZIP (i registri del sistema installato, senza nomi e indirizzi: invialo al gruppo di CiukiOS) e una copia di SETUP.LOG, SETUP.STATE, HARDWARE.TXT e del log di avvio sulla prima unità USB."
+"La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB salva CIUKILOG.ZIP, i registri del sistema installato senza nomi, indirizzi e testo digitato, sulla prima unità USB: invialo al gruppo di CiukiOS."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."

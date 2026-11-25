@@ -143,3 +143,138 @@ Pre-existing reds met on this base and left alone: `test_hwreport.py`
   not in a path, address or key it knows (free text in program output, the
   `[console]` lines); USB volume labels and removable-drive file names outside
   user folders are only covered by `label=` and identity words.
+
+## Round 2 (2026-11-25): design-conformance review
+
+The lead's Codex review of `42859c8a1` (`build/codex/review-testerlogs-1.md`)
+found twelve defects. All twelve are closed below, each with a host test that
+fails on the round-1 sources. The lead's principle for the filter: an
+**allow-list, not a deny-list**.
+
+### Sources added in round 2
+
+| Source | What it establishes | Decision |
+| --- | --- | --- |
+| RFC 4291 section 2.2 item 3 (<https://www.rfc-editor.org/rfc/rfc4291.html#section-2.2>) | The mixed form `x:x:x:x:x:x:d.d.d.d` is a valid IPv6 text form; `::` appears once | `ipv6_at` takes an IPv4 tail as two groups (`2001:db8:...:192.0.2.1`, `::ffff:192.168.1.2` are one `<ipv6>`). |
+| RFC 5322 section 3.4.1 (<https://www.rfc-editor.org/rfc/rfc5322.html#section-3.4.1>) | `local-part = dot-atom / quoted-string`, `domain = dot-atom / domain-literal` | `email_at` accepts a quoted local part (`"alice.smith"@...`), every atext byte (`'`, `+`, `=`, ...) and a domain literal (`bob@[192.0.2.1]`); the domain may end in any top-level domain. |
+| IANA Root Zone Database (<https://www.iana.org/domains/root/db>) | The set of top-level domains is open-ended (more than a thousand generic TLDs) | No TLD list: a dotted name with an alphabetic last label of two or more letters is a host unless it is a file name (an allow-list of the file extensions CiukiOS logs about). |
+| Microsoft FAT specification section 7 "Long File Name Implementation" (cited above) | Long names may hold spaces, several periods and `+ , ; = [ ]`; `" * / : < > ? \ |` and control bytes never | A path field ends only at a byte no long name can hold, or at the end of its field (closing quote, next `key=`); commas, apostrophes, brackets and spaces belong to the name. |
+| POSIX.1-2017 `open()` and `rename()` (<https://pubs.opengroup.org/onlinepubs/9699919799/functions/open.html>, <https://pubs.opengroup.org/onlinepubs/9699919799/functions/rename.html>) | O_EXCL: "The check for the existence of the file and the creation of the file if it does not exist shall be atomic with respect to other threads executing open() naming the same filename in the same directory"; rename: "If the link named by the new argument exists, it shall be removed and old renamed to new ... a link named new shall remain visible to other threads throughout the renaming operation" (quotes checked 2026-11-25, as those of RFC 4291 and RFC 5322 above) | One exclusively created temporary per collection; publication by `rename()` where CiukiOS implements it as one replacement. |
+| CiukiOS `src/kernel/proc/posixpath.c` `rename_commit` / `src/kernel/fs/fat.c` `fat_rename_replace`; `ro_rename_inner` (NTFS); `src/kernel/drivers/media_dev.c` `MEDIA_GET_FILESYSTEM` | On FAT a rename over an existing file is one `FAT_TX_RENAME_REPLACE` transaction ("no intermediate step creates two owners"); on writable NTFS the target is removed first ("not atomic without a journal"); the media device names each mounted filesystem | The desktop collector replaces `CIUKILOG.ZIP` only on FAT12/16/32; anywhere else it never replaces: it reserves the next free `CIUKILnn.ZIP` with `O_EXCL` and renames over that empty reservation. Setup's Rescue writes only to USB FAT volumes, so its publication is always the FAT replacement. |
+| `src/kernel/core/blackbox.c` (`blackbox_bind`, `record`), `src/kernel/include/ciuki/bootstat.h` (`bootstat_decode`), `docs/design/startup-recovery.md` 2.1, `docs/design/cd-setup-plan.md` (160 reserved sectors, descriptor at 8, ring at 32-159) | The raw records a failed system never replayed: CBS1 at partition sector 9, CBB1 at 8, CBR1 records at 32-159 with serial and CRC-32 | `hr_raw_records` (bundle.c) repeats `blackbox_bind`'s checks and replay order and decodes CBS1 with the kernel's own inline decoder; Rescue reads the sectors read-only (`read_sectors`, libdisk `disk_read_raw`). |
+| `src/kernel/proc/devnodes.c` `device_write` (`[console] `), `src/kernel/core/syscall.c` `sys_debug_write` (`[user N] `), `src/kernel/proc/win32/diagnostics.c` `ui_record` (`title=`/`class=`/`text=`), `apps/desktop/win32_crash.c` and `fault_text.h` (`Executable:`, `Program:`, `Module:`), `src/kernel/usb/usb_hid.c` and `drivers/i8042.c` (`[input] usb key usage= set1= down=`, `[input] ps2 resync byte= held=`), `drivers/thinkpad_ec.c` (`[smbios] vendor="..." product="..."`), `apps/areatest` (`[areatest] begin|end|phase|pid|heartbeat <id>`) | The record formats whose fields carry program output, typed text, keystrokes, hardware identity or the self-test's own identifiers | The record-format rules below. |
+
+### The filter, round 2 (apps/hwreport/scrub.c)
+
+- **Values are kept only when diagnostic.** A `key=value` keeps its value
+  when it is a number (decimal, hex, versions, sizes, ratios, times, PCI ids,
+  units such as `12ms`), a code literal (lower-case led, all capitals or with a
+  digit: `savage`, `FAT32`, `en0`, `fpu_cw(37f)`, `hl.exe`), a symbol of a
+  binary for symbol keys (`symbol=`, `api=`, `dll=`, ...: `CreateWindowExA`),
+  or a hardware identifier of a device record. Anything else (a capitalised
+  word, spaces, non-ASCII, punctuation of prose) becomes `<text>`, keeping a
+  file extension.
+- **Record context.** Input records (`[input]`, `[fwdelivery]`, `[pointer]`,
+  ...) replace every per-event field (`usage`, `set1`, `byte`, `held`,
+  `last_byte`, `value`, `down`, ...) with `<input>`; outside them the key and
+  scan-code keys are `<input>` too. Register-like keys (`command`, `token`,
+  `key`, `class`, `serial`, `report`, `input`, `pin`, ...) keep a number only in
+  identified records (the kernel's and the system programs' own tags), so
+  `[optical] key=05` and `[pci] command=0147` stay while `[login] pin=0815`
+  does not. Text keys (`title`, `text`, `class` strings, `password`, `label`,
+  `comment`, ...) are always replaced, numbers included (`text=1234`).
+- **Program output.** A `[console]` or `[user N]` line that is not one of our
+  own records (`[console] [desktop] ...`, `[user 97] [areatest] ...`,
+  `sectest`, `ciuki-update`) becomes `<program output, N bytes>`.
+- **Crash reports.** `Executable:`, `Program:` and a program `Module:` keep the
+  name only when it is shaped like a code identifier and holds no known name;
+  otherwise `<program>.ext` (system DLLs keep their names). The PID and the
+  boot log's `[win32] start exe=<path>` (filtered by folder) identify it.
+- **Paths.** The component after a profile root is always `<user>` (an
+  account named `Downloads` included); later components keep only the system
+  folder names; the path field runs to its end, so `Tax,Salary.txt`,
+  `Conto d'Anna (2026).doc` and `Lista; spesa.txt` are wholly `<name>.ext`.
+  Paths under the program and system roots (`/Programs`, `/Program Files`,
+  `/Windows`, `/System`, `/CiukiOS/System`, `/Games`; native-layout-contract.md
+  machine folders) are kept unless a known name appears in them.
+- **Addresses.** IPv4, IPv6 with an IPv4 tail, MAC in colon, hyphen and dotted
+  notation, e-mail with quoted local parts and domain literals, any top-level
+  domain. Two-label dotted names in the system programs' own records stay
+  (`games.worms` of the self-test); everywhere else they are hosts
+  (`[net] resolver example.com`).
+- **Hardware identity.** In device records the hardware fields (`vendor`,
+  `product`, `model`, `codec`, `name`, ...) are kept verbatim, so an account
+  named `IBM` does not turn `[smbios] vendor="IBM"` into `<user>`. The report's
+  hardware lines (`Vendor:`, `Product:`, `BIOS vendor:`, ... and their Italian
+  labels) keep a value equal to one of this computer's hardware strings
+  (`hr_identity_protect`: SMBIOS, BIOS, CPU, display adapter; Rescue: disk
+  models); any other label (`Owner: IBM`) is filtered.
+- **Known names inside words.** A one-word account name is also replaced
+  inside a word at a case change, `_` or a digit (`MarioGame`, `SuperMario64`,
+  `mario_rossi`), not inside ordinary words (`marker` for an account `Mark`).
+- New manifest counters: `free_text`, `input_events`, `program_names`.
+
+### The twelve findings
+
+| # | Finding | Fix | Test (fails on round 1) |
+| --- | --- | --- | --- |
+| 1 | console text, Win32 classes, crash program names pass | program-output wrapper, `class=` text key, crash-report labels, allow-list values | `testerlogs_review_test.c` finding 1 (6 cases) |
+| 2 | input events and typed numbers pass | input records, `<input>`, text keys always, register numbers only in identified records | finding 2 (6 cases) |
+| 3 | path fragments after `,` `'` `;`; account `Downloads` visible | whole path fields, account component always `<user>` | finding 3 (5 cases) |
+| 4 | quoted local parts, any TLD, mixed IPv6 missed | `email_at`, `host_at` without TLD list, `ipv6_at` IPv4 tail, dotted MAC, domain literals | finding 4 (8 cases) |
+| 5 | known name replaces hardware vendor | device-record hardware keys (printable values only), protected hardware strings in the report | finding 5 (2 cases, + 6 round-2-only); `testerlogs_native_test.c` |
+| 6 | shared `CIUKILOG.TMP`, delete-before-rename fallback | exclusive `CIUKxxxx.TMP`, FAT replacement or next free name, never delete the earlier archive | `testerlogs_native_test.c` round 2 (3 cases, each fails on round 1) |
+| 7 | Rescue writes the final ZIP in place | `publish_file`: temporary, sync, one rename, USB-checked | `setup_test.c` rescue round 2; `setup/native_test.c` publish cases |
+| 8 | Rescue action exports unfiltered logs | the button runs only `st_rescue_collect` | `setup_test.c` (no `write_file`, no `logs_export` record) |
+| 9 | Rescue misses profile/held crash reports and raw records | profile and `LOGS\Users\u<uid>` enumeration, `hr_raw_records` over `read_sectors` | `setup_test.c` (CRASH/P0-*, CRASH/u000003e8-*, STATE/RAWRECORDS.TXT, unreadable sector) |
+| 10 | unreadable segment header vanishes | the segment is kept and listed `failed ... cannot be read (error -5)` | finding 10 |
+| 11 | early EOF reported as complete | partial with "the file ended after N of M bytes" | finding 11 |
+| 12 | Cancel during the last source ignored | checked after every entry, before and after the end record, and before publication | finding 12 |
+
+The review reproductions run in `tests/host/test_testerlogs.py`
+(`testerlogs_review_test.c`); built against the round-1 sources the same file
+reports **30 of 35 cases failed** (the five that pass are "keep" checks such as
+`[pci] command=0147`); the nine further cases need the round-2 interface
+(`hr_identity_protect`) and also cover names inside words and control bytes.
+All 44 pass on round 2. The adapter and Setup cases were run against the
+round-1 `collect.c`, `rescue.c` and `app.c` (temporary swap, restored): each
+fails at its first round-2 assertion.
+
+### Real-log calibration (private trial logs, read in place, counts only)
+
+The three T23 boot logs of 2026-11-22 (26,008 lines, 2.79 MB), filtered with
+no identity list: 0 IPv4, MAC, e-mail or profile-path patterns left; the 18
+colon-hex matches left are a four-group `ref=` field, not addresses. The
+calibration printed only counts and the record tags and key names of the
+replaced values (both from our own format strings), and drove four rule
+changes: Win32 symbol keys keep any letter case, `[desktop]` timing values
+with units are numbers, `[i8042]` is a device record (its `command=` is the
+controller's), and the self-test's dotted identifiers are kept. What the
+allow-list still replaces there: window titles (286) and Win32 window
+classes (354), as the review asks, 84 Win32 process names spelled as one
+capitalised word (indistinguishable from a personal name), 31 program-output
+lines and 17 input events.
+
+### Decisions (round 2)
+
+- Round-1 decision 4 is withdrawn: the tester's Rescue action no longer
+  writes the raw dated copy. `st_rescue_copy` stays in the source and its
+  tests but has no button (the lead decides whether to retire it or give the
+  lab a separate entry).
+- A bare program name is kept when it looks like a code identifier
+  (`hl.exe`, `WA.EXE`, `quake3.exe`) and replaced otherwise, in crash
+  reports and records alike; the alternative, always replacing, would hide the
+  crashing game in every report.
+- Off FAT the collector never replaces an archive: the second collection on
+  an NTFS disk or a network drive is `CIUKIL01.ZIP` (the window names it).
+
+### Remaining (round 2)
+
+- Free prose of the system's own records still keeps unknown words (the
+  kernel's format strings are prose); a personal word reaches the archive only
+  through a `%s` the format rules above do not know. Two-label host names in
+  the system programs' own records are kept.
+- An interrupted collection can leave its own `CIUKxxxx.TMP`; it is never
+  mistaken for an archive and the next collection does not touch it.
+- QEMU and hardware runs are still the lead's: the Rescue raw-sector read on a
+  real installed disk and the NTFS/network destinations are host-tested only.

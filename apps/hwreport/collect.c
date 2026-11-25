@@ -265,6 +265,29 @@ void hr_collect_select(struct hr_collect *c,unsigned dest)
         c->plan_error=hr_bundle_plan(&c->io,c->mode,HR_BUNDLE_COMPACT,&c->plan);
     }
 }
+/* Round 2 (review finding 5): this computer's hardware identity strings
+ * (SMBIOS system and BIOS, CPU, display adapter) are protected, so a known
+ * name equal to one of them never replaces it in the report's
+ * "Vendor: ..." lines; in log records the hardware fields of hardware
+ * records are kept by record context (scrub.c K_HWID). */
+static void protect(struct hr_identity *id,const char *text,size_t cap)
+{
+    char b[HR_ID_LEN]; size_t n=0;
+    while (n<cap && n+1<sizeof(b) && text[n]) { b[n]=text[n]; n++; }
+    b[n]=0; (void)hr_identity_protect(id,b);
+}
+static void protect_hardware(struct hr_identity *id,const struct hr_native *n)
+{
+    const struct ciuki_hardware_info *h=n->source.hardware;
+    if (h) {
+        protect(id,h->vendor,sizeof(h->vendor)); protect(id,h->product,sizeof(h->product));
+        protect(id,h->bios_vendor,sizeof(h->bios_vendor)); protect(id,h->bios_version,sizeof(h->bios_version));
+    }
+    const struct ciuki_devices_info *d=n->source.devices;
+    if (d) { protect(id,d->cpu_vendor,sizeof(d->cpu_vendor)); protect(id,d->cpu_brand,sizeof(d->cpu_brand)); }
+    const struct ciuki_display_info *v=n->source.display;
+    if (v) { protect(id,v->oem,sizeof(v->oem)); protect(id,v->vendor,sizeof(v->vendor)); protect(id,v->product,sizeof(v->product)); }
+}
 void hr_collect_prepare(struct hr_collect *c,struct hr_native *n)
 {
     hr_collect_io(&c->io);
@@ -272,6 +295,7 @@ void hr_collect_prepare(struct hr_collect *c,struct hr_native *n)
     struct ciuki_recovery_status r={0};
     c->mode=!ciuki_recovery_status(&r) && (r.boot_flags&CIUKI_BOOT_SAFE_MODE) ? HR_MODE_SAFE : HR_MODE_DESKTOP;
     hr_native_collect(n);
+    protect_hardware(&c->id,n);
     c->report=malloc(HR_TEXT_MAX);
     if (!c->report) c->report_error=-ENOMEM;
     else c->report_error=hr_format(&n->source,c->report,HR_TEXT_MAX,&c->report_length);
@@ -300,17 +324,66 @@ static int same_medium(const struct hr_dest *d)
     if (!e && (!(m.removable_mask&(1u<<d->drive)) || m.type[d->drive]!=CIUKI_MEDIA_USB || m.generation[d->drive]!=d->generation)) e=-ENODEV;
     close(fd); return e;
 }
+/* Round 2 (review finding 6). Each collection writes its own temporary
+ * file, created exclusively (O_EXCL) under a fresh 8.3 name, so two
+ * collector windows never share or truncate one file. Publication:
+ *  - FAT12/16/32 (MEDIA_GET_FILESYSTEM): rename() over CIUKILOG.ZIP is one
+ *    FAT_TX_RENAME_REPLACE transaction (posixpath.c rename_commit,
+ *    fat.c fat_rename_replace): the previous archive is replaced only by a
+ *    complete one, never removed first;
+ *  - any other or unknown filesystem (NTFS removes the target before the
+ *    rename, posixpath.c ro_rename_inner; network shares; no answer): no
+ *    replacement at all. The first free name of CIUKILOG.ZIP, CIUKIL01.ZIP
+ *    ... CIUKIL99.ZIP is reserved with O_EXCL and the temporary renamed over
+ *    that empty reservation, so an earlier archive is never touched.
+ * Every failure removes this collection's own temporary (and reservation)
+ * and nothing else. */
+static unsigned temporary_serial;
+static int create_temporary(const char *root,char *path,size_t cap)
+{
+    unsigned seed=(unsigned)getpid()*2654435761u ^ (unsigned)time(NULL) ^ (++temporary_serial*40503u);
+    for (unsigned attempt=0;attempt<64;attempt++) {
+        unsigned v=(seed+attempt*7919u)&0xffffu;
+        if (snprintf(path,cap,"%s/CIUK%04X.TMP",root,v)>=(int)cap) return -ENAMETOOLONG;
+        int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (fd>=0) return fd;
+        if (errno!=EEXIST) return -errno;
+    }
+    return -EEXIST;
+}
+static int fat_destination(const struct hr_dest *d)
+{
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
+    struct ciuki_media_filesystem f={.version=CIUKI_MEDIA_VERSION,.size=sizeof(f),.drive=d->drive<26 ? d->drive : 2u};
+    int fat=!ciuki_devctl(fd,MEDIA_GET_FILESYSTEM,&f,sizeof(f)) && !strncmp(f.name,"FAT",3);
+    close(fd); return fat;
+}
+static int publish(const struct hr_dest *d,const char *temporary,char *final,size_t cap)
+{
+    if (fat_destination(d)) {
+        if (snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root)>=(int)cap) return -ENAMETOOLONG;
+        return rename(temporary,final) ? -errno : 0;
+    }
+    for (unsigned k=0;k<100;k++) {
+        int n=k ? snprintf(final,cap,"%s/CIUKIL%02u.ZIP",d->root,k) : snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root);
+        if (n<0 || n>=(int)cap) return -ENAMETOOLONG;
+        int fd=open(final,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (fd<0) { if (errno==EEXIST) continue; return -errno; }
+        close(fd);
+        if (!rename(temporary,final)) return 0;
+        int e=-errno; (void)unlink(final);   /* our own empty reservation */
+        return e;
+    }
+    return -EEXIST;
+}
 int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progress)
 {
     if (!c->dest_count) return c->saved=-ENODEV;
     if (c->plan_error) return c->saved=c->plan_error;
     const struct hr_dest *d=&c->dests[c->selected];
     char temporary[128], final[128];
-    if (snprintf(temporary,sizeof(temporary),"%s/" HR_BUNDLE_TEMP,d->root)>=(int)sizeof(temporary) ||
-        snprintf(final,sizeof(final),"%s/" HR_BUNDLE_FILE,d->root)>=(int)sizeof(final)) return c->saved=-ENAMETOOLONG;
     int e=same_medium(d); if (e) return c->saved=e;
-    /* CIUKILOG.TMP is only ever this program's own interrupted output. */
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600); if (fd<0) return c->saved=-errno;
+    int fd=create_temporary(d->root,temporary,sizeof(temporary)); if (fd<0) return c->saved=fd;
     struct fd_sink sink={fd}; struct hr_zip_sink zs={&sink,write_fd};
     struct hr_bundle_extra extras[2]={{"HARDWARE/CIUKIREP.TXT",c->report,c->report_length,c->report_error},
                                       {"STATE/STATE.TXT",c->state,c->state_length,c->state_error}};
@@ -318,10 +391,9 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     if (!e && fsync(fd)) e=-errno;
     if (close(fd) && !e) e=-errno;
     if (!e) e=same_medium(d);
-    if (!e && rename(temporary,final)) {
-        e=-errno;
-        if (e==-EEXIST && !unlink(final)) e=rename(temporary,final) ? -errno : 0;
-    }
+    /* Cancel pressed while the archive was synced: still nothing published. */
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    if (!e) e=publish(d,temporary,final,sizeof(final));
     if (e) (void)unlink(temporary);
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);
     return c->saved=e;

@@ -209,7 +209,10 @@ its logs. One action collects everything we need in one file.
    nearly full stick it saves a smaller collection (the start and the end of
    each log).
 3. Send the file **CIUKILOG.ZIP** together with a short description: what you
-   did, what you expected, what happened, and whether it happens again.
+   did, what you expected, what happened, and whether it happens again. (On an
+   NTFS disk or a network drive that already holds a CIUKILOG.ZIP the new file
+   is CIUKIL01.ZIP, CIUKIL02.ZIP and so on: the window names it; send the
+   newest.)
 
 Where to send it: **[REPORT-DESTINATION: the CiukiOS team fills this in]**.
 
@@ -221,8 +224,10 @@ every part and says what could not be collected and why.
 
 Your privacy: before saving, CiukiOS removes user, computer and network names,
 user folders and the names of your files, IP and MAC addresses, e-mail, IRC
-and Telegram names, web addresses and anything typed (window titles,
-commands, keys). Nothing is sent automatically; the file stays where you
+and Telegram names, web addresses, what programs printed and anything typed
+(window titles, commands, keys pressed). It keeps only what describes the
+hardware and the system: numbers, error and state codes, driver and device
+names. Nothing is sent automatically; the file stays where you
 saved it until you send it. Reading the system logs needs an administrator
 account; another account saves the other parts.
 
@@ -232,7 +237,9 @@ When CiukiOS does not start:
   collect the logs there.
 - Or start the computer from the **Setup CD**, open **Rescue** and click
   **Collect logs to USB**: it reads the installed disk without writing to it
-  and saves `CIUKILOG.ZIP` on the USB stick.
+  and saves `CIUKILOG.ZIP` on the USB stick (only once it is complete), with
+  the crash reports of every account and the startup records the failed
+  system could not write into its logs.
 - If the computer stops early during startup, choose **2. Logged (start with
   diagnostic logging)** in the Startup menu once: the most detailed records
   are written to the disk as they happen. Then start normally, in Safe mode or

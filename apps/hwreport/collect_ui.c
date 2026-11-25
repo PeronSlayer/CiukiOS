@@ -135,8 +135,10 @@ static void buttons(struct collect_app *a)
 static void finished_status(struct collect_app *a)
 {
     char text[256], where[64]; const struct hr_dest *d=&a->c.dests[a->c.selected];
-    if (d->kind==HR_DEST_DOCUMENTS) snprintf(where,sizeof(where),_("Documents\\%s"),HR_BUNDLE_FILE);
-    else snprintf(where,sizeof(where),"%c:\\%s",'A'+d->drive,HR_BUNDLE_FILE);
+    /* Round 2: the file actually published (CIUKILOG.ZIP, or CIUKILnn.ZIP where it cannot be replaced safely). */
+    const char *leaf=strrchr(a->c.saved_path,'/'); leaf=leaf && leaf[1] ? leaf+1 : HR_BUNDLE_FILE;
+    if (d->kind==HR_DEST_DOCUMENTS) snprintf(where,sizeof(where),_("Documents\\%s"),leaf);
+    else snprintf(where,sizeof(where),"%c:\\%s",'A'+d->drive,leaf);
     int e=a->c.saved;
     if (e==-ECANCELED) snprintf(text,sizeof(text),"%s",_("Cancelled. Nothing was saved."));
     else if (e==-ENOSPC) snprintf(text,sizeof(text),_("Not enough space on %s. Nothing was saved: choose another destination."),a->dest_label[a->c.selected]);
@@ -199,8 +201,8 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
     }
     if (e->type==DU_EV_ACTIVATE && e->id==C_SAVE && a->c.dest_count) {
         const char *choices[]={C_("dialog:collect logs","&Save"),C_("dialog:collect logs","&Cancel")};
-        char text[256];
-        snprintf(text,sizeof(text),_("Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP there is replaced once the new file is complete."),a->dest_label[a->c.selected]);
+        char text[384];   /* the Italian text and a long destination label */
+        snprintf(text,sizeof(text),_("Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP is replaced only by a complete new file; where that is not safe the new file is CIUKIL01.ZIP or the next free name."),a->dest_label[a->c.selected]);
         du_message(ui,C_CONFIRM,_("Collect logs for CiukiOS"),text,DU_DLG_ICON_QUESTION,choices,2,0,1);
     }
     if (e->type==DU_EV_DIALOG && e->id==C_CONFIRM && e->index==0) {

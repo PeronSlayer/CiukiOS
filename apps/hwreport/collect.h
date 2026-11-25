@@ -35,8 +35,10 @@ void hr_collect_prepare(struct hr_collect *, struct hr_native *native);
 /* Re-plans after the destination changed: COMPACT when the full upper
  * bound would not fit (a floppy, a nearly full stick). */
 void hr_collect_select(struct hr_collect *, unsigned dest);
-/* Writes CIUKILOG.TMP, syncs, checks the medium is still the same, then
- * renames it to CIUKILOG.ZIP (worker thread). 0 or negative errno. */
+/* Writes this collection's own CIUKxxxx.TMP (exclusive), syncs, checks the
+ * medium is still the same and Cancel was not pressed, then publishes it:
+ * an atomic replacement of CIUKILOG.ZIP on FAT, the next free CIUKILnn.ZIP
+ * elsewhere (worker thread). 0 or negative errno; saved_path names it. */
 int hr_collect_save(struct hr_collect *, const struct hr_bundle_progress *);
 void hr_collect_free(struct hr_collect *);
 /* Host tests reuse the source adapter over a folder (no log service). */

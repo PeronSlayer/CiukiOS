@@ -9,10 +9,12 @@
  *    8 deflated with the repository's stb DEFLATE, no data descriptors, no
  *    ZIP64). Each entry is compressed whole before its header is written, so
  *    the sink only appends: a file, a growing buffer, a USB-only host call.
- *  - hr_scrub_*: the privacy filter. It replaces user, computer and network
- *    names, profile paths and the names of files in user folders, IPv4/IPv6
- *    and MAC addresses, e-mail, IRC/Telegram identifiers, URLs and host
- *    names, and the values of keys that carry typed or personal text.
+ *  - hr_scrub_*: the privacy filter (allow-list since round 2). It keeps
+ *    numbers, code literals and hardware identifiers of known record
+ *    formats and replaces user, computer and network names, profile paths
+ *    and the names of files in user folders, IPv4/IPv6 and MAC addresses,
+ *    e-mail, IRC/Telegram identifiers, URLs and host names, program output,
+ *    window titles and classes, input events and every free-text value.
  *  - hr_bundle_*: the plan (what exists, its size, which boots are kept)
  *    and the writer (manifest, summary, each entry filtered and compressed,
  *    progress, every unreadable part recorded and the rest still written).
@@ -52,21 +54,35 @@ void hr_zip_begin(struct hr_zip *, const struct hr_zip_sink *, int64_t unix_seco
 int hr_zip_add(struct hr_zip *, const char *name, const void *data, size_t n, uint32_t *stored_bytes);
 int hr_zip_end(struct hr_zip *);
 
-/* ---- Privacy filter (scrub.c) ---- */
+/* ---- Privacy filter (scrub.c) ----
+ * Round 2 (review-testerlogs-1): an allow-list. A value is kept only when it
+ * has a diagnostic shape in a record whose format is known (numbers, codes,
+ * hardware identifiers in hardware records); free text, input events,
+ * program names from crash reports, path components after a profile root
+ * and every address form are replaced. */
 #define HR_ID_WORDS 64u
 #define HR_ID_LEN 64u
+#define HR_ID_HARDWARE 16u
 enum { HR_ID_USER, HR_ID_COMPUTER, HR_ID_NETWORK, HR_ID_KINDS };
 struct hr_identity {
     unsigned count;
     struct { uint8_t kind, length; char text[HR_ID_LEN]; } words[HR_ID_WORDS];
+    /* Hardware identity strings of this computer (SMBIOS vendor/product,
+     * BIOS, CPU, display adapter): a "Label: value" line whose whole value
+     * is one of them is kept even when a known name equals it. */
+    unsigned hardware_count;
+    struct { uint8_t length; char text[HR_ID_LEN]; } hardware[HR_ID_HARDWARE];
 };
 /* Adds a known personal string (a user or profile name, the computer name,
  * a workgroup, share or network name). Shorter than 2 bytes, generic names
  * (Default, Public, All Users, ...) and duplicates are ignored (0). */
 int hr_identity_add(struct hr_identity *, unsigned kind, const char *text);
+/* Adds a hardware identity string (see above); empty or duplicate: 0. */
+int hr_identity_protect(struct hr_identity *, const char *text);
 enum {
     HR_SCRUB_IDENTITY, HR_SCRUB_PATH, HR_SCRUB_ADDRESS, HR_SCRUB_MAC, HR_SCRUB_EMAIL,
-    HR_SCRUB_URL, HR_SCRUB_HOST, HR_SCRUB_HANDLE, HR_SCRUB_TEXT, HR_SCRUB_CONTROL, HR_SCRUB_KINDS
+    HR_SCRUB_URL, HR_SCRUB_HOST, HR_SCRUB_HANDLE, HR_SCRUB_TEXT, HR_SCRUB_INPUT, HR_SCRUB_PROGRAM,
+    HR_SCRUB_CONTROL, HR_SCRUB_KINDS
 };
 struct hr_scrub_counts { uint32_t kind[HR_SCRUB_KINDS]; uint32_t lines; };
 /* One line without its terminator; the output never holds a newline, a NUL
@@ -81,9 +97,13 @@ extern const char *const hr_scrub_names[HR_SCRUB_KINDS];
 
 /* ---- Bundle (bundle.c) ---- */
 /* Logical sources. "log:NAME" is a leaf of the machine LOGS folder (folder
- * ID 64: BOOT.LOG, BOOT1.L03, SELFTEST.LOG, CRASH0.TXT, ...); "file:PATH"
- * a path in the system's own spelling. The adapter maps both: the SYSTEM
- * log service or the files on the desktop, the installed disk in Rescue. */
+ * ID 64: BOOT.LOG, BOOT1.L03, SELFTEST.LOG, CRASH0.TXT, held reports
+ * Users/u<uid>/CRASH0.TXT, ...); "file:PATH" a path in the system's own
+ * spelling; "ulog:NAME" the caller's own logs (desktop); "plog:N:NAME" the
+ * logs of profile N of the installed disk (Rescue; the account's name is
+ * never part of a source or an archive name). The adapter maps them: the
+ * SYSTEM log service or the files on the desktop, the installed disk in
+ * Rescue. list() returns leaves, with their scheme when not "log:". */
 struct hr_bundle_io {
     void *ctx;
     int (*size)(void *, const char *source, uint64_t *bytes);           /* -ENOENT when absent */
@@ -153,7 +173,23 @@ int hr_bundle_write(struct hr_bundle_plan *, const struct hr_bundle_io *, const 
 /* The short summary the tester reviews before saving (what is included,
  * what is removed). Same text as README.TXT's first part. */
 int hr_bundle_summary(const struct hr_bundle_plan *, char *out, size_t cap);
-/* File name on the destination: CIUKILOG.ZIP (8.3 for floppies and DOS). */
+/* Rescue (review finding 9): the installed system's raw records, which a
+ * next boot would replay into its log but the failed system never could:
+ * the boot status record CBS1 (partition sector 9, startup-recovery.md 2.1,
+ * <ciuki/bootstat.h>) and the black-box ring CBR1 (descriptor CBB1 at
+ * sector 8, records at 32-159, src/kernel/core/blackbox.c). read() takes
+ * partition-relative sectors and never writes. The text holds the decoded
+ * boot status and the black-box lines oldest first ("[blackbox] ..."), and
+ * names every sector it could not read. 0, or a negative errno when the
+ * partition's first sector cannot be read or is not a CiukiOS system
+ * volume (-ENOENT). */
+struct hr_raw_io { void *ctx; int (*read)(void *, uint64_t sector, uint32_t count, void *buf); };
+int hr_raw_records(const struct hr_raw_io *, char *out, size_t cap, size_t *length);
+#define HR_RAW_TEXT_MAX (80u * 1024u)
+/* File name on the destination: CIUKILOG.ZIP (8.3 for floppies and DOS).
+ * Round 2: a collection writes CIUKxxxx.TMP (a fresh name created with
+ * O_EXCL, one per collection) and publishes it only when complete; where
+ * the destination cannot replace atomically it uses the next free
+ * CIUKILnn.ZIP instead of replacing (collect.c publish, rescue.c). */
 #define HR_BUNDLE_FILE "CIUKILOG.ZIP"
-#define HR_BUNDLE_TEMP "CIUKILOG.TMP"
 #endif

@@ -155,8 +155,8 @@ static void test_scrub(void)
         "join :<handle> #ciukios","contact @<handle> https://<url>","url=<url> status=200","visiting <url> and <host> now",
         "bytes=<text> interface=0","typed text=<text>","version=1.2.3.4 bytes=4096","mask=255.255.255.0 loopback=127.0.0.1 any=0.0.0.0 broadcast=255.255.255.255",
         "address=<ipv6> prefix=64 global=<ipv6> loop=::1","[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 range=1:3f8-3ff","uptime 20:40:47 stall_ms=12",
-        "sharename=<network> path=C:\\CiukiOS\\Shared\\Documents\\<name>\\<name>.jpg","/Documents/SelfTest/<name>.TXT written",
-        "name=quake3.exe vector=14","session for <user> started on <computer>","C:\\WINDOWS\\Profiles\\<user>\\Desktop\\<name>.txt opened",
+        "sharename=<network> path=C:\\CiukiOS\\Shared\\Documents\\<name>\\<name>.jpg","[areatest] report /Documents/SelfTest/<name>\n",
+        "name=quake3.exe vector=14","session for <user> started on <computer>","C:\\WINDOWS\\Profiles\\<user>\\Desktop\\<name>\n",
         "password=<text> pwd=\"<text>\" next=1","command=0147 bridge=none [3d] token=12 user=40 cmd=4bcc8000 desc=0x1f [ec] volume=7 input=3",
         "shell user=<user> peer=<lan-ip> admin=1 [net] link=up title=<text> key=<text>","ip=<lan-ip> wan=<ip>","[blackbox] [power] shutdown stage=disk kind=off",
         "wallpaper /Users/<user>/Pictures/<name>.bmp","ctl??[31mred done",0};

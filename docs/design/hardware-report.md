@@ -195,3 +195,16 @@ filter and plan (`bundle.[ch]`, `archive.c`) are shared with the Setup CD
 Rescue page (`apps/setup/rescue.c` `st_rescue_collect`). Research, decisions
 and evidence: [`docs/validation/fx-testerlogs.md`](../validation/fx-testerlogs.md).
 
+Round 2 (2026-11-25, design-conformance review): the archive filter is an
+allow-list too, at the level of values. Record structure (tags, key names,
+the kernel's own prose) stays; a value stays only when it is a number, a code
+literal, a binary's symbol or a device record's hardware identifier, and
+program output (`[console]`/`[user N]` lines that are not our records),
+window titles and classes, input events, crash-report program names that are
+not code identifiers, path components after a profile root and every address
+form are replaced. The collector writes an exclusively created temporary and
+publishes it only when complete (an atomic replacement on FAT, the next free
+`CIUKILnn.ZIP` elsewhere); Rescue publishes the same way, collects every
+profile's and the held crash reports and decodes the raw boot status and
+black box of the installed partition, and no longer exports unfiltered logs.
+

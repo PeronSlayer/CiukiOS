@@ -40,11 +40,12 @@ static int segment_of(const char *leaf,unsigned *number)
     }
     return -1;
 }
-/* CRASHn.TXT / WCRASHn.TXT, possibly held below Users/u<8 hex>/. */
+/* CRASHn.TXT / WCRASHn.TXT, possibly held below Users/u<8 hex>/, or
+ * "ulog:"/"plog:N:" scoped. */
 static int crash_leaf(const char *leaf)
 {
     const char *base=strrchr(leaf,'/'); base=base ? base+1 : leaf;
-    const char *scheme=strchr(base,':'); if (scheme) base=scheme+1;
+    const char *scheme=strrchr(base,':'); if (scheme) base=scheme+1;
     const char *p=base;
     if (fold((unsigned char)*p)=='W') p++;
     if (strncmp(p,"CRASH",5) && strncmp(p,"crash",5)) return 0;
@@ -157,7 +158,7 @@ static unsigned classify_own_tail(const char *tail,size_t n,char *reason,size_t 
     const char *v=last+sizeof(key)-1;
     return v+4<=limit && !memcmp(v,"disk",4) && (v+4==limit || v[4]==' ' || v[4]=='\n' || v[4]=='\r') ? HR_BOOT_CLEAN : HR_BOOT_FAILED;
 }
-struct segment { unsigned boot, number; uint32_t sequence; uint64_t bytes; char leaf[16]; };
+struct segment { unsigned boot, number; uint32_t sequence; uint64_t bytes; int error; char leaf[16]; };
 
 int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,struct hr_bundle_plan *p)
 {
@@ -187,7 +188,12 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             /* "[bootlog] segment seq=<n> ms=<uptime>" (boot-log-publication.md, fx-t23logs D2). */
             char source[32], head[48]; size_t got=0; snprintf(source,sizeof(source),"log:%s",leaf);
             static const char key[]="[bootlog] segment seq=";
-            if (read_all(io,source,0,head,sizeof(head)-1,&got) || got<sizeof(key) || memcmp(head,key,sizeof(key)-1)) continue;
+            /* Round 2 (review finding 10): a segment whose header cannot be
+             * read is kept and listed as failed; only a readable header that
+             * is not ours ("not a segment") leaves the file out. */
+            int e=read_all(io,source,0,head,sizeof(head)-1,&got);
+            if (e) { s->error=e; s->sequence=UINT32_MAX; count++; continue; }
+            if (got<sizeof(key) || memcmp(head,key,sizeof(key)-1)) continue;
             head[got]=0; s->sequence=(uint32_t)strtoul(head+sizeof(key)-1,NULL,10);
             count++;
         } else if (crash_leaf(leaf) && crashes<24) {
@@ -214,7 +220,7 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
         /* Its newest file: the last segment of boot 0, or BOOT.LOG. */
         char source[32]; uint64_t size=main_size[0];
         snprintf(source,sizeof(source),"log:%s",boot_main[0]);
-        for (unsigned i=0;i<count;i++) if (!segments[i].boot) { snprintf(source,sizeof(source),"log:%s",segments[i].leaf); size=segments[i].bytes; }
+        for (unsigned i=0;i<count;i++) if (!segments[i].boot && !segments[i].error) { snprintf(source,sizeof(source),"log:%s",segments[i].leaf); size=segments[i].bytes; }
         uint64_t from=size>TAIL_PROBE ? size-TAIL_PROBE : 0; size_t got=0;
         if (read_all(io,source,from,scratch,(size_t)(size-from),&got)) {
             p->boot_end[0]=HR_BOOT_UNKNOWN; snprintf(p->boot_reason[0],sizeof(p->boot_reason[0]),"its log is not readable"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
@@ -245,18 +251,25 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             struct hr_bundle_item *s=add(p,zip,source,HR_ITEM_LOG,k);
             if (!s) break;
             s->size=segments[i].bytes; s->sequence=segments[i].sequence; segs++;
+            if (segments[i].error) {
+                s->state=HR_ITEM_FAILED; s->error=segments[i].error;
+                snprintf(s->note,sizeof(s->note),"cannot be read (error %d)",segments[i].error); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+            }
         }
         if (!p->boot_kept[k]) {
             m->state=HR_ITEM_OMITTED; snprintf(m->note,sizeof(m->note),"not the last failed boot"); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
-            for (unsigned i=first;i<first+segs;i++) { p->items[i].state=HR_ITEM_OMITTED; snprintf(p->items[i].note,sizeof(p->items[i].note),"not the last failed boot"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+            for (unsigned i=first;i<first+segs;i++) if (p->items[i].state==HR_ITEM_PLANNED) { p->items[i].state=HR_ITEM_OMITTED; snprintf(p->items[i].note,sizeof(p->items[i].note),"not the last failed boot"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             continue;
         }
         if (level==HR_BUNDLE_COMPACT) {
             /* The protected prefix (black-box replay, startup) and the newest records. */
             window(m,HR_BUNDLE_HEAD,segs ? 0 : HR_BUNDLE_TAIL);
+            unsigned newest=first+segs;   /* the newest readable segment */
+            for (unsigned i=first;i<first+segs;i++) if (p->items[i].state==HR_ITEM_PLANNED) newest=i;
             for (unsigned i=first;i<first+segs;i++) {
                 struct hr_bundle_item *s=&p->items[i];
-                if (i+1==first+segs) window(s,0,HR_BUNDLE_TAIL);
+                if (s->state!=HR_ITEM_PLANNED) continue;
+                if (i==newest) window(s,0,HR_BUNDLE_TAIL);
                 else { s->state=HR_ITEM_OMITTED; snprintf(s->note,sizeof(s->note),"compact collection"); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             }
         } else {
@@ -264,6 +277,7 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
             uint64_t used=m->size;
             for (unsigned i=first+segs;i-->first;) {   /* newest first */
                 struct hr_bundle_item *s=&p->items[i];
+                if (s->state!=HR_ITEM_PLANNED) continue;
                 if (used+s->size<=HR_BUNDLE_BOOT_MAX && s->size<=HR_ZIP_ENTRY_MAX/2) { window(s,s->size,0); used+=s->size; }
                 else { s->state=HR_ITEM_OMITTED; snprintf(s->note,sizeof(s->note),"over the %u MB budget",HR_BUNDLE_BOOT_MAX>>20); } /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
             }
@@ -285,10 +299,11 @@ int hr_bundle_plan(const struct hr_bundle_io *io,unsigned mode,unsigned level,st
      * native and WCRASHn.TXT Win32, held ones below Users/u<uid>/). */
     for (unsigned i=0;i<crashes;i++) {
         char zip[HR_ZIP_NAME], source[96];
-        const char *leaf=crash[i], *slash=strrchr(leaf,'/'), *scheme=strchr(leaf,':');
-        const char *base=slash ? slash+1 : scheme ? scheme+1 : leaf;
+        const char *leaf=crash[i], *slash=strrchr(leaf,'/'), *scheme=strchr(leaf,':'), *last=strrchr(leaf,':');
+        const char *base=slash ? slash+1 : last ? last+1 : leaf;
         if (slash && slash-leaf>=15 && !strncmp(leaf,"Users/u",7)) snprintf(zip,sizeof(zip),"CRASH/%.9s-%s",leaf+6,base);
         else if (scheme && !strncmp(leaf,"ulog:",5)) snprintf(zip,sizeof(zip),"CRASH/USER-%s",base);
+        else if (scheme && !strncmp(leaf,"plog:",5) && last>leaf+5) snprintf(zip,sizeof(zip),"CRASH/P%.*s-%s",(int)(last-leaf-5),leaf+5,base);
         else snprintf(zip,sizeof(zip),"CRASH/%s",base);
         snprintf(source,sizeof(source),"%s%s",scheme ? "" : "log:",leaf);
         struct hr_bundle_item *it=add(p,zip,source,HR_ITEM_TEXT,255);
@@ -320,6 +335,7 @@ struct writer {
     const struct hr_bundle_progress *progress;
     struct hr_bundle_plan *plan;
     unsigned index;
+    int cancelled;           /* Cancel seen while reading an entry */
     uint64_t done;
     char *chunk, *carry; size_t carry_n;
     char *out; size_t out_n, out_cap; int out_error;
@@ -407,15 +423,22 @@ static void tick(struct writer *w,uint64_t bytes)
     w->done+=bytes;
     if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,w->index,w->plan->count,w->done,w->plan->raw);
 }
-/* Reads one window; returns 0, or the read error (what was read is kept). */
+static int cancelled(const struct writer *w)
+{ return w->progress && w->progress->cancel && *w->progress->cancel; }
+/* Reads one window; returns 0, the read error (what was read is kept),
+ * SPAN_SHORT when the source ended before the planned end (review finding
+ * 11: a file shorter than listed is partial, never complete) or
+ * -ECANCELED. */
+#define SPAN_SHORT 1
 static int span(struct writer *w,struct hr_bundle_item *it,uint64_t from,uint64_t to,int skip_first)
 {
     int skip=skip_first;
     for (uint64_t at=from;at<to;) {
+        if (cancelled(w)) return -ECANCELED;
         size_t want=to-at>CHUNK_BYTES ? CHUNK_BYTES : (size_t)(to-at), got=0;
         int e=w->io->read(w->io->ctx,it->source,at,w->chunk,want,&got);
         if (e) return e;
-        if (!got) break; /* shorter than planned: a file truncated meanwhile */
+        if (!got) return SPAN_SHORT; /* shorter than planned: a file truncated meanwhile */
         feed(w,w->chunk,got,it->boot,&skip);
         it->taken+=got; at+=got; tick(w,got);
         if (w->out_error) break;
@@ -439,7 +462,14 @@ static void item(struct writer *w,struct hr_bundle_item *it)
         }
     } else e=span(w,it,0,it->head,0);
     if (w->carry_n && !w->out_error) { line_out(w,w->carry,w->carry_n,it->boot); w->carry_n=0; }
-    if (e) {
+    if (e==-ECANCELED) { w->cancelled=1; return; }
+    if (e==SPAN_SHORT) {
+        char marker[160];
+        snprintf(marker,sizeof(marker),"[... the file ended after %llu of %llu bytes: the rest of this file is missing ...]\n", /* l10n-ignore: archive text */
+                 (unsigned long long)it->taken,(unsigned long long)(it->head+it->tail));
+        w->out_error=0; emit(w,marker);
+        it->state=HR_ITEM_PARTIAL; snprintf(it->note,sizeof(it->note),"shorter than listed (%llu bytes read)",(unsigned long long)it->taken); /* l10n-ignore: MANIFEST.TXT and README.TXT are English */
+    } else if (e) {
         char marker[128];
         snprintf(marker,sizeof(marker),"[... read error %d after %llu bytes: the rest of this file is missing ...]\n", /* l10n-ignore: archive text */
                  e,(unsigned long long)it->taken);
@@ -556,9 +586,12 @@ int hr_bundle_write(struct hr_bundle_plan *p,const struct hr_bundle_io *io,const
         if (it->state==HR_ITEM_MISSING) { r->missing++; continue; }
         if (it->state==HR_ITEM_FAILED) { r->failed++; continue; }
         if (it->state==HR_ITEM_OMITTED) { r->omitted++; continue; }
-        if (progress && progress->cancel && *progress->cancel) { e=-ECANCELED; break; }
+        if (cancelled(w)) { e=-ECANCELED; break; }
         item(w,it);
         if (w->zip.error) e=w->zip.error;
+        /* Review finding 12: Cancel pressed while this entry was read stops
+         * here, whatever entry it was (the last one included). */
+        if (!e && (w->cancelled || cancelled(w))) e=-ECANCELED;
     }
     /* Generated texts: the hardware report, live states (filtered again). */
     for (unsigned i=0;!e && i<extra_count;i++) {
@@ -619,9 +652,93 @@ int hr_bundle_write(struct hr_bundle_plan *p,const struct hr_bundle_io *io,const
             free(buf);
         } else e=-ENOMEM;
     }
+    /* The last moment before the archive is complete (the caller publishes it after this). */
+    if (!e && cancelled(w)) e=-ECANCELED;
     if (!e) e=hr_zip_end(&w->zip);
+    if (!e && cancelled(w)) e=-ECANCELED;
     r->bytes=w->zip.offset;
     for (unsigned k=0;k<3;k++) free(w->records[k]);
     free(w->rings); free(w->chunk); free(w->carry); free(w->out); free(w);
     return r->error=e;
+}
+
+/* ---- Rescue: raw records of the installed partition (bundle.h) ---- */
+#include <ciuki/blackbox.h>
+#include <ciuki/bootstat.h>
+static uint16_t raw16(const uint8_t *p) { return (uint16_t)(p[0]|p[1]<<8); }
+static uint32_t raw32(const uint8_t *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static uint64_t raw_serial(const uint8_t *b) { return (uint64_t)raw32(b+4)|((uint64_t)raw32(b+8)<<32); }
+/* blackbox.c record(): CBR1, a nonzero serial, at most 480 bytes, CRC-32 of bytes 0-507. */
+static int raw_record(const uint8_t *b)
+{ return !memcmp(b,"CBR1",4) && raw_serial(b) && raw16(b+12)<=480u && raw32(b+508)==hr_crc32_update(0,b,508); }
+static void class_names(struct text *t,uint8_t mask)
+{
+    if (!mask) { addf(t,"none"); return; } /* l10n-ignore: archive text */
+    int first=1;
+    for (unsigned c=0;c<BOOTSTAT_CLASSES;c++) if (mask&(1u<<c)) { addf(t,"%s%s",first ? "" : ",",bootstat_class_name(c)); first=0; }
+}
+int hr_raw_records(const struct hr_raw_io *io,char *out,size_t cap,size_t *length)
+{
+    if (!io || !io->read || !out || cap<512 || !length) return -EINVAL;
+    *length=0;
+    uint8_t *ring=malloc(512u*BLACKBOX_SECTORS), *b=malloc(512);
+    if (!ring || !b) { free(ring); free(b); return -ENOMEM; }
+    struct text t={out,0,cap}; out[0]=0;
+    /* The same volume checks as blackbox_bind(): a CiukiOS FAT32 system
+     * volume with the 160 reserved sectors (cd-setup-plan.md). */
+    int e=io->read(io->ctx,0,1,b);
+    if (!e && (raw16(b+11)!=512 || raw16(b+14)!=BLACKBOX_RESERVED || raw16(b+22) || raw16(b+48)!=1 || raw16(b+50)!=6 ||
+               raw16(b+510)!=0xaa55)) e=-ENOENT;
+    if (e) { free(ring); free(b); return e; }
+    addf(&t,"Raw records of the installed system, read by Setup's Rescue: the boot status (partition sector %u) and\r\n" /* l10n-ignore: archive text */
+            "the black box (sectors %u-%u). They are what a next boot would replay into its log.\r\n\r\n", /* l10n-ignore: archive text */
+         BOOTSTAT_SECTOR,BLACKBOX_FIRST,BLACKBOX_RESERVED-1u);
+    e=io->read(io->ctx,BOOTSTAT_SECTOR,1,b);
+    struct bootstat_record r;
+    if (e) addf(&t,"[bootstat] raw sector=%u unreadable error=%d\r\n",BOOTSTAT_SECTOR,e); /* l10n-ignore: archive text */
+    else if (bootstat_decode(b,&r)) {
+        addf(&t,"[bootstat] raw version=%u start_in_progress=%u boots=%u completed=%u failures=%u active=",r.version,r.state,r.boots,r.completed,r.failures); /* l10n-ignore: archive text */
+        class_names(&t,r.active); addf(&t," blamed="); class_names(&t,r.blamed); /* l10n-ignore: archive text */
+        addf(&t," disabled="); class_names(&t,r.disabled); addf(&t," skipped="); class_names(&t,r.skipped); /* l10n-ignore: archive text */
+        addf(&t," request=0x%02x update_state=%u update_fails=%u update_limit=%u update_flags=0x%x update_generation=%u auto_restarts=%u fail_count=", /* l10n-ignore: archive text */
+             r.request,r.update_state,r.update_fails,r.update_limit,r.update_flags,r.update_generation,r.auto_restarts);
+        for (unsigned c=0;c<BOOTSTAT_CLASSES;c++) addf(&t,"%s%u",c ? "," : "",r.fail_count[c]);
+        addf(&t,"\r\n");
+    } else addf(&t,"[bootstat] raw sector=%u %s\r\n",BOOTSTAT_SECTOR,bootstat_blank(b) ? "blank (no start recorded yet)" : "not a valid CBS1 record"); /* l10n-ignore: archive text */
+    e=io->read(io->ctx,BLACKBOX_DESCRIPTOR,1,b);
+    if (e) addf(&t,"[blackbox] raw descriptor sector=%u unreadable error=%d\r\n",BLACKBOX_DESCRIPTOR,e); /* l10n-ignore: archive text */
+    else if (memcmp(b,"CBB1",4) || raw32(b+4)!=1 || raw32(b+8)!=BLACKBOX_FIRST || raw32(b+12)!=BLACKBOX_SECTORS ||
+             raw32(b+508)!=hr_crc32_update(0,b,508)) addf(&t,"[blackbox] raw descriptor sector=%u not valid: no black box\r\n",BLACKBOX_DESCRIPTOR); /* l10n-ignore: archive text */
+    else {
+        /* One read for the ring; a failing range is read again sector by
+         * sector so one bad sector costs only its own records. */
+        uint8_t ok[BLACKBOX_SECTORS]; memset(ok,1,sizeof(ok));
+        unsigned bad=0;
+        if (io->read(io->ctx,BLACKBOX_FIRST,BLACKBOX_SECTORS,ring))
+            for (unsigned i=0;i<BLACKBOX_SECTORS;i++) if ((e=io->read(io->ctx,BLACKBOX_FIRST+i,1,ring+512u*i))) {
+                ok[i]=0; bad++; addf(&t,"[blackbox] raw sector=%u unreadable error=%d\r\n",BLACKBOX_FIRST+i,e); /* l10n-ignore: archive text */
+            }
+        uint64_t max=0, numbers[BLACKBOX_SECTORS];
+        for (unsigned i=0;i<BLACKBOX_SECTORS;i++) {
+            const uint8_t *q=ring+512u*i; numbers[i]=0;
+            if (ok[i] && raw_record(q) && (raw_serial(q)-1)%BLACKBOX_SECTORS==i) { numbers[i]=raw_serial(q); if (numbers[i]>max) max=numbers[i]; }
+        }
+        uint64_t low=max>=BLACKBOX_SECTORS ? max-BLACKBOX_SECTORS+1 : 1;
+        unsigned records=0;
+        for (uint64_t seq=low;seq && seq<=max;seq++) {
+            unsigned i=(unsigned)((seq-1)%BLACKBOX_SECTORS);
+            if (numbers[i]!=seq) continue;
+            const uint8_t *q=ring+512u*i; unsigned n=raw16(q+12);
+            char line[512]; unsigned used=0;
+            for (unsigned j=0;j<n;j++) {
+                uint8_t ch=q[16+j];
+                if (ch!='\n') line[used++]=(char)(ch>=32 && ch<127 ? ch : ch=='\t' ? ' ' : '?');
+                if (ch=='\n' || j+1==n) { if (used) addf(&t,"[blackbox] %.*s\r\n",(int)used,line); used=0; }
+            }
+            records++;
+        }
+        addf(&t,"[blackbox] raw records=%u newest_serial=%llu unreadable_sectors=%u\r\n",records,(unsigned long long)max,bad); /* l10n-ignore: archive text */
+    }
+    free(ring); free(b);
+    *length=t.n; return 0;
 }

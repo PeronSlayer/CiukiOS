@@ -219,8 +219,8 @@ msgstr "&Annulla"
 
 #: apps/hwreport/collect_ui.c
 #, c-format
-msgid "Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP there is replaced once the new file is complete."
-msgstr "Salvare CIUKILOG.ZIP su %s?\nUn CIUKILOG.ZIP già presente viene sostituito quando il nuovo file è completo."
+msgid "Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP is replaced only by a complete new file; where that is not safe the new file is CIUKIL01.ZIP or the next free name."
+msgstr "Salvare CIUKILOG.ZIP su %s?\nUn CIUKILOG.ZIP già presente viene sostituito solo da un nuovo file completo; dove ciò non è sicuro il nuovo file si chiama CIUKIL01.ZIP o il nome libero successivo."
 
 #: apps/hwreport/collect_ui.c
 msgid "Collect logs for CiukiOS"

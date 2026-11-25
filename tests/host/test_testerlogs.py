@@ -1,5 +1,6 @@
 """fx-testerlogs: Collect logs for CiukiOS (bundle, privacy filter, adapters); no guest image.
 
+testerlogs_review_test.c: the reproductions of the round-1 design review.
 testerlogs_test.c: the ZIP writer read back by the XF-6 reader, the privacy
 filter fixtures, the boot selection and every failure path; the archive it
 writes is opened here again with Python's zipfile (CRC of every member) and
@@ -59,6 +60,20 @@ class TesterLogs(unittest.TestCase):
                 self.assertIn("boot 2 BOOT2.LOG end=failed kept=1", manifest)
                 self.assertIn("missing  SYSTEM/BASE.TXT", manifest)
 
+    def test_review_reproductions(self):
+        """Round 2: build/codex/review-testerlogs-1.md findings 1-5 and 10-12
+        (the same file builds against the round-1 sources, where 30 of its
+        35 cases fail)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-review-", dir=parent) as temp:
+            binary = Path(temp) / "review"
+            build(temp, ROOT / "tests/host/testerlogs_review_test.c", binary)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("\n0 of ", result.stdout)
+            self.assertNotIn("FAIL", result.stdout)
+
     def test_collect_adapter(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +87,7 @@ class TesterLogs(unittest.TestCase):
             result = subprocess.run([str(binary), str(root)], check=True, capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": temp})
             self.assertIn("PASS collect adapter", result.stdout)
+            self.assertIn("PASS collect adapter round 2", result.stdout)
 
 
 if __name__ == "__main__":
