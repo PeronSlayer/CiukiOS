@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Quake III Arena demo installer, vendored whole in third_party/games/q3a-demo-installer.
+"""Historical Q3 demo verifier and shortcut encoder; no image/CD build calls it.
+
+fx-cdfit removes this payload from distribution. The retained layout helper
+supports archive-verification tests; the shortcut encoder is also a host oracle.
 
 The Windows installer (MindVision VISE, not unpackable on the host) is installed unmodified, with its licence
 agreement and README, in the protected installer store /Programs/Installers/Quake III Arena Demo

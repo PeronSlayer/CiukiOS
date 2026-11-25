@@ -43,7 +43,7 @@ disk: every converted disk must compare equal to its original logical sectors.
   corresponding sources and notices alongside every binary package, including
   Wine's pinned archive, patches, full build recipes and configuration records.
   Reuse the CD's hash-checked `SOURCES` and `LICENSES` contents. Check the CiukiOS
-  source ZIP against the built Git tree, and pinned/produced archives against
+  source tar.xz against the built Git tree, and pinned/produced archives against
   their configured hashes; a URL-only offer is insufficient.
 - [GitHub CLI release create](https://cli.github.com/manual/gh_release_create):
   explicitly target the source commit and upload all artifacts with a notes file;
