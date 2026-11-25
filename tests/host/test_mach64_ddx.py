@@ -30,6 +30,7 @@ from pathlib import Path
 import hashlib
 import importlib.util
 import re
+import os
 import runpy
 import subprocess
 import sys
@@ -75,6 +76,8 @@ class Mach64Ddx(unittest.TestCase):
         cls.tmp.cleanup()
 
     def build(self, name, bits, test, extra_sources=()):
+        if bits == 32 and os.environ.get('CIUKI_SKIP_I386') == '1':
+            raise unittest.SkipTest('sandbox seccomp: lead runs i386 model outside')
         out = self.out / name
         out.mkdir()
         objects = []

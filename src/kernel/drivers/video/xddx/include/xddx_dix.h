@@ -12,6 +12,9 @@
  * Nothing here programs hardware. */
 #ifndef XDDX_DIX_H
 #define XDDX_DIX_H
+/* Native DDX viewport/cursor interaction (mi/mipointer.c). */
+extern struct xddx_input_info { void *pointer; } inputInfo;
+void miPointerGetPosition(void *, int *, int *);
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -286,6 +289,7 @@ int pci_device_map_legacy(struct pci_device *, pciaddr_t base, pciaddr_t size, u
 int pci_device_unmap_legacy(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_unmap_range(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_read_rom(struct pci_device *, void *buffer);
+int pci_device_has_kernel_driver(struct pci_device *);
 /* xddx.md "Video BIOS image" (fx-gap61 mach64ddx2): the initialised video
  * BIOS image a driver copies from the int10 view (BIOSseg << 4) when the vbe
  * module is loaded. Native profile: the platform rom service supplies it;

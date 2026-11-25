@@ -29,6 +29,13 @@ INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
     'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
+    'xf86Modes-selected.c': (HEADERS / 'src/xf86Modes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Modes.c'),
+    'xf86EdidModes.c': (HEADERS / 'src/xf86EdidModes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86EdidModes.c'),
+    'xf86gtf.c': (HEADERS / 'src/xf86gtf.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86gtf.c'),
+    'xf86cvt.c': (HEADERS / 'src/xf86cvt.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86cvt.c'),
+    'xf86i2c.c': (HEADERS / 'src/xf86i2c.c', 'xorg-server-1.7.7/hw/xfree86/i2c/xf86i2c.c'),
+    'ddc.c': (HEADERS / 'src/ddc.c', 'xorg-server-1.7.7/hw/xfree86/ddc/ddc.c'),
+    'interpret_edid.c': (HEADERS / 'src/interpret_edid.c', 'xorg-server-1.7.7/hw/xfree86/ddc/interpret_edid.c'),
     'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
     'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
     'vbeModes.c': (HEADERS / 'src/vbeModes.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.c'),
@@ -140,6 +147,25 @@ def render(sources, patches):
     for name, (path, label) in sources.items():
         text = path.read_text(encoding='latin-1')
         applied = []
+        if name == 'xf86Modes-selected.c':
+            # Native monitor profile needs list/name/refresh utilities, not
+            # the unrelated X config parser or duplicate CRTC services.
+            names = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86SetModeDefaultName',
+                     'xf86DuplicateMode', 'xf86ModesEqual', 'xf86ModeIsReduced',
+                     'xf86ModesAdd', 'xf86PruneDuplicateModes', 'xf86ValidateModesSync')
+            functions = []
+            for symbol in names:
+                match = re.search(r'(?m)^(double|Bool|void|DisplayModePtr)\n' + symbol + r'\(', text)
+                if not match:
+                    raise ValueError('missing mode utility: ' + symbol)
+                brace = text.index('{', match.end())
+                depth, end = 1, brace + 1
+                while depth:
+                    depth += (text[end] == '{') - (text[end] == '}')
+                    end += 1
+                functions.append(text[match.start():end] + '\n')
+            text = '\n'.join(functions)
+            applied.append('N1')
         for ident, target, old, new in patches:
             if target != name:
                 continue

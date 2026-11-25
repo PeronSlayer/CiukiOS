@@ -70,6 +70,8 @@ class S3VirgeDdx(unittest.TestCase):
     def build(self, name, bits, test, extra_sources=()):
         """The whole port + one test program. bits 64: native doubles with
         sanitizers; bits 32: no x87/SSE, doubles through xddx/softfloat.c."""
+        if bits == 32 and os.environ.get('CIUKI_SKIP_I386') == '1':
+            raise unittest.SkipTest('sandbox seccomp: lead runs i386 model outside')
         out = self.out / name
         out.mkdir()
         objects = []

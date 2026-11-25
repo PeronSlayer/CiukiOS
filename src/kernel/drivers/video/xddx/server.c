@@ -447,6 +447,19 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     if (!s) return e;
     if (!engine(p, sx, sy, w, h, &e)) return e;
     if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy || !s->dga || !s->dga->BlitRect) return -EOPNOTSUPP_;
+    /* XAA xaaCpyArea.c: a left-to-right-only engine needs rightmost-first
+     * nonoverlapping stripes for a same-row rightward copy. DGA helpers
+     * alone do not enforce the XAA restriction (Cirrus Laguna). */
+    if ((s->xaa->ScreenToScreenCopyFlags & ONLY_LEFT_TO_RIGHT_BITBLT) && sy == dy && sx < dx) {
+        int stripe = dx - sx < 16 ? dx - sx : 16;
+        int full = w / stripe, extra = w % stripe;
+        s->xaa->SetupForScreenToScreenCopy(s->scrn, 1, 1, GXcopy, ~0u, -1);
+        if (extra) s->xaa->SubsequentScreenToScreenCopy(s->scrn, sx + full * stripe, sy,
+                                                       dx + full * stripe, dy, extra, h);
+        for (int i = full - 1; i >= 0 && !p->fault; i--)
+            s->xaa->SubsequentScreenToScreenCopy(s->scrn, sx + i * stripe, sy, dx + i * stripe, dy, stripe, h);
+        return finish(p, s);
+    }
     s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy); /* the driver's DGA BlitRect */
     return finish(p, s);
 }
@@ -579,8 +592,8 @@ static struct xddx_screen *cursor(struct xddx *p, int *error)
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (!s->cursor) { *error = -EOPNOTSUPP_; return NULL; }
-    /* The cursor registers involve no engine wait: an engine fault neither
-     * blocks nor is reported by them. */
+    /* Independent cursor registers remain usable after an engine fault.
+     * An image loader that uses the engine reports a new fault below. */
     return s;
 }
 static uint32_t reverse_bits(uint32_t v)
@@ -595,34 +608,49 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     int e = 0;
     struct xddx_screen *s = cursor(p, &e);
     if (!s) return e;
+    const char *prior_fault = p->fault;
+    xddx_wait_begin();
     xf86CursorInfoPtr info = s->cursor;
-    if (!source || !mask || info->MaxWidth != 64 || info->MaxHeight != 64) return -EINVAL_;
+    if (!source || !mask || (info->MaxWidth != 64 && info->MaxWidth != 32) ||
+        info->MaxHeight != info->MaxWidth) return -EINVAL_;
     bool interleave1 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
     bool interleave64 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64;
-    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1 && !interleave64) return -EOPNOTSUPP_;
+    bool interleave0 = !(info->Flags & (HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_8 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64));
+    if (!interleave0 && !interleave1 && !interleave64 &&
+        !(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16)) return -EOPNOTSUPP_;
     /* RealizeCursorInterleave0 for a 64x64 cursor: two 32-bit scanline units
      * per row, source plane then mask plane (swapped on request). */
     enum { WORDS = 128 };
+    unsigned words = (unsigned)info->MaxWidth * (unsigned)info->MaxHeight / 32;
     uint32_t *planes = p->planes;
     uint32_t *dst_s = planes, *dst_m = planes + WORDS;
     if (info->Flags & HARDWARE_CURSOR_SWAP_SOURCE_AND_MASK) { uint32_t *t = dst_s; dst_s = dst_m; dst_m = t; }
-    for (unsigned i = 0; i < WORDS; i++) {
-        uint32_t sw = (uint32_t)source[i * 4] | (uint32_t)source[i * 4 + 1] << 8 | (uint32_t)source[i * 4 + 2] << 16 | (uint32_t)source[i * 4 + 3] << 24;
-        uint32_t mw = (uint32_t)mask[i * 4] | (uint32_t)mask[i * 4 + 1] << 8 | (uint32_t)mask[i * 4 + 2] << 16 | (uint32_t)mask[i * 4 + 3] << 24;
+    for (unsigned i = 0; i < words; i++) {
+        unsigned row_words = (unsigned)info->MaxWidth / 32;
+        unsigned at = (i / row_words) * 8 + (i % row_words) * 4;
+        uint32_t sw = (uint32_t)source[at] | (uint32_t)source[at + 1] << 8 | (uint32_t)source[at + 2] << 16 | (uint32_t)source[at + 3] << 24;
+        uint32_t mw = (uint32_t)mask[at] | (uint32_t)mask[at + 1] << 8 | (uint32_t)mask[at + 2] << 16 | (uint32_t)mask[at + 3] << 24;
         dst_s[i] = (info->Flags & HARDWARE_CURSOR_AND_SOURCE_WITH_MASK) ? sw & mw : sw;
         dst_m[i] = mw;
     }
     if (info->Flags & HARDWARE_CURSOR_NIBBLE_SWAPPED) return -EOPNOTSUPP_;
-    if (info->Flags & HARDWARE_CURSOR_INVERT_MASK) for (unsigned i = 0; i < WORDS; i++) dst_m[i] = ~dst_m[i];
+    if (info->Flags & HARDWARE_CURSOR_INVERT_MASK) for (unsigned i = 0; i < words; i++) dst_m[i] = ~dst_m[i];
     if (info->Flags & HARDWARE_CURSOR_BIT_ORDER_MSBFIRST)
-        for (unsigned i = 0; i < WORDS; i++) { dst_s[i] = reverse_bits(dst_s[i]); dst_m[i] = reverse_bits(dst_m[i]); }
+        for (unsigned i = 0; i < words; i++) { dst_s[i] = reverse_bits(dst_s[i]); dst_m[i] = reverse_bits(dst_m[i]); }
     if (!s->cursor_bits && !(s->cursor_bits = xcalloc(1, 1024))) return -ENOMEM_;
     unsigned char *out = s->cursor_bits;
-    if (interleave1) {
+    if (interleave0) {
+        for (unsigned i = 0; i < words; i++) for (unsigned b = 0; b < 4; b++) {
+            out[i * 4 + b] = (unsigned char)(planes[i] >> (8 * b));
+            out[(words + i) * 4 + b] = (unsigned char)(planes[WORDS + i] >> (8 * b));
+        }
+    } else if (interleave1) {
         /* RealizeCursorInterleave1: bit k of the first plane's byte to bit
          * 2k, of the second plane's byte to bit 2k + 1, two output bytes per
          * plane byte (xf86-video-mach64 atimach64cursor.c). */
-        for (unsigned i = 0; i < 4 * WORDS; i++) {
+        for (unsigned i = 0; i < 4 * words; i++) {
             unsigned a = planes[i / 4] >> (8 * (i & 3)) & 0xffu, b = planes[WORDS + i / 4] >> (8 * (i & 3)) & 0xffu;
             unsigned v = 0;
             for (unsigned k = 0; k < 8; k++) v |= (a >> k & 1u) << (2 * k) | (b >> k & 1u) << (2 * k + 1);
@@ -633,14 +661,15 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
          * two 32-bit words of the first plane, then two of the second, i.e.
          * one 64-pixel row of each plane in turn (xf86-video-tdfx
          * tdfx_hwcurs.c, HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64). */
-        for (unsigned o = 0; o < 2 * WORDS; o++) { /* output word o: group o / 4 */
+        if (info->MaxWidth != 64) return -EOPNOTSUPP_;
+        for (unsigned o = 0; o < 2 * words; o++) { /* output word o: group o / 4 */
             unsigned row = o >> 2, k = o & 3;
             uint32_t w = k < 2 ? planes[2 * row + k] : planes[WORDS + 2 * row + (k - 2)];
             for (unsigned b = 0; b < 4; b++) out[o * 4 + b] = (unsigned char)(w >> (8 * b));
         }
     } else
     /* RealizeCursorInterleave16: 16-bit units, first plane then second. */
-    for (unsigned i = 0; i < 2 * WORDS; i++) { /* 16-bit unit i of each plane */
+    for (unsigned i = 0; i < 2 * words; i++) { /* 16-bit unit i of each plane */
         uint32_t a = planes[i / 2], b = planes[WORDS + i / 2];
         unsigned shift = (i & 1) * 16;
         out[i * 4] = (unsigned char)(a >> shift); out[i * 4 + 1] = (unsigned char)(a >> (shift + 8));
@@ -650,6 +679,10 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     bool shown = p->cursor_shown;
     if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
     info->LoadCursorImage(s->scrn, out);
+    /* Some cursor loaders submit through the 2D engine (Laguna). Report
+     * a new timeout instead of treating the synthesized status as success.
+     * Existing faults still permit independent cursor-register operations. */
+    if (p->fault && !prior_fault) return result(p);
     if (shown) info->ShowCursor(s->scrn);
     else if (info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN) info->HideCursor(s->scrn);
     return 0;
@@ -664,6 +697,7 @@ int xddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg)
 }
 int xddx_cursor_move(struct xddx *p, int x, int y)
 {
+    if (p) { p->cursor_x = x; p->cursor_y = y; }
     int e = 0;
     struct xddx_screen *s = cursor(p, &e);
     if (!s) return e;

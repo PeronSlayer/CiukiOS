@@ -86,6 +86,10 @@ struct xddx_driver {
  *                      (xf86-video-tdfx fails PreInit without "ddc"). */
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
+/* Optional indexed status decoding. Called before the ordinary wait table;
+ * no register writes and no recursion into supervised accesses. */
+const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width);
+bool xddx_writes_allowed(void);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
@@ -118,6 +122,7 @@ struct xddx {
     int indices[256];
     uint32_t planes[256];
     bool palette_valid, cursor_shown;
+    int cursor_x, cursor_y;
 };
 extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);

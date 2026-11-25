@@ -261,7 +261,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/chipshiqv/chipshiqv.c',
             'drivers/video/chipshiqv/hiqv_engine.c',
             'drivers/video/cirrus/driver.c',
-            'drivers/video/cirrus/engine.c',
+            'drivers/video/cirrus/ddx.c',
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',

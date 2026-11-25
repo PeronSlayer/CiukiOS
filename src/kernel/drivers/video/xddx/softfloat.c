@@ -244,6 +244,26 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
     return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
 }
 
+/* Narrow binary64 to binary32, nearest-even including subnormal, infinity
+ * and NaN. Needed by the upstream EDID physical-size quirks. */
+uint32_t ciuki_sf_to_single(uint64_t a)
+{
+    uint32_t sign = (uint32_t)(a >> 32) & 0x80000000u;
+    int exp = exponent(a), e = exp - 1023 + 127;
+    uint64_t frac = a & FRAC;
+    if (exp == 0x7ff) return sign | 0x7f800000u | (frac ? 0x400000u | (uint32_t)(frac >> 29) : 0);
+    if (!exp) return sign; /* binary64 subnormals are too small */
+    uint64_t sig = frac | HIDDEN;
+    int drop = 29;
+    if (e <= 0) { drop += 1 - e; e = 0; }
+    if (drop > 63) return sign;
+    uint64_t kept = sig >> drop, rest = sig & ((1ull << drop) - 1), half = 1ull << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1))) kept++;
+    if (e && kept >= 0x1000000u) { kept >>= 1; e++; }
+    if (e >= 255) return sign | 0x7f800000u;
+    return sign | ((uint32_t)e << 23) + (uint32_t)(e ? kept & 0x7fffffu : kept);
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -274,9 +294,20 @@ int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
 uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
+uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
+int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
+uint32_t __addsf3(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t __subsf3(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t __mulsf3(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t __divsf3(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_div(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
