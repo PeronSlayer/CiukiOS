@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* fx-10/fx-10b: CD audio for DOS VMs. Each window VM gets an MSCDEX 2.23
  * drive (dosvm_mscdex.c) answered in the monitor, as Windows 98 answers
  * INT 2Fh AH=15h for its V86 VMs: the V86 INT 2Fh trap and the DPMI 0300h
@@ -106,12 +108,21 @@ struct cd_slot {
     uint32_t refused_logged;
     struct audio_stream *stream;
 };
-static struct cd_slot slots[DOSVM_LIMIT];
+static struct cdaudio_buffers {
+    struct cd_slot slots[DOSVM_LIMIT];
+    struct vfs_table table;
+} *cd_storage;
+#define slots (cd_storage->slots)
+int cdaudio_reserve(void)
+{
+    if (cd_storage) return 0;
+    cd_storage=kpages_alloc(sizeof(*cd_storage));
+    return cd_storage ? 0 : -ENOMEM;
+}
 static struct {
     struct task *task, *reader;
     struct kwait wake, read_wake, done;
     bool creating, table_ready;
-    struct vfs_table table;         /* 20 KB, vm-cdread only, while a scan or a file needs it */
     struct fat_entry entry;
     uint8_t header[CD_HEADER];
 } svc;
@@ -130,6 +141,7 @@ static void wake_all(void) { kwait_wake_all(&svc.wake); kwait_wake_all(&svc.read
 /* ---- VM worker side ---------------------------------------------------- */
 static struct cd_slot *slot_of(const struct dosvm *v)
 {
+    if (!cd_storage) return 0;
     unsigned id = v->info.key.id - 1u;
     if (id >= DOSVM_LIMIT) return 0;
     struct cd_slot *s = &slots[id];
@@ -253,13 +265,13 @@ static bool storage_live(void)
 static bool table_open(void)
 {
     if (svc.table_ready) return true;
-    if (!storage_live() || vfs_table_init(&storage_get()->vfs, &svc.table, 2)) return false;
+    if (!storage_live() || vfs_table_init(&storage_get()->vfs, &cd_storage->table, 2)) return false;
     svc.table_ready = true;
     return true;
 }
 static void track_close(struct cd_slot *s)
 {
-    if (s->fd >= 0) (void)vfs_close(&svc.table, s->fd);
+    if (s->fd >= 0) (void)vfs_close(&cd_storage->table, s->fd);
     s->fd = -1; s->fd_track = 0;
 }
 /* The system has a few VFS tables (VFS_TABLES): return it when idle. */
@@ -271,7 +283,7 @@ static void table_close_idle(bool force)
         if (force) track_close(&slots[i]);
         else if (slots[i].fd >= 0) return;
     }
-    vfs_table_destroy(&svc.table); svc.table_ready = false;
+    vfs_table_destroy(&cd_storage->table); svc.table_ready = false;
 }
 static int track_open(struct cd_slot *s, unsigned track)
 {
@@ -280,7 +292,7 @@ static int track_open(struct cd_slot *s, unsigned track)
     if (!table_open()) return -EIO;
     char path[64];
     ksnprintf(path, sizeof(path), "%s\\TRACK%02u.WAV", s->dir, track);
-    int fd = vfs_open(&svc.table, path, VFS_READ, VFS_DENY_WRITE, 0);
+    int fd = vfs_open(&cd_storage->table, path, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return fd;
     s->fd = fd; s->fd_track = track;
     return 0;
@@ -289,14 +301,14 @@ static int track_open(struct cd_slot *s, unsigned track)
 static int probe(const char *path, struct cd_file *out, const char **reason)
 {
     *reason = "absent";
-    if (vfs_stat(&svc.table, path, &svc.entry) || (svc.entry.attr & 0x10)) return -ENOENT;
+    if (vfs_stat(&cd_storage->table, path, &svc.entry) || (svc.entry.attr & 0x10)) return -ENOENT;
     uint32_t size = svc.entry.size;
-    int fd = vfs_open(&svc.table, path, VFS_READ, VFS_DENY_WRITE, 0);
+    int fd = vfs_open(&cd_storage->table, path, VFS_READ, VFS_DENY_WRITE, 0);
     *reason = "open";
     if (fd < 0) return fd;
     size_t got = 0;
-    int e = vfs_read(&svc.table, fd, svc.header, sizeof(svc.header), &got);
-    (void)vfs_close(&svc.table, fd);
+    int e = vfs_read(&cd_storage->table, fd, svc.header, sizeof(svc.header), &got);
+    (void)vfs_close(&cd_storage->table, fd);
     *reason = "read";
     if (e) return e;
     struct mscdex_wav w;
@@ -306,7 +318,7 @@ static int probe(const char *path, struct cd_file *out, const char **reason)
     return 0;
 }
 static bool is_dir(const char *path)
-{ return !vfs_stat(&svc.table, path, &svc.entry) && (svc.entry.attr & 0x10); }
+{ return !vfs_stat(&cd_storage->table, path, &svc.entry) && (svc.entry.attr & 0x10); }
 static void scan(struct cd_slot *s)
 {
     struct mscdex_disc *d = &s->wav_disc;
@@ -447,8 +459,8 @@ static bool read_chunk(struct cd_slot *s)
         if (file->data_bytes > offset) {
             uint32_t want = file->data_bytes - offset < bytes ? file->data_bytes - offset : bytes;
             e = track_open(s, t);
-            if (!e) e = vfs_seek(&svc.table, s->fd, (int64_t)file->data_offset + offset, VFS_SEEK_SET, 0);
-            if (!e) e = vfs_read(&svc.table, s->fd, buffer, want, &got);
+            if (!e) e = vfs_seek(&cd_storage->table, s->fd, (int64_t)file->data_offset + offset, VFS_SEEK_SET, 0);
+            if (!e) e = vfs_read(&cd_storage->table, s->fd, buffer, want, &got);
             if (!e && got != want) e = -EIO;
             if (e) { track_close(s); reason = "file"; }
         }
@@ -493,6 +505,7 @@ static bool read_pending(void *arg)
 }
 bool dosvm_cdaudio_read_step(void)
 {
+    if (!cd_storage) return false;
     if (!storage_live()) table_close_idle(true);   /* no file stays open on a stopping volume */
     drive_poll();
     bool active = false;
@@ -751,6 +764,7 @@ static bool pending(void *arg)
 }
 bool dosvm_cdaudio_step(void)
 {
+    if (!cd_storage) return false;
     bool active = false;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) active |= service_slot(&slots[i]);
     return active;
@@ -792,6 +806,7 @@ static int service_start(void)
 /* Host harness: the test drives both steps itself. */
 void dosvm_cdaudio_test_mode(void)
 {
+    if (!cd_storage) return;
     kwait_init(&svc.wake); kwait_init(&svc.read_wake); kwait_init(&svc.done);
     svc.task = svc.reader = (struct task *)1;
 }
@@ -812,6 +827,7 @@ static void title_of(const char *name, char out[9])
 }
 int dosvm_cdaudio_open(struct dosvm *v)
 {
+    if (!cd_storage) return -ENOMEM;
     unsigned id = v->info.key.id - 1u;
     if (id >= DOSVM_LIMIT) return -EINVAL;
     struct cd_slot *s = &slots[id];
@@ -839,6 +855,7 @@ int dosvm_cdaudio_open(struct dosvm *v)
 }
 void dosvm_cdaudio_close(struct dosvm *v)
 {
+    if (!cd_storage) return;
     unsigned id = v->info.key.id - 1u;
     if (id >= DOSVM_LIMIT) return;
     struct cd_slot *s = &slots[id];

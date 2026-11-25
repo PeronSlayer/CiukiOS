@@ -6,7 +6,7 @@
  *           upstream function would return at once there (the condition is
  *           cited); the stub returns that same value. Not a fault.
  *  REFUSED  a uAPI feature CiukiOS does not offer (dma-buf export, syncobj,
- *           userptr, local memory): the stub fails the request with the
+ *           local memory): the stub fails the request with the
  *           error upstream returns when the feature is unavailable.
  *  EXCLUDED a path gen2/gen3 never takes (gen6+ emitters, per-process GTT,
  *           execlists, GuC): reaching one is a port fault (logged; no
@@ -19,7 +19,7 @@
  * gt/intel_gt_clock_utils.c, gt/intel_hwconfig.c, gt/intel_gsc.c,
  * gt/intel_migrate.c, gt/intel_region_lmem.c, gt/intel_sa_media.c,
  * gt/intel_gt_sysfs.c, gt/intel_gt_debugfs.c, gem/i915_gem_shrinker.c,
- * gem/i915_gem_userptr.c, gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
+ * gem/i915_gem_shmem.c (one helper, round 8), gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
  * gem/i915_gem_ttm.c, gem/i915_gem_pm.c, i915_ttm_buddy_manager.c,
  * i915_vgpu.c, i915_perf.c, i915_memcpy.c, i915_irq.c, intel_runtime_pm.c,
  * intel_pm.c, intel_wopcm.c, i915_mitigations.c, gt/shmem_utils.c,
@@ -55,7 +55,6 @@
 #include "gem/i915_gem_userptr.h"
 #include "gem/i915_gem_dmabuf.h"
 #include "gem/i915_gem_lmem.h"
-#include "gem/i915_gem_mman.h"
 #include "gem/i915_gem_pm.h"
 #include "gem/i915_gem_ttm.h"
 #include "i915_ttm_buddy_manager.h"
@@ -215,7 +214,32 @@ bool intel_vgpu_has_huge_gtt(struct drm_i915_private *i915) { return false; }
 int intel_vgt_balloon(struct i915_ggtt *ggtt) { return 0; }    /* !intel_vgpu_active -> 0 */
 ABSENT_VOID(intel_vgt_deballoon, struct i915_ggtt *ggtt)
 /* runtime PM (intel_runtime_pm.c): the device stays powered while leased;
- * every reference is granted (a nonzero wakeref, as upstream returns). */
+ * every reference is granted (a nonzero wakeref, as upstream returns).
+ * Round 8: the record's set-up and release as upstream's, for a device
+ * without runtime PM (HAS_RUNTIME_PM is false on gen2/gen3) and without
+ * CONFIG_DRM_I915_DEBUG_RUNTIME_PM (init/untrack are empty, 296-312):
+ * intel_runtime_pm_init_early 646-660 and intel_runtime_pm_driver_release
+ * 629-644 (the GTT fault handler's userfault wakeref, gem/i915_gem_mman.c
+ * 416-418, needs its record). */
+void intel_runtime_pm_init_early(struct intel_runtime_pm *rpm)
+{
+    struct drm_i915_private *i915 = container_of(rpm, struct drm_i915_private, runtime_pm);
+    struct pci_dev *pdev = to_pci_dev(i915->drm.dev);
+    rpm->kdev = &pdev->dev;
+    rpm->available = HAS_RUNTIME_PM(i915);
+    INIT_LIST_HEAD(&rpm->lmem_userfault_list);
+    spin_lock_init(&rpm->lmem_userfault_lock);
+    intel_wakeref_auto_init(&rpm->userfault_wakeref, rpm);
+}
+void intel_runtime_pm_driver_release(struct intel_runtime_pm *rpm)
+{
+    struct drm_i915_private *i915 = container_of(rpm, struct drm_i915_private, runtime_pm);
+    int count = atomic_read(&rpm->wakeref_count);
+    (void)i915;                                  /* drm_WARN's device (the layer's macro logs without it) */
+    intel_wakeref_auto_fini(&rpm->userfault_wakeref);
+    drm_WARN(&i915->drm, count, "i915 raw-wakerefs=%d wakelocks=%d on cleanup\n",
+             intel_rpm_raw_wakeref_count(count), intel_rpm_wakelock_count(count));
+}
 intel_wakeref_t intel_runtime_pm_get(struct intel_runtime_pm *rpm) { return -1; }
 intel_wakeref_t intel_runtime_pm_get_if_active(struct intel_runtime_pm *rpm) { return -1; }
 intel_wakeref_t intel_runtime_pm_get_if_in_use(struct intel_runtime_pm *rpm) { return -1; }
@@ -294,16 +318,6 @@ void i915_gem_object_make_purgeable(struct drm_i915_gem_object *obj)
     __i915_gem_object_make_purgeable(obj);
 }
 ABSENT_VOID(i915_gem_suspend_late, struct drm_i915_private *i915)     /* no system suspend in the port */
-/* mmap offsets (gem/i915_gem_mman.c): the port creates none (the client's
- * maps are copies, docs/design/f7-family-intel-gen2-gen3.md section 12), so
- * there is nothing to release. */
-ABSENT_VOID(__i915_gem_object_release_mmap_gtt, struct drm_i915_gem_object *obj)
-ABSENT_VOID(i915_gem_object_release_mmap_gtt, struct drm_i915_gem_object *obj)
-ABSENT_VOID(i915_gem_object_release_mmap_offset, struct drm_i915_gem_object *obj)
-ABSENT_VOID(i915_gem_object_runtime_pm_release_mmap_offset, struct drm_i915_gem_object *obj)
-/* I915_PARAM_MMAP_GTT_VERSION: 0, the value a kernel without GTT mmap
- * would report (the MMAP_GTT ioctl is not in the port's table). */
-int i915_gem_mmap_gtt_version(void) { return 0; }
 /* I915_PARAM_PERF_REVISION: i915_perf.c i915_perf_ioctl_version (5 in
  * v6.1.100); the perf ioctls themselves are not in the port's table. */
 int i915_perf_ioctl_version(void) { return 5; }
@@ -347,8 +361,22 @@ ABSENT_VOID(add_taint_for_CI, struct drm_i915_private *i915, unsigned int taint)
 /* ==== REFUSED: uAPI features CiukiOS does not offer ====================== */
 /* dma-buf export (gpu-platform-complete.md 3: PRIME refused) */
 struct dma_buf *i915_gem_prime_export(struct drm_gem_object *gem_obj, int flags) { return ERR_PTR(-EOPNOTSUPP); }
-/* userptr (i915_gem_userptr.c without CONFIG_MMU_NOTIFIER: init 0, ioctl -ENODEV) */
-int i915_gem_init_userptr(struct drm_i915_private *dev_priv) { return 0; }
+/* Round 8: USERPTR is compiled (gem/i915_gem_userptr.c); its put_pages
+ * calls this helper of gem/i915_gem_shmem.c (not compiled: region.c is the
+ * port's system region), its body as upstream's (v6.1.100 353-381). */
+void __i915_gem_object_release_shmem(struct drm_i915_gem_object *obj, struct sg_table *pages, bool needs_clflush)
+{
+    struct drm_i915_private *i915 = to_i915(obj->base.dev);
+    GEM_BUG_ON(obj->mm.madv == __I915_MADV_PURGED);
+    if (obj->mm.madv == I915_MADV_DONTNEED)
+        obj->mm.dirty = false;
+    if (needs_clflush && (obj->read_domains & I915_GEM_DOMAIN_CPU) == 0 &&
+        !(obj->cache_coherent & I915_BO_CACHE_COHERENT_FOR_READ))
+        drm_clflush_sg(pages);
+    __start_cpu_write(obj);
+    if (!HAS_LLC(i915) && !IS_DGFX(i915))
+        obj->cache_dirty = true;
+}
 /* local memory and TTM regions (discrete GPUs only) */
 struct drm_i915_gem_object *i915_gem_object_create_lmem(struct drm_i915_private *i915, resource_size_t size, unsigned int flags) { return ERR_PTR(-ENODEV); }
 struct drm_i915_gem_object *__i915_gem_object_create_lmem_with_ps(struct drm_i915_private *i915, resource_size_t size, resource_size_t page_size, unsigned int flags) { return ERR_PTR(-ENODEV); }

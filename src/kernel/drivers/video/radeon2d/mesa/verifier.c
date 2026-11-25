@@ -770,6 +770,17 @@ int radeon_mesa_present(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch)
 
 int radeon_mesa_flipping(const struct radeon_mesa *m) { return m && m->scanout_owed; }
 
+int radeon_mesa_shown(const struct radeon_mesa *m, uint32_t *offset, uint32_t *frame)
+{
+    if (!m || !offset || !frame || !m->scanout_owed) return 0;
+    const drm_radeon_private_t *p = m->dev.dev_private;
+    const struct drm_radeon_master_private *mp = m->master.driver_priv;
+    if (!p || !p->page_flipping || !mp || !mp->sarea_priv) return 0;
+    *offset = mp->sarea_priv->pfCurrentPage ? p->back_offset : p->front_offset;
+    *frame = mp->sarea_priv->last_frame;
+    return 1;
+}
+
 /* fx-legacydrm round 5 (L.10; round 3 decision 2: the revoke restores the
  * console offset before the heap returns). Linux v4.4 flips back to page 0
  * in radeon_master_destroy (radeon_cp.c 2159-2161: radeon_cp_dispatch_flip

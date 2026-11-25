@@ -164,6 +164,8 @@ class PresenterTests(unittest.TestCase):
         # fx-hlcursor: hardware share and final pointer in the lease record,
         # the pointer through a parked 3D claim.
         self.assertIn('PASS fx-hlcursor lease pointer:',result.stdout)
+        # fx-legacydrm round 6 (R5-6): captures and the pointer follow a DRI1 module's flipped plane.
+        self.assertIn('PASS fx-legacydrm round 6 (R5-6) module page flip:',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (engine): source='+source,result.stdout)
         print(result.stdout,end='')
@@ -199,7 +201,9 @@ class PresenterTests(unittest.TestCase):
         flips=0
         for path in (ROOT/'src/kernel/drivers/video').rglob('*.c'):
             text=path.read_text(errors='replace')
-            for m in re.finditer(r'\.flip\s*=\s*(\w+)',text):
+            # accel_ops.flip is a function: a numeric value is a verifier
+            # config word (fx-legacydrm round 5 config.flip = 1), not a flip.
+            for m in re.finditer(r'\.flip\s*=\s*([A-Za-z_]\w*)',text):
                 flips+=1
                 window=text[m.start():m.start()+400]
                 self.assertRegex(window,r'\.panic_home\s*=\s*\w+',f'{path}: accel_ops.flip without panic_home')

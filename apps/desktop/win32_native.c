@@ -98,6 +98,12 @@ static int fault_close(uint32_t pid)
     struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_CLOSE,.code=pid};
     return desk_w32_record(&a,sizeof(a))?-EIO:0;
 }
+/* fx-peimage round 2: the answer to the kernel's "insert the disk" prompt. */
+static int hard_error_answer(uint32_t id,uint32_t response)
+{
+    struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_ANSWER,.code=id,.base=response};
+    return desk_w32_record(&a,sizeof(a))?-EIO:0;
+}
 static void fault_poll(struct desktop *d)
 {
     if(d->v3_dialog_kind||!desk_w32_fault_dialog)return;
@@ -117,7 +123,7 @@ static void fault_poll(struct desktop *d)
         }
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");
     }
-    d->v3_fault_close=fault_close;desk_w32_fault_dialog(d,&f);
+    d->v3_fault_close=fault_close;d->v3_hard_error=hard_error_answer;desk_w32_fault_dialog(d,&f);
 }
 uint32_t desk_w32_record(void *,uint32_t);
 static uint64_t clock_ns(void)

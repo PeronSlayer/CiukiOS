@@ -63,13 +63,19 @@ copies (the test checks it) but are compiled once, by the layer.
   syncobj, PRIME, dumb buffers, mmap and the ioctls of units not compiled:
   NULL entries, which `drm_ioctl` answers `-EINVAL`), the
   `struct linuxdrm_module` and its probe/remove glue around `linuxdrm_bind`.
-  Round 7: `i915_port_gtt_copy` (the adapter's GTT_COPY request, the platform's
-  PRESENT), the fenced GTT view of an object a CiukiOS client cannot map: the
-  fence's X-tile address translation (`i915_tiling_ok`'s tile widths) and the
-  module's detected bit-6 swizzle (`detect_bit_6_swizzle`), bit 17 from each
-  page's physical address as `i915_gem_object_do_bit_17_swizzle` reads it,
-  with `i915_gem_shmem_pread/pwrite`'s waits, locking and cache rule
-  (contract 18.3).
+  Round 7's `i915_port_gtt_copy` (a software fence emulation behind the
+  private GTT_COPY request) is gone in round 8: clients map objects through
+  the GTT mmap path below. Round 8: `i915_port_present_gtt` (the platform's
+  PRESENT) reads the client's colour object through the GTT with its fence
+  register, in `vm_fault_gtt`'s order (gem/i915_gem_mman.c 316-394: ww lock,
+  pages, `intel_gt_reset_trylock`, `i915_gem_object_ggtt_pin_ww(PIN_MAPPABLE)`,
+  `i915_vma_pin_fence`) after the object's wait and
+  `i915_gem_object_set_to_gtt_domain`, through the owner's write-combined
+  view of the window (`i915_port_io.aperture_map`; contract 19.4). The
+  `struct drm_driver` now has upstream's `.mmap = i915_gem_mmap` and the
+  GEM_MMAP, MMAP_OFFSET (= MMAP_GTT) and USERPTR ioctls (i915_driver.c
+  1812-1885); the owner record lends the window as `vram_first/vram_bytes`
+  (the layer maps the GTT fault's aperture frames only there).
 - `src/kernel/drivers/video/intel2d/i915/{probe,region,verifier,selftest}.c`:
   the probe/teardown order on the display owner's lease (`i915_driver_probe`'s
   GEM/GT subset with `devm_drm_dev_alloc`, the polled interrupt handler), the
@@ -90,6 +96,48 @@ copies (the test checks it) but are compiled once, by the layer.
   `trace/`, `uapi/` headers, and `intel2d/i915_drm.c` (the owner's private
   DRM driver id 15): clients reach the module through the layer's CiukiOS
   adapter (`linuxdrm/adapter.c`, `linuxdrm_ciuki_driver`).
+
+## Round 8 (2026-11-25): the GTT mmap path and USERPTR, no new patch
+
+Three upstream units join the module unchanged (SHA256SUMS, `UPSTREAM.json`
+`compiled_units`), with the one header they need: `gem/i915_gem_mman.c` (mmap
+offsets, `i915_gem_mmap`, the GTT and CPU fault handlers, the anonymous mmap
+file), `i915_mm.c` and `i915_mm.h` (`remap_io_mapping`, `remap_io_sg`), and
+`gem/i915_gem_userptr.c` (with `CONFIG_MMU_NOTIFIER`). Changes outside the
+files:
+
+- `include/ciuki_i915_overlay.h`: `CONFIG_MMU_NOTIFIER`; `vm_mmap`,
+  `find_vma`, `mmap_write_lock_killable` for `i915_gem_mmap_ioctl`'s legacy CPU
+  mmap, which no object of the port reaches (no shmem file: the ioctl answers
+  -ENXIO at 86-92 first; `vm_mmap` would fail -ENODEV); `PROT_READ/WRITE`,
+  `MAP_SHARED`; `sg_alloc_table_from_pages_segment` (glue.c: lib/scatterlist.c
+  565-581 over 442-535, unchained tables). `include/linux/mmu_context.h`,
+  `include/linux/mempolicy.h`: one-line headers onto the overlay.
+- `glue.c`: `ciuki_i915_pfn_lookup` also finds a USERPTR object's pinned user
+  pages (the layer's `ldrm_user_pfn_to_page`).
+- `excluded.c`: the stand-ins of `i915_gem_mman.c` (`*_release_mmap_*`,
+  `i915_gem_mmap_gtt_version`) and `i915_gem_init_userptr` removed (the units
+  are compiled); `intel_runtime_pm_init_early` and
+  `intel_runtime_pm_driver_release` as upstream's for a device without runtime
+  PM (intel_runtime_pm.c 629-660; the GTT fault handler extends the userfault
+  wakeref, 416-418); `__i915_gem_object_release_shmem` as upstream's
+  (gem/i915_gem_shmem.c 353-381; USERPTR's put_pages calls it).
+- `probe.c`: `intel_runtime_pm_init_early` where `i915_driver_early_probe`
+  calls it (i915_driver.c 359); at teardown, after the GGTT's release,
+  `enable_rpm_wakeref_asserts` and `intel_runtime_pm_driver_release`
+  (i915_driver.c 1023-1025, 1140).
+- Shared layer (`src/kernel/drivers/video/linuxdrm`, listed for fx-gpuplat):
+  refcounted anonymous files (`anon_inode_getfile`, `get_file`,
+  `get_file_rcu`, `fput` releasing at the last reference, `vma_set_file` with
+  Linux's reference swap; `struct file.kind_ciuki` appended), the vma's
+  reference of its file (mmap_region 2732, remove_vma) and the address space
+  of the file the driver's mmap set (`linuxdrm_map`), page-table entries of a
+  client mapping (`pte_t`, `pfn_pte`, `pte_mkspecial`, `set_pte_at`,
+  `apply_to_page_range` feeding the mapping collector), user memory
+  (`struct mm_struct` per process, interval notifiers, `pin_user_pages_fast`/
+  `unpin_user_pages` over the optional platform hooks `user_pin`/`user_unpin`/
+  `user_plain`, `linuxdrm_user_invalidate`, a one-vma `VMA_ITERATOR`,
+  `task_struct.flags`, `trylock_page`/`unlock_page`); contract 19.
 
 When a later round must change an upstream file, the hunk is listed here with
 its reason, as a patch file under `src/kernel/drivers/video/intel2d/i915/patches/`.

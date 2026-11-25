@@ -2,8 +2,12 @@
 
 testerlogs_review_test.c: the reproductions of the round-1 design review.
 testerlogs_review3_test.c: the reproductions of the round-2 design review
-(build/codex/review-testerlogs-2.md, round 3); the tag table and the kernel
-task names of scrub.c are checked against the sources.
+(build/codex/review-testerlogs-2.md, round 3). testerlogs_review4_test.c:
+those of the round-3 review (build/codex/review-testerlogs-3.md, round 4);
+its --filter mode filters the generated fuzz of every schema key. The
+schema (apps/hwreport/log_schema.inc) must be current with the sources
+(scripts/gen_log_schema.py --check), so a new tag, key or message text
+fails here; the kernel task names of scrub.c are checked against them.
 testerlogs_test.c: the ZIP writer read back by the XF-6 reader, the privacy
 filter fixtures, the boot selection and every failure path; the archive it
 writes is opened here again with Python's zipfile (CRC of every member) and
@@ -12,21 +16,26 @@ running system's adapter (log service, older-kernel fallback, EPERM, names,
 Safe Mode, atomic save, medium change, full disk, cancel)."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("gen_log_schema", ROOT / "scripts/gen_log_schema.py")
+GEN = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(GEN)
 SAN = ["-fsanitize=" + os.environ.get("CIUKI_TESTERLOGS_SANITIZERS", "address,undefined"), "-fno-sanitize-recover=undefined"]
 CORE = [ROOT / "apps/hwreport/bundle.c", ROOT / "apps/hwreport/scrub.c", ROOT / "apps/hwreport/archive.c",
         *sorted((ROOT / "sdk/libzip").glob("*.c"))]
 SECRETS = [b"Mario", b"mario", b"Giulia", b"STUDIO", b"ROSSI", b"192.168.1.37", b"93.184.216.34", b"00:0c:29:ab:cd:ef",
-           b"pool.ntp.org", b"example", b"lettera", b"MARIO_USB", b"FotoVacanze", b"mare.jpg", b"Giochi", b"segreto"]
+           b"rossi-casa", b"example", b"lettera", b"MARIO_USB", b"FotoVacanze", b"mare.jpg", b"Giochi", b"segreto"]
 
 
 def build(temp, source, output, extra=()):
@@ -44,8 +53,9 @@ class TesterLogs(unittest.TestCase):
             binary = Path(temp) / "bundle"
             build(temp, ROOT / "tests/host/testerlogs_test.c", binary)
             archive = Path(temp) / "CIUKILOG.ZIP"
-            result = subprocess.run([str(binary), str(archive)], check=True, capture_output=True, text=True,
+            result = subprocess.run([str(binary), str(archive)], capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for line in ("PASS zip writer", "PASS privacy filter", "PASS bundle"):
                 self.assertIn(line, result.stdout)
             with zipfile.ZipFile(archive) as z:
@@ -93,36 +103,209 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("\n0 of ", result.stdout)
             self.assertNotIn("FAIL", result.stdout)
 
-    # Bracketed literals of the sources that are not record tags: key hints
-    # and check boxes of UI text ("[b]", "[x]"), array or format fragments
-    # ("[i]", "[name]", "[file0]"), a listbox entry ("[directory]"), web
-    # page console output a NetSurf port prints ("[error]") and this test's
-    # own comments.
-    NOT_TAGS = {"b", "d", "i", "k", "x", "id", "obj", "name", "file0", "i-7", "at-n", "tag", "directory", "error",
-                "console", "blackbox"}
+    def test_review4_reproductions(self):
+        """Round 4: build/codex/review-testerlogs-3.md P1-1..P1-7 and P2-9, and
+        the lead's items (own file names, Uninstall command lines)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-review4-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("\n0 of ", result.stdout)
+            self.assertNotIn("FAIL", result.stdout)
 
-    def test_component_tags_cover_the_sources(self):
-        """Round 3 (P1-1): every "[tag]" format string of src/kernel, apps and sdk
-        is in scrub.c's one component table (or listed above as not a tag), and
-        every kernel task name literal is in its kernel_tasks table."""
+    def test_round5_names_without_provenance(self):
+        """Owner decision: diagnostic names survive, personal data does not."""
+        cases = [
+            ("Executable: portable_game.exe", ("portable_game.exe",), ()),
+            ("Program: Portable Game.exe (PID 7, thread 7)", ("Portable Game.exe", "PID 7"), ()),
+            ("Module: private_plugin.dll + 00001234", ("private_plugin.dll + 00001234",), ()),
+            ("[win32] exe=Portable & Friends.exe", ("Portable & Friends.exe",), ()),
+            ("[win32] exe=game_192.168.7.77.exe", (), ("192.168.7.77",)),
+            ("[win32] exe=portable_game.exe dll=private_plugin.dll symbol=PrivateEntry@12", ("exe=portable_game.exe", "dll=private_plugin.dll", "symbol=PrivateEntry@12"), ()),
+            ("[win32] symbol=@FastCall@16", ("symbol=@FastCall@16",), ()),
+            ("[win32] symbol=PrivateExport", ("symbol=PrivateExport",), ()),
+            ("[win32] symbol=?bob@private", (), ("bob", "private")),
+            ("[win32] symbol=?Render@Game@@QAEXXZ", ("symbol=?Render@Game@@QAEXXZ",), ()),
+            ("[win32] exe=C:\\Users\\alice\\Documents\\portable_game.exe", ("<path>", "portable_game.exe"), ("alice", "Users", "Documents")),
+            ("[win32] exe=../../Documents/portable_game.exe", ("<path>", "portable_game.exe"), ("Documents", "..")),
+            ("[win32] dll=\\\\private-pc\\family\\private_plugin.dll", ("<path>", "private_plugin.dll"), ("private-pc", "family")),
+            ("[launch] name=Portable Game error=-5 path=/Users/alice/Documents/portable_game.exe operation=spawn", ("name=Portable Game", "error=-5"), ("alice", "Documents")),
+            ("[files] path=C:\\Users\\alice\\Desktop\\Portable Game.lnk", ("<path>", "Portable Game.lnk"), ("alice", "Desktop")),
+            ("[launch] name=alice Diary error=-5", (), ("alice",)),
+            ("[win32] exe=alice_diary.exe symbol=AliceSecretExport", (), ("alice", "Alice")),
+            ("[win32] dll=private.example.org symbol=alice@private.example.net", (), ("private", "example", "alice")),
+            ("[win32] exe=192.168.7.77 dll=00:11:22:33:44:55 symbol=2001:db8::192.0.2.1", (), ("192.168.7.77", "00:11:22:33:44:55", "2001:db8", "192.0.2.1")),
+            ("[win32] dll=\\\\private-pc\\family", (), ("private-pc", "family")),
+            ("[win32] exe=//private-pc/family", (), ("private-pc", "family")),
+            ("[files] path=\\\\private-pc\\family.lnk", (), ("private-pc", "family")),
+            ("[win32] exe=C:\\Users\\unknown_account", (), ("unknown_account",)),
+            ("[win32] symbol=bob@private", (), ("bob", "private")),
+            ("[win32] symbol=?Render@Game@@QAEXXZ dll=bad@example.com", ("?Render@Game@@QAEXXZ",), ("bad", "example")),
+            ("[cpu] task=usb-00:11:22:33:44:55", (), ("00:11:22:33:44:55",)),
+            ("[win32] title=Portable Game text=secret clipboard=secret", (), ("Portable Game", "secret")),
+            ("[console] portable_game.exe says secret", (), ("portable_game.exe", "secret")),
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-round5-", dir=parent) as temp:
+            binary = Path(temp) / "filter"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(c[0] for c in cases)+"\n",
+                                    capture_output=True, text=True, check=True, env={**os.environ, "TMPDIR": temp})
+        outputs = result.stdout.splitlines()
+        self.assertEqual(len(outputs), len(cases))
+        for (line, kept, removed), out in zip(cases, outputs):
+            with self.subTest(line=line):
+                for value in kept:
+                    self.assertIn(value, out)
+                for value in removed:
+                    self.assertNotIn(value, out)
+
+    def test_schema_current(self):
+        """Round 4: the generated schema matches the sources (a new tag, key
+        or message text, or a changed declaration, makes this fail)."""
+        result = subprocess.run(["nice", "-n", "19", sys.executable, "-B", str(ROOT / "scripts/gen_log_schema.py"), "--check"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_schema_classes_match(self):
+        """The value classes of scrub.c (enum ls_class) are the generator's, in order."""
         scrub = (ROOT / "apps/hwreport/scrub.c").read_text()
-        table = re.search(r"component_tags\[\]=\{(.*?)\{0,0\}\};", scrub, re.S).group(1)
-        tags = set(re.findall(r'\{"([a-z0-9-]+)",', table))
-        numbered = set(re.findall(r'\{"([a-z0-9-]+)",[^}]*NUMBERED', table))
+        body = re.search(r"enum ls_class \{(.*?)\};", scrub, re.S).group(1)
+        names = [n.strip() for n in body.replace("\n", " ").split(",") if n.strip()]
+        self.assertEqual(names[-1], f"LS_ENUM={GEN.ENUM_BASE}")
+        self.assertEqual([n.lower().removeprefix("ls_") for n in names[:-1]], list(GEN.CLASSES))
+
+    def test_kernel_tasks_cover_the_sources(self):
+        """Every kernel task name literal is in scrub.c's kernel_tasks table
+        (a task= value names the kernel's own task, not a user's program)."""
+        scrub = (ROOT / "apps/hwreport/scrub.c").read_text()
         tasks = set(re.findall(r'"([a-z0-9_.-]+)"', re.search(r"kernel_tasks\[\]=\{(.*?)0\};", scrub, re.S).group(1)))
-        found, dynamic, literal_tasks = set(), set(), set()
+        literal_tasks = set()
         for tree in ("src/kernel", "apps", "sdk"):
             for path in (ROOT / tree).rglob("*"):
                 if path.suffix not in (".c", ".h", ".inc") or not path.is_file():
                     continue
                 text = path.read_text(errors="replace")
-                found.update(re.findall(r'"\[([a-z0-9][a-z0-9_-]*)\]', text))
-                dynamic.update(re.findall(r'"\[([a-z0-9_-]*)%[0-9]*[ud]\]', text))
                 literal_tasks.update(re.findall(r'(?:task_create_kernel|task_create_user|sys_thread_new)\(\s*"([^"]+)"', text))
-        missing = sorted(t for t in found - self.NOT_TAGS if t not in tags and t.rstrip("0123456789") not in numbered)
-        self.assertEqual(missing, [], "record tags missing from scrub.c component_tags")
-        self.assertEqual(sorted(dynamic - numbered - {""}), [], "numbered tags missing")   # "[%u]" is an index, not a tag
         self.assertEqual(sorted(literal_tasks - tasks), [], "kernel task names missing from scrub.c kernel_tasks")
+
+    # The fuzz: values of the wrong class for every key of every schema; none
+    # of their personal parts may survive. A hardware string is the one class
+    # that keeps a plain name (round 2 finding 5: a known name never replaces
+    # a vendor or product field), so the bare-word values are exempt there.
+    FUZZ = [("alice", ("alice",), True), ("zqxsecretzq", ("zqxsecret",), True), ('"alice says hi"', ("alice", "says"), True),
+            ("alice@example.com", ("alice", "example"), False), ("192.168.7.77", ("192.168.7.77",), False),
+            ("00:11:22:33:44:55", ("00:11:22:33:44:55",), False), ("C:\\Users\\alice\\Documents\\diary.doc", ("alice", "diary"), False),
+            ("http://alice.example.org/x", ("alice", "example"), False), ("10.1.2.3:8080", ("10.1.2.3",), False),
+            ("/CiukiOS/Users/alice/Desktop/x.exe", ("alice",), False), ("\\\\alice-pc\\share\\x", ("alice",), False)]
+
+    def test_schema_fuzz(self):
+        """Round 4: a generated fuzz of each schema: for every tag and key, a
+        record with a value of the wrong class (an account name, a word no
+        source writes, an e-mail, IPv4, MAC, user paths, a URL, UNC); also as
+        prose and as an unknown key. Values of the wrong class never survive."""
+        schema, _ = GEN.build()
+        lines, checks = [], []
+        for tag, entry in sorted(schema.tags.items()):
+            if tag == "console":
+                continue   # [console] text that is no kernel record is program output (checked below)
+            prefix = "" if tag == "" else (tag + " " if tag in GEN.PREFIX_TAGS else f"[{tag}] ")
+            for key, patterns in sorted(entry["keys"].items()):
+                if "#" in key or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
+                    continue
+                classes = {part[1] for p in patterns for part in p if part[0] == "S"}
+                hardware = "hardware" in classes
+                for value, secrets, plain in self.FUZZ:
+                    if plain and hardware:
+                        continue
+                    lines.append(f"{prefix}{key}={value}")
+                    # Round 5: an unknown word is a valid diagnostic name,
+                    # not evidence of personal data or of missing provenance.
+                    checks.append(() if value == "zqxsecretzq" and classes & {"module", "symbol"} else secrets)
+            for value, secrets, _ in self.FUZZ:
+                lines.append(f"{prefix}{value} done")
+                checks.append(secrets)
+                lines.append(f"{prefix}zqxkey={value}")
+                checks.append(secrets + ("zqxkey",))
+        for value, secrets, _ in self.FUZZ:
+            for wrapper in ("[console] ", "[user 7] ", "[blackbox] [console] "):
+                lines.append(f"{wrapper}{value} sunflower")
+                checks.append(secrets + ("sunflower",))
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-fuzz-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        outputs = result.stdout.split("\n")
+        self.assertGreaterEqual(len(outputs), len(lines))
+        leaks = [f"{line!r} -> {out!r}" for line, out, secrets in zip(lines, outputs, checks)
+                 if any(secret in out for secret in secrets)]
+        self.assertGreater(len(lines), 20000)
+        self.assertEqual(leaks[:20], [], f"{len(leaks)} of {len(lines)} fuzz lines kept a value of the wrong class")
+
+    def test_manifest_schema_filter(self):
+        """Every JSON field uses its declared class; unknown keys and free
+        text are replaced, while hardware identity survives the filter."""
+        def record(context, key, value):
+            obj = {key: value}
+            if context in ("devices", "failures"):
+                obj = {"id": 3, **({"bus": "pci"} if context == "devices" else {}), **obj}
+            elif context == "drivers":
+                obj = {"name": "ddraw.dll", **obj}
+            elif context:
+                for part in reversed(context.split(".")):
+                    obj = {part: obj}
+            else:
+                obj = {"schema": "ciukios-hwmanifest/1", **obj}
+            text = json.dumps(obj, separators=(",", ":"))
+            return text if not context or context in ("devices", "drivers", "failures") else text[1:-1]
+
+        lines, checks = [], []
+        for context, keys in GEN.MANIFEST_SCHEMA.items():
+            for key, cls in keys.items():
+                for value, secrets, plain in self.FUZZ:
+                    # str() emits printable strings with quotes/backslashes
+                    # replaced by '?'; use exactly the formatter's grammar.
+                    value = value.replace('"', '?').replace(chr(92), '?')
+                    if cls == "hardware" and (plain or '?' in value):
+                        continue
+                    lines.append(record(context, key, value))
+                    checks.append(() if value == "zqxsecretzq" and cls in ("module", "symbol") else secrets)
+            lines.append(record(context, "zqxkey", "sunflower"))
+            checks.append(("zqxkey", "sunflower"))
+        keep = [
+            ('"smbios":{"vendor":"IBM","product":"ThinkPad T23"}', ('"vendor":"IBM"', 'ThinkPad T23')),
+            ('{"id":3,"bus":"pci","location":"00:01.0","vendor":"5333","device":"8c2e","subsystem_vendor":"1014","subsystem_device":"01fc","revision":"05","name":"IBM","binding":"ready"}',
+             ('"vendor":"5333"', '"device":"8c2e"', '"subsystem_vendor":"1014"', '"subsystem_device":"01fc"', '"revision":"05"', '"name":"IBM"', '"binding":"<text>"')),
+            ('{"id":4,"bus":"usb","vendor":"0x12","device":"abcd1","revision":"(nil)"}', ('"vendor":"<value>"', '"device":"<value>"', '"revision":"<value>"')),
+            ('{"id":4,"bus":"usb","vendor":"046d","device":"c52b"}', ('"bus":"usb"', '"vendor":"046d"', '"device":"c52b"')),
+            ('"display":{"mode":[1024,768,32],"monitor":{"hz":[50,75],"native":[1024,768]}}', ('[1024,768,32]', '[50,75]')),
+            ('{"id":3,"kind":"device","state":"quarantined","reason":"ready"}', ('"reason":"<text>"',)),
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-json-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines + [line for line, _ in keep]) + "\n",
+                                    capture_output=True, text=True, check=True, env={**os.environ, "TMPDIR": temp})
+        outputs = result.stdout.splitlines()
+        self.assertEqual(len(outputs), len(lines) + len(keep))
+        for line, output, secrets in zip(lines, outputs, checks):
+            for secret in secrets:
+                self.assertNotIn(secret, output, f"{line!r} -> {output!r}")
+        for (_, expected), output in zip(keep, outputs[len(lines):]):
+            for value in expected:
+                self.assertIn(value, output)
+        for output in outputs:
+            # Top-level member fragments become complete JSON objects here.
+            json.loads("{" + output + "}" if output.startswith('"') else output)
 
     def test_collect_adapter(self):
         parent = ROOT / "build/host"
@@ -135,11 +318,13 @@ class TesterLogs(unittest.TestCase):
                   str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
-            result = subprocess.run([str(binary), str(root)], check=True, capture_output=True, text=True,
+            result = subprocess.run([str(binary), str(root)], capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)
+            self.assertIn("PASS collect adapter round 4", result.stdout)
             archive = root / "mnt/f/CIUKILOG.ZIP"
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())

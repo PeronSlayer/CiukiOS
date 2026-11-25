@@ -93,6 +93,15 @@ struct i915_port_io {
      * (0xc0) reset request and release (intel_reset.c i915_do_reset). */
     void (*ifp_write)(void *ctx, uint32_t offset, uint32_t value);
     int (*pci_write)(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes);
+    /* Round 8 (appended; both or neither): a kernel CPU view of bytes
+     * [offset, offset + bytes) of the aperture inside the window,
+     * write-combined (the GTT reads of i915_port_present_gtt: through the
+     * GTT and the object's fence register, as the CPU reads a client's GTT
+     * mapping), valid until aperture_unmap with the same bytes; NULL when
+     * refused (outside the window, or no mapping). NULL hooks: the present
+     * answers -EOPNOTSUPP. */
+    const void *(*aperture_map)(void *ctx, uint32_t offset, uint32_t bytes);
+    void (*aperture_unmap)(void *ctx, const void *view, uint32_t bytes);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -139,9 +148,10 @@ struct i915_port_stats {
     /* round 6 (appended): gen3 sequential indirect primitives admitted
      * (Mesa 7.11.2's classic i915 context, verifier.c check_vertices3) */
     uint32_t indirect_prims;
-    /* round 7 (appended): GTT_COPY requests served (i915_port_gtt_copy) and
-     * the bytes of tiled objects they moved through the fence emulation */
-    uint32_t gtt_copies, gtt_tiled_bytes;
+    /* round 8 (appended): presents read through the GTT
+     * (i915_port_present_gtt), and those that held a fence register (a
+     * tiled colour buffer) */
+    uint32_t gtt_presents, fenced_presents;
 };
 struct i915_port;
 
@@ -161,22 +171,19 @@ struct linuxdrm_device *i915_port_device(const struct i915_port *);
  * caller then needs no Linux UAPI header. 0 or -errno. */
 int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
                     const struct linuxdrm_user *);
-/* Round 7 (contract 18.3): CIUKI_DRM_IOCTL_GTT_COPY of the platform's
- * gtt_copy hook: `bytes` of the file's object `handle` at byte `offset` of
- * its fenced GTT view, read into (write false) or written from (write true)
- * the caller's memory at `data` through `user`. The view is what a CPU
- * access through Linux's fenced GTT mapping (gem/i915_gem_mman.c vm_fault_gtt
- * with the object's fence register) sees: an untiled object's
- * bytes as they are; an X-tiled object's linear rows, each byte at its
- * place in the tiles (gen2 128 x 16, gen3 512 x 8 bytes) with the
- * machine's bit-6 swizzle, bit 17 taken from each page's physical address
- * (ggtt bit_6_swizzle_x, intel_ggtt_fencing.c detect_bit_6_swizzle).
- * Waits and cache maintenance as i915_gem_shmem_pread/pwrite. 0, -ENOENT,
- * -EINVAL (range, read-only object), -EOPNOTSUPP (Y tiling, or a swizzle
- * Linux could not detect: GEM_QUIRK_PIN_SWIZZLED_PAGES), -EFAULT, or the
- * wait's error. */
-int i915_port_gtt_copy(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t data,
-                       bool write, const struct linuxdrm_user *);
+/* Round 8 (contract 19.4): the X server's half of DRI2SwapBuffers for the
+ * platform's present hook. `rows` rows of `row` bytes of the file's object
+ * `handle`, the first at byte `offset`, `pitch` bytes apart, as a CPU read
+ * through the object's GTT mapping sees them (the object pinned mappable
+ * with its fence register, gem/i915_gem_mman.c vm_fault_gtt's sequence,
+ * after the object's rendering and the GTT domain: an X-tiled colour
+ * buffer reads as its linear rows on every machine, the fence doing the
+ * detiling and the bit-6 swizzle), read through io.aperture_map and
+ * written through `user` at `to`, `to_pitch` bytes apart. 0, -ENOENT,
+ * -EINVAL (range), -EOPNOTSUPP (no aperture hooks), -ENOMEM (no view),
+ * -EFAULT, or the wait's/pin's error. */
+int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t row,
+                          uint32_t rows, uint64_t to, uint32_t to_pitch, const struct linuxdrm_user *);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

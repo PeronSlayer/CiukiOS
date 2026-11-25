@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production personality mechanisms on the native process RAM fixture.
  * Only hardware/scheduling/VFS endpoints are mocked.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -1995,6 +1996,20 @@ static void exe_identity(struct proc_thread *t, char hex[65], struct ciuki_w32_c
     CHECK(!w32_compat_call(t, a));
     CHECK(!ua_read(t->process->memory, hex, t->teb + 1024, 65) && !hex[64]);
 }
+/* fx-peimage round 2: W32_COMPAT action 3 into a fresh page of t's process. */
+static void exe_attributes(struct proc_thread *t, struct ciuki_w32_compat_attributes *out)
+{
+    struct ciuki_w32_vm buffer = request(0, PAGE_SIZE, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory, &buffer));
+    struct ciuki_w32_compat_args a = { .action = W32_COMPAT_ATTRIBUTES, .settings = buffer.address, .bytes = sizeof(*out) };
+    struct task *current = g_current;
+    g_current = t->task; /* copy_to_user writes the current process */
+    CHECK(!w32_compat_call(t, &a));
+    g_current = current;
+    CHECK(!ua_read(t->process->memory, out, buffer.address, sizeof(*out)));
+    CHECK(a.timestamp == out->link_date && a.image_size == out->image_size && a.file_size == out->file_size);
+    CHECK(!w32_vm_free(t->process->memory, &(struct ciuki_w32_vm){ .address = buffer.address, .flags = W32_MEM_RELEASE }));
+}
 static void test_exe_cache(void)
 {
     memset(model_key_files, 0, sizeof(model_key_files));
@@ -2060,6 +2075,13 @@ static void test_exe_cache(void)
     CHECK(sha256_bytes_hashed == hashed && !strcmp(hex, expected));
     CHECK(cached_id.timestamp == snapshot_id.timestamp && cached_id.image_size == snapshot_id.image_size &&
           cached_id.file_size == snapshot_id.file_size && cached_id.image_size == 0x3000);
+    {   /* fx-peimage round 2: action 3 over the snapshot (file layout) and the cached entry (image layout). */
+        static struct ciuki_w32_compat_attributes x, y;
+        exe_attributes(ta, &x);
+        exe_attributes(tb, &y);
+        CHECK(!memcmp(&x, &y, sizeof(x)) && x.link_date == snapshot_id.timestamp && x.image_size == 0x3000 &&
+              x.file_size == sizeof(pe_data) && !x.flags && !x.version_bytes && sha256_bytes_hashed == hashed);
+    }
     /* ntdll's HEADERS of the image path binds the retained entry, once. */
     struct ciuki_w32_loader_args h;
     CHECK(!cache_headers(tb, "/fixture.exe", &h) && h.bytes == 512 && h.source == sizeof(pe_data));
@@ -2432,6 +2454,10 @@ static void test_win32_handover(void)
 #endif
 int main(int argc, char **argv)
 {
+    struct image_entry *bootmap_backing=image_cache;
+    image_cache=NULL;
+    CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
+    image_cache=bootmap_backing;
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {

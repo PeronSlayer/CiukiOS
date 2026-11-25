@@ -34,6 +34,7 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/intel2d/i915_platform.h"
+#include "i915_aperture_host.h"   /* round 8: the client's GTT maps (the kernel's map hooks) */
 #include <ciuki/fbdev.h>
 #include "tests/host/drm_transport_model.h"
 #include "mesa_window_refusal.h"
@@ -141,6 +142,7 @@ static void deallocate(void *ctx, void *p) { (void)ctx; free(p); }
 static unsigned presents_seen;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
+    ap_sync();                    /* round 8: the client's stores through its GTT maps reach the aperture first */
     int window_refused = window_model_open(a);
     if (window_refused) return window_refused;
     int lease = a->token == model.token && a->generation == model.generation;
@@ -312,6 +314,11 @@ int main(void)
            (unsigned long long)drm_model.data_read, (unsigned long long)drm_model.data_written,
            sizeof(void *) == 4 ? "32-bit" : "64-bit");
     assert(sizeof(void *) == 4 && drm_model.refs && drm_model.ioctl_refs && drm_model.replies && !drm_model.controls);
+    /* Round 8: Mesa's GTT maps of tiled objects (libdrm's map_gtt: the
+     * module's mmap offsets through the adapter's MAP), every one ended. */
+    printf("i915 GTT maps: %u made, %u ended, %u pages loaded through the aperture (%u CPU spans through a fence)\n",
+           aps.maps, aps.unmaps, aps.aperture_pages, M.cpu_fenced_spans);
+    assert(aps.maps && aps.maps == aps.unmaps && !aps.live && !aps.failure);
     assert(DeleteDC(model.dc));
     test_reset();
     backend->detach(model.service, model.service->device);

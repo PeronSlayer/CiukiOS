@@ -36,6 +36,7 @@ struct w32_process {
     struct px_node *drive_cwd[26];
     uint32_t handles, private_bytes, apc_dispatcher;
     uint32_t endpoint[2], service, diagnostic_count, priority_class;
+    uint32_t error_mode; /* fx-peimage round 2: SetErrorMode (W32_S_ERROR_MODE) */
     uint32_t peak_handles, peak_threads, exit_reason;
     struct w32_diagnostic_state *diagnostics;
     bool closing, gui, input_idle;
@@ -206,6 +207,23 @@ int w32_image_cache_source_headers(struct process *p, uint32_t *address, uint32_
 int w32_image_cache_source_open(struct process *p, const char *native, struct ciuki_file *out);
 int w32_image_cache_source_identity(struct process *p, char hex[65], uint32_t *timestamp, uint32_t *image_size,
                                     uint32_t *file_size);
+/* fx-peimage round 2: W32_COMPAT action 3. The Windows compatibility
+ * attributes of a PE (headers and version resource only) read through
+ * `read` over an image (offsets are RVAs) or a file snapshot; -EIO on a read
+ * error, -ENOEXEC for no PE32. The retained entry's, not consumed. */
+int w32_compat_attributes(int (*read)(void *, uint32_t, void *, uint32_t), void *cookie, uint32_t bytes, bool image,
+                          uint32_t file_size, struct ciuki_w32_compat_attributes *out);
+int w32_image_cache_source_attributes(struct process *p, struct ciuki_w32_compat_attributes *out);
+/* fx-peimage round 2 (diagnostics.c): the "insert the disk" prompt for t's
+ * process (w32_diagnostics.h W32_REPORT_HARD_ERROR); waits for the desktop's
+ * answer: W32_HARD_ERROR_RETRY or W32_HARD_ERROR_CANCEL (also without a
+ * desktop or under SEM_FAILCRITICALERRORS). */
+uint32_t w32_hard_error(struct proc_thread *t, uint32_t status, unsigned drive, uint32_t serial, bool serial_known,
+                        const char *label);
+/* fx-peimage round 2 (sections.c): a page of the paged image view at va could
+ * not be read because its medium is gone: prompt for the disk until it is
+ * back (0: read the page again) or the user cancels (-ENXIO). */
+int w32_paged_media_prompt(struct proc_thread *t, uint32_t va);
 /* fx-dllcache2: W32_LOADER's open for a spawn (CreateProcess, the DOS agent):
  * w32_loader_open through the image cache (loader.c). */
 int w32_loader_exec_open(struct process *p, const char *name, struct ciuki_file *out);

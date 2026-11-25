@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* fx-ota netlog core: queue, settings, RFC 5424 format, framing, panic path.
  * Build: clang -DNETLOG_HOST ... tests/host/netlog_test.c src/kernel/core/netlog.c
  * `--emit` prints sample datagrams for tests/host/test_netlog_recv.py.

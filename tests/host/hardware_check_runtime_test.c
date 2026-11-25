@@ -104,7 +104,8 @@ bool input_read(struct input_event *out)
 int audio_master_set(struct ciuki_mixer_master *m) { audio.master=*m; return 0; }
 static unsigned ec_refresh_requests;
 void thinkpad_ec_refresh_request(void) { ec_refresh_requests++; }
-struct storage *storage_get(void) { return &disk; }
+static bool storage_missing;
+struct storage *storage_get(void) { return storage_missing ? NULL : &disk; }
 const struct fb_device *fbdev_get(void) { return &fb; }
 unsigned pci_count(void) { return 1; }
 const struct pci_func *pci_get(unsigned i) { return i ? 0 : &gpu; }
@@ -209,6 +210,10 @@ int main(void)
     fixture(); ec_refresh_requests=0; input_window(false,15000,&out);
     assert(out.status==HW_PASS && g_ticks==5000 && !ec_refresh_requests);
     puts("PASS f1-100 H keyboard/EC keys: one EC refresh request per second during the 5 s window, none without the EC");
+    fixture(); storage_missing=true;
+    accelerator_check(15000,&out);
+    assert(out.status==HW_FAIL && strstr(out.detail,"error=-12") && !sweep_calls);
+    storage_missing=false;
     for (int s=0;s<=6;s++) {
         fixture(); scenario=s; retained=s==1;
         accelerator_check(15000,&out);

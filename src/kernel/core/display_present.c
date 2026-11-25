@@ -1,3 +1,5 @@
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* F5-08: revocable present capability; no framebuffer mapping or BIOS authority.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
@@ -215,8 +217,15 @@ static void method_log(const struct method_record *m)
  * with no lock held (R1 of win98-class-resource-management.md).
  * The buffers belong to the frame_running owner: frame() and the
  * render3d CPU copy exclude each other through that flag. */
-static uint8_t band_source[FBDEV_NATIVE_BAND_BYTES] __attribute__((aligned(64)));
-static uint8_t band_native[FBDEV_NATIVE_BAND_BYTES] __attribute__((aligned(64)));
+static uint8_t *band_source, *band_native;
+int display_bands_reserve(void)
+{
+    if (band_source) return 0;
+    uint8_t *storage=kpages_alloc(2u*FBDEV_NATIVE_BAND_BYTES);
+    if (!storage) return -ENOMEM;
+    band_source=storage;band_native=storage+FBDEV_NATIVE_BAND_BYTES;
+    return 0;
+}
 static struct cvp_surface_lut band_lut;
 /* The next copy frame covers the whole surface and its borders whatever its
  * damage: set by a grant and by PALETTE/GAMMA, cleared by a complete frame. */
@@ -283,6 +292,7 @@ static const uint8_t *pinned_run(const struct band_plan *b, uint32_t va, uint32_
 /* Native rows [y, y+rows) x [x0, x1) into band_native; may yield in ua_read. */
 static int band_fill(struct band_plan *b, unsigned y, unsigned rows)
 {
+    if (!band_native) return -ENOMEM;
     unsigned fb=b->fmt.bytes, span=(b->x1-b->x0)*fb;
     unsigned l=b->x0>b->ox ? b->x0 : b->ox, r=b->x1<b->ox+b->w ? b->x1 : b->ox+b->w;
     unsigned ya=y>b->oy ? y : b->oy, yb=y+rows<b->oy+b->h ? y+rows : b->oy+b->h;
@@ -1202,7 +1212,7 @@ static const void *direct_span(void *ctx, unsigned row, uint32_t at, uint32_t *b
 }
 static bool frame_pinned(const struct band_plan *b)
 {
-    return ua_pinned_view && b->n>=1 && b->n<=3 && b->s.width*cvp_surface_bytes(b->s.format)<=sizeof band_source;
+    return ua_pinned_view && b->n>=1 && b->n<=3 && b->s.width*cvp_surface_bytes(b->s.format)<=FBDEV_NATIVE_BAND_BYTES;
 }
 static bool frame_direct(const struct band_plan *b)
 {

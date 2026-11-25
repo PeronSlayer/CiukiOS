@@ -15,8 +15,8 @@
  *
  *   request  the unchanged Linux ioctl number (_IOC_SIZE(request) is the
  *            size of *arg), or one of the module's private type-'C'
- *            requests of sdk/gallium/cg_drm.h (CG_DRM_IOCTL_PRESENT is the
- *            only one this family sends to the kernel);
+ *            requests of sdk/gallium/cg_drm.h (CG_DRM_IOCTL_PRESENT and,
+ *            round 8, CG_DRM_IOCTL_MAP/UNMAP: libdrm.c cg_drm_mmap);
  *   arg      the caller's argument record, as drm_ioctl receives it after
  *            its copy_from_user; user pointers inside it (data_ptr,
  *            buffers_ptr, relocs_ptr, gp.value, the drm_version strings)
@@ -25,8 +25,9 @@
  *   returns  0 or -errno, the value Linux's ioctl handler returns.
  *
  * The recorder itself reads objects only through that function (GEM_PREAD
- * of the batch object before it forwards an EXECBUFFER2, of the colour
- * object after a present), so it works with any kernel behind the seam.
+ * of the batch object before it forwards an EXECBUFFER2; round 8: a GTT map
+ * of the colour object after a present), so it works with any kernel
+ * behind the seam.
  *
  * Two kernels can stand behind it:
  *   - the recording stub of tests/host/gallium_i915_stub.c (this round): a
@@ -53,10 +54,12 @@
  *   GEM_BUSY, GEM_MADVISE, GEM_EXECBUFFER2_WR (libdrm 2.4.110
  *   intel_bufmgr_gem.c:2369 always sends the _WR form), GEM_THROTTLE, and
  *   CG_DRM_IOCTL_PRESENT (or -ENOTTY: the client then reads the frame back
- *   and copies it into the display plane itself).
+ *   and copies it into the display plane itself); round 7: GEM_SET_TILING
+ *   (X) and GEM_GET_TILING; round 8: GEM_MMAP_GTT, CG_DRM_IOCTL_MAP of its
+ *   offset (the address of a mapping of the object as the CPU sees it
+ *   through the GTT) and CG_DRM_IOCTL_UNMAP.
  * What never arrives (the recorder fails the test if it does): GEM_MMAP,
- * GEM_MMAP_GTT, GEM_MMAP_OFFSET, CG_DRM_IOCTL_MAP/UNMAP, a GEM_SET_TILING
- * other than I915_TILING_NONE, GEM_FLINK/GEM_OPEN, PRIME, USERPTR. */
+ * GEM_MMAP_OFFSET, GEM_FLINK/GEM_OPEN, PRIME, USERPTR. */
 #ifndef GALLIUM_I915_KERNEL_H
 #define GALLIUM_I915_KERNEL_H
 #include <stdint.h>

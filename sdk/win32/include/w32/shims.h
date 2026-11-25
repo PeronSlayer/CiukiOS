@@ -5,11 +5,32 @@
 #include <ciuki/w32_diagnostics.h>
 #define W32_SHIM_TEXT_MAX 65536u
 #define W32_SHIM_LINE_MAX 1024u
+/* fx-peimage round 2: besides the file size, TimeDateStamp, SizeOfImage and
+ * (for a snapshot) the SHA-256 of the loader view, the identity carries the
+ * attributes Windows' application compatibility matching uses (apphelp
+ * SdbGetFileAttributes: PE_CHECKSUM, BIN_FILE_VERSION, BIN_PRODUCT_VERSION
+ * and the version resource strings), from W32_COMPAT action 3, read from the
+ * headers and the version resource only. sha256 is empty for a demand-paged
+ * image (its view is never read whole). Strings are ASCII (other characters
+ * '?'), trailing blanks removed, at most W32_SHIM_STRING_MAX - 1 bytes. */
+#define W32_SHIM_STRINGS 7u
+#define W32_SHIM_STRING_MAX 64u
+enum w32_shim_string { W32_SHIM_COMPANY_NAME, W32_SHIM_FILE_DESCRIPTION, W32_SHIM_FILE_VERSION,
+    W32_SHIM_INTERNAL_NAME, W32_SHIM_ORIGINAL_FILENAME, W32_SHIM_PRODUCT_NAME, W32_SHIM_PRODUCT_VERSION };
+#define W32_SHIM_ID_CHECKSUM 1u /* checksum valid */
+#define W32_SHIM_ID_VERSION 2u  /* a VS_FIXEDFILEINFO was found */
+#define W32_SHIM_ID_STRINGS 4u  /* a StringFileInfo table was found */
 struct w32_shim_identity {
     const char *exe;
     uint32_t timestamp, image_size, file_size;
     char sha256[65];
+    uint32_t attributes, checksum;
+    uint32_t file_version[2], product_version[2]; /* MS, LS */
+    char strings[W32_SHIM_STRINGS][W32_SHIM_STRING_MAX];
 };
+extern const char *const w32_shim_string_names[W32_SHIM_STRINGS];
+/* Fill id's version fields from VS_VERSIONINFO bytes (RT_VERSION data). */
+void w32_shim_version_info(const void *data, uint32_t bytes, struct w32_shim_identity *id);
 /* fx-hlplay-gl: an entry's `registry-once=` value. Process-local (never part
  * of the kernel's ciuki_w32_compat record): HKCU values the loader writes
  * once per user profile before the program's entry point, the state a

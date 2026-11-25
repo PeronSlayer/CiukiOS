@@ -112,6 +112,11 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     if(tf->vector==14 && w32_view_contains(t->process->memory,address)){
         bool entered=t->in_syscall;t->in_syscall=true;
         int error=w32_view_access(t->process->memory,address,!!(tf->err&2));
+        /* fx-peimage round 2: the paged image's disk is gone: "insert the
+         * disk" (Retry/Cancel); Retry with the disk back reads the page. */
+        while(error==-ENXIO && t->process->state==PROC_LIVE && w32_view_paged(t->process->memory,address) &&
+              !w32_paged_media_prompt(t,address))
+            error=w32_view_access(t->process->memory,address,!!(tf->err&2));
         t->in_syscall=entered;
         if(!error || t->process->state!=PROC_LIVE)return true;
         if (error != -EFAULT && w32_view_paged(t->process->memory, address))

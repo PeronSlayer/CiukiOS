@@ -214,7 +214,7 @@ void mga_do_dma_wrap_end(drm_mga_private_t *dev_priv)
 	DRM_DEBUG("done.\n");
 }
 
-#ifndef CIUKI_MGA_DRM_PORT
+#if !defined(CIUKI_MGA_DRM_PORT) || defined(CIUKI_MGA_DRM_FREELIST)
 /* ================================================================
  * Freelist management
  */
@@ -385,7 +385,9 @@ int mga_freelist_put(struct drm_device *dev, struct drm_buf *buf)
 
 	return 0;
 }
+#endif
 
+#ifndef CIUKI_MGA_DRM_PORT
 /* ================================================================
  * DMA initialization, cleanup
  */

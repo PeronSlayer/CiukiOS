@@ -1127,6 +1127,8 @@ _Static_assert(W32_STAT_TIME == 7u, "fx-scrun GetFileTime");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
 _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exitproc ExitProcess terminates the other threads");
+/* fx-peimage round 2: SetErrorMode/GetErrorMode, kept by the kernel. */
+_Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");
 _Static_assert(sizeof(((struct ciuki_security_profile *)0)->path)==64,"security profile extent");
@@ -2269,15 +2271,6 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_drm_present.height", (uint32_t)__builtin_offsetof(struct ciuki_drm_present, height), 16u},
     {"offsetof.ciuki_drm_present.cpp", (uint32_t)__builtin_offsetof(struct ciuki_drm_present, cpp), 20u},
     {"constant.CIUKI_DRM_IOCTL_PRESENT", CIUKI_DRM_IOCTL_PRESENT, 0x40184303u},
-    /* fx-i915 round 7: the private GTT_COPY request, _IOW('C', 4, 32 bytes). */
-    {"sizeof.ciuki_drm_gtt_copy", (uint32_t)sizeof(struct ciuki_drm_gtt_copy), 32u},
-    {"alignof.ciuki_drm_gtt_copy", (uint32_t)_Alignof(struct ciuki_drm_gtt_copy), 4u},
-    {"offsetof.ciuki_drm_gtt_copy.handle", (uint32_t)__builtin_offsetof(struct ciuki_drm_gtt_copy, handle), 0u},
-    {"offsetof.ciuki_drm_gtt_copy.write", (uint32_t)__builtin_offsetof(struct ciuki_drm_gtt_copy, write), 4u},
-    {"offsetof.ciuki_drm_gtt_copy.offset", (uint32_t)__builtin_offsetof(struct ciuki_drm_gtt_copy, offset), 8u},
-    {"offsetof.ciuki_drm_gtt_copy.bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_gtt_copy, bytes), 16u},
-    {"offsetof.ciuki_drm_gtt_copy.data", (uint32_t)__builtin_offsetof(struct ciuki_drm_gtt_copy, data), 24u},
-    {"constant.CIUKI_DRM_IOCTL_GTT_COPY", CIUKI_DRM_IOCTL_GTT_COPY, 0x40204304u},
     {"constant.CIUKI_DRM_WAIT_VBLANK", CIUKI_DRM_WAIT_VBLANK, 12u},
     {"sizeof.ciuki_drm_wait_vblank", (uint32_t)sizeof(struct ciuki_drm_wait_vblank), 16u},
     {"alignof.ciuki_drm_wait_vblank", (uint32_t)_Alignof(struct ciuki_drm_wait_vblank), 4u},
@@ -7587,6 +7580,26 @@ _Static_assert(W32_W16_DOS_OPEN==1u,"next W32_W16_DOS_OPEN");
 _Static_assert(W32_W16_DOS_CALL==2u,"next W32_W16_DOS_CALL");
 _Static_assert(W32_W16_DOS_CLOSE==3u,"next W32_W16_DOS_CLOSE");
 _Static_assert(W32_REPORT_WIN16_FAULT==7u,"next W32_REPORT_WIN16_FAULT");
+/* fx-peimage round 2: the "insert the disk" prompt and W32_COMPAT action 3. */
+_Static_assert(W32_REPORT_HARD_ERROR==8u,"fx-peimage W32_REPORT_HARD_ERROR (kind only)");
+_Static_assert(W32_REPORT_ANSWER==9u,"fx-peimage W32_REPORT_ANSWER");
+_Static_assert(W32_HARD_ERROR_NO_DISK==0xC0000013u,"fx-peimage STATUS_NO_MEDIA_IN_DEVICE");
+_Static_assert(W32_HARD_ERROR_WRONG_VOLUME==0xC0000012u,"fx-peimage STATUS_WRONG_VOLUME");
+_Static_assert(W32_HARD_ERROR_RETRY==1u,"fx-peimage W32_HARD_ERROR_RETRY");
+_Static_assert(W32_HARD_ERROR_CANCEL==2u,"fx-peimage W32_HARD_ERROR_CANCEL");
+_Static_assert(W32_COMPAT_ATTRIBUTES==3u,"fx-peimage W32_COMPAT_ATTRIBUTES");
+_Static_assert(W32_COMPAT_VERSION_BYTES==2048u,"fx-peimage W32_COMPAT_VERSION_BYTES");
+_Static_assert(W32_COMPAT_HAS_VERSION==1u,"fx-peimage W32_COMPAT_HAS_VERSION");
+_Static_assert(W32_COMPAT_VERSION_TRUNCATED==2u,"fx-peimage W32_COMPAT_VERSION_TRUNCATED");
+_Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"fx-peimage ciuki_w32_compat_attributes size");
+_Static_assert(_Alignof(struct ciuki_w32_compat_attributes)==4,"fx-peimage ciuki_w32_compat_attributes align");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,flags)==0,"fx-peimage ciuki_w32_compat_attributes.flags");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,file_size)==4,"fx-peimage ciuki_w32_compat_attributes.file_size");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,link_date)==8,"fx-peimage ciuki_w32_compat_attributes.link_date");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,image_size)==12,"fx-peimage ciuki_w32_compat_attributes.image_size");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,pe_checksum)==16,"fx-peimage ciuki_w32_compat_attributes.pe_checksum");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,version_bytes)==20,"fx-peimage ciuki_w32_compat_attributes.version_bytes");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_compat_attributes,version)==24,"fx-peimage ciuki_w32_compat_attributes.version");
 _Static_assert(NE_POLICY_USE32==2u,"next NE_POLICY_USE32");
 _Static_assert(W16_LDR_ALLOW_USE32==2u,"next W16_LDR_ALLOW_USE32");
 _Static_assert(W16_SELF_USE32==0x80u,"next W16_SELF_USE32");

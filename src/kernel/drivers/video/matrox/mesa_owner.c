@@ -5,20 +5,39 @@
 #include <ciuki/task.h>
 #include "matrox3d.h"
 #include "mesa_drm.h"
+#include "mesa_dma.h"
 #include "../drm/drm.h"
 #include "../drm/dri1_irq_kernel.h"
-#define DMA_BYTES (32768u+65536u+16384u)
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2): the client's
+ * pinned DMA RAM: the WARP microcode, the primary ring and the DMA buffers
+ * of the retained primary DMA (mesa_dma.h). The synchronous submission of a
+ * verifier without the asynchronous ops uses the ring's first 16 KiB as its
+ * primary stream and buffer 0 for its data. */
+#define WARP_BYTES 32768u
+#define RING_OFFSET WARP_BYTES
+#define BUFFERS_OFFSET (RING_OFFSET+MGA_RING_BYTES)
+#define DMA_BYTES (BUFFERS_OFFSET+MGA_RING_BUFFERS*MGA_RING_BUFFER_BYTES)
 #define DMA_PAGES (DMA_BYTES/4096u)
+/* The hold of a parked claim with no request before the display worker
+ * releases it (Savage SAVAGE3D_MESA_HOLD_US, r128 R128_MESA_HOLD_US) and the
+ * bound of one wait (a buffer, ring room, a fence): A7. */
+#define MGA_MESA_HOLD_US 20000u
+#define MGA_MESA_WAIT_US 2000000u
 struct mga_client {
     struct render3d_service *service;
     struct matrox3d_device *device;
     struct mga_mesa_config config;
     struct mga_mesa_drm *module;
+    struct mga_mesa_ring *ring;   /* fx-legacydrm round 6 */
     struct mm_pin pin;
     uint32_t physical;
     uint16_t command;
     bool master,attached;
 };
+/* drivers/fbdev.c; weak for the fixtures that model no mode change or no
+ * presenter sleep. */
+extern bool fbdev_change_pending(void) __attribute__((weak));
+extern int fbdev_render3d_sleep(void) __attribute__((weak));
 /* fx-legacydrm (docs/design/mesa-drm-port.md L.6): what Linux keeps once per
  * device: the fences, vbl_received and the original mga_irq.c on the shared
  * DRI1 core, in one module instance of the owner, alive while a client is
@@ -29,6 +48,11 @@ static struct {
     struct dri1_device vbl;
     unsigned clients;
     bool claimed;
+    /* fx-legacydrm round 6 (L.12.2): the client whose ring owns the primary
+     * DMA (started, bus mastering on, the 2D owner's state held back), and
+     * its last request for the display worker's hold. */
+    struct mga_client *retained;
+    uint64_t queued_us;
 } mga_dev;
 #define MGA_DRI1_OWNER "matrox-dri1"
 /* Real MMIO; IRQ context too. All ones once the 2D owner is gone. */
@@ -74,7 +98,7 @@ static int device_get(struct render3d_service *s,struct matrox3d_device *d,uint3
         if(mga_dev.owner!=d) return -EBUSY;
         mga_dev.clients++;return 0;
     }
-    const struct mga_mesa_host h={s->host.ctx,s->host.alloc,s->host.free,NULL};
+    const struct mga_mesa_host h={s->host.ctx,s->host.alloc,s->host.free,NULL,NULL,NULL};
     mga_dev.device=mga_mesa_device_create(&h,chipset,d->engine,dev_read,dev_write);
     if(!mga_dev.device) return -ENOMEM;
     mga_dev.owner=d;mga_dev.clients=1;
@@ -99,10 +123,11 @@ static int submit(void *ctx,const uint32_t *words,unsigned count,const void *ver
     struct mga_client *m=ctx;
     if(count>16384/4 || bytes>65536 || code_bytes!=32768 || !m->physical || m->master ||
         (mm_pin_valid && !mm_pin_valid(&m->pin,m->service->generation))) return -EIO;
+    if(mga_dev.retained) return -EBUSY;   /* fx-legacydrm round 6: never beside a running ring */
     memcpy(P2V(m->physical),warp,code_bytes);
-    if(bytes) memcpy(P2V(m->physical+32768),vertices,bytes);
-    memset(P2V(m->physical+32768+65536),0,16384);
-    memcpy(P2V(m->physical+32768+65536),words,count*4u);
+    if(bytes) memcpy(P2V(m->physical+BUFFERS_OFFSET),vertices,bytes);
+    memset(P2V(m->physical+RING_OFFSET),0,16384);
+    memcpy(P2V(m->physical+RING_OFFSET),words,count*4u);
     __asm__ volatile("" ::: "memory");
     int e=matrox_dma_master(m->device->engine,true,&m->command);
     if(e) return e;
@@ -112,6 +137,183 @@ static int submit(void *ctx,const uint32_t *words,unsigned count,const void *ver
         int restore=matrox_dma_master(m->device->engine,false,&m->command);
         if(!restore) m->master=false;else e=restore;
     }
+    return e;
+}
+/* --- fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2): the
+ * retained primary DMA. Everything below runs inside the client's 3D
+ * section (matrox3d_mesa_section: presenter held, drawing claim taken), the
+ * display worker's poll included (under the render3d service reservation,
+ * which also serialises every client request). --- */
+static uint64_t now_us(struct mga_client *m) { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
+static uint32_t ring_read(void *ctx,unsigned reg) { struct mga_client *m=ctx;return dev_read(m->device->engine,reg); }
+static void ring_write(void *ctx,unsigned reg,uint32_t v) { struct mga_client *m=ctx;dev_write(m->device->engine,reg,v); }
+static void ring_write8(void *ctx,unsigned reg,uint8_t v) {
+    struct mga_client *m=ctx;struct matrox_engine *e=m->device->engine;
+    if(e->active) e->io.write8(e->io.ctx,reg,v);
+}
+/* The module's udelay: busy, with a presenter sleep for every elapsed
+ * millisecond (upstream's mga_do_dma_flush waits up to usec_timeout for the
+ * engine before each kick; L.8.1: waits release the presenter). */
+static void ring_delay(void *ctx,unsigned us) {
+    struct mga_client *m=ctx;
+    static uint64_t slept;
+    uint64_t start=now_us(m);
+    while(now_us(m)-start<us) __asm__ volatile("" ::: "memory");
+    if(now_us(m)-slept>=1000u) { if(fbdev_render3d_sleep) (void)fbdev_render3d_sleep();slept=now_us(m); }
+}
+static bool ring_valid(struct mga_client *m) {
+    const struct matrox3d_device *d=m->device;
+    return d->qualified && !d->lost && d->engine->active && !d->engine->quarantined && d->generation==m->service->generation;
+}
+/* One step of a bounded wait: the ring's wrap progress, the polled soft
+ * trap of the irq-free path (the module's handler; none while installed),
+ * then the presenter for a scheduler tick. */
+static void ring_wait_step(struct mga_client *m) {
+    struct matrox_engine *e=m->device->engine;
+    (void)mga_ring_service(m->ring);
+    if(e->dma_service) (void)e->dma_service(e->dma_service_arg);
+    if(fbdev_render3d_sleep) (void)fbdev_render3d_sleep();
+    else ring_delay(m,1000);
+}
+/* A2: the ring drained (wrap ends and queued words run, soft traps
+ * serviced), the primary DMA's idle proof, the 2D owner's state restored,
+ * bus mastering off. A failure is the owner's loss (fault inside
+ * matrox3d_mesa_ring_end: quarantine, everything pinned). */
+static int ring_release(struct mga_client *m) {
+    if(!m || mga_dev.retained!=m) return 0;
+    struct matrox_engine *engine=m->device->engine;
+    int e=0;
+    for(unsigned pass=0;!e && mga_ring_service(m->ring);pass++) {
+        if(pass==4) { e=-ETIMEDOUT;break; }
+        engine->dma_pending=true;
+        e=matrox_engine_dma_sync(engine);
+    }
+    if(!e) e=matrox3d_mesa_ring_end(m->device,&m->config);
+    else (void)matrox3d_mesa_ring_end(m->device,&m->config);   /* records the fault */
+    if(e) { klog("[3d] matrox-mesa release result=%d",e);return e; }
+    mga_ring_stop(m->ring);
+    e=matrox_dma_master(engine,false,&m->command);
+    if(!e) m->master=false;
+    mga_dev.retained=NULL;
+    return e;
+}
+/* The first request after a release: another client's ring given back,
+ * the microcode in the WARP pages, bus mastering, the 2D owner's baseline
+ * and WARP setup (matrox3d_mesa_ring_begin), then the module's DMA start. */
+static int ring_ensure(struct mga_client *m) {
+    if(mga_dev.retained==m) return 0;
+    if(!ring_valid(m)) return -EIO;
+    int e=mga_dev.retained?ring_release(mga_dev.retained):0;
+    if(e) return e;
+    uint32_t code_bytes=0;
+    const void *code=mga_mesa_microcode(m->module,&code_bytes);
+    if(!code || code_bytes!=WARP_BYTES || (mm_pin_valid && !mm_pin_valid(&m->pin,m->service->generation))) return -EIO;
+    memcpy(P2V(m->physical),code,WARP_BYTES);
+    __asm__ volatile("" ::: "memory");
+    e=matrox_dma_master(m->device->engine,true,&m->command);
+    if(e) return e;
+    m->master=true;
+    e=matrox3d_mesa_ring_begin(m->device,&m->config,m->module);
+    if(!e) e=mga_ring_start(m->ring);
+    if(e) {
+        /* Nothing was kicked: the engine stayed idle; give bus mastering back
+         * unless the owner was lost (then everything stays pinned). */
+        klog("[3d] matrox-mesa ring start result=%d",e);
+        if(m->device->engine->cpu_safe && !m->device->engine->quarantined &&
+           !matrox_dma_master(m->device->engine,false,&m->command)) m->master=false;
+        return e;
+    }
+    mga_dev.retained=m;
+    return 0;
+}
+static int buffer_op(void *ctx,uint32_t *bus) {
+    struct mga_client *m=ctx;
+    int e=ring_ensure(m);if(e) return e;
+    unsigned index;uint8_t *cpu;uint64_t start=now_us(m);
+    while((e=mga_ring_buffer(m->ring,&index,bus,&cpu))==-EBUSY) {
+        if(!ring_valid(m) || now_us(m)-start>=MGA_MESA_WAIT_US) return -EBUSY;
+        ring_wait_step(m);
+    }
+    return e;
+}
+static int queue_op(void *ctx,const uint32_t *words,unsigned count,const void *vertices,unsigned bytes) {
+    struct mga_client *m=ctx;
+    int e=ring_ensure(m);if(e) return e;
+    int index=-1;
+    if(bytes) {
+        unsigned slot;uint32_t bus;uint8_t *cpu;
+        if(bytes>MGA_RING_BUFFER_BYTES) return -EINVAL;
+        e=mga_ring_buffer(m->ring,&slot,&bus,&cpu);   /* the buffer the verifier reserved */
+        if(e) return e;
+        memcpy(cpu,vertices,bytes);
+        __asm__ volatile("" ::: "memory");
+        index=(int)slot;
+    }
+    uint64_t start=now_us(m);
+    while((e=mga_ring_queue(m->ring,words,count,index))==-EBUSY) {
+        if(!ring_valid(m) || now_us(m)-start>=MGA_MESA_WAIT_US) return -EBUSY;
+        ring_wait_step(m);
+    }
+    if(!e) mga_dev.queued_us=now_us(m);
+    return e;
+}
+static bool asynchronous(const struct mga_client *m) { return m->ring!=NULL; }
+static int ring_section(struct mga_client *m) { return matrox3d_mesa_section(m->device,NULL); }
+/* Leaving parks the claim while this client's ring runs; a lost owner, a
+ * pending mode change or no retained ring leave it (a mode change after
+ * the ring's release: L.8.1). */
+static void ring_unsection(struct mga_client *m) {
+    bool keep=mga_dev.retained && ring_valid(m);
+    if(keep && fbdev_change_pending && fbdev_change_pending()) keep=!ring_release(mga_dev.retained) && mga_dev.retained;
+    matrox3d_mesa_unsection(m->device,keep);
+}
+/* Before any path that enters the 2D/3D owner on its own (transfers,
+ * presents, guards, close): a retained ring given back first. */
+static int ring_drop(struct mga_client *m) {
+    if(!mga_dev.retained) return 0;
+    int e=ring_section(m);if(e) return e;
+    e=ring_release(mga_dev.retained);
+    matrox3d_mesa_unsection(m->device,false);
+    return e;
+}
+/* WAIT_FENCE on the retained ring: the original mga_wait_fence answers
+ * from the device's last_fence_retired. Its interrupt (or, irq-free, the
+ * polled original handler) retires a fence when the primary DMA reaches its
+ * SOFTRAP; the wait for that runs here, bounded, with presenter sleeps and
+ * the ring's wrap progress, so the original wait finds it retired instead of
+ * sleeping 3 s with the presenter held. Contained upstream gap: fence N is
+ * mga_set_fence's next_fence_to_post before its increment (mga_state.c
+ * 1054-1055) and its SOFTRAP raises last_fence_retired from N to N+1
+ * (mga_irq.c 79), but mga_driver_fence_wait (mga_irq.c 128-131) is satisfied
+ * once last_fence_retired reaches N, before fence N's own trap ran; Mesa's
+ * glFinish (mgaioctl.c 493-495: SET_FENCE then WAIT_FENCE of that fence)
+ * would return before its last batch. The wait here is for fence N's own
+ * trap (last_fence_retired > N); the original answer follows unchanged. A
+ * fence never posted, or not retired within the bound, is answered as
+ * upstream answers (the last retired). */
+static void fence_wait(struct mga_client *m,const void *data,uint32_t bytes) {
+    uint32_t fence,posted,retired;
+    if(!mga_dev.device || !mga_mesa_fence_request(data,bytes,&fence)) return;
+    uint64_t start=now_us(m);
+    for(;;) {
+        mga_mesa_fence_state(mga_dev.device,&posted,&retired,NULL);
+        if((int32_t)(retired-fence)>0 || (int32_t)(posted-fence)<=0) return;
+        if(!ring_valid(m) || now_us(m)-start>=MGA_MESA_WAIT_US) return;
+        ring_wait_step(m);
+    }
+}
+/* The display worker's maintenance (drm_driver.poll, drm_reap, under the
+ * service reservation): a parked ring idle for MGA_MESA_HOLD_US, or with a
+ * mode change waiting, is released (A2) and its claim left. A refused
+ * section is retried at the next poll. */
+static int poll(void *p) {
+    struct mga_client *m=p;
+    if(!m || mga_dev.retained!=m || !m->device->ring_parked) return 0;
+    bool change=fbdev_change_pending && fbdev_change_pending();
+    if(!change && now_us(m)-mga_dev.queued_us<MGA_MESA_HOLD_US) return 0;
+    int e=ring_section(m);if(e) return e==-EBUSY?0:e;
+    e=ring_release(m);
+    matrox3d_mesa_unsection(m->device,false);
     return e;
 }
 static void free_dma(struct mga_client *m) {
@@ -148,13 +350,20 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     m->pin=(struct mm_pin){.generation=s->generation,.first_pfn=m->physical/4096,.pages=DMA_PAGES,
         .address_mask=UINT32_MAX,.alignment=256,.direction=MM_PIN_TO_DEVICE};
     int e=mm_pin?mm_pin(&m->pin):0;
-    m->config.warp_bus=m->physical;m->config.vertex_bus=m->physical+32768;m->config.primary_bus=m->physical+32768+65536;
+    m->config.warp_bus=m->physical;m->config.vertex_bus=m->physical+BUFFERS_OFFSET;m->config.primary_bus=m->physical+RING_OFFSET;
     if(!e) {
-        struct mga_mesa_host h={m,allocate,release,submit};m->module=mga_mesa_create(&h,&m->config);
+        /* fx-legacydrm round 6 (L.12.2): the retained primary DMA over the
+         * client's pinned ring and buffers; the verifier reserves and queues. */
+        const struct mga_ring_host rh={m,allocate,release,ring_read,ring_write,ring_write8,ring_delay};
+        m->ring=mga_ring_create(&rh,c.chipset,P2V(m->physical+RING_OFFSET),m->physical+RING_OFFSET,
+                                P2V(m->physical+BUFFERS_OFFSET),m->physical+BUFFERS_OFFSET);
+        struct mga_mesa_host h={m,allocate,release,submit,m->ring?buffer_op:NULL,m->ring?queue_op:NULL};
+        m->module=m->ring?mga_mesa_create(&h,&m->config):NULL;
         if(!m->module) e=-ENOMEM;
     }
     if(!e) e=device_get(s,d,c.chipset);
     if(!e) { m->attached=true;mga_mesa_attach(m->module,mga_dev.device); }
+    if(!e) e=ring_drop(m);   /* fx-legacydrm round 6: another client's parked ring first */
     /* Scrub all private VRAM before exposing any attachment or texture. */
     uint32_t zeros[128]={0};
     for(unsigned plane=0;!e && plane<4;plane++) {
@@ -166,35 +375,56 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         }
     }
     if(!e) e=matrox3d_mesa_guards(d,&c,true,false);
-    if(e) { if(m->attached) device_put();mga_mesa_destroy(m->module);free_dma(m);s->host.free(s->host.ctx,m);return e; }
+    if(e) { if(m->attached) device_put();mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);free_dma(m);s->host.free(s->host.ctx,m);return e; }
     *out=m;return 0;
 }
 static int close_device(void *p) {
     if(!p) return 0;struct mga_client *m=p;
-    if(m->service->busy || m->service->queued || m->master) return -EBUSY;
-    int e=m->service->backend->idle(m->device);
+    if(m->service->busy || m->service->queued) return -EBUSY;
+    /* fx-legacydrm round 6: a retained ring is given back (drained, idle
+     * proof, 2D state, bus mastering off) before the guards and the pages. */
+    int e=ring_drop(m);
+    if(e) return e;
+    if(m->master) return -EBUSY;
+    e=m->service->backend->idle(m->device);
     if(!e) e=matrox3d_mesa_guards(m->device,&m->config,false,true);
     if(e) return e;
-    mga_mesa_destroy(m->module);
+    mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);
     if(m->attached) device_put();
     free_dma(m);m->service->host.free(m->service->host.ctx,m);return 0;
 }
 static int control(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
-    struct mga_client *m=p;if(a->format || a->sequence_lo || a->sequence_hi || m->master) return -EINVAL;
-    return mga_mesa_control(m->module,a->resource,data,bytes);
+    struct mga_client *m=p;if(a->format || a->sequence_lo || a->sequence_hi) return -EINVAL;
+    if(!asynchronous(m)) return m->master?-EINVAL:mga_mesa_control(m->module,a->resource,data,bytes);
+    /* fx-legacydrm round 6 (L.12.2): every request inside the client's
+     * section; it parks while the ring runs. */
+    int e=ring_section(m);if(e) return e;
+    if(mga_mesa_is_wait_fence(a->resource)) fence_wait(m,data,bytes);
+    e=mga_mesa_control(m->module,a->resource,data,bytes);
+    ring_unsection(m);
+    return e;
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
-    struct mga_client *m=p;if(m->master) return -EBUSY;
+    struct mga_client *m=p;
+    int e=ring_drop(m);if(e) return e;   /* fx-legacydrm round 6 */
+    if(m->master) return -EBUSY;
     return matrox3d_mesa_transfer(m->device,&m->config,region,at,data,bytes,write);
 }
 static int present(void *p,const struct fb_device *fb) {
-    struct mga_client *m=p;if(m->master) return -EBUSY;
-    int e=matrox3d_mesa_guards(m->device,&m->config,false,false);
+    struct mga_client *m=p;
+    /* fx-legacydrm round 6: PRESENT ends the frame's ring (drained, the 2D
+     * owner's state back) before the 2D blit, so nothing queued writes the
+     * scanout after it (L.8.1). */
+    int e=ring_drop(m);if(e) return e;
+    if(m->master) return -EBUSY;
+    e=matrox3d_mesa_guards(m->device,&m->config,false,false);
     return e?e:matrox3d_mesa_present(m->device,&m->config,fb);
 }
 static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
-    struct mga_client *m=p;if(m->master) return -EBUSY;
-    int e=matrox3d_mesa_guards(m->device,&m->config,false,false);
+    struct mga_client *m=p;
+    int e=ring_drop(m);if(e) return e;   /* fx-legacydrm round 6 */
+    if(m->master) return -EBUSY;
+    e=matrox3d_mesa_guards(m->device,&m->config,false,false);
     struct mga_mesa_config source=m->config;
     if(plane==CIUKI_DRM_BACK) { source.front=m->config.back;source.back=m->config.front; }
     return e?e:matrox3d_mesa_present(m->device,&source,fb);
@@ -210,4 +440,4 @@ static int wait_vblank(void *p,struct ciuki_drm_wait_vblank *w) {
     return e;
 }
 const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane,
-    .control_out=mga_mesa_reply_bytes,.wait_vblank=wait_vblank};
+    .control_out=mga_mesa_reply_bytes,.wait_vblank=wait_vblank,.poll=poll};

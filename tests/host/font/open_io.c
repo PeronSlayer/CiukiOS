@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-11: storage requests made by ciuki_font_open for the two faces of the
  * T23 trial 423b803a (NetSurf's first layout: font_opens=2
  * font_open_us=2117000 of elapsed_us=2175000).

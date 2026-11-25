@@ -219,6 +219,9 @@ msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUsci
 msgid "Collecting logs: %u%%, part %u of %u. Esc cancels."
 msgstr "Raccolta dei registri: %u%%, parte %u di %u. Esc annulla."
 
+msgid "Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."
+msgstr "Salvataggio di CIUKILOG.ZIP sull'unità USB: %u%%. Esc annulla."
+
 #: apps/setup/app.c
 msgid "Preparing the log collection..."
 msgstr "Preparazione della raccolta dei registri..."

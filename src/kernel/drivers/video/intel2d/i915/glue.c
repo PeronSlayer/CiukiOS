@@ -424,9 +424,13 @@ void ciuki_i915_free_pages(struct page *pg, unsigned int order)
 struct page *ciuki_i915_pfn_lookup(unsigned long pfn)
 {
     unsigned int at = run_find(pfn);
-    if (!at) return NULL;
-    const struct run_rec *r = &runs[at - 1];
-    return pfn - r->pfn < r->count ? r->first + (pfn - r->pfn) : NULL;
+    if (at) {
+        const struct run_rec *r = &runs[at - 1];
+        if (pfn - r->pfn < r->count) return r->first + (pfn - r->pfn);
+    }
+    /* Round 8: a pinned user page of a USERPTR object (the layer's
+     * pin_user_pages_fast records; i915_gem_userptr.c's sg walks). */
+    return ldrm_user_pfn_to_page(pfn);
 }
 struct page *ciuki_i915_pfn_to_page(unsigned long pfn)
 {
@@ -454,6 +458,45 @@ int ciuki_i915_sg_alloc_table(struct sg_table *t, unsigned int nents, gfp_t g)
     return 0;
 }
 void ciuki_i915_sg_free_table(struct sg_table *t) { kfree(t->sgl); t->sgl = NULL; t->nents = t->orig_nents = 0; }
+/* Round 8: lib/scatterlist.c sg_alloc_table_from_pages_segment (v6.1.100
+ * 565-581 over sg_alloc_append_table_from_pages 442-535, without a previous
+ * table to append to): physically contiguous pages squashed into one entry
+ * up to max_segment (rounded down to pages, at least one page), one table
+ * of exactly the chunks (this port's tables are never chained). The pages
+ * of USERPTR objects (gem/i915_gem_userptr.c i915_gem_userptr_get_pages). */
+int ciuki_i915_sg_alloc_table_from_pages_segment(struct sg_table *sgt, struct page **pages, unsigned int n_pages,
+                                                 unsigned int offset, unsigned long size, unsigned int max_segment,
+                                                 gfp_t gfp)
+{
+    unsigned int chunks = 1, seg_len = 0, cur = 0;
+    max_segment = ALIGN_DOWN(max_segment, PAGE_SIZE);
+    if (WARN_ON(max_segment < PAGE_SIZE)) return -EINVAL;
+    if (!n_pages) return -EINVAL;
+    for (unsigned int i = 1; i < n_pages; i++) {
+        seg_len += PAGE_SIZE;
+        if (seg_len >= max_segment || page_to_pfn(pages[i]) != page_to_pfn(pages[i - 1]) + 1) {
+            chunks++;
+            seg_len = 0;
+        }
+    }
+    int err = ciuki_i915_sg_alloc_table(sgt, chunks, gfp);
+    if (err) return err;
+    struct scatterlist *s = sgt->sgl;
+    for (unsigned int i = 0; i < chunks; i++, s = sg_next(s)) {
+        unsigned int j;
+        seg_len = 0;
+        for (j = cur + 1; j < n_pages; j++) {
+            seg_len += PAGE_SIZE;
+            if (seg_len >= max_segment || page_to_pfn(pages[j]) != page_to_pfn(pages[j - 1]) + 1) break;
+        }
+        unsigned long chunk_size = ((unsigned long)(j - cur) << PAGE_SHIFT) - offset;
+        sg_set_page(s, pages[cur], (unsigned int)min_t(unsigned long, size, chunk_size), offset);
+        size -= min_t(unsigned long, size, chunk_size);
+        offset = 0;
+        cur = j;
+    }
+    return 0;
+}
 /* kernel/dma/direct.c without an IOMMU: the bus address is physical. */
 int ciuki_i915_dma_map_sg(struct scatterlist *sgl, int nents)
 {

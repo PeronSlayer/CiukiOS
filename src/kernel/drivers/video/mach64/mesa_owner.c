@@ -16,7 +16,17 @@ struct client {
     struct mach64_mesa_owner *owner;
     struct mach64_mesa_config config;
     struct mach64_mesa *module;
+    bool master;   /* fx-legacydrm round 6: PCI bus mastering turned on for this client */
 };
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.4): the owner
+ * offers bus-master DMA. */
+static bool bus_master_ops(const struct mach64_mesa_owner *o)
+{
+    return o->dma_alloc && o->dma_free && o->master && o->retain && o->drop && o->poll;
+}
+/* A retained bus-master run ended before the engine or the heap is used
+ * any other way (inside the section). */
+static int drop(struct mach64_mesa_owner *o) { return o->drop?o->drop(o->ctx):0; }
 static uint32_t page(uint32_t n) { return (n+4095u)&~4095u; }
 /* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
  * engine is one presenter 3D section of the owner; the module's register
@@ -71,6 +81,13 @@ static int memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int write) {
 }
 static int restore(void *ctx) { struct client *c=ctx;return c->owner->restore(c->owner->ctx); }
 static void log_line(void *ctx,const char *line) { struct client *c=ctx;if(c->owner->log)c->owner->log(c->owner->ctx,line); }
+static void *dma_alloc(void *ctx,uint32_t bytes,uint32_t align,uint32_t *bus) {
+    struct client *c=ctx;return c->owner->dma_alloc(c->owner->ctx,bytes,align,bus);
+}
+static void dma_free(void *ctx,void *p,uint32_t bytes,uint32_t bus) { struct client *c=ctx;c->owner->dma_free(c->owner->ctx,p,bytes,bus); }
+static void master_off(struct client *c) {
+    if(c->master && !c->owner->master(c->owner->ctx,0)) c->master=false;
+}
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **out) {
     struct mach64_mesa_device *d=s->device;struct mach64_mesa_owner *o=d?d->owner:NULL;
     if(!o || !o->ready || o->generation!=s->generation || !o->read || !o->write || !o->delay || !o->memory ||
@@ -89,20 +106,31 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *c=(struct client){.service=s,.owner=o,.config=config};
     e=section(o);
     if(e) { s->host.free(s->host.ctx,c);return e; }
-    e=o->initialize(o->ctx,&config);
+    e=drop(o);   /* fx-legacydrm round 6: another client's bus-master run first */
+    if(!e) e=o->initialize(o->ctx,&config);
     if(e) { unsection(o);s->host.free(s->host.ctx,c);return e; }
     struct mach64_mesa_host h={.ctx=c,.alloc=allocate,.free=deallocate,.read=read_register,.write=write_register,
         .delay=delay,.memory=memory,.restore=restore,.log=log_line};
+    /* fx-legacydrm round 6 (L.12.4): the DDX's default DMAMode "async" when
+     * the owner offers pinned DMA memory and bus mastering; the module's
+     * own DMA test decides. */
+    if(bus_master_ops(o) && !o->master(o->ctx,1)) {
+        c->master=true;h.dma_alloc=dma_alloc;h.dma_free=dma_free;
+    }
     c->module=mach64_mesa_create(&h,&config);
     if(!c->module) {
         /* The module ran DRM_MACH64_INIT_DMA on the engine; prove the 2D owner
          * idle before the client's memory is reused. */
         e=o->idle(o->ctx);
         if(e) quarantine(c,"open_idle",e);
+        else master_off(c);
         if(o->release) o->release(o->ctx);   /* fx-legacydrm: the device's interrupt */
         unsection(o);
         s->host.free(s->host.ctx,c);return e?e:-EIO;
     }
+    if(c->master && !mach64_mesa_bus_master(c->module)) master_off(c);   /* the module fell back to pseudo-DMA */
+    if(o->log) o->log(o->ctx,mach64_mesa_bus_master(c->module)?"[3d] mach64-mesa dma mode=bus-master-async":
+                                                             "[3d] mach64-mesa dma mode=pseudo-dma");
     unsection(o);
     *out=c;return 0;
 }
@@ -116,9 +144,11 @@ static int close_device(void *ctx) {
     struct client *c=ctx;if(!c) return 0;
     if(c->service->busy || c->service->queued) return -EBUSY;
     int e=section(c->owner);if(e) return e; /* refused: client, heap and module untouched */
-    e=proof(c);
+    e=drop(c->owner);   /* fx-legacydrm round 6: the bus-master run ended first */
+    if(!e) e=proof(c);
     if(e) { quarantine(c,"close_proof",e);unsection(c->owner);return e; } /* Retain client, heap and owner resources. */
     mach64_mesa_destroy(c->module); /* DRM_MACH64_CLEANUP_DMA */
+    master_off(c);   /* fx-legacydrm round 6: the ring and buffers are gone */
     if(c->owner->release) c->owner->release(c->owner->ctx);   /* fx-legacydrm: drmCtlUninstHandler */
     unsection(c->owner);
     c->service->host.free(c->service->host.ctx,c);return 0;
@@ -134,21 +164,30 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
     /* A refusal (preflight or the module's vertex verification) leaves the
      * engine as it was; a failure after the module queued or wrote anything
      * (timeout, refused or dead register) does not. */
-    if(e && after.faults!=before.faults) quarantine(c,"control",e);
+    bool fault=e && after.faults!=before.faults;
+    if(fault) quarantine(c,"control",e);
+    /* fx-legacydrm round 6 (L.12.4): a bus-master run continues after the
+     * request; the section parks instead of leaving (the module's fault
+     * path reset the engine and the ring: nothing runs). */
+    if(c->owner->retain) c->owner->retain(c->owner->ctx,!fault && mach64_mesa_bus_master(c->module)?c->module:NULL);
     unsection(c->owner);
     return e;
 }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     struct client *c=ctx;
     int e=section(c->owner);if(e) return e;
-    e=mach64_mesa_transfer(c->module,plane,at,data,bytes,write);
+    e=drop(c->owner);   /* fx-legacydrm round 6 */
+    if(!e) e=mach64_mesa_transfer(c->module,plane,at,data,bytes,write);
     if(e && e!=-EINVAL) quarantine(c,"transfer",e);
     unsection(c->owner);
     return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
     struct client *c=ctx;int e=section(c->owner);if(e) return e;
-    e=proof(c);
+    /* fx-legacydrm round 6: the frame's bus-master run drained and the 2D
+     * context back before the 2D blit to the scanout (L.8.1). */
+    e=drop(c->owner);
+    if(!e) e=proof(c);
     if(!e) e=c->owner->present(c->owner->ctx,&c->config,fb);
     if(e) quarantine(c,"present",e);
     unsection(c->owner);
@@ -164,4 +203,10 @@ static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
     *w=(struct ciuki_drm_wait_vblank){v.type,v.sequence,v.tval_sec,v.tval_usec};
     return e;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};
+/* fx-legacydrm round 6 (L.12.4): the display worker's maintenance of a
+ * parked bus-master run (drm_reap, under the service reservation). */
+static int poll(void *ctx) {
+    struct client *c=ctx;
+    return c && c->owner->poll?c->owner->poll(c->owner->ctx):0;
+}
+const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};

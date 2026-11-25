@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production lifecycle/registry with only I/O, clock and VFS substituted.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "trident_fixture.h"

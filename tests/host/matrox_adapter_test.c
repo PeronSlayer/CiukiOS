@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Actual adapter, registry, durable-marker and lifecycle paths with fake I/O.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "matrox_fixture.h"

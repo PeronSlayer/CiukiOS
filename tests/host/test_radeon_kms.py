@@ -221,8 +221,8 @@ def kernel_tier():
                  "linuxdrm_bind", "linuxdrm_ioctl",
                  # round 4: TTM, pages/DMA, IRQ, firmware, AGP, vblank, the fault collector
                  "ttm_device_init", "ttm_bo_init_validate", "ttm_bo_validate", "ttm_pool_alloc",
-                 # gpuplat round 6 merge: drm_gem_ttm_helper.c is the layer's (it calls
-                 # ttm_bo_mmap_obj there), the module reaches its GEM mmap
+                 # drm_gem_ttm_helper.c is the layer's (gpuplat round 5, 14.3; it calls
+                 # ttm_bo_mmap_obj there), the module reaches its GEM mmap through drm_gem_ttm_mmap
                  "drm_gem_ttm_mmap",
                  "ttm_bo_vm_fault_reserved", "ttm_range_man_init_nocheck", "ttm_agp_tt_create", "ldrm_alloc_pages",
                  "ldrm_dma_alloc_attrs", "ldrm_dma_map_page", "ldrm_ioremap", "ldrm_request_threaded_irq",
@@ -265,7 +265,9 @@ def kernel_tier():
                 "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
                 # gpuplat round 6: the kernel platform's interrupt route and
                 # firmware hook (N6), linked with it
-                "linuxdrm/irq_kernel.c", "linuxdrm/firmware_kernel.c"):
+                "linuxdrm/irq_kernel.c", "linuxdrm/firmware_kernel.c",
+                # round 8: the kernel platform's AGP seam over the agpgart port
+                "linuxdrm/agp_kernel.c"):
         o = kdir / ("peer_" + rel.replace("/", "_") + ".o")
         run(["clang", *build["CFLAGS"], "-I", ROOT / "src/kernel/include", "-c", video / rel, "-o", o])
         peers.append(o)
@@ -379,7 +381,7 @@ def host_tier():
     # glue (the kernel names it imports, plain-C wrappers for the test).
     kernel_host = [*common, "-D__user=", "-Wall", "-Wextra", "-Werror", "-I", ROOT, "-I", ROOT / "src/kernel/include"]
     backend = hdir / "kms_owner.o"
-    run(["clang", *kernel_host, "-std=c17", "-I", PORT, "-I", LAYER, "-c",
+    run(["clang", *kernel_host, "-std=c17", "-DCIUKI_RADEON_KMS_BACKEND_HOST", "-I", PORT, "-I", LAYER, "-c",
          ROOT / "src/kernel/drivers/video/radeon2d/kms_owner.c", "-o", backend])
     glue = hdir / "radeon_kms_backend_glue.o"
     run(["clang", *kernel_host, "-std=gnu11", "-I", ROOT / "tests/host", "-c",

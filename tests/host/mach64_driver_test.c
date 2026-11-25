@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* fx-gap61 mach64ddx2: the production Mach64 kernel driver (drivers/video/
  * mach64/driver.c) with the production registry selection, fbdev presenter
  * and activation probe, the event mapping (ddx.c), the owner record

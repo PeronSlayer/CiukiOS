@@ -33,6 +33,14 @@ classic core's `prog_cache.c` backport is listed in `CORE-PATCHES.md`
 (cross-driver). The one i915 patch above is kept (owner decision 2026-11-25
 16:10).
 
+## Round 8 (2026-11-25): no new patch
+
+libdrm 2.4.33's `drm_intel_gem_bo_map_gtt` reaches the kernel as on Linux: its
+GEM_MMAP_GTT is the module's (the object's mmap offset) and its mmap(2) of
+that offset the adapter's MAP request, which maps the aperture through the
+object's fence register (`docs/design/f7-family-intel-gen2-gen3.md` 19); the
+personality's GTT view copy and the GTT_COPY request of round 7 are gone.
+
 ## Unchanged files
 
 `src/mesa/drivers/dri/i915/` (51 sources and its Makefile) and the

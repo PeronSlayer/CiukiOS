@@ -63,27 +63,12 @@ struct cg_drm_unmap {
 struct cg_drm_present {
     uint32_t handle, offset, pitch, width, height, cpp;
 };
-/* fx-i915 round 7: bytes of a GEM object as its fenced GTT mapping shows
- * them (abi.h struct ciuki_drm_gtt_copy; tests/host/test_i915_port.py
- * checks this copy): `write` 1 copies `data` into the object, 0 the object
- * into `data`, `offset` a byte of the linear view. */
-#pragma pack(push, 4)
-struct cg_drm_gtt_copy {
-    uint32_t handle;
-    uint32_t write;
-    uint64_t offset;
-    uint64_t bytes;
-    uint64_t data;
-};
-#pragma pack(pop)
-#define CG_DRM_GTT_COPY_MAX (4u << 20) /* CIUKI_DRM_GTT_COPY_MAX (linuxdrm/adapter.h) */
 
 #define CG_DRM_REQUEST(dir, nr, type) \
     ((uint32_t)(((dir) << 30) | ((uint32_t)sizeof(type) << 16) | ((uint32_t)'C' << 8) | (nr)))
 #define CG_DRM_IOCTL_MAP CG_DRM_REQUEST(3u, 0x01u, struct cg_drm_map)         /* _IOWR('C', 1): CIUKI_DRM_IOCTL_MAP */
 #define CG_DRM_IOCTL_UNMAP CG_DRM_REQUEST(1u, 0x02u, struct cg_drm_unmap)     /* _IOW('C', 2): CIUKI_DRM_IOCTL_UNMAP */
 #define CG_DRM_IOCTL_PRESENT CG_DRM_REQUEST(1u, 0x03u, struct cg_drm_present) /* _IOW('C', 3): CIUKI_DRM_IOCTL_PRESENT */
-#define CG_DRM_IOCTL_GTT_COPY CG_DRM_REQUEST(1u, 0x04u, struct cg_drm_gtt_copy) /* _IOW('C', 4): CIUKI_DRM_IOCTL_GTT_COPY */
 /* _IOC_SIZE of a Linux (or the private) request number. */
 #define CG_DRM_IOC_SIZE(request) ((uint32_t)(((request) >> 16) & 0x3fffu))
 

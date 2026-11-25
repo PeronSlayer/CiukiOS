@@ -47,9 +47,19 @@
  *                     file of the Linux name (one subfolder level,
  *                     radeon/R300_cp.bin) after the size and SHA-256 check
  *                     against the folder's manifest.txt
- *   wake, agp, hotplug: NULL. wake: polled handlers run inside the waiting
- *                     thread's own step. agp: the first AGP module lane
- *                     wires the agpgart seam. hotplug: no PROVIDER module is
+ *   ioremap, iounmap  fx-r300 round 8 (lead decision D24, listed layer
+ *                     change): vmm_ioremap/vmm_iounmap (core/vmm.c), Linux
+ *                     ioremap_wc/ioremap_uc/iounmap of device memory in the
+ *                     vmap region, freed at the unmap; WC or UC only (a
+ *                     cached request is refused), the type an existing
+ *                     alias of the frames has
+ *   agp               fx-r300 round 8 (listed layer change): agp_kernel.c,
+ *                     the agpgart port's ciuki_agp_drm_* and ciuki_agp_user_*
+ *                     (doc 12.4), the bridge brought up at a whole module's
+ *                     first request with its owner function as the
+ *                     requester; cant_use_aperture 1
+ *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
+ *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */
 #ifndef CIUKI_LINUXDRM_KERNEL_H
 #define CIUKI_LINUXDRM_KERNEL_H
@@ -64,6 +74,7 @@ struct linuxdrm_kernel_stats {
     int init_result;            /* the first linuxdrm_init's answer, 1 before it ran */
     uint32_t caching_refused, vmap_refused;
     uint32_t caching_kept_wb;   /* round 6 (N7): write-combining requests left write-back (no PAT) */
+    uint32_t ioremaps, ioremap_refused;   /* fx-r300 round 8 (D24): the platform's ioremap */
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */

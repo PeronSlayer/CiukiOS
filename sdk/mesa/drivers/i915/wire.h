@@ -29,14 +29,16 @@
 #define CM_I915_DRIVER_ID 15u     /* next free private id after nouveau (10); 11-14 are Gallium families */
 #define CM_I915_PRESENT 0x40184303u /* struct cm_i915_present (CIUKI_DRM_IOCTL_PRESENT) */
 #define CM_I915_ARGUMENT_MAX 4096u /* CIUKI_DRM_IOCTL_ARGUMENT_MAX */
-/* Round 7: the adapter's GTT_COPY request (abi.h CIUKI_DRM_IOCTL_GTT_COPY,
- * struct ciuki_drm_gtt_copy; tests/host/test_i915_port.py checks this copy):
- * the fenced GTT view of a tiled object, which libdrm's map_gtt shows on
- * Linux. */
-#define CM_I915_GTT_COPY 0x40204304u
-#define CM_I915_GTT_COPY_MAX (4u << 20) /* CIUKI_DRM_GTT_COPY_MAX (linuxdrm/adapter.h) */
+/* Round 8: the adapter's MAP and UNMAP requests (abi.h CIUKI_DRM_IOCTL_MAP,
+ * _IOWR('C', 1, struct ciuki_drm_map), and CIUKI_DRM_IOCTL_UNMAP, _IOW('C',
+ * 2, struct ciuki_drm_unmap); tests/host/test_i915_port.py checks these
+ * copies): libdrm's mmap(2) and munmap(2) of an object's GTT mmap offset
+ * (drm_intel_gem_bo_map_gtt, Linux v6.1.100 gem/i915_gem_mman.c). Round 7's
+ * GTT_COPY ('C' 4) is gone. */
+#define CM_I915_MAP 0xC0204301u
+#define CM_I915_UNMAP 0x40104302u
 struct cm_i915_request {
-    uint32_t command;              /* the Linux ioctl number, or CM_I915_PRESENT */
+    uint32_t command;              /* the Linux ioctl number, or CM_I915_PRESENT/MAP/UNMAP */
     uint32_t bytes;                /* _IOC_SIZE(command) */
     void *argument;                /* the caller's record */
 };
@@ -46,12 +48,16 @@ struct cm_i915_present {
     uint32_t pitch, width, height, cpp;
 };
 #pragma pack(push, 4)
-struct cm_i915_gtt_copy {
-    uint32_t handle;
-    uint32_t write;                /* 1: data -> object, 0: object -> data */
-    uint64_t offset;               /* a byte of the object's fenced (linear) view */
+struct cm_i915_map {
+    uint64_t offset;               /* in: the object's mmap offset (GEM_MMAP_GTT) */
+    uint64_t bytes;                /* in: the length (page-rounded by the kernel) */
+    uint32_t prot;                 /* in: PROT_READ (1) or PROT_READ | PROT_WRITE (3) */
+    uint32_t pad;
+    uint64_t address;              /* out: the mapping's user address */
+};
+struct cm_i915_unmap {
+    uint64_t address;
     uint64_t bytes;
-    uint64_t data;                 /* the caller's buffer */
 };
 #pragma pack(pop)
 #endif

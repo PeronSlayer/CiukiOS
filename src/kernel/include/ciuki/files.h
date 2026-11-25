@@ -352,6 +352,17 @@ uint32_t file_image_backing_bytes(const struct file_image_backing *);
 /* Move the attachment of fresh (a paged file of the same version, opened
  * now) to a detached backing, with one hold for the caller. */
 int file_image_backing_adopt(struct file_image_backing *, const struct ciuki_file *fresh);
+/* fx-peimage round 2: the disk a paged image pages from, for the "insert
+ * the disk" prompt; 0 when its file can be read (attached again to the same
+ * file on the reinserted disk, resolved and authorized as subject), -ENXIO
+ * for an empty drive, -EXDEV for another disk there (fdtable.c). */
+struct file_image_medium {
+    uint32_t drive, serial;
+    bool serial_valid;
+    char label[34];
+};
+int file_image_backing_medium(struct file_image_backing *, struct px_node *cwd, const struct security_subject *subject,
+                              struct file_image_medium *out);
 /* The FAT file at this location is held by a paged image (posixpath.c). */
 bool file_image_backing_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first);
 /* The process's retained subject; NULL (denied) when it has none. Only a

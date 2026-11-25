@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Boot-page orchestration and the real file-backed crash fixture. */
 #include <stdio.h>
 #include <assert.h>

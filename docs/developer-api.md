@@ -10787,35 +10787,6 @@ _IOW('C', 2, struct ciuki_drm_unmap)
 
 _IOW('C', 3, struct ciuki_drm_present)
 
-fx-i915 round 7 (docs/design/f7-family-intel-gen2-gen3.md 18.3): GTT_COPY
-reads or writes `bytes` bytes of the caller's GEM object `handle` as a CPU
-access through the object's fenced GTT mapping sees them (Linux v6.1.100
-I915_GEM_MMAP_GTT and its fault handler: a tiled object's fence detiles,
-the hardware applying the bit-6 swizzle of the machine): `offset` is a
-byte of that linear view, `data` the caller's buffer (a CiukiOS user
-address, copied by the kernel), `write` 1 copies data into the object, 0
-the object into data (any other value: -EINVAL). A CiukiOS client never
-maps the aperture, and Linux's PREAD/PWRITE move raw bytes ("requiring
-manual detiling by the client", i915_gem.c 776-781) whose bit-17 swizzle
-depends on each page's physical address, which only the kernel knows. The owner answers it
-(linuxdrm adapter gtt_copy hook); without the hook -ENOTTY. Waits for the
-GPU as PREAD/PWRITE do. Nothing is copied back (_IOW).
-
-```c
-#pragma pack(push, 4)
-struct ciuki_drm_gtt_copy {
-    uint32_t handle;
-    uint32_t write;
-    uint64_t offset;
-    uint64_t bytes;
-    uint64_t data;
-};
-#pragma pack(pop)
-#define CIUKI_DRM_IOCTL_GTT_COPY 0x40204304u
-```
-
-_IOW('C', 4, struct ciuki_drm_gtt_copy)
-
 fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
 drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
 whose DRI1 family installed its module's interrupt (docs/design/
@@ -15816,6 +15787,35 @@ struct ciuki_w32_compat_args {
 };
 ```
 
+fx-peimage round 2: W32_COMPAT action 3 (W32_COMPAT_ATTRIBUTES) fills a
+struct ciuki_w32_compat_attributes at `settings` (bytes = its size) with
+the attributes Windows' application compatibility matching identifies a
+program by (apphelp SdbGetFileAttributes: SIZE, LINK_DATE, PE_CHECKSUM and
+the version resource fields), read from the PE headers and the version
+resource only, never the whole file. Its source is action 1's: the
+retained spawn entry, the spawn snapshot, or `source`/`source_bytes`.
+version: the first version_bytes bytes (at most W32_COMPAT_VERSION_BYTES)
+of the RT_VERSION resource data (VS_VERSIONINFO) the image's resource
+directory names (ID 1, else the first name; language neutral, else
+English (US), else the first). Action 1's SHA-256 is empty for a
+demand-paged image (its view is never read whole).
+
+```c
+#define W32_COMPAT_ATTRIBUTES 3u
+#define W32_COMPAT_VERSION_BYTES 2048u
+#define W32_COMPAT_HAS_VERSION 1u
+#define W32_COMPAT_VERSION_TRUNCATED 2u
+struct ciuki_w32_compat_attributes {
+    uint32_t flags;
+    uint32_t file_size;
+    uint32_t link_date;
+    uint32_t image_size;
+    uint32_t pe_checksum;
+    uint32_t version_bytes;
+    uint8_t version[W32_COMPAT_VERSION_BYTES];
+};
+```
+
 W32_REPORT_NATIVE_FAULT (G13) is only ever the `kind` of a W32_REPORT_NEXT
 record, never an action: a native (ELF) program was shut down by a
 processor fault.
@@ -15823,7 +15823,32 @@ processor fault.
 ```c
 enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
     W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT,
-    W32_REPORT_WIN16_FAULT };
+    W32_REPORT_WIN16_FAULT, W32_REPORT_HARD_ERROR, W32_REPORT_ANSWER };
+```
+
+fx-peimage round 2: W32_REPORT_HARD_ERROR (8) is only the `kind` of a
+W32_REPORT_NEXT record, never an action: the system's "insert the disk"
+prompt (Windows 9x volume tracking, Windows NT's {No Disk} / {Wrong
+Volume} hard errors), raised when a page of a running program's image must
+be read again from a removable medium that was removed or changed. code =
+the NTSTATUS (W32_HARD_ERROR_NO_DISK 0xC0000013 STATUS_NO_MEDIA_IN_DEVICE:
+the drive is empty; W32_HARD_ERROR_WRONG_VOLUME 0xC0000012
+STATUS_WRONG_VOLUME: another disk is in it), eip = the prompt's id,
+offset = the drive (0 = A:), valid = the volume serial number of the disk
+wanted, registers[0] = 1 when that serial is known, exe = the program,
+module = the disk's volume label (may be empty). The faulting thread waits
+for the desktop's W32_REPORT_ANSWER (desktop only: code = the prompt's id,
+base = W32_HARD_ERROR_RETRY or W32_HARD_ERROR_CANCEL): Retry reads the
+page from the reinserted disk (the prompt returns while it is still the
+wrong one), Cancel raises STATUS_IN_PAGE_ERROR in the program. No prompt
+while the process's error mode has SEM_FAILCRITICALERRORS
+(w32_core.h W32_S_ERROR_MODE) or without a desktop: Cancel.
+
+```c
+#define W32_HARD_ERROR_NO_DISK 0xC0000013u
+#define W32_HARD_ERROR_WRONG_VOLUME 0xC0000012u
+#define W32_HARD_ERROR_RETRY 1u
+#define W32_HARD_ERROR_CANCEL 2u
 ```
 
 W32_REPORT_WIN16_FAULT (f5-19b P6/f5-16) is both an action and a kind.
@@ -15866,6 +15891,7 @@ struct ciuki_w32_fault {
     uint32_t registers[9], stack[8];
     char exe[64], module[64];
 };
+
 
 
 

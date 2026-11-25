@@ -10,7 +10,8 @@
  * owner's i915 platform (src/kernel/drivers/video/intel2d/i915_platform.c:
  * the hardware probe that qualifies the backend, the render3d reserve =
  * engine hand-over + module bind, present_bo = the object's GTT view into
- * the scanout (round 7: i915_port_gtt_copy; GEM PREAD before),
+ * the scanout (round 8: i915_port_present_gtt, through the GTT and the
+ * fence registers; GEM PREAD before round 7),
  * unreserve = unbind + take-back), into the Linux v6.1.100 i915 module
  * (src/kernel/drivers/video/intel2d/i915) running on the gen2 model of
  * i915_gpu_model.h. The intel2d owner's lease services (driver.c
@@ -44,11 +45,15 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/intel2d/i915_platform.h"
+#include "i915_aperture_host.h"   /* round 8: the client's GTT maps over the model's aperture */
 #include <stdarg.h>
 
-/* The SDK's private copy of the adapter's PRESENT request (wire.h). */
+/* The SDK's private copies of the adapter's PRESENT, MAP and UNMAP requests (wire.h). */
 _Static_assert(CM_I915_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "wire.h CM_I915_PRESENT");
 _Static_assert(sizeof(struct cm_i915_present) == sizeof(struct ciuki_drm_present), "wire.h cm_i915_present");
+_Static_assert(CM_I915_MAP == CIUKI_DRM_IOCTL_MAP && CM_I915_UNMAP == CIUKI_DRM_IOCTL_UNMAP, "wire.h MAP/UNMAP");
+_Static_assert(sizeof(struct cm_i915_map) == sizeof(struct ciuki_drm_map), "wire.h cm_i915_map");
+_Static_assert(sizeof(struct cm_i915_unmap) == sizeof(struct ciuki_drm_unmap), "wire.h cm_i915_unmap");
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 /* ---- the transport: a 32-bit client address space -------------------------
@@ -190,11 +195,15 @@ static void h_free(void *ctx, void *p) { (void)ctx; free(p); }
 /* The kernel side of the wire: the production transport's copies
  * (render3d_transport.c: the argument copied once, the family's out bytes
  * copied back) around the DRM driver's control_ref. */
-static unsigned swaps, refused, ioctls, global_names, gtt_copies;
+static unsigned swaps, refused, ioctls, global_names, gtt_maps;
 static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes)
 {
     const struct cm_i915_request *r = data;
     if (!data || bytes != sizeof(*r) || r->command != command || !r->argument || r->bytes > CM_I915_ARGUMENT_MAX) return -EINVAL;
+    /* Round 8: the client's stores through its GTT maps reach the aperture
+     * before the kernel (and the GPU) runs; the pages fault in again after. */
+    ap_sync();
+    if (command == CM_I915_MAP) gtt_maps++;
     unsigned char copy[CM_I915_ARGUMENT_MAX];
     memcpy(copy, r->argument, r->bytes);
     ntokens = 0; next_token = TOKEN_BASE;
@@ -205,12 +214,6 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
     case DRM_IOCTL_I915_GEM_PWRITE: case DRM_IOCTL_I915_GEM_PREAD: {
         struct drm_i915_gem_pwrite *w = (void *)copy;
         w->data_ptr = token((void *)(uintptr_t)w->data_ptr, w->size);
-        break;
-    }
-    case CM_I915_GTT_COPY: {                              /* round 7: the fenced GTT view's bytes */
-        struct cm_i915_gtt_copy *g = (void *)copy;
-        g->data = token((void *)(uintptr_t)g->data, g->bytes);
-        gtt_copies++;
         break;
     }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2: {
@@ -246,13 +249,18 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
 
 static void gen3_scenes(const char *name);
 static void tiled_scenes(const char *name, bool gen3);
-static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t scan_pitch, uint32_t dcc)
+static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t scan_pitch, uint32_t dcc, bool unreadable)
 {
     bool gen3 = device == 0x258a;
     model_reset(device, bridge, gen3);
     /* Round 7: the memory configuration Linux reads at the GGTT's fence
-     * setup (DCC, intel_mchbar_regs.h 36-42; detect_bit_6_swizzle). */
+     * setup (DCC, intel_mchbar_regs.h 36-42; detect_bit_6_swizzle). Round
+     * 8: or a machine whose MCHBAR read fails while its memory controller
+     * swizzles by `dcc` (Linux: GEM_QUIRK_PIN_SWIZZLED_PAGES). */
     M.regs[0x10200u / 4] = dcc;
+    M.dcc_unreadable = unreadable;
+    M.hw_dcc = dcc;
+    unsigned maps0 = aps.maps;
     memset(&own, 0, sizeof(own));
     own.device = device; own.bridge = bridge; own.gen3 = gen3;
     if (gen3) M.ifpaddr = IFP_BUS | 1u;                 /* driver.c start(): the owner enabled its flush page */
@@ -293,7 +301,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     e = linuxdrm_ciuki_driver.open(svc, &oa, &info, &client);
     if (e) { fprintf(stderr, "%s: OPEN %d %s\n", name, e, M.lastlog); exit(1); }
     CHECK(client && info.driver == CM_I915_DRIVER_ID && info.chipset == device);
-    swaps = refused = ioctls = global_names = user_reads = user_writes = gtt_copies = 0;
+    swaps = refused = ioctls = global_names = user_reads = user_writes = gtt_maps = 0;
     const unsigned w = 64, h = 48;
     struct cm_display d = {.driver = info.driver, .chipset = info.chipset, .width = w, .height = h, .color_bits = 32,
         .depth_bits = 24, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8, .color_pitch = info.color_pitch,
@@ -427,6 +435,13 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     cm_destroy(ctx);
     /* N5 (round 3): the DRI2 names never reach the kernel. */
     CHECK(!global_names);
+    /* Round 8: libdrm unmapped every GTT map (its bufmgr's destroy), every
+     * store reached the aperture, the module answered each fault. */
+    if (aps.live || aps.failure || aps.maps == maps0) {
+        fprintf(stderr, "%s: GTT maps: %u live, %u made, failure %s\n", name, aps.live, aps.maps - maps0,
+                aps.failure ? aps.failure : "-");
+        exit(1);
+    }
     e = linuxdrm_ciuki_driver.close(client);
     if (e) { fprintf(stderr, "%s: CLOSE %d %s\n", name, e, M.lastlog); exit(1); }
     /* drm.c: the backend's unreserve after the last close: unbind, take-back. */
@@ -451,13 +466,15 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
            "unreserve = unbind + take-back; %u verified batches (run from the shadow), %u ioctls through the layer's CiukiOS "
            "adapter (family %u; %u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, "
            "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels and the kernel present "
-           "(present_bo, the object's GTT view into the scanout) agree (scanout pitch %u); RAM budget %u pages%s; round 7: %u GTT_COPY "
-           "requests (%u tiled bytes through the fence emulation), %u fenced blit spans, %u bit-6-swizzled tiled accesses "
-           "(DCC %08x)\n", device, name, renderer,
+           "(present_bo through the GTT, %u presents) agree (scanout pitch %u); RAM budget %u pages%s; round 8: %u GTT maps "
+           "(MAP of the module's mmap offsets), %u pages loaded through the aperture, %u written back, %u kernel faults after "
+           "revokes, %u CPU spans through a fence, %u fenced blit spans, %u bit-6-swizzled tiled accesses (DCC %08x%s)\n",
+           device, name, renderer,
            st.verified_batches, ioctls, info.driver, user_reads, user_writes, prims, tris, pixels,
-           states, M.nblits, M.mirrored, scan_pitch, st.ram_pages,
+           states, M.nblits, M.mirrored, st.gtt_presents, scan_pitch, st.ram_pages,
            gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "",
-           gtt_copies, st.gtt_tiled_bytes, M.fenced_spans, M.swizzled_spans, dcc);
+           aps.maps - maps0, aps.aperture_pages, aps.writebacks, aps.kernel_faults, M.cpu_fenced_spans, M.fenced_spans,
+           M.swizzled_spans, dcc, unreadable ? ", MCHBAR unreadable: Linux reports no swizzle and pins the pages" : "");
     if (gen3) printf("  %s: %u indirect primitives verified (vertex buffers inside the client), %u drawn by the model; "
                      "%u texels, %u cube texels; %u flush-page writes\n", name, st.indirect_prims, M.g3.indirect,
                      M.g3.texels, M.g3.cube_texels, M.ifp_writes);
@@ -579,14 +596,15 @@ static void gen3_scenes(const char *name)
  * texture_tiling (intel_screen.c 54-56): X tiles for textures at least 64
  * texels wide and for framebuffer-object renderbuffers (intel_mipmap_tree.c
  * 124-130, intel_fbo.c 162-172). The kernel's SET_TILING; uploads and reads
- * through the GTT view (intel_regions.c 121-122: drm_intel_gem_bo_map_gtt,
- * the kernel's GTT_COPY); clears and copies by the BLT through the fence
+ * through the GTT map (intel_regions.c 121-122: drm_intel_gem_bo_map_gtt;
+ * round 8: the kernel's GTT mmap path, the CPU's accesses through the
+ * fence registers); clears and copies by the BLT through the fence
  * registers (intel_blit.c OUT_RELOC_FENCED); the 3D engine reading and
  * drawing tiled surfaces through their own tiled bits. Every chip; on the
  * E7221 also under the dual-channel swizzles (main). */
 static void tiled_scenes(const char *name, bool gen3)
 {
-    unsigned refused0 = refused, copies0 = gtt_copies, fenced0 = M.fenced_spans;
+    unsigned refused0 = refused, maps0 = gtt_maps, fenced0 = M.fenced_spans, cpu0 = M.cpu_fenced_spans;
     unsigned pixels0 = gen3 ? M.g3.tiled_pixels : M.g3d.tiled_pixels, texels0 = M.g3.tiled_texels;
     struct i915_port_stats st0, st;
     CHECK(!intel_i915_stats(&st0));
@@ -662,22 +680,21 @@ static void tiled_scenes(const char *name, bool gen3)
     if (status != GL_FRAMEBUFFER_COMPLETE_EXT || glGetError() != GL_NO_ERROR || refused != refused0 || M.error ||
         same != 64 * 32 || (gen3 && drawn_ok != 64 * 32) || (gen3 && M.g3.tiled_texels == texels0) ||
         rb_ok != 64 * 32 || copy_ok != 64 * 32 ||
-        gtt_copies == copies0 || st.gtt_tiled_bytes == st0.gtt_tiled_bytes || !tiled_pixels || M.fenced_spans == fenced0) {
+        gtt_maps == maps0 || M.cpu_fenced_spans == cpu0 || !tiled_pixels || M.fenced_spans == fenced0) {
         fprintf(stderr, "%s: tiled scenes: FBO status %04x, GL error, refused %u, model %s, texture round trip %u of 2048, drawn "
                 "%u of 2048 (%08x want %08x), renderbuffer %u of 2048 (left %08x right %08x), copied %u of 2048 (%08x %08x), "
-                "GTT_COPY %u (%u tiled bytes), tiled pixels %u, tiled texels %u, fenced spans %u, %s\n", name, status,
-                refused - refused0, M.error ? M.error : "-", same, drawn_ok, drawn, img[21 * 64 + 37], rb_ok, left, right, copy_ok,
-                back[8 * 64 + 8], back[20 * 64 + 48], gtt_copies - copies0,
-                st.gtt_tiled_bytes - st0.gtt_tiled_bytes, tiled_pixels, M.g3.tiled_texels - texels0, M.fenced_spans - fenced0,
-                M.lastlog);
+                "GTT maps %u, CPU spans through a fence %u, tiled pixels %u, tiled texels %u, fenced spans %u, maps %s, %s\n",
+                name, status, refused - refused0, M.error ? M.error : "-", same, drawn_ok, drawn, img[21 * 64 + 37], rb_ok, left,
+                right, copy_ok, back[8 * 64 + 8], back[20 * 64 + 48], gtt_maps - maps0, M.cpu_fenced_spans - cpu0,
+                tiled_pixels, M.g3.tiled_texels - texels0, M.fenced_spans - fenced0, aps.failure ? aps.failure : "-", M.lastlog);
         exit(1);
     }
     printf("  %s: texture_tiling (upstream default): a 64x32 X-tiled texture uploaded and read back through the kernel's "
-           "fenced GTT view (%u GTT_COPY, %u tiled bytes)%s, an X-tiled renderbuffer cleared by a fenced BLT and drawn in "
-           "tiles (%u tiled pixels), read back whole, copied into the tiled texture through two fences (%u fenced spans) and "
-           "read back whole\n", name,
-           gtt_copies - copies0, st.gtt_tiled_bytes - st0.gtt_tiled_bytes,
+           "GTT mmap path (%u GTT maps, %u CPU spans through a fence register)%s, an X-tiled renderbuffer cleared by a fenced "
+           "BLT and drawn in tiles (%u tiled pixels), read back whole, copied into the tiled texture through two fences (%u "
+           "fenced spans) and read back whole\n", name, gtt_maps - maps0, M.cpu_fenced_spans - cpu0,
            gen3 ? ", sampled in tiles by the 3D engine (the whole 64x32 image)" : "", tiled_pixels, M.fenced_spans - fenced0);
+    (void)st0;
 }
 
 int main(void)
@@ -687,24 +704,30 @@ int main(void)
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
     model_platform_init();
-    run(0x3577, 0x3575, "830M", 512, 0);      /* lead decision 7: the 2D owner admits it */
-    run(0x2562, 0x2560, "845G", 256, 0);
-    run(0x3582, 0x3580, "855GM", 512, 0);
-    run(0x2572, 0x2570, "865G", 256, 0);      /* lead decision 7 */
-    run(0x258a, 0x2588, "E7221", 512, 0);     /* round 6: the classic driver's i915 context on gen3 */
+    run(0x3577, 0x3575, "830M", 512, 0, false);      /* lead decision 7: the 2D owner admits it */
+    run(0x2562, 0x2560, "845G", 256, 0, false);
+    run(0x3582, 0x3580, "855GM", 512, 0, false);
+    run(0x2572, 0x2570, "865G", 256, 0, false);      /* lead decision 7 */
+    run(0x258a, 0x2588, "E7221", 512, 0, false);     /* round 6: the classic driver's i915 context on gen3 */
     CHECK(!M.swizzled_spans);                 /* single channel: no swizzle (model_reset clears the counts per run) */
     /* Round 7: dual-channel interleaved memory (DCC addressing mode 2,
      * intel_mchbar_regs.h 37-42): with the channel XOR disabled the GPU's
      * bit-6 swizzle is bits 9/10 (I915_BIT_6_SWIZZLE_9_10); with it enabled
      * on bit 17 the CPU adds bit 17 (9_10_17, which GET_TILING reports as
      * 9_10: the GTT view needs each page's physical address). */
-    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10", 512, 2u | (1u << 10));
+    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10", 512, 2u | (1u << 10), false);
     CHECK(M.swizzled_spans);
-    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10/17", 512, 2u | (1u << 9));
+    run(0x258a, 0x2588, "E7221 dual-channel, swizzle 9/10/17", 512, 2u | (1u << 9), false);
+    CHECK(M.swizzled_spans);
+    /* Round 8 (directive: Linux's own path handles them): the MCHBAR read
+     * of DCC fails, the memory still swizzles 9/10/17. Round 7 refused the
+     * tiled maps there (GTT_COPY -EOPNOTSUPP); through the fence registers
+     * every access is the hardware's, so nothing needs the swizzle. */
+    run(0x258a, 0x2588, "E7221 MCHBAR unreadable, swizzle 9/10/17", 512, 2u | (1u << 9), true);
     CHECK(M.swizzled_spans);
     free(w); free(scan);
     printf("PASS mesa i915 -> layer adapter -> intel2d i915 platform -> Linux v6.1.100 i915 module: Mesa 7.11.2 i830 end to end on the gen2 model, "
            "its i915 context on the E7221 (gen3 model; round 7: tiled textures and renderbuffers by upstream's default, also "
-           "under the 9/10 and 9/10/17 swizzles)\n");
+           "under the 9/10 and 9/10/17 swizzles; round 8: through the GTT mmap path, also with the MCHBAR unreadable)\n");
     return 0;
 }

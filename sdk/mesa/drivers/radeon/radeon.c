@@ -185,8 +185,11 @@ static void publish(struct area *c, const struct cm_radeon_wire *w)
 /* fx-legacydrm round 5 (platform.h): Mesa's usleep in the R100/common
  * units. Every live device's register copy is refreshed from the kernel's
  * CIUKI_DRM_AGES first (a family without ages, or a capability context,
- * keeps the copy the last reply left), then the thread sleeps. */
-int cm_radeon_usleep(useconds_t us)
+ * keeps the copy the last reply left), then the thread sleeps.
+ * `unsigned int`, the type of useconds_t in the SDK libc and glibc: the
+ * PE build's compat-pe <unistd.h> declares usleep(unsigned) and defines no
+ * useconds_t. */
+int cm_radeon_usleep(unsigned int us)
 {
     for (unsigned i = 0; i < 16; i++) {
         struct area *a = areas[i];

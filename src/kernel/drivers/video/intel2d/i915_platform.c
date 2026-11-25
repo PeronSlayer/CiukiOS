@@ -32,15 +32,19 @@
  *   2D self-check under the presenter). A lost or quarantined module keeps
  *   the owner stopped and everything the layer allocated retained.
  * - PRESENT (CIUKI_DRM_IOCTL_PRESENT, the X server's DRI2SwapBuffers): the
- *   client's colour object is read through its fenced GTT view (round 7:
- *   i915_port_gtt_copy, which waits for its rendering first as GEM PREAD
- *   does; an untiled object's view is its bytes) straight into the leased
- *   scanout at (0,0), inside the presenter section; the sink accepts only
- *   the scanout's visible rows.
- * - GTT_COPY (CIUKI_DRM_IOCTL_GTT_COPY, round 7): what a client's map of a
- *   tiled object through the fenced GTT shows on Linux (drm_intel_gem_bo_
- *   map_gtt), copied by the module with the fence's address translation and
- *   the machine's bit-6 swizzle (i915_port_gtt_copy), inside the section.
+ *   client's colour object is read through the GTT with its fence register
+ *   (round 8: i915_port_present_gtt, after the object's rendering; the
+ *   owner's write-combined view of the window, driver.c
+ *   intel2d_i915_aperture_map) straight into the leased scanout at (0,0),
+ *   inside the presenter section; the sink accepts only the scanout's
+ *   visible rows.
+ * - Client mappings (round 8): the kernel's map hooks
+ *   (linuxdrm_kernel_owner_hooks, as the vmwgfx owner): a client's mmap of
+ *   an object's GTT mmap offset (libdrm drm_intel_gem_bo_map_gtt) runs the
+ *   module's GTT fault handler and maps the aperture frames of the window,
+ *   write-combined; a fence steal or an eviction revokes them and the next
+ *   access faults again (gem/i915_gem_mman.c, i915_vma_revoke_mmap).
+ *   Round 7's private GTT_COPY request is gone (no new ABI).
  * - Admission: a DRM-only render3d backend (no native features), qualified
  *   only after this boot's hardware probe passed: the self-test check (3d,
  *   display_driver.qualify_3d) hands the engine over, binds the module,
@@ -136,14 +140,30 @@ static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t valu
     if (!valid(NULL) || !platform.view.gen3) return -EPERM;
     return intel2d_i915_config_write(function, where, value, bytes);
 }
+/* Round 8: the present's view of the window (i915_port_present_gtt): the
+ * owner maps it write-combined for the read (driver.c
+ * intel2d_i915_aperture_map); nothing outside the leased window. */
+static const void *aperture_map(void *ctx, uint32_t offset, uint32_t bytes)
+{
+    (void)ctx;
+    uint64_t first = (uint64_t)platform.handed.window_first * PAGE_SIZE;
+    uint64_t end = first + (uint64_t)platform.handed.window_pages * PAGE_SIZE;
+    if (!valid(NULL) || !bytes || offset < first || (uint64_t)offset + bytes > end) return NULL;
+    return intel2d_i915_aperture_map(offset, bytes);
+}
+static void aperture_unmap(void *ctx, const void *view, uint32_t bytes)
+{
+    (void)ctx;
+    intel2d_i915_aperture_unmap(view, bytes);
+}
 /* Gen2 has no chipset flush page and no configuration write (i915_port.h:
  * NULL refuses both paths); gen3 has both. */
 static const struct i915_port_io io_gen2 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
-    .ifp_write = NULL, .pci_write = NULL};
+    .ifp_write = NULL, .pci_write = NULL, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
 static const struct i915_port_io io_gen3 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
-    .ifp_write = ifp_write, .pci_write = pci_write};
+    .ifp_write = ifp_write, .pci_write = pci_write, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
 
 /* Owner decision 2026-11-25 14:35 (replaces the round-4 bound of a quarter
  * of physical RAM): the 3D memory is the chip's whole GTT aperture as Linux
@@ -286,9 +306,8 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
     return 0;
 }
 
-/* PRESENT: the module's PREAD writes the object's rows straight into the
- * leased scanout; this "user" accepts only addresses inside its visible
- * rows. */
+/* PRESENT: the module writes the object's rows straight into the leased
+ * scanout; this "user" accepts only addresses inside its visible rows. */
 struct scan_sink { const struct fb_device *fb; };
 static int sink_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
 {
@@ -313,45 +332,22 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         r->height > fb->height || r->cpp * 8u != fb->bpp || (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
     struct scan_sink sink = {fb};
     const struct linuxdrm_user user = {&sink, sink_read, sink_write};
-    uint32_t row = r->width * r->cpp;
-    /* One PREAD when the rows coincide (a full-width drawable), else one
-     * per row. */
-    bool whole = r->pitch == fb->pitch && r->width == fb->width;
     int e = section_enter();
     if (e) return e;                                        /* a refused section touched nothing */
-    /* Round 7: the rows of the object's fenced GTT view (i915_port_gtt_copy):
-     * what the display engine scans out of a tiled buffer, and an untiled
-     * object's own bytes (the GEM PREAD of rounds 4-6). Mesa 21.3.9's
-     * Gallium i915 tiles window colour buffers X (i9x5_display_target_layout,
-     * i915_resource_texture.c 226-253). */
-    for (uint32_t y = 0; !e && y < r->height; y++) {
-        uint64_t bytes = whole ? (uint64_t)r->pitch * (r->height - 1u) + row : row;
-        e = i915_port_gtt_copy(file, r->handle, (uint64_t)r->offset + (uint64_t)y * r->pitch, bytes,
-                               (linuxdrm_u64)(uintptr_t)(fb->mapped + (uintptr_t)y * fb->pitch), false, &user);
-        if (whole) break;
-    }
+    /* Round 8: the rows through the GTT with the object's fence register
+     * (i915_port_present_gtt): what the display engine scans out of a tiled
+     * buffer, an untiled object's own bytes. Mesa 21.3.9's Gallium i915
+     * tiles window colour buffers X (i9x5_display_target_layout,
+     * i915_resource_texture.c 226-253), Mesa 7.11.2 every renderbuffer
+     * below gen 4 (intel_fbo.c 162-172). */
+    e = i915_port_present_gtt(file, r->handle, r->offset, r->pitch, r->width * r->cpp, r->height,
+                              (linuxdrm_u64)(uintptr_t)fb->mapped, fb->pitch, &user);
     section_leave();
     if (!e) platform.presents++;
     else {
         platform.present_failures++;
         if (e == -EIO) lose("present_lost");
     }
-    return e;
-}
-
-/* GTT_COPY (round 7, contract 18.3): the fenced GTT view of a client's
- * object, copied by the module (i915_port_gtt_copy) inside the owner's
- * section, as PRESENT. */
-static int gtt_copy(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_gtt_copy *r,
-                    const struct linuxdrm_user *user)
-{
-    (void)ctx;
-    if (!platform.port || platform.lost) return -ENODEV;
-    int e = section_enter();
-    if (e) return e;
-    e = i915_port_gtt_copy(file, r->handle, r->offset, r->bytes, r->data, r->write != 0, user);
-    section_leave();
-    if (e == -EIO) lose("gtt_copy_lost");
     return e;
 }
 
@@ -386,7 +382,10 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     /* No VRAM heap: GEM objects live in the layer's pages, bound in the window. */
     render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform, (struct render3d_extent){0, 0});
     platform.owner = (struct linuxdrm_ciuki_owner){.service = s, .device = NULL, .ctx = &platform, .layout = layout,
-                                                   .present_bo = present_bo, .gtt_copy = gtt_copy};
+                                                   .present_bo = present_bo};
+    /* Round 8: the client mappings of the GTT mmap path (the kernel's
+     * device areas over core/vmm.c and proc/uaddr.c, lead decision D2). */
+    linuxdrm_kernel_owner_hooks(&platform.owner);
     int e = linuxdrm_ciuki_register(&platform.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     platform.registered = true;

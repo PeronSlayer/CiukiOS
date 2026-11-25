@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Reuse the existing real RC/HID fixtures, with the production persistence
  * service and a durable byte-store fault adapter. SPDX-License-Identifier: GPL-2.0-only */
 #define main joystick_baseline_main

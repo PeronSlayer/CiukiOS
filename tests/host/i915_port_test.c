@@ -1146,6 +1146,394 @@ static void scenario_handover_gen3(void)
            "self-check and fill\n", h.window_pages);
 }
 
+/* ---- round 8: the GTT mmap path (gem/i915_gem_mman.c on the layer's maps) --
+ * The client side of libdrm's drm_intel_gem_bo_map_gtt at the layer's seam:
+ * GEM_MMAP_GTT gives the object's mmap offset, linuxdrm_map is mmap(2) of
+ * it (the module's i915_gem_mmap), linuxdrm_map_pages the page faults
+ * (vm_fault_gtt: the object pinned mappable with its fence register, the
+ * aperture frames inserted through remap_io_mapping), and a CPU access to a
+ * frame is the model's aperture_rw (GTT entry, fence, swizzle), as the
+ * hardware serves it. The raw bytes (PREAD) of what was written through
+ * the map are checked against Linux's own model of the fenced view,
+ * gem/selftests/i915_gem_mman.c tiled_offset (42-87) with setup_tile_size
+ * (288-310): X and Y, the swizzles 9/9_10/9_11/9_10_11 on the object
+ * offset (the bit-17 forms depend on each page's physical address: the
+ * selftest skips them, 365-372, and so does this check). */
+struct ref_tile { unsigned width, height, stride, size, tiling, swizzle; };
+static uint64_t ref_swizzle_bit(unsigned bit, uint64_t offset) { return (offset & (1ull << bit)) >> (bit - 6); }
+static uint64_t ref_tiled_offset(const struct ref_tile *t, uint64_t v)
+{
+    if (t->tiling == I915_TILING_NONE) return v;
+    uint64_t y = v / t->stride, x = v % t->stride;
+    v = (y / t->height) * t->stride * t->height;
+    y %= t->height;
+    if (t->tiling == I915_TILING_X) {
+        v += y * t->width;
+        v += (x / t->width) << t->size;
+        v += x % t->width;
+    } else {
+        /* 945: span 16, column 512; 915: span 32, column 256 (the
+         * selftest's constants); gen2's 128 x 16 Y tile: a column of 256
+         * (i915_gpu_model.h y_tile_offset). */
+        unsigned span = t->width == 128 ? 16u : 32u, column = span * t->height;
+        v += y * span;
+        v += (x / span) * column;
+        v += x % span;
+    }
+    switch (t->swizzle) {
+    case I915_BIT_6_SWIZZLE_9: v ^= ref_swizzle_bit(9, v); break;
+    case I915_BIT_6_SWIZZLE_9_10: v ^= ref_swizzle_bit(9, v) ^ ref_swizzle_bit(10, v); break;
+    case I915_BIT_6_SWIZZLE_9_11: v ^= ref_swizzle_bit(9, v) ^ ref_swizzle_bit(11, v); break;
+    case I915_BIT_6_SWIZZLE_9_10_11: v ^= ref_swizzle_bit(9, v) ^ ref_swizzle_bit(10, v) ^ ref_swizzle_bit(11, v); break;
+    }
+    return v;
+}
+static void ref_tile_size(struct ref_tile *t, bool gen2, bool y128)
+{
+    if (gen2) { t->height = 16; t->width = 128; t->size = 11; }
+    else if (t->tiling == I915_TILING_Y && y128) { t->height = 32; t->width = 128; t->size = 12; }
+    else { t->height = 8; t->width = 512; t->size = 12; }
+}
+static int set_tiling(struct linuxdrm_file *f, uint32_t h, uint32_t tiling, uint32_t stride, uint32_t *swizzle)
+{
+    struct drm_i915_gem_set_tiling t = { .handle = h, .tiling_mode = tiling, .stride = stride };
+    int e = ioc(f, DRM_IOCTL_I915_GEM_SET_TILING, &t);
+    if (!e && swizzle) *swizzle = t.swizzle_mode;
+    return e ? e : t.tiling_mode == tiling ? 0 : -EINVAL;
+}
+static uint64_t mmap_gtt(struct linuxdrm_file *f, uint32_t h)
+{
+    struct drm_i915_gem_mmap_gtt m = { .handle = h };
+    int e = ioc(f, DRM_IOCTL_I915_GEM_MMAP_GTT, &m);
+    if (e) fprintf(stderr, "MMAP_GTT: %d %s\n", e, M.lastlog);
+    CHECK(!e && m.offset && !(m.offset & 4095u));
+    return m.offset;
+}
+/* One mapping of `bytes` at `offset`, every page faulted (the adapter's
+ * MAP does the same, MAP_POPULATE): the frames. */
+static struct linuxdrm_mapping *map_all(struct linuxdrm_file *f, uint64_t offset, uint32_t bytes, int writable,
+                                        struct linuxdrm_map_page *pg)
+{
+    struct linuxdrm_mapping *m = NULL;
+    const void *space = NULL;
+    int e = linuxdrm_map(f, offset, bytes, writable, &m, &space);
+    if (e) fprintf(stderr, "map: %d %s\n", e, M.lastlog);
+    CHECK(!e && m && space && linuxdrm_map_size(m) == bytes / 4096u);
+    e = linuxdrm_map_pages(m, 0, bytes / 4096u, pg);
+    if (e) fprintf(stderr, "map pages: %d %s (%s)\n", e, M.lastlog, M.error ? M.error : "-");
+    CHECK(!e);
+    return m;
+}
+/* The CPU's access to the mapping's page i (the aperture frame). */
+static void cpu_rw(const struct linuxdrm_map_page *pg, uint32_t pages, uint8_t *buf, bool write)
+{
+    for (uint32_t i = 0; i < pages; i++) {
+        CHECK(pg[i].valid && !pg[i].ram && pg[i].caching == LINUXDRM_CACHING_WC);
+        CHECK(pg[i].frame >= GMADR_BUS && pg[i].frame + 4096u <= (uint64_t)GMADR_BUS + APERTURE);
+        CHECK(!aperture_rw((uint32_t)(pg[i].frame - GMADR_BUS), buf + (size_t)i * 4096u, 4096u, write));
+    }
+}
+static uint8_t gtt_pattern(uint32_t i, uint32_t salt) { return (uint8_t)((i * 131u + (i >> 9) * 7u + salt) ^ (i >> 13)); }
+/* A whole tiled object written through its GTT map, its raw bytes against
+ * the reference layout, read back through the map. */
+/* exact 1: the raw bytes where the reference puts them; 0: not checked
+ * (a page-dependent swizzle); -1: some raw bytes elsewhere (the memory
+ * swizzled while Linux reports none). */
+static void check_tiled_object(struct linuxdrm_file *f, uint32_t h, uint32_t bytes, struct ref_tile *t, int exact,
+                               uint32_t salt, const char *what)
+{
+    static uint8_t lin[1u << 20], raw[1u << 20], back[1u << 20];
+    static struct linuxdrm_map_page pg[256];
+    CHECK(bytes <= sizeof(lin));
+    for (uint32_t i = 0; i < bytes; i++) lin[i] = gtt_pattern(i, salt);
+    struct linuxdrm_mapping *m = map_all(f, mmap_gtt(f, h), bytes, 1, pg);
+    cpu_rw(pg, bytes / 4096u, lin, true);
+    CHECK(!bo_pread(f, h, 0, raw, bytes));
+    unsigned wrong = 0, first = UINT32_MAX;
+    for (uint32_t v = 0; exact && v < bytes; v++) {
+        uint64_t o = ref_tiled_offset(t, v);
+        if (o >= bytes) continue;
+        if (raw[o] != lin[v]) { wrong++; if (first == UINT32_MAX) first = v; }
+    }
+    if (exact < 0) CHECK(wrong);
+    else if (wrong) {
+        fprintf(stderr, "%s: %u of %u raw bytes not where Linux's tiled_offset puts them (first linear byte %u, tiling %u stride "
+                "%u swizzle %u)\n", what, wrong, bytes, first, t->tiling, t->stride, t->swizzle);
+        exit(1);
+    }
+    if (t->tiling != I915_TILING_NONE) CHECK(memcmp(raw, lin, bytes));   /* the fence moved the bytes */
+    memset(back, 0, bytes);
+    cpu_rw(pg, bytes / 4096u, back, false);
+    CHECK(!memcmp(back, lin, bytes));
+    CHECK(!linuxdrm_unmap(m));
+}
+static uint32_t fence_value(unsigned i) { return M.regs[(0x2000u + ((i & 8u) << 9) + (i & 7u) * 4u) / 4]; }
+static unsigned fences_valid(void)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < 16; i++) n += fence_value(i) & 1u;
+    return n;
+}
+static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char *what, uint32_t dcc, bool unreadable)
+{
+    model_reset(device, bridge, gen3);
+    M.regs[0x10200u / 4] = dcc;
+    M.dcc_unreadable = unreadable;
+    M.hw_dcc = dcc;
+    if (gen3) M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(device, bridge, gen3);
+    if (gen3) cfg.ifp_bus = 0;
+    /* The chip's aperture above the window start (32 MiB), as production
+     * leases it (contract 16.1): room for power-of-two fence regions. */
+    cfg.gtt_count = ENTRIES - WINDOW_FIRST;
+    cfg.ram_pages = RAM_PAGES - 1024;
+    M.win_pages = cfg.gtt_count;
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create %04x: %d (%s) %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 9, &f));
+    int version = 0;
+    CHECK(!getparam(f, I915_PARAM_MMAP_GTT_VERSION, &version) && version == 4);   /* i915_gem_mmap_gtt_version */
+    bool gen2 = !gen3, y128 = gen3 && model_945();
+    uint32_t region = gen2 ? 512u << 10 : 1u << 20;     /* i915_gem_fence_size: the smallest fence region */
+    unsigned nfences = y128 ? 16u : 8u;
+    /* (1) An untiled object: write-combined aperture frames, its bytes. */
+    uint32_t lin_h = bo_create(f, 65536);
+    struct ref_tile none = { .tiling = I915_TILING_NONE };
+    check_tiled_object(f, lin_h, 65536, &none, true, 1, "untiled");
+    CHECK(!fences_valid());
+    /* (2) X tiles, (3) Y tiles: whole objects through the fence. */
+    uint32_t swz = 0;
+    uint32_t xh = bo_create(f, region);
+    CHECK(!set_tiling(f, xh, I915_TILING_X, gen2 ? 1024 : 2048, &swz));
+    struct ref_tile x = { .tiling = I915_TILING_X, .stride = gen2 ? 1024 : 2048, .swizzle = swz };
+    ref_tile_size(&x, gen2, y128);
+    /* The raw layout is checked exactly where Linux knows the swizzle and it
+     * does not depend on the page (not 9/10/17: DCC dual-channel with the
+     * bit-17 XOR, which GET_TILING reports as 9/10; not an unreadable
+     * MCHBAR, reported as none while the memory swizzles). */
+    bool bit17 = (dcc & 3u) == 2u && !(dcc & (1u << 10)) && (dcc & (1u << 9));
+    int exact = unreadable ? -1 : !bit17;
+    if (unreadable) CHECK(swz == I915_BIT_6_SWIZZLE_NONE);   /* Linux's report (detect_bit_6_swizzle 718-735) */
+    unsigned revokes0 = model_revokes, cpu0 = M.cpu_fenced_spans;
+    check_tiled_object(f, xh, region, &x, exact, 2, "X");
+    CHECK(fences_valid() == 1 && M.cpu_fenced_spans > cpu0);
+    uint32_t yh = bo_create(f, region);
+    uint32_t ystride = gen2 ? 1024 : y128 ? 1024 : 2048;
+    CHECK(!set_tiling(f, yh, I915_TILING_Y, ystride, &swz));
+    if (unreadable) CHECK(swz == I915_BIT_6_SWIZZLE_NONE);
+    struct ref_tile y = { .tiling = I915_TILING_Y, .stride = ystride, .swizzle = swz };
+    ref_tile_size(&y, gen2, y128);
+    unsigned yspans = M.cpu_y_spans;
+    check_tiled_object(f, yh, region, &y, exact, 3, "Y");
+    CHECK(M.cpu_y_spans > yspans && fences_valid() == 2);
+    /* Y fence register: bit 12, pitch in 128-byte units on the 945 class
+     * (i915_write_fence_reg 122-132). */
+    bool yreg = false;
+    for (unsigned i = 0; i < nfences; i++)
+        if ((fence_value(i) & 1u) && (fence_value(i) & (1u << 12)))
+            yreg = ((fence_value(i) >> 4) & 0xfu) == (unsigned)__builtin_ctz(ystride / (gen2 || y128 ? 128u : 512u));
+    CHECK(yreg);
+    /* (4) A tiling change revokes the object's GTT maps (set_tiling ->
+     * i915_gem_object_release_mmap_gtt); the next fault maps it linear. */
+    static struct linuxdrm_map_page pg[256];
+    static uint8_t buf[1u << 20], again[1u << 20];
+    struct linuxdrm_mapping *m = map_all(f, mmap_gtt(f, xh), region, 1, pg);
+    revokes0 = model_revokes;
+    CHECK(!set_tiling(f, xh, I915_TILING_NONE, 0, NULL));
+    CHECK(model_revokes > revokes0);
+    CHECK(!linuxdrm_map_pages(m, 0, region / 4096u, pg));
+    cpu_rw(pg, region / 4096u, buf, false);
+    CHECK(!bo_pread(f, xh, 0, again, region) && !memcmp(buf, again, region));   /* now the bytes themselves */
+    CHECK(!linuxdrm_unmap(m));
+    /* (5) More tiled objects than fence registers, each mapped (every
+     * fault takes a fence; an idle fence is stolen, its object's map
+     * revoked: fence_update -> i915_vma_revoke_mmap), then the first one
+     * faulted again: a fence again, its bytes intact. */
+    uint32_t th[17];
+    struct linuxdrm_mapping *tm[17];
+    static struct linuxdrm_map_page tpg[17][128];
+    uint32_t tbytes = region, tstride = 512;             /* the smallest fence region; 512 is a pitch of both */
+    static uint8_t first_lin[1u << 20];
+    revokes0 = model_revokes;
+    uint64_t revoked0 = model_revoked_bytes;
+    for (unsigned k = 0; k <= nfences; k++) {
+        th[k] = bo_create(f, tbytes);
+        CHECK(!set_tiling(f, th[k], I915_TILING_X, tstride, NULL));
+        tm[k] = map_all(f, mmap_gtt(f, th[k]), k ? 4096u : tbytes, 1, k ? tpg[k] : pg);
+        if (!k) {
+            for (uint32_t i = 0; i < tbytes; i++) first_lin[i] = gtt_pattern(i, 77);
+            cpu_rw(pg, tbytes / 4096u, first_lin, true);
+        }
+    }
+    CHECK(model_revokes > revokes0 && model_revoked_bytes - revoked0 >= tbytes);
+    CHECK(!linuxdrm_map_pages(tm[0], 0, tbytes / 4096u, pg));
+    memset(buf, 0, tbytes);
+    cpu_rw(pg, tbytes / 4096u, buf, false);
+    CHECK(!memcmp(buf, first_lin, tbytes));
+    unsigned steals = model_revokes - revokes0;
+    for (unsigned k = 0; k <= nfences; k++) { CHECK(!linuxdrm_unmap(tm[k])); bo_close(f, th[k]); }
+    /* (6) A read-only map, and a CPU (write-back) mmap offset of the same
+     * object: vm_fault_cpu inserts the object's own pages (layer pages). */
+    {
+        struct drm_i915_gem_mmap_offset mo = { .handle = lin_h, .flags = I915_MMAP_OFFSET_WB };
+        CHECK(!ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) && mo.offset);
+        struct linuxdrm_mapping *cm = NULL;
+        const void *space = NULL;
+        CHECK(!linuxdrm_map(f, mo.offset, 65536, 0, &cm, &space));
+        static struct linuxdrm_map_page cp[16];
+        CHECK(!linuxdrm_map_pages(cm, 0, 16, cp));
+        static uint8_t raw[65536];
+        CHECK(!bo_pread(f, lin_h, 0, raw, sizeof(raw)));
+        for (unsigned i = 0; i < 16; i++) {
+            CHECK(cp[i].valid && cp[i].ram && cp[i].caching == LINUXDRM_CACHING_CACHED);
+            uint8_t *pp = bus_ptr((uint32_t)cp[i].frame, 4096);
+            CHECK(pp && !memcmp(pp, raw + i * 4096u, 4096));
+        }
+        CHECK(!linuxdrm_unmap(cm));
+        /* WC and UC need PAT (i915_gem_mmap_offset_ioctl 832-846; the
+         * module's pat_enabled() is false: -ENODEV, as Linux without PAT). */
+        mo = (struct drm_i915_gem_mmap_offset){ .handle = lin_h, .flags = I915_MMAP_OFFSET_WC };
+        CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) == -ENODEV);
+    }
+    /* (7) The legacy CPU mmap: the port's objects have no shmem file
+     * (i915_gem_mmap_ioctl 86-92: -ENXIO). */
+    {
+        struct drm_i915_gem_mmap mm = { .handle = lin_h, .size = 4096 };
+        CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENXIO);
+    }
+    bo_close(f, lin_h); bo_close(f, xh); bo_close(f, yh);
+    CHECK(!M.error);
+    CHECK(!linuxdrm_close(f));
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    for (unsigned i = WINDOW_FIRST; i < ENTRIES; i++) CHECK(M.gtt[i] == 0);
+    M.win_pages = WINDOW_PAGES;
+    check_handback();
+    printf("PASS i915 GTT mmap %04x (%s): mmap GTT version 4; an untiled object, an X-tiled and a Y-tiled one written "
+           "through their GTT maps (write-combined aperture frames, %u CPU spans through a fence, %u through a Y fence), "
+           "the raw bytes where Linux's tiled_offset puts them%s; a tiling change revoked the map and the next fault mapped "
+           "the bytes; %u tiled maps on %u fence registers: %u revokes (fence steals), the first object faulted again intact; "
+           "a write-back CPU mmap offset maps the object's pages; WC/UC offsets -ENODEV without PAT, legacy GEM_MMAP -ENXIO; "
+           "hand-back\n", device, what, M.cpu_fenced_spans, M.cpu_y_spans,
+           exact > 0 ? "" : unreadable ? " (Linux reports no swizzle; the memory swizzled the raw bytes, which the fence "
+           "hides: the round trip is exact)" : " (bit-17 swizzle: page-dependent, checked by the round trip only, as the selftest)",
+           nfences + 1, nfences, steals);
+}
+static void scenario_gtt_mmap(void) { gtt_mmap_run(0x2582, 0x2580, true, "915G, single channel", 0, false); }
+static void scenario_gtt_mmap_945(void)
+{
+    gtt_mmap_run(0x2772, 0x2770, true, "945G, 128-byte Y tiles, dual channel 9/10", 2u | (1u << 10), false);
+    CHECK(M.swizzled_spans);
+}
+static void scenario_gtt_mmap_gen2(void) { gtt_mmap_run(0x3582, 0x3580, false, "855GM", 0, false); }
+/* The directive's case: Linux cannot read the swizzle (MCHBAR reads
+ * 0xffffffff: GEM_QUIRK_PIN_SWIZZLED_PAGES, swizzle reported NONE), the
+ * hardware still swizzles 9/10/17; through the fence registers every access
+ * is the hardware's. */
+static void scenario_gtt_mmap_unknown(void)
+{
+    gtt_mmap_run(0x27a2, 0x27a0, true, "945GM, MCHBAR unreadable, memory swizzles 9/10/17", 2u | (1u << 9), true);
+    CHECK(M.swizzled_spans);
+}
+
+/* ---- round 8: USERPTR (gem/i915_gem_userptr.c on the layer's notifiers) ---
+ * As Linux v6.1.100 offers it on gen2/gen3 (has_snoop: i915_pci.c 187, 208,
+ * 247): an object over the process's own pages (I915_GEM_USERPTR), pinned
+ * at the submission that uses it (i915_gem_object_userptr_submit_init:
+ * pin_user_pages_fast), written by the GPU (a COLOR_BLT through its
+ * relocation, a snooped GTT entry: I915_CACHE_LLC), seen by the process in
+ * its own memory; an invalidation of the range (the platform's
+ * linuxdrm_user_invalidate: munmap, mprotect) advances the notifier's
+ * sequence, and the next submission unbinds, unpins and pins again; the
+ * refusals upstream makes on these chips (no READ_ONLY: no has_read_only
+ * GTT; UNSYNCHRONIZED; misaligned; PREAD/PWRITE; mmap offsets: NO_MMAP). */
+static void userptr_run(uint16_t device, uint16_t bridge, bool gen3, const char *what)
+{
+    model_reset(device, bridge, gen3);
+    if (gen3) M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(device, bridge, gen3);
+    if (gen3) cfg.ifp_bus = 0;
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create %04x: %d (%s) %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 21, &f));
+    uint8_t *user = model_user_memory(32);                 /* 128 KiB of the process */
+    memset(user, 0x11, 32u * 4096u);
+    struct drm_i915_gem_userptr up = { .user_ptr = (uintptr_t)user, .user_size = 65536 };
+    e = ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &up);
+    if (e) fprintf(stderr, "USERPTR: %d %s\n", e, M.lastlog);
+    CHECK(!e && up.handle);
+    /* The refusals of i915_gem_userptr_ioctl 501-545 on these chips. */
+    struct drm_i915_gem_userptr bad = { .user_ptr = (uintptr_t)user + 8, .user_size = 4096 };
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &bad) == -EINVAL);                       /* offset_in_page */
+    bad = (struct drm_i915_gem_userptr){ .user_ptr = (uintptr_t)user, .user_size = 4096, .flags = I915_USERPTR_READ_ONLY };
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &bad) == -ENODEV);                       /* no has_read_only GTT */
+    bad.flags = I915_USERPTR_UNSYNCHRONIZED;
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &bad) == -ENODEV);
+    bad.flags = I915_USERPTR_PROBE;                                                   /* ordinary memory: created */
+    CHECK(!ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &bad) && bad.handle);
+    bo_close(f, bad.handle);
+    static uint8_t outside[8192] __attribute__((aligned(4096)));
+    bad = (struct drm_i915_gem_userptr){ .user_ptr = (uintptr_t)outside, .user_size = 4096, .flags = I915_USERPTR_PROBE };
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_USERPTR, &bad) == -EFAULT);                       /* probe_range: not plain */
+    uint32_t word = 0;
+    CHECK(bo_pread(f, up.handle, 0, &word, 4) == -EINVAL && bo_pwrite(f, up.handle, 0, &word, 4) == -EINVAL);
+    struct drm_i915_gem_mmap_gtt mg = { .handle = up.handle };
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_GTT, &mg) == -ENODEV);                       /* I915_GEM_OBJECT_NO_MMAP */
+    CHECK(!M.user_pins);                                                              /* nothing pinned before a submission */
+    /* (1) The GPU writes the process's memory. */
+    uint32_t batch = bo_create(f, 4096);
+    e = exec_blit(f, up.handle, batch, 0xa1b2c3d4u, false);
+    if (e) fprintf(stderr, "userptr blit: %d %s\n", e, M.lastlog);
+    CHECK(!e && !bo_wait(f, up.handle, 100000000) && !M.error);
+    CHECK(M.user_pins == 1 && M.user_pinned == 16);
+    uint32_t got;
+    memcpy(&got, user + 0x100, 4);
+    CHECK(got == 0xa1b2c3d4u && user[0xff] == 0x11 && user[0x100 + 64] == 0x11);
+    /* (2) Again without an invalidation: the pages stay pinned. */
+    CHECK(!exec_blit(f, up.handle, batch, 0x01020304u, false) && !bo_wait(f, up.handle, 100000000));
+    memcpy(&got, user + 0x100, 4);
+    CHECK(got == 0x01020304u && M.user_pins == 1);
+    /* (3) The range is invalidated (munmap/mprotect of the process): the
+     * notifier waits for the GPU and advances its sequence; the next
+     * submission unbinds and unpins, then pins again. */
+    CHECK(!linuxdrm_user_invalidate(21, (uintptr_t)user, (uintptr_t)user + 4096));
+    CHECK(M.user_unpins == 0);                    /* upstream unpins at the next submission, not in the notifier */
+    CHECK(!exec_blit(f, up.handle, batch, 0x55667788u, false) && !bo_wait(f, up.handle, 100000000));
+    memcpy(&got, user + 0x100, 4);
+    CHECK(got == 0x55667788u && M.user_pins == 2 && M.user_unpins == 1 && M.user_pinned == 16);
+    /* An invalidation of another process's or another range changes nothing. */
+    CHECK(!linuxdrm_user_invalidate(22, (uintptr_t)user, (uintptr_t)user + 4096));
+    CHECK(!linuxdrm_user_invalidate(21, (uintptr_t)user + 65536, (uintptr_t)user + 131072));
+    CHECK(!exec_blit(f, up.handle, batch, 0x99aabbccu, false) && !bo_wait(f, up.handle, 100000000));
+    CHECK(M.user_pins == 2 && M.user_unpins == 1);
+    bo_close(f, batch);
+    bo_close(f, up.handle);
+    CHECK(!linuxdrm_close(f));
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    CHECK(M.user_pins == M.user_unpins && !M.user_pinned);    /* every pin given back */
+    memset(M.run_used + M.user_first, 0, M.user_pages);
+    check_handback();
+    printf("PASS i915 USERPTR %04x (%s): an object over the process's pages, pinned at its first submission, written by "
+           "a COLOR_BLT the process reads in its memory; kept pinned across submissions; an invalidation of its range "
+           "re-pinned it at the next one (pins %u, unpins %u); READ_ONLY and UNSYNCHRONIZED -ENODEV, misaligned "
+           "-EINVAL, PROBE of a device range -EFAULT, PREAD/PWRITE -EINVAL, MMAP_GTT -ENODEV; hand-back\n",
+           device, what, M.user_pins, M.user_unpins);
+}
+static void scenario_userptr(void)
+{
+    userptr_run(0x2582, 0x2580, true, "915G");
+    userptr_run(0x3582, 0x3580, false, "855GM");
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1169,6 +1557,11 @@ int main(int argc, char **argv)
     RUN("gen3-classic", scenario_gen3_classic());
     RUN("handover-gen3", scenario_handover_gen3());
     RUN("handover", scenario_handover());
+    RUN("gtt-mmap", scenario_gtt_mmap());
+    RUN("gtt-mmap-945", scenario_gtt_mmap_945());
+    RUN("gtt-mmap-gen2", scenario_gtt_mmap_gen2());
+    RUN("gtt-mmap-unknown", scenario_gtt_mmap_unknown());
+    RUN("userptr", scenario_userptr());
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN
     free(w); free(scan);

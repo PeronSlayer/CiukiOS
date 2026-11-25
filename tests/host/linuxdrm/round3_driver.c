@@ -604,6 +604,20 @@ int ciuki_r3_ttm_limits(void *arg)
     iounmap(io);
     T(!ioremap(r3->owner->bar[0] + r3->owner->bar_bytes[0] - 16, 64));
     T(!ioremap(0xfec00000u, PAGE_SIZE));
+    /* fx-r300 round 8 (D24): BAR 1, which the owner neither maps whole nor
+     * maps itself: the platform's freeable ioremap, only the range asked
+     * for (WC, then UC), each given back by iounmap; a cached request is
+     * refused (device memory is never write-back). */
+    io = ioremap_wc(r3->owner->bar[1] + 0x1010, 64);
+    T(io);
+    iowrite8(0xa5, io);
+    iounmap(io);
+    io = ioremap(r3->owner->bar[1] + 0x2010, 64);
+    T(io);
+    iowrite8(0x5a, io);
+    iounmap(io);
+    T(!ioremap_cache(r3->owner->bar[1], PAGE_SIZE));
+    T(!ioremap_wc(r3->owner->bar[1] + r3->owner->bar_bytes[1] - 16, 64));
     return 0;
 }
 

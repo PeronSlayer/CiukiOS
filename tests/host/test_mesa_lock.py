@@ -89,7 +89,7 @@ class Mach64(Family, unittest.TestCase):
     name = 'mach64'
     test = 'mach64_mesa_lock_test.c'
     units = ('mach64/mesa_owner.c', 'drm/drm.c')
-    scenarios = ('concurrent', 'refused', 'fault')
+    scenarios = ('concurrent', 'refused', 'fault', 'busmaster')
 
 
 class Nouveau(Family, unittest.TestCase):

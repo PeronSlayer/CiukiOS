@@ -135,7 +135,7 @@ static int config_valid(const struct mga_mesa_config *c) {
     return 1;
 }
 struct mga_mesa_drm *mga_mesa_create(const struct mga_mesa_host *h,const struct mga_mesa_config *c) {
-    if(!h || !h->alloc || !h->free || !h->submit || !config_valid(c)) return NULL;
+    if(!h || !h->alloc || !h->free || !h->submit || !config_valid(c) || !h->buffer!=!h->queue) return NULL;
     struct mga_mesa_drm *m=h->alloc(h->ctx,sizeof(*m));if(!m) return NULL;
     memset(m,0,sizeof(*m));m->host=*h;m->config=*c;
     m->packets=h->alloc(h->ctx,PRIMARY_BYTES);m->microcode=h->alloc(h->ctx,MGA_WARP_UCODE_SIZE);
@@ -280,6 +280,21 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
     drm_mga_sarea_t old=m->state;
     memcpy(&m->state,args+h.argument_bytes,sizeof(m->state));
     int e=-EINVAL;unsigned draws=0;bool fence_posted=false;
+    /* fx-legacydrm round 6 (L.12.2): on the retained ring a request whose
+     * data the engine reads by bus address (vertices, an index table and the
+     * vertices it names, ILOAD texels) gets its own DMA buffer from the
+     * original freelist before anything is emitted; a refusal emits nothing
+     * and keeps the reservation for the retry (A4). */
+    bool async=m->host.buffer && m->host.queue;
+    bool buffered=h.vertex_bytes && (cmd==DRM_MGA_VERTEX || cmd==DRM_MGA_INDICES || cmd==DRM_MGA_ILOAD);
+    m->buffer.bus_address=m->config.vertex_bus;
+    if(async && buffered) {
+        uint32_t bus=0;
+        e=m->host.buffer(m->host.ctx,&bus);
+        if(e) { m->stats.rejected++;memcpy(&m->state,&old,sizeof(old));return e; }
+        if(!bus || (bus&63u) || bus>UINT32_MAX-CM_MGA_BUFFER_BYTES) { m->stats.rejected++;memcpy(&m->state,&old,sizeof(old));return -EIO; }
+        m->buffer.bus_address=bus;e=-EINVAL;
+    }
     m->upstream.prim=(drm_mga_primary_buffer_t){.start=(u8 *)m->packets,.size=PRIMARY_BYTES,.space=PRIMARY_BYTES,.high_mark=1024};
     /* Registers are restored by the owner after every transaction. Their
      * software cache must never suppress the next complete state emission. */
@@ -306,7 +321,7 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
                 uint32_t offset;memcpy(&offset,vertices+at,4);
                 if((offset&3u) || offset>h.vertex_bytes || stride>h.vertex_bytes-offset ||
                     (offset<indices.end && offset+stride>indices.start) || !finite_vertex(vertices+offset,m->state.vertsize)) { valid=false;break; }
-                uint32_t address=m->config.vertex_bus+offset;memcpy(m->vertex_copy+at,&address,4);
+                uint32_t address=(uint32_t)m->buffer.bus_address+offset;memcpy(m->vertex_copy+at,&address,4);
             }
             if(valid) { vertices=m->vertex_copy;e=mga_dma_indices(&m->device,&indices,NULL);draws=(indices.end-indices.start)/12u; }
         }
@@ -346,7 +361,9 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
         e=mga_getparam(&m->device,&param,NULL);
         if(!e) { words[1]=(uint32_t)value;memcpy(args,words,sizeof(words)); }
     }
-    if(!e && m->upstream.prim.tail) e=m->host.submit(m->host.ctx,m->packets,m->upstream.prim.tail/4,
+    if(!e && m->upstream.prim.tail && async) e=m->host.queue(m->host.ctx,m->packets,m->upstream.prim.tail/4,
+        vertices,h.vertex_bytes);
+    else if(!e && m->upstream.prim.tail) e=m->host.submit(m->host.ctx,m->packets,m->upstream.prim.tail/4,
         vertices,h.vertex_bytes,m->microcode,MGA_WARP_UCODE_SIZE);
     if(!e && fence_posted && m->shared) m->shared->upstream.next_fence_to_post=m->upstream.next_fence_to_post;
     if(e) { m->upstream=saved;m->state=old;m->stats.rejected++; }
@@ -362,6 +379,18 @@ uint32_t mga_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes
     return out<=bytes ? (uint32_t)out : 0;
 }
 
+bool mga_mesa_is_wait_fence(unsigned cmd) { return cmd==DRM_MGA_WAIT_FENCE; }
+bool mga_mesa_fence_request(const void *record,uint32_t bytes,uint32_t *fence) {
+    struct cm_mga_wire h;
+    if(!record || !fence || bytes<sizeof(h)+4) return false;
+    memcpy(&h,record,sizeof(h));
+    if(h.argument_bytes!=4 || h.vertex_bytes || (uint64_t)sizeof(h)+h.argument_bytes+h.state_bytes!=bytes) return false;
+    memcpy(fence,(const unsigned char *)record+sizeof(h),4);return true;
+}
+const void *mga_mesa_microcode(const struct mga_mesa_drm *m,uint32_t *bytes) {
+    if(!m || m->device_instance || !bytes) return NULL;
+    *bytes=MGA_WARP_UCODE_SIZE;return m->microcode;
+}
 int mga_mesa_warp_initialize(struct mga_mesa_drm *m,void *ctx,uint32_t (*read)(void *,unsigned),void (*write)(void *,unsigned,uint32_t)) {
     if(!m || !read || !write || m->read || m->write) return -EINVAL;
     m->io_ctx=ctx;m->read=read;m->write=write;

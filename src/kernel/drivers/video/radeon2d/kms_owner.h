@@ -16,14 +16,20 @@
  *                           handover owner (radeon_kms/owner.h) prepares and
  *                           loads the module inside radeon2d's presenter
  *                           section; the adapter gets the bound device
- *   DRM_IOCTL_RADEON_CS     one 3D session each (the module's engine hook:
+ *   DRM_IOCTL_RADEON_CS     one 3D request each (the module's engine hook:
  *                           radeon2d's presenter section, 2D idle and saved,
- *                           the CP restarted, then drained and stopped)
- *   CIUKI_DRM_IOCTL_PRESENT no present_bo hook: the request reaches the
- *                           module's own PRESENT (radeon_kms/device.c: the
- *                           writers' fences, D7 on expiry), whose owner hook
- *                           copies the rows into the scanout at (0,0),
- *                           clipped to the mode (decision D18: CPU copy)
+ *                           the CP restarted when not retained; round 7, D19
+ *                           replaced: the claim then parks with the CP running
+ *                           the queued work, and the adapter's poll releases it
+ *                           after RADEON_KMS_HOLD_US or for a mode change)
+ *   OPEN of the whole mode  round 7 (D18 replaced): the scanout object's
+ *                           flink name in ciuki_drm_info.front and its pitch
+ *                           in color_pitch: the client's GPU blit into it is
+ *                           the present (a CS writing it is waited for)
+ *   CIUKI_DRM_IOCTL_PRESENT the CPU fallback: present_bo releases a retained
+ *                           CP, then the module's present (the writers'
+ *                           fences, D7 on expiry) whose owner hook copies the
+ *                           rows into the scanout at (0,0), clipped to the mode
  *   last client's CLOSE     render3d unreserve: the module unloaded, the CP
  *                           and bus mastering off, radeon2d's 2D context back
  *   2D owner's stop         radeon_kms_backend_stop before radeon2d's
@@ -47,12 +53,19 @@
 struct radeon_engine;
 struct render3d_backend;
 struct linuxdrm_platform;
-/* Round 6 (design 14.1): what radeon2d lends for one module lifetime: the
- * CPU window addressing BAR0 from offset 0 (only the heap mapped in it),
- * its length (the module's BAR0 length) and the 3D heap (VRAM offsets). */
+/* Round 6 (design 14.1), round 7 (15.3): what radeon2d lends for one
+ * module lifetime: the module's aperture length (the whole VRAM, the DDX's
+ * FbMapSize; the module's BAR0 length), the 3D heap (VRAM offsets: all but
+ * radeon2d's part) and the on-demand CPU mappings of the aperture
+ * (io_map/io_unmap: the layer's ioremap, linuxdrm.h; aperture_window NULL).
+ * A grant with aperture_window and no io_map is the round-6 form (host
+ * tests of a pre-mapped window). */
 struct radeon_kms_vram_grant {
     void *aperture_window;
     uint64_t aperture_bytes, heap_first, heap_end;
+    void *io_ctx;
+    void *(*io_map)(void *ctx, unsigned int offset, unsigned int bytes, int caching);
+    void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
 };
 struct radeon_kms_backend_host {
     void *ctx;
@@ -87,6 +100,18 @@ struct radeon_kms_backend_host {
      * (the round-5 host tests). */
     int (*vram_hold)(void *ctx, struct radeon_kms_vram_grant *out);
     void (*vram_release)(void *ctx);
+    /* Round 7 (lead decision D23): the crash-safe attempt marker of the
+     * module's first lifetime per boot (attempt.c display_attempt_session,
+     * key "3d-r300kms": fx-glacc's ASD record and two-failure rule, as
+     * fx-savagefam's 3D session marker). BEGIN (clear false) before the
+     * first load: 0 and *previous (an unfinished earlier attempt: 3D stays
+     * off for this boot), or -errno (storage: fail closed, 3D off); END
+     * (clear true) after the clean unload or a bounded refusal. NULL: no
+     * marker (the host tests of earlier rounds). */
+    int (*marker)(void *ctx, bool clear, bool *previous);
+    /* Round 8 (appended): the function's subsystem IDs (pci_func sub_vendor,
+     * sub_device), for upstream's AGP-mode quirk list (radeon_agp.c 275-286). */
+    unsigned int subsystem_vendor, subsystem_device;
 };
 
 /* After radeon2d's activation of a start: replaces the previous start's
@@ -107,6 +132,11 @@ struct radeon_kms_backend_stats {
     int last_error;
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
+    uint32_t scanout_offers, present_failures;   /* round 7: GPU present names given, CPU fallback failures */
+    const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
+/* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this
+ * boot (radeon2d's summary then reports DISPLAY_ATTEMPT_RETAINED). */
+bool radeon_kms_backend_attempt_retained(void);
 #endif

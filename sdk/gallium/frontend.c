@@ -166,13 +166,22 @@ static bool visual_of(const struct cm_display *d, struct pipe_screen *screen, st
 }
 
 /* A display a context may draw for: bounded size and, unless it is a
- * read-only capability display, a plane inside its memory. */
+ * read-only capability display, a plane inside its memory.
+ * fx-r300 round 7: a device display without process memory (the
+ * buffer-object families' layout from sdk/mesa/device.c bo_device_open:
+ * framebuffer NULL, front/color_pitch the family's own words) is valid as
+ * well: its family presents through the device (r300.c: a GPU blit into the
+ * owner's scanout object or CG_DRM_IOCTL_PRESENT; svga.c: its present with
+ * a CPU plane only when one is given, svga.c 225-226). Before this, every
+ * non-capability context of such a layout was refused here. */
 static bool display_valid(const struct cm_display *d) {
     if (!d->width || !d->height || d->width > CG_MAX_SIZE || d->height > CG_MAX_SIZE)
         return false;
     if (d->read_only)
         return true;
     unsigned bpp = d->color_bits / 8;
+    if (!d->framebuffer && d->ioctl && d->opaque)
+        return bpp == 2 || bpp == 4;
     if (!d->framebuffer || !bpp || d->color_pitch < (uint64_t)d->width * bpp || d->color_pitch % bpp)
         return false;
     return (uint64_t)d->front + (uint64_t)(d->height - 1) * d->color_pitch + (uint64_t)d->width * bpp <=

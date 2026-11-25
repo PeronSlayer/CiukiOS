@@ -1424,6 +1424,9 @@ declarations.patch`). The other items follow upstream; no lead choice.
 
 ### 18.3 GTT_COPY: the fenced GTT view as a private request
 
+Withdrawn in round 8 (section 19.1): the request, its record and the
+platform hook are gone; clients map objects through the GTT mmap path.
+
 New private request of the linuxdrm adapter (`abi.h`): `CIUKI_DRM_IOCTL_GTT_COPY` =
 `_IOW('C', 4, struct ciuki_drm_gtt_copy)` = 0x40204304, the next free private number
 after `PRESENT` ('C' 3) on the integration head (`main` has no private DRM request; no
@@ -1552,3 +1555,178 @@ Host model only. Silicon still needed (board or tester logs): everything of 17.7
 tiled rendering and sampling on gen2 and gen3, the BLT through fences, GTT_COPY against
 real swizzled memory (a dual-channel interleaved 915/945 board: DCC 9/10/17), and the
 present of an X-tiled colour buffer.
+
+## 19. Round 8 amendment (2026-11-25 20:00)
+
+Directive section "Round 8" (2026-11-25 19:05). Follow Linux where upstream has
+a path: no new CiukiOS ABI. Merge of `wt/beta-img53L` (`1bc22ccd8`) done in the
+working tree, not committed: one conflict, `linuxdrm/adapter.h` (this lane's
+round-7 `gtt_copy` hook against fx-r300 round 7's `poll` hook), resolved to the
+integration's side because 19.1 removes the hook.
+
+### 19.1 GTT_COPY withdrawn
+
+`CIUKI_DRM_IOCTL_GTT_COPY` ('C' 4), `struct ciuki_drm_gtt_copy`, their
+`abi_layout_test.c` rows and `docs/developer-api.md` entry, the adapter's
+dispatch and `gtt_copy` owner hook, `CIUKI_DRM_GTT_COPY_MAX`, the module's
+`i915_port_gtt_copy` (software fence emulation), the SDK copies (`wire.h`
+`CM_I915_GTT_COPY`, `cg_drm.h` `CG_DRM_IOCTL_GTT_COPY`) and both personalities'
+GTT views are gone: `abi.h`, `abi_layout_test.c`, `developer-api.md` and the
+adapter equal the integration head's again. With it goes round 7's refusal on
+machines whose bit-6 swizzle Linux cannot read (`GEM_QUIRK_PIN_SWIZZLED_PAGES`):
+through the fence registers the hardware detiles and swizzles every access,
+so nothing needs the swizzle (19.6 proves it on the model).
+
+### 19.2 The GTT mmap path (Linux v6.1.100 `gem/i915_gem_mman.c`)
+
+- **Units**: `gem/i915_gem_mman.c`, `i915_mm.c` (`remap_io_mapping`,
+  `remap_io_sg`) and `i915_mm.h`, vendored from the pinned archive and compiled
+  unchanged. `i915_driver_fops.mmap = i915_gem_mmap`; GEM_MMAP
+  (`i915_gem_mmap_ioctl`) and MMAP_OFFSET (= MMAP_GTT, `i915_gem_mmap_offset_ioctl`)
+  in the ioctl table, as `i915_driver.c` 1812-1868. GETPARAM
+  `MMAP_GTT_VERSION` answers 4.
+- **A client's map** (libdrm 2.4.33 and 2.4.110 `drm_intel_gem_bo_map_gtt`):
+  MMAP_GTT gives the object's mmap offset; mmap(2) of it is the adapter's MAP
+  (`linuxdrm/adapter.c ld_map` -> `linuxdrm_map`: the module's `i915_gem_mmap`
+  gives the vma the device's anonymous file and `vm_ops_gtt`; every page is
+  faulted as `MAP_POPULATE`); `vm_fault_gtt` pins the object mappable
+  (`PIN_MAPPABLE`, partial views when it does not fit), takes a fence register
+  for a tiled object (`i915_vma_pin_fence`) and inserts the aperture frames
+  `ggtt->gmadr.start + vma->node.start` write-combined through
+  `remap_io_mapping`; the kernel maps them into the process (the owner's
+  `linuxdrm_kernel_owner_hooks`: device areas carrying the frame's memory type,
+  PAT WC or UC- under the aperture's WC MTRR, gpu-platform-complete.md 13.1).
+- **Where the frames may lie** (D2 amended, gpu-platform-complete.md 16.5): the
+  module's owner record lends the leased window as `vram_first =
+  gtt_first << 12`, `vram_bytes = gtt_count << 12` of the aperture BAR; the
+  layer (`map.c vram_frame`) maps an I/O frame only there and only WC or UC.
+  The GGTT outside the window is ballooned, so every mappable vma lies inside.
+- **Revocation**: a fence steal (`fence_update` -> `i915_vma_revoke_mmap`), an
+  eviction or unbind, a tiling change (`i915_gem_object_set_tiling` ->
+  `i915_gem_object_release_mmap_gtt`) call `unmap_mapping_range` on the device's
+  anonymous address space; the layer's platform unmap revokes the client's
+  pages (`linuxdrm_ciuki_revoke`), and the next access faults through
+  `linuxdrm_ciuki_fault` into `vm_fault_gtt` again (a new fence, the same
+  bytes).
+- **CPU mmap offsets**: MMAP_OFFSET WB maps the object's own pages
+  (`vm_fault_cpu` -> `remap_io_sg`, layer pages, D2); WC and UC answer -ENODEV
+  as Linux without PAT (the module's `pat_enabled()` is false; PAT use by the
+  module is a later item). The legacy GEM_MMAP answers -ENXIO: the port's
+  objects have no shmem file (`i915_gem_mmap_ioctl` 86-92).
+- **Runtime PM record**: the fault handler extends the userfault wakeref
+  (416-418), so `intel_runtime_pm_init_early` now runs where
+  `i915_driver_early_probe` calls it (i915_driver.c 359) and
+  `intel_runtime_pm_driver_release` at teardown (1023-1025, after
+  `enable_rpm_wakeref_asserts`, 1140): `excluded.c`, as upstream's for a
+  device without runtime PM (intel_runtime_pm.c 629-660).
+
+### 19.3 Y tiling as Linux handles it
+
+Nothing CiukiOS-specific remains for Y: SET_TILING Y is the module's
+(`i915_tiling_ok`), the fence register is written by `i830_write_fence_reg` /
+`i915_write_fence_reg` (Y bit 12; pitch in 128-byte units for a 945-class Y
+fence, `HAS_128_BYTE_Y_TILING`, else 512, gen2 128), and the CPU's accesses go
+through the fence. The verifier admits Y-walk 3D buffers and maps as in 18.5.
+Model: Y fences with Linux's own geometry (`gem/selftests/i915_gem_mman.c`
+`setup_tile_size` 288-310, `tiled_offset` 42-87: 945 Y 128 x 32 with 16-byte
+columns of 512 bytes, 915 Y 512 x 8 with 32-byte columns of 256 bytes) and the
+Y swizzle (`detect_bit_6_swizzle` 666-735: 9, 9/11, 9/17). Gen2's Y tile
+(128 x 16, `setup_tile_size` 290-293) is modelled with 16-byte columns of 256
+bytes: the selftest's 512-byte column would overflow a 2 KiB tile and no public
+gen2 document states the walk (silicon evidence needed). The 3D engine's
+Y-tiled surfaces stay unmodelled (no upstream default asks Y on these chips).
+
+### 19.4 The present through the GTT
+
+`i915_port_present_gtt` (device.c) reads the client's colour object as a CPU
+read through its GTT mapping: the object's wait, `set_to_gtt_domain`, then
+`vm_fault_gtt`'s order (ww lock, `intel_gt_reset_trylock`, ggtt pin
+`PIN_MAPPABLE`, `i915_vma_pin_fence`), rows through `i915_port_io.aperture_map`
+(new optional lease hooks; the platform admits only the leased window;
+`driver.c intel2d_i915_aperture_map` = `vmm_ioremap` write-combined, freed
+after the read). An X-tiled colour buffer (Mesa 21.3.9 Gallium window
+buffers, Mesa 7.11.2 renderbuffers) is detiled by the fence on every machine.
+Cost on hardware: WC reads of the aperture (an uncached read path) for every
+presented frame; Linux's X server copies with the BLT instead, which needs the
+scanout inside the module's GGTT (port plan P4, the module as mode provider).
+
+### 19.5 USERPTR as the Linux module supports it on these chips
+
+- **Module**: `gem/i915_gem_userptr.c` compiled with `CONFIG_MMU_NOTIFIER`
+  (Linux offers it on gen2/gen3: `has_snoop`, i915_pci.c 187/208/247;
+  `i915_gem_userptr_ioctl` 489-583), its ioctl in the table, upstream's
+  `__i915_gem_object_release_shmem` (excluded.c), `sg_alloc_table_from_pages_segment`
+  (glue.c, lib/scatterlist.c's chunking), user pages found by frame
+  (`ciuki_i915_pfn_lookup` -> `ldrm_user_pfn_to_page`).
+- **Layer** (listed for fx-gpuplat): `struct mm_struct` per client process
+  (created by the first interval notifier, freed with the last), interval
+  notifiers (`mmu_interval_notifier_insert/remove`, `read_begin/retry`,
+  `set_seq`: mm/mmu_notifier.c's sequence rule), `pin_user_pages_fast`/
+  `unpin_user_pages` over the optional platform hooks `user_pin`/`user_unpin`,
+  `user_plain` for `I915_USERPTR_PROBE`'s VMA walk (a one-vma
+  `VMA_ITERATOR`), and `linuxdrm_user_invalidate(pid, start, end)`, which the
+  platform calls before it removes or changes user memory (munmap, mprotect,
+  exit). Without `user_pin` the notifier cannot be inserted and USERPTR
+  answers -ENODEV, Linux's answer without `CONFIG_MMU_NOTIFIER`.
+- **Kernel platform**: not provided this round (decision needed, report):
+  `proc/uaddr.c` pins (`ua_pin`) are short-lived by design (`ua_destroy`
+  panics with a live pin; a quarantined module retains its objects, so a
+  pinned userptr object would outlive the process), and munmap of a pinned
+  range answers EBUSY where Linux succeeds and notifies. A kernel
+  `user_pin` needs long-lived frame holds that survive the VA (Linux's
+  FOLL_PIN), released at unpin or reclaimed at quarantine, and notifier calls
+  from `ua_munmap`, `ua_mprotect` and the address space's teardown.
+- **libdrm**: libdrm 2.4.110's `has_userptr` probe (`posix_memalign` of a
+  page, 980) now gets its page on the PE profile too (19.7); with the kernel
+  answering -ENODEV it reports no userptr, as on Linux without the notifier.
+
+### 19.6 Model and harnesses
+
+- `tests/host/i915_gpu_model.h`: fence decode with Y and the 945-class pitch
+  unit; `aperture_rw` (CPU accesses through GTT entry, fence and swizzle);
+  `model_aperture_map` (the present's view); the platform's `unmap` hook
+  (counts the module's revokes and hands them to the harness); a machine whose
+  MCHBAR read fails (DCC reads 0xffffffff) while its memory swizzles; user
+  memory for USERPTR (`user_pin`/`user_unpin`/`user_plain` over a reserved
+  RAM region).
+- `tests/host/i915_aperture_host.c` / `.h`: the kernel's half of a client
+  mapping on the host: addresses below 4 GiB per MAP, the first access to a
+  page faults (SIGSEGV), the page is loaded through `aperture_rw` (an absent
+  page first through the owner's fault path, `linuxdrm_ciuki_fault`), the
+  bytes the client changed are written back before every kernel request, at a
+  revoke (before the fence or GTT entry changes) and at UNMAP.
+- Module scenarios (`tests/host/test_i915_port.py`): `gtt-mmap` (915G),
+  `gtt-mmap-945` (128-byte Y, dual channel 9/10), `gtt-mmap-gen2` (855GM),
+  `gtt-mmap-unknown` (945GM, MCHBAR unreadable, memory 9/10/17: Linux reports
+  no swizzle, the raw bytes are swizzled, the round trip through the fence is
+  exact), each: untiled, X and Y objects written through their maps with the
+  raw bytes where Linux's `tiled_offset` puts them, a tiling change revoking
+  the map, more tiled maps than fence registers (steals revoke, the first
+  object faults back intact), a WB CPU mmap offset, WC/UC -ENODEV, legacy
+  GEM_MMAP -ENXIO; `userptr` (915G, 855GM).
+- End to end: Mesa 7.11.2 classic on 830M/845G/855GM/865G/E7221 (plus the
+  E7221 9/10, 9/10/17 and MCHBAR-unreadable runs) and Mesa 21.3.9 Gallium on
+  915G/945G/945GME (production platform on 27ae/2772) map their tiled objects
+  through the GTT mmap path; the i686 WGL full stack does so through the
+  production wire (CONTROL_REF of MAP/UNMAP).
+
+### 19.7 `posix_memalign` in the PE profile
+
+`sdk/gallium/platform/pe_aligned.c` (a new PE platform unit): any power-of-two
+alignment that is a multiple of `sizeof(void *)` (EINVAL otherwise); up to 8
+bytes msvcrt's malloc block, above it msvcrt's `_aligned_malloc` (an
+msvcrt.dll export) recorded in a table; the units that call it (libdrm_intel,
+the only caller: Mesa's PE profile has no `HAVE_POSIX_MEMALIGN`) take `free`
+and `realloc` through `cg_pe_free`/`cg_pe_realloc` (`compat/pe/aligned_free.h`,
+forced into their PE build by `build.py`), which release a recorded block with
+`_aligned_free` and give every other block to msvcrt. Wine test: a 4096-byte
+page, 16..8192-byte alignments, realloc keeping the bytes, EINVAL, 64 live
+blocks (`tests/host/gallium_pe_aligned_wine.c`).
+
+### 19.8 Evidence boundary
+
+Host model only. Silicon (board or tester logs): CPU accesses through the
+aperture with fences on gen2 and gen3 (X and Y, the 945-class Y pitch, gen2's
+Y walk), fence steals under load, the WC mapping's memory type (PAT/MTRR), the
+present's WC read cost, a machine whose MCHBAR is unreadable, and USERPTR once
+the kernel platform provides user memory.

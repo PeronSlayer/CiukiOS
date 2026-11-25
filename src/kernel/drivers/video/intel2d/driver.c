@@ -729,6 +729,22 @@ void intel2d_i915_clflush(void *address, unsigned long bytes)
 /* fx-i915 round 4: the i915 platform reaches the CPU's WBINVD through the
  * owner too (i915_port_io wbinvd: intel-gtt.c intel_gmch_gtt_flush). */
 void intel2d_i915_wbinvd(void) { wbinvd(); }
+/* fx-i915 round 8: the i915 present reads the client's object through the
+ * GTT and its fence register (i915/device.c i915_port_present_gtt), as a
+ * CPU access through a client's GTT mapping does: a freeable kernel mapping
+ * of that part of the aperture (vmm_ioremap: write-combining under the
+ * framebuffer's MTRR or PAT, else uncached; never write-back), given back
+ * after the read. The platform asks only for the leased window. */
+const void *intel2d_i915_aperture_map(uint32_t offset, uint32_t bytes)
+{
+    if (!chip || !aperture || !bytes || offset >= aperture || bytes > aperture - offset) return 0;
+    int applied;
+    return vmm_ioremap(display.phys + offset, bytes, VMM_CACHE_WC, &applied);
+}
+void intel2d_i915_aperture_unmap(const void *view, uint32_t bytes)
+{
+    if (view) vmm_iounmap((void *)(uintptr_t)view, bytes);
+}
 bool intel2d_i915_live(void) { return live(0); }
 uint64_t intel2d_i915_now_us(void) { return now(0); }
 int intel2d_i915_handover(struct intel_handover *h)

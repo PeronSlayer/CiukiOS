@@ -322,6 +322,43 @@ def wine_run(family='softpipe'):
           flush=True)
 
 
+def wine_aligned():
+    """fx-i915 round 8: posix_memalign of the PE profile (platform/
+    pe_aligned.c, compiled with the module's PE flags) linked alone with a
+    msvcrt.dll import library into a console program
+    (tests/host/gallium_pe_aligned_wine.c) and run under Wine."""
+    wine = shutil.which('wine')
+    if not wine or '--no-wine' in sys.argv:
+        print('SKIP wine aligned: no wine on this host' if not wine else 'SKIP wine aligned: --no-wine', flush=True)
+        return
+    unit = OUT / 'pe_aligned.obj'
+    run(['clang', *profiles.target_flags('pe', 'c'), '-std=c11', '-Wall', '-Wextra', '-Werror', '-c',
+         ROOT / 'sdk/gallium/platform/pe_aligned.c', '-o', unit])
+    obj = OUT / 'wine-aligned.obj'
+    run(['clang', '--target=i686-pc-windows-msvc', '-O1', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
+         '-mno-sse', '-nostdinc', '-isystem', profiles.resource_include(), '-Wall', '-Wextra', '-Werror',
+         '-c', ROOT / 'tests/host/gallium_pe_aligned_wine.c', '-o', obj])
+    k32 = import_library(OUT / 'wak32', 'kernel32.dll', ['GetStdHandle@4', 'WriteFile@20', 'ExitProcess@4'])
+    crt = import_library(OUT / 'wacrt', 'msvcrt.dll', ['malloc', 'free', 'realloc', 'memcpy', '_aligned_malloc',
+                                                       '_aligned_free'])
+    exe = OUT / 'gallium-aligned-test.exe'
+    run(['lld-link', '-lldmingw', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
+         '/subsystem:console,4.0', '/out:' + str(exe), obj, unit, k32, crt])
+    stage = OUT / 'wine-aligned'
+    stage.mkdir(exist_ok=True)
+    shutil.copy2(exe, stage)
+    prefix = ROOT / 'build/host/wine-gallium-prefix'
+    prefix.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
+    env.update(WINEPREFIX=str(prefix), WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=')
+    result = subprocess.run([wine, exe.name], cwd=stage, env=env, capture_output=True, text=True, timeout=300)
+    lines = result.stdout.splitlines()
+    print('\n'.join('  wine: ' + l for l in lines if l.startswith(('PASS', 'FAIL'))), flush=True)
+    assert result.returncode == 0 and 'PASS posix_memalign' in lines, result.stdout[-2000:] + result.stderr[-2000:]
+    print('PASS wine aligned: posix_memalign of the PE profile (4096-byte page, 16..8192-byte alignments, free, '
+          'realloc, EINVAL) over Wine msvcrt.dll', flush=True)
+
+
 # ---- 6: module selection ---------------------------------------------------
 
 def module_selection():
@@ -409,6 +446,8 @@ def main():
         assert family in profiles.MODULE_FAMILIES, family
         pe_profile(family)
         wine_run(family)
+        if family == 'i915':
+            wine_aligned()                       # round 8: libdrm_intel's posix_memalign
         print('MEASURE ' + json.dumps(MEASURE, sort_keys=True), flush=True)
         print(f'PASS test_gallium_profiles (pe {family} only)', flush=True)
         return
@@ -419,6 +458,7 @@ def main():
     record_layouts()
     wine_run()
     wine_run('i915')
+    wine_aligned()
     module_selection()
     platform_units()
     (OUT / 'measurements.json').write_text(json.dumps(MEASURE, indent=1, sort_keys=True) + '\n')

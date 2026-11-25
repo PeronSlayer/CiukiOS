@@ -64,7 +64,8 @@ static void summary(struct collect_app *a)
     else snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("- no boot log could be read (see the list);"));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("- black box, crash, hang and startup records, the last self-test report."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Removed before saving: user, computer and network names, user folders and"));
-    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("file names, IP and MAC addresses, e-mail, IRC and Telegram names, typed text."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("personal file names, addresses, e-mail and chat names, typed text."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Program, module, symbol and shortcut names are kept, installed or portable."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Nothing is sent anywhere: choose where to save the file, then send it yourself."));
     while (n<SUMMARY_LINES) a->summary[n++][0]=0;
     for (unsigned i=0;i<SUMMARY_LINES;i++) { du_set_text(du_get(&a->ui,C_SUMMARY+(int)i),a->summary[i]); du_invalidate_widget(&a->ui,C_SUMMARY+(int)i); }

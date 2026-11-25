@@ -485,8 +485,11 @@ def profile_libdrm_commands(folder, profile, family):
         for rel in spec['sources']:
             path = spec['tree'] / rel
             obj = folder / 'obj' / lib / (rel.replace('/', '_') + '.o')
+            # Round 8: the PE build's free/realloc of posix_memalign's blocks
+            # (compat/pe/aligned_free.h; platform/pe_runtime.c).
+            pe = ['-include', str(HERE / 'compat/pe/aligned_free.h')] if profile == 'pe' else []
             cmd = ['clang', *flags, '-include', str(config),
-                   *LIBRARY_FORCED_INCLUDES.get(lib, []), *includes,
+                   *LIBRARY_FORCED_INCLUDES.get(lib, []), *pe, *includes,
                    '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
             out.append((lib, obj, cmd, path))
     return out

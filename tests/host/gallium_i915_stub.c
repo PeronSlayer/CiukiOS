@@ -27,16 +27,21 @@
  *                         i915_tiling_ok on gen3), kept per object; Y
  *                         -EINVAL (the client asks X: i915_debug.c 54);
  *                         swizzle NONE (a single-channel board);
- *   CG_DRM_IOCTL_GTT_COPY round 7: the object's fenced GTT view, X tiles of
- *                         512 x 8 bytes (i915_port_gtt_copy's geometry
- *                         without a swizzle);
+ *   GEM_MMAP_GTT          fx-i915 round 8: the object's mmap offset, as
+ *                         Linux's vma manager hands them out (one range of
+ *                         pages per object, DRM_FILE_PAGE_OFFSET_START);
+ *   CG_DRM_IOCTL_MAP      round 8: a mapping of that offset is the object's
+ *                         own bytes (this stub renders nothing and keeps no
+ *                         tiled layout: the fenced GTT view is the real
+ *                         module's, tests/host/test_i915_port.py gtt-mmap);
+ *   CG_DRM_IOCTL_UNMAP    ends it (the address and length of a MAP);
  *   GEM_MADVISE           retained = 1; GEM_BUSY busy = 0; SET_DOMAIN,
  *                         SW_FINISH, THROTTLE, WAIT 0;
  *   CG_DRM_IOCTL_PRESENT  0 when the record names a live object that holds
  *                         the frame (or -ENOTTY with
  *                         GALLIUM_I915_KERNEL_NO_PRESENT);
- *   GEM_MMAP, GEM_MMAP_GTT, GEM_MMAP_OFFSET, CG_DRM_IOCTL_MAP/UNMAP: the
- *                         kernel port gives a client no mapping: -ENODEV. */
+ *   GEM_MMAP, GEM_MMAP_OFFSET: the winsys never asks (the recorder fails
+ *                         the test if it does); -ENODEV. */
 #include "i915_drm.h"
 #include "cg_drm.h"
 #include "gallium_i915_kernel.h"
@@ -53,7 +58,12 @@ struct object {
     unsigned char *memory; /* NULL: free handle */
     uint64_t size, gtt;
     uint32_t tiling, stride; /* round 7: SET_TILING */
+    uint64_t mmap_offset;    /* round 8: GEM_MMAP_GTT's answer (0 none yet) */
+    unsigned maps;           /* live CG_DRM_IOCTL_MAP mappings */
 };
+/* include/drm/drm_vma_manager.h: DRM_FILE_PAGE_OFFSET_START on a 32-bit
+ * kernel (0x10000 pages), the first offset an ILP32 kernel hands out. */
+#define MMAP_OFFSET_START (0x10000ull << 12)
 
 struct stub {
     uint32_t pci;
@@ -62,7 +72,9 @@ struct stub {
     uint32_t next;
     uint64_t next_gtt;
     unsigned live;
-    unsigned tiled_objects, gtt_copies; /* round 7 */
+    unsigned tiled_objects; /* round 7 */
+    uint64_t next_mmap;     /* round 8 */
+    unsigned maps, unmaps;
 };
 
 static struct object *object(struct stub *s, uint32_t handle) {
@@ -187,6 +199,7 @@ static int stub_ioctl(void *ctx, unsigned long request, void *arg) {
         struct object *o = object(s, ((struct drm_gem_close *)arg)->handle);
         if (!o)
             return -EINVAL;
+        assert(!o->maps); /* libdrm unmaps before GEM_CLOSE (drm_intel_gem_bo_free) */
         free(o->memory);
         memset(o, 0, sizeof(*o));
         s->live--;
@@ -265,33 +278,43 @@ static int stub_ioctl(void *ctx, unsigned long request, void *arg) {
         t->phys_swizzle_mode = I915_BIT_6_SWIZZLE_NONE;
         return 0;
     }
-    case CG_DRM_IOCTL_GTT_COPY: {
-        const struct cg_drm_gtt_copy *c = arg;
-        struct object *o = object(s, c->handle);
+    case DRM_IOCTL_I915_GEM_MMAP_GTT: {
+        struct drm_i915_gem_mmap_gtt *m = arg;
+        struct object *o = object(s, m->handle);
         if (!o)
             return -ENOENT;
-        if (c->write > 1 || !c->bytes || c->bytes > CG_DRM_GTT_COPY_MAX || c->offset > o->size ||
-            c->bytes > o->size - c->offset || !c->data)
-            return -EINVAL;
-        unsigned char *data = (unsigned char *)(uintptr_t)c->data;
-        for (uint64_t k = 0; k < c->bytes; k++) {
-            uint64_t l = c->offset + k, t = l;
-            if (o->tiling == I915_TILING_X) {
-                uint64_t y = l / o->stride, xb = l % o->stride;
-                t = (y / 8) * o->stride * 8 + (xb / 512) * 4096 + (y % 8) * 512 + xb % 512;
-            }
-            if (t >= o->size) {                 /* the fence region's scratch page */
-                if (!c->write)
-                    data[k] = 0;
-                continue;
-            }
-            if (c->write)
-                o->memory[t] = data[k];
-            else
-                data[k] = o->memory[t];
+        if (!o->mmap_offset) {
+            o->mmap_offset = MMAP_OFFSET_START + s->next_mmap;
+            s->next_mmap += o->size;
         }
-        s->gtt_copies++;
+        m->offset = o->mmap_offset;
         return 0;
+    }
+    case CG_DRM_IOCTL_MAP: {
+        struct cg_drm_map *m = arg;
+        struct object *o = NULL;
+        for (uint32_t h = 1; h < HANDLES && !o; h++)
+            if (s->objects[h].memory && s->objects[h].mmap_offset == m->offset)
+                o = &s->objects[h];
+        if (!o || !m->bytes || m->bytes > o->size || m->pad || (m->prot != 1 && m->prot != 3))
+            return o ? -EINVAL : -EACCES;  /* drm_gem_mmap: an unknown node, or longer than the object */
+        o->maps++;
+        s->maps++;
+        m->address = (uint64_t)(uintptr_t)o->memory;
+        return 0;
+    }
+    case CG_DRM_IOCTL_UNMAP: {
+        const struct cg_drm_unmap *u = arg;
+        for (uint32_t h = 1; h < HANDLES; h++) {
+            struct object *o = &s->objects[h];
+            if (o->memory && o->maps && (uint64_t)(uintptr_t)o->memory == u->address &&
+                ((u->bytes + PAGE - 1) & ~(uint64_t)(PAGE - 1)) <= o->size) {
+                o->maps--;
+                s->unmaps++;
+                return 0;
+            }
+        }
+        return -EINVAL;
     }
     case DRM_IOCTL_I915_GEM_EXECBUFFER2:
     case DRM_IOCTL_I915_GEM_EXECBUFFER2_WR: /* same number, i915_driver.c's table entry is _WR */
@@ -310,10 +333,7 @@ static int stub_ioctl(void *ctx, unsigned long request, void *arg) {
         return 0;
     }
     case DRM_IOCTL_I915_GEM_MMAP:
-    case DRM_IOCTL_I915_GEM_MMAP_GTT:
     case DRM_IOCTL_I915_GEM_MMAP_OFFSET:
-    case CG_DRM_IOCTL_MAP:
-    case CG_DRM_IOCTL_UNMAP:
         return -ENODEV;
     default:
         return -ENOTTY; /* drm_ioctl: an ioctl the driver does not have */

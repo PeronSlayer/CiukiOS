@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production SiS DDX owner/resource/marker glue on the same device model.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>

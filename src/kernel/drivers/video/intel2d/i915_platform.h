@@ -43,6 +43,11 @@ void intel2d_i915_clflush(void *address, unsigned long bytes);
 void intel2d_i915_ifp_write(uint32_t offset, uint32_t value);
 int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes);
 void intel2d_i915_wbinvd(void);
+/* fx-i915 round 8: a write-combined kernel view of bytes [offset, offset +
+ * bytes) of the aperture (vmm_ioremap), NULL when refused; the platform
+ * asks only for the leased window. Thread context. */
+const void *intel2d_i915_aperture_map(uint32_t offset, uint32_t bytes);
+void intel2d_i915_aperture_unmap(const void *view, uint32_t bytes);
 bool intel2d_i915_live(void);
 uint64_t intel2d_i915_now_us(void);
 /* The hand-over (inside the caller's presenter 3D section) and the

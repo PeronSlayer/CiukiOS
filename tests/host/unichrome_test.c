@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production port and registry over a fake MMIO/PCI/resource/VFS boundary.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>

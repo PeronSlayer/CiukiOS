@@ -232,24 +232,10 @@ void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo
     linuxdrm_bo_vunmap(f, view);
 }
 
-/* GTT_COPY (fx-i915 round 7, abi.h): the record's shape is checked here,
- * the owner copies with the caller's memory. */
-static int ld_gtt_copy(struct ldrm_client *c, const struct ciuki_drm_gtt_copy *r, const struct linuxdrm_user *user)
-{
-    const struct linuxdrm_ciuki_owner *o = c->owner;
-    if (!o->gtt_copy) return -ENOTTY;
-    if (r->write > 1 || !r->bytes || r->bytes > CIUKI_DRM_GTT_COPY_MAX || r->offset > UINT64_MAX - r->bytes ||
-        r->data > UINT64_MAX - r->bytes) return -EINVAL;
-    return o->gtt_copy(o->ctx, c->file, r, user);
-}
-
-static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes,
-                      const struct linuxdrm_user *user)
+static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes)
 {
     if (!argument && bytes) return -EINVAL;
     switch (request) {
-    case CIUKI_DRM_IOCTL_GTT_COPY:
-        return bytes == sizeof(struct ciuki_drm_gtt_copy) ? ld_gtt_copy(c, argument, user) : -EINVAL;
     case CIUKI_DRM_IOCTL_MAP:
         return bytes == sizeof(struct ciuki_drm_map) ? ld_map(c, argument) : -EINVAL;
     case CIUKI_DRM_IOCTL_UNMAP:
@@ -343,9 +329,9 @@ static int ld_control_ref(void *priv, struct ciuki_w32_render3d_args *a, const s
     struct ldrm_client *c = priv;
     if (r->record_bytes != sizeof(struct ciuki_drm_ioctl_ref) || a->format ||
         r->ioctl.data_address || r->ioctl.data_bytes) return -EINVAL;
-    const struct linuxdrm_user user = { (void *)r->user, ld_user_read, ld_user_write };
     if (((a->resource >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
-        return ld_private(c, a->resource, r->argument, r->argument_bytes, &user);
+        return ld_private(c, a->resource, r->argument, r->argument_bytes);
+    const struct linuxdrm_user user = { (void *)r->user, ld_user_read, ld_user_write };
     return linuxdrm_ioctl(c->file, a->resource, r->argument, r->argument_bytes, r->ioctl.argument_address, &user);
 }
 
@@ -354,8 +340,8 @@ static uint32_t ld_control_out(uint32_t command, const void *record, uint32_t by
     (void)record;
     /* The private requests never reach drm_ioctl, so the layer has no
      * reply for them: MAP is _IOWR (the address comes back, also after an
-     * error, as drm_ioctl copies an _IOWR argument back); UNMAP, PRESENT
-     * and GTT_COPY are _IOW (nothing). */
+     * error, as drm_ioctl copies an _IOWR argument back); UNMAP and
+     * PRESENT are _IOW (nothing). */
     if (((command >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
         return command == CIUKI_DRM_IOCTL_MAP && bytes == sizeof(struct ciuki_drm_map) ? bytes : 0;
     return linuxdrm_ioctl_out(linuxdrm_bound(), command, bytes);
@@ -385,7 +371,10 @@ static int ld_present_plane(void *priv, const struct fb_device *fb, uint32_t pla
 static int ld_poll(void *priv)
 {
     struct ldrm_client *c = priv;
-    return linuxdrm_poll(c->owner->device);
+    /* fx-r300 round 7: the owner's own maintenance first (adapter.h poll). */
+    int e = c->owner->poll ? c->owner->poll(c->owner->ctx) : 0;
+    int q = linuxdrm_poll(c->owner->device);
+    return q ? q : e;
 }
 
 const struct drm_driver linuxdrm_ciuki_driver = {

@@ -119,6 +119,19 @@ struct model {
     unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
     uint32_t outside_last;         /* the last one (bit 31: a write) */
     unsigned fenced_spans, swizzled_spans;   /* round 7: blit bytes through a fence; tiled accesses the bit-6 swizzle moved */
+    /* round 8: CPU accesses through the aperture (the GTT mmap path): all,
+     * those inside a fence region, those through a Y-tiled fence */
+    unsigned cpu_spans, cpu_fenced_spans, cpu_y_spans;
+    /* round 8: the memory controller's configuration where the MCHBAR read
+     * of DCC fails (Linux detect_bit_6_swizzle 700-735 "Couldn't read from
+     * MCHBAR": GEM_QUIRK_PIN_SWIZZLED_PAGES, swizzle reported NONE): the
+     * register reads 0xffffffff, the hardware still swizzles by hw_dcc. */
+    bool dcc_unreadable;
+    uint32_t hw_dcc;
+    /* round 8: the process memory of the USERPTR scenarios (the top
+     * user_pages pages of the model's RAM, the platform's user_pin) */
+    uint32_t user_first, user_pages;
+    unsigned user_pins, user_unpins, user_pinned;
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -163,16 +176,19 @@ static void hws_store(uint32_t offset, uint32_t v)
  * interleaved with XOR disabled bit 6 ^= bit 9 ^ bit 10; else with bit 11 or
  * bit 17 of the address as well. The model applies it to the bus address
  * of every tiled access, as the memory controller places the GPU's tiled
- * data relative to the CPU's view (Linux's do_bit_17_swizzle). Y tiling is
- * not modelled (a frame that uses it is a model error). */
+ * data relative to the CPU's view (Linux's do_bit_17_swizzle). Round 8: Y
+ * tiles through the fence registers (the CPU's GTT mappings and the BLT,
+ * below); the 3D engine's Y-tiled surfaces stay unmodelled (no upstream
+ * default of these chips asks Y: a frame that uses one is a model error). */
 static uint32_t x_tile_offset(uint32_t xb, uint32_t y, uint32_t pitch, uint32_t tw, uint32_t th)
 {
     return (y / th) * pitch * th + (xb / tw) * tw * th + (y % th) * tw + xb % tw;
 }
+static uint32_t model_dcc(void) { return M.dcc_unreadable ? M.hw_dcc : M.regs[0x10200u / 4]; }
 static uint32_t model_swizzle(uint32_t bus)
 {
     if (!M.gen3) return bus;
-    uint32_t dcc = M.regs[0x10200u / 4];
+    uint32_t dcc = model_dcc();
     if ((dcc & 3u) != 2u) return bus;
     uint32_t b = ((bus >> 9) ^ (bus >> 10)) & 1u;
     if (!(dcc & (1u << 10))) b ^= (dcc & (1u << 9)) ? (bus >> 17) & 1u : (bus >> 11) & 1u;
@@ -195,33 +211,111 @@ static uint8_t *surface_ptr(uint32_t base, uint32_t pitch, bool tiled, uint32_t 
     if (!tiled) return gpu_ptr(base + y * pitch + xb, bytes);
     return tiled_ptr(base + x_tile_offset(xb, y, pitch, gen3_tw(), gen3_th()), bytes);
 }
-/* The fence covering a GTT address (0 none): its start, size and pitch. */
-static bool model_fence(uint32_t gpu, uint32_t *start, uint32_t *pitch)
+/* Round 8: the 945 class (945G/945GM/945GME) has 16 fence registers and
+ * 128-byte Y tiles (Linux v6.1.100 HAS_128_BYTE_Y_TILING: not 2, not
+ * 915G/915GM, so E7221 too uses 512-byte Y tiles: IS_I915G covers it). */
+static bool model_945(void) { return M.gen3 && (M.device == 0x2772 || M.device == 0x27a2 || M.device == 0x27ae); }
+/* A fence register (i915_reg.h 909-920; intel_ggtt_fencing.c
+ * i830_write_fence_reg 146-169, i915_write_fence_reg 112-144): start, size,
+ * pitch in units of the tile width (gen2 128; gen3 512, but 128 for a Y
+ * fence of the 945 class), Y bit 12, valid bit 0. Tile geometry as Linux's
+ * own model of the fenced GTT view (gem/selftests/i915_gem_mman.c
+ * setup_tile_size 288-310): gen2 128 x 16; a 945-class Y tile 128 x 32;
+ * otherwise 512 x 8. */
+struct model_fence_reg { uint32_t start, pitch, tw, th; bool y; };
+static bool model_fence_at(uint32_t gpu, struct model_fence_reg *f)
 {
-    unsigned n = M.gen3 && (M.device == 0x2772 || M.device == 0x27a2 || M.device == 0x27ae) ? 16u : 8u;
+    unsigned n = model_945() ? 16u : 8u;
     for (unsigned i = 0; i < n; i++) {
         uint32_t v = M.regs[(0x2000u + ((i & 8u) << 9) + (i & 7u) * 4u) / 4];
         if (!(v & 1u)) continue;
-        if (v & (1u << 12)) { M.error = "Y-tiled fence not modelled"; return false; }
+        bool y = (v >> 12) & 1u;
         uint32_t s = v & (M.gen3 ? 0x0ff00000u : 0x07f80000u), size = (M.gen3 ? 1u << 20 : 1u << 19) << ((v >> 8) & 0xfu);
-        if (gpu >= s && gpu - s < size) { *start = s; *pitch = (M.gen3 ? 512u : 128u) << ((v >> 4) & 0xfu); return true; }
+        if (gpu < s || gpu - s >= size) continue;
+        f->start = s;
+        f->y = y;
+        f->tw = !M.gen3 || (y && model_945()) ? 128u : 512u;
+        f->th = !M.gen3 ? 16u : y && model_945() ? 32u : 8u;
+        f->pitch = (!M.gen3 ? 128u : y && model_945() ? 128u : 512u) << ((v >> 4) & 0xfu);
+        return true;
     }
     return false;
 }
-/* A BLT access: through a fence when one covers the address (at most to the
- * end of the 64-byte half of the tile row), else linear. *n: the bytes the
- * pointer covers. */
-static uint8_t *blt_ptr(uint32_t gpu, uint32_t want, uint32_t *n)
+/* A Y tile walks columns of `span` bytes (16 for 128-byte tiles, 32 for
+ * 512-byte tiles) top to bottom, the columns side by side: Linux's
+ * tiled_offset (gem/selftests/i915_gem_mman.c 42-87), whose column sizes
+ * 512 and 256 are span x tile height for the 945 and 915 tiles. Gen2's Y
+ * tile (128 x 16, setup_tile_size 290-293) takes the same rule, a column of
+ * 16 x 16 = 256 bytes (the selftest's 512 would leave its 2 KiB tile; no
+ * public gen2 PRM states the walk: silicon evidence). */
+static uint32_t y_tile_offset(uint32_t xb, uint32_t y, uint32_t pitch, uint32_t tw, uint32_t th)
 {
-    uint32_t start, pitch;
-    if (model_fence(gpu, &start, &pitch)) {
-        uint32_t l = gpu - start, y = l / pitch, xb = l % pitch;
+    uint32_t span = tw == 128u ? 16u : 32u;
+    return (y / th) * pitch * th + (y % th) * span + (xb / span) * span * th + xb % span;
+}
+/* The bit-6 swizzle of a Y-tiled access (detect_bit_6_swizzle 666-735:
+ * swizzle_y 9, 9_11 or 9_17 where swizzle_x is 9_10, 9_10_11, 9_10_17). */
+static uint32_t model_swizzle_y(uint32_t bus)
+{
+    if (!M.gen3) return bus;
+    uint32_t dcc = model_dcc();
+    if ((dcc & 3u) != 2u) return bus;
+    uint32_t b = (bus >> 9) & 1u;
+    if (!(dcc & (1u << 10))) b ^= (dcc & (1u << 9)) ? (bus >> 17) & 1u : (bus >> 11) & 1u;
+    if (b) M.swizzled_spans++;
+    return bus ^ (b << 6);
+}
+/* A fenced access of `want` bytes at GTT address `gpu`: through the fence
+ * covering it (at most to the end of the 64-byte half of an X tile row, or
+ * of a Y column), else linear (to the end of the 64-byte block). *n: the
+ * bytes the pointer covers. *fenced, *y: what took it. */
+static uint8_t *fenced_ptr(uint32_t gpu, uint32_t want, uint32_t *n, bool *fenced, bool *y)
+{
+    struct model_fence_reg f;
+    *fenced = *y = false;
+    if (model_fence_at(gpu, &f)) {
+        uint32_t l = gpu - f.start, row = l / f.pitch, xb = l % f.pitch;
+        *fenced = true;
+        *y = f.y;
+        if (f.y) {
+            uint32_t span = f.tw == 128u ? 16u : 32u;
+            *n = want < span - xb % span ? want : span - xb % span;
+            uint32_t t = f.start + y_tile_offset(xb, row, f.pitch, f.tw, f.th), e = t >> 12;
+            if (e >= ENTRIES || !(M.gtt[e] & 1u)) return NULL;
+            return bus_ptr(model_swizzle_y((M.gtt[e] & ~4095u) + (t & 4095u)), *n);
+        }
         *n = want < 64u - (xb & 63u) ? want : 64u - (xb & 63u);
-        M.fenced_spans++;
-        return tiled_ptr(start + x_tile_offset(xb, y, pitch, gen3_tw(), gen3_th()), *n);
+        return tiled_ptr(f.start + x_tile_offset(xb, row, f.pitch, f.tw, f.th), *n);
     }
     *n = want < 64u - (gpu & 63u) ? want : 64u - (gpu & 63u);
     return gpu_ptr(gpu, *n);
+}
+/* A BLT access: the fence covering the address, as for the CPU. */
+static uint8_t *blt_ptr(uint32_t gpu, uint32_t want, uint32_t *n)
+{
+    bool fenced, y;
+    uint8_t *p = fenced_ptr(gpu, want, n, &fenced, &y);
+    if (fenced) M.fenced_spans++;
+    return p;
+}
+/* Round 8: a CPU read or write through the aperture (GMADR + gpu): the
+ * GTT entry of each page and, inside a fence region, the fence register's
+ * tiling and the bit-6 swizzle, as the hardware serves a client's GTT
+ * mapping (Linux gem/i915_gem_mman.c vm_fault_gtt) and the kernel's
+ * present. -1 when a page has no valid entry. */
+static int aperture_rw(uint32_t gpu, uint8_t *buf, uint32_t bytes, bool write)
+{
+    for (uint32_t k = 0, n; k < bytes; k += n) {
+        bool fenced, y;
+        uint8_t *p = fenced_ptr(gpu + k, bytes - k, &n, &fenced, &y);
+        if (!p) return -1;
+        M.cpu_spans++;
+        if (fenced) M.cpu_fenced_spans++;
+        if (y) M.cpu_y_spans++;
+        if (write) memcpy(p, buf + k, n);
+        else memcpy(buf + k, p, n);
+    }
+    return 0;
 }
 static int blt_read(uint8_t *dst, uint32_t gpu, uint32_t bytes)
 {
@@ -938,6 +1032,7 @@ static uint32_t mmio_read(void *ctx, uint32_t off, unsigned bytes)
         return v;
     }
     uint32_t v = M.regs[(off & ~3u) / 4] >> ((off & 3u) * 8);
+    if (M.dcc_unreadable && (off & ~3u) == 0x10200u) v = 0xffffffffu;   /* round 8: MCHBAR unreadable */
     return bytes == 4 ? v : bytes == 2 ? (v & 0xffff) : (v & 0xff);
 }
 static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
@@ -1114,16 +1209,91 @@ static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t valu
     M.error = "unexpected configuration write";
     return -EPERM;
 }
+/* Round 8: the owner's write-combined view of the window for the present
+ * (i915_port_io aperture_map): what the CPU reads through the GTT and the
+ * fences at the time of the call, copied (the model has no aperture to map). */
+static unsigned aperture_views;
+static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes)
+{
+    (void)ctx;
+    if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
+    uint8_t *v = malloc(bytes);
+    if (!v) return NULL;
+    if (aperture_rw(offset, v, bytes, false)) { free(v); M.error = "aperture view of an unmapped page"; return NULL; }
+    aperture_views++;
+    return v;
+}
+static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes) { (void)ctx; (void)bytes; free((void *)view); }
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
+    .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
 };
+/* Round 8: the platform's user memory (linuxdrm.h user_pin/user_unpin/
+ * user_plain, mm/gup.c pin_user_pages_fast): a process's pages are the
+ * region model_user_memory reserved at the top of the model's RAM (the
+ * GPU reaches them, as it reaches any RAM page through the GTT). */
+static uint8_t *model_user_memory(uint32_t pages)
+{
+    CHECK(pages && pages < RAM_PAGES / 2 && !M.user_pages);
+    M.user_first = RAM_PAGES - pages;
+    M.user_pages = pages;
+    memset(M.run_used + M.user_first, 1, pages);          /* never a run of the page service */
+    return M.window + (size_t)M.user_first * 4096u;
+}
+static bool model_user_range(linuxdrm_u64 address, linuxdrm_u64 bytes)
+{
+    uintptr_t lo = (uintptr_t)(M.window + (size_t)M.user_first * 4096u), hi = lo + (size_t)M.user_pages * 4096u;
+    return M.user_pages && address >= lo && bytes <= hi - lo && address - lo <= hi - lo - bytes;
+}
+static int user_pin(void *ctx, uint32_t pid, linuxdrm_u64 address, uint32_t pages, int write, uint32_t *bus,
+                    void **virt, void **token)
+{
+    (void)ctx; (void)pid; (void)write;
+    if ((address & 4095u) || !model_user_range(address, (linuxdrm_u64)pages * 4096u)) return -EFAULT;
+    uint8_t *a = (uint8_t *)(uintptr_t)address;
+    for (uint32_t i = 0; i < pages; i++) {
+        bus[i] = WINDOW_BUS + (uint32_t)(a - M.window) + i * 4096u;
+        virt[i] = a + (size_t)i * 4096u;
+    }
+    M.user_pins++;
+    M.user_pinned += pages;
+    CHECK(pages < 0x1000u);
+    *token = (void *)(uintptr_t)(0x1000u | pages);        /* nonzero, carries the page count for the unpin */
+    return 0;
+}
+static void user_unpin(void *ctx, void *token)
+{
+    (void)ctx;
+    M.user_unpins++;
+    M.user_pinned -= (uint32_t)((uintptr_t)token & 0xfffu);
+}
+static int user_plain(void *ctx, uint32_t pid, linuxdrm_u64 address, linuxdrm_u64 bytes)
+{
+    (void)ctx; (void)pid;
+    return model_user_range(address, bytes);
+}
+/* Round 8: unmap_mapping_range of the module (i915_vma_revoke_mmap, the
+ * fence steals and evictions of the GTT mmap path; TTM's moves elsewhere):
+ * counted, and handed to the harness's client mappings when it has them
+ * (i915_aperture_host.h: the adapter's linuxdrm_ciuki_revoke). */
+static unsigned model_revokes;
+static uint64_t model_revoked_bytes;
+static void (*model_revoke_hook)(const void *space, uint64_t offset, uint64_t bytes);
+static void model_unmap(void *ctx, const void *space, linuxdrm_u64 offset, linuxdrm_u64 bytes)
+{
+    (void)ctx;
+    model_revokes++;
+    model_revoked_bytes += bytes;
+    if (model_revoke_hook) model_revoke_hook(space, offset, bytes);
+}
 /* The layer's platform (linuxdrm_init once per process, before the first
  * port: tests/host/i915_port_test.c main). */
 static const struct linuxdrm_platform PLATFORM = {
     .ctx = NULL, .alloc = xalloc, .free = xfree, .now_ns = ldrm_now, .delay_us = delay_us, .step = relax, .log = xlog,
     .dma_alloc_run = run_alloc, .dma_free_run = run_free, .ram_bytes = ram_bytes, .irq_save = irq_save,
-    .irq_restore = irq_restore,
+    .irq_restore = irq_restore, .unmap = model_unmap,
+    .user_pin = user_pin, .user_unpin = user_unpin, .user_plain = user_plain,
 };
 static void model_platform_init(void)
 {

@@ -1,3 +1,4 @@
+#include "../../boot_buffers_fixture.h"
 /* Real sequencer with authored events and deterministic output-frame clock. */
 #define MPLAYER_TEST_FM
 #include "../../../../sdk/win32/audio/midi.c"

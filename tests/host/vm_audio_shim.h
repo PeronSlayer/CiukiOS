@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* f4-05 host build of audio/vm_source.c, audio/opl3.c and audio/mixer.c as
  * their own translation units beside the DOS VM harness: the harness is
  * single-threaded; share its fake physical IF with the VM code where that

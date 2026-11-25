@@ -15,7 +15,9 @@ the CiukiOS Gallium module, built from the shared third_party/mesa-21.3.9.
 4. tests/host/gallium_r300_test.c through cm_* against a scripted radeon KMS
    device (families, refusals, no leaks; round 3: buffer object mappings
    through the personality, the first triangle; round 4: present = blit
-   into a linear GTT object + one CG_DRM_IOCTL_PRESENT, refusals) plus
+   into a linear GTT object + one CG_DRM_IOCTL_PRESENT, refusals; round 7:
+   the GPU present, one blit stream into the owner's scanout object imported
+   by its GEM flink name, with the CPU path as the fallback) plus
    gallium_r300_seam.c (the module's device seam for CG_FAMILY_R300); the
    recorded glClear and triangle command streams must equal the fixtures the
    kernel half replays.
@@ -213,7 +215,13 @@ def main():
                 # Round 6 (directive item 3): the triangle on an R4xx board (R420
                 # 0x4A49), the fragment shader through the R400 path
                 # (R400_US_CODE_BANK/EXT), replayed by the kernel half on R420.
-                'R300_TRIANGLE_R420_DUMP': ROOT / 'tests/host/radeon_kms_r420_triangle.cs'}
+                'R300_TRIANGLE_R420_DUMP': ROOT / 'tests/host/radeon_kms_r420_triangle.cs',
+                # Round 7 (D18 replaced: PRESENT by the GPU blit as Mesa r300 does
+                # it): the triangle swapped on a display naming the owner's scanout
+                # object (GEM flink name 7, pitch 256): its GEM_OPEN ("open" record)
+                # and the blit stream writing it, no PRESENT record; replayed by the
+                # kernel half into its scanout object.
+                'R300_PRESENT_GPU_DUMP': ROOT / 'tests/host/radeon_kms_r300_present_gpu.cs'}
     recorded = {var: out / path.name for var, path in fixtures.items()}
     subprocess.run([str(binary)], check=True, env={**env, **{v: str(p) for v, p in recorded.items()}},
                    stdout=subprocess.DEVNULL)

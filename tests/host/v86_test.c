@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production V86 monitor, firmware adapter and worker with fake CPU,
  * scheduler, physical pages and ports. No second decoder/state machine.
  * SPDX-License-Identifier: GPL-2.0-only */

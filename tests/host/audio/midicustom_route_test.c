@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production shared MIDI Mapper: routing, fanout and exact retries. */
 #include <assert.h>
 #include <stdio.h>

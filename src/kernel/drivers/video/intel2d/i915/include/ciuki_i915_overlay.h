@@ -43,8 +43,11 @@
 
 /* ---- configuration: drivers/gpu/drm/i915/Kconfig.profile defaults --------
  * (Linux v6.1.100). Kconfig.debug options stay off, as in a release
- * kernel; CONFIG_DRM_I915_CAPTURE_ERROR, _USERPTR, _GVT and the PMU are
- * not part of the port (the units are not compiled, excluded.c). */
+ * kernel; CONFIG_DRM_I915_CAPTURE_ERROR, _GVT and the PMU are not part of
+ * the port (the units are not compiled, excluded.c). Round 8: USERPTR is
+ * (gem/i915_gem_userptr.c with CONFIG_MMU_NOTIFIER, the layer's interval
+ * notifiers and pin_user_pages_fast over the platform's user memory). */
+#define CONFIG_MMU_NOTIFIER 1
 #define CONFIG_DRM_I915 1
 #define CONFIG_DRM_I915_REQUEST_TIMEOUT 20000
 #define CONFIG_DRM_I915_FENCE_TIMEOUT 10000
@@ -474,6 +477,10 @@ int ciuki_i915_sg_alloc_table(struct sg_table *, unsigned int, gfp_t);
 void ciuki_i915_sg_free_table(struct sg_table *);
 void ciuki_i915_sg_init_table(struct scatterlist *, unsigned int);
 #define sg_alloc_table(t, n, g) ciuki_i915_sg_alloc_table((t), (n), (g))
+int ciuki_i915_sg_alloc_table_from_pages_segment(struct sg_table *, struct page **, unsigned int, unsigned int,
+                                                 unsigned long, unsigned int, gfp_t);
+#define sg_alloc_table_from_pages_segment(t, p, n, o, s, m, g) \
+    ciuki_i915_sg_alloc_table_from_pages_segment((t), (p), (n), (o), (s), (m), (g))
 #define sg_free_table(t) ciuki_i915_sg_free_table(t)
 #define sg_init_table(s, n) ciuki_i915_sg_init_table((s), (n))
 #define sg_init_one(sg, buf, len) (sg_init_table(sg, 1), sg_set_page(sg, virt_to_page(buf), len, offset_in_page(buf)))
@@ -856,6 +863,26 @@ static inline void remove_wait_queue(struct wait_queue_head *wq_head, struct wai
  * (__notify_execute_cb(rq, irq_work_queue)). */
 #undef irq_work_queue
 static inline bool irq_work_queue(struct irq_work *w) { return ldrm_irq_work_queue(w); }
+
+/* ---- round 8: gem/i915_gem_mman.c ------------------------------------------
+ * i915_gem_mmap_ioctl (the legacy CPU mmap, I915_GEM_MMAP) maps the
+ * object's shmem file with vm_mmap. No object of this port has a backing
+ * file (region.c: drm_gem_private_object_init, as upstream's internal and
+ * stolen objects), so the ioctl answers -ENXIO before it gets there
+ * (i915_gem_mman.c 86-92, "prime objects have no backing filp to GEM mmap
+ * pages from"); should it ever be reached, vm_mmap fails with -ENODEV and
+ * nothing is mapped. The mmap offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) are
+ * mapped through the layer's client mappings (linuxdrm/map.c). */
+#define PROT_READ 0x1
+#define PROT_WRITE 0x2
+#define MAP_SHARED 0x01
+static inline unsigned long vm_mmap(struct file *f, unsigned long addr, unsigned long len, unsigned long prot,
+                                    unsigned long flag, unsigned long offset)
+{ (void)f; (void)addr; (void)len; (void)prot; (void)flag; (void)offset; return (unsigned long)-ENODEV; }
+static inline int mmap_write_lock_killable(struct mm_struct *mm) { (void)mm; return -EINTR; }
+static inline void mmap_write_unlock(struct mm_struct *mm) { (void)mm; }
+static inline struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
+{ (void)mm; (void)addr; return NULL; }
 
 /* ---- the port's own seam into this header (glue.c) ----------------------- */
 void ciuki_i915_fault(const char *why);

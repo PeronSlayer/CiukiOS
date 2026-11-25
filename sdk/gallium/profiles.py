@@ -134,7 +134,7 @@ EXCLUDED_UNITS = {
 }
 # CiukiOS platform units added to the module (glue, -Werror).
 PLATFORM_UNITS = {'ciuki-i686': ['platform/posix_ext.c', 'platform/dl.c', 'platform/cxx_runtime.cpp'],
-                  'pe': ['platform/pe_runtime.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
+                  'pe': ['platform/pe_runtime.c', 'platform/pe_aligned.c', 'platform/pe_pthread.c', 'platform/pe_files.c', 'platform/pe_math.c',
                          'platform/pe_libc.c',
                          'platform/dl.c', 'platform/cxx_runtime.cpp']}
 # PE glue units that include ciuki/abi.h (the kernel wire: sdk/mesa/device.h)

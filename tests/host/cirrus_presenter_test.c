@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production presenter/registry plus real GD5446 engine with fake registers.
  * Adapter disk/port glue is covered independently by cirrus_driver_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */

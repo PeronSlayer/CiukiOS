@@ -150,7 +150,11 @@ static int close_device(void *ctx) {
      * and the heap's return; also after a failed idle, so the console's
      * registers are written back at least (the error stands and keeps
      * everything: quarantine, heap retained). */
+    bool was_flipping=r128_mesa_flipping(c->verifier);
     int flipped=r128_mesa_flip_cleanup(c->verifier);
+    /* fx-legacydrm round 6 (R5-6): the console's registers were written
+     * (also after a failure): captures and the pointer follow row 0 again. */
+    if(was_flipping && c->owner->shown) c->owner->shown(c->owner->transport.ctx,0,0);
     if(!e) e=flipped;
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
     /* fx-legacydrm round 4 (A2): the retained CCE given back before the
@@ -161,10 +165,18 @@ static int close_device(void *ctx) {
     unsection(c->owner);
     r128_mesa_destroy(c->verifier);c->service->host.free(c->service->host.ctx,c);return 0;
 }
+/* fx-legacydrm round 6 (R5-6): the plane a flipping client's last request
+ * left on screen, told to the owner inside the section. */
+static void shown(struct client *c) {
+    uint32_t offset,frame;
+    if(c->owner->shown && r128_mesa_shown(c->verifier,&offset,&frame))
+        c->owner->shown(c->owner->transport.ctx,offset,frame);
+}
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct client *c=ctx;if(a->format) return -EINVAL;
     int e=section(c->owner);if(e) return e;
     e=r128_mesa_control(c->verifier,a->resource,data,bytes,&a->sequence_lo,&a->sequence_hi);
+    shown(c);
     unsection(c->owner);return e;
 }
 /* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref) in the calling thread. */
@@ -174,6 +186,7 @@ static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct 
     int e=section(c->owner);if(e) return e;
     e=r128_mesa_control_ref(c->verifier,a->resource,r->argument,r->argument_bytes,r->ioctl.data_address,
                             r->ioctl.data_bytes,&user,&a->sequence_lo,&a->sequence_hi);
+    shown(c);
     unsection(c->owner);return e;
 }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {

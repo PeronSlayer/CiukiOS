@@ -27,6 +27,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+if [[ ${1:-} == --bootmap2 ]]; then
+    host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+    host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+    host_summary bootmap2
+    exit 0
+fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
@@ -128,6 +134,7 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     set -- --dosvm
 fi
 if [[ ${1:-} != --dosvm ]]; then
+host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
 host_run_group native-layout group_native_layout
 python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"

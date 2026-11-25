@@ -264,6 +264,31 @@ void *ciuki_radeon_kms_platform_windows(u64 *aperture_base, u64 *aperture_bytes,
     return bound ? platform.aperture_window : NULL;
 }
 
+/* Round 7: the owner's on-demand aperture mappings (radeon_kms_platform
+ * io_map/io_unmap) for the layer's ioremap (device.c, linuxdrm_owner). */
+void *ciuki_radeon_kms_platform_io_map(unsigned int offset, unsigned int bytes, int caching);
+void *ciuki_radeon_kms_platform_io_map(unsigned int offset, unsigned int bytes, int caching)
+{
+    return bound && platform.io_map ? platform.io_map(platform.ctx, offset, bytes, caching) : NULL;
+}
+void ciuki_radeon_kms_platform_io_unmap(void *address, unsigned int bytes);
+void ciuki_radeon_kms_platform_io_unmap(void *address, unsigned int bytes)
+{
+    if (bound && platform.io_unmap) platform.io_unmap(platform.ctx, address, bytes);
+}
+void ciuki_radeon_kms_platform_scanout(unsigned int *width, unsigned int *height, unsigned int *pitch,
+                                       unsigned int *cpp);
+void ciuki_radeon_kms_platform_scanout(unsigned int *width, unsigned int *height, unsigned int *pitch,
+                                       unsigned int *cpp)
+{
+    *width = bound ? platform.scanout_width : 0;
+    *height = bound ? platform.scanout_height : 0;
+    *pitch = bound ? platform.scanout_pitch : 0;
+    *cpp = bound ? platform.scanout_cpp : 0;
+}
+int ciuki_radeon_kms_platform_has_io(void);
+int ciuki_radeon_kms_platform_has_io(void) { return bound && platform.io_map && platform.io_unmap; }
+
 int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_image *image);
 int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_image *image)
 {

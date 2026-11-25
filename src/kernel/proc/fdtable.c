@@ -1135,6 +1135,18 @@ struct file_image_backing {
     struct vfs *vfs;
     struct file_image_attach *attach;
     uint32_t refs, active, bytes;
+    /* fx-peimage round 2: the disk and the file this image pages from, taken
+     * at the open: the absolute path, the version key (generation fields are
+     * not compared again) and the volume's identity, so a Retry of the
+     * "insert the disk" prompt finds the same file on the same disk once it
+     * is back (Windows 9x volume tracking compares the disk's serial
+     * number). */
+    char *path;
+    struct file_image_key file;
+    uint64_t volume_identity;
+    uint32_t serial;
+    bool serial_valid;
+    char label[34];
 };
 static struct file_image_backing *image_backings;
 struct paged_image {
@@ -1146,6 +1158,19 @@ static void backing_unlist(struct file_image_backing *b)
     for (struct file_image_backing **at = &image_backings; *at; at = &(*at)->next)
         if (*at == b) { *at = b->next; break; }
     b->next = 0;
+}
+/* The attachment of f (a fresh open of the same file) now serves b: its
+ * path too (the file may have been renamed meanwhile). */
+static void backing_take(struct file_image_backing *b, struct file_image_backing *f)
+{
+    backing_unlist(f);
+    b->attach = f->attach;
+    f->attach = 0;
+    char *path = b->path;
+    b->path = f->path;
+    f->path = path;
+    b->next = image_backings;
+    image_backings = b;
 }
 static void backing_detach(struct file_image_backing *b)
 {
@@ -1222,6 +1247,7 @@ void file_image_backing_put(struct file_image_backing *b)
     if (!b || --b->refs) return;
     b->active = 0;
     backing_detach(b);
+    if (b->path) kfree(b->path);
     kfree(b);
 }
 int file_image_backing_hold(struct file_image_backing *b)
@@ -1270,9 +1296,8 @@ int file_image_backing_adopt(struct file_image_backing *b, const struct ciuki_fi
 {
     struct file_image_backing *f = file_image_backing_of(fresh);
     if (!b || !f || f == b || b->attach || !f->attach || f->bytes != b->bytes) return -EINVAL;
-    backing_unlist(f);
-    b->attach = f->attach; f->attach = 0;
-    b->next = image_backings; image_backings = b;
+    backing_take(b, f);
+    b->file = f->file; /* fx-peimage round 2: the version and attachment now held */
     b->active++;
     return 0;
 }
@@ -1287,6 +1312,104 @@ bool file_image_backing_mapped(const void *vfs, const void *volume, uint32_t par
         if (first ? n->entry.first == first : (n->entry.parent == parent && n->entry.index == index)) return true;
     }
     return false;
+}
+/* fx-peimage round 2: n's absolute path (as px_getcwd_locked builds it,
+ * without a drive reservation: the open's resolution holds n). */
+static int image_path_locked(const struct px_node *n, char *out)
+{
+    char back[CIUKI_PATH_MAX];
+    unsigned used = 0, count = 0;
+    while (n != n->space->root) {
+        if (++count > FS_PATH_CHARS || !n->linked || !n->parent) return -EIO;
+        unsigned length = (unsigned)strlen(n->entry.name);
+        if (used + length + 1 >= sizeof(back)) return -ENAMETOOLONG;
+        for (unsigned i = length; i; i--) back[used++] = n->entry.name[i - 1];
+        back[used++] = '/';
+        n = n->parent;
+    }
+    if (!used) return -EIO;
+    for (unsigned i = 0; i < used; i++) out[i] = back[used - i - 1];
+    out[used] = 0;
+    return 0;
+}
+/* The disk and file identity of a new backing; namespace lock held. */
+static void backing_identify(struct px_namespace *s, struct px_node *n, struct file_image_backing *b)
+{
+    if (n->ro) {
+        image_key_ro(s, n, &b->file);
+        b->volume_identity = n->ro->volume_identity;
+        b->serial = n->ro->volume_serial;
+        b->serial_valid = n->ro->volume_serial_valid;
+        fs_ro_label_copy(b->label, sizeof(b->label), n->ro->volume_label);
+    } else if (n->volume) {
+        image_key_fat(s, n, &b->file);
+        b->serial = n->volume->volume_serial;
+        b->serial_valid = true;
+        memcpy(b->label, n->volume->volume_label, sizeof(n->volume->volume_label));
+        b->label[sizeof(n->volume->volume_label)] = 0;
+    }
+    for (unsigned i = sizeof(b->label); i-- && (!b->label[i] || b->label[i] == ' ');) b->label[i] = 0;
+    char *path = kzalloc(CIUKI_PATH_MAX);
+    size_t length = path && !image_path_locked(n, path) ? strlen(path) : 0;
+    b->path = length ? kzalloc(length + 1) : 0;
+    if (b->path) memcpy(b->path, path, length + 1);
+    kfree(path); /* without a path a Retry cannot find the file: the prompt only cancels */
+}
+/* The same file on the same disk: everything but the attachment fields. */
+static bool backing_same(const struct file_image_backing *b, const struct file_image_backing *f)
+{
+    const struct file_image_key *x = &b->file, *y = &f->file;
+    if (!x->kind || x->kind != y->kind || x->drive != y->drive || x->size != y->size || f->bytes != b->bytes ||
+        f->serial_valid != b->serial_valid || (b->serial_valid && f->serial != b->serial)) return false;
+    if (x->kind == FILE_IMAGE_KEY_RO) return x->object == y->object && f->volume_identity == b->volume_identity;
+    return x->first == y->first && x->parent == y->parent && x->index == y->index &&
+        x->write_date == y->write_date && x->write_time == y->write_time;
+}
+/* fx-peimage round 2: the medium of a paged image, for the "insert the
+ * disk" prompt (w32_paged_media_prompt). 0: its file can be read (still
+ * attached and live, or attached now again to the same file on the
+ * reinserted disk, resolved and authorized as the faulting process);
+ * -ENXIO: the drive holds no disk; -EXDEV: it holds another disk, or this
+ * path names another file; another error: no prompt can help. `out` names
+ * the disk wanted. Called without locks, from the faulting thread. */
+int file_image_backing_medium(struct file_image_backing *b, struct px_node *cwd, const struct security_subject *subject,
+                              struct file_image_medium *out)
+{
+    if (!b) return -EINVAL;
+    *out = (struct file_image_medium){ .drive = b->file.drive, .serial = b->serial, .serial_valid = b->serial_valid };
+    memcpy(out->label, b->label, sizeof(out->label));
+    struct file_image_attach *a = b->attach;
+    if (a) {
+        vfs_lock(b->vfs, 0);
+        int live = backing_live(b->vfs, a->src.node);
+        vfs_unlock(b->vfs);
+        if (!live) return 0;
+    }
+    if (!b->path || !cwd || !b->file.kind || b->file.drive >= 26) return -EIO;
+    struct ciuki_file fresh = {0};
+    struct file_image_key key;
+    int err = file_image_open_keyed_as(cwd, subject, b->path, &fresh, &key);
+    struct file_image_backing *f = err ? 0 : file_image_backing_of(&fresh);
+    if (err == -EACCES || err == -ENOMEM) {
+        /* not a medium condition: no prompt helps */
+    } else if (err || !f || !key.kind) {
+        vfs_lock(b->vfs, 0);
+        bool disk = b->vfs->volumes[b->file.drive] || b->vfs->ro_volumes[b->file.drive]; /* vfs_drive_present */
+        vfs_unlock(b->vfs);
+        err = disk ? -EXDEV : -ENXIO;
+    } else if (!backing_same(b, f)) {
+        err = -EXDEV;
+    } else {
+        /* The reinserted disk's file: its attachment replaces the dead one
+         * (whose node and run go), and the backing is in use again. */
+        backing_detach(b);
+        backing_take(b, f);
+        b->file = f->file;
+        if (klog) klog("[proc] image paged reattached drive=%c serial=%04x-%04x bytes=%u", 'A' + b->file.drive,
+                       b->serial >> 16, b->serial & 0xffffu, b->bytes);
+    }
+    if (fresh.close) fresh.close(fresh.cookie);
+    return err;
 }
 /* A paged file for the snapshot `image` of node n: the run buffer moves to
  * the backing. Namespace lock held. */
@@ -1303,6 +1426,7 @@ static int image_paged_new(struct px_namespace *s, struct px_node *n, struct fil
     px_retain(n);
     *b = (struct file_image_backing){ .next = image_backings, .vfs = s->vfs, .attach = a, .refs = 1, .active = 1,
                                       .bytes = image->bytes };
+    backing_identify(s, n, b);
     image_backings = b;
     *p = (struct paged_image){ image, b };
     *out = (struct ciuki_file){ p, image->bytes, paged_read, paged_close };

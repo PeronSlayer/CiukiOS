@@ -52,7 +52,8 @@ def main():
              '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host')]
     units = [ROOT / 'tests/host/mesa_i915_wgl_kernel_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
              ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c',
-             ROOT / 'src/kernel/drivers/video/intel2d/engine.c', ROOT / 'tests/host/display_driver_stubs.c']
+             ROOT / 'src/kernel/drivers/video/intel2d/engine.c', ROOT / 'tests/host/display_driver_stubs.c',
+             ROOT / 'tests/host/i915_aperture_host.c']   # round 8: the client's GTT maps (host half)
     units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
     units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
     units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',

@@ -152,7 +152,7 @@ void native_tests(const uint32_t *portrait)
         char q[1024],got[64];
         assert(h.publish_file && h.read_sectors);
         put("mnt/f/CIUKILOG.ZIP","earlier",7);put("mnt/f/CIUKILOG.TMP","another program",15);
-        assert(!h.publish_file(NULL,"F:\\CIUKILOG.ZIP","complete archive",16));
+        assert(!h.publish_file(NULL,"F:\\CIUKILOG.ZIP","complete archive",16,NULL));
         snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");FILE *g=fopen(q,"rb");assert(g);size_t k=fread(got,1,sizeof(got),g);fclose(g);
         assert(k==16 && !memcmp(got,"complete archive",16));
         snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.TMP");g=fopen(q,"rb");assert(g);k=fread(got,1,sizeof(got),g);fclose(g);
@@ -161,11 +161,11 @@ void native_tests(const uint32_t *portrait)
         while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;
         closedir(dir);assert(!temporaries);
         /* Not USB, or the stick removed: refused, the earlier archive kept. */
-        assert(h.publish_file(NULL,"E:\\CIUKILOG.ZIP","x",1)==-EROFS);
-        removable=0;assert(h.publish_file(NULL,"F:\\CIUKILOG.ZIP","x",1)==-EROFS);removable=1u<<5;
+        assert(h.publish_file(NULL,"E:\\CIUKILOG.ZIP","x",1,NULL)==-EROFS);
+        removable=0;assert(h.publish_file(NULL,"F:\\CIUKILOG.ZIP","x",1,NULL)==-EROFS);removable=1u<<5;
         /* A publication that cannot complete (the target is a busy folder): the temporary removed, the target as it was. */
         directory("mnt/f/BUSY.ZIP");directory("mnt/f/BUSY.ZIP/inner");
-        assert(h.publish_file(NULL,"F:\\BUSY.ZIP","x",1)<0);
+        assert(h.publish_file(NULL,"F:\\BUSY.ZIP","x",1,NULL)<0);
         struct stat st;snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/BUSY.ZIP/inner");assert(!stat(q,&st)&&S_ISDIR(st.st_mode));
         dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);
         while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;

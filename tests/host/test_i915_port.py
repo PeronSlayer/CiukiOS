@@ -37,7 +37,11 @@ ARCHIVE_SHA256 = 'b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
 JOBS = 8   # parallel compiles (the runner itself is one host test at a time)
 SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', 'verifier', 'verifier-state', 'gen3',
-             'gen3-945', 'gen3-noflush', 'gen3-upstream-ids', 'gen3-classic', 'handover', 'handover-gen3', 'lost')
+             'gen3-945', 'gen3-noflush', 'gen3-upstream-ids', 'gen3-classic', 'handover', 'handover-gen3',
+             # Round 8: the GTT mmap path with fence registers.
+             'gtt-mmap', 'gtt-mmap-945', 'gtt-mmap-gen2', 'gtt-mmap-unknown',
+             # Round 8: USERPTR as the Linux module supports it on these chips.
+             'userptr', 'lost')
 
 
 def load(name, path):
@@ -103,38 +107,36 @@ def check_hashes():
 
 
 def present_record():
-    """sdk/mesa/drivers/i915/wire.h keeps a private copy of the adapter's
-    PRESENT request (abi.h's S_IF/PROT names collide with a host C
-    library's): it must be abi.h's struct ciuki_drm_present and
-    CIUKI_DRM_IOCTL_PRESENT. Checked freestanding for i686."""
+    """sdk/mesa/drivers/i915/wire.h keeps private copies of the adapter's
+    PRESENT, MAP and UNMAP requests (abi.h's S_IF/PROT names collide with a
+    host C library's): they must be abi.h's struct ciuki_drm_present,
+    ciuki_drm_map and ciuki_drm_unmap and their request numbers. Checked
+    freestanding for i686. Round 8: round 7's GTT_COPY ('C' 4) is gone from
+    abi.h, the adapter, wire.h and sdk/gallium/cg_drm.h (no new ABI: the
+    GTT mmap path of the module)."""
     snippet = (
         '#include <stddef.h>\n#include "wire.h"\n#include <ciuki/abi.h>\n'
         '_Static_assert(CM_I915_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "request");\n'
         '_Static_assert(sizeof(struct cm_i915_present) == sizeof(struct ciuki_drm_present), "size");\n'
         + ''.join(f'_Static_assert(offsetof(struct cm_i915_present, {f}) == offsetof(struct ciuki_drm_present, {f}), "{f}");\n'
                   for f in ('handle', 'offset', 'pitch', 'width', 'height', 'cpp'))
-        # Round 7: GTT_COPY, the same way.
-        + '_Static_assert(CM_I915_GTT_COPY == CIUKI_DRM_IOCTL_GTT_COPY, "gtt request");\n'
-        '_Static_assert(sizeof(struct cm_i915_gtt_copy) == sizeof(struct ciuki_drm_gtt_copy), "gtt size");\n'
-        + ''.join(f'_Static_assert(offsetof(struct cm_i915_gtt_copy, {f}) == offsetof(struct ciuki_drm_gtt_copy, {f}), "{f}");\n'
-                  for f in ('handle', 'write', 'offset', 'bytes', 'data')))
+        + '_Static_assert(CM_I915_MAP == CIUKI_DRM_IOCTL_MAP && CM_I915_UNMAP == CIUKI_DRM_IOCTL_UNMAP, "map");\n'
+        '_Static_assert(sizeof(struct cm_i915_map) == sizeof(struct ciuki_drm_map), "map size");\n'
+        '_Static_assert(sizeof(struct cm_i915_unmap) == sizeof(struct ciuki_drm_unmap), "unmap size");\n'
+        + ''.join(f'_Static_assert(offsetof(struct cm_i915_map, {f}) == offsetof(struct ciuki_drm_map, {f}), "{f}");\n'
+                  for f in ('offset', 'bytes', 'prot', 'pad', 'address'))
+        + ''.join(f'_Static_assert(offsetof(struct cm_i915_unmap, {f}) == offsetof(struct ciuki_drm_unmap, {f}), "{f}");\n'
+                  for f in ('address', 'bytes')))
     run(['clang', '--target=i686-unknown-elf', '-ffreestanding', '-std=c17', '-Wall', '-Werror', '-fsyntax-only',
          '-I', ROOT / 'sdk/mesa/drivers/i915', '-I', ROOT / 'src/kernel/include', '-x', 'c', '-'], input=snippet, text=True)
-    # Round 7: the Gallium client's copy (sdk/gallium/cg_drm.h) too.
-    gallium = ('#include <stddef.h>\n#include "cg_drm.h"\n#include <ciuki/abi.h>\n'
-               '_Static_assert(CG_DRM_IOCTL_GTT_COPY == CIUKI_DRM_IOCTL_GTT_COPY, "gtt request");\n'
-               '_Static_assert(sizeof(struct cg_drm_gtt_copy) == sizeof(struct ciuki_drm_gtt_copy), "gtt size");\n'
-               + ''.join(f'_Static_assert(offsetof(struct cg_drm_gtt_copy, {f}) == offsetof(struct ciuki_drm_gtt_copy, {f}), "{f}");\n'
-                         for f in ('handle', 'write', 'offset', 'bytes', 'data')))
-    run(['clang', '--target=i686-unknown-elf', '-ffreestanding', '-std=c17', '-Wall', '-Werror', '-fsyntax-only',
-         '-I', ROOT / 'sdk/gallium', '-I', ROOT / 'sdk/mesa', '-I', ROOT / 'src/kernel/include', '-x', 'c', '-'],
-        input=gallium, text=True)
-    adapter = re.search(r'#define CIUKI_DRM_GTT_COPY_MAX (\S+)', (LAYER / 'adapter.h').read_text())[1]
-    wire = re.search(r'#define CM_I915_GTT_COPY_MAX (\S+)', (ROOT / 'sdk/mesa/drivers/i915/wire.h').read_text())[1]
-    cg = re.search(r'#define CG_DRM_GTT_COPY_MAX (\S+)', (ROOT / 'sdk/gallium/cg_drm.h').read_text())[1]
-    assert adapter == wire == cg, (adapter, wire, cg)
-    print('PRESENT and GTT_COPY requests: sdk/mesa/drivers/i915/wire.h and (GTT_COPY) sdk/gallium/cg_drm.h equal abi.h '
-          '(numbers, sizes, 6 + 5 field offsets, the adapter\'s GTT_COPY bound) PASS', flush=True)
+    gone = [str(f.relative_to(ROOT)) for f in (ROOT / 'src/kernel/include/ciuki/abi.h', LAYER / 'adapter.c', LAYER / 'adapter.h',
+                                              ROOT / 'sdk/mesa/drivers/i915/wire.h', ROOT / 'sdk/gallium/cg_drm.h',
+                                              ROOT / 'sdk/gallium/i915.c', ROOT / 'sdk/mesa/drivers/i915/i915.c')
+            if re.search(r'CIUKI_DRM_IOCTL_GTT_COPY|CM_I915_GTT_COPY|CG_DRM_IOCTL_GTT_COPY|ciuki_drm_gtt_copy|'
+                         r'cm_i915_gtt_copy|cg_drm_gtt_copy|i915_port_gtt_copy|\(\*gtt_copy\)', f.read_text())]
+    assert not gone, gone
+    print('PRESENT, MAP and UNMAP requests: sdk/mesa/drivers/i915/wire.h equals abi.h (numbers, sizes, 6 + 5 + 2 field '
+          'offsets); no GTT_COPY left in abi.h, the adapter or the clients PASS', flush=True)
 
 
 def run(cmd, **kw):
@@ -312,6 +314,17 @@ def main():
         mesa_end_to_end(san, ubsan, common, link, module, lib, out)
 
 
+def aperture_host(common, out):
+    """Round 8: the host half of the client GTT maps
+    (tests/host/i915_aperture_host.c, no CiukiOS header), for the harnesses
+    that include i915_aperture_host.h. Also used by test_gallium_i915_e2e.py
+    and test_mesa_i915_wgl_kernel.py."""
+    o = out / 'i915_aperture_host.o'
+    run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-c', ROOT / 'tests/host/i915_aperture_host.c',
+         '-o', o])
+    return o
+
+
 def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
     """The complete Mesa 7.11.2 classic i915 driver and libdrm 2.4.33
     libdrm_intel (sdk/mesa/drivers/i915) through the copied ioctl records
@@ -333,6 +346,7 @@ def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
              '-Wno-unused-parameter', '-Wno-unused-function', *includes, '-I', ROOT / 'src/kernel/include',
              '-c', src, '-o', o])
         objs.append(o)
+    objs.append(aperture_host(common, out))
     run(['clang', *link, *objs, module, lib, mlib, '-lm', '-pthread', '-o', e2e])
     for o in objs:
         o.unlink()

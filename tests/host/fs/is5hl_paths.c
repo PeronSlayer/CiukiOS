@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* IS5 destination/copy contract over production Win32/native/FAT/cache.
  * Authored fixtures only; no installer or game payload.
  * SPDX-License-Identifier: GPL-2.0-only */

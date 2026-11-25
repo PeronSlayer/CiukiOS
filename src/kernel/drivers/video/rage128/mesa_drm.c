@@ -416,6 +416,11 @@ int r128_mesa_present(struct r128_mesa *m,uint32_t scanout,uint32_t pitch) {
     return 0;
 }
 bool r128_mesa_flipping(const struct r128_mesa *m) { return m && m->scanout_owed; }
+bool r128_mesa_shown(const struct r128_mesa *m,uint32_t *offset,uint32_t *frame) {
+    if(!m || !offset || !frame || !m->scanout_owed || !m->upstream.page_flipping) return false;
+    *offset=m->upstream.current_page?m->upstream.back_offset:m->upstream.front_offset;
+    *frame=m->last_frame;return true;
+}
 /* fx-legacydrm round 5 (L.10, decision 2 of round 3: the revoke restores the
  * console offset before the heap returns). Linux runs r128_do_cleanup_pageflip
  * from r128_driver_preclose; X's front buffer, which its page 0 shows, is the

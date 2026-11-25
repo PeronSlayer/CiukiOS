@@ -4628,12 +4628,13 @@ msgid "3D / OpenGL: hardware acceleration available"
 msgstr "3D / OpenGL: accelerazione hardware disponibile"
 
 #: apps/control/display.c
-msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
-msgstr "3D / OpenGL: rendering software; hardware non qualificato"
-
-#: apps/control/display.c
+#, c-format
 msgid "3D / OpenGL: software rendering: %s"
 msgstr "3D / OpenGL: rendering software: %s"
+
+#: apps/control/display.c
+msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
+msgstr "3D / OpenGL: rendering software; hardware non qualificato"
 
 #: apps/control/display.c
 msgid " (native)"

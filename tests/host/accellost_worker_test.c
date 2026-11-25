@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production fbdev marker worker, DM8 persistence and resource registry.
  * Only device idle/cursor/pixel boundaries are modelled. No guest execution.
  * SPDX-License-Identifier: GPL-2.0-only */

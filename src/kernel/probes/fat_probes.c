@@ -7,6 +7,8 @@
 #include <ciuki/storage.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/init.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/ata.h>
 #include <ciuki/sha256.h>
 #define FAT_PROBE_DIGEST_CAP (8u * 1024u * 1024u) /* content digest cap per file in the volume walk */
 #ifndef FS_HOST
@@ -14,6 +16,25 @@
 #include <ciuki/ata.h>
 #endif
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
+
+struct storage_ata_fixture {
+    struct ata_channel channel;
+    uint8_t selected, status, command, control;
+    unsigned word;
+    bool armed, flush_fault;
+};
+static struct fat_probe_buffers {
+    struct storage_ata_fixture ata;
+    struct block_cache cache;
+    struct fat_volume unsupported;
+} *fat_probe_storage;
+#define ata_fixture (fat_probe_storage->ata)
+int fat_probe_buffers_reserve(void)
+{
+    if (fat_probe_storage) return 0;
+    fat_probe_storage=kpages_alloc(sizeof(*fat_probe_storage));
+    return fat_probe_storage ? 0 : -ENOMEM;
+}
 
 static struct vfs_table *probe_table;
 static struct fat_entry entry;
@@ -25,7 +46,7 @@ static struct { uint32_t directory, cursor; unsigned length; } walk[32];
 extern uint64_t storage_sweep_writes(const struct storage_volume *);
 static void write_baseline(struct storage *s, uint64_t before[26])
 {
-    for (unsigned d = 2; d < 26; d++) before[d] = s->volumes[d].writes;
+    for (unsigned d = 2; d < 26; d++) before[d] = s ? s->volumes[d].writes : 0;
 }
 static int read_write_check(const char *probe, struct storage *s,
                             const uint64_t before[26], bool cursor_only)
@@ -58,7 +79,7 @@ static void mount_records(const char *probe)
 static int finish(const char *probe, int error)
 {
     rec_emit(probe, "DATA", "group=metadata subcase=complete owner=vfs generation=%u errors=%u gate=%s timing_domain=%s",
-             storage_get()->vfs.generation[2], error != 0, error ? "failed" : "complete",
+             (storage_get() ? storage_get()->vfs.generation[2] : 0), error != 0, error ? "failed" : "complete",
              (g_boot.flags & CBI_F_SMBIOS_QEMU) ? "icount" : "hardware");
     rec_emit(probe, "END", "status=%s error=%d", error ? "FAIL" : "PASS", error);
     return error ? 1 : 0;
@@ -196,7 +217,7 @@ int probe_fat_read(void)
     struct storage *s = storage_get(); uint64_t before[26]; write_baseline(s, before);
     const char *probe = "fat-read"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
-    if (!s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
     int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
     e = vfs_stat(probe_table, "C:/SYSTEM", &entry);
     if (!e && !(entry.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;
@@ -345,7 +366,7 @@ int probe_fat_write(void)
     const char *probe = "fat-write"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
     struct storage *s = storage_get();
-    if (!s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
     int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
     bool reboot = false;
     rec_emit(probe, "DATA", "case=workload workload=zero_patch_v1 seed=%u root=F109", WORK_SEED);
@@ -450,13 +471,7 @@ int storage_cache_fault(struct block_cache *c, struct blkdev *d, void (*inject)(
     return ok ? 0 : -FS_EIO;
 }
 #ifndef FS_HOST
-struct storage_ata_fixture {
-    struct ata_channel channel;
-    uint8_t selected, status, command, control;
-    unsigned word;
-    bool armed, flush_fault;
-};
-static struct storage_ata_fixture ata_fixture;
+
 static uint8_t storage_ata_in8(void *ctx, uint16_t port)
 {
     struct storage_ata_fixture *f = ctx;
@@ -527,20 +542,20 @@ static int cache_ata_faults(struct block_cache *c)
 #endif
 int probe_cache(void)
 {
+    if (!fat_probe_storage) return -ENOMEM;
     rec_emit("cache", "BEGIN", 0);
     mount_records("cache");
     struct storage *s = storage_get();
-    if (!s->ready || !s->vfs.volumes[2]) return finish("cache", -FS_ENOENT);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish("cache", -FS_ENOENT);
     /* Isolated tiny cache solely to force deterministic eviction; real
      * volumes retain their one shared system cache. */
-    static struct block_cache c;
-    int e = cache_init(&c, 8192); if (e) return finish("cache", e);
+    int e = cache_init(&(fat_probe_storage->cache), 8192); if (e) return finish("cache", e);
     if (!fixture_init()) return finish("cache", -FS_ENOMEM);
     struct blkdev *d = &cache_fixture->dev;
     uint8_t buf[512]; memset(buf, 0x59, sizeof(buf));
     uint32_t start = fs_now_ms();
-    e = cache_write(&c, d, 3, buf);
-    if (!e) e = cache_writeback_tick(&c, start + CACHE_DIRTY_AGE_MS - 1);
+    e = cache_write(&(fat_probe_storage->cache), d, 3, buf);
+    if (!e) e = cache_writeback_tick(&(fat_probe_storage->cache), start + CACHE_DIRTY_AGE_MS - 1);
     if (!e && cache_fixture->writes) e = -FS_EIO;
     /* The host tests supply exact boundary time; the guest waits real PIT
      * ticks, then observes the same production hook. */
@@ -550,46 +565,45 @@ int probe_cache(void)
 #else
     uint32_t now = start + CACHE_DIRTY_AGE_MS + 1;
 #endif
-    if (!e) e = cache_writeback_tick(&c, now);
+    if (!e) e = cache_writeback_tick(&(fat_probe_storage->cache), now);
     if (!e && (cache_fixture->persisted != 1 || memcmp(cache_fixture->stable[3], buf, 512))) e = -FS_EIO;
     rec_emit("cache", "DATA", "case=writeback dirty_age_ms=%u writes=%u persisted=%u result=%d",
              now-start, cache_fixture->writes, cache_fixture->persisted, e);
-    for (unsigned i = 0; i < c.blocks + 1 && !e; i++) e = cache_write(&c, d, i, buf);
+    for (unsigned i = 0; i < (fat_probe_storage->cache).blocks + 1 && !e; i++) e = cache_write(&(fat_probe_storage->cache), d, i, buf);
     unsigned evicted = cache_fixture->writes;
     if (!e && evicted <= 1) e = -FS_EIO;
-    if (!e) e = cache_barrier(&c, d);
-    rec_emit("cache", "DATA", "case=eviction blocks=%u issued=%u barriers=%u result=%d", c.blocks, evicted, cache_fixture->barriers, e);
+    if (!e) e = cache_barrier(&(fat_probe_storage->cache), d);
+    rec_emit("cache", "DATA", "case=eviction blocks=%u issued=%u barriers=%u result=%d", (fat_probe_storage->cache).blocks, evicted, cache_fixture->barriers, e);
     for (unsigned fault = 0; fault < 2 && !e; fault++) {
-        cache_invalidate(&c, d, true); fixture_init();
-        e = cache_write(&c, d, 0, buf); if (e) break;
+        cache_invalidate(&(fat_probe_storage->cache), d, true); fixture_init();
+        e = cache_write(&(fat_probe_storage->cache), d, 0, buf); if (e) break;
         cache_fixture->fail_write = !fault; cache_fixture->fail_flush = !!fault;
-        int delayed = cache_writeback_tick(&c, fs_now_ms()+5001);
-        int flush = cache_barrier(&c, d);
+        int delayed = cache_writeback_tick(&(fat_probe_storage->cache), fs_now_ms()+5001);
+        int flush = cache_barrier(&(fat_probe_storage->cache), d);
         /* As in storage_cache_fault, unmount an already revoked synthetic
          * session without checkpointing the real-disk recorder. */
-        struct fat_volume fake = { .cache=&c, .dev=d, .mounted=true, .writable_session=true,
+        struct fat_volume fake = { .cache=&(fat_probe_storage->cache), .dev=d, .mounted=true, .writable_session=true,
             .readonly=true, .ro_reasons=FAT_RO_WRITE_ERROR, .readonly_reason="write_error" };
         int unmount = fat_unmount(&fake);
         rec_emit("cache", "DATA", "case=error layer=block_driver fault=%s delayed=%d flush=%d unmount=%d mounted=%u",
                  fault ? "flush" : "write", delayed, flush, unmount, fake.mounted);
         if (delayed != -FS_EIO || flush != delayed || unmount != delayed || !fake.mounted) e = -FS_EIO;
     }
-    cache_invalidate(&c, d, true);
+    cache_invalidate(&(fat_probe_storage->cache), d, true);
 #ifndef FS_HOST
-    if (!e) e = cache_ata_faults(&c);
+    if (!e) e = cache_ata_faults(&(fat_probe_storage->cache));
 #endif
-    cache_destroy(&c);
+    cache_destroy(&(fat_probe_storage->cache));
     if (e) return finish("cache", e);
     /* Mount a separate, read-only forwarding view of the boot fixture with
      * an unqualified FLUSH. Never writes the backing volume. */
-    static struct fat_volume unsupported;
     struct storage_volume *v = storage_volume(s, 2);
     struct blkdev noflush = v->io; noflush.flush = 0; noflush.write_cache_state = BLKDEV_CACHE_ENABLED;
-    e = fat_mount(&unsupported, &s->cache, &noflush, 0, noflush.capacity, false);
-    int upgrade = e ? e : fat_enable_write(&unsupported);
+    e = fat_mount(&(fat_probe_storage->unsupported), &s->cache, &noflush, 0, noflush.capacity, false);
+    int upgrade = e ? e : fat_enable_write(&(fat_probe_storage->unsupported));
     rec_emit("cache", "DATA", "case=unsupported_flush mode=%s upgrade=%d reasons=%u mount=%d mounted=%u",
-             unsupported.readonly ? "ro" : "rw", upgrade, unsupported.ro_reasons, e, unsupported.mounted);
-    if (!e && (upgrade != -FS_EROFS || !unsupported.readonly)) e = -FS_EIO;
+             (fat_probe_storage->unsupported).readonly ? "ro" : "rw", upgrade, (fat_probe_storage->unsupported).ro_reasons, e, (fat_probe_storage->unsupported).mounted);
+    if (!e && (upgrade != -FS_EROFS || !(fat_probe_storage->unsupported).readonly)) e = -FS_EIO;
     cache_invalidate(&s->cache, &noflush, true);
     if (!e) e = vfs_table_open(&s->vfs, &probe_table, 2);
     if (!e) { e = coherence(s); vfs_table_close(&probe_table); }
@@ -627,7 +641,7 @@ int probe_mount_crash(void)
     const char *probe = "mount-crash"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
     struct storage *s = storage_get();
-    if (!s->ready) return finish(probe, -FS_ENOENT);
+    if (!s || !s->ready) return finish(probe, -FS_ENOENT);
     int result = 0; unsigned fixtures = 0; bool cut_reboot = false, cut_selected = false, recovered = false;
     for (unsigned disk = 1; disk < STORAGE_DISKS; disk++) {
         if (!s->disks[disk]) continue;
@@ -742,7 +756,7 @@ int probe_bootlog(void)
     bootlog_snapshot(&before);
     rec_emit(probe, "DATA", "group=bootlog case=before prequalification_writes=%llu storage_calls=%llu queued=%u limit=%u",
              before.writes, before.storage_calls, before.queued, BOOTLOG_BUDGET);
-    if (before.writes || before.storage_calls || !s->ready) return finish(probe, -FS_EIO);
+    if (before.writes || before.storage_calls || !s || !s->ready) return finish(probe, -FS_EIO);
     struct storage_volume *v = storage_volume(s, 2);
     if (!v || v->error || !v->read_gate || !blkdev_durable(blkpart_device(&v->part))) {
         int unavailable = bootlog_activate(&s->vfs, false, 0);

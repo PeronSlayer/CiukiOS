@@ -14,9 +14,15 @@
  * (_IOC_SIZE bytes), linuxdrm_ioctl with this process's memory as the user
  * copies, linuxdrm_ioctl_out's bytes copied back (also after an error, as
  * drm_ioctl does). CG_DRM_IOCTL_PRESENT is served as the kernel platform's
- * present hook serves it (intel2d/i915_platform.c): round 7, the object's
- * GTT view (i915_port_gtt_copy) into the scanout, row by row, after
- * which the client touches no plane; with GALLIUM_I915_KERNEL_NO_PRESENT it
+ * present hook serves it (intel2d/i915_platform.c): round 8, the object read
+ * through the GTT with its fence register (i915_port_present_gtt) into the
+ * scanout, after which the client touches no plane. Round 8:
+ * CG_DRM_IOCTL_MAP/UNMAP are the adapter's client mappings (linuxdrm/
+ * adapter.c ld_map: linuxdrm_map, every page faulted through the module's
+ * GTT fault handler) in this process (i915_aperture_host.c: the CPU's
+ * accesses through the model's aperture, GTT and fences); the module's
+ * revokes (fence steals, evictions) reach them through the layer's
+ * platform unmap. With GALLIUM_I915_KERNEL_NO_PRESENT it
  * answers -ENOTTY (a kernel without the request). close: linuxdrm_close,
  * i915_port_destroy (proven idle, every window entry and register put back,
  * every page returned: the model's check_handback). renders = 1: the
@@ -36,6 +42,8 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/intel2d/i915_platform.h"
+#define I915_APERTURE_HOST_NO_ADAPTER 1
+#include "i915_aperture_host.h"
 
 /* ---- fx-i915 round 5: the production gen3 platform's environment ---------
  * GALLIUM_I915_KERNEL_PLATFORM binds the module through
@@ -146,9 +154,54 @@ struct shim {
     struct linuxdrm_file *file;
     uint32_t pci;
     unsigned flags;
-    unsigned live, presents, gtt_copies;
+    unsigned live, presents, maps, unmaps;
     bool bound, platform;
 };
+/* Round 8: one client mapping (the adapter's ld_map record, restated). */
+struct shim_map {
+    struct shim_map *next;
+    struct linuxdrm_mapping *mapping;
+    const void *space;
+    uint64_t offset;
+    uint32_t pages, address;
+    uint32_t *frames;                       /* frame | 1, 0 absent (revoked) */
+    void *cookie;
+};
+static struct shim_map *shim_maps;
+static int shim_frame(void *map, uint32_t index, uint32_t *frame, int *kernel)
+{
+    struct shim_map *r = map;
+    *kernel = 0;
+    if (!r->frames[index]) {
+        struct linuxdrm_map_page pg;
+        int e = linuxdrm_map_pages(r->mapping, index, 1, &pg);
+        if (e) return e;
+        r->frames[index] = (uint32_t)pg.frame | 1u;
+        *kernel = 1;
+    }
+    *frame = r->frames[index] & ~0xFFFu;
+    return 0;
+}
+/* linuxdrm_ciuki_revoke, for this shim's mappings. */
+static void shim_revoke(const void *space, uint64_t offset, uint64_t bytes)
+{
+    uint64_t end = offset + bytes < offset ? UINT64_MAX : offset + bytes;
+    for (struct shim_map *r = shim_maps; r; r = r->next) {
+        uint64_t mend = r->offset + ((uint64_t)r->pages << 12);
+        if (r->space != space || end <= r->offset || offset >= mend) continue;
+        uint64_t a = offset > r->offset ? offset : r->offset, b = end < mend ? end : mend;
+        uint32_t first = (uint32_t)((a - r->offset) >> 12), last = (uint32_t)((b - r->offset + 4095) >> 12);
+        aph_revoke(r->cookie, first, last - first);
+        for (uint32_t i = first; i < last; i++) r->frames[i] = 0;
+    }
+}
+struct cg_map_record;
+struct cg_unmap_record;
+static int shim_map_request(struct linuxdrm_file *file, struct cg_map_record *m);
+static int shim_unmap_request(const struct cg_unmap_record *u);
+/* The kernel's owner hooks (i915_platform.c attach): this shim serves the
+ * mappings itself (above), not through the adapter. */
+void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o) { (void)o; }
 static unsigned char *shim_scan;            /* the leased scanout the present writes (the platform's fb) */
 
 static int u_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
@@ -193,16 +246,20 @@ static int shim_ioctl(void *ctx, unsigned long request, void *arg)
     struct shim *s = ctx;
     uint32_t cmd = (uint32_t)request, n = _IOC_SIZE(cmd);
     if (!s->bound) return -ENODEV;
+    aph_sync();                        /* round 8: the client's stores through its maps, before the kernel runs */
     if (cmd == 0x40184303u) {                                  /* CG_DRM_IOCTL_PRESENT (cg_drm.h, abi.h) */
         if (s->flags & GALLIUM_I915_KERNEL_NO_PRESENT) return -ENOTTY;
         return present(s, arg);
     }
-    if (cmd == 0x40204304u) {                                  /* round 7: CG_DRM_IOCTL_GTT_COPY (cg_drm.h, abi.h) */
-        const struct ciuki_drm_gtt_copy *c = arg;
-        int e = s->platform ? own.owner->gtt_copy(own.owner->ctx, s->file, c, &USER)
-                            : i915_port_gtt_copy(s->file, c->handle, c->offset, c->bytes, c->data, c->write != 0, &USER);
-        if (!e) s->gtt_copies++;
-        if (M.error) { fprintf(stderr, "gallium e2e: model error %s after GTT_COPY\n", M.error); exit(1); }
+    if (cmd == 0xC0204301u) {                                  /* CG_DRM_IOCTL_MAP (cg_drm.h, abi.h) */
+        int e = shim_map_request(s->file, arg);
+        if (!e) s->maps++;
+        if (M.error) { fprintf(stderr, "gallium e2e: model error %s after MAP\n", M.error); exit(1); }
+        return e;
+    }
+    if (cmd == 0x40104302u) {                                  /* CG_DRM_IOCTL_UNMAP */
+        int e = shim_unmap_request(arg);
+        if (!e) s->unmaps++;
         return e;
     }
     unsigned char *copy = calloc(1, n ? n : 1);
@@ -218,6 +275,55 @@ static int shim_ioctl(void *ctx, unsigned long request, void *arg)
     return e;
 }
 
+/* struct cg_drm_map / cg_drm_unmap (sdk/gallium/cg_drm.h), restated:
+ * abi.h struct ciuki_drm_map / ciuki_drm_unmap. */
+struct cg_map_record { uint64_t offset, bytes; uint32_t prot, pad; uint64_t address; } __attribute__((packed, aligned(4)));
+struct cg_unmap_record { uint64_t address, bytes; } __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct cg_map_record) == sizeof(struct ciuki_drm_map), "map record");
+_Static_assert(sizeof(struct cg_unmap_record) == sizeof(struct ciuki_drm_unmap), "unmap record");
+static int shim_map_request(struct linuxdrm_file *file, struct cg_map_record *m)
+{
+    static const struct aph_ops ops = {.frame = shim_frame, .rw = ap_frame_rw, .is_aperture = ap_is_aperture};
+    aph_init(&ops);
+    model_revoke_hook = shim_revoke;
+    if (m->pad || (m->prot != 1 && m->prot != 3)) return -EINVAL;       /* adapter.c ld_map */
+    struct shim_map *r = calloc(1, sizeof(*r));
+    CHECK(r);
+    int e = linuxdrm_map(file, m->offset, m->bytes, (m->prot & 2u) != 0, &r->mapping, &r->space);
+    if (e) { free(r); return e; }
+    r->offset = m->offset;
+    r->pages = linuxdrm_map_size(r->mapping);
+    r->frames = calloc(r->pages, sizeof(uint32_t));
+    CHECK(r->frames);
+    for (uint32_t i = 0; i < r->pages && !e; i++) {          /* MAP_POPULATE, as ld_map */
+        struct linuxdrm_map_page pg;
+        e = linuxdrm_map_pages(r->mapping, i, 1, &pg);
+        if (!e) r->frames[i] = (uint32_t)pg.frame | 1u;
+    }
+    if (!e) e = aph_map(r, r->pages, m->prot, &r->address, &r->cookie);
+    if (e) {
+        (void)linuxdrm_unmap(r->mapping);
+        free(r->frames); free(r);
+        return e;
+    }
+    r->next = shim_maps; shim_maps = r;
+    m->address = r->address;
+    return 0;
+}
+static int shim_unmap_request(const struct cg_unmap_record *u)
+{
+    for (struct shim_map **at = &shim_maps; *at; at = &(*at)->next) {
+        struct shim_map *r = *at;
+        if (r->address != u->address || ((uint64_t)r->pages << 12) != ((u->bytes + 4095u) & ~(uint64_t)4095u)) continue;
+        (void)aph_unmap(r->cookie);
+        *at = r->next;
+        CHECK(!linuxdrm_unmap(r->mapping));
+        free(r->frames); free(r);
+        return 0;
+    }
+    return -EINVAL;
+}
+
 static int present(struct shim *s, const struct cg_drm_present_record *p)
 {
     if (s->platform) {
@@ -227,27 +333,27 @@ static int present(struct shim *s, const struct cg_drm_present_record *p)
         struct ciuki_drm_present r = {p->handle, p->offset, p->pitch, p->width, p->height, p->cpp};
         int e = own.owner->present_bo(own.owner->ctx, s->file, &r, &own.info);
         if (e) return e;
-        unsigned char *row = malloc((size_t)p->width * p->cpp);
-        CHECK(row);
-        /* Round 7: compared with the object's GTT view (an X-tiled window
+        /* Round 8: compared with the object as the CPU reads it through
+         * the GTT and its fence (the model's aperture: an X-tiled window
          * colour buffer). */
-        for (uint32_t y = 0; y < p->height; y++) {
-            int r2 = i915_port_gtt_copy(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch,
-                                        (uint64_t)p->width * p->cpp, (uint64_t)(uintptr_t)row, false, &USER);
-            CHECK(!r2 && !memcmp(row, own.fb.mapped + (size_t)y * own.fb.pitch, (size_t)p->width * p->cpp));
-        }
-        free(row);
+        uint32_t row = p->width * p->cpp;
+        unsigned char *rows = malloc((size_t)row * p->height);
+        CHECK(rows);
+        CHECK(!i915_port_present_gtt(s->file, p->handle, p->offset, p->pitch, row, p->height,
+                                     (uint64_t)(uintptr_t)rows, row, &USER));
+        for (uint32_t y = 0; y < p->height; y++)
+            CHECK(!memcmp(rows + (size_t)y * row, own.fb.mapped + (size_t)y * own.fb.pitch, row));
+        free(rows);
         s->presents++;
         return 0;
     }
     if (!p->width || !p->height || !p->cpp || (uint64_t)p->width * p->cpp > p->pitch) return -EINVAL;
     uint32_t row = p->width * p->cpp;
     if ((uint64_t)row * p->height > SHIM_SCAN_BYTES) return -EINVAL;
-    for (uint32_t y = 0; y < p->height; y++) {                 /* round 7: the GTT view, as present_bo reads it */
-        int e = i915_port_gtt_copy(s->file, p->handle, (uint64_t)p->offset + (uint64_t)y * p->pitch, row,
-                                   (uint64_t)(uintptr_t)(shim_scan + (size_t)y * row), false, &SCAN);
-        if (e) return e;
-    }
+    /* Round 8: through the GTT and the fence, as present_bo reads it. */
+    int e = i915_port_present_gtt(s->file, p->handle, p->offset, p->pitch, row, p->height,
+                                  (uint64_t)(uintptr_t)shim_scan, row, &SCAN);
+    if (e) return e;
     s->presents++;
     return 0;
 }
@@ -301,12 +407,22 @@ static void model_coverage(const struct shim *s)
     if (g->tiled_pixels || g->tiled_texels || M.fenced_spans)
         printf("  model %04x: tiled pixels %u, tiled texels %u, fenced blit spans %u, swizzled accesses %u\n", s->pci,
                g->tiled_pixels, g->tiled_texels, M.fenced_spans, M.swizzled_spans);
+    /* Round 8: the client's GTT maps (the module's GTT mmap path). */
+    if (s->maps)
+        printf("  maps %04x: %u GTT maps / %u unmaps, %u pages loaded through the aperture (%u CPU spans through a "
+               "fence), %u written back, %u revoked pages, %u faults the module answered again\n", s->pci, s->maps,
+               s->unmaps, aps.aperture_pages, M.cpu_fenced_spans, aps.writebacks, aps.revoked_pages, aps.kernel_faults);
 }
 
 static void shim_close(void *ctx)
 {
     struct shim *s = ctx;
     if (s->bound) model_coverage(s);
+    if (shim_maps || s->maps != s->unmaps || aps.failure) {
+        fprintf(stderr, "gallium e2e %04x: maps left %s, %u maps %u unmaps, failure %s\n", s->pci, shim_maps ? "yes" : "no",
+                s->maps, s->unmaps, aps.failure ? aps.failure : "-");
+        exit(1);
+    }
     if (s->platform && s->bound) { platform_close(s); free(s); return; }
     if (s->bound) {
         CHECK(!linuxdrm_close(s->file));

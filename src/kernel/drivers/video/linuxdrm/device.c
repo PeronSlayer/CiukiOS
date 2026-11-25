@@ -268,6 +268,7 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     file->file.f_inode = &file->inode;
     file->file.f_flags = O_RDWR;
     file->file.f_mode = FMODE_READ | FMODE_WRITE;
+    file->file.kind_ciuki = LDRM_FILE_CLIENT;   /* fx-i915 round 8: vmas count it (ldrm_fput) */
     /* drm_drv.c drm_stub_open: the minor's driver file_operations. */
     struct drm_minor *m = drm_minor_acquire(iminor(&file->inode));
     if (IS_ERR(m)) { ret = (int)PTR_ERR(m); goto fail; }
@@ -351,10 +352,13 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
-    if (cmd == DRM_IOCTL_GEM_FLINK || cmd == DRM_IOCTL_GEM_OPEN) {
+    if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
+    } else if (cmd == DRM_IOCTL_GEM_OPEN && (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
+        /* fx-r300 round 7 (linuxdrm.h name_open): only a name the module
+         * made and admits for this file; nothing is copied back. */
     } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {
         /* Round 4 (D3): an OBJECTS module's mode objects are never
          * committed; nothing is copied back. */

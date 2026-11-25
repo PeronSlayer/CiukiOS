@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* MIDI parser, native output queue and real FM renderer. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>
 #include <stdio.h>

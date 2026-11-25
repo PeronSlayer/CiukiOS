@@ -20,7 +20,17 @@
  * clock, memory-controller or interrupt register is ever written by a
  * client instance). fx-legacydrm: the owner's separate device instance
  * (mach64_mesa_irq_*, end of file) runs the original mach64_irq.c on the
- * shared DRI1 core; CRTC_INT_CNTL is the one register it writes. */
+ * shared DRI1 core; CRTC_INT_CNTL is the one register it writes.
+ * fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.4): with the
+ * host's pinned DMA memory the instance requests the DDX's default
+ * MACH64_MODE_DMA_ASYNC (aticonfig.c 375): the descriptor ring and the
+ * buffers carry real bus addresses, the module's own mach64_bm_dma_test
+ * decides (its failure falls back to pseudo-DMA, upstream), requests then
+ * return while the bus master runs and the owner's release ends the run
+ * (mach64_mesa_release). Because the chip then executes the buffers itself,
+ * preflight checks every register of every run of a VERTEX payload against
+ * upstream's own setup-engine set (copy_from_user_vertex checks only the
+ * first register of a run, which writes count consecutive registers). */
 #include <stdarg.h>
 #include <stddef.h>
 #if __STDC_HOSTED__
@@ -49,8 +59,14 @@ enum { TOKEN_SAREA = 1, TOKEN_FB, TOKEN_MMIO, TOKEN_RING, MAPS = 4 };
  * mode they are only matched against the descriptors in the private ring
  * (mach64_do_dispatch_pseudo_dma) and never reach the chip. The ring's own
  * "bus address" is zero: the module writes it to BM_GUI_TABLE_CMD, which is
- * inert while BUS_CNTL.BUS_MASTER_DIS is set (MMIO mode sets it). */
+ * inert while BUS_CNTL.BUS_MASTER_DIS is set (MMIO mode sets it). A
+ * bus-master instance (fx-legacydrm round 6) uses the host's real bus
+ * addresses instead. */
 #define BUFFER_TAG 0x00100000u
+/* atidri.c 762-777: the ring is a 16 KiB DRM_CONSISTENT map, which the DRM
+ * allocates aligned to its size (BM_GUI_TABLE_CMD takes it with
+ * CIRCULAR_BUF_SIZE_16KB). */
+#define RING_ALIGN MACH64_MESA_RING_BYTES
 
 struct ciuki_mach64_port { struct mach64_mesa *instance; };
 struct private_sarea { struct drm_hw_lock lock; drm_mach64_sarea_t mach64; };
@@ -77,6 +93,12 @@ struct mach64_mesa {
      * this benign shadow so the module's nested polling loops unwind at
      * once instead of multiplying their 1 s timeouts. */
     uint32_t budget_us, table;
+    /* fx-legacydrm round 6 (L.12.4): DMA_ASYNC requested (the host's DMA
+     * memory backs the ring and the buffers at these bus addresses), and
+     * the DMA memory still owned (a create that may have left the bus
+     * master running keeps it). */
+    int bm_requested;
+    uint32_t ring_bus, buffers_bus;
     /* fx-legacydrm: irq_device marks the owner's device instance (no ring,
      * no buffers, no ioctl: only drm_mach64_private_t's mmio and
      * vbl_received for the original mach64_irq.c); its one writable register
@@ -129,6 +151,31 @@ int ciuki_mach64_copy_to(void *to, const void *from, unsigned long n)
     if (!m || to != (void *)&m->value || n != sizeof(m->value)) return 1;
     memcpy(to, from, n);
     return 0;
+}
+/* mach64_bm_dma_test's 4 KiB data page (drm_pci_alloc): the host's pinned
+ * DMA memory, freed by the test itself (drm_pci_free) after its idle wait or
+ * the engine reset that kills the transfer. */
+drm_dma_handle_t *ciuki_mach64_pci_alloc(struct drm_device *dev, size_t size, size_t align, unsigned long maxaddr)
+{
+    struct mach64_mesa *m = current;
+    (void)dev; (void)maxaddr;
+    if (!m || !m->bm_requested || !m->host.dma_alloc || !size || size > 4096u || align > 4096u) return NULL;
+    drm_dma_handle_t *h = m->host.alloc(m->host.ctx, sizeof(*h));
+    if (!h) return NULL;
+    uint32_t bus = 0;
+    h->vaddr = m->host.dma_alloc(m->host.ctx, 4096u, 4096u, &bus);
+    if (!h->vaddr) { m->host.free(m->host.ctx, h); return NULL; }
+    h->busaddr = bus; h->size = size;
+    memset(h->vaddr, 0, 4096u);
+    return h;
+}
+void ciuki_mach64_pci_free(struct drm_device *dev, drm_dma_handle_t *h)
+{
+    struct mach64_mesa *m = current;
+    (void)dev;
+    if (!m || !h) return;
+    m->host.dma_free(m->host.ctx, h->vaddr, 4096u, h->busaddr);
+    m->host.free(m->host.ctx, h);
 }
 void ciuki_mach64_udelay(unsigned us)
 {
@@ -193,6 +240,19 @@ int mach64_mesa_writable(unsigned reg)
     for (unsigned i = 0; i < sizeof(writable) / sizeof(writable[0]); i++) if (writable[i] == reg) return 1;
     return 0;
 }
+int mach64_mesa_bm_register(unsigned reg)
+{
+    return reg == MACH64_DST_HEIGHT_WIDTH || reg == MACH64_PAT_REG0 || reg == MACH64_PAT_REG1;
+}
+/* A bus-master instance's MMIO set: the pseudo-DMA list plus the kick and
+ * the DMA test's pattern registers, while the module runs a bus-master
+ * mode (after its own fallback to MMIO it never writes them). */
+static int instance_writable(const struct mach64_mesa *m, unsigned reg)
+{
+    if (mach64_mesa_writable(reg)) return 1;
+    const drm_mach64_private_t *p = m->dev.dev_private;
+    return m->bm_requested && p && p->driver_mode != MACH64_MODE_MMIO && mach64_mesa_bm_register(reg);
+}
 u32 ciuki_mach64_read32(drm_local_map_t *map, u32 reg)
 {
     struct mach64_mesa *m = map && map->port ? map->port->instance : NULL;
@@ -225,7 +285,7 @@ void ciuki_mach64_write32(drm_local_map_t *map, u32 reg, u32 value)
     }
     if (m && reg == MACH64_BM_GUI_TABLE_CMD) m->table = value & 0xfffffff0u;
     if (!m || m->error) return;
-    if (map->type != _DRM_REGISTERS || !mach64_mesa_writable(reg)) { m->error = -EACCES; return; }
+    if (map->type != _DRM_REGISTERS || !instance_writable(m, reg)) { m->error = -EACCES; return; }
     int e = m->host.write(m->host.ctx, reg, value);
     if (e) m->error = e;
     else m->stats.register_writes++;
@@ -304,6 +364,27 @@ static int context_valid(const struct mach64_mesa_config *c, const drm_mach64_co
     }
     return 1;
 }
+/* fx-legacydrm round 6 (L.12.4-S1): every register of every run, against
+ * the set upstream's copy_from_user_vertex means (mach64_state.c 517-520:
+ * "an exact match of Mach64's Setup Engine registers, excluding
+ * SETUP_CNTL", DMA indices 0x190-0x1c0 and 0x1ca-0x1cf). Upstream tests
+ * only a run's first register, while the run writes count consecutive
+ * registers (mach64_do_dispatch_pseudo_dma 1344: reg += 4); in pseudo-DMA
+ * mode the port's allow-list caught the rest at write time, with bus
+ * mastering the chip would execute it. A malformed stream (a count past the
+ * end, a trailing dword) is left to the module's own refusal. */
+static int setup_engine(uint32_t index) { return (index >= 0x0190 && index < 0x01c1) || (index >= 0x01ca && index <= 0x01cf); }
+static int vertex_runs_valid(const uint32_t *words, uint32_t n)
+{
+    uint32_t at = 0;
+    while (n - at > 1) {
+        uint32_t header = words[at++], count = (header >> 16) + 1u, index = header & 0xffffu;
+        if (count > n - at) return 1;
+        for (uint32_t k = 0; k < count; k++) if (!setup_engine(index + k)) return 0;
+        at += count;
+    }
+    return 1;
+}
 static int preflight(const struct mach64_mesa *m, unsigned cmd, const struct cm_mach64_wire *w, uint32_t bytes)
 {
     const struct mach64_mesa_config *c = &m->config;
@@ -331,6 +412,7 @@ static int preflight(const struct mach64_mesa *m, unsigned cmd, const struct cm_
         used = 3; payload = a[1];
         if (a[0] > MACH64_PRIM_POLYGON || a[1] > CM_MACH64_BUFFER_BYTES || (a[1] & 3u) || a[2] > 1 ||
             !context_valid(c, &w->state.context_state)) return -EINVAL;
+        if (bytes - sizeof(*w) == a[1] && !vertex_runs_valid((const uint32_t *)(w + 1), a[1] / 4u)) return -EACCES;
         break;
     case DRM_MACH64_BLIT: {
         used = 7;
@@ -368,6 +450,13 @@ static void release(struct mach64_mesa *m)
 {
     void (*free_fn)(void *, void *) = m->host.free;
     void *ctx = m->host.ctx;
+    if (m->bm_requested) {
+        /* fx-legacydrm round 6: the bus master no longer fetches them (the
+         * caller proved the ring stopped or the engine reset). */
+        if (m->buffer_ram) m->host.dma_free(ctx, m->buffer_ram, MACH64_MESA_BUFFERS * MACH64_MESA_BUFFER_BYTES, m->buffers_bus);
+        if (m->ring) m->host.dma_free(ctx, m->ring, MACH64_MESA_RING_BYTES, m->ring_bus);
+        m->buffer_ram = NULL; m->ring = NULL;
+    }
     if (m->buffer_ram) free_fn(ctx, m->buffer_ram);
     if (m->ring) free_fn(ctx, m->ring);
     if (m->sarea) free_fn(ctx, m->sarea);
@@ -381,27 +470,41 @@ struct mach64_mesa *mach64_mesa_create(const struct mach64_mesa_host *h, const s
     memset(m, 0, sizeof(*m));
     m->host = *h; m->config = *c; m->port.instance = m;
     m->sarea = h->alloc(h->ctx, sizeof(*m->sarea));
-    m->ring = h->alloc(h->ctx, MACH64_MESA_RING_BYTES);
-    m->buffer_ram = h->alloc(h->ctx, MACH64_MESA_BUFFERS * MACH64_MESA_BUFFER_BYTES);
+    /* fx-legacydrm round 6 (L.12.4): the DDX's default bus-master mode when
+     * the host gives pinned DMA memory (both ops or neither). */
+    m->bm_requested = h->dma_alloc && h->dma_free;
+    if (!h->dma_alloc != !h->dma_free) { release(m); return NULL; }
+    if (m->bm_requested) {
+        m->ring = h->dma_alloc(h->ctx, MACH64_MESA_RING_BYTES, RING_ALIGN, &m->ring_bus);
+        m->buffer_ram = h->dma_alloc(h->ctx, MACH64_MESA_BUFFERS * MACH64_MESA_BUFFER_BYTES, 4096u, &m->buffers_bus);
+        if (m->ring && ((m->ring_bus & (RING_ALIGN - 1u)) || !m->ring_bus)) { release(m); return NULL; }
+        if (m->buffer_ram && ((m->buffers_bus & 4095u) || !m->buffers_bus ||
+                              m->buffers_bus > 0xffffffffu - MACH64_MESA_BUFFERS * MACH64_MESA_BUFFER_BYTES)) { release(m); return NULL; }
+    } else {
+        m->ring = h->alloc(h->ctx, MACH64_MESA_RING_BYTES);
+        m->buffer_ram = h->alloc(h->ctx, MACH64_MESA_BUFFERS * MACH64_MESA_BUFFER_BYTES);
+    }
     if (!m->sarea || !m->ring || !m->buffer_ram) { release(m); return NULL; }
     memset(m->sarea, 0, sizeof(*m->sarea));
     memset(m->ring, 0, MACH64_MESA_RING_BYTES);
     m->maps[0] = (drm_local_map_t){.size = sizeof(*m->sarea), .type = _DRM_SHM, .handle = m->sarea, .token = TOKEN_SAREA};
     m->maps[1] = (drm_local_map_t){.size = c->heap_first + c->heap_bytes, .type = _DRM_FRAME_BUFFER, .token = TOKEN_FB};
     m->maps[2] = (drm_local_map_t){.size = MACH64_MESA_REGISTER_BYTES, .type = _DRM_REGISTERS, .token = TOKEN_MMIO, .port = &m->port};
-    m->maps[3] = (drm_local_map_t){.offset = 0, .size = MACH64_MESA_RING_BYTES, .type = _DRM_CONSISTENT,
+    m->maps[3] = (drm_local_map_t){.offset = m->ring_bus, .size = MACH64_MESA_RING_BYTES, .type = _DRM_CONSISTENT,
         .handle = m->ring, .token = TOKEN_RING};
     for (unsigned i = 0; i < MACH64_MESA_BUFFERS; i++) {
         m->buffers[i] = (struct drm_buf){.idx = (int)i, .total = MACH64_MESA_BUFFER_BYTES,
             .offset = i * MACH64_MESA_BUFFER_BYTES, .address = m->buffer_ram + i * MACH64_MESA_BUFFER_BYTES,
-            .bus_address = BUFFER_TAG + i * MACH64_MESA_BUFFER_BYTES};
+            .bus_address = (m->bm_requested ? m->buffers_bus : BUFFER_TAG) + i * MACH64_MESA_BUFFER_BYTES};
         m->buflist[i] = &m->buffers[i];
     }
     m->dma = (struct drm_device_dma){m->buflist, MACH64_MESA_BUFFERS};
     m->dev = (struct drm_device){.dma = &m->dma, .port = &m->port};
-    /* atidri.c ATIDRIKernelInit, PCI board, DMAMode "mmio". */
+    /* atidri.c ATIDRIKernelInit, PCI board: DMAMode "async" (the DDX's
+     * default) with the host's DMA memory, else "mmio". */
     drm_mach64_init_t init = {.func = DRM_MACH64_INIT_DMA,
-        .sarea_priv_offset = offsetof(struct private_sarea, mach64), .is_pci = 1, .dma_mode = MACH64_MODE_MMIO,
+        .sarea_priv_offset = offsetof(struct private_sarea, mach64), .is_pci = 1,
+        .dma_mode = m->bm_requested ? MACH64_MODE_DMA_ASYNC : MACH64_MODE_MMIO,
         .fb_bpp = c->color_bits, .front_offset = c->front, .front_pitch = c->pitch,
         .back_offset = c->back, .back_pitch = c->pitch, .depth_bpp = 16,
         .depth_offset = c->depth, .depth_pitch = c->pitch, .fb_offset = TOKEN_FB, .mmio_offset = TOKEN_MMIO,
@@ -411,14 +514,32 @@ struct mach64_mesa *mach64_mesa_create(const struct mach64_mesa_host *h, const s
     if (!e) e = m->error;
     if (!e) {
         drm_mach64_private_t *p = m->dev.dev_private;
-        if (!p || p->driver_mode != MACH64_MODE_MMIO || !p->is_pci) e = -EIO;
+        /* The module keeps the requested bus-master mode only when its DMA
+         * test passed; otherwise it fell back to MMIO itself. */
+        if (!p || !p->is_pci || (p->driver_mode != MACH64_MODE_MMIO &&
+            (!m->bm_requested || p->driver_mode != MACH64_MODE_DMA_ASYNC))) e = -EIO;
     }
     if (!e) { e = mach64_do_dma_idle(m->dev.dev_private); if (!e) e = m->error; }
+    if (e && m->bm_requested && m->dev.dev_private) {
+        /* fx-legacydrm round 6: the DMA test or the first idle may have
+         * left the bus master fetching; upstream's reset kills outstanding
+         * transfers (BUS_MASTER_DIS) before the memory may return. If even
+         * that cannot reach the chip the memory stays (retained, never
+         * reused: the owner quarantines). */
+        m->error = 0;
+        (void)mach64_do_engine_reset(m->dev.dev_private);
+        if (m->error) m->bm_requested = -1;
+    }
     leave();
     if (!e && m->host.restore) e = m->host.restore(m->host.ctx);
     if (e) {
-        /* No bus master ever saw the private ring or buffers (MMIO mode):
-         * releasing them is safe even after a hardware failure. */
+        /* No bus master ever saw the private ring or buffers in MMIO mode,
+         * and a bus-master instance's engine was reset above: releasing them
+         * is safe even after a hardware failure (unless the reset failed). */
+        if (m->bm_requested < 0) {
+            if (m->host.log) m->host.log(m->host.ctx, "[mach64-drm] bus master not proven stopped: DMA memory retained");
+            m->bm_requested = 0; m->ring = NULL; m->buffer_ram = NULL;
+        }
         if (m->dev.dev_private) {
             enter(m);
             drm_mach64_init_t done = {.func = DRM_MACH64_CLEANUP_DMA};
@@ -511,10 +632,14 @@ int mach64_mesa_control(struct mach64_mesa *m, unsigned cmd, void *data, uint32_
     }
     if (!e) e = m->error;
     /* atidri.c ATIDRIWaitForIdle (DRM_MACH64_IDLE) before the 2D context
-     * is restored; GETPARAM touches no register state. */
-    if (!e && cmd != DRM_MACH64_GETPARAM) { e = mach64_do_dma_idle(p); if (!e) e = m->error; }
+     * is restored; GETPARAM touches no register state. fx-legacydrm round 6
+     * (L.12.4): a bus-master instance returns while the ring runs (DMA_ASYNC);
+     * the owner's release (mach64_mesa_release) ends the run. An explicit
+     * DRM_MACH64_IDLE already ran the module's idle. */
+    int synchronous = p->driver_mode == MACH64_MODE_MMIO;
+    if (!e && cmd != DRM_MACH64_GETPARAM && synchronous) { e = mach64_do_dma_idle(p); if (!e) e = m->error; }
     leave();
-    if (!e && cmd != DRM_MACH64_GETPARAM && m->host.restore) e = m->host.restore(m->host.ctx);
+    if (!e && cmd != DRM_MACH64_GETPARAM && synchronous && m->host.restore) e = m->host.restore(m->host.ctx);
     if (e) {
         int refused = (e == -EACCES || e == -EINVAL) && m->stats.register_writes == writes && p->ring.tail == tail;
         if (refused) m->stats.rejected++;
@@ -540,6 +665,44 @@ int mach64_mesa_control(struct mach64_mesa *m, unsigned cmd, void *data, uint32_
     return 0;
 }
 void mach64_mesa_get_stats(const struct mach64_mesa *m, struct mach64_mesa_stats *out) { *out = m->stats; }
+/* ---- fx-legacydrm round 6 (L.12.4): the bus-master run ------------------- */
+int mach64_mesa_bus_master(const struct mach64_mesa *m)
+{
+    const drm_mach64_private_t *p = m && m->initialized ? m->dev.dev_private : NULL;
+    return p && p->driver_mode != MACH64_MODE_MMIO;
+}
+int mach64_mesa_release(struct mach64_mesa *m)
+{
+    if (!m || !m->initialized) return -EINVAL;
+    if (!mach64_mesa_bus_master(m)) return 0;
+    drm_mach64_private_t *p = m->dev.dev_private;
+    enter(m);
+    int e = mach64_do_dma_idle(p);
+    if (!e) e = m->error;
+    if (e) {
+        /* Upstream's recovery: kill the transfer, reset the engine and the
+         * ring (the owner quarantines either way). */
+        m->stats.faults++;
+        m->error = 0;
+        (void)mach64_do_engine_reset(p);
+    }
+    leave();
+    if (!e && m->host.restore) e = m->host.restore(m->host.ctx);
+    if (e) m->stats.last_error = (uint32_t)-e;
+    return e;
+}
+int mach64_mesa_busy(struct mach64_mesa *m)
+{
+    if (!mach64_mesa_bus_master(m)) return 0;
+    drm_mach64_private_t *dev_priv = m->dev.dev_private;
+    if (!dev_priv->ring_running) return dev_priv->ring.head != dev_priv->ring.tail;
+    enter(m);
+    mach64_update_ring_snapshot(dev_priv);
+    int busy = dev_priv->ring.head != dev_priv->ring.tail || (MACH64_READ(MACH64_GUI_STAT) & MACH64_GUI_ACTIVE);
+    if (m->error) busy = 1;
+    leave();
+    return busy;
+}
 /* Mach64 colour and the 16-bit depth buffer are linear at their pitch. */
 int mach64_mesa_transfer(struct mach64_mesa *m, uint32_t plane, uint32_t at, void *data, uint32_t bytes, int write)
 {

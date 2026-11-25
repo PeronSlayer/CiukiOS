@@ -242,6 +242,46 @@ int rk_bo_where(struct radeon_kms_file *f, unsigned int handle, unsigned int *me
     return r;
 }
 
+/* Round 7: DRM_IOCTL_GEM_OPEN (drm_gem_open_ioctl, DRM_AUTH: a client of
+ * the primary minor, as the adapter opens them). */
+int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *handle, unsigned long long *size)
+{
+    struct drm_gem_open o = {.name = name};
+    int r = rk_raw(f, DRM_IOCTL_GEM_OPEN, &o);
+    if (!r) { *handle = o.handle; *size = o.size; }
+    return r;
+}
+
+/* Round 7 (the AGP re-bind of fx-gpuplat N8): the object validated into
+ * the placement of `domain` (radeon_ttm_placement_from_domain +
+ * ttm_bo_validate, as radeon_bo_pin_restricted moves an object), e.g.
+ * RADEON_GEM_DOMAIN_CPU = TTM_PL_SYSTEM: a TT object is unbound
+ * (radeon_bo_move -> radeon_ttm_tt_unbind) with its pages kept. */
+struct move { struct radeon_kms_file *f; unsigned int handle, domain; };
+static int move_call(void *arg)
+{
+    struct move *mv = arg;
+    struct ttm_operation_ctx ctx = { false, false };
+    struct drm_gem_object *obj = drm_gem_object_lookup(ciuki_radeon_kms_file_drm(mv->f), mv->handle);
+    struct radeon_bo *bo;
+    int r;
+    if (!obj) return -ENOENT;
+    bo = gem_to_radeon_bo(obj);
+    r = radeon_bo_reserve(bo, false);
+    if (!r) {
+        radeon_ttm_placement_from_domain(bo, mv->domain);
+        r = ttm_bo_validate(&bo->tbo, &bo->placement, &ctx);
+        radeon_bo_unreserve(bo);
+    }
+    drm_gem_object_put(obj);
+    return r;
+}
+int rk_bo_move(struct radeon_kms_file *f, unsigned int handle, unsigned int domain)
+{
+    struct move mv = {f, handle, domain};
+    return linuxdrm_call(move_call, &mv);
+}
+
 static int idle_call(void *arg)
 {
     return radeon_fence_wait_empty(arg, RADEON_RING_TYPE_GFX_INDEX);

@@ -82,8 +82,12 @@ msgid "Removed before saving: user, computer and network names, user folders and
 msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle e"
 
 #: apps/hwreport/collect_ui.c
-msgid "file names, IP and MAC addresses, e-mail, IRC and Telegram names, typed text."
-msgstr "nomi dei file degli utenti, indirizzi IP e MAC, nomi e-mail, IRC e Telegram, testo digitato."
+msgid "personal file names, addresses, e-mail and chat names, typed text."
+msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+
+#: apps/hwreport/collect_ui.c
+msgid "Program, module, symbol and shortcut names are kept, installed or portable."
+msgstr "Restano i nomi di programmi, moduli, simboli e collegamenti, anche portabili."
 
 #: apps/hwreport/collect_ui.c
 msgid "Nothing is sent anywhere: choose where to save the file, then send it yourself."

@@ -180,3 +180,47 @@ The glue's stand-ins of `list_sort`, `pci_resource_flags`,
 `radeon_modeset_init` begins (`drm_mode_config_init`, radeon_display.c), with
 no mode object (D4), and cleans it at unload.
 
+
+## Round 7 (2026-11-25)
+
+No upstream byte changed; no new interposition. CiukiOS glue only
+(`src/kernel/drivers/video/radeon_kms/`, design section 15):
+- `radeon.agpmode` as Linux: the round-5 refusal of every value but -1 is
+  gone (the default stays upstream's -1, `radeon_drv.c` 150); the layer's
+  listed patch 0001 re-binds AGP memory (fx-gpuplat N8).
+- `device.c`: the module's BAR0 is mapped on demand through the owner's
+  `io_map` (the layer's ioremap); the VRAM below the 3D heap is split into
+  the owner's scanout as a pinned device-type GEM object (made a GEM object
+  the way `radeon_gem_object_create`, `radeon_gem.c` 133-134, does) and a
+  pinned kernel object for the rest; the scanout's flink name is made as
+  `drm_gem_flink_ioctl` makes one; `name_open` admits only that name for the
+  file the owner granted it to (the driver's `.open` wrapper records the
+  grant, a `.postclose` wrapper of `radeon_driver_postclose_kms` drops it);
+  a CS that wrote the scanout object is waited for before it returns; the
+  private PRESENT ioctl became `radeon_kms_present` (the owner's
+  `present_bo` CPU fallback), the adapter answering type-'C' requests; the
+  VRAM PRESENT source is the object's own `radeon_bo_kmap`.
+- `owner.c`: the CP is retained between requests and the claim parked
+  (D19 replaced); `radeon_kms_owner_poll`/`_release`.
+
+## Round 8 (2026-11-25)
+
+No upstream byte changed; no new interposition. CiukiOS glue only
+(`src/kernel/drivers/video/radeon_kms/`, design section 16):
+- Owner decision 2026-11-25 15:32: the CiukiOS default of the module
+  parameter `radeon.agpmode` is 0 (`radeon_kms_default_params`,
+  `RADEON_KMS_AGPMODE_DEFAULT`), a deliberate difference from the
+  vendored `radeon_drv.c` 150 (`radeon_agpmode = -1`). The vendored file is
+  unchanged: the glue assigns upstream's `radeon_agpmode` before each load,
+  as `radeon.agpmode=0` on the Linux command line would. Upstream's own
+  paths still pick the mode (`radeon_agp_init`) and fall back to the PCI or
+  PCIE GART (`radeon_agp_disable` in `r300_init`/`r420_init`,
+  `radeon_device_init`'s retry when acceleration fails on AGP).
+- `device.c` passes the function's subsystem IDs to the layer's
+  `linuxdrm_owner` (and so `pdev->subsystem_vendor/device`), which upstream's
+  AGP-mode quirk list (`radeon_agp.c` 46-128) matches; reports the GART the
+  load ended on.
+- The layer changes this round made for it (a freeable ioremap, the kernel
+  platform's AGP seam) are CiukiOS code in `src/kernel/core/vmm.c` and
+  `src/kernel/drivers/video/linuxdrm/`, no Linux file
+  (gpu-platform-complete.md section 15, round 8 note).

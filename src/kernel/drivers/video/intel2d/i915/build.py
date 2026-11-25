@@ -58,7 +58,13 @@ UPSTREAM_I915 = (
     "gt/intel_gt.c", "gt/intel_reset.c", "gt/intel_gtt.c", "gt/intel_engine_user.c", "gt/intel_engine_heartbeat.c",
     "gt/intel_gt_buffer_pool.c", "gt/intel_renderstate.c", "gt/intel_workarounds.c", "intel_uncore.c",
     "i915_drm_client.c", "i915_sw_fence_work.c", "i915_cmd_parser.c", "i915_config.c", "i915_scatterlist.c",
-    "i915_user_extensions.c")
+    "i915_user_extensions.c",
+    # Round 8: the GTT mmap path with fence registers (mmap offsets, the GTT
+    # and CPU fault handlers, the anonymous mmap file) and its PTE helpers.
+    "gem/i915_gem_mman.c", "i915_mm.c",
+    # Round 8: USERPTR as the Linux module supports it on these chips
+    # (has_snoop: i915_pci.c 187, 208, 247; CONFIG_MMU_NOTIFIER).
+    "gem/i915_gem_userptr.c")
 UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",)
 # Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
 # (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).

@@ -15,7 +15,9 @@
  *    platform's set_caching;
  *  - vmap (mm/vmalloc.c): a linear run maps at its linear address, any
  *    other page array through the platform's vmap;
- *  - ioremap/memremap/io_mapping only inside the owner's BARs;
+ *  - ioremap/memremap/io_mapping only inside the owner's BARs: from the
+ *    owner's whole-BAR mapping, else the owner's io_map (fx-r300 round 7),
+ *    else the platform's freeable ioremap (fx-r300 round 8, D24);
  *  - si_meminfo, shrinkers (linuxdrm_shrink), and the collector of the
  *    page faults a client mapping request drives (ttm_bo_vm.c's
  *    vmf_insert_pfn_prot).
@@ -50,7 +52,10 @@ static struct {
     uint32_t pages_live, pages_peak, refusals, runs_live;
     int caching_recorded, vmap_recorded;
     uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
-    struct { const volatile void *addr; size_t bytes; } iomaps[LDRM_MAX_IOMAPS];
+    /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
+     * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
+     * ioremap (fx-r300 round 8, D24; iounmap ends it). */
+    struct { const volatile void *addr; size_t bytes; uint8_t maker; } iomaps[LDRM_MAX_IOMAPS];
     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
     struct list_head shrinkers;
     struct ldrm_fault_sink *sink;
@@ -435,20 +440,50 @@ int ldrm_dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_dir
 }
 
 /* ---- io mappings: the owner's BARs only ---------------------------------------- */
+#define LDRM_IOMAP_BAR 0u        /* inside the owner's bar_map[] */
+#define LDRM_IOMAP_OWNER 1u      /* the owner's io_map (fx-r300 round 7) */
+#define LDRM_IOMAP_PLATFORM 2u   /* the platform's ioremap (fx-r300 round 8, D24) */
 void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
 {
-    (void)caching;   /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
     const struct linuxdrm_device *d = owner_device();
+    const struct linuxdrm_platform *p = ldrm.platform;
     if (!d || !size) return NULL;
     for (unsigned b = 0; b < 6; b++) {
         u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
-        if (!d->owner.bar_map[b] || !d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        /* A BAR the owner does not map whole is mapped on demand, only the
+         * range asked for, as Linux ioremap does: by the owner (linuxdrm.h
+         * io_map, fx-r300 round 7), else by the platform's freeable ioremap
+         * (fx-r300 round 8, lead decision D24). */
+        unsigned maker = d->owner.bar_map[b] ? LDRM_IOMAP_BAR
+                     : d->owner.io_map && d->owner.io_unmap ? LDRM_IOMAP_OWNER
+                     : p && p->ioremap && p->iounmap ? LDRM_IOMAP_PLATFORM : ~0u;
+        if (maker == ~0u || (maker != LDRM_IOMAP_BAR && size > UINT32_MAX)) continue;
         unsigned slot = LDRM_MAX_IOMAPS;
         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
         if (slot == LDRM_MAX_IOMAPS) return NULL;
-        void __iomem *v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        void __iomem *v;
+        if (maker == LDRM_IOMAP_BAR) {
+            /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
+            v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        } else if (maker == LDRM_IOMAP_OWNER) {
+            v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
+            if (!v) {
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
+                return NULL;
+            }
+        } else {
+            int applied = LINUXDRM_CACHING_UC;
+            v = caching == LINUXDRM_CACHING_CACHED ? NULL : (p->ioremap)(p->ctx, addr, (uint32_t)size, caching, &applied)   /* ioremap is a macro here */;
+            if (!v) {
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx (caching %d) refused by the platform",
+                            (unsigned long long)addr, size, caching);
+                return NULL;
+            }
+        }
         mem.iomaps[slot].addr = v;
         mem.iomaps[slot].bytes = size;
+        mem.iomaps[slot].maker = (uint8_t)maker;
         return v;
     }
     ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
@@ -459,7 +494,19 @@ void ldrm_iounmap(const volatile void __iomem *v)
 {
     if (!v) return;
     for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
-        if (mem.iomaps[i].addr == v) { mem.iomaps[i].addr = NULL; mem.iomaps[i].bytes = 0; return; }
+        if (mem.iomaps[i].addr != v) continue;
+        if (mem.iomaps[i].maker == LDRM_IOMAP_OWNER) {
+            const struct linuxdrm_device *d = owner_device();
+            if (d && d->owner.io_unmap)
+                d->owner.io_unmap(d->owner.io_ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
+        } else if (mem.iomaps[i].maker == LDRM_IOMAP_PLATFORM) {
+            const struct linuxdrm_platform *p = ldrm.platform;
+            if (p && p->iounmap) (p->iounmap)(p->ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
+        }
+        mem.iomaps[i].addr = NULL;
+        mem.iomaps[i].bytes = 0;
+        mem.iomaps[i].maker = LDRM_IOMAP_BAR;
+        return;
     }
     WARN(1, "iounmap of a mapping the layer did not make");
 }
@@ -529,6 +576,192 @@ vm_fault_t ldrm_vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long ad
     }
     if (addr < vma->vm_start || addr >= vma->vm_end) return VM_FAULT_SIGBUS;
     return mem.sink->insert(mem.sink, addr, pfn, prot_caching(prot)) ? VM_FAULT_SIGBUS : VM_FAULT_NOPAGE;
+}
+
+/* fx-i915 round 8 (listed for fx-gpuplat; ciuki_linuxdrm.h "page-table
+ * entries of a client mapping"): mm/memory.c apply_to_page_range over a
+ * range of a client mapping, one entry per page, and set_pte_at reporting
+ * each entry to the request's collector (i915_mm.c remap_io_mapping and
+ * remap_io_sg). Linux's apply_to_page_range warns and fails an empty or
+ * wrapping range (-EINVAL); a refused entry fails the walk (-EFAULT). */
+static int pte_refused;
+
+int ldrm_apply_to_page_range(struct mm_struct *mm, unsigned long addr, unsigned long size, pte_fn_t fn, void *data)
+{
+    (void)mm;
+    unsigned long end = addr + size;
+    if (WARN_ON(addr >= end)) return -EINVAL;
+    if (!mem.sink) {
+        ldrm_record("[linuxdrm] apply_to_page_range outside a mapping request");
+        return -EFAULT;
+    }
+    for (unsigned long a = addr & PAGE_MASK; a < end; a += PAGE_SIZE) {
+        pte_t e = { 0, __pgprot(0) };
+        pte_refused = 0;
+        int err = fn(&e, a, data);
+        if (err) return err;
+        if (pte_refused) return pte_refused;
+    }
+    return 0;
+}
+
+void ldrm_set_pte_at(struct mm_struct *mm, unsigned long addr, pte_t *ptep, pte_t e)
+{
+    (void)mm;
+    *ptep = e;
+    if (!mem.sink || mem.sink->insert(mem.sink, addr, e.pfn, prot_caching(e.prot))) pte_refused = -EFAULT;
+}
+
+/* ---- fx-i915 round 8: user memory (listed for fx-gpuplat) ------------------
+ * ciuki_linuxdrm.h "user memory of a buffer object". */
+static LIST_HEAD(user_mms);
+static LIST_HEAD(user_pins);
+struct ldrm_user_pin {
+    struct list_head link;
+    void *token;
+    uint32_t pages, live;
+    struct page page[];
+};
+
+/* The record of `pid` if it has interval notifiers (current->mm); a record
+ * exists only while one of its notifiers does (created by the first
+ * insert, freed with the last remove), so nothing outlives the objects. */
+struct mm_struct *ldrm_mm_of(uint32_t pid)
+{
+    struct mm_struct *mm;
+    list_for_each_entry(mm, &user_mms, link_ciuki) if (mm->pid_ciuki == pid) return mm;
+    return NULL;
+}
+
+/* mm/mmu_notifier.c mmu_interval_notifier_insert: without the platform's
+ * user memory there is no USERPTR (-ENODEV, as a kernel without
+ * CONFIG_MMU_NOTIFIER answers i915_gem_userptr_ioctl). */
+int ldrm_mmu_interval_notifier_insert(struct mmu_interval_notifier *s, struct mm_struct *mm, unsigned long start,
+                                      unsigned long length, const struct mmu_interval_notifier_ops *ops)
+{
+    if (!ldrm.platform || !ldrm.platform->user_pin || !ldrm.platform->user_unpin) return -ENODEV;
+    if (!length || start + length - 1 < start) return -EOVERFLOW;
+    if (!mm) {
+        /* The process's first notifier: its record (current->mm from now). */
+        mm = ldrm_kmalloc(sizeof(*mm), GFP_KERNEL | __GFP_ZERO);
+        if (!mm) return -ENOMEM;
+        mm->pid_ciuki = (uint32_t)ldrm.task.pid;
+        mm->seq_ciuki = 2;                 /* mm/mmu_notifier.c: invalidate_seq starts at 2, odd while invalidating */
+        INIT_LIST_HEAD(&mm->notifiers_ciuki);
+        list_add(&mm->link_ciuki, &user_mms);
+        ldrm.task.mm = mm;
+    }
+    s->mm = mm;
+    s->ops = ops;
+    s->start = start;
+    s->last = start + length - 1;
+    s->invalidate_seq = mm->seq_ciuki - 1;  /* not invalidating: one below the current (insert 1056-1060) */
+    list_add(&s->link_ciuki, &mm->notifiers_ciuki);
+    return 0;
+}
+
+void ldrm_mmu_interval_notifier_remove(struct mmu_interval_notifier *s)
+{
+    struct mm_struct *mm = s->mm;
+    if (!mm) return;
+    list_del_init(&s->link_ciuki);
+    if (list_empty(&mm->notifiers_ciuki)) {
+        list_del(&mm->link_ciuki);
+        if (ldrm.task.mm == mm) ldrm.task.mm = NULL;
+        ldrm_kfree(mm);
+    }
+}
+
+struct invalidate_args { uint32_t pid; linuxdrm_u64 start, end; };
+static int user_invalidate(void *arg)
+{
+    struct invalidate_args *a = arg;
+    struct mm_struct *mm = NULL, *it;
+    list_for_each_entry(it, &user_mms, link_ciuki) if (it->pid_ciuki == a->pid) mm = it;
+    if (!mm || list_empty(&mm->notifiers_ciuki)) return 0;
+    ldrm_set_pid(a->pid);
+    struct mmu_notifier_range range = { .mm = mm, .start = (unsigned long)a->start, .end = (unsigned long)a->end,
+                                        .flags = MMU_NOTIFIER_RANGE_BLOCKABLE };
+    /* mn_itree_inv_start_range / mn_itree_inv_end: an odd sequence while
+     * the notifiers run, even again after. */
+    mm->seq_ciuki++;
+    struct mmu_interval_notifier *s, *n;
+    list_for_each_entry_safe(s, n, &mm->notifiers_ciuki, link_ciuki)
+        if (s->start < range.end && s->last >= range.start) s->ops->invalidate(s, &range, mm->seq_ciuki);
+    mm->seq_ciuki++;
+    return 0;
+}
+int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end)
+{
+    if (end <= start || !ldrm.bound) return 0;
+    struct invalidate_args a = { pid, start, end };
+    return linuxdrm_call(user_invalidate, &a);
+}
+
+/* mm/gup.c pin_user_pages_fast: the whole range or an error (the caller
+ * loops on partial pins; the platform pins all or nothing). */
+long ldrm_pin_user_pages_fast(unsigned long start, int nr, unsigned int gup_flags, struct page **pages)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (nr <= 0) return 0;
+    if (!p || !p->user_pin || !p->user_unpin || (start & ~PAGE_MASK)) return -EFAULT;
+    struct ldrm_user_pin *u = ldrm_kmalloc(sizeof(*u) + (size_t)nr * sizeof(struct page), GFP_KERNEL | __GFP_ZERO);
+    uint32_t *bus = ldrm_kmalloc((size_t)nr * sizeof(*bus), GFP_KERNEL);
+    void **virt = ldrm_kmalloc((size_t)nr * sizeof(*virt), GFP_KERNEL);
+    int e = u && bus && virt ? 0 : -ENOMEM;
+    if (!e) e = p->user_pin(p->ctx, (uint32_t)ldrm.task.pid, start, (uint32_t)nr, !!(gup_flags & FOLL_WRITE), bus,
+                            virt, &u->token);
+    if (!e) {
+        for (int i = 0; i < nr; i++) {
+            u->page[i].virtual_ciuki = virt[i];
+            u->page[i].bus_ciuki = bus[i];
+            u->page[i].private = (unsigned long)u;
+            pages[i] = &u->page[i];
+        }
+        u->pages = u->live = (uint32_t)nr;
+        list_add(&u->link, &user_pins);
+        ldrm.stats.user_pins_ciuki++;
+    }
+    ldrm_kfree(bus);
+    ldrm_kfree(virt);
+    if (e) { ldrm_kfree(u); return e; }
+    return nr;
+}
+
+void ldrm_unpin_user_pages(struct page **pages, unsigned long n)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    for (unsigned long i = 0; i < n; i++) {
+        struct ldrm_user_pin *u = pages[i] ? (struct ldrm_user_pin *)pages[i]->private : NULL;
+        if (WARN_ON(!u || !u->live)) continue;
+        if (--u->live) continue;
+        p->user_unpin(p->ctx, u->token);
+        list_del(&u->link);
+        ldrm_kfree(u);
+    }
+}
+
+struct page *ldrm_user_pfn_to_page(unsigned long pfn)
+{
+    struct ldrm_user_pin *u;
+    list_for_each_entry(u, &user_pins, link)
+        for (uint32_t i = 0; i < u->pages; i++)
+            if ((unsigned long)(u->page[i].bus_ciuki >> PAGE_SHIFT) == pfn) return &u->page[i];
+    return NULL;
+}
+
+struct vm_area_struct *ldrm_vma_find_plain(struct vma_iterator *vmi, unsigned long end)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (vmi->done_ciuki || end <= vmi->index) return NULL;
+    vmi->done_ciuki = true;
+    if (!p || !p->user_plain || p->user_plain(p->ctx, (uint32_t)ldrm.task.pid, vmi->index, end - vmi->index) != 1)
+        return NULL;
+    memset(&vmi->vma_ciuki, 0, sizeof(vmi->vma_ciuki));
+    vmi->vma_ciuki.vm_start = vmi->index;
+    vmi->vma_ciuki.vm_end = end;
+    vmi->vma_ciuki.vm_mm = vmi->mm;
+    return &vmi->vma_ciuki;
 }
 
 /* What the layer still holds when a device unbinds (doc 6: retained, recorded). */

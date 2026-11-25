@@ -62,6 +62,7 @@ struct i915_port {
     int probe_error;                         /* the module probe's result (device.c) */
     enum { CIUKI_I915_PROBE_IDLE, CIUKI_I915_PROBE_ENTERED, CIUKI_I915_PROBE_RETURNED } probe_state;
     bool probed_early, probed_mmio, ggtt_probed, ggtt_init, regions, gem_init, gt_init, irq;
+    bool rpm_init;                      /* round 8: intel_runtime_pm_init_early ran */
     bool gmch_probed, window_touched, abandoned, registered, devres;
     const char *fault;
     struct i915_port_stats stats;

@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey (A and W),
  * the production ADVAPI32 client (registry.c, registry_hive.c) over the

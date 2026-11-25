@@ -19,10 +19,12 @@
  *    swap) raises no GL error;
  *  - the kernel sees only the requests of the list in gallium_i915_kernel.h,
  *    each with the number and argument size of Linux v6.1.100
- *    include/uapi/drm/i915_drm.h; no map request and no name ever leaves
- *    the client: buffer objects are written with GEM_PWRITE before the
- *    batch that uses them and read with GEM_PREAD, and (round 7) tiled
- *    objects through their GTT view (CG_DRM_IOCTL_GTT_COPY);
+ *    include/uapi/drm/i915_drm.h; no name ever leaves the client; round 8:
+ *    buffer objects are mapped as on Linux (the winsys'
+ *    drm_intel_gem_bo_map_gtt: GEM_MMAP_GTT, CG_DRM_IOCTL_MAP of its
+ *    offset, SET_DOMAIN; CG_DRM_IOCTL_UNMAP at the last unmap), batches
+ *    still go with GEM_PWRITE (drm_intel_bo_subdata); round 7's
+ *    CG_DRM_IOCTL_GTT_COPY and the client's shadows are gone;
  *  - round 7: the driver tiles as upstream does by default (X tiles from
  *    the kernel's SET_TILING, tiled surfaces in the batches);
  *  - every EXECBUFFER2 batch, read back from the kernel object, decodes
@@ -32,7 +34,7 @@
  *    commands 3DSTATE_LOAD_STATE_IMMEDIATE_1, 3DSTATE_PIXEL_SHADER_PROGRAM
  *    and 3DPRIMITIVE;
  *  - a swap is one CG_DRM_IOCTL_PRESENT naming the colour object of the
- *    frame (its GTT view holds the frame), or, on a kernel without that
+ *    frame (a GTT map of it shows the frame), or, on a kernel without that
  *    request, a copy of the frame into the display plane;
  *  - no GEM handle, descriptor or allocation is left after cm_destroy.
  * With a rendering kernel (seam renders = 1) it also checks the pixels.
@@ -69,9 +71,9 @@ struct recorder {
     struct gallium_i915_kernel kernel;
     uint32_t pci;
     unsigned version, getparam, aperture, create, close, pwrite, pread, set_domain, sw_finish, busy, wait, madvise,
-        throttle, set_tiling, get_tiling, exec, present, gtt_copy;
+        throttle, set_tiling, get_tiling, exec, present, mmap_gtt, map, unmap;
     unsigned forbidden, unknown, bad_size, tiled_request, failed;
-    uint64_t pwrite_bytes, pread_bytes, exec_bytes, gtt_write_bytes, gtt_read_bytes;
+    uint64_t pwrite_bytes, pread_bytes, exec_bytes, map_bytes;
     /* What the decoded batches contained. */
     unsigned bad_decode, load_state_immediate_1, pixel_shader_program, primitive, map_state, sampler_state, blit,
         tiled_state, buffer_info;
@@ -208,20 +210,18 @@ static int channel(void *opaque, unsigned request, void *arg, size_t bytes) {
         r->present++;
         r->last_present = *(struct cg_drm_present *)arg;
         break;
-    case CG_DRM_IOCTL_GTT_COPY: {                     /* round 7: a tiled object's GTT view */
-        const struct cg_drm_gtt_copy *c = arg;
-        r->gtt_copy++;
-        if (c->write)
-            r->gtt_write_bytes += c->bytes;
-        else
-            r->gtt_read_bytes += c->bytes;
+    case DRM_IOCTL_I915_GEM_MMAP_GTT:                /* round 8: the GTT mmap path, as on Linux */
+        r->mmap_gtt++;
         break;
-    }
-    case DRM_IOCTL_I915_GEM_MMAP:
-    case DRM_IOCTL_I915_GEM_MMAP_GTT:
-    case DRM_IOCTL_I915_GEM_MMAP_OFFSET:
     case CG_DRM_IOCTL_MAP:
+        r->map++;
+        r->map_bytes += ((struct cg_drm_map *)arg)->bytes;
+        break;
     case CG_DRM_IOCTL_UNMAP:
+        r->unmap++;
+        break;
+    case DRM_IOCTL_I915_GEM_MMAP:
+    case DRM_IOCTL_I915_GEM_MMAP_OFFSET:
     case DRM_IOCTL_GEM_FLINK:
     case DRM_IOCTL_GEM_OPEN:
     case DRM_IOCTL_PRIME_HANDLE_TO_FD:
@@ -238,11 +238,13 @@ static int channel(void *opaque, unsigned request, void *arg, size_t bytes) {
     int e = r->kernel.ioctl(r->kernel.ctx, request, arg);
     if (request == CG_DRM_IOCTL_PRESENT)
         r->present_result = e;
-    /* Round 7: a refused submission or GTT copy is a failure of the run;
-     * the winsys only dumps the batch and asserts in debug builds
-     * (Mesa 21.3.9 i915_drm_batchbuffer.c 186-189), so GL reports nothing. */
+    /* Round 7: a refused submission is a failure of the run; the winsys
+     * only dumps the batch and asserts in debug builds (Mesa 21.3.9
+     * i915_drm_batchbuffer.c 186-189), so GL reports nothing. Round 8: a
+     * refused map too (libdrm's map_gtt returns the error, which the winsys
+     * turns into a NULL map). */
     if ((request == DRM_IOCTL_I915_GEM_EXECBUFFER2 || request == DRM_IOCTL_I915_GEM_EXECBUFFER2_WR ||
-         request == CG_DRM_IOCTL_GTT_COPY) && e) {
+         request == DRM_IOCTL_I915_GEM_MMAP_GTT || request == CG_DRM_IOCTL_MAP || request == CG_DRM_IOCTL_UNMAP) && e) {
         fprintf(stderr, "request 0x%08x answered %d\n", request, e);
         r->failed++;
     }
@@ -319,6 +321,26 @@ static struct cm_display display(struct recorder *r, unsigned char *plane) {
 static void client_rules(const struct recorder *r) {
     assert(r->bad_size == 0 && r->unknown == 0 && r->forbidden == 0 && r->failed == 0);
     assert(r->bad_decode == 0);
+    /* Round 8: every map ended (the winsys' VMA cache is 0, the screen's
+     * destroy frees every buffer). */
+    assert(r->map == r->unmap && r->map <= r->mmap_gtt);
+}
+/* Round 8: the bytes of an object as a GTT map of it shows them
+ * (GEM_MMAP_GTT, MAP, UNMAP through the seam, as libdrm does). */
+static void read_through_map(struct recorder *r, uint32_t handle, uint64_t size, uint64_t offset, unsigned char *out,
+                             uint32_t rows, uint32_t row, uint32_t pitch) {
+    struct drm_i915_gem_mmap_gtt mg = {.handle = handle};
+    int e = r->kernel.ioctl(r->kernel.ctx, DRM_IOCTL_I915_GEM_MMAP_GTT, &mg);
+    assert(!e && mg.offset);
+    struct cg_drm_map m = {.offset = mg.offset, .bytes = size, .prot = 1};
+    e = r->kernel.ioctl(r->kernel.ctx, CG_DRM_IOCTL_MAP, &m);
+    assert(!e && m.address);
+    const unsigned char *view = (const unsigned char *)(uintptr_t)m.address;
+    for (uint32_t y = 0; y < rows; y++)
+        memcpy(out + (size_t)y * row, view + offset + (uint64_t)y * pitch, row);
+    struct cg_drm_unmap u = {.address = m.address, .bytes = size};
+    e = r->kernel.ioctl(r->kernel.ctx, CG_DRM_IOCTL_UNMAP, &u);
+    assert(!e);
 }
 /* Round 7: upstream's default tiling reached the kernel and the batches
  * (sdk/gallium/i915.c; i915_texture_tiling). */
@@ -473,20 +495,18 @@ static void scene(uint32_t pci, unsigned flags) {
     End();
     Disable(GL_TEXTURE_2D);
 
-    unsigned exec_before = r.exec, pread_before = r.pread;
-    uint64_t gtt_read_before = r.gtt_read_bytes;
+    unsigned exec_before = r.exec, map_before = r.map, domain_before = r.set_domain;
     ReadPixels(0, 0, WIDTH, HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, image);
     assert(GetError() == GL_NO_ERROR);
-    /* The scene was submitted before the read, and the read came from the
-     * kernel object into the client's shadow: round 7, the X-tiled window
-     * colour buffer's GTT view (GTT_COPY) rather than GEM_PREAD. */
-    assert(r.exec > exec_before && (r.pread > pread_before || r.gtt_read_bytes > gtt_read_before));
+    /* The scene was submitted before the read, and the read came through a
+     * GTT map of the X-tiled window colour buffer (round 8: MAP, then the
+     * winsys' SET_DOMAIN(GTT), the kernel's wait). */
+    assert(r.exec > exec_before && r.map > map_before && r.set_domain > domain_before);
     assert(r.load_state_immediate_1 >= 1 && r.pixel_shader_program >= 1 && r.primitive >= 2);
     assert(r.map_state >= 1 && r.sampler_state >= 1 && r.buffer_info >= 2);
     /* Batches (with their inline vertices) reached the kernel as
-     * GEM_PWRITE, texels (an X-tiled texture, round 7) through its GTT
-     * view. */
-    assert(r.pwrite >= r.exec && r.pwrite_bytes >= r.exec_bytes && r.gtt_write_bytes >= sizeof(texels));
+     * GEM_PWRITE, texels (an X-tiled texture) through a GTT map of it. */
+    assert(r.pwrite >= r.exec && r.pwrite_bytes >= r.exec_bytes && r.map_bytes >= sizeof(texels));
     if (r.kernel.renders) {
         assert(pixel(image, ndc_x(-0.5f), ndc_y(0.5f)) == 0x0000ff);    /* cleared */
         assert(pixel(image, ndc_x(-0.5f), ndc_y(-0.6f)) == 0xff0000);   /* triangle */
@@ -503,14 +523,9 @@ static void scene(uint32_t pci, unsigned flags) {
     assert(p->handle && p->offset == 0 && p->width == WIDTH && p->height == HEIGHT && p->cpp == 4 &&
            p->pitch >= WIDTH * 4);
     /* The object the present named holds the frame glReadPixels returned:
-     * row 0 of a window colour buffer is the top row. Round 7: read through
-     * its GTT view (an X-tiled window colour buffer). */
-    for (unsigned y = 0; y < HEIGHT; y++) {
-        struct cg_drm_gtt_copy gc = {.handle = p->handle, .write = 0, .offset = (uint64_t)y * p->pitch, .bytes = WIDTH * 4,
-                                     .data = (uint64_t)(uintptr_t)(object + (size_t)y * WIDTH * 4)};
-        e = r.kernel.ioctl(r.kernel.ctx, CG_DRM_IOCTL_GTT_COPY, &gc);
-        assert(!e);
-    }
+     * row 0 of a window colour buffer is the top row. Round 8: read through
+     * a GTT map of it (an X-tiled window colour buffer: the fence detiles). */
+    read_through_map(&r, p->handle, (uint64_t)p->pitch * HEIGHT, p->offset, object, HEIGHT, WIDTH * 4, p->pitch);
     for (unsigned y = 0; y < HEIGHT; y++)
         for (unsigned x = 0; x < WIDTH; x++) {
             const unsigned char *shown = object + ((size_t)y * WIDTH + x) * 4;
@@ -537,13 +552,13 @@ static void scene(uint32_t pci, unsigned flags) {
     assert(open_fds() == fds);
     printf("  scene %04x%s: %u batches (%llu bytes), all decoded; LOAD_STATE_IMMEDIATE_1 %u, PIXEL_SHADER_PROGRAM %u, "
            "3DPRIMITIVE %u, MAP_STATE %u, SAMPLER_STATE %u, BUFFER_INFO %u, tiled states %u (X tiles: %u SET_TILING), "
-           "blits %u; PWRITE %u (%llu bytes), PREAD %u (%llu bytes), GTT_COPY %u (%llu bytes written, %llu read), "
+           "blits %u; PWRITE %u (%llu bytes), PREAD %u (%llu bytes), GEM_MMAP_GTT %u, MAP %u (%llu bytes) / UNMAP %u, "
            "SET_DOMAIN %u, BUSY %u, MADVISE %u, THROTTLE %u, create/close %u/%u, present %u (%d)%s\n",
            pci, flags & GALLIUM_I915_KERNEL_NO_PRESENT ? " without kernel present" : "", r.exec,
            (unsigned long long)r.exec_bytes, r.load_state_immediate_1, r.pixel_shader_program, r.primitive,
            r.map_state, r.sampler_state, r.buffer_info, r.tiled_state, r.tiled_request, r.blit, r.pwrite,
-           (unsigned long long)r.pwrite_bytes, r.pread, (unsigned long long)r.pread_bytes, r.gtt_copy,
-           (unsigned long long)r.gtt_write_bytes, (unsigned long long)r.gtt_read_bytes, r.set_domain, r.busy, r.madvise,
+           (unsigned long long)r.pwrite_bytes, r.pread, (unsigned long long)r.pread_bytes, r.mmap_gtt, r.map,
+           (unsigned long long)r.map_bytes, r.unmap, r.set_domain, r.busy, r.madvise,
            r.throttle, r.create, r.close, r.present, r.present_result,
            r.kernel.renders ? ", pixels checked" : ", pixels not evidence");
     free(plane);

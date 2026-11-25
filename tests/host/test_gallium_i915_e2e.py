@@ -69,6 +69,8 @@ def main():
                         '-I', str(ROOT / 'tests/host'), '-I', str(LINUX / 'include/uapi'), '-c', str(src), '-o', str(o)],
                        check=True)
         objects.append(o)
+    # Round 8: the host half of the client GTT maps (no CiukiOS header).
+    objects.append(port_test.aperture_host(common, pout))
     decode = [gout / 'obj/libdrm_intel' / f'intel_{n}.c.o' for n in ('intel_decode', 'intel_chipset')]
     for o in decode:
         assert o.is_file(), o

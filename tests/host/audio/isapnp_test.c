@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* ISA PnP bus fixture: serial isolation, checksummed resource streams and
  * configuration registers, independent of the upstream parser and tables. */
 #include <stdio.h>

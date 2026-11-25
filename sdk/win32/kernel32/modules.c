@@ -425,11 +425,30 @@ BOOL W32API FreeResource(HANDLE h) {
   return 0;
 }
 static DWORD error_mode;
+/* fx-peimage round 2: the mode lives in the kernel (W32_S_ERROR_MODE), as
+ * Windows keeps the process's default hard-error mode, so the kernel's
+ * "insert the disk" prompt honours SEM_FAILCRITICALERRORS and a child
+ * inherits it; the local copy answers when the kernel cannot. */
+static BOOL error_mode_call(DWORD set, DWORD mode, DWORD *old) {
+  struct ciuki_w32_system_args a = {.action = W32_S_ERROR_MODE, .low = set,
+                                    .value = mode};
+  a.header = K32_HEADER(W32_SYSTEM, a);
+  if (w32_ciuki_call(&a, sizeof(a)) || a.error)
+    return 0;
+  *old = a.result;
+  return 1;
+}
 /* fx-w32exports: Windows 9x KERNEL32 exports GetErrorMode (Chappell). */
-DWORD W32API GetErrorMode(void) { return error_mode; }
+DWORD W32API GetErrorMode(void) {
+  DWORD mode;
+  return error_mode_call(0, 0, &mode) ? mode : error_mode;
+}
 DWORD W32API SetErrorMode(DWORD mode) {
   DWORD old = error_mode;
-  error_mode = mode;
+  /* Only the documented SEM_* bits are kept (other bits: ignored). */
+  if (!error_mode_call(1, mode & W32_ERROR_MODE_BITS, &old))
+    old = error_mode;
+  error_mode = mode & W32_ERROR_MODE_BITS;
   return old;
 }
 DWORD W32API SetHandleCount(DWORD n) { return n < 256 ? 256 : n; }

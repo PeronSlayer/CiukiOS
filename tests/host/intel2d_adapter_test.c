@@ -182,6 +182,17 @@ void vmm_revoke_mmio(void *p, uint32_t bytes)
         (p==mmio+0x70000/4 && bytes==0x2000u) || (p==flush_page && bytes==4096));
     revokes++;
 }
+/* fx-i915 round 8: the i915 present's write-combined view of the aperture
+ * (driver.c intel2d_i915_aperture_map: vmm_ioremap). */
+static unsigned ioremaps, iounmaps;
+static uint32_t ioremap_phys, ioremap_bytes;
+static char aperture_view[4096];
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    CHECK(mode==VMM_CACHE_WC && applied); ioremaps++; ioremap_phys=phys; ioremap_bytes=bytes;
+    *applied=VMM_CACHE_WC; return aperture_view;
+}
+void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==aperture_view && bytes==ioremap_bytes); iounmaps++; }
 unsigned pmm_reservations(const struct pmm_reservation **out) { *out=0; return 0; }
 uint32_t pmm_alloc_contig(uint32_t pages)
 { CHECK(pages==wanted_pages()); allocations++; return 0x01000000; }
@@ -415,6 +426,17 @@ static void gen3_round5(void)
     CHECK(!intel2d_i915_config_write(1,0x60,host_ifp,4) && gdrst_writes==2);
     CHECK(intel2d_i915_config_write(1,0x60,0xf3000001u,4)==-EPERM && intel2d_i915_config_write(0,0xc0,2,1)==-EPERM);
     CHECK(intel2d_i915_config_write(0,0x04,0,2)==-EPERM && host_ifp==0xf2000001u);
+    /* fx-i915 round 8: the present's view of the aperture, write-combined,
+     * inside the aperture only, given back after the read. */
+    {
+        uint32_t saved_phys=display.phys, saved_aperture=aperture;
+        display.phys=0xd0000000u; aperture=128u<<20;
+        CHECK(intel2d_i915_aperture_map(96u<<20,8192)==aperture_view && ioremap_phys==0xd6000000u && ioremap_bytes==8192);
+        intel2d_i915_aperture_unmap(aperture_view,8192); CHECK(iounmaps==1);
+        CHECK(!intel2d_i915_aperture_map(128u<<20,4096) && !intel2d_i915_aperture_map((128u<<20)-4096,8192) &&
+              !intel2d_i915_aperture_map(0,0) && ioremaps==1);
+        display.phys=saved_phys; aperture=saved_aperture;
+    }
     leases[0].mapping=0; leases[2].mapping=0;
     gen2_reset(0x3582,false); gpu=&functions[1]; bridge=&functions[0]; chip=intel_chip_lookup(0x3582);
     CHECK(intel2d_i915_config_write(0,0xc0,1,1)==-EPERM && !gdrst_writes);

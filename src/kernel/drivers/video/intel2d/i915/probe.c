@@ -256,6 +256,11 @@ static int probe(struct i915_port *p)
     spin_lock_init(&i915->irq_lock);
     spin_lock_init(&i915->gpu_error.lock);
     mutex_init(&i915->sb_lock);
+    /* Round 8: i915_driver_early_probe (i915_driver.c 359): the runtime-PM
+     * record, whose userfault wakeref the GTT fault handler extends
+     * (i915_gem_mman.c 416-418). */
+    intel_runtime_pm_init_early(&i915->runtime_pm);
+    p->rpm_init = true;
     /* i915_driver.c i915_workqueues_init (v6.1.100 120-150): the ordered
      * driver queue (the display's dp_wq is not created: no display). */
     i915->wq = alloc_ordered_workqueue("i915", 0);
@@ -372,6 +377,18 @@ static void teardown(struct i915_port *p)
     } else if (p->ggtt_probed) {
         window_cleanup(&gt->ggtt->vm);       /* probed, not initialised: only the GMCH state */
         p->ggtt_probed = false;
+    }
+    if (p->rpm_init) {
+        /* i915_driver_release (i915_driver.c 1023-1025), after the GGTT's
+         * release and before the late release: the runtime-PM record's
+         * release (the userfault wakeref's timer stopped,
+         * intel_wakeref_auto_fini). The port's wakerefs are not counted
+         * (excluded.c: the device stays powered), so the probe's
+         * disable_rpm_wakeref_asserts is undone first, as
+         * i915_driver_remove does (1140). */
+        enable_rpm_wakeref_asserts(&i915->runtime_pm);
+        intel_runtime_pm_driver_release(&i915->runtime_pm);
+        p->rpm_init = false;
     }
     if (i915->wq) {
         /* i915_driver.c i915_workqueues_cleanup (in i915_driver_late_release) */

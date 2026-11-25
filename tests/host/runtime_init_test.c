@@ -205,7 +205,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 #include <ciuki/storage.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/work.h>
-static struct storage system_storage;
+static struct storage storage_fixture;
+static struct storage *system_storage = &storage_fixture;
 static bool initialized;
 static bool setup_requested;
 static unsigned writer_creates, writer_starts, write_enables, log_starts, pagefile_binds, optical_starts;
@@ -221,7 +222,7 @@ uint32_t cache_initial_bytes(uint32_t usable,uint32_t free_pages,uint32_t high) 
     CHECK(usable==28672 && free_pages==24576 && high==2048); return CACHE_DEFAULT_BYTES;
 }
 int cache_adaptive_enable(struct block_cache *cache,uint32_t usable) {
-    CHECK(cache==&system_storage.cache && usable==28672); cache->adaptive=true; return 0;
+    CHECK(cache==&system_storage->cache && usable==28672); cache->adaptive=true; return 0;
 }
 int storage_setup(struct storage *s, size_t bytes) { CHECK(bytes==CACHE_DEFAULT_BYTES); memset(s, 0, sizeof(*s)); s->ready = true; return 0; }
 bool storage_probe_readonly(const char *selector, unsigned length) { return selector && length; }
@@ -321,7 +322,7 @@ bool storage_setup_requested(void) { return setup_requested; }
 void storage_setup_media(struct storage *s, struct ata_device *d[STORAGE_DISKS])
 { CHECK(setup_requested && s->setup_mode && d[0] && !s->volumes[4].present); setup_media_calls++; }
 void storage_setup_records(struct ata_device *d[STORAGE_DISKS])
-{ CHECK(setup_requested && d[0] && !d[0]->write_commands && system_storage.volumes[4].present); setup_record_calls++; }
+{ CHECK(setup_requested && d[0] && !d[0]->write_commands && system_storage->volumes[4].present); setup_record_calls++; }
 #include "../../src/kernel/core/init.c"
 #include <ciuki/system_settings.h>   /* G30b: the pagefile policy reads system_performance (weak) */
 #include "../../build/host/runtime_storage_init.inc"
@@ -556,7 +557,7 @@ int main(void)
     CHECK(CIUKI_BUILD_EPOCH == 0); /* the host build uses the header fallback */
     reset(0, false, true); disk = setup_requested = true;
     storage_init();
-    CHECK(system_storage.setup_mode && system_storage.volumes[4].fat.readonly);
+    CHECK(system_storage->setup_mode && system_storage->volumes[4].fat.readonly);
     CHECK(!writer_creates && !writer_starts && !write_enables && !log_starts && !pagefile_binds);
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     storage_init();
@@ -571,7 +572,7 @@ int main(void)
     reset(0, false, true); disk = true; add_disks_error = -FS_ENOMEM;
     unsigned creates = writer_creates, starts = writer_starts, opticals = optical_starts;
     storage_init();
-    CHECK(add_disks_calls == 2 && system_storage.disk_errors[0] == -FS_ENOMEM && !system_storage.volumes[2].present);
+    CHECK(add_disks_calls == 2 && system_storage->disk_errors[0] == -FS_ENOMEM && !system_storage->volumes[2].present);
     CHECK(writer_creates == creates + 2 && writer_starts == starts + 2 && optical_starts == opticals + 1);
     CHECK(drivers_activation_count() == 2);
     const struct activation_entry *scan = drivers_activation_get(0), *identity = drivers_activation_get(1);

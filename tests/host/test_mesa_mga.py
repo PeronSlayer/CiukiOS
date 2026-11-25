@@ -15,7 +15,7 @@ def target_compile():
     flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
     out=ROOT/'build/host/mesa-mga-kernel';out.mkdir(parents=True,exist_ok=True)
     objects=[]
-    for name in ('driver','engine','matrox3d','matrox3d_owner','mesa_drm','mesa_owner'):
+    for name in ('driver','engine','matrox3d','matrox3d_owner','mesa_drm','mesa_dma','mesa_owner'):
         obj=out/(name+'.o');objects.append(obj)
         subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-c',
             str(ROOT/'src/kernel/drivers/video/matrox'/f'{name}.c'),'-o',str(obj)],check=True)
@@ -33,7 +33,7 @@ def target_compile():
             if len(parts)==3 and parts[1] not in ('W','V'):
                 if parts[2] in seen: raise RuntimeError('duplicate external '+parts[2])
                 seen[parts[2]]=obj
-    print('Ten canonical i686 Matrox/Savage/framework/DRI1 objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
+    print('Eleven canonical i686 Matrox/Savage/framework/DRI1 objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
 if '--compile-only' in sys.argv:
     target_compile();sys.exit(0)
 firmware=(ROOT/'src/kernel/drivers/video/matrox/warp_firmware.h').read_text()
@@ -78,7 +78,7 @@ subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall
     '-Wno-unused-function','-fsanitize='+san,'-fno-sanitize-recover=undefined',
     '-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'third_party/linux-dri1-drm/mga'),
     '-I',str(ROOT/'third_party/libdrm-headers'),str(ROOT/'tests/host/mesa_mga_owner_test.c'),
-    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c','drm/dri1_irq.c')],
+    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/mesa_dma.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c','drm/dri1_irq.c')],
     '-lm','-o',str(owner)],check=True)
 subprocess.run([str(owner)],check=True)
 # fx-legacydrm round 2: the original mga_irq.c and fences on the shared DRI1 core.
