@@ -455,3 +455,49 @@ its cursor operations:
 | Savage (DDX glue `s3savage/owner.c`) | `savage_ddx_cursor_*`, then `fail()` on error only | no wait |
 | Mach64 (DDX) | move/show/colours: no wait; image: `ATIMach64Sync` (upstream's own wait before the copy) | as upstream |
 | Radeon R100/R200 (native `radeon2d`, not a DDX) | `radeon_cursor_set` runs `radeon_engine_idle` before the upload (`radeon2d/cursor.c` 105) | same class, outside this lane: reported (lane report, decision 4) |
+
+### Verification (round 3)
+
+Host evidence on f731ed2a8, the merge commit (exact commands and exit codes:
+the lane report `build/codex/fx-xddxinteg-report.md`, section "Round 3"; logs
+`build/codex/xddxinteg-logs/r3a-*.log`, `r3-*.log`, `r3/`).
+
+- The unified MGA owner scenario (`mesa_mga_owner_test.c`, ASan+UBSan, leak
+  checks): exit 0, 6 DDX returns, each in upstream's order.
+- The running-DMA cursor case (`test_mga_ddx.py MgaDdx.test_model`): exit 1 on
+  the merged tree before the cursor fix (the new assertion), exit 0 after.
+- Round 2's 31 suites plus `test_matrox3d`, `test_mesa_mga_wgl`,
+  `test_mesa_mach64`, `test_mach64`, `test_mesa_lock`: 35 exit 0;
+  `test_matrox3d` exit 1 on the inherited fixture breaks, exit 0 (7 tests)
+  after the two fixture fixes.
+- Rage 128 DDX model as the 32-bit soft-float build (`CIUKI_DDX_I386=1`): exit 0.
+- Kernel i686 rules: 14 combined ports and 33 glue units (`ddx_i686_r2.py`:
+  4 KiB frame limit, no FPU/SIMD, only the allowed undefined symbols,
+  OpenChrome admission refused as required) and 135 main-list video units plus
+  `vm/biosvm.c` (`mainlist_i686.py`; round 2's 133 plus `matrox/mesa_dma.c` and
+  `linuxdrm/agp_kernel.c`): no failure.
+- `gen_api_reference.py --check` and `host_abi_tests.sh`: exit 0.
+- `native_layout_inventory.py --check-classes`: exit 1, 30 unclassified and 37
+  stale entries, all in fx-cdfit's files (`config/cd-components.json`,
+  `config/release-sources.json`, `scripts/setup_components.py`,
+  `scripts/test/cd_media_tests.py`, `scripts/q3a_demo.py`,
+  `assets/audio/soundfonts/README.md`, `apps/desktop/sf3_decode.h`). Those files
+  and their class entries are byte-identical to 3efaf07f8. Round 2's 9 entries
+  are fixed by the integration.
+- Loss checks over the true merge base 7d6880dfc, both sides, and the lead's
+  `lost-lines.py`: nothing reported. Every individually absent line in the
+  touched files is a deliberate rewrite (the lane report lists them).
+- `host_kernel_tests.sh` (the script is unchanged since round 2): exit 1 after
+  73 s. Its `native-layout` group fails on the fx-cdfit entries above
+  (`test_cli_reproducible_from_another_directory`), then it stops under
+  `set -e` at the audio fixture: `audioroute_test.inc` includes
+  `audioroute_ids.inc`, which no commit of 3efaf07f8 or of the integration head
+  313939e87 tracks, as in round 2.
+- The script's steps whose inputs this round changed, run separately
+  (`tools/r3b.sh`): `test_render3d.py RenderTests.test_target_objects`,
+  `test_display_driver_names`, `test_display_fallback`, `test_display_commands`,
+  `test_accellost`, `test_dri1_irq` and `desktop/test_deskaccel` exit 0.
+  `test_presenter_display` exit 1, only on `test_window_present_families`
+  (`vmwaresvga`, `linuxdrm` missing from the test's family list; the test is
+  identical to 3efaf07f8). Round 2's second failure there (`config.flip`) is
+  fixed by the integration.
