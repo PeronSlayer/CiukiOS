@@ -563,6 +563,12 @@ def main() -> int:
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Complete Trident/AudioPCI drivers, privately namespaced Linux services.
+    at_recipe = runpy.run_path(str(SRC / "drivers/audiotrident/build.py"))
+    for c in at_recipe["sources"]():
+        o = OBJ / ("audiotrident_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *at_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
     emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
     for c in emu10k1_recipe["sources"]():

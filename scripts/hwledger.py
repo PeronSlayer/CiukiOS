@@ -101,6 +101,21 @@ class Source:
                 raise ValueError(f"{self.path}: table {self.name} not found")
             body = _braced(text, m.end())
             pairs = {(_num(v), _num(d)) for v, d in re.findall(r"\{\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)", body)}
+            # Complete Linux audio ports consume their upstream PCI tables
+            # directly. Resolve macros from the same pinned source tree.
+            linux_rows = re.findall(r"PCI_(VDEVICE|DEVICE)\(\s*(\w+)\s*,\s*(\w+)\s*\)", body)
+            if linux_rows:
+                header = next((parent / "include/linux/pci_ids.h" for parent in path.parents
+                               if (parent / "include/linux/pci_ids.h").is_file()), None)
+                if header is None:
+                    raise ValueError(f"{self.path}: missing pinned pci_ids.h")
+                definitions = dict(re.findall(r"^#define\s+(\w+)\s+(0x[0-9a-fA-F]+)\b", header.read_text(), re.M))
+                def number(value):
+                    return _num(definitions.get(value, value))
+                for macro, vendor, device in linux_rows:
+                    if macro == "VDEVICE":
+                        vendor = "PCI_VENDOR_ID_" + vendor
+                    pairs.add((number(vendor), number(device)))
             return pairs, None
         if self.kind == "xmacro":
             region = text
@@ -514,12 +529,12 @@ FAMILIES = [
       upstream="Linux v6.12 sound/pci/es1938.c"),
     F("audio.ensoniq.es1370", "audio", "Ensoniq AudioPCI ES1370", "es137x",
       {"audio_playback": fn("implemented", "DAC/AK4531 cyclic DMA (Linux v6.12 ens1370.c)"),
-       "audio_capture": fn("implemented", "ADC path in es137x.c")},
-      source=M(DR + "es137x.c", "es137x_match"), ids=[I("1274", "5000", "ES1370")]),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "5000", "ES1370")]),
     F("audio.ensoniq.es1371", "audio", "Ensoniq/Creative ES1371 / ES1373 / CT5880", "es137x",
       {"audio_playback": fn("implemented", "SRC/AC'97 engine (Linux v6.12 ens1371.c)"),
-       "audio_capture": fn("implemented", "ADC path in es137x.c")},
-      source=M(DR + "es137x.c", "es137x_match"), ids=[I("1274", "1371", "ES1371/ES1373"), I("1274", "5880", "CT5880")]),
+       "audio_capture": fn("implemented", "complete Linux v6.12 AudioPCI ADC over native glue (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1274", "1371", "ES1371/ES1373"), I("1274", "5880", "CT5880")]),
     F("audio.yamaha.ymfpci", "audio", "Yamaha DS-XG YMF724 / 740 / 744 / 754", "ymfpci",
       {"audio_playback": fn("implemented", "YMFPCI engine with vendored microcode (third_party/yamaha)"),
        "audio_capture": fn("implemented", "capture/restore/release present")},
@@ -566,10 +581,10 @@ FAMILIES = [
       source=M(DR + "emu10k1/native.c", "emu10k1_match"), ids=[I("1102", "0006", "EMU10K1X")],
       upstream="Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
       notes="Separate engine with no FX8010 DSP; board/tester evidence still needed."),
-    F("audio.ectiva.ev1938", "audio", "Ectiva EV1938 (ES1371 clone)", "",
-      {"audio_playback": fn("absent", "not matched: needs ens1371 EV_1938_CODEC_MAGIC codec access, absent from es137x.c"),
-       "audio_capture": fn("absent", "not matched")},
-      source=UP("linux-6.1/sound/pci/ens1370.c", "snd_audiopci_ids", LINUX61), ids=[I("1102", "8938", "EV1938")],
+    F("audio.ectiva.ev1938", "audio", "Ectiva EV1938 (ES1371 clone)", "es137x",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 CHIP1371: EV_1938_CODEC_MAGIC and revision quirks (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/ens1370.c", "snd_audiopci_ids"), ids=[I("1102", "8938", "EV1938")],
       upstream="Linux v6.12 sound/pci/ens1371.c (ens1370.c with CHIP1371)"),
     F("audio.aureal.vortex1", "audio", "Aureal Vortex AU8820", "",
       {"audio_playback": fn("absent", "no driver; Linux v6.12 sound/pci/au88x0/ (au8820.c) is the port source"), "audio_capture": fn("absent", "no driver")},
@@ -585,12 +600,12 @@ FAMILIES = [
       upstream="Linux v6.12 sound/pci/au88x0/"),
     F("audio.trident.4dwave", "audio", "Trident 4DWave DX / NX", "trident",
       {"audio_playback": fn("implemented", "Trident DX/NX engine (Linux v6.12 trident/)"), "audio_capture": fn("implemented", "capture present")},
-      source=M(DR + "trident.c", "trident_match"), ids=[I("1023", "2000", "4DWave DX"), I("1023", "2001", "4DWave NX")],
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1023", "2000", "4DWave DX"), I("1023", "2001", "4DWave NX")],
       notes="SiS 7018 (same upstream trident driver, SiS init path) is audio.sis.7018."),
-    F("audio.sis.7018", "audio", "SiS 7018 (Trident-derived) audio", "",
-      {"audio_playback": fn("absent", "not matched: needs the SI7018 paths of Linux trident_main.c (snd_trident_sis_init, AC'97 ports), absent from trident.c"),
-       "audio_capture": fn("absent", "not matched")},
-      source=UP("linux-6.1/sound/pci/trident/trident.c", "snd_trident_ids", LINUX61), ids=[I("1039", "7018", "SI7018")],
+    F("audio.sis.7018", "audio", "SiS 7018 (Trident-derived) audio", "trident",
+      {"audio_playback": fn("implemented", "complete Linux v6.12 Trident SI7018 reset, AC97 and PCM paths (fx-audiotrident)"),
+       "audio_capture": fn("implemented", "complete upstream capture through copied native input (fx-audiotrident)")},
+      source=T("third_party/linux-audiotrident/upstream/sound/pci/trident/trident.c", "snd_trident_ids"), ids=[I("1039", "7018", "SI7018")],
       upstream="Linux v6.12 sound/pci/trident/"),
     F("audio.ali.m5451", "audio", "ALi M5451", "ali5451",
       {"audio_playback": fn("implemented", "ALi5451 engine (Linux v6.12 ali5451/)"), "audio_capture": fn("implemented", "capture present")},

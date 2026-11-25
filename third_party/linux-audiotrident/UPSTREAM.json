@@ -1,0 +1,77 @@
+{
+  "project": "Linux",
+  "tag": "v6.12",
+  "repository": "https://github.com/torvalds/linux",
+  "files": [
+    {
+      "path": "sound/pci/ens1370.c",
+      "git_blob": "18928b905939cf82afa404d699ab0abcd10b2a92",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/ens1370.c"
+    },
+    {
+      "path": "sound/pci/ens1371.c",
+      "git_blob": "ca0da0ab40b6d1c6e70afbcfe7634ad7b73c31b6",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/ens1371.c"
+    },
+    {
+      "path": "sound/pci/trident/Makefile",
+      "git_blob": "476d16abcfc966fa03cc35f600a6e74b01a24a35",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/Makefile"
+    },
+    {
+      "path": "sound/pci/trident/trident.c",
+      "git_blob": "9922ab40798cfadd5cbe7a7ddc0237b27d49782c",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/trident.c"
+    },
+    {
+      "path": "sound/pci/trident/trident.h",
+      "git_blob": "ed2d4eecc704affad9dca73e906d81dbb4305c44",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/trident.h"
+    },
+    {
+      "path": "sound/pci/trident/trident_main.c",
+      "git_blob": "e98eea1e6d81e0d5fe123792c6b6f659b77102f5",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/trident_main.c"
+    },
+    {
+      "path": "sound/pci/trident/trident_memory.c",
+      "git_blob": "4a36f194c7f8d9e70c0b6dac52e0a6d4af0e24c1",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/trident_memory.c"
+    },
+    {
+      "path": "include/sound/ak4531_codec.h",
+      "git_blob": "64402347d7a253dec5e0bef5379bc5480a14d0e2",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/ak4531_codec.h"
+    },
+    {
+      "path": "sound/pci/ak4531_codec.c",
+      "git_blob": "6af88e7b86f81f08cc6001fe3201e97697eb1c44",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/pci/ak4531_codec.c"
+    },
+    {
+      "path": "include/sound/util_mem.h",
+      "git_blob": "01310e08914382d64d70dc84c3f96809310400e8",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/util_mem.h"
+    },
+    {
+      "path": "sound/synth/util_mem.c",
+      "git_blob": "304a8f1740c3852f990227dfebd2a478b1822c42",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/sound/synth/util_mem.c"
+    },
+    {
+      "path": "include/linux/pci_ids.h",
+      "git_blob": "4cf6aaed5f35db0bbafb8ec94a729a21fe2d29e5",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/linux/pci_ids.h"
+    },
+    {
+      "path": "LICENSES/preferred/GPL-2.0",
+      "git_blob": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/LICENSES/preferred/GPL-2.0"
+    },
+    {
+      "path": "include/sound/asoundef.h",
+      "git_blob": "09b2c3dffb305794688529fc8ce9df5b663284a0",
+      "url": "https://github.com/torvalds/linux/blob/v6.12/include/sound/asoundef.h"
+    }
+  ]
+}

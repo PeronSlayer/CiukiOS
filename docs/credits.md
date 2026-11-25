@@ -144,6 +144,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Linux AC'97 driver adaptations | v6.12 | GPL-2.0-or-later / GPL-2.0 | `docs/licenses/linux-ac97-NOTICES.txt` | image |
 | TinySoundFont | 0.9 | MIT | `sdk/win32/audio/tsf/LICENSE` | image |
 | Linux ESS Maestro PCM algorithms | v6.12 / v2.6.18 | GPL-2.0-or-later | `docs/licenses/maestro-NOTICES.txt` | image |
+| Linux Trident and AudioPCI drivers | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-audiotrident/NOTICE.txt` | image |
 | Linux Crystal PCI audio drivers | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-crystal/NOTICE.txt` | image |
 | Crystal SoundFusion DSP images | ALSA firmware v1.2.4 | See provenance notice | `third_party/linux-crystal/NOTICE.txt` | image |
 | Linux AC97 controller drivers | Linux v6.12 | GPL-2.0+ / GPL-2.0 | `third_party/linux-audioroute/NOTICE.txt` | image |
