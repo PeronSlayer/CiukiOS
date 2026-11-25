@@ -28,6 +28,7 @@ struct hr_collect {
     struct hr_bundle_result result;
     int saved;          /* 0, or the error of the last save */
     char saved_path[128];
+    unsigned stale_removed; /* round 4: leftovers of interrupted collections removed by the last save */
 };
 /* Gathers everything (worker thread): identity, live state, hardware
  * report (from native), destinations and the plan for the first one. */
@@ -37,8 +38,10 @@ void hr_collect_prepare(struct hr_collect *, struct hr_native *native);
 void hr_collect_select(struct hr_collect *, unsigned dest);
 /* Writes this collection's own CIUKxxxx.TMP (exclusive), syncs, checks the
  * medium is still the same and Cancel was not pressed, then publishes it:
- * an atomic replacement of CIUKILOG.ZIP on FAT, the next free CIUKILnn.ZIP
- * elsewhere (worker thread). 0 or negative errno; saved_path names it. */
+ * an atomic replacement of CIUKILOG.ZIP on FAT; elsewhere the first name
+ * of CIUKILOG.ZIP, CIUKIL01.ZIP ... it creates exclusively, then one rename
+ * (round 4) (worker thread). First removes what interrupted collections
+ * left there (hr_collect_stale). 0 or negative errno; saved_path names it. */
 int hr_collect_save(struct hr_collect *, const struct hr_bundle_progress *);
 void hr_collect_free(struct hr_collect *);
 /* Host tests reuse the source adapter over a folder (no log service). */
@@ -48,4 +51,11 @@ int hr_collect_identity(struct hr_identity *);
  * program and system roots and in this profile's installed-programs ledger
  * (hr_collect_identity calls it). */
 void hr_collect_programs(struct hr_identity *);
+/* Round 4: stale CIUKxxxx.TMP and empty CIUKILOG.ZIP/CIUKILnn.ZIP claims in
+ * root older than 15 minutes (or dated in the future): removed; count. */
+int hr_collect_stale(const char *root, int64_t now);
+/* Round 4: the Uninstall key's programs (uninstall.c; weak, absent in host
+ * builds) and one InstallLocation folder's program files. */
+int hr_collect_uninstall(struct hr_identity *);
+void hr_collect_program_folder(struct hr_identity *, const char *folder);
 #endif

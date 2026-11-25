@@ -116,9 +116,10 @@ EXACT={
         '"[savage-ddx]","[mach64]","[s3virge]","[tdfx]",',
     },
     'apps/hwreport/scrub.c': {
-        # Privacy filter: the display drivers' own record tags and 3D probe
-        # task names in its one table of CiukiOS components (log identity)
-        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"voodoo",D},',
+        # Privacy filter: the display drivers' 3D probe task names in its
+        # table of the kernel's own tasks (log identity). fx-testerlogs
+        # round 4: the record tags moved to the generated schema
+        # (log_schema.inc, hashes only, scripts/gen_log_schema.py).
         '"savage-3d-probe","unichrome-3d-probe",',
     },
     'apps/control/setting_search.h': {

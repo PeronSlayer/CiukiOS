@@ -146,6 +146,9 @@ def inputs():
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
     # fx-testerlogs round 2: hwreport's bundle.c decodes the raw boot status and black-box records.
     files.extend(ROOT / "src/kernel/include/ciuki" / n for n in ("bootstat.h", "blackbox.h"))
+    # fx-testerlogs round 4: the privacy filter's generated schema (scripts/gen_log_schema.py) and the
+    # Uninstall reader's protocol and transport headers.
+    files.extend(ROOT / p for p in ("apps/hwreport/log_schema.inc", "sdk/win32/include/w32/server.h", "sdk/libreg/transport.h"))
     files.append(ROOT / "src/probes/desktop_v3/controller.h")
     files.append(ROOT / "src/probes/win32_installers/controller.h")
     files.append(ROOT / "src/probes/win32_restart/controller.h")
@@ -322,7 +325,8 @@ def build():
     sources["terminal"] = list(dict.fromkeys(sources["terminal"]))   # the modules may share a source
     sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
-                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c"]  # fx-testerlogs
+                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c",
+                           "../hwreport/uninstall.c"]  # fx-testerlogs (round 4: the Uninstall key through libreg's registry broker, -lreg below)
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]
@@ -388,7 +392,7 @@ def build():
                           *(["-lzip"] if name=="files" else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
-                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "hwreport") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

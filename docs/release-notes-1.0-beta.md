@@ -228,7 +228,8 @@ IP and MAC addresses, e-mail, IRC and Telegram names, web addresses, the names
 of programs that are not installed, what programs printed and anything typed
 (window titles, commands, keys pressed). It keeps only what describes the
 hardware and the system: numbers, error and state codes, driver and device
-names. Nothing is sent automatically; the file stays where you
+names, and only in the messages CiukiOS itself writes, in the form each
+message has; anything else in a log line is replaced. Nothing is sent automatically; the file stays where you
 saved it until you send it. Reading the system logs needs an administrator
 account; another account saves the other parts.
 

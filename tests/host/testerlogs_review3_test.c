@@ -45,6 +45,10 @@ static void expect(const char *finding, const char *line, const char *const *sec
 }
 #define LIST(...) ((const char *const []){__VA_ARGS__, NULL})
 
+/* Round 4 (review-testerlogs-3, the filter becomes an allow-list): a line
+ * that is not a format the sources write keeps only its tag and declared
+ * keys, so the keep lists of the synthetic fixtures below name what round 4
+ * keeps; every secrets list is as round 3 wrote it. */
 static void privacy(void)
 {
     memset(&names, 0, sizeof(names));
@@ -63,8 +67,8 @@ static void privacy(void)
     expect("P1-1", "[blackbox] [console] [notes] alice sunflower", LIST("alice", "sunflower"), LIST("[blackbox] [console]"));
     expect("P1-1", "[chat] alice says my password is sunflower", LIST("alice", "password", "sunflower"), LIST("[chat]"));
     expect("P1-1", "[chat] [desktop] alice says sunflower", LIST("alice", "sunflower"), NULL);
-    expect("P1-1", "[desktop] launch [chat] alice sunflower", LIST("alice", "sunflower"), LIST("[desktop] launch"));
-    expect("P1-1", "[mail] count=3 result=0 bob says hi", LIST("bob", "says"), LIST("count=3 result=0"));
+    expect("P1-1", "[desktop] launch [chat] alice sunflower", LIST("alice", "sunflower"), LIST("[desktop]"));
+    expect("P1-1", "[mail] count=3 result=0 bob says hi", LIST("bob", "says"), LIST("[mail] <5 fields>"));   /* round 4: no schema for [mail] */
     expect("P1-1", "[console] [desktop] start pid=7 result=0", NULL, LIST("[console] [desktop] start pid=7 result=0"));
     expect("P1-1", "[ata3] fault unit=0 command=c8 status=51", NULL, LIST("[ata3] fault unit=0 command=c8 status=51"));
     /* P1-2: a program name needs provenance. */
@@ -74,52 +78,52 @@ static void privacy(void)
     expect("P1-2", "[win32] start pid=5 exe=alice_diary.exe pe=00400000:0001", LIST("alice"), LIST("exe=<program>.exe pe=00400000:0001"));
     expect("P1-2", "[win32] crash pid=5 tid=5 code=c0000005 module=alice_diary.exe+00001234 eip=00401234", LIST("alice"), LIST("module=<program>.exe+00001234"));
     expect("P1-2", "[fault] native pid=7 tid=7 name=alice_diary vector=14 error=4", LIST("alice"), LIST("vector=14"));
-    expect("P1-2", "[cpu] task=alice_di busy_ms=3 top=alice_diary.exe", LIST("alice"), LIST("busy_ms=3"));
-    expect("P1-2", "[desktop] launch alice_diary.exe now", LIST("alice"), LIST("[desktop] launch <program>.exe now"));
-    expect("P1-2", "[storage] holder=files task=storage-writer busy_ms=3", NULL, LIST("task=storage-writer busy_ms=3"));
-    expect("P1-2", "[cpu] task=usb-00:1d.0 busy_ms=1 top=usb-alice.exe", LIST("alice"), LIST("task=usb-00:1d.0 busy_ms=1"));
+    expect("P1-2", "[cpu] task=alice_di#2 busy_ms=3 top=alice_diary.exe", LIST("alice"), LIST("[cpu] task=<program>"));   /* round 4: the real form is task=%s#%u */   /* round 4: busy_ms is no [cpu] key */
+    expect("P1-2", "[desktop] launch alice_diary.exe now", LIST("alice"), LIST("[desktop]"));
+    expect("P1-2", "[storage] holder=files task=storage-writer busy_ms=3", NULL, LIST("task=storage-writer"));
+    expect("P1-2", "[cpu] task=usb-00:1d.0#3 busy_ms=1 top=usb-alice.exe", LIST("alice"), LIST("task=usb-00:1d.0#3", "top=<program>.exe"));
     expect("P1-2", "[desktop] start app=Diario Segreto pid=12", LIST("Diario", "Segreto"), LIST("pid=12"));
-    expect("P1-2", "[win32] start pid=5 exe=C:\\Program Files\\Valve\\hl.exe pe=1", NULL, LIST("exe=C:\\Program Files\\Valve\\hl.exe pe=1"));
+    expect("P1-2", "[win32] start pid=5 exe=C:\\Program Files\\Valve\\hl.exe pe=1", NULL, LIST("exe=C:\\Program Files\\Valve\\hl.exe"));
 #ifdef HR_ID_PROGRAMS
     expect("P1-2", "Executable: hl.exe", NULL, LIST("Executable: hl.exe"));
-    expect("P1-2", "[cpu] task=quake3.e busy_ms=3 top=desktop", NULL, LIST("task=quake3.e busy_ms=3 top=desktop"));
-    expect("P1-2", "[desktop] launch quake3.exe with opengl32.dll", NULL, LIST("launch quake3.exe with opengl32.dll"));
+    expect("P1-2", "[cpu] task=quake3.e#4 busy_ms=3 top=desktop", NULL, LIST("task=quake3.e#4", "top=desktop"));
+    expect("P1-2", "[desktop] launch quake3.exe with opengl32.dll", NULL, LIST("[desktop]"));   /* round 4: no such [desktop] format */
     expect("P1-2", "Executable: MarioKart.exe", LIST("Mario"), LIST("Executable: <program>.exe"));
 #endif
     /* P1-3: personal fields have no numeric exception; numeric names stay known. */
-    expect("P1-3", "[login] user=123456 password=0 text=0", LIST("123456", "password=0", "text=0"), LIST("user=<user>", "password=<text>", "text=<text>"));
+    expect("P1-3", "[login] user=123456 password=0 text=0", LIST("123456", "password=0", "text=0"), LIST("[login] <3 fields>"));
     expect("P1-3", "[logon] user=4711 account=0 nick=- result=0", LIST("4711", "account=0", "nick=-"), LIST("result=0"));
     hr_identity_add(&names, HR_ID_USER, "123456");
     hr_identity_add(&names, HR_ID_COMPUTER, "7781");
-    expect("P1-3", "[desktop] owner 123456 logged on at 7781", LIST("123456", "7781"), LIST("[desktop] owner"));
+    expect("P1-3", "[desktop] owner 123456 logged on at 7781", LIST("123456", "7781"), LIST("[desktop]"));
     /* P1-4: host names of any valid form, everywhere. */
-    expect("P1-4", "[net] resolver alice.zip", LIST("alice"), LIST("[net] resolver <host>"));
-    expect("P1-4", "[files] open alice.zip", LIST("alice"), LIST("[files] open"));
-    expect("P1-4", "[desktop] fetched example.com page", LIST("example.com"), LIST("[desktop] fetched <host> page"));
+    expect("P1-4", "[net] resolver alice.zip", LIST("alice"), LIST("[net] resolver <text>"));
+    expect("P1-4", "[files] open alice.zip", LIST("alice"), LIST("[files]"));
+    expect("P1-4", "[desktop] fetched example.com page", LIST("example.com"), LIST("[desktop]"));
     expect("P1-4", "[desktop] resolver photos.mov", LIST("photos.mov"), NULL);
     expect("P1-4", "[areatest] check games.worms result=pass", NULL, LIST("games.worms"));
-    expect("P1-4", "[files] save file=BOOT.LOG path=/Games/Worms/WA.EXE", NULL, LIST("file=BOOT.LOG path=/Games/Worms/WA.EXE"));
+    expect("P1-4", "[files] save file=BOOT.LOG path=/Games/Worms/WA.EXE", NULL, LIST("path=/Games/Worms/WA.EXE"));
     /* P1-5: UNC computer and share names. */
-    expect("P1-5", "[files] open \\\\alice-pc\\photos\\secret.txt", LIST("alice", "photos", "secret"), LIST("\\\\<computer>\\<share>\\<name>.txt"));
-    expect("P1-5", "[files] open //alice-pc/photos/2026/secret.txt now", LIST("alice", "photos", "secret", "2026"), LIST("//<computer>/<share>/"));
-    expect("P1-5", "[netshare] map path=\\\\nas\\famiglia result=0", LIST("nas", "famiglia"), LIST("result=0"));
-    expect("P1-5", "[win32] open \\\\.\\PhysicalDrive0 result=0", NULL, LIST("\\\\.\\PhysicalDrive0 result=0"));
-    expect("P1-5", "[win32] open \\\\?\\UNC\\alice-pc\\photos\\secret.txt result=0", LIST("alice", "photos", "secret"), LIST("\\\\?\\UNC\\<computer>\\<share>\\<name>.txt result=0"));
-    expect("P1-5", "[win32] open \\\\?\\C:\\CiukiOS\\Users\\Mario\\Documents\\x.doc result=0", LIST("Mario"), LIST("Users\\<user>\\Documents\\<name>.doc result=0"));
-    expect("P1-5", "[files] open \\\\fe80::1\\photos\\x.jpg", LIST("photos", "fe80"), LIST("\\\\<computer>\\<share>\\<name>.jpg"));
+    expect("P1-5", "[files] open \\\\alice-pc\\photos\\secret.txt", LIST("alice", "photos", "secret"), LIST("[files]"));
+    expect("P1-5", "[files] open //alice-pc/photos/2026/secret.txt now", LIST("alice", "photos", "secret", "2026"), LIST("[files]"));
+    expect("P1-5", "[netshare] map path=\\\\nas\\famiglia result=0", LIST("nas", "famiglia"), LIST("[netshare]"));
+    expect("P1-5", "[win32] open \\\\.\\PhysicalDrive0 result=0", NULL, LIST("result=0"));
+    expect("P1-5", "[win32] open \\\\?\\UNC\\alice-pc\\photos\\secret.txt result=0", LIST("alice", "photos", "secret"), LIST("result=0"));
+    expect("P1-5", "[win32] open \\\\?\\C:\\CiukiOS\\Users\\Mario\\Documents\\x.doc result=0", LIST("Mario"), LIST("result=0"));
+    expect("P1-5", "[files] open \\\\fe80::1\\photos\\x.jpg", LIST("photos", "fe80"), LIST("[files]"));
     /* The same class: link addresses of the network records (IPX node = MAC). */
     expect("P1-5", "[dos-ipx] vm=1 gen=2 event=tx count=3 src=000c29abcdef dst=00a0c9123456", LIST("000c29abcdef", "00a0c9123456"), LIST("event=tx count=3"));
-    expect("P1-5", "[net] ipx peer 00000001.000c29abcdef:4000 up", LIST("000c29abcdef"), LIST("[net] ipx peer"));
+    expect("P1-5", "[net] ipx peer 00000001.000c29abcdef:4000 up", LIST("000c29abcdef"), LIST("[net]"));
     /* Class audit (round 3): the per-user folders Windows 98 keeps in the
      * Windows folder itself (Resource Kit ch. 7 and ch. 5) are user folders,
      * not program files; the system files beside them stay. */
-    expect("audit", "[win32] open C:\\WINDOWS\\Desktop\\lettera_banca.doc result=0", LIST("lettera"), LIST("C:\\WINDOWS\\Desktop\\<name>.doc result=0"));
-    expect("audit", "[win32] open C:\\WINDOWS\\Recent\\Estratto conto.lnk result=0", LIST("Estratto"), LIST("\\Recent\\<name>.lnk result=0"));
-    expect("audit", "[win32] open C:\\WINDOWS\\Cookies\\rossi@example[1].txt result=0", LIST("rossi", "example"), LIST("\\Cookies\\<name>.txt result=0"));
-    expect("audit", "[win32] open C:\\WINDOWS\\Start Menu\\Programs\\Diario segreto.lnk result=0", LIST("Diario"), LIST("\\Start Menu\\Programs\\<name>.lnk"));
-    expect("audit", "[win32] open C:\\WINDOWS\\TEMP\\Preventivo Rossi.tmp result=0", LIST("Preventivo", "Rossi"), LIST("C:\\WINDOWS\\TEMP\\<name>.tmp result=0"));
-    expect("audit", "[desktop] open /Windows/Desktop/foto_mare.jpg", LIST("foto_mare"), LIST("/Windows/Desktop/<name>.jpg"));
-    expect("audit", "[win32] load C:\\WINDOWS\\SYSTEM\\KERNEL32.DLL result=0", NULL, LIST("C:\\WINDOWS\\SYSTEM\\KERNEL32.DLL result=0"));
+    expect("audit", "[win32] open C:\\WINDOWS\\Desktop\\lettera_banca.doc result=0", LIST("lettera"), LIST("result=0"));
+    expect("audit", "[win32] open C:\\WINDOWS\\Recent\\Estratto conto.lnk result=0", LIST("Estratto"), LIST("result=0"));
+    expect("audit", "[win32] open C:\\WINDOWS\\Cookies\\rossi@example[1].txt result=0", LIST("rossi", "example"), LIST("result=0"));
+    expect("audit", "[win32] open C:\\WINDOWS\\Start Menu\\Programs\\Diario segreto.lnk result=0", LIST("Diario"), LIST("[win32]"));
+    expect("audit", "[win32] open C:\\WINDOWS\\TEMP\\Preventivo Rossi.tmp result=0", LIST("Preventivo", "Rossi"), LIST("result=0"));
+    expect("audit", "[desktop] open /Windows/Desktop/foto_mare.jpg", LIST("foto_mare"), LIST("[desktop]"));
+    expect("audit", "[win32] load C:\\WINDOWS\\SYSTEM\\KERNEL32.DLL result=0", NULL, LIST("[win32]", "result=0"));
 #ifdef HR_ID_PROGRAMS
     verdict("audit", "the program walks skip per-user folders", hr_program_folder_skip("Desktop") && hr_program_folder_skip("PROFILES") &&
             hr_program_folder_skip("Temporary Internet Files") && !hr_program_folder_skip("SYSTEM") && !hr_program_folder_skip("Valve"), NULL);
@@ -132,7 +136,7 @@ static void privacy(void)
     int ok=report && !hr_identity_protect_report(report, text, sizeof(text)-1) && report->hardware_count==2;
     char out[256]; size_t n=0;
     ok=ok && !hr_scrub_line(report, "Vendor: IBM", 11, out, sizeof(out), &n, NULL) && n==11 && !memcmp(out, "Vendor: IBM", 11);
-    ok=ok && !hr_scrub_line(report, "Owner: IBM", 10, out, sizeof(out), &n, NULL) && n>=10 && !memcmp(out, "Owner: <user>", 13);
+    ok=ok && !hr_scrub_line(report, "Owner: IBM", 10, out, sizeof(out), &n, NULL) && n>=3 && n<sizeof(out) && (out[n]=0, !strstr(out, "IBM"));   /* round 4: no schema text */
     verdict("P2-6", "report hardware values protected, other labels filtered", ok, NULL);
     free(report);
     /* The installed-programs ledger (apps/control/programs_owned.inc layout). */
@@ -213,11 +217,11 @@ static void bundle(void)
     /* P2-9: BOOT.LOG unreadable, BOOT.L01 readable: the segment is collected. */
     memset(&f,0,sizeof(f));
     add(&f,"log:BOOT.LOG","x"); src(&f,"log:BOOT.LOG")->size_error=-EIO; src(&f,"log:BOOT.LOG")->read_error=-EIO;
-    add(&f,"log:BOOT.L01","[bootlog] segment seq=1 ms=5\n[display] mode_set result=0\n[power] shutdown stage=disk kind=off\n");
+    add(&f,"log:BOOT.L01","[bootlog] segment seq=1 ms=5\n[display] recovery step=hardware-reset result=0\n[power] shutdown stage=disk kind=off\n");
     e=run(&f,&p,&s,&r,HR_MODE_RESCUE);
     m=e ? NULL : entry(&s,"MANIFEST.TXT"); char *seg=e ? NULL : entry(&s,"BOOT/BOOT.L01");
     verdict("P2-9","readable segment of an unreadable BOOT.LOG collected",
-            m && seg && strstr(seg,"[display] mode_set result=0") && strstr(m,"failed   BOOT/BOOT.LOG") && strstr(m,"ok       BOOT/BOOT.L01") &&
+            m && seg && strstr(seg,"[display] recovery step=hardware-reset result=0") && strstr(m,"failed   BOOT/BOOT.LOG") && strstr(m,"ok       BOOT/BOOT.L01") &&
             strstr(m,"boot 0 BOOT.LOG end=clean kept=1"),m);
     free(m); free(seg); free(s.p); s=(struct sink){0};
     /* P2-10 (the plan's own listing): a listing error is named, not dropped. */

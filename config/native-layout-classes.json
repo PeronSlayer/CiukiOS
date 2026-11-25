@@ -3523,9 +3523,9 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Host source list, linker options or build commentary for the desktop executable; no installed namespace operation.", "hits": [
          ["3623a0b6948dc903e3b69773c3b471931a4bab8e95f487310068cf015f46773f", [369]],
-         ["6fe31e423f19a49a20d49204ab5645acbf3fb41a032420cde65fb2a218677256", [371]],
          ["88ff0e710f4e8ed3a154f9418361ffd0716f0bfe8b192722fcffe07b23125d56", [259]],
-         ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]]
+         ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]],
+         ["419a6f5ba6c17e6c8c0d4240a135b6193ee9432878f2c32066692331eb8f8893", [395]]
        ]}
     ],
     "apps/desktop/builtin_link.h": [
@@ -14080,8 +14080,7 @@
        ]},
       {"action": "retain", "folders": ["LOGS"],
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
-         ["33ff48cbf07346bb60ddfe0cc90c482efaae783f783c2e9832b2b61410fac84d", [122]],
-         ["82b2bc3c04befe1b86a10fb4c91331918709e6b50129dd7f6806735e221e9b63", [218]]
+         ["33ff48cbf07346bb60ddfe0cc90c482efaae783f783c2e9832b2b61410fac84d", [122]]
        ]},
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "fx-testerlogs offline Rescue of an installed disk (no layout view): both the layout-0 and the native spelling are tried, as the Setup account repair does (repair_io); read only.", "hits": [
@@ -14157,6 +14156,27 @@
       {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "RECENT", "TEMP"],
        "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
          ["f40cf2f84d57e7479743686b038b1636242ac3afa41868eda4509e7e89dc9ce0", [249]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["e2df3be76aaf77fce860afae796c0d5d3720c8802ebc86cbbabcd9c675906af1", [256]]
+       ]},
+      {"action": "retain", "folders": ["LOGS", "SYSTEM"],
+       "reason": "fx-testerlogs round 4 offline Rescue of an installed disk (no layout view): the layout probe lists the native and legacy LOGS folders and the CiukiOS system folder read-only; Save report to USB reads the profile roots for the names to remove.", "hits": [
+         ["6fad0d85403bb1f6da12725688ba3f2e4e6750fa090dade5a0f42fb6f49da8ed", [257]],
+         ["7c0fd6c086151b1a0d7e1d5835b3578d8fe6e2094f4757abeac81b198dbb457f", [261]],
+         ["39ee9034393d9a70cda8426e6adb9b5bb8876def1b224da80834ab42b93b1a2d", [266]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP", "PROFILE"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["10892e3d869dc085a2121cde3b460041a438a9b64a60b71453444b57590c0f43", [359]],
+         ["421ba27f06aca5a3d0b2bcc81fd4a71af153ea9b3bb280c259acaea32fbf5118", [383]],
+         ["3dee32f9ac19ede2d97fe9b6572d6e2b1aa907ea9326d5c4f564303e4f447fc3", [384]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "PROFILE"],
+       "reason": "fx-testerlogs round 4 offline Rescue of an installed disk (no layout view): the layout probe lists the native and legacy LOGS folders and the CiukiOS system folder read-only; Save report to USB reads the profile roots for the names to remove.", "hits": [
+         ["6e6c435980a61c362b5df3ff97b8bab1c3d5795d53d960bb9e4d1d12813095c7", [378]],
+         ["67eb79f6641cb862c285675267d76b453a2c73abb8931a9a3396b9b8f799506f", [380]]
        ]}
     ],
     "apps/setup/setup.c": [
@@ -35879,6 +35899,10 @@
        "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
          ["5a630502ca368d48cb3ff142e7c4a89bed2eb3dedbae49391044cb7e97280fff", [112]],
          ["e9bbc4e988ae72fe2333bfee5af5c7b7f37fc05656d437f884fe765728add113", [113]]
+       ]},
+      {"action": "reference", "folders": ["PROGRAM_FILES", "SYSTEM"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["855d58caefbfca3b1f97dd76da0652ce8b4b20434939089a891c13e8165e9c76", [61]]
        ]}
     ],
     "apps/hwreport/collect.c": [
@@ -35924,6 +35948,10 @@
       {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "RECENT", "TEMP"],
        "reason": "fx-testerlogs round 3 class audit: comment naming the per-user folders the program walks skip; no file operation.", "hits": [
          ["6a4c0847a6c0013db3d6a53e1e7d5573a393acd7bdb64be843e522d4bd1875d1", [138]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["707b47b1d2b1e56b171b855b6db0a828df9a0c33708aed2ccfe58c303a9a7dc7", [176]]
        ]}
     ],
     "apps/hwreport/collect.h": [
@@ -35943,84 +35971,100 @@
        ]}
     ],
     "apps/hwreport/scrub.c": [
-      {"action": "reference", "folders": ["USERS", "PROFILE", "COMPAT_WINDOWS"],
-       "reason": "fx-testerlogs privacy-filter pattern table: lowercase spellings recognised in log text so that the names below them are replaced; never opened, created or relocated.", "hits": [
-         ["4c079814ae0a46685473ac59a818e6667ad810fb4550c41239dc1ac4e158441a", [271]]
-       ]},
-      {"action": "reference", "folders": ["COMMON_DOCUMENTS", "DOCUMENTS", "COMMON_DESKTOP"],
-       "reason": "fx-testerlogs privacy-filter pattern table: lowercase spellings recognised in log text so that the names below them are replaced; never opened, created or relocated.", "hits": [
-         ["4e494f609299bf868d891f7dbae8b0c1f6428b834799f8fd674d6ef7bc64ead1", [664]]
-       ]},
-      {"action": "reference", "folders": ["DOCUMENTS", "DESKTOP", "START_MENU", "STARTUP", "APPDATA"],
-       "reason": "fx-testerlogs privacy-filter pattern table: lowercase spellings recognised in log text so that the names below them are replaced; never opened, created or relocated.", "hits": [
-         ["693807bc29ea445c74e5830d1c1c8665a62d7d59270b09ecb1a5d9f6f02f0e5a", [274]],
-         ["0c0d2614e00a698f167644961e34bf369999f1d11277acadb481cd7efa776e33", [275]],
-         ["fca555dc7c944ce43c9e55a64b48ae3ba2a82360ce7801c47d88c43584dbfb25", [276]]
-       ]},
-      {"action": "reference", "folders": ["DOCUMENTS"],
-       "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["41ad84bb291e531c3ccab85182339a95c20211e6dd21180192a8533fd410660d", [16]]
-       ]},
-      {"action": "reference", "folders": ["DESKTOP"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["9c9fe7aa12a7dbf69c44b9274896bae86402a84dafe3bf70a1875a31e406a410", [802]]
-       ]},
-      {"action": "reference", "folders": ["COMMANDS"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["10c3a1ed9bb20b9795de17c2063f1915a887e1a47621dce3e8c15459af9a28a6", [259]]
-       ]},
-      {"action": "reference", "folders": ["HISTORY", "RECENT", "SENDTO", "NETHOOD", "PRINTHOOD", "LOGS", "NETSURF"],
-       "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["fab94d1e0e45348845d7a4da029dd332eba43a64a4c14d1e5fe3fa9418d63427", [474]]
-       ]},
       {"action": "reference", "folders": ["PROGRAM_FILES", "SYSTEM"],
        "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["e70c9b0b668facc323a1c5003381eeed4f44814248416a161471fdf94b2ddef0", [518]],
-         ["c8b379bea6843140be68e19b2c81be8bc84cbc58c24a900438b11d40ad6873f5", [525]]
-       ]},
-      {"action": "reference", "folders": ["COMPAT_WINDOWS", "SYSTEM"],
-       "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["5188df89219ee5c6428c156af30d9215ba251fd7801e2aca1f74b8119a37d282", [519]]
-       ]},
-      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE"],
-       "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
-         ["62b9a8447a7593f2feb7a288c7209a6781d2d25ef0b8441d6703d79cee112b57", [521]]
+         ["e70c9b0b668facc323a1c5003381eeed4f44814248416a161471fdf94b2ddef0", [518]]
        ]},
       {"action": "reference", "folders": ["PROGRAM_FILES", "COMPAT_WINDOWS", "SYSTEM"],
        "reason": "fx-testerlogs round 2 privacy-filter pattern tables and comments: lowercase spellings of profile, program and system folders recognised in log text so that the components after a profile root are replaced and the installed programs' own paths are kept; never opened, created or relocated.", "hits": [
          ["cd4241936715126a1296be450a0bc5fccf7ced04bc3f6ee4d3e2fd76f8f601ef", [524]]
        ]},
-      {"action": "reference", "folders": ["DESKTOP"],
-       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
-         ["dcd6b074d1204009a4135c511c4082e6f83d90d7b1321376b8e6fb7858748256", [323]]
-       ]},
-      {"action": "reference", "folders": ["MUSIC"],
-       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
-         ["b48979e4e0d9b71fd4ab3c8642fe82338bc5f3d4fb46f801bf69a50809a5c7a1", [333]]
-       ]},
       {"action": "reference", "folders": ["SHARED"],
        "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
          ["b7bbea29b5123bf433d0ddfa7c474d998bed2170792d670ffd3476f3ceadbaa8", [364]]
        ]},
-      {"action": "reference", "folders": ["COMPAT_WINDOWS", "CACHE"],
-       "reason": "fx-testerlogs round 3 privacy-filter tables: CiukiOS record tags, the kernel's task names and the lowercase folder names recognised in log text; never opened, created or relocated.", "hits": [
-         ["1a8930c40fe6d8f8fc8e87e9934e996f171510e0607278298a402a9a8c6163d9", [658]]
-       ]},
       {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "USERS", "DESKTOP", "COMMON_DESKTOP", "START_MENU", "COMMON_START_MENU", "APPDATA", "RECENT", "HISTORY", "NETHOOD", "SENDTO", "TEMP", "COOKIES", "FAVORITES", "DOCUMENTS"],
        "reason": "fx-testerlogs round 3 class audit: the privacy filter's lowercase spellings of the Windows 98 per-user folders kept in C:\\WINDOWS (Resource Kit ch. 7 and ch. 5) and of the profile roots, recognised in log text or compared with directory entry names by the program walks' skip list; never opened, created or relocated.", "hits": [
-         ["108be09ed94f333cf93941f001f2f358de0a326ed08871082765e30d646f29d4", [658]],
-         ["1a072a29233cdd2d84aaaa99bff6411c522d877882083b44965e5b6ba105d959", [660]],
-         ["3e6b3ad03f4e3149d2303c77763c4b23184e5e85786d7946edf802c70b060e6c", [663]],
          ["41deac933224f4d347a5904e8e332e735c880524fb03a5651d2d1b4815ff173d", [674]],
          ["467db4db011d3f26e844b9515bf634ef808ef803e21090382caf5ff54f713a0c", [675]],
-         ["5380fe4245c16d1d1b043c205624e6ebdfb35c05207f24f8002d8a65d2790496", [665]],
-         ["61e706608885b43e242f65db80bbd904febe87fd7ba8e959de1fb1e6e1f5907c", [659]],
-         ["72bc8f60158dc223f744d77a358f1c46b63df962264095384519f0cf4a7d58b1", [666]],
          ["7fc3c7c438ff85ee392dc71f9d8926653127db76865c5ae1bc46fa6d3671496b", [673]],
-         ["bfb6e1ed02aa02d51d7a64272097fa72809a6301b08a236910a3f401f031c323", [661]],
-         ["c4ef7023874a82c6d61752d33c89810a237e9eabf3059c783377f6de386a2ee3", [667]],
-         ["e299b79b45f3258b52e87b3ca1bca3ece291fe6d202540f1194e75fb9850d8dc", [670]],
-         ["f64b2a9578b52e9a24df8a8c0c4d492bc6b6cb3f9e3bacc90c41e48188836eca", [662]]
+         ["e299b79b45f3258b52e87b3ca1bca3ece291fe6d202540f1194e75fb9850d8dc", [670]]
+       ]},
+      {"action": "reference", "folders": ["PROGRAM_FILES", "SYSTEM"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["7e0f693572a2842b7f2dcbc850bef12f2efe2a6a8c6e8777fb1bd6efe1d29dc7", [18]],
+         ["8b3310a5b4844dad3a2e486f1f289d62b117c95c75bb91016245e30e8d5fb716", [182]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["f6fc8de7b8a5481ed5651b220466c11864ee8b43c2e453337054d95349876310", [181]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROGRAM_FILES", "SYSTEM"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["237cec33488d1f9a761385f48924b19f3ed4713306cd91d2cb438a6ff7d1110e", [537]]
+       ]},
+      {"action": "reference", "folders": ["PROGRAM_FILES", "SYSTEM"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["b0a1ed3bdd437a000ee621f5fb633a54e2dd8899a73a81bd7e09f3d3a0e3c51e", [539]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE", "DESKTOP", "START_MENU", "APPDATA", "RECENT", "COOKIES", "FAVORITES", "HISTORY", "NETHOOD", "SENDTO"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["d0a1eb4cec63785ee84754cac89fd12818ebc99a90cdd9c265c977ead2e35bc2", [541]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["0d1a800966522d1ea0ed25f251d5d6c240febd4d64a3382a4067eebf55416bb1", [542]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "APPDATA", "RECENT", "COOKIES", "FAVORITES", "HISTORY", "NETHOOD", "SENDTO"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["f1ee8c8cc4e45ee64e79b1fc8aa31af1abfac7350ab5c11afab8a7ebb598996f", [544]],
+         ["35a70ffd76d58e768564e9a9a75c4c14eca3059c9b0fb4e7e4fbc96a7dce999e", [546]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "DESKTOP", "START_MENU", "APPDATA", "RECENT", "COOKIES", "FAVORITES", "HISTORY", "NETHOOD", "SENDTO", "DOCUMENTS"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["f16f62a33c93bb53906fe243ba03157cd622a89715edfc8eb0a4592be52a76b4", [545]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "APPDATA", "RECENT", "COOKIES", "FAVORITES", "HISTORY", "NETHOOD", "SENDTO"],
+       "reason": "fx-testerlogs round 4 privacy filter (allow-list by schema): lowercase spellings of the program/system roots and per-user folders matched in log values after resolving . and ..; never opened, created or relocated.", "hits": [
+         ["40492e5cc19492a83629512ab0fa63c9222c448f1b8cb74a40dc5cd9039a524c", [547]]
+       ]}
+    ],
+    "scripts/gen_log_schema.py": [
+      {"action": "reference", "folders": ["TEMPLATES"],
+       "reason": "fx-testerlogs round 4 schema generator: Python identifiers and comments (templates, desktop/command as record vocabulary, source file names); host build-time text processing, no installed namespace operation.", "hits": [
+         ["096be18123aceec2aa717a00b0e0b3d055a5abf2aa7b91aec201ff9eb07f3de3", [9]],
+         ["6584003b67478b6eeb55e28c3aae4a604a675b231330efd2c2075a96d0a44088", [478]],
+         ["ea0bdd94b23b4ff89cf4553db497b5cd5d8be12b76a67ab2cb8282866c1bacbf", [483]],
+         ["2fb83580b4b64ba6cefd10f7ecf8d60747335fdeca010c842d157d80b6e79989", [513]],
+         ["a24adcad14d3a6fc81e8d11b718cb1108153e58d6ca50cc743ce57323f4f2716", [1014]],
+         ["ba3934260ac3323bd20045d84255c9fb00cf843c71773ba7c298f4468f90c0f4", [1265]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP", "COMMANDS"],
+       "reason": "fx-testerlogs round 4 schema generator: Python identifiers and comments (templates, desktop/command as record vocabulary, source file names); host build-time text processing, no installed namespace operation.", "hits": [
+         ["ed4a86d91642998b866ac58a31855215767b2ee6d2bde154a951888afe5497d1", [10]],
+         ["44c68d28a1e04d03234c2b96a9416ae5213d3ba6229da9501be8c91fe169b042", [65]],
+         ["1d866a808f88922a41abba5ac9962f6559bc267506421bc647c3602f393bebad", [71]],
+         ["620a865f4af93a4163bc3ce0c8d65cced4ef4aa44d23a9c0b43498a751517172", [138]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-testerlogs round 4 schema generator: Python identifiers and comments (templates, desktop/command as record vocabulary, source file names); host build-time text processing, no installed namespace operation.", "hits": [
+         ["ff2a7c93d6952a079dd2fbe9045e3fb7ac979c6208bdd06e24a9c36601d013a7", [18]]
+       ]}
+    ],
+    "apps/hwreport/uninstall.c": [
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["6724108ef4b859929ed16a6287184f2c6918314538edab43b8f728549a9f53d1", [5]],
+         ["8a4847f7e8cc44d8f6b75725e6f28e30c5b158c9cd571ae090ebdb320611eef0", [24]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP", "PROFILE"],
+       "reason": "fx-testerlogs round 4 comment or record text naming a folder or a registry key (the schema, the Uninstall key, the Rescue layout probe); no filesystem operation.", "hits": [
+         ["2ecbb177040e362aa74f07c99c49463df9ba5c41eac171a22a2ec660a7d706f8", [10]]
+       ]},
+      {"action": "view", "folders": ["PROGRAM_FILES"],
+       "reason": "fx-testerlogs round 4: read-only enumeration of the Uninstall key's InstallLocation on the system drive for program names (provenance); never written.", "hits": [
+         ["b0318c1ba500a766e6b7bca993774a3bea88f417c298577049ae5040a1a382a8", [73]],
+         ["4716e79f1e885b329f7ce7145a9bc05d2540be5a98a325741bc63a7c087b6cd2", [74]]
        ]}
     ]
   }

@@ -9,12 +9,11 @@
  *    8 deflated with the repository's stb DEFLATE, no data descriptors, no
  *    ZIP64). Each entry is compressed whole before its header is written, so
  *    the sink only appends: a file, a growing buffer, a USB-only host call.
- *  - hr_scrub_*: the privacy filter (allow-list since round 2). It keeps
- *    numbers, code literals and hardware identifiers of known record
- *    formats and replaces user, computer and network names, profile paths
- *    and the names of files in user folders, IPv4/IPv6 and MAC addresses,
- *    e-mail, IRC/Telegram identifiers, URLs and host names, program output,
- *    window titles and classes, input events and every free-text value.
+ *  - hr_scrub_*: the privacy filter. Round 4: an allow-list by schema
+ *    (log_schema.inc, generated from the record format strings by
+ *    scripts/gen_log_schema.py): a record keeps its tag, the fixed message
+ *    texts of its format strings and the values of its declared keys that
+ *    fit their class; everything else is replaced.
  *  - hr_bundle_*: the plan (what exists, its size, which boots are kept)
  *    and the writer (manifest, summary, each entry filtered and compressed,
  *    progress, every unreadable part recorded and the rest still written).
@@ -55,15 +54,15 @@ int hr_zip_add(struct hr_zip *, const char *name, const void *data, size_t n, ui
 int hr_zip_end(struct hr_zip *);
 
 /* ---- Privacy filter (scrub.c) ----
- * Round 2 (review-testerlogs-1): an allow-list. A value is kept only when it
- * has a diagnostic shape in a record whose format is known (numbers, codes,
- * hardware identifiers in hardware records); free text, input events,
- * program names from crash reports, path components after a profile root
- * and every address form are replaced. Round 3 (review-testerlogs-2): only
- * the record tags of one table of CiukiOS components keep their prose;
- * program names stay only with provenance; personal fields have no numeric
- * exception; host names of any form in every record; UNC computer and share
- * names replaced. */
+ * Round 4 (review-testerlogs-3, lead directive): the schema of every record
+ * tag, tool word ("sectest", "CIUKI_TEST") and of the untagged lines of the
+ * collected files declares its fixed message texts, its keys and each key's
+ * value class (number, enum of literals, hardware string, path under the
+ * program/system roots, module or symbol with provenance, version, size or
+ * duration, bus id, a CiukiOS code literal). A value outside its class is
+ * replaced, an unknown key is "<key>=<value>", an unknown tag keeps only
+ * "[tag] <N fields>", prose that is no fixed text is <text>, and what a
+ * program printed is <program output, N bytes>. */
 #define HR_ID_WORDS 64u
 #define HR_ID_LEN 64u
 #define HR_ID_HARDWARE 16u
@@ -87,9 +86,9 @@ struct hr_identity {
     char programs[HR_ID_PROGRAMS][HR_PROGRAM_LEN];
 };
 /* Adds a known personal string (a user or profile name, the computer name,
- * a workgroup, share or network name). Shorter than 2 bytes, generic names
- * (Default, Public, All Users, ...) and duplicates are ignored (0). Round 3
- * (P1-3): a numeric name is kept like any other. */
+ * a workgroup, share or network name). Empty strings, generic names
+ * (Default, Public, All Users, ...) and duplicates are ignored (0). Round 4
+ * (review 3, P1-6): every name of length >= 1 is kept, a digit included. */
 int hr_identity_add(struct hr_identity *, unsigned kind, const char *text);
 /* Adds a hardware identity string (see above); empty or duplicate: 0. */
 int hr_identity_protect(struct hr_identity *, const char *text);
@@ -104,6 +103,14 @@ int hr_identity_protect_report(struct hr_identity *, const char *text, size_t n)
  * that are not program files (hr_program_file), empty, too long or already
  * known are ignored (0); a full table sets program_overflow (-ENOSPC). */
 int hr_identity_program(struct hr_identity *, const char *path_or_name);
+/* Round 4: an Uninstall entry's DisplayIcon or UninstallString value (a path
+ * with an icon index or arguments, quoted or not): adds the executable's
+ * base name as hr_identity_program does; 0 when it names no program file. */
+int hr_identity_program_command(struct hr_identity *, const char *value);
+/* Round 4: one of CiukiOS's own fixed file names (BOOT.LOG, BOOT.Lnn,
+ * BOOTn.LOG, CIUKILOG.ZIP, CIUKILnn.ZIP, CIUKxxxx.TMP, CRASHn.TXT, ...):
+ * kept wherever a file name is a value. */
+int hr_own_file_name(const char *name, size_t n);
 /* A file name a program or module can have: an executable or module
  * extension (exe com bat pif scr cmd dll drv sys vxd ocx cpl acm ax tlb 386
  * nls), or none (native CiukiOS programs). */
@@ -127,6 +134,13 @@ struct hr_scrub_counts { uint32_t kind[HR_SCRUB_KINDS]; uint32_t lines; };
  * or another control byte. -ENOSPC when it does not fit (nothing usable). */
 int hr_scrub_line(const struct hr_identity *, const char *in, size_t n, char *out, size_t cap, size_t *written,
                   struct hr_scrub_counts *);
+/* Round 4 (review 3, P1-7): a line the reader split for length. The first
+ * piece (continuation 0) records its classification in *state (a record of
+ * a tag, program output, an unknown tag); every later piece of the same
+ * line (continuation 1) is filtered as that, never as a new line. */
+struct hr_scrub_state { unsigned kind, tag; };
+int hr_scrub_piece(const struct hr_identity *, struct hr_scrub_state *, int continuation, const char *in, size_t n,
+                   char *out, size_t cap, size_t *written, struct hr_scrub_counts *);
 /* Whole text, line by line. A text that does not fit is cut at a line
  * boundary with a marker line and -EFBIG is returned with *written set. */
 int hr_scrub_text(const struct hr_identity *, const char *in, size_t n, char *out, size_t cap, size_t *written,
@@ -148,7 +162,13 @@ struct hr_bundle_io {
     int (*read)(void *, const char *source, uint64_t offset, void *buf, size_t cap, size_t *got);
     int (*list)(void *, unsigned index, char leaf[64], uint64_t *bytes); /* LOGS folder; -ENOENT past the end */
 };
-#define HR_BUNDLE_ITEMS 72u
+/* Round 4 (review-testerlogs-3 finding 9): 82 sources (3 boot logs, 48
+ * segments, 7 fixed files, 24 crash reports) and HR_BUNDLE_MARKERS slots
+ * kept for failure and omission markers, so every source the plan could
+ * not take is named in MANIFEST.TXT; HR_ZIP_ENTRIES also holds the 4
+ * generated texts and up to 4 extras. */
+#define HR_BUNDLE_ITEMS 88u
+#define HR_BUNDLE_MARKERS 6u
 #define HR_BUNDLE_SOURCE 96u
 enum hr_item_kind { HR_ITEM_LOG, HR_ITEM_TEXT };
 enum hr_item_state { HR_ITEM_PLANNED, HR_ITEM_DONE, HR_ITEM_PARTIAL, HR_ITEM_MISSING, HR_ITEM_FAILED, HR_ITEM_OMITTED };
@@ -186,6 +206,7 @@ struct hr_bundle_plan {
     uint64_t raw;            /* bytes that will be read */
     uint64_t estimate, upper;/* expected and worst ZIP size */
     unsigned missing;        /* planned sources that do not exist */
+    unsigned unrecorded;     /* round 4: failure markers beyond the reserved slots (counted in MANIFEST.TXT) */
 };
 /* Texts the caller generated (already formatted; filtered again here). */
 struct hr_bundle_extra { const char *zip_name, *text; size_t length; int error; };

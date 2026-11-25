@@ -58,18 +58,26 @@ and, afterwards, which parts could not be collected. User, computer and
 network names, user folders and file names, addresses, e-mail/IRC/Telegram
 names, typed text, keys pressed, window titles, program output and the names
 of programs that are not installed are removed before saving; nothing is
-uploaded. An earlier `CIUKILOG.ZIP` is replaced only
+uploaded. The filter is an allow-list: each record keeps only the message
+texts and the values of the kinds its format declares (numbers, codes,
+device identifiers, paths of installed programs; `log_schema.inc`, generated
+from the sources by `scripts/gen_log_schema.py`), a record of an unknown kind
+keeps only its tag. An earlier `CIUKILOG.ZIP` is replaced only
 by a complete new file; where that cannot be done safely (an NTFS disk, a
-network drive) the new file is `CIUKIL01.ZIP` or the next free name, and the
-window names it. When the
+network drive) the new file is `CIUKIL01.ZIP` or the next free name, claimed
+before it is written, and the window names it; files an interrupted
+collection left behind are removed by the next one. When the
 system does not start, Safe mode and the Setup CD's Rescue > Collect logs to
 USB save the same file (Rescue shows the expected size first, then the
-progress; Cancel or Esc stops it with nothing saved), and Startup menu 2
+progress while reading and while writing to the stick; Cancel or Esc stops
+it with nothing saved), and Rescue's Save report to USB goes through the same
+filter. Startup menu 2
 "Logged (start with diagnostic logging)" keeps the most verbose records on
 disk for an early hang. See the
 [release notes](release-notes-1.0-beta.md) "How to report a problem";
 implementation and evidence: `apps/hwreport/bundle.[ch]`, `scrub.c`,
-`collect.[ch]`, `collect_ui.c`, [validation](validation/fx-testerlogs.md).
+`log_schema.inc`, `collect.[ch]`, `collect_ui.c`, `uninstall.c`,
+[validation](validation/fx-testerlogs.md).
 
 ## f2-34 resize research (2026-10-12)
 

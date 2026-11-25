@@ -471,3 +471,193 @@ v3 suites pass; all 24 hwreport and Setup C files compile for i686 with
 this worktree). The accessories
 suite's `test_update` failed once under load and passed alone (a worker-thread
 timing test of the Update accessory, outside this lane).
+
+## Round 4 (2026-11-25): the filter becomes an allow-list
+
+The third review (`build/codex/review-testerlogs-3.md`, of the round-3 merge
+`c1eafcb35`) found seven P1 leaks, each through a different exception of a
+deny-list, and four P2 remainders. The lead's round-4 section of the
+directive asks for the class fix: every record has a declared schema and a
+value outside its declared class is replaced. All findings and the lead's
+items are closed below on `wt/testerlogs` at `47282ee40`, with host tests
+that fail on the round-3 sources. Host evidence only (no QEMU, no image).
+
+### Sources added in round 4
+
+| Source | What it establishes | Decision |
+| --- | --- | --- |
+| ISO/IEC 9899:2018 (C17) 7.21.6.1, the `fprintf` conversion specification: flags, field width (`*` takes an argument), precision, length modifier, conversion specifier; `%%` | How a record's format string divides into fixed text and values, and which argument each conversion takes | `scripts/gen_log_schema.py` parses every record format string into fixed text and slots; `d i u` decimal, `x X o p` hexadecimal, `f e g a` fraction, `c` one character, `s` resolved below; `*` advances the argument index. Byte runs that print an address (six `%02x`, four `%u` joined by `.`) are one MAC or IPv4 slot. |
+| IETF draft-eastlake-fnv-35 (published as RFC 9923), section 2 FNV-1a pseudo-code, section 5 tables 1-2 (32-bit prime `0x01000193`, basis `0x811C9DC5`; 64-bit prime `0x100000001B3`, basis `0xCBF29CE484222325`) | A specified, table-free string hash | The schema stores texts as FNV-1a hashes (64-bit for fixed texts and enum values, 32-bit for tag and key names and the code-literal set): the table carries no log text, so it does not duplicate every log message into the native-layout and display-name inventories, and it stays small. |
+| POSIX.1-2024 `open()`: "If O_CREAT and O_EXCL are set, open() shall fail if the file exists. The check for the existence of the file and the creation of the file if it does not exist shall be atomic ..." (`EEXIST`); `rename()`: "if the directory entry named by new exists, it shall be removed and old renamed to new" | The exclusive creation is the only no-replace primitive; CiukiOS has no `RENAME_NOREPLACE` and no `link()` (`abi.h`), and its NTFS path removes the target before renaming (`posixpath.c ro_rename_inner`) | Off FAT the final name is claimed with `O_CREAT|O_EXCL` first (EEXIST: the next number), then the completed temporary is renamed over that claim, which is this collection's own (finding 10, lead decision). |
+| Windows 98 Resource Kit ch. 31 (`build/rskt/wrkc31_10.htm`): "the Install/Uninstall list in the Add/Remove Programs Properties dialog box ... HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall"; Microsoft Learn "Uninstall Registry Key" (<https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key>: `InstallLocation`, `UninstallString`); `apps/desktop/win32_registry.c` `uninstall_list` (CiukiOS's Add/Remove Programs also reads `DisplayIcon` and the HKCU key) | Where the installed Windows programs are registered | Lead item: `apps/hwreport/uninstall.c` reads both keys through libreg's registry broker (`reg_remote_win32`, W32R `OPEN`/`ENUM_KEY`/`QUERY`/`CLOSE`, read access) and adds the executables of `UninstallString` and `DisplayIcon` and the program files of `InstallLocation` (one level) to the provenance list. |
+| `config/win98-exports.json` (the Windows 98 DLL export names, 2,210 identifiers) | The names a Win32 program can import from a system DLL | A symbol is kept with provenance: an export name, a CiukiOS code literal, or the symbol of a module of the same record that kept its name. |
+| ISO 8601 calendar date and time of day (`YYYY-MM-DD`, `Thh:mm[:ss]`, `Z`) | The date forms CiukiOS writes (`BUILD.TXT` `build_date`, records' `when=`) | The `date` class accepts only those forms (the fuzz showed a looser shape keeping `192.168.7.77`). |
+| `apps/accounts/account_rules.h` (account names of one character are valid) | A one-character account name exists | P1-6: every name of length >= 1 is an identity. |
+
+### The schema (`apps/hwreport/log_schema.inc`, generated)
+
+`python3 scripts/gen_log_schema.py` scans `src/kernel`, `apps` and `sdk`
+(about 6 s) and writes the table; `--check` fails when it is not current,
+`--list` prints it readably for review. What it collects:
+
+- **Groups.** Every record tag (`[ata%u]` numbered, 155 groups in all), two
+  tool words (`sectest`, `CIUKI_TEST`: no prefix is trusted, they have
+  schemas like tags), and the untagged lines of the files the collection
+  takes (crash reports `fault_text.h`/`win32_crash.c`, the Hardware Report,
+  Setup's `HARDWARE.TXT`, the self-test reports, ScanDisk, SFC, Setup and
+  update logs, `BUILD.TXT` declared by hand) with their Italian catalog
+  lines. Record builders are followed: string macros (`AT_MARK_PREFIX`, also
+  from headers), `rec_emit`/`rec_emit_panicsafe` (the `CIUKI_TEST` evidence
+  records; the probe and event enums are the union of every caller's
+  literals), `selftest_figures`/`selftest_detail`, key fragments of the same
+  function (`n+=snprintf(line+n," frames=%llu ...")`) and builder calls
+  (`number(line,&at," ms=",v)`).
+- **Per group:** the prose patterns (the fixed text between the keys,
+  positional values as slots; a trailing `%s` may print nothing, so the text
+  without it is declared too) and, per key, the patterns of its value
+  (`status=%02x`, `res=%ux%u`, `path=C:%s`, `task=%s#%u`).
+- **The class of every `%s`:** first the enum of the string literals its
+  argument can take, found by following the call (ternaries, tables and
+  struct tables indexed by anything, functions returning names, a
+  parameter's literals at every call site, variables assigned only
+  literals, `__func__`, `_()` text with its translations; a `#ifndef`
+  default such as `CIUKI_BUILD_ID "unknown"` is not a value), else the class
+  `DECLARED` gives the key in that group or in every group, else free text
+  for a keyed value and field filtering for a positional one. On the current
+  sources: 944 enum slots, 1,121 declared, 266 free text, 628 field.
+- **The code-literal set** (`word` class): every short lower- or upper-case
+  string literal of the CiukiOS sources (third-party trees excluded), the
+  area self-test manifest's check, row and area ids, and the Windows 98
+  export names: 14,023 values.
+
+Result: 155 groups, 3,846 patterns of 5,931 parts, 9,747 key rows, 547
+enums of 2,154 values; 637 KB of generated C, about 300 KB of i686 object.
+
+### The filter, round 4 (`apps/hwreport/scrub.c`)
+
+A line is one of: a tagged record (`[tag]`), a tool line (`sectest ...`,
+`CIUKI_TEST ...`), a wrapper (`[blackbox] `, `[console] `, `[user N] `,
+`[user N report] `) around one of those, or an untagged line of a collected
+file. A record is read field by field: `key=value` with a key its group
+declares keeps the value through the first key pattern that keeps every
+value (else the first that matches, values replaced); an undeclared key is
+`<key>=<value>`; a run of prose stays only when it matches one of the
+group's prose patterns, else it is `<text>`; a tag with no schema keeps
+only `[tag] <N fields>`. Inside `[console]` and `[user N]` only a record
+with a schema is a record; anything else is `<program output, N bytes>`;
+the kernel's own `[console]` records stay only when nothing in them had to
+be replaced. Value classes:
+
+| Class | Kept when | Otherwise |
+| --- | --- | --- |
+| dec, hex, float, char | the conversion's shape (one `.` in a fraction; one alphanumeric character) | the pattern does not match: `<value>` |
+| enum | the value is one of the declared literals | `<text>` |
+| word | a CiukiOS code literal, a number, or one of CiukiOS's own file names, with no known name | `<text>` |
+| hardware | printable, at most 64 bytes, no `@`, `\`, URL, IP or MAC shape, not a path (a known name does not replace it: rounds 2-3) | `<text>` |
+| path | after resolving `.` and `..`, under `/Programs`, `/Program Files`, `/Windows`, `/System`, `/CiukiOS/...`, `/Games`, `/dev` and not in a per-user folder, no known name; or one of CiukiOS's own file names | `<path>` (a bare name: `<name>.ext`) |
+| module | a kernel task, or a name with provenance (program walk, ledger, Uninstall key); a path follows the path rule; a numeric `+0x..`/`#n`/`:n` suffix stays | `<program>.ext` |
+| symbol | an export name or code literal; or the symbol of a module of the same record that kept its name, when none lost it | `<symbol>` |
+| version | digit groups, an optional `v`, a pre-release suffix (`1.0-beta.53`); a dotted quad is an address first | `<text>` / address rules |
+| unit, busid, date | a number with a unit of a fixed list; hex groups (a MAC or IPv4 there goes to the address rules); ISO 8601 | `<value>` |
+| ip, mac | loopback, unspecified and netmask addresses stay | `<lan-ip>`, `<ip>`, `<ipv6>`, `<mac>` |
+| text, user, host, url, network, input | never | `<text>`, `<user>`, `<host>`, `<url>`, `<network>`, `<input>` |
+| field | one token: as a word; more: the same group's fields | as above |
+
+Keys that are personal (user, password, title, host, SSID, MAC, IP, ...)
+keep their class whatever conversion printed them (round 3 P1-3: no numeric
+exception). Input groups (`[input]`, `[kbd]`, `[ps2]`, ...) replace every
+per-event value. No control byte reaches the archive.
+
+### The findings
+
+| Finding | Fix | Test (fails on round 3) |
+| --- | --- | --- |
+| P1-1 `sectest`/`ciuki-update` prefix trust | no prefix list: `sectest` lines match the `sectest` schema; `ciuki-update` writes no prefixed line, so it is program output | `testerlogs_review4_test.c` P1-1 (4 cases; every finding also as the review ran it, with no known name) |
+| P1-2 unknown records keep code-shaped values | an unknown tag keeps `[tag] <N fields>` | P1-2 (2) |
+| P1-3 `dll=` and `symbol=` bypass provenance | `dll` is a module; symbols need provenance and are replaced with a module that lost its name; no raw-value shortcut | P1-3 (4) |
+| P1-4 `version=1.alice.zip`, `contact=alice.smith@...` | versions by grammar; an undeclared key is `<key>=<value>` | P1-4 (3) |
+| P1-5 `C:\Windows\..\Users\alice\...` | `.` and `..` resolved before the root test | P1-5 (3) |
+| P1-6 one-character names | `hr_identity_add` accepts length >= 1 | P1-6 (2), `testerlogs_test.c` |
+| P1-7 split lines lose their classification | `hr_scrub_piece`: the first piece records its class, the later pieces of the line are filtered as it (bundle writer `continued`) | P1-7 (3, one through `hr_bundle_write`) |
+| 8 native LOGS listing error read as legacy | `layout()`: only `-ENOENT` rules a layout out; the error is named; neither LOGS folder: named | `setup_test.c` round 4 |
+| 9 plan exhaustion | 88 items, 6 kept for failure markers; crash reports the plan cannot take are counted in a marker; markers past the reserve are counted in `MANIFEST.TXT` | review4 P2-9 |
+| 10 off-FAT publication race | exclusive claim of the final name, then one rename; a failed rename removes the claim only while it is empty | `testerlogs_native_test.c` round 4 (another collector takes the name first) |
+| 11 Rescue USB writing | `publish_file` writes in 64 KiB chunks with progress ("Saving CIUKILOG.ZIP ...") and Cancel after each chunk and before sync and rename | `setup_test.c` round 4 |
+| lead: `st_save_report` | `HARDWARE.TXT` and `CIUKIREP.TXT` go through `hr_scrub_text` with the installed system's names and this computer's hardware strings | `setup_test.c` round 4 |
+| lead: own file names | `hr_own_file_name` (`BOOT.LOG`, `BOOT.Lnn`, `BOOTn.LOG`, `CIUKILOG.ZIP`, `CIUKILnn.ZIP`, `CIUKxxxx.TMP`, `CRASHn.TXT`, ...) kept as values and as prose | review4 "lead" |
+| lead: Uninstall key | `uninstall.c` (above), linked with `-lreg` | review4 command lines; the registry client is not host-testable |
+| lead: stale temporaries | `hr_collect_stale` and Setup's `remove_stale`: `CIUKxxxx.TMP` and empty `CIUKILOG.ZIP`/`CIUKILnn.ZIP` older than 15 minutes (or dated a day ahead) are removed before the next save; a fresh one is kept | native test round 4 |
+
+### Generated fuzz
+
+`test_schema_fuzz` builds, from the generator's own schema, a record for
+every key of every group with each of eleven values of the wrong class (an
+account name, a word no source writes, a quoted phrase, an e-mail, private
+IPv4, IPv4 with a port, a MAC, a Windows and a native user path, a URL, a
+UNC path), the same values as prose and under an undeclared key, and each
+value in `[console]`, `[user N]` and `[blackbox] [console]` output: 88,334
+lines on the final sources. None keeps a personal part (the three bare-word values are not tried
+on hardware keys, which keep vendor strings by the round-2 rule). The first
+run found five classes too loose (`version` and `float` kept a dotted quad,
+`date` kept IP and MAC shapes, `busid` kept `IP:port`, `hardware` kept an
+absolute path); all five are fixed. The same fuzz through the round-3
+filter (`testerlogs_review4_test.c --filter` built against `47282ee40`)
+leaks on 9,966 of the 88,334 lines.
+
+### Real-log calibration (private T23 logs of 2026-11-22, read in place, counts only)
+
+26,011 lines, the same program list for both filters (the image's program
+names and 21 system DLLs): round 3 left 23,382 lines unchanged (3,443
+placeholders), round 4 leaves 20,501 (10,565 placeholders). The difference
+is what the allow-list now replaces: test-run evidence (`CIUKI_TEST`)
+values outside their enums, window titles and classes, dynamic statistic
+keys (`render=220ms/49`, a key printed with `%s=`), task names without
+provenance in this calibration (the real collector walks the disk) and
+addresses. Speed: 0.9 s for the 26,011 lines on the host.
+
+### Decisions (round 4)
+
+1. **Hashes, not texts, in the generated table** (above). Reviewers read it
+   with `python3 scripts/gen_log_schema.py --list`.
+2. **The `word` class** is the set of CiukiOS code literals (a fixed,
+   generated set) for `%s` values whose argument the generator cannot follow
+   (`reason=`, `state=`, ...); a personal word that happens to equal a
+   source literal stays. The alternative, `<text>` for every unresolved
+   status word, loses more diagnostics; the lead may choose it.
+3. **Hardware strings** keep the round-2 rule (a known name never replaces
+   a vendor or product); everything else about them is checked.
+4. **Off-FAT claim:** the round-3 rule "no empty final ZIP visible" yields
+   to the lead's round-4 decision; an empty claim is visible between the
+   exclusive creation and the rename, and a stale one is removed by the next
+   collection.
+
+### Remaining (round 4)
+
+- Rescue does not read the installed system's Uninstall key: the machine
+  hive is the registry service's secured store
+  (`/System/Security/Registry/Machine`, `POLICY_SECRET`) and Setup has no
+  offline reader; Rescue's provenance stays the program walk and the ledgers.
+- The desktop's `uninstall.c` is compiled for i686 here; the link with
+  `-lreg` is the lead's canonical build (the SDK sysroot installed in the
+  main checkout is older than this tree).
+- Composed prose (`hangdiag` descriptions assembled with `put()` calls,
+  dynamic keys `%s=`) is replaced; the same facts stay in the records'
+  declared keys.
+- QEMU and hardware remain the lead's.
+
+### Verification (round 4)
+
+Exact commands and exit codes: `build/codex/testerlogs-report.md`. On the final
+sources: the schema is current (`gen_log_schema.py --check`) and deterministic;
+the testerlogs suite passes (review rounds 1-3: 0 of 45 and 0 of 57 failed;
+round 4: 0 of 32; the generated fuzz: 0 of 88,334 lines keep a value of the
+wrong class); the round-4 reproductions fail on the round-3 sources (21 of 27
+buildable cases, all seven review reproductions) and the fuzz leaks there on
+9,966 lines. Setup (with the round-4 Rescue cases), the l10n lanes and catalog
+checks, the area self-test, the Startup menu and the native-layout gate and
+test pass; the 25 hwreport and Setup C files compile for i686 with `-Werror`
+and the 4 KiB frame limit. Pre-existing reds outside this lane:
+`test_hwreport.py` `test_smbios_identity` (`task.h:345`) and
+`test_display_driver_names.py` `test_generic_sources` on
+`src/kernel/drivers/video/radeon_kms` and `sdk/gallium/r300.c` (no hwreport
+line).

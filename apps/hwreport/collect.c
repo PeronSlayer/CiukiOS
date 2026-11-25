@@ -12,6 +12,7 @@
 #include <ciuki/media.h>
 #include <ciuki/net.h>
 #include <ciuki/recovery.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -170,12 +172,26 @@ static void program_ledger(struct hr_identity *id,const char *profile)
     }
     free(buf); closedir(d);
 }
+/* Round 4 (lead item): the programs Add/Remove Programs lists from
+ * HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall (Windows 98
+ * Resource Kit ch. 31, wrkc31_10.htm, the Install/Uninstall list): uninstall.c reads it
+ * through the Win32 registry service in the real build; host builds have no
+ * registry client (NULL: not read, counted in program_overflow). */
+__attribute__((weak)) int hr_collect_uninstall(struct hr_identity *);
 void hr_collect_programs(struct hr_identity *id)
 {
     unsigned budget=PROGRAM_WALK;
     for (unsigned i=0;program_roots[i];i++) program_walk(id,program_roots[i],3,&budget);
     if (!budget) id->program_overflow++;
     program_ledger(id,getenv("USERPROFILE"));
+    if (!hr_collect_uninstall || hr_collect_uninstall(id)<0) id->program_overflow++;
+}
+/* The folder an Uninstall entry names (InstallLocation): its program
+ * files, one level, bounded like the walk above. */
+void hr_collect_program_folder(struct hr_identity *id,const char *folder)
+{
+    unsigned budget=256;
+    if (folder && *folder) program_walk(id,folder,1,&budget);
 }
 int hr_collect_identity(struct hr_identity *id)
 {
@@ -383,13 +399,16 @@ static int same_medium(const struct hr_dest *d)
  *    complete one, never removed first;
  *  - any other or unknown filesystem (NTFS removes the target before the
  *    rename, posixpath.c ro_rename_inner; network shares; no answer): no
- *    replacement at all. Round 3 (review-testerlogs-2 P2-7): the completed
- *    temporary takes the first free name of CIUKILOG.ZIP, CIUKIL01.ZIP ...
- *    CIUKIL99.ZIP with one rename; no empty reservation is created, so an
- *    interrupted collection never leaves an invalid archive under a final
- *    name. CiukiOS has no rename that refuses an existing target, so the
- *    name is checked free just before the rename: only a second collection
- *    publishing the same name in between could take it (bundle.h).
+ *    archive is ever replaced. Round 4 (review-testerlogs-3 finding 10,
+ *    lead decision): the final name is created exclusively first (O_EXCL:
+ *    CIUKILOG.ZIP, else CIUKIL01.ZIP ... CIUKIL99.ZIP, the next number when
+ *    taken), so no other collection can publish under it; then the
+ *    completed temporary is renamed over that empty reservation, which is
+ *    this collection's own. CiukiOS has no rename that refuses an existing
+ *    target (no RENAME_NOREPLACE, no link()), so the exclusive creation is
+ *    the claim. A failed rename removes the reservation only while it is
+ *    still empty (never an archive); an interrupted one is removed by the
+ *    next collection (hr_collect_stale).
  * Every failure removes this collection's own temporary and nothing else. */
 static unsigned temporary_serial;
 static int create_temporary(const char *root,char *path,size_t cap)
@@ -420,12 +439,43 @@ static int publish(const struct hr_dest *d,const char *temporary,char *final,siz
     for (unsigned k=0;k<100;k++) {
         int n=k ? snprintf(final,cap,"%s/CIUKIL%02u.ZIP",d->root,k) : snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root);
         if (n<0 || n>=(int)cap) return -ENAMETOOLONG;
-        struct stat st;
-        if (!stat(final,&st)) continue;            /* taken: never replaced */
-        if (errno!=ENOENT) return -errno;
-        return rename(temporary,final) ? -errno : 0;
+        int fd=open(final,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (fd<0) { if (errno==EEXIST) continue; return -errno; }   /* taken: the next number */
+        close(fd);
+        if (!rename(temporary,final)) return 0;
+        int e=-errno; struct stat st;
+        if (!stat(final,&st) && S_ISREG(st.st_mode) && !st.st_size) (void)unlink(final);   /* still the empty claim */
+        return e;
     }
     return -EEXIST;
+}
+/* Round 4 (lead item): what an interrupted collection left on this
+ * destination: CIUKxxxx.TMP temporaries and empty CIUKILOG.ZIP/CIUKILnn.ZIP
+ * claims (never a complete archive: a ZIP holds at least its 22-byte end
+ * record). Only files older than STALE_SECONDS (or dated more than a day in
+ * the future: a clock that was reset): a collection still writing its own
+ * is not touched. Returns how many were removed. */
+#define STALE_SECONDS 900
+int hr_collect_stale(const char *root,int64_t now)
+{
+    DIR *dir=opendir(root); if (!dir) return 0;
+    struct dirent *e; int removed=0;
+    while ((e=readdir(dir))) {
+        const char *n=e->d_name; size_t k=strlen(n);
+        int temporary=k==12 && !strncasecmp(n,"CIUK",4) && !strcasecmp(n+8,".TMP") && isxdigit((unsigned char)n[4]) &&
+                      isxdigit((unsigned char)n[5]) && isxdigit((unsigned char)n[6]) && isxdigit((unsigned char)n[7]);
+        int claim=k==12 && (!strcasecmp(n,HR_BUNDLE_FILE) || (!strncasecmp(n,"CIUKIL",6) && isdigit((unsigned char)n[6]) &&
+                  isdigit((unsigned char)n[7]) && !strcasecmp(n+8,".ZIP")));
+        if (!temporary && !claim) continue;
+        char path[160]; struct stat st;
+        if (snprintf(path,sizeof(path),"%s/%s",root,n)>=(int)sizeof(path) || stat(path,&st) || !S_ISREG(st.st_mode)) continue;
+        if (claim && st.st_size) continue;
+        int64_t age=now-(int64_t)st.st_mtime;
+        if (age<STALE_SECONDS && age>-86400) continue;
+        if (!unlink(path)) removed++;
+    }
+    closedir(dir);
+    return removed;
 }
 int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progress)
 {
@@ -434,6 +484,7 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     const struct hr_dest *d=&c->dests[c->selected];
     char temporary[128], final[128];
     int e=same_medium(d); if (e) return c->saved=e;
+    c->stale_removed=(unsigned)hr_collect_stale(d->root,(int64_t)time(NULL));
     int fd=create_temporary(d->root,temporary,sizeof(temporary)); if (fd<0) return c->saved=fd;
     struct fd_sink sink={fd}; struct hr_zip_sink zs={&sink,write_fd};
     struct hr_bundle_extra extras[2]={{"HARDWARE/CIUKIREP.TXT",c->report,c->report_length,c->report_error},

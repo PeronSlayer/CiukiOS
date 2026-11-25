@@ -40,6 +40,10 @@ static void expect(const char *finding, const char *line, const char *const *sec
 }
 #define LIST(...) ((const char *const []){__VA_ARGS__, NULL})
 
+/* Round 4 (review-testerlogs-3, the filter becomes an allow-list): a line
+ * that is not a format the sources write keeps only its tag and declared
+ * keys, so the keep lists of the synthetic fixtures below name what round 4
+ * keeps; every secrets list is as round 2 wrote it. */
 static void privacy(void)
 {
     memset(&names, 0, sizeof(names));
@@ -69,44 +73,45 @@ static void privacy(void)
     expect("2", "[fwdelivery] bda_head=001e bda_tail=0020 mouse_head=1 mouse_tail=1 mouse_lost=0 port60=12 last_status=1c last_byte=9e",
            LIST("last_byte=9e"), LIST("mouse_lost=0"));
     expect("2", "[desktop] edit text=1234 pid=9", LIST("1234"), LIST("pid=9"));
-    expect("2", "[login] password=4711 pin=0815 next=1", LIST("4711", "0815"), LIST("next=1"));
-    expect("2", "[pci] master device=00:1e.0 command=0147 class=060400", NULL, LIST("command=0147", "class=060400"));
+    expect("2", "[login] password=4711 pin=0815 next=1", LIST("4711", "0815"), LIST("[login] <3 fields>"));   /* round 4: no schema for [login] */
+    expect("2", "[pci] master device=00:1e.0 command=0147 class=060400", NULL, LIST("device=00:1e.0", "command=0147"));   /* round 4: class= is not a key of this record */
     expect("2", "[optical] media channel=1 unit=0 stage=sense opcode=03 key=05 asc=24 ascq=00", NULL, LIST("key=05", "asc=24"));
     /* 3: path fields, account components. */
-    expect("3", "[storage] file=/CiukiOS/Users/Mario/Documents/Tax,Salary.txt result=-5", LIST("Tax", "Salary"), LIST("result=-5", ".txt"));
-    expect("3", "[files] open C:\\CiukiOS\\Users\\Mario\\Documents\\Conto d'Anna (2026).doc", LIST("Conto", "Anna", "2026"), LIST(".doc"));
-    expect("3", "[files] open C:\\CiukiOS\\Users\\Downloads\\Pictures\\mare.jpg", LIST("Downloads", "mare"), LIST("<user>", "Pictures", ".jpg"));
-    expect("3", "[desktop] wallpaper /Users/Downloads/Desktop/x.bmp", LIST("Downloads"), LIST("/Users/<user>/Desktop/"));
-    expect("3", "[files] copy \"/CiukiOS/Users/Mario/Documents/Lista; spesa.txt\" done=1", LIST("Lista", "spesa"), LIST("done=1"));
+    expect("3", "[storage] file=/CiukiOS/Users/Mario/Documents/Tax,Salary.txt result=-5", LIST("Tax", "Salary"), LIST("result=-5", "file=<path>"));   /* round 4: outside the roots, <path> */
+    expect("3", "[files] open C:\\CiukiOS\\Users\\Mario\\Documents\\Conto d'Anna (2026).doc", LIST("Conto", "Anna", "2026", "Mario"), LIST("[files]"));   /* round 4: no such format: tag only */
+    expect("3", "[files] open C:\\CiukiOS\\Users\\Downloads\\Pictures\\mare.jpg", LIST("Downloads", "mare"), LIST("[files]"));
+    expect("3", "[desktop] wallpaper /Users/Downloads/Desktop/x.bmp", LIST("Downloads", "x.bmp"), LIST("[desktop] <text>"));
+    expect("3", "[files] copy \"/CiukiOS/Users/Mario/Documents/Lista; spesa.txt\" done=1", LIST("Lista", "spesa"), LIST("[files]"));
     /* 4: address forms. */
-    expect("4", "[mail] from \"alice.smith\"@example.com ok=1", LIST("alice", "smith", "example.com"), LIST("ok=1"));
-    expect("4", "[mail] to bob.o'neil+tag@private.example.cloud ok=1", LIST("bob", "neil", "private.example", "example.cloud"), LIST("ok=1"));
-    expect("4", "[net] resolve private.example.cloud result=0", LIST("private.example.cloud", "example.cloud"), LIST("result=0"));
-    expect("4", "[net] resolve photos.example.photography ok=1", LIST("photos.example"), LIST("ok=1"));
+    expect("4", "[mail] from \"alice.smith\"@example.com ok=1", LIST("alice", "smith", "example.com"), LIST("[mail] <3 fields>"));
+    expect("4", "[mail] to bob.o'neil+tag@private.example.cloud ok=1", LIST("bob", "neil", "private.example", "example.cloud"), LIST("[mail] <"));
+    expect("4", "[net] resolve private.example.cloud result=0", LIST("private.example.cloud", "example.cloud"), LIST("[net]"));
+    expect("4", "[net] resolve photos.example.photography ok=1", LIST("photos.example"), LIST("[net]"));
     expect("4", "[net] peer=2001:db8:1234:5678:abcd:ef01:192.0.2.1 port=443", LIST("2001:db8", "1234:5678", "ef01", "192.0.2.1"), LIST("port=443"));
     expect("4", "[net] mapped ::ffff:192.168.1.2 port=80", LIST("ffff", "192.168.1.2"), LIST("port=80"));
-    expect("4", "[net] link 000c.29ab.cdef up", LIST("000c.29ab", "cdef"), LIST("up"));
-    expect("4", "[netsurf] relay bob@[192.168.1.5] ok", LIST("bob", "192.168.1.5"), LIST("ok"));   /* round 3: a CiukiOS tag (P1-1) */
+    expect("4", "[net] link 000c.29ab.cdef up", LIST("000c.29ab", "cdef"), LIST("[net]"));
+    expect("4", "[netsurf] relay bob@[192.168.1.5] ok", LIST("bob", "192.168.1.5"), LIST("[netsurf]"));   /* round 3: a CiukiOS tag (P1-1) */
+    /* Round 4: this line is no [pci] format: only its tag stays. */
     expect("4", "[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 version=1.2.3.4 opengl32.dll BOOT.L01 quake3.exe uptime 20:40:47", NULL,
-           LIST("00:1f.2 8086:24ca", "irq=11", "version=1.2.3.4", "BOOT.L01", "20:40:47"));
+           LIST("[pci]"));
 #ifdef HR_ID_PROGRAMS
-    expect("4", "[pci] mapped opengl32.dll for quake3.exe", NULL, LIST("opengl32.dll", "quake3.exe"));   /* round 3: with provenance */
+    expect("4", "[pci] mapped opengl32.dll for quake3.exe", NULL, LIST("[pci]"));   /* round 4: no such [pci] format */
 #endif
     /* 5: a known name never replaces a hardware vendor/product/model field. */
     expect("5", "[smbios] version=2.3 vendor=\"IBM\" product=\"2647LG4\" version=\"1.0\" type1=1", NULL, LIST("vendor=\"IBM\"", "product=\"2647LG4\""));
     expect("5", "[usb-storage] inquiry addr=2 type=00 vendor=\"IBM\" product=\"STUDIO Flash\" rev=\"1.00\"", NULL, LIST("vendor=\"IBM\"", "product=\"STUDIO Flash\""));
-    expect("5", "[desktop] owner IBM logged in", LIST("IBM"), LIST("[desktop] owner"));
+    expect("5", "[desktop] owner IBM logged in", LIST("IBM"), LIST("[desktop]"));
 #ifdef HR_ID_HARDWARE
     /* Round 2, beyond the review: a name inside a word, control bytes in a hardware value. */
-    expect("1", "[desktop] launch MarioGame and SuperMario64 now", LIST("Mario"), LIST("[desktop] launch"));
+    expect("1", "[desktop] launch MarioGame and SuperMario64 now", LIST("Mario"), LIST("[desktop]"));
     expect("1", "[storage] owner=mario_rossi holder=mario2 result=0", LIST("mario"), LIST("result=0"));
-    expect("1", "[desktop] marker set by mariolina", NULL, LIST("marker", "mariolina"));
+    expect("1", "[desktop] marker set by mariolina", LIST("mariolina"), LIST("[desktop]"));   /* round 4: prose of no fixed text */
     expect("5", "[audio] name=AD1881A\x01x codec=1", LIST("\x01"), LIST("codec=1"));
     hr_identity_protect(&names, "IBM");
     expect("5", "Vendor: IBM", NULL, LIST("Vendor: IBM"));
     expect("5", "BIOS vendor: IBM", NULL, LIST("BIOS vendor: IBM"));
     expect("5", "Owner: IBM Rossi", LIST("IBM"), NULL);
-    expect("5", "Owner: IBM", LIST("IBM"), LIST("Owner: <user>"));          /* not a hardware label */
+    expect("5", "Owner: IBM", LIST("IBM"), NULL);          /* not a hardware label (round 4: no schema text) */
     expect("5", "Produttore: IBM", NULL, LIST("Produttore: IBM"));          /* the Italian report */
 #endif
 }
