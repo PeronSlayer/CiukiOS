@@ -155,6 +155,21 @@ static bool owns(const struct display_driver *d, const struct pci_func *p, const
     }
     return true;
 }
+/* fx-tdfxall: a display function a driver of the table declares a
+ * subordinate die of function 0 of the same device (display_driver.h
+ * companion) is part of that adapter, not a second display. */
+static bool companion(const struct display_driver *const *table, unsigned count, const struct pci_func *f)
+{
+    if (!f->fn) return false;
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *master = pci_get(i);
+        if (!master || master == f || master->fn || master->bus != f->bus || master->dev != f->dev ||
+            master->class_code != 3) continue;
+        for (unsigned n = 0; n < count; n++)
+            if (table[n] && table[n]->companion && match(table[n], master) && table[n]->companion(master, f)) return true;
+    }
+    return false;
+}
 const struct display_driver *display_driver_select(const struct fb_device *fb,
     const struct display_driver *const *table, unsigned count, const struct pci_func **found)
 {
@@ -163,7 +178,7 @@ const struct display_driver *display_driver_select(const struct fb_device *fb,
     unsigned displays = 0;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *candidate = pci_get(i);
-        if (candidate && candidate->class_code == 3) { p = candidate; displays++; }
+        if (candidate && candidate->class_code == 3 && !companion(table, count, candidate)) { p = candidate; displays++; }
     }
     if (displays != 1) return 0;
     for (unsigned i = 0; i < count; i++) {

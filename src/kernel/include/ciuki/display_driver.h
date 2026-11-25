@@ -204,6 +204,11 @@ struct display_driver {
      * driver has no probe for this device (the generic render3d report is
      * used instead), otherwise 0 or a negative errno of the probe. */
     int (*qualify_3d)(const struct pci_func *, const struct fb_device *);
+    /* fx-tdfxall, optional, read-only like probe: is f (a non-zero function
+     * of master's bus/device) a subordinate die of the adapter whose
+     * function 0 is master (a Voodoo5's slave VSA-100), so that selection
+     * counts one display, not two? Grants nothing: probe still decides. */
+    bool (*companion)(const struct pci_func *master, const struct pci_func *f);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership
