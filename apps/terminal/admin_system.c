@@ -864,10 +864,10 @@ static int cmd_accel(struct terminal *t, int n, char **a)
     }
     if (legacy) term_write(t, "attempt file=accel.cfg marker=nonempty\n");   /* l10n-ignore */
     free(files); free(keys);
-    if (bound && e.ready) term_write(t, _("Hardware acceleration is on.\n"));
-    else if (bound && !strcmp(e.reason, "attempt_retained"))   /* l10n-ignore: DISPLAY_ATTEMPT_RETAINED */
+    if (bound && !strcmp(e.reason, "attempt_retained"))   /* l10n-ignore: DISPLAY_ATTEMPT_RETAINED */
         term_write(t, _("Hardware acceleration is off: an earlier start of this display driver did not finish.\n"
                         "CIUKI-ACCEL RETRY (administrators) tries it again at the next start.\n"));
+    else if (bound && e.ready) term_write(t, _("Hardware acceleration is on.\n"));
     else if (bound) term_printf(t, _("Hardware acceleration is off (%s).\n"), e.reason[0] ? e.reason : "-");
     else term_write(t, _("No accelerated display driver is bound.\n"));
     return 0;

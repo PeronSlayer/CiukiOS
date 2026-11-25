@@ -73,9 +73,9 @@ ProSavage PM/KM133 (8a25, 8a26), Twister (8d01, 8d02), ProSavage DDR (8d03, 8d04
 - **Session attempt marker (new, bounded failure).** A hard machine hang in a Mesa session on a
   chip CiukiOS has never run cannot be contained at run time. The first Mesa client OPEN of a
   boot on an S3D/S4 chip writes the durable attempt marker of its PCI identity
-  (`display_attempt_marker`, key `3d-s3savage`, the same store as the T23 probe marker); a clean
-  close clears it. An OPEN that finds the marker of an earlier boot refuses hardware GL for this
-  boot (software GL), clears the marker (the next boot tries again) and logs
+  (`display_attempt_session`, key `3d-savagefam`, the same store as the T23 probe marker); a clean
+  close clears it. Round 2 (section 9): the first unfinished session gives one software boot,
+  then a retry; a second holds 3D until the existing explicit device retry. A refused OPEN logs
   `[3d] family session=previous_attempt fallback=software`. The desktop's own animation client
   (`CIUKI_DRM_DESKTOP_TOKEN`) is not admitted on S3D/S4: window animations stay CPU-drawn on
   chips without hardware evidence (decision D2 below).
@@ -161,3 +161,34 @@ boot (`token()`); a Savage3D/Savage4-family tester boots with the option to get 
   `savage_verify_state_s3d`, `savage_emit_clip_rect_s3d` and the S3D vertex reachable);
   `savage_bci_wait_fifo_s3d`: **S** (the owner's PIO credit on MM48C00); command DMA
   (`savage_dma_flush`, init 758-799) and vertex DMA: **S/M** (upstream `DmaMode "None"` today; D1).
+
+## 9. Round 2: durable session ASD (2026-11-25)
+
+D3 supersedes section 3's unlimited retry. Reuse `attempt.c`'s ASD parser,
+fixed-width record, phases and two-failure limit for the `3d-savagefam` PCI key.
+The first unfinished session counts once, is rearmed durably (counted before
+truncation, armed afterwards), and denies 3D for that boot. The next boot may
+retry; a second unfinished session holds its marker until explicit user retry.
+A successful session close activates the history; the next clean boot clears it.
+No 2D activation may clear this separate session history. Session panics are not
+exempted by the 2D marker-worker test: the application's stack can be executing
+GPU work. Missing boot history or storage errors fail closed.
+
+Declare the family marker as a preserved 3D attempt in the Savage registration.
+The existing device-keyed Display properties / CIUKI-ACCEL RETRY clears both
+its marker and its ASD companion before consuming the request. The existing
+`attempt_retained` reason and translated explanation describe the hold; keep
+2D readiness truthful and enable the same retry control for the 3D hold.
+No public ABI, new syscall, upstream driver or register programming changes.
+
+Sources checked before implementation: Microsoft Windows 98 Resource Kit,
+chapter 27, “Using Automatic Skip Driver Agent”, local read-only
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc27_2.htm` lines 871-886
+(two failures, per-device disable, explicit re-enable), and the existing
+fx-glacc state machine in `attempt.c`. Online primary-source check:
+[X.Org Savage manual](https://www.x.org/archive/X11R7.5/doc/man/man4/savage.4.html)
+confirms the family and existing DRI/COB/DMA choices;
+[Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+is reachable. The directive's Linux stable v6.1.100 Savage tree and exact X.Org
+2.3.9 archive were attempted online but unavailable; their pinned inputs and
+hashes remain those of round 1. Round 2 changes platform persistence only.

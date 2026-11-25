@@ -2909,12 +2909,14 @@ static void fault_record(void)
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */
+extern bool savage3d_family_blocked(void) __attribute__((weak));
 bool savage2d_summary(bool *accelerated, bool *used, const char **reason)
 {
     if (!summary_state.decided) return false;
     if (accelerated) *accelerated = summary_state.accelerated;
     if (used) *used = summary_state.used;
-    if (reason) *reason = summary_state.reason;
+    if (reason) *reason = summary_state.accelerated && savage3d_family_blocked && savage3d_family_blocked() ?
+        DISPLAY_ATTEMPT_RETAINED : summary_state.reason;
     return true;
 }
 /* f2-92: the first host-to-screen write or offscreen use is proven on the
