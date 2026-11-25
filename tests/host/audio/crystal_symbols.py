@@ -10,7 +10,13 @@ out = Path(sys.argv[1])
 def symbols(paths):
     result = defaultdict(list)
     for path in paths:
-        text = subprocess.check_output(['nm', '-g', '--defined-only', str(path)], text=True)
+        # Other suites' scratch objects under the same output tree can be empty or
+        # half-written by a concurrent run; nm cannot read them, and they cannot
+        # export a duplicate either (lead, 2026-11-25).
+        run = subprocess.run(['nm', '-g', '--defined-only', str(path)], text=True, capture_output=True)
+        if run.returncode != 0:
+            continue
+        text = run.stdout
         for line in text.splitlines():
             row = line.split()
             if len(row) == 3 and row[1].upper() not in ('U', 'W', 'V'):

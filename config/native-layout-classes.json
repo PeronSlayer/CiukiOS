@@ -27284,6 +27284,35 @@
          ["ea2c402fa4cda90e8945373b2b24da39532f5f2f758355e2af91242bba24fe03", [453]]
        ]}
     ],
+    "src/kernel/drivers/crystal/compat/crystal_linux.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42568d286c8f924f7779f61a4681e3186c07bc0a9a560c08e573ec9827618a93", [194]]
+       ]}
+    ],
+    "src/kernel/drivers/crystal/cs4281.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4ef1f5eb566b4606cc7945b8ee8dd3696794c5443e375388bbb030fa88b905f4", [56]],
+         ["9191a3a74b7f02b58755584ec1c9c6f5f7423f050afc2904f1f145fd3fe912b6", [55]],
+         ["8486ec3c5ca89b3bd61070a2c7e6503a2b0a086f9ee6a286059447d9d4a6721d", [54]]
+       ]}
+    ],
+    "src/kernel/drivers/crystal/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e4d957316d8c78bb97a09ffaf4d1c2537527bde84b6a8095517f1a9b4d8ecff8", [194]],
+         ["f15ec4832b7004cd420013eb28f5bf572737e4c4487e88f8114d7fc0a1a93441", [193]],
+         ["7e53bf305f44ce89c3ace39e574f11706940c2d4b189a4af56ff1edc468f11fd", [22]]
+       ]}
+    ],
+    "src/kernel/drivers/crystal/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["7bc21527b78244f80acb0f7938f05aa0392e318aa1729ae163a80f804a7d9c3e", [129]],
+         ["6ee7722112d586e58c694a4ecbc3dc3dde77f8f646fa010b2f76976bfb8f77c1", [128]]
+       ]}
+    ],
     "src/kernel/drivers/emu10k1.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
