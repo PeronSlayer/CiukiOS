@@ -47,6 +47,12 @@ static void privacy(void)
     hr_identity_add(&names, HR_ID_USER, "Downloads");     /* an account named like a profile folder */
     hr_identity_add(&names, HR_ID_USER, "IBM");           /* an account named like a hardware vendor */
     hr_identity_add(&names, HR_ID_COMPUTER, "STUDIO");
+#ifdef HR_ID_PROGRAMS
+    /* Round 3 (review-testerlogs-2 P1-2): file names of programs and modules
+     * stay only with provenance; these are under the program roots here. */
+    hr_identity_program(&names, "/Games/Quake3/quake3.exe");
+    hr_identity_program(&names, "/Windows/System/opengl32.dll");
+#endif
     /* 1: console text, Win32 window classes, crash-report program names. */
     expect("1", "[console] Ciao Giulia, la mia password e segreto", LIST("Giulia", "segreto", "Ciao"), LIST("[console]"));
     expect("1", "[blackbox] [console] Cara Anna ti scrivo", LIST("Anna", "Cara"), LIST("[blackbox] [console]"));
@@ -80,9 +86,12 @@ static void privacy(void)
     expect("4", "[net] peer=2001:db8:1234:5678:abcd:ef01:192.0.2.1 port=443", LIST("2001:db8", "1234:5678", "ef01", "192.0.2.1"), LIST("port=443"));
     expect("4", "[net] mapped ::ffff:192.168.1.2 port=80", LIST("ffff", "192.168.1.2"), LIST("port=80"));
     expect("4", "[net] link 000c.29ab.cdef up", LIST("000c.29ab", "cdef"), LIST("up"));
-    expect("4", "[mail] relay bob@[192.168.1.5] ok", LIST("bob", "192.168.1.5"), LIST("ok"));
+    expect("4", "[netsurf] relay bob@[192.168.1.5] ok", LIST("bob", "192.168.1.5"), LIST("ok"));   /* round 3: a CiukiOS tag (P1-1) */
     expect("4", "[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 version=1.2.3.4 opengl32.dll BOOT.L01 quake3.exe uptime 20:40:47", NULL,
-           LIST("00:1f.2 8086:24ca", "irq=11", "version=1.2.3.4", "opengl32.dll", "BOOT.L01", "quake3.exe", "20:40:47"));
+           LIST("00:1f.2 8086:24ca", "irq=11", "version=1.2.3.4", "BOOT.L01", "20:40:47"));
+#ifdef HR_ID_PROGRAMS
+    expect("4", "[pci] mapped opengl32.dll for quake3.exe", NULL, LIST("opengl32.dll", "quake3.exe"));   /* round 3: with provenance */
+#endif
     /* 5: a known name never replaces a hardware vendor/product/model field. */
     expect("5", "[smbios] version=2.3 vendor=\"IBM\" product=\"2647LG4\" version=\"1.0\" type1=1", NULL, LIST("vendor=\"IBM\"", "product=\"2647LG4\""));
     expect("5", "[usb-storage] inquiry addr=2 type=00 vendor=\"IBM\" product=\"STUDIO Flash\" rev=\"1.00\"", NULL, LIST("vendor=\"IBM\"", "product=\"STUDIO Flash\""));
@@ -100,6 +109,22 @@ static void privacy(void)
     expect("5", "Owner: IBM", LIST("IBM"), LIST("Owner: <user>"));          /* not a hardware label */
     expect("5", "Produttore: IBM", NULL, LIST("Produttore: IBM"));          /* the Italian report */
 #endif
+    /* fx-hwhook: generated JSON has the same hardware policy as tagged
+     * records, while free text still loses personal data. */
+    expect("hwhook", "\"smbios\":{\"vendor\":\"IBM\",\"product\":\"Board\",\"owner\":\"IBM\"},",
+           LIST("\"owner\":\"IBM\""), LIST("\"vendor\":\"IBM\"", "\"owner\":\"<user>\""));
+    hr_identity_add(&names,HR_ID_USER,"ffff");
+    hr_identity_add(&names,HR_ID_USER,"pci");
+    expect("hwhook", "{\"id\":1,\"bus\":\"pci\",\"vendor\":\"5333\",\"device\":\"ffff\",\"name\":\"IBM\",\"binding\":\"owner Mario ip=10.0.0.7\"},",
+           LIST("Mario","10.0.0.7"), LIST("\"bus\":\"pci\"", "\"device\":\"ffff\"", "\"name\":\"IBM\"", "<user>", "<lan-ip>"));
+    expect("hwhook", "{\"id\":1,\"kind\":\"device\",\"reason\":\"/Users/Mario/Documents/tax.txt\"}",
+           LIST("Mario","tax"), LIST("<user>",".txt"));
+    /* A borrowed line has no terminating NUL, as in bundle.c line_out(). */
+    const char bounded[]={'{','"','i','d','"',':','1','}'};
+    char output[64]; size_t length=0;
+    verdict("hwhook","bounded JSON line",!hr_scrub_line(&names,bounded,sizeof(bounded),output,sizeof(output),&length,NULL) &&
+            length==sizeof(bounded) && !memcmp(output,bounded,length),NULL);
+
 }
 
 /* ---- bundle failure paths (10-12) ---- */

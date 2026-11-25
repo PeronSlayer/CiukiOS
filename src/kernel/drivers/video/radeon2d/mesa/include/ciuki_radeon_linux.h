@@ -9,8 +9,10 @@
  * Register access goes through the map's private port (verifier register
  * file or the owner's bounded MMIO callbacks); memory services (kmalloc,
  * DMA pages, firmware) are implemented by ../port.c. No PCI discovery,
- * Linux fd, user mapping or interrupt line is provided. Freestanding: only
- * compiler headers, never the host or kernel libc headers.
+ * Linux fd or user mapping is provided. Since fx-legacydrm the transport's
+ * interrupt (request_irq, wait queues, vblank) is the shared DRI1 core of
+ * src/kernel/drivers/video/drm/dri1_irq.h. Freestanding: only compiler
+ * headers, never the host or kernel libc headers.
  * Semantics follow Linux v4.4; differences are stated next to each item and
  * in docs/validation/fx-gap61-gpufam.md. */
 #ifndef CIUKI_RADEON_LINUX_H
@@ -262,6 +264,7 @@ struct drm_sg_mem {
 struct drm_dma_handle { dma_addr_t busaddr; void *vaddr; size_t size; };
 typedef struct drm_dma_handle drm_dma_handle_t;
 struct pci_dev { unsigned short vendor, device; int irq; };
+struct dri1_device;
 struct drm_device {
     void *dev_private;
     struct drm_device_dma *dma;
@@ -273,6 +276,10 @@ struct drm_device {
     int irq_enabled;
     unsigned int max_vblank_count;
     struct ciuki_radeon_port *port;
+    /* fx-legacydrm: the shared DRI1 interrupt and vblank core of the
+     * transport instance (drm_vblank_init's and drm_legacy_irq_install's
+     * state); NULL on the verifier, which has no interrupt. */
+    struct dri1_device *vbl;
 };
 struct drm_ioctl_desc { unsigned int cmd; int flags; int (*func)(struct drm_device *, void *, struct drm_file *); const char *name; };
 #define DRM_AUTH 1
@@ -322,19 +329,41 @@ struct platform_device *ciuki_radeon_platform_device(void);
 #define platform_device_register_simple(name, id, res, n) ciuki_radeon_platform_device()
 #define platform_device_unregister(pdev) ((void)(pdev))
 
-/* ---- wait queues, interrupts, vblank (never armed by the port) ------------- */
-typedef struct { int unused; } wait_queue_head_t;
+/* ---- wait queues, interrupts, vblank: the shared DRI1 core (fx-legacydrm) -- */
+#include "../../../drm/dri1_irq.h"
+/* A queue the module initialises (init_waitqueue_head, in its
+ * irq_postinstall) on the transport, whose interrupt is installed, is a
+ * queue of the shared core (wake_up from radeon_driver_irq_handler,
+ * DRM_WAIT_ON: Linux v4.4 drm_os_linux.h, HZ/100 slices until the
+ * condition, the timeout -EBUSY or a signal -EINTR). The verifier never
+ * installs an interrupt and keeps an unbound queue, on which the port stays
+ * synchronous: every accepted submission has completed (idle proof) before
+ * control returns, so a condition false now stays false. */
+typedef struct { struct dri1_device *dev; int index; } wait_queue_head_t;
 struct mutex { int unused; };
-#define init_waitqueue_head(q) ((void)(q))
-#define wake_up(q) ((void)(q))
+void ciuki_radeon_init_waitqueue(wait_queue_head_t *);
+void ciuki_radeon_wake_up(wait_queue_head_t *);
+#define init_waitqueue_head(q) ciuki_radeon_init_waitqueue(q)
+#define wake_up(q) ciuki_radeon_wake_up(q)
 #define mutex_init(m) ((void)(m))
-/* The port is synchronous: every accepted submission has completed (idle
- * proof) before control returns, so a condition false now stays false. */
-#define DRM_WAIT_ON(ret, queue, timeout, condition) do { (ret) = (condition) ? 0 : -EBUSY; } while (0)
-#define drm_handle_vblank(dev, crtc) ((void)(dev), (void)(crtc), 0)
-#define drm_vblank_count(dev, crtc) ((void)(dev), (void)(crtc), 0u)
-#define drm_vblank_init(dev, n) ((void)(dev), (void)(n), 0)
-#define drm_irq_uninstall(dev) ((dev)->irq_enabled = 0)
+#define DRM_WAIT_ON(ret, queue, timeout, condition)                                              \
+    do {                                                                                     \
+        if (!(queue).dev) { (ret) = (condition) ? 0 : -EBUSY; break; }                      \
+        DRI1_WAIT_ON(ret, (queue).dev, (unsigned)(queue).index, (uint32_t)(timeout) * 1000u / HZ, \
+                     condition);                                                             \
+    } while (0)
+/* drm_handle_vblank / drm_vblank_count / drm_vblank_init (drm_vblank.c) and
+ * drm_legacy_irq_uninstall (drm_irq.c, the v4.4 drm_irq_uninstall) on the
+ * device's core; drm_vblank_init records the module's CRTC count for the
+ * transport's dri1_init (radeon_driver_load passes 2). */
+bool ciuki_radeon_handle_vblank(struct drm_device *, unsigned);
+u32 ciuki_radeon_vblank_count(struct drm_device *, unsigned);
+int ciuki_radeon_vblank_init(struct drm_device *, unsigned);
+int ciuki_radeon_irq_uninstall(struct drm_device *);
+#define drm_handle_vblank(dev, crtc) ciuki_radeon_handle_vblank((dev), (unsigned)(crtc))
+#define drm_vblank_count(dev, crtc) ciuki_radeon_vblank_count((dev), (unsigned)(crtc))
+#define drm_vblank_init(dev, n) ciuki_radeon_vblank_init((dev), (unsigned)(n))
+#define drm_irq_uninstall(dev) ciuki_radeon_irq_uninstall(dev)
 /* radeon_do_release spins on an idle CP; the port never re-enters it busy. */
 #define schedule() ((void)0)
 #define tsleep(chan, pri, name, ticks) ((void)(chan), 0)

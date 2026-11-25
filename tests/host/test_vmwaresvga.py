@@ -97,7 +97,7 @@ class SvgaTests(unittest.TestCase):
         self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
         self.assertIn('vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o", linuxdrm_symbols)', builder)
         self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
-        self.assertIn('("adapter.c", "kernel.c")', builder)
+        self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c")', builder)
 
 
 if __name__ == '__main__':

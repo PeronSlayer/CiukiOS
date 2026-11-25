@@ -16,6 +16,22 @@ suites its host tier runs (`tests/host/test_linuxdrm.py`).
   round 3); `drivers/dma-buf/` `dma-fence.c`,
   `dma-fence-array.c`, `dma-fence-chain.c`, `dma-fence-unwrap.c`,
   `dma-resv.c`; `lib/` `idr.c`, `radix-tree.c`, `xarray.c`, `rbtree.c`.
+  Round 4: the KMS object core, the mode-setting units of `drm-y`
+  (`drm_crtc.c`, `drm_fourcc.c`, `drm_modes.c`, `drm_edid.c`,
+  `drm_displayid.c`, `drm_modeset_lock.c`, `drm_atomic.c`, `drm_bridge.c`,
+  `drm_framebuffer.c`, `drm_connector.c`, `drm_blend.c`, `drm_encoder.c`,
+  `drm_mode_object.c`, `drm_property.c`, `drm_plane.c`, `drm_color_mgmt.c`,
+  `drm_dumb_buffers.c`, `drm_mode_config.c`, `drm_lease.c`,
+  `drm_writeback.c`, `drm_client.c`, `drm_client_modeset.c`,
+  `drm_atomic_uapi.c`), every unit of `drm_kms_helper-y` but
+  `drm_fb_helper.c` (fbdev emulation off), `drivers/video/hdmi.c`,
+  `lib/sort.c`, `lib/list_sort.c`, `lib/llist.c` and
+  `drivers/i2c/algos/i2c-algo-bit.c`. Round 5: `drivers/gpu/drm/drm_gem_ttm_helper.c`
+  (`drm_ttm_helper-y`, compiled once for every TTM module; with
+  `include/drm/drm_gem_ttm_helper.h`) and `mm/dmapool.c` (`CONFIG_DMA_POOL`).
+  `drivers/gpu/drm/ttm/ttm_agp_backend.c` is compiled from a build copy with
+  the listed patch `src/kernel/drivers/video/linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch`
+  applied (`PATCHES.md`, round 5); the vendored file stays the archive's.
 - Included: the DRM core headers (`include/drm/`, with `include/drm/ttm/`
   and the KMS headers `drm_vblank.c` reads), the uapi (`include/uapi/`),
   `include/linux/firmware.h`, the self-contained library headers (`list.h`,

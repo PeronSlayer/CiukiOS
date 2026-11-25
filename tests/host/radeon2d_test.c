@@ -58,6 +58,7 @@ static struct {
 static uint16_t fixture_id=0x5159;
 static uint32_t fixture_cache;
 static struct resource resources[8];
+static int panic_writes; /* fx-legacydrm round 5: inside panic_home */
 static unsigned resource_count, claimed, released, revoked, pcis;
 static struct pci_func pci;
 static bool cursor_conflict, map_failure;
@@ -253,6 +254,8 @@ static void m_write(void *ctx, uint32_t reg, uint32_t value)
     case BRUSH_DATA0: case BRUSH_DATA1: case BRUSH_Y_X: case RBBM_GUICNTL:
     case CUR_OFFSET: case CUR_CLR0: case CUR_CLR1: case CUR_HORZ_VERT_POSN: case CUR_HORZ_VERT_OFF:
         CHECK(!model.host_pending); break;
+    /* fx-legacydrm round 5: panic_home's CP stop and console scanout only. */
+    case CP_CSQ_CNTL: case CRTC_OFFSET_CNTL: case CRTC_OFFSET: CHECK(panic_writes && !value); break;
     default: CHECK(reg>=HOST_DATA0 && reg<=HOST_DATA_LAST); break;
     }
     if (model.trace_count<ARRAY_SIZE(model.trace)) model.trace[model.trace_count++]=(typeof(model.trace[0])){reg,value};
@@ -759,10 +762,57 @@ static void charged_loss(void)
     model.busy=false; end_draw(); stop();
     puts("PASS Radeon charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
 }
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): a Mesa client laid out for
+ * page flipping lends CRTC_OFFSET/CNTL to its DRI1 module (scanout_lent):
+ * the scanout proof before a draw leaves those two out, and only those;
+ * panic_home stops the CP and gives the console its scanout with register
+ * writes only. */
+static void flip_lend(void)
+{
+    setup(32); activate(); claim_draw();
+    CHECK(engine.ops.panic_home && !engine.ops.flip);
+    engine.scanout_lent=true;
+    model.regs[CRTC_OFFSET/4]=0x200000u; model.regs[CRTC_OFFSET_CNTL/4]=1u<<16;
+    CHECK(!engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0) && !engine.quarantined);
+    unsigned n=model.trace_count;
+    panic_writes=1; engine.ops.panic_home(&engine); panic_writes=0;
+    CHECK(model.trace_count==n+3 && model.trace[n].reg==CP_CSQ_CNTL && !model.trace[n].value &&
+          model.trace[n+1].reg==CRTC_OFFSET_CNTL && !model.trace[n+1].value &&
+          model.trace[n+2].reg==CRTC_OFFSET && !model.trace[n+2].value);
+    CHECK(!model.regs[CRTC_OFFSET/4] && !model.regs[CRTC_OFFSET_CNTL/4]);
+    /* Lent or not, any other scanout change is still a fault... */
+    model.regs[SURFACE_CNTL/4]=1;
+    CHECK(engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0)==-EIO && engine.quarantined);
+    end_draw(); model.regs[SURFACE_CNTL/4]=0;
+    /* ...and once given back, a moved CRTC_OFFSET is one again. */
+    setup(32); activate(); claim_draw();
+    model.regs[CRTC_OFFSET/4]=0x200000u;
+    CHECK(engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0)==-EIO && engine.quarantined);
+    end_draw(); model.regs[CRTC_OFFSET/4]=0;
+    puts("radeon2d: scanout lent to a flipping DRI1 module (CRTC_OFFSET/CNTL only), panic_home CP stop and console scanout PASS");
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): accel_ops.power. Suspend
+ * idles the engine (no Mesa owner linked here); resume reprograms the 2D
+ * state radeon_engine_activate programs and hides the cursor, after the
+ * scanout proof of the restored CRTC. */
+static void power_cycle(void)
+{
+    setup(32); activate(); claim_draw();
+    CHECK(engine.ops.power && !engine.ops.power(&engine,false));
+    model.regs[DEFAULT_PITCH_OFFSET/4]=0; model.regs[DST_PITCH_OFFSET/4]=0;
+    engine.cursor_loaded=true;
+    CHECK(!engine.ops.power(&engine,true) && !engine.quarantined && !engine.cursor_loaded);
+    CHECK(model.regs[DEFAULT_PITCH_OFFSET/4]==engine.pitch_offset && model.regs[DST_PITCH_OFFSET/4]==engine.pitch_offset);
+    model.regs[CRTC_OFFSET/4]=0x1000;
+    CHECK(engine.ops.power(&engine,true)==-EIO);
+    model.regs[CRTC_OFFSET/4]=0;
+    end_draw();
+    puts("radeon2d: power op idles at suspend, reprograms the 2D state and hides the cursor at resume, refuses a moved scanout PASS");
+}
 int main(void)
 {
     setbuf(stdout,0);
-    goldens(); cursors(); faults(); refusals(); charged_loss();
+    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;

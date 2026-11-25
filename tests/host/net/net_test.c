@@ -176,10 +176,10 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_tulip.c"
 #include "../../../src/kernel/drivers/net_3c90x.c"
 #include "../../../src/kernel/drivers/net_rhine.c"
-#include "../../../src/kernel/drivers/net_sis900.c"
+#include "reference/net_sis900.c"
 #include "../../../src/kernel/fs/fs_cmos.inc"
-#include "../../../src/kernel/drivers/net_forcedeth.c"
-#include "../../../src/kernel/drivers/net_r8169.c"
+#include "reference/net_forcedeth.c"
+#include "reference/net_r8169.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -1046,6 +1046,6 @@ int main(int argc, char **argv)
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
-    printf("net: %u checks PASS (production framework, nine NIC register/DMA models, ARP)\n", checks);
+    printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }

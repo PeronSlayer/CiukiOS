@@ -16,7 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 extern const struct __DriverAPIRec driDriverAPI;
-struct area { unsigned refs; drm_sarea_t common; drm_r128_sarea_t driver; uint32_t registers[0x4000/4]; };
+/* flipped (fx-legacydrm round 5): the device's module flipped at least once. */
+struct area { unsigned refs,flipped; drm_sarea_t common; drm_r128_sarea_t driver; uint32_t registers[0x4000/4]; };
 struct context {
     struct cm_display display;
     struct cm_dri_device platform;
@@ -63,14 +64,33 @@ int cm_r128_dma(int fd,drmDMAReqPtr request) {
 static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     struct context *c=opaque;
     if(c->cost.error) return c->cost.error;
-    if(cmd==DRM_R128_GETPARAM) {
-        if(bytes!=sizeof(drm_r128_getparam_t) || !data) return -EINVAL;
-        drm_r128_getparam_t *g=data;
-        if(g->param!=R128_PARAM_IRQ_NR || !g->value) return -EINVAL;
-        *(int *)g->value=0;return 0; /* No vblank/IRQ extension is exposed. */
-    }
     unsigned char *storage=c->wire.bytes;
     struct cm_r128_wire *w=(void *)storage;
+    if(cmd==DRM_R128_GETPARAM) {
+        /* fx-legacydrm round 3: the kernel runs the original r128_getparam
+         * (R128_PARAM_IRQ_NR: the line of the owner's installed interrupt,
+         * 0 without one). Pointer-free: argument[0] carries the parameter,
+         * the value returns in the frame word. A kernel that predates the
+         * routing refuses the command (-EOPNOTSUPP): no interrupt, as the
+         * local answer used to say. */
+        if(bytes!=sizeof(drm_r128_getparam_t) || !data) return -EINVAL;
+        drm_r128_getparam_t *g=data;
+        if(!g->value) return -EINVAL;
+        /* A capability context (cm_display.read_only, device.c
+         * cm_device_probe) has no DRM client (the kernel answers EACCES) and
+         * r128CreateScreen (r128_screen.c 118-131) fails on any error; it
+         * renders and waits for nothing: the no-interrupt answer, locally. */
+        if(c->display.read_only) {
+            if(g->param!=R128_PARAM_IRQ_NR) return -EINVAL;
+            *(int *)g->value=0;return 0;
+        }
+        memset(w,0,sizeof(*w));w->version=CM_R128_WIRE_VERSION;w->state=c->area->driver;
+        w->argument[0]=(uint32_t)g->param;w->vertex_bytes=0;
+        int e=c->display.ioctl(c->display.opaque,cmd,w,sizeof(*w));
+        if(e==-EOPNOTSUPP && g->param==R128_PARAM_IRQ_NR) { *(int *)g->value=0;return 0; }
+        if(!e) *(int *)g->value=(int)w->state.last_frame;
+        return e;
+    }
     memset(w,0,sizeof(*w));w->version=CM_R128_WIRE_VERSION;w->state=c->area->driver;
     unsigned payload=0;int discard=0;
     switch(cmd) {
@@ -108,6 +128,10 @@ static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
         payload=128;memcpy(storage+sizeof(*w),((drm_r128_stipple_t *)data)->mask,payload);break;
     case DRM_R128_SWAP:case DRM_R128_CCE_IDLE:
         if(bytes) return -EINVAL;break;
+    /* fx-legacydrm round 5 (L.10): r128PageFlip's drmCommandNone, on a
+     * device the kernel laid out for flipping only. */
+    case DRM_R128_FLIP:
+        if(bytes || !c->display.page_flip) return -EINVAL;break;
     default:return -ENOTSUP;
     }
     if((cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES || cmd==DRM_R128_BLIT) && payload) {
@@ -123,11 +147,26 @@ static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     }
     int e=c->display.ioctl(c->display.opaque,cmd,w,sizeof(*w)+payload);
     if(e) { c->cost.error=e;return e; }
-    c->area->driver.last_frame=w->state.last_frame;
-    c->area->driver.last_dispatch=w->state.last_dispatch;
-    c->area->registers[R128_LAST_FRAME_REG/4]=w->state.last_frame;
-    c->area->registers[R128_GUI_SCRATCH_REG1/4]=w->state.last_dispatch;
+    /* fx-legacydrm round 4 (mesa-drm-port.md L.8.2): the reply's frame is
+     * the SAREA last_frame (swaps dispatched); its second word is the frame
+     * the hardware completed (the kernel's LAST_FRAME_REG read on the
+     * asynchronous CCE), which r128WaitForFrameCompletion (r128_ioctl.c
+     * 226-244) reads from this copied register page, as it reads MMIO
+     * upstream. The kernel answers a SWAP only once at most
+     * R128_MAX_OUTSTANDING swaps are pending, so that spin, which nothing
+     * else updates the page during, always ends; a reply outside that bound
+     * (a kernel before round 4 sent last_dispatch here) shows the dispatched
+     * frame instead. */
+    uint32_t dispatched=w->state.last_frame,completed=w->state.last_dispatch;
+    if(dispatched-completed>2u) completed=dispatched;
+    c->area->driver.last_frame=dispatched;
+    c->area->registers[R128_LAST_FRAME_REG/4]=completed;
     c->area->driver.ctx_owner=0;
+    /* fx-legacydrm round 5: the module's r128_cce_dispatch_flip sets
+     * pfCurrentPage = current_page = 1 - current_page (its first FLIP runs
+     * r128_do_init_pageflip, page 0, first): Mesa then flips its
+     * renderbuffers from this SAREA word (r128PageFlip, driFlipRenderbuffers). */
+    if(cmd==DRM_R128_FLIP) { c->area->driver.pfCurrentPage^=1;c->area->flipped=1; }
     c->cost.submissions++;c->cost.command_bytes+=sizeof(*w);c->cost.vertex_bytes+=payload;
     if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) c->cost.draws++;
     if(cmd==DRM_R128_BLIT) {
@@ -180,6 +219,11 @@ static void *create(const struct cm_display *d,void *sharing) {
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=command,
         .lock=&c->area->common.lock.lock,.major=2,.minor=5,.patch=0};
     c->screen.fd=cm_dri_open(&c->platform);if(c->screen.fd<0) goto fail;
+    /* fx-legacydrm round 5 (L.10): R128EnablePageFlip (xf86-video-r128
+     * 6.12.1 r128_dri.c) sets the SAREA's pfAllowPageFlip when the screen
+     * flips; Mesa's r128UpdatePageFlipping (r128_lock.c 49-57) takes it at
+     * the first hardware lock and r128SwapBuffers then calls r128PageFlip. */
+    if(d->page_flip && d->double_buffer && !d->read_only) c->area->driver.pfAllowPageFlip=1;
     c->screen.pSAREA=&c->area->common;c->screen.pDevPriv=&c->device;c->screen.devPrivSize=sizeof(c->device);
     c->screen.pFB=d->framebuffer;c->screen.fbSize=d->framebuffer_bytes;c->screen.fbWidth=d->width;
     c->screen.fbHeight=d->height;c->screen.fbStride=d->color_pitch;c->screen.fbBPP=d->color_bits;
@@ -274,13 +318,17 @@ static int wait_swap(void *opaque) {
 }
 static int swap_interval(void *opaque,int interval) {
     struct context *c=opaque;
-    return cm_dri_swap_interval(&c->display,&c->drawable,interval);
+    /* fx-legacydrm round 5: r128_context.c 348 keys vblank waits on the
+     * screen's IRQ_NR (the kernel's r128_getparam answer). */
+    if(!c || !c->screen_live) return -EINVAL;
+    return cm_dri_swap_interval(&c->platform,&c->drawable,((r128ScreenPtr)c->screen.private)->irq,interval);
 }
 static int swap(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
     c->platform.vblank_error=0;
     driDriverAPI.SwapBuffers(&c->drawable);return c->platform.vblank_error?c->platform.vblank_error:c->cost.error;
 }
+static int flipped(void *opaque) { struct context *c=opaque;return c && c->area->flipped; }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->cost;out->fallback_mask=((r128ContextPtr)c->context.driverPrivate)->Fallback;
 }
@@ -312,4 +360,4 @@ static int share(void *a,void *b) {
 }
 extern int cm_r128_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Rage 128 texture images reach the card by the kernel blit (DRM_R128_TEXTURE), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
-const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0, .swap_interval=swap_interval, .wait_swap=wait_swap};
+const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0, .swap_interval=swap_interval, .wait_swap=wait_swap, .flipped=flipped};

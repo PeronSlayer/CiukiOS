@@ -322,7 +322,8 @@ def build():
     sources["terminal"] = list(dict.fromkeys(sources["terminal"]))   # the modules may share a source
     sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
-                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c"]  # fx-testerlogs
+                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c",
+                           "../hwreport/hwmanifest.c", "../accessories/acc.c"]  # fx-testerlogs, fx-hwhook
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]

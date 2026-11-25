@@ -160,3 +160,45 @@ sleeps). The module's BAR0 length is now the CPU window radeon2d maps for it
 MC_FB_LOCATION top at max(CONFIG_MEMSIZE, CONFIG_APER_SIZE) (r100.c 2790-2816);
 the handover owner refuses a BIOS top that upstream would move (owner.c
 prepare, `mc_top_moves`).
+
+## fx-gpuplat round 6 merge (2026-11-25)
+
+No upstream byte changed. `drivers/gpu/drm/drm_gem_ttm_helper.c` and
+`include/drm/drm_gem_ttm_helper.h` are no longer held here: the shared layer
+compiles them once for every TTM module from `third_party/linux-drm-6.1.100`
+(byte-identical, `UPSTREAM.json` `round6_merge`). The round-4 interposition
+of `radeon_agp.c`'s `agp_copy_info` is gone: the layer fills
+`agp_kern_info.device` with the seam's host bridge (gpuplat round 5, D17).
+The glue's stand-ins of `list_sort`, `pci_resource_flags`,
+`drm_kms_helper_poll_enable/disable`, `drm_modeset_lock_all/unlock_all`,
+`drm_helper_hpd_irq_event`, `drm_helper_connector_dpms` and
+`drm_helper_resume_force_mode` are gone: the layer compiles `lib/list_sort.c`,
+`drm_probe_helper.c`, `drm_modeset_lock.c` and `drm_crtc_helper.c` unchanged
+(its round 4), and `struct pci_dev`/`struct pci_bus`/`struct resource` with
+`pci_resource_*` are the layer's one PCI vocabulary (gpu-platform-complete.md
+16.6). `device.c` initialises the mode configuration the way
+`radeon_modeset_init` begins (`drm_mode_config_init`, radeon_display.c), with
+no mode object (D4), and cleans it at unload.
+
+
+## Round 7 (2026-11-25)
+
+No upstream byte changed; no new interposition. CiukiOS glue only
+(`src/kernel/drivers/video/radeon_kms/`, design section 15):
+- `radeon.agpmode` as Linux: the round-5 refusal of every value but -1 is
+  gone (the default stays upstream's -1, `radeon_drv.c` 150); the layer's
+  listed patch 0001 re-binds AGP memory (fx-gpuplat N8).
+- `device.c`: the module's BAR0 is mapped on demand through the owner's
+  `io_map` (the layer's ioremap); the VRAM below the 3D heap is split into
+  the owner's scanout as a pinned device-type GEM object (made a GEM object
+  the way `radeon_gem_object_create`, `radeon_gem.c` 133-134, does) and a
+  pinned kernel object for the rest; the scanout's flink name is made as
+  `drm_gem_flink_ioctl` makes one; `name_open` admits only that name for the
+  file the owner granted it to (the driver's `.open` wrapper records the
+  grant, a `.postclose` wrapper of `radeon_driver_postclose_kms` drops it);
+  a CS that wrote the scanout object is waited for before it returns; the
+  private PRESENT ioctl became `radeon_kms_present` (the owner's
+  `present_bo` CPU fallback), the adapter answering type-'C' requests; the
+  VRAM PRESENT source is the object's own `radeon_bo_kmap`.
+- `owner.c`: the CP is retained between requests and the claim parked
+  (D19 replaced); `radeon_kms_owner_poll`/`_release`.

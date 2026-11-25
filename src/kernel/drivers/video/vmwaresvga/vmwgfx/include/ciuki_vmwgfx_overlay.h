@@ -21,8 +21,8 @@
  * Nothing here re-implements a layer service: memory, pages and DMA,
  * TTM, the DRM core, GEM, fences, interrupts, waits, time, user copies,
  * the entry frames and the quarantine are the layer's. When fx-gpuplat
- * adds one of the services below to the layer (dma_pool is planned there,
- * round 5), its definition here goes. */
+ * adds one of the services below to the layer, its definition here goes
+ * (dma_pool went in fx-gpuplat round 5: the layer compiles mm/dmapool.c). */
 #ifndef CIUKI_VMWGFX_OVERLAY_H
 #define CIUKI_VMWGFX_OVERLAY_H
 #include <ciuki_linuxdrm.h>
@@ -69,13 +69,7 @@ static inline void ktime_get_ts64(struct timespec64 *ts)   /* timekeeping.h */
     ts->tv_sec = (time64_t)(ns / NSEC_PER_SEC);
     ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
 }
-/* linux/string.h memdup_array_user (backported into 6.1.y with its users). */
-static inline void *memdup_array_user(const void __user *src, size_t n, size_t size)
-{
-    size_t bytes;
-    if (__builtin_mul_overflow(n, size, &bytes)) return ERR_PTR(-EOVERFLOW);
-    return memdup_user(src, bytes);
-}
+/* linux/string.h memdup_array_user: the layer's (fx-gpuplat round 4). */
 /* include/generated/uapi/linux/version.h of the release. */
 #define LINUX_VERSION_MAJOR 6
 #define LINUX_VERSION_PATCHLEVEL 1
@@ -158,18 +152,6 @@ void ciuki_vmw_outl(u32 value, unsigned long port);
 #define inl(port) ciuki_vmw_inl(port)
 #define outl(value, port) ciuki_vmw_outl((value), (port))
 
-/* ---- mm/dmapool.c (v6.1.100 semantics, glue.c) over the layer's coherent
- * DMA (dma_alloc_coherent): the command-buffer headers of vmwgfx_cmdbuf.c. */
-struct dma_pool;
-struct dma_pool *ciuki_vmw_dma_pool_create(const char *, struct device *, size_t, size_t, size_t);
-void ciuki_vmw_dma_pool_destroy(struct dma_pool *);
-void *ciuki_vmw_dma_pool_alloc(struct dma_pool *, gfp_t, dma_addr_t *);
-void ciuki_vmw_dma_pool_free(struct dma_pool *, void *, dma_addr_t);
-#define dma_pool_create(n, d, s, a, b) ciuki_vmw_dma_pool_create((n), (d), (s), (a), (b))
-#define dma_pool_destroy(p) ciuki_vmw_dma_pool_destroy(p)
-#define dma_pool_alloc(p, f, h) ciuki_vmw_dma_pool_alloc((p), (f), (h))
-#define dma_pool_zalloc(p, f, h) ciuki_vmw_dma_pool_alloc((p), (f) | __GFP_ZERO, (h))
-#define dma_pool_free(p, v, h) ciuki_vmw_dma_pool_free((p), (v), (h))
 /* dma_get_max_seg_size: no dma_parms, Linux's default (dma-mapping.h). */
 #define dma_get_max_seg_size(d) ((void)(d), (unsigned int)SZ_64K)
 
@@ -211,15 +193,10 @@ static inline dma_addr_t sg_page_iter_dma_address(struct sg_dma_page_iter *dma_i
 
 /* ---- fence file descriptors (sync_file, fd table): refused -----------------
  * DRM_VMW_EXECBUF_FLAG_EXPORT_FENCE_FD and the import of a fence fd cross a
- * process boundary CiukiOS clients do not have: get_unused_fd_flags answers
+ * process boundary CiukiOS clients do not have: the layer's refusals
+ * (fx-gpuplat round 4, ciuki_linuxdrm.h): get_unused_fd_flags answers
  * -EMFILE before anything is created (execbuf fails before submitting),
  * sync_file_get_fence finds no file. */
-struct sync_file { struct file *file; char user_name[32]; struct dma_fence *fence; };
-#define get_unused_fd_flags(fl) ((void)(fl), -EMFILE)
-#define put_unused_fd(fd) do { (void)(fd); } while (0)
-#define fd_install(fd, f) do { (void)(fd); (void)(f); } while (0)
-#define sync_file_create(fence) ((void)(fence), (struct sync_file *)NULL)
-#define sync_file_get_fence(fd) ((void)(fd), (struct dma_fence *)NULL)
 
 /* ---- the PCI function (the owner's view; the module never scans PCI) ------
  * Registration is CiukiOS's (fx-gpuplat section 3): pci_register_driver
@@ -233,7 +210,8 @@ struct sync_file { struct file *file; char user_name[32]; struct dma_fence *fenc
  * back to INTx the same way); line 0 is the layer's polled mode (N9). */
 #define PCI_ANY_ID (~0U)
 #define PCI_VENDOR_ID_VMWARE 0x15ad          /* include/linux/pci_ids.h */
-struct resource { resource_size_t start, end; unsigned long flags; };
+/* struct resource and struct pci_dev, to_pci_dev and pci_resource_* are the
+ * layer's PCI vocabulary (fx-gpuplat round 5, ciuki_linuxdrm.h). */
 struct pci_device_id { u32 vendor, device, subvendor, subdevice, class_, class_mask; unsigned long driver_data; };
 #define PCI_DEVICE(vend, dev) .vendor = (vend), .device = (dev), .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
 typedef struct pm_message { int event; } pm_message_t;
@@ -243,16 +221,7 @@ struct dev_pm_ops {
     int (*freeze)(struct device *); int (*thaw)(struct device *);
     int (*poweroff)(struct device *); int (*restore)(struct device *);
 };
-struct device_driver { const char *name; const struct dev_pm_ops *pm; };
-struct pci_dev {
-    struct device dev;
-    unsigned short vendor, device, subsystem_vendor, subsystem_device;
-    unsigned int irq;
-    u8 revision;
-    struct resource resource[6];
-    bool is_busmaster;
-};
-#define to_pci_dev(d) container_of((d), struct pci_dev, dev)
+/* struct device_driver is the layer's (name, owner, pm; fx-gpuplat round 5). */
 struct pci_driver {
     const char *name;
     const struct pci_device_id *id_table;
@@ -264,8 +233,6 @@ int ciuki_vmw_pci_register_driver(struct pci_driver *);
 void ciuki_vmw_pci_unregister_driver(struct pci_driver *);
 #define pci_register_driver(d) ciuki_vmw_pci_register_driver(d)
 #define pci_unregister_driver(d) ciuki_vmw_pci_unregister_driver(d)
-#define pci_resource_start(d, b) ((d)->resource[(b)].start)
-#define pci_resource_len(d, b) ((d)->resource[(b)].end ? (d)->resource[(b)].end - (d)->resource[(b)].start + 1 : 0)
 #define pci_request_regions(d, n) ((void)(d), 0)
 #define pci_release_regions(d) do { (void)(d); } while (0)
 void ciuki_vmw_pci_set_master(struct pci_dev *);

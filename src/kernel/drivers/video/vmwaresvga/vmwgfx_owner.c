@@ -177,6 +177,10 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     render3d_init(s, host, generation, backend(), &g, (struct render3d_extent){0, 0});
     g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
                                              .present_bo = present_bo };
+    /* fx-gpuplat round 5: the clients' MAP/UNMAP of the module's buffer
+     * objects (vmw_screen_ioctl.c os_mmap on the DRM descriptor) as device
+     * areas of the calling process (kernel.c, lead decision D2). */
+    linuxdrm_kernel_owner_hooks(&g.owner);
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;

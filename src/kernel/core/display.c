@@ -1274,8 +1274,37 @@ static int monitor_power(struct process *p,int state)
     return monitor_power_run(state);
 }
 static bool power_display_saved, power_video_valid;
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
+ * the cycle runs inside fbdev's power transaction (the bound accelerator's
+ * accel_ops.power), the mode, framebuffer claim and generation kept, so a
+ * DRI1 client of the accelerator's family stays open across it. */
+static bool power_kept;
 static struct fb_device power_display;
 static uint32_t power_refresh_request;
+/* The kept path: begin, the accelerator's suspend, the firmware's state
+ * save. It needs the firmware's own state (the restore of the same mode
+ * without a commit); without it (-EOPNOTSUPP) or on any failure the
+ * accelerator is resumed and the transaction ended, and the caller takes
+ * the stop path (P4). 0: suspended; 1: not taken; <0: refused. */
+static int power_suspend_kept(void)
+{
+    int e=fbdev_power_begin();
+    if(e==-EOPNOTSUPP || e==-ENODEV)return 1;
+    if(e)return e;
+    switching=true;
+    e=fbdev_power_accel(false);
+    if(!e){
+        const struct display_driver *driver=display_driver_bound();
+        e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+        if(e){int resumed=fbdev_power_accel(true);if(resumed)klog("[display] power_kept step=undo error=%d",resumed);}
+    }
+    if(e){switching=false;fbdev_power_end();}
+    klog("[display] power_kept phase=suspend result=%d",e);
+    if(e==-EOPNOTSUPP || e==-EBUSY)return 1;   /* no firmware state, or the client cannot be kept */
+    if(e)return e;
+    power_kept=true;power_video_valid=true;power_display_saved=true;
+    return 0;
+}
 int display_power_suspend(void)
 {
     if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
@@ -1283,6 +1312,8 @@ int display_power_suspend(void)
     int e=biosvm_video_prepare();if(e)return e;
     e=grants_display_suspend(true);if(e)return e;
     power_display=*fbdev_get();power_refresh_request=current_refresh_request;
+    e=power_suspend_kept();
+    if(e<=0){if(e)(void)grants_display_suspend(false);return e;}
     e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
@@ -1302,6 +1333,21 @@ int display_power_resume(void)
 {
     if(!power_display_saved)return 0;
     const struct display_driver *driver=display_driver_bound();
+    if(power_kept){
+        /* fx-legacydrm round 5 (L.11): the firmware restores the same mode
+         * (P3: no commit, the generation kept), then the accelerator's resume
+         * (2D state, its DRI1 module's resume paths). A firmware failure
+         * leaves the transaction to the recovery of the mode. */
+        int e=driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true);
+        int a=e ? 0 : fbdev_power_accel(true);
+        power_kept=false;power_display_saved=false;power_video_valid=false;switching=false;
+        fbdev_power_end();(void)grants_display_suspend(false);
+        klog("[display] power_kept phase=resume firmware=%d accel=%d",e,a);
+        if(e){int recovered=recover_mode(power_display.mode_id,false);
+            klog("[display] power_kept step=recovery mode=%u result=%d",power_display.mode_id,recovered);
+            if(!recovered)e=0;}
+        changed();return e;
+    }
     int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
         e=apply(power_display.mode_id,&restored);requested_refresh=request;}

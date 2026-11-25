@@ -27422,6 +27422,7 @@
       {
        "keys": [
         "tab",
+        "tab",
         "tab"
        ],
        "pause": 0.6
@@ -27430,7 +27431,7 @@
        "text": "ciuktest"
       }
      ],
-     "note": "focus starts on the Control Panel button after the inventory rebuild (app.c build); Tab, Tab reach the program list (Close button, then the list); typing selects by prefix (libdeskui list type-ahead)"
+     "note": "Focus starts on Control Panel after the inventory rebuild; layout-order Tab visits Close, the page tabs, then the program list. Type the target prefix; the following selection record guards Remove."
     },
     {
      "name": "rm-selected",
@@ -27853,6 +27854,7 @@
       {
        "keys": [
         "tab",
+        "tab",
         "tab"
        ],
        "pause": 0.6
@@ -27861,7 +27863,7 @@
        "text": "ciuktest"
       }
      ],
-     "note": "focus starts on the Control Panel button after the inventory rebuild (app.c build); Tab, Tab reach the program list (Close button, then the list); typing selects by prefix (libdeskui list type-ahead)"
+     "note": "Focus starts on Control Panel after the inventory rebuild; layout-order Tab visits Close, the page tabs, then the program list. Type the target prefix; the following selection record guards Remove."
     },
     {
      "name": "rm-selected",
@@ -28154,6 +28156,7 @@
       {
        "keys": [
         "tab",
+        "tab",
         "tab"
        ],
        "pause": 0.6
@@ -28162,7 +28165,7 @@
        "text": "ciuki"
       }
      ],
-     "note": "focus starts on the Control Panel button after the inventory rebuild (app.c build); Tab, Tab reach the program list (Close button, then the list); typing selects by prefix (libdeskui list type-ahead)"
+     "note": "Focus starts on Control Panel after the inventory rebuild; layout-order Tab visits Close, the page tabs, then the program list. Type the target prefix; the following selection record guards Remove."
     },
     {
      "name": "rm-selected",
@@ -28530,6 +28533,7 @@
       {
        "keys": [
         "tab",
+        "tab",
         "tab"
        ],
        "pause": 0.6
@@ -28538,7 +28542,7 @@
        "text": "wolf"
       }
      ],
-     "note": "focus starts on the Control Panel button after the inventory rebuild (app.c build); Tab, Tab reach the program list (Close button, then the list); typing selects by prefix (libdeskui list type-ahead)"
+     "note": "Focus starts on Control Panel after the inventory rebuild; layout-order Tab visits Close, the page tabs, then the program list. Type the target prefix; the following selection record guards Remove."
     },
     {
      "name": "rm-selected",
@@ -29184,10 +29188,18 @@
      "settle": 1,
      "actions": [
       {
-       "keys": "esc"
+       "keys": "ctrl+j",
+       "pause": 0.6
+      },
+      {
+       "keys": "down"
+      },
+      {
+       "keys": "delete"
       }
      ],
-     "timeout": 15
+     "timeout": 15,
+     "note": "Open Downloads, move from Search to the selected live row, then Delete invokes Cancel download; receiving no longer owns a modal progress dialog."
     },
     {
      "name": "cancel-progress",
@@ -30763,7 +30775,7 @@
      "screen": {
       "desktop": false
      },
-     "wait": "^\\[dosvm\\] fullscreen=1 vm=(?P<proof_vm>\\d+) generation=(?P<proof_gen>\\d+) mode=257$"
+     "wait": "^\\[dosvm\\] fullscreen(?:=1|(?P<gw_mode>_mode)) vm=(?P<proof_vm>\\d+) generation=(?P<proof_gen>\\d+) mode=257(?(gw_mode) result=0)$"
     },
     {
      "name": "gwproof",
@@ -30779,7 +30791,7 @@
      "screen": {
       "desktop": false
      },
-     "wait": "^\\[dosvm\\] fullscreen=1 vm=<<proof_vm>> generation=<<proof_gen>> mode=257$"
+     "wait": "^\\[dosvm\\] fullscreen(?:=1|(?P<pmw_mode>_mode)) vm=<<proof_vm>> generation=<<proof_gen>> mode=257(?(pmw_mode) result=0)$"
     },
     {
      "name": "pmwproof",

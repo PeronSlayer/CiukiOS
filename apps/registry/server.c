@@ -181,6 +181,12 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         int listener=rb_kernel_listen(&s->kernel);
         if(listener>=0)fds[count++]=listener;else if(idle_ms>RB_ACCEPT_RETRY_MS)idle_ms=RB_ACCEPT_RETRY_MS;
     }
+    /* A request in this pass can start a backup, dirty a hive or leave a
+     * partial stream. Its timer did not exist when main chose idle_ms.
+     * Recheck immediately before sleeping; workers do not signal a channel.
+     * Keep main's outer bound and failed-commit backoff. */
+    unsigned current=rb_server_wait_ms(s,acct_sys_monotonic_ms(),s->commit_not_before);
+    if(current<idle_ms)idle_ms=current;
     acct_sys_wait_readable(fds,count,idle_ms);
 }
 int rb_server_slot_free(const struct rb_server *s)

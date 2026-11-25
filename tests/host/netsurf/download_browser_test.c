@@ -10,6 +10,19 @@
 #include <ciuki/channel.h>
 #include <ciuki/media.h>
 static bool checked,seen,initialised;
+static void no_temporary(void);
+ssize_t __real_write(int,const void *,size_t);
+ssize_t __wrap_write(int fd,const void *data,size_t bytes)
+{
+    /* Observe at publication time: the acceptance runner can stop the VM
+     * on this write, before this callback executes another instruction. */
+    if(fd==2 && bytes<512) {
+        char line[512];memcpy(line,data,bytes);line[bytes]=0;
+        if(strstr(line,"download event=transport-error") || strstr(line,"download event=cancel phase=save"))
+            no_temporary();
+    }
+    return __real_write(fd,data,bytes);
+}
 static unsigned media_queries;
 static bool media_rejected;
 int __real_open(const char *,int,...);
@@ -115,6 +128,11 @@ static void download_key(unsigned code)
 {
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=1};
     assert(ciuki_chrome_input(&e));e.value=0;(void)ciuki_chrome_input(&e);
+}
+static void download_chord(unsigned modifier,unsigned code)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)modifier,.value=1};
+    (void)ciuki_chrome_input(&e);download_key(code);e.value=0;(void)ciuki_chrome_input(&e);
 }
 static void submit_download(const char *path)
 {
@@ -324,7 +342,7 @@ static void callback_checks(void)
     d=ciuki_download_table.create(fake,NULL);assert(d);downloads_poll();
     assert(!ui.dialog.kind && !progress_download);
     assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);
-    library_open(CIUKI_LIB_DOWNLOADS);
+    download_chord(DU_KEY_LCTRL,0x24); /* Ctrl+J, as acceptance */
     assert(library && ui.dialog.id==LIBRARY_DIALOG && library->page==CIUKI_LIB_DOWNLOADS);
     assert(library->count>=1 && library->row[0].state==CIUKI_DL_RUNNING && library->row[0].bytes==5 && library->row[0].total==1024);
     assert(!strcmp(library->row[0].title,"safe.txt") && library->row[0].key==0);
@@ -333,7 +351,9 @@ static void callback_checks(void)
     assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);downloads_changed(true);
     assert(library->row[0].bytes==10 && !strcmp(ui.dialog.items[7].items[0].text[1],"Downloading 0%"));
     unsigned finished=download_log.count;
-    library_act(LIB_REMOVE);
+    download_key(DU_KEY_DOWN); /* Search -> selected row; Delete cancels it */
+    assert(ciuki_chrome_ui_library_focus(&ui)==LIB_LIST);
+    download_key(DU_KEY_DELETE);
     assert(aborted==1 && destroyed==2 && !downloads[0]);
     assert(download_log.count==finished+1 && download_log.row[0].state==CIUKI_DL_CANCELLED && !strcmp(download_log.row[0].title,"safe.txt"));
     assert(library && library->count>=1 && library->row[0].state==CIUKI_DL_CANCELLED);     /* the row left the live part, kept as Cancelled */
@@ -422,8 +442,8 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         downloads_poll();
         if(!checked && !strcmp(mode,"cancel") && downloads[0] && downloads[0]->context) {
             assert(!progress_download && !ui.dialog.kind);
-            library_open(CIUKI_LIB_DOWNLOADS);assert(library && library->count>=1 && ciuki_download_live(library->row[0].state));
-            library_act(LIB_REMOVE);library_close();checked=true;
+            download_chord(DU_KEY_LCTRL,0x24);assert(library && library->count>=1 && ciuki_download_live(library->row[0].state));
+            download_key(DU_KEY_DOWN);download_key(DU_KEY_DELETE);library_close();checked=true;
         } else if(!checked && saving_download && ui.dialog.id==SAVE_DOWNLOAD) {
             assert(ui.dialog.kind==DU_DLG_SAVE && saving_download->store.complete);
             if(!strncmp(mode,"fixture-small",13)) {

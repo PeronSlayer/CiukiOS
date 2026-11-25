@@ -65,7 +65,8 @@ struct radeon_kms_platform {
     unsigned int register_bytes;
     /* The owner's CPU mapping of the VRAM aperture (BAR0, owner.bar_map[0]):
      * the layer's ioremap inside [aperture_base, aperture_base +
-     * aperture_bytes) returns aperture_window + offset. NULL: no VRAM CPU
+     * aperture_bytes) returns aperture_window + offset. NULL: the mappings
+     * are made on demand through io_map below (round 7), else no VRAM CPU
      * access. */
     unsigned long long aperture_base, aperture_bytes;
     void *aperture_window;
@@ -97,6 +98,22 @@ struct radeon_kms_platform {
      * request unrun. Optional: without it the CP stays as the module left it
      * (the module-level host tests). */
     int (*engine)(void *ctx, int begin);
+    /* Round 7 (design 15.3; D21/D22 replaced): the module's CPU mappings of
+     * its VRAM aperture on demand. When aperture_window is NULL and io_map
+     * is set, the layer's ioremap of [aperture_base + offset, + bytes) is
+     * io_map(ctx, offset, bytes, caching) (LINUXDRM_CACHING_*), its iounmap
+     * io_unmap: only what a caller asks for is mapped, as Linux ioremap
+     * maps it (linuxdrm.h struct linuxdrm_owner io_map). aperture_bytes is
+     * then the whole VRAM the owner lends (the module's BAR0 length). */
+    void *(*io_map)(void *ctx, unsigned int offset, unsigned int bytes, int caching);
+    void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
+    /* Round 7 (design 15.5; D18 replaced): the owner's current scanout at
+     * VRAM offset 0 (pitch * height bytes of `cpp`-byte pixels, inside the
+     * VRAM below the 3D heap). The module holds it as one pinned GEM
+     * object that whole-mode clients import by name and blit into with the
+     * GPU, as Mesa r300 presents into the DRI2 front buffer the X server
+     * names. scanout_pitch 0: none (PRESENT stays the CPU fallback). */
+    unsigned int scanout_width, scanout_height, scanout_pitch, scanout_cpp;
 };
 
 /* A client's linear colour buffer for the owner's present (valid during
@@ -184,9 +201,10 @@ struct radeon_kms_params {
                                   * must flag a hang first for D7 to run (design section 13.5) */
     unsigned int reset_limit;    /* decision D7: GPU resets admitted per load before quarantine */
     unsigned long long tt_pool_bytes; /* the layer's page budget (owner.ram_budget; gpu-platform 4.4: 32 MiB) */
-    int agpmode;                 /* radeon.agpmode, upstream -1 (AGP boards use the PCI GART); round 5
-                                  * (decision D15): every other value is refused (-EINVAL) until the
-                                  * layer re-binds AGP memory after an eviction (fx-gpuplat N8) */
+    int agpmode;                 /* radeon.agpmode, upstream default -1 (radeon_drv.c 150: AGP boards use
+                                  * the PCI GART); round 7: every value as Linux (0/1/2/4/8 the AGP GART,
+                                  * others 0 by radeon_check_arguments), the layer re-binding AGP memory
+                                  * after an eviction (fx-gpuplat N8, decision D15 replaced) */
 };
 #define RADEON_KMS_GARTSIZE_DEFAULT 64
 #define RADEON_KMS_RESET_LIMIT_DEFAULT 3
@@ -214,7 +232,8 @@ int radeon_kms_unload(void);
 void radeon_kms_status(struct radeon_kms_status *out);
 /* Clients (one drm_file each; client is the platform's cookie). */
 struct radeon_kms_file;
-int radeon_kms_open(void *client, struct radeon_kms_file **out);
+int radeon_kms_open(void *client, struct radeon_kms_file **out);          /* the render minor */
+int radeon_kms_open_primary(void *client, struct radeon_kms_file **out);  /* round 7: the primary minor */
 void radeon_kms_close(struct radeon_kms_file *file);
 /* The upstream ioctl path (radeon_drm_ioctl -> drm_ioctl -> radeon_ioctls_kms
  * or the core subset); arg is the caller's argument address, read and
@@ -234,6 +253,32 @@ long radeon_kms_ioctl(struct radeon_kms_file *file, unsigned int cmd, unsigned l
  * (services->unmap, drm_vma_node_unmap); radeon_kms_fault then gives a
  * page's frame again (D3: a VRAM object migrates to GTT at fault time). */
 struct radeon_kms_mapping { unsigned int pages; int writable; int caching; /* LINUXDRM_CACHING_* */ };
+
+/* ---- round 7: presentation (design 15.5) -------------------------------------
+ * The GPU path (D18 replaced): radeon_kms_scanout_name gives the flink name
+ * of the pinned scanout object (DRM_IOCTL_GEM_OPEN by the client, as Mesa's
+ * DRI2 loader opens the front buffer the X server names) and its pitch;
+ * -ENODEV without one. The name is created again after the last client
+ * handle closed (drm_gem_object_handle_free drops it). Every CS that
+ * writes the scanout object is waited for before its CS returns (bounded,
+ * the D7 policy on expiry), so a parked claim never has scanout writes
+ * pending (fbdev_render3d_park_screen(true)). Only the file opened right
+ * after the layout that called radeon_kms_scanout_name may GEM_OPEN the
+ * name (linuxdrm_module.name_open; GEM_FLINK stays refused). */
+int radeon_kms_scanout_name(unsigned int *name, unsigned int *pitch);
+/* The next opened file gets no grant (a layout that offered no name). The
+ * one after radeon_kms_scanout_name is granted the name (name_open). */
+void radeon_kms_scanout_withdraw(void);
+/* The CPU fallback (Mesa's when the GPU path is not offered): the client's
+ * linear colour object (handle of the layer file lf) waited for its
+ * writers (bounded, D7 on expiry) and its rows handed to the platform's
+ * present hook (the owner's copy into the scanout). 0 or -errno. */
+struct radeon_kms_present { unsigned int handle, offset, pitch, width, height, cpp; };
+struct linuxdrm_file;
+int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request);
+struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f);
+struct radeon_kms_present_stats { unsigned long long cpu, gpu, gpu_waits; };
+void radeon_kms_present_stats(struct radeon_kms_present_stats *out);
 int radeon_kms_map(struct radeon_kms_file *file, unsigned long long offset, unsigned long long bytes,
                    unsigned long *pfn, unsigned int capacity, struct radeon_kms_mapping *out);
 int radeon_kms_fault(struct radeon_kms_file *file, unsigned long long offset, unsigned int page, unsigned long *pfn);

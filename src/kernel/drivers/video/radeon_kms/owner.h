@@ -16,9 +16,13 @@
  *     stopped again with the upstream r100_cp_disable (round 5), 2D context
  *     restored and idle re-proved; the CP is stopped between sessions)
  *   LOADED -enter-> ACTIVE (one 3D session: 2D idle, 2D context saved, the
- *     CP restarted with the upstream r100_cp_init; nested enters count)
- *   ACTIVE -leave-> LOADED (CP fences drained with the D7 reset policy, the
- *     CP stopped, 2D context restored, 2D idle)
+ *     CP restarted with the upstream r100_cp_init; nested enters count;
+ *     round 7: a retained CP is reused, the parked claim resumed)
+ *   ACTIVE -leave-> LOADED (round 7, D19 replaced: the claim parked with
+ *     the CP still running the queued work; the display worker's poll, a
+ *     pending mode change, the close or the unload release it: CP fences
+ *     drained with the D7 reset policy, the CP stopped, 2D context
+ *     restored, 2D idle. Without the park hooks: released at every leave)
  * Round 5: every DRM_IOCTL_RADEON_CS of a client is one session by itself
  * (the module's engine hook, nested in a session radeon2d may hold), and
  * each step that touches the engine (load, enter..leave, unload, the LOST
@@ -79,12 +83,40 @@ struct radeon_kms_owner_host {
     void (*leave)(void *ctx);
     /* Module parameters; NULL: radeon_kms_default_params. */
     const struct radeon_kms_params *params;
+    /* Round 7 (radeon_kms_platform io_map/io_unmap): the module's on-demand
+     * CPU mappings of the aperture when aperture_window is NULL. Optional. */
+    void *(*io_map)(void *ctx, unsigned int offset, unsigned int bytes, int caching);
+    void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
+    /* Round 7 (design 15.4; D19 replaced: CS submissions pipelined as Linux
+     * radeon runs them): the 3D claim is kept between requests while the CP
+     * runs the client's queued work, as the DRI1 owners keep theirs
+     * (mesa-drm-port.md L.8.1, radeon2d/mesa_platform.c section_leave/poll):
+     * park leaves the presenter with the claim kept
+     * (fbdev_render3d_park_screen(true) + fbdev_render3d_park: nothing a
+     * parked claim queued writes the scanout, see the module's scanout
+     * wait), resume takes a parked claim back (fbdev_render3d_resume: 0, or
+     * -errno when it is no longer parked: the owner enters afresh),
+     * change_pending is fbdev_change_pending (a mode change waits: release
+     * instead of parking), now_us the clock of the display worker's hold.
+     * Optional: without park/resume every request ends with the CP stopped
+     * (round 5's per-CS sessions). */
+    void (*park)(void *ctx);
+    int (*resume)(void *ctx);
+    int (*change_pending)(void *ctx);
+    unsigned long long (*now_us)(void *ctx);
+    /* Round 7 (radeon_kms_platform scanout_*, design 15.5): radeon2d's
+     * current scanout at VRAM offset 0; pitch 0: none. */
+    unsigned int scanout_width, scanout_height, scanout_pitch, scanout_cpp;
 };
+/* Round 7: a parked claim with no request for this long, or with a mode
+ * change waiting, is released by radeon_kms_owner_poll (radeon2d's
+ * RADEON_MESA_HOLD_US, Savage's SAVAGE3D_MESA_HOLD_US). */
+#define RADEON_KMS_HOLD_US 20000ull
 
 /* Identity of the frozen list, MC_FB_LOCATION starting at BAR0 (the upstream
  * r300_mc_program then rewrites the same start: no display relocation,
- * decision D8), a 3D heap inside VRAM (none: -19 "heap_absent", round 5),
- * radeon.agpmode -1 (else -22 "agpmode_refused", D15), and the family's CP microcode
+ * decision D8), a 3D heap inside VRAM (none: -19 "heap_absent", round 5)
+ * (round 7: every radeon.agpmode, as Linux), and the family's CP microcode
  * through services->firmware (radeon/R300_cp.bin or radeon/R420_cp.bin, a
  * non-zero multiple of 8 bytes, at most the 2 KiB of the ME RAM). -95 for
  * devices outside the list (R100/R200 stay with the DRI1 port), -19 for a
@@ -100,7 +132,20 @@ int radeon_kms_owner_enter(void);
 /* The last nesting level: ACTIVE -> LOADED: CP fences drained (bounded,
  * D7), the CP stopped, 2D context restored and re-proved idle. */
 int radeon_kms_owner_leave(void);
-/* LOADED -> PREPARED: -16 (EBUSY) while a client is open. */
+/* Round 7: the display worker's maintenance (the adapter's poll, under the
+ * render3d service reservation): a parked claim held past RADEON_KMS_HOLD_US
+ * without a request, or with a mode change waiting, is released (fences
+ * drained with the D7 policy, the CP stopped, radeon2d's 2D context back
+ * and proved idle, the presenter left). 0, or -5 on a loss; a refused
+ * section is retried at the next poll (0). */
+int radeon_kms_owner_poll(void);
+/* Round 7: release a retained CP now (the client's close). 0 or -5. */
+int radeon_kms_owner_release(void);
+/* Round 7: the CP runs with the claim retained (1), parked between
+ * requests (2 when also parked), or not (0). */
+int radeon_kms_owner_retained(void);
+/* LOADED -> PREPARED: -16 (EBUSY) while a client is open. A retained CP is
+ * released first (round 7). */
 int radeon_kms_owner_unload(void);
 /* radeon2d's runtime_stop: -16 (EBUSY) while ACTIVE or while a client is
  * open; unloads a loaded module; else forgets the lent mapping (IDLE).

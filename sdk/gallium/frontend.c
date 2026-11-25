@@ -166,13 +166,22 @@ static bool visual_of(const struct cm_display *d, struct pipe_screen *screen, st
 }
 
 /* A display a context may draw for: bounded size and, unless it is a
- * read-only capability display, a plane inside its memory. */
+ * read-only capability display, a plane inside its memory.
+ * fx-r300 round 7: a device display without process memory (the
+ * buffer-object families' layout from sdk/mesa/device.c bo_device_open:
+ * framebuffer NULL, front/color_pitch the family's own words) is valid as
+ * well: its family presents through the device (r300.c: a GPU blit into the
+ * owner's scanout object or CG_DRM_IOCTL_PRESENT; svga.c: its present with
+ * a CPU plane only when one is given, svga.c 225-226). Before this, every
+ * non-capability context of such a layout was refused here. */
 static bool display_valid(const struct cm_display *d) {
     if (!d->width || !d->height || d->width > CG_MAX_SIZE || d->height > CG_MAX_SIZE)
         return false;
     if (d->read_only)
         return true;
     unsigned bpp = d->color_bits / 8;
+    if (!d->framebuffer && d->ioctl && d->opaque)
+        return bpp == 2 || bpp == 4;
     if (!d->framebuffer || !bpp || d->color_pitch < (uint64_t)d->width * bpp || d->color_pitch % bpp)
         return false;
     return (uint64_t)d->front + (uint64_t)(d->height - 1) * d->color_pitch + (uint64_t)d->width * bpp <=
@@ -352,6 +361,31 @@ int cm_swap(struct cm_context *c) {
     u_box_2d(0, 0, (int)c->display.width, (int)c->display.height, &box);
     c->st->pipe->resource_copy_region(c->st->pipe, front, 0, 0, 0, 0, back, 0, &box);
     return c->cost.error;
+}
+
+/* WGL_EXT_swap_control's driver interval (fx-cxwglswap boundary,
+ * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). No
+ * Gallium family of this module waits for a vertical blank yet: the
+ * kernel's vblank service is doc 12.5, and a family's winsys reaches it
+ * when its lane wires DRM_IOCTL_WAIT_VBLANK. The module answers as the
+ * classic loader answers for a driver without swap_interval/wait_swap: no
+ * control, and the Linux numbers that loader returns (-22 for a negative
+ * interval, -95 EOPNOTSUPP otherwise; literal, because the PE profile's
+ * <errno.h> is msvcrt's). opengl32 then paces the swaps itself
+ * (sdk/win32/opengl32/swap_control.c). */
+int cm_swap_control(struct cm_context *c) {
+    (void)c;
+    return 0;
+}
+
+int cm_set_swap_interval(struct cm_context *c, int interval) {
+    (void)c;
+    return interval < 0 ? -22 : -95;
+}
+
+int cm_wait_swap(struct cm_context *c) {
+    (void)c;
+    return -95;
 }
 
 void *cm_get_proc(const char *name) {

@@ -46,6 +46,10 @@ int r128_mesa_owner_attach(struct render3d_service *,const struct render3d_host 
 int r128_mesa_owner_reserve(void *) __attribute__((weak));
 void r128_mesa_owner_unreserve(void *) __attribute__((weak));
 int r128_mesa_owner_stop(void) __attribute__((weak));
+/* fx-legacydrm round 3 (lead decision 6): suspend (false) / resume (true)
+ * with the DRM client kept open; 0 without a client. The display owner's
+ * power path calls it with the presenter held (mesa-drm-port.md L.7.3). */
+int r128_mesa_owner_power(bool) __attribute__((weak));
 void r128_mesa_owner_detach(struct render3d_service *,void *) __attribute__((weak));
 void r128_mesa_owner_lost(void *) __attribute__((weak));
 #endif

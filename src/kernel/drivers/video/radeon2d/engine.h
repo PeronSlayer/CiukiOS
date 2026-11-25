@@ -56,6 +56,12 @@ struct radeon_engine {
     /* Never set by normal 2D activation. Only a completed guarded 3D
      * qualification (radeon3d_owner.c) enables the shared-owner 3D path. */
     bool render3d_qualified;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): a Mesa
+     * client laid out for page flipping is open (mesa_platform.c): the DRI1
+     * module's ring programs CRTC_OFFSET and the flip latch of
+     * CRTC_OFFSET_CNTL, so the scanout proof before a draw leaves those two
+     * out (the client's close gives the console its scanout back first). */
+    bool scanout_lent;
     const char *reason;
     uint64_t commands, waits, timeouts;
     int (*pause)(void *);

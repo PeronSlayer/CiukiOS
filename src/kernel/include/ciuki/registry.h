@@ -50,6 +50,12 @@ unsigned registry_count(void);
 const struct resource *registry_get(unsigned i);
 unsigned pci_count(void);
 const struct pci_func *pci_get(unsigned i);
+/* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with
+ * f's bus/device/function (an entry of pci_get or a copy of it), measured
+ * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);
+ * 0 when the BAR is not implemented, could not be sized, lies above 4 GiB
+ * or is the upper half of a 64-bit BAR. */
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);
@@ -112,7 +118,11 @@ struct irq_chain_stats {
  * add/remove run in thread context; removal retains peers and invalidates
  * pending callbacks before returning. Removal during a callback returns
  * -EINVAL (including self-removal); retry after it finishes. Driver context
- * stays pinned until successful removal.
+ * stays pinned until successful removal. A handler/owner pair that is not a
+ * member returns -ENOENT (fx-legacydrm round 3): never added, already
+ * removed, or detached by the chain itself (quarantined line or claim, see
+ * below); its callback can no longer run, so a caller whose earlier removal
+ * was refused may treat -ENOENT as removed.
  *
  * trap.c retains spurious detection and exactly one EOI after this chain's
  * handler returns. A complete bounded pass leaves the PIC mask untouched.

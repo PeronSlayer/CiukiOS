@@ -24,9 +24,12 @@ from this import: the whole vmwgfx module except the units in "Not compiled"
 `_overlay`, `_gmrid_manager`, `_bo` (patched copy), `_context`, `_surface`,
 `_prime`, `_mob`, `_shader`, `_cmdbuf_res`, `_cotable`, `_so`, `_binding`,
 `_simple_resource`, `_va`, `_blit`, `_validation`, `_streamoutput`,
-`_system_manager`, `_gem`) and `drivers/gpu/drm/drm_gem_ttm_helper.c` (a DRM
-helper library the layer does not compile): 32 upstream units and 3 glue
-units (`glue.c`, `pending.c`, `device.c`). Everything this import shared
+`_system_manager`, `_gem`): 31 upstream units and 3 glue units (`glue.c`,
+`pending.c`, `device.c`). `drivers/gpu/drm/drm_gem_ttm_helper.c` (with
+`include/drm/drm_gem_ttm_helper.h`) was compiled here until fx-gpuplat
+round 5 moved it into the layer (compiled once for every TTM module,
+amendment 9 of `gpu-platform-complete.md`); both files are now shared
+units. Everything this import shared
 with the layer's `third_party/linux-drm-6.1.100` (byte-identical) is used
 from there and no longer held here: the eight units of round 3, and in round
 4 the TTM units, `ttm_module.h`, `drm_internal.h` and 58 `include/` headers
@@ -57,7 +60,7 @@ against the vendored tree, applied with `patch --fuzz=0`; `build.py`
 | --- | --- | --- | --- |
 | 1 | GNU C (`-std=gnu11`), `-D__KERNEL__`, `-fno-strict-aliasing`, `-fno-strict-overflow`, `-fno-delete-null-pointer-checks` (the layer's flags); for upstream units only, the warnings Linux does not enable without `W=1` are off, plus `-Wno-macro-redefined` (item 3); the layer's include path first, then this import's `drivers/gpu/drm/vmwgfx` and `include/` as `-isystem`; `-iquote` the layer tree's `include/uapi/drm` (`vmwgfx_drm.h` includes `"drm.h"` from its own directory, whose copy is the layer's) | `vmwgfx/build.py` | Linux 6.1 builds these files the same way (`Makefile`, `scripts/Makefile.extrawarn`); the glue keeps the kernel's `-Wall -Wextra -Werror` and the 4 KiB frame limit. `CIUKI_LDRM_UNIT=<unit>` names the unit's `module_init` entry (`ldrm_init_vmwgfx_drv`). |
 | 2 | Kernel configuration seen by the headers | the layer's `include/generated/autoconf.h` | The layer's (x86, no SMP, `CONFIG_DRM_TTM`, no debugfs). |
-| 3 | `include/ciuki_vmwgfx_overlay.h` is forced first (`-include`) on every unit of the module; it includes the layer's header and adds only what the layer lacks (items 4, 9, 17-24); `include/linux/{suspend,dmapool,sync_file,cc_platform,fb,hashtable,platform_device,rbtree_latch,time,version}.h` and `generated/utsrelease.h` (`UTS_RELEASE "6.1.100"`) are its only headers | `vmwgfx/include/` | A unit that `#define`s `pr_fmt` before its includes (`ttm_object.c:45`) now redefines the layer's default after it (warning silenced); its definition applies to its code, as upstream. |
+| 3 | `include/ciuki_vmwgfx_overlay.h` is forced first (`-include`) on every unit of the module; it includes the layer's header and adds only what the layer lacks (items 4, 9, 17-24); `include/linux/{suspend,cc_platform,hashtable,platform_device,rbtree_latch,time,version}.h` (`fb.h`, `sync_file.h` and `dmapool.h` are the layer's since fx-gpuplat rounds 4-5) and `generated/utsrelease.h` (`UTS_RELEASE "6.1.100"`) are its only headers | `vmwgfx/include/` | A unit that `#define`s `pr_fmt` before its includes (`ttm_object.c:45`) now redefines the layer's default after it (warning silenced); its definition applies to its code, as upstream. |
 | 4 | Module parameters: the overlay's `module_param_named` gives each parameter an accessor `ciuki_vmw_param_<name>()`; the probe glue sets `force_coherent=1` before `module_init` | overlay, `device.c` | Same effect as the command line `vmwgfx.force_coherent=1` (`vmwgfx_drv.c:277-278`, `vmw_dma_select_mode` `:654-677`): TTM pages come from the layer's coherent DMA service (`ttm_pool` `use_dma_alloc`); the module never builds a scatter-gather table (item 21). |
 | 5 | `__fls(0)` returns 0 | the layer (doc 12.3) | `ttm_pool_alloc`'s loop step (`ttm_pool.c:446-448`). |
 
@@ -90,7 +93,7 @@ refuses the duplicate name).
 
 | # | Service | Difference from Linux |
 | --- | --- | --- |
-| 17 | `dma_pool` (`mm/dmapool.c`) | Upstream's block layout over the layer's `dma_alloc_coherent`, including `pool_initialise_page`'s boundary test (`dmapool.c:203-217`); busy chunks at destroy stay allocated after the warning, as Linux leaks a busy page. To move into the layer (fx-gpuplat round 5). |
+| 17 | `dma_pool` (`mm/dmapool.c`) | Moved into the layer in fx-gpuplat round 5: the layer compiles the unchanged upstream `mm/dmapool.c` over its `dma_alloc_coherent` (`gpu-platform-complete.md` 14.3); the overlay's copy and `include/linux/dmapool.h` are gone. |
 | 18 | `inl`/`outl` | The owner's 16 SVGA ports only (`vmw_port_io`); the BUSY bound of item 9. |
 | 19 | PCI function | `pci_alloc_irq_vectors` grants one legacy INTx vector, `pci_irq_vector` the owner's line (0: the layer's polled mode N9, `request_irq` still succeeds); `pci_set_master` asks the owner (`vmw_port_io.bus_master`); regions and `pcim_enable_device` are the owner's; PCI power management refused (`-ENOSYS`), PM notifiers not registered (no suspend on CiukiOS yet). |
 | 20 | `linux/hashtable.h`, RCU variants | Upstream's macros; `hash_*_rcu` are the plain list operations: the layer runs one operation at a time and defers RCU callbacks to its grace points, so no reader runs concurrently with a writer. |
@@ -104,7 +107,7 @@ refuses the duplicate name).
 | # | Copy | Where |
 | --- | --- | --- |
 | 25 | `vmw_kms_cursor_snoop` (`vmwgfx_kms.c:270-357`), unchanged | `vmwgfx/pending.c` (the legacy cursor snooper; KMS unit not compiled) |
-| 26 | `dma_pool` block logic (`mm/dmapool.c`, item 17) | `vmwgfx/glue.c` |
+| 26 | (fx-gpuplat round 5: the `dma_pool` copy of item 17 is gone; the layer compiles `mm/dmapool.c`) | |
 
 The round 2-3 copies of the DRM event queue and `drm_ioctl.c` functions are gone with `drm_adapter.c`: the layer compiles those upstream units.
 

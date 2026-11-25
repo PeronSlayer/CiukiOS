@@ -10,7 +10,10 @@
  * vmw_port_present at the lease's origin; CLOSE unbinds and gives the FIFO
  * back; a refused create gives the device back and closes the admission; a
  * module lost at create, present or destroy keeps the device and
- * quarantines the 2D owner; the 2D owner's stop closes everything first. */
+ * quarantines the 2D owner; the 2D owner's stop closes everything first.
+ * fx-gpuplat round 5: the owner carries the kernel's client-mapping hooks
+ * (MAP/UNMAP of a TT object through the adapter) and the adapter refuses
+ * a PRESENT record of an impossible shape before the owner sees it. */
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -53,6 +56,65 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *d, uint32_t cmd, uint3
 { (void)d; (void)cmd; (void)bytes; return 0; }
 struct linuxdrm_device *linuxdrm_bound(void) { return (struct linuxdrm_device *)&layer_device; }
 int linuxdrm_poll(struct linuxdrm_device *d) { (void)d; return 0; }
+/* fx-gpuplat round 5: the layer's mapping seam (adapter.c's MAP/UNMAP) and
+ * the kernel's client-mapping hooks (kernel.c), faked: a two-page TT
+ * object at mmap offset 0x10000 of the client's file. */
+static struct { int dummy; } layer_mapping;
+static unsigned maps_live, map_clients, unmap_clients;
+static struct linuxdrm_ciuki_map *client_map;
+int linuxdrm_map(struct linuxdrm_file *f, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                 struct linuxdrm_mapping **out, const void **space)
+{
+    CHECK(f == (struct linuxdrm_file *)&layer_files[0] && writable);
+    if (offset != 0x10000u || bytes > 2 * 4096u) return -EINVAL;
+    maps_live++;
+    *out = (struct linuxdrm_mapping *)&layer_mapping;
+    *space = &layer_device;
+    return 0;
+}
+uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mapping); return 2; }
+int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t count, struct linuxdrm_map_page *pg)
+{
+    CHECK(m == (void *)&layer_mapping && first + count <= 2);
+    for (uint32_t i = 0; i < count; i++)
+        pg[i] = (struct linuxdrm_map_page){ .frame = 0x2000000u + (first + i) * 4096u, .caching = 1, .ram = 1 };
+    return 0;
+}
+int linuxdrm_unmap(struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mapping && maps_live); maps_live--; return 0; }
+int linuxdrm_bo_vmap(struct linuxdrm_file *f, uint32_t handle, struct linuxdrm_bo_view *v)
+{ (void)f; (void)handle; (void)v; CHECK(0); return -ENOENT; }
+void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); }
+static int map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages, uint32_t prot, uint32_t *address,
+                      void **cookie)
+{
+    (void)ctx;
+    CHECK(pages == 2 && prot == (PROT_READ | PROT_WRITE));
+    CHECK(linuxdrm_ciuki_map_frame(m, 1) == (0x2001000u | 1u | LINUXDRM_CIUKI_FRAME_VALID));
+    map_clients++;
+    client_map = m;
+    *address = 0x40000000u;
+    *cookie = &client_map;
+    return 0;
+}
+static void revoke_client(void *ctx, void *cookie, uint32_t first, uint32_t count)
+{ (void)ctx; CHECK(cookie == &client_map && first + count <= 2); }
+static int unmap_client(void *ctx, void *cookie)
+{
+    (void)ctx;
+    CHECK(cookie == &client_map);
+    unmap_clients++;
+    linuxdrm_ciuki_map_released(client_map);
+    client_map = NULL;
+    return 0;
+}
+static unsigned owner_hooks;
+void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o)
+{
+    owner_hooks++;
+    o->map_client = map_client;
+    o->revoke_client = revoke_client;
+    o->unmap_client = unmap_client;
+}
 
 /* ---- the vmwgfx seam, faked ---- */
 static struct { int dummy; } port_object;
@@ -166,6 +228,24 @@ static int present(struct render3d_service *s, const struct ciuki_drm_present *p
     CHECK(drm_control_out(s, CIUKI_DRM_IOCTL_PRESENT, k, sizeof(k)) == 0);
     return e;
 }
+/* The transport's CONTROL_REF of a private request with a record that is
+ * copied back (MAP is _IOWR). */
+static int private_request(struct render3d_service *s, uint32_t request, void *record, uint32_t bytes)
+{
+    static const struct drm_user_copy user = { NULL, u_read, u_write };
+    unsigned char k[64];
+    CHECK(bytes <= sizeof(k));
+    memcpy(k, record, bytes);
+    struct drm_control_ref r = { .user = &user, .record_bytes = sizeof(struct ciuki_drm_ioctl_ref), .argument = k,
+                                 .argument_bytes = bytes };
+    r.ioctl.argument_address = (uint32_t)(uintptr_t)record; r.ioctl.argument_bytes = bytes;
+    struct ciuki_w32_render3d_args a = args(CIUKI_DRM_CONTROL_REF, 0, 0);
+    a.resource = request; a.format = 0; a.bytes = sizeof(r.ioctl); a.context = s->next_handle;
+    int e = drm_dispatch(s, 10, &a, &r, sizeof(r.ioctl), &fb, true);
+    uint32_t out = drm_control_out(s, request, k, bytes);
+    if (out) memcpy(record, k, out);
+    return e;
+}
 static struct vmsvga_gallium_stats stats(void) { struct vmsvga_gallium_stats s; vmsvga_gallium_get_stats(&s); return s; }
 
 static void stock_qemu(void)
@@ -221,7 +301,22 @@ static void lifecycle(void)
     present_error = -EOPNOTSUPP;   /* no screen objects: the client keeps its CPU path */
     CHECK(present(s, &p) == -EOPNOTSUPP && !stats().lost);
     present_error = 0;
+    /* A record of an impossible shape never reaches the owner (adapter). */
+    p.cpp = 3;
+    CHECK(present(s, &p) == -EINVAL && presents == 2);
+    p.cpp = 4;
     CHECK(!ioctls);   /* PRESENT never reached drm_ioctl */
+    /* fx-gpuplat round 5: the owner record carries the kernel's client
+     * mapping hooks, so a client's MAP of a TT object reaches them through
+     * the adapter, and its UNMAP gives everything back. */
+    CHECK(owner_hooks == 1);
+    struct ciuki_drm_map mp = { .offset = 0x10000u, .bytes = 2 * 4096u, .prot = PROT_READ | PROT_WRITE };
+    CHECK(!private_request(s, CIUKI_DRM_IOCTL_MAP, &mp, sizeof(mp)) && mp.address == 0x40000000u);
+    CHECK(map_clients == 1 && maps_live == 1 && client_map && !ioctls);
+    struct ciuki_drm_unmap um = { .address = mp.address, .bytes = mp.bytes };
+    CHECK(!private_request(s, CIUKI_DRM_IOCTL_UNMAP, &um, sizeof(um)) && unmap_clients == 1 && !maps_live && !client_map);
+    mp.prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+    CHECK(private_request(s, CIUKI_DRM_IOCTL_MAP, &mp, sizeof(mp)) == -EACCES && map_clients == 1);
     /* A second OPEN while a client lives: drm.c's one client per service. */
     CHECK(open_client(s, 640, 480, &info) == -EBUSY && creates == 1);
     /* CLOSE: the client's file, then the module, then the FIFO back. */
@@ -318,7 +413,7 @@ int main(int argc, char **argv)
     refused_create();
     lost_module();
     printf("vmwgfx owner: stock-QEMU refusal, QUERY without bind, OPEN binds around the DDX lend, PRESENT at the "
-           "lease origin, CLOSE unbinds and reclaims, refused create gives the device back, lost module keeps it "
+           "lease origin, MAP/UNMAP through the kernel's client-mapping hooks, CLOSE unbinds and reclaims, refused create gives the device back, lost module keeps it "
            "and quarantines the 2D owner PASS\n");
     return 0;
 }

@@ -6,6 +6,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/display_driver.h>
 #include "savage3d.h"
+#include "savage_family.h"
 #include "mesa_drm.h"
 #include "../drm/drm.h"
 uint32_t savage3d_fixed_ieee(uint32_t value, unsigned fractional)
@@ -221,6 +222,37 @@ int savage3d_mode_heap(const struct savage2d *s, const struct fb_device *fb,
     return heap->bytes<*required ? -ENOMEM : 0;
 }
 
+/* fx-savagefam: X.Org SavageCheckAvailableRamFor3D (savage_driver.c
+ * 3122-3152) asks for the cursor, the COB and three tiled buffers of the
+ * screen; CiukiOS keeps its scanout and puts private front, back and depth
+ * planes (cpp = zpp, savage_dri.c 1102-1103), each page-rounded with a guard
+ * page on both sides (savage3d_owner.c mesa_open), and Mesa's minimum
+ * texture pool in the off-screen heap between the scanout rows and the
+ * cursor. The plane offsets must fit the register fields the chip has: the
+ * Savage3D series' tiled-surface offset is 24 bits (SAVAGEDRISetupTiledSurfaceRegs),
+ * DestCtrl/ZBufOffset carry 14 bits of 2 KiB (32 MiB). */
+int savage3d_family_heap(const struct savage2d *s, const struct fb_device *fb,
+                         uint32_t vram, struct render3d_extent *heap, uint32_t *required)
+{
+    if (!s || !fb || !heap || !required) return -EOPNOTSUPP;
+    uint32_t limit=savage_family_s3d(s->chip) ? 16u*1024*1024 : 32u*1024*1024;
+    if (!savage_family_dri(s->chip) || s->chip==SAVAGE_SUPER || !fb->width || !fb->height ||
+        fb->width>2048 || fb->height>2048 || (fb->bpp!=32 && fb->bpp!=16) || fb->pitch<fb->width*(fb->bpp/8) ||
+        s->rows<s->height || s->rows>2048 || vram<4096 || vram>limit ||
+        !s->cursor_offset || s->cursor_offset>vram-4096u)
+        return -EOPNOTSUPP;
+    uint64_t first=(uint64_t)s->rows*fb->pitch;
+    if (first<fb->size) first=fb->size;
+    first=(first+4095)&~4095ull;
+    uint32_t end=s->cursor_offset&~4095u;
+    if (first>=end) return -ENOMEM;
+    unsigned cpp=fb->bpp/8u;
+    uint32_t plane=((((fb->width*cpp+127u)&~127u)*((fb->height+15u)&~15u))+4095u)&~4095u;
+    *required=3u*(plane+8192u)+4096u+SAVAGE3D_TEXTURE_MIN+4096u;
+    *heap=(struct render3d_extent){(uint32_t)first,end-(uint32_t)first};
+    return heap->bytes<*required ? -ENOMEM : 0;
+}
+
 /* BCI selectors and MMIO addresses: Mesa 7.7 savage_3d_reg.h, RE046-B §10.
  * The latter starts local control at MM48584; selectors are NOT MMIO/4.
  * No palette/fog-table, stream, PLL, GBD, DMA or COB programming.
@@ -330,8 +362,13 @@ static int save_state(struct savage3d_device *d,struct savage3d_saved_state *sav
      * MM48C24 shares the readable MM48Cxx bank. */
     saved->tile=mmio_read(d,0x48c40);
     if (saved->tile==UINT32_MAX) return unreadable(d,0x48c40,saved->tile);
-    saved->power=mmio_read(d,SAVAGE3D_BCI_POWER);
-    if (saved->power==UINT32_MAX) return unreadable(d,SAVAGE3D_BCI_POWER,saved->power);
+    /* fx-savagefam: no upstream driver reads or writes MM48C24; only the
+     * SuperSavage job borrows it (S3's value, power_on). */
+    saved->power=0;
+    if (savage_family_power_write(d->engine->chip)) {
+        saved->power=mmio_read(d,SAVAGE3D_BCI_POWER);
+        if (saved->power==UINT32_MAX) return unreadable(d,SAVAGE3D_BCI_POWER,saved->power);
+    }
     /* PBD/SBD are the only 2D descriptors this path modifies. Halfword
      * readback is mandatory for this bank (existing owner rule). */
     for (unsigned i=0;i<4;i++) saved->bitmap[i]=bitmap_read(d,0x8170+i*4);
@@ -367,6 +404,7 @@ static int power_write(struct savage3d_device *d,uint32_t value)
 }
 static int power_on(struct savage3d_device *d,const struct savage3d_saved_state *saved)
 {
+    if (!savage_family_power_write(d->engine->chip)) return 0;   /* fx-savagefam: upstream leaves it */
     if (power_matches(saved->power,SAVAGE3D_VENDOR_POWER)) return 0;
     if (power_write(d,SAVAGE3D_VENDOR_POWER)) return -ENXIO; /* a clean refusal: nothing written */
     d->dirty|=SAVAGE3D_DIRTY_POWER;
@@ -1597,6 +1635,25 @@ static bool qualified(void *device,uint32_t generation)
     return d && d->qualified && !d->lost && d->generation==generation && d->engine && d->engine->chip==SAVAGE_SUPER &&
         d->engine->active && !d->engine->quarantined && d->engine->render3d_qualified;
 }
+/* fx-savagefam: the Mesa/DRM helpers below serve every chip the X.Org DDX
+ * runs DRI on (docs/design/savage-family-3d.md section 3); the native
+ * encoder and probe (qualified above) stay the SuperSavage's. */
+static bool mesa_qualified(const struct savage3d_device *d,uint32_t generation)
+{
+    return d && d->qualified && !d->lost && d->generation==generation && d->engine &&
+        savage_family_dri(d->engine->chip) && d->engine->active && !d->engine->quarantined &&
+        d->engine->render3d_qualified;
+}
+/* The source descriptor of a private tiled colour plane: the tile format
+ * Linux savage_do_init_bci gives the 3D buffers on this chip (TILE_DEST on
+ * the SuperSavage, the value used before; TILE_16BPP/32BPP through the
+ * Savage4). */
+static uint32_t mesa_descriptor(const struct savage3d_device *d,const struct render3d_resource *r)
+{
+    unsigned bytes=pixel_bytes(r);
+    uint32_t stride=((r->width*bytes+127)&~127u)/bytes;
+    return 0x10000000u|(savage_family_bd_tile(d->engine->chip,bytes*8u)<<24)|(bytes*8u<<16)|stride;
+}
 static int enter(void *device)
 {
     struct savage3d_device *d=device;
@@ -1906,6 +1963,10 @@ static int present_copy(void *,const struct render3d_resource *,struct render3d_
 static int capture(void *,struct render3d_resource *);
 static int maintain(void *);
 extern const struct drm_driver savage_mesa_drm_driver __attribute__((weak));
+/* fx-savagefam: the DRM client path admits every DRI chip (mesa_qualified);
+ * native contexts keep qualified (the SuperSavage's encoder). */
+static bool drm_qualified(void *device,uint32_t generation)
+{ return mesa_qualified(device,generation); }
 const struct render3d_backend *savage3d_backend(void)
 {
     static const struct ciuki_r3d_caps capabilities={
@@ -1915,6 +1976,7 @@ const struct render3d_backend *savage3d_backend(void)
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
     static const struct render3d_backend backend={.drm=&savage_mesa_drm_driver,.features=R3D_WIRE_FEATURES,.qualified=qualified,
+        .drm_qualified=drm_qualified,
         .layout=layout,.validate=validate,.enter=backend_enter,.leave=backend_leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
@@ -2949,11 +3011,15 @@ int savage3d_mesa_poll(struct savage3d_device *d)
 }
 /* fx-q3cpu round 4: fence=false continues the control's stream without a
  * fence (savage2d_drm_queue_more); the control's last flush is fenced. */
+extern int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned) __attribute__((weak));
 static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
 {
-    if (!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
     if (!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
-    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    /* fx-savagefam: the owner's register-set framing (weak, as the other
+     * owner hooks: backend fixtures without owner.c frame as the Savage4 set). */
+    int valid=savage2d_drm_validate_chip ? savage2d_drm_validate_chip(d->engine,p,n) : savage2d_drm_validate(p,n);
+    if (valid) return valid;
     bool setup=!d->mesa_active;
     int e=setup ? enter(d) : mesa_resume(d); if (e) return e;
     if (setup) {
@@ -2990,7 +3056,7 @@ int savage3d_mesa_queue_more(struct savage3d_device *d,const struct mesa_drm_con
 { return mesa_queue(d,c,p,n,false); }
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
 {
-    if(!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    if(!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
     int e=enter(d); if(e) return e;
     struct savage3d_saved_state saved;
     d->slice_started=now_us(d);
@@ -3024,7 +3090,7 @@ int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config 
 int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,
     uint32_t first,void *data,uint32_t bytes,bool write)
 {
-    if(!d || !qualified(d,d->generation) || !data || !bytes || bytes>262144u) return -EINVAL;
+    if(!d || !mesa_qualified(d,d->generation) || !data || !bytes || bytes>262144u) return -EINVAL;
     bool texture=region==CIUKI_DRM_TEXTURE;
     unsigned bpp=region==CIUKI_DRM_DEPTH ? (c->depth_bits==16?2:4) : c->color_bits/8;
     unsigned step=texture?4:bpp;
@@ -3036,10 +3102,15 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     int e=enter(d); if(e) return e;
     uint32_t saved=mmio_read(d,0x48c40);
     if(saved==UINT32_MAX) { leave(d); return -EIO; }
+    /* fx-savagefam: the tiled surface register and aperture pitch the X.Org
+     * DDX programs on this chip (savage_family.h: SAVAGEDRISetupTiledSurfaceRegs,
+     * GetTileAperturePitch); the SuperSavage value is the one used before. */
+    enum savage_chip chip=d->engine->chip;
+    uint32_t aperture_pitch=savage_family_aperture_pitch(chip,bpp);
     if(!texture) {
-        unsigned tiles=(c->width+(bpp==2?63:31))/(bpp==2?64:32);
+        unsigned pitch=region==CIUKI_DRM_DEPTH ? c->depth_pitch : c->color_pitch;
         d->dirty|=SAVAGE3D_DIRTY_TILE;
-        e=checked_mmio(d,0x48c40,(bpp==2?0x80000000u:0xc0000000u)|(tiles<<20)|(offset>>6));
+        e=checked_mmio(d,0x48c40,savage_family_tiled_surface(chip,bpp,c->width,pitch,offset));
     }
     unsigned char *ram=data;
     /* fx-anim3d round 2 (lead decision 2026-11-22 item 1): a texture upload
@@ -3068,7 +3139,7 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     if(texture && write) d->texture_uc_bytes+=bytes;
     for(unsigned i=0;!e && i<bytes;i+=step) {
         uint32_t pos=first+i;
-        uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*(bpp==2?4096u:8192u)+pos%(c->width*bpp);
+        uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*aperture_pitch+pos%(c->width*bpp);
         uint32_t value=0;
         if(write) { memcpy(&value,ram+i,step); memory_write(d,!texture,address,value,step); }
         else { value=memory_read(d,!texture,address,step); memcpy(ram+i,&value,step); }
@@ -3146,7 +3217,7 @@ static int present_guards(struct savage3d_device *d,const struct mesa_drm_config
 static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
                              uint32_t source,const struct render3d_window *w)
 {
-    if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    if(!d || !mesa_qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
     if(w && (w->count>R3D_WINDOW_BOXES)) return -EINVAL;
     /* fx-anim3d round 3: the desktop's finish (render3d.h R3D_WINDOW_FINISH). */
     if(w && !w->count) return (w->flags&R3D_WINDOW_FINISH) ? savage3d_mesa_sync(d) : 0;
@@ -3155,7 +3226,11 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
         .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
     struct savage2d *s=d->engine;
-    if(!d->present_overlap || !d->mesa_park || !d->mesa_resume) {
+    /* fx-savagefam: the synchronous sequence uses the SuperSavage's native
+     * packet path (scanout_checked); every other chip presents through the
+     * Mesa ring, as upstream's swap does (one frame in flight). */
+    if((!d->present_overlap && s->chip==SAVAGE_SUPER) || !d->mesa_park || !d->mesa_resume) {
+        if(s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
         /* fx-q3mesa3 synchronous sequence: one barrier and one claim per
          * frame, the plane guards sampled before the copy and the front
          * buffer's own pages after it. */
@@ -3208,7 +3283,7 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
             sxy=((y-(uint32_t)w->y)<<16)|(x-(uint32_t)w->x); dxy=(y<<16)|x;
             wh=((uint32_t)(w->box[i].y2-w->box[i].y1)<<16)|(uint32_t)(w->box[i].x2-w->box[i].x1);
         }
-        const uint32_t copy[]={0x960400e2u,0,bd,base(&r),descriptor(&r,true),0x4bcc0900u,sxy,dxy,wh};
+        const uint32_t copy[]={0x960400e2u,0,bd,base(&r),mesa_descriptor(d,&r),0x4bcc0900u,sxy,dxy,wh};
         memcpy(words+n,copy,sizeof(copy)); n+=9;
     }
     /* The batch about to be written targets the scanout (savage2d.h). */
@@ -3300,7 +3375,7 @@ static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c
 }
 int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize)
 {
-    if(!d || !qualified(d,d->generation)) return -ENODEV;
+    if(!d || !mesa_qualified(d,d->generation)) return -ENODEV;
     int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     int e=enter(d); if(e) return e;
     e=mesa_guards(d,c,initialize,true,4);
@@ -3308,7 +3383,7 @@ int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config 
 }
 int savage3d_mesa_guards_sample(struct savage3d_device *d,const struct mesa_drm_config *c)
 {
-    if(!d || !qualified(d,d->generation)) return -ENODEV;
+    if(!d || !mesa_qualified(d,d->generation)) return -ENODEV;
     int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     int e=enter(d); if(e) return e;
     e=mesa_guards(d,c,false,false,256);

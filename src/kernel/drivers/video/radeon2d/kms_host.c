@@ -4,8 +4,9 @@
  * It hands the backend (kms_owner.c) what radeon2d owns: the PCI function,
  * its register window (the whole 64 KiB BAR2, engine.h radeon_register_bytes),
  * the video BIOS shadow, the bus-master bit of its PCI_COMMAND word, and - for
- * each module lifetime - the 3D heap and the aperture window (kms_vram.c)
- * over the kernel's resource registry, virtual windows and MTRR. No
+ * each module lifetime - the 3D heap (kms_vram.c) over the kernel's
+ * resource registry; round 7: the module's on-demand aperture mappings in
+ * one boot-long io window (virtual windows and MTRR). No
  * register is programmed here. The backend lives in the staged
  * radeon_kms_staged.o (scripts/build_kernel.py stage_radeon_kms): until it
  * is linked every reference below is a weak NULL and start does nothing. */
@@ -14,6 +15,9 @@
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/task.h>
+#include "../../../fs/fs_port.h"
+#include "../attempt_session.h"
 #include "../render3d.h"
 #include "../render3d_scanout.h"
 #include "../linuxdrm/kernel.h"
@@ -27,6 +31,7 @@ extern bool radeon_kms_backend_selected(void) __attribute__((weak));
 extern const struct render3d_backend *radeon_kms_backend(void) __attribute__((weak));
 extern int radeon_kms_backend_stop(void) __attribute__((weak));
 extern void radeon_kms_backend_forget(void) __attribute__((weak));
+extern bool radeon_kms_backend_attempt_retained(void) __attribute__((weak));
 extern int radeon_kms_owner_stop(void) __attribute__((weak));
 /* fx-animfluid round 4 (savage3d_owner.c, vmwaresvga/driver.c use them so). */
 extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
@@ -141,10 +146,11 @@ static int claim(void *ctx, uint32_t start, uint32_t end, int *handle, uint32_t 
     return 0;
 }
 
-/* The release proof: the heap is no longer mapped by this owner. */
+/* The release proof: nothing of this owner maps VRAM any more (round 7:
+ * no live io mapping of the module's). */
 static bool unmapped(int handle, gen_t generation)
 {
-    return handle == k.hold.handle && generation == k.hold.generation && !k.hold.held;
+    return handle == k.hold.handle && generation == k.hold.generation && !k.hold.held && !k.hold.io.live;
 }
 
 static int release(void *ctx, int handle, uint32_t generation)
@@ -165,17 +171,19 @@ static int release(void *ctx, int handle, uint32_t generation)
 
 static void *reserve(void *ctx, uint32_t bytes) { (void)ctx; return vmm_reserve_mmio(bytes); }
 
-/* Write-combined as Linux maps the aperture (radeon_bo_init:
- * arch_io_reserve_memtype_wc + arch_phys_wc_add, radeon_object.c 390-400)
- * when the framebuffer MTRR can cover the heap (it grows from the scanout's
- * base: mtrr_framebuffer_extend), else uncached; in both cases only when no
- * kernel alias of those frames has another memory type. */
-static void *map(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool *wc)
+/* One on-demand mapping of the module's (round 7; kms_vram.c io window):
+ * write-combined as Linux maps the aperture (radeon_bo_init:
+ * arch_io_reserve_memtype_wc + arch_phys_wc_add over the whole aperture,
+ * radeon_object.c 390-400) when the framebuffer MTRR covers the range (it
+ * grows from the scanout's base: mtrr_framebuffer_extend) and the caller did
+ * not ask for uncached, else uncached; in both cases only when no kernel
+ * alias of those frames has another memory type. */
+static void *map(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool uncached, bool *wc)
 {
     (void)ctx;
     *wc = false;
-    if (mtrr_framebuffer_extend && vmm_alias_write_combined && mtrr_framebuffer_extend(k.fb_phys, phys + bytes - k.fb_phys) &&
-        vmm_cache_alias_ok(phys, bytes, 0)) {
+    if (!uncached && mtrr_framebuffer_extend && vmm_alias_write_combined &&
+        mtrr_framebuffer_extend(k.fb_phys, phys + bytes - k.fb_phys) && vmm_cache_alias_ok(phys, bytes, 0)) {
         void *v = vmm_alias_write_combined(window, capacity, phys, bytes);
         if (v) { *wc = true; return v; }
     }
@@ -190,6 +198,21 @@ static const struct radeon_kms_vram_ops vram_ops = {
 };
 
 /* ---- the backend's VRAM hooks (kms_owner.h vram_hold/vram_release) ---------- */
+/* Round 7: the module's ioremap of its aperture (linuxdrm.h io_map through
+ * the radeon platform), inside a layer operation. */
+static void *io_map(void *ctx, unsigned int offset, unsigned int bytes, int caching)
+{
+    (void)ctx;
+    bool wc = false;
+    return radeon_kms_io_map(&k.hold, &vram_ops, offset, bytes, caching, &wc);
+}
+
+static void io_unmap(void *ctx, void *address, unsigned int bytes)
+{
+    (void)ctx;
+    radeon_kms_io_unmap(&k.hold, &vram_ops, address, bytes);
+}
+
 static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
 {
     (void)ctx;
@@ -198,14 +221,17 @@ static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
         .pitch = k.pitch, .cpp = k.cpp, .gart_mib = RADEON_KMS_VRAM_GART_MIB};
     int e = radeon_kms_vram_take(&k.hold, &vram_ops, &in, k.fb_phys);
     const struct radeon_kms_vram_plan *p = &k.hold.plan;
-    klog("[3d] radeon-kms vram result=%d reason=%s vram=%u reserved=%u heap=%u-%u back=%u depth=%u textures=%u "
-         "statics=%u window=%u wc=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end, p->back,
-         p->depth, p->textures, p->statics, k.hold.capacity, (unsigned)k.hold.wc);
+    klog("[3d] radeon-kms vram result=%d reason=%s vram=%u reserved=%u heap=%u-%u back=%u depth=%u rest=%u "
+         "statics=%u io_window=%u", e, e ? k.hold.reason : "held", k.vram, p->reserved, p->first, p->end, p->back,
+         p->depth, p->rest, p->statics, k.hold.io.capacity);
     if (e) { k.refusals++; k.reason = k.hold.reason; return e; }
     k.holds++;
     k.reason = "held";
-    *out = (struct radeon_kms_vram_grant){.aperture_window = k.hold.window, .aperture_bytes = p->end,
-                                          .heap_first = p->first, .heap_end = p->end};
+    /* Round 7 (D21/D22 replaced): the module's aperture is the whole VRAM
+     * (the DDX's FbMapSize), mapped on demand. */
+    *out = (struct radeon_kms_vram_grant){.aperture_window = NULL, .aperture_bytes = k.hold.vram,
+                                          .heap_first = p->first, .heap_end = p->end, .io_ctx = NULL,
+                                          .io_map = io_map, .io_unmap = io_unmap};
     return 0;
 }
 
@@ -213,8 +239,39 @@ static void vram_release(void *ctx)
 {
     (void)ctx;
     int e = radeon_kms_vram_give(&k.hold, &vram_ops);
-    if (e) klog("[3d] radeon-kms vram release error=%d (claim quarantined)", e);
+    if (e) klog("[3d] radeon-kms vram release error=%d io_live=%u (claim %s)", e, k.hold.io.live,
+                e == -EBUSY ? "kept" : "quarantined");
     k.reason = e ? "release_failed" : "released";
+}
+
+/* ---- D23: the attempt marker of the module's first lifetime per boot -------------
+ * display_attempt_session (attempt.c: fx-glacc's ASD record and two-failure
+ * rule, fx-savagefam's 3D session) under a bounded background VFS request,
+ * on the store radeon2d's attempt_begin bound (driver.c), as
+ * s3savage/savage3d_owner.c savage_family_marker does. */
+#define RADEON_KMS_MARKER_US 2000000u
+static struct vfs *marker_vfs;
+void radeon_kms_host_bind_vfs(struct vfs *vfs) { marker_vfs = vfs; }
+static uint64_t marker_now(void *ctx)
+{
+    struct radeon_engine *e = ctx;
+    return e && e->io.now ? e->io.now(e->io.ctx) : 0;
+}
+static void marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static int marker(void *ctx, bool clear, bool *previous)
+{
+    (void)ctx;
+    if (!k.started || !marker_vfs || !k.engine || !k.engine->io.now) return -ENODEV;
+    struct vfs_request request = {.arg = k.engine, .deadline = marker_now(k.engine) + RADEON_KMS_MARKER_US,
+                                  .now = marker_now, .pause = marker_pause, .operation = "3d-r300kms-marker",
+                                  .site = "native", .background = true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope, &request);
+    int e = display_attempt_session(marker_vfs, "3d-r300kms", &k.pci, clear, previous);
+    fs_request_leave(&scope);
+    klog("[3d] radeon-kms attempt %s pci=%04x:%04x previous=%u error=%d", clear ? "end" : "begin", k.pci.vendor,
+         k.pci.device, previous && *previous ? 1u : 0u, e);
+    return e;
 }
 
 /* ---- radeon2d's side ------------------------------------------------------------ */
@@ -249,8 +306,13 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
         .irq = pci->irq_line, .aperture_base = bar0, .register_base = pci->bar[2] & ~15u,
         .register_window = registers, .register_bytes = register_bytes, .config = config, .rom = rom,
         .rom_release = rom_release, .write8 = write8, .services = linuxdrm_kernel_platform(),
-        .vram_hold = vram_hold, .vram_release = vram_release};
+        .vram_hold = vram_hold, .vram_release = vram_release, .marker = marker};
     radeon_kms_backend_configure(&host);
+}
+
+bool radeon_kms_host_attempt_retained(void)
+{
+    return k.started && radeon_kms_backend_attempt_retained && radeon_kms_backend_attempt_retained();
 }
 
 const struct render3d_backend *radeon_kms_host_backend(void)
@@ -282,7 +344,8 @@ void radeon_kms_host_forget(void)
 
 void radeon_kms_host_get_stats(struct radeon_kms_host_stats *out)
 {
-    *out = (struct radeon_kms_host_stats){.started = k.started, .held = k.hold.held, .wc = k.hold.wc,
-        .reason = k.reason, .heap_first = k.hold.plan.first, .heap_end = k.hold.plan.end,
-        .window = k.hold.capacity, .holds = k.holds, .refusals = k.refusals};
+    *out = (struct radeon_kms_host_stats){.started = k.started, .held = k.hold.held, .reason = k.reason,
+        .heap_first = k.hold.plan.first, .heap_end = k.hold.plan.end, .io_window = k.hold.io.capacity,
+        .io_live = k.hold.io.live, .io_total = k.hold.io.total, .io_wc = k.hold.io.wc, .io_refusals = k.hold.io.refusals,
+        .io_peak_pages = k.hold.io.peak_pages, .holds = k.holds, .refusals = k.refusals};
 }

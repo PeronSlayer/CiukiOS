@@ -1,0 +1,512 @@
+--- upstream/drivers/pnp/isapnp/core.c
++++ ciuki/drivers/pnp/isapnp/core.c
+@@ -29,7 +29,7 @@
+ #include <linux/mutex.h>
+ #include <asm/io.h>
+ 
+-#include "../base.h"
++#include <ciuki-pnp.h>
+ 
+ #if 0
+ #define ISAPNP_REGION_OK
+@@ -37,7 +37,7 @@
+ 
+ int isapnp_disable;		/* Disable ISA PnP */
+ static int isapnp_rdp;		/* Read Data Port */
+-static int isapnp_reset = 1;	/* reset all PnP cards (deactivate) */
++static int isapnp_reset = 0;	/* reset all PnP cards (deactivate) */
+ static int isapnp_verbose = 1;	/* verbose mode */
+ 
+ module_param(isapnp_disable, int, 0);
+@@ -189,6 +189,7 @@
+ 
+ static void __init isapnp_peek(unsigned char *data, int bytes)
+ {
++	if (!audiomore_pnp_bytes(bytes)) { if (data && bytes > 0) memset(data, 0xff, bytes); return; }
+ 	int i, j;
+ 	unsigned char d = 0;
+ 
+@@ -333,7 +334,7 @@
+ 			break;
+ 		}
+ __next:
+-		if (csn == 255)
++		if (csn == 16)
+ 			break;
+ 		checksum = 0x6a;
+ 		chksum = 0x00;
+@@ -350,10 +351,10 @@
+ static int __init isapnp_read_tag(unsigned char *type, unsigned short *size)
+ {
+ 	unsigned char tag, tmp[2];
++	if (audiomore_pnp_failed()) return -1;
+ 
+ 	isapnp_peek(&tag, 1);
+-	if (tag == 0)		/* invalid tag */
+-		return -1;
++	if (tag == 0 || tag == 0xff) { audiomore_pnp_malformed(); return -1; }
+ 	if (tag & 0x80) {	/* large item */
+ 		*type = tag;
+ 		isapnp_peek(tmp, 2);
+@@ -387,7 +388,7 @@
+ 	char id[8];
+ 
+ 	isapnp_peek(tmp, size);
+-	eisa_id = tmp[0] | tmp[1] << 8 | tmp[2] << 16 | tmp[3] << 24;
++	eisa_id = tmp[0] | tmp[1] << 8 | (u32)tmp[2] << 16 | (u32)tmp[3] << 24;
+ 	pnp_eisa_id_to_string(eisa_id, id);
+ 
+ 	dev = pnp_alloc_dev(&isapnp_protocol, number, id);
+@@ -511,10 +512,10 @@
+ 	unsigned char flags;
+ 
+ 	isapnp_peek(tmp, size);
+-	min = (tmp[4] << 24) | (tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
+-	max = (tmp[8] << 24) | (tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
+-	align = (tmp[12] << 24) | (tmp[11] << 16) | (tmp[10] << 8) | tmp[9];
+-	len = (tmp[16] << 24) | (tmp[15] << 16) | (tmp[14] << 8) | tmp[13];
++	min = ((u32)tmp[4] << 24) | ((u32)tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
++	max = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
++	align = ((u32)tmp[12] << 24) | ((u32)tmp[11] << 16) | (tmp[10] << 8) | tmp[9];
++	len = ((u32)tmp[16] << 24) | ((u32)tmp[15] << 16) | (tmp[14] << 8) | tmp[13];
+ 	flags = tmp[0];
+ 	pnp_register_mem_resource(dev, option_flags,
+ 				  min, max, align, len, flags);
+@@ -532,8 +533,8 @@
+ 	unsigned char flags;
+ 
+ 	isapnp_peek(tmp, size);
+-	base = (tmp[4] << 24) | (tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
+-	len = (tmp[8] << 24) | (tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
++	base = ((u32)tmp[4] << 24) | ((u32)tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
++	len = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
+ 	flags = tmp[0];
+ 	pnp_register_mem_resource(dev, option_flags, base, base, 0, len, flags);
+ }
+@@ -600,7 +601,7 @@
+ 			if (size == 4 && compat < DEVICE_COUNT_COMPATIBLE) {
+ 				isapnp_peek(tmp, 4);
+ 				eisa_id = tmp[0] | tmp[1] << 8 |
+-					  tmp[2] << 16 | tmp[3] << 24;
++					  (u32)tmp[2] << 16 | (u32)tmp[3] << 24;
+ 				pnp_eisa_id_to_string(eisa_id, id);
+ 				pnp_add_id(dev, id);
+ 				compat++;
+@@ -679,8 +680,10 @@
+ 			size = 0;
+ 			break;
+ 		case _STAG_END:
+-			if (size > 0)
+-				isapnp_skip_bytes(size);
++			if (size != 1) { audiomore_pnp_malformed(); return 1; }
++			isapnp_peek(tmp, 1);
++			/* ISA PnP 1.0a 6.2.2.11: zero means checksum omitted. */
++			if (!tmp[0]) isapnp_checksum_value = 0;
+ 			return 1;
+ 		default:
+ 			dev_err(&dev->dev, "unknown tag %#x (card %i), "
+@@ -733,8 +736,9 @@
+ 		case _LTAG_VENDOR:
+ 			break;
+ 		case _STAG_END:
+-			if (size > 0)
+-				isapnp_skip_bytes(size);
++			if (size != 1) { audiomore_pnp_malformed(); return; }
++			isapnp_peek(tmp, 1);
++			if (!tmp[0]) isapnp_checksum_value = 0;
+ 			return;
+ 		default:
+ 			dev_err(&card->dev, "unknown tag %#x, ignored\n",
+@@ -763,7 +767,7 @@
+ 		isapnp_wake(csn);
+ 		isapnp_peek(header, 9);
+ 		eisa_id = header[0] | header[1] << 8 |
+-			  header[2] << 16 | header[3] << 24;
++			  (u32)header[2] << 16 | (u32)header[3] << 24;
+ 		pnp_eisa_id_to_string(eisa_id, id);
+ 		card = pnp_alloc_card(&isapnp_protocol, csn, id);
+ 		if (!card)
+@@ -771,7 +775,7 @@
+ 
+ 		INIT_LIST_HEAD(&card->devices);
+ 		card->serial =
+-		    (header[7] << 24) | (header[6] << 16) | (header[5] << 8) |
++		    ((u32)header[7] << 24) | ((u32)header[6] << 16) | (header[5] << 8) |
+ 		    header[4];
+ 		isapnp_checksum_value = 0x00;
+ 		isapnp_parse_resource_map(card);
+@@ -851,7 +855,8 @@
+ 
+ 	pnp_dbg(&dev->dev, "get resources\n");
+ 	pnp_init_resources(dev);
+-	isapnp_cfg_begin(dev->card->number, dev->number);
++	ret = isapnp_cfg_begin(dev->card->number, dev->number);
++	if (ret) return ret;
+ 	dev->active = isapnp_read_byte(ISAPNP_CFG_ACTIVATE);
+ 	if (!dev->active)
+ 		goto __end;
+@@ -885,10 +890,11 @@
+ static int isapnp_set_resources(struct pnp_dev *dev)
+ {
+ 	struct resource *res;
+-	int tmp;
++	int tmp, ret;
+ 
+ 	pnp_dbg(&dev->dev, "set resources\n");
+-	isapnp_cfg_begin(dev->card->number, dev->number);
++	ret = isapnp_cfg_begin(dev->card->number, dev->number);
++	if (ret) return ret;
+ 	dev->active = 1;
+ 	for (tmp = 0; tmp < ISAPNP_MAX_PORT; tmp++) {
+ 		res = pnp_get_resource(dev, IORESOURCE_IO, tmp);
+@@ -934,9 +940,11 @@
+ 
+ static int isapnp_disable_resources(struct pnp_dev *dev)
+ {
++	int ret;
+ 	if (!dev->active)
+ 		return -EINVAL;
+-	isapnp_cfg_begin(dev->card->number, dev->number);
++	ret = isapnp_cfg_begin(dev->card->number, dev->number);
++	if (ret) return ret;
+ 	isapnp_deactivate(dev->number);
+ 	dev->active = 0;
+ 	isapnp_cfg_end();
+--- upstream/sound/isa/sb/emu8000.c
++++ ciuki/sound/isa/sb/emu8000.c
+@@ -85,7 +85,7 @@
+ 		emu->last_reg = reg;
+ 	}
+ 	low = inw(port);	/* Read low word of data */
+-	res = low + (inw(port+2) << 16);
++	res = low + ((unsigned int)inw(port+2) << 16);
+ 	spin_unlock_irqrestore(&emu->reg_lock, flags);
+ 	return res;
+ }
+@@ -121,7 +121,7 @@
+ static void
+ snd_emu8000_read_wait(struct snd_emu8000 *emu)
+ {
+-	while ((EMU8000_SMALR_READ(emu) & 0x80000000) != 0) {
++	while (audiomore_poll() && ((EMU8000_SMALR_READ(emu) & 0x80000000) != 0)) {
+ 		schedule_timeout_interruptible(1);
+ 		if (signal_pending(current))
+ 			break;
+@@ -133,7 +133,7 @@
+ static void
+ snd_emu8000_write_wait(struct snd_emu8000 *emu)
+ {
+-	while ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0) {
++	while (audiomore_poll() && ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0)) {
+ 		schedule_timeout_interruptible(1);
+ 		if (signal_pending(current))
+ 			break;
+@@ -479,9 +479,9 @@
+ 	snd_emu8000_poke((emu), EMU8000_DATA0(emu), EMU8000_CMD(1, (30)), 0);
+ 
+ 	spin_lock_irqsave(&emu->reg_lock, flags);
+-	while (!(inw(EMU8000_PTR(emu)) & 0x1000))
++	while (audiomore_poll() && (!(inw(EMU8000_PTR(emu)) & 0x1000)))
+ 		;
+-	while ((inw(EMU8000_PTR(emu)) & 0x1000))
++	while (audiomore_poll() && ((inw(EMU8000_PTR(emu)) & 0x1000)))
+ 		;
+ 	spin_unlock_irqrestore(&emu->reg_lock, flags);
+ 	snd_emu8000_poke((emu), EMU8000_DATA0(emu), EMU8000_CMD(1, (30)), 0x4828);
+--- upstream/sound/isa/sb/emu8000_patch.c
++++ ciuki/sound/isa/sb/emu8000_patch.c
+@@ -97,7 +97,7 @@
+ static void
+ snd_emu8000_write_wait(struct snd_emu8000 *emu)
+ {
+-	while ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0) {
++	while (audiomore_poll() && ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0)) {
+ 		schedule_timeout_interruptible(1);
+ 		if (signal_pending(current))
+ 			break;
+--- upstream/sound/isa/sb/emu8000_pcm.c
++++ ciuki/sound/isa/sb/emu8000_pcm.c
+@@ -103,7 +103,7 @@
+ static void
+ snd_emu8000_write_wait(struct snd_emu8000 *emu, int can_schedule)
+ {
+-	while ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0) {
++	while (audiomore_poll() && ((EMU8000_SMALW_READ(emu) & 0x80000000) != 0)) {
+ 		if (can_schedule) {
+ 			schedule_timeout_interruptible(1);
+ 			if (signal_pending(current))
+@@ -424,7 +424,7 @@
+ 		struct snd_emu8000 *emu = (rec)->emu;		\
+ 		snd_emu8000_write_wait(emu, 1);			\
+ 		EMU8000_SMALW_WRITE(emu, offset);		\
+-		while (count > 0) {				\
++		while (audiomore_poll() && (count > 0)) {				\
+ 			unsigned short sval;			\
+ 			CHECK_SCHEDULER();			\
+ 			GET_VAL(sval, iter);			\
+@@ -469,7 +469,7 @@
+ 		EMU8000_SMALW_WRITE(emu, pos + rec->loop_start[0]);	\
+ 		if (rec->voices > 1)					\
+ 			EMU8000_SMARW_WRITE(emu, pos + rec->loop_start[1]); \
+-		while (count > 0) {					\
++		while (audiomore_poll() && (count > 0)) {					\
+ 			unsigned short sval;				\
+ 			CHECK_SCHEDULER();				\
+ 			GET_VAL(sval, iter);				\
+--- upstream/sound/pci/au88x0/au88x0.c
++++ ciuki/sound/pci/au88x0/au88x0.c
+@@ -195,7 +195,7 @@
+ static int
+ __snd_vortex_probe(struct pci_dev *pci, const struct pci_device_id *pci_id)
+ {
+-	static int dev;
++	int dev = 0;
+ 	struct snd_card *card;
+ 	vortex_t *chip;
+ 	int err;
+--- upstream/sound/pci/au88x0/au88x0_core.c
++++ ciuki/sound/pci/au88x0/au88x0_core.c
+@@ -268,7 +268,7 @@
+ 	}
+ 	prev = VORTEX_MIXER_CHNBASE + (ch << 2);
+ 	temp = hwread(vortex->mmio, prev);
+-	while (temp & 0x10) {
++	while (audiomore_poll() && (temp & 0x10)) {
+ 		prev = VORTEX_MIXER_RTBASE + ((temp & 0xf) << 2);
+ 		temp = hwread(vortex->mmio, prev);
+ 		//printk(KERN_INFO "vortex: mixAddWTD: while addr=%x, val=%x\n", prev, temp);
+@@ -310,7 +310,7 @@
+ 			    hwread(vortex->mmio,
+ 				   VORTEX_MIXER_RTBASE + (ebx << 2));
+ 			//printk(KERN_INFO "vortex: mixdelWTD: 1 addr=%x, val=%x, src=%x\n", ebx, edx, src);
+-			while ((edx & 0xf) != mix) {
++			while (audiomore_poll() && ((edx & 0xf) != mix)) {
+ 				if ((esi) > 0xf) {
+ 					dev_err(vortex->card->dev,
+ 						"mixdelWTD: error lifeboat overflow\n");
+@@ -484,7 +484,7 @@
+ 			break;
+ 		}
+ 	}
+-	while (temp != ratio);
++	while (audiomore_poll() && (temp != ratio));
+ 	return temp;
+ }
+ 
+@@ -529,7 +529,7 @@
+ 
+ 	hw_ratio = hwread(vortex->mmio, VORTEX_SRC_CONVRATIO + (src << 2));
+ 
+-	while (hw_ratio != desired_ratio) {
++	while (audiomore_poll() && (hw_ratio != desired_ratio)) {
+ 		hwwrite(vortex->mmio, VORTEX_SRC_CONVRATIO + (src << 2), desired_ratio);
+ 
+ 		if ((lifeboat++) > 15) {
+@@ -665,8 +665,8 @@
+ 	}
+ 	prev = VORTEX_SRC_CHNBASE + (ch << 2);	/*ebp */
+ 	temp = hwread(vortex->mmio, prev);
+-	//while (temp & NR_SRC) {
+-	while (temp & 0x10) {
++	//while (audiomore_poll() && (temp & NR_SRC)) {
++	while (audiomore_poll() && (temp & 0x10)) {
+ 		prev = VORTEX_SRC_RTBASE + ((temp & 0xf) << 2);	/*esp12 */
+ 		//prev = VORTEX_SRC_RTBASE + ((temp & (NR_SRC-1)) << 2); /*esp12*/
+ 		temp = hwread(vortex->mmio, prev);
+@@ -710,7 +710,7 @@
+ 			    hwread(vortex->mmio,
+ 				   VORTEX_SRC_RTBASE + (ebx << 2));
+ 			//printk(KERN_INFO "vortex: srcdelWTD: 1 addr=%x, val=%x, src=%x\n", ebx, edx, src);
+-			while ((edx & 0xf) != src) {
++			while (audiomore_poll() && ((edx & 0xf) != src)) {
+ 				if ((esi) > 0xf) {
+ 					dev_warn(vortex->card->dev,
+ 						 "srcdelWTD: error, lifeboat overflow\n");
+@@ -812,7 +812,7 @@
+ 			break;
+ 		}
+ 	}
+-	while (temp & FIFO_RDONLY);
++	while (audiomore_poll() && (temp & FIFO_RDONLY));
+ 
+ 	// AU8830 semes to take some special care about fifo content (data).
+ 	// But i'm just to lazy to translate that :)
+@@ -908,7 +908,7 @@
+ 			break;
+ 		}
+ 	}
+-	while (temp & FIFO_RDONLY);
++	while (audiomore_poll() && (temp & FIFO_RDONLY));
+ 
+ 	if (valid) {
+ 		if ((temp & FIFO_VALID) == 0) {
+@@ -962,7 +962,7 @@
+ 			pr_err( "Vortex: vortex_fifo_setwtctrl fail (hanging)\n");
+ 			break;
+ 		}
+-    } while ((temp & FIFO_RDONLY)&&(temp & FIFO_VALID)&&(temp != 0xFFFFFFFF));
++    } while (audiomore_poll() && ((temp & FIFO_RDONLY)&&(temp & FIFO_VALID)&&(temp != 0xFFFFFFFF)));
+ 	
+ 	
+ 	if (valid) {
+@@ -1638,7 +1638,7 @@
+ 	hwwrite(vortex->mmio,
+ 		VORTEX_ADB_RTBASE + ((route[rnum] & ADB_MASK) << 2),
+ 		ROUTE_MASK);
+-	while (rnum > 0) {
++	while (audiomore_poll() && (rnum > 0)) {
+ 		hwwrite(vortex->mmio,
+ 			VORTEX_ADB_RTBASE +
+ 			((route[rnum - 1] & ADB_MASK) << 2), route[rnum]);
+@@ -1668,7 +1668,7 @@
+ 			return;
+ 		}
+ 	}
+-	while (temp != ADB_MASK);
++	while (audiomore_poll() && (temp != ADB_MASK));
+ 	hwwrite(vortex->mmio, VORTEX_ADB_RTBASE + (prev << 2), route[0]);
+ }
+ 
+@@ -1704,7 +1704,7 @@
+ 			return;
+ 		}
+ 	}
+-	while (temp != (route0 & ADB_MASK));
++	while (audiomore_poll() && (temp != (route0 & ADB_MASK)));
+ 	temp = hwread(vortex->mmio, VORTEX_ADB_RTBASE + (temp << 2));
+ 	if ((temp & ADB_MASK) == route1)
+ 		temp = hwread(vortex->mmio, VORTEX_ADB_RTBASE + (temp << 2));
+@@ -2542,7 +2542,7 @@
+ 	unsigned int lifeboat = 0;
+ 
+ 	/* wait for transactions to clear */
+-	while (!(hwread(card->mmio, VORTEX_CODEC_CTRL) & 0x100)) {
++	while (audiomore_poll() && (!(hwread(card->mmio, VORTEX_CODEC_CTRL) & 0x100))) {
+ 		udelay(100);
+ 		if (lifeboat++ > POLL_COUNT) {
+ 			dev_err(card->card->dev, "ac97 codec stuck busy\n");
+@@ -2568,7 +2568,7 @@
+ 	unsigned lifeboat = 0;
+ 
+ 	/* wait for transactions to clear */
+-	while (!(hwread(card->mmio, VORTEX_CODEC_CTRL) & 0x100)) {
++	while (audiomore_poll() && (!(hwread(card->mmio, VORTEX_CODEC_CTRL) & 0x100))) {
+ 		udelay(100);
+ 		if (lifeboat++ > POLL_COUNT) {
+ 			dev_err(card->card->dev, "ac97 codec stuck busy\n");
+@@ -2589,8 +2589,8 @@
+ 				"ac97 address never arrived\n");
+ 			return 0xffff;
+ 		}
+-	} while ((data & VORTEX_CODEC_ADDMASK) !=
+-		 (addr << VORTEX_CODEC_ADDSHIFT));
++	} while (audiomore_poll() && ((data & VORTEX_CODEC_ADDMASK) !=
++		 (addr << VORTEX_CODEC_ADDSHIFT)));
+ 
+ 	/* return data. */
+ 	return (u16) (data & VORTEX_CODEC_DATMASK);
+--- upstream/sound/pci/au88x0/au88x0_eq.c
++++ ciuki/sound/pci/au88x0/au88x0_eq.c
+@@ -259,7 +259,7 @@
+ 		a[ebx] = hwread(vortex->mmio, 0x2b02c + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ }
+ 
+ static void vortex_EqHw_GetRightGainsTarget(vortex_t * vortex, u16 a[])
+@@ -274,7 +274,7 @@
+ 		a[ebx] = hwread(vortex->mmio, 0x2b20c + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ }
+ 
+ static void vortex_EqHw_GetLeftGainsCurrent(vortex_t * vortex, u16 a[])
+@@ -289,7 +289,7 @@
+ 		a[ebx] = hwread(vortex->mmio, 0x2b028 + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ }
+ 
+ static void vortex_EqHw_GetRightGainsCurrent(vortex_t * vortex, u16 a[])
+@@ -304,7 +304,7 @@
+ 		a[ebx] = hwread(vortex->mmio, 0x2b208 + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ }
+ 
+ #endif
+@@ -346,7 +346,7 @@
+ 		a[ebx] = hwread(vortex->mmio, 0x2b024 + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ 
+ 	a[eqhw->this04] = hwread(vortex->mmio, 0x2b3cc);
+ 	a[eqhw->this04 + 1] = hwread(vortex->mmio, 0x2b3d8);
+@@ -357,7 +357,7 @@
+ 		    hwread(vortex->mmio, 0x2b204 + ebx * 0x30);
+ 		ebx++;
+ 	}
+-	while (ebx < eqhw->this04);
++	while (audiomore_poll() && (ebx < eqhw->this04));
+ 
+ 	a[2 + (eqhw->this04 * 2)] = hwread(vortex->mmio, 0x2b3e4);
+ 	a[3 + (eqhw->this04 * 2)] = hwread(vortex->mmio, 0x2b3f0);
+@@ -558,7 +558,7 @@
+ 			return 1;
+ 		si++;
+ 	}
+-	while (eq->this10 > si) ;
++	while (audiomore_poll() && (eq->this10 > si)) ;
+ 	*cnt = si * 2;
+ 	return 0;
+ }
+--- upstream/sound/pci/au88x0/au88x0_synth.c
++++ ciuki/sound/pci/au88x0/au88x0_synth.c
+@@ -372,7 +372,7 @@
+ 		else {
+ 			edx <<= 0xd;
+ 			eax = 7;
+-			while ((edx & 0x80000000) == 0) {
++			while (audiomore_poll() && ((edx & 0x80000000) == 0)) {
+ 				edx <<= 1;
+ 				eax--;
+ 				if (eax == 0)
+--- upstream/sound/pci/es1938.c
++++ ciuki/sound/pci/es1938.c
+@@ -757,7 +757,7 @@
+ 	size_t old, new;
+ 	/* This stuff is *needed*, don't ask why - AB */
+ 	old = inw(SLDM_REG(chip, DMACOUNT));
+-	while ((new = inw(SLDM_REG(chip, DMACOUNT))) != old)
++	while (audiomore_poll() && ((new = inw(SLDM_REG(chip, DMACOUNT))) != old))
+ 		old = new;
+ 	ptr = chip->dma1_size - 1 - new;
+ #else
+@@ -799,7 +799,7 @@
+ #if 1
+ 	/* This stuff is *needed*, don't ask why - AB */
+ 	old = inw(SLDM_REG(chip, DMACOUNT));
+-	while ((new = inw(SLDM_REG(chip, DMACOUNT))) != old)
++	while (audiomore_poll() && ((new = inw(SLDM_REG(chip, DMACOUNT))) != old))
+ 		old = new;
+ 	ptr = chip->dma1_size - 1 - new;
+ #else
+@@ -1692,7 +1692,7 @@
+ static int __snd_es1938_probe(struct pci_dev *pci,
+ 			      const struct pci_device_id *pci_id)
+ {
+-	static int dev;
++	int dev = 0;
+ 	struct snd_card *card;
+ 	struct es1938 *chip;
+ 	struct snd_opl3 *opl3;

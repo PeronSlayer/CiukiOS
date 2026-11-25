@@ -113,7 +113,7 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image'}
+             'base_image', 'serial_log_bytes'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when'}
@@ -597,6 +597,9 @@ def validate_case(case, root=ROOT):
         except ValueError as error:
             raise res.Refusal(str(error)) from error
     refuse(type(case.get('blocking', True)) is bool, 'blocking is a boolean')
+    budget = case.get('serial_log_bytes', res.LOG_CAP)
+    refuse(type(budget) is int and res.LOG_CAP <= budget <= 16 * 1024**2,
+           'serial_log_bytes: integer 4..16 MiB')
     refuse(case.get('gate') is None or type(case['gate']) is bool or isinstance(case['gate'], str), 'gate: true or a check name')
     devices = case.get('devices', {})
     refuse(isinstance(devices, dict) and set(devices) <= {'optical', 'network'}, 'devices: optical, network')
@@ -835,6 +838,8 @@ def validate_case(case, root=ROOT):
         refuse(type(disk.get('menu_links', True)) is bool and (disk.get('menu_links', True) or 'menu_link_target' not in disk),
                'disk: menu_links is a boolean; false (no Start-menu link expected) excludes menu_link_target')
         refuse(isinstance(disk.get('files', []), list), 'disk.files is a list')
+        refuse('profile_uid' not in disk or type(disk['profile_uid']) is int and 0 <= disk['profile_uid'] < 2**32,
+               'disk.profile_uid: the initiating session account uid')
         for row in disk.get('files', []):
             refuse(isinstance(row, dict) and set(row) <= {'path', 'size', 'sha256'} and isinstance(row.get('path'), str), 'disk.files rows')
         validate_disk_absence(disk)
@@ -863,7 +868,7 @@ def validate_case(case, root=ROOT):
 # every expression must match at least one committed hive key (an installer's
 # Uninstall key survived the restart).
 DISK_KEYS = {'check', 'files', 'menu_link_target', 'menu_links', 'required',
-             'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed'}
+             'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed', 'profile_uid'}
 DISK_EVIDENCE = ('files', 'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed')
 C_PATH = r'C:\\[^\x00-\x1f]+'
 
@@ -2501,9 +2506,18 @@ def disk_check(spec, delta, case=None):
     import native_paths
     layout = native_paths.Layout(delta.get('layout', 0),
                                  [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
+    profile = None
+    if layout.layout and 'profile_uid' in spec:
+        profile = delta.get('profiles', {}).get(str(spec['profile_uid']))
+        if not profile:
+            return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'status': 'fail',
+                    'error': 'no committed profile for uid %d' % spec['profile_uid'],
+                    'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
     def key(path):
-        return native_paths.dos_physical(layout, path.replace('/', '\\')).casefold()
-    written = {key(r['path']): r for r in [*delta.get('added', []), *delta.get('changed', [])]
+        return native_paths.dos_physical(layout, path.replace('/', '\\'), profile).casefold()
+    # Temp is excluded from the installed-file count, but a fixture may
+    # explicitly require one exact Temp output (including its digest).
+    written = {key(r['path']): r for r in [*delta.get('added', []), *delta.get('changed', []), *delta.get('temp', [])]
                if r.get('kind') == 'file'}
     rows, ok = [], True
     for want in spec.get('files', []):

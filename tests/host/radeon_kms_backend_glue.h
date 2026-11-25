@@ -23,26 +23,38 @@ struct rkb_env {
     unsigned long (*copy_from_user)(void *ctx, void *to, unsigned long long from, unsigned long n);
     unsigned long (*copy_to_user)(void *ctx, unsigned long long to, const void *from, unsigned long n);
     const struct linuxdrm_platform *services;
-    /* round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops: the
-     * window is aperture_window (reserved once), the live claims below */
+    /* round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops, the
+     * live claims below. Round 7: the module's on-demand aperture mappings
+     * go through the test's io_reserve/io_map/io_revoke (aliases of the
+     * model's VRAM in the io window, radeon_kms_cp_test.c). */
     int vram_hold, fail_claim, fail_map;
     unsigned vram_bytes, scanout_bytes, cursor_offset, busy_count;
     unsigned busy_first[4], busy_end[4];
+    /* round 7: the claim model's environment */
+    int change_pending, refuse_resume;
+    /* round 7 (D23): the attempt marker (NULL: none) */
+    int (*marker)(void *ctx, int clear, int *previous);
+    unsigned long long (*now_us)(void *ctx);
+    void *(*io_reserve)(unsigned bytes);
+    void *(*io_map)(void *window, unsigned capacity, unsigned phys, unsigned bytes, int uncached, int *wc);
+    void (*io_revoke)(void *mapped, unsigned bytes);
 };
 struct rkb_vram {
     int held;
     unsigned first, end, window, reserves, claims, releases, maps, revokes, live;
+    unsigned io_live, io_total, io_wc, io_refusals, io_peak_pages;
     const char *reason;
 };
 void rkb_vram(struct rkb_vram *out);
-struct rkb_info { unsigned driver, chipset, width, height, color_bits, depth_bits; };
+struct rkb_info { unsigned driver, chipset, width, height, color_bits, depth_bits, front, color_pitch; };
 struct rkb_counts {
     unsigned registers, kernel_inits, lost, closes, sections, section_open, nested, engine_quarantines;
+    unsigned parks, resumes, parked, park_screen_clear;   /* round 7 */
 };
 struct rkb_stats {
     int configured, selected, loaded, lost, last_error;
-    const char *reason;
-    unsigned loads, load_failures, unloads, layouts, presents;
+    const char *reason, *marker;
+    unsigned loads, load_failures, unloads, layouts, presents, scanout_offers, present_failures;
 };
 void rkb_configure(const struct rkb_env *env);
 int rkb_selected(void);
@@ -57,6 +69,11 @@ void rkb_detach(void);
 void *rkb_registered_device(void);
 int rkb_registered(void);
 int rkb_present_hook(void);
+int rkb_poll(void);
+int rkb_attempt_retained(void);
+void rkb_reset_boot(void);   /* host only: a new boot of the backend (D23's per-boot state) */
+int rkb_present_bo(void *file, unsigned handle, unsigned offset, unsigned pitch, unsigned width, unsigned height,
+                   unsigned cpp);
 int rkb_service_lost(void);
 int rkb_engine_quarantined(void);
 void rkb_engine_invalidate(void);

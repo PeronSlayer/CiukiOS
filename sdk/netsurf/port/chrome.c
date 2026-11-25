@@ -1693,7 +1693,11 @@ static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
                 ciuki_chrome_status(_("Saving download..."));
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
-        } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d); }
+        } else if(d) {
+            ciuki_chrome_status(_("Download cancelled."));
+            download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
+            ciuki_log_line("[netsurf] download event=cancel phase=save");
+        }
         du_dialog_close(u);fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVED_DOWNLOAD) {
         if(e->index==0 || e->index==1)open_download(e->index==1);
@@ -2523,7 +2527,12 @@ static nserror download_data(struct gui_download_window *d,const char *data,unsi
     return NSERROR_OK;
 }
 static void download_error(struct gui_download_window *d,const char *message)
-{ ciuki_log_line("[netsurf] download event=transport-error");ciuki_chrome_status(message);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
+{
+    ciuki_chrome_status(message);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d);
+    /* Publishing the terminal state permits a consumer to stop immediately.
+     * History persistence and staging release must already have finished. */
+    ciuki_log_line("[netsurf] download event=transport-error");
+}
 static void download_done(struct gui_download_window *d)
 {
     download_context_destroy(d->context);d->context=NULL;
@@ -2561,17 +2570,18 @@ static void downloads_poll(void)
         if(error==ECANCELED) {
             ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
         } else if(error) {
-            ciuki_log_line("[netsurf] download event=save-error errno=%d",error);
             ciuki_chrome_status(error==EEXIST ? _("That file already exists. Choose another name.") : _("Unable to save the download. Choose another location."));
             if(!d->save_task) { download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
+            ciuki_log_line("[netsurf] download event=save-error errno=%d",error);
         } else if(d->save_task) {
+            size_t bytes=d->store.bytes;
             bool saved=strlen(d->destination)<sizeof(saved_download);
             int confirm=d->store.confirm_open || d->cancelling;
             if(saved)strcpy(saved_download,d->destination);
-            ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
             ciuki_chrome_status(_("Download saved."));
             download_record(d->store.name,strlen(d->destination)<CIUKI_LIBRARY_URL?d->destination:"",d->store.bytes,CIUKI_DL_SAVED);
             download_release(d);
+            ciuki_log_line("[netsurf] download event=saved bytes=%zu",bytes);
             if(saved && active && !ui.dialog.kind && !confirm) {
                 if(open_download(0))saved_download[0]=0;
             } else if(saved && active && !ui.dialog.kind) {

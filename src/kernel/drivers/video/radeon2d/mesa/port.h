@@ -39,6 +39,10 @@ struct ciuki_radeon_port {
     const struct radeon_mesa_user *user;
     struct ciuki_radeon_window user_window;
     uint64_t staged_bytes; /* copies that found source = destination */
+    /* fx-legacydrm: the transport's interrupt core (NULL on the verifier)
+     * and the CRTC count radeon_driver_load passed drm_vblank_init. */
+    struct dri1_device *vbl;
+    unsigned vblank_crtcs;
 };
 
 /* One port operation at a time: the render3d service reservation (the

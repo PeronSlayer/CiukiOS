@@ -31,6 +31,7 @@
 #include "vmwgfx_glue.h"
 #include "vmwgfx_kms.h"
 #include <drm/drm_file.h>
+#include <drm/drm_mode_config.h>
 
 int ciuki_vmw_pending(const char *what)
 {
@@ -45,9 +46,27 @@ int ciuki_vmw_pending(const char *what)
 
 /* ---- KMS ------------------------------------------------------------------ */
 
-/* vmw_kms_init (vmwgfx_kms.c:1974-2009): the display-unit choice only. */
+/* vmw_kms_init (vmwgfx_kms.c:1974-2009): the mode configuration and the
+ * display-unit choice, no display units. fx-gpuplat round 5: the layer
+ * compiles the KMS object core (drm_mode_config.c and the object units), so
+ * the mode configuration is initialised as upstream does (drm_mode_config_
+ * init, :1985; its limits :1987-1990), which drm_dev_register's
+ * drm_mode_config_validate and drm_modeset_register_all walk; it stays
+ * empty (no CRTC, plane, encoder or connector), mode_config.funcs is NULL
+ * (vmw_kms_funcs lives in vmwgfx_kms.c, not compiled) and the layer's
+ * OBJECTS guard refuses framebuffer creation and every commit. The
+ * suggested-offset and hotplug properties (:1994-1995) are not created:
+ * only the display units read them. Unlike upstream, a failed
+ * drm_mode_config_init is returned (upstream ignores it). */
 int vmw_kms_init(struct vmw_private *dev_priv)
 {
+    struct drm_device *dev = &dev_priv->drm;
+    int ret = drm_mode_config_init(dev);
+    if (ret) return ret;
+    dev->mode_config.min_width = 1;
+    dev->mode_config.min_height = 1;
+    dev->mode_config.max_width = dev_priv->texture_max_width;
+    dev->mode_config.max_height = dev_priv->texture_max_height;
     if (dev_priv->has_mob && (dev_priv->capabilities & SVGA_CAP_GBOBJECTS))       /* vmwgfx_stdu.c:1900-1905 */
         dev_priv->active_display_unit = vmw_du_screen_target;
     else if (dev_priv->has_gmr && (dev_priv->capabilities & SVGA_CAP_SCREEN_OBJECT_2)) /* vmwgfx_scrn.c:930-936 */
@@ -57,9 +76,11 @@ int vmw_kms_init(struct vmw_private *dev_priv)
     return 0;
 }
 
+/* vmwgfx_kms.c:2011-2025: upstream's cleanup (no legacy display unit was
+ * created, so vmw_kms_ldu_close_display has nothing to close). */
 int vmw_kms_close(struct vmw_private *dev_priv)
 {
-    (void)dev_priv;
+    drm_mode_config_cleanup(&dev_priv->drm);
     return 0;
 }
 

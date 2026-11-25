@@ -1,6 +1,6 @@
 # Shared GPU platform for complete upstream drivers (fx-gpuplat)
 
-Status: round 1, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
+Status: rounds 1-5, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
 `fx-gpu-platform-complete`). This document is the contract the R300, NV30,
 VMware SVGA and i915 lanes build on. Sections marked **Interface** are
 published now and stay stable; a lane that needs a change asks for an
@@ -29,6 +29,23 @@ loader API (`firmware.c`), the layer side of client mappings (the fault
 collector driven by upstream `ttm_bo_vm.c`), and their host tests. Section
 12 is the interface the lanes switch to; the kernel-side hooks still open
 are listed in 12.9.
+
+Round 4 (2026-11-25, section 13) delivered the kernel side of client
+mappings (`abi.h` MAP/UNMAP/PRESENT, device areas in `uaddr.c`, PAT
+write-combining and direct-map memory types in the kernel VM), the KMS
+object core with the D3 mode policy (OBJECTS by default, PROVIDER with an
+in-kernel client seam), the interrupt hooks on fx-legacydrm's DRI1 core,
+and the ciuki-i686 and PE profiles of the MG21 core with `opengl32`'s
+module selection and measurements (13.3).
+
+Round 5 (2026-11-25, section 14) unified the layer with fx-svga round 4
+(one kernel platform, one PRESENT record and hook, one build step), moved
+the per-lane copies into the layer (`drm_gem_ttm_helper.c`, `mm/dmapool.c`,
+the PCI function vocabulary, the libdrm display copy), and added the
+verifier sync service, AGP rebind (listed patch, N8), the AGP host bridge
+of `agp_kern_info`, TTM kernel objects for command memory, BAR sizes at
+enumeration, PAT at boot, the 256 MB softpipe gate and one profile module
+per family (D1).
 
 ## 1. Sources
 
@@ -510,11 +527,12 @@ The Gallium core and the classic Mesa 7.11.2 core define the same symbols
 library. Interface:
 
 - The Gallium build is a **separate module** exporting only the private
-  `cm_*` boundary of `sdk/mesa/ciuki_mesa.h`, unchanged. Host form:
-  `libciuki-gallium.so`, linked with a version script exporting exactly
-  the 11 `cm_*` functions (checked by the host test). CiukiOS form (round
-  4): a PE DLL beside `opengl32.dll` (Win32) and a native shared object or
-  static archive for native GL clients.
+  `cm_*` boundary of `sdk/mesa/ciuki_mesa.h` (14 functions since
+  fx-cxwglswap) and the 17 `cm_device_*` functions of `sdk/mesa/device.h`.
+  Host form: `libciuki-gallium.so`. CiukiOS forms (round 4, 13.3): one PE
+  DLL per family, `ciukigl-<family>.dll`, beside `opengl32.dll`, and for
+  native programs one relocatable object `ciuki-gallium.o` whose only
+  globals are those 31 names.
 - `opengl32` selects the module the way the Windows OpenGL runtime selects
   an ICD: the read-only DRM `QUERY` already returns the nominated family
   (`ciuki_drm_info.driver`); families 1–10 use the classic module, the
@@ -545,6 +563,8 @@ every classic family): such a family's kernel layout reports no card heap,
 texture heap, AGP heap or aperture, and the device keeps no RAM images and
 no upload/span path (a DRI1 device of 1024x768 would otherwise commit about
 15 MiB of images that a GEM driver never uses).
+
+Selection rules, DLL names and refusals as built: 13.3.5.
 
 ### 7.3 Frontend and family seam
 
@@ -626,6 +646,7 @@ forced include each lane lists in its PATCHES.md): a DRM descriptor's map
 is a `CG_DRM_IOCTL_MAP` request (4.3), every other mapping the C
 library's. `CG_DRM_IOCTL_PRESENT` (show a linear colour BO, 4.8) is
 reserved with it. Syncobj stays out (no module needs it yet).
+PE profile descriptors, mappings, `ioctl` binding, `poll` and errno: 13.3.4.
 
 ### 7.5 Software rendering, JIT and executable memory
 
@@ -643,7 +664,9 @@ reserved with it. Syncobj stays out (no module needs it yet).
 
 - **host** (round 1): the oracle's own configuration (Linux, glibc, x86-64,
   ELF TLS), used for host evidence. Adaptations: `PATCHES.md`.
-- **ciuki-i686** (round 4): i686 without SSE in the native personality
+- **ciuki-i686** and **pe** (round 4): built; configuration, platform
+  units and measurements in 13.3. The round-1 plan, kept for the record:
+  i686 without SSE in the native personality
   (`ciuki-cc` flags), the PE personality like the classic recipe's
   `--pe`. Measured blockers from compiling the glue with `ciuki-cc`
   (round 1): the sysroot has no `<endian.h>` (answered by
@@ -778,6 +801,12 @@ in 12.9: the kernel's platform hooks that need decisions or other lanes
 the kernel VM, the MAP/UNMAP/PRESENT kernel side and its `abi.h` records),
 and the KMS object core (`LINUXDRM_SVC_KMS`), which the next round brings
 with the first KMS module.
+
+Round 4 as delivered (section 13): MAP/UNMAP/PRESENT end to end with their
+`abi.h` records, vmap and PAT in the kernel VM, the KMS object core with the
+D3 policy, the IRQ hooks on the DRI1 core (linked once fx-legacydrm is
+merged), the Gallium i686 and PE profiles, module selection and
+measurements. Still open: 13.6.
 
 ## 11. Round 2 record
 
@@ -1052,6 +1081,9 @@ deferred points after timers, irq work and work items.
 
 ### 12.9 Open, with the evidence each needs
 
+(Round 3 state; round 4 closed the vmap, PAT, MAP/UNMAP/PRESENT and KMS rows
+and wrote the IRQ hooks: 13.6 is current.)
+
 | Piece | Status | Needs |
 | --- | --- | --- |
 | Kernel `struct linuxdrm_platform` (alloc, clock, PMM runs, AGP mapping, log) | contract in 12.1; written with the first module lane that links the layer (`scripts/build_kernel.py`) | boot smoke with that module; tester logs |
@@ -1082,7 +1114,894 @@ frames, masked deferred lists, kthread workers), `mem.c`, `irq.c`,
 expectations), `tests/host/agp_test.c` (scenario `linuxdrm-user`).
 Verification: `build/codex/gpuplat-report.md`, round 3 section.
 
-## 13. fx-r300 lane note (2026-11-25)
+## 13. Round 4: client mappings end to end, KMS object core, IRQ attach, Gallium profiles (Interface)
+
+Round 4 (2026-11-25) closes the kernel-side items of 12.9 that need no
+other lane's merge, brings the KMS object core with the D3 policy, wires the
+interrupt hooks onto fx-legacydrm's DRI1 core, and builds the CiukiOS i686
+profiles of the MG21 core. No new syscall or desk/message number: the three
+private requests travel inside the existing `CIUKI_DRM_CONTROL_REF`
+(`abi.h`), as round 1 specified; their request codes are Linux `_IOC`
+values of type `'C'` (`0x43`), a type no Linux DRM request uses (`'d'`).
+
+### 13.1 Client mappings and memory types (kernel side of MAP/UNMAP/PRESENT)
+
+**ABI** (`src/kernel/include/ciuki/abi.h`, rows in `tests/host/abi_layout_test.c`,
+`docs/developer-api.md` regenerated):
+
+| Record / constant | Layout (i686) | Meaning |
+| --- | --- | --- |
+| `struct ciuki_drm_map` | 32 bytes: `u64 offset`, `u64 bytes`, `u32 prot`, `u32 pad`, `u64 address` | in: the GEM object's fake mmap offset (`drm_vma_node_offset_addr` from the module's own MAP_BO/MMAP ioctl), length, `PROT_READ` or `PROT_READ|PROT_WRITE`; out: the mapping |
+| `struct ciuki_drm_unmap` | 16 bytes: `u64 address`, `u64 bytes` | a whole MAP mapping |
+| `struct ciuki_drm_present` (round 4: `ciuki_drm_present_bo`; one record with fx-svga's since round 5, 14.1) | 24 bytes: `handle`, `offset`, `pitch`, `width`, `height`, `cpp` | a linear colour object shown on the caller's lease |
+| `CIUKI_DRM_IOCTL_TYPE` | `0x43` (`'C'`) | |
+| `CIUKI_DRM_IOCTL_MAP` / `UNMAP` / `PRESENT` | `0xC0204301` / `0x40104302` / `0x40184303` | `_IOWR('C',1)`, `_IOW('C',2)`, `_IOW('C',3)`, values unchanged from `sdk/gallium/cg_drm.h` (which restates them; `drm_wire.c` asserts both agree) |
+
+**Path.** `CONTROL_REF` (`resource` = the request, the record as its
+argument) -> `V/drm/drm.c` -> the adapter (`linuxdrm/adapter.c`), which
+answers type `'C'` itself and never passes it to the module (any other
+`'C'` number: `-ENOTTY`, as Linux answers an unknown ioctl).
+
+- **MAP** (`ld_map`): `prot` must be `PROT_READ` or `PROT_READ|PROT_WRITE`
+  (`PROT_EXEC` -> `-EACCES`, decision D6; anything else or `pad != 0` ->
+  `-EINVAL`). `linuxdrm_map` (`linuxdrm/map.c`) is `mmap(2)` of the DRM file
+  as Linux v6.1.100 runs it (`mm/mmap.c` `do_mmap` 1253-1420,
+  `mmap_region` 2753-2763): page-aligned offset, page-rounded length (at
+  most 64 MiB), `VM_SHARED|VM_MAYSHARE|VM_MAYREAD|VM_MAYWRITE` for a
+  read/write file, never `VM_MAYEXEC`, then the module's own
+  `file_operations.mmap` (`drm_gem_mmap`: `drm_vma_offset_lookup_locked`,
+  `drm_vma_node_is_allowed`, the object's `vm_ops`, for TTM
+  `ttm_bo_mmap_obj`). A mapping without a `fault` handler (a driver's own
+  `remap_pfn_range` of registers) is refused (`-EOPNOTSUPP`). Every page is
+  then faulted through the module's handler (`ttm_bo_vm_fault`, as
+  `MAP_POPULATE` would), so moves, waits and caching are upstream's; a BAR
+  (VRAM) frame refuses the whole MAP (`-EOPNOTSUPP`, D2: the RAM shadow of
+  4.3 serves VRAM objects). The owner's `map_client` hook then maps the
+  frames into the calling process.
+- **Kernel mapping** (`linuxdrm/kernel.c`, `proc/uaddr.c`): a *device area*
+  (`ua_map_shared` with the new `ua_shared.fault` hook): each page carries
+  its memory type in the PTE (`vmm_cache_pte`), the maximum protection is
+  the MAP's (`mprotect` can never add `PROT_EXEC`), and the area is never
+  pinned (`ua_pin` -> `-EFAULT`, as `get_user_pages` refuses
+  `VM_IO|VM_PFNMAP`, `mm/gup.c` `check_vma_flags`).
+- **Revoke**: a TTM move calls `ttm_bo_unmap_virtual` ->
+  `drm_vma_node_unmap` -> the platform's `unmap` ->
+  `linuxdrm_ciuki_revoke`: the record's frames are cleared and the owner's
+  `revoke_client` makes the pages absent (`ua_revoke_shared`: interrupts
+  off for the walk, no wait, no allocation, as `unmap_mapping_range`). The
+  next access faults: the kernel's fault path runs
+  `linuxdrm_ciuki_fault` under the DRM service reservation
+  (`w32_render3d_locked`, re-entrant for its holder), which runs the
+  module's fault handler again and installs the object's current frame, or
+  answers `-EFAULT` (the object is in VRAM now, or the client closed): the
+  access then faults as SIGSEGV.
+- **Lifetime**: a mapping holds its file (`linuxdrm_close` answers `-EBUSY`
+  until every `linuxdrm_unmap`, as a vma holds `vm_file`). A client's close
+  revokes its pages and closes the vmas before the file's release; the
+  record is freed once both the client side and the owner's last user
+  mapping (munmap, process exit: `linuxdrm_ciuki_map_released`, under the
+  reservation) are gone. **UNMAP** removes whole mappings only (a foreign
+  or partial range: `-EINVAL`).
+- **PRESENT** (`ld_present_bo`): `linuxdrm_bo_vmap` (`drm_gem_object_lookup`
+  and `drm_gem_vmap` under the object's reservation); `cpp` 2 or 4, non-zero
+  size, `pitch >= width * cpp`, every row inside the object, else
+  `-EINVAL`; unknown handle `-ENOENT`; the owner's `present_bo` copies the
+  rows into its scanout (NULL hook: `-EOPNOTSUPP`). (Round 5, 14.1: the
+  hook is fx-svga's `present_bo(ctx, file, record, lease)`; the vmap and
+  row check moved to `linuxdrm_ciuki_present_view`; NULL hook `-ENOTTY`.)
+
+**Memory types** (decision D6 kept: no mapping is ever writable and
+executable; buffer objects are never executable).
+
+- PAT (`core/mtrr.c` `mtrr_pat_write_combining`): PAT index 1 (PTE
+  `PWT=1, PCD=0`, PAT bit 0) becomes write-combining, the layout Linux
+  v6.1.100 programs for the PAT-erratum parts (`arch/x86/mm/pat/memtype.c`
+  `pat_init` 351-375: `WB WC UC- UC` repeated), which serves every CPU of
+  the baseline because CiukiOS never sets the PAT bit. Indices 0, 2 and 3
+  keep their power-on types (Intel SDM Vol. 3A 12.12.2, Table 12-12), so
+  every existing encoding is unchanged. Programmed once, lazily, in the
+  sequence Linux uses (`mtrr/generic.c` 729-792; SDM 12.12.4 / 12.11.8:
+  interrupts off, CD set, WBINVD, PGE off and CR3 reload, MTRRs off, WBINVD,
+  the write, CR3 reload, restore); refused without CPUID PAT/MSR, with
+  caches disabled, or when another layout is already programmed. Without
+  PAT, write-combined requests fall back to UC- (PCD), as Linux without
+  PAT. `arch/sleep.c` already saves and restores the MSR.
+- `vmm_direct_caching` gives direct-map RAM pages a type: the 4 MiB direct
+  map page is split in every page directory first (the kernel PDEs stay
+  identical everywhere, f6-21b), then a global TLB flush and WBINVD; every
+  alias of a page has one type (never a mixed alias, SDM 11.12.4).
+  `vmm_vmap` maps a page list into the kernel's vmap region only with the
+  pages' direct-map type (guard page, reuse, refusals counted).
+- The page service of `kernel.c`: runs from `pmm_alloc_contig` (or
+  `pmm_alloc_dma_run` below 16 MiB for `GFP_DMA`), claimed `MM_DMA`,
+  zeroed, never reclaimed; `set_caching` is `vmm_direct_caching`; `vmap`
+  is `vmm_vmap`; `ram_bytes` the PMM's usable RAM; `unmap` the adapter's
+  revoke. `kernel.c` is linked with the layer by the first module lane.
+
+### 13.2 KMS object core (`LINUXDRM_SVC_KMS`) and the D3 mode policy
+
+**Units** (Linux v6.1.100, unchanged; `third_party/linux-drm-6.1.100`
+`PATCHES.md` items 28-34): the mode-setting units of `drm-y` in
+`drivers/gpu/drm/Makefile` (`drm_crtc.c drm_fourcc.c drm_modes.c
+drm_edid.c drm_displayid.c drm_modeset_lock.c drm_atomic.c drm_bridge.c
+drm_framebuffer.c drm_connector.c drm_blend.c drm_encoder.c
+drm_mode_object.c drm_property.c drm_plane.c drm_color_mgmt.c
+drm_dumb_buffers.c drm_mode_config.c drm_lease.c drm_writeback.c
+drm_client.c drm_client_modeset.c drm_atomic_uapi.c`), every unit of
+`drm_kms_helper-y` except `drm_fb_helper.c` (fbdev emulation stays off:
+the display owner keeps the console, 4.8), and what they link:
+`drivers/video/hdmi.c`, `lib/sort.c`, `lib/list_sort.c`, `lib/llist.c`,
+`drivers/i2c/algos/i2c-algo-bit.c` (DDC bit-banging). The i686 object grows
+from 39 to 86 units and from 172 086 to 431 323 bytes text+data+bss
+(`llvm-size -B`, test tier 1). The KMS ioctls are upstream's own now;
+`excluded.c` keeps PRIME and syncobj refused.
+
+**Policy** (`struct linuxdrm_module.kms`, appended; checked before the
+module's probe, so a refused declaration touches nothing):
+
+| Declaration | Effective policy |
+| --- | --- |
+| driver without `DRIVER_MODESET`, `kms` 0 | none (no KMS objects) |
+| `DRIVER_MODESET`, `kms` 0 (`LINUXDRM_KMS_NONE`, every record written before round 4) | **OBJECTS**, recorded once ("D3 default, never committed") |
+| `DRIVER_MODESET`, `LINUXDRM_KMS_OBJECTS` | OBJECTS |
+| `DRIVER_MODESET`, `LINUXDRM_KMS_PROVIDER` and `LINUXDRM_SVC_KMS` | PROVIDER |
+| `LINUXDRM_KMS_PROVIDER` without `LINUXDRM_SVC_KMS`; any policy on a non-modeset driver; an unknown value | refused, `-EINVAL` |
+
+- **OBJECTS** (D3: the family's DDX release is UMS, `xf86-video-ati`
+  6.14.6, `xf86-video-vmware` 13.4.0 where UMS works): the module creates
+  and probes its objects (its CS checker and fences need them; GETRESOURCES,
+  GETCONNECTOR, GETPLANE*, CREATE_DUMB, ADDFB2, RMFB and `ATOMIC` with
+  `TEST_ONLY` stay allowed) but nothing commits them: SETCRTC, SETPLANE,
+  CURSOR, CURSOR2, SETGAMMA, PAGE_FLIP, DIRTYFB, SETPROPERTY,
+  OBJ_SETPROPERTY, CREATE_LEASE and ATOMIC without `TEST_ONLY` answer
+  `-EACCES` at the dispatcher, and after the probe the module's own commit
+  entry points (the mode config's `atomic_commit`; each CRTC's
+  `set_config`, `page_flip`, `page_flip_target`, `cursor_set`,
+  `cursor_set2`, `cursor_move`, `gamma_set`; each plane's `update_plane`,
+  `disable_plane`) are replaced on copies of their function tables by
+  refusals (`-EACCES`, recorded), so no later in-kernel path commits
+  either. Not covered, and audited per family by its lane: what the
+  module's own probe programs (it runs before the wrap) and its direct
+  calls of helper vtables that bypass those entry points
+  (upstream radeon: `radeon_modeset_init` calls `radeon_fbdev_init`,
+  `radeon/radeon_display.c:1645`, whose `drm_helper_disable_unused_functions`,
+  `radeon_fb.c:361`, turns unused CRTCs off at load; fx-r300 does not build
+  `radeon_fb.c`, so that call is absent there; `drm_helper_resume_force_mode`
+  in `radeon_resume_kms`, which CiukiOS does not call). `linuxdrm_kms_open` and suspend/resume answer `-EACCES`.
+- **PROVIDER** (D3: the DDX release requires KMS, `xf86-video-intel`
+  2.21.15, `xf86-video-nouveau` 1.0.1): the module is the family's mode
+  provider. A KMS DDX is the DRM master through the upstream ioctls. The
+  CiukiOS owner uses the seam below, an in-kernel DRM client as Linux's
+  fbdev emulation is (`drm_client_init` + `drm_client_register` with
+  `drm_client_funcs`): **restore** (`drm_lastclose` ->
+  `drm_client_dev_restore`: when the last file closes, e.g. a KMS DDX that
+  was master exits, the owner's mode is committed again) and **unregister**
+  (`drm_dev_unregister`; unbind refuses while the client is open). One
+  display owner: while a file is the DRM master, the owner's commits answer
+  `-EBUSY` (`drm_master_internal_acquire`, as `drm_client_modeset_commit`).
+
+**Seam** (`linuxdrm.h`, PROVIDER modules; one layer operation each):
+
+| Function | Upstream path | Result |
+| --- | --- | --- |
+| `linuxdrm_kms_open(dev, &k)` | `drm_client_init`, `drm_client_register` | `-EACCES` (not PROVIDER), `-EBUSY` (one owner), `-EOPNOTSUPP` (no dumb buffers) |
+| `linuxdrm_kms_output(k, i, &out, modes, max)` | the connector's `fill_modes` (`drm_helper_probe_single_connector_modes`: detect, get_modes, validation) | id, type, status (1/2/3), mode count, size in mm, name; up to `max` modes (`clock`, timings, flags, type, vrefresh, name); `-ENOENT` past the last connector |
+| `linuxdrm_kms_set(k, w, h, &pixels, &pitch)` | `drm_client_framebuffer_create` (XRGB8888 dumb buffer, vmap), `drm_client_modeset_probe`, `drm_client_modeset_commit` | the scanout's kernel view and pitch; `-EBUSY` while a master exists; `-ENOENT` when no connected output takes the size; on any failure the committed configuration stays the client's (so a restore commits it) |
+| `linuxdrm_kms_off(k)` | `drm_client_modeset_dpms(OFF)` | |
+| `linuxdrm_kms_suspend(dev)` / `_resume(dev)` | atomic module: `drm_mode_config_helper_suspend/resume`; legacy module: as `radeon_suspend_kms`/`radeon_resume_kms` (`radeon/radeon_device.c` 1562-1569, 1733-1741): every connector's DPMS off/on under the mode locks, `drm_helper_resume_force_mode` (the DOS session reprogrammed the hardware), output polling off/on only where the module initialised it (`drm_probe_helper.c` 825-842 warn otherwise) | the module's own power-management entry points are not called: the device stays powered |
+| `linuxdrm_kms_close(k)` | unlink from the client list, `drm_client_release` | |
+
+Hotplug: `drm_sysfs_hotplug_event` and the connector events call the
+platform's new `hotplug(ctx, connector_id)` hook (appended to
+`struct linuxdrm_platform`; connector 0 for a device-wide event); the
+owner probes again. Statistics (appended to `struct linuxdrm_stats`):
+`kms_policy`, `kms_refused`, `kms_hotplugs`, `kms_commits`, `kms_restores`.
+
+### 13.3 Gallium profiles, module selection, measurements (Interface)
+
+Item 3 of round 4: the CiukiOS i686 profiles of the MG21 core (7.6), the
+PE semantics of the libdrm personality's descriptors (7.4), `opengl32`'s
+module selection (lead decisions D1 and D4) and the size and memory of the
+core and of the family drivers on the baseline. Client mappings are 13.1,
+the KMS object core 13.2.
+
+#### 13.3.1 Profiles
+
+| | `ciuki-i686` (native programs) | `pe` (Win32 programs) |
+| --- | --- | --- |
+| Target | `--target=i686-unknown-elf` with the installed SDK's `ciuki-cc` ABI flags (`manifest.json`: `-march=pentiumpro`, no SSE/SSE2/MMX, `-fno-pic`, `-mstack-alignment=4`, global stack-protector guard, `-Wframe-larger-than=4096`), newlib sysroot, `-nostdinc` | `--target=i686-pc-windows-gnu -mno-ms-bitfields -march=pentiumpro`, no SSE/SSE2/MMX, `-fno-jump-tables`, `-ffreestanding -fno-builtin`, `_WIN32`/`__MINGW32__` undefined |
+| C library | SDK sysroot + `sdk/gallium/compat/ciuki/` (forced `ciuki_gallium_config.h`) + `platform/posix_ext.c`, `dl.c`, `os_misc.c` | the existing `msvcrt.dll` through Wine 10.0's CRT headers (`third_party/wine/mesa-headers`, `sdk/mesa/compat-pe`, as the classic `--pe` recipe) + `sdk/gallium/compat/pe/` (forced `pe_config.h` → `posix.h`) + `platform/pe_*.c`, `dl.c`, `os_misc.c` |
+| C++ | `compat/cxx/` (README: the names the 120 C++ units use) + `platform/cxx_runtime.cpp`; `-fno-exceptions -fno-rtti -fno-threadsafe-statics` | same |
+| Units | 822 of the manifest's 826, unchanged: the two x86-64 assembly units (`glapi_x86-64.S`, `x86-64/xform4.S`) and `libmesa_sse41` (2 units, only under `USE_SSE41`) are not built; `src/util/os_misc.c` is replaced (it ends in `#error unexpected platform` on systems it does not name: lines 72, 272, 358) | 821: as `ciuki-i686`, and `src/gallium/auxiliary/util/u_network.c` excluded (BSD sockets; its only user is the rbug remote debugger, never wrapped around the module's screens) |
+| Optimization | every unit `-O2` (meson's `-O3` groups too); `-fPIC`, `-pthread`, `-msse4.1` removed; meson's other flags kept | same, `-g0` |
+| Module | `ciuki-gallium.o`: `ld.lld -r` of the glue (whole archive) and the upstream archives it reaches, then `llvm-objcopy --keep-global-symbols`: the 31 boundary names are its only globals. A native program links it with `ciuki-cc` (static, `--no-undefined`, `--gc-sections`) | `ciukigl-<family>.dll` (D1), this round `ciukigl-softpipe.dll`: `lld-link -lldmingw /dll /entry:CgDllMain@12 /base:0x6A000000 /subsystem:windows,4.0 /osversion:4.0 /opt:ref /timestamp:0`, exports the 31 names from a `.def`; imports only `msvcrt.dll` names that Wine 10.0's `msvcrt.spec` exports (`sdk/mesa/compat-pe/msvcrt-exports.json`) and the reviewed `kernel32.dll` list (`profiles.KERNEL32`, 28 names, 20 used) |
+| Build | `python3 sdk/gallium/build.py --profile ciuki-i686 --out DIR` | `--profile pe` |
+
+Why the GNU target for the PE module: Mesa takes its POSIX paths
+(`DETECT_OS_UNIX`), which assume the GNU record layout:
+`src/mesa/main/dlist.c:663-668` keeps `OpCode opcode:16` beside a
+`uint16_t` only off Windows (`STATIC_ASSERT(sizeof(Node) == 4)`, line 711)
+and `ENUM_PACKED` (`src/util/macros.h:331-335`) packs enums under
+`__GNUC__`, which the Microsoft layout ignores (`u_prim.c:33` asserts a
+one-byte `enum pipe_prim_type`). The boundary has no bit-fields or packed
+members, and i686 MinGW aligns 64-bit members to 8 as the Microsoft ABI
+does: `tests/host/test_gallium_profiles.py` compares clang's record layouts
+of `cm_display`, `cm_cost`, `cm_device_status`, `ciuki_w32_render3d_args`
+and `ciuki_drm_info` for both targets (size, alignment, every field offset).
+
+Instruction set (PE module, audited by the same test over the whole
+disassembly, with `scripts/win32/opengl32.py`'s i686 and x87 opcode sets):
+no MMX/SSE register appears; the 583 `TZCNT` encodings are `REP BSF`,
+which "on processors that do not support TZCNT ... is executed as BSF"
+(Intel SDM Vol. 2B, TZCNT), emitted by LLVM only where a zero input is
+undefined; `XGETBV` and `FXSAVE` occur only in `util_cpu_detect_once`,
+behind CPUID OSXSAVE and SSE2 (`src/util/u_cpu_detect.c:729`, `738`,
+`752`).
+
+#### 13.3.2 Configure decisions
+
+`sdk/gallium/profiles.py` `PROBES` answers, per define, what Mesa 21.3.9's
+meson configure (`meson.build` of `mesa-21.3.9.tar.xz`: the `pre_args`
+function, header and attribute probes) found on the oracle host, for each
+profile. The build refuses a host define without a decision. Nothing probes
+the build host.
+
+| Host define (meson probe result) | ciuki-i686 | pe | Reason |
+| --- | --- | --- | --- |
+| `-DEGL_NO_X11` | kept | kept | no EGL/X11 in either profile; inert |
+| `-DENABLE_ST_OMX_BELLAGIO=0` | kept | kept | no OpenMAX frontend |
+| `-DENABLE_ST_OMX_TIZONIA=0` | kept | kept | no OpenMAX frontend |
+| `-DHAS_SCHED_GETAFFINITY` | dropped | dropped | newlib declares sched_getaffinity but the SDK libc has no definition; msvcrt has none (one CPU on the baseline) |
+| `-DHAS_SCHED_H` | kept | kept | sysroot <sched.h>; PE: sdk/mesa/compat-pe/sched.h (sched_yield) |
+| `-DHAVE_CET_H` | dropped | dropped | x86-64 CET header; i686 has none |
+| `-DHAVE_DIRENT_D_TYPE` | kept | dropped | CiukiOS <dirent.h> has d_type (CIUKI_DIRENT_METADATA); msvcrt has no dirent |
+| `-DHAVE_DLADDR` | dropped | dropped | no dynamic loader API in either profile (static native programs; PE modules are loaded by opengl32, not by Mesa) |
+| `-DHAVE_DLFCN_H` | dropped | dropped | as HAVE_DLADDR |
+| `-DHAVE_DL_ITERATE_PHDR` | dropped | dropped | as HAVE_DLADDR (build-id lookup of the disk cache) |
+| `-DHAVE_ENDIAN_H` | kept | kept | <endian.h> is compat/ciuki/endian.h (newlib <machine/endian.h>; PE: little endian) |
+| `-DHAVE_FLOCK` | dropped | dropped | newlib declares flock, the SDK libc has none; only the disk cache uses it |
+| `-DHAVE_FUNC_ATTRIBUTE_ALIAS` | kept | dropped | COFF has no ELF symbol aliases (meson answers no for windows targets) |
+| `-DHAVE_FUNC_ATTRIBUTE_CONST` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_FLATTEN` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_FORMAT` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_MALLOC` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_NORETURN` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_PACKED` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_PURE` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_RETURNS_NONNULL` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_UNUSED` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_VISIBILITY` | kept | dropped | ELF visibility; COFF exports come from the .def file |
+| `-DHAVE_FUNC_ATTRIBUTE_WARN_UNUSED_RESULT` | kept | kept | clang |
+| `-DHAVE_FUNC_ATTRIBUTE_WEAK` | kept | dropped | ELF weak definitions; not relied on in a PE image |
+| `-DHAVE_GETRANDOM` | dropped | dropped | no getrandom(2); util/rand_xor seeds from the clock |
+| `-DHAVE_LIBDRM` | kept | kept | the module carries the libdrm personality (sdk/gallium/libdrm.c) |
+| `-DHAVE_LINUX_FUTEX_H` | dropped | dropped | no futex: simple_mtx is the c11 mtx_t (util/simple_mtx.h) |
+| `-DHAVE_MEMFD_CREATE` | dropped | dropped | no memfd_create(2) |
+| `-DHAVE_MKOSTEMP` | kept | dropped | newlib provides mkostemp; msvcrt has none |
+| `-DHAVE_POSIX_MEMALIGN` | kept | dropped | newlib provides posix_memalign; PE uses Mesa's own aligned allocator (util/os_memory_aligned.h) |
+| `-DHAVE_PROGRAM_INVOCATION_NAME` | dropped | dropped | glibc only |
+| `-DHAVE_PTHREAD` | kept | kept | c11/threads.h needs threads_posix.h (it has no other non-Windows path): native libpthread; PE: compat/pe/pthread.h over kernel32 |
+| `-DHAVE_PTHREAD_SETAFFINITY` | dropped | dropped | no affinity API |
+| `-DHAVE_QSORT_R` | kept | kept | newlib qsort_r (GNU signature under _GNU_SOURCE); PE: the module's own qsort_r (compat/pe_runtime.c): without it util_qsort_r needs thread_local |
+| `-DHAVE_RANDOM_R` | dropped | dropped | glibc only |
+| `-DHAVE_STRTOK_R` | kept | kept | newlib strtok_r; PE: compat/pe_runtime.c |
+| `-DHAVE_SYS_SHM_H` | dropped | dropped | no System V shared memory |
+| `-DHAVE_TIMESPEC_GET` | dropped | dropped | neither C library has C11 timespec_get |
+| `-DHAVE_UINT128` | dropped | dropped | i686 has no __int128 |
+| `-DHAVE___BUILTIN_BSWAP32` | kept | kept | clang |
+| `-DHAVE___BUILTIN_BSWAP64` | kept | kept | clang |
+| `-DHAVE___BUILTIN_CLZ` | kept | kept | clang |
+| `-DHAVE___BUILTIN_CLZLL` | kept | kept | clang |
+| `-DHAVE___BUILTIN_CTZ` | kept | kept | clang |
+| `-DHAVE___BUILTIN_EXPECT` | kept | kept | clang |
+| `-DHAVE___BUILTIN_FFS` | kept | kept | clang |
+| `-DHAVE___BUILTIN_FFSLL` | kept | kept | clang |
+| `-DHAVE___BUILTIN_POPCOUNT` | kept | kept | clang |
+| `-DHAVE___BUILTIN_POPCOUNTLL` | kept | kept | clang |
+| `-DHAVE___BUILTIN_TYPES_COMPATIBLE_P` | kept | kept | clang |
+| `-DHAVE___BUILTIN_UNREACHABLE` | kept | kept | clang |
+| `-DMAJOR_IN_SYSMACROS` | kept | kept | compat/ciuki/sys/sysmacros.h (glibc encoding): vmw_screen.c:40-59 keys its screen table on major/minor of st_rdev |
+| `-DMESA_EXECMEM` | dropped | dropped | lead decision D6 (W^X): mapi/u_execmem.c takes its no-execmem path; rtasm_execmem.c asks mmap for PROT_READ/PROT_WRITE/PROT_EXEC, which the CiukiOS kernel (proc/uaddr.c ua_protection) and the PE module (platform/pe_files.c mmap) refuse, so translate_sse never gets code memory and translate_create returns translate_generic |
+| `-DNDEBUG` | kept | kept | release build (b_ndebug=if-release) |
+| `-DPACKAGE_BUGREPORT="https://gitlab.freedesktop.org/mesa/mesa/-/issues"` | kept | kept | upstream |
+| `-DPACKAGE_VERSION="21.3.9"` | kept | kept | upstream |
+| `-DUSE_ELF_TLS` | dropped | dropped | no compiler TLS: the SDK refuses it, and a Win98-class loader gives no static TLS to a DLL loaded at run time; glapi uses its tss path (u_current.c) |
+| `-DUSE_GCC_ATOMIC_BUILTINS` | kept | kept | clang; i686 has lock cmpxchg8b |
+| `-DUSE_SSE41` | dropped | dropped | no SSE4.1 on the baseline; native tasks run with SSE disabled |
+| `-DUSE_X86_64_ASM` | dropped | dropped | x86-64 assembly; the profiles use the C paths (glapitemp.h dispatch) |
+| `-DVK_USE_PLATFORM_DISPLAY_KHR` | kept | kept | inert (no Vulkan) |
+| `-D_FILE_OFFSET_BITS=64` | kept | dropped | newlib accepts it; msvcrt has no off64 variants |
+| `-D_GNU_SOURCE` | kept | kept | GNU qsort_r/strndup prototypes (newlib); inert for the Wine headers |
+| `-D__STDC_CONSTANT_MACROS` | kept | kept | C++ <stdint.h> macros |
+| `-D__STDC_FORMAT_MACROS` | kept | kept | C++ <inttypes.h> macros |
+| `-D__STDC_LIMIT_MACROS` | kept | kept | C++ <stdint.h> macros |
+
+Defines with no meson probe: `DETECT_OS_UNIX=1` (`src/util/detect_os.h`
+knows only the systems it lists and defaults the rest to 0; a predefined
+value stands), so `os_time.c`, `os_file.c` and `u_debug.c` take their POSIX
+paths. One vendored file was added for the profiles:
+`include/GLES/glplatform.h` (byte-identical archive member, SHA-256
+`857bf0685ecb0dddf692157ea9ef98c95e9f58b5ed0c41b26fd3fe51ed1a3624`, Apache-2.0
+notice in `NOTICE.txt`): `src/mapi/glapi/glapi_dispatch.c:44` compiles the C
+dispatch, which includes it (line 94), when `USE_X86_64_ASM` is off.
+
+#### 13.3.3 Threads, endianness, executable memory, C library gaps
+
+- **Threads.** `HAVE_PTHREAD` stays in both profiles:
+  `include/c11/threads_posix.h` is the only non-Windows C11 threads path,
+  and `src/util/u_thread.h` uses pthread barriers whenever it is set (its
+  mutex/condvar fallback is only for Apple and Haiku). `ciuki-i686`: the
+  SDK's libpthread plus `posix_ext.c` (`pthread_barrier_*` with
+  `u_thread.h`'s own fallback algorithm, lines 305-351;
+  `pthread_mutex_timedlock` polling `trylock` against the absolute
+  `CLOCK_REALTIME` deadline in 1 ms steps; `pthread_getcpuclockid` = the
+  process CPU clock; `sched_yield`). `pe`: `compat/pe/pthread.h` over
+  `kernel32` (`platform/pe_pthread.c`: critical sections, which are
+  recursive, so a `PTHREAD_MUTEX_NORMAL` relock by its owner — undefined in
+  POSIX — succeeds; condition variables; TLS slots; `CreateThread`; zero
+  static initializers set up on first use under an interlocked state word;
+  key destructors at thread end and `DLL_THREAD_DETACH`). Threads are
+  unnamed: `u_thread.h:150`'s `#warning` for `pthread_setname_np` is
+  silenced in the glue (`-Wno-#warnings`). No compiler TLS
+  (`USE_ELF_TLS` dropped): the SDK refuses it and a Windows 98-class loader
+  gives no static TLS to a DLL loaded at run time; glapi uses its `tss`
+  path (`src/mapi/u_current.c`).
+- **Endianness.** `HAVE_ENDIAN_H` stays: `compat/ciuki/endian.h` forwards to
+  newlib's `<machine/endian.h>`; `compat/pe/endian.h` states little endian.
+- **Executable memory (D6).** `MESA_EXECMEM` is dropped: `mapi/u_execmem.c`
+  takes its no-execmem path; `rtasm_execmem.c` asks `mmap` for
+  `PROT_READ|PROT_WRITE|PROT_EXEC`, which the kernel (`proc/uaddr.c`
+  `ua_protection`) and the PE module's `mmap` refuse, so `translate_sse`
+  never gets code memory and `translate_create` returns
+  `translate_generic`.
+- **Names the C libraries lack** (each file cites its users):
+  `ciuki_gallium_config.h`/`posix_ext.c`: `access`, `readlink` (−1/ENOENT,
+  upstream's answer when `/proc/self/exe` is missing), `sync` (no-op),
+  `sysconf(_SC_NPROCESSORS_ONLN)` = 1 (`radeon_drm_winsys.c:393`; the SDK's
+  `sysconf` knows only `_SC_PAGESIZE`..`_SC_THREAD_STACK_MIN`), `NSIG` 65,
+  `ERESTART` = `EINTR` (as upstream on the BSDs, `vmw_screen_ioctl.c:78-81`;
+  Linux's never reaches user space), `ETIME` 62 (`libsync.h:118`,
+  module-internal). `compat/ciuki/sys/sysmacros.h` (both profiles):
+  `major`/`minor`/`makedev` in glibc's 32-bit encoding, so
+  `MAJOR_IN_SYSMACROS` is now kept (`vmw_screen.c:40-59`).
+  `compat/ciuki/sys/poll.h`: the historic name of the SDK's `<poll.h>`
+  (`libsync.h:37`). `compat/ciuki/sys/ioctl.h` (both profiles) also gives
+  the `_IO*` encoding, as Linux's `<sys/ioctl.h>` does (`libsync.h:94-97`).
+  PE only: `platform/pe_runtime.c` (DLL entry: `.ctors` once at process
+  attach, the `atexit` list in reverse at process detach; POSIX names over
+  msvcrt/kernel32; an import msvcrt lacks is answered by defining its
+  `__imp__` pointer, the classic recipe's technique), `pe_math.c` (the C99
+  functions msvcrt.dll lacks: `trunc`/`round`/`rint` families, `fmax`/`fmin`,
+  `log2`, `exp2f`, `fmaf` correctly rounded, `fma` faithful, the UCRT
+  classification functions Wine's `<math.h>` uses), `pe_libc.c`
+  (`strtok_r`, `strndup`, `qsort_r` with the GNU signature, the i386
+  64-bit division helpers), `PATH_MAX` = `_MAX_PATH`, a 64-bit `off_t`
+  (13.3.4).
+
+#### 13.3.4 PE descriptors of the libdrm personality (amendment to 7.4)
+
+Mesa's winsys duplicate, inspect and close the DRM descriptor they are
+given (`radeon_drm_winsys.c:832-848`, `nouveau_drm_winsys.c:52-75`,
+`vmw_screen.c:138-153`: `os_dupfd_cloexec` = `fcntl(F_DUPFD_CLOEXEC)`,
+`fstat`, `close`; `util/u_hash_table.c:57-90` keys screens by
+`st_dev`/`st_ino`/`st_rdev`). `msvcrt.dll` has no `fcntl` and no device
+files, so the PE module has its own descriptor layer
+(`platform/pe_files.c`):
+
+- `cg_drm_open` (`libdrm.c`) takes a new **DRM open description** from
+  `ciuki_pe_drm_descriptor()`: a number ≥ `0x4300` (64 numbers, 8
+  descriptions). `dup` and `fcntl(F_DUPFD[_CLOEXEC])` give further numbers
+  naming the same description; `F_GETFD` answers `FD_CLOEXEC`; `close`
+  releases one number and the description with its last one; `read`/`write`
+  answer `EINVAL`, `lseek` `ESPIPE`, `isatty` 0.
+- `fstat` of a DRM number: `S_IFCHR|0666`, `st_dev` `0x4300`, `st_ino` the
+  description + 1, `st_rdev` `226 << 8` (Linux's DRM major): every
+  duplicate has the identity of its description and different descriptions
+  differ, which is what `libdrm.c`'s `device_of` and `u_hash_table.c`
+  compare. Descriptors below `0x4300` are msvcrt's, passed through.
+- Mappings: a DRM descriptor's `mmap` is the personality's (`cg_drm_mmap`,
+  bound by `drm_platform.h` in the winsys units: a `CG_DRM_IOCTL_MAP`
+  request, 13.1); anonymous mappings are `VirtualAlloc`'d (zeroed, whole
+  regions released by `munmap`), `PROT_WRITE|PROT_EXEC` together is refused
+  with `EACCES` (D6), `MAP_FIXED` `EINVAL`, any other descriptor `ENODEV`;
+  `mprotect` follows W^X. `off_t` is 64-bit in the PE profile
+  (`compat/pe/posix.h`): `src/gallium/auxiliary/os/os_mman.h:69-72` asserts
+  it in every winsys that maps objects, and a GEM object's fake mmap offset
+  lies above 4 GiB on 32-bit Linux too (`include/drm/drm_vma_manager.h:40-41`:
+  256 MiB plus up to 4 GiB). No imported msvcrt function takes `off_t`
+  (Wine declares them with `_off_t`/`long`), so only the module's own
+  declarations change.
+- **Interface change for fx-r300/fx-svga/fx-nv30:** `drm_platform.h` now
+  also binds `ioctl(fd, request, arg)` to the personality's `drmIoctl` (a
+  winsys calls `ioctl(2)` directly at `radeon_drm_bo.c:1346`,
+  `DRM_IOCTL_GEM_FLINK`; neither profile's C library has an `ioctl`, and a
+  module DRM descriptor speaks only through its display's ioctl path). The
+  forced include is unchanged; each lane updates its `PATCHES.md` row.
+- `poll` (`compat/pe/sys/poll.h`, `libsync.h:37` `sync_wait`): no
+  descriptor of a Win32 module is pollable (no msvcrt `poll`, no Winsock
+  import), so every entry with a descriptor reports `POLLNVAL` and
+  `sync_wait` fails with `EINVAL` (`libsync.h:57-60`); the kernel exports
+  no `sync_file` descriptors (4.5), so the path is not reached.
+- **errno.** `drmIoctl` sets the kernel's (Linux) numbers. msvcrt and the
+  CiukiOS set agree on 1-34; the family drivers and winsys compare only
+  names in that range (`EACCES`, `EBUSY`, `EINVAL`, `ENOMEM`, `EFAULT`,
+  `EINTR`: grep of `wt/r300`, `wt/svga`, `wt/nv30` at the revisions of
+  13.3.6). Rule: a PE family unit that compares a name above 34 with a
+  kernel answer is compiled with the kernel's numbers, as
+  `profiles.PE_KERNEL_ERRNO_UNITS` does for `drm_wire.c` and `device.c`.
+
+#### 13.3.5 Module selection in opengl32 (D1, D4; amendment to 7.2)
+
+`sdk/win32/opengl32/module.c` (`module.h`), following the Windows OpenGL
+runtime's ICD model (the runtime reads the name of the ICD the display
+driver registers and loads it: Microsoft, "Loading an OpenGL Installable
+Client Driver",
+<https://learn.microsoft.com/en-us/windows-hardware/drivers/display/loading-an-opengl-installable-client-driver>):
+
+- One module serves a process. The **classic** table is the static Mesa
+  7.11.2 core linked into `opengl32.dll`; a **Gallium** table is filled from
+  the family's DLL by `GetProcAddress`, all 26 entries or none
+  (`cm_platform_*`, `cm_create`..`cm_get_cost`, the swap-control trio, the
+  12 `cm_device_*` functions `opengl32` calls); the DLL's
+  `cm_platform_initialize` runs once at selection, and `opengl32`'s
+  shutdown reaches only the selected module.
+- DLL names: family 11 `ciukigl-r300.dll`, 12 `ciukigl-nv30.dll`, 13
+  `ciukigl-svga.dll`, 14 `ciukigl-i915.dll`, softpipe (`0x8001`)
+  `ciukigl-softpipe.dll`; families 0-10 select the classic module.
+- `gl_module_select(family)`: 1 when that module now serves (or already
+  served) the process; 0 when the DLL does not load or lacks a boundary
+  function (unloaded again; recorded once per family:
+  `[gl] module refused dll=<name> reason=load|export [name=<function>]`;
+  the context keeps the software provider); −1 once another module serves
+  the process (`mesa_dispatch.inc` caches entry points).
+- The first device of the process decides, with no request beyond
+  today's for the classic families: the module in use (classic until a
+  selection) makes the attempt; `mesa.c`'s `exchange` records the family
+  of every successful DRM `OPEN`/`QUERY` reply (`ciuki_drm_info.driver`).
+  A successful attempt fixes that module for the process. When the reply
+  names a Gallium family, the classic adapter has refused it
+  (`sdk/mesa/device.c` has no `cm_driver` for it and closes the `OPEN`),
+  so `opengl32` selects the family's DLL and repeats the attempt once
+  (one extra `OPEN`/`CLOSE` pair, once per process, only for Gallium
+  families). A first design asked a separate `QUERY` before every first
+  open; it was dropped because a `QUERY` runs the family driver's `open`
+  in planning mode (`drm/drm.c:222-246`), an extra kernel request that the
+  window-refusal model of the MGA WGL test counts (`mesa_window_refusal.h:115`).
+- `opengl32.dll` imports only `GetModuleHandleA`/`GetProcAddress` from
+  `kernel32` (`scripts/win32/opengl32.py`); `LoadLibraryA`, `FreeLibrary`
+  and `GetEnvironmentVariableA` are looked up through them, as `census.c`
+  does.
+- **D4.** `CIUKI_GL_SOFTWARE=softpipe` (exactly; read once per process)
+  makes a context without a hardware lease (not a capability context, with
+  a RAM back buffer) a softpipe context of `ciukigl-softpipe.dll`, drawing
+  into the software provider's XRGB8888 back buffer at the bind size; any
+  other value or none keeps the fixed-function software provider (the
+  default). Its frames take the software presenter's path (`present.c`,
+  `gl_mesa_present` answers −2), `glFlush`/`glFinish` of the front call
+  `gl_present`, swap control is the software provider's timed wait
+  (`gl_mesa_software`, `swap_control.c`), a drawable resized after the bind
+  refuses frames (recorded once), and softpipe contexts share only with
+  softpipe contexts. Because one module serves a process, a process that
+  chose softpipe gets no hardware module afterwards (−1).
+- **Boundary (7.2):** the Gallium module now exports fx-cxwglswap's
+  swap-control trio too: `cm_swap_control` 0, `cm_set_swap_interval` −22
+  for a negative interval else −95, `cm_wait_swap` −95, the classic
+  loader's answers for a driver without `swap_interval`/`wait_swap`
+  (`sdk/mesa/loader.c`); 14 `cm_*` + 17 `cm_device_*` = 31 exports. A
+  Gallium hardware family gains swap control when its winsys reaches the
+  vblank service (12.5).
+
+#### 13.3.6 Measurements (2026-11-25, host tools; baseline: `hardware-baseline.md`, 128 MiB reference gate, 64 MiB scope target)
+
+Core module (`tests/host/test_gallium_profiles.py`,
+`build/host/gallium-profiles/measurements.json`):
+
+| Item | Measured | How |
+| --- | --- | --- |
+| `ciukigl-softpipe.dll` | file 8 628 224 B; `SizeOfImage` 9 150 464 B (`.text` 5 663 293, `.rdata` 1 367 208, `.data` 1 862 788 incl. BSS, `.reloc` 246 312) | `llvm-readobj --file-headers --sections` |
+| `ciuki-gallium.o` in a native program | +7 263 010 B text, +1 348 972 B data, +524 980 B BSS over the baseline program (39 096/1 840/1 636); program `PT_LOAD` total 9 179 538 B | `ciuki-cc` static links of `gallium_native_link.c` with and without the module, `llvm-size`, `llvm-readelf -l` |
+| softpipe context, PE module under Wine (64x48 drawable) | msvcrt heap +204 041 136 B at `cm_create`; +807 948 B more after one frame; 262 468 B left after `cm_destroy` (module still loaded) | `_heapwalk` in `gallium_pe_wine.c` |
+| softpipe context, host twin (x86-64 `libciuki-gallium.so`, 640x480) | heap +209 620 336 B at `cm_create`; resident set +60 030 976 B (57.2 MiB) at `cm_create`, +71 380 992 B (68.1 MiB) through one frame; 18 518 016 B resident after `cm_destroy` | `mallinfo2`, `/proc/self/statm` (`gallium_module_select_test measure`) |
+
+The context cost is upstream softpipe's: `softpipe_create_context`
+allocates `tex_cache[PIPE_SHADER_TYPES][PIPE_MAX_SHADER_SAMPLER_VIEWS]` =
+6 × 128 texture tile caches (`sp_context.c:266-273`, `sp_context.h:206`),
+each 16 entries of 32×32×4 floats = 256 KiB (`sp_tex_tile_cache.h:68-91`),
+192 MiB in all, and the constructor writes one word in each 16 KiB entry
+(`sp_tex_tile_cache.c:47-64`), so 768 × 16 pages = 48 MiB become resident at creation.
+That exceeds the 64 MiB target and most of a 128 MiB machine (decision R4-G1 of the round 4 report).
+
+Family drivers (lanes' branches read with `git archive` into
+`build/gpuplat/r4-<family>/`; their manifest units missing from this
+lane's manifest compiled with this lane's profiles, including the lanes'
+pinned libdrm 2.4.110 headers and `drm_platform.h` in the winsys
+libraries; sums of `.text*`/`.rodata*`/`.rdata*`/`.data*`/`.bss*` of the
+objects with `-ffunction-sections`, before `--gc-sections`/`/opt:ref`, so
+upper bounds; the family glue of each lane is not included):
+
+| Family (revision) | Units | `pe` code / rodata / data / bss (B) | `ciuki-i686` code / rodata / data / bss (B) |
+| --- | --- | --- | --- |
+| r300 (`wt/r300` 6a7e901a0) | 62 of 62 (libr300 57, libradeonwinsys 4, galliumvl stub 1) | 240 412 / 23 036 / 0 / 40 | 222 828 / 51 735 / 0 / 44 |
+| svga (`wt/svga` eed564702) | 70 of 70 (libsvga 57, libsvgadrm 13) | 302 140 / 51 634 / 2 160 / 406 | 293 850 / 64 761 / 1 912 / 406 |
+| nv30 (`wt/nv30` ddc10730a) | 85 of 113 | 436 834 / 91 793 / 4 576 / 588 | 445 126 / 104 800 / 4 576 / 592 |
+| i915 (`wt/i915` a95e6362d) | — | no Gallium manifest on that branch (round 1: classic Mesa 7.11.2 i915 and the Linux i915 subset) | — |
+
+nv30: the 28 units of libnouveau's NV50+ shader compiler
+(`src/gallium/drivers/nouveau/codegen/nv50_ir*.cpp`) need `<deque>`,
+`<map>` and `<set>`, which the profiles' C++ subset does not have
+(decision R4-G2). Every other family unit compiles unchanged in both
+profiles after this round's additions (64-bit `off_t`, `ioctl` binding,
+`poll`, sysmacros, `ERESTART`/`ETIME`, `PATH_MAX`, `sysconf`).
+A family DLL is therefore ≈ the core (9.15 MB image) + 0.3–0.55 MB of
+family code and data.
+
+#### 13.3.7 Evidence still needed
+
+- On CiukiOS: `ciukigl-softpipe.dll` loaded by the real `opengl32.dll`
+  under the CiukiOS loader and kernel32 (QEMU, the lead), with the
+  softpipe option; the native object in a CiukiOS program; the resident
+  memory of a softpipe context on a 128 MiB profile.
+- Family DLLs: each lane links `ciukigl-<family>.dll` with `link_pe(name=)`
+  once its glue moves to the round 3/4 services; the selection path then
+  runs against the real DLL in the host model and in QEMU.
+
+### 13.4 IRQ attach on fx-legacydrm's DRI1 core
+
+`linuxdrm/irq_kernel.c` (`irq_kernel.h`: `linuxdrm_kernel_irq_hooks(platform,
+pci_func, owner)`) fills `irq_attach`, `irq_detach`, `irq_save`,
+`irq_restore` with fx-legacydrm's unchanged kernel platform
+(`drm/dri1_irq.c`, `drm/dri1_irq_kernel.c`, `wt/legacydrm` round 3 =
+`a5a0a3faa`; the branch head `6031aabeb` has the same four files), so a
+whole module and a classic DRI1 module reach the PCI line the same way and
+never at once (the display slot is one):
+
+| linuxdrm hook | on the DRI1 core |
+| --- | --- |
+| `irq_attach(irq)` | `dri1_kernel_claim(DRI1_DISPLAY_SLOT, func, owner)`: a firmware-proven shareable level route; `-ENODEV` (no route or pin) and `-EIO` (a line the registry quarantined) become `-ENODEV`, the layer's polled mode; `-EBUSY` (another owner) fails the module's `request_irq`; a claimed line other than the owner record's `irq` is released and refused (`-EINVAL`); then `dri1_init` of the slot's device, `dri1_kernel_bind`, `dri1_irq_install(line)`. The chain member's callback is `dri1_irq_dispatch` -> `linuxdrm_irq(linuxdrm_bound())` (the layer compares the pointer before using it) |
+| `irq_detach(irq)` | `dri1_irq_uninstall` (the member stops entering the layer at once: `sources_masked`), or `dri1_irq_detach` on a retry after a refused chain removal (`-EBUSY` until the chain lets it go); then `dri1_kernel_bind(slot, NULL)` and `dri1_kernel_release` (`-EIO` for a quarantined claim: the member is gone, the slot records it) |
+| `irq_save` / `irq_restore` | `dri1_kernel_platform.lock` / `unlock` |
+
+Correction to 12.5: `dri1_init` requires one CRTC and the vblank hooks, so
+the slot's device declares one CRTC whose hooks refuse (`-EINVAL`); a whole
+module's vblank stays upstream `drm_vblank.c` inside the layer. `wake` and
+`step` stay in the lane's platform record (12.1). Build: `irq_kernel.c`
+includes `../drm/dri1_irq*.h`, so it is linked with the layer once
+`wt/legacydrm` is integrated; until then the host tier builds it (and the
+core's two units, kernel flags) against the pinned commit's files read with
+`git show` into `build/host/linuxdrm-dri1/`, and it uses the tree's files as
+soon as they exist.
+
+### 13.5 What the family lanes see
+
+- Module records written before round 4 bind unchanged: a `DRIVER_MODESET`
+  module without a policy is OBJECTS (radeon_kms for fx-r300, vmwgfx for
+  fx-svga where the DDX is UMS). fx-i915 and fx-nv30 declare
+  `.kms = LINUXDRM_KMS_PROVIDER` with `LINUXDRM_SVC_KMS`.
+- fx-r300 stands in for the KMS helper headers in its own
+  `radeon_kms/include/ciuki_radeon_kms_kms.h` (`wt/r300` 6a7e901a0); with
+  13.2 those come from the layer's compiled units instead (one copy).
+- The KMS lookups are real: a module (or test) that hand-built CRTC lists
+  for the round-3 stand-ins initialises its mode config with the KMS core
+  (`drmm_mode_config_init`, planes, `drm_crtc_init_with_planes`), as
+  `tests/host/linuxdrm/round3_driver.c` now does.
+- Appended, optional: `linuxdrm_platform.hotplug`; `linuxdrm_ciuki_owner`
+  `map_client`, `revoke_client`, `unmap_client`, `present_bo`; stats fields.
+- `linuxdrm_close` answers `-EBUSY` while the file has client mappings.
+- The kernel lane that links the layer adds `kernel.c`
+  (`linuxdrm_kernel_vm_hooks`, `linuxdrm_kernel_owner_hooks`) and, with
+  fx-legacydrm merged, `irq_kernel.c`. (Superseded in round 5, 14.1: one
+  kernel platform record with every hook, `linuxdrm_kernel_vm_hooks` gone,
+  `irq_kernel.c` listed and empty without the DRI1 core.)
+
+### 13.6 Open, with the evidence each needs
+
+| Piece | Status | Needs |
+| --- | --- | --- |
+| Kernel platform record (alloc, clock, log, wake/step) and the layer's link into `scripts/build_kernel.py` | page service, client mappings and IRQ hooks written (13.1, 13.4); the rest is the first module lane's | that lane's boot smoke; tester logs |
+| IRQ hooks in the kernel build | host model and i686 objects against `wt/legacydrm` | fx-legacydrm merged; QEMU device IRQ; boards |
+| Client mappings on real page tables | `uaddr.c`/`vmm.c` production code host-tested (fake physical memory) and end to end in the `-m32` personality tier | QEMU with a TTM module (vmwgfx or radeon); boards for WC through PAT |
+| PAT write-combining | host-tested MSR/CR sequence | QEMU (TCG keeps PAT as an MSR only), then a Pentium III/Pentium 4 board: measured copy rate to a WC page |
+| KMS PROVIDER with a real module | atomic and legacy test modules on the unchanged core | fx-i915 / fx-nv30 modules; QEMU `-vga std` has no PROVIDER module; boards |
+| OBJECTS probe audit | rule written (13.2) | each OBJECTS lane lists what its probe programs (radeon: `radeon_fbdev_init`) |
+| Firmware hook location | API done (12.6) | N6 |
+| `drm_cache.c`, PRIME, syncobj | not compiled / refused | a module that needs them |
+
+### 13.7 Round 4 record
+
+Files: `src/kernel/include/ciuki/abi.h` (MAP/UNMAP/PRESENT records),
+`tests/host/abi_layout_test.c`, `docs/developer-api.md`;
+`src/kernel/core/mtrr.c`, `vmm.c`, `render3d_transport.c`
+(`w32_render3d_locked`), `src/kernel/proc/uaddr.c`,
+`src/kernel/include/ciuki/{mm.h,mtrr.h,uaddr.h}`,
+`src/kernel/drivers/video/render3d.h`; `linuxdrm/` `adapter.[ch]`,
+`map.c`, `kernel.c`, `kms.c`, `irq_kernel.[ch]`, `device.c`, `excluded.c`,
+`mem.c`, `port.[ch]`, `linuxdrm.h`, `build.py`, `include/ciuki_linuxdrm.h`,
+`include/linux/{fb,i2c,kfifo,sync_file}.h`; `third_party/linux-drm-6.1.100`
+(89 new upstream files, notices, hashes, PATCHES.md items 28-34);
+`sdk/gallium/{cg_drm.h,drm_wire.c,libdrm.c}`; tests
+`tests/host/test_linuxdrm.py`, `linuxdrm/round4_driver.c`,
+`linuxdrm/round4_kms.[ch]`, `linuxdrm/ciukimap_drm.h`,
+`linuxdrm_kms_test.c`, `linuxdrm_irq_kernel_test.c`,
+`gallium_map_{test,kernel,host}.[ch]`, `linuxdrm_test.c` and
+`linuxdrm_round3_test.c` (refusal expectations), `linuxdrm/round3_driver.c`
+(KMS core CRTC), `kernel_pde_test.c`, `mtrr_test.c`,
+`proc/ua_device_test.c`, `scripts/test/host_kernel_tests.sh`. Item 3:
+`sdk/gallium/profiles.py`, `build.py` (profiles), `frontend.c`
+(swap-control trio), `libdrm.c` (PE descriptors), `drm_platform.h`
+(`ioctl` binding), `compat/ciuki/`, `compat/cxx/`, `compat/pe/`,
+`platform/` (`posix_ext.c`, `dl.c`, `os_misc.c`, `cxx_runtime.cpp`,
+`pe_runtime.c`, `pe_pthread.c`, `pe_files.c`, `pe_math.c`, `pe_libc.c`);
+`sdk/win32/opengl32/module.[ch]`, `mesa.[ch]`, `present.c`,
+`swap_control.c`; `third_party/mesa-21.3.9/include/GLES/glplatform.h`
+with its hash, notice and PATCHES.md row; tests
+`tests/host/test_gallium_profiles.py`, `gallium_module_select_test.c`,
+`gallium_pe_wine.c`, `gallium_native_link.c`, `gallium_pe_libc_test.c`,
+`gallium_pe_math_test.c`, `gallium_cxx_subset_test.cpp`,
+`test_gallium_core.py` (boundary). Verification:
+`build/codex/gpuplat-report.md`, round 4 section.
+
+## 14. Round 5: one platform with fx-svga, amendments, lead decisions (Interface)
+
+Inputs: `git merge --no-commit --no-ff wt/beta-img53L` (69cdbdaf2, with
+fx-svga round 4 at 2c8ba808d; conflicts in 11 files, resolved here), the
+amendment list `build/codex/gpuplat-r5-items.md`, the lead's decisions on
+round 4. fx-r300 round 5 reached the integration (225a5f8f0, 09:47) after
+this merge started; its side of 14.3-14.4 is listed in 14.13.
+
+### 14.1 One kernel platform, one PRESENT
+
+- **Records and numbers** (`abi.h`): `struct ciuki_drm_map` (32 B),
+  `struct ciuki_drm_unmap` (16 B), `struct ciuki_drm_present` (24 B:
+  `handle`, `offset`, `pitch`, `width`, `height`, `cpp`);
+  `CIUKI_DRM_IOCTL_TYPE` 0x43, `_MAP` 0xC0204301, `_UNMAP` 0x40104302,
+  `_PRESENT` 0x40184303. fx-svga round 4 (first in the integration) and
+  this lane's round 4 had chosen the same request (`_IOW('C', 3, 24 B)`)
+  and the same layout for PRESENT: one record remains, under svga's name;
+  this lane's `ciuki_drm_present_bo` is gone (it never reached the
+  integration). No number is reused or renumbered; no syscall or message
+  number is added (the requests travel in `CIUKI_DRM_CONTROL_REF`).
+  `sdk/gallium/cg_drm.h` restates the three records (`drm_wire.c` asserts
+  equality; `test_vmwgfx_port.py` checks PRESENT's).
+- **Adapter** (`adapter.[ch]`): every type-`'C'` request is answered by the
+  adapter and never reaches the module (unknown ones: `-ENOTTY`). PRESENT:
+  the record's shape is checked (cpp 2 or 4, 1..8192 pixels each way,
+  `pitch` >= a row) and goes to the owner's one hook
+  `present_bo(ctx, file, record, lease)` with the layout the owner planned
+  at the client's OPEN; without the hook `-ENOTTY` (the client's CPU path).
+  An owner that presents with the CPU calls
+  `linuxdrm_ciuki_present_view(file, record, &view)` (the module's vmap of
+  the object, every row checked inside it; `-ENOENT` unknown handle) and
+  `linuxdrm_ciuki_present_view_end`. MAP/UNMAP are 13.1's.
+- **Kernel platform** (`linuxdrm/kernel.[ch]`, one file): fx-svga's
+  allocation classes, clock, wait step, log, pinned DMA runs (MM_DMA, `mm_pin`)
+  and statistics, plus this lane's memory types (`set_caching` =
+  `vmm_direct_caching`), `vmap`/`vunmap` with the pages' own direct-map
+  type, `unmap` = `linuxdrm_ciuki_revoke`, and the client-mapping owner
+  hooks `linuxdrm_kernel_owner_hooks`. A DMA run whose pages are not
+  write-back again at its free is retained, never handed back with another
+  type. Interrupts: `linuxdrm_kernel_irq_route(record)` installs a display
+  owner's routed-line service (irq_kernel.c's `linuxdrm_kernel_irq_hooks`
+  fills such a record); without one, or when it answers `-ENODEV`, the
+  polled mode N9. `-EBUSY` while a line is attached through the current
+  route. `linuxdrm_kernel_vm_hooks` is gone (the record has every hook).
+- **Build**: fx-svga's step in `scripts/build_kernel.py` (the layer's
+  recipe, `scripts/linuxdrm_combine.py`, vmwgfx as the first module); the
+  layer's kernel files are `adapter.c`, `kernel.c` and `irq_kernel.c`, the
+  last compiled empty until fx-legacydrm's DRI1 core is in the tree
+  (`__has_include`).
+- **vmwgfx on the unified layer**: the owner carries the kernel's
+  client-mapping hooks (the winsys' `os_mmap` of buffer objects, D2); the
+  overlay's stand-ins for names the layer compiles since round 4 are gone
+  (`drm_framebuffer_lookup`, `drm_mode_object_put`,
+  `drm_modeset_lock_all/unlock_all`, `drm_sysfs_hotplug_event`,
+  `memdup_array_user`, `struct sync_file` and the fd refusals, `struct
+  device_driver`); its choice-only `vmw_kms_init` now initialises the mode
+  configuration as upstream (`drm_mode_config_init`, limits;
+  `vmw_kms_close` cleans it up), so `drm_dev_register`'s
+  `drm_mode_config_validate`/`drm_modeset_register_all` walk empty lists;
+  the OBJECTS guard gives a configuration without `fb_create` a refusal
+  (`-EOPNOTSUPP`) where Linux would call NULL.
+- Defect of round 4 found by the merge: `proc/surface.c` initialised
+  `struct ua_shared` positionally, which `-Wextra -Werror` refuses since
+  round 4 appended `fault`; designated initializers now. Every C file of
+  the kernel build's main loop (547) compiles with the kernel flags.
+
+### 14.2 Verifier sync service (fx-nv30 amendments 6 and 10, D5)
+
+`linuxdrm.h`, interface as fx-nv30 proposed it, unchanged:
+
+```c
+struct linuxdrm_vsync {
+    void *ctx;
+    struct dma_fence *(*queue_prefix)(void *ctx, uint32_t range, uint32_t word);
+    int (*engines_idle)(void *ctx);          /* may be NULL */
+};
+int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+```
+
+From the module's own code inside a layer operation (its ioctl), never
+from an interrupt. `queue_prefix` returns the prefix's fence (the layer
+drops the reference), NULL when nothing was queued, or an `ERR_PTR`; the
+layer waits on it uninterruptibly (`dma_fence_wait_timeout`,
+1..`LINUXDRM_UNBOUNDED_WAIT_MS`), then polls `engines_idle` at its wait
+steps (`-EBUSY` busy, 0 idle, other `-errno` stops) within the same bound.
+An expired bound is the layer's hung wait: the device is quarantined and
+the operation unwinds with `-ETIMEDOUT`. `-EIO` on a quarantined device,
+`-EINVAL` for a bad record, a zero or unbounded timeout, or outside an
+operation. Counted: `linuxdrm_stats.syncs`, `sync_refused`, `sync_wait_ns`.
+An i915 gen2/gen3 verifier uses the same seam.
+
+### 14.3 One copy of each shared Linux service
+
+- `drivers/gpu/drm/drm_gem_ttm_helper.c` (with its header) is compiled
+  once in the layer (`TTM_HELPER_UNITS`, the same lines as `wt/nv30`
+  912b43fbd, amendment 9); fx-svga's copy is gone (its import lists both
+  files as shared units); fx-r300 (`radeon_kms/build.py` `HELPER_UNITS`)
+  and fx-nv30 delete theirs at their merges.
+- `mm/dmapool.c` (`CONFIG_DMA_POOL`) compiled unchanged; the glue gives
+  `struct device` its `dma_pools` list (initialised by
+  `device_initialize`, `drivers/base/core.c:3152`), device attributes
+  without sysfs, devres nodes (`devres_alloc/add/free/release` on the
+  layer's managed actions) and `want_init_on_alloc/free`. vmwgfx's
+  command-buffer headers use it (fx-svga's copy is gone).
+- The PCI function vocabulary (`struct resource`, `struct pci_dev` with
+  Linux's member names, `to_pci_dev`, `pci_resource_start/end/flags/len`)
+  is the layer's; vmwgfx's overlay copy is gone; radeon_kms
+  (`ciuki_radeon_kms_ldrm.h`, members `resource_start[]/resource_len[]`
+  become `resource[]`) and nouveau61 (`ciuki_nv61_linux.h`) switch at
+  their merges.
+- The libdrm personality keeps its own copy of the display it opens a
+  descriptor for (fx-svga finding F-G1): `cg_drm_display(fd)` returns the
+  copy; a mapping keeps the `opaque`/`ioctl` pair its UNMAP needs, so it
+  outlives its device's close. svga.c's per-screen copy is gone; nouveau's
+  interim `sdk/gallium/nouveau/drm.c` (amendment 2) is deleted by fx-nv30 at
+  its merge in favour of `libdrm.c`.
+
+### 14.4 AGP
+
+- **Rebind after eviction (N8, lead decision)**: listed patch
+  `linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch` on
+  `ttm_agp_backend.c` (applied to a build copy; the vendored file stays
+  the archive's): the kept `agp_memory` is bound again at the object's
+  new place with its current pages, and a bound object's destroy frees it.
+  Mainline (master, 2026-11-25) still has the v6.1.100 behaviour. With it,
+  fx-r300 can return `radeon.agpmode` to the upstream default (AGP) and
+  drop its D15 refusal.
+- **`agp_kern_info.device`** (fx-r300 D17): `agp_copy_info` fills it with
+  the host bridge the platform's seam reports (vendor, device, class
+  `PCI_CLASS_BRIDGE_HOST`, no subsystem ids), as
+  `drivers/char/agp/backend.c` sets `bridge->dev`; fx-r300's
+  `ciuki_radeon_kms_agp_copy_info` interposition and its `UNIT_DEFINES`
+  entry go at its merge.
+
+### 14.5 Kernel-owned command memory (fx-nv30 amendment 8)
+
+A module allocates the memory the GPU executes after verification (and
+copies of data a verifier must read) as TTM kernel objects:
+`ttm_bo_init_validate(bdev, bo, ttm_bo_type_kernel, placement, ...)`.
+TTM gives a vma node (mmap offset) only to device and sg objects
+(`ttm_bo.c` `ttm_bo_init_reserved`), so no client MAP can name a kernel
+object; the module maps it with `ttm_bo_kmap`/`ttm_bo_vmap`, in any
+placement, and it moves and is evicted like any TTM object (pin it with
+`ttm_bo_pin` while the GPU may read it). No new layer interface.
+
+### 14.6 PAT at boot (lead decision)
+
+`core/main.c` calls `mtrr_pat_write_combining()` right after paging and the
+kernel heap are up, before the registry and any driver, as Linux programs
+PAT on the boot CPU (`mtrr_bp_init` -> `mtrr_bp_pat_init` -> `pat_init`).
+Same sequence and refusals as 13.1; later requests find it done. QEMU TCG
+keeps the MSR only; the boards' `[mm] pat write-combining result=` line is
+the evidence.
+
+### 14.7 softpipe and physical RAM (lead decision R4-G1 (a))
+
+`opengl32` refuses `CIUKI_GL_SOFTWARE=softpipe` (the fixed-function
+provider stays) when `GlobalMemoryStatus` reports less than
+`GL_SOFTPIPE_MIN_PHYS` = 240 MiB of physical memory: 256 MB less up to
+16 MB a firmware or shared-memory display reserves; recorded once
+(`[gl] module refused dll=ciukigl-softpipe.dll reason=physical-ram`).
+Measured (2026-11-25, `test_gallium_profiles.py`): a softpipe context's
+heap is about 204 MB under Wine (i686 PE module, msvcrt heap after
+`cm_create`: 204 075 091 B) and 210 MB on the host twin
+(209 620 336 B), of which 60.3 MB are resident at `cm_create` and 71.6 MB
+after one 640x480 frame (host twin `/proc/self/statm`). Decision needed:
+the 16 MB tolerance (a 256 MB machine with a 32 MB shared-memory display
+reports about 224 MB and is refused).
+
+### 14.8 KMS suspend/resume around DOS sessions (lead decision)
+
+PROVIDER modules: `drm_mode_config_helper_suspend/resume` for atomic
+modules (13.2, unchanged); a legacy (non-atomic) PROVIDER module cannot use
+that helper (`drm_atomic_helper_suspend` duplicates atomic state), so it
+keeps the legacy drivers' own sequence (radeon_suspend_kms/nouveau's nv04
+display: DPMS off, `drm_helper_resume_force_mode`). UMS/OBJECTS modules:
+the legacy path of 13.2 is enough (lead decision).
+
+### 14.9 One profile module per family (D1)
+
+`sdk/gallium/profiles.py` `FAMILY_LIBRARIES`/`FAMILY_GLUE`/`MODULE_FAMILIES`;
+`build.py --profile ciuki-i686|pe --family softpipe|svga`. The host module
+keeps every family of the shared manifest (the host tests drive them all);
+a profile module carries the MG21 core with softpipe and at most one
+hardware family (`families.c` by `CG_MODULE_FAMILY_*`). Measured
+2026-11-25: `ciukigl-softpipe.dll` unchanged (821 upstream + 14 glue units;
+svga's 70 units left out); `ciukigl-svga.dll` 891 upstream + 16 glue units,
+8 975 872 B (`SizeOfImage` 9 506 816; `.text` 5 981 353, `.rdata`
+1 392 474, `.data` 1 870 096 incl. BSS (1 350 144 in the file), `.reloc`
+250 144), imports 82 msvcrt.dll names (all in Wine 10.0 msvcrt.spec) and
+the 20 reviewed kernel32.dll names, exports the 31 `cm_*` names; SHA-256
+`105c8974dd1accea22277f2e082f3bf3bcafe0ecd11c763c1e6a7f6554294f51`
+(rebuilt identically). `test_gallium_profiles.py` builds and audits both
+modules: the same i686/x87 opcode audit as softpipe's (596 TZCNT encodings
+= BSF; XGETBV/FXSAVE only in `util_cpu_detect_once`; no vector register),
+and each module's map holds `softpipe_create_screen` and only its own
+family's code (`svga_screen_create` in the svga module only). Not run for
+it yet: a Wine frame (no SVGA device there) and a CiukiOS loader run. A
+lane adds its family's entry (nv30: its libraries in `FAMILY_LIBRARIES`,
+the 28 NV50+ codegen units in `FAMILY_EXCLUDED_UNITS`; the link-time
+reachability check of the lead's decision R4-G2 is the PE link's refusal
+of any undefined name and the native module's `ciuki-cc --no-undefined`
+link test).
+
+### 14.10 BAR sizes at enumeration (fx-nv30 amendment 7, lead decision)
+
+`core/registry.c` `pci_size_bars`: every BAR of a type-0 function is
+sized once, at `pci_scan`, as Linux v6.1.100 `drivers/pci/probe.c`
+`__pci_read_base` does at enumeration and as Windows 98's PCI bus
+enumerator reports each device's resource requirements to the
+Configuration Manager (Windows 98 Resource Kit, chapter 28,
+"Configuration Manager"): memory and I/O decode off for the function
+(never for a host bridge, Linux `quirk_mmio_always_on`), all ones written,
+read back, the value restored (a 64-bit BAR's upper half too), the command
+register restored, interrupts off and no log line meanwhile; the status
+half is written as zero (nothing acknowledged). `pci_bar_bytes(func, bar)`
+publishes the size (entries and inventory copies; `struct pci_func` keeps
+its size, the owners' stack copies stay inside the 4 KiB frame); 0 for no
+BAR, an all-ones answer, a base above 4 GiB or 2 GiB and more. The boot log
+line is `[registry] N reservations, M PCI functions, K BARs sized`.
+This reverses the registry's "read-only inventory" wording
+(`device-manager.md` notes it); the display ownership gate still never
+sizes (`display-driver-model.md`). Owners fill `linuxdrm_owner.bar_bytes`
+from it (fx-nv30's `nouveau61_platform.c` sizing goes); the existing
+classic owners keep their known sizes.
+
+### 14.11 fx-nv30 amendments 11, 13, 14, 15
+
+11, 13 and 14 are adopted unchanged (the hunks of `wt/nv30` 912b43fbd):
+modules whose probe registers the `drm_device`; deferred work at a wait
+step under only sleeping locks; total `__ffs64`; shmem backing files of
+GEM objects (PATCHES.md item 39). 15: (a) the kernel side of MAP is 13.1
+(system/GTT pages, D2); a VRAM object answers `EOPNOTSUPP`, where
+fx-nv30's host stand-in maps VRAM aperture frames, so Mesa nv30's CPU
+access to VRAM buffers must go through GART staging (its transfers mostly
+do) or a D2 amendment for aperture mappings (decision needed); (b) the
+32-bit Gallium module is 13.3 / 14.9 (`--family nv30` once fx-nv30 adds its
+entry). The nv30 Mesa tier can then use the adapter's MAP as
+`tests/host/gallium_map_test.c` does instead of its in-process fixture.
+
+### 14.12 Lanes adopt
+
+`drm_platform.h`'s `ioctl` binding (lead decision R4-G3; each lane's
+PATCHES.md row); the layer's PCI vocabulary, `drm_gem_ttm_helper.c`,
+`mm/dmapool.c` and the libdrm personality (14.3); `linuxdrm_vsync` (14.2);
+`pci_bar_bytes` (14.10).
+
+### 14.13 Open, with the evidence each needs
+
+| Piece | Status | Needs |
+| --- | --- | --- |
+| fx-r300 round 5 merge (225a5f8f0) | not in this merge (landed after it) | delete its helper copy and `agp_copy_info` interposition, switch to the layer's `struct pci_dev`, agpmode back to AGP; its host suites on the result |
+| fx-nv30 merge | amendments adopted with identical hunks | delete its `drm.c`, helper copy and PCI vocabulary; `--family nv30`; `linuxdrm_vsync` in `vpush.c` |
+| BAR sizing at boot | host model (`registry_bar_size_test.c`) | QEMU boot smoke (lead); every tester log's `[registry]` line; a board with a 64-bit BAR |
+| PAT at boot | host-tested sequence (13.1) | boot smoke; boards' `[mm] pat` line |
+| svga family module | links, imports/exports and opcode audit (14.9) | CiukiOS loader run on an SVGA II host |
+| IRQ route | host model | fx-legacydrm merged, then a module owner calling `linuxdrm_kernel_irq_route` |
+
+## 15. fx-r300 lane note (2026-11-25)
+
+(Numbered 13 on the integration branch; renumbered 15 when the round-6
+merge joined it with this lane's sections 13 and 14.)
 
 Recorded by the R300 lane (round 2); it amends no decision of this contract.
 
@@ -1252,3 +2171,32 @@ Recorded by the R300 lane (round 2); it amends no decision of this contract.
   restarts its engine between sessions must use the upstream
   suspend/resume subset in full (radeon: the write-back page and the fence
   location, not only the CP), or ring bookkeeping goes stale.
+
+  Round 7 (f7-family-radeon-r300.md 15; owner decisions of 2026-11-25
+  14:35). Amendments implemented in the layer for this lane's needs, all
+  appended and optional (NULL keeps the previous behaviour; vmwgfx and the
+  layer's own suite unchanged and passing), listed for fx-gpuplat's review:
+  (i) `struct linuxdrm_owner.io_ctx/io_map/io_unmap`: `ldrm_ioremap` of a
+  BAR the owner does not map whole (`bar_map[b]` NULL) asks the owner for a
+  mapping of only that range and `ldrm_iounmap` gives it back (the iomap
+  slot remembers it), as Linux ioremap maps only what TTM asks for
+  (`ttm_bo_ioremap`, `ttm_kmap_iter_linear_io_init`); this replaces (f)
+  above: the R300 owner lends the whole VRAM aperture and maps on demand in
+  a 32 MiB io window (r300 D21/D22 replaced, D24). (j) `struct
+  linuxdrm_module.name_open`, the rule proposed for N5: clients never make
+  global names (`GEM_FLINK` stays `-EOPNOTSUPP`); `GEM_OPEN` reaches upstream
+  `drm_gem_open_ioctl` (still `DRM_AUTH`) only when the module admits the
+  name for that file, else its `-errno` (`linuxdrm/device.c`); radeon admits
+  only its scanout object's name, for the file its whole-mode layout named it
+  for (r300 D25). (k) `struct linuxdrm_ciuki_owner.poll`: `ld_poll` calls the
+  owner's maintenance before the layer's polled progress (an owner that parks
+  its 3D claim between requests releases it there, mesa-drm-port.md L.8.1).
+  (l) 14.4 says the upstream default of `radeon.agpmode` is AGP; Linux
+  v6.1.100 `radeon_drv.c` 150 has `radeon_agpmode = -1` ("AGP Mode (-1 ==
+  PCI)"): the lane keeps -1 as the default and admits 0/1/2/4/8 again (D15
+  replaced), the AGP GART re-binding through patch 0001 (host evidence: TT
+  → SYSTEM → TT objects re-bound and read by the CP, 3 of 3 modes).
+  (m) The fork of this round changed `sdk/gallium/frontend.c display_valid`
+  so a buffer-object family's display without process memory is valid
+  (device present, 16/32-bit colour): needed for any Gallium hardware
+  family's drawing context (r300 D26).

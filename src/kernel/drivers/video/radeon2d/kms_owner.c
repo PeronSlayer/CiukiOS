@@ -26,7 +26,26 @@ static struct {
     int last_error;
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
+    uint32_t scanout_offers, present_failures;   /* round 7 */
+    /* Round 7 (D23): the attempt marker of the module's first lifetime per
+     * boot: NONE (not begun), ARMED (BEGIN written, the load or the module
+     * runs), DONE (ended clean, or never needed again this boot), KEPT (the
+     * module was lost: the marker stays for the next boot's ASD count),
+     * RETAINED (an earlier boot's attempt: 3D off), FAILED (no store). */
+    enum { MARK_NONE, MARK_ARMED, MARK_DONE, MARK_KEPT, MARK_RETAINED, MARK_FAILED } mark;
 } g = { .reason = "unconfigured" };
+
+static const char *const mark_names[] = {"none", "armed", "ended", "kept", "retained", "failed"};
+
+/* D23: END once the first lifetime finished without a hang. */
+static void marker_end(void)
+{
+    if (g.mark != MARK_ARMED) return;
+    bool previous = false;
+    int e = g.host.marker ? g.host.marker(g.host.ctx, true, &previous) : 0;
+    g.mark = MARK_DONE;
+    if (e) klog("[3d] radeon-kms attempt end error=%d (the next boot counts it)", e);
+}
 
 static const struct render3d_backend *backend(void);
 
@@ -105,10 +124,11 @@ static void h_leave(void *ctx)
     fbdev_render3d_leave();
 }
 
-/* Decision D18: PRESENT by CPU copy. The rows of the client's linear colour
- * buffer go to the leased scanout at (0,0), clipped to the mode, inside
- * radeon2d's presenter section with its engine proved idle (the CPU and the
- * 2D engine never write the scanout together). */
+/* The CPU fallback of PRESENT (round 7: D18 replaced, the GPU path is the
+ * client's blit into the scanout object): the rows of the client's linear
+ * colour buffer go to the leased scanout at (0,0), clipped to the mode,
+ * inside radeon2d's presenter section with its engine proved idle (the CPU
+ * and the 2D engine never write the scanout together). */
 static int h_present(void *ctx, void *client, const struct radeon_kms_image *image)
 {
     (void)ctx; (void)client;
@@ -140,9 +160,44 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     return r;
 }
 
+/* Round 7 (D19 replaced; mesa-drm-port.md L.8.1): the claim kept between
+ * requests while the CP runs the client's queued work. Nothing a parked
+ * claim queued writes the scanout: the module waits for every CS that
+ * wrote it before the request ends (radeon_kms_scanout_name, design 15.5). */
+static void h_park(void *ctx)
+{
+    (void)ctx;
+    fbdev_render3d_park_screen(true);
+    fbdev_render3d_park();
+}
+
+static int h_resume(void *ctx)
+{
+    (void)ctx;
+    return fbdev_render3d_resume(g.host.generation);
+}
+
+static int h_change_pending(void *ctx)
+{
+    (void)ctx;
+    return fbdev_change_pending();
+}
+
+static unsigned long long h_now_us(void *ctx)
+{
+    (void)ctx;
+    struct radeon_engine *e = g.host.engine;
+    return e && e->io.now ? e->io.now(e->io.ctx) : 0;
+}
+
 static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_grant *v)
 {
     const struct radeon_kms_backend_host *h = &g.host;
+    const struct fb_device *fb = h->engine ? &h->engine->fb : NULL;
+    /* Round 7 (design 15.5): radeon2d's scanout at VRAM offset 0 (kms_host.c
+     * starts only when the frame buffer is BAR0's first byte), not while
+     * fbdev shows a window. */
+    bool scanout = fb && fb->mapped && !fb->windowed && (fb->bpp == 16 || fb->bpp == 32) && fb->pitch;
     return (struct radeon_kms_owner_host){
         .ctx = NULL, .services = h->services, .vendor = h->vendor, .device = h->device, .irq = h->irq,
         .aperture_base = h->aperture_base, .aperture_bytes = v ? v->aperture_bytes : h->aperture_bytes,
@@ -153,6 +208,12 @@ static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_gran
         .copy_from_user = h->copy_from_user, .copy_to_user = h->copy_to_user,   /* kernel: NULL (kms_owner.h) */
         .rom = h->rom, .rom_release = h->rom_release, .valid = h_valid, .idle = h_idle,
         .quarantine = h_quarantine, .present = h_present, .params = NULL, .enter = h_enter, .leave = h_leave,
+        /* round 7: the whole VRAM aperture, mapped on demand (kms_vram.c io window) */
+        .io_map = v ? v->io_map : NULL, .io_unmap = v ? v->io_unmap : NULL,
+        /* round 7: the claim parked between requests (D19 replaced) */
+        .park = h_park, .resume = h_resume, .change_pending = h_change_pending, .now_us = h_now_us,
+        .scanout_width = scanout ? fb->width : 0, .scanout_height = scanout ? fb->height : 0,
+        .scanout_pitch = scanout ? fb->pitch : 0, .scanout_cpp = scanout ? fb->bpp / 8u : 0,
     };
 }
 
@@ -170,6 +231,28 @@ static int module_load(void)
 {
     int e = linuxdrm_kernel_init();
     if (e) { g.reason = "layer_init"; return e; }
+    /* D23: the first load per boot runs under a durable attempt marker, so
+     * a hang inside it or in the module's first lifetime (CP bring-up, the
+     * BIOS tables, a ring test, the first rendering) is found by the next
+     * boot's Automatic Skip Driver step: one software boot after the first
+     * unfinished attempt, held after the second until the user retries
+     * (Windows 98 Resource Kit ch. 27 "Using Automatic Skip Driver Agent";
+     * fx-glacc, fx-savagefam D3). */
+    if (g.mark == MARK_NONE && g.host.marker) {
+        bool previous = false;
+        e = g.host.marker(g.host.ctx, false, &previous);
+        if (e || previous) {
+            g.mark = previous && !e ? MARK_RETAINED : MARK_FAILED;
+            g.selected = false;
+            g.reason = previous && !e ? "attempt_retained" : "marker_store";
+            g.load_failures++;
+            g.last_error = e ? e : -EOPNOTSUPP;
+            klog("[3d] radeon-kms attempt begin refused previous=%u error=%d: 3D off for this boot",
+                 (unsigned)previous, e);
+            return -EOPNOTSUPP;
+        }
+        g.mark = MARK_ARMED;
+    }
     struct radeon_kms_vram_grant grant, *v = NULL;
     if (g.host.vram_hold) {
         /* Round 6: the heap planned against the live claims, claimed and
@@ -198,12 +281,17 @@ static int module_load(void)
     g.last_error = e;
     if (radeon_kms_owner_state() == RADEON_KMS_LOST) {
         /* The module may still reach the heap (the owner keeps it when the
-         * CP stop is unproved): the VRAM stays lent for the boot. */
+         * CP stop is unproved): the VRAM stays lent for the boot. D23: the
+         * marker stays (a lost device counts as a failed attempt). */
         if (!radeon_kms_layer_device()) vram_give();
+        if (g.mark == MARK_ARMED) g.mark = MARK_KEPT;
         lose(radeon_kms_owner_reason());
         return e;
     }
     vram_give();
+    /* D23: a bounded refusal (no hang) ends the attempt; a refused section
+     * touched nothing and keeps it armed for the retry. */
+    if (e != -EACCES && e != -EBUSY && e != -EINTR) marker_end();
     /* A refused presenter section (a mode change or another holder,
      * fbdev_render3d_enter) touched nothing and is transient: the next
      * OPEN tries again. */
@@ -234,8 +322,10 @@ static void module_unload(void)
     }
     if (e) {
         /* LOST and the module retained (the CP not proved stopped, or the
-         * layer quarantined its device): everything stays allocated. */
+         * layer quarantined its device): everything stays allocated. D23:
+         * the marker stays for the next boot. */
         g.last_error = e;
+        if (g.mark == MARK_ARMED) g.mark = MARK_KEPT;
         lose(radeon_kms_owner_reason());
         return;
     }
@@ -243,6 +333,10 @@ static void module_unload(void)
     g.unloads++;
     g.reason = "unloaded";
     vram_give();
+    /* D23: the first lifetime ended clean (a LOST owner that still unloaded
+     * keeps the marker: the device failed). */
+    if (g.lost) { if (g.mark == MARK_ARMED) g.mark = MARK_KEPT; }
+    else marker_end();
 }
 
 /* ---- the adapter's owner hook --------------------------------------------------- */
@@ -264,8 +358,51 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
                                      .chipset = g.host.device, .generation = s->generation,
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
+    /* Round 7 (design 15.5; D18 replaced): a client of the whole mode gets
+     * the scanout object's name (front) and pitch (color_pitch): Mesa r300
+     * imports it as the DRI2 front buffer the X server names and presents
+     * by blitting into it with the GPU (sdk/gallium/r300.c). front 0: the
+     * CPU fallback (CIUKI_DRM_IOCTL_PRESENT -> present_bo). */
+    unsigned int name = 0, pitch = 0;
+    if (a->kind == CIUKI_DRM_OPEN && g.loaded && a->width == e->fb.width && a->height == e->fb.height &&
+        !radeon_kms_scanout_name(&name, &pitch)) {
+        info->front = name;
+        info->color_pitch = pitch;
+        g.scanout_offers++;
+    } else if (g.loaded) {
+        radeon_kms_scanout_withdraw();   /* the OPEN after this layout gets no grant */
+    }
     g.layouts++;
     return 0;
+}
+
+/* Round 7: the CPU fallback of PRESENT (adapter.h present_bo). The CPU
+ * writes the scanout and radeon2d's engine must be proved idle: a CP the
+ * owner retained is released first (fences drained, the CP stopped). */
+static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
+                      const struct ciuki_drm_info *lease)
+{
+    (void)ctx; (void)lease;
+    if (!g.loaded || g.lost) return -ENODEV;
+    int e = radeon_kms_owner_release();
+    if (!e) {
+        const struct radeon_kms_present req = { record->handle, record->offset, record->pitch, record->width,
+                                                record->height, record->cpp };
+        e = radeon_kms_present(file, &req);
+    }
+    if (e) g.present_failures++;
+    return e;
+}
+
+/* Round 7: the display worker's poll (adapter.h poll): a parked claim past
+ * its hold, or with a mode change waiting, is released. */
+static int owner_poll(void *ctx)
+{
+    (void)ctx;
+    if (!g.loaded || g.lost) return 0;
+    int e = radeon_kms_owner_poll();
+    if (e && radeon_kms_owner_state() == RADEON_KMS_LOST) lose(radeon_kms_owner_reason());
+    return e;
 }
 
 /* ---- render3d backend ---------------------------------------------------------- */
@@ -296,9 +433,11 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     if (!qualified(NULL, generation)) return -ENODEV;
     if (g.service) return -EBUSY;
     render3d_init(s, host, generation, backend(), &g, (struct render3d_extent){0, 0});
-    /* No present_bo: CIUKI_DRM_IOCTL_PRESENT reaches the module's own
-     * PRESENT (the writers' fences and the D7 policy live there). */
-    g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout };
+    /* Round 7: present_bo is the CPU fallback (the module's writers' wait
+     * and D7 policy, then radeon2d's copy); the GPU path needs no request.
+     * poll releases a parked claim. */
+    g.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = &g, .layout = layout,
+                                             .present_bo = present_bo, .poll = owner_poll };
     int e = linuxdrm_ciuki_register(&g.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
     g.registered = true;
@@ -349,8 +488,10 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
-                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
-    g.reason = g.lost ? g.reason : g.selected ? "selected" : !listed ? "not_listed" : "not_selected";
+                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first) &&
+                 g.mark != MARK_RETAINED && g.mark != MARK_FAILED;   /* D23: off for this boot */
+    g.reason = g.lost || g.mark == MARK_RETAINED || g.mark == MARK_FAILED ? g.reason
+             : g.selected ? "selected" : !listed ? "not_listed" : "not_selected";
 }
 
 void radeon_kms_backend_forget(void)
@@ -388,5 +529,23 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)
     *out = (struct radeon_kms_backend_stats){
         .configured = g.configured, .selected = radeon_kms_backend_selected(), .loaded = g.loaded, .lost = g.lost,
         .last_error = g.last_error, .reason = g.reason, .attaches = g.attaches, .loads = g.loads,
-        .load_failures = g.load_failures, .unloads = g.unloads, .layouts = g.layouts, .presents = g.presents };
+        .load_failures = g.load_failures, .unloads = g.unloads, .layouts = g.layouts, .presents = g.presents,
+        .scanout_offers = g.scanout_offers, .present_failures = g.present_failures, .marker = mark_names[g.mark] };
+}
+
+#ifdef CIUKI_RADEON_KMS_BACKEND_HOST
+/* Host tests only: a new boot (lost and the D23 marker state are per boot). */
+void radeon_kms_backend_reset_for_test(void);
+void radeon_kms_backend_reset_for_test(void)
+{
+    g.lost = false;
+    g.mark = MARK_NONE;
+    g.configured = g.selected = false;
+    g.reason = "unconfigured";
+}
+#endif
+
+bool radeon_kms_backend_attempt_retained(void)
+{
+    return g.mark == MARK_RETAINED || g.mark == MARK_FAILED;
 }
