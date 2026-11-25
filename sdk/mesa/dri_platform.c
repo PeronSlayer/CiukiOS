@@ -51,7 +51,25 @@ int drmDMA(int fd,drmDMAReqPtr request) {
     struct cm_dri_device *d=lookup(fd);
     return d && d->buffers?drmCommandWrite(fd,0x10001,request,sizeof(*request)):-ENOTSUP;
 }
-int drmWaitVBlank(int fd,drmVBlankPtr vbl) { (void)fd;(void)vbl;return -ENOTSUP; }
+/* fx-legacydrm: libdrm drmWaitVBlank is DRM_IOCTL_WAIT_VBLANK on the
+ * union (request in, reply out). The kernel's DRM core answers it from the
+ * family module's installed interrupt; without one the device answers
+ * -EOPNOTSUPP, as Linux drm_wait_vblank_ioctl for a legacy driver with
+ * dev->irq_enabled clear, and Mesa's driWaitForVBlank reports it once.
+ * Linux drm_ioctl copies the _IOWR record back whatever the handler
+ * returned (the reply is filled also after EBUSY), and libdrm clears
+ * DRM_VBLANK_RELATIVE after each ioctl; the kernel's EINTR retry loop of
+ * libdrm has no case here (CiukiOS kernel waits are not interrupted). */
+int drmWaitVBlank(int fd,drmVBlankPtr vbl) {
+    struct cm_dri_device *d=lookup(fd);
+    if(!d || !vbl) return -EINVAL;
+    if(!d->display || !d->display->wait_vblank) return -ENOTSUP;
+    struct ciuki_drm_wait_vblank w={.type=(uint32_t)vbl->request.type,.sequence=vbl->request.sequence};
+    int e=d->display->wait_vblank(d->display->opaque,&w);
+    vbl->reply.type=(drmVBlankSeqType)(w.type&~(uint32_t)DRM_VBLANK_RELATIVE); vbl->reply.sequence=w.sequence;
+    vbl->reply.tval_sec=(long)w.tval_sec; vbl->reply.tval_usec=(long)w.tval_usec;
+    return e;
+}
 void drmCloseOnce(int fd) { (void)fd; }
 drmVersionPtr drmGetVersion(int fd) {
     struct cm_dri_device *d=lookup(fd);if(!d) return NULL;

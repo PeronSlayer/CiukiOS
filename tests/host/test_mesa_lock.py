@@ -67,7 +67,7 @@ class Family:
 class Rage128(Family, unittest.TestCase):
     name = 'r128'
     test = 'r128_mesa_lock_test.c'
-    units = ('rage128/mesa_drm.c', 'rage128/mesa_owner.c', 'drm/drm.c', 'rage128/mesa_cce.c')
+    units = ('rage128/mesa_drm.c', 'rage128/mesa_owner.c', 'drm/drm.c', 'rage128/mesa_cce.c', 'drm/dri1_irq.c')
     scenarios = ('concurrent', 'refused', 'fault', 'deferred')
     extra = ('-D__user=',)
 

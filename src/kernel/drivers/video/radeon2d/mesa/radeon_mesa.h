@@ -58,6 +58,10 @@ struct radeon_mesa_config {
     uint32_t width, height, color_bits, depth_bits;
     uint32_t heap_first, heap_bytes, front, back, depth, color_pitch, depth_pitch;
     uint32_t texture, texture_bytes;
+    /* fx-legacydrm: the transport's installed interrupt line, which the
+     * verifier's GETPARAM RADEON_PARAM_IRQ_NR answers (Linux pdev->irq);
+     * 0: none installed (Mesa takes its no-IRQ path). */
+    uint32_t irq;
 };
 
 /* staged_bytes (fx-q3cpu round 5): CONTROL_REF command-buffer bytes that
@@ -129,6 +133,28 @@ int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *, uint32_t, const void *, u
  * (copy_from_user straight into the GART pages); -EFAULT if unreadable. */
 int radeon_mesa_cp_gart_write_user(struct radeon_mesa_cp *, uint32_t, const struct radeon_mesa_user *, uint32_t, uint32_t);
 int radeon_mesa_cp_idle(struct radeon_mesa_cp *);
+/* fx-legacydrm: the module's interrupt on the shared DRI1 core
+ * (src/kernel/drivers/video/drm/dri1_irq.h), after radeon_mesa_cp_begin, as
+ * the X.Org DDX calls drmCtlInstHandler after radeon_cp_init. irq_init
+ * runs dri1_init(vbl) with the original radeon_irq.c hooks and the CRTC
+ * count radeon_driver_load passed drm_vblank_init; the platform binds its
+ * chain slot to vbl next, then irq_install runs drm_legacy_irq_install
+ * (preinstall, the shared line, postinstall). vbl is the platform's and
+ * must stay valid until radeon_mesa_cp_destroy returned 0, whose original
+ * lastclose (radeon_do_cleanup_cp) uninstalls it; after a refused free_irq
+ * the core keeps vbl bound but never enters the transport again, so vbl
+ * (not the transport) must outlive the platform's dri1_kernel_release.
+ * A refused free_irq after a failed postinstall keeps the transport
+ * (-EBUSY from irq_install, broken). */
+struct dri1_device;
+struct dri1_platform;
+struct dri1_wait_vblank;
+int radeon_mesa_cp_irq_init(struct radeon_mesa_cp *, struct dri1_device *, const struct dri1_platform *, unsigned slot);
+int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *, unsigned irq);
+/* drm_wait_vblank_ioctl on the installed interrupt; -EOPNOTSUPP without. */
+int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *, struct dri1_wait_vblank *);
+/* The installed line (GETPARAM RADEON_PARAM_IRQ_NR's pdev->irq), 0 none. */
+unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *);
 /* Stops the CP, disables the PCI GART and frees its pages; on failure all
  * DMA backing stays pinned. */
 int radeon_mesa_cp_destroy(struct radeon_mesa_cp *);

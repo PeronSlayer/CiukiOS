@@ -18,6 +18,7 @@
 #include "radeon3d.h"
 #include "mesa_owner.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq_kernel.h"
 #include "../../../../../third_party/linux-dri1-drm/radeon/radeon_family.h"
 
 /* Linux v4.4 include/drm/drm_pciids.h radeon_PCI_IDS: the family and flags
@@ -50,7 +51,13 @@ static struct {
     uint32_t firmware_class; /* 1 R100, 2 R200 once loaded */
     uint32_t saved[ARRAY_SIZE(saved_2d)];
     bool lost, master;
+    /* fx-legacydrm: the module's interrupt (shared DRI1 core, kernel slot
+     * RADEON_DRI1_SLOT); claimed while the line's registry claim is held. */
+    struct dri1_device vbl;
+    bool irq_claimed;
 } platform;
+#define RADEON_DRI1_SLOT DRI1_DISPLAY_SLOT
+#define RADEON_DRI1_OWNER "radeon-dri1"
 
 int radeon_mesa_display_write_byte(unsigned, uint8_t);
 int radeon_mesa_display_master(int);
@@ -233,6 +240,48 @@ static int guards(void *ctx, const struct radeon_mesa_config *c)
             platform.linear[at[i] - platform.heap.first + bytes[i] + j] != 0x5a) return -EIO;
     return 0;
 }
+/* fx-legacydrm: the line's claim goes after the module's own lastclose
+ * uninstalled its interrupt (radeon_mesa_cp_destroy) or an install failed. */
+static void irq_release(void)
+{
+    if (!platform.irq_claimed) return;
+    (void)dri1_kernel_bind(RADEON_DRI1_SLOT, NULL);
+    int e = dri1_kernel_release(RADEON_DRI1_SLOT);
+    if (e) klog("[3d] radeon-mesa irq release result=%d", e);
+    else platform.irq_claimed = false;
+    platform.owner.irq = 0;
+}
+/* fx-legacydrm: drmCtlInstHandler of the X.Org DDX after radeon_cp_init
+ * (xf86-video-ati 6.14.6 radeon_dri.c RADEONDRIIrqInit): the original
+ * radeon_driver_irq_preinstall/postinstall on the shared PCI line, through
+ * the shared DRI1 core. No firmware-proven level route, or any failure:
+ * the module keeps its no-IRQ path (Mesa reads IRQ_NR 0), as the DDX
+ * continues without an interrupt when drmCtlInstHandler fails. */
+static void irq_install(void)
+{
+    platform.owner.irq = 0;
+    const struct pci_func *pci = display_driver_owner();
+    if (!pci || !platform.cp) return;
+    int line = dri1_kernel_claim(RADEON_DRI1_SLOT, pci, RADEON_DRI1_OWNER), e = line < 0 ? line : 0;
+    if (!e) {
+        platform.irq_claimed = true;
+        e = radeon_mesa_cp_irq_init(platform.cp, &platform.vbl, &dri1_kernel_platform, RADEON_DRI1_SLOT);
+        if (!e) e = dri1_kernel_bind(RADEON_DRI1_SLOT, &platform.vbl);
+        if (!e) e = radeon_mesa_cp_irq_install(platform.cp, (unsigned)line);
+    }
+    klog("[3d] radeon-mesa irq pin=%u line=%d result=%d", pci->irq_pin, line, e);
+    if (!e) { platform.owner.irq = (uint32_t)line; return; }
+    /* A postinstall whose free_irq was refused keeps the chain member, the
+     * claim and the transport (radeon_mesa_cp_irq_install: broken); the
+     * release then fails and the owner quarantines, as any unproven stop. */
+    if (line > 0 && platform.vbl.irq == (unsigned)line) return;
+    irq_release();
+}
+static int wait_vblank(void *ctx, struct dri1_wait_vblank *w)
+{
+    (void)ctx;
+    return platform.cp ? radeon_mesa_cp_wait_vblank(platform.cp, w) : -EOPNOTSUPP;
+}
 static int release(void *ctx)
 {
     (void)ctx;
@@ -242,6 +291,7 @@ static int release(void *ctx)
     klog("[3d] radeon-mesa release result=%d", e);
     if (e) { lost(); return e; }
     platform.cp = NULL;
+    irq_release();
     if (platform.master) {
         e = radeon_mesa_display_master(0);
         if (e) { lost(); return e; }
@@ -281,6 +331,7 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
     e = radeon_mesa_display_master(1);
     platform.master = !e;
     if (!e) e = radeon_mesa_cp_begin(platform.cp);
+    if (!e) irq_install();
     if (!e) e = restore_2d();
     if (!e) e = guards(NULL, c);
     klog("[3d] radeon-mesa begin pci=%04x family=%u r200=%u result=%d width=%u height=%u color=%u depth=%u "
@@ -384,7 +435,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
         .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user}, .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
-        .leave = section_leave};
+        .leave = section_leave, .wait_vblank = wait_vblank};
     radeon3d_owner_bind_mesa(&platform.owner);
     return 0;
 }

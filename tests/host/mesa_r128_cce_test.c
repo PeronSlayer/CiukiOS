@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Original init/GART/firmware/ring lifecycle, independent PCI/MMIO model. */
 #include "src/kernel/drivers/video/rage128/mesa_cce.h"
+#include "src/kernel/drivers/video/drm/dri1_irq.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -8,7 +9,7 @@
 struct model {
     uint32_t reg[0x4000/4];
     struct { void *p;uint32_t bus,bytes; } dma[2];
-    unsigned allocations,barriers,delays,firmware,submits,masters;
+    unsigned allocations,barriers,delays,firmware,submits,masters,acks;
     int master,stuck,fail_alloc,fail_idle;
 };
 static void *allocate(void *ctx,size_t bytes) { struct model *m=ctx;void *p=calloc(1,bytes);if(p)m->allocations++;return p; }
@@ -26,7 +27,10 @@ static void dma_release(void *ctx,void *p,uint32_t bytes,uint32_t bus) {
 }
 static uint32_t read_reg(void *ctx,unsigned reg) { struct model *m=ctx;return m->reg[reg/4]; }
 static int write_reg(void *ctx,unsigned reg,uint32_t value) {
-    struct model *m=ctx;m->reg[reg/4]=value;
+    struct model *m=ctx;
+    /* fx-legacydrm: GEN_INT_STATUS acknowledges the bits written (_AK). */
+    if(reg==0x44){m->reg[reg/4]&=~value;m->acks++;return 0;}
+    m->reg[reg/4]=value;
     if(reg==0x704 && (value>>28))assert((value>>28)==8);
     if(reg==0x7dc || reg==0x7e0)m->firmware++;
     if(reg==0x714 && !(value&0x80000000u) && value) {
@@ -47,6 +51,84 @@ static int idle(void *ctx) { return ((struct model *)ctx)->fail_idle?-16:0; }
 static int master(void *ctx,int enabled) { struct model *m=ctx;m->master=enabled;m->masters++;return 0; }
 static void barrier(void *ctx) { ((struct model *)ctx)->barriers++; }
 static void delay(void *ctx,unsigned n) { assert(n==1);((struct model *)ctx)->delays++; }
+/* fx-legacydrm: the original r128_irq.c of the CCE transport on the shared
+ * DRI1 core, with a simulated CRTC latching its vblank status each refresh. */
+static struct dri1_device irq_core;
+static struct model *irq_model;
+static uint64_t irq_now;
+static int irq_attached,irq_detach_error;
+static unsigned irq_line;
+static int ip_attach(void *c,unsigned slot,unsigned irq) { (void)c;(void)slot;irq_attached=1;irq_line=irq;return 0; }
+static int ip_detach(void *c,unsigned slot,unsigned irq) { (void)c;(void)slot;assert(irq==irq_line);if(irq_detach_error)return irq_detach_error;irq_attached=0;return 0; }
+static uint64_t ip_now(void *c) { (void)c;return irq_now; }
+static uint32_t ip_lock(void *c) { (void)c;return 0; }
+static void ip_unlock(void *c,uint32_t f) { (void)c;(void)f; }
+static void ip_wake(void *c,unsigned slot,unsigned q) { (void)c;(void)slot;(void)q; }
+static void refresh(void) {
+    irq_now+=11765;   /* 85 Hz */
+    irq_model->reg[0x44/4]|=1u;   /* R128_CRTC_VBLANK_INT */
+    if(irq_attached && (irq_model->reg[0x44/4]&irq_model->reg[0x40/4]&1u)) assert(dri1_irq_dispatch(&irq_core));
+}
+static int ip_wait(void *c,unsigned slot,unsigned q,const volatile uint32_t *word,uint32_t seen,uint32_t ms) {
+    (void)c;(void)slot;(void)q;uint64_t end=irq_now+(uint64_t)ms*1000u;
+    while(*word==seen && irq_now<end) refresh();
+    return 0;
+}
+static const struct dri1_platform irq_platform={NULL,ip_attach,ip_detach,ip_now,ip_lock,ip_unlock,ip_wait,ip_wake};
+static void irq_path(const struct r128_cce_host *h,const unsigned char *firmware) {
+    struct model *m=h->io.ctx;irq_model=m;irq_now=1000000;
+    struct r128_cce *c=r128_cce_create(h,firmware,2048);assert(c);
+    assert(r128_cce_irq_init(c,&irq_core,&irq_platform,0)==-22);       /* before the CCE started */
+    assert(!r128_cce_begin(c) && !r128_cce_irq_init(c,&irq_core,&irq_platform,0));
+    assert(irq_core.num_crtcs==1 && !irq_core.max_vblank_count);         /* r128_driver_load: one CRTC */
+    m->reg[0x40/4]=0xffu;m->reg[0x44/4]=1u;                                /* stale enable and status */
+    assert(!r128_cce_irq_install(c,9) && irq_attached && irq_line==9 && r128_cce_irq(c)==9);
+    /* r128_driver_irq_preinstall: all interrupts off, the stale vblank bit acknowledged. */
+    assert(!m->reg[0x40/4] && !(m->reg[0x44/4]&1u));
+    assert(!dri1_irq_dispatch(&irq_core) && irq_core.stats.unclaimed==1);   /* IRQ_NONE: not ours */
+    /* drm_wait_vblank_ioctl relative 3: r128_enable_vblank sets
+     * R128_CRTC_VBLANK_INT_EN; the handler acknowledges each vblank, counts
+     * vbl_received and runs drm_handle_vblank (one per interrupt). */
+    struct dri1_wait_vblank w={DRI1_VBLANK_RELATIVE,3,0,0};
+    assert(!r128_cce_wait_vblank(c,&w) && m->reg[0x40/4]==1u && w.sequence==3 && irq_core.stats.vblanks[0]==3);
+    w=(struct dri1_wait_vblank){DRI1_VBLANK_RELATIVE|DRI1_VBLANK_SECONDARY,1,0,0};
+    assert(r128_cce_wait_vblank(c,&w)==-22);                             /* one CRTC */
+    /* Upstream r128_disable_vblank leaves the interrupt on (its FIXME): after
+     * the 5 s off-delay the core disables and saves; later interrupts are
+     * still acknowledged by the handler but no longer counted. */
+    uint64_t handled=irq_core.stats.handled,vblanks=irq_core.stats.vblanks[0];
+    for(unsigned i=0;i<500;i++) refresh();
+    assert(!irq_core.vblank[0].enabled && irq_core.stats.offs==1 && m->reg[0x40/4]==1u);
+    assert(irq_core.stats.handled==handled+500 && irq_core.stats.vblanks[0]<vblanks+500);
+    /* An owner whose register hooks read all ones: IRQ_NONE, no acknowledge
+     * written (c->error stays clear), vbl_received unchanged. */
+    uint32_t saved=m->reg[0x44/4];handled=irq_core.stats.handled;
+    m->reg[0x44/4]=0xffffffffu;
+    assert(!dri1_irq_dispatch(&irq_core) && irq_core.stats.handled==handled && m->reg[0x44/4]==0xffffffffu);
+    m->reg[0x44/4]=saved;
+    /* Teardown: the original r128_do_cleanup_cce uninstalls (all off, line freed). */
+    assert(!r128_cce_destroy_private(c) && !irq_attached && !m->reg[0x40/4] && !irq_core.irq_enabled);
+    assert(!m->allocations && !m->dma[0].p && !m->dma[1].p);
+    /* A free_irq refused inside r128_do_cleanup_cce, which kfrees dev_private
+     * right after whatever drm_legacy_irq_uninstall returned (upstream): the
+     * core no longer enters the module (ASan: freed state never read); the
+     * member stays bound until the platform's retry. */
+    c=r128_cce_create(h,firmware,2048);assert(c);
+    assert(!r128_cce_begin(c) && !r128_cce_irq_init(c,&irq_core,&irq_platform,0) && !r128_cce_irq_install(c,9));
+    irq_detach_error=-22;
+    assert(!r128_cce_destroy_private(c) && !m->allocations && !m->dma[0].p && !m->dma[1].p);
+    assert(irq_attached && irq_core.irq==9 && irq_core.sources_masked && !m->reg[0x40/4]);
+    m->reg[0x44/4]|=1u;
+    assert(!dri1_irq_dispatch(&irq_core));
+    assert(dri1_irq_detach(&irq_core)==-16);
+    irq_detach_error=0;
+    assert(!dri1_irq_detach(&irq_core) && !irq_attached && !irq_core.irq);
+    m->reg[0x44/4]=0;
+    puts("r128 interrupt (fx-legacydrm): original r128_driver_irq_preinstall/postinstall/handler/uninstall, "
+         "enable_vblank and the vbl_received counter on the shared DRI1 core; stale status acknowledged, shared-line "
+         "IRQ_NONE, all-ones status IRQ_NONE, vblank waits, one CRTC, uninstall in the original r128_do_cleanup_cce, "
+         "refused free_irq (gated member, dev_private freed, retry) PASS");
+}
 int main(void) {
     setbuf(stdout,NULL);
     struct model m={0};m.reg[0x1740/4]=64;m.reg[0x7b8/4]=128;
@@ -78,4 +160,6 @@ int main(void) {
     m.fail_alloc=2;c=r128_cce_create(&h,firmware,sizeof(firmware));assert(c);
     assert(r128_cce_begin(c)==-12 && !m.master);assert(!r128_cce_destroy_private(c) && !m.allocations);
     puts("r128 PCI CCE: real upstream GART/firmware/init/start/stop/reset, private addresses, wrap, bounded timeout, pinned retention and release PASS");
+    /* fx-legacydrm: the original r128_irq.c on the shared DRI1 core. */
+    irq_path(&h,firmware);
 }

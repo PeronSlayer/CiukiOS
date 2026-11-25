@@ -18,6 +18,24 @@ static void outl(uint16_t port,uint32_t value) { assert(port==0xcf8 && value==0x
 static uint16_t cpu_inw(uint16_t port) { assert(port==0xcfc);return pci_command; }
 static void cpu_outw(uint16_t port,uint16_t value) { assert(port==0xcfc);pci_command=value; }
 #include "src/kernel/drivers/video/rage128/mesa_platform.c"
+/* fx-legacydrm: the kernel IRQ glue (drm/dri1_irq_kernel.c) as a model: a
+ * firmware-proven route on line 10, one chain member while installed. */
+static int irq_claims,irq_member;
+static unsigned irq_member_line;
+static struct dri1_device *irq_bound;
+static int k_attach(void *c,unsigned slot,unsigned irq) { (void)c;assert(slot==DRI1_DISPLAY_SLOT && irq_bound && !irq_member);irq_member=1;irq_member_line=irq;return 0; }
+static int k_detach(void *c,unsigned slot,unsigned irq) { (void)c;assert(slot==DRI1_DISPLAY_SLOT && irq_member && irq==irq_member_line);irq_member=0;return 0; }
+static uint64_t k_now(void *c) { (void)c;static uint64_t t;return t+=1000; }
+static uint32_t k_lock(void *c) { (void)c;return 0; }
+static void k_unlock(void *c,uint32_t f) { (void)c;(void)f; }
+static int k_wait(void *c,unsigned slot,unsigned q,const volatile uint32_t *w,uint32_t seen,uint32_t ms) { (void)c;(void)slot;(void)q;(void)w;(void)seen;(void)ms;return 0; }
+static void k_wake(void *c,unsigned slot,unsigned q) { (void)c;(void)slot;(void)q; }
+const struct dri1_platform dri1_kernel_platform={NULL,k_attach,k_detach,k_now,k_lock,k_unlock,k_wait,k_wake};
+int dri1_kernel_claim(unsigned slot,const struct pci_func *f,const char *owner) {
+    assert(slot==DRI1_DISPLAY_SLOT && f && !strcmp(owner,"rage128-dri1") && !irq_claims);irq_claims++;return 10;
+}
+int dri1_kernel_bind(unsigned slot,struct dri1_device *d) { assert(slot==DRI1_DISPLAY_SLOT && !irq_member);irq_bound=d;return 0; }
+int dri1_kernel_release(unsigned slot) { assert(slot==DRI1_DISPLAY_SLOT && !irq_member && irq_claims==1);irq_claims--;return 0; }
 static struct r128_engine engine_model;
 static struct resource resource_model;
 static struct pci_func pci_model={.device=0x5046};
@@ -106,6 +124,9 @@ int main(void) {
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.width=640,.height=480,.format=32,.levels=24,.generation=7,.token=4,.bytes=sizeof(struct ciuki_drm_info)};
     struct ciuki_drm_info info;
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&engine_model.fb,true) && held_pins==2 && held_pages && platform.cce);
+    /* fx-legacydrm: the module's interrupt installed after the CCE started
+     * (r128_driver_irq_preinstall left GEN_INT_CNTL off), the line claimed. */
+    assert(irq_claims==1 && irq_member && irq_member_line==10 && platform.owner.irq==10 && !registers_model[0x40/4]);
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)assert(registers_model[shared_registers[i]/4]==0x12340000u+i);
     assert(r128_mesa_owner_stop()==-EBUSY);
     uint32_t pixel=0x89abcdef;a.kind=CIUKI_DRM_UPLOAD;a.format=CIUKI_DRM_TEXTURE;a.resource=0;a.bytes=4;
@@ -116,6 +137,8 @@ int main(void) {
     assert(drm_close_service(s)==-EBUSY && held_pins==2 && held_pages && !revoked);
     stuck=0;registers_model[0x710/4]=registers_model[0x714/4]&0x7fffffffu;
     assert(!drm_close_service(s) && !held_pins && !held_pages && !allocations && revoked==1 && !(pci_command&4));
+    /* fx-legacydrm: the original r128_do_cleanup_cce uninstalled it; the claim went after. */
+    assert(!irq_member && !irq_claims && !platform.owner.irq && !irq_bound);
     assert(!r128_mesa_owner_stop());free(s);free(vram);
     puts("r128 production platform: existing PCI owner, firmware, real PFN/pin bindings, heap guards, state restore, quarantine and deferred release PASS");
 }

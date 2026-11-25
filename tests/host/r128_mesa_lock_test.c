@@ -36,6 +36,12 @@ static void outl(uint16_t port,uint32_t value) { assert(port==0xcf8 && value==0x
 static uint16_t cpu_inw(uint16_t port) { assert(port==0xcfc);return pci_command; }
 static void cpu_outw(uint16_t port,uint16_t value) { assert(port==0xcfc);pci_command=value; }
 #include "src/kernel/drivers/video/rage128/mesa_platform.c"
+/* fx-legacydrm: the kernel IRQ glue (drm/dri1_irq_kernel.c): no firmware-
+ * proven route in this model, so the module keeps its no-IRQ path. */
+const struct dri1_platform dri1_kernel_platform;
+int dri1_kernel_claim(unsigned slot,const struct pci_func *f,const char *owner) { (void)slot;(void)f;(void)owner;return -ENODEV; }
+int dri1_kernel_bind(unsigned slot,struct dri1_device *d) { (void)slot;(void)d;return 0; }
+int dri1_kernel_release(unsigned slot) { (void)slot;return 0; }
 
 #define GEN 7u
 #define ITERATIONS 150u

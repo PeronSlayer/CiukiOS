@@ -7,6 +7,7 @@
 #include "rage3d.h"
 #include "mesa_drm.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq.h"
 struct client {
     struct render3d_service *service;
     struct r128_mesa_owner *owner;
@@ -126,5 +127,15 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(e)quarantine(c);
     unsection(c->owner);return e;
 }
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank) on the module's
+ * installed interrupt, in the calling thread without the reservation. */
+static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
+    struct client *c=ctx;
+    if(!c || !c->owner->wait_vblank || !c->owner->irq) return -EOPNOTSUPP;
+    struct dri1_wait_vblank v={w->type,w->sequence,0,0};
+    int e=c->owner->wait_vblank(c->owner->transport.ctx,&v);
+    *w=(struct ciuki_drm_wait_vblank){v.type,v.sequence,v.tval_sec,v.tval_usec};
+    return e;
+}
 const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
-    control_ref,NULL /* results travel in the arguments: no record reply */};
+    control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank};

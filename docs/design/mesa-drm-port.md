@@ -442,3 +442,203 @@ the DRM lock ioctl sleeps until the client releases it) before `SavageWriteMode`
   `EBUSY` (`revoke_failed ... continuation=refused`, self-test reject), no claim of a closer still inside the
   driver is released, and the change's retries do not wait again for the same transaction (`result=stuck`).
   A close the driver refuses keeps the fx-q3exit quarantine paths.
+
+## fx-legacydrm (2026-11-25): complete DRI1 module obligations, the shared interrupt and vblank service
+
+Directive `docs/directives/fx-legacydrm.md` (lane 4 of `build/codex/cxhwmatrix-report.md`), round 1. Owner rule
+(AGENTS.md, 2026-11-25): each classic family runs its complete Linux DRM module; CiukiOS writes only platform glue.
+This section is the per-family obligation table the lane closes against, and the contract of the first shared
+service it adds. Implementation report: `build/codex/legacydrm-report.md`.
+
+### L.1 Classes
+
+Every upstream function of each module is in one class. **P**: ported and reachable on the CiukiOS path.
+**S**: substituted by a documented valid equivalent: an upstream mode the X.Org DDX itself selects (forced PCI GART,
+Mach64 `DMAMode "mmio"`, SuperSavage without command DMA), or a CiukiOS service with the same contract (the copied
+DEVCTL dispatcher of `drm.c` replaces `drm_ioctl`, fd authentication and `mmap`). Not a defect. **C**: closed by this
+lane (round given). **M**: missing; an open obligation with the evidence it needs. **N**: not applicable (R300+/R600
+paths, 64-bit compat, X-server-only `DRM_MASTER|DRM_ROOT_ONLY` ioctls whose role the kernel owner takes, Linux
+PCI/module registration, client paths no Mesa 7.11.2 driver calls). Line numbers are the vendored files'.
+
+### L.2 The shared DRI1 interrupt and vblank core (closed, round 1)
+
+Sources: Linux stable v6.1.100 `drivers/gpu/drm/drm_irq.c` (69-160: `drm_legacy_irq_install/uninstall`,
+`drm_legacy_irq_control`) and `drm_vblank.c` (169-1990: `store_vblank`, `drm_update_vblank_count`,
+`drm_vblank_get/put`, `drm_vblank_enable`, `drm_vblank_disable_and_save`, `vblank_disable_fn`, `drm_handle_vblank`,
+`drm_wait_vblank_ioctl`, `widen_32_to_64`), fetched from git.kernel.org stable and byte-identical to the v6.1 tree in
+the lead's f7-sources cache; `drm_internal.h` 89-92 `drm_vblank_passed`; Linux v4.4 `include/drm/drm_os_linux.h`
+`DRM_WAIT_ON` (the macro the DRI1 modules use); X.Org install points: xf86-video-ati 6.14.6 `radeon_dri.c`
+1282-1310 `RADEONDRIIrqInit` (`drmCtlInstHandler`, "falling back to irq-free operation" on failure),
+xf86-video-r128 6.12.1 `r128_dri.c` 714-740 `R128DRIIrqInit` (called at 1042 after `R128DRIKernelInit`, same
+irq-free fallback; read from the fx-ddx-r128 lane's vendored copy), xf86-video-mga 2.0.0 `mga_dri.c` 633,
+xf86-video-mach64 6.9.6 `atidri.c` 940.
+
+- `src/kernel/drivers/video/drm/dri1_irq.{h,c}`: the DRM core's legacy services (platform, not module code), each
+  function following the Linux function named in its comment. API names mirror Linux (`dri1_irq_install`,
+  `dri1_vblank_get/put/count`, `dri1_handle_vblank`, `dri1_wait_vblank`, `DRI1_WAIT_ON`, `dri1_queue_init`,
+  `dri1_wake_up`) so that a later compiled `drm_vblank.c` (fx-gpuplat) can replace it mechanically. Substitutions,
+  stated in the file: spinlocks are interrupt masking (UP kernel); the `drm_vblank_offdelay` timer (5000 ms) is a
+  deadline acted on by the first vblank interrupt or `drm_vblank_get` after it (at most one refresh later than the
+  timer); legacy drivers have no high-precision timestamp (`ktime_get`, as Linux); `_DRM_VBLANK_EVENT` needs a
+  readable DRM file and is refused (`EINVAL`, no Mesa 7.11.2 caller); `drm_legacy_modeset_ctl_ioctl` is X-server-only
+  and not offered (a mode change closes the client first).
+- `src/kernel/drivers/video/drm/dri1_irq_kernel.{h,c}`: what replaces `request_irq(IRQF_SHARED)`/`free_irq`, wait
+  queues and time. Only a firmware-proven level route (`pci_irq_routed`: PIRQ route plus ELCR) is claimed, as a
+  shareable registry `RES_IRQ` claim of the owner, then one member of the shared PCI IRQ chain (`irq_chain_add`);
+  queues are static `kwait`s (woken with `kwait_wake_irq` from the callback); one static slot per display owner
+  (`DRI1_DISPLAY_SLOT`). Release quiesces the claim with the proof that the chain member is gone. Host tests:
+  `tests/host/dri1_irq_test.c` (the core against the Linux semantics) and `tests/host/dri1_irq_kernel_test.c` (this
+  glue over models of the registry, the IRQ chain and kwait), both run by `tests/host/test_dri1_irq.py`.
+- Lifetime (both families wired so far): the owner installs after the module's own CP/CCE init, as the DDX calls
+  `drmCtlInstHandler` after `RADEON_INIT`/`R128_INIT`; the module's own cleanup (`radeon_do_cleanup_cp`,
+  `r128_do_cleanup_cce`: "if (dev->irq_enabled) drm_irq_uninstall(dev)") uninstalls it; the line's claim goes after
+  the transport was freed. No route, a claim conflict or any install failure leaves the module on its no-IRQ path
+  (IRQ_NR 0), as the DDX falls back to irq-free operation. No new panic path.
+- Refused removal (round 1 review). Linux `free_irq` cannot fail, and the modules rely on it: `r128_do_cleanup_cce`
+  frees `dev_private` right after `drm_legacy_irq_uninstall` whatever it returned, `radeon_do_cleanup_cp` clears
+  it. `irq_chain_remove` can refuse (a deferred chain pass yielding between members, registry.h). So the core stops
+  entering the module as soon as the module's own `irq_uninstall` has masked its sources (`sources_masked`, set
+  under the lock before the removal): a refused removal leaves only a gated chain member whose `dri1_device` and
+  kernel slot are static, the module's cleanup continues as in Linux, and `dri1_kernel_release` retries the removal
+  (`dri1_irq_detach`) before it quiesces the claim with the proof that the member is gone. While the retry is
+  refused the claim stays held (logged `[3d] <family>-mesa irq release result=-16`); the next client open finds the
+  slot claimed and runs on the no-IRQ path, retrying the release. A refused removal after a failed postinstall (the
+  module never uninstalled) keeps the module dispatched and the transport kept (`broken`/`error`), as before.
+- Bounded failure in the hooks (platform glue, not module logic): the families' handler hooks return IRQ_NONE when
+  `GEN_INT_STATUS` reads all ones, which is what the owners' register hooks return once the 2D owner is no longer
+  valid (and what a device gone from the bus returns). The module's acknowledge could not be written then, and an
+  IRQ_HANDLED answer would hide a stuck level line from the chain's unclaimed-pass detection (registry.c
+  `IRQ_CHAIN_STUCK_PASSES`), which masks and quarantines the line instead.
+- `CIUKI_DRM_WAIT_VBLANK` (abi.h, kind 12; record `ciuki_drm_wait_vblank`, 16 bytes): `DRM_IOCTL_WAIT_VBLANK`.
+  Linux marks it `DRM_UNLOCKED`, so `render3d_transport.c direct_wait_vblank` takes the service reservation only
+  while `drm.c drm_wait_vblank` reads the service and takes the client's user reference (the file reference), then
+  sleeps without it; a close is refused `EBUSY` meanwhile (`render3d_close` keeps the service). The record is copied
+  back after the wait whatever it returned (`drm_ioctl`'s `out_size` copy), and libdrm's `drmWaitVBlank` in
+  `sdk/mesa/dri_platform.c` copies the reply into the union on every result from the device and clears
+  `DRM_VBLANK_RELATIVE` (libdrm 2.4 `xf86drm.c`). The family op is `struct drm_driver.wait_vblank` (optional, last
+  member). Mesa reaches it through `drmWaitVBlank` -> `cm_display.wait_vblank` -> `device.c`.
+- What Mesa does once IRQ_NR is non-zero (Mesa 7.11.2, verified by host replay): radeon/r200 set `do_irqs`
+  (`radeon_common_context.c` 232, default `fthrottle_mode` IRQS) and throttle with `IRQ_EMIT`/`IRQ_WAIT`
+  (`radeon_common.c` 311-365, 1174); `radeonWaitIrq` retries `EBUSY` forever, so the verifier's `IRQ_WAIT` must
+  complete: it does, because the synchronous verifier sets `LAST_SWI_REG` to `swi_emitted` after every control
+  (`verifier.c scratch_after`), and the transport's real SW interrupt only wakes its own queue. The vblank flags
+  follow `vblank_mode`, whose default is `DRI_CONF_VBLANK_DEF_INTERVAL_0` for radeon, r200 and r128
+  (`radeon_screen.c` 90/118, `r128_screen.c` 58): at most immediate relative-0 queries, never a sleep per swap
+  (so the QEMU rv100 model's missing frame counter, L.4, cannot stall swaps). `tests/host/mesa_radeon_test.c`
+  replays RV200 and R200 with IRQ_NR 11: 12 `IRQ_EMIT`, 4 `IRQ_WAIT`, no vblank sleep; the CiukiOS `cm_*` path
+  issues no vblank query at all (no DRI drawable swap interval).
+- Coordination: `docs/design/gpu-platform-complete.md` (fx-gpuplat) did not exist when this was written. The core is
+  the legacy (DRIVER_LEGACY) subset of the DRM vblank/IRQ services the platform lane owns: it should adopt
+  `dri1_irq` for the DRI1 modules or replace it with a compiled `drm_vblank.c` behind the same names; the KMS paths
+  (`drm_crtc_*`, vblank events, high-precision timestamps) are not in it. The nouveau v3.3 port keeps its own
+  polled `drm_irq_install` (`nv2d/mesa/port.c` 750-775) until the NVIDIA lane moves it here.
+
+### L.3 Per-family obligation table
+
+Order of closure (directive): Radeon R100/R200, Rage 128, MGA, i810, SiS, UniChrome, Mach64, Savage.
+
+**Radeon R100/R200** — Linux v4.4 `drivers/gpu/drm/radeon` DRI1 (`third_party/linux-dri1-drm/radeon`, compiled
+unchanged; verifier + transport instances, `radeon2d/mesa/`).
+
+| Area | Upstream (radeon_*.c) | Class | CiukiOS / evidence needed |
+| --- | --- | --- | --- |
+| Lifecycle | `radeon_driver_load` 2068, `firstopen` 2175, `master_create` 2126, `radeon_cp_init`/`radeon_do_init_cp` 1651/1172, `radeon_do_cleanup_cp` 1557, `radeon_do_release` 1755, `lastclose`, `unload` | P | `transport.c` begin/destroy, `verifier.c` create/release; host |
+| Command verifier | `radeon_cp_cmdbuf` 2867, `check_and_fixup_packets/packet3` 92/275, emitters 2636-2838, CLEAR/SWAP/TEXTURE/STIPPLE 2155/2230/2425/2455 | P | plus CiukiOS policy (`verifier.c`); host |
+| GART heap | `radeon_mem.c` alloc/free/init_heap/release/takedown | P | GART region only (FB region is the owner's); host |
+| PCI GART | `ati_pcigart.c`, `radeon_set_pcigart` 1085, `radeon_setup_pcigart_surface` 1132 | P | forced `is_pci` = DDX `BusType "PCI"` mode (xf86-video-ati 6.14.6 `radeon_driver.c` 2078-2099, `radeon_dri.c` 1192); real AGP board |
+| AGP transport | AGP blocks of `radeon_do_init_cp` 1338-1351/1397-1408/1427-1433/1458-1463, `radeon_cp_init_ring_buffer` 765-777/794-799, `radeon_write_agp_base` 229 | S/M | S: PCI-GART upstream mode on AGP boards; M: AGP ring/buffers (needs the agpgart bridge for the board's chipset, real AGP board) |
+| IGP/PCIe GART | `radeon_set_igpgart` 909, `rs600_set_igpgart` 980, `radeon_set_pciegart` 1055 | M | IGP (RS100-RS300) and PCIe families refused by `chip_identity`; needs IGP board |
+| Interrupt, vblank | `radeon_irq.c` all: `radeon_driver_irq_preinstall/postinstall/uninstall` 333/351/369, `radeon_driver_irq_handler` 184, `radeon_acknowledge_irqs` 133, `radeon_enable/disable_vblank` 65/100, `radeon_get_vblank_counter` 258, `radeon_irq_set_state` 39 | **C (r1)** | on the shared core (L.2), installed by `mesa_platform.c irq_install`; GETPARAM `RADEON_PARAM_IRQ_NR` answers the line (`radeon_state.c` 3053-3057); host (`mesa_radeon_cp_test.c irq_path/irq_nr`); QEMU ati-vga rv100 for the install, route, acknowledge and teardown only (see L.4); vblank waits need a real board |
+| SW interrupt waits | `radeon_irq_emit` 287, `radeon_irq_wait` 315, `radeon_wait_irq` 241 (`DRM_WAIT_ON` on `swi_queue`) | P/S | P on the verifier, synchronous (every accepted submission completed before control returns, so the age is reached); the transport's `swi_queue` is now a core queue woken by the real SW interrupt; becomes the wait of async submission (M below) |
+| Async CP | CP running between ioctls (`radeon_cp_start/stop/reset/resume`, `radeon_do_cp_idle` only on demand), ring aging | M | today CP start/idle/stop per submission (the 2D owner needs `CP_CSQ_CNTL` 0); needs a shared-ring design with the 2D owner (as Savage's retained ring), then IRQ-driven completion; host + real board |
+| DMA buffers | `radeon_cp_buffers`/`get_buffers` 2035/2009, `radeon_freelist_get/reset` 1919/1959, VERTEX/INDICES/INDIRECT/VERTEX2, cmdbuf `DMA_DISCARD` | N (client) / P (internal) | no Mesa 7.11.2 r100/r200 caller (`drmDMA` absent; vertex buffers are GART objects through `RADEON_ALLOC`); the one buffer serves `radeon_cp_dispatch_texture`; INDIRECT is `DRM_MASTER` (X server) |
+| Page flip | `radeon_cp_flip` 2212, `radeon_do_init_pageflip` 2183, `radeon_cp_dispatch_flip` 1451, `master_destroy` flip-back 2159 | M | needs a lease contract where the client's back buffer is the CRTC's scanout (CRTC_OFFSET in the ring) and the revoke restores the console offset before the heap returns; PRESENT (upstream swap blit into the lease) is today's path |
+| Surfaces | `radeon_surface_alloc/free` 2133/2144 | N (client) | no Mesa 7.11.2 caller; the PCI-GART surface is the module's own |
+| X-server ioctls | CP_INIT/START/STOP/RESET/RESUME, RESET, FULLSCREEN, INIT_HEAP, SETPARAM other than FB_LOCATION | N | owner-run (`transport.c`) or refused; `DRM_MASTER` and `DRM_ROOT_ONLY` |
+| Power | `radeon_suspend/resume` (radeon_drv.c), `radeon_do_resume_cp` 1617 | M | owner decision: CiukiOS closes DRM clients before suspend; resume re-qualifies; real board |
+
+**Rage 128** — Linux v6.1.100 `drivers/gpu/drm/r128` (`third_party/linux-dri1-drm/r128`, platform guards listed in
+its `PATCHES.md`; verifier `rage128/mesa_drm.c`, CCE transport `mesa_cce.c`).
+
+| Area | Upstream (r128_*.c) | Class | CiukiOS / evidence needed |
+| --- | --- | --- | --- |
+| Lifecycle, CCE | `r128_do_init_cce` 363, `r128_do_cleanup_cce` 615, `r128_cce_load_microcode` 153, start/stop/reset/idle 248/276/265/222, `r128_do_engine_reset` 287 | P | `mesa_cce.c`; host; real board |
+| PCI GART | `ati_pcigart.c` init/cleanup | P | forced `is_pci` (ATI manual 2.6.6 PCI forcing); real AGP board |
+| AGP | `r128_cce.c` 335-339, 517-526, 532-546, 556-560, 579-598, 628-639 | S/M | as Radeon |
+| Verifier, dispatch | `r128_cce_vertex/indices/blit/clear/swap/stipple`, `r128_emit_state` 231, dispatchers 361-1206 | P | host |
+| Interrupt, vblank | `r128_irq.c` all: `r128_driver_irq_preinstall/postinstall/uninstall`, `r128_driver_irq_handler`, `r128_enable_vblank`, `r128_disable_vblank` (upstream FIXME: leaves the interrupt on), `r128_get_vblank_counter` (software `vbl_received`, one CRTC) | **C (r1)** kernel | compiled into the CCE transport (include guard only), installed by `rage128/mesa_platform.c irq_install`; host (`mesa_r128_cce_test.c irq_path`, `mesa_r128_platform_test.c`); QEMU ati-vga rage128p device evidence including vblank waits (L.4); real board |
+| GETPARAM IRQ_NR | `r128_getparam` (r128_state.c, guarded off) | M (r2) | the SDK answers 0 locally (`sdk/mesa/drivers/r128/r128.c` 66-71), so Mesa keeps `VBLANK_FLAG_NO_IRQ`: route GETPARAM to the kernel verifier running the original `r128_getparam` with the installed line (wire reply field) |
+| DMA buffers | `r128_cce_buffers/get_buffers`, `r128_freelist_get` 836, `r128_freelist_reset` 874, `r128_wait_ring` 890 | S/M | S: one 16 KiB buffer copied per control (SDK `drmDMA`), synchronous; M: buffer aging for async submission |
+| Page flip | `r128_cce_flip` 1274, `r128_do_init/cleanup_pageflip` 1234/1253, `r128_cce_dispatch_flip` 533 | M | as Radeon |
+| PRESENT | — | **M** | `rage128/mesa_platform.c present` builds a BITBLT_MULTI packet by hand: replace with the original `r128_cce_dispatch_swap` (back = private front, front = leased scanout), as `radeon_mesa_present` does |
+| Depth spans | `r128_cce_depth` 1462 | S | the span dispatchers run through `r128_mesa_transfer` |
+
+**Matrox G200/G400/G450/G550** — Linux v6.1.100 `drivers/gpu/drm/mga` (verifier `matrox/mesa_drm.c`).
+
+| Area | Upstream (mga_*.c) | Class | CiukiOS / evidence needed |
+| --- | --- | --- | --- |
+| Interrupt, vblank, fences | `mga_irq.c` all (36-169, not compiled); `mga_set_fence` SOFTRAP emission (mga_state.c 1058-1062); `mga_wait_fence`/`mga_driver_fence_wait` | M (next) | fences today a logical counter with synchronous completion; IRQ_NR 0 (SDK); close on the shared core (G400 vblank + SOFTRAP fence queue); host + real board |
+| PCI DMA bootstrap | `mga_do_pci_dma_bootstrap` 631-718 | S | pinned contiguous RAM (`mesa_owner.c` 74-80); no GART in MGA PCI mode |
+| AGP | `mga_do_agp_dma_bootstrap` 457-608, AGP branches of bootstrap/cleanup | M | shared agpgart service exists (`include/ciuki/agp.h`); real AGP board |
+| Primary DMA | `mga_do_dma_flush` 105 (P bookkeeping), wrap start/end 160-215, `mga_do_dma_reset` 77 | S/M | one 16 KiB stream per request, owner kick and poll (`matrox3d.c` 1295-1300); M: retained primary ring, async |
+| WARP | `mga_warp_install_microcode` 49, `mga_warp_init` 136 | P | re-initialised per submission (upstream once) |
+| DMA buffers | freelist 247-387, `mga_dma_buffers` 1113 | S | client RAM slots copied per command |
+| Page flip | none upstream (swap is a blit) | N | |
+
+**Intel i810/i815** — Linux v6.1.100 `drivers/gpu/drm/i810` (`i810/mesa_drm.c`). No `DRIVER_HAVE_IRQ` upstream: interrupt
+N. AGP/GTT (`i810_driver_load` 1206-1216, AGP maps 309-372): M (BIOS-backed GTT memory today; integrated i81x is not
+an agpgart target, `docs/validation/fx-agpport.md` 115-117). DMA buffers, status-page ages, batch buffers
+(`CMD_OP_BATCH_BUFFER` 767-772): S (vertex words inlined into the ring, logical age) / M (async). Page flip
+(`i810_dma_dispatch_flip` 797, `i810_do_init/cleanup_pageflip`): M. Overlay/XvMC (1038-1160): N (no GL client).
+
+**SiS 300** — Linux v6.1.100 `drivers/gpu/drm/sis` (allocator only upstream; `sis/mesa_drm.c`). No interrupt (N).
+AGP heap (`sis_ioctl_agp_init/alloc` 202-225, AGP branch of `sis_drm_alloc`): M (compiled, unrouted; no `sis-agp`
+bridge in the agpgart port; Linux SiS has no command verifier, so AGP vertex buffers also need CiukiOS checks). Idle
+(`sis_idle` 242): S (stricter owner wait). `drm_mm_takedown`/`idr_destroy` no-ops: M (leak check).
+
+**VIA UniChrome** — Linux v6.1.100 `via_dri1.c` (`unichrome/mesa_drm.c`). Verifier, PCI command parser, VRAM
+manager: P. Interrupt and vblank (`via_driver_irq_handler` 2276, `via_enable/disable_vblank` 2342/2361,
+`via_get_vblank_counter` 2266, `via_driver_irq_wait`/`via_wait_irq` 2377/2518, pre/post/uninstall 2430-2499): M (next
+after MGA, on the shared core). AGP command ring (`via_dma_init` 3090 ... `via_cmdbuf_size` 3535) and AGP heap
+(`via_agp_init` 2626): M (the 2D owner keeps the virtual queue off; agpgart `via-agp` exists). Video DMA
+(`via_dmablit*` 1559-2264) and the XvMC futex: M/N (DDX/XvMC consumers only, no GL client).
+
+**ATI Mach64 Rage Pro/LT Pro/Mobility** — drm.git libdrm-2.4.14 `shared-core/mach64_*` (`mach64/mesa/`). MMIO
+pseudo-DMA (`mach64_do_dispatch_pseudo_dma` 1223): S (DDX `DMAMode "mmio"`). Bus-master DMA (`mach64_bm_dma_test`
+821, BM branches of `mach64_ring_start/resume`, DMA_ASYNC accounting): M (kick/test registers not allow-listed).
+AGP (dma.c 1080-1118, 1384-1392): M. Interrupt and vblank (`mach64_irq.c` 43-159, compiled, unreachable;
+`CRTC_INT_CNTL` not allow-listed): M (on the shared core). `DRM_IOCTL_DMA` (`mach64_dma_buffers` 1739): N (Mesa
+mach64 never calls `drmDMA`). Page flip: N upstream.
+
+**S3 Savage** — Linux v6.1.100 `drivers/gpu/drm/savage` (`s3savage/mesa_drm.c`; guards in the vendored files, see
+`docs/validation/fx-mesasavage.md`). Interrupt: N (none upstream). SuperSavage faked command DMA -> owner PIO: S
+(DDX turns command DMA off on SuperSavage, `savage_dri.c` 777-782). Chip coverage: **M** — Savage3D/MX/IX and the
+Savage4 family (Savage4, ProSavage, Twister, ProSavageDDR) are not admitted (`mesa_drm.c` 181; owner 1332/1406;
+`savage3d.c` 1597), so their S3D paths (`savage_verify_state_s3d`, `savage_emit_clip_rect_s3d`,
+`savage_bci_wait_fifo_s3d`) and the command DMA the DDX prefers on the Savage4 family (`savage_dma_flush` 438, init
+758-799) are open. Vertex DMA and buffers (bci.c 222-306, 995-1089; sstate.c 295/562): M. AGP texture heap: P
+(fx-agpport). Page flip: N upstream.
+
+### L.4 What QEMU can show for the interrupt path
+
+QEMU `hw/display/ati.c` (master, read 2026-11-25; lines 255-267 `ati_vga_update_irq`/`ati_vga_vblank_irq`,
+601-614 `GEN_INT_CNTL`/`GEN_INT_STATUS`, 1145-1147) raises the PCI INTx line from `GEN_INT_STATUS & GEN_INT_CNTL`,
+latches bit 0 (`CRTC_VBLANK_INT`, Radeon's `CRTC_VBLANK_STAT`) every 1/60 s while `GEN_INT_CNTL` bit 0 is set and
+acknowledges written status bits. It does not emulate `CRTC_CRNT_FRAME` (0x214) nor the Radeon SW interrupt.
+Consequences for the lead's device check (QEMU's own version to be confirmed): the rage128p twin can show the
+install (`[3d] rage128-mesa irq ... result=0` on the i440FX/PIIX route), interrupts acknowledged and
+`CIUKI_DRM_WAIT_VBLANK` completing at 60 Hz (Rage 128 counts in software, `vbl_received`); the rv100 twin can show
+the install, acknowledges and teardown, but its vblank waits time out (`EBUSY` after 3 s) because the upstream
+module trusts the hardware frame counter (`max_vblank_count` 0x1fffff, `drm_update_vblank_count`), as Linux would
+on the same model. Radeon vblank waits and the SW interrupt need a real board.
+
+### L.5 Round plan
+
+Round 1 (this): obligation table; shared core, `CIUKI_DRM_WAIT_VBLANK`, Radeon interrupt and vblank including
+IRQ_NR, Rage 128 interrupt and vblank in the kernel; r128 `PATCHES.md`. Round 2: r128 GETPARAM routing and the
+upstream PRESENT swap; MGA `mga_irq.c` and SOFTRAP fences; UniChrome and Mach64 interrupts on the core. Later rounds
+(each a design amendment first): asynchronous CP/CCE/primary DMA with ring sharing and buffer aging (Radeon, r128,
+MGA, Mach64 bus master, UniChrome AGP ring, Savage4 command DMA), AGP transports (with the agpgart bridges of the
+baseline chipsets), page flip through the lease contract, Savage3D/Savage4 admission, IGP GARTs. The swap interval
+API that would make Mesa ask for vblank waits by default (`WGL_EXT_swap_control`) is not part of this lane
+(opengl32/WGL); Mesa 7.11.2 waits only under its `vblank_mode` option today.

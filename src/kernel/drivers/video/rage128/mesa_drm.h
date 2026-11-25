@@ -32,6 +32,7 @@ struct r128_mesa_stats { uint64_t submissions,words,draws,rejected; };
  * writes full-page guards; an error leaves no submitted GPU work behind;
  * guards verifies them after idle. No implementation here probes hardware. */
 struct fb_device;
+struct dri1_wait_vblank;
 struct r128_mesa_owner {
     struct r128_mesa_host transport;
     uint32_t chipset,generation;
@@ -48,6 +49,11 @@ struct r128_mesa_owner {
      * serialises; the production platform always installs both. */
     int (*enter)(void *);
     void (*leave)(void *);
+    /* fx-legacydrm: the installed interrupt line after initialize (0: none)
+     * and drm_wait_vblank_ioctl on it (optional; no presenter section:
+     * GEN_INT_CNTL/STATUS belong to the module's interrupt path). */
+    uint32_t irq;
+    int (*wait_vblank)(void *,struct dri1_wait_vblank *);
 };
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);

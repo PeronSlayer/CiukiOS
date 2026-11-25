@@ -137,9 +137,65 @@ static void open_during_teardown(void) {
     nested_desktop=drm_client_desktop(owner_service);
     drm_reap(owner_service,lease_close_then_dead);
 }
-int main(void) {
+/* fx-legacydrm: CIUKI_DRM_WAIT_VBLANK (drm_wait_vblank). */
+static unsigned unlocked_calls, wait_calls, wait_seen_unlocked;
+static int wait_close_result=1;
+static struct render3d_service *wait_service;
+static void unlocked(void *ctx) { assert(ctx==&unlocked_calls); unlocked_calls++; }
+static int wait_op(void *p,struct ciuki_drm_wait_vblank *w) {
+    (void)p; wait_calls++; wait_seen_unlocked=unlocked_calls;
+    /* A close while the client sleeps in its wait is refused (a user). */
+    wait_close_result=drm_close_service(wait_service);
+    assert(wait_service->drm_users==1);
+    w->sequence+=5; w->tval_sec=1; w->tval_usec=2;
+    return 0;
+}
+static void wait_vblank_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
+    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL};
+    const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
+    s->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    wait_service=s;
+    struct fb_device fb={.width=640,.height=480,.generation=7}; struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=640,.height=480,.bytes=sizeof(info)};
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && a.context);
+    struct ciuki_w32_render3d_args v={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_WAIT_VBLANK,.token=4,.generation=7,
+        .context=a.context,.bytes=sizeof(struct ciuki_drm_wait_vblank)};
+    struct ciuki_drm_wait_vblank w={1,2,0,0};
+    /* Without the family's wait: EOPNOTSUPP, the caller's reservation released once. */
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EOPNOTSUPP && unlocked_calls==1 && !s->drm_users);
+    d.wait_vblank=wait_op;
+    /* Another process, token, context, generation or the desktop's token: EACCES. */
+    assert(drm_wait_vblank(s,11,&v,&w,unlocked,&unlocked_calls)==-EACCES && unlocked_calls==2);
+    v.context++; assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES); v.context--;
+    v.token=5; assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES); v.token=4;
+    v.generation=8; assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES); v.generation=7;
+    v.token=CIUKI_DRM_DESKTOP_TOKEN; assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES); v.token=4;
+    s->quarantined=true; assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES); s->quarantined=false;
+    assert(unlocked_calls==7 && !wait_calls && !s->drm_users);
+    /* The wait: after the reservation is released, under a user reference
+     * that refuses a close meanwhile; the reply is the driver's. */
+    assert(!drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls));
+    assert(wait_calls==1 && wait_seen_unlocked==8 && unlocked_calls==8 && wait_close_result==-EBUSY);
+    assert(w.sequence==7 && w.tval_sec==1 && w.tval_usec==2 && !s->drm_users && s->drm);
+    /* A client being closed (the exclusion held): EACCES, nothing called. */
+    s->drm_exclusive=true;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES && wait_calls==1 && unlocked_calls==9);
+    s->drm_exclusive=false;
+    a.kind=CIUKI_DRM_CLOSE; a.bytes=0; assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && !s->drm);
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES && wait_calls==1);
+    free(s);
+    puts("fx-legacydrm DRM framework: WAIT_VBLANK on the caller's own client only, the reservation released before "
+         "the wait, a close refused while the client waits, EOPNOTSUPP without the family's wait PASS");
+}
+
+int main(void) {
+    wait_vblank_tests();
+    struct model m={.qualified=true};
+    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;
@@ -320,7 +376,7 @@ int main(void) {
     /* fx-q3exit round 3 (review finding 2): the OPEN transaction and the
      * service teardown share the exclusion. */
     struct owner o={0};
-    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL},
+    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL /* fx-legacydrm wait_vblank */},
         .qualified=owner_qualified,.reserve=owner_reserve,.unreserve=owner_unreserve,.detach=owner_detach};
     struct render3d_service *t=calloc(1,sizeof(*t)); assert(t);
     t->backend=&owned; t->device=&o; t->generation=7; t->admission=true;

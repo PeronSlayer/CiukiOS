@@ -12,6 +12,7 @@
 #include "rage3d.h"
 #include "mesa_cce.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq_kernel.h"
 static struct {
     struct r128_mesa_owner owner;
     struct r1283d_device device;
@@ -26,7 +27,45 @@ static struct {
     struct { void *pointer;uint32_t physical,bytes;struct mm_pin pin; } dma[2];
     uint8_t firmware[2048];
     bool firmware_loaded,reserved,lost;
+    /* fx-legacydrm: the module's interrupt (shared DRI1 core, kernel slot
+     * DRI1_DISPLAY_SLOT); claimed while the line's registry claim is held. */
+    struct dri1_device vbl;
+    bool irq_claimed;
 } platform={.claim=-1};
+#define R128_DRI1_OWNER "rage128-dri1"
+/* fx-legacydrm: the line's claim goes after the original r128_do_cleanup_cce
+ * uninstalled the interrupt (r128_cce_destroy_private), or a failed install. */
+static void irq_release(void) {
+    if(!platform.irq_claimed)return;
+    (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);
+    int e=dri1_kernel_release(DRI1_DISPLAY_SLOT);
+    if(e)klog("[3d] rage128-mesa irq release result=%d",e);else platform.irq_claimed=false;
+    platform.owner.irq=0;
+}
+/* fx-legacydrm: drmCtlInstHandler of the X.Org DDX after R128_INIT
+ * (xf86-video-r128 6.12.1 r128_dri.c R128DRIIrqInit): the original
+ * r128_driver_irq_preinstall/postinstall on the shared PCI line. Without a
+ * firmware-proven level route, or on any failure, the module keeps its
+ * no-IRQ path, as the DDX continues when drmCtlInstHandler fails. */
+static void irq_install(void) {
+    platform.owner.irq=0;
+    const struct pci_func *pci=display_driver_owner();
+    if(!pci || !platform.cce)return;
+    int line=dri1_kernel_claim(DRI1_DISPLAY_SLOT,pci,R128_DRI1_OWNER),e=line<0?line:0;
+    if(!e) {
+        platform.irq_claimed=true;
+        e=r128_cce_irq_init(platform.cce,&platform.vbl,&dri1_kernel_platform,DRI1_DISPLAY_SLOT);
+        if(!e)e=dri1_kernel_bind(DRI1_DISPLAY_SLOT,&platform.vbl);
+        if(!e)e=r128_cce_irq_install(platform.cce,(unsigned)line);
+    }
+    klog("[3d] rage128-mesa irq pin=%u line=%d result=%d",pci->irq_pin,line,e);
+    if(!e){platform.owner.irq=(uint32_t)line;return;}
+    if(line>0 && platform.vbl.irq==(unsigned)line)return;   /* free_irq refused: member, claim and CCE kept */
+    irq_release();
+}
+static int wait_vblank(void *ctx,struct dri1_wait_vblank *w) {
+    (void)ctx;return platform.cce?r128_cce_wait_vblank(platform.cce,w):-EOPNOTSUPP;
+}
 static bool valid(void) {
     return platform.engine && platform.engine->io.valid(platform.engine->io.ctx) &&
         platform.engine->fb.generation==platform.owner.generation;
@@ -165,6 +204,7 @@ static int initialize(void *ctx,const struct r128_mesa_config *c) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e)break;
     }
     if(e){lost();return e;}
+    irq_install();
     e=guards(NULL,c);if(e)lost();return e;
 }
 static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
@@ -239,6 +279,7 @@ static int teardown_cce(void) {
     uint32_t saved[ARRAY_SIZE(shared_registers)];
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
     int e=r128_cce_destroy_private(platform.cce);if(e){lost();return e;}platform.cce=NULL;
+    irq_release();
     platform.engine->dma_idle=NULL;
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e){lost();return e;}
@@ -303,7 +344,7 @@ int r128_mesa_owner_prepare(uint32_t generation) {
     platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory},
         .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
         .initialize=initialize,.guards=guards,.transfer=transfer,.present=present,
-        .enter=section_enter,.leave=section_leave};
+        .enter=section_enter,.leave=section_leave,.wait_vblank=wait_vblank};
     platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
         .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
     return 0;

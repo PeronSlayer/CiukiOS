@@ -219,9 +219,34 @@ static void gart_ref(struct mock *m)
     puts("radeon port: GART write through CONTROL_REF copied once from the caller into the heap, unreadable range -EFAULT, out-of-heap range refused before any read PASS");
 }
 
-static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits)
+/* fx-legacydrm: CIUKI_DRM_WAIT_VBLANK as the kernel's shared DRI1 core
+ * answers it (drm_wait_vblank_ioctl): a counter that advances one vblank per
+ * call; relative requests become absolute, a target ahead of the count is
+ * reached after sleeping (counted). */
+static uint32_t vbl_count;
+static unsigned vbl_queries, vbl_sleeps;
+static int wait_vblank(void *opaque, struct ciuki_drm_wait_vblank *w)
+{
+    (void)opaque;
+    vbl_queries++;
+    vbl_count++;
+    uint32_t want = w->type & 1u ? vbl_count + w->sequence : w->sequence;
+    if ((uint32_t)(want - vbl_count) - 1u < (1u << 23)) { vbl_sleeps++; vbl_count = want; }
+    w->type &= ~1u;
+    w->sequence = vbl_count;
+    w->tval_sec = vbl_count / 60u; w->tval_usec = vbl_count % 60u * 16666u;
+    return 0;
+}
+
+static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits, uint32_t irq)
 {
     struct mock m = {.config = layout(pci, family, r200, bits), .r200 = (uint32_t)r200};
+    /* fx-legacydrm: GETPARAM RADEON_PARAM_IRQ_NR answers the installed line:
+     * Mesa enables do_irqs (IRQ_EMIT/IRQ_WAIT throttling, the verifier's
+     * synchronous ages) and the vblank path (vblank_mode default interval 0:
+     * immediate queries only, no sleep per swap). */
+    m.config.irq = irq;
+    vbl_queries = vbl_sleeps = 0;
     m.vram = calloc(1, 0x1000000);
     m.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
     assert(m.vram && m.gart);
@@ -235,7 +260,7 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
         .stencil_bits = bits == 32 ? 8 : 0, .front = m.config.front, .back = m.config.back, .depth = m.config.depth,
         .color_pitch = m.config.color_pitch, .depth_pitch = m.config.depth_pitch, .texture = m.config.texture,
         .texture_bytes = m.config.texture_bytes, .framebuffer = fb, .framebuffer_bytes = 0x1000000,
-        .opaque = &m, .ioctl = control};
+        .opaque = &m, .ioctl = control, .wait_vblank = irq ? wait_vblank : NULL};
     struct cm_context *c = cm_create(&d, NULL);
     assert(c);
     glViewport(0, 0, 640, 480);
@@ -274,6 +299,11 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
                 m.swaps, m.gart_writes, (unsigned long long)cost.software_spans, cost.error, m.submits, m.clears);
     for (unsigned i = 0; i < 0x300; i++) if (m.commands[i]) fprintf(stderr, "  command %#x x%u\n", i, m.commands[i]);
     assert(m.draws >= 8 && m.blits && m.swaps == 4 && m.gart_writes && !cost.software_spans && !cost.error);
+    if (irq) {
+        fprintf(stderr, "  IRQ_NR %u: %u vblank queries, %u sleeps, IRQ_EMIT x%u, IRQ_WAIT x%u\n", irq, vbl_queries,
+                vbl_sleeps, m.commands[DRM_RADEON_IRQ_EMIT], m.commands[DRM_RADEON_IRQ_WAIT]);
+        assert(!vbl_sleeps);   /* interval 0: a swap never sleeps for a vblank */
+    } else assert(!vbl_queries);
     uint64_t uploaded = m.uploaded;
     triangle();
     assert(!cm_finish(c) && m.uploaded == uploaded); /* resident textures are not uploaded again */
@@ -307,11 +337,14 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
 int main(void)
 {
     setbuf(stdout, NULL);
-    run("R100 RV100 (software TCL)", 0x5159, FAMILY_RV100, 0, 32);
-    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 32);
-    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 16);
-    run("R200", 0x514C, FAMILY_R200, 1, 32);
-    run("RV280", 0x5960, FAMILY_RV280, 1, 16);
+    run("R100 RV100 (software TCL)", 0x5159, FAMILY_RV100, 0, 32, 0);
+    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 32, 0);
+    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 16, 0);
+    run("R200", 0x514C, FAMILY_R200, 1, 32, 0);
+    run("RV280", 0x5960, FAMILY_RV280, 1, 16, 0);
+    /* fx-legacydrm: the module's interrupt installed (IRQ_NR 11). */
+    run("R100 RV200 (hardware TCL, IRQ 11)", 0x5157, FAMILY_RV200, 0, 32, 11);
+    run("R200 (IRQ 11)", 0x514C, FAMILY_R200, 1, 32, 11);
     cm_platform_shutdown();
     return 0;
 }

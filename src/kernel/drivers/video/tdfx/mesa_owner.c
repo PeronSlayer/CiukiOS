@@ -170,4 +170,4 @@ static int present(void *ctx, const struct fb_device *fb)
     return e;
 }
 const struct drm_driver tdfx_mesa_drm_driver = {CM_TDFX_DRIVER, open_device, close_device, control, transfer,
-                                                present, 0, 0,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */};
+                                                present, 0, 0,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */};

@@ -10677,6 +10677,30 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+```
+
+fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
+drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
+whose DRI1 family installed its module's interrupt (docs/design/
+mesa-drm-port.md, fx-legacydrm). address/bytes name one
+ciuki_drm_wait_vblank, copied in and copied back after the wait as an
+_IOWR argument (also after EBUSY). Request: type is _DRM_VBLANK_ABSOLUTE
+or _RELATIVE with NEXTONMISS, SECONDARY or high-CRTC bits (EVENT, FLIP and
+SIGNAL are refused, EINVAL), sequence the vblank count. Reply: sequence
+the count reached, tval_sec/tval_usec its time on the kernel's monotonic
+clock. It runs in the calling thread without the service reservation;
+EOPNOTSUPP when the family has no installed interrupt (Mesa's
+VBLANK_FLAG_NO_IRQ path), EBUSY after 3 s without the vblank.
+
+```c
+#define CIUKI_DRM_WAIT_VBLANK 12u
+struct ciuki_drm_wait_vblank {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t tval_sec;
+    uint32_t tval_usec;
+};
+
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

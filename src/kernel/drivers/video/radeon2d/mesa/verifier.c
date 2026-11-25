@@ -80,7 +80,7 @@ static int config_valid(const struct radeon_mesa_config *c)
         (uint64_t)c->heap_first + c->heap_bytes > 256u * 1024u * 1024u ||
         c->color_pitch < c->width * (c->color_bits / 8) || (c->color_pitch & 63u) || c->color_pitch > 16384 ||
         c->depth_pitch < c->width * (c->depth_bits == 16 ? 2u : 4u) || (c->depth_pitch & 63u) ||
-        c->depth_pitch > 16384 || c->texture_bytes < 65536) return 0;
+        c->depth_pitch > 16384 || c->texture_bytes < 65536 || c->irq > 15) return 0;
     uint32_t rows = (c->height + 15u) & ~15u;
     uint32_t at[4] = {c->front, c->back, c->depth, c->texture};
     uint64_t n[4] = {(uint64_t)c->color_pitch * rows, (uint64_t)c->color_pitch * rows,
@@ -156,6 +156,9 @@ struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *h, const s
     dev->pdev = &m->pci;
     m->pci.vendor = 0x1002;
     m->pci.device = (unsigned short)c->chip.pci_id;
+    /* fx-legacydrm: GETPARAM RADEON_PARAM_IRQ_NR answers pdev->irq; it is
+     * the transport's installed line (0: none, Mesa's no-IRQ path). */
+    m->pci.irq = (int)c->irq;
     dev->master = &m->master;
     m->file.master = &m->master;
     /* Private scatter/gather image of the transport's GART: same offsets,

@@ -9,6 +9,7 @@
 #include "radeon3d.h"
 #include "mesa_owner.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq.h"
 struct client {
     struct render3d_service *service;
     struct radeon_mesa_owner *owner;
@@ -119,10 +120,12 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     e = o->initialize(o->transport.ctx, &config);
     if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     c->transport_live = 1;
+    /* fx-legacydrm: GETPARAM IRQ_NR of the verifier is the line installed. */
+    c->config.irq = o->irq <= 15 ? o->irq : 0;
     struct radeon_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
                                  .gart_write = gart_write, .memory = memory,
                                  .gart_write_user = o->transport.gart_write_user ? gart_write_user : NULL};
-    c->verifier = radeon_mesa_create(&h, &config);
+    c->verifier = radeon_mesa_create(&h, &c->config);
     if (!c->verifier) {
         int lost = o->release(o->transport.ctx);
         if (lost) quarantine(c); /* retains the transport; the cursor hide stays in the section */
@@ -216,6 +219,19 @@ static int present(void *ctx, const struct fb_device *fb)
     unsection(c->owner);
     return e;
 }
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank) on the module's
+ * installed interrupt, in the calling thread without the service
+ * reservation; the client is pinned by the dispatcher's user reference. */
+static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
+{
+    struct client *c = ctx;
+    if (!c || !c->owner->wait_vblank || !c->config.irq) return -EOPNOTSUPP;
+    struct dri1_wait_vblank v = {w->type, w->sequence, 0, 0};
+    int e = c->owner->wait_vblank(c->owner->transport.ctx, &v);
+    *w = (struct ciuki_drm_wait_vblank){v.type, v.sequence, v.tval_sec, v.tval_usec};
+    return e;
+}
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
                                                   present, NULL, NULL,NULL /* fx-glwindow present_window */,
-                                                  control_ref, NULL /* results travel in the arguments */};
+                                                  control_ref, NULL /* results travel in the arguments */,
+                                                  wait_vblank};

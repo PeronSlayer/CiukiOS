@@ -34,6 +34,40 @@ struct radeon_mesa_cp {
     int saved, loaded, mastered, opened, initialized, broken;
 };
 
+/* fx-legacydrm: the hooks of Linux v4.4 radeon_drv.c's struct drm_driver
+ * (.irq_preinstall/.irq_postinstall/.irq_uninstall/.irq_handler,
+ * .enable_vblank/.disable_vblank/.get_vblank_counter) over the shared DRI1
+ * core; ctx is the transport's struct drm_device. The original functions of
+ * radeon_irq.c run unchanged. */
+static void hook_irq_enabled(void *ctx, bool on) { ((struct drm_device *)ctx)->irq_enabled = on; }
+static void hook_preinstall(void *ctx) { radeon_driver_irq_preinstall(ctx); }
+static int hook_postinstall(void *ctx)
+{
+    struct drm_device *dev = ctx;
+    int e = radeon_driver_irq_postinstall(dev);
+    /* dev->max_vblank_count (0x001fffff: CRTC_CRNT_FRAME's 21 bits) is the
+     * core's: Linux keeps it in the one struct drm_device. */
+    dri1_set_max_vblank_count(dev->vbl, dev->max_vblank_count);
+    return e;
+}
+static void hook_uninstall(void *ctx) { radeon_driver_irq_uninstall(ctx); }
+/* Bounded failure (platform glue, not module logic): the owner's register
+ * hooks read all ones once the 2D owner is no longer valid (mode change,
+ * quarantine; also a device gone from the bus), when the module's acknowledge
+ * could not be written. Such a pass is IRQ_NONE, so the shared chain's
+ * unclaimed-pass detection masks a stuck level line instead of an endless
+ * stream of "handled" passes. */
+static bool hook_handler(void *ctx)
+{
+    struct drm_device *dev = ctx;
+    drm_radeon_private_t *dev_priv = dev->dev_private;
+    if (!dev_priv || RADEON_READ(RADEON_GEN_INT_STATUS) == 0xffffffffu) return false;
+    return radeon_driver_irq_handler(0, ctx) == IRQ_HANDLED;
+}
+static int hook_enable(void *ctx, unsigned pipe) { return radeon_enable_vblank(ctx, pipe); }
+static void hook_disable(void *ctx, unsigned pipe) { radeon_disable_vblank(ctx, pipe); }
+static uint32_t hook_counter(void *ctx, unsigned pipe) { return radeon_get_vblank_counter(ctx, pipe); }
+
 /* radeon_cp_init_microcode's family to firmware mapping (R100/R200 rows). */
 static int chip_class(const struct radeon_mesa_chip *chip)
 {
@@ -237,6 +271,50 @@ int radeon_mesa_cp_submit(struct radeon_mesa_cp *c, const uint32_t *words, unsig
     return e;
 }
 
+int radeon_mesa_cp_irq_init(struct radeon_mesa_cp *c, struct dri1_device *vbl, const struct dri1_platform *platform,
+                            unsigned slot)
+{
+    if (!private(c) || !vbl || !platform || c->dev.vbl) return -EINVAL;
+    const struct dri1_driver hooks = {.ctx = &c->dev, .name = "radeon", .irq_enabled = hook_irq_enabled,
+        .irq_preinstall = hook_preinstall, .irq_postinstall = hook_postinstall, .irq_uninstall = hook_uninstall,
+        .irq_handler = hook_handler, .enable_vblank = hook_enable, .disable_vblank = hook_disable,
+        .get_vblank_counter = hook_counter};
+    /* drm_vblank_init(dev, 2) of radeon_driver_load set the CRTC count. */
+    int e = dri1_init(vbl, &hooks, platform, slot, c->port.vblank_crtcs ? c->port.vblank_crtcs : 1u);
+    if (e) return e;
+    c->dev.vbl = vbl;
+    c->port.vbl = vbl;
+    return 0;
+}
+
+int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *c, unsigned irq)
+{
+    if (!private(c) || !c->dev.vbl || !irq) return -EINVAL;
+    /* drm_legacy_irq_control(DRM_INST_HANDLER) with pdev->irq. */
+    c->pci.irq = (int)irq;
+    ciuki_radeon_enter(&c->port);
+    int e = dri1_irq_install(c->dev.vbl, irq);
+    ciuki_radeon_leave();
+    if (!e) return 0;
+    c->pci.irq = 0;
+    if (c->dev.vbl->irq) { c->broken = 1; return -EBUSY; }   /* free_irq refused: keep everything */
+    c->dev.vbl = NULL;
+    c->port.vbl = NULL;
+    return e;
+}
+
+int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *c, struct dri1_wait_vblank *w)
+{
+    /* drm_wait_vblank_ioctl: -EOPNOTSUPP without dev->irq_enabled. */
+    if (!private(c) || !c->dev.vbl) return -EOPNOTSUPP;
+    return dri1_wait_vblank(c->dev.vbl, w);
+}
+
+unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *c)
+{
+    return c && c->dev.vbl && c->dev.vbl->irq_enabled ? c->dev.vbl->irq : 0u;
+}
+
 int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c)
 {
     if (!c) return 0;
@@ -255,9 +333,15 @@ int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c)
             if (e) { ciuki_radeon_leave(); c->broken = 1; return e; }
         }
         /* Original lastclose: stop, engine reset, interrupts and surfaces
-         * off, heap takedown, PCI GART off and its table freed. */
+         * off, heap takedown, PCI GART off and its table freed;
+         * fx-legacydrm: radeon_do_cleanup_cp's drm_irq_uninstall now
+         * uninstalls the shared core's interrupt. */
         radeon_driver_lastclose(dev);
         c->initialized = 0;
+        /* A refused free_irq left a gated member that never enters this
+         * device again (dri1_irq.h); the platform retries its removal. */
+        c->dev.vbl = NULL;
+        c->port.vbl = NULL;
     }
     if (c->mastered) { radeon_master_destroy(dev, &c->master); c->mastered = 0; }
     if (c->loaded) { radeon_driver_unload(dev); c->loaded = 0; }

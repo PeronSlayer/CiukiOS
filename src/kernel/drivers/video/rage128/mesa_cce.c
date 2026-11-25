@@ -2,6 +2,7 @@
  * Kernel personality for the complete Linux PCI GART and CCE lifecycle.
  * No PCI discovery, client addresses, Linux fd or user mappings. */
 #include "mesa_cce.h"
+#include "../drm/dri1_irq.h"
 #define CIUKI_R128_DRM_PORT 1
 #define CIUKI_R128_HW_PORT 1
 #define r128_mesa r128_cce
@@ -100,7 +101,11 @@ static void delay(struct r128_cce *c,unsigned us) { c->host.delay_us(c->host.io.
 #define writel(v,p) (*(volatile uint32_t *)(p)=(v))
 #define drm_legacy_getsarea(d) (&(d)->port->maps[0])
 #define drm_legacy_findmap(d,a) findmap((d),(a))
-#define drm_legacy_irq_uninstall(d) ((d)->irq_enabled=0)
+/* fx-legacydrm: r128_do_cleanup_cce's "if (dev->irq_enabled)
+ * drm_legacy_irq_uninstall(dev)" uninstalls the shared core's interrupt
+ * (Linux v6.1.100 drm_irq.c 115-160); without one only the flag existed. */
+static int r128_hw_irq_uninstall(struct drm_device *d);
+#define drm_legacy_irq_uninstall(d) r128_hw_irq_uninstall(d)
 static unsigned order_base_2(unsigned n) { unsigned bits=0;while((1u<<bits)<n)bits++;return bits; }
 void r128_hw_freelist_reset(struct drm_device *dev) { (void)dev; }
 #pragma clang diagnostic push
@@ -110,7 +115,68 @@ void r128_hw_freelist_reset(struct drm_device *dev) { (void)dev; }
 #pragma clang diagnostic ignored "-Wsign-compare"
 #include "../../../../../third_party/linux-dri1-drm/r128/ati_pcigart.c"
 #include "../../../../../third_party/linux-dri1-drm/r128/r128_cce.c"
+/* fx-legacydrm: the original r128_irq.c (Linux v6.1.100) on the shared DRI1
+ * core: the CRTC vblank interrupt, its software counter vbl_received and
+ * drm_handle_vblank. */
+#define atomic_read(p) (*(volatile const int *)(p))
+#define IRQ_NONE 0
+#define IRQ_HANDLED 1
+#define drm_handle_vblank(d,p) ((d)->vbl?dri1_handle_vblank((d)->vbl,(p)):false)
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_irq.c"
 #pragma clang diagnostic pop
+
+/* Upstream frees dev_private right after, whatever this returns: a refused
+ * free_irq leaves only a gated member that no longer enters the module (the
+ * core stops dispatching once r128_driver_irq_uninstall masked GEN_INT_CNTL);
+ * the platform retries the removal in dri1_kernel_release. */
+static int r128_hw_irq_uninstall(struct drm_device *d) {
+    if(!d->vbl) { d->irq_enabled=0;return 0; }
+    return dri1_irq_uninstall(d->vbl);
+}
+/* The hooks of Linux v6.1.100 r128_drv.c's struct drm_driver over the core;
+ * ctx is the transport's struct drm_device. */
+static void hook_irq_enabled(void *ctx,bool on) { ((struct drm_device *)ctx)->irq_enabled=on; }
+static void hook_preinstall(void *ctx) { r128_driver_irq_preinstall(ctx); }
+static int hook_postinstall(void *ctx) { return r128_driver_irq_postinstall(ctx); }
+static void hook_uninstall(void *ctx) { r128_driver_irq_uninstall(ctx); }
+/* Bounded failure (platform glue, not module logic): an all-ones
+ * GEN_INT_STATUS (the 2D owner no longer valid, or the device gone) is not
+ * this device's interrupt: the acknowledge could not be written, and the
+ * shared chain's unclaimed-pass detection must be able to mask the line. */
+static bool hook_handler(void *ctx) {
+    struct drm_device *dev=ctx;drm_r128_private_t *dev_priv=dev->dev_private;
+    if(!dev_priv || R128_READ(R128_GEN_INT_STATUS)==0xffffffffu)return false;
+    return r128_driver_irq_handler(0,ctx)==IRQ_HANDLED;
+}
+static int hook_enable(void *ctx,unsigned pipe) { return r128_enable_vblank(ctx,pipe); }
+static void hook_disable(void *ctx,unsigned pipe) { r128_disable_vblank(ctx,pipe); }
+static uint32_t hook_counter(void *ctx,unsigned pipe) { return r128_get_vblank_counter(ctx,pipe); }
+int r128_cce_irq_init(struct r128_cce *c,struct dri1_device *vbl,const struct dri1_platform *platform,unsigned slot) {
+    if(!c || !c->started || c->error || !vbl || !platform || c->device.vbl) return -EINVAL;
+    const struct dri1_driver hooks={.ctx=&c->device,.name="r128",.irq_enabled=hook_irq_enabled,
+        .irq_preinstall=hook_preinstall,.irq_postinstall=hook_postinstall,.irq_uninstall=hook_uninstall,
+        .irq_handler=hook_handler,.enable_vblank=hook_enable,.disable_vblank=hook_disable,
+        .get_vblank_counter=hook_counter};
+    /* r128_driver_load: drm_vblank_init(dev, 1); max_vblank_count stays 0
+     * (vbl_received is a software count: one vblank an interrupt). */
+    int e=dri1_init(vbl,&hooks,platform,slot,1);
+    if(e) return e;
+    c->device.vbl=vbl;return 0;
+}
+int r128_cce_irq_install(struct r128_cce *c,unsigned irq) {
+    if(!c || !c->started || c->error || !c->device.vbl || !irq) return -EINVAL;
+    int e=dri1_irq_install(c->device.vbl,irq);
+    if(!e) return c->error;
+    if(c->device.vbl->irq) { c->error=-EBUSY;return -EBUSY; }   /* free_irq refused: keep everything */
+    c->device.vbl=NULL;return e;
+}
+int r128_cce_wait_vblank(struct r128_cce *c,struct dri1_wait_vblank *w) {
+    if(!c || !c->started || !c->device.vbl) return -EOPNOTSUPP;
+    return dri1_wait_vblank(c->device.vbl,w);
+}
+unsigned r128_cce_irq(const struct r128_cce *c) {
+    return c && c->device.vbl && c->device.vbl->irq_enabled ? c->device.vbl->irq : 0u;
+}
 
 struct r128_cce *r128_cce_create(const struct r128_cce_host *h,const void *fw,size_t bytes) {
     if(!h || !h->io.alloc || !h->io.free || !h->io.read || !h->io.write || !h->io.idle ||

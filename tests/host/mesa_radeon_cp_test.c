@@ -5,6 +5,7 @@
  * restoration of the registers Linux leaves changed, retention after an
  * idle timeout, and the verifier chained to the transport. */
 #include "src/kernel/drivers/video/radeon2d/mesa/radeon_mesa.h"
+#include "src/kernel/drivers/video/drm/dri1_irq.h"
 #include "sdk/mesa/drivers/radeon/wire.h"
 #include <assert.h>
 #include <stdio.h>
@@ -15,14 +16,20 @@ enum { ME_RAM_ADDR = 0x07d4, ME_RAM_DATAH = 0x07dc, ME_RAM_DATAL = 0x07e0, AIC_C
        AIC_LO_ADDR = 0x01dc, AIC_HI_ADDR = 0x01e0, RB_BASE = 0x0700, RB_CNTL = 0x0704, RB_RPTR = 0x0710,
        RB_WPTR = 0x0714, CSQ_CNTL = 0x0740, RBBM_STATUS = 0x0e40, MC_FB_LOCATION = 0x0148, MC_AGP_LOCATION = 0x014c,
        AGP_COMMAND = 0x0f60, BUS_CNTL = 0x0030, GEN_INT_CNTL = 0x0040, SURFACE0_INFO = 0x0b0c,
-       SURFACE0_LOWER = 0x0b04, SURFACE0_UPPER = 0x0b08, CLOCK_INDEX = 0x0008, CLOCK_DATA = 0x000c };
+       SURFACE0_LOWER = 0x0b04, SURFACE0_UPPER = 0x0b08, CLOCK_INDEX = 0x0008, CLOCK_DATA = 0x000c,
+       /* fx-legacydrm: Linux v4.4 radeon_drv.h interrupt registers. */
+       GEN_INT_STATUS = 0x0044, CRTC_CRNT_FRAME = 0x0214, CRTC2_CRNT_FRAME = 0x0314, LAST_SWI_REG = 0x15ec };
+#define CRTC_VBLANK (1u << 0)
+#define CRTC2_VBLANK (1u << 9)
+#define SW_INT (1u << 25)
+#define SW_INT_FIRE (1u << 26)
 #define MC 0xe3ffe000u
 #define GART 0xe4000000u
 
 struct model {
     uint32_t regs[0x10000 / 4];
     unsigned char pll[32];
-    unsigned allocations, dma, microcode, fb_location_writes, wptr_writes, starts, stops;
+    unsigned allocations, dma, microcode, fb_location_writes, wptr_writes, starts, stops, int_acks;
     uint32_t last_high, last_low, ring_words;
     int busy;
     unsigned char *gart;
@@ -51,6 +58,14 @@ static void wr(void *ctx, unsigned reg, uint32_t v)
     if (reg == MC_FB_LOCATION) model.fb_location_writes++;
     if (reg == RB_WPTR) model.wptr_writes++;
     if (reg == CSQ_CNTL) { if (v) model.starts++; else model.stops++; }
+    /* fx-legacydrm: GEN_INT_STATUS acknowledges the bits written (the _ACK
+     * bits are the status bits) and SW_INT_FIRE raises SW_INT_TEST. */
+    if (reg == GEN_INT_STATUS) {
+        model.regs[reg / 4] &= ~(v & ~SW_INT_FIRE);
+        if (v & SW_INT_FIRE) model.regs[reg / 4] |= SW_INT;
+        model.int_acks++;
+        return;
+    }
     model.regs[reg / 4] = v;
 }
 static void wr8(void *ctx, unsigned reg, uint8_t v)
@@ -257,6 +272,175 @@ static void chain(void)
     puts("radeon verifier+transport: original CLEAR dispatcher (PAINT_MULTI into the private front) and IRQ_EMIT software-interrupt age replayed through the real ring PASS");
 }
 
+/* fx-legacydrm: the original radeon_irq.c of the transport on the shared
+ * DRI1 core, with a simulated CRTC raising its vblank interrupt every
+ * refresh into the register model, and the platform's line binding. */
+static struct dri1_device irq_core;
+static uint64_t irq_now;
+static int irq_attached, irq_attach_error, irq_detach_error;
+static unsigned irq_line, irq_lock_depth;
+static int ip_attach(void *c, unsigned slot, unsigned irq) { (void)c; (void)slot; if (irq_attach_error) return irq_attach_error; irq_attached = 1; irq_line = irq; return 0; }
+static int ip_detach(void *c, unsigned slot, unsigned irq) { (void)c; (void)slot; assert(irq == irq_line); if (irq_detach_error) return irq_detach_error; irq_attached = 0; return 0; }
+static uint64_t ip_now(void *c) { (void)c; return irq_now; }
+static uint32_t ip_lock(void *c) { (void)c; irq_lock_depth++; return 0; }
+static void ip_unlock(void *c, uint32_t f) { (void)c; (void)f; assert(irq_lock_depth); irq_lock_depth--; }
+static void ip_wake(void *c, unsigned slot, unsigned q) { (void)c; (void)slot; (void)q; }
+/* The interrupt line: the chain callback runs while the source is pending. */
+static void line(void)
+{
+    if (irq_attached && (model.regs[GEN_INT_STATUS / 4] & model.regs[GEN_INT_CNTL / 4]))
+        assert(dri1_irq_dispatch(&irq_core));
+}
+static void crtc_refresh(void)
+{
+    irq_now += 16667;
+    model.regs[CRTC_CRNT_FRAME / 4] = (model.regs[CRTC_CRNT_FRAME / 4] + 1) & 0x1fffffu;
+    model.regs[CRTC2_CRNT_FRAME / 4] = (model.regs[CRTC2_CRNT_FRAME / 4] + 1) & 0x1fffffu;
+    model.regs[GEN_INT_STATUS / 4] |= CRTC_VBLANK | CRTC2_VBLANK;
+    line();
+}
+static int ip_wait(void *c, unsigned slot, unsigned q, const volatile uint32_t *word, uint32_t seen, uint32_t ms)
+{
+    (void)c; (void)slot; (void)q;
+    assert(!irq_lock_depth);
+    uint64_t end = irq_now + (uint64_t)ms * 1000u;
+    while (*word == seen && irq_now < end) crtc_refresh();
+    return 0;
+}
+static const struct dri1_platform irq_platform = {NULL, ip_attach, ip_detach, ip_now, ip_lock, ip_unlock, ip_wait, ip_wake};
+
+static void irq_path(void)
+{
+    reset_model();
+    irq_now = 5000000; irq_attached = 0; irq_attach_error = 0; irq_detach_error = 0;
+    size_t bytes;
+    unsigned char *fw = firmware("R100_cp.bin", &bytes);
+    struct radeon_mesa_chip chip = {.pci_id = 0x5157, .family = 3, .mc_fb_location = MC, .config_aper_size = 0x04000000u};
+    struct radeon_mesa_cp *cp = radeon_mesa_cp_create(&io, &chip, fw, bytes);
+    assert(cp && !radeon_mesa_cp_begin(cp));
+    assert(radeon_mesa_cp_irq_install(cp, 11) == -22);           /* no core yet */
+    assert(!radeon_mesa_cp_irq(cp) && radeon_mesa_cp_wait_vblank(cp, &(struct dri1_wait_vblank){1, 1, 0, 0}) == -95);
+    assert(!radeon_mesa_cp_irq_init(cp, &irq_core, &irq_platform, 0));
+    /* radeon_driver_load's drm_vblank_init(dev, 2) chose the CRTC count. */
+    assert(irq_core.num_crtcs == 2 && radeon_mesa_cp_irq_init(cp, &irq_core, &irq_platform, 0) == -22);
+    /* Stale status from before: radeon_driver_irq_preinstall acknowledges
+     * it with all interrupts off; postinstall enables the SW interrupt and
+     * sets max_vblank_count (CRTC_CRNT_FRAME's 21 bits). */
+    model.regs[GEN_INT_STATUS / 4] = CRTC_VBLANK | SW_INT;
+    model.regs[CRTC_CRNT_FRAME / 4] = 0x1ffff0u;
+    assert(!radeon_mesa_cp_irq_install(cp, 11));
+    assert(irq_attached && irq_line == 11 && radeon_mesa_cp_irq(cp) == 11);
+    assert(!(model.regs[GEN_INT_STATUS / 4] & (CRTC_VBLANK | SW_INT)) && model.regs[GEN_INT_CNTL / 4] == SW_INT);
+    assert(irq_core.max_vblank_count == 0x1fffffu && irq_core.queues == 1);
+    /* Another device's interrupt on the shared line: IRQ_NONE. */
+    assert(!dri1_irq_dispatch(&irq_core) && irq_core.stats.unclaimed == 1);
+    /* The ring's SW_INT_FIRE (radeon_emit_irq) raises the interrupt; the
+     * original handler acknowledges it and wakes swi_queue. */
+    uint32_t woken = irq_core.wakes[DRI1_CRTCS];
+    wr(NULL, GEN_INT_STATUS, SW_INT_FIRE);
+    line();
+    assert(irq_core.stats.handled == 1 && !(model.regs[GEN_INT_STATUS / 4] & SW_INT) &&
+           irq_core.wakes[DRI1_CRTCS] == woken + 1);
+    /* A vblank while vblank interrupts are off: not enabled in GEN_INT_CNTL,
+     * the line stays quiet (no dispatch) and the count does not move. */
+    uint64_t interrupts = irq_core.stats.interrupts;
+    crtc_refresh();
+    assert(irq_core.stats.interrupts == interrupts && !irq_core.vblank[0].enabled);
+    model.regs[GEN_INT_STATUS / 4] = 0;
+    /* drm_wait_vblank_ioctl, relative 2 on CRTC 1: radeon_enable_vblank sets
+     * CRTC_VBLANK_MASK, the counter starts from CRTC_CRNT_FRAME and wraps
+     * at 21 bits, the reply is the target sequence. */
+    struct dri1_wait_vblank w = {DRI1_VBLANK_RELATIVE, 2, 0, 0};
+    uint32_t start = model.regs[CRTC_CRNT_FRAME / 4];
+    assert(!radeon_mesa_cp_wait_vblank(cp, &w));
+    assert(model.regs[GEN_INT_CNTL / 4] == (SW_INT | CRTC_VBLANK) && irq_core.vblank[0].enabled);
+    assert(w.sequence == start + 2 && irq_core.stats.vblanks[0] >= 2);
+    for (unsigned i = 0; i < 20; i++) crtc_refresh();                 /* across the 21-bit wrap */
+    assert(model.regs[CRTC_CRNT_FRAME / 4] < 0x100u);
+    w = (struct dri1_wait_vblank){DRI1_VBLANK_RELATIVE, 0, 0, 0};
+    assert(!radeon_mesa_cp_wait_vblank(cp, &w) && w.sequence == start + 2 + 20);
+    /* CRTC 2 (_DRM_VBLANK_SECONDARY): CRTC2_VBLANK_MASK. */
+    w = (struct dri1_wait_vblank){DRI1_VBLANK_RELATIVE | DRI1_VBLANK_SECONDARY, 1, 0, 0};
+    assert(!radeon_mesa_cp_wait_vblank(cp, &w) && (model.regs[GEN_INT_CNTL / 4] & CRTC2_VBLANK));
+    /* An owner whose register hooks read all ones (no longer valid, or the
+     * device gone): IRQ_NONE, nothing acknowledged or counted, so the chain
+     * can mask a stuck line instead of passes reported handled forever. */
+    uint32_t saved_status = model.regs[GEN_INT_STATUS / 4];
+    uint64_t handled = irq_core.stats.handled, vblanks = irq_core.stats.vblanks[0];
+    model.regs[GEN_INT_STATUS / 4] = 0xffffffffu;
+    assert(!dri1_irq_dispatch(&irq_core) && model.regs[GEN_INT_STATUS / 4] == 0xffffffffu);
+    assert(irq_core.stats.handled == handled && irq_core.stats.vblanks[0] == vblanks);
+    model.regs[GEN_INT_STATUS / 4] = saved_status;
+    /* Teardown: the original lastclose's radeon_do_cleanup_cp uninstalls the
+     * interrupt (all off, the line freed) before the GART goes; the saved
+     * GEN_INT_CNTL is restored for the desktop owner afterwards. */
+    assert(!radeon_mesa_cp_destroy(cp));
+    assert(!irq_attached && !irq_core.irq_enabled && !irq_core.vblank[0].enabled && !irq_core.vblank[1].enabled);
+    assert(model.regs[GEN_INT_CNTL / 4] == 0x4u && !model.allocations && !model.dma);
+    /* A line the platform cannot attach: the module keeps its no-IRQ path. */
+    reset_model();
+    cp = radeon_mesa_cp_create(&io, &chip, fw, bytes);
+    assert(cp && !radeon_mesa_cp_begin(cp) && !radeon_mesa_cp_irq_init(cp, &irq_core, &irq_platform, 0));
+    irq_attach_error = -16;
+    assert(radeon_mesa_cp_irq_install(cp, 11) == -16 && !radeon_mesa_cp_irq(cp) && !irq_attached);
+    assert(radeon_mesa_cp_wait_vblank(cp, &(struct dri1_wait_vblank){1, 1, 0, 0}) == -95);
+    assert(!radeon_mesa_cp_destroy(cp) && !model.allocations && !model.dma);
+    irq_attach_error = 0;
+    /* A free_irq the platform refuses during the original lastclose: the
+     * module's uninstall masked GEN_INT_CNTL, the core no longer enters the
+     * transport, which the original cleanup frees as in Linux; the member
+     * stays bound until the platform's retry succeeds (dri1_kernel_release). */
+    reset_model();
+    cp = radeon_mesa_cp_create(&io, &chip, fw, bytes);
+    assert(cp && !radeon_mesa_cp_begin(cp) && !radeon_mesa_cp_irq_init(cp, &irq_core, &irq_platform, 0));
+    assert(!radeon_mesa_cp_irq_install(cp, 11) && irq_attached);
+    irq_detach_error = -22;
+    assert(!radeon_mesa_cp_destroy(cp) && !model.allocations && !model.dma);
+    assert(irq_attached && irq_core.irq == 11 && irq_core.sources_masked && !irq_core.irq_enabled);
+    model.regs[GEN_INT_STATUS / 4] = SW_INT | CRTC_VBLANK;           /* another device's pass on the line */
+    assert(!dri1_irq_dispatch(&irq_core));                              /* ASan: the freed transport is never read */
+    assert(dri1_irq_detach(&irq_core) == -16 && irq_attached);
+    irq_detach_error = 0;
+    assert(!dri1_irq_detach(&irq_core) && !irq_attached && !irq_core.irq);
+    free(fw);
+    puts("radeon interrupt (fx-legacydrm): original radeon_driver_irq_preinstall/postinstall/handler/uninstall, "
+         "enable/disable_vblank and get_vblank_counter on the shared DRI1 core; SW interrupt wake, shared-line "
+         "IRQ_NONE, all-ones status IRQ_NONE, vblank waits on CRTC 1 and 2 across the 21-bit counter wrap, "
+         "uninstall in the original lastclose, refused free_irq (gated member, transport freed, retry), "
+         "no-IRQ fallback PASS");
+}
+
+/* fx-legacydrm: GETPARAM RADEON_PARAM_IRQ_NR (Linux pdev->irq) is the line
+ * the transport installed, 0 without one; Mesa takes its no-IRQ path then. */
+static int null_submit(void *c, const uint32_t *w, unsigned n, const struct radeon_mesa_dma *d, unsigned nd)
+{ (void)c; (void)w; (void)n; (void)d; (void)nd; return 0; }
+static int null_idle(void *c) { (void)c; return 0; }
+static int null_gart(void *c, uint32_t at, const void *d, uint32_t n) { (void)c; (void)at; (void)d; (void)n; return 0; }
+static void irq_nr(void)
+{
+    reset_model();
+    struct radeon_mesa_chip chip = {.pci_id = 0x5157, .family = 3, .mc_fb_location = MC, .config_aper_size = 0x04000000u};
+    struct radeon_mesa_host h = {.alloc = allocate, .free = deallocate, .submit = null_submit, .idle = null_idle,
+                                 .gart_write = null_gart};
+    for (unsigned want = 0; want <= 16; want += 11) {
+        struct radeon_mesa_config c = {.chip = chip, .width = 64, .height = 64, .color_bits = 32, .depth_bits = 24,
+            .heap_first = 0x200000, .heap_bytes = 0x400000, .front = 0x201000, .back = 0x212000, .depth = 0x223000,
+            .color_pitch = 256, .depth_pitch = 256, .texture = 0x240000, .texture_bytes = 0x100000, .irq = want};
+        struct radeon_mesa *v = radeon_mesa_create(&h, &c);
+        if (want > 15) { assert(!v); continue; }   /* not a PIC line: refused */
+        assert(v);
+        struct cm_radeon_wire g;
+        memset(&g, 0, sizeof(g));
+        g.version = CM_RADEON_WIRE_VERSION;
+        g.argument[0] = 5; /* RADEON_PARAM_IRQ_NR */
+        struct radeon_mesa_result r;
+        assert(!radeon_mesa_control(v, 0x11 /* DRM_RADEON_GETPARAM */, &g, sizeof(g), &r) && r.value == want);
+        radeon_mesa_destroy(v);
+    }
+    assert(!model.allocations);
+    puts("radeon GETPARAM IRQ_NR (fx-legacydrm): the transport's installed line, 0 without, line > 15 refused PASS");
+}
+
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -264,5 +448,7 @@ int main(void)
     lifecycle("R200", 5, 1);
     model.dma = 0;
     chain();
+    irq_path();
+    irq_nr();
     return 0;
 }

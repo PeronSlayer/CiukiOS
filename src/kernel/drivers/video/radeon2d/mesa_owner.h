@@ -12,6 +12,7 @@
 #define RADEON_MESA_VRAM_LIMIT (32u * 1024u * 1024u)
 struct render3d_service;
 struct render3d_host;
+struct dri1_wait_vblank;
 struct fb_device;
 struct radeon_mesa_owner {
     /* submit/idle/gart_write/memory of the qualified owner; ctx is its own. */
@@ -34,6 +35,12 @@ struct radeon_mesa_owner {
      * fixtures whose caller already serialises. */
     int (*enter)(void *);
     void (*leave)(void *);
+    /* fx-legacydrm: the module's installed interrupt line after initialize
+     * (0: none; GETPARAM IRQ_NR), and drm_wait_vblank_ioctl on it (optional;
+     * no presenter section: GEN_INT_CNTL/STATUS and CRTC_CRNT_FRAME belong to
+     * the module's interrupt path, not to the 2D state mesalock restores). */
+    uint32_t irq;
+    int (*wait_vblank)(void *, struct dri1_wait_vblank *);
 };
 extern const struct drm_driver radeon_mesa_drm_driver;
 int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));

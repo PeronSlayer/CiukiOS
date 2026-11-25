@@ -306,6 +306,36 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
     }
 }
 
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK is DRM_UNLOCKED in Linux v6.1.100
+ * (drm_ioctl.c drm_ioctls[]: DRM_IOCTL_DEF(DRM_IOCTL_WAIT_VBLANK,
+ * drm_wait_vblank_ioctl, DRM_UNLOCKED)): it sleeps up to a refresh, or 3 s,
+ * holding only the file reference. Here the user reference (drm_use) is that
+ * file reference: it keeps the client, the family's device and the service
+ * (render3d_close refuses EBUSY) while the caller has released the
+ * reservation. */
+int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
+                    struct ciuki_drm_wait_vblank *w,void (*unlocked)(void *),void *ctx)
+{
+    int e=0;
+    bool used=false;
+    const struct drm_driver *d=0;
+    void *private=0;
+    if(!s || !a || !w || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||
+       a->generation!=s->generation || !s->admission || s->quarantined ||
+       !s->backend->qualified(s->device,s->generation)) e=-EACCES;
+    else if(!(used=drm_use(s))) e=-EACCES;
+    else {
+        const struct drm_client *c=s->drm;
+        if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ||
+           c->desktop) e=-EACCES;
+        else { d=c->driver; private=c->private; }
+    }
+    if(unlocked) unlocked(ctx);
+    if(!e) e=d->wait_vblank ? d->wait_vblank(private,w) : -EOPNOTSUPP;
+    if(used) drm_unuse(s);
+    return e;
+}
+
 /* fx-q3cpu round 5: Linux v6.1.100 drm_ioctl copies out_size bytes of
  * kdata back after drm_ioctl_kernel, whatever the handler returned (also
  * after its permission refusal); out_size comes from the driver's ioctl

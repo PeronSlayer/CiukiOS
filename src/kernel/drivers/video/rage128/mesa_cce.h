@@ -21,6 +21,23 @@ struct r128_cce *r128_cce_create(const struct r128_cce_host *,const void *,size_
 int r128_cce_begin(struct r128_cce *);
 int r128_cce_submit_private(struct r128_cce *,const uint32_t *,unsigned,const void *,unsigned);
 int r128_cce_wait_private(struct r128_cce *);
-/* On failure all DMA and GART backing remains pinned. */
+/* On failure all DMA and GART backing remains pinned. fx-legacydrm: its
+ * original r128_do_cleanup_cce uninstalls an installed interrupt; a refused
+ * free_irq leaves the platform's vbl bound to a gated chain member, so vbl
+ * must outlive the platform's dri1_kernel_release. */
 int r128_cce_destroy_private(struct r128_cce *);
+/* fx-legacydrm: the original r128_irq.c on the shared DRI1 core
+ * (src/kernel/drivers/video/drm/dri1_irq.h), after r128_cce_begin, as the
+ * X.Org DDX installs it after R128_INIT (xf86-video-r128 6.12.1
+ * R128DRIIrqInit). irq_init runs dri1_init(vbl) with the module's hooks and
+ * r128_driver_load's one CRTC; the platform binds its chain slot to vbl,
+ * then irq_install runs drm_legacy_irq_install. vbl is the platform's and
+ * must stay valid until r128_cce_destroy_private returned 0. */
+struct dri1_device;
+struct dri1_platform;
+struct dri1_wait_vblank;
+int r128_cce_irq_init(struct r128_cce *,struct dri1_device *,const struct dri1_platform *,unsigned slot);
+int r128_cce_irq_install(struct r128_cce *,unsigned irq);
+int r128_cce_wait_vblank(struct r128_cce *,struct dri1_wait_vblank *);
+unsigned r128_cce_irq(const struct r128_cce *);
 #endif

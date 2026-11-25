@@ -4,6 +4,7 @@
 #define CIUKI_MESA_PRIVATE_H
 #include <stddef.h>
 #include <stdint.h>
+struct ciuki_drm_wait_vblank; /* abi.h */
 struct cm_context;
 struct cm_display {
     uint32_t driver,chipset,width,height,color_bits,depth_bits;
@@ -26,6 +27,10 @@ struct cm_display {
     /* Optional: span access restricted to a plane mask (bit 0 front, 1 back,
      * 2 depth); NULL means span() moves all three planes. */
     int (*span_planes)(void *,int,unsigned);
+    /* fx-legacydrm, optional: drmWaitVBlank through CIUKI_DRM_WAIT_VBLANK
+     * (abi.h): the request in, the reply out; NULL or -EOPNOTSUPP when the
+     * family has no installed interrupt (Mesa then keeps VBLANK_FLAG_NO_IRQ). */
+    int (*wait_vblank)(void *,struct ciuki_drm_wait_vblank *);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

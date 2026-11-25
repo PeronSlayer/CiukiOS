@@ -31,6 +31,7 @@ struct drm_device_dma { struct drm_buf **buflist;int buf_count; };
 typedef struct drm_local_map { uintptr_t offset;uint32_t size;void *handle; } drm_local_map_t;
 struct drm_sg_mem;
 struct pci_dev;
+struct dri1_device;
 struct drm_device { void *dev_private;struct drm_device_dma *dma;drm_local_map_t *agp_buffer_map;
 #ifdef CIUKI_R128_HW_PORT
     struct drm_sg_mem *sg;
@@ -38,6 +39,10 @@ struct drm_device { void *dev_private;struct drm_device_dma *dma;drm_local_map_t
     struct r128_mesa *port;
     unsigned irq_enabled;
     uintptr_t agp_buffer_token;
+    /* fx-legacydrm: the shared DRI1 interrupt and vblank core of the CCE
+     * transport (src/kernel/drivers/video/drm/dri1_irq.h); NULL without an
+     * installed interrupt. */
+    struct dri1_device *vbl;
 #endif
 };
 #include "../../../../../third_party/linux-dri1-drm/r128/ati_pcigart.h"

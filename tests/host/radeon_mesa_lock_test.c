@@ -157,6 +157,19 @@ int radeon_mesa_cp_idle(struct radeon_mesa_cp *c) {
     if(stuck)return -EBUSY;
     return c->io.read(c->io.ctx,0x0e40)&0x80000000u?-EBUSY:0; /* RBBM_STATUS */
 }
+/* fx-legacydrm: never reached without a claimed line (below). */
+int radeon_mesa_cp_irq_init(struct radeon_mesa_cp *c,struct dri1_device *v,const struct dri1_platform *p,unsigned slot) {
+    (void)c;(void)v;(void)p;(void)slot;return -EOPNOTSUPP;
+}
+int radeon_mesa_cp_irq_install(struct radeon_mesa_cp *c,unsigned irq) { (void)c;(void)irq;return -EOPNOTSUPP; }
+int radeon_mesa_cp_wait_vblank(struct radeon_mesa_cp *c,struct dri1_wait_vblank *w) { (void)c;(void)w;return -EOPNOTSUPP; }
+unsigned radeon_mesa_cp_irq(const struct radeon_mesa_cp *c) { (void)c;return 0; }
+/* fx-legacydrm: the kernel IRQ glue (drm/dri1_irq_kernel.c): no firmware-
+ * proven route in this model, so the module keeps its no-IRQ path. */
+const struct dri1_platform dri1_kernel_platform;
+int dri1_kernel_claim(unsigned slot,const struct pci_func *f,const char *owner) { (void)slot;(void)f;(void)owner;return -ENODEV; }
+int dri1_kernel_bind(unsigned slot,struct dri1_device *d) { (void)slot;(void)d;return 0; }
+int dri1_kernel_release(unsigned slot) { (void)slot;return 0; }
 int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c) {
     if(!c)return 0;
     c->io.write(c->io.ctx,0x0740,0);                      /* CP_CSQ_CNTL off */
