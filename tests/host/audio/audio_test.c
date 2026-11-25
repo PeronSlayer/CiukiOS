@@ -10,6 +10,11 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/timing.h>
+void crystal_model_test(void);
+void *crystal_model_map(uint32_t,uint32_t,bool);
+void crystal_model_revoke(void *,uint32_t);
+int crystal_model_pin(struct mm_pin *);
+int crystal_model_unpin(struct mm_pin *,uint32_t);
 static unsigned display_exit_calls;
 static uint32_t display_exit_pid;
 void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
@@ -1769,6 +1774,7 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
+    if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_pin(pin);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_pin(pin);
@@ -1776,6 +1782,7 @@ int mm_pin(struct mm_pin *pin)
 }
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
+    if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
     if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_unpin(pin,generation);
@@ -2035,6 +2042,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
     test_transient_transport();
@@ -2051,8 +2059,32 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_emu10k1();
     test_emu10k1_public();
     test_multiple_audio_devices();
+    crystal_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}
     CHECK(!pages_used&&!audio.commitment_pages);printf("audio production: %u checks PASS\n",checks);free(ram);return 0;
+}
+
+/* Narrow fixture accessors: production backend remains the test subject. */
+void *crystal_host_p2v(uint32_t phys) { return P2V(phys); }
+int crystal_host_backend_init(void) { dma_selected=backend_selected=true; return backend_dma_init(&audio_dma); }
+void crystal_host_backend_shutdown(void) { backend_dma_shutdown(&audio_dma); }
+bool crystal_host_irq(void) { return backend_irq(11,audio_dma.name); }
+void crystal_host_reset_resources(void)
+{
+    second_claim_next=12;second_claim_failure=-1;second_pci_count=1;
+    second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.class_code=6,.subclass=1};
+    g_boot.flags|=CBI_F_SMBIOS_QEMU;
+    audio.error=audio.init_error=0;audio.ready=audio.running=audio.quarantined=false;
+    audio.master=(struct ciuki_mixer_master){.version=1,.size=32,.left=100,.right=100};
+}
+
+void crystal_host_external_reset(void)
+{
+    /* The fixture simulates a lead-owned cold device reset between negative
+     * cases. Production deliberately has no quarantine recovery entry point. */
+    for(unsigned i=0;i<8;i++)if(audio_dma.claims[i]>=0)
+        audio_resources[audio_dma.claims[i]].state=RS_ACTIVE;
+    audio_dma.state.quarantine=false;audio.quarantined=false;
 }

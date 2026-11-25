@@ -11,7 +11,8 @@ enum audio_backend_kind {
     AUDIO_VIA686=5, AUDIO_VIA8233=6,
     AUDIO_MAESTRO1=7, AUDIO_MAESTRO2=8, AUDIO_MAESTRO2E=9,
     AUDIO_EMU10K1=10, AUDIO_EMU10K2=11, AUDIO_CMIPCI=12, AUDIO_YMFPCI=13,
-    AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16
+    AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16,
+    AUDIO_CS4281=17, AUDIO_CS46XX=18
 };
 struct audio_transport {
     uint64_t published, retired, fetched, generation_fetched, frame_base;
@@ -139,6 +140,12 @@ bool audio_backend_capture_active(void);
 int sb16_restore(struct audio_dma_device *);
 extern const struct audio_dma_ops es137x_ops, sb16_ops, via82xx_ops, cmipci_ops;
 bool cmipci_match(const struct pci_func *, enum audio_backend_kind *);
+extern const struct audio_dma_ops crystal_ops;
+bool crystal_match(const struct pci_func *, enum audio_backend_kind *);
+int crystal_resources(struct audio_dma_device *);
+int crystal_release(struct audio_dma_device *);
+static inline bool crystal_kind(enum audio_backend_kind k)
+{ return k==AUDIO_CS4281 || k==AUDIO_CS46XX; }
 extern const struct audio_dma_ops ymfpci_ops;
 bool ymfpci_match(const struct pci_func *, enum audio_backend_kind *);
 int ymfpci_resources(struct audio_dma_device *);
