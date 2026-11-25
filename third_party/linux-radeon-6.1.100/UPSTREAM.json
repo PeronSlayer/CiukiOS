@@ -11,7 +11,6 @@
     "LICENSES/exceptions/Linux-syscall-note",
     "LICENSES/preferred/GPL-2.0",
     "LICENSES/preferred/MIT",
-    "drivers/gpu/drm/drm_gem_ttm_helper.c",
     "drivers/gpu/drm/radeon/Kconfig",
     "drivers/gpu/drm/radeon/Makefile",
     "drivers/gpu/drm/radeon/ObjectID.h",
@@ -106,7 +105,6 @@
     "drivers/gpu/drm/radeon/rv350d.h",
     "drivers/gpu/drm/radeon/si_reg.h",
     "include/drm/drm_fixed.h",
-    "include/drm/drm_gem_ttm_helper.h",
     "include/drm/drm_pciids.h",
     "include/uapi/drm/radeon_drm.h"
   ],
@@ -178,5 +176,6 @@
   "build_round3": "compiled against the shared Linux DRM layer (src/kernel/drivers/video/linuxdrm, third_party/linux-drm-6.1.100/include) plus the family overlay radeon_kms/include; linked with scripts/linuxdrm_combine.py combine_module (design f7-family-radeon-r300.md 11)",
   "round4": "drivers/gpu/drm/drm_gem_ttm_helper.c and include/drm/drm_gem_ttm_helper.h (Linux v6.1.100, drm_ttm_helper-y of drivers/gpu/drm/Makefile:55; radeon_gem.c names drm_gem_ttm_vmap/vunmap/mmap) added unchanged from linux-6.1.100.tar.xz (b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9, the kernel.org sha256sums.asc value above); the module runs on the layer's compiled TTM (drivers/gpu/drm/ttm), page/DMA, AGP, IRQ and firmware services (design f7-family-radeon-r300.md 12)",
   "round5": "no file added; radeon_gpu_reset interposed in radeon_cs.c/radeon_gem.c (ciuki_radeon_kms_gpu_reset refuses a reset after the owner lost the device: radeon_ring_backup reads rptr_save_reg unmasked, radeon_ring.c 304-330); the glue calls r100_cp_disable/r100_cp_init between 3D sessions (r300 suspend/resume pair) and radeon_fence_driver_force_completion after a proved bus-master stop (design f7-family-radeon-r300.md 13)",
-  "round6": "no file added; r420.c compiled with -include radeon_kms/include/ciuki_radeon_kms_r420.h (two exported wrappers of the unit's static r420_cp_errata_init/_fini); the glue's CP park/unpark is upstream's suspend/resume subset in full: [r420_cp_errata_fini] r100_cp_disable radeon_wb_disable / radeon_wb_init radeon_fence_driver_start_ring r100_cp_init [r420_cp_errata_init] (design f7-family-radeon-r300.md 14.3)"
+  "round6": "no file added; r420.c compiled with -include radeon_kms/include/ciuki_radeon_kms_r420.h (two exported wrappers of the unit's static r420_cp_errata_init/_fini); the glue's CP park/unpark is upstream's suspend/resume subset in full: [r420_cp_errata_fini] r100_cp_disable radeon_wb_disable / radeon_wb_init radeon_fence_driver_start_ring r100_cp_init [r420_cp_errata_init] (design f7-family-radeon-r300.md 14.3)",
+  "round6_merge": "fx-gpuplat round 6 merge: drivers/gpu/drm/drm_gem_ttm_helper.c and include/drm/drm_gem_ttm_helper.h removed from this import: the shared layer compiles them once for every TTM module (third_party/linux-drm-6.1.100, byte-identical, SHA-256 51e1f6983f520b8777e562eacd774627eaa6c919ac6cc4f6f421a2ab6ef783d8 and 6e54e3eaa53ccedb304dcf48ee9127f2f2fdfd7e1fe693d21f9d702e25a08c09; gpu-platform-complete.md amendment 9)"
 }

@@ -29,8 +29,8 @@ layer's seam (linuxdrm.h). Round 4 (design section 12): TTM
 (drivers/gpu/drm/ttm), the page/DMA service, the AGP seam, request_irq and
 request_firmware are the layer's compiled services (round 3's thin ttm.c
 and the family's DMA, firmware and interrupt glue are gone);
-drm_gem_ttm_helper.c (Linux's drm_ttm_helper, which the layer does not
-compile) is vendored and compiled unchanged here; CONFIG_AGP is the layer's,
+drm_gem_ttm_helper.c (Linux's drm_ttm_helper) is the layer's since the
+gpuplat round-6 merge (compiled once for every TTM module); CONFIG_AGP is the layer's,
 so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the
 call-site interpositions (no upstream byte changes; PATCHES.md rounds 4
 and 5)."""
@@ -54,9 +54,10 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
                   "radeon_agp.c")
-# Round 4: drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y of
-# drivers/gpu/drm/Makefile), compiled unchanged into the module.
-HELPER_UNITS = ("drm_gem_ttm_helper.c",)
+# Round 4 compiled drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y
+# of drivers/gpu/drm/Makefile) here; since the gpuplat round-6 merge the
+# shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
+HELPER_UNITS = ()
 GLUE_UNITS = ("port.c", "excluded.c", "device.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
@@ -71,12 +72,12 @@ ADAPTERS = {}
 #    radeon_ttm_fini): the VRAM range manager covers the owner's 3D heap only
 #    (gpu-platform-complete.md 12.2), so device.c reserves the VRAM outside
 #    the heap with pinned kernel objects before any other VRAM object exists;
-#  - radeon_agp.c's agp_copy_info: the layer leaves agp_kern_info.device NULL
-#    (its struct pci_dev is opaque); port.c fills it with the host bridge.
+#  (round 6: radeon_agp.c's agp_copy_info interposition is gone: the layer
+#  fills agp_kern_info.device with the seam's host bridge since gpuplat
+#  round 5.)
 UNIT_DEFINES = {
     "radeon_ttm.c": ["-Dttm_range_man_init_nocheck=ciuki_radeon_kms_range_man_init",
                      "-Dttm_range_man_fini_nocheck=ciuki_radeon_kms_range_man_fini"],
-    "radeon_agp.c": ["-Dagp_copy_info=ciuki_radeon_kms_agp_copy_info"],
     # Round 5 (review finding 3): the lockup paths of the ioctls
     # (radeon_cs.c 603/679 radeon_cs_handle_lockup, radeon_gem.c 261
     # radeon_gem_handle_lockup) reach radeon_gpu_reset through device.c's
@@ -117,7 +118,7 @@ radeon_fbdev_set_suspend radeon_pm_compute_clocks
 radeon_modeset_init radeon_modeset_fini radeon_add_atom_connector radeon_add_atom_encoder radeon_add_legacy_connector
 radeon_add_legacy_encoder radeon_link_encoder_connector radeon_get_encoder_enum radeon_align_pitch
 radeon_get_crtc_scanoutpos radeon_i2c_add radeon_i2c_create radeon_i2c_lookup radeon_i2c_put_byte
-drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose i2c_new_client_device sprintf
+drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose
 drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
 drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
 pci_register_driver pci_unregister_driver
@@ -197,7 +198,8 @@ def includes(generated: Path):
     """The family overlay first, then the shared layer's headers (its
     service header and the vendored upstream DRM/TTM/dma-fence headers),
     then the radeon unit directory and the radeon-only upstream headers
-    (drm_pciids.h, drm_fixed.h, radeon_drm.h, drm_gem_ttm_helper.h)."""
+    (drm_pciids.h, drm_fixed.h, radeon_drm.h; drm_gem_ttm_helper.h is the
+    layer's)."""
     return ["-I", str(HERE / "include"), "-I", str(LAYER / "include"), "-I", str(LAYER),
             "-I", str(LINUX_DRM / "include"), "-I", str(LINUX_DRM / "include/uapi"), "-I", str(generated),
             "-I", str(RADEON), "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi")]

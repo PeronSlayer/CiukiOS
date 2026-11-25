@@ -722,6 +722,8 @@ void gl_i810_positive(void) {
   gl_hardware_native(0); gl_kernel_mode(640,480);
   puts("RGB565 production GL positive PASS: native qualification, typed resources, two GPU triangles/lossless texture upload, scalar frame equality");
 }
+/* No mixed-clock replay in the i810 build either (as ea71bf23e for the other kernel families). */
+void gl_test_clock_pause(unsigned ms) { (void)ms; }
 
 #elif defined(GL_KERNEL_FAMILY_RAGE128)
 
@@ -780,6 +782,8 @@ void gl_quake3_rage128(void) {
 }
 
 void gl_quake3_savage(int default_format) { assert(!default_format); gl_quake3_rage128(); }
+/* No mixed-clock replay in the Rage 128 build either. */
+void gl_test_clock_pause(unsigned ms) { (void)ms; }
 
 #else
 /* Complete H1 frames through production GL/GDI/wire and fake Savage packets.

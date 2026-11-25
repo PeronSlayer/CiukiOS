@@ -160,3 +160,23 @@ sleeps). The module's BAR0 length is now the CPU window radeon2d maps for it
 MC_FB_LOCATION top at max(CONFIG_MEMSIZE, CONFIG_APER_SIZE) (r100.c 2790-2816);
 the handover owner refuses a BIOS top that upstream would move (owner.c
 prepare, `mc_top_moves`).
+
+## fx-gpuplat round 6 merge (2026-11-25)
+
+No upstream byte changed. `drivers/gpu/drm/drm_gem_ttm_helper.c` and
+`include/drm/drm_gem_ttm_helper.h` are no longer held here: the shared layer
+compiles them once for every TTM module from `third_party/linux-drm-6.1.100`
+(byte-identical, `UPSTREAM.json` `round6_merge`). The round-4 interposition
+of `radeon_agp.c`'s `agp_copy_info` is gone: the layer fills
+`agp_kern_info.device` with the seam's host bridge (gpuplat round 5, D17).
+The glue's stand-ins of `list_sort`, `pci_resource_flags`,
+`drm_kms_helper_poll_enable/disable`, `drm_modeset_lock_all/unlock_all`,
+`drm_helper_hpd_irq_event`, `drm_helper_connector_dpms` and
+`drm_helper_resume_force_mode` are gone: the layer compiles `lib/list_sort.c`,
+`drm_probe_helper.c`, `drm_modeset_lock.c` and `drm_crtc_helper.c` unchanged
+(its round 4), and `struct pci_dev`/`struct pci_bus`/`struct resource` with
+`pci_resource_*` are the layer's one PCI vocabulary (gpu-platform-complete.md
+16.6). `device.c` initialises the mode configuration the way
+`radeon_modeset_init` begins (`drm_mode_config_init`, radeon_display.c), with
+no mode object (D4), and cleans it at unload.
+

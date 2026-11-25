@@ -426,5 +426,71 @@ bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes)
     return inside;
 }
 
+/* fx-gpuplat round 4 (docs/design/gpu-platform-complete.md 13.1): PAT
+ * index 1 (PTE PWT=1, PCD=0, PAT=0) becomes write-combining, in the layout
+ * Linux v6.1.100 programs for the PAT-erratum parts (arch/x86/mm/pat/
+ * memtype.c pat_init 351-375: Intel family 6 models <= 0xd and family 0xf
+ * models <= 6 use only the lower four entries, WB WC UC- UC, repeated in the
+ * upper four). CiukiOS never sets the PAT bit of an entry, so that layout
+ * serves every CPU of the baseline: indices 0, 2 and 3 keep their power-on
+ * types (WB, UC-, UC; Intel SDM Vol. 3A 12.12.2, Table 12-12), which every
+ * existing kernel encoding (0 or PCD|PWT) uses; index 1 changes from WT to
+ * WC, an encoding no mapping used before (no PWT-only entry exists).
+ * Programmed once: at boot (core/main.c, fx-gpuplat round 5, as Linux's
+ * boot CPU does in mtrr_bp_init), the first request for write-combining
+ * then finds it done; in the sequence Linux runs pat_init in (mtrr_bp_pat_init: prepare_set,
+ * pat_init, post_set; mtrr/generic.c 729-792) and Intel SDM Vol. 3A 12.12.4
+ * requires (the 12.11.8 procedure): interrupts off, CR0.CD set and NW clear,
+ * WBINVD, CR4.PGE clear and a CR3 reload (every TLB entry, globals too),
+ * MTRRs disabled with the default type UC, WBINVD, the PAT write, a CR3
+ * reload, MTRRs, CR0 and CR4 restored. Refused, nothing written, without
+ * CPUID.1:EDX.PAT[16] or MSR[5], with caches disabled, or when entries 0-7
+ * hold another layout than the power-on one (another owner programmed
+ * them). The suspend path saves and restores the MSR (arch/sleep.c). */
+#define PAT_POWER_ON 0x0007040600070406ull
+#define PAT_CIUKI    0x0007010600070106ull
+static int pat_state;   /* 0 not tried, 1 index 1 is WC, -1 refused */
+bool mtrr_pat_write_combining(void)
+{
+    uint32_t flags = irq_save();
+    if (pat_state) { bool wc = pat_state > 0; irq_restore(flags); return wc; }
+    const char *why = "no-cpuid";
+    uint32_t a, b, c, d;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) goto done;
+    cpuid(1, &a, &b, &c, &d);
+    why = "no-pat";
+    if (!(d & (1u << 16)) || !(d & (1u << 5))) goto done;
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    uint64_t pat = rdmsr(PAT_MSR);
+    why = "ok";
+    if (pat == PAT_CIUKI) { pat_state = 1; goto done; }
+    why = "pat-layout";
+    if (pat != PAT_POWER_ON) goto done;
+    bool mtrr = !!(d & (1u << 12));
+    uint32_t cr0 = read_cr0(), cr4 = read_cr4(), cr3 = read_cr3();
+    uint64_t def = mtrr ? rdmsr(MTRR_DEF) : 0;
+    write_cr0((cr0 | CR0_CD) & ~CR0_NW);
+    wbinvd();
+    if (cr4 & CR4_PGE) write_cr4(cr4 & ~CR4_PGE);
+    write_cr3(cr3);
+    if (mtrr) wrmsr(MTRR_DEF, def & ~0xCFFull);
+    wbinvd();
+    wrmsr(PAT_MSR, PAT_CIUKI);
+    write_cr3(cr3);
+    if (mtrr) wrmsr(MTRR_DEF, def);
+    write_cr0(cr0);
+    if (cr4 & CR4_PGE) write_cr4(cr4);
+    why = rdmsr(PAT_MSR) == PAT_CIUKI ? "ok" : "readback-failed";
+    if (why[0] == 'o') pat_state = 1;
+done:
+    if (!pat_state) pat_state = -1;
+    bool wc = pat_state > 0;
+    irq_restore(flags);
+    klog("[mm] pat write-combining result=%s", why);
+    return wc;
+}
+
 void framebuffer_write_drain(void) { if (enabled) cpu_write_drain(); }
 uint64_t framebuffer_cycles(void) { return read_tsc_serialized(); }

@@ -194,6 +194,24 @@ static struct page *find_page(const void *v)
     return found;
 }
 
+int ldrm_pfn_caching(unsigned long pfn, int *caching)
+{
+    struct ldrm_run *r;
+    int found = 0;
+    dma_addr_t bus = (dma_addr_t)pfn << PAGE_SHIFT;
+    unsigned long flags = ldrm_irq_save();
+    ready();
+    list_for_each_entry(r, &mem.runs, node) {
+        if (bus >= r->bus && bus - r->bus < ((dma_addr_t)PAGE_SIZE << r->order)) {
+            *caching = ldrm.platform->set_caching ? r->caching : LINUXDRM_CACHING_CACHED;
+            found = 1;
+            break;
+        }
+    }
+    ldrm_irq_restore(flags);
+    return found;
+}
+
 struct page *ldrm_virt_to_page(const void *v)
 {
     struct page *p = find_page(v);

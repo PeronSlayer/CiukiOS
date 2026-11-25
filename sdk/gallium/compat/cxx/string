@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <string> of the i686 profiles' C++ subset (README.md):
+// an owned NUL-terminated copy with the searches util/u_printf.cpp uses.
+#ifndef CIUKI_CXX_STRING
+#define CIUKI_CXX_STRING
+#include <stdarg.h> /* libstdc++/libc++ <string> reach <cstdarg>; u_printf.h relies on it */
+#include <stddef.h>
+#include <string.h>
+#include <new>
+namespace std {
+class string {
+    char *text;
+    size_t bytes;
+    void assign(const char *s, size_t n) {
+        text = static_cast<char *>(::operator new(n + 1));
+        memcpy(text, s, n);
+        text[n] = 0;
+        bytes = n;
+    }
+public:
+    static constexpr size_t npos = static_cast<size_t>(-1);
+    string() { assign("", 0); }
+    string(const char *s) { assign(s, strlen(s)); }
+    string(const char *s, size_t n) { assign(s, n); }
+    string(const string &o) { assign(o.text, o.bytes); }
+    string &operator=(const string &o) {
+        if (this != &o) {
+            ::operator delete(text);
+            assign(o.text, o.bytes);
+        }
+        return *this;
+    }
+    ~string() { ::operator delete(text); }
+    const char *c_str() const noexcept { return text; }
+    const char *data() const noexcept { return text; }
+    size_t size() const noexcept { return bytes; }
+    size_t length() const noexcept { return bytes; }
+    bool empty() const noexcept { return !bytes; }
+    /* [size()] is the terminating NUL, as the standard specifies. */
+    const char &operator[](size_t i) const { return text[i]; }
+    char &operator[](size_t i) { return text[i]; }
+    size_t find_first_of(char c, size_t pos = 0) const noexcept {
+        for (size_t i = pos; i < bytes; i++)
+            if (text[i] == c)
+                return i;
+        return npos;
+    }
+    size_t find_first_of(const char *set, size_t pos = 0) const noexcept {
+        for (size_t i = pos; i < bytes; i++)
+            if (strchr(set, text[i]))
+                return i;
+        return npos;
+    }
+    size_t find(char c, size_t pos = 0) const noexcept { return find_first_of(c, pos); }
+};
+}
+#endif

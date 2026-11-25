@@ -172,6 +172,12 @@ static void ciuki_radeon_driver_unload_kms(struct drm_device *ddev)
         rdev->agp = NULL;
     }
     restore_bios_scratch();
+    /* radeon_modeset_fini's last step (radeon_display.c 1656-1663): the mode
+     * configuration this glue initialised in load. */
+    if (rdev->mode_info.mode_config_initialized) {
+        drm_mode_config_cleanup(ddev);
+        rdev->mode_info.mode_config_initialized = false;
+    }
     /* Upstream keeps the CP microcode for the device's lifetime: r100.c
      * releases rdev->me_fw only for a bogus file (r100.c 1066) and no fini
      * path releases it. The device record is destroyed here, so is it. */
@@ -190,22 +196,26 @@ static int ciuki_radeon_driver_load_kms(struct drm_device *ddev, unsigned long f
     struct pci_dev *pdev = to_pci_dev(ddev->dev);
     struct radeon_device *rdev;
     int r;
-    /* The mode-config object lists as drm_mode_config_init leaves them
-     * before any object exists (drm_mode_config.c; KMS objects are never
-     * created, decision D4): radeon_gpu_reset (r100_hpd_fini/_init) and the
-     * BIOS units walk them. */
-    INIT_LIST_HEAD(&ddev->mode_config.connector_list);
-    INIT_LIST_HEAD(&ddev->mode_config.crtc_list);
-    INIT_LIST_HEAD(&ddev->mode_config.encoder_list);
-    INIT_LIST_HEAD(&ddev->mode_config.plane_list);
-    INIT_LIST_HEAD(&ddev->mode_config.fb_list);
-    INIT_LIST_HEAD(&ddev->mode_config.property_list);
-    INIT_LIST_HEAD(&ddev->mode_config.property_blob_list);
-    INIT_LIST_HEAD(&ddev->mode_config.privobj_list);
     rdev = kzalloc(sizeof(struct radeon_device), GFP_KERNEL);
     if (rdev == NULL) return -ENOMEM;
     ddev->dev_private = (void *)rdev;
     dev.rdev = rdev;
+    /* The mode configuration as radeon_modeset_init begins it
+     * (radeon_display.c 1582-1583: drm_mode_config_init,
+     * mode_config_initialized),
+     * with no mode object (decision D4): radeon_gpu_reset (r100_hpd_fini/
+     * _init) and the BIOS units walk its lists, and the layer's KMS object
+     * core (drm_dev_register's drm_modeset_register_all, the mode locks of
+     * drm_modeset_lock_all) runs on it (gpuplat round 6 merge; the round-5
+     * list initialisation is replaced by the upstream call). */
+    r = drm_mode_config_init(ddev);
+    if (r) {
+        kfree(rdev);
+        ddev->dev_private = NULL;
+        dev.rdev = NULL;
+        return r;
+    }
+    rdev->mode_info.mode_config_initialized = true;
     /* The AGP head (upstream lines; round 4: CONFIG_AGP is the layer's, the
      * bridge is the platform's agpgart seam; radeon.agpmode=-1 still moves
      * the board to the PCI GART in radeon_device_init). */
@@ -425,9 +435,16 @@ static int radeon_kms_probe(struct linuxdrm_device *ld, const struct linuxdrm_ow
     dev.bus.number = o->bus;
     dev.pdev.devfn = PCI_DEVFN(o->slot, o->function);
     dev.pdev.class = o->pci_class;
+    /* The layer's struct pci_dev (gpuplat round 6, one PCI vocabulary):
+     * resource[] as drivers/pci/probe.c decode_bar leaves it for R300/R4xx
+     * (BAR0 the prefetchable VRAM aperture, BAR1 the I/O ports, BAR2 the
+     * register file). */
     for (int i = 0; i < 3; i++) {
-        dev.pdev.resource_start[i] = dev.id.bar[i];
-        dev.pdev.resource_len[i] = dev.id.bar_bytes[i];
+        if (!dev.id.bar_bytes[i]) continue;
+        dev.pdev.resource[i].start = dev.id.bar[i];
+        dev.pdev.resource[i].end = dev.id.bar[i] + dev.id.bar_bytes[i] - 1;
+        dev.pdev.resource[i].flags = i == 1 ? IORESOURCE_IO : i == 0 ? IORESOURCE_MEM | IORESOURCE_PREFETCH
+                                                                      : IORESOURCE_MEM;
     }
     if (!pci_read_config_byte(&dev.pdev, 0x08, &revision)) dev.pdev.revision = revision;
     device_initialize(&dev.pdev.dev);

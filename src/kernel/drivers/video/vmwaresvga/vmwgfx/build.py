@@ -6,19 +6,19 @@ Round 4: the module's upstream units (every vmwgfx unit except its KMS
 display units vmwgfx_kms.c, vmwgfx_ldu.c, vmwgfx_scrn.c, vmwgfx_stdu.c
 (decision S11.2 / fx-gpuplat D3), the hypervisor backdoor vmwgfx_msg.c
 (decision S11.5) and the Linux client-mmap dirty tracking
-vmwgfx_ttm_glue.c, vmwgfx_page_dirty.c (fx-gpuplat D2), plus the DRM helper
-library drm_gem_ttm_helper.c, which the layer does not compile) are
+vmwgfx_ttm_glue.c, vmwgfx_page_dirty.c (fx-gpuplat D2)) are
 compiled unmodified from third_party/linux-vmwgfx-6.1.100 against the
 layer's Linux service header (linuxdrm/include/ciuki_linuxdrm.h) with the
 family overlay include/ciuki_vmwgfx_overlay.h forced first. TTM, the DRM
 core (drm_drv.c, drm_file.c, drm_ioctl.c, drm_auth.c, drm_managed.c,
-drm_gem.c, drm_vma_manager.c, drm_mm.c), the dma-buf fences and
-reservations, lib/rbtree.c and every kernel service are the layer's
-(fx-gpuplat rounds 2-3); the port's own copies (round 2-3 port.c services,
+drm_gem.c, drm_vma_manager.c, drm_mm.c), the GEM TTM helpers
+(drm_gem_ttm_helper.c) and the DMA pools (mm/dmapool.c; both fx-gpuplat
+round 5), the dma-buf fences and reservations, lib/rbtree.c and every
+kernel service are the layer's (fx-gpuplat rounds 2-5); the port's own copies (round 2-3 port.c services,
 drm_adapter.c, ciuki_vmwgfx_linux.h, the TTM units) are gone.
 
 glue.c implements the overlay (the PCI function, the I/O-port BAR,
-dma_pool, wait entries, refusals), pending.c refuses the entry points of
+wait entries, refusals), pending.c refuses the entry points of
 the units not compiled, device.c is the seam (vmw_port.h): the
 struct linuxdrm_module and its probe/remove glue around vmw_probe/vmw_remove.
 
@@ -47,8 +47,9 @@ VMWGFX_UNITS = ("vmwgfx_drv.c", "vmwgfx_cmd.c", "vmwgfx_cmdbuf.c", "vmwgfx_irq.c
 # client mmap dirty tracking.
 VMWGFX_EXCLUDED = ("vmwgfx_kms.c", "vmwgfx_ldu.c", "vmwgfx_scrn.c", "vmwgfx_stdu.c", "vmwgfx_msg.c",
                    "vmwgfx_ttm_glue.c", "vmwgfx_page_dirty.c")
-# DRM helper library units the module links that the layer does not compile.
-HELPER_UNITS = ("drivers/gpu/drm/drm_gem_ttm_helper.c",)
+# DRM helper library units the module links that the layer does not compile
+# (fx-gpuplat round 5: none; drm_gem_ttm_helper.c is the layer's).
+HELPER_UNITS = ()
 GLUE = ("glue.c", "pending.c", "device.c")
 EXPORTS = ("vmw_port_*",)
 OVERLAY = HERE / "include/ciuki_vmwgfx_overlay.h"

@@ -69,17 +69,28 @@ static void device_paths(void)
     CHECK(!d->framebuffer && !d->aperture && !d->framebuffer_bytes && !d->upload && !d->span && !d->span_planes);
     printf("buffer-object device: OPEN opened one Linux file; no RAM images, no upload/span path PASS\n");
 
-    /* Descriptors: a real file; a duplicate names the same display. */
-    int fd = cg_drm_open(d);
-    CHECK(fd >= 0 && cg_drm_display(fd) == d);
+    /* Descriptors: a real file; a duplicate names the same display. Round 5
+     * (F-G1): the personality keeps its own copy of the display, so the
+     * caller's cm_display need not outlive the descriptor. */
+    struct cm_display *caller = malloc(sizeof(*caller));
+    CHECK(caller);
+    *caller = *d;
+    int fd = cg_drm_open(caller);
+    CHECK(fd >= 0 && cg_drm_display(fd) && cg_drm_display(fd) != caller &&
+          !memcmp(cg_drm_display(fd), d, sizeof(*d)));
+    memset(caller, 0xA5, sizeof(*caller));                /* the caller's display is gone */
+    free(caller);
+    const struct cm_display *copy = cg_drm_display(fd);
+    CHECK(copy->opaque == dev && copy->ioctl == d->ioctl && copy->width == 640);
     /* util/os_file.c os_dupfd_cloexec is fcntl(F_DUPFD_CLOEXEC): the same
      * open file description, as dup gives. */
     int dupfd = dup(fd);
-    CHECK(dupfd >= 0 && dupfd != fd && cg_drm_display(dupfd) == d);
+    CHECK(dupfd >= 0 && dupfd != fd && cg_drm_display(dupfd) == copy);
     struct stat a, b;
     CHECK(!fstat(fd, &a) && !fstat(dupfd, &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev);
     int other = cg_drm_open(d);                           /* a second descriptor: another file */
-    CHECK(other >= 0 && !fstat(other, &b) && b.st_ino != a.st_ino && cg_drm_display(other) == d);
+    CHECK(other >= 0 && !fstat(other, &b) && b.st_ino != a.st_ino && cg_drm_display(other) &&
+          cg_drm_display(other) != copy && cg_drm_display(other)->opaque == dev);
     cg_drm_close(other);
     CHECK(cg_drm_display(other) == NULL);
 
@@ -152,17 +163,19 @@ static void device_paths(void)
     CHECK(drmPrimeFDToHandle(fd, 3, &handle) == -1 && errno == EOPNOTSUPP && handle == 0);
     printf("libdrm: GEM_FLINK and PRIME refused by the kernel (EOPNOTSUPP), nothing returned PASS\n");
 
-    /* Mappings: a DRM descriptor's map is the kernel's (round 3: the page
-     * service); every other mapping is the C library's. */
+    /* Mappings: a DRM descriptor's map is the kernel's; every other
+     * mapping is the C library's. Round 4: this owner registers no
+     * client-mapping hooks, so the adapter answers MAP with EOPNOTSUPP
+     * (gallium_map_test.c covers the mapping itself). */
     void *m = cg_drm_mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off.offset);
-    CHECK(m == MAP_FAILED && errno == ENOTTY);
+    CHECK(m == MAP_FAILED && errno == EOPNOTSUPP);
     CHECK(cg_drm_mmap((void *)0x1000, 4096, PROT_READ, MAP_SHARED, fd, off.offset) == MAP_FAILED && errno == EINVAL);
     unsigned char *anon = cg_drm_mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(anon != MAP_FAILED);
     anon[0] = 1; anon[8191] = 2;
     CHECK(cg_drm_munmap(anon, 8192) == 0);
-    printf("mappings: MAP of a GEM offset answered ENOTTY until the page service (round 3); anonymous mmap/munmap "
-           "pass through to the C library PASS\n");
+    printf("mappings: MAP of a GEM offset answered EOPNOTSUPP by an owner without mapping hooks; anonymous "
+           "mmap/munmap pass through to the C library PASS\n");
 
     /* Descriptor errors, drmOpen. */
     CHECK(drmIoctl(-1, DRM_IOCTL_VERSION, &(drm_version_t){0}) == -1 && errno == EBADF);

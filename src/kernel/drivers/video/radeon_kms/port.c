@@ -220,11 +220,6 @@ void pci_disable_device(struct pci_dev *p) { (void)p; pr_warn("radeon-kms: pci_d
 int pci_set_power_state(struct pci_dev *p, pci_power_t s) { (void)p; (void)s; return -EOPNOTSUPP; }
 int pci_save_state(struct pci_dev *p) { (void)p; return 0; }
 void pci_restore_state(struct pci_dev *p) { (void)p; }
-unsigned long pci_resource_flags(struct pci_dev *p, int bar)
-{
-    if (bar < 0 || bar >= DEVICE_COUNT_RESOURCE || !p->resource_len[bar]) return 0;
-    return bar == 1 ? IORESOURCE_IO : IORESOURCE_MEM; /* R300/R4xx: BAR0 VRAM, BAR1 I/O, BAR2 registers */
-}
 /* The I/O BAR is not lent (radeon_device_init continues without rio_mem). */
 void __iomem *pci_iomap(struct pci_dev *p, int bar, unsigned long max) { (void)p; (void)bar; (void)max; return NULL; }
 void pci_iounmap(struct pci_dev *p, void __iomem *a) { (void)p; (void)a; }
@@ -287,45 +282,10 @@ int ciuki_radeon_kms_platform_engine(int begin)
 const struct linuxdrm_platform *ciuki_radeon_kms_services(void);
 const struct linuxdrm_platform *ciuki_radeon_kms_services(void) { return bound ? platform.services : NULL; }
 
-/* ---- radeon_agp.c's agp_copy_info (build.py UNIT_DEFINES) -----------------
- * drivers/char/agp/backend.c agp_copy_info sets info->device to the host
- * bridge's pci_dev; radeon_agp_head_info (radeon_agp.c 210-211) reads its
- * vendor and device for the host-bridge quirk table of radeon_agp_init
- * (radeon_agp.c 275-284). The layer's agp_copy_info fills every other field
- * and leaves device NULL (its struct pci_dev is opaque); this fills it with
- * the host bridge the platform's AGP seam reports (struct linuxdrm_agp_info
- * vendor/device; the seam reports no subsystem ids, so a quirk keyed by a
- * subsystem does not match and the upstream default mode applies). */
-static struct pci_dev host_bridge;
-int ciuki_radeon_kms_agp_copy_info(struct agp_bridge_data *bridge, struct agp_kern_info *info)
-{
-    const struct linuxdrm_platform *s = bound ? platform.services : NULL;
-    struct linuxdrm_agp_info i;
-    int r = agp_copy_info(bridge, info);
-    if (r) return r;
-    memset(&host_bridge, 0, sizeof(host_bridge));
-    if (s && s->agp && !s->agp->info(s->agp->ctx, &i)) {
-        host_bridge.vendor = i.vendor;
-        host_bridge.device = i.device;
-    }
-    info->device = &host_bridge;
-    return 0;
-}
-
-/* ---- lib/list_sort.c semantics: a stable sort (insertion; CS lists are
- * bounded by the relocation count, in practice tens of buffers). --------- */
-void list_sort(void *priv, struct list_head *head, list_cmp_func_t cmp)
-{
-    LIST_HEAD(sorted);
-    while (!list_empty(head)) {
-        struct list_head *e = head->next, *at;
-        list_del(e);
-        /* insert after the last element that is <= e (stability) */
-        for (at = sorted.prev; at != &sorted && cmp(priv, at, e) > 0; at = at->prev) {}
-        __list_add(e, at, at->next);
-    }
-    list_splice(&sorted, head);
-}
+/* radeon_agp.c's agp_copy_info and lib/list_sort.c are the layer's since
+ * gpuplat rounds 4-5 (agp_kern_info.device is the seam's host bridge, D17;
+ * list_sort is upstream's merge sort, stable as the insertion sort this
+ * glue carried): their round-4 stand-ins are gone (round 6). */
 
 /* ---- identity: the Linux v6.1.100 table, filtered to the frozen families --- */
 #pragma clang diagnostic push

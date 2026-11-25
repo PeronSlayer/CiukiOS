@@ -30,7 +30,7 @@ struct vmw_port {
     unsigned long busy_since;
     bool busy_seen;
     /* counters (vmw_port_stats) */
-    uint32_t presents, pending_calls, pool_blocks, busy_lockups;
+    uint32_t presents, pending_calls, busy_lockups;
 };
 
 extern struct vmw_port *ciuki_vmw_port;

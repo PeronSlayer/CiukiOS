@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-svga round 4: the kernel's platform of the shared Linux DRM layer
- * (docs/design/gpu-platform-complete.md 12.1 table, 12.9 first row), written
- * with the first module that links the layer (vmwgfx). A normal kernel
- * file: it includes CiukiOS headers only and reaches the layer through the
- * linuxdrm.h seam.
+ * The kernel's platform of the shared Linux DRM layer and the kernel side of
+ * client mappings (docs/design/gpu-platform-complete.md 12.1 table, 13.1,
+ * 14.1). fx-svga round 4 wrote the platform with the first module that
+ * links the layer (vmwgfx); fx-gpuplat round 4 the page service's memory
+ * types, vmap and client mappings; round 5 unified both into kernel.c. A
+ * normal kernel file: it includes CiukiOS headers only and reaches the
+ * layer through the linuxdrm.h seam.
  *
  *   alloc/free        the small heap (kmalloc) up to KHEAP_MAX_REQUEST, a
  *                     NORMAL page run (kpages) above it; a 16-byte header
@@ -17,35 +19,54 @@
  *                     mask and inside the kernel's linear map, write-back
  *                     direct-map pages only (vmm_cache_alias_ok), charged to
  *                     MM_DMA and pinned (mm_pin) until dma_free_run, as the
- *                     rage128/radeon DRM pools do (mesa_platform.c); zeroed
+ *                     rage128/radeon DRM pools do (mesa_platform.c); zeroed.
+ *                     A run whose pages are not write-back again at the free
+ *                     (a refused restore) is retained, never freed
+ *   set_caching       vmm_direct_caching with vmm_cache_pte (WC is PAT
+ *                     index 1, mtrr.c; UC- without PAT): the direct map's
+ *                     entries change, one type for every alias
+ *   vmap, vunmap      vmm_vmap/vmm_vunmap with the pages' own direct-map
+ *                     type (a list of mixed types is refused)
  *   ram_bytes         pmm_total_usable() pages
- *   irq_attach        -ENODEV: this tree has no routed-line service for a
- *                     whole module (fx-legacydrm's dri1_kernel_* is not
- *                     merged), so request_irq is the polled mode N9 (doc
- *                     12.5); irq_detach 0
- *   irq_save/restore  the uniprocessor kernel's interrupt masking
- *   wake, vmap, vunmap, set_caching, firmware, agp, unmap: NULL. wake:
- *                     polled handlers run inside the waiting thread's own
- *                     step. vmap: no page-list mapping primitive in the
- *                     kernel VM (12.9; contiguous runs map at their linear
- *                     address). set_caching: N7, pages stay write-back.
- *                     firmware: N6. agp: the first AGP module lane wires the
- *                     agpgart seam. unmap: no client mapping exists yet
- *                     (MAP/UNMAP kernel side is fx-gpuplat 12.9). */
+ *   unmap             linuxdrm_ciuki_revoke (adapter.c): every client
+ *                     mapping of the range loses those pages
+ *   irq_attach        the routed-line service a display owner installs with
+ *                     linuxdrm_kernel_irq_route (fx-legacydrm's DRI1 core
+ *                     through irq_kernel.c, once both are linked); without
+ *                     one, or when it answers -ENODEV, -ENODEV: the module's
+ *                     request_irq is the polled mode N9 (doc 12.5)
+ *   irq_save/restore  the uniprocessor kernel's interrupt masking (also the
+ *                     DRI1 core's lock)
+ *   wake, firmware, agp, hotplug: NULL. wake: polled handlers run inside
+ *                     the waiting thread's own step. firmware: N6 (the
+ *                     image firmware path of 4.9 is not linked yet). agp:
+ *                     the first AGP module lane wires the agpgart seam.
+ *                     hotplug: no PROVIDER module is linked yet. */
 #ifndef CIUKI_LINUXDRM_KERNEL_H
 #define CIUKI_LINUXDRM_KERNEL_H
 #include <stdint.h>
 #include "linuxdrm.h"
+struct linuxdrm_ciuki_owner;
 
 struct linuxdrm_kernel_stats {
     uint32_t heap_blocks, page_blocks, alloc_refused;
     uint32_t runs_live, run_pages_live, run_refused, runs_retained, bad_frees;
     uint32_t irq_polled;
     int init_result;            /* the first linuxdrm_init's answer, 1 before it ran */
+    uint32_t caching_refused, vmap_refused;
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */
 int linuxdrm_kernel_init(void);
 const struct linuxdrm_platform *linuxdrm_kernel_platform(void);
 void linuxdrm_kernel_get_stats(struct linuxdrm_kernel_stats *);
+/* The routed-line service of the display owner: `route`'s irq_attach and
+ * irq_detach serve the layer's (irq_kernel.c's linuxdrm_kernel_irq_hooks
+ * fills such a record); NULL returns to the polled mode. -EBUSY while a line
+ * is attached through the current route, -EINVAL for a record without both
+ * hooks. The record must outlive its use. */
+int linuxdrm_kernel_irq_route(const struct linuxdrm_platform *route);
+/* The owner's client-mapping hooks (map_client, revoke_client,
+ * unmap_client) over core/vmm.c and proc/uaddr.c (lead decision D2). */
+void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *);
 #endif

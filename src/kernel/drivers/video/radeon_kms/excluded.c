@@ -64,18 +64,14 @@ int vga_switcheroo_init_domain_pm_ops(struct device *dev, struct dev_pm_domain *
 { (void)dev; (void)domain; refused("vga_switcheroo_init_domain_pm_ops"); return -EINVAL; }
 void vga_switcheroo_fini_domain_pm_ops(struct device *dev) { (void)dev; }
 
-/* drm_probe_helper.h, drm_modeset_lock.h, drm_crtc_helper.h: reached by
+/* drm_probe_helper.c, drm_modeset_lock.c, drm_crtc_helper.c: reached by
  * radeon_device_init/_fini and radeon_gpu_reset (D7) with no mode object
- * (radeon_modeset_init is not run, decision D4): nothing to poll, lock or
- * force. */
-void drm_kms_helper_poll_enable(struct drm_device *dev) { (void)dev; refused("drm_kms_helper_poll_enable"); }
-void drm_kms_helper_poll_disable(struct drm_device *dev) { (void)dev; }
-void drm_modeset_lock_all(struct drm_device *dev) { (void)dev; }
-void drm_modeset_unlock_all(struct drm_device *dev) { (void)dev; }
-void drm_helper_hpd_irq_event(struct drm_device *dev) { (void)dev; refused("drm_helper_hpd_irq_event"); }
-int drm_helper_connector_dpms(struct drm_connector *connector, int mode)
-{ (void)connector; (void)mode; refused("drm_helper_connector_dpms"); return -EOPNOTSUPP; }
-void drm_helper_resume_force_mode(struct drm_device *dev) { (void)dev; refused("drm_helper_resume_force_mode"); }
+ * (radeon_modeset_init is not run, decision D4). The layer compiles these
+ * upstream units since its round 4 (KMS object core); device.c initialises
+ * the mode configuration as radeon_modeset_init's first step does, so they
+ * run upstream's code on an empty configuration: nothing to poll
+ * (poll_enabled false), the mode locks taken and released, no CRTC to
+ * force. Round 6: the stand-ins are gone. */
 
 /* drm_vblank.c (radeon_irq_kms_init's drm_vblank_init) and
  * drm_mode_object.c (drm_crtc_find of the CS checker's vline packet,
