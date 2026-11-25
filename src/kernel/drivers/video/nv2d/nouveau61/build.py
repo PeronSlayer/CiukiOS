@@ -12,9 +12,10 @@ and device.c the seam (nv61.h). Everything is linked into one relocatable
 object that exports only nv61_*, so the Linux v3.3 port of nv2d/mesa
 (NV04-NV2x) and this port never share a symbol.
 
-The complete NV30/NV40 unit list (UNITS_COMPLETE) is the module the design
-document plans; units not yet compiled are listed with the round that adds
-them."""
+Round 2 adds the VBIOS, devinit, clock, GPIO, I2C, thermal, voltage, AGP,
+MPEG and performance-counter units (ROUND2) and drivers/i2c/algos/
+i2c-algo-bit.c. Units not yet compiled are listed in LATER with the round
+that adds them."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 
@@ -54,10 +55,13 @@ ROUND1 = NVKM_CORE + NVKM_ENGINE + NVKM_SUBDEV + NVIF
 
 # The complete module (design document, "Kernel port plan"): what each later
 # round adds on top of ROUND1. Paths relative to NOUVEAU unless absolute.
-LATER = {
-    2: _units("nvkm/subdev/bios", "base bit boost conn cstep dcb disp dp extdev fan gpio i2c iccsense image init "
+# Round 2 (fx-nv30 round 2): VBIOS parsers and shadows, devinit, clocks
+# and PLLs, GPIO, I2C (+ the Linux i2c-algo-bit of LIB), thermal, voltage,
+# AGP, MPEG, performance counters, nvif fifo/timer.
+ROUND2 = (
+    _units("nvkm/subdev/bios", "base bit boost conn cstep dcb disp dp extdev fan gpio i2c iccsense image init "
               "M0203 M0205 M0209 mxm npde P0260 pcir perf pll pmu power_budget ramcfg rammap shadow shadowacpi "
-              "shadowpci shadowramin shadowrom therm timing vmap volt vpstate xpio")
+              "shadowof shadowpci shadowramin shadowrom therm timing vmap volt vpstate xpio")
        + _units("nvkm/subdev/devinit", "base nv04 nv05 nv10 nv1a nv20")
        + _units("nvkm/subdev/clk", "base nv04 nv40 pllnv04")
        + _units("nvkm/subdev/gpio", "base nv10")
@@ -67,22 +71,26 @@ LATER = {
        + _units("nvkm/subdev/pci", "agp")
        + _units("nvkm/engine/mpeg", "nv31 nv40 nv44")
        + _units("nvkm/engine/pm", "base nv40")
-       + _units("nvif", "fifo timer"),
+       + _units("nvif", "fifo timer")
+       # the VGA register helpers devinit uses (posting check, CR access);
+       # the rest of engine/disp is round 4
+       + _units("nvkm/engine/disp", "vga"))
+LATER = {
     3: ("nouveau_drm.c", "nouveau_abi16.c", "nouveau_bo.c", "nouveau_bo0039.c", "nouveau_chan.c", "nouveau_dma.c",
         "nouveau_fence.c", "nv04_fence.c", "nv10_fence.c", "nv17_fence.c", "nouveau_gem.c", "nouveau_mem.c",
         "nouveau_ttm.c", "nouveau_vmm.c", "nouveau_sgdma.c", "nouveau_nvif.c", "nouveau_usif.c", "nouveau_prime.c"),
-    4: _units("nvkm/engine/disp", "base chan conn head ior outp nv04 rootnv04 udisp uconn uoutp vga")
+    4: _units("nvkm/engine/disp", "base chan conn head ior outp nv04 rootnv04 udisp uconn uoutp")
        + ("nouveau_display.c", "nouveau_connector.c", "nouveau_fbcon.c", "nv04_fbcon.c", "nouveau_bios.c",
           "nouveau_backlight.c", "nouveau_acpi.c", "nouveau_hwmon.c", "nouveau_vga.c")
        + _units("dispnv04", "arb crtc cursor dac dfp disp hw overlay tvmodesnv17 tvnv04 tvnv17")
        + _units("nvif", "conn disp outp"),
 }
-LIB = (LINUX / "lib/rbtree.c",)
+LIB = (LINUX / "lib/rbtree.c", LINUX / "drivers/i2c/algos/i2c-algo-bit.c")
 GLUE = ("port.c", "excluded.c", "device.c")
 
 
 def upstream():
-    return [NOUVEAU / u for u in ROUND1] + list(LIB)
+    return [NOUVEAU / u for u in ROUND1 + ROUND2] + list(LIB)
 
 
 def sources():

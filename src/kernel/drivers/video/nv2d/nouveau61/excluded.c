@@ -62,6 +62,8 @@
 #include <subdev/devinit.h>
 #include <subdev/therm.h>
 #include "subdev/clk/pll.h"
+#include "subdev/i2c/pad.h"
+#include <subdev/pmu.h>
 #include "port.h"
 
 #define NV61_EXCLUDED_CTOR(name, type) \
@@ -69,24 +71,9 @@
     { (void)device; (void)t; (void)inst; (void)p; return ciuki_nv61_excluded(#name); }
 
 /* NV30-NV4x/NV6x chip-table units of later rounds (design document, "Kernel
- * port plan"): round 2 adds the VBIOS, devinit, clocks, GPIO, I2C, thermal,
- * voltage, MPEG and performance-counter units; round 4 the NV04 display. */
-NV61_EXCLUDED_CTOR(nv04_clk_new, nvkm_clk)
+ * port plan"): round 4 adds the NV04 display. (Round 2's VBIOS, devinit,
+ * clock, GPIO, I2C, thermal, voltage, MPEG and PM units are compiled now.) */
 NV61_EXCLUDED_CTOR(nv04_disp_new, nvkm_disp)
-NV61_EXCLUDED_CTOR(nv04_i2c_new, nvkm_i2c)
-NV61_EXCLUDED_CTOR(nv10_devinit_new, nvkm_devinit)
-NV61_EXCLUDED_CTOR(nv10_gpio_new, nvkm_gpio)
-NV61_EXCLUDED_CTOR(nv1a_devinit_new, nvkm_devinit)
-NV61_EXCLUDED_CTOR(nv20_devinit_new, nvkm_devinit)
-NV61_EXCLUDED_CTOR(nv31_mpeg_new, nvkm_engine)
-NV61_EXCLUDED_CTOR(nv40_clk_new, nvkm_clk)
-NV61_EXCLUDED_CTOR(nv40_mpeg_new, nvkm_engine)
-NV61_EXCLUDED_CTOR(nv40_pm_new, nvkm_pm)
-NV61_EXCLUDED_CTOR(nv40_therm_new, nvkm_therm)
-NV61_EXCLUDED_CTOR(nv40_volt_new, nvkm_volt)
-NV61_EXCLUDED_CTOR(nv44_mpeg_new, nvkm_engine)
-NV61_EXCLUDED_CTOR(nv4e_i2c_new, nvkm_i2c)
-NV61_EXCLUDED_CTOR(nvkm_bios_new, nvkm_bios)
 
 /* Other generations: NV04-NV2x boards belong to the Linux v3.3 port
  * (nv2d/mesa) and never reach this one (nv61_create refuses them before
@@ -316,8 +303,6 @@ NV61_EXCLUDED_CTOR(mcp89_disp_new, nvkm_disp)
 NV61_EXCLUDED_CTOR(mcp89_fb_new, nvkm_fb)
 NV61_EXCLUDED_CTOR(mcp89_gr_new, nvkm_gr)
 NV61_EXCLUDED_CTOR(mcp89_msvld_new, nvkm_engine)
-NV61_EXCLUDED_CTOR(nv04_devinit_new, nvkm_devinit)
-NV61_EXCLUDED_CTOR(nv05_devinit_new, nvkm_devinit)
 NV61_EXCLUDED_CTOR(nv15_gr_new, nvkm_gr)
 NV61_EXCLUDED_CTOR(nv17_gr_new, nvkm_gr)
 NV61_EXCLUDED_CTOR(nv25_gr_new, nvkm_gr)
@@ -354,40 +339,25 @@ NV61_EXCLUDED_CTOR(tu102_mc_new, nvkm_mc)
 NV61_EXCLUDED_CTOR(tu102_mmu_new, nvkm_mmu)
 NV61_EXCLUDED_CTOR(tu102_sec2_new, nvkm_sec2)
 
-/* Functions of the deferred units that compiled units reference.
- * - fb/ramnv40.c (nv40_ram_calc/prog) and fb/base.c (nvkm_fb_bios_memtype)
- *   call the VBIOS parsers and the PLL calculator only to reclock memory,
- *   which only the clock subdevice's performance-state change requests;
- *   without the clock subdevice (round 2) they are unreachable.
- * - engine/device/ctrl.c calls nvkm_clk_read/nvkm_clk_ustate only after
- *   checking device->clk, which is NULL in this round.
- * - nvkm_devinit_post, nvkm_therm_clkgate_enable and nvkm_therm_clkgate_fini
- *   are called with the (absent, NULL) subdevice by engine/device/base.c;
- *   for NULL they do what devinit/base.c:59-66 and therm/base.c:304-324 do
- *   (nothing, result 0). A non-NULL argument would mean a subdevice this
- *   round does not build: it is recorded and refused. */
-int bit_entry(struct nvkm_bios *bios, u8 id, struct bit_entry *e)
-{ (void)bios; (void)id; (void)e; return ciuki_nv61_excluded("bit_entry"); }
-int nvbios_exec(struct nvbios_init *init)
-{ (void)init; return ciuki_nv61_excluded("nvbios_exec"); }
-u32 nvbios_M0203Em(struct nvkm_bios *bios, u8 ramcfg, u8 *ver, u8 *hdr, struct nvbios_M0203E *info)
-{ (void)bios; (void)ramcfg; (void)ver; (void)hdr; (void)info; ciuki_nv61_excluded("nvbios_M0203Em"); return 0; }
-int nvbios_pll_parse(struct nvkm_bios *bios, u32 type, struct nvbios_pll *info)
-{ (void)bios; (void)type; (void)info; return ciuki_nv61_excluded("nvbios_pll_parse"); }
-u16 nvbios_rd16(struct nvkm_bios *bios, u32 addr)
-{ (void)bios; (void)addr; ciuki_nv61_excluded("nvbios_rd16"); return 0; }
-int nv04_pll_calc(struct nvkm_subdev *subdev, struct nvbios_pll *info, u32 freq, int *N1, int *M1, int *N2, int *M2, int *pv)
-{ (void)subdev; (void)info; (void)freq; (void)N1; (void)M1; (void)N2; (void)M2; (void)pv; return ciuki_nv61_excluded("nv04_pll_calc"); }
-int nvkm_clk_read(struct nvkm_clk *clk, enum nv_clk_src src)
-{ (void)clk; (void)src; return ciuki_nv61_excluded("nvkm_clk_read"); }
-int nvkm_clk_ustate(struct nvkm_clk *clk, int req, int pwr)
-{ (void)clk; (void)req; (void)pwr; return ciuki_nv61_excluded("nvkm_clk_ustate"); }
-int nvkm_devinit_post(struct nvkm_devinit *init)
-{ return init ? ciuki_nv61_excluded("nvkm_devinit_post") : 0; }
-void nvkm_therm_clkgate_enable(struct nvkm_therm *therm)
-{ if (therm) ciuki_nv61_excluded("nvkm_therm_clkgate_enable"); }
-void nvkm_therm_clkgate_fini(struct nvkm_therm *therm, bool suspend)
-{ (void)suspend; if (therm) ciuki_nv61_excluded("nvkm_therm_clkgate_fini"); }
+/* Functions of units outside the NV30-NV4x path that compiled round-2
+ * units reference.
+ * - i2c/base.c lists the ANX9805 DisplayPort bridge as an external pad
+ *   type (i2c/base.c:273-274, G80+ boards; i2c/anx9805.c is not part of
+ *   this module): such a DCB entry is reported absent.
+ * - therm/base.c asks whether PMU firmware controls the fans
+ *   (pmu/base.c nvkm_pmu_fan_controlled, GT215+). No PMU constructor is
+ *   compiled, so device->pmu is NULL and upstream's answer is
+ *   pmu/base.c:44, chipset >= 0xc0 (false for every chip of this port). */
+int anx9805_pad_new(struct nvkm_i2c_bus *bus, int id, u8 addr, struct nvkm_i2c_pad **ppad)
+{ (void)bus; (void)id; (void)addr; (void)ppad; return ciuki_nv61_excluded("anx9805_pad_new"); }
+bool nvkm_pmu_fan_controlled(struct nvkm_device *device)
+{
+    if (device->pmu) {
+        ciuki_nv61_excluded("nvkm_pmu_fan_controlled");
+        return false;
+    }
+    return device->chipset >= 0xc0;
+}
 
 int ciuki_nv61_excluded(const char *name)
 {

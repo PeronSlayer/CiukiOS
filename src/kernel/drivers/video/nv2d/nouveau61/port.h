@@ -11,8 +11,13 @@
 struct ciuki_nv61_window {
     uintptr_t cookie;
     u32 size, offset;
-    int bar;
+    int bar;          /* -1: a read-only RAM window (a VBIOS image) */
+    const u8 *ram;
 };
+/* The PLATFORM VBIOS source's bus address (x86 legacy shadow) and the
+ * read-only RAM window for one image (port.c). */
+#define CIUKI_NV61_PLATFORM_ROM 0x000c0000u
+void __iomem *ciuki_nv61_map_ram(const void *data, u32 size);
 
 struct ciuki_nv61_env {
     struct nv61_io io;
@@ -28,6 +33,9 @@ struct ciuki_nv61_env {
     const char *excluded[CIUKI_NV61_EXCLUDED_MAX];
     unsigned excluded_count;
     struct nv61_stats stats;
+    const void *platform_rom;   /* round 2: io.rom(ctx, 1) at create */
+    size_t platform_rom_bytes;
+    int i2c_adapters;           /* round 2: registered i2c adapters */
 };
 
 /* The environment of the operation in progress (device.c sets it). */

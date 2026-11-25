@@ -56,6 +56,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-xprocwin round 4: USER\'s caption frame is the desktop\'s at 96/120/144 DPI', result.stdout)
         self.assertIn('PASS fx-xprocwin round 5: a program\'s SPI appearance write is mapped back', result.stdout)
         self.assertIn('PASS fx-wormsmouse round 6 desktop: an accepted DESK_V3_WARP is answered with the window at the new position', result.stdout)
+        self.assertIn('PASS fx-wormsmouse round 7 desktop: DESK_V3_WINDOW_AT below a window passed over answers the next window down the desktop', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
         record = {}
         for theme in ('ciuki-blue', 'platinum'):

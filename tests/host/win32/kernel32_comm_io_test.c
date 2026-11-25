@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+unsigned int alarm(unsigned int);   /* <unistd.h> collides with the Win32 headers */
+#include <sys/mman.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s (error %u)\n", __LINE__, #c, (unsigned)GetLastError()); abort(); } } while (0)
 BOOL W32API GetOverlappedResult(HANDLE, OVERLAPPED *, DWORD *, BOOL);
 BOOL W32API CancelIo(HANDLE);
@@ -29,12 +31,21 @@ int k32_comm_io_ex(HANDLE, void *, DWORD, OVERLAPPED *, void(W32API *)(DWORD, DW
 /* --- host model of the kernel32 core ---------------------------------- */
 static _Thread_local DWORD last_error, thread_id;
 static unsigned next_thread_id = 1;
+static unsigned sdk_allocations;
+static _Thread_local int terminate_io;
+static DWORD victim_tid;
+void k32_comm_thread_cleanup(DWORD);
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD e) { last_error = e; }
 DWORD W32API GetCurrentThreadId(void) { if (!thread_id) thread_id = __atomic_add_fetch(&next_thread_id, 1, __ATOMIC_RELAXED); return thread_id; }
 int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
-void *k32_alloc(DWORD n) { return calloc(1, n); }
-void k32_free(void *p, DWORD n) { (void)n; free(p); }
+void *k32_alloc(DWORD n) { void *p = calloc(1, n); if (p) __atomic_add_fetch(&sdk_allocations, 1, __ATOMIC_RELAXED); return p; }
+static _Thread_local unsigned die_after_frees;   /* stop the thread inside the operation-table lock */
+void k32_free(void *p, DWORD n) {
+  (void)n;
+  if (p) { free(p); __atomic_sub_fetch(&sdk_allocations, 1, __ATOMIC_RELAXED); }
+  if (die_after_frees && !--die_after_frees) pthread_exit(0);
+}
 static DWORD now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (DWORD)(t.tv_sec * 1000u + t.tv_nsec / 1000000); }
 DWORD W32API GetTickCount(void) { return now_ms(); }
 void W32API Sleep(DWORD ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; if (!ms) sched_yield(); else nanosleep(&t, 0); }
@@ -260,6 +271,12 @@ static unsigned opens;
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   struct ciuki_w32_file_args *a = record;
   CHECK(bytes == sizeof(*a));
+  /* 1-3: stopped in the synchronous wait; 4: stopped at the issue of an
+   * overlapped operation, before comm_queue hands it to a worker. */
+  if (terminate_io && a->action == W32_F_COMM &&
+      ((a->flags == COM_TRANSFER && (terminate_io == 4 ||
+        (((struct ciuki_com_transfer *)(uintptr_t)a->buffer)->flags & CIUKI_COM_TRANSFER_EPOCHS))) ||
+       a->flags == COM_WAIT_EVENT)) pthread_exit(0);
   pthread_mutex_lock(&port_lock);
   a->error = 0;
   if (a->action == W32_F_OPEN) {
@@ -547,6 +564,77 @@ static void synchronous(void) {
   CHECK(CloseHandle(h));
   puts("PASS kernel32 comm non-overlapped handle blocks (OVERLAPPED ignored, no worker) and honours COMMTIMEOUTS");
 }
+static void *dead_sync_io(void *arg) {
+  char data[4] = {0}; DWORD done;
+  terminate_io = (int)(uintptr_t)arg;
+  victim_tid = GetCurrentThreadId();
+  if (terminate_io == 1) ReadFile(PORT_HANDLE, data, sizeof(data), &done, 0);
+  else if (terminate_io == 2) WriteFile(PORT_HANDLE, data, sizeof(data), &done, 0);
+  else if (terminate_io == 3) WaitCommEvent(PORT_HANDLE, &done, 0);
+  else {
+    OVERLAPPED ov = overlapped(0); BOOL ok;
+    k32_comm_io_ex(PORT_HANDLE, data, sizeof(data), &ov, completed, 0, &ok);
+  }
+  CHECK(0); return 0;
+}
+static DWORD cleaner_tid;
+static void *dead_cleaner(void *arg) {
+  cleaner_tid = GetCurrentThreadId();
+  die_after_frees = 2;   /* the completion-routine record, then the operation */
+  k32_comm_thread_cleanup((DWORD)(uintptr_t)arg);
+  CHECK(0); return 0;
+}
+static void terminated_sync_io(void) {
+  enum { STACK = 1024 * 1024 };
+  HANDLE h = open_port(RW, 0);
+  timeouts(0, 0, 0, 0, 0, h); CHECK(SetCommMask(h, 1));
+  for (unsigned kind = 1; kind <= 3; kind++) {
+    pthread_mutex_lock(&port_lock); port.tx_room = 0; pthread_mutex_unlock(&port_lock);
+    unsigned before = sdk_allocations;
+    void *stack = mmap(0, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(stack != MAP_FAILED);
+    pthread_attr_t attr; pthread_t t;
+    CHECK(!pthread_attr_init(&attr) && !pthread_attr_setstack(&attr, stack, STACK));
+    CHECK(!pthread_create(&t, &attr, dead_sync_io, (void *)(uintptr_t)kind));
+    CHECK(!pthread_join(t, 0) && !pthread_attr_destroy(&attr));
+    CHECK(!mprotect(stack, STACK, PROT_NONE));
+    k32_comm_thread_cleanup(victim_tid);
+    k32_comm_thread_cleanup(victim_tid);
+    CHECK(sdk_allocations == before);
+    CHECK(PurgeComm(h, 3)); /* traverses the operation table after termination */
+    CHECK(!munmap(stack, STACK));
+  }
+  CHECK(CloseHandle(h));
+  /* An overlapped ReadFileEx stopped at its issue: the record and its
+   * completion-routine record still belong to the issuer, no worker. Then a
+   * thread stopped inside k32_comm_thread_cleanup, holding the table lock. */
+  h = open_port(RW, OVL);
+  timeouts(0, 0, 0, 0, 0, h);
+  unsigned before = sdk_allocations, apcs_before = apc_threads_open;
+  void *stack = mmap(0, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(stack != MAP_FAILED);
+  pthread_attr_t attr; pthread_t t;
+  CHECK(!pthread_attr_init(&attr) && !pthread_attr_setstack(&attr, stack, STACK));
+  CHECK(!pthread_create(&t, &attr, dead_sync_io, (void *)(uintptr_t)4));
+  CHECK(!pthread_join(t, 0) && !pthread_attr_destroy(&attr));
+  CHECK(!mprotect(stack, STACK, PROT_NONE));
+  CHECK(sdk_allocations == before + 2 && apc_threads_open == apcs_before + 1 && !workers());
+  DWORD issuer = victim_tid;
+  CHECK(!pthread_create(&t, 0, dead_cleaner, (void *)(uintptr_t)issuer) && !pthread_join(t, 0));
+  CHECK(sdk_allocations == before && apc_threads_open == apcs_before);
+  alarm(20);   /* without the owner release this cleanup spins for ever */
+  k32_comm_thread_cleanup(cleaner_tid);
+  k32_comm_thread_cleanup(issuer);
+  alarm(0);
+  CHECK(sdk_allocations == before);
+  CHECK(PurgeComm(h, 3));
+  feed("abcd", 4); Sleep(20);   /* no worker exists to take the bytes into a dead buffer */
+  CHECK(!workers() && PurgeComm(h, 0xc));
+  CHECK(CloseHandle(h));
+  CHECK(!munmap(stack, STACK));
+  puts("PASS fx-cxstackrec COM: terminated synchronous read/write/event, revoked stacks, purge and close without stale records");
+  puts("PASS fx-cxstackrec COM: overlapped issuer stopped before its worker, cleaner stopped holding the table lock");
+}
 int main(void) {
   setvbuf(stdout, 0, _IONBF, 0);
   read_paths();
@@ -555,7 +643,8 @@ int main(void) {
   ex_and_bounds();
   synchronous();
   join_workers();
-  CHECK(!live_threads && opens == 8);
+  terminated_sync_io();
+  CHECK(!live_threads && opens == 10 && !sdk_allocations);
   printf("PASS kernel32 comm io workers=%u\n", started_threads);
   return 0;
 }

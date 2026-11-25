@@ -1,8 +1,14 @@
 /* SPDX-License-Identifier: MIT
- * fx-nv30 round 1: the unmodified Linux v6.1.100 nvkm/nvif units of the
+ * fx-nv30 rounds 1-2: the unmodified Linux v6.1.100 nvkm/nvif units of the
  * NV30/NV40 port (src/kernel/drivers/video/nv2d/nouveau61), built for the
  * host by tests/host/test_nv30_port.py, driven on the NV40 and NV34 chips
  * of tests/host/nv40_gpu_model.h through the port seam (nv61.h).
+ *
+ * Round 2 adds the VBIOS, devinit, clock, GPIO, I2C, thermal, voltage,
+ * MPEG and PM subdevices: the board shows a VBIOS image (built below from
+ * the format the nvkm parsers read) through the PROM window, the owner's
+ * PCI ROM copy or the platform shadow, and its VGA CRTC registers say the
+ * board was POSTed.
  *
  * Expected values are computed here from the cited upstream lines, not
  * read back from nvkm's own structures. */
@@ -24,6 +30,11 @@ struct host {
     uint32_t next_bus;
     int verbose, errors_logged;
     uint32_t config_reads;
+    char log[16384];        /* round 2: nvkm's log, for the VBIOS source and version lines */
+    size_t log_bytes;
+    const uint8_t *pci_rom, *platform_rom;   /* the owner's ROM copies (struct nv61_io rom) */
+    size_t rom_bytes;
+    unsigned rom_calls;
 };
 
 static void *h_alloc(void *c, size_t n) { struct host *h = c; h->mallocs++; return malloc(n); }
@@ -50,7 +61,14 @@ static void h_write(void *c, int bar, uint32_t off, uint32_t v)
 }
 
 static uint16_t h_read16(void *c, int bar, uint32_t off) { return (uint16_t)(h_read(c, bar, off & ~3u) >> ((off & 2) * 8)); }
-static uint8_t h_read8(void *c, int bar, uint32_t off) { return (uint8_t)(h_read(c, bar, off & ~3u) >> ((off & 3) * 8)); }
+static uint8_t h_read8(void *c, int bar, uint32_t off)
+{
+    struct host *h = c;
+    uint8_t v;
+    if (bar == 0 && nv40gm_read8(&h->g, off, &v))   /* VGA index/data ports */
+        return v;
+    return (uint8_t)(h_read(c, bar, off & ~3u) >> ((off & 3) * 8));
+}
 static void h_write16(void *c, int bar, uint32_t off, uint16_t v)
 {
     uint32_t w = h_read(c, bar, off & ~3u), s = (off & 2) * 8;
@@ -58,6 +76,9 @@ static void h_write16(void *c, int bar, uint32_t off, uint16_t v)
 }
 static void h_write8(void *c, int bar, uint32_t off, uint8_t v)
 {
+    struct host *h = c;
+    if (bar == 0 && nv40gm_write8(&h->g, off, v))
+        return;
     uint32_t w = h_read(c, bar, off & ~3u), s = (off & 3) * 8;
     h_write(c, bar, off & ~3u, (w & ~(0xffu << s)) | (uint32_t)v << s);
 }
@@ -103,6 +124,60 @@ static void h_log(void *c, const char *text)
         h->errors_logged++;
     if (h->verbose || strstr(text, "WARNING") || strstr(text, "BUG"))
         printf("    log: %s\n", text);
+    size_t n = strlen(text);
+    if (h->log_bytes + n + 1 < sizeof(h->log)) {
+        memcpy(h->log + h->log_bytes, text, n);
+        h->log_bytes += n;
+        h->log[h->log_bytes++] = '\n';
+        h->log[h->log_bytes] = 0;
+    }
+}
+
+/* The owner's copies of the board's ROM (nv61.h rom): platform 0 the PCI
+ * expansion ROM, 1 the legacy 0xC0000 shadow. */
+static const void *h_rom(void *c, int platform, size_t *bytes)
+{
+    struct host *h = c;
+    const uint8_t *rom = platform ? h->platform_rom : h->pci_rom;
+    h->rom_calls++;
+    *bytes = rom ? h->rom_bytes : 0;
+    return rom;
+}
+
+/* A VBIOS image in the layout the nvkm parsers read: PCI expansion ROM
+ * header 0x55aa (bios/image.c nvbios_imagen), PCIR structure at the
+ * offset in bytes 0x18-0x19 (bios/pcir.c: signature, vendor/device,
+ * header length at +0x0a, class code, image length in 512-byte units at
+ * +0x10, code type 0 at +0x14, last-image bit 7 at +0x15), no NPDE at the
+ * next 16-byte boundary (bios/npde.c), a BIT table ("\xff\xb8BIT",
+ * bios/base.c) whose header gives the entry size at +9 and count at +10
+ * with entries from +12 (bios/bit.c: id, version, 16-bit length, 16-bit
+ * offset), one 'i' entry holding the version bytes micro, minor, chip,
+ * major, patch (bios/base.c), no DCB pointer at 0x36, and a byte sum of
+ * zero (bios/shadow.c shadow_image: checksum). */
+#define VBIOS_BYTES 4096u
+static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5])
+{
+    memset(rom, 0, VBIOS_BYTES);
+    rom[0] = 0x55; rom[1] = 0xaa; rom[2] = VBIOS_BYTES / 512;
+    rom[0x18] = 0x40; rom[0x19] = 0x00;
+    uint8_t *pcir = rom + 0x40;
+    memcpy(pcir, "PCIR", 4);
+    pcir[4] = 0xde; pcir[5] = 0x10;
+    pcir[6] = (uint8_t)device; pcir[7] = (uint8_t)(device >> 8);
+    pcir[0x0a] = 0x18; pcir[0x0c] = 0x00;
+    pcir[0x0d] = 0x00; pcir[0x0e] = 0x00; pcir[0x0f] = 0x03;   /* class 03 00 00: VGA */
+    pcir[0x10] = VBIOS_BYTES / 512; pcir[0x14] = 0x00; pcir[0x15] = 0x80;
+    uint8_t *bit = rom + 0x100;
+    memcpy(bit, "\xff\xb8" "BIT", 5);
+    bit[6] = 0x01; bit[7] = 0x0c; bit[8] = 0x06; bit[9] = 6; bit[10] = 1;
+    bit[12] = 'i'; bit[13] = 0; bit[14] = 0x10; bit[15] = 0; bit[16] = 0x00; bit[17] = 0x02;
+    rom[0x200] = version[3]; rom[0x201] = version[2]; rom[0x202] = version[1]; rom[0x203] = version[0];
+    rom[0x204] = version[4];
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < VBIOS_BYTES - 1; i++)
+        sum = (uint8_t)(sum + rom[i]);
+    rom[VBIOS_BYTES - 1] = (uint8_t)-sum;
 }
 
 static struct nv61_io make_io(struct host *h)
@@ -116,6 +191,7 @@ static struct nv61_io make_io(struct host *h)
     io.now_ns = h_now; io.delay_us = h_delay;
     io.dma_alloc = h_dma_alloc; io.dma_free = h_dma_free;
     io.bus_master = h_bus_master; io.log = h_log;
+    io.rom = h_rom;
     return io;
 }
 
@@ -181,15 +257,23 @@ struct chip {
     uint32_t cls3d, foreign3d;
     const char *const *excluded;
     unsigned nexcluded;
+    uint8_t bios_version[5];               /* round 2: written into the VBIOS image */
+    int32_t clk_core, clk_shader, clk_mem;  /* round 2: kHz from the POSTed PLLs, or -errno */
+    int32_t temperature;
 };
 
-static const char *const nv40_excluded[] = { "nvkm_bios_new", "nv40_clk_new", "nv1a_devinit_new", "nv10_gpio_new",
-    "nv04_i2c_new", "nv40_therm_new", "nv40_volt_new", "nv04_disp_new", "nv40_mpeg_new", "nv40_pm_new" };
-static const char *const nv34_excluded[] = { "nvkm_bios_new", "nv04_clk_new", "nv10_devinit_new", "nv10_gpio_new",
-    "nv04_i2c_new", "nv04_disp_new", "nv31_mpeg_new" };
+/* Round 2 compiles every NV30/NV40 chip-table unit but the display (round 4). */
+static const char *const nv40_excluded[] = { "nv04_disp_new" };
+static const char *const nv34_excluded[] = { "nv04_disp_new" };
 
-static void test_chip(const struct chip *c)
+/* Where the VBIOS comes from (bios/shadow.c nvbios_shadow order: PROM
+ * first; PCIROM and PLATFORM only when nothing scored). */
+enum rom_source { ROM_PROM, ROM_PCI, ROM_PLATFORM };
+static const char *const rom_source_name[] = { "PROM", "PCIROM", "PLATFORM" };
+
+static void test_chip(const struct chip *c, enum rom_source source)
 {
+    static uint8_t rom[VBIOS_BYTES];
     struct host h = {0};
     struct nv61_io io;
     struct nv61_config cfg = make_config();
@@ -207,9 +291,33 @@ static void test_chip(const struct chip *c)
         cfg.bar_bus[2] = 0; cfg.bar_bytes[2] = 0;   /* NV3x: no RAMIN BAR, PRAMIN in BAR0 */
     }
     CHECK(nv40gm_init(&h.g, c->boot0, VRAM) == 0, "model");
+    /* Round 2: the board as the system BIOS left it. The VBIOS image is
+     * visible through one source; the VGA CRTC holds the 80x25 text mode
+     * (CR06 horizontal total 0x5f: devinit/nv04.c nv04_devinit_preinit
+     * reads a non-zero total as "POSTed"), head 0 owns VGA (CR44 0,
+     * engine/disp/vga.c nvkm_rdvgaowner). NV40 PLLs (clk/nv40.c): both
+     * core and shader on source 3 (0xc040 = 0x33), the two-coefficient
+     * PLL at 0x4000 enabled with N1/M1 = 0x94/0x0a, the memory PLL at
+     * 0x4020 with 0xcb/0x0a, P = 0: 27000 kHz * N1 / M1. */
+    vbios_build(rom, c->pci_device, c->bios_version);
+    h.rom_bytes = VBIOS_BYTES;
+    if (source == ROM_PROM) {
+        h.g.prom = rom;
+        h.g.prom_bytes = VBIOS_BYTES;
+    } else if (source == ROM_PCI) {
+        h.pci_rom = rom;
+    } else {
+        h.platform_rom = rom;
+    }
+    h.g.vga[0][0][0x06] = 0x5f;
+    h.g.vga[0][0][0x44] = 0x00;
+    h.g.regs[0x00c040 / 4] = 0x00000033;
+    h.g.regs[0x004000 / 4] = 0x80000000; h.g.regs[0x004004 / 4] = 0x0000940a;
+    h.g.regs[0x004020 / 4] = 0x80000000; h.g.regs[0x004024 / 4] = 0x0000cb0a;
+    cfg.dbg = "bios=debug";
     io = make_io(&h);
     ret = nv61_create(&io, &cfg, &nv);
-    CHECK(ret == 0 && nv, "%s: nv61_create = %d", c->name, ret);
+    CHECK(ret == 0 && nv, "%s (%s): nv61_create = %d", c->name, rom_source_name[source], ret);
     if (!nv) { nv40gm_free(&h.g); return; }
     nv61_get_stats(nv, &st);
     CHECK(st.chipset == c->chipset && st.chiprev == (c->boot0 & 0xff) && st.card_type == c->card_type,
@@ -219,6 +327,30 @@ static void test_chip(const struct chip *c)
     CHECK(st.ram_user == VRAM - c->reserved, "%s: ram_user %llx, want %x", c->name, (unsigned long long)st.ram_user,
           VRAM - c->reserved);
     CHECK(st.channels_max == 32, "%s: fifo channels %u", c->name, st.channels_max);
+    {
+        /* Round 2: the VBIOS (bios/shadow.c, bios/base.c), clocks, thermal. */
+        char want[64];
+        snprintf(want, sizeof(want), "using image from %s", rom_source_name[source]);
+        CHECK(strstr(h.log, want) != NULL, "%s: nvkm did not take the VBIOS from %s", c->name, rom_source_name[source]);
+        snprintf(want, sizeof(want), "bios: version %02x.%02x.%02x.%02x.%02x", c->bios_version[0], c->bios_version[1],
+                 c->bios_version[2], c->bios_version[3], c->bios_version[4]);
+        CHECK(strstr(h.log, want) != NULL, "%s: no '%s' in nvkm's log", c->name, want);
+        CHECK(!memcmp(st.bios_version, c->bios_version, 5), "%s: VBIOS version %02x.%02x.%02x.%02x.%02x", c->name,
+              st.bios_version[0], st.bios_version[1], st.bios_version[2], st.bios_version[3], st.bios_version[4]);
+        CHECK(!strstr(h.log, "adaptor not initialised"), "%s: devinit took the POSTed board for an un-POSTed one",
+              c->name);
+        CHECK(source == ROM_PROM ? h.g.prom_reads > 0 : h.rom_calls > 0, "%s: the %s source was never read", c->name,
+              rom_source_name[source]);
+        CHECK(st.clk_core_khz == c->clk_core && st.clk_shader_khz == c->clk_shader && st.clk_mem_khz == c->clk_mem,
+              "%s: clocks core %d shader %d memory %d kHz", c->name, st.clk_core_khz, st.clk_shader_khz,
+              st.clk_mem_khz);
+        CHECK(st.temperature == c->temperature, "%s: temperature %d", c->name, st.temperature);
+        printf("%s round-2 subdevices (VBIOS from %s): version %02x.%02x.%02x.%02x.%02x, POSTed board kept, clocks "
+               "core %d / shader %d / memory %d kHz, temperature %d, %u I2C adapters %s\n",
+               c->name, rom_source_name[source], st.bios_version[0], st.bios_version[1], st.bios_version[2],
+               st.bios_version[3], st.bios_version[4], st.clk_core_khz, st.clk_shader_khz, st.clk_mem_khz,
+               st.temperature, st.i2c_adapters, failures == section ? "PASS" : "FAIL");
+    }
     {
         unsigned k, total = 0;
         const char *name;
@@ -461,7 +593,13 @@ int main(void)
             ((0x6aa0u * vs + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
             0x406e, 0xc00000, 0x1000,
             0x03030100, 0x18000 >> 8, 0x2220, 0x00030002, 0x20000, 128,
-            0x30086078, 0x18, 0x4097, 0x4497, nv40_excluded, 10,
+            0x30086078, 0x18, 0x4097, 0x4497, nv40_excluded, 1,
+            /* round 2: a GeForce 6800-era VBIOS version; clocks from the
+             * PLLs set above (27000 * 0x94 / 0x0a, 27000 * 0xcb / 0x0a);
+             * NV40 has no internal sensor style in therm/nv40.c
+             * nv40_sensor_style (only 0x43/0x44/0x47/0x4a old,
+             * 0x46/0x49/0x4b/0x4c/0x4e/0x63/0x67/0x68 new): -ENODEV. */
+            {0x05, 0x40, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
         };
         /* NV34: instmem/nv04.c reserves 512 KiB, RAMHT 0x8000 at 0x10000,
          * RAMFC 0x800 at 0x18000, RAMRO at 0x18800; NV03_PFIFO_RAMFC =
@@ -472,11 +610,19 @@ int main(void)
             "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
             0x176e, 0x800000, 0x10000,
             0x03030100, 0x18800 >> 8, 0x2214, (0x18000 >> 8) | 0x00010000, 0x18000, 64,
-            0x00086078, 0x14, 0x0697, 0x4097, nv34_excluded, 7,
+            0x00086078, 0x14, 0x0697, 0x4097, nv34_excluded, 1,
+            /* round 2: clk/nv04.c reads no clock (-ENODEV); the NV34 chip
+             * table has no thermal subdevice (-ENODEV). */
+            {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19,
         };
         test_refusals();
-        test_chip(&nv40);
-        test_chip(&nv34);
+        test_chip(&nv40, ROM_PROM);
+        test_chip(&nv34, ROM_PROM);
+        /* Round 2: the owner's sources when the PROM window shows nothing
+         * (e.g. NV4C+, bios/shadowrom.c:52-53): the PCI ROM copy, else the
+         * platform shadow. */
+        test_chip(&nv40, ROM_PCI);
+        test_chip(&nv34, ROM_PLATFORM);
     }
     munmap(cookies, 96u << 20);
     if (failures) {

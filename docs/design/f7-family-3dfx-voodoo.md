@@ -672,3 +672,159 @@ results. A short Q1 recheck cannot establish an unmeasured full-size target.
 The host owner fixtures cover deferred execution, stale queued work and
 restored budget refusal; backend models remain host evidence, not silicon
 qualification. See [research and validation](../validation/f7-bgqual.md).
+
+## fx-tdfxall: Voodoo4 0007 and multichip Voodoo5 boards (2026-11-25 01:27)
+
+Directive `docs/directives/fx-tdfxall.md` (lane 5 of `build/codex/cxhwmatrix-report.md`).
+This section is the contract for the lane; it supersedes the identity statements
+above that restrict 3D to 121a:0005/0009 and the probe rule that refused every
+board with a second VSA-100 die. All line references are to the vendored,
+hash-recorded upstream bytes (`third_party/glide3x/SHA256SUMS`,
+`third_party/mesa-7.11.2/TDFX-SHA256SUMS`, `third_party/xf86-video-tdfx-1.5.0/SHA256SUMS`,
+`third_party/linux-dri1-drm/tdfx/SHA256SUMS`).
+
+### Upstream facts
+
+Identity of the VSA-100 IDs across the mandated stack:
+
+| Component | 121a:0007 | 121a:0009 | Source |
+| --- | --- | --- | --- |
+| Linux v6.2 tdfx DRM | listed | listed | `drm_pciids.h:762-769` (`tdfx_PCI_IDS`: 0003, 0004, 0005, 0007, 0009, 000b) |
+| xf86-video-tdfx 1.5.0 | `PCI_CHIP_VOODOO4`, card type Voodoo5 | `PCI_CHIP_VOODOO5` | `tdfx.h:81-82`, `tdfx_driver.c:165-166`; DRI passes the raw ID, `tdfx_dri.c:300-302` |
+| X server 1.7.7 PCI table | absent | `PCI_CHIP_VOODOO5` | `xf86PciInfo.h:602-606` |
+| Glide3x h5, family test | Napalm (`IS_NAPALM`: 6..15) | Napalm (`SST_DEVICE_ID_AP_OEM`) | `incsrc/fxhal.h:40-55` ("H4+ 6-9"), `minihwc/minihwc.h:520-524` |
+| Glide3x h5, board detection | **not probed** | probed | `glide3/src/gpci.c:1068-1071` tries `hwcInit(0x121a, 0x9)`, then 0x5, then 0x3; DRI `hwcInit` accepts only `dID == driInfo.deviceID` (`minihwc/linhwc.c:217-223`) |
+| Mesa 7.11.2 tdfx | **refused** ("unrecognized 3dfx deviceID") | Voodoo4 and Voodoo5 | `tdfx_context.h:185-192` defines both `PCI_CHIP_VOODOO4` and `PCI_CHIP_VOODOO5` as 0x0009; `tdfx_context.c:809-823` |
+| pci.ids 2026.10.01 (host `/usr/share/hwdata/pci.ids`) | no entry | "Voodoo 4 / Voodoo 5"; subsystems 121a:0003 "Voodoo5 PCI 5500", 121a:0009 "Voodoo5 AGP 5500/6000" | the PCI ID repository |
+
+Consequence: production Voodoo4 4500 and Voodoo5 boards report 0009, which the
+production owner already admitted as a single chip. 0007 is an ID that the
+DDX and the Linux module list but that no upstream 3D client ever ran: under
+upstream Linux DRI a 0007 board got 2D only.
+
+Multichip operation in the stack that Mesa tdfx needs (Glide3x h5 built with
+`DRI=1`, `glide3/src/Makefile.linux:240-250`: `linhwc.o`, not `minihwc.o`):
+
+- Glide DRI hwc: `hwcInit` sets `h3nwaySli=1` (`linhwc.c:237`);
+  `hwcInitRegisters` sets `numChips=1` ("Determine the number of chips on
+  the board XXX", `linhwc.c:317-318`). `grSstWinOpen` takes
+  `gc->chipCount = bInfo->pciInfo.numChips` (`gsst.c:1522-1535`) and in
+  `DRI_BUILD` forces the DRI pixel format ("XXX Check for AA flags here too",
+  `gsst.c:1611-1616`), so `sliCount == 1`, `grPixelSample == 1`, and
+  `_grEnableSliCtrl`/`_grAAOffsetValue` never run (`gsst.c:2917-2928`).
+  `grGetString(GR_HARDWARE)` therefore reports "Voodoo4" (`diget.c:910-920`,
+  `realNumChips` is never set by `linhwc.c`).
+- X.Org DDX 1.5.0: `TDFXFindChips` counts the functions on the board's
+  bus/device, then "Disable the secondary chips for now" sets `numChips=1`
+  (`tdfx_driver.c:593-616`); the libpciaccess probe sets `numChips=1`
+  (`tdfx_driver.c:391`). `TDFXSetupSLI` (`tdfx_sli.c`) is only reachable from
+  `#if 0` blocks (`tdfx_driver.c:2257-2265`, and `tdfx_dri.c:403-433`: "the
+  FullScreen DRI code is dead; this is just left in place to show how to set
+  up SLI mode", calling an obsolete one-argument form). `TDFXSetupSLI` itself
+  states of the AA buffers "Thess are wrong, because we don't know where the
+  secondary buffers are located" (`tdfx_sli.c:252-253`). The mapping loop
+  says "I'm not convinced that this is correct for SLI cards, but I don't
+  have any such hardware to test" (`tdfx_driver.c:1262-1264`), and
+  `TDFXInitChips` would assign each die's BARs at `mem0base + i * 32 MiB`
+  through configuration writes (`tdfx_driver.c:620-696`).
+- The only upstream code that drives a second die is Glide3x h5 **without**
+  `DRI=1` (`minihwc.c` with `dos_mode.c`, `lin_mode.c` or `win_mode.c`):
+  slave detection by reading the configuration of functions 1 and 3 of the
+  master's device (`minihwc.c:1779-1811`, "[dBorca] Hack alert: fails badly
+  on bare Linux"), relocation of the master's decode and programming of the
+  slave BARs inside it (`lin_mode.c:265-345`), copying PLL/DRAM timings into
+  the slave (`initSlave`, `lin_mode.c:364-427`), and `hwcSetSLIAAMode`, which
+  writes `cfgInitEnable`, `cfgSliLfbCtrl`, `cfgAALfbCtrl`, `cfgVideoCtrl0-2`
+  on every die (`lin_mode.c:629-1544`). That build sets the video mode itself
+  (`cinit/h3cinit.o`), has no `grDRI*` entry points (they live in
+  `linhwc.c:118` and the `DRI_BUILD` paths), and keeps "sliCount = 4; /*
+  doesn't work yet */" (`gsst.c:1765`). Mesa tdfx requires
+  `grDRIOpen/Position/ImportFifo/InvalidateAll/ResetSAREA/BufferSwap`
+  (`tdfx_context.c:951-957`).
+
+### Decisions (contract of this lane)
+
+1. **0007 kernel lifecycle.** Every kernel layer treats 121a:0007 exactly as
+   121a:0009: identity (`driver.c` probe, unchanged), chip class
+   (`tdfx3d_chip_of`: 0005 Voodoo3, 0007/0009 VSA-100; Banshee/Velocity stay
+   outside the f7-28 owner), limits (`tdfx3d_chip_limits`), owner
+   qualification Q1-Q4 with the durable marker `3d-tdfx` 121a:0007, the
+   Mesa DRM admission (`tdfx_linux_device`) and the verifier's Napalm rules
+   (`tdfx_mesa_napalm`, already 0007/0009/000b).
+2. **0007 client: three identity-only upstream hunks.** Glide `gpci.c`
+   probes `hwcInit(0x121a, 0x7)` after 0x9 (with the dated notice the 3dfx
+   GLIDE licence section 3.2(d) requires); Mesa `tdfx_context.h` defines
+   `PCI_CHIP_VOODOO4` as 0x0007 (the DDX's `tdfx.h:81` value; 0x0009 stays
+   Voodoo5 and Napalm), and `tdfxInitGlide` accepts `PCI_CHIP_VOODOO4`.
+   No register value, sequence or Glide code path changes: 0007 runs
+   Glide's own Napalm programming, which `IS_NAPALM` already selects for it.
+   The hunks are listed in `docs/validation/fx-mesatdfx.md` and
+   `third_party/glide3x/UPSTREAM.json`. They are a lead decision (report):
+   without them 0007 keeps the f7-28 reduced backend and Mesa contexts use
+   the software provider, which is upstream's own behaviour.
+3. **Multichip boards render on the master die only**, as both upstream DRI
+   paths do. The 2D owner admits a Voodoo4/5 board only after a read-only
+   topology proof:
+   - dies are discovered as Glide and the DDX discover them: configuration
+     dword 0 of functions 1, 2 and 3 of the master's bus/device (vendor 121a,
+     `IS_NAPALM` device), plus the inventory's functions on the same
+     bus/device. A function whose ID, class/revision, BAR0, BAR1 and
+     subsystem dwords equal function 0's is an alias of function 0 (a
+     single-function device that ignores the function number), not a die;
+   - accepted topologies: 1 die, 2 dies (function 1) or 4 dies (functions
+     1-3), the counts `minihwc.c` detects and `TDFXSetupSLI` handles; any
+     other set refuses (`die_topology`);
+   - every die, and every other VSA-100 function in the inventory, must be in
+     the state `TDFXDisableSLI` (`tdfx_sli.c:17-75`) establishes for the bits
+     that make a die take part in SLI/AA: `cfgInitEnable` (40h) address,
+     memBase0, memBase1 and init-register snoop and snoop-slave clear
+     (bits 11-14 and 30); `cfgVideoCtrl0` (80h) enhanced video and slave
+     clear (bits 0-1); `cfgSliLfbCtrl` (8Ch) chip count and SLI LFB
+     write/dispatch/read enables clear (bits 24-28); `cfgAALfbCtrl` (94h)
+     AA LFB enables clear (bits 26-28). Bit positions: DDX `tdfxdefs.h:283-381`,
+     identical to Glide `h3defs.h:1861-1922` with the documented 8-bit shift of
+     `cfgInitEnable`;
+   - `cfgInitEnable` bit 28 (multi-function device, the bit that exposes the
+     slaves) is accepted on the master only when dies were found; on a
+     one-die board it still refuses, as before;
+   - no configuration write, no slave BAR mapping, no slave register access,
+     no reset. A refusal keeps the firmware/VESA path and logs one line
+     `[tdfx] board refused reason=<die_snoop|die_video|die_sli|die_aa|die_topology|multifunction> fn=<n> value=<hex>`.
+4. **3D on a multichip board is single-die by construction**: the verifier
+   refuses non-zero `sliCtrl`/`aaCtrl` and its prologue re-emits zero for both
+   at every submission (`mesa_drm.c:179,375`); the f7-28 owner never writes
+   them. The GL renderer string stays Glide's "Voodoo4". The board's second
+   die contributes nothing; a Voodoo5 5500 performs as one VSA-100 with the
+   master's 32 MiB.
+5. **FIFO 2D/3D serialization and resources on a multichip board** are the
+   single-die ones: command FIFO 0 of the master, lent inside the presenter's
+   3D section (fx-gap61-tdfxddx decision 5); leases cover only the master's
+   BAR0 register window, BAR1 top (FIFO and cursor), BAR2 I/O block and the
+   VGA resources; the 3D heap lies inside the master's VRAM below the DDX
+   FIFO. No slave address range is claimed or mapped, so the registry's
+   ownership and the presenter's serialization are unchanged.
+6. **SLI band interleave and FSAA are not implemented**, because no upstream
+   source in the mandated stack implements them (facts above). Enabling them
+   would require, from the non-DRI Glide hwc only: PCI configuration writes
+   on every die (CiukiOS refuses configuration writes to this device,
+   fx-gap61-tdfxddx decision 4), relocation of the master's decode and slave
+   BAR assignment outside the firmware's resource map, a second display owner
+   (Glide programs the mode and the SLI video mux itself) and a Glide API
+   client path; plus a DDX that renders the desktop in SLI, which no upstream
+   DDX ever did. This is recorded for the owner (report), not invented here.
+7. **Logging for tester evidence.** The `[tdfx] start` line adds
+   `dies=<n> pci_decode=<cfgPciDecode>`; the 3D owner's `phase=armed` line
+   adds `dies=<n>`. `cfgPciDecode` memBase0 is strapped for 32 MiB per die at
+   power-up according to `lin_mode.c:278-284` (its arithmetic at
+   `lin_mode.c:285-297` divides the field index, not the size, and the
+   result is unused, so the value is logged as evidence only and decides
+   nothing).
+
+### Evidence each piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| 0007 identity/limits/owner Q1-Q4/Mesa admission | `test_tdfx3d.py` (`h5-v4`), `test_tdfx3d_helpers`, `test_mesa_tdfx.py` (0007 sessions), `test_tdfx.py` | none (no stock QEMU 3dfx model) | a 0007 board, if one exists (pci.ids has none) | `[3d] probe ... pci=121a:0007 result=qualified` |
+| die discovery and proof | `test_tdfx.py` scenarios on the chip model extended to two and four dies | none | Voodoo5 5500 AGP and PCI: `[tdfx] start ... dies=2`, picture kept, 2D and 3D on the master | 5500/6000 owners: start line, `board refused` lines |
+| single-die 3D and FIFO serialization | `test_tdfx_mesa_platform.py`, `test_mesa_tdfx*.py` | none | 5500: GL session, `fifo_releases == fifo_reclaims` | Q1-Q4 lines with `dies=2` |
+| VRAM reconciliation on 5500 | `vram_mismatch` scenario (refusal path) | none | `ddx_vram_kb` must equal `vram/1024`; a VBE total covering both dies refuses the start (bounded, VESA path) | start line `reason=` |

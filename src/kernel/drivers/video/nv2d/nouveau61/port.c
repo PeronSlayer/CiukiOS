@@ -485,10 +485,35 @@ void ciuki_nv61_schedule(void)
 }
 
 /* ---- ioremap cookies ----------------------------------------------------- */
+/* A read-only window over RAM (a VBIOS image the owner copied): reads come
+ * from the bytes, writes are refused with a warning. */
+void __iomem *ciuki_nv61_map_ram(const void *data, u32 size)
+{
+    struct ciuki_nv61_env *e = env();
+    int w;
+    if (!data || !size)
+        return NULL;
+    for (w = 0; w < CIUKI_NV61_WINDOWS; w++)
+        if (!e->windows[w].size)
+            break;
+    if (w == CIUKI_NV61_WINDOWS || e->cookie_next + size > e->cfg.cookie_bytes)
+        return NULL;
+    e->windows[w].cookie = e->cfg.cookie_base + e->cookie_next;
+    e->windows[w].size = size;
+    e->windows[w].bar = -1;
+    e->windows[w].offset = 0;
+    e->windows[w].ram = data;
+    e->cookie_next += (u32)round_up(size, PAGE_SIZE);
+    return (void __iomem *)e->windows[w].cookie;
+}
+
 void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size)
 {
     struct ciuki_nv61_env *e = env();
     int bar, w;
+    /* Round 2: the PLATFORM ROM address of pdev->rom (device.c). */
+    if (e->platform_rom && offset == CIUKI_NV61_PLATFORM_ROM && size && size <= e->platform_rom_bytes)
+        return ciuki_nv61_map_ram(e->platform_rom, (u32)size);
     for (bar = 0; bar < 6; bar++) {
         resource_size_t base = e->cfg.bar_bus[bar], len = e->cfg.bar_bytes[bar];
         if (len && offset >= base && offset + size <= base + len)
@@ -504,6 +529,7 @@ void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size)
     e->windows[w].cookie = e->cfg.cookie_base + e->cookie_next;
     e->windows[w].size = (u32)size;
     e->windows[w].bar = bar;
+    e->windows[w].ram = NULL;
     e->windows[w].offset = (u32)(offset - e->cfg.bar_bus[bar]);
     e->cookie_next += (u32)round_up(size, PAGE_SIZE);
     return (void __iomem *)e->windows[w].cookie;
@@ -521,6 +547,8 @@ void ciuki_nv61_iounmap(volatile void __iomem *addr)
     ciuki_nv61_warn(__FILE__, __LINE__);
 }
 
+static const u8 *resolved_ram;  /* set by resolve() for a RAM window */
+
 static int resolve(const volatile void __iomem *addr, unsigned bytes, int *bar, u32 *off)
 {
     struct ciuki_nv61_env *e = env();
@@ -531,11 +559,21 @@ static int resolve(const volatile void __iomem *addr, unsigned bytes, int *bar, 
         if (win->size && a >= win->cookie && a + bytes <= win->cookie + win->size) {
             *bar = win->bar;
             *off = win->offset + (u32)(a - win->cookie);
+            resolved_ram = win->ram ? win->ram + *off : NULL;
             return 0;
         }
     }
     ciuki_nv61_bug(__FILE__, __LINE__);   /* an access outside every mapping */
     return -EFAULT;
+}
+
+/* A write into a read-only RAM window: refused, recorded. */
+static int ram_write(int bar)
+{
+    if (bar >= 0)
+        return 0;
+    ciuki_nv61_warn(__FILE__, __LINE__);
+    return 1;
 }
 
 u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
@@ -544,13 +582,16 @@ u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
     if (resolve(addr, 4, &bar, &off))
         return ~0u;
     env()->stats.reads++;
+    if (bar < 0)
+        return (u32)resolved_ram[0] | (u32)resolved_ram[1] << 8 | (u32)resolved_ram[2] << 16 |
+               (u32)resolved_ram[3] << 24;
     return env()->io.read(env()->io.ctx, bar, off);
 }
 
 void ciuki_nv61_iowrite32(u32 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
-    if (resolve(addr, 4, &bar, &off))
+    if (resolve(addr, 4, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
     env()->io.write(env()->io.ctx, bar, off, v);
@@ -562,13 +603,15 @@ u16 ciuki_nv61_ioread16(const volatile void __iomem *addr)
     if (resolve(addr, 2, &bar, &off))
         return 0xffff;
     env()->stats.reads++;
+    if (bar < 0)
+        return (u16)(resolved_ram[0] | resolved_ram[1] << 8);
     return env()->io.read16(env()->io.ctx, bar, off);
 }
 
 void ciuki_nv61_iowrite16(u16 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
-    if (resolve(addr, 2, &bar, &off))
+    if (resolve(addr, 2, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
     env()->io.write16(env()->io.ctx, bar, off, v);
@@ -580,13 +623,15 @@ u8 ciuki_nv61_ioread8(const volatile void __iomem *addr)
     if (resolve(addr, 1, &bar, &off))
         return 0xff;
     env()->stats.reads++;
+    if (bar < 0)
+        return resolved_ram[0];
     return env()->io.read8(env()->io.ctx, bar, off);
 }
 
 void ciuki_nv61_iowrite8(u8 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
-    if (resolve(addr, 1, &bar, &off))
+    if (resolve(addr, 1, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
     env()->io.write8(env()->io.ctx, bar, off, v);
@@ -818,4 +863,128 @@ int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int 
             break;
     }
     return ret;
+}
+
+/* ---- round 2: io_mapping, PCI ROM, I2C core, thermal power-off ----------- */
+
+/* linux/io-mapping.h over the cookie windows (devinit/fbmem.h maps BAR1). */
+struct io_mapping *ciuki_nv61_io_mapping_create_wc(resource_size_t base, unsigned long size)
+{
+    struct io_mapping *m = kzalloc(sizeof(*m), GFP_KERNEL);
+    if (!m)
+        return NULL;
+    m->base = base;
+    m->size = size;
+    m->iomem = ciuki_nv61_ioremap(base, size);
+    if (!m->iomem) {
+        kfree(m);
+        return NULL;
+    }
+    return m;
+}
+
+void ciuki_nv61_io_mapping_free(struct io_mapping *m)
+{
+    if (!m)
+        return;
+    ciuki_nv61_iounmap(m->iomem);
+    kfree(m);
+}
+
+/* drivers/pci/rom.c: the owner copies the expansion ROM (it enables and
+ * disables the decoder itself); the port reads the copy through a
+ * read-only window, so the VBIOS code path is the upstream one. */
+int ciuki_nv61_pci_enable_rom(struct pci_dev *p)
+{
+    struct ciuki_nv61_env *e = env();
+    (void)p;
+    return e->io.rom ? 0 : -ENODEV;
+}
+
+void ciuki_nv61_pci_disable_rom(struct pci_dev *p)
+{
+    (void)p;
+}
+
+void __iomem *ciuki_nv61_pci_map_rom(struct pci_dev *p, size_t *size)
+{
+    struct ciuki_nv61_env *e = env();
+    size_t bytes = 0;
+    const void *rom = e->io.rom ? e->io.rom(e->io.ctx, 0, &bytes) : NULL;
+    void __iomem *m;
+    (void)p;
+    *size = 0;
+    if (!rom || !bytes || bytes > 0x1000000)
+        return NULL;
+    m = ciuki_nv61_map_ram(rom, (u32)bytes);
+    if (m)
+        *size = bytes;
+    return m;
+}
+
+void ciuki_nv61_pci_unmap_rom(struct pci_dev *p, void __iomem *rom)
+{
+    (void)p;
+    ciuki_nv61_iounmap(rom);
+}
+
+/* drivers/i2c/i2c-core-base.c i2c_register_adapter: a default timeout of
+ * one second (HZ jiffies) and a bus number; no device scan, no sysfs. */
+int i2c_add_adapter(struct i2c_adapter *adap)
+{
+    struct ciuki_nv61_env *e = env();
+    if (!adap->algo)
+        return -EINVAL;
+    if (!adap->timeout)
+        adap->timeout = HZ;
+    adap->nr = e->i2c_adapters++;
+    return 0;
+}
+
+int i2c_add_numbered_adapter(struct i2c_adapter *adap)
+{
+    return i2c_add_adapter(adap);
+}
+
+void i2c_del_adapter(struct i2c_adapter *adap)
+{
+    struct ciuki_nv61_env *e = env();
+    if (e->i2c_adapters)
+        e->i2c_adapters--;
+    adap->algo = NULL;
+}
+
+/* i2c_new_client_device without a driver match: CiukiOS has none of the
+ * Linux I2C hwmon client drivers therm/ic.c looks for (lm90, adt7473...),
+ * so the client is created unbound and nvkm keeps its internal sensor. */
+struct i2c_client *ciuki_nv61_i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info)
+{
+    struct i2c_client *c = kzalloc(sizeof(*c), GFP_KERNEL);
+    if (!c)
+        return ERR_PTR(-ENOMEM);
+    c->flags = info->flags;
+    c->addr = info->addr;
+    strscpy(c->name, info->type, sizeof(c->name));
+    c->adapter = adap;
+    c->dev.parent = &adap->dev;
+    return c;
+}
+
+void ciuki_nv61_i2c_unregister_device(struct i2c_client *client)
+{
+    kfree(client);
+}
+
+/* therm/temp.c: the GPU passed its critical temperature. The owner powers
+ * the machine off; without that service the port records the event and
+ * quarantines itself (no silent success). */
+void ciuki_nv61_orderly_poweroff(bool force)
+{
+    struct ciuki_nv61_env *e = env();
+    (void)force;
+    ciuki_nv61_log("nouveau61: critical GPU temperature, power-off requested");
+    if (e->io.thermal_shutdown)
+        e->io.thermal_shutdown(e->io.ctx);
+    else
+        ciuki_nv61_bug(__FILE__, __LINE__);
 }

@@ -1549,3 +1549,14 @@ Files: include/uapi/drm/nouveau_drm.h
  */
 
 Files without their own notice (covered by the package licence above): drivers/gpu/drm/nouveau/dispnv04/cursor.c, drivers/gpu/drm/nouveau/dispnv04/nvreg.h, drivers/gpu/drm/nouveau/dispnv50/disp.h, drivers/gpu/drm/nouveau/include/nvif/disp.h, drivers/gpu/drm/nouveau/include/nvif/fifo.h, drivers/gpu/drm/nouveau/include/nvif/if0008.h, drivers/gpu/drm/nouveau/include/nvif/if000a.h, drivers/gpu/drm/nouveau/include/nvif/if000b.h, drivers/gpu/drm/nouveau/include/nvif/if000c.h, drivers/gpu/drm/nouveau/include/nvif/if000d.h, drivers/gpu/drm/nouveau/include/nvif/if500b.h, drivers/gpu/drm/nouveau/include/nvif/if500d.h, drivers/gpu/drm/nouveau/include/nvif/if900b.h, drivers/gpu/drm/nouveau/include/nvif/if900d.h, drivers/gpu/drm/nouveau/include/nvif/mem.h, drivers/gpu/drm/nouveau/include/nvif/mmu.h, drivers/gpu/drm/nouveau/include/nvif/push006c.h, drivers/gpu/drm/nouveau/include/nvif/push206e.h, drivers/gpu/drm/nouveau/include/nvif/timer.h, drivers/gpu/drm/nouveau/include/nvif/user.h, drivers/gpu/drm/nouveau/include/nvif/vmm.h, drivers/gpu/drm/nouveau/include/nvkm/core/falcon.h, drivers/gpu/drm/nouveau/include/nvkm/core/oclass.h, drivers/gpu/drm/nouveau/include/nvkm/subdev/fault.h, drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h, drivers/gpu/drm/nouveau/nouveau_acpi.c, drivers/gpu/drm/nouveau/nouveau_mem.h, drivers/gpu/drm/nouveau/nouveau_sgdma.c, drivers/gpu/drm/nouveau/nouveau_svm.h, drivers/gpu/drm/nouveau/nouveau_ttm.c, drivers/gpu/drm/nouveau/nouveau_vga.c, drivers/gpu/drm/nouveau/nouveau_vmm.h, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv20.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv30.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv34.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv35.c, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/mem.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/umem.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/ummu.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/uvmm.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmm.h, drivers/gpu/drm/nouveau/nvkm/subdev/therm/priv.h, lib/rbtree.c
+
+Files: drivers/i2c/algos/i2c-algo-bit.c (GPL-2.0-or-later; compiled unchanged into the CiukiOS kernel port as lib/rbtree.c is)
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * i2c-algo-bit.c: i2c driver algorithms for bit-shift adapters
+ *
+ *   Copyright (C) 1995-2000 Simon G. Vogl
+ *
+ * With some changes from Frodo Looijaard <frodol@dds.nl>, Kyösti Mälkki
+ * <kmalkki@cc.hut.fi> and Jean Delvare <jdelvare@suse.de>
+ */

@@ -53,6 +53,18 @@ struct nv61_io {
     int (*bus_master)(void *, int);
     void (*step)(void *);
     void (*log)(void *, const char *);
+    /* Round 2, both optional (NULL: the owner has none).
+     * rom: the board's VBIOS image as the owner can read it, for the
+     * nvkm bios shadow sources: platform 0 the PCI expansion ROM (the owner
+     * enables its decoding and copies it out, bios/shadowpci.c PCIROM),
+     * platform 1 the legacy 0xC0000 shadow of the boot VGA device (the
+     * PLATFORM source, arch/x86/pci/fixup.c). The bytes stay valid until
+     * nv61_destroy; NULL means the source is absent.
+     * thermal_shutdown: nvkm's action at the critical temperature
+     * (therm/temp.c nv_poweroff_work -> orderly_poweroff): switch the
+     * machine off. Without it the port logs the event and quarantines. */
+    const void *(*rom)(void *, int platform, size_t *bytes);
+    void (*thermal_shutdown)(void *);
 };
 
 /* The adapter as the owner found it. bar_bus/bar_bytes are the PCI BARs
@@ -77,6 +89,17 @@ struct nv61_stats {
     uint32_t chipset, chiprev, card_type, family;
     uint64_t ram_size, ram_user;
     uint32_t channels_max;
+    /* Round 2 (nv61_get_stats reads them from the subdevices when asked):
+     * the VBIOS version bytes major, chip, minor, micro, patch
+     * (bios/base.c), the clocks the clock subdevice reads back from the
+     * PLLs in kHz (nvkm_clk_read: core, shader, memory; -errno when the
+     * chip's clock unit cannot read one), the GPU temperature in degrees C
+     * (nvkm_therm_temp_get; -errno without a calibrated sensor or thermal
+     * subdevice) and the registered I2C adapters. */
+    uint8_t bios_version[5];
+    int32_t clk_core_khz, clk_shader_khz, clk_mem_khz;
+    int32_t temperature;
+    uint32_t i2c_adapters;
 };
 
 struct nv61;

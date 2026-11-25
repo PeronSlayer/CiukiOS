@@ -4126,7 +4126,7 @@
          ["18bca487565bde534e2b439ceadbe3ddff44b292c1ab6d490ec827e61e505c2d", [1196]],
          ["9fbe9bb543b56b3585db763fd50955865b3e76aff3d637eb1e2807e08863550f", [57]],
          ["fd371f9d68217b8904c389fdf2fc8a6f99b228bf752f943b92f8ab76e121e62c", [1188]],
-         ["847d5fdc8e2891bdd05db09eedba12e3163777ef4bc7c51cc857d865f4c8bd78", [643]]
+         ["1fa9d0511ccdf6519471b6deba27fdfb3d02529604f10ae12d705090e462841c", [643]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -6050,7 +6050,7 @@
          ["8ef2b7ef5e73cf62e12ee4d1400d95406f635241be0b733cd9e3ce64a3d590bf", [1917]],
          ["890689b66258676e4f7ce190b44b6642ffe91cee89b8100e4c57ea7d8b3d1dc6", [1918]],
          ["d1a9788bf79d898a47588b657da119d930960f7941eb71e6ba972c306a8956a6", [1919]],
-         ["453aa3704406e83b7b994ac2843eae07b9f1f397dc06685afec4e5f774b7e3de", [1920]],
+         ["ef8342346b0bf36ee3254d848281c91bd372cf454a15d8a9ad516d92c8212472", [1948]],
          ["a66746e5575557f6a5d9ad61246d68779e7cac13f32a0f2ebb00259a31e065b9", [1921]],
          ["75660d15889e0e8d1579a1d64d97c56f0e383d8a2fad1176b3741f4ce0cb5f0b", [1951]],
          ["88108f4880e294d374d55a39b9612b17b8ac85a2aeaefab117dba592699c014d", [1953]],
@@ -6703,6 +6703,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a0bb3b7e4ecbd06a0458baca08c5e267781d2f37d3c47e1eaafad4c3d45a8fe2", [389]],
          ["01e9bb3fbfa2c51ded4fdf86a94b4e6fdfc78b56abfceab3d7b15717836cb8ef", [524]],
          ["026be4a89ec9213fd349d8bc85f4e215d0298e8a0bcedd0fca2e2be6ba4e2654", [501]],
          ["026cb6e9481de0454fd651b45fea486e7fa0302c8c733bd9ec9922a0534cea25", [5]],
@@ -6770,7 +6771,7 @@
          ["be09168dd4d22d703401563e699b419f5a147a34f788136250378c255774f70b", [379]],
          ["944cfe9c6d3012d365987ddfc710ae0fbb650d434d2840a4918225831b9be93c", [380]],
          ["951a37815149856d2bfde9145603fe98d5a349d4794091b37970ce89d54c00ca", [383]],
-         ["8a598115ff265e864fc9a94061d20eb1cbbc95f4d354b072d8cff79df73bfdf0", [384]],
+         ["2f3feab4b3e902a044f845ea5e44bf430045e632d9240075971272a7747a8ffc", [384]],
          ["7295d384b1f98d433172e8f89b4d7a32dcb832ab4dab7d06dd88521626579f93", [433]],
          ["144ec061c4a09f38ec4fc704c73c94a47c54eb2fab8714cf51afece89de00721", [1195]],
          ["3a62b2a477ea0ce97f958a50a0b73f15c9c4b835e7769f3e5a3099b4692c93bf", [1183]],
@@ -7648,6 +7649,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8905ff247237b69dc8c0916853ec2376fe8097b826a3c02840df70924743dfed", [360]],
+         ["a4102a7c432a8f4a0212ad6b49737e91e4a0b123693d45a6a391f7e3ddcaec8e", [358]],
          ["dfa14cee78434afd180ec85317eed7dd660bcf2de483f913a07b3e7e6ff081ba", [1038]],
          ["0362ea5c972c00323e4e723732e5b27c7b58bc8192e64907bb1d865a1de9982d", [217]],
          ["05fd9e4a5bbdf48cbd00f8d65386f21f9c400d5250cbd9bec6b7213ab4135e2a", [17]],
@@ -21446,6 +21449,33 @@
          ["ed4a061cf6e37027969a190a4411abc2c2a99b5929f5ac0cc73e62adb951438c", [11]]
        ]}
     ],
+    "sdk/gallium/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["4b31c8b64199f3beb5f193a3ee426dd086dd8f2e911c90292ad4faa6c445c136", [19]],
+         ["5d03b193ffd91dfd2c7eb25a6c47c8f56efca0707fd4556914a6a7d988703ddf", [20]],
+         ["76fb544088da350b610d6c764fe678be89975233541c41d99eb7e840fefb24a4", [80]],
+         ["a12c6aff6135cd9ed35170e8a7ad2accb3152277fe7d49e7652fda388d108418", [173]]
+       ]}
+    ],
+    "sdk/gallium/derive_manifest.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["b412d9a6c13c8f4dbc765b1b148d6ee5b84e86abc931a370fc143a72d0c81650", [19]],
+         ["7105bd7df3df941e4fe020b3b4fc80a844f64062b2af80b3a99fc01d4a5f2ec2", [68]],
+         ["826ae0fef58c01d175db8aa6ca0553a109ac5e1595d3c3a2728135d9462bc401", [80]],
+         ["655687acb28c09950e6a2b6544dcd05bb2d2ac7b2a1bb782a7dc2bc54a745dc3", [82]],
+         ["800b5c2d2eb69a9ab52d980df813054fbb9d5db247d3f979657ed15dac9c988b", [84]],
+         ["d9af50caf7d3d11a85ba03c6875f7f348cd72164d1339ff608e391c135bd5a17", [86]],
+         ["f3431701a40b56a5faf99a3f31b56848ce1432585bc60ed5af9750b1380b44cf", [133]],
+         ["0b65ae54b2357909b338699d093466695351fe8abd6b43cde4f7510ffd243706", [134]],
+         ["45cb3f4417562990b397eef0d5248069524ac124750be117a7bb233fc532d2d5", [138]],
+         ["3a07527b8ab7604adb5066936b2b6812877431b89af60210c9233964b2672dd7", [213]],
+         ["91aaf1cadf8d9d7b014c75775b5665773badca928f47408ef79c67ce94bd54ad", [221]],
+         ["5663a23e121d0c9e6d8f3784ee1539fee99f1182602f49617b91305d4d9f4c15", [278]],
+         ["8cf7939091e6c1585a51209aff97fb1589abffe38d0cd97d783e9b83312d0555", [293]]
+       ]}
+    ],
     "sdk/libciuki/dosvm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -25227,6 +25257,12 @@
     "sdk/win32/user32/input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cf01921b726673529a5b9bb53e56c187c3a094662d124cdcdeba14c5ac400a45", [1780]],
+         ["cfcbe03a7d1c88c2bc3fa45b5aca46f671b7b00a2c628b1e991d32979393f91c", [1772]],
+         ["3a091fa1d404047aa041e7f6ad37271d7ff728a99de389d5d0680e00dbd415cb", [1765]],
+         ["c7a4b36c26a6ecdd71522d9ab2d15568e73ee9ed7b54c9963af3007a6832e8bb", [1764]],
+         ["0e6d1d1e4dd88a84f5ad324421e9e7a77faa69e8969211673fc01fe9b6e3976f", [1762]],
+         ["12ba6b5b3670e873f4a4a8148a04da2cc069cee81756c0eeb34037359c738399", [1721]],
          ["b0c2f19ed5b83ceeebc9c18f0cbe6ff098ac24984b9c6f48cdb9de8d689b02ee", [1077]],
          ["e8663f4795f04cca04500d0c03486626608383f204c268bb556461c5aff491e7", [1080]],
          ["98801bbf1a44ba7a22b4028c25895f3b9ee3b53c8e48182f2a2a15411d68d243", [1084]],
@@ -25285,7 +25321,7 @@
          ["53d3e8da8855cd49c0ba49f664f96cef952d21cabe031e471496b5b31b5e2c82", [1717]],
          ["341ba960f0ca91fa6eb1c9e8688abda8c5b893ef7c6081e31637c7b3839aea36", [1721]],
          ["49097c32cdf0006eff9abb11fff63ec0408ab10f0c6a1827ffad93deb32483da", [1723]],
-         ["18e8f3e77c927a92f243b4c56b760e3040d0b8f79d51dd4fab2dd6626c822259", [1734]]
+         ["caf1a99eb521ce78e2f01d21e9bb88fbf20056a4a706e010435c5d9366d2c430", [1594]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -28407,7 +28443,7 @@
     "src/kernel/drivers/video/tdfx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["dee73650e42ccd7434d48fa7545601ea06922cdaf69355ace860008913d78ac5", [332]],
+         ["3c384db545f42e53de2b491a9cc4417e54d3d57bbf8deecd9c83f80f12d3d911", [444]],
          ["ef96a8baad99aeb51ddf04696c4e53785e9e7bf288044a4178ab9bcfc0f1470f", [697]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],

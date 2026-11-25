@@ -3,7 +3,11 @@
 Date: 2026-11-25 01:33 CET. Directive: [fx-nv30](../directives/fx-nv30.md)
 (lane 10 of the hardware matrix, `build/codex/cxhwmatrix-report.md`).
 Status: **contract (round 1)** — design, source import, kernel port plan
-and the first host-tested submission path. Decisions marked *proposed*
+and the first host-tested submission path; **round 2** (section 14): the
+Gallium nv30 driver built from the shared Mesa tree, the libdrm 2.4.110
+personality, the nv30 family registered on the gpuplat seam with an end to
+end host test, and the round-2 kernel units (VBIOS, devinit, clocks, GPIO,
+I2C, thermal, voltage, AGP, MPEG, PM) brought up on the host models. Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -42,7 +46,7 @@ decision (matrix decision 4), not this lane's.
 | --- | --- | --- | --- |
 | Kernel module | Linux stable **6.1.100** `drivers/gpu/drm/nouveau` (nouveau DRM 1.3.1, NVIF/nvkm) | `linux-6.1.tar.xz` `2ca1f170…5b65a8b9` + `patch-6.1.100.xz` `6b901fd4…b173a95` (both in kernel.org `sha256sums.asc`; four files cross-checked against git.kernel.org tag v6.1.100) | `third_party/linux-nouveau-6.1.100/` (561 files) |
 | Client kernel library | **libdrm 2.4.110** libdrm_nouveau (2.x API) | `libdrm-2.4.110.tar.xz` `eecee4c4…f9737` (dri.freedesktop.org) | `third_party/libdrm-2.4.110-nouveau/` (20 files) |
-| GL driver | **Mesa 21.3.9** Gallium `nouveau` (nv30/ + common) and `winsys/nouveau/drm` | `mesa-21.3.9.tar.xz` `91fe6f20…8b5c` (docs.mesa3d.org relnotes) | `third_party/mesa-21.3.9-nouveau/` (57 files) |
+| GL driver | **Mesa 21.3.9** Gallium `nouveau` (the complete `libnouveau`: common, nv30, nv50, nvc0, codegen) and `winsys/nouveau/drm` | `mesa-21.3.9.tar.xz` `91fe6f20…8b5c` (docs.mesa3d.org relnotes) | the shared `third_party/mesa-21.3.9/` of fx-gpuplat (round 2: 230 files added through `sdk/gallium/derive_manifest.py`; the round-1 copy `third_party/mesa-21.3.9-nouveau/` is deleted) |
 | 2D/KMS client | **xf86-video-nouveau 1.0.1** | `xf86-video-nouveau-1.0.1.tar.bz2` `0b27a3bb…f839f1` (x.org archive) | `third_party/xf86-video-nouveau-1.0.1/` (58 files) |
 
 Every directory has `SHA256SUMS` (upstream bytes), `NOTICE.txt` (original
@@ -151,7 +155,7 @@ memory: cookies live in an owner-reserved, never-mapped range).
 
 ```
 GL app ── opengl32/WGL front end ── Gallium core + state tracker (fx-gpuplat, MG21)
-                                        └─ nv30 Gallium driver (third_party/mesa-21.3.9-nouveau)
+                                        └─ nv30 Gallium driver (third_party/mesa-21.3.9, sdk/gallium/nouveau)
                                            └─ nouveau DRM winsys ── libdrm_nouveau 2.4.110
                                               └─ CiukiOS DRM transport (copied ioctls, fx-gpuplat)
 kernel:   nouveau DRM units 6.1.100: abi16, gem, chan, dma, fence/nv17_fence, bo/ttm, usif/nvif
@@ -289,9 +293,11 @@ field shifts is behaviourally equivalent (the model does not implement
 DCOUNT and the swapped save/restore round trip is self-consistent).
 
 nvkm's own log on both chips contains only the chip identification, the
-RAM line and upstream's "timer: unknown input clock freq" (the
-`nv04_timer_init`/`nv40_timer_init` warning when no core clock is known,
-which the clock subdevice of round 2 resolves).
+RAM line and upstream's "timer: unknown input clock freq". (Correction,
+round 2: `timer/nv40.c:39-46` and `timer/nv04.c` hard-code the input
+frequency as unknown, `u32 f = 0; /*XXX: figure this out */`, and keep the
+numerator/denominator the VBIOS programmed; the clock subdevice does not
+change that, so the warning is upstream's normal output on these chips.)
 
 The channel/object/ring helpers are the only round-1 code that mirrors
 upstream DRM-side logic; round 3 deletes them in favour of the
@@ -394,6 +400,24 @@ interface, not of silicon behaviour (`docs/design/test-architecture.md`).
    harmless with Linux's x86 `bsf`, undefined behaviour for a C builtin;
    the service layer implements `__ffs`/`__ffs64` like the generic
    `asm-generic/bitops/__ffs.h` (total), so no upstream change is needed.
+3. (Round 2, Mesa 21.3.9) `src/mesa/state_tracker/st_glsl_to_tgsi.cpp:6669/6705`
+   `st_translate_program` copies `sizeof(inputMapping)` =
+   `VARYING_SLOT_TESS_MAX` bytes from `attrToIndex`, but
+   `st_translate_fragment_program` (`st_program.c:1058`) passes a
+   `VARYING_SLOT_MAX`-byte array: a 32-byte read past the caller's array
+   for every fragment program of a TGSI driver (nv30, r300, i915g, svga).
+   The extra bytes land in tessellation slots a fragment program never
+   reads, so the result is unaffected; ASan reports it. Unchanged in
+   mesa-22.0.0 and 22.1.0 (checked on gitlab.freedesktop.org), removed with
+   `glsl_to_tgsi` afterwards. Contained by a one-function sanitizer
+   exemption (`sdk/gallium/compat/sanitize-ignorelist.txt`); the one-token
+   upstream fix (`st_program.c:1058` sized `VARYING_SLOT_TESS_MAX`, as the
+   tessellation caller at :1725 already is) would be a listed change in the
+   shared tree: decision 6 below.
+4. (Round 2, libdrm 2.4.110) `nouveau.c:277-279` `memcpy` with a NULL
+   source and zero length for objects created without class data
+   (undefined in ISO C, harmless in practice); UBSan `nonnull-attribute`
+   exempted for the four libdrm units.
 
 ## 13. Decisions needed
 
@@ -407,3 +431,147 @@ interface, not of silicon behaviour (`docs/design/test-architecture.md`).
    affects round 3 performance.
 4. Hardware: at least one NV3x and one NV4x board (and ideally one
    bridged PCIe part) for the round 2+ evidence; QEMU cannot provide it.
+5. (Round 2) The frontend amendment (24-bit depth layout chosen as the DRI
+   frontend does) and the three private personality requests MAP, UNMAP,
+   PRESENT (`sdk/gallium/nouveau/cg_drm.h`) — fx-gpuplat to adopt, change
+   or replace (`gpu-platform-complete.md` section 11).
+6. (Round 2) The Mesa `st_glsl_to_tgsi` over-read (section 12 item 3): keep
+   the sanitizer exemption, or apply the one-token listed fix in the
+   shared tree (it affects every TGSI lane).
+7. (Round 2) gpuplat D5 for nouveau: a CiukiOS pushbuffer verifier built
+   from the upstream class definitions (`nv30-40_3d.xml.h`,
+   `nv_object.xml.h`, rnndb) must sit in the kernel's GEM_PUSHBUF path
+   before round 3 admits real submissions; its contract is round 3's first
+   item.
+
+## 14. Round 2 (2026-11-25, fx-nv30)
+
+Lead inputs: round 1 committed (D1/D2 accepted, matching gpuplat D7);
+`wt/beta-img53L` merged into this worktree with fx-gpuplat round 1; gpuplat
+lead decisions D1–D8 (`docs/directives/fx-gpuplat.md`, Round 2): D1
+separate module per family, D2 GTT/system BO pages mapped and VRAM BOs as a
+RAM shadow, D3 nouveau 1.0.1 needs KMS so the module becomes the mode
+provider, D5 a CiukiOS command verifier for families without an upstream
+one (nouveau pre-NV50), D6 W^X, D7 one nouveau module per boot chosen by the
+board, D8 the firmware path.
+
+### 14.1 One Mesa tree
+
+The nouveau driver now comes from the shared `third_party/mesa-21.3.9`
+only. The gpuplat oracle procedure (`sdk/gallium/derive_manifest.py`
+docstring) was re-run with `-Dgallium-drivers=swrast,nouveau` (meson 1.3.2,
+same options, scratch build of the hash-checked archive) and the manifest
+derived for the core libraries plus `libnouveau`, `libnouveauwinsys` and
+`libgalliumvl_stub`: 939 units (113 new: 83 C and 28 C++ in `libnouveau`,
+the winsys, the video-layer stub), 49 generators (none new), 1814 vendored
+files (230 new, byte for byte, hashes in `UPSTREAM.json`, notices in
+`NOTICE.txt`). The core libraries' entries, the host profile and the
+generators are identical to round 1's manifest (checked). `libnouveau` is
+upstream's complete library (common, nv30, nv50, nvc0, codegen): the winsys
+dispatches on the chipset (`nouveau_drm_winsys.c:88-117`) and the kernel only
+nominates NV30–NV4x, so no glue stands in for nv50/nvc0. The video layer is
+`libgalliumvl_stub`, as upstream links it into targets without a video
+front end (`src/gallium/auxiliary/meson.build:547-556`). Build-time
+adaptations are listed in `third_party/mesa-21.3.9/PATCHES.md`; no vendored
+byte changed.
+
+### 14.2 libdrm 2.4.110 on the personality
+
+`libdrm_nouveau` (`nouveau.c`, `pushbuf.c`, `bufctx.c`, `abi16.c`) is compiled
+unchanged into the module (`sdk/gallium/build.py` `LIBDRM_NOUVEAU`). Its libdrm
+core calls are answered by `sdk/gallium/nouveau/drm.c`, written as libdrm's
+`xf86drm.c` writes them (line numbers cited per function) over
+`cm_display.ioctl` instead of `ioctl(2)`: the Linux request number and its
+argument travel unchanged (on CiukiOS `sdk/mesa/device.c` carries them as
+`CIUKI_DRM_CONTROL_REF` with the request in `resource`, gpuplat 4.2).
+`mmap`/`munmap` of a GEM `map_handle` (`libdrm_macros.h:57-60`) are bound by
+the forced include `sdk/gallium/nouveau/platform.h` to private MAP/UNMAP
+requests; presentation uses a private PRESENT request (`cg_drm.h`). The
+device descriptor is a real one (memfd on the host profile,
+`/dev/dri/card0` on CiukiOS native) because the winsys `dup()`s, `fstat()`s
+and `close()`s it (`nouveau_drm_winsys.c:73`, `util/u_hash_table.c:58-90`,
+`nouveau_screen.c:379`).
+
+**Seams still needed from fx-gpuplat:** (a) the shared libdrm personality
+(7.4): when it lands, the libdrm functions of `drm.c` are deleted in favour
+of it (the linker reports the duplicate names); (b) the MAP/UNMAP/PRESENT
+records (proposed here, `cg_drm.h`) need the platform's mapping service
+(4.3) and present path (4.8); (c) the PE profile needs a CRT descriptor
+for the device (round 4). Requests are listed in
+`docs/design/gpu-platform-complete.md` section 11.
+
+### 14.3 The nv30 family
+
+`sdk/gallium/nouveau/nv30_family.c` registers `cg_nv30_family`
+(`CG_FAMILY_NV30`) in `sdk/gallium/families.c`: `screen_create` is the DRI
+loader's `nouveau_drm_screen_create(fd)` on the personality's descriptor;
+`present` blits the finished colour buffer into a linear scanout object
+(`PIPE_BIND_SCANOUT`; nv30 keeps power-of-two render targets swizzled,
+`nv30_miptree.c:443-449`), flushes and sends PRESENT. The frontend needed
+one change, applied here and requested as an amendment: a 24-bit depth
+visual takes the first supported of the two layouts, as
+`frontends/dri/dri_screen.c:184-196, 395-402` does (softpipe has Z24S8,
+nv30 and r300 only S8Z24).
+
+Host evidence (`tests/host/test_gallium_nv30.py`, ASan/UBSan with leak
+detection): GL through `cm_*` on an NV34 (RANKINE 0x0697) and an NV40
+(CURIE 0x4097) fixture of the nouveau DRM 1.3.1 interface
+(`tests/host/gallium_nv30_test.c`, semantics of `nouveau_abi16.c`,
+`nouveau_gem.c`, usif cited per handler; it executes pushed ranges with
+the NV04 method format, models only the 3D fence write and M2MF copies,
+rasterizes nothing): screen creation creates exactly upstream's objects and
+notifiers (`nv30_screen.c:632-815`); a clear produces
+`CLEAR_DEPTH_VALUE`/`CLEAR_COLOR_VALUE`/`CLEAR_BUFFERS` with the GL values;
+a triangle's three positions reach the GPU between `VERTEX_BEGIN_END`
+(TRIANGLES) and STOP; fences reach the notifier the client polls; a TTM
+move of the back buffer between frames makes the fixture apply the
+relocations and the next `COLOR0_OFFSET` names the new range; the swap
+presents a linear object — on NV34 through upstream's CPU de-swizzle
+(`nv30_transfer.c:55-58, 631-650`, both objects as D2 VRAM shadows), checked
+pixel by pixel, on NV40 through the 3D copy whose colour target is the
+scanout object; teardown leaves no object, mapping or allocation; an NV25
+is refused by the winsys with nothing left. The gpuplat core test still
+passes on the same module.
+
+**Upstream defect found:** `st_glsl_to_tgsi.cpp:6669/6705` over-reads 32
+bytes of the caller's stack for every fragment program on TGSI drivers
+(section 12, item 3).
+
+### 14.4 Kernel round 2
+
+All 82 units of the round-2 list (81 planned plus `bios/shadowof.c`, which
+upstream compiles everywhere and which is empty off PowerPC) and
+`engine/disp/vga.c` (the VGA register helpers devinit needs; the rest of
+the display is round 4) are compiled unchanged, with
+`drivers/i2c/algos/i2c-algo-bit.c` of Linux 6.1.100 (byte-identical to
+git.kernel.org stable `v6.1.100`, vendored with its notice). The i686
+object has 210 units (207 upstream) and still needs only
+`memcpy/memset/strcmp/strlen` and the stack protector. New Linux services
+(`include/ciuki_nv61_linux.h`, `port.c`): `io_mapping` over the cookie
+windows, `pci_map_rom`/`pdev->rom` over owner copies of the expansion ROM
+and of the 0xC0000 platform shadow (read-only RAM windows), the I2C core
+(`i2c_add_adapter`, clients without Linux client drivers), DMI (no table,
+no match), `orderly_poweroff` → owner `thermal_shutdown` (else record and
+quarantine), `div64_s64`, `str_yes_no`. The seam (`nv61.h`) gains the
+optional `rom` and `thermal_shutdown` callbacks and round-2 stats.
+`excluded.c` keeps only the display constructor for these chips plus two
+out-of-baseline references (ANX9805 pads, GT215+ PMU fan control, whose
+upstream answer for `pmu == NULL` it reproduces).
+
+Host evidence (`tests/host/test_nv30_port.py`, ASan/UBSan and UBSan-only):
+both models now show a VBIOS image in the format the nvkm parsers read
+(PCI ROM header, PCIR, BIT with an `'i'` version entry, checksum) and a
+POSTed VGA CRTC; nvkm takes the image from PROM, from the owner's PCI ROM
+copy when the PROM window is empty, or from the platform shadow, logs its
+version, keeps the POSTed board, reads the NV40 core/shader/memory clocks
+back from the PLLs exactly (399600/399600/548100 kHz from N1/M1), reports
+no temperature where upstream has no sensor (NV40: `therm/nv40.c`
+`nv40_sensor_style`; NV34: no thermal subdevice) and no clock read on NV3x
+(`clk/nv04.c` has none); the round-1 submission tests pass unchanged on top.
+
+Not yet exercised on the host: I2C transfers through `i2c-algo-bit` (the
+synthetic VBIOS has no DCB, so no bus is created; a DCB I2C table plus a
+model I2C slave is the next step), VBIOS init scripts on an un-POSTed
+secondary board, the thermal tables and fan control (NV43/NV44-class
+sensors), AGP (`pci/agp.c` compiled; its bridge seam is gpuplat 4.6), MPEG
+and PM engines (compiled and constructed, not used).

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""fx-nv30 round 1: the Linux stable v6.1.100 nouveau port for NV30/NV40
+"""fx-nv30 rounds 1-2: the Linux stable v6.1.100 nouveau port for NV30/NV40
 (src/kernel/drivers/video/nv2d/nouveau61, docs/design/f7-family-nvidia-nv30.md).
 
 1. Verifies every vendored upstream file of the lane (Linux 6.1.100 nouveau,
-   libdrm 2.4.110 libdrm_nouveau, Mesa 21.3.9 nouveau nv30 + winsys,
-   xf86-video-nouveau 1.0.1) against its SHA256SUMS: no upstream change.
+   libdrm 2.4.110 libdrm_nouveau, xf86-video-nouveau 1.0.1) against its
+   SHA256SUMS: no upstream change. The Mesa 21.3.9 nouveau driver lives in
+   the shared third_party/mesa-21.3.9 tree since round 2 (its hashes are
+   checked by tests/host/test_gallium_nv30.py and test_gallium_core.py).
 2. Builds the i686 kernel object with the scripts/build_kernel.py flags:
    every unit compiles, the combined object exports only nv61_* and needs
    only the kernel's memcpy/memset/strlen/strcmp family (so excluded.c
@@ -13,7 +15,11 @@
    shared object exporting only nv61_* and linked with -z defs, and runs
    tests/host/nv30_port_test.c on the NV40 and NV34 chips of
    tests/host/nv40_gpu_model.h (bring-up through nvif, DMA channel, objects,
-   submission, ring wrap, teardown) plus the refusal of foreign boards."""
+   submission, ring wrap, teardown) plus the refusal of foreign boards.
+   Round 2: the VBIOS, devinit, clock, GPIO, I2C (with drivers/i2c/algos/
+   i2c-algo-bit.c), thermal, voltage, AGP, MPEG and PM units are compiled;
+   the models show a VBIOS image through PROM, the owner's PCI ROM copy or
+   the platform shadow and a POSTed VGA CRTC."""
 from pathlib import Path
 import hashlib
 import importlib.util
@@ -24,7 +30,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
-VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110-nouveau', 'mesa-21.3.9-nouveau', 'xf86-video-nouveau-1.0.1')
+VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110-nouveau', 'xf86-video-nouveau-1.0.1')
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                      '__stack_chk_fail', '__stack_chk_guard'}
 

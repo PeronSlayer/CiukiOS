@@ -227,7 +227,7 @@ int main(void)
 {
     setbuf(stdout, NULL);
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {
-        {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {3, 16, "Banshee"}};
+        {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {3, 16, "Banshee"}, {7, 32, "VSA-100 0007"}};
     for (unsigned i = 0; i < sizeof(chips) / sizeof(*chips); i++) {
         int child = fork();
         assert(child >= 0);

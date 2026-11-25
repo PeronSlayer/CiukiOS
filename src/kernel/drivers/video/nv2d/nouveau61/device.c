@@ -19,6 +19,10 @@
 #include <core/ioctl.h>
 #include <core/object.h>
 #include <core/pci.h>
+#include <subdev/bios.h>
+#include <subdev/clk.h>
+#include "subdev/clk/priv.h" /* struct nvkm_clk_func: whether the chip's clock unit reads back */
+#include <subdev/therm.h>
 #include <nvif/client.h>
 #include <nvif/device.h>
 #include <nvif/driver.h>
@@ -164,6 +168,14 @@ int nv61_create(const struct nv61_io *io, const struct nv61_config *cfg, struct 
     nv->pdev.irq = cfg->irq;
     nv->pdev.is_pcie = cfg->pcie ? 1 : 0;
     nv->pdev.dev.is_pci = true;
+    /* Round 2: the PLATFORM VBIOS source (bios/shadowpci.c platform_init
+     * ioremaps pdev->rom); the owner supplies the image of the boot VGA
+     * device's 0xC0000 shadow, if any. */
+    if (io->rom && (nv->env.platform_rom = io->rom(io->ctx, 1, &nv->env.platform_rom_bytes)) &&
+        nv->env.platform_rom_bytes) {
+        nv->pdev.rom = CIUKI_NV61_PLATFORM_ROM;
+        nv->pdev.romlen = nv->env.platform_rom_bytes;
+    }
     snprintf(nv->name, sizeof(nv->name), "0000:%02x:%02x.%d", cfg->bus, PCI_SLOT(cfg->devfn), PCI_FUNC(cfg->devfn));
     nv->pdev.dev.init_name = nv->name;
     for (i = 0; i < 6; i++) {
@@ -263,7 +275,29 @@ int nv61_poll(struct nv61 *nv)
 
 void nv61_get_stats(const struct nv61 *nv, struct nv61_stats *s)
 {
+    struct nvkm_device *device = nv->device;
     *s = nv->env.stats;
+    s->clk_core_khz = s->clk_shader_khz = s->clk_mem_khz = s->temperature = -ENODEV;
+    s->i2c_adapters = (u32)nv->env.i2c_adapters;
+    if (!device || nv->env.quarantined)
+        return;
+    ENTER((struct nv61 *)nv);
+    if (device->bios) {
+        s->bios_version[0] = device->bios->version.major;
+        s->bios_version[1] = device->bios->version.chip;
+        s->bios_version[2] = device->bios->version.minor;
+        s->bios_version[3] = device->bios->version.micro;
+        s->bios_version[4] = device->bios->version.patch;
+    }
+    /* clk/nv04.c has no read method (NV30-NV36 clocks stay the VBIOS's). */
+    if (device->clk && device->clk->func->read) {
+        s->clk_core_khz = nvkm_clk_read(device->clk, nv_clk_src_core);
+        s->clk_shader_khz = nvkm_clk_read(device->clk, nv_clk_src_shader);
+        s->clk_mem_khz = nvkm_clk_read(device->clk, nv_clk_src_mem);
+    }
+    if (device->therm)
+        s->temperature = nvkm_therm_temp_get(device->therm);
+    LEAVE();
 }
 
 const char *nv61_excluded_name(const struct nv61 *nv, unsigned n)

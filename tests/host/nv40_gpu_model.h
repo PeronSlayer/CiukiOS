@@ -48,6 +48,14 @@ struct nv40gm {
     int nv3x;                  /* chipset 0x30-0x3f: NV17-class FIFO, NV04 instance memory */
     int current;               /* channel loaded in CACHE1, -1 none */
     char error[160];
+    /* Round 2: the VGA register files nvkm reaches through engine/disp/vga.c
+     * (CR at 0x6013d4/5 + head * 0x2000; SR and GR at 0x0c03c4/5 and
+     * 0x0c03ce/f + head * 0x2000), byte-addressed like the hardware's
+     * index/data pairs, and the PROM window (0x300000, bios/shadowrom.c)
+     * that shows the board's VBIOS image (NULL: no ROM answers). */
+    uint8_t vga[2][3][256], vga_index[2][3];
+    const uint8_t *prom;
+    uint32_t prom_bytes, prom_reads;
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -75,6 +83,47 @@ static void nv40gm_fail(struct nv40gm *g, const char *what, uint32_t a, uint32_t
         p[n] = 0;
         (void)a; (void)b;
     }
+}
+
+/* The VGA index/data register at BAR0 offset off: file 0 CR, 1 SR, 2 GR;
+ * *data is 1 for the data port. -1 when off is not one of them. */
+static int nv40gm_vga_port(uint32_t off, int *head, int *data)
+{
+    static const uint32_t base[3] = {0x6013d4, 0x0c03c4, 0x0c03ce};
+    for (int f = 0; f < 3; f++)
+        for (int h = 0; h < 2; h++) {
+            uint32_t at = base[f] + (uint32_t)h * 0x2000;
+            if (off == at || off == at + 1) {
+                *head = h;
+                *data = off == at + 1;
+                return f;
+            }
+        }
+    return -1;
+}
+
+/* Byte accesses: 1 when the model handled them (VGA index/data ports). */
+static int nv40gm_read8(struct nv40gm *g, uint32_t off, uint8_t *v)
+{
+    int head, data, f = nv40gm_vga_port(off, &head, &data);
+    if (f < 0 || g->lost)
+        return 0;
+    g->reads++;
+    *v = data ? g->vga[head][f][g->vga_index[head][f]] : g->vga_index[head][f];
+    return 1;
+}
+
+static int nv40gm_write8(struct nv40gm *g, uint32_t off, uint8_t v)
+{
+    int head, data, f = nv40gm_vga_port(off, &head, &data);
+    if (f < 0 || g->lost)
+        return 0;
+    g->writes++;
+    if (data)
+        g->vga[head][f][g->vga_index[head][f]] = v;
+    else
+        g->vga_index[head][f] = v;
+    return 1;
 }
 
 static int nv40gm_init(struct nv40gm *g, uint32_t boot0, uint32_t vram_bytes)
@@ -347,6 +396,14 @@ static uint32_t nv40gm_read(struct nv40gm *g, uint32_t off)
     if (off >= NV40GM_BAR0_BYTES || (off & 3)) { nv40gm_fail(g, "BAR0 read out of range", off, 0); return 0; }
     if (off >= 0x700000 && off < 0x800000)           /* PRAMIN window (instmem/nv04.c:24-32) */
         return nv40gm_ri32(g, off - 0x700000);
+    if (off >= 0x300000 && off < 0x400000) {         /* PROM (bios/shadowrom.c:31-39) */
+        uint32_t at = off - 0x300000, v = 0;
+        g->prom_reads++;
+        if (!g->prom || at + 4 > g->prom_bytes)
+            return 0;
+        memcpy(&v, g->prom + at, 4);
+        return v;
+    }
     if (nv40gm_user(g, off, &chid, &reg)) {
         uint32_t base = nv40gm_ramfc_base(g, chid);
         int cur = chid == g->current;

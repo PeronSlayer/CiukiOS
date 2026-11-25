@@ -1,0 +1,1201 @@
+/* SPDX-License-Identifier: MIT
+ * fx-nv30 round 2: the nv30 Gallium family end to end on the host.
+ *
+ * Mesa 21.3.9's nv30 driver, the nouveau DRM winsys and libdrm 2.4.110
+ * libdrm_nouveau (all unchanged, inside libciuki-gallium.so) are driven
+ * through the private cm_* boundary like any GL client (cm_get_proc,
+ * cm_create, cm_swap). Their device is a host fixture of the nouveau DRM
+ * 1.3.1 kernel interface of Linux 6.1.100 (third_party/linux-nouveau-6.1.100,
+ * drivers/gpu/drm/nouveau): DRM_IOCTL_VERSION (drm_ioctl.c drm_version and
+ * drm_copy_field), GETPARAM, CHANNEL_ALLOC/FREE, NOTIFIEROBJ_ALLOC
+ * (nouveau_abi16.c:180-245, 247-360, 545-610), the NVIF ioctl as usif and
+ * nouveau_abi16_usif route it (NV_DEVICE, its INFO method, engine objects on
+ * a channel, DEL), GEM_NEW/INFO/CPU_PREP/CPU_FINI/CLOSE and GEM_PUSHBUF with
+ * presumed offsets and relocations (nouveau_gem.c:222-300, 643-945), plus
+ * the CiukiOS MAP/UNMAP/PRESENT requests of sdk/gallium/nouveau/cg_drm.h
+ * under lead decision D2 (GART objects mapped directly, VRAM objects as a
+ * RAM shadow made coherent at GEM_PUSHBUF and GEM_CPU_PREP).
+ *
+ * The fixture executes pushed ranges with the NV04 DMA method format (the
+ * one tests/host/nv40_gpu_model.h decodes after nvkm), keeps a method log
+ * per subchannel and class, and models only the engine effects the client
+ * depends on: the 3D object's FENCE_OFFSET/FENCE_VALUE write into its
+ * DMA_FENCE notifier (what nv30_screen_fence_emit/update use,
+ * nv30_screen.c:481-501) and M2MF linear copies (NV03_M2MF methods,
+ * nv_m2mf.xml.h). It rasterizes nothing: pixel results are not evidence
+ * here; the method stream is. The kernel side of the real path (upstream
+ * nouveau DRM units on the shared linuxdrm/TTM services, executing through
+ * nvkm) is round 3; tests/host/nv30_port_test.c covers nvkm submission. */
+#define GL_GLEXT_PROTOTYPES 1
+#include "GL/gl.h"
+#include "ciuki_gallium.h"
+#include "nouveau/cg_drm.h"
+#include <drm.h>
+#include "nouveau_drm.h"
+#include "nvif/class.h"
+#include "nvif/cl0080.h"
+#include "nvif/ioctl.h"
+#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------------------------------------------------------- GL --- */
+#define TYPE(name) typedef __typeof__(name) name##_t
+TYPE(glClearColor); TYPE(glClear); TYPE(glClearDepth); TYPE(glEnable); TYPE(glMatrixMode); TYPE(glLoadIdentity);
+TYPE(glOrtho); TYPE(glBegin); TYPE(glEnd); TYPE(glVertex3f); TYPE(glColor3f); TYPE(glGetString); TYPE(glGetError);
+TYPE(glViewport); TYPE(glFinish); TYPE(glDepthFunc);
+static struct {
+    glClearColor_t *ClearColor; glClear_t *Clear; glClearDepth_t *ClearDepth; glEnable_t *Enable;
+    glMatrixMode_t *MatrixMode; glLoadIdentity_t *LoadIdentity; glOrtho_t *Ortho; glBegin_t *Begin; glEnd_t *End;
+    glVertex3f_t *Vertex3f; glColor3f_t *Color3f; glGetString_t *GetString; glGetError_t *GetError;
+    glViewport_t *Viewport; glFinish_t *Finish; glDepthFunc_t *DepthFunc;
+} gl;
+
+static void *proc(const char *name) {
+    void *p = cm_get_proc(name);
+    if (!p) {
+        fprintf(stderr, "cm_get_proc(%s) failed\n", name);
+        abort();
+    }
+    return p;
+}
+
+static void load(void) {
+#define L(field, name) gl.field = (name##_t *)proc(#name)
+    L(ClearColor, glClearColor); L(Clear, glClear); L(ClearDepth, glClearDepth); L(Enable, glEnable);
+    L(MatrixMode, glMatrixMode); L(LoadIdentity, glLoadIdentity); L(Ortho, glOrtho); L(Begin, glBegin);
+    L(End, glEnd); L(Vertex3f, glVertex3f); L(Color3f, glColor3f); L(GetString, glGetString);
+    L(GetError, glGetError); L(Viewport, glViewport); L(Finish, glFinish); L(DepthFunc, glDepthFunc);
+#undef L
+}
+
+/* ----------------------------------------------------------- fixture --- */
+#define VRAM_BYTES (32u << 20)
+#define GART_BYTES (16u << 20)
+#define MAX_BOS 1024
+#define MAX_OBJS 64
+#define MAX_CHANS 4
+#define LOG_MAX (1u << 20)
+#define BLOCK 4096u
+
+struct kbo {
+    int live;               /* a GEM handle names it */
+    int kernel_ref;         /* the abi16 channel pins its notifier object */
+    uint32_t handle, domain, valid_domains, tile_mode, tile_flags;
+    uint64_t size, offset, map_handle;
+    unsigned char *shadow, *image; /* VRAM objects mapped by the client (D2) */
+    void *mapped;           /* the address MAP returned, NULL when unmapped */
+};
+struct kobj {
+    int live, kind;         /* OBJ_* */
+    int chan;               /* owning channel, -1 for the device */
+    uint64_t object;        /* the NVIF object id the client named it with */
+    uint32_t handle;
+    int32_t oclass;
+    uint32_t target;        /* ctxdma: NOUVEAU_GEM_DOMAIN_VRAM or _GART */
+    uint64_t start, limit;
+};
+enum { OBJ_DEVICE = 1, OBJ_ENGINE, OBJ_CTXDMA };
+struct kchan {
+    int live;
+    uint32_t ntfy;          /* GEM handle of the notifier block */
+    uint32_t heap;          /* nvkm_mm_head bump within PAGE_SIZE */
+};
+struct kmethod { uint32_t subc, grclass, mthd, data; };
+
+struct kdev {
+    const char *label;
+    uint32_t chipset, pci_device, family, platform;
+    const char *chip, *name;
+    const int32_t *sclass;  /* PGRAPH classes nvkm offers on a channel */
+    unsigned char *vram, *gart;
+    uint64_t ram_user, vram_next, gart_next;
+    struct kbo bos[MAX_BOS];
+    uint32_t next_handle;
+    struct kobj objs[MAX_OBJS];
+    struct kchan chans[MAX_CHANS];
+    /* execution state of the channel being run */
+    uint32_t subc_class[8], subc_obj[8], fence_dma[8], fence_offset[8];
+    uint32_t m2mf[16];      /* NV03_M2MF 0x300-0x328 registers and DMA objects */
+    uint32_t ref_cnt;
+    struct kmethod *log;
+    uint32_t nlog;
+    /* accounting */
+    uint32_t ioctls, pushbufs, push_words, relocs_applied, fences, last_fence, m2mf_copies;
+    uint32_t maps, unmaps, presents, present_handle, shadow_flushes, shadow_refreshes, refused_classes;
+    struct cg_drm_present last_present;
+    uint64_t present_offset;
+    const struct cm_display *display;
+    unsigned char *framebuffer;
+    char error[256];
+};
+
+static void fail(struct kdev *k, const char *fmt, ...) {
+    if (k->error[0])
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(k->error, sizeof(k->error), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[%s] fixture: %s\n", k->label, k->error);
+}
+
+static struct kbo *bo_of(struct kdev *k, uint32_t handle) {
+    for (unsigned i = 0; i < MAX_BOS; i++)
+        if ((k->bos[i].live || k->bos[i].kernel_ref) && k->bos[i].handle == handle)
+            return &k->bos[i];
+    return NULL;
+}
+static unsigned char *store(struct kdev *k, const struct kbo *b) {
+    return (b->domain == NOUVEAU_GEM_DOMAIN_VRAM ? k->vram : k->gart) + b->offset;
+}
+static void bo_release(struct kdev *k, struct kbo *b) {
+    if (b->live || b->kernel_ref || b->mapped)
+        return;
+    free(b->shadow);
+    free(b->image);
+    memset(b, 0, sizeof(*b));
+    (void)k;
+}
+
+/* D2: the CPU's writes to a VRAM shadow reach VRAM block by block (the
+ * blocks that differ from the last synchronised image). */
+static void shadow_flush(struct kdev *k, struct kbo *b) {
+    if (!b->shadow)
+        return;
+    for (uint64_t at = 0; at < b->size; at += BLOCK) {
+        uint64_t n = b->size - at < BLOCK ? b->size - at : BLOCK;
+        if (memcmp(b->shadow + at, b->image + at, n)) {
+            memcpy(store(k, b) + at, b->shadow + at, n);
+            memcpy(b->image + at, b->shadow + at, n);
+            k->shadow_flushes++;
+        }
+    }
+}
+static void shadow_refresh(struct kdev *k, struct kbo *b) {
+    if (!b->shadow)
+        return;
+    shadow_flush(k, b);
+    memcpy(b->shadow, store(k, b), b->size);
+    memcpy(b->image, b->shadow, b->size);
+    k->shadow_refreshes++;
+}
+
+static struct kbo *bo_new(struct kdev *k, uint64_t size, uint32_t domain) {
+    size = (size + 4095u) & ~(uint64_t)4095u;
+    struct kbo *b = NULL;
+    for (unsigned i = 0; i < MAX_BOS && !b; i++)
+        if (!k->bos[i].live && !k->bos[i].kernel_ref && !k->bos[i].mapped)
+            b = &k->bos[i];
+    if (!b || !size)
+        return NULL;
+    /* nouveau_gem_new: no VRAM/GART asked means CPU-visible (GART here);
+     * placement prefers VRAM when allowed (nouveau_bo_placement_set). */
+    uint32_t place = domain & NOUVEAU_GEM_DOMAIN_VRAM ? NOUVEAU_GEM_DOMAIN_VRAM : NOUVEAU_GEM_DOMAIN_GART;
+    if (place == NOUVEAU_GEM_DOMAIN_VRAM && k->vram_next + size > k->ram_user)
+        place = (domain & NOUVEAU_GEM_DOMAIN_GART) ? NOUVEAU_GEM_DOMAIN_GART : 0;
+    if (place == NOUVEAU_GEM_DOMAIN_GART && k->gart_next + size > GART_BYTES)
+        place = 0;
+    if (!place)
+        return NULL;
+    memset(b, 0, sizeof(*b));
+    b->live = 1;
+    b->handle = ++k->next_handle;
+    b->domain = place;
+    b->valid_domains = domain & (NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART);
+    if (!b->valid_domains)
+        b->valid_domains = NOUVEAU_GEM_DOMAIN_GART;
+    b->size = size;
+    if (place == NOUVEAU_GEM_DOMAIN_VRAM) {
+        b->offset = k->vram_next;
+        k->vram_next += size;
+    } else {
+        b->offset = k->gart_next;
+        k->gart_next += size;
+    }
+    memset(store(k, b), 0, size); /* TTM hands out cleared pages */
+    b->map_handle = (uint64_t)b->handle << 32;
+    return b;
+}
+
+/* nouveau_gem.c:267-300 nouveau_gem_info (pre-NV50: offset is the BO's). */
+static void bo_info(const struct kbo *b, struct drm_nouveau_gem_info *rep) {
+    rep->handle = b->handle;
+    rep->domain = (b->valid_domains & (b->valid_domains - 1)) ? b->domain : b->valid_domains;
+    rep->offset = b->offset;
+    rep->size = b->size;
+    rep->map_handle = b->map_handle;
+    rep->tile_mode = b->tile_mode;
+    rep->tile_flags = b->tile_flags;
+}
+
+static struct kobj *obj_new(struct kdev *k) {
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (!k->objs[i].live) {
+            memset(&k->objs[i], 0, sizeof(k->objs[i]));
+            k->objs[i].live = 1;
+            return &k->objs[i];
+        }
+    return NULL;
+}
+static struct kobj *obj_by_handle(struct kdev *k, int chan, uint32_t handle) {
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (k->objs[i].live && k->objs[i].chan == chan && k->objs[i].handle == handle &&
+            k->objs[i].kind != OBJ_DEVICE)
+            return &k->objs[i];
+    return NULL;
+}
+static struct kobj *obj_by_id(struct kdev *k, uint64_t object) {
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (k->objs[i].live && k->objs[i].object == object)
+            return &k->objs[i];
+    return NULL;
+}
+
+/* A GPU address through a context DMA object (bounds-checked). */
+static unsigned char *dma_at(struct kdev *k, int chan, uint32_t handle, uint64_t offset, uint64_t bytes) {
+    struct kobj *o = obj_by_handle(k, chan, handle);
+    if (!o || o->kind != OBJ_CTXDMA || o->start + offset + bytes - 1 > o->limit) {
+        fail(k, "DMA object %08x offset %llx bytes %llx outside its range", handle, (unsigned long long)offset,
+             (unsigned long long)bytes);
+        return NULL;
+    }
+    uint64_t at = o->start + offset;
+    if (o->target == NOUVEAU_GEM_DOMAIN_VRAM)
+        return at + bytes <= VRAM_BYTES ? k->vram + at : NULL;
+    return at + bytes <= GART_BYTES ? k->gart + at : NULL;
+}
+
+static int is_3d(uint32_t c) { return c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497; }
+
+static void method(struct kdev *k, int chan, uint32_t subc, uint32_t mthd, uint32_t data) {
+    if (mthd == 0) {
+        struct kobj *o = obj_by_handle(k, chan, data);
+        if (!o || o->kind != OBJ_ENGINE) {
+            fail(k, "bind of unknown object %08x on subchannel %u", data, subc);
+            return;
+        }
+        k->subc_class[subc] = (uint32_t)o->oclass;
+        k->subc_obj[subc] = data;
+    } else if (mthd < 0x100) {
+        if (mthd == 0x0050) /* NV10 reference counter (nv10_fence.c) */
+            k->ref_cnt = data;
+    } else if (!k->subc_class[subc]) {
+        fail(k, "method %04x on unbound subchannel %u", mthd, subc);
+        return;
+    }
+    uint32_t c = mthd ? k->subc_class[subc] : 0;
+    if (k->nlog < LOG_MAX)
+        k->log[k->nlog++] = (struct kmethod){subc, mthd ? c : (uint32_t)-1, mthd, data};
+    if (!mthd || mthd < 0x100)
+        return;
+    if (is_3d(c)) {
+        if (mthd == 0x01a4)       /* NV30_3D_DMA_FENCE */
+            k->fence_dma[subc] = data;
+        else if (mthd == 0x1d6c)  /* NV30_3D_FENCE_OFFSET */
+            k->fence_offset[subc] = data;
+        else if (mthd == 0x1d70) { /* NV30_3D_FENCE_VALUE: written to DMA_FENCE + FENCE_OFFSET */
+            unsigned char *p = dma_at(k, chan, k->fence_dma[subc], k->fence_offset[subc], 4);
+            if (p) {
+                memcpy(p, &data, 4);
+                k->fences++;
+                k->last_fence = data;
+            }
+        }
+    } else if (c == 0x0039 && mthd >= 0x180 && mthd <= 0x188) {
+        k->m2mf[(mthd - 0x180) / 4] = data;       /* DMA_NOTIFY, DMA_BUFFER_IN, DMA_BUFFER_OUT */
+    } else if (c == 0x0039 && mthd >= 0x30c && mthd <= 0x328) {
+        k->m2mf[3 + (mthd - 0x30c) / 4] = data;   /* OFFSET_IN .. BUFFER_NOTIFY */
+        if (mthd == 0x328) {                      /* NV03_M2MF_BUFFER_NOTIFY starts the copy */
+            uint32_t in = k->m2mf[3], out = k->m2mf[4], pin = k->m2mf[5], pout = k->m2mf[6];
+            uint32_t len = k->m2mf[7], lines = k->m2mf[8], fmt = k->m2mf[9];
+            if (fmt != 0x101) {
+                fail(k, "M2MF format %08x not modelled", fmt);
+                return;
+            }
+            for (uint32_t y = 0; y < lines; y++) {
+                unsigned char *s = dma_at(k, chan, k->m2mf[1], in + (uint64_t)y * pin, len);
+                unsigned char *d = dma_at(k, chan, k->m2mf[2], out + (uint64_t)y * pout, len);
+                if (!s || !d)
+                    return;
+                memmove(d, s, len);
+            }
+            k->m2mf_copies++;
+        }
+    }
+}
+
+/* NV04 DMA method headers (incrementing and NI). The kernel CALLs each
+ * pushed range (chipset >= 0x25, nouveau_gem.c:840-853) and libdrm ends it
+ * with the suffix the kernel gave (RET 0x00020000, nouveau_gem.c:936-938;
+ * pushbuf.c appends suffix0/suffix1): RET returns to the ring, the word
+ * after it is never fetched. A range has no jump or call of its own. */
+static void run(struct kdev *k, int chan, const uint32_t *w, uint32_t words) {
+    for (uint32_t i = 0; i < words && !k->error[0];) {
+        uint32_t h = w[i++];
+        if (h == 0x00020000u && k->chipset >= 0x25)
+            return;
+        if ((h & 0xe0000003u) == 0x20000000u || (h & 3u) == 2u || h == 0x00020000u || (h & 0x80000003u)) {
+            fail(k, "header %08x is not a method header", h);
+            return;
+        }
+        uint32_t count = (h >> 18) & 0x7ff, subc = (h >> 13) & 7, mthd = h & 0x1ffc, ni = (h >> 30) & 1;
+        if (i + count > words) {
+            fail(k, "method %04x count %u runs past the pushed range", mthd, count);
+            return;
+        }
+        for (uint32_t n = 0; n < count; n++) {
+            method(k, chan, subc, mthd, w[i++]);
+            if (!ni)
+                mthd += 4;
+        }
+    }
+}
+
+static int pushbuf(struct kdev *k, struct drm_nouveau_gem_pushbuf *req) {
+    k->pushbufs++;
+    if (req->channel >= MAX_CHANS || !k->chans[req->channel].live)
+        return -ENOENT;
+    if (req->nr_push > NOUVEAU_GEM_MAX_PUSH || req->nr_buffers > NOUVEAU_GEM_MAX_BUFFERS ||
+        req->nr_relocs > NOUVEAU_GEM_MAX_RELOCS)
+        return -EINVAL;
+    int ret = 0;
+    if (!req->nr_push)
+        goto out_next;
+    struct drm_nouveau_gem_pushbuf_bo *bo = (void *)(uintptr_t)req->buffers;
+    struct drm_nouveau_gem_pushbuf_push *push = (void *)(uintptr_t)req->push;
+    struct drm_nouveau_gem_pushbuf_reloc *reloc = (void *)(uintptr_t)req->relocs;
+    int do_reloc = 0;
+    /* validate_init/validate_list (nouveau_gem.c:417-580): every object of
+     * the list exists, sits in one of its valid domains, and its presumed
+     * placement is checked. */
+    for (uint32_t i = 0; i < req->nr_buffers; i++) {
+        struct kbo *b = bo_of(k, bo[i].handle);
+        if (!b)
+            return -ENOENT;
+        uint32_t valid = bo[i].valid_domains & (NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART);
+        if (!(valid & b->domain)) {
+            fail(k, "buffer %u valid domains %x exclude its placement %x (move not modelled)", b->handle,
+                 bo[i].valid_domains, b->domain);
+            return -EINVAL;
+        }
+        shadow_flush(k, b); /* D2: CPU writes reach VRAM before the GPU reads */
+        if (b->offset != bo[i].presumed.offset ||
+            !((b->domain == NOUVEAU_GEM_DOMAIN_VRAM && (bo[i].presumed.domain & NOUVEAU_GEM_DOMAIN_VRAM)) ||
+              (b->domain == NOUVEAU_GEM_DOMAIN_GART && (bo[i].presumed.domain & NOUVEAU_GEM_DOMAIN_GART)))) {
+            bo[i].presumed.domain = b->domain;
+            bo[i].presumed.offset = b->offset;
+            bo[i].presumed.valid = 0;
+            do_reloc = 1;
+        } else {
+            bo[i].presumed.valid = 1;
+        }
+    }
+    /* nouveau_gem_pushbuf_reloc_apply (643-717). */
+    if (do_reloc)
+        for (uint32_t i = 0; i < req->nr_relocs; i++) {
+            struct drm_nouveau_gem_pushbuf_reloc *r = &reloc[i];
+            if (r->bo_index >= req->nr_buffers || r->reloc_bo_index >= req->nr_buffers)
+                return -EINVAL;
+            struct drm_nouveau_gem_pushbuf_bo *b = &bo[r->bo_index];
+            if (b->presumed.valid)
+                continue;
+            struct kbo *c = bo_of(k, bo[r->reloc_bo_index].handle);
+            if ((uint64_t)r->reloc_bo_offset + 4 > c->size)
+                return -EINVAL;
+            uint32_t data;
+            if (r->flags & NOUVEAU_GEM_RELOC_LOW)
+                data = (uint32_t)(b->presumed.offset + r->data);
+            else if (r->flags & NOUVEAU_GEM_RELOC_HIGH)
+                data = (uint32_t)((b->presumed.offset + r->data) >> 32);
+            else
+                data = r->data;
+            if (r->flags & NOUVEAU_GEM_RELOC_OR)
+                data |= b->presumed.domain == NOUVEAU_GEM_DOMAIN_GART ? r->tor : r->vor;
+            memcpy(store(k, c) + r->reloc_bo_offset, &data, 4);
+            if (c->shadow) { /* the client's view follows, as with a direct mapping */
+                memcpy(c->shadow + r->reloc_bo_offset, &data, 4);
+                memcpy(c->image + r->reloc_bo_offset, &data, 4);
+            }
+            k->relocs_applied++;
+        }
+    for (uint32_t i = 0; i < req->nr_push; i++) {
+        if (push[i].bo_index >= req->nr_buffers)
+            return -EINVAL;
+        struct kbo *b = bo_of(k, bo[push[i].bo_index].handle);
+        uint64_t len = push[i].length & 0x7fffffu;
+        if (push[i].offset + len > b->size || (push[i].offset | len) & 3)
+            return -EINVAL;
+        k->push_words += (uint32_t)(len / 4);
+        run(k, (int)req->channel, (const uint32_t *)(store(k, b) + push[i].offset), (uint32_t)(len / 4));
+    }
+    if (k->error[0])
+        ret = -EIO;
+out_next:
+    /* nouveau_gem.c:932-943: chipset >= 0x25 ends a client range with RET. */
+    req->suffix0 = k->chipset >= 0x25 ? 0x00020000u : 0;
+    req->suffix1 = 0;
+    req->vram_available = k->ram_user;
+    req->gart_available = GART_BYTES;
+    return ret;
+}
+
+static int nvif(struct kdev *k, void *data, size_t bytes) {
+    struct nvif_ioctl_v0 *v0 = data;
+    if (bytes < sizeof(*v0) || v0->version != 0)
+        return -ENOSYS;
+    void *body = v0->data;
+    size_t size = bytes - sizeof(*v0);
+    int chan = -1;
+    if (v0->route == 0xff) {
+        /* nouveau_abi16_usif: token names an abi16 channel; only NEW, MTHD
+         * and SCLASS may be routed to it. */
+        if (v0->type != NVIF_IOCTL_V0_NEW && v0->type != NVIF_IOCTL_V0_MTHD && v0->type != NVIF_IOCTL_V0_SCLASS)
+            return -EACCES;
+        if (v0->token >= MAX_CHANS || !k->chans[v0->token].live)
+            return -EINVAL;
+        chan = (int)v0->token;
+    }
+    switch (v0->type) {
+    case NVIF_IOCTL_V0_NEW: {
+        struct nvif_ioctl_new_v0 *n = body;
+        if (size < sizeof(*n) || n->version != 0)
+            return -ENOSYS;
+        if (chan >= 0) {
+            int ok = 0;
+            for (const int32_t *c = k->sclass; *c; c++)
+                ok |= *c == n->oclass;
+            if (!ok) {
+                k->refused_classes++;
+                return -EINVAL;
+            }
+            struct kobj *o = obj_new(k);
+            if (!o)
+                return -ENOMEM;
+            *o = (struct kobj){1, OBJ_ENGINE, chan, n->object, n->handle, n->oclass, 0, 0, 0};
+            return 0;
+        }
+        if (v0->object != 0 || n->oclass != NV_DEVICE)
+            return -EINVAL;
+        struct nv_device_v0 *a = (void *)n->data;
+        if (size < sizeof(*n) + sizeof(*a) || a->device != ~0ULL)
+            return -EINVAL;
+        struct kobj *o = obj_new(k);
+        if (!o)
+            return -ENOMEM;
+        *o = (struct kobj){1, OBJ_DEVICE, -1, n->object, n->handle, n->oclass, 0, 0, 0};
+        return 0;
+    }
+    case NVIF_IOCTL_V0_MTHD: {
+        struct nvif_ioctl_mthd_v0 *m = body;
+        struct kobj *o = obj_by_id(k, v0->object);
+        if (size < sizeof(*m) || !o || o->kind != OBJ_DEVICE || m->method != NV_DEVICE_V0_INFO)
+            return -EINVAL;
+        struct nv_device_info_v0 *info = (void *)m->data;
+        if (size < sizeof(*m) + sizeof(*info) || info->version != 0)
+            return -ENOSYS;
+        /* nvkm/engine/device/user.c nvkm_udevice_info */
+        info->platform = (uint8_t)k->platform;
+        info->chipset = (uint16_t)k->chipset;
+        info->revision = 0xa1;
+        info->family = (uint8_t)k->family;
+        info->ram_size = VRAM_BYTES;
+        info->ram_user = k->ram_user;
+        snprintf(info->chip, sizeof(info->chip), "%s", k->chip);
+        snprintf(info->name, sizeof(info->name), "%s", k->name);
+        return 0;
+    }
+    case NVIF_IOCTL_V0_DEL: {
+        struct kobj *o = obj_by_id(k, v0->object);
+        if (!o)
+            return -ENOENT;
+        o->live = 0;
+        return 0;
+    }
+    default:
+        return -EINVAL;
+    }
+}
+
+static void chan_free(struct kdev *k, int c) {
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (k->objs[i].live && k->objs[i].chan == c)
+            k->objs[i].live = 0;
+    struct kbo *n = bo_of(k, k->chans[c].ntfy);
+    if (n) {
+        n->kernel_ref = 0;
+        bo_release(k, n);
+    }
+    k->chans[c] = (struct kchan){0};
+}
+
+static int ctxdma(struct kdev *k, int chan, uint32_t handle, uint32_t target, uint64_t start, uint64_t limit) {
+    if (obj_by_handle(k, chan, handle))
+        return -EEXIST;
+    struct kobj *o = obj_new(k);
+    if (!o)
+        return -ENOMEM;
+    *o = (struct kobj){1, OBJ_CTXDMA, chan, 0, handle, 0x3d, target, start, limit};
+    return 0;
+}
+
+static int drm_command(struct kdev *k, unsigned nr, void *arg, size_t bytes) {
+    switch (nr) {
+    case DRM_NOUVEAU_GETPARAM: {
+        struct drm_nouveau_getparam *p = arg;
+        switch (p->param) {
+        case NOUVEAU_GETPARAM_CHIPSET_ID: p->value = k->chipset; break;
+        case NOUVEAU_GETPARAM_PCI_VENDOR: p->value = 0x10de; break;
+        case NOUVEAU_GETPARAM_PCI_DEVICE: p->value = k->pci_device; break;
+        case NOUVEAU_GETPARAM_BUS_TYPE: p->value = k->platform == NV_DEVICE_INFO_V0_AGP ? 0 : 1; break;
+        case NOUVEAU_GETPARAM_FB_SIZE: p->value = k->ram_user; break;
+        case NOUVEAU_GETPARAM_AGP_SIZE: p->value = GART_BYTES; break;
+        case NOUVEAU_GETPARAM_PTIMER_TIME: p->value = 1000000; break;
+        case NOUVEAU_GETPARAM_HAS_BO_USAGE: p->value = 1; break;
+        case NOUVEAU_GETPARAM_HAS_PAGEFLIP: p->value = 1; break;
+        default: return -EINVAL;
+        }
+        return 0;
+    }
+    case DRM_NOUVEAU_SETPARAM:
+        return -EINVAL;
+    case DRM_NOUVEAU_CHANNEL_ALLOC: {
+        struct drm_nouveau_channel_alloc *init = arg;
+        if (init->fb_ctxdma_handle == ~0u || init->tt_ctxdma_handle == ~0u)
+            return -EINVAL;
+        int c = -1;
+        for (int i = 0; i < MAX_CHANS && c < 0; i++)
+            if (!k->chans[i].live)
+                c = i;
+        if (c < 0)
+            return -ENOSPC;
+        /* nouveau_channel_init (pre-NV50): the client's VRAM and GART ctxdmas. */
+        int e = ctxdma(k, c, init->fb_ctxdma_handle, NOUVEAU_GEM_DOMAIN_VRAM, 0, k->ram_user - 1);
+        if (!e)
+            e = ctxdma(k, c, init->tt_ctxdma_handle, NOUVEAU_GEM_DOMAIN_GART, 0, GART_BYTES - 1);
+        struct kbo *ntfy = e ? NULL : bo_new(k, 4096, NOUVEAU_GEM_DOMAIN_GART);
+        if (!ntfy) {
+            chan_free(k, c);
+            return e ? e : -ENOMEM;
+        }
+        ntfy->kernel_ref = 1;
+        k->chans[c] = (struct kchan){1, ntfy->handle, 0};
+        init->channel = c;
+        /* Linux 6.1.100 default nouveau_vram_pushbuf=0: the kernel's push
+         * buffer, hence the client's, lives in GART (nouveau_chan.c). */
+        init->pushbuf_domains = NOUVEAU_GEM_DOMAIN_GART;
+        init->notifier_handle = ntfy->handle;
+        init->nr_subchan = 0; /* set only below CELSIUS (nouveau_abi16.c:318-324) */
+        return 0;
+    }
+    case DRM_NOUVEAU_CHANNEL_FREE: {
+        struct drm_nouveau_channel_free *f = arg;
+        if (f->channel < 0 || f->channel >= MAX_CHANS || !k->chans[f->channel].live)
+            return -ENOENT;
+        chan_free(k, f->channel);
+        return 0;
+    }
+    case DRM_NOUVEAU_NOTIFIEROBJ_ALLOC: {
+        struct drm_nouveau_notifierobj_alloc *info = arg;
+        if (info->channel >= MAX_CHANS || !k->chans[info->channel].live)
+            return -ENOENT;
+        struct kchan *c = &k->chans[info->channel];
+        if (!info->size || c->heap + info->size > 4096)
+            return -ENOMEM;
+        struct kbo *n = bo_of(k, c->ntfy);
+        /* not AGP: NV_DMA_V0_TARGET_VM over the notifier block (545-600) */
+        int e = ctxdma(k, (int)info->channel, info->handle, NOUVEAU_GEM_DOMAIN_GART, n->offset + c->heap,
+                       n->offset + c->heap + info->size - 1);
+        if (e)
+            return e;
+        info->offset = c->heap;
+        c->heap += info->size;
+        return 0;
+    }
+    case DRM_NOUVEAU_GPUOBJ_FREE: {
+        struct drm_nouveau_gpuobj_free *f = arg;
+        struct kobj *o = f->channel >= 0 && f->channel < MAX_CHANS ? obj_by_handle(k, f->channel, f->handle) : NULL;
+        if (!o)
+            return -ENOENT;
+        o->live = 0;
+        return 0;
+    }
+    case DRM_NOUVEAU_NVIF:
+        return nvif(k, arg, bytes);
+    case DRM_NOUVEAU_GEM_NEW: {
+        struct drm_nouveau_gem_new *req = arg;
+        struct kbo *b = bo_new(k, req->info.size, req->info.domain);
+        if (!b)
+            return -ENOMEM;
+        /* nouveau_bo.c:235-255 (pre-Tesla): zeta = tile_flags & 7, mode =
+         * tile_mode, contig unless NONCONTIG; a tiled VRAM object gets an
+         * NV10+ tiling region, which this fixture does not model (the
+         * addresses it decodes stay linear). */
+        b->tile_mode = req->info.tile_mode;
+        b->tile_flags = (req->info.tile_flags & NOUVEAU_GEM_TILE_NONCONTIG) | (req->info.tile_flags & 7u);
+        bo_info(b, &req->info);
+        return 0;
+    }
+    case DRM_NOUVEAU_GEM_INFO: {
+        struct drm_nouveau_gem_info *req = arg;
+        struct kbo *b = bo_of(k, req->handle);
+        if (!b || !b->live)
+            return -ENOENT;
+        bo_info(b, req);
+        return 0;
+    }
+    case DRM_NOUVEAU_GEM_PUSHBUF:
+        return pushbuf(k, arg);
+    case DRM_NOUVEAU_GEM_CPU_PREP: {
+        struct drm_nouveau_gem_cpu_prep *req = arg;
+        struct kbo *b = bo_of(k, req->handle);
+        if (!b || !b->live)
+            return -ENOENT;
+        shadow_refresh(k, b); /* the fixture's GPU is idle once GEM_PUSHBUF returns */
+        return 0;
+    }
+    case DRM_NOUVEAU_GEM_CPU_FINI:
+        return 0;
+    default:
+        fail(k, "nouveau ioctl %#x not modelled", nr);
+        return -EINVAL;
+    }
+}
+
+/* drm_ioctl.c drm_copy_field */
+static void copy_field(char *buf, __kernel_size_t *len, const char *value) {
+    size_t n = strlen(value);
+    if (n > *len)
+        n = *len;
+    *len = strlen(value);
+    if (n && buf)
+        memcpy(buf, value, n);
+}
+
+static int fixture_ioctl(void *opaque, unsigned request, void *arg, size_t bytes) {
+    struct kdev *k = opaque;
+    k->ioctls++;
+    unsigned type = (request >> 8) & 0xff, nr = request & 0xff, size = (request >> 16) & 0x3fff;
+    if (size != bytes) {
+        fail(k, "request %08x with %zu argument bytes", request, bytes);
+        return -EINVAL;
+    }
+    if (type == 'C') {
+        if (request == CG_DRM_IOCTL_MAP) {
+            struct cg_drm_map *m = arg;
+            struct kbo *b = NULL;
+            for (unsigned i = 0; i < MAX_BOS && !b; i++)
+                if (k->bos[i].live && k->bos[i].map_handle == m->offset)
+                    b = &k->bos[i];
+            if (!b || m->bytes != b->size || b->mapped)
+                return -EINVAL;
+            if (b->domain == NOUVEAU_GEM_DOMAIN_GART) {
+                b->mapped = store(k, b); /* D2: system pages mapped directly */
+            } else {
+                b->shadow = malloc(b->size);
+                b->image = malloc(b->size);
+                if (!b->shadow || !b->image)
+                    return -ENOMEM;
+                memcpy(b->shadow, store(k, b), b->size);
+                memcpy(b->image, b->shadow, b->size);
+                b->mapped = b->shadow; /* D2: VRAM as a RAM shadow */
+            }
+            m->address = (uint64_t)(uintptr_t)b->mapped;
+            k->maps++;
+            return 0;
+        }
+        if (request == CG_DRM_IOCTL_UNMAP) {
+            struct cg_drm_unmap *u = arg;
+            for (unsigned i = 0; i < MAX_BOS; i++) {
+                struct kbo *b = &k->bos[i];
+                if (b->mapped && (uint64_t)(uintptr_t)b->mapped == u->address) {
+                    if (u->bytes != b->size)
+                        return -EINVAL;
+                    shadow_flush(k, b);
+                    free(b->shadow);
+                    free(b->image);
+                    b->shadow = b->image = NULL;
+                    b->mapped = NULL;
+                    k->unmaps++;
+                    bo_release(k, b);
+                    return 0;
+                }
+            }
+            return -EINVAL;
+        }
+        if (request == CG_DRM_IOCTL_PRESENT) {
+            struct cg_drm_present *p = arg;
+            struct kbo *b = bo_of(k, p->handle);
+            const struct cm_display *d = k->display;
+            if (!b || !b->live || b->tile_mode || p->width != d->width || p->height != d->height ||
+                p->cpp * 8 != d->color_bits ||
+                (uint64_t)p->offset + (uint64_t)(p->height - 1) * p->pitch + (uint64_t)p->width * p->cpp > b->size)
+                return -EINVAL;
+            shadow_flush(k, b);
+            for (uint32_t y = 0; y < p->height; y++)
+                memcpy(d->framebuffer + d->front + (uint64_t)y * d->color_pitch,
+                       store(k, b) + p->offset + (uint64_t)y * p->pitch, (size_t)p->width * p->cpp);
+            k->presents++;
+            k->last_present = *p;
+            k->present_offset = b->offset;
+            return 0;
+        }
+        return -EINVAL;
+    }
+    if (type != DRM_IOCTL_BASE) {
+        fail(k, "request %08x of type %#x", request, type);
+        return -EINVAL;
+    }
+    if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END)
+        return drm_command(k, nr - DRM_COMMAND_BASE, arg, bytes);
+    switch (nr) {
+    case 0x00: { /* DRM_IOCTL_VERSION, drm_ioctl.c drm_version */
+        struct drm_version *v = arg;
+        v->version_major = 1;
+        v->version_minor = 3;
+        v->version_patchlevel = 1;
+        copy_field(v->name, &v->name_len, "nouveau");
+        copy_field(v->date, &v->date_len, "20120801");
+        copy_field(v->desc, &v->desc_len, "nVidia Riva/TNT/GeForce/Quadro/Tesla/Tegra K1+");
+        return 0;
+    }
+    case 0x09: { /* DRM_IOCTL_GEM_CLOSE */
+        struct drm_gem_close *c = arg;
+        struct kbo *b = bo_of(k, c->handle);
+        if (!b || !b->live)
+            return -EINVAL;
+        b->live = 0;
+        bo_release(k, b);
+        return 0;
+    }
+    case 0x2d: /* DRM_IOCTL_PRIME_HANDLE_TO_FD */
+    case 0x2e: /* DRM_IOCTL_PRIME_FD_TO_HANDLE: no cross-process sharing (gpuplat 4.2) */
+        return -EOPNOTSUPP;
+    default:
+        fail(k, "DRM core ioctl %#x not modelled", nr);
+        return -EINVAL;
+    }
+}
+
+/* nvkm/engine/gr/nv34.c:110-129 and nv40.c:451-468 (the classes a channel
+ * may create), plus the NV10 software class of sw/nv10.c. */
+static const int32_t sclass_nv34[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
+                                      0x0089, 0x008a, 0x009f, 0x0362, 0x0389, 0x038a, 0x039e, 0x0597, 0x0697,
+                                      0x016e, 0};
+static const int32_t sclass_nv40[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
+                                      0x0089, 0x008a, 0x009f, 0x3062, 0x3089, 0x309e, 0x4097, 0x016e, 0};
+
+static struct kdev *kdev_new(const char *label, uint32_t chipset, uint32_t pci, uint32_t family, const char *chip,
+                             const char *name, const int32_t *sclass, uint64_t reserved) {
+    struct kdev *k = calloc(1, sizeof(*k));
+    assert(k);
+    k->label = label;
+    k->chipset = chipset;
+    k->pci_device = pci;
+    k->family = family;
+    k->platform = NV_DEVICE_INFO_V0_AGP;
+    k->chip = chip;
+    k->name = name;
+    k->sclass = sclass;
+    k->vram = calloc(1, VRAM_BYTES);
+    k->gart = calloc(1, GART_BYTES);
+    k->log = calloc(LOG_MAX, sizeof(*k->log));
+    assert(k->vram && k->gart && k->log);
+    k->ram_user = VRAM_BYTES - reserved; /* instmem reservation (design D3) */
+    k->vram_next = 0;
+    return k;
+}
+
+static void kdev_free(struct kdev *k) {
+    for (unsigned i = 0; i < MAX_BOS; i++) {
+        free(k->bos[i].shadow);
+        free(k->bos[i].image);
+    }
+    free(k->vram);
+    free(k->gart);
+    free(k->log);
+    free(k);
+}
+
+static unsigned live_bos(const struct kdev *k) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < MAX_BOS; i++)
+        n += k->bos[i].live || k->bos[i].kernel_ref || k->bos[i].mapped;
+    return n;
+}
+static unsigned live_objs(const struct kdev *k) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        n += k->objs[i].live;
+    return n;
+}
+static unsigned live_chans(const struct kdev *k) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < MAX_CHANS; i++)
+        n += k->chans[i].live;
+    return n;
+}
+
+/* --------------------------------------------------------- the tests --- */
+#define FRONT 4096u
+#define TAIL 4096u
+#define GUARD 0xA5u
+#define PAD 32u
+
+static int checks;
+#define CHECK(cond, ...)                                                                                       \
+    do {                                                                                                       \
+        if (!(cond)) {                                                                                         \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                               \
+            fprintf(stderr, __VA_ARGS__);                                                                      \
+            fputc('\n', stderr);                                                                               \
+            exit(1);                                                                                           \
+        }                                                                                                      \
+        checks++;                                                                                              \
+    } while (0)
+
+static struct cm_display display_for(struct kdev *k, unsigned w, unsigned h) {
+    struct cm_display d;
+    memset(&d, 0, sizeof(d));
+    unsigned pitch = w * 4 + PAD;
+    uint32_t bytes = FRONT + pitch * h + TAIL;
+    k->framebuffer = malloc(bytes);
+    assert(k->framebuffer);
+    memset(k->framebuffer, GUARD, bytes);
+    d.driver = CG_FAMILY_NV30;
+    d.chipset = k->chipset;
+    d.width = w;
+    d.height = h;
+    d.color_bits = 32;
+    d.depth_bits = 24;
+    d.stencil_bits = 8;
+    d.double_buffer = 1;
+    d.framebuffer = k->framebuffer;
+    d.framebuffer_bytes = bytes;
+    d.front = FRONT;
+    d.color_pitch = pitch;
+    d.opaque = k;
+    d.ioctl = fixture_ioctl;
+    return d;
+}
+
+static uint32_t fbits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+/* Index of the first logged method (class, mthd) at or after `from`, or -1. */
+static long find(const struct kdev *k, uint32_t from, uint32_t grclass, uint32_t mthd) {
+    for (uint32_t i = from; i < k->nlog; i++)
+        if (k->log[i].grclass == grclass && k->log[i].mthd == mthd)
+            return i;
+    return -1;
+}
+
+static void object_created(struct kdev *k, uint32_t handle, int32_t oclass) {
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (k->objs[i].live && k->objs[i].handle == handle && k->objs[i].chan == 0 &&
+            k->objs[i].kind == OBJ_ENGINE) {
+            CHECK(k->objs[i].oclass == oclass, "[%s] object %08x has class %04x, expected %04x", k->label, handle,
+                  k->objs[i].oclass, oclass);
+            return;
+        }
+    CHECK(0, "[%s] object %08x (class %04x) was not created on the channel", k->label, handle, oclass);
+}
+
+static void notifier_created(struct kdev *k, uint32_t handle, uint64_t bytes) {
+    struct kobj *o = obj_by_handle(k, 0, handle);
+    CHECK(o && o->kind == OBJ_CTXDMA && o->target == NOUVEAU_GEM_DOMAIN_GART && o->limit - o->start + 1 == bytes,
+          "[%s] notifier %08x of %llu bytes", k->label, handle, (unsigned long long)bytes);
+}
+
+static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm) {
+    const unsigned W = 64, H = 64;
+    struct cm_display d = display_for(k, W, H);
+    k->display = &d;
+    struct cm_context *c = cm_create(&d, NULL);
+    CHECK(c, "[%s] cm_create failed (fixture: %s)", k->label, k->error[0] ? k->error : "no error");
+    CHECK(!k->error[0], "[%s] fixture error during screen creation: %s", k->label, k->error);
+    char expect[8];
+    snprintf(expect, sizeof(expect), "NV%02X", k->chipset);
+    CHECK(!strcmp((const char *)gl.GetString(GL_RENDERER), expect), "[%s] GL_RENDERER %s", k->label,
+          (const char *)gl.GetString(GL_RENDERER));
+    CHECK(!strcmp((const char *)gl.GetString(GL_VENDOR), "nouveau"), "[%s] GL_VENDOR %s", k->label,
+          (const char *)gl.GetString(GL_VENDOR));
+
+    /* Screen creation (nv30_screen.c:632-815): the objects and notifiers. */
+    object_created(k, 0x00000000, 0x0030);
+    object_created(k, 0xbeef3097, (int32_t)class3d);
+    object_created(k, 0xbeef3901, 0x0039);
+    object_created(k, 0xbeef6201, 0x0062);
+    object_created(k, 0xbeef5201, (int32_t)sswz);
+    object_created(k, 0xbeef7701, (int32_t)sifm);
+    notifier_created(k, 0xbeef1e00, 32);
+    notifier_created(k, 0xbeef0301, 32);
+    notifier_created(k, 0xbeef0351, 4096 - 128);
+    long bind = find(k, 0, (uint32_t)-1, 0);
+    CHECK(bind >= 0 && k->log[bind].data == 0xbeef3097, "[%s] first bind is the 3D object", k->label);
+    long fence_dma = find(k, 0, class3d, 0x01a4);
+    CHECK(fence_dma >= 0 && k->log[fence_dma].data == 0xbeef1e00, "[%s] DMA_FENCE names the fence notifier",
+          k->label);
+    long notify = find(k, 0, class3d, 0x0180);
+    CHECK(notify >= 0 && k->log[notify].data == 0xbeef0301 && k->log[notify + 1].data == 0xbeef0201 &&
+              k->log[notify + 2].data == 0xbeef0202,
+          "[%s] DMA_NOTIFY, TEXTURE0 (VRAM), TEXTURE1 (GART) ctxdmas", k->label);
+
+    /* A frame: clear, one triangle, swap. */
+    uint32_t before = k->nlog, fences_before = k->fences;
+    gl.Viewport(0, 0, (GLsizei)W, (GLsizei)H);
+    gl.MatrixMode(GL_PROJECTION);
+    gl.LoadIdentity();
+    gl.Ortho(0, W, 0, H, -1, 1);
+    gl.MatrixMode(GL_MODELVIEW);
+    gl.LoadIdentity();
+    gl.Enable(GL_DEPTH_TEST);
+    gl.DepthFunc(GL_LESS);
+    gl.ClearColor(0.0f, 0.5f, 1.0f, 1.0f);
+    gl.ClearDepth(1.0);
+    gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    gl.Begin(GL_TRIANGLES);
+    gl.Color3f(1.0f, 0.0f, 0.0f);
+    gl.Vertex3f(8.0f, 8.0f, 0.25f);
+    gl.Color3f(0.0f, 1.0f, 0.0f);
+    gl.Vertex3f(56.0f, 8.0f, 0.25f);
+    gl.Color3f(0.0f, 0.0f, 1.0f);
+    gl.Vertex3f(32.0f, 56.0f, 0.25f);
+    gl.End();
+    CHECK(gl.GetError() == GL_NO_ERROR, "[%s] GL error", k->label);
+    gl.Finish(); /* submits the frame and waits for its fence */
+    CHECK(!k->error[0], "[%s] fixture error: %s", k->label, k->error);
+
+    /* Clear (nv30_clear.c:55-99): CLEAR_DEPTH_VALUE, CLEAR_COLOR_VALUE,
+     * CLEAR_BUFFERS. B8G8R8X8 packs (0, 0.5, 1) as 0x00RRGGBB with alpha 1. */
+    long clear = find(k, before, class3d, 0x1d94);
+    CHECK(clear > 0, "[%s] no CLEAR_BUFFERS", k->label);
+    CHECK(k->log[clear].data == (0x10 | 0x20 | 0x40 | 0x80 | 0x01 | 0x02), "[%s] CLEAR_BUFFERS %08x", k->label,
+          k->log[clear].data);
+    CHECK(k->log[clear - 1].mthd == 0x1d90 && (k->log[clear - 1].data & 0x00ffffffu) == 0x000080ffu,
+          "[%s] CLEAR_COLOR_VALUE %08x", k->label, k->log[clear - 1].data);
+    CHECK(k->log[clear - 2].mthd == 0x1d8c && k->log[clear - 2].data == 0xffffff00u,
+          "[%s] CLEAR_DEPTH_VALUE %08x (Z24S8 depth 1.0, stencil 0)", k->label, k->log[clear - 2].data);
+    long rt = find(k, before, class3d, 0x0210);
+    CHECK(rt > 0 && rt < clear, "[%s] COLOR0_OFFSET before the clear", k->label);
+
+    /* The triangle: BEGIN_END(TRIANGLES) ... BEGIN_END(STOP), and the three
+     * positions reach the GPU (inline VERTEX_DATA or a vertex buffer). */
+    long begin = -1;
+    for (long i = clear; (i = find(k, (uint32_t)i + 1, class3d, 0x1808)) >= 0;)
+        if (k->log[i].data == 5) {
+            begin = i;
+            break;
+        }
+    CHECK(begin > clear, "[%s] no VERTEX_BEGIN_END(TRIANGLES) after the clear", k->label);
+    long end = find(k, (uint32_t)begin + 1, class3d, 0x1808);
+    CHECK(end > begin && k->log[end].data == 0, "[%s] VERTEX_BEGIN_END(STOP)", k->label);
+    const float xs[3] = {8.0f, 56.0f, 32.0f}, ys[3] = {8.0f, 8.0f, 56.0f};
+    unsigned found = 0;
+    for (unsigned v = 0; v < 3; v++) {
+        int hit = 0;
+        for (long i = begin; i < end && !hit; i++)
+            if (k->log[i].mthd == 0x1818 && k->log[i].data == fbits(xs[v]) && i + 1 < end &&
+                k->log[i + 1].data == fbits(ys[v]))
+                hit = 1;
+        /* or in vertex buffer memory named by VTXBUF(n) before the draw */
+        for (long i = clear; i < begin && !hit; i++)
+            if (k->log[i].grclass == class3d && k->log[i].mthd >= 0x1680 && k->log[i].mthd < 0x16c0) {
+                uint32_t a = k->log[i].data;
+                unsigned char *base = (a & 0x80000000u) ? k->gart : k->vram;
+                uint64_t off = a & 0x7fffffffu;
+                for (uint64_t o = off; o + 8 <= off + 4096 && o + 8 <= (base == k->gart ? GART_BYTES : VRAM_BYTES);
+                     o += 4) {
+                    uint32_t x, y;
+                    memcpy(&x, base + o, 4);
+                    memcpy(&y, base + o + 4, 4);
+                    if (x == fbits(xs[v]) && y == fbits(ys[v]))
+                        hit = 1;
+                }
+            }
+        found += (unsigned)hit;
+    }
+    CHECK(found == 3, "[%s] %u of 3 triangle positions reached the GPU", k->label, found);
+
+    /* The back buffer the triangle went to: the last COLOR0_OFFSET before
+     * the draw. This fixture rasterizes nothing, so the test writes a known
+     * image into it: pixel (x, y) = 0xff000000 | y << 8 | x, stored where
+     * nv30 keeps a swizzled 2D surface (power-of-two render targets,
+     * nv30_miptree.c:443-449; Morton order of nv30_transfer.c:558-582). */
+    long color0 = -1;
+    for (long i = 0; (i = find(k, (uint32_t)i + (color0 >= 0), class3d, 0x0210)) >= 0 && i < begin;)
+        color0 = i++;
+    CHECK(color0 >= 0, "[%s] no COLOR0_OFFSET before the draw", k->label);
+    uint32_t back = k->log[color0].data;
+    CHECK((uint64_t)back + W * H * 4 <= k->ram_user, "[%s] COLOR0_OFFSET %08x outside VRAM", k->label, back);
+
+    /* TTM may move an object between submissions (eviction). The fixture
+     * moves the back buffer to another VRAM range; the next submission's
+     * presumed offset is then stale, the kernel rewrites the relocated words
+     * (nouveau_gem_pushbuf_reloc_apply) and returns the new placement, and
+     * every later COLOR0_OFFSET names the new range. */
+    struct kbo *moved = NULL;
+    for (unsigned i = 0; i < MAX_BOS && !moved; i++)
+        if (k->bos[i].live && k->bos[i].domain == NOUVEAU_GEM_DOMAIN_VRAM && k->bos[i].offset == back)
+            moved = &k->bos[i];
+    CHECK(moved && !moved->mapped && k->vram_next + moved->size <= k->ram_user, "[%s] back buffer to move",
+          k->label);
+    memcpy(k->vram + k->vram_next, k->vram + moved->offset, moved->size);
+    moved->offset = k->vram_next;
+    k->vram_next += moved->size;
+    back = (uint32_t)moved->offset;
+    uint32_t relocs_before = k->relocs_applied, second = k->nlog;
+    gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    gl.Begin(GL_TRIANGLES);
+    gl.Vertex3f(8.0f, 8.0f, 0.5f);
+    gl.Vertex3f(56.0f, 8.0f, 0.5f);
+    gl.Vertex3f(32.0f, 56.0f, 0.5f);
+    gl.End();
+    gl.Finish();
+    CHECK(!k->error[0], "[%s] fixture error: %s", k->label, k->error);
+    CHECK(k->relocs_applied > relocs_before, "[%s] no relocation applied after the move", k->label);
+    unsigned named = 0;
+    for (uint32_t i = second; i < k->nlog; i++)
+        if (k->log[i].grclass == class3d && k->log[i].mthd == 0x0210) {
+            CHECK(k->log[i].data == back, "[%s] COLOR0_OFFSET %08x after the move to %08x", k->label,
+                  k->log[i].data, back);
+            named++;
+        }
+    CHECK(named >= 1, "[%s] the second frame never named its colour buffer", k->label);
+    for (uint32_t y = 0; y < H; y++)
+        for (uint32_t x = 0; x < W; x++) {
+            uint32_t m = 0;
+            for (unsigned b = 0; b < 6; b++)
+                m |= ((x >> b) & 1u) << (2 * b) | ((y >> b) & 1u) << (2 * b + 1);
+            uint32_t v = 0xff000000u | y << 8 | x;
+            memcpy(k->vram + back + (uint64_t)m * 4, &v, 4);
+        }
+    uint32_t maps_before = k->maps, flushes_before = k->shadow_flushes;
+    uint32_t present_from = k->nlog;
+    CHECK(cm_swap(c) == 0, "[%s] cm_swap", k->label);
+    gl.Finish();
+    CHECK(!k->error[0], "[%s] fixture error: %s", k->label, k->error);
+    struct cm_cost cost;
+    cm_get_cost(c, &cost);
+    CHECK(cost.error == 0, "[%s] context error %d", k->label, cost.error);
+
+    /* Present (gpuplat 7.3): one PRESENT of a linear object; the display got
+     * its bytes and no byte outside the plane changed. */
+    CHECK(k->presents == 1, "[%s] %u PRESENT requests for one swap", k->label, k->presents);
+    CHECK(k->last_present.width == W && k->last_present.height == H && k->last_present.cpp == 4 &&
+              k->last_present.pitch >= W * 4,
+          "[%s] PRESENT %ux%u cpp %u pitch %u", k->label, k->last_present.width, k->last_present.height,
+          k->last_present.cpp, k->last_present.pitch);
+    if (class3d < 0x4097) {
+        /* RANKINE has no 3D blit for this copy (nv30_transfer.c:55-58), so
+         * upstream copies swizzled -> linear with the CPU through two maps
+         * (nv30_transfer_rect_cpu, 631-650): under D2 both are VRAM shadows,
+         * refreshed at CPU_PREP and flushed before PRESENT. The display must
+         * hold the linear image. */
+        CHECK(k->maps >= maps_before + 2 && k->shadow_flushes > flushes_before,
+              "[%s] the CPU copy did not go through two mapped objects", k->label);
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) {
+                uint32_t v;
+                memcpy(&v, k->framebuffer + FRONT + (uint64_t)y * d.color_pitch + x * 4, 4);
+                CHECK(v == (0xff000000u | y << 8 | x), "[%s] presented pixel (%u,%u) = %08x", k->label, x, y, v);
+            }
+    } else {
+        /* CURIE copies with the 3D engine (nv30_transfer_rect_blit): the
+         * scanout object is the colour target of the copy. */
+        int target = 0;
+        for (uint32_t i = present_from; i < k->nlog && !target; i++)
+            target = k->log[i].grclass == class3d && k->log[i].mthd == 0x0210 &&
+                     k->log[i].data == (uint32_t)k->present_offset;
+        CHECK(target, "[%s] no 3D copy into the scanout object (offset %#llx)", k->label,
+              (unsigned long long)k->present_offset);
+    }
+    for (uint32_t i = 0; i < FRONT; i++)
+        CHECK(k->framebuffer[i] == GUARD, "[%s] guard before the plane", k->label);
+    for (uint32_t y = 0; y < H; y++)
+        for (uint32_t i = W * 4; i < d.color_pitch; i++)
+            CHECK(k->framebuffer[FRONT + y * d.color_pitch + i] == GUARD, "[%s] row padding", k->label);
+
+    /* Fences: every FENCE_VALUE reached the notifier the client polls. */
+    CHECK(k->fences > fences_before, "[%s] no fence written in the frame", k->label);
+    struct kbo *n = bo_of(k, k->chans[0].ntfy);
+    uint32_t polled;
+    memcpy(&polled, k->gart + n->offset, 4);
+    CHECK(polled == k->last_fence, "[%s] fence notifier holds %u, last FENCE_VALUE %u", k->label, polled,
+          k->last_fence);
+    CHECK(k->pushbufs > 1 && k->push_words > 64, "[%s] %u submissions, %u words", k->label, k->pushbufs,
+          k->push_words);
+
+    printf("PASS [%s] class %04x: %u ioctls, %u GEM_PUSHBUF, %u words, %u methods, %u relocations applied, "
+           "%u fences, %u M2MF copies, %u maps (%u VRAM shadow flushes, %u refreshes), %u presents\n",
+           k->label, class3d, k->ioctls, k->pushbufs, k->push_words, k->nlog, k->relocs_applied, k->fences,
+           k->m2mf_copies, k->maps, k->shadow_flushes, k->shadow_refreshes, k->presents);
+
+    cm_destroy(c);
+    CHECK(!k->error[0], "[%s] fixture error at teardown: %s", k->label, k->error);
+    CHECK(live_chans(k) == 0, "[%s] %u channels left", k->label, live_chans(k));
+    /* libdrm's nouveau_device_del frees its NV_DEVICE object without an
+     * NVIF DEL (nouveau.c:512-528); the kernel destroys it with the client
+     * when the DRM file closes (nouveau_drm_postclose -> nouveau_cli_fini).
+     * On CiukiOS that is the render device's close; here the test closes
+     * it: exactly that one object may still be alive. */
+    unsigned devices_left = 0;
+    for (unsigned i = 0; i < MAX_OBJS; i++)
+        if (k->objs[i].live && k->objs[i].kind == OBJ_DEVICE) {
+            devices_left++;
+            k->objs[i].live = 0;
+        }
+    CHECK(devices_left == 1, "[%s] %u NV_DEVICE objects at close", k->label, devices_left);
+    CHECK(live_objs(k) == 0, "[%s] %u objects left", k->label, live_objs(k));
+    CHECK(live_bos(k) == 0, "[%s] %u buffer objects left", k->label, live_bos(k));
+    CHECK(k->maps == k->unmaps, "[%s] %u maps, %u unmaps", k->label, k->maps, k->unmaps);
+    free(k->framebuffer);
+}
+
+/* A board the winsys does not route to nv30 (nouveau_drm_winsys.c:88-117):
+ * NV25 is not in the 0x30/0x40/0x60 groups, so no screen and nothing left. */
+static void refused(void) {
+    struct kdev *k = kdev_new("NV25", 0x25, 0x0253, NV_DEVICE_INFO_V0_KELVIN, "NV25", "GeForce4 Ti 4200",
+                              sclass_nv34, 512u << 10);
+    struct cm_display d = display_for(k, 32, 32);
+    k->display = &d;
+    struct cm_context *c = cm_create(&d, NULL);
+    CHECK(!c, "[NV25] the nv30 family accepted an NV25");
+    for (unsigned i = 0; i < MAX_OBJS; i++) /* file close, as above */
+        if (k->objs[i].live && k->objs[i].kind == OBJ_DEVICE)
+            k->objs[i].live = 0;
+    CHECK(live_chans(k) == 0 && live_objs(k) == 0 && live_bos(k) == 0, "[NV25] state left after the refusal");
+    CHECK(k->ioctls >= 3, "[NV25] the refusal came from the device's own chipset (%u ioctls)", k->ioctls);
+    printf("PASS [NV25] refused by the winsys after %u ioctls, nothing left\n", k->ioctls);
+    free(k->framebuffer);
+    kdev_free(k);
+}
+
+int main(void) {
+    cm_platform_initialize();
+    load();
+    /* NV34: GeForce FX 5200 (10de:0322), RANKINE 0x0697, NV17-class FIFO;
+     * instmem nv04 reserves 512 KiB (round 1). */
+    struct kdev *nv34 = kdev_new("NV34", 0x34, 0x0322, NV_DEVICE_INFO_V0_RANKINE, "NV34", "GeForce FX 5200",
+                                 sclass_nv34, 512u << 10);
+    frame(nv34, 0x0697, 0x039e, 0x0389);
+    kdev_free(nv34);
+    /* NV40: GeForce 6800 Ultra (10de:0040), CURIE 0x4097; instmem nv40
+     * reserves 6.5 MiB on a 6-vertex-unit part (round 1). */
+    struct kdev *nv40 = kdev_new("NV40", 0x40, 0x0040, NV_DEVICE_INFO_V0_CURIE, "NV40", "GeForce 6800 Ultra",
+                                 sclass_nv40, 6656u << 10);
+    frame(nv40, 0x4097, 0x309e, 0x3089);
+    kdev_free(nv40);
+    refused();
+    cm_platform_shutdown();
+    printf("gallium nv30: %d checks PASS\n", checks);
+    return 0;
+}

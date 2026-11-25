@@ -235,6 +235,14 @@ static inline u64 div_u64_rem(u64 dividend, u32 divisor, u32 *remainder)
 }
 static inline u64 div_u64(u64 dividend, u32 divisor) { u32 r; return div_u64_rem(dividend, divisor, &r); }
 static inline u64 div64_u64(u64 dividend, u64 divisor) { u64 r; return ciuki_nv61_div64_u64_rem(dividend, divisor, &r); }
+/* round 2: volt/base.c (speedo polynomial). */
+static inline s64 div64_s64(s64 dividend, s64 divisor)
+{
+    bool neg = (dividend < 0) != (divisor < 0);
+    u64 r, q = ciuki_nv61_div64_u64_rem(dividend < 0 ? -(u64)dividend : (u64)dividend,
+                                        divisor < 0 ? -(u64)divisor : (u64)divisor, &r);
+    return neg ? -(s64)q : (s64)q;
+}
 static inline s64 div_s64(s64 dividend, s32 divisor)
 {
     bool neg = (dividend < 0) != (divisor < 0);
@@ -689,6 +697,7 @@ static inline unsigned long msleep_interruptible(unsigned int m) { msleep(m); re
 void ciuki_nv61_schedule(void);
 #define schedule() ciuki_nv61_schedule()
 #define cond_resched() ciuki_nv61_schedule()
+#define yield() ciuki_nv61_schedule() /* round 2: i2c-algo-bit.c bit_xfer */
 #define cpu_relax() ciuki_nv61_schedule()
 static inline long schedule_timeout(long t) { ciuki_nv61_schedule(); return t > 0 ? t - 1 : 0; }
 
@@ -740,7 +749,8 @@ static inline bool work_pending(const struct work_struct *w) { return w->pending
 /* ---- struct device, struct module, notifiers ----------------------------- */
 struct module { int unused; };
 struct device_driver { const char *name; };
-struct device { const char *init_name; struct device_driver *driver; void *driver_data; u64 *dma_mask; u64 coherent_dma_mask; bool is_pci; };
+struct device { const char *init_name; struct device_driver *driver; void *driver_data; u64 *dma_mask; u64 coherent_dma_mask; bool is_pci;
+                struct device *parent; /* round 2: i2c adapters (i2c/bus.c) */ };
 #define dev_is_pci(d) ((d) && (d)->is_pci)
 static inline const char *dev_name(const struct device *dev) { return dev && dev->init_name ? dev->init_name : "nouveau"; }
 static inline void *dev_get_drvdata(const struct device *dev) { return dev->driver_data; }
@@ -803,7 +813,7 @@ static inline void memcpy_toio(volatile void __iomem *dst, const void *src, size
 { const u8 *s = src; size_t i; for (i = 0; i < n; i++) iowrite8(s[i], (volatile u8 __iomem *)dst + i); }
 static inline void memset_io(volatile void __iomem *dst, int c, size_t n)
 { size_t i; for (i = 0; i < n; i++) iowrite8((u8)c, (volatile u8 __iomem *)dst + i); }
-struct io_mapping { resource_size_t base; unsigned long size; };
+struct io_mapping;
 /* VGA I/O ports (nvkm_rdport/wrport for VGA CRTC/sequencer state). */
 u8 ciuki_nv61_inb(unsigned long port);
 void ciuki_nv61_outb(u8 v, unsigned long port);
@@ -890,6 +900,11 @@ struct pci_dev {
     struct resource resource[DEVICE_COUNT_RESOURCE];
     unsigned int is_pcie:1, msi_enabled:1, enabled:1, master:1;
     u8 agp_cap;
+    /* round 2: the platform ROM image (x86: the boot VGA device's shadow
+     * at 0xC0000, arch/x86/pci/fixup.c pci_fixup_video) that
+     * bios/shadowpci.c platform_init ioremaps; 0 when the owner has none. */
+    resource_size_t rom;
+    size_t romlen;
 };
 #define to_pci_dev(d) container_of((d), struct pci_dev, dev)
 static inline resource_size_t pci_resource_start(const struct pci_dev *p, int bar) { return p->resource[bar].start; }
@@ -928,6 +943,51 @@ static inline void pci_set_drvdata(struct pci_dev *p, void *d) { p->dev.driver_d
 static inline int pci_bus_read_config_dword(struct pci_bus *b, unsigned int devfn, int w, u32 *v) { (void)b; (void)devfn; (void)w; *v = ~0u; return -ENODEV; }
 static inline struct pci_dev *pci_get_domain_bus_and_slot(int d, unsigned int b, unsigned int devfn) { (void)d; (void)b; (void)devfn; return NULL; }
 static inline void pci_dev_put(struct pci_dev *p) { (void)p; }
+/* round 2: drivers/pci/rom.c, over the owner's copy of the expansion ROM
+ * (struct nv61_io rom); the mapping is a read-only cookie window. */
+int ciuki_nv61_pci_enable_rom(struct pci_dev *p);
+void ciuki_nv61_pci_disable_rom(struct pci_dev *p);
+void __iomem *ciuki_nv61_pci_map_rom(struct pci_dev *p, size_t *size);
+void ciuki_nv61_pci_unmap_rom(struct pci_dev *p, void __iomem *rom);
+#define pci_enable_rom(p) ciuki_nv61_pci_enable_rom(p)
+#define pci_disable_rom(p) ciuki_nv61_pci_disable_rom(p)
+#define pci_map_rom(p, s) ciuki_nv61_pci_map_rom((p), (s))
+#define pci_unmap_rom(p, r) ciuki_nv61_pci_unmap_rom((p), (r))
+/* ---- linux/io-mapping.h (round 2: devinit/fbmem.h maps BAR1) ------------- */
+struct io_mapping { resource_size_t base; unsigned long size; void __iomem *iomem; };
+struct io_mapping *ciuki_nv61_io_mapping_create_wc(resource_size_t base, unsigned long size);
+void ciuki_nv61_io_mapping_free(struct io_mapping *m);
+#define io_mapping_create_wc(b, s) ciuki_nv61_io_mapping_create_wc((b), (s))
+#define io_mapping_free(m) ciuki_nv61_io_mapping_free(m)
+static inline void __iomem *io_mapping_map_atomic_wc(struct io_mapping *m, unsigned long off)
+{ return (u8 __iomem *)m->iomem + off; }
+static inline void io_mapping_unmap_atomic(void __iomem *p) { (void)p; }
+/* ---- linux/dmi.h (round 2: gpio/base.c quirk table) ----------------------
+ * include/linux/mod_devicetable.h records. The port sees no SMBIOS table:
+ * dmi_check_system matches nothing (the only table, gpio_reset_ids, names
+ * an Apple MacBookPro10,1, outside the hardware baseline). */
+enum dmi_field { DMI_NONE, DMI_BIOS_VENDOR, DMI_BIOS_VERSION, DMI_BIOS_DATE, DMI_BIOS_RELEASE,
+                 DMI_EC_FIRMWARE_RELEASE, DMI_SYS_VENDOR, DMI_PRODUCT_NAME, DMI_PRODUCT_VERSION,
+                 DMI_PRODUCT_SERIAL, DMI_PRODUCT_UUID, DMI_PRODUCT_SKU, DMI_PRODUCT_FAMILY, DMI_BOARD_VENDOR,
+                 DMI_BOARD_NAME, DMI_BOARD_VERSION, DMI_BOARD_SERIAL, DMI_BOARD_ASSET_TAG };
+struct dmi_strmatch { unsigned char slot:7; unsigned char exact_match:1; char substr[79]; };
+struct dmi_system_id {
+    int (*callback)(const struct dmi_system_id *);
+    const char *ident;
+    struct dmi_strmatch matches[4];
+    void *driver_data;
+};
+#define DMI_MATCH(a, b) { .slot = a, .substr = b }
+static inline int dmi_check_system(const struct dmi_system_id *list) { (void)list; return 0; }
+/* ---- acpi (round 2: bios/shadowacpi.c without CONFIG_ACPI) ---------------- */
+typedef void *acpi_handle;
+/* ---- linux/reboot.h (round 2: therm/temp.c critical temperature) --------- */
+void ciuki_nv61_orderly_poweroff(bool force);
+#define orderly_poweroff(f) ciuki_nv61_orderly_poweroff(f)
+/* ---- linux/kmod.h: CiukiOS loads no kernel modules ----------------------- */
+#define request_module(...) (-ENOENT)
+/* ---- linux/string_helpers.h ---------------------------------------------- */
+static inline const char *str_yes_no(bool v) { return v ? "yes" : "no"; }
 struct platform_device { struct device dev; };
 
 /* ---- linux/interrupt.h: the handler is polled by the owner --------------- */
@@ -971,7 +1031,23 @@ struct dentry;
  * algorithm) is in port.c, as drivers/i2c/i2c-core-base.c __i2c_transfer. */
 #define I2C_M_RD 0x0001
 #define I2C_M_TEN 0x0010
+#define I2C_M_DMA_SAFE 0x0200
+#define I2C_M_RECV_LEN 0x0400
+#define I2C_M_NO_RD_ACK 0x0800
+#define I2C_M_IGNORE_NAK 0x1000
+#define I2C_M_REV_DIR_ADDR 0x2000
 #define I2C_M_NOSTART 0x4000
+#define I2C_M_STOP 0x8000
+#define I2C_SMBUS_BLOCK_MAX 32
+#define I2C_FUNC_10BIT_ADDR 0x00000002
+#define I2C_FUNC_PROTOCOL_MANGLING 0x00000004
+#define I2C_FUNC_NOSTART 0x00000010
+#define I2C_FUNC_SMBUS_BLOCK_PROC_CALL 0x00008000
+#define I2C_FUNC_SMBUS_READ_BLOCK_DATA 0x01000000
+#define I2C_FUNC_SMBUS_EMUL_ALL (I2C_FUNC_SMBUS_EMUL | I2C_FUNC_SMBUS_READ_BLOCK_DATA | I2C_FUNC_SMBUS_BLOCK_PROC_CALL)
+#define I2C_AQ_NO_CLK_STRETCH 0x00000040
+struct i2c_adapter_quirks { u64 flags; int max_num_msgs; u16 max_write_len, max_read_len, max_comb_1st_msg_len, max_comb_2nd_msg_len; };
+#define I2C_MODULE_PREFIX "i2c:"
 #define I2C_NAME_SIZE 20
 #define I2C_FUNC_I2C 0x00000001
 #define I2C_FUNC_SMBUS_EMUL 0x0eff0008
@@ -980,12 +1056,14 @@ struct i2c_msg { u16 addr; u16 flags; u16 len; u8 *buf; };
 struct i2c_adapter;
 struct i2c_algorithm {
     int (*master_xfer)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
+    int (*master_xfer_atomic)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
     u32 (*functionality)(struct i2c_adapter *adap);
 };
 struct i2c_adapter {
     struct module *owner;
     unsigned int class;
     const struct i2c_algorithm *algo;
+    const struct i2c_adapter_quirks *quirks;
     void *algo_data;
     int timeout, retries;
     struct device dev;
@@ -1011,6 +1089,30 @@ static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return a->de
 static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
 int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
 #define i2c_transfer(a, m, n) ciuki_nv61_i2c_transfer((a), (m), (n))
+/* round 2: the i2c core entry points nvkm's buses, drivers/i2c/algos/
+ * i2c-algo-bit.c (compiled unchanged) and therm/ic.c use
+ * (drivers/i2c/i2c-core-base.c semantics, port.c). */
+static inline u8 i2c_8bit_addr_from_msg(const struct i2c_msg *msg)
+{ return (u8)((msg->addr << 1) | (msg->flags & I2C_M_RD)); }
+/* Real functions (i2c-algo-bit.c passes i2c_add_adapter as a pointer);
+ * the combined object keeps them local like every non-nv61_ symbol. */
+int i2c_add_adapter(struct i2c_adapter *adap);
+int i2c_add_numbered_adapter(struct i2c_adapter *adap);
+void i2c_del_adapter(struct i2c_adapter *adap);
+struct i2c_driver {
+    int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
+    struct device_driver driver;
+};
+#define to_i2c_driver(d) container_of((d), struct i2c_driver, driver)
+/* A client device on an adapter. No Linux I2C client driver (lm90,
+ * adt7475, ...) exists in CiukiOS, so dev.driver stays NULL. */
+struct i2c_client *ciuki_nv61_i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info);
+void ciuki_nv61_i2c_unregister_device(struct i2c_client *client);
+#define i2c_new_client_device(a, i) ciuki_nv61_i2c_new_client_device((a), (i))
+#define i2c_unregister_device(c) ciuki_nv61_i2c_unregister_device(c)
+int i2c_bit_add_bus(struct i2c_adapter *);
+int i2c_bit_add_numbered_bus(struct i2c_adapter *);
+extern const struct i2c_algorithm i2c_bit_algo;
 struct acpi_device;
 struct clk;
 struct regulator;

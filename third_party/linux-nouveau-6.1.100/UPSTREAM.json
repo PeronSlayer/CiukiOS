@@ -8,7 +8,7 @@
   "reconstruction": "the listed paths of linux-6.1.tar.xz patched with the drivers/gpu/drm/nouveau, include/uapi/drm/nouveau_drm.h, drivers/gpu/drm/i2c, include/drm/i2c, lib/rbtree.c and include/linux/rbtree* sections of patch-6.1.100.xz (25 nouveau files change between v6.1 and v6.1.100; none of the other paths)",
   "cross_check": "nouveau_bo.c, nouveau_gem.c, nv04_fence.c and nvkm/engine/fifo/nv40.c compared byte for byte with https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/<path>?h=v6.1.100 on 2026-11-25: identical",
   "fetched": "2026-11-25",
-  "selection": "every unit of the NV30/NV31/NV34/NV35/NV36/NV40-NV4E/NV63/NV67/NV68 chip tables of nvkm/engine/device/base.c, the nvkm core and device units, the generic bar/top bases those units call, nvif, the nouveau DRM driver units of the NV30/NV40 path (nouveau_drm/abi16/bo/bo0039/chan/dma/fence/nv04_fence/nv10_fence/nv17_fence/gem/mem/ttm/vmm/sgdma/nvif/usif/prime/display/connector/fbcon/nv04_fbcon/bios/hwmon/acpi/backlight/vga, dispnv04/*), the CH7006/SIL164 encoder drivers dispnv04 binds, and every nouveau header those files include (closure of #include), plus Kconfig and the Kbuild files of the touched directories",
+  "selection": "every unit of the NV30/NV31/NV34/NV35/NV36/NV40-NV4E/NV63/NV67/NV68 chip tables of nvkm/engine/device/base.c, the nvkm core and device units, the generic bar/top bases those units call, nvif, the nouveau DRM driver units of the NV30/NV40 path (nouveau_drm/abi16/bo/bo0039/chan/dma/fence/nv04_fence/nv10_fence/nv17_fence/gem/mem/ttm/vmm/sgdma/nvif/usif/prime/display/connector/fbcon/nv04_fbcon/bios/hwmon/acpi/backlight/vga, dispnv04/*), the CH7006/SIL164 encoder drivers dispnv04 binds, and every nouveau header those files include (closure of #include), plus Kconfig and the Kbuild files of the touched directories; round 2 (fx-nv30): drivers/i2c/algos/i2c-algo-bit.c, the bit-banging I2C algorithm nvkm/subdev/i2c/bus.c registers (i2c_bit_add_bus, i2c_bit_algo); patch-6.1.100 does not touch it and it is byte-identical to https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/i2c/algos/i2c-algo-bit.c?h=v6.1.100 (checked 2026-11-25); include/linux/i2c-algo-bit.h (a00e2d04...701d, likewise identical) is reproduced by the port service header, not vendored",
   "paths": [
     "COPYING",
     "LICENSES/preferred/GPL-2.0",
@@ -564,6 +564,7 @@
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/gpio.c",
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/nv40.c",
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/priv.h",
+    "drivers/i2c/algos/i2c-algo-bit.c",
     "include/drm/i2c/ch7006.h",
     "include/drm/i2c/sil164.h",
     "include/linux/rbtree.h",
