@@ -26,6 +26,7 @@
 #ifndef CIUKI_NV3_PRIVATE_H
 #define CIUKI_NV3_PRIVATE_H
 #include <ciuki/display_driver.h>
+#include "../../../../../third_party/xf86-video-nv-2.1.17/ciuki/riva_port.h"
 
 /* Logical MMIO offsets; INSTANCE is separately mapped from BAR1, not BAR0. */
 #define NV3_INSTANCE 0xc00000u
@@ -46,7 +47,6 @@
 #define NV3_SEQ_DATA 0x0c03c5u
 #define NV3_CURSOR_POSITION 0x680300u
 #define NV3_WAIT_US 20000u
-#define NV3_POLL_CAP 4001u
 
 struct nv3_io {
     void *ctx;
@@ -58,6 +58,10 @@ struct nv3_io {
     uint64_t (*now_us)(void *);
     int (*delay_us)(void *, uint32_t);
     void (*drain)(void *);
+    const struct xddx_pci *pci;
+    void *vga;
+    uint8_t (*port_in)(void *, uint16_t);
+    void (*port_out)(void *, uint16_t, uint8_t);
 };
 struct nv3_engine {
     struct nv3_io io;
@@ -71,12 +75,19 @@ struct nv3_engine {
     int (*pause)(void *);
     void *pause_ctx;
     struct accel_ops ops;
+    struct xddx *port;
+    struct xddx_services services;
+    size_t allocated;
+    bool mode_lease;
+    uint64_t poll_slice;
+    unsigned poll_reads;
 };
 /* init is called only under the presenter's exclusive probe. */
 int nv3_engine_init(struct nv3_engine *, const struct nv3_io *, const struct fb_device *, uint32_t);
+int nv3_engine_mode_init(struct nv3_engine *, const struct nv3_io *, const struct fb_device *, uint32_t);
+int nv3_engine_resume(struct nv3_engine *, const struct fb_device *);
 void nv3_engine_quarantine(struct nv3_engine *, const char *);
 int nv3_engine_cursor_test(struct nv3_engine *, uint64_t, bool (*)(void *), void *);
 bool nv3_mode_supported(const struct fb_device *);
-uint32_t nv3_detect_vram(const struct nv3_io *);
 extern const struct display_driver riva128_driver;
 #endif

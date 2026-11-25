@@ -388,7 +388,7 @@ def main() -> int:
     # fx-gap61 (tdfxddx): the X.Org 3dfx DDX (xf86-video-tdfx 1.5.0) on the
     # same layer, exporting only tdfx_port_*.
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
-                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py"):
+                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/riva128/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []

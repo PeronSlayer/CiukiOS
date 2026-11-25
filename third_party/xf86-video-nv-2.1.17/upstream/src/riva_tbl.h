@@ -20,10 +20,24 @@
  * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
-/* Origin: X.Org xf86-video-nv, commit 0b6619fec39fada995646fb95bb25e72d3c9a491.
- * Audited NV3 fragments; CiukiOS glue and bounded error handling. See README.md. */
-/* riva_tbl.h: indices are DWORDS, never byte addresses. */
-static const uint32_t RivaTableFIFO[][2] =
+
+/*
+ * RIVA Fixed Functionality Init Tables.
+ */
+static unsigned RivaTablePMC[][2] =
+{
+    {0x00000050, 0x00000000},
+    {0x00000080, 0xFFFF00FF},
+    {0x00000080, 0xFFFFFFFF}
+};
+static unsigned RivaTablePTIMER[][2] =
+{
+    {0x00000080, 0x00000008},
+    {0x00000084, 0x00000003},
+    {0x00000050, 0x00000000},
+    {0x00000040, 0xFFFFFFFF}
+};
+static unsigned RivaTableFIFO[][2] =
 {
     {0x00000000, 0x80000000},
     {0x00000800, 0x80000001},
@@ -34,7 +48,7 @@ static const uint32_t RivaTableFIFO[][2] =
     {0x00003000, 0x80000016},
     {0x00003800, 0x80000013}
 };
-static const uint32_t nv3TablePFIFO[][2] =
+static unsigned nv3TablePFIFO[][2] =
 {
     {0x00000140, 0x00000000},
     {0x00000480, 0x00000000},
@@ -63,7 +77,7 @@ static const uint32_t nv3TablePFIFO[][2] =
     {0x00000490, 0x00000001},
     {0x00000140, 0x00000001}
 };
-static const uint32_t nv3TablePGRAPH[][2] =
+static unsigned nv3TablePGRAPH[][2] =
 {
     {0x00000020, 0x1230001F},
     {0x00000021, 0x10113000},
@@ -99,7 +113,19 @@ static const uint32_t nv3TablePGRAPH[][2] =
     {0x00000440, 0xFFFFFFFF},
     {0x000001A9, 0x00000001}
 };
-static const uint32_t nv3TablePRAMIN[][2] =
+static unsigned nv3TablePGRAPH_8BPP[][2] =
+{
+    {0x000001AA, 0x00001111}
+};
+static unsigned nv3TablePGRAPH_15BPP[][2] =
+{
+    {0x000001AA, 0x00002222}
+};
+static unsigned nv3TablePGRAPH_32BPP[][2] =
+{
+    {0x000001AA, 0x00003333}
+};
+static unsigned nv3TablePRAMIN[][2] =
 {
     {0x00000500, 0x00010000},
     {0x00000501, 0x007FFFFF},
@@ -168,7 +194,20 @@ static const uint32_t nv3TablePRAMIN[][2] =
     {0x00000D32, 0x00000000},
     {0x00000D33, 0x00000000}
 };
-static const uint32_t nv3TablePRAMIN_15BPP[][2] =
+static unsigned nv3TablePRAMIN_8BPP[][2] =
+{
+    /*           0xXXXXX3XX For  MSB mono format */
+    /*           0xXXXXX2XX For  LSB mono format */
+    {0x00000D04, 0x10110203},
+    {0x00000D08, 0x10110203},
+    {0x00000D0C, 0x1011020B},
+    {0x00000D10, 0x10118203},
+    {0x00000D14, 0x10110203},
+    {0x00000D18, 0x10110203},
+    {0x00000D1C, 0x10419208},
+    {0x00000D30, 0x10118203}
+};
+static unsigned nv3TablePRAMIN_15BPP[][2] =
 {
     /*           0xXXXXX2XX For  MSB mono format */
     /*           0xXXXXX3XX For  LSB mono format */
@@ -181,7 +220,7 @@ static const uint32_t nv3TablePRAMIN_15BPP[][2] =
     {0x00000D1C, 0x10419208},
     {0x00000D30, 0x10118200}
 };
-static const uint32_t nv3TablePRAMIN_32BPP[][2] =
+static unsigned nv3TablePRAMIN_32BPP[][2] =
 {
     /*           0xXXXXX3XX For  MSB mono format */
     /*           0xXXXXX2XX For  LSB mono format */

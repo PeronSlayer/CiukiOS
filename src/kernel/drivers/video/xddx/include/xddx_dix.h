@@ -156,7 +156,19 @@ typedef struct _Screen *ScreenPtr;
 typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
-typedef struct _GCStub { int unused; } GC, *GCPtr;
+typedef struct _GCOpsStub { void (*PolyPoint)(void); void (*PolyArc)(void); } GCOps;
+typedef struct _GCStub {
+    unsigned long planemask;
+    int lineWidth, alu, lineStyle;
+    GCOps *ops;
+} GC, *GCPtr;
+#define LineSolid 0
+#define GCFunction (1L << 0)
+#define GCPlaneMask (1L << 1)
+#define GCLineWidth (1L << 4)
+void miPolyPoint(void);
+void miZeroPolyArc(void);
+GCOps *XAAGetFallbackOps(void);
 typedef void (*GetImageProcPtr)(void);
 typedef void (*GetSpansProcPtr)(void);
 typedef void (*CopyWindowProcPtr)(void);

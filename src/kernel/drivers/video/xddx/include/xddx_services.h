@@ -97,5 +97,11 @@ struct xddx_services {
      * the DRI page), for the driver's ShadowWait/ShadowWaitQueue. Negative
      * errno (latched): unavailable or the platform's wait bound expired. */
     int (*status_read)(void *, unsigned word, uint32_t *value);
+    /* Native multi-aperture profile. Each PCI map is tracked separately;
+     * accesses carry its validated physical address, including register
+     * windows in a framebuffer BAR. Both callbacks are required together.
+     * Negative errno latches a fault and suppresses further writes. */
+    int (*physical_read)(void *, uint64_t address, unsigned width, uint32_t *value);
+    int (*physical_write)(void *, uint64_t address, unsigned width, uint32_t value);
 };
 #endif
