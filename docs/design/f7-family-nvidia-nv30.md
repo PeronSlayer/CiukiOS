@@ -41,7 +41,12 @@ samplers, MAX_LOD-bounded RANKINE chains, vertex buffers at or above
 layer's `vram_frame` wins), BAR1 lent whole as upstream nouveau sees it and
 mapped on demand (the owner's `io_map`), the render3d backend and
 `ciukigl-nv30.dll`, so `NOUVEAU61_LINK` gives hardware GL, the nouveau
-tree's duplicate Linux files deleted and one libdrm 2.4.110 tree. Decisions marked *proposed*
+tree's duplicate Linux files deleted and one libdrm 2.4.110 tree; **round 9** (section 21): boards
+with more VRAM than BAR1 get 2D and 3D in the BAR-sized window as xf86-video-nv/nouveau do, the 3D heap
+ends at nouveau's `ram_user` (a defect that failed every bind), the About rows and notices tied to
+`NOUVEAU61_LINK`, the KMS contract, and the display units linked under the layer's OBJECTS policy (21.10:
+dispnv04's CRTCs, encoders and connectors probed and never committed; upstream's devinit restores the
+firmware CR44; BAR1 ioremaps through the layer's `io_map`). Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -2353,3 +2358,491 @@ tool's own deduplicated order.
 | render3d backend | done (platform test lifecycle, mutants) | boot smoke with the switch on (no NV board: the backend stays unselected) | needed (a GL program, a DOS session in between) | yes (`[3d] nouveau61 load/unload/stop`) |
 | `ciukigl-nv30.dll` | done (PE audit, native link) | a CiukiOS loader run of the DLL (the lead) | needed | yes (opengl32's module record) |
 | One libdrm tree, duplicates deleted | done (hashes, every Gallium suite) | n/a | n/a | n/a |
+
+## 21. Round 9 (2026-11-25, fx-nv30)
+
+Directive "Round 9" (16:14). The theme is to follow upstream, not lead
+choices. The integration head `aa3e4366c` holds neither a new fx-gpuplat
+round (`wt/gpuplat` is still `76ccc4bb2`, round 6) nor fx-xddxinteg
+(`git merge-base --is-ancestor wt/xddxinteg wt/beta-img53L` answered no at
+16:16), so this round needs no merge.
+
+### 21.1 Boards with more VRAM than BAR1: the 2D window (nv2d)
+
+A 512 MiB GeForce 6/7 behind a 256 MiB BAR1 reaches only BAR1's window
+through the CPU. Both upstream drivers lay themselves out in that window:
+
+- xf86-video-nv 2.1.17 clamps the VRAM it uses to 256 MiB for every
+  architecture (`nv_setup.c:319-320`, `RamAmountKBytes`).
+  - `FbMapSize` is that figure (`nv_driver.c:1771`).
+  - The push buffer, scratch and cursor sit below it
+    (`nv_driver.c:1786-1793`).
+  - Every limit is `FbMapSize - 1`: tiles, DMA objects and PGRAPH
+    (`nv_hw.c:962, 978, 1000, 1186-1187`).
+  - libpciaccess maps exactly that range from BAR1 (`nv_driver.c:2013`).
+- Linux 6.1.100 nouveau: the CPU-reachable VRAM is BAR1's size
+  (`nouveau_bo.c:1222`, `mappable = resource_size(device, 1)`).
+
+nv2d now does the same:
+
+- `adapter.c aperture()`: the framebuffer aperture is the registry's BAR1
+  size (`pci_size_bars`, `pci_bar_bytes`), bounded by the firmware's VBE
+  total memory. `owns()` checks the scanout and BAR0 overlap against it.
+  Before, a 512 MiB VBE figure could reach 4 GiB or BAR0, and the board
+  was refused.
+- `start()`: the 2D window is the smallest of three values: the VRAM
+  (`nv2d_vram`), the aperture and the firmware's figure. Every layout limit
+  derives from the window, as above.
+- `engine.c nv2d_vram`: the donor's 256 MiB clamp now applies to every
+  architecture. Before, NV40 returned 0 above 256 MiB.
+- The NV40 refusal "instance_extent_unproved" is gone. The NV40 instance
+  storage sits at the physical end of VRAM (`instmem/nv40.c:164`: "PRAMIN
+  aperture maps over the end of vram"). nv2d writes it only through BAR0's
+  PRAMIN window (`dma_hw.c`/`hardware.c` 0x710000+, as xf86-video-nv's
+  `PRAMIN = REGS + 0x710000`, `nv_setup.c:394`), never through BAR1.
+  - When the window ends below the instance storage, no BAR1 user reaches
+    it: the owner, fbdev, the 3D heap (inside the window and below
+    `ram_user`, 21.2) and client mappings (`vram_frame`, the heap only).
+  - When the window is the whole VRAM, the owner's tail covers the end, as
+    before.
+  - The same reasoning admits an NV40 whose firmware figure is below its
+    VRAM, as NV04-NV3x boards were already admitted.
+- `nv2d_mesa_view.bar1_bytes` is the aperture, no longer the firmware's
+  figure. For the v3.3 port's boards this is the same value whenever the
+  firmware's figure is not larger than BAR1.
+
+The 3D heap lies inside the window, so such a board gets 3D with the
+window's VRAM. The VRAM above BAR1 stays unused by both owners, as in
+xf86-video-nv. Upstream nouveau gives it to TTM as non-mappable VRAM
+(`nouveau_ttm.c:317`). Its fault path moves an object below `mappable`
+before a CPU mapping (`nouveau_bo.c:1217-1260`), but the CiukiOS PRESENT
+copy (`linuxdrm_bo_vmap`, 20.4) has no such move. Decision 21.8-1.
+
+### 21.2 The 3D heap ends at nouveau's `ram_user` (defect)
+
+Pre-NV50 nouveau gives TTM `[0, ram_user)` (`nouveau_ttm.c:317`), where
+`ram_user` is the RAM size minus nvkm's instance memory
+(`engine/device/user.c:158-162`).
+
+- **NV40 class**: the instance memory is
+  `((units' context size × vs + 16 KiB) × 32 + 1 MiB)`, rounded to pages
+  (`instmem/nv40.c:164-177`). That is 6.5 MiB with 6 units and about
+  8.2 MiB with 8.
+- **NV3x**: 512 KiB (`instmem/nv04.c:165`).
+
+The platform's heap ended at the owner's tail (1 MiB, or 128 KiB), past
+`ram_user`. `ciuki_nv61_reserve_vram` refuses such a heap ("owner 3D heap
+... unusable"), so every real bind would have failed. The tests missed it
+because the platform test and the module test each used their own heap
+constants.
+
+The fix, `nv61.h nv61_ram_user()`, computes nvkm's figure from the same
+registers before the bind, and `layout()` ends the heap at
+`min(window - tail, ram_user)`:
+
+- RAM size: `0x10020c & 0xff000000` (`fb/ramnv10.c:30`, `ramnv20.c:31`,
+  `ramnv40.c:206`, `ramnv41.c:30`, `ramnv44.c:30`, `ramnv49.c:30`,
+  `ramnv4e.c:30`).
+- Chipset: decoded as `nvkm_device_ctor` does (`base.c:2962-2963`).
+- Vertex units: `vs` from 0x001540.
+- Class rule: `nv44_gr_class` (`engine/gr/nv40.h:39-45`).
+
+The module test checks the function against the bound module's own
+`ram_user` on all seven chip models. The platform test checks the heap end
+on NV40, NV34, G70 and a 512 MiB G71 behind a 256 MiB BAR1, and has a
+mutant for the old end.
+
+### 21.3 The About rows come with the link switch
+
+Lead decision: "the nouveau 6.1.100 rows in the About credits come with the
+link switch".
+
+- `scripts/build_kernel.py` defines `NOUVEAU61_CREDITS` (one System row,
+  "Linux nouveau DRM module (GeForce FX-7)", Linux v6.1.100, MIT;
+  GPL-2.0) and `NOUVEAU61_NOTICES` (NOTICE, COPYING, GPL-2.0 and MIT of
+  `third_party/linux-nouveau-6.1.100`; its one UAPI header carries an MIT
+  notice, so there is no syscall-note file).
+- `scripts/build_image.py desktop_license_payloads(nouveau61_link=None)`
+  ships the notices if and only if the switch is on.
+- `tests/host/test_nv30_port.py check_link_switch_records` checks the
+  following:
+  - with the switch on, the row is in `docs/credits.md` (Status image) and
+    in `apps/desktop/credits.inc`;
+  - with the switch off, the row is in neither, and the retained-source
+    paragraph names the switch;
+  - flipping the switch without the row is caught.
+
+Turning the switch on therefore means adding the row in both files and
+re-pinning the About frames, in the same change.
+
+### 21.4 One `io_map` seam; the cookie rule kept
+
+`linuxdrm_owner.io_ctx/io_map/io_unmap` and `ldrm_ioremap`/`ldrm_iounmap`
+are byte-identical to fx-r300 round 7's committed text (`wt/r300`
+`45209f30f`). The comment block was compared line for line. The other
+differences in `mem.c` and `linuxdrm.h` are fx-gpuplat round 6 code (N7,
+D20), which fx-r300's base predates. fx-gpuplat owns the interface: one
+copy is merged. The cookie range stays 2 × BAR0 + RAMIN + 4 MiB, never
+reused within a bind (20.8-2).
+
+### 21.5 KMS: dispnv04 on fx-gpuplat's KMS core (contract, first stage)
+
+**Units.** `build.py` lists `DISPLAY`: the 28 units of `LATER[4]`, all
+compiled unchanged:
+
+- nvkm `engine/disp`: base, chan, conn, head, ior, outp, nv04, rootnv04,
+  udisp, uconn, uoutp;
+- `nouveau_display.c`, `nouveau_connector.c`, `nouveau_bios.c`;
+- dispnv04: arb, crtc, cursor, dac, dfp, disp, hw, overlay, tvmodesnv17,
+  tvnv04, tvnv17;
+- nvif: conn, disp, outp.
+
+`DISPLAY_I2C` adds the CH7006 and SIL164 encoder drivers that dispnv04
+binds through `drm_encoder_slave` (`dfp.c:624-634`, `tvnv04.c:35-41`).
+
+`DISPLAY_OWNER` lists the six units whose service the nv2d owner keeps.
+Their entry points stay `excluded_drm.c` no-ops:
+
+| Unit | Service the owner keeps |
+| --- | --- |
+| `nouveau_fbcon.c`, `nv04_fbcon.c` | the console; fbdev emulation stays off (gpu-platform-complete.md 13.2) |
+| `nouveau_backlight.c` | backlight |
+| `nouveau_acpi.c` | ACPI _DSM/_ROM/MXM |
+| `nouveau_hwmon.c` | hwmon |
+| `nouveau_vga.c` | vgaarb and switcheroo |
+
+**Services added** (`ciuki_nv61_linux.h`, `port.c`):
+
+- the `acpi/video.h` and `acpi/button.h` headers;
+- `acpi_lid_open` as Linux's `!CONFIG_ACPI_BUTTON` form
+  (`include/acpi/button.h:12-15`);
+- `VGA_SWITCHEROO_CAN_SWITCH_DDC` and the DDC lock refusals
+  (CONFIG_VGA_SWITCHEROO off);
+- `match_string`, upstream's body (`lib/string_helpers.c:906-920`,
+  GPL-2.0-only) with one `(size_t)` cast for the glue's `-Werror`;
+- the module parameters of the I2C encoder drivers (another Linux module:
+  `ch7006.debug` would have collided with `nouveau.debug`'s accessor) now
+  keep their defaults without an accessor (`CIUKI_NV61_OTHER_MODULE`).
+
+The two upstream files were read from the gregkh/linux v6.1.100 mirror,
+because git.kernel.org answered 403.
+
+**Stage** (first part of the round; since 21.10 the 28 units are linked
+and only the three I2C encoder drivers stay staged;
+`tests/host/test_nv30_port.py display_stage`, in the kernel tier):
+
+- The 31 units compile unchanged with the kernel's flags
+  (text/data/bss 139 784/3 356/24).
+- 280 references resolve against the module's units, the layer library
+  and the kernel's allowed names.
+- 15 references stay open, each listed in `DISPLAY_SEAMS` with the
+  upstream line that keeps it unreachable on NV30-NV4x:
+  - NV50+ display and DisplayPort: `nv50_display_create`,
+    `nv50_disp_root_mthd_`, `nvkm_dp_new`/`nvkm_dp_disable`, the
+    `nouveau_dp_*`/`nv50_dp_*`/`nv50_has_mst` functions and the layer's
+    absent `drm_dp_aux_*` and `drm_dp_mst_root_conn_atomic_check`;
+  - the fbcon entry points `nouveau_fbcon_output_poll_changed` and
+    `nouveau_fbcon_accel_save_disable`/`_restore`.
+
+  These become recorded refusals and no-ops at the bring-up.
+- The units replace exactly 16 stubs of `excluded.c` and `excluded_drm.c`
+  (`DISPLAY_REPLACES`), among them the headless `nouveau_display_create`.
+  `nouveau_bios_init` keeps the owner's VRAM reservation in its slot under
+  a build rename.
+
+The bound module was unchanged by this first stage. The bring-up of 21.10
+then linked the units.
+
+**Probe-time programming** (the part the layer's OBJECTS wrap cannot cover,
+gpu-platform-complete.md 13.2). `nv04_display_create` (`disp.c:213-309`)
+runs at every bind:
+
+- `nouveau_hw_save_vga_fonts` (`hw.c:308-370`) writes CR44 (head A owner)
+  and toggles the attribute palette enable. In graphics mode it returns
+  there. In text mode it maps BAR1 0-64 KiB, which `io_map` refuses
+  outside the heap, so upstream logs the error and returns (`hw.c:332-337`).
+  **Correction (21.10):** this holds only since 21.10. Before, the port's
+  own `ioremap` gave BAR1 a cookie, and the owner lost the port at the
+  first access.
+- The CRTC save writes CR44 per head (`crtc.c:674-675`) and reads the state.
+
+`nv04_display_destroy` restores the encoders and CRTCs (`crtc.c:693-697`).
+This leaves CR44 at the last head that dispnv04 touched (`NVSetOwner`,
+`hw.c:84-101`). **Correction (21.10):** the unbind does not end there.
+nvkm's devinit saves the firmware owner at its first preinit and writes it
+back at the device's destruction, after the display's destroy
+(`devinit/nv04.c:410-412, 428-433`; `nouveau_drm.c:844-846`). The take-back
+therefore finds the firmware routing, and the module test checks this on
+every chip.
+
+nv2d's take-back checks the firmware routing (`engine.c:660-663`: owner 0
+with head A, or owner 3 with head B) and refuses any disagreement. A
+display-enabled bind/unbind on a two-head board would therefore quarantine
+the 2D owner at its take-back.
+
+Bring-up precondition (*proposed* in the first part; **withdrawn** in
+21.10): nv2d would save CR44 before it lends the engines and write it back
+before the take-back. Upstream already does this (see the correction above),
+so nv2d is unchanged.
+
+**Policy** (*proposed*, decision 21.8-2):
+
+- **Until the DDX lands: `LINUXDRM_KMS_OBJECTS`.** The module creates and
+  probes its CRTCs, encoders and connectors (DCB and EDID through nvkm's
+  I2C) and never commits. nv2d stays the display owner, and the module is
+  bound only while a GL client is open (20.4).
+- **With xf86-video-nouveau 1.0.1, `LINUXDRM_KMS_PROVIDER`.** The DDX is
+  KMS-only. The module then becomes the family's mode provider for the
+  session (V/registry.c). nv2d hands it the scanout, and the DOS hand-off
+  runs through `linuxdrm_kms_suspend`/`_resume`, the legacy sequence of
+  gpu-platform 14.8.
+
+**Next steps of the bring-up:**
+
+1. Link `DISPLAY` and `DISPLAY_I2C` in place of the 16 stubs, with the 15
+   seams as recorded refusals and no-ops.
+2. Give the model VBIOS a DCB, or rely on upstream's fabricated CRT for a
+   missing DCB (`nouveau_bios.c`).
+3. Have the model answer DAC load detection and DDC (NACK).
+4. Set `kms = LINUXDRM_KMS_OBJECTS` in `device.c nv61_module`.
+5. Test the objects through GETRESOURCES/GETCONNECTOR on the layer and
+   check that CR44 and the CRTC state are the same after an unbind.
+
+The layer's `i2c_new_client_device` answers -ENODEV (no client drivers),
+so the CH7006 and SIL164 slaves do not bind. TV-out on NV4x external
+encoders and DVI through an external SIL164 need that layer service.
+Request to fx-gpuplat: decision 21.8-3.
+
+### 21.6 DDX 1.0.1
+
+The DDX waits for fx-xddxinteg round 2 on the integration. At 16:16 it was
+absent and `wt/xddxinteg` held round 1 only (`6ee7c5478`). At 19:17
+`wt/xddxinteg` holds round 2 (`d1dc07f30`), but the integration head
+`1bc22ccd8` does not contain it (`git merge-base --is-ancestor wt/xddxinteg
+wt/beta-img53L` answered no; `git log wt/beta-img53L --oneline | grep
+xddxinteg` is empty).
+
+### 21.7 Host evidence (round 9)
+
+`build/codex/nv30-report.md` "Round 9" has the commands and exit codes.
+Summary:
+
+- the nv2d adapter (4 new mutants) and the model;
+- the platform (heap layout on four boards, 1 new mutant);
+- the module test, seven chips, with `nv61_ram_user` equal to the module's
+  `ram_user`;
+- the display stage;
+- the link-switch records with their flipped-switch self-test;
+- (21.10) the display units linked: the kernel tier's link check, the
+  module test's display objects and CR44/lock checks on seven chips (ASan
+  and UBSan tiers, Mesa tier), 3 new module mutants.
+
+### 21.8 Decisions needed (round 9)
+
+1. **VRAM above BAR1.** Option (a): keep it unused, as xf86-video-nv does
+   (this round). Option (b): give it to TTM as upstream nouveau does. (b)
+   needs PRESENT to read a colour object placed above BAR1, either by
+   moving it below `mappable` first (the upstream fault path's move, a
+   layer hook in `linuxdrm_bo_vmap`) or by a GPU blit into the scanout
+   (fx-r300 round 7's form).
+2. **The KMS policy and owner switch** (21.5): OBJECTS until the DDX
+   (now declared in the module record, 21.10), then PROVIDER with nv2d
+   handing the scanout over. The CR44 precondition is withdrawn: upstream's
+   devinit restores the firmware owner (21.10).
+3. **fx-gpuplat**: I2C client devices (`i2c_new_client_device` with
+   `drm_encoder_slave`) for the CH7006 and SIL164 encoders, and the
+   DisplayPort helpers stay absent (pre-NV50 has no DP).
+4. **The About row's text**: "Linux nouveau DRM module (GeForce FX-7)" is
+   this lane's proposal. The lead adds it, with the frames re-pinned, when
+   the switch goes on.
+5. **(21.10) The display in every bind.** With the display units linked,
+   every bind (each GL client's OPEN and CLOSE) runs upstream's display
+   create/init/destroy: state saves and restores of both CRTCs and the DAC,
+   DDC polling every 10 s while bound, 32 KiB of cursor objects in the
+   heap. These are upstream's actions; the alternative is a bound module
+   without its display (rounds 7-8), which is not upstream's shape.
+   Accepting it is the lead's call when `NOUVEAU61_LINK` goes on. The
+   board test of 21.9 shows whether a CRT or DVI picture flickers at an
+   OPEN/CLOSE.
+6. **(21.10) Two listed port-glue rules**: a BAR1 `ioremap` of the module
+   goes to the layer's `io_map` (one seam), and an identical BAR range
+   shares a live cookie. Both are in `nouveau61/port.c` (glue, not layer
+   or upstream code); recorded for review.
+
+### 21.9 Evidence each round-9 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| 2D window of a 512 MiB board | done (adapter test, mutants) | impossible (no NV device) | needed: a 512 MiB GeForce 7 (7900 GS/GT/GTX 512) with 2D, then GL | yes (`[accel] driver=nv2d ready=1`, `[3d] nouveau61 load ... heap=`) |
+| Heap end at `ram_user` | done (platform layout, module cross-check, mutant) | impossible | needed: the first GL OPEN on any FX/6/7 (the bind no longer refuses the heap) | yes (no "owner 3D heap ... unusable") |
+| About rows with the switch | done (records check, flipped self-test) | the boot smoke with the switch on (About frames) | n/a | n/a |
+| `io_map` identity | done (text comparison) | n/a | n/a | n/a |
+| Display units staged | done (display stage) | n/a | needed after the bring-up: per output type (VGA, DVI, TV) | yes (`[nouveau61]` DCB/connector records) |
+| Display units linked (21.10): objects, load detection, OBJECTS refusals | done (model: seven chips, CRT with and without load, mutants) | impossible (no NV device) | needed: one GL OPEN/CLOSE on a FX/6/7 with a CRT and one with a DVI panel; the DCB, connector and CR44 records, no lost port, no visible flicker | yes (`DCB version`, `DCB outp`, the take-back's `[accel] driver=nv2d ready=1`) |
+| CR44 restored by upstream at the unbind | done (model: head A and head B firmware owners, every chip) | impossible | needed: a board whose firmware uses head B (a panel on head B), the take-back after a GL client | yes (no `nouveau_takeback_failed`) |
+| Text-mode font save refused, not lost | done (model NV3x runs, mutant 5) | impossible | not reachable on CiukiOS (binds happen in graphics mode) | n/a |
+
+### 21.10 KMS bring-up: the display units linked (OBJECTS)
+
+The second part of the round (resumed session, 2026-11-25 18:51-19:30)
+carried out the next steps of 21.5.
+
+**CR44: upstream restores it.** nvkm's NV04-family devinit (used by every
+NV30-NV4x chip: `nv04/nv05/nv10/nv1a/nv20` devinit all name
+`nv04_devinit_preinit` and `nv04_devinit_dtor`) does two things:
+
+- At the first preinit it saves the VGA owner (`nvkm_rdvgaowner`: CR44 on
+  CRTC0, `engine/disp/vga.c:162-185`) and unslaves the CRTCs, writing owner
+  0 (`devinit/nv04.c:410-412`). Then it unlocks the extended CRTC registers
+  (`devinit/base.c:93`).
+- At its destruction it writes the saved owner back (`nv04.c:428-433`,
+  `nvkm_wrvgaowner`, with NVSetOwner's NV11 sequence) and locks them again
+  (`base.c:116`).
+
+`nouveau_drm_device_remove` destroys the nvkm device after
+`nouveau_drm_device_fini`, which includes the display's destroy
+(`nouveau_drm.c:844-846`). Whatever head dispnv04 left in CR44, the unbind
+ends with the firmware's owner. So the precondition proposed in 21.5 is
+withdrawn: nv2d is unchanged. nv2d's take-back reads CR44 before its own
+unlock, as upstream's preinit does (it reads the owner before
+`nvkm_devinit_preinit` unlocks).
+
+The module test now starts every bind from a firmware owner: head A (CR44
+0) on the PROM runs and head B (CR44 3) on the PCI-ROM and platform runs.
+While bound it checks that the registers are unlocked (CR1F 0x57) with
+CR44 at 0 or 3. After every unbind it checks the firmware owner and the
+lock (CR1F 0x99). This passes on all seven chips and in the DOS hand-off
+runs.
+
+**The units are linked** (`build.py`):
+
+- `DISPLAY` is part of `upstream()`: 257 units, 251 of them upstream (247
+  byte-identical, 4 with the listed changes).
+- `excluded.c` loses `nv04_disp_new`. `excluded_drm.c` loses the headless
+  `nouveau_display_create` and 12 other stubs of `DISPLAY_REPLACES`.
+- The 15 references of `DISPLAY_SEAMS` are recorded refusals and no-ops in
+  `excluded.c` (nvkm side: `nv50_disp_root_mthd_`, `nvkm_dp_new`,
+  `nvkm_dp_disable`) and `excluded_drm.c` (the rest). Each answers what
+  upstream would for a board without that hardware:
+  - `nouveau_dp_detect` answers `NOUVEAU_DP_NONE` and `nv50_dp_mode_valid`
+    answers `MODE_BAD`;
+  - `nv50_has_mst` answers false;
+  - `nouveau_fbcon_output_poll_changed` is upstream's return without an
+    fbdev helper (`nouveau_fbcon.c:497-498`).
+- `nouveau_bios.c` is compiled with its `nouveau_bios_init`/`_takedown`
+  renamed (`BIOS_RENAMES`, a build-level rename recorded in `PATCHES.md`).
+  `excluded_drm.c`'s `nouveau_bios_init` reserves the owner's VRAM (D3)
+  in the slot of `nouveau_drm_device_init` and then runs upstream's parse.
+  The takedown runs upstream's, then releases the reservation.
+- `DISPLAY_I2C` (CH7006, SIL164) stays staged: other Linux modules, reached
+  only through `i2c_new_client_device`, which the layer refuses (21.8-3).
+- The module record declares `.kms = LINUXDRM_KMS_OBJECTS`. This was
+  already the layer's default for a module without a driver record; the
+  bind's "no mode policy declared" record line is gone.
+- Size: text/data/bss of the staged object grows from 554 544/1 232/6 036
+  to 685 392/4 580/6 168. It still has 41 listed kernel imports and no
+  FPU/SIMD instructions.
+
+**One `io_map` seam in the port (BAR1).** The port's `ioremap`
+(`port.c ciuki_nv61_ioremap`) used to give any BAR range a cookie. The
+owner then answered the first access to a BAR1 cookie by losing the port
+(`nouveau61_platform.c at()`: "no CPU window"). The one upstream caller that
+ioremaps BAR1 is dispnv04's VGA font save on a board in text mode
+(`hw.c:332-337`, VRAM 0-64 KiB). With the display linked, that save would
+have lost the port at its first bind in text mode.
+
+A BAR1 ioremap is now the layer's `ldrm_ioremap` with the caching each
+`ioremap*` variant asks for (UC, WC, cached), i.e. the owner's `io_map` with
+its heap rule, like the TTM kmaps. `iounmap` of a non-cookie address goes
+back to `ldrm_iounmap`. Outside the heap the owner refuses, and upstream
+logs "Failed to map VRAM, cannot save/restore VGA fonts" and skips the save
+and the restore. On CiukiOS the bind happens in the desktop's graphics mode
+(a GL client's OPEN), where `nouveau_hw_save_vga_fonts` returns before the
+map (`hw.c:322-327`); the text-mode path is a bounded refusal.
+
+**Shared cookie for an identical BAR range.** `nv04_display_create` maps the
+device object (`dispnv04/disp.c:230`). `nvkm_udevice_map` answers BAR0 whole
+(`engine/device/user.c:253-261`), the same range as nvkm's own `device->pri`.
+A fresh cookie would have taken a third BAR0-sized range (16 MiB on these
+boards) from the board's reservation. `nouveau61_platform.c cookie_need`
+covers two (D9, 20.2), and it lives in a kernel MMIO region of 120 MiB
+(`core/vmm.c` `MMIO_REGION`-`MMIO_END`). Without room, `nvif_object_map`
+fails silently and dispnv04 falls back to the ioctl path.
+
+A further ioremap of the identical range now shares the live window's
+cookie, with a reference count. The window ends at the last `iounmap`, and
+cookie space is still never reused. Linux maps the same physical range at
+two addresses; here both decode to the same BAR offsets. The measured
+cookie use is unchanged: the bound `2 x BAR0 + RAMIN BAR + 4 MiB` holds.
+
+**The model** (`tests/host/nv30_port_test.c vbios_build`,
+`nv40_gpu_model.h`) gains what every BIT VBIOS of these boards carries and
+the linked `nouveau_bios.c` requires (`parse_bit_structure`: 'i' and 'I'
+are mandatory; `parse_dcb_table`: a BIT image without a DCB is -EINVAL):
+
+- an 'I' entry of 14 bytes;
+- a DCB 3.0 at the 0x36 pointer (signature 0x4edcbdcb, header 0x16) with
+  one on-chip CRT on DAC A for heads A and B, I2C index 0, 400 MHz, plus
+  the end-of-list entry;
+- an I2C table 3.0 with the NV04 bit-banged bus CR3F/CR3E.
+
+The DDC bus is open-drain without a slave, so every address is NACKed and
+there is no EDID. The DAC's comparator sets PRAMDAC_TEST_CONTROL bit 28
+(read-only) while a test point is inserted and a monitor is attached
+(`dac_load`). The attribute controller (AR10 bit 0) puts the board in
+graphics mode on every run except the NV3x runs, which are in text mode for
+the bounded font-save refusal.
+
+**The objects through the layer** (`display_objects`, every chip, on a
+primary file, the DRM master):
+
+- GETRESOURCES: 2 CRTCs, 1 encoder, 1 connector, no framebuffer, maximum
+  4096x4096.
+- GETCONNECTOR with a monitor's load: VGA, connected, found by DAC load
+  (`nv17_dac_detect`), modes up to 1024x768 (`drm_add_modes_noedid`).
+  Every register the probe borrowed is put back (TEST_CONTROL of both
+  heads, DACCLK, TESTPOINT_DATA, POWERCTRL_2) and CR44 is not moved.
+- GETENCODER: a DAC for heads A and B, on no CRTC.
+- GETCRTC: no framebuffer, no mode, gamma size 256.
+- SETCRTC: -EACCES before the driver (OBJECTS), with no register write.
+- GETCONNECTOR without the load: disconnected, no mode.
+
+`info.vram_available` now also subtracts the two 16 KiB cursor objects that
+dispnv04 pins in VRAM (`crtc.c:1327-1333`). No excluded entry point is
+reached by the bind.
+
+**Mutants** (module tier, all caught):
+
+- 5: a BAR1 ioremap gets a port cookie again ("BAR1 io maps").
+- 6: no shared cookie ("cookie bytes used").
+- 7: `nouveau_bios_init` without the owner's VRAM reservation ("owner
+  heap").
+
+**What the bind does on a real board now** (the lead's information for
+`NOUVEAU61_LINK`). These are upstream's actions, at every GL client's
+OPEN/CLOSE (round 8: the module is bound only while a client is open):
+
+- `nv04_display_create`: the attribute-palette toggle of the font check (a
+  blank of microseconds), the CRTC and encoder state saves (reads, CR44
+  moved per head).
+- `nv04_display_init`: the same saves again.
+- `drm_kms_helper_poll_enable`: every 10 s while bound, the analog
+  connector is polled by DDC only (no load detection without force,
+  `nouveau_connector.c`).
+- At the unbind: the encoder and CRTC restores write the saved state back
+  (the same values the owner's mode set programmed), then nvkm writes back
+  the firmware's CR44.
+- The cursor objects take 32 KiB of the 3D heap.
+
+Nothing is committed. Load detection, which borrows a head's DAC routing
+for about 10 ms (`nv17_dac_sample_load` sleeps 4+1+5 ms), runs only for a
+DRM master's GETCONNECTOR, and no CiukiOS client is a master until the
+DDX. The board-level evidence (one bind/unbind on a FX/6/7 with a CRT and
+with a DVI panel, flicker and the take-back observed) is listed in 21.9.
+
+**Still open in KMS:**
+
+- PROVIDER and the owner switch with the DDX (decision 21.8-2).
+- TMDS/LVDS outputs (`nv04_dfp_create`) and on-chip TV (`nv17_tv_create`)
+  are compiled and linked but not yet exercised by a model DCB entry.
+- The external encoders need the layer's I2C client devices (21.8-3).

@@ -309,9 +309,12 @@ uint32_t nv2d_vram(const struct nv2d_io *io, unsigned arch)
     if (value==UINT32_MAX) return 0;
     if (arch!=4) {
         value&=0xfff00000;
-        /* A truncated NV40 aperture would hide the actual top-of-VRAM
-         * instance placement. Refuse it instead of reserving a guessed top. */
-        if (arch>=0x40 && value>256u*1024*1024) return 0;
+        /* fx-nv30 round 9: the donor's clamp for every architecture
+         * (xf86-video-nv 2.1.17 nv_setup.c:319-320: RamAmountKBytes above
+         * 256 MiB is 256 MiB). The NV40 instance storage at the physical
+         * end of VRAM is reached through BAR0's PRAMIN window, never through
+         * this layout (adapter.c start), so a 512 MiB GeForce 7 lays out its
+         * 2D in the first 256 MiB as the donor does. */
         return value>256u*1024*1024 ? 256u*1024*1024 : value;
     }
     if (value&0x100) return (((value>>12)&15)*2+2)*1024*1024;

@@ -40,9 +40,31 @@ to the vendored unit and compares both hashes with this table.
   (`scripts/linuxdrm_combine.py` `combine_module`): references to the
   layer's Linux names take its `linuxdrm__` namespace; only `nv61_*` stays
   global.
-- Units of later rounds (display, `nouveau_bios.c`, fbcon, hwmon, VGA
-  switching) and the NV50+ copy/fence classes are stubbed in
-  `nouveau61/excluded.c` and `excluded_drm.c` as recorded refusals.
+- Units the module does not compile (fbcon, backlight, ACPI, hwmon, VGA
+  switching: `nouveau61/build.py` `DISPLAY_OWNER`, services the nv2d owner
+  keeps) and the NV50+ copy/fence classes are stubbed in
+  `nouveau61/excluded.c` and `excluded_drm.c` as recorded refusals or
+  upstream's own no-op answers.
+- Round 9 (fx-nv30, design f7-family-nvidia-nv30.md 21.10): the display
+  units (`build.py` `DISPLAY`: nvkm `engine/disp`, `nouveau_display.c`,
+  `nouveau_connector.c`, `nouveau_bios.c`, `dispnv04/`, nvif conn/disp/outp)
+  are compiled unchanged. Their NV50+, DisplayPort and fbcon references are
+  recorded refusals and no-ops in `excluded.c`/`excluded_drm.c`
+  (`tests/host/test_nv30_port.py` `DISPLAY_SEAMS`, each with the upstream
+  line that keeps it unreachable on NV30-NV4x).
+- Round 9: `nouveau_bios.c` alone is compiled with
+  `-Dnouveau_bios_init=ciuki_nv61_bios_init_upstream` and
+  `-Dnouveau_bios_takedown=ciuki_nv61_bios_takedown_upstream` (`build.py`
+  `BIOS_RENAMES`; no byte of the file changes). `excluded_drm.c` defines
+  `nouveau_bios_init`/`_takedown`, which reserve the owner's VRAM outside
+  the 3D heap in their slot of `nouveau_drm_device_init` (right after
+  `nouveau_ttm_init`, `nouveau_drm.c:596-602`) and then call the renamed
+  upstream pair; the reservation is released after upstream's takedown.
+- The I2C encoder drivers `drivers/gpu/drm/i2c/ch7006_drv.c`,
+  `ch7006_mode.c` and `sil164_drv.c` are compiled with
+  `-DCIUKI_NV61_OTHER_MODULE` (their module parameters belong to another
+  Linux module) and are staged only, not linked, until the layer creates
+  I2C client devices.
 
 Platform glue lives in `src/kernel/drivers/video/nv2d/nouveau61` (port.c,
 excluded.c, excluded_drm.c, device.c, verify.c, vpush.c, include/); it is

@@ -497,7 +497,20 @@ static void unmap_all(void)
  * A VBIOS image in the layout the nvkm parsers read: PCI expansion ROM
  * header 0x55aa (bios/image.c), PCIR structure (bios/pcir.c), a BIT table
  * with one 'i' entry holding the version bytes (bios/bit.c, bios/base.c),
- * no DCB pointer, byte sum zero (bios/shadow.c). */
+ * byte sum zero (bios/shadow.c).
+ * Round 9 (the display units linked): what every BIT VBIOS of these boards
+ * carries and nouveau_bios.c requires (nouveau_bios_init fails without it):
+ * an 'I' (init) entry of 14 bytes (parse_bit_structure: 'i' and 'I' are
+ * mandatory, parse_bit_init_tbl_entry: length >= 14; the POSTed board runs no
+ * script, so its pointers are 0), and a DCB 3.0 at the pointer of image
+ * offset 0x36 (olddcb_table, nvkm bios/dcb.c dcb_table: version 0x30, header
+ * 0x16 with the I2C table pointer at +4, the 0x4edcbdcb signature at +6,
+ * the GPIO and connector table pointers at +0x0a and +0x14 absent) listing one
+ * on-chip CRT (DCB_OUTPUT_ANALOG, i2c index 0, heads A and B, connector 0,
+ * output resource A, 400 MHz: parse_dcb20_entry) and the end-of-list entry
+ * (type 0xe), and an I2C table 3.0 (bios/i2c.c dcb_i2c_table: version,
+ * header 5, one entry of 4 bytes) whose entry 0 is the NV04 bit-banged DDC
+ * bus, drive CR3F and sense CR3E (type 0, DCB_I2C_NV04_BIT). */
 #define VBIOS_BYTES 4096u
 static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5])
 {
@@ -516,6 +529,18 @@ static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5])
     bit[12] = 'i'; bit[13] = 0; bit[14] = 0x10; bit[15] = 0; bit[16] = 0x00; bit[17] = 0x02;
     rom[0x200] = version[3]; rom[0x201] = version[2]; rom[0x202] = version[1]; rom[0x203] = version[0];
     rom[0x204] = version[4];
+    bit[10] = 2;                                              /* round 9: 'i' and 'I' */
+    bit[18] = 'I'; bit[19] = 0; bit[20] = 14; bit[21] = 0; bit[22] = 0x20; bit[23] = 0x02;   /* 14 zero bytes at 0x220 */
+    rom[0x36] = 0x00; rom[0x37] = 0x03;                       /* the DCB at 0x300 */
+    static const uint8_t dcb[] = {
+        0x30, 0x16, 2, 8, 0x80, 0x03, 0xcb, 0xbd, 0xdc, 0x4e,  /* version, header, entries, size, I2C 0x380, signature */
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                    /* GPIO table (+0x0a), ..., connector table (+0x14) */
+        0x00, 0x03, 0x00, 0x01, 0x28, 0x00, 0x00, 0x00,        /* CRT: 0x01000300 (OR A, heads 3, i2c 0), 400 MHz */
+        0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,        /* end of list */
+    };
+    memcpy(rom + 0x300, dcb, sizeof(dcb));
+    static const uint8_t i2c[] = { 0x30, 5, 1, 4, 0, 0x3f, 0x3e, 0x00, 0x00 };   /* NV04_BIT: drive CR3F, sense CR3E */
+    memcpy(rom + 0x380, i2c, sizeof(i2c));
     uint8_t sum = 0;
     for (unsigned i = 0; i < VBIOS_BYTES - 1; i++)
         sum = (uint8_t)(sum + rom[i]);
@@ -615,6 +640,7 @@ static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_firs
     o.io_unmap = owner_io_unmap;
     iom.first = heap_first;
     iom.bytes = heap_bytes;
+    iom.refused = iom.total = 0;   /* round 9: per bind (the text-mode run's refusals stay its own) */
     return o;
 }
 
@@ -641,6 +667,9 @@ static int board_up(const struct chip *c, enum rom_source source)
     else if (source == ROM_PCI) H.pci_rom = rom;
     else H.platform_rom = rom;
     H.g.vga[0][0][0x06] = 0x5f;
+    /* Round 9: both heads in a graphics mode (AR10 bit 0), the desktop's VBE
+     * mode in which CiukiOS binds the module (a GL client's OPEN). */
+    H.g.ar[0][0x10] = H.g.ar[1][0x10] = 0x01;
     H.g.regs[0x00c040 / 4] = 0x00000033;
     H.g.regs[0x004000 / 4] = 0x80000000; H.g.regs[0x004004 / 4] = 0x0000940a;
     H.g.regs[0x004020 / 4] = 0x80000000; H.g.regs[0x004024 / 4] = 0x0000cb0a;
@@ -1836,6 +1865,117 @@ static void test_dos_handoff(const struct chip *c)
     board_down();
 }
 
+/* Round 9 (directive "Round 9": KMS, dispnv04 on fx-gpuplat's KMS core;
+ * design 21.5): the display units' mode objects through the layer's KMS core
+ * on a primary DRM file (the first one opened is the DRM master, drm_auth.c
+ * drm_master_open, so GETCONNECTOR probes: drm_mode_getconnector ->
+ * drm_helper_probe_single_connector_modes with force). The model's VBIOS
+ * lists one CRT on DAC A with its DDC bus (vbios_build): two CRTCs (both
+ * heads, dispnv04/disp.c:247-249), one DAC encoder for heads A and B, one
+ * VGA connector (nouveau_connector.c: no connector table, an ANALOG entry
+ * only). A monitor without EDID (DDC NACKed) is found by the DAC's load
+ * (nv17_dac_detect, dispnv04/dac.c) and gets the no-EDID modes up to
+ * 1024x768 (drm_probe_helper.c drm_add_modes_noedid); without the load it
+ * is disconnected with no mode. The probe puts back every register it
+ * borrowed (dac.c nv17_dac_sample_load). The module is the layer's OBJECTS
+ * policy (gpu-platform-complete.md 13.2): SETCRTC is refused before the
+ * driver runs and nothing reaches the board. */
+/* drm_mode.h struct drm_mode_get_connector @connection: enum
+ * drm_connector_status (1 connected, 2 disconnected, 3 unknown). */
+#define NV30T_CONNECTED 1u
+#define NV30T_DISCONNECTED 2u
+static void display_objects(const struct chip *c)
+{
+    struct linuxdrm_file *f = NULL;
+    int section = failures, r;
+    CHECK(linuxdrm_open(DEV, 101, 0, &f) == 0 && f, "%s: primary DRM file", c->name);
+    if (!f)
+        return;
+    struct drm_mode_card_res res = {0};
+    r = kioctl(f, DRM_IOCTL_MODE_GETRESOURCES, &res);
+    CHECK(r == 0 && res.count_crtcs == 2 && res.count_encoders == 1 && res.count_connectors == 1 && res.count_fbs == 0,
+          "%s: GETRESOURCES %d: %u CRTCs %u encoders %u connectors %u framebuffers", c->name, r, res.count_crtcs,
+          res.count_encoders, res.count_connectors, res.count_fbs);
+    uint32_t crtcs[4] = {0}, encoders[4] = {0}, connectors[4] = {0};
+    res.crtc_id_ptr = (uintptr_t)crtcs;
+    res.encoder_id_ptr = (uintptr_t)encoders;
+    res.connector_id_ptr = (uintptr_t)connectors;
+    r = kioctl(f, DRM_IOCTL_MODE_GETRESOURCES, &res);
+    CHECK(r == 0 && crtcs[0] && crtcs[1] && encoders[0] && connectors[0] && res.max_width == 4096 &&
+          res.max_height == 4096, "%s: GETRESOURCES ids %d (%u %u %u %u, max %ux%u)", c->name, r, crtcs[0], crtcs[1],
+          encoders[0], connectors[0], res.max_width, res.max_height);
+    static const uint32_t borrowed[] = { 0x680608, 0x68052c, 0x680610, 0x682608, 0x682610, 0x001588 };
+    uint32_t before[sizeof(borrowed) / sizeof(borrowed[0])];
+    for (unsigned i = 0; i < sizeof(borrowed) / sizeof(borrowed[0]); i++)
+        before[i] = H.g.regs[borrowed[i] / 4];
+    uint8_t cr44 = H.g.vga[0][0][0x44];
+    /* a monitor on the DAC, no EDID */
+    H.g.dac_load = 1;
+    H.g.dac_samples = 0;
+    struct drm_mode_get_connector gc = {0};
+    gc.connector_id = connectors[0];
+    r = kioctl(f, DRM_IOCTL_MODE_GETCONNECTOR, &gc);
+    CHECK(r == 0 && gc.connection == NV30T_CONNECTED && gc.connector_type == DRM_MODE_CONNECTOR_VGA &&
+          gc.count_modes > 0 && gc.count_modes <= 32 && gc.count_encoders == 1 && H.g.dac_samples > 0,
+          "%s: GETCONNECTOR (load) %d: connection %u type %u, %u modes, %u encoders, %u DAC samples", c->name, r,
+          gc.connection, gc.connector_type, gc.count_modes, gc.count_encoders, H.g.dac_samples);
+    struct drm_mode_modeinfo modes[32];
+    uint32_t enc[4] = {0};
+    if (gc.count_modes > 32)
+        gc.count_modes = 32;
+    gc.modes_ptr = (uintptr_t)modes;
+    gc.encoders_ptr = (uintptr_t)enc;
+    gc.count_props = 0;
+    r = kioctl(f, DRM_IOCTL_MODE_GETCONNECTOR, &gc);
+    unsigned largest = 0, xga = 0;
+    for (unsigned i = 0; r == 0 && i < gc.count_modes; i++) {
+        if ((unsigned)modes[i].hdisplay * modes[i].vdisplay > largest)
+            largest = (unsigned)modes[i].hdisplay * modes[i].vdisplay;
+        if (modes[i].hdisplay == 1024 && modes[i].vdisplay == 768)
+            xga++;
+    }
+    CHECK(r == 0 && enc[0] == encoders[0] && xga && largest == 1024u * 768u,
+          "%s: GETCONNECTOR modes %d: encoder %u, largest %u pixels, 1024x768 %u", c->name, r, enc[0], largest, xga);
+    for (unsigned i = 0; i < sizeof(borrowed) / sizeof(borrowed[0]); i++)
+        CHECK(H.g.regs[borrowed[i] / 4] == before[i], "%s: load detection left %06x at %08x (was %08x)", c->name,
+              borrowed[i], H.g.regs[borrowed[i] / 4], before[i]);
+    CHECK(H.g.vga[0][0][0x44] == cr44, "%s: the probe moved CR44 %02x -> %02x", c->name, cr44, H.g.vga[0][0][0x44]);
+    struct drm_mode_get_encoder ge = {0};
+    ge.encoder_id = encoders[0];
+    r = kioctl(f, DRM_IOCTL_MODE_GETENCODER, &ge);
+    CHECK(r == 0 && ge.encoder_type == DRM_MODE_ENCODER_DAC && ge.possible_crtcs == 3 && ge.crtc_id == 0,
+          "%s: GETENCODER %d: type %u possible CRTCs %x CRTC %u", c->name, r, ge.encoder_type, ge.possible_crtcs,
+          ge.crtc_id);
+    struct drm_mode_crtc gcrtc = {0};
+    gcrtc.crtc_id = crtcs[0];
+    r = kioctl(f, DRM_IOCTL_MODE_GETCRTC, &gcrtc);
+    CHECK(r == 0 && gcrtc.fb_id == 0 && gcrtc.mode_valid == 0 && gcrtc.gamma_size == 256,
+          "%s: GETCRTC %d: fb %u mode_valid %u gamma %u", c->name, r, gcrtc.fb_id, gcrtc.mode_valid, gcrtc.gamma_size);
+    /* OBJECTS: never committed */
+    struct drm_mode_crtc set = {0};
+    uint32_t conn = connectors[0], writes = H.g.writes;
+    set.crtc_id = crtcs[0];
+    set.set_connectors_ptr = (uintptr_t)&conn;
+    set.count_connectors = 1;
+    set.mode = modes[0];
+    set.mode_valid = 1;
+    r = kioctl(f, DRM_IOCTL_MODE_SETCRTC, &set);
+    CHECK(r == -EACCES && H.g.writes == writes, "%s: SETCRTC under OBJECTS = %d, %u register writes", c->name, r,
+          H.g.writes - writes);
+    /* the monitor unplugged: disconnected, no mode */
+    H.g.dac_load = 0;
+    memset(&gc, 0, sizeof(gc));
+    gc.connector_id = connectors[0];
+    r = kioctl(f, DRM_IOCTL_MODE_GETCONNECTOR, &gc);
+    CHECK(r == 0 && gc.connection == NV30T_DISCONNECTED && gc.count_modes == 0,
+          "%s: GETCONNECTOR (no load) %d: connection %u, %u modes", c->name, r, gc.connection, gc.count_modes);
+    CHECK(linuxdrm_close(f) == 0, "%s: primary file close", c->name);
+    printf("%s display: dispnv04 on the layer's KMS core (OBJECTS): 2 CRTCs, a DAC encoder, a VGA connector from the "
+           "DCB; a monitor without EDID found by DAC load (%u samples, the DAC registers put back), its no-EDID modes "
+           "up to 1024x768; unplugged: disconnected; SETCRTC refused before the driver %s\n", c->name,
+           H.g.dac_samples, failures == section ? "PASS" : "FAIL");
+}
+
 static void test_chip(const struct chip *c, enum rom_source source)
 {
     struct nv61_io io = make_io();
@@ -1850,9 +1990,36 @@ static void test_chip(const struct chip *c, enum rom_source source)
     int ret, section = failures;
 
     CHECK(board_up(c, source) == 0, "model");
+    /* Round 9 (design 21.5, the CR44 precondition of the display bring-up):
+     * the firmware's VGA owner, head A (CR44 0) or head B (CR44 3, the PCI
+     * ROM and platform runs). nvkm saves it at the first devinit preinit and
+     * unslaves the CRTCs (devinit/nv04.c:410-412), unlocks the extended CRTC
+     * registers (devinit/base.c:93), and at the device's destruction, after
+     * nouveau_drm_device_fini (and with the display units the display's
+     * destroy, whose NVSetOwner calls move CR44) writes the saved owner
+     * back and locks them again (nv04.c:428-433, base.c:116;
+     * nouveau_drm.c:844-846): nv2d's take-back (engine.c: owner 0 with
+     * head A, 3 with head B) finds the firmware routing. */
+    const uint8_t fw_owner = source == ROM_PROM ? 0x00 : 0x03;
+    H.g.vga[0][0][0x44] = fw_owner;
+    /* Round 9: the NV3x runs are a board in VGA text mode (AR10 bit 0 clear;
+     * the NV34 PROM run is also the mutant runs' text-mode case): dispnv04's
+     * font save (hw.c:308-370) asks for BAR1 0-64 KiB, which the owner's
+     * io_map refuses outside the 3D heap (one io_map seam, port.c
+     * ciuki_nv61_ioremap); upstream logs it and skips the save and the
+     * restore (hw.c:332-337): one refusal at the bind, one at the unbind, the
+     * port not lost. */
+    const int text_mode = c->chipset < 0x40;
+    if (text_mode)
+        H.g.ar[0][0x10] = H.g.ar[1][0x10] = 0x00;
     ret = nv61_bind(&io, &cfg, &o, &nv);
     CHECK(ret == 0 && nv, "%s (%s): nv61_bind = %d (model: %s; %u GART fetches, PUT %08x GET %08x)", c->name,
           rom_source_name[source], ret, H.g.error, H.g.gart_fetches, H.g.regs[0x3240 / 4], H.g.regs[0x3244 / 4]);
+    /* while bound: unlocked, CR44 where dispnv04 left it (NVSetOwner of the
+     * CRTC saves, crtc.c:674-675, last head B on these two-head chips) */
+    CHECK(!nv || ((H.g.vga[0][0][0x44] == 0x00 || H.g.vga[0][0][0x44] == 0x03) && H.g.vga[0][0][0x1f] == 0x57),
+          "%s: bound with CR44 %02x CR1F %02x (want 00 or 03, 57: unlocked)", c->name, H.g.vga[0][0][0x44],
+          H.g.vga[0][0][0x1f]);
     if (!nv) {
         printf("%s", logbuf);
         board_down();
@@ -1866,6 +2033,15 @@ static void test_chip(const struct chip *c, enum rom_source source)
     CHECK(st.family == c->family, "%s: family %u, want %u", c->name, st.family, c->family);
     CHECK(st.ram_size == VRAM && st.ram_user == VRAM - c->reserved, "%s: ram %llu user %llx (want %x)", c->name,
           (unsigned long long)st.ram_size, (unsigned long long)st.ram_user, VRAM - c->reserved);
+    /* Round 9 (design 21.2): the owner computes the same ram_user before the
+     * bind (nv61.h nv61_ram_user, nouveau61_platform.c layout) from the
+     * registers nvkm reads, so its 3D heap never reaches nvkm's instance
+     * memory (ciuki_nv61_reserve_vram refuses a heap past ram_user). */
+    {
+        uint64_t owner_view = nv61_ram_user(c->boot0, nv40gm_read(&H.g, 0x10020c), nv40gm_read(&H.g, 0x1540));
+        CHECK(owner_view == st.ram_user, "%s: nv61_ram_user %llx, the bound module's ram_user %llx", c->name,
+              (unsigned long long)owner_view, (unsigned long long)st.ram_user);
+    }
     {
         char want[64];
         snprintf(want, sizeof(want), "using image from %s", rom_source_name[source]);
@@ -1885,7 +2061,10 @@ static void test_chip(const struct chip *c, enum rom_source source)
      * NV04 MMU's VMM limit (nouveau_ttm.c:333). */
     info.device = DEV;
     CHECK(linuxdrm_call(nv30t_info_op, &info) == 0, "%s: info", c->name);
-    CHECK(info.ram_user == st.ram_user && info.vram_available == HEAP_BYTES - 4096 && info.gart_available > 0 &&
+    /* Round 9: and the two CRTCs' 64x64x32 cursor objects dispnv04 pins in
+     * VRAM (crtc.c:1327-1333). */
+    CHECK(info.ram_user == st.ram_user && info.vram_available == HEAP_BYTES - 4096 - 2 * 64 * 64 * 4 &&
+          info.gart_available > 0 &&
           info.kernel_chid >= 0 &&
           !info.kernel_push_vram && info.fence_class, "%s: VRAM %llx GART %llx kernel channel %d push in %s, fence %d",
           c->name, info.vram_available, info.gart_available, info.kernel_chid,
@@ -1897,22 +2076,26 @@ static void test_chip(const struct chip *c, enum rom_source source)
      * nvkm used fits nouveau61_platform.c cookie_need (BAR0 twice: the
      * detect-only device and the real one, nouveau_drm.c:773-791; the RAMIN
      * BAR; 4 MiB of VBIOS images) */
-    CHECK(iom.total > 0 && iom.refused == 0, "%s: BAR1 io maps %u (refused %u)", c->name, iom.total, iom.refused);
+    CHECK(iom.total > 0 && iom.refused == (unsigned)text_mode, "%s: BAR1 io maps %u (refused %u, want %d)", c->name,
+          iom.total, iom.refused, text_mode);
     CHECK(st.cookie_used && st.cookie_used <= 2 * NV40GM_BAR0_BYTES + (c->chipset >= 0x40 ? NV40GM_BAR2_BYTES : 0) +
           (4u << 20), "%s: cookie bytes used %u", c->name, st.cookie_used);
     {
         unsigned k;
         const char *name;
+        /* Round 9: the display units linked, no excluded entry point is
+         * reached by the bind (before: nv04_disp_new, the headless
+         * nouveau_display_create and nouveau_bios_init). */
         for (k = 0; (name = nv61_excluded_name(nv, k)); k++)
-            CHECK(!strcmp(name, "nv04_disp_new") || !strcmp(name, "nouveau_bios_init") ||
-                  !strcmp(name, "nouveau_display_create"), "%s: unexpected excluded entry point reached: %s",
-                  c->name, name);
+            CHECK(0, "%s: unexpected excluded entry point reached: %s", c->name, name);
     }
     printf("%s bind: nouveau_drm_init + nouveau_drm_probe on the layer, VBIOS from %s (version %02x.%02x.%02x.%02x.%02x), "
            "clocks %d/%d/%d kHz, ram_user %llu KiB, owner heap reserved, kernel channel %d in GART, NV17 fences %s\n",
            c->name, rom_source_name[source], st.bios_version[0], st.bios_version[1], st.bios_version[2],
            st.bios_version[3], st.bios_version[4], st.clk_core_khz, st.clk_shader_khz, st.clk_mem_khz,
            (unsigned long long)st.ram_user / 1024, info.kernel_chid, failures == section ? "PASS" : "FAIL");
+    section = failures;
+    display_objects(c);
     section = failures;
 
     uint32_t fetches = H.g.gart_fetches, walks = H.g.gart_walks, sg = H.g.sg_fetches;
@@ -1985,9 +2168,14 @@ static void test_chip(const struct chip *c, enum rom_source source)
           c->name, ls.bugs, ls.hangs, ls.quarantined, ls.last_bug);
     ret = nv61_unbind(nv);
     CHECK(ret == 0, "%s: nv61_unbind = %d", c->name, ret);
+    CHECK(H.g.vga[0][0][0x44] == fw_owner && H.g.vga[0][0][0x1f] == 0x99,
+          "%s: unbound with CR44 %02x CR1F %02x (want the firmware owner %02x, locked 99)", c->name,
+          H.g.vga[0][0][0x44], H.g.vga[0][0][0x1f], fw_owner);
     /* round 8: every io mapping of BAR1 the module made was ended by it */
-    CHECK(iom.live == 0 && iom.refused == 0, "%s: %u BAR1 io maps left after the unbind (%u refused)", c->name,
-          iom.live, iom.refused);
+    CHECK(iom.live == 0 && iom.refused == 2u * (unsigned)text_mode, "%s: %u BAR1 io maps left after the unbind "
+          "(%u refused, want %d)", c->name, iom.live, iom.refused, 2 * text_mode);
+    CHECK(!text_mode || strstr(logbuf, "Failed to map VRAM, cannot save/restore VGA fonts"),
+          "%s: text mode without upstream's font-save refusal record", c->name);
     linuxdrm_get_stats(NULL, &ls);
     /* The first bind leaves exactly the caches Linux keeps for reuse: the
      * per-CPU radix-tree preload pool idr_preload fills in drm_minor_alloc

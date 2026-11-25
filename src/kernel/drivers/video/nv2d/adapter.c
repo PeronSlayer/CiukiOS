@@ -79,6 +79,23 @@ static bool safe_extent(uint32_t start, uint32_t bytes)
     }
     return true;
 }
+/* fx-nv30 round 9 (directive "Round 9"; docs/design/f7-family-nvidia-nv30.md
+ * 21.1): the framebuffer aperture is BAR1 as the registry sized it at
+ * enumeration (core/registry.c pci_size_bars), bounded by the firmware's
+ * VBE total memory. A board with more VRAM than BAR1 (512 MiB GeForce 7,
+ * 256 MiB BAR1) reaches only the BAR's window through the CPU, so the 2D
+ * owner lays itself out in that window as the upstream drivers do:
+ * xf86-video-nv 2.1.17 nv_setup.c:319-320 clamps the VRAM it uses to
+ * 256 MiB and nv_driver.c:1771, 1786-1793 place the push buffer, scratch
+ * and cursor below FbMapSize, the size libpciaccess maps from BAR1
+ * (nv_driver.c:2013); Linux 6.1.100 nouveau's CPU-reachable VRAM is
+ * BAR1's size (nouveau_bo.c:1222 mappable = resource_size(device, 1)).
+ * 0 when neither figure is known. */
+static uint32_t aperture(const struct pci_func *p)
+{
+    uint32_t bytes=g_boot.display.vram_bytes, bar=p ? pci_bar_bytes(p,1) : 0;
+    return bar && bar<bytes ? bar : bytes;
+}
 static bool owns(const struct fb_device *f)
 {
     const struct pci_func *p=display_driver_owner();
@@ -87,11 +104,13 @@ static bool owns(const struct fb_device *f)
         const struct pci_func *candidate=pci_get(i);
         if (candidate && candidate->class_code==3) displays++;
     }
-    if (displays!=1 || !f || !probe(p) || (p->bar[1]&~15u)!=f->phys ||
-        !nv2d_format(f) || !g_boot.display.vram_bytes || f->size>g_boot.display.vram_bytes ||
-        !safe_extent(f->phys,g_boot.display.vram_bytes) ||
+    if (displays!=1 || !f || !probe(p)) return false;
+    uint32_t window=aperture(p);
+    if ((p->bar[1]&~15u)!=f->phys ||
+        !nv2d_format(f) || !window || f->size>window ||
+        !safe_extent(f->phys,window) ||
         !safe_extent(p->bar[0]&~15u,NV2D_MMIO_BYTES) ||
-        ((uint64_t)(p->bar[0]&~15u)<(uint64_t)f->phys+g_boot.display.vram_bytes &&
+        ((uint64_t)(p->bar[0]&~15u)<(uint64_t)f->phys+window &&
          (uint64_t)f->phys<(uint64_t)(p->bar[0]&~15u)+NV2D_MMIO_BYTES) ||
         f->handle<0 || !registry_valid(f->handle,f->generation)) return false;
     const struct resource *r=registry_get((unsigned)f->handle);
@@ -205,12 +224,22 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     unsigned arch=nv2d_architecture(chip);
     if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
     uint32_t vram=nv2d_vram(&io,arch);
-    /* NV40 instance storage is at physical chip VRAM's top. Taking a smaller
-     * firmware aperture would reserve the wrong address for that storage. */
-    if (arch>=0x40 && vram!=g_boot.display.vram_bytes) {
-        declined="instance_extent_unproved"; return NULL;
-    }
-    if (vram>g_boot.display.vram_bytes) vram=g_boot.display.vram_bytes;
+    /* Round 9 (design 21.1): the 2D window is the smallest of the VRAM,
+     * the BAR1 aperture and the firmware's figure (aperture above), every
+     * layout limit below derives from it as xf86-video-nv's from FbMapSize
+     * (nv_hw.c:962, 978, 1000, 1186-1187: tile, DMA object and PGRAPH
+     * limits FbMapSize - 1). The NV40 instance storage at the physical end
+     * of VRAM (Linux instmem/nv40.c:164: "PRAMIN aperture maps over the end
+     * of vram") is written only through BAR0's PRAMIN window (dma_hw.c,
+     * hardware.c: 0x710000+, xf86-video-nv nv_setup.c:394) and never through
+     * BAR1: when the window ends below it, nothing of this owner, fbdev or
+     * the 3D heap (inside the window, below nouveau's ram_user) reaches it;
+     * when the window is the whole VRAM the owner's tail covers its end.
+     * Before round 9 an NV40-class board whose firmware figure differed from
+     * its VRAM was refused ("instance_extent_unproved"), so a 512 MiB
+     * GeForce 7 with a 256 MiB BAR1 got neither 2D nor 3D. */
+    uint32_t window=aperture(display_driver_owner());
+    if (vram>window) vram=window;
     tail_bytes=nv2d_tail_bytes(arch);
     vram&=~(tail_bytes-1);
     if (vram<tail_bytes || f->size>vram-tail_bytes) {
@@ -234,7 +263,7 @@ int nv2d_mesa_view(struct nv2d_mesa_view *v)
     const struct pci_func *p=display_driver_owner();
     if (!v || !p || !engine.active || engine.quarantined || !io_valid(NULL)) return -ENODEV;
     *v=(struct nv2d_mesa_view){.engine=&engine,.fb=activation_fb,.bar0=register_phys,.bar1=activation_fb.phys,
-        .bar1_bytes=g_boot.display.vram_bytes,.vram_bytes=active_vram,.device=engine.device};
+        .bar1_bytes=aperture(p),.vram_bytes=active_vram,.device=engine.device};
     return 0;
 }
 /* Hand-off: the owner's own stop path (idle proof, cursor hidden, inactive). */

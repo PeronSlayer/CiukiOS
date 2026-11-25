@@ -57,10 +57,18 @@
 #define CIUKI_NV61_PARAM_T_charp char *
 #define CIUKI_NV61_PARAM_T_int int
 #define CIUKI_NV61_PARAM_T_bool bool
+#ifdef CIUKI_NV61_OTHER_MODULE
+/* Round 9 (design 21.5): a unit of another Linux module linked into this
+ * one (the drm/i2c encoder drivers, build.py DISPLAY_I2C: ch7006.debug,
+ * ch7006.tv_norm, which Linux keeps apart from nouveau.debug by the module
+ * name) keeps its upstream default and gets no accessor. */
+#define module_param_named(name, value, type, perm) extern int ciuki_nv61_param_semicolon_##name
+#else
 #define module_param_named(name, value, type, perm) \
     CIUKI_NV61_PARAM_T_##type *ciuki_nv61_param_##name(void); \
     CIUKI_NV61_PARAM_T_##type *ciuki_nv61_param_##name(void) { return &(value); } \
     extern int ciuki_nv61_param_semicolon_##name
+#endif
 
 /* ---- what nvkm reaches through headers the layer does not include -------- */
 #include <linux/kref.h>
@@ -147,7 +155,7 @@ static inline int schedule_hrtimeout(ktime_t *expires, const enum hrtimer_mode m
 static inline bool is_swiotlb_active(struct device *d) { (void)d; return false; }
 
 /* ---- MMIO through the owner (port.c) ------------------------------------- */
-void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size);
+void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size, int caching);
 void ciuki_nv61_iounmap(volatile void __iomem *addr);
 u8 ciuki_nv61_ioread8(const volatile void __iomem *addr);
 u16 ciuki_nv61_ioread16(const volatile void __iomem *addr);
@@ -189,11 +197,14 @@ void ciuki_nv61_memset_io(volatile void __iomem *dst, int c, size_t n);
 #undef memcpy_fromio
 #undef memcpy_toio
 #undef memset_io
-#define ioremap(o, s) ciuki_nv61_ioremap((o), (s))
-#define ioremap_wc(o, s) ciuki_nv61_ioremap((o), (s))
-#define ioremap_uc(o, s) ciuki_nv61_ioremap((o), (s))
-#define ioremap_cache(o, s) ciuki_nv61_ioremap((o), (s))
-#define ioremap_wt(o, s) ciuki_nv61_ioremap((o), (s))
+/* Round 9: the caching each variant asks for (the layer's ioremap macros,
+ * ciuki_linuxdrm.h: 0 cached, 1 write-combined, 2 uncached), which the
+ * port passes on to the layer's io_map for BAR1 (port.c). */
+#define ioremap(o, s) ciuki_nv61_ioremap((o), (s), 2)
+#define ioremap_wc(o, s) ciuki_nv61_ioremap((o), (s), 1)
+#define ioremap_uc(o, s) ciuki_nv61_ioremap((o), (s), 2)
+#define ioremap_cache(o, s) ciuki_nv61_ioremap((o), (s), 0)
+#define ioremap_wt(o, s) ciuki_nv61_ioremap((o), (s), 2)
 #define iounmap(a) ciuki_nv61_iounmap(a)
 #define ioread8(a) ciuki_nv61_ioread8(a)
 #define ioread16(a) ciuki_nv61_ioread16(a)
@@ -405,6 +416,12 @@ static inline void vga_switcheroo_init_domain_pm_ops(struct device *d, struct de
 static inline void vga_switcheroo_fini_domain_pm_ops(struct device *d) { (void)d; }
 static inline int vga_switcheroo_process_delayed_switch(void) { return -EINVAL; }
 static inline bool vga_switcheroo_handler_flags(void) { return false; }
+/* Round 9 (design 21.5): the display units' DDC switching
+ * (nouveau_connector.c:435-447, 583-585) with CONFIG_VGA_SWITCHEROO off:
+ * no handler flag is ever set, the DDC lock is refused. */
+#define VGA_SWITCHEROO_CAN_SWITCH_DDC (1 << 0)
+static inline int vga_switcheroo_lock_ddc(struct pci_dev *p) { (void)p; return -ENODEV; }
+static inline int vga_switcheroo_unlock_ddc(struct pci_dev *p) { (void)p; return -ENODEV; }
 /* include/linux/platform_device.h: the module binds only to PCI. */
 struct platform_device { int id; struct device dev; };
 #define to_platform_device(d) container_of((d), struct platform_device, dev)
@@ -431,6 +448,15 @@ static inline int dmi_check_system(const struct dmi_system_id *list) { (void)lis
 /* ---- acpi (bios/shadowacpi.c without CONFIG_ACPI) ------------------------- */
 typedef void *acpi_handle;
 struct acpi_device;
+/* Round 9 (design 21.5): the display units without CONFIG_ACPI. acpi/video.h
+ * is included by nouveau_display.c, which uses it only under CONFIG_ACPI
+ * (nouveau_display.c:521-556); acpi/button.h's !CONFIG_ACPI_BUTTON form
+ * (include/acpi/button.h:12-15, v6.1.100): the lid is open, so
+ * nouveau_connector.c:727-728 keeps a panel's mode as on a machine without
+ * the ACPI button driver. */
+static inline int acpi_lid_open(void) { return 1; }
+/* ---- lib/string_helpers.c (dispnv04/tvnv17.c:653 TV norm option) --------- */
+int match_string(const char *const *array, size_t n, const char *string);
 /* ---- linux/reboot.h (therm/temp.c critical temperature) ------------------- */
 void ciuki_nv61_orderly_poweroff(bool force);
 #define orderly_poweroff(f) ciuki_nv61_orderly_poweroff(f)

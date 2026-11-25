@@ -373,11 +373,22 @@ static const struct nv61_io io = {.read = read32, .write = write32, .read16 = re
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation
- * at the top of VRAM is reached through BAR0 PRAMIN or the RAMIN BAR. */
+ * at the top of VRAM is reached through BAR0 PRAMIN or the RAMIN BAR.
+ * Round 9 (design 21.2): the heap also ends at nouveau's ram_user (nvkm's
+ * instance memory at the end of VRAM is outside its TTM range manager,
+ * nouveau_ttm.c:317, user.c:158-162): 6.5-8 MiB on NV40-class boards,
+ * 512 KiB on NV3x, more than the owner's tail, so a heap ending at the tail
+ * failed ciuki_nv61_reserve_vram on every board. nv.view.vram_bytes is the
+ * owner's 2D window (adapter.c start: VRAM, the BAR1 aperture and the
+ * firmware's figure, the smallest), so on a board with more VRAM than BAR1
+ * the heap stays inside the CPU-reachable aperture, where upstream's
+ * mappable range is (nouveau_bo.c:1222). */
 static int layout(void)
 {
     uint32_t first = (nv.view.fb.size + 0xfffffu) & ~0xfffffu;
     uint32_t end = nv.view.vram_bytes - nv2d_tail_bytes(nv2d_architecture(nv.view.device) >= 0x40 ? 0x40 : 0x30);
+    uint64_t ram_user = nv61_ram_user(read32(NULL, 0, 0), read32(NULL, 0, 0x10020c), read32(NULL, 0, 0x1540));
+    if (ram_user < end) end = (uint32_t)ram_user & ~(NV61_PAGE - 1u);
     if (end <= first || end - first < (4u << 20)) return -ENOSPC;
     if (!nv.heap) {
         int e = nv2d_nv61_heap(first, end - first);   /* round 8: claimed, mapped on demand (io_map) */

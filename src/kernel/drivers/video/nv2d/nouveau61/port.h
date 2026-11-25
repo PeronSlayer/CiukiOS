@@ -15,6 +15,7 @@ struct ciuki_nv61_window {
     u32 size, offset;
     int bar;          /* -1: a read-only RAM window (a VBIOS image) */
     const u8 *ram;
+    u32 shares;       /* round 9: further ioremaps of the identical BAR range (port.c) */
 };
 /* The PLATFORM VBIOS source's bus address (x86 legacy shadow) and the
  * read-only RAM window for one image (port.c). */

@@ -270,6 +270,11 @@ static const struct linuxdrm_module nv61_module = {
     .family = NV61_FAMILY_NV30,
     .driver = NULL,   /* nouveau's driver_pci, registered by its own probe */
     .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ,
+    /* Round 9 (design 21.5): the display units are linked; their CRTCs,
+     * encoders and connectors are created and probed, never committed
+     * (gpu-platform-complete.md 13.2): nv2d keeps the scanout until the
+     * nouveau DDX makes the module the family's mode provider. */
+    .kms = LINUXDRM_KMS_OBJECTS,
     .probe = nv61_probe,
     .remove = nv61_remove,
 };

@@ -64,16 +64,32 @@
 #include "subdev/clk/pll.h"
 #include "subdev/i2c/pad.h"
 #include <subdev/pmu.h>
+#include "engine/disp/priv.h"   /* round 9: nv50_disp_root_mthd_ */
+#include "engine/disp/dp.h"     /* round 9: nvkm_dp_new, nvkm_dp_disable */
 #include "port.h"
 
 #define NV61_EXCLUDED_CTOR(name, type) \
     int name(struct nvkm_device *device, enum nvkm_subdev_type t, int inst, struct type **p) \
     { (void)device; (void)t; (void)inst; (void)p; return ciuki_nv61_excluded(#name); }
 
-/* NV30-NV4x/NV6x chip-table units of later rounds (design document, "Kernel
- * port plan"): round 4 adds the NV04 display. (Round 2's VBIOS, devinit,
- * clock, GPIO, I2C, thermal, voltage, MPEG and PM units are compiled now.) */
-NV61_EXCLUDED_CTOR(nv04_disp_new, nvkm_disp)
+/* NV30-NV4x/NV6x chip-table units: round 2's VBIOS, devinit, clock, GPIO,
+ * I2C, thermal, voltage, MPEG and PM units and (round 9, design 21.5) the
+ * NV04 display engine, nvkm/engine/disp nv04.c, are compiled now. */
+
+/* Round 9 (design 21.5): the NV50+ and DisplayPort references of the nvkm
+ * display units the module links (build.py DISPLAY). Recorded refusals and
+ * a no-op, never reached on NV30-NV4x: udisp.c:60-61 takes
+ * nv50_disp_root_mthd_ only when card_type >= NV_50; base.c:268-269 calls
+ * nvkm_dp_new for a DCB_OUTPUT_DP entry, which a pre-NV50 DCB (version
+ * below 4.0) never lists, and its -ENODEV skips that entry (base.c:279-
+ * 286); outp.c:267 calls nvkm_dp_disable for a DP output only, which
+ * nvkm_dp_new never created. */
+int nv50_disp_root_mthd_(struct nvkm_object *object, u32 mthd, void *argv, u32 argc)
+{ (void)object; (void)mthd; (void)argv; (void)argc; return ciuki_nv61_excluded("nv50_disp_root_mthd_"); }
+int nvkm_dp_new(struct nvkm_disp *disp, int index, struct dcb_output *dcbE, struct nvkm_outp **poutp)
+{ (void)disp; (void)index; (void)dcbE; (void)poutp; return ciuki_nv61_excluded("nvkm_dp_new"); }
+void nvkm_dp_disable(struct nvkm_outp *outp, struct nvkm_ior *ior)
+{ (void)outp; (void)ior; ciuki_nv61_excluded("nvkm_dp_disable"); }
 
 /* Other generations: NV04-NV2x boards belong to the Linux v3.3 port
  * (nv2d/mesa) and never reach this one (nv61_create refuses them before

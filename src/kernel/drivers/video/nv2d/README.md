@@ -19,11 +19,17 @@ Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.
 Integrated/UMA devices, unsupported formats (including packed 24 bpp), active
 firmware DMA, ambiguous heads and nonzero scanout starts refuse before engine
-setup. Donor pitch alignment and geometry limits remain. NV40 requires chip
-and firmware VRAM extents to agree before reserving instance storage.
+setup. Donor pitch alignment and geometry limits remain. The 2D window is
+the smallest of the chip's VRAM (clamped at 256 MiB, as the donor's
+nv_setup.c), the registry's BAR1 size and the firmware's VRAM figure
+(fx-nv30 round 9, design f7-family-nvidia-nv30.md 21.1). A 512 MiB board
+behind a 256 MiB BAR1 lays its 2D out in the BAR's window. The NV40
+instance storage at the physical end of VRAM is written only through BAR0's
+PRAMIN window.
 
-The reservation contains disjoint scratch, ring and cursor areas, plus the
-NV40 top 512 KiB for instance memory. The ring has a 0x7fff byte limit and
+The reservation sits at the top of the window. It contains disjoint scratch,
+ring and cursor areas; when the window is the whole VRAM, it also covers the
+NV40 top 512 KiB of instance memory. The ring has a 0x7fff byte limit and
 32-byte fetches; its eight-NOP prefix and jump/PUT ordering implement the X
 nv wrap workaround. No NV40 PIO credit register is read. GET and PUT are
 validated, and every poll has both a 20 ms deadline and an iteration cap.
@@ -59,8 +65,15 @@ NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
 `nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
 `nouveau61_platform.c`. The canonical build stages it
 (`scripts/build_kernel.py` `stage_nouveau61`) and links it into VMM.ELF only
-with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); until its render3d
-backend exists, GL on these boards stays on the software provider.
+with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); without the switch,
+GL on these boards stays on the software provider (with it, the module's
+render3d backend and `ciukigl-nv30.dll`, round 8, design 20.4-20.5). Since
+round 9 (design 21.10) the module includes nouveau's NV04-class display
+(dispnv04) under the layer's OBJECTS policy: while a GL client keeps it
+bound it creates and probes CRTCs, encoders and connectors from the VBIOS's
+DCB and never commits a mode; nv2d keeps the scanout. Upstream's own unbind
+writes back the firmware's VGA head owner (CR44, nvkm devinit/nv04.c) that
+nv2d's take-back checks.
 
 
 This family explicitly selects software 3D. The inspected nouveau_vieux and

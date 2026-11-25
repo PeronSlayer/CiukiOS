@@ -78,6 +78,55 @@ def check_hashes():
         print(f'{name}: {count} vendored files match their recorded hashes (no upstream change) PASS', flush=True)
 
 
+def check_link_records(link):
+    """Round 9 (lead decision: the nouveau 6.1.100 rows in the About credits
+    come with the link switch): with NOUVEAU61_LINK the About rows of
+    NOUVEAU61_CREDITS are in docs/credits.md (System, Status image) and
+    apps/desktop/credits.inc, and the image carries NOUVEAU61_NOTICES; without
+    it none of them, and the retained-source inventory names the switch.
+    `link` is the switch value checked (the self-test flips it); the
+    findings are returned."""
+    import re
+    bk = load('bk_records', ROOT / 'scripts/build_kernel.py')
+    image = load('image_records', ROOT / 'scripts/build_image.py')
+    credits_md = (ROOT / 'docs/credits.md').read_text()
+    inc = (ROOT / 'apps/desktop/credits.inc').read_text()
+    rows_md = re.findall(r'^\| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \| [^|]+ \| ([^|]+?) \|$', credits_md, re.M)
+    rows_inc = re.findall(r'^CREDIT\(0, "([^"]*)", "([^"]*)", "([^"]*)"\)$', inc, re.M)
+    notices = image.desktop_license_payloads(link)
+    problems = []
+    for row in bk.NOUVEAU61_CREDITS:
+        in_md = any((n, v, l, st) == (*row, 'image') for n, v, l, st in rows_md)
+        in_inc = tuple(row) in rows_inc
+        if link and not (in_md and in_inc):
+            problems.append(f'NOUVEAU61_LINK on: About row {row[0]!r} missing (docs/credits.md {in_md}, '
+                            f'credits.inc {in_inc})')
+        if not link and (in_inc or any(n == row[0] for n, *_ in rows_md)):
+            problems.append(f'NOUVEAU61_LINK off: About row {row[0]!r} present')
+    for name, source in bk.NOUVEAU61_NOTICES.items():
+        assert (ROOT / source).is_file(), source
+        shipped = notices.get(f'/system/licenses/{name}') == ROOT / source
+        if shipped != bool(link):
+            problems.append(f'notice {name}: shipped {shipped}, NOUVEAU61_LINK {link}')
+    if not link and 'NOUVEAU61_LINK' not in credits_md:
+        problems.append('docs/credits.md: the retained-source inventory does not name NOUVEAU61_LINK')
+    return problems
+
+
+def check_link_switch_records():
+    bk = load('bk_records', ROOT / 'scripts/build_kernel.py')
+    problems = check_link_records(bk.NOUVEAU61_LINK)
+    assert not problems, problems
+    # the switch flipped without its About rows: each row is reported (the
+    # notices follow the switch in build_image.py by themselves: both values
+    # were checked above and below)
+    caught = check_link_records(not bk.NOUVEAU61_LINK)
+    assert len(caught) == len(bk.NOUVEAU61_CREDITS) and all('About row' in c for c in caught), caught
+    print(f'NOUVEAU61_LINK={bk.NOUVEAU61_LINK}: About rows {len(bk.NOUVEAU61_CREDITS)} and image notices '
+          f'{len(bk.NOUVEAU61_NOTICES)} follow the switch; the flipped switch without its rows is caught '
+          f'({len(caught)} finding) PASS', flush=True)
+
+
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
 LINUXDRM = ROOT / 'third_party/linux-drm-6.1.100'
 KERNEL_UNDEFINED = ALLOWED_UNDEFINED | {'__udivdi3', '__umoddi3', '__divdi3', '__moddi3'}
@@ -123,6 +172,7 @@ def kernel_object():
           f'({len(layer_refs)} references in the '
           f'linuxdrm__ namespace, seam {seam}), exports {len(exported)} nv61_* symbols, needs only {other} PASS',
           flush=True)
+    display_stage(recipe, combine, kflags, out, objs, symbols)
     # The owner's platform glue against the combined object.
     glue = out / 'nv2d_nouveau61_platform.o'
     subprocess.run(['clang', *kflags, '-I', str(ROOT / 'src/kernel/include'),
@@ -148,6 +198,91 @@ def kernel_object():
           f'the layer library, exports {st["exported"]}, imports {len(kernel_names)} listed kernel names, '
           f'text/data/bss {st["sizes"]}, large statics {st["large"]}, no FPU/SIMD; NOUVEAU61_LINK={bk.NOUVEAU61_LINK} '
           f'PASS', flush=True)
+
+
+# Round 9 (design 21.5): the references of the display units (build.py
+# DISPLAY, linked since the bring-up's first step) that neither the module's
+# upstream units, the layer nor the kernel define: excluded.c's and
+# excluded_drm.c's recorded refusals and no-ops, each with the upstream line
+# that keeps it unreachable on NV30-NV4x.
+DISPLAY_SEAMS = {
+    # NV50+ display and DisplayPort (dispnv50/, nouveau_dp.c, nvkm disp/dp.c
+    # and the layer's absent display/drm_dp_helper.c, drm_dp_mst_topology.c)
+    'nv50_display_create': 'nouveau_display.c:711-716: the NV04_DISP class (rootnv04) takes nv04_display_create',
+    'nv50_disp_root_mthd_': 'nvkm/engine/disp/udisp.c:60-61: card_type >= NV_50 only',
+    'nvkm_dp_new': 'nvkm/engine/disp/base.c:268-269: DCB_OUTPUT_DP entries (DCB 4.0, NV50+) only',
+    'nvkm_dp_disable': 'nvkm/engine/disp/outp.c:267: a DP output, never created (nvkm_dp_new refused)',
+    'nouveau_dp_detect': 'nouveau_connector.c:426: a DP encoder only',
+    'nouveau_dp_irq': 'nouveau_connector.c:1194: a DP connector IRQ event only',
+    'nv50_dp_mode_valid': 'nouveau_connector.c:1085: DCB_OUTPUT_DP only',
+    'nv50_has_mst': 'nouveau_connector.c:1120: after a DP encoder check (short circuit)',
+    'drm_dp_mst_root_conn_atomic_check': 'nouveau_connector.c:1123: DP MST only (pre-NV50 is not atomic, disp.c:236-237)',
+    'drm_dp_aux_init': 'nouveau_connector.c:1388: DisplayPort/eDP connectors only',
+    'drm_dp_aux_register': 'nouveau_connector.c:917: DisplayPort/eDP connectors only',
+    'drm_dp_aux_unregister': 'nouveau_connector.c:933: DisplayPort/eDP connectors only',
+    # fbdev emulation stays off (build.py DISPLAY_OWNER): no-ops beside
+    # nouveau_fbcon_init/fini/set_suspend.
+    'nouveau_fbcon_output_poll_changed': 'nouveau_fbcon.c:497-498: upstream returns at once without an fbdev helper',
+    'nouveau_fbcon_accel_save_disable': 'dispnv04/crtc.c:920-921: mode_set_base_atomic, an fb_helper debug path',
+    'nouveau_fbcon_accel_restore': 'dispnv04/crtc.c:922-923: mode_set_base_atomic, an fb_helper debug path',
+}
+# The excluded.c/excluded_drm.c stubs of rounds 1-8 the display units
+# replaced (the headless nouveau_display_create among them): none may come
+# back beside the upstream definition. nouveau_bios_init/_takedown are the
+# glue's wrappers of the renamed upstream pair (build.py BIOS_RENAMES).
+DISPLAY_REPLACES = {'nouveau_display_create', 'nouveau_display_destroy', 'nouveau_display_init',
+                    'nouveau_display_fini', 'nouveau_display_hpd_resume', 'nouveau_display_suspend',
+                    'nouveau_display_resume', 'nouveau_display_dumb_create', 'nouveau_run_vbios_init',
+                    'nv04_disp_new',
+                    'nouveau_tv_disable', 'nouveau_ignorelid', 'nouveau_duallink', 'nouveau_hdmimhz'}
+
+
+def display_stage(recipe, combine, kflags, out, objs, symbols):
+    """Round 9: the display units are linked (build.py DISPLAY): each
+    DISPLAY_SEAMS name is defined by excluded.c/excluded_drm.c and by no
+    upstream unit, no DISPLAY_REPLACES stub is left in the glue (each is
+    defined by its upstream unit), and nouveau_bios.c defines the renamed
+    pair. The I2C encoder drivers (DISPLAY_I2C), not linked until the layer
+    creates I2C client devices, compile unchanged with the kernel's flags,
+    every reference resolved by the module, the layer or the kernel's
+    allowed names, and define nothing the module defines."""
+    module_defined = {}
+    for o in objs:
+        for n in combine.defined_globals(o):
+            module_defined.setdefault(n, []).append(o.name)
+    glue = {n for n, os_ in module_defined.items() if any('excluded' in o for o in os_)}
+    missing = sorted(n for n in DISPLAY_SEAMS if n not in glue)
+    assert not missing, missing
+    twice = sorted(n for n, os_ in module_defined.items() if len(os_) > 1)
+    assert not twice, twice
+    stubs = sorted(DISPLAY_REPLACES & glue)
+    assert not stubs, stubs
+    absent = sorted(n for n in DISPLAY_REPLACES if n not in module_defined)
+    assert not absent, absent
+    renamed = set(recipe.BIOS_RENAMES.values())
+    assert renamed <= set(module_defined) and not (renamed & glue), sorted(renamed - set(module_defined))
+    folder = out / 'display'
+    folder.mkdir(parents=True, exist_ok=True)
+    sources = recipe.display_sources()
+    dobjs = [folder / (recipe.unit_name(c) + '.o') for c in sources]
+    compile_all([['clang', *kflags, *recipe.flags(c), *recipe.includes(), '-c', str(c), '-o', str(o)]
+                 for c, o in zip(sources, dobjs)])
+    defined_staged, wanted = set(), set()
+    for o in dobjs:
+        defined_staged |= set(combine.defined_globals(o))
+        wanted |= set(combine.undefined(o))
+    unresolved = sorted(n for n in wanted - defined_staged - set(module_defined) - set(symbols) - KERNEL_UNDEFINED)
+    assert not unresolved, unresolved
+    clash = sorted(defined_staged & set(module_defined))
+    assert not clash, clash
+    sizes = subprocess.run(['llvm-size', '-B', '-t', *map(str, dobjs)], capture_output=True, text=True,
+                           check=True).stdout.splitlines()[-1].split()[:3]
+    print(f'display link: the {len(recipe.DISPLAY)} display units of LATER[4] linked ({len(recipe.DISPLAY_OWNER)} '
+          f'owner-kept: {sorted(recipe.DISPLAY_OWNER)}), their {len(DISPLAY_SEAMS)} NV50+/DP/fbcon references the '
+          f'glue\'s recorded refusals and no-ops, the {len(DISPLAY_REPLACES)} stubs of rounds 1-8 gone, '
+          f'nouveau_bios.c renamed ({sorted(renamed)}); staged: {len(sources)} I2C encoder units compiled unchanged '
+          f'with the kernel flags (text/data/bss {"/".join(sizes)}), {len(wanted)} references resolved by the module, '
+          f'the layer and the kernel PASS', flush=True)
 
 
 def upstream_san(source):
@@ -403,6 +538,16 @@ MODULE_MUTANTS = (
      'nv61_vfy_remove(vc->vfy, vusifs[i].handle);', '(void)vc;', 'libdrm refusals'),
     ('device.c', 'no idle of the kernel channel at the end of the bind: the restore\'s teardown executes SET_OBJECT '
      'of a destroyed M2MF object', 'ret = linuxdrm_call(kernel_idle, nv);', 'ret = 0;', 'DOS hand-off'),
+    # Round 9 (display units linked; design 21.5)
+    ('port.c', 'a BAR1 ioremap gets a port cookie again instead of the layer\'s io_map (dispnv04\'s text-mode '
+     'font save reaches VRAM outside the 3D heap; the owner loses the port on such an access)',
+     '    if (bar == 1)\n        return ldrm_ioremap(offset, (size_t)size, caching);\n', '    (void)caching;\n',
+     'BAR1 io maps'),
+    ('port.c', 'no shared cookie for an identical BAR range: the display\'s device map takes a third BAR0 from the '
+     'board\'s cookie reservation', 'if (win->size && !win->ram && win->bar == bar && win->size == size &&',
+     'if (0 && win->size && !win->ram && win->bar == bar && win->size == size &&', 'cookie bytes used'),
+    ('excluded_drm.c', 'nouveau_bios_init without the owner\'s VRAM reservation (the renamed upstream parse only)',
+     'int ret = ciuki_nv61_reserve_vram(nouveau_drm(dev));', 'int ret = 0;', 'owner heap'),
 )
 
 
@@ -469,6 +614,7 @@ def main():
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    check_link_switch_records()
     check_listed_changes()
     check_methods()
     verifier_test(san, out)

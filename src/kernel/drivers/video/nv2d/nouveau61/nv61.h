@@ -135,4 +135,48 @@ void nv61_get_stats(const struct nv61 *, struct nv61_stats *);
 int nv61_smoke(struct nv61 *);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);
+
+/* fx-nv30 round 9 (design 21.2): the VRAM nouveau's TTM range manager
+ * covers, [0, ram_user), as nvkm computes it before the module is bound, so
+ * the owner's 3D heap (D3) never reaches past it. ram_user = the RAM size
+ * minus the instance memory nvkm keeps at the end of VRAM
+ * (nvkm/engine/device/user.c:158-162):
+ *  - RAM size: 0x10020c & 0xff000000 on every NV30-NV4x/NV6x RAM
+ *    constructor (fb/ramnv10.c:30, ramnv20.c:31, ramnv40.c:206,
+ *    ramnv41.c:30, ramnv44.c:30, ramnv49.c:30, ramnv4e.c:30);
+ *  - NV30-NV3x (nv04_instmem_new, engine/device/base.c): 512 KiB
+ *    (instmem/nv04.c:165);
+ *  - NV40 class (nv40_instmem_new): instmem/nv40.c:164-177, vs the PGRAPH
+ *    unit count of 0x001540 bits 8-15, the class rule of nv44_gr_class
+ *    (engine/gr/nv40.h:39-45).
+ * boot0 is PMC_BOOT_0 (chipset decoded as nvkm_device_ctor does,
+ * engine/device/base.c:2962-2963). 0 for a chipset outside NV30-NV4x/NV6x
+ * or a RAM size not above the reservation. Shared by the platform
+ * (nouveau61_platform.c layout) and the module test, which checks it
+ * against the bound module's own ram_user. */
+static inline uint64_t nv61_ram_user(uint32_t boot0, uint32_t r10020c, uint32_t r1540)
+{
+    uint32_t chipset = (boot0 & 0x1ff00000u) >> 20, vs = 0, size = r10020c & 0xff000000u;
+    uint64_t reserved;
+    if (!(boot0 & 0x1f000000u) || !((chipset >= 0x30 && chipset <= 0x4f) || chipset == 0x63 ||
+                                    chipset == 0x67 || chipset == 0x68))
+        return 0;
+    if (chipset < 0x40) {
+        reserved = 512u * 1024u;
+    } else {
+        int nv44 = (chipset & 0xf0u) == 0x60 || !(0x0aafu & (1u << (chipset & 0x0fu)));
+        for (uint32_t bits = (r1540 & 0x0000ff00u) >> 8; bits; bits >>= 1)
+            vs += bits & 1u;
+        if (chipset == 0x40) reserved = 0x6aa0u * vs;
+        else if (chipset < 0x43) reserved = 0x4f00u * vs;
+        else if (nv44) reserved = 0x4980u * vs;
+        else reserved = 0x4a40u * vs;
+        reserved += 16u * 1024u;
+        reserved *= 32u;
+        reserved += 512u * 1024u;
+        reserved += 512u * 1024u;
+        reserved = (reserved + 4095u) & ~(uint64_t)4095u;
+    }
+    return size > reserved ? size - reserved : 0;
+}
 #endif

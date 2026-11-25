@@ -26,20 +26,42 @@ class NativeTests(unittest.TestCase):
         for excluded in (0x0189, 0x0329, 0x00f5, 0x0191, 0x07e0):
             self.assertNotIn(excluded, matches)
 
+    # fx-nv30 round 9 (design 21.1): the 2D window of a board with more VRAM
+    # than BAR1; each mutant must fail nv2d_adapter_test.c.
+    ADAPTER_MUTANTS = (
+        ("aperture without the registry's BAR1 size", "return bar && bar<bytes ? bar : bytes;", "(void)bar; return bytes;"),
+        ("2D window not bounded by the aperture", "    if (vram>window) vram=window;", "    (void)window;"),
+        ("view reports the firmware figure as BAR1's size", ".bar1_bytes=aperture(p),",
+         ".bar1_bytes=g_boot.display.vram_bytes,"),
+        ("ownership checks the firmware figure", "!nv2d_format(f) || !window || f->size>window ||\n        !safe_extent(f->phys,window) ||",
+         "!nv2d_format(f) || !window || f->size>window ||\n        !safe_extent(f->phys,g_boot.display.vram_bytes) ||"),
+    )
+
     def test_adapter(self):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="nv2d-adapter-", dir=folder) as tmp:
             binary = Path(tmp) / "adapter"
             sanitizer = "address,undefined" if os.environ.get("CIUKI_DISPLAY_ASAN") else "undefined"
-            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                "-fsanitize=" + sanitizer, "-fno-sanitize-recover=undefined",
-                "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/nv2d_adapter_test.c"),
-                str(ROOT / "src/kernel/drivers/video/registry.c"),
-                str(DRIVER / "engine.c"), str(DRIVER / "hardware.c"), str(DRIVER / "dma_hw.c"),
-                str(ROOT / "src/kernel/drivers/video/swdib.c"),
-                str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
+            def build(*extra):
+                subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=" + sanitizer, "-fno-sanitize-recover=undefined", *extra,
+                    "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/nv2d_adapter_test.c"),
+                    str(ROOT / "src/kernel/drivers/video/registry.c"),
+                    str(DRIVER / "engine.c"), str(DRIVER / "hardware.c"), str(DRIVER / "dma_hw.c"),
+                    str(ROOT / "src/kernel/drivers/video/swdib.c"),
+                    str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
+            build()
             subprocess.run([str(binary)], check=True)
+            text = (DRIVER / "adapter.c").read_text()
+            for n, (what, old, new) in enumerate(self.ADAPTER_MUTANTS):
+                with self.subTest(mutant=what):
+                    self.assertEqual(text.count(old), 1, what)
+                    source = Path(tmp) / f"adapter_mutant{n}.c"
+                    source.write_text(text.replace(old, new))
+                    build(f'-DNV2D_ADAPTER_SOURCE="{source}"', "-I", str(DRIVER))
+                    done = subprocess.run([str(binary)], capture_output=True, text=True)
+                    self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived')
 
     def test_model(self):
         folder = ROOT / "build/host"
@@ -101,6 +123,9 @@ class NativeTests(unittest.TestCase):
         ("no 2D take-back after the last CLOSE", "if (!nv.stopping && nv2d_mesa_restart())", "if (0)"),
         ("a presenter section of its own inside the owner stop", "    bool section = !nv.stopping;",
          "    bool section = true;"),
+        # round 9 (design 21.2): the heap ends at nouveau's ram_user
+        ("the heap ends at the owner's tail, past nouveau's ram_user",
+         "    if (ram_user < end) end = (uint32_t)ram_user & ~(NV61_PAGE - 1u);", "    (void)ram_user;"),
     )
 
     def test_nouveau61_platform(self):

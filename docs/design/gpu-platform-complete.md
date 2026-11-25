@@ -3457,3 +3457,24 @@ index 646888f8c..92d8a3af1 100644
      WARN(1, "iounmap of a mapping the layer did not make");
  }
 ```
+
+### 22.1 fx-nv30 round 9 (2026-11-25): no new layer change; one request
+
+Round 9 changes no layer file. The `io_map` text of change 22 is
+byte-identical to fx-r300 round 7's committed text (`wt/r300` `45209f30f`;
+f7-family-nvidia-nv30.md 21.4), so one copy is merged.
+
+The nouveau display units linked this round (f7-family-nvidia-nv30.md 21.5,
+21.10) need nothing more from the layer. Their open references are NV50+
+and DisplayPort names that NV30-NV4x never reaches, plus fbcon; the module's
+glue answers them (`excluded.c`, `excluded_drm.c`). The module declares
+`LINUXDRM_KMS_OBJECTS`: its CRTCs, encoder and connector are probed through
+GETRESOURCES/GETCONNECTOR and never committed. The module's BAR1 ioremaps
+(dispnv04's text-mode font save) now go to the layer's `ldrm_ioremap`, i.e.
+the owner's `io_map`, so the port keeps no second path to VRAM.
+
+The request: the I2C encoder slaves dispnv04 binds through
+`drm_encoder_slave` (`drm_i2c_encoder_init`: CH7006 TV-out, SIL164 TMDS)
+need `i2c_new_client_device` to create a client for a registered driver.
+The layer now answers -ENODEV, so boards with those external encoders get
+no TV-out or external DVI until it does.

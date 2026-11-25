@@ -66,6 +66,21 @@ struct nv40gm {
     uint8_t vga[2][3][256], vga_index[2][3];
     const uint8_t *prom;
     uint32_t prom_bytes, prom_reads;
+    /* Round 9 (the display units): a monitor's load on the DAC. The DAC's
+     * comparators report it in PRAMDAC_TEST_CONTROL bit 28 (SENSEB) while a
+     * test point is inserted on a head (bit 12, TP_INS_EN), the sequence of
+     * dispnv04/dac.c nv17_dac_sample_load. The DDC bus of the DCB's I2C
+     * entry (CR3F drive, CR3E sense, busnv04.c) is open-drain with its
+     * pull-ups and no slave: SCL and SDA sense what is driven, so every
+     * address byte is NACKed (no EDID). */
+    int dac_load;
+    uint32_t dac_samples;
+    /* Round 9: the VGA attribute controller per head (PRMCIO 0x6013c0 index
+     * and write, 0x6013c1 read, + head * 0x2000; the index/data flip-flop
+     * reset by reading input status 1 at 0x6013da, as dispnv04/hw.h
+     * NVReadVgaAttr/NVWriteVgaAttr drive it). AR10 bit 0 is the graphics
+     * mode nouveau_hw_save_vga_fonts tests (hw.c:322-327). */
+    uint8_t ar[2][32], ar_index[2], ar_data[2];
     /* Round 3: when set, the 3D-class methods PGRAPH receives on channel
      * gr3d_chid also drive this 3D engine model, which reaches memory through
      * the context DMA objects nvkm wrote (nv40gm_gr3d_dma). */
@@ -147,20 +162,51 @@ static int nv40gm_vga_port(uint32_t off, int *head, int *data)
     return -1;
 }
 
+/* Round 9: the attribute controller's ports, -1 when off is not one. */
+static int nv40gm_ar_port(uint32_t off, int *head)
+{
+    for (int h = 0; h < 2; h++) {
+        uint32_t at = 0x6013c0 + (uint32_t)h * 0x2000;
+        if (off == at || off == at + 1 || off == at + 0x1a) {
+            *head = h;
+            return (int)(off - at);
+        }
+    }
+    return -1;
+}
+
 /* Byte accesses: 1 when the model handled them (VGA index/data ports). */
 static int nv40gm_read8(struct nv40gm *g, uint32_t off, uint8_t *v)
 {
-    int head, data, f = nv40gm_vga_port(off, &head, &data);
+    int head, data, f = nv40gm_vga_port(off, &head, &data), a = nv40gm_ar_port(off, &head);
+    if (a >= 0 && !g->lost) {
+        g->reads++;
+        if (a == 0x1a) { g->ar_data[head] = 0; *v = 0; }               /* input status 1: flip-flop to index */
+        else if (a == 0) *v = g->ar_index[head];
+        else *v = g->ar[head][g->ar_index[head] & 0x1f];
+        return 1;
+    }
     if (f < 0 || g->lost)
         return 0;
     g->reads++;
     *v = data ? g->vga[head][f][g->vga_index[head][f]] : g->vga_index[head][f];
+    if (data && f == 0 && head == 0 && g->vga_index[0][0] == 0x3e) {
+        uint8_t drive = g->vga[0][0][0x3f];
+        *v = (uint8_t)(((drive & 0x20) ? 0x04 : 0) | ((drive & 0x10) ? 0x08 : 0));
+    }
     return 1;
 }
 
 static int nv40gm_write8(struct nv40gm *g, uint32_t off, uint8_t v)
 {
-    int head, data, f = nv40gm_vga_port(off, &head, &data);
+    int head, data, f = nv40gm_vga_port(off, &head, &data), a = nv40gm_ar_port(off, &head);
+    if (a == 0 && !g->lost) {
+        g->writes++;
+        if (!g->ar_data[head]) g->ar_index[head] = v;
+        else g->ar[head][g->ar_index[head] & 0x1f] = v;
+        g->ar_data[head] ^= 1;
+        return 1;
+    }
     if (f < 0 || g->lost)
         return 0;
     g->writes++;
@@ -690,6 +736,14 @@ static uint32_t nv40gm_read(struct nv40gm *g, uint32_t off)
         default: return 0;
         }
     }
+    if (off == 0x680608) {   /* PRAMDAC_TEST_CONTROL of DAC A, the DCB's CRT (output resource A) */
+        uint32_t v = g->regs[off / 4];
+        if (g->dac_load && ((g->regs[0x680608 / 4] | g->regs[0x682608 / 4]) & (1u << 12))) {
+            v |= 1u << 28;
+            g->dac_samples++;
+        }
+        return v;
+    }
     switch (off) {
     case 0x000000: return g->boot0;                 /* PMC_BOOT_0 */
     case 0x000004: return 0;                        /* PMC_BOOT_1: little-endian (device/base.c endianness) */
@@ -734,6 +788,8 @@ static void nv40gm_write(struct nv40gm *g, uint32_t off, uint32_t v)
         nv40gm_wi32(g, off - 0x700000, v);
         return;
     }
+    if (off == 0x680608 || off == 0x680670 || off == 0x682608 || off == 0x682670)
+        v &= ~(1u << 28);                            /* round 9: SENSEB is the comparators' read-only output */
     if (nv40gm_user(g, off, &chid, &reg)) {
         if (reg != 0x40)
             return;

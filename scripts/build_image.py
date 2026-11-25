@@ -278,8 +278,10 @@ def read_version():
     return module.load()
 
 
-def desktop_license_payloads():
-    """Desktop dependencies' licence/notice/provenance inventory."""
+def desktop_license_payloads(nouveau61_link=None):
+    """Desktop dependencies' licence/notice/provenance inventory.
+    nouveau61_link: the kernel switch the notices follow (None: the value in
+    scripts/build_kernel.py; tests pass the other value)."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
     # Retained binary inputs reconciled by fx-audiomore's integration inventory.
@@ -349,6 +351,14 @@ def desktop_license_payloads():
                              ("Linux-syscall-note.txt", "LICENSES/exceptions/Linux-syscall-note")):
             sources[f"/system/licenses/{prefix}-{name}"] = ROOT / "third_party" / folder / source
     sources["/system/licenses/libdrm-Radeon-NOTICE.txt"] = ROOT / "third_party/libdrm-2.4.110/NOTICE.txt"   # fx-nv30 round 8: one libdrm tree
+    # fx-nv30 round 9: the GeForce FX-7 module's notices come with its kernel
+    # switch (scripts/build_kernel.py NOUVEAU61_LINK, NOUVEAU61_NOTICES).
+    kernel_spec = importlib.util.spec_from_file_location("ciuki_build_kernel_switches", ROOT / "scripts/build_kernel.py")
+    kernel_recipe = importlib.util.module_from_spec(kernel_spec)
+    kernel_spec.loader.exec_module(kernel_recipe)
+    if kernel_recipe.NOUVEAU61_LINK if nouveau61_link is None else nouveau61_link:
+        for name, source in kernel_recipe.NOUVEAU61_NOTICES.items():
+            sources[f"/system/licenses/{name}"] = ROOT / source
     sources["/system/licenses/VMware-DDX-NOTICE.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/NOTICE.txt"
     sources["/system/licenses/VMware-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/upstream/COPYING"
     # fx-audiomore: notices for the complete additional baseline audio ports.

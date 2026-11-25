@@ -11,7 +11,11 @@
 int nv2d_fixture_init(struct nv2d *,const struct nv2d_io *,const struct fb_device *,
                       uint16_t,uint32_t,volatile uint8_t *);
 #define nv2d_engine_init nv2d_fixture_init
-#include "../../src/kernel/drivers/video/nv2d/adapter.c"
+/* fx-nv30 round 9: test_nv2d.py's mutants compile a changed scratch copy */
+#ifndef NV2D_ADAPTER_SOURCE
+#define NV2D_ADAPTER_SOURCE "../../src/kernel/drivers/video/nv2d/adapter.c"
+#endif
+#include NV2D_ADAPTER_SOURCE
 /* fx-mesanv stage 2: the descriptor names the DRM-only nouveau backend of
  * nv2d/mesa_platform.c; this fixture links its unqualified state (no hardware
  * probe ran: no native features, every attachment declined). */
@@ -50,6 +54,11 @@ static int stat_error, init_error, open_error, commit_error, close_error, write_
 static char last_path[64], stored[64];
 unsigned pci_count(void) { return functions; }
 const struct pci_func *pci_get(unsigned n) { return n<functions ? pci+n : NULL; }
+/* fx-nv30 round 9: the registry's BAR sizes (core/registry.c pci_size_bars);
+ * BAR1 is the framebuffer aperture (0: not sized). */
+static uint32_t bar1_bytes;
+uint32_t pci_bar_bytes(const struct pci_func *f,unsigned bar)
+{ assert(f==pci);return bar==1 ? bar1_bytes : 0; }
 bool registry_valid(int h,gen_t gen)
 {
     const struct resource *r=h>=0 ? registry_get((unsigned)h) : NULL;
@@ -165,7 +174,7 @@ static void baseline(void)
         .owner="fbdev",.generation=9,.state=RS_ACTIVE};
     pci[0]=(struct pci_func){.vendor=0x10de,.device=0x0250,.class_code=3,.command=2,
         .bar={0xf0000000,0xe0000008}};
-    functions=1;g_boot.display.vram_bytes=8<<20;
+    functions=1;g_boot.display.vram_bytes=8<<20;bar1_bytes=128u<<20;
     filesystem.volumes[2]=&volume;volume.mounted=true;volume.readonly=false;
     blocked=persisted=diagnostic_marker=false;declined="pending";
     assert(display_driver_bind(&fb)==&nv2d_driver);
@@ -349,15 +358,54 @@ static void activation_refusals(uint16_t id)
     device_baseline(id);allow_maps=true;exists=false;m.regs[0x3220/4]=1;
     assert(!attempt_begin(&filesystem) && !start(&fb,&filesystem) && !engine.touched);
     if (id==0x0040 || id==0x00f1) {
-        device_baseline(id);allow_maps=true;g_boot.display.vram_bytes=4<<20;
-        assert(!attempt_begin(&filesystem) && !start(&fb,&filesystem));
-        assert(!strcmp(declined,"instance_extent_unproved") && !engine.touched && !m.traced && claims==1);
+        /* fx-nv30 round 9 (design 21.1): a firmware figure below the VRAM is
+         * the 2D window on NV40 too (the instance storage at VRAM's end is
+         * reached through BAR0 PRAMIN only); before, "instance_extent_unproved" */
+        device_baseline(id);allow_maps=true;exists=false;g_boot.display.vram_bytes=4<<20;
+        unsigned arch=nv2d_architecture(id==0x00f1 ? 0x0040 : id);
+        m.tail_offset=(4<<20)-nv2d_tail_bytes(arch);m.scratch_offset=(4<<20)-576*1024;
+        assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops);
+        assert(active_vram==(4u<<20) && tail_phys==fb.phys+(4u<<20)-tail_bytes && reg(0x712004)==(4u<<20)-1);
+        assert(!attempt_end(&filesystem) && !engine.ops.stop(&engine));
     }
     if (id==0x00f1) {
         device_baseline(id);allow_maps=true;m.regs[0x1800/4]=0x019110de;   /* G80 behind the bridge */
         assert(!attempt_begin(&filesystem) && !start(&fb,&filesystem));
         assert(!strcmp(declined,"chipset_unproved") && !engine.touched && !m.traced && claims==1);
     }
+}
+/* fx-nv30 round 9 (directive "Round 9"; design 21.1): a board with more
+ * VRAM than BAR1 (512 MiB GeForce 6/7, 256 MiB BAR1) gets its 2D in the
+ * BAR-sized window, as xf86-video-nv clamps (nv_setup.c:319-320) and places
+ * every limit at FbMapSize - 1 (nv_hw.c:962, 978, 1000, 1186-1187), whether
+ * the firmware reports the whole VRAM or the BAR's size. Without the
+ * registry's BAR1 size a 512 MiB figure from the firmware would reach past
+ * 4 GiB (BAR1 at 0xe0000000) and the board is refused, as before. */
+static void larger_than_bar(uint16_t id)
+{
+    static const uint32_t firmware[]={512u<<20,256u<<20};
+    unsigned arch=nv2d_architecture(id==0x00f1 ? 0x0040 : id);
+    for (unsigned i=0;i<ARRAY_SIZE(firmware);i++) {
+        device_baseline(id);allow_maps=true;exists=false;file_size=0;
+        m.regs[0x10020c/4]=512u<<20;bar1_bytes=256u<<20;g_boot.display.vram_bytes=firmware[i];
+        m.tail_offset=(256u<<20)-nv2d_tail_bytes(arch);
+        m.scratch_offset=arch>=0x40 ? (256u<<20)-576*1024 : m.tail_offset;
+        assert(eligible(&fb) && !attempt_begin(&filesystem));
+        assert(start(&fb,&filesystem)==&engine.ops && engine.active && !engine.quarantined);
+        assert(active_vram==(256u<<20) && tail_phys==fb.phys+(256u<<20)-tail_bytes);
+        assert(extra[1].start==tail_phys && extra[1].end==(uint64_t)fb.phys+(256u<<20));
+        /* every limit the window's: the VRAM DMA object, PGRAPH, tiles */
+        assert(reg(0x712004)==(256u<<20)-1);
+        assert(!engine.dma || engine.ring_offset<(256u<<20));
+        struct nv2d_mesa_view v;
+        assert(!nv2d_mesa_view(&v) && v.vram_bytes==(256u<<20) && v.bar1_bytes==(256u<<20));
+        assert(!attempt_end(&filesystem) && !engine.ops.stop(&engine));
+    }
+    /* the BAR1 size unknown and a 512 MiB firmware figure: [BAR1, +512 MiB)
+     * reaches 4 GiB, the ownership check refuses the board untouched */
+    device_baseline(id);allow_maps=true;exists=false;
+    m.regs[0x10020c/4]=512u<<20;bar1_bytes=0;g_boot.display.vram_bytes=512u<<20;
+    assert(!eligible(&fb) && !strcmp(declined,"ownership_or_format") && !claims && !m.traced);
 }
 static void markers(void)
 {
@@ -402,9 +450,10 @@ int main(void)
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         activation(devices[i]);activation_refusals(devices[i]);
     }
+    larger_than_bar(0x0040);larger_than_bar(0x0091);larger_than_bar(0x0291);larger_than_bar(0x0322);
     lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
     lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
     markers();
-    puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths, lend with owner stops and the per-load 3D heap claim PASS");
+    puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths, lend with owner stops and the per-load 3D heap claim, a 512 MiB board in its 256 MiB BAR1 window (round 9) PASS");
     return 0;
 }

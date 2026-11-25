@@ -151,11 +151,28 @@ void __iomem *ciuki_nv61_map_ram(const void *data, u32 size)
     e->windows[w].bar = -1;
     e->windows[w].offset = 0;
     e->windows[w].ram = data;
+    e->windows[w].shares = 0;
     e->cookie_next += (u32)round_up(size, PAGE_SIZE);
     return (void __iomem *)e->windows[w].cookie;
 }
 
-void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size)
+/* Round 9 (display units linked; directive "Round 9": one io_map seam, the
+ * layer's): an ioremap of BAR1 (VRAM) is the layer's ioremap, i.e. the
+ * owner's io_map with its rules (inside the 3D heap only, the caching asked
+ * for; nouveau61_platform.c io_map), exactly as the TTM kmaps of VRAM
+ * objects are; the port keeps no second path to VRAM. Before, a BAR1 range
+ * got a cookie here whose first access the owner answered by losing the
+ * port (nouveau61_platform.c at(): "no CPU window"); the one upstream user
+ * is dispnv04's VGA font save of a board in text mode (hw.c:332-337, VRAM
+ * 0-64 KiB), whose refused ioremap upstream logs and skips. A further
+ * ioremap of the very BAR range a live window maps (dispnv04/disp.c:230
+ * nvif_object_map of the device: nvkm_udevice_map, engine/device/user.c:
+ * 253-261, BAR0 whole, as nvkm_device_pci's own device->pri) shares that
+ * window's cookie with a reference count instead of taking a new BAR0-sized
+ * range from the board's cookie reservation (nouveau61_platform.c
+ * cookie_need: Linux maps the same physical range at two addresses, here
+ * both decode to the same BAR offsets). */
+void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size, int caching)
 {
     struct ciuki_nv61_env *e = env();
     int bar, w;
@@ -169,6 +186,16 @@ void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size)
     }
     if (bar == 6 || !size)
         return NULL;
+    if (bar == 1)
+        return ldrm_ioremap(offset, (size_t)size, caching);
+    for (w = 0; w < CIUKI_NV61_WINDOWS; w++) {
+        struct ciuki_nv61_window *win = &e->windows[w];
+        if (win->size && !win->ram && win->bar == bar && win->size == size &&
+            win->offset == (u32)(offset - e->cfg.bar_bus[bar])) {
+            win->shares++;
+            return (void __iomem *)win->cookie;
+        }
+    }
     for (w = 0; w < CIUKI_NV61_WINDOWS; w++)
         if (!e->windows[w].size)
             break;
@@ -178,17 +205,27 @@ void __iomem *ciuki_nv61_ioremap(resource_size_t offset, resource_size_t size)
     e->windows[w].size = (u32)size;
     e->windows[w].bar = bar;
     e->windows[w].ram = NULL;
+    e->windows[w].shares = 0;
     e->windows[w].offset = (u32)(offset - e->cfg.bar_bus[bar]);
     e->cookie_next += (u32)round_up(size, PAGE_SIZE);
     return (void __iomem *)e->windows[w].cookie;
 }
 
+static bool is_cookie(const volatile void __iomem *addr);
 void ciuki_nv61_iounmap(volatile void __iomem *addr)
 {
     struct ciuki_nv61_env *e = env();
     int w;
+    if (addr && !is_cookie(addr)) {   /* round 9: a BAR1 mapping of the layer's io_map */
+        ldrm_iounmap(addr);
+        return;
+    }
     for (w = 0; w < CIUKI_NV61_WINDOWS; w++)
         if (e->windows[w].size && e->windows[w].cookie == (uintptr_t)addr) {
+            if (e->windows[w].shares) {
+                e->windows[w].shares--;   /* round 9: the window stays live for its other users */
+                return;
+            }
             e->windows[w].size = 0;   /* cookie space is not reused: stale cookies stay invalid */
             return;
         }
@@ -499,4 +536,26 @@ void ciuki_nv61_orderly_poweroff(bool force)
         e->io.thermal_shutdown(e->io.ctx);
     else
         BUG();
+}
+
+/* Round 9 (design 21.5): lib/string_helpers.c:906-920 of Linux v6.1.100
+ * (GPL-2.0-only, the file's SPDX line), for dispnv04/tvnv17.c's TV norm
+ * option: the index of `string` in the first `n` entries of `array`, the
+ * search ending at the first NULL entry; -EINVAL when absent. Upstream's
+ * body; the one change is the (size_t) cast of the loop test, which the
+ * glue's -Wextra -Werror (sign comparison) requires. */
+int match_string(const char *const *array, size_t n, const char *string)
+{
+	int index;
+	const char *item;
+
+	for (index = 0; (size_t)index < n; index++) {
+		item = array[index];
+		if (!item)
+			break;
+		if (!strcmp(item, string))
+			return index;
+	}
+
+	return -EINVAL;
 }

@@ -387,7 +387,10 @@ static void dma_refusals(void)
     m.regs[0x1800/4]=0xffffffff;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x1800/4]=0x00401234;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x10020c/4]=512u<<20;
-    assert(!nv2d_vram(&model_io,0x40)); /* never guess instance placement at a capped top */
+    /* fx-nv30 round 9: the donor's 256 MiB clamp for every architecture
+     * (xf86-video-nv nv_setup.c:319-320); the NV40 instance storage is
+     * reached through BAR0's PRAMIN window, never through this layout */
+    assert(nv2d_vram(&model_io,0x40)==256u<<20);
     assert(nv2d_vram(&model_io,0x30)==256u<<20);
     m.regs[0x1800/4]=0x004010de;
     m.tail_offset=(8<<20)-NV2D_NV40_TAIL_BYTES;m.scratch_offset=(8<<20)-576*1024;

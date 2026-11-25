@@ -7,12 +7,11 @@
 /* ---- the nouveau DRM units' references outside the module ----------------
  * Each entry is a recorded refusal or the documented no-op of a service the
  * nv2d owner replaces (design section 16.3). Display, legacy VBIOS tables,
- * fbcon, hwmon and VGA switching are the round-4 display units
- * (build.py LATER[4]: dispnv04, nouveau_display.c, nouveau_bios.c,
- * nouveau_connector.c, ...); until they are compiled the module is headless
- * (no CRTC, no connector: nouveau_drm_device_init skips nouveau_display_init
- * when mode_config.num_crtc is 0, nouveau_drm.c:603-607) and the owner keeps
- * the scanout. The NV50+ copy and fence classes are never reached on the
+ * fbcon, hwmon and VGA switching stay with the owner (build.py
+ * DISPLAY_OWNER); round 9 links the display units (build.py DISPLAY): the
+ * module creates its CRTCs, encoders and connectors under the layer's
+ * OBJECTS policy (never committed; gpu-platform-complete.md 13.2) and the
+ * owner keeps the scanout. The NV50+ copy and fence classes are never reached on the
  * chips this module binds (nouveau_bo_move_init tries each class with
  * nvif_object_ctor first, nouveau_bo.c:1012-1067; nouveau_accel_init picks
  * the fence implementation by family, nouveau_drm.c:330-360). */
@@ -28,100 +27,79 @@
 #include <core/tegra.h>
 #include <drm/drm_aperture.h>
 #include <drm/drm_prime.h>
-#include <drm/drm_mode_config.h>   /* round 7: the headless mode configuration */
+#include <drm/drm_mode_config.h>
+#include <drm/display/drm_dp_helper.h>      /* round 9: the DP seams */
+#include <drm/display/drm_dp_mst_helper.h>
+#include "nouveau_encoder.h"
 
-/* nouveau_connector.c and nouveau_fbcon.c module options (upstream defaults:
- * nouveau_connector.c:47-73, nouveau_fbcon.c:59-61), printed by
- * nouveau_display_options; the units themselves are round 4's. */
-int nouveau_tv_disable = 0;
-int nouveau_ignorelid = 0;
-int nouveau_duallink = 1;
-int nouveau_hdmimhz = 0;
+/* nouveau_fbcon.c's module option (upstream default, nouveau_fbcon.c:57-58),
+ * printed by nouveau_display_options; the unit is owner-kept (build.py
+ * DISPLAY_OWNER). Round 9: nouveau_connector.c's options are its own. */
 int nouveau_nofbaccel = 0;
 
-/* Round 7: since fx-gpuplat round 4 the layer runs the upstream KMS core,
- * so drm_dev_register of a DRIVER_MODESET driver validates and registers the
- * mode configuration (drm_drv.c drm_dev_register -> drm_mode_config_validate,
- * drm_modeset_register_all), which needs it initialised. Until the display
- * units are compiled this is upstream's nouveau_display_create
- * (nouveau_display.c:659-743) on its headless branch, the one Linux takes
- * for a board whose VBIOS lists no DCB entry: the display record, the mode
- * configuration with nouveau's limits for the family, no display object, no
- * CRTC/encoder/connector, drm_mode_config_reset. Left out because they act
- * only on connectors, which do not exist here: the scaling/DVI-I connector
- * properties and the connector poll helper (drm_kms_helper_poll_init/
- * disable). nouveau_mode_config_funcs (fb_create, output_poll_changed) lives
- * in nouveau_display.c with the display units: no funcs record is set, and
- * the layer's OBJECTS policy gives fb_create its refusal (kms.c
- * ldrm_kms_bind). The record of the excluded display stays. */
-int nouveau_display_create(struct drm_device *dev)
-{
-    struct nouveau_drm *drm = nouveau_drm(dev);
-    struct nouveau_display *disp;
-    int ret;
+/* Round 9 (design 21.5): the display units are linked (build.py DISPLAY):
+ * nouveau_display.c, nouveau_connector.c, nouveau_bios.c and dispnv04 replace
+ * the headless nouveau_display_create of rounds 7-8 and the stubs beside it.
+ * Their references outside the module are the NV50+/DisplayPort entry points
+ * and fbcon's (below): recorded refusals and no-ops, each unreachable on
+ * NV30-NV4x for the upstream reason given. */
+int nv50_display_create(struct drm_device *dev)
+{ (void)dev; return ciuki_nv61_excluded("nv50_display_create"); }   /* nouveau_display.c:711-716: NV04_DISP takes nv04_display_create */
+int nouveau_dp_detect(struct nouveau_connector *c, struct nouveau_encoder *e)
+{ (void)c; (void)e; ciuki_nv61_excluded("nouveau_dp_detect"); return NOUVEAU_DP_NONE; }   /* nouveau_connector.c:426: a DP encoder only */
+void nouveau_dp_irq(struct nouveau_drm *drm, struct nouveau_connector *c)
+{ (void)drm; (void)c; ciuki_nv61_excluded("nouveau_dp_irq"); }   /* nouveau_connector.c:1194: a DP connector's IRQ event only */
+enum drm_mode_status nv50_dp_mode_valid(struct drm_connector *c, struct nouveau_encoder *e,
+                                        const struct drm_display_mode *m, unsigned *clock)
+{ (void)c; (void)e; (void)m; (void)clock; ciuki_nv61_excluded("nv50_dp_mode_valid"); return MODE_BAD; }   /* :1085, DCB_OUTPUT_DP */
+bool nv50_has_mst(struct nouveau_drm *drm)
+{ (void)drm; ciuki_nv61_excluded("nv50_has_mst"); return false; }   /* nouveau_connector.c:1120, after a DP check */
+/* The layer has no DisplayPort helpers (third_party/linux-drm-6.1.100
+ * display/drm_dp_helper.c and drm_dp_mst_topology.c are not compiled):
+ * nouveau_connector.c calls these for DisplayPort/eDP connectors only
+ * (:917, :933, :1388) and the MST check for an atomic driver (:1123;
+ * pre-NV50 is not atomic, dispnv04/disp.c:236-237). An amendment request
+ * to fx-gpuplat if NV50+ ever joins (it is outside the baseline). */
+void drm_dp_aux_init(struct drm_dp_aux *aux) { (void)aux; ciuki_nv61_excluded("drm_dp_aux_init"); }
+int drm_dp_aux_register(struct drm_dp_aux *aux) { (void)aux; return ciuki_nv61_excluded("drm_dp_aux_register"); }
+void drm_dp_aux_unregister(struct drm_dp_aux *aux) { (void)aux; ciuki_nv61_excluded("drm_dp_aux_unregister"); }
+int drm_dp_mst_root_conn_atomic_check(struct drm_connector_state *s, struct drm_dp_mst_topology_mgr *mgr)
+{ (void)s; (void)mgr; return ciuki_nv61_excluded("drm_dp_mst_root_conn_atomic_check"); }
+/* fbdev emulation stays off (DISPLAY_OWNER): upstream's own answers without
+ * an fbdev helper. nouveau_fbcon_output_poll_changed returns at once when
+ * drm->fbcon is NULL (nouveau_fbcon.c:491-498), the case of a driver whose
+ * nouveau_fbcon_init created none; the accel save/restore are called only by
+ * mode_set_base_atomic (dispnv04/crtc.c:912-924), the fb_helper's kernel
+ * debugger path, which needs an fbdev helper. */
+void nouveau_fbcon_output_poll_changed(struct drm_device *dev) { (void)dev; }
+void nouveau_fbcon_accel_save_disable(struct drm_device *dev) { (void)dev; ciuki_nv61_excluded("nouveau_fbcon_accel_save_disable"); }
+void nouveau_fbcon_accel_restore(struct drm_device *dev) { (void)dev; ciuki_nv61_excluded("nouveau_fbcon_accel_restore"); }
 
-    ciuki_nv61_excluded("nouveau_display_create");   /* headless until dispnv04 */
-    disp = drm->display = kzalloc(sizeof(*disp), GFP_KERNEL);
-    if (!disp)
-        return -ENOMEM;
-    ret = drm_mode_config_init(dev);
-    if (ret) {
-        drm->display = NULL;
-        kfree(disp);
-        return ret;
-    }
-    dev->mode_config.min_width = 0;
-    dev->mode_config.min_height = 0;
-    if (drm->client.device.info.family < NV_DEVICE_INFO_V0_CELSIUS) {
-        dev->mode_config.max_width = 2048;
-        dev->mode_config.max_height = 2048;
-    } else {
-        /* Celsius to Curie (NV1x-NV4x, the chips this module binds) */
-        dev->mode_config.max_width = 4096;
-        dev->mode_config.max_height = 4096;
-    }
-    dev->mode_config.preferred_depth = 24;
-    dev->mode_config.prefer_shadow = 1;
-    dev->mode_config.async_page_flip = drm->client.device.info.chipset >= 0x11;
-    drm_mode_config_reset(dev);
-    return 0;
-}
-
-/* nouveau_display_destroy (nouveau_display.c:754-775) of the headless record. */
-void nouveau_display_destroy(struct drm_device *dev)
-{
-    struct nouveau_drm *drm = nouveau_drm(dev);
-    struct nouveau_display *disp = drm->display;
-
-    if (!disp)
-        return;
-    drm_mode_config_cleanup(dev);
-    drm->display = NULL;
-    kfree(disp);
-}
-int nouveau_display_init(struct drm_device *dev, bool resume, bool runtime)
-{ (void)dev; (void)resume; (void)runtime; return ciuki_nv61_excluded("nouveau_display_init"); }
-void nouveau_display_fini(struct drm_device *dev, bool suspend, bool runtime) { (void)dev; (void)suspend; (void)runtime; }
-void nouveau_display_hpd_resume(struct drm_device *dev) { (void)dev; }
-int nouveau_display_suspend(struct drm_device *dev, bool runtime) { (void)dev; (void)runtime; return 0; }
-void nouveau_display_resume(struct drm_device *dev, bool runtime) { (void)dev; (void)runtime; }
-int nouveau_display_dumb_create(struct drm_file *f, struct drm_device *dev, struct drm_mode_create_dumb *args)
-{ (void)f; (void)dev; (void)args; ciuki_nv61_excluded("nouveau_display_dumb_create"); return -EOPNOTSUPP; }
-/* nouveau_bios.c parses the legacy VBIOS tables for dispnv04 (DCB, LVDS,
- * TMDS, fp mode table); nvkm's bios subdevice has already shadowed and
- * checked the image. Without the display the tables have no consumer.
- * Its slot in nouveau_drm_device_init (right after nouveau_ttm_init, before
- * anything is allocated) is where the owner's VRAM outside the 3D heap is
- * reserved (D3, device.c); when nouveau_bios.c is compiled (display units)
- * its nouveau_bios_init/_takedown are renamed by the build and called from
- * here after the reservation. */
+/* nouveau_bios.c is compiled with its nouveau_bios_init/_takedown renamed
+ * (build.py flags: ciuki_nv61_bios_init_upstream/_takedown_upstream, no
+ * source change; PATCHES.md "Build-time adaptations"). Their slot in
+ * nouveau_drm_device_init (right after nouveau_ttm_init, before anything is
+ * allocated; nouveau_drm.c:596-602) is where the owner's VRAM outside the 3D
+ * heap is reserved (D3, device.c); the upstream parse of the legacy VBIOS
+ * tables (DCB, LVDS/TMDS, fp mode table) runs after it, and the reservation
+ * goes after upstream's takedown (nouveau_drm.c:636-639, 674-677). */
+int ciuki_nv61_bios_init_upstream(struct drm_device *dev);
+void ciuki_nv61_bios_takedown_upstream(struct drm_device *dev);
 int nouveau_bios_init(struct drm_device *dev)
 {
-    ciuki_nv61_excluded("nouveau_bios_init");
-    return ciuki_nv61_reserve_vram(nouveau_drm(dev));
+    int ret = ciuki_nv61_reserve_vram(nouveau_drm(dev));
+    if (ret)
+        return ret;
+    ret = ciuki_nv61_bios_init_upstream(dev);
+    if (ret)
+        ciuki_nv61_release_vram(nouveau_drm(dev));   /* fail_bios: no takedown follows */
+    return ret;
 }
-void nouveau_bios_takedown(struct drm_device *dev) { ciuki_nv61_release_vram(nouveau_drm(dev)); }
-int nouveau_run_vbios_init(struct drm_device *dev) { (void)dev; return ciuki_nv61_excluded("nouveau_run_vbios_init"); }
+void nouveau_bios_takedown(struct drm_device *dev)
+{
+    ciuki_nv61_bios_takedown_upstream(dev);
+    ciuki_nv61_release_vram(nouveau_drm(dev));
+}
 /* No fbdev console (the owner's console), no hwmon class, no VGA arbiter or
  * switcheroo (the owner decodes legacy VGA). */
 int nouveau_fbcon_init(struct drm_device *dev) { (void)dev; return 0; }

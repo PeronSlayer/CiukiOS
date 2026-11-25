@@ -105,6 +105,39 @@ LATER = {
        + _units("dispnv04", "arb crtc cursor dac dfp disp hw overlay tvmodesnv17 tvnv04 tvnv17")
        + _units("nvif", "conn disp outp"),
 }
+# Round 9 (directive "Round 9": KMS, dispnv04 on fx-gpuplat's KMS core;
+# design section 21.5): the display units of LATER[4] the module links
+# (DISPLAY, part of upstream() since the bring-up's first step, in place of
+# excluded.c's nv04_disp_new and excluded_drm.c's headless
+# nouveau_display_create; their NV50+/DisplayPort and fbcon references are
+# excluded.c/excluded_drm.c's recorded refusals and no-ops). DISPLAY_OWNER
+# are the LATER[4] units whose service the nv2d owner keeps (their entry
+# points stay excluded_drm.c's recorded no-ops), each with its reason.
+DISPLAY_OWNER = {
+    "nouveau_fbcon.c": "fbdev emulation stays off: the owner keeps the console (gpu-platform-complete.md 13.2)",
+    "nv04_fbcon.c": "the fbcon acceleration of nouveau_fbcon.c (fbdev emulation off)",
+    "nouveau_backlight.c": "backlight class device (laptop panels): the owner's power interface",
+    "nouveau_acpi.c": "ACPI _DSM/_ROM/MXM and Optimus: CiukiOS's ACPI owner (no switcheroo)",
+    "nouveau_hwmon.c": "hwmon class device: nvkm therm keeps its own protection (therm/temp.c)",
+    "nouveau_vga.c": "VGA arbiter and vga_switcheroo: the owner decodes legacy VGA",
+}
+DISPLAY = tuple(u for u in LATER[4] if u not in DISPLAY_OWNER)
+# The I2C encoder drivers dispnv04 binds through drm_encoder_slave
+# (dispnv04/dfp.c nv04_tmds_slave_init: SIL164; tvnv04.c: CH7006), outside
+# the nouveau directory (absolute paths). Other Linux modules, reached only
+# through the I2C core's driver match of an i2c_new_client_device, which the
+# layer refuses (-ENODEV: design 21.8-3, a request to fx-gpuplat): staged,
+# compiled unchanged with the kernel's flags and their references checked
+# (tests/host/test_nv30_port.py display_stage), not linked, until the layer
+# creates I2C client devices; dispnv04 then records the refused encoder and
+# drops the connector without one (dispnv04/disp.c:268-273).
+DISPLAY_I2C = tuple(LINUX / "drivers/gpu/drm/i2c" / n for n in ("ch7006_drv.c", "ch7006_mode.c", "sil164_drv.c"))
+
+
+def display_sources():
+    """Round 9: the staged display units (the DISPLAY_I2C encoder drivers;
+    DISPLAY is linked, upstream())."""
+    return list(DISPLAY_I2C)
 # lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice);
 # round 7: so is drivers/i2c/algos/i2c-algo-bit.c (fx-gpuplat round 4 compiles
 # it once in the layer, linuxdrm/build.py KMS_EXTRA, with the I2C core).
@@ -120,7 +153,7 @@ GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush
 
 
 def upstream():
-    return [NOUVEAU / u for u in ROUND1 + ROUND2 + DRM_UNITS] + list(LIB)
+    return [NOUVEAU / u for u in ROUND1 + ROUND2 + DRM_UNITS + DISPLAY] + list(LIB)
 
 
 # Round 4: the listed changes to upstream units
@@ -270,7 +303,22 @@ def flags(source=None):
            "-Wno-single-bit-bitfield-constant-conversion", "-Wno-default-const-init-field-unsafe",
            "-Wno-default-const-init-var-unsafe", "-Wno-gnu-zero-variadic-macro-arguments",
            "-Wno-unknown-pragmas", "-Wno-bitwise-instead-of-logical", "-Wno-enum-enum-conversion"]
+    # Round 9: the drm/i2c encoder drivers are other Linux modules (their
+    # module parameters keep their own namespace, ciuki_nv61_linux.h).
+    if source is not None and Path(source).parent == LINUX / "drivers/gpu/drm/i2c":
+        out.append("-DCIUKI_NV61_OTHER_MODULE")
+    # Round 9 (display linked): nouveau_bios.c's entry points are renamed in
+    # that unit only (no source change; PATCHES.md "Build-time adaptations"),
+    # so excluded_drm.c's nouveau_bios_init/_takedown keep the owner's VRAM
+    # reservation in their slot and call them (BIOS_RENAMES).
+    if source is not None and Path(source) == NOUVEAU / "nouveau_bios.c":
+        out += [f"-D{old}={new}" for old, new in BIOS_RENAMES.items()]
     return out
+
+
+# Round 9: the build rename of nouveau_bios.c (flags above).
+BIOS_RENAMES = {"nouveau_bios_init": "ciuki_nv61_bios_init_upstream",
+                "nouveau_bios_takedown": "ciuki_nv61_bios_takedown_upstream"}
 
 
 EXPORTS = ("nv61_*",)

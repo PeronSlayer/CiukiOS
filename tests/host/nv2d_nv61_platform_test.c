@@ -112,13 +112,22 @@ const struct pci_func *display_driver_owner(void) { return &function; }
 static struct nv2d engine;
 static unsigned restarts, lends, presenter_depth, sections;
 static uint32_t board_boot0 = 0x040000a1u;
-static uint32_t engine_read(void *ctx, uint32_t reg) { (void)ctx; return reg ? 0 : board_boot0; }
+/* Round 9: PFB's RAM size and the PGRAPH unit mask nvkm's ram_user is
+ * computed from (nv61.h nv61_ram_user): the module test's NV40 (6 units,
+ * ram_user 58880 KiB of 64 MiB). */
+static uint32_t board_vram = VRAM, board_units = 0x00003f00u, view_window = VRAM;
+static uint16_t view_device = 0x0040;
+static uint32_t engine_read(void *ctx, uint32_t reg)
+{
+    (void)ctx;
+    return reg == 0 ? board_boot0 : reg == 0x10020c ? board_vram : reg == 0x1540 ? board_units : 0;
+}
 static bool engine_valid(void *ctx) { (void)ctx; return true; }
 int nv2d_mesa_view(struct nv2d_mesa_view *v)
 {
     if (!engine.active && !engine.lent) return -ENODEV;
-    *v = (struct nv2d_mesa_view){.engine = &engine, .fb = engine.fb, .bar0 = BAR0, .bar1 = BAR1, .bar1_bytes = VRAM,
-                                 .vram_bytes = VRAM, .device = 0x0040};
+    *v = (struct nv2d_mesa_view){.engine = &engine, .fb = engine.fb, .bar0 = BAR0, .bar1 = BAR1, .bar1_bytes = view_window,
+                                 .vram_bytes = view_window, .device = view_device};
     return 0;
 }
 int nv2d_nv61_lend(int (*port_stop)(void *), void *ctx)
@@ -136,7 +145,9 @@ int nv2d_mesa_restart(void)
     return 0;
 }
 void nv2d_mesa_unlend(void) { engine.lent = false; engine.port_stop = NULL; engine.port_ctx = NULL; }
-unsigned nv2d_architecture(uint16_t device) { return device >= 0x0040 ? 0x40 : 0x30; }
+/* engine.c's families (round 9: NV3x PCI IDs 0x0300-0x034f are 0x30) */
+unsigned nv2d_architecture(uint16_t device)
+{ return (device & 0xff00) == 0x0300 && (device & 0xfff0) <= 0x0340 ? 0x30 : device >= 0x0040 ? 0x40 : 0x30; }
 uint32_t nv2d_tail_bytes(unsigned architecture) { return architecture >= 0x40 ? 1u << 20 : 0x20000u; }
 int nv2d_3d_port(uint32_t boot0) { return ((boot0 >> 20) & 0x1ff) >= 0x30 ? NV2D_3D_NV61 : NV2D_3D_NONE; }
 /* adapter.c's heap claim (tested with the adapter in nv2d_adapter_test.c);
@@ -360,8 +371,11 @@ static void passing_probes(void)
     assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin") && !heap_live && heap_releases == 1);
     assert(!mapped && revokes == 2 && reserves == before + 3);   /* two windows and the cookie */
     assert(strstr(log_text, "lost=0 drm=qualified") && kernel_inits == 1);
-    /* the heap: from the first MiB after the scanout to the owner's tail */
-    assert(heap_claim_first == (3u << 20) && heap_claim_bytes == VRAM - (3u << 20) - (1u << 20));
+    /* the heap: from the first MiB after the scanout to nouveau's ram_user
+     * (round 9: nvkm's instance memory, 6.5 MiB here, lies above the owner's
+     * 1 MiB tail; before, the heap ended at the tail and the module's
+     * ciuki_nv61_reserve_vram refused it) */
+    assert(heap_claim_first == (3u << 20) && heap_claim_bytes == (58880u << 10) - (3u << 20));
     /* the second probe reuses the windows (and the cookie) */
     log_text[0] = 0;
     e = nv2d_nv61_probe(7);
@@ -547,8 +561,52 @@ static void lost_unbind(void)
            "probed again\n");
 }
 
+/* Round 9 (design 21.1-21.2): layout's heap ends at the smaller of the 2D
+ * window's tail and nouveau's ram_user, which nv61_ram_user computes as
+ * nvkm does (the module test checks it against the bound module's own). */
+static void heap_layout(void)
+{
+    static const struct {
+        const char *name;
+        uint32_t boot0, vram, units, window;
+        uint16_t device;
+        uint32_t end;
+    } cases[] = {
+        /* NV40, 6 units: (0x6aa0 * 6 + 16 KiB) * 32 + 1 MiB = 6.5 MiB */
+        {"NV40 64 MiB", 0x040000a1u, 64u << 20, 0x3f00u, 64u << 20, 0x0040, 64u * 1024 * 1024 - 6656u * 1024},
+        /* NV34: nv04 instmem, 512 KiB, above the 128 KiB tail */
+        {"NV34 64 MiB", 0x034000a1u, 64u << 20, 0, 64u << 20, 0x0322, 64u * 1024 * 1024 - 512u * 1024},
+        /* G71 (NV49) 512 MiB behind a 256 MiB BAR1: the window's tail */
+        {"G71 512 MiB, 256 MiB BAR1", 0x049000a1u, 512u << 20, 0xff00u, 256u << 20, 0x0291, 255u << 20},
+        /* G70 (NV47) 256 MiB, 8 units: (0x4a40 * 8 + 16 KiB) * 32 + 1 MiB */
+        {"G70 256 MiB", 0x047000a1u, 256u << 20, 0xff00u, 256u << 20, 0x0091,
+         256u * 1024 * 1024 - (((0x4a40u * 8 + 16384u) * 32u + (1u << 20) + 4095u) & ~4095u)},
+    };
+    board();
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        board_boot0 = cases[i].boot0; board_vram = cases[i].vram; board_units = cases[i].units;
+        view_window = cases[i].window; view_device = cases[i].device;
+        assert(!nv2d_mesa_view(&nv.view) && !nv.heap && !heap_live);
+        int e = layout();
+        if (e || heap_claim_first != (3u << 20) || heap_claim_first + heap_claim_bytes != cases[i].end) {
+            fprintf(stderr, "FAIL heap layout %s: e=%d heap %x+%x, want end %x\n", cases[i].name, e,
+                    heap_claim_first, heap_claim_bytes, cases[i].end);
+            abort();
+        }
+        nv.heap = false; heap_live = false;
+    }
+    /* a chipset nvkm's ram_user is not known for: no heap (bounded) */
+    board_boot0 = 0x025000a1u;
+    assert(!nv2d_mesa_view(&nv.view) && layout() == -ENOSPC && !nv.heap && !heap_live);
+    board_boot0 = 0x040000a1u; board_vram = VRAM; board_units = 0x3f00u; view_window = VRAM; view_device = 0x0040;
+    memset(&nv.view, 0, sizeof(nv.view));
+    printf("PASS nouveau61 heap layout: ends at nouveau's ram_user (NV40 6.5 MiB, NV34 512 KiB, G70 instance "
+           "memory) or at the 2D window's tail of a 512 MiB board behind a 256 MiB BAR1\n");
+}
+
 int main(void)
 {
+    heap_layout();
     passing_probes();
     test_owner_stop();
     test_io_map();

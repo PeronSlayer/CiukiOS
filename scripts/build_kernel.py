@@ -225,6 +225,27 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # MODULE_FAMILIES; design 20.4-20.5). Off until the lead's QEMU boot smoke
 # and the owner's hardware evidence of the probe.
 NOUVEAU61_LINK = False
+# fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
+# credits come with the link switch"): what the image credits and ships
+# because of NOUVEAU61_LINK, and nothing of it while the switch is off.
+# NOUVEAU61_CREDITS are the About rows (group 0, System: docs/credits.md with
+# Status "image" and apps/desktop/credits.inc, same order and text);
+# NOUVEAU61_NOTICES the module tree's notices in /system/licenses
+# (scripts/build_image.py desktop_license_payloads, the Radeon-KMS/VMWGFX
+# form; third_party/linux-nouveau-6.1.100 has no syscall-note file: its one
+# UAPI header, include/uapi/drm/nouveau_drm.h, carries an MIT notice).
+# tests/host/test_nv30_port.py check_link_records fails when the switch and
+# these records disagree, so flipping it without the rows (and the About
+# goldens re-pinned) is caught.
+NOUVEAU61_CREDITS = (
+    ("Linux nouveau DRM module (GeForce FX-7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+)
+NOUVEAU61_NOTICES = {
+    "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
+    "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
+    "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
+    "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+}
 # The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
 # engine, fbdev's presenter, the registry, the MMIO windows and their
 # write-combining aliases, render3d and the DRM framework's close, the
