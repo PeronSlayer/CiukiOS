@@ -1,6 +1,13 @@
 """fx-voodoo12: kernel owner of the 3dfx Voodoo Graphics (121a:0001) and
 Voodoo2 (121a:0002) add-in boards (src/kernel/drivers/video/voodoo).
 
+Round 2: the clock table is regenerated from Glide's own routines and
+compared (test_glide_clocks); the binding driver.c runs on the host over the
+chip model (test_binding, voodoo_binding_test.c) and its callers are checked
+(test_binding_hooks); the scenarios cover Glide's DAC/clock path with the
+loop-filter fields, the silicon-process and clock-delay measurement, monitor
+detection, the texture clear and the windowed fallback of a refused relay.
+
 voodoo_test.c runs the real voodoo_hw.c, voodoo_verify.c and voodoo_owner.c
 on the chip model of voodoo_model.h: board bring-up and detection by the
 Glide init library's own method over a matrix of boards (one or two TMUs,
@@ -32,6 +39,180 @@ def run(argv, **kw):
     return subprocess.run([str(a) for a in argv], check=True, **kw)
 
 
+# ---- round 2 point 2: Glide's own PLL parameters ----------------------------
+# The kernel cannot use floating point, so it programs the clocks from a
+# table of the integers Glide's float routines compute. The oracle below
+# compiles those routines verbatim from the hash-checked vendored files
+# (cvg/init/dac.c sst1InitComputeClkParamsATT and ...TI; the Voodoo Graphics
+# sst1/init/initvg/dac.c sst1InitComputeClkParams has the same body as the
+# ATT one, checked) for every frequency the init library asks for, once with
+# x87 arithmetic (as the 1998 x86 builds) and once with SSE single precision;
+# both must agree, and the result must equal voodoo_clocks.inc.
+GLIDE = ROOT / 'third_party/glide3x'
+CLOCKS_INC = VOODOO / 'voodoo_clocks.inc'
+
+
+def glide_sums():
+    sums = {}
+    for line in (GLIDE / 'SHA256SUMS').read_text().splitlines():
+        digest, path = line.split('  ', 1)
+        sums[path] = digest
+    return sums
+
+
+def glide_text(path):
+    data = (GLIDE / path).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == glide_sums()[path], path
+    return data.decode('latin-1')
+
+
+def function_text(text, head):
+    """The upstream function starting with `head` up to its closing brace
+    at column 0, and its first line number."""
+    start = text.index(head)
+    end = text.index('\n}\n', start) + 3
+    return text[start:end], text.count('\n', 0, start) + 1
+
+
+def video_literals():
+    """(chip, line, clk16 literal, clk24 literal) of every mode the owner
+    uses (voodoo_modes.inc rows: the last number is the header line)."""
+    inc = (VOODOO / 'voodoo_modes.inc').read_text()
+    rows = []
+    for chip, header in (('cvg', 'glide3x/cvg/init/sst1init.h'), ('sst1', 'glide3x/sst1/init/sst1init.h')):
+        lines = glide_text(header).splitlines()
+        body = inc.split(f'{chip}_modes[] = {{', 1)[1].split('};', 1)[0]
+        for line in map(int, re.findall(r', (\d+)\}, /\*', body)):
+            found = {}
+            for text in lines[line - 1:line + 25]:
+                m = re.match(r'\s*([0-9.]+F)\s*,?\s*/\*\s*(clkFreq16bpp|clkFreq24bpp)', text)
+                if m:
+                    found.setdefault(m.group(2), m.group(1))
+                if len(found) == 2:
+                    break
+            rows.append((chip, line, found['clkFreq16bpp'], found['clkFreq24bpp']))
+    return rows
+
+
+def literal_khz(literal):
+    from decimal import Decimal
+    khz = Decimal(literal.rstrip('F')) * 1000
+    assert khz == khz.to_integral_value(), literal
+    return int(khz)
+
+
+def clock_requests():
+    """{algorithm: {khz: C float expression}}: the graphics clocks of
+    sst1InitCalcGrxClk (cvg dac.c:473-499: 83 or 50 + fbiInit7[7:2];
+    sst1 initvg dac.c:451-482: 40 + 4 * tmuConfig[5:3] + fbiConfig[1:0]),
+    the 16 MHz reset clock (sst1InitRegisters) and the 30 MHz shutdown clock
+    (sst1InitShutdown), as `(float) n`; the video clocks of each mode's
+    clkFreq16bpp/clkFreq24bpp literals. ATT serves both chips (ICS boards
+    use it too, dac.c:558-581); TI only Voodoo2 (Voodoo Graphics has no TI
+    branch)."""
+    att, ti = {}, {}
+    for n in [16, 30] + list(range(40, 114)):
+        att[n * 1000] = f'(float) {n}'
+    for n in [16, 30] + list(range(50, 114)):
+        ti[n * 1000] = f'(float) {n}'
+    for chip, _line, c16, c24 in video_literals():
+        for lit in (c16, c24):
+            att[literal_khz(lit)] = lit
+            if chip == 'cvg':
+                ti[literal_khz(lit)] = lit
+    return {'att': att, 'ti': ti}
+
+
+def clock_oracle(folder):
+    """Runs Glide's routines; returns {algorithm: [(khz, m, n, p, l, ib)]}."""
+    cvg = glide_text('glide3x/cvg/init/dac.c')
+    sst1 = glide_text('glide3x/sst1/init/initvg/dac.c')
+    att, att_line = function_text(cvg, 'FxBool sst1InitComputeClkParamsATT(float freq, sst1ClkTimingStruct')
+    ti, ti_line = function_text(cvg, 'FxBool sst1InitComputeClkParamsTI(float freq, sst1ClkTimingStruct')
+    v1, _ = function_text(sst1, 'FxBool sst1InitComputeClkParams(float freq, sst1ClkTimingStruct')
+    assert v1.split('\n', 2)[2] == att.split('\n', 2)[2], 'Voodoo Graphics clock search differs from cvg ATT'
+    requests = clock_requests()
+    calls = []
+    for algo, table in requests.items():
+        name = 'sst1InitComputeClkParamsATT' if algo == 'att' else 'sst1InitComputeClkParamsTI'
+        for khz, expr in sorted(table.items()):
+            calls.append(f'    one("{algo}", {khz}u, {name}, {expr});')
+    source = '\n'.join([
+        '/* Generated by tests/host/test_voodoo.py: Glide3x routines compiled verbatim. */',
+        '#include <stdio.h>',
+        'typedef unsigned int FxU32; typedef int FxBool;',
+        '#define FXTRUE 1', '#define FXFALSE 0',
+        'typedef struct { float freq; FxU32 clkTiming_M, clkTiming_P, clkTiming_N, clkTiming_L, clkTiming_IB; }'
+        ' sst1ClkTimingStruct;',
+        f'#line {att_line} "glide3x/cvg/init/dac.c"', att,
+        f'#line {ti_line} "glide3x/cvg/init/dac.c"', ti,
+        '#line 1 "oracle"',
+        'static void one(const char *a, unsigned khz, FxBool (*f)(float, sst1ClkTimingStruct *), float freq) {',
+        '    sst1ClkTimingStruct t = {0};',
+        '    if (f(freq, &t) == FXTRUE)',
+        '        printf("%s %u %u %u %u %u %u\\n", a, khz, t.clkTiming_M, t.clkTiming_N, t.clkTiming_P,',
+        '               t.clkTiming_L, t.clkTiming_IB);',
+        '    else printf("%s %u refused\\n", a, khz);',
+        '}',
+        'int main(void) {', *calls, '    return 0;', '}', ''])
+    src = Path(folder) / 'clock_oracle.c'
+    src.write_text(source)
+    outputs = []
+    for tag, flags in (('x87', ['-m32', '-mfpmath=387', '-mno-sse', '-O0']),
+                       ('sse', ['-m32', '-msse2', '-mfpmath=sse', '-O2'])):
+        binary = Path(folder) / ('clock_oracle_' + tag)
+        run(['clang', '-std=gnu99', '-w', *flags, src, '-o', binary])
+        outputs.append(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout)
+    # x87 is the arithmetic of every shipped x86 Glide build (FLT_EVAL_METHOD 2;
+    # with 53- or 64-bit precision control the products below are exact). The
+    # TI search meets exact ties, two (M, N, P) with the same frequency, where
+    # its strict `<` keeps the first one found; SSE's per-operation rounding
+    # breaks some of those ties the other way. Each disagreement must be such
+    # a tie (identical (M+2)/((N+2)*2^P), so the same clock), never anything else.
+    from fractions import Fraction
+    x87, sse = ([line.split() for line in o.splitlines()] for o in outputs)
+    assert len(x87) == len(sse)
+    result = {'att': [], 'ti': []}
+    for a, b in zip(x87, sse):
+        assert a[2] != 'refused' and b[2] != 'refused', a
+        if a != b:
+            assert a[:2] == b[:2] and a[0] == 'ti', (a, b)
+            ratio = [Fraction(int(r[2]) + 2, (int(r[3]) + 2) << int(r[4])) for r in (a, b)]
+            assert ratio[0] == ratio[1], ('not a tie', a, b)
+        result[a[0]].append(tuple(int(x) for x in a[1:]))
+    return result
+
+
+def clocks_inc_text(table):
+    cvg_dac = glide_sums()['glide3x/cvg/init/dac.c']
+    sst1_dac = glide_sums()['glide3x/sst1/init/initvg/dac.c']
+    out = ['/* SPDX-License-Identifier: GPL-2.0-only',
+           ' * PLL parameters of the 3dfx Glide3x init library for every clock the',
+           ' * owner programs (fx-voodoo12 round 2): the integers that Glide\'s',
+           ' * floating-point searches compute, as facts with their citation (f7-28',
+           ' * rule); no Glide code is in the kernel. Generated and re-checked by',
+           ' * tests/host/test_voodoo.py (--write-clocks), which compiles the routines',
+           ' * verbatim from the vendored, hash-checked files with x87 arithmetic, as',
+           ' * every shipped x86 Glide build (an SSE single-precision run differs only',
+           ' * where the TI search meets an exact tie, the same clock):',
+           f' *   glide3x/cvg/init/dac.c        SHA-256 {cvg_dac}',
+           ' *     sst1InitComputeClkParamsATT (AT&T 20C409 and ICS5342 boards; the',
+           ' *     Voodoo Graphics sst1/init/initvg/dac.c sst1InitComputeClkParams has',
+           f' *     the same body, SHA-256 {sst1_dac}),',
+           ' *     sst1InitComputeClkParamsTI (TI TVP3409 Voodoo2 boards).',
+           ' * Requests: graphics clocks 16 (sst1InitRegisters), 30 (sst1InitShutdown),',
+           ' * 40-71 (Voodoo Graphics straps), 50-113 (Voodoo2 50 + fbiInit7[7:2], 83);',
+           ' * video clocks: every voodoo_modes.inc row\'s clkFreq16bpp/clkFreq24bpp.',
+           ' * Columns: kHz, M, N, P, L, IB (L/IB: the AT&T/TI loop-filter fields',
+           ' * written to AD2/BD2; TI\'s search sets them to 0). */']
+    for algo in ('att', 'ti'):
+        out.append(f'static const struct voodoo_clk voodoo_clk_{algo}[] = {{')
+        for khz, m, n, p, l, ib in table[algo]:
+            out.append(f'    {{{khz}u, {m}, {n}, {p}, {l}, {ib}}},')
+        out.append('};')
+    return '\n'.join(out) + '\n'
+
+
 class VoodooOwner(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -58,7 +239,7 @@ class VoodooOwner(unittest.TestCase):
         spec.loader.exec_module(module)
         out = Path(self.temp.name)
         objects = []
-        for source in SOURCES:
+        for source in SOURCES + ('driver',):
             obj = out / ('kernel_' + source + '.o')
             run(['clang', *module.CFLAGS, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / (source + '.c'), '-o', obj])
             objects.append(obj)
@@ -69,10 +250,68 @@ class VoodooOwner(unittest.TestCase):
         self.assertIn('retl', mnemonics)
         fpu = {m for m in mnemonics if m.startswith('f') or m.endswith(('ps', 'pd')) or m in ('emms', 'movd', 'movq')}
         self.assertEqual(fpu, set(), 'kernel code must not use the FPU')
-        # Round 1: the owner is not linked into the kernel image yet; the
-        # binding (PCI claim, DRM control, process exit and presenter hooks)
-        # is the next lane of the contract.
-        self.assertNotIn('voodoo/', (ROOT / 'scripts/build_kernel.py').read_text())
+        # Round 2: the owner and its binding are built into VMM.ELF (not a
+        # kmod module: the callers name the binding weakly).
+        build = (ROOT / 'scripts/build_kernel.py').read_text()
+        self.assertIn('[SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", '
+                      '"voodoo_owner.c", "driver.c")]', build)
+        self.assertNotIn('voodoo', ''.join(re.findall(r'MODULES\s*=\s*\[.*?\]', build, re.S)))
+
+    def test_binding(self):
+        """driver.c itself (VOODOO_BINDING_HOST: configuration and BAR0 reach
+        the chip model) with the kernel services stubbed: boot identity, the
+        token route, banded READ, presenter revocations, exit."""
+        binary = Path(self.temp.name) / 'binding'
+        run(['clang', '-m32', '-std=c17', '-D_DEFAULT_SOURCE', '-DVOODOO_BINDING_HOST', '-O1', '-g', '-Wall', '-Wextra',
+             '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-fno-omit-frame-pointer', '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_binding_test.c', *[VOODOO / (s + '.c') for s in ('driver',) + SOURCES],
+             '-lm', '-o', binary])
+        done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        self.assertIn('voodoo binding: PASS', done.stderr)
+
+    def test_binding_hooks(self):
+        """The binding's callers: boot identity, the token route ahead of the
+        display worker, process teardown and the presenter's screen changes;
+        PCI configuration writes limited to the upstream sequences' registers."""
+        kernel = ROOT / 'src/kernel'
+        init = (kernel / 'core/init.c').read_text()
+        self.assertIn('if (voodoo_boot && !safe) voodoo_boot();', init)
+        transport = (kernel / 'core/render3d_transport.c').read_text()
+        route = transport.index('a->token==CIUKI_DRM_VOODOO_TOKEN')
+        self.assertLess(route, transport.index('if (!render3d_wire_valid(a)', route - 2000))
+        self.assertIn('return voodoo_render3d_call(t,a);', transport)
+        process = (kernel / 'proc/process.c').read_text()
+        body = process[process.index('static void close_resources'):]
+        self.assertLess(body.index('display_present_process_exit(p);'), body.index('voodoo_process_exit(p);'))
+        self.assertLess(body.index('voodoo_process_exit(p);'), body.index('if (p->fds)'))
+        present = (kernel / 'core/display_present.c').read_text()
+        for call in ('voodoo_display_event(a->pid,"grant")', 'voodoo_display_event(0,"revoke")',
+                     'voodoo_display_event(0,"attention")'):
+            self.assertIn(call, present)
+        self.assertIn('voodoo_display_event(0,"dos")', (kernel / 'core/display.c').read_text())
+        abi = (kernel / 'include/ciuki/abi.h').read_text()
+        self.assertIn('#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u', abi)
+        driver = (VOODOO / 'driver.c').read_text()
+        allowed = set(re.findall(r'offset == (VD_PCI_\w+)', driver))
+        written = set(re.findall(r'cfg\(b, (VD_PCI_\w+)', (VOODOO / 'voodoo_hw.c').read_text()))
+        self.assertEqual(allowed, written)
+        self.assertEqual(allowed, {'VD_PCI_INIT_ENABLE', 'VD_PCI_BUS_SNOOP0', 'VD_PCI_BUS_SNOOP1', 'VD_PCI_SIPROCESS',
+                                   'VD_PCI_VCLK_ENABLE', 'VD_PCI_VCLK_DISABLE'})
+
+    def test_glide_clocks(self):
+        """Round 2 point 2: the kernel's PLL table is what Glide computes."""
+        table = clock_oracle(self.temp.name)
+        self.assertEqual(CLOCKS_INC.read_text(), clocks_inc_text(table))
+        # Every clock the owner may request is in the table it searches.
+        att = {row[0] for row in table['att']}
+        ti = {row[0] for row in table['ti']}
+        for chip, _line, c16, c24 in video_literals():
+            for lit in (c16, c24):
+                self.assertIn(literal_khz(lit), att)
+                if chip == 'cvg':
+                    self.assertIn(literal_khz(lit), ti)
 
     def test_vendored_bytes(self):
         sums = {}
@@ -110,4 +349,9 @@ class VoodooOwner(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    import sys
+    if sys.argv[1:] == ['--write-clocks']:
+        with tempfile.TemporaryDirectory(prefix='voodoo-clk-', dir=ROOT / 'build/host') as folder:
+            CLOCKS_INC.write_text(clocks_inc_text(clock_oracle(folder)))
+        sys.exit(0)
     unittest.main()

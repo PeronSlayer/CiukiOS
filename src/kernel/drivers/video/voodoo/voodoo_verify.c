@@ -105,6 +105,12 @@ static int check_lfb(struct voodoo_verifier *v, uint32_t at, uint32_t bytes)
 }
 static int check_tex(struct voodoo_verifier *v, uint32_t at)
 {
+    /* fx-voodoo12 round 2: Glide sst1's packer-bug workaround
+     * (sst1/glide3/src/fxglide.h PACKER_WORKAROUND, disst.c:124-126) stores
+     * 0 to texture space with TMU select 3, LOD 1, between writes to
+     * different chips; no TMU decodes select 3 (at most three are fitted),
+     * so the store only separates the PCI writes, as upstream intends. */
+    if ((at >> 21) == 3u) return 0;
     if ((at >> 21) >= v->l.tmus) return refuse(v, "tex_unit");   /* TMU select, cvg info.c sense() */
     v->pending.texture_words++;
     return 0;

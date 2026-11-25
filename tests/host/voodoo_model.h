@@ -26,6 +26,15 @@
  *   - the Voodoo2 memory command FIFO: CPU window at BAR0 + 2 MiB, read
  *     pointer, holes (a word executes once written), packets 0/1/3/4/5 and
  *     the local jump.
+ * Round 2 (Glide's own DAC, clock-delay and monitor sequences): indexed
+ * MIR/DIR reads, the A/B clock D registers with the loop-filter fields and
+ * the clock-select register (the PLL is recorded when CC selects it), the
+ * Voodoo2 silicon-process counter (PCI 54h: the PCI counter runs down per
+ * read, then the NAND/NOR oscillator count), fbiInit6 GPIO_3 monitor sense
+ * and hvRetrace beam positions, 8-bit palette texels (P8 ARGB6666 through
+ * nccTable0 palette writes) with the chroma range test and its fbiChromaFail
+ * statistic, and a per-TMU limit of the TF clock delay above which texels
+ * read back corrupted (the silicon speed sst1InitCalcTClkDelay measures).
  * Safety counters: pixels written outside the visible buffers of the open
  * mode and writes into the command FIFO pages; the tests require zero for
  * every verified stream. Not a cycle model; no claim about real timing. */
@@ -39,7 +48,7 @@
 #include "../../src/kernel/drivers/video/voodoo/voodoo_regs.h"
 
 enum { DAC_ICS = 1, DAC_ATT, DAC_TI };
-struct vm_pll { uint32_t m, n, p, set; };
+struct vm_pll { uint32_t m, n, p, l, ib, set; };
 struct vm {
     int cvg, dac, tmus, fb_mb, tmu_mb[2], revision, hang;
     uint32_t cfg[64];
@@ -65,12 +74,30 @@ struct vm {
         jumps, swaps, fills, blits, lfb_writes, tex_writes, unknown_packets, reset_drops, lock_violations;
     int check;          /* count outside/fifo hits (set after a session opens) */
     uint32_t tmu_config_word, tmu_rev_word;
+    /* round 2 */
+    uint32_t si_counter, si_nor, nand_osc, nor_osc, monitor, beam, chroma_fail, tf_limit[2];
+    uint32_t palette[2][256], clut[33];
+    uint64_t siprocess_writes;
 };
 
-static uint32_t vm_cfg_read(void *c, uint32_t at) { struct vm *m = c; return m->cfg[(at >> 2) & 63]; }
+static uint32_t vm_cfg_read(void *c, uint32_t at)
+{
+    struct vm *m = c;
+    if (at == VD_PCI_SIPROCESS && m->cvg) {                 /* the PCI counter runs down while read */
+        m->si_counter = m->si_counter > 0x100u ? m->si_counter - 0x100u : 0u;
+        return (m->si_counter << VD_SIPROCESS_PCI_CNTR_SHIFT) | (m->si_counter ? 0u : (m->si_nor ? m->nor_osc : m->nand_osc));
+    }
+    return m->cfg[(at >> 2) & 63];
+}
 static void vm_cfg_write(void *c, uint32_t at, uint32_t v)
 {
     struct vm *m = c;
+    if (at == VD_PCI_SIPROCESS) {
+        m->siprocess_writes++;
+        m->si_nor = (v & VD_SIPROCESS_OSC_NOR_SEL) != 0;
+        m->si_counter = (v & VD_SIPROCESS_OSC_CNTR_RUN) ? (v >> VD_SIPROCESS_PCI_CNTR_SHIFT) & 0xfffu : 0xfffu;
+        return;
+    }
     if (at == VD_PCI_VCLK_ENABLE) { m->vclk_enable_writes++; return; }
     if (at == VD_PCI_VCLK_DISABLE) { m->vclk_disable_writes++; return; }
     if (at == VD_PCI_INIT_ENABLE) { m->init_enable_writes++; if (m->enable_log_n < 64) m->enable_log[m->enable_log_n++] = v; }
@@ -116,11 +143,20 @@ static uint32_t vm_dac_access(struct vm *m, uint32_t reg, uint32_t value, int wr
             if (write) {
                 m->dac_regs[m->dac_idx] = (uint8_t)value;
                 if (m->dac_idx == VD_DACREG_CR0_I) m->dac_cr0 = (uint8_t)value;
-                if (m->dac_idx == VD_DACREG_AC1_I) { m->vid.m = m->dac_regs[VD_DACREG_AC0_I]; m->vid.n = value & 63u; m->vid.p = (value >> 6) & 3u; m->vid.set++; }
-                if (m->dac_idx == VD_DACREG_BD1_I) { m->grx.m = m->dac_regs[VD_DACREG_BD0_I]; m->grx.n = value & 63u; m->grx.p = (value >> 6) & 3u; m->grx.set++; }
+                /* Clock select (CC): A from the D registers when bits 7 and
+                 * 5:4 = 3 select it, B likewise with bits 3 and 1:0. */
+                if (m->dac_idx == VD_DACREG_CC_I && (value & VD_DACREG_CC_ACLK_SELECT_AD) && ((value >> 4) & 3u) == 3u) {
+                    const uint8_t *r = &m->dac_regs[VD_DACREG_INDEX_AD0];
+                    m->vid = (struct vm_pll){r[0], r[1] & 63u, (r[1] >> 6) & 3u, (r[2] >> 4) & 15u, r[2] & 15u, m->vid.set + 1u};
+                }
+                if (m->dac_idx == VD_DACREG_CC_I && (value & VD_DACREG_CC_BCLK_SELECT_BD) && (value & 3u) == 3u) {
+                    const uint8_t *r = &m->dac_regs[VD_DACREG_BD0_I];
+                    m->grx = (struct vm_pll){r[0], r[1] & 63u, (r[1] >> 6) & 3u, (r[2] >> 4) & 15u, r[2] & 15u, m->grx.set + 1u};
+                }
                 return 0;
             }
-            if (m->dac_idx == 0x00) return mir;      /* manufacturer/device ids in indexed space */
+            if (m->dac_idx == VD_DACREG_INDEX_MIR) return mir;   /* manufacturer/device ids in indexed space */
+            if (m->dac_idx == VD_DACREG_INDEX_DIR) return dir;
             return m->dac_idx == VD_DACREG_CR0_I ? m->dac_cr0 : m->dac_regs[m->dac_idx];
         }
         if (write) {
@@ -221,6 +257,16 @@ static uint32_t vm_color(struct vm *m, uint32_t start_rgb, uint32_t x, uint32_t 
         if (t < 0) return 0;
         uint32_t s = (m->tmu[t][VR_S] + m->tmu[t][VR_DSDX] * x + m->tmu[t][VR_DSDY] * y) >> 18;
         uint32_t tt = (m->tmu[t][VR_T] + m->tmu[t][VR_DTDX] * x + m->tmu[t][VR_DTDY] * y) >> 18;
+        if (((m->tmu[t][VR_TEXTUREMODE] >> 8) & 15u) == 6u) {          /* P8 ARGB6666 through the palette */
+            uint32_t base = (m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3, size = (uint32_t)m->tmu_mb[t] << 20;
+            uint32_t x6 = m->palette[t][m->tex[t][(base + (tt & 255u) * 256u + (s & 255u)) % size]];
+            uint32_t r6 = (x6 >> 12) & 63u, g6 = (x6 >> 6) & 63u, b6 = x6 & 63u;
+            uint32_t c = ((r6 << 2 | r6 >> 4) << 16) | ((g6 << 2 | g6 >> 4) << 8) | (b6 << 2 | b6 >> 4);
+            /* Silicon speed: a TF clock delay above what this TMU sustains
+             * returns corrupted texels (sst1InitCalcTClkDelay's question). */
+            if (((m->tmu[t][VR_TREXINIT1] >> 12) & 15u) > m->tf_limit[t]) c ^= 0x040404u;
+            return c;
+        }
         *raw565 = 1;
         return vm_tex_load16(m, t, ((m->tmu[t][VR_TEXBASEADDR] & 0x7ffffu) << 3) + ((tt & 255u) * 256u + (s & 255u)) * 2u);
     }
@@ -253,6 +299,14 @@ static void vm_triangle(struct vm *m, const float v[3][2], uint32_t start_rgb)
                                           (uint32_t)y < ((bt >> 16) & 0xfffu) || (uint32_t)y >= (bt & 0xfffu))) continue;
             int raw;
             uint32_t c = vm_color(m, start_rgb, (uint32_t)x, (uint32_t)y, &raw);
+            if ((fbz & VD_ENCHROMAKEY) && !raw) {
+                uint32_t key = m->fbi[VR_CHROMAKEY] & 0xffffffu, range = m->fbi[VR_CHROMARANGE];
+                /* the configuration sst1InitCheckTmuMemConst sets: range ==
+                 * key, every channel exclusive, block OR: any other colour
+                 * fails; plain chroma keying: the key colour fails */
+                bool fail = (range & VD_ENCHROMARANGE) ? (c & 0xffffffu) != key : (c & 0xffffffu) == key;
+                if (fail) { m->chroma_fail++; continue; }
+            }
             if (fbz & VD_RGBWRMASK)
                 vm_pixel(m, (int)((fbz >> VD_DRAWBUFFER_SHIFT) & 3u), (uint32_t)x, (uint32_t)y,
                          raw ? c : vm_565(c, (fbz & VD_ENDITHER) != 0, (uint32_t)x, (uint32_t)y));
@@ -260,6 +314,18 @@ static void vm_triangle(struct vm *m, const float v[3][2], uint32_t start_rgb)
         }
 }
 static float vm_f(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+/* fx-voodoo12 round 2 (Glide client tests, additive): a floating-point
+ * vertex coordinate enters the rasterizer as 12.4 fixed point, of which the
+ * hardware keeps 16 bits. Glide sst1 relies on it: it adds SNAP_BIAS
+ * (3 << 18, sst1 fxglide.h:415) to every coordinate it writes (gxdraw.c
+ * 176-232), which rounds the float to 1/16 and leaves the bias above bit 15
+ * of the fixed value. */
+static float vm_f124(uint32_t bits)
+{
+    double f = (double)vm_f(bits) * 16.0;
+    if (!(f > -2147483648.0 && f < 2147483648.0)) return 0.0f;
+    return (float)(int16_t)(uint16_t)(uint32_t)(int32_t)f / 16.0f;
+}
 static uint32_t vm_fixed_rgb(const uint32_t *r) /* 12.12 start colour */
 {
     uint32_t c[3];
@@ -309,7 +375,11 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
         if (!vm_direct_reg(i) && !(vm_enable(m) & VD_PCI_FIFOWR_EN) && i != VR_DACDATA) { m->fifo_violations++; return; }
     }
     uint32_t units = (chip == 0u || chip == 0xfu) ? 7u : chip & 7u;
-    for (int t = 0; t < 2; t++) if ((units & (2u << t)) && t < m->tmus) m->tmu[t][i] = v;
+    for (int t = 0; t < 2; t++) if ((units & (2u << t)) && t < m->tmus) {
+        m->tmu[t][i] = v;
+        if (i >= VR_NCCTABLE0 + 4u && i <= VR_NCCTABLE0 + 11u && (v & (1u << 31)))     /* palette load */
+            m->palette[t][(((v >> 24) & 0x7fu) << 1) | ((i - (VR_NCCTABLE0 + 4u)) & 1u)] = v & 0xffffffu;
+    }
     if (!(units & 1u)) return;
     if (i == VR_STATUS || i == VR_VRETRACE) return;
     if (i == VR_FBIINIT6) { m->fbi_init6 = v; return; }
@@ -328,7 +398,7 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     }
     case VR_FTRIANGLECMD: {
         float vv[3][2];
-        for (int k = 0; k < 3; k++) { vv[k][0] = vm_f(m->fbi[VR_FVAX + 2 * k]); vv[k][1] = vm_f(m->fbi[VR_FVAX + 2 * k + 1]); }
+        for (int k = 0; k < 3; k++) { vv[k][0] = vm_f124(m->fbi[VR_FVAX + 2 * k]); vv[k][1] = vm_f124(m->fbi[VR_FVAX + 2 * k + 1]); }
         uint32_t c[3];
         for (int k = 0; k < 3; k++) { float f = vm_f(m->fbi[0x28 + k]); c[k] = f < 0 ? 0u : f > 255 ? 255u : (uint32_t)f; }
         vm_triangle(m, (const float (*)[2])vv, (c[0] << 16) | (c[1] << 8) | c[2]);
@@ -336,7 +406,8 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     }
     case VR_FASTFILLCMD: vm_fastfill(m); break;
     case VR_SWAPBUFFERCMD: m->displayed ^= 1u; m->swaps++; break;
-    case VR_NOPCMD: m->busy = 2; break;
+    case VR_NOPCMD: m->busy = 2; if (v & 1u) m->chroma_fail = 0; break;
+    case VR_CLUTDATA: if ((v >> 24) <= 32u) m->clut[v >> 24] = v & 0xffffffu; break;
     case VR_BLTCOMMAND: vm_blit(m, v); break;
     case VR_SBEGINTRICMD: vm_setup_vertex(m, vm_f(m->fbi[0x99]), vm_f(m->fbi[0x9a]), m->fbi[0x9b], 1); break;
     case VR_SDRAWTRICMD: vm_setup_vertex(m, vm_f(m->fbi[0x99]), vm_f(m->fbi[0x9a]), m->fbi[0x9b], 0); break;
@@ -466,6 +537,15 @@ static uint32_t vm_read(void *c, uint32_t at)
         return s;
     }
     if (i == VR_VRETRACE) return m->vretrace;
+    if (i == VD_STAT_CHROMA_FAIL && chip == 0) return m->chroma_fail;
+    if (i == VR_FBIINIT6 && m->cvg) return (m->fbi_init6 & ~VD_GPIO_3) | (m->monitor ? VD_GPIO_3 : 0u);
+    if (i == VR_HVRETRACE) {                             /* a beam somewhere in the frame */
+        uint32_t ht = (m->fbi[VR_HSYNC] & 0xfffu) + ((m->fbi[VR_HSYNC] >> 16) & 0xfffu);
+        uint32_t vt = (m->fbi[VR_VSYNC] & 0xfffu) + ((m->fbi[VR_VSYNC] >> 16) & 0xfffu);
+        if (!ht || !vt) return 0;
+        m->beam = (m->beam + 7919u) % (ht * vt);
+        return ((m->beam % ht) << 16) | (m->beam / ht);
+    }
     if (i == VR_FBIINIT2 && (vm_enable(m) & VD_FBIINIT23_REMAP)) return m->dac_latch;
     if (i == VR_FBIINIT3 && (vm_enable(m) & VD_FBIINIT23_REMAP)) return 0;
     if (chip == VD_CHIP_TMU0 || chip == VD_CHIP_TMU1) return m->tmu[chip == VD_CHIP_TMU1][i];
@@ -518,6 +598,7 @@ static void vm_init(struct vm *m, int cvg, int dac, int fb_mb, int tmus, int tmu
     m->fbi[VR_FBIINIT3] = 0u;
     m->tmu_config_word = 2u | (tmus > 1 ? (1u << 6) | (2u << 7) : 0u);
     m->tmu_rev_word = 1u | (3u << 4) | (tmus > 1 ? (1u << 8) | (3u << 12) : 0u);
+    m->nand_osc = 6000u; m->nor_osc = 6400u; m->monitor = 1u; m->tf_limit[0] = m->tf_limit[1] = 11u;
 }
 static void vm_free(struct vm *m) { free(m->fb); free(m->tex[0]); free(m->tex[1]); free(m->valid); }
 #endif

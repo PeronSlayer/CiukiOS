@@ -25,6 +25,9 @@ enum {
     CM_VOODOO_GAMMA,           /* in: cm_voodoo_gamma (sst1InitGammaTable) */
     CM_VOODOO_IDLE,            /* sst1InitIdle */
     CM_VOODOO_CLOSE,           /* sst1InitShutdown */
+    /* fx-voodoo12 round 2 (Glide client glue, sdk/voodoo/glide): */
+    CM_VOODOO_READ_BUFFER,     /* in: cm_voodoo_read_buffer; out: 16-bit rows of the named buffer (grLfbLock READ_ONLY,
+                                  grLfbReadRegion: front, back or aux, lfbMode read select) */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
@@ -37,5 +40,11 @@ struct cm_voodoo_open { uint32_t width, height, refresh, ncol, naux, flags; };
 struct cm_voodoo_submit { uint32_t words, flags; uint32_t data[]; };
 struct cm_voodoo_relay { uint32_t fullscreen; };
 struct cm_voodoo_read { uint32_t x, y, width, height; };
+/* buffer: the lfbMode read select (cvg/incsrc/cvgdefs.h SST_LFB_READFRONTBUFFER 0, BACK 1, AUX 2); the
+ * 16-bit pixels follow the record, width * height of them, row after row. */
+struct cm_voodoo_read_buffer { uint32_t x, y, width, height, buffer; };
+#define CM_VOODOO_READ_FRONT 0u
+#define CM_VOODOO_READ_BACK 1u
+#define CM_VOODOO_READ_AUX 2u
 struct cm_voodoo_gamma { uint8_t red[32], green[32], blue[32]; };
 #endif

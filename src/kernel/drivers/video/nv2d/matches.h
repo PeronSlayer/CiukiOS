@@ -1,8 +1,14 @@
 /* Origin: X.Org xf86-video-nv commit 0b6619fec39fada995646fb95bb25e72d3c9a491
- * src/nv_driver.c, NVKnownChipsets, TNT through GeForce6 x86 subset.
- * 0189/0329 are PPC-only; 016a is GeForce7, excluded.
+ * src/nv_driver.c, NVKnownChipsets, TNT through GeForce7 x86 subset.
+ * 0189/0329 are PPC-only.
  * Explicit 00f bridge nominations from the family census resolve via BAR0+1800
- * as in donor NVPciProbe/NVGetPCIXpressChip; never infer their architecture. */
+ * as in donor NVPciProbe/NVGetPCIXpressChip; never infer their architecture.
+ * fx-nv30 round 5: the GeForce 7 rows of NVKnownChipsets (nv_driver.c:307-368:
+ * 016a, G70 0090-009d, G72 01d0-01df, G73 0390-039e, G71 0290-029f), the
+ * nForce IGP rows (nv_driver.c:377-386: C61 03d0-03d5, MCP67/68 0531-053e;
+ * declined as uma_ownership_unproved like C51), and the AGP-bridged G7x
+ * 02e0-02e4 (Linux 6.1.100 nvkm/engine/device/pci.c:972-976), which the
+ * donor resolves through BAR0+1800 like the 00f bridges (nv_driver.c:909-911). */
 /*
  * Copyright 2010 NVIDIA Corporation
  * Copyright 1996-1997  David J. McKay
@@ -194,4 +200,68 @@ static const struct display_match nv2d_matches[] = {
     {0x10de,0x00fd,3,255},
     {0x10de,0x00fe,3,255},
     {0x10de,0x00ff,3,255},
+    {0x10de,0x016a,3,255},
+    {0x10de,0x0090,3,255},
+    {0x10de,0x0091,3,255},
+    {0x10de,0x0092,3,255},
+    {0x10de,0x0093,3,255},
+    {0x10de,0x0095,3,255},
+    {0x10de,0x0098,3,255},
+    {0x10de,0x0099,3,255},
+    {0x10de,0x009d,3,255},
+    {0x10de,0x01d0,3,255},
+    {0x10de,0x01d1,3,255},
+    {0x10de,0x01d3,3,255},
+    {0x10de,0x01d6,3,255},
+    {0x10de,0x01d7,3,255},
+    {0x10de,0x01d8,3,255},
+    {0x10de,0x01d9,3,255},
+    {0x10de,0x01da,3,255},
+    {0x10de,0x01db,3,255},
+    {0x10de,0x01dc,3,255},
+    {0x10de,0x01dd,3,255},
+    {0x10de,0x01de,3,255},
+    {0x10de,0x01df,3,255},
+    {0x10de,0x0390,3,255},
+    {0x10de,0x0391,3,255},
+    {0x10de,0x0392,3,255},
+    {0x10de,0x0393,3,255},
+    {0x10de,0x0394,3,255},
+    {0x10de,0x0395,3,255},
+    {0x10de,0x0397,3,255},
+    {0x10de,0x0398,3,255},
+    {0x10de,0x0399,3,255},
+    {0x10de,0x039a,3,255},
+    {0x10de,0x039b,3,255},
+    {0x10de,0x039c,3,255},
+    {0x10de,0x039e,3,255},
+    {0x10de,0x0290,3,255},
+    {0x10de,0x0291,3,255},
+    {0x10de,0x0292,3,255},
+    {0x10de,0x0293,3,255},
+    {0x10de,0x0294,3,255},
+    {0x10de,0x0295,3,255},
+    {0x10de,0x0297,3,255},
+    {0x10de,0x0298,3,255},
+    {0x10de,0x0299,3,255},
+    {0x10de,0x029a,3,255},
+    {0x10de,0x029b,3,255},
+    {0x10de,0x029c,3,255},
+    {0x10de,0x029d,3,255},
+    {0x10de,0x029e,3,255},
+    {0x10de,0x029f,3,255},
+    {0x10de,0x03d0,3,255},
+    {0x10de,0x03d1,3,255},
+    {0x10de,0x03d2,3,255},
+    {0x10de,0x03d5,3,255},
+    {0x10de,0x0531,3,255},
+    {0x10de,0x0533,3,255},
+    {0x10de,0x053a,3,255},
+    {0x10de,0x053b,3,255},
+    {0x10de,0x053e,3,255},
+    {0x10de,0x02e0,3,255},
+    {0x10de,0x02e1,3,255},
+    {0x10de,0x02e2,3,255},
+    {0x10de,0x02e3,3,255},
+    {0x10de,0x02e4,3,255},
 };

@@ -1,0 +1,299 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-voodoo12 round 2: the kernel binding (src/kernel/drivers/video/voodoo/
+ * driver.c, built with VOODOO_BINDING_HOST) executed on the host over the
+ * chip model of voodoo_model.h, with the kernel services it calls stubbed
+ * here (PCI inventory, resource registry, mappings, user copies, mutex,
+ * presenter queries, klog). Scenarios: no board; boot identity of the first
+ * board with a second reported; QUERY/OPEN/PACKETS/READ through the
+ * CIUKI_DRM_VOODOO_TOKEN calls; record bounds; the presenter's grant,
+ * attention and busy-lock revocations; a refused relay opening windowed;
+ * the PCI configuration allowlist; process exit closing the session. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include "voodoo_model.h"
+#include <ciuki/abi.h>
+#include <ciuki/kernel.h>
+#include <ciuki/display.h>
+#include <ciuki/mm.h>
+#include <ciuki/process.h>
+#include <ciuki/registry.h>
+#include <ciuki/sync.h>
+#include <ciuki/timing.h>
+#include <ciuki/uaddr.h>
+#include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "../../src/kernel/drivers/video/voodoo/voodoo_binding.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+/* ---- the board behind the binding's VOODOO_BINDING_HOST calls ---- */
+static struct vm model;
+uint32_t voodoo_host_cfg_read(uint32_t offset) { return vm_cfg_read(&model, offset); }
+void voodoo_host_cfg_write(uint32_t offset, uint32_t value) { vm_cfg_write(&model, offset, value); }
+uint32_t voodoo_host_read(uint32_t offset) { return vm_read(&model, offset); }
+void voodoo_host_write(uint32_t offset, uint32_t value) { vm_write(&model, offset, value); }
+void voodoo_host_write16(uint32_t offset, uint32_t value) { vm_write16(&model, offset, value); }
+
+/* ---- kernel services ---- */
+static char log_text[65536];
+static size_t log_at;
+void klog(const char *fmt, ...)
+{
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "    klog: %s\n", line);
+    size_t n = strlen(line);
+    if (log_at + n + 2 < sizeof(log_text)) { memcpy(log_text + log_at, line, n); log_at += n; log_text[log_at++] = '\n'; log_text[log_at] = 0; }
+}
+static bool logged(const char *text) { return strstr(log_text, text) != NULL; }
+
+static struct pci_func functions[3];
+static unsigned function_count;
+unsigned pci_count(void) { return function_count; }
+const struct pci_func *pci_get(unsigned i) { return i < function_count ? &functions[i] : NULL; }
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar) { (void)f; return bar == 0 ? 16u << 20 : 0; }
+
+static struct resource resources[4];
+static unsigned claims, activations, releases;
+int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share)
+{
+    if (claims >= 4) return -16;
+    resources[claims] = (struct resource){.type = type, .start = start, .end = end, .owner = owner, .generation = 7u + claims,
+                                          .shareable = share};
+    return (int)claims++;
+}
+const struct resource *registry_get(unsigned i) { return i < claims ? &resources[i] : NULL; }
+int registry_activate(int handle, gen_t generation) { (void)handle; (void)generation; activations++; return 0; }
+int registry_release(int handle, gen_t generation) { (void)handle; (void)generation; releases++; return 0; }
+
+static uint8_t mapping_uc[64], mapping_wc[64];
+static uint32_t mapped_uc_bytes, mapped_wc_bytes;
+void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) { (void)phys; CHECK(uncached); mapped_uc_bytes = bytes; return mapping_uc; }
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    (void)phys; CHECK(mode == VMM_CACHE_WC); mapped_wc_bytes = bytes;
+    if (applied) *applied = VMM_CACHE_WC;
+    return mapping_wc;
+}
+void vmm_revoke_mmio(void *mapped, uint32_t bytes) { (void)mapped; (void)bytes; }
+void vmm_iounmap(void *mapping, uint32_t bytes) { (void)mapping; (void)bytes; }
+static unsigned drains;
+void framebuffer_write_drain(void) { drains++; }
+
+bool g_cpu_tsc = true;
+uint64_t g_tsc_per_ms = 1000u;                /* one cycle per microsecond */
+volatile uint64_t g_ticks;
+static uint64_t cycles;
+uint64_t ktime_cycles(void) { return cycles += 2u; }
+int udelay(uint32_t us) { cycles += us; return 0; }
+
+static bool lock_held, lock_busy;
+static unsigned lock_count;
+void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
+void kmutex_lock(struct kmutex *m) { (void)m; CHECK(!lock_held); lock_held = true; lock_count++; }
+bool kmutex_lock_until(struct kmutex *m, uint64_t deadline) { (void)deadline; if (lock_busy) return false; kmutex_lock(m); return true; }
+void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(lock_held); lock_held = false; }
+uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
+
+#define USER_BASE 0x00400000u
+static uint8_t user[4u << 20];
+int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    (void)u;
+    if (src < USER_BASE || (uint64_t)src - USER_BASE + bytes > sizeof(user)) return -14;
+    memcpy(dst, user + (src - USER_BASE), bytes);
+    return 0;
+}
+int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
+{
+    (void)u;
+    if (dst < USER_BASE || (uint64_t)dst - USER_BASE + bytes > sizeof(user)) return -14;
+    memcpy(user + (dst - USER_BASE), src, bytes);
+    return 0;
+}
+
+static bool dos_fullscreen, lease_active;
+static uint32_t lease_holder;
+bool display_dos_fullscreen_active(void) { return dos_fullscreen; }
+bool display_present_active(void) { return lease_active; }
+bool display_present_holder(uint32_t pid) { return lease_active && pid && pid == lease_holder; }
+
+/* ---- client side ---- */
+static struct process proc_a, proc_b;
+static struct proc_thread thread_a, thread_b;
+static int call(struct proc_thread *t, uint32_t command, const void *record, uint32_t bytes, void *reply)
+{
+    if (bytes) memcpy(user, record, bytes);
+    struct ciuki_w32_render3d_args a = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = CIUKI_DRM_VOODOO_TOKEN,
+                                        .resource = command, .address = USER_BASE, .bytes = bytes};
+    voodoo_render3d_call(t, &a);
+    if (reply) memcpy(reply, user, bytes);
+    CHECK(!lock_held);
+    return a.result ? 0 : -(int)a.error;
+}
+static int monitor_3d(void) { return (model.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU) != 0; }
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+#define PKT1(reg, n, inc) (1u | ((uint32_t)(reg) << 3) | ((inc) ? VD_PKT1_INC : 0u) | ((uint32_t)(n) << 16))
+
+static void add_function(uint16_t vendor, uint16_t device, uint8_t dev, uint32_t bar0)
+{
+    functions[function_count++] = (struct pci_func){.bus = 1, .dev = dev, .fn = 0, .vendor = vendor, .device = device,
+                                                    .revision = 2, .bar = {bar0}};
+}
+
+int main(void)
+{
+    proc_a.pid = 41; proc_b.pid = 42;
+    thread_a.process = &proc_a; thread_b.process = &proc_b;
+    struct cm_voodoo_info info = {0};
+
+    /* no board: ENODEV, nothing claimed */
+    add_function(0x8086, 0x7190, 0, 0xe0000000u);
+    voodoo_boot();
+    CHECK(claims == 0);
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == -19);
+
+    /* a Voodoo2 then a Voodoo Graphics: the first is used, one reported */
+    add_function(0x121a, 0x0002, 9, 0xd8000000u);
+    add_function(0x121a, 0x0001, 10, 0xd9000000u);
+    vm_init(&model, 1, DAC_ATT, 4, 2, 2, 2);
+    voodoo_boot();
+    CHECK(claims == 1 && resources[0].start == 0xd8000000u && resources[0].end == 0xd9000000u && activations == 1);
+    CHECK(mapped_uc_bytes == 2u << 20 && mapped_wc_bytes == 14u << 20);
+    CHECK(logged("[voodoo] board pci=121a:0002 rev=2 at=01:09.0 bar0=d8000000 cache=uc+wc others=1 bringup=first-session"));
+    CHECK(model.writes == 0 && model.init_enable_writes == 0);         /* point 8: identity only */
+
+    /* QUERY: identity before any bring-up */
+    CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
+    CHECK(info.device == 2 && info.fbi_mb == 0 && !info.fullscreen);
+
+    /* record bounds: wrong kind, oversized, bad size */
+    struct ciuki_w32_render3d_args bad = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = CIUKI_DRM_VOODOO_TOKEN,
+                                          .resource = CM_VOODOO_QUERY, .address = USER_BASE, .bytes = sizeof(info)};
+    voodoo_render3d_call(&thread_a, &bad);
+    CHECK(!bad.result && bad.error == 22);
+    CHECK(call(&thread_a, CM_VOODOO_RELAY, &info, sizeof(info), NULL) == -22);
+
+    /* OPEN full screen through the token: the board takes the monitor */
+    struct cm_voodoo_open open = {640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
+    memset(&info, 0, sizeof(info));
+    memcpy(&info, &open, sizeof(open));
+    for (int t = 0; t < 2; t++) memset(model.tex[t], 0x5a, (size_t)model.tmu_mb[t] << 20);
+    CHECK(call(&thread_a, CM_VOODOO_OPEN, &info, sizeof(info), &info) == 0);
+    CHECK(info.fullscreen == 1 && info.width == 640 && info.tmus == 2 && monitor_3d());
+    CHECK(logged("[voodoo] relay 3d pid=41"));
+    CHECK(logged("[voodoo] start pci=121a:0002 dac=2 fbi=4MB tmus=2 tmu=2/2MB grx=70MHz mode=640x480@60"));
+    CHECK(logged("fullscreen=1 monitor=1 texclear=1 pid=41"));
+    CHECK(model.tex[0][12345] == 0 && model.tex[1][(2u << 20) - 1] == 0);
+    struct cm_voodoo_info second = {0};
+    memcpy(&second, &open, sizeof(open));
+    CHECK(call(&thread_b, CM_VOODOO_OPEN, &second, sizeof(second), &second) == -16);   /* one session per board */
+
+    /* PACKETS: a red triangle into the back buffer, then a swap */
+    model.check = 1;
+    uint32_t w[64], n = 0;
+    w[n++] = 0; w[n++] = 0;                                      /* cm_voodoo_submit header, filled below */
+    w[n++] = PKT1(VR_FBZCOLORPATH, 7, 1);
+    w[n++] = VD_RGBSEL_C1; w[n++] = 0; w[n++] = 0; w[n++] = VD_ENRECTCLIP | VD_RGBWRMASK | (1u << VD_DRAWBUFFER_SHIFT);
+    w[n++] = 0; w[n++] = 640u; w[n++] = 480u;
+    w[n++] = PKT1(VR_C1, 1, 0); w[n++] = 0xff0000u;
+    w[n++] = PKT1(VR_SSETUPMODE, 1, 0); w[n++] = 3u;
+    w[n++] = 3u | (3u << 6) | (3u << 10) | VD_PKT3_PACKED;
+    const float v[3][2] = {{100, 100}, {300, 120}, {150, 300}};
+    for (int i = 0; i < 3; i++) { w[n++] = fbits(v[i][0]); w[n++] = fbits(v[i][1]); w[n++] = 0xffff0000u; }
+    w[n++] = PKT1(VR_SWAPBUFFERCMD, 1, 0); w[n++] = 0;
+    w[0] = n - 2; w[1] = 0;
+    uint64_t pixels = model.pixels;
+    CHECK(call(&thread_a, CM_VOODOO_PACKETS, w, n * 4u, NULL) == 0);
+    CHECK(model.pixels > pixels + 1000 && model.outside == 0 && model.fifo_hits == 0 && model.swaps == 1);
+
+    /* READ in bands: 640x480 RGB565 of the front buffer (the triangle) */
+    struct cm_voodoo_read r = {0, 0, 640, 480};
+    memset(user, 0, sizeof(r) + 640u * 480u * 2u);
+    memcpy(user, &r, sizeof(r));
+    struct ciuki_w32_render3d_args ra = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL, .token = CIUKI_DRM_VOODOO_TOKEN,
+                                         .resource = CM_VOODOO_READ, .address = USER_BASE, .bytes = sizeof(r) + 640u * 480u * 2u};
+    voodoo_render3d_call(&thread_a, &ra);
+    CHECK(ra.result == 1 && ra.error == 0);
+    const uint16_t *px = (const uint16_t *)(user + sizeof(r));
+    CHECK(px[150 * 640 + 180] == 0xf800u && px[10 * 640 + 10] == 0);
+    CHECK(drains > 0);
+    /* READ_BUFFER (Glide's grLfbLock READ_ONLY / grLfbReadRegion) in bands:
+     * the front buffer holds the triangle, the back buffer (cleared at OPEN) not */
+    for (uint32_t which = CM_VOODOO_READ_FRONT; which <= CM_VOODOO_READ_BACK; which++) {
+        struct cm_voodoo_read_buffer rb = {100, 100, 320, 240, which};
+        memset(user, 0x77, sizeof(rb) + 320u * 240u * 2u);
+        memcpy(user, &rb, sizeof(rb));
+        struct ciuki_w32_render3d_args ba = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_CONTROL,
+                                             .token = CIUKI_DRM_VOODOO_TOKEN, .resource = CM_VOODOO_READ_BUFFER,
+                                             .address = USER_BASE, .bytes = sizeof(rb) + 320u * 240u * 2u};
+        voodoo_render3d_call(&thread_a, &ba);
+        CHECK(ba.result == 1);
+        const uint16_t *q = (const uint16_t *)(user + sizeof(rb));
+        CHECK(q[(150 - 100) * 320 + (180 - 100)] == (which == CM_VOODOO_READ_FRONT ? 0xf800u : 0u));
+        CHECK(q[319 * 0 + 5] == 0 && q[239 * 320 + 319] == 0);
+    }
+    ra.result = 0; ra.bytes = sizeof(r) + 100u;                       /* pixels do not fit: refused */
+    voodoo_render3d_call(&thread_a, &ra);
+    CHECK(!ra.result && ra.error == 22);
+
+    /* presenter: a lease granted to another program revokes the relay;
+     * one granted to the board's own program does not */
+    voodoo_display_event(41, "grant");
+    CHECK(monitor_3d());
+    voodoo_display_event(42, "grant");
+    CHECK(!monitor_3d() && logged("[voodoo] relay revoked pid=41 reason=grant"));
+    struct cm_voodoo_relay relay = {1};
+    CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == 0 && monitor_3d());
+    /* the lock is busy: the revocation waits for the holder's unlock */
+    lock_busy = true;
+    voodoo_display_event(0, "attention");
+    lock_busy = false;
+    CHECK(monitor_3d());
+    CHECK(call(&thread_a, CM_VOODOO_IDLE, &relay, sizeof(relay), NULL) == -22);   /* IDLE takes no record */
+    CHECK(monitor_3d());                                    /* (a refused call takes no lock) */
+    CHECK(call(&thread_a, CM_VOODOO_IDLE, NULL, 0, NULL) == 0);
+    CHECK(!monitor_3d() && logged("reason=attention"));
+    /* another program holds a full-screen lease: the relay is refused */
+    lease_active = true; lease_holder = 42;
+    CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == -16 && !monitor_3d());
+    lease_holder = 41;                                                 /* the board's own program's lease */
+    CHECK(call(&thread_a, CM_VOODOO_RELAY, &relay, sizeof(relay), NULL) == 0 && monitor_3d());
+    lease_active = false;
+
+    /* process exit: relay back, shutdown (sstfb's final initEnable 0) */
+    voodoo_process_exit(&proc_b);                                     /* not the owner: nothing */
+    CHECK(monitor_3d());
+    voodoo_process_exit(&proc_a);
+    CHECK(!monitor_3d() && logged("[voodoo] close pid=41 reason=exit result=0"));
+    CHECK(model.enable_log[model.enable_log_n - 1] == 0);
+    CHECK(call(&thread_a, CM_VOODOO_IDLE, NULL, 0, NULL) == -19);   /* no session */
+
+    /* point 9 through the binding: DOS owns the screen, OPEN(FULLSCREEN)
+     * opens windowed */
+    dos_fullscreen = true;
+    memset(&info, 0, sizeof(info));
+    memcpy(&info, &open, sizeof(open));
+    CHECK(call(&thread_b, CM_VOODOO_OPEN, &info, sizeof(info), &info) == 0);
+    CHECK(info.fullscreen == 0 && !monitor_3d());
+    dos_fullscreen = false;
+    voodoo_process_exit(&proc_b);
+    CHECK(logged("[voodoo] close pid=42 reason=exit result=0"));
+
+    /* PCI configuration allowlist: exactly the upstream sequences' writes */
+    unsigned allowed = 0;
+    for (uint32_t off = 0; off < 0x100u; off += 4u) allowed += voodoo_config_write_allowed(off);
+    CHECK(allowed == 6);
+    CHECK(voodoo_config_write_allowed(0x40) && voodoo_config_write_allowed(0x54) && !voodoo_config_write_allowed(0x10) &&
+          !voodoo_config_write_allowed(0x04));
+    CHECK(model.init_violations == 0);
+    CHECK(releases == 0);
+    (void)vm_now; (void)vm_delay;                                    /* the binding's clock is ktime_cycles */
+    vm_free(&model);
+    fprintf(stderr, "voodoo binding: %s (%u locks)\n", failures ? "FAIL" : "PASS", lock_count);
+    return failures ? 1 : 0;
+}

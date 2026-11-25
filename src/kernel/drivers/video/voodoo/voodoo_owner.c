@@ -199,6 +199,8 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     if (o->state != VOODOO_IDLE) return -ENODEV_;
     int e = voodoo_board_init(&o->board, &o->io, o->device, o->revision);
     if (!e) e = voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
+    /* Round 2 point 7: no texel of an earlier session survives an OPEN. */
+    if (!e) e = voodoo_clear_texture_memory(&o->board);
     if (!e && o->board.chip == VOODOO_CVG) e = voodoo_cmdfifo_enable(&o->board);
     if (e) {
         if (o->board.mapped && !o->board.fault) voodoo_board_shutdown(&o->board);
@@ -211,7 +213,10 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     voodoo_verify_init(&o->verifier, &l);
     o->state = VOODOO_SESSION; o->session = session; o->ring_at = 0; o->fifo_free = 0; o->lost_reason = 0;
     o->stats.opens++;
-    if (a->flags & CM_VOODOO_OPEN_FULLSCREEN) voodoo_owner_relay(o, session, true);
+    /* Round 2 point 9: a refused relay (the desktop keeps the monitor: mode
+     * change, DOS full screen, another owner) opens the session windowed,
+     * the xm_glide window-copy path; info.fullscreen tells the client. */
+    if (a->flags & CM_VOODOO_OPEN_FULLSCREEN) (void)voodoo_owner_relay(o, session, true);
     if (info) voodoo_owner_info(o, info);
     return 0;
 }
@@ -227,6 +232,13 @@ int voodoo_owner_relay(struct voodoo_owner *o, uint32_t session, bool fullscreen
     o->display_held = true;
     e = voodoo_relay(&o->board, false);                       /* grSstControl(GR_CONTROL_ACTIVATE) */
     if (e) { give_monitor_back(o); return e; }
+    /* Round 2 point 3: sst1InitVideoBuffers(switchPassThru) detects the
+     * monitor once the board drives it (video.c:637-660); here at the
+     * session's first switch to the board. */
+    if (o->board.chip == VOODOO_CVG && o->board.monitor < 0) {
+        if (o->board.cmdfifo && ring_idle(o)) return lost(o, "monitor_timeout");
+        if (voodoo_monitor_detect(&o->board)) return lost(o, "monitor");
+    }
     o->fullscreen = true;
     o->stats.relay_3d++;
     return 0;
@@ -274,19 +286,32 @@ int voodoo_owner_idle(struct voodoo_owner *o, uint32_t session)
 int voodoo_owner_read(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_read *r, uint16_t *out,
                       uint32_t out_pixels)
 {
+    return voodoo_owner_read_buffer(o, session, r, CM_VOODOO_READ_FRONT, out, out_pixels);
+}
+/* fx-voodoo12 round 2 (Glide client glue, CM_VOODOO_READ_BUFFER): the same
+ * read of the front, back or aux buffer (lfbMode read select, cvgdefs.h
+ * SST_LFB_READ*BUFFER), as Glide's grLfbLock(GR_LFB_READ_ONLY) and
+ * grLfbReadRegion read it; one 32-bit read per pixel pair. */
+int voodoo_owner_read_buffer(struct voodoo_owner *o, uint32_t session, const struct cm_voodoo_read *r, uint32_t buffer,
+                             uint16_t *out, uint32_t out_pixels)
+{
     int e = live(o, session);
     if (e) return e;
     const struct voodoo_layout *l = &o->verifier.l;
     if (!r || !out || !r->width || !r->height || r->x >= l->width || r->y >= l->height || r->width > l->width - r->x ||
         r->height > l->height - r->y || (uint64_t)r->width * r->height > out_pixels) return -EINVAL_;
+    if (buffer > CM_VOODOO_READ_AUX || (buffer == CM_VOODOO_READ_AUX && !l->naux)) return -EINVAL_;
     uint32_t saved = o->verifier.cur[0][VR_LFBMODE];
-    if (kernel_store(o, VR_LFBMODE, VD_LFB_565) || engine_idle(o)) return lost(o, "read_timeout");
-    for (uint32_t y = 0; y < r->height; y++)
+    if (kernel_store(o, VR_LFBMODE, VD_LFB_565 | (buffer << VD_LFB_READBUF_SHIFT)) || engine_idle(o))
+        return lost(o, "read_timeout");
+    for (uint32_t y = 0; y < r->height; y++) {
+        uint32_t word = 0;
         for (uint32_t x = 0; x < r->width; x++) {
             uint32_t at = VD_LFB_ADDR + (r->y + y) * VD_LFB_STRIDE + (r->x + x) * 2u;
-            uint32_t word = rd(o, at & ~3u);
+            if (!x || !(at & 2u)) word = rd(o, at & ~3u);
             out[y * r->width + x] = (uint16_t)((at & 2u) ? word >> 16 : word);
         }
+    }
     if (kernel_store(o, VR_LFBMODE, saved)) return lost(o, "read_timeout");
     return 0;
 }
@@ -335,6 +360,13 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
         struct cm_voodoo_read q = *r;
         return voodoo_owner_read(o, session, &q, (uint16_t *)((unsigned char *)data + sizeof(*r)),
                                  (bytes - (uint32_t)sizeof(*r)) / 2u);
+    }
+    case CM_VOODOO_READ_BUFFER: {       /* fx-voodoo12 round 2 */
+        const struct cm_voodoo_read_buffer *r = data;
+        if (!data || bytes < sizeof(*r)) return -EINVAL_;
+        struct cm_voodoo_read q = {r->x, r->y, r->width, r->height};
+        return voodoo_owner_read_buffer(o, session, &q, r->buffer, (uint16_t *)((unsigned char *)data + sizeof(*r)),
+                                        (bytes - (uint32_t)sizeof(*r)) / 2u);
     }
     case CM_VOODOO_GAMMA: {
         const struct cm_voodoo_gamma *g = data;

@@ -25,6 +25,7 @@ void gl_mesa_shutdown(void) {}
 #else
 #include "../../mesa/device.h"
 #include "module.h"
+#include "../../../src/kernel/drivers/video/voodoo/voodoo_wire.h"
 struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
 struct mesa_state {
     struct shared_device *shared;
@@ -38,6 +39,9 @@ struct mesa_state {
      * software provider (CIUKI_GL_SOFTWARE=softpipe): no device, its frames
      * land in the context's RAM back buffer, which present.c shows. */
     unsigned software, software_refused;
+    /* fx-voodoo12 round 2: a context of the 3D add-in board's module
+     * (voodoo_bind): no device, the module's own session with the board. */
+    unsigned voodoo;
     struct cm_display display;
 };
 static struct shared_device *shared;
@@ -198,7 +202,7 @@ void *gl_mesa_context(struct gl_context *c) {
 }
 int gl_mesa_window_present(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private;
-    return m && !m->software && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
+    return m && !m->software && !m->voodoo && c->mesa_window && !c->capability && cm_device_window_present(m->shared->device);
 }
 static void text(char *line,unsigned *at,const char *s);
 static void number(char *line,unsigned *at,const char *key,uint64_t n);
@@ -291,10 +295,82 @@ static int software_bind(struct gl_context *c) {
     gl_sw_record(c,0);
     return 1;
 }
+/* fx-voodoo12 round 2 (docs/design/f7-family-3dfx-voodoo.md, fx-voodoo12
+ * sections 3-5): the 3dfx Voodoo Graphics / Voodoo2 add-in board. As on
+ * Windows 9x with such a board, the desktop stays on the primary adapter
+ * (Windows 98 Resource Kit: a secondary display must be a display adapter
+ * with a secondary-display driver; the Voodoo boards are 3D-only), and a
+ * GL program reaches the board through a GL that drives Glide: Mesa's
+ * fxMesa opengl32 (drivers/windows/fx/fxwgl.c) or 3dfx's own ICD, both of
+ * which take the board full screen. So by default a full-screen context
+ * (the window holds the full-screen lease, USER's captionless top-level
+ * popup) uses the board, which shows its frames through the VGA
+ * pass-through relay; windowed contexts stay on the primary adapter. The
+ * setting (gl_module_voodoo_mode, MESA_GLX_FX) may also send windowed
+ * contexts to the board ('w': xm_glide's window copy, each frame read back
+ * into the software provider's RAM buffer, which present.c shows) or keep
+ * the board out ('d'). The board's request channel is the kernel owner's
+ * private wire (voodoo_wire.h) under CIUKI_DRM_VOODOO_TOKEN (abi.h). */
+static int voodoo_ioctl(void *opaque,unsigned request,void *data,size_t bytes) {
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_CONTROL,.token=CIUKI_DRM_VOODOO_TOKEN,.resource=request,.bytes=(uint32_t)bytes};
+    return exchange(opaque,&a,data);
+}
+static const char gl_voodoo_reason[]="voodoo";
+static unsigned voodoo_refused_logged;
+static void voodoo_record(const char *what,uint32_t device,int fullscreen,int error) {
+    char line[192]; unsigned at=0;
+    text(line,&at,what);
+    text(line,&at," dll="); text(line,&at,gl_module_voodoo_dll(device)?gl_module_voodoo_dll(device):"none");
+    text(line,&at,fullscreen?" mode=fullscreen":" mode=window");
+    number(line,&at," error=",(unsigned)(error<0?-error:error));
+    text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
+static int voodoo_bind(struct gl_context *c,int fullscreen) {
+    if(c->capability || gl_module_selected() || !c->back_color || !c->sw.width || !c->sw.height) return 0;
+    int mode=gl_module_voodoo_mode();
+    if(mode==GL_MODULE_VOODOO_DISABLE || (!fullscreen && mode!=GL_MODULE_VOODOO_WINDOW)) return 0;
+    struct cm_voodoo_info info={0};
+    /* QUERY only reads the owner's record (no board access, no session):
+     * ENODEV without a board, which keeps today's path. */
+    if(voodoo_ioctl(0,CM_VOODOO_QUERY,&info,sizeof(info)) || !gl_module_voodoo_dll(info.device)) return 0;
+    if(gl_module_select_voodoo(info.device)!=1) return 0;
+    struct mesa_state *m=gl_alloc(sizeof(*m));
+    int e=-12;
+    if(m) {
+        m->voodoo=1;
+        m->display=(struct cm_display){.driver=GL_MODULE_FAMILY_VOODOO,.chipset=info.device,.width=c->sw.width,
+            .height=c->sw.height,.color_bits=32,.alpha_bits=c->alpha_bits?8u:0u,.depth_bits=c->depth_bits?16u:0u,
+            .stencil_bits=c->stencil_bits?8u:0u,.double_buffer=c->doublebuffer?1:0,.color_pitch=c->sw.width*4u,
+            .framebuffer=(unsigned char *)c->back_color,.framebuffer_bytes=c->sw.width*c->sw.height*4u,
+            .ioctl=voodoo_ioctl,.page_flip=fullscreen?1u:0u};
+        m->context=cm_create(&m->display,0);
+        e=m->context && cm_make_current(m->context)?0:-5;
+    }
+    if(e) {
+        /* A failed board session falls back to the primary adapter's
+         * family: no context of the module exists, the selection is undone
+         * (gl_module_release_voodoo). Recorded once per process. */
+        if(m && m->context) cm_destroy(m->context);
+        gl_dealloc(m);
+        gl_module_release_voodoo();
+        if(!voodoo_refused_logged++) voodoo_record("[gl] module refused reason=open",info.device,fullscreen,e);
+        return 0;
+    }
+    c->mesa_private=m;
+    if(!c->doublebuffer) {
+        ((void (*)(unsigned))cm_get_proc("glDrawBuffer"))(GL_FRONT);
+        ((void (*)(unsigned))cm_get_proc("glReadBuffer"))(GL_FRONT);
+    }
+    voodoo_record("[gl] voodoo opened",info.device,fullscreen,0);
+    c->path_hardware=1; c->path_reason=gl_voodoo_reason;
+    gl_sw_record(c,0);
+    return 1;
+}
 int gl_mesa_bind(struct gl_context *c) {
     struct ciuki_w32_render3d_args a={0};
     struct mesa_state *m=c->mesa_private;
-    if(m && m->software) return cm_make_current(m->context)?1:-1;
+    if(m && (m->software || m->voodoo)) return cm_make_current(m->context)?1:-1;
     if(!m && c->mesa_selected) return c->capability?-1:0;
     c->mesa_selected=1;
     if(c->capability) {
@@ -314,7 +390,18 @@ int gl_mesa_bind(struct gl_context *c) {
         if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);return -1; }
         c->mesa_private=m;return 1;
     }
-    if(!gl_mesa_lease(c,&a)) {
+    int leased=gl_mesa_lease(c,&a);
+    /* fx-voodoo12 round 2: the first context of a process with a board
+     * (voodoo_bind); a window drawable's GPU region goes back, the window
+     * shows the RAM copy. */
+    if(!m && !shared) {
+        int window=!leased || c->mesa_window;
+        if(voodoo_bind(c,!window)) {
+            if(c->mesa_window) gl_mesa_window_refused(c,0);
+            return 1;
+        }
+    }
+    if(!leased) {
         if(!m && software_bind(c)) return 1;
         if(!m) provider_record(c);
         /* q3vid: a hardware context whose lease is momentarily gone (the
@@ -387,7 +474,7 @@ static void error_record(struct gl_context *c,struct mesa_state *m,unsigned valu
 }
 void gl_mesa_close(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; if(!m) return;
-    if(m->software) { cm_destroy(m->context); c->mesa_private=0; gl_dealloc(m); return; }
+    if(m->software || m->voodoo) { cm_destroy(m->context); c->mesa_private=0; gl_dealloc(m); return; }
     if(m->gl_errors) {
         char line[256]; unsigned at=0;
         number(line,&at,"[gl] mesa errors=",m->gl_errors); number(line,&at," c=",(uintptr_t)c->handle);
@@ -408,6 +495,7 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
     struct mesa_state *src=s->mesa_private,*dst=d->mesa_private;
     if(!dst) return 1;
     if(src && (src->software || dst->software)) return src->software && dst->software && cm_share(dst->context,src->context);
+    if(src && (src->voodoo || dst->voodoo)) return src->voodoo && dst->voodoo && cm_share(dst->context,src->context);
     return src && src->shared==dst->shared && cm_share(dst->context,src->context);
 }
 int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,union gl_arg *result) {
@@ -436,7 +524,7 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
         ((void (*)(unsigned,int *))cm_get_proc("glGetIntegerv"))(GL_DRAW_BUFFER,&buffer);
         /* A softpipe frame reaches the window through the software
          * presenter (gl_present shows the RAM buffer it drew into). */
-        if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software?gl_present(c,1):gl_mesa_present(c,1)))
+        if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !(m->software || m->voodoo?gl_present(c,1):gl_mesa_present(c,1)))
             cm_error(GL_INVALID_OPERATION);
     }
     return 1;
@@ -474,6 +562,29 @@ int gl_mesa_swap_interval(struct gl_context *c,int interval) {
 }
 int gl_mesa_present(struct gl_context *c,int front) {
     struct mesa_state *m=c->mesa_private; if(!m) return -1;
+    if(m->voodoo) {
+        /* fx-voodoo12 round 2: the board's swap (grBufferSwap). The module
+         * answers 1 when the board shows the frame itself (the session
+         * holds the pass-through relay: nothing to present here), 0 when it
+         * copied the frame into the RAM buffer it was created on (the
+         * window copy, or a full-screen session whose relay was refused):
+         * -2 tells present.c to show that buffer. A drawable that changed
+         * size since the bind is refused, as softpipe's. */
+        if((unsigned char *)c->back_color!=m->display.framebuffer || c->sw.width!=m->display.width ||
+           c->sw.height!=m->display.height) {
+            if(!m->software_refused++) {
+                char line[96]; unsigned at=0;
+                text(line,&at,"[gl] voodoo resized drawable refused");
+                number(line,&at," c=",(uintptr_t)c->handle); text(line,&at,"\n"); line[at]=0;
+                gl_debug_write(line,at);
+            }
+            return 0;
+        }
+        int e=(front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
+        if(e<0) return 0;
+        m->frames++;
+        return e==1?1:-2;
+    }
     if(m->software) {
         /* A softpipe frame lands in the RAM back buffer it was created on;
          * -2 tells present.c to show that buffer. A drawable that changed

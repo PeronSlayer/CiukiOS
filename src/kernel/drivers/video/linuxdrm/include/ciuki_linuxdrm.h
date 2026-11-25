@@ -2187,6 +2187,11 @@ struct i2c_driver {
     void (*shutdown)(struct i2c_client *client);
     struct device_driver driver;
     const struct i2c_device_id *id_table;
+    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
+     * callback (include/linux/i2c.h), which nouveau's
+     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
+     * here (i2c_new_client_device answers -ENODEV first). */
+    int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
 };
 #define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
 static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }

@@ -27,6 +27,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+# fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
+# Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
+if [[ ${1:-} == --kmod ]]; then
+    bash "$root/scripts/test/host_kmod_tests.sh"
+    exit $?
+fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
     host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
@@ -208,6 +214,10 @@ python3 -B "$root/tests/host/test_tdfx.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
 python3 -B "$root/tests/host/test_voodoo.py"
+# fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model.
+python3 -B "$root/tests/host/test_voodoo_glide.py"
+# fx-voodoo12 round 2: the boards' GL provider (Mesa 7.7.1 core, frontend) and opengl32's selection.
+python3 -B "$root/tests/host/test_voodoo_mesa.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
 python3 -B "$root/tests/host/test_s3virge_ddx.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
@@ -1435,5 +1445,7 @@ bash "$root/tests/host/dos/run_dos_extenders.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# fx-kmod K1 (also alone with --kmod).
+bash "$root/scripts/test/host_kmod_tests.sh"
 
 exit "$dosvm_status"

@@ -27,3 +27,30 @@ configuration of the Glide driver, kept as the reference for the CiukiOS build r
 
 The driver is a client of the 3dfx Glide library (third_party/glide3x, 3DFX GLIDE Source Code General
 Public License); no Glide code is contained in these files.
+
+Round 2 (fx-voodoo12, 2026-11-25): the Mesa 7.7.1 core the fxMesa driver needs, byte for byte from the
+same archive (the dependency closure of src/mesa/sources.mak MESA_SOURCES + GLAPI_SOURCES and
+drivers/glide compiled with -DFX; list and hashes in SHA256SUMS and UPSTREAM.json).
+
+src/mesa/** (core), include/GL/gl.h, include/GL/glext.h:
+  Mesa 3-D graphics library. Copyright (C) 1999-2009 Brian Paul; Copyright (C) 2008-2009 VMware, Inc.;
+  Copyright (C) Tungsten Graphics, Inc.; Copyright Intel Corporation, Ian Romanick and the other authors
+  named in each file. Licensed under the same MIT terms quoted above (each file carries its notice;
+  docs/license.html is Mesa's own licence overview: the core is MIT). include/GL/glext.h: Copyright
+  (c) The Khronos Group Inc., MIT-style terms in the file.
+
+include/GL/internal/glcore.h:
+  SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008). Copyright (C) 1991-2000 Silicon Graphics,
+  Inc. All Rights Reserved. Terms in the file (MIT-equivalent; the notice and the dates of first
+  publication must be kept).
+
+src/mesa/shader/program_parse.tab.c, program_parse.tab.h:
+  Bison output. Copyright (C) 1984-2006 Free Software Foundation, Inc. GNU GPL version 3 or later, with
+  the Bison special exception stated in the files: a larger work containing the parser skeleton may be
+  distributed under terms of the distributor's choice. The grammar itself is Mesa's (MIT).
+
+src/mesa/shader/lex.yy.c:
+  flex output of Mesa's program_lexer.l (MIT); the flex skeleton carries no restriction on its output.
+
+src/mesa/drivers/windows/fx/fxwgl.c, fxopengl.def:
+  Copyright (C) 1999-2001 Brian Paul / Daniel Borca, MIT terms as above (reference, not compiled).

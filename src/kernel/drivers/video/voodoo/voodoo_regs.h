@@ -265,6 +265,54 @@ enum {
 #define VD_DAC_FREF_KHZ      14318u
 #define VD_VCO_MAX_KHZ       260000u
 
+/* ---- round 2: Glide's own DAC programming (cvg init/sst1init.h:442-523,
+ * incsrc/cvgdefs.h:778-782; the Voodoo Graphics sst1/init/sst1init.h has
+ * the same values) */
+#define VD_DACDATA_RD        (1u << 11)     /* SST_DACDATA_RD; SST_DACDATA_WR is 0 */
+#define VD_DACREG_INDEX_MIR  0x02u
+#define VD_DACREG_INDEX_DIR  0x03u
+#define VD_DACREG_INDEX_AD0  0x4cu          /* video clock: A set, register D */
+#define VD_DACREG_INDEX_AD1  0x4du
+#define VD_DACREG_INDEX_AD2  0x4eu
+#define VD_DACREG_INDEX_BD2  0x6eu          /* graphics clock: B set, register D */
+#define VD_DACREG_CC_BCLK_SEL_SHIFT 0u
+#define VD_DACREG_CC_BCLK_SELECT_BD (1u << 3)
+#define VD_DACREG_CC_ACLK_SEL_SHIFT 4u
+#define VD_DACREG_CC_ACLK_SELECT_AD (1u << 7)
+#define VD_DACREG_CLKREG_PSHIFT 6u          /* M shift 0, N shift 0 (register 1) */
+#define VD_DACREG_CLKREG_LSHIFT 4u          /* register 2: loop filter L, IB shift 0 */
+#define VD_DACREG_CR0_COLOR_MODE 0xf0u
+#define VD_ICS_PLLADDR_VCLK0 0x0u
+#define VD_ICS_PLLADDR_VCLK1 0x1u
+#define VD_ICS_PLLADDR_VCLK7 0x7u
+#define VD_ICS_PLLADDR_GCLK0 0xau
+#define VD_ICS_PLLADDR_GCLK1 0xbu
+#define VD_ICS_PLLCTRL_CLK1SEL (1u << 4)
+#define VD_ICS_PLLCTRL_CLK0SEL (1u << 5)
+#define VD_ICS_PLLCTRL_CLK0FREQ 0x7u
+/* Silicon process counter, PCI configuration 54h (cvg sst1init.h:189-196,
+ * :777 SST1_PCI_SIPROCESS; Voodoo2 only). */
+#define VD_PCI_SIPROCESS     0x54u
+#define VD_SIPROCESS_OSC_CNTR 0xffffu
+#define VD_SIPROCESS_PCI_CNTR_SHIFT 16u
+#define VD_SIPROCESS_PCI_CNTR (0xfffu << 16)
+#define VD_SIPROCESS_OSC_CNTR_RUN (1u << 28)
+#define VD_SIPROCESS_OSC_NOR_SEL (1u << 29)
+#define VD_SIPROCESS_PCI_LOAD 0xfffu        /* sst1InitMeasureSiProcess pciCntrLoad default */
+/* Monitor sense and clock-delay measurement (cvg sst1init.h:295,
+ * cvgdefs.h:326-633, cvgregs.h:121-127 stats) */
+#define VD_GPIO_3            (0x3u << 11)   /* fbiInit6: the DAC's monitor sense input */
+#define VD_STAT_CHROMA_FAIL  (VR_STATS + 1u) /* stats.fbiChromaFail */
+#define VD_ENCHROMAKEY       (1u << 1)      /* fbzMode */
+#define VD_ENCHROMARANGE     (1u << 28)
+#define VD_CHROMARANGE_RGB_EX (7u << 24)    /* BLUE_EX | GREEN_EX | RED_EX */
+#define VD_CHROMARANGE_BLOCK_OR (1u << 27)
+#define VD_TFORMAT_P8_6666   (6u << 8)      /* SST_P8_ARGB6666 */
+#define VD_TCA_ZERO          (1u << 26)     /* SST_TCA_MZERO */
+#define VD_XY_INTBITS        12u            /* SST_XY_INTBITS (colour iterators 12.12) */
+#define VD_FT_CLK_DEL_DEFAULT 0x4u          /* sst1InitVideoBuffers "basic values" (video.c:513-518) */
+#define VD_TF_CLK_DEL_DEFAULT 0x6u
+
 /* ---- command FIFO packets (cvgdefs.h SSTCP_*) */
 #define VD_PKT(h)            ((h) & 7u)
 #define VD_PKT0_FUNC(h)      (((h) >> 3) & 7u)

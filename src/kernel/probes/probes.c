@@ -3,6 +3,7 @@
  * The host-side `runner` probe lives in scripts/test/.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>
 #include "selector.h"
 #include <ciuki/selftest.h>
 #include <ciuki/cpu.h>
@@ -484,12 +485,16 @@ static int probe_protection(void)
     uint32_t transition_errors = g_tss.esp0 != (uint32_t)g_current->kstack + KSTACK_SIZE;
     rec_emit("protection", "DATA", "group=protection cr0=%08x cr3=%08x cr4=%08x gdt_limit=%u idt_limit=%u tr=%u tss_valid=%u",
              cr0, cr3, cr4, gdtr.limit, idtr.limit, tr, tss_valid);
-    rec_emit("protection", "DATA", "group=protection kernel_pages=%u kernel_user_paths=%u text_writable=%u present_guards=%u transition_stack_errors=%u stack_canary_errors=%u",
+    /* fx-kmod KM6: one read-only page of a loaded module, when one is
+     * loaded (0 before the first load): its leaf must not be writable. */
+    uint32_t module_page = kmod_probe_ro_page ? kmod_probe_ro_page() : 0;
+    uint32_t module_pte = module_page ? vmm_kernel_pte(module_page) : 0;
+    rec_emit("protection", "DATA", "group=protection kernel_pages=%u kernel_user_paths=%u text_writable=%u present_guards=%u transition_stack_errors=%u stack_canary_errors=%u module_text=%08x module_text_writable=%u",
              mapped, user_paths, !!(text_pte & PTE_W), task_present_guards(), transition_errors,
-             task_canary_errors());
+             task_canary_errors(), module_page, !!(module_pte & PTE_W));
     bool ok = (cr0 & 0x80010001u) == 0x80010001u && !(cr4 & CR4_PAE) && tss_valid && user_paths == 0 &&
               !(text_pte & PTE_W) && task_present_guards() == 0 && !transition_errors && !task_canary_errors() &&
-              idtr.limit == 256 * 8 - 1 && tls_valid;
+              idtr.limit == 256 * 8 - 1 && tls_valid && !(module_pte & PTE_W);
 
     /* Injection 1: ring-0 write to a read-only page must #PF (P=1 W=1 U=0). */
     uint32_t target = (uint32_t)ro_target;

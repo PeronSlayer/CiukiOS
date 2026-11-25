@@ -53,6 +53,9 @@ int voodoo_owner_relay(struct voodoo_owner *, uint32_t session, bool fullscreen)
 int voodoo_owner_submit(struct voodoo_owner *, uint32_t session, bool packets, const uint32_t *, uint32_t words);
 int voodoo_owner_read(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_read *, uint16_t *out,
                       uint32_t out_pixels);
+/* fx-voodoo12 round 2: buffer CM_VOODOO_READ_FRONT/BACK/AUX (voodoo_wire.h). */
+int voodoo_owner_read_buffer(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_read *, uint32_t buffer,
+                             uint16_t *out, uint32_t out_pixels);
 int voodoo_owner_idle(struct voodoo_owner *, uint32_t session);
 int voodoo_owner_close(struct voodoo_owner *, uint32_t session);
 /* The relay goes back to the primary adapter at once, without waiting on

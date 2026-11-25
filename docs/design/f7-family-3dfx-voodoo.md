@@ -1326,3 +1326,240 @@ Implemented:
 Not yet built: the kernel binding, the seam and glue, the Mesa 7.7.1 core, the
 modules and the opengl32 selection. No QEMU, image or hardware evidence exists.
 See `build/codex/voodoo12-report.md`.
+
+## fx-voodoo12 round 2 (2026-11-25 21:08, lead)
+
+The lead's round 2 settles the ten round-1 questions by upstream and Windows
+behaviour and asks for the remaining pieces. Integration head:
+`git merge --no-commit --no-ff wt/beta-img53L` (9372c8d2f) before the work.
+
+### Points settled and how they are implemented
+
+1. **Licence label.** The f7-28 rule ("Licence handling" above): CiukiOS
+   code that uses register and timing facts with citations is original
+   CiukiOS code; a copied programming fragment keeps the 3dfx notice. The
+   kernel files keep `GPL-2.0-only`: `voodoo_regs.h` (register facts),
+   `voodoo_modes.inc` (timing facts) and the new `voodoo_clocks.inc` (the
+   integers Glide's clock search returns). No Glide statement is in the
+   kernel; Glide code is compiled only by the host oracle (point 2) and by
+   the client builds, in their vendored files with their notice.
+2. **Clocks as Glide's init library programs them.** `voodoo_hw.c` now
+   follows Glide for the whole DAC path, not sstfb:
+   - access: `sst1InitDacRd/Wr` (cvg `dac.c:58-113`) with
+     `sst1InitIdleFBINoNOP`;
+   - detection: `sst1InitDacDetect` (`:173-241`), ICS (`:418-470`), AT&T
+     (`:268-341`), TI (`:343-416`), 100 attempts each as upstream;
+   - indexed mode: `sst1InitDacIndexedEnable` (`:1264-1371`);
+   - PLL parameters: `sst1InitComputeClkParams` (`:537-582`) picks the TI
+     search (`:686-765`) on a Voodoo2 with a TI DAC and the AT&T search
+     (`:590-684`) otherwise (ICS boards included); Voodoo Graphics has only
+     the AT&T search (`initvg/dac.c:515-609`, identical body, checked);
+   - programming: `sst1InitSetVidClkATT` (`:767-796`) and
+     `sst1InitSetGrxClkATT` (`:925-981`) write M, P|N and **L|IB** (AD2/BD2,
+     the loop-filter fields) and select them in CC; ICS through
+     `sst1InitSetVidClkICS` (`:798-854`) and `sst1InitSetGrxClkICS`
+     (`:983-1053`); video mode `sst1InitSetVidModeATT/ICS` (`:1128-1204`);
+     `sst1InitSetGrxClk` (cvg `video.c:902-976`: always `sst1InitResetTmus`;
+     Voodoo Graphics `initvg/video.c:1077-1110`: the `0xf00000` fix, reset
+     only if TREX is busy).
+   The kernel has no floating point, so the parameters are Glide's own
+   results precomputed: `voodoo_clocks.inc`, 168 rows (kHz, M, N, P, L,
+   IB) for every clock the init library requests (16, 30, 40-71 and 50-113
+   MHz graphics clocks; each mode's `clkFreq16bpp`/`clkFreq24bpp`).
+   `tests/host/test_voodoo.py` regenerates it on every run by compiling the
+   upstream functions verbatim from the hash-checked files (an x87 build,
+   the arithmetic of every shipped x86 Glide) and compares byte for byte.
+   An SSE single-precision run of the TI search differs at 5 exact ties
+   (two M/N pairs with the same frequency, e.g. 36 MHz: 18/0/2 and 28/1/2);
+   the test proves each is a tie, so the clock is the same either way. The
+   Canopus integer branch (`canopus.c:59-149`) is unreachable:
+   `fbiBoardID` is 4 bits and `CANOPUS_ID` is 0x10 (`canopus.h:30`).
+3. **Clock-delay measurement and monitor detection** (Voodoo2 only; the
+   Voodoo Graphics init library has neither):
+   - `sst1InitMeasureSiProcess` (cvg `util.c:970-1046`), called by
+     `sst1InitFillDeviceInfo` (`info.c:633-635`): PCI configuration 54h, NAND
+     then NOR tree; doubled below 3000 (66 MHz PCI). 54h joins the
+     configuration registers the owner may write.
+   - `sst1InitSetClkDelays` (`video.c:1344-1484`) after the video clock and
+     DRAM refresh (`:604-608`): FT 3 below NAND 5000 else 4; TF per TMU 7
+     when `sst1InitCalcTClkDelay` (`util.c:1055-1104`: eight constant
+     patterns from palette entry 0 through `sst1InitCheckTmuMemConst`
+     `:1117-1154`, two triangles `:1156-1183`, `stats.fbiChromaFail`) passes
+     at the reset delay (11 for TMU 1/2, 9 for TMU 0), else 6; one more of
+     each below 80 MHz; board ID 3 keeps its fixed values.
+     `sst1InitIdleFBIWithTimeout` (`util.c:97-148`) timing out is an answer
+     there (the test may hang the TMU), not a board fault.
+   - `sst1InitMonitorDetect` (`video.c:1256-1337`) at the session's first
+     switch of the relay to the board (Glide runs it in
+     `sst1InitVideoBuffers(switchPassThru)`, `:637-660`): constant 0x5c
+     gamma, refresh/4 retraces, fbiInit6 GPIO_3 read twice with the beam in
+     the active area, then the last gamma table again or gamma 1.0. Glide
+     uses the result only to order SLI boards (`gsst.c:820-860`); the owner
+     logs it.
+   Every wait is bounded (200 ms, read caps); a failed wait faults the
+   board and the relay-safe exit gives the monitor back.
+4. **opengl32 selection** (Windows 9x behaviour): see the client section.
+5. **Two client modules**, one per Glide build: see the client section.
+6. **Direct3D**: measured, see the client section.
+7. **Texture memory cleared at each session open**
+   (`voodoo_clear_texture_memory`): every TMU's detected memory written
+   with zero through texture space as `info.c sense()` addresses it (RGB565,
+   tLOD 0, 128 KiB per `texBaseAddr` step), PCI FIFO room checked every 32
+   stores, texture registers left at 0; after the video mode, before the
+   command FIFO. Glide clears only the frame buffer.
+8. **Identity at boot, bring-up at the first session** (`voodoo_boot`): the
+   boot claims BAR0 and logs `[voodoo] board ... bringup=first-session`;
+   no register or configuration access until OPEN, which runs
+   `sst1InitRegisters` and `sst1InitVideoBuffers` as `grSstWinOpen` does.
+9. **A refused relay opens the session windowed**: OPEN(FULLSCREEN) keeps
+   the session when the presenter refuses the relay; `info.fullscreen` is 0
+   and the client uses the window copy.
+10. **Family number**: on the integration head the classic families are
+    1-10 (`drm_driver.id`) and the Gallium families 11-14
+    (`sdk/gallium/ciuki_gallium.h`, nv30 is 12); 15 stays
+    `CM_VOODOO_FAMILY`.
+
+### Kernel binding (`src/kernel/drivers/video/voodoo/driver.c`)
+
+- **Match table** `matches[]` = Linux `sstfb_id_tbl` (121a:0001, 121a:0002);
+  the ledger's source for the row. The first function in bus order is used,
+  others are counted and left alone.
+- **Claim and caching**: BAR0's 16 MiB in the resource registry
+  (`registry_claim(RES_MMIO)`, owner `voodoo`). Glide's `sst1InitCaching`
+  (`sst1init.c:1136-1215`) makes the lower 8 MiB write-combining except the
+  register page. The binding maps the first 2 MiB (registers and their
+  chip-field aliases) uncached and the command FIFO window, LFB and texture
+  space through `vmm_ioremap(VMM_CACHE_WC)`, which uses the PAT
+  write-combining entry and falls back to UC where the CPU has no PAT. The
+  kernel's MTRR planner is reserved to the framebuffer, so no variable MTRR
+  is programmed (recorded gap for Pentium II-class CPUs: uncached there).
+  An LFB read first drains write-combining stores.
+- **PCI configuration**: writes only to 40h, 44h, 48h, 54h, C0h, E0h (the
+  registers the upstream sequences write); anything else is refused and
+  logged once.
+- **Client route**: `CIUKI_DRM_VOODOO_TOKEN` (abi.h, value 0x3DF00012) in
+  `w32_render3d_call` before the display-service checks; kind
+  `CIUKI_DRM_CONTROL`, resource = the private request, the record copied in
+  and back after every request (also on error). READ runs in 16 KiB row
+  bands. The session is the calling process; the board has its own kernel
+  mutex. No new syscall or message number.
+- **Hooks**: `proc/process.c close_resources` calls `voodoo_process_exit`
+  after `display_present_process_exit` (exit or crash: relay back, then
+  `sst1InitShutdown`); `core/display_present.c` calls
+  `voodoo_display_event` on a lease grant to another program, a lease
+  revoke and the secure attention sequence; `core/display.c` on the DOS
+  full screen. The presenter never waits behind a long board request: when
+  the board lock is busy the revocation is applied by its holder before it
+  unlocks. The relay is granted only when no other program holds a
+  full-screen lease and DOS does not own the screen.
+- **Build**: the four files are in `scripts/build_kernel.py`'s video list
+  (built into VMM.ELF, not a `.CKM` module: the callers name the binding
+  weakly, which the module rules forbid).
+- **Log lines**: `[voodoo] board`, `[voodoo] start` (DAC, memories, clocks
+  with L/IB, NAND/NOR, FT/TF, fullscreen, monitor, texture clears),
+  `[voodoo] relay 3d|vga|revoked`, `[voodoo] lost`, `[voodoo] close`.
+
+### Second Mesa core: the finding that blocks decision 4
+
+Mesa 7.7.1 ships `src/mesa/drivers/glide`, but no 7.7.1 makefile builds it
+(`sources.mak` has no glide list; `Makefile.mgw` names the removed
+`GLIDE_DRIVER_SOURCES`) and its sources do not compile against the 7.7.1
+core: 311 errors per chip in 6 of 10 units, measured with the recipe's
+flags (`fxvbtmp.h:60` reads `VB->PointSizePtr`, which `tnl/t_context.h:226`
+replaced by `AttribPtr[_TNL_ATTRIB_*]`; `fxdd.c:137,422` call
+`_mesa_resize_framebuffer` and `_swrast_DrawBuffer`, gone from the core; the
+7.7 texture-format rework; the span template order). A bisect over the
+official archives (each release's drivers/glide against its own core)
+gives 0 errors for 6.2.1 and nonzero from 6.3.2 on (7.0.4 comments the span
+unit out of its own list and links with an unresolved symbol). Mesa 6.2.1
+is the last release whose fxMesa builds, the base of the community
+MesaFX-6.2 line. The choice of core is an owner/lead decision (report
+decision 1); the 7.7.1 bytes stay vendored and verified meanwhile.
+
+What does not depend on it is in place (`sdk/voodoo/mesa`,
+`build/codex/voodoo12-r2-mesa.md`):
+
+- `third_party/mesa-7.7.1`: the core's dependency closure for
+  `configs/linux-glide` (468 files, byte for byte, notices extended);
+- `sdk/voodoo/mesa/build.py`: host (`-m32`, static archives) and PE (the
+  Gallium modules' profile) recipes for `ciukigl-voodoo1.dll` (Glide sst1)
+  and `ciukigl-voodoo2.dll` (Glide cvg) (round 2 point 5: one module per
+  Glide build, since both Glides export the same symbols); the core compiles
+  for both profiles; the link stops at drivers/glide;
+- `sdk/voodoo/mesa/frontend.c`: the 26 `cm_*` exports over fxMesa as
+  upstream's `drivers/windows/fx/fxwgl.c` and `drivers/x11/xm_glide.c` bind
+  it: `fxMesaCreateBestContext`; full screen through
+  `CM_VOODOO_OPEN_FULLSCREEN`; otherwise, or when the relay is refused or
+  revoked, xm_glide's window copy (`grLfbReadRegion` of the front buffer
+  into opengl32's software present path).
+
+### opengl32 selection (round 2 point 4)
+
+As Windows 9x with a Voodoo add-in board: the 3dfx kit ships a Display
+Properties page (`3dfxV2PS.DLL`, Voodoo2 reference kit 3.02.02 readme), and
+the page is a front end for Glide's variables, which Glide reads from the
+environment, then `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then
+`HKLM\Software\3Dfx Interactive\Voodoo2` (cvg `init/parse.c:31-36,
+1100-1125`). Mesa's own switch is `MESA_GLX_FX` (`docs/README.3DFX:192-200,
+382-425`; Win32 `fxwgl.c:313-356` full screen by default). opengl32
+(`module.c`, `mesa.c`): family 15 maps to `ciukigl-voodoo1.dll` (0001) or
+`ciukigl-voodoo2.dll` (0002) through a `CM_VOODOO_QUERY`; the first
+rendering context of a process decides; a full-screen context (the
+program's full-screen lease) takes the board unless `MESA_GLX_FX` starts
+with `d`; a windowed one only with `w`; the value is read from the
+environment, then the two Glide keys, default full screen. A failed board
+OPEN releases the module, logs `[gl] module refused reason=open dll=...`
+once, and the primary family serves the process as before. No Display
+Properties page writes the setting yet (report decision 3).
+
+### Direct3D (round 2 point 6)
+
+Measured structurally on the host (scenario `d3d-caps-first`): WineD3D's
+adapter probe uses opengl32's capability context, which never selects the
+board, so the probe runs on the primary adapter's GL and the process keeps
+that module (one module per process); a later full-screen D3D context
+cannot reach the board. The GL feature comparison (version, extensions,
+FBO) could only be read from sources, since fxMesa does not build. Tier:
+`absent`. A runtime measurement needs a buildable fxMesa (decision 1) and
+WineD3D enumerating the board as a second adapter (report decision 2).
+
+### Glide3x sst1/cvg client builds (`sdk/voodoo/glide`)
+
+- **Builds**: each chip's upstream Linux build (`glide3/src/Makefile.linux`
+  `GLIDE_OBJECTS`/`CDEFS`, `USE_X86` unset: C triangle setup and texture
+  download), cross-checked by `recipe.check()`; the init library and pcilib
+  are not compiled; `init/gdebug.c` and `swlibs/fxmisc/{fxos,fximg}.c` stay
+  upstream. Recipe API for the modules: `sources/flags/includes/defines/
+  patched/check(root, chip)`.
+- **Listed upstream changes** (`sdk/voodoo/glide/PATCHES.md`, applied
+  `patch --fuzz=0` to build copies; each modified file carries the dated
+  notice of GLIDE licence 3.2(d)): 0001/0002 the store seam
+  (`sst1/incsrc/sst.h:1042-1047`, `cvg/incsrc/fxhal.h:110-116`, under
+  `CIUKI_GLIDE_SEAM`); 0003/0004 LFB window hooks in `grLfbLock`/
+  `grLfbUnlock` (`glfb.c` of each chip), because the lock pointer is written
+  with plain stores (Mesa's span functions), not through the macros.
+- **Routes**: sst1 register, triangle, texture and packer-workaround stores
+  → RECORDS (batched in order); cvg ring → PACKETS (the kernel consumes
+  Glide's wrap jump; the glue answers `cmdFifoReadPtr` so Glide's lap
+  counting in `fifo.c:574-620` advances); lock-pointer stores → LFB records
+  by comparison with the locked image; lock reads and `grLfbReadRegion` →
+  `CM_VOODOO_READ_BUFFER` (front, back or aux; added to the wire, 0x59);
+  register loads answered by the glue. Locks the comparison cannot
+  reproduce (8888 writes, pixel pipeline) return `FXFALSE` before any store,
+  so Mesa falls back to software spans.
+- **Init entry points** (`init_sst1.c`, `init_cvg.c`) → QUERY/OPEN/RELAY/
+  GAMMA/IDLE/CLOSE; gamma tables computed in the client as `gamma.c` does.
+  Glide detects memory at `grGlideInit`; QUERY reports memory only after the
+  board's first bring-up, so the glue runs one windowed OPEN/CLOSE probe the
+  first time (report decision 4).
+- **Board window**: the module reserves 16 MiB laid out as BAR0 with only
+  the ring (2-4 MiB) and LFB window (4-6 MiB) accessible, so any access that
+  bypasses the seam faults.
+- **Verifier change**: texture-space stores with TMU select 3 (sst1's packer
+  workaround, `fxglide.h:1243-1290`) are accepted; they can only reach the
+  session's own texture memory, cleared at every OPEN.
+
+The Voodoo2 OPEN makes one `nopCMD` store while initEnable has PCI FIFO
+writes off: Glide's own `sst1InitCmdFifoDirect` (`util.c:767-784`) calls
+`sst1InitIdle` there; the kernel keeps upstream's sequence and the model
+counts it (tests compare the count before and after OPEN).

@@ -30,11 +30,22 @@ static struct voodoo_board board;     /* large (sum tables): static */
 static struct voodoo_owner owner;
 
 /* ------------------------------------------------------------------ init */
-struct cfgcase { const char *name; int cvg, dac, fb, tmus, t0, t1; uint32_t total_mb; };
+/* Round 2: nand/tf_limit are the model's silicon (0: model default), ft/tf
+ * the clock delays Glide's sst1InitSetClkDelays rule gives for it (Voodoo2;
+ * expected values worked out by hand from video.c:1344-1484). */
+struct cfgcase { const char *name; int cvg, dac, fb, tmus, t0, t1; uint32_t total_mb, nand, tf_limit, ft, tf0, tf1; };
+static bool pll_is(const struct vm_pll *got, const struct voodoo_clk *want, int dac)
+{
+    bool l_ib = dac != DAC_ICS;           /* ICS has no loop-filter register */
+    return want && got->set >= 1 && got->m == want->m && got->n == want->n && got->p == want->p &&
+           (!l_ib || (got->l == want->l && got->ib == want->ib));
+}
 static void init_case(const struct cfgcase *k)
 {
     struct vm m;
     vm_init(&m, k->cvg, k->dac, k->fb, k->tmus, k->t0, k->t1);
+    if (k->nand) m.nand_osc = k->nand;
+    if (k->tf_limit) m.tf_limit[0] = m.tf_limit[1] = k->tf_limit;
     struct voodoo_io io = io_of(&m);
     uint16_t dev = k->cvg ? 0x0002 : 0x0001;
     int e = voodoo_board_init(&board, &io, dev, 2);
@@ -50,15 +61,21 @@ static void init_case(const struct cfgcase *k)
     CHECK(m.init_violations == 0);
     CHECK(monitor_vga(&m) || !(m.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU));     /* relay untouched: VGA */
     /* sst1InitRegisters' initEnable order: INITWR, INITWR|FIFOWR, detection
-     * (INITWR|REMAP), INITWR|FIFOWR, 16 MHz clock (|REMAP), back. */
-    const uint32_t want[] = {1, 3, 5, 3, 7, 3};
+     * (INITWR|REMAP), INITWR|FIFOWR, 16 MHz clock: Voodoo2 ORs REMAP into
+     * what it reads (7), Voodoo Graphics writes INITWR|REMAP (5); back. */
+    const uint32_t want[] = {1, 3, 5, 3, k->cvg ? 7u : 5u, 3};
     CHECK(m.enable_log_n >= 6);
     for (unsigned i = 0; i < 6 && i < m.enable_log_n; i++) CHECK(m.enable_log[i] == want[i]);
     for (unsigned i = 0; i < m.enable_log_n; i++) CHECK((m.enable_log[i] & ~VD_INIT_ENABLE_OWNED) == 0);
     if (!k->cvg) CHECK(m.vclk_disable_writes == 1);
-    struct voodoo_pll p16;
-    voodoo_calc_pll(16000, &p16);
-    CHECK(m.grx.set >= 1 && m.grx.m == p16.m && m.grx.n == p16.n && m.grx.p == p16.p);
+    /* Round 2 point 2: Glide's PLL parameters, loop filter included. */
+    const struct voodoo_clk *c16 = voodoo_clock_params(board.chip, board.dac, 16000);
+    CHECK(pll_is(&m.grx, c16, k->dac));
+    CHECK(board.grx_pll.l == c16->l && board.grx_pll.ib == c16->ib);
+    if (k->cvg) {                         /* sst1InitMeasureSiProcess: NAND then NOR, PCI 54h only */
+        CHECK(board.nand_tree == (m.nand_osc < 3000u ? m.nand_osc << 1 : m.nand_osc));
+        CHECK(board.nor_tree == m.nor_osc && m.siprocess_writes == 4);
+    } else CHECK(m.siprocess_writes == 0 && board.nand_tree == 0);
     /* a session mode, then shutdown */
     e = voodoo_video_open(&board, 640, 480, 60, 2, 1);
     if (k->fb == 1) {                       /* 1 MiB FBI: 640x480 has no memory FIFO entries (sst1init.h) */
@@ -70,9 +87,18 @@ static void init_case(const struct cfgcase *k)
     }
     CHECK(e == 0);
     if (!e) {
-        struct voodoo_pll pv;
-        voodoo_calc_pll(board.video16 ? board.mode->clk16_khz : board.mode->clk24_khz, &pv);
-        CHECK(m.vid.set >= 1 && m.vid.m == pv.m && m.vid.n == pv.n && m.vid.p == pv.p);
+        const struct voodoo_clk *cv =
+            voodoo_clock_params(board.chip, board.dac, board.video16 ? board.mode->clk16_khz : board.mode->clk24_khz);
+        CHECK(pll_is(&m.vid, cv, k->dac));
+        const struct voodoo_clk *cg = voodoo_clock_params(board.chip, board.dac, board.grx_mhz * 1000u);
+        CHECK(pll_is(&m.grx, cg, k->dac));
+        if (k->dac == DAC_TI && k->cvg) CHECK(cv->l == 0 && cv->ib == 0);   /* TI search: L/IB 0 */
+        if (k->cvg) {                     /* sst1InitSetClkDelays */
+            CHECK(board.ft_clkdel == k->ft && board.tf_clkdel[0] == k->tf0 && board.tf_clkdel[1] == k->tf1);
+            CHECK(((m.fbi[VR_FBIINIT3] & VD_FT_CLK_DEL) >> VD_FT_CLK_DEL_SHIFT) == k->ft);
+            CHECK(((m.tmu[0][VR_TREXINIT1] & VD_TEX_TF_CLK_DEL) >> VD_TEX_TF_CLK_DEL_SHIFT) == k->tf0);
+            if (k->tmus > 1) CHECK(((m.tmu[1][VR_TREXINIT1] & VD_TEX_TF_CLK_DEL) >> VD_TEX_TF_CLK_DEL_SHIFT) == k->tf1);
+        }
         CHECK(!(m.fbi[VR_FBIINIT1] & VD_VIDEO_RESET));
         CHECK(((m.fbi[VR_FBIINIT4] & VD_MEM_FIFO_ROW_BASE) >> VD_MEM_FIFO_ROW_BASE_SHIFT) == 3u * 150u);
         CHECK(vm_width(&m) == 640 && vm_height(&m) == 480);
@@ -91,18 +117,26 @@ static void init_case(const struct cfgcase *k)
         CHECK(!(m.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU) && (m.fbi[VR_FBIINIT1] & VD_VIDEO_BLANK_EN));
     }
     CHECK(m.init_violations == 0);
-    fprintf(stderr, "  %s: dac=%d fbi=%uMB tmus=%u tmu=%u/%uMB total=%uMB grx=%uMHz status_reads=%llu\n", k->name,
+    fprintf(stderr, "  %s: dac=%d fbi=%uMB tmus=%u tmu=%u/%uMB total=%uMB grx=%uMHz grxpll=%u/%u/%u/%u/%u "
+            "vidpll=%u/%u/%u/%u/%u nand=%u ft=%u tf=%u/%u status_reads=%llu\n", k->name,
             board.dac, board.fbi_mem_mb, board.tmus, board.tmu_mem_mb[0], board.tmu_mem_mb[1], total, board.grx_mhz,
-            (unsigned long long)board.status_reads);
+            board.grx_pll.m, board.grx_pll.n, board.grx_pll.p, board.grx_pll.l, board.grx_pll.ib, board.vid_pll.m,
+            board.vid_pll.n, board.vid_pll.p, board.vid_pll.l, board.vid_pll.ib, board.nand_tree, board.ft_clkdel,
+            board.tf_clkdel[0], board.tf_clkdel[1], (unsigned long long)board.status_reads);
     vm_free(&m);
 }
 static void test_init(void)
 {
     static const struct cfgcase cases[] = {
-        {"voodoo2-12mb", 1, DAC_ICS, 4, 2, 4, 4, 12}, {"voodoo2-8mb", 1, DAC_ATT, 4, 2, 2, 2, 8},
-        {"voodoo2-1tmu", 1, DAC_TI, 2, 1, 2, 0, 4}, {"voodoo1-4mb", 0, DAC_ATT, 2, 1, 2, 0, 4},
-        {"voodoo1-6mb", 0, DAC_ICS, 4, 1, 2, 0, 6}, {"voodoo1-2mb", 0, DAC_TI, 1, 1, 1, 0, 2},
-        {"voodoo1-2tmu", 0, DAC_ICS, 2, 2, 2, 2, 6},
+        /* fast silicon at 70 MHz: 4/7/7 + 1 below 80 MHz */
+        {"voodoo2-12mb", 1, DAC_ICS, 4, 2, 4, 4, 12, 0, 0, 5, 8, 8},
+        /* slow silicon (NAND 4000 < 5000: FT 3; TF tests fail at 11 and 9: 6) + 1 */
+        {"voodoo2-8mb", 1, DAC_ATT, 4, 2, 2, 2, 8, 4000, 8, 4, 7, 7},
+        /* 1 TMU 2+2 MiB at 83 MHz: no low-frequency step; TMU 0 passes at 9 (limit 10), TF1 stays 6 */
+        {"voodoo2-1tmu", 1, DAC_TI, 2, 1, 2, 0, 4, 0, 10, 4, 7, 6},
+        {"voodoo1-4mb", 0, DAC_ATT, 2, 1, 2, 0, 4, 0, 0, 0, 0, 0},
+        {"voodoo1-6mb", 0, DAC_ICS, 4, 1, 2, 0, 6, 0, 0, 0, 0, 0}, {"voodoo1-2mb", 0, DAC_TI, 1, 1, 1, 0, 2, 0, 0, 0, 0, 0},
+        {"voodoo1-2tmu", 0, DAC_ICS, 2, 2, 2, 2, 6, 0, 0, 0, 0, 0},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) init_case(&cases[i]);
 }
@@ -119,13 +153,25 @@ static void test_relay(void)
     CHECK(m.writes == 0 && m.init_enable_writes == 0);                 /* claim touches nothing */
     struct cm_voodoo_open a = {640, 480, 60, 2, 1, 0};
     struct cm_voodoo_info info;
+    /* Round 2 point 7: a previous session's texels are gone after OPEN. */
+    for (int t = 0; t < 2; t++) memset(m.tex[t], 0xab, (size_t)m.tmu_mb[t] << 20);
     CHECK(voodoo_owner_open(&owner, 7, &a, &info) == 0);
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.width == 640 && !info.fullscreen);
     CHECK(monitor_vga(&m));
+    for (int t = 0; t < 2; t++) {
+        size_t dirty = 0;
+        for (size_t i = 0; i < ((size_t)m.tmu_mb[t] << 20); i++) dirty += m.tex[t][i] != 0;
+        CHECK(dirty == 0);
+    }
+    CHECK(owner.board.texture_cleared == 1 && owner.board.monitor == -1);
     CHECK(voodoo_owner_open(&owner, 8, &a, &info) == -16);            /* one session per board */
     CHECK(voodoo_owner_relay(&owner, 8, true) == -13);                 /* not the owner */
+    m.clut[1] = 0;
     CHECK(voodoo_owner_relay(&owner, 7, true) == 0);
     CHECK(monitor_3d(&m) && d.acquires == 1 && owner.fullscreen);
+    /* Round 2 point 3: sst1InitMonitorDetect at the first switch, then the
+     * gamma 1.0 ramp again (entry 1 = 8 per channel), 33rd entry last */
+    CHECK(owner.board.monitor == 1 && m.clut[1] == 0x080808u && m.fbi[VR_CLUTDATA] >> 24 == 32);
     voodoo_owner_revoke(&owner, "mode_change", false);                /* desktop mode change */
     CHECK(monitor_vga(&m) && d.releases == 1 && !owner.fullscreen && owner.state == VOODOO_SESSION);
     d.refuse = 1;
@@ -142,10 +188,19 @@ static void test_relay(void)
     CHECK(voodoo_owner_close(&owner, 7) == 0);
     CHECK(owner.state == VOODOO_IDLE && monitor_vga(&m));
     CHECK(m.enable_log[m.enable_log_n - 1] == 0);                     /* sstfb sst_shutdown: initEnable 0 */
-    /* a new session after the crash, opened fullscreen, closed normally */
+    /* a new session after the crash, opened fullscreen, closed normally; no
+     * monitor on the pass-through cable this time */
     a.flags = CM_VOODOO_OPEN_FULLSCREEN;
+    m.monitor = 0;
     CHECK(voodoo_owner_open(&owner, 9, &a, &info) == 0 && info.fullscreen && monitor_3d(&m));
+    CHECK(owner.board.monitor == 0);
     CHECK(voodoo_owner_close(&owner, 9) == 0 && monitor_vga(&m) && d.acquires == d.releases);
+    /* Round 2 point 9: a refused relay opens the session windowed */
+    d.refuse = 1;
+    CHECK(voodoo_owner_open(&owner, 10, &a, &info) == 0 && !info.fullscreen && monitor_vga(&m));
+    CHECK(owner.state == VOODOO_SESSION && owner.board.monitor == -1);
+    CHECK(voodoo_owner_close(&owner, 10) == 0 && monitor_vga(&m));
+    d.refuse = 0;
     CHECK(m.init_violations == 0);
     vm_free(&m);
 }

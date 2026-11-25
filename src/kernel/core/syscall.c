@@ -5,6 +5,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/devices.h>
 #pragma weak devices_query
+#include <ciuki/kmod_request.h>
+#pragma weak kmod_request_call   /* fx-kmod K1: host harnesses link syscall.c without the module loader */
 #include <ciuki/files.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -192,6 +194,9 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
         break;
     case CIUKI_SYS_DEVICES:
         r = devices_query ? devices_query(tf->ebx, tf->ecx) : -ENOSYS;
+        break;
+    case CIUKI_SYS_DRIVER_CONTROL:
+        r = kmod_request_call ? kmod_request_call(tf->ebx, tf->ecx) : -ENOSYS;   /* KM13 */
         break;
     case CIUKI_SYS_DISPLAY:
         r = display_syscall ? display_syscall(tf) : -ENOSYS;

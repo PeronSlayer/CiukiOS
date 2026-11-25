@@ -119,3 +119,104 @@ and the `ciukigl-voodoo{1,2}.dll` modules, the opengl32 selection policy (a lead
 decision), `sst1InitSetClkDelays`/`MeasureSiProcess` and `sst1InitMonitorDetect`,
 and clearing TMU memory between sessions. The design document records the
 evidence each piece needs.
+
+## Round 2 (2026-11-25): kernel side
+
+Integration head merged without commit (`wt/beta-img53L` 9372c8d2f). Host
+evidence only; no QEMU (no stock QEMU 3dfx model), no image, no hardware.
+
+### Sources added in round 2
+
+Glide3x cvg `init/dac.c` (SHA-256 `05992f99…390d817a`): `sst1InitDacRd/Wr`
+:58-113, `sst1InitDacDetect` :173-241 with ATT :268-341, TI :343-416, ICS
+:418-470, `sst1InitComputeClkParams` :537-582, ATT search :590-684, TI search
+:686-765, `sst1InitSetVidClkATT/ICS` :767-854, `sst1InitSetGrxClkATT/ICS`
+:925-1053, `sst1InitSetVidModeATT/ICS` :1128-1204, `sst1InitDacIndexedEnable`
+:1264-1371. cvg `init/video.c` (`48860e7f…1df74c03`): the call order of
+`sst1InitVideoBuffers` :555-660, `sst1InitSetVidClk` :866-900,
+`sst1InitSetGrxClk` :902-976, `sst1InitMonitorDetect` :1256-1337,
+`sst1InitSetClkDelays` :1344-1484. cvg `init/util.c` (`75e433f9…72e9f62d`):
+`sst1InitIdleWithTimeoutLoop` :97-148, `sst1InitMeasureSiProcess` :970-1046,
+`sst1InitCalcTClkDelay` :1055-1104, colour macros :1106-1115,
+`sst1InitCheckTmuMemConst` :1117-1154, `sst1InitDrawRectUsingTris`
+:1156-1183. cvg `init/info.c` :633-635; `init/sst1init.c`
+`sst1InitCaching` :1136-1215; `init/sst1init.h` :189-196 (siProcess bits),
+:295 (`SST_GPIO_3`), :442-523 (DAC registers); `init/canopus.c` :59-149 and
+`canopus.h` :30 (the unreachable integer branch); `glide3/src/gsst.c`
+:820-860 (`monitorDetected` used for SLI only). Voodoo Graphics `initvg/dac.c`
+(`dd9e4463…5cb2bb`): the same structure with fixed initEnable values and only
+the AT&T search (:515-609, body identical to cvg's ATT, checked by the test).
+
+### Results
+
+| # | Command | Exit | Result |
+| --- | --- | --- | --- |
+| 1 | `flock build/host/voodoo12.lock nice -n 19 python3 -B tests/host/test_voodoo.py -v` | 0 | 6 tests OK: scenarios, kernel objects (4 files incl. `driver.c`, no FPU mnemonic), binding on the host, binding hooks, Glide clocks, vendored bytes |
+| 2 | `python3 -B tests/host/test_voodoo.py --write-clocks` | 0 | `voodoo_clocks.inc` (168 rows) written; test 1 regenerates and compares it |
+| 3 | `flock … nice -n 19 bash scripts/test/host_abi_tests.sh` | 0 | abi layout PASS (5084 checks), devctl, desk opcodes PASS |
+| 4 | `nice -n 19 python3 -B scripts/gen_api_reference.py` | 0 | `docs/developer-api.md` regenerated |
+| 5 | `flock … nice -n 19 python3 -B scripts/hwledger.py generate` / `check` | 0 / 0 | 98 families, 8 evidence entries |
+| 6 | kernel-flag compiles of `voodoo_hw.c`, `voodoo_owner.c`, `voodoo_verify.c`, `driver.c` (`build/i686check/voodoo_*.o`), and `-fsyntax-only` of `init.c`, `render3d_transport.c`, `display_present.c`, `display.c`, `process.c` | 0 | `scripts/build_kernel.py` CFLAGS |
+| 7 | `test_lock_levels.py`, `test_kernel_boot_statics.py`, `test_worker_loops.py` | 0 | OK |
+| 8 | `test_presenter_display.py` | 1 | 15/16; `test_window_present_families` fails on `linuxdrm` and `vmwaresvga` drm tables without WGL tests: directories this lane does not touch, from the merged head |
+
+Scenario output (init matrix, after shutdown: graphics PLL = the 30 MHz
+shutdown clock; video PLL = the mode's clock):
+
+```
+voodoo2-12mb: dac=1 fbi=4MB tmus=2 tmu=4/4MB grx=70MHz grxpll=65/2/3/10/6 vidpll=125/7/2/8/4 nand=6000 ft=5 tf=8/8
+voodoo2-8mb:  dac=2 fbi=4MB tmus=2 tmu=2/2MB grx=70MHz ... nand=4000 ft=4 tf=7/7
+voodoo2-1tmu: dac=3 fbi=2MB tmus=1 tmu=2/0MB grx=83MHz grxpll=40/3/2/0/0 vidpll=12/0/1/0/0 nand=6000 ft=4 tf=7/6
+voodoo1-4mb/-6mb/-2tmu: Glide's AT&T search on every DAC, no delay measurement (initvg has none)
+```
+
+The three Voodoo2 rows exercise both outcomes of the delay test (fast
+silicon passes at the reset delay: 7; slow fails: 6), the NAND threshold
+(FT 3 below 5000) and the below-80 MHz step, worked out by hand from
+`video.c:1344-1484`. The relay scenario checks the texture clear (both TMUs
+filled with 0xab before OPEN, zero after), monitor detection at the first
+switch (present, then absent) with the gamma ramp reloaded, and a refused
+relay opening windowed. The binding fixture
+(`tests/host/voodoo_binding_test.c`) runs `driver.c` with its configuration
+and BAR0 accesses on the model: boot identity without a hardware access, the
+token route, record bounds, OPEN/PACKETS/banded READ (the red triangle read
+back as 0xf800), a grant to another program and the secure attention
+revoking the relay (the latter while the lock is busy, applied at the
+holder's unlock), a foreign full-screen lease or DOS full screen refusing it,
+process exit closing the session, and the six-register configuration
+allowlist.
+
+The clock oracle compiles Glide's searches with x87 arithmetic; SSE
+single-precision runs differ at five TI-search ties (36, 50, 57, 72 and 100
+MHz), each proven an exact tie (same (M+2)/((N+2)·2^P)), so the programmed
+clock is the same.
+
+## Round 2 (2026-11-25): client side
+
+Details, exact commands and exit codes: `build/codex/voodoo12-r2-glide.md`
+and `build/codex/voodoo12-r2-mesa.md` (merged into
+`build/codex/voodoo12-report.md`).
+
+- `tests/host/test_voodoo_glide.py` (4 tests): the patches apply exactly to
+  the hash-checked vendored files with their 3.2(d) notice; the real Glide3x
+  sst1 and cvg builds (C setup, `-m32`, ASan+UBSan) run full-screen,
+  windowed and splash sessions through the glue, the verifier and the
+  kernel owner on the chip model: pixels of clears, triangles, LFB writes,
+  aux writes, region and lock reads and the windowed copy equal the model;
+  texels land in TMU memory; out-of-buffer pixels, command-FIFO page hits,
+  lock violations, unknown packets and verifier refusals are all 0; every
+  unit of both builds compiles for the PE module target.
+- `tests/host/test_voodoo_mesa.py` (5 tests, 1 skipped): 468 Mesa 7.7.1
+  files verified; the core compiles for host and PE (209 units each); the
+  `cm_*` frontend compiles for both chips and profiles and exports exactly
+  opengl32's 26 names; drivers/glide is measured against the core (622
+  errors over both chips) and its link test is skipped until the core
+  decision; 13 opengl32 selection scenarios (full screen, refused relay,
+  windowed, environment/registry precedence, Voodoo Graphics and Voodoo2
+  modules, no board, refusal fallback, WineD3D capability probe first) pass
+  on the production opengl32 units under ASan+UBSan.
+- `tests/host/test_mesa_wgl.py` and the light `gallium_module_select_test`
+  scenarios pass with the changed `module.c`/`mesa.c`.
+
+Not measured: any fxMesa runtime (GL strings, rendering) and therefore the
+GL feature side of the Direct3D question; any real board.

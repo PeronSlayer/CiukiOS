@@ -55,9 +55,12 @@ def check_vendored():
     m = gallium.manifest()
     up = json.loads((gallium.MESA / 'UPSTREAM.json').read_text())['files']
     assert not (ROOT / 'third_party/mesa-21.3.9-svga').exists(), 'the lane copy must be gone (merged into the MG21 tree)'
-    # Lanes follow the core in derive_manifest.py LANE_LIBRARIES order (r300, then svga).
+    # Lanes follow the core in derive_manifest.py LANE_LIBRARIES order (r300,
+    # svga, then fx-nv30's nouveau lane since its round 7: svga's two
+    # libraries are consecutive, no longer the last ones).
     lanes = m['libraries'][len(CORE):]
-    assert m['libraries'][:len(CORE)] == CORE and lanes[-2:] == ['libsvga', 'libsvgadrm'], m['libraries']
+    at = lanes.index('libsvga') if 'libsvga' in lanes else -1
+    assert m['libraries'][:len(CORE)] == CORE and lanes[at:at + 2] == ['libsvga', 'libsvgadrm'], m['libraries']
     count = 0
     for lib in ('libsvga', 'libsvgadrm'):
         for g in m['units'][lib]:

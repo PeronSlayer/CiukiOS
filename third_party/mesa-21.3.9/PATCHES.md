@@ -40,9 +40,13 @@ answers.
 | CiukiOS i686 profiles (`ciuki-i686`, `pe`): one decision per meson configure probe, CiukiOS defines (`DETECT_OS_UNIX=1`), flags removed/replaced, units replaced (`src/util/os_misc.c` → `platform/os_misc.c`) or excluded (PE: `src/gallium/auxiliary/util/u_network.c`), the SSE4.1 library omitted | `sdk/gallium/profiles.py` (`PROBES`, `PROFILE_DEFINES`, `REPLACED_UNITS`, `EXCLUDED_UNITS`, `REMOVED_FLAGS`, `OMITTED_LIBRARIES`) | The upstream units compile unchanged for the i686 baseline; every difference from the host oracle's configuration is listed there with its reason (`docs/design/gpu-platform-complete.md` 13.3). |
 | Platform headers and units of the i686 profiles | `sdk/gallium/compat/ciuki/`, `sdk/gallium/compat/pe/`, `sdk/gallium/compat/cxx/`, `sdk/gallium/platform/` | The C library, POSIX and C++ library names the units call that the CiukiOS SDK sysroot or the existing `msvcrt.dll` do not provide; each file names the upstream lines it serves. |
 | `include/GLES/glplatform.h` vendored (byte-identical archive member, SHA-256 `857bf0685ecb0dddf692157ea9ef98c95e9f58b5ed0c41b26fd3fe51ed1a3624`) | `third_party/mesa-21.3.9/include/GLES/` | Only the i686 profiles read it: `src/mapi/glapi/glapi_dispatch.c:44` compiles the C dispatch (which includes it at line 94) when `USE_X86_64_ASM` is off; the host profile's x86-64 assembly dispatch never includes it, so the meson-derived `vendor` list does not name it. |
-| Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110-radeon` (`radeon`, `include/drm`, root) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
+| Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110` (`radeon`, `include/drm`, root; one libdrm tree since fx-nv30 round 8) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
 | UBSan `nonnull-attribute` off for `libr300` (host sanitizer tier) | `sdk/gallium/build.py` `LIBRARY_SANITIZE` (fx-r300) | `src/gallium/drivers/r300/compiler/radeon_code.c:71` and similar list growth copy zero bytes from a NULL list. |
 | `-include sdk/gallium/drm_platform.h` for `libradeonwinsys` (every profile) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` (fx-r300, round 3; one table with fx-svga's `libsvgadrm` entry since the round-5 merge) | `src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473` maps a buffer object with `os_mmap` (= `mmap`, `src/gallium/auxiliary/os/os_mman.h:61-62`) on its DRM descriptor and unmaps it at 373 and 605; fx-gpuplat's `drm_platform.h` binds `mmap`/`munmap` to the module's libdrm personality (`cg_drm_mmap`/`cg_drm_munmap`, a `CG_DRM_IOCTL_MAP`/`UNMAP` request for a DRM descriptor, the C library's call otherwise). `libr300` and libdrm's `radeon_surface.c` map nothing. |
+| `/usr/include/libdrm/nouveau` → `third_party/libdrm-2.4.110/nouveau` and `include/drm` (fx-nv30; one libdrm tree since round 8) | `sdk/gallium/build.py` `SYSTEM_INCLUDES` | The oracle compiled the nouveau driver and winsys against the host's libdrm_nouveau (pkg-config `-I.../libdrm/nouveau`); the pinned libdrm 2.4.110 headers stand for it (`nouveau.h`, `nvif/*.h`; `nouveau_drm.h` from its `include/drm`). |
+| libdrm 2.4.110 `config.h` spelled out as `-D` defines; `-include sdk/gallium/drm_platform.h` (fx-nv30) | `sdk/gallium/build.py` `LIBDRM_NOUVEAU` | libdrm's meson build forces its generated `config.h` (`meson.build:205-296`); the recipe never runs libdrm's configure. `drm_platform.h` binds `drm_mmap`/`drm_munmap` (`libdrm_macros.h:57-60`) to the CiukiOS personality; the libdrm files are unchanged (`third_party/libdrm-2.4.110/PATCHES.md`). |
+| `-fno-sanitize=nonnull-attribute` for the four libdrm_nouveau units (sanitizer tier, fx-nv30) | `sdk/gallium/build.py` `libdrm_nouveau_commands` | `nouveau.c:277-279` copies class data with `memcpy(dst, NULL, 0)` for objects created without data (`nv30_screen.c:632`). |
+| `libgalliumvl_stub` linked instead of `libgalliumvl` (fx-nv30) | `sdk/gallium/build.py` `LANE_LINK` (shared with fx-r300), `sdk/gallium/manifest.json` | The nouveau driver references the video layer (`vl_*`); upstream links `libgalliumvl_stub` (`src/gallium/auxiliary/meson.build:547-556`) into targets without a video front end (xa, d3dadapter9). The CiukiOS module has no VA/VDPAU/XvMC front end. |
 
 ## fx-r300 lane (2026-11-25)
 
@@ -75,6 +79,16 @@ are both lanes of `derive_manifest.py` `LANE_LIBRARIES` (r300 first, then svga);
 lanes' derivations (no file of one lane's list changed in the other's), and `NOTICE.txt` is
 `derive_manifest.notice()` re-run on the union (1849 files). The r300 TGSI path now runs the
 patched `st_glsl_to_tgsi.cpp` with full ASan checks.
+
+Round 7 of fx-nv30 (2026-11-25): merged with fx-gpuplat round 5 and fx-r300/fx-svga. The nouveau
+libraries (`libnouveau`, `libnouveauwinsys`, with `libgalliumvl_stub` shared with r300) are a lane of
+`derive_manifest.py` `LANE_LIBRARIES` after r300 and svga; the manifest's `libraries`, `units` and
+`vendor` lists and `UPSTREAM.json`'s `files` are the union of the three lanes' derivations (no file of
+one lane's list differs in another's; 2065 files, each hash checked against the vendored bytes),
+and `NOTICE.txt` is `derive_manifest.notice()` re-run on the union with fx-gpuplat's two hand-written
+notes on `include/GLES/glplatform.h` kept. The fx-nv30 sanitizer ignore list for `st_translate_program`
+(`sdk/gallium/compat/sanitize-ignorelist.txt`) is gone: the listed patch 0001 bounds the copy, so the
+nv30 TGSI path also runs fully checked.
 
 ## fx-svga round 2: the svga pipe driver and the svga/drm winsys
 

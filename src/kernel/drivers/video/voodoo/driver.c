@@ -1,0 +1,368 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-voodoo12 round 2: kernel binding of the Voodoo Graphics (121a:0001) /
+ * Voodoo2 (121a:0002) owner (voodoo_owner.h). docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12", round 2.
+ *
+ *   - Boot (voodoo_boot, init.c platform devices): identity only, as Linux
+ *     sstfb_id_tbl matches the two IDs; the first function in bus order is
+ *     used, the others are reported once and left alone (owner decision 5).
+ *     No register or configuration access at boot (round 2 point 8: the
+ *     full bring-up runs at the first session, as Glide's grSstWinOpen).
+ *   - The claim: BAR0's 16 MiB in the resource registry, mapped as Glide's
+ *     sst1InitCaching splits it (cvg sst1init.c:1136-1215): the register
+ *     range uncached; the command FIFO window, the LFB and texture space
+ *     write-combined where the CPU's PAT gives WC (vmm_ioremap), uncached
+ *     otherwise. Glide programs a variable MTRR; the kernel's MTRR planner
+ *     belongs to the framebuffer, so the PAT alias is the CiukiOS form.
+ *   - PCI configuration: only the registers the upstream sequences write
+ *     (initEnable 40h, busSnoop 44h/48h, siProcess 54h, VCLK C0h/E0h); any
+ *     other write is refused and logged.
+ *   - Clients: CIUKI_DRM_VOODOO_TOKEN render3d calls (abi.h) in the calling
+ *     thread, one session per board, owned by the opening process.
+ *   - Hooks: process exit ends the owner's session (relay back to VGA,
+ *     sst1InitShutdown); the desktop presenter grants the relay (no other
+ *     program's full-screen lease, no DOS full screen) and revokes it on a
+ *     mode change, a lease change and the secure attention sequence. */
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/cpu.h>
+#include <ciuki/display.h>
+#include <ciuki/kpages.h>
+#include <ciuki/mm.h>
+#include <ciuki/mtrr.h>
+#include <ciuki/process.h>
+#include <ciuki/registry.h>
+#include <ciuki/sync.h>
+#include <ciuki/timing.h>
+#include <ciuki/uaddr.h>
+#include "voodoo_owner.h"
+#include "voodoo_regs.h"
+#include "voodoo_binding.h"
+
+/* The functions this binding owns: Linux v6.1 sstfb.c sstfb_id_tbl
+ * (:1486-1492), PCI_DEVICE(PCI_VENDOR_ID_3DFX, PCI_DEVICE_ID_3DFX_VOODOO /
+ * _VOODOO2); the hardware ledger reads this table. */
+struct voodoo_match { uint16_t vendor, device; };
+static const struct voodoo_match matches[] = {
+    {0x121a, 0x0001}, {0x121a, 0x0002},
+};
+
+#define BAR0_BYTES (16u << 20)
+#define UC_BYTES (2u << 20)                /* FBI/TMU registers and their aliases */
+#define READ_BAND_BYTES 16384u            /* window copy rows per pass */
+
+static struct voodoo_owner owner;
+static struct kmutex lock;
+static struct pci_func board;
+static bool present;
+static int claim = -1;
+static gen_t claim_generation;
+static volatile uint8_t *uc, *wc;
+static int wc_applied;
+static uint32_t others;
+static bool lost_logged;
+bool display_present_holder(uint32_t pid);     /* core/display_present.c */
+
+/* Called by the presenter (display worker, a lease grant, DOS full screen):
+ * never waits behind a long board request. When the lock is busy the
+ * revocation is left pending and its holder applies it before unlocking
+ * (relay_unlock), so the monitor comes back within one request. */
+static const char *volatile pending_reason;
+static void apply_revoke(const char *reason)
+{
+    if (!owner.fullscreen) return;
+    voodoo_owner_revoke(&owner, reason, false);
+    klog("[voodoo] relay revoked pid=%u reason=%s", owner.session, reason ? reason : "-");
+}
+static void relay_unlock(void)
+{
+    const char *reason = __atomic_exchange_n(&pending_reason, (const char *)0, __ATOMIC_ACQ_REL);
+    if (reason) apply_revoke(reason);
+    kmutex_unlock(&lock);
+}
+/* ---- hardware access (struct voodoo_io) ---- */
+#ifdef VOODOO_BINDING_HOST
+/* tests/host/voodoo_binding_test.c: the chip model behind the same calls
+ * (configuration space and BAR0 offsets), as tdfx/driver.c's TDFX_HOST. */
+uint32_t voodoo_host_cfg_read(uint32_t offset);
+void voodoo_host_cfg_write(uint32_t offset, uint32_t value);
+uint32_t voodoo_host_read(uint32_t offset);
+void voodoo_host_write(uint32_t offset, uint32_t value);
+void voodoo_host_write16(uint32_t offset, uint32_t value);
+#endif
+static uint32_t cfg_address(uint32_t offset)
+{
+    return 0x80000000u | (uint32_t)board.bus << 16 | (uint32_t)board.dev << 11 | (uint32_t)board.fn << 8 | (offset & 0xfcu);
+}
+static uint32_t io_cfg_read(void *ctx, uint32_t offset)
+{
+    (void)ctx;
+#ifdef VOODOO_BINDING_HOST
+    if (cfg_address(offset)) return voodoo_host_cfg_read(offset);
+#endif
+    uint32_t f = irq_save();
+    outl(0xcf8, cfg_address(offset));
+    uint32_t v = inl(0xcfc);
+    irq_restore(f);
+    return v;
+}
+bool voodoo_config_write_allowed(uint32_t offset)
+{
+    return offset == VD_PCI_INIT_ENABLE || offset == VD_PCI_BUS_SNOOP0 || offset == VD_PCI_BUS_SNOOP1 ||
+           offset == VD_PCI_SIPROCESS || offset == VD_PCI_VCLK_ENABLE || offset == VD_PCI_VCLK_DISABLE;
+}
+static void io_cfg_write(void *ctx, uint32_t offset, uint32_t value)
+{
+    (void)ctx;
+    static bool refused_logged;
+    if (!voodoo_config_write_allowed(offset)) {
+        if (!refused_logged) klog("[voodoo] config write refused offset=%02x", offset);
+        refused_logged = true;
+        return;
+    }
+#ifdef VOODOO_BINDING_HOST
+    if (cfg_address(offset)) { voodoo_host_cfg_write(offset, value); return; }
+#endif
+    uint32_t f = irq_save();
+    outl(0xcf8, cfg_address(offset));
+    outl(0xcfc, value);
+    irq_restore(f);
+}
+static volatile uint32_t *word(uint32_t offset)
+{
+    return offset < UC_BYTES ? (volatile uint32_t *)(uc + offset) : (volatile uint32_t *)(wc + (offset - UC_BYTES));
+}
+static uint32_t io_read(void *ctx, uint32_t offset)
+{
+    (void)ctx;
+    if (offset >= BAR0_BYTES) return 0xffffffffu;
+    if (offset >= UC_BYTES) framebuffer_write_drain();   /* WC stores land before an LFB read */
+#ifdef VOODOO_BINDING_HOST
+    return voodoo_host_read(offset & ~3u);
+#endif
+    return *word(offset & ~3u);
+}
+static void io_write(void *ctx, uint32_t offset, uint32_t value)
+{
+    (void)ctx;
+    if (offset >= BAR0_BYTES) return;
+#ifdef VOODOO_BINDING_HOST
+    voodoo_host_write(offset & ~3u, value); return;
+#endif
+    *word(offset & ~3u) = value;
+}
+static void io_write16(void *ctx, uint32_t offset, uint32_t value)
+{
+    (void)ctx;
+    if (offset < UC_BYTES || offset >= BAR0_BYTES) return;     /* LFB only */
+#ifdef VOODOO_BINDING_HOST
+    voodoo_host_write16(offset, value); return;
+#endif
+    *(volatile uint16_t *)(wc + (offset - UC_BYTES)) = (uint16_t)value;
+}
+static uint64_t io_now(void *ctx)
+{
+    (void)ctx;
+    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000u;
+    uint64_t c = ktime_cycles();
+    return c / g_tsc_per_ms * 1000u + c % g_tsc_per_ms * 1000u / g_tsc_per_ms;
+}
+static void io_delay(void *ctx, uint32_t us)
+{
+    uint64_t start = io_now(ctx);
+    while (us) {
+        uint32_t part = us > 1000u ? 1000u : us;
+        if (udelay(part)) { while (io_now(ctx) - start < us) __asm__ volatile("pause"); return; }
+        us -= part;
+    }
+}
+
+/* ---- presenter (struct voodoo_display) ---- */
+static int display_acquire(void *ctx)
+{
+    (void)ctx;
+    /* Owner decision 3: the board takes the monitor through the relay while
+     * the desktop keeps running on the primary adapter. Refused while DOS
+     * owns the screen or another program holds a full-screen lease (or a
+     * lease is changing hands): the session then stays windowed (point 9). */
+    if (display_dos_fullscreen_active()) return -EBUSY;
+    if (display_present_active() && !display_present_holder(owner.session)) return -EBUSY;
+    klog("[voodoo] relay 3d pid=%u", owner.session);
+    return 0;
+}
+static void display_release(void *ctx)
+{
+    (void)ctx;
+    klog("[voodoo] relay vga pid=%u monitor=%d", owner.session, owner.board.monitor);
+}
+
+/* ---- boot: identity ---- */
+void voodoo_boot(void)
+{
+    struct voodoo_pci_id ids[32];
+    const struct pci_func *fns[32];
+    unsigned n = 0;
+    for (unsigned i = 0; i < pci_count() && n < 32u; i++) {
+        const struct pci_func *f = pci_get(i);
+        bool listed = false;
+        for (unsigned k = 0; f && k < sizeof(matches) / sizeof(*matches); k++)
+            listed = listed || (f->vendor == matches[k].vendor && f->device == matches[k].device);
+        if (!listed) continue;
+        ids[n] = (struct voodoo_pci_id){f->vendor, f->device};
+        fns[n++] = f;
+    }
+    int pick = voodoo_pick_board(ids, n, &others);
+    if (pick < 0) return;
+    board = *fns[pick];
+    uint32_t phys = board.bar[0] & ~0xfu, size = pci_bar_bytes(&board, 0);
+    if ((board.bar[0] & 1u) || !phys || size < BAR0_BYTES) {
+        klog("[voodoo] board refused pci=121a:%04x at=%02x:%02x.%u bar0=%08x size=%u reason=bar", board.device,
+             board.bus, board.dev, board.fn, board.bar[0], size);
+        return;
+    }
+    claim = registry_claim(RES_MMIO, phys, phys + BAR0_BYTES, "voodoo", false);    /* end exclusive */
+    if (claim < 0) {
+        klog("[voodoo] board refused pci=121a:%04x reason=claim error=%d", board.device, claim);
+        return;
+    }
+    claim_generation = registry_get((unsigned)claim)->generation;
+    uc = vmm_map_mmio(phys, UC_BYTES, true);
+    wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &wc_applied);
+    if (!uc || !wc || registry_activate(claim, claim_generation) < 0) {
+        klog("[voodoo] board refused pci=121a:%04x reason=map", board.device);
+        if (uc) vmm_revoke_mmio((void *)uc, UC_BYTES);
+        if (wc) vmm_iounmap((void *)wc, BAR0_BYTES - UC_BYTES);
+        uc = wc = 0;
+        (void)registry_release(claim, claim_generation);
+        claim = -1;
+        return;
+    }
+    kmutex_init_named(&lock, "voodoo");
+    const struct voodoo_io io = {0, io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
+    const struct voodoo_display display = {0, display_acquire, display_release};
+    if (voodoo_owner_claim(&owner, &io, board.device, board.revision, &display)) return;
+    present = true;
+    klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u bringup=first-session",
+         board.device, board.revision, board.bus, board.dev, board.fn, phys,
+         wc_applied == VMM_CACHE_WC ? "uc+wc" : "uc", others);
+}
+
+/* ---- clients: CIUKI_DRM_VOODOO_TOKEN ---- */
+static uint32_t max_bytes(unsigned command)
+{
+    switch (command) {
+    case CM_VOODOO_QUERY:
+    case CM_VOODOO_OPEN: return sizeof(struct cm_voodoo_info);
+    case CM_VOODOO_RECORDS:
+    case CM_VOODOO_PACKETS: return 8u + VOODOO_MAX_WORDS * 4u;
+    case CM_VOODOO_RELAY: return sizeof(struct cm_voodoo_relay);
+    case CM_VOODOO_READ: return sizeof(struct cm_voodoo_read) + 1024u * 768u * 2u;
+    case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
+    case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
+    default: return 0;
+    }
+}
+static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
+{
+    const struct voodoo_board *b = &owner.board;
+    if (e) { klog("[voodoo] open pid=%u result=%d reason=%s", pid, e, b->reason ? b->reason : "-"); return; }
+    klog("[voodoo] start pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB grx=%uMHz mode=%ux%u@%u video=%ubpp "
+         "vclk=m%u/n%u/p%u/l%u/ib%u nand=%u nor=%u ft=%u tf=%u/%u fullscreen=%u monitor=%d texclear=%u pid=%u",
+         owner.device, i->dac, i->fbi_mb, i->tmus, i->tmu_mb[0], i->tmu_mb[1], b->grx_mhz, i->width, i->height,
+         i->refresh, b->video16 ? 16u : 24u, b->vid_pll.m, b->vid_pll.n, b->vid_pll.p, b->vid_pll.l, b->vid_pll.ib,
+         b->nand_tree, b->nor_tree, b->ft_clkdel, b->tf_clkdel[0], b->tf_clkdel[1], i->fullscreen, b->monitor,
+         b->texture_cleared, pid);
+}
+/* READ and READ_BUFFER in bands: the record is x, y, width, height (and
+ * the buffer), the 16-bit pixels follow it. The owner runs one band of rows
+ * at a time on a kernel page buffer (same record, band rows), which is then
+ * copied into the caller's pixels; no allocation scales with the frame. */
+static int read_banded(uint32_t pid, struct process *p, unsigned command, uint32_t address, uint32_t bytes)
+{
+    uint32_t head = command == CM_VOODOO_READ ? (uint32_t)sizeof(struct cm_voodoo_read)
+                                              : (uint32_t)sizeof(struct cm_voodoo_read_buffer);
+    uint32_t r[5] = {0};                         /* x, y, width, height [, buffer] */
+    if (bytes < head) return -EINVAL;
+    if (ua_read(p->memory, r, address, head)) return -EFAULT;
+    if (!r[2] || r[2] > 1024u || !r[3] || (uint64_t)r[2] * r[3] * 2u > bytes - head) return -EINVAL;
+    uint8_t *band = kpages_alloc(READ_BAND_BYTES + 32u);
+    if (!band) return -ENOMEM;
+    uint32_t rows = READ_BAND_BYTES / (r[2] * 2u), at = address + head;
+    int e = 0;
+    for (uint32_t y = 0; y < r[3] && !e; y += rows) {
+        uint32_t part[5] = {r[0], r[1] + y, r[2], r[3] - y < rows ? r[3] - y : rows, r[4]};
+        uint32_t pixels = part[2] * part[3] * 2u;
+        for (uint32_t i = 0; i < head; i++) band[i] = ((const uint8_t *)part)[i];
+        kmutex_lock(&lock);
+        e = voodoo_owner_control(&owner, pid, command, band, head + pixels);
+        relay_unlock();
+        if (!e && ua_write(p->memory, at, band + head, pixels)) e = -EFAULT;
+        at += pixels;
+    }
+    kpages_free(band, READ_BAND_BYTES + 32u);
+    return e;
+}
+uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_args *a)
+{
+    struct process *p = t->process;
+    uint32_t pid = p->pid, command = a->resource, bytes = a->bytes;
+    int e = 0;
+    bool bare = command == CM_VOODOO_IDLE || command == CM_VOODOO_CLOSE;     /* no record */
+    if (!present) e = -ENODEV;
+    else if (a->kind != CIUKI_DRM_CONTROL || (bare ? bytes != 0 : !bytes || bytes > max_bytes(command))) e = -EINVAL;
+    else if (command == CM_VOODOO_READ || command == CM_VOODOO_READ_BUFFER) e = read_banded(pid, p, command, a->address, bytes);
+    else if (bare) {
+        kmutex_lock(&lock);
+        e = voodoo_owner_control(&owner, pid, command, 0, 0);
+        relay_unlock();
+    } else {
+        void *k = kpages_alloc(bytes);
+        if (!k) e = -ENOMEM;
+        else if (ua_read(p->memory, k, a->address, bytes)) e = -EFAULT;
+        else {
+            kmutex_lock(&lock);
+            e = voodoo_owner_control(&owner, pid, command, k, bytes);
+            if (command == CM_VOODOO_OPEN) log_open(e, pid, k);
+            if (owner.state == VOODOO_LOST && owner.session == pid && !lost_logged) {
+                klog("[voodoo] lost pid=%u reason=%s", pid, owner.lost_reason ? owner.lost_reason : "-");
+                lost_logged = true;
+            }
+            if (owner.state != VOODOO_LOST) lost_logged = false;
+            relay_unlock();
+            /* The record goes back after every request, also after an
+             * error (abi.h CIUKI_DRM_VOODOO_TOKEN). */
+            if (ua_write(p->memory, a->address, k, bytes)) e = e ? e : -EFAULT;
+        }
+        if (k) kpages_free(k, bytes);
+    }
+    a->result = !e;
+    a->error = e < 0 ? (uint32_t)-e : 0;
+    return 0;
+}
+
+/* ---- hooks ---- */
+void voodoo_process_exit(struct process *p)
+{
+    if (!present || !p) return;
+    kmutex_lock(&lock);
+    /* Exit or crash: the relay goes back to the VGA first, then the board
+     * is shut down (sst1InitShutdown) or, faulted, only made safe. */
+    if ((owner.state == VOODOO_SESSION || owner.state == VOODOO_LOST) && owner.session == p->pid) {
+        int e = voodoo_owner_close(&owner, p->pid);
+        klog("[voodoo] close pid=%u reason=exit result=%d", p->pid, e);
+    }
+    relay_unlock();
+}
+void voodoo_display_event(uint32_t pid, const char *reason)
+{
+    if (!present) return;
+    /* A lease granted to the board's own program is no reason to give the
+     * monitor back; anything else that changes the screen is. */
+    if (pid && pid == owner.session && reason && reason[0] == 'g') return;
+    if (!kmutex_lock_until(&lock, deadline_after_ms(1))) {
+        __atomic_store_n(&pending_reason, reason ? reason : "display", __ATOMIC_RELEASE);
+        return;
+    }
+    apply_revoke(reason);
+    relay_unlock();
+}

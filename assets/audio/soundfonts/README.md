@@ -40,7 +40,7 @@ The source archive belongs in the download cache, not in this directory.
 The canonical 512 MiB disk installs only `FluidR3_Ciuki.sf2` (18,726,708
 bytes in the current inventory), the source-bank inventory and both notices.
 This reduced bank is the automatic default on every RAM profile. The full
-`FluidR3_GM.sf2` is optional; installing it does not change an explicit bank
+`FluidR3_GM.sf3` is optional; installing it does not change an explicit bank
 selection, the automatic default or the MIDI channel map. The inventory lists
 the prepared source banks, not proof that both are installed.
 
@@ -48,7 +48,7 @@ The disk's Setup catalogue contains the full bank's pinned size/hash, but its
 bytes live only in `COMPONEN` on the Setup CD. Open Control Panel > Hardware
 and Sound > Sounds and Audio Devices > SoundFonts and choose **Install the full
 General MIDI bank from CD**. An administrator and the matching Setup CD are
-required. **Add SoundFont...** continues to accept any valid `.sf2` file for
+required. **Add SoundFont...** continues to accept any valid `.sf2` or `.sf3` file for
 the current user, or for all users when authorized. Select a bank and choose
 **Set as default** to use it. Memory admission still applies when loading.
 
@@ -66,3 +66,26 @@ and confirm as for an OS update. This optional package preserves SFC identity;
 verify its installation in the SoundFonts catalogue instead of relying on the
 OS deployment tool's identity shortcut. The full bank is not included in SFC
 or normal update removal diffs, so previously installed copies stay in place.
+
+## Full bank SF3 recipe (fx-cdfit)
+
+The optional full bank is `FluidR3_GM.sf3`, retaining every sample, preset,
+instrument, sample rate, loop and pitch record from the pinned SF2. Samples
+use Ogg Vorbis quality **0.6**, unity gain and fixed stream serial 1128879435.
+`prepare.py` builds `sf3encode.c` with `cc -O2 -fno-fast-math -ffp-contract=off`
+and requires **libogg 1.3.6, libvorbis/libvorbisenc 1.3.7** (pkg-config pins).
+The converter version/source SHA-256, original archive and full SF2 SHA-256,
+quality and output SHA-256 are recorded in `inventory.json`. Generation fails
+if output differs from its pin. No timestamp, random seed or host path enters
+the bank. Run the same offline preparation command above to reproduce it.
+The full SF3 is 26,966,862 bytes, SHA-256
+`8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e`.
+The reduced bank remains byte-identical (SHA-256
+`36459ae827ac5b6af2991f6c23c315dc2c8dbbd1fd3f8338ba51a49f002f3bf8`).
+
+The desktop decodes SF3 once at bank load into S16 sample memory; the audio
+callback uses the existing SF2 renderer. The memory check includes the expanded
+bank, its metadata, the compressed input and loader headroom. SF3 reduces media
+size; it does not reduce the full bank's decoded memory requirement. Preserved
+SF2 banks, including earlier full-bank installations, remain supported.
+See [format research and validation](../../../docs/validation/fx-cdfit-sf3.md).

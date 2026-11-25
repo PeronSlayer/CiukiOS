@@ -48,8 +48,14 @@ struct voodoo_mode {
 };
 const struct voodoo_mode *voodoo_find_mode(enum voodoo_chip, uint32_t width, uint32_t height, uint32_t refresh);
 
-struct voodoo_pll { uint32_t m, n, p, khz; };
-int voodoo_calc_pll(uint32_t khz, struct voodoo_pll *);
+/* One PLL setting as Glide's sst1InitComputeClkParams computes it
+ * (voodoo_clocks.inc): M, N, P and the AT&T/TI loop-filter fields L, IB. */
+struct voodoo_clk { uint32_t khz; uint8_t m, n, p, l, ib; };
+struct voodoo_pll { uint32_t m, n, p, l, ib, khz; };
+/* Glide's parameters for `khz` on this chip and DAC (the TI search on a
+ * Voodoo2 with a TI DAC, the AT&T search otherwise); NULL for a clock the
+ * init library never requests. */
+const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip, enum voodoo_dac, uint32_t khz);
 
 #define VOODOO_WAIT_US 200000u      /* one idle wait (upstream: unbounded) */
 #define VOODOO_READ_CAP 4000000u    /* status reads per wait if the clock stops */
@@ -84,6 +90,14 @@ struct voodoo_board {
     struct voodoo_pll grx_pll, vid_pll;
     uint64_t status_reads;
     int16_t rb_tbl[0x1000], g_tbl[0x1000];   /* info.c initSumTables */
+    /* round 2: silicon process (fbiNandTree/fbiNorTree), final clock delays,
+     * monitor sense (monitorDetected: -1 not measured), the last gamma
+     * table (fbiInitGammaDone), texture clears done */
+    uint32_t nand_tree, nor_tree, ft_clkdel, tf_clkdel[3];
+    int monitor;
+    bool gamma_set;
+    uint8_t gamma[3][32];
+    uint32_t texture_cleared;
 };
 
 /* Identity: 121a:0001 SST-1, 121a:0002 CVG; anything else VOODOO_NONE. */
@@ -99,6 +113,12 @@ int voodoo_board_init(struct voodoo_board *, const struct voodoo_io *, uint16_t 
  * stays where it is; voodoo_relay() moves it. ncol 2..3, naux 0..1. */
 int voodoo_video_open(struct voodoo_board *, uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol,
                       uint32_t naux);
+/* sst1InitMonitorDetect (Voodoo2, after the relay went to the board):
+ * sets board->monitor 0/1; Voodoo Graphics has no such routine (0). */
+int voodoo_monitor_detect(struct voodoo_board *);
+/* Round 2 point 7: zero every TMU's texture memory (session open, before
+ * the command FIFO is enabled). */
+int voodoo_clear_texture_memory(struct voodoo_board *);
 /* sst1InitVgaPassCtrl: vga true gives the monitor to the primary adapter. */
 int voodoo_relay(struct voodoo_board *, bool vga);
 /* sst1InitGammaTable with a caller-computed 32-entry table per channel

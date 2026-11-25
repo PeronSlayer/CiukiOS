@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 #include "mm.h"
 #include "arch.h"
 #include "sync.h"
@@ -226,7 +227,7 @@ extern uint64_t g_idle_ticks;      /* timer ticks taken while the idle task ran 
 extern volatile bool g_need_resched;
 
 void sched_init(void);
-struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
+CKM_EXPORT_RETAINS(task, none) struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
 struct task *task_create_user(const char *name, enum task_prio prio, uint32_t entry, uint32_t esp,
                               uint32_t eax, uint32_t ebx, uint32_t ecx);
 __attribute__((noreturn)) void sched_start(void);

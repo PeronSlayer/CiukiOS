@@ -1154,6 +1154,11 @@ enum ciuki_syscall {
      * Directory change notifications need no syscall: they are W32_F_WATCH
      * of the Win32 file service over the VFS watch registry (vfs.h). */
     CIUKI_SYS_MAILSLOT = 105,
+    /* fx-kmod K1 (docs/design/kernel-modules.md KM13): the driver control
+     * request. ebx = struct ciuki_driver_control *, ecx = its size. The call
+     * number was free on `main` (ends at 101) and on every local branch
+     * (the integration head ends at 105) when K1 landed. */
+    CIUKI_SYS_DRIVER_CONTROL = 106,
 };
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
@@ -1715,6 +1720,96 @@ struct ciuki_devices_info {
     uint32_t cpu_cache_l3_kb;
     uint32_t build_number;
 };
+
+/* fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call
+ * 76 beside ciuki_devices_info (which stays at version 3, offsets
+ * unchanged). The caller sets version and size in the header of a
+ * sizeof(struct ciuki_driver_catalog) buffer; the kernel fills it whole.
+ * One row per built-in driver and one per provider of every module in the
+ * kernel's manifest, in that order; more than CIUKI_DRIVER_CATALOG_MAX rows
+ * set CIUKI_DRIVER_CATALOG_TRUNCATED. generation advances on every module
+ * load, unload, refusal and control request completion. A later version
+ * appends fields only. */
+#define CIUKI_DRIVER_CATALOG_VERSION 1u
+#define CIUKI_DRIVER_CATALOG_MAX 96u
+#define CIUKI_DRIVER_KIND_BUILTIN 0u
+#define CIUKI_DRIVER_KIND_MODULE 1u
+#define CIUKI_DRIVER_LIVE 0u        /* built in, or a module loaded and bound */
+#define CIUKI_DRIVER_AVAILABLE 1u   /* a module in the manifest, not loaded */
+#define CIUKI_DRIVER_LOADED 2u      /* a module loaded with no binding (transient) */
+#define CIUKI_DRIVER_FAILED 3u      /* the last load or unload was refused: see reason */
+#define CIUKI_DRIVER_SKIPPED 4u     /* its device-keyed ASD record holds it off */
+#define CIUKI_DRIVER_DEFUNCT 5u     /* KM10.8: memory kept until restart */
+#define CIUKI_DRIVER_CATALOG_TRUNCATED 1u
+struct ciuki_driver_entry {
+    char name[32];        /* provider ID or built-in name */
+    char build[32];       /* kernel build ID; a module adds "+" and its SHA-256 prefix */
+    char policy[64];
+    char file[16];        /* "SAVAGE.CKM"; empty for a built-in driver */
+    char reason[48];      /* last refusal, e.g. "hash" or "busy_stream" */
+    uint32_t kind;        /* CIUKI_DRIVER_KIND_* */
+    uint32_t class_id;    /* CIUKI_DEVICE_* */
+    uint32_t state;       /* CIUKI_DRIVER_* */
+    uint32_t bound_devices;
+    uint32_t loads;       /* this boot */
+    uint32_t unloads;     /* this boot */
+    uint32_t ro_bytes;
+    uint32_t rw_bytes;
+};
+struct ciuki_driver_catalog {
+    uint32_t version;
+    uint32_t size;
+    uint32_t count;
+    uint32_t flags;       /* CIUKI_DRIVER_CATALOG_TRUNCATED */
+    uint32_t generation;
+    uint32_t reserved[3];
+    struct ciuki_driver_entry entries[96];
+};
+_Static_assert(sizeof(struct ciuki_driver_entry) == 224, "driver entry ABI");
+_Static_assert(sizeof(struct ciuki_driver_catalog) == 21536, "driver catalogue ABI");
+
+/* fx-kmod K1 (KM13): the privileged driver control request, system call 106.
+ * Administrators and SYSTEM only (as call 99 SETTING). The kernel owns a
+ * request from submission to completion: it keeps no pointer into the
+ * caller, a caller that exits leaves it to run, and the call returns
+ * -EINPROGRESS (status QUEUED or RUNNING, request_id set) when wait_ms ends
+ * first. Return values: 0 with status DONE (result, step and reason final),
+ * or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
+ * -EBUSY (a conflicting request on the same target; request_id is the
+ * running one); -EAGAIN (all eight request slots busy, nothing persisted);
+ * -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
+ * found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+ * on every return that carries a request. UNBIND_DEVICE persists
+ * `disabled=1` for device_id before it queues, BIND_DEVICE persists
+ * `disabled=0` and, when name holds a provider ID ("-" for none), the driver
+ * override (KM10.2, "persist first"). */
+#define CIUKI_DRIVER_CONTROL_VERSION 1u
+#define CIUKI_DRIVER_UNLOAD_MODULE   1u
+#define CIUKI_DRIVER_LOAD_MODULE     2u
+#define CIUKI_DRIVER_UNBIND_DEVICE   3u
+#define CIUKI_DRIVER_BIND_DEVICE     4u
+#define CIUKI_DRIVER_QUERY_REQUEST   5u   /* read a request by request_id */
+#define CIUKI_DRIVER_CANCEL_REQUEST  6u   /* only while QUEUED */
+#define CIUKI_DRIVER_REQ_QUEUED      1u
+#define CIUKI_DRIVER_REQ_RUNNING     2u
+#define CIUKI_DRIVER_REQ_DONE        3u   /* result, step and reason are final */
+#define CIUKI_DRIVER_REQ_CANCELLED   4u
+#define CIUKI_DRIVER_REQ_EXPIRED     5u   /* the id is no longer held */
+#define CIUKI_DRIVER_WAIT_MAX_MS 10000u
+struct ciuki_driver_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;       /* CIUKI_DRIVER_*_MODULE .. CIUKI_DRIVER_CANCEL_REQUEST */
+    uint32_t device_id;    /* the Device Manager id, for the device actions */
+    char name[16];         /* NAME.CKM for the module actions; provider ID for BIND_DEVICE */
+    uint32_t wait_ms;      /* in: 0..CIUKI_DRIVER_WAIT_MAX_MS */
+    uint32_t request_id;   /* in: QUERY and CANCEL; out: the request's id */
+    uint32_t status;       /* out: CIUKI_DRIVER_REQ_* */
+    int32_t result;        /* out: final when status is DONE */
+    uint32_t step;         /* out: the KM10 step reached */
+    char reason[48];       /* out: the KM10.8 reason */
+};
+_Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI");
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
  * Normal-zone watermarks and reclaim counters come from the memory ledger.
@@ -6404,6 +6499,18 @@ struct ciuki_drm_ages {
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
 _Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
+/* fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+ * Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+ * on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+ * the board shows its frames through the VGA pass-through relay. Its token
+ * is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+ * (generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+ * the board's private request and address/bytes name the request record,
+ * which the kernel copies in once and copies back after the request (also
+ * after an error). One session per board, owned by the opening process;
+ * ENODEV without a board, EBUSY while another process owns it. */
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

@@ -458,12 +458,13 @@ class DistributionTests(unittest.TestCase):
     def test_corresponding_source_is_complete_deterministic_and_read_back(self):
         parent = ROOT / "build/host/dos"; parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=parent) as name:
-            a = unified.corresponding_source(Path(name) / "one.zip")
-            b = unified.corresponding_source(Path(name) / "two.zip")
+            a = unified.corresponding_source(Path(name) / "one.tar.xz")
+            b = unified.corresponding_source(Path(name) / "two.tar.xz")
             self.assertEqual(a["sha256"], b["sha256"])
-            with zipfile.ZipFile(Path(name) / "one.zip") as archive:
+            import tarfile
+            with tarfile.open(Path(name) / "one.tar.xz", "r:xz") as archive:
                 for role, (path, _, pin) in unified.SOURCE_PINS.items():
-                    self.assertEqual(unified.sha(archive.read("upstream/" + path)), pin)
+                    self.assertEqual(unified.sha(archive.extractfile("upstream/" + path).read()), pin)
                 for path in ("ciukios/scripts/unified_dos.py", "ciukios/tests/host/dos/reference_mbr.asm",
                              "ciukios/src/boot/full_boot.asm", "ciukios/src/boot/full_stage1_loader.asm",
                              "ciukios/third_party/freedos/1.3/boot16.bin", "build-inputs/config.mak",
@@ -479,10 +480,10 @@ class DistributionTests(unittest.TestCase):
                              "ciukios/third_party/dosfsck/port/0001-watcom-host.patch",
                              "ciukios/third_party/dosfsck/port/volume.c",
                              "ciukios/docs/licenses/CiukiDOS-unified-kernel-GRANT.md"):
-                    self.assertIn(path, archive.namelist())
+                    self.assertIn(path, archive.getnames())
                 for path in (ROOT / "third_party/dosfsck").rglob("*"):
                     if path.is_file():
-                        self.assertEqual(archive.read("ciukios/" + str(path.relative_to(ROOT))), path.read_bytes())
+                        self.assertEqual(archive.extractfile("ciukios/" + str(path.relative_to(ROOT))).read(), path.read_bytes())
                 # The embedded extender needs its recipes and definition files,
                 # as well as C/assembly source, in the matching source offer.
                 import tarfile
@@ -495,17 +496,17 @@ class DistributionTests(unittest.TestCase):
                             continue
                         if Path(member.name).suffix.lower() in (".exe", ".com", ".obj", ".lib", ".ovl", ".trp", ".zip", ".map"):
                             continue
-                        self.assertEqual(archive.read("upstream/causeway/" + member.name[len(source_prefix):]),
+                        self.assertEqual(archive.extractfile("upstream/causeway/" + member.name[len(source_prefix):]).read(),
                                          original.extractfile(member).read())
                         included += 1
                 self.assertGreater(included, 100)
                 manifest, raw, date_patch = unified.reproducible_inputs()
                 prefix = "ciukios/third_party/freedos/unified/"
-                self.assertEqual(archive.read(prefix + "ciuki/build.json"), raw)
-                self.assertEqual(archive.read(prefix + manifest["patch"]["path"]), date_patch)
-                self.assertEqual(archive.read("build-inputs/config.mak"), unified.build_config(manifest).encode())
-                self.assertEqual(archive.read("build-inputs/ciuki-build-date.h"), unified.date_header(manifest).encode())
-                self.assertNotIn("ciukios/config/upx.json", archive.namelist())
+                self.assertEqual(archive.extractfile(prefix + "ciuki/build.json").read(), raw)
+                self.assertEqual(archive.extractfile(prefix + manifest["patch"]["path"]).read(), date_patch)
+                self.assertEqual(archive.extractfile("build-inputs/config.mak").read(), unified.build_config(manifest).encode())
+                self.assertEqual(archive.extractfile("build-inputs/ciuki-build-date.h").read(), unified.date_header(manifest).encode())
+                self.assertNotIn("ciukios/config/upx.json", archive.getnames())
 
     def test_notices_profiles_identities_and_corruption_readback(self):
         ref = unified.reference_module()

@@ -41,6 +41,38 @@ const char *gl_module_name(void);
  * have no hardware lease. Read once per process. */
 int gl_module_software_softpipe(void);
 
+/* fx-voodoo12 round 2: the 3dfx Voodoo Graphics (121a:0001) / Voodoo2
+ * (121a:0002) 3D add-in board, beside the primary adapter's family. Family
+ * 15 (the next number after the Gallium families; the kernel never reports
+ * it as the display's DRM family, so gl_module_dll(15) stays NULL and
+ * reselect() never picks it). The board's PCI device names the module:
+ * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
+#define GL_MODULE_FAMILY_VOODOO 15u
+const char *gl_module_voodoo_dll(uint32_t device);
+/* As gl_module_select for the board's module: 1 selected (or already),
+ * 0 refused (load/export, recorded once; or an unknown device), -1 another
+ * module serves the process. */
+int gl_module_select_voodoo(uint32_t device);
+/* Undoes gl_module_select_voodoo when the board's first context could not
+ * be created (no context of the module exists yet, so no entry point was
+ * cached): platform_shutdown, FreeLibrary, nothing selected; the primary
+ * adapter's family may then serve the process. No-op otherwise. */
+void gl_module_release_voodoo(void);
+/* The CiukiOS counterpart of the setting the 3dfx control panel and fxMesa
+ * offered: MESA_GLX_FX (Mesa 7.7.1 docs/README.3DFX:192-200, xm_glide.c,
+ * drivers/windows/fx/fxwgl.c), read from the environment, then from the
+ * registry keys the Voodoo2 control panel writes for Glide
+ * (HKLM\Software\3Dfx Interactive\Voodoo2\Glide, then ...\Voodoo2:
+ * Glide3x cvg/init/parse.c sst1InitGetenv). First character: 'd' disables
+ * the board; 'w'/'W' also takes windowed contexts (xm_glide's window copy);
+ * anything else, and the default (fxwgl.c: fxMesaCreateBestContext for
+ * every window that is not explicitly windowed), full screen only. Read
+ * once per process. */
+#define GL_MODULE_VOODOO_FULLSCREEN 'f'
+#define GL_MODULE_VOODOO_WINDOW 'w'
+#define GL_MODULE_VOODOO_DISABLE 'd'
+int gl_module_voodoo_mode(void);
+
 /* ---- the selected module's boundary (renames used by mesa.c) ---------- */
 void gl_module_platform_initialize(void);
 void gl_module_platform_shutdown(void);
