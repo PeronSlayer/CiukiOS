@@ -198,9 +198,11 @@ KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_c
 # staged object needs is in VMM.ELF (radeon2d's kms_host.c/kms_vram.c, the
 # 64 KiB register window, the ROM/config/VRAM hooks; design 14.5) and
 # stage_radeon_kms dry-runs the link (imports, duplicate definitions, large
-# statics, no FPU/SIMD). The kernel firmware hook (fx-gpuplat N6) is still
-# NULL, so the handover owner would refuse every board ("firmware_missing"):
-# set this True when the hook lands (and run the boot-memory audit).
+# statics, no FPU/SIMD). fx-gpuplat round 6: the kernel firmware hook (N6,
+# linuxdrm/firmware_kernel.c: /System/firmware/radeon/R300_cp.bin checked
+# against the folder's manifest.txt) and the default interrupt route
+# (linuxdrm/irq_kernel.c) are in the kernel platform, so this switch is the
+# whole link step: set it True (the lead's; then the boot-memory audit).
 RADEON_KMS_LINK = False
 # Upstream data the module keeps in .data above the boot-statics limit
 # (tests/host/test_kernel_boot_statics.py, 16 KiB): radeon_drv.c's
@@ -670,7 +672,7 @@ def main() -> int:
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +

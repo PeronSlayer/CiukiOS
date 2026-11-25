@@ -6,11 +6,16 @@
  * the pinned wt/legacydrm commit until then), with models of the registry,
  * the shared PCI IRQ chain and kwait queues as fx-legacydrm's own
  * dri1_irq_kernel_test.c builds them, and a model of the layer's seam
- * (linuxdrm_bound, linuxdrm_irq). Cases: no proven route / no pin /
+ * (linuxdrm_active, linuxdrm_owner_of, linuxdrm_irq) and of the PCI
+ * registry's functions (pci_count, pci_get; round 6). Cases: no proven route / no pin /
  * quarantined line -> polled (-ENODEV); a busy line; an owner record
  * naming another line; the chain member entering linuxdrm_irq; masking;
  * a refused removal retried (the member stops entering the layer at once);
- * re-attach after release; attach while a removal is still refused. */
+ * re-attach after release; attach while a removal is still refused.
+ * Round 6 (the DRI1 core is in the tree): the default route
+ * (linuxdrm_kernel_irq_default) finds the active device's owner function
+ * in the registry by bus/slot/function and IDs, refuses a missing function
+ * or another line, keeps its function while attached. */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -94,7 +99,20 @@ static char bound_device;
 static struct linuxdrm_device *bound = (struct linuxdrm_device *)&bound_device;
 static int irq_answer = 1;
 static unsigned irq_calls;
-struct linuxdrm_device *linuxdrm_bound(void) { return bound; }
+struct linuxdrm_device *linuxdrm_active(void) { return bound; }
+static struct linuxdrm_owner owner_rec = {.size = sizeof(struct linuxdrm_owner), .name = "radeon_kms_default",
+                                          .vendor = 0x1002, .device = 0x4e44, .bus = 1, .slot = 0, .function = 0,
+                                          .irq = 11};
+const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *d) { return d ? &owner_rec : NULL; }
+/* The registry's enumerated functions (core/registry.c pci_count/pci_get). */
+static struct pci_func funcs[3] = {
+    {.bus = 0, .dev = 0, .fn = 0, .vendor = 0x8086, .device = 0x7190, .irq_line = 0, .irq_pin = 0},
+    {.bus = 0, .dev = 7, .fn = 2, .vendor = 0x8086, .device = 0x7112, .irq_line = 11, .irq_pin = 4},
+    {.bus = 1, .dev = 0, .fn = 0, .vendor = 0x1002, .device = 0x4e44, .irq_line = 11, .irq_pin = 1},
+};
+static unsigned nfuncs = 3;
+unsigned pci_count(void) { return nfuncs; }
+const struct pci_func *pci_get(unsigned i) { return i < nfuncs ? &funcs[i] : NULL; }
 int linuxdrm_irq(struct linuxdrm_device *d)
 {
     assert(d == (struct linuxdrm_device *)&bound_device && irq_depth == 0);
@@ -164,17 +182,45 @@ int main(void)
     printf("free_irq: a refused chain removal stops dispatch at once, is retried, and the bind after it "
            "waits (-EBUSY); the claim is released at the end PASS\n");
 
+    /* ---- round 6: the default route ---- */
+    bound = NULL;
+    assert(!linuxdrm_kernel_irq_default(11));                /* nothing active */
+    bound = (struct linuxdrm_device *)&bound_device;
+    nfuncs = 2;
+    assert(!linuxdrm_kernel_irq_default(11));                /* the owner's function is not enumerated */
+    nfuncs = 3;
+    assert(!linuxdrm_kernel_irq_default(12));                /* not the function's line */
+    funcs[2].device = 0x4e45;
+    assert(!linuxdrm_kernel_irq_default(11));                /* same address, other device: not this owner */
+    funcs[2].device = 0x4e44;
+    linuxdrm_kernel_irq_state(&st);
+    assert(st.no_function == 3 && st.defaults == 0);   /* nothing active is not counted */
+    const struct linuxdrm_platform *d = linuxdrm_kernel_irq_default(11);
+    assert(d && d->irq_attach && d->irq_detach && d->irq_save && d->irq_restore);
+    unsigned before = nres;
+    assert(!d->irq_attach(d->ctx, 11) && member && member_irq == 11 && !strcmp(member_owner, "radeon_kms_default"));
+    assert(nres == before + 1 && res[before].state == RS_ACTIVE);
+    assert(linuxdrm_kernel_irq_default(11) == d);            /* attached: the same route, its function kept */
+    assert(line() && irq_calls == 3);                        /* the active device's handler */
+    assert(!d->irq_detach(d->ctx, 11) && !member && res[before].state == RS_RELEASED);
+    linuxdrm_kernel_irq_state(&st);
+    assert(st.defaults == 1 && st.no_function == 3 && !st.attached);
+    printf("default route: the active device's owner function found in the registry (bus/slot/function and "
+           "IDs, its own line), refused otherwise (polled), kept while attached PASS\n");
+
     /* Attach again, detach at once; then a quarantined line: polled. */
-    assert(!p.irq_attach(p.ctx, 11) && member && res[2].state == RS_ACTIVE);
-    assert(!p.irq_detach(p.ctx, 11) && !member && res[2].state == RS_RELEASED);
+    unsigned again = nres;
+    assert(!p.irq_attach(p.ctx, 11) && member && res[again].state == RS_ACTIVE);
+    assert(!p.irq_detach(p.ctx, 11) && !member && res[again].state == RS_RELEASED);
     assert(!p.irq_attach(p.ctx, 11) && member);
-    res[3].state = RS_QUARANTINED;                           /* the chain detached a stuck line */
+    res[again + 1].state = RS_QUARANTINED;                   /* the chain detached a stuck line */
     member = NULL;
     assert(!p.irq_detach(p.ctx, 11));                        /* -ENOENT from the chain: gone; release -EIO */
     assert(p.irq_attach(p.ctx, 11) == -ENODEV);              /* the slot answers -EIO: polled */
     linuxdrm_kernel_irq_state(&st);
     assert(st.polled == 3 && !st.attached);
     printf("re-attach after release; a line the registry quarantined leaves the module polled PASS\n");
+
     printf("linuxdrm kernel IRQ hooks on the DRI1 core PASS\n");
     return 0;
 }

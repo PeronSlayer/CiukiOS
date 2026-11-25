@@ -54,8 +54,27 @@ const struct pci_func *pci_get(unsigned i);
  * f's bus/device/function (an entry of pci_get or a copy of it), measured
  * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);
  * 0 when the BAR is not implemented, could not be sized, lies above 4 GiB
- * or is the upper half of a 64-bit BAR. */
+ * or is the upper half of a 64-bit BAR. Round 6 (lead decision 1): every
+ * function as Linux pci_read_bases sizes it: BARs 0-5 of a normal header,
+ * 0-1 of a PCI-PCI bridge, 0 of a CardBus bridge, and PCI_BAR_ROM, the
+ * expansion ROM (30h, or 38h of a bridge). The inventory's bar[] values
+ * stay those of normal-header functions. */
+#define PCI_BAR_ROM 6u
+#define PCI_BAR_SLOTS 7u
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
+/* Round 6: the resource flags __pci_read_base leaves for that BAR, with the
+ * values of Linux include/linux/ioport.h (so the shared DRM layer's struct
+ * resource takes them unchanged): 0 when it could not be sized. */
+#define PCI_RES_IO 0x00000100u
+#define PCI_RES_MEM 0x00000200u
+#define PCI_RES_PREFETCH 0x00002000u
+#define PCI_RES_READONLY 0x00004000u
+#define PCI_RES_SIZEALIGN 0x00040000u
+#define PCI_RES_MEM_64 0x00100000u
+#define PCI_RES_DISABLED 0x10000000u
+#define PCI_RES_UNSET 0x20000000u
+#define PCI_RES_ROM_ENABLE 0x00000001u
+uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);

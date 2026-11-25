@@ -32,9 +32,14 @@ static struct pci_func pci[MAX_PCI];
 static unsigned npci;
 /* fx-gpuplat round 5: the BAR sizes measured at enumeration (pci_size_bars),
  * beside pci[] so struct pci_func (and the inventory copies owners keep on
- * their stacks) keep their size. */
-static uint32_t pci_bar_size[MAX_PCI][6];
-static unsigned pci_bars_sized;
+ * their stacks) keep their size. Round 6 (lead decision 1): every function
+ * as Linux pci_read_bases sizes it (type 0: six BARs and the ROM; type 1:
+ * two BARs and the ROM; type 2: one BAR), and each resource's flags as
+ * __pci_read_base leaves them (Linux include/linux/ioport.h values).
+ * Index PCI_BAR_ROM is the expansion ROM. */
+static uint32_t pci_bar_size[MAX_PCI][PCI_BAR_SLOTS];
+static uint32_t pci_bar_flag[MAX_PCI][PCI_BAR_SLOTS];
+static unsigned pci_bars_sized, pci_roms_sized;
 static bool irq_claim_attached(int h, gen_t generation);
 static void irq_quarantine_claim(int h, gen_t generation);
 static bool same_owner(const char *a, const char *b);
@@ -332,12 +337,24 @@ const struct resource *registry_get(unsigned i) { return i < nres ? &res[i] : 0;
 unsigned pci_count(void) { return npci; }
 const struct pci_func *pci_get(unsigned i) { return i < npci ? &pci[i] : 0; }
 
+static int pci_index(const struct pci_func *f)
+{
+    if (!f) return -1;
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn) return (int)i;
+    return -1;
+}
+
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
-    if (!f || bar >= 6) return 0;
-    for (unsigned i = 0; i < npci; i++)
-        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn) return pci_bar_size[i][bar];
-    return 0;
+    int i = pci_index(f);
+    return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_size[i][bar] : 0;
+}
+
+uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
+{
+    int i = pci_index(f);
+    return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_flag[i][bar] : 0;
 }
 
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
@@ -350,12 +367,19 @@ static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
     return v;
 }
 
-/* Configuration mechanism #1 dword write (PCI Local Bus 3.0 3.2.2.3.2);
- * only pci_size_bars calls it, with interrupts off. */
+/* Configuration mechanism #1 dword and word writes (PCI Local Bus 3.0
+ * 3.2.2.3.2; a word at offset 2 of the dword is data port 0CFEh, as Linux
+ * arch/x86/pci/direct.c pci_conf1_write does it); only pci_size_bars calls
+ * them, with interrupts off. */
 static void pci_write(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t v)
 {
     outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (off & 0xFC));
     outl(0xCFC, v);
+}
+static void pci_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint16_t v)
+{
+    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | (off & 0xFC));
+    cpu_outw((uint16_t)(0xCFC + (off & 2)), v);
 }
 
 /* drivers/pci/probe.c pci_size (Linux v6.1.100): the lowest set bit of the
@@ -370,59 +394,142 @@ static uint64_t bar_size(uint64_t base, uint64_t maxbase, uint64_t mask)
     return size;
 }
 
-/* fx-gpuplat round 5 (fx-nv30 amendment 7, lead decision;
- * gpu-platform-complete.md 14.10): every BAR of a type-0 function is sized
- * once, here, as Linux v6.1.100 drivers/pci/probe.c __pci_read_base sizes it
- * at enumeration and as Windows 98's PCI bus enumerator reports each
- * device's resource requirements to the Configuration Manager (Windows 98
- * Resource Kit ch. 28, "Configuration Manager"): memory and I/O decode off
- * for the function (never for a host bridge: Linux quirk_mmio_always_on,
- * drivers/pci/quirks.c), the BAR written with all ones, read back and
- * restored (a 64-bit memory BAR with its upper half), the command register
- * restored; interrupts off and no log line while decode is off. The status
- * half of the command dword is written as zero (its bits are read-only or
- * write-one-to-clear: nothing is acknowledged). A size of 0: no BAR, an
- * all-ones answer, a 64-bit BAR above 4 GiB, or one of 2 GiB and more. */
-static void pci_size_bars(const struct pci_func *p, uint32_t out[6])
+/* Linux v6.1.100 include/uapi/linux/pci_regs.h 109-119: the BAR masks. */
+#define BAR_MEM_MASK 0xFFFFFFF0u        /* PCI_BASE_ADDRESS_MEM_MASK (~0x0fUL) */
+#define BAR_IO_MASK 0xFFFFFFFCu         /* PCI_BASE_ADDRESS_IO_MASK (~0x03UL) */
+#define BAR_ROM_MASK 0xFFFFF800u        /* PCI_ROM_ADDRESS_MASK (~0x7ffU) */
+#define BAR_DECODE_ENABLE 0x0003u       /* PCI_COMMAND_DECODE_ENABLE: MEMORY | IO (probe.c 165) */
+
+/* drivers/pci/probe.c decode_bar (v6.1.100 lines 133-163): the resource
+ * flags of a BAR's low bits; 1M and unknown memory types are 32-bit. */
+static uint32_t decode_bar(uint32_t bar)
 {
-    uint32_t f = irq_save();
-    uint16_t cmd = (uint16_t)pci_read(p->bus, p->dev, p->fn, 0x04);
-    bool host_bridge = p->class_code == 0x06 && p->subclass == 0x00;
-    bool decode_off = !host_bridge && (cmd & 3u);
-    if (decode_off) pci_write(p->bus, p->dev, p->fn, 0x04, cmd & ~3u);
-    for (unsigned b = 0; b < 6; b++) {
-        uint8_t reg = (uint8_t)(0x10 + b * 4);
-        uint32_t l = pci_read(p->bus, p->dev, p->fn, reg);
-        pci_write(p->bus, p->dev, p->fn, reg, 0xFFFFFFFFu);
-        uint32_t sz = pci_read(p->bus, p->dev, p->fn, reg);
-        pci_write(p->bus, p->dev, p->fn, reg, l);
-        if (sz == 0xFFFFFFFFu) sz = 0;   /* PCI_POSSIBLE_ERROR: the device is not answering */
-        if (l == 0xFFFFFFFFu) l = 0;
-        uint64_t size;
-        bool wide = false;
-        if (l & 1u) {                    /* I/O: PCI_BASE_ADDRESS_IO_MASK within IO_SPACE_LIMIT */
-            size = bar_size(l & ~3u, sz & ~3u, 0xFFFCu);
-        } else {
-            uint64_t l64 = l & ~15u, sz64 = sz & ~15u, mask64 = 0xFFFFFFF0u;
-            wide = ((l >> 1) & 3u) == 2u && b < 5;   /* 64-bit memory: the upper half too */
-            if (wide) {
-                uint8_t hi = (uint8_t)(reg + 4);
-                uint32_t hl = pci_read(p->bus, p->dev, p->fn, hi);
-                pci_write(p->bus, p->dev, p->fn, hi, 0xFFFFFFFFu);
-                uint32_t hsz = pci_read(p->bus, p->dev, p->fn, hi);
-                pci_write(p->bus, p->dev, p->fn, hi, hl);
-                l64 |= (uint64_t)hl << 32;
-                sz64 |= (uint64_t)hsz << 32;
-                mask64 |= 0xFFFFFFFF00000000ull;
-            }
-            /* A base above 4 GiB is out of the 32-bit kernel's reach. */
-            size = sz64 && !(l64 >> 32) ? bar_size(l64, sz64, mask64) : 0;
-        }
-        out[b] = size && size < 0x80000000ull ? (uint32_t)size : 0;
-        if (wide) out[++b] = 0;          /* the upper half is not a BAR of its own */
+    if (bar & 1u) return (bar & 3u) | PCI_RES_IO;
+    uint32_t flags = (bar & 15u) | PCI_RES_MEM;
+    if (flags & 8u) flags |= PCI_RES_PREFETCH;
+    if ((bar & 6u) == 4u) flags |= PCI_RES_MEM_64;
+    return flags;
+}
+
+/* drivers/pci/probe.c __pci_read_base (v6.1.100 lines 177-320), for one
+ * BAR (rom false) or the expansion ROM (rom true, pci_bar_mem32 with
+ * PCI_ROM_ADDRESS_MASK): with decode turned off around the sizing writes
+ * unless the function is mmio_always_on (lines 187-195 and 250-251; a word
+ * write of the command register, never its status half), the register
+ * written with its value ORed with the mask (all ones for a BAR, 194-197),
+ * read back and restored; all ones read back is no BAR (PCI_POSSIBLE_ERROR,
+ * 205-213); a 64-bit memory BAR's upper dword sized the same way (240-248).
+ * *size: pci_size (lines 111-131) of the answer, 0 when it cannot be sized
+ * or when a 32-bit kernel cannot use it (264-281: a 64-bit BAR larger than
+ * 4 GiB, or above 4 GiB: Linux marks it UNSET on a 32-bit bus address);
+ * *flags: the resource flags Linux leaves (0 on failure, line 309).
+ * Returns 1 for a 64-bit BAR (the next register was its upper half). */
+static int pci_read_base(const struct pci_func *p, bool always_on, uint8_t pos, bool rom, uint32_t *size,
+                         uint32_t *flags)
+{
+    uint32_t f = irq_save();             /* no log line, no interrupt while decode is off */
+    uint16_t orig_cmd = 0;
+    if (!always_on) {
+        orig_cmd = (uint16_t)pci_read(p->bus, p->dev, p->fn, 0x04);
+        if (orig_cmd & BAR_DECODE_ENABLE)
+            pci_write16(p->bus, p->dev, p->fn, 0x04, (uint16_t)(orig_cmd & ~BAR_DECODE_ENABLE));
     }
-    if (decode_off) pci_write(p->bus, p->dev, p->fn, 0x04, cmd);
+    uint32_t mask = rom ? BAR_ROM_MASK : 0xFFFFFFFFu;
+    uint32_t l = pci_read(p->bus, p->dev, p->fn, pos);
+    pci_write(p->bus, p->dev, p->fn, pos, l | mask);
+    uint32_t sz = pci_read(p->bus, p->dev, p->fn, pos);
+    pci_write(p->bus, p->dev, p->fn, pos, l);
+    if (sz == 0xFFFFFFFFu) sz = 0;
+    if (l == 0xFFFFFFFFu) l = 0;
+    uint64_t l64, sz64, mask64;
+    uint32_t res_flags = *flags;         /* the ROM's flags come from pci_read_bases */
+    if (!rom) {
+        res_flags = decode_bar(l) | PCI_RES_SIZEALIGN;
+        if (res_flags & PCI_RES_IO) {
+            l64 = l & BAR_IO_MASK;
+            sz64 = sz & BAR_IO_MASK;
+            mask64 = BAR_IO_MASK & 0xFFFFu;       /* IO_SPACE_LIMIT of x86 */
+        } else {
+            l64 = l & BAR_MEM_MASK;
+            sz64 = sz & BAR_MEM_MASK;
+            mask64 = BAR_MEM_MASK;
+        }
+    } else {
+        if (l & 1u) res_flags |= PCI_RES_ROM_ENABLE;
+        l64 = l & BAR_ROM_MASK;
+        sz64 = sz & BAR_ROM_MASK;
+        mask64 = BAR_ROM_MASK;
+    }
+    uint32_t upper = 0;
+    if (res_flags & PCI_RES_MEM_64) {
+        uint8_t hi = (uint8_t)(pos + 4);
+        upper = pci_read(p->bus, p->dev, p->fn, hi);
+        pci_write(p->bus, p->dev, p->fn, hi, 0xFFFFFFFFu);
+        uint32_t hsz = pci_read(p->bus, p->dev, p->fn, hi);
+        pci_write(p->bus, p->dev, p->fn, hi, upper);
+        l64 |= (uint64_t)upper << 32;
+        sz64 |= (uint64_t)hsz << 32;
+        mask64 |= 0xFFFFFFFF00000000ull;
+    }
+    if (!always_on && (orig_cmd & BAR_DECODE_ENABLE)) pci_write16(p->bus, p->dev, p->fn, 0x04, orig_cmd);
     irq_restore(f);
+    uint64_t bytes = sz64 ? bar_size(l64, sz64, mask64) : 0;
+    if (!bytes) res_flags = 0;           /* fail: (probe.c 254-262, 308-309) */
+    else if ((res_flags & PCI_RES_MEM_64) && bytes > 0x100000000ull) {
+        res_flags |= PCI_RES_UNSET | PCI_RES_DISABLED;   /* larger than 4 GiB (probe.c 265-273) */
+        bytes = 0;
+    } else if ((res_flags & PCI_RES_MEM_64) && upper) {
+        res_flags |= PCI_RES_UNSET;      /* above 4 GiB on a 32-bit bus address (probe.c 275-281) */
+        bytes = 0;
+    }
+    *size = bytes < 0x100000000ull ? (uint32_t)bytes : 0;
+    *flags = res_flags;
+    return (res_flags & PCI_RES_MEM_64) ? 1 : 0;
+}
+
+/* Linux arch/x86/pci/fixup.c 568-579 pci_invalid_bar (v6.1.100): devices
+ * whose BARs are not compliant; pci_read_bases sizes none of them. */
+static bool non_compliant_bars(const struct pci_func *p)
+{
+    static const uint16_t ids[] = { 0x2fc0, 0x6f60, 0x6fa0, 0x6fc0, 0xa1ec, 0xa1ed, 0xa26c, 0xa26d };
+    if (p->vendor != 0x8086) return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(ids); i++) if (p->device == ids[i]) return true;
+    return false;
+}
+
+/* fx-gpuplat round 5 (fx-nv30 amendment 7), round 6 (lead decision 1:
+ * every device, exactly as Linux; gpu-platform-complete.md 16.1): each
+ * function is sized once, here, as Linux v6.1.100 drivers/pci/probe.c
+ * pci_setup_device (1821-1985) calls pci_read_bases (322-345): a normal
+ * header six BARs and the ROM at 30h (1898-1902; not a function whose class
+ * says PCI-PCI bridge, 1899-1900, which Linux ignores), a PCI-PCI bridge two
+ * BARs and the ROM at 38h (1950-1958), a CardBus bridge one BAR (1968-1972,
+ * only with the CardBus class); none for a non-compliant device (326-327).
+ * mmio_always_on: a host bridge (drivers/pci/quirks.c 197-208
+ * quirk_mmio_always_on, an early class fixup that runs before the sizing,
+ * probe.c 1874-1875). It is also how Windows 98's PCI bus enumerator learns
+ * each device's resource requirements for the Configuration Manager
+ * (Windows 98 Resource Kit ch. 28, "Configuration Manager"). */
+static void pci_size_bars(const struct pci_func *p, uint32_t size[PCI_BAR_SLOTS], uint32_t flags[PCI_BAR_SLOTS])
+{
+    uint8_t type = p->header_type & 0x7F;
+    uint16_t class16 = (uint16_t)(p->class_code << 8 | p->subclass);
+    unsigned howmany;
+    uint8_t rom;
+    if (type == 0 && class16 != 0x0604) { howmany = 6; rom = 0x30; }
+    else if (type == 1) { howmany = 2; rom = 0x38; }
+    else if (type == 2 && class16 == 0x0607) { howmany = 1; rom = 0; }
+    else return;
+    if (non_compliant_bars(p)) return;
+    bool always_on = class16 == 0x0600;
+    for (unsigned pos = 0; pos < howmany; pos++) {
+        flags[pos] = 0;
+        pos += (unsigned)pci_read_base(p, always_on, (uint8_t)(0x10 + (pos << 2)), false, &size[pos], &flags[pos]);
+    }
+    if (rom) {
+        flags[PCI_BAR_ROM] = PCI_RES_MEM | PCI_RES_PREFETCH | PCI_RES_READONLY | PCI_RES_SIZEALIGN;
+        (void)pci_read_base(p, always_on, rom, true, &size[PCI_BAR_ROM], &flags[PCI_BAR_ROM]);
+    }
 }
 
 bool registry_smi_snapshot(struct registry_smi *out)
@@ -486,11 +593,15 @@ static void pci_scan(void)
                 p->class_code = cr >> 24;
                 p->header_type = (pci_read(bus, dev, fn, 0x0C) >> 16) & 0xFF;
                 p->command = pci_read(bus, dev, fn, 0x04) & 0xFFFF;
-                if ((p->header_type & 0x7F) == 0) {
+                /* Round 6: every header type, as Linux (pci_size_bars). The
+                 * inventory's bar[] values stay those of type-0 functions. */
+                if ((p->header_type & 0x7F) == 0)
                     for (int b = 0; b < 6; b++)
                         p->bar[b] = pci_read(bus, dev, fn, 0x10 + b * 4);
-                    pci_size_bars(p, pci_bar_size[p - pci]);
-                    for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
+                pci_size_bars(p, pci_bar_size[p - pci], pci_bar_flag[p - pci]);
+                for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
+                pci_roms_sized += pci_bar_size[p - pci][PCI_BAR_ROM] != 0;
+                if ((p->header_type & 0x7F) == 0) {
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
@@ -533,6 +644,9 @@ __attribute__((no_stack_protector)) void registry_init(void)
     nres = 0;
     npci = 0;
     pci_bars_sized = 0;
+    pci_roms_sized = 0;
+    memset(pci_bar_size, 0, sizeof(pci_bar_size));
+    memset(pci_bar_flag, 0, sizeof(pci_bar_flag));
     inventory_truncated = false;
     memset(&counters, 0, sizeof(counters));
     static const struct { uint32_t s, e; const char *o; } legacy[] = {
@@ -562,7 +676,8 @@ __attribute__((no_stack_protector)) void registry_init(void)
     /* PCI BIOS reported configuration mechanism #1 (AL bit 0). */
     if ((g_boot.pci_bios & 1) && ((g_boot.pci_bios >> 8) & 1))
         pci_scan();
-    klog("[registry] %u reservations, %u PCI functions, %u BARs sized", nres, npci, pci_bars_sized);
+    klog("[registry] %u reservations, %u PCI functions, %u BARs sized, %u ROMs sized", nres, npci, pci_bars_sized,
+         pci_roms_sized);
 }
 
 /* PCI 3.0 2.2.6 / ICH3-M 5.7.4.7-9: each level INTx member clears its
