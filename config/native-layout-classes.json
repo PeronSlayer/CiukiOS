@@ -21741,7 +21741,13 @@
          ["b2c1548da8793ba8783d944b975b0ef92736f284cdb15441d69b90531c49845c", [559]],
          ["1f5a548460a1540e9ea31951403209ffc1f425dd964c76550b985368939e2d25", [546]],
          ["d130f753939d119162e2a83b14647efd7687214096f398c4275a8d9c976bd31a", [528]],
-         ["0332c407cc4e0a948e4f3977ae8175bd79153a7ee556ca576d64650a94853cca", [371]],
+         ["5caaa176cef03832216f1a76f462191d5d5091eb326286267e7aac0d061d7813", [436]],
+         ["67d810eef92b4ed7e54fd2fd1614898c6a173349df0e1bf4b13be9ec055d5a6c", [472]],
+         ["73942eabc38ceef12ebf51533a4e2c35e77583b19f76ab3d3346c2708216823b", [469]],
+         ["8790e53eb36277ed5e4f65695e7e274d2d03f04609dbc42476167e65eb45924b", [480]],
+         ["8e5d4113262c617df8690dae9af29600de2082f26137ad2a01c413cfbe55f650", [473]],
+         ["f5be835c3e9520813416eb5520ef28cfa7aa43b94c1cb948978d293733ff6173", [499]],
+         ["f931a873b5210917180406803826dbe9e4e8ce953422097a80e1430b42bd925a", [483]],
          ["24a37f649a265537730db4c75bb7878550561494e6c64fc1c2c69263c5e9bbd0", [360]],
          ["6ce01ec2a81622e1c6c148838eab1dc17973204cb0bbae4f9ab2dabd8eef6f61", [359]],
          ["e4b189e3b30099bbc3f15868515f81f894a92114ba7593cd5295d8ad22d7fe4d", [355]],
@@ -21957,6 +21963,12 @@
          ["ab982eeff095497ab29fe70d70e439d678a1166026c58ce769dbd7f51b5479b3", [10]]
        ]}
     ],
+    "sdk/gallium/libdrm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9e62f4b2f32535d4d6545e227e749adec706d6877188ca0505089869de8a4e07", [27]]
+       ]}
+    ],
     "sdk/gallium/platform/cxx_runtime.cpp": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
@@ -21988,6 +22000,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["0e0931f68dcd6f5e4e124cfdcd1c3efc636eedfa46094a7ef1fae1ffb00b3831", [4]]
+       ]}
+    ],
+    "sdk/gallium/platform/pe_aligned.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["aa31b1e360a1ce8008c5868fc5db2494d38ba8f6a30373d2d5baf1feab25b280", [26]]
        ]}
     ],
     "sdk/gallium/platform/pe_runtime.c": [
@@ -22386,6 +22404,33 @@
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [8]],
          ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [5]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/i915.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4554beacbe80608d72f97d53932b5a685cb83e305542e96a99894f97ca3359cc", [27]],
+         ["6711c2de5ab3f38a0150d3c0b4739445571cc7f19d40159d773d2b7c3a7f5326", [107]],
+         ["98c02cc3814785a230069fea2915e7b208961c0109d04277a880a599f5b25c1c", [109]],
+         ["d0221efb5343501214e6c0a9cf57b653fc0c04dc9a1d33c13695a5fa666cac72", [110]],
+         ["85de60bd6cfd81dc045c5b4b397003b659aed5313307817aab0d5d7fbe8718b7", [249]],
+         ["f3947e709177c708678c7d92d87cc0700512c90227fa5bf316dfb90253fec35b", [352]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/wire.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cf4572e4d368d96aadd1d8e67ad44207f2bc3c296959623740b38d74c2109fcd", [12]],
+         ["98616bd4f6543eff7aece97909e3af0846f26ca65f2dd2ad8e59400e490eafee", [16]],
+         ["8432bfaf62dedc0087a4ef733d317054b248980252c095df0c293502323a6e64", [18]]
+       ]}
+    ],
+    "sdk/mesa/drivers/i915/wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a22a5cb518dc2835a730cf4f065691f2b2c41d403983b69cf4224aeea7ef6eb9", [7]],
+         ["60f9e124715adbbec8ec192efe1dd22509327f331eeb9080f0556f3326c6bbbd", [41]],
+         ["2b21617cec1d9fdb5810faff09804a56c4b7e367fa2507655490d9c17508151b", [34]]
        ]}
     ],
     "sdk/mesa/drivers/mach64/mach64.c": [
@@ -28412,17 +28457,34 @@
          ["fc052a568c70ddb782c0a836d8a52342ba5fbcf0fddd852f67b91b0ac366890a", [338]]
        ]}
     ],
-    "src/kernel/drivers/video/intel2d/intel3d.h": [
+    "src/kernel/drivers/video/intel2d/i915/selftest.c": [
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3a68b762208fbcde5649b7c72039de297a55d89bee3219f4fcdba4f35ddf250b", [1]]
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["bea42929928cc5cb6580d811ff2f737310d588c68783ffc503a43618abf72441", [14]]
        ]}
     ],
-    "src/kernel/drivers/video/intel2d/intel3d_owner.c": [
+    "src/kernel/drivers/video/intel2d/i915/verifier.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
-         ["944bb3ae332736b4b2edfd0bc608faf59fe9ee403746684c5cfbfabaac5cf80b", [58]]
+         ["cfe6a3a12c4fa257f7c995d7899cf1ccca77b7b3e2e87f1327c0100f4d091f07", [4]],
+         ["2215e90d7c21b63e633cbccd9e21ce206d548b23217021037bad6a4ccbf57291", [62]],
+         ["1a909d115639c21a921bb3c4fd1755b01f2a1fee192d024c9c035ecb45c54e0c", [5]],
+         ["916c57c8acab90cee0c2ba67b19e5e122395344033013ec378dcda90a4f13039", [24]],
+         ["fe81a1909524d7f6b2f40228a2467a759bf938234d8256a8ad9572f3f08cc4d4", [35]],
+         ["a35b064c6aa9b3d59ea42f284b2efa379b08df5971b78724eaff075408cf9163", [37]],
+         ["f34e0bad4d2053d7dc1a47f0cc2a641ebc9cab1c692ff3fafc1cbd7cdf46cc9d", [248]],
+         ["cf3674b77c1a66f3dc5de6eca13c021bd8f283dabd8277359b8f81046821b9e0", [277]],
+         ["43e47b7554ae53d2cba9e7bac332c36d4fafd91961dcfc9982cb6b52c0fc0d3f", [424, 743]],
+         ["9f6f4f4f24e081262344e56722d02f836698246db37f61b393badaad5d531d6d", [483]],
+         ["45ac5394dead9e3456a93d67ce54cb92aede8b67480e3128d8dfe3b1dfebb526", [496]],
+         ["1575c62f881f7a2dddbbde22e87c0a83ba54cb801926e8e2082653cc4e972053", [823]],
+         ["d003a0e5eab9a462172b509a5690529422a3c0346bf13f442622cb5099a763a0", [824]],
+         ["c44f2d36f30e105ae1a34042cf552df50d8add4033b434e90e1daeba2f7b895e", [830]],
+         ["d958acdd78e3e059a771af62069a3e9895b8da3e6ec4f30cf79da005a01f4289", [259]],
+         ["45c734a294dec2066f671f57b5cdb0de2b366ae3fe5a7ab1b7ff1fec959230d0", [426]],
+         ["cb61b40476ec7ff2a6768cd0f0fdaf7d032e257a883f1247ea3ab04d73d2f1e3", [428]],
+         ["238e8fd48886dea55dc11fd7f1969de6bdc619ce6fcba519c1f08cbc53ccdb3f", [430]],
+         ["58fe9ee1a2ce5b5abf62a7ba4082edbfd795762ff538b7dd4cbf51fb4353070e", [1119, 1128]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/adapter.c": [
@@ -36491,6 +36553,26 @@
        "reason": "fx-testerlogs round 4: read-only enumeration of the Uninstall key's InstallLocation on the system drive for program names (provenance); never written.", "hits": [
          ["b0318c1ba500a766e6b7bca993774a3bea88f417c298577049ae5040a1a382a8", [73]],
          ["4716e79f1e885b329f7ce7145a9bc05d2540be5a98a325741bc63a7c087b6cd2", [74]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["0235b59a893504ef034924c3e30de696d8c37f1f05bd4c396e8a4dd8d079a7d1", [135]],
+         ["be41667e756b14eeb5dc8d1720c60c5fcf51adc3758e08c59d3be56e144ca029", [176]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/include/ciuki_i915_overlay.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["89d61ebab884c5d4d36cc92e67a21ca5214145d2ffbe1aa431155eecbc50e4cd", [371]],
+         ["e26dd8a16a4c1f62742b312a0b46d4f21dc4dfbdeef5ac41a3bd6e34713d7d6f", [600]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["d983d756f03b4be6f5c0f661778e418d5643b1a7c2faaf42033472b593512854", [35]]
        ]}
     ],
     "src/kernel/core/kmod_platform.c": [

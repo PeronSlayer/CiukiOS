@@ -61,6 +61,23 @@ Before writing, the tool re-derives the core from the new oracle and refuses
 to change it: the host profile, the core libraries' units and the generators
 must equal the existing manifest's (core_identity; --allow-core-change is for
 the gpuplat lane itself). The r300 oracle met this with no difference.
+
+fx-i915 lane, gen3 (2026-11-25): the same configuration with
+-Dgallium-drivers=swrast,r300,svga,i915 (every lane of LANE_LIBRARIES in one
+oracle, so the default library list derives the whole manifest; libdrm_intel
+>= 2.4.75 and libdrm_radeon found by pkg-config on the oracle host, 2.4.134),
+built with
+
+  PYTHONPATH=<pypath> ninja -C oracle src/gallium/targets/osmesa/libOSMesa.so.8.0.0 \
+    src/gallium/drivers/i915/libi915.a src/gallium/winsys/i915/drm/libi915drm.a \
+    src/gallium/drivers/r300/libr300.a src/gallium/winsys/radeon/drm/libradeonwinsys.a \
+    src/gallium/auxiliary/libgalliumvl_stub.a \
+    src/gallium/drivers/svga/libsvga.a src/gallium/winsys/svga/drm/libsvgadrm.a
+  python3 sdk/gallium/derive_manifest.py --oracle oracle --source src/mesa-21.3.9 \
+    --vendor third_party/mesa-21.3.9
+
+The core, r300 and svga entries came out identical to the existing manifest;
+the lane added libi915 and libi915drm.
 """
 from pathlib import Path
 import argparse
@@ -92,12 +109,16 @@ CORE_LIBRARIES = ['libmesa_util', 'libmesa_format', 'libcompiler', 'libnir', 'li
 # fx-svga round 2: the svga pipe driver and its DRM winsys
 # (src/gallium/drivers/svga/meson.build `libsvga`,
 # src/gallium/winsys/svga/drm/meson.build `libsvgadrm`).
+# fx-i915 (gen3): the i915 pipe driver and its DRM winsys
+# (src/gallium/drivers/i915/meson.build `libi915`,
+# src/gallium/winsys/i915/drm/meson.build `libi915drm`).
 # fx-nv30 (round 2 oracle -Dgallium-drivers=swrast,nouveau, merged in round 7):
 # the complete nouveau pipe driver and its DRM winsys
 # (src/gallium/drivers/nouveau/meson.build `libnouveau`,
 # src/gallium/winsys/nouveau/drm/meson.build `libnouveauwinsys`); it shares
 # r300's `libgalliumvl_stub`.
 LANE_LIBRARIES = {'r300': ['libr300', 'libradeonwinsys', 'libgalliumvl_stub'],
+                  'i915': ['libi915', 'libi915drm'],
                   'svga': ['libsvga', 'libsvgadrm'],
                   'nouveau': ['libnouveau', 'libnouveauwinsys', 'libgalliumvl_stub']}
 # Upstream files a lane's host tests read that no library compiles: Mesa's

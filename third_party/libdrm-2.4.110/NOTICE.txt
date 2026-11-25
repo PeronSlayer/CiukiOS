@@ -1,4 +1,4 @@
-libdrm 2.4.110, one tree for the Gallium families (fx-nv30 round 8, directive "Round 8": one libdrm 2.4.110 subset; before, third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30), whose only common file, libdrm_macros.h, was byte-identical). Every file is a byte-exact member of https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz (SHA-256 eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737); SHA256SUMS records the upstream bytes, PATCHES.md lists every change (none). The libdrm core functions (xf86drm) are not taken from libdrm: the CiukiOS libdrm personality sdk/gallium/libdrm.c (fx-gpuplat) implements them.
+libdrm 2.4.110, one tree for the Gallium families (fx-nv30 round 8, directive "Round 8": one libdrm 2.4.110 subset; before, third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30), whose only common file, libdrm_macros.h, was byte-identical). fx-i915 round 9 added the intel subset of the former third_party/libdrm-2.4.110-intel (its six files in common with this tree were byte-identical and are kept once). Every file is a byte-exact member of https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz (SHA-256 eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737); SHA256SUMS records the upstream bytes, PATCHES.md lists every change (none). The libdrm core functions (xf86drm) are not taken from libdrm: the CiukiOS libdrm personality sdk/gallium/libdrm.c (fx-gpuplat) implements them.
 
 == radeon subset (fx-r300) ==
 
@@ -147,3 +147,40 @@ Files: xf86atomic.h
  */
 
 Files without their own notice (covered by the package licence above): nouveau/nouveau.h, nouveau/nvif/cl0080.h, nouveau/nvif/cl9097.h, nouveau/nvif/class.h, nouveau/nvif/if0002.h, nouveau/nvif/if0003.h, nouveau/nvif/ioctl.h, nouveau/nvif/unpack.h, nouveau/private.h
+
+== intel subset (fx-i915) ==
+
+libdrm 2.4.110 libdrm_intel (fx-i915 round 4, the gen3 Gallium i915 client),
+byte-exact members of the same archive. Each file keeps its own notice; the
+terms are MIT-style permission notices except uthash.h. The files shared
+with the other subsets (drm.h, drm_mode.h, xf86drm.h, libdrm_lists.h,
+libdrm_macros.h, xf86atomic.h) are listed again for completeness.
+
+intel/intel_bufmgr.c, intel_bufmgr_priv.h        Copyright 2007, 2008 Intel Corporation (MIT)
+intel/intel_bufmgr.h                             Copyright 2008-2012 Intel Corporation (MIT)
+intel/intel_bufmgr_gem.c                         Copyright 2007 Red Hat Inc.; 2007-2012 Intel
+                                                 Corporation; 2006 Tungsten Graphics, Inc. (MIT)
+intel/intel_bufmgr_fake.c                        Copyright 2006 Tungsten Graphics, Inc. (MIT)
+intel/intel_decode.c                             Copyright 2009-2011 Intel Corporation (MIT)
+intel/intel_chipset.c                            Copyright 2018 Intel Corporation (MIT)
+intel/intel_chipset.h                            Copyright 2003 Tungsten Graphics, Inc. (MIT)
+intel/intel_aub.h                                Copyright 2010 Intel Corporation (MIT)
+intel/intel_debug.h                              Copyright 2011 Intel Corporation (MIT)
+intel/i915_pciids.h                              Copyright 2013 Intel Corporation (MIT)
+intel/mm.c, intel/mm.h                           Copyright 1999 Wittawat Yamwong (MIT)
+intel/meson.build                                Copyright 2017-2018 Intel Corporation (MIT)
+intel/intel-symbols.txt                          symbol list without a notice (libdrm's MIT terms)
+intel/uthash.h                                   Copyright 2003-2016 Troy D. Hanson; BSD-style
+                                                 (one-clause source-retention) notice in the file
+include/drm/drm.h, xf86drm.h                     Copyright 1999-2000 Precision Insight, Inc.;
+                                                 2000 VA Linux Systems, Inc. (MIT)
+include/drm/drm_mode.h                           Copyright 2007 Dave Airlie, 2007 Jakob Bornecrantz,
+                                                 2008 Red Hat Inc., 2007-2008 Tungsten Graphics,
+                                                 Inc., 2007-2008 Intel Corporation (MIT)
+include/drm/i915_drm.h                           Copyright 2003 Tungsten Graphics, Inc. (MIT)
+libdrm_lists.h                                   Copyright 2006 Tungsten Graphics, Inc. (MIT)
+libdrm_macros.h                                  Copyright 2014 NVIDIA Corporation (MIT)
+xf86atomic.h                                     Copyright 2009 Intel Corporation (MIT)
+
+The intel subset is separate from third_party/libdrm-intel (libdrm 2.4.33, the
+gen2 classic Mesa 7.11.2 client).

@@ -157,3 +157,60 @@ so the result is unchanged for every index a program reads
 `UNIT_SANITIZE` entry of round 2 is gone. This deviation from the wording of
 S11.13 is reported to the lead (fx-svga round 3 report).
 
+
+## fx-i915 lane, gen3 (round 4, 2026-11-25): the i915 pipe driver and the i915/drm winsys
+
+The Intel 915G/915GM/945G/945GM lane (`docs/directives/fx-i915.md`, round 4,
+P6 client half) builds Mesa's `i915` pipe driver (`libi915`, 26 units) and
+its DRM winsys (`libi915drm`, 4 units) from this tree, on libdrm 2.4.110's
+`libdrm_intel` (the intel subset of `third_party/libdrm-2.4.110`, its `PATCHES.md`; one tree since fx-i915 round 9).
+The manifest entries come from one meson oracle of the archive with
+`-Dgallium-drivers=swrast,r300,svga,i915` and otherwise the round-1 options
+(every lane of `derive_manifest.py` `LANE_LIBRARIES` in one oracle;
+`LANE_LIBRARIES` order r300, i915, svga). The core, r300 and svga entries
+came out identical; re-running `derive_manifest.py --out` on that oracle
+reproduces `sdk/gallium/manifest.json` byte for byte, and
+`derive_manifest.notice()` reproduces `NOTICE.txt` (1898 files). The
+derivation vendored 49 more files, byte for byte from the archive: the 41
+files of `src/gallium/drivers/i915/` the build reads, the 7 of
+`src/gallium/winsys/i915/drm/`, and `include/drm-uapi/i915_drm.h`.
+
+Changes to upstream files: none.
+
+Build-time adaptations (outside the vendored bytes):
+
+| Adaptation | Where | Why |
+| --- | --- | --- |
+| `libi915`, `libi915drm`, `libdrm_intel` in the module link | `sdk/gallium/build.py` `LINK_ORDER` | Mesa links `driver_i915` (`libi915` + `libi915drm`) into `libgallium_dri` for `-Dgallium-drivers=i915` (`src/gallium/meson.build`); `libdrm_intel` is the buffer manager the winsys calls. The `CG_FAMILY_I915` family (`sdk/gallium/i915.c`) references `i915_drm_winsys_create` and `i915_screen_create`, as the static DRM target does (`src/gallium/auxiliary/target-helpers/drm_helper.h:76-88`). |
+| `-include sdk/gallium/drm_platform_ioctl.h` in every C unit of `libi915drm` (and of `libdrm_intel`, beside `drm_platform.h`) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` | The winsys reads the device ID with `ioctl(2)` on its DRM descriptor (`src/gallium/winsys/i915/drm/i915_drm_winsys.c:27`, `DRM_IOCTL_I915_GETPARAM`) instead of `drmIoctl`; the header binds `ioctl` to the module's libdrm personality (`cg_drm_ioctl`, `sdk/gallium/libdrm.c`: one request on the display's ioctl path for a DRM descriptor, the C library's `ioctl` otherwise), the rule of `docs/design/gpu-platform-complete.md` 7.4. |
+| `/usr/include/libdrm` of `libi915drm` → `third_party/libdrm-2.4.110/{intel,include/drm,.}` | `sdk/gallium/build.py` `LIBRARY_SYSTEM_INCLUDES` | The oracle host compiled the winsys against its libdrm_intel development files (`intel_bufmgr.h`); the recipe reads the pinned libdrm 2.4.110 copies. The manifest's `-DWITH_GZFILEOP` of `libi915drm` is the oracle host's `pkg-config libdrm_intel` (libpciaccess) flag, kept as derived; no source reads it. |
+| i915 glue include directories (`third_party/libdrm-2.4.110/intel`, `sdk/gallium/compat/i915`) | `sdk/gallium/build.py` `glue_command` | `i915.c` reads `i915_drm_winsys.h` (the winsys' buffer manager), which includes `intel_bufmgr.h`, and answers libdrm_intel's libpciaccess calls (`compat/i915/pciaccess.h`). |
+| Winsys table entries decorated by the family before `i915_screen_create` | `sdk/gallium/i915.c` | `buffer_create_tiled` asks the upstream winsys for `I915_TILE_NONE` (the contract of `i915_winsys.h:147-156`; the winsys reports the mode it asked for, `i915_drm_buffer.c:72-82`, and the CiukiOS kernel port gives clients no fence-detiled GTT view); `buffer_map` records the mapping's purpose the winsys drops (`i915_drm_buffer.c:172-196`); libdrm's VMA cache is set to 0 (`drm_intel_bufmgr_gem_set_vma_cache_size`, `intel_bufmgr_gem.c:3047-3056`). Buffer-object maps are served as process-local shadows uploaded with `GEM_PWRITE` and read back with `GEM_PREAD` (no client mapping of the aperture, `gpu-platform-complete.md` 4.3). No vendored byte changes. |
+| Every context's vertex buffers unbound before the driver's destroy | `sdk/gallium/i915.c` `context_destroy` | `i915_set_vertex_buffers` keeps a reference to each bound buffer (`i915_state.c:973-975`) and `i915_destroy` (`i915_context.c:137-166`) never releases them, while `cso_unbind_context` unbinds no vertex buffer (`cso_context.c:295-402`): each destroyed context kept the 512 KiB glBegin/glEnd upload buffer of `vbo_exec_vtx_map` (`vbo_exec_draw.c:248`). The family calls the driver's own `set_vertex_buffers(pipe, 0, 0, PIPE_MAX_ATTRIBS, false, NULL)` first; softpipe releases them in its destroy (`sp_context.c:116-117`). No vendored byte changes. |
+
+Upstream behaviour recorded, not changed (host tests: `tests/host/test_gallium_i915.py`):
+
+- Three upstream leaks of the i915 driver, suppressed by function name in the
+  test's LeakSanitizer run (the r300 precedent above), none of them fixed in
+  Mesa 24.1.7's copy of the same functions: `i915_delete_fs_state`
+  (`i915_state.c:591-603`) never deletes the draw module's copy that
+  `i915_create_fs_state` makes (`:546`, 3336 bytes per fragment shader);
+  `i915_create_vs_state` (`:622`) never frees the `nir_to_tgsi` tokens it
+  hands to `draw_create_vertex_shader`, which keeps its own copy
+  (`draw_vs_exec.c:235`); `i915_destroy` never destroys the two transfer slab
+  pools `i915_create_context` creates (`i915_context.c:206-207`; one slab
+  page each per context that mapped a buffer or texture). Patching them is a
+  lead decision (fx-i915 round 4 report).
+- `i915_screen_create` also admits G33/Q33/Q35/Pineview and 945GME
+  (`i915_screen.c:661-682`); the family admits only 915G, 915GM, 945G and
+  945GM (lead decision 3) before the winsys runs. 0x258a (E7221), which
+  Linux lists with the 915G (`i915_pciids.h` `INTEL_I915G_IDS`), is not in
+  the Gallium driver's table.
+- The static target leaks the winsys when `i915_screen_create` fails
+  (`drm_helper.h:86-87`); the family destroys it.
+- The fence wait of the winsys answers false after a completed wait
+  (`i915_screen.c:607-617` compares the winsys' 0 with 1,
+  `i915_drm_fence.c:65-80`); the family's present reads the result with a
+  second, non-blocking query.
+- libdrm 2.4.110 submits every batch with `DRM_IOCTL_I915_GEM_EXECBUFFER2_WR`
+  (`intel_bufmgr_gem.c:2369`), the `_IOWR` form of the same request number.

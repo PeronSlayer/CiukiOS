@@ -205,7 +205,9 @@ python3 -B "$root/tests/host/test_nv2d.py"
 python3 -B "$root/tests/host/test_riva128.py"
 nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
-python3 -B "$root/tests/host/test_intel3d.py"
+# fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
+# intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
+python3 -B "$root/tests/host/test_i915_port.py" --mesa
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
@@ -1179,6 +1181,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/ua_device_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_device_test"
 "$out/ua_device_test"
+# fx-i915 round 9: long-lived pins of user memory (USERPTR, pin_user_pages)
+# and the memory-change notifier (mmu notifiers) of the production uaddr.c.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_user_pin_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_user_pin_test"
+"$out/ua_user_pin_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

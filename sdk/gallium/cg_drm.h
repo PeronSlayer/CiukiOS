@@ -90,4 +90,12 @@ const struct cm_display *cg_drm_display(int fd);
  * drm_platform.h (a forced include, listed in each lane's PATCHES.md). */
 void *cg_drm_mmap(void *, size_t, int, int, int, uint64_t);
 int cg_drm_munmap(void *, size_t);
+
+/* ioctl with the signature of ioctl(2) (fx-i915): a request on a DRM
+ * descriptor takes the display's ioctl path once (no restart; -1 and errno
+ * as ioctl(2)), any other descriptor is the C library's ioctl. Bound in
+ * place of ioctl into the upstream units that call ioctl(2) on their DRM
+ * descriptor by drm_platform_ioctl.h (a forced include, listed in the
+ * lane's PATCHES.md). */
+int cg_drm_ioctl(int, unsigned long, ...);
 #endif
