@@ -5001,21 +5001,20 @@
   {
    "id": "net.realtek.8169",
    "class": "network",
-   "name": "Realtek RTL8169 / 8110 (PCI gigabit) and rebadges",
+   "name": "Realtek RTL8169 / 8110 PCI and first RTL8168 PCIe MAC",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "r8169",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/realtek/r8169_main.c",
-     "symbol": "rtl8169_pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_r8169.c",
+     "symbol": "r69_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native path; NDIS candidates not admitted (lane fx-net-rtl8169)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 MAC 02-06/11 plus historical MAC 01/TBI PHY/start/DMA path; exact XID and applicable PHY/TBI required"
     }
    },
    "ids": [
@@ -5068,10 +5067,30 @@
      "subsystem_vendor": "ffff",
      "subsystem_device": "0024",
      "label": "Linksys EG1032 v3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8168",
+     "label": "RTL8168 XID 300 only"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ff",
+     "device": "8168",
+     "label": "NCube XID 300 only"
+    },
+    {
+     "bus": "pci",
+     "vendor": "0001",
+     "device": "8168",
+     "subsystem_vendor": "ffff",
+     "subsystem_device": "2410",
+     "label": "XID 300 only"
     }
    ],
-   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c (proposed)",
-   "notes": "PCIe 8168/8136/8161/8125 parts are after 2004 and outside this row; 1737:1032 matches only subsystem device 0024 (any subsystem vendor; 'ffff' here means any)."
+   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c",
+   "notes": "Only first PCIe MAC 11 (XID 300/7c8) admitted on 8168 identities; other PCIe revisions remain absent. Original 2004 RTL8168/8111 part/XID correspondence remains unproved. Subsystem vendor ffff means any."
   },
   {
    "id": "net.3com.3c90x",
@@ -5221,18 +5240,17 @@
    "name": "SiS 900 / 7016",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "sis900",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/sis/sis900.c",
-     "symbol": "sis900_pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_sis900.c",
+     "symbol": "sis_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native driver (lane fx-net-sis900)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 sis900 MAC/PHY/DMA platform port"
     }
    },
    "ids": [
@@ -5249,7 +5267,7 @@
      "label": "SiS7016"
     }
    ],
-   "upstream": "Linux v6.12 sis900.c (proposed)"
+   "upstream": "Linux v6.12 sis900.c"
   },
   {
    "id": "net.nvidia.forcedeth",
@@ -5257,18 +5275,17 @@
    "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "forcedeth",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/nvidia/forcedeth.c",
-     "symbol": "pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_forcedeth.c",
+     "symbol": "nf_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native driver (lane fx-net-forcedeth)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 forcedeth 0.64, all eleven MACs through MCP04, descriptor v1/v2/v3"
     }
    },
    "ids": [
@@ -5339,8 +5356,272 @@
      "label": "MCP04"
     }
    ],
-   "upstream": "Linux v6.12 forcedeth.c (proposed)",
+   "upstream": "Linux v6.12 forcedeth.c",
    "notes": "MCP51 (0268) and later are after 2004 and outside this row."
+  },
+  {
+   "id": "net.nvidia.forcedeth-later",
+   "class": "network",
+   "name": "NVIDIA MCP51 and later Ethernet (outside baseline)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-forcedeth/forcedeth.c",
+     "symbol": "pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "later silicon; no platform sequences ported"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0268",
+     "label": "MCP51"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0269",
+     "label": "MCP51"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0372",
+     "label": "MCP55"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0373",
+     "label": "MCP55"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03e5",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03e6",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03ee",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03ef",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0450",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0451",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0452",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0453",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054c",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054d",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054e",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054f",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07dc",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07dd",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07de",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07df",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0760",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0761",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0762",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0763",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab0",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab1",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab2",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab3",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0d7d",
+     "label": "MCP89"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/net/ethernet/nvidia/forcedeth.c, complete pci_tbl",
+   "notes": "All remaining upstream pci_tbl entries. No 1998-2004 MAC is hidden here; no hardware qualification claimed."
+  },
+  {
+   "id": "net.realtek.r8169-later",
+   "class": "network",
+   "name": "Realtek r8169 later PCIe families (unported)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-r8169-6.12/upstream/r8169_main.c",
+     "symbol": "rtl8169_pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "Later PCIe paths and firmware sequences not ported; see docs/design/rtl8169-port.md"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "2502"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "2600"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8136"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8161"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8162"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8125"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8126"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "3000"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c, rtl_chip_infos and rtl8169_pci_tbl",
+   "notes": "Absent named rtl_chip_infos MAC records: 07,08,09,10,14,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,46,48,51,52,53,61,63,65,66. Exact names and firmware operands: docs/design/rtl8169-port.md#complete-named-chip-accounting. Later XIDs sharing implemented PCI identities remain absent. Historical MAC 01/TBI is adapted separately in the implemented row."
   },
   {
    "id": "net.amd.pcnet",

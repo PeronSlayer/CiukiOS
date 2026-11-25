@@ -97,7 +97,13 @@ class LedgerTests(unittest.TestCase):
             self.assertIn(fid, fams)
         self.assertEqual(fams["display.cirrus.gd54xx"]["functions"]["opengl"]["tier"], "not-applicable")
         self.assertEqual(fams["display.s3.virge"]["functions"]["opengl"]["tier"], "absent")
-        self.assertEqual(fams["net.realtek.8169"]["owner"]["driver"], None)
+        for family, driver in (("net.realtek.8169", "r8169"), ("net.sis.900", "sis900"),
+                               ("net.nvidia.forcedeth", "forcedeth")):
+            self.assertEqual(fams[family]["owner"]["driver"], driver)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "implemented")
+        for family in ("net.realtek.r8169-later", "net.nvidia.forcedeth-later"):
+            self.assertEqual(fams[family]["owner"]["driver"], None)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "absent")
         g4 = [e for e in fams["display.matrox.g400-g550"]["ids"] if e["device"] == "0525"]
         self.assertEqual([(e["label"], e["revision"]) for e in g4], [("G400", "00-7f"), ("G450", "80-ff")])
         self.assertEqual(len(fams["display.ati.rage-pro"]["ids"]) + len(fams["display.ati.rage-early"]["ids"]) +
@@ -221,6 +227,7 @@ class LedgerTests(unittest.TestCase):
         edited = copy.deepcopy(base)
         fam = next(f for f in edited["families"] if f["id"] == "net.sis.900")
         fam["functions"]["network"]["tier"] = "implemented"
+        fam["owner"]["driver"] = None
         self.assertIn("net.sis.900: a supported tier needs an owning driver", "\n".join(self.errors(edited)))
         edited = copy.deepcopy(base)
         edited["families"][0]["functions"]["opengl"]["tier"] = "works"

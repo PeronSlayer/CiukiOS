@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Linux v6.12 r8169 early PCI path, adapted to the copied netif seam.
+ * Linux v6.12 r8169 early PCI/first PCIe path, adapted to the netif seam.
  * Copyright (c) 2002 ShuChen; (c) 2003-2007 Francois Romieu and contributors.
+ * MAC 01/TBI: Linux v2.6.20-rc7 r8169.c, blob
+ * 577babd4c9386559001b725e030f9b56b878a894 (see PATCHES.md).
  * Source mapping and all adaptations: third_party/linux-r8169-6.12/PATCHES.md. */
 #include "net_dma.h"
 #include <ciuki/cpu.h>
@@ -27,7 +29,7 @@ struct r69_state {
     struct r69_counters previous;
     uint64_t hw_errors, descriptor_errors, reported_errors;
     uint64_t tally_deadline, recovery_deadline;
-    bool tally_pending, tally_valid, recovered;
+    bool tally_pending, tally_valid, recovered, tbi;
 };
 #define R69_TALLY 512u
 #define R69_STATE 640u
@@ -101,30 +103,43 @@ struct r69_phy_reg { uint16_t reg, val; };
 
 static bool r69_match(const struct pci_func *p)
 {
-    return p->vendor == 0x10ec && (p->device == 0x8169 || p->device == 0x8167) &&
-        p->class_code == 2 && !p->subclass;
+    if (p->class_code != 2 || p->subclass) return false;
+    return (p->vendor == 0x10ec && (p->device == 0x8169 || p->device == 0x8167 || p->device == 0x8129 || p->device == 0x8168)) ||
+        (p->vendor == 0x10ff && p->device == 0x8168) ||
+        (p->vendor == 0x0001 && p->device == 0x8168 && p->sub_device == 0x2410) ||
+        (p->vendor == 0x1186 && (p->device == 0x4300 || p->device == 0x4302)) ||
+        (p->vendor == 0x1259 && p->device == 0xc107) ||
+        (p->vendor == 0x16ec && p->device == 0x0116) ||
+        (p->vendor == 0x1737 && p->device == 0x1032 && p->sub_device == 0x0024);
 }
 static unsigned r69_version(uint32_t config)
 {
     unsigned xid = (config >> 20) & 0xfcf;
     static const uint16_t ids[] = {0x008, 0x040, 0x100, 0x180, 0x980};
     for (unsigned i = 0; i < ARRAY_SIZE(ids); i++) if ((xid & 0xfc8) == ids[i]) return i + 2;
+    /* Historical MAC 01 only: never use the old unknown-chip catch-all. */
+    if (!(xid & 0xfc8)) return 1;
+    /* Exact first-PCIe match retained in the v6.12 donor's comment. */
+    if ((xid & 0x7c8) == 0x300) return 11;
     return 0;
 }
+static unsigned r69_irq_mask(struct netif *d)
+{ return d->media_control == 11 ? R69_IRQS & ~0x8000u : R69_IRQS; }
 static bool r69_idle(struct netif *d)
 {
     unsigned c = net_read(d, 0x37, 1);
     return c != 0xff && !(c & 0x1c);
 }
 static void r69_irq_enable(struct netif *d, bool on)
-{ net_write(d, 0x3c, on ? R69_IRQS : 0, 2); }
+{ net_write(d, 0x3c, on ? r69_irq_mask(d) : 0, 2); }
 static bool r69_interrupt(struct netif *d)
 {
     unsigned s = net_read(d, 0x3e, 2);
     if (s == 0xffff) { r69_irq_enable(d, false); d->fault_pending = true; return true; }
-    if (!(s & R69_IRQS)) return false;
-    r69_irq_enable(d, false); d->pending |= s & R69_IRQS;
-    net_write(d, 0x3e, s & R69_IRQS, 2); return true;
+    unsigned mask = r69_irq_mask(d);
+    if (!(s & mask)) return false;
+    r69_irq_enable(d, false); d->pending |= s & mask;
+    net_write(d, 0x3e, s & mask, 2); return true;
 }
 static int r69_reset(struct netif *d)
 {
@@ -171,15 +186,64 @@ static int r69_pci_byte(struct netif *d, unsigned reg, unsigned value)
     unsigned read = d->io.read(d->io.cookie, 0xcfc + (reg & 3), 1);
     irq_restore(f); return read == value ? 0 : -5;
 }
+static unsigned r69_pci_read(struct netif *d, unsigned reg, unsigned width)
+{
+    uint32_t f = irq_save();
+    d->io.write(d->io.cookie, 0xcf8, 0x80000000u | (uint32_t)d->pci.bus << 16 |
+        (uint32_t)d->pci.dev << 11 | (uint32_t)d->pci.fn << 8 | (reg & ~3u), 4);
+    unsigned value = d->io.read(d->io.cookie, 0xcfc + (reg & 3), width);
+    irq_restore(f); return value;
+}
+static int r69_pci_modify(struct netif *d, unsigned reg, unsigned clear, unsigned set)
+{
+    uint32_t f = irq_save();
+    d->io.write(d->io.cookie, 0xcf8, 0x80000000u | (uint32_t)d->pci.bus << 16 |
+        (uint32_t)d->pci.dev << 11 | (uint32_t)d->pci.fn << 8 | (reg & ~3u), 4);
+    unsigned port = 0xcfc + (reg & 3), old = d->io.read(d->io.cookie, port, 2);
+    unsigned value = (old & ~clear) | set;
+    if (old != 0xffff) d->io.write(d->io.cookie, port, value, 2);
+    unsigned read = d->io.read(d->io.cookie, port, 2);
+    irq_restore(f); return old != 0xffff && read == value ? 0 : -5;
+}
+/* Endpoint-only PCIe glue: do not take ownership of an upstream bridge.
+ * Capability walks are bounded even for firmware's cyclic/corrupt lists. */
+static int r69_pcie_prepare(struct netif *d)
+{
+    unsigned status = r69_pci_read(d, 6, 2);
+    if (status == 0xffff || !(status & 0x10)) return -19;
+    unsigned pos = r69_pci_read(d, 0x34, 1), express = 0, msi = 0;
+    uint64_t seen = 0;
+    while (pos) {
+        if (pos < 0x40 || pos > 0xfc || (pos & 3) || (seen & (1ull << (pos / 4)))) return -19;
+        seen |= 1ull << (pos / 4);
+        unsigned cap = r69_pci_read(d, pos, 2);
+        if (cap == 0xffff) return -5;
+        if ((cap & 0xff) == 0x10) { if (express || pos > 0xe8) return -19; express = pos; }
+        if ((cap & 0xff) == 0x05) { if (msi || pos > 0xf8) return -19; msi = pos; }
+        pos = cap >> 8;
+    }
+    if (!express) return -19;
+    unsigned flags = r69_pci_read(d, express + 2, 2);
+    if (flags == 0xffff || !(flags & 15) || (flags & 15) > 2 || (flags & 0xf0)) return -19; /* endpoint */
+    /* MSI control, never adjacent status W1C bits; then disable link L1. */
+    if ((msi && r69_pci_modify(d, msi + 2, 1, 0)) ||
+        r69_pci_modify(d, express + 0x10, 2, 0)) return -5;
+    /* rtl_jumbo_config, MTU 1500: pcie_set_readrq(4096). */
+    return r69_pci_modify(d, express + 8, 0x7000, 0x5000);
+}
 static int r69_phy_init(struct netif *d)
 {
     uint16_t hi, lo, status, ext, control;
-    if (r69_phy_write(d, 31, 0) || r69_mdio(d, 2, false, &hi) || r69_mdio(d, 3, false, &lo)) return -5;
+    /* External Clause 22 PHYs need not implement Realtek's page register. */
+    if ((d->media_control != 1 && r69_phy_write(d, 31, 0)) ||
+        r69_mdio(d, 2, false, &hi) || r69_mdio(d, 3, false, &lo)) return -5;
     uint32_t id = (uint32_t)hi << 16 | lo;
+    if (!id || id == UINT32_MAX) return -19;
     if (id == 0x001cc800) d->phy = 0;
     else if (id == 0x001cc910) d->phy = 1;
     else if (id == 0x001cc912) d->phy = 2;
     else if (id == 0x001cc913) d->phy = 3;
+    else if (d->media_control == 1) d->phy = 4; /* historical generic external PHY */
     else return -19;
     /* realtek.c: RTL8226 shares the generic ID, but needs a different PHY
      * driver. Restore page zero even on a failed probe; never guess a model. */
@@ -197,17 +261,27 @@ static int r69_phy_init(struct netif *d)
     if (!d->phy) d->io.sleep(d->io.cookie, 20); /* rtlgen_resume */
     const struct r69_phy_reg *batch = 0; unsigned n = 0;
     switch (d->media_control) {
+    case 1: break; /* historical rtl8169_hw_phy_config returns immediately */
     case 2: case 3: batch = r69_rtl8169s; n = ARRAY_SIZE(r69_rtl8169s); break;
     case 4: if (r69_phy_paged(d, 2, 1, 0x90d0)) return -5; break;
     case 5: batch = r69_rtl8169scd; n = ARRAY_SIZE(r69_rtl8169scd); break;
     case 6: batch = r69_rtl8169sce; n = ARRAY_SIZE(r69_rtl8169sce); break;
+    case 11: { /* rtl8168bb_hw_phy_config */
+        uint16_t value;
+        if (r69_phy_write(d, 31, 1) || r69_mdio(d, 0x16, false, &value) ||
+            r69_phy_write(d, 0x16, value | 1) || r69_phy_write(d, 0x10, 0xf41b) ||
+            r69_phy_write(d, 31, 0)) return -5;
+        break;
+    }
     default: return -19;
     }
     for (unsigned i = 0; i < n; i++) {
         int e = r69_phy_write(d, batch[i].reg, batch[i].val); if (e) return e;
     }
-    if (r69_pci_byte(d, 0x0d, 0x40) || r69_pci_byte(d, 0x0c, 8)) return -5;
-    net_write(d, 0x82, 1, 1);
+    if (d->media_control <= 6) {
+        if (r69_pci_byte(d, 0x0d, 0x40) || r69_pci_byte(d, 0x0c, 8)) return -5;
+        net_write(d, 0x82, 1, 1);
+    }
     if (d->media_control == 5 && d->pci.sub_vendor == 0x1458 && d->pci.sub_device == 0xe000 &&
         r69_phy_paged(d, 1, 16, 0xf01b)) return -5;
     /* genphy_soft_reset: isolate and power-down must be cleared. */
@@ -242,6 +316,24 @@ static int r69_phy_init(struct netif *d)
     if (d->phy == 1 && (r69_phy_write(d, 0x17, 0x2108) || r69_phy_write(d, 0x0e, 0))) return -5;
     return 0;
 }
+/* Linux v2.6.20-rc7 rtl8169_tbi_reset/set_speed: no copper MDIO here. */
+static int r69_tbi_init(struct netif *d)
+{
+    uint32_t status = net_read(d, 0x64, 4);
+    if (status == UINT32_MAX) return -5;
+    net_write(d, 0x64, status | 0x80000000u, 4);
+    for (unsigned i = 0; i < 100; i++) {
+        d->io.sleep(d->io.cookie, 1);
+        status = net_read(d, 0x64, 4);
+        if (status == UINT32_MAX) return -5;
+        if (!(status & 0x80000000u)) {
+            net_write(d, 0x64, status | 0x30000000u, 4);
+            if (r69_pci_byte(d, 0x0d, 0x40) || r69_pci_byte(d, 0x0c, 8)) return -5;
+            net_write(d, 0x82, 1, 1); return 0;
+        }
+    }
+    return -110;
+}
 static uint32_t r69_eor(bool tx, unsigned i)
 { return i + 1 == (tx ? NIC_TX_COUNT : NIC_RX_COUNT) ? R69_EOR : 0; }
 static bool r69_descriptor(struct netif *d, bool tx, unsigned i)
@@ -275,7 +367,12 @@ static int r69_init(struct netif *d)
 {
     uint32_t config = net_read(d, 0x40, 4);
     d->media_control = r69_version(config);
-    if (config == UINT32_MAX || !d->media_control || (net_read(d, 0x6c, 1) & 0x80)) return -19;
+    unsigned phy_status = net_read(d, 0x6c, 1);
+    if (config == UINT32_MAX || !d->media_control || phy_status == 0xff) return -19;
+    r69_state(d)->tbi = !!(phy_status & 0x80);
+    if (r69_state(d)->tbi && d->media_control != 1) return -19;
+    if ((d->pci.device == 0x8168) != (d->media_control == 11)) return -19;
+    if (d->media_control == 11) { int e = r69_pcie_prepare(d); if (e) return e; }
     /* EEPROM has already autoloaded MAC0/MAC4; read before resetting. */
     if (!d->address[0] && !d->address[1] && !d->address[2] && !d->address[3] && !d->address[4] && !d->address[5]) {
         uint32_t low = net_read(d, 0, 4), high = net_read(d, 4, 2);
@@ -285,7 +382,8 @@ static int r69_init(struct netif *d)
     r69_irq_enable(d, false);
     int e = r69_reset(d); if (e) return e;
     net_write(d, 0x3e, 0xffff, 2);
-    if ((e = r69_phy_init(d))) return e;
+    e = r69_state(d)->tbi ? r69_tbi_init(d) : r69_phy_init(d);
+    if (e) return e;
     r69_rings(d);
     r69_state(d)->tally_valid = r69_state(d)->tally_pending = false;
     return 0;
@@ -302,17 +400,21 @@ static int r69_start(struct netif *d)
 {
     net_write(d, 0x50, 0xc0, 1);
     /* rtl_alloc_irq: early PCI chips must select INTx, preserving clock bits. */
-    net_write(d, 0x53, net_read(d, 0x53, 1) & ~0x20u, 1);
-    if (net_read(d, 0x53, 1) & 0x20) { net_write(d, 0x50, 0, 1); return -5; }
+    if (d->media_control >= 2 && d->media_control <= 6) {
+        net_write(d, 0x53, net_read(d, 0x53, 1) & ~0x20u, 1);
+        if (net_read(d, 0x53, 1) & 0x20) { net_write(d, 0x50, 0, 1); return -5; }
+    }
     uint32_t low = 0; for (unsigned i = 0; i < 4; i++) low |= (uint32_t)d->address[i] << (8 * i);
     net_write(d, 4, d->address[4] | (unsigned)d->address[5] << 8, 4); (void)net_read(d, 0x37, 1);
     net_write(d, 0, low, 4); (void)net_read(d, 0x37, 1);
     net_write(d, 0xe0, 0, 2); net_write(d, 0xec, 0x3f, 1);
     /* Upstream SCd quirk: RxVlan must stay set or interrupts stop under load.
      * Tagged RX is dropped below: stripped payload must not become native LAN. */
-    net_write(d, 0xe0, 8 | (d->media_control <= 3 ? 0x4000 : 0) |
+    net_write(d, 0xe0, (d->media_control <= 6 ? 8u : 0u) |
+        (d->media_control == 2 || d->media_control == 3 ? 0x4000 : 0) |
         (d->media_control == 5 ? 0x40 : 0), 2);
-    if (d->media_control >= 5) net_write(d, 0x7c,
+    if (d->media_control == 11) net_write(d, 0x54, net_read(d, 0x54, 1) & ~1u, 1);
+    if (d->media_control == 5 || d->media_control == 6) net_write(d, 0x7c,
         (d->media_control == 5 ? 0x000fff00 : 0x00ffff00) | (net_read(d, 0x53, 1) & 1 ? 0xff : 0), 4);
     net_write(d, 0xe2, 0, 2); net_write(d, 0xda, R69_RX_SIZE, 2);
     net_dma_barrier();
@@ -350,7 +452,7 @@ static int r69_stop(struct netif *d)
 {
     int e = r69_cleanup(d); if (e) return e;
     /* The shared sleep path keeps D0 and disables bus mastering. No WOL. */
-    if (d->media_control) {
+    if (d->media_control && !r69_state(d)->tbi) {
         uint16_t control;
         if (d->phy == 2 && r69_phy_write(d, 14, 0x200)) return -5;
         if (r69_mdio(d, 0, false, &control) || r69_phy_write(d, 0, control | 0x800)) return -5;
@@ -396,10 +498,11 @@ static int r69_transmit(struct netif *d, const uint8_t *data, unsigned len)
 }
 static int r69_poll(struct netif *d, uint8_t *out)
 {
-    unsigned s = net_read(d, 0x3e, 2), cause = s | net_take_pending(d);
+    unsigned s = net_read(d, 0x3e, 2), cause = (s | net_take_pending(d)) & r69_irq_mask(d);
     if (s == 0xffff) return -5;
     if (cause & 0x8000) return r69_recover(d, true);
-    net_write(d, 0x3e, s & R69_IRQS, 2);
+    net_write(d, 0x3e, s & r69_irq_mask(d), 2);
+    if (d->media_control == 11 && (cause & 0x40)) return r69_recover(d, false);
     if (cause & 0x20) d->link_deadline = d->io.now(d->io.cookie);
     if (cause & 0x40) d->stats.rx_errors++; /* RDU losses come from the exact tally delta. */
     bool completed = false, pending = false;
@@ -435,11 +538,29 @@ static int r69_poll(struct netif *d, uint8_t *out)
 }
 static enum net_link r69_link(struct netif *d)
 {
+    if (r69_state(d)->tbi) {
+        uint32_t s = net_read(d, 0x64, 4);
+        if (s == UINT32_MAX) goto failed;
+        bool up = (s & 0x02000000) && !(s & 0x90000000u) &&
+            (!(s & 0x20000000) || (s & 0x01000000));
+        d->speed = up ? 1000 : 0; d->duplex = up ? 2 : 0;
+        return up ? NET_LINK_UP : NET_LINK_DOWN;
+    }
     unsigned s = net_read(d, 0x6c, 1);
-    if (s == 0xff) { d->fault_pending = true; return NET_LINK_UNKNOWN; }
-    d->speed = !(s & 2) ? 0 : s & 0x10 ? 1000 : s & 8 ? 100 : 10;
-    d->duplex = !(s & 2) ? 0 : s & 1 ? 2 : 1;
-    return s & 2 ? NET_LINK_UP : NET_LINK_DOWN;
+    uint16_t control, status;
+    if (s == 0xff || r69_mdio(d, 0, false, &control) || control == 0xffff) goto failed;
+    /* genphy_update_link: restart can leave stale MAC link/media bits set. */
+    bool up = false;
+    if (!(control & 0x200)) {
+        if (r69_mdio(d, 1, false, &status) || r69_mdio(d, 1, false, &status) || status == 0xffff)
+            goto failed;
+        up = (s & 2) && (status & 4) && (!(control & 0x1000) || (status & 0x20));
+    }
+    d->speed = !up ? 0 : s & 0x10 ? 1000 : s & 8 ? 100 : 10;
+    d->duplex = !up ? 0 : s & 1 ? 2 : 1;
+    return up ? NET_LINK_UP : NET_LINK_DOWN;
+failed:
+    d->speed = d->duplex = 0; d->fault_pending = true; return NET_LINK_UNKNOWN;
 }
 const struct netif_driver net_r8169 = {
     "r8169", r69_match, 256, 0, NIC_DMA_PAGES, r69_idle, r69_init, r69_start, r69_stop,

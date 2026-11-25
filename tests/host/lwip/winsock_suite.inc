@@ -7,6 +7,8 @@ extern void ws_test_enter(void),ws_test_exit(void),ws_test_step(void);
 extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(void);
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
 extern int ws_test_teb_reuse(void),ws_test_wsc(void);
+extern int ws_test_pointer_growth(void);
+extern unsigned ws_test_pointer_tables(void);
 extern int ws_test_linger_receive(uintptr_t,uintptr_t);
 extern int ws_test_large_buffers(void),ws_test_failure_records(void);
 extern int ws_test_receive_post(uintptr_t),ws_test_receive_finish(unsigned *);
@@ -597,7 +599,8 @@ static void facade_oob(void)
 }
 static void winsock_tests(void)
 {
-    ws_test_enter();CHECK(!ws_test_startup());
+    ws_test_enter();CHECK(!ws_test_pointer_growth());CHECK(!ws_test_startup());
+    nonblocking_timeouts();
     facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_large_buffers();facade_stream_sends();facade_departed_peer();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
@@ -686,4 +689,6 @@ static void winsock_tests(void)
     }
     puts("PASS Winsock terminated recv/accept/connect/select/DNS/linger workers: no detach, DNS token invalidation, cleanup/restart, fd/allocation baselines");
     facade_self_termination();
+    ws_test_exit();CHECK(!ws_test_pointer_tables());
+    puts("PASS Winsock host pointer tokens: 1025 distinct addresses survive growth, stable round trips, normal/cancelled thread tables reclaimed");
 }

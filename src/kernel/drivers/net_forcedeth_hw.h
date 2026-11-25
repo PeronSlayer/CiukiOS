@@ -1,5 +1,6 @@
-/* Linux v6.12 forcedeth.c hardware declarations, unchanged except integer
- * types. Copyright (C) 2003-2009 the forcedeth authors (see vendor source).
+/* Linux v6.12 forcedeth.c hardware declarations, adapted only for integer
+ * types and unsigned one-bit shifts. Host tests compare against the donor.
+ * Copyright (C) 2003-2009 the forcedeth authors (see vendor source).
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef CIUKI_FORCEDETH_HW_H
 #define CIUKI_FORCEDETH_HW_H
