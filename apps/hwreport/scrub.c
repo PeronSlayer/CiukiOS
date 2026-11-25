@@ -342,7 +342,7 @@ static const struct component_tag { const char *name; unsigned flags; } componen
     {"vga",D},{"vm-audio",S},{"vmm",S},{"w32srv",S},{"win16",S|P},{"win32",S},{"winmm",S},{"work",S},
     /* The display drivers' own record tags, on one declarative line
      * (exact-line exemption in tests/host/test_display_driver_names.py). */
-    {"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"voodoo",D},
+    {"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},
     {0,0}};
 #undef I
 #undef S
@@ -1200,6 +1200,68 @@ static int hardware_line(struct st *x,const char *in,size_t n)
         }
     return 0;
 }
+/* The manifest formatter emits one record per line, printable strings without
+ * escapes (hwmanifest.c str()). Keep JSON keys/structure out of prose matching,
+ * and apply the same hardware-record policy as [pci]/[smbios] to their values.
+ * This is deliberately not a whole-line exemption: reasons and other text
+ * still pass through value(), including known names, paths and addresses. */
+static int manifest_line(struct st *x,const char *in,size_t n)
+{
+    static const char *const records[]={"{\"schema\":", "\"build\":", "\"cpu\":", "\"memory\":", "\"smbios\":",
+        "\"display\":", "\"network\":", "\"power\":", "\"inventory\":", "\"devices\":", "\"drivers\":",
+        "\"failures\":", "{\"id\":", "{\"name\":", 0};
+    int matched=0;
+    for (unsigned i=0;records[i];i++) if (starts(in,n,records[i])) { matched=1; break; }
+    if (!matched) return 0;
+    /* Reject escape/control syntax before emitting anything. The generated
+     * format never needs it; unrecognised input takes the normal filter. */
+    for (size_t i=0;i<n;i++) if (in[i]=='\\' || (unsigned char)in[i]<32 || in[i]==127) return 0;
+    /* Outside strings the formatter writes only punctuation, integers and
+     * JSON literals. Do not copy arbitrary unquoted text on a lookalike line. */
+    for (size_t i=0;i<n;) {
+        if (in[i]=='"') {
+            size_t end=i+1; while (end<n && in[end]!='"') end++;
+            if (end==n) return 0;
+            i=end+1;
+        } else if (strchr("{}[],: -0123456789",in[i])) i++;
+        else if (starts(in+i,n-i,"null") || starts(in+i,n-i,"true")) i+=4;
+        else if (starts(in+i,n-i,"false")) i+=5;
+        else return 0;
+    }
+    int bus=0;
+    for (size_t i=0;i<n;i++)
+        if (starts(in+i,n-i,"\"bus\":\"pci\"") || starts(in+i,n-i,"\"bus\":\"usb\"") ||
+            starts(in+i,n-i,"\"bus\":\"legacy\"") || starts(in+i,n-i,"\"bus\":\"loader\"")) bus=1;
+    int hardware=starts(in,n,"\"cpu\":") || starts(in,n,"\"smbios\":") || starts(in,n,"\"display\":") ||
+        (starts(in,n,"{\"id\":") && bus);
+    static const char *const identity[]={"vendor","product","brand","oem","name","manufacturer",
+        "bios_vendor","bios_version","bios_date",0};
+    static const char *const numbers[]={"vendor","device","subsystem_vendor","subsystem_device","revision","class","location",
+        "flags","signature","extended_max","features_edx","features_ecx","pci_vendor","pci_device","vbe_version",
+        "capabilities","kernel_elf_sha256","build_manifest_id","source_commit",0};
+    static const char *const buses[]={"legacy","pci","loader","usb","unknown",0};
+    const char *key=""; size_t kl=0;
+    x->record=REC_SYSTEM;
+    for (size_t i=0;i<n;) {
+        if (in[i]!='"') { putc_(&x->o,in[i++]); continue; }
+        size_t end=i+1; while (end<n && in[end]!='"') end++;
+        if (end+1<n && in[end+1]==':') {
+            key=in+i+1; kl=end-i-1; put(&x->o,in+i,end-i+2); i=end+2; continue;
+        }
+        const char *body=in+i+1; size_t bl=end-i-1;
+        int hex=bl>0 && bl<=64;
+        for (size_t k=0;hex && k<bl;k++) if (!hexd(body[k])) hex=0;
+        int location=kl==8 && !memcmp(key,"location",8) && bl==7 && hexd(body[0]) && hexd(body[1]) &&
+            body[2]==':' && hexd(body[3]) && hexd(body[4]) && body[5]=='.' && digit(body[6]);
+        int bus_value=kl==3 && !memcmp(key,"bus",3) && in_list(body,bl,buses);
+        if ((hardware && in_list(key,kl,identity)) || location || bus_value ||
+            (in_list(key,kl,numbers) && hex) ||
+            (kl==6 && !memcmp(key,"schema",6) && bl==20 && !memcmp(body,"ciukios-hwmanifest/1",20))) {
+            put(&x->o,in+i,end-i+1); i=end+1;
+        } else value(x,in,n,&i,key_class(key,kl,x->record),key,kl);
+    }
+    return 1;
+}
 /* Program output: a [console] line (stdout/stderr, devnodes.c) or a
  * "[user N]" line (sys_debug_write, core/syscall.c) that is not one of our
  * own records ("[console] [desktop] ...", "[user 97] [areatest] ...",
@@ -1239,7 +1301,7 @@ int hr_scrub_line(const struct hr_identity *id,const char *in,size_t n,char *out
         }
     }
     if (i==0 && !tag_at(in,n)) {
-        if (crash_line(&x,in,n) || hardware_line(&x,in,n)) i=n;
+        if (crash_line(&x,in,n) || hardware_line(&x,in,n) || manifest_line(&x,in,n)) i=n;
         else i=selftest_line(&x,in,n);
     } else if (i<n) i+=areatest_id(&x,in+i,n-i);
     if (i<n) scan(&x,in,i,n,0);

@@ -6,6 +6,7 @@
  * themselves, as native.c does for the report. Nothing here writes outside
  * the destination the tester chose. */
 #include "collect.h"
+#include "hwmanifest.h"
 #include "l10n.h"
 #include <ciuki/devices.h>
 #include <ciuki/display.h>
@@ -349,6 +350,9 @@ void hr_collect_prepare(struct hr_collect *c,struct hr_native *n)
     c->report=malloc(HR_TEXT_MAX);
     if (!c->report) c->report_error=-ENOMEM;
     else c->report_error=hr_format(&n->source,c->report,HR_TEXT_MAX,&c->report_length);
+    c->manifest=malloc(HR_MANIFEST_MAX);
+    if (!c->manifest) c->manifest_error=-ENOMEM;
+    else c->manifest_error=hr_manifest_format(&n->source,c->manifest,HR_MANIFEST_MAX,&c->manifest_length);
     live_state(c,n);
     destinations(c);
     hr_collect_select(c,c->selected);
@@ -436,9 +440,10 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     int e=same_medium(d); if (e) return c->saved=e;
     int fd=create_temporary(d->root,temporary,sizeof(temporary)); if (fd<0) return c->saved=fd;
     struct fd_sink sink={fd}; struct hr_zip_sink zs={&sink,write_fd};
-    struct hr_bundle_extra extras[2]={{"HARDWARE/CIUKIREP.TXT",c->report,c->report_length,c->report_error},
-                                      {"STATE/STATE.TXT",c->state,c->state_length,c->state_error}};
-    e=hr_bundle_write(&c->plan,&c->io,&c->id,extras,2,&zs,(int64_t)time(NULL),progress,&c->result);
+    struct hr_bundle_extra extras[3]={{"HARDWARE/CIUKIREP.TXT",c->report,c->report_length,c->report_error},
+                                      {"STATE/STATE.TXT",c->state,c->state_length,c->state_error},
+                                      {"HARDWARE/HWMANIFEST.JSON",c->manifest,c->manifest_length,c->manifest_error}};
+    e=hr_bundle_write(&c->plan,&c->io,&c->id,extras,3,&zs,(int64_t)time(NULL),progress,&c->result);
     if (!e && fsync(fd)) e=-errno;
     if (close(fd) && !e) e=-errno;
     if (!e) e=same_medium(d);
@@ -449,4 +454,4 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);
     return c->saved=e;
 }
-void hr_collect_free(struct hr_collect *c) { free(c->report); free(c->state); c->report=c->state=NULL; }
+void hr_collect_free(struct hr_collect *c) { free(c->report); free(c->state); free(c->manifest); c->report=c->state=c->manifest=NULL; }
