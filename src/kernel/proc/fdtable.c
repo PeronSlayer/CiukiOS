@@ -849,20 +849,19 @@ static int image_fetch(struct file_image *image, struct image_source *src, uint3
  * the overlay where self-extracting installers keep their payload, is never
  * part of the image, and the program reads it through its own file handle.
  * The view runs from offset 0 to the end of the headers and section table,
- * of every section's raw data and of the attribute certificate table (kept so
- * the loaders' certificate-file-bounds rule still sees it), clipped to the
- * file. Every PE consumer (kernel seed and section hash, ntdll's snapshot and
+ * of every section's raw data, clipped to the file. Every PE consumer
+ * (kernel seed and section hash, ntdll's snapshot and
  * parser) reads only this range, so a view is indistinguishable from a file
  * that ends there. 1 with the view, 0 when the bytes are no PE header layout
  * the view can be computed from (snapshotted whole, as before, so the
  * validators name the failure), or a read error. */
 static int image_pe_view(struct file_image *image, struct image_source *src, uint32_t *view)
 {
-    uint8_t dos[64], pe[24], op[96], sec[40], certificate[8];
+    uint8_t dos[64], pe[24], op[96], sec[40];
     int r = image_fetch(image, src, 0, dos, sizeof(dos));
     if (r <= 0) return r;
     uint32_t off = image_le32(dos + 60);
-    if (dos[0] != 'M' || dos[1] != 'Z' || off < 64 || (off & 3)) return 0;
+    if (dos[0] != 'M' || dos[1] != 'Z' || off < 64) return 0;
     if ((r = image_fetch(image, src, off, pe, sizeof(pe))) <= 0) return r;
     if (memcmp(pe, "PE\0\0", 4)) return 0;
     uint32_t count = image_le16(pe + 6), olen = image_le16(pe + 20);
@@ -875,11 +874,9 @@ static int image_pe_view(struct file_image *image, struct image_source *src, uin
         uint64_t raw = image_le32(sec + 16), at = image_le32(sec + 20);
         if (raw && at + raw > end) end = at + raw;
     }
-    if (image_le32(op + 92) > 4 && olen >= 96 + 5 * 8) {
-        if ((r = image_fetch(image, src, off + 24 + 96 + 4 * 8, certificate, sizeof(certificate))) <= 0) return r;
-        uint64_t at = image_le32(certificate), n = image_le32(certificate + 4);
-        if (n && at + n > end) end = at + n;
-    }
+    /* Microsoft PE format and Wine server/mapping.c get_image_params:
+     * the certificate directory names file data, never SEC_IMAGE bytes.
+     * Including it also pulled a signed SFX's whole overlay into RAM. */
     *view = end < image->bytes ? (uint32_t)end : image->bytes;
     return 1;
 }

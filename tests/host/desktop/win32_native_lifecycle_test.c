@@ -56,6 +56,7 @@ static unsigned taskman_reuses;
 static _Atomic unsigned autoplay_fixture;
 static unsigned autoplay_spawned, autoplay_release;
 static int autoplay_report;
+static int autoplay_child_report=-1, autoplay_no_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
 /* fx-areafix-life2: a shortcut to a bundled console program reaches the
@@ -173,6 +174,8 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 {
     if (autoplay_fixture && !strcmp(path,"/System/Win32/shell-launch")) {
         assert(count==1 && maps[0].target==4 && !strcmp(argv[1],"0"));
+        assert(autoplay_child_report<0);
+        autoplay_child_report=dup(maps[0].source);assert(autoplay_child_report>=0);
         accept_pending=1;desk_w32_listen_ready(); __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
     }
     /* The snapshot lists a live pid 700: a survivor of an earlier desktop
@@ -221,6 +224,14 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
     }
     if (autoplay_fixture && fd==autoplay_report) {
         if (!__atomic_load_n(&autoplay_release,__ATOMIC_ACQUIRE)) {errno=EAGAIN;return -1;}
+        assert(autoplay_child_report>=0);
+        close(autoplay_child_report);autoplay_child_report=-1;
+        if(autoplay_no_report){
+            /* The helper exited without sending a message. EOF requires
+             * the parent to have released its own writer reference too. */
+            assert(!fcntl(fd,F_SETFL,O_NONBLOCK));char byte;
+            int n=(int)read(fd,&byte,1);assert(n==0);return n;
+        }
         memset(m,0,sizeof(*m));m->sender_pid=900;m->length=8;desk_put32(m->data,autoplay_pid);return 1;
     }
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
@@ -302,6 +313,11 @@ static void *autoplay_launch_thread(void *arg)
     assert(desk_w32_launch_origin(DESK_W32_PE,arg,DESK_LAUNCH_AUTOPLAY)==(int)autoplay_pid);
     return NULL;
 }
+static void *failed_helper_thread(void *arg)
+{
+    assert(desk_w32_launch_origin(DESK_W32_PE,arg,DESK_LAUNCH_AUTOPLAY)==-EIO);
+    return NULL;
+}
 /* fx-xprocwin round 3: a launch a program asked for while it could not set
  * the foreground (DESK_LAUNCH_NO_FOREGROUND in the origin) records no
  * foreground right for the PE it started, and hands the refusal to a queued
@@ -337,6 +353,10 @@ static void autoplay_handoff(struct desktop *d)
     assert(!pthread_create(&worker,NULL,autoplay_launch_thread,&r));
     wait_for(&autoplay_spawned,1);
     assert(d->launch_pid_origin(d,0));
+    /* fx-accinst: a cold SFX open on optical media exceeds 1.5 seconds.
+     * The worker must keep waiting while the frame thread stays usable. */
+    advance(__atomic_load_n(&fixture_ms,__ATOMIC_ACQUIRE)+2000);
+    { struct timespec t={0,20000000};nanosleep(&t,NULL); }
     uint64_t begin=real_ms(); desk_w32_poll(d);
     assert(real_ms()-begin<50 && accept_pending);
     /* The game becomes exclusive while the helper's result is still held. */
@@ -353,6 +373,13 @@ static void autoplay_handoff(struct desktop *d)
     assert(d->launch_pid_origin(d,701)==DESK_LAUNCH_SHELL);
     desk_w32_poll(d); assert(d->clients[1].pid==702 && d->clients[1].launch_origin==DESK_LAUNCH_AUTOPLAY);
     desk_w32_child_exited(d,702,0); assert(d->launch_pid_origin(d,702)==DESK_LAUNCH_SHELL);
+    autoplay_no_report=1;
+    assert(!pthread_create(&worker,NULL,failed_helper_thread,&r));assert(!pthread_join(worker,NULL));
+    assert(autoplay_child_report==-1);
+    autoplay_no_report=0;autoplay_pid=703;
+    assert(!pthread_create(&worker,NULL,autoplay_launch_thread,&r));assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);assert(d->clients[1].pid==703);
+    desk_w32_child_exited(d,703,0);
     d->v3_lease_state=0; autoplay_fixture=0;
     puts("PASS fx-lowdisk Win32 AutoPlay: held launch report never blocks frame service; transport waits for PID provenance across later exclusive entry, exit clears binding");
 }
