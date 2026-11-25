@@ -10,7 +10,7 @@
 extern DriverRec SIS;
 extern void SISWaitRetraceCRT1(ScrnInfoPtr);
 static bool lent;
-bool xddx_individual_modes(void) { return true; }
+static bool individual_modes(void) { return true; }
 int sis_port_mode_valid(uint16_t device, const struct xddx_layout *l, const struct xddx_mode *m, unsigned kb)
 {
     (void)device;
@@ -34,8 +34,14 @@ static struct xddx_wait waits[] = {
     {0x85ce, 16, true, 0xffff, 0, 2}, {0x85c8, 32, true, 0, 0, 2},
     {0, 8, false, 0, 8, 0}, {XDDX_WAIT_PORT|0x3da, 8, false, 0, 8, 0},
 };
+/* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
+ * one X server for every port, so they are registered, not link-time). */
+static const char *const *driver_modules(void);
+static uint32_t wait_answer(const struct xddx_wait *);
+static const struct xddx_hooks hooks = {.individual_modes = individual_modes, .driver_modules = driver_modules,
+    .wait_answer = wait_answer};
 static const struct xddx_driver driver = {
-    &SIS, waits, sizeof(waits)/sizeof(*waits), sis_port_mode_valid, generation_end, last_row, NULL
+    &SIS, waits, sizeof(waits)/sizeof(*waits), sis_port_mode_valid, generation_end, last_row, NULL, &hooks
 };
 int sis_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                   const struct xddx_option *options, unsigned count, struct xddx **out)
@@ -73,8 +79,8 @@ int sis_port_dpms(struct xddx *p, int mode) { return lent ? -16 : xddx_dpms(p, m
 int sis_port_blank(struct xddx *p, bool blank) { return lent ? -16 : xddx_blank(p, blank); }
 int sis_port_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb) { return lent ? -16 : xddx_palette(p, first, count, rgb); }
 
-const char *const *xddx_driver_modules(void) { static const char *const names[]={"ddc",NULL}; return names; }
-uint32_t xddx_wait_answer(const struct xddx_wait *w)
+static const char *const *driver_modules(void) { static const char *const names[]={"ddc",NULL}; return names; }
+static uint32_t wait_answer(const struct xddx_wait *w)
 {
     if (w->offset==0x85c8 && xddx_current) {
         for(unsigned i=0;i<XDDX_MAX_SCREENS;i++) {

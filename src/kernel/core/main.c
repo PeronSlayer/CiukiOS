@@ -20,6 +20,8 @@
 #pragma weak ciuki_hid_platform_reserve
 
 struct ciuki_boot_info g_boot;
+/* The validated boot record, read-only (kernel.h; the module-facing accessor). */
+const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
 
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"

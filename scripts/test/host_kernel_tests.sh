@@ -190,6 +190,12 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
+nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
+# fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
+nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
@@ -197,6 +203,7 @@ python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
 python3 -B "$root/tests/host/test_riva128.py"
+nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
 # fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
 # intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
@@ -206,11 +213,15 @@ python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
 nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
 python3 -B "$root/tests/host/test_matrox.py"
+nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
+python3 -B "$root/tests/host/test_trident_ddx.py"
 python3 -B "$root/tests/host/test_mach64.py"
 python3 -B "$root/tests/host/test_rage128.py"
+nice -n 19 python3 -B "$root/tests/host/test_r128_ddx.py"
 python3 -B "$root/tests/host/test_rage3d.py"
+python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"

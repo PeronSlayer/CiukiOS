@@ -312,6 +312,12 @@ unsigned display_driver_slot_references(uint32_t lo, uint32_t hi);
  * class's `verify`). 0, or -1: refuse the load with meta field=companion. */
 struct kmod_device;
 int display_driver_verify_companion(uint32_t provider, const void *ops, const struct kmod_device *dev);
+/* KM9 step 15.1 (fx-xddxinteg round 4): the module's framebuffer BAR for the
+ * bound function (framebuffer_bar_for, else framebuffer_bar) against the
+ * manifest record of `provider` the stub owned it through (a display PCI
+ * record's own CKM_FB_BAR, else the provider's). 0, or -1: refuse the load
+ * with meta field=framebuffer_bar. */
+int display_driver_verify_bar(uint32_t provider, const void *ops, const struct kmod_device *dev);
 /* The built-in copies of the bound driver's strings (KM10.7 rule 1). */
 const char *display_driver_bound_id(void);
 /* fx-kmod KM10.6 (core/display.c): the display hand-back of a module

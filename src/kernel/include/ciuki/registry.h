@@ -49,8 +49,8 @@ CKM_EXPORT int registry_release(int handle, uint32_t generation);
 unsigned registry_check_leaks(const char *finished_owner);
 unsigned registry_count(void);
 CKM_EXPORT const struct resource *registry_get(unsigned i);
-unsigned pci_count(void);
-const struct pci_func *pci_get(unsigned i);
+CKM_EXPORT unsigned pci_count(void);
+CKM_EXPORT const struct pci_func *pci_get(unsigned i);
 /* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with
  * f's bus/device/function (an entry of pci_get or a copy of it), measured
  * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);

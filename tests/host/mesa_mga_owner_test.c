@@ -146,10 +146,26 @@ static int resume_memory(void *ctx,uint32_t generation) {
 }
 static uint32_t read_memory(void *ctx,uint32_t at,unsigned n) { assert(ctx==&gpu && at+n<=0x1000000);uint32_t v=0;memcpy(&v,gpu.vram+at,n);return v; }
 static void write_memory(void *ctx,uint32_t at,uint32_t v,unsigned n) { assert(ctx==&gpu && gpu.locks && at+n<=0x1000000);memcpy(gpu.vram+at,&v,n); }
+/* fx-xddxinteg round 3: the xf86-video-mga DDX is the 2D owner; its return
+ * (matrox/ddx.c restore: MGAStormSync, MGAStormEngineInit) is the last step
+ * of every write-back of the 2D register set (matrox3d.c restore_state).
+ * Upstream order (xf86-video-mga 2.0.1 mga_dri.c 121-160 MGAGetQuiescence):
+ * the DMA quiescent first (MGAWaitForIdleDMA, DRM_MGA_FLUSH with
+ * DRM_LOCK_QUIESCENT|DRM_LOCK_FLUSH), then the 2D state, inside the lock. So
+ * here: inside the claim (not parked), the primary channel drained and no
+ * soft trap pending, the 2D owner's MACCESS/PITCH already back. */
+static unsigned ddx_returns;
+static int ddx_return(struct matrox_engine *s)
+{
+    assert(s->cpu_safe && !s->dma_pending && !s->quarantined && gpu.locks==1 && !gpu.parked);
+    assert(gpu.head==gpu.end && !gpu.hung && !(gpu.reg[M_STATUS/4]&1u));
+    assert(gpu.reg[M_MACCESS/4]==s->maccess && gpu.reg[M_PITCH/4]==s->pitch);
+    ddx_returns++; return 0;
+}
 int main(void) {
     setbuf(stdout,NULL);
     gpu.vram=calloc(1,0x1000000);assert(gpu.vram);
-    struct matrox_engine engine={.active=true,.cpu_safe=true,.touched=true,.pitch=640,.maccess=2,
+    struct matrox_engine engine={.active=true,.cpu_safe=true,.touched=true,.pitch=640,.maccess=2,.ddx_restore=ddx_return,
         .fb={.width=640,.height=480,.bpp=32},.io={&gpu,read32,write32,read8,write8,now,drain}};
     struct matrox3d_device device={.engine=&engine,.generation=7,.heap={0x200000,0xe00000},.g400=true,
         .qualified=true,.fullsize_qualified=true,.mode_width=640,.mode_height=480,
@@ -188,10 +204,14 @@ int main(void) {
     assert(mga_dev.retained==m && mga_ring_started(m->ring) && gpu.master && gpu.parked && !gpu.locks);
     assert(engine.dma_pending && !engine.cpu_safe && device.dirty && gpu.kicks==1 && gpu.head==RING_BUS && gpu.end>RING_BUS);
     assert(gpu.reg[M_PITCH/4]==640 && gpu.reg[M_MACCESS/4]==26u);   /* the baseline's pitch, the 3D MACCESS */
+    /* fx-xddxinteg round 3: no return to the DDX while the client's DMA is
+     * queued: the X server's 2D waits for quiescence (CHECK_DMA_QUIESCENT,
+     * mga_macros.h 67-75), and fbdev refuses 2D under the parked claim. */
+    assert(!ddx_returns);
     /* The next request resumes the parked claim and appends after the tail. */
     uint32_t first_end=gpu.end;
     assert(!matrox_mesa_drm_driver.control(client,&request,&wire,sizeof(wire)));
-    assert(gpu.resumes==1 && gpu.parks==2 && gpu.kicks==2 && gpu.end>first_end && gpu.head==RING_BUS);
+    assert(gpu.resumes==1 && gpu.parks==2 && gpu.kicks==2 && gpu.end>first_end && gpu.head==RING_BUS && !ddx_returns);
     gpu.hold=0;
     /* fx-legacydrm: one device instance while a client is open; no proven
      * route: the irq-free path. SET_FENCE queues the original SOFTRAP; the
@@ -209,16 +229,17 @@ int main(void) {
     fence_request.resource=DRM_MGA_WAIT_FENCE;
     assert(!matrox_mesa_drm_driver.control(client,&fence_request,&fw,sizeof(fw)) && fw.fence==1);
     mga_mesa_fence_state(mga_dev.device,&posted,&retired,NULL);
-    assert(retired==1 && !(gpu.reg[M_STATUS/4]&1u) && gpu.parked && mga_dev.retained==m);
+    assert(retired==1 && !(gpu.reg[M_STATUS/4]&1u) && gpu.parked && mga_dev.retained==m && !ddx_returns);
     struct ciuki_drm_wait_vblank vw={1,1,0,0};
     assert(matrox_mesa_drm_driver.wait_vblank(client,&vw)==-95);   /* no interrupt installed */
     /* The display worker's poll: nothing within the hold; after it, the ring
      * drained, the primary DMA's idle proof, the 2D owner's state restored,
      * bus mastering off, the claim left. */
-    assert(!matrox_mesa_drm_driver.poll(client) && gpu.parked && mga_dev.retained==m);
+    assert(!matrox_mesa_drm_driver.poll(client) && gpu.parked && mga_dev.retained==m && !ddx_returns);
     gpu.time+=MGA_MESA_HOLD_US+1000;
     assert(!matrox_mesa_drm_driver.poll(client));
     assert(!mga_dev.retained && !gpu.parked && !gpu.locks && !gpu.master && !engine.dma_pending && engine.cpu_safe && !device.dirty);
+    assert(ddx_returns==1);   /* fx-xddxinteg round 3: the release hands the engine back to the DDX once */
     assert(gpu.reg[M_PITCH/4]==640 && gpu.reg[M_MACCESS/4]==2 && !gpu.reg[0x1e70/4] && gpu.head==gpu.end);
     /* DMA buffers aged by the primary head (original freelist): six ILOADs
      * of distinct texels against an engine slower than the module's own
@@ -236,7 +257,7 @@ int main(void) {
         assert(!matrox_mesa_drm_driver.control(client,&load_request,&lw,sizeof(lw)));
     }
     struct mga_ring_stats rs;mga_ring_get_stats(m->ring,&rs);
-    assert(rs.buffers==6 && rs.buffer_waits>=1 && gpu.parked);
+    assert(rs.buffers==6 && rs.buffer_waits>=1 && gpu.parked && ddx_returns==1);
     assert(matrox3d_mesa_guards(&device,&m->config,false,false)==-5);   /* the ring owns the DMA: refused */
     struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=7};
     struct mga_mesa_config original=m->config;
@@ -244,11 +265,13 @@ int main(void) {
      * scanout after it), then the 2D blit of the original present path. */
     assert(!matrox_mesa_drm_driver.present_plane(client,&fb,CIUKI_DRM_BACK));
     assert(!mga_dev.retained && !gpu.master && gpu.iloads==6 && gpu.presents==1 && gpu.present_source==info.back);
+    assert(ddx_returns==3);   /* the ring's release, then the present blit's own write-back */
     for(unsigned i=0;i<6;i++) for(unsigned j=0;j<4096;j++) assert(gpu.vram[info.texture+i*4096u+j]==(uint8_t)(i*37u+j*11u+1u));
     assert(!memcmp(&m->config,&original,sizeof(original)));
     assert(!matrox3d_mesa_guards(&device,&m->config,false,false));
     assert(!matrox_mesa_drm_driver.present_plane(client,&fb,CIUKI_DRM_FRONT));
     assert(gpu.presents==2 && gpu.present_source==info.front && !memcmp(&m->config,&original,sizeof(original)));
+    unsigned returns=ddx_returns;
     /* The ring wraps: 400 clears (about 220 bytes of checked words each)
      * around the 64 KiB ring, the engine slower than the module's flush wait
      * at every request; the original FLUSH_DMA wraps (wrap_start) below
@@ -258,11 +281,11 @@ int main(void) {
     unsigned blocks=gpu.blocks,kicks=gpu.kicks;
     for(unsigned i=0;i<400;i++) { gpu.hold=40000;assert(!matrox_mesa_drm_driver.control(client,&request,&wire,sizeof(wire))); }
     mga_ring_get_stats(m->ring,&rs);
-    assert(rs.wraps>=1 && rs.wrap_ends>=1 && rs.space_waits>=1 && gpu.kicks>=kicks+400);
+    assert(rs.wraps>=1 && rs.wrap_ends>=1 && rs.space_waits>=1 && gpu.kicks>=kicks+400 && ddx_returns==returns);
     /* close: the ring given back, then the original checks. */
     gpu.hold=0;
     /* Pending DMA defeats the old 2D-only idle flag and retirement. */
-    assert(!ring_drop(m) && !mga_dev.retained && gpu.head==gpu.end && gpu.blocks>blocks);
+    assert(!ring_drop(m) && !mga_dev.retained && gpu.head==gpu.end && gpu.blocks>blocks && ddx_returns==returns+1);
     engine.dma_pending=true;
     assert(matrox_mesa_drm_driver.close(client)==-5 && gpu.pages==88 && gpu.pins==1);
     engine.dma_pending=false;
@@ -290,9 +313,10 @@ int main(void) {
     /* fx-legacydrm round 6: a stuck engine. The request is queued (no wait);
      * the release (here the close) finds no idle proof within the bound: the
      * owner's loss, everything pinned, the ring still retained. */
-    gpu.stuck=true;
+    gpu.stuck=true;unsigned before_stuck=ddx_returns;
     assert(!matrox_mesa_drm_driver.control(client,&request,&wire,sizeof(wire)) && gpu.parked);
     assert(matrox_mesa_drm_driver.close(client)==-110);
+    assert(ddx_returns==before_stuck);   /* no DDX return without the DMA's idle proof */
     assert(engine.dma_pending && !engine.cpu_safe && device.lost && gpu.master && gpu.pages==88 && gpu.pins==1);
     assert(mga_dev.retained==client && !gpu.locks && !gpu.parked);
     assert(matrox_engine_prove(&engine)==-110 && engine.dma_pending && !engine.cpu_safe);
@@ -310,4 +334,7 @@ int main(void) {
          "resumed, SOFTRAP fences retired by the bounded WAIT_FENCE service, the display worker's release after the hold, "
          "six ILOADs through the original freelist aged by the primary head against a late engine (texels intact), PRESENT "
          "releasing first, the original wrap_start/wrap_end around the ring, a stuck engine's release kept pinned PASS");
+    printf("MGA DDX as the 2D owner beside the retained DMA (fx-xddxinteg round 3): no DDX return while the ring is "
+           "parked, one after each release in upstream's MGAGetQuiescence order (DMA idle, 2D state, DDX), none "
+           "after a failed idle proof; %u returns PASS\n",ddx_returns);
 }

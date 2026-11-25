@@ -322,7 +322,9 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/S3ViRGE-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/UPSTREAM.json"
     # fx-redsmisc: the other X.Org DDX drivers compiled into the kernel (scripts/build_kernel.py) keep their
     # upstream MIT/X11 notices in the image as well (docs/credits.md, System).
-    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0")):
+    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0"),
+                         ("Cirrus", "xf86-video-cirrus-1.5.3"),
+                         ("Riva128", "xf86-video-nv-2.1.17")):
         sources[f"/system/licenses/{name}-DDX-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
         sources[f"/system/licenses/{name}-DDX-COPYING.txt"] = ROOT / "third_party" / folder / "upstream/COPYING"
         sources[f"/system/licenses/{name}-DDX-UPSTREAM.json"] = ROOT / "third_party" / folder / "UPSTREAM.json"
@@ -493,9 +495,10 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/trident-blade-NOTICES.txt"] = ROOT / "docs/licenses/trident-blade-NOTICES.txt"
     sources["/system/licenses/trident-blade-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/trident-blade-import.json"] = ROOT / "src/kernel/drivers/video/trident/import.json"
+    sources["/system/licenses/trident-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-trident-1.4.0/upstream/COPYING"
+    sources["/system/licenses/trident-math-COPYING.txt"] = ROOT / "third_party/newlib-xddx-math/upstream/COPYING.NEWLIB"
     sources["/system/licenses/haiku-mach64-NOTICES.txt"] = ROOT / "docs/licenses/haiku-mach64-NOTICES.txt"
     sources["/system/licenses/haiku-rage128-NOTICES.txt"] = ROOT / "docs/licenses/haiku-rage128-NOTICES.txt"
-    sources["/system/licenses/cirrusfb-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/cirrusfb-v6.12-NOTICES.txt"
     sources["/system/licenses/haiku-r1beta5-3dfx-NOTICES.txt"] = ROOT / "docs/licenses/haiku-r1beta5-3dfx-NOTICES.txt"
     sources["/system/licenses/haiku-s3-r1beta5-NOTICES.txt"] = ROOT / "docs/licenses/haiku-s3-r1beta5-NOTICES.txt"
     sources["/system/licenses/intel-legacy-2d-NOTICES.txt"] = ROOT / "docs/licenses/intel-legacy-2d-NOTICES.txt"

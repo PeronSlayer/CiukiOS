@@ -66,12 +66,12 @@ Rage IIc attach 1024x768x16 re-attach 23215a63a4a0baaa
 Rage IIc attach 1024x768x16 application mode d179d1323224f472
 Rage IIc attach 1024x768x16 application LeaveVT a984c722f483f0b3
 Rage IIc attach 1024x768x16 final LeaveVT 292060287facc1f4
-264VT-B tail MMIO attach 1024x768x16 attach 3b18d61f41716706
+264VT-B tail MMIO attach 1024x768x16 attach a2d1057eb256a533
 264VT-B tail MMIO attach 1024x768x16 2D bf705ff94fcff3d7
 264VT-B tail MMIO attach 1024x768x16 cursor 6d5531643270dfa4
-264VT-B tail MMIO attach 1024x768x16 LeaveVT 5c3190effb770d2f
-264VT-B tail MMIO attach 1024x768x16 re-attach cdca60787941f70e
-264VT-B tail MMIO attach 1024x768x16 application mode 74cae6b3e2e4acf2
-264VT-B tail MMIO attach 1024x768x16 application LeaveVT 12478c850a10f531
-264VT-B tail MMIO attach 1024x768x16 final LeaveVT 64863bf536c8207b
+264VT-B tail MMIO attach 1024x768x16 LeaveVT 46883e131823d9bf
+264VT-B tail MMIO attach 1024x768x16 re-attach a0d848d4ea58e62e
+264VT-B tail MMIO attach 1024x768x16 application mode 84fc4c2d5efe4287
+264VT-B tail MMIO attach 1024x768x16 application LeaveVT d17b87eb9d840aa1
+264VT-B tail MMIO attach 1024x768x16 final LeaveVT a4ee3d55b203665b
 ROM refclk 29.5 MHz attach 198ff1296addd310

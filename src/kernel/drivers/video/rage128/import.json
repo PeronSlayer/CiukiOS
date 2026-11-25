@@ -44,5 +44,13 @@
       "url": "https://github.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-r128/blob/d05022a1c398787d3f21d023a8251cb128ba9f9f/src/r128_reg.h",
       "sha256": "a9b63eb156f4a99596bc73618c96842672a1922fa5f4080949bf661a99f60594"
     }
-  ]
+  ],
+  "native_2d_owner": {
+    "name": "xf86-video-r128",
+    "version": "6.12.1",
+    "path": "third_party/xf86-video-r128-6.12.1",
+    "archive_sha256": "7d023c2b171f1664e43d12a1d21674079d8065536f82bb95b448bfce4981c741",
+    "entry": "r128_ddx_start",
+    "notes": "The earlier donor is retained for provenance and legacy host oracles; runtime 2D, modes, cursor and DPMS use the whole X.Org DDX. Existing private Mesa/DRM CCE ownership is preserved."
+  }
 }

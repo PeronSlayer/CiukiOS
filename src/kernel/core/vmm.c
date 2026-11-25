@@ -362,13 +362,48 @@ void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes)
     return vmm_map_mmio(phys, bytes, !wc);
 }
 
+/* fx-xddxinteg round 4 (docs/design/kernel-modules.md KM10.5, "unloading
+ * returns memory"): windows a loadable module gave back. A later reservation
+ * of the same span takes one again, so a driver that reserves its windows
+ * once per load (CIRRUS.CKM) does not grow the region on every reload. The
+ * window that ends at the bump pointer returns to it instead. A full table
+ * keeps the window reserved, as every reservation was before. */
+#define MMIO_RELEASED_MAX 32u
+static struct { uint32_t va, span; } mmio_released[MMIO_RELEASED_MAX];
+static unsigned mmio_released_count;
+
 void *vmm_reserve_mmio(uint32_t capacity)
 {
     uint64_t span = ((uint64_t)capacity + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
-    if (!capacity || mmio_next >= MMIO_END || span + PAGE_SIZE > MMIO_END - mmio_next) return 0;
+    if (!capacity) return 0;
+    for (unsigned i = 0; i < mmio_released_count; i++)
+        if (mmio_released[i].span == span) {
+            uint32_t va = mmio_released[i].va;
+            mmio_released[i] = mmio_released[--mmio_released_count];
+            return (void *)(uintptr_t)va;
+        }
+    if (mmio_next >= MMIO_END || span + PAGE_SIZE > MMIO_END - mmio_next) return 0;
     uint32_t va = mmio_next;
     mmio_next += (uint32_t)span + PAGE_SIZE;
     return (void *)(uintptr_t)va;
+}
+
+void vmm_release_mmio(void *window, uint32_t capacity)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    uint64_t span = ((uint64_t)capacity + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (!window || !capacity || va < MMIO_REGION || (va & (PAGE_SIZE - 1)) ||
+        (uint64_t)va + span + PAGE_SIZE > mmio_next) return;
+    for (unsigned i = 0; i < mmio_released_count; i++)
+        if (va < mmio_released[i].va + mmio_released[i].span + PAGE_SIZE &&
+            mmio_released[i].va < va + span + PAGE_SIZE) return;   /* released twice: keep the first */
+    vmm_revoke_mmio(window, (uint32_t)span);
+    if ((uint64_t)va + span + PAGE_SIZE == mmio_next) { mmio_next = va; return; }
+    if (mmio_released_count < MMIO_RELEASED_MAX) {
+        mmio_released[mmio_released_count].va = va;
+        mmio_released[mmio_released_count].span = (uint32_t)span;
+        mmio_released_count++;
+    }
 }
 
 void vmm_revoke_mmio(void *mapped, uint32_t bytes)

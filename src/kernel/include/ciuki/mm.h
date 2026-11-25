@@ -89,15 +89,20 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached);
 const void *vmm_map_physical_ro(uint32_t phys, uint32_t bytes);
 /* A reusable, private MMIO window; reserve once, revoke before firmware,
  * then replace only after validating device ownership and metadata. */
-void *vmm_reserve_mmio(uint32_t capacity);
-void vmm_revoke_mmio(void *mapped, uint32_t bytes);
-void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_reserve_mmio(uint32_t capacity);
+CKM_EXPORT void vmm_revoke_mmio(void *mapped, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): give a reserved window
+ * back (its pages are revoked first). A module that reserved windows for its
+ * load releases them in its exit; a later reservation of the same capacity
+ * reuses one. Invalid or repeated releases are ignored. */
+CKM_EXPORT void vmm_release_mmio(void *window, uint32_t capacity);
 
 /* Initial boot LFB aliases: configure MTRR before its first mapping, then
  * give console and presenter identical page attributes (WC or UC fallback). */
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes);
 /* All console/presenter aliases must be revoked before runtime replacement. */
-void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
 /* fx-animfluid round 4: a kernel-only alias of page-aligned video memory
  * inside the current framebuffer WC range, or 0 (nothing mapped) when the
  * range is not wholly write-combined. Revoke with vmm_revoke_mmio. */
@@ -117,7 +122,7 @@ struct vmm_tlb { bool pse, pge; uint32_t large, large_ro, tables; };
 void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
-bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+CKM_EXPORT bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
 /* fx-gpuplat round 4 (core/vmm.c; docs/design/gpu-platform-complete.md
  * 13.1): memory types of RAM pages. vmm_cache_pte gives the PTE bits of a
  * type (WC: PWT once PAT index 1 is write-combining, mtrr.c; else PCD,

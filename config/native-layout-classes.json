@@ -18738,6 +18738,8 @@
          ["79c22f24153413c2f6c6546942b1ddefa12dd9aa09d255ff12964b8a9e65b6cc", [325]],
          ["2e849a81b9144a2c9e6823e6fe93fef4d5d487b6eaf8c4e44af7f37424085da7", [326]],
          ["4dc02db98d0460406975940fc0d65d52080053ce8b8e10f8547f9e4c4df91bc5", [396]],
+         ["fc5b50575b9c86524b75c49b0fc4cd58886bfcb5360b4c1e0eedb20f834812e2", [434]],
+         ["5b1acf403d169974aa4871b832926235c937658f6751213f17d2c538c82eb70e", [435]],
          ["e021c93c4d85cf7ef902cc14efe4cda3441af799486c1767c285f7ad676e6a9e", [339]],
          ["962f6d1862fe64626e0c364dd89565e0f1ffb55849c1a1b73dd7657f836d4e53", [340]],
          ["a84b53aeaa06f18e5b0e17f4f22a9bf7f554b54432f46e1a68a34c740d4e7e33", [341]],
@@ -18859,7 +18861,6 @@
          ["b7c667f60771490bd23c899e29de193bbc8b7a7df2f831b12cedaca5aaa0e0e2", [344]],
          ["b957140f255ed123166293b5cd2935cececded12885de40e38c10cc55e9e6acf", [320]],
          ["bbde2f414915507ab5377833e6d7d301f72dafc1fb23bc5fec0a926d2f7bdfec", [54]],
-         ["be5945921e8c188ee84cae4807872bc2c3e5754db050b96c22e63b493963f792", [361]],
          ["c54946225a8e9133168ebd61392dbf1935b0cc484e8fe7977cf8a2384b786de5", [364]],
          ["c5ad59f7f9d0d86fa71c019a9778b3985a7a935b6e2c0acfc9560a52d2e6c992", [327, 337, 341]],
          ["c6353c0f36e22b0ca8eff79ff8f7585d88598bb84f30a555d5227f0911adebde", [276]],
@@ -28387,8 +28388,7 @@
     "src/kernel/drivers/video/cirrus/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3e8861445c715abf881d14c45b95502400d87c39cfe707b55d77d33ba53085cf", [29]],
-         ["6904111f4ba90ada4aa7fd81e2db87675b282fee9146dc92fa38ac4e1edd2f87", [170]]
+         ["897fe1de48efc556c4e6e9b2122d6c291731425af6926e0c7585b17ca2b5baeb", [57]]
        ]}
     ],
     "src/kernel/drivers/video/i740/driver.c": [
@@ -28836,7 +28836,8 @@
     "src/kernel/drivers/video/rage128/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]]
+         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]],
+         ["c15a20fa3b3056b0c4de9a824f3f0f4c864b143e48900ac02e1f583594c85332", [448]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/engine.c": [
@@ -28947,12 +28948,6 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["315dd8234c27a4c4cfb4afa000b8e9ec0ee599292c411035cb304bc2c27f63c3", [11]]
-       ]}
-    ],
-    "src/kernel/drivers/video/riva128/README.md": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["c0eb4d72899b5ca0bc1feb2227cedda3b0b51762fed7adf5586178c24e86177b", [34]]
        ]}
     ],
     "src/kernel/drivers/video/riva128/driver.c": [
@@ -29431,14 +29426,7 @@
     "src/kernel/drivers/video/trident/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["67259033c0a1526c67999e2e6dab754218eb45a177ddffe031639b99d877f6a8", [276]],
-         ["cfb9e64536609e6e04412a18dd2b2a84dc3b197be796e69fd50ae2625e6daf1d", [43]]
-       ]}
-    ],
-    "src/kernel/drivers/video/trident/engine.c": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["b37d153599966377620f7de9afed6aeb83b50d1935e9d0d76855e7cc3b113f34", [160]]
+         ["3f3fed187feaf25b6d629247d1b6fb8c94f376b250861fb964741ccafc9cd821", [212]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/driver.c": [
@@ -36312,6 +36300,20 @@
       {"action": "reference", "folders": ["APPLICATIONS"],
        "reason": "Include of the existing native shortcut codec; no installed pathname or filesystem operation is introduced by this source dependency.", "hits": [
          ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [10]]
+       ]}
+    ],
+    "src/kernel/drivers/video/matrox/ddx.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5cef643bdb49898500bb4c2c5ffc57d8a5078ee014b82b4cb50a838ecc69f57c", [86]],
+         ["784a5f2bb2285b097912709aaf41573aece1d84b021adef0bc195b360ab93348", [182]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/crtc.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c8c36e8fdf688c5c40196e44881c5c238fde195b5fe6ece878f573b03142edc7", [28]],
+         ["9425895a263a61a2e4dd4dfe6b854a093ea94caf607bc13390b1e8000967749c", [325]]
        ]}
     ],
     "src/probes/dos/area_lfn.asm": [

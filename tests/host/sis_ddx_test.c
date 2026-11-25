@@ -2,6 +2,8 @@
 #include "xddx.h"
 #include "sis_ddx_model.h"
 #include "xf86DDC.h"
+/* The SiS config.h routes the driver's xf86InterpretEDID call here. */
+xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes);
 static struct sis_chip chip;
 static struct xddx_pci identity(uint16_t device)
 {
@@ -32,10 +34,10 @@ static void parser_tests(struct xddx *p)
     unsigned char edid[128]={0,255,255,255,255,255,255,0};
     edid[18]=1; edid[19]=3; edid[21]=32; edid[22]=24; edid[23]=120;
     unsigned sum=0; for(unsigned i=0;i<127;i++) sum+=edid[i]; edid[127]=(uint8_t)(0u-sum);
-    xf86MonPtr mon=xf86InterpretEDID(0,edid);
+    xf86MonPtr mon=xddx_interpret_edid_copy(0,edid);
     assert(mon && mon->features.hsize==32 && mon->features.vsize==24);
     assert(mon->rawData!=edid && !memcmp(mon->rawData,edid,128));
-    edid[127]^=1; assert(!xf86InterpretEDID(0,edid));
+    edid[127]^=1; assert(!xddx_interpret_edid_copy(0,edid));
     xfree(mon->rawData); xfree(mon);
     DisplayModeRec timing={.Clock=40000,.HDisplay=800,.HSyncStart=840,.HSyncEnd=968,.HTotal=1056,
         .VDisplay=600,.VSyncStart=601,.VSyncEnd=605,.VTotal=628};

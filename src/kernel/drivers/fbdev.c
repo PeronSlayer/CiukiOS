@@ -50,6 +50,7 @@ static inline uint64_t fb_read_tsc(void)
 #pragma weak display_driver_commit
 #pragma weak display_driver_slot_references
 #pragma weak display_driver_verify_companion
+#pragma weak display_driver_verify_bar
 /* Without the video registry's module support (fixtures) every driver is built in. */
 static bool fb_stub(const struct display_driver *d) { return display_driver_is_stub && display_driver_is_stub(d); }
 static bool fb_enter(struct display_binding_ref *t)
@@ -3934,6 +3935,10 @@ bool fbdev_render3d_pointer_owed(void)
 static int display_ops_verify(uint32_t provider, const void *ops, const struct kmod_device *dev, const char **field)
 {
     if (display_driver_verify_companion(provider, ops, dev)) { if (field) *field = "companion"; return -1; }
+    if (display_driver_verify_bar && display_driver_verify_bar(provider, ops, dev)) {
+        if (field) *field = "framebuffer_bar";
+        return -1;
+    }
     return 0;
 }
 static bool display_binding_is_current(struct kmod_binding b)

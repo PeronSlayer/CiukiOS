@@ -229,6 +229,38 @@ static void topology_test(void)
     gpu_sub_used = false; gpu_count = 1;
     puts("PASS kmod display topology: a master plus subordinate die counts as one display from manifest companions before the load; companion() agreement is checked after it");
 }
+/* fx-xddxinteg round 4: a display PCI record's own framebuffer BAR (the X.Org
+ * Cirrus DDX's Laguna chips decode the frame in BAR 1, the rest in BAR 0). */
+static unsigned module_bar_for_answer;
+static unsigned module_bar_for(const struct pci_func *p) { (void)p; return module_bar_for_answer; }
+static void bar_test(void)
+{
+    /* The provider says BAR 1 (kb_setup), the device record BAR 2, the frame decodes in BAR 2. */
+    kb_setup(1); mf.devices[0].framebuffer_bar = CKM_FB_BAR(2); table_built = false;
+    gpu.bar[1] = 0x10000000u; gpu.bar[2] = device.phys;
+    const struct display_driver *d = display_driver_bind(&device);
+    CHECK(display_driver_is_stub(d) && owner == &gpu && !module_probes && !binds);
+    /* The record decides, not the provider: without it the stub reads BAR 1 and owns nothing. */
+    kb_setup(1); table_built = false; gpu.bar[1] = 0x10000000u; gpu.bar[2] = device.phys;
+    CHECK(!display_driver_bind(&device));
+    /* verify (KM9 step 15.1): the loaded driver's framebuffer_bar_for must agree with the record. */
+    kb_setup(1); mf.devices[0].framebuffer_bar = CKM_FB_BAR(2); table_built = false;
+    struct kmod_device kd = {.kind = KMOD_DEVICE_PCI, .bus = gpu.bus, .dev = gpu.dev, .fn = gpu.fn, .vendor = 0x1234, .device = 0x5678};
+    CHECK(display_driver_verify_bar(0, &module_driver, &kd) == -1);          /* framebuffer_bar 1, record BAR 2 */
+    module_driver.framebuffer_bar_for = module_bar_for; module_bar_for_answer = 2;
+    CHECK(!display_driver_verify_bar(0, &module_driver, &kd));
+    module_bar_for_answer = 1;
+    CHECK(display_driver_verify_bar(0, &module_driver, &kd) == -1);
+    const char *field = 0;
+    CHECK(display_class_ops.verify(0, &module_driver, &kd, &field) == -1 && field && !strcmp(field, "framebuffer_bar"));
+    /* No record of its own: the provider's BAR 1 against the driver's. */
+    kb_setup(1); table_built = false;
+    CHECK(!display_driver_verify_bar(0, &module_driver, &kd));
+    module_driver.framebuffer_bar_for = module_bar_for; module_bar_for_answer = 0;
+    CHECK(display_driver_verify_bar(0, &module_driver, &kd) == -1);
+    kb_setup(1); gpu.bar[2] = 0;
+    puts("PASS kmod display per-device BAR: a PCI record's own framebuffer BAR nominates the stub; the loaded driver's framebuffer_bar_for must agree (verify field=framebuffer_bar)");
+}
 static void load_test(void)
 {
     kb_setup(1); module_modes = true;
@@ -361,32 +393,59 @@ static void copies_and_clears_test(void)
     CHECK(display_driver_commit(&module_driver, &module_driver, (struct display_binding_ref){1, 1}) == -EINVAL);
     puts("PASS kmod display registry slots: summary and software reasons are copies; the slot check finds bound/table/stub slots; unbind clears them and the record cache; reload at the same address is a new driver");
 }
+static const char *quoted_after(const char *text, const char *key, char *out, size_t size)
+{
+    const char *p = strstr(text, key);
+    if (!p || !(p = strchr(p + strlen(key), '"'))) return 0;
+    size_t n = 0;
+    for (p++; *p && *p != '"' && n + 1 < size; p++) out[n++] = *p;
+    out[n] = 0;
+    return out;
+}
 static void module_declaration_test(void)
 {
-    /* CIRRUS.CKM's declarations are the driver's: ids in the same order, the attempt leaf, BAR 0, no 3D mask. */
+    /* CIRRUS.CKM's declarations are the driver's (fx-xddxinteg round 4: the X.Org Cirrus DDX):
+     * the thirteen ids of matches[] in the same order, the Laguna GD5462/5464/5464BD records
+     * naming framebuffer BAR 1 (upstream lg_driver.c 492-499; verified at load against
+     * framebuffer_bar_for), the name, the attempt leaf, provider BAR 0, no 3D mask. */
     FILE *f = fopen("src/kernel/drivers/video/cirrus/module.c", "r");
     FILE *g = fopen("src/kernel/drivers/video/cirrus/driver.c", "r");
     CHECK(f && g);
     if (!f || !g) { if (f) fclose(f); if (g) fclose(g); return; }
-    static char module_text[8192], driver_text[16384];
+    static char module_text[16384], driver_text[32768];
     size_t m = fread(module_text, 1, sizeof(module_text) - 1, f), n = fread(driver_text, 1, sizeof(driver_text) - 1, g);
     module_text[m] = driver_text[n] = 0; fclose(f); fclose(g);
-    unsigned ids[8], found = 0, driver_ids[8], driver_found = 0;
-    for (const char *p = module_text; (p = strstr(p, "CKM_PCI_ID(0, 0x1013, 0x")) && found < 8; ) {
-        p += strlen("CKM_PCI_ID(0, 0x1013, 0x"); ids[found++] = (unsigned)strtoul(p, 0, 16);
+    unsigned ids[16], bars[16], found = 0, driver_ids[16], driver_found = 0;
+    const char *list = strstr(module_text, "CKM_PCI_IDS(cirrus,");
+    for (const char *p = list; p && (p = strstr(p, "CKM_PCI_ID")) && found < 16; ) {
+        bool with_bar = !strncmp(p, "CKM_PCI_ID_BAR(", 15);
+        if (strncmp(p, "CKM_PCI_ID(", 11) && !with_bar) { p++; continue; }
+        p = strstr(p, "0x1013, 0x"); if (!p) break;
+        p += strlen("0x1013, 0x"); ids[found] = (unsigned)strtoul(p, 0, 16);
+        bars[found] = 0;
+        if (with_bar) { const char *q = strstr(p, "255, "); if (q) bars[found] = (unsigned)strtoul(q + 5, 0, 10); }
+        found++;
     }
-    for (const char *p = strstr(driver_text, "matches[]="); p && (p = strstr(p, "{0x1013,0x")) && driver_found < 8 && p < strstr(driver_text, "static struct cirrus_engine"); ) {
+    const char *table = strstr(driver_text, "matches[]={"), *table_end = table ? strstr(table, "};") : 0;
+    for (const char *p = table; p && (p = strstr(p, "{0x1013,0x")) && p < table_end && driver_found < 16; ) {
         p += strlen("{0x1013,0x"); driver_ids[driver_found++] = (unsigned)strtoul(p, 0, 16);
     }
-    CHECK(found == 4 && found == driver_found && !memcmp(ids, driver_ids, found * sizeof(ids[0])));
+    CHECK(found == 13 && found == driver_found && !memcmp(ids, driver_ids, found * sizeof(ids[0])));
+    for (unsigned i = 0; i < found; i++)
+        CHECK(bars[i] == ((ids[i] == 0xd0 || ids[i] == 0xd4 || ids[i] == 0xd5) ? 1u : 0u));
+    char module_name[64], driver_name[64];
+    CHECK(quoted_after(module_text, ".name =", module_name, sizeof(module_name)) &&
+          quoted_after(driver_text, "cirrus_driver={.id=\"cirrus\",.name=", driver_name, sizeof(driver_name)) &&
+          !strcmp(module_name, driver_name) && !strcmp(module_name, "Cirrus Logic GD54xx (X.Org DDX)"));
     CHECK(strstr(module_text, "\"CIRRUS.CKM\"") && strstr(module_text, ".id = \"cirrus\"") && strstr(module_text, ".attempt_files = {\"accel.cfg\"}") &&
           strstr(module_text, ".framebuffer_bar = 0") && strstr(module_text, ".attempt_3d_mask = 0") && strstr(driver_text, "#define ATTEMPT_LEAF \"accel.cfg\""));
-    CHECK(strstr(driver_text, ".id=\"cirrus\"") && strstr(driver_text, ".framebuffer_bar=0"));
-    puts("PASS CIRRUS.CKM declarations: provider id, name, attempt leaf, BAR and the four PCI ids equal the driver's matches[] in order");
+    CHECK(strstr(module_text, ".exit = cirrus_module_exit") && strstr(driver_text, "void cirrus_module_exit(void)"));
+    CHECK(strstr(driver_text, ".id=\"cirrus\"") && strstr(driver_text, ".framebuffer_bar=0,.framebuffer_bar_for=frame_bar"));
+    puts("PASS CIRRUS.CKM declarations: provider id, name, attempt leaf, BAR 0 and the thirteen PCI ids equal the DDX driver's matches[] in order; the three Laguna records name BAR 1; exit gives the windows back");
 }
 int main(void)
 {
-    stub_table_test(); policy_test(); topology_test(); load_test(); retained_test(); refusals_test();
+    stub_table_test(); policy_test(); topology_test(); bar_test(); load_test(); retained_test(); refusals_test();
     load_only_test(); enter_test(); copies_and_clears_test(); module_declaration_test();
     printf("kmod display registry and marker worker: %u failures\n", failures);
     return failures ? 1 : 0;
