@@ -5,7 +5,7 @@
   "stable_patch": "https://cdn.kernel.org/pub/linux/kernel/v6.x/patch-6.1.100.xz",
   "stable_patch_sha256": "6b901fd4fb2d20d305f982bc6feb5f1f92c6161752c15bb808c4ef080b173a95",
   "checksum_list": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (both hashes listed there; linux-6.1.100.tar.xz is b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9)",
-  "reconstruction": "the listed paths of linux-6.1.tar.xz patched with the drivers/gpu/drm/nouveau, include/uapi/drm/nouveau_drm.h, drivers/gpu/drm/i2c, include/drm/i2c, lib/rbtree.c and include/linux/rbtree* sections of patch-6.1.100.xz (25 nouveau files change between v6.1 and v6.1.100; none of the other paths)",
+  "reconstruction": "the listed paths of linux-6.1.tar.xz patched with the drivers/gpu/drm/nouveau, include/uapi/drm/nouveau_drm.h, drivers/gpu/drm/i2c and include/drm/i2c sections of patch-6.1.100.xz (25 nouveau files change between v6.1 and v6.1.100; none of the other paths)",
   "cross_check": "nouveau_bo.c, nouveau_gem.c, nv04_fence.c and nvkm/engine/fifo/nv40.c compared byte for byte with https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/<path>?h=v6.1.100 on 2026-11-25: identical",
   "fetched": "2026-11-25",
   "selection": "every unit of the NV30/NV31/NV34/NV35/NV36/NV40-NV4E/NV63/NV67/NV68 chip tables of nvkm/engine/device/base.c, the nvkm core and device units, the generic bar/top bases those units call, nvif, the nouveau DRM driver units of the NV30/NV40 path (nouveau_drm/abi16/bo/bo0039/chan/dma/fence/nv04_fence/nv10_fence/nv17_fence/gem/mem/ttm/vmm/sgdma/nvif/usif/prime/display/connector/fbcon/nv04_fbcon/bios/hwmon/acpi/backlight/vga, dispnv04/*), the CH7006/SIL164 encoder drivers dispnv04 binds, and every nouveau header those files include (closure of #include), plus Kconfig and the Kbuild files of the touched directories; round 2 (fx-nv30): drivers/i2c/algos/i2c-algo-bit.c, the bit-banging I2C algorithm nvkm/subdev/i2c/bus.c registers (i2c_bit_add_bus, i2c_bit_algo); patch-6.1.100 does not touch it and it is byte-identical to https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/i2c/algos/i2c-algo-bit.c?h=v6.1.100 (checked 2026-11-25); include/linux/i2c-algo-bit.h (a00e2d04...701d, likewise identical) is reproduced by the port service header, not vendored",
@@ -564,15 +564,11 @@
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/gpio.c",
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/nv40.c",
     "drivers/gpu/drm/nouveau/nvkm/subdev/volt/priv.h",
-    "drivers/i2c/algos/i2c-algo-bit.c",
     "include/drm/i2c/ch7006.h",
     "include/drm/i2c/sil164.h",
-    "include/linux/rbtree.h",
-    "include/linux/rbtree_augmented.h",
-    "include/linux/rbtree_types.h",
-    "include/uapi/drm/nouveau_drm.h",
-    "lib/rbtree.c"
+    "include/uapi/drm/nouveau_drm.h"
   ],
   "hashes": "SHA256SUMS records the upstream bytes; PATCHES.md lists every change (none)",
-  "port": "src/kernel/drivers/video/nv2d/nouveau61 (build.py lists the units compiled in each round); docs/design/f7-family-nvidia-nv30.md"
+  "port": "src/kernel/drivers/video/nv2d/nouveau61 (build.py lists the units compiled in each round); docs/design/f7-family-nvidia-nv30.md",
+  "shared_with_layer": "fx-nv30 round 8 (directive 'Round 8'): lib/rbtree.c, include/linux/rbtree.h, rbtree_augmented.h, rbtree_types.h and drivers/i2c/algos/i2c-algo-bit.c, vendored here in rounds 1-2 byte-identical to third_party/linux-drm-6.1.100 (same v6.1.100 bytes, the SHA-256 recorded there), are deleted: the shared Linux DRM layer compiles its copies once (linuxdrm/build.py LIB_UNITS and KMS_EXTRA) and its include directory comes first in the module's include order (nv2d/nouveau61/build.py includes)"
 }

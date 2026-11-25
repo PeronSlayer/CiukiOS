@@ -18,6 +18,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/ledger.h>
 #include <ciuki/kpages.h>
 #include <ciuki/kheap_limits.h>
@@ -28,6 +29,8 @@
 #include "../render3d.h"
 #include "adapter.h"
 #include "kernel.h"
+#include "irq_kernel.h"
+#include "firmware_kernel.h"
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
@@ -83,6 +86,7 @@ static struct {
      * detach, while set; the line it attached (0: none). */
     const struct linuxdrm_platform *irq_route;
     uint32_t irq_line;
+    const struct linuxdrm_platform *irq_attached;   /* round 6: the route the line is attached through */
     bool initialised;
 } ldk = { .stats = { .init_result = 1 } };
 
@@ -242,9 +246,19 @@ static void ldk_dma_free(void *ctx, void *page, uint32_t bus) { ldk_dma_free_run
 /* x86 set_pages_array_wc/uc/wb: the direct map's entries of the pages take
  * the type (vmm_direct_caching: a 4 MiB page is split in every directory
  * first; WC is PAT index 1, mtrr.c; every alias of a page keeps one type). */
+/* Lead decision N7 (round 6; doc 16.3): write-combining is PAT index 1, as
+ * Linux set_pages_array_wc makes TT/AGP pages (arch/x86/mm/pat/
+ * set_memory.c _set_pages_array: UC- first, then WC, in the direct map); a
+ * CPU without PAT keeps them write-back (Linux would make them UC-) and the
+ * layer writes the caches back around AGP use. Uncached and write-back
+ * requests change the direct map on every CPU (PCD|PWT is UC without PAT). */
 static int ldk_set_caching(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching)
 {
     (void)ctx; (void)virt;
+    if (caching == LINUXDRM_CACHING_WC && !mtrr_pat_write_combining()) {
+        ldk.stats.caching_kept_wb++;
+        return LINUXDRM_CACHING_KEPT_WB;
+    }
     int e = vmm_direct_caching(bus, pages, vmm_cache_pte(caching));
     if (e) ldk.stats.caching_refused++;
     return e;
@@ -280,16 +294,18 @@ static void ldk_unmap(void *ctx, const void *space, linuxdrm_u64 offset, linuxdr
 }
 
 /* Interrupts: the routed-line service a display owner installs
- * (linuxdrm_kernel_irq_route: fx-legacydrm's shared DRI1 core through
- * irq_kernel.c once both are linked), else the polled mode (doc 12.5, N9:
- * the layer's request_irq becomes a polled registration). */
+ * (linuxdrm_kernel_irq_route), else (round 6) the default route of
+ * irq_kernel.c (the active device's owner function through fx-legacydrm's
+ * shared DRI1 core), else the polled mode (doc 12.5, N9: the layer's
+ * request_irq becomes a polled registration). The detach goes through the
+ * route that attached. */
 static int ldk_irq_attach(void *ctx, uint32_t irq)
 {
     (void)ctx;
-    const struct linuxdrm_platform *route = ldk.irq_route;
+    const struct linuxdrm_platform *route = ldk.irq_route ? ldk.irq_route : linuxdrm_kernel_irq_default(irq);
     if (route && route->irq_attach) {
         int e = route->irq_attach(route->ctx, irq);
-        if (!e) { ldk.irq_line = irq; return 0; }
+        if (!e) { ldk.irq_line = irq; ldk.irq_attached = route; return 0; }
         if (e != -ENODEV) return e;
     }
     ldk.stats.irq_polled++;
@@ -298,10 +314,10 @@ static int ldk_irq_attach(void *ctx, uint32_t irq)
 static int ldk_irq_detach(void *ctx, uint32_t irq)
 {
     (void)ctx;
-    const struct linuxdrm_platform *route = ldk.irq_route;
+    const struct linuxdrm_platform *route = ldk.irq_attached;
     if (!ldk.irq_line || irq != ldk.irq_line || !route || !route->irq_detach) return 0;
     int e = route->irq_detach(route->ctx, irq);
-    if (!e) ldk.irq_line = 0;
+    if (!e) { ldk.irq_line = 0; ldk.irq_attached = NULL; }
     return e;
 }
 static unsigned long ldk_irq_save(void *ctx) { (void)ctx; return LDK_IRQ_SAVE(); }
@@ -313,7 +329,10 @@ static const struct linuxdrm_platform platform = {
     .dma_alloc_run = ldk_dma_alloc_run, .dma_free_run = ldk_dma_free_run, .vmap = ldk_vmap, .vunmap = ldk_vunmap,
     .set_caching = ldk_set_caching, .ram_bytes = ldk_ram_bytes, .irq_attach = ldk_irq_attach,
     .irq_detach = ldk_irq_detach, .irq_save = ldk_irq_save, .irq_restore = ldk_irq_restore, .wake = NULL,
-    .firmware = NULL, .firmware_release = NULL, .agp = NULL, .hotplug = NULL,
+    /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
+     * against the folder's manifest (firmware_kernel.c). */
+    .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,
+    .agp = NULL, .hotplug = NULL,
 };
 
 int linuxdrm_kernel_init(void)

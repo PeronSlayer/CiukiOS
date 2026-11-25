@@ -21,15 +21,18 @@
  *  - agp_bind_memory: -EINVAL for NULL or a bound object; the port's
  *    insert_memory enters the pages at pg_start; agp_unbind_memory:
  *    -EINVAL when not bound; agp_free_memory unbinds a bound object first.
- * CiukiOS difference: the pages stay write-back (no PAT change of the
- * linear map, doc 4.6), so the port writes back the CPU caches at every
- * bind whatever is_flushed says (flush_agp_cache, asm/agp.h), as for its
- * classic users. */
+ * CiukiOS difference: the port writes back the CPU caches at every bind
+ * whatever is_flushed says (flush_agp_cache, asm/agp.h), as for its
+ * classic users. Round 6 (lead decision N7): TT pages are write-combined
+ * through PAT as set_pages_array_wc makes them (the kernel platform's
+ * set_caching); on a CPU without PAT they stay write-back, and while such
+ * pages are bound ldrm_agp_coherence writes the CPU caches back before
+ * each request of a client (whose stores the device must then see). */
 #include "port.h"
 #include <linux/agp_backend.h>
 #include <asm/agp.h>
 
-struct agp_bridge_data { int acquired; uint32_t max_pages, current_pages; };
+struct agp_bridge_data { int acquired; uint32_t max_pages, current_pages, bound_pages, coherence_flushes; };
 /* An object and the number of page slots it was created with. */
 struct ldrm_agp_memory { struct agp_memory m; size_t capacity; };
 static struct agp_bridge_data bridge;
@@ -161,6 +164,7 @@ int agp_bind_memory(struct agp_memory *m, off_t pg_start)
     m->is_flushed = true;
     m->is_bound = true;
     m->pg_start = pg_start;
+    bridge.bound_pages += (uint32_t)m->page_count;
     return 0;
 }
 
@@ -173,6 +177,7 @@ int agp_unbind_memory(struct agp_memory *m)
     if (ret) return ret;
     m->is_bound = false;
     m->pg_start = 0;
+    bridge.bound_pages -= (uint32_t)m->page_count;
     return 0;
 }
 
@@ -196,6 +201,21 @@ void ldrm_agp_flush(void)
     const struct linuxdrm_agp *a = seam();
     if (a && a->flush && a->flush(a->ctx)) ldrm_record("[linuxdrm] flush_agp_cache: no AGP bridge");
 }
+
+/* Round 6 (N7): before a client's request, when write-combining was
+ * unavailable (no PAT) and write-back pages are bound in the aperture: the
+ * caches written back, so the client's stores through its write-back
+ * mapping reach memory before the device can read them (the AGP aperture
+ * is not snooped). Kernel-side stores into bound pages remain the module's
+ * flush_agp_cache, as on Linux (doc 12.4). */
+void ldrm_agp_coherence(void)
+{
+    if (!bridge.bound_pages || !ldrm_mem_kept_wb()) return;
+    ldrm_agp_flush();
+    bridge.coherence_flushes++;
+}
+
+uint32_t ldrm_agp_coherence_flushes(void) { return bridge.coherence_flushes; }
 
 /* A module that kept the bridge at unbind: released with a record (the
  * classic users of the same port must be able to acquire it). */

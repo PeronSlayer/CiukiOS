@@ -20,6 +20,14 @@ struct linuxdrm_kernel_irq_state {
     int attached;          /* the chain member is installed or its removal still refused */
     int uninstalled;       /* the member no longer enters the layer; its removal is being retried */
     uint32_t polled;       /* attaches answered -ENODEV (no proven route, quarantined line) */
+    uint32_t defaults;     /* round 6: default routes made (linuxdrm_kernel_irq_default) */
+    uint32_t no_function;  /* round 6: default routes refused: no registry function with the owner's
+                            * bus/slot/function/IDs, or the line is not the function's */
 };
 void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *);
+/* Round 6: the kernel platform's route when no owner installed one
+ * (kernel.c): these hooks for the PCI function of the active device's
+ * owner (linuxdrm_active, linuxdrm_owner_of; found in the registry), or
+ * NULL (no such function, or `irq` is not its line): the polled mode. */
+const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq);
 #endif

@@ -71,6 +71,18 @@ unsigned nv2d_architecture(uint16_t);
  * (nv2d/nouveau61), anything else none. Never both on one device. */
 enum { NV2D_3D_NONE, NV2D_3D_V33, NV2D_3D_NV61 };
 int nv2d_3d_port(uint32_t boot0);
+/* fx-nv30 round 8: the Linux 6.1.100 port's render3d backend and its record
+ * (nouveau61_platform.c, linked with NOUVEAU61_LINK). */
+struct render3d_backend;
+struct nv2d_nv61_backend_stats {
+    const char *reason;
+    int last_error;
+    uint32_t attaches, loads, load_failures, unloads, layouts, presents, present_failures;
+    uint32_t io_live, io_total, io_wc, io_uc, io_refusals, io_leaked, io_peak_pages, cookie_bytes;
+    bool qualified, loaded, lost;
+};
+const struct render3d_backend *nv2d_nv61_backend(void);
+void nv2d_nv61_get_backend_stats(struct nv2d_nv61_backend_stats *);
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
 bool nv2d_uma(uint16_t device);
 uint32_t nv2d_tail_bytes(unsigned architecture);

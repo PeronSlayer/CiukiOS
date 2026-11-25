@@ -23,7 +23,9 @@ reasons. ATA's normal lookup hides quarantined devices, so inventory needs a
 separate read-only accessor. No PCI BAR extents exist for unbound devices.
 (fx-gpuplat round 5, gpu-platform-complete.md 14.10: the registry now sizes
 every BAR once at enumeration and publishes the sizes with `pci_bar_bytes`;
-the device manager's snapshot and refresh still never size a BAR.)
+the device manager's snapshot and refresh still never size a BAR. Round 6,
+16.1: every function as Linux `pci_read_bases` does, the expansion ROM
+included, with the resource flags published by `pci_bar_flags`.)
 fs/fs_port.c owns native CMOS calendar reads (IRQ8 stays masked); its service is represented as rtc, without
 reading CMOS during inventory queries.
 

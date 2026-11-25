@@ -1875,10 +1875,14 @@ static bool legacy_open(struct px_node *n)
  * that denies them would: Windows 98 keeps it open while it is mapped.
  * Weak for the harnesses that link this file without the personality. */
 #pragma weak w32_image_entry_mapped
+/* fx-peimage: a paged image's file (fdtable.c) from its keyed open, through
+ * every cache reference and mapped view, as a mapped view's is. */
+#pragma weak file_image_backing_mapped
 static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
-    return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
-           w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
+    if (!v || !vol || !e || (e->attr & FAT_ATTR_DIR)) return false;
+    return (w32_image_entry_mapped && w32_image_entry_mapped(v, vol, e->parent, e->index, e->first)) ||
+           (file_image_backing_mapped && file_image_backing_mapped(v, vol, e->parent, e->index, e->first));
 }
 /* fx-hlacc3 round 2: the Win32 frontend tells this refusal from a share-mode
  * conflict. Round 3 (lead decision, the NT FAT driver fastfat): delete of a

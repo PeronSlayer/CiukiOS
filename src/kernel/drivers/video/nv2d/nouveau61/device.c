@@ -446,6 +446,7 @@ void nv61_get_stats(const struct nv61 *nv, struct nv61_stats *s)
     *s = nv->env.stats;
     s->clk_core_khz = s->clk_shader_khz = s->clk_mem_khz = s->temperature = -ENODEV;
     s->excluded_calls = nv->env.excluded_count;
+    s->cookie_used = nv->env.cookie_next;   /* round 8 */
     if (nv->ldev && !linuxdrm_quarantined(nv->ldev))
         (void)linuxdrm_call(read_stats, &c);
 }

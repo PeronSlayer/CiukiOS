@@ -282,7 +282,7 @@ typedef int pci_power_t;
  * The layer's struct pci_bus carries max_bus_speed (nvkm/subdev/pci/pcie.c:137
  * reads it) with Linux's whole enum pci_bus_speed: the text fx-gpuplat round
  * 6 put on the integration (8adc8d4e2), adopted verbatim (this lane's
- * amendment request 16, gpu-platform-complete.md section 20). */
+ * amendment request 16, gpu-platform-complete.md section 21). */
 struct pci_device_id {
     u32 vendor, device, subvendor, subdevice, class, class_mask;
     kernel_ulong_t driver_data;
@@ -449,7 +449,7 @@ static inline bool power_supply_is_system_supplied(void) { return true; }
  * layer, its header the vendored include/linux/i2c-algo-bit.h). The module's
  * own copies are gone. nvkm/subdev/therm/ic.c:76 reads
  * to_i2c_driver(...)->detect: the layer's struct i2c_driver carries Linux's
- * detect member since this lane's amendment request 17 (doc section 20). */
+ * detect member since this lane's amendment request 17 (doc section 21). */
 struct clk;
 struct regulator;
 struct reset_control;

@@ -131,6 +131,10 @@ static uint32_t *type_slot(uint32_t p)
     return NULL;
 }
 uint32_t ldk_test_direct_type(uint32_t p) { return *type_slot(p); }
+/* Round 6 (N7): whether PAT index 1 is write-combining (mtrr.c); the
+ * fixture's CPU has PAT unless a case clears it. */
+static bool cpu_pat = true;
+bool mtrr_pat_write_combining(void) { return cpu_pat; }
 /* PAT index 1 is WC (mtrr.c): PWT; UC: PCD|PWT; WB: 0 (vmm_cache_pte). */
 uint32_t vmm_cache_pte(int mode) { return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? PTE_PWT : 0; }
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
@@ -247,6 +251,27 @@ static int route_detach(void *ctx, uint32_t irq)
     return rt.detach_answer;
 }
 
+/* Round 6: firmware_kernel.c (its own test, linuxdrm_firmware_kernel_test.c):
+ * the platform names it; the fixture answers no file. */
+int linuxdrm_kernel_firmware(void *ctx, const char *name, const void **data, size_t *bytes, void **cookie)
+{
+    (void)ctx; (void)name; *data = NULL; *bytes = 0; *cookie = NULL;
+    return -ENOENT;
+}
+void linuxdrm_kernel_firmware_release(void *ctx, void *cookie) { (void)ctx; (void)cookie; }
+
+/* Round 6: irq_kernel.c's default route (the active device's owner
+ * function through the DRI1 core), faked: NULL unless a test installs one. */
+static const struct linuxdrm_platform *default_route;
+static unsigned default_asks;
+static uint32_t default_irq;
+const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq)
+{
+    default_asks++;
+    default_irq = irq;
+    return default_route;
+}
+
 static void reset(void)
 {
     memset(used, 0, sizeof(used)); memset(isa_used, 0, sizeof(isa_used)); high_used = false;
@@ -273,7 +298,8 @@ int main(void)
           p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&
           p->irq_restore);
     CHECK(p->vmap && p->vunmap && p->set_caching && p->unmap);
-    CHECK(!p->firmware && !p->firmware_release && !p->agp && !p->wake && !p->hotplug);
+    CHECK(p->firmware == linuxdrm_kernel_firmware && p->firmware_release == linuxdrm_kernel_firmware_release);   /* round 6, N6 */
+    CHECK(!p->agp && !p->wake && !p->hotplug);
     CHECK(p->ram_bytes(p->ctx) == 4096ull * 4096u);
     /* Clock: PIT ticks before the TSC is calibrated, monotonic after. */
     CHECK(p->now_ns(p->ctx) == 5000000ull);
@@ -371,6 +397,21 @@ int main(void)
     caching_error = 0;
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.caching_refused == 1 && st.vmap_refused == 1);
+    /* Round 6 (N7): a CPU without PAT keeps write-combining requests
+     * write-back (no direct-map change, never UC-); UC and WB still apply. */
+    cpu_pat = false;
+    c0 = caching_calls;
+    uint32_t type0 = ldk_test_direct_type(bus);
+    CHECK(p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) == LINUXDRM_CACHING_KEPT_WB && caching_calls == c0);
+    CHECK(ldk_test_direct_type(bus) == type0);                 /* the direct map is not touched */
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_UC) && caching_calls == c0 + 1 &&
+          ldk_test_direct_type(bus) == (PTE_PCD | PTE_PWT));
+    CHECK(!p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_CACHED) && ldk_test_direct_type(bus) == 0);
+    cpu_pat = true;
+    CHECK(type0 == PTE_PWT && !p->set_caching(p->ctx, wc, bus, 1, LINUXDRM_CACHING_WC) &&
+          ldk_test_direct_type(bus) == type0);                 /* back to the WC page the next case frees */
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.caching_kept_wb == 1 && st.caching_refused == 1);
     /* A run still not write-back at its free (a refused restore) is kept:
      * never handed to the PMM with another type. */
     p->dma_free_run(p->ctx, wc, bus, 2);
@@ -406,6 +447,28 @@ int main(void)
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.irq_polled == 2);
     CHECK(!linuxdrm_kernel_irq_route(NULL) && p->irq_attach(p->ctx, 11) == -ENODEV && rt.attaches == 3);
+
+    /* ---- round 6: the default route when no owner installed one ---- */
+    unsigned asks = default_asks;
+    CHECK(default_irq == 11 && asks >= 1);                     /* the polled attach above asked it (NULL) */
+    struct linuxdrm_platform byfunc = { .ctx = &rt, .irq_attach = route_attach, .irq_detach = route_detach };
+    default_route = &byfunc;
+    CHECK(!p->irq_attach(p->ctx, 9) && rt.line == 9 && default_asks == asks + 1 && default_irq == 9);
+    CHECK(linuxdrm_kernel_irq_route(&route) == -EBUSY);        /* a line is attached through the default */
+    default_route = NULL;                                      /* detach goes through the route that attached */
+    CHECK(!p->irq_detach(p->ctx, 9) && !rt.line);
+    CHECK(!linuxdrm_kernel_irq_route(&route));                 /* an installed route is asked first */
+    CHECK(!p->irq_attach(p->ctx, 7) && rt.line == 7 && default_asks == asks + 1);
+    CHECK(!p->irq_detach(p->ctx, 7) && !rt.line && !linuxdrm_kernel_irq_route(NULL));
+    default_route = &byfunc;
+    rt.attach_answer = -ENODEV;                                /* the default's claim has no proven route */
+    linuxdrm_kernel_get_stats(&st);
+    uint32_t polled = st.irq_polled;
+    CHECK(p->irq_attach(p->ctx, 9) == -ENODEV);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.irq_polled == polled + 1);
+    rt.attach_answer = 0;
+    default_route = NULL;
 
     /* ---- round 5: the client-mapping hooks (doc 13.1, D2) ---- */
     struct linuxdrm_ciuki_owner o = {0};

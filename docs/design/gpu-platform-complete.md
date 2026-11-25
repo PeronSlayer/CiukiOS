@@ -1,6 +1,6 @@
 # Shared GPU platform for complete upstream drivers (fx-gpuplat)
 
-Status: rounds 1-5, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
+Status: rounds 1-6, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
 `fx-gpu-platform-complete`). This document is the contract the R300, NV30,
 VMware SVGA and i915 lanes build on. Sections marked **Interface** are
 published now and stay stable; a lane that needs a change asks for an
@@ -44,8 +44,19 @@ the per-lane copies into the layer (`drm_gem_ttm_helper.c`, `mm/dmapool.c`,
 the PCI function vocabulary, the libdrm display copy), and added the
 verifier sync service, AGP rebind (listed patch, N8), the AGP host bridge
 of `agp_kern_info`, TTM kernel objects for command memory, BAR sizes at
-enumeration, PAT at boot, the 256 MB softpipe gate and one profile module
+enumeration, PAT at boot, the 256 MB softpipe gate (removed in round 6 by
+the owner, 16.4) and one profile module
 per family (D1).
+
+Round 6 (2026-11-25, section 16) added the kernel firmware hook (N6: Linux
+names below the FIRMWARE folder, checked against its manifest), the
+interrupt route of every whole module through fx-legacydrm's DRI1 core,
+BAR and ROM sizing of every PCI function as Linux `pci_read_bases` does,
+one PCI vocabulary (fx-r300 adopted it in the merge), client mappings of
+VRAM objects through the BAR window (D2 amended), write-back AGP pages
+with cache write-backs on CPUs without PAT (N7), softpipe without a RAM
+floor (owner decision), and a seam for an owner to take its bound device out of service
+(fx-r300 D20).
 
 ## 1. Sources
 
@@ -1896,18 +1907,18 @@ the evidence.
 
 ### 14.7 softpipe and physical RAM (lead decision R4-G1 (a))
 
-`opengl32` refuses `CIUKI_GL_SOFTWARE=softpipe` (the fixed-function
-provider stays) when `GlobalMemoryStatus` reports less than
-`GL_SOFTPIPE_MIN_PHYS` = 240 MiB of physical memory: 256 MB less up to
-16 MB a firmware or shared-memory display reserves; recorded once
-(`[gl] module refused dll=ciukigl-softpipe.dll reason=physical-ram`).
+Superseded (16.4: owner decision 2026-11-25 14:35, no RAM floor). Round 5
+made `opengl32` refuse `CIUKI_GL_SOFTWARE=softpipe` (the fixed-function
+provider stayed) when `GlobalMemoryStatus` reported less than
+`GL_SOFTPIPE_MIN_PHYS` = 240 MiB of physical memory (256 MB less up to 16 MB
+a firmware or shared-memory display reserves; recorded once as
+`[gl] module refused dll=ciukigl-softpipe.dll reason=physical-ram`).
 Measured (2026-11-25, `test_gallium_profiles.py`): a softpipe context's
 heap is about 204 MB under Wine (i686 PE module, msvcrt heap after
 `cm_create`: 204 075 091 B) and 210 MB on the host twin
 (209 620 336 B), of which 60.3 MB are resident at `cm_create` and 71.6 MB
-after one 640x480 frame (host twin `/proc/self/statm`). Decision needed:
-the 16 MB tolerance (a 256 MB machine with a 32 MB shared-memory display
-reports about 224 MB and is refused).
+after one 640x480 frame (host twin `/proc/self/statm`); these figures
+stand.
 
 ### 14.8 KMS suspend/resume around DOS sessions (lead decision)
 
@@ -1960,7 +1971,8 @@ publishes the size (entries and inventory copies; `struct pci_func` keeps
 its size, the owners' stack copies stay inside the 4 KiB frame); 0 for no
 BAR, an all-ones answer, a base above 4 GiB or 2 GiB and more. The boot log
 line is `[registry] N reservations, M PCI functions, K BARs sized`.
-This reverses the registry's "read-only inventory" wording
+(Round 6, 16.1: every header type, the ROM and the flags, exactly as Linux
+`pci_read_bases`; 2 GiB BARs published.) This reverses the registry's "read-only inventory" wording
 (`device-manager.md` notes it); the display ownership gate still never
 sizes (`display-driver-model.md`). Owners fill `linuxdrm_owner.bar_bytes`
 from it (fx-nv30's `nouveau61_platform.c` sizing goes); the existing
@@ -1972,7 +1984,8 @@ classic owners keep their known sizes.
 modules whose probe registers the `drm_device`; deferred work at a wait
 step under only sleeping locks; total `__ffs64`; shmem backing files of
 GEM objects (PATCHES.md item 39). 15: (a) the kernel side of MAP is 13.1
-(system/GTT pages, D2); a VRAM object answers `EOPNOTSUPP`, where
+(system/GTT pages, D2; round 6, 16.5: VRAM objects too, D2 amended); a
+VRAM object answered `EOPNOTSUPP` in round 5, where
 fx-nv30's host stand-in maps VRAM aperture frames, so Mesa nv30's CPU
 access to VRAM buffers must go through GART staging (its transfers mostly
 do) or a D2 amendment for aperture mappings (decision needed); (b) the
@@ -1996,7 +2009,7 @@ PATCHES.md row); the layer's PCI vocabulary, `drm_gem_ttm_helper.c`,
 | BAR sizing at boot | host model (`registry_bar_size_test.c`) | QEMU boot smoke (lead); every tester log's `[registry]` line; a board with a 64-bit BAR |
 | PAT at boot | host-tested sequence (13.1) | boot smoke; boards' `[mm] pat` line |
 | svga family module | links, imports/exports and opcode audit (14.9) | CiukiOS loader run on an SVGA II host |
-| IRQ route | host model | fx-legacydrm merged, then a module owner calling `linuxdrm_kernel_irq_route` |
+| IRQ route | host model | fx-legacydrm merged, then a module owner calling `linuxdrm_kernel_irq_route` (round 6, 16.8: merged; the default route needs no owner call) |
 
 ## 15. fx-r300 lane note (2026-11-25)
 
@@ -2172,7 +2185,284 @@ Recorded by the R300 lane (round 2); it amends no decision of this contract.
   suspend/resume subset in full (radeon: the write-back page and the fence
   location, not only the CP), or ring bookkeeping goes stale.
 
-## 16. Amendment requests from fx-nv30 round 2 (2026-11-25; pending this lane and the lead)
+## 16. Round 6: firmware hook, interrupt route, BAR sizing as Linux, one PCI vocabulary, VRAM mappings, AGP caching, owner quarantine (Interface)
+
+Round 6 (2026-11-25, directive "Round 6") merged `wt/beta-img53L` (fx-r300
+rounds 5-6, fx-legacydrm round 5 with the shared DRI1 interrupt core, the
+audio, network and Savage lanes) and applied the lead decisions on round 5:
+(1) BAR sizing for every device as Linux does; (2) softpipe floor 224 MiB
+(replaced by the owner at 14:35: no floor, 16.4);
+(3) one PCI vocabulary, adopted by fx-r300 and fx-nv30; (4) patch 0001
+accepted; (5) D2 amended for VRAM objects; (6) vmwgfx's mode configuration
+confirmed; N6 and N7. No `abi.h` record, syscall or message number changed.
+
+### 16.1 BAR sizing for every device, as Linux `pci_read_bases` (lead decision 1)
+
+`core/registry.c` `pci_size_bars` follows Linux v6.1.100
+`drivers/pci/probe.c` line by line:
+
+- which registers: `pci_setup_device` (1821-1985) calls `pci_read_bases`
+  (322-345) with six BARs and the ROM at 30h for a normal header (1898-1902;
+  a normal header whose class says PCI-PCI bridge is ignored, 1899-1900),
+  two BARs and the ROM at 38h for a PCI-PCI bridge (1950-1958), one BAR
+  and no ROM for a CardBus bridge (1968-1972, only with the CardBus class);
+  `pci_read_bases` sizes nothing for a device with non-compliant BARs
+  (326-327; the x86 list is `arch/x86/pci/fixup.c` 568-579
+  `pci_invalid_bar`, eight Intel server devices);
+- each register, `__pci_read_base` (177-320): unless the function is
+  `mmio_always_on` (a host bridge: `drivers/pci/quirks.c` 197-208, an early
+  class fixup that runs before the sizing, probe.c 1874-1875) the command
+  register is read and, when memory or I/O decode is on, written with both
+  off by a **word** write before the sizing and restored after it
+  (187-195, 250-251; `PCI_COMMAND_DECODE_ENABLE`, 165) — per register, as
+  Linux toggles it, and never the status half; the register is written with
+  its value ORed with the mask (all ones for a BAR, `PCI_ROM_ADDRESS_MASK`
+  for the ROM, keeping its enable bit), read back and restored (194-197);
+  an all-ones answer is no BAR (`PCI_POSSIBLE_ERROR`, 205-213); a 64-bit
+  memory BAR's upper dword is sized the same way and the next register is
+  skipped (240-248, 336); the size is `pci_size` (111-131) of the answer;
+- the flags: `decode_bar` (133-163) plus `IORESOURCE_SIZEALIGN`; the ROM
+  `IORESOURCE_MEM | PREFETCH | READONLY | SIZEALIGN` and `ROM_ENABLE` when
+  bit 0 was set (342-344, 231-233); 0 when the register could not be sized
+  (308-309);
+- the 32-bit kernel: a 64-bit BAR larger than 4 GiB is `UNSET | DISABLED`
+  and one above 4 GiB `UNSET` (264-281, Linux's answer on a 32-bit bus
+  address); its size is published as 0.
+
+CiukiOS keeps interrupts off across each register's sizing (Linux only
+forbids printk while decode is off). `pci_bar_bytes(func, bar)` publishes
+the size and the new `pci_bar_flags(func, bar)` the flags (Linux's
+`include/linux/ioport.h` values, `PCI_RES_*` in `registry.h`), for BARs
+0-5 and `PCI_BAR_ROM` (6); the inventory's `bar[]` values stay those of
+normal headers. The boot line is `[registry] N reservations, M PCI
+functions, K BARs sized, R ROMs sized`. Round 5 refused a 2 GiB BAR (0);
+round 6 publishes it (0x80000000). Host test: `tests/host/registry_bar_size_test.c`
+(ten functions: host bridge, display with ROM, three 64-bit BARs, decode
+off, all ones, 2 GiB, PCI-PCI bridge with ROM at 38h, CardBus, a
+mismatched class, a non-compliant device; per-register word writes of the
+command register counted, the status half never written).
+
+Defect of round 5 found and fixed here: `probes/registry_probe.c` compiles
+`registry.c` a second time with every name renamed into a fixture
+namespace; round 5's `pci_bar_bytes` (a global) and its statics were not
+renamed, so the kernel link would have defined `pci_bar_bytes` twice and
+`tests/host/kernel_sync_test.c` did not compile. Every name of rounds 5-6
+is now in that rename list (`cpu_outw` included, a fixture word write).
+
+### 16.2 Kernel firmware hook (N6)
+
+Lead decision N6: a firmware file keeps its Linux name below the FIRMWARE
+folder (`FOLDER_ID_FIRMWARE`, `C:/System/firmware`) with at most one
+subfolder level, and a manifest in the folder serves the kernel's check.
+
+- Image (`scripts/build_image.py` `firmware_payloads`): destinations are
+  `/System/firmware/<name>` or `/System/firmware/<vendor>/<name>`, each
+  component `[A-Za-z0-9._+-]+` (the layer's `plain_name` rule), never
+  `manifest.txt`; the subfolders are created; with a stage folder the
+  function writes `manifest.txt` there and installs it at
+  `/System/firmware/manifest.txt`: a comment line, then one line per
+  installed file of `assets/firmware/manifest.json`, sorted, `<sha256 lower
+  hex> <bytes> <name below the folder>`. `R300_cp.bin`/`R420_cp.bin` move
+  to `/System/firmware/radeon/` (the names `r100_cp_init_microcode`
+  requests); the classic flat files (`R100_cp.bin`, `R200_cp.bin`,
+  `r128_cce.bin`) stay where their loaders read them.
+- Kernel (`linuxdrm/firmware_kernel.c`, the platform's `firmware` and
+  `firmware_release`): Linux reads the name below each `fw_path[]`
+  directory with no checksum (`drivers/base/firmware_loader/main.c`
+  487-580 `fw_get_filesystem_firmware`); CiukiOS has one directory and
+  checks the manifest first: the manifest's size bounds its read (64 KiB
+  at most), the name's line gives size and SHA-256, the file's size is
+  compared before it is read, its bytes are hashed with the kernel's
+  `sha256`; then a page run holds the bytes until `release_firmware`.
+  Missing manifest, unlisted name or missing file: `-ENOENT` (Linux's
+  answer for no file); size or digest that differs, a malformed line of the
+  name, two directory levels: `-EINVAL`, recorded; interrupts disabled:
+  `-EBUSY`. Thread context only (the system volume through `sysvc_table`,
+  the path through `sysvc_folder_path`).
+- With the hook in the platform a module declaring `LINUXDRM_SVC_FIRMWARE`
+  binds on the kernel platform; fx-r300's handover owner, which asks the
+  hook before it loads the module, finds the microcode. `RADEON_KMS_LINK`
+  in `scripts/build_kernel.py` is now the whole link step (the lead's
+  switch, then the boot-memory audit).
+
+### 16.3 AGP/TT pages and PAT (N7)
+
+Linux makes a write-combined TT page WC in the direct map
+(`ttm_pool_apply_caching` -> `set_pages_array_wc`,
+`arch/x86/mm/pat/set_memory.c` `_set_pages_array`: UC- first, then WC); the
+kernel platform does the same through PAT index 1 (13.1, PAT programmed at
+boot, 14.6). On a CPU without PAT (Pentium Pro, Pentium II, Celeron before
+Coppermine), where Linux would leave such pages UC-, lead decision N7
+keeps them write-back: `set_caching` answers the new
+`LINUXDRM_CACHING_KEPT_WB`, the layer records the pages as cached (client
+mappings and kernel views follow them: never a mixed alias), records once
+"write-combining unavailable (no PAT)", and while such pages are bound in
+the AGP aperture every client request (`linuxdrm_ioctl`) first writes the
+CPU caches back through the seam's `flush` (`ldrm_agp_coherence`: the
+aperture is not snooped, the client's stores through its write-back
+mapping must reach memory first). The port's flush at every bind stays.
+Kernel-side stores into bound pages remain the module's
+`flush_agp_cache()`, as upstream requires of an AGP user (12.4). UC and WB
+requests change the direct map on every CPU (PCD|PWT is UC without PAT).
+Stats: `caching_kept_wb`, `agp_coherence_flushes` (appended to
+`struct linuxdrm_stats`), `linuxdrm_kernel_stats.caching_kept_wb`.
+
+### 16.4 softpipe without a RAM floor (owner decision, replaces lead decision 2)
+
+Owner decision 2026-11-25 14:35: softpipe is always available, as upstream
+(Mesa has no RAM gate for it). `opengl32`'s physical-RAM refusal of rounds
+5-6 (`GL_SOFTPIPE_MIN_PHYS`, 240 then 224 MiB, `GlobalMemoryStatus`, the
+`physical-ram` record) and its selection scenarios are removed;
+`CIUKI_GL_SOFTWARE=softpipe` selects softpipe on every machine. The
+measured footprint of 14.7 (about 204 MB of heap per context in the PE DLL)
+stays the reference for what a small machine pays.
+
+### 16.5 VRAM objects through the BAR window (lead decision 5, D2 amended)
+
+Upstream radeon and nouveau fault a VRAM object into a client through the
+aperture: `ttm_bo_vm.c` 223-245 inserts `ttm_bo_io_mem_pfn` frames with
+`ttm_io_prot` for an `is_iomem` resource, and `radeon_ttm.c` 288-295 /
+`nouveau_bo.c` 1129-1139 place `TTM_PL_VRAM` at the aperture's bus
+address plus the object's offset, `ttm_write_combined`. `linuxdrm_map_pages`
+now accepts such a frame (it used to refuse every frame that is not one of
+the layer's pages) when it lies inside the VRAM the owner lent for 3D
+(`vram_first .. vram_first + vram_bytes` of one of its BARs: never its
+scanout, cursor, 2D reservations or registers) and is write-combined or
+uncached, never cached (`EOPNOTSUPP` otherwise). The kernel side needed no
+change: device areas carry the frame's memory type (13.1), WC being PWT
+(PAT index 1) and, without PAT, UC- (PCD), which an MTRR write-combining
+range over the aperture turns into WC. fx-nv30 amendment 15(a) is settled:
+Mesa nv30's CPU access to VRAM buffers maps them as upstream does. Host
+test: `gallium_map_test.c` (TT -> VRAM -> TT with the contents both ways
+through the BAR window, a VRAM object's client stores seen by the module,
+a cached I/O mapping of VRAM refused).
+
+### 16.6 One PCI vocabulary (lead decision 3)
+
+The layer's `ciuki_linuxdrm.h` holds `struct resource`, the
+`IORESOURCE_*` flags and `resource_size`/`resource_type`, `struct
+pci_bus` (`number`, `self`, `max_bus_speed` with Linux's `enum
+pci_bus_speed`), `struct pci_dev` (Linux member names: identity, `devfn`,
+`class`, `revision`, `irq`, `dma_mask`, `resource[DEVICE_COUNT_RESOURCE]`,
+`pcie_cap`, `is_busmaster`, `msi_enabled`, `no_64bit_msi`, the platform ROM
+copy), `PCI_ROM_RESOURCE`, `to_pci_dev` and the `pci_resource_start/end/
+flags/len` macros. A module's glue fills its owner's function from
+`struct linuxdrm_owner` (and, where it needs the decode flags,
+`pci_bar_flags` of 16.1); configuration-space access, ROM, power and MSI
+stay module glue on the owner's accessors.
+
+fx-r300 (adopted in this merge): `ciuki_radeon_kms_ldrm.h` lost its
+`struct pci_dev`, `struct pci_bus`, `to_pci_dev`, `DEVICE_COUNT_RESOURCE`,
+`IORESOURCE_IO/MEM`, `pci_resource_start/len/flags`, the byte-order
+macros, `sprintf` and the I2C types the layer carries since its round 4;
+`device.c` fills `resource[0..2]` (BAR0 prefetchable VRAM, BAR1 I/O, BAR2
+registers) and initialises the mode configuration as `radeon_modeset_init`
+begins (`radeon_display.c` 1582-1583, cleaned at unload as 1656-1663) in
+place of round 5's list initialisation; `port.c` lost `pci_resource_flags`,
+the `agp_copy_info` interposition (the layer fills `agp_kern_info.device`,
+D17) and `list_sort`; `excluded.c` lost the stand-ins of
+`drm_kms_helper_poll_*`, `drm_modeset_lock_all/unlock_all`,
+`drm_helper_hpd_irq_event`, `drm_helper_connector_dpms` and
+`drm_helper_resume_force_mode` (the layer compiles those units); its copy
+of `drm_gem_ttm_helper.c/.h` left `third_party/linux-radeon-6.1.100`
+(`UPSTREAM.json` `round6_merge`, `PATCHES.md`). `test_radeon_kms.py`
+passes on the result (kernel tier, host tier, R300 model).
+
+fx-nv30 (`wt/nv30` at 1a6d74e69), at its merge, in
+`nouveau61/include/ciuki_nv61_linux.h`: delete `IORESOURCE_IO/MEM`,
+`DEVICE_COUNT_RESOURCE` (its 12 becomes the layer's 11; the module indexes
+BARs 0-5 only), `struct resource`, `enum pci_bus_speed` (its PCIe subset),
+`struct pci_bus`, `struct pci_dev`, `to_pci_dev` and the inline
+`pci_resource_start/end/flags/len`; replace the `is_pcie` bit with the
+layer's `pcie_cap` (its `pci_is_pcie` returns `p->pcie_cap != 0`, as
+Linux's `pci_is_pcie`), keep `enabled`/`master` as glue state outside the
+structure (or use the layer's `is_busmaster`); `device.c` keeps filling
+`resource[i]` and sets `.flags` from `pci_bar_flags` when the owner passes
+the registry function; size BARs through `pci_bar_bytes` (14.10); then
+`test_nouveau61` (or its suite) on the result, expecting the same kind of
+duplicate-definition removals as fx-r300 above.
+
+### 16.7 An owner takes its bound device out of service (fx-r300 D20)
+
+`linuxdrm_quarantine_by_owner(dev, reason)` (linuxdrm.h): from then on the
+module's interrupt action is never dispatched (interrupt or polled mode:
+`irq.c` `dispatchable`), and clients are refused with `-EIO`:
+`linuxdrm_open`, `linuxdrm_ioctl` (except `DRM_IOCTL_GEM_CLOSE`, which still
+releases), `linuxdrm_map`, `linuxdrm_map_pages` (no new fault reaches lost
+hardware) and `linuxdrm_bo_vmap`; close and unmap still release. Unlike the
+layer's own quarantine (a BUG or a hung wait keeps module and memory for
+the boot, section 6), the owner's teardown still runs module code
+(`linuxdrm_call`: stop the engine, force fence completion, fx-r300 13.4)
+and `linuxdrm_unbind` unloads the module. Flags only: any context, also the
+owner's interrupt-time loss detection; `linuxdrm_owner_lost(dev)` reads it;
+stats `owner_lost`, `owner_lost_refusals`. The owner revokes its clients'
+existing mappings itself (the adapter's `linuxdrm_ciuki_revoke`). fx-r300
+adopts it in `radeon_kms_lost` in place of its own `disable_irq_nosync` and
+local refusal (its lane's change: its LOST tests then assert the layer's
+refusals).
+
+### 16.8 The interrupt route on the DRI1 core (`irq_kernel.c` linked)
+
+fx-legacydrm round 5's DRI1 core is in the tree, so `irq_kernel.c` is
+compiled without its `__has_include` guard and the kernel platform routes
+every whole module's `request_irq` through it with no owner wiring: the
+platform's `irq_attach` asks, in order, the route an owner installed
+(`linuxdrm_kernel_irq_route`), else the default route
+(`linuxdrm_kernel_irq_default`: the PCI registry function with the active
+device's owner `bus/slot/function` and IDs, whose `irq_line` must be the
+requested line; `dri1_kernel_claim` on the DRI1 display slot), else the
+polled mode (N9). `irq_detach` goes through the route that attached. The
+chain member enters `linuxdrm_irq` of `linuxdrm_active()` — the device
+being bound, else the bound one — and `linuxdrm_irq` now serves a device
+during its probe (Linux delivers an interrupt as soon as `request_irq`
+returns; radeon's ring and IB tests wait for one). A slot held by a
+classic DRI1 owner answers `-EBUSY` (the one display owner rule). Host
+tests: `linuxdrm_irq_kernel_test.c` (default route: found, refused for a
+missing function, another device at the address or another line, kept
+while attached), `linuxdrm_kernel_test.c` (owner route first, default
+second, detach through the attaching route), `linuxdrm_round3_test.c`
+(an interrupt raised inside the probe is handled there).
+
+### 16.9 Decisions 4 and 6
+
+Patch 0001 (AGP rebind after unbind, also freeing a bound object's
+`agp_memory` at destroy) is the layer's first listed Linux change
+(`linuxdrm/patches/`, `third_party/linux-drm-6.1.100/PATCHES.md` item 41),
+unchanged. vmwgfx's `vmw_kms_init` initialises and cleans the mode
+configuration the upstream way (14.1), unchanged.
+
+### 16.10 Merge notes
+
+- `sdk/gallium`: the r300 libraries and `r300.c` are listed in
+  `profiles.FAMILY_LIBRARIES`/`FAMILY_GLUE`, so the softpipe and svga
+  profile modules leave them out; `libdrm_radeon` is compiled for the host
+  module only; the r300 module (`MODULE_FAMILIES`, its libdrm in the
+  profile link) is fx-r300's to add; `families.c` lists r300 in the host
+  module and in a `CG_MODULE_FAMILY_R300` module.
+- `abi.h`: `CIUKI_DRM_WAIT_VBLANK` (12) and `CIUKI_DRM_AGES` (13) of
+  fx-legacydrm beside this layer's MAP/UNMAP/PRESENT requests; no number
+  reused.
+- Integration defects met (not this layer's): `tests/host/devices_test.c`
+  carried both lanes' lines of `second_nic_catalogue` after the
+  integration merge 536f21b54 (fixed here as the union of the two NIC
+  lists); `devices_test` still fails to link on the integration because
+  `core/devices.c` references fx-audiomore's `audioroute_native_ops`,
+  which that test does not link (left to the integration).
+
+### 16.11 Open, with the evidence each needs
+
+| Piece | Status | Needs |
+| --- | --- | --- |
+| Firmware hook (N6) | host model of the folder and manifest; image payload tests | QEMU boot with a first R300 open (lead), then an R300/R420 board's `[linuxdrm] firmware radeon/R300_cp.bin loaded` line |
+| `RADEON_KMS_LINK` | the hook and the route are in the platform | the lead's switch and boot-memory audit |
+| BAR sizing as Linux | host model of ten functions | QEMU boot smoke (`[registry] ... ROMs sized`); tester logs, a board with a PCI-PCI bridge and a CardBus bridge |
+| Default interrupt route | host models (route, chain, probe-time interrupt) | QEMU smoke with vmwgfx (SVGA II IRQ) or an R300 board: `irq_mode` interrupt in the layer's stats |
+| N7 without PAT | host model | a Pentium II with an AGP whole-module board (rare in the baseline) |
+| VRAM client mappings | host end-to-end model | fx-nv30's Mesa tier through the adapter; an R300/NV3x board |
+| Owner quarantine (D20) | host model | fx-r300's LOST path adopting it |
+| fx-nv30 PCI vocabulary | steps in 16.6 | its merge |
+
+## 17. Amendment requests from fx-nv30 round 2 (2026-11-25; pending this lane and the lead)
 
 Renumbered 16-19 at fx-nv30 round 7 (2026-11-25), when the merge of the
 integration (gpuplat round 5, 008d27d22) joined them with this lane's
@@ -2217,7 +2507,7 @@ changed or replaced here.
    for targets without a video front end) because hardware drivers
    reference `vl_*`.
 
-## 17. Amendment requests from fx-nv30 round 3 (2026-11-25; pending this lane and the lead)
+## 18. Amendment requests from fx-nv30 round 3 (2026-11-25; pending this lane and the lead)
 
 6. **Verifier sync service** (4.2/4.3, decision D5): a CiukiOS verifier that
    must read GPU memory (nouveau pre-NV50 fragment programs and index data,
@@ -2246,7 +2536,7 @@ changed or replaced here.
    function they use (fx-nv30 design section 15.6). Proposed: vendor the
    unit once here, next to TTM, for every TTM module.
 
-## 18. Amendment requests from fx-nv30 round 4 (2026-11-25; pending this lane and the lead)
+## 19. Amendment requests from fx-nv30 round 4 (2026-11-25; pending this lane and the lead)
 
 Round 4 of fx-nv30 runs the whole Linux 6.1.100 nouveau module (nvkm,
 nvif and the 18 nouveau DRM units, unmodified apart from three listed
@@ -2352,7 +2642,7 @@ ASan/UBSan) passes with them.
     with the same property (r128, mga, savage DRI1-era layouts) can use
     the same pattern; the layer could offer it as a helper.
 
-## 19. Amendment requests from fx-nv30 round 5 (2026-11-25; the exact diff of 9, 11, 13 and 14)
+## 20. Amendment requests from fx-nv30 round 5 (2026-11-25; the exact diff of 9, 11, 13 and 14)
 
 Lead decision of fx-nv30 round 5: the layer amendments 11, 13 and 14 that
 fx-nv30 applied in `linuxdrm/` stay until fx-gpuplat round 5 adopts or
@@ -2688,7 +2978,7 @@ index 976c244f2..fe40cef75 100644
      unsigned rcu_nesting, srcu_nesting;
 ```
 
-## 20. Amendment requests from fx-nv30 round 7 (2026-11-25; applied in `wt/nv30`, pending fx-gpuplat and the lead)
+## 21. Amendment requests from fx-nv30 round 7 (2026-11-25; applied in `wt/nv30`, pending fx-gpuplat and the lead)
 
 Found while merging 008d27d22 (fx-gpuplat round 5) into `wt/nv30` and
 running the nouveau module, libdrm_nouveau and the unmodified Mesa nv30
@@ -2764,7 +3054,7 @@ index 19aa98bac..5b2e42b3b 100644
      void (*shutdown)(struct i2c_client *client);
      struct device_driver driver;
      const struct i2c_device_id *id_table;
-+    /* fx-nv30 amendment request 17 (doc section 20): Linux's detect
++    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
 +     * callback (include/linux/i2c.h), which nouveau's
 +     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
 +     * here (i2c_new_client_device answers -ENODEV first). */
@@ -2781,7 +3071,7 @@ index c616d70f9..60c4cb595 100644
  {
      const char *name = m->name ? m->name : "module";
 -    bool modeset = m->driver->driver_features & DRIVER_MODESET;
-+    /* fx-nv30 amendment request 18 (doc section 20): a module whose own
++    /* fx-nv30 amendment request 18 (doc section 21): a module whose own
 +     * probe allocates and registers its drm_device (amendment 11, 14.11:
 +     * nouveau's static driver_pci) names no driver here, so its features are
 +     * known only after the probe; it is treated as DRIVER_MODESET for the
@@ -2800,7 +3090,7 @@ index 372c8a520..113a97f05 100644
      uint32_t irq;
      uint32_t vram_first, vram_bytes;
      uint32_t ram_budget;
-+    /* fx-nv30 amendment request 19 (doc section 20; the D2 amendment of
++    /* fx-nv30 amendment request 19 (doc section 21; the D2 amendment of
 +     * 2026-11-25, fx-gpuplat round 6 decision 5): bit b set lets a client
 +     * MAP the VRAM frames the module's fault handler inserts inside the
 +     * owner's lent window bar[b]/bar_bytes[b] (bar_map[b] set),
@@ -2848,7 +3138,7 @@ index e4dcc2224..fd4015f6f 100644
  
 +/* Lead decision of 2026-11-25 (fx-gpuplat round 6 decision 5, the D2
 + * amendment; fx-nv30 amendment 15(a), implemented as fx-nv30 amendment
-+ * request 19, doc section 20): a VRAM object may be mapped by its client
++ * request 19, doc section 21): a VRAM object may be mapped by its client
 + * through the BAR window, write-combined, as upstream nouveau and radeon do
 + * (nouveau_bo.c:1128-1139 nouveau_ttm_io_mem_reserve: bus.offset = BAR1 +
 + * the object's VRAM offset, bus.is_iomem, ttm_write_combined; ttm_bo_vm.c
@@ -2892,7 +3182,7 @@ index e4dcc2224..fd4015f6f 100644
 -        ret = drm_gem_vmap(obj, &v->map);
 -        dma_resv_unlock(obj->resv);
 -    }
-+    /* fx-nv30 amendment request 20 (doc section 20): in v6.1.100 the caller
++    /* fx-nv30 amendment request 20 (doc section 21): in v6.1.100 the caller
 +     * of drm_gem_vmap does not hold the object's reservation
 +     * (drm_client.c:347 drm_client_buffer_vmap); the TTM helper every TTM
 +     * module uses takes it itself (drm_gem_ttm_helper.c:69 drm_gem_ttm_vmap:
@@ -2916,4 +3206,254 @@ index e4dcc2224..fd4015f6f 100644
      drm_gem_object_put(v->obj);
      memset(view, 0, sizeof(*view));
      ldrm_leave(&f);
+```
+
+## 22. fx-nv30 round 8: listed layer changes after fx-gpuplat round 6 (2026-11-25; applied in `wt/nv30`, pending fx-gpuplat and the lead)
+
+Directive "Round 8" of fx-nv30: the merge of `wt/beta-img53L` (d340fe080,
+fx-gpuplat round 6) with the layer's version winning (one helper, its
+name: `map.c` `vram_frame`; this lane's `bar_frame` is deleted), and this
+lane's struct field, KMS-policy fix and vmap lock fix carried as listed
+layer changes. Section 16 is fx-gpuplat round 6's; this lane's sections
+16-20 became 17-21 (code references follow). Status of section 21's
+requests and the one new change:
+
+| # | Change | Status after the merge |
+| --- | --- | --- |
+| 16 | `pci_bus.max_bus_speed` | in the integration (fx-gpuplat round 6 text); no diff left |
+| 17 | `i2c_driver.detect` | carried (`ciuki_linuxdrm.h`) |
+| 18 | `ldrm_kms_policy` with no driver record (the KMS-policy fix) | carried (`kms.c`) |
+| 19 | `linuxdrm_owner.client_bars` (the struct field) | carried, now a narrowing of the layer's `vram_frame`: nonzero names the BARs whose heap frames clients may map; 0 keeps the layer's rule for every BAR (r300, svga unchanged; the layer's own VRAM tests pass unchanged). Nouveau names BAR1 only, so a frame at `vram_first` of BAR0 (registers) or of the NV40 RAMIN BAR is never VRAM |
+| 20 | `linuxdrm_bo_vmap` without the reservation (the vmap lock fix) | carried (`map.c`) |
+| 22 | `linuxdrm_owner.io_ctx/io_map/io_unmap` and `ldrm_ioremap`'s on-demand path | new: needed to lend BAR1 whole with no whole CPU mapping (f7-family-nvidia-nv30.md 20.2); the text is identical to fx-r300 round 7's pending change (`wt/r300` working tree, read 2026-11-25 15:10), so both merges coincide |
+
+Evidence: `tests/host/test_linuxdrm.py` (both tiers), `test_linuxdrm_kernel.py`,
+`test_vmwgfx_port.py`, `test_radeon_kms.py` pass on the changed layer; the
+nouveau module test exercises 19 (BAR1 frames mapped, BAR0-only owner
+refused) and 22 (every TTM kmap and PRESENT view of a VRAM object through
+`io_map`, balanced at the unbind, none refused) on seven chip models.
+
+The exact diff against d340fe080:
+
+```diff
+diff --git a/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h b/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
+index 74ae40144..dbcff9c34 100644
+--- a/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
++++ b/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
+@@ -2187,6 +2187,11 @@ struct i2c_driver {
+     void (*shutdown)(struct i2c_client *client);
+     struct device_driver driver;
+     const struct i2c_device_id *id_table;
++    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
++     * callback (include/linux/i2c.h), which nouveau's
++     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
++     * here (i2c_new_client_device answers -ENODEV first). */
++    int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
+ };
+ #define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
+ static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }
+diff --git a/src/kernel/drivers/video/linuxdrm/kms.c b/src/kernel/drivers/video/linuxdrm/kms.c
+index c616d70f9..88e25925f 100644
+--- a/src/kernel/drivers/video/linuxdrm/kms.c
++++ b/src/kernel/drivers/video/linuxdrm/kms.c
+@@ -252,7 +252,14 @@ static void *guard_dup(struct kms_guard *g, const void *src, size_t bytes)
+ int ldrm_kms_policy(const struct linuxdrm_module *m)
+ {
+     const char *name = m->name ? m->name : "module";
+-    bool modeset = m->driver->driver_features & DRIVER_MODESET;
++    /* fx-nv30 amendment request 18 (doc section 21): a module whose own
++     * probe allocates and registers its drm_device (amendment 11, 14.11:
++     * nouveau's static driver_pci) names no driver here, so its features are
++     * known only after the probe; it is treated as DRIVER_MODESET for the
++     * declaration check, and ldrm_kms_bind drops the policy of a driver
++     * without DRIVER_MODESET to NONE (below). Before this, such a bind
++     * dereferenced the NULL driver record. */
++    bool modeset = m->driver ? (m->driver->driver_features & DRIVER_MODESET) : true;
+     if (m->kms > LINUXDRM_KMS_PROVIDER || (!modeset && m->kms != LINUXDRM_KMS_NONE)) {
+         ldrm_record("[linuxdrm] %s: mode policy %u refused (D3: LINUXDRM_KMS_OBJECTS or LINUXDRM_KMS_PROVIDER, "
+                     "only for a DRIVER_MODESET driver)", name, m->kms);
+diff --git a/src/kernel/drivers/video/linuxdrm/linuxdrm.h b/src/kernel/drivers/video/linuxdrm/linuxdrm.h
+index 290197a6a..70ffa3207 100644
+--- a/src/kernel/drivers/video/linuxdrm/linuxdrm.h
++++ b/src/kernel/drivers/video/linuxdrm/linuxdrm.h
+@@ -192,6 +192,27 @@ struct linuxdrm_owner {
+     uint32_t irq;
+     uint32_t vram_first, vram_bytes;
+     uint32_t ram_budget;
++    /* fx-r300 round 7 (appended, optional; f7-family-radeon-r300.md 15.3):
++     * on-demand io mappings of a BAR the owner does not map whole
++     * (bar_map[b] NULL), as Linux ioremap maps only the range a caller asks
++     * for (TTM: ttm_bo_util.c ttm_bo_ioremap, ttm_kmap_iter_linear_io_init;
++     * the module's own ioremap of the PCIE GART table). io_map returns a
++     * CPU mapping of [offset, offset + bytes) of BAR `bar` with `caching`
++     * (LINUXDRM_CACHING_*; the owner may give a stronger type, never a
++     * weaker one), NULL when refused; io_unmap ends it (the address io_map
++     * returned and the same bytes). Both run inside a layer operation and
++     * never re-enter the layer. NULL: only bar_map[] mappings exist. */
++    void *io_ctx;
++    void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
++    void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
++    /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
++     * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
++     * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
++     * write-combined or uncached only). Bit b set names BAR b; 0 (every
++     * owner before this field) keeps the layer's rule for every BAR. An
++     * owner whose register BARs are larger than vram_first (nouveau: BAR0,
++     * the NV40 RAMIN BAR) names its aperture only. */
++    uint32_t client_bars;
+ };
+ 
+ /* Services a module needs (struct linuxdrm_module.services). Round 2
+@@ -402,7 +423,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
+ int linuxdrm_unmap(struct linuxdrm_mapping *);
+ uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *);   /* pages */
+ /* A kernel view of the object behind a file's handle (drm_gem_object_lookup
+- * and drm_gem_vmap under the object's reservation), for PRESENT; release
++ * and drm_gem_vmap, the module's callback taking the reservation as in
++ * v6.1.100: fx-nv30 amendment request 20), for PRESENT; release
+  * with linuxdrm_bo_vunmap. -ENOENT for an unknown handle. */
+ struct linuxdrm_bo_view {
+     const void *pixels;
+diff --git a/src/kernel/drivers/video/linuxdrm/map.c b/src/kernel/drivers/video/linuxdrm/map.c
+index 4fa9e3a57..8c70d71e9 100644
+--- a/src/kernel/drivers/video/linuxdrm/map.c
++++ b/src/kernel/drivers/video/linuxdrm/map.c
+@@ -22,12 +22,14 @@
+  * service actually applied to it (doc 13.1: never a mixed alias); the
+  * kernel side maps the layer's pages (lead decision D2) and, since round 6
+  * (D2 amended), a VRAM object's frames in the owner's 3D VRAM through the
+- * BAR window, write-combined (vram_frame).
++ * BAR window, write-combined (vram_frame; an owner may narrow it to the
++ * BARs it names in client_bars: fx-nv30 listed layer change 19).
+  * linuxdrm_unmap is the vma's close (ttm_bo_vm_close: the object
+  * reference of the mapping), as munmap runs it.
+  *
+  * linuxdrm_bo_vmap is a kernel view of a handle's object for PRESENT
+- * (drm_gem_object_lookup + drm_gem_vmap under the object's reservation). */
++ * (drm_gem_object_lookup + drm_gem_vmap, whose v6.1.100 callbacks take the
++ * object's reservation themselves: amendment request 20). */
+ #include "port.h"
+ #include <linux/list.h>
+ #include <drm/drm_device.h>
+@@ -84,13 +86,18 @@ static int collect_insert(struct ldrm_fault_sink *s, unsigned long addr, unsigne
+  * The frame must lie in the VRAM the owner lent for 3D (vram_first ..
+  * vram_first + vram_bytes of one of its BARs: never its scanout, cursor,
+  * 2D reservations or registers) and be write-combined or uncached, never
+- * cached (an I/O frame is never write-back). */
++ * cached (an I/O frame is never write-back).
++ * fx-nv30 listed layer change 19 (gpu-platform-complete.md 21): an owner
++ * that names its VRAM BARs in client_bars narrows the rule to them, so a
++ * frame at vram_first of another BAR (nouveau: the BAR0 registers, the
++ * NV40 RAMIN BAR) is never taken for VRAM; 0 keeps this rule for every BAR. */
+ static bool vram_frame(const struct linuxdrm_owner *o, const struct linuxdrm_map_page *pg)
+ {
+     if (pg->caching == LINUXDRM_CACHING_CACHED || !o->vram_bytes) return false;
+     for (unsigned b = 0; b < 6; b++) {
+         linuxdrm_u64 base = o->bar[b], end = base + o->bar_bytes[b];
+         linuxdrm_u64 first = base + o->vram_first, last = first + o->vram_bytes;
++        if (o->client_bars && !(o->client_bars & (1u << b))) continue;
+         if (!o->bar_bytes[b] || first >= end) continue;
+         if (last > end) last = end;
+         if (pg->frame >= first && pg->frame + PAGE_SIZE <= last) return true;
+@@ -239,11 +246,15 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
+     if (!obj) { ldrm_leave(&f); return -ENOENT; }
+     struct ldrm_view *v = (struct ldrm_view *)view->priv;
+     v->obj = obj;
+-    ret = dma_resv_lock(obj->resv, NULL);
+-    if (!ret) {
+-        ret = drm_gem_vmap(obj, &v->map);
+-        dma_resv_unlock(obj->resv);
+-    }
++    /* fx-nv30 amendment request 20 (doc section 21): in v6.1.100 the caller
++     * of drm_gem_vmap does not hold the object's reservation
++     * (drm_client.c:347 drm_client_buffer_vmap); the TTM helper every TTM
++     * module uses takes it itself (drm_gem_ttm_helper.c:69 drm_gem_ttm_vmap:
++     * dma_resv_lock(gem->resv, NULL)). Holding it here made that second lock
++     * a BUG of the layer's wait-die check (port.c ldrm_ww_mutex_lock) for
++     * nouveau's and vmwgfx's objects. drm_gem_vmap_unlocked arrived only in
++     * v6.2. */
++    ret = drm_gem_vmap(obj, &v->map);
+     if (ret) { drm_gem_object_put(obj); memset(view, 0, sizeof(*view)); ldrm_leave(&f); return ret; }
+     view->pixels = v->map.is_iomem ? (const void *)v->map.vaddr_iomem : v->map.vaddr;
+     view->bytes = obj->size;
+@@ -260,10 +271,7 @@ void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *vie
+     if (ldrm_enter(&f, file->device)) { memset(view, 0, sizeof(*view)); return; }
+     if (__builtin_setjmp(f.jmp)) { (void)ldrm_unwound(&f); memset(view, 0, sizeof(*view)); return; }
+     ldrm_set_pid(file->pid);
+-    if (!dma_resv_lock(v->obj->resv, NULL)) {
+-        drm_gem_vunmap(v->obj, &v->map);
+-        dma_resv_unlock(v->obj->resv);
+-    }
++    drm_gem_vunmap(v->obj, &v->map);   /* amendment request 20: drm_client.c:369, the helper locks */
+     drm_gem_object_put(v->obj);
+     memset(view, 0, sizeof(*view));
+     ldrm_leave(&f);
+diff --git a/src/kernel/drivers/video/linuxdrm/mem.c b/src/kernel/drivers/video/linuxdrm/mem.c
+index 646888f8c..92d8a3af1 100644
+--- a/src/kernel/drivers/video/linuxdrm/mem.c
++++ b/src/kernel/drivers/video/linuxdrm/mem.c
+@@ -50,7 +50,8 @@ static struct {
+     uint32_t pages_live, pages_peak, refusals, runs_live;
+     int caching_recorded, vmap_recorded;
+     uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
+-    struct { const volatile void *addr; size_t bytes; } iomaps[LDRM_MAX_IOMAPS];
++    /* owned: the owner's io_map made it (fx-r300 round 7), io_unmap ends it. */
++    struct { const volatile void *addr; size_t bytes; bool owned; } iomaps[LDRM_MAX_IOMAPS];
+     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
+     struct list_head shrinkers;
+     struct ldrm_fault_sink *sink;
+@@ -437,18 +438,32 @@ int ldrm_dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_dir
+ /* ---- io mappings: the owner's BARs only ---------------------------------------- */
+ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
+ {
+-    (void)caching;   /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
+     const struct linuxdrm_device *d = owner_device();
+     if (!d || !size) return NULL;
+     for (unsigned b = 0; b < 6; b++) {
+         u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
+-        if (!d->owner.bar_map[b] || !d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
++        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
++        /* fx-r300 round 7: a BAR the owner does not map whole is mapped on
++         * demand by the owner (linuxdrm.h io_map), only the range asked for,
++         * as Linux ioremap does. */
++        if (!d->owner.bar_map[b] && (!d->owner.io_map || !d->owner.io_unmap || size > UINT32_MAX)) continue;
+         unsigned slot = LDRM_MAX_IOMAPS;
+         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
+         if (slot == LDRM_MAX_IOMAPS) return NULL;
+-        void __iomem *v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
++        void __iomem *v;
++        if (d->owner.bar_map[b]) {
++            /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
++            v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
++        } else {
++            v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
++            if (!v) {
++                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
++                return NULL;
++            }
++        }
+         mem.iomaps[slot].addr = v;
+         mem.iomaps[slot].bytes = size;
++        mem.iomaps[slot].owned = !d->owner.bar_map[b];
+         return v;
+     }
+     ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
+@@ -459,7 +474,16 @@ void ldrm_iounmap(const volatile void __iomem *v)
+ {
+     if (!v) return;
+     for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
+-        if (mem.iomaps[i].addr == v) { mem.iomaps[i].addr = NULL; mem.iomaps[i].bytes = 0; return; }
++        if (mem.iomaps[i].addr != v) continue;
++        if (mem.iomaps[i].owned) {
++            const struct linuxdrm_device *d = owner_device();
++            if (d && d->owner.io_unmap)
++                d->owner.io_unmap(d->owner.io_ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
++        }
++        mem.iomaps[i].addr = NULL;
++        mem.iomaps[i].bytes = 0;
++        mem.iomaps[i].owned = false;
++        return;
+     }
+     WARN(1, "iounmap of a mapping the layer did not make");
+ }
 ```

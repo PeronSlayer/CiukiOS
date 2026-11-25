@@ -252,7 +252,7 @@ static void *guard_dup(struct kms_guard *g, const void *src, size_t bytes)
 int ldrm_kms_policy(const struct linuxdrm_module *m)
 {
     const char *name = m->name ? m->name : "module";
-    /* fx-nv30 amendment request 18 (doc section 20): a module whose own
+    /* fx-nv30 amendment request 18 (doc section 21): a module whose own
      * probe allocates and registers its drm_device (amendment 11, 14.11:
      * nouveau's static driver_pci) names no driver here, so its features are
      * known only after the probe; it is treated as DRIVER_MODESET for the

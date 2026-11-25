@@ -11,7 +11,9 @@ i686 profiles and of opengl32's GL module selection
    installed SDK's ciuki-cc (static, --no-undefined) and without it (the
    baseline), and the sizes are recorded.
 3. pe: ciukigl-softpipe.dll (and, round 5, the svga family's
-   ciukigl-svga.dll: softpipe + svga, lead decision D1) is an i386 DLL for subsystem 4.0 at the reviewed
+   ciukigl-svga.dll: softpipe + svga, lead decision D1; fx-nv30 round 8,
+   ciukigl-nv30.dll: softpipe + nv30 + libdrm_nouveau, without the NV50+
+   units of R4-G2) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -211,8 +213,20 @@ def pe_profile(family='softpipe'):
     # The module carries softpipe and its own family only (profiles.FAMILY_*).
     functions = {f for _, _, f in text_functions(folder / (name + '.map'))[1]}
     assert 'softpipe_create_screen' in functions, name
-    for other, probe in (('svga', 'svga_screen_create'),):
+    for other, probe in (('svga', 'svga_screen_create'), ('nv30', 'nv30_screen_create')):
         assert (probe in functions) == (other == family), (name, probe)
+    if family == 'nv30':
+        # fx-nv30 round 8 (R4-G2, profiles.FAMILY_EXCLUDED_UNITS): no NV50+
+        # pipe driver, shader compiler or VP3 decoder code; the winsys' two
+        # NV50+ entry points are nouveau/nv30_module.c's.
+        nv50plus = {f for f in functions if f.startswith(('nv50_', 'nvc0_', 'nv84_', 'nv98_', 'nouveau_vp3_', 'nv50_ir'))}
+        assert nv50plus == {'nv50_screen_create', 'nvc0_screen_create'}, sorted(nv50plus)[:12]
+        assert 'nouveau_drm_screen_create' in functions, name
+        # libdrm_nouveau (its own meson flags: no -ffunction-sections, so its
+        # functions are map symbols of its objects, not .text$ sections)
+        symbols = (folder / (name + '.map')).read_text()
+        for f in ('nouveau_device_new', 'nouveau_pushbuf_kick', 'nouveau_bo_map'):
+            assert re.search(r'\s_' + f + r'\s.*libdrm_nouveau:', symbols), f'{name}: libdrm_nouveau {f}'
     sections = {s: size for s, (size, _) in pe_sections(dll).items()}
     image = int(re.search(r'SizeOfImage: (\d+)', headers)[1])
     MEASURE['pe' if family == 'softpipe' else 'pe_' + family] = {
@@ -325,7 +339,7 @@ def module_selection():
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
     env.pop('GALLIUM_DRIVER', None)
     for scenario in ('classic', 'gallium', 'missing', 'absent', 'option-softpipe', 'option-other', 'option-short',
-                     'option-unset', 'option-128mb', 'option-256mb'):
+                     'option-unset'):
         print(output([checked, scenario], env=env).strip(), flush=True)
     print(output([checked, 'real', host], env=env).strip(), flush=True)
     stages = {}
@@ -338,7 +352,7 @@ def module_selection():
     MEASURE['host_twin_softpipe_640x480'] = stages
     ctx = stages['context']['heap_bytes'] - stages['framebuffer']['heap_bytes']
     rss = stages['frame']['resident_bytes'] - stages['framebuffer']['resident_bytes']
-    print(f'PASS module selection: 11 scenarios (round 5: softpipe refused below 256 MB); host twin softpipe context heap {ctx} bytes, resident growth '
+    print(f'PASS module selection: 9 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
           f'through one 640x480 frame {rss} bytes', flush=True)
 
 
@@ -389,6 +403,7 @@ def main():
     native_profile()
     pe_profile()
     pe_profile('svga')
+    pe_profile('nv30')
     record_layouts()
     wine_run()
     module_selection()

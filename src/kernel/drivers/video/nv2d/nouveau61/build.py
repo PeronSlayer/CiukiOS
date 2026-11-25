@@ -108,6 +108,9 @@ LATER = {
 # lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice);
 # round 7: so is drivers/i2c/algos/i2c-algo-bit.c (fx-gpuplat round 4 compiles
 # it once in the layer, linuxdrm/build.py KMS_EXTRA, with the I2C core).
+# Round 8: both, and linux/rbtree*.h, are no longer vendored in
+# third_party/linux-nouveau-6.1.100 (byte-identical copies of the layer's
+# third_party/linux-drm-6.1.100 files; UPSTREAM.json shared_with_layer).
 LIB = ()
 LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
@@ -203,7 +206,8 @@ def sources():
 def includes():
     """The Kbuild include order of drivers/gpu/drm/nouveau (include,
     include/nvkm, nvkm, the driver directory), after the service headers;
-    LINUX/include supplies the vendored linux/rbtree*.h."""
+    the layer's include directories supply linux/rbtree*.h (round 8: the
+    module's own copies are gone)."""
     # Round 4: the module's own one-line headers (only those the layer does
     # not provide), then the layer's include order (linuxdrm/build.py
     # includes()), then the nouveau Kbuild order; LINUX/include supplies

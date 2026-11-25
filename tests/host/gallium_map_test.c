@@ -102,14 +102,21 @@ static void mapping_roundtrip(void)
 
     /* TT -> VRAM: TTM revokes the object's mappings before the move
      * (ttm_bo_unmap_virtual -> drm_vma_node_unmap -> the platform's unmap);
-     * the next access faults, and a VRAM page is refused (D2). */
+     * the next access faults the VRAM page in through the BAR window,
+     * write-combined (round 6, D2 amended: ttm_bo_vm_fault_reserved's
+     * io_mem frame, as radeon and nouveau map VRAM). */
     struct kernel_map_counters before = counters();
     CHECK(!move(h, CIUKIMAP_VRAM));
     struct kernel_map_counters after = counters();
     CHECK(after.revokes > before.revokes && after.revoked_pages >= before.revoked_pages + 3);
     uint32_t v = 0;
-    CHECK(!try_load(&p[5], &v) && counters().refusals == after.refusals + 1);
     CHECK(peek(h, 2 * PAGE + 8) == 0xFEEDF00Du);          /* the contents moved with it */
+    CHECK(try_load(&p[2 * PAGE / 4 + 2], &v) && v == 0xFEEDF00Du);
+    CHECK(counters().refusals == after.refusals && counters().vram_maps > after.vram_maps);
+    CHECK(kernel_map_phys((const void *)(p + 2 * PAGE / 4)) >= 0xE0000000u);
+    CHECK(try_store(&p[1], 0x5A5A0001u) && peek(h, 4) == 0x5A5A0001u);   /* the module's view of VRAM */
+    poke(h, 8, 0x5A5A0002u);
+    CHECK(try_load(&p[2], &v) && v == 0x5A5A0002u);
     /* VRAM -> TT: the next access faults the object's new pages in. */
     CHECK(!move(h, CIUKIMAP_TT));
     unsigned refaults = counters().refaults;
@@ -121,8 +128,9 @@ static void mapping_roundtrip(void)
     uint32_t phys = kernel_map_phys((const void *)p);
     CHECK(!move(h, CIUKIMAP_SYSTEM));
     CHECK(try_load(&p[0], &v) && v == 0x12345678u && kernel_map_phys((const void *)p) == phys);
-    printf("revoke and refault: a move revokes the client's pages (TT->VRAM %u pages), a VRAM page is refused at the "
-           "fault, VRAM->TT and TT->SYSTEM fault the object's current pages back with its contents PASS\n",
+    printf("revoke and refault: a move revokes the client's pages (TT->VRAM %u pages), VRAM pages fault in through "
+           "the BAR window write-combined (D2 amended) with the object's contents both ways, VRAM->TT and "
+           "TT->SYSTEM fault the object's current pages back with its contents PASS\n",
            after.revoked_pages - before.revoked_pages);
 
     /* The mapping holds the object: the handle's close does not free it. */
@@ -140,9 +148,19 @@ static void refusals(void)
     uint64_t off, voff;
     uint32_t h = create(2 * PAGE, CIUKIMAP_TT, &off);
     uint32_t vh = create(PAGE, CIUKIMAP_VRAM, &voff);
+    uint64_t coff;
+    uint32_t ch = create(PAGE, CIUKIMAP_VRAM | CIUKIMAP_IOCACHED, &coff);
     struct kernel_map_counters c0 = counters();
+    /* Round 6 (D2 amended): a VRAM object maps write-combined through the
+     * BAR window; a cached I/O mapping of VRAM is refused (EOPNOTSUPP). */
+    volatile uint32_t *vp = cg_drm_mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, voff);
+    CHECK(vp != MAP_FAILED && kernel_map_caching((const void *)vp) == WC);
+    vp[3] = 0x0BADCAFEu;
+    CHECK(peek(vh, 12) == 0x0BADCAFEu);
+    CHECK(!cg_drm_munmap((void *)vp, PAGE));
+    c0 = counters();
     errno = 0;
-    CHECK(cg_drm_mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, voff) == MAP_FAILED && errno == EOPNOTSUPP);
+    CHECK(cg_drm_mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, coff) == MAP_FAILED && errno == EOPNOTSUPP);
     CHECK(cg_drm_mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, fd, off) == MAP_FAILED && errno == EACCES);
     CHECK(cg_drm_mmap(NULL, 3 * PAGE, PROT_READ, MAP_SHARED, fd, off) == MAP_FAILED && errno == EINVAL);
     CHECK(cg_drm_mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, off + 0x100000000ull) == MAP_FAILED && errno == EINVAL);
@@ -164,8 +182,9 @@ static void refusals(void)
     uint32_t v;
     CHECK(try_load(&r[3], &v) && v == 0xABCD0123u);
     CHECK(!cg_drm_munmap((void *)r, 2 * PAGE));
-    CHECK(!drmCloseBufferHandle(fd, h) && !drmCloseBufferHandle(fd, vh));
-    printf("refusals: VRAM object EOPNOTSUPP (D2), PROT_EXEC EACCES (D6), beyond the object/unknown offset/unaligned "
+    CHECK(!drmCloseBufferHandle(fd, h) && !drmCloseBufferHandle(fd, vh) && !drmCloseBufferHandle(fd, ch));
+    printf("refusals: a VRAM object maps write-combined, a cached I/O mapping of VRAM EOPNOTSUPP (D2 amended), "
+           "PROT_EXEC EACCES (D6), beyond the object/unknown offset/unaligned "
            "offset/PROT_NONE EINVAL, unknown private request ENOTTY, foreign UNMAP EINVAL, read-only mapping keeps "
            "stores out PASS\n");
 }

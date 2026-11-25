@@ -567,6 +567,34 @@ static struct nv61_config make_config(const struct chip *c)
     return cfg;
 }
 
+/* Round 8 (directive "Round 8"; design 20.2): BAR1 is lent whole with no
+ * whole mapping, as nouveau61_platform.c owner_of lends it; the module's
+ * ioremaps of it (TTM's kmap of the NV17 fence page and of every VRAM
+ * object the kernel touches, the PRESENT views) come here: inside the owner's
+ * heap they map the board's VRAM, anything else is refused and counted. */
+static struct { uint32_t first, bytes; unsigned live, total, refused, uc; } iom;
+static void *owner_io_map(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching)
+{
+    (void)ctx;
+    if (bar != 1 || !bytes || offset < iom.first || offset - iom.first >= iom.bytes ||
+        bytes > iom.bytes - (offset - iom.first)) {
+        iom.refused++;
+        return NULL;
+    }
+    iom.live++;
+    iom.total++;
+    if (caching == LINUXDRM_CACHING_UC) iom.uc++;
+    return vram + offset;
+}
+static void owner_io_unmap(void *ctx, void *address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!address || (unsigned char *)address < vram || (unsigned char *)address + bytes > vram + VRAM || !iom.live)
+        iom.refused++;
+    else
+        iom.live--;
+}
+
 static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_first, uint32_t heap_bytes)
 {
     struct linuxdrm_owner o = {0};
@@ -576,13 +604,17 @@ static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_firs
     o.revision = (uint8_t)c->boot0; o.bus = 1;
     o.pci_class = 0x030000;
     o.bar[0] = BAR0_BUS; o.bar_bytes[0] = NV40GM_BAR0_BYTES;
-    o.bar[1] = BAR1_BUS; o.bar_bytes[1] = VRAM; o.bar_map[1] = vram;
+    o.bar[1] = BAR1_BUS; o.bar_bytes[1] = VRAM;   /* round 8: no bar_map[1]; io_map below */
     if (c->chipset >= 0x40) { o.bar[2] = BAR2_BUS; o.bar_bytes[2] = NV40GM_BAR2_BYTES; }
     o.irq = 11;
     o.vram_first = heap_first;
     o.vram_bytes = heap_bytes;
     o.ram_budget = 32u << 20;
     o.client_bars = 1u << 1;   /* round 7: the D2 amendment, as nouveau61_platform.c owner_of */
+    o.io_map = owner_io_map;
+    o.io_unmap = owner_io_unmap;
+    iom.first = heap_first;
+    iom.bytes = heap_bytes;
     return o;
 }
 
@@ -755,8 +787,9 @@ static void client_close(struct client *cl, const struct chip *c)
  * write-combined, as upstream nouveau maps it (nouveau_ttm_io_mem_reserve:
  * BAR1 + the object's VRAM offset, ttm_write_combined). The client's stores
  * land in the board's VRAM at the object's offset, the GPU's writes reach
- * the client; `refused`: the owner named no client window, so the same MAP
- * is refused (the RAM-shadow rule of D2) while a GART object still maps. */
+ * the client; `refused`: round 8: the owner named another BAR in
+ * client_bars, so the same MAP is refused (the layer's vram_frame narrowed
+ * to the named BARs) while a GART object still maps. */
 static void vram_map(struct client *cl, const struct chip *c, int refused)
 {
     uint32_t h = 0, g = 0;
@@ -1747,8 +1780,10 @@ static void test_dos_handoff(const struct chip *c)
 
     CHECK(board_up(c, ROM_PROM) == 0, "model");
     for (int generation = 0; generation < 2; generation++) {
-        /* round 7: the new generation's owner names no client window */
-        o.client_bars = generation ? 0 : 1u << 1;
+        /* round 8: the new generation's owner names only BAR0 for clients
+         * (the layer's vram_frame narrowed by client_bars): BAR1 frames of
+         * the heap are refused while GART still maps */
+        o.client_bars = generation ? 1u << 0 : 1u << 1;
         ret = nv61_bind(&io, &cfg, &o, &nv);
         CHECK(ret == 0 && nv, "%s: DOS hand-off: bind of generation %d = %d", c->name, generation, ret);
         if (!nv)
@@ -1776,6 +1811,8 @@ static void test_dos_handoff(const struct chip *c)
         unmap_all();
         ret = nv61_unbind(nv);
         CHECK(ret == 0, "%s: DOS hand-off: unbind after the clients closed = %d", c->name, ret);
+        CHECK(iom.live == 0 && iom.refused == 0, "%s: DOS hand-off: %u BAR1 io maps left (%u refused)", c->name,
+              iom.live, iom.refused);
         nv = NULL;
         DEV = NULL;
         NV = NULL;
@@ -1855,6 +1892,14 @@ static void test_chip(const struct chip *c, enum rom_source source)
           info.kernel_push_vram ? "VRAM" : "GART", info.fence_class);
     CHECK(st.vram_first == HEAP_FIRST && st.vram_bytes == HEAP_BYTES, "%s: owner heap %llx+%llx", c->name,
           (unsigned long long)st.vram_first, (unsigned long long)st.vram_bytes);
+    /* round 8: the module's ioremaps of BAR1 went to the owner (the NV17
+     * fence page's kmap at least), all inside the heap; the cookie range
+     * nvkm used fits nouveau61_platform.c cookie_need (BAR0 twice: the
+     * detect-only device and the real one, nouveau_drm.c:773-791; the RAMIN
+     * BAR; 4 MiB of VBIOS images) */
+    CHECK(iom.total > 0 && iom.refused == 0, "%s: BAR1 io maps %u (refused %u)", c->name, iom.total, iom.refused);
+    CHECK(st.cookie_used && st.cookie_used <= 2 * NV40GM_BAR0_BYTES + (c->chipset >= 0x40 ? NV40GM_BAR2_BYTES : 0) +
+          (4u << 20), "%s: cookie bytes used %u", c->name, st.cookie_used);
     {
         unsigned k;
         const char *name;
@@ -1940,6 +1985,9 @@ static void test_chip(const struct chip *c, enum rom_source source)
           c->name, ls.bugs, ls.hangs, ls.quarantined, ls.last_bug);
     ret = nv61_unbind(nv);
     CHECK(ret == 0, "%s: nv61_unbind = %d", c->name, ret);
+    /* round 8: every io mapping of BAR1 the module made was ended by it */
+    CHECK(iom.live == 0 && iom.refused == 0, "%s: %u BAR1 io maps left after the unbind (%u refused)", c->name,
+          iom.live, iom.refused);
     linuxdrm_get_stats(NULL, &ls);
     /* The first bind leaves exactly the caches Linux keeps for reuse: the
      * per-CPU radix-tree preload pool idr_preload fills in drm_minor_alloc

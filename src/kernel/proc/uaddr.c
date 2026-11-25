@@ -1963,3 +1963,22 @@ int ua_w32_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32_t prot,bool sha
     if(prot)value|=PTE_P|PTE_U|((prot&PROT_WRITE)&&!cow?PTE_W:0);
     set_pte(u,va,p,value);return 0;
 }
+int ua_w32_shared_frame(struct uaddr *u, uint32_t va, uint32_t phys, bool revoke)
+{
+    if (!u || !u->win32 || (va & 4095) || !phys || (phys & 4095)) return 0;
+    uint32_t *pd = P2V(u->as.pd_phys);
+    if (!(pd[va >> 22] & PTE_P)) return 0;
+    uint32_t *p = pte(u, va, false);
+    if (!p || (*p & (PTE_OWN | PTE_SHARED)) != (PTE_OWN | PTE_SHARED) || (*p & ~4095u) != phys) return 0;
+    for (const struct ua_pin *pin = u->pins; pin; pin = pin->next)
+        if (va < pin->end && va + PAGE_SIZE > pin->base) return -EBUSY;
+    if (revoke) {
+        set_pte(u, va, p, 0);
+        u->backing--;
+        return 0;
+    }
+    if (!(*p & PTE_A)) return 0;
+    *p &= ~PTE_A;
+    flush(u, va);
+    return 1;
+}

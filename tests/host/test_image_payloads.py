@@ -200,11 +200,16 @@ class ImagePayloadTests(unittest.TestCase):
         R300/R4xx KMS module in the image's firmware folder, the bytes of the
         pinned linux-firmware copy, with the WHENCE notice and the licence;
         T1 (check_payloads) reads every payload back from the built image."""
-        sources, directories, record = image.firmware_payloads()
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-stage")
         self.assertIn("/System/firmware", directories)
+        # fx-gpuplat round 6 (N6): the Linux name below the FIRMWARE folder.
+        self.assertIn("/System/firmware/radeon", directories)
         pinned = json.loads((ROOT / "third_party/linux-firmware/radeon/UPSTREAM.json").read_text())["files"]
+        manifest = sources["/System/firmware/manifest.txt"].read_text().splitlines()
         for name in ("R300_cp.bin", "R420_cp.bin"):
-            data = sources["/System/firmware/" + name].read_bytes()
+            self.assertNotIn("/System/firmware/" + name, sources)
+            data = sources["/System/firmware/radeon/" + name].read_bytes()
+            self.assertIn(f"{pinned['radeon/' + name]} 2048 radeon/{name}", manifest)
             # r100_cp_init_microcode: a non-zero multiple of 8 bytes; the ME RAM holds 256 entries
             self.assertEqual(len(data), 2048)
             self.assertEqual(hashlib.sha256(data).hexdigest(), pinned["radeon/" + name])
@@ -220,8 +225,36 @@ class ImagePayloadTests(unittest.TestCase):
         for row in record["files"]:
             if row["source"].startswith("radeon-r300/"):
                 self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
-        print("PASS R300/R420 CP microcode delivery: /System/firmware/R300_cp.bin and R420_cp.bin equal the pinned "
-              "linux-firmware bytes, WHENCE and MIT licence beside them, all four in SFC.LST")
+        print("PASS R300/R420 CP microcode delivery: /System/firmware/radeon/R300_cp.bin and R420_cp.bin (their Linux "
+              "names, N6) equal the pinned linux-firmware bytes and their manifest.txt lines, WHENCE and MIT licence "
+              "beside them, all four in SFC.LST")
+
+    def test_firmware_manifest_for_the_kernel_hook(self):
+        """fx-gpuplat round 6 (N6): the FIRMWARE folder's manifest.txt, one
+        line per installed file (sha256, bytes, the name below the folder),
+        the format src/kernel/drivers/video/linuxdrm/firmware_kernel.c
+        checks every request against; only written with a stage folder."""
+        sources, directories, record = image.firmware_payloads()
+        self.assertNotIn("/System/firmware/manifest.txt", sources)
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-manifest")
+        text = sources["/System/firmware/manifest.txt"].read_text()
+        self.assertEqual(text, image.firmware_manifest_text(record))
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("# CiukiOS firmware manifest 1"))
+        rows = [line.split(" ") for line in lines[1:]]
+        self.assertEqual(len(rows), len(record["files"]))
+        self.assertEqual([r[2] for r in rows], sorted(r[2] for r in rows))
+        for digest, size, name in rows:
+            data = sources["/System/firmware/" + name].read_bytes()
+            self.assertRegex(digest, "^[0-9a-f]{64}$")
+            self.assertEqual((digest, int(size)), (hashlib.sha256(data).hexdigest(), len(data)))
+            self.assertLessEqual(name.count("/"), 1)
+        # Rewritten only when it changes (the image build's stage folder).
+        stamp = sources["/System/firmware/manifest.txt"].stat().st_mtime_ns
+        image.firmware_payloads(stage=self.work / "fw-manifest")
+        self.assertEqual(sources["/System/firmware/manifest.txt"].stat().st_mtime_ns, stamp)
+        print("PASS firmware manifest.txt: one sorted line per installed file, sha256/bytes of the installed bytes, "
+              "names with at most one subfolder (the kernel firmware hook's input)")
 
     def test_firmware_delivery_refuses_corruption(self):
         folder = self.work / "firmware"
@@ -238,7 +271,14 @@ class ImagePayloadTests(unittest.TestCase):
         path.write_bytes(original)
         manifest = folder / "manifest.json"
         record = json.loads(manifest.read_text())
-        for key, bad in (("source", "../outside"), ("path", "/System/other.bin")):
+        for key, bad in (("source", "../outside"), ("path", "/System/other.bin"),
+                         # round 6 (N6): one subfolder level at most, plain
+                         # names, and never the manifest's own name
+                         ("path", "/System/firmware/nouveau/nv40/ctxprog.bin"),
+                         ("path", "/System/firmware/radeon/../R300_cp.bin"),
+                         ("path", "/System/firmware/radeon/R300 cp.bin"),
+                         ("path", "/System/firmware/manifest.txt"),
+                         ("path", "/System/firmware/")):
             changed = json.loads(json.dumps(record))
             changed["files"][0][key] = bad
             manifest.write_text(json.dumps(changed))

@@ -37,7 +37,11 @@ write-combined), the unmodified Mesa nv30 driver drawing on the real units
 in a -m32 build of the Gallium module, the kernel link staged behind
 `NOUVEAU61_LINK`, and the owner's "trust the hardware" correction (16
 samplers, MAX_LOD-bounded RANKINE chains, vertex buffers at or above
-256 MiB). Decisions marked *proposed*
+256 MiB); **round 8** (section 20): the merge with fx-gpuplat round 6 (the
+layer's `vram_frame` wins), BAR1 lent whole as upstream nouveau sees it and
+mapped on demand (the owner's `io_map`), the render3d backend and
+`ciukigl-nv30.dll`, so `NOUVEAU61_LINK` gives hardware GL, the nouveau
+tree's duplicate Linux files deleted and one libdrm 2.4.110 tree. Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -2072,3 +2076,280 @@ fixed upstream), nv2d, display driver model, boot statics.
 | Mesa nv30 on the real units | done (-m32, seven chips) | impossible | needed (the first GL frame on an FX/6/7 board) | yes |
 | Kernel link (NOUVEAU61_LINK) | staged and dry-run | boot smoke with the switch on (lead) | needed (probe at a self-test boot) | yes |
 | Owner correction (units, MAX_LOD, VTXBUF) | done (verifier unit test, Mesa tier unit count) | impossible | needed (a 16-unit program; a 512 MiB GeForce 7) | yes |
+
+## 20. Round 8 (2026-11-25, fx-nv30)
+
+Directive "Round 8" (15:01): merge `wt/beta-img53L` (fx-gpuplat round 6:
+`linuxdrm/map.c` `vram_frame(owner, ...)` against this lane's
+`bar_frame(device, ...)`, and `gpu-platform-complete.md`) with the layer's
+version winning; map BAR1 as upstream nouveau does (the whole aperture, as
+the owner decided for R300: no reduced window), the 2D owner's area
+protected by the owner's existing rules; carry this lane's struct field,
+KMS-policy fix and vmap lock fix as listed layer changes; delete the
+nouveau tree's duplicate `rbtree.c` and `i2c-algo-bit.c`; one libdrm 2.4.110
+subset; then the render3d backend and `ciukigl-nv30.dll`, so that
+`NOUVEAU61_LINK` gives hardware GL. Nothing committed.
+
+### 20.1 The merge: one helper, the layer's
+
+`git merge --no-commit --no-ff wt/beta-img53L` (d340fe080) conflicted in two
+files only. `linuxdrm/map.c`: the layer's `vram_frame` is the one helper
+(`bar_frame` deleted); `gpu-platform-complete.md`: fx-gpuplat round 6 keeps
+section 16, this lane's amendment requests move to 17-21 (every code
+reference to "doc section 20" follows to 21). The index still marks both
+files unmerged; `git add` and the commit are the lead's.
+
+### 20.2 BAR1 as upstream nouveau maps it
+
+Upstream (Linux 6.1.100) never maps BAR1 whole into the kernel:
+
+- the module addresses the whole aperture from offset 0:
+  `nouveau_ttm_io_mem_reserve` puts a VRAM object at BAR1 + its VRAM offset
+  (`nouveau_bo.c:1128-1139`), `nouveau_ttm_fault_reserve_notify` takes the
+  BAR's size as the CPU-mappable VRAM (`:1222`), `nv40_gr_init` and
+  `nv20_gr_init` program the BAR's size (`nvkm/engine/gr/nv40.c:389`,
+  `nv20.c:300`);
+- the kernel maps one object's range when it needs it: TTM's kmap/vmap
+  `ioremap_wc` of `bus.offset` (`ttm_bo_util.c:283-304, 420-428`);
+- a client mapping inserts the object's BAR1 frames (`ttm_bo_vm.c`);
+- the aperture is write-combined by an MTRR/PAT range
+  (`nouveau_ttm.c:319-329`).
+
+Before this round the owner lent the layer a BAR1 "window" (`bar[1]` = BAR1 +
+heap start, `bar_bytes[1]` = the heap, `bar_map[1]` = the whole heap mapped
+by `nv2d_mesa_heap`). With fx-gpuplat round 6's `vram_frame`, which reads
+`bar[b]` as the BAR's start plus `vram_first`, that description is wrong,
+and the whole-heap mapping costs the heap's size of the kernel's MMIO
+region (`core/vmm.c` `MMIO_REGION..MMIO_END`, 120 MiB, never freed): a
+128 MiB board's heap alone does not fit, so every board of 128 MiB or more
+would have failed its probe on hardware.
+
+Now (`nouveau61_platform.c` `owner_of`, `io_map`):
+
+- `bar[1]`/`bar_bytes[1]` are the whole BAR1 (the registry's size),
+  `bar_map[1]` is NULL, `vram_first`/`vram_bytes` are the 3D heap (D3);
+- the module's ioremaps of BAR1 reach the owner's `io_map` (the layer change
+  of 20.3, item 22). It maps exactly the range asked for from one window
+  reserved once per boot (16 MiB, an unmapped guard page after each
+  mapping; the largest mapping is a PRESENT view, 12 MiB at 2048x1536x32).
+  It maps write-combined where the kernel can (the framebuffer's MTRR range
+  grown and a PAT-index-0 alias, the radeon2d `kms_host.c` rule), and
+  uncached when asked or when no WC range exists;
+- the 2D owner's area stays protected by the owner's existing rules:
+  - `io_map` refuses anything outside the heap (the scanout below it, the
+    cursor and the owner's tail above it) and any other BAR;
+  - TTM's VRAM manager holds only the heap (D3, `nouveau61/device.c`
+    reservations);
+  - clients map only heap frames of BAR1 (`vram_frame` narrowed by
+    `client_bars`, 20.3 item 19);
+- the heap is claimed without a CPU mapping (`adapter.c` `nv2d_nv61_heap`,
+  same claim and release as `nv2d_mesa_heap`);
+- nvkm's own BAR1 cookie accesses (only devinit's meminit of an unPOSTed
+  board, `devinit/fbmem.h`; never the boot display) are refused with a
+  record and lose the port, as before outside the heap.
+
+The ioremap cookie range (D9) was a fixed 48 MiB. It is now sized from the
+board: BAR0 + the RAMIN BAR + 4 MiB of VBIOS images. nvkm ioremaps BAR0
+whole (`engine/device/base.c:2917-2921`) and the RAMIN BAR whole
+(`instmem/nv40.c:250-256`). The module test checks every chip's measured
+use against this bound (`nv61_stats.cookie_used`).
+
+Kernel virtual budget of the port on an NV40 (BAR0 16 MiB, RAMIN 16 MiB):
+
+| Window | Size |
+| --- | --- |
+| BAR0 beyond the 2D owner's registers | 7.9 MiB |
+| RAMIN BAR | 16 MiB |
+| cookie range (reserved, never mapped) | 36 MiB |
+| io window | 16 MiB |
+| **total** | **75.9 MiB** |
+
+This replaces 63 MiB or more of heap window plus 48 MiB of cookie range,
+which with the 2D owner's 9 MiB already exceeded the 120 MiB region on a
+64 MiB board. The platform test asserts the total.
+
+### 20.3 Layer changes carried (gpu-platform-complete.md 22)
+
+- 17, `i2c_driver.detect`: kept.
+- 18, the KMS-policy fix (`ldrm_kms_policy` with no driver record): kept.
+- 19, `struct linuxdrm_owner.client_bars`: kept as a narrowing of the
+  layer's `vram_frame`. When nonzero, only the named BARs' heap frames are
+  client-mappable. 0 leaves the layer's rule unchanged for every BAR, so
+  r300 and svga are unaffected. Nouveau names BAR1, so a frame at
+  `vram_first` of BAR0 (registers) or of the NV40 RAMIN BAR is never taken
+  for VRAM.
+- 20, the vmap lock fix (`linuxdrm_bo_vmap` without the reservation that
+  6.1.100's `drm_gem_ttm_vmap` takes itself): kept.
+- 22 (new), `linuxdrm_owner.io_ctx/io_map/io_unmap` and `ldrm_ioremap`'s
+  on-demand path. The text is identical to fx-r300 round 7's pending change
+  (its worktree, read-only, 15:10), so the two merges coincide; the
+  interface is the layer's to adopt.
+
+### 20.4 The render3d backend (`NOUVEAU61_LINK` gives hardware GL)
+
+`nouveau61_platform.c` follows the radeon2d `kms_owner.c` and
+`vmwgfx_owner.c` pattern on the layer's adapter (`linuxdrm_ciuki_driver`):
+
+- **Selection** (`adapter.c`): nv2d's render3d family serves the board's one
+  port. PMC_BOOT_0 at the 2D start picks `nv2d_nv61_backend` (weak: absent
+  without the link) for NV30-NV4x/NV6x, else the v3.3 backend.
+- **Qualification**: the hardware probe (self-test `display.3d_
+  qualification`) binds, smokes and unbinds as before. A passing probe now
+  returns 0 and qualifies that generation; before, it returned -EOPNOTSUPP,
+  "no backend". `attach` refuses an unqualified generation with a record.
+- **QUERY/OPEN layout**: `CG_FAMILY_NV30` (12, `GL_MODULE_FAMILY_NV30`,
+  opengl32 loads `ciukigl-nv30.dll`), the board's PCI ID, the client's size
+  within the mode (at most 4096), the mode's pixel size, depth 0/16/24.
+- **First OPEN** (`reserve`): one presenter section. In it the 2D owner
+  lends PFIFO/PGRAPH/RAMIN, the heap and windows are claimed, the cookie is
+  reserved and `nv61_bind` runs. A refused section touches nothing.
+- **PRESENT** (`present_bo`): nouveau's own writers' wait first
+  (`DRM_IOCTL_NOUVEAU_GEM_CPU_PREP`, flags 0: `nouveau_gem.c:956-967`
+  waits for the write fences, 30 s, inside the layer's bounded wait). Then
+  the object's kernel view (`linuxdrm_ciuki_present_view`: for a VRAM
+  object an `io_map` of its heap range), and the rows copied to the leased
+  scanout in one presenter section. The 2D engine is lent to the port, so
+  the CPU is the scanout's only writer.
+- **Last CLOSE** (`unreserve`): `nv61_unbind`, leftover io mappings
+  revoked, claims released, and the 2D engine taken back (setup and DM9
+  comparison) after the section.
+- **DOS hand-off with a client** (`nv2d_nv61_owner_stop`): the client is
+  closed as its CLOSE closes it, under the service's DRM lifetime exclusion
+  with no request at work, as the v3.3 port does (18.1). Unreserve then
+  runs without a section or take-back of its own (`stopping`): nv2d's stop
+  holds the presenter and its mode set takes the engines back. The service
+  is closed and the qualification ends, so the new generation needs a new
+  probe.
+- **A lost port** is never probed again and its module is retained.
+
+`scripts/build_kernel.py`: `NOUVEAU61_OWNER_KERNEL_IMPORTS` now lists
+`drm_close_excluded`, `render3d_init`, `render3d_device_lost`,
+`vmm_cache_alias_ok`, `nv2d_nv61_heap` and the weak WC services. The stage
+exports only `nv2d_nv61_*`/`nv61_*`. `NOUVEAU61_LINK` stays False (the
+lead's switch after the QEMU boot smoke).
+
+### 20.5 `ciukigl-nv30.dll` (sdk/gallium)
+
+`profiles.MODULE_FAMILIES` gains `nv30`. Lead decision R4-G2, applied
+(`FAMILY_EXCLUDED_UNITS['nv30']`, 85 units with their reasons):
+
+- the 28 NV50+ shader-compiler units (C++ containers outside the profiles'
+  subset);
+- the NV50 (26) and NVC0+ (28) pipe drivers that call the compiler;
+- the 3 VP3+ video units only they use.
+
+The winsys' NV50+ entry points (`nouveau_drm_winsys.c:94-111`) are answered
+by the module-only glue `nouveau/nv30_module.c` (NULL: the winsys' err path,
+`:119-140`); upstream is unchanged. libdrm_nouveau is compiled with the
+profile's toolchain after libdrm's own flags, and the family's lane archive
+`libgalliumvl_stub` joins its link.
+
+Results:
+- `ciukigl-nv30.dll`: 853 upstream + 16 glue units, an i386 DLL for
+  subsystem 4.0 at 0x6A000000.
+  - Exports exactly the 31 boundary names.
+  - Imports 82 msvcrt.dll names, all in Wine 10.0's msvcrt.spec, and the 20
+    reviewed kernel32 names.
+  - i686/x87 only: 600 TZCNT encodings execute as BSF.
+  - SizeOfImage 9 351 168; file 8 821 760 bytes; SHA-256 `44df0903…d9c7`.
+  - It holds `nv30_screen_create`, the winsys and libdrm_nouveau, and no
+    NV50+ code except the two answers.
+- The native nv30 module (854 + 12 units) links with `ciuki-cc` into
+  `gallium_native_link.c`.
+
+### 20.6 Duplicates and one libdrm tree
+
+- `third_party/linux-nouveau-6.1.100`: `lib/rbtree.c`,
+  `drivers/i2c/algos/i2c-algo-bit.c` and `include/linux/rbtree*.h` are
+  deleted. They were byte-identical to the layer's
+  `third_party/linux-drm-6.1.100` copies, which the layer compiles once and
+  whose include directory comes first. SHA256SUMS, UPSTREAM.json
+  (`shared_with_layer`) and NOTICE.txt are updated.
+- `third_party/libdrm-2.4.110` replaces `libdrm-2.4.110-radeon` (fx-r300) and
+  `libdrm-2.4.110-nouveau`: the union of both subsets, 29 upstream files,
+  `libdrm_macros.h` (in both, identical) once, every hash re-verified.
+  NOTICE.txt, UPSTREAM.json and PATCHES.md are merged, and PATCHES.md's
+  stale `sdk/gallium/nouveau/drm.c` reference is corrected. The libdrm
+  functions remain `sdk/gallium/libdrm.c`.
+- With one tree, `nouveau_drm.h`'s `#include "drm.h"` now resolves to
+  libdrm 2.4.110's own `include/drm/drm.h`, as libdrm's own build of
+  libdrm_nouveau does; before, it resolved to `third_party/libdrm-headers`.
+- References updated: `sdk/gallium/build.py` (`LIBDRM`, `LIBDRM_NV` one
+  tree), `tests/host/test_nv30_port.py`, `tests/host/test_radeon_kms.py`,
+  `scripts/build_image.py` (the image's libdrm notice),
+  `config/release-sources.json`, `config/cd-components.json`,
+  `docs/credits.md` and `apps/desktop/credits.inc` (also the missing rows of
+  `linux-nouveau-6.1.100` and `xf86-video-nouveau-1.0.1`, status
+  integrating), `third_party/mesa-21.3.9/PATCHES.md`.
+
+### 20.7 Host evidence (round 8)
+
+All runs were on the merged tree with the final sources. The report
+(`build/codex/nv30-report.md`, round 8) has the commands and exit codes.
+
+- **Module suite** (`test_nv30_port.py --mesa`, then `--ubsan`):
+  - vendored hashes: 557 Linux files, 29 in the one libdrm tree, 58 DDX;
+  - verifier: 793 checks and 7 mutants;
+  - the i686 kernel object and `stage_nouveau61`: exports `nv2d_nv61_*` and
+    `nv61_*`, the listed kernel imports, text/data/bss
+    553 584 / 1 232 / 6 036, no FPU/SIMD;
+  - seven chips (NV40, NV34, NV4B, NV46, NV47, NV49, NV4A): bind, VRAM MAP
+    through BAR1, every BAR1 ioremap through the owner's `io_map` and
+    balanced at the unbind, cookie use within the new bound, DOS hand-off
+    with the BAR0-only owner refused;
+  - Mesa nv30 on the real units on all seven (`GL_RENDERER` NVxx, 16
+    units, frames presented);
+  - 5 module mutants.
+- **Platform test** (`test_nv2d.py`):
+  - probe qualification;
+  - BAR1 lent whole and `io_map`'s rules: heap only, WC, UC, bounded
+    window, leaks revoked;
+  - the backend's lifecycle and the owner stop with a client;
+  - the 92 MiB virtual-budget bound;
+  - the lost port;
+  - 10 mutants, 7 of them new.
+- **Gallium**: `test_gallium_profiles.py` (`ciukigl-nv30.dll` audited beside
+  softpipe and svga), the native nv30 module linked with `ciuki-cc`,
+  `test_gallium_nv30.py` (693 934 checks), `test_gallium_core.py`,
+  `test_gallium_r300.py`, `test_gallium_svga.py`.
+- **Layer and the other whole modules**: `test_linuxdrm.py` (both tiers),
+  `test_linuxdrm_kernel.py`, `test_vmwgfx_port.py`, `test_radeon_kms.py`.
+- **Kernel and display**: `test_display_driver_model.py`,
+  `test_display_driver_names.py`, `test_kernel_boot_statics.py`,
+  `test_mesa_lock.py`, the l10n desktop lane.
+
+Found and fixed: round 7's `nouveau` lane in `derive_manifest.LANE_LIBRARIES`
+broke the library-list assertions of `test_gallium_r300.py` and
+`test_gallium_svga.py`, which round 7 had not run. Both now follow the
+tool's own deduplicated order.
+
+### 20.8 Decisions needed (round 8)
+
+1. **Layer change 22 (`io_map`)**: this lane carries fx-r300 round 7's text
+   verbatim. The lead merges one of the two; fx-gpuplat owns the interface.
+2. **Cookie range**: nvkm maps BAR0 twice per bind, for the detect-only
+   device and the real one (`nouveau_drm.c:773-791`), so the range is
+   2 × BAR0 + RAMIN + 4 MiB (52 MiB on an NV40, 36 MiB on an NV3x). Reusing
+   freed cookie space within a bind would save 16 MiB, but it would let a
+   stale cookie alias a new mapping, and the lane keeps the old rule.
+3. **Credits**: the 6.1.100 stack is listed in `docs/credits.md`'s
+   retained-source inventory, with no dialog rows while `NOUVEAU61_LINK` is
+   off. When the switch goes on, the lead adds dialog rows (`credits.inc`)
+   and re-pins the About frames. Those 36 frames already fail on the
+   integration with an unchanged `credits.inc`; that failure predates this
+   round.
+4. **Boards whose VRAM exceeds BAR1** (512 MiB GeForce 7 with a 256 MiB
+   BAR1): nv2d's 2D start already declines them (the owner's tail lies
+   beyond the BAR), so no 3D either. Upstream supports them with
+   non-mappable VRAM (`nouveau_bo.c:1222`). Supporting them means changing
+   the 2D owner's tail rule first.
+
+### 20.9 Evidence each round-8 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| BAR1 whole + `io_map` | done (platform test, seven chips) | impossible (no NV device) | needed: first GL frame on a 128 MiB+ FX/6/7 | yes (`[3d] nouveau61 load ... cookie=`, no `io_map ... refused`) |
+| Virtual budget | done (platform test bound) | boot smoke with the switch on: the kernel's MMIO use | needed | yes |
+| render3d backend | done (platform test lifecycle, mutants) | boot smoke with the switch on (no NV board: the backend stays unselected) | needed (a GL program, a DOS session in between) | yes (`[3d] nouveau61 load/unload/stop`) |
+| `ciukigl-nv30.dll` | done (PE audit, native link) | a CiukiOS loader run of the DLL (the lead) | needed | yes (opengl32's module record) |
+| One libdrm tree, duplicates deleted | done (hashes, every Gallium suite) | n/a | n/a | n/a |

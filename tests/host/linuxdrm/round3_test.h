@@ -64,6 +64,9 @@ int ciuki_r3_ttm_limits(void *);
 int ciuki_r3_ttm_dma_alloc(void *);
 int ciuki_r3_ttm_kernel_bo(void *);
 int ciuki_r3_agp(void *);
+/* Round 6 (N7): a write-combined AGP TT object kept bound (hold 1) or
+ * destroyed (hold 0) across the test's requests. */
+int ciuki_r3_agp_hold(void *hold);
 int ciuki_r3_vblank_work(void *);
 int ciuki_r3_vblank_state(void *);
 int ciuki_r3_events(void *);
@@ -77,6 +80,11 @@ const struct linuxdrm_owner *r3_owner_of_irq(void);
 /* ciukiirq's register model (round3_driver.c). */
 struct r3_hw { unsigned int status, enable, fence_done, vblanks; unsigned int handled, none, threaded; };
 extern struct r3_hw ciuki_r3_hw;
+/* Round 6: called by the IRQ module's probe right after its request_irq
+ * (NULL: nothing): the test raises the line there, and the handler must
+ * run during the probe (linuxdrm_irq serves the device being bound). */
+extern void (*ciuki_r3_probe_irq_hook)(void);
+extern unsigned int ciuki_r3_probe_handled;
 #define R3_HW_VBLANK 1u
 #define R3_HW_FENCE 2u
 #define R3_HW_THREAD 4u

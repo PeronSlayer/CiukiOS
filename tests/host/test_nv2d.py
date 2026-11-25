@@ -89,6 +89,18 @@ class NativeTests(unittest.TestCase):
          "    if (nv.heap && !e && !nv.lost && nv2d_mesa_heap_release()) lose();", ""),
         ("a lost port's claims released",
          "    claim_release(&nv.ramin, !e && !nv.lost);", "    claim_release(&nv.ramin, 1);"),
+        # fx-nv30 round 8: BAR1 whole, on-demand io mappings, the backend
+        ("io_map beyond the 3D heap (the 2D owner's scanout)",
+         "offset < nv.heap_first || rel >= nv.heap_bytes ||", "offset < nv.heap_first ||"),
+        ("io_map of another BAR", "if (bar != 1 || !nv.heap ||", "if (!nv.heap ||"),
+        ("clients' VRAM frames not narrowed to BAR1", "    o->client_bars = 1u << 1;\n", ""),
+        ("a leaked io mapping kept after the unbind", "    if (!e && !nv.lost) io_revoke_all();", ""),
+        ("PRESENT without nouveau's writers' wait",
+         "    int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);",
+         "    int e = 0; (void)prep;"),
+        ("no 2D take-back after the last CLOSE", "if (!nv.stopping && nv2d_mesa_restart())", "if (0)"),
+        ("a presenter section of its own inside the owner stop", "    bool section = !nv.stopping;",
+         "    bool section = true;"),
     )
 
     def test_nouveau61_platform(self):

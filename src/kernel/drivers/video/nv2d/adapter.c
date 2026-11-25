@@ -19,9 +19,22 @@
  * OpenGL keeps the software provider (f7-26). Potential values describe the
  * broader 2D match table, never application caps. */
 const struct render3d_backend *render3d_nouveau_backend(void);
+/* fx-nv30 round 8 (docs/design/f7-family-nvidia-nv30.md 20.4): the board's one
+ * 3D port serves its render3d family (D1/D2: PMC_BOOT_0 at the 2D start):
+ * NV30-NV4x/NV6x boards the Linux 6.1.100 port's backend
+ * (nouveau61_platform.c, linked with scripts/build_kernel.py NOUVEAU61_LINK;
+ * weak: without it those boards keep the software provider), every other
+ * board the v3.3 port's. */
+const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
+static int board_port;
+static const struct render3d_backend *family_backend(void)
+{
+    if (board_port==NV2D_3D_NV61) return nv2d_nv61_backend ? nv2d_nv61_backend() : 0;
+    return render3d_nouveau_backend();
+}
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=4, .potential_texture_size=4096,
-    .backend=render3d_nouveau_backend
+    .backend=family_backend
 };
 
 /* f2-104 amendment 1 approves NV4-NV2x PIO; f2-105 amendment 1
@@ -188,6 +201,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     if (map_claim(register_phys,NV2D_MMIO_BYTES,"nv2d-registers",&register_claim,
                   &register_generation,&register_window,&registers)) { declined="register_claim_failed"; return NULL; }
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
+    board_port=nv2d_3d_port(read32(NULL,0));   /* round 8: the render3d family's port */
     unsigned arch=nv2d_architecture(chip);
     if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
     uint32_t vram=nv2d_vram(&io,arch);
@@ -276,6 +290,7 @@ static void *heap_window;
 static uint32_t heap_window_bytes;
 static volatile uint8_t *heap_mapping;
 static uint32_t heap_phys, heap_bytes;
+static bool heap_unmapped;   /* round 8: a claim without a CPU mapping (nv2d_nv61_heap) */
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
@@ -300,6 +315,35 @@ volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
     heap_phys=phys; heap_bytes=bytes; heap_mapping=m;
     return m;
 }
+/* fx-nv30 round 8 (directive "Round 8": BAR1 as upstream nouveau maps it;
+ * docs/design/f7-family-nvidia-nv30.md 20.2): the Linux 6.1.100 port claims
+ * the same heap without mapping it whole. Upstream nouveau never maps BAR1
+ * whole into the kernel: TTM ioremaps the range of one object when the
+ * kernel needs it (ttm_bo_util.c ttm_bo_ioremap/ttm_bo_vmap, BAR1 + the
+ * object's VRAM offset, nouveau_bo.c:1128-1139) and a client's mapping
+ * inserts the object's BAR1 frames (ttm_bo_vm.c); the port's owner maps those
+ * ranges on demand (nouveau61_platform.c io_map, linuxdrm_owner.io_map). A
+ * whole-heap window would need the VRAM's size of the kernel's 120 MiB MMIO
+ * region (core/vmm.c MMIO_REGION..MMIO_END), which a 128 MiB board's heap
+ * alone exceeds. The claim and its release are nv2d_mesa_heap's; 0 or
+ * -errno. */
+int nv2d_nv61_heap(uint32_t first, uint32_t bytes)
+{
+    if (heap_claim>=0) return heap_unmapped && heap_phys==activation_fb.phys+first && heap_bytes==bytes ? 0 : -EBUSY;
+    if (!bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
+        !safe_extent(activation_fb.phys+first,bytes)) return -EINVAL;
+    uint32_t phys=activation_fb.phys+first;
+    int h=registry_claim(RES_MMIO,phys,phys+bytes,"nouveau-heap",false);
+    if (h<0) return -EBUSY;
+    gen_t g=registry_get((unsigned)h)->generation;
+    heap_claim=h; heap_generation=g;
+    if (registry_activate(h,g)) {
+        registry_quarantine(h,g);
+        return -EIO;
+    }
+    heap_phys=phys; heap_bytes=bytes; heap_unmapped=true;
+    return 0;
+}
 /* The release's idle proof: the caller has unloaded the port (no client,
  * no channel, bus mastering off), so nothing of it reads or writes the heap
  * any more; the CPU mapping goes before the claim. */
@@ -315,7 +359,7 @@ static bool heap_unused(int handle, gen_t generation)
 int nv2d_mesa_heap_release(void)
 {
     if (heap_claim<0) return 0;
-    if (!heap_mapping) return -EIO;                 /* quarantined at claim time: retained */
+    if (!heap_mapping && !heap_unmapped) return -EIO;   /* quarantined at claim time: retained */
     int e=registry_quiesce(heap_claim,heap_generation,heap_unused);
     if (!e) e=registry_release(heap_claim,heap_generation);
     if (e) {
@@ -323,7 +367,7 @@ int nv2d_mesa_heap_release(void)
         registry_quarantine(heap_claim,heap_generation);
         return -EIO;
     }
-    heap_claim=-1; heap_phys=heap_bytes=0;
+    heap_claim=-1; heap_phys=heap_bytes=0; heap_unmapped=false;
     return 0;
 }
 

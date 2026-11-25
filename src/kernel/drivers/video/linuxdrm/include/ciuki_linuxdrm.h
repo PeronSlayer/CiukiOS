@@ -1522,6 +1522,7 @@ struct pci_dev {
     unsigned short vendor, device, subsystem_vendor, subsystem_device;
     unsigned int class;                   /* class << 8 | prog_if, as Linux */
     u8 revision, hdr_type, pin, pm_cap;
+    u8 pcie_cap;                          /* round 6: the PCIe capability offset (0: not PCIe), Linux's */
     u64 dma_mask;
     unsigned int irq;
     struct resource resource[DEVICE_COUNT_RESOURCE];
@@ -2186,7 +2187,7 @@ struct i2c_driver {
     void (*shutdown)(struct i2c_client *client);
     struct device_driver driver;
     const struct i2c_device_id *id_table;
-    /* fx-nv30 amendment request 17 (doc section 20): Linux's detect
+    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
      * callback (include/linux/i2c.h), which nouveau's
      * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
      * here (i2c_new_client_device answers -ENODEV first). */

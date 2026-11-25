@@ -257,9 +257,18 @@ void w32_section_destroy(struct w32_object *o);
 void w32_views_cleanup(struct process *p);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write);
 bool w32_view_contains(struct uaddr *u, uint32_t va);
+/* fx-peimage: va lies in a view of a demand-paged image section, whose
+ * page-in failures raise STATUS_IN_PAGE_ERROR (exception.c). */
+bool w32_view_paged(struct uaddr *u, uint32_t va);
 uint32_t w32_view_protect(struct uaddr *u, struct ciuki_w32_vm *a);
 int w32_image_section_map(struct process *, const struct ciuki_file *, const struct w32_image *, bool);
 int ua_w32_bind(struct uaddr *u, uint32_t va, uint32_t phys, uint32_t prot, bool shared);
+/* fx-peimage: the shared section frame phys bound at va by ua_w32_bind.
+ * revoke=false: 1 when it is bound there and was referenced since the last
+ * probe (the accessed bit, cleared now), -EBUSY when va is pinned, else 0.
+ * revoke=true: the translation is removed (a discarded clean image page).
+ * Never yields; private copy-on-write pages are never touched. */
+int ua_w32_shared_frame(struct uaddr *u, uint32_t va, uint32_t phys, bool revoke);
 int w32_file_sync(struct px_node *node);
 void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, uint32_t bytes);
 uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *a);

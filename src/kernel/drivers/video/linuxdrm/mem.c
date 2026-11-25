@@ -49,7 +49,9 @@ static struct {
     struct list_head runs;
     uint32_t pages_live, pages_peak, refusals, runs_live;
     int caching_recorded, vmap_recorded;
-    struct { const volatile void *addr; size_t bytes; } iomaps[LDRM_MAX_IOMAPS];
+    uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
+    /* owned: the owner's io_map made it (fx-r300 round 7), io_unmap ends it. */
+    struct { const volatile void *addr; size_t bytes; bool owned; } iomaps[LDRM_MAX_IOMAPS];
     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
     struct list_head shrinkers;
     struct ldrm_fault_sink *sink;
@@ -84,7 +86,10 @@ void ldrm_mem_stats(struct linuxdrm_stats *out)
     for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (mem.iomaps[i].addr) m++;
     out->vmaps_live = v;
     out->ioremaps_live = m;
+    out->caching_kept_wb = mem.kept_wb;
 }
+
+int ldrm_mem_kept_wb(void) { return mem.kept_wb != 0; }
 
 /* ---- runs ------------------------------------------------------------------ */
 static void refuse(const char *why, unsigned int order)
@@ -247,7 +252,15 @@ static int set_stretch(void *virt, dma_addr_t bus, uint32_t pages, int caching)
         }
         return 0;   /* as set_pages_array_* on a CPU without PAT: success, attributes unchanged */
     }
-    return p->set_caching(p->ctx, virt, (uint32_t)bus, pages, caching);
+    int e = p->set_caching(p->ctx, virt, (uint32_t)bus, pages, caching);
+    if (e == LINUXDRM_CACHING_KEPT_WB) {
+        /* Lead decision N7: no PAT, the pages stay write-back (doc 16.3). */
+        if (!mem.kept_wb)
+            ldrm_record("[linuxdrm] write-combining unavailable (no PAT): pages stay write-back, CPU caches "
+                        "written back at AGP binds and before requests");
+        mem.kept_wb++;
+    }
+    return e;
 }
 
 int ldrm_set_pages_caching(struct page **pages, int count, int caching)
@@ -258,9 +271,11 @@ int ldrm_set_pages_caching(struct page **pages, int count, int caching)
         while (j < count && pages[j]->bus_ciuki == pages[i]->bus_ciuki + ((dma_addr_t)(j - i) << PAGE_SHIFT) &&
                pages[j]->virtual_ciuki == (char *)pages[i]->virtual_ciuki + ((size_t)(j - i) << PAGE_SHIFT)) j++;
         int e = set_stretch(pages[i]->virtual_ciuki, pages[i]->bus_ciuki, (uint32_t)(j - i), caching);
-        if (e) return e;
+        if (e < 0) return e;
+        /* What the platform applied (N7: KEPT_WB is write-back). */
+        int applied = e == LINUXDRM_CACHING_KEPT_WB ? LINUXDRM_CACHING_CACHED : caching;
         if (ldrm.platform->set_caching)
-            for (int k = i; k < j; k++) if (pages[k]->run_ciuki) pages[k]->run_ciuki->caching = caching;
+            for (int k = i; k < j; k++) if (pages[k]->run_ciuki) pages[k]->run_ciuki->caching = applied;
         i = j;
     }
     return 0;
@@ -367,9 +382,10 @@ void *ldrm_dma_alloc_attrs(struct device *d, size_t size, dma_addr_t *handle, gf
     /* dma_alloc_wc: the CPU view write-combined where the platform can
      * change it (x86 PAT); otherwise write-back, which is coherent for a
      * snooping bus master (PCI) and recorded once. */
-    if ((attrs & DMA_ATTR_WRITE_COMBINE) && ldrm.platform->set_caching &&
-        !set_stretch(r->virt, r->bus, 1u << order, LINUXDRM_CACHING_WC)) r->caching = LINUXDRM_CACHING_WC;
-    else if (attrs & DMA_ATTR_WRITE_COMBINE) (void)set_stretch(r->virt, r->bus, 1u << order, LINUXDRM_CACHING_WC);
+    if ((attrs & DMA_ATTR_WRITE_COMBINE) && ldrm.platform->set_caching) {
+        /* N7: KEPT_WB (no PAT) leaves the run write-back. */
+        if (!set_stretch(r->virt, r->bus, 1u << order, LINUXDRM_CACHING_WC)) r->caching = LINUXDRM_CACHING_WC;
+    } else if (attrs & DMA_ATTR_WRITE_COMBINE) (void)set_stretch(r->virt, r->bus, 1u << order, LINUXDRM_CACHING_WC);
     *handle = r->bus;
     return r->virt;
 }
@@ -422,18 +438,32 @@ int ldrm_dma_map_sgtable(struct device *d, struct sg_table *t, enum dma_data_dir
 /* ---- io mappings: the owner's BARs only ---------------------------------------- */
 void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
 {
-    (void)caching;   /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
     const struct linuxdrm_device *d = owner_device();
     if (!d || !size) return NULL;
     for (unsigned b = 0; b < 6; b++) {
         u64 base = d->owner.bar[b], end = base + d->owner.bar_bytes[b];
-        if (!d->owner.bar_map[b] || !d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        if (!d->owner.bar_bytes[b] || addr < base || (u64)addr + size > end) continue;
+        /* fx-r300 round 7: a BAR the owner does not map whole is mapped on
+         * demand by the owner (linuxdrm.h io_map), only the range asked for,
+         * as Linux ioremap does. */
+        if (!d->owner.bar_map[b] && (!d->owner.io_map || !d->owner.io_unmap || size > UINT32_MAX)) continue;
         unsigned slot = LDRM_MAX_IOMAPS;
         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
         if (slot == LDRM_MAX_IOMAPS) return NULL;
-        void __iomem *v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        void __iomem *v;
+        if (d->owner.bar_map[b]) {
+            /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
+            v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
+        } else {
+            v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
+            if (!v) {
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
+                return NULL;
+            }
+        }
         mem.iomaps[slot].addr = v;
         mem.iomaps[slot].bytes = size;
+        mem.iomaps[slot].owned = !d->owner.bar_map[b];
         return v;
     }
     ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
@@ -444,7 +474,16 @@ void ldrm_iounmap(const volatile void __iomem *v)
 {
     if (!v) return;
     for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
-        if (mem.iomaps[i].addr == v) { mem.iomaps[i].addr = NULL; mem.iomaps[i].bytes = 0; return; }
+        if (mem.iomaps[i].addr != v) continue;
+        if (mem.iomaps[i].owned) {
+            const struct linuxdrm_device *d = owner_device();
+            if (d && d->owner.io_unmap)
+                d->owner.io_unmap(d->owner.io_ctx, (void *)(uintptr_t)v, (uint32_t)mem.iomaps[i].bytes);
+        }
+        mem.iomaps[i].addr = NULL;
+        mem.iomaps[i].bytes = 0;
+        mem.iomaps[i].owned = false;
+        return;
     }
     WARN(1, "iounmap of a mapping the layer did not make");
 }

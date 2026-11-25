@@ -42,6 +42,16 @@ static void number(const char *label, uint32_t v) {
 }
 
 int _fltused = 0x9875; /* the MSVC ABI marker for floating-point use (no CRT here) */
+/* No CRT: the compiler's own calls for block zeroing (struct cm_display = {0}
+ * grew past clang's inline threshold with fx-legacydrm round 5's ages hook
+ * and page_flip; gpuplat round 6 merge). */
+void *memset(void *d, int c, size_t n);
+void *memset(void *d, int c, size_t n)
+{
+    volatile unsigned char *p = d;
+    while (n--) *p++ = (unsigned char)c;
+    return d;
+}
 #define W 64u
 #define H 48u
 static uint32_t pixels[W * H];

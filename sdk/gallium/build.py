@@ -59,9 +59,10 @@ HERE = Path(__file__).resolve().parent
 MESA = ROOT / 'third_party/mesa-21.3.9'
 MAKO = ROOT / 'third_party/python-mako'
 MANIFEST = HERE / 'manifest.json'
-LIBDRM = ROOT / 'third_party/libdrm-2.4.110-radeon'
-# fx-nv30: libdrm 2.4.110's nouveau subset (libdrm_nouveau, nouveau_drm.h).
-LIBDRM_NV = ROOT / 'third_party/libdrm-2.4.110-nouveau'
+# libdrm 2.4.110 (fx-nv30 round 8: one tree for every family, the radeon
+# subset of fx-r300 and the nouveau subset of fx-nv30, libdrm's own layout).
+LIBDRM = ROOT / 'third_party/libdrm-2.4.110'
+LIBDRM_NV = LIBDRM   # fx-nv30's name for the same tree (libdrm_nouveau, nouveau_drm.h)
 
 # Archives of libOSMesa.so.8.0.0 in the oracle's build.ninja, linked as
 # meson does, inside --start-group/--end-group (the glue comes first).
@@ -421,10 +422,13 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
     if profile == 'host':
         out += libdrm_commands(folder, sanitize)
         # fx-nv30: libdrm_nouveau (LIBDRM_NOUVEAU), a host-module input as
-        # libdrm_radeon is; the nv30 profile module (profiles.FAMILY_LIBRARIES)
-        # is open (docs/design/f7-family-nvidia-nv30.md 19.5).
+        # libdrm_radeon is.
         if 'libnouveau' in m['units']:
             out += libdrm_nouveau_commands(folder, sanitize)
+    elif 'libdrm_nouveau' in profiles.FAMILY_LIBRARIES.get(family, ()):
+        # fx-nv30 round 8: the nv30 profile module links libdrm_nouveau too
+        # (ciukigl-nv30.dll; design f7-family-nvidia-nv30.md 20.5).
+        out += libdrm_nouveau_commands(folder, profile=profile, m=m)
     return out
 
 
@@ -448,11 +452,18 @@ def libdrm_commands(folder, sanitize=False):
     return out
 
 
-def libdrm_nouveau_commands(folder, sanitize=False):
-    """fx-nv30: the libdrm_nouveau units (LIBDRM_NOUVEAU), library 'libdrm_nouveau'."""
+def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
+    """fx-nv30: the libdrm_nouveau units (LIBDRM_NOUVEAU), library 'libdrm_nouveau'.
+    Round 8: an i686 profile compiles them with the profile's toolchain and
+    configuration after libdrm's own flags (profiles.unit_flags/target_flags,
+    as every upstream unit of the module)."""
     folder = Path(folder).resolve()
     flags = list(LIBDRM_NOUVEAU['flags'])
-    if sanitize:
+    if profile != 'host':
+        m = m or manifest()
+        flags = (profiles.unit_flags(profile, flags) + profiles.profile_defines(profile, m) +
+                 profiles.target_flags(profile, 'c'))
+    elif sanitize:
         # nouveau.c:277-279 (nouveau_object_init) copies the class data with
         # memcpy(dst, data, size) also for objects created without data
         # (data NULL, size 0: nv30_screen.c:632 NV01_NULL_CLASS); UBSan's
@@ -638,6 +649,10 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
     # as glue_command gives the host module.
     includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
                  '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
+    # fx-nv30 round 8: the nv30 family's glue (nv30_family.c, nv30_module.c)
+    # reads libdrm_nouveau's headers, as glue_command gives the host module.
+    if family == 'nv30':
+        includes += [a for d in (LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm') for a in ('-isystem', str(d))]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + ('-cxx' if lang == 'c++' else '') + '.o')
     cmd = ['clang++' if lang == 'c++' else 'clang', *flags, *profiles.profile_defines(profile, m),
            profiles.family_define(family), *includes, *profiles.target_flags(profile, lang),
@@ -647,7 +662,8 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
 
 def profile_glue_sources(profile, family='softpipe'):
     omitted = profiles.family_omitted_glue(family)
-    return [s for s in GLUE if s not in omitted] + profiles.PLATFORM_UNITS[profile]
+    return ([s for s in GLUE if s not in omitted] + list(profiles.FAMILY_PROFILE_GLUE.get(family, ())) +
+            profiles.PLATFORM_UNITS[profile])
 
 
 def build_profile(folder, profile, jobs=4, family='softpipe'):
@@ -681,6 +697,10 @@ def build_profile(folder, profile, jobs=4, family='softpipe'):
               f'({rebuilt} compiled) -> {libdir}', flush=True)
         omitted = profiles.OMITTED_LIBRARIES | profiles.family_omitted_libraries(family)
         libraries = [libdir / (lib + '.a') for lib in LINK_ORDER if lib not in omitted]
+        # fx-nv30 round 8: a family's lane archives (LANE_LINK: the video-layer
+        # stub nouveau and r300 reference) join its own module's link.
+        libraries += [libdir / (lib + '.a') for lib in LANE_LINK
+                      if lib in profiles.FAMILY_LIBRARIES.get(family, ()) and lib not in LINK_ORDER]
         if profile == 'ciuki-i686':
             return profiles.link_native(folder, libdir / 'libciuki-gallium-glue.a', libraries)
         return profiles.link_pe(folder, libdir / 'libciuki-gallium-glue.a', libraries, profiles.module_name(family))

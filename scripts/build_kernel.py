@@ -198,9 +198,11 @@ KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_c
 # staged object needs is in VMM.ELF (radeon2d's kms_host.c/kms_vram.c, the
 # 64 KiB register window, the ROM/config/VRAM hooks; design 14.5) and
 # stage_radeon_kms dry-runs the link (imports, duplicate definitions, large
-# statics, no FPU/SIMD). The kernel firmware hook (fx-gpuplat N6) is still
-# NULL, so the handover owner would refuse every board ("firmware_missing"):
-# set this True when the hook lands (and run the boot-memory audit).
+# statics, no FPU/SIMD). fx-gpuplat round 6: the kernel firmware hook (N6,
+# linuxdrm/firmware_kernel.c: /System/firmware/radeon/R300_cp.bin checked
+# against the folder's manifest.txt) and the default interrupt route
+# (linuxdrm/irq_kernel.c) are in the kernel platform, so this switch is the
+# whole link step: set it True (the lead's; then the boot-memory audit).
 RADEON_KMS_LINK = False
 # Upstream data the module keeps in .data above the boot-statics limit
 # (tests/host/test_kernel_boot_statics.py, 16 KiB): radeon_drv.c's
@@ -215,22 +217,29 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # compiles it, combines it against the shared layer library and dry-runs the
 # link (imports, duplicate definitions, large statics, no FPU/SIMD). With the
 # switch on, VMM.ELF gets the module and nv2d's platform glue
-# (nouveau61_platform.c): adapter.c's weak nv2d_nv61_probe then resolves, so
-# the 3D qualification of an NV30+ board binds the module, makes one fence
-# round trip and unbinds it again (the DOS hand-off included); GL clients
-# keep the software provider until the render3d backend and the nv30 Gallium
-# module exist (design 19.4). Off until the lead's QEMU boot smoke and the
-# owner's hardware evidence of the probe.
+# (nouveau61_platform.c): adapter.c's weak nv2d_nv61_probe and (round 8)
+# nv2d_nv61_backend then resolve, so the 3D qualification of an NV30+ board
+# binds the module, makes one fence round trip and unbinds it again (the DOS
+# hand-off included), and a GL client's OPEN binds it again behind the
+# layer's adapter (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium
+# MODULE_FAMILIES; design 20.4-20.5). Off until the lead's QEMU boot smoke
+# and the owner's hardware evidence of the probe.
 NOUVEAU61_LINK = False
 # The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
-# engine, fbdev's presenter, the registry, the MMIO windows, render3d, klog)
-# besides the layer's seam (linuxdrm_*) and the kernel libc.
+# engine, fbdev's presenter, the registry, the MMIO windows and their
+# write-combining aliases, render3d and the DRM framework's close, the
+# layer's kernel side outside its library: linuxdrm/adapter.c and kernel.c,
+# klog) besides the layer library's seam and the kernel libc.
 NOUVEAU61_OWNER_KERNEL_IMPORTS = {
-    "crit_begin", "crit_end", "crit_label", "display_driver_owner", "fbdev_render3d_enter", "fbdev_render3d_leave",
-    "klog", "linuxdrm_kernel_init", "nv2d_3d_port", "nv2d_architecture", "nv2d_mesa_heap", "nv2d_mesa_heap_release", "nv2d_mesa_restart",
-    "nv2d_mesa_unlend", "nv2d_mesa_view", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
+    "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
+    "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
+    "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
+    "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
+    "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
+    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
     "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
-    "render3d_close", "render3d_close_retained", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio"}
+    "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
+    "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -802,7 +811,7 @@ def main() -> int:
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +

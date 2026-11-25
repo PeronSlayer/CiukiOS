@@ -103,7 +103,7 @@ def mesa_shared():
 
 
 def pins():
-    counts = {d: sums(ROOT / "third_party" / d) for d in ("linux-radeon-6.1.100", "libdrm-2.4.110-radeon",
+    counts = {d: sums(ROOT / "third_party" / d) for d in ("linux-radeon-6.1.100", "libdrm-2.4.110",
                                                          "linux-drm-6.1.100")}
     counts["mesa-21.3.9 (shared, round-1 pins)"] = mesa_shared()
     for name, digest in FIRMWARE.items():
@@ -111,10 +111,11 @@ def pins():
         assert hashlib.sha256(data).hexdigest() == digest and len(data) == 2048 and len(data) % 8 == 0, name
     sums(ROOT / "third_party/linux-firmware/radeon")
     # Round 5 (directive item 3): the image's firmware component list ships
-    # the same bytes at the flat names the kernel's firmware hook serves.
+    # the same bytes; gpuplat round 6 (N6): at the Linux names the kernel's
+    # firmware hook serves, below the FIRMWARE folder (radeon/R300_cp.bin).
     shipped = {r["path"]: r for r in __import__("json").loads((ROOT / "assets/firmware/manifest.json").read_text())["files"]}
     for name, digest in FIRMWARE.items():
-        row = shipped["/System/firmware/" + name]
+        row = shipped["/System/firmware/radeon/" + name]
         assert row["sha256"] == digest and row["size"] == 2048, name
         assert (ROOT / "assets/firmware" / row["source"]).read_bytes() == (ROOT / "third_party/linux-firmware/radeon" / name).read_bytes()
     tables = {f: (gen / f"{f}_reg_safe.h").read_text() for f in recipe["REG_TABLES"]}
@@ -219,7 +220,10 @@ def kernel_tier():
                  "drm_vma_offset_lookup_locked", "dma_fence_init", "dma_fence_signal", "dma_resv_add_fence", "drm_ioctl",
                  "linuxdrm_bind", "linuxdrm_ioctl",
                  # round 4: TTM, pages/DMA, IRQ, firmware, AGP, vblank, the fault collector
-                 "ttm_device_init", "ttm_bo_init_validate", "ttm_bo_validate", "ttm_pool_alloc", "ttm_bo_mmap_obj",
+                 "ttm_device_init", "ttm_bo_init_validate", "ttm_bo_validate", "ttm_pool_alloc",
+                 # gpuplat round 6 merge: drm_gem_ttm_helper.c is the layer's (it calls
+                 # ttm_bo_mmap_obj there), the module reaches its GEM mmap
+                 "drm_gem_ttm_mmap",
                  "ttm_bo_vm_fault_reserved", "ttm_range_man_init_nocheck", "ttm_agp_tt_create", "ldrm_alloc_pages",
                  "ldrm_dma_alloc_attrs", "ldrm_dma_map_page", "ldrm_ioremap", "ldrm_request_threaded_irq",
                  "ldrm_free_irq", "request_firmware", "release_firmware", "agp_backend_acquire", "agp_copy_info",
@@ -258,7 +262,10 @@ def kernel_tier():
     video = ROOT / "src/kernel/drivers/video"
     peers = []
     for rel in ("radeon2d/driver.c", "radeon2d/engine.c", "radeon2d/cursor.c", "radeon2d/kms_host.c",
-                "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c"):
+                "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
+                # gpuplat round 6: the kernel platform's interrupt route and
+                # firmware hook (N6), linked with it
+                "linuxdrm/irq_kernel.c", "linuxdrm/firmware_kernel.c"):
         o = kdir / ("peer_" + rel.replace("/", "_") + ".o")
         run(["clang", *build["CFLAGS"], "-I", ROOT / "src/kernel/include", "-c", video / rel, "-o", o])
         peers.append(o)
@@ -280,7 +287,9 @@ def kernel_tier():
     weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside VMM.ELF already
     unresolved = sorted(n for n in weak_refs if n not in staged_defs)
     assert weak_refs and not unresolved, unresolved
-    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's (after the firmware hook, N6)"
+    # gpuplat round 6: the firmware hook (N6) is in the kernel platform; the
+    # switch itself and the boot-memory audit stay the lead's.
+    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's"
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "

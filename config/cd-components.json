@@ -16,7 +16,7 @@
                 "third_party/stb/", "third_party/tcc/", "third_party/tjpgd/", "third_party/vsbhda/", "third_party/wine/",
                 "third_party/acpica/", "third_party/audio/gsm/", "third_party/brotli/", "third_party/exfatprogs/", "third_party/ffmpeg/",
                 "third_party/glide3x/", "third_party/libdrm-headers/", "third_party/libdrm-nouveau/", "third_party/libtxc_dxtn/",
-                "third_party/libdrm-2.4.110-radeon/", "third_party/linux-radeon-6.1.100/", "third_party/linux-vmwgfx-6.1.100/",
+                "third_party/libdrm-2.4.110/", "third_party/linux-radeon-6.1.100/", "third_party/linux-vmwgfx-6.1.100/",
                 "third_party/linux-audioroute/", "third_party/linux-crystal/", "third_party/linux-drm-6.1.100/",
                 "third_party/linux-agpgart/", "third_party/linux-dri1-drm/", "third_party/linux-exfat/", "third_party/linux-hid/",
                 "third_party/linux-audiomore/", "third_party/linux-audiotrident/", "third_party/linux-emu10k1/", "third_party/linux-maestro3/",

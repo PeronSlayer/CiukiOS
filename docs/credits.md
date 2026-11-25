@@ -67,7 +67,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux Radeon KMS module | Linux v6.1.100 | MIT; GPL-2.0; UAPI exception | `third_party/linux-radeon-6.1.100/NOTICE.txt` | image |
 | Linux vmwgfx module | Linux v6.1.100 | GPL-2.0 OR MIT; per file | `third_party/linux-vmwgfx-6.1.100/NOTICE.txt` | image |
 | X.Org VMware DDX | 13.4.0 | MIT/X11 | `third_party/xf86-video-vmware-13.4.0/NOTICE.txt` | image |
-| libdrm Radeon surface allocator | 2.4.110 | MIT | `third_party/libdrm-2.4.110-radeon/NOTICE.txt` | image |
+| libdrm Radeon surface allocator | 2.4.110 | MIT | `third_party/libdrm-2.4.110/NOTICE.txt` | image |
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
@@ -239,6 +239,10 @@ The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
 `third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`,
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
-`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`.
+`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
+GeForce FX to 7 stack, not in the image until its kernel switch
+(`NOUVEAU61_LINK`), keeps `third_party/linux-nouveau-6.1.100` and
+`third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
+`third_party/libdrm-2.4.110` beside the Radeon surface allocator.
 Their original per-file grants and component notices remain in those trees;
 this source inventory does not confer runtime hardware qualification.

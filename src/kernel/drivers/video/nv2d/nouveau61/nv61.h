@@ -99,6 +99,10 @@ struct nv61_stats {
     /* Round 4 (D3): the owner's 3D heap nouveau's VRAM manager was limited
      * to (everything else of [0, ram_user) is held by pinned objects). */
     uint64_t vram_first, vram_bytes;
+    /* Round 8: the cookie bytes nvkm's ioremaps of this bind used (the
+     * range grows within a bind; nv2d sizes the owner's cookie range from
+     * the board's BARs, nouveau61_platform.c cookie_need). */
+    uint32_t cookie_used;
 };
 
 struct nv61;
@@ -110,9 +114,9 @@ struct linuxdrm_device;
  * registers its PCI driver), then linuxdrm_bind with a probe that builds
  * the PCI function record and calls the registered driver's probe
  * (nouveau_drm_probe) after matching its ID table, as the PCI core does.
- * `owner` is the layer's view of the same function (bar_map[1]: the
- * owner's mapping of the VRAM aperture for TTM; vram_first/vram_bytes the
- * 3D heap, decision D3). The layer must be initialised (linuxdrm_init).
+ * `owner` is the layer's view of the same function (BAR1 the whole VRAM
+ * aperture, mapped whole through bar_map[1] or on demand through io_map,
+ * round 8; vram_first/vram_bytes the 3D heap, decision D3). The layer must be initialised (linuxdrm_init).
  * -ENODEV for a chipset outside NV30-NV4x/NV6x (left to its own owner),
  * read through the owner before any Linux code runs; another -errno when
  * the probe fails (everything released, recorded). */

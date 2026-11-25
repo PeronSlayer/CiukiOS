@@ -43,7 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = Path(__file__).resolve().parents[2]
 ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
-VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110-nouveau', 'xf86-video-nouveau-1.0.1')
+VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110', 'xf86-video-nouveau-1.0.1')   # round 8: one libdrm tree
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                      '__stack_chk_fail', '__stack_chk_guard'}
 
@@ -242,7 +242,7 @@ def host_build(san, out):
     test = out / 'nv30_port_test.o'
     subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
                     '-I', str(LAYER), '-I', str(ROOT / 'tests/host'),
-                    '-I', str(ROOT / 'third_party/libdrm-2.4.110-nouveau/include/drm'),
+                    '-I', str(ROOT / 'third_party/libdrm-2.4.110/include/drm'),
                     '-I', str(ROOT / 'third_party/libdrm-headers'),
                     '-c', str(ROOT / 'tests/host/nv30_port_test.c'), '-o', str(test)], check=True)
     binary = out / 'nv30_port_test'
@@ -331,7 +331,7 @@ def mesa_tier(link, out):
     test = out / 'nv30_port_test_mesa.o'
     subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-DNV30_MESA', '-Wall', '-Wextra', '-Werror',
                     '-I', str(PORT), '-I', str(LAYER), *inc,
-                    '-I', str(ROOT / 'third_party/libdrm-2.4.110-nouveau/include/drm'),
+                    '-I', str(ROOT / 'third_party/libdrm-2.4.110/include/drm'),
                     '-I', str(ROOT / 'third_party/libdrm-headers'),
                     '-c', str(ROOT / 'tests/host/nv30_port_test.c'), '-o', str(test)], check=True)
     binary = out / 'nv30_port_test_mesa'
