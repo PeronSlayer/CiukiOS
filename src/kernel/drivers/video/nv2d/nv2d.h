@@ -42,17 +42,18 @@ struct nv2d {
     volatile uint8_t *tail;
     bool touched, active, quarantined, cpu_safe, cursor_hidden, cursor_set;
     bool alpha_cursor, cursor_saved;
-    /* mesalock: stopped and lent to the nouveau port (mesa_platform.c
-     * begin..end). The port owns PFIFO and PGRAPH: sync has no work of this
-     * owner to wait for, and stop refuses (as a live DRM client refuses the
-     * other families' stops) instead of writing PFIFO registers under it. */
+    /* mesalock: stopped and lent to a nouveau port (mesa_platform.c or
+     * nouveau61_platform.c begin..end). The port owns PFIFO and PGRAPH: sync
+     * has no work of this owner to wait for, and stop never writes PFIFO
+     * registers under it: it runs the port's owner stop first (below). */
     bool lent;
     /* fx-nv30 round 5 (DOS hand-off): the owner stop of the port the
-     * engines are lent to (nouveau61_platform.c nv2d_nv61_owner_stop, set by
-     * adapter.c when the Linux 6.1.100 port borrows them; NULL for the v3.3
-     * port). stop calls it first: 0 once the port has closed its clients,
-     * unbound and given the engines back (lent cleared); anything else keeps
-     * the refusal. */
+     * engines are lent to (adapter.c nv2d_mesa_lend: nouveau61_platform.c
+     * nv2d_nv61_owner_stop for the Linux 6.1.100 port and, since round 6,
+     * mesa_platform.c nv2d_mesa_owner_stop for the Linux v3.3 port). stop
+     * calls it first: 0 once the port has closed its clients, unloaded and
+     * given the engines back (lent cleared); anything else keeps the
+     * refusal. */
     int (*port_stop)(void *);
     void *port_ctx;
     uint8_t saved_cursor[3], saved_lock;

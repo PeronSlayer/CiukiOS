@@ -45,7 +45,12 @@ NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
 `mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
 driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
 client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
-instance memory; afterwards setup and DM9 run again. The descriptor's
+instance memory; afterwards setup and DM9 run again. A mode change while a
+client is open (DOS full screen, a Win32 lease) runs the port's owner stop
+(fx-nv30 round 6, `docs/design/f7-family-nvidia-nv30.md` 18.1): the client
+is closed, the port unloaded, the engines given back and proven stopped;
+3D needs a fresh qualification in the new mode. The port's VRAM heap claim
+lives from its load to its unload (18.2). The descriptor's
 backend is DRM-only and attaches only after the hardware probe of the
 self-test check `display.3d_qualification` passed in this boot; without it
 (and on NV3x+) the paragraph below holds.

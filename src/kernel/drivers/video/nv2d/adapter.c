@@ -232,22 +232,26 @@ int nv2d_mesa_stop(void)
     engine.lent=true;
     return 0;
 }
-/* fx-nv30 round 5 (DOS hand-off): the Linux 6.1.100 port lends the engines
- * through the same stop and leaves its owner stop for a later 2D stop (a
- * mode change, DOS full screen: engine.c stop calls it while lent). */
-int nv2d_nv61_lend(int (*port_stop)(void *), void *ctx)
+/* fx-nv30 round 5 (DOS hand-off): a port lends the engines through the same
+ * stop and leaves its owner stop for a later 2D stop (a mode change, DOS
+ * full screen: engine.c stop calls it while lent). Round 6: both ports lend
+ * this way, the Linux v3.3 one (mesa_platform.c nv2d_mesa_owner_stop) and
+ * the Linux 6.1.100 one (nouveau61_platform.c nv2d_nv61_owner_stop). */
+int nv2d_mesa_lend(int (*port_stop)(void *), void *ctx)
 {
+    if (!port_stop) return -EINVAL;
     int e=nv2d_mesa_stop();
     if (!e) { engine.port_stop=port_stop; engine.port_ctx=ctx; }
     return e;
 }
-/* The port is gone without a take-back (a lost unload, or the 6.1.100
- * port's owner stop before a mode change): nothing is lent. */
+int nv2d_nv61_lend(int (*port_stop)(void *), void *ctx) { return nv2d_mesa_lend(port_stop,ctx); }
+/* The port is gone without a take-back (a lost unload, or a port's owner
+ * stop before a mode change): nothing is lent. */
 void nv2d_mesa_unlend(void) { engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL; }
 /* Take-back after nouveau_unload: setup and DM9 comparison again. */
 int nv2d_mesa_restart(void)
 {
-    engine.lent=false;
+    engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL;
     if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
     uint32_t vram=active_vram;
     int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);
@@ -255,20 +259,72 @@ int nv2d_mesa_restart(void)
     if (e) quarantine("nouveau_takeback_failed");
     return e;
 }
-/* The port's VRAM heap mapping: one BAR1 claim, pinned for the boot. */
+/* The port's VRAM heap mapping: one BAR1 claim while a port is bound.
+ * fx-nv30 round 6 (the DOS hand-off's "the 3D owner's claims go", design
+ * f7-family-nvidia-nv30.md 18.2): the heap starts at the first MiB after the
+ * scanout of the mode it was claimed in, so a claim pinned for the boot was
+ * left over a later, larger mode's framebuffer (a game's lease, the desktop
+ * after a DOS session): the mode set's framebuffer claim conflicts, the
+ * fx-q3exit failure class. The ports now claim it with their load and
+ * release it (nv2d_mesa_heap_release) once unloaded; a fresh layout claims
+ * it again in the new mode. One VA window serves every claim (vmm.h: reserve
+ * once, replace after ownership is validated). A quarantined claim is never
+ * reused: no 3D for the boot. */
 static int heap_claim=-1;
 static gen_t heap_generation;
 static void *heap_window;
+static uint32_t heap_window_bytes;
 static volatile uint8_t *heap_mapping;
 static uint32_t heap_phys, heap_bytes;
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
-    if (!bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
+    if (heap_claim>=0 || !bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
         !safe_extent(activation_fb.phys+first,bytes)) return NULL;
-    heap_phys=activation_fb.phys+first; heap_bytes=bytes;
-    if (map_claim(heap_phys,bytes,"nouveau-heap",&heap_claim,&heap_generation,&heap_window,&heap_mapping)) return NULL;
-    return heap_mapping;
+    if (!heap_window) {
+        heap_window=vmm_reserve_mmio(active_vram-tail_bytes);
+        heap_window_bytes=heap_window ? active_vram-tail_bytes : 0;
+    }
+    if (!heap_window || bytes>heap_window_bytes) return NULL;
+    uint32_t phys=activation_fb.phys+first;
+    int h=registry_claim(RES_MMIO,phys,phys+bytes,"nouveau-heap",false);
+    if (h<0) return NULL;
+    gen_t g=registry_get((unsigned)h)->generation;
+    volatile uint8_t *m=vmm_replace_mmio(heap_window,heap_window_bytes,phys,bytes);
+    heap_claim=h; heap_generation=g;
+    if (!m || registry_activate(h,g)) {
+        if (m) vmm_revoke_mmio((void *)m,bytes);
+        registry_quarantine(h,g);
+        return NULL;
+    }
+    heap_phys=phys; heap_bytes=bytes; heap_mapping=m;
+    return m;
+}
+/* The release's idle proof: the caller has unloaded the port (no client,
+ * no channel, bus mastering off), so nothing of it reads or writes the heap
+ * any more; the CPU mapping goes before the claim. */
+static bool heap_unused(int handle, gen_t generation)
+{
+    if (handle!=heap_claim || generation!=heap_generation) return false;
+    if (heap_mapping) { vmm_revoke_mmio((void *)heap_mapping,heap_bytes); heap_mapping=NULL; }
+    return true;
+}
+/* After a port's clean unload only (mesa_platform.c end, nouveau61_platform.c
+ * port_down); a lost port keeps its claim. 0 when nothing is claimed or the
+ * claim is released; a failed release quarantines it (-EIO). */
+int nv2d_mesa_heap_release(void)
+{
+    if (heap_claim<0) return 0;
+    if (!heap_mapping) return -EIO;                 /* quarantined at claim time: retained */
+    int e=registry_quiesce(heap_claim,heap_generation,heap_unused);
+    if (!e) e=registry_release(heap_claim,heap_generation);
+    if (e) {
+        if (heap_mapping) { vmm_revoke_mmio((void *)heap_mapping,heap_bytes); heap_mapping=NULL; }
+        registry_quarantine(heap_claim,heap_generation);
+        return -EIO;
+    }
+    heap_claim=-1; heap_phys=heap_bytes=0;
+    return 0;
 }
 
 static const struct accel_ops *fallback(void)

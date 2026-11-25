@@ -89,6 +89,11 @@ struct nv40gm {
     int gart;                  /* round 5: 41 or 44 for the NV41/NV44 PCI(E) GART, 0 for NV04's (nv40gm_gart) */
     int vram_ramfc;            /* round 5: PFIFO 0x2220 holds RAMFC's VRAM address (NV44-class) */
     uint32_t last_call;        /* the target of the last CALL (DMA-object offset) */
+    /* Round 6: how system memory was reached, per MMU (NV47/NV49/NV4A):
+     * translations through the NV41/NV44 PCI(E) GART page table, and
+     * ctxdma page-table (scatter-gather) resolutions of the NV04 MMU that
+     * AGP boards without a PCIE GART use (NV34, NV40, NV45, NV4A). */
+    uint32_t gart_walks, sg_fetches;
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -323,6 +328,7 @@ static int nv40gm_gart(struct nv40gm *g, uint64_t at, uint64_t *bus)
         if (!(pte & 1u))
             return -1;
         *bus = ((uint64_t)(pte & ~0x1fu) << 7) + (at & 0xfff);
+        g->gart_walks++;
         return 0;
     }
     if (g->gart == 44) {
@@ -339,6 +345,7 @@ static int nv40gm_gart(struct nv40gm *g, uint64_t at, uint64_t *bus)
         default: pn = t[2] >> 17 | (t[3] & 0x00000fff) << 15; break;
         }
         *bus = ((uint64_t)pn << 12) + (at & 0xfff);
+        g->gart_walks++;
         return 0;
     }
     return -1;
@@ -381,6 +388,7 @@ static uint8_t *nv40gm_ctxdma(struct nv40gm *g, uint32_t inst, uint64_t offset, 
         if (!(pte & 1u) || (pte & 0xfffff000u) != (pte0 & 0xfffff000u) + (uint32_t)(p - first) * 4096u)
             return NULL;
     }
+    g->sg_fetches++;
     return g->bus(g->bus_ctx, (uint64_t)(pte0 & 0xfffff000u) + (offset & 0xfff), bytes);
 }
 

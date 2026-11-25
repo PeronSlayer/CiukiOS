@@ -77,6 +77,46 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(len(names), len(set(names)), symbols)
             subprocess.run([str(binary)], check=True)
 
+    # fx-nv30 round 6 (claim audit of the DOS hand-off, design
+    # f7-family-nvidia-nv30.md 18.3): the 6.1.100 port's glue against the
+    # real resource registry; each mutant puts one defect back.
+    NV61_MUTANTS = (
+        ("the round-5 release of an ACTIVE claim (no quiesce)",
+         "        releasing = c;\n        e = registry_quiesce(c->handle, c->generation, claim_unused);\n"
+         "        releasing = NULL;\n        if (!e) e = registry_release(c->handle, c->generation);",
+         "        e = registry_release(c->handle, c->generation);"),
+        ("the heap claim kept after the unbind",
+         "    if (nv.heap && !e && !nv.lost && nv2d_mesa_heap_release()) lose();", ""),
+        ("a lost port's claims released",
+         "    claim_release(&nv.ramin, !e && !nv.lost);", "    claim_release(&nv.ramin, 1);"),
+    )
+
+    def test_nouveau61_platform(self):
+        folder = ROOT / "build/host"
+        folder.mkdir(parents=True, exist_ok=True)
+        flags = ["clang", "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                 "-Wno-unused-function", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                 "-I", str(ROOT), "-I", str(ROOT / "src/kernel/include")]
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+        test = str(ROOT / "tests/host/nv2d_nv61_platform_test.c")
+        with tempfile.TemporaryDirectory(prefix="nv2d-nv61-", dir=folder) as tmp:
+            binary = Path(tmp) / "platform"
+            subprocess.run(["nice", "-n", "19", *flags, test, "-o", str(binary)], check=True)
+            done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+            self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            text = (DRIVER / "nouveau61_platform.c").read_text()
+            for n, (what, old, new) in enumerate(self.NV61_MUTANTS):
+                with self.subTest(mutant=what):
+                    self.assertEqual(text.count(old), 1, what)
+                    source = Path(tmp) / f"mutant{n}.c"
+                    source.write_text(text.replace(old, new))
+                    subprocess.run(["nice", "-n", "19", *flags, f'-DNV2D_NV61_PLATFORM_SOURCE="{source}"',
+                                    "-I", str(DRIVER), test, "-o", str(binary)], check=True)
+                    done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
+                    self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived')
+
     def test_target(self):
         spec = importlib.util.spec_from_file_location("nv2d_flags", ROOT / "scripts/build_kernel.py")
         module = importlib.util.module_from_spec(spec)

@@ -1491,6 +1491,22 @@ int main(void) {
                                  sclass_nv44, 5064u << 10);
     frame(nv46, 0x4497, 0x309e, 0x3089);
     kdev_free(nv46);
+    /* fx-nv30 round 6: G70 GeForce 7800 GTX (10de:0091, NV47) and G71
+     * GeForce 7900 GT/GTO (10de:0291, NV49), CURIE 0x4097; the AGP NV44A
+     * GeForce 6200 (10de:0221, NV4A), the nv44-class CURIE 0x4497
+     * (nv30_screen.c:43-48 and 563-571; instmem/nv40.c:168-176). */
+    struct kdev *nv47 = kdev_new("NV47", 0x47, 0x0091, NV_DEVICE_INFO_V0_CURIE, "G70", "GeForce 7800 GTX",
+                                 sclass_nv40, 5100u << 10);
+    frame(nv47, 0x4097, 0x309e, 0x3089);
+    kdev_free(nv47);
+    struct kdev *nv49 = kdev_new("NV49", 0x49, 0x0291, NV_DEVICE_INFO_V0_CURIE, "G71", "GeForce 7900 GT/GTO",
+                                 sclass_nv40, 5100u << 10);
+    frame(nv49, 0x4097, 0x309e, 0x3089);
+    kdev_free(nv49);
+    struct kdev *nv4a = kdev_new("NV4A", 0x4a, 0x0221, NV_DEVICE_INFO_V0_CURIE, "NV44A", "GeForce 6200",
+                                 sclass_nv44, 5064u << 10);
+    frame(nv4a, 0x4497, 0x309e, 0x3089);
+    kdev_free(nv4a);
     refused();
     cm_platform_shutdown();
     printf("gallium nv30: %d checks PASS\n", checks);

@@ -96,6 +96,7 @@ struct host {
     int live, verbose;
     uint32_t config_reads;
     uint16_t pci_device;
+    int pcie;                  /* round 6: a PCI Express capability instead of the AGP one */
     const uint8_t *pci_rom, *platform_rom;
     size_t rom_bytes;
     unsigned rom_calls;
@@ -170,7 +171,12 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
     case 0x04: dw = 0x02b00007; break;
     case 0x08: dw = 0x030000a1; break;
     case 0x34: dw = 0x00000044; break;
-    case 0x44: dw = 0x00300002; break;
+    /* AGP 3.0 (PCI 3.0 H: id 02, revision 3.0) or, round 6, PCI Express
+     * (id 10, version 1, endpoint): nvkm_device_pci_new types the device
+     * by them (engine/device/pci.c:1669-1671), and nv41_mmu_new/
+     * nv44_mmu_new fall back to the NV04 MMU on an AGP device
+     * (mmu/nv41.c:53-55, mmu/nv44.c:68-70). */
+    case 0x44: dw = h->pcie ? 0x00010010 : 0x00300002; break;
     default: dw = 0; break;
     }
     *val = bytes == 4 ? dw : bytes == 2 ? (dw >> ((where & 2) * 8)) & 0xffff : (dw >> ((where & 3) * 8)) & 0xff;
@@ -493,6 +499,7 @@ struct chip {
     uint32_t chan_class, cls3d, foreign3d;
     uint8_t bios_version[5];
     int32_t clk_core, clk_shader, clk_mem, temperature;
+    int pcie;                              /* round 6: PCI Express board (else AGP) */
 };
 
 enum rom_source { ROM_PROM, ROM_PCI, ROM_PLATFORM };
@@ -514,7 +521,7 @@ static struct nv61_config make_config(const struct chip *c)
 {
     struct nv61_config cfg = {0};
     cfg.vendor = 0x10de; cfg.device = c->pci_device; cfg.subsystem_vendor = 0x10de;
-    cfg.revision = (uint8_t)c->boot0; cfg.bus = 1; cfg.devfn = 0; cfg.agp = 1;
+    cfg.revision = (uint8_t)c->boot0; cfg.bus = 1; cfg.devfn = 0; cfg.agp = !c->pcie; cfg.pcie = c->pcie;
     cfg.bar_bus[0] = BAR0_BUS; cfg.bar_bytes[0] = NV40GM_BAR0_BYTES;
     cfg.bar_bus[1] = BAR1_BUS; cfg.bar_bytes[1] = VRAM;
     if (c->chipset >= 0x40) { cfg.bar_bus[2] = BAR2_BUS; cfg.bar_bytes[2] = NV40GM_BAR2_BYTES; }
@@ -552,6 +559,7 @@ static int board_up(const struct chip *c, enum rom_source source)
     memset(&H, 0, sizeof(H));
     H.verbose = getenv("NV30_VERBOSE") != NULL;
     H.pci_device = c->pci_device;
+    H.pcie = c->pcie;
     if (nv40gm_init(&H.g, c->boot0, VRAM))
         return -1;
     free(H.g.vram);
@@ -587,7 +595,7 @@ static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static void test_refusals(void)
 {
     static const uint32_t foreign[] = { 0x025000a1, 0x20004000, 0x20104000, 0x050000a2, 0xffffffffu };
-    const struct chip c = { "foreign", 0, 0x0040, 0, 0, 0, 0, 0, 0, 0, {0}, 0, 0, 0, 0 };
+    const struct chip c = { "foreign", 0, 0x0040, 0, 0, 0, 0, 0, 0, 0, {0}, 0, 0, 0, 0, 0 };
     int section = failures;
     for (unsigned i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
         struct nv61_io io = make_io();
@@ -1622,11 +1630,24 @@ static void test_chip(const struct chip *c, enum rom_source source)
            (unsigned long long)st.ram_user / 1024, info.kernel_chid, failures == section ? "PASS" : "FAIL");
     section = failures;
 
-    uint32_t fetches = H.g.gart_fetches;
+    uint32_t fetches = H.g.gart_fetches, walks = H.g.gart_walks, sg = H.g.sg_fetches;
     ret = nv61_smoke(nv);
     CHECK(ret == 0 && H.g.gart_fetches > fetches, "%s: fence round trip %d (%u GART fetches, %s)", c->name, ret,
           H.g.gart_fetches - fetches, H.g.error);
-    printf("%s smoke: fence round trip through the GART push buffer and the reference counter %s\n", c->name,
+    /* Round 6: the kernel's push buffer reached through the chipset's own
+     * MMU (engine/device/base.c): the NV41/NV44 PCI(E) GART on
+     * NV41-43/47/49/4B and NV44/46, the NV04 MMU's scatter-gather ctxdma on
+     * NV3x, NV40/45 and the AGP NV44A (NV4A), never the other one. */
+    if (H.g.gart)
+        CHECK(H.g.gart_walks > walks && H.g.sg_fetches == sg && (H.g.regs[0x10008c / 4] & (H.g.gart == 41 ? 0x100u : 0x200u)),
+              "%s: NV%d GART: %u walks, %u scatter-gather fetches", c->name, H.g.gart, H.g.gart_walks - walks,
+              H.g.sg_fetches - sg);
+    else
+        CHECK(H.g.sg_fetches > sg && H.g.gart_walks == walks && !(H.g.regs[0x10008c / 4] & 0x300u),
+              "%s: NV04 MMU: %u scatter-gather fetches, %u GART walks, 0x10008c %08x", c->name, H.g.sg_fetches - sg,
+              H.g.gart_walks - walks, H.g.regs[0x10008c / 4]);
+    printf("%s smoke: fence round trip through the GART push buffer (%s) and the reference counter %s\n", c->name,
+           H.g.gart == 41 ? "NV41 PCIE GART" : H.g.gart == 44 ? "NV44 PCIE GART" : "NV04 scatter-gather ctxdma",
            failures == section ? "PASS" : "FAIL");
     section = failures;
 
@@ -1714,11 +1735,11 @@ int main(void)
     const struct chip nv40 = {
         "NV40", 0x040000a1, 0x0040, 0x40, 0x40, 0x05,
         ((0x6aa0u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
-        0x406e, 0x4097, 0x4497, {0x05, 0x40, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
+        0x406e, 0x4097, 0x4497, {0x05, 0x40, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 0,
     };
     const struct chip nv34 = {
         "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
-        0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19,
+        0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 0,
     };
     /* Round 5: a mutant run of test_nv30_port.py (one safeguard taken out
      * of a scratch copy of vpush.c) needs only the client sections. */
@@ -1729,26 +1750,61 @@ int main(void)
     const struct chip nv4b = {
         "NV4B", 0x04b000a1, 0x0391, 0x4b, 0x40, 0x05,
         ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
-        0x406e, 0x4097, 0x4497, {0x05, 0x4b, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
+        0x406e, 0x4097, 0x4497, {0x05, 0x4b, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
     };
     const struct chip nv46 = {
         "NV46", 0x046000a1, 0x01d1, 0x46, 0x40, 0x05,
         ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
-        0x406e, 0x4497, 0x4097, {0x05, 0x46, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
+        0x406e, 0x4497, 0x4097, {0x05, 0x46, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
+    /* Round 6: G70 (NV47, 7800 GTX: nv47_chipset, nv41 MMU, nv47 fb with
+     * nv41 RAM), G71 (NV49, 7900 GT/GTO: nv49_chipset, nv41 MMU, nv49 fb)
+     * and the AGP NV44A (NV4A, GeForce 6200 AGP: nv4a_chipset, the NV04 MMU
+     * and its PCI scatter-gather ctxdmas instead of a PCIE GART, nv44 fb/mc,
+     * nv44-class PGRAPH and RAMFC) (engine/device/base.c:654-729); RAMIN
+     * reservations of instmem/nv40.c:168-176 (nv44_gr_class, gr/nv40.h:39-45:
+     * 0x4a40 for NV47/NV49, 0x4980 for NV4A); Mesa's class per chipset
+     * (nv30_screen.c:43-48: CURIE_4097_CHIPSET 0x0baf, CURIE_4497_CHIPSET
+     * 0x5450). */
+    const struct chip nv47 = {
+        "NV47", 0x047000a1, 0x0091, 0x47, 0x40, 0x05,
+        ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x47, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
+    const struct chip nv49 = {
+        "NV49", 0x049000a1, 0x0291, 0x49, 0x40, 0x05,
+        ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x49, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
+    const struct chip nv4a = {
+        "NV4A", 0x04a000a1, 0x0221, 0x4a, 0x40, 0x05,
+        ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4497, 0x4097, {0x05, 0x4a, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 0,
     };
     int mutant_run = getenv("NV30_MUTANT_RUN") != NULL;
-    if (!mutant_run)
-        test_refusals();
-    test_chip(&nv40, ROM_PROM);
-    test_chip(&nv34, ROM_PROM);
-    if (!mutant_run) {
-        test_chip(&nv40, ROM_PCI);
-        test_chip(&nv34, ROM_PLATFORM);
-        test_chip(&nv4b, ROM_PROM);
-        test_chip(&nv46, ROM_PROM);
+    /* Round 6: test_nv30_port.py runs the G7x/NV44A set in a second
+     * process (a second boot for the layer's per-boot record budget). */
+    const char *set = getenv("NV30_CHIP_SET");
+    if (set && !strcmp(set, "g7x")) {
+        test_chip(&nv47, ROM_PROM);
+        test_chip(&nv49, ROM_PROM);
+        test_chip(&nv4a, ROM_PROM);
+        test_dos_handoff(&nv4a);   /* the AGP NV44A: NV04 MMU, nv44-class RAMFC */
+        test_dos_handoff(&nv49);   /* a PCIe G71: the NV41 PCIE GART */
+    } else {
+        if (!mutant_run)
+            test_refusals();
+        test_chip(&nv40, ROM_PROM);
+        test_chip(&nv34, ROM_PROM);
+        if (!mutant_run) {
+            test_chip(&nv40, ROM_PCI);
+            test_chip(&nv34, ROM_PLATFORM);
+            test_chip(&nv4b, ROM_PROM);
+            test_chip(&nv46, ROM_PROM);
+        }
+        test_dos_handoff(&nv40);
+        test_dos_handoff(&nv34);
     }
-    test_dos_handoff(&nv40);
-    test_dos_handoff(&nv34);
     munmap(cookies, COOKIE_BYTES);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

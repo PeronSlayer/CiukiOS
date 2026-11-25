@@ -363,6 +363,10 @@ def main():
         kernel_object()
     binary, link = host_build(san, out)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    # Round 6: the GeForce 7 / NV44A models in a second process, i.e. a
+    # second boot: the layer's per-boot record budget (linuxdrm port.h
+    # LDRM_RECORDS, 512) is the production rate limit and is not reset.
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(ENV, NV30_CHIP_SET='g7x'))
     if '--no-mutants' not in sys.argv:
         module_mutants(link, out)
 

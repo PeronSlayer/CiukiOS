@@ -571,11 +571,12 @@ static int stop(void *ctx)
     struct nv2d *s=ctx;
     if (s->lent) {
         /* fx-nv30 round 5 (DOS hand-off, the owner-stop contract of the other
-         * 3D owners: matrox3d_owner_stop, intel3d_owner_stop): the Linux
-         * 6.1.100 port closes its render3d service and unbinds
-         * (nouveau_drm_remove), then this stop proves the engines it gets back
-         * stopped. The v3.3 port has no owner stop: a live nouveau client
-         * keeps the refusal, its CLOSE gives the engines back. */
+         * 3D owners: matrox3d_owner_stop, intel3d_owner_stop): the port the
+         * engines are lent to closes its render3d service and unloads (the
+         * Linux 6.1.100 port nouveau_drm_remove; since round 6 the Linux
+         * v3.3 port too, nouveau_unload through its client's close), then
+         * this stop proves the engines it gets back stopped. A port that
+         * refuses (a request at work) keeps the refusal. */
         if (!s->port_stop || s->port_stop(s->port_ctx) || s->lent) return -EBUSY;
         s->port_stop=NULL; s->port_ctx=NULL;
         s->active=false; s->cpu_safe=false;

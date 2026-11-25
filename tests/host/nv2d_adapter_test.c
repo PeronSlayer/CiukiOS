@@ -39,7 +39,7 @@ const struct display_driver s3savage_driver={0};
 static struct fb_device fb;
 static struct pci_func pci[2];
 static unsigned functions=1, claims, maps, file_ops, opens, commits, closes, destroys;
-static struct resource lease, extra[2];
+static struct resource lease, extra[8];
 static bool allow_maps;
 static unsigned probes;
 static struct vfs filesystem;
@@ -56,32 +56,57 @@ bool registry_valid(int h,gen_t gen)
     return r && gen==r->generation && r->state==RS_ACTIVE;
 }
 const struct resource *registry_get(unsigned n)
-{ return n==0 ? &lease : n<=2 ? &extra[n-1] : NULL; }
+{ return n==0 ? &lease : n<=8 ? &extra[n-1] : NULL; }
+/* fx-nv30 round 6: overlapping exclusive claims conflict, as in
+ * core/registry.c; released slots stay released (fresh slots per claim). */
+static unsigned quiesces, releases, revokes;
+static int activate_error;
 int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *owner,bool share)
 {
     assert(t==RES_MMIO && !share);claims++;
     if (!allow_maps) return -EBUSY;
-    assert(claims<=2);
+    assert(claims<=8);
+    for (unsigned i=0;i<=8;i++) {
+        const struct resource *r=i ? &extra[i-1] : &lease;
+        if (r->state!=RS_RELEASED && r->end>r->start && a<r->end && b>r->start) return -EBUSY;
+    }
     extra[claims-1]=(struct resource){.type=t,.start=a,.end=b,.owner=owner,.generation=9,.state=RS_CLAIMED};
     return (int)claims;
 }
 int registry_activate(int h,gen_t gen)
-{ assert(h>0 && h<=2 && gen==9);extra[h-1].state=RS_ACTIVE;return 0; }
+{ assert(h>0 && h<=8 && gen==9);if (activate_error) return activate_error;extra[h-1].state=RS_ACTIVE;return 0; }
 int registry_quarantine(int h,gen_t gen)
-{ assert(h>0 && h<=2 && gen==9);extra[h-1].state=RS_QUARANTINED;return 0; }
+{ assert(h>0 && h<=8 && gen==9);extra[h-1].state=RS_QUARANTINED;return 0; }
+int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
+{
+    assert(h>0 && h<=8 && gen==9 && extra[h-1].state==RS_ACTIVE && proof);
+    quiesces++;extra[h-1].state=RS_QUIESCING;
+    if (!proof(h,gen)) { extra[h-1].state=RS_QUARANTINED;return -EFAULT; }
+    return 0;
+}
+int registry_release(int h,uint32_t gen)
+{
+    assert(h>0 && h<=8 && gen==9);
+    if (extra[h-1].state!=RS_CLAIMED && extra[h-1].state!=RS_QUIESCING) return -EINVAL;
+    extra[h-1].state=RS_RELEASED;releases++;return 0;
+}
+void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;revokes++; }
 void *vmm_reserve_mmio(uint32_t n)
 {
     maps++;
     return n==NV2D_MMIO_BYTES ? (void *)m.regs : (void *)m.tail;
 }
 void *vmm_replace_mmio(void *w,uint32_t n,uint32_t p,uint32_t b)
-{ assert(n==b && p);maps++;return w; }
+{ assert(n>=b && p);maps++;return w; }
 const struct fb_device *fbdev_get(void) { return &fb; }
 unsigned fbdev_native_capabilities(void)
 { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 bool fbdev_cpu_ready(void) { return !engine.touched || engine.cpu_safe; }
 int fbdev_accel_probe(const struct fb_device *f,int (*fn)(void *),void *ctx)
-{ assert(f==&fb && persisted && f->generation==activation_fb.generation);probes++;return fn(ctx); }
+{
+    /* the take-back (nv2d_mesa_restart, round 6 lend tests) probes with the activation's copy */
+    assert((f==&fb || f==&activation_fb) && persisted && f->generation==activation_fb.generation);probes++;return fn(ctx);
+}
 int fbdev_accel_diagnostic(struct vfs *v,uint64_t d,bool (*c)(void *),void *ctx,uint32_t *out)
 { (void)v;(void)d;(void)c;(void)ctx;*out=0;return -EOPNOTSUPP; }
 void framebuffer_write_drain(void) { }
@@ -125,6 +150,8 @@ static void baseline(void)
     memset(&g_boot,0,sizeof(g_boot)); memset(&engine,0,sizeof(engine)); memset(&m,0,sizeof(m));
     memset(extra,0,sizeof(extra));
     register_claim=tail_claim=-1;registers=tail_mapping=NULL;register_window=tail_window=NULL;
+    heap_claim=-1;heap_mapping=NULL;heap_window=NULL;heap_window_bytes=0;heap_phys=heap_bytes=0;
+    quiesces=releases=revokes=0;activate_error=0;
     claims=maps=file_ops=probes=opens=commits=closes=destroys=0;allow_maps=false;
     exists=short_write=false;file_size=0;
     stat_error=init_error=open_error=commit_error=close_error=write_error=truncate_error=0;
@@ -261,6 +288,56 @@ static void activation(uint16_t id)
     assert(info.ready && info.cpu_ready);
     assert(!engine.ops.stop(&engine));
 }
+/* fx-nv30 round 6 (the DOS hand-off adopted by the v3.3 port; design
+ * f7-family-nvidia-nv30.md 18.1-18.2): both ports lend the engines with
+ * their owner stop, the take-back forgets it, and the 3D heap claim lives
+ * from a port's begin to its clean unload, so a later, larger mode's
+ * framebuffer is never blocked by it. */
+static unsigned owner_stops;
+static int owner_stop_fixture(void *ctx)
+{ assert(ctx==&owner_stops);owner_stops++;nv2d_mesa_unlend();return 0; }
+static void lend_and_heap(uint16_t id)
+{
+    device_baseline(id);allow_maps=true;exists=false;
+    assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops && claims==2);
+    assert(nv2d_mesa_lend(NULL,NULL)==-EINVAL && engine.active && !engine.lent);
+    assert(!nv2d_mesa_lend(owner_stop_fixture,&owner_stops));
+    assert(engine.lent && !engine.active && engine.port_stop==owner_stop_fixture && engine.port_ctx==&owner_stops);
+    assert(!nv2d_mesa_restart() && !engine.lent && !engine.port_stop && !engine.port_ctx && engine.active);
+    assert(!nv2d_nv61_lend(owner_stop_fixture,&owner_stops) && engine.port_stop==owner_stop_fixture);
+    /* nv2d's stop while lent runs the owner stop, then proves PFIFO off. */
+    owner_stops=0;assert(!engine.ops.stop(&engine) && owner_stops==1 && !engine.lent && !engine.port_stop);
+    assert(engine.cpu_safe && !engine.active);
+    assert(!nv2d_mesa_restart() && engine.active);
+    /* The heap: claimed for a port's load, released after its unload. */
+    uint32_t tail=nv2d_tail_bytes(nv2d_architecture(engine.device)), top=(8u<<20)-tail;
+    volatile uint8_t *h1=nv2d_mesa_heap(1u<<20,top-(1u<<20));
+    assert(h1 && claims==3 && extra[2].state==RS_ACTIVE && !strcmp(extra[2].owner,"nouveau-heap"));
+    assert(nv2d_mesa_heap(1u<<20,top-(1u<<20))==h1 && !nv2d_mesa_heap(2u<<20,top-(2u<<20)));
+    /* A larger mode's framebuffer (3 MiB, the old one's claim gone with
+     * the mode set) conflicts with the held claim... */
+    lease.state=RS_RELEASED;
+    assert(registry_claim(RES_MMIO,fb.phys,fb.phys+(3u<<20),"fbdev-next",false)==-EBUSY);
+    assert(!nv2d_mesa_heap_release() && quiesces==1 && releases==1 && revokes==1 && extra[3-1].state==RS_RELEASED);
+    /* ...and claims once the port released it. */
+    int next=registry_claim(RES_MMIO,fb.phys,fb.phys+(3u<<20),"fbdev-next",false);
+    assert(next>0 && !registry_release(next,9));
+    lease.state=RS_ACTIVE;
+    /* The new mode's layout claims its own heap with the same window. */
+    void *window=heap_window;
+    volatile uint8_t *h2=nv2d_mesa_heap(3u<<20,top-(3u<<20));
+    assert(h2 && heap_window==window && heap_phys==fb.phys+(3u<<20));
+    assert(!nv2d_mesa_heap_release() && !nv2d_mesa_heap_release() && releases==3);
+    /* Refusals: below the scanout, beyond the owner's tail. */
+    assert(!nv2d_mesa_heap(0,1u<<20) && !nv2d_mesa_heap(1u<<20,top) && heap_claim<0);
+    /* A claim that cannot be activated is quarantined and never reused. */
+    activate_error=-EIO;
+    assert(!nv2d_mesa_heap(1u<<20,2u<<20) && heap_claim>0 && extra[heap_claim-1].state==RS_QUARANTINED);
+    activate_error=0;
+    assert(!nv2d_mesa_heap(1u<<20,2u<<20) && nv2d_mesa_heap_release()==-EIO);
+    assert(!attempt_end(&filesystem));
+    assert(!engine.ops.stop(&engine));
+}
 static void activation_refusals(uint16_t id)
 {
     /* Refusals reach their predicates rather than a transport constant. */
@@ -325,7 +402,9 @@ int main(void)
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         activation(devices[i]);activation_refusals(devices[i]);
     }
+    lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
+    lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
     markers();
-    puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths PASS");
+    puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths, lend with owner stops and the per-load 3D heap claim PASS");
     return 0;
 }

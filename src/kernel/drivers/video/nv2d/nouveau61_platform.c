@@ -59,11 +59,12 @@ int nv2d_nv61_lend(int (*)(void *), void *);
 int nv2d_mesa_restart(void);
 void nv2d_mesa_unlend(void);
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes);
+int nv2d_mesa_heap_release(void);
 
 #define NV61_RAM_BUDGET (16u * 1024u * 1024u)   /* the module's TT/system pages (linuxdrm_owner ram_budget) */
 #define NV61_COOKIE_BYTES (48u * 1024u * 1024u)  /* never-mapped ioremap cookie range (D9) */
 
-struct claim { int handle; gen_t generation; void *window; volatile uint8_t *mapping; uint32_t phys, bytes; };
+struct claim { int handle; gen_t generation; void *window; volatile uint8_t *mapping; uint32_t phys, bytes, capacity; };
 
 static struct {
     struct nv2d_mesa_view view;
@@ -177,14 +178,22 @@ static void size_bars(void)
     irq_restore(f);
 }
 
+/* The VA window is reserved once per claim slot and reused by every later
+ * probe (vmm.h: reserve once, replace after ownership is validated); round 6:
+ * before, each probe reserved a new one. */
 static int claim_map(struct claim *c, uint32_t phys, uint32_t bytes, const char *name)
 {
+    if (!c->window) {
+        c->window = vmm_reserve_mmio(bytes);
+        c->capacity = c->window ? bytes : 0;
+    }
+    if (!c->window || bytes > c->capacity) return -ENOMEM;
     c->handle = registry_claim(RES_MMIO, phys, phys + bytes, name, false);
     if (c->handle < 0) return -EBUSY;
     c->generation = registry_get((unsigned)c->handle)->generation;
-    c->window = vmm_reserve_mmio(bytes);
-    c->mapping = c->window ? vmm_replace_mmio(c->window, bytes, phys, bytes) : NULL;
+    c->mapping = vmm_replace_mmio(c->window, c->capacity, phys, bytes);
     if (!c->mapping || registry_activate(c->handle, c->generation)) {
+        if (c->mapping) vmm_revoke_mmio((void *)c->mapping, bytes);
         registry_quarantine(c->handle, c->generation);
         c->handle = -1;
         c->mapping = NULL;
@@ -194,11 +203,39 @@ static int claim_map(struct claim *c, uint32_t phys, uint32_t bytes, const char 
     c->bytes = bytes;
     return 0;
 }
-static void claim_release(struct claim *c)
+/* fx-nv30 round 6 (claim audit of the DOS hand-off): claim_map activates its
+ * claim, and core/registry.c registry_release accepts only a CLAIMED claim
+ * or a QUIESCING one whose idle proof passed; the round-3 release of the
+ * ACTIVE claim was refused, so every probe's teardown lost the port and the
+ * 2D owner was never taken back. The release now quiesces first with this
+ * proof: the module is unbound (or never bound), so nothing maps or uses the
+ * window any more; the CPU mapping goes before the claim. A lost port keeps
+ * its claims quarantined (never released under an unproven writer). */
+static struct claim *releasing;
+static bool claim_unused(int handle, gen_t generation)
 {
-    if (c->handle >= 0 && registry_release(c->handle, c->generation)) lose();
+    struct claim *c = releasing;
+    if (!c || handle != c->handle || generation != c->generation) return false;
+    if (c->mapping) { vmm_revoke_mmio((void *)c->mapping, c->bytes); c->mapping = NULL; }
+    return true;
+}
+static void claim_release(struct claim *c, bool unused)
+{
+    if (c->handle < 0) return;
+    int e = -EIO;
+    if (unused) {
+        releasing = c;
+        e = registry_quiesce(c->handle, c->generation, claim_unused);
+        releasing = NULL;
+        if (!e) e = registry_release(c->handle, c->generation);
+    }
+    if (e) {
+        if (c->mapping) vmm_revoke_mmio((void *)c->mapping, c->bytes);
+        registry_quarantine(c->handle, c->generation);
+        lose();
+    }
     c->handle = -1;
-    c->mapping = NULL;   /* the reserved window stays reserved (vmm has no unreserve) and is reused */
+    c->mapping = NULL;
 }
 
 /* ---- register and memory access ------------------------------------------- */
@@ -394,9 +431,13 @@ static int port_down(void)
         else nv.port = NULL;
     }
     if (nv.master) (void)bus_master(NULL, 0);
-    claim_release(&nv.ramin);
-    claim_release(&nv.bar0_tail);
-    return e ? -EIO : 0;
+    claim_release(&nv.ramin, !e && !nv.lost);
+    claim_release(&nv.bar0_tail, !e && !nv.lost);
+    /* round 6: the heap claim lives with the bind (adapter.c
+     * nv2d_mesa_heap_release; a later mode's framebuffer may cover it) */
+    if (nv.heap && !e && !nv.lost && nv2d_mesa_heap_release()) lose();
+    if (!nv.lost) nv.heap = NULL;
+    return e || nv.lost ? -EIO : 0;
 }
 
 /* fx-nv30 round 5 (directive item 4; docs/design/f7-family-nvidia-nv30.md

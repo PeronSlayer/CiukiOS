@@ -24,7 +24,12 @@ kernel-owned copy, libdrm_nouveau 2.4.110 (-m32) on the real units (which
 found that libdrm creates engine objects through NVIF: listed change 4,
 proposed), the DOS hand-off on the owner-stop/restore contract, GeForce 7
 (2D owner table, 3D models NV4B/NV46 through the NV41/NV44 GARTs, Mesa tier)
-and a recorded refusal for the nForce IGPs. Decisions marked *proposed*
+and a recorded refusal for the nForce IGPs; **round 6** (section 18): the
+v3.3 port (NV04-NV2x) adopts the DOS hand-off, the 3D heap claim of both
+ports lives with the port's load, a claim-release defect of the 6.1.100
+glue fixed, the NV47/NV49 and AGP NV4A models, and a correction to 17.5 (the
+round-5 NV4B/NV46 runs were AGP devices on the NV04 MMU; the PCIe GART path
+is now exercised and asserted). Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -1618,3 +1623,195 @@ NV4B, NV46). Commands and exit codes: `build/codex/nv30-report.md`.
 | GeForce 7 3D | done (NV4B, NV46 models; Mesa tier) | impossible | needed (PCIe GART on real NV41/NV44 MMUs) | yes |
 | IGP refusal | done (adapter, model) | — | — | yes (`declined=uma_ownership_unproved`) |
 
+## 18. Round 6 (2026-11-25, fx-nv30)
+
+Lead inputs (directive section "Round 6", 2026-11-25 10:20): listed change 4,
+the idle wait at the end of `nv61_bind`, the 2 MiB index area per channel,
+the DOS hand-off contract (17.3), GeForce 7 in the 2D owner and the recorded
+IGP refusal are accepted; the v3.3 port (NV04-NV2x) adopts the hand-off
+instead of refusing mode changes while a client is open. Items: that
+adoption; host models for NV47/NV49 and the AGP NV4A with their tests; the
+nouveau 1.0.1 DDX on xddx only if fx-xddxinteg has landed on the integration
+(it has not: `git log wt/beta-img53L --oneline | grep xddxinteg` is empty at
+10:53, integration head `fb8413388`). KMS waits for fx-gpuplat round 5.
+
+### 18.1 The v3.3 port adopts the DOS hand-off
+
+`nv2d/mesa_platform.c` `nv2d_mesa_owner_stop`, installed as the lent
+engines' owner stop by `begin` through `adapter.c` `nv2d_mesa_lend` (the
+lend both ports now use; `nv2d_nv61_lend` is a one-line alias). nv2d's stop
+(`engine.c`, unchanged since round 5) calls it under the presenter before a
+mode change revokes the 2D owner's mappings:
+
+1. The qualification of the generation ends (`qualified`, `owner.ready`
+   cleared; `ended` names the reason `owner_stopped` in later declines).
+2. The open client is closed exactly as its CLOSE closes it (`mesa_owner.c`
+   `close_device`: `nv_mesa_destroy`, i.e. nouveau's lastclose and
+   `module_exit`, then `end`), under the render3d service's DRM lifetime
+   exclusion and only with no request at work (`drm_users == 0`, drm.c
+   `drm_use`). That pair guarantees no other DRM operation of the service
+   is running or can start (drm.c: a user publishes its count before reading
+   the exclusion, a closer takes the exclusion before reading the count).
+   Inside that window, and only there, `stopping` lets the client's
+   sections run under the stop's presenter (the presenter mutex is not
+   recursive) and makes `end` give the engines back unlent instead of
+   taking the 2D owner back itself (the take-back is the mode set's: its 2D
+   start). The hardware probe never takes that path: it enters the
+   presenter itself (`probe_enter`) and the stop refuses while it runs.
+   Bus mastering, the 8 MiB of DMA pages and the heap claim (18.2) go.
+3. The render3d service is closed (`render3d_close`: admission closed,
+   backend detached). A service quarantined with nothing in flight stays
+   retained and does not block (`render3d_close_retained`); a request at
+   work, a CLOSE/OPEN/teardown holding the exclusion, or the probe keeps the
+   refusal (`-EBUSY`, the mode set retries) with the client and the port
+   untouched.
+4. A lost port is never called again: bus mastering off, the engines go
+   back unlent, the client, its memory and the heap claim stay retained for
+   the boot, the service quarantined.
+
+nv2d's stop then proves PFIFO and PGRAPH stopped (`pfifo_off`; a failed
+proof quarantines the 2D owner and the mode set falls back to VESA).
+Records: `[3d] nouveau-mesa stop result=... lost=... service=...`,
+`stop refused=...`, `end ... stop=1`.
+
+**Restore.** The new mode's 2D start (`nv2d_engine_init`, DM9) and a fresh
+qualification in the new generation; nothing of the old generation is
+reused (a VBE mode set or a DOS program may write any VRAM below its frame
+size; Windows 98 manages a full-screen MS-DOS session's video memory itself,
+Resource Kit `wrkc25_3.htm`, Apps.inf PIF flag `rvm` "Retain video
+memory"). Under fx-mesanv lead decision 3 (2026-11-20) the port's
+qualification is only its hardware probe inside the self-test check
+`display.3d_qualification`, so after a hand-off OpenGL uses the software
+provider until that check runs in a later generation. The probe was already
+generation-bound before this round (`attach` admits only the probe's
+generation), so the same holds after any mode change, hand-off or not.
+Decision needed: allow the same probe again on the first OPEN of a new
+generation (backend `prepare`, once per generation, only after a pass of
+this boot), or keep decision 3 as is.
+
+### 18.2 The 3D heap claim lives with the port's load (both ports)
+
+`adapter.c` `nv2d_mesa_heap` claimed the heap (VRAM from the first MiB
+after the scanout to below the owner's tail) once, pinned for the boot. The
+heap starts in the mode it was claimed in, so a later, larger mode's
+framebuffer (a game's lease, the desktop after a DOS session) overlaps it
+and the mode set's framebuffer claim conflicts: the fx-q3exit failure class
+("a device lost by a 3D fault never keeps VRAM a later mode's framebuffer
+needs"; the contract's "the 3D owner's claims go"). Now:
+
+- `nv2d_mesa_heap` claims in the current mode through one VA window reserved
+  once for the largest possible heap (`vmm.h`: reserve once, replace after
+  ownership is validated); a claim that cannot be activated is quarantined
+  and never reused (no 3D for the boot), as before;
+- `nv2d_mesa_heap_release` (new) quiesces it with an idle proof that revokes
+  the CPU mapping and releases it; called only after a clean unload: the v3.3
+  port's `end` (normal close and owner stop; a failed release quarantines
+  the claim, the 2D take-back still runs), the 6.1.100 port's `port_down`
+  after `nv61_unbind`. A lost port keeps it.
+
+### 18.3 Claim audit: the 6.1.100 glue lost the port at every probe
+
+The audit of the hand-off's claims found that `nouveau61_platform.c`
+`claim_release` called `registry_release` on the BAR0-tail and RAMIN claims
+that `claim_map` had activated. `core/registry.c` releases only a CLAIMED
+claim or a QUIESCING one whose idle proof passed, so the release failed and
+`lose()` marked the port lost at every probe: the probe then skipped the 2D
+take-back (the desktop stayed in software rendering for the boot) and
+logged `lost=1`. The glue was compiled with the kernel flags but never run
+on the host. Fixed: the release quiesces first with a proof (the module is
+unbound or was never bound; the mapping is revoked), a lost port's claims
+are quarantined instead of released, and the VA window of each claim slot is
+reserved once and reused (each probe reserved a new one). Host evidence: a
+new test of the glue against the real registry (18.6), with the round-5
+release as a mutant.
+
+### 18.4 NV47, NV49 and the AGP NV4A; a correction to 17.5
+
+**Models.** nvkm's device entries (`engine/device/base.c:654-729`): G70
+(NV47: nv47 fb with nv41 RAM, nv41 MMU, nv17 MC, nv40 GR), G71 (NV49: nv49
+fb, nv41 MMU), NV44A (NV4A: nv44 fb and MC, the NV04 MMU, nv44 GR). The host
+model needed no new register behaviour; the chips differ in what nvkm
+programs (tile regions `gr/nv40.c:183-226`, `gr/nv44.c:41-71`, RAM config
+`gr/nv40.c:388-427`, RAMIN reservations `instmem/nv40.c:168-176` with
+`nv44_gr_class` `gr/nv40.h:39-45`: 0x4a40 per vertex unit for NV47/NV49,
+0x4980 for NV4A, RAMFC addressing `fifo/nv40.c` `nv40_fifo_init`). Mesa
+21.3.9 picks CURIE 0x4097 for NV47/NV49 and 0x4497 for NV4A
+(`nv30_screen.c:43-48`, `CURIE_4097_CHIPSET` 0x0baf, `CURIE_4497_CHIPSET`
+0x5450). Devices: 10de:0091 GeForce 7800 GTX, 10de:0291 GeForce 7900
+GT/GTO, 10de:0221 GeForce 6200 (AGP).
+
+**Correction to 17.5.** The test fixture's configuration space offered an
+AGP capability for every chip. nvkm types the device by its capabilities
+(`engine/device/pci.c:1669-1671`) and `nv41_mmu_new`/`nv44_mmu_new` fall back
+to the NV04 MMU on an AGP device (`mmu/nv41.c:53-55`, `mmu/nv44.c:68-70`), so
+the round-5 NV4B and NV46 runs used the NV04 MMU's scatter-gather ctxdmas;
+the NV41/NV44 PCIE GART code of the model was never reached. The fixture now
+gives the PCIe parts (NV46, NV47, NV49, NV4B) a PCI Express capability and
+`nv61_config.pcie`, the AGP parts (NV34, NV40, NV4A) the AGP one, and the
+model counts GART walks and scatter-gather fetches: every chip's smoke
+asserts the path its MMU takes (NV41 GART on NV47/NV49/NV4B, NV44 GART on
+NV46, NV04 scatter-gather on NV34/NV40/NV4A) and that the other one was not
+used. With that, NV46/NV4B pass again on the real GART path. On a real AGP
+board with an agpgart bridge, nouveau would use the AGP aperture instead
+(`nouveau_chan.c:224-229`, `drm->agp.bridge`); the bridge seam is gpuplat
+4.6 and the port runs without it, as Linux does without agpgart.
+
+**Record budget.** The shared layer keeps 512 records per boot
+(`linuxdrm/port.h` `LDRM_RECORDS`), a production rate limit. One test
+process plays one boot; with three more chips the NV4A records were dropped
+and its log checks failed. `test_nv30_port.py` now runs the G7x/NV44A set
+(NV47, NV49, NV4A, the DOS hand-off on NV4A and NV49) in a second process.
+
+### 18.5 DDX 1.0.1 on xddx
+
+Not started: fx-xddxinteg has not landed on the integration (18, first
+paragraph). Plan unchanged (section 8).
+
+### 18.6 Host evidence (round 6)
+
+- `tests/host/test_mesa_lock.py` (Nouveau, ASan+UBSan, the real
+  `mesa_platform.c`, `mesa_owner.c`, `drm.c` and now `render3d.c`):
+  scenarios `handoff` (a mode change against two live Mesa submitters:
+  refused while a request was at work, then the client closed and the port
+  unloaded under the stop's presenter with no register access outside it,
+  no presenter re-entry, no take-back; pages, bus mastering and the heap
+  claim released; the qualification ended; a fresh probe in the new
+  generation qualifies, claims the new mode's heap and serves a new client),
+  `handoff_refused` (a request at work, a held exclusion, the probe: refusal,
+  nothing touched), `handoff_lost` (the engines given back with nothing of
+  the port called, everything retained), plus the earlier `concurrent`,
+  `refused`, `probe`; six mesa_platform.c mutants, each caught by its
+  scenario.
+- `tests/host/test_nv2d.py`: the adapter test gains the lend with owner
+  stops and the per-load heap claim (a larger mode's framebuffer conflicts
+  with a held claim and claims once it is released; re-claim in the new
+  mode with the same window; a quarantined claim never reused); the new
+  `nv2d_nv61_platform_test.c` runs `nouveau61_platform.c` against the real
+  `core/registry.c` (probe teardown, owner stop, lost unbind) with three
+  mutants (the round-5 release, the heap kept, a lost port's claims
+  released).
+- `tests/host/test_nv30_port.py` (and `--ubsan`): NV47, NV49, NV4A through
+  every module section, the DOS hand-off on NV4A and NV49, the per-chip MMU
+  path assertions; the verifier unit test on seven chips (741 checks).
+- `tests/host/test_gallium_nv30.py`: unmodified Mesa nv30 on NV47/NV49
+  (0x4097) and NV4A (0x4497).
+
+### 18.7 Decisions needed (round 6)
+
+1. The restore's requalification (18.1): keep fx-mesanv decision 3 (the
+   probe only in `display.3d_qualification`; software OpenGL after any mode
+   change until then) or allow the same probe once on the first OPEN of a
+   new generation after a pass of this boot.
+2. The heap claim's new lifetime (18.2), for both ports.
+3. The `stopping` window (18.1 item 2): the client's close inside the stop
+   runs its sections under the stop's presenter, guarded by the DRM
+   exclusion with no user.
+
+### 18.8 Evidence each round-6 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| v3.3 owner stop | done (lock test: race, refusals, lost port, mutants) | impossible (no NV device) | needed (DOS full screen and a Win32 lease while a GL program runs on an NV1x/NV2x) | yes (`[3d] nouveau-mesa stop` records) |
+| Heap claim per load | done (adapter test; lock test) | boot smoke only | needed (a lease to a larger mode after a GL program) | yes (no `mode_refused` / claim conflict) |
+| 6.1.100 claim release | done (glue test against the real registry, mutants) | impossible | needed (`[3d] nouveau61 probe ... lost=0` at a self-test boot, 2D accelerated afterwards) | yes |
+| NV47/NV49/NV4A 3D | done (module, verifier, Mesa tiers; MMU path asserted) | impossible | needed (G70/G71 PCIe GART, NV44A on an AGP board) | yes |

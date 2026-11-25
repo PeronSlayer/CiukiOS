@@ -141,9 +141,18 @@ static void fragment_program(void) {
               f_.rule ? f_.rule : "admitted");                                                                 \
     } while (0)
 
+/* round 6: every modelled chip by name (NV34, NV40, NV46, NV47, NV49, NV4A, NV4B) */
+static const char *chip_label(uint32_t chipset) {
+    static char labels[0x50][5];
+    if (chipset >= 0x50) return "NV??";
+    snprintf(labels[chipset], sizeof(labels[chipset]), "NV%02X", chipset);
+    return labels[chipset];
+}
+
 static void run(uint32_t chipset) {
     int curie = chipset >= 0x40;
-    const char *label = chipset == 0x4b ? "NV4B" : chipset == 0x46 ? "NV46" : curie ? "NV40" : "NV34";
+    const char *label = chip_label(chipset);
+    (void)curie;
     fragment_program();
     struct nv61_vfy *v = channel(chipset);
     struct nv61_vfy_fault f;
@@ -580,7 +589,8 @@ static int own_submit(struct nv61_vfy *v, struct own *o, struct nv61_vfy_fault *
 
 static void index_copies(uint32_t chipset) {
     int curie = chipset >= 0x40;
-    const char *label = chipset == 0x4b ? "NV4B" : chipset == 0x46 ? "NV46" : curie ? "NV40" : "NV34";
+    const char *label = chip_label(chipset);
+    (void)curie;
     struct nv61_vfy_fault f;
     struct stream t = {0};
     struct own o = {&t, NV61_VFY_GART, 4096, 0x600000, 0, 0, 0};
@@ -704,9 +714,13 @@ int main(void) {
     run(0x40);
     run(0x4b);   /* round 5: G73, CURIE 0x4097 */
     run(0x46);   /* round 5: G72, CURIE 0x4497 */
+    run(0x47);   /* round 6: G70, CURIE 0x4097 */
+    run(0x49);   /* round 6: G71, CURIE 0x4097 */
+    run(0x4a);   /* round 6: NV44A (AGP), CURIE 0x4497 */
     index_copies(0x34);
     index_copies(0x40);
     index_copies(0x46);
+    index_copies(0x4a);
     printf("nv30 verifier: %d checks PASS\n", checks);
     return 0;
 }
