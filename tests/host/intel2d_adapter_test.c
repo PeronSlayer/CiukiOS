@@ -59,7 +59,7 @@ static unsigned cfg_writes, files, commits, closes, probe_calls;
 static bool no_clflush, pin_fail, marker_present, marker_fail, commit_fail, close_fail;
 static bool exercise_publish,heap_alloc_fail;
 static unsigned wanted_pages(void)
-{ return 25u+((strstr(g_boot.options,"3d=probe") && functions[1].device!=0x2582) ? intel3d_heap_bytes(fb.width,fb.height)/4096u : 0u); }
+{ return 25u+((strstr(g_boot.options,"3d=probe") && functions[1].device!=0x2582) ? intel_i915_window_bytes(fb.width,fb.height)/4096u : 0u); }
 static struct fat_volume volume;
 static struct vfs filesystem;
 static uint32_t host_ggc, gfx_msac, host_ifp, host_drb, host_tseg;
@@ -391,7 +391,8 @@ int main(void)
     CHECK(!start(&fb,0) && probe_calls==1 && wbinvd_calls==1 && unpins==1 && releases==4);
     for (unsigned fault=0;fault<5;fault++) {
         gen2_reset(0x3582,false); strcpy(g_boot.options,"3d=probe");
-        unsigned wanted=wanted_pages(); CHECK(wanted>25 && wanted<=256);
+        /* fx-i915: the i915 port window (intel_i915_window_bytes) of the fixture's mode. */
+        unsigned wanted=wanted_pages(); CHECK(wanted>25+(INTEL_I915_FIXED_BYTES+INTEL_I915_TEXTURE_BYTES)/4096u && wanted<=1024);
         CHECK(!attempt_begin(&filesystem));
         if (fault==1) table[2]=0x01000001; /* foreign physical alias of renderer backing */
         if (fault==2) table[32768-wanted]=0x07000001; /* aperture already allocated */

@@ -27,9 +27,6 @@ KERNEL_FAMILIES = {
  'i810': dict(name='i810', define='GL_KERNEL_FAMILY_I810', engine='kernel_engine.c',
                 sources=('i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c'),
                 replaces=('s3savage/savage3d.c',)),
- 'i830': dict(name='i830', define='GL_KERNEL_FAMILY_I830', engine='kernel_engine.c',
-                sources=('intel2d/intel3d.c','intel2d/intel3d_probe.c'),
-                replaces=('s3savage/savage3d.c','render3d_native.c')),
  'rage128': dict(name='rage128', define='GL_KERNEL_FAMILY_RAGE128', engine='kernel_engine.c',
                 sources=('rage128/rage3d.c',),
                 replaces=('s3savage/savage3d.c','render3d_native.c')),
@@ -82,9 +79,6 @@ class GLTests(unittest.TestCase):
   (out/'savage3d_backend_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int frozen_3d_main(int argc,char **argv)'))
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
   (out/'savage2d_fixture.inc').write_text(fixture_source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
-  if kernel_family=='i830':
-   fixture_source=(ROOT/'tests/host/intel3d_test.c').read_text()
-   (out/'intel3d_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int intel3d_fixture_main(int argc,char **argv)'))
   units += [HERE/'hardware.c',HERE/family['engine'],HERE/'kernel_replay.c']
   video_units=('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
                *KERNEL_FAMILIES['savage']['sources'])
@@ -123,9 +117,9 @@ class GLTests(unittest.TestCase):
   nm=subprocess.check_output(['nm','--defined-only',str(cls.binary)],text=True)
   external=[m[1] for m in re.finditer(r'^[0-9a-fA-F]+ [A-Z] (\S+)$',nm,re.M)]
   assert len(external)==len(set(external)), 'duplicate external GL symbol'
-  if kernel_family in ('i830','rage128','tdfx','sis300','unichrome'):
+  if kernel_family in ('rage128','tdfx','sis300','unichrome'):
    assert not any(n.startswith('savage3d_') for n in external), 'unexpected Savage backend'
-   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend','unichrome':'uc3d_backend'}[kernel_family] in external
+   assert {'rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend','unichrome':'uc3d_backend'}[kernel_family] in external
   cls.present=out/('present' if sanitize else 'present-benchmark')
   subprocess.run(['clang',*flags,'-include',str(ROOT/'tests/host/desktop/replay_base.h'),str(HERE/'present_test.c'),str(ROOT/'apps/desktop/gl_present.c'),str(ROOT/'apps/desktop/protocol.c'),str(ROOT/'apps/libdeskui/v3.c'),'-o',str(cls.present)],check=True)
  def test_export_surface_and_probe_registration(self):
@@ -467,38 +461,6 @@ class I810GLTests(unittest.TestCase):
    self.assertEqual((gpu,frags),('0','0'))
    self.assertIn(int(cpu),(3000,4600));self.assertGreater(int(cpufrags),0)
    self.assertEqual(checksum,reference)
-
-class I830GLTests(unittest.TestCase):
- build=classmethod(GLTests.build.__func__)
- @classmethod
- def setUpClass(cls):
-  cls.build(sanitize=True,kernel_family='i830')
- def run_h1(self,synthetic):
-  p=subprocess.run([str(self.binary),'--i830-synthetic' if synthetic else '--i830-unqualified'],capture_output=True,text=True,timeout=600)
-  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
-  check_i830_h1(p.stdout,synthetic)
- def test_i830_unqualified(self):
-  self.run_h1(False)
- def test_i830_synthetic(self):
-  self.run_h1(True)
-
-def check_i830_h1(output,synthetic):
- rows=re.findall(r'^GL_INTEL_H1 owner=(\S+) scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) queued_gpu=(\d+) direct_cpu=(\d+) world_gpu=(\d+)/(\d+) entities_gpu=(\d+)/(\d+) switches=(\d+)$',output,re.M)
- assert len(rows)==12,rows
- assert {(r[1],r[2],r[3],r[4]) for r in rows}=={(scope,w,h,str(f)) for scope in ('single-pass','multipass') for w,h in (('640','480'),('1024','768')) for f in range(3)}
- for owner,scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,queued,direct,wgpu,world,egpu,entities,switches in rows:
-  count=4600 if scope=='multipass' else 3000
-  assert owner==('synthetic' if synthetic else 'unqualified')
-  assert int(world)>0 and int(entities)>0 and switches=='0'
-  if synthetic:
-   assert int(gpu)==int(queued)==count and int(fragments)>0
-   assert cpu==cpu_fragments==direct=='0' and wgpu==world and egpu==entities
-  else:
-   assert gpu==fragments==queued==wgpu==egpu=='0'
-   assert int(cpu)==int(direct)==count and int(cpu_fragments)>0
- if synthetic:
-  assert 'PASS Intel GL context: engine draw, unsupported fog drawn on the CPU for that pass, engine draw again after fog is disabled' in output
- assert 'PASS Intel H1 production GL/GDI/wire' in output
 
 class Rage128GLTests(unittest.TestCase):
  build=classmethod(GLTests.build.__func__)

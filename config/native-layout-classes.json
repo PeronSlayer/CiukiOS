@@ -27672,19 +27672,6 @@
          ["fc052a568c70ddb782c0a836d8a52342ba5fbcf0fddd852f67b91b0ac366890a", [338]]
        ]}
     ],
-    "src/kernel/drivers/video/intel2d/intel3d.h": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3a68b762208fbcde5649b7c72039de297a55d89bee3219f4fcdba4f35ddf250b", [1]]
-       ]}
-    ],
-    "src/kernel/drivers/video/intel2d/intel3d_owner.c": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
-         ["944bb3ae332736b4b2edfd0bc608faf59fe9ee403746684c5cfbfabaac5cf80b", [58]]
-       ]}
-    ],
     "src/kernel/drivers/video/mach64/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

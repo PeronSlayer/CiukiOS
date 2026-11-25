@@ -196,9 +196,8 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
                     for i, path in enumerate(declared[name]):
                         if value & (1 << i):
-                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
-                            # or the Intel owner's accel-intel3d-*).
-                            self.assertTrue(path.startswith(('accel-3d-', 'accel-intel3d-')),
+                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*).
+                            self.assertTrue(path.startswith('accel-3d-'),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))

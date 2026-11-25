@@ -242,15 +242,43 @@ int intel_engine_idle(struct intel_engine *s,uint64_t deadline)
     struct intel_wait b=budget(s); b.deadline=deadline;
     return completion(s,&b);
 }
-int intel_engine_submit3d(struct intel_engine *s,const uint32_t *words,unsigned n,uint64_t deadline)
+#define INTEL_HWSTAM 0x2098u
+static uint32_t plane_bytes(unsigned width, unsigned height)
+{ return (uint32_t)(((((uint64_t)width*4u+63u)&~63ull)*height+4095u)&~4095ull); }
+uint32_t intel_i915_window_bytes(unsigned width, unsigned height)
 {
-    if (!s || !s->chip || !s->chip->gen2 || !s->heap_pages || !words || !n || n>128)
-        return -EINVAL;
-    uint32_t aligned[130];
-    memcpy(aligned,words,n*4u);
-    if (n&1) aligned[n++]=0; /* MI_NOOP: primary ring tail is 8-byte aligned */
-    struct intel_wait b=budget(s); b.deadline=deadline;
-    return submit(s,aligned,n,&b);
+    if (!width || !height || width>4096 || height>4096) return 0;
+    return INTEL_I915_FIXED_BYTES+3u*plane_bytes(width,height)+INTEL_I915_TEXTURE_BYTES;
+}
+int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
+{
+    if (!s || !out || !s->chip || !s->chip->gen2 || !s->heap_pages || !s->saved_heap ||
+        !s->active || s->quarantined || s->handed) return -EINVAL;
+    for (unsigned i=0;i<s->heap_pages;i++) if (s->saved_heap[i]&1u) return -EINVAL;
+    int e=intel_engine_stop(s); /* idle proof, ring disabled, registers and PTEs restored */
+    if (e) return e;
+    s->handed=true;
+    s->handed_hws=rd(s,INTEL_HWS);
+    s->handed_hwstam=rd(s,INTEL_HWSTAM)&0xffffu;
+    *out=(struct intel_handover){.heap_physical=s->heap_physical,.heap_gpu=s->heap_gpu,.heap_pages=s->heap_pages,
+        .hws=s->handed_hws,.hwstam=s->handed_hwstam,.pgtbl=s->pgtbl};
+    return 0;
+}
+int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
+{
+    if (!s || !s->handed) return -EINVAL;
+    if (!s->io.valid(s->io.ctx) || rd(s,INTEL_PGTBL)!=s->pgtbl) return -EIO;
+    /* The port's destroy put back what it found (i915_port.h). */
+    for (unsigned i=0;i<s->heap_pages;i++)
+        if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=s->saved_heap[i]) return -EBUSY;
+    for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
+        if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
+    if (rd(s,INTEL_HWS)!=s->handed_hws || (rd(s,INTEL_HWSTAM)&0xffffu)!=s->handed_hwstam ||
+        (rd(s,INTEL_CTL)&1u) || rd(s,INTEL_TAIL) || (rd(s,INTEL_HEAD)&0x001ffffcu) || !chip_idle(s)) return -EBUSY;
+    s->handed=false; s->stopped=false;
+    int e=intel_engine_start(s);
+    if (e) { if (!s->mapped) s->handed=true; return e; }
+    return intel_engine_selfcheck(s,deadline);
 }
 static bool rect_valid(struct intel_engine *s, const struct fb_rect *r)
 {
@@ -423,6 +451,7 @@ int intel_engine_heap(struct intel_engine *s,uint32_t physical,unsigned pages,ui
 }
 int intel_engine_start(struct intel_engine *s)
 {
+    if (s && s->handed) return -EBUSY;        /* fx-i915: the i915 port owns the engine */
     if (!s || s->quarantined || s->active || s->mapped || !valid(s)) return -ENODEV;
     for (unsigned i=0;i<4;i++) s->saved_ring[i]=rd(s,INTEL_TAIL+i*4);
     s->saved_hws=rd(s,INTEL_HWS);
@@ -434,6 +463,9 @@ int intel_engine_start(struct intel_engine *s)
     for (unsigned i=0;i<s->heap_pages;i++)
         if (s->io.pte(s->io.ctx,s->heap_gpu/4096u+i)!=s->saved_heap[i]) return -EBUSY;
     memset(s->memory,0,INTEL_DMA_BYTES);
+    /* The ring and status page start empty again (also after a stop or the
+     * i915 port's take-back): the software TAIL and breadcrumb follow. */
+    s->tail=0; s->seq=0; s->pending=false;
     struct intel_wait b=budget(s);
     int e=publish(s,s->memory,INTEL_DMA_BYTES,&b);
     if (e) return e;

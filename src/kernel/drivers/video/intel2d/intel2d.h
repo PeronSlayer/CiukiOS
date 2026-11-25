@@ -63,7 +63,10 @@ struct intel_engine {
     uint32_t heap_physical, heap_gpu, heap_pages, *saved_heap;
     unsigned entries, first;
     uint32_t saved_ptes[INTEL_DMA_PAGES], saved_ring[4], saved_hws;
-    bool mapped, touched, active, quarantined, cpu_safe, pending, stopped;
+    /* fx-i915: the engine is leased to the Linux i915 port (handover);
+     * the registers it found there, which the port must put back. */
+    uint32_t handed_hws, handed_hwstam;
+    bool mapped, touched, active, quarantined, cpu_safe, pending, stopped, handed;
     const char *reason;
     uint64_t operations, waits, fallbacks;
     int (*pause)(void *);
@@ -79,7 +82,29 @@ int intel_engine_stop(struct intel_engine *);
 int intel_engine_selfcheck(struct intel_engine *, uint64_t deadline);
 int intel_engine_heap(struct intel_engine *, uint32_t physical, unsigned pages, uint32_t *saved);
 int intel_engine_idle(struct intel_engine *, uint64_t deadline);
-int intel_engine_submit3d(struct intel_engine *, const uint32_t *, unsigned, uint64_t deadline);
+/* fx-i915 (docs/design/f7-family-intel-gen2-gen3.md, "Hand-over"): the
+ * window the owner reserves for the Linux v6.1.100 i915 port under 3d=probe:
+ * the port's fixed objects (16 KiB ring, status page, the 256 KiB scratch of
+ * the i830 CS-TLB workaround, intel-gtt's scratch page), a 256 KiB batch
+ * pool, two colour planes and a depth plane of the mode at 32 bpp and a
+ * 2 MiB texture pool. */
+#define INTEL_I915_FIXED_BYTES ((4u + 1u + 64u + 1u + 64u) * 4096u)
+#define INTEL_I915_TEXTURE_BYTES (2u << 20)
+uint32_t intel_i915_window_bytes(unsigned width, unsigned height);
+/* Leases the engine to the i915 port: proves the ring idle, stops it and
+ * restores every register and GTT entry (intel_engine_stop), then reports
+ * the window (the renderer heap: GTT entries heap_gpu/4096 on, invalid as
+ * leased, backed by heap_physical) and the HWS_PGA and HWSTAM values the
+ * port must put back. Gen2 with a reserved heap only. While handed, start
+ * and every 2D operation refuse; stop is a no-op. */
+struct intel_handover {
+    uint32_t heap_physical, heap_gpu, heap_pages, hws, hwstam, pgtbl;
+};
+int intel_engine_handover(struct intel_engine *, struct intel_handover *);
+/* After the port's destroy returned 0: checks that the port put back the
+ * window entries and HWS_PGA/HWSTAM, then starts the 2D ring again and runs
+ * the 2D self-check. A refusal leaves the engine handed (not started). */
+int intel_engine_takeback(struct intel_engine *, uint64_t deadline);
 void intel_engine_quarantine(struct intel_engine *, const char *);
 extern const struct display_driver intel2d_gen2_driver, intel2d_gen3_driver;
 #endif

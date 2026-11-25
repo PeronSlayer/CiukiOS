@@ -514,15 +514,48 @@ static void heap_cases(void)
     f.consumed=0;
     CHECK(!intel_engine_start(&f.engine));
     for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0x00ffc001u+i*4096u);
-    uint32_t words[129]={0}; unsigned tails=f.tails;
-    CHECK(!intel_engine_submit3d(&f.engine,words,1,f.now+INTEL_WAIT_US));
-    CHECK(!intel_engine_submit3d(&f.engine,words,128,f.now+INTEL_WAIT_US));
-    CHECK(f.tails==tails+2 && f.engine.cpu_safe);
-    CHECK(intel_engine_submit3d(&f.engine,words,129,f.now+INTEL_WAIT_US)==-EINVAL);
+    /* fx-i915: the hand-over to the Linux i915 port and the take-back. */
+    struct intel_handover h; unsigned tails=f.tails;
+    f.regs[0x2098/4]=0xfffeu;                                  /* HWSTAM as the firmware left it */
+    CHECK(!intel_engine_handover(&f.engine,&h));
+    CHECK(f.tails>tails);                                        /* the stop's idle proof ran on the ring */
+    CHECK(f.engine.handed && !f.engine.active && !f.engine.mapped && f.engine.cpu_safe);
+    CHECK(h.heap_gpu==first*4096u && h.heap_pages==4 && h.heap_physical==0x00ffc000u);
+    CHECK(h.hws==0x07000000u && h.hwstam==0xfffeu && h.pgtbl==f.regs[0x2020/4]);
+    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0xdead0000);       /* leased as found */
+    CHECK(!(f.regs[0x203c/4]&1u) && f.regs[0x2038/4]==0x00400000);      /* ring disabled, restored */
+    CHECK(intel_engine_start(&f.engine)==-EBUSY);
+    CHECK(!intel_engine_stop(&f.engine) && f.engine.handed);           /* no-op while handed */
+    CHECK(f.engine.ops.capabilities(&f.engine)==0);
+    CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL);
+    /* The port's use, then take-backs refused until it put everything back. */
+    unsigned before=f.writes; uint64_t deadline=f.now+INTEL_WAIT_US;
+    f.ptes[first+2]=0x00ffe001u; f.regs[0x2080/4]=0x00ffd000u; f.regs[0x2098/4]=0xfffcu;
+    f.regs[0x203c/4]=0x3001u;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY && f.engine.handed);
+    f.ptes[first+2]=0xdead0000;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);
+    f.regs[0x2080/4]=h.hws;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);
+    f.regs[0x2098/4]=h.hwstam;
+    CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY);            /* ring still enabled */
+    CHECK(f.writes==before && f.engine.handed && !f.engine.mapped);      /* refusals write nothing */
+    f.regs[0x203c/4]=0;
+    CHECK(!intel_engine_takeback(&f.engine,f.now+INTEL_WAIT_US));
+    CHECK(!f.engine.handed && f.engine.active && f.engine.mapped && f.engine.cpu_safe && !f.engine.quarantined);
+    for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0x00ffc001u+i*4096u);
+    CHECK(intel_engine_takeback(&f.engine,f.now+INTEL_WAIT_US)==-EINVAL);
     CHECK(!intel_engine_stop(&f.engine));
     for (unsigned i=0;i<4;i++) CHECK(f.ptes[first+i]==0xdead0000);
     CHECK(f.engine.cpu_safe && !f.engine.mapped);
-    checks+=8;
+    /* No heap, or a quarantined engine: nothing to lease. */
+    setup(32); CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL && !f.engine.handed);
+    intel_engine_quarantine(&f.engine,"test"); CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL);
+    restored();                                                 /* a quarantined engine still stops */
+    CHECK(intel_i915_window_bytes(640,480)==INTEL_I915_FIXED_BYTES+3u*1228800u+INTEL_I915_TEXTURE_BYTES);
+    CHECK(intel_i915_window_bytes(1024,768)==INTEL_I915_FIXED_BYTES+3u*3145728u+INTEL_I915_TEXTURE_BYTES);
+    CHECK(!intel_i915_window_bytes(0,480) && !intel_i915_window_bytes(8192,64));
+    checks+=12;
 }
 int main(void)
 {

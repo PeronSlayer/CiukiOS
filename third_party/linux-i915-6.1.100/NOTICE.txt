@@ -1,0 +1,21 @@
+Linux v6.1.100 - i915 gen2/gen3 submission core and intel-gtt (CiukiOS fx-i915)
+
+These files are unmodified copies from the Linux kernel source archive
+linux-6.1.100.tar.xz (https://cdn.kernel.org/pub/linux/kernel/v6.x/,
+SHA-256 b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9).
+Per-file hashes: SHA256SUMS. Changes: none (PATCHES.md).
+
+The Linux kernel is distributed under the GNU General Public License
+version 2 (COPYING, LICENSES/preferred/GPL-2.0). Most files of
+drivers/gpu/drm/i915 and include/drm carry "SPDX-License-Identifier: MIT"
+headers (LICENSES/preferred/MIT); drivers/char/agp files are GPL-2.0.
+Copyright notices are those in each file, among them:
+
+  Copyright (c) 2008-2022 Intel Corporation (drivers/gpu/drm/i915)
+  Copyright (c) 2004-2009 Intel Corporation, Dave Airlie, Eric Anholt et al.
+  (drivers/char/agp/intel-gtt.c, intel-agp.h)
+  Copyright (c) 1999 Precision Insight, Inc.; VA Linux Systems; Gareth Hughes;
+  Red Hat, Inc. and other DRM authors (include/drm, include/uapi/drm)
+
+The CiukiOS glue that builds them (src/kernel/drivers/video/intel2d/i915) is
+GPL-2.0-only.

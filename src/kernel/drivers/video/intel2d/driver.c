@@ -14,14 +14,14 @@
 #include "../../../fs/vfs_table_pages.h"
 #include "intel2d.h"
 
-#include "intel3d.h"
-extern void intel3d_bind_vfs(struct vfs *) __attribute__((weak));
-extern void intel3d_boot_diagnostic(void) __attribute__((weak));
-extern int intel3d_owner_stop(void) __attribute__((weak));
-static const struct render3d_family render_family = {
-    .status=R3D_UNQUALIFIED, .potential_units=4, .potential_texture_size=2048,
-    .backend=intel3d_backend
-};
+#include "../render3d.h"
+/* fx-i915 (docs/design/f7-family-intel-gen2-gen3.md): hardware 3D on gen2 is
+ * the complete Mesa 7.11.2 classic i915 driver over the Linux v6.1.100 i915
+ * port (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
+ * over the same port. The old state-by-state gen2 backend (intel3d) is
+ * retired; no render3d backend is registered until the port's DRM client
+ * lands (port plan P3), so both families report NOT_IMPLEMENTED. */
+static const struct render3d_family render_family = {.status=R3D_NOT_IMPLEMENTED};
 static const struct render3d_family gen3_family = {.status=R3D_NOT_IMPLEMENTED};
 
 #define MMIO_BYTES 0x80000u
@@ -238,8 +238,9 @@ static int release_all(void)
 }
 static int runtime_stop(void *ctx)
 {
-    int e=intel3d_owner_stop ? intel3d_owner_stop() : 0;
-    if (!e) e=intel_engine_stop(ctx);
+    struct intel_engine *s=ctx;
+    if (s->handed) return -EBUSY;  /* fx-i915: the port holds the engine until its destroy */
+    int e=intel_engine_stop(ctx);
     if (!e) e=release_all();
     return e;
 }
@@ -331,7 +332,7 @@ failed:
 }
 static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
 {
-    if (intel3d_bind_vfs) intel3d_bind_vfs(vfs);
+    (void)vfs;
     if (!marker_written || !eligible(d) || dma_phys || d->width<8) return 0;
     display=*d;
     original_ggc=config(bridge,0x50);
@@ -360,14 +361,16 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
         e=-ENODEV; reason="scanout_unqualified"; goto refused;
     }
     unsigned heap_bytes=0;
-    /* Explicit probe only, matching the existing family qualification hook.
-     * Linux v6.1 intel-gtt.c:733-742,844-880 proves this DMA32 GTT recipe.
-     * No BIOS-stolen page is reallocated or foreign PTE overwritten. */
+    /* Explicit probe only, matching the existing family qualification hook:
+     * the window leased to the Linux v6.1.100 i915 port (fx-i915; it has no
+     * production consumer before the port plan's P3). Linux v6.1 intel-gtt.c
+     * 733-742,844-880 proves this DMA32 GTT recipe. No BIOS-stolen page is
+     * reallocated or foreign PTE overwritten. */
     for (unsigned i=0;chip->gen2 && i<sizeof(g_boot.options) && g_boot.options[i];) {
         unsigned first=i;
         while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
                g_boot.options[i]!='\t' && g_boot.options[i]!='\r' && g_boot.options[i]!='\n') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) heap_bytes=intel3d_heap_bytes(d->width,d->height);
+        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) heap_bytes=intel_i915_window_bytes(d->width,d->height);
         if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
     }
     if (heap_bytes && (heap_bytes>aperture-INTEL_DMA_BYTES ||
@@ -413,41 +416,6 @@ static const struct accel_ops *fallback(void)
 {
     if (engine.mapped) (void)runtime_stop(&engine);
     return !engine.cpu_safe ? &engine.ops : 0;
-}
-
-int intel2d_3d_link(struct intel_engine **out,void **memory,struct render3d_extent *heap,uint32_t *generation)
-{
-    if (!out || !memory || !heap || !generation || !chip || !chip->gen2 || !engine.active ||
-        engine.quarantined || !engine.heap_pages || !engine.mapped || !dma_pin.ticket || !live(0)) return -ENODEV;
-    *out=&engine; *memory=P2V(dma_phys);
-    *heap=(struct render3d_extent){engine.heap_gpu,engine.heap_pages*4096u};
-    *generation=display.generation; return 0;
-}
-bool intel2d_3d_live(uint32_t generation,struct render3d_extent heap)
-{
-    if (!engine.active || engine.quarantined || !engine.mapped || !engine.heap_pages ||
-        !dma_pin.ticket || generation!=display.generation || heap.first<engine.heap_gpu || !heap.bytes ||
-        (uint64_t)heap.first+heap.bytes>(uint64_t)engine.heap_gpu+engine.heap_pages*4096u) return false;
-    for (unsigned i=0;i<4;i++) if (!registry_valid(leases[i].handle,leases[i].generation)) return false;
-    return true;
-}
-int intel2d_3d_memory(bool write,uint32_t at,void *bytes,unsigned n)
-{
-    struct render3d_extent all={engine.heap_gpu,engine.heap_pages*4096u};
-    if (!bytes || !n || at<all.first || n>all.bytes || at-all.first>all.bytes-n ||
-        !intel2d_3d_live(display.generation,all) || !engine.cpu_safe) return -EIO;
-    void *p=(uint8_t *)P2V(dma_phys)+at-all.first;
-    /* Linux v6.1 i915_gem_domain.c:464-493: wait for GPU, then invalidate
-     * the CPU domain. submit's WBINVD/HIC publishes all preceding CPU writes. */
-    if (!write) clean(p,n);
-    if (write) memcpy(p,bytes,n); else memcpy(bytes,p,n);
-    return 0;
-}
-int intel2d_3d_submit(const uint32_t *words,unsigned n,uint64_t deadline)
-{
-    /* gen2 publish includes WBINVD + HIC, including renderer WB backing.
-     * No uncached alias of direct-mapped ordinary RAM is introduced. */
-    return intel_engine_submit3d(&engine,words,n,deadline);
 }
 
 /* Each PCI owner has its own durable marker; file I/O is worker-only. */
@@ -509,10 +477,8 @@ static void snapshot(struct ciuki_accel_info *out)
         .quarantined=engine.quarantined,.generation=display.generation,
         .operations=engine.operations,.idle_waits=engine.waits,.fallbacks=engine.fallbacks};
 }
-extern void intel3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
-    if (intel3d_boot_diagnostic) intel3d_boot_diagnostic();
     if (engine.reason) reason=engine.reason;
     klog("[accel] driver=intel2d ready=%u native_used=%u quarantined=%u cpu_ready=%u reason=%s",
         engine.active,engine.operations!=0,engine.quarantined,engine.cpu_safe,reason);
@@ -524,10 +490,9 @@ static const struct display_match gen2_matches[]={
 static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
 #define ADAPTER(table,bar,family) \
     .render3d=&family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
-    .attempt_files={"intel2d-%04x.cfg","accel-intel3d-8086-%04x.cfg"}, \
-    .attempt_3d_mask=1u<<1, /* fx-q3lease3: intel3d owner marker guards 3D only */ \
+    .attempt_files={"intel2d-%04x.cfg"}, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
-    .attempt_failed=attempt_failed,.desktop_presented=intel3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot
+    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};
