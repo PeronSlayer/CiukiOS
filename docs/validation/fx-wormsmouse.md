@@ -636,6 +636,91 @@ ABI and protocol: no new constant, record, syscall, devctl or desktop opcode. `s
 --abi`: 4982 layout checks, 124 devctl commands, 127 desk opcodes distinct (unchanged). The desktop's reply to an
 accepted WARP is the existing `DESK_V3_WINDOW_AT` server record.
 
+## Round 7 (2026-11-25 01:23): fourth closure review, WindowFromPoint
+
+The lead's directive closes the remaining finding of `build/codex/review-wormsmouse-5.md` (worktree at
+integration 1287ab966, round 6 merged as 349fd3c14). Each case has a host test that fails on round 6's code
+(`git show HEAD:` of `sdk/win32/user32/input.c` for USER; of `apps/desktop/{protocol.c,client.c,input.c,desktop.h,
+protocol.h}` for the desktop) and passes after it. This round touches USER and the desktop. The protocol gains an
+optional third word in an existing request and no opcode. The kernel is not touched.
+
+1. **A window of this process the desktop names is the top of the candidates** (`input.c` `WindowFromPoint`,
+   `point_within`).
+   - The review's case: two overlapping windows A and B of one process, B above A in USER (created later). The
+     user clicks an exposed part of A. The desktop raises it (`apps/desktop/input.c` `desk_focus`: `order =
+     ++d->order`); USER's activation sets the foreground window without restacking (`u32_pointer_top` still
+     answers B at the overlap). Round 6 restarted the unrestricted local search after the desktop's answer and
+     returned B, which USER has on top, although the desktop named A.
+   - Now the search runs in the named window's tree only (`point_within`, as round 5's did) and keeps every check
+     of the local search (round 6: hidden and disabled windows are no candidates, Microsoft Learn
+     WindowFromPoint; `HTTRANSPARENT` passes on). The order is Wine's. `server/window.c`
+     `get_window_children_from_point` (line 982) lists a window's children at the point before the window itself,
+     siblings from the top down. `dlls/win32u/window.c` `window_from_point` (line 2572) walks that list: another
+     thread's window is taken as `HTCLIENT` and returned (lines 2599-2603), and `HTTRANSPARENT` goes to the next
+     entry (2606-2611).
+2. **A named tree that passes the point on sends the question down the desktop's order** (`input.c`
+   `WindowFromPoint`, `desktop_window_at`; `apps/desktop/{input.c,client.c,protocol.c,protocol.h,desktop.h}`).
+   - Wine's list holds every process's windows at the point, so after a transparent or disabled window the next
+     candidate can be another program's window. Only the desktop knows that order. A `DESK_V3_WINDOW_AT`
+     request may now carry 12 bytes: x, y and the HWND of the window USER passed over. The desktop answers with
+     the topmost window holding the point below that one (`desk_win32_window_at(d, x, y, below)`, using the same
+     `desk_layer_above` order; the shell's areas still answer 0, and a window the desktop does not know restarts
+     from the top). An 8-byte request is answered as before, so an older USER is unaffected.
+   - USER walks: a window of this process → `point_within`; another process's window → its child at the point
+     (`u32_foreign_window_at`, as before); 0 → no window. Each answer lies strictly below the previous one, so the
+     walk ends after one question per window at the point. `POINT_WALK` (8) bounds it anyway: a window that
+     vanished between two questions restarts from the top. After the bound, or when the desktop does not answer,
+     the local search decides as in round 6.
+   - This closes round 6's open point "the answer is this process's next window at the point, without the
+     desktop's order against other processes' windows between the two".
+3. **The common case asks the desktop nothing** (unchanged from round 6). Over the foreground window or a
+   `WS_EX_TOPMOST` window of this process, USER reads the window server's tree once (`foreign_covers`) and asks
+   the desktop only when another process's topmost window covers the point. A full-screen lease answers locally
+   (fx-wormsmatch). The desktop is asked over any other window of this process, and over no window of this
+   process when another process's window covers the point.
+
+**Tests:**
+
+- USER, `tests/host/win32/user32/wormsmouse_foreign_test.inc` `test_wormsmouse_round7` (production USER). The
+  fixture's fake desktop answers from a stacking list `window_at_order`, honouring the request's third word
+  (`user32_test.c` `fixture_window_at`, `window_at_below`, `window_at_last_below`).
+  - Section 1: A raised over B in the desktop, not in USER, another process's window behind both. Round 6: "B over
+    A's child, B over A". Now: A's child, A (one desktop question each).
+  - Section 2: the desktop's order T (`HTTRANSPARENT`), G (another process), U. Round 6: U, one question. Now: G,
+    two questions, the second below T. D (disabled) over G over U: round 6 U, now G. Order T, U, G: U. Only T at
+    the point: round 6 U, now NULL. A desktop that keeps naming T: round 6 one question, now eight, then U from the
+    local search.
+  - Round 6 section 3 now gives the fake desktop the order D (or T), Under, the other process, and expects two
+    questions; round 6's code asks one.
+- Desktop, `tests/host/desktop/v3_test.c` `wormsmouse_round7` (production desktop). X and Z belong to one
+  program and Y to another, all at P, in the desktop's order X, Z, Y. From the top: X; below X: Z; below Z: Y;
+  below Y: 0; below an unknown HWND: X. The client parser accepts 8 or 12 bytes and rejects 16; the server
+  answer keeps its zero third word. Round 6's desktop rejects the 12-byte request
+  (`v3_test.c:3869: r7_window_at: Assertion '!desk_v3_receive(&d,root,&m)' failed`). `test_v3.py` checks the PASS
+  line.
+
+**Cost (host, production USER fixture, ASan/UBSan `-O1`, 2000 calls each, `wmo7_cost`):**
+
+| WindowFromPoint at | w32srv requests | desktop questions | µs/call |
+|---|---|---|---|
+| the foreground window, no other process's window there | 2000 | 0 | 17.5-19.7 |
+| this process's topmost window, no other process's window there | 2000 | 0 | 17.5-18.8 |
+| the desktop-named window A, raised over B in the desktop | 0 | 2000 | 13.0-14.0 |
+| T (`HTTRANSPARENT`) above another process's window G | 4000 | 4000 (2000 below T) | 40.7-45.5 |
+
+On round 6's code the same fixture measured 17.3, 17.2, 16.9 and 19.5 µs/call, but returned the wrong window in
+the last two rows. The fixture's desktop and window server answer at once, so these figures are USER's own cost
+per call. On the T23 each desktop question adds one desktop turn and each w32srv request one w32srv round trip.
+This round does not measure those on hardware. The walk's extra question appears only where a window the desktop
+names passes the point on: an `HTTRANSPARENT` window, a disabled window, or a window none of whose tree holds the
+point. In the last row, the two w32srv requests per call are `u32_foreign_window_at`'s reads of G's record and
+children, the same as round 6 for any foreign answer.
+
+ABI and protocol: no new constant, record, syscall, devctl or desktop opcode. `DESK_V3_WINDOW_AT` keeps its
+number and answer; its request may be 12 bytes (`protocol.h`, `protocol.c`). `scripts/test/host_kernel_tests.sh
+--abi`: 4982 layout checks, 124 devctl commands, 127 desk opcodes distinct (unchanged). `docs/developer-api.md`
+is regenerated with the `protocol.h` comment.
+
 ## Sources
 
 - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos
@@ -695,6 +780,20 @@ accepted WARP is the existing `DESK_V3_WINDOW_AT` server record.
     `DESK_NATIVE_TOPMOST`); `sdk/win32/user32/upper.c` `track_tick` (50 ms); `sdk/win32/user32/inject.c`
     `mouse`; `src/probes/desktop_v3/peer.c` (another WARP sender).
 
+- Round 7:
+  - https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/window.c, re-read:
+    `list_children_from_point` line 2531 (one `get_window_children_from_point` request for the whole list),
+    `window_from_point` 2572 (disabled: `HTERROR`, 2592-2597; another thread's window: `HTCLIENT`, 2599-2603;
+    `HTTRANSPARENT`: next window, 2606-2611), `NtUserWindowFromPoint` 2622.
+  - https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/server/window.c, re-read: `is_point_in_window`
+    891, `get_window_children_from_point` 982 (children at the point before their parent, siblings from the top
+    down), `DECL_HANDLER(get_window_children_from_point)` 2509.
+  - Microsoft Learn, https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfrompoint
+    (hidden and disabled windows are not retrieved).
+  - This repository: `apps/desktop/input.c` `desk_focus` (a focused client is raised: `order = ++d->order`),
+    `desk_win32_window_at`; `apps/desktop/desktop.h` `desk_layer_above`; `sdk/win32/user32/input.c`
+    `u32_pointer_top`, `point_search`.
+
 ## Open points
 
 - T23 confirmation of the record above in WA gameplay (lead).
@@ -739,3 +838,10 @@ accepted WARP is the existing `DESK_V3_WINDOW_AT` server record.
 - Round 6: an orphaned warp record whose RESULT never comes (desktop gone) stays until the process detaches,
   one per thread terminated in SetCursorPos.
 - Round 6: WindowFromPoint's per-call cost on the T23 (a w32srv or desktop round trip per call) is not measured.
+- Round 7: round 6's open point on a passed-over named window (no cross-process order below it) is closed: the
+  question goes down the desktop's order.
+- Round 7: USER's activation does not restack this process's windows, while the desktop raises the window it
+  focuses. WindowFromPoint now follows the desktop's order wherever it asks. USER's own z values still decide in the
+  local shortcuts (foreground or topmost window with no other process's window there; a full-screen lease) and in
+  the local search after `POINT_WALK` or without a desktop answer.
+- Round 7: WindowFromPoint's per-call cost on the T23 is still not measured (host figures in round 7).

@@ -67,12 +67,12 @@ static inline void *kmalloc_array(size_t c, size_t n, gfp_t g) { size_t b; retur
 static inline void kfree(const void *p) { ciuki_i915_free(p); }
 #define kfree_sensitive kfree
 #define kmemdup(src, len, gfp) ({ void *__p = kmalloc(len, gfp); if (__p) memcpy(__p, src, len); __p; })
-struct kmem_cache { size_t size; const char *name; };
+struct kmem_cache { size_t size; const char *name; void (*ctor)(void *); };
 struct kmem_cache *kmem_cache_create(const char *, unsigned int, unsigned int, slab_flags_t, void (*)(void *));
 void kmem_cache_destroy(struct kmem_cache *);
 #define KMEM_CACHE(__struct, __flags) kmem_cache_create(#__struct, sizeof(struct __struct), __alignof__(struct __struct), (__flags), NULL)
-static inline void *kmem_cache_alloc(struct kmem_cache *c, gfp_t g) { return kmalloc(c->size, g); }
-static inline void *kmem_cache_zalloc(struct kmem_cache *c, gfp_t g) { return kzalloc(c->size, g); }
+void *kmem_cache_alloc(struct kmem_cache *c, gfp_t g);
+static inline void *kmem_cache_zalloc(struct kmem_cache *c, gfp_t g) { return kmem_cache_alloc(c, g | __GFP_ZERO); }
 static inline void kmem_cache_free(struct kmem_cache *c, void *p) { (void)c; kfree(p); }
 #define kmem_cache_shrink(c) 0
 
@@ -152,7 +152,10 @@ struct page *ciuki_i915_pfn_to_page(unsigned long pfn);
 #define kunmap_atomic(a) ((void)(a))
 #define kmap_local_page(pg) page_address(pg)
 #define kunmap_local(a) ((void)(a))
-#define vmap(pages, n, f, p) NULL
+/* One virtual range for pages that are consecutive in the leased backing
+ * (the window allocator hands out contiguous runs); NULL otherwise, which
+ * the upstream callers report as -ENOMEM (port.c). */
+void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot);
 #define vunmap(a) ((void)(a))
 #define VM_MAP 4
 #define is_vmalloc_addr(a) 0
@@ -218,9 +221,13 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEV
 #define dma_unmap_page(dev, a, sz, dir) ((void)(a))
 #define dma_unmap_page_attrs(dev, a, sz, dir, at) ((void)(a))
 #define dma_mapping_error(dev, a) ((a) == DMA_MAPPING_ERROR)
-#define dma_map_sgtable(dev, sgt, dir, a) 0
+#define dma_map_sgtable(dev, sgt, dir, a) (ciuki_i915_dma_map_sg((sgt)->sgl, (sgt)->orig_nents) > 0 ? ((sgt)->nents = (sgt)->orig_nents, 0) : -ENOMEM)
 #define dma_unmap_sgtable(dev, sgt, dir, a) ((void)(sgt))
-#define dma_map_sg_attrs(dev, sg, n, dir, a) (n)
+/* kernel/dma/direct.c dma_direct_map_sg on a machine without an IOMMU:
+ * every entry's bus address is its page's physical address (port.c). */
+int ciuki_i915_dma_map_sg(struct scatterlist *sg, int nents);
+#define dma_map_sg_attrs(dev, sg, n, dir, a) ciuki_i915_dma_map_sg((sg), (n))
+#define dma_map_sg(dev, sg, n, dir) ciuki_i915_dma_map_sg((sg), (n))
 #define dma_unmap_sg_attrs(dev, sg, n, dir, a) ((void)(sg))
 #define dma_map_resource(dev, a, sz, dir, at) ((dma_addr_t)(a))
 #define dma_unmap_resource(dev, a, sz, dir, at) ((void)(a))
@@ -267,13 +274,19 @@ void ciuki_i915_clflush_range(void *, unsigned long);
 #define clflush_cache_range(a, n) ciuki_i915_clflush_range((a), (n))
 #define arch_has_clflush_ciuki() 1
 struct io_mapping { resource_size_t base; unsigned long size; pgprot_t prot; void __iomem *iomem; };
-#define io_mapping_init_wc(iomap, base, size) ((iomap)->base = (base), (iomap)->size = (size), (iomap))
+/* The aperture (GMADR) mapping of the GGTT: an offset is resolved through
+ * the PTE the GTT holds for it to the leased backing page it maps (every
+ * page the port binds is one); a range must map consecutive backing pages.
+ * NULL (or the fault sink for the atomic forms, which upstream does not
+ * check) when an entry maps no backing page (port.c). */
+#define io_mapping_init_wc(iomap, base_, size_) ((iomap)->base = (base_), (iomap)->size = (size_), (iomap))
 #define io_mapping_fini(iomap) ((void)(iomap))
-#define io_mapping_map_wc(m, off, sz) ((void __iomem *)0)
-#define io_mapping_map_atomic_wc(m, off) ((void __iomem *)0)
+void __iomem *ciuki_i915_aperture_map(struct io_mapping *, unsigned long offset, unsigned long size, bool atomic);
+#define io_mapping_map_wc(m, off, sz) ciuki_i915_aperture_map((m), (off), (sz), false)
+#define io_mapping_map_atomic_wc(m, off) ciuki_i915_aperture_map((m), (off), PAGE_SIZE, true)
 #define io_mapping_unmap_atomic(a) ((void)(a))
 #define io_mapping_unmap(a) ((void)(a))
-#define io_mapping_map_local_wc(m, off) ((void __iomem *)0)
+#define io_mapping_map_local_wc(m, off) ciuki_i915_aperture_map((m), (off), PAGE_SIZE, true)
 #define io_mapping_unmap_local(a) ((void)(a))
 struct iosys_map { union { void __iomem *vaddr_iomem; void *vaddr; }; bool is_iomem; };
 #define IOSYS_MAP_INIT_VADDR(v) { .vaddr = (v), .is_iomem = false }
@@ -433,9 +446,9 @@ static inline int pci_write_config_byte(const struct pci_dev *d, int w, u8 v) { 
 #define VGA_RSRC_LEGACY_MEM 0x02
 
 /* ---- files, seq_file, debugfs, sysfs, user copies ------------------------ */
-struct inode { int unused; };
+struct inode { struct address_space *i_mapping; };
 struct file_operations { struct module *owner; };
-struct file { void *private_data; const struct file_operations *f_op; struct address_space *f_mapping; fmode_t f_mode; struct inode *f_inode; };
+struct file { void *private_data; const struct file_operations *f_op; struct address_space *f_mapping; fmode_t f_mode; struct inode *f_inode; unsigned int f_flags; };
 #define file_inode(f) ((f)->f_inode)
 struct seq_file { void *private; };
 #define seq_printf(m, fmt...) ((void)(m))
@@ -480,9 +493,10 @@ int ciuki_i915_copy_to_user(void __user *, const void *, unsigned long);
 #define user_read_access_end() ((void)0)
 #define user_write_access_begin(p, n) 0
 #define user_write_access_end() ((void)0)
-#define unsafe_put_user(x, p, label) do { if (copy_to_user((p), &(x), sizeof(*(p)))) goto label; } while (0)
+#define unsafe_put_user(x, p, label) do { __typeof__(*(p)) __upu = (x); if (copy_to_user((p), &__upu, sizeof(*(p)))) goto label; } while (0)
 #define unsafe_get_user(x, p, label) do { if (copy_from_user(&(x), (p), sizeof(*(p)))) goto label; } while (0)
-#define get_user(x, p) ({ typeof(*(p)) __gu = 0; int __e = copy_from_user(&__gu, (p), sizeof(*(p))) ? -EFAULT : 0; (x) = __gu; __e; })
+#define get_user(x, p) ({ unsigned long long __gu = 0; _Static_assert(sizeof(*(p)) <= sizeof(__gu), "get_user size"); \
+    int __e = copy_from_user(&__gu, (p), sizeof(*(p))) ? -EFAULT : 0; (x) = *(__typeof__(*(p)) *)&__gu; __e; })
 #define put_user(x, p) ({ typeof(*(p)) __pu = (x); copy_to_user((p), &__pu, sizeof(*(p))) ? -EFAULT : 0; })
 #define __get_user get_user
 #define __put_user put_user

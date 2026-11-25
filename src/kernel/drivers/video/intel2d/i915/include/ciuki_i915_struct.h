@@ -25,7 +25,9 @@ static inline void list_add_tail(struct list_head *n, struct list_head *head) { 
 static inline void __list_del(struct list_head *prev, struct list_head *next) { next->prev = prev; WRITE_ONCE(prev->next, next); }
 static inline void __list_del_entry(struct list_head *e) { __list_del(e->prev, e->next); }
 static inline void list_del(struct list_head *e) { __list_del_entry(e); e->next = LIST_POISON1; e->prev = LIST_POISON2; }
-#define list_del_rcu list_del
+/* include/linux/rculist.h: an RCU reader iterating the entry may still
+ * follow its next pointer, so only prev is poisoned. */
+static inline void list_del_rcu(struct list_head *e) { __list_del_entry(e); e->prev = LIST_POISON2; }
 static inline void list_del_init(struct list_head *e) { __list_del_entry(e); INIT_LIST_HEAD(e); }
 #define list_del_init_careful list_del_init
 static inline void list_move(struct list_head *e, struct list_head *head) { __list_del_entry(e); list_add(e, head); }
@@ -82,7 +84,8 @@ static inline int hlist_empty(const struct hlist_head *h) { return !READ_ONCE(h-
 static inline void hlist_del(struct hlist_node *n)
 { struct hlist_node *next = n->next, **pprev = n->pprev; *pprev = next; if (next) next->pprev = pprev; n->next = LIST_POISON1; n->pprev = LIST_POISON2; }
 static inline void hlist_del_init(struct hlist_node *n) { if (!hlist_unhashed(n)) { struct hlist_node *next = n->next, **pprev = n->pprev; *pprev = next; if (next) next->pprev = pprev; INIT_HLIST_NODE(n); } }
-#define hlist_del_rcu hlist_del
+static inline void hlist_del_rcu(struct hlist_node *n)
+{ struct hlist_node *next = n->next, **pprev = n->pprev; *pprev = next; if (next) next->pprev = pprev; n->pprev = LIST_POISON2; }
 static inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h)
 { struct hlist_node *first = h->first; n->next = first; if (first) first->pprev = &n->next; h->first = n; n->pprev = &h->first; }
 #define hlist_add_head_rcu hlist_add_head
@@ -138,49 +141,37 @@ static inline struct llist_node *llist_reverse_order(struct llist_node *head)
     for (pos = llist_entry((node), typeof(*pos), member); member_address_is_nonnull(pos, member) && \
          (n = llist_entry(pos->member.next, typeof(*n), member), true); pos = n)
 
-/* ---- linux/rbtree.h (lib/rbtree.c semantics: ordered binary tree; the
- * port keeps it unbalanced, a documented cost bound, never a wrong order) -- */
-struct rb_node { unsigned long __rb_parent_color; struct rb_node *rb_right, *rb_left; } __attribute__((aligned(sizeof(long))));
-struct rb_root { struct rb_node *rb_node; };
-struct rb_root_cached { struct rb_root rb_root; struct rb_node *rb_leftmost; };
-#define RB_ROOT (struct rb_root) { NULL, }
-#define RB_ROOT_CACHED (struct rb_root_cached) { {NULL, }, NULL }
-#define rb_parent(r) ((struct rb_node *)((r)->__rb_parent_color & ~3))
-#define rb_entry(ptr, type, member) container_of(ptr, type, member)
-#define rb_entry_safe(ptr, type, member) ({ typeof(ptr) ____ptr = (ptr); ____ptr ? rb_entry(____ptr, type, member) : NULL; })
-#define RB_EMPTY_ROOT(root) (READ_ONCE((root)->rb_node) == NULL)
-#define RB_EMPTY_NODE(node) ((node)->__rb_parent_color == (unsigned long)(node))
-#define RB_CLEAR_NODE(node) ((node)->__rb_parent_color = (unsigned long)(node))
-#define rb_first_cached(root) (root)->rb_leftmost
-static inline void rb_link_node(struct rb_node *node, struct rb_node *parent, struct rb_node **rb_link)
-{ node->__rb_parent_color = (unsigned long)parent; node->rb_left = node->rb_right = NULL; *rb_link = node; }
-#define rb_link_node_rcu rb_link_node
-void rb_insert_color(struct rb_node *, struct rb_root *);
-void rb_erase(struct rb_node *, struct rb_root *);
-struct rb_node *rb_first(const struct rb_root *);
-struct rb_node *rb_last(const struct rb_root *);
-struct rb_node *rb_next(const struct rb_node *);
-struct rb_node *rb_prev(const struct rb_node *);
-static inline void rb_insert_color_cached(struct rb_node *node, struct rb_root_cached *root, bool leftmost)
-{ if (leftmost) root->rb_leftmost = node; rb_insert_color(node, &root->rb_root); }
-static inline struct rb_node *rb_erase_cached(struct rb_node *node, struct rb_root_cached *root)
-{ struct rb_node *leftmost = NULL; if (root->rb_leftmost == node) leftmost = root->rb_leftmost = rb_next(node); rb_erase(node, &root->rb_root); return leftmost; }
-#define rbtree_postorder_for_each_entry_safe(pos, n, root, field) \
-    for (pos = NULL, n = NULL; 0; )
-struct rb_augment_callbacks { void (*propagate)(struct rb_node *, struct rb_node *); void (*copy)(struct rb_node *, struct rb_node *); void (*rotate)(struct rb_node *, struct rb_node *); };
+/* ---- linux/rbtree.h, rbtree_augmented.h: the upstream headers with the
+ * upstream lib/rbtree.c (fx-i915 round 2; balanced, augmented callbacks as
+ * drm_mm and interval trees need them). ------------------------------------- */
+#include <linux/rbtree.h>
+#include <linux/rbtree_augmented.h>
 
-/* ---- linux/xarray.h, idr.h, radix-tree.h (linear tables) ---------------- */
-#define CIUKI_XA_SLOTS 64
-struct xarray { unsigned int flags; unsigned long next; void *slots[CIUKI_XA_SLOTS]; unsigned long index[CIUKI_XA_SLOTS]; unsigned int count; };
+/* ---- linux/xarray.h, idr.h, radix-tree.h --------------------------------
+ * fx-i915 round 2: one ordered map (index -> entry) in a sorted array that
+ * grows from the owner's allocator (port.c), O(log n) lookups. Semantics of
+ * the operations the ported units use follow Linux v6.1.100 lib/xarray.c,
+ * lib/idr.c and lib/radix-tree.c (entries, allocation ranges, error
+ * entries, iteration order). Replaced by the upstream units when the shared
+ * linuxdrm layer (docs/design/gpu-platform-complete.md section 5) lands. */
+struct xarray { unsigned int flags; unsigned int count, cap; unsigned long *index; void **slots; };
 struct xa_limit { u32 max, min; };
 #define XA_LIMIT(_min, _max) (struct xa_limit) { .min = _min, .max = _max }
 #define xa_limit_32b XA_LIMIT(0, UINT_MAX)
 #define xa_limit_31b XA_LIMIT(0, INT_MAX)
-#define XA_FLAGS_ALLOC 4U
-#define XA_FLAGS_ALLOC1 6U
 #define XA_FLAGS_LOCK_IRQ 1U
 #define XA_FLAGS_LOCK_BH 2U
+#define XA_FLAGS_TRACK_FREE 4U
+#define XA_FLAGS_ZERO_BUSY 8U
+#define XA_FLAGS_ALLOC (XA_FLAGS_TRACK_FREE)
+#define XA_FLAGS_ALLOC1 (XA_FLAGS_TRACK_FREE | XA_FLAGS_ZERO_BUSY)
 #define XA_PRESENT ((void *)8UL)
+#define MAX_ERRNO 4095
+static inline void *xa_mk_internal(unsigned long v) { return (void *)((v << 2) | 2); }
+static inline unsigned long xa_to_internal(const void *entry) { return (unsigned long)entry >> 2; }
+static inline bool xa_is_internal(const void *entry) { return ((unsigned long)entry & 3) == 2; }
+static inline bool xa_is_err(const void *entry) { return xa_is_internal(entry) && entry >= xa_mk_internal(-MAX_ERRNO); }
+static inline int xa_err(void *entry) { return xa_is_err(entry) ? (int)((long)entry >> 2) : 0; }
 #define DEFINE_XARRAY(name) struct xarray name = { 0 }
 #define DEFINE_XARRAY_FLAGS(name, f) struct xarray name = { .flags = (f) }
 #define DEFINE_XARRAY_ALLOC(name) DEFINE_XARRAY_FLAGS(name, XA_FLAGS_ALLOC)
@@ -196,13 +187,19 @@ int xa_alloc(struct xarray *, u32 *, void *, struct xa_limit, gfp_t);
 int xa_alloc_cyclic(struct xarray *, u32 *, void *, struct xa_limit, u32 *, gfp_t);
 int xa_reserve(struct xarray *, unsigned long, gfp_t);
 void xa_destroy(struct xarray *);
-void *xa_find_ciuki(struct xarray *, unsigned long *, unsigned long);
+/* The first entry with index in [*index, max]; *index is set to it. */
+void *xa_find(struct xarray *, unsigned long *, unsigned long, unsigned int);
+void *xa_find_after(struct xarray *, unsigned long *, unsigned long, unsigned int);
+#define xa_find_ciuki(xa, index, max) xa_find(xa, index, max, 0)
+/* Address of the slot holding index (radix_tree_lookup_slot), or NULL. */
+void **ciuki_xa_slot(struct xarray *, unsigned long);
 static inline bool xa_empty(const struct xarray *xa) { return xa->count == 0; }
-static inline bool xa_is_err(const void *entry) { return false; }
-static inline int xa_err(void *entry) { return 0; }
 static inline bool xa_is_value(const void *e) { return (unsigned long)e & 1; }
 static inline void *xa_mk_value(unsigned long v) { return (void *)((v << 1) | 1); }
 static inline unsigned long xa_to_value(const void *e) { return (unsigned long)e >> 1; }
+#define XA_MARK_0 0U
+#define XA_MARK_1 1U
+#define XA_FREE_MARK XA_MARK_0
 #define xa_lock(xa) ((void)(xa))
 #define xa_unlock(xa) ((void)(xa))
 #define xa_lock_irq(xa) ((void)(xa))
@@ -215,12 +212,15 @@ static inline unsigned long xa_to_value(const void *e) { return (unsigned long)e
 #define __xa_insert xa_insert
 #define __xa_alloc xa_alloc
 #define __xa_alloc_cyclic xa_alloc_cyclic
-#define xa_for_each(xa, index, entry) \
-    for (index = 0, entry = xa_find_ciuki(xa, &index, ULONG_MAX); entry; index++, entry = xa_find_ciuki(xa, &index, ULONG_MAX))
+#define xa_for_each_start(xa, index, entry, start) \
+    for (index = (start), entry = xa_find(xa, &index, ULONG_MAX, 0); entry; entry = xa_find_after(xa, &index, ULONG_MAX, 0))
+#define xa_for_each(xa, index, entry) xa_for_each_start(xa, index, entry, 0)
+#define xa_for_each_range(xa, index, entry, start, last) \
+    for (index = (start), entry = xa_find(xa, &index, last, 0); entry; entry = xa_find_after(xa, &index, last, 0))
 struct idr { struct xarray idr_rt; unsigned int idr_base, idr_next; };
-#define IDR_INIT(name) { .idr_rt = { 0 } }
+#define IDR_INIT(name) { .idr_rt = { .flags = XA_FLAGS_ALLOC } }
 #define DEFINE_IDR(name) struct idr name = IDR_INIT(name)
-static inline void idr_init(struct idr *idr) { memset(idr, 0, sizeof(*idr)); }
+static inline void idr_init(struct idr *idr) { memset(idr, 0, sizeof(*idr)); idr->idr_rt.flags = XA_FLAGS_ALLOC; }
 static inline void idr_init_base(struct idr *idr, int base) { idr_init(idr); idr->idr_base = (unsigned int)base; }
 int idr_alloc(struct idr *, void *, int, int, gfp_t);
 int idr_alloc_cyclic(struct idr *, void *, int, int, gfp_t);
@@ -235,9 +235,9 @@ static inline void idr_preload(gfp_t g) { (void)g; }
 static inline void idr_preload_end(void) { }
 #define idr_for_each_entry(idr, entry, id) for (id = 0; ((entry) = idr_get_next(idr, &(id))) != NULL; id += 1U)
 struct ida { struct xarray xa; };
-#define IDA_INIT(name) { .xa = { 0 } }
+#define IDA_INIT(name) { .xa = { .flags = XA_FLAGS_ALLOC } }
 #define DEFINE_IDA(name) struct ida name = IDA_INIT(name)
-static inline void ida_init(struct ida *ida) { memset(ida, 0, sizeof(*ida)); }
+static inline void ida_init(struct ida *ida) { memset(ida, 0, sizeof(*ida)); ida->xa.flags = XA_FLAGS_ALLOC; }
 int ida_alloc_range(struct ida *, unsigned int, unsigned int, gfp_t);
 void ida_free(struct ida *, unsigned int);
 void ida_destroy(struct ida *);
@@ -246,8 +246,24 @@ static inline int ida_alloc_min(struct ida *ida, unsigned int min, gfp_t gfp) { 
 static inline int ida_alloc_max(struct ida *ida, unsigned int max, gfp_t gfp) { return ida_alloc_range(ida, 0, max, gfp); }
 #define ida_simple_get(ida, start, end, gfp) ida_alloc_range(ida, start, (end) - 1, gfp)
 #define ida_simple_remove(ida, id) ida_free(ida, id)
+/* radix-tree.h (lib/radix-tree.c over the same map). */
 struct radix_tree_root { struct xarray xa; };
+#define radix_tree_root radix_tree_root
 #define RADIX_TREE_INIT(name, mask) { .xa = { 0 } }
+#define RADIX_TREE(name, mask) struct radix_tree_root name = RADIX_TREE_INIT(name, mask)
 #define INIT_RADIX_TREE(root, mask) memset((root), 0, sizeof(*(root)))
 struct radix_tree_iter { unsigned long index, next_index, tags; void *node; };
+/* -EEXIST when the index is taken, -ENOMEM (lib/radix-tree.c). */
+int radix_tree_insert(struct radix_tree_root *, unsigned long, void *);
+static inline void *radix_tree_lookup(const struct radix_tree_root *r, unsigned long index) { return xa_load((struct xarray *)&r->xa, index); }
+static inline void **radix_tree_lookup_slot(const struct radix_tree_root *r, unsigned long index) { return ciuki_xa_slot((struct xarray *)&r->xa, index); }
+static inline void *radix_tree_deref_slot(void **slot) { return READ_ONCE(*slot); }
+static inline void *radix_tree_deref_slot_protected(void **slot, void *lock) { return *slot; }
+static inline void *radix_tree_delete(struct radix_tree_root *r, unsigned long index) { return xa_erase(&r->xa, index); }
+static inline bool radix_tree_empty(const struct radix_tree_root *r) { return r->xa.count == 0; }
+void **ciuki_radix_next(struct radix_tree_root *, struct radix_tree_iter *);
+static inline void radix_tree_iter_delete(struct radix_tree_root *r, struct radix_tree_iter *iter, void **slot)
+{ (void)slot; xa_erase(&r->xa, iter->index); }
+#define radix_tree_for_each_slot(slot, root, iter, start) \
+    for ((iter)->next_index = (start); ((slot) = ciuki_radix_next((root), (iter))) != NULL; )
 #endif

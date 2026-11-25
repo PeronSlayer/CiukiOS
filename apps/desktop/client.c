@@ -640,9 +640,9 @@ static void fg_state(struct desktop *d, int peer, uint32_t request)
  * window at X,Y in Win32 screen units, queued ahead of the request's RESULT.
  * fx-wormsmouse round 6: also a DESK_V3_WARP's, at the new pointer position
  * in the same turn as the warp (see the WARP case). */
-static void window_at_answer(struct desktop *d, int peer, uint32_t request, int32_t x, int32_t y)
+static void window_at_answer(struct desktop *d, int peer, uint32_t request, int32_t x, int32_t y, uint32_t below)
 {
-    int k=desk_win32_window_at(d,x,y);   /* round 3: Win32 window rectangles (protocol.h) */
+    int k=desk_win32_window_at(d,x,y,below);   /* round 3: Win32 window rectangles; round 7: below BELOW (protocol.h) */
     const struct desk_client *hit=k>=0 && k<DESK_CLIENTS && d->clients[k].window && !d->clients[k].minimized ? &d->clients[k] : NULL;
     struct ciuki_message answer;
     desk_v3_message(&answer,DESK_V3_WINDOW_AT,12,request,0,0);
@@ -7457,7 +7457,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if(p.opcode==DESK_V3_WINDOW_AT && !id && !generation) {   /* fx-xprocwin round 2: WindowFromPoint */
-        window_at_answer(d,peer,p.request,p.x,p.y);
+        window_at_answer(d,peer,p.request,p.x,p.y,p.values[0]);
         v3_reply(d,peer,&p,0);
         return 0;
     }
@@ -7847,7 +7847,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
              * answered in an earlier turn (desk_receive_turn reads at most
              * 16 packets a turn) before another client showed a window
              * there. USER queues the WM_MOUSEMOVE for it (protocol.h). */
-            if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y);
+            if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y,0);
         }
         desk_cursor_update(d); break;
     case DESK_V3_LEASE:

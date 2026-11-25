@@ -328,12 +328,14 @@ def main() -> int:
         run(["clang", *CFLAGS, *nouveau_recipe["flags"](c), *nouveau_recipe["includes"](), "-c", str(c), "-o", str(o)])
         nouveau_objs.append(o)
     objs.append(nouveau_recipe["combine"](run, nouveau_objs, OBJ / "nouveau_drm.o"))
-    # fx-i915 round 1: the Linux v6.1.100 i915 module port for Intel gen2/gen3
-    # (gt/gen2_engine_cs.c, gt/intel_ring.c, gt/intel_ring_submission.c,
-    # gt/intel_ggtt_gmch.c, i915_pci.c, intel_device_info.c and
+    # fx-i915 rounds 1-2: the Linux v6.1.100 i915 module port for Intel
+    # gen2/gen3 (the upstream units listed in the recipe: ring submission,
+    # requests, contexts, VMAs, GGTT, GEM objects and their ioctls, the GT,
     # drivers/char/agp/intel-gtt.c), unmodified, over drivers/video/intel2d/i915
-    # (port.c, seam.c, excluded.c); one object exporting only i915_port_*. It has
-    # no caller until its DRM client lands (docs/design/f7-family-intel-gen2-gen3.md, P3).
+    # (the Linux services and the platform glue); one object exporting only
+    # i915_port_*. Its DRM driver is drivers/video/intel2d/i915_drm.c; no
+    # render3d backend registers it until the platform glue of port-plan P3
+    # (docs/design/f7-family-intel-gen2-gen3.md, sections 8 and 13).
     i915_recipe = runpy.run_path(str(SRC / "drivers/video/intel2d/i915/build.py"))
     i915_objs = []
     for c in i915_recipe["sources"]():
@@ -428,7 +430,7 @@ def main() -> int:
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
                     [SRC / "drivers/video" / name for name in ("registry.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
-                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c",
+                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c", "intel2d/i915_drm.c",
                         "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
                         "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",

@@ -70,6 +70,15 @@ The upstream patches have narrow purposes:
     The two 8192-byte histories live in the lwIP heap only while CCP is up (`mppe_free()`: CCP down, PPP restart,
     PCB free). Checked against the independent RFC 2118 codec of `tests/host/lwip/mppc_ref.h`
     (`tests/host/lwip/mppc_test.c`, `dialup_test.c`, `pptp_test.c`).
+15. (0015, fx-resolvqual) Request DHCP option 15 (domain name, RFC 2132 3.17), which Windows 95/98 DHCP clients use
+    (KB 121005); `stack.c` keeps it with the lease as the DNS suffix of short names when no domain is configured.
+16. (0016, fx-resolvqual) `LWIP_HOOK_DNS_FOUND_STATUS(status)` names the outcome of a failed lookup for the
+    callbacks that follow (1 the name does not exist, has no A record or no DNS server is configured, 2 no server
+    answered, 3 a server failure;
+    `sockets.c` turns it into the resolver status), and a Name Error (RFC 1035 4.1.1 RCODE 3) ends the lookup instead
+    of asking the next server: Windows 98 asks the next DNS server only when one does not respond (Resource Kit,
+    "Using DNS for Name Resolution"). Other server errors still move to the next server. See
+    `docs/validation/fx-resolvqual.md`.
 
 `dialup.c` owns one session's exclusive COM lease, a copied transmit ring and
 an event-driven serial worker. Upstream PPP supplies HDLC, LCP, PAP, CHAP,

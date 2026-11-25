@@ -54,10 +54,20 @@ bool dma_fence_remove_callback(struct dma_fence *, struct dma_fence_cb *);
 void dma_fence_enable_sw_signaling(struct dma_fence *);
 u64 dma_fence_context_alloc(unsigned);
 struct dma_fence *dma_fence_get_stub(void);
-static inline struct dma_fence *dma_fence_get(struct dma_fence *f) { if (f) kref_get(&f->refcount); return f; }
-static inline void dma_fence_put(struct dma_fence *f) { if (f) kref_put(&f->refcount, dma_fence_release); }
+struct dma_fence *dma_fence_get(struct dma_fence *f);
+void dma_fence_put(struct dma_fence *f);
 static inline struct dma_fence *dma_fence_get_rcu(struct dma_fence *f) { return kref_get_unless_zero(&f->refcount) ? f : NULL; }
-#define dma_fence_get_rcu_safe(pf) dma_fence_get_rcu(*(pf))
+/* include/linux/dma-fence.h dma_fence_get_rcu_safe: NULL for no fence. */
+static inline struct dma_fence *dma_fence_get_rcu_safe(struct dma_fence **fencep)
+{
+    for (;;) {
+        struct dma_fence *f = READ_ONCE(*fencep);
+        if (!f) return NULL;
+        if (!dma_fence_get_rcu(f)) continue;
+        if (f == READ_ONCE(*fencep)) return f;
+        dma_fence_put(f);
+    }
+}
 static inline bool dma_fence_is_signaled_locked(struct dma_fence *f)
 { if (test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &f->flags)) return true; if (f->ops->signaled && f->ops->signaled(f)) { dma_fence_signal_locked(f); return true; } return false; }
 static inline bool dma_fence_is_signaled(struct dma_fence *f)
@@ -80,7 +90,7 @@ struct dma_fence_array { struct dma_fence base; unsigned num_fences; struct dma_
 #define dma_fence_unwrap_for_each(f, i, h) for ((void)(i), f = (h); f; f = NULL)
 struct dma_fence_unwrap { int unused; };
 #define DMA_FENCE_TRACE(f, fmt...) ((void)0)
-struct sync_file { struct dma_fence *fence; };
+struct sync_file { struct dma_fence *fence; struct file *file; };
 #define sync_file_create(f) ((struct sync_file *)NULL)
 #define sync_file_get_fence(fd) ((struct dma_fence *)NULL)
 

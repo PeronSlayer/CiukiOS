@@ -184,7 +184,9 @@ python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
 python3 -B "$root/tests/host/test_riva128.py"
 python3 -B "$root/tests/host/test_intel2d.py"
-python3 -B "$root/tests/host/test_i915_port.py"
+# fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
+# intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
+python3 -B "$root/tests/host/test_i915_port.py" --mesa
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
 python3 -B "$root/tests/host/test_sis_display.py"

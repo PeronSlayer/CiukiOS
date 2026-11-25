@@ -618,7 +618,19 @@ void *W32API GetProcAddress(HANDLE, const char *);
  * exiting worker against its window thread (CD Player Close, acc-desktop-cd
  * beta-img15). Microsoft, "Dynamic-Link Library Best Practices": the loader
  * lock has the highest precedence in the lock hierarchy. */
+/* Internal wait records are not DLL detach work: a terminated thread never
+ * runs those notifications, and the victim stack may already be unmapped. */
+static void thread_wait_cleanup(DWORD tid) {
+  extern void k32_condition_thread_cleanup(DWORD) __attribute__((weak));
+  extern void k32_comm_thread_cleanup(DWORD) __attribute__((weak));
+  if (k32_condition_thread_cleanup) k32_condition_thread_cleanup(tid);
+  if (k32_comm_thread_cleanup) k32_comm_thread_cleanup(tid);
+  HANDLE winmm = GetModuleHandleA("winmm.dll");
+  void(W32API *cleanup)(DWORD) = winmm ? GetProcAddress(winmm, "CiukiMciThreadCleanup") : 0;
+  if (cleanup) cleanup(tid);
+}
 static void thread_exit_callouts(void) {
+  thread_wait_cleanup(GetCurrentThreadId());
   static const char *const modules[] = {"user32.dll", "opengl32.dll"};
   static const char *const exports[] = {"w32_user_thread_exit", "CiukiGlThreadExit"};
   for (unsigned i = 0; i < 2; i++) {
@@ -697,6 +709,7 @@ static void W32API thread_entry(void *argument) {
  * procedures. Winsock reclaims the stopped victim's private descriptors and
  * resolver state at the same boundary. No library is loaded for cleanup. */
 static void terminated_thread_cleanup(DWORD tid) {
+  thread_wait_cleanup(tid);
   extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
   if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);
   HANDLE user = GetModuleHandleA("user32.dll");

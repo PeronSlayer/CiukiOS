@@ -131,6 +131,10 @@ static bool shared_port(void *ctx, unsigned port) { (void)ctx; (void)port; retur
 struct wins_entry { uint8_t name[16]; uint32_t address; bool group; };
 static struct wins_entry wins_db[32];
 static unsigned wins_count, wins_requests, wins_last_ont;
+/* fx-resolvqual: negative query answers in the RFC 1002 4.2.14 layout (an RR
+ * of type NULL, TTL 0, RDLENGTH 0, as Samba nmbd sends them), or without an
+ * answer RR. */
+static bool wins_negative_without_rr;
 static void wins_input(int server, const struct packet *k)
 {
     const uint8_t *p = k->data; wins_requests++;
@@ -164,8 +168,10 @@ static void wins_input(int server, const struct packet *k)
             out[at + 8] = 0; out[at + 9] = 6; out[at + 10] = wins_db[i].group ? 0x80 : 0; out[at + 11] = 0; memcpy(out + at + 12, &wins_db[i].address, 4);
             udp_send(&nodes[server], nodes[k->from].address, k->sport, 137, out, at + 16); return;
         }
-        out[2] = 0x85; out[3] = 0x83; out[6] = 0; out[7] = 0; /* NAM_ERR, no answer RR */
-        udp_send(&nodes[server], nodes[k->from].address, k->sport, 137, out, 12);
+        out[2] = 0x85; out[3] = 0x83; /* NAM_ERR */
+        if (wins_negative_without_rr) { out[6] = 0; out[7] = 0; udp_send(&nodes[server], nodes[k->from].address, k->sport, 137, out, 12); return; }
+        out[at] = 0; out[at + 1] = 0x0a; out[at + 2] = 0; out[at + 3] = 1; memset(out + at + 4, 0, 6);
+        udp_send(&nodes[server], nodes[k->from].address, k->sport, 137, out, at + 10);
     }
 }
 
@@ -528,8 +534,9 @@ static void wins_only(const char *name, const char *address)
     memset(wins_db[wins_count].name, ' ', 15); memcpy(wins_db[wins_count].name, name, strlen(name));
     wins_db[wins_count].name[15] = 0x20; wins_db[wins_count].address = ip(address); wins_db[wins_count++].group = false;
 }
-/* Answers stay in the name cache for ten minutes: let them expire. */
-static void expire_cache(void) { clock_ms += 601000; run(20); }
+/* Answers stay in the name cache for six minutes (Windows 98 CacheTimeout
+ * default 360,000 ms): let them expire. */
+static void expire_cache(void) { clock_ms += 361000; run(20); }
 static void test_node_types(void)
 {
     struct nb_engine *a = &nodes[0].engine, *d = &nodes[3].engine;
@@ -559,6 +566,11 @@ static void test_node_types(void)
     requests = wins_requests; sent = nodes[3].udp_out;
     q = resolve_name(d, cd, "BCASTONLY", 8000);
     CHECK(q->completed && q->r.retcode != NB_GOODRET && wins_requests == requests + 1 && nodes[3].udp_out == sent + 1); free(q);
+    /* The same answer without an RR ends the query too. */
+    wins_negative_without_rr = true; requests = wins_requests; sent = nodes[3].udp_out; uint64_t asked = clock_ms;
+    q = resolve_name(d, cd, "BCASTONLY", 8000);
+    CHECK(q->completed && q->r.retcode != NB_GOODRET && wins_requests == requests + 1 && nodes[3].udp_out == sent + 1 && clock_ms - asked < 750);
+    free(q); wins_negative_without_rr = false;
     sent = nodes[3].udp_out; CHECK(addname(d, cd, "POINT", false, 0) == NB_GOODRET);
     CHECK(nodes[3].udp_out == sent + 1 && wins_last_ont == 0x20);
     /* p-node without WINS servers: nothing is sent, the query fails. */
@@ -567,6 +579,16 @@ static void test_node_types(void)
     /* b-node: broadcast only even with a WINS server configured. */
     configure_node(3, 1, true); expire_cache(); requests = wins_requests;
     q = resolve_name(d, cd, "FARAWAY", 8000); CHECK(q->completed && q->r.retcode != NB_GOODRET && wins_requests == requests); free(q);
+    /* fx-resolvqual: an answer is reused from the cache for 360 s, no packet
+     * sent; at 360 s it has expired and the name is asked for again. */
+    configure_node(3, 8, true); expire_cache();
+    q = resolve_name(d, cd, "FARAWAY", 8000); CHECK(q->completed && q->r.retcode == NB_GOODRET); free(q);
+    requests = wins_requests; sent = nodes[3].udp_out; clock_ms += 359000; run(20);
+    q = resolve_name(d, cd, "FARAWAY", 100);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && wins_requests == requests && nodes[3].udp_out == sent); free(q);
+    clock_ms += 1500; run(20);
+    q = resolve_name(d, cd, "FARAWAY", 8000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && wins_requests == requests + 1); free(q);
     configure_node(3, 0, true);
     nb_client_close(a, ca); nb_client_close(d, cd); run(100);
 }

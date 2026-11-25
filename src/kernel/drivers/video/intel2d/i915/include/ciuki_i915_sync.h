@@ -10,7 +10,8 @@
 
 /* ---- atomics (linux/atomic.h) -------------------------------------------- */
 typedef struct { int counter; } atomic_t;
-typedef struct { s64 counter; } atomic64_t;
+/* arch/x86/include/asm/atomic64_32.h: s64 __aligned(8) (cmpxchg8b). */
+typedef struct { s64 __attribute__((aligned(8))) counter; } atomic64_t;
 typedef struct { long counter; } atomic_long_t;
 #define ATOMIC_INIT(i) { (i) }
 #define ATOMIC64_INIT(i) { (i) }
@@ -54,10 +55,14 @@ __CIUKI_ATOMIC_OPS(atomic_long_t, atomic_long, long)
 #define atomic_dec_if_positive(v) ({ int __c = atomic_read(v) - 1; if (__c >= 0) atomic_set(v, __c); __c; })
 #define xchg(ptr, v) __atomic_exchange_n((ptr), (v), __ATOMIC_SEQ_CST)
 #define cmpxchg(ptr, o, n) ({ typeof(*(ptr)) __o = (o); __atomic_compare_exchange_n((ptr), &__o, (n), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); __o; })
-#define cmpxchg64 cmpxchg
+/* 64-bit compare-and-exchange as plain code: one port entry runs at a time
+ * on one CPU (no concurrent writer), and i686 would otherwise need a
+ * libatomic call for a u64 that is only 4-byte aligned (i915_active.c
+ * cmpxchg64 of it->timeline). */
+#define cmpxchg64(ptr, o, n) ({ __typeof__(*(ptr)) __c64 = *(ptr), __o64 = (o); if (__c64 == __o64) *(ptr) = (n); __c64; })
 #define cmpxchg_relaxed cmpxchg
 #define try_cmpxchg(ptr, po, n) __atomic_compare_exchange_n((ptr), (po), (n), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
-#define try_cmpxchg64 try_cmpxchg
+#define try_cmpxchg64(ptr, po, n) ({ bool __ok64 = *(ptr) == *(po); if (__ok64) *(ptr) = (n); else *(po) = *(ptr); __ok64; })
 #define xchg_relaxed xchg
 
 /* ---- refcount, kref ----------------------------------------------------- */
@@ -115,8 +120,9 @@ typedef struct { int locked; } rwlock_t;
 #define read_unlock(l) ((void)(l))
 #define write_lock(l) ((void)(l))
 #define write_unlock(l) ((void)(l))
-struct mutex { int locked; const void *owner; };
-#define __MUTEX_INITIALIZER(n) { 0, NULL }
+struct mutex { int locked; const void *owner; struct lockdep_map dep_map; };
+#define __MUTEX_INITIALIZER(n) { 0, NULL, { 0 } }
+#define __mutex_init(m, n, k) mutex_init(m)
 #define DEFINE_MUTEX(m) struct mutex m = __MUTEX_INITIALIZER(m)
 #define mutex_init(m) ((m)->locked = 0, (m)->owner = NULL)
 #define mutex_destroy(m) ((void)(m))
@@ -194,7 +200,8 @@ extern struct task_struct ciuki_i915_task;
 #define fatal_signal_pending(t) 0
 #define need_resched() 0
 #define yield() ciuki_i915_wait_step()
-#define schedule() ciuki_i915_wait_step()
+/* A function, not a macro: upstream also calls ->schedule(rq, attr) members. */
+void schedule(void);
 #define io_schedule() ciuki_i915_wait_step()
 #define wake_up_process(t) 0
 #define task_pid_nr(t) 0
@@ -217,8 +224,18 @@ typedef struct wait_queue_head wait_queue_head_t;
 #define init_waitqueue_entry(e, t) ((e)->flags = 0, (e)->private = (t), (e)->func = NULL)
 #define init_wait(e) init_waitqueue_entry(e, current)
 #define DEFINE_WAIT(name) struct wait_queue_entry name = { 0, current, NULL, LIST_HEAD_INIT((name).entry) }
-#define add_wait_queue(wq, e) ((void)(wq), (void)(e))
-#define remove_wait_queue(wq, e) ((void)(wq), (void)(e))
+#define __init_waitqueue_head(wq, n, k) init_waitqueue_head(wq)
+static inline void __add_wait_queue(struct wait_queue_head *wq, struct wait_queue_entry *e) { list_add(&e->entry, &wq->head); }
+static inline void __add_wait_queue_entry_tail(struct wait_queue_head *wq, struct wait_queue_entry *e) { list_add_tail(&e->entry, &wq->head); }
+static inline void __remove_wait_queue(struct wait_queue_head *wq, struct wait_queue_entry *e) { list_del(&e->entry); }
+#define add_wait_queue(wq, e) __add_wait_queue(wq, e)
+#define remove_wait_queue(wq, e) __remove_wait_queue(wq, e)
+/* kernel/sched/wait_bit.c: the hashed wait queues of wake_up_var. Entries
+ * (i915_active.c barrier_wake) are called by wake_up_var with the bucket's
+ * key, as __wake_up does; waiters poll their condition (wait steps). */
+struct wait_queue_head *__var_waitqueue(void *p);
+void wake_up_var(void *var);
+#define ___wait_var_event(var, cond, state, excl, ret, cmd) ({ while (!(cond)) ciuki_i915_wait_step(); 0; })
 #define prepare_to_wait(wq, e, s) ((void)(wq), (void)(e))
 #define prepare_to_wait_exclusive(wq, e, s) ((void)(wq), (void)(e))
 #define finish_wait(wq, e) ((void)(wq), (void)(e))
@@ -226,7 +243,6 @@ typedef struct wait_queue_head wait_queue_head_t;
 #define wake_up_all(wq) ((void)(wq))
 #define wake_up_interruptible(wq) ((void)(wq))
 #define wake_up_interruptible_all(wq) ((void)(wq))
-#define wake_up_var(v) ((void)(v))
 #define waitqueue_active(wq) (!list_empty(&(wq)->head))
 #define wq_has_sleeper(wq) waitqueue_active(wq)
 #define wait_var_event(var, cond) do { while (!(cond)) ciuki_i915_wait_step(); } while (0)
@@ -316,7 +332,8 @@ void ciuki_i915_udelay(unsigned long us);
 /* ---- workqueues, timers, hrtimers, irq_work, tasklets -------------------- */
 struct work_struct;
 typedef void (*work_func_t)(struct work_struct *);
-struct work_struct { atomic_long_t data; struct list_head entry; work_func_t func; };
+/* due: jiffies at which a delayed item may run (0: at the next run). */
+struct work_struct { atomic_long_t data; struct list_head entry; work_func_t func; unsigned long due; struct lockdep_map lockdep_map; };
 struct timer_list { struct hlist_node entry; unsigned long expires; void (*function)(struct timer_list *); u32 flags; };
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; int cpu; };
 struct rcu_work { struct work_struct work; struct workqueue_struct *wq; };
@@ -328,12 +345,13 @@ void ciuki_i915_queue_work(struct work_struct *);
 bool ciuki_i915_cancel_work(struct work_struct *);
 void ciuki_i915_flush_work(struct work_struct *);
 #define WORK_STRUCT_PENDING_BIT 0
-#define INIT_WORK(w, f) do { atomic_long_set(&(w)->data, 0); INIT_LIST_HEAD(&(w)->entry); (w)->func = (f); } while (0)
+#define INIT_WORK(w, f) do { atomic_long_set(&(w)->data, 0); INIT_LIST_HEAD(&(w)->entry); (w)->func = (f); (w)->due = 0; } while (0)
 #define INIT_WORK_ONSTACK INIT_WORK
 #define __INIT_WORK(w, f, s) INIT_WORK(w, f)
 #define INIT_DELAYED_WORK(w, f) do { INIT_WORK(&(w)->work, f); (w)->timer.expires = 0; } while (0)
 #define INIT_RCU_WORK(w, f) INIT_WORK(&(w)->work, f)
-#define DECLARE_WORK(n, f) struct work_struct n = { ATOMIC_LONG_INIT(0), LIST_HEAD_INIT((n).entry), (f) }
+#define DECLARE_WORK(n, f) struct work_struct n = { ATOMIC_LONG_INIT(0), LIST_HEAD_INIT((n).entry), (f), 0, { 0 } }
+void ciuki_i915_queue_delayed(struct work_struct *, unsigned long delay, bool modify);
 #define destroy_work_on_stack(w) ((void)(w))
 #define work_pending(w) (atomic_long_read(&(w)->data) != 0)
 #define delayed_work_pending(w) work_pending(&(w)->work)
@@ -341,9 +359,9 @@ void ciuki_i915_flush_work(struct work_struct *);
 #define queue_work(wq, w) (ciuki_i915_queue_work(w), true)
 #define queue_rcu_work(wq, w) (ciuki_i915_queue_work(&(w)->work), true)
 #define schedule_work(w) (ciuki_i915_queue_work(w), true)
-#define queue_delayed_work(wq, w, d) (ciuki_i915_queue_work(&(w)->work), true)
-#define mod_delayed_work(wq, w, d) (ciuki_i915_queue_work(&(w)->work), true)
-#define schedule_delayed_work(w, d) (ciuki_i915_queue_work(&(w)->work), true)
+#define queue_delayed_work(wq, w, d) (ciuki_i915_queue_delayed(&(w)->work, (d), false), true)
+#define mod_delayed_work(wq, w, d) (ciuki_i915_queue_delayed(&(w)->work, (d), true), true)
+#define schedule_delayed_work(w, d) (ciuki_i915_queue_delayed(&(w)->work, (d), false), true)
 #define cancel_work(w) ciuki_i915_cancel_work(w)
 #define cancel_work_sync(w) ciuki_i915_cancel_work(w)
 #define cancel_delayed_work(w) ciuki_i915_cancel_work(&(w)->work)
@@ -360,33 +378,43 @@ void ciuki_i915_flush_work(struct work_struct *);
 #define WQ_UNBOUND 0x2
 #define WQ_MEM_RECLAIM 0x8
 #define WQ_FREEZABLE 0x4
-#define timer_setup(t, f, fl) ((t)->function = (f), (t)->flags = (fl), (t)->expires = 0, (t)->entry.pprev = NULL)
+/* kernel/time/timer.c: timers run from the port's wait steps and at the
+ * end of every port entry once due (port.c ciuki_i915_run_due). */
+#define TIMER_IRQSAFE 0x00200000
+#define timer_setup(t, f, fl) ((t)->function = (f), (t)->flags = (fl), (t)->expires = 0, (t)->entry.pprev = NULL, (t)->entry.next = NULL)
 #define from_timer(var, callback_timer, timer_fieldname) container_of(callback_timer, typeof(*var), timer_fieldname)
-#define mod_timer(t, e) ((t)->expires = (e), 0)
-#define add_timer(t) ((void)(t))
-#define del_timer(t) 0
-#define del_timer_sync(t) 0
-#define timer_pending(t) 0
+int mod_timer(struct timer_list *, unsigned long expires);
+int del_timer(struct timer_list *);
+#define add_timer(t) ((void)mod_timer((t), (t)->expires))
+#define del_timer_sync(t) del_timer(t)
+#define timer_pending(t) (!hlist_unhashed(&(t)->entry))
 #define destroy_timer_on_stack(t) ((void)(t))
-#define timer_shutdown_sync(t) 0
+#define timer_shutdown_sync(t) del_timer(t)
 enum hrtimer_restart { HRTIMER_NORESTART, HRTIMER_RESTART };
 enum hrtimer_mode { HRTIMER_MODE_ABS = 0, HRTIMER_MODE_REL = 1, HRTIMER_MODE_PINNED = 2, HRTIMER_MODE_SOFT = 4 };
 #define HRTIMER_MODE_REL_PINNED HRTIMER_MODE_REL
 #define HRTIMER_MODE_ABS_PINNED HRTIMER_MODE_ABS
 #define CLOCK_MONOTONIC 1
 #define CLOCK_REALTIME 0
-struct hrtimer { ktime_t expires; enum hrtimer_restart (*function)(struct hrtimer *); };
-#define hrtimer_init(t, c, m) ((t)->expires = 0, (t)->function = NULL)
-#define hrtimer_start(t, e, m) ((t)->expires = (e))
-#define hrtimer_start_range_ns(t, e, d, m) ((t)->expires = (e))
-#define hrtimer_cancel(t) 0
-#define hrtimer_try_to_cancel(t) 0
-#define hrtimer_active(t) 0
-#define hrtimer_forward_now(t, i) 0
+/* kernel/time/hrtimer.c: armed timers fire from the port's wait steps and
+ * entry exits once due (port.c); cancel reports whether the timer was
+ * still armed, as upstream (i915_request.c __rq_cancel_watchdog drops the
+ * watchdog's request reference only then). */
+struct hrtimer { ktime_t expires; enum hrtimer_restart (*function)(struct hrtimer *); struct hrtimer *next; bool armed; };
+#define hrtimer_init(t, c, m) ((t)->expires = 0, (t)->function = NULL, (t)->next = NULL, (t)->armed = false)
+void ciuki_i915_hrtimer_start(struct hrtimer *, ktime_t, int mode);
+int hrtimer_try_to_cancel(struct hrtimer *);
+#define hrtimer_start(t, e, m) ciuki_i915_hrtimer_start((t), (e), (m))
+#define hrtimer_start_range_ns(t, e, d, m) ciuki_i915_hrtimer_start((t), (e), (m))
+#define hrtimer_cancel(t) hrtimer_try_to_cancel(t)
+#define hrtimer_active(t) ((t)->armed)
+#define hrtimer_forward_now(t, i) ((t)->expires = ktime_get() + (i), 1)
 #define hrtimer_set_expires(t, e) ((t)->expires = (e))
 #define hrtimer_get_expires(t) ((t)->expires)
 #define hrtimer_init_sleeper_on_stack(...) ((void)0)
-struct irq_work { struct llist_node node; void (*func)(struct irq_work *); unsigned int flags; };
+/* include/linux/smp_types.h __call_single_node, irq_work.h struct irq_work. */
+struct __call_single_node { struct llist_node llist; unsigned int u_flags; u16 src, dst; };
+struct irq_work { struct __call_single_node node; void (*func)(struct irq_work *); unsigned int flags; };
 #define init_irq_work(w, f) ((w)->func = (f), (w)->flags = 0)
 #define IRQ_WORK_INIT(f) ((struct irq_work){ .func = (f) })
 #define IRQ_WORK_INIT_HARD(f) IRQ_WORK_INIT(f)
@@ -408,7 +436,7 @@ struct tasklet_struct { void (*callback)(struct tasklet_struct *); unsigned long
 enum { TASKLET_STATE_SCHED, TASKLET_STATE_RUN };
 #define tasklet_unlock_wait(t) ((void)(t))
 #define from_tasklet(var, callback_tasklet, tasklet_fieldname) container_of(callback_tasklet, typeof(*var), tasklet_fieldname)
-#define call_rcu(h, f) (f)(h)
+#define call_rcu(h, f) ciuki_i915_call_rcu((h), (f))
 #define DECLARE_EWMA(name, _precision, _weight_rcp) \
     struct ewma_##name { unsigned long internal; }; \
     static inline void ewma_##name##_init(struct ewma_##name *e) { e->internal = 0; } \
@@ -426,6 +454,7 @@ struct atomic_notifier_head { spinlock_t lock; struct notifier_block *head; };
 #define NOTIFY_BAD 0x8002
 #define BLOCKING_NOTIFIER_INIT(name) { .head = NULL }
 #define BLOCKING_INIT_NOTIFIER_HEAD(name) ((name)->head = NULL)
+#define ATOMIC_INIT_NOTIFIER_HEAD(name) ((name)->head = NULL)
 struct pm_qos_request { int value; };
 struct dev_pm_qos_request { int value; };
 #define cpu_latency_qos_add_request(r, v) ((r)->value = (v))

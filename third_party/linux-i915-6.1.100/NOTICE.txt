@@ -19,3 +19,11 @@ Copyright notices are those in each file, among them:
 
 The CiukiOS glue that builds them (src/kernel/drivers/video/intel2d/i915) is
 GPL-2.0-only.
+
+Round 2 (fx-i915) adds, from the same archive: the request, context,
+timeline, VMA, GGTT and GEM units of drivers/gpu/drm/i915 (SPDX MIT,
+Copyright (c) 2008-2022 Intel Corporation), drivers/gpu/drm/drm_mm.c (MIT,
+Copyright 2006 Tungsten Graphics, Inc., 2016 Intel Corporation) and
+lib/rbtree.c with include/linux/rbtree*.h and interval_tree_generic.h
+(GPL-2.0-or-later, Copyright (C) 1999 Andrea Arcangeli, (C) 2002 David
+Woodhouse, (C) 2012 Michel Lespinasse).

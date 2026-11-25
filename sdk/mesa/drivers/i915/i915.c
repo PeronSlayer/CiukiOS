@@ -1,0 +1,447 @@
+/* SPDX-License-Identifier: MIT
+ * fx-i915 round 2: static DRI2 loader and libdrm personality for the
+ * complete Mesa 7.11.2 classic i915 driver (gen2 runs its i830 context) and
+ * libdrm 2.4.33 libdrm_intel, both compiled unchanged.
+ *
+ * What the X server and Linux provide to that driver, and what replaces it:
+ *  - DRI2 loader (X server DRI2GetBuffersWithFormat/DRI2SwapBuffers): the
+ *    adapter creates the drawable's buffers as GEM objects of the client
+ *    (GEM_CREATE) and names them (GEM_FLINK, a name that opens only in the
+ *    same DRM file, gpu-platform-complete.md section 3); getBuffers hands
+ *    out those names, which the driver opens (GEM_OPEN) as it would the X
+ *    server's. Swap flushes like glXSwapBuffers (glFlush) and asks the
+ *    kernel to present the back buffer (CM_I915_SWAP).
+ *  - /dev/dri/card0 (Linux v6.1.100 i915): every ioctl travels as one copied
+ *    record with the Linux ioctl number (wire.h); drmIoctl's return
+ *    convention (-1 and errno) is kept.
+ *  - Maps (GEM_MMAP's CPU address, the GTT map token of GEM_MMAP_GTT): a
+ *    private RAM shadow per object. Blocks the client changed are copied to
+ *    the kernel object (PWRITE) at SW_FINISH and before an EXECBUFFER2 that
+ *    names the object; a SET_DOMAIN of an object the GPU may have written
+ *    (a relocation write domain, or a DRI2 buffer) reads it back (PREAD)
+ *    after the kernel's own wait. No client maps the aperture, the GTT or a
+ *    register.
+ *  - Tiling: SET_TILING is answered with I915_TILING_NONE (no fence or
+ *    detiled GTT view exists for a copied map), which the driver accepts as
+ *    the effective mode (intel_regions.c keeps the mode the kernel returns).
+ * GL state, texture layout, TNL and command generation stay in Mesa. */
+#include "driver.h"
+#include "dri_platform.h"
+#include "dri_util.h"
+#include "intel_context.h"
+#include "intel_screen.h"
+#include "intel_bufmgr.h"
+#include "i915_drm.h"
+#include "wire.h"
+#include "glapi/glapi.h"
+#include "main/context.h"
+#include "main/hash.h"
+#include "math/m_matrix.h"
+#include "pciaccess.h"
+#include <errno.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+extern const struct __DriverAPIRec driDriverAPI;
+#define BLOCK 4096u
+#define CM_I915_RANGE_BYTES 65536u
+#define GTT_TOKEN 0x40000000u /* GEM_MMAP_GTT offsets: the token plus the handle in pages */
+/* include/uapi/asm-generic/ioctl.h: the size and the read/write encoding of
+ * a Linux ioctl number (the CiukiOS sysroots have no <linux/ioctl.h>). */
+#define IOC_SIZE(request) ((uint32_t)(((request) >> 16) & 0x3fffu))
+#define IOC_READWRITE(nr, size) ((3u << 30) | ((uint32_t)(size) << 16) | ((uint32_t)'d' << 8) | (uint32_t)(nr))
+struct bo {
+    struct bo *next;
+    uint32_t handle, size;
+    int named, gpu_written;
+    unsigned char *shadow, *image, *stale; /* stale: kernel copy of a block unknown (1 bit per block) */
+};
+struct device {
+    struct device *next;
+    unsigned refs;
+    struct cm_display display;
+    struct cm_dri_device platform;
+    __DRIscreen screen;
+    const __DRIconfig **configs;
+    int screen_live;
+    volatile unsigned lock;
+    struct bo *bos;
+    uint32_t front, back, depth;              /* the DRI2 buffers: handles of the adapter */
+    uint32_t front_name, back_name, depth_name;
+    struct cm_cost cost;
+};
+struct context {
+    struct device *device;
+    __DRIcontext context;
+    __DRIdrawable drawable;
+    __DRIbuffer buffers[4];
+    int context_live, drawable_live;
+};
+static struct device *devices;
+static struct device *by_fd(int fd) {
+    for(struct device *d=devices;d;d=d->next) if(d->screen.fd==fd) return d;
+    return NULL;
+}
+static struct bo *find(struct device *d,uint32_t handle) {
+    for(struct bo *b=d->bos;b;b=b->next) if(b->handle==handle) return b;
+    return NULL;
+}
+static struct bo *track(struct device *d,uint32_t handle,uint32_t size) {
+    struct bo *b=find(d,handle);
+    if(!b) {
+        b=calloc(1,sizeof(*b));if(!b) return NULL;
+        b->handle=handle;b->next=d->bos;d->bos=b;
+    }
+    if(size) b->size=size;
+    return b;
+}
+static void release_shadow(struct bo *b) {
+    free(b->shadow);free(b->image);free(b->stale);b->shadow=b->image=b->stale=NULL;
+}
+static void forget(struct device *d,uint32_t handle) {
+    for(struct bo **p=&d->bos;*p;p=&(*p)->next) if((*p)->handle==handle) {
+        struct bo *b=*p;*p=b->next;release_shadow(b);free(b);return;
+    }
+}
+/* One copied record (wire.h): the kernel's return value, 0 or -errno. */
+static int call(struct device *d,uint32_t command,void *argument,uint32_t bytes) {
+    if(bytes>CM_I915_ARGUMENT_MAX) return -EINVAL;
+    struct cm_i915_request request={command,bytes,argument};
+    return d->display.ioctl(d->display.opaque,command,&request,sizeof(request));
+}
+static int fatal(struct device *d,int e) { if(e && !d->cost.error) d->cost.error=e; return e; }
+static int bo_write(struct device *d,struct bo *b,uint32_t at,uint32_t n) {
+    struct drm_i915_gem_pwrite w={.handle=b->handle,.offset=at,.size=n,.data_ptr=(uintptr_t)(b->shadow+at)};
+    int e=call(d,DRM_IOCTL_I915_GEM_PWRITE,&w,sizeof(w));
+    if(e) return fatal(d,e);
+    memcpy(b->image+at,b->shadow+at,n);d->cost.upload_bytes+=n;
+    return 0;
+}
+/* Copy the blocks the client changed (or whose kernel copy is unknown). */
+static int flush(struct device *d,struct bo *b) {
+    if(!b || !b->shadow) return 0;
+    uint32_t start=0,run=0;
+    for(uint32_t at=0;at<b->size;at+=BLOCK) {
+        uint32_t n=b->size-at<BLOCK?b->size-at:BLOCK,block=at/BLOCK;
+        int dirty=((b->stale[block/8]>>(block%8))&1) || memcmp(b->shadow+at,b->image+at,n);
+        if(dirty && run && start+run==at && run+n<=CM_I915_RANGE_BYTES) run+=n;
+        else if(dirty) {
+            if(run) { int e=bo_write(d,b,start,run);if(e) return e; }
+            start=at;run=n;
+        }
+        if(dirty) b->stale[block/8]&=(unsigned char)~(1u<<(block%8));
+    }
+    return run?bo_write(d,b,start,run):0;
+}
+static int refetch(struct device *d,struct bo *b) {
+    if(!b->shadow) return 0;
+    struct drm_i915_gem_pread r={.handle=b->handle,.offset=0,.size=b->size,.data_ptr=(uintptr_t)b->shadow};
+    int e=call(d,DRM_IOCTL_I915_GEM_PREAD,&r,sizeof(r));
+    if(e) return fatal(d,e);
+    memcpy(b->image,b->shadow,b->size);
+    memset(b->stale,0,(b->size/BLOCK+8)/8);b->gpu_written=0;
+    return 0;
+}
+static void *shadow_of(struct device *d,uint32_t handle) {
+    struct bo *b=find(d,handle);
+    if(!b || !b->size) return NULL;
+    if(!b->shadow) {
+        b->shadow=calloc(1,b->size);b->image=calloc(1,b->size);b->stale=calloc(1,(b->size/BLOCK+8)/8);
+        if(!b->shadow || !b->image || !b->stale || refetch(d,b)) { release_shadow(b);return NULL; }
+    }
+    return b->shadow;
+}
+static int execbuffer(struct device *d,struct drm_i915_gem_execbuffer2 *eb) {
+    struct drm_i915_gem_exec_object2 *objs=(void *)(uintptr_t)eb->buffers_ptr;
+    if(eb->buffer_count && !objs) return -EFAULT;
+    for(uint32_t i=0;i<eb->buffer_count;i++) { int e=flush(d,find(d,objs[i].handle));if(e) return e; }
+    int e=call(d,DRM_IOCTL_I915_GEM_EXECBUFFER2,eb,sizeof(*eb));
+    if(e) return fatal(d,e);
+    /* What the GPU may have written: every relocation target with a write
+     * domain (the render and depth buffers, blit destinations). */
+    for(uint32_t i=0;i<eb->buffer_count;i++) {
+        struct drm_i915_gem_relocation_entry *r=(void *)(uintptr_t)objs[i].relocs_ptr;
+        for(uint32_t k=0;r && k<objs[i].relocation_count;k++) if(r[k].write_domain) {
+            struct drm_i915_gem_exec_object2 *t=NULL;
+            for(uint32_t j=0;j<eb->buffer_count && !t;j++) if(objs[j].handle==r[k].target_handle) t=&objs[j]; /* libdrm 2.4.33: handles, no LUT */
+            struct bo *b=t?find(d,t->handle):NULL;
+            if(b) b->gpu_written=1;
+        }
+    }
+    d->cost.submissions++;d->cost.command_bytes+=eb->batch_len;d->cost.draws++;
+    return 0;
+}
+static int dispatch(struct device *d,unsigned long request,void *arg) {
+    if(d->cost.error) return d->cost.error;
+    switch(request) {
+    case DRM_IOCTL_I915_GEM_MMAP: {
+        struct drm_i915_gem_mmap *m=arg;
+        void *s=shadow_of(d,m->handle);
+        if(!s || m->offset>find(d,m->handle)->size || m->size>find(d,m->handle)->size-m->offset) return -EINVAL;
+        m->addr_ptr=(uintptr_t)s+m->offset;
+        return 0;
+    }
+    case DRM_IOCTL_I915_GEM_MMAP_GTT: {
+        struct drm_i915_gem_mmap_gtt *m=arg;
+        if(!find(d,m->handle)) return -ENOENT;
+        m->offset=(uint64_t)GTT_TOKEN+((uint64_t)m->handle<<12);
+        return 0;
+    }
+    case DRM_IOCTL_I915_GEM_SET_TILING: {
+        struct drm_i915_gem_set_tiling *t=arg;
+        t->tiling_mode=I915_TILING_NONE;t->swizzle_mode=I915_BIT_6_SWIZZLE_NONE;
+        return 0;
+    }
+    case DRM_IOCTL_I915_GEM_EXECBUFFER2: return execbuffer(d,arg);
+    case DRM_IOCTL_I915_GEM_CREATE: {
+        int e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        struct drm_i915_gem_create *c=arg;
+        return track(d,c->handle,(uint32_t)c->size)?0:-ENOMEM;
+    }
+    case DRM_IOCTL_GEM_OPEN: {
+        int e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        struct drm_gem_open *o=arg;struct bo *b=track(d,o->handle,(uint32_t)o->size);
+        if(!b) return -ENOMEM;
+        b->named=1;return 0;
+    }
+    case DRM_IOCTL_GEM_CLOSE: {
+        struct drm_gem_close *c=arg;forget(d,c->handle);
+        return call(d,request,arg,IOC_SIZE(request));
+    }
+    case DRM_IOCTL_I915_GEM_SW_FINISH: {
+        int e=flush(d,find(d,((struct drm_i915_gem_sw_finish *)arg)->handle));if(e) return e;
+        return call(d,request,arg,IOC_SIZE(request));
+    }
+    case DRM_IOCTL_I915_GEM_SET_DOMAIN: {
+        struct bo *b=find(d,((struct drm_i915_gem_set_domain *)arg)->handle);
+        int e=b?flush(d,b):0;if(e) return e;
+        e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        if(b && b->shadow && (b->gpu_written || b->named)) { e=refetch(d,b);if(b->named) d->cost.software_spans++; }
+        return e;
+    }
+    case DRM_IOCTL_I915_GEM_PREAD: {
+        int e=flush(d,find(d,((struct drm_i915_gem_pread *)arg)->handle));if(e) return e;
+        return call(d,request,arg,IOC_SIZE(request));
+    }
+    case DRM_IOCTL_I915_GEM_PWRITE: {
+        struct drm_i915_gem_pwrite *w=arg;struct bo *b=find(d,w->handle);
+        int e=b?flush(d,b):0;if(e) return e;
+        e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
+        if(b && b->shadow && w->offset<=b->size && w->size<=b->size-w->offset) {
+            memcpy(b->shadow+w->offset,(const void *)(uintptr_t)w->data_ptr,w->size);
+            memcpy(b->image+w->offset,b->shadow+w->offset,w->size);
+        }
+        return 0;
+    }
+    default:
+        return call(d,(uint32_t)request,arg,IOC_SIZE(request));
+    }
+}
+int cm_i915_drm_ioctl(int fd,unsigned long request,void *arg) {
+    struct device *d=by_fd(fd);
+    int e=!d || !arg?-EINVAL:dispatch(d,request,arg);
+    if(e) { errno=-e;return -1; }
+    return 0;
+}
+int cm_i915_raw_ioctl(int fd,unsigned long request,...) { (void)fd;(void)request;errno=ENOSYS;return -1; }
+/* Mesa's drmCommandWriteRead(DRM_I915_GETPARAM) etc. (dri_platform.c):
+ * the driver-private index becomes the Linux ioctl number. */
+static int command(void *opaque,unsigned cmd,void *data,size_t size) {
+    struct device *d=opaque;
+    if(!data || size>CM_I915_ARGUMENT_MAX) return -EINVAL;
+    unsigned long request=IOC_READWRITE(DRM_COMMAND_BASE+cmd,size);
+    return d->cost.error?d->cost.error:dispatch(d,request,data);
+}
+void *cm_i915_mmap(void *address,size_t size,int prot,int flags,int fd,uint64_t offset) {
+    (void)address;(void)prot;(void)flags;
+    struct device *d=by_fd(fd);
+    uint32_t handle=offset>=GTT_TOKEN?(uint32_t)((offset-GTT_TOKEN)>>12):0;
+    struct bo *b=d && handle?find(d,handle):NULL;
+    void *s=b && size && size<=b->size?shadow_of(d,handle):NULL;
+    if(!s) { errno=EINVAL;return (void *)(uintptr_t)-1; /* MAP_FAILED */ }
+    return s;
+}
+/* The CPU and GTT maps of an object share its shadow, which lives until
+ * the object is closed (libdrm unmaps both views before GEM_CLOSE). */
+int cm_i915_munmap(void *address,size_t size) {
+    (void)size;
+    for(struct device *d=devices;d;d=d->next) for(struct bo *b=d->bos;b;b=b->next)
+        if(b->shadow && b->shadow==address) return 0;
+    return -1;
+}
+int pci_system_init(void) { return ENOSYS; }
+void pci_system_cleanup(void) { }
+struct pci_device *pci_device_find_by_slot(uint32_t domain,uint32_t bus,uint32_t dev,uint32_t func) {
+    (void)domain;(void)bus;(void)dev;(void)func;return NULL;
+}
+int pci_device_probe(struct pci_device *p) { (void)p;return ENOSYS; }
+
+/* ---- the DRI2 drawable buffers ------------------------------------------ */
+static int named_buffer(struct device *d,uint32_t bytes,uint32_t *handle,uint32_t *name) {
+    struct drm_i915_gem_create c={.size=bytes};
+    int e=dispatch(d,DRM_IOCTL_I915_GEM_CREATE,&c);if(e) return e;
+    struct drm_gem_flink f={.handle=c.handle};
+    e=call(d,DRM_IOCTL_GEM_FLINK,&f,sizeof(f));
+    if(e) { struct drm_gem_close cl={.handle=c.handle};dispatch(d,DRM_IOCTL_GEM_CLOSE,&cl);return e; }
+    *handle=c.handle;*name=f.name;
+    return 0;
+}
+static __DRIbuffer *buffers(__DRIdrawable *draw,int *width,int *height,unsigned int *attachments,int count,
+                            int *out,void *loader,unsigned stride) {
+    struct context *c=loader;
+    if(!c || count<0 || count>4) return NULL;
+    const struct cm_display *s=&c->device->display;
+    struct device *d=c->device;
+    for(int i=0;i<count;i++) {
+        unsigned a=attachments[i*stride];
+        int depth=a==__DRI_BUFFER_DEPTH || a==__DRI_BUFFER_DEPTH_STENCIL || a==__DRI_BUFFER_STENCIL;
+        unsigned name=a==__DRI_BUFFER_FRONT_LEFT || a==__DRI_BUFFER_FAKE_FRONT_LEFT?d->front_name:
+            a==__DRI_BUFFER_BACK_LEFT?d->back_name:depth?d->depth_name:0;
+        if(!name) return NULL;
+        c->buffers[i]=(__DRIbuffer){.attachment=a,.name=name,.pitch=depth?s->depth_pitch:s->color_pitch,
+            .cpp=depth?(s->depth_bits==16?2:4):s->color_bits/8};
+    }
+    *width=(int)s->width;*height=(int)s->height;*out=count;(void)draw;
+    return c->buffers;
+}
+static __DRIbuffer *get_buffers(__DRIdrawable *draw,int *w,int *h,unsigned int *a,int count,int *out,void *loader) {
+    return buffers(draw,w,h,a,count,out,loader,1);
+}
+static __DRIbuffer *get_buffers_format(__DRIdrawable *draw,int *w,int *h,unsigned int *a,int count,int *out,void *loader) {
+    return buffers(draw,w,h,a,count,out,loader,2);
+}
+/* Front-buffer rendering: the client's front buffer is private; the
+ * front end presents it. Copy CPU span writes. */
+static void flush_front(__DRIdrawable *draw,void *loader) {
+    (void)draw;struct context *c=loader;
+    for(struct bo *b=c->device->bos;b;b=b->next) if(b->named) (void)flush(c->device,b);
+}
+static const __DRIdri2LoaderExtension loader={{__DRI_DRI2_LOADER,__DRI_DRI2_LOADER_VERSION},
+    get_buffers,flush_front,get_buffers_format};
+static struct gl_context *gl(struct context *c) { return c->context.driverPrivate; }
+static int make_current(void *opaque) {
+    struct context *c=opaque;
+    if(!c) return _mesa_make_current(NULL,NULL,NULL);
+    if(_mesa_get_current_context()==gl(c)) return 1;
+    c->context.driDrawablePriv=&c->drawable;c->context.driReadablePriv=&c->drawable;
+    return driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable)?1:0;
+}
+static void close_handle(struct device *d,uint32_t *h) {
+    if(!*h) return;
+    struct drm_gem_close cl={.handle=*h};dispatch(d,DRM_IOCTL_GEM_CLOSE,&cl);*h=0;
+}
+static void release_device(struct device *d) {
+    if(--d->refs) return;
+    if(d->screen_live) driDriverAPI.DestroyScreen(&d->screen);
+    if(d->configs) { for(unsigned i=0;d->configs[i];i++) free((void *)d->configs[i]);free(d->configs); }
+    d->cost.error=0;
+    close_handle(d,&d->front);close_handle(d,&d->back);close_handle(d,&d->depth);
+    while(d->bos) { struct bo *b=d->bos;d->bos=b->next;release_shadow(b);free(b); }
+    if(d->screen.fd>=0) cm_dri_close(d->screen.fd);
+    for(struct device **p=&devices;*p;p=&(*p)->next) if(*p==d) { *p=d->next;break; }
+    free(d);
+}
+static struct device *acquire_device(const struct cm_display *s) {
+    for(struct device *d=devices;d;d=d->next) if(d->display.opaque==s->opaque) {
+        if(d->display.chipset!=s->chipset || d->display.width!=s->width || d->display.height!=s->height) return NULL;
+        d->refs++;return d;
+    }
+    struct device *d=calloc(1,sizeof(*d));if(!d) return NULL;
+    d->refs=1;d->display=*s;d->screen.fd=-1;d->next=devices;devices=d;
+    /* i915 DRM 1.6 (the version libdrm 2.4.33 and Mesa 7.11.2 expect). */
+    d->platform=(struct cm_dri_device){.display=&d->display,.private=d,.command=command,.lock=&d->lock,
+        .major=1,.minor=6,.patch=0};
+    d->screen.fd=cm_dri_open(&d->platform);
+    uint32_t zcpp=s->depth_bits==16?2:4;
+    if(d->screen.fd<0 || named_buffer(d,s->color_pitch*s->height,&d->front,&d->front_name) ||
+       named_buffer(d,s->color_pitch*s->height,&d->back,&d->back_name) ||
+       named_buffer(d,s->depth_pitch*s->height,&d->depth,&d->depth_name)) { (void)zcpp;release_device(d);return NULL; }
+    d->screen.DriverAPI=driDriverAPI;d->screen.dri2.enabled=1;
+    d->screen.dri2.loader=(__DRIdri2LoaderExtension *)&loader;
+    d->screen.dri_version=(__DRIversion){4,0,0};d->screen.drm_version=(__DRIversion){1,6,0};
+    if(!driDriverAPI.InitScreen2) { release_device(d);return NULL; }
+    d->configs=driDriverAPI.InitScreen2(&d->screen);
+    if(!d->configs) { release_device(d);return NULL; }
+    d->screen_live=1;
+    return d;
+}
+static void destroy(void *opaque);
+static void *create(const struct cm_display *s,void *sharing) {
+    struct context *share=sharing;
+    if(!s || !s->ioctl || s->read_only || !s->width || !s->height || s->width>2048 || s->height>2048 ||
+       /* intel_screen.c intelInitScreen2 configs: RGB565 and XRGB/ARGB8888 with Z16 or Z24S8 */
+       (s->color_bits!=16 && s->color_bits!=32) || (s->depth_bits!=16 && s->depth_bits!=24) ||
+       (s->stencil_bits && (s->stencil_bits!=8 || s->depth_bits!=24)) ||
+       (s->alpha_bits && (s->alpha_bits!=8 || s->color_bits!=32)) ||
+       s->color_pitch<s->width*(s->color_bits/8) || s->depth_pitch<s->width*(s->depth_bits==16?2:4) ||
+       (s->color_pitch|s->depth_pitch)%64) return NULL;
+    struct context *c=calloc(1,sizeof(*c));if(!c) return NULL;
+    c->device=acquire_device(s);
+    if(!c->device || (share && share->device!=c->device)) { if(c->device) release_device(c->device);free(c);return NULL; }
+    struct gl_config visual={.rgbMode=GL_TRUE,.doubleBufferMode=s->double_buffer?GL_TRUE:GL_FALSE,
+        .redBits=s->color_bits==16?5:8,.greenBits=s->color_bits==16?6:8,.blueBits=s->color_bits==16?5:8,
+        .alphaBits=s->alpha_bits,.rgbBits=s->color_bits,.depthBits=s->depth_bits,.stencilBits=s->stencil_bits,
+        .haveDepthBuffer=GL_TRUE,.haveStencilBuffer=s->stencil_bits?GL_TRUE:GL_FALSE};
+    c->context.driScreenPriv=&c->device->screen;c->context.loaderPrivate=c;
+    if(!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
+    c->context_live=1;
+    c->drawable=(__DRIdrawable){.driScreenPriv=&c->device->screen,.driContextPriv=&c->context,.loaderPrivate=c,
+        .w=(int)s->width,.h=(int)s->height,.refcount=1};
+    c->drawable.dri2.stamp=1;c->drawable.pStamp=&c->drawable.dri2.stamp;c->drawable.lastStamp=0;
+    /* dri_util.c dri2CreateNewDrawable: one clip rectangle, the drawable. */
+    c->drawable.pClipRects=&c->drawable.dri2.clipRect;c->drawable.pBackClipRects=&c->drawable.dri2.clipRect;
+    if(!driDriverAPI.CreateBuffer(&c->device->screen,&c->drawable,&visual,GL_FALSE)) goto fail;
+    c->drawable_live=1;
+    if(!make_current(c) || c->device->cost.error) goto fail;
+    _mesa_check_init_viewport(gl(c),s->width,s->height);
+    return c;
+fail:destroy(c);return NULL;
+}
+static void destroy(void *opaque) {
+    struct context *c=opaque;if(!c) return;
+    if(c->context_live) {
+        struct gl_context *ctx=gl(c);
+        if(_mesa_get_current_context()==ctx) _mesa_make_current(NULL,NULL,NULL);
+        if(c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
+        /* Mesa 7.11.2 teardown leak (LeakSanitizer), closed here without
+         * editing upstream files, as the nouveau and radeon adapters do:
+         * i830_context.c:71 and i915_context.c:118 construct
+         * intel->ViewportMatrix with _math_matrix_ctr; intelDestroyContext
+         * never calls _math_matrix_dtr on it. */
+        _math_matrix_dtr(&intel_context(ctx)->ViewportMatrix);
+        driDriverAPI.DestroyContext(&c->context);
+    }
+    release_device(c->device);free(c);
+}
+static int finish(void *opaque) {
+    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
+    _mesa_Finish();return c->device->cost.error;
+}
+static int swap(void *opaque) {
+    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
+    _mesa_Flush(); /* Mesa 7.11.2 src/glx/dri2_glx.c dri2SwapBuffers: glFlush, then the server swap */
+    struct device *d=c->device;
+    if(d->cost.error) return d->cost.error;
+    flush_front(&c->drawable,c);
+    const struct cm_display *s=&d->display;
+    struct cm_i915_swap plane={d->back,s->color_pitch,s->width,s->height,s->color_bits/8,0};
+    int e=call(d,CM_I915_SWAP,&plane,sizeof(plane));
+    return e?fatal(d,e):d->cost.error;
+}
+static void cost(void *opaque,struct cm_cost *out) {
+    struct context *c=opaque;*out=c->device->cost;
+    out->fallback_mask=(uint32_t)intel_context(gl(c))->Fallback;
+}
+static int share(void *a,void *b) {
+    struct context *d=a,*s=b;
+    if(d->device!=s->device) return 0;
+    struct gl_context *dst=gl(d),*src=gl(s);
+    if(dst->Shared==src->Shared) return 1;
+    if(dst->Shared->RefCount!=1 || _mesa_HashFirstEntry(dst->Shared->TexObjects) || _mesa_HashFirstEntry(dst->Shared->DisplayList)) return 0;
+    return _mesa_share_state(dst,src);
+}
+extern int cm_i915_wire_control(void *,cm_exchange,unsigned,void *,size_t);
+/* No rebound: GEM objects live in the kernel client. */
+const struct cm_driver cm_i915_driver={.id=CM_I915_DRIVER_ID,.create=create,.destroy=destroy,.make_current=make_current,
+    .swap=swap,.finish=finish,.cost=cost,.wire_control=cm_i915_wire_control,.share=share,
+    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=0};

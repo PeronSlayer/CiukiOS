@@ -1532,6 +1532,17 @@ struct dns_request {
 };
 static struct dns_request lookups[CIUKI_DNS_MAX];
 static unsigned resolver_generation = 1;
+/* fx-resolvqual: one lookup tries every configured server in order, each
+ * with upstream's schedule (DNS_TMR_INTERVAL 1 s; sends at 0, 1, 2 and 4 s,
+ * DNS_MAX_RETRIES 4: the server is given up at 7 s), and Windows 98 asks the
+ * next server whenever one does not respond (Resource Kit, "Using DNS for
+ * Name Resolution"). The waiter's deadline covers all DNS_MAX_SERVERS
+ * schedules plus one timer tick; upstream ends the lookup first. */
+#define RESOLVE_DEADLINE_MS (DNS_MAX_SERVERS * 7000u + 1000u)
+/* Patch 0016: the outcome named for the dns_done calls that follow (core
+ * thread): 1 no such name or no A record, 2 no server answered, 3 failure. */
+static int dns_failure = 3;
+void ciuki_dns_found_status(unsigned status) { ciuki_lwip_assert_core(); dns_failure = (int)status; }
 /* f6-22: the first answer and the first failure after each DNS server change
  * are protected records; the totals go into the `[net] stack` line. The
  * looked-up name is not recorded. Core thread only. */
@@ -1597,8 +1608,9 @@ void ciuki_dns_servers_changed(void)
 static void dns_done(const char *name, const ip_addr_t *address, void *arg)
 {
     (void)name; struct dns_request *r = arg; sys_prot_t f = sys_arch_protect();
-    /* Upstream's callback cannot distinguish NXDOMAIN from retry exhaustion. */
-    r->status = address && r->generation == resolver_generation ? 0 : 3;
+    /* Status 1 for a Name Error or no A record, 2 when no server answered
+     * (patch 0016); a server change (stale generation) is a failure. */
+    r->status = r->generation != resolver_generation ? 3 : address ? 0 : dns_failure;
     r->address = address ? ip4_addr_get_u32(ip_2_ip4(address)) : 0;
     struct dns_request copy = *r;
     r->done = true; if (r->abandoned) r->used = false;
@@ -1679,7 +1691,7 @@ int net_resolve(struct process *p, const char *name, uint32_t *address, int *sta
     int result = 0;
     if (tcpip_try_callback(dns_start, r) != ERR_OK) { r->used = false; result = -ENOMEM; }
     else {
-        uint64_t end = cu_now() + 10000;
+        uint64_t end = cu_now() + RESOLVE_DEADLINE_MS;
         for (;;) {
             unsigned seq = cu_change_snapshot(); f = sys_arch_protect();
             if (r->done) {
@@ -1743,7 +1755,7 @@ int net_resolve_query(struct process *p,struct ciuki_resolve_query *q,const char
         lookups[i].token==q->token && lookups[i].owner==p->pid) { r=&lookups[i];break; }
     if(!r) { sys_arch_unprotect(f);return -EINVAL; }
     q->address=0;q->status=4;
-    if(q->action==CIUKI_RESOLVE_CANCEL || (!r->done && cu_now()-r->started>=10000)) {
+    if(q->action==CIUKI_RESOLVE_CANCEL || (!r->done && cu_now()-r->started>=RESOLVE_DEADLINE_MS)) {
         q->status=2;r->token=0;r->abandoned=true;if(r->done)r->used=false;
     } else if(r->done) {
         q->status=r->generation==resolver_generation?r->status:3;

@@ -1,25 +1,29 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-i915 round 1: seam of the Linux v6.1.100 i915 port for Intel gen2
- * (830M, 845G, 852GM/855GM, 865G) and gen3 (915G/GM, E7221). The whole
- * port (the unmodified upstream units listed in build.py, the Linux service
- * layer in include/, port.c, seam.c and excluded.c) is linked into one
- * object that exports only i915_port_* (build.py combine).
+ * fx-i915: seam of the Linux v6.1.100 i915 port for Intel gen2 (830M, 845G,
+ * 852GM/855GM, 865G) and gen3 (915G/GM, E7221). The whole port (the
+ * unmodified upstream units listed in build.py, the Linux service layer in
+ * include/, port.c, and the platform glue probe.c, drm.c, region.c,
+ * verifier.c, excluded.c) is linked into one object that exports only
+ * i915_port_* (build.py combine).
  *
  * Ownership (docs/design/f7-family-intel-gen2-gen3.md, "Hand-over"): the
  * display owner (drivers/video/intel2d) proves its ring idle, stops it,
  * restores every register and GTT entry it changed, and leases this port
  * one window of the graphics aperture with its pinned backing pages and
- * the GPU function's registers. i915_port_create then runs the upstream
- * engine set-up (intel_ring_submission_setup and the engine's resume,
- * xcs_resume) on that window. i915_port_destroy proves the last request
- * retired, stops the ring with the upstream reset_prepare/stop_ring
- * sequence, puts back the status-page address and write mask it found and
- * every window entry it wrote, and only then returns; the owner takes the
- * engine back (intel_engine_takeback). A failed destroy keeps everything
- * (the owner stays quarantined; nothing is freed beneath a live engine).
+ * the GPU function's registers. i915_port_create runs the upstream probe
+ * sequence on that lease (i915_driver_probe's GEM/GT subset: GGTT probe
+ * and init ballooned to the window, the memory regions, i915_gem_init with
+ * intel_gt_init). Clients then open DRM files and send the upstream i915
+ * ioctls (the libdrm_intel 2.4.33 subset; drm.c lists the table).
+ * i915_port_destroy proves the GT idle, runs the upstream teardown, puts
+ * back the status-page address and write mask it found and every window
+ * entry it wrote, and only then returns; the owner takes the engine back
+ * (intel_engine_takeback). A failed destroy keeps everything (the owner
+ * stays quarantined; nothing is freed beneath a live engine).
  *
  * Execution: one call at a time, under the owner's exclusion. No interrupt
- * is armed: waits poll the hardware status page and call io->relax. */
+ * is armed: waits poll the hardware status page; the port's poll step runs
+ * the upstream breadcrumb signalling an interrupt would run. */
 #ifndef CIUKI_I915_PORT_H
 #define CIUKI_I915_PORT_H
 #include <stdint.h>
@@ -36,7 +40,7 @@ struct i915_port_io {
     uint32_t (*mmio_read)(void *ctx, uint32_t offset, unsigned bytes);
     void (*mmio_write)(void *ctx, uint32_t offset, uint32_t value, unsigned bytes);
     /* PCI configuration space: function 0 = the GPU (00:02.0), 1 = the host
-     * bridge (00:00.0). Writes are refused by the port in round 1. */
+     * bridge (00:00.0). Writes are refused by the port. */
     int (*pci_read)(void *ctx, unsigned function, unsigned where, uint32_t *value, unsigned bytes);
     /* One GTT entry (the upstream intel-gtt.c reaches the table through
      * these: gen2 MMIO BAR + 0x10000, gen3 the GTTADR BAR). Writes outside
@@ -72,40 +76,59 @@ struct i915_port_config {
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
-    uint32_t flushes, waits, wait_steps, faults, refused_writes;
+    uint32_t flushes, waits, wait_steps, faults, refused_writes, dropped_clears;
+    uint32_t files, ioctls, verified_batches, refused_batches, clamped_rects;
     const char *platform;               /* intel_platform_name of the device */
     unsigned graphics_ver;
     bool i830_cs_workaround;            /* engine->emit_bb_start == i830_emit_bb_start */
     bool hws_physical;                  /* HWS_NEEDS_PHYSICAL */
+    bool engine;                        /* the render engine is up (gen2; gen3 waits for the IFP lease) */
     const char *fault;
 };
 struct i915_port;
-/* Matches the device through the upstream PCI table (i915_pci.c), runs the
- * upstream ring-submission set-up on the window and resumes the engine.
- * -ENODEV: not a gen2/gen3 device of the table; -ENOSPC: window too small;
+struct i915_port_file;
+/* The calling process's memory for one ioctl: the user pointers inside an
+ * argument (execbuffer object and relocation arrays, pwrite/pread data) are
+ * read and written only through these, at the upstream copy_from_user /
+ * copy_to_user sites. 0 or -EFAULT. */
+struct i915_port_user {
+    void *ctx;
+    int (*read)(void *ctx, void *dst, uint64_t address, uint32_t bytes);
+    int (*write)(void *ctx, uint64_t address, const void *src, uint32_t bytes);
+};
+
+/* Matches the device through the upstream PCI table (i915_pci.c) and runs
+ * the upstream probe on the lease. -ENODEV: not a gen2/gen3 device of the
+ * table; -ENOSPC: window too small; -EBUSY: a window entry is in use;
  * -EIO: the engine did not come up (everything already put back). */
 int i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
-/* Round 1 submission path (the execbuffer seam): copies `dwords` of a batch
- * into a fresh internal object of the window, binds it, and runs the
- * upstream request flow: ring_request_alloc (gen2_emit_flush invalidate),
- * engine->emit_bb_start (i830_emit_bb_start on 830/845G, with the CS TLB
- * scratch copy unless `pinned`; gen3_emit_bb_start otherwise), the request
- * commit, gen3_emit_breadcrumb and i9xx_submit_request. *seqno is the
- * request's fence seqno. The batch must end with MI_BATCH_BUFFER_END.
- * Relocations name dwords of the batch that receive the batch's own GPU
- * address plus a delta (gem/i915_gem_execbuffer.c relocate_entry, gen2/3
- * 32-bit form); handles of other objects arrive with the GEM ioctls (P2). */
-struct i915_port_reloc { uint32_t offset, delta; };   /* batch-internal: dword at offset = batch GPU address + delta */
-int i915_port_submit(struct i915_port *, const uint32_t *batch, uint32_t dwords, const struct i915_port_reloc *relocs,
-                     unsigned nrelocs, bool pinned, uint32_t *seqno);
-/* i915_request_wait on the request with that seqno; retires it.
- * 0, -ETIME (still running: nothing freed) or -EIO (lease lost). */
-int i915_port_wait(struct i915_port *, uint32_t seqno, uint64_t timeout_ns);
-/* The GPU address of the request's batch object (for host models). */
-int i915_port_batch_address(struct i915_port *, uint32_t seqno, uint32_t *gpu_address);
+/* A DRM client (Linux drm_open: drm_file, i915_driver_open = i915_gem_open
+ * with its default context). pid names the client. */
+int i915_port_open(struct i915_port *, uint32_t pid, struct i915_port_file **);
+/* Linux drm_release: GEM handles closed, i915_driver_postclose. */
+int i915_port_close(struct i915_port_file *);
+/* One i915 or core DRM ioctl with Linux v6.1.100 drm_ioctl semantics:
+ * `argument` is the kernel's copy of the caller's argument, exactly
+ * _IOC_SIZE(cmd) bytes, read and written in place; the caller copies back
+ * i915_port_ioctl_out(cmd) bytes afterwards (also after an error, as
+ * drm_ioctl does). 0 or -errno. */
+int i915_port_ioctl(struct i915_port_file *, uint32_t cmd, void *argument, uint32_t bytes, const struct i915_port_user *);
+uint32_t i915_port_ioctl_out(uint32_t cmd, uint32_t bytes);
+/* The X server's half of DRI2SwapBuffers for the kernel's DRM driver
+ * (intel2d/i915_drm.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the client's
+ * object `handle` at `offset`, written through `user` at address `to`
+ * (i915_gem_pread_ioctl waits for the object's rendering first). The
+ * driver then needs no Linux UAPI header. 0 or -errno. */
+int i915_port_pread(struct i915_port_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
+                    const struct i915_port_user *);
+/* Polled progress outside an ioctl: the breadcrumb signalling an interrupt
+ * would run, due timers and work items (request retirement). 0, or -EIO
+ * once the port faulted. */
+int i915_port_poll(struct i915_port *);
 /* -EBUSY: not proven idle, nothing torn down (retry later); 0: handed back;
  * -EIO: handed back after a fault (the owner stays quarantined until its own
- * start proves the engine); -ENODEV: the lease is lost (use abandon). */
+ * start proves the engine); -ENODEV: the lease is lost (use abandon). Every
+ * file must be closed first (-EBUSY otherwise). */
 int i915_port_destroy(struct i915_port *);
 /* Only after the lease was revoked (io->valid false): frees the port's
  * software state without any register or GTT access. */

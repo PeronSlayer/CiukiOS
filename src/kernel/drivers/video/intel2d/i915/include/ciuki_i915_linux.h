@@ -219,7 +219,11 @@ extern void __ciuki_build_bug_on(void) __attribute__((error("BUILD_BUG_ON failed
 #define unreachable() __builtin_unreachable()
 #define prefetch(x) ((void)(x))
 #define prefetchw(x) ((void)(x))
-#define cpu_relax() barrier()
+/* The x86 PAUSE of a busy-wait (i915_request.c __i915_spin_request polls
+ * the clock with it): one bounded wait step of the owner, which also lets
+ * the clock and a host model's ring execution advance (port.c). */
+void ciuki_i915_cpu_relax(void);
+#define cpu_relax() ciuki_i915_cpu_relax()
 #define might_sleep() ((void)0)
 #define might_sleep_if(c) ((void)0)
 #define might_lock(l) ((void)0)
@@ -258,8 +262,18 @@ extern void __ciuki_build_bug_on(void) __attribute__((error("BUILD_BUG_ON failed
 #define lockdep_pin_lock(l) ((struct pin_cookie){0})
 #define lockdep_unpin_lock(l, c) ((void)(c))
 #define lockdep_repin_lock(l, c) ((void)(c))
-#define rcu_read_lock() barrier()
-#define rcu_read_unlock() barrier()
+/* RCU on one CPU with one port entry at a time: a grace period has ended
+ * at any point outside every read-side section; the callbacks call_rcu and
+ * kfree_rcu queue run there (port.c: wait steps, entry exits,
+ * synchronize_rcu, rcu_barrier), never inside a reader that may still
+ * walk the object (gt/intel_breadcrumbs.c signal_irq_work frees contexts
+ * under rcu_read_lock). */
+extern int ciuki_i915_rcu_depth;
+struct rcu_head;
+#define rcu_read_lock() ((void)ciuki_i915_rcu_depth++)
+#define rcu_read_unlock() ((void)ciuki_i915_rcu_depth--)
+void ciuki_i915_call_rcu(struct rcu_head *, void (*)(struct rcu_head *));
+void ciuki_i915_rcu_quiesce(void);
 #define rcu_read_lock_held() 1
 #define rcu_dereference(p) (p)
 #define rcu_dereference_protected(p, c) (p)
@@ -269,10 +283,11 @@ extern void __ciuki_build_bug_on(void) __attribute__((error("BUILD_BUG_ON failed
 #define rcu_assign_pointer(p, v) ((p) = (v))
 #define RCU_INIT_POINTER(p, v) ((p) = (v))
 #define rcu_replace_pointer(rcu_ptr, ptr, c) ({ typeof(ptr) __tmp = (rcu_ptr); (rcu_ptr) = (ptr); __tmp; })
-#define rcu_barrier() ((void)0)
-#define synchronize_rcu() ((void)0)
-#define synchronize_rcu_expedited() ((void)0)
-#define kfree_rcu(p, f) kfree(p)
+#define rcu_barrier() ciuki_i915_rcu_quiesce()
+#define synchronize_rcu() ciuki_i915_rcu_quiesce()
+#define synchronize_rcu_expedited() ciuki_i915_rcu_quiesce()
+/* kvfree_call_rcu: the head's offset in the object stands for the callback. */
+#define kfree_rcu(p, f) ciuki_i915_call_rcu(&(p)->f, (void (*)(struct rcu_head *))(uintptr_t)offsetof(__typeof__(*(p)), f))
 #define unrcu_pointer(p) (p)
 struct lock_class_key { int unused; };
 struct lockdep_map { int unused; };
@@ -302,6 +317,8 @@ struct module { int unused; };
 #define EBADF 9
 #define ECHILD 10
 #define EAGAIN 11
+#define EWOULDBLOCK EAGAIN               /* include/uapi/asm-generic/errno.h */
+#define EBADSLT 57
 #define ENOMEM 12
 #define EACCES 13
 #define EFAULT 14
@@ -619,7 +636,7 @@ void ciuki_i915_bug(const char *file, int line);
 void ciuki_i915_log(const char *fmt, ...) __printf(1, 2);
 #define BUG() ciuki_i915_bug(__FILE__, __LINE__)
 #define BUG_ON(c) do { if (unlikely(c)) BUG(); } while (0)
-#define WARN(c, fmt...) ({ int __ret_warn = !!(c); if (unlikely(__ret_warn)) ciuki_i915_log(fmt); unlikely(__ret_warn); })
+#define WARN(c, fmt...) ({ int __ret_warn = !!(c); if (unlikely(__ret_warn)) { ciuki_i915_log("WARN %s:%d\n", __FILE__, __LINE__); ciuki_i915_log(fmt); } unlikely(__ret_warn); })
 #define WARN_ON(c) ({ int __ret_warn = !!(c); if (unlikely(__ret_warn)) ciuki_i915_log("WARN_ON %s:%d\n", __FILE__, __LINE__); unlikely(__ret_warn); })
 #define WARN_ON_ONCE(c) WARN_ON(c)
 #define WARN_ONCE(c, fmt...) WARN(c, fmt)
@@ -667,4 +684,5 @@ struct ratelimit_state { int interval, burst, printed, missed; unsigned long beg
 #include "ciuki_i915_sync.h"     /* atomics, locks, kref, wait, work, timers */
 #include "ciuki_i915_mm.h"       /* pages, sg tables, DMA, MMIO, PCI, device */
 #include "ciuki_i915_fence.h"    /* dma-fence, dma-resv, misc subsystems */
+#include "ciuki_i915_extra.h"    /* round 2: services of the P2 units */
 #endif

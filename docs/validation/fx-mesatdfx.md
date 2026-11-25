@@ -159,6 +159,15 @@ state-by-state reimplementation was added; the Linux module is unchanged.
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3153` | Upstream out-of-bounds: `_grBufferNumPending` loops from `MAX_BUFF_PENDING` over `bufferSwaps[MAX_BUFF_PENDING]` (`fxglide.h:1709`); starts at `MAX_BUFF_PENDING - 1`. Not fixed at the pinned upstream head. |
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3165` | Same loop, wrapped read pointer case. |
 | `third_party/glide3x/glide3x/h5/glide3/src/gglide.c:3177` | Same loop, read pointer behind case. |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:20-25` | fx-tdfxall (2026-11-25): dated change notice required by the 3dfx GLIDE General Public License section 3.2(d). |
+| `third_party/glide3x/glide3x/h5/glide3/src/gpci.c:1075` | fx-tdfxall: `_grSstDetectResources` tries `hwcInit(0x121a, 0x7)` after 0x9. Upstream probes only 0x9, 0x5 and 0x3 (original `gpci.c:1068-1070`), although `IS_NAPALM` (`minihwc.h:520-524`, `fxhal.h` 6..15, "H4+ 6-9") classifies 0x7 as VSA-100; the DDX (`tdfx.h:81`) and the Linux module (`drm_pciids.h:766`) list it. Identity only: 0x7 then runs Glide's unchanged Napalm programming. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.h:190` | fx-tdfxall: the fallback `PCI_CHIP_VOODOO4` is 0x0007, the DDX's value (`tdfx.h:81`), instead of a duplicate of `PCI_CHIP_VOODOO5` 0x0009; `TDFX_IS_NAPALM` now covers both. 0x0009 is unchanged. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx/tdfx_context.c:814` | fx-tdfxall: `tdfxInitGlide` accepts `PCI_CHIP_VOODOO4` with `PCI_CHIP_VOODOO5` (the v5 Glide library); upstream answered 0x0007, which its DDX passes as the DRI device ID (`tdfx_dri.c:300-302`), with "unrecognized 3dfx deviceID". |
+
+The three fx-tdfxall hunks are identity-only and a lead decision
+([fx-tdfxall](fx-tdfxall.md)): without them a 0007 board keeps the f7-28
+reduced backend and Mesa contexts use the software provider, which is the
+upstream behaviour.
 
 Not compiled (replaced by glue with the same exported functions):
 `third_party/glide3x/swlibs/newpci/pcilib/fxlinux.c`, `swlibs/fxmisc/linutil.c`.

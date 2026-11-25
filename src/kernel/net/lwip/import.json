@@ -73,6 +73,8 @@
     "0011-ppp-server-any-user.patch": "f60f63d655d72b71b5e50b244e44fe8a3c78d048c4d34b331d613c2fc9099725",
     "0012-tcp-urgent-data.patch": "3f53d559123d4a845495ffa9a3ce9c305888c92d589dad73243d4f4c11f40202",
     "0013-dhcp-netbios-node-type.patch": "2272f60571f858ecbe7e89793cf057ce66a8c42fcbb5cb8e8a3dfa19d7171cf5",
-    "0014-ppp-mppc.patch": "5ee0b4352311698bd82dd9630580b14b0b145af12c498eb789856f1c3a4523e8"
+    "0014-ppp-mppc.patch": "5ee0b4352311698bd82dd9630580b14b0b145af12c498eb789856f1c3a4523e8",
+    "0015-dhcp-domain-name.patch": "ecffad6f7ecb6121e97cfb19eaf05fbc5647afe5243e5bf8b1dcfc5772db26d7",
+    "0016-dns-name-error-result.patch": "804ccbff1a63bd5860aa1109600246eafe2a6b59b699b8d4298f86c6eb6c3112"
   }
 }

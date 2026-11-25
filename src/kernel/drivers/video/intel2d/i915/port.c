@@ -6,6 +6,7 @@
  * One port call runs at a time (ciuki_i915_enter/leave), so the services
  * keep no locks. Hardware access goes through the owner's lease. */
 #include "port.h"
+#include <drm/intel-gtt.h>
 
 struct i915_port *ciuki_i915_current;
 struct task_struct ciuki_i915_task = { .pid = 1, .comm = "ciuki-i915" };
@@ -16,6 +17,7 @@ struct workqueue_struct *system_wq = &ciuki_wq, *system_highpri_wq = &ciuki_wq, 
 struct resource iomem_resource = { .start = 0, .end = ~(resource_size_t)0, .name = "PCI mem", .flags = IORESOURCE_MEM };
 struct ww_class reservation_ww_class;
 static LIST_HEAD(work_items);
+static LIST_HEAD(timer_items);
 static u64 jiffies_origin_ns;
 u64 ciuki_i915_now_ns(void);
 
@@ -28,7 +30,15 @@ void ciuki_i915_enter(struct i915_port *p)
     if (p && p->io.now_ns && !jiffies_started) { jiffies_origin_ns = p->io.now_ns(p->io.ctx); jiffies_started = true; }
     if (p) ciuki_i915_now_ns();
 }
-void ciuki_i915_leave(void) { ciuki_i915_current = NULL; }
+/* Leaving an entry runs what became due during it (Linux would run it on
+ * its own threads soon after): timers, work items, and the polled
+ * interrupt service of the engines. */
+void ciuki_i915_leave(void)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (p && !p->abandoned && !p->in_poll) ciuki_i915_run_due();
+    ciuki_i915_current = NULL;
+}
 
 /* ---- formatting and logging --------------------------------------------- */
 struct out { char *buf; size_t size, len; };
@@ -181,7 +191,10 @@ int kstrtobool(const char *s, bool *res)
 /* ---- memory: the owner's allocator, the window's pages -------------------- */
 /* mm/slab: allocations fail cleanly (NULL) instead of sleeping; the size is
  * kept in a header so ZERO and kfree work for every allocation. */
-struct alloc_head { size_t bytes; u32 magic, pad; };
+/* Every allocation is also linked into the port's arena, so that abandon
+ * (the lease is gone) can release all of them without running any upstream
+ * teardown, and a clean destroy can prove nothing was left behind. */
+struct alloc_head { struct ciuki_arena link; const void *site; size_t bytes; u32 magic, pad; };
 #define ALLOC_MAGIC 0x69393135u
 void *ciuki_i915_alloc(size_t bytes, gfp_t gfp)
 {
@@ -191,6 +204,10 @@ void *ciuki_i915_alloc(size_t bytes, gfp_t gfp)
     struct alloc_head *h = p->io.alloc(p->io.ctx, sizeof(*h) + bytes);
     if (!h) return NULL;
     h->bytes = bytes; h->magic = ALLOC_MAGIC; h->pad = 0;
+    h->site = __builtin_return_address(0);
+    h->link.next = p->arena.next; h->link.prev = &p->arena;
+    p->arena.next->prev = &h->link; p->arena.next = &h->link;
+    p->arena_live++;
     if (gfp & __GFP_ZERO) memset(h + 1, 0, bytes);
     return h + 1;
 }
@@ -201,13 +218,44 @@ void ciuki_i915_free(const void *ptr)
     struct alloc_head *h = (struct alloc_head *)ptr - 1;
     if (h->magic != ALLOC_MAGIC) { ciuki_i915_log("[i915] kfree of a foreign pointer refused\n"); ciuki_i915_fault("kfree"); return; }
     h->magic = 0;
+    h->link.prev->next = h->link.next; h->link.next->prev = h->link.prev;
+    p->arena_live--;
     p->io.free(p->io.ctx, h);
 }
+void ciuki_i915_arena_release(struct i915_port *p)
+{
+    if (!p->arena.next) { p->arena.next = p->arena.prev = &p->arena; return; }
+    p->arena_leftovers = 0;
+    while (p->arena.next != &p->arena) {
+        struct alloc_head *h = container_of(p->arena.next, struct alloc_head, link);
+        p->arena.next = h->link.next;
+        h->magic = 0;
+        if (p->arena_leftovers < 8 && p->io.log && p->pages == NULL) {
+            char line[96];
+            snprintf(line, sizeof(line), "[i915] left: %u bytes allocated at arena_release %ld\n", (unsigned)h->bytes, (long)((const char *)h->site - (const char *)ciuki_i915_arena_release));
+            p->io.log(p->io.ctx, line);
+        }
+        p->arena_leftovers++;
+        p->io.free(p->io.ctx, h);
+    }
+    p->arena.prev = &p->arena;
+    p->arena_live = 0;
+}
+/* mm/slab_common.c: the constructor runs on every allocation (each one is
+ * a fresh object; i915_request.c relies on __i915_request_ctor's state). */
 struct kmem_cache *kmem_cache_create(const char *name, unsigned int size, unsigned int align, slab_flags_t flags, void (*ctor)(void *))
 {
     struct kmem_cache *c = kzalloc(sizeof(*c), GFP_KERNEL);
-    if (c) { c->size = size; c->name = name; }
+    if (c) { c->size = size; c->name = name; c->ctor = ctor; }
     return c;
+}
+void *kmem_cache_alloc(struct kmem_cache *c, gfp_t g)
+{
+    void *o = kmalloc(c->size, g & ~__GFP_ZERO);
+    if (o) ((struct alloc_head *)o - 1)->site = __builtin_return_address(0);
+    if (o && c->ctor) c->ctor(o);
+    else if (o && (g & __GFP_ZERO)) memset(o, 0, c->size);
+    return o;
 }
 void kmem_cache_destroy(struct kmem_cache *c) { kfree(c); }
 
@@ -310,6 +358,13 @@ int sg_alloc_table(struct sg_table *t, unsigned int nents, gfp_t g)
     t->nents = t->orig_nents = nents;
     return 0;
 }
+int ciuki_i915_dma_map_sg(struct scatterlist *sgl, int nents)
+{
+    struct scatterlist *sg;
+    int i;
+    for_each_sg(sgl, sg, nents, i) { sg->dma_address = page_to_phys(sg_page(sg)) + sg->offset; sg->dma_length = sg->length; }
+    return nents;
+}
 void sg_free_table(struct sg_table *t) { kfree(t->sgl); t->sgl = NULL; t->nents = t->orig_nents = 0; }
 
 /* ---- MMIO through the lease ------------------------------------------------ */
@@ -357,6 +412,7 @@ u32 ciuki_i915_mmio_read(const volatile void __iomem *a, unsigned bytes)
     struct ciuki_i915_map *m = find_map(a, &off);
     if (!m) { ciuki_i915_log("[i915] read of an unmapped address %p\n", (const void *)a); ciuki_i915_fault("mmio_unmapped"); return 0; }
     if (m->kind == CIUKI_MAP_GTT) return (off & 3) || bytes != 4 ? 0 : p->io.pte_read(p->io.ctx, off / 4);
+    if (!p->cfg.gtt_bus && off >= 0x10000u && off < 0x20000u) { ciuki_i915_fault("register_read_refused"); return 0; }
     return p->io.mmio_read(p->io.ctx, off, bytes);
 }
 /* After a port fault only the teardown may write (CiukiOS rule: nothing
@@ -369,6 +425,16 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
     struct ciuki_i915_map *m = find_map(a, &off);
     if (!m) { ciuki_i915_log("[i915] write to an unmapped address %p\n", (void *)a); ciuki_i915_fault("mmio_unmapped"); return; }
     if (p->io.valid && !p->io.valid(p->io.ctx)) { p->stats.refused_writes++; ciuki_i915_fault("lease_lost"); return; }
+    /* Gen2's GTT is inside the register BAR (0x10000-0x1ffff): register
+     * accesses there would bypass the window check; only the GTT map may
+     * reach it. GEN2_IER (0x20a0) is never written: polled mode, no
+     * interrupt is delivered to the CPU (probe.c). */
+    if (m->kind == CIUKI_MAP_REGS && ((!p->cfg.gtt_bus && off >= 0x10000u && off < 0x20000u) || off == 0x20a0u)) {
+        p->stats.refused_writes++;
+        ciuki_i915_log("[i915] register write %x refused\n", off);
+        if (off != 0x20a0u) ciuki_i915_fault("register_write_refused");
+        return;
+    }
     if (m->kind == CIUKI_MAP_GTT) {
         u32 index = off / 4;
         if ((off & 3) || bytes != 4 || index < p->cfg.gtt_first || index - p->cfg.gtt_first >= p->cfg.gtt_count) {
@@ -383,7 +449,28 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
     /* RING_TAIL of the render ring (Linux v6.1.100 intel_engine_regs.h
      * RING_TAIL(0x2000) = 0x2030): after a fault no request is started; the
      * teardown's stop_ring writes only 0 there. */
-    if (p->fault && off == 0x2030u && v) { p->stats.refused_writes++; return; }
+    if (off == 0x2030u && v) {
+        if (p->fault) { p->stats.refused_writes++; return; }
+        /* The publication rule (round 1, kept at the TAIL write itself now
+         * that i915_request.c is upstream): every CPU store the GPU will
+         * read (ring, batches, objects, GTT entries) is published before a
+         * TAIL that starts work, by the upstream intel_gmch_gtt_flush
+         * (i830_chipset_flush: WBINVD, then the I830_HIC write-buffer
+         * flush), and on gen2 the flush is proven complete (HIC bit 31
+         * clear; upstream gives up silently after 1 s). Gen3's flush is the
+         * IFP page, which the lease does not name (decision 5): no gen3
+         * TAIL is started. Without the proof the port faults and refuses. */
+        intel_gmch_gtt_flush();
+        p->stats.flushes++;
+        bool proven = p->i915 && GRAPHICS_VER(p->i915) == 2 && !(p->io.mmio_read(p->io.ctx, 0x70u, 4) & (1u << 31));
+        if (!proven) {
+            p->stats.refused_writes++;
+            ciuki_i915_log("[i915] RING_TAIL refused: chipset flush not proven\n");
+            ciuki_i915_fault("chipset_flush_unproven");
+            return;
+        }
+        p->stats.requests++;
+    }
     p->io.mmio_write(p->io.ctx, off, v, bytes);
 }
 int ciuki_i915_pci_read(struct pci_dev *d, int where, u32 *v, unsigned bytes)
@@ -423,23 +510,113 @@ u64 ciuki_i915_now_ns(void)
     jiffies = (unsigned long)((now - jiffies_origin_ns) / NSEC_PER_MSEC);
     return now;
 }
+/* kernel/workqueue.c and kernel/time/timer.c, run inline: only the items
+ * queued (and due) when the run starts, so an item that queues itself again
+ * (gt/intel_gt_requests.c retire_work_handler) runs once per run. */
 static void run_work(void)
 {
-    while (!list_empty(&work_items)) {
-        struct work_struct *w = list_first_entry(&work_items, struct work_struct, entry);
+    LIST_HEAD(batch);
+    struct work_struct *w, *n;
+    list_for_each_entry_safe(w, n, &work_items, entry)
+        if (!w->due || time_after_eq(jiffies, w->due)) list_move_tail(&w->entry, &batch);
+    while (!list_empty(&batch)) {
+        w = list_first_entry(&batch, struct work_struct, entry);
         list_del_init(&w->entry);
         atomic_long_set(&w->data, 0);
+        w->due = 0;
         w->func(w);
     }
+}
+/* Armed timers, in arming order; due ones fire in that order. */
+struct ciuki_timer { struct list_head link; struct timer_list *t; };
+static void run_timers(void)
+{
+    for (;;) {
+        struct ciuki_timer *ct, *due = NULL;
+        list_for_each_entry(ct, &timer_items, link) if (time_after_eq(jiffies, ct->t->expires)) { due = ct; break; }
+        if (!due) return;
+        struct timer_list *t = due->t;
+        list_del(&due->link);
+        kfree(due);
+        t->entry.pprev = NULL;
+        t->function(t);
+    }
+}
+static struct hrtimer *hrtimers;
+void ciuki_i915_hrtimer_start(struct hrtimer *t, ktime_t e, int mode)
+{
+    hrtimer_try_to_cancel(t);
+    t->expires = (mode & HRTIMER_MODE_REL) ? ktime_get() + e : e;
+    t->armed = true;
+    t->next = hrtimers;
+    hrtimers = t;
+}
+int hrtimer_try_to_cancel(struct hrtimer *t)
+{
+    for (struct hrtimer **at = &hrtimers; *at; at = &(*at)->next)
+        if (*at == t) { *at = t->next; t->next = NULL; t->armed = false; return 1; }
+    return 0;
+}
+static void run_hrtimers(void)
+{
+    for (;;) {
+        ktime_t now = ktime_get();
+        struct hrtimer *t = hrtimers;
+        while (t && t->expires > now) t = t->next;
+        if (!t) return;
+        hrtimer_try_to_cancel(t);
+        if (t->function && t->function(t) == HRTIMER_RESTART) ciuki_i915_hrtimer_start(t, t->expires, HRTIMER_MODE_ABS);
+    }
+}
+/* RCU callbacks (ciuki_i915_linux.h): queued in order, run outside every
+ * read-side section. A callback value below 4096 is kfree_rcu's offset of
+ * the head in the object to free. */
+int ciuki_i915_rcu_depth;
+static struct rcu_head *rcu_first, **rcu_last = &rcu_first;
+void ciuki_i915_call_rcu(struct rcu_head *h, void (*func)(struct rcu_head *))
+{
+    h->func = func; h->next = NULL;
+    *rcu_last = h; rcu_last = &h->next;
+}
+void ciuki_i915_rcu_quiesce(void)
+{
+    if (ciuki_i915_rcu_depth) return;
+    while (rcu_first) {
+        struct rcu_head *h = rcu_first;
+        rcu_first = h->next;
+        if (!rcu_first) rcu_last = &rcu_first;
+        if ((uintptr_t)h->func < 4096) kfree((char *)h - (uintptr_t)h->func);
+        else h->func(h);
+    }
+}
+static void rcu_drop(void) { rcu_first = NULL; rcu_last = &rcu_first; ciuki_i915_rcu_depth = 0; }
+void ciuki_i915_run_due(void)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || p->in_poll) return;
+    p->in_poll = true;
+    ciuki_i915_now_ns();
+    run_timers();
+    run_hrtimers();
+    ciuki_i915_poll_engines();
+    run_work();
+    ciuki_i915_rcu_quiesce();
+    p->in_poll = false;
 }
 /* One wait step: due work runs, then the owner relaxes (the host model
  * advances); the clock is read again. */
 void ciuki_i915_wait_step(void)
 {
     struct i915_port *p = ciuki_i915_current;
-    run_work();
+    ciuki_i915_run_due();
     if (p && p->io.relax) p->io.relax(p->io.ctx);
     if (p) p->stats.wait_steps++;
+    ciuki_i915_now_ns();
+}
+void ciuki_i915_cpu_relax(void)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (p && p->io.relax && !p->abandoned) p->io.relax(p->io.ctx);
     ciuki_i915_now_ns();
 }
 void ciuki_i915_udelay(unsigned long us)
@@ -470,8 +647,54 @@ void ciuki_i915_queue_work(struct work_struct *w)
 {
     if (atomic_long_read(&w->data)) return;
     atomic_long_set(&w->data, 1);
+    w->due = 0;
     list_add_tail(&w->entry, &work_items);
 }
+/* queue_delayed_work (modify false: a pending item keeps its time) and
+ * mod_delayed_work (modify true: the new delay replaces it). */
+void ciuki_i915_queue_delayed(struct work_struct *w, unsigned long delay, bool modify)
+{
+    unsigned long due = jiffies + delay;
+    if (!due) due = 1;
+    if (atomic_long_read(&w->data)) { if (modify) w->due = delay ? due : 0; return; }
+    atomic_long_set(&w->data, 1);
+    w->due = delay ? due : 0;
+    list_add_tail(&w->entry, &work_items);
+}
+int del_timer(struct timer_list *t)
+{
+    struct ciuki_timer *ct;
+    list_for_each_entry(ct, &timer_items, link)
+        if (ct->t == t) { list_del(&ct->link); kfree(ct); t->entry.pprev = NULL; return 1; }
+    return 0;
+}
+int mod_timer(struct timer_list *t, unsigned long expires)
+{
+    int was = del_timer(t);
+    struct ciuki_timer *ct = kzalloc(sizeof(*ct), GFP_KERNEL);
+    t->expires = expires;
+    if (!ct) { ciuki_i915_fault("timer_alloc"); return was; }
+    ct->t = t;
+    t->entry.pprev = (struct hlist_node **)&ct->link;   /* timer_pending */
+    list_add_tail(&ct->link, &timer_items);
+    return was;
+}
+/* Every queued item and armed timer is dropped (teardown after the
+ * upstream code cancelled its own; abandon). */
+void ciuki_i915_drop_due(void)
+{
+    struct work_struct *w, *n;
+    list_for_each_entry_safe(w, n, &work_items, entry) { list_del_init(&w->entry); atomic_long_set(&w->data, 0); }
+    while (!list_empty(&timer_items)) {
+        struct ciuki_timer *ct = list_first_entry(&timer_items, struct ciuki_timer, link);
+        ct->t->entry.pprev = NULL;
+        list_del(&ct->link);
+        kfree(ct);
+    }
+    while (hrtimers) hrtimer_try_to_cancel(hrtimers);
+    rcu_drop();
+}
+bool ciuki_i915_due_pending(void) { return !list_empty(&work_items) || !list_empty(&timer_items) || hrtimers; }
 bool ciuki_i915_cancel_work(struct work_struct *w)
 {
     if (!atomic_long_read(&w->data)) return false;
@@ -479,117 +702,196 @@ bool ciuki_i915_cancel_work(struct work_struct *w)
     atomic_long_set(&w->data, 0);
     return true;
 }
-void ciuki_i915_flush_work(struct work_struct *w) { (void)w; run_work(); }
-
-/* ---- xarray, idr, ida (linear tables of CIUKI_XA_SLOTS) ------------------- */
-static int xa_slot(struct xarray *xa, unsigned long index)
+/* flush_work: run the item now if it is queued (whatever its delay). */
+void ciuki_i915_flush_work(struct work_struct *w)
 {
-    for (unsigned i = 0; i < xa->count; i++) if (xa->index[i] == index) return (int)i;
-    return -1;
+    if (!w) { run_work(); return; }
+    if (!atomic_long_read(&w->data)) return;
+    list_del_init(&w->entry);
+    atomic_long_set(&w->data, 0);
+    w->due = 0;
+    w->func(w);
 }
-void *xa_load(struct xarray *xa, unsigned long index) { int s = xa_slot(xa, index); return s < 0 ? NULL : xa->slots[s]; }
+
+/* ---- xarray, idr, ida, radix tree: one sorted map (ciuki_i915_struct.h) -- */
+/* Position of index: the slot holding it, or where it would go. */
+static unsigned xa_pos(const struct xarray *xa, unsigned long index, bool *found)
+{
+    unsigned lo = 0, hi = xa->count;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (xa->index[mid] < index) lo = mid + 1; else hi = mid;
+    }
+    *found = lo < xa->count && xa->index[lo] == index;
+    return lo;
+}
+static int xa_grow(struct xarray *xa)
+{
+    if (xa->count < xa->cap) return 0;
+    unsigned cap = xa->cap ? xa->cap * 2 : 8;
+    unsigned long *index = kmalloc_array(cap, sizeof(*index), GFP_KERNEL);
+    void **slots = kmalloc_array(cap, sizeof(*slots), GFP_KERNEL);
+    if (!index || !slots) { kfree(index); kfree(slots); return -ENOMEM; }
+    if (xa->count) { memcpy(index, xa->index, xa->count * sizeof(*index)); memcpy(slots, xa->slots, xa->count * sizeof(*slots)); }
+    kfree(xa->index); kfree(xa->slots);
+    xa->index = index; xa->slots = slots; xa->cap = cap;
+    return 0;
+}
+/* The arrays are released when the map empties, so an object whose map is
+ * emptied by its upstream owner (radix_tree_delete of every entry) leaks
+ * nothing, as with the upstream node allocator. */
+static void xa_remove_at(struct xarray *xa, unsigned pos)
+{
+    memmove(&xa->index[pos], &xa->index[pos + 1], (xa->count - pos - 1) * sizeof(*xa->index));
+    memmove(&xa->slots[pos], &xa->slots[pos + 1], (xa->count - pos - 1) * sizeof(*xa->slots));
+    if (!--xa->count) { kfree(xa->index); kfree(xa->slots); xa->index = NULL; xa->slots = NULL; xa->cap = 0; }
+}
+void *xa_load(struct xarray *xa, unsigned long index)
+{
+    bool found; unsigned pos = xa_pos(xa, index, &found);
+    void *e = found ? xa->slots[pos] : NULL;
+    return e == XA_PRESENT || xa_is_internal(e) ? NULL : e;   /* reserved entries read as NULL */
+}
+void **ciuki_xa_slot(struct xarray *xa, unsigned long index)
+{
+    bool found; unsigned pos = xa_pos(xa, index, &found);
+    return found ? &xa->slots[pos] : NULL;
+}
 void *xa_store(struct xarray *xa, unsigned long index, void *entry, gfp_t g)
 {
-    int s = xa_slot(xa, index);
-    if (s >= 0) { void *old = xa->slots[s]; if (entry) xa->slots[s] = entry; else { xa->count--; xa->slots[s] = xa->slots[xa->count]; xa->index[s] = xa->index[xa->count]; } return old; }
+    bool found; unsigned pos = xa_pos(xa, index, &found);
+    if (found) {
+        void *old = xa->slots[pos];
+        if (entry) xa->slots[pos] = entry; else xa_remove_at(xa, pos);
+        return old == XA_PRESENT ? NULL : old;
+    }
     if (!entry) return NULL;
-    if (xa->count == CIUKI_XA_SLOTS) return NULL;
-    xa->index[xa->count] = index; xa->slots[xa->count++] = entry;
+    if (xa_grow(xa)) return xa_mk_internal(-ENOMEM);
+    memmove(&xa->index[pos + 1], &xa->index[pos], (xa->count - pos) * sizeof(*xa->index));
+    memmove(&xa->slots[pos + 1], &xa->slots[pos], (xa->count - pos) * sizeof(*xa->slots));
+    xa->index[pos] = index; xa->slots[pos] = entry; xa->count++;
     return NULL;
 }
 void *xa_erase(struct xarray *xa, unsigned long index) { return xa_store(xa, index, NULL, 0); }
 void *xa_cmpxchg(struct xarray *xa, unsigned long index, void *old, void *entry, gfp_t g)
-{ void *cur = xa_load(xa, index); if (cur == old) xa_store(xa, index, entry, g); return cur; }
+{
+    void *cur = xa_load(xa, index);
+    if (cur == old) { void *r = xa_store(xa, index, entry, g); if (xa_is_err(r)) return r; }
+    return cur;
+}
 int xa_insert(struct xarray *xa, unsigned long index, void *entry, gfp_t g)
 {
-    if (xa_load(xa, index)) return -EBUSY;
-    if (xa->count == CIUKI_XA_SLOTS) return -ENOMEM;
-    xa_store(xa, index, entry, g); return 0;
+    bool found; xa_pos(xa, index, &found);
+    if (found) return -EBUSY;
+    return xa_err(xa_store(xa, index, entry ? entry : XA_PRESENT, g));
 }
+/* lib/xarray.c __xa_alloc: the lowest free index in [min, max] (index 0 is
+ * skipped by XA_FLAGS_ZERO_BUSY arrays, DEFINE_XARRAY_ALLOC1). */
 int xa_alloc(struct xarray *xa, u32 *id, void *entry, struct xa_limit lim, gfp_t g)
 {
-    for (u64 i = lim.min; i <= lim.max; i++)
-        if (!xa_load(xa, (unsigned long)i)) { if (xa_insert(xa, (unsigned long)i, entry, g)) return -ENOMEM; *id = (u32)i; return 0; }
-    return -EBUSY;
+    u64 want = lim.min;
+    if ((xa->flags & XA_FLAGS_ZERO_BUSY) && want == 0) want = 1;
+    for (unsigned i = 0; i < xa->count && want <= lim.max; i++) {
+        if (xa->index[i] < want) continue;
+        if (xa->index[i] > want) break;
+        want++;
+    }
+    if (want > lim.max) return -EBUSY;
+    int e = xa_err(xa_store(xa, (unsigned long)want, entry ? entry : XA_PRESENT, g));
+    if (!e) *id = (u32)want;
+    return e;
 }
 int xa_alloc_cyclic(struct xarray *xa, u32 *id, void *entry, struct xa_limit lim, u32 *next, gfp_t g)
-{ int e = xa_alloc(xa, id, entry, lim, g); if (!e) *next = *id + 1; return e; }
-int xa_reserve(struct xarray *xa, unsigned long index, gfp_t g) { return 0; }
-void xa_destroy(struct xarray *xa) { xa->count = 0; }
-void *xa_find_ciuki(struct xarray *xa, unsigned long *index, unsigned long max)
 {
-    void *best = NULL; unsigned long bi = 0;
-    for (unsigned i = 0; i < xa->count; i++)
-        if (xa->index[i] >= *index && xa->index[i] <= max && (!best || xa->index[i] < bi)) { best = xa->slots[i]; bi = xa->index[i]; }
-    if (best) *index = bi;
-    return best;
+    struct xa_limit from = lim;
+    if (*next > lim.min && *next <= lim.max) from.min = *next;
+    int e = xa_alloc(xa, id, entry, from, g);
+    if (e == -EBUSY && from.min != lim.min) e = xa_alloc(xa, id, entry, lim, g);
+    if (!e) *next = *id + 1;
+    return e < 0 ? e : 0;
+}
+int xa_reserve(struct xarray *xa, unsigned long index, gfp_t g)
+{
+    bool found; xa_pos(xa, index, &found);
+    return found ? 0 : xa_err(xa_store(xa, index, XA_PRESENT, g));
+}
+void xa_destroy(struct xarray *xa) { kfree(xa->index); kfree(xa->slots); xa->index = NULL; xa->slots = NULL; xa->count = xa->cap = 0; }
+void *xa_find(struct xarray *xa, unsigned long *index, unsigned long max, unsigned int filter)
+{
+    bool found; unsigned pos = xa_pos(xa, *index, &found);
+    for (; pos < xa->count && xa->index[pos] <= max; pos++) {
+        void *e = xa->slots[pos];
+        if (e == XA_PRESENT || xa_is_internal(e)) continue;
+        *index = xa->index[pos];
+        return e;
+    }
+    return NULL;
+}
+void *xa_find_after(struct xarray *xa, unsigned long *index, unsigned long max, unsigned int filter)
+{
+    if (*index == ULONG_MAX) return NULL;
+    unsigned long next = *index + 1;
+    void *e = xa_find(xa, &next, max, filter);
+    if (e) *index = next;
+    return e;
 }
 int idr_alloc(struct idr *idr, void *ptr, int start, int end, gfp_t g)
 {
-    u32 id; int e = xa_alloc(&idr->idr_rt, &id, ptr, XA_LIMIT((u32)(start > (int)idr->idr_base ? start : (int)idr->idr_base), end > 0 ? (u32)end - 1 : INT_MAX), g);
+    u32 id;
+    if (start < 0) return -EINVAL;
+    u32 min = (u32)start > idr->idr_base ? (u32)start : idr->idr_base;
+    int e = xa_alloc(&idr->idr_rt, &id, ptr, XA_LIMIT(min, end > 0 ? (u32)end - 1 : INT_MAX), g);
     return e ? (e == -EBUSY ? -ENOSPC : e) : (int)id;
 }
-int idr_alloc_cyclic(struct idr *idr, void *ptr, int start, int end, gfp_t g) { return idr_alloc(idr, ptr, start, end, g); }
+int idr_alloc_cyclic(struct idr *idr, void *ptr, int start, int end, gfp_t g)
+{
+    u32 id, next = idr->idr_next;
+    u32 min = (u32)(start > (int)idr->idr_base ? start : (int)idr->idr_base);
+    int e = xa_alloc_cyclic(&idr->idr_rt, &id, ptr, XA_LIMIT(min, end > 0 ? (u32)end - 1 : INT_MAX), &next, g);
+    if (e) return e == -EBUSY ? -ENOSPC : e;
+    idr->idr_next = next;
+    return (int)id;
+}
 void *idr_find(const struct idr *idr, unsigned long id) { return xa_load((struct xarray *)&idr->idr_rt, id); }
 void *idr_remove(struct idr *idr, unsigned long id) { return xa_erase(&idr->idr_rt, id); }
-void *idr_replace(struct idr *idr, void *ptr, unsigned long id) { int s = xa_slot(&idr->idr_rt, id); if (s < 0) return ERR_PTR(-ENOENT); void *o = idr->idr_rt.slots[s]; idr->idr_rt.slots[s] = ptr; return o; }
+void *idr_replace(struct idr *idr, void *ptr, unsigned long id)
+{
+    void **slot = ciuki_xa_slot(&idr->idr_rt, id);
+    if (!slot) return ERR_PTR(-ENOENT);
+    void *o = *slot; *slot = ptr ? ptr : XA_PRESENT;
+    return o == XA_PRESENT ? NULL : o;
+}
 void idr_destroy(struct idr *idr) { xa_destroy(&idr->idr_rt); }
-void *idr_get_next(struct idr *idr, int *id) { unsigned long i = (unsigned long)*id; void *e = xa_find_ciuki(&idr->idr_rt, &i, INT_MAX); if (e) *id = (int)i; return e; }
+void *idr_get_next(struct idr *idr, int *id) { unsigned long i = (unsigned long)*id; void *e = xa_find(&idr->idr_rt, &i, INT_MAX, 0); if (e) *id = (int)i; return e; }
 int idr_for_each(const struct idr *idr, int (*fn)(int, void *, void *), void *data)
 {
-    for (unsigned i = 0; i < idr->idr_rt.count; i++) { int r = fn((int)idr->idr_rt.index[i], idr->idr_rt.slots[i], data); if (r) return r; }
+    unsigned long i = 0; void *e;
+    while ((e = xa_find((struct xarray *)&idr->idr_rt, &i, INT_MAX, 0))) {
+        int r = fn((int)i, e, data);
+        if (r) return r;
+        if (i == INT_MAX) break;
+        i++;
+    }
     return 0;
 }
 int ida_alloc_range(struct ida *ida, unsigned int min, unsigned int max, gfp_t g)
 { u32 id; int e = xa_alloc(&ida->xa, &id, XA_PRESENT, XA_LIMIT(min, max), g); return e ? (e == -EBUSY ? -ENOSPC : e) : (int)id; }
 void ida_free(struct ida *ida, unsigned int id) { xa_erase(&ida->xa, id); }
 void ida_destroy(struct ida *ida) { xa_destroy(&ida->xa); }
-
-/* ---- rbtree: ordered, unbalanced (the callers' order, never a different
- * result; depth is bounded by the port's few objects) ------------------------ */
-static void rb_set_parent(struct rb_node *n, struct rb_node *parent) { n->__rb_parent_color = (unsigned long)parent; }
-void rb_insert_color(struct rb_node *node, struct rb_root *root) { (void)node; (void)root; }
-static void rb_replace_child(struct rb_node *parent, struct rb_node *old, struct rb_node *n, struct rb_root *root)
+int radix_tree_insert(struct radix_tree_root *r, unsigned long index, void *item)
 {
-    if (!parent) root->rb_node = n;
-    else if (parent->rb_left == old) parent->rb_left = n;
-    else parent->rb_right = n;
-    if (n) rb_set_parent(n, parent);
+    bool found; xa_pos(&r->xa, index, &found);
+    if (found) return -EEXIST;
+    return xa_err(xa_store(&r->xa, index, item, 0));
 }
-void rb_erase(struct rb_node *node, struct rb_root *root)
+/* radix_tree_for_each_slot: the next entry at or after iter->next_index. */
+void **ciuki_radix_next(struct radix_tree_root *r, struct radix_tree_iter *iter)
 {
-    struct rb_node *parent = rb_parent(node);
-    if (!node->rb_left) rb_replace_child(parent, node, node->rb_right, root);
-    else if (!node->rb_right) rb_replace_child(parent, node, node->rb_left, root);
-    else {
-        struct rb_node *s = node->rb_right;
-        while (s->rb_left) s = s->rb_left;
-        if (rb_parent(s) != node) {
-            rb_replace_child(rb_parent(s), s, s->rb_right, root);
-            s->rb_right = node->rb_right; rb_set_parent(s->rb_right, s);
-        }
-        rb_replace_child(parent, node, s, root);
-        s->rb_left = node->rb_left; rb_set_parent(s->rb_left, s);
-    }
-    RB_CLEAR_NODE(node);
-}
-struct rb_node *rb_first(const struct rb_root *root) { struct rb_node *n = root->rb_node; if (!n) return NULL; while (n->rb_left) n = n->rb_left; return n; }
-struct rb_node *rb_last(const struct rb_root *root) { struct rb_node *n = root->rb_node; if (!n) return NULL; while (n->rb_right) n = n->rb_right; return n; }
-struct rb_node *rb_next(const struct rb_node *node)
-{
-    struct rb_node *parent;
-    if (RB_EMPTY_NODE(node)) return NULL;
-    if (node->rb_right) { node = node->rb_right; while (node->rb_left) node = node->rb_left; return (struct rb_node *)node; }
-    while ((parent = rb_parent(node)) && node == parent->rb_right) node = parent;
-    return parent;
-}
-struct rb_node *rb_prev(const struct rb_node *node)
-{
-    struct rb_node *parent;
-    if (RB_EMPTY_NODE(node)) return NULL;
-    if (node->rb_left) { node = node->rb_left; while (node->rb_right) node = node->rb_right; return (struct rb_node *)node; }
-    while ((parent = rb_parent(node)) && node == parent->rb_left) node = parent;
-    return parent;
+    bool found; unsigned pos = xa_pos(&r->xa, iter->next_index, &found);
+    if (pos >= r->xa.count) return NULL;
+    iter->index = r->xa.index[pos];
+    iter->next_index = iter->index + 1;
+    return &r->xa.slots[pos];
 }
 
 /* ---- dma-fence (drivers/dma-buf/dma-fence.c v6.1.100 rules) ---------------- */
@@ -602,6 +904,8 @@ void dma_fence_init(struct dma_fence *f, const struct dma_fence_ops *ops, spinlo
     f->context = context; f->seqno = seqno; f->flags = 0; f->error = 0;
 }
 void dma_fence_free(struct dma_fence *f) { kfree(f); }
+struct dma_fence *dma_fence_get(struct dma_fence *f) { if (f) kref_get(&f->refcount); return f; }
+void dma_fence_put(struct dma_fence *f) { if (f) kref_put(&f->refcount, dma_fence_release); }
 void dma_fence_release(struct kref *kref)
 {
     struct dma_fence *f = container_of(kref, struct dma_fence, refcount);
@@ -696,3 +1000,172 @@ struct dma_fence *dma_resv_iter_next(struct dma_resv_iter *c)
 }
 struct dma_fence *dma_resv_iter_first_unlocked(struct dma_resv_iter *c) { return dma_resv_iter_first(c); }
 struct dma_fence *dma_resv_iter_next_unlocked(struct dma_resv_iter *c) { return dma_resv_iter_next(c); }
+
+/* ==== fx-i915 round 2: services of the P2 units ========================== */
+/* kernel/sched/core.c schedule(): one wait step (a function: upstream also
+ * names ->schedule(rq, attr) members). */
+void schedule(void) { ciuki_i915_wait_step(); }
+
+/* kernel/sched/wait_bit.c __var_waitqueue/wake_up_var: hashed queues. */
+#define CIUKI_VAR_WQ 16u
+static struct wait_queue_head var_wq[CIUKI_VAR_WQ];
+static bool var_wq_ready;
+struct wait_queue_head *__var_waitqueue(void *p)
+{
+    if (!var_wq_ready) { for (unsigned i = 0; i < CIUKI_VAR_WQ; i++) init_waitqueue_head(&var_wq[i]); var_wq_ready = true; }
+    return &var_wq[((uintptr_t)p >> 4) % CIUKI_VAR_WQ];
+}
+struct wait_bit_key_ciuki { void *flags; int bit_nr; unsigned long timeout; };
+void wake_up_var(void *var)
+{
+    struct wait_queue_head *wq = __var_waitqueue(var);
+    struct wait_queue_entry *e, *n;
+    struct wait_bit_key_ciuki key = { var, -1, 0 };
+    list_for_each_entry_safe(e, n, &wq->head, entry) if (e->func) e->func(e, TASK_NORMAL, 0, &key);
+}
+
+/* arch/x86: the boot CPU's cache line (CLFLUSH granularity, 64 bytes on
+ * the Pentium 4/M class; 32 on the P6, where drm_clflush falls back to
+ * WBINVD through the owner's callback). */
+struct cpuinfo_x86 boot_cpu_data = { .x86_clflush_size = 64 };
+/* arch/x86/kernel/early-quirks.c: no stolen memory is adopted (the
+ * display owner's; intel-ring-gtt-reservation.md): an empty resource. */
+struct resource intel_graphics_stolen_res = { .start = 0, .end = (resource_size_t)-1, .name = "Graphics Stolen Memory", .flags = IORESOURCE_MEM };
+/* i915_utils.c i915_vtd_active: no IOMMU, not a guest. */
+bool i915_vtd_active(struct drm_i915_private *i915) { return false; }
+
+/* The aperture through the GTT (io_mapping, ciuki_i915_mm.h): the entry of
+ * each page is read back and must map a page of the leased backing; a range
+ * must map consecutive backing pages. */
+static u8 aperture_sink[PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+void __iomem *ciuki_i915_aperture_map(struct io_mapping *m, unsigned long offset, unsigned long size, bool atomic)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || !size || offset + size > p->cfg.aperture_bytes) goto refuse;
+    char *first = NULL;
+    for (unsigned long at = offset & PAGE_MASK; at < offset + size; at += PAGE_SIZE) {
+        u32 pte = p->io.pte_read(p->io.ctx, (unsigned)(at >> PAGE_SHIFT));
+        struct page *pg = (pte & 1u) ? ciuki_i915_pfn_to_page(pte >> PAGE_SHIFT) : NULL;
+        if (!pg) goto refuse;
+        char *v = (char *)pg->virtual;
+        if (!first) first = v;
+        else if (v != first + (at - (offset & PAGE_MASK))) goto refuse;
+    }
+    return (void __iomem *)(first + offset_in_page(offset));
+refuse:
+    if (!atomic) return NULL;
+    /* The atomic forms are not checked upstream: the write goes nowhere and
+     * the port faults (no request is started afterwards). */
+    ciuki_i915_log("[i915] aperture map of %lx+%lx maps no leased page\n", offset, size);
+    ciuki_i915_fault("aperture_unmapped");
+    return (void __iomem *)aperture_sink;
+}
+/* mm/vmalloc.c vmap: one range for consecutive backing pages only. */
+void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
+{
+    if (!count || !pages[0]) return NULL;
+    for (unsigned int i = 1; i < count; i++)
+        if (!pages[i] || pages[i]->virtual != (char *)pages[0]->virtual + (size_t)i * PAGE_SIZE) return NULL;
+    return pages[0]->virtual;
+}
+
+/* User copies: through the current ioctl's caller (i915_port_user); 0 or
+ * the number of bytes not copied, as Linux's copy_{from,to}_user. */
+int ciuki_i915_copy_from_user(void *dst, const void __user *src, unsigned long n)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!n) return 0;
+    if (!p || !p->user || !p->user->read || n > UINT_MAX ||
+        p->user->read(p->user->ctx, dst, (uint64_t)(uintptr_t)src, (uint32_t)n)) return (int)n;
+    return 0;
+}
+int ciuki_i915_copy_to_user(void __user *dst, const void *src, unsigned long n)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!n) return 0;
+    if (!p || !p->user || !p->user->write || n > UINT_MAX ||
+        p->user->write(p->user->ctx, (uint64_t)(uintptr_t)dst, src, (uint32_t)n)) return (int)n;
+    return 0;
+}
+static struct pid ciuki_pid = { 1 };
+struct pid *ciuki_i915_task_pid(void) { return &ciuki_pid; }
+
+/* lib/random32.c: an xorshift stream (only GGTT placement randomisation
+ * of eviction scans and test helpers consume it). */
+static u64 random_state = 0x9e3779b97f4a7c15ull;
+u64 get_random_u64(void) { random_state ^= random_state << 13; random_state ^= random_state >> 7; random_state ^= random_state << 17; return random_state; }
+void *krealloc(const void *ptr, size_t bytes, gfp_t g)
+{
+    if (!ptr || ZERO_OR_NULL_PTR(ptr)) return kmalloc(bytes, g);
+    const struct alloc_head *h = (const struct alloc_head *)ptr - 1;
+    if (h->magic != ALLOC_MAGIC) { ciuki_i915_fault("krealloc"); return NULL; }
+    if (bytes <= h->bytes) return (void *)ptr;
+    void *n = kmalloc(bytes, g);
+    if (!n) return NULL;
+    memcpy(n, ptr, h->bytes);
+    kfree(ptr);
+    return n;
+}
+void *memchr_inv(const void *start, int c, size_t bytes)
+{
+    const u8 *s = start;
+    for (size_t i = 0; i < bytes; i++) if (s[i] != (u8)c) return (void *)(s + i);
+    return NULL;
+}
+char *strrchr(const char *s, int c) { const char *r = NULL; for (;; s++) { if (*s == (char)c) r = s; if (!*s) return (char *)r; } }
+int vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
+{
+    int n = vsnprintf(buf, size, fmt, args);
+    if (!size) return 0;
+    return n < (int)size ? n : (int)size - 1;
+}
+/* lib/list_sort.c: stable (insertion sort; the lists sorted are the few
+ * engines of intel_engine_user.c). */
+void list_sort(void *priv, struct list_head *head, int (*cmp)(void *, const struct list_head *, const struct list_head *))
+{
+    LIST_HEAD(sorted);
+    while (!list_empty(head)) {
+        struct list_head *e = head->next, *pos;
+        list_del(e);
+        for (pos = sorted.prev; pos != &sorted && cmp(priv, pos, e) > 0; pos = pos->prev) ;
+        list_add(e, pos);
+    }
+    list_splice(&sorted, head);
+}
+/* drivers/dma-buf/dma-resv.c dma_resv_get_singleton: one fence for the
+ * usage, here the only or latest unsignalled one (no fence arrays exist,
+ * excluded.c); i915 calls it for the implicit-sync of a GEM wait. */
+int dma_resv_get_singleton(struct dma_resv *obj, enum dma_resv_usage usage, struct dma_fence **fence)
+{
+    struct dma_fence *found = NULL;
+    unsigned pending = 0;
+    for (unsigned i = 0; i < obj->count; i++)
+        if (obj->usage[i] <= usage && !dma_fence_is_signaled(obj->fences[i])) { found = obj->fences[i]; pending++; }
+    if (pending > 1) {
+        /* Several fences: on the one engine they are one timeline, so the
+         * latest covers the earlier ones (requests complete in order). */
+        for (unsigned i = 0; i < obj->count; i++)
+            if (obj->usage[i] <= usage && !dma_fence_is_signaled(obj->fences[i]) &&
+                obj->fences[i]->context == found->context && dma_fence_is_later(obj->fences[i], found)) found = obj->fences[i];
+    }
+    *fence = dma_fence_get(found);
+    return 0;
+}
+/* drm_cache.c drm_clflush_sg: every page of the table. */
+void drm_clflush_sg(struct sg_table *st)
+{
+    struct scatterlist *sg;
+    unsigned i;
+    for_each_sg(st->sgl, sg, st->nents, i) drm_clflush_virt_range(sg_virt(sg), sg->length);
+}
+/* drm_print.c: debug categories off; errors go to the owner's log. */
+unsigned long __drm_debug;
+void ___drm_dbg(struct _ddebug *desc, enum drm_debug_category category, const char *format, ...) { }
+void __drm_printfn_debug(struct drm_printer *p, struct va_format *vaf) { }
+void __i915_printk(struct drm_i915_private *dev_priv, const char *level, const char *fmt, ...)
+{
+    char line[192]; va_list ap; va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    ciuki_i915_log("[i915] %s", line);
+}

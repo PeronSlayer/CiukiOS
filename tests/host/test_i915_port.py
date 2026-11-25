@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""fx-i915 round 1: the Linux v6.1.100 i915 port (src/kernel/drivers/video/intel2d/i915)
+"""fx-i915 rounds 1-2: the Linux v6.1.100 i915 port (src/kernel/drivers/video/intel2d/i915)
 built for the host from the unmodified upstream units and the CiukiOS glue,
 run on the gen2/gen3 command-streamer model of tests/host/i915_port_test.c.
 Also verifies the vendored upstream bytes against their recorded hashes and
 the pinned archive, and that the i686 kernel object (scripts/build_kernel.py
 flags) exports only i915_port_* and needs only the kernel's string routines.
-Default ASan/UBSan with leak detection; --ubsan for the UBSan-only tier."""
+Default ASan/UBSan with leak detection; --ubsan for the UBSan-only tier.
+--mesa adds round 2's end to end: Mesa 7.11.2 i915 (i830) and libdrm 2.4.33
+through the intel2d owner's DRM driver (intel2d/i915_drm.c) into the port.
+--no-kernel skips the i686 compile (a quicker host iteration)."""
 from pathlib import Path
 import hashlib
 import importlib.util
@@ -95,12 +98,23 @@ def kernel_object():
                '__udivdi3', '__umoddi3', '__divdi3', '__moddi3'}
     assert set(undefined) <= allowed, sorted(set(undefined) - allowed)
     print(f'i686 kernel object: {len(objs)} units, exports {exported}, needs only {undefined} PASS', flush=True)
+    # The intel2d owner's DRM driver (round 2), a general kernel source:
+    # build_kernel.py CFLAGS and the kernel include directory.
+    drv = ROOT / 'src/kernel/drivers/video/intel2d/i915_drm.c'
+    subprocess.run(['clang', *kflags, '-I', str(ROOT / 'src/kernel/include'), '-c', str(drv), '-o', str(out / 'i915_drm.o')],
+                   check=True)
+    print('i686 kernel DRM driver intel2d/i915_drm.c (-Wall -Wextra -Werror, 4 KiB frames) PASS', flush=True)
 
 
 def host_build(san, out):
     recipe = load('i915_port', PORT / 'build.py')
     out.mkdir(parents=True, exist_ok=True)
     common = ['-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer', '-fPIC']
+    # Only the port's own headers and the compiler's: no host C library or
+    # Linux UAPI header may stand in for a service header (as the kernel's
+    # -nostdinc build).
+    resource = subprocess.run(['clang', '-print-resource-dir'], capture_output=True, text=True, check=True).stdout.strip()
+    isolate = ['-nostdinc', '-isystem', resource + '/include']
     objs = []
     for c in recipe.sources():
         flags = list(recipe.flags(c))
@@ -113,8 +127,13 @@ def host_build(san, out):
             # &i915_vm_to_ggtt(vm)->alias->vm with no alias on gen2/gen3,
             # NULL under Linux's -fno-delete-null-pointer-checks.
             flags.append('-fno-sanitize=null')
+            # include/linux/llist.h llist_for_each_entry_safe forms
+            # container_of() of the list's NULL end before testing it
+            # (member_address_is_nonnull); Linux builds with
+            # -fno-strict-overflow, under which that arithmetic wraps.
+            flags.append('-fno-sanitize=pointer-overflow')
         o = out / (c.parent.name + '_' + c.stem.replace('-', '_') + '.o')
-        subprocess.run(['clang', *common, '-ffreestanding', '-fno-builtin', '-Werror', '-Wall', *flags, *recipe.includes(),
+        subprocess.run(['clang', *common, *isolate, '-ffreestanding', '-fno-builtin', '-Werror', '-Wall', *flags, *recipe.includes(),
                         '-c', str(c), '-o', str(o)], check=True)
         objs.append(o)
     script = out / 'i915_port.map'
@@ -137,10 +156,31 @@ def main():
     # The hand-over scenario runs the real 2D owner (intel2d/engine.c) on the
     # same model, as the kernel's intel2d driver leases the engine.
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                    '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/i915_port_test.c'),
+                    '-D__user=', '-I', str(ROOT / 'src/kernel/include'), '-I', str(LINUX / 'include/uapi'),
+                    str(ROOT / 'tests/host/i915_port_test.c'),
                     str(ROOT / 'src/kernel/drivers/video/intel2d/engine.c'), str(ROOT / 'tests/host/display_driver_stubs.c'),
                     str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    if '--mesa' in sys.argv:
+        mesa_end_to_end(san, ubsan, common, lib, out)
+
+
+def mesa_end_to_end(san, ubsan, common, lib, out):
+    """Round 2: the complete Mesa 7.11.2 classic i915 driver and libdrm 2.4.33
+    libdrm_intel (sdk/mesa/drivers/i915) through the copied ioctl records
+    into this port on the same model (tests/host/mesa_i915_kernel_test.c)."""
+    mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
+    i915 = load('i915_recipe', ROOT / 'sdk/mesa/drivers/i915/recipe.py')
+    mlib = mesa.build(ROOT / 'build/host' / ('mesa-r128-ubsan' if ubsan else 'mesa-r128-sanitize'), sanitize=san)
+    includes = [a for p in [str(ROOT), str(ROOT / 'tests/host'), *mesa.includes(), *i915.i915_includes(ROOT)] for a in ('-I', p)]
+    e2e = out / 'mesa_i915_kernel_test'
+    subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D__user=',
+                    '-Wno-unused-parameter', '-Wno-unused-function', *includes,
+                    str(ROOT / 'tests/host/mesa_i915_kernel_test.c'), str(ROOT / 'src/kernel/drivers/video/intel2d/engine.c'),
+                    str(ROOT / 'src/kernel/drivers/video/intel2d/i915_drm.c'),
+                    str(ROOT / 'tests/host/display_driver_stubs.c'), str(lib), f'-Wl,-rpath,{out}', str(mlib), '-lm', '-pthread',
+                    '-o', str(e2e)], check=True)
+    subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
 
 
 main()

@@ -545,7 +545,16 @@ struct comm_slot {
 };
 static struct comm_slot comm_slots[K32_COMM_OVL_MAX];
 static volatile uint32_t comm_busy, comm_tracked;
-static void comm_lock(void) { while (__atomic_exchange_n(&comm_busy, 1, __ATOMIC_ACQUIRE)) Sleep(0); }
+/* comm_busy holds its owner's thread ID: k32_comm_thread_cleanup releases a
+ * lock its stopped victim held (termination takes effect at the victim's next
+ * user return, also after a preemption inside these short sections). */
+static void comm_lock(void) {
+  uint32_t self = GetCurrentThreadId(), expected = 0;
+  while (!__atomic_compare_exchange_n(&comm_busy, &expected, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    expected = 0;
+    Sleep(0);
+  }
+}
 static void comm_unlock(void) { __atomic_store_n(&comm_busy, 0, __ATOMIC_RELEASE); }
 static int comm_device_name(const char *name) {
   if (!name) return 0;
@@ -660,6 +669,31 @@ static void comm_unregister(struct comm_op *op) {
   for (unsigned k = 0; !s && k < K32_COMM_OVL_MAX; k++)   /* a closing handle has handle 0 */
     for (unsigned i = 0; i < K32_COMM_OPS_MAX; i++) if (comm_slots[k].ops[i] == op) s = &comm_slots[k];
   for (unsigned i = 0; s && i < K32_COMM_OPS_MAX; i++) if (s->ops[i] == op) s->ops[i] = 0;
+  comm_unlock();
+}
+/* Synchronous operations belong to the waiting caller, and an asynchronous
+ * one to its issuer until comm_queue hands it to a worker (queued); then the
+ * worker owns it until completion (the API requires live buffers). Remove
+ * the stopped thread's records without reading data, events, OVERLAPPED or
+ * outputs. An unqueued asynchronous record would otherwise keep its
+ * direction's worker waiting for an issue that never ends. Its completion
+ * routine record is released only when comm_finish has not started (it
+ * marks the operation finished before handing the routine on). */
+static void comm_apc_free(struct comm_apc *apc);
+void k32_comm_thread_cleanup(DWORD tid) {
+  uint32_t held = tid;
+  if (tid && tid != GetCurrentThreadId())
+    __atomic_compare_exchange_n(&comm_busy, &held, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  comm_lock();
+  for (unsigned k = 0; k < K32_COMM_OVL_MAX; k++)
+    for (unsigned i = 0; i < K32_COMM_OPS_MAX; i++) {
+      struct comm_op *op = comm_slots[k].ops[i];
+      if (op && op->thread == tid && (!op->async || !op->queued)) {
+        comm_slots[k].ops[i] = 0;
+        if (!op->finished) comm_apc_free(op->apc);
+        k32_free(op, sizeof(*op));
+      }
+    }
   comm_unlock();
 }
 static DWORD comm_sum(DWORD constant, DWORD multiplier, DWORD bytes) {
@@ -848,16 +882,16 @@ static BOOL comm_rw(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov, 
   if ((!data && n) || (!done && !ov)) return parameter();
   DWORD timeouts[5];
   if (!control(h, 1, timeouts, sizeof(timeouts), 0)) return 0;   /* GetCommTimeouts */
-  struct comm_op local, *op = &local;
+  struct comm_op *op = k32_alloc(sizeof(*op));
   int head = 1, overlapped = 0, async = ov && comm_kind(h) == 2;
-  if (async && !(op = k32_alloc(sizeof(*op)))) { SetLastError(8); return 0; }   /* the worker owns it */
+  if (!op) { SetLastError(8); return 0; }
   w32_fill(op, 0, sizeof(*op));
   op->handle = h;
   op->kind = write ? COMM_WRITE : COMM_READ;
+  op->thread = GetCurrentThreadId();
   op->async = async;   /* before registering: the head rule counts asynchronous operations */
   DWORD e = comm_register(op, &head, &overlapped);
-  if (e) return comm_fail(op, async, e);
-  op->thread = GetCurrentThreadId();
+  if (e) return comm_fail(op, 1, e);
   op->data = data;
   op->bytes = n;
   op->ov = async ? ov : 0;
@@ -876,19 +910,20 @@ static BOOL comm_rw(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov, 
   if (!comm_step(op, head && n ? n : 0, 0, 0)) {
     e = GetLastError();
     if (async) ov->internal = K32_COMM_STATUS_ERROR(e);
-    return comm_fail(op, async, e);
+    return comm_fail(op, 1, e);
   }
   op->tried = head;
   if (head && (op->done == n || (op->any && op->done) || !comm_next(op))) {
     if (done) *done = op->done;
     if (async) comm_finish(op, 0);
-    else comm_unregister(op);
+    else { comm_unregister(op); k32_free(op, sizeof(*op)); }
     return 1;
   }
   if (!async) {
     e = comm_run(op);
     if (done) *done = op->done;
     comm_unregister(op);
+    k32_free(op, sizeof(*op));
     if (e) { SetLastError(e); return 0; }
     return 1;
   }

@@ -299,9 +299,13 @@ static void qualification(void *arg)
     struct tdfx_engine *e=pending_engine;
     struct vfs *vfs=pending_vfs;
     const struct pci_func *pci=display_driver_owner();
+    enum tdfx3d_chip chip=TDFX3D_VOODOO3;
+    /* fx-tdfxall: 121a:0005 Voodoo3, 121a:0007/0009 VSA-100 (tdfx3d_chip_of);
+     * a multichip board reaches here only through the 2D owner's topology
+     * proof and is driven on its master die. */
     if (!e || !pci || !vfs || !e->active || e->quarantined || !e->cpu_safe ||
-        pci->vendor!=0x121a || (pci->device!=5 && pci->device!=9) ||
-        !tdfx3d_framebuffer_format(pci->device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100,&e->fb)) { refused(pci,"identity_mode_store",-ENODEV); return; }
+        tdfx3d_chip_of(pci->vendor,pci->device,&chip) ||
+        !tdfx3d_framebuffer_format(chip,&e->fb)) { refused(pci,"identity_mode_store",-ENODEV); return; }
     /* Never overwrite an inherited command ring or AGP producer. Direct
      * PCI submission requires both command FIFOs disabled and empty.
      * H3 h3regs.h:117-145, h3defs.h:1152-1155,1274; H5:190-218,1802,2093. */
@@ -316,7 +320,6 @@ static void qualification(void *arg)
     }
     engine=e;
     uint64_t started=now(0);
-    enum tdfx3d_chip chip=pci->device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100;
     uint32_t scanout=render3d_scanout_bytes(&e->fb);
     if (scanout>UINT32_MAX-16383u) { refused(pci,"extent_overflow",-EINVAL); return; }
     uint32_t first=(scanout+16383u)&~8191u;
@@ -388,8 +391,8 @@ static void qualification(void *arg)
         device.marker_fresh=!error;
     }
     if (!error) {
-        klog("[3d] probe driver=tdfx phase=armed pci=%04x:%04x revision=%u generation=%u bpp=%u vram=%u scanout=%u cursor=%u heap_first=%u heap_bytes=%u texture_first=%u texture_bytes=%u mmio_extra=4096 marker=durable",
-            pci->vendor,pci->device,pci->revision,device.generation,e->fb.bpp,g_boot.display.vram_bytes,
+        klog("[3d] probe driver=tdfx phase=armed pci=%04x:%04x revision=%u dies=%u generation=%u bpp=%u vram=%u scanout=%u cursor=%u heap_first=%u heap_bytes=%u texture_first=%u texture_bytes=%u mmio_extra=4096 marker=durable",
+            pci->vendor,pci->device,pci->revision,e->dies,device.generation,e->fb.bpp,g_boot.display.vram_bytes,
             e->fb.size,e->cursor_offset,device.heap.first,device.heap.bytes,device.texture_first,device.texture_bytes);
         const struct render3d_host host={0,alloc,free_mem,now,yield_cpu};
         reason="qualification"; error=tdfx3d_qualify(&device,&host);

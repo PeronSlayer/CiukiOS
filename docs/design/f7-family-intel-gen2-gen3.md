@@ -291,3 +291,219 @@ section 1) or tester logs, after P3.
 - Windows 98 Resource Kit (read-only): `wrkc24_3.htm` 208 (DIB engine for everything not
   accelerated; acceleration added incrementally), 214 (fallback to the generic driver when
   a display driver fails). No text is copied.
+
+## 12. Round 2 amendment (2026-11-25 05:09)
+
+Directive round 2 (lead, 01:59): the request/timeline/VMA/GEM units in place of the
+round-1 stand-ins, on fx-gpuplat's linuxdrm services where they have landed (thin adapter
+otherwise, listed), the gen2 classic Mesa client through libdrm_intel to a first rendered
+triangle in the host model, the verifier (fx-gpuplat lead decision D5), the intel2d
+hand-over; then gen3 on the shared Gallium core. The merge of `wt/beta-img53L` the lead
+started here (head `f9b6527e9`) carries fx-gpuplat round 1 only; its rounds 2 and 3
+(`4776170b9`, `fe637d3ad`: `drivers/video/linuxdrm`) reached the integration later, so this
+round keeps the thin adapters of section 13.
+
+**P2 done: the port is the upstream GEM stack.** `seam.c` is gone. The recipe compiles 57
+unmodified `drivers/gpu/drm/i915` units (round 1's 6 plus `i915_request.c`, `i915_active.c`,
+`i915_sw_fence.c`, `i915_scheduler.c`, `i915_syncmap.c`, `gt/intel_timeline.c`,
+`gt/intel_context.c`, `gt/intel_breadcrumbs.c`, `gt/intel_engine_cs.c`, `gt/intel_engine_pm.c`,
+`gt/intel_gt_pm.c`, `gt/intel_gt_requests.c`, `intel_wakeref.c`, `i915_vma.c`,
+`i915_vma_resource.c`, `gt/intel_ggtt.c`, `i915_gem_gtt.c`, `i915_gem_evict.c`,
+`gt/intel_ggtt_fencing.c`, the GEM object, internal, pages, domain, region, clflush, ww,
+create, tiling, wait, busy, throttle, context and execbuffer units, `i915_gem.c`,
+`i915_getparam.c`, `gt/intel_gt.c`, `gt/intel_reset.c`, `gt/intel_gtt.c`,
+`gt/intel_engine_user.c`, `gt/intel_engine_heartbeat.c`, `gt/intel_gt_buffer_pool.c`,
+`gt/intel_renderstate.c`, `gt/intel_workarounds.c`, `intel_uncore.c`, `i915_drm_client.c`,
+`i915_sw_fence_work.c`, `i915_cmd_parser.c`, `i915_config.c`, `i915_scatterlist.c`,
+`i915_user_extensions.c`), `drivers/char/agp/intel-gtt.c`, `lib/rbtree.c` and
+`drivers/gpu/drm/drm_mm.c`: 60 upstream units and 6 glue files in one object exporting
+only `i915_port_*`; 284 vendored files, all byte-identical (`UPSTREAM.json` `changes` is
+empty). The seam (`i915_port.h`) is now Linux's own interface: `i915_port_create` (the
+`i915_driver_probe` GEM/GT subset on the lease: GGTT probe and init ballooned to the
+window, the memory regions, `i915_gem_init`/`intel_gt_init`), `i915_port_open`/`close`
+(`drm_open`/`drm_release` with `i915_driver_open`/`postclose`), `i915_port_ioctl` and
+`i915_port_ioctl_out` (`drm_ioctl` semantics over the `i915_driver.c` 1835-1893 table),
+`i915_port_pread` (the DRI2 swap's read), `i915_port_poll`, `destroy`, `abandon`,
+`stats`. Glue (each function names the upstream lines it follows): `probe.c` (probe and
+teardown order, ballooning, polled breadcrumbs), `drm.c` (the DRM core subset, section
+13), `region.c` (`i915_gem_shmem.c`'s region with the leased window as backing: shmem is
+the window, decision 1 as proposed; pages cleared on allocation; stolen region empty),
+`verifier.c` (below), `excluded.c` (functions of units not compiled: ABSENT, REFUSED,
+EXCLUDED).
+
+**Verifier (D5).** `verifier.c` wraps the engine's `emit_bb_start`: execbuffer's batch is
+copied through the GTT into a kernel-owned shadow pool, verified there and run from the
+shadow (the client can no longer change it). Admitted: the MI no-ops/flush/user interrupt/
+batch end, the 2D blits Mesa and the 2D owner use, the gen2 3D state of libdrm 2.4.33's
+`decode_3d_i830/1c/1d` plus `_3DSTATE_COLOR_FACTOR_N` (Mesa 7.11.2 `i830_reg.h` 53-54,
+`i830_texblend.c` 90-91, absent from the decoder), inline `3DPRIMITIVE`. Refused:
+everything else (chaining, stores, register loads, waits, display commands, indirect
+vertices). Every address a command names must lie, with the extent it can touch, inside
+one GGTT binding of an object of the submitting file that this execbuffer lists.
+Round-2 review closed five holes the first version had:
+
+1. **Signed blit pitches.** BR13/BR11 pitches are signed 16-bit (Mesa 21.3.9
+   `intel_blit.c` 262-265; Mesa 7.11.2 passes negative pitches for flipped copies,
+   `intel_tex_copy.c` 129-133 and `intel_pixel_read.c` 118-121). The first version read
+   them unsigned, so a negative pitch could make the hardware write below a client's
+   object while the check passed. The scan direction of a negative pitch is not stated in
+   the sources consulted (decision 9), so a rectangle is admitted only when it is inside one
+   binding under both readings (rows at `base + y*pitch` and at `base + y*|pitch|`); XY
+   coordinates with bit 15 set are refused; the arithmetic is 64-bit.
+2. **Texture state persists between batches** (gen2 has no context image). Every shadow
+   now starts with a 32-dword kernel prologue that loads the four map units with a 1x1 map
+   in a kernel-owned scratch page (the pool's first page), disables cube faces and sets
+   cartesian coordinates; a client map is checked at each primitive.
+3. **Map extents.** The first version allowed `2 x height x pitch`. Now: the whole mip
+   chain of `i915_tex_layout.c` `i915_miptree_layout_2d` (the layout Mesa 7.11.2 uses on
+   gen2, `intel_mipmap_tree.c` 91-94: `ALIGN(h, 2)` rows per level down to 1x1, so a 256x1
+   map reads 18 rows), or for a unit with cube faces enabled or vector coordinates the cube
+   layout of `i915_miptree_layout_cube` (127-128: 4 x dim rows of a double pitch), plus the
+   widest row of the format. Tiled or fenced maps and tiled 3D buffers are refused (the SDK
+   personality never creates tiling).
+4. **Pattern size**: `XY_SETUP_BLT`'s pattern is checked for 256 bytes (8x8 at 32 bpp).
+5. **Only this execbuffer's objects.** The first version admitted any GGTT binding of the
+   file's objects. An object the execbuffer does not list has no guarantee: a `GEM_CLOSE` or
+   an eviction can unbind it and reuse its range before the queued batch runs. Before
+   `emit_bb_start`, `eb_move_to_gpu` makes every listed object active on the request
+   (`_i915_vma_move_to_active` adds `&rq->fence` to the object's reservation,
+   `gem/i915_gem_execbuffer.c` 2081-2142, `i915_vma.c` 1866-1925); execbuffer holds their
+   locks meanwhile (6.1 validates with `PIN_VALIDATE`, no pin count, `i915_gem_gtt.h` 47) and
+   the request keeps them bound until it retires. The verifier now admits only bindings of
+   objects whose reservation carries this request's fence. libdrm lists every object Mesa
+   relocates against (`intel_bufmgr_gem.c` `drm_intel_gem_bo_process_reloc2`), so Mesa's
+   batches are unaffected; the host test adds the refused case.
+
+The host model now executes signed pitches (the linear reading) and the end-to-end test
+draws a mip-mapped 2D texture and a cube map with real Mesa: both pass the verifier
+(before the `COLOR_FACTOR_N` admission, Mesa's first textured batch was refused, which ends
+the client: `intel_batchbuffer.c` 138-140 exits on any execbuffer error).
+
+**Shrinker bookkeeping (round-2 review).** `i915_gem_object_make_unshrinkable/
+shrinkable/purgeable` were empty stand-ins while the compiled `__i915_gem_object_set_pages`
+(`gem/i915_gem_pages.c` 77-94) links every shrinkable (internal) object onto
+`mm.shrink_list`: freed objects stayed linked (a dangling list a later `list_add_tail`
+would write through) and `i915_gem_cleanup_early`'s `drm_WARN_ON(shrink_count)` fired at
+every destroy. `excluded.c` now reproduces `i915_gem_shrinker.c` 475-588 (list bookkeeping
+only; no shrinker is registered, `i915_gem_shrink` frees nothing). Every host scenario now
+fails on any upstream `WARN`/`drm_WARN_ON` (generic `WARN` prints a `WARN file:line` record).
+
+**The kernel DRM driver** (`drivers/video/intel2d/i915_drm.{h,c}`, DRM driver id 15 =
+`CM_I915_DRIVER_ID`; 11-14 stay the Gallium families of gpu-platform-complete.md 7.3; no
+ABI number is used: the id is a convention between the kernel driver and the SDK, as 6-10
+are). OPEN: the owner's `begin` (intel2d `intel_engine_handover`, the lease and the
+scanout), `i915_port_create`, `i915_port_open`; CONTROL_REF: one Linux i915/core ioctl per
+request (`i915_port_ioctl`, out bytes from `i915_port_ioctl_out`), user pointers through the
+transport's `drm_user_copy`; `INTEL_I915_SWAP` (wire.h `CM_I915_SWAP`): the back buffer is
+read with GEM PREAD (which waits for its rendering) straight into the leased scanout, one
+read for a full-width drawable, else one per row, through a sink that accepts only
+addresses inside the scanout; CLOSE: `i915_port_close`, `i915_port_destroy` (`-EBUSY` keeps
+everything for the next close; a lost lease abandons), the owner's `end` (take-back); a port
+fault quarantines the service. The PRESENT kinds are refused (the SDK presents through the
+swap, `window_present` 0). It is compiled into the kernel (build_kernel.py) but **no render3d
+backend registers it yet**: the owner's platform side is P3 (section 13).
+
+**The gen2 client** (`sdk/mesa/drivers/i915`): the complete Mesa 7.11.2 classic i915
+driver (`DRIVER_SOURCES`, unchanged; gen2 runs its `i830_*` context) and libdrm 2.4.33
+`libdrm_intel` (`libdrm_intel_la_SOURCES`, unchanged) in the shared classic library
+(`sdk/mesa/build.py` FAMILIES, `drivers.c` registry entry `cm_i915_driver`), with a static
+DRI2 loader and libdrm personality (`i915.c`: GEM objects of the client as DRI2 buffers,
+flink names valid only in the same DRM file, RAM shadows for GEM_MMAP/MMAP_GTT kept
+coherent through PWRITE/PREAD, `SET_TILING` answered `I915_TILING_NONE`), the wire
+(`wire.c`: one `CIUKI_DRM_CONTROL_REF` per request whose resource is the Linux ioctl number)
+and the forced include `platform.h`. Every unit of the family compiles with the CiukiOS
+SDK compiler in the native and PE (`opengl32.dll`) profiles; the CiukiOS glue also with
+`-Wall -Wextra -Werror` and the 4 KiB frame limit.
+
+**Evidence (host model, `tests/host/test_i915_port.py [--mesa]`).** All four gen2 IDs:
+upstream probe and GT init, 67 EXECBUFFER2 with relocations, ring wrap, CS-TLB copy and
+pinned paths, faults (stuck HIC, hung engine), refusals, the verifier's 18 refusal cases (10 + 8)
+and its texture-state prologue, 915G probe to `i915_init_ggtt`, the intel2d hand-over
+chain; end to end: Mesa 7.11.2 i830 through the SDK personality, the copied records and the
+kernel DRM driver into the port, a clear, a flat triangle, a mip-mapped texture and a cube
+map, `glReadPixels` and the kernel present agree, no fallback, no GL error; 845G and 855GM
+hand the real intel2d owner over at OPEN and take it back at CLOSE (2D fill afterwards),
+830M and 865G (refused by the 2D owner) on a direct lease. Not evidence: silicon behaviour,
+interrupts, real chipset flushes (section 9 unchanged).
+
+## 13. Thin adapters, linuxdrm switch-over, P3 and gen3 (round 2)
+
+Thin adapters this round keeps because fx-gpuplat's linuxdrm layer is not in this merge
+base (each is replaced, not extended, when it is):
+
+| Adapter (this port) | Upstream it reproduces | Replaced by (gpu-platform-complete.md on the integration head) |
+| --- | --- | --- |
+| `i915/drm.c`: `drm_file` alloc/free, GEM handles, flink/open (same-file names only), `drm_ioctl` copies and `drm_ioctl_permit`, `drm_managed` | `drm_file.c` 145-300, `drm_gem.c` 149-915, `drm_ioctl.c` 520-890, `drm_managed.c` | the 18 linuxdrm units (section 11) through `linuxdrm_open/close/ioctl/ioctl_out` (4.1), which `i915_port_open/close/ioctl/ioctl_out` already mirror |
+| `lib/rbtree.c`, `drm_mm.c` compiled into the port's object (local symbols) | themselves | linuxdrm's copies (section 5), one per image |
+| `intel2d/i915_drm.c` (`struct drm_driver` id 15) | the X server's DRI2 swap; `drm_open`/`drm_release` | `linuxdrm_ciuki_driver` + `linuxdrm_ciuki_register` with a present hook (4.1, 4.8) |
+| `i915/port.c` services (locks, waits, work items, allocation, MMIO tokens, GTT gate) | the kernel services | linuxdrm's service header where it covers them; the GTT gate and publication proof stay i915 glue |
+| `excluded.c` shrinker bookkeeping | `i915_gem_shrinker.c` 475-588 | the upstream unit, if a shrinker is ever wanted |
+
+The i915 module then registers as a `linuxdrm_module` (`name` "i915", `family` 15, no
+TTM/AGP/IRQ/FIRMWARE services; KMS per D3, below) with its own probe glue (`probe.c`).
+
+**P3 remaining** (the production path): the owner's platform file (`i915_port_io` over the
+kernel's MMIO, PCI configuration read, GTT and cache services; the window reservation at
+OPEN, decision 2; presenter sections; the render3d backend whose `.drm` is
+`intel_i915_drm_driver`, admitted only after a hardware probe of this boot, as
+`nv2d/mesa_platform.c` does), the self-test check that runs the probe on a board, the GL
+harness family on the new path, and the full-stack host test through `drm.c` and the WGL
+front end (the current end-to-end test calls the driver's callbacks directly).
+
+**KMS (fx-gpuplat D3).** xf86-video-intel 2.21.15 needs KMS, so on the 2D lane the i915
+module becomes the mode provider; fx-gpuplat round 4 publishes the KMS object core. Until
+then the port compiles no `display/` unit and the intel2d owner keeps modes (P4).
+
+**Gen3 (P6), not started this round.** Kernel: the engine stays down on 915G until the IFP
+chipset-flush page is leased (decision 5); `intel-gtt.c` `i9xx_setup_flush` uses the BIOS
+IFP page without a configuration write when its enable bit is set, so the proposal is to
+lease that page when enabled and refuse gen3 otherwise; the verifier gains the gen3 3D
+state (`i915_reg.h`, `decode_3d_1d` gen3 entries, `LOAD_STATE_IMMEDIATE_1` with S0/S1
+vertex buffers through the same binding check). Client: MG21 `src/gallium/drivers/i915`
+and `src/gallium/winsys/i915/drm` (57 files, section 3) with libdrm 2.4.110 `intel/` (the pin
+fx-gpuplat 7.4 proposes; MG21 needs ≥ 2.4.75), derived into `sdk/gallium/manifest.json`
+by re-running the meson oracle with `-Dgallium-drivers=swrast,i915` (7.1), a `cg_family`
+`CG_FAMILY_I915` (14) whose `screen_create` calls `i915_drm_winsys_create` on the libdrm
+personality, and a gen3 3D model in the host fixture. Evidence: host model, then a 915G
+board or tester logs.
+
+**Decision added.**
+
+9. **Negative blit pitches.** The verifier admits a negative-pitch blit only when both
+   readings stay inside the client's binding; Mesa's flipped copies (window-system
+   `glCopyTexSubImage`, `glReadPixels` with `GL_PACK_INVERT_MESA` into a PBO) use a
+   negative pitch from the object's base with rows `y >= 0`, so under the linear reading
+   every row after the first lies below the object: they are refused (a copy of one row
+   passes) and end the client (`intel_batchbuffer.c` 138-140). Options: keep the refusal; or establish the
+   hardware's reading on a board (a probe blit with a negative pitch into a scratch object,
+   read back) and admit the one reading it shows. Recommendation: the board probe during
+   P7, refusal until then.
+
+Research added this round: Linux v6.1.100 `gem/i915_gem_shrinker.c` 460-588,
+`gem/i915_gem_pages.c` 60-94, `i915_gem.c` 1270-1285, `drm_file.c`, `drm_gem.c`,
+`drm_ioctl.c`, `drm_managed.c` (the lines in `i915/drm.c`); Mesa 7.11.2 `i830_reg.h`
+(266-320, 521-620), `i830_texstate.c` 160-300, `i830_texblend.c` 85-95,
+`i915_tex_layout.c` 100-240, `intel_mipmap_tree.c` 85-100, `intel_blit.c` 86-215,
+`intel_tex_copy.c` 120-160, `intel_pixel_read.c` 110-160, `intel_batchbuffer.c` 110-145;
+Mesa 21.3.9 `src/mesa/drivers/dri/i915/intel_blit.c` 250-320 (signed 16-bit pitch);
+libdrm 2.4.33 `intel_decode.c` `decode_3d_1d` (1177-1240); a web search for the Intel
+blitter's negative-pitch semantics found only that the field is a signed 16-bit value
+(mesa-dev review "intel/isl: Add support for blitter restrictions", 2017-07,
+`https://lists.freedesktop.org/archives/mesa-dev/2017-July/164001.html`; Intel Ivy Bridge
+PRM Vol 1 Part 4, `https://www.x.org/docs/intel/IVB/IHD_OS_Vol1_Part4.pdf`, BR13), not the
+scan direction (decision 9).
+
+**Round-2 closure (2026-11-25 08:38).** Owner `end` semantics, fixed in `i915_drm.h`
+to match the code: `lost = 0` after a successful destroy and after a failed
+`i915_port_create` (which puts everything back before it returns), so the 2D owner takes the
+engine back; `lost = 1` only for a faulted or stranded port (destroy `-EIO`, `-EBUSY`,
+`-ENODEV`), after which the owner stays stopped and the service is quarantined. Client
+stack: libdrm 2.4.33 `aub_build_dump_ringbuffer` (`intel_bufmgr_gem.c` 1910-1913,
+`uint32_t ringbuffer[4096]`) is inlined through `aub_exec` (2138) into
+`drm_intel_gem_bo_mrb_exec2`, a 16,500-byte frame on i686 at every execbuffer even with AUB
+dumping off; upstream code, unchanged. Native threads have 1 MiB stacks (`sdk/mesa/build.py`
+fx-d3dsav note); a Win32 client's stack comes from its PE header's reserve. Recorded for the
+stack budget if a desktop path ever links this family. P3 sizing for the next round: the i810 owner's equivalent (`i810/i8103d_owner.c`,
+`i8103d_probe.c`, `i8103d_runtime.c`: reservation producer, liveness check of the leased GTT
+range, presenter sections, probe worker and qualification) is about 850 lines; the i915
+platform side needs decisions 1, 2 and 7 first.

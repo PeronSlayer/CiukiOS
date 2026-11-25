@@ -1,0 +1,567 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-i915 round 2: the CiukiOS gen2 batch verifier (platform glue; lead
+ * decision D5 of docs/design/gpu-platform-complete.md: families whose
+ * upstream kernel has no command parser get a CiukiOS verifier built from
+ * the upstream command definitions, as the classic tdfx and SiS ports).
+ *
+ * Linux v6.1.100 runs gen2/gen3 batches unparsed (i915_cmd_parser.c only
+ * has gen7/gen9 tables; intel_engine_requires_cmd_parser is false), with
+ * MI_BATCH_NON_SECURE as the only fence, and every address in the GGTT is
+ * reachable from a batch. CiukiOS admits a client's batch only after this
+ * check, on a copy no client can reach:
+ *  - Hook: the engine's emit_bb_start (set by the upstream
+ *    intel_ring_submission_setup, wrapped after intel_gt_init). execbuffer
+ *    calls it once per batch after the relocations are written; the
+ *    verifier copies the batch through the GTT into a kernel-owned shadow
+ *    pool, verifies the copy and hands the original emit_bb_start the
+ *    shadow's address (the i830 CS-TLB copy then runs on the shadow). A
+ *    refusal returns -EACCES, which execbuffer turns into an error request
+ *    whose payload is skipped (i915_request_set_error_once), and the ioctl
+ *    fails.
+ *  - Lengths: libdrm 2.4.33 intel/intel_decode.c (decode_mi, decode_2d,
+ *    decode_3d_i830, decode_3d_1c, decode_3d_1d, decode_3d_primitive);
+ *    encodings: Mesa 7.11.2 intel_reg.h and i830_reg.h, Linux v6.1.100
+ *    gt/intel_gpu_commands.h. Every command must be in the admitted set,
+ *    lie wholly inside the batch, and the batch must end with
+ *    MI_BATCH_BUFFER_END.
+ *  - Admitted: MI_NOOP, MI_FLUSH, MI_USER_INTERRUPT, MI_BATCH_BUFFER_END;
+ *    COLOR_BLT, SRC_COPY_BLT, XY_COLOR_BLT, XY_SRC_COPY_BLT, XY_SETUP_BLT,
+ *    XY_TEXT_IMMEDIATE_BLT; the gen2 3D state of decode_3d_i830/1c/1d and
+ *    inline 3DPRIMITIVE. Refused: everything else, notably
+ *    MI_BATCH_BUFFER_START (chaining), MI_STORE_DATA_IMM/INDEX,
+ *    MI_LOAD_REGISTER_IMM, MI_WAIT_FOR_EVENT, display commands, indirect
+ *    3DPRIMITIVE and LOAD_INDIRECT (Mesa 7.11.2 forces inline vertices on
+ *    gen2: intel_screen.c no_vbo).
+ *  - Addresses: every address a command names (blit source and
+ *    destination, 3D colour and depth buffers, texture maps) must lie, with
+ *    the extent the command can touch, inside one GGTT binding of an object
+ *    of the submitting DRM file that this execbuffer lists (active on the
+ *    request until it retires; client_ranges). A primitive requires the
+ *    colour and depth buffers and the drawing rectangle to be set in the
+ *    same batch (gen2 has no context image: state left by another client
+ *    is never used), which Mesa's i830 path does (i830_new_batch marks all
+ *    state dirty).
+ *  - Texture state (round 2 review): gen2 keeps the texture map, cube and
+ *    coordinate-set state of the previous batch, possibly another
+ *    client's. Every shadow therefore starts with a kernel prologue that
+ *    loads all four map units with a 1x1 map in a kernel-owned scratch page,
+ *    disables their cube faces and sets cartesian coordinates; a unit the
+ *    batch loads is checked at each primitive with the extent the hardware
+ *    can read: the whole mip chain of i915_tex_layout.c
+ *    i915_miptree_layout_2d (the layout Mesa 7.11.2 uses on gen2,
+ *    intel_mipmap_tree.c 91-94), or for a unit with cube faces enabled or
+ *    vector coordinates the cube layout of i915_miptree_layout_cube (4 x dim
+ *    rows of a double pitch, 127-128). Tiled or fenced maps and tiled 3D
+ *    buffers are refused: the SDK personality never creates tiling
+ *    (sdk/mesa/drivers/i915/i915.c SET_TILING).
+ *  - Blit pitches and coordinates (round 2 review): BR13/BR11 pitches are
+ *    signed 16-bit (Mesa 21.3.9 intel_blit.c 262-265; Mesa 7.11.2 passes
+ *    negative pitches for flipped copies, intel_tex_copy.c 129-133,
+ *    intel_pixel_read.c 118-121). Which scan lines a negative pitch walks
+ *    is not stated by the sources consulted, so a negative-pitch rectangle
+ *    is admitted only when it lies inside one client binding under both
+ *    readings (rows at base + y * pitch, and the same rows at base + y *
+ *    |pitch|); XY coordinates with bit 15 set are refused. The address
+ *    arithmetic is 64-bit: nothing wraps. */
+#include "port.h"
+#include "gt/intel_engine.h"
+#include "gt/intel_context.h"
+#include "gt/intel_gt.h"
+#include "gem/i915_gem_context_types.h"
+#include "gem/i915_gem_internal.h"
+#include "gem/i915_gem_object.h"
+#include "i915_file_private.h"
+#include "i915_request.h"
+#include "i915_vma.h"
+
+#define POOL_BYTES (256u * 1024u)       /* the "batch pool" of the window budget (f7-family-intel-gen2-gen3.md 6) */
+#define SCRATCH_BYTES 4096u              /* the pool's first page: the prologue's texture map, never handed out */
+#define DATA_BYTES (POOL_BYTES - SCRATCH_BYTES)
+#define BATCH_MAX (64u * 1024u)
+#define RECORDS 64u
+#define UNITS 4u                         /* gen2 texture map units (i830_reg.h LOAD_TEXTURE_MAP0 << unit) */
+#define PROLOGUE_DWORDS (UNITS * 8u)     /* per unit: LOAD_STATE_IMMEDIATE_2 (6), MAP_CUBE (1), MAP_COORD_SET (1) */
+#define PROLOGUE_BYTES (PROLOGUE_DWORDS * 4u)
+struct record { struct i915_request *rq; u32 start, bytes; };
+struct verifier {
+    int (*emit_bb_start)(struct i915_request *, u64, u32, unsigned int);
+    struct i915_vma *pool;
+    u8 *map;
+    u32 head, tail;                       /* bytes of the data area: [tail, head) in use, circular */
+    struct record rec[RECORDS];
+    unsigned first, count;
+    u32 prologue[PROLOGUE_DWORDS];
+    u32 words[BATCH_MAX / 4];
+    struct range { u32 start, end; } ranges[512];
+    unsigned nranges;
+};
+static struct verifier *V;
+
+static int refuse(const char *why, u32 at, u32 dw0)
+{
+    struct i915_port *p = ciuki_i915_current;
+    ciuki_i915_log("[i915] batch refused at dword %u (%08x): %s\n", at, dw0, why);
+    if (p) p->stats.refused_batches++;
+    return -EACCES;
+}
+/* The GGTT ranges of the submitting file's objects that this execbuffer
+ * lists. eb_move_to_gpu has already made each listed object active on the
+ * request (_i915_vma_move_to_active adds &rq->fence to the object's
+ * reservation: gem/i915_gem_execbuffer.c 2081-2142, i915_vma.c 1866-1925);
+ * while execbuffer runs it holds their locks (its eb_pin_vma pins with
+ * PIN_VALIDATE, no pin count: i915_gem_gtt.h 47) and afterwards the
+ * request keeps them bound until it retires, so no unbind can move another
+ * object under an address the batch names. An object of the file the list
+ * leaves out has no such guarantee: a GEM_CLOSE or an eviction could unbind
+ * it and reuse its range before the queued batch runs, so its binding is
+ * not admitted (fx-i915 round 2 review; libdrm lists every object Mesa
+ * relocates against, intel_bufmgr_gem.c drm_intel_gem_bo_process_reloc2). */
+static bool used_by(struct drm_i915_gem_object *obj, struct i915_request *rq)
+{
+    struct dma_resv_iter cursor;
+    struct dma_fence *fence;
+    dma_resv_for_each_fence(&cursor, obj->base.resv, DMA_RESV_USAGE_BOOKKEEP, fence)
+        if (fence == &rq->fence) return true;
+    return false;
+}
+static int client_ranges(struct i915_request *rq)
+{
+    struct i915_gem_context *ctx = rcu_access_pointer(rq->context->gem_context);
+    V->nranges = 0;
+    if (!ctx || !ctx->file_priv || !ctx->file_priv->file) return -EACCES;
+    struct drm_file *file = ctx->file_priv->file;
+    struct drm_gem_object *base;
+    int id;
+    idr_for_each_entry(&file->object_idr, base, id) {
+        struct drm_i915_gem_object *obj = to_intel_bo(base);
+        struct i915_vma *vma;
+        if (!used_by(obj, rq)) continue;
+        list_for_each_entry(vma, &obj->vma.list, obj_link) {
+            if (!i915_vma_is_ggtt(vma) || !drm_mm_node_allocated(&vma->node)) continue;
+            if (V->nranges == ARRAY_SIZE(V->ranges)) return -E2BIG;
+            V->ranges[V->nranges++] = (struct range){ (u32)vma->node.start, (u32)(vma->node.start + obj->base.size) };
+        }
+    }
+    return 0;
+}
+/* The end of the client binding containing address, or 0. */
+static u32 owned_end(u32 address)
+{
+    for (unsigned i = 0; i < V->nranges; i++)
+        if (address >= V->ranges[i].start && address < V->ranges[i].end) return V->ranges[i].end;
+    return 0;
+}
+/* [address, address + bytes) inside one binding of the client. */
+static bool owned(u32 address, u64 bytes)
+{
+    for (unsigned i = 0; i < V->nranges; i++)
+        if (address >= V->ranges[i].start && (u64)address + bytes <= V->ranges[i].end) return true;
+    return false;
+}
+/* The batch through the GTT: each entry must map a page of the leased
+ * backing (every page the port binds is one). */
+static int gtt_copy(void *dst, u32 gpu, u32 bytes)
+{
+    struct i915_port *p = ciuki_i915_current;
+    u8 *out = dst;
+    while (bytes) {
+        u32 pte = p->io.pte_read(p->io.ctx, gpu >> PAGE_SHIFT), off = gpu & ~PAGE_MASK, n = min_t(u32, bytes, PAGE_SIZE - off);
+        struct page *pg = (pte & 1u) ? ciuki_i915_pfn_to_page(pte >> PAGE_SHIFT) : NULL;
+        if (!pg) return -EFAULT;
+        drm_clflush_virt_range((u8 *)pg->virtual + off, n);
+        memcpy(out, (u8 *)pg->virtual + off, n);
+        out += n; gpu += n; bytes -= n;
+    }
+    return 0;
+}
+
+static u32 len_2d(u32 op)
+{
+    switch (op) {
+    case 0x40: return 5;   /* COLOR_BLT */
+    case 0x43: return 6;   /* SRC_COPY_BLT */
+    case 0x50: return 6;   /* XY_COLOR_BLT */
+    case 0x53: return 8;   /* XY_SRC_COPY_BLT */
+    case 0x01: return 8;   /* XY_SETUP_BLT */
+    default: return 0;
+    }
+}
+static u32 bpp_bytes(u32 br13) { u32 d = (br13 >> 24) & 3; return d == 3 ? 4 : d ? 2 : 1; }
+/* A BR13/BR11 pitch field: signed 16-bit bytes. */
+static s32 blt_pitch(u32 v) { return (s16)(v & 0xffff); }
+/* Rows y1..y2-1, bytes [xb1, xb2) of each, of a surface at base with row
+ * stride pitch: inside one client binding under both readings of a
+ * negative pitch (header). The touched bytes of a reading lie between its
+ * first and last row (the row address is linear in y). */
+static bool rows_owned(u32 base, s32 pitch, u32 y1, u32 y2, u64 xb1, u64 xb2)
+{
+    if (y2 <= y1 || xb2 <= xb1) return true;             /* nothing touched */
+    s64 strides[2] = { pitch, pitch < 0 ? -(s64)pitch : (s64)pitch };
+    for (int i = 0; i < 2; i++) {
+        s64 a = (s64)y1 * strides[i], b = (s64)(y2 - 1) * strides[i];
+        s64 lo = (s64)base + (a < b ? a : b) + (s64)xb1, hi = (s64)base + (a < b ? b : a) + (s64)xb2;
+        if (lo < 0 || hi > (s64)U32_MAX + 1 || !owned((u32)lo, (u64)(hi - lo))) return false;
+    }
+    return true;
+}
+/* An XY rectangle (x1, y1)-(x2, y2) exclusive of a surface at base/pitch;
+ * coordinates with bit 15 set (negative if the hardware reads them signed)
+ * are refused. */
+static bool rect_owned(u32 base, s32 pitch, u32 cpp, u32 tl, u32 br)
+{
+    if ((tl | br) & 0x80008000u) return false;
+    u32 x1 = tl & 0xffff, y1 = tl >> 16, x2 = br & 0xffff, y2 = br >> 16;
+    return rows_owned(base, pitch, y1, y2, (u64)x1 * cpp, (u64)x2 * cpp);
+}
+static int check_2d(const u32 *w, u32 at, u32 len, u32 *setup)
+{
+    u32 dw0 = w[at], op = (dw0 >> 22) & 0x7f;
+    if (op == 0x31) {                                    /* XY_TEXT_IMMEDIATE_BLT after XY_SETUP_BLT */
+        if (len < 3 || !setup[0]) return refuse("text blit without a setup", at, dw0);
+        return rect_owned(setup[1], blt_pitch(setup[2]), setup[3], w[at + 1], w[at + 2]) ? 0 : refuse("text blit outside the client", at, dw0);
+    }
+    u32 fixed = len_2d(op);
+    if (!fixed || fixed != len) return refuse("2D command not admitted", at, dw0);
+    switch (op) {
+    case 0x40: {                                         /* COLOR_BLT: dw2 = height<<16 | width in bytes */
+        u32 h = w[at + 2] >> 16, wb = w[at + 2] & 0xffff;
+        return rows_owned(w[at + 3], blt_pitch(w[at + 1]), 0, h, 0, wb) ? 0 : refuse("COLOR_BLT outside the client", at, dw0);
+    }
+    case 0x43: {                                         /* SRC_COPY_BLT: dw4 = source pitch */
+        u32 h = w[at + 2] >> 16, wb = w[at + 2] & 0xffff;
+        bool ok = rows_owned(w[at + 3], blt_pitch(w[at + 1]), 0, h, 0, wb) && rows_owned(w[at + 5], blt_pitch(w[at + 4]), 0, h, 0, wb);
+        return ok ? 0 : refuse("SRC_COPY_BLT outside the client", at, dw0);
+    }
+    case 0x50:
+        return rect_owned(w[at + 4], blt_pitch(w[at + 1]), bpp_bytes(w[at + 1]), w[at + 2], w[at + 3]) ? 0 : refuse("XY_COLOR_BLT outside the client", at, dw0);
+    case 0x53: {
+        u32 cpp = bpp_bytes(w[at + 1]), tl = w[at + 2], br = w[at + 3], stl = w[at + 5];
+        if ((tl | br | stl) & 0x80008000u) return refuse("XY_SRC_COPY_BLT negative coordinate", at, dw0);
+        u32 x1 = tl & 0xffff, y1 = tl >> 16, x2 = br & 0xffff, y2 = br >> 16, sx = stl & 0xffff, sy = stl >> 16;
+        if (x2 <= x1 || y2 <= y1) return 0;              /* nothing copied */
+        bool ok = rect_owned(w[at + 4], blt_pitch(w[at + 1]), cpp, tl, br) &&
+                  rows_owned(w[at + 7], blt_pitch(w[at + 6]), sy, sy + (y2 - y1), (u64)sx * cpp, (u64)(sx + x2 - x1) * cpp);
+        return ok ? 0 : refuse("XY_SRC_COPY_BLT outside the client", at, dw0);
+    }
+    case 0x01:                                           /* XY_SETUP_BLT: the text blits' surface */
+        /* An 8x8 pattern of up to 4 bytes per pixel (256 bytes). */
+        if (w[at + 7] && !owned(w[at + 7], 256)) return refuse("XY_SETUP_BLT pattern outside the client", at, dw0);
+        setup[0] = 1; setup[1] = w[at + 4]; setup[2] = w[at + 1] & 0xffff; setup[3] = bpp_bytes(w[at + 1]);
+        return 0;
+    }
+    return refuse("2D command not admitted", at, dw0);
+}
+
+/* The 3D state a primitive depends on, set in this batch. */
+struct state3d {
+    u32 cbuf, cpitch, dbuf, dpitch, dst_vars, rect_at;
+    bool have_cbuf, have_dbuf, have_rect;
+    u32 xmax, ymax, ox, oy;
+    /* Per map unit, set in this batch (the prologue reset the rest). */
+    struct { u32 s0, s1, s2; bool loaded; } map[UNITS];
+    u8 cube_faces[UNITS];
+    bool vector[UNITS];
+};
+/* The bytes a map unit can read from its base address (header): the
+ * widest row of the format, and the rows of the whole mip chain
+ * (i915_miptree_layout_2d: ALIGN(height, 2) rows per level down to 1x1)
+ * or of the cube layout (i915_miptree_layout_cube: 4 x dim rows, faces two
+ * rows of dim texels wide). */
+static u64 map_extent(u32 s1, u32 s2, bool cube)
+{
+    u32 h = ((s1 >> 21) & 0x7ff) + 1, w = ((s1 >> 10) & 0x7ff) + 1, pitch = (((s2 >> 21) & 0x7ff) + 1) * 4;
+    u32 fmt = (s1 >> 6) & 7, mt = (s1 >> 3) & 7;
+    u64 row;
+    switch (fmt) {                                       /* i830_reg.h MAPSURF_* */
+    case 2: case 4: case 5: row = 2ull * w; break;       /* 16BIT, 411, 422 */
+    case 3: row = 4ull * w; break;                       /* 32BIT */
+    case 6:                                              /* COMPRESSED: a row of 4x4 (FXT1 8x4) blocks */
+        row = mt == 0 ? DIV_ROUND_UP(w, 4) * 8ull : mt == 3 ? DIV_ROUND_UP(w, 8) * 16ull : DIV_ROUND_UP(w, 4) * 16ull;
+        break;
+    default: row = w; break;                             /* 8BIT, 8/4BIT_INDEXED */
+    }
+    u64 rows = 0;
+    if (cube) rows = 4ull * h;
+    else for (u32 l = 0, d = max(w, h); ; l++, d >>= 1) {
+        u32 lh = max(h >> l, 1u);
+        rows += ALIGN(lh, 2);
+        if (d <= 1) break;
+    }
+    return (rows - 1) * pitch + (cube ? 2 : 1) * row;
+}
+static int check_maps(const struct state3d *s, u32 at, u32 dw0)
+{
+    for (unsigned u = 0; u < UNITS; u++) {
+        if (!s->map[u].loaded) continue;
+        bool cube = s->cube_faces[u] || s->vector[u];
+        if (!owned(s->map[u].s0 & 0xfffffffcu, map_extent(s->map[u].s1, s->map[u].s2, cube)))
+            return refuse(cube ? "cube map outside the client" : "texture map outside the client", at, dw0);
+    }
+    return 0;
+}
+/* The largest drawing rectangle a buffer covers (inclusive maxima, as the
+ * hardware reads them: Intel's i830 DDX programs width-1/height-1,
+ * xf86-video-intel 2.9.1 i830_render.c 556-557). */
+static bool buffer_limits(u32 base, u32 pitch, u32 cpp, const struct state3d *s, u32 *xmax, u32 *ymax)
+{
+    u32 end = owned_end(base);
+    if (!end || !pitch || pitch / cpp <= s->ox) return false;
+    u32 rows = (end - base) / pitch;
+    if (rows <= s->oy) return false;
+    *xmax = min(*xmax, pitch / cpp - 1 - s->ox);
+    *ymax = min(*ymax, rows - 1 - s->oy);
+    return true;
+}
+/* A primitive draws inside the drawing rectangle into the colour and
+ * depth buffers: the rectangle is narrowed (in the verified copy) to what
+ * both buffers cover. Mesa 7.11.2's i830 path programs one past the
+ * drawable (i830_vtbl.c 694-696); pixels there are outside the drawable,
+ * so the narrowing never changes its output. Nothing is ever widened. */
+static int check_buffers(struct state3d *s, u32 at, u32 dw0)
+{
+    u32 ccpp = ((s->dst_vars >> 8) & 0xf) == 3 ? 4 : 2, dcpp = ((s->dst_vars >> 2) & 3) >= 2 ? 4 : 2;
+    u32 xmax = s->xmax, ymax = s->ymax;
+    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, s, &xmax, &ymax) || !buffer_limits(s->dbuf, s->dpitch, dcpp, s, &xmax, &ymax))
+        return refuse("3D buffer outside the client", at, dw0);
+    if (xmax != s->xmax || ymax != s->ymax) {
+        V->words[s->rect_at] = (ymax << 16) | xmax;
+        s->xmax = xmax; s->ymax = ymax;
+        if (ciuki_i915_current) ciuki_i915_current->stats.clamped_rects++;
+    }
+    return 0;
+}
+static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
+{
+    u32 dw0 = w[at], op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
+    if (op == 0x1f) {                                    /* 3DPRIMITIVE */
+        if (dw0 & (1u << 23)) return refuse("indirect 3DPRIMITIVE (gen2 classic Mesa is inline only)", at, dw0);
+        if (((dw0 >> 18) & 0x1f) > 0x8) return refuse("3DPRIMITIVE type not admitted", at, dw0);
+        if (!s->have_cbuf || !s->have_dbuf || !s->have_rect) return refuse("primitive before the buffers of this batch", at, dw0);
+        int e = check_maps(s, at, dw0);
+        return e ? e : check_buffers(s, at, dw0);
+    }
+    if (op == 0x1c) {                                    /* decode_3d_1c */
+        u32 unit = (dw0 >> 16) & 7;                      /* i830_reg.h MAP_UNIT */
+        switch ((dw0 >> 19) & 0x1f) {
+        case 0x11: case 0x10: case 0x05: return 0;
+        case 0x0a:                                       /* _3DSTATE_MAP_CUBE: face enables 5:0 */
+            if (unit >= UNITS) return refuse("MAP_CUBE unit", at, dw0);
+            s->cube_faces[unit] = dw0 & 0x3f;
+            return 0;
+        case 0x01:                                       /* _3DSTATE_MAP_COORD_SET */
+            if (unit >= UNITS) return refuse("MAP_COORD_SET unit", at, dw0);
+            if (dw0 & (1u << 15)) s->vector[unit] = ((dw0 >> 11) & 7) >= 2;   /* ENABLE_TEXCOORD_PARAMS; VECTOR or reserved */
+            return 0;
+        }
+        return refuse("3DSTATE 0x1c not admitted", at, dw0);
+    }
+    if (op != 0x1d) {                                    /* decode_3d_i830 single-dword states */
+        static const u8 single[] = { 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x15, 0x16 };
+        for (unsigned i = 0; i < ARRAY_SIZE(single); i++) if (single[i] == op) return 0;
+        return refuse("3D command not admitted", at, dw0);
+    }
+    switch (sub) {
+    case 0x8e: {                                         /* 3DSTATE_BUF_INFO */
+        if (len != 3) break;
+        u32 id = (w[at + 1] >> 24) & 0xf, pitch = w[at + 1] & 0x3ffc;
+        if (w[at + 1] & (1u << 22)) return refuse("tiled 3D buffer (BUF_3D_TILED_SURFACE)", at, dw0);
+        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->have_cbuf = true; }
+        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->have_dbuf = true; }
+        else return refuse("BUF_INFO buffer id not admitted", at, dw0);
+        return owned(w[at + 2], 1) ? 0 : refuse("BUF_INFO outside the client", at, dw0);
+    }
+    case 0x85: if (len != 2) break; s->dst_vars = w[at + 1]; return 0;   /* DST_BUF_VARS */
+    case 0x80: if (len != 5) break;                                     /* DRAW_RECT */
+        s->xmax = w[at + 3] & 0xffff; s->ymax = w[at + 3] >> 16; s->ox = w[at + 4] & 0xffff; s->oy = w[at + 4] >> 16;
+        s->rect_at = at + 3;
+        if (s->ox > 2048 || s->oy > 2048) return refuse("DRAW_RECT origin", at, dw0);
+        s->have_rect = true; return 0;
+    case 0x81: if (len != 3) break; return 0;                           /* SCISSOR_RECT */
+    case 0x04: {                                                        /* LOAD_STATE_IMMEDIATE_1 */
+        if (dw0 & (1u << 4)) return refuse("vertex buffer S0 (gen2 classic Mesa is inline only)", at, dw0);
+        u32 n = 0;
+        for (u32 b = 4; b <= 12; b++) n += !!(dw0 & (1u << b));
+        return n + 1 == len ? 0 : refuse("LOAD_STATE_IMMEDIATE_1 length", at, dw0);
+    }
+    case 0x03: {                                                        /* LOAD_STATE_IMMEDIATE_2 (i830_reg.h 521-) */
+        u32 i = 1;
+        if (dw0 & (1u << 6)) i++;                                       /* LOAD_GLOBAL_COLOR_FACTOR */
+        for (u32 unit = 0; unit < UNITS; unit++) {
+            if (!(dw0 & (1u << (11 + unit)))) continue;
+            if (i + 5 > len) return refuse("LOAD_STATE_IMMEDIATE_2 length", at, dw0);
+            u32 s0 = w[at + i], s1 = w[at + i + 1], s2 = w[at + i + 2];
+            /* TM0S0_USE_FENCE, TM0S1_TILED_SURFACE (i830_reg.h 526, 577). */
+            if ((s0 & 2u) || (s1 & 2u)) return refuse("tiled or fenced texture map", at, dw0);
+            /* The extent depends on cube state that may follow in the
+             * batch: checked at each primitive (check_maps). */
+            s->map[unit].s0 = s0; s->map[unit].s1 = s1; s->map[unit].s2 = s2; s->map[unit].loaded = true;
+            i += 5;
+        }
+        return i == len ? 0 : refuse("LOAD_STATE_IMMEDIATE_2 length", at, dw0);
+    }
+    /* decode_3d_1d's table entries valid on gen2: data only. */
+    case 0x86: case 0x88: case 0x99: case 0x9a: case 0x98: case 0x97: case 0x89: case 0x8f: case 0x83:
+    case 0x8c: case 0x8b: case 0x8d: case 0x01: case 0x02: case 0x9c:
+        return 0;
+    /* _3DSTATE_COLOR_FACTOR_N_CMD(stage), one colour per texture blend
+     * stage (Mesa 7.11.2 i830_reg.h 53-54, emitted by i830_texblend.c
+     * 90-91; absent from libdrm 2.4.33's decoder table). Data only. */
+    case 0x90: case 0x91: case 0x92: case 0x93:
+        if (len != 2) break;
+        return 0;
+    default: break;
+    }
+    return refuse("3DSTATE 0x1d not admitted", at, dw0);
+}
+static u32 command_len(u32 dw0)
+{
+    u32 type = dw0 >> 29;
+    if (type == 0) return 1;                             /* every admitted MI command is one dword */
+    if (type == 2) return (dw0 & 0xff) + 2;
+    if (type != 3) return 0;
+    u32 op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
+    if (op == 0x1f) return (dw0 & (1u << 23)) ? 2u : (dw0 & 0x3ffffu) + 2u;
+    if (op != 0x1d) return 1;
+    switch (sub) {
+    case 0x04: case 0x03: case 0x85: case 0x8e: case 0x80: case 0x81: case 0x9c: return (dw0 & 0xf) + 2;
+    case 0x00: case 0x01: return (dw0 & 0x3f) + 2;
+    default: return (dw0 & 0xffff) + 2;
+    }
+}
+static int verify(u32 words)
+{
+    struct state3d s = { 0 };
+    u32 setup[4] = { 0 };
+    for (u32 at = 0; at < words;) {
+        u32 dw0 = V->words[at], type = dw0 >> 29, len = command_len(dw0);
+        if (!len) return refuse("command type not admitted", at, dw0);
+        if (len > words - at) return refuse("command beyond the batch", at, dw0);
+        int e = 0;
+        if (type == 0) {
+            switch ((dw0 >> 23) & 0x3f) {
+            case 0x00: case 0x02: case 0x04: break;      /* MI_NOOP, MI_USER_INTERRUPT, MI_FLUSH */
+            case 0x0a: return 0;                         /* MI_BATCH_BUFFER_END */
+            default: return refuse("MI command not admitted", at, dw0);
+            }
+        } else if (type == 2) e = check_2d(V->words, at, len, setup);
+        else e = check_3d(V->words, at, len, &s);
+        if (e) return e;
+        at += len;
+    }
+    return refuse("no MI_BATCH_BUFFER_END", words, 0);
+}
+
+/* The shadow pool: circular, each range kept until its request retires. */
+static void retire_records(bool wait)
+{
+    while (V->count) {
+        struct record *r = &V->rec[V->first];
+        if (!i915_request_completed(r->rq)) {
+            if (!wait || i915_request_wait(r->rq, 0, (long)msecs_to_jiffies(100)) < 0) return;
+        }
+        V->tail = (r->start + r->bytes) % DATA_BYTES;
+        i915_request_put(r->rq);
+        V->first = (V->first + 1) % RECORDS;
+        if (!--V->count) V->head = V->tail = 0;
+    }
+}
+static long pool_alloc(u32 bytes)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        retire_records(pass == 1);
+        if (V->count == RECORDS) continue;
+        u32 head = V->head, tail = V->tail;
+        if (!V->count) return 0;
+        if (head >= tail) {
+            if (DATA_BYTES - head >= bytes) return head;
+            if (tail > bytes) return 0;                  /* wrap; keep one byte free so head != tail when full */
+        } else if (tail - head > bytes) return head;
+    }
+    return -1;
+}
+static int verified_emit_bb_start(struct i915_request *rq, u64 offset, u32 length, unsigned int flags)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!V || !length || length > BATCH_MAX || (length & 3) || (offset & 3) || offset + length > U32_MAX)
+        return refuse("batch length", 0, length);
+    int e = client_ranges(rq);
+    if (e) return refuse("no client file", 0, 0);
+    u32 bytes = ALIGN(length, 64);
+    memset(V->words, 0, bytes);
+    if (gtt_copy(V->words, (u32)offset, length)) return refuse("batch outside the leased pages", 0, 0);
+    e = verify(length / 4);
+    if (e) return e;
+    /* The shadow: the texture-state prologue, then the verified copy. */
+    u32 total = PROLOGUE_BYTES + bytes;
+    long slot = pool_alloc(total);
+    if (slot < 0) { ciuki_i915_log("[i915] batch pool busy\n"); return -EBUSY; }
+    u8 *shadow = V->map + SCRATCH_BYTES + slot;
+    memcpy(shadow, V->prologue, PROLOGUE_BYTES);
+    memcpy(shadow + PROLOGUE_BYTES, V->words, bytes);
+    drm_clflush_virt_range(shadow, total);
+    struct record *r = &V->rec[(V->first + V->count) % RECORDS];
+    *r = (struct record){ i915_request_get(rq), (u32)slot, total };
+    V->count++;
+    V->head = ((u32)slot + total) % DATA_BYTES;
+    if (p) p->stats.verified_batches++;
+    return V->emit_bb_start(rq, i915_ggtt_offset(V->pool) + SCRATCH_BYTES + (u32)slot, PROLOGUE_BYTES + length, flags);
+}
+
+/* The prologue (header, "Texture state"): every map unit loaded with a
+ * 1x1 32-bit map at the scratch page (pitch 64 bytes: the chain reads at
+ * most 4 rows, inside the page), cube faces off, cartesian coordinates.
+ * Encodings: Mesa 7.11.2 i830_reg.h 266-320 and 521-589. */
+static void build_prologue(struct verifier *v, u32 scratch)
+{
+    unsigned k = 0;
+    for (u32 u = 0; u < UNITS; u++) {
+        v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << (11 + u)) | 4u; /* LOAD_STATE_IMMEDIATE_2, one map */
+        v->prologue[k++] = scratch;                      /* TM0S0: address, no fence */
+        v->prologue[k++] = 3u << 6;                      /* TM0S1: 1x1, MAPSURF_32BIT, MT_32BIT_ARGB8888 */
+        v->prologue[k++] = 15u << 21;                    /* TM0S2: pitch 64 bytes */
+        v->prologue[k++] = 0;                            /* TM0S3: nearest, base level only */
+        v->prologue[k++] = 0;                            /* TM0S4: border colour */
+        v->prologue[k++] = (3u << 29) | (0x1cu << 24) | (0x0au << 19) | (u << 16);             /* MAP_CUBE: no face */
+        v->prologue[k++] = (3u << 29) | (0x1cu << 24) | (0x01u << 19) | (u << 16) | (1u << 15) | (1u << 14) |
+                           (1u << 7) | (1u << 3);        /* MAP_COORD_SET: normalised cartesian, wrap */
+    }
+}
+
+int ciuki_i915_verifier_install(struct intel_engine_cs *engine)
+{
+    struct drm_i915_private *i915 = engine->i915;
+    struct verifier *v = kzalloc(sizeof(*v), GFP_KERNEL);
+    if (!v) return -ENOMEM;
+    struct drm_i915_gem_object *obj = i915_gem_object_create_internal(i915, POOL_BYTES);
+    if (IS_ERR(obj)) { kfree(v); return PTR_ERR(obj); }
+    struct i915_vma *vma = i915_vma_instance(obj, &to_gt(i915)->ggtt->vm, NULL);
+    int err = IS_ERR(vma) ? PTR_ERR(vma) : i915_ggtt_pin(vma, NULL, 0, PIN_HIGH);
+    if (err) { i915_gem_object_put(obj); kfree(v); return err; }
+    void *map = i915_gem_object_pin_map_unlocked(obj, I915_MAP_WB);
+    if (IS_ERR(map)) { i915_vma_unpin(vma); i915_gem_object_put(obj); kfree(v); return PTR_ERR(map); }
+    v->pool = vma; v->map = map;
+    memset(map, 0, SCRATCH_BYTES);
+    drm_clflush_virt_range(map, SCRATCH_BYTES);
+    build_prologue(v, i915_ggtt_offset(vma));
+    v->emit_bb_start = engine->emit_bb_start;
+    engine->emit_bb_start = verified_emit_bb_start;
+    V = v;
+    return 0;
+}
+void ciuki_i915_verifier_fini(struct intel_engine_cs *engine)
+{
+    struct verifier *v = V;
+    if (!v) return;
+    retire_records(true);
+    while (v->count) {                                   /* not retired: drop the references only */
+        i915_request_put(v->rec[v->first].rq);
+        v->first = (v->first + 1) % RECORDS; v->count--;
+    }
+    if (engine) engine->emit_bb_start = v->emit_bb_start;
+    struct drm_i915_gem_object *obj = v->pool->obj;
+    i915_gem_object_unpin_map(obj);
+    i915_vma_unpin(v->pool);
+    i915_gem_object_put(obj);
+    kfree(v);
+    V = NULL;
+}
