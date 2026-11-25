@@ -428,7 +428,16 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     env[profile_env_add(&profile,env,2)]=NULL;
     helper=ciuki_spawn(argv[0],argv,env,maps,count,0);
     if(helper<0){result=-errno;goto done;}
-    uint64_t deadline=clock_ns()+(wait ? UINT64_C(300000000000) : UINT64_C(1500000000));
+    /* The helper owns the inherited peer ends. Retaining a parent copy
+     * would hide EOF if it exits without sending its result. */
+    close(report[1]);report[1]=-1;
+    if(pair[1]>=0){close(pair[1]);pair[1]=-1;}
+    /* A normal CreateProcess has no 1.5 s execution deadline. Cold optical
+     * metadata and a large SFX can legitimately take longer. This worker
+     * waits for the trusted helper's result or channel closure; device I/O
+     * owns its timeouts and the desktop frame thread remains runnable.
+     * The explicit --wait operation still bounds waiting for program exit. */
+    uint64_t deadline=wait ? clock_ns()+UINT64_C(300000000000) : 0;
     struct ciuki_message m;
     for(;;){
         int n=ciuki_channel_recv(report[0],&m,DONTWAIT);
@@ -437,7 +446,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
             result=(int32_t)desk_get32(m.data);break;
         }
         if(n==0 || (n<0 && errno!=EINTR && errno!=EAGAIN)){result=-EIO;break;}
-        if(clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
+        if(deadline && clock_ns()>=deadline){result=-ETIMEDOUT;break;}pause_io();
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);

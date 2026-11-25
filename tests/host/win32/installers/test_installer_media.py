@@ -137,8 +137,8 @@ class SuiteTests(unittest.TestCase):
                 self.assertTrue(family['source'].startswith(('legacy/local/', 'build/downloads/win32/')))
                 self.assertEqual(case['pending']['requires'], [family['source'] + '/' + family['entry']])
                 self.assertTrue(case['pending']['blocking'])   # absent media: INCOMPLETE, never a pass
-                tracked = ' '.join(f['sha256'] for f in case.get('disk', {}).get('files', []))
-                self.assertEqual(tracked, '')
+                for output in case.get('disk', {}).get('files', []):
+                    self.assertNotIn('sha256', output)
 
     def test_floors_decide_which_checks_are_required(self):
         record = census_stages.load()
@@ -151,6 +151,13 @@ class SuiteTests(unittest.TestCase):
             steps = {s['name']: s for s in case['steps'] if 'name' in s}
             for step, stage in (('installer-ui', 'ui'), ('installer-exit', 'completed')):
                 with self.subTest(case=case['id'], stage=stage):
+                    # The retained guest records show these redistributables
+                    # exit successfully without showing a wizard. Their exit
+                    # and installed-state gates remain mandatory.
+                    if step == 'installer-ui' and case['id'] in ('acc-installer-msi20', 'acc-installer-vb6-runtime'):
+                        self.assertNotIn(step, steps)
+                        self.assertNotIn('ui', case['items']['9'])
+                        continue
                     required = steps[step].get('required', True)
                     self.assertEqual(required, floor >= census_stages.rank(stage))
                     if not required:

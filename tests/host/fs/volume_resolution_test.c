@@ -180,6 +180,16 @@ int main(int argc,char **argv)
     FILE *iso=fopen(argv[4],"rb");CHECK(iso);CHECK(!fseek(iso,0,SEEK_END));long size=ftell(iso);CHECK(size>0);
     struct blkdev cd={.read=cd_read,.write=cd_write,.flush=cd_flush,.ctx=iso,.capacity=(uint64_t)size/2048,.sector_size=2048,.media_generation=1};
     CHECK(storage_add_ro(s,2,&cd,0)==3);CHECK(s->vfs.ro_volumes[3]==&s->optical[2]);
+    /* fx-accinst: DOS_RUN needs the mounted disc's real 8.3 alias through
+     * native file metadata, including on a read-only provider. */
+    int cd_fd=file_open(&supervisor,"/mnt/d/README.TXT",O_RDONLY,0);CHECK(cd_fd>=3);
+    struct ciuki_file_info cd_info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(cd_info)};
+    vfs_lock(test_space->vfs,0);
+    OK(px_file_info_get_locked(file_fd(&supervisor,cd_fd)->node,&cd_info));
+    vfs_unlock(test_space->vfs);
+    CHECK((cd_info.mask&CIUKI_FILE_INFO_SHORT_NAME) && !strcmp(cd_info.short_name,"README.TXT"));
+    CHECK(cd_info.flags&CIUKI_FILE_INFO_READ_ONLY_MEDIUM);
+    OK(file_close(&supervisor,cd_fd));
     OK(vfs_set_drive(&table,3));OK(px_chdir(&supervisor,"/mnt/d"));
     system_opens();
     /* Recognized partition, terminal BPB read fault: retained E: diagnostic,

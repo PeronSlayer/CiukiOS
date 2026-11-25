@@ -535,7 +535,9 @@ def delta(base, after, probe_spec=None):
     after_layout = native_paths.from_fat(after, after_physical)
     before_files = _logical_index(before_layout, before_physical)
     after_files = _logical_index(after_layout, after_physical)
-    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': []}
+    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': [],
+           'layout': after_layout.layout, 'path_views': after_layout.rows,
+           'profiles': {str(uid): root for uid, root in after_layout.profiles.items()}}
     for key in sorted(after_files):
         record, old = after_files[key], before_files.get(key)
         if old and (record['directory'] or (old['size'], old['stamp'], old['first']) == (record['size'], record['stamp'], record['first'])):
