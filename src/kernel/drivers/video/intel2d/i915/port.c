@@ -230,7 +230,7 @@ void ciuki_i915_arena_release(struct i915_port *p)
         struct alloc_head *h = container_of(p->arena.next, struct alloc_head, link);
         p->arena.next = h->link.next;
         h->magic = 0;
-        if (p->arena_leftovers < 8 && p->io.log && p->pages == NULL) {
+        if (p->arena_leftovers < 8 && p->io.log && p->log_leftovers) {
             char line[96];
             snprintf(line, sizeof(line), "[i915] left: %u bytes allocated at arena_release %ld\n", (unsigned)h->bytes, (long)((const char *)h->site - (const char *)ciuki_i915_arena_release));
             p->io.log(p->io.ctx, line);
@@ -259,48 +259,94 @@ void *kmem_cache_alloc(struct kmem_cache *c, gfp_t g)
 }
 void kmem_cache_destroy(struct kmem_cache *c) { kfree(c); }
 
-/* The window: page i is GTT entry gtt_first + i and backing page i. */
-long ciuki_i915_window_alloc(u32 count)
+/* ---- pages (lead decision 2, round 3) ----------------------------------
+ * Linux gives a gen2/gen3 object shmem pages when it first needs them
+ * (gem/i915_gem_shmem.c shmem_get_pages) and internal objects pages from
+ * alloc_pages (gem/i915_gem_internal.c 70-90, which falls back to smaller
+ * orders). Here every request is one run of the owner's run_alloc
+ * (i915_port.h): physically contiguous and linearly mapped, so the run's
+ * descriptors are consecutive (nth_page) and vmap of an object is its run.
+ * cfg.ram_pages bounds the pages held at once; beyond it -ENOMEM, the
+ * upstream answer when the shrinker frees nothing (no shrinker here). */
+struct ciuki_i915_run { struct list_head link; void *cpu; u32 bus, count; struct page pages[]; };
+struct page *ciuki_i915_run_alloc(u32 count)
 {
     struct i915_port *p = ciuki_i915_current;
-    if (!p || !count || count > p->cfg.gtt_count) return -1;
-    for (u32 first = 0; first + count <= p->cfg.gtt_count; first++) {
-        u32 n = 0;
-        while (n < count && !test_bit(first + n, p->used)) n++;
-        if (n == count) {
-            for (u32 i = 0; i < count; i++) set_bit(first + i, p->used);
-            p->used_pages += count;
-            p->stats.pages_used = p->used_pages;
-            return (long)first;
-        }
-        first += n;
+    if (!p || !count || count > p->cfg.ram_pages || p->used_pages > p->cfg.ram_pages - count) return NULL;
+    struct ciuki_i915_run *r = kzalloc(sizeof(*r) + (size_t)count * sizeof(struct page), GFP_KERNEL);
+    if (!r) return NULL;
+    u32 bus = 0;
+    void *cpu = p->io.run_alloc(p->io.ctx, count, &bus);
+    if (!cpu || (bus & 4095u) || ((uintptr_t)cpu & 4095u) || (u64)bus + (u64)count * PAGE_SIZE > 0x100000000ull) {
+        if (cpu) p->io.run_free(p->io.ctx, cpu, bus, count);
+        kfree(r);
+        return NULL;
     }
-    return -1;
+    r->cpu = cpu; r->bus = bus; r->count = count;
+    for (u32 i = 0; i < count; i++) {
+        r->pages[i].virtual = (char *)cpu + (size_t)i * PAGE_SIZE;
+        r->pages[i].dma = bus + i * PAGE_SIZE;
+        atomic_set(&r->pages[i]._refcount, 1);
+        INIT_LIST_HEAD(&r->pages[i].lru);
+    }
+    list_add_tail(&r->link, &p->runs);
+    p->used_pages += count;
+    p->stats.pages_used = p->used_pages;
+    if (p->used_pages > p->stats.pages_peak) p->stats.pages_peak = p->used_pages;
+    p->stats.runs++;
+    return r->pages;
 }
-void ciuki_i915_window_free(u32 first, u32 count)
+static struct ciuki_i915_run *run_of(const struct page *pg)
 {
     struct i915_port *p = ciuki_i915_current;
-    if (!p || first + count > p->cfg.gtt_count) return;
-    for (u32 i = 0; i < count; i++) if (test_and_clear_bit(first + i, p->used)) p->used_pages--;
+    struct ciuki_i915_run *r;
+    if (!p || !pg || !p->runs.next) return NULL;
+    list_for_each_entry(r, &p->runs, link)
+        if (pg >= r->pages && pg < r->pages + r->count) return r;
+    return NULL;
+}
+/* A page that does not start one of this port's runs is not freed (nothing
+ * is given back) and recorded. Upstream reaches this on one known path:
+ * intel-gtt.c intel_gtt_init's error teardown frees
+ * intel_private.scratch_page after intel_gtt_setup_scratch_page failed,
+ * and that static still names the previous port's page (intel_gmch_remove
+ * does not clear it). */
+void ciuki_i915_run_free(struct page *first)
+{
+    struct i915_port *p = ciuki_i915_current;
+    struct ciuki_i915_run *r = run_of(first);
+    if (!r || first != r->pages) { ciuki_i915_log("[i915] free of a page that does not start a run: ignored\n"); return; }
+    list_del(&r->link);
+    p->used_pages -= r->count;
+    p->stats.pages_used = p->used_pages;
+    p->stats.runs--;
+    p->io.run_free(p->io.ctx, r->cpu, r->bus, r->count);
+    kfree(r);
+}
+void ciuki_i915_runs_release(struct i915_port *p, bool give_back)
+{
+    if (!p->runs.next) return;
+    while (!list_empty(&p->runs)) {
+        struct ciuki_i915_run *r = list_first_entry(&p->runs, struct ciuki_i915_run, link);
+        list_del(&r->link);
+        if (give_back) p->io.run_free(p->io.ctx, r->cpu, r->bus, r->count);
+        p->used_pages -= r->count;
+        p->stats.runs--;
+        kfree(r);
+    }
     p->stats.pages_used = p->used_pages;
 }
 struct page *alloc_pages(gfp_t gfp, unsigned int order)
 {
-    struct i915_port *p = ciuki_i915_current;
-    long first = p ? ciuki_i915_window_alloc(1u << order) : -1;
-    if (first < 0) return NULL;
-    struct page *pg = &p->pages[first];
-    for (u32 i = 0; i < (1u << order); i++) {
-        atomic_set(&pg[i]._refcount, 1);
-        if (gfp & __GFP_ZERO) memset(pg[i].virtual, 0, PAGE_SIZE);
-    }
-    return pg;
+    /* The run is zeroed (run_alloc's contract), which covers __GFP_ZERO. */
+    return order < 16 ? ciuki_i915_run_alloc(1u << order) : NULL;
 }
 void __free_pages(struct page *pg, unsigned int order)
 {
-    struct i915_port *p = ciuki_i915_current;
-    if (!p || !pg || pg < p->pages || pg >= p->pages + p->cfg.gtt_count) return;
-    ciuki_i915_window_free((u32)(pg - p->pages), 1u << order);
+    struct ciuki_i915_run *r = run_of(pg);
+    if (!pg) return;
+    if (!r || pg != r->pages || r->count != (1u << order)) { ciuki_i915_log("[i915] __free_pages of a foreign run: ignored\n"); return; }
+    ciuki_i915_run_free(pg);
 }
 unsigned long __get_free_pages(gfp_t gfp, unsigned int order)
 {
@@ -314,9 +360,13 @@ void free_pages(unsigned long addr, unsigned int order)
 struct page *ciuki_i915_virt_to_page(const void *a)
 {
     struct i915_port *p = ciuki_i915_current;
-    uintptr_t base = p ? (uintptr_t)p->cfg.pages_cpu : 0, v = (uintptr_t)a;
-    if (!p || v < base || v - base >= (uintptr_t)p->cfg.gtt_count * PAGE_SIZE) return NULL;
-    return &p->pages[(v - base) >> PAGE_SHIFT];
+    struct ciuki_i915_run *r;
+    uintptr_t v = (uintptr_t)a;
+    if (!p || !p->runs.next) return NULL;
+    list_for_each_entry(r, &p->runs, link)
+        if (v >= (uintptr_t)r->cpu && v - (uintptr_t)r->cpu < (uintptr_t)r->count * PAGE_SIZE)
+            return &r->pages[(v - (uintptr_t)r->cpu) >> PAGE_SHIFT];
+    return NULL;
 }
 phys_addr_t ciuki_i915_virt_to_phys(const volatile void *a)
 {
@@ -326,8 +376,11 @@ phys_addr_t ciuki_i915_virt_to_phys(const volatile void *a)
 struct page *ciuki_i915_pfn_to_page(unsigned long pfn)
 {
     struct i915_port *p = ciuki_i915_current;
-    if (!p || pfn < (p->cfg.pages_bus >> PAGE_SHIFT) || pfn - (p->cfg.pages_bus >> PAGE_SHIFT) >= p->cfg.gtt_count) return NULL;
-    return &p->pages[pfn - (p->cfg.pages_bus >> PAGE_SHIFT)];
+    struct ciuki_i915_run *r;
+    if (!p || !p->runs.next) return NULL;
+    list_for_each_entry(r, &p->runs, link)
+        if (pfn >= (r->bus >> PAGE_SHIFT) && pfn - (r->bus >> PAGE_SHIFT) < r->count) return &r->pages[pfn - (r->bus >> PAGE_SHIFT)];
+    return NULL;
 }
 void drm_clflush_virt_range(void *addr, unsigned long length)
 {

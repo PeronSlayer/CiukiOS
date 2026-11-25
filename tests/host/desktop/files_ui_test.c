@@ -926,6 +926,8 @@ static void file_drag_tests(void)
     files_drag_over(&app,7,1,0,0,0); assert(status_effect==FM_EFFECT_NONE && !LIST()->drop_hot);
     files_drag_drop(&app,7,tx,ty,FM_EFFECT_COPY); tick();
     assert(fake_lookup("/Documents/Target/Source.txt")>=0 && fake_lookup("/Documents/Desktop/Source.txt")>=0);
+    int copied=fake_lookup("/Documents/Target/Source.txt"),source=fake_lookup("/Documents/Desktop/Source.txt");
+    assert(fake_nodes[copied].meta.size==100 && !memcmp(fake_nodes[copied].data,fake_nodes[source].data,100));
     /* Another drive copies by default; Shift moves. */
     save_drag("/mnt/e/Stick.txt",'F');
     assert(over(8,tx,ty,0)==FM_EFFECT_COPY && over(8,tx,ty,FM_KEY_SHIFT)==FM_EFFECT_MOVE);
@@ -948,10 +950,15 @@ static void file_drag_tests(void)
     assert(over(11,nl.x+4,nl.y+nl.h/2,0)==FM_EFFECT_MOVE && TREE()->drop_hot==node+1);
     files_drag_drop(&app,11,nl.x+4,nl.y+nl.h/2,FM_EFFECT_MOVE); tick();
     assert(fake_lookup("/Documents/Target/Move.txt")>=0 && fake_lookup("/Documents/Desktop/Move.txt")<0 && !TREE()->drop_hot);
+    int moved=fake_lookup("/Documents/Target/Move.txt");
+    assert(fake_nodes[moved].meta.size==200 && fake_nodes[moved].data[0]==2);
     /* G8: a link drop publishes a shortcut, keeps the source, and refreshes. */
     save_drag("/Documents/Desktop/Third.txt",'F');
     files_drag_drop(&app,12,tx,ty,FM_EFFECT_LINK); files_test_wait(&app);
     assert(fake_lookup("/Documents/Target/Third.txt")<0 && fake_lookup("/Documents/Target/Shortcut to Third.txt.lnk")>=0 && fake_lookup("/Documents/Desktop/Third.txt")>=0);
+    struct desk_launch_record link;
+    assert(!fm_link_read(&fake_vfs,"/Documents/Target/Shortcut to Third.txt.lnk",&link) &&
+        !strcmp(link.target,"/Documents/Desktop/Third.txt") && !link.arguments[0]);
     /* Hovering a collapsed tree folder expands it after one second (Explorer). */
     node=-1; for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].path,"/Documents/Target")) node=(int)i;
     assert(node>=0 && app.tree[node].children && !app.tree[node].expanded);

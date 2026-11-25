@@ -49,7 +49,7 @@ static uint32_t cmi_model_read(void *cookie,uint16_t port,unsigned width)
 {
     struct cmi_model *h=cookie;
     if (port==0xcfc) return h->cfg[(h->cfg_address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     CHECK(port>=audio_dma.base && port+width<=audio_dma.base+256);
     unsigned off=port-audio_dma.base;
     if (h->disconnected) return width==1 ? 255 : width==2 ? 65535 : UINT32_MAX;

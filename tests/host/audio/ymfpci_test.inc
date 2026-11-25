@@ -39,16 +39,22 @@ int mm_unpin(struct mm_pin *pin,uint32_t generation)
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 {
+    if(routing_mmio) {
+        CHECK(phys==0xfe003000 && bytes==4096 && uncached);
+        routing_maps++; return routing_map_failure ? 0 : routing_registers;
+    }
+    if(crystal_kind(audio_dma.kind))return crystal_model_map(phys,bytes,uncached);
     CHECK(phys==0xe1000000 && bytes==32768 && uncached);
     CHECK(audio_resources[audio_dma.claims[0]].state==RS_ACTIVE);
     ym.maps++; return ym.map_failure ? 0 : ym.regs;
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
-{ CHECK(ptr==ym.regs && bytes==32768 && !ym.active); ym.revokes++; }
+{ if(routing_mmio){CHECK(ptr==routing_registers && bytes==4096);routing_revokes++;return;}
+  if(crystal_kind(audio_dma.kind)){crystal_model_revoke(ptr,bytes);return;} CHECK(ptr==ym.regs && bytes==32768 && !ym.active); ym.revokes++; }
 static uint32_t ym_io_read(void *cookie,uint16_t port,unsigned width)
 {
     struct ymf_model *h=cookie;
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     CHECK(port==0xcfc && width==4);
     return h->cfg[(h->address&255)/4];
 }

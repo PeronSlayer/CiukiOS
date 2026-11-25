@@ -72,7 +72,7 @@ class GLTests(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('glbuild',ROOT/'sdk/libgl/build.py');gl=importlib.util.module_from_spec(spec);spec.loader.exec_module(gl)
   lib=gl.host_tinygl(sanitize=sanitize)
   units=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
-  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c',HERE/'q3savage.c']
+  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'swap_control_test.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c',HERE/'q3savage.c']
   units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))+[ROOT/'sdk/libgl/software/renderer.c']
   units += [HERE/'perfgl.c']
   fixture_source=(ROOT/'tests/host/savage3d_backend_test.c').read_text()
@@ -143,6 +143,9 @@ class GLTests(unittest.TestCase):
   goldens=json.loads((HERE/'goldens.json').read_text())
   scenes=[p for p in case['expected']['predicates'] if p['where']['case']=='scene']
   self.assertEqual({str(p['where']['scene']):p['fields']['checksum']['eq'] for p in scenes},goldens)
+ def test_wgl_swap_control(self):
+  p=subprocess.run([str(self.binary),'--swap-control'],capture_output=True,text=True,timeout=60)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
  def test_present_completion(self):
   p=subprocess.run([str(self.present)],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)

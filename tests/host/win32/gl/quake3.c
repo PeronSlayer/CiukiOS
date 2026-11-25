@@ -978,7 +978,10 @@ void gl_quake3_lease_flow(int default_format) {
  * end when the state returns; a real fault (the kernel drops the context)
  * still retires hardware for good. */
 static uint64_t mixed_clock_ms;
-uint64_t gl_test_now_ms(void) { return mixed_clock_ms; }
+extern unsigned gl_swap_test_active;
+extern uint64_t gl_swap_test_ms;
+void gl_test_clock_pause(unsigned ms) { if(mixed_clock_ms) mixed_clock_ms+=ms; }
+uint64_t gl_test_now_ms(void) { return gl_swap_test_active?gl_swap_test_ms:mixed_clock_ms; }
 static void large_texture(unsigned name, unsigned size) {
   unsigned char *data = malloc(size * size * 4); assert(data);
   for (unsigned i = 0; i < size * size; i++) {

@@ -71,7 +71,14 @@ struct model {
     struct gen2_3d g3d;
     struct blit blits[32];
     unsigned nblits;
+    unsigned mirrored;      /* XY_SRC_COPY_BLTs with exactly one negative pitch */
     unsigned allocs, frees;
+    /* Decision 2 (round 3): the port's page runs come from the first
+     * WINDOW_PAGES pages of `window`; the lease window the port may write. */
+    unsigned char run_used[WINDOW_PAGES];
+    unsigned runs_live, run_pages, run_refusals;
+    bool run_fail;
+    uint32_t win_first, win_pages;
     unsigned long relaxes;
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
@@ -254,7 +261,8 @@ static int command(uint32_t at, bool in_batch)
         uint32_t op = (dw0 >> 22) & 0x7f;
         struct blit b = { .op = op };
         /* Pitches are signed 16-bit (sign-extended: the u32 row arithmetic
-         * of blit_exec is then base + y * pitch modulo 2^32). */
+         * of blit_exec is then start + y * pitch modulo 2^32; address-register
+         * blits start at the address the command names, i815 PRM 12.3.14). */
         if (op == 0x40) { b.dpitch = (uint32_t)(int32_t)(int16_t)(rd32(at + 4) & 0xffff); uint32_t hw = rd32(at + 8); b.height = hw >> 16; b.width = hw & 0xffff; b.dst = rd32(at + 12); b.color = rd32(at + 16); blit_exec(&b); return 5; }
         if (op == 0x43) { b.dpitch = (uint32_t)(int32_t)(int16_t)(rd32(at + 4) & 0xffff); uint32_t hw = rd32(at + 8); b.height = hw >> 16; b.width = hw & 0xffff; b.dst = rd32(at + 12); b.spitch = (uint32_t)(int32_t)(int16_t)(rd32(at + 16) & 0xffff); b.src = rd32(at + 20); blit_exec(&b); return 6; }
         /* The 2D owner's XY_COLOR_BLT (0x50) and XY_SRC_COPY_BLT (0x53),
@@ -266,11 +274,20 @@ static int command(uint32_t at, bool in_batch)
             uint32_t depth = (br13 >> 24) & 3, cpp = depth == 3 ? 4 : depth ? 2 : 1;
             uint32_t mask = cpp == 4 ? ((dw0 & (1u << 21)) ? 0xff000000u : 0) | ((dw0 & (1u << 20)) ? 0x00ffffffu : 0) : cpp == 2 ? 0xffffu : 0xffu;
             uint32_t x1 = tl & 0xffff, y1 = tl >> 16, x2 = br & 0xffff, y2 = br >> 16;
-            b.op = op; b.dst = base + y1 * pitch + x1 * cpp; b.dpitch = pitch; b.width = (x2 - x1) * cpp; b.height = y2 - y1;
+            /* XY operands (verifier.c header, lead decision 9): the
+             * rectangle's rows at |pitch|; a negative pitch walks them from
+             * the last row up (mirroring when only one operand is negative,
+             * a backward copy when both are), so the scan starts at row
+             * y1 + h - 1 and steps by the signed pitch. */
+            uint32_t h = y2 - y1, apitch = (int32_t)pitch < 0 ? 0u - pitch : pitch;
+            b.op = op; b.dst = base + (y1 + ((int32_t)pitch < 0 ? h - 1 : 0)) * apitch + x1 * cpp; b.dpitch = pitch;
+            b.width = (x2 - x1) * cpp; b.height = h;
             b.cpp = cpp; b.mask = mask;
             if (op == 0x50) { b.op = 0x40; b.color = rd32(at + 20); blit_exec(&b); return 6; }
             uint32_t stl = rd32(at + 20); b.spitch = (uint32_t)(int32_t)(int16_t)(rd32(at + 24) & 0xffff);
-            b.src = rd32(at + 28) + (stl >> 16) * b.spitch + (stl & 0xffff) * cpp; b.op = 0x43;
+            uint32_t aspitch = (int32_t)b.spitch < 0 ? 0u - b.spitch : b.spitch;
+            b.src = rd32(at + 28) + ((stl >> 16) + ((int32_t)b.spitch < 0 ? h - 1 : 0)) * aspitch + (stl & 0xffff) * cpp; b.op = 0x43;
+            if (((int32_t)b.spitch < 0) != ((int32_t)pitch < 0)) M.mirrored++;
             blit_exec(&b); return 8;
         }
     }
@@ -350,7 +367,7 @@ static uint32_t pte_read(void *ctx, unsigned index) { return index < ENTRIES ? M
 static void pte_write(void *ctx, unsigned index, uint32_t pte)
 {
     if (index >= ENTRIES) { M.error = "pte beyond the table"; return; }
-    if (index < WINDOW_FIRST || index >= WINDOW_FIRST + WINDOW_PAGES) M.gtt_outside++;
+    if (index < M.win_first || index >= M.win_first + M.win_pages) M.gtt_outside++;
     M.gtt[index] = pte; M.pte_writes++;
 }
 static void wbinvd(void *ctx) { M.wbinvd++; }
@@ -376,10 +393,43 @@ static void xlog(void *ctx, const char *line)
     if (getenv("I915_PORT_VERBOSE")) fprintf(stderr, "%s%s", line, line[0] && line[strlen(line) - 1] == '\n' ? "" : "\n");
 }
 static bool valid(void *ctx) { return !M.lost; }
+/* The owner's page runs (i915_port.h run_alloc): first fit over the model's
+ * RAM, zeroed, physically contiguous. */
+static void *run_alloc(void *ctx, uint32_t pages, uint32_t *bus)
+{
+    if (M.run_fail) { M.run_refusals++; return NULL; }
+    for (uint32_t first = 0; pages && first + pages <= WINDOW_PAGES; first++) {
+        uint32_t n = 0;
+        while (n < pages && !M.run_used[first + n]) n++;
+        if (n == pages) {
+            memset(M.run_used + first, 1, pages);
+            memset(M.window + (size_t)first * 4096u, 0, (size_t)pages * 4096u);
+            *bus = WINDOW_BUS + first * 4096u;
+            M.runs_live++; M.run_pages += pages;
+            return M.window + (size_t)first * 4096u;
+        }
+        first += n;
+    }
+    M.run_refusals++;
+    return NULL;
+}
+static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
+{
+    uint32_t first = (bus - WINDOW_BUS) / 4096u;
+    if (bus < WINDOW_BUS || (bus & 4095u) || first + pages > WINDOW_PAGES || cpu != M.window + (size_t)first * 4096u) {
+        M.error = "run_free of a foreign run"; return;
+    }
+    for (uint32_t i = 0; i < pages; i++) {
+        if (!M.run_used[first + i]) { M.error = "run_free of a free page"; return; }
+        M.run_used[first + i] = 0;
+    }
+    memset(M.window + (size_t)first * 4096u, 0xa5, (size_t)pages * 4096u);   /* freed memory is garbage */
+    M.runs_live--; M.run_pages -= pages;
+}
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .now_ns = now_ns, .relax = relax, .alloc = xalloc, .free = xfree, .log = xlog,
-    .valid = valid,
+    .valid = valid, .run_alloc = run_alloc, .run_free = run_free,
 };
 
 static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
@@ -390,6 +440,7 @@ static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
     M.window = w; M.scan = scan; M.clock = clock; memset(M.window, 0xa5, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
     M.regs[0x2090 / 4] = 0x01ffffc0u;                    /* INSTDONE: idle */
     M.device = device; M.bridge = bridge; M.gen3 = gen3;
+    M.win_first = WINDOW_FIRST; M.win_pages = WINDOW_PAGES;
     M.regs[R_PGETBL / 4] = 0x1ff00001u;                  /* firmware-enabled GTT */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     M.regs[R_HWSTAM / 4] = OWNER_HWSTAM;
@@ -400,7 +451,7 @@ static struct i915_port_config config(uint16_t device, uint16_t bridge, bool gen
     return (struct i915_port_config){
         .pci_device = device, .bridge_device = bridge, .revision = 2,
         .mmio_bus = MMIO_BUS, .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE, .gtt_bus = gen3 ? GTT_BUS : 0,
-        .gtt_first = WINDOW_FIRST, .gtt_count = WINDOW_PAGES, .pages_cpu = M.window, .pages_bus = WINDOW_BUS,
+        .gtt_first = WINDOW_FIRST, .gtt_count = WINDOW_PAGES, .ram_pages = WINDOW_PAGES,
         .hws_pga = OWNER_HWS, .hwstam = OWNER_HWSTAM,
     };
 }
@@ -429,6 +480,7 @@ static void check_handback(void)
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS);
     CHECK((M.regs[R_HWSTAM / 4] & 0xffff) == OWNER_HWSTAM);
     CHECK(!M.gtt_outside);
+    CHECK(!M.runs_live && !M.run_pages);                /* every run given back */
     CHECK(M.allocs == M.frees && !M.leftover_logs);
     if (M.warns) { fprintf(stderr, "upstream WARN during the run: %s\n", M.lastlog); exit(1); }
 }

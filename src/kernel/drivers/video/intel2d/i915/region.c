@@ -2,22 +2,22 @@
  * fx-i915 round 2: the memory regions of the port (platform glue).
  *
  * Linux v6.1.100 backs gen2/gen3 GEM objects with shmem pages
- * (gem/i915_gem_shmem.c) and binds them anywhere in the GGTT. In CiukiOS
- * the display owner leases one window of the GTT with its pinned backing
- * pages (decision 1 of docs/design/f7-family-intel-gen2-gen3.md: "shmem is
- * the window"), so the system region's objects take their pages from that
- * backing. This file is i915_gem_shmem.c's region with the window in place
- * of the shmem file; the object life (pin, bind, domains, pread/pwrite,
- * relocation, retirement) stays in the upstream units:
+ * (gem/i915_gem_shmem.c) and binds them anywhere in the GGTT. Round 3 (lead
+ * decision 2): the display owner leases the free part of the aperture (the
+ * GTT window) and the system region's objects get their pages from the
+ * owner when they first need them, as shmem does, one contiguous run per
+ * object (port.c ciuki_i915_run_alloc). This file is i915_gem_shmem.c's
+ * region with that allocator in place of the shmem file; the object life
+ * (pin, bind, domains, pread/pwrite, relocation, retirement) stays in the
+ * upstream units:
  *  - shmem_object_init (i915_gem_shmem.c 560-610): drm_gem_private_object_init
  *    instead of the shmem file, the same i915_gem_object_init, domains and
  *    cache level (LLC never on gen2/gen3: I915_CACHE_NONE);
- *  - shmem_get_pages (i915_gem_shmem.c 200-260): one contiguous run of the
- *    window (the window allocator's first fit) in a one-entry table, mapped
- *    by the upstream i915_gem_gtt_prepare_pages; the pages are cleared, as
- *    a new shmem page is (no client sees another client's data);
- *  - shmem_put_pages: i915_gem_gtt_finish_pages, the run back to the window.
- * There is no shrinker or swap: an object that does not fit fails with
+ *  - shmem_get_pages (i915_gem_shmem.c 200-260): one run in a one-entry
+ *    table, mapped by the upstream i915_gem_gtt_prepare_pages; the run is
+ *    zeroed (no client sees another client's data) and flushed;
+ *  - shmem_put_pages: i915_gem_gtt_finish_pages, the run back to the owner.
+ * There is no shrinker or swap: an object beyond cfg.ram_pages fails with
  * -ENOMEM (the upstream result when shrinking frees nothing).
  *
  * Stolen memory (INTEL_MEMORY_STOLEN_SYSTEM) belongs to the firmware and
@@ -32,20 +32,17 @@
 #include "intel_memory_region.h"
 #include "i915_gem_gtt.h"
 
-struct window_object { u32 first, count; };
-
 static int window_get_pages(struct drm_i915_gem_object *obj)
 {
-    struct i915_port *p = ciuki_i915_current;
     u32 count = (u32)(obj->base.size >> PAGE_SHIFT);
-    if (!p || !count) return -EINVAL;
-    long first = ciuki_i915_window_alloc(count);
-    if (first < 0) return -ENOMEM;
+    if (!ciuki_i915_current || !count) return -EINVAL;
+    struct page *pg = ciuki_i915_run_alloc(count);
+    if (!pg) return -ENOMEM;
     struct sg_table *st = kmalloc(sizeof(*st), GFP_KERNEL);
     int err = -ENOMEM;
     if (!st || sg_alloc_table(st, 1, GFP_KERNEL)) goto fail;
-    struct page *pg = &p->pages[first];
-    memset(pg->virtual, 0, (size_t)count * PAGE_SIZE);
+    /* The run is zeroed (run_alloc): no client sees another one's data;
+     * the CPU's zeroes reach memory before the GPU reads the pages. */
     drm_clflush_virt_range(pg->virtual, (unsigned long)count * PAGE_SIZE);
     sg_set_page(st->sgl, pg, count * PAGE_SIZE, 0);
     err = i915_gem_gtt_prepare_pages(obj, st);
@@ -54,16 +51,13 @@ static int window_get_pages(struct drm_i915_gem_object *obj)
     return 0;
 fail:
     kfree(st);
-    ciuki_i915_window_free((u32)first, count);
+    ciuki_i915_run_free(pg);
     return err;
 }
 static void window_put_pages(struct drm_i915_gem_object *obj, struct sg_table *pages)
 {
-    struct i915_port *p = ciuki_i915_current;
     i915_gem_gtt_finish_pages(obj, pages);
-    struct page *pg = sg_page(pages->sgl);
-    if (p && pg >= p->pages && pg < p->pages + p->cfg.gtt_count)
-        ciuki_i915_window_free((u32)(pg - p->pages), (u32)(pages->sgl->length >> PAGE_SHIFT));
+    ciuki_i915_run_free(sg_page(pages->sgl));
     sg_free_table(pages);
     kfree(pages);
     obj->mm.dirty = false;
@@ -101,11 +95,12 @@ static const struct intel_memory_region_ops window_region_ops = {
     .init = window_region_init,
     .init_object = window_object_init,
 };
-/* i915_gem_shmem.c i915_gem_shmem_setup: the region spans the window. */
+/* i915_gem_shmem.c i915_gem_shmem_setup: the region's size is the pages the
+ * port may hold at once (shmem's is totalram_pages()). */
 struct intel_memory_region *i915_gem_shmem_setup(struct drm_i915_private *i915, u16 type, u16 instance)
 {
     struct i915_port *p = ciuki_i915_current;
-    return intel_memory_region_create(i915, 0, (resource_size_t)p->cfg.gtt_count << PAGE_SHIFT, PAGE_SIZE, 0, 0,
+    return intel_memory_region_create(i915, 0, (resource_size_t)p->cfg.ram_pages << PAGE_SHIFT, PAGE_SIZE, 0, 0,
                                       type, instance, &window_region_ops);
 }
 /* i915_gem_shmem.c i915_gem_object_create_shmem. */

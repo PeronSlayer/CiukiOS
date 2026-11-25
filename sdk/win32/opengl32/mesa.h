@@ -9,6 +9,9 @@ void gl_mesa_unbind(struct gl_context *);
 void gl_mesa_close(struct gl_context *);
 int gl_mesa_dispatch(struct gl_context *,unsigned,const union gl_arg *,union gl_arg *);
 int gl_mesa_present(struct gl_context *,int);
+int gl_mesa_swap_control(struct gl_context *);
+int gl_mesa_swap_interval(struct gl_context *,int);
+
 void *gl_mesa_context(struct gl_context *);
 void *gl_mesa_share_peer(struct gl_context *);
 int gl_mesa_share(struct gl_context *,struct gl_context *);

@@ -7,11 +7,12 @@ the GGTT, GEM objects and the ioctls libdrm_intel 2.4.33 uses; the device
 tables; drivers/char/agp/intel-gtt.c; lib/rbtree.c and drm_mm.c) are compiled
 unmodified against the Linux service headers of include/
 (ciuki_i915_linux.h) and the unmodified i915 and DRM headers of the same
-tree. port.c implements those services; probe.c, drm.c, region.c and
-verifier.c are the platform glue (probe order on the owner's lease, the DRM
-core subset until the shared linuxdrm layer is merged, the window-backed
-memory region, the CiukiOS batch verifier); excluded.c holds the functions
-of units not compiled. Everything is linked into one relocatable object that
+tree. port.c implements those services; probe.c, drm.c, region.c,
+verifier.c and selftest.c are the platform glue (probe order on the owner's
+lease, the DRM core subset until the shared linuxdrm layer is merged, the
+memory region on the owner's page runs, the CiukiOS batch verifier, the
+hardware probe of round 3's P3); excluded.c holds the functions of units
+not compiled. Everything is linked into one relocatable object that
 exports only i915_port_* (i915_port.h). scripts/build_kernel.py links it into
 the kernel image (as the nouveau port); its DRM driver is
 drivers/video/intel2d/i915_drm.c, which no render3d backend registers until
@@ -50,7 +51,7 @@ UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",
                   # Library code the units call (moves to the shared linuxdrm layer,
                   # docs/design/gpu-platform-complete.md section 5, when it lands).
                   "lib/rbtree.c", "drivers/gpu/drm/drm_mm.c")
-GLUE = ("port.c", "probe.c", "drm.c", "region.c", "verifier.c", "excluded.c")
+GLUE = ("port.c", "probe.c", "drm.c", "region.c", "verifier.c", "excluded.c", "selftest.c")
 
 
 def upstream():

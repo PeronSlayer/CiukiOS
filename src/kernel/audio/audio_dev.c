@@ -11,6 +11,7 @@
 #pragma weak midi_service_detach
 #include <ciuki/ac97.h>
 #include <ciuki/audio_backend.h>
+#include <ciuki/emu10k1.h>
 #include <ciuki/power_sleep.h>
 #include <ciuki/files.h>
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
@@ -879,6 +880,7 @@ void audio_init(struct vfs *v)
     audio_settings_load(v);
     kmutex_lock(&audio_lock.control); thinkpad_ec_init(); kmutex_unlock(&audio_lock.control);
     if (g_boot.flags & CBI_F_SAFE_MODE) { audio.reason = "safe_mode"; return; }
+    emu10k1_firmware_bind(v);
     int err = audio_backend_init();
     audio.init_error = err;
     audio_init_log(err);

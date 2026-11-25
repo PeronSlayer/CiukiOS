@@ -268,9 +268,18 @@ static int finish(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
     _mesa_Finish();return c->cost.error;
 }
+static int wait_swap(void *opaque) {
+    struct context *c=opaque;
+    return cm_dri_wait_swap(&c->platform,&c->drawable);
+}
+static int swap_interval(void *opaque,int interval) {
+    struct context *c=opaque;
+    return cm_dri_swap_interval(&c->display,&c->drawable,interval);
+}
 static int swap(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
-    driDriverAPI.SwapBuffers(&c->drawable);return c->cost.error;
+    c->platform.vblank_error=0;
+    driDriverAPI.SwapBuffers(&c->drawable);return c->platform.vblank_error?c->platform.vblank_error:c->cost.error;
 }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->cost;out->fallback_mask=((r128ContextPtr)c->context.driverPrivate)->Fallback;
@@ -303,4 +312,4 @@ static int share(void *a,void *b) {
 }
 extern int cm_r128_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Rage 128 texture images reach the card by the kernel blit (DRM_R128_TEXTURE), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
-const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0};
+const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0, .swap_interval=swap_interval, .wait_swap=wait_swap};

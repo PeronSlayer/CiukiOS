@@ -10,6 +10,17 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/timing.h>
+void crystal_model_test(void);
+void *crystal_model_map(uint32_t,uint32_t,bool);
+void crystal_model_revoke(void *,uint32_t);
+int crystal_model_pin(struct mm_pin *);
+int crystal_model_unpin(struct mm_pin *,uint32_t);
+void emu10k1_model_test(void);
+int emu10k1_model_pin(struct mm_pin *);
+int emu10k1_model_unpin(struct mm_pin *,uint32_t);
+void maestro3_model_test(void);
+int maestro3_model_pin(struct mm_pin *);
+int maestro3_model_unpin(struct mm_pin *,uint32_t);
 static unsigned display_exit_calls;
 static uint32_t display_exit_pid;
 void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
@@ -26,11 +37,36 @@ int storage_floppy_copy(struct storage *s,struct ciuki_floppy_image *r,storage_f
 int storage_format_status(struct storage *s,struct ciuki_media_format_status *r,bool cancel)
 { (void)s; (void)r; (void)cancel; return -FS_EOPNOTSUPP; }
 static uint32_t read_eflags(void) { return host_flags; }
+int udelay(uint32_t us) {CHECK(us<=50);if(audio_dma.io.sleep)audio_dma.io.sleep(audio_dma.io.cookie,1);return 0;}
 static bool vm_active_hook;
 static bool fullscreen_hook;
 struct ciuki_boot_info g_boot;
 uint64_t g_tsc_per_ms = 1000;
 static uint8_t qualification_elcr[2];
+static bool routing_mmio, routing_map_failure;
+static uint32_t routing_registers[1024];
+static unsigned routing_maps, routing_revokes;
+bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{ CHECK(bytes==4096 && flags==(PTE_PCD|PTE_PWT)); return phys==0xfe003000; }
+static bool cache_restore_failure;
+static int cache_set_failure=-1;
+static unsigned cache_set_calls, cache_restore_calls;
+static uint32_t cache_phys[32];
+static unsigned cache_count;
+int vmm_dma_uncached(uint32_t phys, unsigned pages, bool uncached)
+{
+    CHECK(phys && pages && pages<=32);
+    if (!uncached && cache_restore_failure) return -EIO;
+    if (uncached) {
+        if (!cache_set_failure) return -ENOMEM;
+        if (cache_set_failure>0) cache_set_failure--;
+        CHECK(cache_count<32); cache_phys[cache_count++]=phys; cache_set_calls++;
+    } else {
+        unsigned i=0; while (i<cache_count && cache_phys[i]!=phys) i++;
+        CHECK(i<cache_count); cache_phys[i]=cache_phys[--cache_count]; cache_restore_calls++;
+    }
+    return 0;
+}
 static uint8_t inb(uint16_t p) { return p==0x4d0 || p==0x4d1 ? qualification_elcr[p-0x4d0] : 0; }
 static uint32_t inl(uint16_t p) { (void)p; return 0; }
 static void outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
@@ -139,6 +175,8 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint6
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+bool registry_valid(int h,gen_t generation)
+{return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state!=RS_RELEASED && audio_resources[h].state!=RS_QUARANTINED;}
 int registry_activate(int h,gen_t generation)
 {
     CHECK(h>=0&&h<64&&audio_resources[h].generation==generation&&audio_resources[h].state==RS_CLAIMED);
@@ -167,6 +205,7 @@ static bool second_pic_masked = true;
 static irq_handler_t second_isa_handler;
 static int second_claim_failure=-1;
 static unsigned voice_pins;
+static unsigned audioroute_backend_pins;
 static bool voice_unpin_failure;
 _Static_assert(AUDIO_ICH==1 && AUDIO_ES1370==2 && AUDIO_ES1371==3 && AUDIO_SB16==4 &&
     AUDIO_VIA686==5 && AUDIO_VIA8233==6 && AUDIO_MAESTRO1==7 && AUDIO_MAESTRO2==8 &&
@@ -226,7 +265,7 @@ uint32_t pmm_alloc_dma_run(uint32_t pages,uint32_t alignment)
 #include "../../../src/kernel/drivers/sb16.c"
 #include "../../../src/kernel/drivers/via82xx.c"
 #include "../../../src/kernel/drivers/maestro.c"
-#include "../../../src/kernel/drivers/emu10k1.c"
+#include <ciuki/emu10k1.h>
 #include "../../../src/kernel/drivers/cmipci.c"
 #include "../../../src/kernel/drivers/ymfpci.c"
 #include "../../../src/kernel/drivers/trident.c"
@@ -1747,11 +1786,12 @@ static void test_persistence(void)
     puts("audio settings: defaults, public refusal/delegation, alternating durable records and applied-unsaved/last saved restoration PASS");
 }
 #include "second_set_test.inc"
+#include "audioroute_test.inc"
 #include "ac97_qualification_test.inc"
 #include "maestro_test.inc"
 #define mm_pin(...) emu_model_pin(__VA_ARGS__)
 #define mm_unpin(...) emu_model_unpin(__VA_ARGS__)
-#include "emu10k1_test.inc"
+
 #undef mm_pin
 #undef mm_unpin
 #define mm_pin(...) cmi_model_pin(__VA_ARGS__)
@@ -1769,14 +1809,22 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
+    if(audio_dma.ops==&audioroute_native_ops) {pin->ticket=++audioroute_backend_pins;return 0;}
+    if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_pin(pin);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_pin(pin);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_pin(pin);
     return voice_model_pin(pin);
 }
+bool mm_pin_valid(const struct mm_pin *pin,uint32_t generation)
+{return pin->ticket && pin->generation==generation;}
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
+    if(audio_dma.ops==&audioroute_native_ops) {CHECK(pin->ticket && pin->generation==generation && audioroute_backend_pins);audioroute_backend_pins--;pin->ticket=0;return 0;}
+    if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_unpin(pin,generation);
     return voice_model_unpin(pin,generation);
@@ -1853,6 +1901,8 @@ static void test_ich_input(void) {
     CHECK(!audio_capture_close(&audio_dma,sis_generation) && pages_used==before);
     CHECK(!voice_pins && !ac97.quarantine);
     hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
+    /* Reuse the complete input lifecycle fixture for 440MX's UC lease. */
+    ac97.pci.vendor=0x8086; ac97.pci.device=0x7195;
     audio.quarantined=false; audio.error=0; audio.ready=true;
     ac97.codec.variable_rate=true; hw.codec[0x32/2]=44100;
     hw.codec[0x1a/2]=0x0303; hw.codec[0x1c/2]=0x8000;
@@ -2010,22 +2060,58 @@ static void test_ich_input(void) {
     hw.input_stop_stuck=true;
     CHECK(audio_capture_close(&audio_dma,generation)==-EIO && ac97.quarantine && audio.quarantined);
     CHECK(pages_used==before+9 && audio_dma.capture.phys);
+    CHECK(audio_dma.capture.uncached && cache_count==1);
     /* Fixture alone releases permanently quarantined pages. */
+    CHECK(!vmm_dma_uncached(audio_dma.capture.phys,audio_dma.capture.pages,false));
     for (unsigned i=0;i<9;i++) pmm_free(audio_dma.capture.phys+i*PAGE_SIZE);
     voice_pins=0; audio.commitment_pages-=9; memset(&audio_dma,0,sizeof(audio_dma));
     memset(&ac97,0,sizeof(ac97)); audio.quarantined=false; audio.ready=false;
-    CHECK(pages_used==before); audio.lines_initialized=false;
+    CHECK(pages_used==before && !cache_count); audio.lines_initialized=false;
     puts("ICH capture: descriptors/PCM/mux/exclusive/rate/overrun/restore/stop-quarantine PASS");
+}
+static void test_440mx_capture_cache_faults(void)
+{
+    unsigned before=pages_used;
+    for(unsigned fault=0;fault<2;fault++) {
+        hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
+        ac97.pci.vendor=0x8086; ac97.pci.device=0x7195;
+        audio.quarantined=false; audio.error=0; audio.ready=true;
+        second_claim_next=12; second_claim_failure=-1;
+        ac97_capture_attach(); uint32_t generation;
+        if(!fault) {
+            cache_set_failure=0;
+            CHECK(audio_capture_open(&audio_dma,&generation)==-ENOMEM);
+            cache_set_failure=-1;
+            CHECK(!cache_count && !voice_pins && pages_used==before && !ac97.quarantine);
+        } else {
+            CHECK(!audio_capture_open(&audio_dma,&generation) && cache_count==1 && voice_pins==2);
+            cache_restore_failure=true;
+            CHECK(audio_capture_close(&audio_dma,generation)==-EIO);
+            CHECK(ac97.quarantine && audio_dma.capture.uncached && cache_count==1 && voice_pins==2);
+            CHECK(pages_used==before+9 && audio_resources[audio_dma.claims[6]].state==RS_QUARANTINED);
+            /* External fixture reset only, after the assertions. */
+            cache_restore_failure=false;
+            CHECK(!vmm_dma_uncached(audio_dma.capture.phys,9,false));
+            for(unsigned i=0;i<9;i++) pmm_free(audio_dma.capture.phys+i*PAGE_SIZE);
+            voice_pins=0; audio.commitment_pages-=9;
+        }
+        memset(&audio_dma,0,sizeof(audio_dma)); memset(&ac97,0,sizeof(ac97));
+        audio.quarantined=false; audio.ready=false;
+    }
+    CHECK(!cache_count && pages_used==before);
+    puts("fx-audioroute 440MX capture: UC setup refusal unwinds, failed WB restore retains pages/pins/claim PASS");
 }
 #ifndef CIUKI_AUDIO_FIXTURE_MAIN
 #define CIUKI_AUDIO_FIXTURE_MAIN main
 #endif
 #include "multiple_devices_test.inc"
+#include "audioroute_backend_test.inc"
 int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -2035,8 +2121,12 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_EMU10K1_ONLY")) { emu10k1_model_test(); goto security_done; }
+    if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
+    test_440mx_capture_cache_faults();
     test_transient_transport();
     test_cmipci();
     test_cmipci_public();
@@ -2048,11 +2138,53 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_refill_demand();
     test_producer_lead();
     test_ac97_qualification();
-    test_emu10k1();
-    test_emu10k1_public();
+    test_audioroute_backend();test_audioroute_ich_backend();
+    emu10k1_model_test();
     test_multiple_audio_devices();
+    crystal_model_test();
+    maestro3_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}
     CHECK(!pages_used&&!audio.commitment_pages);printf("audio production: %u checks PASS\n",checks);free(ram);return 0;
+}
+
+/* Narrow fixture accessors: production backend remains the test subject. */
+void *crystal_host_p2v(uint32_t phys) { return P2V(phys); }
+int crystal_host_backend_init(void) { dma_selected=backend_selected=true; return backend_dma_init(&audio_dma); }
+void crystal_host_backend_shutdown(void) { backend_dma_shutdown(&audio_dma); }
+bool crystal_host_irq(void) { return backend_irq(11,audio_dma.name); }
+void crystal_host_reset_resources(void)
+{
+    second_claim_next=12;second_claim_failure=-1;second_pci_count=1;
+    second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.class_code=6,.subclass=1};
+    g_boot.flags|=CBI_F_SMBIOS_QEMU;
+    audio.error=audio.init_error=0;audio.ready=audio.running=audio.quarantined=false;
+    audio.master=(struct ciuki_mixer_master){.version=1,.size=32,.left=100,.right=100};
+}
+
+void crystal_host_external_reset(void)
+{
+    /* The fixture simulates a lead-owned cold device reset between negative
+     * cases. Production deliberately has no quarantine recovery entry point. */
+    for(unsigned i=0;i<8;i++)if(audio_dma.claims[i]>=0)
+        audio_resources[audio_dma.claims[i]].state=RS_ACTIVE;
+    audio_dma.state.quarantine=false;audio.quarantined=false;
+}
+
+/* Cold reset of the fake registry only: production has no quarantine reset. */
+void emu10k1_host_cold_reset(void)
+{
+    for(unsigned i=0;i<64;i++)if(audio_resources[i].state==RS_QUARANTINED)audio_resources[i].state=RS_ACTIVE;
+}
+
+void emu10k1_host_firmware_setup(void)
+{
+    const char *dirs[]={"/System","/System/firmware","/System/firmware/emu"};
+    for(unsigned i=0;i<ARRAY_SIZE(dirs);i++){int e=make_dir(dirs[i]);CHECK(!e || e==-EEXIST);}
+    struct vfs_table *table=NULL;CHECK(!vfs_table_open(&vfs,&table,2));
+    int fd=vfs_open(table,"C:\\System\\firmware\\emu\\hana.fw",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(fd>=0);
+    static const uint8_t payload[]={0x45,0x4d,0x55,0x10,0x42};size_t written;
+    CHECK(!vfs_write(table,fd,payload,sizeof(payload),&written) && written==sizeof(payload));
+    CHECK(!vfs_close(table,fd));vfs_table_close(&table);emu10k1_firmware_bind(&vfs);
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/hwreport [--channel-fd=N] [--rescue]
+ * /Programs/hwreport --collect [--channel-fd=N]   (fx-testerlogs: Collect logs for CiukiOS)
  * /Programs/hwreport --rescue --text-fd=N   (headless: no window, no file writes) */
 #include "native.h"
 #include "l10n.h"
@@ -13,7 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { PREVIEW=1, DRIVE, SAVE, STATUS, CONFIRM, LOGS, SWITCH };
+enum { PREVIEW=1, DRIVE, SAVE, STATUS, CONFIRM, LOGS, SWITCH, COLLECT };
+int hr_collect_main(int channel); /* collect_ui.c */
+#define COLLECT_LAUNCH_SERIAL 0x434c4f47u /* "CLOG" */
 struct app {
     struct du_window window;
     struct du_ui ui;
@@ -114,9 +117,25 @@ static void idle(void *ctx)
     du_get(&a->ui,LOGS)->disabled=!a->loaded;
     du_invalidate(&a->ui,(struct du_rect){0,0,640,480});
 }
+/* fx-testerlogs: the desktop opens the collector window (DESK_LAUNCH
+ * "hwreport" "--collect", admitted for every client by apps/desktop/client.c). */
+static int launch_collector(struct du_window *w)
+{
+    static const char program[]="hwreport", argument[]="--collect";
+    const size_t n=sizeof(program)-1, k=sizeof(argument)-1;
+    struct ciuki_message m;
+    desk_message(&m,DESK_LAUNCH,(unsigned)(12+n+4+k));
+    desk_put32(m.data+4,COLLECT_LAUNCH_SERIAL); desk_put32(m.data+8,(uint32_t)n); memcpy(m.data+12,program,n);
+    desk_put32(m.data+12+n,(uint32_t)k); memcpy(m.data+16+n,argument,k);
+    return du_window_queue(w,&m) ? -errno : 0;
+}
 static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
 {
     struct app *a=ctx;
+    if (e->type==DU_EV_ACTIVATE && e->id==COLLECT) {
+        status(a,launch_collector(&a->window) ? _("The log collector could not be opened.") : _("Opening Collect logs for CiukiOS..."));
+        return;
+    }
     if (e->type==DU_EV_ACTIVATE && e->id==SWITCH && a->native.archive && !a->job.started) {
         a->show_logs++;
         if ((size_t)a->show_logs>(a->native.full_length+HR_TEXT_MAX-1)/HR_TEXT_MAX) a->show_logs=0;
@@ -199,13 +218,17 @@ int main(int argc,char **argv)
         if (!argv[i][10] || *end || v<3 || v>=64 || text_fd>=0) return 2;
         text_fd=(int)v; memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
     }
-    for (int i=1;i<argc;i++) if (!strcmp(argv[i],"--rescue")) {
-        rescue=1; memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
+    int collect=0;
+    for (int i=1;i<argc;i++) if (!strcmp(argv[i],"--rescue") || !strcmp(argv[i],"--collect")) {
+        if (argv[i][2]=='r') rescue=1; else collect=1;
+        memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
     }
     /* Text mode is only for the rescue page and takes no other argument. */
     if (text_fd>=0) return rescue && argc==1 ? text_mode(text_fd) : 2;
     int channel,test; const char *path;
     if (acc_args(argc,argv,"hwreport",&channel,&test,&path) || path || test) return 2;
+    /* The Setup CD collects from the installed disk itself (apps/setup/rescue.c). */
+    if (collect) return rescue ? 2 : hr_collect_main(channel);
     struct app *a=calloc(1,sizeof(*a)); if (!a) return 1;
     a->native.rescue=rescue; a->text=malloc(HR_TEXT_MAX);
     if (!a->text || du_ta_init(&a->preview,HR_TEXT_MAX)) { free(a->text); free(a); return 1; }
@@ -219,7 +242,8 @@ int main(int argc,char **argv)
     labels(&a->ui,30,76,_(hr_privacy));
     struct du_widget *preview=du_add(&a->ui,DU_TEXTAREA,PREVIEW,(struct du_rect){12,126,616,246},"");
     preview->data=&a->preview; a->preview.readonly=1;
-    du_add(&a->ui,DU_BUTTON,LOGS,(struct du_rect){12,378,300,24},_("Include optional full logs"))->disabled=1;
+    du_add(&a->ui,DU_BUTTON,LOGS,(struct du_rect){12,378,226,24},_("Include optional full logs"))->disabled=1;
+    du_add(&a->ui,DU_BUTTON,COLLECT,(struct du_rect){244,378,218,24},_("Collect logs for CiukiOS..."))->disabled=rescue;
     du_add(&a->ui,DU_BUTTON,SWITCH,(struct du_rect){468,378,160,24},_("Next preview"))->disabled=1;
     du_add(&a->ui,DU_LABEL,12,(struct du_rect){12,413,62,20},_("Drive:"));
     du_add(&a->ui,DU_BUTTON,DRIVE,(struct du_rect){76,408,270,26},"")->disabled=1;

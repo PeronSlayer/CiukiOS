@@ -239,7 +239,15 @@ static void scenario_faults(void)
     model_reset(0x3577, 0x3575, false);
     cfg = config(0x3577, 0x3575, false); cfg.gtt_count = 32;
     e = i915_port_create(&IO, &cfg, &p);
-    CHECK(e < 0);
+    CHECK(e == -ENOSPC);
+    /* Round 3: a page budget below the GT's pinned objects, likewise. */
+    cfg = config(0x3577, 0x3575, false); cfg.ram_pages = 32;
+    CHECK(i915_port_create(&IO, &cfg, &p) == -ENOSPC);
+    /* Pages refused by the owner while the GT comes up: -ENOMEM, nothing kept. */
+    cfg = config(0x3577, 0x3575, false); M.run_fail = true;
+    e = i915_port_create(&IO, &cfg, &p);
+    M.run_fail = false;
+    CHECK(e < 0 && !M.runs_live && M.run_refusals);
     CHECK(M.allocs == M.frees);
     for (unsigned i = 0; i < WINDOW_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
     /* The lease lost mid-flight: writes stop, ioctls report it, abandon
@@ -257,7 +265,17 @@ static void scenario_faults(void)
     CHECK(i915_port_destroy(p) == -ENODEV);
     CHECK(!i915_port_abandon(p));
     CHECK(M.pte_writes == writes && M.allocs == M.frees);  /* nothing touched, everything freed */
-    printf("PASS i915 port refusals: used window entry, non-gen2/3 device, small window, lost lease (abandon)\n");
+    /* P3 probe: a chipset flush that never completes fails the probe (the
+     * TAIL refused, -EIO) and the port faults: destroy reports it. */
+    model_reset(0x2562, 0x2560, false);
+    cfg = config(0x2562, 0x2560, false);
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    M.hic_stuck = true;
+    e = i915_port_selftest(p, 3, 0x11223344u);
+    CHECK(e < 0);
+    M.hic_stuck = false;
+    CHECK(i915_port_destroy(p) == -EIO);
+    printf("PASS i915 port refusals: used window entry, non-gen2/3 device, small window, small page budget, owner out of pages, lost lease (abandon), hardware probe failing on a stuck chipset flush\n");
 }
 
 /* One raw batch (no relocation) on the target's file: the verifier's
@@ -398,19 +416,31 @@ static void scenario_verifier_state(void)
     struct i915_port_stats st0, st;
     i915_port_stats(p, &st0);
     struct { const char *what; uint32_t w[10]; unsigned n; struct rel r[2]; int expect; } blits[] = {
-        /* Source pitch -256 from the object's start: the linear reading of
-         * rows 1..3 lies below the object. */
-        { "negative source pitch below the object", { XYCOPY, (3u << 24) | (0xccu << 16) | 256u, 0, (4u << 16) | 4u, 0, 1u << 16,
+        /* Lead decision 9 (verifier.c header): an XY operand covers its
+         * rectangle at |pitch|. Mesa's flipped copy: source pitch -256 from
+         * the object's start, rows 1..4: inside the object (round 2 refused
+         * it under the linear reading). */
+        { "XY negative source pitch from the object's start (Mesa flip)", { XYCOPY, (3u << 24) | (0xccu << 16) | 256u, 0, (4u << 16) | 4u, 0, 1u << 16,
+          0xff00u, 0, END, 0 }, 10, { { 4, surf, 0x100 }, { 7, surf, 0 } }, 0 },
+        /* The rectangle past the object's end (rows 255..258 of 256-byte rows of a 64 KiB object). */
+        { "XY negative source pitch past the object's end", { XYCOPY, (3u << 24) | (0xccu << 16) | 256u, 0, (4u << 16) | 4u, 0, 255u << 16,
           0xff00u, 0, END, 0 }, 10, { { 4, surf, 0x100 }, { 7, surf, 0 } }, -EACCES },
-        /* The same rows from the middle of the object: inside under both readings. */
-        { "negative source pitch inside the object", { XYCOPY, (3u << 24) | (0xccu << 16) | 256u, 0, (4u << 16) | 4u, 0, 1u << 16,
-          0xff00u, 0, END, 0 }, 10, { { 4, surf, 0x100 }, { 7, surf, 0x8000 } }, 0 },
+        /* Negative destination pitch: the destination rectangle 200..300 rows lies past the end. */
+        { "XY negative destination pitch past the object's end", { XYCOPY, (3u << 24) | (0xccu << 16) | 0xff00u, 200u << 16, (300u << 16) | 4u, 0, 0,
+          256u, 0, END, 0 }, 10, { { 4, surf, 0 }, { 7, surf, 0 } }, -EACCES },
+        /* Text blits: a negative XY_SETUP_BLT pitch is not allowed (BDW PRM Vol 10 p. 30). */
+        { "XY_SETUP_BLT negative pitch", { (2u << 29) | (0x01u << 22) | (3u << 20) | 6u, (3u << 24) | (0xccu << 16) | 0xff00u,
+          0, 0, 0, 0, 0, 0, END, 0 }, 10, { { 4, surf, 0x8000 }, { 4, surf, 0x8000 } }, -EACCES },
         /* Destination y1 with bit 15 set. */
         { "XY_COLOR_BLT negative y1", { (2u << 29) | (0x50u << 22) | (3u << 20) | 4u, (3u << 24) | (0xf0u << 16) | 256u,
           0xffffu << 16, (4u << 16) | 4u, 0, 0x5555u, END, 0 }, 8, { { 4, surf, 0x2000 }, { 4, surf, 0x2000 } }, -EACCES },
-        /* COLOR_BLT pitch -256 from the start of the object, 2 rows. */
+        /* COLOR_BLT (address register, i815 PRM 12.3.14): pitch -256 from the
+         * start of the object, 2 rows: row 1 lies below the object. */
         { "COLOR_BLT negative pitch below the object", { (2u << 29) | (0x40u << 22) | (3u << 20) | 3u,
           (3u << 24) | (0xf0u << 16) | 0xff00u, (2u << 16) | 16u, 0, 0x7777u, END }, 6, { { 3, surf, 0 }, { 3, surf, 0 } }, -EACCES },
+        /* The same from the object's second row: inside. */
+        { "COLOR_BLT negative pitch inside the object", { (2u << 29) | (0x40u << 22) | (3u << 20) | 3u,
+          (3u << 24) | (0xf0u << 16) | 0xff00u, (2u << 16) | 16u, 0, 0x7777u, END }, 6, { { 3, surf, 0x100 }, { 3, surf, 0x100 } }, 0 },
     };
     for (unsigned i = 0; i < sizeof(blits) / sizeof(blits[0]); i++) {
         int e = exec_rel(f, batch, blits[i].w, blits[i].n, blits[i].r, 2);
@@ -447,7 +477,7 @@ static void scenario_verifier_state(void)
     w[1] |= 1u << 22;
     CHECK(exec_rel(f, batch, w, n, r, nr) == -EACCES);
     i915_port_stats(p, &st);
-    CHECK(st.refused_batches == st0.refused_batches + 8 && !st.faults);
+    CHECK(st.refused_batches == st0.refused_batches + 10 && !st.faults);
     /* The prologue is the first thing of every shadow: the last batch the
      * hardware ran starts with LOAD_STATE_IMMEDIATE_2 for map 0. */
     CHECK(M.batches && rd32(M.batch_start[(M.batches - 1) % 16]) == ((3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << 11) | 4u));
@@ -455,7 +485,7 @@ static void scenario_verifier_state(void)
     CHECK(!i915_port_close(f));
     CHECK(!i915_port_destroy(p));
     check_handback();
-    printf("PASS i915 port verifier (round 2 review): signed pitches under both readings, negative coordinates, mip-chain and "
+    printf("PASS i915 port verifier (round 2 review, round 3 decision 9): signed pitches as the BLT PRMs define them (XY rectangle, address-register rows), Mesa flipped copy admitted, text-blit negative pitch refused, negative coordinates, mip-chain and "
            "cube map extents at the primitive, tiling refused, texture-state prologue first in every shadow (%u refused)\n",
            st.refused_batches - st0.refused_batches);
 }
@@ -487,7 +517,6 @@ static void scenario_handover(void)
     model_reset(0x3582, 0x3580, false);
     M.regs[R_HWS_PGA / 4] = 0x07000000u;                 /* firmware values the owner saves */
     static struct intel_engine engine;
-    static uint32_t saved[WINDOW_PAGES];
     memset(&engine, 0, sizeof(engine));
     struct fb_device d = {.width = 64, .height = 16, .pitch = 256, .size = 4096, .phys = GMADR_BUS, .mapped = M.scan,
         .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16, .green_size = 8,
@@ -495,7 +524,9 @@ static void scenario_handover(void)
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
     CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
                          WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, 0x3582));
-    CHECK(!intel_engine_heap(&engine, WINDOW_BUS, WINDOW_PAGES, saved));
+    /* A foreign valid entry in the middle of the aperture: the window is
+     * the longest run of invalid entries below the owner's own (decision 2). */
+    M.gtt[0x4000] = 0x01234001u;
     CHECK(!intel_engine_start(&engine));
     CHECK(!intel_engine_selfcheck(&engine, o_now(0) + INTEL_WAIT_US));
     struct fb_rect r = {0, 0, 8, 4};
@@ -504,14 +535,18 @@ static void scenario_handover(void)
     /* Hand-over: the 2D ring stops, everything it changed is put back. */
     struct intel_handover h;
     CHECK(!intel_engine_handover(&engine, &h));
-    CHECK(h.heap_pages == WINDOW_PAGES && h.heap_physical == WINDOW_BUS && h.hws == 0x07000000u);
+    CHECK(h.window_first == 0x4001u && h.window_pages == engine.first - 0x4001u && h.hws == 0x07000000u);
     CHECK(!(M.regs[R_CTL / 4] & 1u) && M.regs[R_HWS_PGA / 4] == 0x07000000u);
     struct i915_port_config cfg = config(0x3582, 0x3580, false);
-    cfg.gtt_first = h.heap_gpu / 4096u; cfg.gtt_count = h.heap_pages; cfg.pages_cpu = M.window;
-    cfg.pages_bus = h.heap_physical; cfg.hws_pga = h.hws; cfg.hwstam = h.hwstam;
+    cfg.gtt_first = h.window_first; cfg.gtt_count = h.window_pages; cfg.hws_pga = h.hws; cfg.hwstam = h.hwstam;
+    M.win_first = h.window_first; M.win_pages = h.window_pages;
+    unsigned outside = M.gtt_outside;
     struct i915_port *p = NULL;
     CHECK(!i915_port_create(&IO, &cfg, &p));
     CHECK(engine.ops.fill_rect(&engine, &r, 0) != 0);     /* the 2D path refuses while handed */
+    /* P3: the platform's hardware probe on the port (two verified blits read back). */
+    unsigned batches = M.batches;
+    CHECK(!i915_port_selftest(p, 2, 0x5a5a1234u) && M.batches == batches + 2 && !M.error);
     struct i915_port_file *f;
     CHECK(!i915_port_open(p, 9, &f));
     uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
@@ -521,10 +556,14 @@ static void scenario_handover(void)
         uint32_t got = 0;
         CHECK(!bo_pread(f, target, 0x100, &got, 4) && got == (0x77000000u | i));
     }
-    CHECK(!M.error && !M.unpublished_tails);
+    CHECK(!M.error && !M.unpublished_tails && M.gtt_outside == outside);   /* the port wrote only its window */
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.window_pages == h.window_pages && st.ram_pages == WINDOW_PAGES && st.runs && st.pages_used == M.run_pages);
     bo_close(f, batch); bo_close(f, target);
     CHECK(!i915_port_close(f));
     CHECK(!i915_port_destroy(p));
+    CHECK(!M.runs_live);                                  /* every run back with the port */
     /* Take-back: the window, HWS_PGA and HWSTAM are as the owner left them;
      * the 2D ring starts again and passes its self-check. */
     CHECK(!intel_engine_takeback(&engine, o_now(0) + INTEL_WAIT_US));
@@ -532,10 +571,12 @@ static void scenario_handover(void)
     CHECK(!engine.ops.fill_rect(&engine, &r, 0x0000ff00u));
     memcpy(&px, M.scan, 4); CHECK(px == 0x0000ff00u);
     CHECK(!intel_engine_stop(&engine));
-    for (unsigned i = 0; i < WINDOW_PAGES + OWNER_PAGES; i++) CHECK(M.gtt[h.heap_gpu / 4096u + i] == 0);
+    for (unsigned i = 0; i < h.window_pages; i++) CHECK(M.gtt[h.window_first + i] == 0);
+    for (unsigned i = 0; i < OWNER_PAGES; i++) CHECK(M.gtt[engine.first + i] == 0);
+    CHECK(M.gtt[0x4000] == 0x01234001u);
     CHECK(M.regs[R_HWS_PGA / 4] == 0x07000000u && !(M.regs[R_CTL / 4] & 1u));
     CHECK(!M.error && M.allocs == M.frees);
-    printf("PASS i915 port hand-over: intel2d ring -> stop/restore -> port create, 8 EXECBUFFER2, destroy -> take-back, 2D self-check and fill\n");
+    printf("PASS i915 port hand-over: intel2d ring -> stop/restore -> window = the free aperture below the owner (%u entries, decision 2) -> port create, 8 EXECBUFFER2 on page runs, destroy -> take-back, 2D self-check and fill\n", h.window_pages);
 }
 
 int main(void)

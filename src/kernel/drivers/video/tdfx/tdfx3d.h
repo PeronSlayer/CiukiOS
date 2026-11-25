@@ -11,7 +11,18 @@
 #define TDFX3D_EXCLUSIONS 64u
 /* Do not inherit stencil or future global feature bits after f7-12 merges. */
 #define TDFX3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
-enum tdfx3d_chip { TDFX3D_VOODOO3, TDFX3D_VSA100 };
+/* fx-tdfxold: TDFX3D_BANSHEE is appended so the existing ordinals keep
+ * their meaning (host fixtures loop over 0..1). */
+enum tdfx3d_chip { TDFX3D_VOODOO3, TDFX3D_VSA100, TDFX3D_BANSHEE };
+/* H3 register and memory formats (Banshee and Voodoo3: RGB565 colour, D16,
+ * 24-bit addresses; H3 incsrc/h3defs.h). */
+static inline bool tdfx3d_h3(enum tdfx3d_chip chip)
+{ return chip == TDFX3D_VOODOO3 || chip == TDFX3D_BANSHEE; }
+/* Texture units: one on Banshee (Glide3x h5 gpci.c SST_DEVICE_ID_H3
+ * num_tmu=1; Mesa 7.11.2 tdfx_context.c MaxTextureUnits), two otherwise.
+ * TMU1 (3D+0x1000) and its extra MMIO page do not exist on Banshee. */
+static inline unsigned tdfx3d_tmus(enum tdfx3d_chip chip)
+{ return chip == TDFX3D_BANSHEE ? 1u : 2u; }
 /* Research metadata, never ciuki_r3d_caps. The shared API has lower limits. */
 struct tdfx3d_limits {
     uint32_t address_bytes, texture_size, texture_levels;
@@ -28,8 +39,13 @@ struct tdfx3d_plan {
 };
 /* fx-tdfxall: the f7-28 chip class of a PCI identity. 121a:0005 is Voodoo3;
  * 121a:0007 and 121a:0009 are VSA-100 (Glide3x h5 IS_NAPALM, fxhal.h "H4+
- * 6-9"; xf86-video-tdfx tdfx.h PCI_CHIP_VOODOO4/5). Banshee and Velocity
- * stay outside this owner. -EOPNOTSUPP leaves out unchanged. */
+ * 6-9"; xf86-video-tdfx tdfx.h PCI_CHIP_VOODOO4/5).
+ * fx-tdfxold: 121a:0003 is Banshee (fxhal.h SST_DEVICE_ID_H3, one TMU);
+ * 121a:0004 is Voodoo3 class (fxhal.h SST_DEVICE_ID_H4 "Avenger low speed",
+ * gpci.c two TMUs, diget.c GR_HARDWARE "Voodoo3"; the DDX's
+ * PCI_CHIP_VELOCITY card type Voodoo3_Unknown). Velocity 100/200 retail
+ * boards are 121a:0005 with subsystems 121a:004b/004c: Voodoo3 silicon.
+ * -EOPNOTSUPP leaves out unchanged. */
 int tdfx3d_chip_of(uint16_t vendor, uint16_t device, enum tdfx3d_chip *out);
 int tdfx3d_chip_limits(uint16_t vendor, uint16_t device, struct tdfx3d_limits *);
 /* Proposed format restriction only; this never establishes qualification. */
@@ -135,6 +151,9 @@ int tdfx3d_experiment_run(struct tdfx3d_experiment *, const struct render3d_requ
 uint32_t tdfx3d_texture_address(const struct tdfx3d_experiment *, const struct render3d_resource *, unsigned);
 int tdfx3d_layout(void *, struct render3d_resource *);
 const struct render3d_backend *tdfx3d_backend(void);
+/* fx-tdfxold: the same backend with the chip's feature mask (Banshee: no
+ * R3D_TEXTURE1), for the service the owner attaches. */
+const struct render3d_backend *tdfx3d_backend_chip(enum tdfx3d_chip);
 /* Q1-Q3 execute real commands and compare to a separate scalar service.
  * Q4 is committed by the owner only after durable marker clear. */
 int tdfx3d_qualify(struct tdfx3d_experiment *, const struct render3d_host *);

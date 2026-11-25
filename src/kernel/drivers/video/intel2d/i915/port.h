@@ -28,12 +28,13 @@ struct i915_port {
     struct pci_driver *pci_driver;           /* registered by i915_pci.c */
     struct ciuki_i915_map maps[CIUKI_I915_MAPS];
     unsigned nmaps;
-    /* The window's backing pages: descriptors, use bitmap, entries the port
-     * found there (restored at destroy, as the owner leased them). */
-    struct page *pages;
-    unsigned long *used;
+    /* Decision 2 (round 3): the page runs the objects hold (port.c
+     * ciuki_i915_run_alloc), and the window entries the port found (restored
+     * at destroy, as the owner leased them). */
+    struct list_head runs;
     u32 *saved_pte;
     u32 used_pages;
+    bool log_leftovers;
     struct drm_i915_private *i915;
     const struct pci_device_id *id;
     /* probe.c: the GGTT clear of the vm and the ballooned ranges. */
@@ -67,9 +68,14 @@ void ciuki_i915_leave(void);
 void ciuki_i915_fault(const char *why);
 /* ioremap tokens (port.c). */
 void __iomem *ciuki_i915_map(u32 bus, u32 bytes, enum ciuki_i915_map_kind);
-/* Window page allocator (port.c): a contiguous run of `count` pages, or -1. */
-long ciuki_i915_window_alloc(u32 count);
-void ciuki_i915_window_free(u32 first, u32 count);
+/* Page runs (port.c, decision 2): `count` physically contiguous, zeroed
+ * pages from the owner within cfg.ram_pages (their consecutive descriptors:
+ * nth_page holds), or NULL; free takes the first page of a run. release
+ * forgets every run without giving it back (abandon: the hardware may
+ * still use them) or gives them all back (give_back). */
+struct page *ciuki_i915_run_alloc(u32 count);
+void ciuki_i915_run_free(struct page *first);
+void ciuki_i915_runs_release(struct i915_port *, bool give_back);
 /* Polled interrupt service (probe.c): the breadcrumb signalling of the
  * render engine, called from every wait step and at the end of an entry. */
 void ciuki_i915_poll_engines(void);

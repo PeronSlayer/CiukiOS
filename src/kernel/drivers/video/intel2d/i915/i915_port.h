@@ -9,8 +9,9 @@
  * Ownership (docs/design/f7-family-intel-gen2-gen3.md, "Hand-over"): the
  * display owner (drivers/video/intel2d) proves its ring idle, stops it,
  * restores every register and GTT entry it changed, and leases this port
- * one window of the graphics aperture with its pinned backing pages and
- * the GPU function's registers. i915_port_create runs the upstream probe
+ * one window of the graphics aperture (decision 2: the free aperture below
+ * the owner's own entries) and the GPU function's registers; pages come per
+ * object from the owner's run allocator. i915_port_create runs the upstream probe
  * sequence on that lease (i915_driver_probe's GEM/GT subset: GGTT probe
  * and init ballooned to the window, the memory regions, i915_gem_init with
  * intel_gt_init). Clients then open DRM files and send the upstream i915
@@ -32,9 +33,14 @@
 
 /* The lease. Register offsets are relative to the GPU function's MMIO BAR.
  * The window is GTT entries [gtt_first, gtt_first + gtt_count) of the
- * aperture; pages_cpu/pages_bus are its pinned, physically contiguous
- * backing (gtt_count pages, below 4 GiB). The port writes no GTT entry
- * outside the window and maps no page outside the backing. */
+ * aperture: the part of it Linux's GEM would manage (gt/intel_ggtt.c
+ * init_ggtt "Let GEM Manage all of the aperture"), less what the display
+ * owner keeps (lead decision 2, fx-i915 round 3; the owner computes it at
+ * hand-over, intel2d/engine.c). The port writes no GTT entry outside it.
+ * Pages are not leased up front: an object gets its pages when it first
+ * needs them, as gem/i915_gem_shmem.c shmem_get_pages does, through
+ * run_alloc, and gives them back when it releases them; ram_pages bounds
+ * the pages held at once. The port maps no page it was not given. */
 struct i915_port_io {
     void *ctx;
     uint32_t (*mmio_read)(void *ctx, uint32_t offset, unsigned bytes);
@@ -58,6 +64,16 @@ struct i915_port_io {
     void (*free)(void *ctx, void *pointer);
     void (*log)(void *ctx, const char *line);
     bool (*valid)(void *ctx);           /* the lease is current (generation, ownership) */
+    /* Decision 2: `pages` physically contiguous, pinned, zeroed 4 KiB pages
+     * below 4 GiB, addressed linearly by the CPU from the returned pointer
+     * (one run per object: CiukiOS has no vmap of page lists, and pinned
+     * maps of an object need one linear range); NULL when none exists (the
+     * caller gets -ENOMEM, as when shmem's shrinker frees nothing). The
+     * contract of linuxdrm's dma_alloc_run (gpu-platform-complete.md 12.1).
+     * run_free gives a run back; the port calls it only when the hardware no
+     * longer uses the run (never from i915_port_abandon). */
+    void *(*run_alloc)(void *ctx, uint32_t pages, uint32_t *bus);
+    void (*run_free)(void *ctx, void *cpu, uint32_t bus, uint32_t pages);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -68,8 +84,7 @@ struct i915_port_config {
      * is at register offset 0x10000). The port recognises these in ioremap. */
     uint32_t mmio_bus, aperture_bus, aperture_bytes, gtt_bus;
     uint32_t gtt_first, gtt_count;      /* the leased window, in 4 KiB entries */
-    void *pages_cpu;
-    uint32_t pages_bus;
+    uint32_t ram_pages;                 /* the most pages held at once (the system region's size) */
     /* Values the owner restored before the lease; the port puts these back
      * at destroy (HWS_PGA, gen2 16-bit / gen3 32-bit HWSTAM). */
     uint32_t hws_pga, hwstam;
@@ -84,6 +99,8 @@ struct i915_port_stats {
     bool hws_physical;                  /* HWS_NEEDS_PHYSICAL */
     bool engine;                        /* the render engine is up (gen2; gen3 waits for the IFP lease) */
     const char *fault;
+    /* round 3 (appended): the RAM budget, runs held now, the most pages held at once */
+    uint32_t ram_pages, runs, pages_peak;
 };
 struct i915_port;
 struct i915_port_file;
@@ -121,6 +138,11 @@ uint32_t i915_port_ioctl_out(uint32_t cmd, uint32_t bytes);
  * driver then needs no Linux UAPI header. 0 or -errno. */
 int i915_port_pread(struct i915_port_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
                     const struct i915_port_user *);
+/* Round 3 (port plan P3): the hardware probe of the platform's self-test
+ * check (selftest.c): one DRM file, two COLOR_BLT batches through
+ * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,
+ * the pixels compared. 0; -EIO for wrong pixels; else the ioctl's error. */
+int i915_port_selftest(struct i915_port *, uint32_t pid, uint32_t color);
 /* Polled progress outside an ioctl: the breadcrumb signalling an interrupt
  * would run, due timers and work items (request retirement). 0, or -EIO
  * once the port faulted. */

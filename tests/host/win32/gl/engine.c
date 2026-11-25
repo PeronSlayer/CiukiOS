@@ -301,6 +301,9 @@ static uint64_t now(void) {
   return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 int main(int argc, char **argv) {
+  if(argc>1 && !strcmp(argv[1],"--swap-control")) {
+    extern void gl_swap_control_tests(void); gl_swap_control_tests(); test_reset(); return 0;
+  }
   setvbuf(stdout,0,_IONBF,0); /* Keep evidence even if a sanitizer exit scan fails. */
 #ifdef W32_WINE_D3D_NATIVE
   if (argc > 1 && !strncmp(argv[1], "--wined3d-native-", 17)) {

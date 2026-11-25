@@ -6,11 +6,21 @@
  * What the X server and Linux provide to that driver, and what replaces it:
  *  - DRI2 loader (X server DRI2GetBuffersWithFormat/DRI2SwapBuffers): the
  *    adapter creates the drawable's buffers as GEM objects of the client
- *    (GEM_CREATE) and names them (GEM_FLINK, a name that opens only in the
- *    same DRM file, gpu-platform-complete.md section 3); getBuffers hands
- *    out those names, which the driver opens (GEM_OPEN) as it would the X
- *    server's. Swap flushes like glXSwapBuffers (glFlush) and asks the
- *    kernel to present the back buffer (CM_I915_SWAP).
+ *    (GEM_CREATE) and names them; getBuffers hands out those names, which
+ *    the driver opens (GEM_OPEN, libdrm drm_intel_bo_gem_create_from_name)
+ *    as it would the X server's. Swap flushes like glXSwapBuffers (glFlush)
+ *    and asks the kernel to present the back buffer (CM_I915_SWAP).
+ *  - Names (round 3, gpu-platform-complete.md N5): the names live in this
+ *    process only. GEM_FLINK gives an object a process-local name and
+ *    GEM_OPEN of such a name answers the object's own handle with one more
+ *    reference, which GEM_CLOSE drops; only the last close reaches the
+ *    kernel. No global name is ever created, so the client also runs on a
+ *    kernel that refuses GEM_FLINK/GEM_OPEN (the shared linuxdrm layer).
+ *    Linux gives every GEM_OPEN a new handle of the same object
+ *    (drm_gem.c drm_gem_open_ioctl); libdrm 2.4.33 opens a name once per
+ *    buffer manager (its named list, intel_bufmgr_gem.c 838-870) and Mesa
+ *    keeps one region per name (intel_context.c), so no execbuffer lists the
+ *    shared handle twice.
  *  - /dev/dri/card0 (Linux v6.1.100 i915): every ioctl travels as one copied
  *    record with the Linux ioctl number (wire.h); drmIoctl's return
  *    convention (-1 and errno) is kept.
@@ -53,6 +63,7 @@ extern const struct __DriverAPIRec driDriverAPI;
 struct bo {
     struct bo *next;
     uint32_t handle, size;
+    uint32_t name, opens;                 /* process-local name; GEM_OPEN references */
     int named, gpu_written;
     unsigned char *shadow, *image, *stale; /* stale: kernel copy of a block unknown (1 bit per block) */
 };
@@ -68,6 +79,7 @@ struct device {
     struct bo *bos;
     uint32_t front, back, depth;              /* the DRI2 buffers: handles of the adapter */
     uint32_t front_name, back_name, depth_name;
+    uint32_t next_name;
     struct cm_cost cost;
 };
 struct context {
@@ -198,14 +210,23 @@ static int dispatch(struct device *d,unsigned long request,void *arg) {
         struct drm_i915_gem_create *c=arg;
         return track(d,c->handle,(uint32_t)c->size)?0:-ENOMEM;
     }
+    case DRM_IOCTL_GEM_FLINK: {
+        struct drm_gem_flink *f=arg;struct bo *b=find(d,f->handle);
+        if(!b) return -ENOENT;
+        if(!b->name) b->name=++d->next_name;
+        f->name=b->name;return 0;
+    }
     case DRM_IOCTL_GEM_OPEN: {
-        int e=call(d,request,arg,IOC_SIZE(request));if(e) return e;
-        struct drm_gem_open *o=arg;struct bo *b=track(d,o->handle,(uint32_t)o->size);
-        if(!b) return -ENOMEM;
-        b->named=1;return 0;
+        struct drm_gem_open *o=arg;struct bo *b=NULL;
+        for(struct bo *i=d->bos;o->name && i && !b;i=i->next) if(i->name==o->name) b=i;
+        if(!b) return -ENOENT;                 /* drm_gem_open_ioctl: an unknown name */
+        b->opens++;b->named=1;
+        o->handle=b->handle;o->size=b->size;return 0;
     }
     case DRM_IOCTL_GEM_CLOSE: {
-        struct drm_gem_close *c=arg;forget(d,c->handle);
+        struct drm_gem_close *c=arg;struct bo *b=find(d,c->handle);
+        if(b && b->opens) { b->opens--;return 0; }   /* a GEM_OPEN reference: the object stays */
+        forget(d,c->handle);
         return call(d,request,arg,IOC_SIZE(request));
     }
     case DRM_IOCTL_I915_GEM_SW_FINISH: {
@@ -281,7 +302,7 @@ static int named_buffer(struct device *d,uint32_t bytes,uint32_t *handle,uint32_
     struct drm_i915_gem_create c={.size=bytes};
     int e=dispatch(d,DRM_IOCTL_I915_GEM_CREATE,&c);if(e) return e;
     struct drm_gem_flink f={.handle=c.handle};
-    e=call(d,DRM_IOCTL_GEM_FLINK,&f,sizeof(f));
+    e=dispatch(d,DRM_IOCTL_GEM_FLINK,&f);
     if(e) { struct drm_gem_close cl={.handle=c.handle};dispatch(d,DRM_IOCTL_GEM_CLOSE,&cl);return e; }
     *handle=c.handle;*name=f.name;
     return 0;

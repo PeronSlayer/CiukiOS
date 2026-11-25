@@ -507,3 +507,205 @@ stack budget if a desktop path ever links this family. P3 sizing for the next ro
 `i8103d_probe.c`, `i8103d_runtime.c`: reservation producer, liveness check of the leased GTT
 range, presenter sections, probe worker and qualification) is about 850 lines; the i915
 platform side needs decisions 1, 2 and 7 first.
+
+## 14. Round 3 amendment (2026-11-25 09:46)
+
+Directive round 3 (lead, 2026-11-25): decisions 1 (GGTT: the round-2 proposal), 2 (3D
+window), 7 (admit 830M and 865G) and 9 (negative-pitch blits as the PRM defines them);
+the merge of `wt/beta-img53L`; the move onto linuxdrm's services; P3; then gen3 (P6).
+The merge (`git merge --no-commit --no-ff wt/beta-img53L` at `1e9d7c355`, fx-gpuplat
+rounds 1-3) applied without conflicts and is not committed. This section records what
+changed; sections 1-13 stay as written where it does not say otherwise.
+
+### 14.1 Decision 7: 830M and 865G admitted
+
+The 2D owner admits both chips (`intel2d/engine.c` chip table: no refusal). Linux v6.1.100
+drives every gen2 chip with the same `i830_chipset_flush` (`drivers/char/agp/intel-gtt.c`
+700-735), and the owner still proves the flush completed at every publication
+(`intel_hic_flush`). What the refusal also guarded, the stolen-memory decode, now follows
+`arch/x86/kernel/early-quirks.c` exactly (245-324, 354-402; registers
+`include/drm/i915_drm.h` 59-95):
+
+| Chip | Stolen size | TSEG | Base |
+| --- | --- | --- | --- |
+| 830M (3577) | `i830_stolen_size`: GMCH_CTRL GMS 0x20/0x30/0x40 = 512 KiB/1 MiB/8 MiB, local memory refused | `i830_tseg_size`: ESMRAMC 0x91, bit 1 = 1 MiB else 512 KiB | TOM (DRB3 0x63 x 32 MiB) - TSEG - stolen |
+| 845G (2562) | as 830M | `i845_tseg_size`: ESMRAMC 0x9e bits 2:1 | TOM - TSEG - stolen (unchanged) |
+| 852GM/855GM (3582) | `gen3_stolen_size` | `i85x_tseg_size`: ESMRAMC 0x61 enabled = 1 MiB | DRB3 of 0:0.1 (0x43) - TSEG - stolen (unchanged) |
+| 865G (2572) | `gen3_stolen_size` (1-32 MiB) | `i845_tseg_size` (0x9e) | `i865_stolen_base`: TOUD (0xc4) x 64 KiB + TSEG |
+
+The live-lease check compares the same configuration dwords per chip. Host evidence:
+`tests/host/intel2d_adapter_test.c` (`stolen_decode`: every rule above, refusals for local
+memory, unknown GMS/ESMRAMC values and TOUD 0; the start path of all four gen2 chips),
+`tests/host/intel2d_test.c` (the 830M and 865G run the whole 581-scenario battery);
+the Mesa end-to-end test hands the real 2D owner over on all four gen2 IDs. Board
+evidence (the flush on 830M/865G silicon) is P7.
+
+### 14.2 Decision 9: blit pitches as the Intel BLT documentation defines them
+
+No gen2 (830-865) programmer's manual is public. The two Intel documents that bracket the
+BLT engine of gen2 are:
+
+- *Intel 815 Chipset: Graphics Controller Programmer's Reference Manual*, order number
+  298237-001, July 2000 (gen1; the address-register blits gen2 keeps): BR13 and BR11
+  (12.3.14, 12.3.12): "the signed memory address offset value by which the destination
+  address originally specified in the Destination Address Register is incremented or
+  decremented as each scan line's worth of destination data is written" (likewise for the
+  source); SRC_COPY_BLT (12.2.10): "The source and destination pitches can be either sign";
+  BR09: "the starting pixel address of the destination data". Retrieved from
+  `https://vgamuseum.info/images/doc/chipset/intel_815_prm.pdf` (SHA-256
+  `b6f6d4be4e19e457b3ffa5f3a6137970824abc330e05a4570b8c641e3f4bd678`).
+- *Intel Open Source HD Graphics PRM, Broadwell, Volume 10: Blitter*, IHD-OS-BDW-Vol
+  10-11.15, revision 1.2 (the XY commands, unchanged in form since gen2): "2D (XY) BLT
+  Instructions" (p. 33): "Destination pixel address = (Destination Base Address +
+  (Destination Y coordinate * Destination pitch) + (Destination X coordinate * bytes per
+  pixel))" and the same for the source; "BLT Programming Restrictions" (p. 31): "Either of
+  the pitches can be programmed to a negative value if required to do mirroring"; p. 30:
+  XY_PIXEL_BLT, XY_TEXT_BLT and XY_TEXT_IMMEDIATE_BLT "(Negative Stride (=Pitch) Not
+  Allowed)". Retrieved from
+  `https://cdrdv2-public.intel.com/690807/intel-gfx-prm-osrc-bdw-vol-10-blitter.pdf` (SHA-256
+  `a01a89f36c39dc543a7734871419149a3a44860eebbfe2915eead1cbb0180273`). The 965/G45 volumes
+  on x.org refused the automated fetch (HTTP 403).
+
+Reading adopted by the verifier (`verifier.c` header):
+
+1. **Address-register blits** (COLOR_BLT, SRC_COPY_BLT): row j of an operand lies at
+   `address + j * pitch` with the signed pitch (i815 PRM, explicit).
+2. **XY blits** (XY_COLOR_BLT, XY_SRC_COPY_BLT): an operand covers the rows `[Y1, Y2)` of its
+   surface at `base + y * |pitch|`; the sign of the pitch reverses the scan-line order
+   (mirroring, or a backward copy when both are negative). This is the reading the
+   upstream driver relies on: Mesa 21.3.9 `src/mesa/drivers/dri/i915/intel_blit.c` 212-216
+   ("the rectangle within that miptree will be inverted (including scanline order) when
+   copying") with 276-284 (`src_y` the rectangle's top row, the base the miptree's start,
+   the pitch negated), as Mesa 7.11.2 `intel_tex_copy.c` 129-133 does for window-system
+   reads. Taking the p. 33 formula with the signed pitch on Y as the hardware's address
+   would put every flipped copy Mesa ever emitted below its source object; the classic
+   i915 driver shipped that path through Mesa 21.3, so the formula's Y term is read with
+   the rectangle's rows. A board measurement can confirm it (P7); the lead ruled out a
+   probe-gated refusal.
+3. XY_SETUP_BLT with a negative pitch is refused (the text blits it serves do not allow
+   one).
+
+Evidence (host): the verifier's refusal cases (rectangle past the object's end with a
+negative source or destination pitch; COLOR_BLT rows below the object; the text-blit
+setup) and admissions (Mesa's flipped copy from the object's start; COLOR_BLT inside);
+the model executes the reading (`i915_gpu_model.h`, a negative-pitch operand starts at its
+last row); the Mesa end-to-end test now runs a real `glCopyTexSubImage2D` from the window
+(Mesa 7.11.2's flipped blit, one mirrored XY_SRC_COPY_BLT per chip) and checks the texels
+are the right way up.
+
+### 14.3 Decision 2: the 3D window
+
+Sources: Linux v6.1.100 `gt/intel_ggtt.c` 549-560 ("Let GEM Manage all of the aperture",
+one guard page at its end) and 625-635 (holes cleared to the scratch page), 94-98 (the
+colour guard page between nodes of different colours on gen2/gen3), `i915_gem.c` 92-112
+(`GET_APERTURE`: `aper_size` = the GGTT, `aper_available_size` = it less reserved and
+pinned), `i915_vgpu.c` 148-206 (balloons count in `ggtt->vm.reserved`),
+`drivers/char/agp/intel-gtt.c` 533-542 (gen2 aperture 64/128 MiB from GMCH_CTRL);
+xf86-video-intel 2.21.15 `src/sna/kgem.c` 1261-1286 (the DDX sizes its working set from
+the kernel's `GET_APERTURE`: 3/4 of it, halved below gen 3.3).
+
+Rule as built:
+
+- **Size**: the window is the part of the aperture Linux's GEM would manage less what the
+  display owner keeps: the longest run of invalid GTT entries below the owner's own entries
+  (`intel2d/engine.c` `free_run`); the firmware's and the scanout's valid entries are never
+  adopted (decision 1). The port balloons the rest of the GGTT and counts the balloons in
+  `vm.reserved` as `vgt_balloon_space` does, so `GET_APERTURE` reports the window as the
+  available aperture, the figure libdrm_intel (`intel_bufmgr_gem.c` `gtt_size`) and the DDX
+  size their batches from. The guard comes from upstream: the colour adjustment leaves a
+  scratch page between an object and a balloon.
+- **When**: found and reserved at the hand-over (`intel_engine_handover`, DRM OPEN or the
+  hardware probe: the 3D owner loads), released at the take-back (`intel_engine_takeback`
+  checks every window entry is invalid again). It is never taken from a running 2D owner:
+  the entries below the owner's own are never the owner's, and a board without a free run
+  answers `-ENOSPC` before the 2D ring is stopped. The boot-time window of `3d=probe`
+  (`intel_i915_window_bytes`, the heap in the 2D owner's allocation) is retired: intel2d
+  reserves only its own 25 pages at boot.
+- **Pages**: Linux gives an object shmem pages when it first needs them; the port does the
+  same through the owner's `run_alloc` (one physically contiguous, pinned, zeroed run per
+  object: CiukiOS has no vmap of page lists, and a pinned map of an object needs one linear
+  range; the contract of linuxdrm's `dma_alloc_run`, gpu-platform-complete.md 12.1). Runs
+  go back with the object; `ram_pages` bounds what the port holds at once (the system
+  region's size). The kernel platform sets it to the render3d resident ceiling
+  (`R3D_RAM_LIMIT`, 32 MiB), the budget linuxdrm applies until measured (gpu-platform-complete.md
+  4.4, 12.2), or the window if smaller. A lost or faulted port never gives its runs back
+  (the hardware may still use them): the platform keeps them claimed and pinned and records
+  them.
+- **Floor**: the GT pins its ring, status page, 256 KiB gen2 scratch and the verifier's
+  256 KiB shadow pool with `i915_ggtt_pin`, which retries `-ENOSPC` for ever (`i915_vma.c`
+  1580-1603). A window or page budget below 256 pages is refused with `-ENOSPC` before any
+  upstream code runs.
+
+Upstream quirk recorded: `intel_gtt_init`'s error path frees `intel_private.scratch_page`
+after a failed scratch allocation, and that static still names the previous port's page
+(`intel_gmch_remove` does not clear it). The port ignores (and records) a free of a page it
+did not give out.
+
+### 14.4 linuxdrm
+
+- **N5 resolved for i915 on the client side.** The SDK personality
+  (`sdk/mesa/drivers/i915/i915.c`) now serves the DRI2 names inside the process:
+  `GEM_FLINK` gives a process-local name, `GEM_OPEN` of it answers the object's own handle
+  with a reference, `GEM_CLOSE` drops references and only the last one reaches the kernel.
+  No global name is created, so the gen2 client runs on a kernel that refuses
+  `GEM_FLINK`/`GEM_OPEN` (linuxdrm). Host evidence: the Mesa end-to-end test asserts that
+  neither ioctl reaches the kernel (106 ioctls per run, 7 fewer).
+- **Services**: of TTM, DMA, IRQ and firmware, gen2/gen3 i915 uses only pages: v6.1.100 i915
+  backs these generations with shmem objects (TTM serves local memory on discrete parts),
+  runs without interrupts here (polled, P5) and loads no firmware (no GuC/HuC/DMC before
+  gen9). The page contract is now linuxdrm's `dma_alloc_run`, so the port takes the layer's
+  page service unchanged when it moves.
+- **Not moved this round**: compiling the 60 upstream units against
+  `linuxdrm/include/ciuki_linuxdrm.h` replaces the port's own Linux service layer (48
+  one-line `linux/` headers of the port have no linuxdrm counterpart; `struct page`,
+  locks, waits and fences become the layer's) and its `drm.c` core with the layer's 18
+  units, and links the result with `combine_module`. The layer's kernel platform
+  (`linuxdrm/kernel.c`) and build step reached the integration with fx-svga round 4
+  (`4d17b0a4c`) after the merge base of this round, so the switch is the next round's
+  first item, on that head. The thin adapters of section 13 stay until then.
+
+### 14.5 P3: production wiring
+
+- `intel2d/i915_platform.c` (kernel): the port's services over the owner's leases
+  (`intel2d/i915_platform.h`, implemented in `driver.c`: register reads/writes of the
+  gen2 register lease, GTT entries, configuration reads of the GPU and host bridge,
+  CLFLUSH, the clock, the hand-over and the take-back through `fbdev_accel_probe`), page
+  runs from the PMM (below 1 GiB, no foreign cache alias, `MM_DMA`, `mm_pin` per run with
+  the display generation), the owner's `begin`/`end`, presenter 3D sections around every
+  operation that reaches the engine (as nv2d's mesalock), and a DRM-only render3d backend
+  (`.drm = &intel_i915_drm_driver`, no native features, no VRAM heap) qualified only after
+  this boot's hardware probe. The gen2 family is `R3D_UNQUALIFIED` with that backend; gen3
+  stays `R3D_NOT_IMPLEMENTED`.
+- **Hardware probe** (`intel_i915_probe`, the display driver's `qualify_3d`, run by the
+  self-test check `3d`): hand-over, `i915_port_create`, `i915_port_selftest` (port glue
+  `i915/selftest.c`: one DRM file, GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation,
+  GEM_WAIT and PREAD of two COLOR_BLT batches through the verifier, the pixels compared),
+  destroy, take-back with the 2D self-check. Without it every OpenGL client keeps the
+  software provider. The self-test record is now `driver_probe=<e> driver=<id>` (it named
+  nouveau only).
+- Host evidence: the probe on the port (hand-over scenario: two verified batches read back;
+  a stuck chipset flush fails it and the port reports the fault at destroy). The platform
+  file itself is compiled with the kernel flags only (it calls the PMM, pinning, presenter
+  and registry services); its behaviour needs the kernel (QEMU has no gen2 device) or a
+  board.
+- **Not done this round**: the GL harness family on the new path (the full-stack test
+  through the production WGL front end, `sdk/mesa/device.c`, `drm.c` and DRM driver 15, as
+  `tests/host/test_mesa_nouveau_wgl_kernel.py` does for nouveau). The current end-to-end
+  test drives the same Mesa driver, personality, wire and kernel driver from `cm_create`.
+
+### 14.6 Gen3 (P6): not started
+
+Inputs located: Mesa 21.3.9 (`mesa-21.3.9.tar.xz`, SHA-256 `91fe6f20…cd8b5c`) and libdrm
+2.4.110 (`libdrm-2.4.110.tar.xz`, SHA-256 `eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737`)
+in the lead's download cache; `src/gallium/drivers/i915` (51 files) and
+`src/gallium/winsys/i915/drm` (6 files). Plan unchanged from section 13 (IFP page lease
+when the BIOS enabled it, gen3 verifier tables from `i915_reg.h` and libdrm's
+`decode_3d_1d`, the Gallium family `CG_FAMILY_I915` with libdrm 2.4.110 `intel/` through
+`derive_manifest.py`, a gen3 model). Evidence: host, then a 915G board or tester logs.
+
+### 14.7 Evidence boundary
+
+Unchanged (section 9): host model and i686 compiles only. Nothing here is silicon evidence:
+the 830M/865G flush, the window's size on real BIOS GTT layouts, the page budget's
+adequacy for games, the XY negative-pitch reading and the probe itself need a gen2 board
+or tester logs (P7).

@@ -102,6 +102,11 @@ static void window_clear_range(struct i915_address_space *vm, u64 start, u64 len
     if (s < e) p->clear_range(vm, s, e - s);
     if (s >= e || s != start || e != start + length) p->stats.dropped_clears++;
 }
+/* As i915_vgpu.c vgt_balloon_space/vgt_deballoon_space (Linux v6.1.100
+ * 186-206 and 148-163): a ballooned range counts in ggtt->vm.reserved, so
+ * DRM_IOCTL_I915_GEM_GET_APERTURE (i915_gem.c 92-112) reports the window as
+ * the available aperture, the figure libdrm_intel and xf86-video-intel
+ * size their working set from (round 3, lead decision 2). */
 static int balloon(struct i915_port *p, struct i915_ggtt *ggtt)
 {
     u64 first = (u64)p->cfg.gtt_first << PAGE_SHIFT, end = first + ((u64)p->cfg.gtt_count << PAGE_SHIFT);
@@ -109,16 +114,22 @@ static int balloon(struct i915_port *p, struct i915_ggtt *ggtt)
     if (first) {
         p->balloon[0] = (struct drm_mm_node){ .start = 0, .size = first, .color = I915_COLOR_UNEVICTABLE };
         err = drm_mm_reserve_node(&ggtt->vm.mm, &p->balloon[0]);
+        if (!err) ggtt->vm.reserved += p->balloon[0].size;
     }
     if (!err && end < ggtt->vm.total) {
         p->balloon[1] = (struct drm_mm_node){ .start = end, .size = ggtt->vm.total - end, .color = I915_COLOR_UNEVICTABLE };
         err = drm_mm_reserve_node(&ggtt->vm.mm, &p->balloon[1]);
+        if (!err) ggtt->vm.reserved += p->balloon[1].size;
     }
     return err;
 }
 static void deballoon(struct i915_port *p)
 {
-    for (unsigned i = 0; i < 2; i++) if (drm_mm_node_allocated(&p->balloon[i])) drm_mm_remove_node(&p->balloon[i]);
+    struct i915_ggtt *ggtt = p->i915 ? to_gt(p->i915)->ggtt : NULL;
+    for (unsigned i = 0; i < 2; i++) if (drm_mm_node_allocated(&p->balloon[i])) {
+        if (ggtt) ggtt->vm.reserved -= p->balloon[i].size;
+        drm_mm_remove_node(&p->balloon[i]);
+    }
 }
 /* The GGTT's cleanup (gmch_ggtt_remove): first every window entry goes
  * back to the value the owner leased it with, read back and published
@@ -335,14 +346,25 @@ static void teardown(struct i915_port *p)
     module_exit_all();
 }
 
+/* The GT pins at create, each with i915_ggtt_pin, which retries an
+ * -ENOSPC for ever ("Unlike i915_vma_pin, we don't take no for an
+ * answer!", i915_vma.c 1580-1603): the 16 KiB ring, the status page, the
+ * 256 KiB gen2 scratch (gt/intel_gt.c 650-656) and the verifier's 256 KiB
+ * shadow pool, with the colour guard pages beside the balloons
+ * (gt/intel_ggtt.c 94-98). Linux's GGTT is the whole aperture; a leased
+ * window below this is refused here, before any upstream code runs (round
+ * 3: pages no longer limit the window, decision 2). The same floor bounds
+ * the page budget. */
+#define CIUKI_I915_WINDOW_MIN 256u
 int i915_port_create(const struct i915_port_io *io, const struct i915_port_config *cfg, struct i915_port **out)
 {
+    if (cfg && ((cfg->gtt_count && cfg->gtt_count < CIUKI_I915_WINDOW_MIN) || (cfg->ram_pages && cfg->ram_pages < CIUKI_I915_WINDOW_MIN)))
+        return -ENOSPC;
     if (!io || !cfg || !out || !io->mmio_read || !io->mmio_write || !io->pci_read || !io->pte_read || !io->pte_write ||
-        !io->wbinvd || !io->clflush || !io->now_ns || !io->relax || !io->alloc || !io->free || !io->valid || !cfg->pages_cpu ||
-        !cfg->pages_bus || (cfg->pages_bus & 4095u) || ((uintptr_t)cfg->pages_cpu & 4095u) || !cfg->gtt_count ||
+        !io->wbinvd || !io->clflush || !io->now_ns || !io->relax || !io->alloc || !io->free || !io->valid ||
+        !io->run_alloc || !io->run_free || !cfg->gtt_count || !cfg->ram_pages ||
         !cfg->mmio_bus || !cfg->aperture_bytes || !cfg->aperture_bus ||
-        (u64)cfg->gtt_first + cfg->gtt_count > cfg->aperture_bytes / PAGE_SIZE ||
-        (u64)cfg->pages_bus + (u64)cfg->gtt_count * PAGE_SIZE > 0x100000000ull) return -EINVAL;
+        (u64)cfg->gtt_first + cfg->gtt_count > cfg->aperture_bytes / PAGE_SIZE) return -EINVAL;
     struct i915_port *p = io->alloc(io->ctx, sizeof(*p));
     if (!p) return -ENOMEM;
     memset(p, 0, sizeof(*p));
@@ -351,19 +373,16 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
     ciuki_i915_arena_release(p);              /* initialises the arena */
     ciuki_i915_enter(p);
     int err = -ENOMEM;
-    p->pages = kcalloc(cfg->gtt_count, sizeof(*p->pages), GFP_KERNEL);
-    p->used = kcalloc(BITS_TO_LONGS(cfg->gtt_count), sizeof(unsigned long), GFP_KERNEL);
+    INIT_LIST_HEAD(&p->runs);
     p->saved_pte = kcalloc(cfg->gtt_count, sizeof(u32), GFP_KERNEL);
-    if (!p->pages || !p->used || !p->saved_pte) goto fail;
+    if (!p->saved_pte) goto fail;
     for (u32 i = 0; i < cfg->gtt_count; i++) {
-        p->pages[i].virtual = (char *)cfg->pages_cpu + (size_t)i * PAGE_SIZE;
-        p->pages[i].dma = cfg->pages_bus + i * PAGE_SIZE;
-        INIT_LIST_HEAD(&p->pages[i].lru);
         p->saved_pte[i] = io->pte_read(io->ctx, cfg->gtt_first + i);
         /* The owner leases unused entries only (its own adoption rule). */
         if (p->saved_pte[i] & 1u) { err = -EBUSY; goto fail; }
     }
     p->stats.window_pages = cfg->gtt_count;
+    p->stats.ram_pages = cfg->ram_pages;
     setup_pci(p);
     err = probe(p);
     if (err) goto fail;
@@ -381,6 +400,7 @@ fail:
     }
     bool faulted = p->fault != NULL;
     p->in_poll = true;                        /* no due work while freeing */
+    if (!faulted) ciuki_i915_runs_release(p, true);   /* the engine never ran on them */
     ciuki_i915_current = NULL;
     if (!faulted) { ciuki_i915_arena_release(p); io->free(io->ctx, p); }
     else if (io->log) io->log(io->ctx, "[i915] create failed with a fault: the lease is kept");
@@ -418,8 +438,15 @@ int i915_port_destroy(struct i915_port *p)
     teardown(p);
     bool clean = !p->fault;
     struct i915_port_io io = p->io;
-    kfree(p->pages); kfree(p->used); kfree(p->saved_pte);
-    p->pages = NULL; p->used = NULL; p->saved_pte = NULL;
+    if (!list_empty(&p->runs) && io.log) {
+        char line[96];
+        snprintf(line, sizeof(line), "[i915] destroy: %u pages in %u runs left after the teardown\n", p->used_pages, p->stats.runs);
+        io.log(io.ctx, line);
+    }
+    ciuki_i915_runs_release(p, true);         /* the engine is proven idle (or stopped after a fault) */
+    kfree(p->saved_pte);
+    p->saved_pte = NULL;
+    p->log_leftovers = true;
     ciuki_i915_arena_release(p);              /* nothing is left after a clean teardown */
     if (p->arena_leftovers && io.log) {
         char line[96];
@@ -442,6 +469,9 @@ int i915_port_abandon(struct i915_port *p)
      * intel_gmch_remove touches no register or GTT entry (it frees the
      * scratch page and drops the PCI references). */
     if (p->gmch_probed) intel_gmch_remove();
+    /* The runs are not given back: the hardware may still use them; the
+     * owner keeps them claimed (i915_port.h run_free). */
+    ciuki_i915_runs_release(p, false);
     ciuki_i915_arena_release(p);              /* every allocation of the port; no upstream code runs */
     struct i915_port_io io = p->io;
     ciuki_i915_current = NULL;

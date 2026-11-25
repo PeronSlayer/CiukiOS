@@ -403,7 +403,7 @@ def main() -> int:
     # fx-gap61 (tdfxddx): the X.Org 3dfx DDX (xf86-video-tdfx 1.5.0) on the
     # same layer, exporting only tdfx_port_*.
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
-                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py"):
+                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py", "drivers/video/sis/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -414,6 +414,32 @@ def main() -> int:
         # "<family>_ddxport.o": "<family>_ddx.o" is the object name of the
         # family's own drivers/video/<family>/ddx.c glue in the list below.
         objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddxport.o")))
+    # Crystal: Linux CS4281/CS46xx, complete NEW_DSP and private platform glue.
+    crystal_recipe = runpy.run_path(str(SRC / "drivers/crystal/build.py"))
+    for c in crystal_recipe["sources"]():
+        o = OBJ / ("crystal_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
+    emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
+    for c in emu10k1_recipe["sources"]():
+        o = OBJ / ("emu10k1_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *emu10k1_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Maestro3/Allegro: unmodified Linux v6.12 maestro3.c and private glue.
+    maestro3_recipe = runpy.run_path(str(SRC / "drivers/maestro3/build.py"))
+    for c in maestro3_recipe["sources"]():
+        o = OBJ / ("maestro3_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *maestro3_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Complete AC97 controller units and the private service boundary. Native
+    # selection is gated separately on the ownership integration/model.
+    audioroute_recipe = runpy.run_path(str(SRC / "drivers/audioroute/build.py"))
+    audioroute_includes = audioroute_recipe["prepare"](OBJ / "audioroute-generated")
+    for c in audioroute_recipe["sources"]():
+        o = OBJ / ("audioroute_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *audioroute_includes, "-c", str(c), "-o", str(o)])
+        objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
@@ -430,10 +456,10 @@ def main() -> int:
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
                     [SRC / "drivers/video" / name for name in ("registry.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
-                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c", "intel2d/i915_drm.c",
+                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c", "intel2d/i915_drm.c", "intel2d/i915_platform.c",
                         "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
-                        "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",
+                        "sis/cursor.c", "sis/ddx.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",
                         "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/ddx.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",

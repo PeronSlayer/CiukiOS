@@ -149,7 +149,8 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_VOLUME_CONTROLS /* fx-w98audit round 2: tray volume menu, Open Volume Controls */,
                  SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */,
                  SH_ACT_START_CLIP /* deskicons: Start item Cut (arg 1) or Copy (arg 0) */, SH_ACT_START_SHORTCUT /* deskicons: Create Shortcut on the desktop (Send To > Desktop) */,
-                 SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */, SH_ACT_ACTIONS_END };
+                 SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */,
+                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u

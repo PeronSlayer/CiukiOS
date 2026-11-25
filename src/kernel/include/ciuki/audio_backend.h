@@ -11,7 +11,8 @@ enum audio_backend_kind {
     AUDIO_VIA686=5, AUDIO_VIA8233=6,
     AUDIO_MAESTRO1=7, AUDIO_MAESTRO2=8, AUDIO_MAESTRO2E=9,
     AUDIO_EMU10K1=10, AUDIO_EMU10K2=11, AUDIO_CMIPCI=12, AUDIO_YMFPCI=13,
-    AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16
+    AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16,
+    AUDIO_CS4281=17, AUDIO_CS46XX=18, AUDIO_MAESTRO3=19, AUDIO_EMU10K1X=20
 };
 struct audio_transport {
     uint64_t published, retired, fetched, generation_fetched, frame_base;
@@ -40,6 +41,7 @@ struct audio_capture {
     uint16_t active_select, active_gain;
     uint32_t saved[4];
     bool running, failed, codec_changed;
+    bool uncached; /* 440MX DMA cache lease, retained on uncertain stop */
     bool native16; /* SB16: ADC owns DMA5, DAC uses DMA1 */
 };
 struct audio_dma_ops {
@@ -63,6 +65,7 @@ struct audio_maestro_state {
 };
 struct audio_dma_device {
     struct audio_transport state;
+    struct audioroute_native *audioroute; /* private whole-controller owner */
     struct audio_maestro_state maestro_engine,maestro_sleep;
     unsigned maestro_sleep_capture_source;
     struct mm_pin playback_pins[3];
@@ -79,6 +82,7 @@ struct audio_dma_device {
     const char *name, *reason;
     enum audio_backend_kind kind;
     uint16_t base, bytes, command, codec_saved[8];
+    uint16_t audioroute_nam,audioroute_nam_bytes;
     uint16_t mixer_line_saved[3];
     uint16_t mixer_tone_saved, mixer_tone_value;
     bool mixer_tone_changed;
@@ -130,6 +134,12 @@ struct audio_dma_device {
     unsigned voice_saved_count;
 };
 extern struct audio_dma_device audio_dma;
+int ac97_platform_admit(struct audio_dma_device *);
+int ac97_platform_resources(struct audio_dma_device *);
+extern const struct audio_dma_ops audioroute_native_ops;
+bool audioroute_native_match(const struct pci_func *,enum audio_backend_kind *);
+int audioroute_native_resources(struct audio_dma_device *);
+int audioroute_native_release(struct audio_dma_device *);
 int audio_dma_master_locked(struct audio_dma_device *, const struct ciuki_mixer_master *);
 int audio_lines_master(const struct ciuki_mixer_master *);
 int audio_backend_suspend(void);
@@ -139,6 +149,16 @@ bool audio_backend_capture_active(void);
 int sb16_restore(struct audio_dma_device *);
 extern const struct audio_dma_ops es137x_ops, sb16_ops, via82xx_ops, cmipci_ops;
 bool cmipci_match(const struct pci_func *, enum audio_backend_kind *);
+extern const struct audio_dma_ops crystal_ops;
+bool crystal_match(const struct pci_func *, enum audio_backend_kind *);
+int crystal_resources(struct audio_dma_device *);
+int crystal_release(struct audio_dma_device *);
+static inline bool crystal_kind(enum audio_backend_kind k)
+{ return k==AUDIO_CS4281 || k==AUDIO_CS46XX; }
+/* ESS Maestro3/Allegro/Canyon3D-2: unmodified Linux v6.12 maestro3.c. */
+extern const struct audio_dma_ops maestro3_ops;
+bool maestro3_match(const struct pci_func *, enum audio_backend_kind *);
+int maestro3_release(struct audio_dma_device *);
 extern const struct audio_dma_ops ymfpci_ops;
 bool ymfpci_match(const struct pci_func *, enum audio_backend_kind *);
 int ymfpci_resources(struct audio_dma_device *);

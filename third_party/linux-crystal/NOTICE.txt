@@ -1,0 +1,38 @@
+Linux Crystal PCI audio driver source
+
+Upstream: Linux v6.12, sound/pci/cs4281.c, the entire sound/pci/cs46xx/
+directory, and include/sound/pcm-indirect.h, retrieved through the GitHub
+connector from torvalds/linux at the v6.12 tag. Exact source bytes are in
+upstream/. GPL-2.0-or-later, with original copyright/SPDX notices retained.
+Principal authors: Jaroslav Kysela, Abramo Bagnara, Benny Sjostrand; retain
+all additional credits in the individual files. The GPL text is retained in
+upstream/LICENSES/preferred/GPL-2.0.
+
+ciuki/ contains build copies; PATCHES.md lists every textual change. The
+platform/ALSA compatibility layer is src/kernel/drivers/crystal/. It supplies
+native ownership, MMIO, DMA, codec policy and copied PCM service. These OS
+substitutions and the native feature boundary are listed in PATCHES.md.
+
+DSP FIRMWARE IS A DISTINCT INPUT
+
+firmware/ is the ALSA firmware v1.2.4 distribution's cs46xx C input files,
+original conversion tool, and top-level COPYING. Upstream's cs46xx/README
+traces them to the Linux 3.12 tree. The five NEW_DSP modules are cwc4630,
+cwcasync, cwcsnoop, cwcbinhack and cwcdma. The old ba1 image input is retained
+for the unmodified upstream generator's byte oracle, not used by the runtime.
+CS4281 needs no firmware.
+
+The distribution's top-level COPYING is GPL version 2. The cwc*.h files and
+cs46xx_image.h contain no individual licence grant or copyright notice.
+Do not label them GPL merely because the host driver is GPL. No independent
+Cirrus redistribution grant was found in these source files. This unresolved
+firmware provenance/licence question must be resolved by the lead before
+publication; importing source and host-test evidence is not distribution
+qualification. Sources:
+https://github.com/alsa-project/alsa-firmware/tree/v1.2.4/cs46xx
+https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/COPYING
+
+firmware.py serializes the unchanged modules into aligned little-endian byte
+arrays. The host oracle compares every byte against the original ALSA C
+generator, and runtime loading checks each packed module's SHA-256. Manifest
+hashes cover the pristine driver/firmware inputs separately from build copies.

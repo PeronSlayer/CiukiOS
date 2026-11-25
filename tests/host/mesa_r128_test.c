@@ -5,6 +5,7 @@
 #include <GL/glext.h>
 #include "ciuki_mesa.h"
 #include "mesa_r128_mock.h"
+#include "mesa_swap_control.inc"
 static void triangle(void) {
     glBegin(GL_TRIANGLES);glColor4f(1,.5f,.25f,.5f);
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);glVertex3f(-.5f,-.5f,0);
@@ -101,6 +102,11 @@ int main(void) {
         .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
         .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
         .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control};
+    test_vblank_bridge();
+    struct cm_context *unsupported=cm_create(&d,NULL);assert(unsupported);
+    assert(!cm_swap_control(unsupported) && cm_set_swap_interval(unsupported,1)==-95);
+    cm_destroy(unsupported);
+    d.wait_vblank=test_vblank;
     struct cm_context *c=cm_create(&d,NULL);assert(c);
     glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
     GLuint textures[2];glGenTextures(2,textures);
@@ -146,6 +152,6 @@ int main(void) {
     cm_get_cost(c,&cost);assert(!cost.software_spans && !cost.fallback_mask && !cost.error);
     assert(glGetError()==GL_NO_ERROR);
     printf("Mesa r128 share group: partner heap retired, shared texture uploaded again by survivor PASS\n");
-    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);cm_platform_shutdown();r128_mesa_destroy(m.drm);
+    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);test_mesa_swap_control(c);cm_destroy(c);cm_platform_shutdown();r128_mesa_destroy(m.drm);
     assert(!m.allocations);free(m.saved);free(pixels);free(fb);return 0;
 }

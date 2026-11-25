@@ -494,9 +494,10 @@ class RenderTests(unittest.TestCase):
             # run by scripts/build_kernel.py); test_mesa_radeon.py
             # kernel_objects and test_nouveau_port.py kernel_object compile
             # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
-            # test_mesa_mach64.py the others.
+            # test_mesa_mach64.py the others; fx-i915: tests/host/
+            # test_i915_port.py kernel_object compiles intel2d/i915/ so.
             if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
-                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/'))): continue
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

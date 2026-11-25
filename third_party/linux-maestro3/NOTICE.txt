@@ -1,0 +1,29 @@
+Linux ESS Maestro3/Allegro PCI audio driver and ESS ASSP DSP images
+
+DRIVER
+
+Upstream: Linux v6.12, sound/pci/maestro3.c, retrieved from torvalds/linux at
+the v6.12 tag (git blob f4d211970d7ec98bb626f1187edc8842c44c13ae). The exact
+bytes are in upstream/sound/pci/maestro3.c and are compiled unmodified.
+SPDX-License-Identifier: GPL-2.0-or-later.
+Copyright (c) 2000 by Zach Brown <zab@zabbo.net> and Takashi Iwai
+<tiwai@suse.de>; most hardware initialization is based on Zach Brown's
+maestro3 driver for OSS/Free; Canyon3D-2 support by Rob Riggs
+<rob@pangalactic.org>. All notices in the file are retained.
+The GPL text is upstream/LICENSES/preferred/GPL-2.0.
+
+The private platform adapter (src/kernel/drivers/maestro3/) is CiukiOS code,
+GPL-2.0. PATCHES.md lists every platform substitution; no upstream source line
+is changed.
+
+DSP FIRMWARE IS A DISTINCT INPUT
+
+firmware/ess/maestro3_assp_kernel.fw and maestro3_assp_minisrc.fw come from
+linux-firmware tag 20241110. Their WHENCE entry is retained byte for byte in
+firmware/WHENCE.maestro3. It records "Licence: Unknown": the images were found
+in the alsa-firmware package in hex form with a comment claiming GPLv2+, but
+without source. The GPL licence of the host driver does not extend to these
+images. They are embedded unchanged (src/kernel/drivers/maestro3/firmware.inc,
+generated and checked by firmware.py) and verified by SHA-256 at load time.
+
+Hashes and links: UPSTREAM.json and SHA256SUMS.

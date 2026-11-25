@@ -104,6 +104,9 @@ void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
 bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+/* Stopped, exclusively owned DMA RAM only; no user aliases. Atomic refusal,
+ * 1..32 pages below 16 MiB. UC must be restored before returning pages. */
+int vmm_dma_uncached(uint32_t physical, unsigned pages, bool uncached);
 
 /* kernel stacks: 16 KiB with an unmapped guard page below (f2-20) */
 #define KSTACK_SIZE 32768u /* 32 KiB: the optical probe path double-faulted at 16 KiB on QEMU (2026-10-11) */

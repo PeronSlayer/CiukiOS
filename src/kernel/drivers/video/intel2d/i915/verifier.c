@@ -54,15 +54,31 @@
  *    rows of a double pitch, 127-128). Tiled or fenced maps and tiled 3D
  *    buffers are refused: the SDK personality never creates tiling
  *    (sdk/mesa/drivers/i915/i915.c SET_TILING).
- *  - Blit pitches and coordinates (round 2 review): BR13/BR11 pitches are
- *    signed 16-bit (Mesa 21.3.9 intel_blit.c 262-265; Mesa 7.11.2 passes
- *    negative pitches for flipped copies, intel_tex_copy.c 129-133,
- *    intel_pixel_read.c 118-121). Which scan lines a negative pitch walks
- *    is not stated by the sources consulted, so a negative-pitch rectangle
- *    is admitted only when it lies inside one client binding under both
- *    readings (rows at base + y * pitch, and the same rows at base + y *
- *    |pitch|); XY coordinates with bit 15 set are refused. The address
- *    arithmetic is 64-bit: nothing wraps. */
+ *  - Blit pitches and coordinates (round 3, lead decision 9): BR13/BR11
+ *    pitches are signed 16-bit and read as the Intel BLT documentation
+ *    defines them. Address-register blits (COLOR_BLT, SRC_COPY_BLT): the
+ *    pitch is "the signed memory address offset value by which the
+ *    [destination/source] address originally specified ... is incremented
+ *    or decremented as each scan line's worth of ... data is written/read"
+ *    (Intel 815 Chipset Graphics Controller PRM, 298237-001, July 2000,
+ *    12.3.12 BR11 and 12.3.14 BR13; 12.2.7/12.2.10: "pitches can be either
+ *    sign"), so row j lies at address + j * pitch. XY blits: "pixel address
+ *    = Base Address + (Y coordinate * pitch) + (X coordinate * bytes per
+ *    pixel)" with a negative pitch allowed "to do mirroring" (Intel
+ *    Broadwell PRM Vol 10 Blitter, IHD-OS-BDW-Vol 10-11.15, "2D (XY) BLT
+ *    Instructions" p. 33 and "BLT Programming Restrictions" p. 31; no gen2
+ *    PRM is public, the BLT engine is the same lineage). The rectangle
+ *    [Y1, Y2) of the operand is accessed at |pitch| and the sign reverses
+ *    its scan-line order: the upstream driver relies on exactly this ("the
+ *    rectangle within that miptree will be inverted (including scanline
+ *    order)", Mesa 21.3.9 src/mesa/drivers/dri/i915/intel_blit.c 212-216,
+ *    276-284: src_y is the rectangle's top row and the base the miptree's
+ *    start; Mesa 7.11.2 intel_tex_copy.c 129-133 the same), so Mesa's
+ *    flipped copies are inside the client's object. XY_SETUP_BLT for the
+ *    text blits refuses a negative pitch ("Negative Stride (=Pitch) Not
+ *    Allowed" for XY_TEXT_BLT/XY_TEXT_IMMEDIATE_BLT, BDW Vol 10 p. 30). XY
+ *    coordinates with bit 15 set are refused. The address arithmetic is
+ *    64-bit: nothing wraps. */
 #include "port.h"
 #include "gt/intel_engine.h"
 #include "gt/intel_context.h"
@@ -190,20 +206,18 @@ static u32 bpp_bytes(u32 br13) { u32 d = (br13 >> 24) & 3; return d == 3 ? 4 : d
 /* A BR13/BR11 pitch field: signed 16-bit bytes. */
 static s32 blt_pitch(u32 v) { return (s16)(v & 0xffff); }
 /* Rows y1..y2-1, bytes [xb1, xb2) of each, of a surface at base with row
- * stride pitch: inside one client binding under both readings of a
- * negative pitch (header). The touched bytes of a reading lie between its
- * first and last row (the row address is linear in y). */
-static bool rows_owned(u32 base, s32 pitch, u32 y1, u32 y2, u64 xb1, u64 xb2)
+ * stride `stride` (signed): row y lies at base + y * stride. The touched
+ * bytes lie between the first and the last row (the row address is linear
+ * in y). Address-register blits pass the signed pitch (rows from the start
+ * address, header); XY blits pass |pitch| (the rectangle, header). */
+static bool rows_owned(u32 base, s64 stride, u32 y1, u32 y2, u64 xb1, u64 xb2)
 {
     if (y2 <= y1 || xb2 <= xb1) return true;             /* nothing touched */
-    s64 strides[2] = { pitch, pitch < 0 ? -(s64)pitch : (s64)pitch };
-    for (int i = 0; i < 2; i++) {
-        s64 a = (s64)y1 * strides[i], b = (s64)(y2 - 1) * strides[i];
-        s64 lo = (s64)base + (a < b ? a : b) + (s64)xb1, hi = (s64)base + (a < b ? b : a) + (s64)xb2;
-        if (lo < 0 || hi > (s64)U32_MAX + 1 || !owned((u32)lo, (u64)(hi - lo))) return false;
-    }
-    return true;
+    s64 a = (s64)y1 * stride, b = (s64)(y2 - 1) * stride;
+    s64 lo = (s64)base + (a < b ? a : b) + (s64)xb1, hi = (s64)base + (a < b ? b : a) + (s64)xb2;
+    return lo >= 0 && hi <= (s64)U32_MAX + 1 && owned((u32)lo, (u64)(hi - lo));
 }
+static s64 xy_stride(s32 pitch) { return pitch < 0 ? -(s64)pitch : (s64)pitch; }
 /* An XY rectangle (x1, y1)-(x2, y2) exclusive of a surface at base/pitch;
  * coordinates with bit 15 set (negative if the hardware reads them signed)
  * are refused. */
@@ -211,7 +225,7 @@ static bool rect_owned(u32 base, s32 pitch, u32 cpp, u32 tl, u32 br)
 {
     if ((tl | br) & 0x80008000u) return false;
     u32 x1 = tl & 0xffff, y1 = tl >> 16, x2 = br & 0xffff, y2 = br >> 16;
-    return rows_owned(base, pitch, y1, y2, (u64)x1 * cpp, (u64)x2 * cpp);
+    return rows_owned(base, xy_stride(pitch), y1, y2, (u64)x1 * cpp, (u64)x2 * cpp);
 }
 static int check_2d(const u32 *w, u32 at, u32 len, u32 *setup)
 {
@@ -240,11 +254,12 @@ static int check_2d(const u32 *w, u32 at, u32 len, u32 *setup)
         u32 x1 = tl & 0xffff, y1 = tl >> 16, x2 = br & 0xffff, y2 = br >> 16, sx = stl & 0xffff, sy = stl >> 16;
         if (x2 <= x1 || y2 <= y1) return 0;              /* nothing copied */
         bool ok = rect_owned(w[at + 4], blt_pitch(w[at + 1]), cpp, tl, br) &&
-                  rows_owned(w[at + 7], blt_pitch(w[at + 6]), sy, sy + (y2 - y1), (u64)sx * cpp, (u64)(sx + x2 - x1) * cpp);
+                  rows_owned(w[at + 7], xy_stride(blt_pitch(w[at + 6])), sy, sy + (y2 - y1), (u64)sx * cpp, (u64)(sx + x2 - x1) * cpp);
         return ok ? 0 : refuse("XY_SRC_COPY_BLT outside the client", at, dw0);
     }
     case 0x01:                                           /* XY_SETUP_BLT: the text blits' surface */
         /* An 8x8 pattern of up to 4 bytes per pixel (256 bytes). */
+        if (blt_pitch(w[at + 1]) < 0) return refuse("XY_SETUP_BLT negative pitch for text blits", at, dw0);
         if (w[at + 7] && !owned(w[at + 7], 256)) return refuse("XY_SETUP_BLT pattern outside the client", at, dw0);
         setup[0] = 1; setup[1] = w[at + 4]; setup[2] = w[at + 1] & 0xffff; setup[3] = bpp_bytes(w[at + 1]);
         return 0;

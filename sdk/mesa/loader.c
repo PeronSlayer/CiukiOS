@@ -24,6 +24,16 @@ struct cm_context *cm_create(const struct cm_display *d,struct cm_context *share
 void cm_destroy(struct cm_context *c) { if(c) { if(c->meta_owned) _mesa_meta_free(c->gl); c->driver->destroy(c->private); free(c); } }
 int cm_make_current(struct cm_context *c) { return c?c->driver->make_current(c->private):_mesa_make_current(NULL,NULL,NULL); }
 int cm_finish(struct cm_context *c) { return c?c->driver->finish(c->private):-22; }
+int cm_swap_control(struct cm_context *c) {
+    return c && c->driver->wait_swap && c->driver->swap_interval && !c->driver->swap_interval(c->private,-1);
+}
+int cm_set_swap_interval(struct cm_context *c,int interval) {
+    if(interval<0) return -22;
+    return cm_swap_control(c)?c->driver->swap_interval(c->private,interval):-95;
+}
+int cm_wait_swap(struct cm_context *c) {
+    return cm_swap_control(c)?c->driver->wait_swap(c->private):-95;
+}
 int cm_swap(struct cm_context *c) { return c?c->driver->swap(c->private):-22; }
 void *cm_get_proc(const char *name) {
     /* Upstream's mangled glapi lookup expects the same prefix as its C

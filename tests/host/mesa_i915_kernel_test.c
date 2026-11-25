@@ -7,10 +7,10 @@
  * hand-over + port create + DRM file, CONTROL_REF = one Linux ioctl,
  * INTEL_I915_SWAP = present, CLOSE = port destroy + take-back) and the Linux
  * v6.1.100 i915 module port (src/kernel/drivers/video/intel2d/i915) running
- * on the gen2 model of i915_gpu_model.h. 845G and 855GM hand the real 2D
- * owner (intel2d/engine.c) over and take it back; 830M and 865G, which the
- * 2D owner refuses (intel-ring-gtt-reservation.md, decision 7 of the
- * contract), get a direct lease. Per chip: the upstream screen and context
+ * on the gen2 model of i915_gpu_model.h. Every gen2 chip hands the real 2D
+ * owner (intel2d/engine.c) over and takes it back (830M and 865G since the
+ * lead's round-3 decision 7 admitted them to the 2D owner; they had a direct
+ * lease before). Per chip: the upstream screen and context
  * set-up, a clear and a flat-shaded triangle rendered by the model's command
  * streamer from Mesa's own batches, read back through glReadPixels (the
  * shadow map path) and through the kernel's present into the scanout, a
@@ -77,13 +77,13 @@ static int t_write(void *ctx, uint32_t address, const void *src, uint32_t bytes)
 }
 static const struct drm_user_copy TOKENS = {NULL, t_read, t_write};
 
-/* ---- the owner: intel2d's hand-over (845G, 855GM) or a direct lease ------- */
+/* ---- the owner: intel2d's hand-over (every gen2 chip since round 3) or a direct lease */
 static struct {
     uint16_t device, bridge;
     bool with_2d;
     struct intel_engine engine;
     struct intel_handover handed;
-    uint32_t saved[WINDOW_PAGES], scan_pitch;
+    uint32_t scan_pitch;
     unsigned begins, ends, quarantines;
 } own;
 static int owner_begin(void *ctx, struct i915_port_config *cfg, struct intel_i915_scanout *scan)
@@ -93,9 +93,9 @@ static int owner_begin(void *ctx, struct i915_port_config *cfg, struct intel_i91
     if (own.with_2d) {
         int e = intel_engine_handover(&own.engine, &own.handed);
         if (e) return e;
-        cfg->gtt_first = own.handed.heap_gpu / 4096u; cfg->gtt_count = own.handed.heap_pages;
-        cfg->pages_cpu = M.window; cfg->pages_bus = own.handed.heap_physical;
+        cfg->gtt_first = own.handed.window_first; cfg->gtt_count = own.handed.window_pages;
         cfg->hws_pga = own.handed.hws; cfg->hwstam = own.handed.hwstam;
+        M.win_first = own.handed.window_first; M.win_pages = own.handed.window_pages;
     }
     *scan = (struct intel_i915_scanout){M.scan, own.scan_pitch, 64, 48, 4};
     own.begins++;
@@ -116,7 +116,7 @@ static void h_free(void *ctx, void *p) { (void)ctx; free(p); }
 /* The kernel side of the wire: the production transport's copies
  * (render3d_transport.c: the argument copied once, the family's out bytes
  * copied back) around the DRM driver's control_ref. */
-static unsigned swaps, refused, ioctls;
+static unsigned swaps, refused, ioctls, global_names;
 static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes)
 {
     const struct cm_i915_request *r = data;
@@ -148,6 +148,7 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
     }
     ioctls++;
     if (command == CM_I915_SWAP) swaps++;
+    if (command == DRM_IOCTL_GEM_FLINK || command == DRM_IOCTL_GEM_OPEN) global_names++;
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL_REF, .resource = command, .bytes = sizeof(struct ciuki_drm_ioctl_ref)};
     struct drm_control_ref ref = {.user = &TOKENS, .ioctl = {0, r->bytes, 0, 0}, .argument = copy, .argument_bytes = r->bytes,
                                   .record_bytes = sizeof(struct ciuki_drm_ioctl_ref)};
@@ -169,8 +170,8 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
     memset(&own, 0, sizeof(own));
     own.device = device; own.bridge = bridge; own.with_2d = with_2d; own.scan_pitch = scan_pitch;
     if (with_2d) {
-        /* The 2D owner runs first, as at boot: reservation, renderer heap
-         * (the window), ring start and self-check. */
+        /* The 2D owner runs first, as at boot: reservation, ring start and
+         * self-check (no window at boot since round 3: decision 2). */
         M.regs[R_HWS_PGA / 4] = OWNER_HWS;
         struct fb_device fd = {.width = 64, .height = 48, .pitch = scan_pitch, .size = scan_pitch * 48u, .phys = GMADR_BUS,
             .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
@@ -178,7 +179,6 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
         owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
         CHECK(!intel_reserve(&own.engine, &fd, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
                              WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, device));
-        CHECK(!intel_engine_heap(&own.engine, WINDOW_BUS, WINDOW_PAGES, own.saved));
         CHECK(!intel_engine_start(&own.engine));
         CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
     }
@@ -198,7 +198,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
     if (e) { fprintf(stderr, "%s: OPEN %d %s\n", name, e, M.lastlog); exit(1); }
     CHECK(client && info.driver == CM_I915_DRIVER_ID && info.chipset == device && own.begins == 1);
     if (with_2d) CHECK(own.engine.handed);             /* the 2D path is stopped while the port runs */
-    swaps = refused = ioctls = user_reads = user_writes = 0;
+    swaps = refused = ioctls = global_names = user_reads = user_writes = 0;
     const unsigned w = 64, h = 48;
     struct cm_display d = {.driver = info.driver, .chipset = info.chipset, .width = w, .height = h, .color_bits = 32,
         .depth_bits = 24, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8, .color_pitch = info.color_pitch,
@@ -221,6 +221,33 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
     glReadPixels(8, 8, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &px[0]);       /* inside the triangle */
     glReadPixels(50, 40, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &px[1]);     /* outside: the clear colour */
     CHECK(glGetError() == GL_NO_ERROR);
+    /* Lead decision 9: Mesa's flipped copy from the window
+     * (intel_tex_copy.c 129-133: negative source pitch, base 0, src_y the
+     * rectangle's top row) must pass the verifier and land the right way
+     * up: window (24..39, 0..15) into a 16x16 texture. GL row 0 (window
+     * bottom) is below the triangle (blue); texel (2, 10) = window (26, 10)
+     * is inside it (red); texel (15, 15) = window (39, 15) is past its
+     * hypotenuse x + y = 44 (blue). A copy without the flip would put
+     * window row 15 (red up to x = 28) into texel row 0. */
+    {
+        unsigned mirrored = M.mirrored;
+        static uint32_t copied[16 * 16];
+        GLuint ct;
+        glGenTextures(1, &ct);
+        glBindTexture(GL_TEXTURE_2D, ct);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 24, 0, 16, 16);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, copied);
+        glDeleteTextures(1, &ct);
+        if (glGetError() != GL_NO_ERROR || refused || M.error || M.mirrored == mirrored ||
+            (copied[0] & 0xffffff) != 0x0000ffu || (copied[4] & 0xffffff) != 0x0000ffu ||
+            (copied[10 * 16 + 2] & 0xffffff) != 0xff0000u || (copied[15 * 16 + 15] & 0xffffff) != 0x0000ffu) {
+            fprintf(stderr, "%s: flipped copy: refused %u, model %s, mirrored blits %u, texels %08x %08x %08x %08x, %s\n", name,
+                    refused, M.error ? M.error : "-", M.mirrored - mirrored, copied[0], copied[4], copied[10 * 16 + 2],
+                    copied[15 * 16 + 15], M.lastlog);
+            exit(1);
+        }
+    }
     CHECK(!cm_swap(ctx));
     struct cm_cost cost; cm_get_cost(ctx, &cost);
     if (M.error || cost.error || cost.fallback_mask || refused || (px[0] & 0xffffff) != 0xff0000u || (px[1] & 0xffffff) != 0x0000ffu ||
@@ -276,6 +303,8 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
         exit(1);
     }
     cm_destroy(ctx);
+    /* N5 (round 3): the DRI2 names never reach the kernel. */
+    CHECK(!global_names);
     e = intel_i915_drm_driver.close(client);
     if (e) { fprintf(stderr, "%s: CLOSE %d %s\n", name, e, M.lastlog); exit(1); }
     CHECK(own.ends == 1 && !own.quarantines && !svc->quarantined);
@@ -286,16 +315,18 @@ static void run(uint16_t device, uint16_t bridge, const char *name, bool with_2d
         CHECK(!own.engine.ops.fill_rect(&own.engine, &rect, 0x0000ff00u));
         uint32_t px; memcpy(&px, M.scan, 4); CHECK(px == 0x0000ff00u);
         CHECK(!intel_engine_stop(&own.engine));
-        for (unsigned i = 0; i < WINDOW_PAGES + OWNER_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
+        for (unsigned i = 0; i < own.handed.window_pages; i++) CHECK(!(M.gtt[own.handed.window_first + i] & 1u));
+        for (unsigned i = 0; i < OWNER_PAGES; i++) CHECK(M.gtt[own.engine.first + i] == 0);
+        CHECK(!M.runs_live);
         CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS && !(M.regs[R_CTL / 4] & 1u) && !M.error);
         if (M.warns) { fprintf(stderr, "upstream WARN during the run: %s\n", M.lastlog); exit(1); }
     } else check_handback();
     free(svc);
     printf("PASS mesa i915 %04x (%s): %s; %s; %u verified batches (run from the shadow), %u ioctls through DRM driver %u "
-           "(%u user reads, %u writes), 3D: %u primitives, %u triangles, %u pixels, %u state packets; blits %u; glReadPixels "
+           "(%u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, %u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels "
            "and the kernel present agree (scanout pitch %u); hand-back\n", device, name, renderer,
-           with_2d ? "intel2d hand-over and take-back" : "direct lease (the 2D owner refuses this chip)", st.verified_batches,
-           ioctls, info.driver, user_reads, user_writes, M.g3d.prims, M.g3d.tris, M.g3d.pixels, M.g3d.states, M.nblits, scan_pitch);
+           with_2d ? "intel2d hand-over and take-back" : "direct lease", st.verified_batches,
+           ioctls, info.driver, user_reads, user_writes, M.g3d.prims, M.g3d.tris, M.g3d.pixels, M.g3d.states, M.nblits, M.mirrored, scan_pitch);
 }
 
 int main(void)
@@ -304,10 +335,10 @@ int main(void)
     M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
-    run(0x3577, 0x3575, "830M", false, 512);
+    run(0x3577, 0x3575, "830M", true, 512);      /* lead decision 7: the 2D owner admits it */
     run(0x2562, 0x2560, "845G", true, 256);
     run(0x3582, 0x3580, "855GM", true, 512);
-    run(0x2572, 0x2570, "865G", false, 256);
+    run(0x2572, 0x2570, "865G", true, 256);      /* lead decision 7 */
     free(w); free(scan);
     printf("PASS mesa i915 -> Linux v6.1.100 i915 port: Mesa 7.11.2 i830 end to end on the gen2 model\n");
     return 0;

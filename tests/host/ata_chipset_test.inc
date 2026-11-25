@@ -4,7 +4,7 @@ _Static_assert(ATA_CHIPSET_ABI == 1u && ATA_TIMING_WRITES == 12u, "ATA boot cont
 _Static_assert(sizeof(struct ata_timing_write) == 3u, "bounded byte-register plan entry");
 static struct {
     uint8_t regs[4][256];
-    unsigned writes, drop_write;
+    unsigned reads, writes, drop_write;
     uint8_t peer_status, peer_command;
     bool pll_model, pll_fail;
 } chip_model;
@@ -15,7 +15,7 @@ static unsigned chip_slot(const struct pci_func *p)
 }
 static uint8_t chip_read(void *ctx, const struct pci_func *p, unsigned reg)
 {
-    (void)ctx; CHECK(reg < 256);
+    (void)ctx; CHECK(reg < 256); chip_model.reads++;
     uint8_t value=chip_model.regs[chip_slot(p)][reg];
     if(reg==0x5b && chip_model.pll_model && !chip_model.pll_fail) value|=0x80;
     return value;
@@ -61,6 +61,8 @@ static void chip_fixture(struct fake *f, enum ata_family family, unsigned ch)
     case ATA_CHIP_NV:
         pci[0].vendor=0x10de; pci[0].device=0x0065; r[0x50]=3;
         r[0x60]=r[0x61]=r[0x62]=r[0x63]=0xc7; break;
+    case ATA_CHIP_AMD:
+        pci[0].vendor=0x1022; pci[0].device=0x7469; r[0x40]=3; r[0x41]=0xff; r[0x42]=15; break;
     default: CHECK(false);
     }
     ata_chipset_init(&f->channel.chipset,&pci[0],ch,&chip_ops,0);
@@ -75,6 +77,7 @@ static void chip_set_cable(enum ata_family family, unsigned ch, bool cable)
     if (family==ATA_CHIP_SIS) r[0x48]=cable ? 0 : (uint8_t)(0x10u<<ch);
     if (family==ATA_CHIP_ALI) r[0x4a]=(uint8_t)(0x20|(cable ? 0 : 1u<<ch));
     if (family==ATA_CHIP_NV) r[0x63-2*ch]=r[0x62-2*ch]=cable ? 0xc7 : 0xc0;
+    if (family==ATA_CHIP_AMD) r[0x42]=cable ? 15 : 0;
 }
 static void test_chip_matrix(enum ata_family family)
 {
@@ -90,7 +93,7 @@ static void test_chip_matrix(enum ata_family family)
         struct ata_timing_plan plan;
         int mode=ata_chipset_plan(s,u,id,&plan), expected=(int)drive;
         if (expected>s->maximum) expected=s->maximum;
-        if (cable!=3 && expected>2) expected=2;
+        if ((family==ATA_CHIP_NV ? !(cable&1) : cable!=3) && expected>2) expected=2;
         CHECK(mode==expected && plan.count && !chip_model.writes);
         uint8_t before[256], predicted[256]; memcpy(before,chip_model.regs[0],256); memcpy(predicted,before,256);
         for(unsigned i=0;i<plan.count;i++) {
@@ -117,7 +120,7 @@ static void test_chip_matrix(enum ata_family family)
             reg=0x56+ch;mask=0xfu<<(4*u);bits=timing[mode]<<(4*u);
         } else {
             static const unsigned timing[]={0xc2,0xc1,0xc0,0xc4,0xc5,0xc6,0xc7};
-            reg=0x63-2*ch-u;bits=timing[mode];
+            reg=(family==ATA_CHIP_AMD ? 0x53 : 0x63)-2*ch-u;bits=timing[mode];
         }
         CHECK((chip_model.regs[0][reg]&mask)==bits);
         for(unsigned w=0;w<3;w++) {
@@ -308,7 +311,7 @@ static void test_chip_transactions(void)
         CHECK(!held&&!owned_queues&&!actor.preempt_holds);
     }
     puts("ATA chipset refusal fixtures: 11 cases, balanced mutex/queue/preemption lifetime: PASS");
-    for(unsigned family=ATA_CHIP_PIIX;family<=ATA_CHIP_NV;family++)for(unsigned unit=0;unit<2;unit++) {
+    for(unsigned family=ATA_CHIP_PIIX;family<=ATA_CHIP_AMD;family++)for(unsigned unit=0;unit<2;unit++) {
         struct fake f;chip_fixture(&f,(enum ata_family)family,0);
         if(unit) {
             f.kind[0]=ABSENT;f.kind[1]=DISK;
@@ -350,14 +353,19 @@ static void test_chip_transactions(void)
     test_chip_native_irq();
     puts("ATA boot transaction: live-I/O refusal, PCI readback, SET FEATURES/IDENTIFY identity, VIA selection: PASS");
 }
+#include "ata_amd_test.inc"
 static void test_ata_chipset(const char *name)
 {
-    const char *names[]={"piix","via","sis","ali","nv"};
+    const char *names[]={"piix","via","sis","ali","nv","amd"};
     for(unsigned i=0;i<ARRAY_SIZE(names);i++)if(!strcmp(name,names[i])) {
         test_chip_matrix((enum ata_family)(i+1));test_chip_errata((enum ata_family)(i+1));
-        test_chip_layouts((enum ata_family)(i+1));return;
+        test_chip_layouts((enum ata_family)(i+1));
+        if (i+1==ATA_CHIP_AMD) test_amd_admission();
+        return;
     }
-    if(!strcmp(name,"resources"))test_chip_resources();
+    if(!strcmp(name,"amd-timing")){test_amd_timing();test_amd_transactions();}
+    else if(!strcmp(name,"amd-power"))test_amd_power();
+    else if(!strcmp(name,"resources"))test_chip_resources();
     else if(!strcmp(name,"transaction"))test_chip_transactions();
     else CHECK(false);
 }
