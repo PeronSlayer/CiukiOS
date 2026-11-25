@@ -30,7 +30,9 @@ static char *mode_strdup(const char *name)
 void xf86SetModeDefaultName(DisplayModePtr mode)
 {
     char name[32];
-    snprintf(name, sizeof(name), "%dx%d", mode->HDisplay, mode->VDisplay);
+    /* xf86Modes.c 1.7.7: "%dx%d%s", with "i" for an interlaced mode. */
+    snprintf(name, sizeof(name), "%dx%d%s", mode->HDisplay, mode->VDisplay,
+             (mode->Flags & V_INTERLACE) ? "i" : "");
     char *copy = mode_strdup(name);
     if (!copy) return;
     xfree(mode->name);
@@ -62,6 +64,7 @@ static Bool xddx_cvt_valid(int w, int h, float rate)
            !(r.u & 0x80000000u) && r.u < 0x7f800000u &&
            (rate == 0 || (rate >= 1 && rate <= 240));
 }
+void xddx_decode_standard_timings(Uchar *, struct std_timings *, struct edid_version *, int); /* ddc.c, E9 */
 #include "gen/mode_helpers.c.inc"
 #include "gen/xf86cvt.c.inc"
 #include "gen/xf86gtf.c.inc"
@@ -77,7 +80,7 @@ void xddx_edid_modes_free(DisplayModePtr modes)
  * pool, which must never be individually deleted by the EDID deduplicator. */
 Bool xddx_edid_monitor_prepare(int index, MonPtr staged, xf86MonPtr ddc)
 {
-    if (!xddx_current || !xddx_driver_ddc() || !staged || !ddc ||
+    if (!xddx_current || !xddx_ddc_enabled() || !staged || !ddc ||
         index < 0 || (unsigned)index >= XDDX_MAX_SCREENS || !xf86Screens[index] ||
         staged->nHsync < 0 || staged->nHsync > MAX_HSYNC ||
         staged->nVrefresh < 0 || staged->nVrefresh > MAX_VREFRESH) return FALSE;

@@ -8,6 +8,7 @@
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
 #include <string.h>
+#include "xddx_objects.h"
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -114,22 +115,28 @@ static int mode_refresh(struct xddx *p, DisplayModePtr m)
 static DisplayModePtr find_mode(struct xddx *p, ScrnInfoPtr scrn, const struct xddx_mode *want)
 {
     DisplayModePtr best = NULL, m = scrn->modes;
-    int target = (int)(want->refresh ? want->refresh : 60) * 1000, distance = 0;
+    int64_t target = (int64_t)(want->refresh ? want->refresh : 60) * 1000, distance = 0;
     if (!m) return NULL;
     do {
         if (m->HDisplay == (int)want->width && m->VDisplay == (int)want->height) {
-            int r = mode_refresh(p, m);
-            int d = r > target ? r - target : target - r;
-            if (want->refresh && (r + 500) / 1000 != (int)want->refresh) { m = m->next; continue; }
+            int64_t r = mode_refresh(p, m);
+            int64_t d = r > target ? r - target : target - r;
+            if (want->refresh && (r + 500) / 1000 != want->refresh) { m = m->next; continue; }
             /* No request: 60 Hz, else the lowest rate above it. */
             if (!want->refresh && r < target - 500) d += 1000000;
-            /* A native scan and a generated doublescan alias can describe
-             * the same integer-Hz request. Prefer the native scan, keeping
-             * small doublescan-only modes available. */
-            bool same_rate = p->sv->physical_read && best && (r + 500) / 1000 ==
-                (mode_refresh(p, best) + 500) / 1000;
+            /* fx-ddxintel: a monitor's actual timing wins over the default
+             * table at the same requested (rounded) rate, even if the
+             * default's frequency is a few millihertz closer to the integer. */
+            int64_t rb = best ? mode_refresh(p, best) : 0;
+            int rank = ((r + 500) / 1000 == target / 1000 && (m->type & M_T_DRIVER)) ? 1 : 0;
+            int best_rank = best && (rb + 500) / 1000 == target / 1000 && (best->type & M_T_DRIVER) ? 1 : 0;
+            /* fx-ddxriva: a native scan and a generated doublescan alias can
+             * describe the same integer-Hz request. Prefer the native scan,
+             * keeping small doublescan-only modes available. */
+            bool same_rate = p->sv->physical_read && best && (r + 500) / 1000 == (rb + 500) / 1000;
             bool prefer_native = same_rate && ((m->Flags ^ best->Flags) & V_DBLSCAN);
-            if (!best || (prefer_native ? !(m->Flags & V_DBLSCAN) : d < distance)) {
+            if (!best || rank > best_rank ||
+                (rank == best_rank && (prefer_native ? !(m->Flags & V_DBLSCAN) : d < distance))) {
                 best = m; distance = d;
             }
         }
@@ -214,6 +221,12 @@ static void load_palette(struct xddx *p, struct xddx_screen *s)
 /* The firmware's scanout is kept (xddx_driver.scanout_kept): its DAC and
  * blanking state belong to the firmware, not to the server's colormap. */
 static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->driver->scanout_kept(); }
+/* fx-ddxintel: after an engine timeout, a port that releases only on its
+ * kernel owner's stop proof (xddx_release_ready) never synchronizes the
+ * timed-out engine again. Other ports keep re-checking it (their checked
+ * profile retains resources while the engine stays busy). */
+__attribute__((weak)) bool xddx_driver_timeout_proof(void) { return false; }
+static bool engine_lost(const struct xddx *p) { return p->engine_timeouts && xddx_driver_timeout_proof(); }
 static void quiesce(struct xddx *p, struct xddx_screen *s)
 {
     /* XAALeaveVT / XAA's SwitchMode wrapper: sync a busy engine;
@@ -248,23 +261,34 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 {
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
     xddx_fbman_fini(s);
+    (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
+    xddx_objects_screen_fini(&s->screen);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
     if (!s->open && !s->failed_start) return 0;
     if (s->failed_start) {
-        /* ScreenInit may have failed before it wrapped CloseScreen. Keep
-         * its snapshot and mappings until the port proves idle/restores. */
-        int e = xddx_driver_abort_start(s->scrn);
-        if (e || p->fault) return e ? e : result(p);
+        /* The owner's stop proof first (fx-ddxintel); then the checked
+         * profile's driver restores the snapshot ScreenInit may have left
+         * before it wrapped CloseScreen (fx-ddxriva), or a legacy port
+         * leaves the VT as a failed server start does (fx-ddxintel). */
+        if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+        if (p->sv->physical_read) {
+            int e = xddx_driver_abort_start(s->scrn);
+            if (e || p->fault) return e ? e : result(p);
+        } else if (s->scrn->vtSema) s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
+        s->scrn->vtSema = FALSE;
     } else {
-        if (p->state == XDDX_ACTIVE) quiesce(p, s);
+        /* fx-ddxintel: a port that needs its owner's stop proof after an
+         * engine timeout never synchronizes the timed-out engine again. */
+        if (p->state == XDDX_ACTIVE && !engine_lost(p)) quiesce(p, s);
         /* Checked owners must retain the old screen and its mapping ledger
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if (p->sv->physical_read && p->fault) return result(p);
+        if (!xddx_release_ready(s->scrn)) return -EBUSY_;
         /* dix CloseScreen at server reset. Drivers restore the saved mode only
          * while the screen still owns the VT (vtSema). */
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
@@ -307,6 +331,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
         p->screens[i].device.chipRev = -1;
     }
     xddx_current = p;
+    InitRegions();
     xddx_reset_server();
     /* PROBE_DETECT: match the PCI id against the driver's table, allocate nothing. */
     if (!driver_probe(p, PROBE_DETECT)) {
@@ -323,10 +348,20 @@ int xddx_destroy(struct xddx *p)
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
     int e = xddx_close(p);
+    /* A screen that could not be closed keeps the port, its mappings and
+     * outstanding resources for a retry (fx-ddxriva checked profile,
+     * fx-ddxintel release proof). */
+    if (p->current) return e ? e : -EBUSY_;
     if (e && p->sv->physical_read) return e;
     release_maps(p);
+    /* fx-ddxintel: AGP allocations still bound/retained refuse destruction. */
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+        if (p->screens[i].used && !xf86GARTCloseScreen((int)i)) return -EIO_;
     for(unsigned i=0;i<XDDX_MAX_SCREENS;i++)
         if(p->screens[i].scrn) xddx_screen_dispose(p->screens[i].scrn);
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+        xddx_objects_screen_fini(&p->screens[i].screen);
+    xddx_objects_reset();
     xddx_i2c_forget(-1);
     xddx_free_all();
     xddx_reset_server();
@@ -355,6 +390,7 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
+    if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
     p->fault = NULL;
@@ -369,6 +405,8 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         int e = close_screen(p, p->current);
         if (e) return e;
     }
+    /* A retained failed start (not released above) still owns the chip. */
+    if (p->current && p->current->failed_start) return -EBUSY_;
     /* The request, for CRTC initial configuration during PreInit (crtc.c);
      * p->mode keeps describing the programmed mode until this one succeeds. */
     p->requested = *want;
@@ -394,6 +432,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->monitor = &s->monitor;
         if (!scrn->PreInit(scrn, 0)) {
             /* A configuration whose PreInit failed is not kept. */
+            if (!xf86GARTCloseScreen(scrn->scrnIndex)) return -EIO_;
             release_maps(p);
             int e = p->fault ? result(p) : -ENODEV_;
             int index = scrn->scrnIndex; /* scrn is one of the blocks freed next */
@@ -419,6 +458,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
         scrn->vtSema = FALSE;
+        /* xf86Init.c InitOutput hooks the ScrnInfoRec into the screen's
+         * privates (XF86SCRNINFO, used by MGA); set before ScreenInit so a
+         * failed allocation touches no hardware. */
+        if (!dixSetPrivate(&s->screen.devPrivates, xf86ScreenKey, scrn)) return -ENOMEM_;
         if (!scrn->ScreenInit(index, &s->screen, 0, NULL) ||
             (s->screen.CreateScreenResources && !s->screen.CreateScreenResources(&s->screen))) {
             if (p->sv->physical_read) {
@@ -431,6 +474,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             }
             /* Undo what a failed server start leaves: the mode (if it was
              * written), the driver's records, the mappings. */
+            if (!xddx_release_ready(scrn)) {
+                p->current = s; s->failed_start = true;
+                return -EBUSY_;
+            }
             if (scrn->vtSema) { scrn->LeaveVT(index, 0); scrn->vtSema = FALSE; }
             release_maps(p);
             generation_end(p, s, true);
@@ -480,8 +527,9 @@ int xddx_leave(struct xddx *p)
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
     p->fault = NULL;
-    quiesce(p, s);
+    if (!engine_lost(p)) quiesce(p, s);
     if (p->sv->physical_read && p->fault) return result(p);
+    if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. */
     s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
@@ -524,6 +572,34 @@ int xddx_sync(struct xddx *p)
     if (!s->xaa && !s->exa) return 0;
     if (p->fault) return result(p);
     return finish(p, s);
+}
+int xddx_handoff_3d(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->state != XDDX_ACTIVE) return -EBUSY_;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce ||
+        !p->current->xaa || !p->current->xaa->Sync) return -EOPNOTSUPP_;
+    if (p->engine_timeouts) return -EIO_;
+    int e = xddx_sync(p);
+    if (e) return e;
+    p->state = XDDX_BORROWED_3D;
+    return 0;
+}
+int xddx_handback_2d(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->state != XDDX_BORROWED_3D) return -EBUSY_;
+    if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
+    /* No read, write or synthetic wait before the owner proves all GPU
+     * users stopped. On refusal the exact borrowed state is retained. */
+    int e = p->sv->gpu_quiesce(p->sv->ctx);
+    if (e) return e;
+    if (p->engine_timeouts || p->fault) return -EIO_;
+    xddx_wait_begin();
+    e = xddx_resume_2d(p->current->scrn);
+    if (e || p->fault) return e ? e : result(p);
+    p->state = XDDX_ACTIVE;
+    return 0;
 }
 int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 {
@@ -583,6 +659,25 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
         s->xaa->SubsequentScreenToScreenCopy(s->scrn,sx,sy,dx,dy,w,h);
         SET_SYNC_FLAG(s->xaa);
     }
+    return finish(p, s);
+}
+/* xaaCpyArea.c: XAADoBitBlt selects xdir and ydir independently for
+ * overlapping drawables; XAAScreenToScreenBitBlt dispatches a single box.
+ * DGA's BlitRect may choose different directions and is not CopyArea. */
+int xddx_copy_area(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
+{
+    int e = 0;
+    struct xddx_screen *s = engine(p, dx, dy, w, h, &e);
+    if (!s) return e;
+    if (!engine(p, sx, sy, w, h, &e)) return e;
+    XAAInfoRecPtr a = s->xaa;
+    int xdir = sx < dx ? -1 : 1, ydir = sy < dy ? -1 : 1;
+    if (!a->SetupForScreenToScreenCopy || !a->SubsequentScreenToScreenCopy ||
+        ((a->CopyAreaFlags & ONLY_TWO_BITBLT_DIRECTIONS) && xdir != ydir) ||
+        ((a->CopyAreaFlags & ONLY_LEFT_TO_RIGHT_BITBLT) && xdir != 1)) return -EOPNOTSUPP_;
+    a->SetupForScreenToScreenCopy(s->scrn, xdir, ydir, GXcopy, ~0u, -1);
+    a->SubsequentScreenToScreenCopy(s->scrn, sx, sy, dx, dy, w, h);
+    SET_SYNC_FLAG(a);
     return finish(p, s);
 }
 int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8], uint32_t fg, uint32_t bg)
@@ -653,14 +748,19 @@ static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y,
     if (flags & TRIPLE_BITS_24BPP) return -EOPNOTSUPP_;
     xaa->SetupForScanlineCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
     xaa->SubsequentScanlineCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
-    unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
-    bool device_buffer = false;
-    if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
-        uintptr_t first=(uintptr_t)p->maps[i].address,at=(uintptr_t)buffer;
-        if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && padded<=p->maps[i].bytes &&
-           at>=first && at-first<=p->maps[i].bytes-padded) device_buffer=true;
-    }
     for (int row = 0; row < h; row++) {
+        /* The driver may rotate buffer[0] in SubsequentColorExpandScanline
+         * (i810 scratch-ring staging), as XAA re-reads it for each row. */
+        unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
+        if (!buffer) return -EIO_;
+        /* fx-ddxriva: a staging buffer inside a register window takes
+         * 32-bit MMIO writes (checked multi-aperture profile). */
+        bool device_buffer = false;
+        if (p->sv->physical_write) for (unsigned i=0;i<32;i++) {
+            uintptr_t first=(uintptr_t)p->maps[i].address,at=(uintptr_t)buffer;
+            if(first && p->maps[i].kind==XDDX_MAP_REGISTERS && padded<=p->maps[i].bytes &&
+               at>=first && at-first<=p->maps[i].bytes-padded) device_buffer=true;
+        }
         const uint8_t *in = bits + (size_t)row * stride;
         uint32_t word=0;
         for (unsigned i = 0; i < padded; i++) {

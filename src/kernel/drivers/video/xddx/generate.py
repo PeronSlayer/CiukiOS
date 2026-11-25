@@ -314,6 +314,41 @@ PATCHES = [
      '                       (double)(best->HTotal * best->VTotal)) * 100;\n',
      '\t    data->block->RefreshRate = (CARD16)(((unsigned long long)data->block->PixelClock * 100) /\n'
      '                       (unsigned long long)(best->HTotal * best->VTotal));\n'),
+    # fx-ddxintel (shared since fx-xddxinteg): CVT 3-byte code descriptor
+    # layout of VESA E-EDID 1.3/1.4 (also Linux v6.1 drm_edid.c drm_cvt_modes):
+    # codes start at byte 6; 12-bit line count (byte 1 bits 7:4 are the high
+    # nibble); aspect in byte 1 bits 3:2; an all-zero code is unused and the
+    # next one is still read. Rates and the mode formulas are unchanged.
+    ('D7', 'interpret_edid.c',
+     'get_cvt_timing_section(Uchar *c, struct cvt_timings *r)\n{\n    int i;\n',
+     'get_cvt_timing_section(Uchar *c, struct cvt_timings *r)\n{\n    int i;\n    c += 6; /* CiukiOS D7 */\n'),
+    ('D7', 'interpret_edid.c', '\tif (c[0] && c[1] && c[2]) {', '\tif (c[0] || c[1] || c[2]) {'),
+    ('D7', 'interpret_edid.c', '((c[1] & 0xF0) << 8)', '((c[1] & 0xF0) << 4)'),
+    ('D7', 'interpret_edid.c', '\t    switch (c[1] & 0xc0) {', '\t    switch (c[1] & 0x0c) {'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0x40: r[i].width', '\t\tcase 0x04: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0x80: r[i].width', '\t\tcase 0x08: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t\tcase 0xc0: r[i].width', '\t\tcase 0x0c: r[i].width'),
+    ('D7', 'interpret_edid.c', '\t} else {\n\t    return;\n\t}\n\tc += 3;', '\t}\n\tc += 3;'),
+    # fx-ddxintel: a standard timing identifier descriptor (0xFA) holds six
+    # timings; the pinned record keeps five and decodes unused 0x0101 entries.
+    # ddc.c decodes all six from the raw descriptor with the pinned base
+    # decoder (xddx_decode_standard_timings); EDID 1.x layout only.
+    ('E9', 'xf86EdidModes.c',
+     '            Mode = DDCModesFromStandardTiming(det_mon->section.std_t,\n'
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);',
+     '            if (DDC->rawData && DDC->ver.version == 1) { /* CiukiOS E9 */\n'
+     '                struct std_timings timings[6];\n'
+     '                xddx_decode_standard_timings(DDC->rawData + 54 + i * 18 + 5, timings, &DDC->ver, 6);\n'
+     '                Mode = DDCModesFromStandardTiming(timings, quirks, timing_level, rb, 6);\n'
+     '            } else\n'
+     '            Mode = DDCModesFromStandardTiming(det_mon->section.std_t,\n'
+     '\t\t\t\t\t      quirks, timing_level, rb, 5);'),
+    # fx-ddxintel: every CVT code is read (an empty one does not end the list)
+    # and the monitor's CVT modes are driver modes like its detailed,
+    # standard and DMT modes (M_T_DRIVER).
+    ('E10', 'xf86EdidModes.c',
+     '\t} else break;\n    }\n\n    return modes;\n}',
+     '\t}\n    }\n    for (DisplayModePtr m = modes; m; m = m->next) m->type |= M_T_DRIVER; /* CiukiOS E10 */\n\n    return modes;\n}'),
 ]
 
 

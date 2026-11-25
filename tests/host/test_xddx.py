@@ -51,6 +51,7 @@ class XddxTests(unittest.TestCase):
                               '#include "src/kernel/drivers/video/cirrus/ddx.h"\n'
                               '#include "third_party/xf86-video-mga-2.0.1/ciuki/mga_port.h"\n'
                               '#include "third_party/xf86-video-nv-2.1.17/ciuki/riva_port.h"\n'
+                              '#include "third_party/xf86-video-intel-2.21.15/ciuki/intel_port.h"\n'
                               'static const struct xddx_services services = {0};\n'
                               'const struct xddx_services *test(void) { return &services; }\n')
             run(['clang', *build['CFLAGS'], '-I', ROOT, '-I', VIDEO / 'xddx/include', '-I', ROOT / 'src/kernel/include',
@@ -59,7 +60,8 @@ class XddxTests(unittest.TestCase):
             for family, prefix in (('vesa', 'vesa_ddx_'), ('s3virge', 's3v_port_'), ('s3savage', 'savage_ddx_'),
                                    ('mach64', 'm64_port_'), ('tdfx', 'tdfx_port_'), ('sis', 'sis_port_'),
                                    ('rage128', 'r128_port_'), ('trident', 'trident_port_'), ('cirrus', 'cirrus_port_'),
-                                   ('matrox', 'mga_port_'), ('riva128', 'riva_port_')):
+                                   ('matrox', 'mga_port_'), ('riva128', 'riva_port_'),
+                                   ('intelddx', 'intel_ddx_')):
                 recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
                 objects = []
                 for index, source in enumerate(recipe['sources']()):

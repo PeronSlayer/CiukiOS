@@ -23,9 +23,21 @@
  * reads and then continues; the port bounds the same wait by time. */
 #define XDDX_RETRACE_BUDGET_US 40000u
 
+#define XDDX_AGP_ALLOCATIONS 16u
+struct xddx_agp_allocation {
+    bool live, bound;
+    int key;
+    uint32_t bytes, offset;
+};
 struct xddx_screen {
+    struct xddx_pixmap_node *pixmaps;
+    AgpInfo agp_info;
+    struct xddx_agp_allocation agp[XDDX_AGP_ALLOCATIONS];
     bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
-    bool failed_start; /* checked ScreenInit retains the saved state for recovery */
+    /* A failed ScreenInit held until teardown is safe: the checked profile
+     * retains the saved state (fx-ddxriva), a port without its owner's stop
+     * proof retains everything (fx-ddxintel). */
+    bool failed_start;
     struct xddx_layout layout;
     ScrnInfoPtr scrn;
     ScreenRec screen;
@@ -89,6 +101,9 @@ struct xddx_driver {
  *   xddx_wait_answer   the value that ends an expired wait (default: done);
  *                      xf86-video-tdfx's command FIFO read pointer must equal
  *                      the driver's write pointer for TDFXMakeSpace;
+ *   xddx_release_ready refusal retains mappings/backing before VT restore,
+ *                      CloseScreen or failed-start cleanup (default: true);
+ *   xddx_driver_vbe_ddc    opt-in to the VBE DDC-only broker service (false);
  *   xddx_driver_modules NULL-terminated names of further registration-only
  *                      server modules xf86LoadSubModule reports present
  *                      (xf86-video-tdfx fails PreInit without "ddc"). */
@@ -109,11 +124,21 @@ bool xddx_writes_allowed(void);
 /* Failed checked ScreenInit has no installed CloseScreen wrapper. Restore
  * through the original driver's idle/LeaveVT hooks before disposing it. */
 int xddx_driver_abort_start(ScrnInfoPtr);
+/* fx-ddxintel: after an engine timeout, release (close/leave/destroy)
+ * waits for xddx_release_ready instead of re-synchronizing the engine. */
+bool xddx_driver_timeout_proof(void);
+bool xddx_release_ready(ScrnInfoPtr);
+/* Optional 3D borrow/return capability and original driver action after
+ * the serialized owner stops. Weak defaults: false / EOPNOTSUPP. No
+ * platform mapping or reset belongs in the hook. Zero after refresh/flush. */
+bool xddx_3d_supported(void);
+int xddx_resume_2d(ScrnInfoPtr);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
     struct pci_device dev;
+    struct pci_device host_bridge;
     const struct xddx_option *options;
     unsigned option_count;
     struct xddx_screen screens[XDDX_MAX_SCREENS];
@@ -141,6 +166,7 @@ struct xddx {
     bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int entity_chipset; /* PciChipsets token, which need not equal the PCI device ID */
     void *pci_devices; /* discovered read-only catalogue records */
+    unsigned agp_owner; /* screen index + 1; zero: released */
     void *blocks; /* live X allocations */
     void *atoms; /* server-owned interned names, private to properties.c */
     unsigned atom_count;
@@ -157,6 +183,9 @@ struct xddx {
 extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
+bool xddx_driver_vbe_ddc(void); /* link-time opt-in, default false */
+bool xddx_vbe_ddc_available(void);
+bool xddx_ddc_enabled(void); /* ddc.c: xddx_driver_ddc() || xddx_vbe_ddc_available() */
 void xddx_reset_server(void);
 void xddx_free_all(void);
 bool xddx_driver_i2c(void);

@@ -21,4 +21,9 @@ double copysign(double, double);
 #define INFINITY (__builtin_inff())
 #define NAN (__builtin_nanf(""))
 #define M_PI 3.14159265358979323846
+/* log: newlib fdlibm e_log.c of third_party/newlib-xddx-math through the
+ * private xddx/math/log.c entry (fx-ddxintel i810 PLL). */
+double log(double);
+double xddx_log(double);
+#define log(x) xddx_log(x)
 #endif

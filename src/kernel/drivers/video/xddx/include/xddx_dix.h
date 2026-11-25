@@ -160,7 +160,10 @@ typedef enum {
     X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR, X_WARNING,
     X_INFO, X_NONE, X_NOT_IMPLEMENTED, X_UNKNOWN = -1
 } MessageType; /* os.h */
-typedef void *DevPrivateKey;
+typedef int *DevPrivateKey;
+typedef struct _Private PrivateRec;
+typedef struct _CallbackList *CallbackListPtr;
+typedef void (*CallbackProcPtr)(CallbackListPtr *, pointer, pointer);
 typedef struct { int numerator, denominator; } XvRationalRec;
 #define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
 #define _X_ATTRIBUTE_MALLOC
@@ -258,13 +261,8 @@ struct pict_f_transform { double m[3][3]; };
 typedef void *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
 /* Private compilation vocabulary for RandR/EXA drivers. Native EXA screen
- * dispatch exists; RandR and family admission remain separate services. */
-struct _DrawableStub {
-    unsigned char type, depth, bitsPerPixel;
-    unsigned short width, height;
-    short x, y;
-    ScreenPtr pScreen;
-};
+ * dispatch exists; RandR and family admission remain separate services.
+ * struct _DrawableStub is the pinned DrawableRec below (fx-ddxintel). */
 struct _PictureStub {
     DrawablePtr pDrawable;
     PictFormatShort format;
@@ -280,7 +278,7 @@ typedef struct _NewClientInfoStub NewClientInfoRec;
 typedef struct _SpriteStub *SpritePtr;
 typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
 typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
-typedef struct { short x, y; unsigned short width, height; } xRectangle;
+typedef struct { short x, y; unsigned short width, height; } xRectangle, *xRectanglePtr;
 typedef struct { short x1, y1, x2, y2; } xSegment;
 typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
 typedef struct { short x, y; } xPoint;
@@ -297,15 +295,9 @@ typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPt
 #define DRAWABLE_WINDOW 0
 #define DRAWABLE_PIXMAP 1
 void DamageDamageRegion(DrawablePtr, RegionPtr);
-#define REGION_INIT(screen, region, box, count) do { (region)->extents = (box) ? *(box) : (BoxRec){0,0,0,0}; (region)->data = NULL; } while (0)
-#define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
-#define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
-#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
-#define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
-#define REGION_UNINIT(screen, region) ((void)(region)) /* no allocated rectangle data */
-#define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
-#define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
-int xddx_region_equal(RegionPtr, RegionPtr);
+/* The pinned MI region API (mi/miregion.c over the vendored pixman 16-bit
+ * algorithm, fx-ddxintel) replaces the earlier extent-only REGION_* macros. */
+#include "native_regions.h"
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
 
@@ -320,12 +312,7 @@ TimeStamp xddx_timestamp(void);
 #define LineSolid 0
 #define CoordModeOrigin 0
 #define CoordModePrevious 1
-#define rgnIN 1
-#define rgnOUT 0
-#define rgnPART 2
-/* REGION_INIT: defined once above (miRegionInit with or without a box). */
-#define RECT_IN_REGION(screen,r,b) xddx_rect_in_region((r),(b))
-int xddx_rect_in_region(RegionPtr, BoxPtr);
+/* rgnIN/rgnOUT/rgnPART, REGION_INIT and RECT_IN_REGION: native_regions.h. */
 typedef struct {
     void (*PolyArc)(DrawablePtr, GCPtr, int, xArc *);
     void (*PolyPoint)(DrawablePtr, GCPtr, int, int, xPoint *);
@@ -337,7 +324,6 @@ struct _GCStub {
     RegionPtr pCompositeClip;
     GCOps *ops;
 };
-/* struct _DrawableStub: the DrawableRec subset defined above (fx-ddxchrome). */
 void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
 void miPolyPoint(DrawablePtr,GCPtr,int,int,xPoint *);
 void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
@@ -355,14 +341,26 @@ typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
-/* pixmapstr.h: the members a driver touches on the screen pixmap
- * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
+/* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
+typedef struct _DrawableStub {
+    unsigned char type, class, depth, bitsPerPixel;
+    XID id;
+    short x, y;
+    unsigned short width, height;
+    ScreenPtr pScreen;
+    unsigned long serialNumber;
+} DrawableRec;
 struct _PixmapStub {
-    struct _DrawableStub drawable;
+    DrawableRec drawable;
+    PrivateRec *devPrivates;
+    int refcnt;
     int devKind;
     DevUnion devPrivate;
+    unsigned usage_hint;
 };
 typedef struct _PixmapStub PixmapRec;
+typedef PixmapPtr (*CreatePixmapProcPtr)(ScreenPtr, int, int, int, unsigned);
+typedef Bool (*DestroyPixmapProcPtr)(PixmapPtr);
 typedef PixmapPtr (*GetScreenPixmapProcPtr)(ScreenPtr);
 typedef Bool (*ModifyPixmapHeaderProcPtr)(PixmapPtr, int width, int height, int depth, int bitsPerPixel,
                                           int devKind, pointer pPixData);
@@ -381,8 +379,12 @@ typedef struct _Screen {
     ScreenWakeupHandlerProcPtr WakeupHandler;
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
+    CreatePixmapProcPtr CreatePixmap;
+    DestroyPixmapProcPtr DestroyPixmap;
+    PrivateRec *devPrivates;
+    PixmapPtr pScratchPixmap;
+    unsigned int totalPixmapSize;
     pointer devPrivate;
-    void *devPrivates;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
@@ -393,6 +395,22 @@ typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
 typedef int (*ProcFunctionPtr)(ClientPtr);
 typedef struct _OsTimerRec *OsTimerPtr;
 typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+
+/* X server 1.7.7 os-support/xf86_OSproc.h AGP ABI. */
+typedef struct _AgpInfo {
+    CARD32 bridgeId, agpMode;
+    unsigned long base, size, totalPages, systemPages, usedPages;
+} AgpInfo, *AgpInfoPtr;
+Bool xf86AgpGARTSupported(void);
+AgpInfoPtr xf86GetAGPInfo(int);
+Bool xf86AcquireGART(int);
+Bool xf86ReleaseGART(int);
+int xf86AllocateGARTMemory(int, unsigned long, int, unsigned long *);
+Bool xf86DeallocateGARTMemory(int, int);
+Bool xf86BindGARTMemory(int, int, unsigned long);
+Bool xf86UnbindGARTMemory(int, int);
+Bool xf86GARTCloseScreen(int);
+void dixFreePrivates(PrivateRec *);
 
 /* ---- libpciaccess ---- */
 typedef uint64_t pciaddr_t;
@@ -438,11 +456,12 @@ int pci_device_has_kernel_driver(struct pci_device *);
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+struct pci_device *xddx_host_bridge(void);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
 int pci_device_cfg_write_bits(struct pci_device *, uint32_t mask, uint32_t value, pciaddr_t);
 int pci_device_has_kernel_driver(struct pci_device *);
-void *dixLookupPrivate(void *, const void *);
+/* dixLookupPrivate and friends: the pinned dix/privates.c (native_privates.h). */
 struct timeval;
 int xddx_gettimeofday(struct timeval *);
 int xf86BlockSIGIO(void);
@@ -582,4 +601,7 @@ int xddx_no_file_close(int);
 int xddx_no_file_ioctl(int, unsigned long, ...);
 int xddx_sscanf(const char *, const char *, ...);
 struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *);
+/* The pinned dix/privates.c API (dixLookupPrivate, dixSetPrivate, ...),
+ * for XF86SCRNINFO and every DDX private (fx-ddxintel, fx-xddxinteg). */
+#include "native_privates.h"
 #endif

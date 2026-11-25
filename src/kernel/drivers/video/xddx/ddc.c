@@ -11,9 +11,13 @@
 
 __attribute__((weak)) bool xddx_driver_ddc(void) { return false; }
 
+/* The port opted into native DDC: I2C DDC2 (xddx_driver_ddc) or the
+ * DDC-only VBE broker with its complete transport (fx-ddxintel). The
+ * parser, monitor policy and properties serve both readers. */
+bool xddx_ddc_enabled(void) { return xddx_driver_ddc() || xddx_vbe_ddc_available(); }
 static bool xddx_ddc_screen_valid(int index)
 {
-    return xddx_driver_ddc() && xddx_current && index >= 0 &&
+    return xddx_ddc_enabled() && xddx_current && index >= 0 &&
         (unsigned)index < XDDX_MAX_SCREENS && xf86Screens[index];
 }
 
@@ -35,6 +39,21 @@ static bool xddx_edid_base_valid(const unsigned char *raw)
 #include "gen/print_edid.c.inc"
 #include "gen/ddc.c.inc"
 #pragma GCC diagnostic pop
+
+/* E9 (fx-ddxintel, shared since fx-xddxinteg): decode `count` (at most eight)
+ * standard timings from raw EDID bytes with the pinned base decoder above;
+ * missing entries are the EDID "unused" code 0x0101 and decode to zero. */
+void xddx_decode_standard_timings(Uchar *c, struct std_timings *t, struct edid_version *v, int count)
+{
+    Uchar raw[STD_TIMINGS * STD_TIMING_INFO_LEN];
+    struct std_timings all[STD_TIMINGS];
+    if (count < 0) count = 0;
+    if (count > STD_TIMINGS) count = STD_TIMINGS;
+    memset(raw, 1, sizeof(raw));
+    memcpy(raw, c, (size_t)count * STD_TIMING_INFO_LEN);
+    get_std_timing_section(raw, all, v);
+    memcpy(t, all, (size_t)count * sizeof(*t));
+}
 
 /* The pinned property module stages its writes until both policy and storage
  * can commit. There is no X client/root-window protocol in this kernel. */
@@ -82,6 +101,11 @@ Bool xf86SetDDCproperties(ScrnInfoPtr screen, xf86MonPtr ddc)
         unsigned long capacity = xddx_allocation_bytes(ddc->rawData);
         if ((capacity && capacity < bytes) || (bytes > 128 && capacity < bytes)) return FALSE;
     }
+    /* fx-ddxintel: the platform's monitor catalogue receives the validated
+     * base block first (it copies it); a refusal discards the optional
+     * metadata and leaves monitor policy and properties unchanged. */
+    if (ddc->rawData && !(ddc->flags & MONITOR_DISPLAYID) && xddx_current->sv->monitor_edid &&
+        xddx_current->sv->monitor_edid(xddx_current->sv->ctx, ddc->rawData)) return FALSE;
     struct ddc_property_stage staged = {.monitor = *screen->monitor};
     staged.monitor.Modes = staged.monitor.Last = NULL;
     property_stage = &staged;

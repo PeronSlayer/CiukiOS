@@ -17,11 +17,18 @@ XSERVER = ROOT / "third_party/xorg-server-headers"
 # One instance of each X server module per port (fx-xddxinteg): the I2C
 # protocol, the DDC readers/EDID parser/printer/properties (ddc.c), the EDID,
 # CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c), EXA
-# registration (exa.c), the linear offscreen manager (fbman.c) and the
-# native vgaHW view; see PATCHES.md for every generated adaptation.
+# registration (exa.c), the linear offscreen manager (fbman.c), the AGP
+# ledger (agp.c), the DDC-only VBE broker (native_ddc.c over the native_vbe.c
+# view), CPU object lifetimes (objects.c with the pinned DIX privates,
+# callbacks and FB/MI pixmap views), the MI region and XVideo clip views and
+# the native vgaHW view; see PATCHES.md for every generated adaptation.
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "crtc.c",
           HERE / "i2c.c", HERE / "ddc.c", HERE / "properties.c", HERE / "monitor.c",
-          HERE / "exa.c", HERE / "fbman.c",
+          HERE / "exa.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
+          XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
+          XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
+          XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
+          XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
@@ -45,7 +52,7 @@ def includes(driver_dirs, freestanding=True):
     the C library subset (freestanding builds only), the X server service
     shim, the unmodified X server headers."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
-        HERE / "include", XSERVER / "include", HERE]
+        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 

@@ -45,6 +45,7 @@ it is not the specification of the X.Org ABI.
 | `include/xddx.h` | Native server internals and driver descriptor; not included by platform glue |
 | `include/xddx_dix.h`, wrappers | Device-independent server, protocol, libpciaccess and freestanding libc vocabulary needed by the pristine headers |
 | `xserver.c`, `server.c` | Native profile: X services and server lifecycle; registers are programmed by the upstream driver and `vgaHW.c` |
+| `objects.c`, `include/xddx_objects.h` | Native CPU pixmap tracking, private-descriptor/callback ownership and generation cleanup; pinned DIX/FB routines are separate generated translation units |
 | `include/xserver.h`, `server.inc` | Firmware profile: VBE transport and server services included by VESA, with its existing reduced internal X vocabulary |
 | `gen/` | Generated VBE headers/source compilation views; each include replacement and safety/arithmetic adaptation is documented in the sole server `PATCHES.md` |
 | `softfloat.c` | Integer implementation of binary64 arithmetic, local to each combined driver object |
@@ -664,3 +665,98 @@ functions and succeeds (`xf86CrtcSetModeTransform`, `xf86DisableUnusedFunctions`
 `shadow.h`; EXA two-direction copies keep the fx-ddxtrident rule, which is the
 `exaCopyNtoNTwoDir` decision (one blit in the vertical direction when the rows
 differ) instead of the lane's software fallback.
+## Intel legacy candidate (fx-ddxintel)
+
+The host-only [Intel candidate](intel-ddx-port.md) extends the single native
+service record with optional typed AGP operations and a read-only host-bridge
+configuration query. `agp.c` supplies the X server AGP entry points and
+per-screen allocation cleanup. `xddx_destroy` (checked since fx-xddxinteg;
+the lane's `xddx_try_destroy`) reports failed teardown and retains
+backing/leases for retry. No public SDK or syscall ABI changes.
+
+The shared XAA CopyArea single-box dispatcher selects independent overlap
+directions (`xaaCpyArea.c`), separately from the existing DGA helpers. The
+scanline expansion dispatcher rereads the driver's staging buffer each row
+(`xaaBitmap.c`). Intel exercises both differences; existing fixed-buffer
+ports retain their sequences. `test_xddx.py` includes the Intel object in
+its actual relocatable link and nm/no-FPU audits. This does not admit Intel
+to the canonical build or replace the native owners before its AGP, DDC,
+UXA/KMS and 3D integration gates are complete.
+
+## Intel continuation: native DDC and retained timeout cleanup
+
+Native drivers can opt into the pinned VBE initialization/DDC routines using
+`xddx_driver_vbe_ddc` (weak default false); Intel overrides it. All firmware
+broker real-memory callbacks must exist before the module loader offers
+vbe/int10/ddc. The native service accepts only VBE controller/DDC queries,
+checks real-page bounds, stops a failed probe, validates EDID before the
+pinned parser and optionally installs it in the platform monitor catalogue.
+`mode_allowed`/`timing_allowed` also apply to native mode validation. The
+firmware profile and other native ports retain their existing behavior.
+Since fx-xddxinteg the parser, monitor policy and properties are the shared
+`ddc.c`/`monitor.c` views (`xddx_ddc_enabled`: I2C DDC or the VBE broker);
+`native_ddc.c` keeps the int10/VBE broker and `native_vbe.c` the DDC-only
+vbe.c view; PATCHES.md records each adaptation.
+
+`xddx_release_ready` (weak default true) lets a port prevent teardown after
+an untrusted/synthetic wait result. Intel requires its kernel owner's
+`gpu_quiesce` proof after an engine timeout, before any VT restore or AGP
+unbind/free. Refusal retains the whole instance, mappings, AGP keys and
+failed-start state for checked destroy retry. The server never treats a
+synthetic ring read as permission to recycle GPU backing. X allocation
+failure is recovered rather than terminating the kernel; the native VGA
+view and Intel views check their previously process-fatal xnf allocations.
+
+
+## Native monitor catalogue and serialized 3D borrow
+
+Intel's opt-in DDC profile now executes the pinned `xf86EdidMonitorSet`,
+`xf86DDCGetModes`, DMT/established tables and GTF/CVT timing generators.
+`xddx_modes.h` declares that shared native vocabulary. Original mode helpers
+copy/append/deduplicate and validate monitor sync ranges; checked XNF
+allocations keep memory exhaustion recoverable. Detailed timing, standard,
+CVT and established-III descriptor decoding is bounded; the adaptation
+ledger records the pinned decoder defects and their primary-source fixes.
+Driver monitor timings take precedence over defaults at the same rounded
+rate. Platform mode/timing policy still has a veto. No native driver other
+than Intel implicitly gains firmware calls or a new display owner.
+
+The optional `xddx_3d_supported`/`xddx_resume_2d` weak hooks enables `xddx_handoff_3d`/`xddx_handback_2d`:
+2D is flushed before entering XDDX_BORROWED_3D; hardware-facing entry points
+refuse access until the existing owner proves all GPU users stopped through
+`gpu_quiesce` and the driver's original handback sequence completes. A
+failed stop proof preserves state and backing. Intel uses I810RefreshRing,
+front-buffer selection and I810Sync, and also requires the stop proof before
+closing in borrowed state. Other ports have no hook and cannot enter it.
+This is a private kernel service, with production integration still gated
+on the shared AGP/DRM/Mesa resource owner. No SDK/syscall ABI changes.
+
+The native region profile now compiles pinned whole MI region code and the
+existing pixman 0.46.4 integer algorithms at 16-bit coordinate width.
+REGION_COPY owns a deep copy; REGION_UNINIT releases it; REGION_NULL uses the
+actual empty sentinel. Empty and allocation-broken regions remain distinct.
+Boolean operations, append/overlap validation, translation/coordinate clipping
+and span clipping are shared server services, with recoverable OOM cleanup.
+The deterministic views and every safety/selection adaptation are listed in
+`third_party/xorg-server-headers/PATCHES.md`. Region allocations share the
+existing screen-generation heap ledger. This supplies the clipping dependency
+for UXA; it does not supply GC, Render, Damage, DRI2 or DRM/KMS services.
+
+### fx-xddxinteg (merge 8/8)
+
+One server for nine native ports: the lane's EDID parser, EDID modes, mode
+helpers, CVT/GTF and vgaHW views are replaced by the shared ones, which gain
+its decoder corrections (PATCHES.md D7, E9, E10); its duplicate newlib import
+is removed (`e_log.c` joins `third_party/newlib-xddx-math`; `rint` is the
+one `ciuki_sf_rint`). Its AGP ledger, DDC-only VBE broker, DIX privates and
+callbacks, CPU pixmaps, MI regions and XVideo clip are shared modules for
+every port. Upstream behaviour kept or restored where lanes differed:
+`fbScreenInit` installs the pinned `miModifyPixmapHeader`/`fbCreatePixmap`/
+`fbDestroyPixmap`; the server registers `xf86ScreenKey` on each screen as
+`InitOutput` does (`XF86SCRNINFO`, used by MGA), replacing MGA's address
+stub; `xf86SetModeDefaultName` appends `i` for interlaced modes.
+Lifecycle union: a port opting into `xddx_driver_timeout_proof` (Intel)
+never re-synchronizes a timed-out engine and releases on
+`xddx_release_ready`; the checked multi-aperture profile (NV03) keeps
+re-checking and `xddx_driver_abort_start`; mode selection keeps both the
+monitor-timing preference and the native-scan preference.

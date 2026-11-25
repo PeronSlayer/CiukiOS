@@ -122,7 +122,7 @@ class OpenChromeDdxTests(unittest.TestCase):
             run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                  '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
                  *RECIPE['XDDX']['includes']([], False), ROOT / 'tests/host/xddx_exa_test.c',
-                 *[VIDEO / 'xddx' / n for n in ('xserver.c', 'server.c', 'exa.c', 'fbman.c')],
+                 *RECIPE['XDDX']['SHARED'],
                  '-Wl,--gc-sections', '-o', binary])
             run([binary], timeout=30)
 

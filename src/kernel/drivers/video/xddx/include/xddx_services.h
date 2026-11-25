@@ -27,6 +27,12 @@ struct xddx_pci_function {
 struct xddx_crtc_mode;
 struct xddx_vga;
 struct xddx_option { const char *name, *value; };
+/* AGP information is measured by the kernel provider, never inferred from
+ * framebuffer dimensions. Page counts use the AGP ABI's 4 KiB pages. */
+struct xddx_agp_info {
+    uint32_t bridge_id, mode, base, size;
+    uint32_t total_pages, system_pages, used_pages;
+};
 /* Platform services. Mappings and port access come from leases the caller
  * already owns; the port never creates a hardware owner of its own. */
 struct xddx_services {
@@ -124,5 +130,37 @@ struct xddx_services {
      * Negative errno latches a fault and suppresses further writes. */
     int (*physical_read)(void *, uint64_t address, unsigned width, uint32_t *value);
     int (*physical_write)(void *, uint64_t address, unsigned width, uint32_t value);
+    /* Optional native AGP transport (fx-ddxintel). All seven callbacks are
+     * required together. They borrow the display owner's kernel AGP context;
+     * no callback creates a second GTT owner. info is a read-only query.
+     * acquire/release are idempotent at the X service layer. alloc returns
+     * a nonnegative key or negative errno; physical is meaningful for the
+     * upstream memory type (i810: 0 normal, 1 dcache, 2 physical cursor).
+     * Failed bind/unbind/free retain the provider's allocation. The shared
+     * ledger retries cleanup and never frees a still-bound allocation. */
+    int (*agp_info)(void *, struct xddx_agp_info *);
+    int (*agp_acquire)(void *);
+    int (*agp_release)(void *);
+    int (*agp_alloc)(void *, uint32_t bytes, unsigned type, uint32_t *physical);
+    int (*agp_free)(void *, int key);
+    int (*agp_bind)(void *, int key, uint32_t offset);
+    int (*agp_unbind)(void *, int key);
+    /* Optional host bridge configuration (domain 0, bus 0, device 0,
+     * function 0). Same aligned dword/error contract as config_read. Intel
+     * i810 reads SMRAM_MISCC here to choose its aperture layout. */
+    int (*host_config_read)(void *, unsigned offset, uint32_t *value);
+    /* Optional base EDID notification to the platform's monitor catalogue.
+     * Called synchronously after checksum/header/version validation; provider
+     * must copy the 128 bytes and return 0 to install them. A refusal discards
+     * the optional metadata. mode_allowed/timing_allowed then apply that
+     * catalogue to native mode selection. Never retains the pointer. */
+    int (*monitor_edid)(void *, const uint8_t base[128]);
+    /* Optional bounded stop/idle proof after a DDX engine timeout or before
+     * handback/close from a serialized 3D borrow. Called before ring refresh,
+     * VT restore/unbind/free. Zero proves all GPU/3D accesses to the
+     * borrowed mappings/AGP objects stopped; failure retains every resource.
+     * The existing kernel display/DRM owner supplies this, never a new GTT
+     * publisher. Must keep leases valid for the driver's saved-state restore. */
+    int (*gpu_quiesce)(void *);
 };
 #endif

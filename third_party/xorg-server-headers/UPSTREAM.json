@@ -62,7 +62,20 @@
     "src/xf86Mode.c": "hw/xfree86/common/xf86Mode.c",
     "modes/Makefile.am": "hw/xfree86/modes/Makefile.am",
     "include/mizerarc.h": "mi/mizerarc.h",
-    "include/shadow.h": "miext/shadow/shadow.h"
+    "include/shadow.h": "miext/shadow/shadow.h",
+    "src/privates.c": "dix/privates.c",
+    "src/dixutils.c": "dix/dixutils.c",
+    "src/pixmap.c": "dix/pixmap.c",
+    "src/fbpixmap.c": "fb/fbpixmap.c",
+    "src/miscrinit.c": "mi/miscrinit.c",
+    "reference/privates.h": "include/privates.h",
+    "reference/pixmapstr.h": "include/pixmapstr.h",
+    "reference/dix.h": "include/dix.h",
+    "reference/dixstruct.h": "include/dixstruct.h",
+    "src/miregion.c": "mi/miregion.c",
+    "reference/regionstr.h": "include/regionstr.h",
+    "src/xf86xv.c": "hw/xfree86/common/xf86xv.c",
+    "reference/gc.h": "include/gc.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -76,7 +89,8 @@
     "third_party/xf86-video-cirrus-1.5.3 (fx-ddxcirrus, native DDC profile)",
     "third_party/xf86-video-mga-2.0.1 (fx-ddxmga)",
     "third_party/xf86-video-nv-2.1.17 (fx-ddxriva)",
-    "third_party/xf86-video-openchrome-0.6.0 (fx-ddxchrome)"
+    "third_party/xf86-video-openchrome-0.6.0 (fx-ddxchrome)",
+    "third_party/xf86-video-intel-2.21.15 (fx-ddxintel: legacy i810; DDC-only VBE broker, AGP ledger, DIX privates/callbacks/pixmaps, MI regions, XVideo clip)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -135,6 +149,19 @@
     "src/xf86Mode.c": "feb30bc0d29f8edc183edfbafb81cba3af0c93db9266a8c35b12c9faa1e5ddf2",
     "modes/Makefile.am": "142451827712cdeb610405fb3c9e679f5849f0246a909af5aea038cb7ef71bfd",
     "include/mizerarc.h": "3be4299ff70e25cc7db31143bc9348c135a3e4a475192f7c726a64cdf42bfc78",
-    "include/shadow.h": "751019dd71fc4c2f09273fb29b124cfdcedc37b51ca1f0de6d68bf259a859f91"
+    "include/shadow.h": "751019dd71fc4c2f09273fb29b124cfdcedc37b51ca1f0de6d68bf259a859f91",
+    "reference/dix.h": "7daccf94807cf7192c4ecab547cd4df6df43a73101287b61c56a05de82f4d19c",
+    "reference/dixstruct.h": "f785191fdd1276024ea9d6f65503a9696a978cad5044c54d21646a1eac6e1126",
+    "reference/gc.h": "8990a1f60c033c485b87ebaddaa9d71761eb1edea9fd0628c125e4d0d74d1317",
+    "reference/pixmapstr.h": "38f73e19dffd3ae8b80919511d8442a34fc40e63ec907bcb64b3bb86ff09ec78",
+    "reference/privates.h": "94ef3b048d2318e9e6cf1047f88cd6607e6cda3623aabc52458c63c7b67797bd",
+    "reference/regionstr.h": "1b2000b32874ca34e4c2b2dcf8d7900dd86f4585499879583ff0d225fdc6ef93",
+    "src/dixutils.c": "18ef2d7654e5ad9e71e06e773ca07aaf40de9d8226a77f9e5f36a19e2d71b904",
+    "src/fbpixmap.c": "369876d07b6e7c4d0c7519cd39ad76658c59e50f5be325c6f9888cf3bdda664d",
+    "src/miregion.c": "da5a2773a25766d5abe3d0134d5e81ac6aa48bb7960558187d204efcfdecca80",
+    "src/miscrinit.c": "36dda73a94abbd970524d3cee16e14bf0775f269df8e044c92d4308db085bec6",
+    "src/pixmap.c": "7355d2f777981f63ae356778e987e07655b165888fd83f3a2006736c6e10e20f",
+    "src/privates.c": "fc0d61419594d2cdf5d903e1ccc0f435a923e1bc89b1dabf3f4ba19db64594d5",
+    "src/xf86xv.c": "69f721033156b13a82b45c47ef21614a2c8d0fef64b6e2fd952b09e4e1e98ee9"
   }
 }

@@ -8,13 +8,7 @@
 #include "fbdevhw.h"
 #include "mizerarc.h"
 static Bool primary_done;
-DevPrivateKey xf86ScreenKey;
-void *dixLookupPrivate(void *slot, const void *key)
-{
-    (void)key;
-    ScreenPtr s = (ScreenPtr)((unsigned char *)slot - offsetof(ScreenRec,devPrivates));
-    return xf86Screens[s->myNum];
-}
+/* xf86ScreenKey and dixLookupPrivate: shared xserver.c / native_privates.c. */
 Bool xf86IsPrimInitDone(int index) { (void)index; return primary_done; }
 void xf86SetPrimInitDone(int index) { (void)index; primary_done=TRUE; }
 void xf86ClearPrimInitDone(int index) { (void)index; primary_done=FALSE; }
@@ -33,10 +27,7 @@ static void absent_gc(void) { if(xddx_current && !xddx_current->fault) xddx_curr
 Bool miZeroArcSetup(xArc *arc,miZeroArcRec *info,Bool ok360)
 { (void)arc;(void)ok360; unsigned char *p=(unsigned char *)info;
   for(size_t i=0;i<sizeof(*info);i++) p[i]=0; absent_gc(); return FALSE; }
-int xddx_rect_in_region(RegionPtr r,BoxPtr b)
-{ if(!r||!b) return rgnOUT;
-  if(b->x1>=r->extents.x1 && b->y1>=r->extents.y1 && b->x2<=r->extents.x2 && b->y2<=r->extents.y2) return rgnIN;
-  return b->x2<=r->extents.x1 || b->y2<=r->extents.y1 || b->x1>=r->extents.x2 || b->y1>=r->extents.y2 ? rgnOUT : rgnPART; }
+/* RECT_IN_REGION: the pinned miRectIn (native_regions.c, fx-ddxintel). */
 /* fbdevhw: the shared refusal set in xddx/crtc.c (fx-xddxinteg). */
 
 /* The positive decimal frequency grammar used by MGA StrToRanges. Parsing

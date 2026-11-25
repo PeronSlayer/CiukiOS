@@ -427,9 +427,5 @@ xf86LeaveVTProc *fbdevHWLeaveVTWeak(void){return NULL;}
 
 Bool RRCrtcGammaSet(RRCrtcPtr r, CARD16 *red, CARD16 *green, CARD16 *blue)
 { xf86CrtcPtr c=r; if(!c || !c->funcs->gamma_set)return FALSE; c->funcs->gamma_set(c,red,green,blue,256); return TRUE; }
-PixmapPtr GetScratchPixmapHeader(ScreenPtr s,int w,int h,int depth,int bpp,int pitch,void *data)
-{
-    PixmapPtr p=xnfcalloc(1,sizeof(*p)); if(!p)return NULL;
-    p->devPrivate.ptr=data; p->devKind=pitch; return p;
-}
-void FreeScratchPixmapHeader(PixmapPtr p) { xfree(p); }
+/* GetScratchPixmapHeader/FreeScratchPixmapHeader: the pinned dix/pixmap.c
+ * (native_pixmap.c, fx-ddxintel) replaces the fx-ddxr128 stand-ins. */
