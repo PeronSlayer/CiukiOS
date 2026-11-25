@@ -275,4 +275,15 @@ static inline int cu_name_answer(const unsigned char *p,size_t n,const unsigned 
     }
     return 0;
 }
+/* fx-resolvqual: the response code of a negative answer to this query (the
+ * same ID, a response, opcode 0, RCODE != 0), else 0. DNS RCODE 3 is a Name
+ * Error (RFC 1035 4.1.1): Windows 98 then asks no other DNS server (Resource
+ * Kit, "Using DNS for Name Resolution"). An NBNS NEGATIVE NAME QUERY
+ * RESPONSE (RFC 1002 4.2.14, RCODE 3 NAM_ERR) means the WINS server does not
+ * know the name: the next step of the node type follows at once. */
+static inline unsigned cu_name_negative(const unsigned char *p,size_t n,const unsigned char *query,size_t qn)
+{
+    if(n<12 || qn<12 || p[0]!=query[0] || p[1]!=query[1] || !(p[2]&128) || (p[2]&0x78))return 0;
+    return p[3]&15;
+}
 #endif
