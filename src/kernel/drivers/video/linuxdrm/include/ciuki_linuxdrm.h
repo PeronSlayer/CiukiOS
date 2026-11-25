@@ -1109,7 +1109,9 @@ void ldrm_udelay(unsigned long us);
 struct pid { refcount_t count; int nr; };
 struct cred;
 struct mm_struct;
-struct task_struct { int state; int pid, tgid; char comm[TASK_COMM_LEN]; struct pid *thread_pid; struct mm_struct *mm; };
+struct task_struct { int state; int pid, tgid; char comm[TASK_COMM_LEN]; struct pid *thread_pid; struct mm_struct *mm;
+                     unsigned int flags; };   /* fx-i915 round 8: flags (PF_EXITING) appended */
+#define PF_EXITING 0x00000004
 struct task_struct *ldrm_current(void);
 #define current ldrm_current()
 #define get_current() ldrm_current()
@@ -1283,7 +1285,14 @@ void ldrm_destroy_workqueue(struct workqueue_struct *);
 #define WQ_FREEZABLE 0x4
 #define WQ_MEM_RECLAIM 0x8
 #define WQ_HIGHPRI 0x10
-struct irq_work { struct list_head entry; void (*func)(struct irq_work *); int pending; };
+/* fx-i915 round 4 (appended member): Linux's struct irq_work begins with
+ * the __call_single_node of include/linux/smp_types.h, whose llist link
+ * i915_request.c reuses to chain its execute callbacks before it queues
+ * them (__notify_execute_cb, __await_execution: work.node.llist). The
+ * layer's own queue keeps using `entry`; `node` is the module's. */
+#include <linux/llist.h>
+struct __call_single_node { struct llist_node llist; unsigned int u_flags; u16 src, dst; };
+struct irq_work { struct list_head entry; void (*func)(struct irq_work *); int pending; struct __call_single_node node; };
 #define IRQ_WORK_INIT(f) { .func = (f) }
 void ldrm_init_irq_work(struct irq_work *, void (*)(struct irq_work *));
 bool ldrm_irq_work_queue(struct irq_work *);
@@ -1359,7 +1368,18 @@ struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f
               struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
               /* fx-svga round 4: upstream's reference count (vmwgfx ttm_object.c
                * get_dma_buf_unless_doomed reads it; the layer never shares a file) */
-              atomic_long_t f_count; };
+              atomic_long_t f_count;
+              /* fx-i915 round 8 (appended): which of the layer's files this
+               * is (LDRM_FILE_*): get_file/fput count references of every
+               * kind; only an anonymous file is released at its last fput
+               * (fs/file_table.c __fput: f_op->release), a client file's
+               * life is linuxdrm_open/close's, a shmem file is freed at
+               * its one fput (amendment 14). */
+              int kind_ciuki; };
+#define LDRM_FILE_UNKNOWN 0
+#define LDRM_FILE_CLIENT 1     /* linuxdrm_open's struct linuxdrm_file.file */
+#define LDRM_FILE_SHMEM 2      /* shmem_file_setup (amendment 14) */
+#define LDRM_FILE_ANON 3       /* anon_inode_getfile (fx-i915 round 8) */
 #define FMODE_READ 0x1
 #define FMODE_WRITE 0x2
 #define FMODE_UNSIGNED_OFFSET 0x2000
@@ -1368,7 +1388,11 @@ struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f
 #define O_RDWR 00000002
 #define O_NONBLOCK 00004000
 static inline u16 old_encode_dev(dev_t dev) { return (u16)(((dev >> 20) << 8) | (dev & 0xfffff)); }
-/* mock_drm_getfile (KUnit helper): anonymous inodes are not provided. */
+/* fs/anon_inodes.c anon_inode_getfile (fx-i915 round 8: i915_gem_mman.c
+ * mmap_singleton): a file of its own with f_count 1, the given
+ * file_operations and private data, O_RDWR giving FMODE_READ|FMODE_WRITE;
+ * its last fput runs f_op->release. Every such file is one allocation of
+ * the layer. */
 struct file *ldrm_anon_inode_getfile(const char *, const struct file_operations *, void *, int);
 #define anon_inode_getfile(n, f, p, fl) ldrm_anon_inode_getfile((n), (f), (p), (fl))
 #define overflowuid 65534
@@ -1386,7 +1410,17 @@ static inline unsigned imajor(const struct inode *inode) { return MAJOR(inode->i
 void ldrm_unmap_mapping_range(struct address_space *, loff_t holebegin, loff_t holelen, int even_cows);
 #define unmap_mapping_range(m, b, l, e) ldrm_unmap_mapping_range((m), (b), (l), (e))
 #define fput(f) ldrm_fput(f)
-static inline struct file *get_file(struct file *f) { return f; }
+/* include/linux/fs.h get_file (atomic_long_inc of f_count) and
+ * get_file_rcu (atomic_long_inc_not_zero): fx-i915 round 8, the vma's
+ * reference of its vm_file (mm/mmap.c mmap_region 2732, vma_set_file). */
+static inline struct file *get_file(struct file *f) { atomic_long_inc(&f->f_count); return f; }
+static inline bool get_file_rcu(struct file *f)
+{
+    long c = atomic_long_read(&f->f_count);
+    while (c && !__atomic_compare_exchange_n(&f->f_count.counter, &c, c + 1, false, __ATOMIC_SEQ_CST,
+                                             __ATOMIC_SEQ_CST)) { }
+    return c != 0;
+}
 void ldrm_fput(struct file *);
 typedef struct poll_table_struct { int unused; } poll_table;
 #define poll_wait(f, wq, p) do { (void)(f); (void)(wq); (void)(p); } while (0)
@@ -1620,7 +1654,6 @@ static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = {
 #define pgprot_val(p) ((p).pgprot)
 #define __pgprot(x) ((pgprot_t){ (x) })
 #define PAGE_KERNEL __pgprot(VM_READ | VM_WRITE)
-#define vma_set_file(vma, f) ((vma)->vm_file = (f))
 /* A page of the page service (round 3, doc 4.6; linuxdrm/mem.c): every
  * page the layer hands out belongs to one run of 2^order physically
  * contiguous platform pages, whose struct pages are consecutive (Linux's
@@ -1642,6 +1675,9 @@ unsigned long ldrm_page_to_pfn(const struct page *);
 #define get_page(p) ((void)(p))
 #define set_page_dirty(p) ((void)(p))
 #define mark_page_accessed(p) ((void)(p))
+/* fx-i915 round 8: the page lock (one operation at a time, doc 4.1: free). */
+#define trylock_page(p) ((void)(p), true)
+#define unlock_page(p) ((void)(p))
 #define PageHighMem(p) ((void)(p), false)
 void ldrm_put_page(struct page *);
 #define PAGEVEC_SIZE 15
@@ -1789,6 +1825,15 @@ static inline int set_pages_wb(struct page *page, int numpages)
 { int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 0); } return r; }
 static inline int set_pages_uc(struct page *page, int numpages)
 { int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 2); } return r; }
+/* fx-i915 round 9 (listed for fx-gpuplat): x86 pat_enabled()
+ * (arch/x86/include/asm/memtype.h; arch/x86/mm/pat/memtype.c) is the
+ * platform's answer (linuxdrm.h pat_enabled: the kernel programs PAT at
+ * boot, core/mtrr.c). With it a module's write-combined or uncached CPU
+ * view of a RAM page (vmap with pgprot_writecombine, a WC client mapping)
+ * changes the page run's type first (mem.c ldrm_request_caching), as
+ * set_pages_array_wc/uc does: every alias keeps one type. */
+int linuxdrm_pat_enabled(void);
+#define pat_enabled() (linuxdrm_pat_enabled() != 0)
 /* vmap (mm/vmalloc.c): one linear run maps at its linear address, any
  * other page array through the platform's vmap (NULL without it). */
 #define VM_MAP 0x00000004UL
@@ -1943,7 +1988,11 @@ extern const struct cpuinfo_x86 ldrm_boot_cpu_data;
 #define FAULT_FLAG_TRIED 0x20
 static inline bool fault_flag_allow_retry_first(unsigned int flags)
 { return (flags & FAULT_FLAG_ALLOW_RETRY) && !(flags & FAULT_FLAG_TRIED); }
-struct mm_struct { int unused; };
+/* fx-i915 round 8 (listed for fx-gpuplat): one record per client process
+ * (current->mm, the layer's pid of the operation), carrying its interval
+ * notifiers (mm/mmu_notifier.c): see "user memory" below. */
+struct mm_struct { int unused; uint32_t pid_ciuki; unsigned long seq_ciuki; struct list_head notifiers_ciuki;
+                   struct list_head link_ciuki; };
 #define mmap_read_unlock(mm) do { (void)(mm); } while (0)
 #define mmap_read_lock(mm) do { (void)(mm); } while (0)
 #define is_cow_mapping(flags) (((flags) & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE)
@@ -1956,6 +2005,87 @@ vm_fault_t ldrm_vmf_insert_pfn_prot(struct vm_area_struct *, unsigned long addr,
 #define vmf_insert_pfn(v, a, p) ldrm_vmf_insert_pfn_prot((v), (a), (p), (v)->vm_page_prot)
 #define vmf_insert_mixed(v, a, pf) ldrm_vmf_insert_pfn_prot((v), (a), (unsigned long)((pf).val & ((1ULL << 52) - 1)), (v)->vm_page_prot)
 #define zap_vma_ptes(v, a, s) do { (void)(v); } while (0)
+/* mm/mmap.c vma_set_file (fx-i915 round 8; it was a plain assignment): the
+ * vma takes a reference of the new file and drops the old one's
+ * (i915_gem_mman.c i915_gem_mmap gives its vmas the device's anonymous
+ * file, then drops the creation reference). */
+static inline void vma_set_file(struct vm_area_struct *vma, struct file *file)
+{
+    struct file *old = vma->vm_file;          /* swap(vma->vm_file, file), lib/sort.c builds without swap() */
+    vma->vm_file = get_file(file);
+    fput(old);
+}
+/* ---- fx-i915 round 8: page-table entries of a client mapping --------------
+ * (listed for fx-gpuplat). arch/x86 pte_t, pfn_pte, pte_mkspecial,
+ * set_pte_at and mm/memory.c apply_to_page_range as i915_mm.c
+ * remap_io_mapping and remap_io_sg (the GTT and CPU fault handlers of
+ * gem/i915_gem_mman.c) use them. A client mapping has no page table the
+ * layer owns (doc 12.7): apply_to_page_range calls the callback once per
+ * page of the range with an entry of its own, and set_pte_at reports the
+ * entry's frame and caching to the mapping request's collector, as
+ * vmf_insert_pfn_prot does; apply_to_page_range answers -EFAULT when the
+ * collector refused one (or outside a mapping request). The caching bits
+ * of an entry are the pgprot's LDRM_PGPROT_WC/UC (_PAGE_CACHE_MASK). */
+typedef struct { unsigned long pfn; pgprot_t prot; } pte_t;
+#define _PAGE_CACHE_MASK (LDRM_PGPROT_WC | LDRM_PGPROT_UC)
+static inline pte_t pfn_pte(unsigned long pfn, pgprot_t prot) { pte_t e = { pfn, prot }; return e; }
+static inline pte_t pte_mkspecial(pte_t e) { return e; }
+static inline unsigned long pte_pfn(pte_t e) { return e.pfn; }
+typedef int (*pte_fn_t)(pte_t *pte, unsigned long addr, void *data);
+int ldrm_apply_to_page_range(struct mm_struct *, unsigned long addr, unsigned long size, pte_fn_t, void *);
+void ldrm_set_pte_at(struct mm_struct *, unsigned long addr, pte_t *ptep, pte_t pte);
+#define apply_to_page_range(mm, a, s, fn, d) ldrm_apply_to_page_range((mm), (a), (s), (fn), (d))
+#define set_pte_at(mm, a, p, e) ldrm_set_pte_at((mm), (a), (p), (e))
+#define flush_cache_range(vma, a, s) do { (void)(vma); (void)(a); (void)(s); } while (0)
+/* ---- fx-i915 round 8: user memory of a buffer object --------------------
+ * (listed for fx-gpuplat). mm/mmu_notifier.c interval notifiers and
+ * mm/gup.c pin_user_pages_fast/unpin_user_pages, as
+ * gem/i915_gem_userptr.c (CONFIG_MMU_NOTIFIER) uses them, over the
+ * platform's user_pin/user_unpin/user_plain (linuxdrm.h). current->mm is
+ * the record of the operation's process (ldrm_set_pid). An invalidation
+ * runs from linuxdrm_user_invalidate (the platform, before it removes or
+ * changes user memory), never concurrently with an operation (doc 4.1), so
+ * mmu_interval_read_begin never waits. The pages pin_user_pages_fast gives
+ * are page records of the layer (virtual_ciuki, bus_ciuki the platform's,
+ * run_ciuki NULL); a module finds them by frame (ldrm_user_pfn_to_page). */
+struct mmu_notifier_range { struct vm_area_struct *vma; struct mm_struct *mm; unsigned long start, end; unsigned flags;
+                            int event; void *owner; };
+#define MMU_NOTIFIER_RANGE_BLOCKABLE (1u << 0)
+static inline bool mmu_notifier_range_blockable(const struct mmu_notifier_range *r)
+{ return r->flags & MMU_NOTIFIER_RANGE_BLOCKABLE; }
+struct mmu_interval_notifier;
+struct mmu_interval_notifier_ops {
+    bool (*invalidate)(struct mmu_interval_notifier *, const struct mmu_notifier_range *, unsigned long cur_seq);
+};
+struct mmu_interval_notifier { struct list_head link_ciuki; unsigned long start, last;
+                               const struct mmu_interval_notifier_ops *ops; struct mm_struct *mm;
+                               unsigned long invalidate_seq; };
+int ldrm_mmu_interval_notifier_insert(struct mmu_interval_notifier *, struct mm_struct *, unsigned long start,
+                                      unsigned long length, const struct mmu_interval_notifier_ops *);
+void ldrm_mmu_interval_notifier_remove(struct mmu_interval_notifier *);
+#define mmu_interval_notifier_insert(s, mm, a, l, o) ldrm_mmu_interval_notifier_insert((s), (mm), (a), (l), (o))
+#define mmu_interval_notifier_remove(s) ldrm_mmu_interval_notifier_remove(s)
+static inline unsigned long mmu_interval_read_begin(struct mmu_interval_notifier *s) { return READ_ONCE(s->invalidate_seq); }
+static inline void mmu_interval_set_seq(struct mmu_interval_notifier *s, unsigned long cur_seq)
+{ WRITE_ONCE(s->invalidate_seq, cur_seq); }
+static inline bool mmu_interval_read_retry(struct mmu_interval_notifier *s, unsigned long seq)
+{ return s->invalidate_seq != seq; }
+static inline bool mmu_interval_check_retry(struct mmu_interval_notifier *s, unsigned long seq)
+{ return READ_ONCE(s->invalidate_seq) != seq; }
+#define FOLL_WRITE 0x01
+long ldrm_pin_user_pages_fast(unsigned long start, int nr_pages, unsigned int gup_flags, struct page **pages);
+void ldrm_unpin_user_pages(struct page **pages, unsigned long npages);
+struct page *ldrm_user_pfn_to_page(unsigned long pfn);
+#define pin_user_pages_fast(a, n, f, p) ldrm_pin_user_pages_fast((a), (n), (f), (p))
+#define unpin_user_pages(p, n) ldrm_unpin_user_pages((p), (n))
+/* The VMA walk of I915_USERPTR_PROBE (mm/mmap.c VMA_ITERATOR and
+ * for_each_vma_range): one vma spanning the range when the platform calls
+ * it ordinary memory of the process (user_plain), none otherwise. */
+struct vma_iterator { struct mm_struct *mm; unsigned long index; struct vm_area_struct vma_ciuki; bool done_ciuki; };
+#define VMA_ITERATOR(name, mm_, addr) struct vma_iterator name = { .mm = (mm_), .index = (addr) }
+struct vm_area_struct *ldrm_vma_find_plain(struct vma_iterator *, unsigned long end);
+#define for_each_vma_range(vmi, vma, end) \
+    for ((vma) = ldrm_vma_find_plain(&(vmi), (end)); (vma); (vma) = ldrm_vma_find_plain(&(vmi), (end)))
 
 /* ---- round 3: interrupts (doc 4.7; irq.c) --------------------------------
  * kernel/irq/manage.c request_threaded_irq/free_irq on the owner's line

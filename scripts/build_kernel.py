@@ -508,6 +508,128 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
             "staged": staged, "exported": exported, "sizes": [int(x) for x in sizes], "large": large}
 
 
+# fx-i915 round 5 (directive: "the kernel link of the module behind one
+# switch, as fx-r300 did"): the Linux v6.1.100 i915 module for Intel
+# gen2/gen3 (drivers/video/intel2d/i915) and its platform glue, the intel2d
+# owner's render3d backend (drivers/video/intel2d/i915_platform.c), are one
+# staged object (stage_i915), linked into VMM.ELF only when this is True.
+# False leaves the module and the backend out: intel2d/driver.c reaches
+# them through weak references only (render3d_intel_i915_backend,
+# intel_i915_probe), so both Intel families stay software (gen2/gen3 3D
+# not admitted) and the 2D owner is unchanged. Every check of the stage
+# (imports defined by the kernel objects, nothing defined twice, no large
+# statics, no FPU/SIMD) runs either way.
+I915_LINK = True
+# What the staged object imports from the kernel besides the layer's names
+# and the kernel libc: the intel2d owner's lease services (driver.c,
+# intel2d/i915_platform.h), fbdev's presenter section, the render3d
+# framework, the layer's CiukiOS adapter and kernel platform
+# (linuxdrm/adapter.c, kernel.c), the PMM count and klog.
+I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i915_mmio_read",
+                       "intel2d_i915_mmio_write", "intel2d_i915_pte_read", "intel2d_i915_pte_write",
+                       "intel2d_i915_config_read", "intel2d_i915_config_write", "intel2d_i915_ifp_write",
+                       "intel2d_i915_clflush", "intel2d_i915_wbinvd", "intel2d_i915_live", "intel2d_i915_handover",
+                       "intel2d_i915_takeback", "intel2d_i915_quarantine", "fbdev_render3d_enter",
+                       "fbdev_render3d_leave", "render3d_init", "render3d_device_lost", "linuxdrm_ciuki_driver",
+                       "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister", "linuxdrm_kernel_init",
+                       "pmm_total_usable", "klog",
+                       # fx-i915 round 8: the present's view of the window
+                       # (driver.c) and the client mappings' hooks
+                       # (linuxdrm/kernel.c linuxdrm_kernel_owner_hooks).
+                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap"}
+# The names it defines for the kernel: the module's seam and the backend.
+I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats"}
+
+
+def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
+    """fx-i915 round 5: the staged kernel object of the Intel gen2/gen3 i915
+    module (docs/design/f7-family-intel-gen2-gen3.md section 16.5), as
+    stage_radeon_kms: the module's units (drivers/video/intel2d/i915/
+    build.py: 58 upstream units and the glue) compiled with the kernel
+    CFLAGS and the recipe's flags, combined by scripts/linuxdrm_combine.py
+    combine_module against the shared layer library (library = (path,
+    renamed names) of the object main() builds once; only i915_port_* stays
+    global), and linked with the platform glue (i915_platform.c, an
+    ordinary kernel file) into one relocatable object. Checked: the staged
+    object leaves undefined only the layer's names, the seam linuxdrm_*,
+    the kernel libc and I915_KERNEL_IMPORTS, each defined by
+    kernel_objects (a dry run of the link); it defines nothing the kernel
+    objects define (strong); exports only i915_port_* and I915_EXPORTS; no
+    data/bss object at or above the boot-statics limit; no FPU/SIMD
+    instruction. main() appends it to the link when I915_LINK is True.
+    pool_map: how the units are compiled (tests/host/test_i915_port.py
+    passes a thread pool's map)."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    recipe = runpy.run_path(str(SRC / "drivers/video/intel2d/i915/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lib, names = library
+    names = list(names)
+    def compile_unit(c):
+        o = obj_dir / ("i915_port_" + recipe["unit_name"](c) + ".o")
+        sh(["clang", *CFLAGS, *recipe["flags"](c), *recipe["includes"](), "-c", c, "-o", o])
+        return o
+    objects = list(pool_map(compile_unit, recipe["sources"]()))
+    module = recipe["combine"](lambda cmd: sh(cmd), objects, obj_dir / "i915_port.o", names)
+    # The platform glue as a source list of the build graph
+    # (tests/host/test_display_driver_model.py reads every drivers/video
+    # source from this script and the recipes).
+    platform_sources = [SRC / "drivers/video/intel2d" / name for name in ("i915_platform.c",)]
+    platform = obj_dir / "intel2d_i915_platform.o"
+    sh(["clang", *CFLAGS, *frame_flags(platform_sources[0]), "-I", SRC / "include", "-c", *platform_sources,
+        "-o", platform])
+    staged = obj_dir / "i915_staged.o"
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, module, platform])
+    namespaced = {combine["NAMESPACE"] + n for n in names}
+    undefined = {line.split()[-1] for line in nm(staged, "-u")}
+    leftover = undefined - KERNEL_LIBC - I915_KERNEL_IMPORTS - namespaced
+    leftover -= {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
+    if leftover:
+        raise SystemExit(f"i915 staged object: undefined {sorted(leftover)}")
+    exported = sorted(line.split()[-1] for line in nm(staged, "-g", "--defined-only"))
+    unexpected = [n for n in exported if not n.startswith("i915_port_") and n not in I915_EXPORTS]
+    if unexpected or not I915_EXPORTS <= set(exported):
+        raise SystemExit(f"i915 staged object: exports {unexpected or sorted(I915_EXPORTS - set(exported))}")
+    if kernel_objects is not None:
+        defined, strong = set(), set()
+        for o in kernel_objects:
+            for line in nm(o, "-g", "--defined-only"):
+                f = line.split()
+                defined.add(f[-1])
+                if len(f) == 3 and f[1] not in "wWvV":
+                    strong.add(f[-1])
+        missing = sorted(undefined - defined - KERNEL_LIBC)
+        if missing:
+            raise SystemExit(f"i915 staged object: not defined by the kernel objects {missing[:12]}")
+        clash = sorted({line.split()[-1] for line in nm(staged, "-g", "--defined-only")
+                        if line.split()[1] not in "wWvV"} & strong)
+        if clash:
+            raise SystemExit(f"i915 staged object: defined twice with the kernel objects {clash[:12]}")
+    large = []
+    for line in subprocess.check_output(["llvm-nm", "-S", "--defined-only", str(staged)], text=True).splitlines():
+        f = line.split()
+        if len(f) == 4 and f[2] in "bBdD" and int(f[1], 16) >= 16 * 1024:
+            large.append((f[3], int(f[1], 16)))
+    if large:
+        raise SystemExit(f"i915 staged object: static objects of 16384 bytes or more {sorted(large)}")
+    sizes = subprocess.check_output(["llvm-size", str(staged)], text=True).splitlines()[-1].split()[:3]
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(staged)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("i915 staged object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    print(f"[build-kernel] staged {staged.relative_to(ROOT) if staged.is_relative_to(ROOT) else staged}: "
+          f"i915 {len(objects)} units against the shared layer library + intel2d platform, "
+          f"text/data/bss {'/'.join(sizes)}, no FPU/SIMD, "
+          f"{'linked into VMM.ELF' if I915_LINK else 'not linked into VMM.ELF (I915_LINK)'}")
+    return {"objects": objects, "module": module, "platform": platform, "staged": staged, "undefined": undefined,
+            "exported": exported, "sizes": [int(x) for x in sizes]}
 # fx-kmod K1 (docs/design/kernel-modules.md KM14): loadable kernel driver modules.
 # Each module is an ld -r link of its family's objects, checked and packaged by
 # scripts/kmod_build.py into build/f0/modules/<NAME>.CKM (and <NAME>.dbg), and
@@ -879,6 +1001,12 @@ def main(argv: list[str] | None = None) -> int:
         run(["clang", *CFLAGS, *vmwgfx_recipe["flags"](c), *vmwgfx_recipe["includes"](), "-c", str(c), "-o", str(o)])
         vmwgfx_objs.append(o)
     objs.append(vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o", linuxdrm_symbols))
+    # fx-i915 round 4: the Linux v6.1.100 i915 module for Intel gen2/gen3
+    # (drivers/video/intel2d/i915: the gen2/gen3 parts of drivers/gpu/drm/i915
+    # and drivers/char/agp/intel-gtt.c, unmodified but for the one listed
+    # patch, with the family overlay and glue) as a whole module of the layer.
+    # Round 5: staged with its platform glue (intel2d/i915_platform.c) after
+    # the kernel's objects below and linked behind I915_LINK (stage_i915).
     # Crystal: Linux CS4281/CS46xx, complete NEW_DSP and private platform glue.
     crystal_recipe = runpy.run_path(str(SRC / "drivers/crystal/build.py"))
     for c in crystal_recipe["sources"]():
@@ -961,8 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
                     list((SRC / "arch").glob("*.c")) + list((SRC / "probes").glob("*.c")) +
                     list((SRC / "drivers").glob("*.c")) +
                     [SRC / "drivers/video" / name for name in ("registry.c", "panelprobe/panel_detect.c", "attempt.c", "swdib.c", "native.c", "batch.c",
-                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c", "intel2d/intel3d.c",
-                        "intel2d/intel3d_probe.c", "intel2d/intel3d_owner.c", "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
+                        "native_hw.c", "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "intel2d/engine.c", "intel2d/driver.c",
+                        "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
                         "sis/cursor.c", "sis/ddx.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c", "vmwaresvga/ddx.c",
                         "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "vmwaresvga/vmwgfx_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
@@ -1006,6 +1134,13 @@ def main(argv: list[str] | None = None) -> int:
     staged_radeon_kms = stage_radeon_kms(OBJ / "radeon_kms", (linuxdrm_lib, linuxdrm_symbols), objs)
     if RADEON_KMS_LINK:
         objs.append(staged_radeon_kms["staged"])
+    # fx-i915 round 5: the Intel gen2/gen3 i915 module and its platform glue,
+    # staged against the same layer library and the kernel objects (imports,
+    # duplicate definitions, statics, FPU/SIMD; the radeon staged object is
+    # among them when it is linked), linked behind I915_LINK.
+    staged_i915 = stage_i915(OBJ / "i915", (linuxdrm_lib, linuxdrm_symbols), objs)
+    if I915_LINK:
+        objs.append(staged_i915["staged"])
     # fx-nv30 round 7: the NV30-NV4x/G7x whole module, staged the same way
     # (see stage_nouveau61) and linked only with NOUVEAU61_LINK.
     staged_nouveau61 = stage_nouveau61(OBJ / "nouveau61", (linuxdrm_lib, linuxdrm_symbols), objs)
