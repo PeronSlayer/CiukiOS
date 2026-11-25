@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
-"""fx-gpuplat round 2: host tier of the shared Linux v6.1.100 DRM service
+"""fx-gpuplat rounds 2-3: host tier of the shared Linux v6.1.100 DRM service
 layer (src/kernel/drivers/video/linuxdrm; docs/design/gpu-platform-complete.md
 sections 4, 5 and 8).
+
+Round 3 adds TTM, drm_vblank.c/drm_vblank_work.c and the glue mem.c, irq.c,
+firmware.c and agp.c to every tier, and a second host binary
+(linuxdrm_round3_test.c with the test modules of linuxdrm/round3_driver.c:
+TTM placement/moves/eviction/pool/execbuf/vmap/faults/limits, the
+use_dma_alloc pool, the AGP TTM backend, interrupt and polled IRQ with
+vblank, masking and an asynchronous timer stress, firmware), modes "main"
+and "irqbug".
 
 1. The vendored upstream files match the hashes recorded from the
    linux-6.1.100.tar.xz release archive (third_party/linux-drm-6.1.100).
@@ -104,7 +112,14 @@ def kernel_object():
     assert seam and all(n.startswith('linuxdrm_') for n in seam), seam
     assert all(n.startswith('linuxdrm__') for n in exported if n not in seam)
     assert {'drm_gem_object_init', 'drm_mm_insert_node_in_range', 'dma_fence_signal', 'idr_alloc',
-            'drm_ioctl', 'drm_open', 'dma_resv_add_fence', 'xa_store'} <= set(symbols)
+            'drm_ioctl', 'drm_open', 'dma_resv_add_fence', 'xa_store',
+            # round 3
+            'ttm_device_init', 'ttm_bo_validate', 'ttm_bo_init_validate', 'ttm_pool_alloc', 'ttm_bo_vm_fault',
+            'ttm_agp_tt_create', 'ttm_eu_reserve_buffers', 'ttm_range_man_init_nocheck', 'drm_vblank_init',
+            'drm_handle_vblank', 'drm_wait_vblank_ioctl', 'drm_vblank_work_schedule', 'request_firmware',
+            'release_firmware', 'agp_bind_memory', 'agp_backend_acquire', 'vmap',
+            'ldrm_request_threaded_irq', 'ldrm_dma_alloc_attrs'} <= set(symbols)
+    assert {'linuxdrm_irq', 'linuxdrm_shrink'} <= set(seam), seam
     missing = set(combine.undefined(lib)) - ALLOWED_UNDEFINED
     assert not missing, sorted(missing)
     # The CiukiOS adapter, as a normal kernel file (build_kernel.py's flags).
@@ -118,15 +133,25 @@ def kernel_object():
     module = combine.combine_module(lambda cmd: run(cmd), [module_obj], out / 'ciukitest.o', ('ciuki_test_*',), symbols)
     refs = combine.undefined(module)
     assert any(r.startswith('linuxdrm__drm_') for r in refs) and not any(r in symbols for r in refs), refs[:10]
+    # Round 3: a TTM/AGP/IRQ/vblank/firmware module (the round-3 test
+    # modules), for i686 as a whole module is.
+    r3_obj = out / 'ciukir3_module.o'
+    run(['clang', *kflags, *recipe.flags(TESTS / 'round3_driver.c'), '-Wno-missing-field-initializers',
+         *recipe.includes(), '-I', TESTS, '-c', TESTS / 'round3_driver.c', '-o', r3_obj])
+    r3_module = combine.combine_module(lambda cmd: run(cmd), [r3_obj], out / 'ciukir3.o', ('ciuki_r3_*',), symbols)
+    r3_refs = combine.undefined(r3_module)
+    assert {'linuxdrm__ttm_device_init', 'linuxdrm__drm_vblank_init', 'linuxdrm__request_firmware',
+            'linuxdrm__ldrm_request_threaded_irq', 'linuxdrm__ttm_agp_tt_create'} <= set(r3_refs), r3_refs[:20]
     linked = out / 'linked.o'
-    run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, adapter])
-    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - {'ciuki_test_gpu_step'}
+    run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, r3_module, adapter])
+    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,
                                                check=True).stdout.splitlines()[1].split()[:3])
     print(f'i686 kernel object: {len(objs)} units, seam {seam}, {len(symbols)} Linux names in the linuxdrm__ namespace, '
           f'needs only {sorted(set(combine.undefined(lib)))}; text+data+bss {size} bytes; adapter.c builds as a kernel '
-          f'file; a module (the test driver) links with combine_module PASS', flush=True)
+          f'file; two modules (the GEM test driver, the round-3 TTM/IRQ/vblank/firmware/AGP test modules) link with '
+          f'combine_module PASS', flush=True)
 
 
 def host_build(san, out):
@@ -184,7 +209,20 @@ def host_build(san, out):
     tests = combine.combine_module(lambda cmd: run(cmd), test_objs, out / 'tests.o', ('main',), symbols, host_linker)
     binary = out / 'linuxdrm_test'
     run(['clang', *link_flags(common), tests, lib, '-lm', '-o', binary])
-    return binary
+    # Round 3: the TTM/IRQ/vblank/firmware/AGP modules and their harness.
+    r3_objs = []
+    o = out / 't_round3_driver.o'
+    flags = [f for f in upstream_flags if not f.startswith('-DCIUKI_LDRM_UNIT=')] + ['-DCIUKI_LDRM_UNIT=round3_driver']
+    run(['clang', *common, *linux_side, *flags, *test_inc, '-c', TESTS / 'round3_driver.c', '-o', o])
+    r3_objs.append(o)
+    o = out / 'h_linuxdrm_round3_test.o'
+    run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', *host_inc, '-c',
+         ROOT / 'tests/host/linuxdrm_round3_test.c', '-o', o])
+    r3_objs.append(o)
+    r3_tests = combine.combine_module(lambda cmd: run(cmd), r3_objs, out / 'tests_r3.o', ('main',), symbols, host_linker)
+    r3_binary = out / 'linuxdrm_round3_test'
+    run(['clang', *link_flags(common), r3_tests, lib, '-lm', '-o', r3_binary])
+    return binary, r3_binary
 
 
 def personality_tier(san):
@@ -248,9 +286,11 @@ def main():
     check_hashes()
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
-    binary = host_build(san, out)
+    binary, r3_binary = host_build(san, out)
     for mode in ('main', 'bug', 'hang'):
         run([binary, mode], cwd=ROOT, env=ENV)
+    for mode in ('main', 'irqbug'):
+        run([r3_binary, mode], cwd=ROOT, env=ENV)
     personality_tier(san)
     print(f'linuxdrm host tier ({san}) PASS', flush=True)
 

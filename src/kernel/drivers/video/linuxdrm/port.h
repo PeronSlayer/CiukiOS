@@ -25,6 +25,11 @@ struct ldrm_frame {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    /* Round 3: an interrupt frame (linuxdrm_irq, a polled handler run):
+     * its leave runs only the irq work it queued, never timers, work
+     * items or RCU callbacks, and its unwind keeps the thread's state. */
+    int irq;
+    int saved_running_deferred, saved_running_irq_work;
 };
 
 struct linuxdrm_device {
@@ -72,6 +77,12 @@ struct ldrm_state {
     int running_irq_work;               /* inside an irq work (no nesting) */
     int initialised;
     struct linuxdrm_stats stats;
+    /* Round 3 (irq.c): interrupt context and masking. */
+    int in_irq;                         /* inside linuxdrm_irq or a polled handler run */
+    unsigned int irq_saved;             /* ldrm_irq_save depth (irqs_disabled) */
+    unsigned int irq_disable_depth;     /* spin_lock_irq nesting */
+    unsigned long irq_disable_flags;
+    struct list_head kworkers;          /* kthread workers with queued work */
 };
 extern struct ldrm_state ldrm;
 
@@ -85,4 +96,27 @@ void ldrm_set_pid(uint32_t pid);
 /* Deferred work outside any lock: due timers, irq work, work items. */
 void ldrm_run_deferred(void);
 void ldrm_record(const char *fmt, ...) __printf(1, 2);
+/* Round 3: an interrupt frame around fn (irq.c): masks interrupts, sets
+ * interrupt context, unwinds a BUG to here (the device is quarantined).
+ * Returns fn's result, or -EIO after an unwind. */
+int ldrm_irq_frame(struct linuxdrm_device *, int (*fn)(void *), void *arg);
+/* Run the irq work queued so far (the end of an interrupt frame, as
+ * kernel/irq_work.c's self-interrupt after the handler). */
+void ldrm_run_irq_work_now(void);
+/* irq.c: polled handlers at a wait step; retried detaches; unbind. */
+void ldrm_irq_poll(void);
+int ldrm_irq_unbind(struct linuxdrm_device *);
+int ldrm_irq_busy(void);
+/* mem.c: statistics, the unbind check, the client-mapping collector. A
+ * mapping request installs a sink; vmf_insert_pfn_prot reports each page
+ * (pfn, LINUXDRM_CACHING_*) to it; 0 or -errno. */
+struct ldrm_fault_sink { int (*insert)(struct ldrm_fault_sink *, unsigned long addr, unsigned long pfn, int caching); };
+void ldrm_set_fault_sink(struct ldrm_fault_sink *);
+void ldrm_mem_stats(struct linuxdrm_stats *);
+void ldrm_mem_unbind_check(void);
+/* irq.c, firmware.c: statistics. */
+void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
+void ldrm_firmware_stats(struct linuxdrm_stats *);
+/* agp.c: the bridge is released at unbind if the module kept it. */
+void ldrm_agp_unbind(void);
 #endif
