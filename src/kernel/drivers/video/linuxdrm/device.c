@@ -351,10 +351,13 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
-    if (cmd == DRM_IOCTL_GEM_FLINK || cmd == DRM_IOCTL_GEM_OPEN) {
+    if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
+    } else if (cmd == DRM_IOCTL_GEM_OPEN && (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
+        /* fx-r300 round 7 (linuxdrm.h name_open): only a name the module
+         * made and admits for this file; nothing is copied back. */
     } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {
         /* Round 4 (D3): an OBJECTS module's mode objects are never
          * committed; nothing is copied back. */

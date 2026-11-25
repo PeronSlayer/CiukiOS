@@ -117,6 +117,22 @@ static int result(struct matrox_engine *s,int e)
     if(!e)s->operations++;
     return e;
 }
+/* fx-xddxinteg round 3: the hardware cursor. Upstream's callbacks
+ * (mga_dacG.c MGAGLoadCursorImage 1945-1957, MGAGSetCursorPosition 1984-1998,
+ * Show/Hide/SetCursorColors) touch only STATUS's retrace bit, the DAC and the
+ * cursor's own VRAM, and the X server calls them without CHECK_DMA_QUIESCENT
+ * or the XAA Sync, also while a DRI client's DMA runs. fbdev passes exactly
+ * these requests through a Mesa client's parked claim (mesa-drm-port.md
+ * L.8.1, fx-hlcursor, fx-gldemo2), so no drawing-engine sync follows them:
+ * it would wait for the client's queued primary DMA, clear its dma_pending
+ * or quarantine the owner on the DMA's bound. A port fault stays the owner's
+ * quarantine, as for every other operation. */
+static int cursor_result(struct matrox_engine *s,int e)
+{
+    if(e==-EOPNOTSUPP)return e;
+    if(e){s->failures++;matrox_engine_quarantine(s,e==-ETIMEDOUT?"engine_timeout":"ddx_fault");return e;}
+    s->operations++;return 0;
+}
 static int sync_op(void *ctx)
 { struct matrox_engine *s=ctx;if(s->quarantined)return matrox_engine_prove(s);return result(s,mga_port_sync(port)); }
 static bool inside(const struct matrox_engine *s,const struct fb_rect *r)
@@ -136,12 +152,12 @@ static int cursor_set(void *ctx,const struct accel_cursor *c)
     int e=mga_port_cursor_show(port,false);s->cursor_hidden=!e;
     if(!e)e=mga_port_cursor_image(port,src,mask);
     if(!e)e=mga_port_cursor_colors(port,c->exact_rgb?c->background_rgb:rgb(&s->fb,c->background),c->exact_rgb?c->foreground_rgb:rgb(&s->fb,c->foreground));
-    s->shape=!e;return result(s,e);
+    s->shape=!e;return cursor_result(s,e);
 }
 static int cursor_move(void *ctx,int32_t x,int32_t y)
-{struct matrox_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;if(x < -64 || x>4031 || y < -64 || y>4031)return -EOPNOTSUPP;return result(s,mga_port_cursor_move(port,x,y));}
+{struct matrox_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;if(x < -64 || x>4031 || y < -64 || y>4031)return -EOPNOTSUPP;return cursor_result(s,mga_port_cursor_move(port,x,y));}
 static int cursor_show(void *ctx,bool v)
-{struct matrox_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;if(v&&!s->shape)return -EOPNOTSUPP;int e=mga_port_cursor_show(port,v);if(!e)s->cursor_hidden=!v;return result(s,e);}
+{struct matrox_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;if(v&&!s->shape)return -EOPNOTSUPP;int e=mga_port_cursor_show(port,v);if(!e)s->cursor_hidden=!v;return cursor_result(s,e);}
 static int cursor_off(void *ctx){return cursor_show(ctx,false);}
 static int dpms(void *ctx,int mode){struct matrox_engine *s=ctx;return s->active&&!s->quarantined?result(s,mga_port_dpms(port,mode)):-ENODEV;}
 static unsigned capabilities(void *ctx){struct matrox_engine *s=ctx;return s->active&&!s->quarantined?3u:0;}

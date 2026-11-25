@@ -154,8 +154,20 @@ enum w32_system_action {
    * its kernel drainage continues. result = threads terminated, extra =
    * threads still draining a kernel call (they never return to user mode).
    * error 5 when the caller is itself being terminated. */
-  W32_S_EXIT_THREADS
+  W32_S_EXIT_THREADS,
+  /* fx-peimage round 2: the calling process's error mode (SetErrorMode,
+   * GetErrorMode), kept by the kernel as Windows keeps the process's
+   * default hard-error mode: low = 1 sets `value` (SEM_FAILCRITICALERRORS
+   * 1, SEM_NOGPFAULTERRORBOX 2, SEM_NOALIGNMENTFAULTEXCEPT 4,
+   * SEM_NOOPENFILEERRORBOX 0x8000; other bits error 87), low = 0 queries;
+   * result = the mode before the call. A child process inherits it unless
+   * created with CREATE_DEFAULT_ERROR_MODE (Microsoft SetErrorMode).
+   * SEM_FAILCRITICALERRORS suppresses the "insert the disk" prompt
+   * (w32_diagnostics.h W32_REPORT_HARD_ERROR): the error goes to the
+   * process. */
+  W32_S_ERROR_MODE
 };
+#define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u
 /* fx-scperf round 2: the value of a W32_S_YIELD from USER's PeekMessage on
  * an empty queue: it yields only while a thread of the caller's own process

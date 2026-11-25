@@ -120,7 +120,7 @@ class CandidateDryRunTests(unittest.TestCase):
             self.assertEqual(rows[f"{stem}-{edition}-TESTERS.md"]["sha256"], readme)
             self.assertIsNone(rows[f"{stem}-{edition}-NOTES.md"]["sha256"])   # needs the approval record
             sources = {m["name"] for m in rows[f"{stem}-{edition}-sources.zip"]["members"]}
-            self.assertEqual(sources, {"SOURCES/CIUKIOS.ZIP", "SOURCES/WINE100.TXZ"})
+            self.assertEqual(sources, {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
         qemu = {m["name"]: m for m in rows[stem + "-vm-qemu.zip"]["members"]}
         self.assertIsNone(qemu["ciukios.qcow2"]["sha256"])
         self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
@@ -165,9 +165,9 @@ class CandidateDryRunTests(unittest.TestCase):
             "absent import": (lambda d: d["vendored"].update(
                 {"linux-hid": {"licence": "GPL-2.0", "shipped": "no", "reason": "x"}}), ["wine"], "absent import"),
             "not in source zip": (lambda d: d["vendored"].update(
-                {"linux-hid": {"licence": "GPL-2.0", "shipped": "binary", "source": "CIUKIOS.ZIP",
+                {"linux-hid": {"licence": "GPL-2.0", "shipped": "binary", "source": "CIUKIOS.TXZ",
                                "notices": ["third_party/wine/COPYING.LIB"]}}), ["wine", "linux-hid"],
-                "third_party/linux-hid/ is not in CIUKIOS.ZIP"),
+                "third_party/linux-hid/ is not in CIUKIOS.TXZ"),
             "archive not on CD": (lambda d: d["external"]["wine-10.0"].update(source="WINE90.TXZ"), None,
                                   "WINE90.TXZ is not on the Setup CD"),
             "wrong pin": (lambda d: d["external"]["wine-10.0"].update(pin="config/other.json"), None,
@@ -181,7 +181,7 @@ class CandidateDryRunTests(unittest.TestCase):
             "no notices": (lambda d: d["vendored"]["wine"].update(notices=[]), None, "shipped without notices"),
             "no source": (lambda d: d["vendored"]["wine"].update(source=None), None, "without a corresponding-source archive"),
             "vendored outside zip": (lambda d: d["vendored"]["wine"].update(source="WINE100.TXZ"), None,
-                                     "vendored source must be in CIUKIOS.ZIP"),
+                                     "vendored source must be in CIUKIOS.TXZ"),
             "no reason": (lambda d: d["vendored"]["wine"].update(shipped="no", reason=""), None, "without a reason"),
             "bad disposition": (lambda d: d["vendored"]["wine"].update(shipped="maybe"), None, "unknown disposition"),
             "unclassified download": (lambda d: d["downloads"].pop("dos-titles"), None,
@@ -370,9 +370,9 @@ class RepositoryInventoryTests(unittest.TestCase):
         self.assertEqual(vendored["mesa-21.3.9"]["shipped"], "no")        # host-only Gallium oracle today
         for name in ("linux-agpgart", "linux-savage-drm", "linux-dri1-drm"):
             self.assertIn("6.1.100", vendored[name]["licence"])
-            self.assertEqual(vendored[name]["source"], "CIUKIOS.ZIP")
+            self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
         for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
-            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.ZIP"))
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
 
     def test_binary_imports_are_carried_by_the_cd_catalogue(self):
         includes = self.config["source_tree"]["include"]
@@ -382,7 +382,7 @@ class RepositoryInventoryTests(unittest.TestCase):
             if row["shipped"] != "binary":
                 continue
             with self.subTest(row=name):
-                if row["source"] == "CIUKIOS.ZIP":
+                if row["source"] == "CIUKIOS.TXZ":
                     for path in row.get("paths", [f"third_party/{name}/"]):
                         self.assertTrue(any(path.startswith(i) for i in includes if i.endswith("/")), path)
                 else:

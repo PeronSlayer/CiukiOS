@@ -54,7 +54,7 @@ class MatroxTests(unittest.TestCase):
                 'matrox_ddx_start', 'matrox_ddx_stop', 'matrox_ddx_modes', 'matrox_ddx_allowed'})
             builder = (ROOT/'scripts/build_kernel.py').read_text()
             self.assertIn('SRC / "drivers/video/matrox"', builder)
-            self.assertIn('("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_owner.c")', builder)
+            self.assertIn('("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")', builder)
 
 if __name__ == '__main__':
     unittest.main()

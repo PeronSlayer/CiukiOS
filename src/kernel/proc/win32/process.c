@@ -270,7 +270,8 @@ uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
   uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
   /* advpack's waited child uses DEFAULT_ERROR_MODE and NEW_PROCESS_GROUP.
-   * Core DLL state already starts with the default error mode per child. */
+   * fx-peimage round 2: the error mode is the kernel's (W32_S_ERROR_MODE),
+   * inherited unless DEFAULT_ERROR_MODE (below). */
   if ((a->flags & ~(4u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u |
                     0x200u | 0x04000000u | W32_SPAWN_WIN16_ATTACH)) ||
       (priority && (priority & (priority - 1)))) {
@@ -463,6 +464,10 @@ uint32_t w32_process_call(struct proc_thread *t,
   if (!err && (t->process->state!=PROC_LIVE || !security_process_live(child) || !t->process->w32 || t->process->w32->closing)) err=-EINTR;
   if (!err) {
     child->w32->priority_class = priority;
+    /* fx-peimage round 2: "A child process inherits the error mode of its
+     * parent process" unless CREATE_DEFAULT_ERROR_MODE (Microsoft
+     * SetErrorMode, CreateProcess process creation flags). */
+    child->w32->error_mode = (a->flags & 0x04000000u) || !t->process->w32 ? 0 : t->process->w32->error_mode;
     /* FORCEOFF wins if both flags are supplied; each child owns its state. */
     if (startup.flags & 0x80u) child->w32->launch_feedback_until = 0;
     else if (startup.flags & 0x40u) child->w32->launch_feedback_until = w32_now() + 5000;

@@ -15,6 +15,7 @@ struct chip {
     uint32_t bpp,fifo_depth;
     uint32_t config[64];
     bool wedge,full,refuse_map,refuse_config,frozen;
+    bool dma_running; /* fx-xddxinteg round 3: a Mesa client's primary DMA still executing */
     bool monitor,i2c_clock,i2c_data,expect_address,selected,reading,ack_clock,master_ack;
     unsigned phase,bit,word,edid_offset,edid_reads;
     uint8_t edid[128];
@@ -117,8 +118,10 @@ static uint32_t readreg(void *ctx,uint32_t o,unsigned bits)
     struct chip *c=ctx;assert(o+bits/8<=sizeof(c->mmio));
     if(o==0x1e20)return (uint32_t)(c->time++%525);
     if(o==0x1e10)return c->full?0:(bits==8?c->fifo_depth:(c->fifo_depth|0x200));
-    if(o==0x1e16)return c->wedge?1:0;
-    if(o==0x1e14)return 0x20000;
+    if(o==0x1e16)return c->wedge || c->dma_running?1:0;
+    /* STATUS: DWGENGSTS (bit 16) busy and ENDPRDMASTS (bit 17) clear while
+     * the primary DMA runs (G400 spec 4.1.9.2); never in vertical retrace. */
+    if(o==0x1e14)return c->dma_running?0x10000:0x20000;
     if(o==0x3c00)return c->di;
     if(o==0x3c0a)return c->di==0x4f || c->di==0x8f ? 0x40 : c->di==0x2b ? gpio_read(c) : c->dac[c->di];
     if(o>=0x1fb0 && o<=0x1fdf && bits==8)return vin(c,o-0x1c00);

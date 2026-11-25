@@ -37,6 +37,9 @@ typedef struct { unsigned long offset,size; void *handle; } drm_local_map_t;
 #ifndef EBUSY
 #define EBUSY 16
 #endif
+#ifndef EIO
+#define EIO 5
+#endif
 #ifndef EOPNOTSUPP
 #define EOPNOTSUPP 95 /* ciuki/abi.h */
 #endif
@@ -110,14 +113,29 @@ struct platform_device *platform_device_register_simple(const char *,int,void *,
 void platform_device_unregister(struct platform_device *);
 int request_ihex_firmware(const struct firmware **,const char *,void *);
 void release_firmware(const struct firmware *);
-/* Included upstream .c files never export Linux names into the kernel. */
+/* Included upstream .c files never export Linux names into the kernel.
+ * fx-legacydrm round 6 (mesa-drm-port.md L.12.2): the ring unit
+ * (matrox/mesa_dma.c, CIUKI_MGA_DRM_FREELIST) compiles mga_dma.c's primary
+ * stream and freelist a second time over the real MMIO; its copies get
+ * their own names. */
+#ifdef CIUKI_MGA_DRM_FREELIST
+#define mga_do_wait_for_idle cm_mga_ring_wait_idle
+#define mga_do_dma_flush cm_mga_ring_dma_flush
+#define mga_do_dma_wrap_start cm_mga_ring_wrap_start
+#define mga_do_dma_wrap_end cm_mga_ring_wrap_end
+#else
 #define mga_do_wait_for_idle cm_mga_linux_wait_idle
 #define mga_do_dma_flush cm_mga_linux_dma_flush
 #define mga_do_dma_wrap_start cm_mga_linux_wrap_start
 #define mga_do_dma_wrap_end cm_mga_linux_wrap_end
+#endif
 #define mga_warp_install_microcode cm_mga_linux_install_microcode
 #define mga_warp_init cm_mga_linux_warp_init
+#ifdef CIUKI_MGA_DRM_FREELIST
+#define mga_freelist_put cm_mga_ring_freelist_put
+#else
 #define mga_freelist_put cm_mga_linux_freelist_put
+#endif
 #define mga_get_vblank_counter cm_mga_linux_get_vblank_counter
 #define mga_driver_irq_handler cm_mga_linux_irq_handler
 #define mga_enable_vblank cm_mga_linux_enable_vblank

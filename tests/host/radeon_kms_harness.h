@@ -47,6 +47,8 @@ int rk_gem_busy(struct radeon_kms_file *f, unsigned int handle, unsigned int *do
 int rk_gem_close(struct radeon_kms_file *f, unsigned int handle);
 int rk_gem_userptr(struct radeon_kms_file *f);
 int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle);
+/* Round 7: DRM_IOCTL_GEM_OPEN of a flink name (the scanout object). */
+int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *handle, unsigned long long *size);
 int rk_prime_export(struct radeon_kms_file *f, unsigned int handle);
 int rk_cp_init(struct radeon_kms_file *f);   /* a DRI1 DRM_ROOT_ONLY number */
 int rk_cp_idle(struct radeon_kms_file *f);   /* a DRI1 number answered by drm_invalid_op */
@@ -57,6 +59,8 @@ int rk_cs(struct radeon_kms_file *f, const unsigned int *ib, unsigned int ib_dw,
 int rk_cs_flags(struct radeon_kms_file *f, const unsigned int *ib, unsigned int ib_dw, const struct rk_reloc *relocs,
                 unsigned int nrelocs, unsigned int flags0, unsigned int flags1);
 int rk_gem_set_tiling(struct radeon_kms_file *f, unsigned int handle, unsigned int tiling_flags, unsigned int pitch);
+/* Round 7: the object moved into the placement of a GEM domain (CPU: TTM_PL_SYSTEM). */
+int rk_bo_move(struct radeon_kms_file *f, unsigned int handle, unsigned int domain);
 /* Kernel-side facts about an object (through the client's handle). */
 int rk_bo_where(struct radeon_kms_file *f, unsigned int handle, unsigned int *mem_type, unsigned long long *gpu,
                 int *pinned);

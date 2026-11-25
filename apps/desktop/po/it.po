@@ -606,6 +606,45 @@ msgstr "Il driver video ha ripristinato una modalità video sicura."
 
 #: apps/desktop/client.c
 #, c-format
+msgid "the disk labeled %.33s (serial number %04X-%04X)"
+msgstr "il disco con etichetta %.33s (numero di serie %04X-%04X)"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "the disk with serial number %04X-%04X"
+msgstr "il disco con numero di serie %04X-%04X"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "the disk labeled %.33s"
+msgstr "il disco con etichetta %.33s"
+
+#: apps/desktop/client.c
+msgid "the original disk"
+msgstr "il disco originale"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "%.40s - Wrong Volume"
+msgstr "%.40s - Volume errato"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "%.40s - No Disk"
+msgstr "%.40s - Nessun disco"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."
+msgstr "Nell'unità %c: è inserito il disco sbagliato.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "There is no disk in drive %c:.\nInsert %s into drive %c:, then click Retry."
+msgstr "Nell'unità %c: non è inserito alcun disco.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
+
+#: apps/desktop/client.c
+#, c-format
 msgid "%.63s has performed an illegal operation and will be shut down."
 msgstr "%.63s ha eseguito un'operazione non valida e verrà chiuso."
 

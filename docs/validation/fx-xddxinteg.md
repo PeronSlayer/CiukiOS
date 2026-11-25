@@ -332,3 +332,126 @@ Host evidence on d1dc07f30 (exact commands and exit codes: the lane report
 - Loss checks in both directions over the true merge base 536f21b54: every
   missing line is a recorded deduplication.
 
+
+## Round 3 (2026-11-25): fx-legacydrm round 6 beside the DDX 2D owners
+
+`wt/beta-img53L` at 3efaf07f8 (11 commits over 7d6880dfc: fx-legacydrm round 6
+with MGA/Mach64/i810 asynchronous DMA, fx-r300 rounds 7-8, fx-peimage round 2,
+fx-cdfit, layout classes) was merged into `wt/xddxinteg`. Design text:
+[mga-ddx-port.md](../design/mga-ddx-port.md) "The DDX beside the Mesa client's
+retained DMA" and the amendment to [mesa-drm-port.md](../design/mesa-drm-port.md)
+L.12.2.
+
+### Sources (round 3)
+
+- xf86-video-mga 2.0.1 (pinned release, `third_party/xf86-video-mga-2.0.1/upstream`):
+  `src/mga_dri.c` 82-118 (`MGAWaitForIdleDMA`: `DRM_MGA_FLUSH` with
+  `DRM_LOCK_QUIESCENT | DRM_LOCK_FLUSH`, `DRM_MGA_RESET` on timeout), 121-160
+  (`MGAGetQuiescence`: the idle DMA, then MACCESS, PITCH, PLNWT, BCOL/FCOL,
+  SRCORG, DSTORG, OPMODE, CXBNDRY, YTOP, YBOT and the cleared clipper flag),
+  184-195 (`MGASwapContext`: `haveQuiescense = 0`, `MGA_MARK_SYNC`), 233-244
+  (`MGADRISwapContext`, the DRI_3D_SYNC case); `src/mga_macros.h` 67-75
+  (`CHECK_DMA_QUIESCENT` in front of every XAA entry, `mga_storm.c` 306, 390,
+  489, 1061, 1090, 1195, 1209); `src/mga_dacG.c` 1945-1957
+  (`MGAGLoadCursorImage`: CPU copy into the cursor VRAM), 1984-1998
+  (`MGAGSetCursorPosition`: STATUS retrace bit, then the DAC's CURPOS bytes),
+  2263-2273 (the G-series cursor callbacks). No cursor callback calls
+  `CHECK_DMA_QUIESCENT` or the XAA Sync.
+- xf86-video-mach64 6.9.7 (pinned release): `src/atimach64cursor.c` 37-124
+  (colours, position and offset by `outr`, no FIFO wait), 126-295
+  (`ATIMach64LoadCursorImage`: `ATIDRILock` and `ATIMach64Sync` before the
+  copy, lines 139-145), 302-335 (hide/show: `out8(GEN_TEST_CNTL)` only).
+- Linux v6.1.100 `drivers/gpu/drm/mga/mga_dma.c` 55-104 (`mga_do_wait_for_idle`),
+  105-215 (flush and wrap), as listed by fx-legacydrm L.12.2.
+- CiukiOS `drivers/fbdev.c` (integration 3efaf07f8): the accel request path
+  refuses every request but the hardware cursor while a 3D claim is held,
+  and passes cursor requests through a parked claim (`render3d_claim_parked`,
+  fx-hlcursor, fx-gldemo2).
+
+### Conflicts and resolutions
+
+`git merge-tree --write-tree --name-only 0857bc37e 3efaf07f8`: 3 files.
+
+| File | Resolution |
+| --- | --- |
+| `scripts/build_kernel.py` | Matrox: round 1's `ddx.c` and fx-legacydrm's `mesa_dma.c` (eight units). Trident: `ddx.c`, `driver.c` (the merged tree has no `trident/engine.c`: round 1 replaced it, the integration never changed it). The integration's `agp_kernel.c` and `KMS_OWNER_KERNEL_IMPORTS` additions merged without conflict. |
+| `tests/host/test_mesa_mga.py` | Both object lists: `driver`, `engine`, `ddx`, `matrox3d`, `matrox3d_owner`, `mesa_drm`, `mesa_dma`, `mesa_owner`; "Twelve canonical i686 ... objects". |
+| `tests/host/mesa_mga_owner_test.c` | fx-legacydrm round 6's retained-ring scenario, unchanged, with round 1's DDX return rewritten to the shared behaviour (below): round 1 asserted the DDX's return after the first CLEAR, because each request ended with the synchronous restore; with the retained ring that request parks, and the DDX's return comes at the release. |
+
+Not conflicted but changed with the merge: `tests/host/test_matrox.py` (the
+object-list assertion gains `mesa_dma.c`), `src/kernel/drivers/video/matrox/ddx.c`
+(the cursor operations, below), `tests/host/mga_ddx_test.c` and
+`mga_ddx_platform_test.c` (the running-DMA case), the two design documents.
+
+Inherited from the integration and fixed here, because `test_matrox3d.py` failed on
+3efaf07f8 itself (files byte-identical there). fx-legacydrm round 6 added
+`park`/`resume` to `struct matrox3d_memory` and the park/resume calls to
+`matrox3d_owner.c`, but not to two older fixtures:
+- `tests/host/matrox3d_test.c` did not compile (`-Werror,-Wmissing-field-initializers`):
+  it now names both members as NULL (the header's "both or neither": that render3d
+  model has no Mesa ring).
+- `tests/host/matrox3d_owner_test.c` did not link (`fbdev_render3d_park_screen`,
+  `fbdev_render3d_park`, `fbdev_render3d_resume` undefined). It now has the three
+  stubs, each asserting it is never called, because that fixture has no Mesa client.
+
+### One engine, two owners: the MGA rule (unified behaviour)
+
+- The xf86-video-mga DDX is the 2D owner; the Mesa client's retained primary
+  DMA keeps fx-legacydrm's L.8.1 claim/park rules. The DDX's return
+  (`ddx_restore` = `mga_port_restore`: `MGAStormSync`, `MGAStormEngineInit`) is
+  the last step of `restore_state`, which every release of the ring
+  (`matrox3d_mesa_ring_end`) runs after the primary DMA's idle proof, and with
+  which the synchronous paths end too (the render3d `execute`, the synchronous
+  `matrox3d_mesa_submit`, the PRESENT blit, the post-probe 2D check). This is
+  upstream's order: `MGAGetQuiescence` waits for the DMA, then rewrites the 2D
+  state. No return happens while the ring is retained or parked (fbdev
+  refuses 2D under the claim, and the DDX's `restore` refuses while
+  `dma_pending` is set). A failed idle proof is the owner's loss without a
+  DDX return.
+- The hardware cursor is the one DDX path that runs beside the running DMA.
+  `matrox/ddx.c` ended every operation with a drawing-engine sync, cursor
+  included; with the client's DMA queued that sync waited for the ring
+  (`matrox_engine_dma_sync`) and quarantined the owner at its bound. It also
+  cleared `dma_pending` and set `cpu_safe` while the ring was still retained,
+  and it could run the polled soft-trap service outside the render3d
+  reservation. The cursor operations now end with `cursor_result`: port faults
+  still quarantine, but no engine sync follows, as upstream's callbacks have
+  none.
+- Shown before the fix: the new `mga_ddx_platform_test.c` case failed on the
+  merged tree (`cursor_set` returned the DMA bound's error; log
+  `build/codex/xddxinteg-logs/r3/mga_ddx_model_prefix.log`) and passes after it.
+
+### Mach64, i810, Trident, Rage 128
+
+- **Mach64.** The DDX (xf86-video-mach64, integrated before this lane) and
+  fx-legacydrm's bus-master DMA already meet as upstream: the release runs
+  `mach64_do_dma_idle` and then `m64_dri_restore` (`ATIMach64Sync`'s
+  `NeedDRISync` branch). Cursor colours and position use `outr` only, hide and show `out8`.
+  The cursor image load runs `ATIMach64Sync`, as upstream's
+  `ATIMach64LoadCursorImage` does after `ATIDRILock`, i.e. it waits for the
+  engine (a read-only idle wait) before the copy. This lane changes no Mach64
+  file; its suites run below.
+- **i810.** The production i810/i815 2D owner is still the native
+  `i810/driver.c`. The Intel DDX (xf86-video-intel 2.21.15 legacy i810, fx-ddxintel)
+  is not in the kernel build's recipe list (its report: "Native i810/intel2d
+  owners remain in use"). Its paths do not meet fx-legacydrm's i810 ring, so
+  nothing to unify.
+- **Trident.** The object list keeps `ddx.c`, `driver.c` (above).
+- **Rage 128.** The integration's round-6 changes to `rage128/mesa_platform.c`
+  (the shown-page record) add no new write-back of the 2D register set; the
+  release, the synchronous submit, the power resume and the bus-master reset
+  keep round 2's `ddx_reclaim`.
+
+### Class audit: cursor operations beside a parked 3D claim
+
+fbdev passes the hardware cursor through every family's parked claim, so every
+2D owner whose 3D client parks (L.8.1 table) was checked for an engine wait in
+its cursor operations:
+
+| 2D owner | Cursor operations | Result |
+| --- | --- | --- |
+| Matrox (DDX, this lane) | ended with `matrox_engine_sync` | fixed (`cursor_result`) |
+| Rage 128 (DDX, round 1) | `control_result`: "Cursor/DPMS success does not prove engine idle" | no wait; the MGA fix follows it |
+| Savage (DDX glue `s3savage/owner.c`) | `savage_ddx_cursor_*`, then `fail()` on error only | no wait |
+| Mach64 (DDX) | move/show/colours: no wait; image: `ATIMach64Sync` (upstream's own wait before the copy) | as upstream |
+| Radeon R100/R200 (native `radeon2d`, not a DDX) | `radeon_cursor_set` runs `radeon_engine_idle` before the upload (`radeon2d/cursor.c` 105) | same class, outside this lane: reported (lane report, decision 4) |

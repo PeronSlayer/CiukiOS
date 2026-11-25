@@ -46,6 +46,11 @@ static struct {
     /* fx-legacydrm round 5 (L.10, L.11): the open client was laid out for
      * page flipping (initialize with c->flip), until the CCE's teardown. */
     bool flip_open;
+    /* fx-legacydrm round 6 (R5-6; L.12.1): the plane the module's last
+     * queued flip shows (card offset, 0: row 0), its frame age, and whether
+     * the hardware's LAST_FRAME_REG has passed it (fbdev told both). */
+    uint32_t shown_offset,shown_frame;
+    bool shown_settled;
 } platform={.claim=-1};
 /* fx-legacydrm round 4: the hold of a drained parked claim before the display
  * worker releases it, Savage's SAVAGE3D_MESA_HOLD_US (fx-q3mesa3), and the
@@ -57,6 +62,10 @@ static struct {
  * presenter sleep. */
 extern bool fbdev_change_pending(void) __attribute__((weak));
 extern int fbdev_render3d_sleep(void) __attribute__((weak));
+/* fx-legacydrm round 6 (R5-6): weak for the fixtures without the display's
+ * page tracking. */
+extern void fbdev_render3d_scanout(uint32_t,bool) __attribute__((weak));
+extern bool fbdev_render3d_pointer_owed(void) __attribute__((weak));
 #define R128_DRI1_OWNER "rage128-dri1"
 /* fx-legacydrm: the line's claim goes after the original r128_do_cleanup_cce
  * uninstalled the interrupt (r128_cce_destroy_private), or a failed install. */
@@ -222,6 +231,41 @@ static int ages(void *ctx,uint32_t frame,uint32_t outstanding,uint32_t *hw_frame
         wait_step();
     }
 }
+/* fx-legacydrm round 6 (R5-6; L.12.1): the shown plane is settled once the
+ * hardware's LAST_FRAME_REG reached its flip's frame. */
+static void shown_settle(void) {
+    if(!platform.shown_offset || platform.shown_settled)return;
+    platform.shown_settled=true;
+    if(fbdev_render3d_scanout)fbdev_render3d_scanout(platform.shown_offset,true);
+}
+static bool shown_passed(void) {
+    uint32_t frame=0,dispatch=0;
+    return platform.cce && !r128_cce_ages(platform.cce,&frame,&dispatch) &&
+        (int32_t)(frame-platform.shown_frame)>=0;
+}
+/* The owner's op (mesa_owner.c shown), inside the client's section after a
+ * flipping client's request, and with offset 0 after its flip cleanup. */
+static void shown_op(void *ctx,uint32_t offset,uint32_t frame) {
+    (void)ctx;
+    if(offset==platform.shown_offset && frame==platform.shown_frame)return;
+    platform.shown_offset=offset;platform.shown_frame=frame;platform.shown_settled=!offset;
+    if(offset && (!platform.retained || shown_passed()))platform.shown_settled=true;   /* synchronous, or already run */
+    if(fbdev_render3d_scanout)fbdev_render3d_scanout(offset,platform.shown_settled);
+}
+/* Before a parked claim: the lease's software pointer waits for the queued
+ * flip (fbdev_render3d_pointer_owed), so the wait for its frame (bounded,
+ * the owner's loss beyond R128_MESA_WAIT_US, as ages) is paid only while a
+ * software pointer is shown over a flipping client. */
+static void shown_wait(void) {
+    if(!platform.shown_offset || platform.shown_settled || !fbdev_render3d_pointer_owed ||
+       !fbdev_render3d_pointer_owed())return;
+    uint64_t start=now_us();
+    while(!shown_passed()) {
+        if(!valid() || platform.lost || now_us()-start>=R128_MESA_WAIT_US){lost();return;}
+        wait_step();
+    }
+    shown_settle();
+}
 /* A2: the module's flush, idle and stop, the 2D owner's registers back, its
  * engine idle. Presenter held (the client's section). fx-xddxinteg round 2:
  * with the CCE stopped and the register set restored, the DDX owner's
@@ -234,7 +278,9 @@ static int release(void) {
     if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(!e)e=engine_idle(NULL);
     if(e){lost();return e;}
-    platform.retained=false;return 0;
+    platform.retained=false;
+    shown_settle();   /* fx-legacydrm round 6: the CCE idle ran every flip */
+    return 0;
 }
 /* The synchronous submission of a verifier without the asynchronous ops
  * (the pre-round-4 path: start, the words and the vertices in buffer 0,
@@ -372,6 +418,10 @@ static void section_leave(void *ctx) {
     bool keep=platform.retained && !platform.lost && platform.owner.ready;
     if(keep && fbdev_change_pending && fbdev_change_pending()) keep=!release() && platform.retained;
     if(keep) {
+        shown_wait();   /* fx-legacydrm round 6 (R5-6) */
+        keep=!platform.lost;
+    }
+    if(keep) {
         fbdev_render3d_park_screen(true);
         platform.parked=true;fbdev_render3d_park();return;
     }
@@ -473,6 +523,10 @@ static int teardown_cce(void) {
         saved[j]=platform.retained?platform.retained_saved[j]:read_register(NULL,shared_registers[j]);
     int e=r128_cce_destroy_private(platform.cce);if(e){lost();return e;}platform.cce=NULL;
     platform.retained=false;platform.flip_open=false;
+    /* fx-legacydrm round 6: never leave fbdev following a plane whose heap
+     * may be reused (the close's cleanup normally said 0 already). */
+    if(platform.shown_offset && fbdev_render3d_scanout)fbdev_render3d_scanout(0,true);
+    platform.shown_offset=platform.shown_frame=0;platform.shown_settled=false;
     irq_release();
     platform.engine->dma_idle=NULL;
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
@@ -543,7 +597,7 @@ int r128_mesa_owner_prepare(uint32_t generation) {
         .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
         .initialize=initialize,.guards=guards,.transfer=transfer,.scanout=scanout,
         .enter=section_enter,.leave=section_leave,.wait_vblank=wait_vblank,.poll=poll,.release=release_op,
-        .flip_layout=flip_layout};
+        .flip_layout=flip_layout,.shown=shown_op};
     platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
         .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
     return 0;

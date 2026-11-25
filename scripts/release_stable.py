@@ -329,19 +329,21 @@ def source_files(root: Path, commit: str, includes: list[str]) -> dict[str, tupl
     return files
 
 
-def verify_source_zip(path: Path, root: Path, commit: str, config: dict) -> None:
+def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> None:
     wanted = source_files(root, commit, config["source_tree"]["include"])
-    with zipfile.ZipFile(path) as archive:
-        require(set(archive.namelist()) == wanted.keys() and len(archive.infolist()) == len(wanted),
-                "source ZIP entries differ from built commit")
-        for entry in archive.infolist():
-            mode, oid = wanted[entry.filename]
-            require(entry.external_attr >> 16 == int(mode, 8), "source ZIP mode differs from Git")
-            blob = hashlib.sha1(f"blob {entry.file_size}\0".encode())
-            with archive.open(entry) as stream:
+    with tarfile.open(path, "r:xz") as archive:
+        entries = archive.getmembers()
+        require({e.name for e in entries} == wanted.keys() and len(entries) == len(wanted),
+                "source archive entries differ from built commit")
+        for entry in entries:
+            mode, oid = wanted[entry.name]
+            require(entry.isfile() and entry.mode == (int(mode, 8) & 0o777),
+                    "source archive mode/type differs from Git")
+            blob = hashlib.sha1(f"blob {entry.size}\0".encode())
+            with archive.extractfile(entry) as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     blob.update(block)
-            require(blob.hexdigest() == oid, f"source ZIP differs from built commit: {entry.filename}")
+            require(blob.hexdigest() == oid, f"source archive differs from built commit: {entry.name}")
         # The release policy specifically requires the whole Wine recipe, pins and patches.
         for prefix in ("ciukios/scripts/win32/", "ciukios/third_party/wine/patches/"):
             require(any(n.startswith(prefix) for n in wanted), f"missing corresponding source: {prefix}")
@@ -507,7 +509,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
         path = found[("sources/" + name).casefold()]
         verify_file(path, row)
         if spec["kind"] == "source-tree":
-            verify_source_zip(path, root, info["commit"], config)
+            verify_source_archive(path, root, info["commit"], config)
         elif spec["kind"] == "pinned":
             pin = git_json(root, info["commit"], spec["pin"])
             for key in spec["key"].split("."):
@@ -653,7 +655,7 @@ def check_release_sources(info: dict, inventory: dict, sources: list[Path], inst
     """Corresponding source and notices of every import (config/release-sources.json).
 
     An import compiled into a shipped binary needs its source in a verified
-    \\SOURCES archive: CIUKIOS.ZIP through a source_tree include, or the pinned
+    \\SOURCES archive: CIUKIOS.TXZ through a source_tree include, or the pinned
     archive the inventory names, which must be the exact pin of the CD catalogue.
     Its notices must be installed byte-for-byte (disk, Games disk or CD
     \\LICENSES). Unclassified imports and downloads fail closed.
@@ -662,7 +664,7 @@ def check_release_sources(info: dict, inventory: dict, sources: list[Path], inst
     findings: list[str] = []
     summary: list[dict] = []
     present = {p.name.upper() for p in sources}
-    tree_archive = config["source_tree"].get("archive", "CIUKIOS.ZIP")
+    tree_archive = config["source_tree"].get("archive", "CIUKIOS.TXZ")
     includes = config["source_tree"]["include"]
     vendored, external = inventory["vendored"], inventory["external"]
     tracked = tracked_imports(root, commit)
@@ -1136,7 +1138,9 @@ def notes(info: dict) -> str:
             "The Setup ISO is an El Torito hard-disk-emulation CD, not a hybrid USB image; "
             "burn it to a CD or attach it as an IDE CD-ROM. Use the raw disk for USB writing.\n\n"
             + VM_README + "\nCorresponding sources and component notices accompany this release "
-            "in the sources and notices ZIPs and on the Setup CD.\n\n"
+            "in the sources and notices ZIPs and on the Setup CD. CIUKIOS.TXZ and UNIDOS.TXZ "
+            "are tar.xz archives (XZ preset 9 extreme). Extract with 7-Zip on Windows or "
+            "tar -xJf CIUKIOS.TXZ on Linux/macOS; original upstream archives are unchanged.\n\n"
             "## Hardware scope\n\n" + DISK_README + "\n## Changelog\n\n" + info["changelog"] + "\n")
 
 

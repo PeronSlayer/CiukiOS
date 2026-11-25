@@ -12,7 +12,14 @@
  * device cannot see, is a failure: that is the coherence contract that
  * replaces Linux's uncached GATT and pages on CiukiOS.
  *
- * One scenario per process: ./agp_test <scenario>. */
+ * One scenario per process: ./agp_test <scenario>.
+ *
+ * fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.5): an integrated
+ * i810 (82810 MCH + its graphics device as the requester) whose GTT is the
+ * firmware's table, modelled in the device's MMIO (PGETBL_CTL 0x2020, the
+ * PTE window at 0x10000): intel-gtt.c's i81x_gtt_driver with the S1/S2 hunks
+ * keeps PGETBL_CTL and every firmware/2D entry, clears and binds only the
+ * range the display owner gave. Scenarios i810, i810-no-range, i810-gtt-off. */
 #include <ciuki/agp.h>
 #include <ciuki/system_settings.h>
 #include <stdio.h>
@@ -202,8 +209,16 @@ static void m_cfg_write(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, u
         x->cfg[where + i] = (uint8_t)((x->cfg[where + i] & ~m) | ((v >> (8 * i)) & m));
     }
 }
+/* fx-legacydrm round 6: the i810 graphics device's MMIO (MMADR, BAR1):
+ * registers and the 64 KiB PTE window of a 64 MiB aperture. */
+static uint32_t i810_mmio[0x20000 / 4], i810_mmadr;
 static void *m_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
-{ (void)ctx; (void)phys; CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio; }
+{
+    (void)ctx;
+    if (i810_mmadr && phys >= i810_mmadr && (uint64_t)phys + bytes <= (uint64_t)i810_mmadr + sizeof(i810_mmio))
+        return (unsigned char *)i810_mmio + (phys - i810_mmadr);
+    CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio;
+}
 static void m_iounmap(void *ctx, void *v, uint32_t bytes) { (void)ctx; (void)v; (void)bytes; }
 static uint64_t *msr_slot(uint32_t id)
 {
@@ -982,6 +997,118 @@ static void scenario_switches(void)
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
     puts("display3d.cfg switches: defaults off/auto, agp/present_overlap 0|1, shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, writers' text round-trips PASS");
 }
+/* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
+#define I810_PGETBL 0x2020u
+#define I810_PTE(i) i810_mmio[0x10000u / 4u + (i)]
+#define I810_FW_TABLE 0x07ff0000u          /* the firmware's table, outside the RAM model */
+#define I810_FW_FB 0x07000000u             /* its VBE framebuffer pages */
+#define I810_FB_ENTRIES 256u               /* 1 MiB visible framebuffer */
+#define I810_2D_FIRST (16384u - 32u)       /* the 2D owner's private pages (driver.c gtt_first) */
+static struct fn *model_i810(bool enabled)
+{
+    /* 82810 MCH (PCI_DEVICE_ID_INTEL_82810_MC1) and its graphics device
+     * (82810_IG1): GMADR BAR0 64 MiB, MMADR BAR1 512 KiB; SMRAM_MISCC
+     * (0x70) bit 16 clear: a 64 MiB window (intel_gtt_mappable_entries). */
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x7120, 0x06, 0x00, 0x00);
+    put32(b, 0x70, 0);
+    struct fn *igd = add_fn(0, 1, 0, 0x8086, 0x7121, 0x03, 0x00, 0x00);
+    set_bar0(igd, 0xd0000000u, 64u << 20);
+    i810_mmadr = 0xffa80000u; put32(igd, 0x14, i810_mmadr);
+    add_fn(0, 31, 0, 0x8086, 0x2410, 0x06, 0x01, 0x80);   /* ICH LPC */
+    memset(i810_mmio, 0, sizeof(i810_mmio));
+    i810_mmio[I810_PGETBL / 4] = I810_FW_TABLE | (enabled ? 1u : 0u);
+    for (uint32_t i = 0; i < 16384u; i++) I810_PTE(i) = 0x5a5a5000u;   /* stale, invalid */
+    for (uint32_t i = 0; i < I810_FB_ENTRIES; i++) I810_PTE(i) = (I810_FW_FB + i * 4096u) | 1u;
+    for (uint32_t i = I810_2D_FIRST; i < 16384u; i++) I810_PTE(i) = (0x00300000u + (i - I810_2D_FIRST) * 4096u) | 1u;
+    return igd;
+}
+static void i810_firmware_kept(void)
+{
+    CHECK(i810_mmio[I810_PGETBL / 4] == (I810_FW_TABLE | 1u));
+    for (uint32_t i = 0; i < I810_FB_ENTRIES; i++) CHECK(I810_PTE(i) == ((I810_FW_FB + i * 4096u) | 1u));
+    for (uint32_t i = I810_2D_FIRST; i < 16384u; i++) CHECK(I810_PTE(i) == ((0x00300000u + (i - I810_2D_FIRST) * 4096u) | 1u));
+}
+static void scenario_i810(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(ciuki_agp_i81x_range(0, 0) == -22);
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.up && st.device == 0x7120 && !strcmp(st.chipset, "intel-agp") && st.aperture_base == 0xd0000000u &&
+          st.aperture_bytes == 64u << 20 && st.gatt_phys == I810_FW_TABLE);
+    CHECK(logged("[agp] i81x firmware gtt=07ff0000 owned_first=256 owned_entries=16096"));
+    CHECK(!claims);                       /* the aperture is the display owner's BAR */
+    CHECK(ciuki_agp_i81x_range(0, 8) == -16);
+    i810_firmware_kept();
+    /* xf86-video-intel 2.21.15 legacy i810_dri.c: drmAgpAcquire, drmAgpEnable(0),
+     * then allocations bound at aperture offsets. */
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info) && info.aperture_base == 0xd0000000u);
+    CHECK(!ciuki_agp_drm_enable(0));
+    uint32_t handle = 0, bus = 0, other = 0;
+    CHECK(!ciuki_agp_drm_alloc(16u * 4096u, &handle) && !ciuki_agp_drm_alloc(4096u, &other));
+    /* A bind over the firmware's framebuffer or the 2D owner's pages is
+     * refused before agpgart writes anything. */
+    CHECK(ciuki_agp_drm_bind(handle, 0, &bus) == -22);
+    CHECK(ciuki_agp_drm_bind(handle, (I810_2D_FIRST - 8u) * 4096u, &bus) == -22);
+    i810_firmware_kept();
+    for (uint32_t i = I810_FB_ENTRIES; i < I810_2D_FIRST; i++) CHECK(I810_PTE(i) == 0x5a5a5000u);   /* nothing cleared yet */
+    CHECK(!ciuki_agp_drm_bind(handle, I810_FB_ENTRIES * 4096u, &bus) && bus == 0xd0000000u + I810_FB_ENTRIES * 4096u);
+    CHECK(logged("[agp] i81x clear first=256 entries=16096"));
+    /* intel_fake_agp_insert_entries: the owned range on the scratch page,
+     * then i810_write_entry (phys | I810_PTE_VALID) for each bound page. */
+    uint32_t scratch = I810_PTE(I810_FB_ENTRIES + 16u);
+    CHECK((scratch & 0xfffu) == 1u && (scratch & ~0xfffu) >= RAM_BASE && used[((scratch & ~0xfffu) - RAM_BASE) / 4096u]);
+    for (uint32_t i = I810_FB_ENTRIES + 16u; i < I810_2D_FIRST; i++) CHECK(I810_PTE(i) == scratch);
+    for (uint32_t i = 0; i < 16u; i++) {
+        uint32_t e = I810_PTE(I810_FB_ENTRIES + i);
+        CHECK((e & 0xfffu) == 1u && e != scratch && used[((e & ~0xfffu) - RAM_BASE) / 4096u] && page_pinned(e & ~0xfffu));
+    }
+    i810_firmware_kept();
+    CHECK(!ciuki_agp_drm_bind(other, (I810_2D_FIRST - 1u) * 4096u, &bus));   /* the last owned entry */
+    CHECK(I810_PTE(I810_2D_FIRST - 1u) != scratch);
+    /* Unbind: back on the scratch page; the firmware's entries stay. */
+    CHECK(!ciuki_agp_drm_unbind(handle));
+    for (uint32_t i = 0; i < 16u; i++) CHECK(I810_PTE(I810_FB_ENTRIES + i) == scratch);
+    CHECK(!ciuki_agp_drm_free(handle) && !ciuki_agp_drm_free(other) && !ciuki_agp_drm_release());
+    i810_firmware_kept();
+    teardown_and_check_leaks();
+    /* Shutdown ran i810_cleanup: PGETBL_CTL neither cleared nor freed. */
+    i810_firmware_kept();
+    puts("AGP i810 GTT (fx-legacydrm round 6): intel-gtt i81x_gtt_driver on the firmware's table, PGETBL_CTL and the framebuffer/2D entries kept through bring-up, binds and shutdown, only the owned range cleared and bound (i810_write_entry), out-of-range binds refused PASS");
+}
+static void scenario_i810_no_range(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(ciuki_agp_bringup(&req, &st) == -19 && !st.up && !strcmp(st.reason, "i81x_range_missing"));
+    i810_firmware_kept();
+    teardown_and_check_leaks();
+    puts("AGP i810 without its owner's range: refused before any probe, firmware GTT untouched PASS");
+}
+static void scenario_i810_gtt_off(void)
+{
+    setup();
+    struct fn *igd = model_i810(false);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    /* intel_gmch_probe fails (the S1 table check), so agp_intel_probe tries
+     * the bridge as a plain AGP bridge, which has no aperture size: upstream
+     * stops there, before any write (no_bridge). */
+    CHECK(ciuki_agp_bringup(&req, &st) == -19 && !st.up && !strcmp(st.reason, "no_bridge"));
+    CHECK(logged("can't determine aperture size"));
+    CHECK(logged("[agp] i81x refused pgetbl_ctl=07ff0000"));
+    CHECK(i810_mmio[I810_PGETBL / 4] == I810_FW_TABLE);   /* never written */
+    for (uint32_t i = 0; i < I810_FB_ENTRIES; i++) CHECK(I810_PTE(i) == ((I810_FW_FB + i * 4096u) | 1u));
+    teardown_and_check_leaks();
+    puts("AGP i810 with the firmware's GTT disabled: refused, PGETBL_CTL and entries untouched PASS");
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
@@ -996,6 +1123,7 @@ int main(int argc, char **argv)
         {"t23-bridge-master", scenario_t23_bridge_master}, {"agp-ready", scenario_agp_ready},
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
         {"linuxdrm-user", scenario_linuxdrm_user},
+        {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

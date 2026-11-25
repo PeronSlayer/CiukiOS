@@ -6288,6 +6288,7 @@ void desk_internal_closed(struct desktop *d, int index)
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
+        desk_hard_error_answer(d,0);   /* fx-peimage round 2: closing the prompt is Cancel */
         d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     }
     if (d->clients[index].internal == DESK_INTERNAL_AUTOPLAY) d->sh.autoplay.open=0;
@@ -6505,6 +6506,7 @@ static struct desk_box message_button_box(const struct desktop *d, struct desk_b
 {
     /* fx-testerlogs: a program fault has Close, Details and Collect logs; a failed shut down OK and Collect logs. */
     int count=d->v3_dialog_kind==1 ? 3 : d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||
+              d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR||
               d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
@@ -6782,11 +6784,13 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") :
+                    d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,2),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED) push_button(&c,message_button_box(d,content,1),_("Collect &logs..."),0);
         if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);   /* fx-peimage round 2 */
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
@@ -6929,7 +6933,9 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
-        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
+        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY || d->v3_dialog_kind==DESK_DIALOG_HARD_ERROR) &&
+                   desk_contains(message_button_box(d,content,1),x,y)) {
+            desk_hard_error_answer(d,0);   /* fx-peimage round 2: Cancel (no-op for the other kinds) */
             d->v3_dialog_kind=0; desk_request_close(d,index);
         } else if ((d->v3_dialog_kind==1 && desk_contains(message_button_box(d,content,2),x,y)) ||
                    (d->v3_dialog_kind==DESK_DIALOG_SHUTDOWN_FAILED && desk_contains(message_button_box(d,content,1),x,y))) {
@@ -8048,7 +8054,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         if (code==DU_KEY_ENTER || code==DU_KEY_SPACE) {
             if (d->v3_dialog_kind) (void)desk_v3_dialog_accept(d);
             desk_request_close(d,index);
-        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);d->v3_dialog_kind=0; desk_request_close(d,index); }
+        } else if (code==DU_KEY_ESC) { if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);desk_hard_error_answer(d,0);d->v3_dialog_kind=0; desk_request_close(d,index); }
         return 1;
     }
 }

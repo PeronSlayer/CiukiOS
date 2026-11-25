@@ -75,7 +75,27 @@ int main(void)
     assert(!engine.ops.cursor_set(&engine,&image));assert(chip.dac[0xc]==0x11 && chip.dac[8]==0xaa);
     assert(!engine.ops.cursor_move(&engine,-1,-2));assert(!engine.ops.cursor_show(&engine,true));
     assert(!engine.ops.dpms(&engine,3));assert(!engine.ops.dpms(&engine,0));
-    engine.dma_pending=true;assert(engine.ddx_restore(&engine)==-EIO);engine.dma_pending=false;
+    /* fx-xddxinteg round 3: a Mesa client's retained primary DMA under its
+     * parked claim (mesa-drm-port.md L.8.1, L.12.2). fbdev passes only the
+     * hardware cursor through such a claim (fx-hlcursor, fx-gldemo2), and
+     * upstream's cursor callbacks run without CHECK_DMA_QUIESCENT or the XAA
+     * Sync (mga_dacG.c 1945-1998: STATUS's retrace bit, the DAC, the cursor's
+     * own VRAM). So: no wait for the DMA, the engine's state untouched (DMA
+     * still pending, not CPU-safe), no quarantine, no drawing register written. */
+    engine.dma_pending=true;engine.cpu_safe=false;chip.dma_running=true;
+    uint8_t drawing[0x400];memcpy(drawing,chip.mmio+0x1c00,sizeof(drawing));
+    uint8_t setup[0x400];memcpy(setup,chip.mmio+0x2c00,sizeof(setup));
+    image.mask[1]=image.image[1]=0x40000000;
+    assert(!engine.ops.cursor_set(&engine,&image));
+    assert(!engine.ops.cursor_move(&engine,100,200));
+    assert(!engine.ops.cursor_show(&engine,true));
+    assert(!engine.ops.cursor_off(&engine));assert(!engine.ops.cursor_show(&engine,true));
+    assert(engine.dma_pending && !engine.cpu_safe && engine.active && !engine.quarantined && !engine.failures);
+    assert(!memcmp(drawing,chip.mmio+0x1c00,sizeof(drawing)) && !memcmp(setup,chip.mmio+0x2c00,sizeof(setup)));
+    assert(reg32(&chip,0x3c0c)==(164u|(8u<<16)|(1u<<24)));   /* CURPOS x+64, y+64 (MGA1064_CUR_XLOW..YHI) */
+    assert(engine.ddx_restore(&engine)==-EIO);   /* no DDX return before the DMA's idle proof */
+    chip.dma_running=false;assert(!engine.ops.sync(&engine));
+    assert(!engine.dma_pending && engine.cpu_safe);
     uint32_t bad=128;memcpy(chip.mmio+M_PITCH,&bad,4);assert(!engine.ddx_restore(&engine));assert(reg32(&chip,M_PITCH)==640);
     assert(!matrox_ddx_stop(&engine));assert(revokes==1 && !engine.ddx_restore && !port);
     for(unsigned i=1;i<4;i++)assert(resources[i].state==RS_RELEASED);

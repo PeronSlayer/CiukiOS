@@ -291,6 +291,9 @@ def desktop_license_payloads():
         ("R8169-GPL-2.txt", "linux-r8169-6.12/COPYING"),
         ("SiS900-NOTICE.txt", "linux-sis900/README.md"),
         ("SiS900-GPL-2.txt", "linux-sis900/GPL-2.0"),
+        ("Linux-net-MII-NOTICE.txt", "linux-net-6.12/README.md"),
+        ("Linux-net-MII-GPL-2.txt", "linux-net-6.12/GPL-2.0"),
+        ("Linux-net-MII-syscall-note.txt", "linux-net-6.12/Linux-syscall-note"),
         ("SiS-DDX-NOTICE.txt", "xf86-video-sis-0.12.0/NOTICE.txt"),
         ("SiS-DDX-COPYING.txt", "xf86-video-sis-0.12.0/upstream/COPYING"),
     ):
@@ -844,7 +847,7 @@ def startup_disk_tools(rescue):
     fsck=importlib.util.module_from_spec(fsck_spec);fsck_spec.loader.exec_module(fsck)
     result["DOSFSCK.EXE"]=fsck.build().read_bytes()
     notices.extend([(ROOT/"third_party/dosfsck/NOTICE.txt").read_bytes(), (ROOT/"third_party/dosfsck/COPYING").read_bytes(), (ROOT/"third_party/dosfsck/OPENWATCOM-LICENSE.txt").read_bytes(), (ROOT/"third_party/dosfsck/CAUSEWAY-README.txt").read_bytes()])
-    result["TOOLS.TXT"]=b"FreeDOS repair tools. Original packages and corresponding sources: ciukidos-unified-source.zip.\r\n"+b"\r\n\r\n".join(notices)
+    result["TOOLS.TXT"]=b"FreeDOS repair tools. Original packages and corresponding sources: ciukidos-unified-source.tar.xz.\r\n"+b"\r\n\r\n".join(notices)
     for name,data in result.items():(rescue/name).write_bytes(data)
     return {"/system/rescue/"+name:rescue/name for name in result}
 
@@ -1260,22 +1263,26 @@ def soundfont_inventory(folder=None):
     record=json.loads(inventory.read_text())
     require(record.get("schema")==1 and record.get("archive_sha256")==recipe.ARCHIVE_SHA256, "FluidR3 source archive pin")
     banks=record.get("banks", [])
-    require({b["file"] for b in banks}=={"FluidR3_GM.sf2", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
+    require({b["file"] for b in banks}=={"FluidR3_GM.sf3", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
     for bank in banks:
         name=bank["file"]
         require(bank.get("license")=="MIT" and bank.get("gm_programs")==128 and bank.get("drum_bank")==128, "FluidR3 GM coverage/licence")
         require(type(bank.get("bytes")) is int and bank["bytes"]>0 and
                 re.fullmatch(r"[0-9a-f]{64}",bank.get("sha256", "")), "FluidR3 bank record")
-        if name=="FluidR3_GM.sf2":
-            require(bank["sha256"]==recipe.FULL_SHA256 and bank["bytes"]==148398306, "full FluidR3 pin")
+        if name=="FluidR3_GM.sf3":
+            require(bank["sha256"]==recipe.SF3_SHA256 and bank["bytes"]==recipe.SF3_BYTES, "full FluidR3 pin")
         else:require(bank["bytes"]<=32*1024*1024, "reduced FluidR3 budget")
+    sf3=record.get("sf3",{})
+    require(sf3.get("input_sha256")==recipe.FULL_SHA256 and sf3.get("output_sha256")==recipe.SF3_SHA256 and
+            sf3.get("converter")==recipe.ENCODER_VERSION and sf3.get("quality")==0.6 and
+            sf3.get("converter_sha256")==sha256(ROOT/"assets/audio/soundfonts/sf3encode.c"), "SF3 conversion pin")
     return record
 
 
 def soundfont_optional_records(folder=None):
     """Pinned CD-only records; catalogue generation needs no full-bank bytes."""
     return [{"path":"/system/SoundFonts/"+b["file"], "size":b["bytes"], "sha256":b["sha256"]}
-            for b in soundfont_inventory(folder)["banks"] if b["file"]=="FluidR3_GM.sf2"]
+            for b in soundfont_inventory(folder)["banks"] if b["file"]=="FluidR3_GM.sf3"]
 
 
 def soundfont_payloads(folder=None, *, optional=False):
@@ -1285,7 +1292,7 @@ def soundfont_payloads(folder=None, *, optional=False):
     sources={} if optional else {"/system/SoundFonts/soundfonts.json":folder/"inventory.json"}
     for bank in record["banks"]:
         name=bank["file"]
-        if (name=="FluidR3_GM.sf2")!=optional:continue
+        if (name=="FluidR3_GM.sf3")!=optional:continue
         path=folder/name
         require(path.is_file() and path.stat().st_size==bank["bytes"] and sha256(path)==bank["sha256"], "FluidR3 bank size/hash")
         sources["/system/SoundFonts/"+name]=path
@@ -1665,12 +1672,6 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     sources.update(dos_sources); directories.update(dos_directories); metadata.update(dos_metadata)
     area_sources, area_directories = area_selftest_payloads(out.parent / "areatest")   # fx-area-selftest
     sources.update(area_sources); directories.update(area_directories)
-    # Owner request 2026-10-25: the Quake III Arena demo installer, unmodified, with its Games shortcut.
-    q3a_spec = importlib.util.spec_from_file_location("q3a_demo", ROOT / "scripts/q3a_demo.py")
-    q3a = importlib.util.module_from_spec(q3a_spec); q3a_spec.loader.exec_module(q3a)
-    q3a_sources, q3a_directories, q3a_metadata, q3a_free = q3a.payloads(out.parent / "q3a-demo")
-    sources.update(q3a_sources); directories.update(q3a_directories); metadata.update(q3a_metadata)
-    free = set(free) | q3a_free
     # fx-privpayload: owner-local private payloads (docs/design/private-payloads.md).
     # Without a manifest nothing changes; with one, every record is marked private.
     private_paths = add_private_payloads(sources, directories, metadata, stage)

@@ -92,6 +92,14 @@ struct linuxdrm_ciuki_owner {
      * runs only for -ENOTTY and -EOPNOTSUPP). */
     int (*present_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present *record,
                       const struct ciuki_drm_info *lease);
+    /* fx-r300 round 7 (appended, optional): the display worker's poll of a
+     * live client (drm_driver.poll from drm_reap, under the service
+     * reservation), before the layer's own polled progress: an owner that
+     * keeps a 3D claim parked between requests releases it there after its
+     * hold or for a pending mode change, as the DRI1 owners' poll does
+     * (mesa-drm-port.md L.8.1). 0, or -errno for a lost owner (drm_reap
+     * faults the service). */
+    int (*poll)(void *ctx);
 };
 
 extern const struct drm_driver linuxdrm_ciuki_driver;

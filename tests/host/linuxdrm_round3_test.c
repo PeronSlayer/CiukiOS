@@ -327,12 +327,33 @@ static int a_flush(void *c) { (void)c; agp_flushes++; return 0; }
 static const struct linuxdrm_agp agp_seam = { NULL, a_acquire, a_release, a_info, a_enable, a_alloc, a_bind, a_unbind, a_free,
                                               a_flush };
 
+/* fx-r300 round 8 (D24): the platform's freeable device-memory ioremap
+ * (the kernel: core/vmm.c vmm_ioremap), into a host area standing for the
+ * owner's unmapped BAR 1. */
+static unsigned char bar1_area[2 * 4096];
+static struct { linuxdrm_u64 bus; uint32_t bytes; int caching, live; unsigned maps, unmaps; } pio;
+static void *p_ioremap(void *c, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied)
+{
+    (void)c;
+    if (pio.live || (bus & 4095u) + bytes > sizeof(bar1_area)) return NULL;
+    pio.bus = bus; pio.bytes = bytes; pio.caching = caching; pio.live = 1; pio.maps++;
+    *applied = caching;
+    return bar1_area + (bus & 4095u);
+}
+static void p_iounmap(void *c, void *mapping, uint32_t bytes)
+{
+    (void)c;
+    CHECK(pio.live && mapping == bar1_area + (pio.bus & 4095u) && bytes == pio.bytes);
+    pio.live = 0; pio.unmaps++;
+}
+
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
     .dma_alloc_run = p_dma_alloc_run, .dma_free_run = p_dma_free_run, .vmap = p_vmap, .vunmap = p_vunmap,
     .set_caching = p_set_caching, .ram_bytes = p_ram,
     .irq_attach = p_irq_attach, .irq_detach = p_irq_detach, .irq_save = p_irq_save, .irq_restore = p_irq_restore,
     .wake = p_wake, .firmware = p_firmware, .firmware_release = p_firmware_release, .agp = &agp_seam,
+    .ioremap = p_ioremap, .iounmap = p_iounmap,
 };
 
 /* ---- the calling process's memory and the transport (as linuxdrm_test.c) ---- */
@@ -389,6 +410,7 @@ static struct linuxdrm_owner ttm_owner(void)
 {
     struct linuxdrm_owner o = { .size = sizeof(o), .name = "0000:01:00.0", .vendor = 0x1002, .device = 0x5960 };
     o.bar[0] = 0xd0000000u; o.bar_bytes[0] = 8u << 20; o.bar_map[0] = vram_bar;
+    o.bar[1] = 0xd8000000u; o.bar_bytes[1] = 1u << 20;   /* fx-r300 round 8: no bar_map, no io_map */
     o.vram_first = 2u << 20; o.vram_bytes = 1u << 20;
     o.ram_budget = 16u << 20;
     return o;
@@ -437,8 +459,14 @@ static void ttm_tests(void)
            rep.fault_pages);
     RUN(ciuki_r3_ttm_limits, &rep);
     CHECK(rep.coherent_bus < (1u << 24) && low_requests);
+    /* fx-r300 round 8 (D24): BAR 1 (not mapped by the owner, no io_map) went
+     * through the platform's ioremap, only the range asked for, WC then UC,
+     * each given back; a cached request never reached it. */
+    CHECK(pio.maps == 2 && pio.unmaps == 2 && !pio.live && pio.bus == 0xd8000000u + 0x2000u + 0x10u &&
+          pio.bytes == 64 && pio.caching == LINUXDRM_CACHING_UC && bar1_area[0x10] == 0x5a);
     printf("limits: object beyond the 16 MiB page budget -> %d; dma_set_mask 20-bit -EIO; 24-bit coherent "
-           "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs PASS\n",
+           "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs (fx-r300 "
+           "round 8: a BAR the owner does not map through the platform's freeable ioremap, WC/UC, cached refused) PASS\n",
            rep.budget_refusal, rep.coherent_bus);
     RUN(ciuki_r3_ttm_kernel_bo, NULL);
     printf("kernel-owned command memory (round 5, amendment 8): a ttm_bo_type_kernel object has no mmap offset "

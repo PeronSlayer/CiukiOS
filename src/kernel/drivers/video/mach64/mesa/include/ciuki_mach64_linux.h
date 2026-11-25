@@ -199,10 +199,12 @@ drm_local_map_t *ciuki_mach64_findmap(struct drm_device *, unsigned long);
  * ForcePCIMode / PCI-bus path (atidri.c ATIDRIPciInit). */
 #define drm_core_ioremap(map, dev) ((void)(map), (void)(dev))
 #define drm_core_ioremapfree(map, dev) ((void)(map), (void)(dev))
-/* mach64_bm_dma_test runs only when bus mastering is requested; the port
- * requests MACH64_MODE_MMIO, so no PCI-consistent page is ever allocated. */
-#define drm_pci_alloc(dev, size, align, maxaddr) ((void)(dev), (drm_dma_handle_t *)0)
-#define drm_pci_free(dev, h) ((void)(dev), (void)(h))
+/* mach64_bm_dma_test's data page (fx-legacydrm round 6, L.12.4): the host's
+ * pinned DMA memory; a pseudo-DMA instance never reaches it. */
+drm_dma_handle_t *ciuki_mach64_pci_alloc(struct drm_device *, size_t, size_t, unsigned long);
+void ciuki_mach64_pci_free(struct drm_device *, drm_dma_handle_t *);
+#define drm_pci_alloc(dev, size, align, maxaddr) ciuki_mach64_pci_alloc((dev), (size), (align), (maxaddr))
+#define drm_pci_free(dev, h) ciuki_mach64_pci_free((dev), (h))
 #define DRM_LOCK() ((void)0)
 #define DRM_UNLOCK() ((void)0)
 

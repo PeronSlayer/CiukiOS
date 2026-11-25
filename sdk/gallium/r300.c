@@ -58,7 +58,31 @@
  *    CPU reads snooped system pages, never the VRAM aperture. One present
  *    at a time (present_lock), so the shared object is never written by one
  *    context while another presents it. A frame is reported shown only when
- *    the kernel answered 0. */
+ *    the kernel answered 0.
+ *  - present, round 7 (owner decision 2026-11-25: PRESENT by the GPU blit as
+ *    Mesa r300 does it; design f7-family-radeon-r300.md section 15): when
+ *    the kernel's OPEN layout names the owner's scanout object
+ *    (ciuki_drm_info.front = its GEM flink name, color_pitch = its pitch;
+ *    given only for a client of the whole mode), the frame is blitted by the
+ *    GPU straight into it, as Mesa's DRI2 path draws into the X server's
+ *    real front buffer: the buffer is imported by name as st/dri imports
+ *    DRI2 buffers (frontends/dri/dri2.c 529-578 dri2_allocate_textures:
+ *    WINSYS_HANDLE_TYPE_SHARED, whandle.stride = the buffer's pitch,
+ *    resource_from_handle; 939-960 dri2_create_image_from_name and 882-883:
+ *    PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE) -> r300_texture_from_handle
+ *    (r300_texture.c 1152-1193) -> radeon_winsys_bo_from_handle's
+ *    DRM_IOCTL_GEM_OPEN (radeon_drm_bo.c 1231-1242), once per screen; the
+ *    frame goes in with pipe->blit as dri2_flush_frontbuffer resolves into
+ *    the real front (dri2.c 691-719: dri_pipe_blit, dri_drawable.c 344-380,
+ *    then flush_resource, a no-op on r300: r300_blit.c 873-876), then the
+ *    context is flushed with a fence and the fence awaited as above. No
+ *    CG_DRM_IOCTL_PRESENT is sent: the stream that writes the scanout object
+ *    is the present (the kernel waits for it before its engine claim parks).
+ *    The CPU path above stays the fallback, taken when the layout offers no
+ *    scanout object (front or color_pitch 0), the attachment is not the
+ *    whole offered size, or the import is refused (unknown name, a GEM_OPEN
+ *    the kernel refuses, a layout r300 cannot take); a refused import is not
+ *    retried for the same name. */
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -130,6 +154,14 @@ static struct {
      * first present; recreated when the drawable's size or format
      * changes). Released before the upstream destroy. */
     struct pipe_resource *target;
+    /* Round 7: the owner's scanout object imported by its GEM flink name
+     * (NULL until the first GPU present), the name, pitch, format and size
+     * it was imported with, and a name whose import was refused (the CPU
+     * fallback then serves that layout without a GEM_OPEN per frame).
+     * Released before the upstream destroy, as target. */
+    struct pipe_resource *scanout;
+    uint32_t scanout_name, scanout_pitch, refused_name;
+    enum pipe_format scanout_format;
 } screens[SCREENS];
 
 /* One present at a time, for every screen: blit, fence wait and the
@@ -157,6 +189,7 @@ static void screen_destroy(struct pipe_screen *screen) {
      * slot's display: close the device, then free the slot. */
     simple_mtx_lock(&present_lock);
     pipe_resource_reference(&screens[slot].target, NULL);
+    pipe_resource_reference(&screens[slot].scanout, NULL);
     simple_mtx_unlock(&present_lock);
     screens[slot].destroy(screen);
     cg_drm_close(screens[slot].fd);
@@ -261,6 +294,59 @@ static struct pipe_resource *present_target(unsigned slot, struct pipe_screen *s
     return screens[slot].target;
 }
 
+/* Round 7: the slot's import of the owner's scanout object for a frame of
+ * the whole offered size in `format`, or NULL for the CPU fallback (no
+ * object offered, another size, a pitch that cannot hold a row, or a
+ * refused import). The import is the DRI2 one (header): one GEM_OPEN of the
+ * name per screen (the winsys also keys its buffers by name,
+ * radeon_drm_bo.c 1204-1222), linear as the kernel reports it
+ * (GEM_GET_TILING through buffer_get_metadata, r300_texture.c 1174), in
+ * whatever domain the kernel placed it (GEM_OP GET_INITIAL_DOMAIN,
+ * radeon_drm_bo.c 177-200, 1312). */
+static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *screen, const struct cm_display *d,
+                                            enum pipe_format format, unsigned cpp, unsigned width,
+                                            unsigned height) {
+    if (!d->front || !d->color_pitch || width != d->width || height != d->height ||
+        d->color_pitch < (uint64_t)width * cpp || d->color_pitch % cpp || d->front == screens[slot].refused_name)
+        return NULL;
+    struct pipe_resource *t = screens[slot].scanout;
+    if (t && screens[slot].scanout_name == d->front && screens[slot].scanout_pitch == d->color_pitch &&
+        screens[slot].scanout_format == format && t->width0 == width && t->height0 == height)
+        return t;
+    pipe_resource_reference(&screens[slot].scanout, NULL);
+    if (!screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0,
+                                     PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) {
+        screens[slot].refused_name = d->front;
+        return NULL;
+    }
+    struct pipe_resource templat;
+    memset(&templat, 0, sizeof(templat));
+    templat.target = PIPE_TEXTURE_2D;
+    templat.format = format;
+    templat.width0 = width;
+    templat.height0 = (uint16_t)height;
+    templat.depth0 = 1;
+    templat.array_size = 1;
+    templat.usage = PIPE_USAGE_DEFAULT;
+    templat.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED;
+    struct winsys_handle handle;
+    memset(&handle, 0, sizeof(handle));
+    handle.type = WINSYS_HANDLE_TYPE_SHARED;
+    handle.handle = d->front;
+    handle.stride = d->color_pitch;
+    handle.offset = 0;
+    handle.format = format;
+    screens[slot].scanout = screen->resource_from_handle(screen, &templat, &handle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
+    if (!screens[slot].scanout) {
+        screens[slot].refused_name = d->front;
+        return NULL;
+    }
+    screens[slot].scanout_name = d->front;
+    screens[slot].scanout_pitch = d->color_pitch;
+    screens[slot].scanout_format = format;
+    return screens[slot].scanout;
+}
+
 static int present(const struct cm_display *d, struct pipe_screen *screen, struct pipe_context *pipe,
                    struct pipe_resource *color) {
     if (!d || !screen || !pipe || !color || d->read_only)
@@ -283,6 +369,33 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
         return -ENODEV;
     int result;
     simple_mtx_lock(&present_lock);
+    /* Round 7: the GPU present into the owner's scanout object. */
+    struct pipe_resource *scanout = scanout_target(slot, screen, d, format, cpp, width, height);
+    if (scanout) {
+        struct pipe_blit_info blit;
+        memset(&blit, 0, sizeof(blit));
+        blit.dst.resource = scanout;
+        blit.dst.format = format;
+        u_box_2d(0, 0, (int)width, (int)height, &blit.dst.box);
+        blit.src.resource = color;
+        blit.src.format = color->format;
+        u_box_2d(0, 0, (int)width, (int)height, &blit.src.box);
+        blit.mask = PIPE_MASK_RGBA;
+        blit.filter = PIPE_TEX_FILTER_NEAREST;
+        pipe->blit(pipe, &blit);
+        pipe->flush_resource(pipe, scanout);
+        struct pipe_fence_handle *fence = NULL;
+        pipe->flush(pipe, &fence, 0);
+        if (!fence) {
+            result = -EIO;
+            goto out;
+        }
+        bool done = screen->fence_finish(screen, NULL, fence, PRESENT_TIMEOUT_NS);
+        screen->fence_reference(screen, &fence, NULL);
+        result = done ? 0 : -ETIMEDOUT;
+        goto out;
+    }
+    /* The upstream fallback: the CPU path of round 4. */
     struct pipe_resource *target = present_target(slot, screen, format, width, height);
     if (!target) {
         result = -ENOMEM;

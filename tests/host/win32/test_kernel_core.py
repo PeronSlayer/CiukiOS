@@ -97,7 +97,8 @@ class KernelCoreTests(unittest.TestCase):
         # fx-peimage: demand-paged image sections for PE views past the 32 MiB snapshot bound.
         for line in ('PASS fx-peimage paged EXE', 'PASS fx-peimage memory ceiling', 'PASS fx-peimage pressure',
                      'PASS fx-peimage medium loss', 'PASS fx-peimage relocated paged DLL', 'PASS fx-peimage signed SFX',
-                     'PASS fx-peimage idle', 'PASS fx-peimage retention'):
+                     'PASS fx-peimage idle', 'PASS fx-peimage retention',
+                     'PASS fx-peimage round 2 attributes', 'PASS fx-peimage round 2 insert the disk'):
             self.assertIn(line,result.stdout)
         print(result.stdout,end='')
 

@@ -119,3 +119,47 @@ display/output selection API: the current screen slots represent cached
 pixel layouts of one primary output. Preserve the upstream refusal and
 the POSTed primary policy; never invent HAL behavior or treat a cached
 layout as a second physical head.
+
+## The DDX beside the Mesa client's retained DMA (fx-xddxinteg round 3)
+
+fx-legacydrm round 6 keeps a Mesa G200/G400 client's primary DMA running
+between its requests under a parked claim (`docs/design/mesa-drm-port.md`
+L.8.1, L.12.2). The xf86-video-mga DDX is the 2D owner of the same engine.
+The two share it the way the upstream X server and the MGA DRI1 module do:
+
+- Upstream (xf86-video-mga 2.0.1 `mga_dri.c` 82-160, 184-195, 233-244;
+  `mga_macros.h` 67-75): when the lock comes back from a 3D context,
+  `MGADRISwapContext` clears `haveQuiescense`. The next XAA operation runs
+  `CHECK_DMA_QUIESCENT`, i.e. `MGAGetQuiescence`: `MGAWaitForIdleDMA`
+  (`DRM_MGA_FLUSH` with `DRM_LOCK_QUIESCENT | DRM_LOCK_FLUSH`, the kernel's
+  `mga_do_wait_for_idle`), then the 2D register state (MACCESS, PITCH, PLNWT,
+  colours, origins, OPMODE, clipper) and the cleared XAA caches.
+- CiukiOS: fbdev refuses every 2D request while a 3D claim is held or
+  parked, so the DDX never draws while the ring runs. The ring's release
+  (`matrox3d_mesa_ring_end`: the display worker's poll after the hold,
+  PRESENT, transfers, guards, open of another client, close, a pending mode
+  change) proves the primary DMA idle, writes the 2D owner's register set back
+  (`restore_state`, with which the synchronous paths and the PRESENT blit end
+  too), and only then calls the DDX's return
+  (`matrox_engine.ddx_restore`, `mga_port_restore`: `MGAStormSync`,
+  `MGAStormEngineInit`). The DDX's return refuses while `dma_pending` is set.
+  A failed idle proof is the owner's loss; the DDX is not called.
+- The hardware cursor is the one DDX path that meets the running DMA: fbdev
+  passes cursor requests through a parked claim (fx-hlcursor, fx-gldemo2).
+  Upstream's cursor callbacks (`mga_dacG.c` `MGAGLoadCursorImage` 1945-1957,
+  `MGAGSetCursorPosition` 1984-1998, Show/Hide/SetCursorColors) touch only
+  STATUS's retrace bit, the DAC and the cursor's own VRAM. The X server calls
+  them without `CHECK_DMA_QUIESCENT` or the XAA Sync. `matrox/ddx.c`'s
+  cursor operations therefore end without the drawing-engine sync of the
+  other operations (`cursor_result`). Before round 3 they synchronised the
+  engine, which waited for the client's queued DMA and quarantined the owner
+  at the DMA bound.
+
+Evidence (host): `tests/host/mesa_mga_owner_test.c` (no DDX return while the
+ring is parked; one after each release, inside the claim, with the channel
+drained and the 2D owner's MACCESS/PITCH back; none after a failed idle
+proof) and `tests/host/mga_ddx_platform_test.c` (cursor image, move, show
+and off with the primary DMA running: no wait, `dma_pending` kept, no
+quarantine, no drawing or setup register written, CURPOS programmed; the
+DDX's return refused until the idle proof). A real G200/G400 board is still
+required.

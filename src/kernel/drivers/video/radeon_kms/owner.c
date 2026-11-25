@@ -30,7 +30,8 @@
  *   reading CP_CSQ_CNTL back) or turns bus mastering off (proved by reading
  *   the command register back) before the module frees its DMA memory, and
  *   retains everything when neither can be proved;
- * - no 3D heap, no 3D owner; radeon.agpmode other than -1 is refused (D15). */
+ * - no 3D heap, no 3D owner. Round 7: radeon.agpmode as Linux (D15
+ *   replaced once fx-gpuplat's N8 re-bind landed). */
 #include "owner.h"
 #include "linuxdrm.h"
 
@@ -61,6 +62,12 @@ static struct {
     int depth;        /* nested enter of one 3D session (the CS section inside radeon2d's) */
     int section;      /* radeon2d's presenter section is held */
     int teardown;     /* LOST teardown through a mapping radeon2d still vouches for */
+    /* Round 7 (D19 replaced): retained: the CP runs (2D context saved);
+     * parked: the claim is kept between requests (presenter left);
+     * last_us: the last request's end, for the poll's hold. */
+    int retained, parked;
+    unsigned long long last_us;
+    unsigned long long releases, resumes, parks;
     const char *reason;
 } o;
 
@@ -126,11 +133,20 @@ static void p_write8(void *ctx, unsigned int reg, unsigned char value)
 }
 
 /* radeon2d's presenter section around every step that touches the engine
- * (optional hooks: the host tests drive the owner without them). */
+ * (optional hooks: the host tests drive the owner without them). Round 7:
+ * a parked claim is resumed instead of entered (fbdev_render3d_resume); a
+ * claim that is no longer parked is entered afresh, as
+ * radeon2d/mesa_platform.c section_enter does. */
 static int section_begin(void)
 {
     if (o.section) return 0;
-    int e = o.host.enter ? o.host.enter(o.host.ctx) : 0;
+    int e = -5;
+    if (o.parked) {
+        e = o.host.resume ? o.host.resume(o.host.ctx) : -5;
+        o.parked = 0;
+        if (!e) o.resumes++;
+    }
+    if (e) e = o.host.enter ? o.host.enter(o.host.ctx) : 0;
     if (!e) o.section = 1;
     return e;
 }
@@ -140,6 +156,21 @@ static void section_end(void)
     if (!o.section) return;
     o.section = 0;
     if (o.host.leave) o.host.leave(o.host.ctx);
+}
+
+static int pipelined(void) { return o.host.park && o.host.resume; }
+static int change_pending(void) { return o.host.change_pending && o.host.change_pending(o.host.ctx); }
+static unsigned long long now_us(void) { return o.host.now_us ? o.host.now_us(o.host.ctx) : 0; }
+
+/* Round 7: leave the section with the claim kept (the CP runs the queued
+ * work): the presenter is free, radeon2d's 2D stays refused by the claim. */
+static void section_park(void)
+{
+    if (!o.section) return;
+    o.section = 0;
+    o.host.park(o.host.ctx);
+    o.parked = 1;
+    o.parks++;
 }
 
 static int p_engine(void *ctx, int begin);
@@ -240,8 +271,8 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
         o.reason = "heap_outside_vram";
         return -19;
     }
-    /* Decision D15 (finding 6): the PCI GART until fx-gpuplat fixes N8. */
-    if (o.params.agpmode != -1) { o.reason = "agpmode_refused"; return -22; }
+    /* Round 7: radeon.agpmode as Linux (decision D15 replaced; the layer
+     * re-binds AGP memory after an eviction, fx-gpuplat N8): no refusal. */
     /* The family's microcode file (r100_cp_init_microcode) through the
      * kernel's firmware service, the one the module's request_firmware uses. */
     const char *name = radeon_kms_firmware_name(family);
@@ -285,7 +316,9 @@ static int load_section(void)
         .aperture_base = o.host.aperture_base, .aperture_bytes = o.host.aperture_bytes,
         .aperture_window = o.host.aperture_window, .vram_heap_first = o.host.heap_first,
         .vram_heap_end = o.host.heap_end, .rom = o.host.rom, .rom_release = o.host.rom_release,
-        .present = o.host.present, .engine = p_engine,
+        .present = o.host.present, .engine = p_engine, .io_map = o.host.io_map, .io_unmap = o.host.io_unmap,
+        .scanout_width = o.host.scanout_width, .scanout_height = o.host.scanout_height,
+        .scanout_pitch = o.host.scanout_pitch, .scanout_cpp = o.host.scanout_cpp,
     };
     p.ctx = o.host.ctx;
     e = radeon_kms_bind(&p);
@@ -295,6 +328,7 @@ static int load_section(void)
         .device = o.host.device, .irq = o.host.irq,
         .bar = {o.host.aperture_base, 0, o.host.register_base},
         .bar_bytes = {o.host.aperture_bytes, 0, o.host.register_bytes},
+        .subsystem_vendor = o.host.subsystem_vendor, .subsystem_device = o.host.subsystem_device,   /* round 8 */
     };
     e = radeon_kms_load(&id, &o.params);
     struct radeon_kms_status st;
@@ -321,8 +355,25 @@ static int load_section(void)
     if (o.state == RADEON_KMS_LOST) return -5;
     if (e) { lose("cp_park_failed"); return -5; }
     if (restore_2d("2d_idle_unproved")) return -5;
+    o.retained = 0;
+    o.parked = 0;
     o.state = RADEON_KMS_LOADED;
     return 0;
+}
+
+/* Round 7: a retained CP released inside the section: every emitted fence
+ * signalled (radeon_kms_cp_park: radeon_kms_idle with the D7 policy), the
+ * CP stopped (r100_cp_disable, write-back off), radeon2d's 2D context back
+ * and proved idle. 0, or -5 with LOST. */
+static int release_cp(void)
+{
+    if (!o.retained) return 0;
+    int e = radeon_kms_cp_park();
+    if (o.state != RADEON_KMS_LOST && e) lose("cp_idle_unproved");
+    if (o.state == RADEON_KMS_LOST) return -5;
+    o.retained = 0;
+    o.releases++;
+    return restore_2d("2d_idle_unproved");
 }
 
 int radeon_kms_owner_enter(void)
@@ -332,15 +383,18 @@ int radeon_kms_owner_enter(void)
     int e = section_begin();
     if (e) return e;                 /* refused section: nothing touched */
     if (!o.host.valid(o.host.ctx)) { lose("lent_mapping_invalid"); section_end(); return -5; }
-    e = o.host.idle(o.host.ctx);
-    if (e) { section_end(); return e; }   /* nothing touched */
-    save_2d();
-    /* The CP restarted for the session (upstream r100_cp_init). */
-    e = radeon_kms_cp_unpark();
-    if (e || o.state == RADEON_KMS_LOST) {
-        lose("cp_restart_failed");
-        section_end();
-        return -5;
+    if (!o.retained) {
+        e = o.host.idle(o.host.ctx);
+        if (e) { section_end(); return e; }   /* nothing touched */
+        save_2d();
+        /* The CP restarted for the session (upstream r100_cp_init). */
+        e = radeon_kms_cp_unpark();
+        if (e || o.state == RADEON_KMS_LOST) {
+            lose("cp_restart_failed");
+            section_end();
+            return -5;
+        }
+        o.retained = 1;
     }
     o.state = RADEON_KMS_ACTIVE;
     o.depth = 1;
@@ -355,17 +409,41 @@ int radeon_kms_owner_leave(void)
     }
     if (--o.depth > 0) return 0;
     o.depth = 0;
+    o.state = RADEON_KMS_LOADED;
+    o.last_us = now_us();
+    /* Round 7 (D19 replaced): the claim stays parked with the CP running
+     * the client's queued work (no wait for completion per CS), unless a
+     * mode change waits (it is released now, L.8.1). */
+    if (pipelined() && !change_pending()) { section_park(); return 0; }
     /* Fences drained (D7 on a lockup), then the CP stopped (finding 1),
      * before radeon2d's 2D engine is reprogrammed and proved idle. */
-    int e = radeon_kms_cp_park();
-    if (o.state != RADEON_KMS_LOST && e) lose("cp_idle_unproved");
-    if (o.state == RADEON_KMS_LOST) { section_end(); return -5; }
-    e = restore_2d("2d_idle_unproved");
+    int e = release_cp();
     section_end();
-    if (e) return -5;
-    o.state = RADEON_KMS_LOADED;
-    return 0;
+    return e ? -5 : 0;
 }
+
+int radeon_kms_owner_poll(void)
+{
+    if (!o.parked || o.state != RADEON_KMS_LOADED) return 0;
+    if (!change_pending() && now_us() - o.last_us < RADEON_KMS_HOLD_US) return 0;
+    int e = section_begin();
+    if (e) return e == -16 || e == -4 || e == -13 ? 0 : e;   /* busy presenter: the next poll */
+    e = release_cp();
+    section_end();
+    return e;
+}
+
+int radeon_kms_owner_release(void)
+{
+    if (!o.retained || o.state != RADEON_KMS_LOADED) return o.state == RADEON_KMS_LOST ? -5 : 0;
+    int e = section_begin();
+    if (e) return e;
+    e = release_cp();
+    section_end();
+    return e;
+}
+
+int radeon_kms_owner_retained(void) { return o.retained ? (o.parked ? 2 : 1) : 0; }
 
 /* The module's CS section (radeon_kms_platform.engine): one 3D session,
  * nested in one radeon2d may already hold. */
@@ -426,9 +504,12 @@ int radeon_kms_owner_unload(void)
     if (e) return e;
     if (o.state == RADEON_KMS_LOST) {
         e = lost_teardown();
+        if (!e) o.retained = 0;
         section_end();
         return e;
     }
+    /* Round 7: a retained CP is released first (fences, CP stop, 2D back). */
+    if (release_cp()) { section_end(); return -5; }
     e = radeon_kms_unload();
     if (e) { section_end(); return e; }  /* a client is open: stays loaded */
     (void)radeon_kms_unbind();
@@ -471,6 +552,8 @@ void radeon_kms_owner_reset_for_test(void)
     o.depth = 0;
     o.section = 0;
     o.teardown = 0;
+    o.retained = 0;
+    o.parked = 0;
     o.state = RADEON_KMS_IDLE;
     o.reason = 0;
 }

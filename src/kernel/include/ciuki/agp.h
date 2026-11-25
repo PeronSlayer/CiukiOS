@@ -153,4 +153,16 @@ int ciuki_agp_user_bind(uint32_t handle, uint32_t pg_start, const uint32_t *phys
 int ciuki_agp_user_unbind(uint32_t handle) __attribute__((weak));
 int ciuki_agp_user_free(uint32_t handle) __attribute__((weak));
 int ciuki_agp_flush(void) __attribute__((weak));
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.5): an
+ * integrated i810/i815 graphics device as the requester, as the Linux i810
+ * DRM gets its ring, buffers and planes from agpgart memory bound by
+ * intel-gtt.c's i81x_gtt_driver. Called by its display owner before
+ * ciuki_agp_bringup: the GTT entries [first, first + entries) agpgart may
+ * clear and bind (after the firmware framebuffer's last entry, before the
+ * 2D owner's private pages). The firmware's table stays the GTT
+ * (PGETBL_CTL is never rewritten, disabled or freed); the aperture is the
+ * device's own BAR, already the display owner's (no claim); a bind outside
+ * the range is refused. 0 = recorded; -EINVAL for an empty or misaligned
+ * range; -EBUSY once a bring-up ran. */
+int ciuki_agp_i81x_range(uint32_t first, uint32_t entries) __attribute__((weak));
 #endif

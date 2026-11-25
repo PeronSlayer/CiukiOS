@@ -279,7 +279,7 @@ class ForkDistribution(unittest.TestCase):
     def test_corresponding_source_carries_the_fork(self):
         source = (ROOT / "scripts/unified_dos.py").read_text()
         self.assertIn("for name, data in fork_source_files().items():", source)
-        self.assertIn('"scripts/unified_fork.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md"', source)
+        self.assertIn('"scripts/unified_fork.py", "scripts/source_archive.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md"', source)
 
 
 if __name__ == "__main__":

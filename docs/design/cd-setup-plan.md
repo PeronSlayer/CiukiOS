@@ -244,15 +244,19 @@ them before f9-01 launches.
 
 ### 3.5 Shared boot/component storage (fx-cdfit, lead decision 2026-11-16)
 
-The unified DOS image (`/System/dos/UNIFIED.IMG`) and Quake III demo installer
-(`/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe`) each occupy one data
-range on the CD, inside `CIUKBOOT.IMG`. Their `COMPONEN/F*.BIN` ISO directory
-entries address those same blocks, with the original file length. These are
+The unified DOS image (`/System/dos/UNIFIED.IMG`) occupies one data
+range on the CD, inside `CIUKBOOT.IMG`. Its `COMPONEN/F*.BIN` ISO directory
+entry addresses those same blocks, with the original file length. These are
 ordinary ISO files, without symlinks, compression or a runtime format change.
 Other component sources, including the full optional GM bank, keep their
 existing storage. The boot-image planner retains its 5% reserve and geometry.
 
-The builder stages empty ISO entries for these two catalogue sources, retains
+The owner directive fx-cdfit removes the Quake III demo from the disk and CD.
+The optional full GM bank now uses SF3 (Vorbis quality 0.6); the reduced SF2
+remains required. CiukiOS source repacks use CIUKIOS.TXZ and UNIDOS.TXZ with
+deterministic XZ preset 9 extreme; upstream source archives remain unchanged.
+
+The builder stages an empty ISO entry for this catalogue source, retains
 the real sources for hashes/content-digest accounting, and builds the complete
 FAT boot image. `mkfs.fat`'s normal cluster alignment (without `-a`) aligns the
 FATs and data region to CD blocks while keeping the 160 reserved sectors and
@@ -687,9 +691,9 @@ required, and the decision reference.
 
 | Component | Class | Conditions recorded |
 | --- | --- | --- |
-| System (kernel, loader, native programs, libdeskui, SDK runtime) | copyleft GPL-2.0-only (kernel `SPDX-License-Identifier`), MIT/BSD parts | complete corresponding source of the exact build on the ISO (`\SOURCES\CIUKIOS.ZIP`: `src/`, `sdk/`, `apps/`, `scripts/`, `config/`, `patches/`, `Makefile`, `LICENSE`, the build pins) |
-| DOS personality (unified DOS kernel fork, FreeCOM, tools) | copyleft GPL-2.0-or-later (dev diary 2026-10-21-04, `unified-dos-licenses.tsv`) | the f3-55 corresponding-source archive (fork, patches, interface files, build scripts) on the ISO (`\SOURCES\UNIDOS.ZIP`) **whenever the kernel binary ships**, independent of the "install the source archives" checkbox |
-| Windows personality (Wine-derived DLLs, LGPL-2.1-or-later; CiukiOS DLLs) | copyleft LGPL | the pinned Wine 10.0 source archive and the CiukiOS sources (`\SOURCES\WINE100.TXZ`, part of `CIUKIOS.ZIP`), `SOURCE-OFFER.txt` and `COPYING.LIB` in `\LICENSES` (see O3) |
+| System (kernel, loader, native programs, libdeskui, SDK runtime) | copyleft GPL-2.0-only (kernel `SPDX-License-Identifier`), MIT/BSD parts | complete corresponding source of the exact build on the ISO (`\SOURCES\CIUKIOS.TXZ`: `src/`, `sdk/`, `apps/`, `scripts/`, `config/`, `patches/`, `Makefile`, `LICENSE`, the build pins) |
+| DOS personality (unified DOS kernel fork, FreeCOM, tools) | copyleft GPL-2.0-or-later (dev diary 2026-10-21-04, `unified-dos-licenses.tsv`) | the f3-55 corresponding-source archive (fork, patches, interface files, build scripts) on the ISO (`\SOURCES\UNIDOS.TXZ`) **whenever the kernel binary ships**, independent of the "install the source archives" checkbox |
+| Windows personality (Wine-derived DLLs, LGPL-2.1-or-later; CiukiOS DLLs) | copyleft LGPL | the pinned Wine 10.0 source archive and the CiukiOS sources (`\SOURCES\WINE100.TXZ`, part of `CIUKIOS.TXZ`), `SOURCE-OFFER.txt` and `COPYING.LIB` in `\LICENSES` (see O3) |
 | NetSurf, lwIP, BearSSL, FreeType, TinyGL, stb, minimp3, newlib, Lua, Liberation fonts, Tango icons, FluidR3 | permissive / FTL / OFL / public domain | notices and licence texts in `\LICENSES` and on the installed `\system\licenses`; jitterentropy ships under its BSD option with both texts |
 | DOOM 1.9 shareware | `bundled-shareware` (`dos-title-battery.md`) | the four `DMFAQ66*.TXT` files stay excluded; the unmodified archive is installed as today, never re-expanded wholesale |
 | Quake 1.06 shareware | `bundled-shareware` | `SLICNSE.TXT` §6–7: whole unmodified package, free of charge, agreement accompanying it; the engine's later GPL release does not cover the data; recorded as the owner's bundling decision |
@@ -832,7 +836,7 @@ Before the CD is called distributable, on the recorded ISO SHA-256:
 
 - O1: variant A, the payload lives in the boot image's data clusters (ISO ≈ 546 MB); the ISO tree keeps `\LICENSES`, `\SOURCES`, `\SETUP.INF.sample`.
 - O2: the `setup=1` token is parsed by the loader with the ~24-byte addition inside f9-01, after f0-54 frees the budget (f9-01 may stage it last).
-- O3: the Wine 10.0 source archive ships on the ISO under `\SOURCES` with the other copyleft sources (`CIUKIOS.ZIP` plus `SOURCE-OFFER.txt` remain as the written offer for anything the ISO cannot carry).
+- O3: the Wine 10.0 source archive ships on the ISO under `\SOURCES` with the other copyleft sources (`CIUKIOS.TXZ` plus `SOURCE-OFFER.txt` remain as the written offer for anything the ISO cannot carry).
 - O4: owners are Claude agents while Codex is unavailable; ioctl numbers `0x4401`–`0x440F` reserved for the disk lease group; the reserved CD signature `0x4B554943` and the 1 GiB minimum destination are accepted; Setup-mode drive letters as the plan states; the frozen `setup_txn.h` is reviewed by the lead at the f9-03/f9-04 launch.
 
 ## f9-04b binding integration amendment

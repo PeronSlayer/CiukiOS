@@ -34,7 +34,17 @@
  * (sdk/mesa/device.c, drm_wire.c), and records the command streams of
  * glClear, of a first triangle and of the triangle presented for the
  * kernel-side replay. It does not prove rendering (the kernel replay's
- * model does). */
+ * model does).
+ *
+ * Round 7 (D18 replaced: PRESENT by the GPU blit as Mesa r300 does it):
+ * the fake also owns a scanout object known by a GEM flink name (the
+ * owner's, ciuki_drm_info.front/color_pitch) and answers DRM_IOCTL_GEM_OPEN
+ * as drm_gem_open_ioctl (drm_gem.c 857-889: a new handle per open, the
+ * object's size, -ENOENT for an unknown name) and DRM_IOCTL_RADEON_GEM_OP
+ * as radeon_gem_op_ioctl (radeon_gem.c 782-821: the initial domain); a
+ * display that names the object presents by one blit stream that writes it
+ * and no CG_DRM_IOCTL_PRESENT, and every refusal falls back to the CPU path
+ * above. */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "GL/glext.h"
@@ -96,6 +106,14 @@ struct fake {
     int present_answer;
     unsigned presents, bad_present, present_unwritten;
     struct cg_drm_present last_present;
+    /* Round 7: the owner's scanout object (front_name 0: none), the
+     * handles GEM_OPEN gave for it (bo_opened; written as "open" records,
+     * and the dump stops after the first stream that writes one), the
+     * GEM_OPEN and GEM_OP counts. */
+    uint32_t front_name, front_pitch, front_height;
+    unsigned gem_open, open_refused, gem_op;
+    unsigned char bo_opened[HANDLES];
+    uint32_t scanout_handle, scanout_read, scanout_write;
 };
 
 /* include/drm/drm_vma_manager.h:40 (BITS_PER_LONG 32, the i686 kernel). */
@@ -306,8 +324,12 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
         for (uint32_t i = 0; i < nrelocs; i++)
             if (!f->bo_dumped[r[i].handle]) {
                 f->bo_dumped[r[i].handle] = 1;
-                fprintf(f->dump, "bo %u %llu %u %u %u\n", r[i].handle, (unsigned long long)f->bo_size[r[i].handle],
-                        f->bo_domain[r[i].handle], f->bo_tiling[r[i].handle], f->bo_pitch[r[i].handle]);
+                if (f->bo_opened[r[i].handle]) /* round 7: the owner's scanout object, by name */
+                    fprintf(f->dump, "open %u %llu\n", r[i].handle, (unsigned long long)f->bo_size[r[i].handle]);
+                else
+                    fprintf(f->dump, "bo %u %llu %u %u %u\n", r[i].handle,
+                            (unsigned long long)f->bo_size[r[i].handle], f->bo_domain[r[i].handle],
+                            f->bo_tiling[r[i].handle], f->bo_pitch[r[i].handle]);
             }
         for (uint32_t i = 0; i < nrelocs; i++)
             dump_data(f, r[i].handle);
@@ -317,6 +339,20 @@ static int cs(struct fake *f, struct drm_radeon_cs *a) {
         for (uint32_t i = 0; i < ib->length_dw; i++)
             fprintf(f->dump, "%s%08x%s", i % 8 ? " " : "ib ", u32_at(ib->chunk_data)[i], i % 8 == 7 ? "\n" : "");
         fprintf(f->dump, "%send\n", ib->length_dw % 8 ? "\n" : "");
+        /* Round 7: the stream that writes the scanout object is the GPU
+         * present; it ends the file as the present record does. */
+        for (uint32_t i = 0; i < nrelocs; i++)
+            if (f->bo_opened[r[i].handle] && r[i].write_domain)
+                f->dump_stopped = 1;
+    }
+    if (relocs) {
+        const struct drm_radeon_cs_reloc *r = (const struct drm_radeon_cs_reloc *)(uintptr_t)relocs->chunk_data;
+        for (uint32_t i = 0; i < nrelocs; i++)
+            if (f->bo_opened[r[i].handle]) {
+                f->scanout_handle = r[i].handle;
+                f->scanout_read = r[i].read_domains;
+                f->scanout_write = r[i].write_domain;
+            }
     }
     f->cs++;
     f->cs_dw += ib->length_dw;
@@ -426,6 +462,46 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
             f->bo_closed[c->handle] = 1; /* Linux: the mapping keeps the object until munmap */
         else
             bo_free(f, c->handle);
+        return 0;
+    }
+    case DRM_IOCTL_GEM_OPEN: {
+        /* drm_gem_open_ioctl (drm_gem.c 857-889): the global name's object,
+         * a new handle in this file each time, its size; -ENOENT else. The
+         * object is the owner's pinned VRAM scanout (round 7). */
+        struct drm_gem_open *o = arg;
+        f->gem_open++;
+        if (!f->front_name || o->name != f->front_name) {
+            f->open_refused++;
+            return -ENOENT;
+        }
+        if (f->next >= HANDLES)
+            return -ENOMEM;
+        uint32_t h = f->next++;
+        f->handle[h] = 1;
+        f->bo_opened[h] = 1;
+        f->bo_size[h] = ((uint64_t)f->front_pitch * f->front_height + 4095) & ~(uint64_t)4095;
+        f->bo_domain[h] = RADEON_GEM_DOMAIN_VRAM;
+        f->bo_offset[h] = f->next_page * 4096;
+        f->next_page += f->bo_size[h] / 4096;
+        if (++f->live > f->max_live)
+            f->max_live = f->live;
+        o->handle = h;
+        o->size = f->bo_size[h];
+        return 0;
+    }
+    case DRM_IOCTL_RADEON_GEM_OP: {
+        /* radeon_gem_op_ioctl (radeon_gem.c 782-821). */
+        struct drm_radeon_gem_op *o = arg;
+        f->gem_op++;
+        if (o->handle >= HANDLES || !f->handle[o->handle])
+            return -ENOENT;
+        if (o->op == RADEON_GEM_OP_GET_INITIAL_DOMAIN)
+            o->value = f->bo_domain[o->handle];
+        else if (o->op == RADEON_GEM_OP_SET_INITIAL_DOMAIN)
+            f->bo_domain[o->handle] = (uint32_t)o->value &
+                (RADEON_GEM_DOMAIN_VRAM | RADEON_GEM_DOMAIN_GTT | RADEON_GEM_DOMAIN_CPU);
+        else
+            return -EINVAL;
         return 0;
     }
     case DRM_IOCTL_RADEON_INFO: return info(f, arg);
@@ -661,14 +737,50 @@ struct chip {
 static const struct chip rv350 = {0x4150, 1, "RV350", NULL, 0};
 static const struct chip r420 = {0x4A49, 4, "R420", "6", 1};
 
+/* Round 7: the scanout object the GPU present variant's display names (the
+ * kernel's ciuki_drm_info.front and color_pitch for a whole-mode client). */
+#define SCANOUT_NAME 7u
+#define SCANOUT_PITCH 256u
+
 static void triangle_on(const struct chip *chip, const char *debug, const char *dump_env, const char *path_text,
-                        int vbuf, int show) {
+                        int vbuf, int show, int gpu) {
     static unsigned char memory[64 * 4 * 32 + 64];
     struct fake f;
     fake_init(&f, chip->id);
     f.gb_pipes = chip->gb_pipes;
     const char *dump = getenv(dump_env);
-    if (dump) {
+    if (gpu) {
+        f.front_name = SCANOUT_NAME;
+        f.front_pitch = SCANOUT_PITCH;
+        f.front_height = 32;
+    }
+    if (dump && gpu) {
+        f.dump = fopen(dump, "w");
+        assert(f.dump);
+        fprintf(f.dump,
+                "# fx-r300 round 7: the command streams Mesa 21.3.9 r300 submits for a first triangle on a 64x32\n"
+                "# double-buffered drawable, %s 0x%04x, DRM 2.50, RADEON_DEBUG=%s (linear colour buffer;\n"
+                "# Mesa micro-tiles the depth buffer regardless), %s.\n"
+                "# glViewport(0,0,64,32), glClearColor(0,0,0,1), glClear(GL_COLOR_BUFFER_BIT), glShadeModel(GL_FLAT),\n"
+                "# glColor3f(1,0,0), glBegin(GL_TRIANGLES) (-0.5,-0.5) (0.5,-0.5) (0,0.5) glEnd, glFlush,\n"
+                "# then SwapBuffers (cm_swap -> the family's present, sdk/gallium/r300.c) on a display whose kernel\n"
+                "# layout names the owner's scanout object (ciuki_drm_info.front = GEM flink name %u,\n"
+                "# color_pitch = %u): the GPU present of round 7, no CG_DRM_IOCTL_PRESENT.\n"
+                "# Recorded by tests/host/gallium_r300_test.c (%s) and compared byte for byte by\n"
+                "# tests/host/test_gallium_r300.py; replayed by the kernel half (tests/host/radeon_kms_cp_test.c).\n"
+                "# Records: device <pci id>; bo <handle> <bytes> <domain> <tiling flags> <pitch> (first relocation);\n"
+                "# open <handle> <bytes>: the client's <handle> came from DRM_IOCTL_GEM_OPEN of the display's front\n"
+                "# name (the owner's scanout object, pinned VRAM, linear, <bytes> = its GEM size), written before\n"
+                "# the first cs that relocates it, with no bo record;\n"
+                "# data <handle> <byte offset> <up to 8 hex dwords>: dwords of a relocated object the CPU changed\n"
+                "# through its mapping (GEM_MMAP + CG_DRM_IOCTL_MAP) since the object's previous record, written\n"
+                "# before the cs that relocates it (objects start zeroed); cs <flags0> <flags1> <ib dwords>\n"
+                "# <relocs>; reloc <handle> <read domains> <write domain> <flags>; ib <8 hex dwords>; end.\n"
+                "# The last cs is the present: the back buffer drawn as a textured point sprite into the scanout\n"
+                "# object (its reloc has a write domain); the file ends after it.\n"
+                "device 0x%04x\n",
+                chip->name, chip->id, debug, path_text, SCANOUT_NAME, SCANOUT_PITCH, dump_env, chip->id);
+    } else if (dump) {
         f.dump = fopen(dump, "w");
         assert(f.dump);
         fprintf(f.dump,
@@ -700,6 +812,14 @@ static void triangle_on(const struct chip *chip, const char *debug, const char *
     assert(!saved || restore);
     setenv("RADEON_DEBUG", debug, 1);
     struct cm_display d = display(&f, 0, memory, sizeof(memory) - 64);
+    if (gpu) {
+        /* As sdk/mesa/device.c bo_device_open builds it: no process display
+         * memory, front/color_pitch the kernel's scanout name and pitch. */
+        d.framebuffer = NULL;
+        d.framebuffer_bytes = 0;
+        d.front = SCANOUT_NAME;
+        d.color_pitch = SCANOUT_PITCH;
+    }
     struct cm_context *c = cm_create(&d, NULL);
     if (restore)
         setenv("RADEON_DEBUG", restore, 1);
@@ -734,22 +854,34 @@ static void triangle_on(const struct chip *chip, const char *debug, const char *
         struct cm_cost cost;
         cm_get_cost(c, &cost);
         assert(e == 0 && cost.error == 0 && cost.submissions == 1);
-        assert(f.presents == 1 && f.bad_present == 0 && f.present_unwritten == 0);
-        uint32_t h = f.last_present.handle;
-        assert(f.bo_domain[h] == RADEON_GEM_DOMAIN_GTT && f.bo_tiling[h] == 0 && f.bo_written[h]);
-        assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == 4 &&
-               f.last_present.offset == 0 && f.last_present.pitch >= 64 * 4);
+        if (gpu) {
+            /* Round 7: one GEM_OPEN of the name, the blit stream writes the
+             * scanout object, no PRESENT request. */
+            uint32_t h = f.scanout_handle;
+            assert(f.presents == 0 && f.gem_open == 1 && f.open_refused == 0 && h && f.bo_opened[h]);
+            assert(f.bo_written[h] && (f.scanout_write & RADEON_GEM_DOMAIN_VRAM));
+        } else {
+            assert(f.presents == 1 && f.bad_present == 0 && f.present_unwritten == 0);
+            uint32_t h = f.last_present.handle;
+            assert(f.bo_domain[h] == RADEON_GEM_DOMAIN_GTT && f.bo_tiling[h] == 0 && f.bo_written[h]);
+            assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == 4 &&
+                   f.last_present.offset == 0 && f.last_present.pitch >= 64 * 4);
+        }
         assert(!f.dump || f.dump_stopped);
     }
     cm_destroy(c); /* waits for the winsys CS queue */
     if (f.dump)
         fclose(f.dump);
-    printf("  triangle (%s, %s 0x%04x): cs %u (%u dwords, %u relocs), gem_mmap %u, maps %u unmaps %u, draws: IMMD_2 %u, "
+    printf("  triangle (%s, %s 0x%04x%s): cs %u (%u dwords, %u relocs), gem_mmap %u, maps %u unmaps %u, draws: IMMD_2 %u, "
            "LOAD_VBPNTR %u + VBUF_2 %u, INDX_2 %u, RB3D_COLORPITCH0 0x%08x (%u writes), R400_US_CODE_BANK %u "
            "R400_US_CODE_EXT %u\n",
-           debug, chip->name, chip->id, f.cs, f.cs_dw, f.cs_relocs, f.mmap, f.maps, f.unmaps, f.draw_immd,
-           f.load_vbpntr, f.draw_vbuf, f.draw_indx, f.colorpitch0, f.colorpitch_writes, f.r400_code_bank,
-           f.r400_code_ext);
+           debug, chip->name, chip->id, gpu ? ", GPU present" : "", f.cs, f.cs_dw, f.cs_relocs, f.mmap, f.maps,
+           f.unmaps, f.draw_immd, f.load_vbpntr, f.draw_vbuf, f.draw_indx, f.colorpitch0, f.colorpitch_writes,
+           f.r400_code_bank, f.r400_code_ext);
+    if (gpu)
+        printf("    scanout object: GEM_OPEN %u -> handle %u (%llu bytes), GEM_OP %u, its reloc read %u write %u\n",
+               f.gem_open, f.scanout_handle, (unsigned long long)f.bo_size[f.scanout_handle], f.gem_op,
+               f.scanout_read, f.scanout_write);
     /* Round 6: the R400 fragment shader path (r300_fs.c 331-336, 347-349,
      * 388-391: US_CODE_EXT once, US_CODE_BANK per bank and the reset) only
      * on is_r400 chips; the R300 register file has neither register. */
@@ -770,7 +902,7 @@ static void triangle_on(const struct chip *chip, const char *debug, const char *
 }
 
 static void triangle_case(const char *debug, const char *dump_env, const char *path_text, int vbuf, int show) {
-    triangle_on(&rv350, debug, dump_env, path_text, vbuf, show);
+    triangle_on(&rv350, debug, dump_env, path_text, vbuf, show, 0);
 }
 
 /* The mapping protocol of the fake itself (what the kernel's
@@ -902,6 +1034,76 @@ static void present_wait(void) {
     fake_fini(&f);
 }
 
+/* Round 7: the GPU present beside the triangle fixture: XRGB8888 frames
+ * twice (one import, reused), RGB565, glFinish of a single-buffered
+ * drawable, and the fallbacks: a name the kernel does not know (GEM_OPEN
+ * -ENOENT: the CPU path, the name not tried again), no name (front 0) and a
+ * pitch that cannot hold a row. The scanout object's handle is closed with
+ * the screen. */
+static void gpu_present_cases(void) {
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClear_t *Clear = proc("glClear");
+    static const struct {
+        const char *what;
+        unsigned bits, pitch, name, known, single, gpu;
+    } cases[] = {
+        {"XRGB8888, two frames", 32, 256, SCANOUT_NAME, SCANOUT_NAME, 0, 1},
+        {"RGB565", 16, 128, SCANOUT_NAME, SCANOUT_NAME, 0, 1},
+        {"single-buffered XRGB8888 (glFinish)", 32, 256, SCANOUT_NAME, SCANOUT_NAME, 1, 1},
+        {"unknown name (GEM_OPEN -ENOENT): CPU fallback", 32, 256, 9, SCANOUT_NAME, 0, 0},
+        {"no scanout object offered (front 0): CPU path", 32, 256, 0, SCANOUT_NAME, 0, 0},
+        {"pitch below a row: CPU fallback", 32, 128, SCANOUT_NAME, SCANOUT_NAME, 0, 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct fake f;
+        fake_init(&f, 0x4150);
+        f.gb_pipes = 1;
+        f.front_name = cases[i].known;
+        f.front_pitch = cases[i].pitch;
+        f.front_height = 32;
+        struct cm_display d = display(&f, 0, NULL, 0);
+        d.framebuffer_bytes = 0;
+        d.front = cases[i].name;
+        d.color_bits = cases[i].bits;
+        d.color_pitch = cases[i].pitch;
+        if (cases[i].bits == 16) {
+            d.depth_bits = 16;
+            d.stencil_bits = 0;
+        }
+        d.double_buffer = !cases[i].single;
+        struct cm_context *c = cm_create(&d, NULL);
+        assert(c);
+        unsigned frames = cases[i].single ? 1 : 2;
+        for (unsigned n = 0; n < frames; n++) {
+            ClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+            Clear(GL_COLOR_BUFFER_BIT);
+            int e = cases[i].single ? cm_finish(c) : cm_swap(c);
+            struct cm_cost cost;
+            cm_get_cost(c, &cost);
+            assert(e == 0 && cost.error == 0 && cost.submissions >= n + 1);
+        }
+        printf("  GPU present %s: GEM_OPEN %u (refused %u), GEM_OP %u, scanout handle %u reloc read %u write %u, "
+               "CG_DRM_IOCTL_PRESENT %u\n", cases[i].what, f.gem_open, f.open_refused, f.gem_op, f.scanout_handle,
+               f.scanout_read, f.scanout_write, f.presents);
+        if (cases[i].gpu) {
+            uint32_t h = f.scanout_handle;
+            assert(f.gem_open == 1 && f.open_refused == 0 && f.presents == 0);   /* one import, reused */
+            assert(h && f.bo_opened[h] && f.bo_written[h] && (f.scanout_write & RADEON_GEM_DOMAIN_VRAM));
+            assert(f.bo_size[h] == (uint64_t)cases[i].pitch * 32);
+        } else {
+            unsigned cpp = cases[i].bits / 8;
+            assert(f.scanout_handle == 0 && f.presents == frames && f.bad_present == 0 && f.present_unwritten == 0);
+            assert(f.gem_open == (cases[i].name && cases[i].pitch >= 64 * cpp ? 1u : 0u)); /* not retried */
+            assert(f.open_refused == f.gem_open);
+            assert(f.last_present.width == 64 && f.last_present.height == 32 && f.last_present.cpp == cpp);
+        }
+        cm_destroy(c);
+        assert(f.live == 0 && f.bad_close == 0 && f.size_mismatch == 0 && f.other == 0 && f.bad_packet == 0 &&
+               f.bad_reloc == 0);
+        fake_fini(&f);
+    }
+}
+
 int r300_seam_case(void); /* gallium_r300_seam.c */
 
 int main(void) {
@@ -1000,6 +1202,11 @@ int main(void) {
     printf("PASS present: SwapBuffers/glFinish blit into a linear GTT object and one CG_DRM_IOCTL_PRESENT per "
            "frame (XRGB8888 and RGB565, after the blit stream was submitted, target reused, closed with the "
            "screen); kernel refusals reach cm_swap and cm_cost.error; display memory untouched\n");
+    gpu_present_cases();
+    printf("PASS GPU present (round 7): a display naming the owner's scanout object is shown by one blit stream "
+           "writing it (imported once by DRM_IOCTL_GEM_OPEN, VRAM write domain, no CG_DRM_IOCTL_PRESENT; "
+           "XRGB8888, RGB565, glFinish); an unknown name, no name or a short pitch take the CPU path; the "
+           "scanout handle closed with the screen\n");
 
     map_refusals();
     printf("PASS mappings: GEM_MMAP offsets as radeon_mode_dumb_mmap (ILP32 offset space), CG_DRM_IOCTL_MAP "
@@ -1014,10 +1221,16 @@ int main(void) {
      * replayed by the kernel half on its R420 board with R420_cp.bin and
      * the r420 register table, and refused on an R300-family one). */
     triangle_on(&r420, "notiling", "R300_TRIANGLE_R420_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)",
-                0, 0);
+                0, 0, 0);
+    /* Round 7: the same scene swapped on a display naming the owner's
+     * scanout object: the GPU present (tests/host/radeon_kms_r300_present_gpu.cs,
+     * replayed by the kernel half into its scanout object). */
+    triangle_on(&rv350, "notiling", "R300_PRESENT_GPU_DUMP", "default draw path (3D_DRAW_IMMD_2, inline vertices)", 0,
+                1, 1);
     printf("PASS triangle: glClear + one flat triangle on a linear colour buffer, inline and from a vertex buffer "
            "object, buffer objects mapped only through the personality, every mapping, object and descriptor "
-           "released; the same scene swapped: one CG_DRM_IOCTL_PRESENT of the linear GTT blit target\n");
+           "released; the same scene swapped: one CG_DRM_IOCTL_PRESENT of the linear GTT blit target, and "
+           "(round 7) one blit stream into the owner's scanout object\n");
     r300_seam_case();
 
     cm_platform_shutdown();
