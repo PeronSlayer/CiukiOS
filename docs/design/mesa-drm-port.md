@@ -550,7 +550,7 @@ unchanged; verifier + transport instances, `radeon2d/mesa/`).
 | IGP/PCIe GART | `radeon_set_igpgart` 909, `rs600_set_igpgart` 980, `radeon_set_pciegart` 1055 | M | IGP (RS100-RS300) and PCIe families refused by `chip_identity`; needs IGP board |
 | Interrupt, vblank | `radeon_irq.c` all: `radeon_driver_irq_preinstall/postinstall/uninstall` 333/351/369, `radeon_driver_irq_handler` 184, `radeon_acknowledge_irqs` 133, `radeon_enable/disable_vblank` 65/100, `radeon_get_vblank_counter` 258, `radeon_irq_set_state` 39 | **C (r1)** | on the shared core (L.2), installed by `mesa_platform.c irq_install`; GETPARAM `RADEON_PARAM_IRQ_NR` answers the line (`radeon_state.c` 3053-3057); host (`mesa_radeon_cp_test.c irq_path/irq_nr`); QEMU ati-vga rv100 for the install, route, acknowledge and teardown only (see L.4); vblank waits need a real board |
 | SW interrupt waits | `radeon_irq_emit` 287, `radeon_irq_wait` 315, `radeon_wait_irq` 241 (`DRM_WAIT_ON` on `swi_queue`) | P/S | P on the verifier, synchronous (every accepted submission completed before control returns, so the age is reached); the transport's `swi_queue` is now a core queue woken by the real SW interrupt; becomes the wait of async submission (M below) |
-| Async CP | CP running between ioctls (`radeon_cp_start/stop/reset/resume`, `radeon_do_cp_idle` only on demand), ring aging | M | today CP start/idle/stop per submission (the 2D owner needs `CP_CSQ_CNTL` 0); contract L.7.4 (r3, decision 1: in scope): retained claim as Savage's, upstream buffer ages, IRQ or polled completion; host + real board |
+| Async CP | CP running between ioctls (`radeon_cp_start/stop/reset/resume`, `radeon_do_cp_idle` only on demand), ring aging | M | today CP start/idle/stop per submission (the 2D owner needs `CP_CSQ_CNTL` 0); contract L.7.4 (r3, decision 1: in scope): retained claim as Savage's, upstream buffer ages, IRQ or polled completion; round 4: the Radeon design is L.8.1 (Mesa's legacy BO manager spins on the copied `GUI_SCRATCH_REG3`: a kernel-side bound is a prerequisite); host + real board |
 | DMA buffers | `radeon_cp_buffers`/`get_buffers` 2035/2009, `radeon_freelist_get/reset` 1919/1959, VERTEX/INDICES/INDIRECT/VERTEX2, cmdbuf `DMA_DISCARD` | N (client) / P (internal) | no Mesa 7.11.2 r100/r200 caller (`drmDMA` absent; vertex buffers are GART objects through `RADEON_ALLOC`); the one buffer serves `radeon_cp_dispatch_texture`; INDIRECT is `DRM_MASTER` (X server) |
 | Page flip | `radeon_cp_flip` 2212, `radeon_do_init_pageflip` 2183, `radeon_cp_dispatch_flip` 1451, `master_destroy` flip-back 2159 | M | contract L.7.5 (r3, decision 2: approved): full-screen flip lease, CRTC_OFFSET the ring's, cleanup before the heap returns; PRESENT (upstream swap blit into the lease) is today's path |
 | Surfaces | `radeon_surface_alloc/free` 2133/2144 | N (client) | no Mesa 7.11.2 caller; the PCI-GART surface is the module's own |
@@ -568,7 +568,7 @@ its `PATCHES.md`; verifier `rage128/mesa_drm.c`, CCE transport `mesa_cce.c`).
 | Verifier, dispatch | `r128_cce_vertex/indices/blit/clear/swap/stipple`, `r128_emit_state` 231, dispatchers 361-1206 | P | host |
 | Interrupt, vblank | `r128_irq.c` all: `r128_driver_irq_preinstall/postinstall/uninstall`, `r128_driver_irq_handler`, `r128_enable_vblank`, `r128_disable_vblank` (upstream FIXME: leaves the interrupt on), `r128_get_vblank_counter` (software `vbl_received`, one CRTC) | **C (r1)** kernel | compiled into the CCE transport (include guard only), installed by `rage128/mesa_platform.c irq_install`; host (`mesa_r128_cce_test.c irq_path`, `mesa_r128_platform_test.c`); QEMU ati-vga rage128p device evidence including vblank waits (L.4); real board |
 | GETPARAM IRQ_NR | `r128_getparam` (r128_state.c) | **C (r3)** | compiled unchanged (guard moved below it, `PATCHES.md`); the SDK sends `DRM_R128_GETPARAM` (`argument[0]` = param) and the verifier's `r128_getparam` answers `pdev->irq` = the installed line (`r128_mesa_set_irq` at open), the value back in the frame word; host (`mesa_r128_test.c getparam_and_present`, Mesa replays at IRQ_NR 0 and 10) |
-| DMA buffers | `r128_cce_buffers/get_buffers`, `r128_freelist_get` 836, `r128_freelist_reset` 874, `r128_wait_ring` 890 | S/M | S: one 16 KiB buffer copied per control (SDK `drmDMA`), synchronous; M: buffer aging for async submission |
+| DMA buffers, async CCE | `r128_freelist_get` 817, `r128_freelist_reset` 855, `r128_wait_ring` 871 (upstream v6.1.100 lines; compiled into the transport since round 4), dispatch ages (`r128_state.c` 617-634, 675-692, 756-772), `r128_cce_get_buffers/buffers` | **C (r4)** / N (ioctl) | L.8.2: 8 x 16 KiB buffers of the original freelist aged by `LAST_DISPATCH_REG`, the CCE running between requests under a retained claim, Mesa's 2-frame throttle on the hardware `LAST_FRAME_REG`; the `DRM_R128_BUFFERS` ioctl stays excluded (the SDK's `drmDMA` hands its own buffer; each request carries a copy). Host (`mesa_r128_platform_test.c`, `mesa_r128_test.c async_replay`, `r128_mesa_lock_test.c`); QEMU `rage128p`; real board |
 | Page flip | `r128_cce_flip` 1274, `r128_do_init/cleanup_pageflip` 1234/1253, `r128_cce_dispatch_flip` 533 | M | as Radeon |
 | PRESENT | `r128_cce_dispatch_swap` | **C (r3)** | `r128_mesa_present`: the original swap from the private front to the leased scanout (the owner's `scanout` op after the lease check), replacing the hand-built packet; host (`mesa_r128_test.c`, `mesa_r128_platform_test.c` ring check) |
 | Power | no hook in `r128_drv.c`; the DDX's LeaveVT/EnterVT (`R128CCEStop`, GEN_INT_CNTL write-back, CCE_START) | **C (r3)** module / M display | `r128_cce_suspend/resume` (+ the R128_INIT hardware steps after a power loss), `r128_mesa_owner_power`; the display/fbdev power pass that calls it is L.7.3 P1-P6 (open) |
@@ -664,9 +664,27 @@ Round 3 evidence list (lead). QEMU-observable:
 - The power paths need the display side of L.7.3 before any QEMU S3 cycle can exercise them; until then they are
   host evidence only. Async submission and page flip: no code yet.
 
+Round 4 evidence list (lead). QEMU-observable:
+- `-device ati-vga,model=rage128p`, a GL client (any full-screen r128 game or demo): frames render as before while the
+  CCE runs between requests: no `[3d] rage128-mesa` error line, no quarantine, the desktop's pointer moves while the game
+  runs (CPU presents and the pointer pass the parked claim), and after the game exits the desktop's 2D acceleration works
+  again (the poll's release after 20 ms, or the close, gave the 2D registers back). A mode change requested while the
+  game runs is admitted (the pending change releases the claim at the next request or poll) instead of timing out in
+  `mode_inflight_wait`. QEMU's `ati.c` executes the CCE only as far as its model goes (the lead's device check: whether
+  `PM4_BUFFER_DL_WPTR` with `PM4_MICRO_CNTL` FREERUN is consumed asynchronously and `GUI_SCRATCH_REG0/1` written from
+  the ring); if the model completes synchronously the run still proves the claim lifecycle, not the overlap.
+- Any display: the canonical boot smoke (no boot path changes).
+- Real Rage 128 board or tester log: no `[3d]` fault line during a game; the frame rate is the measurement (CPU and GPU
+  overlap within a frame; PRESENT still waits for its own swap).
+
 ### L.5 Round plan
 
-Round 3 (2026-11-25, this): lead decisions 1-7 (L.7). Closed: registry `-ENOENT` membership answer and the DRI1 slot's
+Round 4 (2026-11-25, this): directive "Round 4" (L.8). Closed: Rage 128 asynchronous CCE with the upstream DMA buffer
+lifecycle (L.8.2). Written: the per-family ring/DMA amendment for Radeon, MGA, Mach64 and i810 (L.8.1), the
+implementation plans of page flip (L.8.3) and of the display side of power (L.8.4). Not implemented in round 4: Radeon
+async (next: its prerequisite is L.8.1's age bound), MGA/Mach64/i810 async, page flip, the display side of power.
+
+Round 3 (2026-11-25, closed): lead decisions 1-7 (L.7). Closed: registry `-ENOENT` membership answer and the DRI1 slot's
 recovery (decision 7); r128 GETPARAM IRQ_NR and PRESENT through the original `r128_cce_dispatch_swap`; the power paths
 of the Radeon and Rage 128 modules with the upstream resume functions (decision 6, module side). Contracts written, not
 implemented: the display/fbdev power pass (L.7.3), asynchronous submission with the upstream DMA buffer lifecycle (L.7.4,
@@ -862,6 +880,7 @@ Per family:
 | UniChrome | AGP command ring | — | fx-viadrm lane | — |
 
 Status in round 3: contract only (no family switched); Rage 128 then Radeon are the next implementation steps.
+Status in round 4: Rage 128 implemented (L.8.2); the per-family amendment for the others is L.8.1.
 
 #### L.7.5 Page flip through the lease (decision 2)
 
@@ -894,3 +913,144 @@ Status in round 3: contract only.
 The DRI1 modules use `drm/dri1_irq` (fx-viadrm switches to it); KMS-era Linux 6.1.100 modules use the compiled
 `drm_vblank.c` of fx-gpuplat's linuxdrm. `WGL_EXT_swap_control` (3) and the Savage3D/4/ProSavage/Twister admission (5,
 fx-savagefam) are other lanes.
+
+### L.8 Round 4 (2026-11-25): asynchronous DMA, the per-family ring amendment, flip and power plans
+
+Directive section "Round 4" (2026-11-25 03:58). Sources, in addition to L.7 (upstream line numbers of the pinned
+originals): Linux v6.1.100 `r128_cce.c` 197-266 (`r128_do_cce_flush/idle/start/stop`), 817-886 (`r128_freelist_get/reset`,
+`r128_wait_ring`), `r128_drv.h` 404-405, 445-560
+(ring macros, `R128_BROKEN_CCE` mirror, `VB_AGE_TEST_WITH_RETURN`), `r128_state.c` 571-775 (vertex/indirect/indices
+dispatch; their ages at 618, 676, 757), 778-880 (blit), `r128_cce.c` 556-559 (`LAST_FRAME_REG`/`LAST_DISPATCH_REG` at init); Linux v4.4 `radeon_state.c` 1585 (`radeon_cp_discard_buffer`: age =
+`++last_dispatch`); Mesa 7.11.2 `r128_ioctl.c` 48, 58-101 (`R128_TIMEOUT`, `r128GetBufferLocked` retrying `drmDMA`),
+103-166 (`r128FlushVerticesLocked`: discard 1, or 0 for all but the last cliprect chunk), 217-244
+(`R128_MAX_OUTSTANDING` 2, `r128WaitForFrameCompletion` spinning on MMIO `LAST_FRAME_REG`), `radeon_bo_legacy.c` 171-242
+(`legacy_get_current_age`: r100/r200 read MMIO `GUI_SCRATCH_REG3`; `legacy_wait_pending` spins with `usleep(10)`),
+640-690 (`DRM_RADEON_TEXTURE` retried on `-EAGAIN`), `radeon/server/radeon_dri.h` 54 (`RADEON_DEFAULT_CP_TIMEOUT` 10000
+us); xf86-video-r128 6.12.1 `r128_dri.c` 681-700 (`drmAddBufs` of `R128_BUFFER_SIZE`), 1238-1290 (page flip enable),
+`r128_driver.c` 1053 (`bufSize` = `R128_DEFAULT_BUFFER_SIZE`, 2 MB); CiukiOS `drivers/fbdev.c` 2304-2362
+(`fbdev_render3d_enter/leave/park/park_screen/resume`), 1768-1800 (`change_begin`'s wait for `accel_inflight`),
+`core/render3d_transport.c` 103-128 (the service reservation that serialises the display worker's poll with every
+client request), `s3savage/savage3d.c` 2850-2960 (the Savage retained claim this follows).
+
+#### L.8.1 The ring/DMA sharing amendment, per family (decision 1)
+
+Common to every family (the Savage model, L.7.4 A1-A7):
+- The owner's 3D section (`enter` op) resumes a parked claim (`fbdev_render3d_resume`) or enters a new one
+  (`fbdev_render3d_enter`); leaving it parks the claim (`fbdev_render3d_park_screen(true)`, `fbdev_render3d_park`) while the
+  engine runs the client's queued work, else leaves. A quarantined client (owner `ready` cleared) or a lost owner never
+  parks. A pending mode change (`fbdev_change_pending`) releases at the end of the request instead of parking, so a
+  continuously rendering game no longer makes `change_begin` time out after `FBDEV_INFLIGHT_BOUND_MS`.
+- The display worker's `drm_driver.poll` (from `drm_reap`, under the render3d service reservation, which also
+  serialises every client request: no race on the platform's claim state) releases a parked claim after 20 ms without a
+  request (Savage's `SAVAGE3D_MESA_HOLD_US`) or at once for a pending mode change. Close releases inside its section.
+  Release = the module's flush/idle, the engine stopped, the 2D owner's registers (saved at the first request after the
+  last release) written back, the 2D engine idle; a failure is the owner's loss (quarantine, everything pinned).
+- PRESENT waits for its own swap before the claim parks: nothing a parked claim queued writes the scanout, so the
+  desktop's CPU presents and pointer may pass it (`present_begin_cpu`); the client's requests only write its private
+  planes (the verifier's target policy).
+- Every wait is bounded (2 s, then the owner's loss); waits release the presenter for a scheduler tick
+  (`fbdev_render3d_sleep`), the claim kept.
+
+| Family | Shared with the 2D owner | Queue, buffers, ages | Mesa-visible completion | Prerequisites / status | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| Rage 128 | CCE, the 19 `shared_registers` of mesalock | CCE ring kept running; 8 x 16 KiB buffers of the original freelist, aged by the dispatch's `LAST_DISPATCH_REG` write | `LAST_FRAME_REG` (Mesa's frame throttle) | **implemented (r4), L.8.2** | host; QEMU `rage128p`; real board |
+| Radeon R100/R200 | CP (`CP_CSQ_CNTL`), the mesalock register set | CP ring kept running (`radeon_do_cp_start` once, the original `BEGIN_RING`/`ADVANCE_RING`/`COMMIT_RING` with `radeon_wait_ring` bounded); `RADEON_MESA_BUFFERS` 1 -> 4 x 64 KiB (GART layout: buffers at 128 KiB, client heap from 384 KiB, 640 KiB of the 1 MiB GART), the verifier's private `radeon_freelist_get` reading the hardware's scratch snapshot (refreshed by its `udelay`, `usec_timeout` = the DDX's `RADEON_DEFAULT_CP_TIMEOUT` 10000 us: the original loop is the bounded wait; `-EAGAIN` beyond it is retried by Mesa, `radeon_bo_legacy.c` 652) | `GUI_SCRATCH_REG0-3`: `LAST_FRAME`, `LAST_DISPATCH`, `LAST_CLEAR`, `LAST_SWI`; `IRQ_WAIT` routed to the transport's original `radeon_wait_irq` (real SW interrupt on the installed core queue, else the polled `LAST_SWI_REG`, `DRM_WAIT_ON` 3 s) | **next (round 5)**. Prerequisite found in round 4: Mesa's legacy BO manager waits for a GART/VRAM buffer by spinning on the copied `GUI_SCRATCH_REG3` with `usleep(10)` (`legacy_wait_pending`), which nothing refreshes between replies (as r128's frame spin): either (a) a reply waits, bounded, until the scratch reaches the ages the verifier emitted for this client's pending objects, or (b) the SDK's `usleep` refreshes the copied page through a pointer-free AGES control (decision R4-1 of the round 4 report); `scratch_after`'s emulation goes only once one of them holds. CPU GART writes (`CM_RADEON_GART_WRITE`) are ordered by those ages (Mesa rewrites a GART object only after its age passed) | host transport model with a consuming CP; QEMU `rv100` (polled path only: no SW interrupt in `ati.c`); real board |
+| Matrox G200/G400 | DWGCTL engine, the 2D owner's MMIO drawing registers | retained primary DMA (`mga_do_dma_flush`, the wrap of `mga_dma.c` 160-215, `PRIMADDRESS`/`PRIMEND` kept between requests); the original `mga_freelist_get` (`mga_dma.c`) aged by the SOFTRAP fences of round 2 (`last_fence_retired`); WARP microcode reloaded at the first request after a release (as each submission does today) | fences (round 2), `mga_wait_fence` | park/hold in the `matrox3d` owner, as `rage128/mesa_platform.c` | host; real board (no QEMU model) |
+| Mach64 Rage Pro/LT Pro/Mobility | the GUI FIFO (MMIO 2D stalls behind bus-master DMA) | bus-master descriptor ring (`mach64_do_dma_flush`, `mach64_bm_dma_test`, `DMAMode "async"` of the DDX, `atidri.c`), ring head as the age; MMIO pseudo-DMA stays the S mode | ring head / `mach64_do_wait_for_idle` | kick/test registers added to the client allow-list; retained claim mandatory (2D MMIO must not run while BM runs) | real board only |
+| i810/i815 | the LP ring | ring + batch buffers (`i810_dma_dispatch_vertex` with `CMD_OP_BATCH_BUFFER`), status-page ages (`I810_BUF_HARDWARE` states) | status page | GTT (the agpgart i810/i815 bridge, M in L.3) first | real board only |
+| Savage4 family / UniChrome | — | fx-savagefam / fx-viadrm lanes | — | not this lane | — |
+
+#### L.8.2 Rage 128 asynchronous CCE (implemented, round 4)
+
+Transport (`rage128/mesa_cce.c`, `mesa_cce.h`):
+- `R128_CCE_BUFFERS` 8 x `R128_CCE_BUFFER_BYTES` 16 KiB after the ring and the read-pointer page (`R128_CCE_DMA_BYTES`
+  397312, within the 512 KiB resident reservation); `dev->dma` lists them as `drm_legacy_addbufs_sg` would (bus address
+  = GART offset). The DDX's default is 128 such buffers (2 MiB); 8 keep the reservation.
+- The original `r128_freelist_get`, `r128_freelist_reset` and `r128_wait_ring` are compiled into the transport (guard
+  moved, `third_party/linux-dri1-drm/r128/PATCHES.md`; the `DRM_R128_BUFFERS` ioctl stays excluded).
+- `r128_cce_buffer`: reserves the next free buffer (`r128_freelist_get`: never handed out, or pending with an age the
+  hardware's `LAST_DISPATCH_REG` passed, within the module's `usec_timeout`); the same buffer until a queue consumes it
+  (A4).
+- `r128_cce_queue`: starts the CCE if stopped (`r128_do_cce_start`), waits for ring space with the module's
+  `r128_wait_ring` on the real read pointer and refuses (`-EBUSY`, nothing written) when it times out (upstream's
+  `BEGIN_RING` ignores that timeout, its FIXME). It asks for one dword more than the request: `r128_wait_ring(n)`
+  accepts `space == n`, so upstream can fill the ring exactly, leaving tail == head, which the CCE reads as an empty
+  ring (every unconsumed command lost; found by the stalled-engine host test); the tail never reaches the head here.
+  It then copies the vertices into the reserved buffer, writes the words with the
+  module's `BEGIN_RING`/`OUT_RING`/`ADVANCE_RING` (its `R128_BROKEN_CCE` mirror) and `COMMIT_RING`; the buffer is then
+  pending with `buf_priv->age`. An age below the previous one (the verifier's `VB_AGE_TEST_WITH_RETURN` idled and
+  restarted at 0) runs the original `r128_freelist_reset` first, as that same module instance does.
+- `r128_cce_release`: `r128_do_cce_flush`, `r128_do_cce_idle`, `r128_do_cce_stop` (the end every synchronous submission
+  had; no engine reset). `r128_cce_ages`: the hardware's `LAST_FRAME_REG`/`LAST_DISPATCH_REG`.
+
+Verifier (`rage128/mesa_drm.c`) with the host's optional `buffer`/`queue`/`ages` (`mesa_drm.h`):
+- VERTEX, INDICES and BLIT reserve the buffer before emission and emit with its bus address (`buffer.bus_address`, the
+  map offset for indices); `discard` is 1 for every such request (each copied request lands in its own buffer; Mesa's
+  `discard 0` of a multi-cliprect chunk names a buffer its next request re-sends, here as a new copy); upstream then ages
+  the buffer and writes `LAST_DISPATCH_REG`.
+- Upstream ages a discarded buffer with `last_dispatch` before the increment, so the first age 0 equals the register
+  value `r128_do_init_cce` writes and `age <= done_age` could free it before the CCE ran it (Radeon pre-increments,
+  `radeon_state.c` 1585). The verifier's count starts at 1 on this transport.
+- Requests without a buffer (CLEAR, SWAP, STIPPLE, PRESENT, depth spans) are queued too; CCE_IDLE is the host's idle.
+- Replies: `sequence_lo` = the SAREA `last_frame` (swaps dispatched), `sequence_hi` = the frame the hardware completed
+  (`LAST_FRAME_REG`; on a synchronous transport, `last_frame`). After a SWAP the reply waits, bounded, until
+  `last_frame - LAST_FRAME_REG <= R128_MAX_OUTSTANDING` (2): the test Mesa's `r128WaitForFrameCompletion` spins on before
+  its next swap.
+- SDK (`sdk/mesa/drivers/r128/r128.c`): the SAREA `last_frame` = `sequence_lo`, the copied `LAST_FRAME_REG` =
+  `sequence_hi` when within 2 frames, else `sequence_lo` (a kernel before round 4 sent `last_dispatch` there): Mesa's
+  spin, which nothing refreshes, always ends.
+
+Platform and owner (`rage128/mesa_platform.c`, `mesa_owner.c`): the L.8.1 claim (`queue` saves the 19 shared registers
+at the first request after a release; `section_enter`/`section_leave`; `poll`; `release` at close; PRESENT runs the
+original swap then the transport's idle). `buffer` retries `r128_freelist_get` passes with a presenter sleep between
+them, as Mesa retries `drmDMA`, up to 2 s; `ages` waits likewise; beyond that the owner is lost. A synchronous
+`submit` remains for a verifier without the asynchronous ops (refused while the CCE is retained). Power with a parked
+claim: suspend stops the CCE (the DDX's CCE_STOP), keeps the 2D owner's saved registers for resume and clears the
+retained state; the next request restarts the CCE under the still-parked claim.
+
+Evidence (host, ASan+UBSan): `mesa_r128_platform_test.c` (CCE model consuming the ring as time passes: first request
+parks with the CCE running, the next resumes; eight stalled BLITs take buffers 0-7 and the ninth waits on
+`LAST_DISPATCH_REG` then reuses buffer 0; the third stalled SWAP sleeps until two frames are pending; CCE_IDLE shows the
+hardware at the dispatched frame; the poll keeps the claim before the hold and releases it after, registers back and
+the CCE stopped; a pending mode change releases at once; PRESENT's swap decoded into the scanout before the park; power
+with the claim parked; the buffer and frame waits give up after 2 s); `mesa_r128_test.c async_replay` (real Mesa
+r128 through the SDK and the asynchronous verifier against an engine 40 requests late: 12 frames, all 8 buffers,
+buffer and frame waits, the hardware at most 2 swaps behind, Mesa's spin ended); `r128_mesa_lock_test.c` (parked claims
+under the presenter model: no register access outside a claim, the desktop's 2D refused while a claim is held, the
+poll thread's releases).
+
+#### L.8.3 Page flip (decision 2): implementation plan (not implemented in round 4)
+
+F1-F7 (L.7.5) map to these code points; the module side is upstream, the lease side is the display owner's:
+- Lease and ABI: the flip lease is a full-screen present lease whose mode equals the OPEN's geometry and format; OPEN
+  reports it in `ciuki_drm_info` (a new flag; `abi.h` row and `abi_layout_test.c`), the SDK then sets
+  `pfAllowPageFlip` in its SAREA (as `R128EnablePageFlip`, `r128_dri.c` 1238-1280) and Mesa's swap becomes FLIP.
+- Open layout: front and back at the CRTC's offset alignment with the mode's pitch (`color_pitch == fb->pitch`), inside
+  the heap; the verifier admits `DRM_R128_FLIP`/`DRM_RADEON_FLIP` only for such a client (today `-EOPNOTSUPP`, and
+  `pfAllowPageFlip`/`pfCurrentPage` in a request are refused).
+- `CRTC_OFFSET` ownership: `fbdev_render3d_enter` calls `scanout_home_locked` (fx-deskaccel round 3) at every section;
+  while a flip lease is active it must not, nor the desktop's own flip; the module's `*_do_init_pageflip` saves
+  `CRTC_OFFSET`/`CRTC_OFFSET_CNTL` at the first FLIP.
+- Cleanup order: `r128_do_cleanup_pageflip` (r128 `r128_driver_preclose`) / Radeon's `master_destroy` flip-back runs on the
+  transport and is proven idle (release) before close frees the heap or the lease revoke returns, and before any
+  console takeover (panic screen, recovery) touches the scanout.
+- Families: Rage 128, Radeon, then i810 after its GTT. Evidence: host (FLIP refused without a flip lease; packets;
+  cleanup before the heap returns); QEMU `ati-vga` (the lead's check whether `ati.c` scans out at `CRTC_OFFSET`); real
+  boards.
+
+#### L.8.4 The display side of power (decision 6): implementation plan (not implemented in round 4)
+
+L.7.3 P1-P6 map to these code points (display owner's files; every family keeps today's path without the new op, P4):
+- `core/display.c display_power_suspend` refuses today with a full-screen lease (`fullscreen_display`,
+  `present_provider`) and otherwise uses `fbdev_change_begin` (accelerator stop, new generation at the commit). New path
+  when the bound accelerator has a `power` op: `grants_display_suspend`, then an fbdev power transaction (new
+  `fbdev_power_begin`: sets the change-pending state so a parked claim is released by its next request or poll (L.8.1),
+  waits for `accel_inflight` as `change_begin` does, then refuses `fbdev_render3d_enter/resume` with `-EBUSY` until
+  `fbdev_power_end`), `acceleration->power(ctx,false)` (the 2D owner idles and calls `*_mesa_owner_power(false)`), the
+  driver's `power(mode,false)` (VBE state save); resume: `driver->power(mode,true)`, `acceleration->power(ctx,true)`
+  (2D engine re-initialised, `*_mesa_owner_power(true)`), `fbdev_power_end` without `fbdev_change_commit`: the
+  framebuffer claim and its generation survive, so the render3d service, the lease and the client stay bound (P3).
+- `include/ciuki/accel.h` (`struct accel_ops` gains `power`; `display_driver.power` already exists, `display_driver.h` 201),
+  `drivers/fbdev.c` (and its `fbdev.h` declarations), and the 2D owners
+  (`rage128/driver.c`/`engine.c`, `radeon2d`) wire the op. Evidence: host (a power cycle with a parked client, its next
+  request served); QEMU S3 on `ati-vga` (lead); real boards.

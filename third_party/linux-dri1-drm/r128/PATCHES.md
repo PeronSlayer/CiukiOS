@@ -18,8 +18,11 @@ functions into the CCE transport (`docs/design/mesa-drm-port.md`, section
 "fx-legacydrm"). fx-legacydrm round 3 moved the `r128_state.c` guard below
 `r128_getparam`, which the client verifier now compiles unchanged for
 GETPARAM `R128_PARAM_IRQ_NR` (the guard still excludes `r128_driver_preclose`,
-`r128_driver_lastclose` and the ioctl table). `r128_drv.c` is unchanged and not compiled (Linux PCI and
-module registration belong to the existing display owner).
+`r128_driver_lastclose` and the ioctl table). fx-legacydrm round 4 moved the `r128_cce.c` guard of the CCE transport
+from the freelist section to `r128_cce_get_buffers`: the transport now compiles the original `r128_freelist_get`,
+`r128_freelist_reset` and `r128_wait_ring` (its asynchronous DMA buffers, `docs/design/mesa-drm-port.md` L.8.2); the
+`DRM_R128_BUFFERS` ioctl (`r128_cce_get_buffers`, `r128_cce_buffers`) stays excluded. `r128_drv.c` is unchanged and
+not compiled (Linux PCI and module registration belong to the existing display owner).
 
 The `(1U << 31)` changes in `r128_drv.h` make the constants unsigned, as the
 kernel's `-Werror` build requires for a shift into the sign bit; the values
@@ -120,20 +123,20 @@ are unchanged.
  	dev_priv->is_pci = init->is_pci;
  
  	if (dev_priv->is_pci && !dev->sg) {
-@@ -762,6 +780,7 @@
- 	return -EINVAL;
+@@ -885,6 +903,7 @@
+ 	return -EBUSY;
  }
  
 +#ifndef CIUKI_R128_HW_PORT
- /* ================================================================
-  * Freelist management
-  */
+ static int r128_cce_get_buffers(struct drm_device *dev,
+ 				struct drm_file *file_priv,
+ 				struct drm_dma *d)
 @@ -942,3 +961,6 @@
  
  	return ret;
  }
 +
-+#endif /* Linux freelist/DMA ioctl; private owner has one copied buffer. */
++#endif /* Linux DRM_R128_BUFFERS ioctl: the transport hands no buffer to a client. */
 +#endif /* Linux lifecycle or CiukiOS private hardware transport. */
 --- a/r128_drv.h
 +++ b/r128_drv.h

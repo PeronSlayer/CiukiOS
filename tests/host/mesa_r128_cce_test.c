@@ -172,6 +172,37 @@ int main(void) {
         assert(m.submits==before+100);
         m.reg[0x40/4]=0;
     }
+    /* fx-legacydrm round 4 (L.8.2): the asynchronous queue on a CCE that
+     * stops consuming. Buffers are reserved by the original freelist (the
+     * same one until consumed); each queue leaves the CCE running (FREERUN)
+     * without waiting. When the ring is full the module's r128_wait_ring
+     * times out and the request is refused before a word is written (the
+     * tail, WPTR and ring contents unchanged; upstream's BEGIN_RING would
+     * have written over unconsumed commands). Release flushes, idles and
+     * stops the CCE once it consumed everything. */
+    {
+        uint32_t bus=0,again=0,frame=0,dispatch=0;
+        assert(!r128_cce_buffer(c,&bus) && bus==R128_CCE_VERTEX_GPU && !r128_cce_buffer(c,&again) && again==bus);
+        assert(r128_cce_queue(c,stream,9,vertices,R128_CCE_BUFFER_BYTES+4,1)==-22);   /* larger than a DMA buffer: refused before any read */
+        assert(!r128_cce_queue(c,stream,9,vertices,R128_CCE_BUFFER_BYTES,1) && r128_cce_running(c));
+        assert(m.reg[0x7fc/4]&(1u<<30));
+        assert(!memcmp((unsigned char *)m.dma[0].p+R128_CCE_VERTEX_OFFSET,vertices,R128_CCE_BUFFER_BYTES));
+        assert(!r128_cce_buffer(c,&bus) && bus==R128_CCE_VERTEX_GPU+R128_CCE_BUFFER_BYTES);   /* buffer 0 pending */
+        m.reg[0x15e0/4]=7;m.reg[0x15e4/4]=1;
+        assert(!r128_cce_ages(c,&frame,&dispatch) && frame==7 && dispatch==1);
+        m.stuck=1;unsigned queued=0;int e=0;
+        uint32_t block[1024];for(unsigned i=0;i<1024;i++)block[i]=0x80000000u;
+        while(!(e=r128_cce_queue(c,block,1024,NULL,0,0)))queued++;
+        assert(e==-16 && queued>=60 && queued<64);
+        uint32_t wptr=m.reg[0x714/4];unsigned char *ring=m.dma[0].p;
+        unsigned char *copy=malloc(R128_CCE_RING_BYTES);assert(copy);memcpy(copy,ring,R128_CCE_RING_BYTES);
+        assert(r128_cce_queue(c,block,1024,NULL,0,0)==-16 && m.reg[0x714/4]==wptr && !memcmp(copy,ring,R128_CCE_RING_BYTES));
+        free(copy);
+        assert(r128_cce_release(c)==-16 && r128_cce_running(c));   /* not idle: still running, nothing stopped */
+        m.stuck=0;m.reg[0x710/4]=m.reg[0x714/4]&0x7fffffffu;
+        assert(!r128_cce_release(c) && !r128_cce_running(c) && !m.reg[0x7fc/4]);
+        assert(!r128_cce_release(c));   /* not running: nothing to do */
+    }
     unsigned submits=m.submits;
     assert(r128_cce_submit_private(c,stream,R128_CCE_RING_BYTES/4,NULL,0)==-22 && m.submits==submits);
     m.stuck=1;assert(r128_cce_submit_private(c,stream,9,NULL,0)==-16 && m.delays>=20000);
@@ -183,7 +214,8 @@ int main(void) {
     assert(r128_cce_begin(c)==-12 && !m.master);assert(!r128_cce_destroy_private(c) && !m.allocations);
     puts("r128 PCI CCE: real upstream GART/firmware/init/start/stop/reset, private addresses, wrap, suspend/resume "
          "(DDX LeaveVT/EnterVT with the original R128_INIT steps after a power loss, fx-legacydrm round 3), bounded "
-         "timeout, pinned retention and release PASS");
+         "timeout, pinned retention and release; asynchronous queue (fx-legacydrm round 4): freelist reservation, "
+         "CCE kept running, ring-full refusal writing nothing, release after idle PASS");
     /* fx-legacydrm: the original r128_irq.c on the shared DRI1 core. */
     irq_path(&h,firmware);
 }

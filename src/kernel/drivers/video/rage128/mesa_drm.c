@@ -7,6 +7,9 @@
 #include "../../../../../sdk/mesa/drivers/r128/wire.h"
 #include "../../../../../third_party/linux-dri1-drm/r128/r128_drv.h"
 #define RING_WORDS 65536u
+/* fx-legacydrm round 4: Mesa 7.11.2 r128_ioctl.c 217 R128_MAX_OUTSTANDING,
+ * the swaps r128WaitForFrameCompletion lets the hardware lag behind. */
+#define R128_MAX_OUTSTANDING 2u
 /* fx-legacydrm round 3: the struct pci_dev r128_getparam reads
  * (to_pci_dev(dev->dev)->irq): the line of the owner's installed interrupt. */
 struct pci_dev { int irq; };
@@ -223,6 +226,14 @@ struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *h,const struct r
     m->buffer_list[0]=&m->buffer;m->dma=(struct drm_device_dma){m->buffer_list,1};
     m->map=(drm_local_map_t){.offset=h->dma_address?h->dma_address:c->dma_first,.size=CM_R128_BUFFER_BYTES,.handle=m->vertices};
     m->device=(struct drm_device){.dev_private=p,.dma=&m->dma,.agp_buffer_map=&m->map,.dev=&m->pci};
+    /* fx-legacydrm round 4 (L.8.2): Linux r128 ages a discarded buffer with
+     * the SAREA last_dispatch before incrementing it (v6.1.100 r128_state.c
+     * 618, 676, 757), so the first buffer's age 0 equals the LAST_DISPATCH_REG
+     * value r128_do_init_cce writes (r128_cce.c 559) and r128_freelist_get
+     * (`age <= done_age`) could hand it out before the CCE ran it; radeon
+     * pre-increments (radeon_state.c 1585). On the asynchronous transport the
+     * count starts at 1: every age is then above the initial register value. */
+    if(h->buffer && h->queue && h->ages) m->last_dispatch=1;
     return m;
 }
 void r128_mesa_set_irq(struct r128_mesa *m,uint32_t irq) { if(m) m->pci.irq=irq<=15u?(int)irq:0; }
@@ -231,9 +242,31 @@ void r128_mesa_destroy(struct r128_mesa *m) {
     if(m->temp) h.free(h.ctx,m->temp);
     if(m->ring) h.free(h.ctx,m->ring);if(m->vertices) h.free(h.ctx,m->vertices);h.free(h.ctx,m);
 }
+/* fx-legacydrm round 4 (L.8.2): the asynchronous transport, when the host
+ * provides it (mesa_drm.h buffer/queue/ages). */
+static bool async(const struct r128_mesa *m) { return m->host.buffer && m->host.queue && m->host.ages; }
+/* The staged words of a request without a DMA buffer (CLEAR, SWAP,
+ * STIPPLE, PRESENT, depth spans): queued on the asynchronous transport,
+ * submitted and completed on a synchronous one. */
+static int submit_words(struct r128_mesa *m,const void *vertices,unsigned bytes) {
+    if(!m->upstream.ring.tail) return 0;
+    if(async(m)) return m->host.queue(m->host.ctx,m->ring,m->upstream.ring.tail,NULL,0,0);
+    return m->host.submit(m->host.ctx,m->ring,m->upstream.ring.tail,vertices,bytes);
+}
 static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire *w,const void *payload,
                        uint32_t stipple_user,uint32_t *frame,uint32_t *dispatch) {
     int e=preflight(m,cmd,w,payload,w->vertex_bytes);if(e) { m->stats.rejected++;return e; }
+    /* fx-legacydrm round 4 (L.7.4 A3/A4): a request that dispatches a DMA
+     * buffer emits into the transport's next free one, reserved before
+     * emission; a request refused from here on keeps it reserved for the
+     * next. */
+    bool buffered=async(m) && (cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES || cmd==DRM_R128_BLIT);
+    if(buffered) {
+        uint32_t bus=0;
+        e=m->host.buffer(m->host.ctx,&bus);
+        if(e) { m->stats.rejected++;return e; }
+        m->buffer.bus_address=bus;m->map.offset=bus;
+    }
     m->error=0;m->temp_used=0;m->state=w->state;m->state.last_frame=m->last_frame;m->state.last_dispatch=m->last_dispatch;
     /* Each copied submission is self-contained, including first-client clips. */
     m->state.dirty=R128_UPLOAD_ALL;
@@ -251,12 +284,18 @@ static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wir
         if(e) { m->stats.rejected++;return e; }
         *frame=(uint32_t)value;*dispatch=m->last_dispatch;return 0;
     }
+    /* fx-legacydrm round 4: on the asynchronous transport every buffer is
+     * discarded (discard 1: upstream ages it and writes LAST_DISPATCH_REG).
+     * Each copied request lands in its own transport buffer, so no client
+     * keeps one across requests (Mesa's discard 0 of a multi-cliprect flush
+     * names the buffer it re-sends in the next request: here that next
+     * request carries its own copy). */
     switch(cmd) {
     case DRM_R128_VERTEX: {
-        drm_r128_vertex_t v={(int)a[0],0,(int)a[1],(int)a[2]};e=r128_cce_vertex(&m->device,&v,&m->file);break;
+        drm_r128_vertex_t v={(int)a[0],0,(int)a[1],buffered?1:(int)a[2]};e=r128_cce_vertex(&m->device,&v,&m->file);break;
     }
     case DRM_R128_INDICES: {
-        drm_r128_indices_t i={(int)a[0],0,(int)a[1],(int)a[2],(int)a[3]};e=r128_cce_indices(&m->device,&i,&m->file);break;
+        drm_r128_indices_t i={(int)a[0],0,(int)a[1],(int)a[2],buffered?1:(int)a[3]};e=r128_cce_indices(&m->device,&i,&m->file);break;
     }
     case DRM_R128_BLIT: {
         drm_r128_blit_t b={0,(int)a[0],(int)a[1],(int)a[2],(uint16_t)a[3],(uint16_t)a[4],(uint16_t)a[5],(uint16_t)a[6]};
@@ -274,10 +313,23 @@ static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wir
     default:e=-EOPNOTSUPP;break;
     }
     if(!e) e=m->error;
-    if(!e && m->upstream.ring.tail) e=m->host.submit(m->host.ctx,m->ring,m->upstream.ring.tail,m->vertices,CM_R128_BUFFER_BYTES);
+    uint32_t done=m->state.last_frame;
+    if(!e && buffered && !m->buffer.pending) e=-EINVAL;   /* upstream aged every buffered request (discard 1) */
+    if(!e && buffered) e=m->host.queue(m->host.ctx,m->ring,m->upstream.ring.tail,m->vertices,CM_R128_BUFFER_BYTES,
+                                       m->buffer_private.age);
+    else if(!e) e=submit_words(m,m->vertices,CM_R128_BUFFER_BYTES);
+    /* fx-legacydrm round 4 (A5): what Mesa reads as LAST_FRAME_REG is the
+     * hardware's; after a SWAP the reply waits (bounded) until at most
+     * R128_MAX_OUTSTANDING swaps are pending, the test Mesa's
+     * r128WaitForFrameCompletion spins on before its next swap, so the
+     * client's spin on the copied register page always ends. */
+    if(!e && async(m)) {
+        uint32_t hw_dispatch=0;
+        e=m->host.ages(m->host.ctx,m->state.last_frame,cmd==DRM_R128_SWAP?R128_MAX_OUTSTANDING:UINT32_MAX,&done,&hw_dispatch);
+    }
     if(e) { m->stats.rejected++;return e; }
     m->last_frame=m->state.last_frame;m->last_dispatch=m->state.last_dispatch;
-    *frame=m->last_frame;*dispatch=m->last_dispatch;
+    *frame=m->last_frame;*dispatch=done;
     m->stats.submissions++;m->stats.words+=m->upstream.ring.tail;
     if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) m->stats.draws++;
     return 0;
@@ -343,7 +395,7 @@ int r128_mesa_present(struct r128_mesa *m,uint32_t scanout,uint32_t pitch) {
     dev_priv->front_pitch_offset_c=front;dev_priv->back_pitch_offset_c=back;
     m->state.last_frame=m->last_frame;
     int e=m->error;
-    if(!e) e=m->host.submit(m->host.ctx,m->ring,dev_priv->ring.tail,NULL,0);
+    if(!e) e=submit_words(m,NULL,0);
     if(e) { m->stats.rejected++;return e; }
     m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
     return 0;
@@ -379,7 +431,7 @@ int r128_mesa_transfer(struct r128_mesa *m,uint32_t plane,uint32_t at,void *data
             m->temp_used=0;m->error=0;m->upstream.ring.tail=0;m->upstream.ring.space=RING_WORDS*4;
             e=write?r128_cce_dispatch_write_span(&m->device,&d):r128_cce_dispatch_read_span(&m->device,&d);
             if(!e)e=m->error;
-            if(!e)e=m->host.submit(m->host.ctx,m->ring,m->upstream.ring.tail,NULL,0);
+            if(!e)e=submit_words(m,NULL,0);
             if(!e)e=m->host.idle(m->host.ctx);
             if(!e && !write)e=m->host.memory(m->host.ctx,c->dma_first,p,n,0);
         }

@@ -20,6 +20,21 @@ struct r128_mesa_host {
     int (*write)(void *,unsigned,uint32_t);
     uint32_t dma_address;
     int (*memory)(void *,uint32_t,void *,uint32_t,int);
+    /* fx-legacydrm round 4 (lead decision 1; docs/design/mesa-drm-port.md
+     * L.7.4 A1-A7, L.8.2), optional, all three or none: the asynchronous
+     * transport. buffer reserves the transport's next free DMA buffer (the
+     * original r128_freelist_get by LAST_DISPATCH_REG age) and returns its
+     * bus address before emission (A3); the same buffer until a queue
+     * consumes it, so a refused request consumes nothing (A4). queue
+     * replaces submit: the words go to the running CCE, the vertices (bytes
+     * > 0) into the reserved buffer aged `age`; nothing waits for the
+     * engine. ages returns the hardware's LAST_FRAME_REG/LAST_DISPATCH_REG
+     * (A5) after waiting, bounded, until frame - LAST_FRAME_REG <=
+     * outstanding (Mesa's r128WaitForFrameCompletion test; UINT32_MAX: no
+     * wait). */
+    int (*buffer)(void *,uint32_t *);
+    int (*queue)(void *,const uint32_t *,unsigned,const void *,unsigned,uint32_t);
+    int (*ages)(void *,uint32_t frame,uint32_t outstanding,uint32_t *,uint32_t *);
 };
 struct r128_mesa_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
@@ -60,9 +75,20 @@ struct r128_mesa_owner {
      * r128_cce_dispatch_swap into it (r128_mesa_present). When set, present
      * is not used (fixtures without a verifier submission keep present). */
     int (*scanout)(void *,const struct r128_mesa_config *,const struct fb_device *,uint32_t *,uint32_t *);
+    /* fx-legacydrm round 4 (L.8.2), optional with the transport's
+     * buffer/queue/ages: the retained claim's maintenance by the display
+     * worker (drm_driver.poll: a drained claim released after the hold or
+     * for a pending mode change) and its release now (A2: idle, CCE stop, the
+     * 2D registers back), which close runs inside its section. */
+    int (*poll)(void *);
+    int (*release)(void *);
 };
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);
+/* frame: the SAREA last_frame (swaps dispatched); dispatch (fx-legacydrm
+ * round 4): the frame the hardware completed (LAST_FRAME_REG on the
+ * asynchronous transport, last_frame on a synchronous one), which the SDK
+ * shows Mesa as its LAST_FRAME_REG. GETPARAM: frame carries the value. */
 int r128_mesa_control(struct r128_mesa *,unsigned,void *,uint32_t,uint32_t *,uint32_t *);
 /* fx-q3cpu round 5: the transport's copy_from_user (drm.h drm_user_copy). */
 struct r128_mesa_user { void *ctx; int (*read)(void *,void *,uint32_t,uint32_t); };

@@ -191,3 +191,32 @@ NV04-NV2x, UniChrome). The following needs real-hardware confirmation:
   boot, and, while a client is open, a mode change answers
   `revoke_failed step=accel-stop ... error=-16` and then succeeds after
   CLOSE.
+
+## Amendment: Rage 128 retained claim (fx-legacydrm round 4, 2026-11-25)
+
+Since fx-legacydrm round 4 (`docs/design/mesa-drm-port.md` L.8.1/L.8.2) the Rage 128 CCE keeps running between a
+client's requests, as Savage's retained ring does. The rule of this record still holds: every DRM operation that
+reaches the engine is one presenter 3D section. The section is now either a new claim (`fbdev_render3d_enter`) or the
+client's parked claim resumed (`fbdev_render3d_resume`). Between requests the claim stays parked:
+- the presenter is free;
+- fbdev refuses the desktop's 2D requests and batches (`accel_inflight`), so the desktop draws with the CPU;
+- the CPU presents and the pointer pass, because nothing the client queued writes the scanout.
+
+The display worker's poll releases the claim after 20 ms without a request, or at once for a pending mode change.
+Close releases inside its section. The release is the CCE idle and stop, then the 2D owner's 19 shared registers
+written back and the 2D engine idle; the registers were saved at the first request after the previous release.
+
+The Rage 128 class of `tests/host/test_mesa_lock.py` models this:
+- the parked claim, with fbdev's refusal of 2D requests while a claim is held;
+- the service reservation that serialises client requests with the poll;
+- a poll thread.
+
+Its checks:
+- zero register accesses outside a claim, and zero overlaps;
+- every Mesa operation is one entered or resumed section, so the count is no longer "exactly one enter per operation";
+- `refused`: a 2D request against a parked claim is refused and touches nothing; after the poll's release the next 2D
+  request runs;
+- `deferred`: a parked claim's CLOSE resumes, releases and leaves, so the dispatcher's teardown still needs a section
+  of its own.
+
+The other families are unchanged.

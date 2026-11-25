@@ -39,6 +39,32 @@ static int idle(void *ctx) {
     struct client *c=ctx;int e=c->owner->transport.idle(c->owner->transport.ctx);
     if(e)quarantine(c);return e;
 }
+/* fx-legacydrm round 4 (L.8.2): the asynchronous transport's operations for
+ * the client's verifier, failures quarantined like submit's. -EAGAIN (a
+ * suspended transport: the DRI lock) is returned as is. */
+static int buffer(void *ctx,uint32_t *bus) {
+    struct client *c=ctx;struct r128_mesa_owner *o=c->owner;
+    if(!o->ready || o->generation!=c->service->generation) return -EACCES;
+    int e=o->transport.buffer(o->transport.ctx,bus);
+    if(e && e!=-EAGAIN)quarantine(c);
+    return e;
+}
+static int queue(void *ctx,const uint32_t *p,unsigned n,const void *vertices,unsigned bytes,uint32_t age) {
+    struct client *c=ctx;struct r128_mesa_owner *o=c->owner;
+    if(!o->ready || o->generation!=c->service->generation) return -EACCES;
+    int e=o->transport.queue(o->transport.ctx,p,n,vertices,bytes,age);
+    if(e && e!=-EAGAIN)quarantine(c);
+    return e;
+}
+static int ages(void *ctx,uint32_t frame,uint32_t outstanding,uint32_t *hw_frame,uint32_t *hw_dispatch) {
+    struct client *c=ctx;struct r128_mesa_owner *o=c->owner;
+    int e=o->transport.ages(o->transport.ctx,frame,outstanding,hw_frame,hw_dispatch);
+    if(e)quarantine(c);
+    return e;
+}
+static bool asynchronous(const struct r128_mesa_owner *o) {
+    return o->transport.buffer && o->transport.queue && o->transport.ages;
+}
 /* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
  * engine is one presenter 3D section of the owner. A refused section touched
  * nothing and is returned as is, without quarantine; errors inside it keep
@@ -74,7 +100,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));if(!c) return -ENOMEM;
     *c=(struct client){.service=s,.owner=o,.config=config};
     struct r128_mesa_host h={.ctx=c,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,
-        .dma_address=o->transport.dma_address,.memory=o->transport.memory?memory:NULL};
+        .dma_address=o->transport.dma_address,.memory=o->transport.memory?memory:NULL,
+        .buffer=asynchronous(o)?buffer:NULL,.queue=asynchronous(o)?queue:NULL,.ages=asynchronous(o)?ages:NULL};
     c->verifier=r128_mesa_create(&h,&config);
     if(!c->verifier) { s->host.free(s->host.ctx,c);return -ENOMEM; }
     int e=section(o);
@@ -91,6 +118,9 @@ static int close_device(void *ctx) {
     int e=section(c->owner);if(e) return e;
     e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
+    /* fx-legacydrm round 4 (A2): the retained CCE given back before the
+     * section is left (not parked) and the client freed. */
+    if(!e && c->owner->release) e=c->owner->release(c->owner->transport.ctx);
     /* The engine quarantine hides the cursor: inside the section. */
     if(e) { quarantine(c);unsection(c->owner);return e; } /* Retain client, heap and owner resources. */
     unsection(c->owner);
@@ -132,6 +162,11 @@ static int present(void *ctx,const struct fb_device *fb) {
         uint32_t at=0,pitch=0;
         e=c->owner->scanout(c->owner->transport.ctx,&c->config,fb,&at,&pitch);
         if(!e)e=r128_mesa_present(c->verifier,at,pitch);
+        /* fx-legacydrm round 4 (L.8.2): on the asynchronous transport the
+         * swap is queued; PRESENT ends when it has written the scanout, so
+         * the parked claim never holds a pending scanout write (the
+         * desktop's CPU presents and pointer may then go through it). */
+        if(!e && asynchronous(c->owner))e=c->owner->transport.idle(c->owner->transport.ctx);
     } else if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
     if(e)quarantine(c);
     unsection(c->owner);return e;
@@ -146,5 +181,11 @@ static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w) {
     *w=(struct ciuki_drm_wait_vblank){v.type,v.sequence,v.tval_sec,v.tval_usec};
     return e;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
+/* fx-legacydrm round 4 (L.8.2): the display worker's maintenance of the
+ * retained claim (drm_reap; an error quarantines the service). */
+static int poll(void *ctx) {
+    struct client *c=ctx;
+    return c && c->owner->poll ? c->owner->poll(c->owner->transport.ctx) : 0;
+}
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,
     control_ref,NULL /* results travel in the arguments: no record reply */,wait_vblank};

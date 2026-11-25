@@ -172,6 +172,93 @@ static void irq_replay(uint32_t irq) {
     assert(m.getparams==1 && m.irq_answer==irq && !vbl_sleeps && !vbl_queries);
     cm_destroy(c);r128_mesa_destroy(m.drm);assert(!m.allocations);free(m.saved);free(fb);
 }
+/* fx-legacydrm round 4 (L.8.2): the asynchronous transport under real Mesa.
+ * A model engine runs the queued requests late (it keeps `lag` requests
+ * behind, completing more only when a buffer or a frame wait needs it),
+ * with 8 DMA buffers aged by the LAST_DISPATCH_REG value each request
+ * writes. Mesa's r128WaitForFrameCompletion spins on the copied
+ * LAST_FRAME_REG with nothing updating it (r128_ioctl.c 226-244): the replay
+ * only ends because every reply keeps at most R128_MAX_OUTSTANDING swaps
+ * pending and the SDK shows the hardware's frame. */
+struct async_mock {
+    struct mock base;
+    uint32_t age[R128_CCE_BUFFERS];int pending[R128_CCE_BUFFERS],reserved,lag;
+    uint32_t queue_frame[256],queue_dispatch[256];unsigned head,tail;
+    uint32_t hw_frame,hw_dispatch,max_behind;
+    unsigned buffer_waits,frame_waits,queued,buffered,used_mask;
+};
+static void engine_run(struct async_mock *a,unsigned keep) {
+    while(a->tail-a->head>keep) {
+        a->hw_frame=a->queue_frame[a->head%256];a->hw_dispatch=a->queue_dispatch[a->head%256];a->head++;
+    }
+}
+static int async_buffer(void *ctx,uint32_t *bus) {
+    struct async_mock *a=ctx;
+    if(a->reserved<0) for(;;) {
+        for(unsigned i=0;i<R128_CCE_BUFFERS && a->reserved<0;i++)
+            if(!a->pending[i] || a->age[i]<=a->hw_dispatch) { a->reserved=(int)i;a->pending[i]=0; }
+        if(a->reserved>=0) break;
+        assert(a->tail!=a->head);a->buffer_waits++;engine_run(a,a->tail-a->head-1);
+    }
+    *bus=R128_CCE_VERTEX_GPU+(uint32_t)a->reserved*R128_CCE_BUFFER_BYTES;return 0;
+}
+static int async_queue(void *ctx,const uint32_t *p,unsigned n,const void *vertices,unsigned bytes,uint32_t age) {
+    struct async_mock *a=ctx;struct mock *m=&a->base;
+    if(bytes) {
+        assert(a->reserved>=0 && vertices && bytes==CM_R128_BUFFER_BYTES && age>a->hw_dispatch);
+        m->dma_gpu=R128_CCE_VERTEX_GPU+(uint32_t)a->reserved*R128_CCE_BUFFER_BYTES;
+        a->age[a->reserved]=age;a->pending[a->reserved]=1;a->used_mask|=1u<<a->reserved;a->reserved=-1;a->buffered++;
+    } else assert(!vertices && !age);
+    m->registers[0x15e4/4]=a->hw_dispatch;   /* only this request's own writes are new */
+    decode(m,p,n,vertices,bytes,0);m->submits++;
+    a->queue_frame[a->tail%256]=m->registers[0x15e0/4];a->queue_dispatch[a->tail%256]=m->registers[0x15e4/4];
+    a->tail++;a->queued++;assert(a->tail-a->head<256);
+    engine_run(a,(unsigned)a->lag);
+    return 0;
+}
+static int async_ages(void *ctx,uint32_t frame,uint32_t outstanding,uint32_t *hw_frame,uint32_t *hw_dispatch) {
+    struct async_mock *a=ctx;
+    while(frame-a->hw_frame>outstanding) { assert(a->tail!=a->head);a->frame_waits++;engine_run(a,a->tail-a->head-1); }
+    if(frame-a->hw_frame>a->max_behind && outstanding==UINT32_MAX) a->max_behind=frame-a->hw_frame;
+    *hw_frame=a->hw_frame;*hw_dispatch=a->hw_dispatch;return 0;
+}
+static int async_idle(void *ctx) { struct async_mock *a=ctx;engine_run(a,0);return 0; }
+static void async_replay(void) {
+    struct async_mock a={.base={.config=layout()},.reserved=-1,.lag=40};struct mock *m=&a.base;
+    struct r128_mesa_host h={.ctx=&a,.alloc=allocate,.free=deallocate,.submit=submit,.idle=async_idle,
+        .dma_address=R128_CCE_VERTEX_GPU,.buffer=async_buffer,.queue=async_queue,.ages=async_ages};
+    m->drm=r128_mesa_create(&h,&m->config);assert(m->drm);
+    /* allocate()/deallocate() count on the mock at ctx: the verifier was
+     * created with ctx=&a, whose first member is the mock. */
+    unsigned char *fb=calloc(1,0x1000000);assert(fb);
+    struct cm_display d={.driver=6,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m->config.front,.back=m->config.back,.depth=m->config.depth,
+        .color_pitch=2560,.depth_pitch=2560,.texture=m->config.texture,.texture_bytes=m->config.texture_bytes,
+        .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=m,.ioctl=control};
+    struct cm_context *c=cm_create(&d,NULL);assert(c);
+    glViewport(0,0,640,480);glMatrixMode(GL_PROJECTION);glLoadIdentity();glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    GLuint texture;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
+    unsigned char *pixels=malloc(256*256*4);assert(pixels);memset(pixels,0x5a,256*256*4);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,256,256,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);glEnable(GL_TEXTURE_2D);
+    glEnable(GL_DEPTH_TEST);
+    const unsigned frames=12;
+    for(unsigned f=0;f<frames;f++) {
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        for(unsigned t=0;t<40;t++) triangle();
+        assert(!cm_swap(c));assert(glGetError()==GL_NO_ERROR);
+    }
+    assert(!cm_finish(c));
+    struct cm_cost cost;cm_get_cost(c,&cost);
+    assert(!cost.error && !cost.software_spans && !cost.fallback_mask);
+    assert(m->swaps==frames && m->draws>=frames && m->blits);
+    assert(a.used_mask==(1u<<R128_CCE_BUFFERS)-1u && a.buffer_waits && a.frame_waits && a.max_behind>=1 && a.max_behind<=2);
+    assert(a.hw_frame==frames && a.head==a.tail);   /* glFinish: CCE_IDLE ran everything */
+    printf("Mesa r128 asynchronous CCE: %u frames, %u requests (%u buffered in 8 aged DMA buffers), %u buffer waits, "
+           "%u frame waits, hardware at most %u swaps behind PASS\n",frames,a.queued,a.buffered,a.buffer_waits,a.frame_waits,a.max_behind);
+    glDeleteTextures(1,&texture);cm_destroy(c);r128_mesa_destroy(m->drm);assert(!m->allocations);
+    free(m->saved);free(pixels);free(fb);
+}
 int main(void) {
     attachment_transfers();
     getparam_and_present();
@@ -230,6 +317,7 @@ int main(void) {
     printf("Mesa r128 share group: partner heap retired, shared texture uploaded again by survivor PASS\n");
     glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);
     irq_replay(10);irq_replay(0);
+    async_replay();
     {
         /* fx-legacydrm round 3: a capability context (read_only, no DRM
          * client) gets the no-interrupt answer locally; r128CreateScreen

@@ -13,7 +13,16 @@
  * submitters at once), refused (a refused section touches nothing and costs
  * no quarantine), fault (a stuck CCE inside a section quarantines and
  * releases the presenter), deferred (a refused teardown section keeps the
- * CCE untouched; the next reserve ends it). No guest, no image. */
+ * CCE untouched; the next reserve ends it). No guest, no image.
+ *
+ * fx-legacydrm round 4 (mesa-drm-port.md L.8.2): the client's claim is
+ * retained between its requests (fbdev_render3d_park, the CCE running); the
+ * model's fbdev refuses the desktop's 2D requests while the claim is held
+ * (accel_inflight), resumes it for the next request, and the display
+ * worker's poll (drm_reap, its own thread) releases it after the hold. The
+ * Mesa operations run under the render3d service reservation, as in the
+ * kernel (render3d_transport.c service_enter). While the claim is parked,
+ * nobody holds the presenter and every register access counts as unlocked. */
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
@@ -57,6 +66,11 @@ static atomic_uint unlocked,overlaps,accesses,sections_entered;
 static pthread_mutex_t presenter=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t chip=PTHREAD_MUTEX_INITIALIZER; /* the model's own bookkeeping */
 static int refuse,grant=-1; /* grant>=0: that many more sections, then refusals */
+/* fx-legacydrm round 4: fbdev's 3D claim (accel_inflight) and its park; the
+ * render3d service reservation. */
+static int claim_held,claim_parked;
+static atomic_uint refused_2d,resumes,polls_released;
+static pthread_mutex_t reservation=PTHREAD_MUTEX_INITIALIZER;
 static unsigned next_pfn,held_pages,held_pins,stuck;
 static bool pfn_live[256];
 
@@ -103,10 +117,24 @@ uint32_t vmm_kernel_pte(uint32_t va) { return (va-(uint32_t)(uintptr_t)physical_
 /* drivers/fbdev.c: the presenter mutex; refused sections return before it. */
 int fbdev_render3d_enter(uint32_t generation) {
     if(refuse || !grant || generation!=engine_model.fb.generation)return -EBUSY;
+    pthread_mutex_lock(&presenter);
+    if(claim_held){pthread_mutex_unlock(&presenter);return -EBUSY;}
     if(grant>0)grant--;
-    pthread_mutex_lock(&presenter);holder=me;sections_entered++;return 0;
+    claim_held=1;holder=me;sections_entered++;return 0;
 }
-void fbdev_render3d_leave(void) { assert(holder==me);holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_leave(void) { assert(holder==me && claim_held);claim_held=claim_parked=0;holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_park(void) { assert(holder==me && claim_held && !claim_parked);claim_parked=1;holder=0;pthread_mutex_unlock(&presenter); }
+void fbdev_render3d_park_screen(bool clear) { assert(holder==me && clear); }
+int fbdev_render3d_resume(uint32_t generation) {
+    pthread_mutex_lock(&presenter);
+    if(!claim_parked || generation!=engine_model.fb.generation){pthread_mutex_unlock(&presenter);return -EIO;}
+    claim_parked=0;holder=me;sections_entered++;resumes++;return 0;
+}
+int fbdev_render3d_sleep(void) {
+    assert(holder==me);holder=0;pthread_mutex_unlock(&presenter);sched_yield();
+    pthread_mutex_lock(&presenter);holder=me;return 0;
+}
+bool fbdev_change_pending(void) { return false; }
 void fbdev_render3d_yield(void) {
     assert(holder==me);holder=0;pthread_mutex_unlock(&presenter);sched_yield();
     pthread_mutex_lock(&presenter);holder=me;
@@ -152,7 +180,11 @@ const struct render3d_backend *r1283d_backend(void) {
 
 /* ---- the desktop: one 2D request under the presenter (fbdev accel op) ---- */
 static void desktop_request(unsigned i) {
-    pthread_mutex_lock(&presenter);holder=me;
+    pthread_mutex_lock(&presenter);
+    /* fbdev refuses a 2D request while a 3D claim is held (parked or
+     * not): the desktop draws with the CPU instead, no register access. */
+    if(claim_held){refused_2d++;pthread_mutex_unlock(&presenter);sched_yield();return;}
+    holder=me;
     if(section_owner)overlaps++;
     section_owner=me;
     for(unsigned k=0;k<ARRAY_SIZE(shared_registers);k+=3) {
@@ -170,7 +202,27 @@ static struct fb_device fb;
 static struct ciuki_w32_render3d_args base={.action=CIUKI_R3D_DRM,.width=640,.height=480,.format=32,.levels=24,.generation=GEN,.token=4};
 static int dispatch(unsigned kind,unsigned plane,uint32_t at,void *data,uint32_t bytes) {
     struct ciuki_w32_render3d_args a=base;a.kind=kind;a.format=plane;a.resource=at;a.bytes=bytes;
-    return drm_dispatch(service,10,&a,data,bytes,&fb,true);
+    pthread_mutex_lock(&reservation);
+    int e=drm_dispatch(service,10,&a,data,bytes,&fb,true);
+    pthread_mutex_unlock(&reservation);
+    return e;
+}
+/* fx-legacydrm round 4: the display worker's poll; the hold elapses between
+ * polls (the model clock jumps). */
+static bool lease_live(uint32_t p,uint32_t t,uint32_t g) { (void)p;(void)t;(void)g;return true; }
+static atomic_int mesa_running;
+static void *poller(void *arg) {
+    (void)arg;me=4;
+    while(mesa_running) {
+        pthread_mutex_lock(&reservation);
+        bool parked=platform.parked;
+        clock_model+=R128_MESA_HOLD_US;
+        drm_reap(service,lease_live);
+        if(parked && !platform.parked && !platform.retained)polls_released++;
+        pthread_mutex_unlock(&reservation);
+        sched_yield();
+    }
+    return NULL;
 }
 static void *mesa(void *arg) {
     me=(int)(intptr_t)arg;
@@ -209,22 +261,27 @@ static void setup(void) {
 static void teardown(void) {
     me=9;
     if(service->drm)assert(!drm_close_service(service));
-    assert(!platform.cce && !held_pins && !held_pages && presenter_free());
+    assert(!platform.cce && !held_pins && !held_pages && presenter_free() && !claim_held);
     assert(!r128_mesa_owner_stop());
     free(service);free(vram);
     assert(!allocations_atomic);
 }
 
 static void concurrent(void) {
-    pthread_t t[3];
+    pthread_t t[4];
+    mesa_running=1;
     assert(!pthread_create(&t[0],0,desktop,0));
     assert(!pthread_create(&t[1],0,mesa,(void *)(intptr_t)2));
     assert(!pthread_create(&t[2],0,mesa,(void *)(intptr_t)3));
+    assert(!pthread_create(&t[3],0,poller,0));
     for(unsigned i=0;i<3;i++)assert(!pthread_join(t[i],0));
-    fprintf(stderr,"concurrent: accesses=%u sections=%u unlocked=%u overlaps=%u\n",
-        accesses,sections_entered,unlocked,overlaps);
+    mesa_running=0;assert(!pthread_join(t[3],0));
+    fprintf(stderr,"concurrent: accesses=%u sections=%u resumes=%u unlocked=%u overlaps=%u refused_2d=%u released_by_poll=%u\n",
+        accesses,sections_entered,resumes,unlocked,overlaps,refused_2d,polls_released);
     assert(!unlocked && !overlaps);
-    assert(sections_entered==2u*3u*ITERATIONS);
+    /* Each Mesa operation is one section (entered, or a parked claim
+     * resumed); the poller's releases add theirs. */
+    assert(sections_entered>=2u*3u*ITERATIONS && resumes);
     assert(!service->quarantined && platform.owner.ready && !engine_model.quarantined && presenter_free());
 }
 static void refused(void) {
@@ -237,7 +294,16 @@ static void refused(void) {
         !engine_model.quarantined && presenter_free());
     refuse=0;
     assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0));
-    assert(sections_entered==1 && !unlocked && presenter_free());
+    /* fx-legacydrm round 4: the swap left the claim parked (presenter free). */
+    assert(sections_entered==1 && !unlocked && presenter_free() && claim_parked);
+    /* A desktop 2D request meanwhile is refused and touches no register;
+     * the display worker's poll after the hold releases the claim, and the
+     * next 2D request runs with its registers. */
+    unsigned touched=accesses;me=1;desktop_request(0);
+    assert(refused_2d==1 && accesses==touched && !overlaps);
+    me=4;clock_model+=R128_MESA_HOLD_US;drm_reap(service,lease_live);
+    assert(!claim_held && !platform.retained && !unlocked && presenter_free());
+    me=1;desktop_request(1);assert(refused_2d==1 && accesses>touched && !overlaps && !unlocked);
 }
 static void fault(void) {
     me=2;
@@ -249,12 +315,17 @@ static void fault(void) {
 }
 static void deferred(void) {
     me=9;
-    /* CLOSE: the client's section is granted; the dispatcher's unreserve
-     * (the CCE teardown) is refused and must touch nothing. */
-    grant=1;
+    /* fx-legacydrm round 4: the client's claim parked with the CCE retained
+     * (a PRESENT). CLOSE resumes it (no new section needed) and must release
+     * the CCE and leave the claim: the dispatcher's unreserve then needs a
+     * new section, which is refused, so the teardown is deferred and touches
+     * nothing. A close that parked instead would let the unreserve resume
+     * the claim and tear down at once. */
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0) && claim_parked && platform.retained);
+    grant=0;
     struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_CLOSE;a.bytes=0;
     assert(!drm_dispatch(service,10,&a,NULL,0,&fb,true) && !service->drm);
-    assert(!grant && platform.cce && platform.reserved && !platform.lost && presenter_free());
+    assert(!grant && platform.cce && platform.reserved && !platform.lost && presenter_free() && !claim_held && !platform.retained);
     unsigned touched=accesses;
     r128_mesa_owner_unreserve(NULL); /* still refused */
     assert(platform.cce && accesses==touched && presenter_free());

@@ -142,10 +142,20 @@ static int command(void *opaque,unsigned cmd,void *data,size_t bytes) {
     }
     int e=c->display.ioctl(c->display.opaque,cmd,w,sizeof(*w)+payload);
     if(e) { c->cost.error=e;return e; }
-    c->area->driver.last_frame=w->state.last_frame;
-    c->area->driver.last_dispatch=w->state.last_dispatch;
-    c->area->registers[R128_LAST_FRAME_REG/4]=w->state.last_frame;
-    c->area->registers[R128_GUI_SCRATCH_REG1/4]=w->state.last_dispatch;
+    /* fx-legacydrm round 4 (mesa-drm-port.md L.8.2): the reply's frame is
+     * the SAREA last_frame (swaps dispatched); its second word is the frame
+     * the hardware completed (the kernel's LAST_FRAME_REG read on the
+     * asynchronous CCE), which r128WaitForFrameCompletion (r128_ioctl.c
+     * 226-244) reads from this copied register page, as it reads MMIO
+     * upstream. The kernel answers a SWAP only once at most
+     * R128_MAX_OUTSTANDING swaps are pending, so that spin, which nothing
+     * else updates the page during, always ends; a reply outside that bound
+     * (a kernel before round 4 sent last_dispatch here) shows the dispatched
+     * frame instead. */
+    uint32_t dispatched=w->state.last_frame,completed=w->state.last_dispatch;
+    if(dispatched-completed>2u) completed=dispatched;
+    c->area->driver.last_frame=dispatched;
+    c->area->registers[R128_LAST_FRAME_REG/4]=completed;
     c->area->driver.ctx_owner=0;
     c->cost.submissions++;c->cost.command_bytes+=sizeof(*w);c->cost.vertex_bytes+=payload;
     if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) c->cost.draws++;

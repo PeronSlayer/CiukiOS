@@ -18,6 +18,9 @@
 #define r128_engine_reset r128_hw_engine_reset
 #define r128_fullscreen r128_hw_fullscreen
 #define r128_freelist_reset r128_hw_freelist_reset
+/* fx-legacydrm round 4: the original r128_wait_ring of this transport; the
+ * client verifier keeps its own staging r128_wait_ring (mesa_drm.c). */
+#define r128_wait_ring r128_hw_wait_ring
 #define drm_ati_pcigart_init r128_hw_ati_pcigart_init
 #define drm_ati_pcigart_cleanup r128_hw_ati_pcigart_cleanup
 #include "mesa_drm_port.h"
@@ -46,6 +49,18 @@ struct r128_cce {
      * r128_cce_resume; gen_int_cntl is the DDX's info->gen_int_cntl. */
     int suspended;
     uint32_t gen_int_cntl;
+    /* fx-legacydrm round 4 (L.8.2): the DMA buffers of the original
+     * freelist (dev->dma), the one client's drm_file (buf->file_priv once a
+     * buffer was handed out, as r128_cce_get_buffers sets it), the buffer
+     * reserved for the next queued request, and the last age queued. */
+    struct drm_buf bufs[R128_CCE_BUFFERS];
+    drm_r128_buf_priv_t buf_priv[R128_CCE_BUFFERS];
+    struct drm_buf *buflist[R128_CCE_BUFFERS];
+    struct drm_device_dma dma;
+    struct drm_file file;
+    struct drm_buf *reserved;
+    uint32_t last_age;
+    int aged;
 };
 _Static_assert(sizeof(struct r128_cce)+sizeof(drm_r128_private_t)+R128_CCE_DMA_BYTES+32768u<512u*1024u,"transport resident reservation");
 uint32_t r128_cce_mmio_read(struct r128_cce *c,unsigned reg) {
@@ -111,7 +126,6 @@ static void delay(struct r128_cce *c,unsigned us) { c->host.delay_us(c->host.io.
 static int r128_hw_irq_uninstall(struct drm_device *d);
 #define drm_legacy_irq_uninstall(d) r128_hw_irq_uninstall(d)
 static unsigned order_base_2(unsigned n) { unsigned bits=0;while((1u<<bits)<n)bits++;return bits; }
-void r128_hw_freelist_reset(struct drm_device *dev) { (void)dev; }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #pragma clang diagnostic ignored "-Wunused-variable"
@@ -199,7 +213,16 @@ struct r128_cce *r128_cce_create(const struct r128_cce_host *h,const void *fw,si
     c->maps[0]=(drm_local_map_t){.handle=&c->sarea,.size=sizeof(c->sarea)};
     c->maps[1]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual,.handle=c->sg.virtual,.size=R128_CCE_RING_BYTES};
     c->maps[2]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual+R128_CCE_RING_BYTES,.size=4096};
-    c->maps[3]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual+R128_CCE_VERTEX_OFFSET,.size=16384};
+    c->maps[3]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual+R128_CCE_VERTEX_OFFSET,
+        .size=R128_CCE_BUFFERS*R128_CCE_BUFFER_BYTES};
+    /* fx-legacydrm round 4: the buffers drm_legacy_addbufs_sg would list. */
+    for(unsigned i=0;i<R128_CCE_BUFFERS;i++) {
+        c->bufs[i]=(struct drm_buf){.idx=(int)i,.total=R128_CCE_BUFFER_BYTES,.offset=i*R128_CCE_BUFFER_BYTES,
+            .bus_address=R128_CCE_VERTEX_GPU+i*R128_CCE_BUFFER_BYTES,.dev_private=&c->buf_priv[i]};
+        c->buflist[i]=&c->bufs[i];
+    }
+    c->dma=(struct drm_device_dma){c->buflist,(int)R128_CCE_BUFFERS};
+    c->device.dma=&c->dma;
     return c;
 }
 int r128_cce_begin(struct r128_cce *c) {
@@ -255,6 +278,90 @@ int r128_cce_submit_private(struct r128_cce *c,const uint32_t *words,unsigned n,
     r128_cce_mmio_write(c,R128_PM4_BUFFER_DL_WPTR,p->ring.tail);
     e=r128_cce_wait_private(c);if(e)return e;
     r128_do_cce_stop(p);return c->error;
+}
+/* fx-legacydrm round 4 (lead decision 1; mesa-drm-port.md L.7.4, L.8.2):
+ * the asynchronous path. The CCE keeps running between requests (A1); the
+ * request's buffer comes from the original r128_freelist_get (A3); the ring
+ * is written with the module's own macros after the module's ring-space
+ * wait (A6), whose timeout upstream's BEGIN_RING ignores (its FIXME): here
+ * it refuses the request before a word is written (A7). */
+int r128_cce_buffer(struct r128_cce *c,uint32_t *bus) {
+    if(!c || !bus || !c->started || c->error) return c && c->error?c->error:-EINVAL;
+    if(c->suspended) return -EAGAIN;
+    if(!c->reserved) {
+        struct drm_buf *b=r128_freelist_get(&c->device);
+        if(c->error) return c->error;
+        if(!b) return -EBUSY;   /* r128_cce_get_buffers: -EAGAIN to the client, who retries */
+        c->reserved=b;
+    }
+    *bus=c->reserved->bus_address;return 0;
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
+int r128_cce_queue(struct r128_cce *c,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes,uint32_t age) {
+    if(!c || !c->started || c->error || !words || !n || n>=R128_CCE_RING_BYTES/4-1 ||
+       bytes>R128_CCE_BUFFER_BYTES || (bytes && (!vertices || !c->reserved))) return c && c->error?c->error:-EINVAL;
+    if(c->suspended) return -EAGAIN;   /* the DRI lock of the DDX's LeaveVT */
+    drm_r128_private_t *dev_priv=c->device.dev_private;
+    if(!dev_priv->cce_running) {
+        r128_do_cce_start(dev_priv);
+        if(c->error) return c->error;
+    }
+    /* One dword more than the request: r128_wait_ring(n) accepts space == n
+     * and BEGIN_RING then fills the ring exactly, leaving tail == head, an
+     * empty ring to the CCE (every unconsumed command lost; upstream's small
+     * requests rarely meet it, a stalled engine does). The tail never
+     * reaches the head here. */
+    if(dev_priv->ring.space<=(n+1)*sizeof(u32)) {
+        COMMIT_RING();
+        int e=r128_hw_wait_ring(dev_priv,(n+1)*sizeof(u32));
+        if(c->error) return c->error;
+        if(e) return e;
+    }
+    struct drm_buf *buf=bytes?c->reserved:NULL;
+    if(buf) {
+        /* VB_AGE_TEST_WITH_RETURN in the verifier idled the engine and
+         * restarted last_dispatch at 0: the original r128_freelist_reset,
+         * as the same module instance runs it there. */
+        if(c->aged && age<c->last_age) r128_hw_freelist_reset(&c->device);
+        memcpy((uint8_t *)c->sg.virtual+R128_CCE_VERTEX_OFFSET+buf->offset,vertices,bytes);
+    }
+    RING_LOCALS;
+    BEGIN_RING(n);
+    for(unsigned j=0;j<n;j++) OUT_RING(words[j]);
+    ADVANCE_RING();
+    if(buf) {
+        drm_r128_buf_priv_t *buf_priv=buf->dev_private;
+        buf->file_priv=&c->file;buf->pending=1;buf->used=0;buf_priv->age=age;
+        c->reserved=NULL;c->last_age=age;c->aged=1;
+    }
+    /* Vertex and table stores visible before the CCE fetches (x86 WB). */
+    c->host.barrier(c->host.io.ctx);
+    COMMIT_RING();
+    return c->error;
+}
+#pragma clang diagnostic pop
+int r128_cce_release(struct r128_cce *c) {
+    if(!c || !c->started || c->error) return c && c->error?c->error:-EINVAL;
+    drm_r128_private_t *p=c->device.dev_private;
+    if(c->suspended || !p->cce_running) return 0;
+    /* r128_cce_stop's flush, idle and stop, without its engine reset: the
+     * same end as every synchronous submission (start, write, idle, stop);
+     * the ring pointers and ages continue at the next start. */
+    r128_do_cce_flush(p);
+    int e=c->error?c->error:r128_do_cce_idle(p);
+    if(e) return e;
+    r128_do_cce_stop(p);
+    return c->error;
+}
+int r128_cce_ages(struct r128_cce *c,uint32_t *frame,uint32_t *dispatch) {
+    if(!c || !frame || !dispatch || !c->started || c->error) return c && c->error?c->error:-EINVAL;
+    *frame=r128_cce_mmio_read(c,R128_LAST_FRAME_REG);
+    *dispatch=r128_cce_mmio_read(c,R128_LAST_DISPATCH_REG);
+    return 0;
+}
+bool r128_cce_running(const struct r128_cce *c) {
+    return c && c->started && c->device.dev_private && ((drm_r128_private_t *)c->device.dev_private)->cce_running;
 }
 /* fx-legacydrm round 3 (lead decision 6, "follow upstream"): the client
  * stays open across a suspend. Linux v6.1.100 r128_drv.c has no suspend or
