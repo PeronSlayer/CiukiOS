@@ -10,6 +10,12 @@ target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
  -fno-omit-frame-pointer -Wall -Wextra -Werror -Wframe-larger-than=4096
  -I "$root/src/kernel/include")
 host_run_group audio-model python3 "$root/tests/host/vm_creation_model.py" "$out/vm_creation_model.inc"
+host_run_group audio-route-upstream python3 "$root/tests/host/audio/audioroute_upstream.py" "$out/audioroute_ids.inc"
+if [[ ${1:-} == --audioroute ]]; then
+ host_run_group audioroute-whole-source bash "$root/tests/host/audio/audioroute_port.sh"
+ host_summary audioroute-whole-source
+ exit
+fi
 # Join the production desktop queue/store to the kernel fixture. Isolate SDK
 # headers so its libc overlay cannot shadow the host libc headers.
 pref_include="$out/audio-preferences-include"
@@ -19,6 +25,19 @@ for header in audio.h display.h font.h registry.h devices.h; do
 done
 build_test() {
  local binary="$1"; shift
+ local -a audioroute_objects=()
+ local audioroute_out="$out/audioroute"
+ mkdir -p "$audioroute_out"
+ python3 "$root/src/kernel/drivers/audioroute/build.py" "$audioroute_out/generated"
+ for unit in intel8x0 via82xx services codec native; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/audioroute/compat" \
+   -DCIUKI_AUDIOROUTE_INTEL_SOURCE=\""$audioroute_out/generated/intel8x0.inc"\" \
+   -DCIUKI_AUDIOROUTE_VIA_SOURCE=\""$audioroute_out/generated/via82xx.inc"\" \
+   -c "$root/src/kernel/drivers/audioroute/$unit.c" -o "$audioroute_out/$unit.o"
+  audioroute_objects+=("$audioroute_out/$unit.o")
+ done
  local -a crystal_objects=()
  for unit in native port firmware cs4281 cs46xx probe dsp scb; do
   clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
@@ -53,7 +72,7 @@ build_test() {
  -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=fs_lock_acquired \
  -DFS_HOST -DCIUKI_DEVICE_PREFERENCES_TEST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" -I "$pref_include" \
  "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
- "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
+ "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "${audioroute_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
  "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/midi_service.c" "$root/src/kernel/audio/opl3.c" \
  "$root/src/kernel/lib/sha256.c" \
@@ -216,6 +235,7 @@ group_maestro3_target() {
  python3 "$root/tests/host/audio/maestro3_symbols.py" "$out"
 }
 host_run_group maestro3-target group_maestro3_target
+host_run_group audioroute-whole-source bash "$root/tests/host/audio/audioroute_port.sh"
 
 group_render_codegen() {
 # Pin the gain operation's actual lowering, including the high half needed

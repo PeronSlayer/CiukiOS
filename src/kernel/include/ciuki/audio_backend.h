@@ -41,6 +41,7 @@ struct audio_capture {
     uint16_t active_select, active_gain;
     uint32_t saved[4];
     bool running, failed, codec_changed;
+    bool uncached; /* 440MX DMA cache lease, retained on uncertain stop */
     bool native16; /* SB16: ADC owns DMA5, DAC uses DMA1 */
 };
 struct audio_dma_ops {
@@ -64,6 +65,7 @@ struct audio_maestro_state {
 };
 struct audio_dma_device {
     struct audio_transport state;
+    struct audioroute_native *audioroute; /* private whole-controller owner */
     struct audio_maestro_state maestro_engine,maestro_sleep;
     unsigned maestro_sleep_capture_source;
     struct mm_pin playback_pins[3];
@@ -80,6 +82,7 @@ struct audio_dma_device {
     const char *name, *reason;
     enum audio_backend_kind kind;
     uint16_t base, bytes, command, codec_saved[8];
+    uint16_t audioroute_nam,audioroute_nam_bytes;
     uint16_t mixer_line_saved[3];
     uint16_t mixer_tone_saved, mixer_tone_value;
     bool mixer_tone_changed;
@@ -131,6 +134,12 @@ struct audio_dma_device {
     unsigned voice_saved_count;
 };
 extern struct audio_dma_device audio_dma;
+int ac97_platform_admit(struct audio_dma_device *);
+int ac97_platform_resources(struct audio_dma_device *);
+extern const struct audio_dma_ops audioroute_native_ops;
+bool audioroute_native_match(const struct pci_func *,enum audio_backend_kind *);
+int audioroute_native_resources(struct audio_dma_device *);
+int audioroute_native_release(struct audio_dma_device *);
 int audio_dma_master_locked(struct audio_dma_device *, const struct ciuki_mixer_master *);
 int audio_lines_master(const struct ciuki_mixer_master *);
 int audio_backend_suspend(void);
