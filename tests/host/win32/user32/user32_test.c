@@ -5623,6 +5623,8 @@ static void test_victim_send_frame(void) {
   printf("TRACE fx-exitq3b victim cleanup: send frame of a thread terminated in its "
          "window procedure released without touching its reclaimed stack\n");
 }
+#include "clip_wait_test.inc"
+#include "frame_wait_test.inc"
 BOOL W32API UserDllMain(void *, DWORD, void *);
 /* fx-exitproc: ExitProcess has terminated the other threads (Microsoft,
  * ExitProcess remarks, steps 1-2) while modelled thread 2 held USER (a CD
@@ -8594,6 +8596,8 @@ static void run(void) {
   test_bksp(); /* fx-bksp */
   test_lifecycle();
   test_victim_send_frame();
+  test_clip_wait_terminated();
+  test_frame_wait_terminated();
   test_class_table();
   CHECK(UnregisterClassA("USER fixture", 0));
   #ifndef U32_TEST_EXTERNAL_MODULES

@@ -70,3 +70,23 @@ void hf_gate_wait(int value) {
   while (gate != value) pthread_cond_wait(&gate_cv, &gate_lock);
   pthread_mutex_unlock(&gate_lock);
 }
+
+/* fx-cxstackrec: stop a wait on a separate stack, then revoke that stack.
+ * No function on it resumes, matching the native TerminateThread boundary. */
+#include <ucontext.h>
+#include <sys/mman.h>
+#include <assert.h>
+#include <stdlib.h>
+static ucontext_t wait_main, wait_victim;
+static void *wait_stack;
+#define WAIT_STACK (256 * 1024)
+void hf_wait_stop(void) { assert(!swapcontext(&wait_victim, &wait_main)); abort(); }
+void hf_wait_victim(void (*fn)(void)) {
+  wait_stack = mmap(0, WAIT_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  assert(wait_stack != MAP_FAILED && !getcontext(&wait_victim));
+  wait_victim.uc_stack.ss_sp = wait_stack; wait_victim.uc_stack.ss_size = WAIT_STACK;
+  wait_victim.uc_link = 0; makecontext(&wait_victim, fn, 0);
+  assert(!swapcontext(&wait_main, &wait_victim));
+  assert(!mprotect(wait_stack, WAIT_STACK, PROT_NONE));
+}
+void hf_wait_release(void) { assert(!munmap(wait_stack, WAIT_STACK)); }
