@@ -34,12 +34,17 @@
  * in struct nv61_vfy (allocate it; it is about 26 KiB). */
 #ifndef CIUKI_NV61_VERIFY_H
 #define CIUKI_NV61_VERIFY_H
+#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */
 #include <stdint.h>
+#endif
 
 #define NV61_VFY_MAX_OBJECTS 24
 #define NV61_VFY_MAX_DMAS 16
 #define NV61_VFY_VRAM 1u
 #define NV61_VFY_GART 2u
+/* Round 4 review: the value a shadow register takes when the object it
+ * named is freed (nv61_vfy_remove); never a valid handle. */
+#define NV61_VFY_POISON 0xffffffffu
 
 /* A buffer of the submission: its placement after validation (domain and
  * GPU offset within that domain) and size. */
@@ -64,6 +69,21 @@ struct nv61_vfy_reader {
     void *ctx;
     int (*read)(void *ctx, uint32_t domain, uint64_t address, void *out, uint32_t bytes);
     int (*sync)(void *ctx, uint32_t range, uint32_t word);
+    /* Round 4 (lead decision 3; design section 16.5): kernel-owned copies of
+     * the fragment programs the draws fetch. own_begin starts a copy;
+     * own_append adds the next 16 bytes exactly as the scan read them
+     * (instructions and their inline constants), so the copy is what was
+     * checked; own_end completes it for the draw burst whose header is word
+     * `word` of range `range` on 3D subchannel `subc`: the kernel places
+     * the copy where one of the channel's whole DMA objects reaches it,
+     * takes the selector naming that object among dma0 (DMA_TEXTURE0) and
+     * dma1 (DMA_TEXTURE1), and makes FP_ACTIVE_PROGRAM name the copy before
+     * the burst, so the GPU never fetches the client's program. 0 or an
+     * error (the submission is refused). All three NULL: the GPU fetches the
+     * client's memory (section 15.1 limit 1). */
+    int (*own_begin)(void *ctx);
+    int (*own_append)(void *ctx, const uint32_t w[4]);
+    int (*own_end)(void *ctx, uint32_t range, uint32_t word, uint32_t subc, uint32_t dma0, uint32_t dma1);
 };
 struct nv61_vfy_fault {
     int error;          /* -EINVAL malformed stream, -EACCES refused access */
@@ -72,6 +92,7 @@ struct nv61_vfy_fault {
 };
 struct nv61_vfy_stats {
     uint64_t words, methods, binds, launches, ranges, refused, syncs;
+    uint64_t owned_programs;   /* round 4: fragment programs fetched from a kernel copy */
 };
 struct nv61_vfy_object {
     uint32_t handle, oclass;
@@ -88,6 +109,10 @@ struct nv61_vfy_state {
      * channel, as the nv30 Gallium driver creates them; 0: none bound yet). */
     uint32_t obj3d, objm2mf, objsifm;
     uint8_t has3d, hasm2mf, hassifm;
+    /* Round 4 review: one SURFACE_2D and one SURFACE_SWZ object per channel
+     * (NV61_VFY_POISON once freed: the group is retired). */
+    uint32_t objsurf2d, objswz;
+    uint8_t hassurf2d, hasswz;
     uint32_t r3d[0x2000 / 4];
     uint32_t m2mf[0x400 / 4];
     uint32_t sifm[0x420 / 4];
@@ -115,7 +140,10 @@ int nv61_vfy_add_object(struct nv61_vfy *, uint32_t handle, uint32_t oclass);
 int nv61_vfy_add_dma(struct nv61_vfy *, uint32_t handle, uint32_t domain, int whole, uint64_t start,
                      uint64_t limit);
 /* GPUOBJ_FREE: the handle is no longer the channel's; a subchannel still
- * bound to it is unbound in the shadow (the next use must bind again). */
+ * bound to it is unbound in the shadow (the next use must bind again), every
+ * register naming it is poisoned (its next use must send the method again),
+ * and a freed 3D/M2MF/SIFM object retires its group on the channel. The
+ * handle NV61_VFY_POISON is refused by add_object and add_dma. */
 void nv61_vfy_remove(struct nv61_vfy *, uint32_t handle);
 /* Verifies the ranges of one submission in order; 0 commits the shadow. */
 int nv61_vfy_submit(struct nv61_vfy *, const struct nv61_vfy_buffer *, uint32_t nbuffers,

@@ -2033,7 +2033,12 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
  * (DTR drop) and monitors the line again until DISCONNECT. While no caller
  * is connected the state stays DIALING ("Monitoring"). Administrators only.
  * DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
- * User") and keeps the server answering. */
+ * User") and keeps the server answering.
+ * fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+ * user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+ * default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+ * Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+ * PPP Network phase (Terminate-Request, Disconnect User). */
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
 /* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types

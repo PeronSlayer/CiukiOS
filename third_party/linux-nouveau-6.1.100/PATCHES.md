@@ -1,5 +1,48 @@
 # Changes to the upstream files of linux-nouveau-6.1.100
 
-None. Every file is byte-identical to the upstream archive; `SHA256SUMS` records the upstream bytes and `tests/host/test_nv30_port.py` verifies them.
+**The vendored bytes are unchanged.** Every file of this directory is
+byte-identical to the member of the same path in `linux-6.1.100.tar.xz`
+(`SHA256SUMS`; `tests/host/test_nv30_port.py` checks the hashes, and on
+2026-11-25 all 562 entries were compared with the release archive itself,
+SHA-256 `b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9`
+as listed in kernel.org's signed `sha256sums.asc`).
 
-Platform glue lives in src/kernel/drivers/video/nv2d/nouveau61 (port.c, excluded.c, device.c, include/); it is not a change to these files.
+## Listed changes (applied at build time)
+
+Round 4 (fx-nv30, lead decisions 2 and 7) needs three changes to upstream
+units. They are kept as unified diffs in
+`src/kernel/drivers/video/nv2d/nouveau61/patches/` and applied by
+`nouveau61/build.py` (`PATCHES`, `apply_patch`) to a copy under
+`build/nouveau61-patched/` that the kernel object and the host tests
+compile instead of the vendored file. The applier is exact: every context
+and removed line must match at its recorded line number (no fuzz, no
+offset), so a patch that no longer fits stops the build.
+`tests/host/test_nv30_port.py` (`check_listed_changes`) applies every patch
+to the vendored unit and compares both hashes with this table.
+
+| # | Unit | Patch | Upstream SHA-256 | Patched SHA-256 | Why |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `drivers/gpu/drm/nouveau/nouveau_gem.c` | `0001-gem-pushbuf-verified-copies.patch` | `67b2b9c82d2564ecafe6dd065f6b50fbb80eb633cf670605536235f36050f693` | `79f90e529eedfc66ed8f42e1ba869e2695cdb3210ec329cba67cbb2d381873fc` | GEM_PUSHBUF copies every pushed range into kernel memory after validation and relocation, verifies the copies (`nouveau61/verify.c`, fx-gpuplat decision D5) and CALLs the copies instead of the client's buffer (`nouveau_gem.c:851-855` upstream); the copies are fenced with the submission's fence. Four insertions and one changed expression: the `#include` of `ciuki_nv61_vpush.h`, one local, the `ciuki_nv61_vpush_verify` call after the relocations, `ciuki_nv61_vpush_addr` in `PUSH_CALL`, `ciuki_nv61_vpush_end` at `out:`. |
+| 2 | `drivers/gpu/drm/nouveau/nouveau_abi16.c` | `0002-abi16-channel-verifier-fini.patch` | `4c8136f1aa2d1f10256a9e6da06e54ec22e8476022a6a9c6816cc1ade4f8fdc9` | `c16c95d67ecf2350fa2f2591131965a5dcba228b4ffc15e75472aec2b3a06f37` | The per-channel verifier state of change 1 (shadow, spare copy object) is released in `nouveau_abi16_chan_fini` after `nouveau_channel_idle`, so a later channel never inherits it; `nouveau_abi16_ioctl_gpuobj_free` tells the verifier, after `nouveau_channel_idle` and before `nouveau_abi16_ntfy_fini`, that the object is gone (`ciuki_nv61_vpush_object_fini`): PFIFO resolved the handle to the instance address when the client named it, so the shadow registers naming it are poisoned until the client sends them again. Two insertions and the `#include`. |
+| 3 | `drivers/gpu/drm/nouveau/nvif/driver.c` | `0003-nvif-driver-fini-optional.patch` | `50432c1aa0d867a62c0101be003b3ab11c9b860f498dc925034ca34d2092a52b` | `d501a91ccfce99be1e0e4dc6d7e4f5738f72dc7b2355b47a1468cd49c7328784` | Upstream defect: `nvif_driver_nvkm` (`nouveau_nvif.c`) has no `.fini`, but `nvif_driver_init` calls `client->driver->fini` when `.init` fails (`nvkm_client_new` out of memory): a NULL call on that error path. The call is made only when `.fini` exists. |
+
+## Build-time adaptations outside these files
+
+- Every unit is compiled with `include/ciuki_nv61_linux.h` forced first
+  (`-include`), which includes the shared layer's `ciuki_linuxdrm.h`
+  (`src/kernel/drivers/video/linuxdrm`) and adds the nouveau-specific
+  services: MMIO through the display owner, the PCI device model, I2C, DMI,
+  VGA ports, the recorded runtime-PM/switcheroo no-ops, and
+  `module_param_named` accessors for `nouveau.config`/`nouveau.debug`.
+- `-DCIUKI_LDRM_UNIT=<unit>` names each unit's `module_init` entry.
+- The module is linked against the layer's combined object
+  (`scripts/linuxdrm_combine.py` `combine_module`): references to the
+  layer's Linux names take its `linuxdrm__` namespace; only `nv61_*` stays
+  global.
+- Units of later rounds (display, `nouveau_bios.c`, fbcon, hwmon, VGA
+  switching) and the NV50+ copy/fence classes are stubbed in
+  `nouveau61/excluded.c` and `excluded_drm.c` as recorded refusals.
+
+Platform glue lives in `src/kernel/drivers/video/nv2d/nouveau61` (port.c,
+excluded.c, excluded_drm.c, device.c, verify.c, vpush.c, include/); it is
+not a change to these files.

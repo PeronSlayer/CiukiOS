@@ -187,7 +187,8 @@ python3 -B "$root/tests/host/test_intel2d.py"
 python3 -B "$root/tests/host/test_intel3d.py"
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
-python3 -B "$root/tests/host/test_sis_display.py"
+# Whole SiS DDX includes the production owner/resource gate.
+nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
 python3 -B "$root/tests/host/test_matrox.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
@@ -407,8 +408,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" \
-    "$root/tests/host/ata_test.c" "$root/src/kernel/fs/partition.c" \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/tests/host/ata_amd_linux" \
+    "$root/tests/host/ata_test.c" "$root/tests/host/ata_amd_oracle.c" "$root/src/kernel/fs/partition.c" \
     "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
     "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/path.c" \
     "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" "$root/src/kernel/fs/pagefile.c" \
@@ -450,7 +451,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
     "$out/ata_test" "$family"
 done
 
@@ -1323,6 +1324,10 @@ nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
 # fx-peerqual: CiukiOS SMB client/server, names, passwords and LPT capture
 # against Samba in an isolated namespace (skips without Samba or namespaces).
 nice -n 19 python3 -B "$root/tests/host/net/test_peerqual.py"
+# fx-pppqual: Dial-Up client/server, Direct Cable Connection and PPTP against
+# pppd/chat 2.5.4 and pptpd 1.5.0 in an isolated namespace (skips without
+# pppd, chat or namespaces; PPTP needs the recorded pptpd tarball).
+nice -n 19 python3 -B "$root/tests/host/lwip/test_pppqual.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned

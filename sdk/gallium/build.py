@@ -50,16 +50,22 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
               'libnouveauwinsys', 'libnouveau', 'libdrm_nouveau', 'libgalliumvl_stub']
 
 # CiukiOS glue (platform code, MIT): frontend, software winsys, families;
-# fx-nv30: the libdrm personality and the nv30 family (sdk/gallium/nouveau).
-GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'nouveau/drm.c', 'nouveau/nv30_family.c']
+# fx-gpuplat round 2: the libdrm personality, the device registry with the
+# CONTROL_REF wire of the hardware families, and the copied-device adapter
+# of the classic module (sdk/mesa/device.c, compiled unchanged into both
+# modules: docs/design/gpu-platform-complete.md 7.2).
+# fx-nv30: the nv30 family (sdk/gallium/nouveau) on that personality.
+GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
+        'nouveau/nv30_family.c']
 
 # fx-nv30: libdrm 2.4.110 libdrm_nouveau, compiled unchanged as libdrm's
 # meson build does (nouveau/meson.build: nouveau.c, pushbuf.c, bufctx.c,
 # abi16.c; include_directories inc_root, inc_drm; gnu_symbol_visibility
 # hidden; libdrm_c_args of meson.build:236-244). meson's generated config.h
 # (meson.build:205-296, forced with -include) is spelled out as the
-# defines it holds for this host profile. sdk/gallium/nouveau/platform.h
-# binds drm_mmap/drm_munmap (libdrm_macros.h:57-60) to the personality.
+# defines it holds for this host profile. drm_platform.h (fx-gpuplat's
+# forced include) binds drm_mmap/drm_munmap (libdrm_macros.h:57-60) to the
+# shared personality (libdrm.c).
 LIBDRM = ROOT / 'third_party/libdrm-2.4.110-nouveau'
 LIBDRM_NOUVEAU = {
     'sources': ['nouveau/nouveau.c', 'nouveau/pushbuf.c', 'nouveau/bufctx.c', 'nouveau/abi16.c'],
@@ -266,7 +272,7 @@ def libdrm_nouveau_commands(folder, sanitize=False):
     for src in LIBDRM_NOUVEAU['sources']:
         path = LIBDRM / src
         obj = folder / 'obj' / 'libdrm_nouveau' / (src.replace('/', '_') + '.o')
-        cmd = ['clang', *flags, *LIBDRM_NOUVEAU['defines'], '-include', str(HERE / 'nouveau/platform.h'),
+        cmd = ['clang', *flags, *LIBDRM_NOUVEAU['defines'], '-include', str(HERE / 'drm_platform.h'),
                *includes, '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
         out.append(('libdrm_nouveau', obj, cmd, path))
     return out
@@ -307,7 +313,8 @@ def glue_command(folder, source, sanitize=False, m=None):
         flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE
     # Upstream directories are system headers for the glue: -Wextra applies
     # to CiukiOS code, not to upstream inline helpers.
-    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa')]
+    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
+                '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for d in _includes(ref, gen) for a in ('-isystem', d)]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
     # fx-nv30: the libdrm headers the personality and the nv30 family use.
@@ -369,7 +376,11 @@ def link_module(folder, sanitize=False):
     front end (both define gl* entry points, _mesa_* and _glapi_*)."""
     folder = Path(folder).resolve()
     exports = folder / 'exports.map'
-    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    *;\n};\n')
+    # The cm_* boundary of ciuki_mesa.h and the device adapter of
+    # sdk/mesa/device.h (opengl32 opens devices through it); the module's
+    # device registry and the families' staging buffer stay local (an exact
+    # name in local: wins over the global wildcard).
+    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
     module = folder / 'libciuki-gallium.so'
     staging = folder / 'libciuki-gallium.so.new'
     cmd = ['clang++', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),

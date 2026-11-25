@@ -490,7 +490,9 @@ static const struct du_menu_item option_template[] = {
 static const struct du_menu_item edit_template[] = {
     {NC_("menu:help-edit", "&Copy"), H_M_COPY, 0x2e, DU_CTRL, 0}, {NC_("menu:help-edit", "Select &All"), H_M_SELALL, 0x1e, DU_CTRL, 0} };
 static const struct du_menu_item help_template[] = {
-    {NC_("menu:help-help", "&Using Help"), H_M_HELP, DU_KEY_F1, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-help", "&About CiukiOS"), H_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:help-help", "&Using Help"), H_M_HELP, DU_KEY_F1, 0, 0},
+    {NC_("menu:help-help", "&Collect logs for CiukiOS..."), H_M_COLLECT, 0, 0, 0},   /* fx-testerlogs */
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-help", "&About CiukiOS"), H_M_ABOUT, 0, 0, 0} };
 
 static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
 {
@@ -523,7 +525,7 @@ int help_attach(struct help_app *a, struct du_ui *u)
     translate_items(a->option_items, sizeof(option_template) / sizeof(*option_template), "menu:help-options");
     a->menus[0] = (struct du_menu){C_("menu:help-bar", "&File"), a->file_items, 5};
     a->menus[1] = (struct du_menu){C_("menu:help-bar", "&Edit"), a->edit_items, 2};
-    a->menus[2] = (struct du_menu){C_("menu:help-bar", "&Help"), a->help_items, 3};
+    a->menus[2] = (struct du_menu){C_("menu:help-bar", "&Help"), a->help_items, 4};
     a->menus[3] = (struct du_menu){C_("menu:help-bar", "&Options"),a->option_items,6};
     u->menus = a->menus; u->menu_count = 4;
     du_help_topic(u, "help");
@@ -684,6 +686,7 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == H_M_HELP) help_show_topic(a, help_topic_find("help"));
         else if (e->id == H_SEARCH_GO) help_search_run(a);
         else if (e->id == H_M_ABOUT) help_show_topic(a, help_topic_find("about"));   /* fx-aboutui: the shared About window */
+        else if (e->id == H_M_COLLECT) { if (a->collect) a->collect(a->host); else help_show_topic(a, help_topic_find("reportproblem")); }
         break;
     default: return;
     }

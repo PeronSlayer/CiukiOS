@@ -17,7 +17,15 @@
  * "Evidence"). Simplifications: RAMIN is its own array behind BAR2 (the
  * real aperture maps the VRAM tail that ram_user excludes, instmem/nv40.c);
  * PGRAPH executes no method (it logs them); interrupts are only those the
- * tests raise. */
+ * tests raise.
+ *
+ * Round 4 (the nouveau DRM units on the shared linuxdrm layer): context DMA
+ * objects are resolved as the hardware does for every target nvkm writes
+ * (VRAM and PCI, linear or through the NV04 MMU's page table, below), so
+ * the kernel's push buffer, notifiers and buffer objects may live in
+ * system pages (the PCI GART); the host test supplies the bus-to-host
+ * translation of its page arena. M2MF (class 0x0039) executes the linear
+ * copies of TTM moves (nouveau_bo0039.c) and of clients. */
 #ifndef NV40_GPU_MODEL_H
 #define NV40_GPU_MODEL_H
 #include <stdint.h>
@@ -62,6 +70,22 @@ struct nv40gm {
      * the context DMA objects nvkm wrote (nv40gm_gr3d_dma). */
     struct gr3d *gr3d;
     int gr3d_chid;
+    /* Round 4: system memory behind PCI bus addresses (linear PCI ctxdmas
+     * and the PCI GART page table): a host pointer to `bytes` contiguous
+     * bytes at bus address `bus`, NULL outside the test's pages. */
+    uint8_t *(*bus)(void *ctx, uint64_t bus, uint32_t bytes);
+    void *bus_ctx;
+    /* Round 4: M2MF (NV03_MEMORY_TO_MEMORY_FORMAT, nv_m2mf.xml.h) state of
+     * the object bound per channel; ctxdma fields hold instance addresses
+     * (the handle is resolved through RAMHT when the method arrives). */
+    struct nv40gm_m2mf {
+        uint32_t notify, in, out, offset_in, offset_out, line_length, line_count, format;
+        int32_t pitch_in, pitch_out;
+    } m2mf[NV40GM_CHANNELS];
+    uint32_t m2mf_copies;
+    uint64_t m2mf_bytes;
+    uint32_t gart_fetches;     /* pusher words fetched through the PCI GART */
+    uint32_t last_call;        /* the target of the last CALL (DMA-object offset) */
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -233,25 +257,56 @@ static uint32_t nv40gm_grctx(struct nv40gm *g, int chid)
     return nv40gm_ri32(g, nv40gm_ramfc_base(g, chid) + 0x38) << 4;
 }
 
-/* ---- ctxdma words (engine/dma/usernv04.c nv04_dmaobj_bind) --------------- */
-static uint8_t *nv40gm_dma(struct nv40gm *g, uint32_t inst, uint32_t offset, uint32_t bytes)
+/* ---- context DMA objects (engine/dma/usernv04.c nv04_dmaobj_bind) --------
+ * Word 0: class | flags0 | adjust << 20, word 1: limit, word 2: frame |
+ * RW. flags0 bit 13 (0x2000) selects a linear object whose frame is word 2;
+ * without it, bit 12 (0x1000) marks a page-table object: the PTEs follow
+ * from word 2 (byte 8), one per 4 KiB page, bus address | PRESENT | RW
+ * (mmu/vmmnv04.c nv04_vmm_pgt_pte, header 0x0002103d "PCI, RW, PT, !LN"
+ * written by nv04_vmm_new). Target bits 16-17: 0 VRAM, 2 PCI, 3 PCI
+ * without snooping (AGP addresses are bus addresses too). The result is
+ * a host pointer to `bytes` contiguous bytes, NULL when the range is not
+ * inside the object, not present, or (page-table form) spans pages that
+ * are not consecutive bus pages. */
+static uint8_t *nv40gm_ctxdma(struct nv40gm *g, uint32_t inst, uint64_t offset, uint32_t bytes)
 {
     uint32_t w0 = nv40gm_ri32(g, inst), limit = nv40gm_ri32(g, inst + 4), w2 = nv40gm_ri32(g, inst + 8);
     uint32_t adjust = w0 >> 20, target = (w0 >> 16) & 3;
-    uint64_t at = (uint64_t)(w2 & 0xfffff000u) + adjust + offset;
-    if ((uint64_t)offset + bytes - 1 > limit) {
-        nv40gm_fail(g, "DMA_PUSHER: fetch past the ctxdma limit", offset, limit);
+    if (!bytes || offset + bytes - 1 > limit)
         return NULL;
+    if (w0 & 0x2000u) {
+        uint64_t at = (uint64_t)(w2 & 0xfffff000u) + adjust + offset;
+        if (target == 0)
+            return at + bytes <= g->vram_bytes ? g->vram + at : NULL;
+        if (target == 1)
+            return NULL;
+        return g->bus ? g->bus(g->bus_ctx, at, bytes) : NULL;
     }
-    if (target != 0) {            /* only VRAM targets in round 1 (0x3000 = VRAM, usernv04.c:106-108) */
-        nv40gm_fail(g, "DMA_PUSHER: non-VRAM push buffer target", target, 0);
+    if (!(w0 & 0x1000u) || target < 2 || !g->bus)
         return NULL;
-    }
-    if (at + bytes > g->vram_bytes) {
-        nv40gm_fail(g, "DMA_PUSHER: fetch past VRAM", (uint32_t)at, 0);
+    offset += adjust;
+    uint64_t first = offset >> 12, last = (offset + bytes - 1) >> 12;
+    if (inst + 8 + last * 4 + 4 > NV40GM_BAR2_BYTES)
         return NULL;
+    uint32_t pte0 = nv40gm_ri32(g, inst + 8 + (uint32_t)first * 4);
+    if (!(pte0 & 1u))
+        return NULL;
+    for (uint64_t p = first + 1; p <= last; p++) {
+        uint32_t pte = nv40gm_ri32(g, inst + 8 + (uint32_t)p * 4);
+        if (!(pte & 1u) || (pte & 0xfffff000u) != (pte0 & 0xfffff000u) + (uint32_t)(p - first) * 4096u)
+            return NULL;
     }
-    return g->vram + at;
+    return g->bus(g->bus_ctx, (uint64_t)(pte0 & 0xfffff000u) + (offset & 0xfff), bytes);
+}
+
+static uint8_t *nv40gm_dma(struct nv40gm *g, uint32_t inst, uint32_t offset, uint32_t bytes)
+{
+    uint8_t *p = nv40gm_ctxdma(g, inst, offset, bytes);
+    if (!p)
+        nv40gm_fail(g, "DMA_PUSHER: fetch outside the push ctxdma", offset, bytes);
+    else if (((nv40gm_ri32(g, inst) >> 16) & 3) >= 2)
+        g->gart_fetches++;
+    return p;
 }
 
 /* RAMHT (core/ramht.c nvkm_ramht_hash; NV03_PFIFO_RAMHT as engine/fifo/
@@ -293,9 +348,7 @@ static int nv40gm_ramht(struct nv40gm *g, int chid, uint32_t handle, uint32_t *i
 
 /* Round 3: the memory behind a context DMA object as the GPU resolves it:
  * the handle through the channel's RAMHT, then the object nvkm wrote
- * (engine/dma/usernv04.c:59-127: word 0 class | 0x3000 | target << 16 |
- * adjust << 20, word 1 limit, word 2 frame | RW). Only VRAM targets are
- * modelled (the GART page table of the NV04 MMU is not). */
+ * (nv40gm_ctxdma; round 4: every target, not only VRAM). */
 struct nv40gm_gr3d_ctx { struct nv40gm *g; int chid; };
 static int nv40gm_ramht(struct nv40gm *g, int chid, uint32_t handle, uint32_t *inst, uint32_t *engine);
 static uint8_t *nv40gm_gr3d_dma(void *ctx, uint32_t handle, uint64_t offset, uint64_t bytes)
@@ -303,15 +356,77 @@ static uint8_t *nv40gm_gr3d_dma(void *ctx, uint32_t handle, uint64_t offset, uin
     struct nv40gm_gr3d_ctx *x = ctx;
     struct nv40gm *g = x->g;
     uint32_t inst, engine;
-    if (nv40gm_ramht(g, x->chid, handle, &inst, &engine))
+    if (!bytes || bytes > 0xffffffffu || nv40gm_ramht(g, x->chid, handle, &inst, &engine) || engine != 0)
         return NULL;
-    uint32_t w0 = nv40gm_ri32(g, inst), limit = nv40gm_ri32(g, inst + 4), w2 = nv40gm_ri32(g, inst + 8);
-    if ((w0 & 0x3000u) != 0x3000u || ((w0 >> 16) & 3u) != 0)
-        return NULL;
-    uint64_t base = (uint64_t)(w2 & 0xfffff000u) + (w0 >> 20);
-    if (!bytes || offset + bytes - 1 > limit || base + offset + bytes > g->vram_bytes)
-        return NULL;
-    return g->vram + base + offset;
+    return nv40gm_ctxdma(g, inst, offset, (uint32_t)bytes);
+}
+
+/* M2MF (nv_m2mf.xml.h:78-153): BUF_NOTIFY starts the copy of line_count
+ * lines of line_length bytes, the pitches signed; the FORMAT increments
+ * nouveau uses are 1 and 1 (nouveau_bo0039.c, nv30_transfer.c). A notify
+ * request (BUF_NOTIFY 1, WRITE_THEN_AWAKEN) writes the 16-byte notifier
+ * at the DMA_NOTIFY object's start: time, return value 0, status 0. */
+static uint32_t nv40gm_handle_inst(struct nv40gm *g, int chid, uint32_t handle)
+{
+    uint32_t inst, engine;
+    if (!handle)
+        return 0;
+    if (nv40gm_ramht(g, chid, handle, &inst, &engine) || engine != 0) {
+        nv40gm_fail(g, "M2MF: DMA object handle not in RAMHT", handle, (uint32_t)chid);
+        return 0;
+    }
+    return inst;
+}
+
+static void nv40gm_m2mf(struct nv40gm *g, int chid, uint32_t mthd, uint32_t data)
+{
+    struct nv40gm_m2mf *m = &g->m2mf[chid];
+    switch (mthd) {
+    case 0x0180: m->notify = nv40gm_handle_inst(g, chid, data); return;
+    case 0x0184: m->in = nv40gm_handle_inst(g, chid, data); return;
+    case 0x0188: m->out = nv40gm_handle_inst(g, chid, data); return;
+    case 0x030c: m->offset_in = data; return;
+    case 0x0310: m->offset_out = data; return;
+    case 0x0314: m->pitch_in = (int32_t)data; return;
+    case 0x0318: m->pitch_out = (int32_t)data; return;
+    case 0x031c: m->line_length = data; return;
+    case 0x0320: m->line_count = data; return;
+    case 0x0324: m->format = data; return;
+    case 0x0328: break;
+    default: return;              /* NOP 0x0100 and the rest: no effect modelled */
+    }
+    if ((m->format & 0x707) != 0x101 || !m->in || !m->out) {
+        nv40gm_fail(g, "M2MF: unmodelled format or unbound buffers", m->format, 0);
+        return;
+    }
+    for (uint32_t l = 0; l < m->line_count; l++) {
+        int64_t si = (int64_t)m->offset_in + (int64_t)l * m->pitch_in, so = (int64_t)m->offset_out + (int64_t)l * m->pitch_out;
+        uint8_t *src = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si, m->line_length);
+        uint8_t *dst = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so, m->line_length);
+        if (m->line_length && (!src || !dst)) {
+            /* a copy spanning non-consecutive GART pages: byte by byte */
+            for (uint32_t b = 0; b < m->line_length; b++) {
+                uint8_t *s1 = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si + b, 1);
+                uint8_t *d1 = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so + b, 1);
+                if (!s1 || !d1) {
+                    nv40gm_fail(g, "M2MF: copy outside its DMA objects", (uint32_t)si, (uint32_t)so);
+                    return;
+                }
+                *d1 = *s1;
+            }
+            continue;
+        }
+        memmove(dst, src, m->line_length);
+    }
+    g->m2mf_copies++;
+    g->m2mf_bytes += (uint64_t)m->line_length * m->line_count;
+    if (data == 1 && m->notify) {
+        uint8_t *n = nv40gm_ctxdma(g, m->notify, 0, 16);
+        if (n) {
+            uint32_t w[4] = {(uint32_t)g->now_ns, (uint32_t)(g->now_ns >> 32), 0, 0};
+            memcpy(n, w, 16);
+        }
+    }
 }
 
 static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mthd, uint32_t data)
@@ -351,6 +466,10 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
         m->chid = (uint32_t)chid; m->subc = subc; m->grclass = g->subc_class[chid][subc]; m->mthd = mthd; m->data = data;
     }
     uint32_t c = g->subc_class[chid][subc];
+    if (c == 0x0039) {
+        nv40gm_m2mf(g, chid, mthd, data);
+        return;
+    }
     if (g->gr3d && chid == g->gr3d_chid && (c == 0x0397 || c == 0x0497 || c == 0x0697 || c == 0x4097 || c == 0x4497)) {
         gr3d_method(g->gr3d, mthd, data);
         if (g->gr3d->error[0])
@@ -381,6 +500,7 @@ static void nv40gm_run(struct nv40gm *g)
             if (g->call_active[chid]) { nv40gm_fail(g, "DMA_PUSHER: nested CALL", get, 0); break; }
             g->call_return[chid] = get + 4;
             g->call_active[chid] = 1;
+            g->last_call = word & ~3u;
             g->regs[0x3244 / 4] = word & ~3u;
             g->calls++;
             continue;
@@ -396,16 +516,19 @@ static void nv40gm_run(struct nv40gm *g)
         subc = (word >> 13) & 7;
         mthd = word & 0x1ffc;
         ni = (word & 0x40000000u) != 0;
-        p = nv40gm_dma(g, inst, get + 4, count * 4);
-        if (count && !p)
-            break;
+        /* word by word: a GART push buffer need not be contiguous */
         for (i = 0; i < count; i++) {
             uint32_t data;
-            memcpy(&data, p + 4 * i, 4);
+            p = nv40gm_dma(g, inst, get + 4 + 4 * i, 4);
+            if (!p)
+                break;
+            memcpy(&data, p, 4);
             nv40gm_method(g, chid, subc, mthd, data);
             if (!ni)
                 mthd += 4;
         }
+        if (i < count)
+            break;
         g->regs[0x3244 / 4] = get + 4 + count * 4;
     }
 }
@@ -462,6 +585,10 @@ static uint32_t nv40gm_read(struct nv40gm *g, uint32_t off)
     case 0x001218: return 0x00000100;               /* PBUS: DDR1 (fb/ramnv40.c:205-215) */
     case 0x001540: return 0x00003f0f;               /* 6 vertex units, 4 quad pipes (instmem/nv40.c, gr/nv40.c) */
     case 0x009400:                                  /* PTIMER_TIME_0/1 (timer/nv04.c:44-52) */
+        /* round 4: a free-running timer (1 us per read), so a polling
+         * loop of nvkm that the model never satisfies times out instead
+         * of spinning forever */
+        g->now_ns += 1000;
         return (uint32_t)g->now_ns & 0xffffffe0u;
     case 0x009410: return (uint32_t)(g->now_ns >> 32);
     case 0x100200: return 0x00000001;               /* PFB_CFG0: two partitions */

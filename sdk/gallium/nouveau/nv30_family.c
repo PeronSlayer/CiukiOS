@@ -17,7 +17,16 @@
  * render targets swizzled, nv30_miptree.c:443-449; PIPE_BIND_SCANOUT makes
  * the copy linear), flush, and ask the kernel to present that object
  * (CG_DRM_IOCTL_PRESENT; the kernel waits for the object, then copies it
- * into the owner's scanout region). */
+ * into the owner's scanout region).
+ *
+ * Round 4 (lead decision 4): the screen reports 8 fragment samplers and
+ * sampler views instead of upstream's 16 (nv30_screen.c:399-401). The
+ * driver indexes every texture method by unit (nv30_fragtex.c), but the
+ * upstream method definitions stop at 8 units (the rnndb TEX arrays of
+ * nv30-40_3d.xml.h and of envytools rnndb/graph/nv30-40_3d.xml at
+ * 058c4f7092a2), so the kernel's verifier refuses units 8-15; reporting 8
+ * lets GL clients see the limit (GL_MAX_TEXTURE_IMAGE_UNITS) instead of a
+ * refused submission. Everything else is upstream's answer. */
 #include <errno.h>
 #include <stdbool.h>
 #include <string.h>
@@ -38,9 +47,11 @@
 struct nv30_device {
     struct pipe_screen *screen;
     void (*destroy)(struct pipe_screen *);
+    int (*get_shader_param)(struct pipe_screen *, enum pipe_shader_type, enum pipe_shader_cap);
     int fd;
     struct pipe_resource *scanout; /* linear copy target of present */
 };
+#define CG_NV30_FRAGMENT_SAMPLERS 8
 static struct nv30_device devices[CG_NV30_SCREENS];
 
 static struct nv30_device *device_of(struct pipe_screen *screen) {
@@ -64,6 +75,16 @@ static void screen_destroy(struct pipe_screen *screen) {
     cg_drm_close(fd);
 }
 
+static int shader_param(struct pipe_screen *screen, enum pipe_shader_type shader, enum pipe_shader_cap param) {
+    struct nv30_device *dev = device_of(screen);
+    int value = dev ? dev->get_shader_param(screen, shader, param) : 0;
+    if (shader == PIPE_SHADER_FRAGMENT &&
+        (param == PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS || param == PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) &&
+        value > CG_NV30_FRAGMENT_SAMPLERS)
+        value = CG_NV30_FRAGMENT_SAMPLERS;
+    return value;
+}
+
 static struct pipe_screen *screen_create(const struct cm_display *d) {
     struct nv30_device *dev = device_of(NULL);
     if (!d || !dev)
@@ -76,8 +97,9 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
         cg_drm_close(fd);
         return NULL;
     }
-    *dev = (struct nv30_device){screen, screen->destroy, fd, NULL};
+    *dev = (struct nv30_device){screen, screen->destroy, screen->get_shader_param, fd, NULL};
     screen->destroy = screen_destroy;
+    screen->get_shader_param = shader_param;
     return screen;
 }
 

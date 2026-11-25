@@ -9,6 +9,8 @@
 static struct ciuki_media_state state;
 static char filesystems[26][16], created[192];
 static int opens,closes,creates,state_reads,open_error,create_error,query_error,swap_after_create,fs_generation_delta;
+static struct ciuki_media_cd_state cd;
+static unsigned cd_queries;
 static int fake_open(const char *path,int flags)
 { assert(!strcmp(path,"/dev/media") && flags==(O_RDONLY|O_CLOEXEC)); if (open_error) { errno=open_error; return -1; } opens++; return 7; }
 static int fake_close(int fd) { assert(fd==7); closes++; return 0; }
@@ -24,6 +26,13 @@ static int fake_devctl(int fd,unsigned op,void *out,size_t size)
 {
     assert(fd==7);
     if (query_error) { errno=query_error; return -1; }
+    if(op==MEDIA_CD_STATE) {
+        struct ciuki_media_cd_state *q=out;
+        assert(size==sizeof(*q) && q->version==CIUKI_MEDIA_CD_VERSION && q->size==size && q->slot<4);
+        cd_queries++;
+        if(q->slot!=cd.slot || !cd.present) {errno=ENODEV;return -1;}
+        *q=cd;return 0;
+    }
     if (op==MEDIA_GET_STATE) {
         struct ciuki_media_state *s=out;
         assert(size==sizeof(*s) && s->size==size && s->version==CIUKI_MEDIA_VERSION);
@@ -89,5 +98,22 @@ int main(void)
     strcpy(filesystems[3],"NTFS"); state.generation[3]=12; swap_after_create=1;
     assert(ui_media_prepare(&m,"ntfs",reason,sizeof(reason))==-ESTALE && m.drive==3 && !ui_media_current(&m));
     assert(opens==closes);
+    reset();memset(&cd,0,sizeof(cd));cd_queries=0;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==1 && !strcmp(reason,"cdrom_media_absent") && cd_queries==4 && !creates);
+    cd.slot=2;cd.present=1;cd.state=CIUKI_CD_READY;
+    assert(!ui_cdrom_ready(reason,sizeof(reason)) && !creates);
+    cd.fault=1;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==-EIO);
+    cd.fault=0;cd.state=CIUKI_CD_NOT_READY;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==-EAGAIN);
+    cd.state=CIUKI_CD_NO_MEDIUM;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==1);
+    query_error=EIO;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==-EIO);
+    query_error=0;open_error=ENOENT;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==1 && !strcmp(reason,"media_service_absent"));
+    open_error=EACCES;
+    assert(ui_cdrom_ready(reason,sizeof(reason))==-EACCES);
+    assert(opens==closes && !creates);
     puts("PASS areatest optional media");
 }

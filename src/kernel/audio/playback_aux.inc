@@ -15,6 +15,7 @@ static int playback_configure(struct audio_dma_device *d,const struct pci_func *
     if(es137x_match(p,&d->kind)){d->ops=&es137x_ops;d->name="es137x";d->bytes=64;}
     else if(via82xx_match(p,&d->kind)){d->ops=&via82xx_ops;d->name="via82xx";d->bytes=256;}
     else if(maestro_match(p,&d->kind)){d->ops=&maestro_ops;d->name="ess1978";d->bytes=256;}
+    else if(maestro3_match(p,&d->kind)){d->ops=&maestro3_ops;d->name="maestro3";d->bytes=256;}
     else if(emu10k1_match(p,&d->kind)){d->ops=&emu10k1_ops;d->name="emu10k1";d->bytes=32;}
     else if(cmipci_match(p,&d->kind)){d->ops=&cmipci_ops;d->name="cmipci";d->bytes=256;}
     else if(ymfpci_match(p,&d->kind)){d->ops=&ymfpci_ops;d->name="ymfpci";d->bytes=0x8000;}

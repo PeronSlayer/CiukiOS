@@ -111,7 +111,10 @@ int main(int argc,char **argv)
     tdfx3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     assert(argc==2); const char *scenario=argv[1];
     bool h3=strstr(scenario,"h3")!=0;
-    setup(h3 ? 0 : 1);
+    /* fx-tdfxold: h3-banshee is a 16-bit Banshee 121a:0003 (one TMU, no TMU1
+     * page); h3-velocity the DDX's PCI_CHIP_VELOCITY 121a:0004, Voodoo3 class. */
+    bool banshee=!strcmp(scenario,"h3-banshee");
+    setup(banshee ? TDFX3D_BANSHEE : h3 ? 0 : 1);
     owner_engine=(struct tdfx_engine){.active=true,.cpu_safe=true,.io=device.io,
         .fb={.phys=0xe0000000,.size=FIRST-8192,.width=96,.height=80,.bpp=h3 ? 16 : 32,.generation=42,
              .red_pos=h3 ? 11 : 16,.red_size=h3 ? 5 : 8,.green_pos=h3 ? 5 : 8,.green_size=h3 ? 6 : 8,.blue_size=h3 ? 5 : 8}};
@@ -122,6 +125,8 @@ int main(int argc,char **argv)
     if (strstr(scenario,"v4")) owner_pci.device=7;
     if (strstr(scenario,"v5")) owner_engine.dies=2;
     if (strstr(scenario,"banshee")) owner_pci.device=3;
+    if (strstr(scenario,"velocity")) owner_pci.device=4;
+    unsigned want_claims=banshee ? 1u : 2u;
     g_boot.display.vram_bytes=FIRST+BYTES;
     memcpy(g_boot.options,"3d=probe",9);
     if (strstr(scenario,"retained")) previous_marker=true;
@@ -169,16 +174,28 @@ int main(int argc,char **argv)
     }
     bool forced=strstr(scenario,"forced")!=0;
     bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed") ||
-        !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx") || !strcmp(scenario,"h5-v4") || !strcmp(scenario,"h5-v5");
+        !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx") || !strcmp(scenario,"h5-v4") || !strcmp(scenario,"h5-v5") ||
+        banshee || !strcmp(scenario,"h3-velocity");
     if (strstr(scenario,"v4") || strstr(scenario,"v5")) {
         char want[64];
         snprintf(want,sizeof(want),"pci=121a:%04x revision=0 dies=%u ",owner_pci.device,owner_engine.dies);
         assert(strstr(owner_armed,want) && strstr(owner_result,"result=qualified reason=Q1_Q4"));
     }
-    if (strstr(scenario,"banshee")) assert(!owner_armed[0] && strstr(owner_result,"result=refused reason=identity_mode_store") && !m.writes);
+    if (strstr(scenario,"velocity") || banshee) {
+        char want[96];
+        snprintf(want,sizeof(want),"pci=121a:%04x revision=0 dies=0 ",owner_pci.device);
+        assert(strstr(owner_armed,want) && strstr(owner_result,"result=qualified reason=Q1_Q4"));
+        assert(strstr(owner_armed,banshee ? " tmus=1 mmio_extra=0 " : " tmus=2 mmio_extra=4096 "));
+        assert(claim_count==want_claims);
+    }
+    /* A Banshee in a 32-bit mode stays refused: H3 renders RGB565 only. */
+    if (!strcmp(scenario,"h5-banshee")) assert(!owner_armed[0] && strstr(owner_result,"result=refused reason=identity_mode_store") && !m.writes);
     if (good) {
         assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);
         struct ciuki_r3d_caps caps; render3d_backend_caps(s,&caps); assert(caps.features);
+        /* The attached service carries the chip's feature mask. */
+        assert(caps.texture_units==(banshee ? 1u : 2u) && !(caps.features&R3D_TEXTURE1)==banshee &&
+            !(s->backend->features&R3D_TEXTURE1)==banshee);
         assert(tdfx3d_owner_attach(s,&host,41)==-ENODEV);
         if (strstr(scenario,"2dloss")) {
             owner_engine.active=false; owner_engine.quarantined=true;
@@ -192,11 +209,11 @@ int main(int argc,char **argv)
             assert(!tdfx3d_owner_retire_marker(&vfs) && !owner_marker && marker_clears==2);
             assert(!tdfx3d_owner_retire_marker(&vfs) && marker_clears==2);
         } else assert(!render3d_close(s) && !owner_marker && marker_clears==2);
-        assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==2);
+        assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==want_claims);
         assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
-        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==2);
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims);
         owner_engine.fb.generation++;
-        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==2); /* new 2D owner */
+        assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims); /* new 2D owner */
     } else {
         assert(result==-ENODEV);
         if (previous_marker || fail_marker || fail_map || fail_activation || deny_pin || truncate_inventory ||

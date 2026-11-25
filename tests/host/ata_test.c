@@ -245,6 +245,7 @@ bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; 
 #include "../../src/kernel/drivers/ata_sis.c"
 #include "../../src/kernel/drivers/ata_ali.c"
 #include "../../src/kernel/drivers/ata_nv.c"
+#include "../../src/kernel/drivers/ata_amd.c"
 #include "../../src/kernel/drivers/ata_addin.c"
 #include "../../src/kernel/drivers/ata_promise.c"
 #include "../../src/kernel/drivers/ata_highpoint.c"

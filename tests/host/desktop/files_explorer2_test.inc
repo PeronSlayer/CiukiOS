@@ -189,6 +189,19 @@ static void retry_ui_tests(void)
     assert(fake_lookup("/Documents/Dest/a.txt")<0 && fake_lookup("/Documents/Source/a.txt")>=0);
     atomic_store(&retry_error,0); activate(PASTE); retry_wait(0); assert(app.job.state==FM_DONE);
     files_destroy(&app); fake_assert_clean();
+    /* cx5.replace_cancel: raw Escape at Confirm File Replace, before any
+     * replacement is accepted. Existing destination and both sources survive;
+     * no copy temporary, partial publication or owner Undo is a success. */
+    retry_fixture(RETRY_WRITE,0); fake_file("/Documents/Dest/a.txt",5,99);
+    retry_ui_start(); retry_wait(201);
+    key(DU_KEY_ESC); retry_wait(0);
+    int unchanged=fake_lookup("/Documents/Dest/a.txt");
+    assert(app.job.state==FM_CANCELLED && !app.job.error && !app.job.cleanup_error && unchanged>=0);
+    assert(fake_nodes[unchanged].meta.size==5 && fake_nodes[unchanged].data[0]==99);
+    assert(fake_lookup("/Documents/Source/a.txt")>=0 && fake_lookup("/Documents/Source/b.txt")>=0);
+    assert(fake_lookup("/Documents/Dest/b.txt")<0);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS cx5 Confirm File Replace Escape: existing bytes and both sources retained, no sibling publication, clean worker");
     retry_fixture(RETRY_WRITE,ENOSPC); fake_file("/Documents/Dest/a.txt",5,99);
     retry_ui_start(); retry_wait(201);
     assert(du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==205);   /* fx-nestdlg: Confirm File Replace owned by the progress window */

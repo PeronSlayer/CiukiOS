@@ -299,6 +299,7 @@ static uint64_t ring_done(void)
 {
     return head==NONE ? ring_captured : records[head].begin+records[head].offset;
 }
+static bool diagnostic; /* fx-testerlogs: diagnostic logging (bootlog.h) */
 /* RAM lock held. */
 static void press_locked(void) { pressure=true;pressure_ring=ring_captured;pressure_boot=boot_used; }
 static bool pressed_locked(void)
@@ -313,7 +314,7 @@ static void admit_locked(const char *s, unsigned take, bool periodic, bool verbo
 {
     if (history_sent==history_size && boot_sent==boot_used && !used)
         pending_since=fs_now_ms();
-    bool press=!coalescible_line(s,take);
+    bool press=diagnostic || !coalescible_line(s,take);
     admit_bytes(s,take,periodic,verbose,statistic);
     if (press) press_locked();
 }
@@ -354,6 +355,9 @@ static void admit_bytes(const char *s, unsigned take, bool periodic, bool verbos
         }
     }
 }
+/* fx-testerlogs: diagnostic logging (bootlog.h). */
+void bootlog_set_diagnostic(bool on) { diagnostic=on; }
+bool bootlog_diagnostic(void) { return diagnostic; }
 static void capture(const char *s, size_t n, bool periodic, bool verbose)
 {
     if (!s) return;
@@ -679,7 +683,7 @@ bool bootlog_due(uint32_t now)
     uint32_t f = lock_ram();
     uint32_t pending = history_size-history_sent + boot_used - boot_sent + used;
     bool due = !paused(now) && stats.active && (stopping || sync_target > sync_done ||
-        (pending && (!drain_started || pressure || high_water() ||
+        (pending && (diagnostic || !drain_started || pressure || high_water() ||
                      (pending>=BOOTLOG_BATCH && (uint32_t)(now-last_drain)>=BOOTLOG_DRAIN_MS) ||
                      (uint32_t)(now-pending_since)>=BOOTLOG_SPARSE_MS)) ||
         ((metadata_dirty || seg_meta_dirty) && (uint32_t)(now - last_metadata) >=
@@ -962,4 +966,5 @@ void bootlog_reset(void)
     sync_boot=sync_commit_boot=0;
     log_writer=0;
     memset(sync_waiters,0,sizeof(sync_waiters));
+    diagnostic=false;
 }

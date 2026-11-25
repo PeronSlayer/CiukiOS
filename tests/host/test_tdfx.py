@@ -86,9 +86,22 @@ class TdfxDriver(unittest.TestCase):
         gpci = (glide / 'glide3/src/gpci.c').read_text(errors='replace')
         self.assertIn('hwcInit(0x121a, 0x9)) == NULL)\n    if ((hInfo = hwcInit(0x121a, 0x7)) == NULL)', gpci)
         self.assertIn('MODIFIED by CiukiOS on 2026-11-25', gpci)
+        # fx-tdfxold: 0x4 (SST_DEVICE_ID_H4, two-TMU Voodoo3 silicon in the
+        # same function's board switch) is probed after 0x5, before Banshee.
+        self.assertIn('hwcInit(0x121a, 0x5)) == NULL) /* Voodoo3 */\n    if ((hInfo = hwcInit(0x121a, 0x4)) == NULL)\n'
+                      '    if ((hInfo = hwcInit(0x121a, 0x3)) == NULL)', gpci)
+        self.assertIn('MODIFIED by CiukiOS on 2026-11-25 (fx-tdfxold', gpci)
+        self.assertRegex(gpci, r'case SST_DEVICE_ID_H4: /\* Avenger low speed \*/\n\s+case SST_DEVICE_ID_H4_OEM:.*\n'
+                               r'(?:.*\n){4}\s+GC\.num_tmu = 2;')
         mesa = ROOT / 'third_party/mesa-7.11.2/src/mesa/drivers/dri/tdfx'
         self.assertIn('#define PCI_CHIP_VOODOO4\t0x0007', (mesa / 'tdfx_context.h').read_text())
         self.assertIn('   case PCI_CHIP_VOODOO4:\n   case PCI_CHIP_VOODOO5:', (mesa / 'tdfx_context.c').read_text())
+        self.assertIn('#ifndef PCI_CHIP_VELOCITY\n#define PCI_CHIP_VELOCITY\t0x0004\n#endif', (mesa / 'tdfx_context.h').read_text())
+        self.assertIn('   case PCI_CHIP_BANSHEE:\n   case PCI_CHIP_VELOCITY:\n   case PCI_CHIP_VOODOO3:\n      libName = "libglide3-v3.so";',
+                      (mesa / 'tdfx_context.c').read_text())
+        # Mesa's single-TMU test stays Banshee-only: 0004 keeps two units,
+        # as Glide's SST_DEVICE_ID_H4 does.
+        self.assertIn('ctx->Const.MaxTextureUnits = TDFX_IS_BANSHEE( fxMesa ) ? 1 : 2;', (mesa / 'tdfx_context.c').read_text())
 
     def test_target_objects(self):
         spec = importlib.util.spec_from_file_location('tdfx_flags', ROOT / 'scripts/build_kernel.py')

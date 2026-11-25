@@ -15,6 +15,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <stdio.h>
 #ifdef __linux__
 #undef _SC_ARG_MAX
 #undef _SC_OPEN_MAX
@@ -77,6 +79,16 @@ int ciuki_devctl(int fd,uint32_t op,void *b,uint32_t cap){
     errno=ENOTSUP;return -1;
 }
 const char *disk_refusal_text(enum disk_refusal r){(void)r;return "supported";}
+/* fx-testerlogs round 2: libdisk's read-only raw read, scripted. */
+static struct disk_error_info raw_error_info; static unsigned raw_calls; static int raw_fail;
+int disk_read_raw(unsigned disk,uint64_t lba,uint32_t count,void *buf)
+{
+    raw_calls++; memset(&raw_error_info,0,sizeof(raw_error_info));
+    if(raw_fail){raw_error_info=(struct disk_error_info){.code=DISK_EIO,.err=EIO,.disk=disk,.lba=lba,.count=count};return DISK_EIO;}
+    for(uint32_t i=0;i<count;i++){memset((char *)buf+512u*i,0,512);snprintf((char *)buf+512u*i,512,"disk%u lba%llu",disk,(unsigned long long)(lba+i));}
+    return 0;
+}
+const struct disk_error_info *disk_last_error(void){return &raw_error_info;}
 int disk_enumerate(struct disk_list *v){
     memset(v,0,sizeof(*v));v->count=4;struct disk_entry *d=&v->disk[0];d->present=d->installable=1;
     strcpy(d->id.model,"Generic disk");strcpy(d->id.serial,"SERIAL");d->id.sector_size=512;d->id.sectors=16*1024*1024;
@@ -132,6 +144,38 @@ void native_tests(const uint32_t *portrait)
     assert(h.write_file(NULL,"F:\\..\\..\\SYSTEM\\SETUP.STATE","bad",3)==-EROFS);
     assert(!h.write_file(NULL,"F:\\SETUP.STS","status=complete",15));
     removable=0;assert(h.write_file(NULL,"F:\\SETUP.STS","bad",3)==-EROFS);removable=1u<<5;
+    /* fx-testerlogs round 2 (review finding 7): a whole file or nothing. The
+     * bytes go to an exclusively created CIUKxxxx.TMP beside the target and
+     * replace it with one rename only when written and synced; another
+     * program's temporary is never touched. */
+    {
+        char q[1024],got[64];
+        assert(h.publish_file && h.read_sectors);
+        put("mnt/f/CIUKILOG.ZIP","earlier",7);put("mnt/f/CIUKILOG.TMP","another program",15);
+        assert(!h.publish_file(NULL,"F:\\CIUKILOG.ZIP","complete archive",16));
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");FILE *g=fopen(q,"rb");assert(g);size_t k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==16 && !memcmp(got,"complete archive",16));
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.TMP");g=fopen(q,"rb");assert(g);k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==15 && !memcmp(got,"another program",15));
+        unsigned temporaries=0;DIR *dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);struct dirent *e;
+        while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;
+        closedir(dir);assert(!temporaries);
+        /* Not USB, or the stick removed: refused, the earlier archive kept. */
+        assert(h.publish_file(NULL,"E:\\CIUKILOG.ZIP","x",1)==-EROFS);
+        removable=0;assert(h.publish_file(NULL,"F:\\CIUKILOG.ZIP","x",1)==-EROFS);removable=1u<<5;
+        /* A publication that cannot complete (the target is a busy folder): the temporary removed, the target as it was. */
+        directory("mnt/f/BUSY.ZIP");directory("mnt/f/BUSY.ZIP/inner");
+        assert(h.publish_file(NULL,"F:\\BUSY.ZIP","x",1)<0);
+        struct stat st;snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/BUSY.ZIP/inner");assert(!stat(q,&st)&&S_ISDIR(st.st_mode));
+        dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);
+        while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;
+        closedir(dir);assert(!temporaries);
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");g=fopen(q,"rb");assert(g);k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==16 && !memcmp(got,"complete archive",16));
+        /* Review finding 9: raw sectors through libdisk, read only; its error as a negative errno. */
+        uint8_t sector[1024];assert(!h.read_sectors(NULL,0,2048+9,2,sector)&&raw_calls==1&&!strcmp((char *)sector,"disk0 lba2057")&&!strcmp((char *)sector+512,"disk0 lba2058"));
+        raw_fail=1;assert(h.read_sectors(NULL,0,2048,1,sector)==-EIO);raw_fail=0;
+    }
     char large[70000];memset(large,'q',sizeof(large));put("mnt/e/SYSTEM/BOOT.LOG",large,sizeof(large));
     assert(!h.copy_file(NULL,"E:\\SYSTEM\\BOOT.LOG","F:\\BOOT.LOG",data,sizeof(data)));
     char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/mnt/f/BOOT.LOG");FILE *f=fopen(p,"rb");assert(f);for(unsigned i=0;i<sizeof(large);i++)assert(fgetc(f)=='q');assert(fgetc(f)==EOF);fclose(f);

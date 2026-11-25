@@ -12,7 +12,8 @@
  * nouveau_abi16_usif route it (NV_DEVICE, its INFO method, engine objects on
  * a channel, DEL), GEM_NEW/INFO/CPU_PREP/CPU_FINI/CLOSE and GEM_PUSHBUF with
  * presumed offsets and relocations (nouveau_gem.c:222-300, 643-945), plus
- * the CiukiOS MAP/UNMAP/PRESENT requests of sdk/gallium/nouveau/cg_drm.h
+ * the CiukiOS MAP/UNMAP/PRESENT requests of sdk/gallium/cg_drm.h (round 4:
+ * the shared personality of fx-gpuplat; the records are unchanged)
  * under lead decision D2 (GART objects mapped directly, VRAM objects as a
  * RAM shadow made coherent at GEM_PUSHBUF and GEM_CPU_PREP).
  *
@@ -36,11 +37,18 @@
  * a hostile submission on the live channel without touching memory. The
  * kernel side of the real path (upstream nouveau DRM units on the shared
  * linuxdrm/TTM services, executing through nvkm) still waits for those
- * services; tests/host/nv30_port_test.c covers nvkm submission. */
+ * services; tests/host/nv30_port_test.c covers nvkm submission.
+ *
+ * Round 4: the real kernel side runs in tests/host/nv30_port_test.c (the
+ * unmodified nouveau DRM units on the shared layer, -m32, with the verifier
+ * in GEM_PUSHBUF through listed change 1). This fixture stays the kernel of
+ * the Mesa tier until the Gallium module has a 32-bit profile (the layer's
+ * transport names user memory by 32-bit address; fx-gpuplat round 4, doc
+ * 7.6): it keeps Mesa's own streams under the same verifier. */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "ciuki_gallium.h"
-#include "nouveau/cg_drm.h"
+#include "cg_drm.h"
 #include <drm.h>
 #include "nouveau_drm.h"
 #include "nvif/class.h"
@@ -515,7 +523,7 @@ static int pushbuf(struct kdev *k, struct drm_nouveau_gem_pushbuf *req) {
     }
     struct psync ps = {k, (int)req->channel, vr, req->nr_push, 0, 0, 0};
     if (!ret) {
-        struct nv61_vfy_reader rd = {&ps, fixture_read, fixture_sync};
+        struct nv61_vfy_reader rd = {.ctx = &ps, .read = fixture_read, .sync = fixture_sync};
         struct nv61_vfy_fault f;
         ret = nv61_vfy_submit(k->chans[req->channel].vfy, vb, req->nr_buffers, vr, req->nr_push, &rd, &f);
         if (ret) {

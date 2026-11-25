@@ -1,12 +1,14 @@
-/* SPDX-License-Identifier: MIT
- * fx-nv30 round 1: the port environment shared by port.c (Linux services),
- * excluded.c and device.c (the seam). Not seen by upstream units. */
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-nv30: the module environment shared by port.c (the nouveau-specific
+ * Linux services), excluded.c and device.c (the seam). Not seen by
+ * upstream units. Round 4: the module is a whole module of the shared Linux
+ * DRM layer; one instance exists (one bound device per boot, as the layer). */
 #ifndef CIUKI_NV61_PORT_H
 #define CIUKI_NV61_PORT_H
 #include "nv61.h"
 
-#define CIUKI_NV61_WINDOWS 16
-#define CIUKI_NV61_EXCLUDED_MAX 32
+#define CIUKI_NV61_WINDOWS 32
+#define CIUKI_NV61_EXCLUDED_MAX 48
 
 struct ciuki_nv61_window {
     uintptr_t cookie;
@@ -24,24 +26,28 @@ struct ciuki_nv61_env {
     struct nv61_config cfg;
     struct ciuki_nv61_window windows[CIUKI_NV61_WINDOWS];
     u32 cookie_next;
-    unsigned int irq;
-    irq_handler_t irq_handler;
-    void *irq_dev;
-    struct list_head works;
-    int delivering, quarantined;
-    long allocations, pages;
     const char *excluded[CIUKI_NV61_EXCLUDED_MAX];
     unsigned excluded_count;
     struct nv61_stats stats;
-    const void *platform_rom;   /* round 2: io.rom(ctx, 1) at create */
+    const void *platform_rom;   /* io.rom(ctx, 1) at bind */
     size_t platform_rom_bytes;
-    int i2c_adapters;           /* round 2: registered i2c adapters */
+    int i2c_adapters;           /* registered i2c adapters */
+    struct device *pci_device;  /* &pdev->dev of the owner's function */
+    struct pci_driver *pci_driver; /* nouveau_drm_init's pci_register_driver */
 };
 
-/* The environment of the operation in progress (device.c sets it). */
+/* The bound module's environment (device.c sets it at bind). */
 extern struct ciuki_nv61_env *ciuki_nv61_env;
-void ciuki_nv61_log(const char *text);
-void ciuki_nv61_deliver(void);
-/* excluded.c: records a call of an entry point outside this round. */
+/* device.c (D3): the owner's VRAM outside its 3D heap, reserved from
+ * nouveau's TTM VRAM manager before nouveau allocates (the
+ * nouveau_bios_init slot of nouveau_drm_device_init) and released in the
+ * nouveau_bios_takedown slot. */
+struct nouveau_drm;
+int ciuki_nv61_reserve_vram(struct nouveau_drm *);
+void ciuki_nv61_release_vram(struct nouveau_drm *);
+/* excluded.c: records a call of an entry point outside the module. */
 int ciuki_nv61_excluded(const char *name);
+/* The layer's bounded record line (linuxdrm/port.h; a layer name, renamed
+ * into its namespace by combine_module). */
+void ldrm_record(const char *fmt, ...) __printf(1, 2);
 #endif

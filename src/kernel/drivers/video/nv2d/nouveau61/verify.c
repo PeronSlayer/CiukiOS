@@ -21,6 +21,10 @@ struct ctx {
     const struct nv61_vfy_reader *rd;
     struct nv61_vfy_fault *f;
     uint32_t range, word, subc, mthd, data;
+    uint32_t burst;     /* round 4: the header word of the burst being checked */
+    /* Round 4 review: where FP_ACTIVE_PROGRAM was last written (range and
+     * burst header + 1; 0: not in this submission). */
+    uint32_t fp_range, fp_burst1;
 };
 
 static int refuse(struct ctx *c, int error, const char *rule)
@@ -134,6 +138,26 @@ static int inside(struct ctx *c, uint32_t handle, uint64_t offset, uint64_t byte
     return refuse(c, VFY_EACCES, rule);
 }
 
+/* inside() without the refusal: 1 when [offset, offset + bytes) of the DMA
+ * object lies in one buffer of the submission (or in a notifier). */
+static int fits(struct ctx *c, uint32_t handle, uint64_t offset, uint64_t bytes)
+{
+    const struct nv61_vfy_dma *d = dma_of(c->v, handle);
+    if (!d || offset > (1ull << 40) || bytes > (1ull << 40))
+        return 0;
+    if (!bytes)
+        bytes = 1;
+    if (!d->whole)
+        return offset + bytes - 1 <= d->limit - d->start;
+    uint64_t a = d->start + offset;
+    for (uint32_t i = 0; i < c->nbuf; i++) {
+        const struct nv61_vfy_buffer *b = &c->buf[i];
+        if (b->domain == d->domain && a >= b->offset && a + bytes <= b->offset + b->size)
+            return 1;
+    }
+    return 0;
+}
+
 static int read_gpu(struct ctx *c, uint32_t domain, uint64_t address, void *out, uint32_t bytes)
 {
     if (!c->rd || !c->rd->read)
@@ -216,21 +240,49 @@ static int fragment_program(struct ctx *c)
 {
     uint32_t fp = R(0x08e4), dma = (fp & 3) == 1 ? R(0x0184) : (fp & 3) == 2 ? R(0x0188) : 0;
     uint64_t off = fp & ~3u, address;
-    uint32_t domain, w[4];
+    uint32_t domain, w[4], k[4];
+    /* Round 4 (lead decision 3): with the kernel's copy service the scan
+     * hands every 16 bytes it read to the copy, and the GPU fetches the
+     * copy (verify.h own_*). */
+    const struct nv61_vfy_reader *rd = c->rd;
+    int own = rd && rd->own_begin && rd->own_append && rd->own_end;
     if (!dma)
         return refuse(c, VFY_EACCES, "FP_ACTIVE_PROGRAM without a DMA selector");
+    /* Round 4 review: the kernel names its copy with a method before the
+     * drawing burst; an FP_ACTIVE_PROGRAM inside that burst (an incrementing
+     * burst from 0x08e4 through VERTEX_BEGIN_END) would follow it and name
+     * the client's memory again. Upstream writes FP_ACTIVE_PROGRAM in a
+     * burst of its own (nv30_fragprog.c:110-117). */
+    if (own && c->fp_burst1 == c->burst + 1 && c->fp_range == c->range)
+        return refuse(c, VFY_EACCES, "FP_ACTIVE_PROGRAM in the drawing burst (the kernel names its copy before it)");
+    if (own && rd->own_begin(rd->ctx))
+        return refuse(c, VFY_EACCES, "no kernel memory for the fragment program copy");
     for (uint32_t n = 0; n < 4096; n++) {
         int e = inside(c, dma, off, 16, "fragment program outside its buffer", &domain, &address);
         if (e)
             return e;
         if (read_gpu(c, domain, address, w, 16))
             return refuse(c, VFY_EACCES, "fragment program unreadable for the scan");
+        if (own && rd->own_append(rd->ctx, w))
+            return refuse(c, VFY_EACCES, "no kernel memory for the fragment program copy");
         int konst = !(w[2] & 0x80000000u) && ((w[1] & 3) == 2 || (w[2] & 3) == 2 || (w[3] & 3) == 2);
         off += konst ? 32 : 16;
-        if (konst && (e = inside(c, dma, off - 16, 16, "fragment program constant outside its buffer", 0, 0)))
+        if (konst && (e = inside(c, dma, off - 16, 16, "fragment program constant outside its buffer", &domain,
+                                 &address)))
             return e;
-        if (w[0] & 1)
+        if (konst && own) {
+            if (read_gpu(c, domain, address, k, 16))
+                return refuse(c, VFY_EACCES, "fragment program constant unreadable for the copy");
+            if (rd->own_append(rd->ctx, k))
+                return refuse(c, VFY_EACCES, "no kernel memory for the fragment program copy");
+        }
+        if (w[0] & 1) {
+            if (own && rd->own_end(rd->ctx, c->range, c->burst, c->subc, R(0x0184), R(0x0188)))
+                return refuse(c, VFY_EACCES, "the fragment program copy is out of the GPU's reach (DMA_TEXTURE0/1)");
+            if (own)
+                c->v->stats.owned_programs++;
             return 0;
+        }
     }
     return refuse(c, VFY_EACCES, "fragment program without END within 4096 instructions");
 }
@@ -332,7 +384,7 @@ static int texture(struct ctx *c, int curie, uint32_t unit)
     }
     if (!w || !h || !d || !levels || levels > 13 || w > 4096 || h > 4096 || d > 512)
         return refuse(c, VFY_EACCES, "texture size not admitted");
-    uint64_t size = 0;
+    uint64_t size = 0, size0 = 0;
     for (uint32_t l = 0; l < levels; l++) {
         uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1, ld = d >> l ? d >> l : 1;
         uint64_t nbx = cpp & 0x100 ? (lw + 3) / 4 : lw, nby = cpp & 0x100 ? (lh + 3) / 4 : lh;
@@ -340,9 +392,18 @@ static int texture(struct ctx *c, int curie, uint32_t unit)
         if (pitch && nbx * (cpp & 0xff) > pitch)
             return refuse(c, VFY_EACCES, "linear texture wider than its pitch");
         size += lp * nby * ld;
+        if (!l)
+            size0 = size;
     }
-    if (cube)
+    if (cube) {
         size = (pitch ? size : (size + 127) & ~127ull) * 6;
+        size0 = (pitch ? size0 : (size0 + 127) & ~127ull) * 6;
+    }
+    /* Lead decision 8 (round 4): a RANKINE mip chain shorter than the full
+     * chain of its log2 sizes stays refused, with its own record, until a
+     * board shows whether the MAX_LOD clamp bounds the fetch. */
+    if (!curie && levels > 1 && !fits(c, dma, R(base), size) && fits(c, dma, R(base), size0))
+        return refuse(c, VFY_EACCES, "partial RANKINE mip chain (refused until a board shows the MAX_LOD fetch limit)");
     return inside(c, dma, R(base), size, "texture outside its buffer", 0, 0);
 }
 
@@ -388,7 +449,7 @@ static int vertices(struct ctx *c, int64_t lo, int64_t hi)
          * bits 28-30 are undefined, so whether the hardware adds them to the
          * address is unknown: refused rather than masked. */
         if (vb & 0x70000000u)
-            return refuse(c, VFY_EACCES, "VTXBUF bits 28-30 outside the rnndb OFFSET mask");
+            return refuse(c, VFY_EACCES, "VTXBUF bits 28-30 outside the rnndb OFFSET mask (a vertex buffer at or above 256 MiB)");
         uint64_t elem = (fmt & 0xf) == 0 ? 4 : (uint64_t)size * comp;
         uint64_t first = (uint64_t)lo * stride, bytes = (uint64_t)(hi - lo) * stride + elem;
         uint32_t dma = vb & 0x80000000u ? R(0x01a0) : R(0x019c);
@@ -472,6 +533,10 @@ static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
     if (e)
         return e;
     R(mthd) = data;
+    if (mthd == 0x08e4) {
+        c->fp_range = c->range;
+        c->fp_burst1 = c->burst + 1;
+    }
     switch (mthd) {
     case 0x0104:                    /* NV04_GRAPH_NOTIFY: 16 bytes at the notifier's start */
         return is_null(c, R(0x0180)) ? 0 : inside(c, R(0x0180), 0, 16, "NOTIFY outside its notifier", 0, 0);
@@ -696,11 +761,42 @@ static int bind(struct ctx *c, uint32_t handle)
             return refuse(c, VFY_EACCES, "a second SIFM object on the channel");
         s->hassifm = 1;
         s->objsifm = handle;
+    } else if (g == G_SURF2D || g == G_SWZ) {
+        /* Round 4 review: one surface object of each group per channel, as
+         * nv30_screen.c:773-800 creates them; the surface state is shadowed
+         * per object (msurf), which matches the channel's context only while
+         * each group has one object. */
+        uint32_t *obj = g == G_SURF2D ? &s->objsurf2d : &s->objswz;
+        uint8_t *has = g == G_SURF2D ? &s->hassurf2d : &s->hasswz;
+        if (*has && *obj != handle)
+            return refuse(c, VFY_EACCES, "a second surface object of its group on the channel");
+        *has = 1;
+        *obj = handle;
     }
     s->subc_handle[c->subc] = handle;
     s->subc_class[c->subc] = o->oclass;
     c->v->stats.binds++;
     return 0;
+}
+
+/* Round 4 review: what may come between VERTEX_BEGIN_END and its STOP:
+ * the STOP or a new BEGIN, the vertex batches and elements (nv30_vbo.c:
+ * 345-542, nv30_push.c:259-280, nv30_draw.c:140-197), and the immediate
+ * vertex attributes of nv30-40_3d.xml.h, which upstream's 3D blit sends
+ * there (nv30_transfer.c:344-366: VTX_ATTR_3F(8), VTX_ATTR_2I(0)):
+ * VTX_ATTR_3I_XY/Z 0x0a80-0x0aff, EDGEFLAG 0x145c, 3F 0x1500-0x15ff,
+ * 2F 0x1880-0x18ff, 2I 0x1900-0x193f, 4UB 0x1940-0x197f, 4I 0x1980-0x19ff,
+ * 4F 0x1c00-0x1cff, 1F 0x1e40-0x1e7f. None of them reaches memory. */
+static int vertex_data(uint32_t mthd)
+{
+    switch (mthd) {
+    case 0x1808: case 0x180c: case 0x1810: case 0x1814: case 0x1818: case 0x1824: case 0x145c:
+        return 1;
+    default:
+        return (mthd >= 0x0a80 && mthd < 0x0b00) || (mthd >= 0x1500 && mthd < 0x1600) ||
+               (mthd >= 0x1880 && mthd < 0x1a00) || (mthd >= 0x1c00 && mthd < 0x1d00) ||
+               (mthd >= 0x1e40 && mthd < 0x1e80);
+    }
 }
 
 static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
@@ -709,6 +805,16 @@ static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
     c->mthd = mthd;
     c->data = data;
     c->v->stats.methods++;
+    /* Round 4 review: between VERTEX_BEGIN_END and its STOP upstream emits
+     * only vertex data (vertex_data above), on the 3D subchannel. The draw
+     * state (render targets, fragment program, textures) is checked at the
+     * BEGIN; a change before the vertices would draw with state no check
+     * saw, so every other method there is refused, on any subchannel. */
+    if (c->s->prim) {
+        int g3 = group_of(c->v, c->s->subc_class[subc]);
+        if ((g3 != G_RANKINE && g3 != G_CURIE) || !vertex_data(mthd))
+            return refuse(c, VFY_EACCES, "method inside VERTEX_BEGIN_END other than vertex data");
+    }
     if (!mthd)
         return bind(c, data);
     if (mthd < 0x100)
@@ -718,8 +824,20 @@ static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
         return refuse(c, VFY_EACCES, "method on an unbound subchannel");
     int g = group_of(c->v, cls);
     const uint32_t *t = table_of(g);
-    if (!t || mthd >= 0x2000 || !((t[mthd / 128] >> ((mthd / 4) % 32)) & 1))
+    if (!t || mthd >= 0x2000 || !((t[mthd / 128] >> ((mthd / 4) % 32)) & 1)) {
+        /* Round 4 (lead decision 4): Mesa's nv30 driver indexes the
+         * texture methods by unit (nv30_fragtex.c), but no upstream
+         * definition covers units 8-15 (TEX blocks 0x1b00-0x1bff,
+         * TEX_FILTER_OPTIMIZATION 0x0b20-0x0b3c, CURIE TEX_SIZE1
+         * 0x1860-0x187c): the rnndb arrays stop at 8, in Mesa's header and in
+         * envytools rnndb/graph/nv30-40_3d.xml at 058c4f7092a2 (2015-06-29).
+         * The family reports 8 fragment samplers, so upstream never gets
+         * here; the refusal names the reason for a client that does. */
+        if ((g == G_RANKINE || g == G_CURIE) && ((mthd >= 0x1b00 && mthd < 0x1c00) || (mthd >= 0x0b20 && mthd < 0x0b40) ||
+                                                 (g == G_CURIE && mthd >= 0x1860 && mthd < 0x1880)))
+            return refuse(c, VFY_EACCES, "texture units 8-15 have no upstream method definition (rnndb TEX arrays stop at 8)");
         return refuse(c, VFY_EACCES, "method not defined for the bound class (methods.h)");
+    }
     switch (g) {
     case G_RANKINE: case G_CURIE: return m3d(c, mthd, data);
     case G_M2MF: return mm2mf(c, mthd, data);
@@ -743,6 +861,7 @@ static int range(struct ctx *c, const uint32_t *w, uint32_t n)
     }
     for (uint32_t i = 0; i < n;) {
         uint32_t h = w[i];
+        c->burst = i;
         c->word = i++;
         if (h & 0xa0030003u)
             return refuse(c, VFY_EACCES, "jump, call, return or reserved header in a client range");
@@ -794,7 +913,7 @@ void nv61_vfy_init(struct nv61_vfy *v, uint32_t chipset)
 int nv61_vfy_add_object(struct nv61_vfy *v, uint32_t handle, uint32_t oclass)
 {
     struct nv61_vfy_state *s = &v->live;
-    if (object_of(s, handle) || dma_of(v, handle))
+    if (handle == NV61_VFY_POISON || object_of(s, handle) || dma_of(v, handle))
         return -VFY_EINVAL;
     if (s->nobjects >= NV61_VFY_MAX_OBJECTS)
         return -VFY_ENOSPC;
@@ -805,7 +924,7 @@ int nv61_vfy_add_object(struct nv61_vfy *v, uint32_t handle, uint32_t oclass)
 int nv61_vfy_add_dma(struct nv61_vfy *v, uint32_t handle, uint32_t domain, int whole, uint64_t start,
                      uint64_t limit)
 {
-    if (object_of(&v->live, handle) || dma_of(v, handle) || limit < start ||
+    if (handle == NV61_VFY_POISON || object_of(&v->live, handle) || dma_of(v, handle) || limit < start ||
         (domain != NV61_VFY_VRAM && domain != NV61_VFY_GART))
         return -VFY_EINVAL;
     if (v->ndmas >= NV61_VFY_MAX_DMAS)
@@ -815,9 +934,28 @@ int nv61_vfy_add_dma(struct nv61_vfy *v, uint32_t handle, uint32_t domain, int w
     return 0;
 }
 
+/* Round 4 review: PFIFO resolves the handle of every object method
+ * (0x0180-0x01fc) through RAMHT and hands PGRAPH the instance address
+ * (Linux 6.1.100 nvkm/engine/fifo/nv04.c:153 nv04_fifo_swmthd, "handle ->
+ * instance": the engine's data is the instance from PFIFO 0x003258), so after
+ * GPUOBJ_FREE the channel's context still names the freed instance, which
+ * nvkm may give to another object. Every shadow register that names the
+ * handle therefore takes NV61_VFY_POISON, which names no object (GROBJ and
+ * channel handles ~0 are refused upstream, nouveau_abi16.c:291, :463; the
+ * module refuses a notifier named ~0), so its next use is refused until the
+ * client sends the method again (a fresh lookup). */
+static void poison(uint32_t *r, uint32_t handle)
+{
+    for (uint32_t m = 0x180 / 4; m < 0x200 / 4; m++)
+        if (r[m] == handle)
+            r[m] = NV61_VFY_POISON;
+}
+
 void nv61_vfy_remove(struct nv61_vfy *v, uint32_t handle)
 {
     struct nv61_vfy_state *s = &v->live;
+    if (handle == NV61_VFY_POISON)
+        return;
     for (uint32_t i = 0; i < v->ndmas; i++)
         if (v->dmas[i].handle == handle)
             v->dmas[i] = v->dmas[--v->ndmas];
@@ -827,15 +965,29 @@ void nv61_vfy_remove(struct nv61_vfy *v, uint32_t handle)
     for (uint32_t i = 0; i < 8; i++)
         if (s->subc_handle[i] == handle)
             s->subc_handle[i] = s->subc_class[i] = 0;
-    if (s->has3d && s->obj3d == handle) {
-        s->has3d = 0;
-        s->obj3d = 0;
-        __builtin_memset(s->r3d, 0, sizeof(s->r3d));
-    }
+    poison(s->r3d, handle);
+    poison(s->m2mf, handle);
+    poison(s->sifm, handle);
+    for (uint32_t i = 0; i < s->nobjects; i++)
+        for (uint32_t k = 0; k < 2; k++)
+            if (s->objects[i].reg[k] == handle)
+                s->objects[i].reg[k] = NV61_VFY_POISON;
+    /* A freed 3D, M2MF, SIFM or surface object retires its group on the
+     * channel: the engine state is the channel's context, not the object's,
+     * so the hardware keeps it and the shadow keeps it too; a later object
+     * of the same group is refused ("a second ... object"): upstream creates
+     * one of each per channel and frees them only with the channel
+     * (nv30_screen.c nv30_screen_destroy). */
+    if (s->has3d && s->obj3d == handle)
+        s->obj3d = NV61_VFY_POISON;
     if (s->hasm2mf && s->objm2mf == handle)
-        s->hasm2mf = 0;
+        s->objm2mf = NV61_VFY_POISON;
     if (s->hassifm && s->objsifm == handle)
-        s->hassifm = 0;
+        s->objsifm = NV61_VFY_POISON;
+    if (s->hassurf2d && s->objsurf2d == handle)
+        s->objsurf2d = NV61_VFY_POISON;
+    if (s->hasswz && s->objswz == handle)
+        s->objswz = NV61_VFY_POISON;
 }
 
 int nv61_vfy_submit(struct nv61_vfy *v, const struct nv61_vfy_buffer *buf, uint32_t nbuf,

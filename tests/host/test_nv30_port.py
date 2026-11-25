@@ -33,6 +33,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
@@ -40,6 +41,16 @@ PORT = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
 VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110-nouveau', 'xf86-video-nouveau-1.0.1')
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                      '__stack_chk_fail', '__stack_chk_guard'}
+
+
+def compile_all(commands):
+    """Run compile commands, NV30_JOBS at a time (default 4); the first
+    failure is raised."""
+    jobs = int(os.environ.get('NV30_JOBS', '4'))
+    with ThreadPoolExecutor(max(1, jobs)) as pool:
+        for r in pool.map(lambda cmd: subprocess.run(cmd), commands):
+            if r.returncode:
+                raise subprocess.CalledProcessError(r.returncode, r.args)
 
 
 def load(name, path):
@@ -62,62 +73,144 @@ def check_hashes():
         print(f'{name}: {count} vendored files match their recorded hashes (no upstream change) PASS', flush=True)
 
 
+LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
+LINUXDRM = ROOT / 'third_party/linux-drm-6.1.100'
+KERNEL_UNDEFINED = ALLOWED_UNDEFINED | {'__udivdi3', '__umoddi3', '__divdi3', '__moddi3'}
+
+
 def kernel_object():
+    """Round 4: the 229 units of the whole module (nvkm, nvif, the nouveau
+    DRM units, i2c-algo-bit, the glue) with the kernel's flags, linked
+    against the shared layer's combined object (combine_module): the module
+    defines no layer name, its references to the layer take the linuxdrm__
+    namespace, it exports only nv61_*, and what stays undefined is the
+    layer's seam or the kernel's string/division/stack-protector helpers."""
     recipe = load('nv61_recipe', PORT / 'build.py')
+    layer = load('linuxdrm_recipe', LAYER / 'build.py')
+    combine = load('linuxdrm_combine', ROOT / 'scripts/linuxdrm_combine.py')
     kflags = load('bk', ROOT / 'scripts/build_kernel.py').CFLAGS
     out = ROOT / 'build/host/nv30-port-i686'
     out.mkdir(parents=True, exist_ok=True)
-    objs = []
-    for c in recipe.sources():
-        o = out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o')
-        subprocess.run(['clang', *kflags, *recipe.flags(c), *recipe.includes(), '-c', str(c), '-o', str(o)], check=True)
-        objs.append(o)
-    combined = recipe.combine(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o')
-    nm = subprocess.run(['llvm-nm', '--defined-only', '-g', str(combined)], capture_output=True, text=True, check=True).stdout
-    exported = sorted(line.split()[-1] for line in nm.splitlines() if line.strip())
-    undefined = sorted(line.split()[-1] for line in subprocess.run(['llvm-nm', '-u', str(combined)], capture_output=True,
-                       text=True, check=True).stdout.splitlines() if line.strip())
+    lobjs = [out / ('layer_' + layer.unit_name(c) + '.o') for c in layer.sources()]
+    compile_all([['clang', *kflags, *layer.flags(c), *layer.includes(), '-c', str(c), '-o', str(o)]
+                 for c, o in zip(layer.sources(), lobjs)])
+    lib = layer.combine(lambda cmd: subprocess.run(cmd, check=True), lobjs, out / 'linuxdrm.o')
+    symbols = combine.library_symbols(lib)
+    objs = [out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o') for c in recipe.sources()]
+    compile_all([['clang', *kflags, *recipe.flags(c), *recipe.includes(), '-c', str(c), '-o', str(o)]
+                 for c, o in zip(recipe.sources(), objs)])
+    combined = recipe.combine(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o', symbols)
+    exported = combine.defined_globals(combined)
+    undefined = combine.undefined(combined)
     assert exported and all(n.startswith('nv61_') for n in exported), exported
-    assert set(undefined) <= ALLOWED_UNDEFINED, sorted(set(undefined) - ALLOWED_UNDEFINED)
-    print(f'i686 kernel object: {len(objs)} units ({len(recipe.upstream())} upstream, unmodified), '
-          f'exports {len(exported)} nv61_* symbols, needs only {undefined} PASS', flush=True)
-    # Round 3: the owner's platform glue against the combined object.
+    layer_refs = [n for n in undefined if n.startswith('linuxdrm__')]
+    seam = [n for n in undefined if n.startswith('linuxdrm_') and not n.startswith('linuxdrm__')]
+    other = sorted(set(undefined) - set(layer_refs) - set(seam))
+    assert set(other) <= KERNEL_UNDEFINED, sorted(set(other) - KERNEL_UNDEFINED)
+    assert all(n[len('linuxdrm__'):] in set(symbols) for n in layer_refs)
+    linked = out / 'linked.o'
+    subprocess.run(['ld.lld', '-m', 'elf_i386', '-r', '-o', str(linked), str(lib), str(combined)], check=True)
+    leftover = set(combine.undefined(linked)) - KERNEL_UNDEFINED
+    assert not leftover, sorted(leftover)
+    print(f'i686 kernel object: {len(objs)} units ({len(recipe.upstream())} upstream: '
+          f'{len(recipe.upstream()) - len(recipe.PATCHES)} byte-identical, {len(recipe.PATCHES)} with the listed '
+          f'changes of PATCHES.md; incl. the {len(recipe.DRM_UNITS)} nouveau DRM units) linked against the layer '
+          f'({len(layer_refs)} references in the '
+          f'linuxdrm__ namespace, seam {seam}), exports {len(exported)} nv61_* symbols, needs only {other} PASS',
+          flush=True)
+    # The owner's platform glue against the combined object.
     glue = out / 'nv2d_nouveau61_platform.o'
     subprocess.run(['clang', *kflags, '-I', str(ROOT / 'src/kernel/include'),
                     '-c', str(PORT.parent / 'nouveau61_platform.c'), '-o', str(glue)], check=True)
-    wanted = sorted(line.split()[-1] for line in subprocess.run(['llvm-nm', '-u', str(glue)], capture_output=True,
-                    text=True, check=True).stdout.splitlines() if line.strip())
+    wanted = combine.undefined(glue)
     calls = [n for n in wanted if n.startswith('nv61_')]
     assert calls and set(calls) <= set(exported), sorted(set(calls) - set(exported))
     print(f'nv2d/nouveau61_platform.c: kernel flags, calls {len(calls)} nv61_* entry points, all exported PASS', flush=True)
 
 
+def upstream_san(source):
+    """Linux units run without UBSan's alignment and shift-base checks, as
+    Linux builds them on x86 (lib/Kconfig.ubsan UBSAN_ALIGNMENT off with
+    HAVE_EFFICIENT_UNALIGNED_ACCESS; GNU C defines left shifts into the sign
+    bit, gcc.gnu.org/onlinedocs/gcc/Integers-implementation.html). The glue
+    and the tests keep both."""
+    src = Path(source)
+    third = ROOT / 'third_party'
+    return ['-fno-sanitize=alignment,shift-base'] if third in src.parents else []
+
+
+def link_flags(common):
+    out, skip = [], False
+    for f in common:
+        if skip:
+            skip = False
+            continue
+        if f == '-mllvm':
+            skip = True
+            continue
+        out.append(f)
+    return out
+
+
 def host_build(san, out):
+    """-m32 (the kernel's ILP32 layout, 32-bit user addresses): the layer,
+    the whole module plus the test's Linux-side helpers (one combine_module
+    object exporting nv61_* and nv30t_*), and the host test."""
     recipe = load('nv61_recipe', PORT / 'build.py')
+    layer = load('linuxdrm_recipe', LAYER / 'build.py')
+    combine = load('linuxdrm_combine', ROOT / 'scripts/linuxdrm_combine.py')
     out.mkdir(parents=True, exist_ok=True)
-    # -shared-libsan: the shared object resolves the sanitizer runtime itself,
-    # so -z defs can prove it needs nothing but libc beyond its own units.
-    runtime = subprocess.run(['clang', '-print-runtime-dir'], capture_output=True, text=True, check=True).stdout.strip()
-    common = ['-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer', '-fPIC']
-    link = [*common, '-shared-libsan', f'-Wl,-rpath,{runtime}']
-    objs = []
-    for c in recipe.sources():
-        flags = list(recipe.flags(c))
-        if c.parent != PORT:
-            # GNU C defines left shifts into the sign bit, which Linux relies on
-            # (gcc.gnu.org/onlinedocs/gcc/Integers-implementation.html); the
-            # check stays on for the glue.
-            flags.append('-fno-sanitize=shift-base')
-        o = out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o')
-        subprocess.run(['clang', *common, '-ffreestanding', '-Werror', '-Wall', *flags, *recipe.includes(),
-                        '-c', str(c), '-o', str(o)], check=True)
-        objs.append(o)
-    script = out / 'nv61.map'
-    script.write_text('{ global: nv61_*; local: *; };\n')
-    lib = out / 'libnouveau61.so'
-    subprocess.run(['clang', *link, '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs', f'-Wl,--version-script={script}',
-                    *map(str, objs), '-o', str(lib)], check=True)
-    return link, lib
+    common = ['-m32', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
+    if 'address' in san:
+        # ld -r + objcopy (the namespace link) drop ASan's section-based
+        # global registration (test_linuxdrm.py host_build).
+        common += ['-mllvm', '-asan-globals-live-support=0']
+    linux_side = ['-ffreestanding', '-Wall', '-Werror', '-Wno-unused-parameter']
+    linker = ('ld.lld', '-m', 'elf_i386')
+    lobjs = [out / ('layer_' + layer.unit_name(c) + '.o') for c in layer.sources()]
+    compile_all([['clang', *common, *linux_side, *layer.flags(c), *upstream_san(c), *layer.includes(),
+                  '-c', str(c), '-o', str(o)] for c, o in zip(layer.sources(), lobjs)])
+    lib = out / 'linuxdrm.o'
+    combine.combine_library(lambda cmd: subprocess.run(cmd, check=True), lobjs, lib, layer.SEAM, linker)
+    symbols = combine.library_symbols(lib)
+    helper = ROOT / 'tests/host/nv30_port_linux.c'
+    units = recipe.sources() + [helper]
+    objs = [out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o') for c in units]
+    compile_all([['clang', *common, *linux_side, *recipe.flags(c), *upstream_san(c), *recipe.includes(),
+                  '-c', str(c), '-o', str(o)] for c, o in zip(units, objs)])
+    module = combine.combine_module(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o',
+                                    ('nv61_*', 'nv30t_*'), symbols, linker)
+    test = out / 'nv30_port_test.o'
+    subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
+                    '-I', str(LAYER), '-I', str(ROOT / 'tests/host'),
+                    '-I', str(ROOT / 'third_party/libdrm-2.4.110-nouveau/include/drm'),
+                    '-I', str(ROOT / 'third_party/libdrm-headers'),
+                    '-c', str(ROOT / 'tests/host/nv30_port_test.c'), '-o', str(test)], check=True)
+    binary = out / 'nv30_port_test'
+    subprocess.run(['clang', *link_flags(common), str(test), str(module), str(lib), '-lm', '-o', str(binary)], check=True)
+    return binary
+
+
+def check_listed_changes():
+    """Round 4: every listed change of PATCHES.md applies exactly to the
+    vendored unit whose upstream SHA-256 the table records and gives the
+    patched SHA-256 it records; no other unit is patched."""
+    recipe = load('nv61_recipe', PORT / 'build.py')
+    rows = {}
+    for line in (ROOT / 'third_party/linux-nouveau-6.1.100/PATCHES.md').read_text().splitlines():
+        cells = [c.strip().strip('`') for c in line.split('|')[1:-1]]
+        if len(cells) >= 5 and cells[0].isdigit():
+            rows[cells[1]] = cells[2:5]
+    units = {'drivers/gpu/drm/nouveau/' + u: (u, patch) for u, patch in recipe.PATCHES.items()}
+    assert set(rows) == set(units), (sorted(rows), sorted(units))
+    for path, (unit, patch) in units.items():
+        listed_patch, up, patched = rows[path]
+        assert listed_patch == patch, (path, listed_patch, patch)
+        src = (recipe.NOUVEAU / unit).read_bytes()
+        assert hashlib.sha256(src).hexdigest() == up, f'{path}: upstream hash'
+        text = recipe.apply_patch(src.decode(), (PORT / 'patches' / patch).read_text())
+        assert hashlib.sha256(text.encode()).hexdigest() == patched, f'{path}: patched hash'
+    print(f'PATCHES.md: {len(units)} listed changes apply exactly and give their recorded hashes PASS', flush=True)
 
 
 def check_methods():
@@ -140,15 +233,12 @@ def main():
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    check_listed_changes()
     check_methods()
     verifier_test(san, out)
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
-    link, lib = host_build(san, out)
-    binary = out / 'nv30_port_test'
-    subprocess.run(['clang', *link, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
-                    '-I', str(ROOT / 'tests/host'), str(ROOT / 'tests/host/nv30_port_test.c'), str(lib), '-lm',
-                    f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
+    binary = host_build(san, out)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
 
 

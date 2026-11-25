@@ -1547,10 +1547,13 @@ static void test_hwreport_menu(void)
     row=item_at(&d.sh.menus[0],"Hardware Report");
     assert(row>=0 && d.sh.menus[0].items[row].action==SH_ACT_LAUNCH);
     assert(!strcmp(d.sh.menus[0].items[row].icon,"tango-hardware-report"));
+    /* fx-testerlogs: Collect logs for CiukiOS follows Hardware Report and opens it with --collect. */
+    int collect=item_at(&d.sh.menus[0],"Collect logs for CiukiOS");
+    assert(collect==row+1 && d.sh.menus[0].items[collect].action==SH_ACT_COLLECT_LOGS);
     desk_menu_close(&d); desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
     assert(item_at(&d.sh.menus[0],"Hardware Report")<0);
     desk_menu_close(&d); desk_render_release(&d); fake_reset();
-    puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion");
+    puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion; Collect logs for CiukiOS beside it");
 }
 __attribute__((noinline)) static void test_netsurf_record(void)
 {

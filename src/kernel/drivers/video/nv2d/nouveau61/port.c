@@ -1,123 +1,27 @@
-/* SPDX-License-Identifier: MIT
- * fx-nv30 round 1: the Linux kernel services of ciuki_nv61_linux.h for the
- * unmodified Linux v6.1.100 nvkm/nvif units, implemented over the owner's
- * callbacks (nv61.h, struct nv61_io). One port instance exists at a time
- * (one NV30/NV40 board per display owner); its environment is set by
- * device.c for the duration of every port operation.
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-nv30: the nouveau-specific Linux services of ciuki_nv61_linux.h
+ * (round 4: on top of the shared Linux DRM layer, whose port.c provides
+ * allocation, printk, locks, time, waits, timers, work, interrupts, pages,
+ * DMA and vmap). What stays here is what only the nouveau module needs:
+ * MMIO through the owner (ioremap cookies), VGA ports, the PCI function
+ * (configuration cycles, capabilities, expansion ROM), the I2C core entry
+ * points, the critical-temperature power-off, the recorded PM calls and
+ * the string functions the layer does not carry.
  *
  * Freestanding: memcpy, memset, memmove, memcmp, strlen, strcmp and strncmp
- * come from the kernel (or the host libc in the host test); everything else
- * the units call is here. */
+ * come from the kernel (or the host libc in the host test). */
 #include <ciuki_nv61_linux.h>
 #include "port.h"
 
 struct ciuki_nv61_env *ciuki_nv61_env;
-struct workqueue_struct *system_wq;
 
 static struct ciuki_nv61_env *env(void) { return ciuki_nv61_env; }
 
-void ciuki_nv61_log(const char *text)
-{
-    struct ciuki_nv61_env *e = env();
-    if (e && e->io.log)
-        e->io.log(e->io.ctx, text);
-}
-
-/* ---- allocation: a 16-byte header keeps the size for krealloc ------------ */
-void *ciuki_nv61_kmalloc(size_t size, gfp_t flags)
-{
-    struct ciuki_nv61_env *e = env();
-    size_t *p;
-    if (!e || size > 0x7fffffffu - 16)
-        return NULL;
-    p = e->io.alloc(e->io.ctx, size + 16);
-    if (!p)
-        return NULL;
-    p[0] = size;
-    e->allocations++;
-    if (flags & __GFP_ZERO)
-        memset((char *)p + 16, 0, size);
-    return (char *)p + 16;
-}
-
-void ciuki_nv61_kfree(const void *ptr)
-{
-    struct ciuki_nv61_env *e = env();
-    if (!ptr || IS_ERR(ptr))
-        return;
-    e->allocations--;
-    e->io.free(e->io.ctx, (char *)ptr - 16);
-}
-
-void *ciuki_nv61_krealloc(const void *ptr, size_t size, gfp_t flags)
-{
-    void *n;
-    size_t old;
-    if (!ptr)
-        return ciuki_nv61_kmalloc(size, flags);
-    if (!size) {
-        ciuki_nv61_kfree(ptr);
-        return (void *)16;   /* ZERO_SIZE_PTR */
-    }
-    old = *(const size_t *)((const char *)ptr - 16);
-    n = ciuki_nv61_kmalloc(size, flags & ~__GFP_ZERO);
-    if (!n)
-        return NULL;
-    memcpy(n, ptr, old < size ? old : size);
-    if ((flags & __GFP_ZERO) && size > old)
-        memset((char *)n + old, 0, size - old);
-    ciuki_nv61_kfree(ptr);
-    return n;
-}
-
-char *ciuki_nv61_kstrndup(const char *s, size_t max, gfp_t gfp)
-{
-    size_t n;
-    char *d;
-    if (!s)
-        return NULL;
-    n = ciuki_nv61_strnlen(s, max);
-    d = ciuki_nv61_kmalloc(n + 1, gfp);
-    if (d) {
-        memcpy(d, s, n);
-        d[n] = 0;
-    }
-    return d;
-}
-
-char *ciuki_nv61_kstrdup(const char *s, gfp_t gfp) { return s ? ciuki_nv61_kstrndup(s, strlen(s), gfp) : NULL; }
-
-void *ciuki_nv61_kmemdup(const void *src, size_t len, gfp_t gfp)
-{
-    void *d = ciuki_nv61_kmalloc(len, gfp);
-    if (d)
-        memcpy(d, src, len);
-    return d;
-}
-
-/* ---- strings ------------------------------------------------------------- */
-size_t ciuki_nv61_strnlen(const char *s, size_t max)
-{
-    size_t n = 0;
-    while (n < max && s[n])
-        n++;
-    return n;
-}
-
-char *ciuki_nv61_strchr(const char *s, int c)
-{
-    for (;; s++) {
-        if (*s == (char)c)
-            return (char *)s;
-        if (!*s)
-            return NULL;
-    }
-}
-
+/* ---- string functions (lib/string.c, lib/kstrtox.c semantics) ----------- */
 size_t ciuki_nv61_strcspn(const char *s, const char *reject)
 {
     size_t n = 0;
-    while (s[n] && !ciuki_nv61_strchr(reject, s[n]))
+    while (s[n] && !strchr(reject, s[n]))
         n++;
     return n;
 }
@@ -134,27 +38,29 @@ int ciuki_nv61_strncasecmp(const char *a, const char *b, size_t n)
 
 int ciuki_nv61_strcasecmp(const char *a, const char *b) { return ciuki_nv61_strncasecmp(a, b, (size_t)-1); }
 
-char *ciuki_nv61_strncpy(char *d, const char *s, size_t n)
+
+char *ciuki_nv61_strcpy(char *d, const char *s)
 {
-    size_t i = 0;
-    for (; i < n && s[i]; i++)
-        d[i] = s[i];
-    for (; i < n; i++)
-        d[i] = 0;
+    char *r = d;
+    while ((*d++ = *s++))
+        ;
+    return r;
+}
+
+char *ciuki_nv61_kstrndup(const char *s, size_t max, gfp_t gfp)
+{
+    size_t n;
+    char *d;
+    if (!s)
+        return NULL;
+    n = strnlen(s, max);
+    d = kmalloc(n + 1, gfp);
+    if (d) {
+        memcpy(d, s, n);
+        d[n] = 0;
+    }
     return d;
 }
-
-ssize_t ciuki_nv61_strscpy(char *d, const char *s, size_t n)
-{
-    size_t i;
-    if (!n)
-        return -E2BIG;
-    for (i = 0; i + 1 < n && s[i]; i++)
-        d[i] = s[i];
-    d[i] = 0;
-    return s[i] ? -E2BIG : (ssize_t)i;
-}
-
 size_t ciuki_nv61_strlcpy(char *d, const char *s, size_t n)
 {
     size_t len = strlen(s);
@@ -231,259 +137,8 @@ int ciuki_nv61_kstrtol(const char *s, unsigned int base, long *res)
     return 0;
 }
 
-/* ---- vsnprintf: the conversions printk/snprintf callers of these units use */
-struct out { char *buf; size_t size, len; };
 
-static void put(struct out *o, char c)
-{
-    if (o->len + 1 < o->size)
-        o->buf[o->len] = c;
-    o->len++;
-}
-
-static void put_num(struct out *o, unsigned long long v, unsigned base, int upper, int neg, int width, int zero, int left, int prec)
-{
-    char tmp[24];
-    int n = 0, i, pad;
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    do {
-        u64 r;
-        v = ciuki_nv61_div64_u64_rem(v, base, &r);
-        tmp[n++] = digits[r];
-    } while (v && n < (int)sizeof(tmp));
-    while (n < prec && n < (int)sizeof(tmp))
-        tmp[n++] = '0';
-    pad = width - n - neg;
-    if (!left && !zero)
-        for (i = 0; i < pad; i++) put(o, ' ');
-    if (neg)
-        put(o, '-');
-    if (!left && zero)
-        for (i = 0; i < pad; i++) put(o, '0');
-    while (n)
-        put(o, tmp[--n]);
-    if (left)
-        for (i = 0; i < pad; i++) put(o, ' ');
-}
-
-int ciuki_nv61_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
-{
-    struct out o = { buf, size, 0 };
-    for (; *fmt; fmt++) {
-        int width = 0, zero = 0, left = 0, prec = -1, lng = 0, size_t_mod = 0;
-        if (*fmt != '%') {
-            put(&o, *fmt);
-            continue;
-        }
-        fmt++;
-        for (;; fmt++) {
-            if (*fmt == '0') zero = 1;
-            else if (*fmt == '-') left = 1;
-            else if (*fmt == '+' || *fmt == ' ' || *fmt == '#') continue;
-            else break;
-        }
-        if (*fmt == '*') { width = va_arg(ap, int); fmt++; }
-        else while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
-        if (*fmt == '.') {
-            fmt++;
-            prec = 0;
-            if (*fmt == '*') { prec = va_arg(ap, int); fmt++; }
-            else while (*fmt >= '0' && *fmt <= '9') prec = prec * 10 + (*fmt++ - '0');
-        }
-        while (*fmt == 'l') { lng++; fmt++; }
-        if (*fmt == 'h') { fmt++; if (*fmt == 'h') fmt++; }
-        if (*fmt == 'z') { size_t_mod = 1; fmt++; }
-        switch (*fmt) {
-        case 'd': case 'i': {
-            long long v = lng >= 2 ? va_arg(ap, long long) : lng == 1 ? va_arg(ap, long) :
-                          size_t_mod ? (long long)va_arg(ap, ssize_t) : va_arg(ap, int);
-            put_num(&o, v < 0 ? 0 - (unsigned long long)v : (unsigned long long)v, 10, 0, v < 0, width, zero, left, prec);
-            break;
-        }
-        case 'u': case 'x': case 'X': case 'o': {
-            unsigned long long v = lng >= 2 ? va_arg(ap, unsigned long long) : lng == 1 ? va_arg(ap, unsigned long) :
-                                   size_t_mod ? va_arg(ap, size_t) : va_arg(ap, unsigned int);
-            put_num(&o, v, *fmt == 'u' ? 10 : *fmt == 'o' ? 8 : 16, *fmt == 'X', 0, width, zero, left, prec);
-            break;
-        }
-        case 'p': {
-            void *p = va_arg(ap, void *);
-            while (fmt[1] >= 'a' && fmt[1] <= 'z' && fmt[1] != 'x')   /* %pK, %ps ... print the value */
-                fmt++;
-            put(&o, '0'); put(&o, 'x');
-            put_num(&o, (unsigned long long)(uintptr_t)p, 16, 0, 0, 0, 0, 0, -1);
-            break;
-        }
-        case 'c':
-            put(&o, (char)va_arg(ap, int));
-            break;
-        case 's': {
-            const char *s = va_arg(ap, const char *);
-            int n, i;
-            if (!s) s = "(null)";
-            n = (int)ciuki_nv61_strnlen(s, prec >= 0 ? (size_t)prec : (size_t)-1);
-            if (!left) for (i = n; i < width; i++) put(&o, ' ');
-            for (i = 0; i < n; i++) put(&o, s[i]);
-            if (left) for (i = n; i < width; i++) put(&o, ' ');
-            break;
-        }
-        case '%':
-            put(&o, '%');
-            break;
-        default:
-            put(&o, '%');
-            if (*fmt) put(&o, *fmt);
-            else fmt--;
-            break;
-        }
-    }
-    if (size)
-        buf[o.len < size ? o.len : size - 1] = 0;
-    return (int)o.len;
-}
-
-int ciuki_nv61_snprintf(char *buf, size_t size, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-    va_start(ap, fmt);
-    n = ciuki_nv61_vsnprintf(buf, size, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-static int vlog(const char *prefix, const char *fmt, va_list ap)
-{
-    char line[256];
-    size_t p = 0;
-    int n;
-    if (fmt[0] == KERN_SOH[0] && fmt[1]) {
-        fmt += 2;   /* the level is part of the owner's log record, not the text */
-    }
-    if (prefix) {
-        n = ciuki_nv61_snprintf(line, sizeof(line), "%s", prefix);
-        p = n < (int)sizeof(line) ? (size_t)n : sizeof(line) - 1;
-    }
-    n = ciuki_nv61_vsnprintf(line + p, sizeof(line) - p, fmt, ap);
-    ciuki_nv61_log(line);
-    return n;
-}
-
-int ciuki_nv61_printk(const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-    va_start(ap, fmt);
-    n = vlog(NULL, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-int ciuki_nv61_dev_printk(const char *level, const struct device *dev, const char *fmt, ...)
-{
-    char prefix[48];
-    va_list ap;
-    int n;
-    (void)level;
-    ciuki_nv61_snprintf(prefix, sizeof(prefix), "nouveau %s: ", dev_name(dev));
-    va_start(ap, fmt);
-    n = vlog(prefix, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-void ciuki_nv61_warn(const char *file, int line)
-{
-    char text[160];
-    if (env())
-        env()->stats.warnings++;
-    ciuki_nv61_snprintf(text, sizeof(text), "nouveau61: WARNING at %s:%d", file, line);
-    ciuki_nv61_log(text);
-}
-
-/* No panic path: a BUG() quarantines the port; the owner then refuses
- * every further request and recovers through the display fallback. */
-void ciuki_nv61_bug(const char *file, int line)
-{
-    char text[160];
-    if (env()) {
-        env()->stats.bugs++;
-        env()->quarantined = 1;
-    }
-    ciuki_nv61_snprintf(text, sizeof(text), "nouveau61: BUG at %s:%d (port quarantined)", file, line);
-    ciuki_nv61_log(text);
-}
-
-void ciuki_nv61_lock_fault(const char *what, const void *lock)
-{
-    char text[128];
-    if (env())
-        env()->stats.lock_faults++;
-    ciuki_nv61_snprintf(text, sizeof(text), "nouveau61: lock fault: %s (%p)", what, lock);
-    ciuki_nv61_log(text);
-}
-
-/* ---- arithmetic and bitmaps ---------------------------------------------- */
-u64 ciuki_nv61_div64_u64_rem(u64 n, u64 d, u64 *rem)
-{
-    u64 q = 0, r = 0;
-    int i;
-    if (!d) {
-        ciuki_nv61_bug(__FILE__, __LINE__);
-        *rem = 0;
-        return ~0ULL;
-    }
-    if (!(n >> 32) && !(d >> 32)) {
-        /* 32-bit operands: the compiler's native 32-bit division */
-        u32 n32 = (u32)n, d32 = (u32)d;
-        *rem = n32 % d32;
-        return n32 / d32;
-    }
-    for (i = 63; i >= 0; i--) {
-        r = (r << 1) | ((n >> i) & 1);
-        if (r >= d) {
-            r -= d;
-            q |= 1ULL << i;
-        }
-    }
-    *rem = r;
-    return q;
-}
-
-unsigned long ciuki_nv61_find_next_bit(const unsigned long *addr, unsigned long size, unsigned long offset, bool zero)
-{
-    for (; offset < size; offset++) {
-        bool set = (addr[BIT_WORD(offset)] & BIT_MASK(offset)) != 0;
-        if (set != zero)
-            return offset;
-    }
-    return size;
-}
-
-/* ---- time ---------------------------------------------------------------- */
-u64 ciuki_nv61_now_ns(void)
-{
-    struct ciuki_nv61_env *e = env();
-    return e && e->io.now_ns ? e->io.now_ns(e->io.ctx) : 0;
-}
-
-void ciuki_nv61_udelay(unsigned long usecs)
-{
-    struct ciuki_nv61_env *e = env();
-    if (e && e->io.delay_us)
-        e->io.delay_us(e->io.ctx, (unsigned)usecs);
-}
-
-void ciuki_nv61_schedule(void)
-{
-    struct ciuki_nv61_env *e = env();
-    if (!e)
-        return;
-    if (e->io.step)
-        e->io.step(e->io.ctx);
-    ciuki_nv61_deliver();
-}
-
+/* ---- ioremap cookies ----------------------------------------------------- */
 /* ---- ioremap cookies ----------------------------------------------------- */
 /* A read-only window over RAM (a VBIOS image the owner copied): reads come
  * from the bytes, writes are refused with a warning. */
@@ -544,7 +199,18 @@ void ciuki_nv61_iounmap(volatile void __iomem *addr)
             e->windows[w].size = 0;   /* cookie space is not reused: stale cookies stay invalid */
             return;
         }
-    ciuki_nv61_warn(__FILE__, __LINE__);
+    WARN(1, "nouveau61: iounmap of an unknown mapping");
+}
+
+/* An address inside the owner's cookie range is a BAR mapping of this port;
+ * any other address is memory the shared layer mapped (TTM kmaps of VRAM
+ * through the owner's aperture mapping, system pages, io_mapping windows)
+ * and is accessed directly, as the layer's own accessors do. */
+static bool is_cookie(const volatile void __iomem *addr)
+{
+    struct ciuki_nv61_env *e = env();
+    uintptr_t a = (uintptr_t)addr;
+    return e && a >= e->cfg.cookie_base && a - e->cfg.cookie_base < e->cfg.cookie_bytes;
 }
 
 static const u8 *resolved_ram;  /* set by resolve() for a RAM window */
@@ -563,8 +229,9 @@ static int resolve(const volatile void __iomem *addr, unsigned bytes, int *bar, 
             return 0;
         }
     }
-    ciuki_nv61_bug(__FILE__, __LINE__);   /* an access outside every mapping */
-    return -EFAULT;
+    /* A cookie outside every live mapping (stale or out of bounds): the
+     * layer's BUG quarantines the device and unwinds (doc section 6). */
+    BUG();
 }
 
 /* A write into a read-only RAM window: refused, recorded. */
@@ -572,13 +239,15 @@ static int ram_write(int bar)
 {
     if (bar >= 0)
         return 0;
-    ciuki_nv61_warn(__FILE__, __LINE__);
+    WARN(1, "nouveau61: write into a read-only ROM window");
     return 1;
 }
 
 u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr))
+        return *(const volatile u32 *)addr;
     if (resolve(addr, 4, &bar, &off))
         return ~0u;
     env()->stats.reads++;
@@ -591,6 +260,10 @@ u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
 void ciuki_nv61_iowrite32(u32 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr)) {
+        *(volatile u32 *)addr = v;
+        return;
+    }
     if (resolve(addr, 4, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
@@ -600,6 +273,8 @@ void ciuki_nv61_iowrite32(u32 v, volatile void __iomem *addr)
 u16 ciuki_nv61_ioread16(const volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr))
+        return *(const volatile u16 *)addr;
     if (resolve(addr, 2, &bar, &off))
         return 0xffff;
     env()->stats.reads++;
@@ -611,6 +286,10 @@ u16 ciuki_nv61_ioread16(const volatile void __iomem *addr)
 void ciuki_nv61_iowrite16(u16 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr)) {
+        *(volatile u16 *)addr = v;
+        return;
+    }
     if (resolve(addr, 2, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
@@ -620,6 +299,8 @@ void ciuki_nv61_iowrite16(u16 v, volatile void __iomem *addr)
 u8 ciuki_nv61_ioread8(const volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr))
+        return *(const volatile u8 *)addr;
     if (resolve(addr, 1, &bar, &off))
         return 0xff;
     env()->stats.reads++;
@@ -631,10 +312,51 @@ u8 ciuki_nv61_ioread8(const volatile void __iomem *addr)
 void ciuki_nv61_iowrite8(u8 v, volatile void __iomem *addr)
 {
     int bar; u32 off;
+    if (!is_cookie(addr)) {
+        *(volatile u8 *)addr = v;
+        return;
+    }
     if (resolve(addr, 1, &bar, &off) || ram_write(bar))
         return;
     env()->stats.writes++;
     env()->io.write8(env()->io.ctx, bar, off, v);
+}
+
+/* include/asm-generic/io.h memcpy_fromio/memcpy_toio/memset_io, byte-wise
+ * through the accessors above (a cookie never reaches the CPU). */
+void ciuki_nv61_memcpy_fromio(void *dst, const volatile void __iomem *src, size_t n)
+{
+    u8 *d = dst;
+    size_t i;
+    if (!is_cookie(src)) {
+        memcpy(dst, (const void *)src, n);
+        return;
+    }
+    for (i = 0; i < n; i++)
+        d[i] = ciuki_nv61_ioread8((const volatile u8 __iomem *)src + i);
+}
+
+void ciuki_nv61_memcpy_toio(volatile void __iomem *dst, const void *src, size_t n)
+{
+    const u8 *s = src;
+    size_t i;
+    if (!is_cookie(dst)) {
+        memcpy((void *)dst, src, n);
+        return;
+    }
+    for (i = 0; i < n; i++)
+        ciuki_nv61_iowrite8(s[i], (volatile u8 __iomem *)dst + i);
+}
+
+void ciuki_nv61_memset_io(volatile void __iomem *dst, int c, size_t n)
+{
+    size_t i;
+    if (!is_cookie(dst)) {
+        memset((void *)dst, c, n);
+        return;
+    }
+    for (i = 0; i < n; i++)
+        ciuki_nv61_iowrite8((u8)c, (volatile u8 __iomem *)dst + i);
 }
 
 u8 ciuki_nv61_inb(unsigned long port)
@@ -705,149 +427,21 @@ void ciuki_nv61_pci_set_master(struct pci_dev *p)
         p->master = 1;
 }
 
-/* ---- pages and coherent DMA (one 4 KiB page per allocation) -------------- */
-struct page *ciuki_nv61_alloc_page(gfp_t gfp)
+
+bool ciuki_nv61_is_pci(const struct device *d)
 {
     struct ciuki_nv61_env *e = env();
-    struct page *pg;
-    if (!e->io.dma_alloc)
-        return NULL;
-    pg = ciuki_nv61_kmalloc(sizeof(*pg), GFP_KERNEL);
-    if (!pg)
-        return NULL;
-    pg->virt = e->io.dma_alloc(e->io.ctx, &pg->bus);
-    if (!pg->virt) {
-        ciuki_nv61_kfree(pg);
-        return NULL;
-    }
-    if (gfp & __GFP_ZERO)
-        memset(pg->virt, 0, PAGE_SIZE);
-    e->pages++;
-    return pg;
+    return e && d && d == e->pci_device;
 }
 
-void ciuki_nv61_free_page(struct page *pg)
+/* Runtime PM, D-states and PCI state saving: the owner keeps the function
+ * active (lead decision 7, round 4); each call is counted, never acted on. */
+void ciuki_nv61_pm_call(const char *what)
 {
     struct ciuki_nv61_env *e = env();
-    if (!pg)
-        return;
-    e->io.dma_free(e->io.ctx, pg->virt, pg->bus);
-    e->pages--;
-    ciuki_nv61_kfree(pg);
-}
-
-void *ciuki_nv61_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp)
-{
-    struct ciuki_nv61_env *e = env();
-    u32 bus;
-    void *v;
-    (void)dev;
-    if (size > PAGE_SIZE || !e->io.dma_alloc)
-        return NULL;   /* larger coherent buffers belong to the platform allocator (round 3) */
-    v = e->io.dma_alloc(e->io.ctx, &bus);
-    if (!v)
-        return NULL;
-    memset(v, 0, PAGE_SIZE);
-    (void)gfp;
-    *handle = bus;
-    e->pages++;
-    return v;
-}
-
-void ciuki_nv61_dma_free_coherent(struct device *dev, size_t size, void *cpu, dma_addr_t handle)
-{
-    struct ciuki_nv61_env *e = env();
-    (void)dev; (void)size;
-    if (!cpu)
-        return;
-    e->io.dma_free(e->io.ctx, cpu, handle);
-    e->pages--;
-}
-
-void *ciuki_nv61_vmap(struct page **pages, unsigned int count)
-{
-    struct ciuki_nv61_env *e = env();
-    void *virt[64];
-    unsigned i;
-    if (!e->io.vmap || count > 64)
-        return NULL;
-    for (i = 0; i < count; i++)
-        virt[i] = pages[i]->virt;
-    return (e->io.vmap)(e->io.ctx, virt, count);   /* parenthesised: vmap is a macro */
-}
-
-void ciuki_nv61_vunmap(const void *addr)
-{
-    struct ciuki_nv61_env *e = env();
-    if (addr && e->io.vunmap)
-        (e->io.vunmap)(e->io.ctx, (void *)addr);
-}
-
-/* ---- interrupts and work: delivered at the owner's poll and wait points --- */
-int ciuki_nv61_request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev)
-{
-    struct ciuki_nv61_env *e = env();
-    (void)flags; (void)name;
-    if (e->irq_handler)
-        return -EBUSY;
-    e->irq = irq;
-    e->irq_handler = handler;
-    e->irq_dev = dev;
-    return 0;
-}
-
-void ciuki_nv61_free_irq(unsigned int irq, void *dev)
-{
-    struct ciuki_nv61_env *e = env();
-    if (e->irq_handler && e->irq == irq && e->irq_dev == dev)
-        e->irq_handler = NULL;
-}
-
-bool ciuki_nv61_queue_work(struct work_struct *w)
-{
-    struct ciuki_nv61_env *e = env();
-    if (w->pending)
-        return false;
-    w->pending = 1;
-    list_add_tail(&w->entry, &e->works);
-    return true;
-}
-
-static void run_work(struct work_struct *w)
-{
-    list_del_init(&w->entry);
-    w->pending = 0;
-    env()->stats.works++;
-    w->func(w);
-}
-
-void ciuki_nv61_flush_work(struct work_struct *w)
-{
-    if (w->pending)
-        run_work(w);
-}
-
-bool ciuki_nv61_cancel_work(struct work_struct *w)
-{
-    if (!w->pending)
-        return false;
-    list_del_init(&w->entry);
-    w->pending = 0;
-    return true;
-}
-
-void ciuki_nv61_deliver(void)
-{
-    struct ciuki_nv61_env *e = env();
-    int guard = 64;
-    if (!e || e->delivering)
-        return;
-    e->delivering = 1;
-    if (e->irq_handler && e->irq_handler((int)e->irq, e->irq_dev) == IRQ_HANDLED)
-        e->stats.irqs++;
-    while (!list_empty(&e->works) && guard--)
-        run_work(list_first_entry(&e->works, struct work_struct, entry));
-    e->delivering = 0;
+    if (e)
+        e->stats.pm_calls++;
+    (void)what;
 }
 
 int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
@@ -867,29 +461,6 @@ int ciuki_nv61_i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int 
 
 /* ---- round 2: io_mapping, PCI ROM, I2C core, thermal power-off ----------- */
 
-/* linux/io-mapping.h over the cookie windows (devinit/fbmem.h maps BAR1). */
-struct io_mapping *ciuki_nv61_io_mapping_create_wc(resource_size_t base, unsigned long size)
-{
-    struct io_mapping *m = kzalloc(sizeof(*m), GFP_KERNEL);
-    if (!m)
-        return NULL;
-    m->base = base;
-    m->size = size;
-    m->iomem = ciuki_nv61_ioremap(base, size);
-    if (!m->iomem) {
-        kfree(m);
-        return NULL;
-    }
-    return m;
-}
-
-void ciuki_nv61_io_mapping_free(struct io_mapping *m)
-{
-    if (!m)
-        return;
-    ciuki_nv61_iounmap(m->iomem);
-    kfree(m);
-}
 
 /* drivers/pci/rom.c: the owner copies the expansion ROM (it enables and
  * disables the decoder itself); the port reads the copy through a
@@ -966,7 +537,6 @@ struct i2c_client *ciuki_nv61_i2c_new_client_device(struct i2c_adapter *adap, st
     c->addr = info->addr;
     strscpy(c->name, info->type, sizeof(c->name));
     c->adapter = adap;
-    c->dev.parent = &adap->dev;
     return c;
 }
 
@@ -982,9 +552,9 @@ void ciuki_nv61_orderly_poweroff(bool force)
 {
     struct ciuki_nv61_env *e = env();
     (void)force;
-    ciuki_nv61_log("nouveau61: critical GPU temperature, power-off requested");
+    ldrm_record("[nouveau61] critical GPU temperature, power-off requested");
     if (e->io.thermal_shutdown)
         e->io.thermal_shutdown(e->io.ctx);
     else
-        ciuki_nv61_bug(__FILE__, __LINE__);
+        BUG();
 }

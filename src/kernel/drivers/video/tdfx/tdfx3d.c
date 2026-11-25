@@ -6,40 +6,48 @@
 #include "registers.h"
 
 static bool valid_chip(enum tdfx3d_chip chip)
-{ return chip==TDFX3D_VOODOO3 || chip==TDFX3D_VSA100; }
+{ return chip==TDFX3D_VOODOO3 || chip==TDFX3D_VSA100 || chip==TDFX3D_BANSHEE; }
 
 int tdfx3d_chip_of(uint16_t vendor,uint16_t device,enum tdfx3d_chip *out)
 {
     if (!out) return -EINVAL;
-    /* Authoritative match stays in driver.c. Never add Banshee here.
+    /* Authoritative match stays in driver.c.
      * fx-tdfxall: 0007 is the DDX's PCI_CHIP_VOODOO4 (tdfx.h:81) and lies in
-     * Glide's Napalm range (fxhal.h:51-55, minihwc.h:520-524), as 0009. */
-    if (vendor!=0x121a || (device!=5 && device!=7 && device!=9)) return -EOPNOTSUPP;
-    *out=device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100;
-    return 0;
+     * Glide's Napalm range (fxhal.h:51-55, minihwc.h:520-524), as 0009.
+     * fx-tdfxold: 0003 Banshee (fxhal.h:48 SST_DEVICE_ID_H3; one TMU,
+     * gpci.c:1168-1171); 0004 the DDX's PCI_CHIP_VELOCITY (tdfx.h:79,
+     * card type Voodoo3_Unknown, tdfx_driver.c:157), Glide's
+     * SST_DEVICE_ID_H4 "Avenger low speed" (fxhal.h:49; two TMUs,
+     * gpci.c:1172-1179; GR_HARDWARE "Voodoo3", diget.c:906-908). */
+    switch (vendor==0x121a ? device : 0) {
+    case 3: *out=TDFX3D_BANSHEE; return 0;
+    case 4: case 5: *out=TDFX3D_VOODOO3; return 0;
+    case 7: case 9: *out=TDFX3D_VSA100; return 0;
+    default: return -EOPNOTSUPP;
+    }
 }
 
 int tdfx3d_chip_limits(uint16_t vendor,uint16_t device,struct tdfx3d_limits *out)
 {
     enum tdfx3d_chip chip;
     if (!out) return -EINVAL;
-    /* Mesa 7.11.2 tdfx_context.h:187-203, tdfx_context.c:283-289.
-     * Glide H3 h3defs.h:515-532, H5 h3defs.h:1027-1044. */
+    /* Mesa 7.11.2 tdfx_context.h:187-203, tdfx_context.c:267-289 (Banshee:
+     * one texture unit). Glide H3 h3defs.h:515-532, H5 h3defs.h:1027-1044. */
     if (tdfx3d_chip_of(vendor,device,&chip)) return -EOPNOTSUPP;
-    bool h3=chip==TDFX3D_VOODOO3;
+    bool h3=tdfx3d_h3(chip);
     *out=(struct tdfx3d_limits){
         .address_bytes=h3 ? 16u*1024*1024 : 64u*1024*1024,
         .texture_size=h3 ? 256u : 2048u,
         .texture_levels=h3 ? 9u : 12u,
         .color_bytes=h3 ? 2u : 4u,
-        .depth_bytes=h3 ? 2u : 4u,.texture_units=2};
+        .depth_bytes=h3 ? 2u : 4u,.texture_units=tdfx3d_tmus(chip)};
     return 0;
 }
 
 bool tdfx3d_framebuffer_format(enum tdfx3d_chip chip,const struct fb_device *fb)
 {
     if (!fb || !valid_chip(chip) || fb->blue_pos) return false;
-    if (chip==TDFX3D_VOODOO3)
+    if (tdfx3d_h3(chip))
         return fb->bpp==16 && fb->red_pos==11 && fb->green_pos==5 &&
             fb->red_size==5 && fb->green_size==6 && fb->blue_size==5;
     return fb->bpp==32 && fb->red_pos==16 && fb->green_pos==8 &&
@@ -70,7 +78,7 @@ int tdfx3d_plan_vram(enum tdfx3d_chip chip,struct render3d_extent heap,
 
     /* Hardware address fields, not a replacement for measured VRAM.
      * Linear strides: H3 h3defs.h:525-532; H5:1039-1044. */
-    uint32_t limit=chip==TDFX3D_VOODOO3 ? 16u*1024*1024 : 64u*1024*1024;
+    uint32_t limit=tdfx3d_h3(chip) ? 16u*1024*1024 : 64u*1024*1024;
     uint32_t end=heap.first+heap.bytes;
     if (end>limit) end=limit;
     if (heap.first>=end) return -ENOMEM;
@@ -93,14 +101,14 @@ int tdfx3d_plan_vram(enum tdfx3d_chip chip,struct render3d_extent heap,
             first=(uint32_t)start; bytes=stop-first;
         }
     }
-    unsigned bpp=chip==TDFX3D_VOODOO3 ? 2u : 4u;
+    unsigned bpp=tdfx3d_h3(chip) ? 2u : 4u,units=tdfx3d_tmus(chip);
     struct tdfx3d_plan p={.heap={first,bytes},
         .color_pitch=(w*bpp+15u)&~15u,.depth_pitch=(w*bpp+15u)&~15u,
         .linear_pitch=(w*4u+15u)&~15u};
     uint64_t color=page_up((uint64_t)p.color_pitch*h),depth=page_up((uint64_t)p.depth_pitch*h);
     uint64_t linear=page_up((uint64_t)p.linear_pitch*h);
     uint64_t surfaces=2*color+depth+linear+8*TDFX3D_PAGE;
-    uint64_t minimum=surfaces+2*(TDFX3D_TMU_MIN+2*TDFX3D_PAGE);
+    uint64_t minimum=surfaces+units*(TDFX3D_TMU_MIN+2*TDFX3D_PAGE);
     if (minimum>bytes) return -ENOMEM;
     uint32_t at=first;
     region(&p.color[0],&at,p.color_pitch*h);
@@ -108,11 +116,13 @@ int tdfx3d_plan_vram(enum tdfx3d_chip chip,struct render3d_extent heap,
     region(&p.depth,&at,p.depth_pitch*h);
     region(&p.linear,&at,p.linear_pitch*h);
     /* Non-UMA partition model: H3 gsst.c:1171-1195. Each TMU gets a
-     * disjoint, guarded pool. This does not implement resource residency. */
-    uint32_t available=bytes-(at-first)-4*TDFX3D_PAGE;
-    uint32_t half=(available/2)&~(TDFX3D_PAGE-1u);
+     * disjoint, guarded pool. This does not implement resource residency.
+     * fx-tdfxold: Banshee's single TMU takes the whole pool; tmu[1] stays
+     * empty. */
+    uint32_t available=bytes-(at-first)-2*units*TDFX3D_PAGE;
+    uint32_t half=units==1 ? available : (available/2)&~(TDFX3D_PAGE-1u);
     region(&p.tmu[0],&at,half);
-    region(&p.tmu[1],&at,available-half);
+    if (units==2) region(&p.tmu[1],&at,available-half);
     *out=p;
     return 0;
 }

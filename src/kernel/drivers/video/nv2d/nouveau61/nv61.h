@@ -12,28 +12,27 @@
  * reach nv61_create (it refuses them with -ENODEV before touching a
  * register beyond PMC_BOOT_0).
  *
- * Lifecycle: nv61_create builds the PCI function record, runs the original
- * nvkm_device_pci_new(pdev, cfg, dbg, true, true, ~0ULL) of
- * nouveau_drm_probe, then the nvif client and NV_DEVICE object of
- * nouveau_drm_device_init/nouveau_cli_init (which runs nvkm_device_init).
- * nv61_destroy releases them in reverse and leaves the engines idle. */
+ * Lifecycle (round 4): nv61_bind runs nouveau's own registration and
+ * probe (nouveau_drm_init, nouveau_drm_probe, nouveau_drm_device_init) on
+ * the shared Linux DRM layer; nv61_unbind runs nouveau_drm_remove. The
+ * client interface is the layer's (linuxdrm_open/ioctl/close on
+ * nv61_device()): the nouveau DRM ABI 1.3.1 of the upstream units. */
 #ifndef CIUKI_NV61_H
 #define CIUKI_NV61_H
+#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */
 #include <stdint.h>
+#endif
 #include <stddef.h>
 
 /* Owner services. read/write reach PCI BAR bar at byte offset off (BAR0 the
  * registers, BAR1 the VRAM aperture, BAR2/BAR3 the NV40 RAMIN aperture);
  * the 8/16-bit forms serve the VBIOS/VGA paths. config_* are PCI
- * configuration cycles of the owner's function. dma_alloc returns one
- * pinned, coherent 4 KiB page below 4 GiB and its bus address. vmap may be
- * NULL (host-memory object mapping then fails with -EFAULT, as Linux when
- * vmap fails). step is one wait step of the owner (on the host: the GPU
- * model advances); it may be NULL. */
+ * configuration cycles of the owner's function. Round 4: allocation, time,
+ * pages, DMA, vmap, the wait step and the log are the shared layer's
+ * platform (linuxdrm.h struct linuxdrm_platform, installed once by
+ * linuxdrm_init), no longer the port's. */
 struct nv61_io {
     void *ctx;
-    void *(*alloc)(void *, size_t);
-    void (*free)(void *, void *);
     uint32_t (*read)(void *, int bar, uint32_t off);
     void (*write)(void *, int bar, uint32_t off, uint32_t value);
     uint16_t (*read16)(void *, int bar, uint32_t off);
@@ -44,25 +43,17 @@ struct nv61_io {
     int (*config_write)(void *, int where, uint32_t value, int bytes);
     uint8_t (*port_in)(void *, uint16_t port);
     void (*port_out)(void *, uint16_t port, uint8_t value);
-    uint64_t (*now_ns)(void *);
-    void (*delay_us)(void *, unsigned);
-    void *(*dma_alloc)(void *, uint32_t *bus);
-    void (*dma_free)(void *, void *, uint32_t bus);
-    void *(*vmap)(void *, void **pages, uint32_t count);
-    void (*vunmap)(void *, void *);
     int (*bus_master)(void *, int);
-    void (*step)(void *);
-    void (*log)(void *, const char *);
-    /* Round 2, both optional (NULL: the owner has none).
+    /* Both optional (NULL: the owner has none).
      * rom: the board's VBIOS image as the owner can read it, for the
      * nvkm bios shadow sources: platform 0 the PCI expansion ROM (the owner
      * enables its decoding and copies it out, bios/shadowpci.c PCIROM),
      * platform 1 the legacy 0xC0000 shadow of the boot VGA device (the
      * PLATFORM source, arch/x86/pci/fixup.c). The bytes stay valid until
-     * nv61_destroy; NULL means the source is absent.
+     * nv61_unbind; NULL means the source is absent.
      * thermal_shutdown: nvkm's action at the critical temperature
      * (therm/temp.c nv_poweroff_work -> orderly_poweroff): switch the
-     * machine off. Without it the port logs the event and quarantines. */
+     * machine off. Without it the port records the event and quarantines. */
     const void *(*rom)(void *, int platform, size_t *bytes);
     void (*thermal_shutdown)(void *);
 };
@@ -86,6 +77,10 @@ struct nv61_config {
 struct nv61_stats {
     uint64_t reads, writes, irqs, works, warnings, lock_faults, bugs;
     uint32_t excluded_calls;          /* constructors/functions of excluded.c reached */
+    uint32_t pm_calls;                /* round 4: recorded runtime-PM/PCI-PM no-ops */
+    uint32_t verified_pushes, refused_pushes; /* round 4: GEM_PUSHBUF ranges through the verifier */
+    uint32_t verifier_syncs;          /* round 4: verified prefixes executed before a memory read */
+    uint32_t owned_programs;          /* round 4: draws whose fragment program the GPU read from a kernel copy */
     uint32_t chipset, chiprev, card_type, family;
     uint64_t ram_size, ram_user;
     uint32_t channels_max;
@@ -100,43 +95,39 @@ struct nv61_stats {
     int32_t clk_core_khz, clk_shader_khz, clk_mem_khz;
     int32_t temperature;
     uint32_t i2c_adapters;
+    /* Round 4 (D3): the owner's 3D heap nouveau's VRAM manager was limited
+     * to (everything else of [0, ram_user) is held by pinned objects). */
+    uint64_t vram_first, vram_bytes;
 };
 
 struct nv61;
-/* -ENODEV for a chipset outside NV30-NV4x/NV6x (left to its own owner). */
-int nv61_create(const struct nv61_io *, const struct nv61_config *, struct nv61 **);
-int nv61_destroy(struct nv61 *);
-/* Deliver pending interrupts (the handler request_irq recorded) and due
- * work items; nonzero once a BUG() quarantined the port. */
+struct linuxdrm_owner;
+struct linuxdrm_device;
+/* Round 4: binds the whole nouveau module (nvkm, nvif and the nouveau DRM
+ * units, compiled unchanged) to the owner's function through the shared
+ * layer: once per boot nouveau's own module init (nouveau_drm_init, which
+ * registers its PCI driver), then linuxdrm_bind with a probe that builds
+ * the PCI function record and calls the registered driver's probe
+ * (nouveau_drm_probe) after matching its ID table, as the PCI core does.
+ * `owner` is the layer's view of the same function (bar_map[1]: the
+ * owner's mapping of the VRAM aperture for TTM; vram_first/vram_bytes the
+ * 3D heap, decision D3). The layer must be initialised (linuxdrm_init).
+ * -ENODEV for a chipset outside NV30-NV4x/NV6x (left to its own owner),
+ * read through the owner before any Linux code runs; another -errno when
+ * the probe fails (everything released, recorded). */
+int nv61_bind(const struct nv61_io *, const struct nv61_config *, const struct linuxdrm_owner *, struct nv61 **);
+/* nouveau_drm_remove through linuxdrm_unbind; -EBUSY while a file is open. */
+int nv61_unbind(struct nv61 *);
+/* The bound layer device (files, ioctls: linuxdrm.h). */
+struct linuxdrm_device *nv61_device(struct nv61 *);
+/* Polled progress (linuxdrm_poll): interrupts of the polled handler, due
+ * timers and work; nonzero once the device is quarantined. */
 int nv61_poll(struct nv61 *);
 void nv61_get_stats(const struct nv61 *, struct nv61_stats *);
+/* One fence round trip on the module's kernel channel (the board's DMA
+ * fetch from the GART push buffer and the PFIFO reference counter): 0, or
+ * -errno (a timeout quarantines through the layer's bounded wait). */
+int nv61_smoke(struct nv61 *);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);
-
-/* Round-1 submission harness (replaced in round 3 by the unmodified
- * nouveau_chan.c, nouveau_dma.c and nouveau_abi16.c on the shared GPU
- * platform's TTM/GEM): the channel and object sequence of
- * nouveau_channel_prep/nouveau_channel_dma/nouveau_channel_init for a VRAM
- * push buffer and of nouveau_abi16_ioctl_grobj_alloc, issued through the
- * unmodified nvif library to the unmodified nvkm units, and the ring
- * writes of nouveau_dma.h (OUT_RING, WRITE_PUT). */
-struct nv61_chan;
-struct nv61_chan_info {
-    int chid;
-    uint32_t oclass;                  /* channel class nvkm accepted (NV40_CHANNEL_DMA ...) */
-    uint64_t push_addr;               /* VRAM offset of the push buffer */
-    uint32_t push_bytes;
-    uint32_t user_put, user_get;      /* USER register offsets */
-};
-int nv61_chan_new(struct nv61 *, uint32_t vram_handle, uint32_t gart_handle, struct nv61_chan **);
-int nv61_chan_info(const struct nv61_chan *, struct nv61_chan_info *);
-/* nvif_object_ctor(&chan->user, "abi16EngObj", handle, oclass, NULL, 0). */
-int nv61_chan_object(struct nv61_chan *, uint32_t handle, uint32_t oclass);
-/* OUT_RING of count words at the current position (RING_SPACE first). */
-int nv61_chan_emit(struct nv61_chan *, const uint32_t *words, uint32_t count);
-/* FIRE_RING: WRITE_PUT of the current position. */
-int nv61_chan_kick(struct nv61_chan *);
-/* The USER GET register (bytes, push-buffer relative). */
-uint32_t nv61_chan_get(struct nv61_chan *);
-void nv61_chan_del(struct nv61_chan **);
 #endif

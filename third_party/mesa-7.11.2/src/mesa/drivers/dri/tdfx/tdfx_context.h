@@ -190,6 +190,9 @@
 #define PCI_CHIP_VOODOO4	0x0007
 #define PCI_CHIP_VOODOO5	0x0009
 #endif
+#ifndef PCI_CHIP_VELOCITY
+#define PCI_CHIP_VELOCITY	0x0004
+#endif
 
 #define TDFX_IS_BANSHEE( fxMesa ) \
 		( fxMesa->fxScreen->deviceID == PCI_CHIP_BANSHEE )

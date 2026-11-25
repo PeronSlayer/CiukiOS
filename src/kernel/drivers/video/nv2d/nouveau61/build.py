@@ -20,7 +20,18 @@ that adds them.
 Round 3 adds the CiukiOS pushbuffer verifier (verify.c, exports nv61_vfy_*).
 The nouveau DRM units of LATER[3] wait for the shared GPU platform's DRM
 core, GEM, dma-fence/resv and TTM (fx-gpuplat rounds 2-3, not landed here);
-the design document's section 15.6 lists the services they call."""
+the design document's section 15.6 lists the services they call.
+
+Round 4 (lead decision 7): the port is a whole module of the shared Linux
+DRM layer (src/kernel/drivers/video/linuxdrm). Every unit, nvkm/nvif and
+the nouveau DRM units of DRM_UNITS alike, is compiled with
+include/ciuki_nv61_linux.h forced first, which includes the layer's
+ciuki_linuxdrm.h and adds only the nouveau-specific services (MMIO through
+the owner, the PCI device model, I2C, DMI, VGA ports, the recorded
+PM/switcheroo no-ops); the layer's lib/rbtree.c, DRM core, GEM, TTM and
+fences are linked, not compiled again. combine_module() links the module
+against the layer's combined object: references to the layer take its
+linuxdrm__ namespace and only nv61_* stay global."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 
@@ -80,24 +91,94 @@ ROUND2 = (
        # the VGA register helpers devinit uses (posting check, CR access);
        # the rest of engine/disp is round 4
        + _units("nvkm/engine/disp", "vga"))
+# Round 4: the nouveau DRM units (drivers/gpu/drm/nouveau/Kbuild nouveau-y of
+# the DRM interface, buffer objects, fences and channels; the pre-NV50 parts
+# only, as Kbuild builds them for every chip).
+DRM_UNITS = ("nouveau_drm.c", "nouveau_abi16.c", "nouveau_bo.c", "nouveau_bo0039.c", "nouveau_chan.c",
+             "nouveau_dma.c", "nouveau_fence.c", "nv04_fence.c", "nv10_fence.c", "nv17_fence.c", "nouveau_gem.c",
+             "nouveau_mem.c", "nouveau_ttm.c", "nouveau_vmm.c", "nouveau_sgdma.c", "nouveau_nvif.c",
+             "nouveau_usif.c", "nouveau_prime.c")
 LATER = {
-    3: ("nouveau_drm.c", "nouveau_abi16.c", "nouveau_bo.c", "nouveau_bo0039.c", "nouveau_chan.c", "nouveau_dma.c",
-        "nouveau_fence.c", "nv04_fence.c", "nv10_fence.c", "nv17_fence.c", "nouveau_gem.c", "nouveau_mem.c",
-        "nouveau_ttm.c", "nouveau_vmm.c", "nouveau_sgdma.c", "nouveau_nvif.c", "nouveau_usif.c", "nouveau_prime.c"),
     4: _units("nvkm/engine/disp", "base chan conn head ior outp nv04 rootnv04 udisp uconn uoutp")
        + ("nouveau_display.c", "nouveau_connector.c", "nouveau_fbcon.c", "nv04_fbcon.c", "nouveau_bios.c",
           "nouveau_backlight.c", "nouveau_acpi.c", "nouveau_hwmon.c", "nouveau_vga.c")
        + _units("dispnv04", "arb crtc cursor dac dfp disp hw overlay tvmodesnv17 tvnv04 tvnv17")
        + _units("nvif", "conn disp outp"),
 }
-LIB = (LINUX / "lib/rbtree.c", LINUX / "drivers/i2c/algos/i2c-algo-bit.c")
+# lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice).
+LIB = (LINUX / "drivers/i2c/algos/i2c-algo-bit.c",)
+LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
 # generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).
-GLUE = ("port.c", "excluded.c", "device.c", "verify.c")
+# Round 4: vpush.c, the verified submissions of listed changes 1 and 2.
+GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c")
 
 
 def upstream():
-    return [NOUVEAU / u for u in ROUND1 + ROUND2] + list(LIB)
+    return [NOUVEAU / u for u in ROUND1 + ROUND2 + DRM_UNITS] + list(LIB)
+
+
+# Round 4: the listed changes to upstream units
+# (third_party/linux-nouveau-6.1.100/PATCHES.md). The vendored files stay
+# byte-identical to the release archive (SHA256SUMS); the build compiles a
+# patched copy written under PATCHED by apply_patch, which applies each
+# unified diff of patches/ exactly (every context and removed line must
+# match at its recorded line, no fuzz, no offset), so a patch that no longer
+# fits its file stops the build instead of drifting.
+PATCHES = {
+    "nouveau_gem.c": "0001-gem-pushbuf-verified-copies.patch",
+    "nouveau_abi16.c": "0002-abi16-channel-verifier-fini.patch",
+    "nvif/driver.c": "0003-nvif-driver-fini-optional.patch",
+}
+PATCHED = ROOT / "build/nouveau61-patched"
+
+
+def apply_patch(text: str, patch: str) -> str:
+    """Applies a unified diff (one file) to text exactly; raises ValueError."""
+    old = text.splitlines(keepends=True)
+    out, at = [], 0
+    lines = patch.splitlines(keepends=True)
+    i = 0
+    while i < len(lines) and not lines[i].startswith("@@"):
+        i += 1
+    if i == len(lines):
+        raise ValueError("no hunk")
+    while i < len(lines):
+        head = lines[i]
+        if not head.startswith("@@ -"):
+            raise ValueError(f"bad hunk header {head!r}")
+        start = int(head.split()[1][1:].split(",")[0])
+        start = max(start, 1) - 1
+        if start < at:
+            raise ValueError("overlapping hunks")
+        out += old[at:start]
+        at = start
+        i += 1
+        while i < len(lines) and not lines[i].startswith("@@"):
+            tag, body = lines[i][0], lines[i][1:]
+            if tag in " -":
+                if at >= len(old) or old[at] != body:
+                    raise ValueError(f"context mismatch at line {at + 1}: {body!r}")
+                if tag == " ":
+                    out.append(body)
+                at += 1
+            elif tag == "+":
+                out.append(body)
+            elif tag != "\\":
+                raise ValueError(f"bad line {lines[i]!r}")
+            i += 1
+    return "".join(out + old[at:])
+
+
+def patched(unit: str) -> Path:
+    """The compiled copy of a listed unit (written only when it changes)."""
+    src = NOUVEAU / unit
+    text = apply_patch(src.read_text(), (HERE / "patches" / PATCHES[unit]).read_text())
+    dst = PATCHED / "drivers/gpu/drm/nouveau" / unit
+    if not dst.is_file() or dst.read_text() != text:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text)
+    return dst
 
 
 def sources():
@@ -105,16 +186,55 @@ def sources():
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
         raise SystemExit(f"nouveau61 port: missing {missing}")
-    return files
+    out = []
+    for f in files:
+        try:
+            unit = str(f.relative_to(NOUVEAU))
+        except ValueError:
+            unit = None
+        out.append(patched(unit) if unit in PATCHES else f)
+    return out
 
 
 def includes():
     """The Kbuild include order of drivers/gpu/drm/nouveau (include,
     include/nvkm, nvkm, the driver directory), after the service headers;
     LINUX/include supplies the vendored linux/rbtree*.h."""
-    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(NOUVEAU / "include"),
+    # Round 4: the module's own one-line headers (only those the layer does
+    # not provide), then the layer's include order (linuxdrm/build.py
+    # includes()), then the nouveau Kbuild order; LINUX/include supplies
+    # the nouveau uapi header and the I2C encoder headers.
+    return ["-I", str(HERE / "include"), "-I", str(HERE), *_layer().includes(), "-I", str(NOUVEAU / "include"),
             "-I", str(NOUVEAU / "include/nvkm"), "-I", str(NOUVEAU / "nvkm"), "-I", str(NOUVEAU),
-            "-I", str(LINUX / "include")]
+            "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi"),
+            # include/uapi/drm/nouveau_drm.h includes "drm.h" beside it
+            # (Linux's uapi directory); the shared tree's copy is that file.
+            "-idirafter", str(ROOT / "third_party/linux-drm-6.1.100/include/uapi/drm")]
+
+
+def _layer():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("linuxdrm_recipe", LAYER / "build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def unit_name(source) -> str:
+    """A unit's name for its module_init entry: its path below the nouveau
+    directory (or the glue's stem), '/' and '-' as '_'; a patched copy keeps
+    its upstream unit's name."""
+    path = Path(source)
+    try:
+        rel = path.relative_to(PATCHED / "drivers/gpu/drm/nouveau")
+        return str(rel.with_suffix("")).replace("/", "_").replace("-", "_")
+    except ValueError:
+        pass
+    try:
+        rel = path.relative_to(NOUVEAU)
+    except ValueError:
+        return "nv61_" + path.stem.replace("-", "_")
+    return str(rel.with_suffix("")).replace("/", "_").replace("-", "_")
 
 
 def flags(source=None):
@@ -123,6 +243,11 @@ def flags(source=None):
     sources do not clear the kernel's -Wall -Wextra -Werror, so the warnings
     they raise are disabled for the port's units only (the glue keeps them)."""
     out = ["-std=gnu11", "-D__KERNEL__", "-fno-delete-null-pointer-checks", "-fno-strict-aliasing",
+           "-fno-strict-overflow", "-include", str(HERE / "include/ciuki_nv61_linux.h"),
+           # module_init/module_exit entries are named after the unit
+           # (ciuki_linuxdrm.h ldrm_init_<unit>): nouveau_drm.c's is
+           # ldrm_init_nouveau_drm.
+           f"-DCIUKI_LDRM_UNIT={unit_name(source)}" if source is not None else "-DCIUKI_LDRM_UNIT=unit",
            "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
            "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-Wno-implicit-fallthrough",
            "-Wno-pointer-sign", "-Wno-unused-const-variable", "-Wno-unused-label", "-Wno-format",
@@ -143,10 +268,10 @@ def flags(source=None):
 EXPORTS = ("nv61_*",)
 
 
-def combine(run, objects, output, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy"):
-    """Relocatable link; only the seam stays global (as nv2d/mesa)."""
-    whole = output.with_suffix(".whole.o")
-    run([*linker, "-r", "-o", str(whole), *map(str, objects)])
-    run([objcopy, "--wildcard", *(f"--keep-global-symbol={name}" for name in EXPORTS), str(whole), str(output)])
-    whole.unlink()
-    return output
+def combine(run, objects, output, library, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy",
+            nm="llvm-nm"):
+    """The whole module against the shared layer (scripts/linuxdrm_combine.py
+    combine_module): references to the layer's names (`library`, the
+    names its combine_library renamed) take the linuxdrm__ namespace, the
+    module may define none of them, and only the seam stays global."""
+    return _layer()._combine_helper().combine_module(run, objects, output, EXPORTS, library, linker, objcopy, nm)

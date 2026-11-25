@@ -1,0 +1,5 @@
+f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79  upstream/LICENSES/preferred/GPL-2.0
+20db0667038f1e2b25b9220b3b4591a3ef3755a0136cd1c771714ff5d4096353  upstream/drivers/ata/libata-pata-timings.c
+b2acc8031d4fb7f3fdf2e1608e26fc025583ebf426674cd04f4b31c1fb521077  upstream/drivers/ata/pata_amd.c
+eea958f8ad7bc107fd5547455d4ff50ae00eeecd5d964f85b6ef8468e3ab6901  upstream/include/linux/pci_ids.h
+0bc296e07d2e19b9f7f8715fa790c9371c46edb4da7c232f5c6bcdecf1cf2557  linux-v6.12-pata-amd-sources.tar.xz

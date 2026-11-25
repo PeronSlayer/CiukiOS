@@ -18,6 +18,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -29,6 +30,9 @@ spec.loader.exec_module(gallium)
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc',
             'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown'}
 FAMILY_LIBRARIES = ('libnouveau', 'libnouveauwinsys', 'libgalliumvl_stub')
+# fx-gpuplat round 2: the module also exports the device adapter of
+# sdk/mesa/device.h (tests/host/test_gallium_core.py, the same rule).
+DEVICE = set(re.findall(r'\b(cm_device_[a-z_]+)\(', (ROOT / 'sdk/mesa/device.h').read_text()))
 
 
 def check_sources():
@@ -66,8 +70,9 @@ def main():
     module = gallium.build(out, sanitize=sanitize, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
     exported = set(subprocess.run(['nm', '-D', '--defined-only', '--format=just-symbols', str(module)],
                                   check=True, capture_output=True, text=True).stdout.split())
-    assert exported == BOUNDARY, f'exports differ: {sorted(exported ^ BOUNDARY)}'
-    print(f'PASS module: {module.name} exports exactly the {len(BOUNDARY)} cm_* functions', flush=True)
+    assert exported == BOUNDARY | DEVICE, f'exports differ: {sorted(exported ^ (BOUNDARY | DEVICE))}'
+    print(f'PASS module: {module.name} exports exactly the {len(BOUNDARY)} cm_* functions and the {len(DEVICE)} '
+          f'cm_device_* functions of sdk/mesa/device.h', flush=True)
     binary = out / 'gallium_nv30_test'
     port = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',

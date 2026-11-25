@@ -353,3 +353,107 @@ table at the T23 address, boundary/coverage refusals, malformed-table cleanup
 and the actual VMM writer's read-only PTEs and revocation. The lead must
 verify E820 reserved coverage, actual IBM/type-model strings and volume keys
 moving the master on a newly built, SHA-256-recorded T23 image.
+
+## Hardware evidence
+
+fx-hwevidence (directive `docs/directives/fx-hwevidence.md`, 2026-11-25;
+validation record `docs/validation/fx-hwevidence.md`). The 1.0 beta goes to
+testers' own PCs; their logs, the lab boards and the host/QEMU suites feed one
+machine-readable ledger instead of prose matrices.
+
+**Ledger.** `config/hardware-support.json` (schema
+`config/hardware-support.schema.json`, `ciukios-hardware-support/1`) has one
+family per GPU generation and device class of the matrix audit (fx-cxhwmatrix,
+2026-11-25): its exact IDs, the owning driver and its match site, the support
+tier of each function and the evidence. `scripts/hwledger.py generate` writes
+the families from the script's `FAMILIES` table and checks every ID against the
+driver's own match site (`display_match` tables, `SAVAGE_DEVICE`/`RADEON_CHIPS`
+X-macros, the `*_match`/`*_detect` functions); a driver ID in no family, a
+listed ID the driver does not match, or one ID claimed by two families stops
+generation. Families with no CiukiOS driver yet (RTL8169, SiS900, forcedeth,
+Crystal CS46xx/CS4281, AMD IDE) take their IDs from the Linux tables the matrix
+names; `check --upstream-root` re-verifies them against an extracted tree.
+
+**IDs.** A PCI/USB entry is vendor and device, optionally the subsystem
+(`ffff` subsystem vendor = any, Linux `PCI_ANY_ID`) and an inclusive revision
+range. Matching follows the Windows order, most specific first:
+`VEN&DEV&SUBSYS&REV`, `VEN&DEV&SUBSYS`, `VEN&DEV&REV`, `VEN&DEV`, then the class
+code ([Identifiers for PCI Devices](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices);
+Windows 98 Resource Kit chapter 31, `wrkc31_5.htm`, hardware IDs per enumerated
+device). Revisions decide shared device IDs (Matrox 0525 is G400 below 80h and
+G450 from 80h; HighPoint 0004 is HPT366/368/370/370A/372N by revision, refused
+above 06h; VIA 3059 only at the five revisions `via82xx_match` accepts). An
+observation that lacks a field a more specific entry needs (CIUKIREP.TXT has no
+revision or subsystem) is never resolved to a less specific entry. Legacy
+devices match the inventory's driver name or kind, power the firmware provider,
+AC'97 codecs their register 7Ch/7Eh ID.
+
+**Tiers** say what the code provides, never what was observed: `implemented`
+(complete upstream or native path), `partial` (a path with documented
+exclusions, or not the mandated upstream stack), `fallback` (VESA, software GL,
+PIO), `absent` (the chip has the engine, CiukiOS has no path), `not-applicable`
+(no such engine; lead decision 2026-11-25 for Cirrus GD54xx and early Mach64
+GX/CX/VT, Trio64, NeoMagic MagicGraph and C&T HiQV), `undecided` (a lead
+decision is pending), `runtime` (PCX-bridged NVIDIA: the detected architecture
+selects the tier through the function's `runtime_families` mapping). Without
+that architecture in the field report, a runtime function cannot establish
+`works`. Every tier carries its basis. These are the Round 2 lead decisions
+of 2026-11-25; the schema retains the existing `not-applicable` spelling.
+
+Driver-matched IDs after 2004 remain in the ledger, tagged `beyond-baseline`
+with a `scope_basis` on the ID. This is coverage metadata, never evidence.
+Voodoo/Voodoo2 3D-only add-in boards remain baseline-era scope despite predating
+1998; their driver is absent and their 2D function is not applicable.
+Banshee/Velocity 3D remains absent pending the Glide3x h3 + Mesa tdfx lane.
+SB16 capture is implemented in `sb16.c` (DSP input and ISA DMA, including
+duplex); its field status stays untested until capture evidence arrives.
+
+**Evidence.** Each entry names the family, the ID entry, the observed IDs, the
+function (or `binding`), the result and its provenance: `host` (test name),
+`qemu` (case and image SHA-256), `hardware` (board plus boot log, image or
+bundle SHA-256), `tester` (report id and bundle SHA-256, with the manifest and
+boot log hashes, the build identity and the SMBIOS vendor/product). Results are
+`works`, `partial`, `fails` for an exercised function, `bound` (the driver
+started; nothing exercised) and `detected` (seen without an owning driver).
+The release-notes status of an ID comes only from `hardware` and `tester`
+evidence: **works** (every supported function observed working), **partial**,
+**fails**, **untested** (including bound-only). An ID outside the ledger is
+listed as unknown, never as supported. Evidence ids are content hashes, so an
+ingested bundle cannot be counted twice.
+
+**Tester manifest.** The log bundle of fx-testerlogs (`CIUKILOG.ZIP`) carries
+`HARDWARE/HWMANIFEST.JSON` (`ciukios-hwmanifest/1`, `apps/hwreport/hwmanifest.c`):
+build identity from `/System/BUILD.TXT`; CPUID vendor, brand, signature and leaf
+1 feature words; the E820 summary; SMBIOS vendor, product and BIOS
+vendor/version/date; VBE version, adapter, mode, 2D engine path and the EDID
+manufacturer, product code, name, year, ranges and native mode; for every
+inventory device the bus location, vendor, device, subsystem, revision, class,
+kind, state, flags, driver and binding reason; the driver records; the
+failures (quarantined or absent devices and a quarantined display engine). It
+never contains the EDID serial (bytes 0Ch-0Fh) or raw block, the manufacture
+week, SMBIOS serials/UUID (not collected by call 76), boot options, MAC or IP
+addresses, or a FAT quarantine reason (it can embed a file name). Strings are
+printable ASCII with `"` and `\` replaced, so the bundle's privacy filter can
+rewrite a value without breaking the JSON. A bundle without the manifest is
+read from `CIUKIREP.TXT` (vendor, device and class only).
+
+**Ingest.** `scripts/hwledger.py ingest CIUKILOG.ZIP` reads the manifest, the
+area self-test report (`AREAREPORT.TXT`, docs/design/area-selftest.md section
+5) and hashes the boot log. Every resolved device gets a `binding` entry;
+self-test PASS/FAIL lines become function evidence for the one device the check
+exercised (the active display by its PCI ID; the single ready sound, network,
+IDE, USB host or optical device; the power provider). A check with no single
+candidate is reported as unattributed and recorded nowhere. Values that look
+like an address, e-mail, URL or user path are dropped with a warning. The
+ledger is rewritten only if the result still passes `check`; bundles are
+bounded (64 MiB, 16 MiB per entry). `--board NAME` records a lab board at the
+hardware tier; `record` enters host, QEMU or board evidence by hand.
+`report` writes the per-family summary, the per-device table and the unknown
+devices for the release notes.
+
+Windows 98 model: the Hardware Compatibility List is the published list of
+hardware known to work (Resource Kit appendix I, `wrkappi_3.htm`; chapter 2,
+`wrkc02_3.htm`), and the Windows Report Tool sends a Microsoft System
+Information snapshot that MSInfo opens on another machine (chapter 27,
+`wrkc27_2.htm`, table 27.1). The ledger is the HCL, built only from such
+reports and lab records, never from detection alone.

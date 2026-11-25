@@ -260,6 +260,37 @@ static void verifier(void)
     puts("Verifier: buffers, clips, render format, Y origin, texture footprints, SLI/AA, refused registers and packets, "
          "2D blits, linear writes, jumps, truncation, dropped scanout registers, transactional state PASS");
 }
+/* fx-tdfxold: Banshee has one TMU (Glide3x h5 gpci.c SST_DEVICE_ID_H3
+ * num_tmu=1), yet Glide h5 still names TMU1 in some writes on it (the
+ * session below records them). The verifier admits TMU1-addressed and
+ * broadcast writes on Banshee as on 0004/0005, as Linux DRI1 sent them to the
+ * chip; on Banshee only TMU0 is a texture unit for the footprint check. */
+static void banshee_verifier(void)
+{
+    const uint32_t tri[] = {(3u) | (3u << 6) | (4u << 10), 0, 0, 0, 0x41200000u, 0, 0, 0x41200000u, 0x41200000u, 0};
+    static const uint16_t chips[] = {3, 4, 5};
+    for (unsigned k = 0; k < sizeof(chips) / sizeof(*chips); k++) {
+        struct tdfx_mesa_config c;
+        assert(!tdfx_mesa_layout(chips[k], 640, 480, 16, 16, heap_first, heap_end, &c));
+        struct tdfx_mesa_host h = {.alloc = allocate, .free = deallocate, .submit = capture, .idle = nop_idle};
+        struct tdfx_mesa *m = tdfx_mesa_create(&h, &c);
+        assert(m);
+        uint32_t s[16];
+        static const uint32_t masks[] = {4u, 2u, 0u, 6u};
+        for (unsigned i = 0; i < sizeof(masks) / sizeof(*masks); i++) {
+            unsigned before = verifier_submits;
+            s[0] = PK4(masks[i], 0x48, 1); s[1] = 0;          /* nopCMD (distate.c TMU0|TMU1 NOP) */
+            s[2] = PK4(masks[i], 0xc0, 1); s[3] = 0;          /* textureMode 0: unit disabled */
+            memcpy(s + 4, tri, sizeof(tri));
+            assert(!run(m, s, 14) && verifier_submits == before + 1);
+        }
+        /* 32-bit colour stays refused on every H3 chip (layout: VSA-100 only). */
+        assert(tdfx_mesa_layout(chips[k], 640, 480, 32, 24, heap_first, heap_end, &c) == -95);
+        tdfx_mesa_destroy(m);
+    }
+    puts("Verifier fx-tdfxold: Banshee 0003, Velocity 0004 and Voodoo3 0005 admit TMU1-addressed and broadcast state "
+         "writes as Glide emits them, 16-bit only PASS");
+}
 
 /* Full chain. */
 static uint32_t token = 11, generation = 12;
@@ -314,7 +345,8 @@ static void session(uint16_t device, unsigned bits, const char *name)
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     printf("%s: vendor=%s renderer=%s\n", name, glGetString(GL_VENDOR), renderer);
     /* diget.c GR_HARDWARE: one VSA-100 is "Voodoo4"; tdfx_dd.c keeps 7 characters. */
-    assert(strstr(renderer, device == 3 ? "Banshee" : device == 5 ? "Voodoo3" : "Voodoo4"));
+    /* fx-tdfxold: 0004 is SST_DEVICE_ID_H4, "Voodoo3 (tm)" (diget.c GR_HARDWARE). */
+    assert(strstr(renderer, device == 3 ? "Banshee" : device == 4 || device == 5 ? "Voodoo3" : "Voodoo4"));
     glViewport(0, 0, 640, 480);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -362,6 +394,16 @@ static void session(uint16_t device, unsigned bits, const char *name)
     }
     assert(chip->texture_words >= (256u * 256u * 2u + (units > 1 ? 8u * 8u * 2u : 0u)) / 4u);
     assert(!chip->dropped_seen && fifo_stats.chunks >= 10 && submits >= 20); /* frames and presents */
+    /* fx-tdfxold: Glide h5 on a one-TMU Banshee still names TMU1 in some
+     * register writes (recorded for the family contract); the verifier
+     * admits them as Linux DRI1 sent them to the chip. */
+    if (units == 1) {
+        fprintf(stderr, "%s: TMU1-addressed writes %llu masks %#x:", name, (unsigned long long)chip->tmu1_addressed,
+                chip->tmu1_masks);
+        for (unsigned i = 0; i < 256; i++)
+            if (chip->tmu1_index[i]) fprintf(stderr, " 0x%02x=%llu", i, (unsigned long long)chip->tmu1_index[i]);
+        fprintf(stderr, "\n");
+    }
     /* Pixels: a block drawn by DrawPixels reaches the back buffer through
      * Glide's LFB view and the tiled transfer, Glide's swap blit copies it
      * to the front buffer, PRESENT to the desktop. */
@@ -434,13 +476,17 @@ int main(void)
     layouts();
     transport();
     verifier();
+    banshee_verifier();
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as
      * a DRI1 client had one screen: each chip runs in its own process. */
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {
         {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {9, 16, "VSA-100 16-bit"}, {3, 16, "Banshee"},
         /* fx-tdfxall: the DDX's Voodoo4 identity 0007, through Glide's
          * Napalm path (gpci.c detection and Mesa's PCI_CHIP_VOODOO4 hunks) */
-        {7, 32, "VSA-100 0007"}, {7, 16, "VSA-100 0007 16-bit"}};
+        {7, 32, "VSA-100 0007"}, {7, 16, "VSA-100 0007 16-bit"},
+        /* fx-tdfxold: the DDX's PCI_CHIP_VELOCITY 0004, Glide's two-TMU
+         * SST_DEVICE_ID_H4 (gpci.c detection and Mesa PCI_CHIP_VELOCITY hunks) */
+        {4, 16, "Velocity 0004"}};
     for (unsigned i = 0; i < sizeof(chips) / sizeof(*chips); i++) {
         int child = fork();
         assert(child >= 0);

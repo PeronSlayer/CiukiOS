@@ -40,7 +40,7 @@ static int rd(void *ctx, uint32_t domain, uint64_t a, void *out, uint32_t n) {
     memcpy(out, (domain == NV61_VFY_VRAM ? vram : gart) + a, n);
     return 0;
 }
-static const struct nv61_vfy_reader reader = {NULL, rd, NULL}; /* static memory: nothing to execute first */
+static const struct nv61_vfy_reader reader = {.ctx = NULL, .read = rd, .sync = NULL}; /* static memory: nothing to execute first */
 
 /* stream builder */
 struct stream {
@@ -285,7 +285,8 @@ static void run(uint32_t chipset) {
         else
             m(&t, 7, 0x1a00, 7, 0x110000u, 0x00000629u | (size == 64 ? 0x06600000u : 0x05500000u), 0u, 0x40000000u,
               0xaae4u, 0x01012000u, 0u);
-        m(&t, 7, 0x1808, 2, 5u, 0u);
+        m(&t, 7, 0x1808, 1, 5u);   /* BEGIN, then the STOP (round 4 review: was an incrementing burst) */
+        m(&t, 7, 0x1808, 1, 0u);
         end(&t);
         if (size == 64)
             EXPECT_REFUSED(v, &t, 6, -13, "texture");
@@ -309,10 +310,13 @@ static void run(uint32_t chipset) {
             uint32_t fmt = 0x05500000u | 0x0621u | (k ? 0x8u : 0x00080000u);
             m(&t, 7, 0x1a00, 7, 0x111000u, fmt, 0u, 0x40000000u, 0xaae4u, 0x01012000u, 0u);
         }
-        m(&t, 7, 0x1808, 2, 5u, 0u);
+        m(&t, 7, 0x1808, 1, 5u);   /* BEGIN, then the STOP (round 4 review: was an incrementing burst) */
+        m(&t, 7, 0x1808, 1, 0u);
         end(&t);
-        if (!k)
+        if (!k && curie)
             EXPECT_REFUSED(v, &t, 6, -13, "texture outside");
+        else if (!k)   /* round 4, lead decision 8: level 0 fits, the chain does not */
+            EXPECT_REFUSED(v, &t, 6, -13, "partial RANKINE mip chain");
         else
             CHECK(!submit(v, &t, 6, &f), "[%s] texture sized as the hardware fetches it (%d): %s", label, k, f.rule);
     }
@@ -320,6 +324,21 @@ static void run(uint32_t chipset) {
     m(&t, 7, 0x1a0c, 1, 0u);
     end(&t);
     CHECK(!submit(v, &t, 6, &f), "[%s] texture off: %s", label, f.rule);
+    /* 12d. Round 4 (lead decision 4): TEX_FILTER_OPTIMIZATION of units 4-7,
+     * which nv30_fragtex.c writes for every enabled unit, is admitted; units
+     * 8-15 have no upstream definition and are refused with their rule. */
+    t.n = 0;
+    m(&t, 7, 0x0b14, 1, 0x00002dc4u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] TEX_FILTER_OPTIMIZATION(5): %s", label, f.rule);
+    t.n = 0;
+    m(&t, 7, 0x1b0c, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "texture units 8-15");
+    t.n = 0;
+    m(&t, 7, 0x0b20, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "texture units 8-15");
     /* 12c. VTXBUF bits 28-30 are outside the rnndb OFFSET mask: refused, not
      * masked (the hardware may add them to the address). */
     t.n = 0;
@@ -402,12 +421,94 @@ static void run(uint32_t chipset) {
     m(&t, 7, 0x1814, 1, 0u);
     end(&t);
     EXPECT_REFUSED(v, &t, 6, -22, "outside VERTEX_BEGIN_END");
-    /* 16. GPUOBJ_FREE unbinds. */
+    /* 15b. Round 4 review: between VERTEX_BEGIN_END and its STOP only vertex
+     * data: a render target moved to the scanout after the BEGIN's check, a
+     * bind and an M2MF method on other subchannels are refused; the same
+     * draw without them is admitted. */
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 7, 0x0210, 1, 0x000000u);
+    m(&t, 7, 0x1814, 1, 2u << 24);
+    m(&t, 7, 0x1808, 1, 0u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "inside VERTEX_BEGIN_END");
+    CHECK(v->live.r3d[0x0210 / 4] == 0x100000 && !v->live.prim, "[%s] refused primitive leaked", label);
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 2, 0x0000, 1, H_M2MF);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "inside VERTEX_BEGIN_END");
+    /* the immediate vertex attributes upstream's 3D blit sends inside its
+     * quad (nv30_transfer.c:344-366) are vertex data */
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 8u);
+    for (int k = 0; k < 4; k++) {
+        m(&t, 7, 0x1580, 3, 0u, 0u, 0u);
+        m(&t, 7, 0x1900, 1, (uint32_t)k);
+    }
+    m(&t, 7, 0x1808, 1, 0u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] immediate attributes inside a primitive: %s", label, f.rule);
+    t.n = 0;
+    m(&t, 7, 0x1808, 1, 5u);
+    m(&t, 7, 0x1814, 1, 2u << 24);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f) && v->live.prim == 5, "[%s] primitive left open: %s", label, f.rule);
+    t.n = 0;
+    m(&t, 2, 0x0300, 1, 0u);   /* the next submission continues the primitive: still only vertex data */
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "inside VERTEX_BEGIN_END");
+    t.n = 0;
+    m(&t, 7, 0x1814, 1, 2u << 24);
+    m(&t, 7, 0x1808, 1, 0u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f) && !v->live.prim, "[%s] primitive closed in the next submission: %s", label, f.rule);
+    /* 16. Round 4 review: GPUOBJ_FREE of a DMA object. PFIFO resolved its
+     * handle when DMA_FENCE ran, so the channel's context keeps the freed
+     * instance: a new notifier under the same handle does not make the old
+     * slot valid; sending DMA_FENCE again (a fresh lookup) does. */
+    const uint32_t H_N2 = 0xbeef0302u;
+    CHECK(!nv61_vfy_add_dma(v, H_N2, NV61_VFY_GART, 0, 0x300fc0, 0x300fff), "[%s] notifier 2", label);
+    t.n = 0;
+    m(&t, 7, 0x01a4, 1, H_N2);
+    m(&t, 7, 0x1d6c, 2, 0u, 1u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] fence into notifier 2: %s", label, f.rule);
+    nv61_vfy_remove(v, H_N2);
+    CHECK(v->live.r3d[0x01a4 / 4] == NV61_VFY_POISON, "[%s] DMA_FENCE not poisoned", label);
+    CHECK(!nv61_vfy_add_dma(v, H_N2, NV61_VFY_GART, 0, 0x300fc0, 0x300fff), "[%s] notifier 2 again", label);
+    t.n = 0;
+    m(&t, 7, 0x1d70, 1, 2u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "fence outside");
+    t.n = 0;
+    m(&t, 7, 0x01a4, 1, H_N2);
+    m(&t, 7, 0x1d70, 1, 3u);
+    end(&t);
+    CHECK(!submit(v, &t, 6, &f), "[%s] fence after DMA_FENCE again: %s", label, f.rule);
+    /* The poison value is never a handle; a second surface object of a
+     * group already bound (SURFACE_SWZ in case 14) is refused. */
+    CHECK(nv61_vfy_add_object(v, NV61_VFY_POISON, 0x0039) == -22 &&
+          nv61_vfy_add_dma(v, NV61_VFY_POISON, NV61_VFY_GART, 0, 0, 15) == -22, "[%s] handle ~0 admitted", label);
+    CHECK(!nv61_vfy_add_object(v, 0xbeef5202u, curie ? 0x309e : 0x039e), "[%s] second swizzled surface", label);
+    t.n = 0;
+    m(&t, 4, 0x0000, 1, 0xbeef5202u);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "second surface");
+    /* 17. GPUOBJ_FREE unbinds; the freed 3D object retires the group: the
+     * channel's context keeps the 3D state (so does the shadow), and the
+     * same handle and class created again cannot be bound. */
     nv61_vfy_remove(v, H_3D);
     t.n = 0;
     m(&t, 7, 0x1d94, 1, 0xf0u);
     end(&t);
     EXPECT_REFUSED(v, &t, 6, -13, "unbound");
+    CHECK(v->live.r3d[0x0210 / 4] == 0x100000 && v->live.obj3d == NV61_VFY_POISON, "[%s] 3D state not kept", label);
+    CHECK(!nv61_vfy_add_object(v, H_3D, curie ? 0x4097 : 0x0697), "[%s] 3D object again", label);
+    t.n = 0;
+    m(&t, 7, 0x0000, 1, H_3D);
+    end(&t);
+    EXPECT_REFUSED(v, &t, 6, -13, "second 3D");
     printf("PASS [%s] verifier: upstream-shaped frame admitted (%llu launches checked), %llu hostile or malformed "
            "submissions refused with their rule, refused state never committed\n",
            label, (unsigned long long)launches, (unsigned long long)v->stats.refused);

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-nv30 round 3: the nv2d owner's platform for the Linux 6.1.100 nouveau
- * port (nouveau61/, docs/design/f7-family-nvidia-nv30.md decisions D1-D3,
- * D8, D9 and section 15.5). nv2d stays the display owner of every NVIDIA
- * board; adapter.c qualify_3d sends a board whose PMC_BOOT_0 names NV30-NV4x
- * or an NV6x IGP here (nv2d_3d_port), never to the v3.3 port, and an
- * NV04-NV2x board never here: one 3D port per board.
+ * fx-nv30 rounds 3-4: the nv2d owner's platform for the Linux 6.1.100 nouveau
+ * module (nouveau61/, docs/design/f7-family-nvidia-nv30.md decisions D1-D3,
+ * D8, D9 and sections 15.4 and 16). nv2d stays the display owner of every
+ * NVIDIA board; adapter.c qualify_3d sends a board whose PMC_BOOT_0 names
+ * NV30-NV4x or an NV6x IGP here (nv2d_3d_port), never to the v3.3 port, and
+ * an NV04-NV2x board never here: one 3D port per board.
  *
  * nv2d_nv61_probe is the hardware probe of the self-test check
  * (display.nouveau_port), as nv2d_mesa_probe is for the v3.3 port:
@@ -19,16 +19,25 @@
  *    area of fifo/dmanv04.c:197 reaches 0x9fffff, the NV40 one of
  *    dmanv40.c:224 0xc1ffff) and, on NV40-class chips, the RAMIN BAR of
  *    instmem/nv40.c:250-256 are claimed for the probe only; BAR1 reaches only
- *    the 3D heap (the VRAM after the scanout, before the owner's tail; D3);
- *  - nv61_create runs the original nvkm bring-up; a DMA channel with an M2MF
- *    object then fetches a bind and a NOP (the round-1 harness), proving the
- *    channel switch and DMA fetch on the board; nv61_destroy releases it;
+ *    the 3D heap (the VRAM after the scanout, before the owner's tail; D3),
+ *    which is also the shared layer's view of the aperture (struct
+ *    linuxdrm_owner: TTM maps VRAM objects only there) and the range the
+ *    module's VRAM manager is limited to (nouveau61/device.c reservations);
+ *  - round 4: nv61_bind runs nouveau's own module init and PCI probe on the
+ *    shared Linux DRM layer (nvkm bring-up, TTM, the kernel channel and its
+ *    NV17 fences: nouveau_drm_device_init), nv61_smoke makes one fence round
+ *    trip on the kernel channel (DMA fetch from the GART push buffer, PFIFO
+ *    reference counter), nv61_unbind runs nouveau_drm_remove; the pages,
+ *    time, waits and log are the layer's kernel platform (linuxdrm_init by
+ *    the layer's kernel integration, fx-gpuplat); without it the bind
+ *    answers -ENODEV and the probe says so;
  *  - the owner takes the engines back (nv2d_mesa_restart: setup and DM9
  *    comparison again), or stays quarantined when the port was lost.
- * Until the nouveau DRM units run on the shared GPU platform (section 15.6)
- * no render3d backend exists for these boards: a passing probe reports
- * -EOPNOTSUPP ("nvkm=pass drm=pending") and OpenGL keeps the software
- * provider. Kernel log records: "[3d] nouveau61 probe ...". */
+ * The render3d backend of these boards is the layer's adapter
+ * (linuxdrm_ciuki_driver) registered by the owner once the layer is in the
+ * kernel (lead decision 1 of round 4: kernel link after the DRM units); until
+ * then a passing probe reports -EOPNOTSUPP ("drm=bound") and OpenGL keeps
+ * the software provider. Kernel log records: "[3d] nouveau61 probe ...". */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -39,6 +48,7 @@
 #include <ciuki/display_driver.h>
 #include "nv2d.h"
 #include "nouveau61/nv61.h"
+#include "../linuxdrm/linuxdrm.h"
 #include "../render3d.h"
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
@@ -49,9 +59,8 @@ int nv2d_mesa_restart(void);
 void nv2d_mesa_unlend(void);
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes);
 
-#define NV61_RAM_BUDGET (2u * 1024u * 1024u)    /* pinned pages for nvkm's DMA allocations */
+#define NV61_RAM_BUDGET (16u * 1024u * 1024u)   /* the module's TT/system pages (linuxdrm_owner ram_budget) */
 #define NV61_COOKIE_BYTES (48u * 1024u * 1024u)  /* never-mapped ioremap cookie range (D9) */
-#define NV61_SMOKE_US 100000u
 
 struct claim { int handle; gen_t generation; void *window; volatile uint8_t *mapping; uint32_t phys, bytes; };
 
@@ -63,9 +72,6 @@ static struct {
     struct claim bar0_tail, ramin;
     int ramin_bar;
     void *cookie;
-    uint32_t pages_phys, pages_count;
-    uint8_t *page_used;
-    struct mm_pin pin;
     uint32_t generation;
     bool master, lost, probed;
     int result;
@@ -270,91 +276,12 @@ static void port_out(void *ctx, uint16_t port, uint8_t value)
     if (port >= 0x3b0 && port <= 0x3df) outb(port, value);
     else lose();
 }
-static uint64_t now_ns(void *ctx)
-{
-    (void)ctx;
-    struct nv2d *g = nv.view.engine;
-    return g ? g->io.now(g->io.ctx) * 1000u : 0;
-}
-static void delay_us(void *ctx, unsigned us)
-{
-    (void)ctx;
-    if (nv.view.engine) nv.view.engine->io.delay(nv.view.engine->io.ctx, us);
-}
-static void *allocate(void *ctx, size_t bytes)
-{
-    (void)ctx;
-    if (!bytes || bytes > 512u * 1024u - 16) return NULL;
-    uint32_t *p = desktop_buffer_alloc((uint32_t)bytes + 16, MM_IO_REQUEST);
-    if (p) { *p = (uint32_t)bytes + 16; return p + 4; }
-    return NULL;
-}
-static void deallocate(void *ctx, void *pointer)
-{
-    (void)ctx;
-    if (pointer) { uint32_t *p = (uint32_t *)pointer - 4; desktop_buffer_free(p, *p, MM_IO_REQUEST); }
-}
-/* Pinned DMA pages: one contiguous reservation below 1 GiB (as the v3.3
- * port's mesa_platform.c reserve_pages). */
-static void *dma_page(void *ctx, uint32_t *bus)
-{
-    (void)ctx;
-    for (uint32_t i = 0; i < nv.pages_count; i++) if (!nv.page_used[i]) {
-        nv.page_used[i] = 1;
-        *bus = nv.pages_phys + i * PAGE_SIZE;
-        return P2V(*bus);
-    }
-    return NULL;
-}
-static void dma_page_free(void *ctx, void *pointer, uint32_t bus)
-{
-    (void)ctx;
-    uint32_t i = (bus - nv.pages_phys) / PAGE_SIZE;
-    if (bus < nv.pages_phys || i >= nv.pages_count || !nv.page_used[i] || pointer != P2V(bus)) { lose(); return; }
-    nv.page_used[i] = 0;
-}
-static void log_line(void *ctx, const char *line)
-{
-    (void)ctx;
-    if (line) klog("[3d] nouveau61 %s", line);
-}
-static const struct nv61_io io = {.alloc = allocate, .free = deallocate, .read = read32, .write = write32,
-    .read16 = read16, .write16 = write16, .read8 = read8, .write8 = write8, .config_read = config_read,
-    .config_write = config_write, .port_in = port_in, .port_out = port_out, .now_ns = now_ns, .delay_us = delay_us,
-    .dma_alloc = dma_page, .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line};
-
-static void release_pages(void)
-{
-    if (nv.pages_count) {
-        if (mm_unpin && mm_unpin(&nv.pin, nv.generation)) { lose(); return; }
-        for (uint32_t i = 0; i < nv.pages_count; i++) mm_free(nv.pages_phys + i * PAGE_SIZE, MM_DMA);
-    }
-    if (nv.page_used) deallocate(NULL, nv.page_used);
-    nv.page_used = NULL;
-    nv.pages_count = 0;
-}
-static int reserve_pages(void)
-{
-    uint32_t pages = NV61_RAM_BUDGET / PAGE_SIZE;
-    if (!mm_pin || !mm_unpin) return -EOPNOTSUPP;
-    nv.page_used = allocate(NULL, pages);
-    if (!nv.page_used) return -ENOMEM;
-    memset(nv.page_used, 0, pages);
-    uint32_t p = pmm_alloc_contig(pages);
-    if (!p) { release_pages(); return -ENOMEM; }
-    if ((uint64_t)p + NV61_RAM_BUDGET > 0x40000000ull || !vmm_cache_alias_ok(p, NV61_RAM_BUDGET, 0)) {
-        for (uint32_t i = 0; i < pages; i++) pmm_free(p + i * PAGE_SIZE);
-        release_pages();
-        return -ENOMEM;
-    }
-    mm_claim(p, pages, MM_DMA);
-    nv.pin = (struct mm_pin){.generation = nv.generation, .first_pfn = p / PAGE_SIZE, .pages = pages,
-        .address_mask = UINT32_MAX, .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL};
-    if (mm_pin(&nv.pin)) { mm_release(p, pages, MM_DMA); release_pages(); return -ENOMEM; }
-    nv.pages_phys = p;
-    nv.pages_count = pages;
-    return 0;
-}
+/* Round 4: allocation, time, pages, DMA and the log are the shared layer's
+ * kernel platform (struct linuxdrm_platform); the owner gives the module only
+ * its function's registers, configuration cycles and VGA ports. */
+static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
+    .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write,
+    .port_in = port_in, .port_out = port_out, .bus_master = bus_master};
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation
@@ -414,26 +341,23 @@ static int map_windows(const struct nv61_config *c, bool curie)
     return e;
 }
 
-/* The round-1 harness on the board: a DMA channel, an M2MF object, a bind
- * and a NOP fetched by the DMA pusher (GET reaches PUT), then teardown. */
-static int smoke(struct nv61 *port)
+/* The layer's view of the owner's function (linuxdrm.h struct
+ * linuxdrm_owner): BAR1 is the 3D heap's window of the aperture (TTM maps
+ * VRAM objects only there), vram_first/vram_bytes the heap (D3). */
+static void owner_of(const struct nv61_config *c, struct linuxdrm_owner *o)
 {
-    struct nv61_chan *ch = NULL;
-    int e = nv61_chan_new(port, 0xbeef0201u, 0xbeef0202u, &ch);
-    if (!e) e = nv61_chan_object(ch, 0xbeef3901u, 0x0039u);
-    if (!e) {
-        const uint32_t w[] = {1u << 18 | 2u << 13 | 0x0000u, 0xbeef3901u, 1u << 18 | 2u << 13 | 0x0100u, 0};
-        e = nv61_chan_emit(ch, w, 4);
+    const struct pci_func *p = nv.pci;
+    *o = (struct linuxdrm_owner){.size = sizeof(*o), .name = "nv2d", .vendor = p->vendor, .device = p->device,
+        .subsystem_vendor = p->sub_vendor, .subsystem_device = p->sub_device, .revision = p->revision,
+        .bus = p->bus, .slot = p->dev, .function = p->fn, .pci_class = 0x030000u, .irq = p->irq_line,
+        .vram_first = nv.heap_first, .vram_bytes = nv.heap_bytes, .ram_budget = NV61_RAM_BUDGET};
+    for (int b = 0; b < 6; b++) {
+        o->bar[b] = c->bar_bus[b];
+        o->bar_bytes[b] = c->bar_bytes[b];
     }
-    if (!e) e = nv61_chan_kick(ch);
-    /* GET after the 32 skip words of nouveau_channel_init and our four */
-    for (uint32_t waited = 0; !e && nv61_chan_get(ch) != (32u + 4u) * 4u; waited += 100) {
-        if (nv61_poll(port)) e = -EIO;
-        else if (waited >= NV61_SMOKE_US) e = -ETIMEDOUT;
-        else delay_us(NULL, 100);
-    }
-    if (ch) nv61_chan_del(&ch);
-    return e;
+    o->bar[1] = c->bar_bus[1] + nv.heap_first;
+    o->bar_bytes[1] = nv.heap_bytes;
+    o->bar_map[1] = (void *)nv.heap;
 }
 
 int nv2d_nv61_probe(uint32_t generation)
@@ -452,7 +376,6 @@ int nv2d_nv61_probe(uint32_t generation)
     e = nv.pci && !nv.lost ? nv2d_mesa_view(&nv.view) : -ENODEV;
     if (!e && nv2d_3d_port(nv.view.engine->io.read(nv.view.engine->io.ctx, 0)) != NV2D_3D_NV61) e = -ENODEV;
     if (!e) e = layout();
-    if (!e) e = reserve_pages();
     bool lent = false;
     if (!e) {
         e = nv2d_mesa_stop();
@@ -464,11 +387,13 @@ int nv2d_nv61_probe(uint32_t generation)
     }
     if (!e) e = map_windows(&cfg, nv2d_architecture(nv.view.device) >= 0x40 || (nv.view.device & 0xfff0) == 0x00f0);
     if (!e) {
-        e = created = nv61_create(&io, &cfg, &port);
+        struct linuxdrm_owner owner;
+        owner_of(&cfg, &owner);
+        e = created = nv61_bind(&io, &cfg, &owner, &port);
         if (!e) {
+            e = nv61_smoke(port);
             nv61_get_stats(port, &st);
-            e = smoke(port);
-            int d = nv61_destroy(port);
+            int d = nv61_unbind(port);
             if (!e) e = d;
         }
     }
@@ -476,7 +401,6 @@ int nv2d_nv61_probe(uint32_t generation)
     fbdev_render3d_leave();
     claim_release(&nv.ramin);
     claim_release(&nv.bar0_tail);
-    if (!nv.lost) release_pages();
     if (lent) {
         if (!nv.lost) {
             int r = nv2d_mesa_restart();
@@ -487,10 +411,11 @@ int nv2d_nv61_probe(uint32_t generation)
     }
     nv.probed = true;
     nv.result = e;
-    klog("[3d] nouveau61 probe pci=10de:%04x result=%d create=%d chipset=%02x ram=%u ram_user=%u bios=%02x.%02x.%02x.%02x "
-         "channels=%u bars=%x/%x/%x/%x lost=%d nvkm=%s drm=pending",
+    klog("[3d] nouveau61 probe pci=10de:%04x result=%d bind=%d chipset=%02x ram=%u ram_user=%u bios=%02x.%02x.%02x.%02x "
+         "channels=%u heap=%x+%x bars=%x/%x/%x/%x lost=%d drm=%s",
          nv.pci ? nv.pci->device : 0, e, created, st.chipset, (unsigned)(st.ram_size >> 20), (unsigned)(st.ram_user >> 20),
          st.bios_version[0], st.bios_version[1], st.bios_version[2], st.bios_version[3], st.channels_max,
-         nv.bar_bytes[0], nv.bar_bytes[1], nv.bar_bytes[2], nv.bar_bytes[3], nv.lost, e ? "fail" : "pass");
-    return e ? e : -EOPNOTSUPP;   /* no render3d backend before the DRM units (section 15.6) */
+         nv.heap_first, nv.heap_bytes, nv.bar_bytes[0], nv.bar_bytes[1], nv.bar_bytes[2], nv.bar_bytes[3], nv.lost,
+         created == -ENODEV ? "layer-absent" : e ? "fail" : "bound");
+    return e ? e : -EOPNOTSUPP;   /* no render3d backend before the kernel link (round 4 decision 1) */
 }

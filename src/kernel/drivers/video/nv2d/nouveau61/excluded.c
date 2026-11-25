@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: GPL-2.0-only
  * fx-nv30 round 1: the entry points that the compiled Linux v6.1.100 units
  * reference but this round does not compile (build.py ROUND1). Generated from
  * the undefined symbols of the combined object and the prototypes of

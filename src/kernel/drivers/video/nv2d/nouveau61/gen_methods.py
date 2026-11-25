@@ -128,13 +128,32 @@ def raw_driver_methods():
     return found
 
 
+def indexed_driver_methods(methods, values):
+    """Round 4 (lead decision 4): arrays the driver indexes by texture unit
+    beyond their own __LEN. nv30_fragtex.c:139-140 writes
+    TEX_FILTER_OPTIMIZATION(unit) for every enabled unit, and units reach
+    the TEX block's NV30_3D_TEX_OFFSET__LEN (8; the family reports 8
+    fragment samplers, sdk/gallium/nouveau/nv30_family.c), while the rnndb
+    gives TEX_FILTER_OPTIMIZATION a __LEN of 4 (nv30-40_3d.xml.h:1277-1279;
+    envytools rnndb/graph/nv30-40_3d.xml at 058c4f7092a2, 2015-06-29, the
+    latest revision of that file, defines the same 4). Units 8-15 stay
+    refused: no upstream definition (the rnndb TEX arrays stop at 8)."""
+    text = (NOUVEAU / "nv30/nv30_fragtex.c").read_text()
+    if "NV30_3D(TEX_FILTER_OPTIMIZATION(unit))" not in text:
+        return set()
+    offsets = methods["NV30_3D_TEX_FILTER_OPTIMIZATION"]          # the header's array, expanded to __LEN
+    base, stride = offsets[0], offsets[1] - offsets[0]
+    return {(base + stride * u, "nv30_fragtex.c") for u in range(values["NV30_3D_TEX_FILTER_OPTIMIZATION__LEN"],
+                                                                  values["NV30_3D_TEX_OFFSET__LEN"])}
+
+
 def build():
     parsed = {k: parse(p) for k, p in HEADERS.items()}
     every = {}
     for methods, _ in parsed.values():
         every.update(methods)
     objvalues = parsed["object"][1]
-    raw = raw_driver_methods()
+    raw = raw_driver_methods() | indexed_driver_methods(parsed["3d"][0], parsed["3d"][1])
     out, summary = [], []
     for cname, classes, prefixes, is3d in GROUPS:
         for oname, oclass in classes:
@@ -172,7 +191,9 @@ def build():
             *(f" *   {p.relative_to(ROOT)}" for p in HEADERS.values()),
             " *   raw SUBC_3D(0x....) methods of src/gallium/drivers/nouveau/nv30/nv30_*.c and",
             f" *   {WINSYS.relative_to(ROOT)} (scalar defines)",
-            " */", "#ifndef CIUKI_NV61_METHODS_H", "#define CIUKI_NV61_METHODS_H", "#include <stdint.h>",
+            " */", "#ifndef CIUKI_NV61_METHODS_H", "#define CIUKI_NV61_METHODS_H",
+            "#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */",
+            "#include <stdint.h>", "#endif",
             *out, "#endif", ""]
     return "\n".join(text), summary
 
