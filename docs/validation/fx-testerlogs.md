@@ -730,3 +730,95 @@ i686 objects before/after match after stripping debug information. The final
 schema freshness and scoped whitespace checks pass. LeakSanitizer/H1 reruns
 outside the sandbox are listed in the report; no new integration decision is
 needed. The original report-destination placeholder stays pending.
+
+
+## Round 5 (2026-11-25): program names without provenance
+
+The owner's 14:35 decision supersedes the round-3/round-4 provenance rule
+for program, executable, module, symbol and Start-menu/shortcut names.
+The schema allow-list remains binding. Account identities, personal path
+components, addresses and free-text/input fields remain filtered. A module
+path outside the program/system roots keeps its basename after a `<path>`
+marker; it does not disclose the directory or account component. Known
+account identities still take priority inside a name. A path-valued document
+remains a personal path; the exception is for executable/module/shortcut
+names, not arbitrary document filenames.
+
+Primary-source research checked before implementation:
+
+- Windows 98 Resource Kit, chapter 27, `wrkc27_2.htm`, “Using Dr. Watson”
+  (local read-only copy at `/home/peronslayer/Desktop/CiukiOS/build/rskt`):
+  the fault log identifies both the faulting program and the program where
+  the fault occurred, alongside the fault address. Its “Using Microsoft
+  System Information” and “Using Windows Report Tool” sections describe
+  saving diagnostic reports and an offline CAB for later transfer. Decision:
+  preserve diagnostic names without requiring an installed-program ledger;
+  retain the existing local-save-only ZIP workflow.
+- [Microsoft System Information](https://support.microsoft.com/en-us/windows/experience/description-of-microsoft-system-information-msinfo32-exe-tool)
+  and [msinfo32](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/msinfo32)
+  document saved hardware/software reports. These corroborate the report
+  model, not Windows 98 implementation details.
+- [RFC 4291 section 2.2](https://www.rfc-editor.org/rfc/rfc4291.html#section-2.2)
+  and [RFC 5322 section 3.4.1](https://www.rfc-editor.org/rfc/rfc5322.html#section-3.4.1):
+  compressed/mixed IPv6 and e-mail addresses remain personal data even in
+  a name-valued field. Decision: name classes keep their syntax checks and
+  reject addresses; free-text fields gain no exception.
+
+
+Round-5 implementation details:
+
+- Module/name values no longer query the program walk, ownership ledger,
+  Uninstall registry, export table or another module of the same record.
+  The remaining kernel-task table is a spelling check for names such as
+  `usb-00:1d.0`, not an installation requirement. The symbol second pass
+  that depended on module provenance is removed.
+- Private module paths retain only `<path>/basename`; document paths remain
+  replaced. Shortcut basenames use the same name check. An incomplete UNC
+  path never treats the computer/share as a program or shortcut. A profile
+  path ending at its account component does not disclose that component.
+- Known account identities still redact a name containing them; identities
+  in hardware vendor/product fields retain the established hardware rule.
+  Name-shaped unknown text is allowed only in schema-declared name fields.
+  Console/debug output, titles, input, clipboard, messages, unknown keys and
+  unknown record tags keep the round-4 policy.
+- [Microsoft's decorated-name reference](https://learn.microsoft.com/en-us/cpp/build/reference/decorated-names?view=msvc-170)
+  describes x86 stdcall/fastcall suffixes and C++ decorations. Decision:
+  preserve those diagnostic spellings without provenance, while rejecting
+  e-mail-shaped `bob@private` and `?bob@private` values. The symbol class
+  does not grant a general exception to addresses containing `@`.
+- The desktop confirmation now explains the retained names in English and
+  Italian. The desktop guide, tester guide and beta notes agree. The
+  unfiltered Rescue copy remains retired.
+
+Regression evidence: the new Round-5 test initially failed ten preservation
+cases against round 4 (`testerlogs-round5-before.log`). Three additional
+boundary cases failed before their fixes (`testerlogs-round5-boundaries-before.log`):
+UNC computer/share-only paths and a single-label-domain e-mail in a symbol.
+The prior review fixtures now explicitly expect unregistered program names
+and private executable basenames to stay. Their account, personal directory,
+address, free-text and input cases remain checked. Schema fuzz still rejects
+personal data; its arbitrary unknown word is now valid in module/symbol
+classes, so it is no longer classified as a secret there.
+
+
+### Verification (round 5)
+
+The final testerlogs suite passes all 11 tests, including the new 28-case
+Round-5 fixture, all three prior review fixtures, schema freshness and
+class checks, schema/manifest fuzz, ZIP contents and filtered ledger ingest.
+Display-name checks pass 4 tests; hardware-ledger checks pass 14; Setup
+passes 147 PASS lines and 68 unchanged frame goldens; localization passes
+13 tests. All 26 hwreport/Setup C files compile for i686 with `-Werror` and
+`-Wframe-larger-than=4096`. Whitespace checks pass.
+
+Setup was built before the final USB-worker spelling restriction; its
+fixtures do not use that exception. The final testerlogs fixture directly
+checks the MAC masquerade, and localization/i686 compilation ran afterward.
+ASan/UBSan stayed enabled; LeakSanitizer was disabled through the explicitly
+instructed `ASAN_OPTIONS=detect_leaks=0` environment only. H1 was skipped as
+instructed. Exact commands/results, primary-source links and the lead's
+outside-sandbox LeakSanitizer/H1 reruns are in
+`build/codex/testerlogs-report.md`, “Round 5,” also appended to
+`build/codex/fx-testerlogs-report.md`. No ABI/public SDK header, vendored code
+or panic path changed. No new decision is needed; the existing destination
+placeholder remains for the owner/lead.

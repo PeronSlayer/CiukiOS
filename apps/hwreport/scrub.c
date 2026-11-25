@@ -16,7 +16,7 @@
  * Value classes (enum ls_class): numbers by shape; enums of the literals an
  * argument can take; hardware strings (printable, no known name); paths
  * under the program/system roots after resolving "." and ".." (else
- * <path>); module and symbol names only with provenance; versions, sizes
+ * <path>); program/module/shortcut and symbol names without provenance; versions, sizes
  * and durations, bus ids by grammar; the CiukiOS code literals ("word");
  * user, host, URL, network, MAC, IP, input and free text are replaced.
  * No prefix is trusted: [console] and [user N] output, sectest and
@@ -291,10 +291,6 @@ struct st {
     struct out o;
     struct hr_scrub_counts *c;
     unsigned replaced;      /* replacements made in this line */
-    int module_lost;        /* a module or path value of this record lost its name */
-    int module_kept;        /* a module value of this record kept its name (provenance) */
-    int symbol_unproven;    /* a symbol was kept on its module's provenance only */
-    int symbols_strict;     /* second pass: only known symbols (export names, code literals) stay */
 };
 static void replaced(struct st *x,const char *placeholder,unsigned counter)
 {
@@ -619,12 +615,9 @@ static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-surv
     /* The display drivers' 3D probe tasks (exact-line exemption in tests/host/test_display_driver_names.py). */
     "savage-3d-probe","unichrome-3d-probe",
     0};
-/* Round 3 (P1-2): the provenance of a bare program, module or task name.
- * Kept: a kernel task, or a name in id->programs (the files found under the
- * program and system roots, the installed-programs ledger and, round 4,
- * the Uninstall key): exactly, without its extension ("hl" for "hl.exe"),
- * or cut to six bytes or more as records truncate names. Never when a known
- * personal name is inside. */
+/* Kernel task spellings, including truncated names and the controller
+ * address in a USB worker name. This table provides grammar exceptions,
+ * never installation provenance for program names (round 5). */
 static int prefix_of(const char *s,size_t n,const char *name)
 {
     size_t k=strlen(name);
@@ -633,16 +626,13 @@ static int prefix_of(const char *s,size_t n,const char *name)
     size_t e=extension_of(name,k);   /* "hl" for "hl.exe" */
     return e<k && n==e-1 && ieq(s,name,n);
 }
-static int known_program(const struct hr_identity *id,const char *s,size_t n)
+static int kernel_task_name(const char *s,size_t n)
 {
-    if (!n || n>=96 || has_identity(id,s,n)) return 0;
+    if (!n || n>=96) return 0;
     for (unsigned i=0;kernel_tasks[i];i++) if (prefix_of(s,n,kernel_tasks[i])) return 1;
-    if (n>4 && ieq(s,"usb-",4)) {                                          /* "usb-%02x:%02x.%u" host workers */
-        size_t k=4; while (k<n && (hexd(s[k]) || s[k]==':' || s[k]=='.')) k++;
-        if (k==n && hexd(s[4])) return 1;
-    }
+    if (n==11 && ieq(s,"usb-",4) && hexd(s[4]) && hexd(s[5]) && s[6]==':' &&
+        hexd(s[7]) && hexd(s[8]) && s[9]=='.' && s[10]>='0' && s[10]<='7') return 1;
     if (n>=4 && n<=5 && ieq(s,"ata",3) && digit(s[3]) && (n==4 || digit(s[4]))) return 1;
-    for (unsigned i=0;id && i<id->program_count;i++) if (prefix_of(s,n,id->programs[i])) return 1;
     return 0;
 }
 
@@ -661,9 +651,22 @@ static int path_kept(const struct hr_identity *id,const char *v,size_t n,char *n
     *dots=canonical(v,n,norm,cap,k);
     return *k && printable(v,n) && under_roots(norm,*k) && !has_identity(id,v,n);
 }
+static int program_name_ok(struct st *x,const char *v,size_t n);
+static size_t module_basename(const char *v,size_t n);
 static int path_value(struct st *x,const char *v,size_t n)
 {
     if (absent(v,n) || hr_own_file_name(v,n)) { put(&x->o,v,n); return 1; }
+    /* A shortcut's basename is diagnostic even in a personal folder.
+     * Its directory follows the ordinary path policy. */
+    size_t base=module_basename(v,n);
+    size_t ext=extension_of(v+base,n-base);
+    if (ext<n-base && n-base-ext==3 && ieq(v+base+ext,"lnk",3) && program_name_ok(x,v+base,n-base)) {
+        char norm[512]; size_t k=0; int dots=0;
+        if (!path_shaped(v,n) || !path_kept(x->id,v,n,norm,sizeof(norm),&k,&dots)) {
+            if (base) replaced(x,"<path>/",HR_SCRUB_PATH);
+            put(&x->o,v+base,n-base); return 1;
+        }
+    }
     if (!path_shaped(v,n)) {
         size_t s=0; for (size_t i=0;i<n;i++) if (sep(v[i])) s=1;
         if (s) { replaced(x,"<path>",HR_SCRUB_PATH); return 0; }
@@ -678,55 +681,116 @@ static int path_value(struct st *x,const char *v,size_t n)
     for (size_t i=0;i+1<k;i++) putc_(&x->o,norm[i]=='/' ? style : norm[i]);
     return 1;
 }
-/* A program, module or task name: a path follows the path rule (under the
- * roots it is its own provenance); a bare name needs provenance; a suffix
- * "+0x1c", "#3" or ":12" (offset, instance, line) stays when numeric. */
+/* Names are diagnostic, regardless of installation provenance (round 5).
+ * This is a schema value class, never a shortcut for console/free text.
+ * An account identity or address still makes a name personal. Dotted names
+ * need an executable/module/shortcut extension (or a truncated extension
+ * emitted by task records), so a host is not mistaken for a program. */
+static int program_name_ok(struct st *x,const char *v,size_t n)
+{
+    if (!n || n>255 || !printable(v,n) || has_identity(x->id,v,n)) return 0;
+    if (kernel_task_name(v,n)) return 1; /* task spellings such as usb-00:1d.0 */
+    for (size_t i=0;i<n;i++) if (!(wordc(v[i]) || strchr(" ._-$~!()+[]&'%,;=",v[i]))) return 0;
+    unsigned o[4]; int keep=0;
+    for (size_t i=0;i<n;i++) {
+        if (ipv4_at(v+i,n-i,o) || mac_at(v+i,n-i) || ipv6_at(v+i,n-i,&keep)) return 0;
+    }
+    size_t e=extension_of(v,n);
+    if (e<n && !program_extension(v,n) && !(n-e==3 && ieq(v+e,"lnk",3))) {
+        /* e.g. quake3.e, truncated by a bounded task-name field. */
+        if (n-e!=1) return 0;
+        int truncated=0;
+        for (unsigned i=0;program_extensions[i];i++)
+            if (n-e<strlen(program_extensions[i]) && ieq(v+e,program_extensions[i],n-e)) truncated=1;
+        for (unsigned i=0;module_extensions[i];i++)
+            if (n-e<strlen(module_extensions[i]) && ieq(v+e,module_extensions[i],n-e)) truncated=1;
+        if (!truncated) return 0;
+    }
+    return 1;
+}
+/* Separate a numeric offset/instance suffix from a diagnostic name. */
+static size_t program_name_end(const char *v,size_t n)
+{
+    for (size_t i=n;i>0;i--) if (strchr("+#:",v[i-1])) {
+        size_t k=i;
+        if (k+1<n && v[k]=='0' && (v[k+1]=='x' || v[k+1]=='X')) k+=2;
+        size_t start=k; while (k<n && hexd(v[k])) k++;
+        if (k==n && k>start) return i-1;
+    }
+    return n;
+}
+/* Last path component, excluding a UNC computer or share. An incomplete
+ * UNC path names no program. The long UNC prefix follows the same rule. */
+static size_t module_basename(const char *v,size_t n)
+{
+    size_t base=0;
+    for (size_t i=0;i<n;i++) if (sep(v[i])) base=i+1;
+    if (n>=2 && sep(v[0]) && sep(v[1])) {
+        size_t start=2;
+        if (n>=8 && (v[2]=='?' || v[2]=='.') && sep(v[3]) && ieq(v+4,"UNC",3) && sep(v[7])) start=8;
+        else if (n>2 && (v[2]=='?' || v[2]=='.')) return base; /* device or drive namespace */
+        for (unsigned component=0;component<2;component++) {
+            size_t at=start; while (start<n && !sep(v[start])) start++;
+            if (start==at || start==n) return n;
+            start++;
+        }
+    }
+    /* A profile's account component is not a native executable basename. */
+    if (base) {
+        static const char *const roots[]={"/users/","/ciukios/users/","/documents and settings/","/windows/profiles/",0}; /* l10n-ignore: folder names matched in log text */
+        char norm[512]; size_t k=0;
+        (void)canonical(v,n,norm,sizeof(norm),&k);
+        for (unsigned i=0;k && roots[i];i++) {
+            size_t r=strlen(roots[i]);
+            if (k>r && starts_ci(norm,k,roots[i]) && !memchr(norm+r,'/',k-r-1)) return n;
+        }
+    }
+    return base;
+}
 static void module_value(struct st *x,const char *v,size_t n)
 {
     if (absent(v,n) || hr_own_file_name(v,n)) { put(&x->o,v,n); return; }
-    if (path_shaped(v,n) || memchr(v,'\\',n) || memchr(v,'/',n)) {
+    size_t base=module_basename(v,n);
+    if (base==n) { replaced(x,"<path>",HR_SCRUB_PATH); return; }
+    if (base) {
         char norm[512]; size_t k=0; int dots=0;
-        if (path_shaped(v,n) && path_kept(x->id,v,n,norm,sizeof(norm),&k,&dots)) { (void)path_value(x,v,n); x->module_kept=1; return; }
-        size_t base=n; while (base && !sep(v[base-1])) base--;
-        replaced(x,"<program>",HR_SCRUB_PROGRAM); put_extension(&x->o,v+base,n-base);
-        x->module_lost=1; return;
+        if (path_shaped(v,n) && path_kept(x->id,v,n,norm,sizeof(norm),&k,&dots)) { (void)path_value(x,v,n); return; }
+        /* Preserve only the program basename, never its personal directory,
+         * UNC computer/share or account component. */
+        replaced(x,"<path>/",HR_SCRUB_PATH);
+        v+=base; n-=base;
     }
-    if (known_program(x->id,v,n)) { put(&x->o,v,n); x->module_kept=1; return; }      /* "usb-00:1d.0", a kernel task */
-    size_t m=0;
-    while (m<n && (alnum(v[m]) || (unsigned char)v[m]>=0x80 || strchr("_.-$~!",v[m]))) m++;
-    while (m && v[m-1]=='.') m--;
-    int suffix_ok=m==n;
-    if (m<n && m && strchr("+#:",v[m])) {
-        size_t k=m+1; if (k+1<n && v[k]=='0' && (v[k+1]=='x' || v[k+1]=='X')) k+=2;
-        size_t d=k; while (d<n && hexd(v[d])) d++;
-        suffix_ok=d==n && d>k;
-    }
-    int numeric=m>0; for (size_t i=0;i<m;i++) if (!digit(v[i])) numeric=0;   /* a pid: no name */
-    if (suffix_ok && m && (numeric || known_program(x->id,v,m))) { put(&x->o,v,n); if (!numeric) x->module_kept=1; return; }
+    size_t m=program_name_end(v,n);
+    if (program_name_ok(x,v,m)) { put(&x->o,v,n); return; }
     replaced(x,"<program>",HR_SCRUB_PROGRAM);
-    if (suffix_ok) { put_extension(&x->o,v,m); put(&x->o,v+m,n-m); }   /* the numeric offset stays */
-    else put_extension(&x->o,v,n);                                     /* "Fattura Giulia.exe": <program>.exe */
-    x->module_lost=1;
+    put_extension(&x->o,v,m); put(&x->o,v+m,n-m);
 }
-/* A symbol of a binary (an import, an export, an API CiukiOS implements):
- * C or decorated C++ spelling, or an ordinal "#12". Round 4: kept with
- * provenance only: a Windows 98 export name or a CiukiOS code literal
- * (ls_lexicon), or the symbol of a module of the same record that kept its
- * name, when no module of the record lost it (record() checks after the
- * first pass and filters again with symbols_strict). */
+/* C/decorated C++ names and ordinals are useful even when no module of the
+ * record has an installed-program entry. Addresses and account names are
+ * still rejected; provenance never decides whether a symbol stays. */
 static void symbol_value(struct st *x,const char *v,size_t n)
 {
     if (absent(v,n)) { put(&x->o,v,n); return; }
-    int ok=n<=96, known=0;
-    if (ok && v[0]=='#') { for (size_t i=1;i<n;i++) if (!digit(v[i])) ok=0; ok=ok && n>1; known=ok; }
+    int ok=n<=255 && !has_identity(x->id,v,n);
+    if (ok && v[0]=='#') { for (size_t i=1;i<n;i++) if (!digit(v[i])) ok=0; ok=ok && n>1; }
     else if (ok) {
         if (!(alpha(v[0]) || strchr("_?@$",v[0]))) ok=0;
         for (size_t i=0;ok && i<n;i++) if (!(alnum(v[i]) || strchr("_@?$",v[i]))) ok=0;
-        if (ok && has_identity(x->id,v,n)) ok=0;
-        known=ok && ls_lexicon_has(v,n);
     }
-    if (ok && (known || !x->symbols_strict)) { put(&x->o,v,n); if (!known) x->symbol_unproven=1; return; }
-    replaced(x,"<symbol>",HR_SCRUB_PROGRAM);
+    if (ok && memchr(v,'@',n)) {
+        if (v[0]=='?') {
+            int end=0;
+            for (size_t i=1;i<n;i++) if (v[i-1]=='@' && v[i]=='@') end=1;
+            if (!end) ok=0;
+        } else {
+            size_t start=v[0]=='@' ? 1 : 0, at=start;
+            while (at<n && v[at]!='@') at++;
+            size_t i=at+1; while (i<n && digit(v[i])) i++;
+            if (at==start || i==at+1 || i!=n) ok=0;
+        }
+    }
+    if (ok) put(&x->o,v,n);
+    else replaced(x,"<symbol>",HR_SCRUB_PROGRAM);
 }
 /* An ISO 8601 date or time as CiukiOS prints them: YYYY-MM-DD, with
  * "THH:MM[:SS[.fff]][Z]" or " HH:MM[:SS]", or HH:MM[:SS] alone. */
@@ -1080,19 +1144,10 @@ static void fields(struct st *x,const struct ls_tag *t,const char *s,size_t n,in
         i=e;
     }
 }
-/* One record's text after its tag. A symbol kept on module provenance
- * alone is filtered again strictly when the record kept no module name or
- * lost one (review-testerlogs-3 P1-3). */
+/* One record's text after its tag, filtered by its schema. */
 static void record(struct st *x,const struct ls_tag *t,const char *s,size_t n)
 {
-    size_t mark=x->o.n; unsigned r=x->replaced; struct hr_scrub_counts saved=*x->c;
-    x->module_lost=0; x->module_kept=0; x->symbol_unproven=0; x->symbols_strict=0;
     fields(x,t,s,n,0);
-    if (x->symbol_unproven && (x->module_lost || !x->module_kept) && !x->o.full) {
-        x->o.n=mark; x->replaced=r; *x->c=saved; x->symbols_strict=1;
-        x->module_lost=0; x->module_kept=0; x->symbol_unproven=0;
-        fields(x,t,s,n,0);
-    }
 }
 /* "[ata0]": the schema of tag "ata0", else of the numbered tag "ata". */
 static const struct ls_tag *tag_lookup(const char *s,size_t m)

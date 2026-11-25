@@ -53,8 +53,9 @@ class TesterLogs(unittest.TestCase):
             binary = Path(temp) / "bundle"
             build(temp, ROOT / "tests/host/testerlogs_test.c", binary)
             archive = Path(temp) / "CIUKILOG.ZIP"
-            result = subprocess.run([str(binary), str(archive)], check=True, capture_output=True, text=True,
+            result = subprocess.run([str(binary), str(archive)], capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for line in ("PASS zip writer", "PASS privacy filter", "PASS bundle"):
                 self.assertIn(line, result.stdout)
             with zipfile.ZipFile(archive) as z:
@@ -115,6 +116,54 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("\n0 of ", result.stdout)
             self.assertNotIn("FAIL", result.stdout)
 
+    def test_round5_names_without_provenance(self):
+        """Owner decision: diagnostic names survive, personal data does not."""
+        cases = [
+            ("Executable: portable_game.exe", ("portable_game.exe",), ()),
+            ("Program: Portable Game.exe (PID 7, thread 7)", ("Portable Game.exe", "PID 7"), ()),
+            ("Module: private_plugin.dll + 00001234", ("private_plugin.dll + 00001234",), ()),
+            ("[win32] exe=Portable & Friends.exe", ("Portable & Friends.exe",), ()),
+            ("[win32] exe=game_192.168.7.77.exe", (), ("192.168.7.77",)),
+            ("[win32] exe=portable_game.exe dll=private_plugin.dll symbol=PrivateEntry@12", ("exe=portable_game.exe", "dll=private_plugin.dll", "symbol=PrivateEntry@12"), ()),
+            ("[win32] symbol=@FastCall@16", ("symbol=@FastCall@16",), ()),
+            ("[win32] symbol=PrivateExport", ("symbol=PrivateExport",), ()),
+            ("[win32] symbol=?bob@private", (), ("bob", "private")),
+            ("[win32] symbol=?Render@Game@@QAEXXZ", ("symbol=?Render@Game@@QAEXXZ",), ()),
+            ("[win32] exe=C:\\Users\\alice\\Documents\\portable_game.exe", ("<path>", "portable_game.exe"), ("alice", "Users", "Documents")),
+            ("[win32] exe=../../Documents/portable_game.exe", ("<path>", "portable_game.exe"), ("Documents", "..")),
+            ("[win32] dll=\\\\private-pc\\family\\private_plugin.dll", ("<path>", "private_plugin.dll"), ("private-pc", "family")),
+            ("[launch] name=Portable Game error=-5 path=/Users/alice/Documents/portable_game.exe operation=spawn", ("name=Portable Game", "error=-5"), ("alice", "Documents")),
+            ("[files] path=C:\\Users\\alice\\Desktop\\Portable Game.lnk", ("<path>", "Portable Game.lnk"), ("alice", "Desktop")),
+            ("[launch] name=alice Diary error=-5", (), ("alice",)),
+            ("[win32] exe=alice_diary.exe symbol=AliceSecretExport", (), ("alice", "Alice")),
+            ("[win32] dll=private.example.org symbol=alice@private.example.net", (), ("private", "example", "alice")),
+            ("[win32] exe=192.168.7.77 dll=00:11:22:33:44:55 symbol=2001:db8::192.0.2.1", (), ("192.168.7.77", "00:11:22:33:44:55", "2001:db8", "192.0.2.1")),
+            ("[win32] dll=\\\\private-pc\\family", (), ("private-pc", "family")),
+            ("[win32] exe=//private-pc/family", (), ("private-pc", "family")),
+            ("[files] path=\\\\private-pc\\family.lnk", (), ("private-pc", "family")),
+            ("[win32] exe=C:\\Users\\unknown_account", (), ("unknown_account",)),
+            ("[win32] symbol=bob@private", (), ("bob", "private")),
+            ("[win32] symbol=?Render@Game@@QAEXXZ dll=bad@example.com", ("?Render@Game@@QAEXXZ",), ("bad", "example")),
+            ("[cpu] task=usb-00:11:22:33:44:55", (), ("00:11:22:33:44:55",)),
+            ("[win32] title=Portable Game text=secret clipboard=secret", (), ("Portable Game", "secret")),
+            ("[console] portable_game.exe says secret", (), ("portable_game.exe", "secret")),
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-round5-", dir=parent) as temp:
+            binary = Path(temp) / "filter"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(c[0] for c in cases)+"\n",
+                                    capture_output=True, text=True, check=True, env={**os.environ, "TMPDIR": temp})
+        outputs = result.stdout.splitlines()
+        self.assertEqual(len(outputs), len(cases))
+        for (line, kept, removed), out in zip(cases, outputs):
+            with self.subTest(line=line):
+                for value in kept:
+                    self.assertIn(value, out)
+                for value in removed:
+                    self.assertNotIn(value, out)
+
     def test_schema_current(self):
         """Round 4: the generated schema matches the sources (a new tag, key
         or message text, or a changed declaration, makes this fail)."""
@@ -168,12 +217,15 @@ class TesterLogs(unittest.TestCase):
             for key, patterns in sorted(entry["keys"].items()):
                 if "#" in key or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
                     continue
-                hardware = any(part[0] == "S" and part[1] == "hardware" for p in patterns for part in p)
+                classes = {part[1] for p in patterns for part in p if part[0] == "S"}
+                hardware = "hardware" in classes
                 for value, secrets, plain in self.FUZZ:
                     if plain and hardware:
                         continue
                     lines.append(f"{prefix}{key}={value}")
-                    checks.append(secrets)
+                    # Round 5: an unknown word is a valid diagnostic name,
+                    # not evidence of personal data or of missing provenance.
+                    checks.append(() if value == "zqxsecretzq" and classes & {"module", "symbol"} else secrets)
             for value, secrets, _ in self.FUZZ:
                 lines.append(f"{prefix}{value} done")
                 checks.append(secrets)
@@ -224,7 +276,7 @@ class TesterLogs(unittest.TestCase):
                     if cls == "hardware" and (plain or '?' in value):
                         continue
                     lines.append(record(context, key, value))
-                    checks.append(secrets)
+                    checks.append(() if value == "zqxsecretzq" and cls in ("module", "symbol") else secrets)
             lines.append(record(context, "zqxkey", "sunflower"))
             checks.append(("zqxkey", "sunflower"))
         keep = [
@@ -266,8 +318,9 @@ class TesterLogs(unittest.TestCase):
                   str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
-            result = subprocess.run([str(binary), str(root)], check=True, capture_output=True, text=True,
+            result = subprocess.run([str(binary), str(root)], capture_output=True, text=True,
                                     env={**os.environ, "TMPDIR": temp})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)

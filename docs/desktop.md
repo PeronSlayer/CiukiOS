@@ -55,13 +55,15 @@ black box, crash, hang and startup records, the last self-test report and the
 driver states. Choose the destination (USB stick, floppy, another or a mapped
 network drive, Documents); the window shows the size estimate, the progress
 and, afterwards, which parts could not be collected. User, computer and
-network names, user folders and file names, addresses, e-mail/IRC/Telegram
-names, typed text, keys pressed, window titles, program output and the names
-of programs that are not installed are removed before saving; nothing is
-uploaded. The filter is an allow-list: each record keeps only the message
-texts and the values of the kinds its format declares (numbers, codes,
-device identifiers, paths of installed programs; `log_schema.inc`, generated
-from the sources by `scripts/gen_log_schema.py`), a record of an unknown kind
+network names, user folders and personal document names, addresses, e-mail/IRC/Telegram
+names, typed text, keys pressed, window titles and program output are
+removed before saving. Program, executable, module, symbol and Start-menu/shortcut
+names are kept without requiring an installation record; personal accounts and
+directories in their paths are removed. Nothing is uploaded. The filter is an
+allow-list: each record keeps only the message texts and the values of the
+kinds its format declares (numbers, codes, device identifiers, diagnostic
+program names and paths under the program/system roots; `log_schema.inc`,
+generated from the sources by `scripts/gen_log_schema.py`), a record of an unknown kind
 keeps only its tag. An earlier `CIUKILOG.ZIP` is replaced only
 by a complete new file; where that cannot be done safely (an NTFS disk, a
 network drive) the new file is `CIUKIL01.ZIP` or the next free name, claimed

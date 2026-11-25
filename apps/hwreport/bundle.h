@@ -58,7 +58,8 @@ int hr_zip_end(struct hr_zip *);
  * tag, tool word ("sectest", "CIUKI_TEST") and of the untagged lines of the
  * collected files declares its fixed message texts, its keys and each key's
  * value class (number, enum of literals, hardware string, path under the
- * program/system roots, module or symbol with provenance, version, size or
+ * program/system roots, program/module/shortcut or symbol without provenance
+ * (round 5; personal identities and paths still removed), version, size or
  * duration, bus id, a CiukiOS code literal). A value outside its class is
  * replaced, an unknown key is "<key>=<value>", an unknown tag keeps only
  * "[tag] <N fields>", prose that is no fixed text is <text>, and what a
@@ -66,8 +67,8 @@ int hr_zip_end(struct hr_zip *);
 #define HR_ID_WORDS 64u
 #define HR_ID_LEN 64u
 #define HR_ID_HARDWARE 16u
-/* Round 3 (review-testerlogs-2 P1-2): names of installed programs and
- * modules, the provenance a bare program name needs to stay. */
+/* Installed-program inventory retained from round 3. Round 5 keeps
+ * diagnostic names regardless of this inventory. */
 #define HR_ID_PROGRAMS 2048u
 #define HR_PROGRAM_LEN 32u
 enum { HR_ID_USER, HR_ID_COMPUTER, HR_ID_NETWORK, HR_ID_KINDS };

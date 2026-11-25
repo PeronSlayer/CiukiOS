@@ -48,7 +48,8 @@ static void expect(const char *finding, const char *line, const char *const *sec
 /* Round 4 (review-testerlogs-3, the filter becomes an allow-list): a line
  * that is not a format the sources write keeps only its tag and declared
  * keys, so the keep lists of the synthetic fixtures below name what round 4
- * keeps; every secrets list is as round 3 wrote it. */
+ * keeps. Round 5 updates the program-name expectations; the personal-data
+ * cases keep their account, path, address and free-text checks. */
 static void privacy(void)
 {
     memset(&names, 0, sizeof(names));
@@ -71,18 +72,19 @@ static void privacy(void)
     expect("P1-1", "[mail] count=3 result=0 bob says hi", LIST("bob", "says"), LIST("[mail] <5 fields>"));   /* round 4: no schema for [mail] */
     expect("P1-1", "[console] [desktop] start pid=7 result=0", NULL, LIST("[console] [desktop] start pid=7 result=0"));
     expect("P1-1", "[ata3] fault unit=0 command=c8 status=51", NULL, LIST("[ata3] fault unit=0 command=c8 status=51"));
-    /* P1-2: a program name needs provenance. */
-    expect("P1-2", "Executable: alice_diary.exe", LIST("alice"), LIST("Executable: <program>.exe"));
-    expect("P1-2", "Program: alice_diary.exe (PID 7, thread 7)", LIST("alice"), LIST("Program: <program>.exe (PID 7, thread 7)"));
-    expect("P1-2", "Module: alice_diary.exe + 00001234", LIST("alice"), LIST("Module: <program>.exe + 00001234"));
-    expect("P1-2", "[win32] start pid=5 exe=alice_diary.exe pe=00400000:0001", LIST("alice"), LIST("exe=<program>.exe pe=00400000:0001"));
-    expect("P1-2", "[win32] crash pid=5 tid=5 code=c0000005 module=alice_diary.exe+00001234 eip=00401234", LIST("alice"), LIST("module=<program>.exe+00001234"));
-    expect("P1-2", "[fault] native pid=7 tid=7 name=alice_diary vector=14 error=4", LIST("alice"), LIST("vector=14"));
-    expect("P1-2", "[cpu] task=alice_di#2 busy_ms=3 top=alice_diary.exe", LIST("alice"), LIST("[cpu] task=<program>"));   /* round 4: the real form is task=%s#%u */   /* round 4: busy_ms is no [cpu] key */
+    /* Round 5 supersedes P1-2: program names do not need provenance.
+     * Known account identities (Mario below) still remain private. */
+    expect("P1-2", "Executable: alice_diary.exe", NULL, LIST("Executable: alice_diary.exe"));
+    expect("P1-2", "Program: alice_diary.exe (PID 7, thread 7)", NULL, LIST("Program: alice_diary.exe (PID 7, thread 7)"));
+    expect("P1-2", "Module: alice_diary.exe + 00001234", NULL, LIST("Module: alice_diary.exe + 00001234"));
+    expect("P1-2", "[win32] start pid=5 exe=alice_diary.exe pe=00400000:0001", NULL, LIST("exe=alice_diary.exe pe=00400000:0001"));
+    expect("P1-2", "[win32] crash pid=5 tid=5 code=c0000005 module=alice_diary.exe+00001234 eip=00401234", NULL, LIST("module=alice_diary.exe+00001234"));
+    expect("P1-2", "[fault] native pid=7 tid=7 name=alice_diary vector=14 error=4", NULL, LIST("name=alice_diary vector=14"));
+    expect("P1-2", "[cpu] task=alice_di#2 busy_ms=3 top=alice_diary.exe", NULL, LIST("[cpu] task=alice_di#2", "top=alice_diary.exe"));   /* round 4: the real form is task=%s#%u */   /* round 4: busy_ms is no [cpu] key */
     expect("P1-2", "[desktop] launch alice_diary.exe now", LIST("alice"), LIST("[desktop]"));
     expect("P1-2", "[storage] holder=files task=storage-writer busy_ms=3", NULL, LIST("task=storage-writer"));
-    expect("P1-2", "[cpu] task=usb-00:1d.0#3 busy_ms=1 top=usb-alice.exe", LIST("alice"), LIST("task=usb-00:1d.0#3", "top=<program>.exe"));
-    expect("P1-2", "[desktop] start app=Diario Segreto pid=12", LIST("Diario", "Segreto"), LIST("pid=12"));
+    expect("P1-2", "[cpu] task=usb-00:1d.0#3 busy_ms=1 top=usb-alice.exe", NULL, LIST("task=usb-00:1d.0#3", "top=usb-alice.exe"));
+    expect("P1-2", "[desktop] start app=Diario Segreto pid=12", NULL, LIST("app=Diario Segreto pid=12"));
     expect("P1-2", "[win32] start pid=5 exe=C:\\Program Files\\Valve\\hl.exe pe=1", NULL, LIST("exe=C:\\Program Files\\Valve\\hl.exe"));
 #ifdef HR_ID_PROGRAMS
     expect("P1-2", "Executable: hl.exe", NULL, LIST("Executable: hl.exe"));

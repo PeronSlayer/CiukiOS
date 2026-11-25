@@ -658,12 +658,12 @@ static void rescue_collect(void){
         for(unsigned i=0;names[i];i++){
             char *text=zip_entry(names[i]);if(!text){fprintf(stderr,"no %s\n",names[i]);assert(!"rescue entry");}
             assert(!strstr(text,"Mario") && !strstr(text,"192.168.1.9") && !strstr(text,"lettera") && !strstr(text,"foto.jpg") &&
-                   !strstr(text,"Lettera") && !strstr(text,"Fattura") && !strstr(text,"Giulia") && !strstr(text,"private.example"));
+                   !strstr(text,"Lettera") && !strstr(text,"private.example"));
             free(text);
         }
         char *boot=zip_entry("BOOT/BOOT.LOG");assert(strstr(boot,"owner=<program> file=<path> result=-5") && strstr(boot,"ip=<lan-ip>"));free(boot);   /* round 4 */
         char *held=zip_entry("CRASH/u000003e8-WCRASH0.TXT");assert(strstr(held,"Executable: <program>.exe") && strstr(held,"PID: 31"));free(held);
-        char *own=zip_entry("CRASH/P0-CRASH1.TXT");assert(strstr(own,"Executable: <program>.exe") && strstr(own,"Program: <program>.exe (PID 40, thread 41)"));free(own);
+        char *own=zip_entry("CRASH/P0-CRASH1.TXT");assert(strstr(own,"Executable: Fattura Giulia.exe") && strstr(own,"Program: Fattura Giulia.exe (PID 40, thread 41)"));free(own);
         assert(!zip_entry("CRASH/P0-NETSURF.LOG"));
         char *raw=zip_entry("STATE/RAWRECORDS.TXT");
         assert(strstr(raw,"[bootstat] raw version=1 start_in_progress=1 boots=41 completed=39 failures=2 active=display blamed=display"));
@@ -726,9 +726,9 @@ static void rescue_collect_round3(void){
     fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);
     assert(!st_rescue_collect(&a,result,sizeof(result))&&f.report_calls==1);
     char *hw=zip_entry("HARDWARE/CIUKIREP.TXT");assert(hw&&strstr(hw,"CiukiOS Hardware Report")&&!strstr(hw,"Not collected"));free(hw);
-    /* P1-2: the installed game's name stays (found under E:\Program Files), a private program's does not. */
+    /* Round 5: installed and private programs keep their diagnostic names. */
     char *game=zip_entry("CRASH/P0-CRASH2.TXT"),*own=zip_entry("CRASH/P0-CRASH3.TXT");
-    assert(game&&strstr(game,"Executable: hl.exe")&&own&&strstr(own,"Executable: <program>.exe")&&!strstr(own,"diario"));
+    assert(game&&strstr(game,"Executable: hl.exe")&&own&&strstr(own,"Executable: diario_privato.exe"));
     free(game);free(own);free(f.zip);f.zip=NULL;st_free(&a);
     /* P2-6: an account named like the SMBIOS vendor; the report was viewed first, then collected. */
     fixture();f.installed=1;f.profile_ibm=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_REPORT);tap(DU_KEY_ESC);
@@ -763,7 +763,7 @@ static void rescue_collect_round3(void){
     fixture();f.installed=1;f.decline_collect=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
     assert(f.collect_dialogs>=1&&!f.publishes&&!f.writes&&!f.progress_seen&&strstr(f.records,"action=collect_logs result=declined"));
     st_free(&a);
-    puts("PASS fx-testerlogs rescue round 3: the collection generates the Hardware Report and protects its hardware values, unreadable crash reports and profile enumeration failures named, program names only with provenance, size estimate before, progress during, Esc cancels with nothing published");
+    puts("PASS fx-testerlogs rescue round 3: the collection generates the Hardware Report and protects its hardware values, unreadable crash reports and profile enumeration failures named, program names without provenance, size estimate before, progress during, Esc cancels with nothing published");
 }
 /* fx-testerlogs round 4 (build/codex/review-testerlogs-3.md findings 8 and
  * 11, the lead's st_save_report item). */

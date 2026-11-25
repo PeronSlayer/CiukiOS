@@ -56,25 +56,26 @@ static void identity(void)
 }
 
 /* The review's reproductions as it ran them: no known name at all. */
-static void expect_anon(const char *finding, const char *line, const char *const *secrets)
+static void expect_anon(const char *finding, const char *line, const char *const *secrets, const char *const *kept)
 {
     static char out[16384]; size_t n=0;
     if (hr_scrub_line(NULL, line, strlen(line), out, sizeof(out)-1, &n, NULL)) n=0;
     out[n]=0;
     int ok=1;
     for (unsigned i=0; secrets && secrets[i]; i++) if (strstr(out, secrets[i])) ok=0;
+    for (unsigned i=0; kept && kept[i]; i++) if (!strstr(out, kept[i])) ok=0;
     char what[96]; snprintf(what, sizeof(what), "(no names) %.69s", line);
     verdict(finding, what, ok, out);
 }
 static void privacy(void)
 {
-    expect_anon("P1-1", "[console] sectest alice says my password is sunflower", LIST("alice", "password", "sunflower"));
-    expect_anon("P1-2", "[chat] status=sunflower owner=alice", LIST("sunflower", "alice"));
-    expect_anon("P1-3", "[win32] demand pid=7 op=library dll=alice_diary.dll symbol=- ok=1", LIST("alice"));
-    expect_anon("P1-3", "[win32] symbol=alice@private.example.net", LIST("alice", "private"));
-    expect_anon("P1-4", "[build] version=1.alice.zip", LIST("alice"));
-    expect_anon("P1-4", "[desktop] contact=alice.smith@example.net", LIST("alice", "smith"));
-    expect_anon("P1-5", "[win32] exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe", LIST("alice", "diary"));
+    expect_anon("P1-1", "[console] sectest alice says my password is sunflower", LIST("alice", "password", "sunflower"), NULL);
+    expect_anon("P1-2", "[chat] status=sunflower owner=alice", LIST("sunflower", "alice"), NULL);
+    expect_anon("P1-3", "[win32] demand pid=7 op=library dll=alice_diary.dll symbol=- ok=1", NULL, LIST("dll=alice_diary.dll symbol=- ok=1")); /* round 5 */
+    expect_anon("P1-3", "[win32] symbol=alice@private.example.net", LIST("alice", "private"), NULL);
+    expect_anon("P1-4", "[build] version=1.alice.zip", LIST("alice"), NULL);
+    expect_anon("P1-4", "[desktop] contact=alice.smith@example.net", LIST("alice", "smith"), NULL);
+    expect_anon("P1-5", "[win32] exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe", LIST("alice", "Documents"), NULL);
     identity();
     /* 1: no prefix is trusted; "sectest" output matches its schema like a tag. */
     expect("P1-1", "[console] sectest alice says my password is sunflower", LIST("alice", "password", "sunflower", "says"), LIST("[console] sectest"));
@@ -83,8 +84,8 @@ static void privacy(void)
     /* 2: an unknown record keeps only its tag and a field count. */
     expect("P1-2", "[chat] status=sunflower owner=alice", LIST("sunflower", "alice", "status", "owner"), LIST("[chat] <2 fields>"));
     expect("P1-2", "[chat] sunflower", LIST("sunflower"), LIST("[chat] <1 field>"));
-    /* 3: module and symbol names need provenance; a symbol of a module that
-     * lost its name is replaced too; a symbol is no address. */
+    /* Round 5: diagnostic names stay without provenance, while known
+     * account names and addresses inside them remain private. */
     expect("P1-3", "[win32] demand pid=7 op=library dll=alice_diary.dll symbol=- ok=1", LIST("alice", "diary"), LIST("dll=<program>.dll", "ok=1"));
     expect("P1-3", "[win32] demand pid=7 op=library dll=alice_diary.dll symbol=AliceSecretExport ok=1", LIST("alice", "Alice", "Secret"), LIST("symbol=<symbol>"));
     expect("P1-3", "[win32] symbol=alice@private.example.net", LIST("alice", "private", "example"), NULL);
@@ -95,9 +96,9 @@ static void privacy(void)
     expect("P1-4", "[desktop] contact=alice.smith@example.net", LIST("alice", "smith", "example"), NULL);
     expect("P1-4", "[netlog] hello boot_id=1 build=1.0-beta.53 boots=3 identity=alice42", LIST("alice"), LIST("build=1.0-beta.53"));
     /* 5: a path is under the roots only after "." and ".." are resolved. */
-    expect("P1-5", "[win32] exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe", LIST("alice", "diary", "Users"), NULL);
-    expect("P1-5", "[win32] start pid=5 exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe pe=00400000:0001", LIST("alice", "diary"),
-           LIST("exe=<program>.exe pe=00400000:0001"));
+    expect("P1-5", "[win32] exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe", LIST("alice", "Documents", "Users"), LIST("<path>/diary.exe"));
+    expect("P1-5", "[win32] start pid=5 exe=C:\\Windows\\..\\Users\\alice\\Documents\\diary.exe pe=00400000:0001", LIST("alice", "Documents"),
+           LIST("exe=<path>/diary.exe pe=00400000:0001"));
     expect("P1-5", "[win32] start pid=5 exe=C:\\Windows\\System\\..\\Command\\cmd.exe pe=00400000:0001", NULL,
            LIST("exe=C:\\Windows\\Command\\cmd.exe"));
     /* 6: every account name of length >= 1 is an identity. */

@@ -273,12 +273,12 @@ int main(int argc,char **argv)
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP"));
     char p[4096]; struct stat st; assert(!temporaries("/mnt/f"));
     char *boot=entry("/mnt/f/CIUKILOG.ZIP","BOOT/BOOT.LOG"); assert(boot && strstr(boot,"[net] dhcp ip=<lan-ip>") && !strstr(boot,"Rossi")); free(boot);   /* round 4: owner= is no [net] key */
-    char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"Executable: <program>.exe") && !strstr(crash,"Rossi") && !strstr(crash,"Giochi")); free(crash);   /* round 4: outside the roots */
+    char *crash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH0.TXT"); assert(crash && strstr(crash,"Executable: <path>/gioco.exe") && !strstr(crash,"Rossi") && !strstr(crash,"Giochi")); free(crash);   /* round 4: outside the roots */
     char *ucrash=entry("/mnt/f/CIUKILOG.ZIP","CRASH/USER-WCRASH0.TXT"); assert(ucrash); free(ucrash);
-    /* Round 3 (P1-2): an installed game's name stays, a private program's does not. */
+    /* Round 3 (P1-2): installed and private programs keep their names without provenance. */
     char *kept=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH1.TXT"),*private=entry("/mnt/f/CIUKILOG.ZIP","CRASH/CRASH2.TXT");
 #ifdef HR_ID_PROGRAMS
-    assert(private && strstr(private,"Executable: <program>.exe") && !strstr(private,"diario"));
+    assert(private && strstr(private,"Executable: diario_privato.exe"));
     assert(kept && strstr(kept,"Executable: hl.exe"));
 #endif
     free(kept); free(private);
@@ -368,7 +368,7 @@ int main(int argc,char **argv)
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");
-    puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename, programs with provenance from the roots and the ledger, a private program's name replaced");
+    puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename, programs with provenance from the roots and the ledger, program names kept without provenance");
     puts("PASS collect adapter round 4: off FAT the final name claimed exclusively before the rename (a name another collector took is skipped, its archive intact), stale temporaries and empty claims removed, fresh ones kept");
     return 0;
 }

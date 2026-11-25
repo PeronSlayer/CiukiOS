@@ -57,14 +57,14 @@ static void privacy(void)
     hr_identity_program(&names, "/Games/Quake3/quake3.exe");
     hr_identity_program(&names, "/Windows/System/opengl32.dll");
 #endif
-    /* 1: console text, Win32 window classes, crash-report program names. */
+    /* 1: console/window text stays private; round 5 keeps crash program names. */
     expect("1", "[console] Ciao Giulia, la mia password e segreto", LIST("Giulia", "segreto", "Ciao"), LIST("[console]"));
     expect("1", "[blackbox] [console] Cara Anna ti scrivo", LIST("Anna", "Cara"), LIST("[blackbox] [console]"));
     expect("1", "[console] [desktop] start pid=7 result=0", NULL, LIST("[console] [desktop] start pid=7 result=0"));
     expect("1", "[win32] window pid=40 hwnd=00010002 event=show title=\"Lettera\" class=\"AnnaDiaryWindow\"",
            LIST("Lettera", "AnnaDiary"), LIST("pid=40", "event=show"));
-    expect("1", "Executable: Lettera_per_Anna.exe", LIST("Lettera", "Anna"), LIST("Executable: ", ".exe"));
-    expect("1", "Program: Fattura Bianchi.exe (PID 7, thread 7)", LIST("Fattura", "Bianchi"), LIST("Program: ", "(PID 7, thread 7)"));
+    expect("1", "Executable: Lettera_per_Anna.exe", NULL, LIST("Executable: Lettera_per_Anna.exe"));
+    expect("1", "Program: Fattura Bianchi.exe (PID 7, thread 7)", NULL, LIST("Program: Fattura Bianchi.exe", "(PID 7, thread 7)"));
     expect("1", "[storage] holder=AnnaBianchi result=-16", LIST("AnnaBianchi"), LIST("result=-16"));
     /* 2: keystrokes and typed numbers. */
     expect("2", "[input] usb key usage=04 set1=01e down=1 addr=2 interface=0", LIST("usage=04", "set1=01e"), LIST("addr=2", "interface=0"));

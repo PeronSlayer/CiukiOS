@@ -80,9 +80,9 @@ static void test_zip(void)
 }
 
 /* ---- privacy filter ---- */
-static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37","alice","424242","famiglia","conti",
+static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37","424242","famiglia","conti",
     "93.184.216.34","8.8.8.8","10.20.30.40","00:0c:29:ab:cd:ef","52-54-00-12-34-56","rossi-casa","example","MARIO_USB",
-    "Lettera","lettera","ciao","FotoVacanze","fe80:","2001:db8","t.me/","mare.jpg","Giochi","hl.exe","Vacanze","04 00",
+    "Lettera","lettera","ciao","FotoVacanze","fe80:","2001:db8","t.me/","mare.jpg","Giochi","Vacanze","04 00",
     "segreto","Pa55","ACME-PC","note.txt","sunset","Ada",0};
 static void no_secret(const char *text,size_t n,const char *where)
 {
@@ -165,15 +165,15 @@ static void test_scrub(void)
      * class; the lines no source writes keep only their tag (and declared
      * keys); no control byte reaches the output. */
     static const char *const kept[]={"[ata] count=2 error=-5 status=0x51","ip=<lan-ip> gw=<lan-ip> dns=<ip> server=<host>",
-        "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac>","sntp server=<host> offset_ms=12","exe=<program>.exe pe=00400000:0001",
+        "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac>","sntp server=<host> offset_ms=12","exe=<path>/hl.exe pe=00400000:0001",
         "process=files owner=<program> file=<path> result=-16","label=<text> error=0","title=<text> pid=40","[setup] <key>=<value>",
         "[mail] <3 fields>","fetch url=http://<url>","[netlog] <text>","mask=255.255.255.0","name=quake3.exe vector=14",
-        "name=<program>.exe vector=14","[login] <4 fields>","[pci] master device=00:1e.0 command=0147 bridge=none",
+        "name=alice_diary.exe vector=14","[login] <4 fields>","[pci] master device=00:1e.0 command=0147 bridge=none",
         "shell user=<user> peer=<lan-ip> admin=1","[blackbox] [power] shutdown stage=disk kind=off","[areatest] report",0};
     for (unsigned i=0;kept[i];i++) if (!strstr(out,kept[i])) { fprintf(stderr,"missing '%s' in:\n%s",kept[i],out); assert(!"scrub output"); }
     for (size_t i=0;i<n;i++) assert(out[i]=='\n' || ((unsigned char)out[i]>=32 && out[i]!=127));
     assert(c.kind[HR_SCRUB_ADDRESS]>=5 && c.kind[HR_SCRUB_MAC]>=1 && c.kind[HR_SCRUB_TEXT]>=20 && c.kind[HR_SCRUB_IDENTITY]>=1);
-    assert(c.kind[HR_SCRUB_PATH]>=1 && c.kind[HR_SCRUB_PROGRAM]>=2 && c.kind[HR_SCRUB_URL]>=1);
+    assert(c.kind[HR_SCRUB_PATH]>=1 && c.kind[HR_SCRUB_PROGRAM]>=1 && c.kind[HR_SCRUB_URL]>=1);
     /* One line too long for the output: -ENOSPC; a text cut at a line with a marker. */
     char small[16]; size_t w=0;
     assert(hr_scrub_line(&id,"[ata] count=2 error=-5",22,small,sizeof(small),&w,NULL)==-ENOSPC);
