@@ -11,9 +11,10 @@
  * port with a gen3 GPU model in the end-to-end test.
  *
  * What it proves (host, any kernel behind the seam):
- *  - cm_create gives an OpenGL context on 915G, 915GM, 945G and 945GM whose
- *    renderer is the i915 driver's (no softpipe), and refuses the chips
- *    outside the lane (G33, a gen2 chip) before any object exists;
+ *  - cm_create gives an OpenGL context on 915G, 915GM, 945G, 945GM and
+ *    (round 5) 945GME whose renderer is the i915 driver's (no softpipe), and
+ *    refuses the chips outside the driver's table or the lane (E7221, G33, a
+ *    gen2 chip) before any object exists;
  *  - a scene (clear, one flat triangle, one textured quad, glReadPixels,
  *    swap) raises no GL error;
  *  - the kernel sees only the requests of the list in gallium_i915_kernel.h,
@@ -264,6 +265,8 @@ TYPE(glGetString); TYPE(glGetError); TYPE(glClearColor); TYPE(glClear); TYPE(glF
 TYPE(glColor3f); TYPE(glVertex2f); TYPE(glTexCoord2f); TYPE(glGenTextures); TYPE(glBindTexture);
 TYPE(glTexImage2D); TYPE(glTexParameteri); TYPE(glEnable); TYPE(glDisable); TYPE(glReadPixels);
 TYPE(glDeleteTextures); TYPE(glGetIntegerv);
+TYPE(glDepthFunc); TYPE(glBlendFunc); TYPE(glColor4f); TYPE(glVertex3f); TYPE(glTexCoord3f); TYPE(glTexImage3D);
+TYPE(glClearDepth);
 
 static void *proc(const char *name) {
     void *p = cm_get_proc(name);
@@ -308,6 +311,7 @@ static const struct chip chips[] = {
     {0x2592, "i915 (chipset: 915GM)"},
     {0x2772, "i915 (chipset: 945G)"},
     {0x27A2, "i915 (chipset: 945GM)"},
+    {0x27AE, "i915 (chipset: 945GME)"}, /* fx-i915 round 5: admission follows upstream */
 };
 
 static void chip_case(const struct chip *chip) {
@@ -516,16 +520,195 @@ static void scene(uint32_t pci, unsigned flags) {
     recorder_close(&r);
 }
 
+/* fx-i915 round 5 (gen3 model coverage): one frame that needs the depth
+ * test and write, blending, a cube map and a volume map, drawn by the
+ * upstream driver through the kernel; with a rendering kernel its pixels
+ * are checked (the model's depth, blend and cube/volume sampling paths and
+ * the verifier's cube and 3D map extents in the chip's layout). Window
+ * z = (ndc z + 1) / 2 (default depth range). */
+static unsigned near_byte(unsigned have, unsigned want) { return have + 1 >= want && have <= want + 1; }
+static int near_pixel(uint32_t have, uint32_t want) {
+    return near_byte(have >> 16 & 255, want >> 16 & 255) && near_byte(have >> 8 & 255, want >> 8 & 255) &&
+           near_byte(have & 255, want & 255);
+}
+static void scene_3d(uint32_t pci, unsigned flags) {
+    struct recorder r;
+    recorder_open(&r, pci, flags);
+    unsigned char *plane = calloc(WIDTH * HEIGHT, 4);
+    unsigned char *image = malloc(WIDTH * HEIGHT * 4);
+    assert(plane && image);
+    struct cm_display d = display(&r, plane);
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    glGetError_t *GetError = proc("glGetError");
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClearDepth_t *ClearDepth = proc("glClearDepth");
+    glClear_t *Clear = proc("glClear");
+    glBegin_t *Begin = proc("glBegin");
+    glEnd_t *End = proc("glEnd");
+    glColor3f_t *Color3f = proc("glColor3f");
+    glColor4f_t *Color4f = proc("glColor4f");
+    glVertex2f_t *Vertex2f = proc("glVertex2f");
+    glVertex3f_t *Vertex3f = proc("glVertex3f");
+    glTexCoord3f_t *TexCoord3f = proc("glTexCoord3f");
+    glGenTextures_t *GenTextures = proc("glGenTextures");
+    glBindTexture_t *BindTexture = proc("glBindTexture");
+    glTexImage2D_t *TexImage2D = proc("glTexImage2D");
+    glTexImage3D_t *TexImage3D = proc("glTexImage3D");
+    glTexParameteri_t *TexParameteri = proc("glTexParameteri");
+    glEnable_t *Enable = proc("glEnable");
+    glDisable_t *Disable = proc("glDisable");
+    glDepthFunc_t *DepthFunc = proc("glDepthFunc");
+    glBlendFunc_t *BlendFunc = proc("glBlendFunc");
+    glReadPixels_t *ReadPixels = proc("glReadPixels");
+    glDeleteTextures_t *DeleteTextures = proc("glDeleteTextures");
+
+#define QUAD3(x0, y0, x1, y1, z) do { Vertex3f(x0, y0, z); Vertex3f(x1, y0, z); Vertex3f(x1, y1, z); Vertex3f(x0, y1, z); } while (0)
+    ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    ClearDepth(1.0);
+    Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    /* Depth: A red at window z 0.75, B green at 0.25, C blue at 0.5 (drawn
+     * after A and B), D white at 0.95 behind all of them. */
+    Enable(GL_DEPTH_TEST);
+    DepthFunc(GL_LESS);
+    Begin(GL_QUADS);
+    Color3f(1, 0, 0); QUAD3(-0.95f, 0.1f, -0.35f, 0.9f, 0.5f);
+    Color3f(0, 1, 0); QUAD3(-0.65f, 0.1f, -0.05f, 0.9f, -0.5f);
+    Color3f(0, 0, 1); QUAD3(-0.95f, 0.1f, -0.05f, 0.5f, 0.0f);
+    Color3f(1, 1, 1); QUAD3(-0.95f, 0.6f, -0.05f, 0.8f, 0.9f);
+    End();
+    Disable(GL_DEPTH_TEST);
+    /* Blending: white at alpha 0.5 over black; blue at alpha 0.25 over an
+     * opaque red quad. */
+    Begin(GL_QUADS);
+    Color3f(1, 0, 0); QUAD3(0.55f, 0.55f, 0.95f, 0.95f, 0.0f);
+    End();
+    Enable(GL_BLEND);
+    BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    Begin(GL_QUADS);
+    Color4f(1, 1, 1, 0.5f); QUAD3(0.05f, 0.55f, 0.45f, 0.95f, 0.0f);
+    Color4f(0, 0, 1, 0.25f); QUAD3(0.55f, 0.55f, 0.95f, 0.95f, 0.0f);
+    End();
+    Disable(GL_BLEND);
+    /* A 4x4 cube map, one colour per face (+X red, -X green, +Y blue,
+     * -Y yellow, +Z magenta, -Z cyan), sampled along each axis. */
+    static const unsigned char face_rgba[6][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255},
+                                                  {255, 255, 0, 255}, {255, 0, 255, 255}, {0, 255, 255, 255}};
+    static const float axis[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    static unsigned char texels[4 * 4 * 4 * 4];
+    GLuint tex[2] = {0, 0};
+    GenTextures(2, tex);
+    BindTexture(GL_TEXTURE_CUBE_MAP, tex[0]);
+    for (unsigned f = 0; f < 6; f++) {
+        for (unsigned i = 0; i < 16; i++)
+            memcpy(texels + i * 4, face_rgba[f], 4);
+        TexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    }
+    TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    TexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    Enable(GL_TEXTURE_CUBE_MAP);
+    Color3f(1, 1, 1);
+    Begin(GL_QUADS);
+    for (unsigned f = 0; f < 6; f++) {
+        float x0 = -0.95f + 0.3f * (float)f;
+        TexCoord3f(axis[f][0], axis[f][1], axis[f][2]);
+        Vertex2f(x0, -0.95f); Vertex2f(x0 + 0.2f, -0.95f); Vertex2f(x0 + 0.2f, -0.6f); Vertex2f(x0, -0.6f);
+    }
+    End();
+    Disable(GL_TEXTURE_CUBE_MAP);
+    /* A 4x4x4 volume map, one colour per slice (red, green, blue, white),
+     * sampled at each slice's centre. */
+    static const unsigned char slice_rgba[4][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255},
+                                                   {255, 255, 255, 255}};
+    for (unsigned q = 0; q < 4; q++)
+        for (unsigned i = 0; i < 16; i++)
+            memcpy(texels + (q * 16 + i) * 4, slice_rgba[q], 4);
+    BindTexture(GL_TEXTURE_3D, tex[1]);
+    TexImage3D(GL_TEXTURE_3D, 0, GL_RGBA, 4, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    TexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    Enable(GL_TEXTURE_3D);
+    Begin(GL_QUADS);
+    for (unsigned q = 0; q < 4; q++) {
+        float x0 = -0.95f + 0.3f * (float)q;
+        TexCoord3f(0.5f, 0.5f, ((float)q + 0.5f) / 4.0f);
+        Vertex2f(x0, -0.45f); Vertex2f(x0 + 0.2f, -0.45f); Vertex2f(x0 + 0.2f, -0.1f); Vertex2f(x0, -0.1f);
+    }
+    End();
+    Disable(GL_TEXTURE_3D);
+#undef QUAD3
+    ReadPixels(0, 0, WIDTH, HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, image);
+    assert(GetError() == GL_NO_ERROR);
+    assert(r.map_state >= 2 && r.sampler_state >= 2 && r.primitive >= 4);
+    unsigned checked = 0;
+    if (r.kernel.renders) {
+        static const struct { float x, y; uint32_t rgb; const char *what; } want[] = {
+            {-0.8f, 0.7f, 0xff0000, "A only (D behind it)"}, {-0.5f, 0.7f, 0x00ff00, "A and B: B nearer"},
+            {-0.2f, 0.7f, 0x00ff00, "B only"},              {-0.8f, 0.3f, 0x0000ff, "A and C: C nearer"},
+            {-0.5f, 0.3f, 0x00ff00, "A, B, C: B nearest"},  {-0.2f, 0.3f, 0x00ff00, "B and C: B nearer"},
+            {0.25f, 0.75f, 0x808080, "white at 0.5 over black"}, {0.75f, 0.75f, 0xbf0040, "blue at 0.25 over red"},
+            {0.5f, 0.0f, 0x000000, "untouched"},
+        };
+        for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++, checked++) {
+            uint32_t have = pixel(image, ndc_x(want[i].x), ndc_y(want[i].y));
+            if (!near_pixel(have, want[i].rgb)) {
+                fprintf(stderr, "scene_3d %04x: %s at (%.2f, %.2f): %06x, want %06x\n", pci, want[i].what, want[i].x,
+                        want[i].y, have, want[i].rgb);
+                abort();
+            }
+        }
+        for (unsigned f = 0; f < 6; f++, checked++) {
+            uint32_t want_rgb = (uint32_t)face_rgba[f][0] << 16 | (uint32_t)face_rgba[f][1] << 8 | face_rgba[f][2];
+            uint32_t have = pixel(image, ndc_x(-0.85f + 0.3f * (float)f), ndc_y(-0.775f));
+            if (have != want_rgb) {
+                fprintf(stderr, "scene_3d %04x: cube face %u: %06x, want %06x\n", pci, f, have, want_rgb);
+                abort();
+            }
+        }
+        for (unsigned q = 0; q < 4; q++, checked++) {
+            uint32_t want_rgb = (uint32_t)slice_rgba[q][0] << 16 | (uint32_t)slice_rgba[q][1] << 8 | slice_rgba[q][2];
+            uint32_t have = pixel(image, ndc_x(-0.85f + 0.3f * (float)q), ndc_y(-0.275f));
+            if (have != want_rgb) {
+                fprintf(stderr, "scene_3d %04x: volume slice %u: %06x, want %06x\n", pci, q, have, want_rgb);
+                abort();
+            }
+        }
+    }
+    DeleteTextures(2, tex);
+    int e = cm_swap(c);
+    assert(e == 0 && GetError() == GL_NO_ERROR);
+    cm_destroy(c);
+    client_rules(&r);
+    assert(r.create == r.close);
+    assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
+    assert(open_fds() == fds);
+    printf("  scene_3d %04x: depth test/write, blending, cube map, volume map: %u batches, MAP_STATE %u, "
+           "SAMPLER_STATE %u, 3DPRIMITIVE %u; %u pixels checked%s\n", pci, r.exec, r.map_state, r.sampler_state,
+           r.primitive, checked, r.kernel.renders ? "" : " (none: the stub renders nothing)");
+    free(plane);
+    free(image);
+    recorder_close(&r);
+}
+
 int main(void) {
     printf("gallium i915 (Mesa 21.3.9 i915 + i915/drm winsys + libdrm_intel 2.4.110 through cm_*):\n");
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)
         chip_case(&chips[i]);
     refused(0x29C2, "G33, outside the lane's chips");
     refused(0x3582, "855GM, a gen2 chip of the classic driver");
-    refused(0x27AE, "945GME, not in the decided list");
+    refused(0x258A, "E7221, not in the Gallium i915 driver's table (i915_screen.c:661-682)");
     scene(0x2582, 0);                              /* 915G */
     scene(0x2772, 0);                              /* 945G: the i945 texture layout */
     scene(0x2582, GALLIUM_I915_KERNEL_NO_PRESENT); /* CPU read-back present */
+    scene_3d(0x2582, 0);                           /* round 5: the i915 cube/volume layouts */
+    /* Round 5: the production gen3 platform (intel2d/i915_platform.c) on
+     * the end-to-end kernel: the 945GME with the i945 layouts, the 945G
+     * with the frame present into the scanout. */
+    scene_3d(0x27AE, GALLIUM_I915_KERNEL_PLATFORM);
+    scene(0x2772, GALLIUM_I915_KERNEL_PLATFORM);
     cm_platform_shutdown();
     printf("PASS gallium_i915_test\n");
     return 0;

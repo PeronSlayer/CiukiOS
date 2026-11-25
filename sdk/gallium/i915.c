@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * fx-i915 round 4 (gen3, P6 client half): the Intel 915G/915GM/945G/945GM
+ * fx-i915 round 4 (gen3, P6 client half; round 5: 945GME): the Intel 915G/915GM/945G/945GM/945GME
  * Gallium family of the CiukiOS module (CG_FAMILY_I915): Mesa 21.3.9's i915
  * pipe driver (src/gallium/drivers/i915) on its unmodified DRM winsys
  * (src/gallium/winsys/i915/drm) and libdrm 2.4.110's libdrm_intel
@@ -120,10 +120,16 @@
 #include "i915/drm/i915_drm_public.h"
 #include "i915/drm/i915_drm_winsys.h"
 
-/* The chips of lead decision 3 (fx-i915 round 4), all in the driver's own
- * table (i915_screen.c:661-682; i915_reg.h:945-948). */
+/* The driver's own table (i915_screen.c:661-682; i915_reg.h:945-954), as
+ * upstream lists it (fx-i915 round 5: admission follows upstream, 945GME
+ * included), less G33/Q33/Q35/Pineview, outside the 1998-2004 baseline
+ * (lead decision 3 of round 4). The E7221 (0x258A), which the kernel module
+ * binds (Linux INTEL_I915G_IDS), is not in this driver's table: its screen
+ * would fail upstream ("unknown pci id"), so the family is refused here
+ * before any object exists and the client keeps the software provider. */
 static bool admitted(uint32_t id) {
-    return id == PCI_CHIP_I915_G || id == PCI_CHIP_I915_GM || id == PCI_CHIP_I945_G || id == PCI_CHIP_I945_GM;
+    return id == PCI_CHIP_I915_G || id == PCI_CHIP_I915_GM || id == PCI_CHIP_I945_G || id == PCI_CHIP_I945_GM ||
+           id == PCI_CHIP_I945_GME;
 }
 
 /* libpciaccess for libdrm_intel's aperture probe (compat/i915/pciaccess.h):

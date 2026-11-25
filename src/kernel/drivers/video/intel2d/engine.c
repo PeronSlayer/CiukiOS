@@ -38,7 +38,20 @@ static const struct intel_chip chips[]={
     {0x2562,0x2560,true,0x01ffffc0u,0},
     {0x3582,0x3580,true,0x01ffffc0u,0},
     {0x2572,0x2570,true,0x01ffffc0u,0},
-    {0x2582,0x2580,false,INTEL_IDLE,0}
+    {0x2582,0x2580,false,INTEL_IDLE,0},
+    /* fx-i915 round 5 (gen3 production wiring; owner/lead decision of
+     * 2026-11-25: admission follows upstream): the other gen3 chips Linux
+     * v6.1.100 drives with the same ring and BLT code (i915_pci.c
+     * INTEL_I915G/I915GM/I945G/I945GM_IDS, include/drm/i915_pciids.h 71-83;
+     * intel-gtt.c 1289-1300 i915_gtt_driver): E7221, 915GM, 945G, 945GM,
+     * 945GME, with their host bridges (PCI_DEVICE_ID_INTEL_*_HB,
+     * intel-agp.h). The display owner is the precondition of the i915
+     * module's hand-over on these boards. */
+    {0x258a,0x2588,false,INTEL_IDLE,0},
+    {0x2592,0x2590,false,INTEL_IDLE,0},
+    {0x2772,0x2770,false,INTEL_IDLE,0},
+    {0x27a2,0x27a0,false,INTEL_IDLE,0},
+    {0x27ae,0x27ac,false,INTEL_IDLE,0}
 };
 const struct intel_chip *intel_chip_lookup(uint16_t device)
 {
@@ -263,9 +276,16 @@ static void free_run(struct intel_engine *s, unsigned *first, unsigned *count)
     }
     *first=best_first; *count=best;
 }
+/* HWSTAM: 16 bits on gen2, 32 on gen3 (Linux v6.1.100
+ * gt/intel_engine_cs.c intel_engine_set_hwsp_writemask 360-373: the 16-bit
+ * write for GRAPHICS_VER 2). */
+static uint32_t hwstam(struct intel_engine *s)
+{ uint32_t v=rd(s,INTEL_HWSTAM); return s->chip->gen2 ? v&0xffffu : v; }
 int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
 {
-    if (!s || !out || !s->chip || !s->chip->gen2 || !s->active || s->quarantined || s->handed) return -EINVAL;
+    /* fx-i915 round 5: gen3 too (the 915/945 2D ring; its window is the
+     * free run of the GTTADR table below the owner's entries). */
+    if (!s || !out || !s->chip || !s->active || s->quarantined || s->handed) return -EINVAL;
     /* Entries below `first` are never this owner's: the scan needs no stop,
      * and a board without a free run keeps its 2D ring running. */
     unsigned first,count;
@@ -275,7 +295,7 @@ int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
     if (e) return e;
     s->handed=true;
     s->handed_hws=rd(s,INTEL_HWS);
-    s->handed_hwstam=rd(s,INTEL_HWSTAM)&0xffffu;
+    s->handed_hwstam=hwstam(s);
     s->handed_first=first; s->handed_pages=count;
     *out=(struct intel_handover){.window_first=first,.window_pages=count,
         .hws=s->handed_hws,.hwstam=s->handed_hwstam,.pgtbl=s->pgtbl};
@@ -291,7 +311,7 @@ int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
         if (s->io.pte(s->io.ctx,s->handed_first+i)&1u) return -EBUSY;
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
-    if (rd(s,INTEL_HWS)!=s->handed_hws || (rd(s,INTEL_HWSTAM)&0xffffu)!=s->handed_hwstam ||
+    if (rd(s,INTEL_HWS)!=s->handed_hws || hwstam(s)!=s->handed_hwstam ||
         (rd(s,INTEL_CTL)&1u) || rd(s,INTEL_TAIL) || (rd(s,INTEL_HEAD)&0x001ffffcu) || !chip_idle(s)) return -EBUSY;
     s->handed=false; s->stopped=false;
     int e=intel_engine_start(s);

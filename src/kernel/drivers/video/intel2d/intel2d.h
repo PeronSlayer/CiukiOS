@@ -83,7 +83,8 @@ int intel_engine_idle(struct intel_engine *, uint64_t deadline);
  * (intel_engine_stop), then reports the window (the longest run of invalid
  * GTT entries below the owner's own: the aperture Linux's GEM would manage
  * less the firmware's, the scanout's and this owner's entries) and the
- * HWS_PGA and HWSTAM values the port must put back. Gen2 only. While handed,
+ * HWS_PGA and HWSTAM values the port must put back. Gen2 and (fx-i915
+ * round 5) gen3; HWSTAM is 16 bits on gen2, 32 on gen3. While handed,
  * start and every 2D operation refuse; stop is a no-op. */
 struct intel_handover {
     uint32_t window_first, window_pages, hws, hwstam, pgtbl;

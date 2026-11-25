@@ -78,6 +78,14 @@ struct gallium_i915_kernel {
 /* GALLIUM_I915_KERNEL_NO_PRESENT: answer CG_DRM_IOCTL_PRESENT with -ENOTTY
  * (a kernel without that request), so the client's CPU read-back runs. */
 #define GALLIUM_I915_KERNEL_NO_PRESENT 1u
+/* fx-i915 round 5, GALLIUM_I915_KERNEL_PLATFORM: the end-to-end kernel binds
+ * the module through the production gen3 platform
+ * (src/kernel/drivers/video/intel2d/i915_platform.c: the hardware probe,
+ * the render3d backend's attach, layout (family 14), reserve = the real
+ * intel2d engine's gen3 hand-over + bind, present_bo into the leased
+ * scanout, unreserve = unbind + take-back) instead of creating it on the
+ * model's lease directly; the stub ignores it. */
+#define GALLIUM_I915_KERNEL_PLATFORM 2u
 
 /* One kernel with one open client for the PCI device ID `pci_device`
  * (vendor 8086). 0 or -errno. */

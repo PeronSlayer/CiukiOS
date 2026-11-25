@@ -765,6 +765,17 @@ static void scenario_gen3_945(void)
     M.ifpaddr = IFP_BUS | 1u;
     gen3_run(0x2772, 0x2770, "I945G");
 }
+/* Round 5 (admission follows upstream): E7221 (INTEL_I915G_IDS, the 915G's
+ * device info) and 945GME (INTEL_I945GM_IDS) bind as the module's own
+ * table lists them, with the same submission, flush and verifier paths. */
+static void scenario_gen3_upstream_ids(void)
+{
+    model_reset(0x258a, 0x2588, true);
+    gen3_run(0x258a, 0x2588, "I915G");
+    model_reset(0x27ae, 0x27ac, true);
+    M.ifpaddr = IFP_BUS | 1u;
+    gen3_run(0x27ae, 0x27ac, "I945GM");
+}
 static void scenario_gen3_noflush(void)
 {
     /* 915GM without a flush page (firmware disabled, none reserved): the
@@ -864,6 +875,63 @@ static void scenario_handover(void)
     printf("PASS i915 port hand-over: intel2d ring -> stop/restore -> window = the free aperture below the owner (%u entries, decision 2) -> port create, 8 EXECBUFFER2 on page runs, destroy -> take-back, 2D self-check and fill\n", h.window_pages);
 }
 
+/* Round 5: the gen3 hand-over by the real 2D owner (intel2d/engine.c): a
+ * 945GM whose flush page the owner enabled at its start (driver.c), the 2D
+ * ring publishing through it, stopped and restored, the module bound on the
+ * free run below the owner's entries, batches, unbind, take-back with the
+ * 32-bit HWSTAM put back, the 2D self-check and a fill. */
+static int o_publish3(void *c, const void *p, unsigned bytes, struct intel_wait *w)
+{ (void)c; (void)p; (void)bytes; (void)w; M.ifp_writes++; return 0; }
+static void scenario_handover_gen3(void)
+{
+    model_reset(0x27a2, 0x27a0, true);
+    M.ifpaddr = IFP_BUS | 1u;
+    M.regs[R_HWS_PGA / 4] = 0x07000000u;
+    M.regs[R_HWSTAM / 4] = 0xfffffffeu;                  /* gen3: a 32-bit mask */
+    static struct intel_engine engine;
+    memset(&engine, 0, sizeof(engine));
+    struct fb_device d = {.width = 64, .height = 16, .pitch = 256, .size = 4096, .phys = GMADR_BUS, .mapped = M.scan,
+        .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16, .green_size = 8,
+        .green_pos = 8, .blue_size = 8};
+    owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish3, o_status, o_now, o_relax, o_valid};
+    CHECK(!intel_reserve(&engine, &d, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
+                         WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, 0x27a2));
+    CHECK(!intel_engine_start(&engine));
+    CHECK(!intel_engine_selfcheck(&engine, o_now(0) + INTEL_WAIT_US));
+    struct fb_rect r = {0, 0, 8, 4};
+    CHECK(!engine.ops.fill_rect(&engine, &r, 0x00ff00ffu));
+    uint32_t px; memcpy(&px, M.scan, 4); CHECK(px == 0x00ff00ffu);
+    CHECK(!M.unpublished_tails);                          /* every 2D TAIL followed a flush-page write */
+    struct intel_handover h;
+    CHECK(!intel_engine_handover(&engine, &h));
+    CHECK(h.window_first == 0x200u && h.window_pages == engine.first - 0x200u && h.hws == 0x07000000u &&
+          h.hwstam == 0xfffffffeu);
+    struct i915_port_config cfg = config(0x27a2, 0x27a0, true);
+    cfg.gtt_first = h.window_first; cfg.gtt_count = h.window_pages; cfg.hws_pga = h.hws; cfg.hwstam = h.hwstam;
+    M.win_first = h.window_first; M.win_pages = h.window_pages;
+    unsigned outside = M.gtt_outside;
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) { fprintf(stderr, "create 27a2 on the hand-over: %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(engine.ops.fill_rect(&engine, &r, 0) != 0);     /* the 2D path refuses while handed */
+    unsigned batches = M.batches;
+    CHECK(!i915_port_selftest(p, 2, 0x5a5a1234u) && M.batches == batches + 2 && !M.error);
+    CHECK(!M.error && !M.unpublished_tails && M.gtt_outside == outside);
+    CHECK(!i915_port_destroy(p));
+    CHECK(!M.runs_live);
+    CHECK((M.regs[R_HWSTAM / 4]) == 0xfffffffeu && M.regs[R_HWS_PGA / 4] == 0x07000000u);
+    CHECK(!intel_engine_takeback(&engine, o_now(0) + INTEL_WAIT_US));
+    CHECK(engine.active && !engine.quarantined && !engine.handed);
+    CHECK(!engine.ops.fill_rect(&engine, &r, 0x0000ff00u));
+    memcpy(&px, M.scan, 4); CHECK(px == 0x0000ff00u);
+    CHECK(!intel_engine_stop(&engine));
+    for (unsigned i = 0; i < h.window_pages; i++) CHECK(M.gtt[h.window_first + i] == 0);
+    CHECK(!M.error && !M.unpublished_tails && M.allocs == M.frees && !M.outside_lease);
+    printf("PASS i915 port gen3 hand-over (945GM): intel2d gen3 ring publishing through the flush page -> stop/restore "
+           "-> window %u entries -> module bound, hardware probe, unbind -> take-back (32-bit HWSTAM restored), 2D "
+           "self-check and fill\n", h.window_pages);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -883,6 +951,8 @@ int main(int argc, char **argv)
     RUN("gen3", scenario_gen3());
     RUN("gen3-945", scenario_gen3_945());
     RUN("gen3-noflush", scenario_gen3_noflush());
+    RUN("gen3-upstream-ids", scenario_gen3_upstream_ids());
+    RUN("handover-gen3", scenario_handover_gen3());
     RUN("handover", scenario_handover());
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN

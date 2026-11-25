@@ -99,6 +99,10 @@ unsigned intel2d_i915_pte_count(void) { return ENTRIES; }
 int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value, unsigned bytes)
 { return pci_read(NULL, function, where, value, bytes); }
 void intel2d_i915_clflush(void *address, unsigned long bytes) { clflush(NULL, address, bytes); }
+/* Round 5: the gen3 owner services; a gen2 platform never calls them. */
+void intel2d_i915_ifp_write(uint32_t offset, uint32_t value) { (void)offset; (void)value; M.error = "gen2 flush-page write"; }
+int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
+{ (void)function; (void)where; (void)value; (void)bytes; M.error = "gen2 configuration write"; return -EPERM; }
 void intel2d_i915_wbinvd(void) { wbinvd(NULL); }
 bool intel2d_i915_live(void) { return !M.lost; }
 uint64_t intel2d_i915_now_us(void) { return M.clock / 1000u; }

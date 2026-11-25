@@ -438,8 +438,11 @@ class RenderTests(unittest.TestCase):
                 self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
                     r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
             if folder=='intel2d':
-                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
-                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
+                # fx-i915 round 5: gen3 registers the same DRM-only backend
+                # (the i915 module through intel2d/i915_platform.c), which
+                # admits nothing until this boot's hardware probe passed.
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
                 self.assertIn('.render3d=&family,',source)
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)

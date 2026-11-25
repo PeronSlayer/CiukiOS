@@ -434,7 +434,9 @@ static void gate_table(void)
     static const struct { uint16_t id; bool enabled; uint16_t bridge; } gates[]={
         /* fx-i915 round 3, lead decision 7: 830M and 865G admitted. */
         {0x3577,true,0x3575},{0x2562,true,0x2560},{0x3582,true,0x3580},
-        {0x2572,true,0x2570},{0x2582,true,0x2580}
+        {0x2572,true,0x2570},{0x2582,true,0x2580},
+        /* fx-i915 round 5: every gen3 chip of the upstream table. */
+        {0x258a,true,0x2588},{0x2592,true,0x2590},{0x2772,true,0x2770},{0x27a2,true,0x27a0},{0x27ae,true,0x27ac}
     };
     setup(32); restored();
     struct fb_device d=f.engine.fb;
@@ -448,7 +450,7 @@ static void gate_table(void)
             (gates[i].enabled ? 0 : -ENODEV));
         CHECK(f.writes==writes && f.pte_writes==ptes);
     }
-    CHECK(!intel_chip_lookup(0x2782) && !intel_chip_lookup(0x2592));
+    CHECK(!intel_chip_lookup(0x2782) && !intel_chip_lookup(0x29c2));   /* G33 (2007) stays outside */
     checks+=5;
 }
 static void selfcheck_cases(void)
@@ -477,10 +479,11 @@ static void selfcheck_cases(void)
 }
 /* fx-i915 round 3, lead decision 2: the window of the i915 port is the
  * longest run of invalid entries below the owner's own, found at hand-over
- * (no boot-time heap); the owner never writes it. */
+ * (no boot-time heap); the owner never writes it. Round 5: gen3 too, with
+ * its 32-bit HWSTAM. */
 static void window_cases(void)
 {
-    if (!gen2()) return;
+    uint32_t stam=gen2() ? 0xfffeu : 0xfffffffeu, other=gen2() ? 0xfffcu : 0x7ffffffeu;
     setup(32); restored();
     struct fb_device d=f.engine.fb; struct intel_io io=f.engine.io;
     CHECK(!intel_reserve(&f.engine,&d,&io,f.memory,0x01000000,ENTRIES,fixture_device));
@@ -490,12 +493,12 @@ static void window_cases(void)
     f.consumed=0;
     CHECK(!intel_engine_start(&f.engine));
     struct intel_handover h; unsigned tails=f.tails;
-    f.regs[0x2098/4]=0xfffeu;                                  /* HWSTAM as the firmware left it */
+    f.regs[0x2098/4]=stam;                                     /* HWSTAM as the firmware left it */
     CHECK(!intel_engine_handover(&f.engine,&h));
     CHECK(f.tails>tails);                                        /* the stop's idle proof ran on the ring */
     CHECK(f.engine.handed && !f.engine.active && !f.engine.mapped && f.engine.cpu_safe);
     CHECK(h.window_first==first && h.window_pages==64);
-    CHECK(h.hws==0x07000000u && h.hwstam==0xfffeu && h.pgtbl==f.regs[0x2020/4]);
+    CHECK(h.hws==0x07000000u && h.hwstam==stam && h.pgtbl==f.regs[0x2020/4]);
     for (unsigned i=0;i<64;i++) CHECK(f.ptes[first+i]==0xdead0000);       /* leased as found */
     CHECK(!(f.regs[0x203c/4]&1u) && f.regs[0x2038/4]==0x00400000);      /* ring disabled, restored */
     CHECK(intel_engine_start(&f.engine)==-EBUSY);
@@ -504,7 +507,7 @@ static void window_cases(void)
     CHECK(intel_engine_handover(&f.engine,&h)==-EINVAL);
     /* The port's use, then take-backs refused until it put everything back. */
     unsigned before=f.writes; uint64_t deadline=f.now+INTEL_WAIT_US;
-    f.ptes[first+2]=0x00ffe001u; f.regs[0x2080/4]=0x00ffd000u; f.regs[0x2098/4]=0xfffcu;
+    f.ptes[first+2]=0x00ffe001u; f.regs[0x2080/4]=0x00ffd000u; f.regs[0x2098/4]=other;
     f.regs[0x203c/4]=0x3001u;
     CHECK(intel_engine_takeback(&f.engine,deadline)==-EBUSY && f.engine.handed);
     f.ptes[first+2]=0xdead0000;

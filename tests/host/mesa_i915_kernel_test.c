@@ -116,6 +116,10 @@ unsigned intel2d_i915_pte_count(void) { return ENTRIES; }
 int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value, unsigned bytes)
 { return pci_read(NULL, function, where, value, bytes); }
 void intel2d_i915_clflush(void *address, unsigned long bytes) { clflush(NULL, address, bytes); }
+/* Round 5: the gen3 owner services; a gen2 platform never calls them. */
+void intel2d_i915_ifp_write(uint32_t offset, uint32_t value) { (void)offset; (void)value; M.error = "gen2 flush-page write"; }
+int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
+{ (void)function; (void)where; (void)value; (void)bytes; M.error = "gen2 configuration write"; return -EPERM; }
 void intel2d_i915_wbinvd(void) { wbinvd(NULL); }
 bool intel2d_i915_live(void) { return !M.lost; }
 uint64_t intel2d_i915_now_us(void) { return M.clock / 1000u; }
@@ -130,7 +134,7 @@ void intel2d_i915_quarantine(const char *why) { own.quarantines++; intel_engine_
 int fbdev_render3d_enter(uint32_t generation) { own.sections++; return generation == own.fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
 int linuxdrm_kernel_init(void) { model_platform_init(); return 0; }
-uint32_t pmm_total_usable(void) { return 4096u; }        /* 16 MiB: a quarter (1024 pages) is below the aperture */
+uint32_t pmm_total_usable(void) { return 4096u; }        /* 16 MiB: below the aperture; no longer a bound (owner decision) */
 void klog(const char *fmt, ...)
 {
     va_list ap;
@@ -339,8 +343,9 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     }
     struct i915_port_stats st;
     CHECK(!intel_i915_stats(&st));
-    /* Round 4 lead decision: the aperture, at most a quarter of RAM. */
-    CHECK(st.ram_pages == (APERTURE / 4096u < 4096u / 4u ? APERTURE / 4096u : 4096u / 4u));
+    /* Owner decision 2026-11-25 14:35: the chip's whole GTT aperture, no
+     * bound below it (the round-4 quarter of RAM would be 1024 pages here). */
+    CHECK(st.ram_pages == APERTURE / 4096u);
     /* Every Mesa batch went through the CiukiOS verifier (D5) and ran from
      * its shadow; Mesa's one-past drawing rectangle was narrowed. */
     if (!st.verified_batches || st.refused_batches || !st.clamped_rects || st.faults) {

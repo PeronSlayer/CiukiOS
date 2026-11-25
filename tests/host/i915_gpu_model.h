@@ -64,6 +64,14 @@ struct gen3_3d {
     uint32_t ps[123 * 3], ps_len;                    /* PIXEL_SHADER_PROGRAM dwords */
     float c[32][4];                                  /* PIXEL_SHADER_CONSTANTS */
     unsigned prims, tris, rects, pixels, texels, states, programs;
+    /* fx-i915 round 5: INDEPENDENT_ALPHA_BLEND (IAB enable, func, factors),
+     * CONST_BLEND_COLOR, the sampler types the program's DCLs declare
+     * (D0_SAMPLE_TYPE 2D/CUBE/VOLUME), and what the depth, blend and
+     * cube/volume paths did. */
+    bool iab_enable;
+    uint32_t iab_func, iab_src, iab_dst, blend_color;
+    uint8_t stype[16];
+    unsigned depth_pass, depth_fail, depth_writes, blended, alpha_killed, cube_texels, volume_texels;
 };
 struct model {
     uint16_t device, bridge;
@@ -96,6 +104,8 @@ struct model {
     unsigned ifp_at_tail_check;
     struct gen3_3d g3;             /* gen3 3D pipeline state (gen3_3d_command) */
     uint32_t ifpaddr, gdrst;       /* gen3: the host bridge's I915_IFPADDR, the GPU's GDRST */
+    unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
+    uint32_t outside_last;         /* the last one (bit 31: a write) */
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -254,12 +264,17 @@ static int gen2_3d_command(uint32_t at)
  * decode_3d_1c, decode_3d_1d, decode_3d_primitive); encodings Mesa 21.3.9
  * src/gallium/drivers/i915/i915_reg.h. Interpreted: BUFFER_INFO,
  * DEST_BUFFER_VARIABLES, DRAWING_RECTANGLE, LOAD_STATE_IMMEDIATE_1 (S1, S2,
- * S4, S5, S6), MAP_STATE and SAMPLER_STATE (2D 32-bit maps, nearest, wrap),
+ * S4, S5, S6), MAP_STATE and SAMPLER_STATE (32-bit maps, nearest: 2D with
+ * wrap, round 5 also cube and volume maps in Mesa's layouts),
  * PIXEL_SHADER_CONSTANTS and _PROGRAM (DCL, MOV, ADD, MUL, MAD, TEXLD,
  * TEXLDP), inline TRILIST/TRISTRIP/TRIFAN/POLY/RECTLIST with affine
  * attribute interpolation at pixel centres into an 8888 or 565 colour
- * buffer. Depth, stencil and blending are not modelled (a frame that needs
- * them is a model error, never silently wrong). */
+ * buffer. Round 5: window z interpolated, the depth test and write (S6,
+ * 16-bit and 24/8 depth buffers, DEST_BUFFER_VARIABLES DEPTH_FRMT), the
+ * alpha test, blending (S6 colour blend, INDEPENDENT_ALPHA_BLEND for alpha,
+ * CONST_BLEND_COLOR) and the S5 channel write masks. Stencil, logic ops,
+ * depth offsets and fog are not modelled (a frame that needs them is a
+ * model error, never silently wrong). */
 static uint32_t gen3_3d_len(uint32_t dw0)
 {
     uint32_t op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
@@ -273,7 +288,7 @@ static uint32_t gen3_3d_len(uint32_t dw0)
     default: return (dw0 & 0xffff) + 2;
     }
 }
-struct gen3_vertex { float x, y; float t[10][4]; };
+struct gen3_vertex { float x, y, z; float t[10][4]; };
 /* libm-free helpers (the harness links no libm). */
 static float g3_floor(float x) { float i = (float)(int32_t)x; return x < i ? i - 1.0f : i; }
 static float g3_min(float a, float b) { return a < b ? a : b; }
@@ -306,19 +321,64 @@ static float *g3_dst(struct g3_regs *R, uint32_t type, uint32_t nr)
     default: M.error = "pixel shader destination not modelled"; return R->u[0];
     }
 }
-/* One texel of a 2D 32-bit map, nearest, wrap, normalised coordinates
- * (MS3/MS4 i915_reg.h 680-757, SS3 802-821). */
+/* Mesa 21.3.9 i915_resource_texture.c: the map layouts the sampler reads
+ * (the hardware's; Mesa's layout functions follow them). Cube maps of
+ * uncompressed formats: i9x5_texture_layout_cube (324-354) on both chips,
+ * face f of level 0 at initial_offsets[f] * nblocks (57-61: +X (0,0), +Y
+ * (1,0), +Z (1,1), -X (0,2), -Y (1,2), -Z (1,3)). Volume maps, slice q of
+ * level 0: 915 i915_texture_layout_3d (388-431) at q * the stack of nine
+ * levels' MAX2(2, rows); 945 i945_texture_layout_3d (524-580) at
+ * q * MAX2(rows, 2). */
+static uint32_t g3_pow2(uint32_t v) { uint32_t p = 1; while (p < v) p <<= 1; return p; }
+static bool g3_is_945(void) { return M.device == 0x2772 || M.device == 0x27a2 || M.device == 0x27ae; }
+static float g3_clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static uint32_t g3_texel_index(float c, uint32_t size, uint32_t mode)
+{
+    if (mode == 0) { c -= g3_floor(c); }                               /* TEXCOORDMODE_WRAP */
+    else c = g3_clamp01(c);                                          /* CLAMP_EDGE, CUBE: in range */
+    uint32_t i = (uint32_t)(c * (float)size);
+    return i >= size ? size - 1 : i;
+}
+/* One texel of a 32-bit map, nearest, normalised coordinates (MS3/MS4
+ * i915_reg.h 680-757, SS3 802-821); the sampler's type is the program's
+ * DCL of it (D0_SAMPLE_TYPE). */
 static void g3_sample(uint32_t sampler, const float coord[4], float out[4])
 {
     struct gen3_3d *g = &M.g3;
-    uint32_t map = (g->ss[sampler & 15][1] >> 1) & 0xf;
+    uint32_t ss3 = g->ss[sampler & 15][1], map = (ss3 >> 1) & 0xf, type = g->stype[sampler & 15];
     uint32_t ms2 = g->ms[map][0], ms3 = g->ms[map][1], ms4 = g->ms[map][2];
     uint32_t w = ((ms3 >> 10) & 0x7ff) + 1, h = ((ms3 >> 21) & 0x7ff) + 1, pitch = (((ms4 >> 21) & 0x7ff) + 1) * 4;
     uint32_t surf = (ms3 >> 7) & 7, mt = (ms3 >> 3) & 0xf;
     if (surf != 3 || mt > 3) { M.error = "texture format not modelled"; return; }
-    float u = coord[0] - g3_floor(coord[0]), v = coord[1] - g3_floor(coord[1]);
-    uint32_t x = (uint32_t)(u * (float)w) % w, y = (uint32_t)(v * (float)h) % h;
-    uint32_t t = rd32((ms2 & ~3u) + y * pitch + x * 4u);
+    uint32_t base = ms2 & ~3u, x, y;
+    if (type == 0) {                                                 /* 2D: wrap (as before) */
+        float u = coord[0] - g3_floor(coord[0]), v = coord[1] - g3_floor(coord[1]);
+        x = (uint32_t)(u * (float)w) % w; y = (uint32_t)(v * (float)h) % h;
+    } else if (type == 1) {                                          /* CUBE: OpenGL 1.3 table 3.19 */
+        float rx = coord[0], ry = coord[1], rz = coord[2], ax = rx < 0 ? -rx : rx, ay = ry < 0 ? -ry : ry,
+              az = rz < 0 ? -rz : rz, sc, tc, ma;
+        unsigned face;
+        if (ax >= ay && ax >= az) { face = rx >= 0 ? 0 : 3; sc = rx >= 0 ? -rz : rz; tc = -ry; ma = ax; }
+        else if (ay >= az) { face = ry >= 0 ? 1 : 4; sc = rx; tc = ry >= 0 ? rz : -rz; ma = ay; }
+        else { face = rz >= 0 ? 2 : 5; sc = rz >= 0 ? rx : -rx; tc = -ry; ma = az; }
+        if (ma == 0) { M.error = "cube map coordinate (0,0,0)"; return; }
+        static const uint32_t off[6][2] = { {0, 0}, {1, 0}, {1, 1}, {0, 2}, {1, 2}, {1, 3} };  /* +X +Y +Z -X -Y -Z */
+        uint32_t n = g3_pow2(w);
+        x = off[face][0] * n + g3_texel_index((sc / ma + 1) * 0.5f, w, 2);
+        y = off[face][1] * n + g3_texel_index((tc / ma + 1) * 0.5f, h, 2);
+        g->cube_texels++;
+    } else if (type == 2) {                                          /* VOLUME */
+        uint32_t d = (ms4 & 0xff) + 1, q = g3_texel_index(coord[2], d, (ss3 >> 6) & 7), rows = g3_pow2(h), slice;
+        if (g3_is_945()) slice = rows < 2 ? 2 : rows;
+        else {
+            slice = 0;
+            for (uint32_t l = 0, r = rows; l <= 8; l++, r = r > 1 ? r >> 1 : 1) slice += r < 2 ? 2 : r;
+        }
+        x = g3_texel_index(coord[0], w, (ss3 >> 12) & 7);
+        y = q * slice + g3_texel_index(coord[1], h, (ss3 >> 9) & 7);
+        g->volume_texels++;
+    } else { M.error = "sampler type not modelled"; return; }
+    uint32_t t = rd32(base + y * pitch + x * 4u);
     uint32_t a = t >> 24, b2 = (t >> 16) & 0xff, b1 = (t >> 8) & 0xff, b0 = t & 0xff;
     float r, gg, bb;
     if (mt == 0 || mt == 2) { r = b2; gg = b1; bb = b0; } else { r = b0; gg = b1; bb = b2; }   /* ARGB / ABGR */
@@ -370,19 +430,112 @@ static void g3_run(struct g3_regs *R)
     }
 }
 static uint32_t g3_unorm(float v) { return v <= 0 ? 0 : v >= 1 ? 255 : (uint32_t)(v * 255.0f + 0.5f); }
-static void g3_pixel(int32_t x, int32_t y, const float t[10][4])
+/* COMPAREFUNC_* (i915_reg.h 893-900): ALWAYS, NEVER, LESS, EQUAL, LEQUAL,
+ * GREATER, NOTEQUAL, GEQUAL. */
+static bool g3_compare(uint32_t func, uint32_t a, uint32_t b)
+{
+    switch (func & 7) {
+    case 0: return true;
+    case 1: return false;
+    case 2: return a < b;
+    case 3: return a == b;
+    case 4: return a <= b;
+    case 5: return a > b;
+    case 6: return a != b;
+    default: return a >= b;
+    }
+}
+/* BLENDFACT_* (i915_reg.h 928-942) for channel c of the source/destination. */
+static float g3_factor(uint32_t f, const float src[4], const float dst[4], const float k[4], int c)
+{
+    switch (f) {
+    case 0x1: return 0;
+    case 0x2: return 1;
+    case 0x3: return src[c];
+    case 0x4: return 1 - src[c];
+    case 0x5: return src[3];
+    case 0x6: return 1 - src[3];
+    case 0x7: return dst[3];
+    case 0x8: return 1 - dst[3];
+    case 0x9: return dst[c];
+    case 0xa: return 1 - dst[c];
+    case 0xb: return c == 3 ? 1 : g3_min(src[3], 1 - dst[3]);
+    case 0xc: return k[c];
+    case 0xd: return 1 - k[c];
+    case 0xe: return k[3];
+    case 0xf: return 1 - k[3];
+    default: M.error = "blend factor not modelled"; return 0;
+    }
+}
+/* BLENDFUNC_* (i915_reg.h 239-244): ADD, SUBTRACT, REVERSE_SUBTRACT, MIN, MAX. */
+static float g3_blend(uint32_t func, float s, float sf, float d, float df)
+{
+    switch (func & 7) {
+    case 0: return s * sf + d * df;
+    case 1: return s * sf - d * df;
+    case 2: return d * df - s * sf;
+    case 3: return g3_min(s, d);
+    case 4: return g3_max(s, d);
+    default: M.error = "blend function not modelled"; return 0;
+    }
+}
+static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
 {
     struct gen3_3d *g = &M.g3;
     if (x < g->dr_xmin || x > g->dr_xmax || y < g->dr_ymin || y > g->dr_ymax) return;
+    uint32_t s5 = g->s[5], s6 = g->s[6];
+    if (s5 & ((1u << 3) | (1u << 2) | (1u << 0) | (1u << 25) | (1u << 24))) {
+        M.error = "stencil, logic op, global depth offset or fog not modelled"; return;
+    }
     struct g3_regs R;
     memset(&R, 0, sizeof(R));
     for (int i = 0; i < 10; i++) memcpy(R.t[i], t[i], sizeof(R.t[i]));
     g3_run(&R);
-    if (!(g->s[6] & (1u << 2))) return;                               /* S6_COLOR_WRITE_ENABLE */
+    if (s6 & (1u << 31)) {                                           /* S6_ALPHA_TEST_ENABLE */
+        if (!g3_compare(s6 >> 28, g3_unorm(R.oc[3]), (s6 >> 20) & 0xff)) { g->alpha_killed++; return; }
+    }
+    /* The depth test and write (S6 bits 19, 18-16, 3; DEST_BUFFER_VARIABLES
+     * DEPTH_FRMT 16 fixed or 24 fixed with 8 other: i915_reg.h 171-173). */
+    if (s6 & ((1u << 19) | (1u << 3))) {
+        uint32_t fmt = (g->dst_vars >> 2) & 3, cpp = fmt == 2 ? 4 : 2, max = fmt == 2 ? 0xffffffu : 0xffffu;
+        if (fmt == 1) { M.error = "16-bit float depth not modelled"; return; }
+        uint8_t *dp = gpu_ptr(g->depth_base + (uint32_t)(y + g->dr_oy) * g->depth_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
+        if (!dp) { M.error = "3D depth access fault"; return; }
+        uint32_t stored = 0;
+        memcpy(&stored, dp, cpp);
+        uint32_t zi = (uint32_t)(g3_clamp01(z) * (float)max + 0.5f);
+        if ((s6 & (1u << 19)) && !g3_compare(s6 >> 16, zi, stored & max)) { g->depth_fail++; return; }
+        g->depth_pass++;
+        if (s6 & (1u << 3)) {
+            uint32_t v = (stored & ~max) | zi;
+            memcpy(dp, &v, cpp);
+            g->depth_writes++;
+        }
+    }
+    if (!(s6 & (1u << 2))) return;                                   /* S6_COLOR_WRITE_ENABLE */
     uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
     uint8_t *p = gpu_ptr(g->color_base + (uint32_t)(y + g->dr_oy) * g->color_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
     if (!p) { M.error = "3D color write fault"; return; }
-    uint32_t r = g3_unorm(R.oc[0]), gg = g3_unorm(R.oc[1]), b = g3_unorm(R.oc[2]), a = g3_unorm(R.oc[3]);
+    uint32_t old = 0;
+    memcpy(&old, p, cpp);
+    float dst[4];
+    if (cpp == 4) { dst[0] = ((old >> 16) & 0xff) / 255.0f; dst[1] = ((old >> 8) & 0xff) / 255.0f; dst[2] = (old & 0xff) / 255.0f; dst[3] = (old >> 24) / 255.0f; }
+    else { dst[0] = ((old >> 11) & 31) / 31.0f; dst[1] = ((old >> 5) & 63) / 63.0f; dst[2] = (old & 31) / 31.0f; dst[3] = 1; }
+    float src[4] = { g3_clamp01(R.oc[0]), g3_clamp01(R.oc[1]), g3_clamp01(R.oc[2]), g3_clamp01(R.oc[3]) }, out[4];
+    if (s6 & (1u << 15)) {                                           /* S6_CBUF_BLEND_ENABLE */
+        float k[4] = { ((g->blend_color >> 16) & 0xff) / 255.0f, ((g->blend_color >> 8) & 0xff) / 255.0f,
+                       (g->blend_color & 0xff) / 255.0f, (g->blend_color >> 24) / 255.0f };
+        uint32_t func = (s6 >> 12) & 7, sf = (s6 >> 8) & 0xf, df = (s6 >> 4) & 0xf;
+        for (int c = 0; c < 4; c++) {
+            bool alpha = c == 3 && g->iab_enable;
+            uint32_t fu = alpha ? g->iab_func : func, s_ = alpha ? g->iab_src : sf, d_ = alpha ? g->iab_dst : df;
+            out[c] = g3_clamp01(g3_blend(fu, src[c], g3_factor(s_, src, dst, k, c), dst[c], g3_factor(d_, src, dst, k, c)));
+        }
+        g->blended++;
+    } else memcpy(out, src, sizeof(out));
+    /* S5_WRITEDISABLE_ALPHA/RED/GREEN/BLUE (bits 31-28) keep the channel. */
+    for (int c = 0; c < 4; c++) if (s5 & (1u << (c == 3 ? 31 : 30 - c))) out[c] = dst[c];
+    uint32_t r = g3_unorm(out[0]), gg = g3_unorm(out[1]), b = g3_unorm(out[2]), a = g3_unorm(out[3]);
     if (cpp == 4) { uint32_t v = (a << 24) | (r << 16) | (gg << 8) | b; memcpy(p, &v, 4); }
     else { uint16_t v = (uint16_t)(((r >> 3) << 11) | ((gg >> 2) << 5) | (b >> 3)); memcpy(p, &v, 2); }
     g->pixels++;
@@ -403,7 +556,7 @@ static void g3_triangle(const struct gen3_vertex *v0, const struct gen3_vertex *
             float t[10][4];
             for (int i = 0; i < 10; i++)
                 for (int c = 0; c < 4; c++) t[i][c] = (w0 * v0->t[i][c] + w1 * v1->t[i][c] + w2 * v2->t[i][c]) / area;
-            g3_pixel(x, y, t);
+            g3_pixel(x, y, (w0 * v0->z + w1 * v1->z + w2 * v2->z) / area, t);
         }
     M.g3.tris++;
 }
@@ -421,6 +574,7 @@ static int g3_vertex(uint32_t at, struct gen3_vertex *v)
     if (!pw) { M.error = "3DPRIMITIVE without a position format"; return -1; }
     uint32_t x = rd32(at), y = rd32(at + 4);
     memcpy(&v->x, &x, 4); memcpy(&v->y, &y, 4);
+    if (pos == 1 || pos == 2) { uint32_t z = rd32(at + 8); memcpy(&v->z, &z, 4); }   /* VFMT_XYZ, XYZW: window z */
     n = pw;
     for (int c = 8; c <= 9; c++) {
         if (!(s4 & (c == 8 ? (1u << 10) : (1u << 11)))) continue;
@@ -442,7 +596,6 @@ static int gen3_primitive(uint32_t at, uint32_t dw0, uint32_t len)
 {
     struct gen3_3d *g = &M.g3;
     if (dw0 & (1u << 23)) { M.error = "3DPRIMITIVE indirect not modelled"; return -1; }
-    if (g->s[6] & ((1u << 19) | (1u << 15))) { M.error = "depth test or blending not modelled"; return -1; }
     uint32_t pitch = (g->s[1] >> 16) & 0x3f, prim = (dw0 >> 18) & 0x1f, words = len - 1;
     if (!pitch || words % pitch) { M.error = "3DPRIMITIVE length is not whole vertices"; return -1; }
     uint32_t count = words / pitch;
@@ -462,6 +615,7 @@ static int gen3_primitive(uint32_t at, uint32_t dw0, uint32_t len)
         for (uint32_t i = 0; i + 2 < count; i += 3) {
             struct gen3_vertex d = v[i];
             d.x = v[i].x + v[i + 2].x - v[i + 1].x; d.y = v[i].y + v[i + 2].y - v[i + 1].y;
+            d.z = v[i].z + v[i + 2].z - v[i + 1].z;
             for (int k = 0; k < 10; k++) for (int c = 0; c < 4; c++) d.t[k][c] = v[i].t[k][c] + v[i + 2].t[k][c] - v[i + 1].t[k][c];
             g3_triangle(&v[i], &v[i + 1], &v[i + 2]); g3_triangle(&v[i], &v[i + 2], &d);
             g->rects++;
@@ -476,6 +630,14 @@ static int gen3_3d_command(uint32_t at)
     struct gen3_3d *g = &M.g3;
     uint32_t dw0 = rd32(at), op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff, len = gen3_3d_len(dw0);
     if (op == 0x1f) return gen3_primitive(at, dw0, len);
+    if (op == 0x0b) {                                           /* INDEPENDENT_ALPHA_BLEND (i915_reg.h 226-237) */
+        if (dw0 & (1u << 23)) g->iab_enable = (dw0 >> 22) & 1;
+        if (dw0 & (1u << 21)) g->iab_func = (dw0 >> 16) & 7;
+        if (dw0 & (1u << 11)) g->iab_src = (dw0 >> 6) & 0xf;
+        if (dw0 & (1u << 5)) g->iab_dst = dw0 & 0xf;
+        g->states++;
+        return (int)len;
+    }
     if (op != 0x1d) { g->states++; return (int)len; }
     switch (sub) {
     case 0x8e: {                                                /* BUFFER_INFO */
@@ -509,8 +671,15 @@ static int gen3_3d_command(uint32_t at)
     case 0x05:                                                  /* PIXEL_SHADER_PROGRAM */
         g->ps_len = len - 1 > 123 * 3 ? 123 * 3 : len - 1;
         for (uint32_t i = 0; i < g->ps_len; i++) g->ps[i] = rd32(at + 4 + 4 * i);
+        /* DCL of a sampler (REG_TYPE_S 3 at D0 bits 21-19, its number at
+         * 17-14): D0_SAMPLE_TYPE (bits 23-22) 2D, CUBE, VOLUME. */
+        memset(g->stype, 0, sizeof(g->stype));
+        for (uint32_t i = 0; i + 3 <= g->ps_len; i += 3)
+            if (((g->ps[i] >> 24) & 0x1f) == 0x19 && ((g->ps[i] >> 19) & 7) == 3)
+                g->stype[(g->ps[i] >> 14) & 0xf] = (uint8_t)((g->ps[i] >> 22) & 3);
         g->programs++;
         break;
+    case 0x88: g->blend_color = rd32(at + 4); g->states++; break;   /* CONST_BLEND_COLOR */
     case 0x06: {                                                /* PIXEL_SHADER_CONSTANTS */
         uint32_t mask = rd32(at + 4), i = 2;
         for (uint32_t n = 0; n < 32; n++) {
@@ -612,16 +781,31 @@ static void cs_step(void)
 }
 
 /* ---- the lease ------------------------------------------------------------ */
+/* fx-i915 round 5: accesses outside the intel2d owner's register lease
+ * (driver.c intel2d_i915_mmio_ok: [0, 0x10000), reads also [0x70000,
+ * 0x72000), and on gen3 the read of DCC at 0x10200); the gen2 GTT at
+ * 0x10000 is the GTT map's. */
+static bool lease_ok(uint32_t off, unsigned bytes, bool write)
+{
+    if (off + bytes <= 0x10000u) return true;
+    if (M.gen3 && !write && off >= 0x10200u && off + bytes <= 0x10204u) return true;
+    return !write && off >= 0x70000u && off + bytes <= 0x72000u;
+}
 static uint32_t mmio_read(void *ctx, uint32_t off, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio read beyond the BAR"; return 0; }
+    if (!lease_ok(off, bytes, false)) { M.outside_lease++; M.outside_last = off; }
     if (off == R_HIC && (M.regs[R_HIC / 4] & (1u << 31)) && !M.hic_stuck && M.hic_reads_left-- <= 0) {
         M.regs[R_HIC / 4] &= ~(1u << 31);               /* the chipset completes the flush */
         M.hic_flushes++;
     }
-    if (off == R_MI_MODE) {                              /* gen3: idle once stopped and empty */
+    if (off == R_MI_MODE) {
+        /* gen3 MODE_IDLE: the ring is empty (HEAD == TAIL), stopped or not
+         * (Linux v6.1.100 gt/intel_engine_cs.c ring_is_idle reads it for
+         * GRAPHICS_VER > 2 while the ring runs; the 2D owner's gen3 idle
+         * proof, intel2d/engine.c chip_idle, reads the same bit). */
         uint32_t v = M.regs[off / 4] & 0xffff;
-        if ((v & (1u << 8)) && (M.regs[R_HEAD / 4] & 0x1ffffcu) == (M.regs[R_TAIL / 4] & 0x1ffff8u)) v |= 1u << 9;
+        if ((M.regs[R_HEAD / 4] & 0x1ffffcu) == (M.regs[R_TAIL / 4] & 0x1ffff8u)) v |= 1u << 9;
         return v;
     }
     uint32_t v = M.regs[(off & ~3u) / 4] >> ((off & 3u) * 8);
@@ -630,6 +814,7 @@ static uint32_t mmio_read(void *ctx, uint32_t off, unsigned bytes)
 static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio write beyond the BAR"; return; }
+    if (!lease_ok(off, bytes, true)) { M.outside_lease++; M.outside_last = off | 0x80000000u; }
     if (off == R_TAIL && (value & 0x1ffff8u) != (M.regs[R_HEAD / 4] & 0x1ffffcu)) {
         M.tail_writes++;
         /* Publication rule: a completed chipset flush and a cache write-back
@@ -867,6 +1052,8 @@ static void check_handback(void)
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS);
     CHECK((M.regs[R_HWSTAM / 4] & 0xffff) == OWNER_HWSTAM);
     CHECK(!M.gtt_outside);
+    if (M.outside_lease) fprintf(stderr, "register accesses outside the lease: %u, last %08x\n", M.outside_lease, M.outside_last);
+    CHECK(!M.outside_lease);                            /* round 5: the production register lease sufficed */
     CHECK(!M.runs_live && !M.run_pages);                /* every run given back */
     if (M.allocs != M.frees || M.leftover_logs) {
         struct linuxdrm_stats ls;

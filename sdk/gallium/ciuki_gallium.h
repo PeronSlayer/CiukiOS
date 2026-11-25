@@ -25,7 +25,7 @@ struct pipe_resource;
 #define CG_FAMILY_R300     11u      /* fx-r300: r300.c */
 #define CG_FAMILY_NV30     12u      /* fx-nv30-gallium (reserved) */
 #define CG_FAMILY_SVGA     13u      /* fx-svga-gallium (reserved) */
-#define CG_FAMILY_I915     14u      /* fx-i915, Gallium gen3 (915G/915GM/945G/945GM): i915.c */
+#define CG_FAMILY_I915     14u      /* fx-i915, Gallium gen3 (915G/915GM/945G/945GM/945GME): i915.c */
 #define CG_FAMILY_SOFTPIPE 0x8001u  /* softpipe on the CiukiOS software winsys */
 
 /* The display memory a software family presents into (cm_display fields):

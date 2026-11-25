@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * fx-i915: seam of the Linux v6.1.100 i915 module port for Intel gen2 (830M,
- * 845G, 852GM/855GM, 865G) and gen3 (915G/GM, 945G/GM).
+ * 845G, 852GM/855GM, 865G) and gen3 (915G, E7221, 915GM, 945G, 945GM, 945GME).
  *
  * Round 4: i915 is a whole module of the shared Linux DRM layer
  * (src/kernel/drivers/video/linuxdrm, fx-gpuplat; docs/design/
@@ -21,8 +21,8 @@
  * one window of the graphics aperture (decision 2: the free aperture below
  * the owner's own entries) and the GPU function's registers. Pages come
  * from the layer's page service, bounded by the owner's RAM budget
- * (ram_pages; round 4 lead decision: the aperture upstream sizes the GTT
- * with, at most a quarter of physical RAM).
+ * (ram_pages; owner decision 2026-11-25: the chip's whole GTT aperture
+ * as Linux sizes it, no bound below it).
  *
  * Lifecycle. i915_port_create needs the layer initialised with the
  * platform (linuxdrm_init: the kernel's linuxdrm_kernel_init, or a host
@@ -104,9 +104,9 @@ struct i915_port_config {
     uint32_t mmio_bus, aperture_bus, aperture_bytes, gtt_bus;
     uint32_t gtt_first, gtt_count;      /* the leased window, in 4 KiB entries */
     /* The most pages the module holds at once (linuxdrm_owner.ram_budget):
-     * round 4 lead decision, the aperture (the GTT size upstream sizes for
-     * the chip), at most a quarter of physical RAM (intel2d/i915_platform.c
-     * i915_ram_budget). */
+     * owner decision 2026-11-25 14:35, the chip's whole GTT aperture as
+     * Linux sizes it (intel2d/i915_platform.c i915_ram_budget; the round-4
+     * quarter-of-RAM bound is gone). */
     uint32_t ram_pages;
     /* Values the owner restored before the lease; the port puts these back
      * at destroy (HWS_PGA, gen2 16-bit / gen3 32-bit HWSTAM). */

@@ -215,14 +215,15 @@ static bool gen2_id(uint16_t id)
 {
     return id == 0x3577 || id == 0x2562 || id == 0x3582 || id == 0x358e || id == 0x2572;
 }
-/* Gen3 (round 4, lead decision 3): 915G, 915GM, 945G, 945GM, the chips the
- * Gallium i915 client of this family takes (sdk/gallium/i915.c). The
- * upstream table also lists E7221 (0x258a, INTEL_I915G_IDS) and 945GME
- * (0x27ae), which that client refuses; the module is not bound for them, so
- * the kernel and the client admit the same set. */
+/* Gen3: every gen3 chip of the baseline period the upstream table lists
+ * (round 4 lead decision 3; round 5: admission follows upstream, E7221 and
+ * 945GME included): i915_pci.c INTEL_I915G_IDS (915G 0x2582, E7221 0x258a),
+ * INTEL_I915GM_IDS (0x2592), INTEL_I945G_IDS (0x2772), INTEL_I945GM_IDS
+ * (945GM 0x27a2, 945GME 0x27ae), include/drm/i915_pciids.h 71-83. G33 and
+ * Pineview (2007 on) stay outside the baseline (decision 3). */
 static bool gen3_id(uint16_t id)
 {
-    return id == 0x2582 || id == 0x2592 || id == 0x2772 || id == 0x27a2;
+    return id == 0x2582 || id == 0x258a || id == 0x2592 || id == 0x2772 || id == 0x27a2 || id == 0x27ae;
 }
 
 /* The GT pins at create, each with i915_ggtt_pin, which retries an

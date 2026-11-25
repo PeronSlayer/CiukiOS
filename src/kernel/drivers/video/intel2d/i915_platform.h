@@ -16,21 +16,32 @@ struct intel2d_i915_view {
     uint16_t device, bridge_device, subsystem_vendor, subsystem_device;
     uint8_t revision;
     uint32_t mmio_bus, aperture_bus, aperture_bytes;
+    /* fx-i915 round 5, gen3: the GTTADR BAR and the chipset flush page this
+     * owner leases (firmware's or the bus page it enabled); 0 on gen2. */
+    uint32_t gtt_bus, ifp_bus;
+    bool gen3;
 };
-/* -ENODEV unless a gen2 engine of this owner is active (or handed). */
+/* -ENODEV unless an engine of this owner is active (or handed): gen2 and
+ * (round 5) gen3. */
 int intel2d_i915_view(struct intel2d_i915_view *);
-/* The register lease (gen2: MMADR + [0, 0x10000), reads also of the display
+/* The register lease (MMADR + [0, 0x10000), reads also of the display
  * registers [0x70000, 0x72000)); UINT32_MAX / refused outside it. */
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write);
 uint32_t intel2d_i915_mmio_read(uint32_t offset, unsigned bytes);
 void intel2d_i915_mmio_write(uint32_t offset, uint32_t value, unsigned bytes);
-/* GTT entries of the aperture (gen2: MMADR + 0x10000). */
+/* GTT entries of the aperture (gen2: MMADR + 0x10000; gen3: GTTADR). */
 uint32_t intel2d_i915_pte_read(unsigned index);
 void intel2d_i915_pte_write(unsigned index, uint32_t pte);
 unsigned intel2d_i915_pte_count(void);
 /* Configuration reads: function 0 = the GPU, 1 = the host bridge. */
 int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value, unsigned bytes);
 void intel2d_i915_clflush(void *address, unsigned long bytes);
+/* Gen3 (round 5): a write of the leased chipset flush page, and the
+ * configuration writes admitted for the module (the bridge's I915_IFPADDR
+ * with the leased page enabled, the GPU's I915_GDRST byte 0 or 1); -EPERM
+ * otherwise and on gen2. */
+void intel2d_i915_ifp_write(uint32_t offset, uint32_t value);
+int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes);
 void intel2d_i915_wbinvd(void);
 bool intel2d_i915_live(void);
 uint64_t intel2d_i915_now_us(void);

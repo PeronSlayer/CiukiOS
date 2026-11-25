@@ -15,10 +15,16 @@ the module, every batch through the CiukiOS gen3 verifier (verifier.c) and
 the model's command streamer, and with renders = 1 the test checks the
 scene's pixels (blue clear, red triangle, four texture quadrants) and that
 the object CG_DRM_IOCTL_PRESENT named holds the frame glReadPixels returned.
-Chips: 915G, 915GM, 945G, 945GM create contexts; 0x2582 and 0x2772 run the
-scene (the i915 and i945 texture layouts), 0x2582 also without the kernel
-present. ASan/UBSan/LSan on every part. Host evidence only (a model, not
-silicon)."""
+Chips: 915G, 915GM, 945G, 945GM and (round 5) 945GME create contexts; the
+E7221 kernel binds but the client refuses it (not in the Gallium i915
+driver's table); 0x2582 and 0x2772 run the scene (the i915 and i945 texture
+layouts), 0x2582 also without the kernel present. Round 5: a frame with the
+depth test, blending, a cube map and a volume map (0x2582, 0x27ae) checked
+pixel by pixel, and the production gen3 platform (intel2d/i915_platform.c:
+probe, attach, family-14 layout, reserve = the real intel2d engine's gen3
+hand-over + bind, present_bo into the scanout, unreserve = unbind +
+take-back) for 0x27ae and 0x2772. ASan/UBSan/LSan on every part. Host
+evidence only (a model, not silicon)."""
 from pathlib import Path
 import importlib.util
 import os
@@ -53,11 +59,13 @@ def main():
     # The kernel side's harness: the model, the shim, the 2D owner the model
     # header names, as test_i915_port.py compiles its own harness.
     objects = []
+    # Round 5: and the production gen3 platform (intel2d/i915_platform.c)
+    # the shim's GALLIUM_I915_KERNEL_PLATFORM scenes bind the module through.
     for src in (ROOT / 'tests/host/gallium_i915_port_kernel.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
-                ROOT / 'tests/host/display_driver_stubs.c'):
+                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/display_driver_stubs.c'):
         o = pout / (src.stem + '.e2e.o')
         subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                        '-Wno-unused-function', '-D__user=', '-I', str(ROOT / 'src/kernel/include'),
+                        '-Wno-unused-function', '-D__user=', '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'),
                         '-I', str(ROOT / 'tests/host'), '-I', str(LINUX / 'include/uapi'), '-c', str(src), '-o', str(o)],
                        check=True)
         objects.append(o)

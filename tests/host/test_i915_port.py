@@ -37,7 +37,7 @@ ARCHIVE_SHA256 = 'b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
 JOBS = 8   # parallel compiles (the runner itself is one host test at a time)
 SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', 'verifier', 'verifier-state', 'gen3',
-             'gen3-945', 'gen3-noflush', 'handover', 'lost')
+             'gen3-945', 'gen3-noflush', 'gen3-upstream-ids', 'handover', 'handover-gen3', 'lost')
 
 
 def load(name, path):
@@ -122,14 +122,26 @@ def run(cmd, **kw):
     return subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
+# fx-i915 round 5: the kernel files that define the staged object's kernel
+# imports (scripts/build_kernel.py I915_KERNEL_IMPORTS), compiled with the
+# kernel flags for the dry run of the link.
+IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
+                   'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
+                   'core/pmm.c', 'core/output.c')
+
+
 def kernel_object():
     """The i686 objects as scripts/build_kernel.py builds them: the layer
-    library (its recipe, combine_library), then the module against it (the
-    i915 recipe, combine_module)."""
+    library (its recipe, combine_library), then (round 5) the build's own
+    stage_i915: the module against it (the i915 recipe, combine_module) and
+    the platform glue (intel2d/i915_platform.c) in one staged object, its
+    imports checked against the kernel files that define them (the dry run
+    of the I915_LINK link), its exports, statics and FPU/SIMD audit."""
     recipe = load('i915_port', PORT / 'build.py')
     layer = recipe.layer()
     combine = load('linuxdrm_combine', ROOT / 'scripts/linuxdrm_combine.py')
-    kflags = load('bk', ROOT / 'scripts/build_kernel.py').CFLAGS
+    bk = load('bk', ROOT / 'scripts/build_kernel.py')
+    kflags = bk.CFLAGS
     out = ROOT / 'build/host/i915-port-i686'
     out.mkdir(parents=True, exist_ok=True)
 
@@ -139,12 +151,19 @@ def kernel_object():
             run(['clang', *kflags, *rec.flags(c), *rec.includes(), '-c', c, '-o', o])
             return o
         return compile_unit
+
+    def compile_kernel(rel):
+        o = out / ('kernel_' + rel.replace('/', '_').replace('.c', '.o'))
+        run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', ROOT / 'src/kernel' / rel, '-o', o])
+        return o
     with ThreadPoolExecutor(JOBS) as pool:
         layer_objs = list(pool.map(compile_with(layer, 'ldrm_'), layer.sources()))
-        objs = list(pool.map(compile_with(recipe, 'i915_'), recipe.sources()))
+        kernel = list(pool.map(compile_kernel, IMPORT_DEFINERS))
     lib = layer.combine(lambda cmd: run(cmd), layer_objs, out / 'linuxdrm.o')
     symbols = combine.library_symbols(lib)
-    combined = recipe.combine(lambda cmd: run(cmd), objs, out / 'i915_port.o', symbols)
+    with ThreadPoolExecutor(JOBS) as pool:
+        stage = bk.stage_i915(out / 'stage', (lib, symbols), [lib, *kernel], pool.map)
+    combined = stage['module']
     exported = combine.defined_globals(combined)
     undefined = combine.undefined(combined)
     assert exported and all(n.startswith('i915_port_') for n in exported), exported
@@ -161,10 +180,19 @@ def kernel_object():
     assert all(n[len('linuxdrm__'):] in set(symbols) for n in renamed)
     dis = subprocess.run(['llvm-objdump', '-d', str(combined)], capture_output=True, text=True, check=True).stdout
     assert not re.search(r'%xmm\d|\t(?:fld|fst|fstp|fadd|fmul|fdiv)\w*\s', dis), 'FPU/SIMD in the module object'
-    print(f'i686 objects: layer {len(layer_objs)} units, module {len(objs)} units with the kernel flags (frame limit); '
-          f'module exports {exported}, uses {len(renamed)} layer names (linuxdrm__) and the seam {seam}, otherwise only '
-          f'{other}; no FPU/SIMD PASS', flush=True)
-    for o in [*layer_objs, *objs]:
+    staged_exports = sorted(n for n in stage['exported'] if not n.startswith('i915_port_'))
+    assert staged_exports == sorted(bk.I915_EXPORTS), staged_exports
+    assert isinstance(bk.I915_LINK, bool)
+    builder = (ROOT / 'scripts/build_kernel.py').read_text()
+    assert '"intel2d/i915_platform.c"' not in builder.split('def main')[1], 'the platform is staged, not a main source'
+    print(f'i686 objects: layer {len(layer_objs)} units, module {len(stage["objects"])} units with the kernel flags '
+          f'(frame limit); module exports {exported}, uses {len(renamed)} layer names (linuxdrm__) and the seam '
+          f'{seam}, otherwise only {other}; no FPU/SIMD PASS', flush=True)
+    print(f'stage_i915 (round 5): module + intel2d platform staged, imports defined by the layer library and '
+          f'{len(kernel)} kernel files ({", ".join(IMPORT_DEFINERS)}), nothing defined twice, no static of 16 KiB or '
+          f'more, exports i915_port_* + {staged_exports}, text/data/bss {stage["sizes"]}, '
+          f'I915_LINK={bk.I915_LINK} PASS', flush=True)
+    for o in [*layer_objs, *stage['objects'], *kernel]:
         o.unlink()                                       # keep build/host small: the combined objects stay
 
 

@@ -64,7 +64,9 @@ PERSONALITY = {'drmIoctl', 'drmCommandNone', 'drmCommandRead', 'drmCommandWrite'
                'drmGetVersion', 'drmFreeVersion', 'drmGetCap', 'drmSetClientCap', 'drmPrimeHandleToFD',
                'drmPrimeFDToHandle', 'drmCloseBufferHandle', 'drmOpen', 'drmClose', 'drmMsg'}
 SYSCALLS = {'ioctl', 'mmap', 'mmap64', 'munmap'}
-ADMITTED = {0x2582: '915G', 0x2592: '915GM', 0x2772: '945G', 0x27A2: '945GM'}
+# fx-i915 round 5 (admission follows upstream): every gen3 chip of the baseline
+# period both Mesa 21.3.9's i915 screen and Linux v6.1.100 list; E7221 is Linux-only.
+ADMITTED = {0x2582: '915G', 0x2592: '915GM', 0x2772: '945G', 0x27A2: '945GM', 0x27AE: '945GME'}
 
 
 def check_vendored():
@@ -117,6 +119,7 @@ def check_ids():
         block = re.search(r'#define ' + macro + r'\(info\)(.*?)\n\n', ids, re.S)[1]
         linux |= {int(x, 16) for x in re.findall(r'INTEL_VGA_DEVICE\(0x([0-9a-fA-F]{4})', block)}
     assert admitted <= mesa and admitted <= linux, (sorted(map(hex, mesa)), sorted(map(hex, linux)))
+    assert admitted == mesa & linux, sorted(hex(i) for i in (mesa & linux) ^ admitted)   # round 5: all of them
     print(f'PASS ids: i915.c admits {", ".join(f"{i:04x} {n}" for i, n in sorted(ADMITTED.items()))}, each in Mesa '
           f"21.3.9's i915_screen_create table and Linux v6.1.100's gen3 ID lists; not admitted: Mesa-only "
           f'{sorted(hex(i) for i in mesa - linux)}, Linux-only {sorted(hex(i) for i in linux - mesa)}, both '

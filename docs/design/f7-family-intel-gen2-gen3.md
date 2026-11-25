@@ -996,3 +996,182 @@ module scenarios and the gen3 Gallium end to end with pixels. Silicon evidence s
 needed (board or tester logs, P7): the gen2 probe and flush, the window on real BIOS GTT
 layouts, the RAM budget under games, the negative-pitch reading, the gen3 flush-page proof,
 the gen3 prologue and `map_extent3` against real sampling, and every gen3 owner path.
+
+## 16. Round 5 amendment (2026-11-25 15:04)
+
+Directive section "Round 5" (2026-11-25 14:36) and the owner decision of 14:35. No merge
+this round (the branch is round 4, `db310a629`); everything below is on top of it.
+
+### 16.1 Owner decision: the 3D memory is the whole GTT aperture
+
+Replaces 15.4 (the round-4 bound of a quarter of physical RAM). `ram_pages` =
+`linuxdrm_owner.ram_budget` = the chip's GTT aperture in pages, as Linux sizes it
+(`intel-gtt.c` `intel_gtt_mappable_entries` 518-549: gen2 64 or 128 MiB from
+`I830_GMCH_CTRL`, gen3 the GMADR BAR length, 128 or 256 MiB on 915/945; the GGTT is the
+aperture, `intel_gtt_total_entries` 506-516). `i915_platform.c` `i915_ram_budget`
+returns it unbounded:
+
+| Chip | Aperture | 3D memory (pages) |
+| --- | --- | --- |
+| 830M, 845G, 855GM, 865G (`I830_GMCH_CTRL` 64M bit) | 64 or 128 MiB | 16384 or 32768 |
+| 915G, E7221, 915GM, 945G, 945GM, 945GME (GMADR length) | 128 or 256 MiB | 32768 or 65536 |
+
+The layer's page service still answers `-ENOMEM` when the PMM has no page left (the
+client's allocation fails as on Linux without swap); the module's floor stays 256 pages
+(14.3). Host evidence: the four-chip Mesa 7.11.2 end to end reports `ram_pages` 32768 on
+the model's 128 MiB aperture with 4096 usable PMM pages.
+
+### 16.2 Admission follows upstream: E7221 and 945GME
+
+- **Module** (`i915/device.c gen3_id`): every gen3 chip of the baseline period in Linux's
+  table, `include/drm/i915_pciids.h` 71-83: 915G 0x2582 and E7221 0x258a
+  (`INTEL_I915G_IDS`), 915GM 0x2592, 945G 0x2772, 945GM 0x27a2 and 945GME 0x27ae
+  (`INTEL_I945GM_IDS`). G33/Pineview stay outside (decision 3). Host: `gen3-upstream-ids`
+  binds both new IDs (E7221 as `I915G`, 945GME as `I945GM`) with blits, flat and textured
+  3D, the 13 verifier refusals and hand-back.
+- **Display owner** (`intel2d/engine.c chips[]`, `driver.c gen3_matches`): the same six
+  gen3 IDs with their host bridges (0x2580, 0x2588, 0x2590, 0x2770, 0x27a0, 0x27ac),
+  because the module's hand-over needs an owner on the board (16.3). Their stolen memory
+  is Linux's `i915_early_ops` decode (BSM at 0x5c, `gen3_stolen_size`), which this owner
+  already used for the 915G.
+- **Client** (`sdk/gallium/i915.c admitted`): exactly the Gallium driver's own table
+  (`i915_screen.c` 661-682, `i915_reg.h` 945-954) less G33/Q33/Q35/Pineview: 945GME is in.
+  **E7221 is not in Mesa 21.3.9's Gallium i915 table** (its screen fails upstream with
+  "unknown pci id"); the family refuses it before any object exists and the client keeps
+  the software provider. Mesa lists E7221 only in the classic i915 driver (Mesa 7.11.2
+  `intel/intel_chipset.h` 39 and 113, `i915/intel_context.c` 95-96: an i915-context
+  chip). Decision for the lead (16.8).
+
+### 16.3 Gen3 production wiring
+
+- **Hand-over** (`engine.c intel_engine_handover`/`_takeback`): gen3 too. The window is
+  the free run of the GTTADR table below the owner's entries, as on gen2; HWSTAM is
+  32 bits on gen3 (Linux `gt/intel_engine_cs.c` `intel_engine_set_hwsp_writemask`
+  360-373: 16 bits only for GRAPHICS_VER 2) and is put back as found.
+- **Leases** (`driver.c`, `i915_platform.h`): the view reports gen3's MMADR (BAR 0,
+  `intel-gtt.c` 1134 `I915_MMADR_BAR`), GTTADR (BAR 3, 1143 `I915_PTE_BAR`) and the
+  flush page. Register bounds are gen2's (writes `[0, 0x10000)`, reads also
+  `[0x70000, 0x72000)`, both inside the 512 KiB MMADR lease on gen3) plus one gen3 read:
+  DCC in the MCHBAR mirror at MMADR + 0x10200 (`intel_mchbar_regs.h` 22 and 36), which the
+  upstream bit-6 swizzle detection reads once at probe (`gt/intel_ggtt_fencing.c` 667;
+  found by the model's new lease counter). The host model now counts every register
+  access outside these bounds and `check_handback` requires none.
+- **Aperture**: the GMADR length when the kernel measured it (`pci_bar_bytes`,
+  fx-gpuplat round 5, on the integration; referenced weakly here because this lane's base
+  predates it), as Linux reads it; without it the 915G keeps this owner's MSAC reading and
+  the other gen3 chips are refused (`aperture_unsized`), never guessed.
+- **Flush page** (decision 5): a firmware-enabled `I915_IFPADDR` is used as before. When
+  the firmware left it disabled, the owner takes a page of PCI memory space and enables
+  it at its start, as `intel_i915_setup_chipset_flush` does (1020-1024), restores the
+  firmware value at release and reuses the same page for the whole boot (the module's
+  intel-gtt.c keeps it in static state across binds, 15.1). The page
+  (`driver.c ifp_bus_page`) follows `intel_alloc_chipset_flush_resource` (1005-1013): one
+  aligned page from `PCIBIOS_MIN_MEM` (`asm/pci.h` 85: `pci_mem_start`, the start of the
+  largest gap below 4 GiB of the sorted e820 table, `e820.c` `e820_search_gap` and
+  `e820__setup_pci_gap` 616-680, at least 4 MiB, 0x10000000 when none), the lowest page
+  there that no resource holds (`kernel/resource.c` `__find_resource`), above the ISA range
+  (`arch/x86/pci/i386.c` `pcibios_align_resource` 155-172). "Held" is: every e820 entry,
+  the kernel image, the owner's stolen memory, every function's memory BAR with its
+  measured size (an unsized memory BAR stops the search: nothing is provably free), each
+  PCI-PCI bridge's memory and prefetchable windows (config 0x20, 0x24), the registry's
+  live claims, and `[0xfec00000, 4 GiB)` (the IO-APIC, HPET, local APIC and firmware
+  resources Linux inserts there). Difference from Linux: no ACPI `_CRS` root windows
+  (CiukiOS has none); the gap rule is Linux's fallback for a root bus without them. The
+  module then finds the page enabled (the other branch of the same upstream function);
+  `cfg.ifp_bus` names the same page should it ever take the allocation branch. The 2D
+  ring publishes through the page as before.
+- **Configuration writes** (`intel2d_i915_config_write`): the bridge's `I915_IFPADDR`
+  only with the leased page enabled (the value it holds), the GPU's `I915_GDRST` byte
+  0 or 1 (`intel_reset.c i915_do_reset`, decision 8); anything else `-EPERM`, and nothing
+  on gen2. `intel2d_i915_ifp_write` writes the leased page.
+- **Platform** (`i915_platform.c`): `io_gen3` with `ifp_write` and `pci_write`, the
+  config with `gtt_bus` and `ifp_bus`, layout family 14 (`CG_FAMILY_I915`, the Gallium
+  client; `levels` 0 admitted as the other Gallium families), the same reserve/unreserve,
+  present_bo and probe paths as gen2.
+- **render3d family**: `gen3_family` is `R3D_UNQUALIFIED` with the module's DRM-only
+  backend (8 units, 2048 maps: `i915_screen.c`), admitted only after this boot's hardware
+  probe; `qualify_3d` runs the probe on gen3 too. The SDK loader mapping already exists
+  (`sdk/gallium/drm_wire.c` `cm_drivers[]`: family 14 is the i915 wire).
+- **Host evidence**: `test_gallium_i915_e2e.py` binds the module through the production
+  platform on 945GME and 945G (`GALLIUM_I915_KERNEL_PLATFORM`): the real intel2d engine
+  on the gen3 model starts and self-checks through the flush page, the hardware probe
+  qualifies the backend, attach registers the owner, layout answers family 14, reserve
+  hands the gen3 ring over and binds the module, the Gallium frames render, present_bo
+  writes the frame into the scanout (compared with the object), unreserve unbinds and
+  takes back (a 2D fill after it), no access outside the owner's leases.
+  `test_i915_port.py handover-gen3` runs the same hand-over at the module level (945GM,
+  32-bit HWSTAM); `test_intel2d.py` covers the six gen3 IDs, the aperture rule, the bus
+  page (past the stolen memory and a BAR, reused, restored), the gen3 bounds and the
+  admitted writes.
+
+### 16.4 Gen3 model coverage: depth, blending, cube and volume sampling
+
+`tests/host/i915_gpu_model.h` now models, with Mesa 21.3.9 `i915_reg.h` encodings: the
+vertex's window z (VFMT_XYZ/XYZW) interpolated per pixel; the depth test (S6 bits 19 and
+18-16, `COMPAREFUNC_*` 893-900) and write (S6 bit 3) on 16-bit and 24/8 depth buffers
+(`DEST_BUFFER_VARIABLES` `DEPTH_FRMT`, 171-173; the stencil byte kept); the alpha test;
+colour blending (S6 15-4: `BLENDFUNC_*` 239-244, `BLENDFACT_*` 928-942) with the
+independent alpha blend (`_3DSTATE_INDEPENDENT_ALPHA_BLEND`, 226-237) and the constant
+colour (`_3DSTATE_CONST_BLEND_COLOR`, 116); the S5 channel write masks; the sampler type
+each program declares (`D0_SAMPLE_TYPE` 644-648 on a sampler DCL); cube maps
+(OpenGL 1.3 table 3.19 face selection; faces at Mesa's `i9x5_texture_layout_cube`
+offsets, `i915_resource_texture.c` 57-61 and 324-354, used by both chips for
+uncompressed maps) and volume maps (slice q at q times the nine-level stack on 915,
+`i915_texture_layout_3d` 388-431; at q times MAX2(rows, 2) on 945,
+`i945_texture_layout_3d` 524-580). MI_MODE's idle bit reads set whenever the ring is
+empty (`ring_is_idle` reads it while the ring runs), which the 2D owner's gen3 idle proof
+needs. Stencil, logic ops, depth offsets and fog remain model errors.
+
+`tests/host/gallium_i915_test.c scene_3d`: one frame through the upstream driver with
+the depth test (four overlapping quads at four depths, one fully hidden), blending (alpha
+0.5 white over black, 0.25 blue over red), a 4x4 cube map with one colour per face
+sampled along the six axes, and a 4x4x4 volume map with one colour per slice; 19 pixels
+checked on 915G (the i915 layouts) and on 945GME through the production platform (the
+i945 layouts). The verifier's cube and 3D map extents (15.6) pass for both layouts.
+
+### 16.5 The kernel link behind one switch
+
+`scripts/build_kernel.py` `I915_LINK` (as fx-r300's `RADEON_KMS_LINK`): `stage_i915`
+compiles the module's units with the kernel CFLAGS, combines them against the shared
+layer library (`combine_module`) and links them with the platform glue
+(`intel2d/i915_platform.c`, moved out of the ordinary kernel list) into one staged
+object, which `main()` appends to the link only when the switch is True. Checked either
+way: the staged object leaves undefined only the layer's names, the seam
+`linuxdrm_*`, the kernel libc and `I915_KERNEL_IMPORTS` (the intel2d owner's lease
+services, fbdev's presenter section, the render3d framework, the layer's adapter and
+kernel platform, `pmm_total_usable`, `klog`), each defined by the kernel objects (a dry
+run of the link); it defines nothing the kernel defines; it exports only `i915_port_*`
+and `I915_EXPORTS` (`render3d_intel_i915_backend`, `intel_i915_probe`,
+`intel_i915_stats`); no static of 16 KiB or more; no FPU/SIMD instruction. With the
+switch False, `intel2d/driver.c` reaches the backend and the probe only through weak
+references, so both Intel families stay software and the 2D owner is unchanged. Default
+True (the production wiring of both generations is complete on the host model).
+`test_i915_port.py kernel_object` runs the real `stage_i915` with the import dry run
+against the layer library and the eight kernel files that define its imports.
+
+### 16.6 Shared-layer changes and upstream leaks
+
+Unchanged from 15.2 and still to be carried by fx-gpuplat through the integration: the
+`irq_work.node` member and `SLAB_TYPESAFE_BY_RCU` in `linuxdrm`. Lead decision: the three
+Mesa 21.3.9 i915 leaks stay suppressed by name in the host tests, no upstream patch.
+
+### 16.7 Evidence boundary
+
+New host evidence: the production gen3 path end to end on the model (16.3), the gen3
+model's depth, blend, cube and volume paths with pixels (16.4), the module on E7221 and
+945GME, the staged kernel object's link dry run. Silicon evidence still needed (board or
+tester logs, P7): everything of 15.7, plus the flush page from the PCI gap on a board
+whose firmware left `I915_IFPADDR` disabled, the DCC read, the 945-class aperture from
+the measured BAR, and the 2D owner on the five gen3 chips it now owns.
+
+### 16.8 Decisions needed
+
+1. **E7221 3D**: Mesa 21.3.9's Gallium i915 driver does not list it; under rule 3 the
+   driver that lists it is the classic Mesa 7.11.2 i915 (its i915 context), which would
+   need gen3 verifier tables for that driver's batches (vertex buffers through S0/S1 and
+   indirect primitives, which the Gallium tables refuse). Until then E7221 binds the
+   module (2D, the probe) and keeps software 3D.
+2. **`I915_LINK` default**: True (proposed). False drops the module from `VMM.ELF`
+   without other change.
+3. **Display owner on the five new gen3 chips**: admitted with the 915G's checks (needed
+   for the hand-over); confirm, or keep them on VESA until a board log.

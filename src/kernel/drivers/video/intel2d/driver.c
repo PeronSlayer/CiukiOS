@@ -18,17 +18,28 @@
 #include "../render3d.h"
 /* fx-i915 (docs/design/f7-family-intel-gen2-gen3.md): hardware 3D on gen2 is
  * the complete Mesa 7.11.2 classic i915 driver over the Linux v6.1.100 i915
- * port (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
- * over the same port. Round 3 (port plan P3): gen2 registers the port's
- * DRM-only backend (i915_platform.c), which admits nothing until this
- * boot's hardware probe passed (self-test check, qualify_3d below); gen3
- * stays NOT_IMPLEMENTED until its engine runs (IFP lease, P6). */
+ * module (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
+ * over the same module. Both families register the module's DRM-only
+ * backend (i915_platform.c), which admits nothing until this boot's
+ * hardware probe passed (self-test check, qualify_3d below). Round 5: the
+ * gen3 family too (the hand-over of the 915/945 ring, the GTTADR lease,
+ * the chipset flush page); without the module linked (scripts/
+ * build_kernel.py I915_LINK) the weak backend is absent and both families
+ * stay software. */
 const struct render3d_backend *render3d_intel_i915_backend(void) __attribute__((weak));
-static const struct render3d_backend *gen2_backend(void)
+static const struct render3d_backend *i915_backend(void)
 { return render3d_intel_i915_backend ? render3d_intel_i915_backend() : 0; }
 static const struct render3d_family render_family = {.status=R3D_UNQUALIFIED,.potential_units=2,
-    .potential_texture_size=2048,.backend=gen2_backend};
-static const struct render3d_family gen3_family = {.status=R3D_NOT_IMPLEMENTED};
+    .potential_texture_size=2048,.backend=i915_backend};
+/* Gen3: Mesa 21.3.9 i915_screen.c I915_TEX_UNITS 8, 2048x2048 maps. */
+static const struct render3d_family gen3_family = {.status=R3D_UNQUALIFIED,.potential_units=8,
+    .potential_texture_size=2048,.backend=i915_backend};
+/* fx-gpuplat round 5 (registry.h of the integration, registry.c
+ * pci_size_bars, Linux __pci_read_base): the BAR sizes measured at
+ * enumeration. Weak: this lane's base predates it; without it the gen3
+ * aperture falls back to the 915G MSAC reading and no flush page is
+ * allocated (fx-i915 round 5). */
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar) __attribute__((weak));
 
 #define MMIO_BYTES 0x80000u
 #define GTT_BYTES 0x40000u
@@ -42,6 +53,11 @@ static struct mm_pin dma_pin;
 static uint32_t dma_phys, aperture, stolen_start, stolen_end;
 static unsigned dma_pages=INTEL_DMA_PAGES;
 static uint32_t original_pgtbl, plane_control, original_bsm, original_ggc, original_msac, original_ifp;
+/* fx-i915 round 5: the I915_IFPADDR value the firmware left (restored at
+ * release when this owner enabled the bus page), and the page itself, taken
+ * once per boot from the PCI memory gap (ifp_bus_page). */
+static uint32_t firmware_ifp, ifp_page;
+static bool ifp_owned;
 static uint32_t original_drb, original_tseg;
 static unsigned gtt_bytes;
 static unsigned cache_line;
@@ -79,8 +95,30 @@ static bool primary(const struct pci_func *p)
     if (!p || p->vendor!=0x8086 || p->bus || p->dev!=2 || p->fn ||
         p->class_code!=3 || p->subclass || (p->header_type&127) || (p->command&6u)!=6u)
         return false;
-    return p->device==0x3577 || p->device==0x2562 || p->device==0x3582 ||
-        p->device==0x2572 || p->device==0x2582;
+    return intel_chip_lookup(p->device)!=0;   /* engine.c chips[]: gen2 and gen3 (round 5) */
+}
+static void config_write(const struct pci_func *p, unsigned offset, uint32_t value, unsigned bytes)
+{
+    uint32_t flags=irq_save();
+    outl(0xcf8,0x80000000u | (uint32_t)p->bus<<16 | (uint32_t)p->dev<<11 |
+        (uint32_t)p->fn<<8 | (offset&252u));
+    if (bytes==4) outl(0xcfc,value);
+    else if (bytes==2) cpu_outw((uint16_t)(0xcfc+(offset&2u)),(uint16_t)value);
+    else outb((uint16_t)(0xcfc+(offset&3u)),(uint8_t)value);
+    irq_restore(flags);
+}
+/* Gen3 aperture (GMADR) length: Linux v6.1.100 intel-gtt.c
+ * intel_gtt_mappable_entries 543-546 ("9xx supports large sizes, just look
+ * at the length": pci_resource_len(pcidev, 2)), 128 or 256 MiB on 915/945;
+ * the GTT has one entry per aperture page (intel_gtt_total_entries 506-516).
+ * Without the measured size, the 915G reading of MSAC bit 1 this owner
+ * always used; other gen3 chips are refused then. */
+static uint32_t gen3_aperture(void)
+{
+    uint32_t bytes=pci_bar_bytes ? pci_bar_bytes(gpu,2) : 0;
+    if (bytes) return bytes==128u<<20 || bytes==256u<<20 ? bytes : 0;
+    if (gpu->device==0x2582) return (original_msac&(2u<<16)) ? 128u<<20 : 256u<<20;
+    return 0;
 }
 static bool probe(const struct pci_func *p) { return primary(p); }
 static bool nonram(uint32_t start, uint32_t bytes)
@@ -94,6 +132,95 @@ static bool nonram(uint32_t start, uint32_t bytes)
         if (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base) return false;
     }
     return true;
+}
+/* fx-i915 round 5: the chipset flush page when the firmware left the host
+ * bridge's I915_IFPADDR disabled. Linux v6.1.100 intel-gtt.c
+ * intel_i915_setup_chipset_flush (1015-1036) takes it with
+ * intel_alloc_chipset_flush_resource (1005-1013): pci_bus_alloc_resource on
+ * the bridge's bus, one page, page aligned, from PCIBIOS_MIN_MEM up
+ * (arch/x86/include/asm/pci.h 85: pci_mem_start, the start of the largest
+ * gap below 4 GiB of the e820 map, arch/x86/kernel/e820.c e820_search_gap
+ * and e820__setup_pci_gap 616-680, at least 4 MiB), the lowest free page
+ * (kernel/resource.c __find_resource) above the ISA range
+ * (arch/x86/pci/i386.c pcibios_align_resource 155-172: BIOS_END). "Free"
+ * is what the iomem tree holds there: every e820 entry (e820.c
+ * e820__reserve_resources 1156), every function's memory BAR and bridge
+ * window, and the platform devices Linux inserts at 0xfec00000 and above
+ * (IO-APIC, HPET, local APIC, firmware). Here: the same rule over the boot
+ * e820 table, the enumerated functions with their measured BAR sizes
+ * (pci_bar_bytes, fx-gpuplat round 5; without them nothing is allocated),
+ * PCI-PCI bridge windows (config 0x20/0x24), the registry's claims, the
+ * graphics stolen memory and [0xfec00000, 4 GiB). Taken once per boot (the module's intel-gtt.c keeps
+ * the page in its static state across binds, i915/glue.c). 0: none. */
+/* 0 when [page, page + 4 KiB) is free, else the end of a range that holds
+ * it (the next candidate: the search skips whole ranges). */
+static uint64_t bus_page_conflict(uint64_t page)
+{
+    uint64_t end=page+4096u, next=0;
+#define HOLDS(b,e) do { uint64_t b_=(b), e_=(e); if (page<e_ && b_<end && e_>next) next=e_; } while (0)
+    if (page<0x100000u) return 0x100000u;
+    if (end>0xfec00000u) return 0x100000000ull;
+    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
+    for (unsigned i=0;i<n;i++) {
+        const struct ciuki_e820 *e=&g_boot.e820[i];
+        if (e->length && e->base<=UINT64_MAX-e->length) HOLDS(e->base,e->base+e->length);
+    }
+    HOLDS(g_boot.kernel_start,g_boot.kernel_end);
+    /* The graphics stolen memory this owner decoded (stolen_valid; Linux
+     * relies on the firmware's e820 reservation of it, e820.c 676). */
+    if (stolen_end>stolen_start) HOLDS(stolen_start,stolen_end);
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if (!p) continue;
+        unsigned type=p->header_type&127u, bars=type==1 ? 2u : type==2 ? 1u : 6u;
+        for (unsigned b=0;b<bars;b++) {
+            uint32_t v=p->bar[b];
+            if (!v || (v&1u)) continue;                 /* unimplemented or I/O */
+            uint32_t bytes=pci_bar_bytes(p,b);
+            if (!bytes) return 0x100000000ull;          /* an unsized memory BAR: nothing is provably free */
+            HOLDS(v&~15u,(uint64_t)(v&~15u)+bytes);
+            if (((v>>1)&3u)==2u) b++;                   /* the upper half of a 64-bit BAR */
+        }
+        if (type==1) for (unsigned reg=0x20;reg<=0x24;reg+=4) {
+            uint32_t w=config(p,reg);
+            uint64_t base=(uint64_t)(w&0xfff0u)<<16, limit=((uint64_t)(w>>16&0xfff0u)<<16)+0x100000u;
+            if (limit>base) HOLDS(base,limit);          /* a closed window has base > limit */
+        }
+    }
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r && r->type==RES_MMIO && r->state!=RS_RELEASED) HOLDS(r->start,r->end);
+    }
+#undef HOLDS
+    return next;
+}
+static uint32_t ifp_bus_page(void)
+{
+    if (ifp_page) return ifp_page;
+    if (!pci_bar_bytes) return 0;
+    /* e820_search_gap over the table sorted by address, from the top. */
+    unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
+    uint8_t order[ARRAY_SIZE(g_boot.e820)];
+    for (unsigned i=0;i<n;i++) {
+        unsigned j=i;
+        while (j && g_boot.e820[order[j-1]].base>g_boot.e820[i].base) { order[j]=order[j-1]; j--; }
+        order[j]=(uint8_t)i;
+    }
+    uint64_t last=0x100000000ull, gap_start=0, gap_size=0x400000u;
+    bool found=false;
+    for (unsigned k=n;k--;) {
+        const struct ciuki_e820 *e=&g_boot.e820[order[k]];
+        uint64_t start=e->base, end=e->length<=UINT64_MAX-e->base ? e->base+e->length : UINT64_MAX;
+        if (last>end && last-end>=gap_size) { gap_size=last-end; gap_start=end; found=true; }
+        if (start<last) last=start;
+    }
+    if (!found) gap_start=0x10000000u;                  /* e820__setup_pci_gap, 32-bit kernels */
+    for (uint64_t page=(gap_start+4095u)&~(uint64_t)4095u;page+4096u<=0xfec00000u;) {
+        uint64_t next=bus_page_conflict(page);
+        if (!next) { ifp_page=(uint32_t)page; break; }
+        page=(next+4095u)&~(uint64_t)4095u;
+    }
+    return ifp_page;
 }
 static bool eligible(const struct fb_device *d)
 {
@@ -248,6 +375,9 @@ static int release_all(void)
     }
     if (dma_phys) for (unsigned i=0;i<dma_pages;i++) mm_free(dma_phys+i*4096u,MM_DMA);
     dma_phys=0; dma_pages=INTEL_DMA_PAGES;
+    /* fx-i915 round 5: the bridge's I915_IFPADDR as the firmware left it
+     * (the page itself stays this boot's: ifp_page). */
+    if (ifp_owned) { config_write(bridge,0x60,firmware_ifp,4); ifp_owned=false; original_ifp=firmware_ifp; }
     return 0;
 }
 static int runtime_stop(void *ctx)
@@ -366,13 +496,33 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
         aperture=(original_ggc&(1u<<16)) ? 64u<<20 : 128u<<20;
     } else {
         original_bsm=config(gpu,0x5c); original_msac=config(gpu,0x60);
-        original_ifp=config(bridge,0x60);
-        aperture=(original_msac&(2u<<16)) ? 128u<<20 : 256u<<20;
+        firmware_ifp=original_ifp=config(bridge,0x60);
+        aperture=gen3_aperture();
+        if (!aperture) { reason="aperture_unsized"; return 0; }
     }
+    /* Gen3 (fx-i915 round 5): the GTT has one entry per aperture page
+     * (intel-gtt.c intel_gtt_total_entries); GTTADR stays a 256 KiB lease. */
     gtt_bytes=chip->gen2 ? aperture/1024u : GTT_BYTES;
     if ((d->phys&(aperture-1u)) || (uint64_t)d->phys+aperture>UINT32_MAX || !stolen_valid() ||
-        (chip->gen2 ? !(original_ggc&(4u<<16)) : !(original_ifp&1u) || (original_ifp&4094u))) {
+        (chip->gen2 ? !(original_ggc&(4u<<16)) : (firmware_ifp&1u) && (firmware_ifp&4094u))) {
         reason="firmware_memory_unqualified"; return 0;
+    }
+    if (!chip->gen2 && !(firmware_ifp&1u)) {
+        /* fx-i915 round 5: the firmware left the flush page disabled. As
+         * intel-gtt.c intel_i915_setup_chipset_flush does (1020-1024), the
+         * owner of the device enables a page of PCI memory space
+         * (ifp_bus_page); the i915 module then finds it enabled (the same
+         * function's other branch) and the 2D engine flushes through it. It
+         * is restored at release (release_all). */
+        uint32_t page=ifp_bus_page();
+        if (!page) { reason="flush_page_unavailable"; return 0; }
+        config_write(bridge,0x60,page|1u,4);
+        original_ifp=config(bridge,0x60);
+        ifp_owned=true;
+        if (original_ifp!=(page|1u)) {
+            config_write(bridge,0x60,firmware_ifp,4); ifp_owned=false;
+            reason="flush_page_refused"; return 0;
+        }
     }
     uint32_t mmadr=gpu->bar[chip->gen2 ? 1 : 0];
     int e=acquire(0,mmadr,chip->gen2 ? 0x10000u : MMIO_BYTES);
@@ -484,25 +634,37 @@ static void record(void)
 /* ---- fx-i915 round 3 (port plan P3): the i915 platform's view ----------- */
 int intel2d_i915_view(struct intel2d_i915_view *v)
 {
-    if (!v || !chip || !chip->gen2 || !gpu || !bridge || engine.quarantined ||
+    if (!v || !chip || !gpu || !bridge || engine.quarantined ||
         (!engine.active && !engine.handed) || !live(0)) return -ENODEV;
+    /* fx-i915 round 5: gen3 too: MMADR is BAR 0, the GTT the GTTADR BAR 3
+     * (intel-gtt.c i9xx_setup 1134-1143: I915_MMADR_BAR, I915_PTE_BAR),
+     * the flush page the one this owner leases (lease 2). */
     *v=(struct intel2d_i915_view){.engine=&engine,.fb=display,.device=gpu->device,.bridge_device=bridge->device,
-        .revision=(uint8_t)(config(gpu,8)&255u),.mmio_bus=gpu->bar[1]&~15u,.aperture_bus=display.phys,
-        .aperture_bytes=aperture};
+        .revision=(uint8_t)(config(gpu,8)&255u),.mmio_bus=gpu->bar[chip->gen2 ? 1 : 0]&~15u,
+        .aperture_bus=display.phys,.aperture_bytes=aperture,.gen3=!chip->gen2,
+        .gtt_bus=chip->gen2 ? 0 : gpu->bar[3]&~15u,.ifp_bus=chip->gen2 ? 0 : original_ifp&~4095u};
     uint32_t sub=config(gpu,0x2c);
     v->subsystem_vendor=(uint16_t)sub; v->subsystem_device=(uint16_t)(sub>>16);
     return 0;
 }
+/* The register lease of both generations: writes [0, 0x10000), reads also
+ * of the display registers [0x70000, 0x72000) (gen2: lease 2 at MMADR +
+ * 0x70000; gen3: inside the 512 KiB MMADR lease 0). Gen3 also reads DCC in
+ * the MCHBAR mirror (Linux v6.1.100 intel_mchbar_regs.h 22, 36: MMADR +
+ * 0x10200), once at the module's probe (gt/intel_ggtt_fencing.c 667, the
+ * bit-6 swizzle detection; gen2's GTT occupies that range). */
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write)
 {
-    if ((bytes!=1 && bytes!=2 && bytes!=4) || (offset&(bytes-1u)) || !leases[0].mapping) return false;
+    if (!chip || (bytes!=1 && bytes!=2 && bytes!=4) || (offset&(bytes-1u)) || !leases[0].mapping) return false;
     if (offset+bytes<=0x10000u) return true;
-    return !write && offset>=0x70000u && offset+bytes<=0x72000u && leases[2].mapping;
+    if (!chip->gen2 && !write && offset>=0x10200u && offset+bytes<=0x10204u) return true;
+    return !write && offset>=0x70000u && offset+bytes<=0x72000u && (!chip->gen2 || leases[2].mapping);
 }
 uint32_t intel2d_i915_mmio_read(uint32_t offset, unsigned bytes)
 {
     if (!intel2d_i915_mmio_ok(offset,bytes,false)) return UINT32_MAX;
-    volatile uint8_t *base=offset>=0x70000u ? (uint8_t *)leases[2].mapping-0x70000u : (uint8_t *)leases[0].mapping;
+    volatile uint8_t *base=chip->gen2 && offset>=0x70000u ? (uint8_t *)leases[2].mapping-0x70000u :
+        (uint8_t *)leases[0].mapping;
     return bytes==4 ? *(volatile uint32_t *)(base+offset) : bytes==2 ? *(volatile uint16_t *)(base+offset) :
         *(volatile uint8_t *)(base+offset);
 }
@@ -525,6 +687,30 @@ int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value,
     *value=bytes==4 ? v : bytes==2 ? (v&0xffffu) : (v&0xffu);
     return 0;
 }
+/* fx-i915 round 5, gen3 (lead decisions 5 and 8 of round 4): a 32-bit
+ * write of the chipset flush page this owner leases (intel-gtt.c
+ * i9xx_chipset_flush: writel(1, intel_private.i9xx_flush_page)), and the
+ * configuration writes the module's gate admits, bound again here: the
+ * bridge's I915_IFPADDR with this owner's page enabled (the value it holds
+ * already) and the GPU's I915_GDRST byte (0xc0) reset request and release
+ * (intel_reset.c i915_do_reset). */
+void intel2d_i915_ifp_write(uint32_t offset, uint32_t value)
+{
+    if (!chip || chip->gen2 || !leases[2].mapping || offset>4092u || (offset&3u)) return;
+    *(volatile uint32_t *)((uint8_t *)leases[2].mapping+offset)=value;
+    cpu_write_drain();
+}
+int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
+{
+    if (!chip || chip->gen2) return -EPERM;
+    if (function==1 && where==0x60 && bytes==4 && value==original_ifp && (value&1u)) {
+        config_write(bridge,0x60,value,4); return 0;
+    }
+    if (function==0 && where==0xc0 && bytes==1 && (value==0 || value==1u)) {
+        config_write(gpu,0xc0,value,1); return 0;
+    }
+    return -EPERM;
+}
 void intel2d_i915_clflush(void *address, unsigned long bytes)
 {
     if (address && bytes && bytes<=UINT32_MAX) clean(address,(unsigned)bytes);
@@ -536,7 +722,7 @@ bool intel2d_i915_live(void) { return live(0); }
 uint64_t intel2d_i915_now_us(void) { return now(0); }
 int intel2d_i915_handover(struct intel_handover *h)
 {
-    return chip && chip->gen2 ? intel_engine_handover(&engine,h) : -ENODEV;
+    return chip ? intel_engine_handover(&engine,h) : -ENODEV;   /* gen2 and gen3 (round 5) */
 }
 static int takeback_activation(void *ctx)
 {
@@ -553,18 +739,24 @@ int intel2d_i915_takeback(void)
     return fbdev_accel_probe(&display,takeback_activation,&engine);
 }
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&engine,why); }
-/* The 3D qualification of a gen2 board is the hardware probe of the i915
- * port (the only path that admits the DRM driver for this boot). */
+/* The 3D qualification of a gen2 or (round 5) gen3 board is the hardware
+ * probe of the i915 module (the only path that admits the DRM driver for
+ * this boot). */
 static int qualify_3d(const struct pci_func *p, const struct fb_device *fb)
 {
-    if (!intel_i915_probe || !chip || !chip->gen2 || !p || p!=gpu || !fb) return -ENOSYS;
+    if (!intel_i915_probe || !chip || !p || p!=gpu || !fb) return -ENOSYS;
     return intel_i915_probe(fb->generation);
 }
 static const struct display_match gen2_matches[]={
     {0x8086,0x3577,3,255},{0x8086,0x2562,3,255},
     {0x8086,0x3582,3,255},{0x8086,0x2572,3,255}
 };
-static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
+/* fx-i915 round 5: every gen3 chip of engine.c chips[] (915G, E7221,
+ * 915GM, 945G, 945GM, 945GME). */
+static const struct display_match gen3_matches[]={
+    {0x8086,0x2582,3,255},{0x8086,0x258a,3,255},{0x8086,0x2592,3,255},
+    {0x8086,0x2772,3,255},{0x8086,0x27a2,3,255},{0x8086,0x27ae,3,255}
+};
 #define ADAPTER(table,bar,family) \
     .render3d=&family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
     .attempt_files={"intel2d-%04x.cfg"}, \
