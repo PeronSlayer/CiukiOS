@@ -12,7 +12,10 @@ Output (folder):
   gen/                generated sources and headers (meson's build tree layout)
   obj/<library>/      objects, one per manifest unit
   lib/<library>.a     the upstream static libraries, as meson names them
-  lib/libciuki-gallium-glue.a   the CiukiOS frontend, winsys and family registry
+                      (core, then the lanes: libr300, libradeonwinsys,
+                      libgalliumvl_stub, and libdrm_radeon from libdrm 2.4.110)
+  lib/libciuki-gallium-glue.a   the CiukiOS frontend, winsys, family registry
+                      and the thin libdrm personality
   libciuki-gallium.so (host profile) the module: everything above, exporting
                       only the private cm_* boundary (sdk/mesa/ciuki_mesa.h)
 
@@ -36,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 MESA = ROOT / 'third_party/mesa-21.3.9'
 MAKO = ROOT / 'third_party/python-mako'
 MANIFEST = HERE / 'manifest.json'
+LIBDRM = ROOT / 'third_party/libdrm-2.4.110-radeon'
 
 # Archives of libOSMesa.so.8.0.0 in the oracle's build.ninja, linked as
 # meson does, inside --start-group/--end-group (the glue comes first).
@@ -47,12 +51,22 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
               # src/gallium/targets/dri/meson.build, driver_svga).
               'libsvga', 'libsvgadrm']
 
+# Lane archives (fx-r300): the Gallium r300 driver, the radeon DRM winsys and
+# upstream's video stub (manifest libraries after the core, see
+# derive_manifest.py LANE_LIBRARIES), then libdrm_radeon (LIBDRM_RADEON below).
+# The dri target links them the same way (src/gallium/targets/dri/meson.build,
+# driver_r300 = libr300 + libradeonwinsys, src/gallium/meson.build:69-72).
+LANE_LINK = ['libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon']
+
 # CiukiOS glue (platform code, MIT): frontend, software winsys, families;
 # fx-gpuplat round 2: the libdrm personality, the device registry with the
 # CONTROL_REF wire of the hardware families, and the copied-device adapter
 # of the classic module (sdk/mesa/device.c, compiled unchanged into both
-# modules: docs/design/gpu-platform-complete.md 7.2).
+# modules: docs/design/gpu-platform-complete.md 7.2); fx-r300: the r300
+# family (r300.c, on the personality since round 3; its round-2 thin
+# personality drm_thin.c is gone).
 GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
+        'r300.c',
         # fx-svga round 2: the VMware SVGA3D family; round 3: the buffer
         # object behind its READ transfers (the GPU present, decision S11.2).
         'svga.c', 'svga_transfer.c']
@@ -64,7 +78,14 @@ GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'dr
 # docs/design/gpu-platform-complete.md 7.4 specifies (listed in
 # third_party/mesa-21.3.9/PATCHES.md). Its other descriptor calls (fstat,
 # os_dupfd_cloexec, close) act on the personality's real descriptor.
-LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h')]}
+# fx-r300 round 3: the radeon winsys maps buffer objects with os_mmap on its
+# DRM descriptor the same way (src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473,
+# unmaps at 373 and 605; os_mmap is mmap, src/gallium/auxiliary/os/os_mman.h:61-62);
+# drm_platform.h turns a mapping of a DRM descriptor into a CG_DRM_IOCTL_MAP
+# request and hands every other mapping to the C library. libr300 and
+# libdrm_radeon (radeon_surface.c) map nothing.
+LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h')],
+                           'libradeonwinsys': ['-include', str(HERE / 'drm_platform.h')]}
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -90,7 +111,18 @@ UPSTREAM_SANITIZE = ['-fno-sanitize=null,object-size']
 # translate_sse vertex-fetch code generator: emit_1i (line 194-199) stores a
 # 32-bit immediate at the current byte of the instruction stream, which is
 # how x86 encodes it; UBSan's `alignment` check reports every such store.
+# (fx-r300's round-3 ASan exemption of st_translate_program is gone: the
+# listed patch below bounds that copy, so the r300 TGSI path runs fully checked.)
 UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment']}
+
+
+# Per-library exemptions of the lane libraries. libr300: the r300 shader
+# compiler grows its lists with memcpy(new, old, size * count) while the old
+# list may still be NULL with count 0 (compiler/radeon_code.c:71
+# rc_constants_add, the first constant), which UBSan's nonnull-attribute
+# check reports; a zero-length copy touches no memory, and ASan keeps every
+# real access checked.
+LIBRARY_SANITIZE = {'libr300': ['-fno-sanitize=nonnull-attribute']}
 
 # Listed changes to upstream code (third_party/mesa-21.3.9/PATCHES.md,
 # "Changes to upstream files"): unified diffs against the vendored tree,
@@ -185,6 +217,36 @@ def generate(folder, m=None):
 # objects) and the vendored headers that stand for them here. Anything else
 # fails the build rather than reading the build host's headers.
 SYSTEM_INCLUDES = {'/usr/include/libdrm': ROOT / 'third_party/libdrm-headers'}
+# The lane libraries compiled against the oracle host's libdrm_radeon
+# development files (/usr/include/libdrm: radeon_drm.h, radeon_surface.h,
+# drm.h, drm_mode.h; /usr/include/xf86drm.h from the default path). Here they
+# read the pinned libdrm 2.4.110 copies instead (gpu-platform-complete.md 7.4:
+# the cached 2.4.110 release is the libdrm pin), in libdrm's own layout. The
+# core units keep SYSTEM_INCLUDES unchanged.
+LANE_SYSTEM_INCLUDES = {'/usr/include/libdrm': [LIBDRM / 'radeon', LIBDRM / 'include/drm', LIBDRM]}
+LANE_SYSTEM_LIBRARIES = ('libr300', 'libradeonwinsys')
+
+# libdrm_radeon's radeon_surface.c (libdrm 2.4.110, unchanged), compiled as
+# libdrm's meson build compiles it: the compiler arguments of a meson 1.3.2 build of
+# libdrm-2.4.110.tar.xz configured with -Dradeon=true and every other driver,
+# libkms, udev, valgrind, cairo-tests, man-pages and install-test-programs off
+# (compile_commands.json of that build), and its generated config.h.
+LIBDRM_RADEON = {
+    'sources': ['radeon/radeon_surface.c'],
+    'includes': [LIBDRM / 'radeon', LIBDRM, LIBDRM / 'include/drm'],
+    'flags': ['-fvisibility=hidden', '-D_FILE_OFFSET_BITS=64', '-Wall', '-std=c99', '-O3', '-fPIC',
+              '-Wsign-compare', '-Werror=undef', '-Werror=implicit-function-declaration', '-Wpointer-arith',
+              '-Wwrite-strings', '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wmissing-declarations',
+              '-Wnested-externs', '-Wpacked', '-Wswitch-enum', '-Wmissing-format-attribute', '-Wstrict-aliasing=2',
+              '-Winit-self', '-Winline', '-Wshadow', '-Wdeclaration-after-statement', '-Wold-style-definition',
+              '-Wno-unused-parameter', '-Wno-attributes', '-Wno-long-long', '-Wno-missing-field-initializers'],
+    'config_h': ''.join(f'#define {k} {v}\n' for k, v in (
+        ('HAVE_ALLOCA_H', 1), ('HAVE_CAIRO', 0), ('HAVE_EXYNOS', 0), ('HAVE_FREEDRENO_KGSL', 0), ('HAVE_INTEL', 0),
+        ('HAVE_LIBDRM_ATOMIC_PRIMITIVES', 1), ('HAVE_LIB_ATOMIC_OPS', 0), ('HAVE_NOUVEAU', 0),
+        ('HAVE_OPEN_MEMSTREAM', 1), ('HAVE_RADEON', 1), ('HAVE_SYS_SELECT_H', 1), ('HAVE_SYS_SYSCTL_H', 0),
+        ('HAVE_VALGRIND', 0), ('HAVE_VC4', 0), ('HAVE_VISIBILITY', 1), ('HAVE_VMWGFX', 0),
+        ('MAJOR_IN_SYSMACROS', 1), ('UDEV', 0), ('_GNU_SOURCE', 1))),
+}
 
 
 def _include(ref, gen):
@@ -194,6 +256,16 @@ def _include(ref, gen):
             raise ValueError('unmapped system include directory in the manifest: ' + rel)
         return str(SYSTEM_INCLUDES[rel])
     return str((MESA if kind == 'src' else gen) / rel)
+
+
+def _includes(ref, gen, lib):
+    """The directories one manifest include stands for in this library."""
+    kind, rel = ref.split(':', 1)
+    if kind == 'sys' and lib in LANE_SYSTEM_LIBRARIES:
+        if rel not in LANE_SYSTEM_INCLUDES:
+            raise ValueError('unmapped lane system include directory in the manifest: ' + rel)
+        return [str(d) for d in LANE_SYSTEM_INCLUDES[rel]]
+    return [_include(ref, gen)]
 
 
 def _source(ref, gen):
@@ -244,7 +316,7 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
             else:
                 flags += ['-g']
             extra = HOST_C_EXTRA + LIBRARY_FORCED_INCLUDES.get(lib, []) if g['lang'] == 'c' else []
-            includes = [a for ref in g['includes'] for a in ('-I', _include(ref, gen))]
+            includes = [a for ref in g['includes'] for d in _includes(ref, gen, lib) for a in ('-I', d)]
             for src in g['sources']:
                 path = _source(src, gen)
                 quote = []
@@ -252,11 +324,41 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
                     quote = ['-iquote', str(path.parent)]
                     path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
-                unit = UNIT_SANITIZE.get(src, []) if sanitize else []
+                unit = UNIT_SANITIZE.get(src, []) + LIBRARY_SANITIZE.get(lib, []) if sanitize else []
                 cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
                        '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
+    return out + libdrm_commands(folder, sanitize)
+
+
+def libdrm_commands(folder, sanitize=False):
+    """[(library, object, argv, source)] for libdrm_radeon (LIBDRM_RADEON)."""
+    folder = Path(folder).resolve()
+    config = folder / 'gen' / 'libdrm-2.4.110' / 'config.h'
+    flags = list(LIBDRM_RADEON['flags'])
+    if sanitize:
+        flags = ['-O1' if f == '-O3' else f for f in flags] + SANITIZE + UPSTREAM_SANITIZE + ['-g']
+    else:
+        flags += ['-g']
+    includes = [a for d in LIBDRM_RADEON['includes'] for a in ('-I', str(d))]
+    out = []
+    for rel in LIBDRM_RADEON['sources']:
+        path = LIBDRM / rel
+        obj = folder / 'obj' / 'libdrm_radeon' / (rel.replace('/', '_') + '.o')
+        cmd = ['clang', *flags, '-include', str(config), *includes,
+               '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+        out.append(('libdrm_radeon', obj, cmd, path))
     return out
+
+
+def libdrm_config(folder):
+    """Write libdrm's config.h (LIBDRM_RADEON['config_h']) when it differs."""
+    config = Path(folder).resolve() / 'gen' / 'libdrm-2.4.110' / 'config.h'
+    text = '#pragma once\n' + LIBDRM_RADEON['config_h']
+    if not config.exists() or config.read_text() != text:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text)
+    return config
 
 
 def _fresh(obj, cmd):
@@ -298,6 +400,8 @@ def glue_command(folder, source, sanitize=False, m=None):
                 '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
+    # The personality implements libdrm 2.4.110's xf86drm.h API for radeon_drm.h ioctls.
+    includes += [a for d in LANE_SYSTEM_INCLUDES['/usr/include/libdrm'] for a in ('-isystem', str(d))]
     # fx-svga round 2: svga_winsys.h and the SVGA device headers it includes.
     includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
                  '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
@@ -324,6 +428,7 @@ def build(folder, sanitize=False, jobs=4, module=True):
         fcntl.flock(lock, fcntl.LOCK_EX)
         m = manifest()
         generate(folder, m)
+        libdrm_config(folder)
         jobs_list = unit_commands(folder, sanitize=sanitize, m=m)
         glue = [glue_command(folder, s, sanitize, m) for s in GLUE]
         all_jobs = jobs_list + [('glue', obj, cmd, HERE / s) for (obj, cmd), s in zip(glue, GLUE)]
@@ -338,7 +443,7 @@ def build(folder, sanitize=False, jobs=4, module=True):
             target = libdir / (name + '.a')
             if rebuilt or not target.exists():
                 _archive(target, objs)
-        print(f'Gallium core: {len(jobs_list)} upstream units + {len(glue)} glue units '
+        print(f'Gallium module: {len(jobs_list)} upstream units + {len(glue)} glue units '
               f'({rebuilt} compiled) -> {libdir}', flush=True)
         if not module:
             return libdir
@@ -347,7 +452,7 @@ def build(folder, sanitize=False, jobs=4, module=True):
 
 def archives(folder):
     libdir = Path(folder) / 'lib'
-    return [libdir / 'libciuki-gallium-glue.a'] + [libdir / (lib + '.a') for lib in LINK_ORDER]
+    return [libdir / 'libciuki-gallium-glue.a'] + [libdir / (lib + '.a') for lib in LANE_LINK + LINK_ORDER]
 
 
 def link_module(folder, sanitize=False):

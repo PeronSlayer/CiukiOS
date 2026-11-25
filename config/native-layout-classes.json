@@ -17132,7 +17132,11 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["1fab30f6550067d38a97a487db8cfb1b8980700803d45a54708a1a93e5522dcf", [6]],
          ["2c4c8b096352fc1bb281130cc6579f260d11f357ea6482b6fe95d6f5bbcbf17b", [18]],
-         ["d9be989a0122323b99b7d48a337da7c85fceae5573d4e910c044a6295b9408e2", [12]]
+         ["361ad1c42d25fae664f2ce08964d0aec44048b316b860a2ada34d1c37e37dee3", [42]],
+         ["d0343d32ae358760742a3f6d1cf147771063d79698825ff9c579fe7a46944a0c", [30]],
+         ["d203101b5ad4369212f4da78a4935d48d8a6dfaa0c6da7919ab24f8c502a2ffc", [36]],
+         ["d9be989a0122323b99b7d48a337da7c85fceae5573d4e910c044a6295b9408e2", [12]],
+         ["f9210626fe6de1f0a18478ec38ac9928770aad89cb5350157cd72e944a954218", [24]]
        ]}
     ],
     "assets/fonts/LICENSES.TXT": [
@@ -28291,6 +28295,14 @@
          ["b7f28a9f226f868a960ea20e94418784dd2556348fe30b627fde597289abcf67", [263]],
          ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [172]],
          ["83eae2ccde91a1813fb80b6cad3e6bc2f19aa36e4c7190e03d794d3d2c9708c3", [113]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["6aa7e78537f74eb51f440814b1e607130030fe8ffeab993186607892f2b1e205", [31]],
+         ["944036b31fbbfd1e7acb4b73ac79ef15b8def0de0e3dc04f37cdd1c6aed687dd", [361]],
+         ["ac27ef3a39f132aec997c5abcc730f35b9184e2b4c1d74b477ee35657ed447c5", [167]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/driver.c": [

@@ -37,6 +37,41 @@ answers.
 | Generators run with `PYTHONPATH=third_party/python-mako`, `PYTHONDONTWRITEBYTECODE=1` | `sdk/gallium/build.py` | Mesa's generators import Mako; no bytecode is written into `third_party`. Outputs are identical to the meson build's (`--oracle` check). |
 | Sanitizer tier exemptions (`-fno-sanitize=null,object-size` for upstream units; `alignment` for `rtasm_x86sse.c`) | `sdk/gallium/build.py` `UPSTREAM_SANITIZE`, `UNIT_SANITIZE` | `src/util/list.h:178-192` computes member offsets through a NULL sample pointer; `src/gallium/auxiliary/rtasm/rtasm_x86sse.c:194-199` stores 32-bit immediates at byte offsets of generated x86 code. |
 | `<endian.h>` forwarding to `<machine/endian.h>` (CiukiOS i686 profile) | `sdk/gallium/compat/ciuki/endian.h` | The CiukiOS sysroot (newlib) has no `<endian.h>`; `src/util/u_endian.h` needs it under `HAVE_ENDIAN_H`. |
+| Lane libraries' `/usr/include/libdrm` (and the default-path `xf86drm.h`) → `third_party/libdrm-2.4.110-radeon` (`radeon`, `include/drm`, root) | `sdk/gallium/build.py` `LANE_SYSTEM_INCLUDES` (fx-r300) | The oracle host compiled `libr300`/`libradeonwinsys` against its libdrm_radeon development files; the recipe uses the pinned libdrm 2.4.110 copies. Core units keep `SYSTEM_INCLUDES`. |
+| UBSan `nonnull-attribute` off for `libr300` (host sanitizer tier) | `sdk/gallium/build.py` `LIBRARY_SANITIZE` (fx-r300) | `src/gallium/drivers/r300/compiler/radeon_code.c:71` and similar list growth copy zero bytes from a NULL list. |
+| `-include sdk/gallium/drm_platform.h` for `libradeonwinsys` (every profile) | `sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDES` (fx-r300, round 3; one table with fx-svga's `libsvgadrm` entry since the round-5 merge) | `src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473` maps a buffer object with `os_mmap` (= `mmap`, `src/gallium/auxiliary/os/os_mman.h:61-62`) on its DRM descriptor and unmaps it at 373 and 605; fx-gpuplat's `drm_platform.h` binds `mmap`/`munmap` to the module's libdrm personality (`cg_drm_mmap`/`cg_drm_munmap`, a `CG_DRM_IOCTL_MAP`/`UNMAP` request for a DRM descriptor, the C library's call otherwise). `libr300` and libdrm's `radeon_surface.c` map nothing. |
+
+## fx-r300 lane (2026-11-25)
+
+`sdk/gallium/derive_manifest.py` re-run on a meson oracle configured with
+`-Dgallium-drivers=swrast,r300` added the libraries `libr300`,
+`libradeonwinsys` and `libgalliumvl_stub` (62 units) and 139 files (the r300
+driver and its shader compiler, the radeon winsys, `vl/vl_stubs.c`,
+`include/pci_ids/{r300,r600,radeonsi}_pci_ids.h`, the AMD/vl headers they
+include, and Mesa's r300 compiler unit tests). The core entries of the
+manifest (host profile, the 14 core libraries, the 49 generators) are
+identical to the gpuplat import; `derive_manifest.py` now refuses to write a
+manifest whose core differs (`core_identity`). No vendored byte differs from
+the archive. Upstream defects found by the lane's host tests and not patched:
+the `st_translate_program` over-read (round 1-4: an ASan exemption of that
+function; since round 5 the listed patch `0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch`
+of fx-svga bounds the copy and the exemption and `sdk/gallium/compat/asan-ignorelist.txt`
+are gone), and a 24-byte leak per pre-R500 context
+(`r300_render_stencilref.c:130` allocates `r300->stencilref_fallback`, which
+`r300_destroy_context` never frees; suppressed by name in
+`tests/host/test_gallium_r300.py`).
+
+Round 3 (2026-11-25): the lane's thin libdrm personality (`sdk/gallium/drm_thin.[ch]`) is
+removed; `sdk/gallium/r300.c` opens its device through fx-gpuplat's `libdrm.c`/`cg_drm.h`, and
+the radeon winsys maps buffer objects through it (the forced include above). No vendored byte
+differs from the archive.
+
+Round 5 (2026-11-25): merged with fx-svga rounds 2-4. The r300 libraries and the svga libraries
+are both lanes of `derive_manifest.py` `LANE_LIBRARIES` (r300 first, then svga); the manifest's
+`libraries`, `units` and `vendor` lists and `UPSTREAM.json`'s `files` are the union of the two
+lanes' derivations (no file of one lane's list changed in the other's), and `NOTICE.txt` is
+`derive_manifest.notice()` re-run on the union (1849 files). The r300 TGSI path now runs the
+patched `st_glsl_to_tgsi.cpp` with full ASan checks.
 
 ## fx-svga round 2: the svga pipe driver and the svga/drm winsys
 
