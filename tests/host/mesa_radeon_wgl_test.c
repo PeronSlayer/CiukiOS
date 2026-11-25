@@ -16,6 +16,7 @@
 #include "tests/host/drm_transport_model.h"
 #include "src/kernel/drivers/video/radeon2d/radeon3d.h"
 #include "src/kernel/drivers/video/radeon2d/mesa_owner.h"
+#include "src/kernel/drivers/video/drm/dri1_irq.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
@@ -60,6 +61,24 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
 }
 static int guards(void *ctx, const struct radeon_mesa_config *c) { (void)c; return idle(ctx); }
 static int release(void *ctx) { (void)ctx; model.releases++; return 0; }
+/* fx-legacydrm round 5: the radeon transport's drm_wait_vblank_ioctl (the
+ * shared DRI1 core) as a counter; a target ahead is reached at once. */
+static struct { uint32_t count; unsigned queries, waits, calls; int fail; } vbl;
+static int model_vblank(void *ctx, struct dri1_wait_vblank *w)
+{
+    (void)ctx;
+    vbl.calls++;
+    if (vbl.fail) return vbl.fail;
+    if (w->type & ~DRI1_VBLANK_RELATIVE) return -22;
+    int relative = (w->type & DRI1_VBLANK_RELATIVE) != 0;
+    uint32_t want = relative ? vbl.count + w->sequence : w->sequence;
+    if (relative && !w->sequence) vbl.queries++;
+    else { vbl.waits++; if ((int32_t)(want - vbl.count) > 0) vbl.count = want; }
+    w->type &= ~DRI1_VBLANK_RELATIVE;
+    w->sequence = vbl.count;
+    return 0;
+}
+
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
@@ -80,9 +99,13 @@ static void triangle(void)
     w32_glEnd();
 }
 
+/* fx-legacydrm round 5: the session over the asynchronous transport (the
+ * mock's late engine as the owner's queue/ages). */
+static int async_session;
 static void session(const char *name, uint32_t pci, uint32_t family, int r200)
 {
     memset(&model.gpu, 0, sizeof(model.gpu));
+    if (async_session) { model.gpu.async.on = 1; model.gpu.async.lag = 24; model.gpu.async.tick_every = 64; }
     model.gpu.r200 = (uint32_t)r200;
     model.gpu.vram = calloc(1, 0x1000000);
     model.gpu.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
@@ -94,6 +117,11 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         .chip = {.pci_id = pci, .family = family, .r200 = (uint32_t)r200, .mc_fb_location = TEST_MC_FB_LOCATION,
                  .config_aper_size = 0x04000000u},
         .generation = 12, .ready = 1, .initialize = initialize, .guards = guards, .release = release};
+    if (async_session) {
+        owner.transport.queue = mock_queue;
+        owner.transport.ages = mock_ages;
+    }
+    unsigned ages_before = drm_model.ages;
     struct radeon_engine engine = {.fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560}};
     struct radeon3d_device device = {.mesa_owner = &owner, .engine = &engine};
     const struct render3d_backend backend = {.drm = &radeon_mesa_drm_driver, .qualified = qualified};
@@ -114,8 +142,9 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     assert(gl_current()->mesa_private && model.opens == 1);
-    /* fx-cxwglswap: this integration head has no kernel vblank callback.
-     * Procedure lookup and both WGL strings must reflect that absence. */
+    /* fx-cxwglswap, fx-legacydrm round 5: the device has the kernel's wait
+     * hook, but this owner installed no interrupt (IRQ_NR 0): procedure
+     * lookup and both WGL strings show no swap control. */
     const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
     const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
     assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
@@ -164,6 +193,24 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
      * keeps the inline record (its payload is already in the kernel copy). */
     if (sizeof(void *) == 4) assert(model.gpu.gart_writes && model.gpu.gart_user_writes == model.gpu.gart_writes);
     else assert(!model.gpu.gart_user_writes);
+    if (async_session) {
+        /* fx-legacydrm round 5: the texture re-specified while the engine
+         * still runs the frames that sample it: Mesa's legacy BO manager
+         * waits for its age (usleep -> CIUKI_DRM_AGES through device.c and
+         * the kernel handler) before writing it again. */
+        uint32_t *data = malloc(256 * 256 * 4);
+        assert(data);
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+        w32_glBindTexture(GL_TEXTURE_2D, textures[0]);
+        for (unsigned frame = 0; frame < 4; frame++) {
+            for (unsigned i = 0; i < 256 * 256; i++) data[i] = 0xff000000u | (i * 2246822519u >> 8) | frame;
+            w32_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+            w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            triangle();
+            assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));
+        }
+        free(data);
+    }
     /* Software spans through the shared device. Mesa's radeon drivers draw
      * pixels with meta (GPU quads, not rasterised by this decoder); reads
      * use swrast spans on the static back buffer: a word placed in VRAM at
@@ -202,7 +249,59 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc) && !gl_current()->mesa_private && model.opens == 1);
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
+    {
+        /* fx-legacydrm round 5 + fx-cxwglswap, end to end: the module's
+         * interrupt installed (IRQ_NR 11). WGL -> Mesa driWaitForVBlank ->
+         * libdrm drmWaitVBlank -> cm_device CIUKI_DRM_WAIT_VBLANK -> the
+         * transport's copies -> drm_wait_vblank -> radeon owner -> the
+         * module's wait. */
+        model.qualified = 1;
+        owner.irq = 11; owner.wait_vblank = model_vblank;
+        memset(&vbl, 0, sizeof(vbl));
+        rc = wglCreateContext(model.dc);
+        assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private && model.opens == 2);
+        const char *(W32API *ext)(void) = wglGetProcAddress("wglGetExtensionsStringEXT");
+        BOOL (W32API *set_interval)(int) = wglGetProcAddress("wglSwapIntervalEXT");
+        int (W32API *get_interval)(void) = wglGetProcAddress("wglGetSwapIntervalEXT");
+        assert(ext && strstr(ext(), "WGL_EXT_swap_control") && set_interval && get_interval && get_interval() == 1);
+        w32_glViewport(0, 0, 640, 480);
+        unsigned presents = model.gpu.presents, kernel = drm_model.vblank_waits;
+        triangle();
+        assert(w32_gl_swap(model.dc) && model.gpu.presents == presents + 1);
+        assert(vbl.waits == 1 && vbl.count == 1 && vbl.queries == 2 && drm_model.vblank_waits == kernel + 3);
+        assert(set_interval(2) && get_interval() == 2);
+        triangle();
+        assert(w32_gl_swap(model.dc) && vbl.waits == 2 && vbl.count == 3);
+        assert(set_interval(0));
+        unsigned calls = vbl.calls;
+        triangle();
+        assert(w32_gl_swap(model.dc) && vbl.calls == calls && model.gpu.presents == presents + 3);
+        assert(set_interval(1));
+        vbl.fail = -16; calls = vbl.calls;
+        triangle();
+        assert(w32_gl_swap(model.dc) && model.gpu.presents == presents + 4 && vbl.calls == calls + 1);
+        vbl.fail = 0; calls = vbl.calls;
+        assert(!strstr(ext(), "WGL_EXT_swap_control") && !wglGetProcAddress("wglSwapIntervalEXT") && !set_interval(1));
+        triangle();
+        assert(w32_gl_swap(model.dc) && vbl.calls == calls && model.gpu.presents == presents + 5);
+        assert(w32_glGetError() == GL_NO_ERROR);
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm);
+        printf("WGL %s swap control end to end on the kernel handler (IRQ_NR 11): interval 1/2/0, timeout fallback "
+               "presents and withdraws PASS\n", name);
+    }
     assert(DeleteDC(model.dc));
+    if (async_session) {
+        /* Every queued submission ran; the GL client's register copy was
+         * refreshed through device.c -> CIUKI_DRM_AGES -> drm_ages ->
+         * mesa_owner.c ages_op while Mesa waited for its buffers. */
+        printf("WGL %s asynchronous CP: %u queued submissions (engine up to %u behind), waits: %u buffer, %u frame, "
+               "%u IRQ, %u CIUKI_DRM_AGES through the kernel handler, %u DMA copies and %u GART writes checked PASS\n",
+               name, model.gpu.async.queued, model.gpu.async.max_pending, model.gpu.async.buffer_waits,
+               model.gpu.async.frame_waits, model.gpu.async.irq_waits, drm_model.ages - ages_before,
+               model.gpu.async.dma_checked, model.gpu.async.gart_checked);
+        assert(model.gpu.async.queued && !model.gpu.async.count && model.gpu.async.frame_waits);
+        assert(model.gpu.async.max_pending >= 2 && drm_model.ages > ages_before);
+    }
     test_reset();
     free(model.service);
     free(model.gpu.vram); free(model.gpu.gart); free(model.gpu.saved);
@@ -217,6 +316,9 @@ int main(void)
     setbuf(stdout, NULL);
     session("R100 (RV200)", 0x5157, FAMILY_RV200, 0);
     session("R200", 0x514C, FAMILY_R200, 1);
+    async_session = 1;
+    session("R200 (asynchronous CP)", 0x514C, FAMILY_R200, 1);
+    async_session = 0;
     /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF;
      * command buffers, textures and GART bytes are copied by the kernel
      * once, where upstream copies them. */

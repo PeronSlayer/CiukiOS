@@ -191,3 +191,76 @@ NV04-NV2x, UniChrome). The following needs real-hardware confirmation:
   boot, and, while a client is open, a mode change answers
   `revoke_failed step=accel-stop ... error=-16` and then succeeds after
   CLOSE.
+
+## Amendment: Rage 128 retained claim (fx-legacydrm round 4, 2026-11-25)
+
+Since fx-legacydrm round 4 (`docs/design/mesa-drm-port.md` L.8.1/L.8.2) the Rage 128 CCE keeps running between a
+client's requests, as Savage's retained ring does. The rule of this record still holds: every DRM operation that
+reaches the engine is one presenter 3D section. The section is now either a new claim (`fbdev_render3d_enter`) or the
+client's parked claim resumed (`fbdev_render3d_resume`). Between requests the claim stays parked:
+- the presenter is free;
+- fbdev refuses the desktop's 2D requests and batches (`accel_inflight`), so the desktop draws with the CPU;
+- the CPU presents and the pointer pass, because nothing the client queued writes the scanout.
+
+The display worker's poll releases the claim after 20 ms without a request, or at once for a pending mode change.
+Close releases inside its section. The release is the CCE idle and stop, then the 2D owner's 19 shared registers
+written back and the 2D engine idle; the registers were saved at the first request after the previous release.
+
+The Rage 128 class of `tests/host/test_mesa_lock.py` models this:
+- the parked claim, with fbdev's refusal of 2D requests while a claim is held;
+- the service reservation that serialises client requests with the poll;
+- a poll thread.
+
+Its checks:
+- zero register accesses outside a claim, and zero overlaps;
+- every Mesa operation is one entered or resumed section, so the count is no longer "exactly one enter per operation";
+- `refused`: a 2D request against a parked claim is refused and touches nothing; after the poll's release the next 2D
+  request runs;
+- `deferred`: a parked claim's CLOSE resumes, releases and leaves, so the dispatcher's teardown still needs a section
+  of its own.
+
+The other families are unchanged.
+
+## Amendment 2026-11-25 (fx-legacydrm round 5): the Radeon retained claim
+
+The Radeon R100/R200 client now keeps its CP running between requests with the same retained claim as the Rage 128
+(docs/design/mesa-drm-port.md L.8.1, L.9.3): park at the section's end, resume at the next request, release by the
+display worker's poll after 20 ms, at once for a pending mode change, in close and in a suspend. The 2D registers
+mesalock restores (`saved_2d`) are saved at the first request after a release and written back at the release.
+
+Two Radeon operations run without a presenter section, by design: IRQ_WAIT (the verifier's handler on its scratch
+snapshot, and the transport's sleep on the module's software interrupt or polled `LAST_SWI_REG`) and `CIUKI_DRM_AGES`.
+Both read only the scratch registers SCRATCH_REG0-3 (or their writeback page), which are not 2D state; Mesa reads the
+same registers from its register map without any lock in Linux.
+
+`radeon_mesa_lock_test.c` models the same parked claim, the service reservation and a poll thread. Scratch reads are
+counted apart from the register accesses that must hold the presenter. New scenarios:
+- `parked`: a 2D request against a parked claim is refused and touches nothing; AGES and IRQ_WAIT read only scratch
+  registers and take no section; the poll keeps the claim before the hold and releases it after (CP stopped, the
+  desktop's 2D registers back); a pending mode change releases at the request's end;
+- `parked_power`: a suspend with the claim parked stops the CP and keeps the desktop's registers; the next request
+  resumes the claim and starts the CP again.
+
+`concurrent` now runs the poll thread too.
+
+## Amendment 2026-11-25 (fx-legacydrm round 5, continued): page flip and the kept power cycle
+
+Page flip (docs/design/mesa-drm-port.md L.10) adds CRTC register accesses on the 3D side, all under the presenter:
+- Rage 128: the verifier's `r128_do_init_pageflip`/`r128_do_cleanup_pageflip` reach CRTC_OFFSET and CRTC_OFFSET_CNTL
+  inside the request's (or close's) 3D section, through the owner's CRTC-only access.
+- Radeon: the owner's `flip_layout` reads CRTC_OFFSET_CNTL and CRTC2's registers at OPEN. Its first version ran before
+  the OPEN's section; the new lock scenario `flip` counted 6 accesses without the presenter. It now runs inside the
+  section (fixed before this record). `scanout_home` writes the console's scanout inside close's section.
+- PRESENT of a flipping client is refused before any section.
+
+`radeon_mesa_lock_test.c` scenario `flip` covers:
+- only a present lease's OPEN of the mode's size and format flips;
+- only with CRTC2 off on a two-CRTC chip;
+- the 2D owner's scanout proof is lent until the release;
+- PRESENT is refused with no section entered;
+- the console's scanout (CRTC2's as read) comes back in close's section;
+- no unlocked access anywhere.
+
+The display side of power (L.11) runs each accelerator `power` op with the presenter held by fbdev's power
+transaction. While the transaction is open, `changing` refuses 2D requests, presents and `fbdev_render3d_enter`. The
+families' power entry points therefore keep the "presenter held" precondition of the round-3 record.

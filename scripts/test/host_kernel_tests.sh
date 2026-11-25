@@ -224,6 +224,8 @@ python3 -B "$root/tests/host/test_mesa_i810.py"
 python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
 python3 -B "$root/tests/host/test_mesa_unichrome.py"
 python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
+python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"

@@ -189,6 +189,64 @@ static int stop_engine(void *ctx)
     if (hidden) { s->cpu_safe = false; radeon_engine_quarantine(s, "cursor_disable_failed"); }
     return e ? e : hidden;
 }
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): accel_ops.
+ * panic_home without flip. A Mesa client's DRI1 module may have the CRTC on
+ * the client's planes (Linux v4.4 radeon_cp_flip); the panic screen is drawn
+ * at row 0. Interrupts off, no lock, no wait: the CP stopped first as
+ * radeon_do_cp_stop does (CP_CSQ_CNTL RADEON_CSQ_PRIDIS_INDDIS = 0,
+ * radeon_cp.c), so no queued flip moves the scanout again, then the
+ * scanout radeon_engine_prepare qualified (CRTC_OFFSET_CNTL 0, CRTC_OFFSET 0).
+ * CRTC2 is off whenever a client flips (mesa_platform.c flip_layout). */
+static void panic_home(void *ctx)
+{
+    struct radeon_engine *s = ctx;
+    if (!s->io.write) return;
+    s->io.write(s->io.ctx, CP_CSQ_CNTL, 0);
+    s->io.write(s->io.ctx, CRTC_OFFSET_CNTL, 0);
+    s->io.write(s->io.ctx, CRTC_OFFSET, 0);
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2):
+ * accel_ops.power, presenter held by fbdev's power transaction. suspend:
+ * the 2D engine idle, then the Mesa owner keeps its client
+ * (radeon_mesa_owner_power(false): the DDX's CP stop, the original
+ * radeon_suspend; 0 without a client, -EBUSY for a page-flipping one).
+ * resume, after the firmware restored the same mode: the scanout proof of
+ * before_draw on the restored CRTC, the 2D state radeon_engine_activate
+ * programs (RB3D_CNTL, the destination cache mode, pitch/offsets, default
+ * scissor), the cursor hidden for the desktop to set again, then the
+ * owner's radeon_mesa_owner_power(true) (radeon_do_resume_cp). */
+extern int radeon_mesa_owner_power(bool) __attribute__((weak));
+static int power(void *ctx, bool resume)
+{
+    struct radeon_engine *s = ctx;
+    if (!s->active || s->quarantined) return -ENODEV;
+    if (!resume) {
+        int e = radeon_engine_idle(s);
+        if (e) return e;
+        return radeon_mesa_owner_power ? radeon_mesa_owner_power(false) : 0;
+    }
+    if (rd(s, MC_FB_LOCATION) != s->memory_location ||
+        (!s->scanout_lent && (rd(s, CRTC_OFFSET) || rd(s, CRTC_OFFSET_CNTL))) ||
+        (rd(s, CRTC_PITCH) & 0x7ffu) * 8u * (s->fb.bpp / 8u) != s->fb.pitch ||
+        ((rd(s, CRTC_GEN_CNTL) >> 8) & 15u) != s->datatype || rd(s, SURFACE_CNTL)) return -EIO;
+    int e = radeon_engine_idle(s);
+    if (!e) {
+        wr(s, RB3D_CNTL, 0);
+        wr(s, RB2D_DSTCACHE_MODE, s->cache_mode);
+        if (rd(s, RB2D_DSTCACHE_MODE) != s->cache_mode) e = -EIO;
+    }
+    if (!e) {
+        wr(s, DEFAULT_PITCH_OFFSET, s->pitch_offset);
+        wr(s, DST_PITCH_OFFSET, s->pitch_offset);
+        wr(s, SRC_PITCH_OFFSET, s->pitch_offset);
+        wr(s, DEFAULT_SC_TOP_LEFT, 0);
+        wr(s, DEFAULT_SC_BOTTOM_RIGHT, DEFAULT_SC_RIGHT_MAX | DEFAULT_SC_BOTTOM_MAX);
+        e = radeon_engine_idle(s);
+    }
+    if (!e) { s->cursor_loaded = false; e = radeon_cursor_hide(s); }
+    if (!e && radeon_mesa_owner_power) e = radeon_mesa_owner_power(true);
+    return e;
+}
 static bool rect_ok(const struct radeon_engine *s, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
@@ -201,7 +259,7 @@ static int before_draw(struct radeon_engine *s)
     /* Never fix up a changed MC base silently: no writes to an unknown
      * address space, and no retry with a different engine this boot. */
     if (rd(s, MC_FB_LOCATION) != s->memory_location ||
-        rd(s, CRTC_OFFSET) || rd(s, CRTC_OFFSET_CNTL) ||
+        (!s->scanout_lent && (rd(s, CRTC_OFFSET) || rd(s, CRTC_OFFSET_CNTL))) ||
         (rd(s, CRTC_PITCH) & 0x7ffu) * 8u * (s->fb.bpp / 8u) != s->fb.pitch ||
         ((rd(s, CRTC_GEN_CNTL) >> 8) & 15u) != s->datatype ||
         rd(s, SURFACE_CNTL) || rd(s, CP_CSQ_CNTL) || rd(s, RB2D_DSTCACHE_MODE) != s->cache_mode) {
@@ -402,7 +460,7 @@ int radeon_engine_prepare(struct radeon_engine *s, const struct fb_device *d, co
     s->ops = (struct accel_ops){.ctx=s, .sync=sync_engine, .copy_rect=copy_rect,
         .fill_rect=fill_rect, .cursor_set=radeon_cursor_set, .cursor_move=radeon_cursor_move,
         .cursor_show=radeon_cursor_show, .stop=stop_engine, .capabilities=capabilities,
-        .cpu_ready=cpu_ready, .set_pause=set_pause, .cursor_off=cursor_off};
+        .cpu_ready=cpu_ready, .set_pause=set_pause, .cursor_off=cursor_off, .panic_home=panic_home, .power=power};
     if (s->group->features & RADEON_PATTERN) s->ops.pattern_rect=pattern_rect;
     if (s->group->features & RADEON_WRITE) s->ops.write_rect=write_rect;
     return 0;

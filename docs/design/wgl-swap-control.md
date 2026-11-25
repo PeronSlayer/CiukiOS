@@ -61,3 +61,25 @@ wait requires a display grant and is not substituted for a client's DRM lease.
 Host evidence and required integration reruns are in
 `build/codex/cxwglswap-report.md`. Hardware timing and QEMU were not run by
 this implementer.
+
+## Amendment 2026-11-25 (fx-legacydrm round 5): the kernel callback is integrated
+
+The integration boundary above is closed by the merge with fx-legacydrm
+(`docs/design/mesa-drm-port.md` L.9.1):
+
+- One hook: `cm_display.wait_vblank(void *, struct ciuki_drm_wait_vblank *)`,
+  populated by `cm_device` with `CIUKI_DRM_WAIT_VBLANK` (abi.h kind 12). The
+  `(relative, sequence, *reply)` signature of this lane is replaced; libdrm
+  `drmWaitVBlank` forwards the whole libdrm request and the kernel validates
+  the type bits as Linux `drm_wait_vblank_ioctl` does, so "primary CRTC only,
+  no signals" is now the kernel's answer (-EINVAL), not a local refusal.
+- Swap control is offered only when the screen's IRQ_NR is non-zero (Mesa's
+  `VBLANK_FLAG_NO_IRQ` rule) and the device's vblank has not timed out:
+  production WGL advertises `WGL_EXT_swap_control` on Rage 128 and Radeon
+  R100/R200 boards whose module interrupt is installed.
+- A kernel wait that ends after its 3 s bound (-EBUSY) withdraws swap control
+  for the device; the frame is still presented. Other wait errors propagate
+  as before.
+- Positive end-to-end tests through the kernel handler:
+  `mesa_r128_wgl_test.c` and `mesa_radeon_wgl_test.c` (intervals 1/2/clamp/0,
+  the timeout fallback).

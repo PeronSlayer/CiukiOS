@@ -1167,7 +1167,7 @@ static void test_irq_chain(void)
     CHECK(registry_release(b, registry_get((unsigned)b)->generation) == -EINVAL);
     CHECK(registry_claim(RES_IRQ, 11, 12, "new-sharer", true) == -EINVAL);
     CHECK(irq_chain_add(11, irq_b, "irq-b") == -EINVAL);
-    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -EINVAL && masked[11]);
+    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -ENOENT && masked[11]); /* detached by the quarantine */
 
     /* Remaining handlers run in the worker after the aggregate IRQ budget. */
     a = irq_claim(10, "irq-a");
@@ -1197,7 +1197,7 @@ static void test_irq_chain(void)
     CHECK(calls_b == nb + 1 && !masked[10]);
     mask_before = masks; unmask_before = unmasks;
     CHECK(irq_chain_remove(10, irq_a, "irq-a") == 0);
-    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -EINVAL && !masked[10] && !handlers[10]);
+    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -ENOENT && !masked[10] && !handlers[10]); /* already removed */
     CHECK(masks == mask_before && unmasks == unmask_before);
     release_active(a);
 
