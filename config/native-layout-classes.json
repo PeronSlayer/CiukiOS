@@ -19184,6 +19184,12 @@
          ["f83c688add9f0fc8252d769701e4231458928686e3b391e787f0399ef1f02431", [814]]
        ]}
     ],
+    "scripts/linuxdrm_combine.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["ddbdd0927037d7cb6bd7953032ceb3b460ba8a1a5ab01605339651337696c02b", [28]]
+       ]}
+    ],
     "scripts/macos/common.sh": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -27748,6 +27754,25 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]],
          ["944bb3ae332736b4b2edfd0bc608faf59fe9ee403746684c5cfbfabaac5cf80b", [58]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/adapter.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["bc9f115d8c21e610776f39a1452fed82c93a8934f4c9d2c9552c39defedbaaa2", [83]],
+         ["5bbc12b5a330d169f2cfdc1d8c670c31b18d47fe66e5715ad16cc0359f26ff91", [80]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d2581eccef9ce159739f86847811a2ec40f25ca9b6553b74653b6f453d6ea516", [1274]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/linuxdrm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ef2d2d63cd4eeea7877152a22e4e918fa4020cd14475648155de1ef25aad85ae", [174]]
        ]}
     ],
     "src/kernel/drivers/video/mach64/driver.c": [
