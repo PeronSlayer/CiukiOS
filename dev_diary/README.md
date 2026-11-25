@@ -222,3 +222,5 @@ Documenti di design, validazione, fonti esterne.
 | [Audit dei gap verso la beta, decisioni D1–D5 e integrazione del 22 novembre](2026-11-22-01-audit-beta-decisioni-integrazione.md) | 22 novembre 2026 | analisi, decisione, integrazione |
 | [Pacchetti upd12o, upd12p, upd12q sulla macchina di prova: difetti dei giochi e cause](2026-11-23-01-upd12o-upd12q-giochi-cause.md) | 23 novembre 2026 | correzione, integrazione, analisi hardware, decisione |
 | [Integrazione notturna verso la beta, upd12r sulla macchina di prova e cause trovate](2026-11-24-01-integrazione-notturna-upd12r.md) | 23–24 novembre 2026 | integrazione, correzione, prova QEMU, analisi hardware, decisione |
+| [Pacchetti upd12s e upd12t sulla macchina di prova: pannello LCD, accelerazione, Worms e Half-Life](2026-11-24-02-upd12s-upd12t-pannello-worms-half-life.md) | 24 novembre 2026 | correzione, analisi hardware, integrazione, decisione |
+| [La beta diventa la versione per i tester: supporto base su tutto l'hardware 1998–2004 e 3D per ogni scheda video](2026-11-25-01-beta-tester-hardware-3d-tutte-le-schede.md) | 25 novembre 2026 | decisione, analisi, integrazione |
