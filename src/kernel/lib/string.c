@@ -156,6 +156,18 @@ size_t strlen(const char *s)
     return n;
 }
 
+/* strcmp: C17 7.24.4.2, for the Linux units of the shared DRM layer (firmware loader), which declare it in their
+ * own compat headers; not declared in ciuki/kernel.h because some kernel files keep a static strcmp of their own. */
+int strcmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        if (*a != *b)
+            return (unsigned char)*a < (unsigned char)*b ? -1 : 1;
+        if (!*a)
+            return 0;
+    }
+}
+
 int strncmp(const char *a, const char *b, size_t n)
 {
     for (; n; n--, a++, b++) {

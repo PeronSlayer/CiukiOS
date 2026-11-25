@@ -57,7 +57,7 @@ def prepare(output):
                 'static void snd_via82xx_channel_reset(struct via82xx *chip, struct viadev *viadev)\n{\n\tif (!viadev->port) return; /* optional, uninstantiated SPDIF channel */')
         dest = output / (unit + '.inc')
         dest.write_text(text)
-    return ['-I', str(HERE / 'compat'),
+    return ['-I', str(HERE / 'compat'), '-I', str(HERE.parents[1] / 'include'),
             '-DCIUKI_AUDIOROUTE_INTEL_SOURCE="' + str(output / 'intel8x0.inc') + '"',
             '-DCIUKI_AUDIOROUTE_VIA_SOURCE="' + str(output / 'via82xx.inc') + '"']
 
