@@ -451,6 +451,13 @@ def main() -> int:
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Complete Linux v6.12 NIC units; net_*.c below contain only native glue.
+    netlinux_recipe = runpy.run_path(str(SRC / "drivers/netlinux/build.py"))
+    netlinux_includes = netlinux_recipe["includes"](OBJ / "netlinux-generated")
+    for c in netlinux_recipe["sources"]():
+        o = OBJ / ("netlinux_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *netlinux_includes, "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
     emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
     for c in emu10k1_recipe["sources"]():

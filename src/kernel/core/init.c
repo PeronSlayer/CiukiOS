@@ -47,6 +47,8 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak lpt_init
 #include <ciuki/firmware.h>
 #pragma weak firmware_inventory_start
+#include "../drivers/netlinux/native.h"
+#pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
 extern void apm_start(void) __attribute__((weak));
@@ -344,6 +346,7 @@ void drivers_init(void)
     if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
+        if(nlc_native_firmware_bind)nlc_native_firmware_bind(&storage_get()->vfs);
         net_init();
         class_end(BOOTSTAT_NETWORK);
     }
