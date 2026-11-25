@@ -42,8 +42,12 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
               'libgallium', 'libws_null', 'libsoftpipe', 'libnir', 'libcompiler', 'libglapi_static',
               'libmesa_format', 'libmesa_util']
 
-# CiukiOS glue (platform code, MIT): frontend, software winsys, families.
-GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c']
+# CiukiOS glue (platform code, MIT): frontend, software winsys, families;
+# fx-gpuplat round 2: the libdrm personality, the device registry with the
+# CONTROL_REF wire of the hardware families, and the copied-device adapter
+# of the classic module (sdk/mesa/device.c, compiled unchanged into both
+# modules: docs/design/gpu-platform-complete.md 7.2).
+GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c']
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -232,7 +236,8 @@ def glue_command(folder, source, sanitize=False, m=None):
         flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE
     # Upstream directories are system headers for the glue: -Wextra applies
     # to CiukiOS code, not to upstream inline helpers.
-    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa')]
+    includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
+                '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + '.o')
@@ -291,7 +296,11 @@ def link_module(folder, sanitize=False):
     front end (both define gl* entry points, _mesa_* and _glapi_*)."""
     folder = Path(folder).resolve()
     exports = folder / 'exports.map'
-    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    *;\n};\n')
+    # The cm_* boundary of ciuki_mesa.h and the device adapter of
+    # sdk/mesa/device.h (opengl32 opens devices through it); the module's
+    # device registry and the families' staging buffer stay local (an exact
+    # name in local: wins over the global wildcard).
+    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
     module = folder / 'libciuki-gallium.so'
     staging = folder / 'libciuki-gallium.so.new'
     cmd = ['clang++', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),

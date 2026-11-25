@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -26,6 +27,10 @@ spec.loader.exec_module(gallium)
 
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc',
             'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown'}
+# fx-gpuplat round 2: the copied-device adapter compiled into the module
+# (sdk/mesa/device.c), which opengl32 opens devices through: every function
+# sdk/mesa/device.h declares.
+DEVICE = set(re.findall(r'\b(cm_device_[a-z_]+)\(', (ROOT / 'sdk/mesa/device.h').read_text()))
 
 
 def check_vendored():
@@ -86,8 +91,10 @@ def main():
         check_oracle(Path(sys.argv[sys.argv.index('--oracle') + 1]).resolve(), out / 'gen')
     exported = set(subprocess.run(['nm', '-D', '--defined-only', '--format=just-symbols', str(module)],
                                   check=True, capture_output=True, text=True).stdout.split())
-    assert exported == BOUNDARY, f'exports differ: {sorted(exported ^ BOUNDARY)}'
-    print(f'PASS module: {module.name} exports exactly the {len(BOUNDARY)} cm_* functions')
+    assert len(DEVICE) >= 15, DEVICE
+    assert exported == BOUNDARY | DEVICE, f'exports differ: {sorted(exported ^ (BOUNDARY | DEVICE))}'
+    print(f'PASS module: {module.name} exports exactly the {len(BOUNDARY)} cm_* functions and the '
+          f'{len(DEVICE)} cm_device_* functions of sdk/mesa/device.h')
     binary = out / 'gallium_core_test'
     flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
              '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-isystem', str(gallium.MESA / 'include')]

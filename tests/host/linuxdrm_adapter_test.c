@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gpuplat round 2: the CiukiOS adapter linuxdrm_ciuki_driver
+ * (src/kernel/drivers/video/linuxdrm/adapter.c) behind the real render3d
+ * DRM framework (src/kernel/drivers/video/drm/drm.c), on the bound test
+ * module of linuxdrm_test.c: QUERY creates nothing, OPEN opens one Linux
+ * file, CONTROL_REF with a ciuki_drm_ioctl_ref reaches upstream drm_ioctl
+ * with the caller's memory, drm_control_out returns the bytes it copied
+ * back, inline CONTROL/UPLOAD and data ranges are refused, poll is the
+ * layer's, CLOSE releases the file (drm_release). */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/fbdev.h>
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "src/kernel/drivers/video/render3d.h"
+#include "src/kernel/drivers/video/linuxdrm/adapter.h"
+#include <linux/types.h>
+#include <asm/ioctl.h>
+#include "third_party/linux-drm-6.1.100/include/uapi/drm/drm.h"
+#include "tests/host/linuxdrm/ciukitest_drm.h"
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+int ciuki_u_read(void *, void *, uint32_t, uint32_t);
+int ciuki_u_write(void *, uint32_t, const void *, uint32_t);
+extern unsigned ciuki_test_objects;
+
+static void *allocate(void *x, size_t n) { (void)x; return calloc(1, n); }
+static void deallocate(void *x, void *p) { (void)x; free(p); }
+static bool qualified(void *x, uint32_t g) { (void)x; return g == 7; }
+static unsigned layouts;
+static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                  struct ciuki_drm_info *i)
+{
+    (void)ctx; (void)s;
+    layouts++;
+    *i = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = 0x8002u, .generation = 7,
+                                  .width = a->width, .height = a->height, .color_bits = 32, .depth_bits = 24 };
+    return 0;
+}
+static bool live(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return true; }
+static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
+
+/* The transport's CONTROL_REF (render3d_transport.c direct_control). */
+static int control_ref(struct render3d_service *s, struct ciuki_w32_render3d_args *a, uint32_t cmd, uint32_t uaddr,
+                       const struct fb_device *fb, uint32_t *out)
+{
+    static const struct drm_user_copy user = { NULL, ciuki_u_read, ciuki_u_write };
+    unsigned char k[4096];
+    struct drm_control_ref r = { .user = &user, .record_bytes = sizeof(struct ciuki_drm_ioctl_ref) };
+    r.ioctl.argument_address = uaddr;
+    r.ioctl.argument_bytes = _IOC_SIZE(cmd);
+    if (r.ioctl.argument_bytes) CHECK(!ciuki_u_read(NULL, k, uaddr, r.ioctl.argument_bytes));
+    r.argument = r.ioctl.argument_bytes ? k : NULL;
+    r.argument_bytes = r.ioctl.argument_bytes;
+    a->kind = CIUKI_DRM_CONTROL_REF; a->resource = cmd; a->format = 0; a->bytes = sizeof(r.ioctl);
+    int e = drm_dispatch(s, 10, a, &r, sizeof(r.ioctl), fb, true);
+    *out = drm_control_out(s, cmd, k, r.argument_bytes);
+    if (*out) CHECK(!ciuki_u_write(NULL, uaddr, k, *out));
+    return e;
+}
+
+int ciuki_adapter_tests(struct linuxdrm_device *dev)
+{
+    const struct render3d_backend backend = { .drm = &linuxdrm_ciuki_driver, .qualified = qualified };
+    struct render3d_service *s = calloc(1, sizeof(*s));
+    CHECK(s);
+    s->backend = &backend; s->generation = 7; s->admission = true;
+    s->host = (struct render3d_host){ .alloc = allocate, .free = deallocate };
+    struct linuxdrm_ciuki_owner owner = { .service = s, .device = dev, .layout = layout };
+    CHECK(linuxdrm_ciuki_register(&(struct linuxdrm_ciuki_owner){ .service = s }) == -EINVAL);
+    CHECK(!linuxdrm_ciuki_register(&owner));
+    struct linuxdrm_ciuki_owner other = owner;
+    CHECK(linuxdrm_ciuki_register(&other) == -EBUSY);
+    struct fb_device fb = { .width = 640, .height = 480, .generation = 7 };
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args q = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_QUERY, .width = 640, .height = 480,
+                                         .bytes = sizeof(info) };
+    CHECK(!drm_dispatch(s, 11, &q, &info, sizeof(info), &fb, false) && info.driver == 0x8002u && !s->drm);
+    struct linuxdrm_stats st0;
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    struct ciuki_w32_render3d_args a = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = 4, .generation = 7,
+                                         .width = 640, .height = 480, .bytes = sizeof(info) };
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && a.context == 1 && s->drm);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 1 && layouts == 2);
+    CHECK(drm_window_open_refused(s));
+
+    /* VERSION through the framework. */
+    uint32_t va = 0x100f0000u, name = va + 0x100;
+    struct drm_version v = { .name = (char *)(uintptr_t)name, .name_len = 16 };
+    CHECK(!ciuki_u_write(NULL, va, &v, sizeof(v)));
+    uint32_t out = 0;
+    CHECK(control_ref(s, &a, DRM_IOCTL_VERSION, va, &fb, &out) == 0 && out == sizeof(v));
+    char got[16] = {0};
+    CHECK(!ciuki_u_read(NULL, &v, va, sizeof(v)) && !ciuki_u_read(NULL, got, name, 9));
+    CHECK(v.version_major == 1 && !strcmp(got, "ciukitest"));
+    /* A GEM object created through the framework; the client's file is the
+     * device's master (first primary open). */
+    uint32_t ca = 0x100f1000u;
+    struct drm_ciukitest_create c = { .size = 4096 };
+    CHECK(!ciuki_u_write(NULL, ca, &c, sizeof(c)));
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0 && out == sizeof(c));
+    CHECK(!ciuki_u_read(NULL, &c, ca, sizeof(c)) && c.handle && ciuki_test_objects == 1);
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == 0 && out == 0);
+    /* Refusals: data ranges, flags, inline CONTROL, UPLOAD. */
+    struct drm_control_ref r = { .user = &(struct drm_user_copy){ NULL, ciuki_u_read, ciuki_u_write },
+                                 .record_bytes = sizeof(struct ciuki_drm_ioctl_ref) };
+    r.ioctl.data_address = ca; r.ioctl.data_bytes = 4;
+    a.kind = CIUKI_DRM_CONTROL_REF; a.resource = DRM_IOCTL_CIUKITEST_MASTER; a.bytes = sizeof(r.ioctl);
+    CHECK(drm_dispatch(s, 10, &a, &r, sizeof(r.ioctl), &fb, true) == -EINVAL);
+    r.ioctl.data_address = 0; r.ioctl.data_bytes = 0; a.format = 1;
+    CHECK(drm_dispatch(s, 10, &a, &r, sizeof(r.ioctl), &fb, true) == -EINVAL);
+    a.format = 0;
+    a.kind = CIUKI_DRM_CONTROL; a.bytes = 0;
+    CHECK(drm_dispatch(s, 10, &a, NULL, 0, &fb, true) == -EOPNOTSUPP);
+    unsigned char page[64];
+    a.kind = CIUKI_DRM_UPLOAD; a.bytes = sizeof(page);
+    CHECK(drm_dispatch(s, 10, &a, page, sizeof(page), &fb, true) == -EOPNOTSUPP);
+    a.kind = CIUKI_DRM_PRESENT; a.bytes = 0;
+    CHECK(drm_dispatch(s, 10, &a, NULL, 0, &fb, true) == -EOPNOTSUPP);
+    /* The display worker's poll while the lease lives. */
+    drm_reap(s, live);
+    CHECK(s->drm && !s->quarantined);
+    /* CLOSE: drm_release drops the handle. */
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm && ciuki_test_objects == 0);
+    /* A revoked lease: the reap closes the client. */
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm);
+    c.size = 8192; c.handle = 0;
+    CHECK(!ciuki_u_write(NULL, ca, &c, sizeof(c)));
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0 && ciuki_test_objects == 1);
+    drm_reap(s, gone);
+    CHECK(!s->drm && ciuki_test_objects == 0 && !s->quarantined);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    linuxdrm_ciuki_unregister(&owner);
+    free(s);
+    printf("adapter: linuxdrm_ciuki_driver behind V/drm/drm.c: QUERY/OPEN/CONTROL_REF/control_out/refusals/poll/CLOSE/reap PASS\n");
+    return 0;
+}
