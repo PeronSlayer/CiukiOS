@@ -1,0 +1,29 @@
+{
+  "project": "Linux",
+  "tag": "v6.12",
+  "repository": "https://github.com/torvalds/linux",
+  "license": "GPL-2.0",
+  "files": [
+    {
+      "path": "drivers/net/ethernet/sis/sis900.c",
+      "git_blob": "85b850372efee01c142f3f63bc2d495450512110",
+      "sha256": "cac8a691a3ef0457f4560b63a46fdd80227f4493b8d135cfbf2796af48a4756c"
+    },
+    {
+      "path": "drivers/net/ethernet/sis/sis900.h",
+      "git_blob": "66e4bf38770fc2fc6b0338f19d6af8fa74348ff4",
+      "sha256": "4625a7529f4bfec65fbe2aeef66a585e8b95a7f2527194c4bd123858719ea68c"
+    },
+    {
+      "path": "LICENSES/preferred/GPL-2.0",
+      "git_blob": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad",
+      "sha256": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79"
+    }
+  ],
+  "archive": {
+    "file": "linux-v6.12-sis900.tar.xz",
+    "sha256": "9414c324f13cf5b73a3d8e4706f9e6f742518b7a6067846aeccb47ad233349ee",
+    "kind": "deterministic local archive of the exact three upstream files",
+    "format": "USTAR+xz, linux-6.12 prefix, root ownership, mtime 0, mode 0644"
+  }
+}

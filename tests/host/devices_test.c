@@ -207,11 +207,11 @@ static const struct ciuki_device_record *device(unsigned id)
 static void second_nic_catalogue(void)
 {
     static const struct netif_driver new_drivers[] = {
-        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}
+        {.name="e1000"}, {.name="pcnet"}, {.name="tulip"}, {.name="3c905"}, {.name="rhine"}, {.name="sis900"}
     };
     struct pci_func saved[2] = {pci[0],pci[1]};
     assert(!net_count() && !net_get(0));
-    for (unsigned n = 0; n < 5; n++) {
+    for (unsigned n = 0; n < ARRAY_SIZE(new_drivers); n++) {
         nic_context.driver = &new_drivers[n]; nic_context.pci = pci[0];
         nic_context.ready = nic_context.running = true; nic_context.quarantined = false;
         nic_context.reason = "ready"; nic_count = 1;
