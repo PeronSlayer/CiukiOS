@@ -174,7 +174,7 @@ static void reset(unsigned depth)
     stat_error=write_error=commit_error=close_error=truncate_error=open_error=table_error=0;
     claim_fail_after=map_fail_after=-1;claim_calls=releases=maps=revokes=probe_calls=0;
     fail_probe=fail_release=exclusive=reject_activation=false;
-    bound=0;owner=0;software_reason="pending";
+    bound=0;owner=0;snprintf(software_reason,sizeof(software_reason),"%s","pending"); /* a copy since fx-kmod K1 (KM10.7 rule 1) */
     memset(native_count,0,sizeof(native_count));memset(software_count,0,sizeof(software_count));
     mode_pci=0;linear_mode=0;published=restore_failed=false;strikes=0;
 }
