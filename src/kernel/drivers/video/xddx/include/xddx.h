@@ -31,6 +31,7 @@ struct xddx_screen {
     DispRec display;
     GDevRec device;
     int entity;
+    DevUnion entity_private[16];
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
     xf86CursorInfoPtr cursor;
@@ -84,6 +85,9 @@ struct xddx_driver {
  *   xddx_driver_modules NULL-terminated names of further registration-only
  *                      server modules xf86LoadSubModule reports present
  *                      (xf86-video-tdfx fails PreInit without "ddc"). */
+int xddx_mapping_kind(uint64_t base, unsigned flags);
+unsigned xddx_driver_vram_kb(void);
+void xddx_screen_dispose(ScrnInfoPtr);
 uint32_t xddx_wait_answer(const struct xddx_wait *);
 const char *const *xddx_driver_modules(void);
 struct xddx {

@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <stdio.h>
 
 /* ---- configuration of the X server the drivers are built for ----
  * (a driver port's own config.h supplies its PACKAGE_VERSION macros) */
@@ -156,7 +157,8 @@ typedef struct _Screen *ScreenPtr;
 typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
-typedef struct _GCStub { int unused; } GC, *GCPtr;
+struct _ScrnInfoRec;
+typedef struct _GCStub GC, *GCPtr;
 typedef void (*GetImageProcPtr)(void);
 typedef void (*GetSpansProcPtr)(void);
 typedef void (*CopyWindowProcPtr)(void);
@@ -205,6 +207,41 @@ int xddx_region_equal(RegionPtr, RegionPtr);
 CARD32 xddx_time(void);
 TimeStamp xddx_timestamp(void);
 
+/* X GC vocabulary used by MGA's XAA registration. CiukiOS dispatches
+ * drawing through the native port; no X protocol client creates a GC. */
+#define GCFunction (1u << 0)
+#define GCPlaneMask (1u << 1)
+#define GCLineWidth (1u << 4)
+#define GCLineStyle (1u << 5)
+#define GCFillStyle (1u << 8)
+#define FillSolid 0
+#define LineSolid 0
+#define CoordModeOrigin 0
+#define CoordModePrevious 1
+#define NullBox ((BoxPtr)0)
+#define rgnIN 1
+#define rgnOUT 0
+#define rgnPART 2
+#define REGION_INIT(screen, r, box, count) do { REGION_NULL(screen,r); if (box) (r)->extents = *(box); } while (0)
+#define RECT_IN_REGION(screen,r,b) xddx_rect_in_region((r),(b))
+int xddx_rect_in_region(RegionPtr, BoxPtr);
+typedef struct {
+    void (*PolyArc)(DrawablePtr, GCPtr, int, xArc *);
+    void (*PolyPoint)(DrawablePtr, GCPtr, int, int, xPoint *);
+} GCOps;
+struct _GCStub {
+    ScreenPtr pScreen;
+    unsigned long fgPixel, planemask;
+    int alu, lineWidth, fillStyle, lineStyle;
+    RegionPtr pCompositeClip;
+    GCOps *ops;
+};
+struct _DrawableStub { int x,y; ScreenPtr pScreen; };
+void miZeroPolyArc(DrawablePtr,GCPtr,int,xArc *);
+void miPolyArc(DrawablePtr,GCPtr,int,xArc *);
+void XAAMoveDWORDS(CARD32 *,const CARD32 *,int);
+GCOps *XAAGetFallbackOps(void);
+
 typedef struct _Visual {
     VisualID vid;
     short class, bitsPerRGBValue, ColormapEntries, nplanes;
@@ -241,6 +278,7 @@ typedef struct _Screen {
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     pointer devPrivate;
+    void *devPrivates;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
@@ -295,6 +333,17 @@ unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
+int pci_device_cfg_write_bits(struct pci_device *, uint32_t mask, uint32_t value, pciaddr_t);
+int pci_device_has_kernel_driver(struct pci_device *);
+void *dixLookupPrivate(void *, const void *);
+double fabs(double);
+struct timeval;
+int xddx_gettimeofday(struct timeval *);
+int xf86BlockSIGIO(void);
+void xf86UnblockSIGIO(int);
+#define X_GETTIMEOFDAY(t) xddx_gettimeofday(t)
+int xddx_scan_float(const char *,float *);
+int strcmp(const char *,const char *);
 
 /* ---- compiler.h: every device access is one platform service call ----
  * xf86 compiler.h implements these as inline port instructions and direct

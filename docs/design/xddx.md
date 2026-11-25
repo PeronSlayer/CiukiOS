@@ -273,3 +273,44 @@ driver calls, in a way no other port's records or initialisers change:
 ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
+
+## MGA integration (fx-ddxmga)
+
+xf86-video-mga 2.0.1 uses the native profile with an optional source
+composition for the server's own DDC/I2C modules. The shared inventory now
+contains pristine 1.7.7 `xf86i2c.c`, `ddc.c`, `interpret_edid.c`,
+`print_edid.c`, `fbdevhw.h` and `mizerarc.h`. `XDDX_NATIVE_DDC` selects those
+modules instead of the previous absent-module readers; earlier recipes keep
+their existing behavior. `native_services.c` provides the corresponding
+single-entity registrations, XAA internal vocabulary and unavailable Linux
+fbdev/X GC dispatch boundaries. There is no family-private server copy.
+
+The optional `config_write(ctx, offset, mask, value)` platform service
+supersedes the earlier unconditional configuration-write refusal when it is
+present. The provider owns offset/mask authorization and atomicity. MGA
+permits OPTION/OPTION2/OPTION3 only, verifies readback and refuses BAR,
+ROM-decode and command/status writes. Callback failure latches
+`config_write_failed`; MMIO programming is suppressed afterwards. Absent
+callbacks retain the earlier refusal behavior. The service is kernel-only.
+
+Three weak link hooks preserve previous recipes: `xddx_mapping_kind` lets a
+driver classify an aperture by BAR identity (MGA maps framebuffer first),
+`xddx_driver_vram_kb` supplies measured VRAM through the driver's own Device
+configuration override, and `xddx_screen_dispose` unregisters persistent
+server resources before a screen's tracked allocations disappear. MGA uses
+the last hook for I2C buses, including failed PreInit and LRU eviction.
+Every screen now has the server's entity-instance record.
+
+Wait supervision has a poll-count ceiling as well as its existing time
+budget, covering a stopped platform clock. MGA's descriptor includes FIFO,
+drawing-engine status, retrace and scanline-counter waits. Shared binary32
+arithmetic helpers extend the existing integer soft-float runtime. The
+MGA-specific conversion differential test checks normal, subnormal,
+overflow, NaN and rounding boundaries against the host CPU.
+
+[The MGA port contract](mga-ddx-port.md) and its `PATCHES.md` enumerate
+source composition, lifecycle, BIOS handling, DOS tuples and the WARP
+handback. `test_xddx.py` now includes all six port headers and relocatably
+links their isolated objects together. `test_mga_ddx.py` additionally links
+MGA's DDX and its existing Linux DRM/owner glue together, so included C
+translation units cannot introduce duplicate external symbols.

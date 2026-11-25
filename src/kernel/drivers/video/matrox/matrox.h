@@ -24,6 +24,7 @@ struct matrox_engine {
     bool dma_pending; /* Released only by the primary+secondary+WARP idle proof. */
     const char *reason;
     uint64_t operations, waits, failures;
+    int (*ddx_restore)(struct matrox_engine *);
     int (*pause)(void *);
     void *pause_arg;
 };

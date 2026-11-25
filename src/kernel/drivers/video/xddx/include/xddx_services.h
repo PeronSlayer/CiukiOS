@@ -54,10 +54,14 @@ struct xddx_services {
     /* Optional (fx-gap61 tdfxddx): one aligned dword of the driver's own PCI
      * function's configuration space (offset < 256), for drivers that read
      * their BARs and chip configuration registers there (xf86-video-tdfx
-     * TDFXInitChips). Negative errno: unavailable. Configuration writes are
-     * never offered: the PCI configuration belongs to the platform (BIOS
-     * assignment); the server refuses them (pci_device_cfg_write_u32). */
+     * TDFXInitChips). Negative errno: unavailable. The separate optional
+     * checked update below keeps write authorization with the platform;
+     * without it the server refuses configuration writes. */
     int (*config_read)(void *, unsigned offset, uint32_t *value);
+    /* Optional checked masked configuration update on the bound PCI function.
+     * The provider restricts offsets/masks and owns serialization. Negative
+     * errno latches config_write_failed and stops subsequent MMIO writes. */
+    int (*config_write)(void *, unsigned offset, uint32_t mask, uint32_t value);
     /* Optional. printf-style message and its arguments. Native services
      * consume floating conversions without formatting them; the firmware
      * profile's generated views use integer messages. Never use FPU printf. */

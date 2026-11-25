@@ -76,3 +76,22 @@ ExaOffscreenSwapIn and exaEnableDisableFBAccess (X VT/pixmap-migration
 lifecycle; an engine loss or offscreen epoch change re-initialises the
 manager). The shared `xddx/include/xserver.h` declares `ExaDriverRec` with
 the upstream field names and order of `struct _ExaDriver`.
+
+## fx-ddxmga: native DDC composition and server services
+
+Pristine additions (all xorg-server 1.7.7): `hw/xfree86/i2c/xf86i2c.c`,
+`hw/xfree86/ddc/{ddc.c,interpret_edid.c,print_edid.c}`,
+`hw/xfree86/fbdevhw/fbdevhw.h` and `mi/mizerarc.h`. The common inventory and
+SHA256SUMS record their exact original paths and hashes; no imported file
+is modified. The optional native DDC composition compiles these files as
+is, with `X_GETTIMEOFDAY` supplied by the platform clock in the shared DIX
+vocabulary. Existing profile recipes keep their absent-DDC behavior.
+
+Shared services added for MGA: entity-instance and single-entity records,
+DDC monitor registration, XAA internal declarations, unavailable Linux fbdev
+and X GC dispatch boundaries, bitmap byte reversal, decimal frequency
+parsing, binary32 soft-float helpers and missing freestanding string/math
+vocabulary. New weak mapping/VRAM/disposal hooks preserve previous drivers.
+The optional checked masked PCI configuration callback leaves authorization
+with each platform provider. See `docs/design/xddx.md` and
+`third_party/xf86-video-mga-2.0.1/PATCHES.md` for the complete boundary.

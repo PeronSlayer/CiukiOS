@@ -197,6 +197,11 @@ int strncasecmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+int strcmp(const char *a,const char *b) { while(*a && *a==*b) { a++;b++; } return (unsigned char)*a-(unsigned char)*b; }
+int strncmp(const char *a,const char *b,size_t n) { while(n) { int d=(unsigned char)*a-(unsigned char)*b; if(d || !*a) return d; a++;b++;n--; } return 0; }
+char *strncpy(char *d,const char *s,size_t n) { char *r=d; while(n && *s) { *d++=*s++;n--; } while(n--) *d++=0; return r; }
+void bzero(void *p,size_t n) { bytes_zero(p,n); }
+double fabs(double value) { union {double d;uint64_t u;} v={value}; v.u &= 0x7fffffffffffffffull;return v.d; }
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
@@ -251,6 +256,9 @@ void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
 void xddx_wait_begin(void) { if (P) poll_reset(); }
 /* Weak defaults of the port link-time hooks (xddx.h). */
+__attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags) { return -1; }
+__attribute__((weak)) unsigned xddx_driver_vram_kb(void) { return 0; }
+__attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s) { (void)s; }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
@@ -267,7 +275,7 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     }
     if (!P->poll_expired && (++P->polls & 63u) == 0) {
         uint64_t budget = w->engine ? XDDX_ENGINE_BUDGET_US : XDDX_RETRACE_BUDGET_US;
-        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget) {
+        if (P->polls >= 2000000u || P->sv->now_us(P->sv->ctx) - P->poll_start > budget) {
             P->poll_expired = true;
             if (w->engine) { P->engine_timeouts++; if (!P->fault) P->fault = "engine_timeout"; }
             else P->retrace_timeouts++;
@@ -299,6 +307,7 @@ void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 va
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
     poll_reset();
+    if (P->fault && !strcmp(P->fault, "config_write_failed")) return;
     P->sv->reg_write(P->sv->ctx, (uint32_t)((unsigned long)(b - P->reg_map) + offset), width, value);
 }
 /* A listed port-decoded status register (XDDX_WAIT_PORT) is supervised like
@@ -372,7 +381,9 @@ int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size,
      * (xf86-video-tdfx TDFXMapMem maps BAR0 then BAR1, both only
      * PCI_DEV_MAP_FLAG_WRITABLE; fx-gap61 tdfxddx). The platform validates
      * the physical range. */
-    bool frame = (flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE) || P->reg_map;
+    int kind = xddx_mapping_kind(base, flags);
+    bool frame = kind < 0 ? (bool)((flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE) || P->reg_map) :
+                           kind == XDDX_MAP_FRAMEBUFFER;
     if (frame ? map(XDDX_MAP_FRAMEBUFFER, base, (unsigned long)size, &P->fb_map, &P->fb_bytes)
               : map(XDDX_MAP_REGISTERS, base, (unsigned long)size, &P->reg_map, &P->reg_bytes)) return 12;
     *addr = frame ? P->fb_map : P->reg_map;
@@ -455,15 +466,24 @@ int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
     if (!e) *v = (uint8_t)(dword >> (8 * (o & 3)));
     return e;
 }
-/* Configuration writes are the platform's (BIOS assignment): refused and
- * counted. xf86-video-tdfx TDFXInitChips rewrites BAR0/BAR1 with the values
+/* Configuration writes belong to the platform: counted, and refused when
+ * it supplies no checked masked-update callback. xf86-video-tdfx TDFXInitChips rewrites BAR0/BAR1 with the values
  * it read and the decode/snoop register; for one chip the refusal leaves the
  * BIOS assignment, which those writes would reproduce. */
-int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o)
+int pci_device_cfg_write_bits(struct pci_device *dev, uint32_t mask, uint32_t value, pciaddr_t offset)
 {
     if (P) P->config_writes++;
-    return 19;
+    if (!P || dev != &P->dev || (offset & 3) || offset > 252 || !P->sv->config_write) return 19;
+    if (P->sv->config_write(P->sv->ctx, (unsigned)offset, mask, value)) {
+        if (!P->fault) P->fault = "config_write_failed";
+        return 5;
+    }
+    return 0;
 }
+int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t value, pciaddr_t offset)
+{ return pci_device_cfg_write_bits(dev, 0xffffffffu, value, offset); }
+int pci_device_has_kernel_driver(struct pci_device *dev) { return 0; }
+
 pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, ADDRESS Base, unsigned long Size)
 {
     if (!P || Base != 0xA0000 || map(XDDX_MAP_VGA, Base, Size, &P->vga_map, &P->vga_bytes)) return NULL;
@@ -541,7 +561,8 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         if (!scrn) return NULL;
         scrn->privates = xnfcalloc(sizeof(DevUnion), 8);
         scrn->entityList = xnfcalloc(sizeof(int), 1);
-        if (!scrn->privates || !scrn->entityList) return NULL;
+        scrn->entityInstanceList = xnfcalloc(sizeof(int), 1);
+        if (!scrn->privates || !scrn->entityList || !scrn->entityInstanceList) return NULL;
         scrn->scrnIndex = (int)i;
         scrn->origIndex = (int)i;
         scrn->numEntities = 1;
@@ -572,7 +593,7 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
     e->location.id.pci = &P->dev;
     e->chipset = P->pci.device;
     e->active = TRUE;
-    e->device = &P->screens[0].device;
+    e->device = &P->screens[P->alloc_owner ? P->alloc_owner - 1 : 0].device;
     return e;
 }
 struct pci_device *xf86GetPciInfoForEntity(int entityIndex) { return P ? &P->dev : NULL; }
@@ -1081,6 +1102,7 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
                              int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
 
+#ifndef XDDX_NATIVE_DDC
 /* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
 I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
 Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
@@ -1092,6 +1114,7 @@ xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigne
 xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
 Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
+#endif
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
 xf86MonPtr vbeDoEDID(vbeInfoPtr pVbe, pointer pDDCModule) { return NULL; }
 void vbeFree(vbeInfoPtr pVbe) {}
@@ -1108,3 +1131,9 @@ void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
 xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
 void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
 pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
+
+int xddx_gettimeofday(struct timeval *tv)
+{
+    uint64_t us=P ? P->sv->now_us(P->sv->ctx) : 0;
+    tv->tv_sec=(long)(us/1000000); tv->tv_usec=(long)(us%1000000); return 0;
+}

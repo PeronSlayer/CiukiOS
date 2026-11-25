@@ -15,7 +15,7 @@ def target_compile():
     flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
     out=ROOT/'build/host/mesa-mga-kernel';out.mkdir(parents=True,exist_ok=True)
     objects=[]
-    for name in ('driver','engine','matrox3d','matrox3d_owner','mesa_drm','mesa_owner'):
+    for name in ('driver','engine','ddx','matrox3d','matrox3d_owner','mesa_drm','mesa_owner'):
         obj=out/(name+'.o');objects.append(obj)
         subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-c',
             str(ROOT/'src/kernel/drivers/video/matrox'/f'{name}.c'),'-o',str(obj)],check=True)
@@ -33,7 +33,7 @@ def target_compile():
             if len(parts)==3 and parts[1] not in ('W','V'):
                 if parts[2] in seen: raise RuntimeError('duplicate external '+parts[2])
                 seen[parts[2]]=obj
-    print('Eight canonical i686 Matrox/Savage/framework objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
+    print('Nine canonical i686 Matrox/Savage/framework objects: frame <=4096, no Matrox FP/SIMD, unique symbols across both included DRM libraries PASS',flush=True)
 if '--compile-only' in sys.argv:
     target_compile();sys.exit(0)
 firmware=(ROOT/'src/kernel/drivers/video/matrox/warp_firmware.h').read_text()

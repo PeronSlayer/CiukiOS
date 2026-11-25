@@ -1,0 +1,3 @@
+xf86-video-mga 2.0.1, X.Org Matrox display driver.
+Upstream authors and license notices are retained in upstream/COPYING and each source file.
+CiukiOS adaptations are listed in PATCHES.md.

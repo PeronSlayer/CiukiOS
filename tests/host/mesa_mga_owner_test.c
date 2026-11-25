@@ -71,10 +71,13 @@ static int enter_memory(void *ctx,uint32_t generation) { assert(ctx==&gpu && gen
 static void leave_memory(void *ctx) { assert(ctx==&gpu && gpu.locks==1);gpu.locks--; }
 static uint32_t read_memory(void *ctx,uint32_t at,unsigned n) { assert(ctx==&gpu && at+n<=0x1000000);uint32_t v=0;memcpy(&v,gpu.vram+at,n);return v; }
 static void write_memory(void *ctx,uint32_t at,uint32_t v,unsigned n) { assert(ctx==&gpu && gpu.locks && at+n<=0x1000000);memcpy(gpu.vram+at,&v,n); }
+static unsigned ddx_returns;
+static int ddx_return(struct matrox_engine *s)
+{ assert(s->cpu_safe && !s->dma_pending && !s->quarantined && gpu.locks); ddx_returns++; return 0; }
 int main(void) {
     setbuf(stdout,NULL);
     gpu.vram=calloc(1,0x1000000);assert(gpu.vram);
-    struct matrox_engine engine={.active=true,.cpu_safe=true,.touched=true,.pitch=640,.maccess=2,
+    struct matrox_engine engine={.active=true,.cpu_safe=true,.touched=true,.pitch=640,.maccess=2,.ddx_restore=ddx_return,
         .fb={.width=640,.height=480,.bpp=32},.io={&gpu,read32,write32,read8,write8,now,drain}};
     struct matrox3d_device device={.engine=&engine,.generation=7,.heap={0x200000,0xe00000},.g400=true,
         .qualified=true,.fullsize_qualified=true,.mode_width=640,.mode_height=480,
@@ -102,7 +105,7 @@ int main(void) {
     wire.state.nbox=1;wire.state.boxes[0]=(struct drm_clip_rect){0,0,640,480};
     request=(struct ciuki_w32_render3d_args){.resource=DRM_MGA_CLEAR};
     assert(!matrox_mesa_drm_driver.control(client,&request,&wire,sizeof(wire)));
-    assert(gpu.kicks==1 && !gpu.master && !engine.dma_pending && engine.cpu_safe && !device.dirty);
+    assert(ddx_returns && gpu.kicks==1 && !gpu.master && !engine.dma_pending && engine.cpu_safe && !device.dirty);
     assert(gpu.reg[M_PITCH/4]==640 && gpu.reg[M_MACCESS/4]==2 && !gpu.reg[0x1e70/4]);
     struct mga_client *m=client;
     assert(!matrox3d_mesa_guards(&device,&m->config,false,false));
