@@ -14,6 +14,9 @@
 #include <ciuki/desktop.h>
 #include <ciuki/task.h>
 #include <ciuki/selftest.h>
+#include <ciuki/bootstat.h>
+static struct bootstat_record family_boot3;
+void bootstat_update_get(struct bootstat_record *out) { *out=family_boot3; }
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
 #include "../../src/kernel/drivers/video/drm/drm.h"
@@ -294,7 +297,7 @@ static void marker_deadline3(void)
         /* fx-savagefam (88, 89): the family session attempt, at a Mesa OPEN or
          * its clean close (display worker), never from the boot worker nor
          * under the presenter, bounded like the AGP attempt (2 s). */
-        assert((variant3==88 || variant3==89) && !presenter85 && !locked3 && !worker_running3 && mesa_client3 && r->background);
+        assert((variant3==88 || variant3==89 || variant3==90 || variant3==91) && !presenter85 && !locked3 && !worker_running3 && mesa_client3 && r->background);
         uint32_t left=blk_request_remaining_ms();
         assert(left>0 && left<=2000 && !blk_request_interrupted());
         return;
@@ -392,7 +395,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
         strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
-        ((variant3==88 || variant3==89) && (strstr(line,"[3d] family ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
+        ((variant3==88 || variant3==89 || variant3==90 || variant3==91) && (strstr(line,"[3d] family ") || strstr(line,"[accel] attempt ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
     if (strstr(line,"[3d] family ") || strstr(line,"source=upstream_dri")) assert(strlen(line)<254);
     /* fx-q3cpu round 5: the host owner has no shadow status page (hosted
      * builds take it only from savage3d_shadow_test_platform, which declines
@@ -2078,6 +2081,7 @@ static void mesa_mode73(struct render3d_service *client)
 #define FAMILY_KEY88 "C:/system/settings/accel-3d-savagefam-5333-8a22.cfg"
 static void family88(void)
 {
+    family_boot3.boots=100;
     pci3.device=0x8a22; pci3.bar[2]=0; alias3=0xe2000000;
     engine3.chip=SAVAGE_4; engine3.cob_entries=SAVAGE_COB_BYTES/4; engine3.cob_offset=0xfe0000;
     savage3d_boot_diagnostic(&engine3,&fb3);
@@ -2104,6 +2108,23 @@ static void family88(void)
     a.token=CIUKI_DRM_DESKTOP_TOKEN; a.levels=24;
     assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);   /* D2 */
     assert(!size_of(FAMILY_KEY88));
+    if (variant3==90 || variant3==91)
+        put("C:/System/Settings/accel-3d-savagefam-5333-8a22-asd.cfg",
+            variant3==90 ? "failures=01\nexempt=0\nboot=0000000099\nphase=2\n" :
+                           "failures=02\nexempt=0\nboot=0000000098\nphase=0\n");
+    if (variant3==91) {
+        put(FAMILY_KEY88,"accel=attempt\n");
+        a.token=11; mesa_client3=true;
+        unsigned before=writes;
+        assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
+        assert(size_of(FAMILY_KEY88) && writes==before);
+        assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && writes==before);
+        mesa_client3=false;
+        assert(!render3d_close(client)); free(client);
+        assert(!savage3d_owner_stop(&engine3) && claimed3==released3);
+        puts("fx-savagefam round 2: Savage4 held after two hangs across later boots, no retry or marker writes PASS");
+        return;
+    }
     a.token=11; mesa_client3=true;
     int opened=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
     if (opened) fprintf(stderr,"family88 open=%d\n",opened);
@@ -2114,9 +2135,12 @@ static void family88(void)
     mesa_teardown3=false;
     assert(!size_of(FAMILY_KEY88));   /* ended by the clean close */
     /* An earlier boot froze inside a session: this boot runs software. */
+    family_boot3.boots++;
     put(FAMILY_KEY88,"accel=attempt\n");
     assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
-    assert(!size_of(FAMILY_KEY88));   /* cleared: the next boot tries again */
+    assert((size_of(FAMILY_KEY88)!=0)==(variant3==90)); /* second failure held; first rearmed */
+    int record=file("C:/System/Settings/accel-3d-savagefam-5333-8a22-asd.cfg");
+    assert(record>=0 && strstr(files[record].disk,variant3==90 ? "failures=02" : "failures=01"));
     assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
     mesa_client3=false;
     assert(!render3d_close(client)); free(client);
@@ -2266,7 +2290,7 @@ int main(int argc,char **argv)
         puts("fx-q3cpu round 8: the shadow=1 area's fallback reads display3d.cfg back and takes only shadow one notch down (1 -> auto, 0 and auto kept); an unreadable file gets this boot's switches with shadow=auto PASS");
         return 0;
     }
-    if (variant3==88) { family88(); return 0; }
+    if (variant3==88 || variant3==90 || variant3==91) { family88(); return 0; }
     if (variant3==89) { family89(); return 0; }
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
     savage3d_boot_diagnostic(&engine3,&fb3);

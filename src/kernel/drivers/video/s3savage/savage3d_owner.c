@@ -16,6 +16,7 @@
 #include <ciuki/system_settings.h>
 #include "../../../../shared/native_locations.h"
 #include "../render3d_lease.h"
+#include "../attempt_session.h"
 /* fx-bootmap: the present card's 3D state (about 33 KB) and the per-phase
  * cost records (about 30 KB) are one NORMAL page run (<ciuki/kpages.h>)
  * taken by the first record hook of the bound Savage 2D owner
@@ -2641,10 +2642,11 @@ static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
  * evidence in CiukiOS (every Savage but the SuperSavage), key
  * "3d-savagefam" and the display's PCI id, in the store and with the
  * bounds of the AGP attempt. Begun at the client's OPEN, ended by its clean
- * close; an OPEN that finds an earlier boot's marker runs that boot on
- * software GL and clears it, so the next boot tries again. */
+ * close; the shared ASD policy gives one software boot after the first
+ * hang and holds after the second until the existing device retry. */
 #define SAVAGE_FAMILY_MARKER_US 2000000u
 static bool savage_family_fallen;
+bool savage3d_family_blocked(void) { return __atomic_load_n(&savage_family_fallen,__ATOMIC_ACQUIRE); }
 static int savage_family_marker(struct savage2d *engine,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
@@ -2653,7 +2655,7 @@ static int savage_family_marker(struct savage2d *engine,bool clear,bool *previou
         .now=agp_marker_now,.pause=agp_marker_pause,.operation="3d-family-marker",.site="native",.background=true};
     struct fs_request_scope scope;
     fs_request_enter(&scope,&request);
-    int e=display_attempt_marker(marker_vfs,"3d-savagefam",pci->vendor,pci->device,0,clear,previous,0);
+    int e=display_attempt_session(marker_vfs,"3d-savagefam",pci,clear,previous);
     fs_request_leave(&scope);
     klog("[3d] family attempt %s pci=%04x:%04x family=%s previous=%u error=%d",clear ? "end" : "begin",
         pci->vendor,pci->device,savage_family_class(engine->chip),previous && *previous ? 1u : 0u,e);
@@ -2992,7 +2994,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
          * own animation client stays on the CPU on a chip without hardware
          * evidence (docs/design/savage-family-3d.md, decision D2), and a
          * boot whose OPEN found an unfinished earlier session runs software. */
-        if((a->format==16)!=(a->levels==16) || a->token==CIUKI_DRM_DESKTOP_TOKEN || savage_family_fallen)
+        if((a->format==16)!=(a->levels==16) || a->token==CIUKI_DRM_DESKTOP_TOKEN || savage3d_family_blocked())
             return -EOPNOTSUPP;
     } else if(!d->fullsize_qualified || !d->perspective_qualified ||
         (a->format==16 && (!d->color565_qualified || a->levels==24)) ||
@@ -3056,10 +3058,9 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         bool previous=false;
         int marker=savage_family_marker(d->engine,false,&previous);
         if(!marker && previous) {
-            savage_family_fallen=true;
-            int cleared=savage_family_marker(d->engine,true,0);
-            klog("[3d] family session=previous_attempt fallback=software family=%s scope=boot marker_cleared=%u",
-                savage_family_class(d->engine->chip),cleared ? 0u : 1u);
+            __atomic_store_n(&savage_family_fallen,true,__ATOMIC_RELEASE);
+            klog("[3d] family session=previous_attempt fallback=software family=%s reason=attempt_retained",
+                savage_family_class(d->engine->chip));
             s->host.free(s->host.ctx,m); return -EOPNOTSUPP;
         }
         if(marker) {

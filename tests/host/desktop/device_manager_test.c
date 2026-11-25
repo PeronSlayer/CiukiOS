@@ -277,6 +277,12 @@ int main(int argc, char **argv)
     cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:") && strstr(app.engine_line,"hardware error"));
     sample.devices[0].state=CIUKI_DEVICE_READY; sample.devices[0].accel_ready=0;
     cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:"));
+    sample.devices[0].accel_ready=1;
+    strcpy(sample.devices[0].reason,"attempt_retained");
+    app.host.accel_retry=action;
+    cp_engine_refresh(&app);
+    assert(!strcmp(app.engine_line,"2D acceleration: enabled") && app.retry_available);
+    assert(strstr(app.render3d_line,"the previous startup test did not finish"));
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

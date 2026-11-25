@@ -34,3 +34,34 @@
 | Savage4 (8a22) | none | same lines with `family=s4`; AGP heap where the bridge comes up |
 | ProSavage/KM133 (8a25/8a26), Twister (8d01/8d02), ProSavage DDR (8d03/8d04) | none | same; integrated parts with shared memory (heap from `SavageCheckAvailableRamFor3D`) |
 | SuperSavage (8c2e, T23) | unchanged | acc-t23 and the T23 trial as before |
+
+## Round 2 — durable session hang policy (2026-11-25)
+
+Contract: `savage-family-3d.md` section 9; D3 accepted by the lead. The session
+uses the shared ASD parser, phases and limit in `attempt.c`, under the existing
+2 s VFS request scope. The companion is
+`accel-3d-savagefam-<vendor>-<device>-asd.cfg`, with the same fixed-width fields
+as the 2D ASD record. Its history is independent of 2D activation. The new
+private header is not an SDK/ABI header. No upstream driver file changed.
+
+| Evidence | Result / scope |
+| --- | --- |
+| Savage owner variants 88, 90, 91 | First hang counts and gives a software-only boot; a subsequent boot retries; second hang keeps the marker and refuses every OPEN; later held boot writes nothing. Variant 89 retains the Savage3D clean session coverage; variants 0-87 retain SuperSavage coverage. |
+| `display_attempt_asd_test.c family_sessions` | Production persistence over simulated reboots: software boot, retry, second hang held, separate successful 2D activation, other-device retry isolation, matching user retry clears session marker/history, clean session success resets the history on the next boot, read-only/missing boot history fail closed. |
+| `display_attempt_asd_test.c family_cuts` | 40 injected count/rearm cuts count one leftover once; 36 retry cuts clear marker/history before consuming the request. Existing 2D ASD storage-cut groups still pass. |
+| Device Manager/Display fixture | With 2D still ready and `attempt_retained`, Display properties keeps the 2D line enabled, displays the existing previous-startup-test explanation for software 3D, and enables the existing Retry control. |
+| Terminal system fixture | With 2D ready and the session hold, CIUKI-ACCEL shows the existing incomplete-start/retry explanation and reads the same ASD fields. |
+| Regression check against integration HEAD's owner/UI sources | New held-session owner assertion and new UI retry-availability assertion fail against the old implementations. |
+
+Exact commands/results and outside-sandbox reruns are in
+`build/codex/savagefam-report.md` (Round 2). Host evidence only. The UI frame
+pin `control-effects` already differs on integration HEAD; the same actual
+hash occurs with this change and with HEAD's Display source and fixture.
+The broad display suite also finds two existing Radeon KMS integration
+problems (missing `radeon_drv.c` preprocessing include, two unregistered
+translation units); those files are outside this lane.
+
+Physical evidence remains required per the earlier table: reproduce the two
+hang/reboot cycle on a board/tester device, verify one software boot then a
+retry and persistent second-failure hold, then explicit Display properties or
+CIUKI-ACCEL RETRY and restart. SuperSavage's hardware path stays unchanged.
