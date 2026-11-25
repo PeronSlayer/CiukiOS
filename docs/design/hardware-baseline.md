@@ -393,8 +393,20 @@ AC'97 codecs their register 7Ch/7Eh ID.
 exclusions, or not the mandated upstream stack), `fallback` (VESA, software GL,
 PIO), `absent` (the chip has the engine, CiukiOS has no path), `not-applicable`
 (no such engine; lead decision 2026-11-25 for Cirrus GD54xx and early Mach64
-GX/CX/VT), `undecided` (a lead decision is pending, e.g. Trio64, NeoMagic and
-HiQV 3D). Every tier carries its basis.
+GX/CX/VT, Trio64, NeoMagic MagicGraph and C&T HiQV), `undecided` (a lead
+decision is pending), `runtime` (PCX-bridged NVIDIA: the detected architecture
+selects the tier through the function's `runtime_families` mapping). Without
+that architecture in the field report, a runtime function cannot establish
+`works`. Every tier carries its basis. These are the Round 2 lead decisions
+of 2026-11-25; the schema retains the existing `not-applicable` spelling.
+
+Driver-matched IDs after 2004 remain in the ledger, tagged `beyond-baseline`
+with a `scope_basis` on the ID. This is coverage metadata, never evidence.
+Voodoo/Voodoo2 3D-only add-in boards remain baseline-era scope despite predating
+1998; their driver is absent and their 2D function is not applicable.
+Banshee/Velocity 3D remains absent pending the Glide3x h3 + Mesa tdfx lane.
+SB16 capture is implemented in `sb16.c` (DSP input and ISA DMA, including
+duplex); its field status stays untested until capture evidence arrives.
 
 **Evidence.** Each entry names the family, the ID entry, the observed IDs, the
 function (or `binding`), the result and its provenance: `host` (test name),

@@ -274,11 +274,11 @@
      "basis": "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D/video chip without a 3D engine; not in the lead's not-applicable list: lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -1391,7 +1391,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "same Gallium r300 route; post-2004 breadth needs a scope decision"
+     "basis": "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)"
     },
     "direct3d": {
      "tier": "absent",
@@ -1921,7 +1921,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: scope decision"
+     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)"
     },
     "direct3d": {
      "tier": "absent",
@@ -2047,7 +2047,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0144"
+     "device": "0144",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2057,7 +2059,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0146"
+     "device": "0146",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2067,12 +2071,16 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0148"
+     "device": "0148",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0149"
+     "device": "0149",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2102,7 +2110,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0160"
+     "device": "0160",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2117,37 +2127,51 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0163"
+     "device": "0163",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0164"
+     "device": "0164",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0165"
+     "device": "0165",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0166"
+     "device": "0166",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0167"
+     "device": "0167",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0168"
+     "device": "0168",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0169"
+     "device": "0169",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2172,42 +2196,58 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0221"
+     "device": "0221",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0222"
+     "device": "0222",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0240"
+     "device": "0240",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0241"
+     "device": "0241",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0242"
+     "device": "0242",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0244"
+     "device": "0244",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0245"
+     "device": "0245",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0247"
+     "device": "0247",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2421,12 +2461,22 @@
      "basis": "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "architecture is resolved at run time (NV18 PCX 4300 vs NV3x/NV4x); tier follows the probed chip"
+     "tier": "runtime",
+     "basis": "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
+     "runtime_families": {
+      "NV04-NV05": "display.nvidia.nv04",
+      "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+     }
     },
     "direct3d": {
-     "tier": "undecided",
-     "basis": "follows the probed chip"
+     "tier": "runtime",
+     "basis": "follows the detected architecture; no architecture in manifest means unresolved",
+     "runtime_families": {
+      "NV04-NV05": "display.nvidia.nv04",
+      "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+     }
     }
    },
    "ids": [
@@ -2498,6 +2548,72 @@
    ]
   },
   {
+   "id": "display.3dfx.voodoo",
+   "class": "display",
+   "name": "3dfx Voodoo Graphics (3D-only add-in)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": null
+   },
+   "functions": {
+    "2d": {
+     "tier": "not-applicable",
+     "basis": "3D-only add-in board; separate display adapter required"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "baseline-era scope (Round 2); no driver; source/lifecycle lane to follow"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0001",
+     "label": "Voodoo Graphics"
+    }
+   ],
+   "upstream": "PCI ID Repository pci.ids 2026.11.22: 121a:0001"
+  },
+  {
+   "id": "display.3dfx.voodoo2",
+   "class": "display",
+   "name": "3dfx Voodoo2 (3D-only add-in)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": null
+   },
+   "functions": {
+    "2d": {
+     "tier": "not-applicable",
+     "basis": "3D-only add-in board; separate display adapter required"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "baseline-era scope (Round 2); no driver; source/lifecycle lane to follow"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "121a",
+     "device": "0002",
+     "label": "Voodoo2"
+    }
+   ],
+   "upstream": "PCI ID Repository pci.ids 2026.11.22: 121a:0002"
+  },
+  {
    "id": "display.3dfx.banshee",
    "class": "display",
    "name": "3dfx Voodoo Banshee / Velocity",
@@ -2517,7 +2633,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "the tdfx 3D owner admits Voodoo3/VSA-100 only (tdfx/tdfx3d.c:14-17 'Never add Banshee'); lead decision needed"
+     "basis": "in scope; pending lane: Glide3x h3 + Mesa tdfx; current tdfx3d owner refuses these IDs (Round 2)"
     },
     "direct3d": {
      "tier": "absent",
@@ -2537,7 +2653,8 @@
      "device": "0004",
      "label": "Velocity 100/200"
     }
-   ]
+   ],
+   "upstream": "Glide3x h3 + M7 tdfx (pending lane, not admitted)"
   },
   {
    "id": "display.3dfx.voodoo3",
@@ -3264,11 +3381,11 @@
      "basis": "native 2D on an eligible VBE mode"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D-only chips; not in the lead's not-applicable list: lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -3339,11 +3456,11 @@
      "basis": "native HiQV 2D"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D-only chips; lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -3779,8 +3896,8 @@
      "basis": "physical ISA DSP/DMA engine; fixed fallback resources must match the board"
     },
     "audio_capture": {
-     "tier": "undecided",
-     "basis": "capture path not recorded in the matrix: lead review"
+     "tier": "implemented",
+     "basis": "sb16.c sb_input_start/halt/cursor/sample; DSP input + ISA DMA, 8/16-bit duplex paths; field capture untested"
     }
    },
    "ids": [
@@ -4898,17 +5015,23 @@
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "269e"
+     "device": "269e",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "27df"
+     "device": "27df",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "2850"
+     "device": "2850",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",

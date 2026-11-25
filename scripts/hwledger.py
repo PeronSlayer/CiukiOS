@@ -40,7 +40,7 @@ MANIFEST_SCHEMA = "ciukios-hwmanifest/1"
 FUNCTIONS = ("2d", "opengl", "direct3d", "audio_playback", "audio_capture", "network", "ata_modes",
              "usb", "input", "power", "optical")
 # Support tiers: what the code provides for the function, never what was observed.
-TIERS = ("implemented", "partial", "fallback", "absent", "not-applicable", "undecided")
+TIERS = ("implemented", "partial", "fallback", "absent", "not-applicable", "undecided", "runtime")
 # Evidence results. "bound": the driver started on that device, the function was
 # not exercised; "detected": the ID was seen without an owning driver.
 RESULTS = ("works", "partial", "fails", "bound", "detected")
@@ -232,8 +232,8 @@ FAMILIES = [
            I("5333", "8904", "Trio3D"), I("5333", "8a13", "Trio3D/2X")]),
     F("display.s3.trio64", "display", "S3 Trio64 / Trio64V+ / Trio64V2", "s3trio64",
       gpu("partial", "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)",
-          "undecided", "2D/video chip without a 3D engine; not in the lead's not-applicable list: lead confirmation pending",
-          "undecided", D3D_NONE),
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)",
+          "not-applicable", D3D_NONE),
       source=T(V + "s3trio64/engine.c", "matches"),
       ids=[I("5333", "8811", "Trio32/64/64V+"), I("5333", "8814", "Trio64UV+"), I("5333", "8901", "Trio64V2/DX-GX")]),
     # ---------------- display: ATI
@@ -291,7 +291,7 @@ FAMILIES = [
       source=RADEON, groups={"R300": "R300 class"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
     F("display.ati.radeon-r4xx", "display", "ATI Radeon R420 / R423 / R430 (X800 family)", "radeon2d",
       gpu("partial", "native radeon2d engine on selected IDs",
-          "absent", "same Gallium r300 route; post-2004 breadth needs a scope decision",
+          "absent", "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)",
           "absent", D3D_NONE),
       source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
     # ---------------- display: NVIDIA
@@ -313,21 +313,32 @@ FAMILIES = [
       upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
     F("display.nvidia.nv3x-nv4x", "display", "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP", "nv2d",
       gpu("partial", "native nv2d engine",
-          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: scope decision",
+          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)",
           "absent", D3D_NONE),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
       upstream="MG21 drivers/nouveau/nv30 (proposed)"),
     F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)", "nv2d",
       gpu("partial", "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)",
-          "undecided", "architecture is resolved at run time (NV18 PCX 4300 vs NV3x/NV4x); tier follows the probed chip",
-          "undecided", "follows the probed chip"),
+          "runtime", "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
+          "runtime", "follows the detected architecture; no architecture in manifest means unresolved"),
       source=NV2D, vendor="10de", select=["00f0-00ff"]),
     # ---------------- display: 3dfx
+    F("display.3dfx.voodoo", "display", "3dfx Voodoo Graphics (3D-only add-in)", None,
+      gpu("not-applicable", "3D-only add-in board; separate display adapter required",
+          "absent", "baseline-era scope (Round 2); no driver; source/lifecycle lane to follow",
+          "absent", D3D_NONE), ids=[I("121a", "0001", "Voodoo Graphics")],
+      upstream="PCI ID Repository pci.ids 2026.11.22: 121a:0001"),
+    F("display.3dfx.voodoo2", "display", "3dfx Voodoo2 (3D-only add-in)", None,
+      gpu("not-applicable", "3D-only add-in board; separate display adapter required",
+          "absent", "baseline-era scope (Round 2); no driver; source/lifecycle lane to follow",
+          "absent", D3D_NONE), ids=[I("121a", "0002", "Voodoo2")],
+      upstream="PCI ID Repository pci.ids 2026.11.22: 121a:0002"),
     F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
-          "absent", "the tdfx 3D owner admits Voodoo3/VSA-100 only (tdfx/tdfx3d.c:14-17 'Never add Banshee'); lead decision needed",
+          "absent", "in scope; pending lane: Glide3x h3 + Mesa tdfx; current tdfx3d owner refuses these IDs (Round 2)",
           "absent", D3D_NONE),
-      source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")]),
+      source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")],
+      upstream="Glide3x h3 + M7 tdfx (pending lane, not admitted)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
@@ -422,10 +433,10 @@ FAMILIES = [
       source=T(V + "vmwaresvga/driver.c", "matches"), ids=[I("15ad", "0405", "SVGA II")]),
     F("display.neomagic", "display", "NeoMagic MagicGraph 128 / 128V / 128ZV / 128ZV+ / 128XD / 256AV / 256ZX / 256XL+", "neomagic",
       gpu("partial", "native 2D on an eligible VBE mode",
-          "undecided", "2D-only chips; not in the lead's not-applicable list: lead confirmation pending", "undecided", D3D_NONE),
+          "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
       source=T(V + "neomagic/driver.c", "matches"), vendor="10c8", select=["0000-ffff"]),
     F("display.chips.hiqv", "display", "Chips & Technologies 65550 / 65554 / 65555 (HiQV)", "chipshiqv",
-      gpu("partial", "native HiQV 2D", "undecided", "2D-only chips; lead confirmation pending", "undecided", D3D_NONE),
+      gpu("partial", "native HiQV 2D", "not-applicable", "no 3D engine (Round 2 lead decision 2026-11-25)", "not-applicable", D3D_NONE),
       source=T(V + "chipshiqv/chipshiqv.c", "hiqv_matches"), vendor="102c", select=["0000-ffff"]),
     F("display.vesa", "display", "Any VBE 2.0+ adapter (generic framebuffer)", "vesa",
       gpu("fallback", "VBE linear framebuffer + shared software renderer (docs/design/hardware-baseline.md)",
@@ -455,7 +466,7 @@ FAMILIES = [
       notes="Codec IDs are AC'97 registers 7Ch/7Eh, not PCI IDs; the device inventory does not report them yet, so bundles cannot attribute evidence to a codec."),
     F("audio.creative.sb16", "audio", "Creative Sound Blaster 16 (ISA)", "sb16",
       {"audio_playback": fn("implemented", "physical ISA DSP/DMA engine; fixed fallback resources must match the board"),
-       "audio_capture": fn("undecided", "capture path not recorded in the matrix: lead review")},
+       "audio_capture": fn("implemented", "sb16.c sb_input_start/halt/cursor/sample; DSP input + ISA DMA, 8/16-bit duplex paths; field capture untested")},
       ids=[L("sb16", "Sound Blaster 16 (legacy ISA)")], bus="legacy"),
     F("audio.ess.maestro", "audio", "ESS Maestro-1 / Maestro-2 / Maestro-2E", "maestro",
       {"audio_playback": fn("implemented", "codec/APU/WaveCache engine (Linux v6.12 es1968.c)"),
@@ -656,6 +667,18 @@ def entry_key(e):
             parts.append(f"{k}={e[k]}")
     return ":".join(parts)
 
+def beyond_baseline(entry):
+    """Known later refreshes retained from driver matches, without qualification."""
+    vendor, device = entry.get("vendor"), entry.get("device", "")
+    if vendor == "10de" and device:
+        n = int(device, 16)
+        if n in (0x0144, 0x0146, 0x0148, 0x0149, 0x0160, 0x0163, 0x0164, 0x0165,
+                 0x0166, 0x0167, 0x0168, 0x0169) or 0x0220 <= n <= 0x024f:
+            return "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
+    if vendor == "8086" and device in ("27df", "269e", "2850"):
+        return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
+    return None
+
 def build_families(root=ROOT, upstream_root=None):
     """(families for the ledger, errors). Hand-listed IDs are checked against the
     driver's own match site; selected IDs are taken from it."""
@@ -713,6 +736,15 @@ def build_families(root=ROOT, upstream_root=None):
             fam["upstream"] = spec["upstream"]
         if spec["notes"]:
             fam["notes"] = spec["notes"]
+        if fam["id"] == "display.nvidia.pcx-bridged":
+            for name in ("opengl", "direct3d"):
+                fam["functions"][name] = dict(fam["functions"][name], runtime_families={
+                    "NV04-NV05": "display.nvidia.nv04", "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x"})
+        for entry in ids:
+            basis = beyond_baseline(entry)
+            if basis:
+                entry["scope"], entry["scope_basis"] = "beyond-baseline", basis
         families.append(fam)
     for key, (found, used) in sorted(coverage.items()):
         used_devices = {d for v, d in used}
@@ -1234,8 +1266,19 @@ def check(ledger, root=ROOT, upstream_root=None):
                 errors.append(f"{fam['id']}: unknown function {name}")
         if any(f["tier"] in ("implemented", "partial") for f in fam["functions"].values()) and not fam["owner"]["driver"]:
             errors.append(f"{fam['id']}: a supported tier needs an owning driver")
-        if not fam["owner"]["driver"] and any(f["tier"] not in ("absent", "undecided") for f in fam["functions"].values()):
-            errors.append(f"{fam['id']}: no driver, so every tier must be absent or undecided")
+        if not fam["owner"]["driver"] and any(f["tier"] not in ("absent", "undecided", "not-applicable") for f in fam["functions"].values()):
+            errors.append(f"{fam['id']}: no driver, so every tier must be absent, undecided or not-applicable")
+        for name, function in fam["functions"].items():
+            targets = function.get("runtime_families", {})
+            if (function["tier"] == "runtime") != bool(targets):
+                errors.append(f"{fam['id']}.{name}: runtime tier needs runtime_families, other tiers forbid it")
+            for target in targets.values():
+                peer = next((f for f in ledger["families"] if f["id"] == target), None)
+                if not peer or name not in peer["functions"] or peer["functions"][name]["tier"] == "runtime":
+                    errors.append(f"{fam['id']}.{name}: invalid runtime family {target}")
+        for entry in fam["ids"]:
+            if (entry.get("scope") == "beyond-baseline") != bool(entry.get("scope_basis")):
+                errors.append(f"{fam['id']}: beyond-baseline needs scope_basis")
     if upstream_root:
         e2, n2 = check_upstream(ledger["families"], upstream_root)
         errors += e2
@@ -1261,7 +1304,8 @@ def entry_status(fam, entry_k, evidence):
         return "untested", per
     if fails and not works:
         return "fails", per
-    if not fails and wanted and all(n in works for n in wanted) and not any("partial" in per[n] for n in works):
+    unresolved = any(f["tier"] == "runtime" for f in fam["functions"].values())
+    if not fails and wanted and not unresolved and all(n in works for n in wanted) and not any("partial" in per[n] for n in works):
         return "works", per
     return "partial", per
 
@@ -1277,6 +1321,7 @@ def report(ledger, fmt="md", all_entries=False):
                               if e["family"] == fam["id"] and e["entry"] == k and e["tier"] in FIELD_TIERS} - {None})
             rows.append({"family": fam["id"], "class": fam["class"], "entry": k, "label": entry.get("label", ""),
                          "driver": fam["owner"]["driver"], "status": status,
+                         "scope": entry.get("scope", "baseline"), "scope_basis": entry.get("scope_basis"),
                          "functions": {n: sorted(r) for n, r in sorted(per.items())},
                          "tiers": {n: f["tier"] for n, f in fam["functions"].items()},
                          "lab_evidence": sorted({f"{e['tier']}:{e['function']}={e['result']}" for e in lab}),
@@ -1306,11 +1351,11 @@ def report(ledger, fmt="md", all_entries=False):
         if not sel:
             continue
         out += ["", f"## {title}: " + ("every ID entry" if all_entries else "devices with field reports"), "",
-                "| Family | ID entry | Device | Status | Field results | Lab evidence | Reports |",
-                "| --- | --- | --- | --- | --- | --- | --- |"]
+                "| Family | ID entry | Device | Scope | Status | Field results | Lab evidence | Reports |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for r in sel:
             res = "; ".join(f"{n}: {'/'.join(v)}" for n, v in r["functions"].items()) or "-"
-            out.append(f"| {r['family']} | `{r['entry']}` | {r['label'] or '-'} | {r['status']} | {res} | "
+            out.append(f"| {r['family']} | `{r['entry']}` | {r['label'] or '-'} | {r['scope']} | {r['status']} | {res} | "
                        f"{', '.join(r['lab_evidence']) or '-'} | {', '.join(r['reports']) or '-'} |")
     out += ["", "## Unknown devices (seen in reports, not in the ledger: no support claim)", ""]
     if unknown:
