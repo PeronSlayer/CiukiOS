@@ -31,6 +31,19 @@ build_test() {
   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
   -I "$root/src/kernel/drivers/crystal/compat" \
   -c "$root/tests/host/audio/crystal_test.c" -o "$out/crystal_test.o"
+ # fx-audioqual: the unmodified Linux Maestro3/Allegro unit over the same seam.
+ local -a maestro3_objects=()
+ for unit in native port firmware upstream; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/maestro3/compat" \
+   -c "$root/src/kernel/drivers/maestro3/$unit.c" -o "$out/maestro3_$unit.o"
+  maestro3_objects+=("$out/maestro3_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/maestro3/compat" \
+  -c "$root/tests/host/audio/maestro3_test.c" -o "$out/maestro3_test.o"
  clang -std=c17 -g -Wall -Wextra -Werror "$@" \
  -include "$root/apps/desktop/master_registry.h" -c "$root/sdk/libreg/transport.c" -o "$out/audio_preference_transport.o"
  clang -std=c17 -g -Wall -Wextra -Werror -Wno-macro-redefined "$@" \
@@ -40,7 +53,7 @@ build_test() {
  -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=fs_lock_acquired \
  -DFS_HOST -DCIUKI_DEVICE_PREFERENCES_TEST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" -I "$pref_include" \
  "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
- "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
+ "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
  "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/midi_service.c" "$root/src/kernel/audio/opl3.c" \
  "$root/src/kernel/lib/sha256.c" \
@@ -59,6 +72,12 @@ if [[ ${1:-} == --dosproof ]]; then
  export CIUKI_AUDIO_DOSPROOF=1
  host_run_group audio-publication group_audio
  host_summary audio-publication
+ exit
+fi
+if [[ ${1:-} == --maestro3 ]]; then
+ export CIUKI_MAESTRO3_ONLY=1
+ host_run_group maestro3 group_audio
+ host_summary maestro3
  exit
 fi
 if [[ ${1:-} == --crystal ]]; then
@@ -185,6 +204,18 @@ group_crystal_target() {
  python3 "$root/tests/host/audio/crystal_symbols.py" "$out"
 }
 host_run_group crystal-target group_crystal_target
+group_maestro3_target() {
+ # fx-audioqual: embedded ASSP images equal the pinned linux-firmware bytes;
+ # the unmodified upstream unit builds under kernel target/frame rules; and the
+ # whole Maestro3 object set exports only maestro3_* names.
+ python3 "$root/src/kernel/drivers/maestro3/firmware.py" --check
+ for unit in native port firmware upstream; do
+  clang "${target_flags[@]}" -I "$root/src/kernel/drivers/maestro3/compat" \
+   -c "$root/src/kernel/drivers/maestro3/$unit.c" -o "$out/maestro3_${unit}_i686.o"
+ done
+ python3 "$root/tests/host/audio/maestro3_symbols.py" "$out"
+}
+host_run_group maestro3-target group_maestro3_target
 
 group_render_codegen() {
 # Pin the gain operation's actual lowering, including the high half needed

@@ -405,6 +405,12 @@ def main() -> int:
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Maestro3/Allegro: unmodified Linux v6.12 maestro3.c and private glue.
+    maestro3_recipe = runpy.run_path(str(SRC / "drivers/maestro3/build.py"))
+    for c in maestro3_recipe["sources"]():
+        o = OBJ / ("maestro3_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *maestro3_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
