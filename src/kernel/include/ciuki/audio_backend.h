@@ -14,7 +14,7 @@ enum audio_backend_kind {
     AUDIO_TRIDENT_DX=14, AUDIO_TRIDENT_NX=15, AUDIO_ALI5451=16,
     AUDIO_CS4281=17, AUDIO_CS46XX=18, AUDIO_MAESTRO3=19,
     AUDIO_SOLO1=20, AUDIO_AU8820=21, AUDIO_AU8830=22, AUDIO_AU8810=23,
-    AUDIO_EMU10K1X=24
+    AUDIO_EMU10K1X=24, AUDIO_SIS7018=25
 };
 struct audio_transport {
     uint64_t published, retired, fetched, generation_fetched, frame_base;

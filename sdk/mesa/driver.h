@@ -46,6 +46,11 @@ struct cm_driver {
     /* -1 queries support; nonnegative sets the DRI drawable interval. */
     int (*swap_interval)(void *,int);
     int (*wait_swap)(void *);
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10), optional:
+     * nonzero once the device's DRI1 module page-flipped the client's planes
+     * (cm_display.page_flip, Mesa's FLIP instead of the swap blit): every
+     * swap then shows its frame itself and the kernel refuses PRESENT. */
+    int (*flipped)(void *);
 
 };
 extern const struct cm_driver *const cm_drivers[];

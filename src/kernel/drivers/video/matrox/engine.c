@@ -162,6 +162,10 @@ int matrox_engine_dma_sync(struct matrox_engine *s)
             status=rd(s,M_STATUS);
             if(status!=UINT32_MAX && (status&0x30001u)==0x20000u) { s->dma_pending=false;return 0; }
         }
+        /* fx-legacydrm: a pending soft trap (softrapen) is acknowledged by the
+         * module's interrupt, or here by its polled service (G400 spec 4.1.9.2
+         * step 14: the channel stays stopped until ICLEAR and PRIMEND). */
+        if((status&1u) && s->dma_service) (void)s->dma_service(s->dma_service_arg);
         uint64_t now=s->io.now_us(s->io.ctx);
         if(now-start>=WAIT_US) return -ETIMEDOUT;
         if(s->pause && now-slice>=SLICE_US) { int e=s->pause(s->pause_arg);if(e) return e;slice=now; }

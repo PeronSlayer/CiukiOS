@@ -7,6 +7,7 @@ struct nf_model {
     uint16_t phy[32];
     unsigned phy_address, tx_cursor, rx_cursor, tx_packets, rx_packets, writes, mii_ops;
     unsigned stop_reads, reset_count, phy_resets, latch_reads, warm_recovery;
+    unsigned format, monitor_stage, stats_reads;
     uint8_t transmitted[NET_FRAME_MAX];
     unsigned transmitted_length;
     bool tx_auto, tx_error, retry_error, absent, mii_stuck, mii_error, phy_reset_stuck;
@@ -18,22 +19,29 @@ static const uint8_t nf_model_mac[6] = {0x52,0x54,0,0x12,0x34,0x56};
 static uint32_t *nf_model_desc(struct nf_model *m, bool tx, unsigned slot)
 {
     unsigned base = m->regs[(tx ? 0x100 : 0x104) / 4];
-    return model_dma(base + slot * 8, 8);
+    return model_dma(base + slot * (m->format == 3 ? 16 : 8), m->format == 3 ? 16 : 8);
+}
+static uint32_t *nf_model_flags(struct nf_model *m, uint32_t *r)
+{ return r + (m->format == 3 ? 3 : 1); }
+static uint32_t nf_model_address(struct nf_model *m, uint32_t *r)
+{
+    if (m->format == 3) { CHECK(!r[0] && !r[2]); return r[1]; }
+    return r[0];
 }
 static void nf_model_dma_ready(struct nf_model *m)
 {
     struct netif *d = m->bus.device;
     CHECK(d->dma && page_count == 7 && m->regs[0x104 / 4] == d->dma_phys);
     CHECK(m->regs[0x100 / 4] == d->dma_phys + 256 && m->regs[0x108 / 4] == 0x70003);
-    CHECK(m->regs[0x90 / 4] == 1564 && m->regs[0x13c / 4] == 0x0200010);
+    CHECK(m->regs[0x90 / 4] == 1564 && m->regs[0x13c / 4] == (m->format == 1 ? 0x0200010u : 0x1e08000u));
     for (unsigned i = 0; i < 8; i++) {
         uint32_t *r = nf_model_desc(m, false, i);
-        CHECK(r[0] == d->dma_phys + 4096 + i * 2048 && r[1] == 0x8000061c);
-        CHECK(r[0] + 2048 <= d->dma_phys + 7 * PAGE_SIZE);
+        CHECK(nf_model_address(m, r) == d->dma_phys + 4096 + i * 2048 && *nf_model_flags(m, r) == 0x8000061c);
+        CHECK(nf_model_address(m, r) + 2048 <= d->dma_phys + 7 * PAGE_SIZE);
     }
     for (unsigned i = 0; i < 4; i++) {
         uint32_t *t = nf_model_desc(m, true, i);
-        CHECK(t[0] == d->dma_phys + 20480 + i * 2048 && !t[1]);
+        CHECK(nf_model_address(m, t) == d->dma_phys + 20480 + i * 2048 && !*nf_model_flags(m, t));
     }
     for (unsigned i = 0; i < 3; i++) if (i != 1 || d->claims[i] >= 0)
         CHECK(registry_valid(d->claims[i], d->claim_generation[i]));
@@ -45,14 +53,16 @@ static void nf_model_tx(struct nf_model *m)
     CHECK(model_get(m->bus.pci + 4, 2) & 4);
     for (unsigned n = 0; n < 4; n++) {
         uint32_t *t = nf_model_desc(m, true, m->tx_cursor);
-        if (!(t[1] & 0x80000000)) break;
-        CHECK(t[0] == m->bus.device->dma_phys + 20480 + m->tx_cursor * 2048);
-        unsigned len = (t[1] & 0xffff) + 1;
-        CHECK(len >= 60 && len <= NET_FRAME_MAX && (t[1] & 0x10000));
-        memcpy(m->transmitted, model_dma(t[0], len), len); m->transmitted_length = len;
-        t[1] &= ~0x80000000u;
-        if (m->tx_error) t[1] |= 0x40000000;
-        if (m->retry_error) t[1] |= 0x40080000;
+        uint32_t *flags = nf_model_flags(m, t), address = nf_model_address(m, t);
+        if (!(*flags & 0x80000000)) break;
+        CHECK(address == m->bus.device->dma_phys + 20480 + m->tx_cursor * 2048);
+        unsigned len = (*flags & (m->format == 1 ? 0xffff : 0x3fff)) + 1;
+        CHECK(len >= 60 && len <= NET_FRAME_MAX && (*flags & (m->format == 1 ? 0x10000 : 0x20000000)));
+        memcpy(m->transmitted, model_dma(address, len), len); m->transmitted_length = len;
+        *flags &= ~0x80000000u;
+        if (m->tx_error) *flags |= 0x40000000;
+        if (m->retry_error) *flags |= m->format == 1 ? 0x40080000 : 0x40040000;
+        if (m->format == 3 && (m->tx_error || m->retry_error)) m->regs[0x2a0 / 4]++;
         m->tx_packets++; m->regs[0] |= m->tx_error || m->retry_error ? 8 : 16;
         m->tx_cursor = (m->tx_cursor + 1) % 4;
     }
@@ -64,7 +74,11 @@ static uint32_t nf_model_read(void *arg, volatile void *mapping, unsigned reg)
     cycles += m->bus.read_cost;
     if (m->absent) return UINT32_MAX;
     if ((reg == 0x88 || reg == 0x98) && m->stop_stuck) { m->stop_reads++; return 1; }
-    return m->regs[reg / 4];
+    uint32_t result = m->regs[reg / 4];
+    if (reg >= 0x280 && reg <= 0x2d0) {
+        CHECK(m->format == 3); m->stats_reads++; m->regs[reg / 4] = 0;
+    }
+    return result;
 }
 static void nf_model_write(void *arg, volatile void *mapping, unsigned reg, uint32_t value)
 {
@@ -74,9 +88,20 @@ static void nf_model_write(void *arg, volatile void *mapping, unsigned reg, uint
     CHECK((host_flags & 0x200) || reg == 0 || reg == 4); /* IRQ never touches PHY/engines */
     m->writes++;
     if (m->absent) return;
+    /* Independently enforce the upstream shutdown order, even if firmware
+     * left monitoring active with both packet engines idle. */
+    if (reg == 0x184 && !value && !m->mii_ops) { CHECK(!m->monitor_stage); m->monitor_stage = 1; }
+    if (reg == 0x188 && !m->mii_ops) {
+        CHECK(m->monitor_stage == 1 && value == (0x123456u & ~0x100000u)); m->monitor_stage = 2;
+    }
+    if (reg == 0x180 && value == 0xf && !m->mii_ops) {
+        CHECK(m->monitor_stage == 2 || (m->monitor_stage == 1 && !(m->regs[0x188 / 4] & 0x100000)));
+        m->monitor_stage = 3;
+    }
     if (!reg || reg == 0x180) { m->regs[reg / 4] &= ~value; return; } /* W1C */
     if (reg == 0x88 || reg == 0x98) return; /* status W1C, busy is read-only */
     if (reg == 0x190) {
+        if (!m->mii_ops) CHECK(m->monitor_stage == 3 && !m->regs[0x184 / 4] && !(m->regs[0x188 / 4] & 0x100000));
         if (value == 0x8000) { if (!m->mii_stuck) m->regs[reg / 4] = 0; return; }
         m->mii_ops++; m->regs[reg / 4] = 0x8000;
         if (m->mii_stuck) return;
@@ -100,6 +125,7 @@ static void nf_model_write(void *arg, volatile void *mapping, unsigned reg, uint
         }
         return;
     }
+    if (reg == 0x144) CHECK((value & 0xc02300u) == (m->format == 1 ? 0u : m->format == 2 ? 0x2100u : 0xc02200u));
     m->regs[reg / 4] = value;
     if (reg == 0x144) {
         if (value & 0x10) { m->reset_count++; m->tx_cursor = m->rx_cursor = 0; }
@@ -124,6 +150,9 @@ static void nf_model_setup(struct nf_model *m, struct netif *d, unsigned id)
 {
     memset(m, 0, sizeof(*m)); model_setup(&m->bus, d, M_RTL);
     functions[1].vendor = 0x10de; functions[1].device = id; functions[1].command = 2;
+    m->format = id == 0x01c3 || id == 0x0066 || id == 0x00d6 ? 1 :
+        id == 0x0086 || id == 0x008c || id == 0x00e6 || id == 0x00df ? 2 : 3;
+    m->regs[0x188 / 4] = 0x123456; m->regs[0x184 / 4] = 8; m->regs[0x180 / 4] = 0xf;
     functions[1].bar[0] = 0xf0000000; model_put(m->bus.pci + 4, 0xabcd0002, 4);
     m->regs[0xa8 / 4] = 0x00123456; m->regs[0xac / 4] = 0x5254;
     m->phy_address = 1; m->phy[1] = 0x782c; m->phy[2] = 0x1234; m->phy[3] = 0x5678;
@@ -144,11 +173,12 @@ static bool nf_model_rx(struct nf_model *m, const uint8_t *data, unsigned length
     if (!(m->regs[0x8c / 4] & 0x80) && !own && !group) return false;
     CHECK(model_get(m->bus.pci + 4, 2) & 4);
     uint32_t *r = nf_model_desc(m, false, m->rx_cursor);
-    if (!(r[1] & 0x80000000)) { m->regs[0] |= 4; return false; }
-    CHECK((r[1] & 0xffff) == 1564 && length <= 1564);
-    CHECK(r[0] == m->bus.device->dma_phys + 4096 + m->rx_cursor * 2048);
-    memcpy(model_dma(r[0], length), data, length);
-    r[1] = 0x10000 | length | extra; m->regs[0] |= 2; m->rx_packets++;
+    uint32_t *flags = nf_model_flags(m, r), address = nf_model_address(m, r);
+    if (!(*flags & 0x80000000)) { m->regs[0] |= 4; return false; }
+    CHECK((*flags & 0x3fff) == 1564 && length <= 1564);
+    CHECK(address == m->bus.device->dma_phys + 4096 + m->rx_cursor * 2048);
+    memcpy(model_dma(address, length), data, length);
+    *flags = (m->format == 1 ? 0x10000 : 0x20000000) | length | extra; m->regs[0] |= 2; m->rx_packets++;
     m->rx_cursor = (m->rx_cursor + 1) % 8; return true;
 }
 static void nf_model_irq(struct nf_model *m, struct netif *d, bool expected)
@@ -172,7 +202,7 @@ static void test_forcedeth_traffic(unsigned id)
     CHECK(d.speed == 100 && d.duplex == 2 && !memcmp(d.address, nf_model_mac, 6));
     CHECK(m.warm_recovery == 1);
     CHECK((m.phy[4] & 0xde0) == 0xde0 && (m.phy[0] & 0x1200) == 0x1200 && m.phy_resets == 1);
-    CHECK(m.regs[1] == 0xff && m.regs[0x8c / 4] == 0x7f0028);
+    CHECK(m.regs[1] == (m.format == 3 ? 0xdfu : 0xffu) && m.regs[0x8c / 4] == 0x7f0028);
     CHECK(!m.regs[0xb8 / 4] && !m.regs[0xbc / 4] && m.regs[0xb0 / 4] == 1);
     uint8_t frame[NET_FRAME_MAX]; memset(frame, 0x42, sizeof(frame)); memcpy(frame, d.address, 6);
     frame[12] = 8; frame[13] = 0;
@@ -252,7 +282,7 @@ static void test_forcedeth_admission(void)
     struct nf_model m; struct netif d;
     for (unsigned scenario = 0; scenario < 13; scenario++) {
         nf_model_setup(&m, &d, 0x0066);
-        if (scenario == 0) functions[1].device = 0x0086;
+        if (scenario == 0) functions[1].device = 0x0268;
         if (scenario == 1) g_boot.flags |= CBI_F_SAFE_MODE;
         if (scenario == 2) functions[1].bar[0] |= 1;
         if (scenario == 3) m.regs[0x84 / 4] = 1; /* firmware active: zero device writes */
@@ -276,10 +306,12 @@ static void test_forcedeth_admission(void)
     CHECK(!memcmp(d.address, nf_model_mac, 6) && !d.phy); CHECK(!netif_stop(&d));
     nf_model_setup(&m, &d, 0x0066); m.phy[0] = 0x0800;
     CHECK(!nf_model_attach(&m, &d) && !(m.phy[0] & 0x0800)); CHECK(!netif_stop(&d));
+    nf_model_setup(&m, &d, 0x00d6); m.regs[0x188 / 4] &= ~0x100000u;
+    CHECK(!nf_model_attach(&m, &d) && m.monitor_stage == 3); CHECK(!netif_stop(&d));
 }
-static void test_forcedeth_power(void)
+static void test_forcedeth_power(unsigned id)
 {
-    struct nf_model m; struct netif *d = devices[0]; nf_model_setup(&m, d, 0x0066);
+    struct nf_model m; struct netif *d = devices[0]; nf_model_setup(&m, d, id);
     CHECK(!nf_model_attach(&m, d)); device_count = 1;
     CHECK(!netif_promiscuous(d, d->generation, true));
     unsigned pages = page_count; gen_t gen = d->generation; uint8_t *dma = d->dma;
@@ -295,10 +327,12 @@ static void test_forcedeth_power(void)
         CHECK(d->stats.tx_errors == errors + 1);
         for (unsigned i = 0; i < 4; i++) CHECK(!d->tx_used[i]);
         m.regs[0xa8 / 4] = m.regs[0xac / 4] = m.regs[0x10c / 4] = 0;
+        m.mii_ops = m.monitor_stage = 0;
+        m.regs[0x188 / 4] = 0x123456; m.regs[0x184 / 4] = 8;
         CHECK(!net_power_resume() && d->running && d->ready && !d->suspended);
         CHECK(d->generation == gen && d->dma == dma && page_count == pages && !releases);
         CHECK(!memcmp(d->address, nf_model_mac, 6) && (m.regs[0x8c / 4] & 0x80));
-        CHECK(m.regs[1] == 0xff && !d->quarantined);
+        CHECK(m.regs[1] == (m.format == 3 ? 0xdfu : 0xffu) && !d->quarantined);
         m.tx_auto = true; nf_model_tx(&m);
         CHECK(m.tx_packets == transmitted && !netif_poll(d) && !d->queue_count);
         CHECK(!netif_transmit(d, d->generation, frame, 60));
@@ -455,10 +489,71 @@ static void test_forcedeth_pause(void)
     CHECK(d.link == NET_LINK_UP && (m.regs[0x8c / 4] & 8));
     CHECK(!netif_stop(&d));
 }
+static void test_forcedeth_formats(void)
+{
+    const unsigned ids[] = {0x00d6,0x0086,0x0056,0x0037};
+    for (unsigned n = 0; n < ARRAY_SIZE(ids); n++) {
+        struct nf_model m; struct netif d; nf_model_setup(&m, &d, ids[n]);
+        m.regs[0xc0 / 4] = 0x10000000; m.phy[1] |= 0x100; m.phy[10] = 0x800;
+        CHECK(!nf_model_attach(&m, &d));
+        CHECK(d.speed == 1000 && m.regs[0x13c / 4] == (m.format == 1 ? 0x0200010u : 0xfe08000u));
+        CHECK(!m.regs[0x148 / 4] && !m.regs[0x14c / 4] && !m.regs[0x300 / 4]);
+        CHECK(!!(m.regs[0x9c / 4] & 0x80000000) == (m.format != 1));
+        uint8_t frame[80] = {0}; memcpy(frame, d.address, 6); frame[12] = 8;
+        m.tx_error = true; CHECK(!netif_transmit(&d, d.generation, frame, 60)); netif_poll(&d);
+        CHECK(d.stats.tx_errors == 1 && !d.quarantined);
+        m.tx_error = false; m.retry_error = true;
+        unsigned seed = m.regs[0x9c / 4];
+        CHECK(!netif_transmit(&d, d.generation, frame, 60)); netif_poll(&d);
+        CHECK(d.stats.tx_errors == 2 && m.regs[0x9c / 4] != seed && !d.quarantined);
+        /* Each format's CRC, soft framing and ERROR4 encodings. */
+        CHECK(nf_model_rx(&m, frame, 60, m.format == 1 ? 0x48000000 : 0x40400000));
+        CHECK(!netif_poll(&d) && d.stats.rx_errors == 1 && !d.quarantined);
+        CHECK(nf_model_rx(&m, frame, 61, m.format == 1 ? 0x60040000 : 0x43000000));
+        struct net_packet packet; CHECK(netif_poll(&d) && netif_pop(&d, &packet) && packet.length == 60);
+        frame[12] = 0; frame[13] = 46;
+        CHECK(nf_model_rx(&m, frame, 80, m.format == 1 ? 0x44000000 : 0x40200000));
+        CHECK(netif_poll(&d) && netif_pop(&d, &packet) && packet.length == 60);
+        m.retry_error = false; m.tx_auto = false;
+        for (unsigned i = 0; i < 4; i++) CHECK(!netif_transmit(&d, d.generation, frame, 60));
+        CHECK(netif_transmit(&d, d.generation, frame, 60) == -16);
+        m.tx_auto = true; nf_model_tx(&m); netif_poll(&d);
+        CHECK(!d.quarantined);
+        for (unsigned i = 0; i < 4; i++) CHECK(!d.tx_used[i]);
+        if (m.format == 3) {
+            CHECK(m.stats_reads == 21);
+            m.regs[0x2bc / 4] = 1; /* same CRC event, no duplicate error */
+            g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.tx_errors == 2 && d.stats.rx_errors == 1 && m.stats_reads == 42);
+            CHECK(nf_private(&d)->counters[8] == 2 && nf_private(&d)->counters[15] == 1);
+            for (unsigned i = 0; i < 21; i++) CHECK(!m.regs[0x280 / 4 + i]);
+            m.regs[0x294 / 4] = 3; m.regs[0x2b8 / 4] = 4;
+            g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.tx_errors == 5 && d.stats.rx_errors == 5);
+            g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.tx_errors == 5 && d.stats.rx_errors == 5);
+            m.regs[0x2c0 / 4] = 3; g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.rx_errors == 8);
+            m.regs[0x2a8 / 4] = 4; g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.rx_errors == 8); /* no underflow as extra-byte catches up */
+            m.regs[0x2c0 / 4] = 5; g_ticks += 1000; netif_poll(&d);
+            CHECK(d.stats.rx_errors == 9);
+            m.regs[0x280 / 4] = UINT32_MAX; g_ticks += 1000; netif_poll(&d);
+            CHECK(nf_private(&d)->counters[0] == UINT32_MAX && !d.quarantined);
+            /* High DMA words cannot escape the i686 DMA arena. */
+            nf_model_desc(&m, false, d.rx_head)[0] = 1;
+            netif_poll(&d); CHECK(d.quarantined && page_count == 7 && !releases);
+        } else CHECK(!netif_stop(&d));
+    }
+    puts("PASS forcedeth formats: v1/v2/v3 error/length bits, legacy retry, gigabit watermark, high DMA bounds, V1 read-clear stats and merged errors");
+}
 static void test_forcedeth(void)
 {
-    test_forcedeth_traffic(0x01c3); test_forcedeth_traffic(0x0066);
-    test_forcedeth_errors(); test_forcedeth_admission(); test_forcedeth_power();
+    const unsigned ids[] = {0x01c3,0x0066,0x00d6,0x0086,0x008c,0x00e6,0x00df,0x0056,0x0057,0x0037,0x0038};
+    for (unsigned i = 0; i < ARRAY_SIZE(ids); i++) {
+        test_forcedeth_traffic(ids[i]); test_forcedeth_power(ids[i]);
+    }
+    test_forcedeth_formats(); test_forcedeth_errors(); test_forcedeth_admission();
     test_forcedeth_phys(); test_forcedeth_fallback(); test_forcedeth_pause();
-    puts("PASS forcedeth: MCP/nForce2 MMIO/PHY/DMA, traffic/wrap, IRQ/poll, filters/link, faults, admission, suspend/resume");
+    puts("PASS forcedeth: eleven MCP/nForce/nForce2/nForce3/CK804/MCP04 IDs MMIO/PHY/DMA, traffic/wrap, IRQ/poll, filters/link, faults, admission, suspend/resume");
 }

@@ -71,7 +71,7 @@ static void clear_profiles(void) {
         clear_oracle_init(&oracle);m.oracle=&oracle;
         clear_rectangles(ctx,&oracle,profile?0xffffu:0x00ffffffu,d.stencil_bits);
         clear_masks(&oracle,d.stencil_bits,24);
-        m.oracle=NULL;clear_oracle_free(&oracle);cm_destroy(ctx);sis_mesa_destroy(m.drm);assert(!m.allocations);free(d.aperture);free(d.framebuffer);
+        m.oracle=NULL;clear_oracle_free(&oracle);cm_destroy(ctx);sis_mesa_destroy(m.drm);assert(!m.allocations && !sis_mesa_unclean_takedowns());free(d.aperture);free(d.framebuffer);
     }
     puts("PASS SiS repeated clear/swap pixel rectangles, RGB565/D16 and ARGB8888/D24S8, scissor/empty clip, depth disable, colour/stencil masks and values, front/back and packed Z/S isolation");
 }
@@ -112,6 +112,6 @@ int main(void) {
      * (one C-fire counted here), followed by the scene's triangle. */
     assert(m.triangles==20 && m.swaps==10);
     rejects(&m);triangle();assert(!cm_swap(ctx) && m.triangles==21);glDeleteTextures(2,textures);cm_destroy(ctx);
-    sis_mesa_destroy(m.drm);assert(!m.allocations);free(ap);free(rawfb);
+    sis_mesa_destroy(m.drm);assert(!m.allocations && !sis_mesa_unclean_takedowns());free(ap);free(rawfb);
     puts("Complete Mesa SiS: Q3 blend/depth/512+8 textures/LINEAR/REPEAT+CLAMP/MODULATE/multitexture, 10 GPU frames, zero software spans PASS");
 }

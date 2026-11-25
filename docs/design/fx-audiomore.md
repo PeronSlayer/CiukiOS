@@ -241,3 +241,46 @@ and [emu8000.c](https://github.com/torvalds/linux/blob/v6.12/sound/isa/sb/emu800
 confirm all five EMU8000 units and exclusive ownership of its three windows.
 These checks support retaining the current complete build composition and
 ownership adapters; they do not require another source patch or ABI.
+
+## Integration round 2: Trident and AudioPCI (2026-11-25)
+
+Preserve Solo-1/Vortex kinds 20–23 and EMU10K1X kind 24; assign SiS7018
+the unused private kind 25. All comparisons use the named constants, keeping
+the audiomore range exclusive. This supersedes the incoming Trident design's
+private numbering choice (SiS7018 20, EMU10K1X 21) for the combined tree;
+there is no public ABI or SDK change.
+
+Retain the complete incoming `es137x.c` dispatch to the AudioPCI adapter,
+including upstream MIDI operations. The earlier subset must not coexist
+with its replacement. Preserve all primary/auxiliary dispatch and teardown
+ownership: each port's IRQ acknowledgment while stopping, Solo-1's 24-bit
+DMA allocation, SiS7018's DMA-zone allocation, EMU10K1's own internal pages,
+and audioroute's exclusion from legacy descriptor allocation.
+
+Rechecked the [ALSA driver guide](https://docs.kernel.org/sound/kernel-api/writing-an-alsa-driver.html)
+online for component cleanup and resource ownership. The GitHub connector
+retrieved the exact Linux v6.12
+[Trident Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/trident/Makefile),
+[ES1371 wrapper](https://github.com/torvalds/linux/blob/v6.12/sound/pci/ens1371.c)
+and [Vortex Makefile](https://github.com/torvalds/linux/blob/v6.12/sound/pci/au88x0/Makefile):
+the repository recipes must keep all three Trident units, both AudioPCI
+configurations and all three Vortex roots. ES1371 includes `ens1370.c`, so
+the combined target-object `nm` oracles must verify external-symbol isolation.
+Retain every test group/object, source-CD/release inventory entry and notice,
+then regenerate/check the hardware ledger without upgrading evidence tiers.
+
+The combined release inventory declares notices for the retained audio
+imports that are absent from `desktop_license_payloads()`. Map the exact
+existing notice/licence sources for audioroute, audiotrident, EMU10K1,
+Crystal and Maestro3 into the image, retaining audiomore's current mappings.
+Include Crystal's existing firmware COPYING and Maestro3's existing firmware
+WHENCE verbatim; this changes no licence statement or firmware admission.
+
+The integration inventory check also exposes four already tracked binary
+inputs absent from both parent release catalogues: libdrm-2.4.110-radeon,
+linux-radeon-6.1.100, linux-vmwgfx-6.1.100 and xf86-video-vmware-13.4.0.
+Their existing Gallium, Radeon KMS, vmwgfx and VMware DDX recipes compile
+them; their original notices establish the licences. Complete the existing
+binary/source-CD classifications and matching credits/installed notices,
+as in the preceding inventory reconciliation. This selects no new driver
+scope, hardware evidence tier, firmware admission or publication policy.

@@ -189,11 +189,39 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("Licence: MIT", whence)
         self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
         self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
-        self.assertEqual(len(record["files"]), 3)
+        self.assertEqual(len(record["files"]), 7)   # r128 (3) + fx-r300 round 5 R300/R420 (4)
         image.stage_sfc(self.work / "sfc", sources)
         baseline = sources["/System/SFC.LST"].read_text()
         for row in record["files"]:
             self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+
+    def test_r300_r420_firmware_delivery(self):
+        """fx-r300 round 5 (directive item 3): the CP microcode of the
+        R300/R4xx KMS module in the image's firmware folder, the bytes of the
+        pinned linux-firmware copy, with the WHENCE notice and the licence;
+        T1 (check_payloads) reads every payload back from the built image."""
+        sources, directories, record = image.firmware_payloads()
+        self.assertIn("/System/firmware", directories)
+        pinned = json.loads((ROOT / "third_party/linux-firmware/radeon/UPSTREAM.json").read_text())["files"]
+        for name in ("R300_cp.bin", "R420_cp.bin"):
+            data = sources["/System/firmware/" + name].read_bytes()
+            # r100_cp_init_microcode: a non-zero multiple of 8 bytes; the ME RAM holds 256 entries
+            self.assertEqual(len(data), 2048)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), pinned["radeon/" + name])
+            self.assertEqual(data, (ROOT / "third_party/linux-firmware/radeon" / name).read_bytes())
+        whence = sources["/System/firmware/radeon-r300-WHENCE.txt"].read_text()
+        self.assertIn("File: radeon/R300_cp.bin", whence)
+        self.assertIn("File: radeon/R420_cp.bin", whence)
+        self.assertIn("SPDX-License-Identifier: MIT", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/radeon-r300-LICENSE.txt"].read_text())
+        self.assertIn("radeon_r300", record["provenance"])
+        image.stage_sfc(self.work / "sfc-r300", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            if row["source"].startswith("radeon-r300/"):
+                self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+        print("PASS R300/R420 CP microcode delivery: /System/firmware/R300_cp.bin and R420_cp.bin equal the pinned "
+              "linux-firmware bytes, WHENCE and MIT licence beside them, all four in SFC.LST")
 
     def test_firmware_delivery_refuses_corruption(self):
         folder = self.work / "firmware"

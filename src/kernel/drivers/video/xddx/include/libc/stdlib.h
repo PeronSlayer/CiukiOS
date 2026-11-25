@@ -6,4 +6,5 @@
 #define CIUKI_DDX_STDLIB_H
 static inline int abs(int v) { return v < 0 ? -v : v; }
 static inline long labs(long v) { return v < 0 ? -v : v; }
+int atoi(const char *); /* fx-svga round 2: decimal, "C" locale (xddx/xserver.c) */
 #endif

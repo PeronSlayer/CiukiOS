@@ -18,6 +18,7 @@
 #include "radeon3d.h"
 #include "mesa_owner.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq_kernel.h"
 #include "../../../../../third_party/linux-dri1-drm/radeon/radeon_family.h"
 
 /* Linux v4.4 include/drm/drm_pciids.h radeon_PCI_IDS: the family and flags
@@ -50,7 +51,36 @@ static struct {
     uint32_t firmware_class; /* 1 R100, 2 R200 once loaded */
     uint32_t saved[ARRAY_SIZE(saved_2d)];
     bool lost, master;
+    /* fx-legacydrm: the module's interrupt (shared DRI1 core, kernel slot
+     * RADEON_DRI1_SLOT); claimed while the line's registry claim is held. */
+    struct dri1_device vbl;
+    bool irq_claimed;
+    /* fx-legacydrm round 3: between radeon_mesa_owner_power(false) and (true). */
+    bool suspended;
+    uint32_t power_saved[ARRAY_SIZE(saved_2d)];
+    /* fx-legacydrm round 5 (lead decision 1; mesa-drm-port.md L.8.1, L.9):
+     * the retained claim, as rage128/mesa_platform.c. retained: the CP runs
+     * the client's queued work and the 2D owner's registers wait in saved[];
+     * parked: the client's fbdev claim is kept between its requests;
+     * queued_us: the last request, for the display worker's hold;
+     * wait_start: the bound of the current wait (ring space, ages). */
+    bool retained, parked, in_section;
+    uint64_t queued_us, wait_start;
+    /* fx-legacydrm round 5 (L.10): a flip client's console scanout. crtc2:
+     * the chip has a second CRTC (not RADEON_SINGLE_CRTC), whose offset
+     * registers radeon_cp_dispatch_flip also writes; their values at OPEN. */
+    bool crtc2;
+    uint32_t crtc2_offset, crtc2_offset_cntl;
 } platform;
+/* The hold of a drained parked claim before the display worker releases it
+ * (Savage's SAVAGE3D_MESA_HOLD_US, r128 R128_MESA_HOLD_US) and the bound of
+ * one wait for ring space, a DMA buffer, a frame or an IRQ_WAIT sequence. */
+#define RADEON_MESA_HOLD_US 20000u
+#define RADEON_MESA_WAIT_US 2000000u
+extern bool fbdev_change_pending(void) __attribute__((weak));
+extern int fbdev_render3d_sleep(void) __attribute__((weak));
+#define RADEON_DRI1_SLOT DRI1_DISPLAY_SLOT
+#define RADEON_DRI1_OWNER "radeon-dri1"
 
 int radeon_mesa_display_write_byte(unsigned, uint8_t);
 int radeon_mesa_display_master(int);
@@ -85,6 +115,22 @@ static void delay_us(void *ctx, unsigned us)
     if (platform.engine) (void)platform.engine->io.delay(platform.engine->io.ctx, us);
 }
 static void barrier(void *ctx) { (void)ctx; __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+static uint64_t now_us(void) { return platform.engine ? platform.engine->io.now(platform.engine->io.ctx) : 0; }
+/* One step of a bounded wait inside a 3D section: the presenter is released
+ * for a scheduler tick (fbdev_render3d_sleep), the claim kept. */
+static void wait_step(void)
+{
+    if (fbdev_render3d_sleep) (void)fbdev_render3d_sleep();
+    else delay_us(NULL, 1000);
+}
+/* radeon_mesa_io.pause: the transport's ring-space wait, bounded. */
+static int pause_op(void *ctx)
+{
+    (void)ctx;
+    if (!valid() || now_us() - platform.wait_start >= RADEON_MESA_WAIT_US) return 1;
+    wait_step();
+    return 0;
+}
 static void *allocate(void *ctx, size_t bytes)
 {
     (void)ctx;
@@ -143,7 +189,7 @@ static void dma_release(void *ctx, void *pointer, uint32_t bytes, uint32_t physi
 }
 static const struct radeon_mesa_io io = {.alloc = allocate, .free = deallocate, .read = read_register,
     .write = write_register, .write8 = write_byte, .delay_us = delay_us, .dma_alloc = dma_allocate,
-    .dma_free = dma_release, .barrier = barrier};
+    .dma_free = dma_release, .barrier = barrier, .pause = pause_op};
 
 static void lost(void)
 {
@@ -177,6 +223,8 @@ static int submit(void *ctx, const uint32_t *words, unsigned n, const struct rad
 {
     (void)ctx;
     if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    if (platform.suspended) return -EAGAIN;   /* never reached: the power pass refuses 3D sections */
+    if (platform.retained) return -EBUSY;      /* fx-legacydrm round 5: never beside the retained CP */
     save_2d();
     platform.engine->cpu_safe = false;
     int e = radeon_mesa_cp_submit(platform.cp, words, n, dma, ndma);
@@ -184,6 +232,61 @@ static int submit(void *ctx, const uint32_t *words, unsigned n, const struct rad
     e = restore_2d();
     if (e) lost();
     return e;
+}
+/* fx-legacydrm round 5 (L.9): the transport's asynchronous operations,
+ * inside the client's 3D section. The first request after a release saves
+ * the 2D registers mesalock restores (saved_2d); the CP then keeps running
+ * between requests until release(). */
+static int queue(void *ctx, const uint32_t *words, unsigned n, const struct radeon_mesa_dma *dma, unsigned ndma)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    if (platform.suspended) return -EAGAIN;   /* never reached: the power pass refuses 3D sections */
+    if (!platform.retained) {
+        save_2d();
+        platform.engine->cpu_safe = false;
+        platform.retained = true;
+    }
+    platform.wait_start = now_us();
+    int e = radeon_mesa_cp_queue(platform.cp, words, n, dma, ndma);
+    if (e) { lost(); return e; }
+    platform.queued_us = now_us();
+    return 0;
+}
+/* The hardware's ages, with reg < 4 first the bounded wait until
+ * scratch[reg] >= target: on the module's software interrupt for LAST_SWI
+ * when installed (the original radeon_irq_wait, 3 s per pass), else polled
+ * with a presenter sleep between reads (inside a 3D section) or a plain
+ * delay (IRQ_WAIT and AGES run without one). A target the hardware never
+ * reaches within the bound is a hung engine: the owner's loss. */
+static int ages(void *ctx, uint32_t *scratch, unsigned reg, uint32_t target)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    uint64_t start = now_us();
+    for (;;) {
+        int e = radeon_mesa_cp_ages(platform.cp, scratch);
+        if (e) { lost(); return e; }
+        if (reg >= 4 || scratch[reg] >= target) return 0;
+        if (!valid() || now_us() - start >= RADEON_MESA_WAIT_US) { lost(); return -EBUSY; }
+        if (reg == 3 && platform.owner.irq) {
+            e = radeon_mesa_cp_wait_irq(platform.cp, target);
+            if (e && e != -EBUSY && e != -EINTR) { lost(); return e; }
+        } else if (platform.in_section) wait_step();
+        else delay_us(NULL, 1000);
+    }
+}
+/* L.8.1 release: the module's idle and CP stop, the 2D owner's registers
+ * back, its engine idle. Presenter held (the client's section). */
+static int release_cp(void)
+{
+    if (!platform.retained) return 0;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    int e = radeon_mesa_cp_release(platform.cp);
+    if (!e) e = restore_2d();
+    if (e) { lost(); return e; }
+    platform.retained = false;
+    return 0;
 }
 static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
 {
@@ -233,15 +336,61 @@ static int guards(void *ctx, const struct radeon_mesa_config *c)
             platform.linear[at[i] - platform.heap.first + bytes[i] + j] != 0x5a) return -EIO;
     return 0;
 }
+/* fx-legacydrm: the line's claim goes after the module's own lastclose
+ * uninstalled its interrupt (radeon_mesa_cp_destroy) or an install failed. */
+static void irq_release(void)
+{
+    if (!platform.irq_claimed) return;
+    (void)dri1_kernel_bind(RADEON_DRI1_SLOT, NULL);
+    int e = dri1_kernel_release(RADEON_DRI1_SLOT);
+    if (e) klog("[3d] radeon-mesa irq release result=%d", e);
+    else platform.irq_claimed = false;
+    platform.owner.irq = 0;
+}
+/* fx-legacydrm: drmCtlInstHandler of the X.Org DDX after radeon_cp_init
+ * (xf86-video-ati 6.14.6 radeon_dri.c RADEONDRIIrqInit): the original
+ * radeon_driver_irq_preinstall/postinstall on the shared PCI line, through
+ * the shared DRI1 core. No firmware-proven level route, or any failure:
+ * the module keeps its no-IRQ path (Mesa reads IRQ_NR 0), as the DDX
+ * continues without an interrupt when drmCtlInstHandler fails. */
+static void irq_install(void)
+{
+    platform.owner.irq = 0;
+    const struct pci_func *pci = display_driver_owner();
+    if (!pci || !platform.cp) return;
+    int line = dri1_kernel_claim(RADEON_DRI1_SLOT, pci, RADEON_DRI1_OWNER), e = line < 0 ? line : 0;
+    if (!e) {
+        platform.irq_claimed = true;
+        e = radeon_mesa_cp_irq_init(platform.cp, &platform.vbl, &dri1_kernel_platform, RADEON_DRI1_SLOT);
+        if (!e) e = dri1_kernel_bind(RADEON_DRI1_SLOT, &platform.vbl);
+        if (!e) e = radeon_mesa_cp_irq_install(platform.cp, (unsigned)line);
+    }
+    klog("[3d] radeon-mesa irq pin=%u line=%d result=%d", pci->irq_pin, line, e);
+    if (!e) { platform.owner.irq = (uint32_t)line; return; }
+    /* A postinstall whose free_irq was refused keeps the chain member, the
+     * claim and the transport (radeon_mesa_cp_irq_install: broken); the
+     * release then fails and the owner quarantines, as any unproven stop. */
+    if (line > 0 && platform.vbl.irq == (unsigned)line) return;
+    irq_release();
+}
+static int wait_vblank(void *ctx, struct dri1_wait_vblank *w)
+{
+    (void)ctx;
+    return platform.cp ? radeon_mesa_cp_wait_vblank(platform.cp, w) : -EOPNOTSUPP;
+}
 static int release(void *ctx)
 {
     (void)ctx;
     if (!platform.cp) return 0;
-    save_2d();
+    /* fx-legacydrm round 5: a retained CP's 2D registers are the ones its
+     * first request saved; radeon_mesa_cp_destroy idles and stops it. */
+    if (!platform.retained) save_2d();
+    platform.retained = false;
     int e = radeon_mesa_cp_destroy(platform.cp);
     klog("[3d] radeon-mesa release result=%d", e);
     if (e) { lost(); return e; }
     platform.cp = NULL;
+    irq_release();
     if (platform.master) {
         e = radeon_mesa_display_master(0);
         if (e) { lost(); return e; }
@@ -249,12 +398,80 @@ static int release(void *ctx)
     }
     e = restore_2d();
     if (e) lost();
+    /* fx-legacydrm round 5 (L.10): the close's cleanup gave the console its
+     * scanout back before this release; the 2D proof checks it again. */
+    else if (platform.engine) platform.engine->scanout_lent = false;
     return e;
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): the module's
+ * page flip shows the client's front and back planes with the CRTC of the
+ * leased mode, so they must be what this mode's CRTC scans: its size, pixel
+ * format and pitch (CRTC_PITCH, qualified equal to fb.pitch by
+ * radeon_engine_prepare), past the visible frame, 8-byte aligned
+ * (xf86-video-ati 6.14.6 RADEONDoAdjustFrame: "Base &= ~7"). Linux v4.4
+ * radeon_cp_dispatch_flip writes CRTC2_OFFSET too (crtc2_base + page): a
+ * chip with a second CRTC flips only while CRTC2 is off (CRTC2_GEN_CNTL
+ * 0x3f8, CRTC2_EN bit 25: xf86-video-ati radeon_reg.h), so no other head
+ * shows the client's planes; its offset registers are kept for
+ * scanout_home. radeon_do_init_pageflip reads CRTC_OFFSET_CNTL and
+ * CRTC2_OFFSET_CNTL; their values seed the verifier's register file. */
+#define RADEON_FLIP_CRTC_OFFSET 0x0224u
+#define RADEON_FLIP_CRTC_OFFSET_CNTL 0x0228u
+#define RADEON_FLIP_CRTC2_OFFSET 0x0324u
+#define RADEON_FLIP_CRTC2_OFFSET_CNTL 0x0328u
+#define RADEON_FLIP_CRTC2_GEN_CNTL 0x03f8u
+#define RADEON_FLIP_CRTC2_EN (1u << 25)
+#define RADEON_FLIP_SINGLE_CRTC 0x00040000u /* radeon_family.h RADEON_SINGLE_CRTC */
+static int flip_layout(void *ctx, struct radeon_mesa_config *c)
+{
+    (void)ctx;
+    if (!valid() || platform.lost) return -EACCES;
+    const struct fb_device *fb = &platform.engine->fb;
+    uint64_t plane = (uint64_t)c->color_pitch * ((c->height + 15u) & ~15u);
+    if (fb->windowed || fb->bpp != c->color_bits || fb->width != c->width || fb->height != c->height ||
+        fb->pitch != c->color_pitch || ((c->front | c->back) & 7u) || c->front < fb->size || c->back < fb->size ||
+        (uint64_t)c->front + plane > RADEON_MESA_VRAM_LIMIT || (uint64_t)c->back + plane > RADEON_MESA_VRAM_LIMIT)
+        return -EINVAL;
+    bool crtc2 = !(platform.owner.chip.flags & RADEON_FLIP_SINGLE_CRTC);
+    uint32_t cntl = read_register(NULL, RADEON_FLIP_CRTC_OFFSET_CNTL), cntl2 = 0, offset2 = 0;
+    if (crtc2) {
+        uint32_t gen2 = read_register(NULL, RADEON_FLIP_CRTC2_GEN_CNTL);
+        if (gen2 == UINT32_MAX || (gen2 & RADEON_FLIP_CRTC2_EN)) return -EBUSY;
+        cntl2 = read_register(NULL, RADEON_FLIP_CRTC2_OFFSET_CNTL);
+        offset2 = read_register(NULL, RADEON_FLIP_CRTC2_OFFSET);
+    }
+    if (cntl == UINT32_MAX || cntl2 == UINT32_MAX || offset2 == UINT32_MAX) return -EIO;
+    platform.crtc2 = crtc2;
+    platform.crtc2_offset = offset2;
+    platform.crtc2_offset_cntl = cntl2;
+    c->crtc_offset_cntl = cntl;
+    c->crtc2_offset_cntl = cntl2;
+    return 0;
+}
+/* The console's scanout: CRTC_OFFSET_CNTL and CRTC_OFFSET as
+ * radeon_engine_prepare qualified them (both 0), CRTC2's as read at OPEN.
+ * Register writes on the current mode's mapping, also after the owner's
+ * loss (the engine quarantined): showing the console is always safe. */
+static int scanout_home(void *ctx)
+{
+    (void)ctx;
+    struct radeon_engine *g = platform.engine;
+    if (!g || g->fb.generation != platform.owner.generation || !g->io.write) return -ENODEV;
+    g->io.write(g->io.ctx, RADEON_FLIP_CRTC_OFFSET_CNTL, 0);
+    g->io.write(g->io.ctx, RADEON_FLIP_CRTC_OFFSET, 0);
+    if (platform.crtc2) {
+        g->io.write(g->io.ctx, RADEON_FLIP_CRTC2_OFFSET_CNTL, platform.crtc2_offset_cntl);
+        g->io.write(g->io.ctx, RADEON_FLIP_CRTC2_OFFSET, platform.crtc2_offset);
+    }
+    return 0;
 }
 static int initialize(void *ctx, const struct radeon_mesa_config *c)
 {
     (void)ctx;
     if (!platform.linear || platform.cp || platform.lost || !valid()) return -EBUSY;
+    /* fx-legacydrm round 5 (L.10): from a flip client's OPEN to its release
+     * (after the close's cleanup), CRTC_OFFSET/CNTL are the module's. */
+    platform.engine->scanout_lent = c->flip != 0;
     int e = radeon_engine_idle(platform.engine);
     if (e) return e;
     /* Clear the client's heap with CPU stores, then fence it with guards. */
@@ -281,6 +498,7 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
     e = radeon_mesa_display_master(1);
     platform.master = !e;
     if (!e) e = radeon_mesa_cp_begin(platform.cp);
+    if (!e) irq_install();
     if (!e) e = restore_2d();
     if (!e) e = guards(NULL, c);
     klog("[3d] radeon-mesa begin pci=%04x family=%u r200=%u result=%d width=%u height=%u color=%u depth=%u "
@@ -304,15 +522,58 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
  * (savage3d.c enter) and the tdfx platform its FIFO lend. initialize's
  * fbdev_render3d_yield needs that section held. A refused section (mode
  * change, generation, busy presenter) touched nothing. */
+/* fx-legacydrm round 5 (L.8.1, the rage128/mesa_platform.c model): a
+ * parked claim resumes instead of entering (fbdev_render3d_resume: the
+ * presenter back, the claim never left); a claim no longer parked enters
+ * afresh. Leaving with the CP retained parks the claim: the presenter is
+ * free, 2D requests and batches stay refused, the desktop's CPU presents go
+ * through it, since nothing the client queued writes the scanout (its
+ * requests write its private planes; PRESENT waits for its own swap). A
+ * pending mode change, a lost owner or a quarantined client leave it. All
+ * under the render3d service reservation (the display worker's poll too). */
 static int section_enter(void *ctx)
 {
     (void)ctx;
-    int e = fbdev_render3d_enter(platform.owner.generation);
+    int e = -EIO;
+    if (platform.parked) {
+        e = fbdev_render3d_resume(platform.owner.generation);
+        platform.parked = false;
+    }
+    if (e) e = fbdev_render3d_enter(platform.owner.generation);
     if (e) return e;
     if (!valid()) { fbdev_render3d_leave(); return -EACCES; }
+    platform.in_section = true;
     return 0;
 }
-static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+static void section_leave(void *ctx)
+{
+    (void)ctx;
+    platform.in_section = false;
+    bool keep = platform.retained && !platform.lost && platform.owner.ready;
+    if (keep && fbdev_change_pending && fbdev_change_pending()) keep = !release_cp() && platform.retained;
+    if (keep) {
+        fbdev_render3d_park_screen(true);
+        platform.parked = true;
+        fbdev_render3d_park();
+        return;
+    }
+    fbdev_render3d_leave();
+}
+/* The display worker's maintenance (drm_driver.poll, drm_reap, under the
+ * service reservation): a parked claim with no request for
+ * RADEON_MESA_HOLD_US, or with a mode change waiting, is released and
+ * left. A refused section is retried at the next poll. */
+static int poll(void *ctx)
+{
+    (void)ctx;
+    bool change = fbdev_change_pending && fbdev_change_pending();
+    if (!platform.parked || (!change && now_us() - platform.queued_us < RADEON_MESA_HOLD_US)) return 0;
+    int e = section_enter(NULL);
+    if (e) return e == -EBUSY ? 0 : e;
+    e = release_cp();
+    section_leave(NULL);
+    return e;
+}
 static int chip_identity(uint32_t pci, struct radeon_mesa_chip *chip)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(radeon_ids); i++) {
@@ -382,11 +643,61 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.linear = linear;
     platform.heap = heap;
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
-        .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user}, .chip = chip, .generation = generation, .ready = 1,
+        .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user, .queue = queue, .ages = ages},
+        .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
-        .leave = section_leave};
+        .leave = section_leave, .wait_vblank = wait_vblank, .poll = poll,
+        .flip_layout = flip_layout, .scanout_home = scanout_home};
     radeon3d_owner_bind_mesa(&platform.owner);
     return 0;
+}
+/* fx-legacydrm round 3 (lead decision 6; docs/design/mesa-drm-port.md
+ * L.7.3): the display owner's power pass with the DRM client kept open, as
+ * Linux and the X.Org DDX keep DRI1 clients across a suspend. Thread
+ * context, the presenter held by the display's power transaction (no 3D
+ * section can run), no client request in flight. Without a client the
+ * module has nothing to keep (0). suspend: the 2D registers mesalock
+ * restores are remembered, then radeon_mesa_cp_suspend (the DDX's CP_STOP,
+ * the original radeon_suspend). resume: PCI bus mastering on (the PCI
+ * command register a power loss cleared; Linux's pci_restore_state runs
+ * before the driver's resume), radeon_mesa_cp_resume (radeon_resume and
+ * radeon_cp_resume -> radeon_do_resume_cp, as RADEONDRIResume), then the 2D
+ * registers back and the 2D engine idle, as after every submission. Any
+ * failure is the owner's loss (quarantine, nothing freed). */
+int radeon_mesa_owner_power(bool resume)
+{
+    if (!platform.cp) return 0;
+    if (platform.lost || !valid() || platform.suspended == !resume) return platform.lost ? -EIO : -EINVAL;
+    /* fx-legacydrm round 5 (L.11): a page-flipping client is not kept
+     * across a power cycle (its scanout is the module's; the firmware's
+     * restore resets CRTC_OFFSET under it): refused, nothing touched, and
+     * the display's stop path decides (it refuses while a client is open). */
+    if (!resume && platform.engine->scanout_lent) {
+        klog("[3d] radeon-mesa power suspend result=%d reason=page-flip", -EBUSY);
+        return -EBUSY;
+    }
+    int e;
+    if (!resume) {
+        /* fx-legacydrm round 5: a retained CP is idled and stopped by the
+         * suspend (the DDX's CP_STOP); the 2D owner's registers are the ones
+         * its first request saved, and the next request starts it again. */
+        for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++)
+            platform.power_saved[i] = platform.retained ? platform.saved[i] : read_register(NULL, saved_2d[i]);
+        e = radeon_mesa_cp_suspend(platform.cp);
+        if (!e) { platform.suspended = true; platform.retained = false; }
+    } else {
+        e = radeon_mesa_display_master(1);
+        if (!e) platform.master = true;
+        if (!e) e = radeon_mesa_cp_resume(platform.cp);
+        if (!e) {
+            platform.suspended = false;
+            for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++) platform.saved[i] = platform.power_saved[i];
+            e = restore_2d();
+        }
+    }
+    klog("[3d] radeon-mesa power %s result=%d", resume ? "resume" : "suspend", e);
+    if (e) lost();
+    return e;
 }
 int radeon_mesa_owner_reserve(void *ctx) { (void)ctx; return platform.lost ? -EIO : 0; }
 void radeon_mesa_owner_unreserve(void *ctx) { (void)ctx; }

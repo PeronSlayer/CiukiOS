@@ -108,7 +108,8 @@ class RefWireTests(unittest.TestCase):
                             '-c', str(c), '-o', str(o)], check=True)
             objects.append(o)
         self.build_and_run('radeon', 'tests/host/mesa_radeon_wgl_test.c',
-                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/radeon2d/mesa_owner.c'],
+                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/radeon2d/mesa_owner.c',
+                            ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'],  # fx-legacydrm: the port's IRQ core
                            [ROOT / 'third_party/linux-dri1-drm/radeon', ROOT / 'third_party/libdrm-headers'], objects)
 
     def test_nouveau_kernel_port(self):

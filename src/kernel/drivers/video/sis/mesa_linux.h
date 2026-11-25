@@ -72,7 +72,11 @@ static inline int drm_mm_insert_node(struct drm_mm *m,struct drm_mm_node *n,unsi
 }
 static inline void drm_mm_remove_node(struct drm_mm_node *n) { list_del(&n->link);n->mm=NULL; }
 #define drm_mm_node_allocated(n) ((n)->mm!=NULL)
-static inline void drm_mm_takedown(struct drm_mm *m) { (void)m; }
+/* fx-legacydrm: Linux v6.1.100 drm_mm.c drm_mm_takedown is
+ * WARN(!drm_mm_clean(mm), "Memory manager not clean during takedown.") plus
+ * show_leaks; the port counts such takedowns (sis_mesa_unclean_takedowns). */
+extern unsigned ciuki_sis_mm_unclean;
+static inline void drm_mm_takedown(struct drm_mm *m) { if(!list_empty(&m->nodes)) ciuki_sis_mm_unclean++; }
 struct idr { void *objects[SIS_OBJECTS]; unsigned keys[SIS_OBJECTS],next; };
 static inline void idr_init_base(struct idr *i,int first) { memset(i,0,sizeof(*i));i->next=first; }
 static inline int idr_alloc(struct idr *i,void *p,int first,int end,int flags) {
@@ -89,7 +93,8 @@ static inline void *idr_find(struct idr *i,unsigned long key) {
     return NULL;
 }
 static inline void idr_remove(struct idr *i,unsigned long key) { for(unsigned slot=0;slot<SIS_OBJECTS;slot++) if(i->keys[slot]==key) { i->objects[slot]=NULL;return; } }
-static inline void idr_destroy(struct idr *i) { (void)i; }
+/* lib/idr.c idr_destroy: releases the idr's own storage, never the objects. */
+static inline void idr_destroy(struct idr *i) { memset(i,0,sizeof(*i)); }
 struct sis_memreq { unsigned long offset,size; };
 typedef struct { unsigned type; void *handle; } drm_local_map_t;
 struct drm_map_list { struct list_head head; drm_local_map_t *map; };

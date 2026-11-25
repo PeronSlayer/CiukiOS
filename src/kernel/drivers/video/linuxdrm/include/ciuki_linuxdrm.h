@@ -1334,7 +1334,10 @@ struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; }
 struct address_space { void *host; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
-              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping; };
+              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
+              /* fx-svga round 4: upstream's reference count (vmwgfx ttm_object.c
+               * get_dma_buf_unless_doomed reads it; the layer never shares a file) */
+              atomic_long_t f_count; };
 #define FMODE_READ 0x1
 #define FMODE_WRITE 0x2
 #define FMODE_UNSIGNED_OFFSET 0x2000

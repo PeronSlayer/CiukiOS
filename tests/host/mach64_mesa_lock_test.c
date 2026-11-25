@@ -112,6 +112,23 @@ bool fbdev_render3d_interrupted(void) { return false; }
 /* ---- the drm.git mach64 module (mesa/port.c), modelled through its host ---- */
 struct mach64_mesa { struct mach64_mesa_host h; struct mach64_mesa_config c; struct mach64_mesa_stats st; };
 uint32_t mach64_mesa_resident_bytes(void) { return 4096; }
+/* fx-legacydrm: the device's interrupt instance and the DRI1 kernel slot.
+ * No proven route here (dri1_kernel_claim -ENODEV): the irq-free path; the
+ * instance is created and removed around every client. */
+static unsigned irq_instances;
+struct mach64_mesa *mach64_mesa_irq_create(const struct mach64_mesa_host *h) {
+    struct mach64_mesa *m=h->alloc(h->ctx,sizeof(*m));if(m)irq_instances++;return m;
+}
+void mach64_mesa_irq_destroy(struct mach64_mesa *m) { assert(irq_instances);irq_instances--;platform.service->host.free(platform.service->host.ctx,m); }
+int mach64_mesa_irq_init(struct mach64_mesa *m,struct dri1_device *v,const struct dri1_platform *p,unsigned s) { (void)m;(void)v;(void)p;(void)s;return -22; }
+int mach64_mesa_irq_install(struct mach64_mesa *m,unsigned irq) { (void)m;(void)irq;return -22; }
+int mach64_mesa_irq_uninstall(struct mach64_mesa *m) { (void)m;return 0; }
+int mach64_mesa_irq_wait_vblank(struct mach64_mesa *m,struct dri1_wait_vblank *w) { (void)m;(void)w;return -95; }
+void mach64_mesa_set_irq(struct mach64_mesa *m,unsigned line) { (void)m;assert(!line); }
+const struct dri1_platform dri1_kernel_platform;
+int dri1_kernel_claim(unsigned slot,const struct pci_func *p,const char *owner) { (void)slot;(void)p;(void)owner;return -19; }
+int dri1_kernel_bind(unsigned slot,struct dri1_device *d) { (void)slot;(void)d;return 0; }
+int dri1_kernel_release(unsigned slot) { (void)slot;return 0; }
 int mach64_mesa_config_valid(const struct mach64_mesa_config *c) { return c && c->texture_bytes>=65536u; }
 unsigned mach64_mesa_granularity(uint32_t bytes) { (void)bytes;return 16; }
 int mach64_mesa_writable(unsigned reg) { return reg<MACH64_MESA_REGISTER_BYTES && !(reg&3u); }

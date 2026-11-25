@@ -70,6 +70,9 @@ extern void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_dev
 extern void radeon3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int radeon3d_owner_stop(struct radeon_engine *) __attribute__((weak));
 extern int radeon_mesa_owner_stop(void) __attribute__((weak));
+/* fx-r300: the R300/R4xx KMS 3D owner (radeon_kms/owner.h), a guest of this
+ * owner; refuses (-EBUSY) while its 3D session holds the engine. */
+extern int radeon_kms_owner_stop(void) __attribute__((weak));
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=6, .potential_texture_size=2048,
     .backend=radeon3d_backend
@@ -270,6 +273,7 @@ static int runtime_stop(void *ctx)
         s->cpu_safe=false; radeon_engine_quarantine(s,"stop_unproved");
         return e ? e : hidden;
     }
+    if (radeon_kms_owner_stop) { int e=radeon_kms_owner_stop(); if (e) return e; }
     if (radeon_mesa_owner_stop) { int e=radeon_mesa_owner_stop(); if (e) return e; }
     if (radeon3d_owner_stop) { int e=radeon3d_owner_stop(s); if (e) return e; }
     s->active=false;

@@ -148,6 +148,14 @@ static void lifecycle(void)
     unsigned writes = m.writes;
     assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r && m.writes == writes);
     w.argument[0] = 3; assert(mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) == -22);
+    /* fx-legacydrm: MACH64_PARAM_IRQ_NR is the original mach64_getparam's
+     * dev->irq: the device instance's installed line, 0 when irq-free. */
+    w.argument[0] = MACH64_PARAM_IRQ_NR;
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r);
+    mach64_mesa_set_irq(m.drm, 10);
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && r == 10 && m.writes == writes);
+    mach64_mesa_set_irq(m.drm, 0);
+    assert(!mach64_mesa_control(m.drm, DRM_MACH64_GETPARAM, &w, sizeof(w), &r) && !r);
     mach64_mesa_destroy(m.drm); assert(!m.allocations);
     /* Initialization failure (the engine's first write refused) frees all. */
     m.fail_write = 1; assert(!mach64_mesa_create(&h, &m.config) && !m.allocations); m.fail_write = 0;

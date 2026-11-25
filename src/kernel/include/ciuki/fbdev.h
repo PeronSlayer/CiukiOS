@@ -74,6 +74,20 @@ int fbdev_change_begin(void);
  * (drivers/video/drm/drm.c drm_reap). An atomic read, no lock: callable in
  * any context. */
 bool fbdev_change_pending(void);
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P3):
+ * the display's power transaction with the mode, the framebuffer claim and
+ * its generation kept (no accelerator stop, no commit), for a bound
+ * accelerator with accel_ops.power. begin: thread context, no lock held; a
+ * parked 3D claim is released as for a mode change (fbdev_change_pending),
+ * then (bounded wait for the 3D job in flight) no 2D request, present or 3D
+ * section runs until end. -EOPNOTSUPP without the op (the caller takes the
+ * stop path), -EBUSY while anything else owns the display. accel: the op
+ * under the presenter; between a successful suspend and the resume call
+ * the firmware may run (fbdev_firmware_ready). A failed resume quarantines
+ * the accelerator (CPU path). end: the transaction over. */
+int fbdev_power_begin(void);
+int fbdev_power_accel(bool resume);
+void fbdev_power_end(void);
 /* Recovery may resume a previously quiesced/released framebuffer, never a
  * quarantined resource or a still-running writer. */
 int fbdev_change_recover_begin(void);

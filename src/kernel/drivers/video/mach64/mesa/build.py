@@ -31,8 +31,9 @@ def includes():
 def flags():
     """Warnings the unmodified upstream sources do not clear under the
     kernel's -Wall -Wextra -Werror (Linux built them without -Wextra):
-    signed/unsigned comparisons, the unused mach64_disable_vblank_local of
-    the never-installed IRQ path and set-but-unused debug locals."""
+    signed/unsigned comparisons, unused static helpers and set-but-unused
+    debug locals. (fx-legacydrm: mach64_irq.c now runs on the shared DRI1
+    core through the port's device instance.)"""
     return ["-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
             "-Wno-unused-but-set-variable"]
 

@@ -207,3 +207,49 @@ LeakSanitizer/H1 reruns, review/staging/merge completion, the canonical build,
 permitted acceptance and real-board/tester qualification. Exact unsandboxed
 commands and logs are in `build/codex/audiomore-report.md`, Round 2. No image
 or physical qualification is claimed and no hardware-ledger tier was raised.
+
+## Integration round 2 (2026-11-25)
+
+Clock checked with `date -Is` before writing. Resolved all eight directed
+conflict files, retaining the complete audiomore, audiotrident, audioroute
+and EMU10K1 implementations, object lists and test entry points. Solo-1/
+Vortex keep private kinds 20–23, EMU10K1X keeps 24 and SiS7018 uses 25.
+The resolved `es137x.c` is byte-identical to the incoming upstream-port
+dispatch. No earlier subset implementation is retained alongside it.
+Primary/auxiliary dispatch, stopping IRQ acknowledgment, Solo-1/SiS DMA
+allocation, EMU10K1 page ownership and audioroute descriptor exclusion remain.
+
+Fresh sequential host evidence, all at nice 19 with the invocation-only
+`ASAN_OPTIONS=detect_leaks=0` sandbox exception:
+
+- Audio: **25/25 groups**, **16,353,344 production checks**, complete engine
+  model bring-ups, period/IRQ, capture/mixer/lifecycle tests, PnP/AWE and
+  freestanding i686 compilation. Every namespace oracle passes; audiomore
+  checks 30 units/237 globals and audiotrident nine units/76 globals, including
+  both AudioPCI configurations and the upstream included-C wrapper.
+- Ledger: generate/check and **14 host tests** pass, **96 families/733 ID
+  entries/eight evidence entries**. A separate parent-union audit confirms
+  that every parent hardware identity and evidence entry survives; display
+  labels are excluded from identity comparison. No evidence tier is raised.
+- Full release inventory: **4/4 tests**. The initial check found four incoming
+  graphics imports missing from both parent inventories. Existing build
+  recipes/notices establish their binary classifications; their source-CD,
+  credit and installed-notice entries are now complete. No graphics code,
+  admission policy or public interface changed.
+- Credits and the two selected existing payload tests: **12/12 tests**.
+  An intermediate credits check rejected two overlong licence labels; the
+  dialog labels now meet the existing 28-character bound, with full terms
+  preserved in notices and release inventory.
+- Exact payload-source audit: all **28 notices for ten imports** exist and
+  are mapped into `desktop_license_payloads()`, without case-insensitive
+  destination collisions. Includes all six retained complete audio imports.
+- Python recipe compilation, shell syntax and `git diff --check` pass.
+
+Primary-source links and the pre-implementation integration decisions are
+in `docs/design/fx-audiomore.md`, Integration round 2. Vendor sources, patches,
+archives and hashes did not change. No new panic path, public ABI/SDK header
+change or API-reference regeneration was needed. The index remains untouched;
+the lead must stage the eight resolutions. No QEMU, systemd scope, canonical
+build, commit/merge or diary edit was performed. Exact commands, logs and
+deferred LeakSanitizer/H1 reruns are in `build/codex/audiomore-report.md`,
+Integration round 2. Hardware/image qualification remains lead-owned.

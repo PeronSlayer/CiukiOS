@@ -6,7 +6,8 @@
  * (is_pci, MACH64_MODE_MMIO). Every copied control runs through the
  * original ioctl table into the module's pseudo-DMA dispatcher, whose
  * register writes reach the owner's bounded MMIO callbacks. Nothing here
- * probes PCI, maps a BAR, enables bus mastering or installs an interrupt. */
+ * probes PCI, maps a BAR or enables bus mastering; the interrupt is the
+ * owner's device instance below (fx-legacydrm). */
 #ifndef CIUKI_MACH64_MESA_H
 #define CIUKI_MACH64_MESA_H
 #include <stdint.h>
@@ -77,6 +78,30 @@ void mach64_mesa_get_stats(const struct mach64_mesa *, struct mach64_mesa_stats 
  * (xf86-video-mach64 6.9.6 atiscreen.c: ATIMinBits((size-1)/64), at least
  * MACH64_LOG_TEX_GRANULARITY); the heap is then rounded down to it. */
 unsigned mach64_mesa_granularity(uint32_t);
+/* fx-legacydrm (docs/design/mesa-drm-port.md L.6): the owner's device
+ * instance, where the original mach64_irq.c runs on the shared DRI1 core
+ * (src/kernel/drivers/video/drm/dri1_irq.h). host needs read/write only;
+ * its write must admit MACH64_CRTC_INT_CNTL (0x418), the one register this
+ * instance writes, from the IRQ callback too; a read of all ones means the
+ * owner is gone. As the X.Org DDX installs after DRM_MACH64_INIT
+ * (xf86-video-mach64 6.9.6 atidri.c 923-955 ATIDRIIrqInit, called at 1277):
+ * irq_init runs dri1_init(vbl) with the module's hooks and one CRTC, the
+ * platform binds its chain slot to vbl, irq_install runs
+ * drm_legacy_irq_install; irq_uninstall is drmCtlUninstHandler. vbl is the
+ * platform's and must outlive a refused removal. set_irq gives a client the
+ * line its original mach64_getparam reports for MACH64_PARAM_IRQ_NR. */
+struct dri1_device;
+struct dri1_platform;
+struct dri1_wait_vblank;
+struct mach64_mesa *mach64_mesa_irq_create(const struct mach64_mesa_host *);
+void mach64_mesa_irq_destroy(struct mach64_mesa *);
+int mach64_mesa_irq_init(struct mach64_mesa *, struct dri1_device *, const struct dri1_platform *, unsigned slot);
+int mach64_mesa_irq_install(struct mach64_mesa *, unsigned irq);
+int mach64_mesa_irq_uninstall(struct mach64_mesa *);
+unsigned mach64_mesa_irq_line(const struct mach64_mesa *);
+int mach64_mesa_irq_wait_vblank(struct mach64_mesa *, struct dri1_wait_vblank *);
+uint32_t mach64_mesa_irq_vblanks(const struct mach64_mesa *);
+void mach64_mesa_set_irq(struct mach64_mesa *client, unsigned line);
 /* Registers the module may write in pseudo-DMA mode (port allow-list). */
 int mach64_mesa_writable(unsigned);
 #endif

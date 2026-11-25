@@ -30,7 +30,13 @@
  * The kernel side of the three is round 3 (it needs the page service);
  * until then the kernel answers them as Linux answers an ioctl of a
  * foreign type (drm_ioctl: -ENOTTY), and the records move into abi.h with
- * their kernel implementation. */
+ * their kernel implementation. PRESENT's kernel record is in abi.h since
+ * fx-svga round 4 (struct ciuki_drm_present, CIUKI_DRM_IOCTL_PRESENT: the
+ * kernel adapter routes it to the module owner's present hook with the
+ * lease's destination); the private copy below keeps this header free of
+ * abi.h (whose S_IF and PROT_ names collide with a host C library's), and
+ * tests/host/test_vmwgfx_port.py checks that both are the same record and
+ * request number. */
 #ifndef CG_DRM_H
 #define CG_DRM_H
 #include <stddef.h>

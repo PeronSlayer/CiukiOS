@@ -176,8 +176,13 @@ static bool drm_admits(const struct render3d_service *s,const struct ciuki_w32_r
  * refuses keeps the client published for the existing close paths (drm.h:
  * a failed close retains it), never usable (the service refuses every
  * request), and the OPEN fails. */
+/* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_V1_BYTES): QUERY and OPEN take
+ * the current record or the one of earlier SDKs (no flags member). */
+static bool drm_info_bytes(uint32_t bytes) {
+    return bytes==sizeof(struct ciuki_drm_info) || bytes==CIUKI_DRM_INFO_V1_BYTES;
+}
 static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
-                             void *data,uint32_t bytes,const struct fb_device *fb) {
+                             void *data,uint32_t bytes,const struct fb_device *fb,bool lease) {
     if(!drm_admits(s,a)) return -EACCES;
     bool desktop=a->token==CIUKI_DRM_DESKTOP_TOKEN;
     struct drm_client *c=s->drm;
@@ -185,7 +190,7 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
         if(drm_yield_excluded(s,"open")) return -EBUSY;
         c=s->drm;
     }
-    if(bytes!=sizeof(struct ciuki_drm_info) || c || s->busy || s->queued) return -EBUSY;
+    if(!drm_info_bytes(bytes) || c || s->busy || s->queued) return -EBUSY;
     for(unsigned i=0;i<R3D_CONTEXTS;i++) if(s->contexts[i].live && s->contexts[i].hardware) return -EBUSY;
     if(!a->width || !a->height || a->width>fb->width || a->height>fb->height) return -EINVAL;
     if(s->next_handle==UINT32_MAX) return -ENOSPC;
@@ -194,10 +199,16 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     /* fx-anim3d round 5 (abi.h): the desktop's client names the
      * off-screen rows its 2D cache keeps; the reserve claims the rest. */
     s->keep_rows=desktop ? a->resource : 0;
+    /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): only an OPEN
+     * of the present lease whose client is the leased mode, in its format,
+     * that can receive the flag, may be laid out for the module's flip. */
+    s->flip_lease=lease && !desktop && bytes==sizeof(struct ciuki_drm_info) && !fb->windowed &&
+        a->width==fb->width && a->height==fb->height && a->format==fb->bpp;
     int e=s->backend->reserve ? s->backend->reserve(s->device) : 0;
-    if(e) { s->keep_rows=0; s->host.free(s->host.ctx,c); return e; }
+    if(e) { s->keep_rows=0; s->flip_lease=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
-    s->keep_rows=0;
+    if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
+    s->keep_rows=0; s->flip_lease=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->handle=++s->next_handle;
@@ -210,12 +221,12 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
         return -EACCES;
     }
     __atomic_store_n(&s->drm,c,__ATOMIC_SEQ_CST); a->context=c->handle;
-    memcpy(data,&c->info,sizeof(c->info)); return 0;
+    memcpy(data,&c->info,bytes); return 0;
 }
 static int drm_client_request(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                               void *,uint32_t,const struct fb_device *);
-int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
-                 void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified) {
+static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+                    void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified,bool lease) {
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
      * layout without opening a client or reserving/clearing its heap. It is
      * valid while another process owns the display and grants no authority. */
@@ -224,7 +235,7 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
             !s->admission || s->quarantined || s->busy ||
             fb->generation!=s->generation ||
             !s->backend->qualified(s->device,s->generation)) return -EACCES;
-        if(bytes!=sizeof(struct ciuki_drm_info) || bytes!=a->bytes || !data ||
+        if(!drm_info_bytes(bytes) || bytes!=a->bytes || !data ||
             a->context || (a->generation && a->generation!=s->generation) || !a->width || !a->height ||
             a->width>fb->width || a->height>fb->height) return -EINVAL;
         /* fx-q3exit: no layout is planned while a client's close is tearing
@@ -242,7 +253,8 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         int e=s->backend->drm->open(s,a,&info,&private);
         if(e) return e;
         if(private) { s->backend->drm->close(private); return -EIO; }
-        memcpy(data,&info,sizeof(info));return 0;
+        info.flags=0;   /* fx-legacydrm round 5: a QUERY plans no flip (s->flip_lease is false) */
+        memcpy(data,&info,bytes);return 0;
     }
     if(!fb || !lease_verified || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined ||
@@ -268,7 +280,7 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
      * them transiently. The client is read only under it. */
     if(!transaction_begin(s)) return -EBUSY;
     int e;
-    if(a->kind==CIUKI_DRM_OPEN) e=drm_open_excluded(s,pid,a,data,bytes,fb);
+    if(a->kind==CIUKI_DRM_OPEN) e=drm_open_excluded(s,pid,a,data,bytes,fb,lease);
     else {   /* CIUKI_DRM_CLOSE */
         struct drm_client *c=s->drm;
         e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
@@ -276,6 +288,15 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     }
     transaction_end(s);
     return e;
+}
+int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+                 void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified) {
+    return dispatch(s,pid,a,data,bytes,fb,lease_verified,false);
+}
+/* fx-legacydrm round 5: the present lease's own dispatch (drm.h). */
+int drm_dispatch_lease(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+                       void *data,uint32_t bytes,const struct fb_device *fb) {
+    return dispatch(s,pid,a,data,bytes,fb,true,true);
 }
 /* fx-q3exit: a request on the caller's client, under a user reference. */
 static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
@@ -304,6 +325,55 @@ static int drm_client_request(struct render3d_service *s,uint32_t pid,struct ciu
         return c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
     default: return -EINVAL;
     }
+}
+
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK is DRM_UNLOCKED in Linux v6.1.100
+ * (drm_ioctl.c drm_ioctls[]: DRM_IOCTL_DEF(DRM_IOCTL_WAIT_VBLANK,
+ * drm_wait_vblank_ioctl, DRM_UNLOCKED)): it sleeps up to a refresh, or 3 s,
+ * holding only the file reference. Here the user reference (drm_use) is that
+ * file reference: it keeps the client, the family's device and the service
+ * (render3d_close refuses EBUSY) while the caller has released the
+ * reservation. */
+int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
+                    struct ciuki_drm_wait_vblank *w,void (*unlocked)(void *),void *ctx)
+{
+    int e=0;
+    bool used=false;
+    const struct drm_driver *d=0;
+    void *private=0;
+    if(!s || !a || !w || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||
+       a->generation!=s->generation || !s->admission || s->quarantined ||
+       !s->backend->qualified(s->device,s->generation)) e=-EACCES;
+    else if(!(used=drm_use(s))) e=-EACCES;
+    else {
+        const struct drm_client *c=s->drm;
+        if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ||
+           c->desktop) e=-EACCES;
+        else { d=c->driver; private=c->private; }
+    }
+    if(unlocked) unlocked(ctx);
+    if(!e) e=d->wait_vblank ? d->wait_vblank(private,w) : -EOPNOTSUPP;
+    if(used) drm_unuse(s);
+    return e;
+}
+
+/* fx-legacydrm round 5: CIUKI_DRM_AGES (drm.h). The caller holds the
+ * service reservation for the whole call: the driver's ages is a register or
+ * writeback read, never a wait. */
+int drm_ages(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_ages *g)
+{
+    if(!g) return -EINVAL;
+    *g=(struct ciuki_drm_ages){0};
+    if(!s || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||
+       a->generation!=s->generation || !s->admission || s->quarantined ||
+       !s->backend->qualified(s->device,s->generation)) return -EACCES;
+    const struct drm_client *c=s->drm;
+    if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ||
+       c->desktop) return -EACCES;
+    if(!c->driver->ages) return -EOPNOTSUPP;
+    int e=c->driver->ages(c->private,g);
+    if(e || g->count>CIUKI_DRM_AGES_MAX) { *g=(struct ciuki_drm_ages){0}; return e?e:-EIO; }
+    return 0;
 }
 
 /* fx-q3cpu round 5: Linux v6.1.100 drm_ioctl copies out_size bytes of

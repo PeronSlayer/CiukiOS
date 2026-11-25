@@ -36,7 +36,12 @@ def kernel_objects():
                                                                       text=True).splitlines())
     assert exported and all(s.startswith('radeon_mesa_') for s in exported), exported
     undefined = {l.split()[-1] for l in subprocess.check_output(['nm', '-u', str(combined)], text=True).splitlines()}
-    assert undefined <= {'memcpy', 'memset', '__stack_chk_fail', '__stack_chk_guard'}, undefined
+    # fx-legacydrm: the module's interrupt and vblank services are the shared
+    # DRI1 core (src/kernel/drivers/video/drm/dri1_irq.c), linked beside it.
+    dri1 = {'dri1_handle_vblank', 'dri1_vblank_count', 'dri1_irq_uninstall', 'dri1_queue_init', 'dri1_wake_up',
+            'dri1_queue_seen', 'dri1_queue_sleep', 'dri1_now_us', 'dri1_init', 'dri1_irq_install',
+            'dri1_set_max_vblank_count', 'dri1_wait_vblank'}
+    assert undefined <= {'memcpy', 'memset', '__stack_chk_fail', '__stack_chk_guard'} | dri1, undefined
     # The owner glue and the existing Radeon owner with the kernel flags; no
     # duplicate external definition across them and the port object.
     seen = {s: combined for s in exported}
@@ -66,6 +71,11 @@ for c in port['sources']():
     o = out / ('host_' + c.stem + '.o')
     subprocess.run(['clang', *port_flags, '-c', str(c), '-o', str(o)], check=True)
     port_objects.append(str(o))
+# fx-legacydrm: the shared DRI1 interrupt and vblank core the port calls.
+o = out / 'host_dri1_irq.o'
+subprocess.run(['clang', *common, '-I', str(ROOT / 'src/kernel/include'), '-c',
+                str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'), '-o', str(o)], check=True)
+port_objects.append(str(o))
 selection = next((x for x in ('cp', 'gl') if '--' + x + '-only' in sys.argv), None)
 if selection in (None, 'cp'):
     binary = out / 'mesa_radeon_cp_test'

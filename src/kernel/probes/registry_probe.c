@@ -340,7 +340,7 @@ static bool shared_fixture(void)
         rec_emit("registry", "DATA", "case=stuck_irq owner=fixture-b generation=%u passes=%llu unclaimed=%llu quarantined=%u eois=%u removed_a=1 masked=%u ok=%u",
                  fixture_registry_get((unsigned)b)->generation, s.passes, s.unclaimed, s.quarantined,
                  fixture_pic.eois, fixture_pic.masked[irq], ok);
-        ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -EINVAL && ok;
+        ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -ENOENT && ok; /* detached by the quarantine */
     }
     ok = !registry_quiesce(live, live_gen, probe_idle) && ok;
     ok = !registry_release(live, live_gen) && ok;

@@ -330,6 +330,27 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
+    # Integrated complete audio ports: exact notices declared by the release inventory.
+    for prefix, folder in (("AudioRoute", "linux-audioroute"),
+                           ("AudioTrident", "linux-audiotrident"),
+                           ("EMU10K1", "linux-emu10k1"),
+                           ("Crystal", "linux-crystal"),
+                           ("Maestro3", "linux-maestro3")):
+        sources[f"/system/licenses/{prefix}-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
+        sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / "third_party" / folder / "upstream/LICENSES/preferred/GPL-2.0"
+    sources["/system/licenses/Crystal-firmware-COPYING.txt"] = ROOT / "third_party/linux-crystal/firmware/COPYING"
+    sources["/system/licenses/Maestro3-firmware-WHENCE.txt"] = ROOT / "third_party/linux-maestro3/firmware/WHENCE.maestro3"
+    # Already linked graphics inputs reconciled by the integration inventory check.
+    for prefix, folder in (("Radeon-KMS", "linux-radeon-6.1.100"),
+                           ("VMWGFX", "linux-vmwgfx-6.1.100")):
+        for name, source in (("NOTICE.txt", "NOTICE.txt"), ("COPYING.txt", "COPYING"),
+                             ("GPL-2.txt", "LICENSES/preferred/GPL-2.0"),
+                             ("MIT.txt", "LICENSES/preferred/MIT"),
+                             ("Linux-syscall-note.txt", "LICENSES/exceptions/Linux-syscall-note")):
+            sources[f"/system/licenses/{prefix}-{name}"] = ROOT / "third_party" / folder / source
+    sources["/system/licenses/libdrm-Radeon-NOTICE.txt"] = ROOT / "third_party/libdrm-2.4.110-radeon/NOTICE.txt"
+    sources["/system/licenses/VMware-DDX-NOTICE.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/NOTICE.txt"
+    sources["/system/licenses/VMware-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-vmware-13.4.0/upstream/COPYING"
     # fx-audiomore: notices for the complete additional baseline audio ports.
     for name, source in (("AudioMore-NOTICE.txt", "NOTICE.txt"),
                          ("AudioMore-GPL-2.txt", "upstream/LICENSES/preferred/GPL-2.0"),

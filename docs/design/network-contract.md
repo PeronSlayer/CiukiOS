@@ -123,12 +123,21 @@ revision, audit every compiled file's license/dependencies and list supported
 symbols before implementation. Public ABI/SDK additions MUST remain MIT.
 
 The later owner/lead directive `fx-netforcedeth` explicitly requires the Linux
-v6.12 forcedeth port for early MCP/nForce and nForce2. Its GPL-2.0-or-later
+v6.12 forcedeth port, extended by `fx-netfix` through nForce3/CK804/MCP04
+with descriptor v1/v2/v3. Its GPL-2.0-or-later
 source, source snapshot, hashes, adaptations and bounded platform lifecycle
 are recorded in [forcedeth-contract.md](forcedeth-contract.md) and
 `third_party/linux-forcedeth/`. The initial f6-01 restriction above continues
 to describe that earlier implementation; it does not prohibit this assigned
 upstream port. Public ABI/SDK licensing is unchanged.
+
+The host target check `python3 -B tests/host/lwip/run.py --kernel` must include
+all three reviewed base-Ethernet adapters (`net_sis900`, `net_forcedeth` and
+`net_r8169`) in its production-flag i686 compile and relocatable link. The
+canonical build's driver-directory sweep includes SiS900; the host target
+list previously omitted it even though the host register model exercised
+it. Including it closes that target-verification omission without an image
+build, a runtime change or a claim to compile the original Linux units.
 
 ## lwIP execution and resource contract
 
@@ -590,6 +599,11 @@ TCP_NODELAY on UDP and unknown options MUST return ENOPROTOOPT. Poll fd sets
 MUST be four u32 words; SDK timeval/timespec MUST retain F2's 64-bit time types,
 not lwIP's platform-dependent timeval. Timeout expiry on send/recv/accept
 returns EAGAIN if no bytes committed; TCP connect uses ETIMEDOUT.
+SO_RCVTIMEO/SO_SNDTIMEO MUST NOT expire an `O_NONBLOCK` or `MSG_DONTWAIT`
+attempt while it waits in the worker queue. The operation still checks fd
+generation, signals and abandonment before committing. The blocking-call
+distinction follows [Microsoft's socket-option contract](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-setsockopt);
+the Winsock facade retains its own complete blocking-call deadline.
 
 **[F6]** Error numbers MUST extend the existing Linux i386-numbered errno set:
 ENOTSOCK=88, EDESTADDRREQ=89, EPROTOTYPE=91, ENOPROTOOPT=92,
@@ -892,6 +906,18 @@ port-specific synchronization MUST also be exercised with real host threads.
 | Stack/socket adapter | Real ARP, IPv4 checksums, TCP handshake/partial send/retransmit/FIN/RST, UDP loss/reorder/zero-length/truncation/broadcast, loopback, select/poll race/timeout/mixed fds, nonblocking connect+SO_ERROR, interrupted waits, concurrent close/reuse, spawn/dup lifetime. |
 | Malformed input/resources | Bad lengths/checksums/fragments, DHCP/DNS malformed/truncated options and compression, repeated callbacks after exit, 10,000 socket cycles, all pools/queues exhausted, ledger/canaries stable. Host sanitizer checks SHOULD run where feasible, serially. |
 | Configuration/DOS | Fake DHCP lease/T1/T2/expiry/NAK/conflict and static/DNS changes; applet parser/copy/authority failures; later NE2000 register/IRQ/CLI/reset and two-MAC bridge fanout/filter/flood/teardown fixtures. |
+
+The fx-netfix Round 4 host audit found the Winsock model's fixed 512-entry
+pointer-token table could exhaust under repeated sanitized calls. The
+[Clang AddressSanitizer documentation](https://clang.llvm.org/docs/AddressSanitizer.html#stack-use-after-return-uar)
+describes the enabled use-after-return instrumentation; do not disable that
+check to stabilize the harness. Grow the test-only table while retaining
+all earlier token indices. Reclaim it on explicit model thread exit and via
+a pthread-specific destructor for cancelled workers, following the
+[Linux pthread key documentation](https://man7.org/linux/man-pages/man3/pthread_key_create.3.html).
+The focused Winsock suite registers and resolves 1025 distinct addresses,
+then checks zero live tables after normal/cancelled workers and main-thread
+cleanup. This changes no production socket limit, resource bucket or ABI.
 
 ### T1–T3: one QEMU and a host peer
 
