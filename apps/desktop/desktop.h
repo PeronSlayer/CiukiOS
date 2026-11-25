@@ -641,6 +641,8 @@ struct desk_arrange_undo {
 #define DESK_SESSION_POLL_NS 20000000ull  /* Win32 broker status cadence */
 enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
 #define DESK_DIALOG_DISPLAY_RECOVERY 4
+/* fx-testerlogs: "Shut down failed" with OK and Collect logs for CiukiOS. */
+#define DESK_DIALOG_SHUTDOWN_FAILED 5
 enum { DESK_PART_WINDOW, DESK_PART_LEGACY, DESK_PART_WIN32 };
 enum { DESK_PART_WAITING, DESK_PART_QUERIED, DESK_PART_ASKING, DESK_PART_AGREED, DESK_PART_GONE };
 struct desk_session_part {
@@ -1945,7 +1947,7 @@ int desk_fg_launch_grants(const struct desktop *);         /* the pending launch
 int desk_fg_request_grants(struct desktop *);               /* ... deciding a program's request by its sender */
 int desk_fg_client_may(struct desktop *, int index);       /* fx-xprocwin round 3: slot index's program may set the foreground */
 int desk_fg_menus_active(const struct desktop *, uint32_t pid); /* round 3: a menu PID does not own is active */
-int desk_win32_window_at(const struct desktop *, int32_t x, int32_t y); /* round 3: WindowFromPoint's window, or -1 */
+int desk_win32_window_at(const struct desktop *, int32_t x, int32_t y, uint32_t below); /* round 3: WindowFromPoint's window, or -1; fx-wormsmouse round 7: below BELOW's (0: from the top) */
 int desk_fg_request(struct desktop *, int index, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd);
 void desk_notice_attention_tick(struct desktop *, int index); /* the shell's turn: advance it when due */
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */

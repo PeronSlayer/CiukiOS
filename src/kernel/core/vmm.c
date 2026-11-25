@@ -64,7 +64,9 @@ static uint32_t *kpte_ptr(uint32_t va)
 /* Kernel leaves only change here. A new translation over a not-present
  * entry needs no invalidation (Intel SDM Vol. 3A 4.10.4.3); every other
  * change is followed by INVLPG, which also drops a global entry (SDM
- * INVLPG). A 4 MiB page is never remapped or split after vmm_init. */
+ * INVLPG). A 4 MiB page is never remapped after vmm_init; fx-gpuplat
+ * round 4: vmm_direct_caching may split one into a page table of the
+ * identical translation (in every directory, then a global TLB flush). */
 static void kmap(uint32_t va, uint32_t phys, uint32_t flags)
 {
     uint32_t *pte = kpte_ptr(va);
@@ -413,6 +415,149 @@ void vmm_sample_unregister(struct aspace *as)
     as->sample_prev=as->sample_next=0;
     irq_restore(f);
 }
+/* ---- fx-gpuplat round 4: caching of RAM pages and page-list views ---------
+ * docs/design/gpu-platform-complete.md 13.1. Three services for the shared
+ * Linux DRM layer's page service (its set_pages_array_* and vmap):
+ *
+ * vmm_cache_pte: the PTE bits of a memory type. WB is 0 and UC is PCD|PWT
+ * (PAT indices 0 and 3 as at power-on); WC is PWT alone once mtrr.c has
+ * made PAT index 1 write-combining, else PCD alone (UC-), the encoding
+ * Linux v6.1.100 uses for WC without PAT (arch/x86/mm/init.c 54-61).
+ *
+ * vmm_direct_caching: the memory type of RAM pages in the direct map, so
+ * every alias of a page has one type (Intel SDM Vol. 3A 12.12.4: mapping
+ * one page with different memory types is unsupported; vmm_cache_alias_ok
+ * refuses such aliases). Linux changes the same entries with change_page_
+ * attr (arch/x86/mm/pat/set_memory.c): a 4 MiB direct-map page that holds
+ * one of the pages is first split into a page table carrying the identical
+ * translation and attributes, the new directory entry is written into the
+ * kernel directory and into every address space's copy of it (CONFIG_X86_32
+ * __set_pmd_pte 803-825 walks pgd_list; here the registry of as_create),
+ * and every TLB entry is flushed, globals too, before any attribute
+ * changes (the TLB application note quoted at set_memory.c 1125-1144: a
+ * 4 KiB and a 4 MiB translation of one address must never coexist with
+ * different attributes). Then each 4 KiB entry gets its type and INVLPG;
+ * a change to a non-WB type writes the caches back with WBINVD (cpa_flush
+ * 363-373 without CLFLUSH: cpa_flush_all; the baseline Pentium III has no
+ * CLFLUSH). A split page is never merged back (as Linux). Pages outside the
+ * direct map have no alias to change. The kernel image's read-only pages
+ * are refused (-EINVAL).
+ *
+ * vmm_vmap/vmm_vunmap: one kernel mapping of a list of RAM pages (mm/
+ * vmalloc.c vmap) in a 64 MiB region of its own between the stacks and the
+ * MMIO windows, each mapping followed by an unmapped guard page, never
+ * executable code (no NX without PAE, Intel SDM Vol. 3A 4.3: nothing ever
+ * jumps there, decision D6). Every page must be in the direct map with
+ * exactly the requested type (no mixed alias): callers set the type with
+ * vmm_direct_caching first, as ttm_pool does with set_pages_array_wc. */
+#define VMAP_REGION 0xF3000000u
+#define VMAP_END    0xF7000000u
+#define VMAP_PAGES  ((VMAP_END - VMAP_REGION) / PAGE_SIZE)
+_Static_assert(STACK_REGION + STACK_SLOTS * STACK_SLOT <= VMAP_REGION && VMAP_END <= MMIO_REGION, "vmap region");
+static uint32_t vmap_used[VMAP_PAGES / 32];
+static struct vmm_cache_stats cache_stats;
+
+uint32_t vmm_cache_pte(int mode)
+{
+    if (mode == VMM_CACHE_UC) return PTE_PCD | PTE_PWT;
+    if (mode == VMM_CACHE_WC) return mtrr_pat_write_combining() ? PTE_PWT : PTE_PCD;
+    return 0;
+}
+
+void vmm_cache_state(struct vmm_cache_stats *out) { uint32_t f = irq_save(); *out = cache_stats; irq_restore(f); }
+
+/* Every directory: the kernel's and each address space's copy (UP, IRQs off). */
+static void set_kernel_pde(unsigned i, uint32_t value)
+{
+    kpd[i] = value;
+    for (struct aspace *as = sample_spaces; as; as = as->sample_next)
+        table_va(as->pd_phys)[i] = value;
+}
+static void flush_all_tlb(void)
+{
+    uint32_t cr4 = read_cr4();
+    if (cr4 & CR4_PGE) { write_cr4(cr4 & ~CR4_PGE); write_cr3(read_cr3()); write_cr4(cr4); }
+    else write_cr3(read_cr3());
+}
+static int split_large(unsigned i)
+{
+    uint32_t pde = kpd[i];
+    if (!(pde & PTE_W)) return -EINVAL;                 /* the read-only kernel image */
+    uint32_t pt = pmm_alloc();
+    if (!pt) return -ENOMEM;
+    mm_claim(pt, 1, MM_TABLE);
+    uint32_t *t = table_va(pt), base = pde & ~(LARGE_PAGE - 1);
+    for (uint32_t j = 0; j < 1024; j++)
+        t[j] = (base + j * PAGE_SIZE) | (pde & (PTE_W | PTE_PCD | PTE_PWT)) | PTE_P | PTE_A | PTE_D | kglobal;
+    set_kernel_pde(i, pt | PTE_P | PTE_W | PTE_A);
+    flush_all_tlb();
+    tlb.large--; tlb.tables++; cache_stats.splits++;
+    return 0;
+}
+
+int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
+{
+    if (!pages || (phys & (PAGE_SIZE - 1)) || (cache & ~(PTE_PCD | PTE_PWT)) || pages > (DIRECT_LIMIT >> 12) ||
+        phys > DIRECT_LIMIT - pages * PAGE_SIZE) return -EINVAL;
+    uint32_t flags = irq_save();
+    int err = 0;
+    for (uint32_t k = 0; k < pages && !err; k++) {
+        uint32_t va = KERNEL_VBASE + phys + k * PAGE_SIZE;
+        if ((kpd[va >> 22] & (PTE_P | PTE_PS)) == (PTE_P | PTE_PS)) err = split_large(va >> 22);
+    }
+    uint32_t changed = 0;
+    for (uint32_t k = 0; k < pages && !err; k++) {
+        uint32_t va = KERNEL_VBASE + phys + k * PAGE_SIZE;
+        uint32_t *pte = kpte_ptr(va);
+        if (!pte || !(*pte & PTE_P)) continue;           /* no direct-map alias (a hole) */
+        if (!(*pte & PTE_W)) { err = -EINVAL; break; }
+        if ((*pte & (PTE_PCD | PTE_PWT)) == cache) continue;
+        *pte = (*pte & ~(PTE_PCD | PTE_PWT)) | cache;
+        invlpg(va);
+        changed++;
+    }
+    if (changed && cache) wbinvd();
+    cache_stats.changed_pages += changed;
+    irq_restore(flags);
+    return err;
+}
+
+void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache)
+{
+    bool ok = frames && count && count < VMAP_PAGES && !(cache & ~(PTE_PCD | PTE_PWT));
+    for (uint32_t k = 0; ok && k < count; k++) {
+        uint32_t f = frames[k], pte = (f & (PAGE_SIZE - 1)) || f >= DIRECT_LIMIT ? 0 : vmm_kernel_pte(KERNEL_VBASE + f);
+        ok = (pte & PTE_P) && (pte & ~0xFFFu) == f && (pte & (PTE_PCD | PTE_PWT)) == cache;
+    }
+    if (!ok) { cache_stats.vmap_refused++; return 0; }
+    uint32_t flags = irq_save(), first = VMAP_PAGES, run = 0, need = count + 1;   /* + the guard page */
+    for (uint32_t p = 0; p < VMAP_PAGES; p++) {
+        if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }
+        if (++run == need) { first = p + 1 - need; break; }
+    }
+    if (first == VMAP_PAGES) { irq_restore(flags); cache_stats.vmap_refused++; return 0; }
+    for (uint32_t p = first; p < first + need; p++) vmap_used[p >> 5] |= 1u << (p & 31);
+    cache_stats.vmap_pages += count;
+    irq_restore(flags);
+    uint32_t va = VMAP_REGION + first * PAGE_SIZE;
+    /* A new translation over a not-present entry needs no invalidation
+     * (SDM Vol. 3A 4.10.4.3); vunmap invalidated the previous one. */
+    for (uint32_t k = 0; k < count; k++) kmap(va + k * PAGE_SIZE, frames[k], PTE_W | cache);
+    return (void *)(uintptr_t)va;
+}
+
+void vmm_vunmap(void *mapping, uint32_t count)
+{
+    uint32_t va = (uint32_t)(uintptr_t)mapping;
+    if (!count || va < VMAP_REGION || (va & (PAGE_SIZE - 1)) || count >= VMAP_PAGES ||
+        (va - VMAP_REGION) / PAGE_SIZE + count + 1 > VMAP_PAGES) return;
+    for (uint32_t k = 0; k < count; k++) kunmap(va + k * PAGE_SIZE);
+    uint32_t first = (va - VMAP_REGION) / PAGE_SIZE, flags = irq_save();
+    for (uint32_t p = first; p < first + count + 1; p++) vmap_used[p >> 5] &= ~(1u << (p & 31));
+    cache_stats.vmap_pages -= count;
+    irq_restore(flags);
+}
+
 /* f3-46: replacement history is sampled (and A/D cleared) only for frames
  * of the replaceable owners, and never for a pinned frame. Device, kernel
  * and VM-private translations keep their bits for their owners: the DOS

@@ -79,10 +79,15 @@ int cg_drm_open(const struct cm_display *display) {
 #if defined(__linux__)
     /* Host profile: an anonymous file gives each display its own identity. */
     int fd = memfd_create("ciuki-drm", MFD_CLOEXEC);
+#elif defined(CIUKI_GALLIUM_PE)
+    /* PE profile (round 4): a DRM open description of the module's own
+     * descriptor layer (platform/pe_files.c); its duplicates, fstat and
+     * close are the module's, as the winsys call them. */
+    extern int ciuki_pe_drm_descriptor(void);
+    int fd = ciuki_pe_drm_descriptor();
 #else
-    /* CiukiOS: the render device itself, as the native GL clients open it
-     * (one display owner per boot, so one device file). The PE profile's
-     * descriptors are round 4 (doc 7.6). */
+    /* CiukiOS native: the render device itself, as the native GL clients
+     * open it (one display owner per boot, so one device file). */
     int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 #endif
     if (fd < 0)

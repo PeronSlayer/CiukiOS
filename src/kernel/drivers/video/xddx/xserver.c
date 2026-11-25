@@ -13,6 +13,7 @@
 #include "vbe.h"
 #include "shadowfb.h"
 #include "xf86fbman.h"
+#include "extnsionst.h"
 #include <sys/time.h>
 
 struct xddx *xddx_current;
@@ -74,6 +75,7 @@ void xddx_free(void *p)
 void xddx_free_all(void)
 {
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
+    if (P) P->pci_devices = NULL;
 }
 /* Everything one discarded screen configuration (ScrnInfoRec, its driver
  * and vgaHW records, its mode list) still holds. */
@@ -253,6 +255,7 @@ void xddx_wait_begin(void) { if (P) poll_reset(); }
 /* Weak defaults of the port link-time hooks (xddx.h). */
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
+__attribute__((weak)) bool xddx_individual_modes(void) { return false; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -409,11 +412,21 @@ int pci_device_unmap_range(struct pci_device *dev, void *memory, pciaddr_t size)
     return 0;
 }
 /* libpciaccess copies the whole ROM. The drivers ported so far search a
- * 1024-byte prefix in a buffer of that size, so only that prefix is given. */
+ * historical 1024-byte prefix unless rom_size declares a larger buffer. */
 int pci_device_read_rom(struct pci_device *dev, void *buffer)
 {
-    if (!P || !P->sv->rom) return 19;
-    return P->sv->rom(P->sv->ctx, buffer, 1024) ? 5 : 0;
+    if (!P || dev!=&P->dev || !P->sv->rom || !buffer) return 19;
+    /* A driver that sets rom_size (SiS) supplies a buffer of that size.
+     * Older ports leave it zero and keep their historical 1024-byte prefix. */
+    pciaddr_t bytes=dev->rom_size ? dev->rom_size : 1024;
+    if(bytes<3 || bytes>131072) return 22;
+    int e=P->sv->rom(P->sv->ctx,buffer,(unsigned)bytes);
+    if(!e) {
+        const uint8_t *b=buffer;
+        unsigned size=(unsigned)b[2]*512;
+        P->bios_bytes=size<bytes ? size : (unsigned)bytes;
+    }
+    return e ? 5 : 0;
 }
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max)
 {
@@ -440,11 +453,19 @@ unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max)
  * optional platform config_read service (fx-gap61 tdfxddx). The value is
  * zeroed first: drivers that ignore the result (xf86-video-tdfx
  * TDFXInitChips) then see 0, never stack contents. */
+struct pci_catalogue { struct pci_device dev; struct pci_catalogue *next; };
 int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o)
 {
     if (v) *v = 0;
-    if (!P || dev != &P->dev || !v || (o & 3) || o > 252 || !P->sv->config_read) return 19;
-    return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+    if (!P || !v || (o & 3) || o > 252) return 22;
+    if (dev == &P->dev && P->sv->config_read)
+        return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+    for (struct pci_catalogue *c=P->pci_devices; c; c=c->next) if (dev == &c->dev) {
+        int e=P->sv->pci_read ? P->sv->pci_read(P->sv->ctx, dev->bus, dev->dev, dev->func, (unsigned)o, v) : -19;
+        if (e && !P->fault) P->fault="pci_read_failed";
+        return e ? 5 : 0;
+    }
+    return 19;
 }
 int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
 {
@@ -461,7 +482,13 @@ int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
  * BIOS assignment, which those writes would reproduce. */
 int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o)
 {
-    if (P) P->config_writes++;
+    if (!P || o>252 || (o&3)) return 22;
+    P->config_writes++;
+    for (struct pci_catalogue *c=P->pci_devices;c;c=c->next) if (dev==&c->dev) {
+        int e=P->sv->pci_write ? P->sv->pci_write(P->sv->ctx,dev->bus,dev->dev,dev->func,(unsigned)o,32,v) : -19;
+        if(e && !P->fault) P->fault="pci_write_refused";
+        return e ? 19 : 0;
+    }
     return 19;
 }
 pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, ADDRESS Base, unsigned long Size)
@@ -541,7 +568,8 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         if (!scrn) return NULL;
         scrn->privates = xnfcalloc(sizeof(DevUnion), 8);
         scrn->entityList = xnfcalloc(sizeof(int), 1);
-        if (!scrn->privates || !scrn->entityList) return NULL;
+        scrn->entityInstanceList = xnfcalloc(sizeof(int), 1);
+        if (!scrn->privates || !scrn->entityList || !scrn->entityInstanceList) return NULL;
         scrn->scrnIndex = (int)i;
         scrn->origIndex = (int)i;
         scrn->numEntities = 1;
@@ -793,6 +821,46 @@ void xf86PruneDriverModes(ScrnInfoPtr scrp) {}
  * driver sees: CRTC timings derived with INTERLACE_HALVE_V, SynthClock =
  * Clock, then the driver's ValidMode(MODECHECK_INITIAL). A driver may adapt
  * the Crtc* timings, SynthClock and Clock here (panel stretching). */
+/* Monitor checks follow xorg-server 1.7.7 common/xf86Mode.c and
+ * modes/xf86Modes.c. Preserve float rounding at the original boundaries. */
+double xf86ModeHSync(const DisplayModeRec *m)
+{
+    return m->HSync > 0 ? m->HSync : m->HTotal > 0 ? (float)m->Clock/(float)m->HTotal : 0;
+}
+double xf86ModeVRefresh(const DisplayModeRec *m)
+{
+    if(m->VRefresh>0) return m->VRefresh;
+    if(m->HTotal<=0 || m->VTotal<=0) return 0;
+    double hz=m->Clock*1000.0/m->HTotal/m->VTotal;
+    if(m->Flags & V_INTERLACE) hz*=2;
+    if(m->Flags & V_DBLSCAN) hz/=2;
+    if(m->VScan>1) hz/=(float)m->VScan;
+    return hz;
+}
+ModeStatus xf86CheckModeForMonitor(DisplayModePtr m,MonPtr monitor)
+{
+    if(!m || !monitor) return MODE_ERROR;
+    if(m->HDisplay<=0 || m->HDisplay>m->HSyncStart || m->HSyncStart>=m->HSyncEnd || m->HSyncEnd>=m->HTotal)
+        return MODE_H_ILLEGAL;
+    if(m->VDisplay<=0 || m->VDisplay>m->VSyncStart || m->VSyncStart>=m->VSyncEnd || m->VSyncEnd>=m->VTotal)
+        return MODE_V_ILLEGAL;
+    float hz=(float)xf86ModeHSync(m);
+    int i;
+    if(monitor->nHsync>MAX_HSYNC || monitor->nVrefresh>MAX_VREFRESH) return MODE_ERROR;
+    for(i=0;i<monitor->nHsync;i++) if(hz>monitor->hsync[i].lo*(1-SYNC_TOLERANCE) &&
+        hz<monitor->hsync[i].hi*(1+SYNC_TOLERANCE)) break;
+    if(monitor->nHsync>0 && i==monitor->nHsync) return MODE_HSYNC;
+    hz=(float)xf86ModeVRefresh(m);
+    for(i=0;i<monitor->nVrefresh;i++) if(hz>monitor->vrefresh[i].lo*(1-SYNC_TOLERANCE) &&
+        hz<monitor->vrefresh[i].hi*(1+SYNC_TOLERANCE)) break;
+    if(monitor->nVrefresh>0 && i==monitor->nVrefresh) return MODE_VSYNC;
+    if(m->Flags & V_INTERLACE) m->CrtcVTotal=m->VTotal|=1;
+    bool reduced=(((m->HDisplay*5/4)&~7)>m->HTotal) && m->HTotal-m->HDisplay==160 &&
+        m->HSyncEnd-m->HDisplay==80 && m->HSyncEnd-m->HSyncStart==32 && m->VSyncStart-m->VDisplay==3;
+    if(reduced && !monitor->reducedblanking && !(m->type & M_T_DRIVER)) return MODE_NO_REDUCED;
+    if(monitor->maxPixClock && m->Clock>monitor->maxPixClock) return MODE_CLOCK_HIGH;
+    return MODE_OK;
+}
 static ModeStatus initial_check(ScrnInfoPtr scrp, DisplayModePtr m)
 {
     if (m->HDisplay <= 0 || m->HDisplay > m->HSyncStart || m->HSyncStart >= m->HSyncEnd || m->HSyncEnd >= m->HTotal)
@@ -825,6 +893,9 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         else if (scrp->ValidMode && (m->status = initial_check(scrp, m)) != MODE_OK) {}
         else if (m->Clock < clockRanges->minClock) m->status = MODE_CLOCK_LOW;   /* the driver may set its */
         else if (m->Clock > clockRanges->maxClock) m->status = MODE_CLOCK_HIGH;  /* panel clock (Mach64) */
+        else if (scrp->monitor && (m->status = xf86CheckModeForMonitor(m,scrp->monitor)) != MODE_OK) {}
+        else if (P && P->sv->timing_allowed && !P->sv->timing_allowed(P->sv->ctx,(uint32_t)m->Clock*1000u,
+                 (unsigned)m->HTotal,(unsigned)m->VTotal)) m->status=MODE_BAD;
         else if (scrp->maxHValue > 0 && m->HTotal > scrp->maxHValue) m->status = MODE_BAD_HVALUE;
         else if (scrp->maxVValue > 0 && m->VTotal > scrp->maxVValue) m->status = MODE_BAD_VVALUE;
         /* xf86InitialCheckModeForDriver's xf86CheckModeSize: the frame must fit
@@ -1019,7 +1090,12 @@ Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen, int *size, int granulari
 
 /* ---- cursor, DPMS, colormap, DGA, shadow, Xv registrations ---- */
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
-void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info) { xfree(info); }
+void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)
+{
+    for (unsigned i=0; P && i<XDDX_MAX_SCREENS; i++)
+        if (P->screens[i].cursor==info) P->screens[i].cursor=NULL;
+    xfree(info);
+}
 Bool xf86InitCursor(ScreenPtr pScreen, xf86CursorInfoPtr info) /* ramdac/xf86HWCurs.c xf86InitHardwareCursor */
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
@@ -1091,7 +1167,12 @@ int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus)
 xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
 xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
-Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
+Bool xf86SetDDCproperties(ScrnInfoPtr scrn, xf86MonPtr ddc)
+{
+    if (!scrn || !scrn->monitor || !ddc) return FALSE;
+    scrn->monitor->DDC = ddc;
+    return TRUE;
+}
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
 xf86MonPtr vbeDoEDID(vbeInfoPtr pVbe, pointer pDDCModule) { return NULL; }
 void vbeFree(vbeInfoPtr pVbe) {}
@@ -1108,3 +1189,159 @@ void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
 xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
 void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
 pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
+
+/* Read-only libpciaccess catalogue; records survive iterator destruction,
+ * as upstream callers retain the returned host bridge pointer. */
+struct pci_device_iterator {
+    unsigned index;
+    bool slot;
+    struct pci_slot_match by_slot;
+    struct pci_id_match by_id;
+};
+struct pci_device_iterator *pci_slot_match_iterator_create(const struct pci_slot_match *m)
+{
+    if (!P || !m || !P->sv->pci_at) return NULL;
+    struct pci_device_iterator *i=xcalloc(1,sizeof(*i));
+    if (i) { i->slot=true; i->by_slot=*m; }
+    return i;
+}
+struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *m)
+{
+    if (!P || !m || !P->sv->pci_at) return NULL;
+    struct pci_device_iterator *i=xcalloc(1,sizeof(*i));
+    if (i) i->by_id=*m;
+    return i;
+}
+struct pci_device *pci_device_next(struct pci_device_iterator *i)
+{
+    if (!P || !i) return NULL;
+    struct xddx_pci_function f;
+    while (i->index < 512) {
+        int e=P->sv->pci_at(P->sv->ctx,i->index++,&f);
+        if (e) { if (e != -2 && !P->fault) P->fault="pci_catalogue_failed"; return NULL; }
+        if (i->slot) {
+            struct pci_slot_match *m=&i->by_slot;
+            if ((m->domain != PCI_MATCH_ANY && m->domain != 0) ||
+                (m->bus != PCI_MATCH_ANY && m->bus != f.bus) ||
+                (m->dev != PCI_MATCH_ANY && m->dev != f.device) ||
+                (m->func != PCI_MATCH_ANY && m->func != f.function)) continue;
+        } else {
+            struct pci_id_match *m=&i->by_id;
+            if ((m->vendor_id != PCI_MATCH_ANY && m->vendor_id != f.vendor_id) ||
+                (m->device_id != PCI_MATCH_ANY && m->device_id != f.device_id) ||
+                (m->subvendor_id != PCI_MATCH_ANY && m->subvendor_id != f.subvendor_id) ||
+                (m->subdevice_id != PCI_MATCH_ANY && m->subdevice_id != f.subdevice_id) ||
+                ((m->device_class ^ f.device_class) & m->device_class_mask)) continue;
+        }
+        for (struct pci_catalogue *c=P->pci_devices; c; c=c->next)
+            if (c->dev.bus==f.bus && c->dev.dev==f.device && c->dev.func==f.function) return &c->dev;
+        unsigned long owner=P->alloc_owner; P->alloc_owner=0;
+        struct pci_catalogue *c=xcalloc(1,sizeof(*c));
+        P->alloc_owner=owner;
+        if (!c) return NULL;
+        c->dev.bus=f.bus; c->dev.dev=f.device; c->dev.func=f.function;
+        c->dev.vendor_id=f.vendor_id; c->dev.device_id=f.device_id; c->dev.revision=f.revision;
+        c->dev.subvendor_id=f.subvendor_id; c->dev.subdevice_id=f.subdevice_id; c->dev.device_class=f.device_class;
+        c->next=P->pci_devices; P->pci_devices=c;
+        return &c->dev;
+    }
+    if (!P->fault) P->fault="pci_catalogue_limit";
+    return NULL;
+}
+void pci_iterator_destroy(struct pci_device_iterator *i) { xfree(i); }
+int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
+{
+    if(!P || o>255) return 22;
+    P->config_writes++;
+    for(struct pci_catalogue *c=P->pci_devices;c;c=c->next) if(dev==&c->dev) {
+        int e=P->sv->pci_write ? P->sv->pci_write(P->sv->ctx,dev->bus,dev->dev,dev->func,(unsigned)o,8,v) : -19;
+        if(e && !P->fault) P->fault="pci_write_refused";
+        return e ? 19 : 0;
+    }
+    if(!P->fault) P->fault="pci_write_refused";
+    return 19;
+}
+
+/* Linux sisfb and X protocol extensions have no native counterpart. */
+int xddx_no_file_open(const char *path, int flags, ...) { return -1; }
+int xddx_no_file_close(int fd) { return -1; }
+int xddx_no_file_ioctl(int fd, unsigned long request, ...) { return -1; }
+ExtensionEntry *CheckExtension(const char *name) { return NULL; }
+ExtensionEntry *AddExtension(char *name, int events, int errors, int (*proc)(ClientPtr),
+    int (*swapped)(ClientPtr), void (*close)(ExtensionEntry *), unsigned short (*minor)(ClientPtr)) { return NULL; }
+unsigned short StandardMinorOpcode(ClientPtr client) { return 0; }
+void WriteToClient(ClientPtr client, int bytes, const void *data) { }
+
+GDevPtr xf86GetDevFromEntity(int entityIndex, int instance)
+{ return P && entityIndex==0 && instance==0 ? &P->screens[0].device : NULL; }
+void xf86DisableRandR(void) { }
+void xf86VDrvMsgVerb(int index, MessageType type, int verb, const char *fmt, va_list ap) { emit(type,fmt,ap); }
+static void free_allocation(void *p)
+{
+    for (struct block *b=P ? P->blocks : NULL; b; b=b->next) if ((void *)(b+1)==p) { xfree(p); return; }
+}
+void xf86DeleteMode(DisplayModePtr *list, DisplayModePtr mode)
+{
+    if (!list || !mode) return;
+    if (mode->prev && mode->prev != mode) mode->prev->next=mode->next;
+    if (mode->next && mode->next != mode) mode->next->prev=mode->prev;
+    if (*list == mode) *list = mode->next == mode ? NULL : mode->next;
+    free_allocation(mode->name);
+    free_allocation(mode);
+}
+int xf86GetGammaRampSize(ScreenPtr screen)
+{ struct xddx_screen *s=xddx_screen(xf86Screens[screen->myNum]); return s ? 1 << s->palette_bits : 0; }
+int xf86ChangeGammaRamp(ScreenPtr screen, int count, unsigned short *r, unsigned short *g, unsigned short *b)
+{
+    struct xddx_screen *s=xddx_screen(xf86Screens[screen->myNum]);
+    if (!s || !s->load_palette || count<1 || count>256 || !r || !g || !b) return BadValue;
+    for (int i=0;i<count;i++) {
+        P->ramp[i].red=r[i]>>(16-s->palette_bits); P->ramp[i].green=g[i]>>(16-s->palette_bits);
+        P->ramp[i].blue=b[i]>>(16-s->palette_bits); P->indices[i]=i;
+    }
+    s->load_palette(s->scrn,count,P->indices,P->ramp,&s->visual);
+    return Success;
+}
+
+vbeInfoPtr VBEExtendedInit(xf86Int10InfoPtr i, int e, int flags) { return NULL; }
+VbeInfoBlock *VBEGetVBEInfo(vbeInfoPtr i) { unreachable_firmware(); return NULL; }
+void VBEFreeVBEInfo(VbeInfoBlock *i) { }
+VbeModeInfoBlock *VBEGetModeInfo(vbeInfoPtr i, int mode) { unreachable_firmware(); return NULL; }
+void VBEFreeModeInfo(VbeModeInfoBlock *i) { }
+Bool VBESaveRestore(vbeInfoPtr i, vbeSaveRestoreFunction f, pointer *m, int *s, int *p)
+{ unreachable_firmware(); return FALSE; }
+Bool VBESetDisplayStart(vbeInfoPtr i,int x,int y,Bool wait) { unreachable_firmware(); return FALSE; }
+Bool VBESetGetLogicalScanlineLength(vbeInfoPtr i, vbeScanwidthCommand c, int w, int *p, int *b, int *m)
+{ unreachable_firmware(); return FALSE; }
+
+/* The standard string subset remains private to each DDX combined object. */
+int strcmp(const char *a, const char *b) { while (*a && *a==*b) { a++; b++; } return (unsigned char)*a-(unsigned char)*b; }
+int strncmp(const char *a,const char *b,size_t n) { while(n--) { int d=(unsigned char)*a-(unsigned char)*b; if(d || !*a) return d; a++; b++; } return 0; }
+char *strcpy(char *out,const char *in) { char *p=out; do { *p++=*in; } while(*in++); return out; }
+char *strncpy(char *out,const char *in,size_t n) { char *p=out; while(n--) { *p++=*in; if(*in) in++; } return out; }
+void bzero(void *out,size_t n) { bytes_zero(out,n); }
+/* Options use decimal %d and %f only (sis_opt.c/sis_driver.c). Reject other
+ * conversions without consuming an argument or writing partial results. */
+int xddx_sscanf(const char *in,const char *fmt,...)
+{
+    if (!in || !fmt) return 0;
+    va_list ap; va_start(ap,fmt); int count=0;
+    while (*fmt) {
+        if (*fmt==' ' || *fmt=='\t') { fmt++; continue; }
+        if (*fmt++!='%' || (*fmt!='d' && *fmt!='f')) break;
+        char conversion=*fmt++;
+        while (*in==' ' || *in=='\t') in++;
+        int sign=1; if (*in=='-' || *in=='+') { if (*in++=='-') sign=-1; }
+        double v=0, scale=1; bool digits=false;
+        while (*in>='0' && *in<='9') { digits=true; v=v*10+(*in++-'0'); if (v>2147483647.0) goto done; }
+        if (conversion=='f' && *in=='.') {
+            in++; while(*in>='0' && *in<='9') { digits=true; scale*=0.1; v+=(*in++-'0')*scale; }
+        }
+        if (!digits) break;
+        if (conversion=='f') *va_arg(ap,float *)=(float)(v*sign);
+        else *va_arg(ap,int *)=(int)v*sign;
+        count++;
+    }
+ done:
+    va_end(ap); return count;
+}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <new> of the i686 profiles' C++ subset (README.md).
+#ifndef CIUKI_CXX_NEW
+#define CIUKI_CXX_NEW
+#include <stddef.h>
+namespace std {
+typedef ::size_t size_t;
+struct nothrow_t { explicit nothrow_t() = default; };
+extern const nothrow_t nothrow;
+}
+void *operator new(std::size_t);
+void *operator new[](std::size_t);
+void operator delete(void *) noexcept;
+void operator delete[](void *) noexcept;
+void operator delete(void *, std::size_t) noexcept;
+void operator delete[](void *, std::size_t) noexcept;
+inline void *operator new(std::size_t, void *where) noexcept { return where; }
+inline void *operator new[](std::size_t, void *where) noexcept { return where; }
+inline void operator delete(void *, void *) noexcept {}
+inline void operator delete[](void *, void *) noexcept {}
+#endif

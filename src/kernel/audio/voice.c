@@ -13,8 +13,9 @@
 
 uint32_t audio_voice_mask(const struct audio_dma_device *d)
 { return d->kind==AUDIO_SB16 ? 0xffffffu :
-    d->kind==AUDIO_CMIPCI || d->kind==AUDIO_EMU10K2 || d->kind==AUDIO_YMFPCI ? UINT32_MAX :
-    d->kind==AUDIO_ALI5451 || d->kind==AUDIO_EMU10K1 ? 0x7fffffffu : 0x3fffffffu; }
+    crystal_kind(d->kind) || d->kind==AUDIO_CMIPCI || d->kind==AUDIO_EMU10K2 || d->kind==AUDIO_YMFPCI ? UINT32_MAX :
+    d->kind==AUDIO_ALI5451 || d->kind==AUDIO_EMU10K1 ? 0x7fffffffu :
+    d->kind==AUDIO_MAESTRO3 ? 0x0fffffffu : 0x3fffffffu; } /* maestro3.c: DMA_BIT_MASK(28) */
 
 /* All phases, including posted-write readback, share one 100-ms budget.
  * register_lock serializes transactions; IRQ paths never use this deadline. */

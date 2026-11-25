@@ -96,6 +96,33 @@ static int write_file(void *ctx,const char *dos,const char *buf,size_t n)
     int fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0600);if(fd<0)return -errno;
     r=write_all(fd,buf,n);if(!r&&!usb(dos))r=-ENXIO;if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;return r;
 }
+/* fx-testerlogs round 2: write a temporary beside the target, then one
+ * rename over it (FAT_TX_RENAME_REPLACE on the USB FAT volume). */
+static int publish_file(void *ctx,const char *dos,const char *buf,size_t n)
+{
+    (void)ctx;if(!usb(dos))return -EROFS;
+    char name[512],temporary[512+16];int r=path(name,sizeof(name),dos);if(r)return r;
+    const char *slash=strrchr(name,'/');size_t folder=slash?(size_t)(slash-name):0;
+    int fd=-1;static unsigned serial;
+    for(unsigned attempt=0;attempt<64&&fd<0;attempt++){
+        unsigned v=((unsigned)getpid()*2654435761u^(unsigned)time(NULL)^(++serial*40503u))&0xffffu;
+        snprintf(temporary,sizeof(temporary),"%.*s/CIUK%04X.TMP",(int)folder,name,v);
+        fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(fd<0&&errno!=EEXIST)return -errno;
+    }
+    if(fd<0)return -EEXIST;
+    r=write_all(fd,buf,n);if(!r&&!usb(dos))r=-ENXIO;if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
+    if(!r&&!usb(dos))r=-ENXIO;
+    if(!r&&rename(temporary,name))r=-errno;
+    if(r)(void)unlink(temporary);
+    return r;
+}
+static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void *buf)
+{
+    (void)ctx;
+    if(disk_read_raw(disk,lba,count,buf)){const struct disk_error_info *e=disk_last_error();return e&&e->err?-e->err:-EIO;}
+    return 0;
+}
 static int make_dir(void *ctx,const char *dos)
 {
     (void)ctx;
@@ -313,7 +340,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }

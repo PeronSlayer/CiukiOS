@@ -776,7 +776,8 @@ static void protect_pages(struct uaddr *u, uint32_t base, uint32_t end, uint32_t
         bool cow=object_area(e) ? (area_slot(e,va)->frame &&
                  (area_slot(e,va)->frame->zero || area_slot(e,va)->frame->refs>1)) :
                  ((*p&PTE_SHARED)&&(*p&PTE_NEW));
-        uint32_t value = (*p & ~(PAGE_SIZE - 1)) | PTE_OWN |
+        /* fx-gpuplat round 4: a device area's memory type (PCD/PWT) stays. */
+        uint32_t value = (*p & ~(PAGE_SIZE - 1)) | PTE_OWN | (*p & (PTE_PCD | PTE_PWT)) |
             (object_area(e)?(cow?PTE_SHARED|PTE_NEW:0):((*p&PTE_SHARED)|(cow?PTE_NEW:0)));
         if (prot != PROT_NONE)
             value |= PTE_P | PTE_U | ((prot & PROT_WRITE) && !cow ? PTE_W : 0);
@@ -1209,6 +1210,65 @@ static bool fault_cancelled(struct uaddr *u)
     struct process *p=proc_current?proc_current():0;
     return u->closing || (p && p->state==PROC_STOPPING);
 }
+/* fx-gpuplat round 4: an absent page of a device area (ua_shared.fault).
+ * The owner's fault() may sleep (it takes the owner's lock and runs the
+ * driver's fault handler), so the extent is looked up again afterwards and
+ * the frame is installed only if no ua_revoke_shared touched the area in
+ * between (its revokes count), with interrupts off: a revoke either came
+ * before (the fault runs again) or zaps the new entry after. The owner
+ * revokes before it frees or moves a page (TTM ttm_bo_unmap_virtual), so
+ * a frame installed under an unchanged count is still the area's. */
+static int shared_fault(struct uaddr *u,struct ua_extent *e,uint32_t va)
+{
+    void *object=e->shared.object;
+    void (*release)(void *)=e->shared.release;
+    e->shared.retain(object);              /* the extent may go while fault() sleeps */
+    int err=-EAGAIN;
+    for (unsigned attempt=0;attempt<4 && err==-EAGAIN;attempt++) {
+        struct ua_extent *at=ua_find(u,va);
+        if (!at || at->kind!=UA_SHARED || at->shared.object!=object || !at->shared.fault) { err=-EFAULT; break; }
+        uint32_t revokes=at->revokes, index=at->page_index+(va-at->base)/PAGE_SIZE, frame=0;
+        err=at->shared.fault(object,index,&frame);
+        if (err) break;
+        uint32_t flags=irq_save();
+        at=ua_find(u,va);
+        if (!at || at->kind!=UA_SHARED || at->shared.object!=object) err=-EFAULT;
+        else if (at->revokes!=revokes || at->preparing) err=-EAGAIN;
+        else {
+            uint32_t *p=pte(u,va,true);
+            if (!p) err=-ENOMEM;
+            else if (!(*p&PTE_OWN)) {
+                uint32_t value=(frame&~(PAGE_SIZE-1))|(frame&(PTE_PCD|PTE_PWT))|PTE_OWN|PTE_SHARED;
+                if (at->prot) value|=PTE_P|PTE_U|((at->prot&PROT_WRITE)?PTE_W:0);
+                set_pte(u,va,p,value);
+                u->backing++;
+                if(u->backing>u->peak_backing)u->peak_backing=u->backing;
+            }
+        }
+        irq_restore(flags);
+    }
+    release(object);
+    return err==-EAGAIN ? 0 : err;         /* revoked meanwhile: the access faults again */
+}
+
+int ua_revoke_shared(struct uaddr *u, uint32_t base, uint32_t bytes, const void *object)
+{
+    uint32_t end;
+    if (!u || !object || !span(base,bytes,&end)) return -EINVAL;
+    uint32_t flags=irq_save(), pages=0;
+    for (struct ua_extent *e=ua_lower_bound(u,base);e && e->base<end;e=e->next) {
+        if (e->kind!=UA_SHARED || e->shared.object!=object || !e->shared.fault) continue;
+        e->revokes++;
+        uint32_t a=e->base>base?e->base:base, b=e->end<end?e->end:end;
+        for (uint32_t va=a;va<b;va+=PAGE_SIZE) {
+            uint32_t *p=pte(u,va,false);
+            if (p && (*p&PTE_OWN)) { set_pte(u,va,p,0); u->backing--; pages++; }
+        }
+    }
+    irq_restore(flags);
+    return (int)pages;
+}
+
 static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
 {
     struct ua_extent *e=ua_find(u,va);
@@ -1225,7 +1285,8 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     }
     if (!object_area(e)) {
         uint32_t *p=pte(u,va,false);
-        return p && (*p&PTE_OWN) ? 0 : -EFAULT;
+        if (p && (*p&PTE_OWN)) return 0;
+        return e->kind==UA_SHARED && e->shared.fault ? shared_fault(u,e,va) : -EFAULT;
     }
     struct memory_object *o=e->backing;
     if (o->kind!=MM_BACKING_PRIVATE && o->kind!=MM_BACKING_SHARED && o->kind!=MM_BACKING_ZERO)
@@ -1466,6 +1527,10 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
         .write = write, .task = g_current, .next = u->pins };
     u->pins = pin;
     for (uint32_t va=PAGE_ALIGN_DOWN(base); bytes && va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+        /* fx-gpuplat round 4: a device area is never pinned (its pages may
+         * be revoked at any time): get_user_pages' VM_IO|VM_PFNMAP refusal. */
+        struct ua_extent *device=ua_find(u,va);
+        if (device && device->kind==UA_SHARED && device->shared.fault) { ua_unpin(u,pin); return -EFAULT; }
         int err=resolve_page(u,va,write,false);
         struct ua_extent *e=ua_find(u,va);
         if (!err && object_area(e)) {
@@ -1738,6 +1803,7 @@ int32_t ua_map_shared(struct uaddr *u, uint32_t bytes,
 {
     if (!bytes || (bytes & (PAGE_SIZE - 1)) || !shared ||
         !shared->object || !shared->retain || !shared->release || !shared->page ||
+        (shared->fault && bytes > (64u << 20)) || /* a revoke walks one area with IRQs off */
         (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE)) ||
         (maximum != PROT_READ && maximum != (PROT_READ | PROT_WRITE))) return -EINVAL;
     if (prot & ~maximum) return -EACCES;
@@ -1752,7 +1818,11 @@ int32_t ua_map_shared(struct uaddr *u, uint32_t bytes,
     for (uint32_t off = 0; off < bytes; off += PAGE_SIZE) {
         uint32_t *p = pte(u, base + off, true);
         if (!p) { remove_range(u, base, base + bytes); return -ENOMEM; }
-        *p = shared->page(shared->object, off / PAGE_SIZE) | PTE_OWN | PTE_SHARED;
+        uint32_t frame = shared->page(shared->object, off / PAGE_SIZE);
+        /* fx-gpuplat round 4: a device area's page may be absent (0, it
+         * faults in) and carries its memory type in PCD/PWT. */
+        if (shared->fault && !frame) continue;
+        *p = (frame & ~(PAGE_SIZE - 1)) | (shared->fault ? frame & (PTE_PCD | PTE_PWT) : 0) | PTE_OWN | PTE_SHARED;
         u->backing++;
         if(u->backing>u->peak_backing)u->peak_backing=u->backing;
         /* One mapping/table allocation per page, <=18 us; batch <=288 us. */

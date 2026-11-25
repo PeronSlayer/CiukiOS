@@ -12,9 +12,10 @@
  *   system manager; CPU moves (ttm_bo_move_memcpy) to and from VRAM;
  *   evict_flags VRAM -> TT -> SYSTEM. Variants: use_dma_alloc (the pool's
  *   dma_alloc_attrs path) and AGP (ttm_agp_tt_create on the layer's agp_*).
- * - "ciukiirq": a KMS-flagged driver with one CRTC object (registered on
- *   the mode config's CRTC list by the test, standing in for the KMS core's
- *   drm_crtc_init_with_planes, LINUXDRM_SVC_KMS), drm_vblank_init, a
+ * - "ciukiirq": a KMS driver with one CRTC on a primary plane (round 4:
+ *   the KMS object core's drmm_mode_config_init, drm_universal_plane_init
+ *   and drm_crtc_init_with_planes; LINUXDRM_SVC_KMS with the OBJECTS
+ *   policy of doc 13.2, as a module whose DDX is UMS), drm_vblank_init, a
  *   request_irq handler over a register model (status/enable/ack), fences
  *   signalled by the handler, a threaded variant, firmware requests.
  *
@@ -35,6 +36,9 @@
 #include <drm/drm_managed.h>
 #include <drm/drm_vma_manager.h>
 #include <drm/drm_crtc.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_mode_config.h>
+#include <drm/drm_plane.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_vblank_work.h>
 #include <drm/ttm/ttm_bo_api.h>
@@ -680,6 +684,7 @@ struct r3_hw ciuki_r3_hw;          /* the register model, raised by the host */
 
 struct r3_irq_dev {
     struct drm_device drm;
+    struct drm_plane plane;
     struct drm_crtc crtc;
     wait_queue_head_t fence_wq;
     bool threaded;
@@ -731,7 +736,11 @@ static irqreturn_t ri_thread(int irq, void *arg)
 
 static int ri_enable_vblank(struct drm_crtc *crtc) { ciuki_r3_hw.enable |= HW_VBLANK; ri->enables++; return 0; }
 static void ri_disable_vblank(struct drm_crtc *crtc) { ciuki_r3_hw.enable &= ~HW_VBLANK; ri->disables++; }
-static const struct drm_crtc_funcs ri_crtc_funcs = { .enable_vblank = ri_enable_vblank, .disable_vblank = ri_disable_vblank };
+static const struct drm_crtc_funcs ri_crtc_funcs = {
+    .destroy = drm_crtc_cleanup, .enable_vblank = ri_enable_vblank, .disable_vblank = ri_disable_vblank,
+};
+static const struct drm_plane_funcs ri_plane_funcs = { .destroy = drm_plane_cleanup };
+static const uint32_t ri_formats[] = { DRM_FORMAT_XRGB8888 };
 
 static const char *ri_fence_name(struct dma_fence *f) { return "ciukiirq"; }
 static const struct dma_fence_ops ri_fence_ops = { .get_driver_name = ri_fence_name, .get_timeline_name = ri_fence_name };
@@ -801,16 +810,15 @@ static int ri_probe_mode(struct linuxdrm_device *ldev, const struct linuxdrm_own
     init_waitqueue_head(&d->fence_wq);
     memset(&ciuki_r3_hw, 0, sizeof(ciuki_r3_hw));
     ciuki_r3_hw.enable = HW_FENCE;
-    /* The KMS core's CRTC registration (drm_crtc_init_with_planes), reduced
-     * to what drm_vblank.c reads: the mode config's list, index, funcs. */
-    INIT_LIST_HEAD(&d->drm.mode_config.crtc_list);
-    d->crtc.dev = &d->drm;
-    d->crtc.funcs = &ri_crtc_funcs;
-    d->crtc.index = 0;
-    d->crtc.base.id = 31;
-    list_add_tail(&d->crtc.head, &d->drm.mode_config.crtc_list);
-    d->drm.mode_config.num_crtc = 1;
-    int ret = drm_vblank_init(&d->drm, 1);
+    /* The CRTC through the KMS object core (round 4), as a non-atomic
+     * Linux 6.1 driver registers it: the mode config, a primary plane,
+     * the CRTC on it. */
+    int ret = drmm_mode_config_init(&d->drm);
+    if (!ret) ret = drm_universal_plane_init(&d->drm, &d->plane, 1, &ri_plane_funcs, ri_formats,
+                                             ARRAY_SIZE(ri_formats), NULL, DRM_PLANE_TYPE_PRIMARY, NULL);
+    if (!ret) ret = drm_crtc_init_with_planes(&d->drm, &d->crtc, &d->plane, NULL, &ri_crtc_funcs, NULL);
+    if (ret) return ret;
+    ret = drm_vblank_init(&d->drm, 1);
     if (ret) return ret;
     ret = threaded ? request_threaded_irq(owner->irq, ri_handler, ri_thread, IRQF_SHARED, "ciukiirq", d)
                    : request_irq(owner->irq, ri_handler, IRQF_SHARED, "ciukiirq", d);
@@ -839,13 +847,14 @@ static int ri_probe_threaded(struct linuxdrm_device *l, const struct linuxdrm_ow
 static const char *const ri_firmware[] = { "ciuki/r3_cp.bin", "ciuki/bad.bin", "ciuki/missing.bin", NULL };
 const struct linuxdrm_module ciuki_r3_irq_module = {
     .name = "ciukiirq", .family = 0x8004u, .driver = &ri_driver, .firmware = ri_firmware,
-    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE,
-    .probe = ri_probe, .remove = ri_remove,
+    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE |
+                LINUXDRM_SVC_KMS,
+    .probe = ri_probe, .remove = ri_remove, .kms = LINUXDRM_KMS_OBJECTS,
 };
 const struct linuxdrm_module ciuki_r3_irq_threaded_module = {
     .name = "ciukiirq-threaded", .family = 0x8004u, .driver = &ri_driver, .firmware = ri_firmware,
-    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_VBLANK,
-    .probe = ri_probe_threaded, .remove = ri_remove,
+    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_KMS,
+    .probe = ri_probe_threaded, .remove = ri_remove, .kms = LINUXDRM_KMS_OBJECTS,
 };
 
 /* drm_vblank_work: runs from the CRTC's kthread worker once the count is

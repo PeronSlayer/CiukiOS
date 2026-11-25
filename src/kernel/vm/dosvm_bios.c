@@ -637,10 +637,28 @@ int dosvm_record_byte(struct dosvm *v, uint8_t byte)
             v->info.video_stage = (uint32_t)(v->line[8] - '0');
         }
         verdict_line(v);
+        /* AREAIDLE reports guest progress; the kernel independently attests
+         * focus/background policy and new empty-INT16 idle blocks. A launch
+         * or pre-existing idle shell count is insufficient. */
+        if(v->line_length==14 && !memcmp(v->line,"AREAIDLE BEGIN",14))
+            dosvm_area_begin(&v->area_runtime,g_ticks);
+        if(v->line_length==13 && !memcmp(v->line,"AREAIDLE TICK",13)) {
+            struct dosvm_key focus=dosvm_focused_key();
+            bool focused=focus.id==v->info.key.id && focus.generation==v->info.key.generation;
+            dosvm_area_tick(&v->area_runtime,g_ticks,focused,v->fullscreen_suspended || v->fullscreen_pause);
+        }
+        if(v->line_length==13 && !memcmp(v->line,"AREAIDLE POLL",13))
+            dosvm_area_poll(&v->area_runtime,v->idle.count[DOSVM_IDLE_16]);
+        if(v->line_length==13 && !memcmp(v->line,"AREAIDLE PASS",13)) {
+            bool pass=dosvm_area_finish(&v->area_runtime,v->idle.count[DOSVM_IDLE_16]);
+            klog("[dosarea] vm=%u gen=%u result=%s background_ticks=%u idle16=%u sensitivity=%u",
+                v->info.key.id,v->info.key.generation,pass ? "pass":"fail",v->area_runtime.background_ticks,
+                v->area_runtime.idle_delta,v->window_idle ? v->window_idle-1u:50u);
+        }
         /* Independent acceptance fixtures: expose a short every-boot result
          * without requiring verbose CIUKI_TEST guest envelopes. Guest text
          * remains data; the runner separately pins/stages the executable. */
-        static const char *const proof_names[] = {"GWPROOF", "PMWPROOF", "AREAMEM"};
+        static const char *const proof_names[] = {"GWPROOF", "PMWPROOF", "AREAMEM", "AREAIN", "AREALFN", "AREAIDLE"};
         for (unsigned i = 0; i < ARRAY_SIZE(proof_names); i++) {
             unsigned n = (unsigned)strlen(proof_names[i]);
             if (v->line_length == n + 5 && !memcmp(v->line, proof_names[i], n) &&

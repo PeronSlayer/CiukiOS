@@ -153,3 +153,59 @@ Host tests only (round 3): `tests/host/linuxdrm/round3_driver.c` (test modules) 
 `tests/host/linuxdrm_round3_test.c` (platform model). Linux v6.1 has no TTM KUnit tests
 (`drivers/gpu/drm/ttm/tests` starts in v6.4), so these fixtures stand in.
 
+## Round 4 (KMS object core, client mappings; doc section 13)
+
+Still no upstream byte changed: the 89 files added in round 4 (the mode-setting units of
+`drivers/gpu/drm/Makefile` `drm-y` and every unit of `drm_kms_helper-y` except
+`drm_fb_helper.o`, which needs `CONFIG_DRM_FBDEV_EMULATION`; `drivers/video/hdmi.c`,
+`lib/sort.c`, `lib/list_sort.c`, `lib/llist.c`, `drivers/i2c/algos/i2c-algo-bit.c`, and the
+headers they include) equal the archive members (`SHA256SUMS`, checked by the host tier; every
+one compared byte for byte with `linux-6.1.100.tar.xz` on 2026-11-25).
+
+28. Configuration unchanged except what the new units need from the service header: no
+    `CONFIG_DRM_FBDEV_EMULATION`, `CONFIG_FB`, `CONFIG_VGA_SWITCHEROO`, `CONFIG_DEBUG_FS`,
+    `CONFIG_DYNAMIC_DEBUG_CORE`, `CONFIG_OF` (the display owner keeps the console, doc 4.8;
+    the vendored headers' own stubs are used).
+29. Build: `lib/sort.c` is compiled with `-DCIUKI_LDRM_NO_SWAP` (its wrapper struct has a
+    member called `swap`, and the service header must not define Linux's `swap()` macro for
+    it); `drm_atomic_uapi.c` gets `-include linux/compiler_types.h`, as Kbuild force-includes
+    that header into every unit (`scripts/Makefile.lib` `c_flags`), because its first header
+    `drm_atomic_uapi.h` uses `__must_check` before including anything.
+30. Glue (`linuxdrm/kms.c`): `simple_strtoul`/`simple_strtol` (`lib/vsprintf.c`, video=
+    strings), `kvasprintf`, `strscpy_pad`, `memchr_inv`, `memdup_user`; the i2c core subset
+    the modules' DDC buses use (`i2c_add_adapter`, `i2c_add_numbered_adapter`,
+    `i2c_del_adapter`, the bus lock operations, `__i2c_transfer`/`i2c_transfer` with
+    `adapter->retries` and `adapter->timeout`, `drivers/i2c/i2c-core-base.c` semantics); no
+    i2c client devices or drivers are instantiated (`drm_i2c_encoder_init` answers -ENODEV).
+    `current_work()` reports the work item the deferred-work runner is executing
+    (`drm_probe_helper.c` asks it inside its output-poll work).
+31. `excluded.c`: the round-3 empty-registry stand-ins (item 26) and the KMS ioctl refusals
+    (item 12) are gone (the units are compiled). New, for units still not compiled:
+    `drm_sysfs.c` connectors have no sysfs node (`drm_sysfs_connector_add` 0, `kdev` NULL),
+    its uevents (`drm_sysfs_hotplug_event`, `_connector_hotplug_event`,
+    `_connector_status_event`) become the platform's `hotplug` hook;
+    `drm_panel_orientation_quirks.c` (a DMI table of 2014+ tablets) answers
+    `DRM_MODE_PANEL_ORIENTATION_UNKNOWN`, upstream's no-match result;
+    `dma_buf_begin/end_cpu_access` refuse (only imported objects reach them; PRIME is
+    refused).
+32. Descriptors: the layer has no file-descriptor table, so the KMS paths that create one
+    (sync files of `OUT_FENCE_PTR`, lease fds) fail at their first step with upstream's own
+    error paths (`get_unused_fd_flags` < 0, `sync_file_create` NULL, `sync_file_get_fence`
+    NULL); `DRM_IOCTL_MODE_CREATE_LEASE` is also refused by the OBJECTS policy.
+33. The D3 mode policy (doc 13.2) is glue, not a change to the units: an OBJECTS device's
+    `drm_mode_config_funcs`, `drm_crtc_funcs` and `drm_plane_funcs` are copied after the
+    module's probe and their commit entry points (`atomic_commit`, `set_config`,
+    `page_flip`, `page_flip_target`, `cursor_set`, `cursor_set2`, `cursor_move`,
+    `gamma_set`, `update_plane`, `disable_plane`) replaced by refusals (-EACCES); the
+    module's objects keep pointing at the copies until unbind.
+34. Client mappings (`linuxdrm/map.c`, doc 13.1): `mmap` of the DRM file is emulated as
+    `do_mmap`/`mmap_region` run it for a shared mapping (flags, page-rounded length,
+    `vm_pgoff`, the driver's own `file_operations.mmap`), never with `VM_MAYEXEC`; the
+    object's frames come from its own `vm_ops->fault`, a `VM_FAULT_RETRY` is retried once
+    with `FAULT_FLAG_TRIED` as `mm/memory.c`'s callers do.
+
+Host tests only (round 4): `tests/host/linuxdrm/round4_driver.c` (a TTM module whose objects
+move between SYSTEM, TT and VRAM under client mappings), `round4_kms.c` (atomic and legacy
+KMS modules with dumb buffers) and `tests/host/linuxdrm_kms_test.c`; the round-3 IRQ test
+module now builds its CRTC with the KMS core (`drmm_mode_config_init`,
+`drm_universal_plane_init`, `drm_crtc_init_with_planes`) instead of the stand-in.

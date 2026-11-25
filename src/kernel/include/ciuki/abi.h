@@ -2033,7 +2033,12 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
  * (DTR drop) and monitors the line again until DISCONNECT. While no caller
  * is connected the state stays DIALING ("Monitoring"). Administrators only.
  * DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
- * User") and keeps the server answering. */
+ * User") and keeps the server answering.
+ * fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+ * user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+ * default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+ * Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+ * PPP Network phase (Terminate-Request, Disconnect User). */
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
 /* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
@@ -6286,6 +6291,50 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+/* fx-gpuplat round 4: the private requests of a whole Linux DRM module's
+ * client (docs/design/gpu-platform-complete.md 4.3, 4.8 and 13). They travel
+ * as CIUKI_DRM_CONTROL_REF: resource is the request below, the
+ * ciuki_drm_ioctl_ref names the record as its argument (argument_bytes = the
+ * record's size, data 0). Their type is 'C' (Linux DRM's own requests are
+ * type 'd', so the two never collide); the encoding is Linux _IOC.
+ * MAP maps the pages of the GEM object whose fake mmap offset is `offset`
+ * (drm_vma_node_offset_addr, from the module's own MAP_BO/MMAP ioctl) into
+ * the caller, as mmap(2) of the DRM descriptor maps it on Linux: `bytes`
+ * from the object's first page, page-aligned offset, prot PROT_READ or
+ * PROT_READ | PROT_WRITE (never PROT_EXEC: such a mapping is never made
+ * executable), pad 0; `address` (out) is the mapping in the caller. Only
+ * system/GTT pages of the object are mapped (lead decision D2); an object
+ * in VRAM answers EOPNOTSUPP (the RAM shadow of 4.3 serves it). The kernel
+ * revokes the mapping when the object moves, at the handle's close, at the
+ * client's close and at the lease's end; an access after a revoke faults
+ * the page in again from the object's new place while the client is open.
+ * UNMAP removes a MAP mapping [address, address + bytes) (whole mappings).
+ * PRESENT shows the caller's linear colour object `handle` on its lease:
+ * width x height pixels of cpp bytes (2 or 4), pitch bytes apart, starting
+ * at byte offset; the owner copies it into its scanout region. */
+struct ciuki_drm_map {
+    uint64_t offset;
+    uint64_t bytes;
+    uint32_t prot;
+    uint32_t pad;
+    uint64_t address;
+};
+struct ciuki_drm_unmap {
+    uint64_t address;
+    uint64_t bytes;
+};
+struct ciuki_drm_present_bo {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_TYPE 0x43u                /* 'C' */
+#define CIUKI_DRM_IOCTL_MAP 0xC0204301u           /* _IOWR('C', 1, struct ciuki_drm_map) */
+#define CIUKI_DRM_IOCTL_UNMAP 0x40104302u         /* _IOW('C', 2, struct ciuki_drm_unmap) */
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u       /* _IOW('C', 3, struct ciuki_drm_present_bo) */
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

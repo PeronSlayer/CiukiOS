@@ -76,3 +76,12 @@ ExaOffscreenSwapIn and exaEnableDisableFBAccess (X VT/pixmap-migration
 lifecycle; an engine loss or offscreen epoch change re-initialises the
 manager). The shared `xddx/include/xserver.h` declares `ExaDriverRec` with
 the upstream field names and order of `struct _ExaDriver`.
+
+## SiS native EDID parser (fx-ddxsis)
+
+`src/interpret_edid.c` (`hw/xfree86/ddc/interpret_edid.c`) is imported byte for
+byte, with its original notices, into the shared inventory. `xddx/edid.c`
+includes it under a private raw-parser name, then provides `xf86InterpretEDID`
+with base-block header/version/checksum validation and an owned 128-byte copy.
+This avoids retaining the SiS DDC routine's ephemeral buffer. No parser line
+is changed; extension-block probing is not advertised by this base-block API.

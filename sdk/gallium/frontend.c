@@ -346,6 +346,31 @@ int cm_swap(struct cm_context *c) {
     return c->cost.error;
 }
 
+/* WGL_EXT_swap_control's driver interval (fx-cxwglswap boundary,
+ * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). No
+ * Gallium family of this module waits for a vertical blank yet: the
+ * kernel's vblank service is doc 12.5, and a family's winsys reaches it
+ * when its lane wires DRM_IOCTL_WAIT_VBLANK. The module answers as the
+ * classic loader answers for a driver without swap_interval/wait_swap: no
+ * control, and the Linux numbers that loader returns (-22 for a negative
+ * interval, -95 EOPNOTSUPP otherwise; literal, because the PE profile's
+ * <errno.h> is msvcrt's). opengl32 then paces the swaps itself
+ * (sdk/win32/opengl32/swap_control.c). */
+int cm_swap_control(struct cm_context *c) {
+    (void)c;
+    return 0;
+}
+
+int cm_set_swap_interval(struct cm_context *c, int interval) {
+    (void)c;
+    return interval < 0 ? -22 : -95;
+}
+
+int cm_wait_swap(struct cm_context *c) {
+    (void)c;
+    return -95;
+}
+
 void *cm_get_proc(const char *name) {
     if (!name || name[0] != 'g' || name[1] != 'l' || strlen(name) > 250)
         return NULL;

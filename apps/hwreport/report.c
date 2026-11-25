@@ -116,51 +116,82 @@ static int date_ok(const char *s, size_t n)
     return month>=1 && month<=12 && day>=1 && day<=31 && hour<=23 && minute<=59 && second<=60;
 }
 enum { BK_SCHEMA, BK_COMMIT, BK_DIRTY, BK_KERNEL, BK_MANIFEST, BK_DATE, BK_COUNT };
-static void build_identity(struct text *t, const struct hr_source *s)
+static const char *const build_keys[BK_COUNT]={"schema","source_commit","source_dirty","kernel_elf_sha256","build_manifest_id","build_date"};
+void hr_build_parse(const struct hr_source *s, struct hr_build *b)
 {
-    static const char *const keys[BK_COUNT]={"schema","source_commit","source_dirty","kernel_elf_sha256","build_manifest_id","build_date"};
-    static const char path[]="/System/BUILD.TXT";
-    if (s->build_error==-ENOENT) { add(t,_("Build file: %s not present on this system\n"),path); return; }
-    if (s->build_error==-EFBIG) { add(t,_("Build file: %s oversized (more than %u bytes); not quoted\n"),path,HR_BUILD_MAX); return; }
-    if (s->build_error) { add(t,_("Build file: %s unreadable (error %d); not quoted\n"),path,s->build_error); return; }
-    if (!s->build_txt) { add(t,_("Build file: %s unavailable (not read)\n"),path); return; }
-    if (s->build_length>HR_BUILD_MAX) { add(t,_("Build file: %s oversized (more than %u bytes); not quoted\n"),path,HR_BUILD_MAX); return; }
-    char val[BK_COUNT][96]; unsigned seen=0; const char *bad=NULL; char why[64];
-    why[0]=0;
-    for (size_t at=0; at<s->build_length && !bad;) {
+    *b=(struct hr_build){0};
+    if (s->build_error==-ENOENT) { b->status=HR_BUILD_MISSING; return; }
+    if (s->build_error==-EFBIG) { b->status=HR_BUILD_OVERSIZED; return; }
+    if (s->build_error) { b->status=HR_BUILD_UNREADABLE; b->error=s->build_error; return; }
+    if (!s->build_txt) { b->status=HR_BUILD_UNAVAILABLE; return; }
+    if (s->build_length>HR_BUILD_MAX) { b->status=HR_BUILD_OVERSIZED; return; }
+    char val[BK_COUNT][96]; unsigned seen=0, why=0;
+    for (size_t at=0; at<s->build_length && !why;) {
         size_t end=at; while (end<s->build_length && s->build_txt[end]!='\n') end++;
         size_t stop=end; if (stop>at && s->build_txt[stop-1]=='\r') stop--;
         const char *line=s->build_txt+at; size_t n=stop-at; at=end+1;
         if (!n) continue;
-        for (size_t i=0;i<n;i++) if ((unsigned char)line[i]<32 || (unsigned char)line[i]>126) { bad=_("invalid character"); break; }
-        if (bad) break;
+        for (size_t i=0;i<n;i++) if ((unsigned char)line[i]<32 || (unsigned char)line[i]>126) { why=HR_BUILD_WHY_CHARACTER; break; }
+        if (why) break;
         const char *eq=memchr(line,'=',n);
-        if (!eq || eq==line) { bad=_("line without key=value"); break; }
+        if (!eq || eq==line) { why=HR_BUILD_WHY_LINE; break; }
         size_t kn=(size_t)(eq-line), vn=n-kn-1;
         for (unsigned k=0;k<BK_COUNT;k++) {
-            if (strlen(keys[k])!=kn || memcmp(keys[k],line,kn)) continue;
-            if (seen&(1u<<k)) { snprintf(why,sizeof(why),_("duplicate key %s"),keys[k]); bad=why; }
-            else if (vn>=sizeof(val[k])) { snprintf(why,sizeof(why),_("value too long for %s"),keys[k]); bad=why; }
+            if (strlen(build_keys[k])!=kn || memcmp(build_keys[k],line,kn)) continue;
+            if (seen&(1u<<k)) { why=HR_BUILD_WHY_DUPLICATE; b->key=build_keys[k]; }
+            else if (vn>=sizeof(val[k])) { why=HR_BUILD_WHY_LONG; b->key=build_keys[k]; }
             else { memcpy(val[k],eq+1,vn); val[k][vn]=0; seen|=1u<<k; }
             break;
         }
     }
-    if (!bad) for (unsigned k=0;k<BK_COUNT;k++) {
+    if (!why) for (unsigned k=0;k<BK_COUNT;k++) {
         if (k==BK_DIRTY || (seen&(1u<<k))) continue;
-        snprintf(why,sizeof(why),_("missing key %s"),keys[k]); bad=why; break;
+        why=HR_BUILD_WHY_MISSING; b->key=build_keys[k]; break;
     }
-    if (!bad && strcmp(val[BK_SCHEMA],"1")) bad=_("unsupported schema");
-    if (!bad && strcmp(val[BK_COMMIT],"unknown") && !(strlen(val[BK_COMMIT])==40 && hex_only(val[BK_COMMIT],40))) bad=_("invalid source_commit");
-    if (!bad && (seen&(1u<<BK_DIRTY)) && strcmp(val[BK_DIRTY],"0") && strcmp(val[BK_DIRTY],"1") && strcmp(val[BK_DIRTY],"unknown")) bad=_("invalid source_dirty");
-    if (!bad && !(strlen(val[BK_KERNEL])==64 && hex_only(val[BK_KERNEL],64))) bad=_("invalid kernel_elf_sha256");
-    if (!bad && !(strlen(val[BK_MANIFEST])==64 && hex_only(val[BK_MANIFEST],64))) bad=_("invalid build_manifest_id");
-    if (!bad && !date_ok(val[BK_DATE],strlen(val[BK_DATE]))) bad=_("invalid build_date");
-    if (bad) { add(t,_("Build file: %s present but malformed (%s); not quoted\n"),path,bad); return; }
+    if (!why && strcmp(val[BK_SCHEMA],"1")) why=HR_BUILD_WHY_SCHEMA;
+    if (!why && strcmp(val[BK_COMMIT],"unknown") && !(strlen(val[BK_COMMIT])==40 && hex_only(val[BK_COMMIT],40))) why=HR_BUILD_WHY_COMMIT;
+    if (!why && (seen&(1u<<BK_DIRTY)) && strcmp(val[BK_DIRTY],"0") && strcmp(val[BK_DIRTY],"1") && strcmp(val[BK_DIRTY],"unknown")) why=HR_BUILD_WHY_DIRTY;
+    if (!why && !(strlen(val[BK_KERNEL])==64 && hex_only(val[BK_KERNEL],64))) why=HR_BUILD_WHY_KERNEL;
+    if (!why && !(strlen(val[BK_MANIFEST])==64 && hex_only(val[BK_MANIFEST],64))) why=HR_BUILD_WHY_MANIFEST;
+    if (!why && !date_ok(val[BK_DATE],strlen(val[BK_DATE]))) why=HR_BUILD_WHY_DATE;
+    if (why) { b->status=HR_BUILD_MALFORMED; b->why=why; return; }
+    b->status=HR_BUILD_OK; b->has_dirty=!!(seen&(1u<<BK_DIRTY));
+    memcpy(b->commit,val[BK_COMMIT],sizeof(b->commit));
+    if (b->has_dirty) memcpy(b->dirty,val[BK_DIRTY],sizeof(b->dirty));
+    memcpy(b->kernel,val[BK_KERNEL],sizeof(b->kernel));
+    memcpy(b->manifest,val[BK_MANIFEST],sizeof(b->manifest));
+    memcpy(b->date,val[BK_DATE],sizeof(b->date));
+}
+static void build_identity(struct text *t, const struct hr_source *s)
+{
+    static const char path[]="/System/BUILD.TXT";
+    struct hr_build b; hr_build_parse(s,&b);
+    if (b.status==HR_BUILD_MISSING) { add(t,_("Build file: %s not present on this system\n"),path); return; }
+    if (b.status==HR_BUILD_OVERSIZED) { add(t,_("Build file: %s oversized (more than %u bytes); not quoted\n"),path,HR_BUILD_MAX); return; }
+    if (b.status==HR_BUILD_UNREADABLE) { add(t,_("Build file: %s unreadable (error %d); not quoted\n"),path,b.error); return; }
+    if (b.status==HR_BUILD_UNAVAILABLE) { add(t,_("Build file: %s unavailable (not read)\n"),path); return; }
+    if (b.status==HR_BUILD_MALFORMED) {
+        char why[64]; const char *bad=why; why[0]=0;
+        switch (b.why) {
+        case HR_BUILD_WHY_CHARACTER: bad=_("invalid character"); break;
+        case HR_BUILD_WHY_LINE: bad=_("line without key=value"); break;
+        case HR_BUILD_WHY_DUPLICATE: snprintf(why,sizeof(why),_("duplicate key %s"),b.key); break;
+        case HR_BUILD_WHY_LONG: snprintf(why,sizeof(why),_("value too long for %s"),b.key); break;
+        case HR_BUILD_WHY_MISSING: snprintf(why,sizeof(why),_("missing key %s"),b.key); break;
+        case HR_BUILD_WHY_SCHEMA: bad=_("unsupported schema"); break;
+        case HR_BUILD_WHY_COMMIT: bad=_("invalid source_commit"); break;
+        case HR_BUILD_WHY_DIRTY: bad=_("invalid source_dirty"); break;
+        case HR_BUILD_WHY_KERNEL: bad=_("invalid kernel_elf_sha256"); break;
+        case HR_BUILD_WHY_MANIFEST: bad=_("invalid build_manifest_id"); break;
+        default: bad=_("invalid build_date"); break;
+        }
+        add(t,_("Build file: %s present but malformed (%s); not quoted\n"),path,bad); return;
+    }
     add(t,_("Build file: %s (read-only, %u bytes)\n"),path,(unsigned)s->build_length);
-    add(t,_("Source commit: %s%s\n"),val[BK_COMMIT],strcmp(val[BK_COMMIT],"unknown") ? "" : _(" (source tree without git)"));
-    if (seen&(1u<<BK_DIRTY))
-        add(t,_("Source tree: %s\n"),!strcmp(val[BK_DIRTY],"0") ? _("clean") : !strcmp(val[BK_DIRTY],"1") ? _("modified") : _("unknown"));
-    add(t,_("Kernel ELF SHA-256: %s\nBuild manifest id: %s\nBuild date (UTC): %s\n"),val[BK_KERNEL],val[BK_MANIFEST],val[BK_DATE]);
+    add(t,_("Source commit: %s%s\n"),b.commit,strcmp(b.commit,"unknown") ? "" : _(" (source tree without git)"));
+    if (b.has_dirty)
+        add(t,_("Source tree: %s\n"),!strcmp(b.dirty,"0") ? _("clean") : !strcmp(b.dirty,"1") ? _("modified") : _("unknown"));
+    add(t,_("Kernel ELF SHA-256: %s\nBuild manifest id: %s\nBuild date (UTC): %s\n"),b.kernel,b.manifest,b.date);
 }
 int hr_filter_log(const char *log,size_t size,char *out,size_t cap,size_t *length)
 {

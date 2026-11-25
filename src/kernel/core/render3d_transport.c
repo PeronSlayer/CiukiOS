@@ -126,6 +126,21 @@ static void service_leave(void)
     irq_restore(flags);
     kwait_wake_all(&service_waiters);
 }
+/* fx-gpuplat round 4 (docs/design/gpu-platform-complete.md 13.1): fn(arg)
+ * under the reservation every DRM client request holds, for the paths of a
+ * whole Linux module's client mappings that do not come through the wire:
+ * the page fault of a buffer-object mapping (uaddr.c shared_fault) and the
+ * release of its last user mapping (munmap, process exit). Re-entrant for
+ * the holder: a CONTROL_REF's UNMAP releases its mapping inside the request.
+ * Thread context; may sleep. */
+int w32_render3d_locked(int (*fn)(void *), void *arg)
+{
+    if (__atomic_load_n(&service_holder,__ATOMIC_ACQUIRE)==g_current) return fn(arg);
+    service_enter();
+    int e=fn(arg);
+    service_leave();
+    return e;
+}
 static struct wire_job *pending, *staging;
 static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */

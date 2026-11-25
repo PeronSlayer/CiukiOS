@@ -90,6 +90,16 @@ programmed-origin 8x8 pattern call; `gettimeofday`, `currentTime` as a
 5. **Banshee (121a:0003), Velocity (0004) and Voodoo4 (0007)** are now
    matched (upstream `tdfx_device_match`); 3D stays on 0005/0009 as before.
 
+### fx-tdfxall amendment (2026-11-25)
+
+Decisions 3 and 5 are amended by [f7-family-3dfx-voodoo.md](f7-family-3dfx-voodoo.md)
+section "fx-tdfxall": a Voodoo5 board (two or four VSA-100 dies) is no longer
+refused as such. Upstream 1.5.0 drives one chip (`TDFXFindChips` "Disable the
+secondary chips for now"); the port does the same on the master die after a
+read-only proof that no die is in an SLI/AA configuration, and refuses only
+boards that are (`[tdfx] board refused reason=...`). Configuration writes stay
+refused. 3D also covers 121a:0007. Evidence: `docs/validation/fx-tdfxall.md`.
+
 ## Host evidence
 
 `tests/host/test_tdfx_ddx.py` (integrity, model + 45 digests native and

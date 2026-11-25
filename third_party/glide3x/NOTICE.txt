@@ -6,4 +6,6 @@ The Glide files are licensed under the 3DFX GLIDE Source Code General Public Lic
 
 Changes (license section 3.2(d)):
 - glide3x/h5/glide3/src/gglide.c, 2026-11-20: the three bufferSwaps[] loops of _grBufferNumPending start at MAX_BUFF_PENDING - 1 instead of MAX_BUFF_PENDING (the array has MAX_BUFF_PENDING entries; upstream writes and reads one element past its end). The file header carries the dated notice.
+- glide3x/h5/glide3/src/gpci.c, 2026-11-25: _grSstDetectResources also tries hwcInit(0x121a, 0x7) after 0x9 (121a:0007 is a VSA-100 identity that IS_NAPALM, SST_DEVICE_ID_L_AP..SST_DEVICE_ID_H_AP in incsrc/fxhal.h, already covers; the detection list did not probe it). No other change. The file header carries the dated notice.
+- glide3x/h5/glide3/src/gpci.c, 2026-11-25 (fx-tdfxold): _grSstDetectResources also tries hwcInit(0x121a, 0x4) after 0x5 (121a:0004 is SST_DEVICE_ID_H4, "Avenger low speed" in incsrc/fxhal.h, which the board switch of the same function already drives as two-TMU Voodoo3 silicon; the detection list did not probe it). No other change. The file header carries the dated notice.
 - swlibs/newpci/pcilib/fxlinux.c and swlibs/fxmisc/linutil.c are not compiled; sdk/mesa/drivers/tdfx/glue.c supplies their exported functions (no port I/O, physical mapping or terminal access).

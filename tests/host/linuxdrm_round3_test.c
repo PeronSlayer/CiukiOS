@@ -664,9 +664,12 @@ static void refusals(void)
 {
     struct linuxdrm_owner o = irq_owner(0);
     struct linuxdrm_module m = ciuki_r3_irq_module;
-    m.services |= LINUXDRM_SVC_KMS;
-    CHECK(linuxdrm_bind(&m, &o, &dev) == -EOPNOTSUPP && strstr(last_log, "services 0x40 not provided"));
-    printf("bind refusal: KMS objects (decision D3, not in the layer yet) PASS\n");
+    /* Round 4: the KMS object core is provided; a module that asks to be
+     * the mode provider must declare the service (doc 13.2). */
+    m.services &= ~LINUXDRM_SVC_KMS;
+    m.kms = LINUXDRM_KMS_PROVIDER;
+    CHECK(linuxdrm_bind(&m, &o, &dev) == -EINVAL && strstr(last_log, "mode provider without LINUXDRM_SVC_KMS"));
+    printf("bind refusal: a D3 mode provider without LINUXDRM_SVC_KMS (round 4) PASS\n");
 }
 
 static void irq_bug(void)

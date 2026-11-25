@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <iostream> of the i686 profiles' C++ subset (README.md).
+#ifndef CIUKI_CXX_IOSTREAM
+#define CIUKI_CXX_IOSTREAM
+#include <ostream>
+namespace std {
+extern ostream cout, cerr;
+}
+#endif

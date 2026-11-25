@@ -180,6 +180,9 @@ def parse_steps(text: str) -> list:
                     raise ManifestError(f"step {number}: bad path {rel}")
         elif verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "mkdir", "exists", "absent", "readonly", "writable",
                       "link", "alias", "contains"):
+            if verb == "link" and eq:
+                if not value or not UI_REL.fullmatch(value) or value == "." or '..' in value or value.startswith('/') or value.endswith('/') or '//' in value:
+                    raise ManifestError(f"step {number}: bad link target")
             if verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "contains"):
                 if not eq and verb != "mkfile":
                     raise ManifestError(f"step {number}: {verb} needs <path>=<value>")
@@ -191,7 +194,7 @@ def parse_steps(text: str) -> list:
                     raise ManifestError(f"step {number}: bad count")
                 if verb in ("mktext", "text", "contains") and (not value or '"' in value):
                     raise ManifestError(f"step {number}: bad text")
-            else:
+            elif verb != "link":
                 path = operand
             if (not UI_REL.match(path) or path.startswith("/") or path.endswith("/") or ".." in path or "//" in path):
                 raise ManifestError(f"step {number}: bad path {path}")
@@ -217,8 +220,10 @@ def parse_steps(text: str) -> list:
             if operand not in ("prepare","drivers","drain"):
                 raise ManifestError(f"step {number}: bad printqueue")
         elif verb == "fixture":
-            if operand not in ("wallpaper","pif","list","zip"):
+            if operand not in ("wallpaper","pif","list","cdrom","zip"):
                 raise ManifestError(f"step {number}: unknown fixture")
+            if operand == "cdrom" and number != 1:
+                raise ManifestError(f"step {number}: cdrom must be first")
         elif verb == "path":
             if not clipboard or not operand or not UI_REL.fullmatch(operand) or operand=="." or '..' in operand or operand.startswith('/') or operand.endswith('/') or '//' in operand:
                 raise ManifestError(f"step {number}: path needs clipempty and scratch name")

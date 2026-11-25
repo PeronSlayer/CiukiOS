@@ -26,6 +26,12 @@ bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
  * variable range holds all or none of its 4 KiB granules and no fixed range
  * applies (Intel SDM Vol. 3A 12.11.9; Pentium III erratum E106). */
 bool mtrr_range_uniform(uint32_t base, uint32_t size);
+/* fx-gpuplat round 4: PAT index 1 (PWT alone) made write-combining once,
+ * lazily (Linux v6.1.100 pat_init's errata-safe layout; mtrr.c). True when
+ * a PWT-only entry is WC; false keeps the power-on PAT (no WC for RAM
+ * pages: callers fall back to UC-, PCD alone, as Linux without PAT). Thread
+ * context, UP; interrupts are off while it programs. */
+bool mtrr_pat_write_combining(void);
 void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

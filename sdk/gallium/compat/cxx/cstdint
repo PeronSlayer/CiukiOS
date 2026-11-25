@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <cstdint> of the i686 profiles' C++ subset (README.md):
+// the C header, its names also in std.
+#ifndef CIUKI_CXX_CSTDINT
+#define CIUKI_CXX_CSTDINT
+#include <stdint.h>
+namespace std {
+using ::int8_t; using ::int16_t; using ::int32_t; using ::int64_t;
+using ::uint8_t; using ::uint16_t; using ::uint32_t; using ::uint64_t; using ::uintptr_t; using ::intptr_t;
+}
+#endif

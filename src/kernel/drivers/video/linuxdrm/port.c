@@ -947,11 +947,23 @@ bool ldrm_cancel_delayed_work(struct delayed_work *dw)
     return ldrm_cancel_work(&dw->work) || timer;
 }
 
+/* Round 4: kernel/workqueue.c current_work (drm_probe_helper.c asks
+ * whether it runs inside its own output-poll work). */
+static struct work_struct *running_work;
+struct work_struct *ldrm_current_work(void) { return running_work; }
+static void run_work(struct work_struct *w)
+{
+    struct work_struct *outer = running_work;
+    running_work = w;
+    w->func(w);
+    running_work = outer;
+}
+
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
     if (!ldrm_cancel_work(w)) return false;
-    w->func(w);
+    run_work(w);
     return true;
 }
 
@@ -1082,7 +1094,7 @@ void ldrm_run_deferred(void)
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { w->func(w); continue; }
+        if (w) { run_work(w); continue; }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;

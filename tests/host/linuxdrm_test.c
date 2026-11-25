@@ -156,15 +156,16 @@ static void bind_refusals(void)
 {
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0", .vendor = 0x1234, .device = 0x5678 };
     struct linuxdrm_device *d = (void *)1;
-    /* Round 3 provides TTM; this process's platform has no AGP seam and no
-     * firmware hook, and no layer has the KMS object core yet. */
+    /* Round 3 provides TTM and round 4 the KMS object core; this
+     * process's platform has no AGP seam and no firmware hook, so a module
+     * asking for AGP is refused (the KMS bit is provided now). */
     CHECK(linuxdrm_bind(&ciuki_test_module_ttm, &owner, &d) == -95 && !d);
-    CHECK(strstr(last_log, "services 0x48 not provided"));
+    CHECK(strstr(last_log, "services 0x8 not provided"));
     CHECK(linuxdrm_bind(&ciuki_test_module_legacy, &owner, &d) == -95 && !d);
     CHECK(strstr(last_log, "legacy (DRI1) driver refused"));
     owner.size = 8;
     CHECK(linuxdrm_bind(&ciuki_test_module, &owner, &d) == -22);
-    printf("bind refusals: missing services (AGP without the platform seam, KMS), DRI1 driver, short owner record PASS\n");
+    printf("bind refusals: missing services (AGP without the platform seam), DRI1 driver, short owner record PASS\n");
 }
 
 static void generic_device(void)

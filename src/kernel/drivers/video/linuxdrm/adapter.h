@@ -22,7 +22,11 @@
  *   objects, written through the module's own ioctls).
  * - PRESENT/PRESENT_PLANE: the owner's presentation hooks (doc 4.8),
  *   EOPNOTSUPP without them. No present_window: a window drawable's OPEN
- *   is refused until a family provides windowed presentation. */
+ *   is refused until a family provides windowed presentation.
+ * - Round 4 (doc 13.1): CONTROL_REF requests of type 'C' are the private
+ *   ones of abi.h (CIUKI_DRM_IOCTL_MAP, UNMAP, PRESENT), answered here and
+ *   never passed to the module; any other 'C' request is -ENOTTY, as
+ *   Linux answers an unknown ioctl. */
 #ifndef CIUKI_LINUXDRM_ADAPTER_H
 #define CIUKI_LINUXDRM_ADAPTER_H
 #include <ciuki/abi.h>
@@ -31,6 +35,7 @@
 struct render3d_service;
 struct fb_device;
 struct drm_driver;
+struct linuxdrm_ciuki_map;
 
 struct linuxdrm_ciuki_owner {
     struct render3d_service *service;   /* backend->drm == &linuxdrm_ciuki_driver */
@@ -43,10 +48,64 @@ struct linuxdrm_ciuki_owner {
     /* Optional presentation (doc 4.8). */
     int (*present)(void *ctx, struct linuxdrm_file *, const struct fb_device *);
     int (*present_plane)(void *ctx, struct linuxdrm_file *, const struct fb_device *, uint32_t plane);
+    /* ---- round 4 (appended, optional; doc 13.1) ---------------------------
+     * Client mappings (lead decision D2). map_client maps `pages` pages
+     * into the caller of the CONTROL_REF (the kernel: the calling thread's
+     * process), protection prot (PROT_READ or PROT_READ | PROT_WRITE, at
+     * most read/write later: never executable), page i being
+     * linuxdrm_ciuki_map_frame(map, i); it returns the user address and the
+     * owner's cookie. While the owner's mapping exists it calls
+     * linuxdrm_ciuki_fault for a page a revoke left absent, and once its
+     * last user mapping is gone (munmap, process exit) it calls
+     * linuxdrm_ciuki_map_released exactly once; both under the same
+     * service reservation as the wire (the kernel: w32_render3d_locked).
+     * revoke_client makes pages [first, first + count) absent (they fault
+     * again); it never waits. unmap_client removes the whole mapping from
+     * the caller (UNMAP: munmap), calling linuxdrm_ciuki_map_released
+     * before it returns. NULL map_client: MAP answers -EOPNOTSUPP. */
+    int (*map_client)(void *ctx, struct linuxdrm_ciuki_map *, uint32_t pages, uint32_t prot,
+                      uint32_t *address, void **cookie);
+    void (*revoke_client)(void *ctx, void *cookie, uint32_t first, uint32_t count);
+    int (*unmap_client)(void *ctx, void *cookie);
+    /* PRESENT of a linear colour object (abi.h CIUKI_DRM_IOCTL_PRESENT): the
+     * record is checked against the view (rows inside the object); the
+     * owner copies them into its scanout. NULL: -EOPNOTSUPP. */
+    int (*present_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present_bo *,
+                      const struct linuxdrm_bo_view *);
 };
 
 extern const struct drm_driver linuxdrm_ciuki_driver;
 /* One display owner per boot: -EBUSY while another is registered. */
 int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *);
 void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *);
+
+/* ---- round 4: the client mappings (doc 13.1) ------------------------------
+ * A frame value is the page's physical address with its caching
+ * (LINUXDRM_CACHING_*) in bits 0-1 and LINUXDRM_CIUKI_FRAME_VALID set; 0
+ * when the page is absent (revoked). Only pages of the layer's page service
+ * are ever mapped (VRAM frames: -EOPNOTSUPP at MAP, -EFAULT at a fault). */
+#define LINUXDRM_CIUKI_FRAME_VALID 0x800u
+#define LINUXDRM_CIUKI_FRAME_CACHING 0x3u
+struct linuxdrm_ciuki_map;
+uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *, uint32_t index);
+/* The page fault of an absent page: the module's fault handler runs again
+ * (the object's current pages). 0 with *frame, -EFAULT when the client was
+ * closed, the mapping is gone or the page is not a layer page now (the
+ * object moved to VRAM), other -errno from the layer. */
+int linuxdrm_ciuki_fault(struct linuxdrm_ciuki_map *, uint32_t index, uint32_t *frame);
+void linuxdrm_ciuki_map_released(struct linuxdrm_ciuki_map *);
+/* The kernel side of struct linuxdrm_platform.unmap (drm_vma_node_unmap ->
+ * unmap_mapping_range): every client mapping of [offset, offset + bytes)
+ * of `space` loses those pages (revoke_client). Called inside a layer
+ * operation; it does not enter the layer. */
+void linuxdrm_ciuki_revoke(const void *space, uint64_t offset, uint64_t bytes);
+struct linuxdrm_ciuki_map_stats { uint32_t live, maps, unmaps, revokes, revoked_pages, faults, refused; };
+void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
+/* kernel.c (round 4, linked with the first module lane): the kernel's page
+ * service hooks of struct linuxdrm_platform (dma_alloc_run/dma_free_run,
+ * set_caching, vmap/vunmap, ram_bytes, unmap) and the owner's client-mapping
+ * hooks (map_client, revoke_client, unmap_client) over core/vmm.c and
+ * proc/uaddr.c. */
+void linuxdrm_kernel_vm_hooks(struct linuxdrm_platform *);
+void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *);
 #endif

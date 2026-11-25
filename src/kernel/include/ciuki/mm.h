@@ -104,6 +104,22 @@ void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
 bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+/* fx-gpuplat round 4 (core/vmm.c; docs/design/gpu-platform-complete.md
+ * 13.1): memory types of RAM pages. vmm_cache_pte gives the PTE bits of a
+ * type (WC: PWT once PAT index 1 is write-combining, mtrr.c; else PCD,
+ * UC-). vmm_direct_caching gives direct-map RAM pages a type (splitting a
+ * 4 MiB page in every directory first), 0 or -EINVAL (also the read-only image) or -ENOMEM.
+ * vmm_vmap maps a list of direct-map RAM pages whose direct-map type is
+ * `cache` (no mixed alias) into the kernel's vmap region; NULL otherwise. */
+#define VMM_CACHE_WB 0
+#define VMM_CACHE_WC 1
+#define VMM_CACHE_UC 2
+uint32_t vmm_cache_pte(int mode);
+int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache);
+void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache);
+void vmm_vunmap(void *mapping, uint32_t count);
+struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused; };
+void vmm_cache_state(struct vmm_cache_stats *out);
 
 /* kernel stacks: 16 KiB with an unmapped guard page below (f2-20) */
 #define KSTACK_SIZE 32768u /* 32 KiB: the optical probe path double-faulted at 16 KiB on QEMU (2026-10-11) */
