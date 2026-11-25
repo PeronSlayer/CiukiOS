@@ -26726,6 +26726,7 @@
     "src/kernel/audio/backend.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["1eb8dfb54bc0d6e6077befb976c0c3ffff05ae0c39e226a47cc6f6383af97c0c", [590]],
          ["21f9b0dffff9fa29570f9c7f28d82db45bccf10e51110e414636918a0a9d6936", [637]],
          ["7890942f29d48d7149443cc3f5fc3ce430aaf5e9746770ec920b8e13de4698b7", [393]],
          ["851376378e8afa997962ea8a73b6192327fd42ecea13098bcbb9056fe99cad47", [589]],
@@ -27269,11 +27270,14 @@
     "src/kernel/drivers/ac97.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a54268fa608eea648e118c3178d8c2c2303ae9b2a5fb72ad7a9f52f451240853", [1032]],
+         ["81c1311e5e7c78155f7aee7778e8b1f689b91f2cb83dc61e1a49f506ab06bd37", [893]],
+         ["c70c91e532517f5eabfa79597eaafd5e875ebf34b4b5c121407c40c267203f20", [891]],
+         ["1c2dd69bcd4540ea7bd9f52c8639b2144443d8017fea3912042b3f662733aa94", [886]],
          ["0bffbb31e0d9ade2f0bb566e0d553640bf8b57fc2c51f639d1ffa6bbc08391ff", [344]],
          ["10cc665971619df22be95c113904e43d0dffe9f929bee71d6d658018ad046820", [925]],
          ["2b669c42f215cbd711ea83381bfdbce2d5b6ba369ed426cc185c89814b42e980", [764]],
          ["3175db9a1c454b0392730a954b4b59c8a86221d275091a620e09a92b21592c74", [878]],
-         ["465b8693cb90715c46cdc08463724bec1d9cf9547d5f059e2c12f8c20b5c36ed", [930]],
          ["56d26602845070f4604a8fe264516ac28000e535eb30dd42268a4aa5cc0ce57c", [674]],
          ["5e4bce9f2382c6442e954c0e4ce77d2fd32cd093c5f96a4b8b561a771d3af375", [921]],
          ["9491d813b2dfc7d690a68a7ff6705bd813dbf88a578bf8ecab7f1a51b695aceb", [766]],
@@ -27446,6 +27450,24 @@
          ["5e50b766b0d359526fa20ead002e83d413cfddaac087594a1c300d3c7576dd12", [100]]
        ]}
     ],
+    "src/kernel/drivers/audioroute/compat/route_linux.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42568d286c8f924f7779f61a4681e3186c07bc0a9a560c08e573ec9827618a93", [173]]
+       ]}
+    ],
+    "src/kernel/drivers/audioroute/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["4a0aae2ce1090ffb19d3108b978fbe5878d1c8ef798690dd5a038308d2ea3b13", [623]],
+         ["7e01e180e6f42b830467b23762ea5bf5e7049322d59fcb4f97451a700662c0cc", [586]],
+         ["3d73b1f0a38e5a1a0af50c70796767c320248fc90ce9d048d3978850244faa1a", [579]],
+         ["ac481b4f431f016305c9410adc8ae9c051679969df9c8002118218c0fa9178e6", [577]],
+         ["644d81d830dd400aac6d8ec9a33e656cdf4c6e57469492ec762af6a8f8067c59", [320]],
+         ["9e3ec050b1b489cc66b6a4e3c895972da29fa9b79680a6ca120dc8d4455cab9b", [255]],
+         ["351b0f1870f734dc12ce9db00ba31ca8331e961449f2734c8f3f2e41421b98d8", [150]]
+       ]}
+    ],
     "src/kernel/drivers/cmipci.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -27496,7 +27518,26 @@
     "src/kernel/drivers/emu10k1.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["a103d723600bafe563a552af7f55cdb6d29ab336d6a5d8daf7cc907c4c5e7d09", [95]]
+       ]}
+    ],
+    "src/kernel/drivers/emu10k1/compat/emu_linux.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42568d286c8f924f7779f61a4681e3186c07bc0a9a560c08e573ec9827618a93", [211]]
+       ]}
+    ],
+    "src/kernel/drivers/emu10k1/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a28ea5466c68b59a84293432fbc9439abbab74a81b9c7f9ea448a4764dd2892e", [337]],
+         ["f520a16c56f873f14044804ad0ac420ca0efc2537dba1a9436cd964f0cd3de1c", [336]]
+       ]}
+    ],
+    "src/kernel/drivers/emu10k1/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["67a609849922ecdf379dad32a48996c242c4612d8e1238c56ef3a2fdbf1dda0a", [103]],
+         ["911ac3d2e73134f9cc84c8edc7ff6f49f47c622be48a2e1a2738ae2d9a8c4941", [102]]
        ]}
     ],
     "src/kernel/drivers/es137x.c": [
