@@ -53,7 +53,14 @@
     "src/xf86i2c.c": "hw/xfree86/i2c/xf86i2c.c",
     "src/xf86gtf.c": "hw/xfree86/modes/xf86gtf.c",
     "src/xf86EdidModes.c": "hw/xfree86/modes/xf86EdidModes.c",
-    "src/ddc.c": "hw/xfree86/ddc/ddc.c"
+    "src/ddc.c": "hw/xfree86/ddc/ddc.c",
+    "src/print_edid.c": "hw/xfree86/ddc/print_edid.c",
+    "src/ddcProperty.c": "hw/xfree86/ddc/ddcProperty.c",
+    "ddc/Makefile.am": "hw/xfree86/ddc/Makefile.am",
+    "ddc/DDC.HOWTO": "hw/xfree86/ddc/DDC.HOWTO",
+    "src/xf86Modes.c": "hw/xfree86/modes/xf86Modes.c",
+    "src/xf86Mode.c": "hw/xfree86/common/xf86Mode.c",
+    "modes/Makefile.am": "hw/xfree86/modes/Makefile.am"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -62,7 +69,8 @@
     "apps/desktop/accel_offscreen.c (fx-deskaccel: EXA off-screen memory manager)",
     "third_party/xf86-video-sis-0.12.0 (fx-ddxsis)",
     "third_party/xf86-video-r128-6.12.1 (fx-ddxr128)",
-    "third_party/xf86-video-trident-1.4.0 (fx-ddxtrident)"
+    "third_party/xf86-video-trident-1.4.0 (fx-ddxtrident)",
+    "xddx native I2C/DDC prerequisites (fx-ddxi740)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -112,6 +120,13 @@
     "src/xf86i2c.c": "55549842be53ea0d9d3183a7bcc6a86fa10fd1d29f9b24bdd4ccda93915f94bf",
     "src/xf86gtf.c": "d514b964f6d41711bef2b85c1ae5c6842fd130910b4e46afd0c8f7e85aa06b5f",
     "src/xf86EdidModes.c": "74a4c2a697bf2b3c6348a0d1353da161961a4a558e7dd66156eaabd2fc7655e1",
-    "src/ddc.c": "8accd987453211c7ae31c2fe1ef0a83303dbc82af8e372c8f93a7313a74b1c1c"
+    "src/ddc.c": "8accd987453211c7ae31c2fe1ef0a83303dbc82af8e372c8f93a7313a74b1c1c",
+    "ddc/DDC.HOWTO": "7d0561a8a5b3170c55f540d59fcb30dfd71aa34e5fc8c86ec82a73aae4bb0cb2",
+    "ddc/Makefile.am": "72d85048bf40dcd8a35397fe139d5c859b7d8dcce33e94dc108247f1c564d7a9",
+    "src/ddcProperty.c": "7c4e3c9bcaa51fc7dfc10a6324d38009372a85c06efb293135be19c0b090d38f",
+    "src/print_edid.c": "bb829279dbe18759bf212c364fac69e964f70525de99d65721ebaf77a0dbd240",
+    "src/xf86Modes.c": "69172ccb531b1102ffe4970478924b01ddca231333583323d8d2ae213d2cb900",
+    "src/xf86Mode.c": "feb30bc0d29f8edc183edfbafb81cba3af0c93db9266a8c35b12c9faa1e5ddf2",
+    "modes/Makefile.am": "142451827712cdeb610405fb3c9e679f5849f0246a909af5aea038cb7ef71bfd"
   }
 }

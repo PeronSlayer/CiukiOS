@@ -56,7 +56,7 @@ class VesaDdxTests(unittest.TestCase):
             documented |= set(re.findall(r'^\| ([A-Z]\d) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
-        self.assertEqual(applied, {'I1', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2', 'D1'})
+        self.assertEqual(applied, {'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'P1', 'I1', 'I2', 'I3', 'I4', 'I5', 'I6', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2'})
 
     def test_driver_model(self):
         with self.folder() as temp:

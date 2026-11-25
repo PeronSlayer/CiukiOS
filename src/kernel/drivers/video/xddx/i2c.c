@@ -1,21 +1,31 @@
-/* The shared X server I2C module: the 1.7.7 xf86i2c.c protocol, compiled once
- * per port from its native view (generate.py N2: the default bit delay uses
- * the platform delay service instead of a time-of-day spin), behind the
- * family capability hook and with bus unregistration at owner release.
- * SPDX-License-Identifier: MIT */
+/* Native X server I2C service. SPDX-License-Identifier: MIT
+ * The complete pinned protocol implementation lives in the generated view;
+ * pin access remains in each upstream DDX's callbacks. */
 #include "xddx.h"
-#include <sys/time.h>
-static int i2c_strcmp(const char *a,const char *b)
-{ while(*a && *a==*b){a++;b++;} return (unsigned char)*a-(unsigned char)*b; }
-#define strcmp i2c_strcmp
-#define xf86I2CBusInit xddx_i2c_bus_init
-#include "../../../../../third_party/xorg-server-headers/ciuki/gen/xf86i2c.c"
-void xddx_i2c_forget(int screen)
-{
-    I2CBusPtr b=I2CBusList, next;
-    while(b){next=b->NextBus; if(screen<0 || b->scrnIndex==screen) xf86DestroyI2CBusRec(b,TRUE,TRUE); b=next;}
-}
+#include "xf86i2c.h"
+#include <string.h>
 
-#undef xf86I2CBusInit
+/* Like the module-presence hook, this stays private in each port object.
+ * Existing ports have not qualified the probes a successful registration
+ * enables (e.g. Mach64 TV add-ons). New ports explicitly enable it. */
 __attribute__((weak)) bool xddx_driver_i2c(void) { return false; }
-Bool xf86I2CBusInit(I2CBusPtr bus) { return xddx_driver_i2c() ? xddx_i2c_bus_init(bus) : FALSE; }
+
+#include "gen/xf86i2c.c.inc"
+
+/* An X server process would discard this registry on exit. Here screen
+ * arenas can be evicted independently. Unlink before freeing their blocks,
+ * without freeing static records a DDX may have registered. Negative index
+ * means every bus (including server-wide buses with scrnIndex == -1). */
+void xddx_i2c_forget(int index)
+{
+    for (I2CBusPtr b = I2CBusList, next; b; b = next) {
+        next = b->NextBus;
+        if (index < 0 || b->scrnIndex == index || xddx_allocation_owned_by(b, (unsigned long)index + 1))
+            xf86DestroyI2CBusRec(b, FALSE, TRUE);
+        else for (I2CDevPtr d = b->FirstDev, next_dev; d; d = next_dev) {
+            next_dev = d->NextDev;
+            if (xddx_allocation_owned_by(d, (unsigned long)index + 1))
+                xf86DestroyI2CDevRec(d, FALSE);
+        }
+    }
+}

@@ -284,6 +284,22 @@ uint32_t ciuki_sf_single_div(uint32_t a,uint32_t b)
 uint32_t ciuki_sf_single_sub(uint32_t a,uint32_t b)
 { return ciuki_sf_to_single(ciuki_sf_sub(ciuki_sf_from_single(a),ciuki_sf_from_single(b))); }
 
+/* Integral nearest-even rounding, preserving signed zero and quieting NaNs.
+ * GTF uses rint() under the server's fixed round-to-nearest arithmetic. */
+uint64_t ciuki_sf_rint(uint64_t a)
+{
+    int exp = exponent(a) - 1023;
+    uint64_t sign = a & SIGN;
+    if (exp >= 52) return is_nan(a) ? a | 0x0008000000000000ull : a;
+    if (exp < -1) return sign;
+    if (exp == -1) return (a & FRAC) ? sign | 0x3ff0000000000000ull : sign;
+    uint64_t step = 1ull << (52 - exp), mask = step - 1;
+    uint64_t rem = a & mask, half = step >> 1;
+    uint64_t out = a & ~mask;
+    if (rem > half || (rem == half && (out & step))) out += step;
+    return out;
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -332,19 +348,10 @@ int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
 
-/* rint in the GTF generator uses the server's default nearest/even mode. */
-static uint64_t round_integral(uint64_t a)
-{
-    int e=exponent(a)-1023;
-    if(e>=52)return a;
-    if(e<0)return (a&SIGN)|((a&~SIGN)>0x3fe0000000000000ull?0x3ff0000000000000ull:0);
-    unsigned shift=(unsigned)(52-e);
-    uint64_t mask=(1ull<<shift)-1,rest=a&mask,half=1ull<<(shift-1),v=a&~mask;
-    if(rest>half || (rest==half && ((v>>shift)&1)))v+=1ull<<shift;
-    return v;
-}
+/* rint in the GTF generator uses the server's default nearest/even mode
+ * (fx-ddxr128 entry point, one implementation: ciuki_sf_rint above). */
 double xddx_rint(double value)
 {
     union { double d; uint64_t u; } bits={.d=value};
-    bits.u=round_integral(bits.u);return bits.d;
+    bits.u=ciuki_sf_rint(bits.u);return bits.d;
 }

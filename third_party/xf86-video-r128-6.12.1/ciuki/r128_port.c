@@ -17,6 +17,7 @@ int ciuki_r128_kept(void){return keep;}
 int ciuki_r128_loading(void){return loading;}
 static bool kept(void){return keep;}
 bool xddx_driver_i2c(void){return true;}
+bool xddx_driver_ddc(void){return true;} /* shared DDC module (fx-xddxinteg): native DDC2 reads */
 bool xddx_driver_halt_on_fault(void){return true;}
 bool xddx_wait_preserve_write(unsigned long at,unsigned width){return at==R128_CLOCK_CNTL_INDEX && width==8;}
 static const char *const modules[]={"ddc",NULL};

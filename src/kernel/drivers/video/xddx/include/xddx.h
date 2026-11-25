@@ -5,6 +5,7 @@
 #ifndef CIUKI_XDDX_H
 #define CIUKI_XDDX_H
 #include "xf86.h"
+#include "xf86DDC.h"
 #include "xf86_OSproc.h"
 #include "xf86Cursor.h"
 #include "xf86cmap.h"
@@ -121,6 +122,9 @@ struct xddx {
     int private_indexes;
     void *pci_devices; /* discovered read-only catalogue records */
     void *blocks; /* live X allocations */
+    void *atoms; /* server-owned interned names, private to properties.c */
+    unsigned atom_count;
+    void *properties[XDDX_MAX_SCREENS]; /* pending root properties */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
     unsigned long clock; /* layout use counter */
     /* server.c working storage (too large for kernel stack frames) */
@@ -133,10 +137,37 @@ extern struct xddx *xddx_current;
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 void xddx_reset_server(void);
-void xddx_i2c_forget(int screen);
 void xddx_free_all(void);
 void xddx_free_owner(unsigned long owner);
 void xddx_forget_screen(int index);
+void xddx_i2c_forget(int index);
+bool xddx_allocation_owned_by(const void *p, unsigned long owner);
+unsigned long xddx_allocation_bytes(const void *p);
+bool xddx_allocation_set_owner(const void *p, unsigned long owner);
+void xddx_free_tracked(void *p);
+void xddx_properties_forget_screen(int index);
+const void *xddx_root_property(int index, Atom property, Atom *type,
+                               int *format, unsigned long *length);
+Bool ValidAtom(Atom atom);
+const char *NameForAtom(Atom atom);
+/* Opt in only after qualifying pin resources and newly reachable probes. */
+bool xddx_driver_i2c(void);
+/* Full native DDC module: opt in after pin and bounded-retrace qualification. */
+bool xddx_driver_ddc(void);
+/* Internal atomic root-property batch; maximum two entries for EDID1/2. */
+struct xddx_property_update {
+    Atom property;
+    Atom type;
+    int format;
+    unsigned long length;
+    void *value;
+};
+int xddx_root_properties_set(int index, const struct xddx_property_update *updates, unsigned count);
+/* Internal EDID policy transaction; staged lists are independently allocated. */
+Bool xddx_edid_monitor_valid(MonPtr monitor);
+Bool xddx_edid_monitor_prepare(int index, MonPtr staged, xf86MonPtr ddc);
+void xddx_edid_monitor_commit(MonPtr target, MonPtr staged);
+void xddx_edid_modes_free(DisplayModePtr modes);
 /* Every server request starts its status waits afresh (fx-gap61 tdfxddx):
  * a driver whose engine commands go to a command FIFO in video memory polls
  * the same status registers in consecutive requests with no register access

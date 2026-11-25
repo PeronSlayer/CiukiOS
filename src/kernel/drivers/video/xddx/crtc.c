@@ -39,12 +39,6 @@ xf86OutputPtr xf86OutputCreate(ScrnInfoPtr s, const xf86OutputFuncsRec *f, const
     c->output[c->num_output++]=o;
     return o;
 }
-DisplayModePtr xf86DuplicateMode(const DisplayModeRec *m)
-{
-    DisplayModePtr n=xnfcalloc(1,sizeof(*n));
-    if (n) { *n=*m; n->name=copy_name(m->name); n->next=n->prev=NULL; }
-    return n;
-}
 DisplayModePtr xf86GetDefaultModes(void)
 {
     struct xddx_screen *s = xddx_current ? &xddx_current->screens[xddx_current->alloc_owner-1] : NULL;
@@ -192,49 +186,6 @@ PixmapPtr GetScratchPixmapHeader(ScreenPtr s,int w,int h,int depth,int bpp,int p
 }
 void FreeScratchPixmapHeader(PixmapPtr p) { xfree(p); }
 
-/* xf86Modes.c helpers used by the pristine EDID/CVT/GTF modules. */
-double xf86ModeVRefresh(const DisplayModeRec *mode)
-{
-    double refresh=0.0;
-    if(mode->VRefresh>0.0)refresh=mode->VRefresh;
-    else if(mode->HTotal>0 && mode->VTotal>0) {
-        refresh=mode->Clock*1000.0/mode->HTotal/mode->VTotal;
-        if(mode->Flags&V_INTERLACE)refresh*=2.0;
-        if(mode->Flags&V_DBLSCAN)refresh/=2.0;
-        if(mode->VScan>1)refresh/=(float)mode->VScan;
-    }
-    return refresh;
-}
-Bool xf86ModeIsReduced(const DisplayModeRec *m)
-{
-    return (((m->HDisplay*5/4)&~7)>m->HTotal) && m->HTotal-m->HDisplay==160 &&
-        m->HSyncEnd-m->HDisplay==80 && m->HSyncEnd-m->HSyncStart==32 && m->VSyncStart-m->VDisplay==3;
-}
-void xf86SetModeDefaultName(DisplayModePtr m)
-{
-    char name[32];snprintf(name,sizeof(name),"%dx%d",m->HDisplay,m->VDisplay);
-    xfree(m->name);m->name=copy_name(name);
-}
-DisplayModePtr xf86ModesAdd(DisplayModePtr modes,DisplayModePtr more)
-{
-    if(!modes)return more;
-    if(more){DisplayModePtr last=modes;while(last->next)last=last->next;last->next=more;more->prev=last;}
-    return modes;
-}
-Bool xf86ModesEqual(const DisplayModeRec *a,const DisplayModeRec *b)
-{
-    return a->Clock==b->Clock && a->HDisplay==b->HDisplay && a->HSyncStart==b->HSyncStart &&
-        a->HSyncEnd==b->HSyncEnd && a->HTotal==b->HTotal && a->HSkew==b->HSkew && a->VDisplay==b->VDisplay &&
-        a->VSyncStart==b->VSyncStart && a->VSyncEnd==b->VSyncEnd && a->VTotal==b->VTotal && a->VScan==b->VScan && a->Flags==b->Flags;
-}
-DisplayModePtr xf86PruneDuplicateModes(DisplayModePtr modes)
-{
-    for(DisplayModePtr m=modes;m;m=m->next)for(DisplayModePtr n=m->next,next;n;n=next) {
-        next=n->next;
-        if(xf86ModesEqual(m,n)) {
-            m->type|=n->type&M_T_PREFERRED;
-            n->prev->next=next;if(next)next->prev=n->prev;xfree(n->name);xfree(n);
-        }
-    }
-    return modes;
-}
+/* The xf86Modes.c/xf86Mode.c helpers (xf86DuplicateMode, xf86ModeVRefresh,
+ * xf86ModesAdd, ...) are the generated upstream selections in monitor.c
+ * (gen/mode_helpers.c.inc, PATCHES.md E1/E2/E6; fx-xddxinteg). */

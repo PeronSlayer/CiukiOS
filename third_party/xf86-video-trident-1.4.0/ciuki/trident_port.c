@@ -9,6 +9,7 @@
 #include "trident_port.h"
 extern DriverRec TRIDENT;
 bool xddx_driver_i2c(void) { return true; } /* shared xddx/i2c.c capability */
+bool xddx_driver_ddc(void) { return true; } /* shared xddx/ddc.c: native DDC2 (fx-xddxinteg) */
 
 static bool device_valid(uint16_t id)
 {
