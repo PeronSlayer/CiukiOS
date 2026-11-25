@@ -17,7 +17,10 @@
  * drawable; every submission re-emits the complete context because the 2D
  * owner restores its own registers after each one; register writes outside
  * the module's pseudo-DMA register set are refused (no CRTC, PLL, LCD,
- * clock, memory-controller or interrupt register is ever written). */
+ * clock, memory-controller or interrupt register is ever written by a
+ * client instance). fx-legacydrm: the owner's separate device instance
+ * (mach64_mesa_irq_*, end of file) runs the original mach64_irq.c on the
+ * shared DRI1 core; CRTC_INT_CNTL is the one register it writes. */
 #include <stdarg.h>
 #include <stddef.h>
 #if __STDC_HOSTED__
@@ -74,6 +77,14 @@ struct mach64_mesa {
      * this benign shadow so the module's nested polling loops unwind at
      * once instead of multiplying their 1 s timeouts. */
     uint32_t budget_us, table;
+    /* fx-legacydrm: irq_device marks the owner's device instance (no ring,
+     * no buffers, no ioctl: only drm_mach64_private_t's mmio and
+     * vbl_received for the original mach64_irq.c); its one writable register
+     * is CRTC_INT_CNTL, read and written from the IRQ callback too.
+     * irq_line is the device's installed line a client reports in
+     * MACH64_PARAM_IRQ_NR. */
+    int irq_device;
+    unsigned irq_line;
 };
 /* The module's waits are usec_timeout (1 s) each; one call may spend up to
  * three of them (an idle wait, the engine reset and the ring idle) before
@@ -185,6 +196,9 @@ int mach64_mesa_writable(unsigned reg)
 u32 ciuki_mach64_read32(drm_local_map_t *map, u32 reg)
 {
     struct mach64_mesa *m = map && map->port ? map->port->instance : NULL;
+    if (m && m->irq_device)   /* fx-legacydrm: IRQ context; no shared cut-off state */
+        return map->type == _DRM_REGISTERS && !(reg & 3u) && reg < MACH64_MESA_REGISTER_BYTES ?
+            m->host.read(m->host.ctx, reg) : 0xffffffffu;
     if (!m || map->type != _DRM_REGISTERS || (reg & 3u) || reg >= MACH64_MESA_REGISTER_BYTES) {
         if (m && !m->error) m->error = -EFAULT;
         return 0xffffffffu;
@@ -205,6 +219,10 @@ u32 ciuki_mach64_read32(drm_local_map_t *map, u32 reg)
 void ciuki_mach64_write32(drm_local_map_t *map, u32 reg, u32 value)
 {
     struct mach64_mesa *m = map && map->port ? map->port->instance : NULL;
+    if (m && m->irq_device) {
+        if (map->type == _DRM_REGISTERS && reg == MACH64_CRTC_INT_CNTL) (void)m->host.write(m->host.ctx, reg, value);
+        return;
+    }
     if (m && reg == MACH64_BM_GUI_TABLE_CMD) m->table = value & 0xfffffff0u;
     if (!m || m->error) return;
     if (map->type != _DRM_REGISTERS || !mach64_mesa_writable(reg)) { m->error = -EACCES; return; }
@@ -479,8 +497,12 @@ int mach64_mesa_control(struct mach64_mesa *m, unsigned cmd, void *data, uint32_
         break;
     }
     case DRM_MACH64_GETPARAM: {
+        /* fx-legacydrm: MACH64_PARAM_IRQ_NR reads dev->irq: the device
+         * instance's installed line, for this call only. */
         drm_mach64_getparam_t g = {.param = a[0], .value = &m->value};
+        m->dev.irq = (int)m->irq_line;
         e = ioctl(m, cmd, &g);
+        m->dev.irq = 0;
         break;
     }
     default:
@@ -546,4 +568,96 @@ unsigned mach64_mesa_granularity(uint32_t bytes)
 {
     unsigned l = bytes > 1 ? log2_exact((bytes - 1u) / MACH64_NR_TEX_REGIONS + 1u) : 0;
     return l < MACH64_LOG_TEX_GRANULARITY ? MACH64_LOG_TEX_GRANULARITY : l;
+}
+
+/* ---- fx-legacydrm: the device instance and the original mach64_irq.c ------ */
+struct mach64_mesa *mach64_mesa_irq_create(const struct mach64_mesa_host *h)
+{
+    if (!h || !h->alloc || !h->free || !h->read || !h->write) return NULL;
+    struct mach64_mesa *m = h->alloc(h->ctx, sizeof(*m));
+    if (!m) return NULL;
+    memset(m, 0, sizeof(*m));
+    drm_mach64_private_t *p = h->alloc(h->ctx, sizeof(*p));
+    if (!p) { h->free(h->ctx, m); return NULL; }
+    memset(p, 0, sizeof(*p));
+    m->host = *h; m->port.instance = m; m->irq_device = 1;
+    m->maps[2] = (drm_local_map_t){.size = MACH64_MESA_REGISTER_BYTES, .type = _DRM_REGISTERS, .token = TOKEN_MMIO, .port = &m->port};
+    p->mmio = &m->maps[2];
+    m->dev = (struct drm_device){.dev_private = p, .port = &m->port};
+    return m;
+}
+void mach64_mesa_irq_destroy(struct mach64_mesa *m)
+{
+    if (!m || !m->irq_device) return;
+    m->host.free(m->host.ctx, m->dev.dev_private);
+    m->host.free(m->host.ctx, m);
+}
+void mach64_mesa_set_irq(struct mach64_mesa *client, unsigned line)
+{
+    if (client && !client->irq_device) client->irq_line = line;
+}
+/* The hooks of drm.git linux-core/mach64_drv.c's struct drm_driver; ctx is
+ * the device instance's struct drm_device. */
+static void hook_irq_enabled(void *ctx, bool on) { ((struct drm_device *)ctx)->irq_enabled = on; }
+static void hook_preinstall(void *ctx) { mach64_driver_irq_preinstall(ctx); }
+static int hook_postinstall(void *ctx) { return mach64_driver_irq_postinstall(ctx); }
+static void hook_uninstall(void *ctx) { mach64_driver_irq_uninstall(ctx); }
+/* Bounded failure (platform glue): an all-ones CRTC_INT_CNTL (the 2D owner
+ * gone) is not this device's interrupt, so the chain can mask the line. */
+static bool hook_handler(void *ctx)
+{
+    struct drm_device *dev = ctx;
+    drm_mach64_private_t *dev_priv = dev->dev_private;
+    if (!dev_priv || MACH64_READ(MACH64_CRTC_INT_CNTL) == 0xffffffffu) return false;
+    return mach64_driver_irq_handler(0, ctx) == IRQ_HANDLED;
+}
+static int hook_enable(void *ctx, unsigned pipe) { return mach64_enable_vblank(ctx, (int)pipe); }
+static void hook_disable(void *ctx, unsigned pipe) { mach64_disable_vblank(ctx, (int)pipe); }
+static uint32_t hook_counter(void *ctx, unsigned pipe) { return mach64_get_vblank_counter(ctx, (int)pipe); }
+int mach64_mesa_irq_init(struct mach64_mesa *m, struct dri1_device *vbl, const struct dri1_platform *platform, unsigned slot)
+{
+    if (!m || !m->irq_device || !vbl || !platform || m->dev.vbl) return -EINVAL;
+    const struct dri1_driver hooks = {.ctx = &m->dev, .name = "mach64", .irq_enabled = hook_irq_enabled,
+        .irq_preinstall = hook_preinstall, .irq_postinstall = hook_postinstall, .irq_uninstall = hook_uninstall,
+        .irq_handler = hook_handler, .enable_vblank = hook_enable, .disable_vblank = hook_disable,
+        .get_vblank_counter = hook_counter};
+    /* drm.git linux-core/mach64_drv.c: one CRTC (drm_vblank_init(dev, 1) in
+     * the DRM core's irq install for DRIVER_IRQ_VBL); vbl_received is a
+     * software count: max_vblank_count stays 0. */
+    int e = dri1_init(vbl, &hooks, platform, slot, 1);
+    if (e) return e;
+    m->dev.vbl = vbl;
+    return 0;
+}
+int mach64_mesa_irq_install(struct mach64_mesa *m, unsigned irq)
+{
+    if (!m || !m->irq_device || !m->dev.vbl || m->dev.irq_enabled || !irq) return -EINVAL;
+    int e = dri1_irq_install(m->dev.vbl, irq);
+    if (!e) { m->dev.irq = (int)irq; return 0; }
+    if (m->dev.vbl->irq) return -EBUSY;   /* a failed postinstall whose free_irq was refused: keep */
+    m->dev.vbl = NULL;
+    return e;
+}
+/* drm_irq_uninstall (drmCtlUninstHandler, atidri.c ATIDRICloseScreen). A
+ * refused free_irq leaves only a gated member: the core no longer enters
+ * this instance once mach64_driver_irq_uninstall masked VBLANK_INT_EN. */
+int mach64_mesa_irq_uninstall(struct mach64_mesa *m)
+{
+    if (!m || !m->irq_device || !m->dev.vbl) return 0;
+    int e = m->dev.irq_enabled ? dri1_irq_uninstall(m->dev.vbl) : 0;
+    m->dev.vbl = NULL; m->dev.irq_enabled = 0; m->dev.irq = 0;
+    return e;
+}
+unsigned mach64_mesa_irq_line(const struct mach64_mesa *m)
+{
+    return m && m->irq_device && m->dev.vbl && m->dev.irq_enabled ? m->dev.vbl->irq : 0u;
+}
+int mach64_mesa_irq_wait_vblank(struct mach64_mesa *m, struct dri1_wait_vblank *w)
+{
+    if (!m || !m->irq_device || !m->dev.vbl) return -EOPNOTSUPP;
+    return dri1_wait_vblank(m->dev.vbl, w);
+}
+uint32_t mach64_mesa_irq_vblanks(const struct mach64_mesa *m)
+{
+    return m && m->irq_device ? (uint32_t)((const drm_mach64_private_t *)m->dev.dev_private)->vbl_received.counter : 0u;
 }

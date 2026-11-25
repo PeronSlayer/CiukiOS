@@ -18,6 +18,7 @@
  * proof. read/write/delay/memory/restore/log back the module instance
  * (mach64_mesa_host). */
 struct fb_device;
+struct dri1_wait_vblank;
 struct mach64_mesa_owner {
     void *ctx;
     uint32_t chipset, generation;
@@ -42,6 +43,16 @@ struct mach64_mesa_owner {
      * NULL only in fixtures whose caller already serialises. */
     int (*enter)(void *);
     void (*leave)(void *);
+    /* fx-legacydrm (docs/design/mesa-drm-port.md L.6): initialize installs
+     * the device's interrupt (the original mach64_irq.c on the shared DRI1
+     * core) as the DDX's ATIDRIIrqInit follows ATIDRIKernelInit; release
+     * (optional) runs after the client's DRM_MACH64_CLEANUP_DMA or a failed
+     * open and uninstalls it (drmCtlUninstHandler); irq is the installed
+     * line (0: irq-free) the client reports for MACH64_PARAM_IRQ_NR;
+     * wait_vblank (optional) is DRM_IOCTL_WAIT_VBLANK on it. */
+    void (*release)(void *);
+    int (*wait_vblank)(void *, struct dri1_wait_vblank *);
+    uint32_t irq;
 };
 struct mach64_mesa_device {
     struct mach64_mesa_owner *owner;

@@ -17,5 +17,5 @@
   "hashes": "SHA256SUMS records the downloaded upstream bytes; every file is compiled unchanged",
   "fetched": "2026-11-19",
   "cross_check": "FreeBSD 8.4.0 sys/dev/drm/mach64_* (lead's f7-sources cache) is the same code with BSD glue",
-  "admission": "mach64_dma.c, mach64_state.c and mach64_irq.c are compiled unmodified over src/kernel/drivers/video/mach64/mesa (MACH64_MODE_MMIO, is_pci); mach64_drv.c (Linux PCI/module registration) is vendored, not compiled. No interrupt is installed."
+  "admission": "mach64_dma.c, mach64_state.c and mach64_irq.c are compiled unmodified over src/kernel/drivers/video/mach64/mesa (MACH64_MODE_MMIO, is_pci); mach64_drv.c (Linux PCI/module registration) is vendored, not compiled. fx-legacydrm (2026-11-25): mach64_irq.c runs on the shared DRI1 interrupt core (src/kernel/drivers/video/drm/dri1_irq.c) through the port's device instance, installed on a firmware-proven routed line as atidri.c ATIDRIIrqInit does; irq-free otherwise."
 }

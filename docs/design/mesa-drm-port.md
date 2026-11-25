@@ -577,16 +577,18 @@ its `PATCHES.md`; verifier `rage128/mesa_drm.c`, CCE transport `mesa_cce.c`).
 
 | Area | Upstream (mga_*.c) | Class | CiukiOS / evidence needed |
 | --- | --- | --- | --- |
-| Interrupt, vblank, fences | `mga_irq.c` all (36-169, not compiled); `mga_set_fence` SOFTRAP emission (mga_state.c 1058-1062); `mga_wait_fence`/`mga_driver_fence_wait` | M (next) | fences today a logical counter with synchronous completion; IRQ_NR 0 (SDK); close on the shared core (G400 vblank + SOFTRAP fence queue); host + real board |
+| Interrupt, vblank, fences | `mga_irq.c` all (36-169): `mga_driver_irq_preinstall/postinstall/uninstall`, `mga_driver_irq_handler` (VLINE + SOFTRAP), `mga_enable/disable_vblank`, `mga_get_vblank_counter`, `mga_driver_fence_wait`; `mga_set_fence` SOFTRAP emission (mga_state.c 1037-1064); `mga_wait_fence` 1066-1081 | **C (r2)** | compiled unmodified on the shared core through the owner's device instance (L.6); fences device-global as Linux; the irq-free path services soft traps by the owner's poll (polled original handler); host (`mesa_mga_irq_test.c`, `mesa_mga_owner_test.c`, `mesa_mga_test.c` SOFTRAP count); no QEMU model: real G200/G400 board |
+| GETPARAM | `mga_getparam` 1004-1035 (IRQ_NR, CARD_TYPE) | **C (r2)** | compiled; the SDK routes `DRM_MGA_GETPARAM` to it over a pointer-free {param, value} wire (`sdk/mesa/drivers/mga/mga.c`); IRQ_NR is the installed line (S: Linux reports `pdev->irq` even without a handler, where its WAIT_VBLANK refuses anyway) |
+| WAIT_VBLANK | `drm_wait_vblank_ioctl` via `mga_enable_vblank` | **C (r2)** | `matrox/mesa_owner.c wait_vblank` -> device instance -> core |
 | PCI DMA bootstrap | `mga_do_pci_dma_bootstrap` 631-718 | S | pinned contiguous RAM (`mesa_owner.c` 74-80); no GART in MGA PCI mode |
 | AGP | `mga_do_agp_dma_bootstrap` 457-608, AGP branches of bootstrap/cleanup | M | shared agpgart service exists (`include/ciuki/agp.h`); real AGP board |
 | Primary DMA | `mga_do_dma_flush` 105 (P bookkeeping), wrap start/end 160-215, `mga_do_dma_reset` 77 | S/M | one 16 KiB stream per request, owner kick and poll (`matrox3d.c` 1295-1300); M: retained primary ring, async |
-| WARP | `mga_warp_install_microcode` 49, `mga_warp_init` 136 | P | re-initialised per submission (upstream once) |
+| WARP | `mga_warp_install_microcode` 49, `mga_warp_init` 136 | P/S | installed per client (`mga_do_init_dma` per client instance), `mga_warp_init` run per submission because the 2D owner restores its registers in between (upstream once): S, the same programming repeated |
 | DMA buffers | freelist 247-387, `mga_dma_buffers` 1113 | S | client RAM slots copied per command |
 | Page flip | none upstream (swap is a blit) | N | |
 
 **Intel i810/i815** — Linux v6.1.100 `drivers/gpu/drm/i810` (`i810/mesa_drm.c`). No `DRIVER_HAVE_IRQ` upstream: interrupt
-N. AGP/GTT (`i810_driver_load` 1206-1216, AGP maps 309-372): M (BIOS-backed GTT memory today; integrated i81x is not
+N. Round 2: nothing closable without decisions 1/2 or a real board (every open item below is AGP/GTT, async or flip). AGP/GTT (`i810_driver_load` 1206-1216, AGP maps 309-372): M (BIOS-backed GTT memory today; integrated i81x is not
 an agpgart target, `docs/validation/fx-agpport.md` 115-117). DMA buffers, status-page ages, batch buffers
 (`CMD_OP_BATCH_BUFFER` 767-772): S (vertex words inlined into the ring, logical age) / M (async). Page flip
 (`i810_dma_dispatch_flip` 797, `i810_do_init/cleanup_pageflip`): M. Overlay/XvMC (1038-1160): N (no GL client).
@@ -594,20 +596,28 @@ an agpgart target, `docs/validation/fx-agpport.md` 115-117). DMA buffers, status
 **SiS 300** — Linux v6.1.100 `drivers/gpu/drm/sis` (allocator only upstream; `sis/mesa_drm.c`). No interrupt (N).
 AGP heap (`sis_ioctl_agp_init/alloc` 202-225, AGP branch of `sis_drm_alloc`): M (compiled, unrouted; no `sis-agp`
 bridge in the agpgart port; Linux SiS has no command verifier, so AGP vertex buffers also need CiukiOS checks). Idle
-(`sis_idle` 242): S (stricter owner wait). `drm_mm_takedown`/`idr_destroy` no-ops: M (leak check).
+(`sis_idle` 242): S (stricter owner wait). `drm_mm_takedown`/`idr_destroy`: **C (r2)**: `drm_mm_takedown` is Linux v6.1.100's
+`WARN(!drm_mm_clean(mm))` (counted, `sis_mesa_unclean_takedowns`), `idr_destroy` releases the idr's own storage; the GL replays
+assert a clean takedown after every close (`mesa_sis_test.c`).
 
 **VIA UniChrome** — Linux v6.1.100 `via_dri1.c` (`unichrome/mesa_drm.c`). Verifier, PCI command parser, VRAM
 manager: P. Interrupt and vblank (`via_driver_irq_handler` 2276, `via_enable/disable_vblank` 2342/2361,
-`via_get_vblank_counter` 2266, `via_driver_irq_wait`/`via_wait_irq` 2377/2518, pre/post/uninstall 2430-2499): M (next
-after MGA, on the shared core). AGP command ring (`via_dma_init` 3090 ... `via_cmdbuf_size` 3535) and AGP heap
+`via_get_vblank_counter` 2266, `via_driver_irq_wait`/`via_wait_irq` 2377/2518, pre/post/uninstall 2430-2499): owned by the
+fx-viadrm lane (directive round 2: no duplicate here). Its round 1 (`wt/viadrm` `c2d5656d8`,
+`docs/design/via-drm-complete.md` section 6, `unichrome/via_drm/services.c`) carries its own legacy
+`drm_legacy_irq_*`/`drm_vblank_*` subset; this lane's `drm/dri1_irq.{h,c}` is the same Linux v6.1.100 subset with host
+tests: one of the two must go at integration (lead decision, L.6). AGP command ring (`via_dma_init` 3090 ... `via_cmdbuf_size` 3535) and AGP heap
 (`via_agp_init` 2626): M (the 2D owner keeps the virtual queue off; agpgart `via-agp` exists). Video DMA
 (`via_dmablit*` 1559-2264) and the XvMC futex: M/N (DDX/XvMC consumers only, no GL client).
 
 **ATI Mach64 Rage Pro/LT Pro/Mobility** — drm.git libdrm-2.4.14 `shared-core/mach64_*` (`mach64/mesa/`). MMIO
 pseudo-DMA (`mach64_do_dispatch_pseudo_dma` 1223): S (DDX `DMAMode "mmio"`). Bus-master DMA (`mach64_bm_dma_test`
 821, BM branches of `mach64_ring_start/resume`, DMA_ASYNC accounting): M (kick/test registers not allow-listed).
-AGP (dma.c 1080-1118, 1384-1392): M. Interrupt and vblank (`mach64_irq.c` 43-159, compiled, unreachable;
-`CRTC_INT_CNTL` not allow-listed): M (on the shared core). `DRM_IOCTL_DMA` (`mach64_dma_buffers` 1739): N (Mesa
+AGP (dma.c 1080-1118, 1384-1392): M. Interrupt and vblank (`mach64_irq.c` 43-159): **C (r2)**, compiled unmodified, run on
+the shared core through the port's device instance (`mach64_mesa_irq_*`, L.6), whose only writable register is
+`CRTC_INT_CNTL`; client instances keep the pseudo-DMA allow-list without it. `MACH64_PARAM_IRQ_NR` (`mach64_getparam`,
+state.c 898) reports the installed line; WAIT_VBLANK through `mach64/mesa_owner.c`. Host (`mesa_mach64_irq_test.c`,
+`mesa_mach64_test.c`); no QEMU model: real Rage Pro/LT Pro/Mobility. `DRM_IOCTL_DMA` (`mach64_dma_buffers` 1739): N (Mesa
 mach64 never calls `drmDMA`). Page flip: N upstream.
 
 **S3 Savage** — Linux v6.1.100 `drivers/gpu/drm/savage` (`s3savage/mesa_drm.c`; guards in the vendored files, see
@@ -617,7 +627,8 @@ Savage4 family (Savage4, ProSavage, Twister, ProSavageDDR) are not admitted (`me
 `savage3d.c` 1597), so their S3D paths (`savage_verify_state_s3d`, `savage_emit_clip_rect_s3d`,
 `savage_bci_wait_fifo_s3d`) and the command DMA the DDX prefers on the Savage4 family (`savage_dma_flush` 438, init
 758-799) are open. Vertex DMA and buffers (bci.c 222-306, 995-1089; sstate.c 295/562): M. AGP texture heap: P
-(fx-agpport). Page flip: N upstream.
+(fx-agpport). Page flip: N upstream. Round 2: no interrupt upstream; the open items are decision 5 (chip admission) and
+decision 1 (command/vertex DMA), unchanged.
 
 ### L.4 What QEMU can show for the interrupt path
 
@@ -632,7 +643,22 @@ the install, acknowledges and teardown, but its vblank waits time out (`EBUSY` a
 module trusts the hardware frame counter (`max_vblank_count` 0x1fffff, `drm_update_vblank_count`), as Linux would
 on the same model. Radeon vblank waits and the SW interrupt need a real board.
 
+Round 2 evidence list (lead). QEMU emulates neither a Matrox G200/G400 nor a Mach64 (its ati-vga models are `rage128p`
+and `rv100` only), so the MGA and Mach64 interrupt paths have host evidence and need a real board or tester logs:
+- QEMU (any display): the canonical boot smoke proves no new boot path; no MGA/Mach64 code runs.
+- QEMU `-device ati-vga,model=rage128p` and `model=rv100`: the round 1 items above (unchanged by round 2).
+- Real Matrox G200/G400 or tester log: `[3d] matrox-mesa irq pin=<p> line=<n> result=0` at the first client open;
+  `result=-19` means no firmware-proven route (the irq-free path: soft traps serviced by the poll, fences still retire);
+  `[3d] matrox-mesa irq release result=-16` a refused chain removal pending its retry. A game must not stall at
+  `glFinish`/swap (each is a SET_FENCE + soft trap).
+- Real Rage Pro/LT Pro/Mobility or tester log: `[3d] mach64-mesa irq pin=<p> line=<n> result=0` at client open and no
+  `release result=` line at close; on a shared line the other device keeps working.
+
 ### L.5 Round plan
+
+Round 2 (2026-11-25, closed): MGA interrupt, vblank, fences and GETPARAM; Mach64 interrupt, vblank and IRQ_NR; SiS
+allocator takedown check; UniChrome deferred to fx-viadrm; i810 and Savage have no closable item without decisions 1/2/5.
+Not done in round 2: the r128 GETPARAM routing and the upstream PRESENT swap (still open below).
 
 Round 1 (this): obligation table; shared core, `CIUKI_DRM_WAIT_VBLANK`, Radeon interrupt and vblank including
 IRQ_NR, Rage 128 interrupt and vblank in the kernel; r128 `PATCHES.md`. Round 2: r128 GETPARAM routing and the
@@ -642,3 +668,57 @@ MGA, Mach64 bus master, UniChrome AGP ring, Savage4 command DMA), AGP transports
 baseline chipsets), page flip through the lease contract, Savage3D/Savage4 admission, IGP GARTs. The swap interval
 API that would make Mesa ask for vblank waits by default (`WGL_EXT_swap_control`) is not part of this lane
 (opengl32/WGL); Mesa 7.11.2 waits only under its `vblank_mode` option today.
+
+### L.6 Round 2 contract: device instances, soft-trap fences, IRQ_NR (2026-11-25)
+
+Sources: Linux v6.1.100 `drivers/gpu/drm/mga/mga_irq.c` (all), `mga_state.c` 1004-1081 (`mga_getparam`,
+`mga_set_fence`, `mga_wait_fence`), `mga_drv.c` 57-72 (the `drm_driver` hooks), `mga_dma.c` 954-955 (cleanup uninstalls);
+Matrox G400 specification (`build/downloads/f7-sources/matrox-specs/g400.txt`: SOFTRAP "a soft trap interrupt is
+generated, and the primary DMA channel is stopped ... To restart the primary DMA channel, PRIMEND must be written",
+section 4.1.9.2 step 14, STATUS softrapen/endprdmasts, ICLEAR, IEN, PRIMEND primnostart); xf86-video-mga 2.0.0
+`mga_dri.c` 615-648 `MGADRIIrqInit` (called at 1169 after `MGADRIKernelInit`/`MGADRIBuffersInit`, irq-free fallback) and
+1241-1244; Mesa 7.11.2 `mgaioctl.c` 53-90 (`mgaSetFence`/`mgaWaitFence` whenever the DRM minor is >= 2) and 430-498
+(swap and `glFinish` fences), `mga_xmesa.c` 214-221 (IRQ_NR) and 869-871 (vblank flags); drm.git libdrm-2.4.14
+`shared-core/mach64_irq.c` (all), `mach64_state.c` 898; xf86-video-mach64 6.9.6 `atidri.c` 923-955 `ATIDRIIrqInit`
+(called at 1277), 1356 `drmCtlUninstHandler`; Linux v6.1.100 `drivers/gpu/drm/drm_mm.c drm_mm_takedown`.
+
+- **Device instance.** Linux keeps one `drm_*_private_t` per device; CiukiOS keeps one verifier instance per client
+  (each ran its own INIT_DMA). What Linux holds once per device lives in one more module instance per display owner,
+  alive while a client is open: MGA `mga_mesa_device_create` (fences `next_fence_to_post`, `last_fence_retired`,
+  `fence_queue`, `vbl_received`, the interrupt), Mach64 `mach64_mesa_irq_create` (`vbl_received`, the interrupt). Its
+  register hooks reach the real MMIO and run in IRQ context too; they read all ones once the 2D owner is gone, and the
+  family's handler hook then answers IRQ_NONE (as round 1). The Mach64 instance's only writable register is
+  `CRTC_INT_CNTL`; client instances keep their pseudo-DMA allow-list without it.
+- **Install and teardown** follow L.2 exactly (routed level claim, `dri1_init` with one CRTC and the module's hooks,
+  `drm_legacy_irq_install`; uninstall, then the claim; refused removals gated and retried). MGA installs at the first
+  client open and uninstalls at the last close (`matrox/mesa_owner.c device_get/put`); Mach64 installs in the
+  platform's `initialize` and uninstalls through the new owner hook `release` after the client's
+  `DRM_MACH64_CLEANUP_DMA` (`mach64/mesa_platform.c irq_install/irq_remove`). Logs:
+  `[3d] matrox-mesa irq pin= line= result=`, `[3d] mach64-mesa irq pin= line= result=`, `... irq release result=`.
+- **MGA fences.** SET_FENCE runs the original `mga_set_fence` on the client instance with the device's
+  `next_fence_to_post` loaded before and stored back after an accepted submission (Linux's one sequence per device): a
+  SOFTRAP block ends the primary stream. The owner's submission is synchronous (`matrox3d_mesa_submit` kicks and
+  waits for `matrox_engine_dma_sync`, whose idle condition already excludes a pending soft trap), so the trap is
+  acknowledged before control returns: by the installed interrupt (the original handler: ICLEAR, PRIMEND restart when
+  the list continues, `last_fence_retired`, `wake_up(fence_queue)`), or on the irq-free path by the engine's new
+  `dma_service` hook, which runs the same original handler from the poll (polled interrupt, as
+  gpu-platform-complete.md 4.7 allows; never while an interrupt is installed, so no unclaimed passes are created).
+  WAIT_FENCE runs the original `mga_wait_fence`/`mga_driver_fence_wait` on the device instance: immediate for every
+  posted fence; for a never-posted one it sleeps on the core queue up to its 3 s bound (Linux holds
+  `drm_global_mutex` meanwhile; CiukiOS holds the service reservation) and returns the last retired fence, never an
+  error. Without the interrupt nothing can retire later, so the condition is evaluated once. Without an attached
+  device (host replays) a client runs the same code on its own state.
+- **GETPARAM / IRQ_NR.** MGA: the SDK now sends `DRM_MGA_GETPARAM` to the kernel as a pointer-free {param, value}
+  record (8 argument bytes, the value returned in the reply, `mga_mesa_reply_bytes`), and the original
+  `mga_getparam` answers from `pdev->irq` = the installed line. Mach64: the existing routed GETPARAM sets the client's
+  `dev->irq` to the installed line for the call only, so the client's own `mach64_do_cleanup_dma` never uninstalls.
+  Mesa then selects its vblank flags from `vblank_mode` (default interval 0 for mga and mach64: no swap sleeps).
+- **WAIT_VBLANK**: `drm_driver.wait_vblank` of both families -> device instance -> `dri1_wait_vblank` (L.2).
+- **Vendored files.** `mga_irq.c` and `mach64_irq.c` compile unmodified; `mga_state.c`'s guard moved below
+  `mga_wait_fence` (listed in `third_party/linux-dri1-drm/mga/PATCHES.md`, new); the Mach64 files are unchanged
+  (SHA256SUMS OK). SiS: `drm_mm_takedown` and `idr_destroy` follow Linux (L.3).
+- **UniChrome coordination.** fx-viadrm owns the VIA ring, IRQ and DMA. Its round 1 carries its own legacy
+  `drm_legacy_irq_*`/`drm_vblank_*` subset (`unichrome/via_drm/services.c`); `drm/dri1_irq.{h,c}` implements the
+  same Linux v6.1.100 functions with host tests, and `dri1_irq_kernel.c` owns the one display-owner chain slot. At
+  integration one of them must go; the lead decides (recommended: VIA's module hooks on `dri1_irq`, as MGA and Mach64
+  now do, because both use `DRI1_DISPLAY_SLOT` semantics and the same routed claim).
