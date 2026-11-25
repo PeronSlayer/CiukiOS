@@ -10,8 +10,13 @@ struct cm_dri_device {
     int (*command)(void *,unsigned,void *,size_t);
     volatile unsigned *lock;
     unsigned major,minor,patch;
+    int vblank_error; /* Last swap wait error, propagated by the family. */
     void *buffers; /* Optional family-owned RAM buffer map, never device mmap. */
 };
 int cm_dri_open(struct cm_dri_device *);
 void cm_dri_close(int);
+struct __DRIdrawableRec;
+int cm_dri_wait_swap(struct cm_dri_device *,struct __DRIdrawableRec *);
+int cm_dri_swap_interval(const struct cm_display *,struct __DRIdrawableRec *,int);
+
 #endif
