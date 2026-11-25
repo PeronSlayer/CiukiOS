@@ -244,6 +244,84 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
     return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
 }
 
+/* Shared binary32 runtime. Add/sub and product of two 24-bit significands
+ * cannot double-round on narrowing from binary64: a midpoint requires at
+ * most 48 significant bits. Division uses its own remainder/sticky bit. */
+uint32_t ciuki_sf_to_single(uint64_t a)
+{
+    uint32_t sign = (uint32_t)(a >> 32) & 0x80000000u;
+    int exp = exponent(a) - 1023;
+    if (exponent(a) == 0x7ff)
+        return sign | 0x7f800000u | (is_nan(a) ? 0x400000u | (uint32_t)((a & FRAC) >> 29) : 0);
+    if (exp > 127) return sign | 0x7f800000u;
+    if (exp < -150) return sign;
+    uint64_t sig = (a & FRAC) | HIDDEN;
+    unsigned drop = (unsigned)(29 + (exp < -126 ? -126 - exp : 0));
+    uint32_t kept = (uint32_t)(sig >> drop);
+    uint64_t rest = sig & ((1ull << drop) - 1), half = 1ull << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1u))) kept++;
+    if (exp < -126) return sign | kept; /* includes carry into min normal */
+    if (kept == 0x1000000u) { kept >>= 1; exp++; }
+    return sign | (uint32_t)(exp + 127) << 23 | (kept & 0x7fffffu);
+}
+uint32_t ciuki_sf_single_add(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_add(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_sub(uint32_t a, uint32_t b)
+{ return ciuki_sf_single_add(a, b ^ 0x80000000u); }
+uint32_t ciuki_sf_single_mul(uint32_t a, uint32_t b)
+{ return ciuki_sf_to_single(ciuki_sf_mul(ciuki_sf_from_single(a), ciuki_sf_from_single(b))); }
+uint32_t ciuki_sf_single_div(uint32_t a, uint32_t b)
+{
+    uint32_t sign = (a ^ b) & 0x80000000u;
+    uint32_t as = a & 0x7fffffu, bs = b & 0x7fffffu;
+    int ae = (int)(a >> 23) & 255, be = (int)(b >> 23) & 255;
+    if ((ae == 255 && as) || (be == 255 && bs)) return 0x7fc00000u;
+    if (ae == 255) return be == 255 ? 0x7fc00000u : sign | 0x7f800000u;
+    if (be == 255) return sign;
+    if (!be && !bs) return !ae && !as ? 0x7fc00000u : sign | 0x7f800000u;
+    if (!ae && !as) return sign;
+    if (ae) as |= 0x800000u;
+    else { ae = 1; while (!(as & 0x800000u)) { as <<= 1; ae--; } }
+    if (be) bs |= 0x800000u;
+    else { be = 1; while (!(bs & 0x800000u)) { bs <<= 1; be--; } }
+    int exp = ae - be;
+    if (as < bs) { as <<= 1; exp--; }
+    uint64_t num = (uint64_t)as << 26;
+    uint64_t q = num / bs;
+    q |= num % bs != 0;
+    if (exp < -126) q = shift_jam(q, -126 - exp);
+    unsigned round = (unsigned)q & 7;
+    uint32_t kept = (uint32_t)((q + 4) >> 3);
+    if (round == 4) kept &= ~1u;
+    if (exp < -126) return sign | kept;
+    if (kept == 0x1000000u) { kept >>= 1; exp++; }
+    if (exp > 127) return sign | 0x7f800000u;
+    return sign | (uint32_t)(exp + 127) << 23 | (kept & 0x7fffffu);
+}
+uint32_t ciuki_sf_to_uint(uint64_t a)
+{
+    int exp = exponent(a) - 1023;
+    if ((a & SIGN) || exp < 0 || is_nan(a)) return 0;
+    if (exp >= 32) return UINT32_MAX;
+    return (uint32_t)(((a & FRAC) | HIDDEN) >> (52 - exp));
+}
+uint32_t ciuki_sf_single_from_uint(uint32_t a)
+{ return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
+
+/* Native math uses fixed round-to-nearest-even and does not expose fenv. */
+uint64_t ciuki_sf_rint(uint64_t a)
+{
+    uint64_t sign = a & SIGN, mag = a & ~SIGN;
+    int exp = exponent(a) - 1023;
+    if (exp >= 52) return is_nan(a) ? a | (HIDDEN >> 1) : a;
+    if (exp < 0) return sign | (mag > UINT64_C(0x3fe0000000000000) ? UINT64_C(0x3ff0000000000000) : 0);
+    unsigned shift = 52 - (unsigned)exp;
+    uint64_t unit = UINT64_C(1) << shift, mask = unit - 1;
+    uint64_t frac = mag & mask, out = mag & ~mask;
+    if (frac > (unit >> 1) || (frac == (unit >> 1) && (out & unit))) out += unit;
+    return sign | out;
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -254,6 +332,8 @@ uint32_t ciuki_sf_single_from_int(int32_t v)
 #if !defined(__i386__)
 #error "the run-time wrappers assume the i386 soft-float calling convention"
 #endif
+uint64_t rint(uint64_t a) { return ciuki_sf_rint(a); }
+uint64_t fabs(uint64_t a) { return a & ~SIGN; }
 uint64_t __adddf3(uint64_t a, uint64_t b) { return ciuki_sf_add(a, b); }
 uint64_t __subdf3(uint64_t a, uint64_t b) { return ciuki_sf_sub(a, b); }
 uint64_t __muldf3(uint64_t a, uint64_t b) { return ciuki_sf_mul(a, b); }
@@ -274,6 +354,18 @@ int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
 uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
+uint32_t __floatunsisf(unsigned v) { return ciuki_sf_single_from_uint(v); }
+uint32_t __truncdfsf2(uint64_t a) { return ciuki_sf_to_single(a); }
+uint32_t __addsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_add(a, b); }
+uint32_t __subsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_sub(a, b); }
+uint32_t __mulsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_mul(a, b); }
+uint32_t __divsf3(uint32_t a, uint32_t b) { return ciuki_sf_single_div(a, b); }
+int __fixsfsi(uint32_t a) { return ciuki_sf_to_int(ciuki_sf_from_single(a)); }
+unsigned __fixunssfsi(uint32_t a) { return ciuki_sf_to_uint(ciuki_sf_from_single(a)); }
+unsigned __fixunsdfsi(uint64_t a) { return ciuki_sf_to_uint(a); }
+int __eqsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __unordsf2(uint32_t a, uint32_t b) { return ciuki_sf_compare(ciuki_sf_from_single(a), ciuki_sf_from_single(b)) == 2; }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }

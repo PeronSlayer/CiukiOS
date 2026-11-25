@@ -28,6 +28,14 @@ XSERVER = HEADERS
 INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
+    'xf86gtf.c': (HEADERS / 'src/xf86gtf.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86gtf.c'),
+    'xf86EdidModes.c': (HEADERS / 'src/xf86EdidModes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86EdidModes.c'),
+    'xf86Modes.c': (HEADERS / 'src/xf86Modes.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Modes.c'),
+    'xf86Mode.c': (HEADERS / 'src/xf86Mode.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86Mode.c'),
+    'xf86cvt.c': (HEADERS / 'src/xf86cvt.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86cvt.c'),
+    'xf86i2c.c': (HEADERS / 'src/xf86i2c.c', 'xorg-server-1.7.7/hw/xfree86/i2c/xf86i2c.c'),
+    'ddc.c': (HEADERS / 'src/ddc.c', 'xorg-server-1.7.7/hw/xfree86/ddc/ddc.c'),
+    'interpret_edid.c': (HEADERS / 'src/interpret_edid.c', 'xorg-server-1.7.7/hw/xfree86/ddc/interpret_edid.c'),
     'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
     'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
     'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
@@ -35,7 +43,70 @@ SOURCES = {
 }
 # (id, file, upstream text, replacement); explained in
 # third_party/xorg-server-headers/PATCHES.md
+# Complete named functions only; the native server already supplies the other
+# mode-policy functions, and has no text xorg.conf parser. No function body is
+# replaced by a stub. Preserve the original copyright/license prefix.
+SELECTIONS = {
+    'xf86Modes.c': ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86ModeWidth',
+                    'xf86ModeHeight', 'xf86DuplicateMode', 'xf86ModesEqual', 'xf86ModesAdd',
+                    'xf86ModeIsReduced', 'xf86PruneDuplicateModes'),
+    'xf86Mode.c': ('xf86ModeStatusToString',),
+}
 PATCHES = [
+    ('CVT3', 'xf86cvt.c', '        VBackPorch = VSyncAndBackPorch - VSync;',
+     '        VBackPorch = VSyncAndBackPorch - VSync; (void)VBackPorch;'),
+    ('GTF3', 'xf86gtf.c', '    v_back_porch = vsync_plus_bp - V_SYNC_RQD;',
+     '    v_back_porch = vsync_plus_bp - V_SYNC_RQD; (void)v_back_porch;'),
+    ('GTF4', 'xf86gtf.c', '    v_frame_rate = interlaced ? v_field_rate / 2.0 : v_field_rate;',
+     '    v_frame_rate = interlaced ? v_field_rate / 2.0 : v_field_rate; (void)v_frame_rate;'),
+    ('EM5', 'xf86EdidModes.c', 'i < sizeof(DMTModes) / sizeof(DisplayModeRec)',
+     'i < (int)(sizeof(DMTModes) / sizeof(DisplayModeRec))'),
+    ('GTF1', 'xf86gtf.c', '    DisplayModeRec *mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    if (!xddx_cvt_valid(h_pixels, v_lines, freq) || !freq) return NULL;\n'
+     '    DisplayModeRec *mode = xnfcalloc(1, sizeof(DisplayModeRec));\n'
+     '    if (!mode) return NULL;'),
+    ('GTF2', 'xf86gtf.c', '    xf86SetModeDefaultName(mode);',
+     '    xf86SetModeDefaultName(mode);\n    if (!mode->name) { xfree(mode); return NULL; }'),
+    ('EM1', 'xf86EdidModes.c', '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    Mode = xnfcalloc(1, sizeof(DisplayModeRec));\n    if (!Mode) return NULL;'),
+    ('EM2', 'xf86EdidModes.c', '    xf86SetModeDefaultName(Mode);',
+     '    xf86SetModeDefaultName(Mode);\n    if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('EM3', 'xf86EdidModes.c', '    Mode->HDisplay = 1366;',
+     '    if (!Mode) continue;\n    Mode->HDisplay = 1366;'),
+    ('EM4', 'xf86EdidModes.c', '    xf86DrvMsg (scrnIndex, X_INFO, "EDID vendor',
+     '    if (!DDC) return NULL;\n    xf86DrvMsg (scrnIndex, X_INFO, "EDID vendor'),
+    ('CVT1', 'xf86cvt.c', '    DisplayModeRec  *Mode = xnfcalloc(1, sizeof(DisplayModeRec));',
+     '    if (!xddx_cvt_valid(HDisplay, VDisplay, VRefresh)) return NULL;\n'
+     '    DisplayModeRec *Mode = xnfcalloc(1, sizeof(DisplayModeRec));\n'
+     '    if (!Mode) return NULL;'),
+    ('CVT2', 'xf86cvt.c', '        Mode->name = xnfalloc(strlen(Name) + 1);',
+     '        Mode->name = xnfalloc(strlen(Name) + 1);\n'
+     '        if (!Mode->name) { xfree(Mode); return NULL; }'),
+    ('MODE1', 'xf86Modes.c', '    *pNew = *pMode;',
+     '    if (!pNew) return NULL;\n    *pNew = *pMode;'),
+    ('MODE2', 'xf86Modes.c', '    return pNew;',
+     '    if (!pNew->name) { xfree(pNew); return NULL; }\n    return pNew;'),
+    ('I2C3', 'xf86i2c.c', 'xf86I2CBusInit(I2CBusPtr b) \n{', 'xf86I2CBusInit(I2CBusPtr b) \n{\n    if (!xddx_driver_i2c()) return FALSE;'),
+    ('DDC18', 'ddc.c', '    int old, count;\n', '    unsigned int old;\n    int count;\n'),
+    ('DDC16', 'ddc.c', '    if (!d_new) return NULL;', '    if (!d_new) { xfree(s_block); return NULL; }'),
+    ('DDC17', 'ddc.c', '\t    if (!DDC_checksum(R_Buffer, EDID1_LEN))', '\t    if ((!block ? xddx_edid_header(R_Buffer) : TRUE) && !DDC_checksum(R_Buffer, EDID1_LEN))'),
+    ('DDC11', 'ddc.c', '    s_start = find_start(s_ptr);\n    if (s_start==-1) return NULL;', '    if (s_ptr == NULL) return NULL;\n    s_start = find_start(s_ptr);\n    if (s_start==-1) { xfree(s_ptr); return NULL; }'),
+    ('DDC12', 'ddc.c', '    if (!d_block) return NULL;', '    if (!d_block) { xfree(s_ptr); return NULL; }'),
+    ('DDC13', 'ddc.c', '    d_block=xalloc(EDID1_LEN);', '    d_block=xcalloc(1, EDID1_LEN);'),
+    ('DDC14', 'ddc.c', '    if (d_block && DDC_checksum(d_block,EDID1_LEN)) return NULL;', '    if (DDC_checksum(d_block,EDID1_LEN)) { xfree(d_block); return NULL; }'),
+    ('DDC15', 'ddc.c', '{\n    ScrnInfoPtr pScrn = xf86Screens[scrnIndex];\n    unsigned char *EDID_block = NULL;\n    xf86MonPtr tmp = NULL;\n    int sigio;', '{\n    if (scrnIndex < 0 || scrnIndex >= MAXSCREENS || !xf86Screens[scrnIndex]) return NULL;\n    ScrnInfoPtr pScrn = xf86Screens[scrnIndex];\n    unsigned char *EDID_block = NULL;\n    xf86MonPtr tmp = NULL;\n    int sigio;'),
+    ('I2C1', 'xf86i2c.c', '  struct timeval begin, cur;\n  long d_secs, d_usecs;\n  long diff;\n\n  if (usec > 0) {\n    X_GETTIMEOFDAY(&begin);\n    do {\n      /* It would be nice to use {xf86}usleep, \n       * but usleep (1) takes >10000 usec !\n       */\n      X_GETTIMEOFDAY(&cur);\n      d_secs  = (cur.tv_sec - begin.tv_sec);\n      d_usecs = (cur.tv_usec - begin.tv_usec);\n      diff = d_secs*1000000 + d_usecs;\n    } while (diff>=0 && diff< (usec + 1));\n  }', '  (void)b;\n  if (usec > 0) xddx_usleep((unsigned)usec);'),
+    ('I2C2', 'xf86i2c.c', '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n\t(*pppI2CBus)[n - 1] = pI2CBus;', '        I2CBusPtr *grown = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n        if (!grown) { xfree(*pppI2CBus); *pppI2CBus = NULL; return 0; }\n        *pppI2CBus = grown;\n\t(*pppI2CBus)[n - 1] = pI2CBus;'),
+    ('DDC1', 'ddc.c', '    if (!s_ptr) return NULL;', '    if (!s_ptr) { xfree(d_new); xfree(s_block); return NULL; }'),
+    ('DDC2', 'ddc.c', '    options = xnfalloc(sizeof(DDCOptions));\n', '    options = xnfalloc(sizeof(DDCOptions));\n    if (!options) return NULL;\n'),
+    ('DDC3', 'ddc.c', '\tdev = xf86CreateI2CDevRec();\n', '\tdev = xf86CreateI2CDevRec();\n        if (!dev) return NULL;\n'),
+    ('DDC4', 'ddc.c', '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n\t    return NULL;', '\t    xf86DrvMsg(pBus->scrnIndex, X_PROBED, "No DDC2 device\\n");\n            xfree(dev);\n\t    return NULL;'),
+    ('DDC5', 'ddc.c', '\t    EDID_block = xrealloc(EDID_block, EDID1_LEN * (1+n));\n', '            unsigned char *grown = xrealloc(EDID_block, EDID1_LEN * (1+n));\n            if (!grown) { xfree(EDID_block); return NULL; }\n            EDID_block = grown;\n'),
+    ('DDC6', 'ddc.c', '\t\tDDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)));', '                if (!DDC2Read(dev, i+1, EDID_block + (EDID1_LEN * (1+i)))) {\n                    xfree(EDID_block); return NULL;\n                }'),
+    ('DDC7', 'ddc.c', '    if (tmp && complete)\n', '    if (!tmp) xfree(EDID_block);\n\n    if (tmp && complete)\n'),
+    ('DDC8', 'ddc.c', '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);\n', '\ttmp = xf86InterpretEDID(scrnIndex,EDID_block);\n        if (!tmp) xfree(EDID_block);\n'),
+    ('DDC9', 'ddc.c', 'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n{\n', 'xf86DoEEDID(int scrnIndex, I2CBusPtr pBus, Bool complete)\n{\n    if (scrnIndex < 0 || scrnIndex >= MAXSCREENS || !xf86Screens[scrnIndex] || !pBus) return NULL;\n'),
+    ('DDC10', 'ddc.c', 'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n{\n', 'xf86DoDisplayID(int scrnIndex, I2CBusPtr pBus)\n{\n    if (scrnIndex < 0 || scrnIndex >= MAXSCREENS || !xf86Screens[scrnIndex] || !pBus) return NULL;\n'),
     ('B1', 'vbe.c',
      '    while (modes[i] != 0xffff)\n\ti++;\n    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
      '    while (i < XDDX_VBE_MODE_LIMIT && modes[i] != 0xffff)\n\ti++;\n'
@@ -140,6 +211,20 @@ def render(sources, patches):
     for name, (path, label) in sources.items():
         text = path.read_text(encoding='latin-1')
         applied = []
+        if name in SELECTIONS:
+            prefix = text[:text.index('*/') + 2]
+            selected = [prefix]
+            for symbol in SELECTIONS[name]:
+                matches = list(re.finditer(r'(?m)^[A-Za-z_][A-Za-z_ *]*\n' + re.escape(symbol) + r' ?\(', text))
+                if len(matches) != 1:
+                    raise ValueError('function selection changed: ' + symbol)
+                start = matches[0].start()
+                end = re.search(r'(?m)^}', text[matches[0].end():])
+                if not end:
+                    raise ValueError('function end absent: ' + symbol)
+                selected.append(text[start:matches[0].end() + end.end()])
+            text = '\n\n'.join(selected) + '\n'
+            applied.append('MODE3')
         for ident, target, old, new in patches:
             if target != name:
                 continue

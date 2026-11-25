@@ -47,8 +47,14 @@ class VesaDdxTests(unittest.TestCase):
             self.assertIn('  ' + name + '\n', listed)
         # Every documented patch id is one the generators apply, and the reverse.
         applied = set()
+        # Audit the views this firmware profile actually includes. Other
+        # native DDX services share gen/ but are not compiled into VESA.
+        used_views = {(DDX.parent / name).resolve() for name in
+                      re.findall(r'^#include "([^"\n]+\.inc)"', DDX.read_text(), re.M)}
         for path in (ROOT / 'src/kernel/drivers/video/xddx/gen', ROOT / 'third_party/xf86-video-vesa-2.3.0/ciuki/gen'):
             for view in path.iterdir():
+                if view.resolve() not in used_views:
+                    continue
                 head = view.read_text(encoding='latin-1').split('\n', 2)[1]
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()

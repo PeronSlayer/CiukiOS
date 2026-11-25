@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 XSERVER = ROOT / "third_party/xorg-server-headers"
-SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c",
+SHARED = (HERE / "edid_modes.c", HERE / "modes.c", HERE / "crtc.c", HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "exa.c", HERE / "fbman.c", HERE / "i2c.c", HERE / "ddc.c", HERE / "edid.c",
           XSERVER / "src/vgaHW.c", XSERVER / "src/xaaROP.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.

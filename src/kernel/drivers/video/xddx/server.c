@@ -188,6 +188,7 @@ static void quiesce(struct xddx *p, struct xddx_screen *s)
     /* XAALeaveVT / XAA's SwitchMode wrapper: sync a busy engine;
      * xf86CursorSwitchMode / xf86CursorLeaveVT: hide the hardware cursor. */
     if (s->xaa && s->xaa->Sync) { s->xaa->Sync(s->scrn); s->xaa->NeedToSync = FALSE; }
+    if (s->exa) { exaMarkSync(&s->screen); exaWaitSync(&s->screen); }
     if (s->cursor && p->cursor_shown) { s->cursor->HideCursor(s->scrn); p->cursor_shown = false; }
 }
 static void release_maps(struct xddx *p)
@@ -203,6 +204,7 @@ static void release_maps(struct xddx *p)
 static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_start)
 {
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
+    xddx_fbman_fini(s);
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
@@ -216,7 +218,7 @@ static void close_screen(struct xddx *p, struct xddx_screen *s)
     s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
     release_maps(p);
     generation_end(p, s, false);
-    s->xaa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
+    s->xaa = NULL; s->exa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
     s->open = false;
     p->current = NULL;
     p->state = XDDX_CLOSED;
@@ -336,13 +338,14 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
         scrn->vtSema = FALSE;
-        if (!scrn->ScreenInit(index, &s->screen, 0, NULL)) {
+        if (!scrn->ScreenInit(index, &s->screen, 0, NULL) ||
+            (s->screen.CreateScreenResources && !s->screen.CreateScreenResources(&s->screen))) {
             /* Undo what a failed server start leaves: the mode (if it was
              * written), the driver's records, the mappings. */
             if (scrn->vtSema) { scrn->LeaveVT(index, 0); scrn->vtSema = FALSE; }
             release_maps(p);
             generation_end(p, s, true);
-            s->xaa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
+            s->xaa = NULL; s->exa = NULL; s->dga = NULL; s->dpms = NULL; s->load_palette = NULL;
             return p->fault ? result(p) : -EIO_;
         }
         p->current = s;
@@ -406,18 +409,19 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (p->fault) { *error = result(p); return NULL; }
     xddx_wait_begin();
-    if (!s->xaa) { *error = -EOPNOTSUPP_; return NULL; }
+    if (!s->xaa && !s->exa) { *error = -EOPNOTSUPP_; return NULL; }
+    if (s->exa && !xddx_exa_pixmap_valid(&s->screen.pixmap)) { *error = -EINVAL_; return NULL; }
     /* XAA clips every primitive to the screen before the driver sees it. */
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->scrn->displayWidth - w ||
-        y > p->driver->last_row(s->scrn) + 1 - h) { *error = -EINVAL_; return NULL; }
+        y > (s->exa ? s->screen.pixmap.drawable.height : p->driver->last_row(s->scrn) + 1) - h) { *error = -EINVAL_; return NULL; }
     return s;
 }
 static int finish(struct xddx *p, struct xddx_screen *s)
 {
     /* The CiukiOS 2D entry points are synchronous: XAA's deferred sync
      * (SET_SYNC_FLAG, then Sync before the next framebuffer access) runs now. */
-    s->xaa->Sync(s->scrn);
-    s->xaa->NeedToSync = FALSE;
+    if (s->exa) { exaMarkSync(&s->screen); exaWaitSync(&s->screen); }
+    else { s->xaa->Sync(s->scrn); s->xaa->NeedToSync = FALSE; }
     return result(p);
 }
 int xddx_sync(struct xddx *p)
@@ -425,7 +429,7 @@ int xddx_sync(struct xddx *p)
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     xddx_wait_begin();
-    if (!s->xaa) return 0;
+    if (!s->xaa && !s->exa) return 0;
     if (p->fault) return result(p);
     return finish(p, s);
 }
@@ -434,6 +438,14 @@ int xddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
+    if (s->exa) {
+        PixmapPtr pixmap = &s->screen.pixmap;
+        if (!s->exa->PrepareSolid(pixmap, GXcopy, ~0u, pixel))
+            return p->fault ? result(p) : -EOPNOTSUPP_;
+        s->exa->Solid(pixmap, x, y, x + w, y + h);
+        s->exa->DoneSolid(pixmap);
+        return finish(p, s);
+    }
     /* A driver may withhold solid fills on some chips while its DGA FillRect
      * still calls the hook. */
     if (!s->xaa->SetupForSolidFill || !s->xaa->SubsequentSolidFillRect || !s->dga || !s->dga->FillRect) return -EOPNOTSUPP_;
@@ -446,6 +458,20 @@ int xddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
     struct xddx_screen *s = engine(p, dx, dy, w, h, &e);
     if (!s) return e;
     if (!engine(p, sx, sy, w, h, &e)) return e;
+    if (s->exa) {
+        PixmapPtr pixmap = &s->screen.pixmap;
+        int xdir = dx > sx ? -1 : 1, ydir = dy > sy ? -1 : 1;
+        if ((s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) && xdir != ydir) {
+            /* The native API may fall back in software for this uncommon
+             * diagonal overlap; never violate the driver's direction rule. */
+            return -EOPNOTSUPP_;
+        }
+        if (!s->exa->PrepareCopy(pixmap, pixmap, xdir, ydir, GXcopy, ~0u))
+            return p->fault ? result(p) : -EOPNOTSUPP_;
+        s->exa->Copy(pixmap, sx, sy, dx, dy, w, h);
+        s->exa->DoneCopy(pixmap);
+        return finish(p, s);
+    }
     if (!s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy || !s->dga || !s->dga->BlitRect) return -EOPNOTSUPP_;
     s->dga->BlitRect(s->scrn, sx, sy, w, h, dx, dy); /* the driver's DGA BlitRect */
     return finish(p, s);
@@ -456,6 +482,7 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (!pat) return -EINVAL_;
+    if (!s->xaa) return -EOPNOTSUPP_;
     if (!s->xaa->SetupForMono8x8PatternFill || !s->xaa->SubsequentMono8x8PatternFillRect) return -EOPNOTSUPP_;
     /* XAAFillMono8x8PatternRectsScreenOrigin with HARDWARE_PATTERN_PROGRAMMED_BITS
      * | HARDWARE_PATTERN_SCREEN_ORIGIN and a pattern anchored at the screen
@@ -543,6 +570,7 @@ int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits,
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (!bits || stride < (unsigned)(w + 7) / 8) return -EINVAL_;
+    if (!s->xaa) return -EOPNOTSUPP_;
     if ((!s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) &&
         s->xaa->SetupForScanlineCPUToScreenColorExpandFill && s->xaa->SubsequentScanlineCPUToScreenColorExpandFill &&
         s->xaa->SubsequentColorExpandScanline && s->xaa->NumScanlineColorExpandBuffers > 0 &&

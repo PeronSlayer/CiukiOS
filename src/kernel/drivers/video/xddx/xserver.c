@@ -35,11 +35,13 @@ void xddx_forget_screen(int index)
 {
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
+__attribute__((weak)) void xddx_crtc_reset(void) {}
 void xddx_reset_server(void)
 {
     for (unsigned i = 0; i < MAXSCREENS; i++) screens[i] = NULL;
     screenInfo.numScreens = 0;
     ConfiguredMonitor = NULL;
+    xddx_crtc_reset();
 }
 
 /* ---- C library subset used here ---- */
@@ -73,12 +75,14 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    xddx_i2c_clear(-1);
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
 }
 /* Everything one discarded screen configuration (ScrnInfoRec, its driver
  * and vgaHW records, its mode list) still holds. */
 void xddx_free_owner(unsigned long owner)
 {
+    if (owner) xddx_i2c_clear((int)owner - 1);
     for (struct block *b = P ? P->blocks : NULL, *next; b; b = next) {
         next = b->next;
         if (b->owner == owner) xddx_free(b + 1);
@@ -196,6 +200,18 @@ int strncasecmp(const char *a, const char *b, size_t n)
         if (x != y || !x) return x - y;
     }
     return 0;
+}
+int strcmp(const char *a, const char *b)
+{ while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
+char *strstr(const char *haystack, const char *needle)
+{
+    if (!*needle) return (char *)haystack;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *h == *n) { h++; n++; }
+        if (!*n) return (char *)haystack;
+    }
+    return NULL;
 }
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
@@ -577,7 +593,7 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
 }
 struct pci_device *xf86GetPciInfoForEntity(int entityIndex) { return P ? &P->dev : NULL; }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
-int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
+int xf86AllocateScrnInfoPrivateIndex(void) { return P && P->private_indexes < 8 ? P->private_indexes++ : -1; }
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
     /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
@@ -898,9 +914,14 @@ void UpdateCurrentTime(void) {}
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
+static Bool create_screen_resources(ScreenPtr pScreen) { return TRUE; }
 static Bool modify_pixmap_header(PixmapPtr pixmap, int width, int height, int depth, int bpp, int devKind, pointer bits)
 {
     if (!pixmap) return FALSE;
+    if (width > 0) pixmap->drawable.width = (unsigned short)width;
+    if (height > 0) pixmap->drawable.height = (unsigned short)height;
+    if (depth > 0) pixmap->drawable.depth = (unsigned char)depth;
+    if (bpp > 0) pixmap->drawable.bitsPerPixel = (unsigned char)bpp;
     if (devKind > 0) pixmap->devKind = devKind;
     if (bits) pixmap->devPrivate.ptr = bits;
     return TRUE;
@@ -917,8 +938,15 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->CloseScreen = close_screen;
     pScreen->BlockHandler = block_handler; /* miScreenInit: NoopDDA */
     pScreen->WakeupHandler = wakeup_handler;
+    pScreen->CreateScreenResources = create_screen_resources;
     pScreen->GetScreenPixmap = get_screen_pixmap;
     pScreen->ModifyPixmapHeader = modify_pixmap_header;
+    pScreen->pixmap.drawable.type = DRAWABLE_PIXMAP;
+    pScreen->pixmap.drawable.pScreen = pScreen;
+    pScreen->pixmap.drawable.width = (unsigned short)xsize;
+    pScreen->pixmap.drawable.height = (unsigned short)ysize;
+    pScreen->pixmap.drawable.depth = (unsigned char)scrn->depth;
+    pScreen->pixmap.drawable.bitsPerPixel = (unsigned char)bpp;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1009,14 +1037,6 @@ Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
     s->offscreen = (BoxRec){0, 0, (short)scrn->displayWidth, (short)(rows > 32767 ? 32767 : rows)};
     return TRUE;
 }
-FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen, int length, int granularity, MoveLinearCallbackProcPtr moveCB,
-                                        RemoveLinearCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenLinear(FBLinearPtr area) {}
-Bool xf86ResizeOffscreenLinear(FBLinearPtr resize, int size) { return FALSE; }
-Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen, int *size, int granularity, int priority)
-{ if (size) *size = 0; return FALSE; }
-
 /* ---- cursor, DPMS, colormap, DGA, shadow, Xv registrations ---- */
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info) { xfree(info); }
@@ -1081,15 +1101,9 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
                              int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
 
-/* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
-I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
-Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
-void xf86DestroyI2CBusRec(I2CBusPtr pI2CBus, Bool unalloc, Bool devs_too) { if (unalloc) xfree(pI2CBus); }
-Bool xf86I2CDevInit(I2CDevPtr pI2CDev) { return FALSE; }
-I2CDevPtr xf86I2CFindDev(I2CBusPtr bus, I2CSlaveAddr address) { return NULL; }
-int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus) *pppI2CBus = NULL; return 0; }
-xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
-xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
+/* ---- EDID properties and absent native VBE module ----
+ * I2C transfers/DDC decoding are shared upstream modules (i2c/ddc/edid.c).
+ * Output properties and mode policy still need the RandR service. */
 xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
 Bool xf86SetDDCproperties(ScrnInfoPtr pScreen, xf86MonPtr DDC) { return FALSE; }
 vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
