@@ -28,6 +28,9 @@ static struct dosvm_key key;
 static uint32_t client;
 static struct dosvm_ledger baseline;
 static bool baseline_taken;
+/* Capture before FSTEST can request automatic full screen. An explicit
+ * enter is idempotent when VBE has already acquired the display. */
+static struct fb_device desktop_layout;
 /* The window's temporary copy-on-write file (dosvm_disk.c): dos.return
  * proves the DOS box removed it, so the run leaves no file but its log. */
 static char overlay_path[sizeof(((struct dosvm *)0)->overlay_path)];
@@ -88,6 +91,7 @@ void selftest_dos_window(void *ctx, const struct selftest_check *c, uint64_t unt
     (void)ctx; (void)c;
     vm = 0; client = 0; overlay_path[0] = 0;
     if (!supervisor_desktop_pid()) { skip(r, "no_desktop"); return; }
+    desktop_layout = *fbdev_get();
     dosvm_snapshot(&baseline); baseline_taken = true;
     uint64_t t0 = now();
     selftest_request_dosbox();
@@ -133,7 +137,6 @@ static bool layout_same(const struct fb_device *a, const struct fb_device *b)
 /* Enter, hold one second, leave; the window and the desktop mode return. */
 static void fullscreen_round(uint16_t mode, uint64_t until, struct selftest_result *r)
 {
-    const struct fb_device desktop = *fbdev_get();
     struct biosvm_video_state before = {0}, after = {0};
     if (biosvm_video_state_snapshot) biosvm_video_state_snapshot(&before);
     uint64_t t0 = now();
@@ -178,7 +181,7 @@ static void fullscreen_round(uint16_t mode, uint64_t until, struct selftest_resu
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
     bool windowed = vm_live() && !dosvm_fullscreen_active(key);
-    bool restored = layout_same(fbdev_get(), &desktop);
+    bool restored = layout_same(fbdev_get(), &desktop_layout);
     int error = vm_live() ? vm->fullscreen_error : -ESRCH;
     bool suspended = vm_live() && vm->fullscreen_suspended;
     selftest_token(r->figures, sizeof(r->figures), "provider",

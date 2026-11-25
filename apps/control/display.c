@@ -186,7 +186,7 @@ void cp_engine_refresh(struct cp_app *a)
     engine.display_name[sizeof(engine.display_name)-1]=0;
     engine.reason[sizeof(engine.reason)-1]=0;
     a->engine_bound=available && engine.driver_id[0] && strcmp(engine.driver_id,"swdib");
-    a->retry_available=a->engine_bound && (!engine.ready || engine.quarantined) && a->host.accel_retry;
+    a->retry_available=a->engine_bound && (!engine.ready || engine.quarantined || !strcmp(engine.reason,"attempt_retained")) && a->host.accel_retry;
     snprintf(a->chip_name,sizeof(a->chip_name),"%s",a->engine_bound ?
         (engine.display_name[0] ? engine.display_name : engine.driver_id) : _("Not reported"));
     snprintf(a->driver_name,sizeof(a->driver_name),"%s",a->engine_bound ? engine.driver_id : _("Software renderer"));
@@ -220,6 +220,9 @@ void cp_engine_refresh(struct cp_app *a)
         _("3D / OpenGL: hardware status unavailable") : caps.features ?
         _("3D / OpenGL: hardware acceleration available") :
         _("3D / OpenGL: software rendering; hardware has not passed qualification"));
+    if (engine.ready && !strcmp(engine.reason,"attempt_retained"))
+        snprintf(a->render3d_line,sizeof(a->render3d_line),_("3D / OpenGL: software rendering: %s"),
+            acceleration_reason(engine.reason,0));
     char card[160],driver[96];
     snprintf(card,sizeof(card),_("Adapter: %s"),a->adapter_name);
     snprintf(driver,sizeof(driver),_("Driver: %s"),a->driver_name);

@@ -19,8 +19,19 @@ void emu10k1_model_test(void);
 int emu10k1_model_pin(struct mm_pin *);
 int emu10k1_model_unpin(struct mm_pin *,uint32_t);
 void maestro3_model_test(void);
+void audiotrident_model_test(void);
+int audiotrident_model_pin(struct mm_pin *);
+int audiotrident_model_unpin(struct mm_pin *,uint32_t);
+static bool audiotrident_kind(enum audio_backend_kind k)
+{return k==AUDIO_ES1370 || k==AUDIO_ES1371 || k==AUDIO_TRIDENT_DX || k==AUDIO_TRIDENT_NX || k==AUDIO_SIS7018;}
 int maestro3_model_pin(struct mm_pin *);
 int maestro3_model_unpin(struct mm_pin *,uint32_t);
+void audiomore_model_test(void);
+void audiomore_awe_model_test(void);
+int audiomore_model_pin(struct mm_pin *);
+int audiomore_model_unpin(struct mm_pin *,uint32_t);
+void *audiomore_model_map(uint32_t,uint32_t,bool);
+void audiomore_model_revoke(void *,uint32_t);
 static unsigned display_exit_calls;
 static uint32_t display_exit_pid;
 void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
@@ -1809,6 +1820,8 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_pin(pin);
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_pin(pin);
     if(audio_dma.ops==&audioroute_native_ops) {pin->ticket=++audioroute_backend_pins;return 0;}
     if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
@@ -1821,6 +1834,8 @@ bool mm_pin_valid(const struct mm_pin *pin,uint32_t generation)
 {return pin->ticket && pin->generation==generation;}
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_unpin(pin,generation);
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_unpin(pin,generation);
     if(audio_dma.ops==&audioroute_native_ops) {CHECK(pin->ticket && pin->generation==generation && audioroute_backend_pins);audioroute_backend_pins--;pin->ticket=0;return 0;}
     if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
     if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
@@ -2109,7 +2124,7 @@ static void test_440mx_capture_cache_faults(void)
 int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    CHECK(argc==3);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
+    CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
     if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
@@ -2121,7 +2136,9 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }
     if(getenv("CIUKI_EMU10K1_ONLY")) { emu10k1_model_test(); goto security_done; }
     if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
     test_sound_notifications();
@@ -2143,6 +2160,9 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_multiple_audio_devices();
     crystal_model_test();
     maestro3_model_test();
+    audiomore_model_test();
+    audiomore_awe_model_test();
+    audiotrident_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}
@@ -2172,6 +2192,8 @@ void crystal_host_external_reset(void)
     audio_dma.state.quarantine=false;audio.quarantined=false;
 }
 
+void crystal_host_bridge(const struct pci_func *bridge)
+{second_pci_count=bridge ? 2 : 1;if(bridge)second_pci[1]=*bridge;}
 /* Cold reset of the fake registry only: production has no quarantine reset. */
 void emu10k1_host_cold_reset(void)
 {

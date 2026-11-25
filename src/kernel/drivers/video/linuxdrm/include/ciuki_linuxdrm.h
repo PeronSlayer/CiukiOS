@@ -1485,9 +1485,26 @@ static inline void *dma_pool_zalloc(struct dma_pool *pool, gfp_t mem_flags, dma_
  * (identity, IRQ, BARs with their sizes: resource[], pci_resource_len).
  * Linux's member names; members no module reads are left out. */
 struct resource { resource_size_t start, end; const char *name; unsigned long flags; };
+/* include/linux/ioport.h (v6.1.100) resource flags: the type and the
+ * memory attributes a BAR decode sets (drivers/pci/probe.c decode_bar,
+ * __pci_read_base; round 6, one vocabulary for every module). */
+#define IORESOURCE_TYPE_BITS 0x00001f00
+#define IORESOURCE_IO 0x00000100
+#define IORESOURCE_MEM 0x00000200
+#define IORESOURCE_PREFETCH 0x00002000
+#define IORESOURCE_READONLY 0x00004000
+#define IORESOURCE_SIZEALIGN 0x00040000
+#define IORESOURCE_MEM_64 0x00100000
+#define IORESOURCE_UNSET 0x20000000
+static inline resource_size_t resource_size(const struct resource *res) { return res->end - res->start + 1; }
+static inline unsigned long resource_type(const struct resource *res) { return res->flags & IORESOURCE_TYPE_BITS; }
 #define DEVICE_COUNT_RESOURCE 11          /* PCI_NUM_RESOURCES: 6 BARs, the ROM, 4 bridge windows */
+#define PCI_ROM_RESOURCE 6
 #define PCI_CLASS_BRIDGE_HOST 0x0600      /* include/linux/pci_ids.h */
-struct pci_bus;
+/* include/linux/pci.h struct pci_bus: the members modules read (radeon's
+ * pdev->bus->number, the AGP host bridge's bus). Round 6 (lead decision 3):
+ * the layer's, not each module's. */
+struct pci_bus { unsigned char number; struct pci_dev *self; };
 struct pci_dev {
     struct device dev;                    /* the layer's device: the parent of the drm_device */
     struct pci_bus *bus;

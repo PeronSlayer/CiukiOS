@@ -1,5 +1,9 @@
 # CiukiOS adaptation ledger
 
+Current production selection: whole Linux v6.12 units through `netlinux/`.
+The final Round 3 section supersedes the historical translated-adapter and
+not-yet-integrated accounts retained below.
+
 The vendor `forcedeth.c` and Linux `GPL-2.0` file have no local source edits.
 The complete driver is retained for provenance/review. The platform translation
 is separate; it is not a claim that Linux's module API runs on CiukiOS.
@@ -137,3 +141,74 @@ The shared IRQ replay exposes its existing network invocation as `replay_net`
 for focused validation and measures forcedeth plus its MMIO accesses alongside
 the existing eight handlers.
 The kernel build already discovers `drivers/*.c`; it needs no build variant.
+
+## fx-netport: complete original-unit compiler input
+
+The private `netlinux/build.py` verifies the donor manifest, then generates
+`ciuki_forcedeth/forcedeth.c`. The full original unit is included by the thin
+wrapper, with only these substitutions (the archived donor stays unchanged):
+
+- `RX_RING_DEFAULT` 512 to 8, `TX_RING_DEFAULT` 256 to 4: the existing
+  seven-page DMA arena is the ceiling. Original one-empty-slot accounting
+  yields seven usable RX/three usable TX descriptors; no hardware or memory
+  limit is raised. ethtool ring resizing is not exported by the native seam.
+- Five `(1<<31)` descriptor/setup constants become `(1u<<31)`, preserving
+  the i686 bit pattern while avoiding signed-shift undefined behavior.
+
+- `reg_delay` latches a private owner fault before returning its existing
+  timeout code. This preserves the upstream wait/count and prevents silent
+  timeout admission where Linux merely logs the error.
+
+The wrapper enables the original suspend/resume code with `CONFIG_PM_SLEEP`.
+It sets `phy_power_down=1` to prevent original close from restarting a wake
+receiver after draining its skbs; MSI/MSI-X and high DMA parameters are zero.
+The shared services use UP serialized statistics, borrowed PCI resources,
+linear copied skbs, INTx and disabled wake. No MSI or offload service is
+advertised. This original-unit harness is not yet production integration;
+the translated-driver account above still describes the production build.
+
+## fx-netport native boundary and error accounting
+
+The private original-unit wrapper exports a descriptor/ring-register guard,
+original stop/reset idle proof and original link refresh for the shared native
+callbacks. It does not install the original handler in hard IRQ context. The
+shared top half masks/acknowledges fixed causes and the worker replays them
+once through the original register reads. Coherent and streaming extents are
+checked against the current private allocation/mapping records before original
+callbacks run. No donor archive or original source file was changed.
+
+Additional checked substitutions in generated `forcedeth.c`:
+
+- Saturate `rx_frame_align_error - rx_extra_byte` at zero when independently
+  sampled clear-on-read counters temporarily disagree. Native publication
+  remains monotonic, and descriptor error counts provide a floor for parts
+  with no hardware statistics. A mapping records an error only once.
+- `mii_rw` latches errors/all-ones values outside normal PHY-ID discovery;
+  absent IDs during the original scan remain a normal rejection.
+- `nv_update_linkspeed` returns down while BMCR reset/restart remains active.
+  Original latch-low sampling and autonegotiation-complete checks remain.
+
+Private native recovery permits one original close/open cycle after an idle
+proof, within a 2 s operation deadline; a second stall faults and retains
+ownership. The existing production translation is still selected until the
+native build/framework integration and full regression migration are complete.
+
+## fx-netport Round 3 production selection (current)
+
+This section supersedes earlier statements that the translated entry point is
+still selected. `scripts/build_kernel.py` compiles the complete original units
+through `netlinux/`; the production `net_*.c` entry point is thin native glue.
+The previous translation is only a host reference fixture under
+`tests/host/net/reference/`, and is never a production compiler input.
+The actual network-framework harness links the production entry points and
+original units, testing attach/IRQ/worker/rings/link, repeated power transitions,
+receive-mode preservation and quarantine. The native seam reserves the final
+256 bytes of the existing descriptor page for checked receive-mode state;
+physical DMA pages remain seven. The private Linux service captures permanent
+addresses at registration, aligns multicast records for donor word accesses,
+and translates wrapping i686 timer deadlines into the native 64-bit epoch.
+No immutable donor/archive bytes or public ABI records were modified.
+
+The shared 64 KiB private-record limit charges rounded page allocations and
+heap classes including headers, rather than payload bytes. Host coverage
+checks exact exhaustion/refusal and cleanup without increasing the limit.

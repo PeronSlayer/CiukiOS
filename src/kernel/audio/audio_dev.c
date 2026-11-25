@@ -882,6 +882,7 @@ void audio_init(struct vfs *v)
     if (g_boot.flags & CBI_F_SAFE_MODE) { audio.reason = "safe_mode"; return; }
     emu10k1_firmware_bind(v);
     int err = audio_backend_init();
+    if(!err){extern int audiomore_awe_load_bank(struct vfs *);int bank=audiomore_awe_load_bank(v);if(bank)klog("[audio] AWE bank unavailable error=%d",bank);}
     audio.init_error = err;
     audio_init_log(err);
     if (err) return;

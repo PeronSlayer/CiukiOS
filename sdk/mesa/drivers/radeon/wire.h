@@ -40,7 +40,15 @@ struct cm_radeon_wire {
  *  CM_RADEON_GART_WRITE argument[0] = heap offset; payload = bytes
  * Results (render3d args): sequence_lo/hi, ordinal_lo/hi = completed
  * scratch 0..3 (last frame, dispatch, clear, software interrupt);
- * pitch = the command's value (parameter, region offset, irq sequence). */
+ * pitch = the command's value (parameter, region offset, irq sequence).
+ * fx-legacydrm round 5 (asynchronous CP): the kernel also copies the record
+ * header back (Linux drm_ioctl's _IOWR copy, drm_driver.control_out) with
+ * argument[5..7] = the module's SAREA last_frame, last_dispatch, last_clear
+ * (what it dispatched; the scratch registers are what the hardware
+ * completed) and argument[9] = CM_RADEON_REPLY_SAREA. TEXTURE's inputs in
+ * argument[5..8] are not read back by the client. A record without the
+ * marker (an older kernel) means a synchronous transport: SAREA = scratch. */
+#define CM_RADEON_REPLY_SAREA 0x53415245u /* "SARE" */
 _Static_assert(sizeof(struct cm_radeon_box) == 8, "drm_clip_rect layout");
 _Static_assert(sizeof(struct cm_radeon_wire) == 148, "pointer-free wire layout");
 #endif

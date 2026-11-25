@@ -598,6 +598,12 @@ static void test_accel(void)
     setting_text[TERM_SETTING_ACCEL_RETRY][0] = 0;
     accel_state = (struct term_accel){.driver = "s3savage", .name = "S3 Savage", .reason = "attempt_retained",
                                       .vendor = 0x5333, .device = 0x8c2e, .state = 0, .ready = 0};
+    /* A session-only ASD hold keeps 2D ready but offers the same retry text. */
+    accel_state.ready=1;
+    SINGLE("ciuki-accel", 0);
+    HAS(o, "an earlier start of this display driver did not finish.");
+    HAS(o, "CIUKI-ACCEL RETRY"); free(o);
+    accel_state.ready=0;
     accel_file("accel-s3savage-5333-8c2e.cfg", "accel=attempt\n", -1);
     accel_file("accel-3d-s3savage-5333-8c2e.cfg", "", 0);
     accel_file("accel-retry.cfg", "", 0);

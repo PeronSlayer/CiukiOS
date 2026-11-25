@@ -13,6 +13,9 @@
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
 #include <ciuki/init.h>
+#ifndef ENOENT
+#define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
+#endif
 
 #define MAX_RES 64
 #define MAX_PCI 32
@@ -926,7 +929,12 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owne
         return 0;
     }
     irq_restore(f);
-    return -EINVAL;
+    /* fx-legacydrm round 3 (lead decision 7): not a member, distinct from
+     * the refusals above. The callback is unpublished: never added, already
+     * removed, or detached by chain_detach (a quarantined line or claim). A
+     * caller that saw a refused removal can recover on this answer: nothing
+     * can call its handler again. */
+    return -ENOENT;
 }
 
 bool irq_chain_snapshot(unsigned irq, struct irq_chain_stats *out)

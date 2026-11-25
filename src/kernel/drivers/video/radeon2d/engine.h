@@ -15,6 +15,16 @@
 #define RADEON_WRITE 8u
 #define RADEON_UPLOAD_WORDS 48u /* setup + all payload fits 64 FIFO slots */
 enum radeon_group { RADEON_UNKNOWN, RADEON_R100, RADEON_R200, RADEON_R300, RADEON_R4XX };
+/* fx-r300 round 6: on R300/R4xx the whole 64 KiB register BAR is mapped
+ * and claimed (Linux v6.1.100 radeon.h 2491-2511: RADEON_MIN_MMIO_SIZE,
+ * r100_mm_rreg/wreg read and write every register below 64 KiB directly),
+ * so the KMS module's 3D registers (0x4000-0x4fff: GB_TILE_CONFIG,
+ * R400_GB_PIPE_SELECT, ...) are inside the window radeon2d lends it; the
+ * 2D engine itself stays below RADEON_REGSIZE. R100/R200 keep radeonfb's
+ * RADEON_REGSIZE (registers.h). */
+#define RADEON_REGSIZE_R300 0x10000u
+static inline uint32_t radeon_register_bytes(enum radeon_group group)
+{ return group >= RADEON_R300 ? RADEON_REGSIZE_R300 : RADEON_REGSIZE; }
 struct radeon_group_info {
     const char *name;
     unsigned features;
@@ -46,6 +56,12 @@ struct radeon_engine {
     /* Never set by normal 2D activation. Only a completed guarded 3D
      * qualification (radeon3d_owner.c) enables the shared-owner 3D path. */
     bool render3d_qualified;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): a Mesa
+     * client laid out for page flipping is open (mesa_platform.c): the DRI1
+     * module's ring programs CRTC_OFFSET and the flip latch of
+     * CRTC_OFFSET_CNTL, so the scanout proof before a draw leaves those two
+     * out (the client's close gives the console its scanout back first). */
+    bool scanout_lent;
     const char *reason;
     uint64_t commands, waits, timeouts;
     int (*pause)(void *);

@@ -47,6 +47,8 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak lpt_init
 #include <ciuki/firmware.h>
 #pragma weak firmware_inventory_start
+#include "../drivers/netlinux/native.h"
+#pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
 extern void apm_start(void) __attribute__((weak));
@@ -199,12 +201,12 @@ void drivers_init(void)
     state.flag_sequence = 1;
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
+    splash_report(SPLASH_PHASE_DRIVERS);
     /* fx-testerlogs: "Start with diagnostic logging" (Startup menu 2). */
     if (cbi_diagnostic_logging(state.boot_flags) && bootlog_set_diagnostic) {
         bootlog_set_diagnostic(true);
         klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
     }
-    splash_report(SPLASH_PHASE_DRIVERS);
     if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");
 
@@ -344,6 +346,7 @@ void drivers_init(void)
     if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
+        if(nlc_native_firmware_bind)nlc_native_firmware_bind(&storage_get()->vfs);
         net_init();
         class_end(BOOTSTAT_NETWORK);
     }

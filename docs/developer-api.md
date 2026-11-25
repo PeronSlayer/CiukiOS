@@ -10634,7 +10634,32 @@ its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping.
 ```c
 uint32_t agp_texture;
     uint32_t agp_texture_bytes;
+```
+
+fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10):
+CIUKI_DRM_INFO_* bits. QUERY and OPEN also take the
+CIUKI_DRM_INFO_V1_BYTES record of earlier SDKs (the members above
+only); such a caller gets the same layout and no flag.
+
+```c
+uint32_t flags;
 };
+
+#define CIUKI_DRM_INFO_V1_BYTES 80u
+```
+
+fx-legacydrm round 5: an OPEN through the present lease (not a window
+drawable, not the desktop's token) whose client is the leased mode's
+size and pixel format, on a DRI1 family whose module flips: its front and
+back planes are laid out as scanouts (the mode's pitch, the CRTC's offset
+alignment) and the module's page flip is admitted (Linux r128_cce_flip:
+the client's back plane becomes the CRTC scanout, the module's ring
+programs CRTC_OFFSET). A client that flipped presents only by flipping
+(PRESENT is refused); its close restores the console's scanout before its
+heap is freed.
+
+```c
+#define CIUKI_DRM_INFO_PAGE_FLIP 1u
 ```
 
 CONTROL command streams: header, command_bytes, vertex_bytes, box_count
@@ -10762,7 +10787,50 @@ _IOW('C', 2, struct ciuki_drm_unmap)
 
 _IOW('C', 3, struct ciuki_drm_present)
 
+fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
+drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
+whose DRI1 family installed its module's interrupt (docs/design/
+mesa-drm-port.md, fx-legacydrm). address/bytes name one
+ciuki_drm_wait_vblank, copied in and copied back after the wait as an
+_IOWR argument (also after EBUSY). Request: type is _DRM_VBLANK_ABSOLUTE
+or _RELATIVE with NEXTONMISS, SECONDARY or high-CRTC bits (EVENT, FLIP and
+SIGNAL are refused, EINVAL), sequence the vblank count. Reply: sequence
+the count reached, tval_sec/tval_usec its time on the kernel's monotonic
+clock. It runs in the calling thread without the service reservation;
+EOPNOTSUPP when the family has no installed interrupt (Mesa's
+VBLANK_FLAG_NO_IRQ path), EBUSY after 3 s without the vblank.
+
 ```c
+#define CIUKI_DRM_WAIT_VBLANK 12u
+struct ciuki_drm_wait_vblank {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t tval_sec;
+    uint32_t tval_usec;
+};
+```
+
+fx-legacydrm round 5 (lead decision R4-1 (b)): the family's completion
+ages, pointer-free. address/bytes name one ciuki_drm_ages, which the
+kernel fills and copies back (_IOR; the caller's bytes are not read).
+A DRI1 client reads these values from the device's registers directly in
+Linux (Mesa 7.11.2 radeon_bo_legacy.c legacy_get_current_age: MMIO
+GUI_SCRATCH_REG3; r128WaitForFrameCompletion: LAST_FRAME_REG); a CiukiOS
+client has no register mapping and refreshes its copy with this control
+while it waits. count: the ages filled, in the family's order (Radeon
+R100/R200: 4, SCRATCH_REG0-3 = LAST_FRAME, LAST_DISPATCH, LAST_CLEAR,
+LAST_SWI, as GET_SCRATCH reads them); unused entries 0. It never waits
+and never enters the engine's 3D section. EOPNOTSUPP for a family without
+ages.
+
+```c
+#define CIUKI_DRM_AGES 13u
+#define CIUKI_DRM_AGES_MAX 7u
+struct ciuki_drm_ages {
+    uint32_t count;
+    uint32_t age[CIUKI_DRM_AGES_MAX];
+};
+
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

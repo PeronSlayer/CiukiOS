@@ -163,6 +163,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_startup_menu.py
 # fx-selftest: model, check table (bare and T23 fakes), parser, loader entry.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_selftest.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_accreg.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
     "$root/tests/host/bootstat_test.c" "$root/src/kernel/core/bootstat.c" -o "$out/bootstat_test"
@@ -224,10 +225,14 @@ python3 -B "$root/tests/host/test_mesa_i810.py"
 python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
 python3 -B "$root/tests/host/test_mesa_unichrome.py"
 python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
+python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_radeon_kms.py"
+python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mach64.py"

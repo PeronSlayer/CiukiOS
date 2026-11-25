@@ -106,11 +106,8 @@ class PE:
         self.dirs = [(0, 0)] * 16
         for i in range(nd):
             r, n = struct.unpack_from('<2I', data, o+96+i*8)
-            if n:
-                if i == 4:
-                    require(r % 8 == 0 and r + n <= len(data), 'certificate-file-bounds')
-                else:
-                    require(r > 0 and r + n <= self.size, 'directory-image-bounds')
+            if n and i != 4:  # SECURITY is outside the executable image (Wine SEC_IMAGE).
+                require(r > 0 and r + n <= self.size, 'directory-image-bounds')
             self.dirs[i] = (r, n)
 
     def u16(self, p):

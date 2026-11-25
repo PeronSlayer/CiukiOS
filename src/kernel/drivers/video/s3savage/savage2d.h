@@ -406,6 +406,7 @@ int savage2d_drm_queue(struct savage2d *,const uint32_t *,unsigned,unsigned *,bo
  * DMA flushes reach the BCI with no event between them). */
 int savage2d_drm_queue_more(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
 int savage2d_drm_validate(const uint32_t *,unsigned);
+int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned);
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);
 int savage2d_drm_finish(struct savage2d *);

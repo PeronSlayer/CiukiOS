@@ -180,6 +180,159 @@ def audit(elf: Path) -> None:
     print("[build-kernel] FPU/SIMD audit passed")
 
 
+KERNEL_LIBC = {"memcpy", "memset", "memmove", "memcmp", "strlen", "strcmp", "strncmp", "__stack_chk_fail",
+               "__stack_chk_guard", "__udivdi3", "__umoddi3", "__divdi3", "__moddi3"}
+
+
+# fx-r300 round 5: the kernel names radeon2d's KMS backend (radeon2d/kms_owner.c,
+# staged with the module) imports: the render3d framework, the layer's
+# CiukiOS adapter and kernel platform (linuxdrm/adapter.c, kernel.c), fbdev's
+# presenter, radeon2d's engine and klog/kmalloc.
+KMS_OWNER_KERNEL_IMPORTS = {"render3d_init", "render3d_device_lost", "render3d_close", "render3d_close_retained",
+                            "linuxdrm_ciuki_driver", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
+                            "linuxdrm_kernel_init", "fbdev_render3d_enter", "fbdev_render3d_leave",
+                            "radeon_engine_idle", "radeon_engine_quarantine", "klog", "kmalloc", "kfree"}
+
+
+# fx-r300 round 6 (directive item 2): the one step left. Everything else the
+# staged object needs is in VMM.ELF (radeon2d's kms_host.c/kms_vram.c, the
+# 64 KiB register window, the ROM/config/VRAM hooks; design 14.5) and
+# stage_radeon_kms dry-runs the link (imports, duplicate definitions, large
+# statics, no FPU/SIMD). The kernel firmware hook (fx-gpuplat N6) is still
+# NULL, so the handover owner would refuse every board ("firmware_missing"):
+# set this True when the hook lands (and run the boot-memory audit).
+RADEON_KMS_LINK = False
+# Upstream data the module keeps in .data above the boot-statics limit
+# (tests/host/test_kernel_boot_statics.py, 16 KiB): radeon_drv.c's
+# MODULE_DEVICE_TABLE pciidlist (non-const upstream, 19.6 KB), read only.
+RADEON_KMS_LARGE_STATICS = {"pciidlist"}
+BOOT_STATICS_LIMIT = 16 * 1024
+
+
+def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
+    """fx-r300 rounds 4-5: the staged kernel object of the R300/R4xx whole
+    module (docs/design/f7-family-radeon-r300.md sections 12.7 and 13.7).
+    The radeon KMS units (src/kernel/drivers/video/radeon_kms/build.py) are
+    compiled with the kernel CFLAGS and combined by
+    scripts/linuxdrm_combine.py combine_module against the shared Linux
+    v6.1.100 DRM layer's library (its names in the linuxdrm__ namespace; the
+    excluded and not-admitted symbols bound to the module's two traps), then
+    linked with the radeon2d handover owner (owner.c) and radeon2d's render3d
+    backend (radeon2d/kms_owner.c, round 5) into one relocatable object.
+
+    Round 5: main() passes library=(path, renamed names) of the layer object
+    it builds once for every whole module (fx-svga round 4) and the kernel's
+    other objects; the staged object then leaves undefined only the layer's
+    names, the kernel libc and KMS_OWNER_KERNEL_IMPORTS, each checked against
+    those objects. Without a library (tests/host/test_radeon_kms.py's kernel
+    tier) the layer is compiled here and linked in, as in round 4. It is
+    staged, not linked into VMM.ELF: the kernel platform's firmware hook (N6)
+    and radeon2d's call of radeon_kms_backend_configure are not there yet
+    (design 13.7)."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    layer = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
+    recipe = runpy.run_path(str(SRC / "drivers/video/radeon_kms/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+    port = SRC / "drivers/video/radeon_kms"
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lobjs = []
+    if library is None:
+        for c in layer["sources"]():
+            o = obj_dir / ("ldrm_" + layer["unit_name"](c) + ".o")
+            sh(["clang", *CFLAGS, *layer["flags"](c), *layer["includes"](), "-c", c, "-o", o])
+            lobjs.append(o)
+        lib = obj_dir / "linuxdrm.o"
+        combine["combine_library"](lambda cmd: sh(cmd), lobjs, lib, layer["SEAM"])
+        names = combine["library_symbols"](lib)
+    else:
+        lib, names = library
+        names = list(names)
+    gen = recipe["generate"](obj_dir / "radeon_kms_gen")
+    objects = []
+    for c in recipe["sources"]():
+        upstream = c.parent != port or c.name in recipe["GLUE_WITH_UPSTREAM"]
+        flags = [*recipe["base_flags"](), *(recipe["flags"]() if upstream else ["-Wno-missing-field-initializers"]),
+                 *recipe["unit_defines"](c)]
+        o = obj_dir / ("radeon_kms_" + c.stem + ".o")
+        sh(["clang", *CFLAGS, *flags, *recipe["includes"](gen), "-I", port, "-c", c, "-o", o])
+        objects.append(o)
+    # Round 6: the handover owner and radeon2d's render3d backend as source
+    # lists of the build graph (tests/host/test_display_driver_model.py
+    # reads every drivers/video source from this script and the recipes).
+    owner_sources = [SRC / "drivers/video/radeon_kms" / name for name in ("owner.c",)]
+    backend_sources = [SRC / "drivers/video/radeon2d" / name for name in ("kms_owner.c",)]
+    owner = obj_dir / "radeon_kms_owner.o"
+    sh(["clang", *CFLAGS, *recipe["owner_includes"](), "-c", *owner_sources, "-o", owner])
+    # Round 5: radeon2d's render3d backend, an ordinary kernel file.
+    backend = obj_dir / "radeon2d_kms_owner.o"
+    sh(["clang", *CFLAGS, "-I", SRC / "include", *recipe["owner_includes"](), "-c", *backend_sources, "-o", backend])
+    whole = obj_dir / "radeon_kms_units.o"   # combine_module uses <output>.whole.o itself
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", whole, *objects])
+    undefined = {line.split()[-1] for line in nm(whole, "-u")}
+    classes = recipe["classify"](undefined, names)
+    traps = recipe["trap_symbols"](undefined, names)
+    linker = ("ld.lld", "-m", "elf_i386", *(f"--defsym={s}={t}" for s, t in sorted(traps.items())))
+    module = combine["combine_module"](lambda cmd: sh(cmd), objects, obj_dir / "radeon_kms.o", recipe["EXPORTS"],
+                                       names, linker)
+    staged = obj_dir / "radeon_kms_staged.o"
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, *([lib] if library is None else []), module, owner, backend])
+    namespaced = {combine["NAMESPACE"] + n for n in names}
+    leftover = {line.split()[-1] for line in nm(staged, "-u")} - KERNEL_LIBC - KMS_OWNER_KERNEL_IMPORTS
+    leftover -= namespaced | {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
+    if leftover:
+        raise SystemExit(f"radeon_kms staged object: undefined {sorted(leftover)}")
+    if kernel_objects is not None:
+        # Every import the staged object keeps is defined by the kernel's
+        # objects (the layer library among them): a dry run of the link.
+        defined, strong = set(), set()
+        for o in kernel_objects:
+            for line in nm(o, "-g", "--defined-only"):
+                f = line.split()
+                defined.add(f[-1])
+                if len(f) == 3 and f[1] not in "wWvV":
+                    strong.add(f[-1])
+        missing = sorted({line.split()[-1] for line in nm(staged, "-u")} - defined - KERNEL_LIBC)
+        if missing:
+            raise SystemExit(f"radeon_kms staged object: not defined by the kernel objects {missing[:12]}")
+        # Round 6: and it defines nothing the kernel defines (the link would
+        # fail on a duplicate; weak references of radeon2d resolve to it).
+        clash = sorted({line.split()[-1] for line in nm(staged, "-g", "--defined-only")
+                        if line.split()[1] not in "wWvV"} & strong)
+        if clash:
+            raise SystemExit(f"radeon_kms staged object: defined twice with the kernel objects {clash[:12]}")
+    # Round 6: no data/bss object at or above the boot-statics limit but the
+    # listed upstream ones.
+    large = []
+    for line in subprocess.check_output(["llvm-nm", "-S", "--defined-only", str(staged)], text=True).splitlines():
+        f = line.split()
+        if len(f) == 4 and f[2] in "bBdD" and int(f[1], 16) >= BOOT_STATICS_LIMIT:
+            large.append((f[3], int(f[1], 16)))
+    unexpected = sorted(n for n, _ in large if n not in RADEON_KMS_LARGE_STATICS)
+    if unexpected:
+        raise SystemExit(f"radeon_kms staged object: static objects of {BOOT_STATICS_LIMIT} bytes or more {unexpected}")
+    sizes = subprocess.check_output(["llvm-size", str(staged)], text=True).splitlines()[-1].split()[:3]
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(staged)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("radeon_kms staged object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    exported = sorted(line.split()[-1] for line in nm(staged, "-g", "--defined-only"))
+    print(f"[build-kernel] staged {staged.relative_to(ROOT) if staged.is_relative_to(ROOT) else staged}: "
+          f"{'layer ' + str(len(lobjs)) + ' units + ' if library is None else 'against the shared layer library, '}"
+          f"radeon {len(objects)} units + owner + radeon2d backend, {len(traps)} trap bindings, no FPU/SIMD, "
+          f"text/data/bss {'/'.join(sizes)}, large statics {sorted(large)}, "
+          f"{'linked into VMM.ELF' if RADEON_KMS_LINK else 'not linked into VMM.ELF (RADEON_KMS_LINK)'}")
+    return {"layer_objects": lobjs, "library": names, "objects": objects, "owner": owner, "backend": backend,
+            "whole": whole, "undefined": undefined, "classes": classes, "traps": traps, "module": module,
+            "staged": staged, "exported": exported, "sizes": [int(x) for x in sizes], "large": large}
+
+
 def check_boot_memory(kernel_end: int) -> int:
     """Reject image growth that would consume the early DMA reserve."""
     if not KERNEL_VBASE + 0x100000 <= kernel_end <= 0xFFFFFFFF:
@@ -451,6 +604,25 @@ def main() -> int:
         o = OBJ / ("crystal_" + c.stem + ".o")
         run(["clang", *CFLAGS, *crystal_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # Complete additional baseline audio roots, with private Linux services.
+    audiomore_recipe = runpy.run_path(str(SRC / "drivers/audiomore/build.py"))
+    for c in audiomore_recipe["sources"]():
+        o = OBJ / ("audiomore_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *audiomore_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Complete Trident/AudioPCI drivers, privately namespaced Linux services.
+    at_recipe = runpy.run_path(str(SRC / "drivers/audiotrident/build.py"))
+    for c in at_recipe["sources"]():
+        o = OBJ / ("audiotrident_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *at_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
+    # Complete Linux v6.12 NIC units; net_*.c below contain only native glue.
+    netlinux_recipe = runpy.run_path(str(SRC / "drivers/netlinux/build.py"))
+    netlinux_includes = netlinux_recipe["includes"](OBJ / "netlinux-generated")
+    for c in netlinux_recipe["sources"]():
+        o = OBJ / ("netlinux_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *netlinux_includes, "-c", str(c), "-o", str(o)])
+        objs.append(o)
     # Complete Linux v6.12 EMU10K1/Audigy core, P16V and EMU10K1X.
     emu10k1_recipe = runpy.run_path(str(SRC / "drivers/emu10k1/build.py"))
     for c in emu10k1_recipe["sources"]():
@@ -497,11 +669,11 @@ def main() -> int:
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
-                    [SRC / "drivers/video/drm" / name for name in ("drm.c",)] +
+                    [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
-                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c")] +
+                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_owner.c")] +
@@ -531,6 +703,13 @@ def main() -> int:
              f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
              "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-r300 rounds 4-5: the R300/R4xx whole module on the shared Linux DRM
+    # layer, staged (compiled, combined against the layer library built
+    # above, its imports checked against the kernel objects), not linked
+    # (see stage_radeon_kms).
+    staged_radeon_kms = stage_radeon_kms(OBJ / "radeon_kms", (linuxdrm_lib, linuxdrm_symbols), objs)
+    if RADEON_KMS_LINK:
+        objs.append(staged_radeon_kms["staged"])
     elf = OUT / "VMM.ELF"
     # .f1probes is append-only in the linker script. Its objects must follow
     # the acceptance table, rather than the source filenames. Keep the

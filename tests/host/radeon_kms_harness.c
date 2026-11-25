@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-r300 rounds 1-4 host harness, Linux side. Compiled with the port's
+ * Linux service headers (the shared layer's <ciuki_linuxdrm.h> with the
+ * family overlay src/kernel/drivers/video/radeon_kms/include) and linked
+ * with the unchanged Linux v6.1.100 radeon units, the shared layer
+ * (src/kernel/drivers/video/linuxdrm with the upstream DRM core, GEM, vma
+ * manager, dma-fence, dma-resv and, since round 4, TTM units) and the
+ * CiukiOS glue (port.c, excluded.c, device.c). Linux code that runs outside an ioctl runs
+ * as one layer operation (linuxdrm_call), as the owner's calls do.
+ *
+ * Round 1 repeated radeon_device_init here; round 2 loads the device with
+ * the CiukiOS seam (radeon_kms_load: upstream radeon_device_init, the BIOS
+ * units and the TTM/GEM adapters), so this file only builds ioctl
+ * arguments in its own memory and reads the device record for the test's
+ * structural checks. */
+#include "include/ciuki_radeon_kms_ldrm.h"
+#include "linuxdrm.h"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare" /* the upstream TTM headers (ttm_resource.h 312) */
+#include "radeon.h"
+#include "radeon_drv.h"
+#pragma clang diagnostic pop
+#include "ciuki_radeon_kms.h"
+#include "radeon_kms_harness.h"
+
+struct radeon_device *ciuki_radeon_kms_rdev(void);
+
+int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags)
+{
+    return radeon_kms_identify(PCI_VENDOR_ID_ATI, device, family, flags);
+}
+
+static u64 vram_offset_of(struct radeon_bo *bo)
+{
+    return bo && bo->tbo.resource && bo->tbo.resource->mem_type == TTM_PL_VRAM ? (u64)bo->tbo.resource->start << PAGE_SHIFT
+                                                                                 : ~0ULL;
+}
+
+int rk_status(struct rk_status *s)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct radeon_ring *ring;
+    memset(s, 0, sizeof(*s));
+    if (!rdev) return -ENODEV;
+    ring = &rdev->ring[RADEON_RING_TYPE_GFX_INDEX];
+    s->accel_working = rdev->accel_working;
+    s->ring_ready = ring->ready;
+    s->wb_enabled = rdev->wb.enabled;
+    s->irq_installed = rdev->irq.installed;
+    s->msi_enabled = rdev->msi_enabled;
+    s->family = rdev->family;
+    s->flags = rdev->flags;
+    s->num_gb_pipes = rdev->num_gb_pipes;
+    s->scratch_reg_fence = rdev->fence_drv[RADEON_RING_TYPE_GFX_INDEX].scratch_reg;
+    s->ring_gpu = ring->gpu_addr;
+    s->wb_gpu = rdev->wb.gpu_addr;
+    s->gtt_start = rdev->mc.gtt_start;
+    s->gtt_end = rdev->mc.gtt_end;
+    s->gtt_size = rdev->mc.gtt_size;
+    s->vram_start = rdev->mc.vram_start;
+    s->vram_end = rdev->mc.vram_end;
+    s->gart_table = rdev->gart.table_addr;
+    s->stolen_vga_offset = vram_offset_of(rdev->stolen_vga_memory);
+    s->gart_table_offset = vram_offset_of(rdev->gart.robj);
+    s->last_fence_seq = (unsigned long long)atomic64_read(&rdev->fence_drv[RADEON_RING_TYPE_GFX_INDEX].last_seq);
+    s->gart_pcie = (rdev->flags & RADEON_IS_PCIE) != 0;
+    s->is_atom_bios = rdev->is_atom_bios;
+    s->have_bios = rdev->bios != NULL;
+    s->needs_reset = rdev->needs_reset;
+    s->agp_head = rdev->agp != NULL;
+    s->default_sclk = rdev->clock.default_sclk;
+    s->default_mclk = rdev->clock.default_mclk;
+    s->asic = rdev->asic == NULL ? "none" : (rdev->family >= CHIP_R420 ? "r420_asic" :
+              (rdev->flags & RADEON_IS_PCIE) ? "r300_asic_pcie" : "r300_asic");
+    return 0;
+}
+
+int rk_raw(struct radeon_kms_file *f, unsigned int cmd, void *arg)
+{
+    return (int)radeon_kms_ioctl(f, cmd, (unsigned long)(uintptr_t)arg);
+}
+
+int rk_version(struct radeon_kms_file *f, int *major, int *minor, int *patch, char *name, size_t name_bytes)
+{
+    char date[32], desc[64];
+    struct drm_version v = {.name = name, .name_len = name_bytes, .date = date, .date_len = sizeof(date),
+                            .desc = desc, .desc_len = sizeof(desc)};
+    int r = rk_raw(f, DRM_IOCTL_VERSION, &v);
+    *major = v.version_major;
+    *minor = v.version_minor;
+    *patch = v.version_patchlevel;
+    if (!r && v.name_len < name_bytes) name[v.name_len] = 0;
+    return r;
+}
+
+int rk_info(struct radeon_kms_file *f, unsigned int request, unsigned long long *value)
+{
+    /* RADEON_INFO: value is a user pointer the handler writes through. */
+    u64 out = 0;
+    struct drm_radeon_info info = {.request = request, .value = (u64)(uintptr_t)&out};
+    int r = rk_raw(f, DRM_IOCTL_RADEON_INFO, &info);
+    *value = out;
+    return r;
+}
+
+int rk_gem_info(struct radeon_kms_file *f, unsigned long long *gart, unsigned long long *vram, unsigned long long *visible)
+{
+    struct drm_radeon_gem_info a = {0};
+    int r = rk_raw(f, DRM_IOCTL_RADEON_GEM_INFO, &a);
+    *gart = a.gart_size;
+    *vram = a.vram_size;
+    *visible = a.vram_visible;
+    return r;
+}
+
+int rk_gem_create(struct radeon_kms_file *f, unsigned long long bytes, unsigned int domain, unsigned int flags,
+                  unsigned int *handle)
+{
+    struct drm_radeon_gem_create a = {.size = bytes, .alignment = 4096, .initial_domain = domain, .flags = flags};
+    int r = rk_raw(f, DRM_IOCTL_RADEON_GEM_CREATE, &a);
+    *handle = a.handle;
+    return r;
+}
+
+int rk_gem_mmap(struct radeon_kms_file *f, unsigned int handle, unsigned long long *offset)
+{
+    struct drm_radeon_gem_mmap a = {.handle = handle};
+    int r = rk_raw(f, DRM_IOCTL_RADEON_GEM_MMAP, &a);
+    *offset = a.addr_ptr;
+    return r;
+}
+
+int rk_gem_set_domain(struct radeon_kms_file *f, unsigned int handle, unsigned int read, unsigned int write)
+{
+    struct drm_radeon_gem_set_domain a = {.handle = handle, .read_domains = read, .write_domain = write};
+    return rk_raw(f, DRM_IOCTL_RADEON_GEM_SET_DOMAIN, &a);
+}
+
+int rk_gem_wait_idle(struct radeon_kms_file *f, unsigned int handle)
+{
+    struct drm_radeon_gem_wait_idle a = {.handle = handle};
+    return rk_raw(f, DRM_IOCTL_RADEON_GEM_WAIT_IDLE, &a);
+}
+
+int rk_gem_busy(struct radeon_kms_file *f, unsigned int handle, unsigned int *domain)
+{
+    struct drm_radeon_gem_busy a = {.handle = handle};
+    int r = rk_raw(f, DRM_IOCTL_RADEON_GEM_BUSY, &a);
+    *domain = a.domain;
+    return r;
+}
+
+int rk_gem_close(struct radeon_kms_file *f, unsigned int handle)
+{
+    struct drm_gem_close a = {.handle = handle};
+    return rk_raw(f, DRM_IOCTL_GEM_CLOSE, &a);
+}
+
+int rk_gem_userptr(struct radeon_kms_file *f)
+{
+    static u8 page[8192] __attribute__((aligned(4096)));
+    struct drm_radeon_gem_userptr a = {.addr = (u64)(uintptr_t)page, .size = 4096,
+                                       .flags = RADEON_GEM_USERPTR_ANONONLY | RADEON_GEM_USERPTR_REGISTER};
+    return rk_raw(f, DRM_IOCTL_RADEON_GEM_USERPTR, &a);
+}
+
+int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle)
+{
+    struct drm_gem_flink a = {.handle = handle};
+    return rk_raw(f, DRM_IOCTL_GEM_FLINK, &a);
+}
+
+int rk_prime_export(struct radeon_kms_file *f, unsigned int handle)
+{
+    struct drm_prime_handle a = {.handle = handle, .fd = -1};
+    return rk_raw(f, DRM_IOCTL_PRIME_HANDLE_TO_FD, &a);
+}
+
+int rk_cp_init(struct radeon_kms_file *f)
+{
+    drm_radeon_init_t a = {0};
+    return rk_raw(f, DRM_IOCTL_RADEON_CP_INIT, &a);
+}
+
+int rk_cp_idle(struct radeon_kms_file *f) { return rk_raw(f, DRM_IOCTL_RADEON_CP_IDLE, NULL); }
+
+int rk_gem_set_tiling(struct radeon_kms_file *f, unsigned int handle, unsigned int tiling_flags, unsigned int pitch)
+{
+    struct drm_radeon_gem_set_tiling a = {.handle = handle, .tiling_flags = tiling_flags, .pitch = pitch};
+    return rk_raw(f, DRM_IOCTL_RADEON_GEM_SET_TILING, &a);
+}
+
+int rk_cs(struct radeon_kms_file *f, const unsigned int *ib, unsigned int ib_dw, const struct rk_reloc *relocs,
+          unsigned int nrelocs)
+{
+    return rk_cs_flags(f, ib, ib_dw, relocs, nrelocs, 0, RADEON_CS_RING_GFX);
+}
+
+int rk_cs_flags(struct radeon_kms_file *f, const unsigned int *ib, unsigned int ib_dw, const struct rk_reloc *relocs,
+                unsigned int nrelocs, unsigned int flags0, unsigned int flags1)
+{
+    struct drm_radeon_cs_chunk chunks[3];
+    u64 chunk_ptrs[3];
+    u32 cs_flags[2] = {flags0, flags1};
+    unsigned n = 0;
+    chunks[n] = (struct drm_radeon_cs_chunk){.chunk_id = RADEON_CHUNK_ID_IB, .length_dw = ib_dw, .chunk_data = (u64)(uintptr_t)ib};
+    chunk_ptrs[n] = (u64)(uintptr_t)&chunks[n]; n++;
+    if (nrelocs) {
+        chunks[n] = (struct drm_radeon_cs_chunk){.chunk_id = RADEON_CHUNK_ID_RELOCS, .length_dw = nrelocs * 4,
+                                                 .chunk_data = (u64)(uintptr_t)relocs};
+        chunk_ptrs[n] = (u64)(uintptr_t)&chunks[n]; n++;
+    }
+    chunks[n] = (struct drm_radeon_cs_chunk){.chunk_id = RADEON_CHUNK_ID_FLAGS, .length_dw = 2, .chunk_data = (u64)(uintptr_t)cs_flags};
+    chunk_ptrs[n] = (u64)(uintptr_t)&chunks[n]; n++;
+    struct drm_radeon_cs cs = {.num_chunks = n, .chunks = (u64)(uintptr_t)chunk_ptrs};
+    return rk_raw(f, DRM_IOCTL_RADEON_CS, &cs);
+}
+
+/* The client's object (as drm_gem_object_lookup sees it): where it lives. */
+struct drm_file *ciuki_radeon_kms_file_drm(struct radeon_kms_file *f);
+struct where { struct radeon_kms_file *f; unsigned int handle, mem_type; unsigned long long gpu; int pinned; };
+static int where_call(void *arg)
+{
+    struct where *w = arg;
+    struct drm_gem_object *obj = drm_gem_object_lookup(ciuki_radeon_kms_file_drm(w->f), w->handle);
+    struct radeon_bo *bo;
+    if (!obj) return -ENOENT;
+    bo = gem_to_radeon_bo(obj);
+    w->mem_type = bo->tbo.resource->mem_type;
+    w->gpu = radeon_bo_gpu_offset(bo);
+    w->pinned = bo->tbo.pin_count != 0;
+    drm_gem_object_put(obj);
+    return 0;
+}
+int rk_bo_where(struct radeon_kms_file *f, unsigned int handle, unsigned int *mem_type, unsigned long long *gpu, int *pinned)
+{
+    struct where w = {f, handle, 0, 0, 0};
+    int r = linuxdrm_call(where_call, &w);
+    *mem_type = w.mem_type;
+    *gpu = w.gpu;
+    *pinned = w.pinned;
+    return r;
+}
+
+static int idle_call(void *arg)
+{
+    return radeon_fence_wait_empty(arg, RADEON_RING_TYPE_GFX_INDEX);
+}
+int rk_idle(void)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    return rdev ? linuxdrm_call(idle_call, rdev) : -ENODEV;
+}
+
+unsigned int rk_irq_line(void)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    return rdev ? rdev->pdev->irq : 0;
+}

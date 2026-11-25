@@ -154,8 +154,12 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # softpipe (the software provider, D4) and at most one hardware family: its
 # libraries and glue below; the others' are left out, and families.c lists
 # only the module's families (CG_MODULE_FAMILY_*).
-FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm')}
-FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c')}
+# fx-r300's libraries and glue are listed so the softpipe and svga modules
+# leave them out; its own module (MODULE_FAMILIES, libdrm_radeon in the
+# profile link) is the fx-r300 lane's to add.
+FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
+                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub')}
+FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',)}
 # Units of a family's own libraries its module leaves out, with the reason
 # (lead decision R4-G2: nv30 lists libnouveau's 28 NV50+ codegen units,
 # src/gallium/drivers/nouveau/codegen/nv50_ir*.cpp). Their functions must be

@@ -19,7 +19,8 @@ flags=['-std=c17','-O1','-g','-D_GNU_SOURCE','-D__user=','-DW32_HOST_MODEL','-DC
  '-I'+str(ROOT),'-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
  '-I'+str(ROOT/'sdk/libgl/vendor/include'),'-I'+str(ROOT/'sdk/mesa'),'-I'+str(ROOT/'tests/host'),
  '-I'+str(ROOT/'third_party/linux-dri1-drm/mga'),'-I'+str(ROOT/'third_party/libdrm-headers')]
-units=[ROOT/'tests/host/mesa_mga_wgl_test.c',ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/'src/kernel/drivers/video/matrox/mesa_drm.c']
+units=[ROOT/'tests/host/mesa_mga_wgl_test.c',ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/'src/kernel/drivers/video/matrox/mesa_drm.c',
+    ROOT/'src/kernel/drivers/video/drm/dri1_irq.c']
 units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))
 units += [ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
 units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']

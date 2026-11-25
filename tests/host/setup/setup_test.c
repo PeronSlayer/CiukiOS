@@ -51,6 +51,10 @@ struct fixture {
     /* Round 2: published files (whole archives only), a failing publication,
      * raw sector reads of the installed partition and an unreadable sector. */
     unsigned publishes, raw_reads; int publish_error, raw_error_sector, zip_in_place;
+    /* Round 3 (review-testerlogs-2): an unreadable crash report, a failing
+     * profile-root listing, an "IBM" account, the collection's dialogs. */
+    int crash_error, profiles_error, profile_ibm, cancel_on_collect, decline_collect;
+    unsigned collect_dialogs, progress_seen; char collect_text[800];
 } f;
 static void tap(unsigned code){st_key(&a,code,1);st_key(&a,code,0);}
 static uint64_t mono(void *c){return ((struct fixture *)c)->now;}
@@ -76,12 +80,18 @@ static const char *installed_file(const char *path){
         if(!strcmp(leaf,"SCANDISK.LOG"))return "ScanDisk lost fragment /CiukiOS/Users/Mario/foto.jpg\n";
         /* Round 2: a report held for a profile-less session (LOGS\Users\u<uid>). */
         if(!strcmp(leaf,"Users\\u000003e8\\WCRASH0.TXT"))return "CiukiOS crash sequence=3\nExecutable: Lettera_Mario.exe\nPID: 31 TID: 31\nException: c0000005\n";
+        if(!strcmp(leaf,"CRASH0.TXT"))return "CiukiOS crash sequence=1\n";   /* round 3: read through crash_error */
         return NULL;
     }
     /* Round 2: a profile's own crash report (sec-sysvc A1-10) and its private browser log. */
     if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH1.TXT"))
         return "CiukiOS crash sequence=7\nExecutable: Fattura Giulia.exe\nPID: 40 TID: 41\nNative fault\nProgram: Fattura Giulia.exe (PID 40, thread 41)\n";
     if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\NETSURF.LOG"))return "fetch https://private.example.cloud/\n";
+    /* Round 3 (P1-2): an installed game's crash and a private program's. */
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH2.TXT"))
+        return "CiukiOS crash sequence=8\nExecutable: hl.exe\nPID: 50 TID: 50\nNative fault\n";
+    if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs\\CRASH3.TXT"))
+        return "CiukiOS crash sequence=9\nExecutable: diario_privato.exe\nPID: 51 TID: 51\nNative fault\n";
     if(!strcmp(path,f.installed_native ? "E:\\CiukiOS\\System\\BUILD.TXT" : "E:\\SYSTEM\\BUILD.TXT"))return "schema=1\nsource_commit=unknown\n";
     return NULL;
 }
@@ -94,6 +104,8 @@ static int read_file(void *c,const char *path,char *out,size_t cap,size_t *lengt
     if(!strcmp(path,"C:\\SYSTEM\\BUILD.TXT"))text="schema=1\nsource_commit=aaaa\nbuild_date=2026-10-23T00:00:00Z\n";
     if(!strcmp(path,"D:\\LICENSES\\SOURCES.TXT"))text="Corresponding source archives: \\SOURCES\\CIUKIOS.ZIP\n";
     if(f.installed && !text)text=installed_file(path);
+    if(text && f.crash_error && strstr(path,"LOGS\\CRASH0.TXT"))return f.crash_error;
+    if(text && f.crash_error && strstr(path,"Logs\\CRASH0.TXT"))return f.crash_error;
     if(!text)return -ENOENT;
     *length=strlen(text);if(*length>cap)return -EFBIG;memcpy(out,text,*length);return 0;
 }
@@ -103,7 +115,6 @@ static int write_file(void *c,const char *path,const char *text,size_t length){
     snprintf(f.last_path,sizeof(f.last_path),"%s",path);if(f.writes==1)snprintf(f.first_path,sizeof(f.first_path),"%s",path);
     if(length>=sizeof(f.written))length=sizeof(f.written)-1;memcpy(f.written,text,length);f.written[length]=0;return 0;
 }
-static int make_dir(void *c,const char *path){(void)c;assert(!strncmp(path,"F:\\CIUKIOS-RESCUE-",18));return 0;}
 /* fx-testerlogs round 2: publication replaces the earlier archive only when
  * it succeeds (production: native.c publish_file, tests/host/setup/native_test.c). */
 static int publish_file(void *c,const char *path,const char *text,size_t length){
@@ -143,12 +154,25 @@ static int list(void *c,const char *path,char (*out)[64],unsigned cap){
     if(f.installed && !strncmp(path,"E:\\",3)){
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") && !f.installed_native)return -ENOENT;
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs") || !strcmp(path,"E:\\SYSTEM\\LOGS")){
-            strcpy(out[0],"BOOT.LOG");strcpy(out[1],"BOOT1.LOG");strcpy(out[2],"SCANDISK.LOG");strcpy(out[3],"SSH.LOG");strcpy(out[4],"Users");return 5;
+            strcpy(out[0],"BOOT.LOG");strcpy(out[1],"BOOT1.LOG");strcpy(out[2],"SCANDISK.LOG");strcpy(out[3],"SSH.LOG");strcpy(out[4],"Users");
+            if(f.crash_error){strcpy(out[5],"CRASH0.TXT");return 6;}
+            return 5;
         }
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs\\Users") || !strcmp(path,"E:\\SYSTEM\\LOGS\\Users")){strcpy(out[0],"u000003e8");return 1;}
         if(!strcmp(path,"E:\\CiukiOS\\System\\Logs\\Users\\u000003e8") || !strcmp(path,"E:\\SYSTEM\\LOGS\\Users\\u000003e8")){strcpy(out[0],"WCRASH0.TXT");return 1;}
-        if(!strcmp(path,"E:\\CiukiOS\\Users")){strcpy(out[0],"Mario");strcpy(out[1],"Default");return 2;}
-        if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs")){strcpy(out[0],"CRASH1.TXT");strcpy(out[1],"NETSURF.LOG");return 2;}
+        if(!strcmp(path,"E:\\CiukiOS\\Users")){if(f.profiles_error)return f.profiles_error;strcpy(out[0],"Mario");strcpy(out[1],"Default");if(f.profile_ibm){strcpy(out[2],"IBM");return 3;}return 2;}
+        if(!strcmp(path,"E:\\CiukiOS\\Users\\Mario\\Local Settings\\Application Data\\CiukiOS\\Logs")){
+            strcpy(out[0],"CRASH1.TXT");strcpy(out[1],"NETSURF.LOG");strcpy(out[2],"CRASH2.TXT");strcpy(out[3],"CRASH3.TXT");return 4;}
+        /* Round 3 (P1-2): a game installed under the program roots of the installed disk. */
+        if(!strcmp(path,"E:\\Program Files")){strcpy(out[0],"Valve");return 1;}
+        if(!strcmp(path,"E:\\Program Files\\Valve")){strcpy(out[0],"hl.exe");strcpy(out[1],"hl.cfg");return 2;}
+        /* Class audit (round 3): the private program also sits on the Windows folder's own Desktop
+         * and in a Windows 98 profile; per-user folders give no provenance. */
+        if(!strcmp(path,"E:\\WINDOWS")){strcpy(out[0],"Desktop");strcpy(out[1],"Profiles");strcpy(out[2],"SYSTEM");return 3;}
+        if(!strcmp(path,"E:\\WINDOWS\\Desktop")){strcpy(out[0],"diario_privato.exe");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\Profiles")){strcpy(out[0],"Mario");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\Profiles\\Mario")){strcpy(out[0],"diario_privato.exe");return 1;}
+        if(!strcmp(path,"E:\\WINDOWS\\SYSTEM")){strcpy(out[0],"opengl32.dll");return 1;}
         return -ENOENT;
     }
     strcpy(out[0],"GPL.TXT");return 1;
@@ -189,6 +213,15 @@ static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;asser
  * retry dialog is captured and checked before sending its default key. */
 static int input(void *c,struct ciuki_input_event *out,unsigned cap){
     (void)c;assert(cap>=1);f.now+=60000000;
+    /* fx-testerlogs round 3 (P2-12): the collection's progress, Cancel by Esc. */
+    if(!ui.dialog.kind && strstr(a.status_line,"Collecting logs:")){
+        f.progress_seen++;
+        if(f.cancel_on_collect){f.cancel_on_collect=0;*out=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};return 1;}
+    }
+    if(ui.dialog.kind && strstr(ui.dialog.text,"Estimated size")){
+        f.collect_dialogs++;snprintf(f.collect_text,sizeof(f.collect_text),"%s",ui.dialog.text);
+        if(f.decline_collect){*out=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};return 1;}
+    }
     if(ui.dialog.kind){
         if(f.hold_dialogs)return 0;
         if(ui.dialog.id==ST_DLG_POWER){
@@ -221,6 +254,8 @@ static void idle(void *c,uint64_t ns){(void)c;f.now+=ns;}
 static void entered(void *c){(void)c;assert(a.page==ST_PAGE_COPY&&a.execute_calls==1&&a.plan_ok);assert(setup_fake.prepare_calls==1);}
 static void fixture(void){
     memset(&f,0,sizeof(f));setup_fake_reset();f.now=1000000000;f.media=1;
+    /* fx-testerlogs round 3: the Hardware Report the rescue collection generates itself. */
+    f.report_text="CiukiOS Hardware Report\nCIUKIREP.TXT\n\n[CPU]\nVendor: GenuineIntel\nBrand: Generic i686 CPU\n\n[SMBIOS]\nVendor: IBM\nProduct: 2647LG4\nBIOS vendor: IBM\n";
     f.disks_n=1;f.disks[0]=(struct st_disk){.present=1,.sectors=16ull*1024*1024,.sector_size=512,.installable=1,.part_count=2};
     strcpy(f.disks[0].model,"GENERIC ATA");strcpy(f.disks[0].serial,"DISK-0001");
     f.disks[0].parts[0]=(struct st_part){.type=0x0c,.start=2048,.count=4*1024*1024,.letter='E'};strcpy(f.disks[0].parts[0].label,"OLD-DATA");
@@ -236,7 +271,7 @@ static void fixture(void){
     setup_fake.entered=entered;
 }
 static void init(void){
-    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io,.native_path=native_path,.publish_file=publish_file,.read_sectors=read_sectors};
+    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io,.native_path=native_path,.publish_file=publish_file,.read_sectors=read_sectors};
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
@@ -658,19 +693,69 @@ static void rescue_collect(void){
     raw=zip_entry("STATE/RAWRECORDS.TXT");assert(raw && strstr(raw,"Not collected: error -38"));free(raw);
     free(f.zip);f.zip=NULL;st_free(&a);
     /* Review finding 8: the page button writes only the filtered archive, no unfiltered copy. */
-    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_COPY_LOGS);
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
     assert(f.publishes==1 && !f.writes && !strcmp(f.last_path,"F:\\CIUKILOG.ZIP") && strstr(a.status_line,"CIUKILOG.ZIP") && f.zip);
     assert(!strstr(f.records,"action=logs_export"));
     free(f.zip);f.zip=NULL;st_free(&a);
     puts("PASS fx-testerlogs rescue: CIUKILOG.ZIP from the installed disk (legacy and native layouts) to USB only, filtered, last failed boot named, refusals write nothing");
     puts("PASS fx-testerlogs rescue round 2: held and profile crash reports, raw boot status and black box (oldest first, unreadable sector named), published only when complete, no unfiltered export from the tester's action");
 }
+/* fx-testerlogs round 3: build/codex/review-testerlogs-2.md P2-6, P2-8,
+ * P2-10, P2-11, P2-12 and P1-2 through the real Rescue adapter. Written
+ * against the round-2 interface (st_rescue_collect, the page actions), so
+ * the same cases also build against the round-2 sources. */
+static int manifest_has(const char *needle){char *m=zip_entry("MANIFEST.TXT");int ok=m&&strstr(m,needle);free(m);return ok;}
+static void rescue_collect_round3(void){
+    char result[200];
+    /* P2-11: collecting right after entering Rescue generates the Hardware Report itself. */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);
+    assert(!st_rescue_collect(&a,result,sizeof(result))&&f.report_calls==1);
+    char *hw=zip_entry("HARDWARE/CIUKIREP.TXT");assert(hw&&strstr(hw,"CiukiOS Hardware Report")&&!strstr(hw,"Not collected"));free(hw);
+    /* P1-2: the installed game's name stays (found under E:\Program Files), a private program's does not. */
+    char *game=zip_entry("CRASH/P0-CRASH2.TXT"),*own=zip_entry("CRASH/P0-CRASH3.TXT");
+    assert(game&&strstr(game,"Executable: hl.exe")&&own&&strstr(own,"Executable: <program>.exe")&&!strstr(own,"diario"));
+    free(game);free(own);free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-6: an account named like the SMBIOS vendor; the report was viewed first, then collected. */
+    fixture();f.installed=1;f.profile_ibm=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_REPORT);tap(DU_KEY_ESC);
+    assert(a.page==ST_PAGE_RESCUE&&!st_rescue_collect(&a,result,sizeof(result)));
+    hw=zip_entry("HARDWARE/CIUKIREP.TXT");
+    if(!hw||!strstr(hw,"\nVendor: IBM")||!strstr(hw,"BIOS vendor: IBM")){fprintf(stderr,"P2-6: %s\n",hw?hw:"(none)");assert(!"hardware vendor protected in Rescue");}
+    free(hw);free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-8: CRASH0.TXT returns -EIO through the actual adapter: failed with its error, never "ok size=0". */
+    fixture();f.installed=1;f.crash_error=-EIO;raw_fixture();init();
+    assert(!st_rescue_collect(&a,result,sizeof(result))&&strstr(result,"could not be read"));
+    if(!manifest_has("failed   CRASH/CRASH0.TXT")||!manifest_has("cannot be read (error -5)")||manifest_has("ok       CRASH/CRASH0.TXT")){
+        char *m=zip_entry("MANIFEST.TXT");fprintf(stderr,"P2-8: %s\n",m?m:"(none)");free(m);assert(!"unreadable crash report failed");}
+    free(f.zip);f.zip=NULL;st_free(&a);
+    /* P2-10: the profile root cannot be listed (-EIO, -EOVERFLOW) and E:\Users is absent: named in the manifest. */
+    for(int k=0;k<2;k++){
+        fixture();f.installed=1;f.profiles_error=k?-EOVERFLOW:-EIO;raw_fixture();init();
+        assert(!st_rescue_collect(&a,result,sizeof(result)));
+        char want[64];snprintf(want,sizeof(want),"cannot be listed (error %d)",f.profiles_error);
+        if(!manifest_has("dir:profiles:CiukiOS/Users")||!manifest_has(want)){
+            char *m=zip_entry("MANIFEST.TXT");fprintf(stderr,"P2-10: %s\n",m?m:"(none)");free(m);assert(!"profile enumeration failure named");}
+        free(f.zip);f.zip=NULL;st_free(&a);
+    }
+    /* P2-12: the page's action shows the size estimate first, then progress; Esc cancels (nothing published). */
+    fixture();f.installed=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs==1&&strstr(f.collect_text,"KB")&&strstr(f.collect_text,"removed"));
+    assert(f.progress_seen>0&&f.publishes==1&&strstr(a.status_line,"CIUKILOG.ZIP"));
+    free(f.zip);f.zip=NULL;st_free(&a);
+    fixture();f.installed=1;f.cancel_on_collect=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs==1&&f.progress_seen>0&&!f.publishes&&!f.writes&&strstr(f.records,"action=collect_logs result=cancelled"));
+    assert(a.page==ST_PAGE_RESCUE&&strstr(a.status_line,"nothing was saved"));
+    st_free(&a);
+    fixture();f.installed=1;f.decline_collect=1;raw_fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_COPY_LOGS);
+    assert(f.collect_dialogs>=1&&!f.publishes&&!f.writes&&!f.progress_seen&&strstr(f.records,"action=collect_logs result=declined"));
+    st_free(&a);
+    puts("PASS fx-testerlogs rescue round 3: the collection generates the Hardware Report and protects its hardware values, unreadable crash reports and profile enumeration failures named, program names only with provenance, size estimate before, progress during, Esc cancels with nothing published");
+}
 static void memory_failures(void){
     for(unsigned failure=1;failure<=4;failure++) {
         fixture();fail_allocation=failure;allocation=0;init();fail_allocation=0;
         assert(a.page==ST_PAGE_FAILED&&a.failed_class==SETUP_ERR_MEMORY);no_writes();
         assert(strstr(f.records,"status=stopped reason=memory key=start"));
-        if(!a.file){char result[200];assert(st_rescue_copy(&a,result,sizeof(result))<0);no_writes();}
+        if(!a.file){char result[200];assert(st_rescue_collect(&a,result,sizeof(result))<0);no_writes();assert(!f.publishes);}
         st_free(&a);
     }
     fixture();init();summary();setup_fake.prepare_result=-SETUP_ERR_MEMORY;
@@ -687,7 +772,9 @@ static void unattended(void){
     assert(strstr(f.written,"reason=missing_answer key=UserPassword")&&!setup_fake.execute_calls);st_free(&a);
     fixture();f.usb_inf="[Setup]\nVersion=1\nUnknown=yes\n";init();assert(a.page==ST_PAGE_STATUS);assert(strstr(f.records,"status=stopped reason=unknown_key key=Unknown"));assert(f.writes==1&&!strcmp(f.last_path,"F:\\SETUP.STS"));assert(!setup_fake.execute_calls);st_free(&a);
     fixture();f.usb_inf="[Setup]\nVersion=1\n";init();assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_MISSING));st_free(&a);
-    fixture();init();char result[200];assert(!st_rescue_copy(&a,result,sizeof(result)));assert(f.writes==2&&!setup_fake.execute_calls);assert(!st_save_report(&a,result,sizeof(result)));st_free(&a);
+    /* fx-testerlogs round 3: the raw copy is retired; the rescue's log export is the filtered archive, USB only. */
+    fixture();init();char result[200];assert(!st_rescue_collect(&a,result,sizeof(result)));assert(f.publishes==1&&!f.writes&&!setup_fake.execute_calls);
+    assert(!st_save_report(&a,result,sizeof(result))&&f.writes==2);free(f.zip);f.zip=NULL;st_free(&a);   /* HARDWARE.TXT and the report the collection generated */
     fixture();char without_erase[2048];snprintf(without_erase,sizeof(without_erase),"%s",valid);char *erase=strstr(without_erase,"EraseDisk=yes\n");assert(erase);memmove(erase,erase+14,strlen(erase+14)+1);
     f.usb_inf=without_erase;f.disks[0].part_count=0;f.disks[0].occupied=1;init();assert(a.page==ST_PAGE_STATUS&&!strcmp(a.status.reason,SETUP_ST_CONSENT));assert(!setup_fake.execute_calls);st_free(&a);
     puts("PASS CD precedence, unattended completion/status, USB-only rescue");
@@ -987,4 +1074,4 @@ static void caretblink_case(void)
     du_window_focus(&ui,0);assert(!du_active_text_caret(&ui).w);st_free(&a);
     puts("PASS Setup caret: secret canvas, exact rate, rectangle-only renderer, steady, focus and production loop tick");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();rescue_collect();rescue_collect_round3();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

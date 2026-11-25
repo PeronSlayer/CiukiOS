@@ -278,3 +278,196 @@ lines and 17 input events.
   mistaken for an archive and the next collection does not touch it.
 - QEMU and hardware runs are still the lead's: the Rescue raw-sector read on a
   real installed disk and the NTFS/network destinations are host-tested only.
+
+## Round 3 (2026-11-25): second design-conformance review
+
+The lead's Codex review of the round-2 merge `f8ed3c273`
+(`build/codex/review-testerlogs-2.md`) found five P1 and seven P2 deviations.
+All twelve are closed below on `wt/testerlogs` at `f9f99b42b`, each with a host
+test that fails on the round-2 sources, following the lead's round-3 decisions
+(directive section "Round 3"). Host evidence only.
+
+### Sources added in round 3
+
+| Source | What it establishes | Decision |
+| --- | --- | --- |
+| IANA Root Zone Database, <https://data.iana.org/TLD/tlds-alpha-by-domain.txt> (version 2026112302, 1,435 delegated TLDs, read 2026-11-25) | `ax`, `cab`, `cat`, `com`, `map`, `md`, `mov`, `new`, `py`, `run`, `sh`, `so` and `zip`, all file extensions the round-2 filter exempted, are delegated top-level domains | Lead decision P1-4: a file extension exempts a dotted name only inside a token parsed as a file path; everywhere else a dotted name with an alphabetic last label is a host, in every record. |
+| [MS-DTYP] "UNC" (<https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/62e862f4-2a51-452e-8eeb-dc4ff5ee33cc>): `UNC = "\\" host-name "\" share-name [ "\" object-name ]`, `host-name = IPv6address / IPv4address / reg-name`, `share-name = 1*80pchar` | The first two components of a UNC path are the remote computer (a name or an address) and the share | `unc_at`: `\\<computer>\<share>\...`, the object name filtered as a user's files. |
+| Microsoft, "Naming Files, Paths, and Namespaces" (<https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file>): UNC names "always start with two backslash characters"; the `\\?\` prefix sends the rest "straight to the file system"; `\\.\` "will access the Win32 device namespace" | `\\.\PhysicalDrive0` and `\\?\C:\...` are not UNC; `\\?\UNC\server\share\...` is the long UNC form | Device and file-namespace prefixes are skipped and the path after them filtered; `\\?\UNC\` is treated as UNC. |
+| Windows 98 Resource Kit ch. 11 (`build/rskt/wrkc11_1.htm`, Point and Print: "the universal naming convention (UNC) path (in the form \\ server \ volume \ directory)") and ch. 17 (`wrkc17_7.htm`, NET.CFG: "NODE ADDRESS 12-digit media access control address assigned to the network adapter") | The Windows 98 forms testers' records carry; an IPX node number is the adapter's MAC | UNC rule above; the `[dos-ipx] src=/dst=` node numbers (12 hex digits, `src/kernel/vm/dosvm_network.c`) and the `network.node:socket` IPX text form (`src/kernel/net/lwip/sockets.c`) are link addresses (`<mac>`, `<ipx>`). |
+| `docs/design/self-test.md` section 4 (SELFTEST.LOG: `PASS <id> key=...` and its FAIL, SKIP forms, detail lines `<id> key=...`) and `docs/design/area-selftest.md` (CHECK, ROW, SHOT, RUNNING; `[areatest] begin <id>`) | The self-tests' own dotted identifiers (`display.mode`, `games.worms`) | Lead decision P1-4: the two-label exception applies only to these records. |
+| `docs/design/program-ownership.md` and `apps/control/programs_owned.inc` (`CIUKOWN1` records in the profile's `AppData/Installations/*.own`), `docs/design/native-layout-contract.md` (machine folders PROGRAM_FILES, SYSTEM, COMPAT_WINDOWS, the games folder) | The installed-programs ledger and the program and system roots | Lead decision P1-2: the provenance of a program name. |
+| `src/kernel` `task_create_kernel`, `task_create_user` and lwIP `sys_thread_new` literals; lwIP 2.2.1 `opt.h` default `TCPIP_THREAD_NAME "tcpip_thread"`; every `"[tag]"` format string of `src/kernel`, `apps` and `sdk` (`"[ata%u]"`, `"[en%u]"` numbered) | The kernel's own task names and the record tags CiukiOS components write | `kernel_tasks` and the one tag table `component_tags` in `scrub.c`, checked against the sources by `tests/host/test_testerlogs.py`. |
+
+### The filter, round 3 (apps/hwreport/scrub.c)
+
+- **One tag table.** `component_tags` lists every record tag of a CiukiOS
+  component (167 entries) with its class: input events, device (hardware
+  identification kept), system, plus process (its `name=`/`from=`/`to=`/`top=`
+  name a program), network (`src=`/`dst=`/`node=` are link addresses) and
+  self-test (dotted ids). Only these keep their prose. A `[console]` or
+  `[user N]` line led by any other tag is program output; a record with an
+  unknown tag keeps its key names and filtered values and every other run of
+  words becomes `<text>`; once a line meets an unknown tag, a later known tag
+  does not restore trust. The two untagged console formats of CiukiOS's own
+  command-line tools (`sectest `, `ciuki-update `) stay records, as in round 2.
+- **Program names need provenance.** A program, module or task name stays
+  when its path lies under the program or system roots, when it is a kernel
+  task (`kernel_tasks`, `ata0`, `usb-00:1d.0`), or when it is in
+  `hr_identity.programs`: the program and module files the collector finds
+  under `/Programs`, `/Program Files`, `/Games`, `/Windows`, `/System` and the
+  native spellings (depth 3, 6,144 entries; Rescue: the installed disk, 160
+  folders) and the profile's installed-programs ledger. Records truncate names,
+  so a cut of six bytes or more ("quake3.e", "storage-") and the name without
+  its extension ("hl") match too; a known personal name inside never does. A
+  pid, `-` or `none` stays; an unquoted multi-word value ("app=My Game") is
+  one name.
+  This covers the crash-report labels (`Executable:`, `Program:`, `Module:`),
+  the process keys (`exe`, `module`, `image`, `program`, `process`, `task`,
+  `resched_task`, `comm`, `app`, ...), `name`/`from`/`to`/`top` of process
+  records, and every token with an executable or module extension. Anything
+  else is `<program>.ext`.
+- **No numeric exception for personal fields.** `user=`, `account=`,
+  `password=`, `text=`, `host=`, `ssid=`, `mac=`, ... are replaced whatever
+  the value (`0`, `-`, `123456`); `hr_identity_add` keeps numeric names, so an
+  account `424242` is replaced wherever it appears as a word.
+- **Host names.** Dotted names of any top-level domain are hosts in every
+  record; two labels stay only in the self-tests' own records; a file
+  extension exempts a name only inside a path field or the value of a file
+  key (`file`, `path`, `filename`, `source`, `src`, `dest`, `dst`, `target`,
+  `log`, `script`, `library`, `driver`, `font`, `archive`, `config`, `ini`,
+  `*_file`, `*_path`).
+- **UNC.** `\\<computer>\<share>\<name>...`, also `//host/share/...`,
+  `\\?\UNC\...` and an IPv6 host.
+
+### The twelve findings
+
+| # | Finding | Fix | Test (fails on round 2) |
+| --- | --- | --- | --- |
+| P1-1 | any bracketed tag kept console prose | one tag table; other tags are program output or unknown records | `testerlogs_review3_test.c` P1-1 (9 cases); `test_component_tags_cover_the_sources` |
+| P1-2 | code-shaped private executable names kept | provenance (roots, ledger, kernel tasks) for every program, module and task name | P1-2 (13 cases + 1 ledger check); `testerlogs_native_test.c` round 3; `setup_test.c` round 3 (Rescue walk) |
+| P1-3 | `"0"` and numbers kept in personal fields; numeric names dropped | no exception; numeric names kept | P1-3 (3 cases) |
+| P1-4 | `alice.zip`, two-label hosts in system prose | hosts everywhere; extensions only in file paths; two labels only in self-test records | P1-4 (6 cases) |
+| P1-5 | UNC computer/share names kept | `unc_at` (and IPX/node MAC forms) | P1-5 (9 cases) |
+| P2-6 | Rescue replaced the SMBIOS vendor equal to an account name | `hr_identity_protect_report` over the generated report, plus CPU, display and disk strings | `setup_test.c` round 3; review3 P2-6 |
+| P2-7 | off-FAT publication showed an empty final ZIP | the completed temporary takes the next free name with one rename; no reservation | `testerlogs_native_test.c` round 3 (`visible_empty`) |
+| P2-8 | unreadable Rescue crash report recorded `ok size=0` | the plan probes every crash report | review3 P2-8; `setup_test.c` round 3 (actual adapter) |
+| P2-9 | an unreadable BOOT.LOG discarded its readable segments | a boot is present when its main log or a segment is; segments planned and the last boot classified from the newest one | review3 P2-9 |
+| P2-10 | failed profile-root listing silently dropped | `hr_bundle_plan_failed`: every listing error (not ENOENT) and every limit reached is a failed or omitted item; the plan's own listing error too | review3 P2-10 (2 cases); `setup_test.c` round 3 (`-EIO`, `-EOVERFLOW`) |
+| P2-11 | Rescue's CIUKIREP.TXT only after viewing | the collection runs the report program itself (`st_rescue_report_fetch`) | `setup_test.c` round 3 |
+| P2-12 | Rescue had no estimate, progress or Cancel | `st_rescue_prepare` / `st_rescue_run`; a confirmation with what is included and removed and the expected size, progress on the page, the button reads Cancel, Esc cancels, nothing is published unless complete | `setup_test.c` round 3 (estimate, progress, Esc, decline) |
+
+`st_rescue_copy` is retired with its `copy_file` and `make_dir` host
+operations: no unfiltered log path remains in Setup.
+
+Evidence against the round-2 sources (`git archive HEAD` of `f9f99b42b`
+into `build/host/r3`, deleted afterwards): `testerlogs_review3_test.c` reports
+**41 of its 49 round-2-buildable cases failed** (rerun after the class audit
+below: 35 of the 42 review cases and 6 of the 7 audit cases; the 8 passing are
+keep-side checks such as `\\.\PhysicalDrive0` and `KERNEL32.DLL`, or cases
+round 2 already handled); the Setup round-3 block, made non-fatal in that copy
+(measured before the class audit), reports **12 of
+its 16 executed checks failed** (the 4 passing ones are "the collection
+completes" preconditions); the adapter test stops at `assert(!visible_empty)`.
+
+### Real-log calibration (round 3; private T23 logs of 2026-11-22, read in place, counts only)
+
+- 26,011 lines: no line with a tag outside `component_tags` (the numbered
+  `[ata0]`...`[ata7]` were the only tags missing from the round-2 lists).
+- 0 IPv4, MAC, e-mail, profile-path or 12-hex node patterns left; 33
+  program-output lines, 1,186 `<text>`, 32 `<host>`.
+- Program names: with no provenance at all 3,567 are replaced; with the
+  image's program files (approximated from the build manifest and build
+  scripts) and the three games installed on that machine, 227 remain
+  (third-party and service names outside that approximation; the collector's
+  walk sees the machine's real folders).
+
+### Class audit: user folders inside the Windows folder
+
+Auditing the class of P1-2 (provenance) and the profile-path rule against the
+Windows 98 model found one more way in. The Windows 98 Resource Kit, ch. 7
+(`build/rskt/wrkc07_3.htm`, User Profiles), lists the per-user folders of a
+profile (Application Data, Cookies, Desktop, Favorites, History, My Documents,
+NetHood, Recent, Start Menu, Temporary Internet Files); without personalized
+profiles they are the folders of the Windows folder itself, and ch. 5
+(`wrkc05_4.htm`) gives the default `TEMP=C:\WINDOWS\TEMP`. CiukiOS uses the
+same compatibility spellings (`native-layout-contract.md`: `/Windows/Profiles`
+is the Users alias, `/Windows/Desktop` the shared desktop, `/Windows/Start
+Menu` the shared Start menu). Round 3 kept every path under `/windows/`
+verbatim and let the program walks reach `/Windows/Desktop` and
+`/Windows/Profiles/<user>/...` (depth 3), so a letter on that desktop kept its
+file name and a private program there gained provenance.
+
+- `scrub.c`: those folders (and `/windows/temp/`, `/windows/sendto/`) are data
+  anchors, matched before the program root `/windows/`: their file names are
+  `<name>.ext`, system folder names kept. `C:\WINDOWS\SYSTEM\...` is unchanged.
+- `hr_program_folder_skip` (`bundle.h`): the desktop walk (`collect.c`) and the
+  Rescue walk (`rescue.c`) never enter a profile root or a per-user folder.
+- Tests that fail without the change: `testerlogs_review3_test.c` "audit"
+  (6 of 7 cases fail on a copy with only this change reverted;
+  `KERNEL32.DLL` is the keep-side case), `testerlogs_native_test.c` ("a user's
+  file gained provenance: diario.exe"), and the Setup round-3 block (with
+  `E:\WINDOWS\Desktop\diario_privato.exe` on the installed disk the private
+  program's crash report kept its name).
+
+### Display driver names (lead addendum, 08:47)
+
+`tests/host/test_display_driver_names.py` (DM12: no graphics-family names in
+generic sources) failed on the integration at the round-2 lines that list the
+display drivers' own record tags (`bundle.c` driver-state digest, `scrub.c`
+tag table) and, in round 3, the two 3D probe task names. The test's scope
+note allows, in files that mix display with other subjects, only exact
+declarative lines listed in its `EXACT` table, never a whole file. The chip
+tags now sit on one dedicated line in each table (`bundle.c`: the four tags
+of the display digest; `scrub.c`: the nine display-driver entries of
+`component_tags` and the line `"savage-3d-probe","unichrome-3d-probe",` of
+`kernel_tasks`), and those three lines are listed in `EXACT` with the reason
+(log record identity, not display policy); `test_allowlist_is_current` keeps
+them honest. The tables' contents and order-independent lookups are
+unchanged, `test_component_tags_cover_the_sources` still parses them, and
+the native-layout fingerprint of the re-wrapped `kernel_tasks` line was
+recomputed (same classification). Before: 1 failure, 9 lines; after: 4 OK.
+
+### Decisions (round 3)
+
+- The lead's round-3 decisions replace round-2 decisions 3 (bare program
+  names) and 4 (two-label host names) and the round-1 decision on
+  `st_rescue_copy`.
+- "A token parsed as a file path" is a path field, the value of a file key,
+  or a program or module name with provenance; a bare `BOOT.LOG` in prose is
+  now a host (15 such tokens in the calibration logs).
+
+### Remaining (round 3)
+
+- The Uninstall registry is not read (no registry client in the collector or
+  in Setup offline): a program registered only there and installed outside the
+  program roots is replaced, never kept.
+- Folder names of paths outside the profile, data and program roots (a USB
+  stick's `/mnt/e/...`) keep their code-shaped components; the program name in
+  them needs provenance. A code-shaped data file name in a file key
+  (`file=notes_2026.zip`) is kept.
+- Off FAT, two collections publishing at the same moment can choose the same
+  free name (CiukiOS has no rename that refuses an existing target).
+- Setup's Hardware report button (`st_save_report`, f9-07) still writes
+  HARDWARE.TXT (partition and volume labels) and CIUKIREP.TXT to USB without
+  this filter.
+- Start-menu shortcut names under `/Windows/Start Menu` (as already under a
+  profile's Start Menu) are now `<name>.lnk`, installed programs' shortcuts
+  included.
+- QEMU and hardware runs are the lead's.
+
+### Verification (round 3)
+
+Exact commands and exit codes: `build/codex/testerlogs-report.md`. On the final
+sources: the testerlogs suite (review3 0 of 57 failed), Setup (146 PASS, 68
+frame goldens), the four l10n lanes and catalog checks, the area self-test,
+the Startup menu, the boot-log and black-box host tests, the native-layout gate
+and test, the display-driver-names test and the desktop icon-audit, icons and
+v3 suites pass; all 24 hwreport and Setup C files compile for i686 with
+`-Werror` and the 4 KiB frame limit. Pre-existing reds, as in rounds 1-2:
+`test_hwreport.py` `test_smbios_identity` (`task.h:345`), `test_desktop.py`
+`test_control_display_modes` (Control Panel combo) and
+`test_payload_fixture_growth_and_license_readback` (build artifact absent in
+this worktree). The accessories
+suite's `test_update` failed once under load and passed alone (a worker-thread
+timing test of the Update accessory, outside this lane).

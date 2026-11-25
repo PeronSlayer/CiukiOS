@@ -1997,3 +1997,177 @@ PATCHES.md row); the layer's PCI vocabulary, `drm_gem_ttm_helper.c`,
 | PAT at boot | host-tested sequence (13.1) | boot smoke; boards' `[mm] pat` line |
 | svga family module | links, imports/exports and opcode audit (14.9) | CiukiOS loader run on an SVGA II host |
 | IRQ route | host model | fx-legacydrm merged, then a module owner calling `linuxdrm_kernel_irq_route` |
+
+## 15. fx-r300 lane note (2026-11-25)
+
+(Numbered 13 on the integration branch; renumbered 15 when the round-6
+merge joined it with this lane's sections 13 and 14.)
+
+Recorded by the R300 lane (round 2); it amends no decision of this contract.
+
+- **7.1 composition, first lane.** The oracle re-run with
+  `-Dgallium-drivers=swrast,r300` left the core entries of
+  `sdk/gallium/manifest.json` identical (host profile, 14 core libraries,
+  49 generators); the lane added `libr300`, `libradeonwinsys` and upstream's
+  `libgalliumvl_stub` (r300 references the `vl_*` video-buffer helpers; the
+  stub is what upstream's pipe-loader and xa targets link when no video
+  frontend exists). `derive_manifest.py` now refuses a re-derivation that
+  changes the core (`core_identity`).
+- **7.3 frontend amendment.** `visual_of` chose the depth-bits-last 24-bit
+  layouts (`Z24X8`, `Z24_UNORM_S8_UINT`) unconditionally; r300 supports only
+  `X8Z24`/`S8_UINT_Z24_UNORM`, so no 24-bit depth visual could be created on
+  it. The frontend now takes the depth-last layout when the screen supports
+  it and the depth-first one otherwise, as Mesa's DRI frontend does
+  (`src/gallium/frontends/dri/dri_screen.c:184-215`, `394-402`); softpipe's
+  choice is unchanged.
+- **7.4 personality.** Until gpuplat round 2 publishes the module's libdrm
+  personality, `sdk/gallium/drm_thin.[ch]` (marked as a thin adapter) gives
+  the r300 family `drmIoctl`, `drmCommand*`, `drmGetVersion`/`drmFreeVersion`
+  and refused PRIME on the display's `ioctl` callback. The Mesa radeon winsys
+  needs real descriptor semantics from it: it duplicates the descriptor
+  (`os_dupfd_cloexec`, `radeon_drm_winsys.c:848`), keys its winsys table by
+  `fstat` identity (`util/u_hash_table.c` `hash_fd`/`equal_fd`), closes its
+  duplicate, and calls `ioctl(fd, DRM_IOCTL_GEM_FLINK)` directly
+  (`radeon_drm_bo.c:1346`). The host profile meets this with a memfd per
+  device; the CiukiOS profile's personality must provide `dup`/`fstat`/
+  `close`/`ioctl` on DRM descriptors. libdrm is pinned at 2.4.110 for the
+  lane (`third_party/libdrm-2.4.110-radeon`, `radeon_surface.c` compiled with
+  libdrm's own meson flags).
+- **4.3–4.5, 4.7 kernel side (thin adapters).** The radeon module's TTM,
+  GEM, dma-fence and dma-resv calls are served in round 2 by family-local
+  thin adapters with upstream semantics
+  (`src/kernel/drivers/video/radeon_kms/{fence,ttm,gem,device}.c`; the list
+  of functions, upstream files and deliberate differences is
+  `docs/design/f7-family-radeon-r300.md` 10.3), so no symbol is left for this
+  layer at link time. They are to be replaced by the shared compiled
+  services; their seams follow this contract: the VRAM manager only inside
+  the owner's 3D heap (4.4), GTT pages mapped for clients and VRAM objects
+  moved to GTT at map time with revocation on moves and handle close (4.3,
+  decision D2), every wait bounded (4.5). For 4.7 the R300 lane asks that
+  the shared IRQ service deliver a claimed line's handler threaded and
+  serialized with every other entry into the module (line masked until the
+  handler acked the device, as Linux `IRQF_ONESHOT`), because the modules'
+  locks are not interrupt-safe (f7-family-radeon-r300.md 10.7, D10).
+- **7.4 personality, round 3 of the lane (2026-11-25).** The thin
+  `sdk/gallium/drm_thin.[ch]` is removed: `r300.c` opens its device with
+  this contract's `cg_drm_open` (`libdrm.c`). `cg_drm_open` keeps the
+  `cm_display` pointer it is given while the frontend passes its caller's
+  display (`cm_create`'s argument; a local of `cm_device_context`), so
+  `r300.c` opens the device on its own copy of the display, kept in the
+  screen's slot until the device is closed. Hardware families of other
+  lanes need the same care, or `cg_drm_open` could copy the display.
+- **7.4 mappings.** `libradeonwinsys` is compiled with `drm_platform.h`
+  forced in (`sdk/gallium/build.py` `LIBRARY_FORCED_INCLUDE`, listed in
+  `third_party/mesa-21.3.9/PATCHES.md`): `radeon_bo_do_map`'s `os_mmap`
+  (`radeon_drm_bo.c:473`) becomes `CG_DRM_IOCTL_MAP`. The host test's
+  scripted kernel answers `GEM_MMAP` as `radeon_mode_dumb_mmap` (offset =
+  the vma node's first page in the ILP32 offset space) and `MAP` as
+  `drm_gem_mmap` (exact node start, length within the node, read/write
+  only), which is the behaviour the kernel side of 4.3 must have.
+- **Two libdrm header pins in the module.** The glue reads
+  `third_party/libdrm-headers` (2.4.134, gpuplat: `xf86drm.h`, `drm.h`)
+  first and libdrm 2.4.110's `radeon_drm.h`; the lane libraries read
+  2.4.110's `xf86drm.h`/`drm.h`. The declarations that cross the boundary
+  (`drmIoctl`, `drmCommand*`, `drmGetVersion`/`drmVersion`, `struct
+  drm_version`, `struct drm_gem_close`) are identical in both; one pin
+  (decision D-G5 of the lane) is still open.
+- **Seam, 64-bit host.** `drm_wire.c` names the caller's argument by a
+  32-bit address and refuses one above 4 GiB, so on the 64-bit host the
+  module's `cm_device_context` for `CG_FAMILY_R300` is refused at the wire
+  (tested, bounded); the wire itself is tested `-m32`
+  (`tests/host/gallium_r300_wire.c`), and the r300 host test drives the
+  scripted device through `display.ioctl` directly.
+
+- **4.1–4.5, kernel side, round 3 of the lane (2026-11-25).** The radeon
+  module is the first whole module on the layer: its 26 upstream units
+  compile against `include/ciuki_linuxdrm.h` and the vendored upstream
+  headers, bind through `linuxdrm_bind` with the module's own probe
+  (`drm_dev_alloc`/`drm_dev_register` run unchanged), open clients with
+  `linuxdrm_open`, dispatch through `linuxdrm_ioctl` → the driver's
+  `unlocked_ioctl` → upstream `drm_ioctl`, and take 87 names from the
+  layer (DRM core, GEM, vma manager, dma-fence, dma-resv, services); the
+  family's thin `gem.c`/`fence.c` are gone, `ttm.c` waits for 4.4, and a
+  family overlay header carries what the layer does not have yet (PCI,
+  register BAR, contiguous DMA, firmware, IRQ;
+  `f7-family-radeon-r300.md` 11.1). `combine_module` links it with only
+  the kernel libc left. Requests to this contract from that move:
+  (a) `adapter.c` opens each CiukiOS client on the **primary** minor; only
+  the first becomes master/authenticated (`drm_master_open`), so a second
+  GL client of a module whose ioctls are `DRM_AUTH|DRM_RENDER_ALLOW` gets
+  `-EACCES`; the radeon glue opens the **render** minor (r300 lane D13);
+  (b) `linuxdrm_platform.step` is global, while the polled interrupt is
+  per device: with more than one whole module linked, the step needs to
+  be an owner/device hook (D14); (c) neutral answers radeon needed on
+  admitted paths and keeps in its `excluded.c` until the layer has them:
+  `drm_vblank_init` (0, no vblank record), `drm_mode_object_find` (NULL:
+  reached by a client through the CS checker's vline packet, so never a
+  trap), `drm_modeset_lock_all/unlock_all`, `drm_need_swiotlb` (false),
+  `drm_firmware_drivers_only`. The layer's faithful `schedule_timeout`
+  also exposed upstream radeon's 30 s `GEM_WAIT_IDLE` after a lockup
+  (r300 lane D12).
+- **Section 12 services, round 4 of the lane (2026-11-25).** The radeon
+  module now uses the layer's TTM, page/DMA/io-mapping, AGP, IRQ, vblank
+  and firmware services and nothing of its own in their place
+  (`f7-family-radeon-r300.md` 12.1: 159 names from the layer; the thin
+  `ttm.c` and the family DMA/firmware/IRQ glue deleted). Findings and
+  requests to this contract:
+  (a) **`drm_gem_ttm_helper.c`** (Linux's `drm_ttm_helper`,
+  `drm_gem_ttm_vmap/vunmap/mmap`, used by radeon, nouveau and vmwgfx) is
+  not in the layer; the lane vendors it unchanged and compiles it into
+  its module — proposal: compile it once here (r300 D16);
+  (b) **`agp_copy_info`** leaves `agp_kern_info.device` NULL, which
+  `radeon_agp_head_info` dereferences (radeon_agp.c 210-211, the
+  host-bridge quirk table); the lane interposes the call and fills the
+  host bridge from `linuxdrm_agp_info.vendor/device` (r300 D17);
+  (c) **AGP aperture**: radeon maps GTT objects through the aperture
+  unless the bridge reports `cant_use_aperture` (radeon_agp.c 155,
+  `radeon_ttm_io_mem_reserve`); 12.3 maps nothing outside the owner's
+  BARs, so the kernel's 12.4 seam should report `cant_use_aperture = 1`.
+  Host-tested both ways: with it the AGP GART runs (ring, IB, client
+  objects through the GATT); without it radeon's own fallback re-inits on
+  the PCI GART (radeon_device.c 1443-1453). N8 still argues for the PCI
+  GART by default (r300 D15);
+  (d) the VRAM rule of 12.2 is kept for radeon by interposing
+  `ttm_range_man_init_nocheck` for `radeon_ttm.c` only and holding the VRAM
+  outside the heap with pinned upstream kernel objects before any other
+  VRAM object exists (no layer change needed);
+  (e) client mappings (12.7) are vmas the module keeps, faulted through
+  `ldrm_set_fault_sink` (a name of `port.h` the module declares for
+  itself, as gpuplat's own round-3 test driver does) — a seam function
+  (`linuxdrm_map`/`linuxdrm_fault`) would be cleaner for the next lanes;
+  (f) `CG_DRM_IOCTL_PRESENT` is handled inside the module's
+  `unlocked_ioctl` with the record restated in the glue until N3 moves it
+  to `abi.h`; MAP/UNMAP stay the kernel transport's (the module answers
+  `-ENOTTY` to any other non-DRM request type).
+- **Round 5 of the lane (2026-11-25), interface notes.** (a) radeon2d's
+  render3d backend for R300+ (`radeon2d/kms_owner.c`) is the second owner of
+  4.1's adapter after fx-svga's: `linuxdrm_ciuki_register` at attach with no
+  device, the module bound in the render3d reserve and given to the adapter,
+  no `present_bo` (the module's own PRESENT runs the writers' wait and D7).
+  (b) A whole module's bind may find the layer already initialised by
+  `linuxdrm_kernel_init` (one platform per boot): `radeon_kms_bind` takes
+  `linuxdrm_init`'s -EBUSY as success. (c) 4.5: a module's lockup detection
+  must fire inside `LINUXDRM_UNBOUNDED_WAIT_MS` (10 s) for its lockup path
+  to run on an unbounded wait; radeon's upstream default `lockup_timeout` is
+  also 10 s (checked every 500 ms), so the lane sets 5000 ms and refuses
+  values above 8000 (f7-family-radeon-r300.md 13.5, D19b) — raising the
+  layer's bound would let upstream's default return. (d) There is no seam
+  for an owner to quarantine a bound device; on loss the module disables its
+  own action (`disable_irq_nosync`) and refuses requests (13.3, D20).
+  (e) `LIBRARY_FORCED_INCLUDE` of the 7.4 note above is now the shared
+  `LIBRARY_FORCED_INCLUDES` table (with fx-svga's `libsvgadrm`).
+
+  Round 6 (f7-family-radeon-r300.md 14): (f) `ldrm_ioremap` maps any address
+  of `[bar, bar + bar_bytes)` from `bar_map[b]`, so an owner must map its
+  BAR from offset 0; the kernel's MMIO virtual window is 120 MiB for every
+  device and never freed (`core/vmm.c`), so the R300 lane lends a window
+  spanning BAR0 offset 0 to its heap's end with only the heap mapped and
+  caps the heap at 32 MiB (r300 D21). A layer field naming the mapped
+  sub-range of a BAR (`bar_map_offset`/`bar_map_bytes`, refused outside)
+  would let an owner map only its heap. (g) A module's register file can be
+  larger than what the 2D owner maps for itself: radeon's `r100_mm_rreg`
+  reads every register below 64 KiB directly (radeon.h 2491-2511); the
+  owner must lend the whole register BAR. (h) A module that stops and
+  restarts its engine between sessions must use the upstream
+  suspend/resume subset in full (radeon: the write-back page and the fence
+  location, not only the CP), or ring bookkeeping goes stale.

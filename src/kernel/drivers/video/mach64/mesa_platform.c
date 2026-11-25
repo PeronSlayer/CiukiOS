@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * fx-gap61 (G5) Mach64: platform glue of the drm.git mach64 module port on
  * the existing Mach64 2D owner (driver.c/engine.c). No PCI probe, BAR
- * sizing, PCI command write, bus mastering, AGP, interrupt or CRTC/PLL/LCD
- * access: the module runs in pseudo-DMA (MMIO) mode through the owner's
+ * sizing, PCI command write, bus mastering, AGP or CRTC/PLL/LCD access
+ * (fx-legacydrm: the interrupt instance writes CRTC_INT_CNTL only, on a
+ * firmware-proven routed line): the module runs in pseudo-DMA (MMIO) mode through the owner's
  * register page, its heap is a registry claim of unused VRAM between the
  * scanout and the cursor page, and the 2D context is restored after every
  * submission (X.Org ATIMach64Sync). The firmware's mode, panel programming
@@ -18,6 +19,7 @@
 #include "mesa_drm.h"
 #include "../render3d.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq_kernel.h"
 struct m64_engine *mach64_mesa_display(uint32_t generation);
 static struct {
     struct mach64_mesa_owner owner;
@@ -30,6 +32,12 @@ static struct {
     int claim;
     gen_t claim_generation;
     bool reserved, lost, announced;
+    /* fx-legacydrm: the device instance of the original mach64_irq.c on the
+     * shared DRI1 core (kernel slot DRI1_DISPLAY_SLOT), while a client is
+     * open; irq_claimed while the line's registry claim is held. */
+    struct mach64_mesa *irqdev;
+    struct dri1_device vbl;
+    bool irq_claimed;
 } platform={.claim=-1};
 static bool valid(void)
 {
@@ -65,6 +73,76 @@ static void delay_us(void *ctx,unsigned us)
         __asm__ volatile("pause" ::: "memory");
 }
 static void log_line(void *ctx,const char *line) { (void)ctx; klog("%s",line); }
+/* fx-legacydrm: the interrupt instance's register access, IRQ context too:
+ * CRTC_INT_CNTL (DRM offset 0x418) is its one writable register (the
+ * client's pseudo-DMA allow-list never admits it). All ones once the 2D
+ * owner is gone; a quarantined engine still lets the vblank be acknowledged. */
+#define M64_DRI1_OWNER "mach64-dri1"
+static bool irq_valid(void)
+{
+    return platform.engine && platform.engine->active && platform.engine->fb.generation==platform.owner.generation;
+}
+static uint32_t irq_read(void *ctx,unsigned reg)
+{
+    (void)ctx;
+    if (!irq_valid() || reg>=MACH64_MESA_REGISTER_BYTES || (reg&3u)) return UINT32_MAX;
+    return platform.engine->io.read(platform.engine->io.ctx,0x800u+reg);
+}
+static int irq_write(void *ctx,unsigned reg,uint32_t value)
+{
+    (void)ctx;
+    if (!irq_valid() || reg!=0x418u) return -EACCES;
+    platform.engine->io.write(platform.engine->io.ctx,0x800u+reg,value);
+    return 0;
+}
+static void *irq_alloc(void *ctx,size_t n) { (void)ctx; return platform.service ? platform.service->host.alloc(platform.service->host.ctx,n) : NULL; }
+static void irq_free(void *ctx,void *p) { (void)ctx; if (platform.service) platform.service->host.free(platform.service->host.ctx,p); }
+/* drmCtlUninstHandler (atidri.c ATIDRICloseScreen 1356), then the line's claim. */
+static void irq_remove(void)
+{
+    if (platform.irqdev) {
+        (void)mach64_mesa_irq_uninstall(platform.irqdev);   /* refused: a gated member, retried below */
+        mach64_mesa_irq_destroy(platform.irqdev); platform.irqdev=NULL;
+    }
+    platform.owner.irq=0;
+    if (!platform.irq_claimed) return;
+    (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);
+    int e=dri1_kernel_release(DRI1_DISPLAY_SLOT);
+    if (e) klog("[3d] mach64-mesa irq release result=%d",e); else platform.irq_claimed=false;
+}
+/* xf86-video-mach64 6.9.6 atidri.c 923-955 ATIDRIIrqInit after
+ * ATIDRIKernelInit: drmCtlInstHandler, "Falling back to irq-free operation"
+ * on failure. Without a firmware-proven level route or on any failure the
+ * module stays irq-free (MACH64_PARAM_IRQ_NR 0, Mesa VBLANK_FLAG_NO_IRQ). */
+static void irq_install(void)
+{
+    if (platform.irqdev) return;   /* installed for the open client already */
+    platform.owner.irq=0;
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci || !platform.service) return;
+    if (platform.irq_claimed) irq_remove();   /* a refused removal: retry first */
+    if (platform.irq_claimed) return;
+    const struct mach64_mesa_host h={.alloc=irq_alloc,.free=irq_free,.read=irq_read,.write=irq_write};
+    platform.irqdev=mach64_mesa_irq_create(&h);
+    if (!platform.irqdev) return;
+    int line=dri1_kernel_claim(DRI1_DISPLAY_SLOT,pci,M64_DRI1_OWNER),e=line<0?line:0;
+    if (!e) {
+        platform.irq_claimed=true;
+        e=mach64_mesa_irq_init(platform.irqdev,&platform.vbl,&dri1_kernel_platform,DRI1_DISPLAY_SLOT);
+        if (!e) e=dri1_kernel_bind(DRI1_DISPLAY_SLOT,&platform.vbl);
+        if (!e) e=mach64_mesa_irq_install(platform.irqdev,(unsigned)line);
+    }
+    klog("[3d] mach64-mesa irq pin=%u line=%d result=%d",pci->irq_pin,line,e);
+    if (!e) { platform.owner.irq=(uint32_t)line; return; }
+    if (line>0 && platform.vbl.irq==(unsigned)line) return;   /* free_irq refused: member and claim kept */
+    irq_remove();
+}
+static void release_irq(void *ctx) { (void)ctx; irq_remove(); }
+static int wait_vblank(void *ctx,struct dri1_wait_vblank *w)
+{
+    (void)ctx;
+    return platform.irqdev && platform.owner.irq ? mach64_mesa_irq_wait_vblank(platform.irqdev,w) : -EOPNOTSUPP;
+}
 static void lost(void *ctx,const char *why,int e)
 {
     (void)ctx;
@@ -139,6 +217,7 @@ static int initialize(void *ctx,const struct mach64_mesa_config *c)
     }
     platform.engine->io.drain(platform.engine->io.ctx);
     e=guards(NULL,c);
+    if (!e) irq_install();
     if (!e) klog("[3d] mach64-mesa open width=%u height=%u color=%u depth=16 pitch=%u front=%u back=%u depth_offset=%u texture=%u texture_bytes=%u granularity=%u mode=pseudo-dma",
         c->width,c->height,c->color_bits,c->pitch,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->texture_log2_granularity);
     return e;
@@ -251,7 +330,7 @@ static int prepare(uint32_t generation)
     platform.owner=(struct mach64_mesa_owner){.chipset=pci ? pci->device : 0,.generation=generation,.ready=1,
         .read=read_register,.write=write_register,.delay=delay_us,.memory=memory,.restore=restore,
         .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.lost=lost,
-        .enter=section_enter,.leave=section_leave};
+        .enter=section_enter,.leave=section_leave,.release=release_irq,.wait_vblank=wait_vblank};
     platform.device=(struct mach64_mesa_device){.owner=&platform.owner,.heap_first=first,.heap_bytes=end-first};
     if (!platform.announced) {
         platform.announced=true;

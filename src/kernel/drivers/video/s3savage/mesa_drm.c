@@ -177,8 +177,11 @@ static int in_heap(const struct mesa_drm_config *c,uint32_t at,uint64_t bytes) {
 static int disjoint(uint32_t a,uint64_t na,uint32_t b,uint64_t nb) {
     return (uint64_t)a+na<=b || (uint64_t)b+nb<=a;
 }
+/* fx-savagefam: every chip the X.Org DDX runs DRI on (xf86-video-savage
+ * 2.3.9 savage_driver.c 3286-3292): S3_SAVAGE3D .. S3_SUPERSAVAGE; the
+ * Savage2000 is not in that list. */
 static int config_valid(const struct mesa_drm_config *c) {
-    if (c->chipset!=S3_SUPERSAVAGE || !c->width || !c->height || c->width>2048 || c->height>2048 ||
+    if (c->chipset<S3_SAVAGE3D || c->chipset>S3_SUPERSAVAGE || !c->width || !c->height || c->width>2048 || c->height>2048 ||
         (c->color_bits!=16 && c->color_bits!=32) || (c->depth_bits!=16 && c->depth_bits!=24) ||
         !c->heap_bytes || (c->heap_first&4095) || (c->heap_bytes&4095) ||
         (uint64_t)c->heap_first+c->heap_bytes>32u*1024u*1024u) return 0;
@@ -213,6 +216,65 @@ static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
     if (w>=edge) return w*edge*bpp;
     return edge*h*bpp;
 }
+/* fx-savagefam: an enabled texture's whole footprint inside the client's
+ * card or AGP texture heap. Location bits as savage_state.c
+ * savage_verify_texaddr: bit 1 set, bit 2 clear; bit 0 selects AGP (Mesa
+ * savagetex.c ORs 0x1 for SAVAGE_AGP_HEAP). */
+static int texture_in_heap(struct mesa_drm *m,uint32_t address,unsigned bytes) {
+    uint32_t base=m->config.texture,size=m->config.texture_bytes;
+    if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
+    else if((address&7u)!=2u) return 0;
+    if(!size) return 0;
+    int agp=(address&7u)==3u;
+    address&=~7u;
+    if(!(address>=base && bytes<=size && address-base<=size-bytes)) return 0;
+    /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
+     * footprint has not written yet (mesa_drm.h host.use). */
+    return agp || !m->host.use || !m->host.use(m->host.ctx,address,bytes);
+}
+/* fx-savagefam: the Savage3D/MX/IX texture unit (Mesa 7.11.2 savage_3d_reg.h
+ * savageRegTexDescr_s3d / savageRegTexCtrl_s3d, savagetex.c
+ * savageUpdateTexState_s3d 1580-1720). One unit: TexCtrl (0x1c) texEn bit 16
+ * (Linux SAVAGE_TEXCTRL_TEXEN_MASK), mipmapDisable bit 2; TexDescr (0x1b)
+ * width log2 3:0, height log2 11:8, format 18:16 (the first 8 formats only;
+ * Mesa asserts hwFormat <= 7 and never chooses the paletted 1, 2, 7). The
+ * Savage3D has no maximum mipmap level ("There is no way to specify a
+ * maximum mipmap level", 1683): with mipmapDisable clear the engine reads
+ * every level down to 1x1. Level sizes as Mesa savageTexImageSize /
+ * savageCompressedTexImageSize; on the Savage3D series a vertically
+ * incomplete 32 bpp level (width >= 32, height 8 < the 16-line tile)
+ * advances 2048 bytes per tile (savagetex.c 293-300), which can reach past
+ * the level's own size: the footprint is the furthest byte any level
+ * reaches. */
+static int texture_valid_s3d(struct mesa_drm *m) {
+    uint32_t ctl=m->registers[SAVAGE_TEXCTRL_S3D];
+    if (!(ctl&SAVAGE_TEXCTRL_TEXEN_MASK)) return 1;
+    uint32_t desc=m->registers[SAVAGE_TEXDESCR_S3D];
+    unsigned wlog=desc&15u,hlog=(desc>>8)&15u,fmt=(desc>>16)&7u;
+    if (wlog>11 || hlog>11) return 0;
+    unsigned bpp,compressed=0;
+    switch(fmt) {
+    case 0: bpp=8; compressed=1; break;
+    case 3: bpp=4; break;
+    case 4: case 5: case 6: bpp=2; break;
+    default: return 0;
+    }
+    unsigned max_level=(ctl&4u) ? 0 : (wlog>hlog ? wlog : hlog);
+    unsigned w=1u<<wlog,h=1u<<hlog,offset=0,last=0,reach=0;
+    for(unsigned level=0;;level++) {
+        last=image_size(w,h,bpp,compressed);
+        unsigned extent=last;
+        if (!compressed && bpp==4 && w>=32 && h>=8 && h<16) extent=(w/32u-1u)*2048u+32u*4u*h;
+        if (offset+extent>reach) reach=offset+extent;
+        offset+=last;
+        if(level==max_level) break;
+        w=w>1?w/2:1; h=h>1?h/2:1;
+    }
+    if(!last) offset+=(compressed?4:64)*bpp;
+    if (offset>reach) reach=offset;
+    reach=(reach+2047u)&~2047u;
+    return texture_in_heap(m,m->registers[SAVAGE_TEXADDR_S3D],reach);
+}
 static int texture_valid(struct mesa_drm *m,unsigned unit) {
     uint32_t desc=m->registers[SAVAGE_TEXDESCR_S4];
     if (!(desc&(1u<<(25+unit)))) return 1;
@@ -239,20 +301,8 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     }
     if(!last) bytes+=(compressed?4:64)*bpp;
     bytes=(bytes+2047u)&~2047u;
-    uint32_t address=m->registers[SAVAGE_TEXADDR0_S4+unit];
-    /* Location bits as savage_state.c savage_verify_texaddr: bit 1 set,
-     * bit 2 clear; bit 0 selects AGP (Mesa savagetex.c ORs 0x1 for
-     * SAVAGE_AGP_HEAP). The whole footprint stays in the client's heap. */
-    uint32_t base=m->config.texture,size=m->config.texture_bytes;
-    if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
-    else if((address&7u)!=2u) return 0;
-    if(!size) return 0;
-    int agp=(address&7u)==3u;
-    address&=~7u;
-    if(!(address>=base && bytes<=size && address-base<=size-bytes)) return 0;
-    /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
-     * footprint has not written yet (mesa_drm.h host.use). */
-    return agp || !m->host.use || !m->host.use(m->host.ctx,address,bytes);
+    /* The whole footprint stays in the client's heap. */
+    return texture_in_heap(m,m->registers[SAVAGE_TEXADDR0_S4+unit],bytes);
 }
 static int targets_valid(struct mesa_drm *m) {
     const struct mesa_drm_config *c=&m->config;
@@ -263,7 +313,12 @@ static int targets_valid(struct mesa_drm *m) {
     uint32_t front=((c->front>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
     uint32_t back=((c->back>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
     uint32_t depth=(c->depth>>11)|(ztiles<<25)|(c->depth_bits==24?0x80000000u:0);
-    return (dest==front || dest==back) && z==depth && texture_valid(m,0) && texture_valid(m,1);
+    /* fx-savagefam: DestCtrl and ZBufOffset "have the same position and
+     * layout on savage4 and savage3d" (Mesa 7.11.2 savagestate.c 1627-1628,
+     * SAVAGE_DESTCTRL_S3D/S4 = 0x34, SAVAGE_ZBUFOFF_S3D/S4 = 0x33). */
+    if (!(dest==front || dest==back) || z!=depth) return 0;
+    if (S3_SAVAGE3D_SERIES(c->chipset)) return texture_valid_s3d(m);
+    return texture_valid(m,0) && texture_valid(m,1);
 }
 static int vertex_valid(const uint32_t *v,unsigned skip) {
     if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u) return 0; /* 4096, including the hardware subpixel bias at the right edge. */
@@ -333,12 +388,18 @@ static int buffer_checks(struct mesa_drm *m,const drm_savage_cmdbuf_t *b) {
  * mirror holds exactly what the engine receives, and the targets are
  * checked again at the next draw. A refused STATE emits nothing and leaves
  * the mirror as it was. */
+/* fx-savagefam: savage_state.c calls this after savage_verify_state_s3d as
+ * well (the S3D register set 0x18..0x38, palette address 0x18). */
 static int ciuki_savage_state(drm_savage_private_t *dev_priv,unsigned start,unsigned count,const uint32_t *regs) {
     struct mesa_drm *m=dev_priv->port;
+    int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
+    unsigned first=s3d ? SAVAGE_TEXPALADDR_S3D : SAVAGE_DRAWLOCALCTRL_S4;
+    unsigned end=s3d ? SAVAGE_DESTTEXRWWATERMARK_S3D+1u : SAVAGE_TEXBLENDCOLOR_S4+1u;
+    unsigned pal=s3d ? SAVAGE_TEXPALADDR_S3D : SAVAGE_TEXPALADDR_S4;
     /* The mirror's bounds (upstream refused anything outside them already). */
-    if(start<SAVAGE_DRAWLOCALCTRL_S4 || start+count>SAVAGE_TEXBLENDCOLOR_S4+1u) return -EINVAL;
-    uint32_t palette=m->registers[SAVAGE_TEXPALADDR_S4];
-    if(start<=SAVAGE_TEXPALADDR_S4 && start+count>SAVAGE_TEXPALADDR_S4) palette=regs[SAVAGE_TEXPALADDR_S4-start];
+    if(start<first || start+count>end) return -EINVAL;
+    uint32_t palette=m->registers[pal];
+    if(start<=pal && start+count>pal) palette=regs[pal-start];
     /* Palette fetches never escape the private pool, even if a malformed
      * stream changes only the palette register. */
     if(palette && (palette<m->config.texture || palette>m->config.texture+m->config.texture_bytes-1024u)) return -EINVAL;
@@ -411,7 +472,12 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
     unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
     struct mesa_drm *m=dev_priv->port;
     unsigned nv=vb_stride ? vb_size/(vb_stride*4) : 0;
-    if(skip>SAVAGE_SKIP_ALL_S4 || !targets_cached(m)) return -EINVAL;
+    /* fx-savagefam: the Savage3D vertex has no second texture coordinate
+     * pair (8 dwords, SAVAGE_SKIP_ALL_S3D): its absent U1/V1 are "skipped"
+     * for the layout the vertex check walks. */
+    int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
+    if(skip>(s3d ? SAVAGE_SKIP_ALL_S3D : SAVAGE_SKIP_ALL_S4) || !targets_cached(m)) return -EINVAL;
+    if(s3d) skip|=0xc0u;
     for(unsigned i=0;i<n;i++) {
         unsigned v=idx ? idx[i] : start+i;
         if(v>=nv || !vertex_cached(m,vtxbuf,vb_stride,v,skip)) return -EINVAL;
@@ -447,12 +513,22 @@ static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const 
     }
     return 0;
 }
-/* fx-anim3d round 3: upstream's Savage4 clip emitter, remembering the box
- * (the scissor of the draws that follow it). */
+/* fx-anim3d round 3: upstream's clip emitter, remembering the box (the
+ * scissor of the draws that follow it). fx-savagefam: the emitter of the
+ * chip's register set, as savage_do_init_bci selects it (savage_bci.c 877-880). */
 static void ciuki_emit_clip_rect(drm_savage_private_t *dev_priv,const struct drm_clip_rect *pbox) {
     struct mesa_drm *m=dev_priv->port;
     m->clip=*pbox; m->clip_valid=1;
-    savage_emit_clip_rect_s4(dev_priv,pbox);
+    if (S3_SAVAGE3D_SERIES(dev_priv->chipset)) savage_emit_clip_rect_s3d(dev_priv,pbox);
+    else savage_emit_clip_rect_s4(dev_priv,pbox);
+}
+/* No cached scissor describes hardware owned by a previous client or
+ * returned to 2D in between: a legal clip cannot have all coordinate bits
+ * set (height <= 2048), so the unchanged upstream emitter writes both
+ * registers again. The two state layouts of drm_savage_state_t overlap. */
+static void forget_scissor(drm_savage_private_t *p) {
+    if (S3_SAVAGE3D_SERIES(p->chipset)) p->state.s3d.scstart=p->state.s3d.scend=UINT32_MAX;
+    else p->state.s4.drawctrl0=p->state.s4.drawctrl1=UINT32_MAX;
 }
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa_drm_config *c) {
     if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
@@ -464,10 +540,7 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp));
     drm_savage_private_t *p=&m->upstream;
     p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
-    /* No cached scissor describes hardware owned by a previous client.
-     * A legal clip cannot have all coordinate bits set (height <= 2048),
-     * so force the unchanged upstream emitter to write both registers. */
-    p->state.s4.drawctrl0=p->state.s4.drawctrl1=UINT32_MAX;
+    forget_scissor(p);
     p->front_offset=c->front; p->back_offset=c->back; p->depth_offset=c->depth;
     p->front_pitch=p->back_pitch=c->color_pitch; p->depth_pitch=c->depth_pitch;
     p->texture_offset=c->texture; p->texture_size=c->texture_bytes;
@@ -480,8 +553,15 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
         m->agp_map=(drm_local_map_t){.offset=c->agp_texture,.size=c->agp_texture_bytes};
         p->agp_textures=&m->agp_map; p->dma_type=SAVAGE_DMA_AGP;
     }
-    p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<16)|(1u<<24);
-    p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<16)|(1u<<24);
+    /* fx-savagefam: the bitmap descriptors as savage_do_init_bci sets them
+     * up (savage_bci.c 822-849): TILE_16BPP/TILE_32BPP for chipset <=
+     * S3_SAVAGE4, TILE_DEST after (the SuperSavage value used before). */
+    unsigned color_tile=p->chipset<=S3_SAVAGE4 ? (c->color_bits==16 ? SAVAGE_BD_TILE_16BPP : SAVAGE_BD_TILE_32BPP) : SAVAGE_BD_TILE_DEST;
+    unsigned depth_tile=p->chipset<=S3_SAVAGE4 ? (p->depth_bpp==16 ? SAVAGE_BD_TILE_16BPP : SAVAGE_BD_TILE_32BPP) : SAVAGE_BD_TILE_DEST;
+    p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<SAVAGE_BD_BPP_SHIFT)|
+        (color_tile<<SAVAGE_BD_TILE_SHIFT);
+    p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<SAVAGE_BD_BPP_SHIFT)|
+        (depth_tile<<SAVAGE_BD_TILE_SHIFT);
     p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
     p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=ciuki_fake_dma_flush;
     p->emit_clip_rect=ciuki_emit_clip_rect; p->wait_evnt=savage_bci_wait_event_reg;
@@ -577,7 +657,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
          * between controls. Without a retained-state epoch in this verifier,
          * conservatively invalidate its clip cache on every command buffer;
          * the original emitter then establishes both registers again. */
-        m->upstream.state.s4.drawctrl0=m->upstream.state.s4.drawctrl1=UINT32_MAX;
+        forget_scissor(&m->upstream);
         if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
         break;
     }
