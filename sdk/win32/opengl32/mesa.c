@@ -419,6 +419,11 @@ int gl_mesa_present(struct gl_context *c,int front) {
         unsigned out[4]={0,0,0,0};
         e=cm_device_present_window(m->shared->device,source==GL_BACK?CIUKI_DRM_BACK:CIUKI_DRM_FRONT,out);
         if(!e && !m->window_swapping) { gl_mesa_window_swapping(c); m->window_swapping=1; }
+    } else if(!e && !source && cm_flipped(m->context)) {
+        /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): the
+         * module page-flips this full-screen lease's planes; the swap's
+         * DRM FLIP showed the frame (front-buffer drawing is on the shown
+         * page), and the kernel refuses PRESENT for such a client. */
     } else if(!e) e=source ? cm_device_present_plane(m->shared->device,
         source==GL_FRONT?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) : cm_device_present(m->shared->device);
     struct cm_cost now; cm_get_cost(m->context,&now);

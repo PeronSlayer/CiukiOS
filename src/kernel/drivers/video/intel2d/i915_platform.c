@@ -1,62 +1,72 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-i915 round 3 (port plan P3): platform glue of the Linux v6.1.100 i915
- * port (intel2d/i915) on the intel2d owner, gen2 (830M, 845G, 852GM/855GM,
- * 865G). docs/design/f7-family-intel-gen2-gen3.md section 14.
+ * fx-i915 (port plan P3; round 4 on the shared Linux DRM layer): platform
+ * glue of the Linux v6.1.100 i915 module (intel2d/i915) on the intel2d owner,
+ * gen2 (830M, 845G, 852GM/855GM, 865G). docs/design/f7-family-intel-gen2-gen3.md
+ * sections 14 and 15.
  *
  * - Services (i915_port_io): the owner's register, GTT and configuration
- *   leases (driver.c, i915_platform.h), its clock, the kernel allocator,
- *   WBINVD and CLFLUSH, and page runs (lead decision 2): one physically
- *   contiguous, pinned, zeroed PMM run per request, below 1 GiB in the
- *   direct map with no other cache alias, charged to MM_DMA and pinned with
- *   the display generation until the port gives it back. The port holds at
- *   most ram_pages at once: the render3d resident ceiling (R3D_RAM_LIMIT,
- *   32 MiB), the budget the shared linuxdrm layer applies until a board
- *   measurement replaces it (gpu-platform-complete.md 4.4, 12.2), or the
- *   window if smaller.
- * - begin (DRM OPEN or the probe, inside the presenter 3D section): the
- *   owner's hand-over (intel_engine_handover: idle proof, ring stopped,
- *   registers and GTT restored) gives the window, the part of the aperture
- *   Linux's GEM would manage less what the firmware and this owner keep,
- *   and the HWS_PGA/HWSTAM values the port puts back.
- * - end (after the section): the take-back through the owner's activation
- *   path (fbdev_accel_probe: ring start and the 2D self-check under the
- *   presenter); a lost or faulted port keeps the owner stopped and its runs
- *   pinned (the hardware may still use them), recorded, never freed.
+ *   leases (driver.c, i915_platform.h), WBINVD and CLFLUSH. Memory, pages,
+ *   the clock, waits and the log are the layer's kernel platform
+ *   (linuxdrm/kernel.c: zeroed, pinned PMM runs charged to MM_DMA).
+ * - RAM budget (round 4 lead decision): the GTT size upstream sizes for the
+ *   chip, i.e. the aperture (gt/intel_ggtt.c i915_ggtt_probe_hw: the GGTT is
+ *   the aperture on gen2/gen3, intel-gtt.c intel_gtt_mappable_entries and
+ *   intel_gtt_total_entries), at most a quarter of physical RAM
+ *   (i915_ram_budget): linuxdrm_owner.ram_budget = cfg.ram_pages.
+ * - The module is bound at the render3d reserve of the first client
+ *   (drm.c calls it before the client's open; as vmwgfx and radeon KMS):
+ *   inside one presenter 3D section the owner hands the engine over
+ *   (intel_engine_handover: idle proof, ring stopped, registers and GTT
+ *   restored; the window is the part of the aperture Linux's GEM would
+ *   manage less what the firmware and this owner keep), and
+ *   i915_port_create binds the module on that lease. The adapter
+ *   (linuxdrm_ciuki_driver) then serves the clients: OPEN opens a layer
+ *   file, CONTROL_REF runs the Linux i915 ioctls through drm_ioctl, CLOSE
+ *   releases the file. The unreserve after the last close proves the GT
+ *   idle and unbinds (i915_port_destroy), and the owner takes the engine
+ *   back through its activation path (fbdev_accel_probe: ring start and the
+ *   2D self-check under the presenter). A lost or quarantined module keeps
+ *   the owner stopped and everything the layer allocated retained.
+ * - PRESENT (CIUKI_DRM_IOCTL_PRESENT, the X server's DRI2SwapBuffers): the
+ *   client's linear colour object is read with the module's GEM PREAD
+ *   (i915_gem_pread_ioctl waits for its rendering first) straight into the
+ *   leased scanout at (0,0), inside the presenter section; the sink accepts
+ *   only the scanout's visible rows.
  * - Admission: a DRM-only render3d backend (no native features), qualified
  *   only after this boot's hardware probe passed: the self-test check (3d,
- *   display_driver.qualify_3d) hands the engine over, creates the port, runs
- *   i915_port_selftest (two COLOR_BLT batches through the verifier, read
- *   back), destroys it and takes the engine back. Without that proof every
+ *   display_driver.qualify_3d) hands the engine over, binds the module,
+ *   runs i915_port_selftest (two COLOR_BLT batches through the verifier,
+ *   read back), unbinds and takes the engine back. Without that proof every
  *   OpenGL client keeps the software provider (Windows 98 model: the DIB
  *   engine draws what the adapter does not accelerate, RSKT wrkc24_3.htm
  *   208, 214).
- * Kernel log records: "[3d] i915 begin|end|probe|declined|run". */
+ * Kernel log records: "[3d] i915 begin|end|probe|declined|load|unload". */
 #include <ciuki/kernel.h>
-#include <ciuki/cpu.h>
 #include <ciuki/mm.h>
-#include <ciuki/ledger.h>
-#include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/display_driver.h>
 #include "intel2d.h"
 #include "i915_platform.h"
-#include "i915_drm.h"
+#include "i915/i915_port.h"
 #include "../render3d.h"
 #include "../drm/drm.h"
+#include "../linuxdrm/adapter.h"
+#include "../linuxdrm/kernel.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
-#define I915_RUNS 2048u                     /* page runs held at once (objects with pages) */
-#define I915_ALLOC_MAX (512u * 1024u - 16u)  /* the port's largest allocation: the window's saved PTEs */
+/* sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID: the classic Mesa 7.11.2
+ * i915 driver the client loads for this family (ciuki_drm_info.driver). */
+#define INTEL_I915_DRIVER_ID 15u
 
-struct run { uint32_t phys, pages; struct mm_pin pin; };
 static struct {
-    struct intel_i915_owner owner;
     struct intel2d_i915_view view;
     struct intel_handover handed;
-    struct run *runs;
-    uint32_t nruns, run_pages, retained_pages;
-    bool loaded, lost, probed, qualified;
-    uint32_t qualified_generation, generation;
+    struct render3d_service *service;
+    struct linuxdrm_ciuki_owner owner;
+    struct i915_port *port;
+    uint32_t generation, qualified_generation;
+    bool loaded, lost, probed, qualified, registered;
+    uint32_t loads, load_failures, unloads, presents, present_failures, layouts;
 } platform;
 
 static bool valid(void *ctx)
@@ -90,140 +100,195 @@ static uint32_t pte_read(void *ctx, unsigned index)
 static void pte_write(void *ctx, unsigned index, uint32_t pte)
 {
     (void)ctx;
-    /* The port confines its writes to the window (port.c GTT gate); this is
-     * the owner's own bound. */
+    /* The module confines its writes to the window (glue.c GTT gate); this
+     * is the owner's own bound. */
     if (!valid(NULL) || index < platform.handed.window_first ||
         index - platform.handed.window_first >= platform.handed.window_pages) { platform.lost = true; return; }
     intel2d_i915_pte_write(index, pte);
 }
-static void do_wbinvd(void *ctx) { (void)ctx; wbinvd(); }
+static void do_wbinvd(void *ctx) { (void)ctx; intel2d_i915_wbinvd(); }
 static void do_clflush(void *ctx, void *address, unsigned long bytes) { (void)ctx; intel2d_i915_clflush(address, bytes); }
-static uint64_t now_ns(void *ctx) { (void)ctx; return intel2d_i915_now_us() * 1000u; }
-static void relax(void *ctx) { (void)ctx; __asm__ volatile("pause" ::: "memory"); }
-static void *allocate(void *ctx, size_t bytes)
-{
-    (void)ctx;
-    if (!bytes || bytes > I915_ALLOC_MAX) return NULL;
-    uint32_t *p = desktop_buffer_alloc((uint32_t)bytes + 16, MM_IO_REQUEST);
-    if (p) { *p = (uint32_t)bytes + 16; return p + 4; }
-    return NULL;
-}
-static void deallocate(void *ctx, void *pointer)
-{
-    (void)ctx;
-    if (pointer) { uint32_t *p = (uint32_t *)pointer - 4; desktop_buffer_free(p, *p, MM_IO_REQUEST); }
-}
-static void log_line(void *ctx, const char *line)
-{
-    (void)ctx;
-    if (line && line[0] == '[') klog("[3d] i915 %s", line);
-}
-
-/* ---- page runs (decision 2) ------------------------------------------------ */
-static void *run_alloc(void *ctx, uint32_t pages, uint32_t *bus)
-{
-    (void)ctx;
-    if (!pages || !platform.runs || platform.nruns >= I915_RUNS || !mm_pin || !mm_unpin || pages > 0x40000u) return NULL;
-    uint32_t bytes = pages * PAGE_SIZE, p = pmm_alloc_contig(pages);
-    if (!p) return NULL;
-    if ((uint64_t)p + bytes > 0x40000000ull || !vmm_cache_alias_ok(p, bytes, 0)) {
-        for (uint32_t i = 0; i < pages; i++) pmm_free(p + i * PAGE_SIZE);
-        return NULL;
-    }
-    mm_claim(p, pages, MM_DMA);
-    struct run *r = &platform.runs[platform.nruns];
-    r->pin = (struct mm_pin){.generation = platform.generation, .first_pfn = p / PAGE_SIZE, .pages = pages,
-        .address_mask = UINT32_MAX, .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL};
-    if (mm_pin(&r->pin)) {
-        for (uint32_t i = 0; i < pages; i++) mm_free(p + i * PAGE_SIZE, MM_DMA);
-        return NULL;
-    }
-    r->phys = p; r->pages = pages;
-    platform.nruns++; platform.run_pages += pages;
-    memset(P2V(p), 0, bytes);
-    *bus = p;
-    return P2V(p);
-}
-static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
-{
-    (void)ctx;
-    for (uint32_t i = 0; i < platform.nruns; i++) {
-        struct run *r = &platform.runs[i];
-        if (r->phys != bus || r->pages != pages || cpu != P2V(bus)) continue;
-        if (mm_unpin(&r->pin, platform.generation)) { platform.lost = true; return; }   /* stays claimed */
-        for (uint32_t k = 0; k < pages; k++) mm_free(bus + k * PAGE_SIZE, MM_DMA);
-        platform.run_pages -= pages;
-        platform.runs[i] = platform.runs[--platform.nruns];
-        return;
-    }
-    platform.lost = true;                          /* not a run of this platform */
-}
+/* Gen2 only (this owner): no chipset flush page and no configuration
+ * write (i915_port.h: NULL refuses both paths). */
 static const struct i915_port_io io = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
-    .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .now_ns = now_ns,
-    .relax = relax, .alloc = allocate, .free = deallocate, .log = log_line, .valid = valid,
-    .run_alloc = run_alloc, .run_free = run_free};
+    .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
+    .ifp_write = NULL, .pci_write = NULL};
+
+/* Round 4 lead decision: the aperture (the GTT size upstream sizes for the
+ * chip), at most a quarter of physical RAM. */
+static uint32_t i915_ram_budget(uint32_t aperture_bytes)
+{
+    uint32_t aperture = aperture_bytes / PAGE_SIZE, quarter = pmm_total_usable() / 4u;
+    return aperture < quarter ? aperture : quarter;
+}
 
 /* ---- the owner: hand-over and take-back ------------------------------------ */
-static int begin(void *ctx, struct i915_port_config *cfg, struct intel_i915_scanout *scan)
+static int begin(struct i915_port_config *cfg)
 {
-    (void)ctx;
     if (platform.loaded || platform.lost) return -EBUSY;
-    platform.generation = platform.owner.generation;   /* the runs' pins follow the display generation */
     int e = intel2d_i915_view(&platform.view);
     if (e) return e;
-    if (!platform.runs) {
-        platform.runs = allocate(NULL, I915_RUNS * sizeof(struct run));
-        if (!platform.runs) return -ENOMEM;
-    }
-    platform.nruns = 0; platform.run_pages = 0;
     e = intel2d_i915_handover(&platform.handed);
     if (e) {
         klog("[3d] i915 begin pci=8086:%04x result=%d", platform.view.device, e);
         return e;
     }
     platform.loaded = true;
-    uint32_t budget = R3D_RAM_LIMIT / PAGE_SIZE;
     *cfg = (struct i915_port_config){.pci_device = platform.view.device, .bridge_device = platform.view.bridge_device,
         .subsystem_vendor = platform.view.subsystem_vendor, .subsystem_device = platform.view.subsystem_device,
         .revision = platform.view.revision, .mmio_bus = platform.view.mmio_bus,
         .aperture_bus = platform.view.aperture_bus, .aperture_bytes = platform.view.aperture_bytes, .gtt_bus = 0,
         .gtt_first = platform.handed.window_first, .gtt_count = platform.handed.window_pages,
-        .ram_pages = platform.handed.window_pages < budget ? platform.handed.window_pages : budget,
-        .hws_pga = platform.handed.hws, .hwstam = platform.handed.hwstam};
-    *scan = (struct intel_i915_scanout){.cpu = platform.view.fb.mapped, .pitch = platform.view.fb.pitch,
-        .width = platform.view.fb.width, .height = platform.view.fb.height, .cpp = platform.view.fb.bpp / 8u};
-    klog("[3d] i915 begin pci=8086:%04x result=0 window_first=%u window_pages=%u ram_pages=%u",
-         platform.view.device, cfg->gtt_first, cfg->gtt_count, cfg->ram_pages);
+        .ram_pages = i915_ram_budget(platform.view.aperture_bytes),
+        .hws_pga = platform.handed.hws, .hwstam = platform.handed.hwstam, .ifp_bus = 0};
+    klog("[3d] i915 begin pci=8086:%04x result=0 window_first=%u window_pages=%u ram_pages=%u ram_total_pages=%u",
+         platform.view.device, cfg->gtt_first, cfg->gtt_count, cfg->ram_pages, pmm_total_usable());
     return 0;
 }
-static int end(void *ctx, int lost)
+static int end(int lost)
 {
-    (void)ctx;
     if (!platform.loaded) return 0;
     int e = lost || platform.lost ? -EIO : 0;
-    if (!e && platform.nruns) e = -EIO;            /* a clean destroy gave every run back */
     if (!e) e = intel2d_i915_takeback();
-    else {
-        /* The hardware may still use the runs: they stay claimed and pinned. */
-        platform.retained_pages += platform.run_pages;
-        intel2d_i915_quarantine("i915_port_lost");
-    }
-    klog("[3d] i915 end result=%d lost=%d retained_runs=%u retained_pages=%u", e, lost || platform.lost,
-         e ? platform.nruns : 0u, platform.retained_pages);
-    if (e) { platform.lost = true; platform.runs = NULL; }   /* the table is the record of the retained runs */
+    else intel2d_i915_quarantine("i915_port_lost");   /* the layer keeps the module's pages retained */
+    klog("[3d] i915 end result=%d lost=%d", e, lost || platform.lost);
+    if (e) platform.lost = true;
     platform.loaded = false;
     return e;
 }
-/* As nv2d's mesalock: the hand-over, every port operation that reaches the
- * engine and the probe run inside one presenter 3D section; end's take-back
- * takes the presenter itself, after the section. */
-static int section_enter(void *ctx)
+/* As nv2d's mesalock: the hand-over, the bind, the unbind and the present
+ * run inside one presenter 3D section; end's take-back takes the
+ * presenter itself, after the section. */
+static int section_enter(void)
+{
+    if (platform.lost) return -EACCES;
+    return fbdev_render3d_enter(platform.generation);
+}
+static void section_leave(void) { fbdev_render3d_leave(); }
+
+static void lose(const char *why)
+{
+    if (!platform.lost) klog("[3d] i915 lost reason=%s", why);
+    platform.lost = true;
+    platform.qualified = false;
+    if (platform.service && !platform.service->quarantined) render3d_device_lost(platform.service);
+}
+
+/* The engine handed over and the module bound (reserve, probe). A
+ * destroy that cannot prove the engine idle keeps the module bound and
+ * the owner stopped (lost). */
+static int module_load(void)
+{
+    int e = linuxdrm_kernel_init();
+    if (e) return e;
+    e = section_enter();
+    if (e) return e;
+    struct i915_port_config cfg;
+    e = begin(&cfg);
+    int lost = 0;
+    if (!e) {
+        e = i915_port_create(&io, &cfg, &platform.port);
+        if (e == -EIO && platform.port) lost = 1;           /* an unwound probe: quarantined, retained */
+        if (e) platform.port = NULL;
+    }
+    section_leave();
+    if (e) {
+        platform.load_failures++;
+        if (platform.loaded && (end(lost) || lost)) lose("load_failed");
+        klog("[3d] i915 load result=%d", e);
+        return e;
+    }
+    platform.loads++;
+    return 0;
+}
+static int module_unload(void)
+{
+    if (!platform.port) return 0;
+    int e = section_enter();
+    if (e) return e;                                        /* refused: the module stays bound, untouched */
+    int d = i915_port_destroy(platform.port);
+    if (d == -ENODEV) (void)i915_port_abandon(platform.port);
+    section_leave();
+    if (d == -EBUSY) {
+        klog("[3d] i915 unload refused: not proven idle");
+        return -EBUSY;
+    }
+    platform.port = NULL;
+    platform.unloads++;
+    int r = end(d != 0);
+    if (d || r) { lose(d ? "unload_lost" : "takeback_failed"); return d ? d : r; }
+    return 0;
+}
+
+/* ---- the adapter's owner hooks --------------------------------------------- */
+/* The client's ciuki_drm_info for QUERY/OPEN: the DRI2 buffers are GEM
+ * objects of the client (the SDK creates them with these pitches). */
+static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                  struct ciuki_drm_info *i)
 {
     (void)ctx;
-    if (platform.lost) return -EACCES;
-    return fbdev_render3d_enter(platform.owner.generation);
+    const struct fb_device *fb = &platform.view.fb;
+    if (!platform.qualified || platform.lost || s->generation != platform.generation) return -ENODEV;
+    if ((a->format != 16 && a->format != 32) || (a->levels != 16 && a->levels != 24) || !a->width || !a->height ||
+        a->width > 2048 || a->height > 2048) return -EOPNOTSUPP;
+    if (!fb->mapped || fb->bpp != a->format || fb->width < a->width || fb->height < a->height) return -EOPNOTSUPP;
+    uint32_t cpp = a->format / 8u, zcpp = a->levels == 16 ? 2u : 4u;
+    *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = INTEL_I915_DRIVER_ID,
+        .chipset = platform.view.device, .generation = s->generation, .width = a->width, .height = a->height,
+        .color_bits = a->format, .depth_bits = a->levels,
+        .color_pitch = (a->width * cpp + 63u) & ~63u, .depth_pitch = (a->width * zcpp + 63u) & ~63u,
+        .aperture_pitch = a->width * 4u};
+    platform.layouts++;
+    return 0;
 }
-static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+
+/* PRESENT: the module's PREAD writes the object's rows straight into the
+ * leased scanout; this "user" accepts only addresses inside its visible
+ * rows. */
+struct scan_sink { const struct fb_device *fb; };
+static int sink_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
+{
+    (void)ctx; (void)dst; (void)address; (void)bytes;
+    return -EFAULT;
+}
+static int sink_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
+{
+    const struct scan_sink *k = ctx;
+    uintptr_t first = (uintptr_t)k->fb->mapped, end = first + (uintptr_t)k->fb->pitch * k->fb->height;
+    if (address < first || address > end || bytes > end - (uintptr_t)address) return -EFAULT;
+    memcpy((void *)(uintptr_t)address, src, bytes);
+    return 0;
+}
+static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
+                      const struct ciuki_drm_info *lease)
+{
+    (void)ctx;
+    const struct fb_device *fb = &platform.view.fb;
+    if (!platform.port || platform.lost) return -ENODEV;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->width > fb->width ||
+        r->height > fb->height || r->cpp * 8u != fb->bpp || (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
+    struct scan_sink sink = {fb};
+    const struct linuxdrm_user user = {&sink, sink_read, sink_write};
+    uint32_t row = r->width * r->cpp;
+    /* One PREAD when the rows coincide (a full-width drawable), else one
+     * per row. */
+    bool whole = r->pitch == fb->pitch && r->width == fb->width;
+    int e = section_enter();
+    if (e) return e;                                        /* a refused section touched nothing */
+    for (uint32_t y = 0; !e && y < r->height; y++) {
+        uint64_t bytes = whole ? (uint64_t)r->pitch * (r->height - 1u) + row : row;
+        e = i915_port_pread(file, r->handle, (uint64_t)r->offset + (uint64_t)y * r->pitch, bytes,
+                            (linuxdrm_u64)(uintptr_t)(fb->mapped + (uintptr_t)y * fb->pitch), &user);
+        if (whole) break;
+    }
+    section_leave();
+    if (!e) platform.presents++;
+    else {
+        platform.present_failures++;
+        if (e == -EIO) lose("present_lost");
+    }
+    return e;
+}
 
 /* ---- DRM-only backend ------------------------------------------------------ */
 static bool qualified(void *device, uint32_t generation)
@@ -234,9 +299,16 @@ static bool qualified(void *device, uint32_t generation)
 static void quarantine(void *device)
 {
     (void)device;
-    platform.lost = true;
-    platform.owner.ready = 0;
+    platform.qualified = false;
 }
+static int no_layout(void *dev, struct render3d_resource *r) { (void)dev; (void)r; return -EOPNOTSUPP; }
+static int no_validate(void *dev, const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS])
+{ (void)dev; (void)q; (void)r; return -EOPNOTSUPP; }
+static int unavailable(void *dev) { (void)dev; return -EOPNOTSUPP; }
+static void leave(void *dev) { (void)dev; }
+static int no_execute(void *dev, const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS])
+{ (void)dev; (void)q; (void)r; return -EOPNOTSUPP; }
+static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!platform.qualified || platform.lost || platform.qualified_generation != generation) {
@@ -244,56 +316,75 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
              "hardware_probe_required");
         return -ENODEV;
     }
-    platform.owner.generation = generation;
-    platform.owner.ready = 1;
-    /* No VRAM heap: GEM objects live in page runs, bound in the window. */
-    render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform.owner, (struct render3d_extent){0, 0});
+    if (platform.service) return -EBUSY;
+    platform.generation = generation;
+    /* No VRAM heap: GEM objects live in the layer's pages, bound in the window. */
+    render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform, (struct render3d_extent){0, 0});
+    platform.owner = (struct linuxdrm_ciuki_owner){.service = s, .device = NULL, .ctx = &platform, .layout = layout,
+                                                   .present_bo = present_bo};
+    int e = linuxdrm_ciuki_register(&platform.owner);
+    if (e) { s->backend = NULL; s->admission = false; return e; }
+    platform.registered = true;
+    platform.service = s;
     return 0;
 }
-static const struct render3d_backend backend = {.drm = &intel_i915_drm_driver, .features = 0, .qualified = qualified,
-                                                .quarantine = quarantine, .attach = attach};
+static void detach(struct render3d_service *s, void *dev)
+{
+    (void)dev;
+    if (platform.service != s || platform.port) return;
+    if (platform.registered) linuxdrm_ciuki_unregister(&platform.owner);
+    platform.registered = false;
+    platform.service = NULL;
+}
+/* drm.c: before the first client's open, and after its close. */
+static int reserve(void *dev)
+{
+    (void)dev;
+    if (!platform.qualified || platform.lost) return -ENODEV;
+    if (platform.port) return -EBUSY;
+    int e = module_load();
+    if (!e) platform.owner.device = i915_port_device(platform.port);
+    return e;
+}
+static void unreserve(void *dev)
+{
+    (void)dev;
+    platform.owner.device = NULL;
+    if (module_unload() == -EBUSY && platform.port) platform.owner.device = i915_port_device(platform.port);
+}
+static const struct render3d_backend backend = {
+    .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
+    .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
+    .quarantine = quarantine, .attach = attach, .detach = detach, .query_caps = caps,
+    .reserve = reserve, .unreserve = unreserve,
+};
 const struct render3d_backend *render3d_intel_i915_backend(void) { return &backend; }
+
+int intel_i915_stats(struct i915_port_stats *out)
+{
+    if (!platform.port || !out) return -ENODEV;
+    i915_port_stats(platform.port, out);
+    return 0;
+}
 
 /* ---- hardware probe (self-test check 3d) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)
 {
+    if (platform.port || platform.service) return -EBUSY;   /* a client holds the module */
     platform.generation = generation;
-    platform.owner = (struct intel_i915_owner){.io = &io, .generation = generation, .ready = 1, .begin = begin,
-        .end = end, .enter = section_enter, .leave = section_leave};
-    int e = section_enter(NULL);
-    if (e) {
-        klog("[3d] i915 probe refused=%d", e);
-        return e;
-    }
-    struct i915_port_config cfg;
-    struct intel_i915_scanout scan;
-    e = begin(NULL, &cfg, &scan);
-    bool loaded = !e;
-    int lost = 0;
+    int e = module_load();
     if (!e) {
-        platform.owner.pci_device = platform.view.device;
-        struct i915_port *port = NULL;
-        e = i915_port_create(&io, &cfg, &port);
-        if (!e) {
-            e = i915_port_selftest(port, 0, 0x00c0ffeeu);
-            struct i915_port_stats st;
-            i915_port_stats(port, &st);
-            klog("[3d] i915 probe platform=%s ver=%u window=%u ram=%u runs_peak_pages=%u batches=%u refused=%u "
-                 "selftest=%d", st.platform ? st.platform : "-", st.graphics_ver, st.window_pages, st.ram_pages,
-                 st.pages_peak, st.verified_batches, st.refused_batches, e);
-            int d = i915_port_destroy(port);
-            if (d == -ENODEV) { (void)i915_port_abandon(port); lost = 1; }
-            else if (d) lost = 1;
-            if (!e) e = d;
-        }
-    }
-    section_leave(NULL);
-    if (loaded) {
-        int r = end(NULL, lost);
-        if (!e) e = r;
+        e = i915_port_selftest(platform.port, 0, 0x00c0ffeeu);
+        struct i915_port_stats st;
+        i915_port_stats(platform.port, &st);
+        klog("[3d] i915 probe platform=%s ver=%u window=%u ram=%u pages_peak=%u batches=%u refused=%u layer_bugs=%u "
+             "selftest=%d", st.platform ? st.platform : "-", st.graphics_ver, st.window_pages, st.ram_pages,
+             st.pages_peak, st.verified_batches, st.refused_batches, st.layer_bugs, e);
+        int d = module_unload();
+        if (!e) e = d;
     }
     platform.probed = true;
-    platform.qualified = !e;
+    platform.qualified = !e && !platform.lost;
     platform.qualified_generation = generation;
     klog("[3d] i915 probe result=%d qualified=%d", e, platform.qualified);
     return e;

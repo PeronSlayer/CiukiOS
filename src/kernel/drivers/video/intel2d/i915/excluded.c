@@ -358,7 +358,7 @@ struct intel_memory_region *i915_gem_ttm_system_setup(struct drm_i915_private *i
 struct intel_memory_region *i915_gem_stolen_lmem_setup(struct drm_i915_private *i915, u16 type, u16 instance) { return ERR_PTR(-ENODEV); }
 void i915_ttm_buddy_man_avail(struct ttm_resource_manager *man, u64 *avail, u64 *avail_visible) { *avail = 0; *avail_visible = 0; }
 int i915_ttm_buddy_man_reserve(struct ttm_resource_manager *man, u64 start, u64 size) { return -ENODEV; }
-ABSENT_VOID(ttm_resource_manager_debug, struct ttm_resource_manager *man, struct drm_printer *p)
+/* ttm_resource_manager_debug: the layer's (TTM, round 4). */
 /* syncobj (drm_syncobj.c): no syncobj handle exists, so every lookup fails
  * as upstream's does for an unknown handle (execbuffer's fence arrays then
  * return -ENOENT). */
@@ -367,8 +367,8 @@ int drm_syncobj_create(struct drm_syncobj **out_syncobj, uint32_t flags, struct 
 EXCLUDED_VOID(drm_syncobj_free, struct kref *kref)
 EXCLUDED_VOID(drm_syncobj_replace_fence, struct drm_syncobj *syncobj, struct dma_fence *fence)
 EXCLUDED_VOID(drm_syncobj_add_point, struct drm_syncobj *syncobj, struct dma_fence_chain *chain, struct dma_fence *fence, uint64_t point)
-/* dma-fence-array/chain (drivers/dma-buf): never created (above). */
-const struct dma_fence_ops dma_fence_chain_ops;
-struct dma_fence *dma_fence_chain_walk(struct dma_fence *fence) { dma_fence_put(fence); return NULL; }
-int dma_fence_chain_find_seqno(struct dma_fence **pfence, u64 seqno) { return seqno ? -EINVAL : 0; }
-struct dma_fence_array *dma_fence_array_create(int num_fences, struct dma_fence **fences, u64 context, unsigned seqno, bool signal_on_any) { return NULL; }
+/* dma-fence-array/chain (drivers/dma-buf): the layer's units (round 4). */
+/* drm_prime.c (the layer refuses PRIME, gpu-platform-complete.md 4.2): no
+ * object is ever imported, so i915_gem_object.c's import_attach branch of
+ * __i915_gem_free_object never reaches it. */
+EXCLUDED_VOID(drm_prime_gem_destroy, struct drm_gem_object *obj, struct sg_table *sg)

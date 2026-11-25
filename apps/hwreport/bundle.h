@@ -59,10 +59,18 @@ int hr_zip_end(struct hr_zip *);
  * has a diagnostic shape in a record whose format is known (numbers, codes,
  * hardware identifiers in hardware records); free text, input events,
  * program names from crash reports, path components after a profile root
- * and every address form are replaced. */
+ * and every address form are replaced. Round 3 (review-testerlogs-2): only
+ * the record tags of one table of CiukiOS components keep their prose;
+ * program names stay only with provenance; personal fields have no numeric
+ * exception; host names of any form in every record; UNC computer and share
+ * names replaced. */
 #define HR_ID_WORDS 64u
 #define HR_ID_LEN 64u
 #define HR_ID_HARDWARE 16u
+/* Round 3 (review-testerlogs-2 P1-2): names of installed programs and
+ * modules, the provenance a bare program name needs to stay. */
+#define HR_ID_PROGRAMS 2048u
+#define HR_PROGRAM_LEN 32u
 enum { HR_ID_USER, HR_ID_COMPUTER, HR_ID_NETWORK, HR_ID_KINDS };
 struct hr_identity {
     unsigned count;
@@ -72,13 +80,43 @@ struct hr_identity {
      * is one of them is kept even when a known name equals it. */
     unsigned hardware_count;
     struct { uint8_t length; char text[HR_ID_LEN]; } hardware[HR_ID_HARDWARE];
+    /* Base names of the program and module files found under the program
+     * and system roots or listed in the installed-programs ledger (see
+     * hr_identity_program); program_overflow: some were not recorded. */
+    unsigned program_count, program_overflow;
+    char programs[HR_ID_PROGRAMS][HR_PROGRAM_LEN];
 };
 /* Adds a known personal string (a user or profile name, the computer name,
  * a workgroup, share or network name). Shorter than 2 bytes, generic names
- * (Default, Public, All Users, ...) and duplicates are ignored (0). */
+ * (Default, Public, All Users, ...) and duplicates are ignored (0). Round 3
+ * (P1-3): a numeric name is kept like any other. */
 int hr_identity_add(struct hr_identity *, unsigned kind, const char *text);
 /* Adds a hardware identity string (see above); empty or duplicate: 0. */
 int hr_identity_protect(struct hr_identity *, const char *text);
+/* Round 3 (P2-6): protects the hardware values of a Hardware Report
+ * (CIUKIREP.TXT, report.c) generated on this computer: the "Vendor:" and
+ * "Brand:" lines of its [CPU] section and the vendor, product and BIOS
+ * lines of its [SMBIOS] section, in English or Italian. */
+int hr_identity_protect_report(struct hr_identity *, const char *text, size_t n);
+/* Round 3 (P1-2): a program or module file whose provenance is known (its
+ * path lies under the program or system roots, or the installed-programs
+ * ledger lists it). Takes a path or a base name; keeps the base name. Names
+ * that are not program files (hr_program_file), empty, too long or already
+ * known are ignored (0); a full table sets program_overflow (-ENOSPC). */
+int hr_identity_program(struct hr_identity *, const char *path_or_name);
+/* A file name a program or module can have: an executable or module
+ * extension (exe com bat pif scr cmd dll drv sys vxd ocx cpl acm ax tlb 386
+ * nls), or none (native CiukiOS programs). */
+int hr_program_file(const char *name);
+/* A folder the program walks never enter: a profile root or a per-user
+ * folder (Desktop, Recent, Start Menu, Temp, ...; Windows 98 keeps them in
+ * C:\WINDOWS when profiles are not personalized). Its files are the user's. */
+int hr_program_folder_skip(const char *name);
+/* The installed-programs ledger: one Add/Remove Programs ownership record
+ * (apps/control/programs_owned.inc, "CIUKOWN1", <profile>/AppData/
+ * Installations/<id>.own). Adds the base names of its owned and shared
+ * program files; 0, or -EINVAL when the record is not one. */
+int hr_identity_programs_own(struct hr_identity *, const void *record, size_t n);
 enum {
     HR_SCRUB_IDENTITY, HR_SCRUB_PATH, HR_SCRUB_ADDRESS, HR_SCRUB_MAC, HR_SCRUB_EMAIL,
     HR_SCRUB_URL, HR_SCRUB_HOST, HR_SCRUB_HANDLE, HR_SCRUB_TEXT, HR_SCRUB_INPUT, HR_SCRUB_PROGRAM,
@@ -164,8 +202,17 @@ struct hr_bundle_result {
 };
 /* Builds the plan: the fixed list of sources, their sizes and the boot
  * selection (current, previous and the last failed one). Never fails for an
- * absent or unreadable source: it is marked and named in the manifest. */
+ * absent or unreadable source: it is marked and named in the manifest.
+ * Round 3 (P2-8, P2-9): every listed crash report is probed (an unreadable
+ * one is failed, never an empty success); the segments of a boot whose main
+ * log cannot be read are still collected; a listing error or a listing over
+ * the plan's limits is a failed or omitted item. */
 int hr_bundle_plan(const struct hr_bundle_io *, unsigned mode, unsigned level, struct hr_bundle_plan *);
+/* Round 3 (P2-10): an adapter records a source it could not enumerate (a
+ * folder listing that failed, a limit reached): a failed item (error < 0)
+ * or an omitted one (error 0) named in MANIFEST.TXT with `note`. The source
+ * names a folder without any account name ("dir:profiles", "dir:plog:3"). */
+int hr_bundle_plan_failed(struct hr_bundle_plan *, const char *zip_name, const char *source, int error, const char *note);
 /* Writes MANIFEST.TXT, README.TXT, the extras and every planned item. */
 int hr_bundle_write(struct hr_bundle_plan *, const struct hr_bundle_io *, const struct hr_identity *,
                     const struct hr_bundle_extra *, unsigned extras, const struct hr_zip_sink *,
@@ -190,6 +237,8 @@ int hr_raw_records(const struct hr_raw_io *, char *out, size_t cap, size_t *leng
  * Round 2: a collection writes CIUKxxxx.TMP (a fresh name created with
  * O_EXCL, one per collection) and publishes it only when complete; where
  * the destination cannot replace atomically it uses the next free
- * CIUKILnn.ZIP instead of replacing (collect.c publish, rescue.c). */
+ * CIUKILnn.ZIP instead of replacing (collect.c publish, rescue.c). Round 3
+ * (P2-7): that next free name is taken by one rename of the completed
+ * temporary; no empty reservation is ever visible. */
 #define HR_BUNDLE_FILE "CIUKILOG.ZIP"
 #endif

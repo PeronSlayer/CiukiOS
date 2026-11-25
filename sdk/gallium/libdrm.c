@@ -21,6 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if __has_include(<sys/ioctl.h>)
+/* cg_drm_ioctl's other descriptors (the CiukiOS sysroot has no ioctl(2):
+ * there, no descriptor but a DRM one takes requests). */
+#include <sys/ioctl.h>
+#define CG_HAVE_IOCTL 1
+#endif
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -134,6 +140,40 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
         if ((errno != EINTR && errno != EAGAIN) || n + 1 >= CG_DRM_RESTARTS)
             return -1;
     }
+}
+
+/* ioctl(2) called directly on a DRM descriptor by upstream units that do
+ * not go through drmIoctl (fx-i915: Mesa 21.3.9
+ * src/gallium/winsys/i915/drm/i915_drm_winsys.c:27 DRM_IOCTL_I915_GETPARAM,
+ * libdrm 2.4.110 intel/intel_bufmgr_gem.c:2509 DRM_IOCTL_I915_GEM_SET_TILING,
+ * which open-codes drmIoctl's restart because the kernel overwrites its
+ * input on the error path). Bound in place of ioctl into those units by
+ * drm_platform_ioctl.h: one attempt on the display's ioctl path with
+ * ioctl(2)'s return convention; any other descriptor is the C library's. */
+int cg_drm_ioctl(int fd, unsigned long request, ...) {
+    va_list ap;
+    va_start(ap, request);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    const struct cg_device *d = device_of(fd);
+    if (!d) {
+#ifdef CG_HAVE_IOCTL
+        return ioctl(fd, request, arg);
+#else
+        errno = ENOTTY;
+        return -1;
+#endif
+    }
+    uint32_t bytes = CG_DRM_IOC_SIZE(request);
+    if (bytes && !arg) {
+        errno = EFAULT;
+        return -1;
+    }
+    int e = d->display->ioctl(d->display->opaque, (unsigned)request, arg, bytes);
+    if (!e)
+        return 0;
+    errno = e < 0 ? -e : EIO;
+    return -1;
 }
 
 /* xf86drm.c:3025-3123. */

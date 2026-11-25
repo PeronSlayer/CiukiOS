@@ -529,6 +529,9 @@ void intel2d_i915_clflush(void *address, unsigned long bytes)
 {
     if (address && bytes && bytes<=UINT32_MAX) clean(address,(unsigned)bytes);
 }
+/* fx-i915 round 4: the i915 platform reaches the CPU's WBINVD through the
+ * owner too (i915_port_io wbinvd: intel-gtt.c intel_gmch_gtt_flush). */
+void intel2d_i915_wbinvd(void) { wbinvd(); }
 bool intel2d_i915_live(void) { return live(0); }
 uint64_t intel2d_i915_now_us(void) { return now(0); }
 int intel2d_i915_handover(struct intel_handover *h)

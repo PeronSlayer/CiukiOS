@@ -1,4 +1,4 @@
-/* Early NVIDIA MCP/nForce and nForce2, Linux v6.12 forcedeth platform port.
+/* NVIDIA MCP/nForce through CK804/MCP04, Linux v6.12 forcedeth 0.64 port.
  * Copyright (C) 2003-2009 the forcedeth authors (vendor file retains notices).
  * CiukiOS adaptations: third_party/linux-forcedeth/PATCHES.md.
  * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -29,17 +29,37 @@
 #define ADVERTISE_1000HALF 0x0100
 #define ADVERTISE_1000FULL 0x0200
 #define MII_READ (-1)
-#define NF_IRQS (NVREG_IRQMASK_THROUGHPUT | NVREG_IRQ_TIMER)
 
 struct nf_state {
     unsigned phyaddr, phy_oui, phy_model, phy_rev, driver_data, gigabit;
-    unsigned seed;
+    unsigned seed, desc_ver, txrxctl;
+    uint64_t counters[21]; /* nv_update_stats V1, clear-on-read registers */
+    uint64_t sw_tx_errors, sw_rx_errors, reported_tx_errors, reported_rx_errors;
+    uint64_t stats_deadline;
 };
 _Static_assert(sizeof(struct ring_desc) == 8, "forcedeth descriptor-v1 stride");
+_Static_assert(sizeof(struct ring_desc_ex) == 16, "forcedeth descriptor-v3 stride");
+_Static_assert(NIC_RX_COUNT * sizeof(struct ring_desc_ex) <= NIC_TX_DESC, "forcedeth RX ring extent");
+_Static_assert(NIC_TX_DESC + NIC_TX_COUNT * sizeof(struct ring_desc_ex) <= 512, "forcedeth TX ring extent");
+_Static_assert(NIC_TX_COUNT <= 16, "CK804/MCP04 hardware packet limit");
 _Static_assert(512 + sizeof(struct nf_state) < NIC_RX_DATA, "forcedeth metadata extent");
 static struct nf_state *nf_private(struct netif *d) { return (void *)(d->dma + 512); }
 static struct ring_desc *nf_desc(struct netif *d, bool tx, unsigned i)
 { return (void *)(d->dma + (tx ? NIC_TX_DESC : NIC_RX_DESC) + i * sizeof(struct ring_desc)); }
+static struct ring_desc_ex *nf_desc_ex(struct netif *d, bool tx, unsigned i)
+{ return (void *)(d->dma + (tx ? NIC_TX_DESC : NIC_RX_DESC) + i * sizeof(struct ring_desc_ex)); }
+static volatile uint32_t *nf_flags(struct netif *d, bool tx, unsigned i)
+{
+    return nf_private(d)->desc_ver == DESC_VER_3 ? &nf_desc_ex(d, tx, i)->flaglen :
+        &nf_desc(d, tx, i)->flaglen;
+}
+static bool nf_buffer_valid(struct netif *d, bool tx, unsigned i)
+{
+    uint32_t expected = nic_buffer_phys(d, tx, i);
+    if (nf_private(d)->desc_ver != DESC_VER_3) return nf_desc(d, tx, i)->buf == expected;
+    struct ring_desc_ex *r = nf_desc_ex(d, tx, i);
+    return !r->bufhigh && r->buflow == expected && !r->txvlan;
+}
 static uint32_t nf_read(struct netif *d, unsigned r)
 {
     uint32_t v = net_read(d, r, 4);
@@ -48,6 +68,38 @@ static uint32_t nf_read(struct netif *d, unsigned r)
 }
 static void nf_write(struct netif *d, unsigned r, uint32_t v) { net_write(d, r, v, 4); }
 static void nf_push(struct netif *d) { (void)nf_read(d, NvRegIrqStatus); }
+static void nf_merge_errors(struct netif *d)
+{
+    struct nf_state *p = nf_private(d);
+    uint64_t *c = p->counters;
+    uint64_t tx = c[4] + c[5] + c[6] + c[7] + c[8];
+    /* nv_update_stats subtracts extra-byte events from alignment errors. */
+    uint64_t rx = c[9] + c[11] + c[12] + c[13] + c[14] + c[15] +
+        (c[16] >= c[10] ? c[16] - c[10] : 0);
+    if (tx < p->sw_tx_errors) tx = p->sw_tx_errors;
+    if (rx < p->sw_rx_errors) rx = p->sw_rx_errors;
+    /* Separately read alignment/extra-byte registers can briefly disagree. */
+    if (tx < p->reported_tx_errors) tx = p->reported_tx_errors;
+    if (rx < p->reported_rx_errors) rx = p->reported_rx_errors;
+    d->stats.tx_errors += tx - p->reported_tx_errors; p->reported_tx_errors = tx;
+    d->stats.rx_errors += rx - p->reported_rx_errors; p->reported_rx_errors = rx;
+}
+static int nf_stats(struct netif *d, bool baseline)
+{
+    struct nf_state *p = nf_private(d);
+    if (!(p->driver_data & DEV_HAS_STATISTICS_V1)) return 0;
+    uint32_t values[ARRAY_SIZE(p->counters)];
+    /* V1 registers are read-to-clear, in exactly nv_update_stats order. */
+    for (unsigned i = 0; i < ARRAY_SIZE(p->counters); i++) {
+        /* All ones is a valid counter, unlike the IRQ status sentinel. */
+        values[i] = net_read(d, NvRegTxCnt + i * 4, 4);
+    }
+    nf_push(d); if (d->fault_pending) return -5;
+    if (!baseline) for (unsigned i = 0; i < ARRAY_SIZE(p->counters); i++) p->counters[i] += values[i];
+    if (!baseline) nf_merge_errors(d);
+    p->stats_deadline = d->io.now(d->io.cookie) + 1000;
+    return 0;
+}
 static void nf_sleep(struct netif *d, unsigned ms) { d->io.sleep(d->io.cookie, ms); }
 static int nf_delay(struct netif *d, unsigned us) { return d->io.delay(d->io.cookie, us); }
 static int nf_wait(struct netif *d, unsigned r, uint32_t mask, uint32_t want,
@@ -93,8 +145,24 @@ failed:
 
 static bool nf_match(const struct pci_func *p)
 {
-    return p->vendor == 0x10de && (p->device == 0x01c3 || p->device == 0x0066) &&
+    return p->vendor == 0x10de && (p->device == 0x01c3 || p->device == 0x0066 ||
+           p->device == 0x00d6 || p->device == 0x0086 || p->device == 0x008c ||
+           p->device == 0x00e6 || p->device == 0x00df || p->device == 0x0056 ||
+           p->device == 0x0057 || p->device == 0x0037 || p->device == 0x0038) &&
            p->class_code == 2 && !p->subclass;
+}
+static unsigned nf_capabilities(unsigned id)
+{
+    unsigned flags = DEV_NEED_LINKTIMER;
+    switch (id) {
+    case 0x01c3: case 0x0066: case 0x00d6: return flags | DEV_NEED_TIMERIRQ;
+    case 0x0086: case 0x008c: case 0x00e6: case 0x00df:
+        return flags | DEV_NEED_TIMERIRQ | DEV_HAS_LARGEDESC | DEV_HAS_CHECKSUM;
+    case 0x0056: case 0x0057: case 0x0037: case 0x0038:
+        return flags | DEV_HAS_LARGEDESC | DEV_HAS_CHECKSUM | DEV_HAS_HIGH_DMA |
+        DEV_HAS_STATISTICS_V1 | DEV_NEED_TX_LIMIT;
+    default: return 0;
+    }
 }
 static bool nf_idle(struct netif *d)
 {
@@ -104,7 +172,11 @@ static bool nf_idle(struct netif *d)
            !(ts & NVREG_XMITSTAT_BUSY) && !(rs & NVREG_RCVSTAT_BUSY);
 }
 static void nf_irq_enable(struct netif *d, bool on)
-{ nf_write(d, NvRegIrqMask, on ? NF_IRQS : 0); nf_push(d); }
+{
+    unsigned mask = NVREG_IRQMASK_THROUGHPUT;
+    if (on && (nf_private(d)->driver_data & DEV_NEED_TIMERIRQ)) mask |= NVREG_IRQ_TIMER;
+    nf_write(d, NvRegIrqMask, on ? mask : 0); nf_push(d);
+}
 static bool nf_interrupt(struct netif *d)
 {
     uint32_t s = nf_read(d, NvRegIrqStatus);
@@ -134,9 +206,10 @@ static void nf_start_rx(struct netif *d)
 }
 static int nf_reset(struct netif *d)
 {
-    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT2 | NVREG_TXRXCTL_RESET); nf_push(d);
+    unsigned ctl = nf_private(d)->txrxctl;
+    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT2 | NVREG_TXRXCTL_RESET | ctl); nf_push(d);
     if (nf_delay(d, NV_TXRX_RESET_DELAY)) return -110;
-    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT2); nf_push(d);
+    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT2 | ctl); nf_push(d);
     return d->fault_pending || (nf_read(d, NvRegTxRxControl) & NVREG_TXRXCTL_RESET) ? -5 : 0;
 }
 static bool nf_mac_valid(const uint8_t *mac)
@@ -225,7 +298,8 @@ static enum net_link nf_link(struct netif *d)
         nf_write(d, NvRegPhyInterface, phy);
         nf_write(d, NvRegTxDeferral, phy & PHY_RGMII ?
                  (speed == 1000 ? NVREG_TX_DEFERRAL_RGMII_1000 : NVREG_TX_DEFERRAL_RGMII_10_100) : NVREG_TX_DEFERRAL_DEFAULT);
-        nf_write(d, NvRegTxWatermark, NVREG_TX_WM_DESC1_DEFAULT);
+        nf_write(d, NvRegTxWatermark, np->desc_ver == DESC_VER_1 ? NVREG_TX_WM_DESC1_DEFAULT :
+                 speed == 1000 ? NVREG_TX_WM_DESC2_3_1000 : NVREG_TX_WM_DESC2_3_DEFAULT);
         nf_write(d, NvRegMisc1, NVREG_MISC1_FORCE | (full ? 0 : NVREG_MISC1_HD)); nf_push(d);
         d->media_control = ls; d->speed = up ? speed : 0; d->duplex = full ? 2 : 1;
         nf_write(d, NvRegLinkSpeed, ls); nf_push(d);
@@ -263,8 +337,20 @@ static int nf_init(struct netif *d)
     nf_mac_write(d, false);
     struct nf_state *np = nf_private(d); memset(np, 0, sizeof(*np));
     d->phy = 0xff;
-    np->driver_data = DEV_NEED_TIMERIRQ | DEV_NEED_LINKTIMER;
+    np->driver_data = nf_capabilities(d->pci.device);
+    if (!np->driver_data) return -19;
+    np->desc_ver = np->driver_data & DEV_HAS_HIGH_DMA ? DESC_VER_3 :
+        np->driver_data & DEV_HAS_LARGEDESC ? DESC_VER_2 : DESC_VER_1;
+    np->txrxctl = np->desc_ver == DESC_VER_3 ? NVREG_TXRXCTL_DESC_3 :
+        np->desc_ver == DESC_VER_2 ? NVREG_TXRXCTL_DESC_2 : NVREG_TXRXCTL_DESC_1;
     np->seed = (unsigned)d->io.now(d->io.cookie) ^ ((unsigned)d->address[4] << 8) ^ d->address[5];
+    /* nv_probe: inherited PHY monitoring must be halted before scanning. */
+    nf_write(d, NvRegMIIMask, 0);
+    uint32_t adapter = nf_read(d, NvRegAdapterControl);
+    if (adapter & NVREG_ADAPTCTL_RUNNING)
+        nf_write(d, NvRegAdapterControl, adapter & ~NVREG_ADAPTCTL_RUNNING);
+    nf_write(d, NvRegMIIStatus, NVREG_MIISTAT_MASK_ALL);
+    if (d->fault_pending) return -5;
     for (unsigned i = 1; i <= 32; i++) {
         unsigned address = i & 31;
         int id1 = nf_mii_rw(d, address, 2, MII_READ);
@@ -298,11 +384,18 @@ static int nf_init(struct netif *d)
     (void)net_take_pending(d);
     d->rx_head = d->tx_head = 0; memset(d->tx_used, 0, sizeof(d->tx_used));
     for (unsigned i = 0; i < NIC_RX_COUNT; i++) {
-        struct ring_desc *r = nf_desc(d, false, i);
-        r->buf = nic_buffer_phys(d, false, i); r->flaglen = RX_NIC_BUFSIZE | NV_RX_AVAIL;
+        if (np->desc_ver == DESC_VER_3) {
+            struct ring_desc_ex *r = nf_desc_ex(d, false, i);
+            r->buflow = nic_buffer_phys(d, false, i); r->bufhigh = r->txvlan = 0;
+        } else nf_desc(d, false, i)->buf = nic_buffer_phys(d, false, i);
+        *nf_flags(d, false, i) = RX_NIC_BUFSIZE | NV_RX_AVAIL;
     }
     for (unsigned i = 0; i < NIC_TX_COUNT; i++) {
-        struct ring_desc *t = nf_desc(d, true, i); t->buf = nic_buffer_phys(d, true, i); t->flaglen = 0;
+        if (np->desc_ver == DESC_VER_3) {
+            struct ring_desc_ex *t = nf_desc_ex(d, true, i);
+            t->buflow = nic_buffer_phys(d, true, i); t->bufhigh = t->txvlan = 0;
+        } else nf_desc(d, true, i)->buf = nic_buffer_phys(d, true, i);
+        *nf_flags(d, true, i) = 0;
     }
     nf_write(d, NvRegLinkSpeed, 0);
     nf_write(d, NvRegTransmitPoll, NVREG_TRANSMITPOLL_MAC_ADDR_REV);
@@ -310,13 +403,17 @@ static int nf_init(struct netif *d)
     nf_write(d, NvRegUnknownSetupReg6, 0); net_dma_barrier();
     nf_write(d, NvRegRxRingPhysAddr, d->dma_phys + NIC_RX_DESC);
     nf_write(d, NvRegTxRingPhysAddr, d->dma_phys + NIC_TX_DESC);
+    if (np->desc_ver == DESC_VER_3) {
+        nf_write(d, NvRegRxRingPhysAddrHigh, 0); nf_write(d, NvRegTxRingPhysAddrHigh, 0);
+    }
     nf_write(d, NvRegRingSizes, ((NIC_RX_COUNT - 1) << 16) | (NIC_TX_COUNT - 1));
     d->media_control = NVREG_LINKSPEED_FORCE | NVREG_LINKSPEED_10;
     d->speed = 0; d->duplex = 1;
     nf_write(d, NvRegLinkSpeed, d->media_control);
-    nf_write(d, NvRegTxWatermark, NVREG_TX_WM_DESC1_DEFAULT);
-    nf_write(d, NvRegTxRxControl, 0); nf_push(d);
-    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT1);
+    nf_write(d, NvRegTxWatermark, np->desc_ver == DESC_VER_1 ? NVREG_TX_WM_DESC1_DEFAULT : NVREG_TX_WM_DESC2_3_DEFAULT);
+    nf_write(d, NvRegTxRxControl, np->txrxctl);
+    nf_write(d, NvRegVlanControl, 0); nf_push(d);
+    nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_BIT1 | np->txrxctl);
     e = nf_wait(d, NvRegUnknownSetupReg5, NVREG_UNKSETUP5_BIT31, NVREG_UNKSETUP5_BIT31, NV_SETUP5_DELAY, NV_SETUP5_DELAYMAX);
     if (e) return e;
     nf_write(d, NvRegMIIMask, 0); nf_write(d, NvRegIrqStatus, NVREG_IRQSTAT_MASK);
@@ -326,7 +423,8 @@ static int nf_init(struct netif *d)
     nf_write(d, NvRegPacketFilterFlags, NVREG_PFF_ALWAYS);
     nf_write(d, NvRegOffloadConfig, RX_NIC_BUFSIZE);
     nf_write(d, NvRegReceiverStatus, nf_read(d, NvRegReceiverStatus));
-    nf_write(d, NvRegSlotTime, NVREG_SLOTTIME_DEFAULT | (np->seed & NVREG_SLOTTIME_MASK));
+    nf_write(d, NvRegSlotTime, NVREG_SLOTTIME_DEFAULT | (np->seed & NVREG_SLOTTIME_MASK) |
+             (np->desc_ver == DESC_VER_1 ? 0 : NVREG_SLOTTIME_LEGBF_ENABLED));
     nf_write(d, NvRegTxDeferral, NVREG_TX_DEFERRAL_DEFAULT);
     nf_write(d, NvRegRxDeferral, NVREG_RX_DEFERRAL_DEFAULT);
     nf_write(d, NvRegPollingInterval, NVREG_POLL_DEFAULT_THROUGHPUT);
@@ -339,6 +437,7 @@ static int nf_init(struct netif *d)
     if (nf_delay(d, 10)) return -110;
     nf_write(d, NvRegPowerState, nf_read(d, NvRegPowerState) | NVREG_POWERSTATE_VALID);
     nf_write(d, NvRegMIIStatus, NVREG_MIISTAT_MASK_ALL); nf_write(d, NvRegIrqStatus, NVREG_IRQSTAT_MASK);
+    e = nf_stats(d, true); if (e) return e;
     return nf_filter(d, d->promiscuous, false);
 }
 static int nf_start(struct netif *d)
@@ -354,10 +453,11 @@ static int nf_start(struct netif *d)
 static int nf_stop(struct netif *d)
 {
     nf_irq_enable(d, false);
-    /* These two IDs have no TX-pause capability; disable RX pause too. */
+    /* None of the admitted IDs has TX-pause capability; disable RX pause. */
     nf_write(d, NvRegPacketFilterFlags, nf_read(d, NvRegPacketFilterFlags) & ~NVREG_PFF_PAUSE_RX);
     int e = nf_stop_engine(d, false); if (e) return e;
     e = nf_stop_engine(d, true); if (e) return e;
+    e = nf_stats(d, false); if (e) return e;
     e = nf_reset(d); if (e || !nf_idle(d)) return e ? e : -5;
     nf_write(d, NvRegMIIMask, 0); nf_write(d, NvRegIrqStatus, NVREG_IRQSTAT_MASK);
     nf_write(d, NvRegRxRingPhysAddr, 0); nf_write(d, NvRegTxRingPhysAddr, 0);
@@ -378,12 +478,12 @@ static int nf_transmit(struct netif *d, const uint8_t *data, unsigned length)
 {
     unsigned i = d->tx_head;
     if (d->tx_used[i]) return -16;
-    struct ring_desc *t = nf_desc(d, true, i);
-    if (t->buf != nic_buffer_phys(d, true, i) || (t->flaglen & NV_TX_VALID)) return -5;
+    volatile uint32_t *flags = nf_flags(d, true, i);
+    if (!nf_buffer_valid(d, true, i) || (*flags & NV_TX_VALID)) return -5;
     length = nic_tx_copy(d, i, data, length);
     net_dma_barrier();
-    *(volatile uint32_t *)&t->flaglen = NV_TX_VALID | NV_TX_LASTPACKET | (length - 1);
-    net_dma_barrier(); nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_KICK);
+    *flags = NV_TX_VALID | (nf_private(d)->desc_ver == DESC_VER_1 ? NV_TX_LASTPACKET : NV_TX2_LASTPACKET) | (length - 1);
+    net_dma_barrier(); nf_write(d, NvRegTxRxControl, NVREG_TXRXCTL_KICK | nf_private(d)->txrxctl);
     d->tx_head = (i + 1) % NIC_TX_COUNT;
     return d->fault_pending ? -5 : 0;
 }
@@ -416,6 +516,8 @@ static int nf_getlen(const uint8_t *p, unsigned len)
 }
 static int nf_poll(struct netif *d, uint8_t *out)
 {
+    struct nf_state *p = nf_private(d);
+    bool v1 = p->desc_ver == DESC_VER_1;
     uint32_t status = nf_read(d, NvRegIrqStatus), causes = status | net_take_pending(d);
     nf_write(d, NvRegIrqStatus, status & NVREG_IRQSTAT_MASK);
     if (d->fault_pending || (causes & NVREG_IRQ_RECOVER_ERROR)) return -5;
@@ -425,36 +527,40 @@ static int nf_poll(struct netif *d, uint8_t *out)
     }
     net_dma_barrier();
     for (unsigned i = 0; i < NIC_TX_COUNT; i++) if (d->tx_used[i]) {
-        struct ring_desc *t = nf_desc(d, true, i);
-        uint32_t flags = *(volatile uint32_t *)&t->flaglen;
-        if (t->buf != nic_buffer_phys(d, true, i)) return -5;
+        uint32_t flags = *nf_flags(d, true, i);
+        if (!nf_buffer_valid(d, true, i)) return -5;
         if (!(flags & NV_TX_VALID)) {
-            if (!(flags & NV_TX_LASTPACKET)) return -5;
-            if ((flags & (NV_TX_ERROR | NV_TX_RETRYERROR)) == (NV_TX_ERROR | NV_TX_RETRYERROR) &&
-                !(flags & NV_TX_RETRYCOUNT_MASK) && nf_reseed(d)) return -5;
-            net_tx_complete(d, i, !(flags & NV_TX_ERROR));
+            net_dma_barrier();
+            if (!(flags & (v1 ? NV_TX_LASTPACKET : NV_TX2_LASTPACKET))) return -5;
+            if ((flags & NV_TX_ERROR) && (flags & (v1 ? NV_TX_RETRYERROR : NV_TX2_RETRYERROR)) &&
+                !(flags & (v1 ? NV_TX_RETRYCOUNT_MASK : NV_TX2_RETRYCOUNT_MASK)) && nf_reseed(d)) return -5;
+            if (flags & NV_TX_ERROR) {
+                d->tx_used[i] = false; p->sw_tx_errors++; nf_merge_errors(d);
+            } else net_tx_complete(d, i, true);
         } else if (net_expired(d, d->tx_deadline[i])) { d->stats.tx_errors++; return -110; }
     }
-    struct ring_desc *r = nf_desc(d, false, d->rx_head);
-    uint32_t flags = *(volatile uint32_t *)&r->flaglen;
-    if (r->buf != nic_buffer_phys(d, false, d->rx_head)) { d->stats.rx_errors++; return -5; }
+    if (net_expired(d, p->stats_deadline) && nf_stats(d, false)) return -5;
+    volatile uint32_t *r = nf_flags(d, false, d->rx_head);
+    uint32_t flags = *r;
+    if (!nf_buffer_valid(d, false, d->rx_head)) { d->stats.rx_errors++; return -5; }
     if (flags & NV_RX_AVAIL) return 0;
     /* Ownership must be observed before the compiler reads DMA payload. */
     net_dma_barrier();
-    unsigned len = flags & LEN_MASK_V1;
-    bool good = flags & NV_RX_DESCRIPTORVALID;
+    unsigned len = flags & (v1 ? LEN_MASK_V1 : LEN_MASK_V2);
+    bool good = flags & (v1 ? NV_RX_DESCRIPTORVALID : NV_RX2_DESCRIPTORVALID);
     uint8_t *data = nic_buffer(d, false, d->rx_head);
     if (len > RX_NIC_BUFSIZE) { d->stats.rx_errors++; return -5; }
     if (flags & NV_RX_ERROR) {
-        if ((flags & NV_RX_ERROR_MASK) == NV_RX_ERROR4) {
+        unsigned errors = flags & (v1 ? NV_RX_ERROR_MASK : NV_RX2_ERROR_MASK);
+        if (errors == (v1 ? NV_RX_ERROR4 : NV_RX2_ERROR4)) {
             int fixed = nf_getlen(data, len); if (fixed < 0) good = false; else len = (unsigned)fixed;
-        } else if ((flags & NV_RX_ERROR_MASK) == NV_RX_FRAMINGERR) {
-            if (flags & NV_RX_SUBTRACT1) { if (len) len--; else good = false; }
+        } else if (errors == (v1 ? NV_RX_FRAMINGERR : NV_RX2_FRAMINGERR)) {
+            if (flags & (v1 ? NV_RX_SUBTRACT1 : NV_RX2_SUBTRACT1)) { if (len) len--; else good = false; }
         } else good = false;
     }
     if (len < 14 || len > NET_FRAME_MAX) good = false;
-    if (good) memcpy(out, data, len); else d->stats.rx_errors++;
-    net_dma_barrier(); *(volatile uint32_t *)&r->flaglen = RX_NIC_BUFSIZE | NV_RX_AVAIL;
+    if (good) memcpy(out, data, len); else { p->sw_rx_errors++; nf_merge_errors(d); }
+    net_dma_barrier(); *r = RX_NIC_BUFSIZE | NV_RX_AVAIL;
     net_dma_barrier(); d->rx_head = (d->rx_head + 1) % NIC_RX_COUNT;
     return good ? (int)len : 0;
 }

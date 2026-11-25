@@ -220,9 +220,42 @@ static void gart_ref(struct mock *m)
     puts("radeon port: GART write through CONTROL_REF copied once from the caller into the heap, unreadable range -EFAULT, out-of-heap range refused before any read PASS");
 }
 
-static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits)
+/* fx-legacydrm: CIUKI_DRM_WAIT_VBLANK as the kernel's shared DRI1 core
+ * answers it (drm_wait_vblank_ioctl): a counter that advances one vblank per
+ * call; relative requests become absolute, a target ahead of the count is
+ * reached after sleeping (counted). */
+static uint32_t vbl_count;
+static unsigned vbl_queries, vbl_sleeps;
+static int wait_vblank(void *opaque, struct ciuki_drm_wait_vblank *w)
+{
+    (void)opaque;
+    vbl_queries++;
+    vbl_count++;
+    uint32_t want = w->type & 1u ? vbl_count + w->sequence : w->sequence;
+    if ((uint32_t)(want - vbl_count) - 1u < (1u << 23)) { vbl_sleeps++; vbl_count = want; }
+    w->type &= ~1u;
+    w->sequence = vbl_count;
+    w->tval_sec = vbl_count / 60u; w->tval_usec = vbl_count % 60u * 16666u;
+    return 0;
+}
+
+/* fx-legacydrm round 5: the fx-cxwglswap oracle on the same hook, after
+ * the replay's own counter. */
+static int oracle_mode;
+static int replay_vblank(void *opaque, struct ciuki_drm_wait_vblank *w)
+{
+    return oracle_mode ? test_vblank(opaque, w) : wait_vblank(opaque, w);
+}
+
+static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits, uint32_t irq)
 {
     struct mock m = {.config = layout(pci, family, r200, bits), .r200 = (uint32_t)r200};
+    /* fx-legacydrm: GETPARAM RADEON_PARAM_IRQ_NR answers the installed line:
+     * Mesa enables do_irqs (IRQ_EMIT/IRQ_WAIT throttling, the verifier's
+     * synchronous ages) and the vblank path (vblank_mode default interval 0:
+     * immediate queries only, no sleep per swap). */
+    m.config.irq = irq;
+    vbl_queries = vbl_sleeps = 0;
     m.vram = calloc(1, 0x1000000);
     m.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
     assert(m.vram && m.gart);
@@ -236,13 +269,21 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
         .stencil_bits = bits == 32 ? 8 : 0, .front = m.config.front, .back = m.config.back, .depth = m.config.depth,
         .color_pitch = m.config.color_pitch, .depth_pitch = m.config.depth_pitch, .texture = m.config.texture,
         .texture_bytes = m.config.texture_bytes, .framebuffer = fb, .framebuffer_bytes = 0x1000000,
-        .opaque = &m, .ioctl = control};
+        .opaque = &m, .ioctl = control, .wait_vblank = irq ? replay_vblank : NULL};
     test_vblank_bridge();
-    struct cm_context *unsupported=cm_create(&d,NULL);assert(unsupported);
-    assert(!cm_swap_control(unsupported) && cm_set_swap_interval(unsupported,1)==-95);
-    cm_destroy(unsupported);
-    d.wait_vblank=test_vblank;
-    struct cm_context *c=cm_create(&d,NULL);assert(c);
+    if (!irq) {
+        /* fx-cxwglswap: no wait hook, no swap control. fx-legacydrm round 5:
+         * nor with the hook while the screen's IRQ_NR is 0 (upstream
+         * VBLANK_FLAG_NO_IRQ). */
+        struct cm_context *unsupported = cm_create(&d, NULL);
+        assert(unsupported);
+        test_mesa_no_swap_control(unsupported, 0);
+        cm_destroy(unsupported);
+        d.wait_vblank = test_vblank;
+    }
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    unsigned oracle_calls = vblank_calls;
     glViewport(0, 0, 640, 480);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     GLuint textures[2];
@@ -279,6 +320,12 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
                 m.swaps, m.gart_writes, (unsigned long long)cost.software_spans, cost.error, m.submits, m.clears);
     for (unsigned i = 0; i < 0x300; i++) if (m.commands[i]) fprintf(stderr, "  command %#x x%u\n", i, m.commands[i]);
     assert(m.draws >= 8 && m.blits && m.swaps == 4 && m.gart_writes && !cost.software_spans && !cost.error);
+    if (irq) {
+        fprintf(stderr, "  IRQ_NR %u: %u vblank queries, %u sleeps, IRQ_EMIT x%u, IRQ_WAIT x%u\n", irq, vbl_queries,
+                vbl_sleeps, m.commands[DRM_RADEON_IRQ_EMIT], m.commands[DRM_RADEON_IRQ_WAIT]);
+        assert(!vbl_sleeps);   /* interval 0: a swap never sleeps for a vblank */
+    } else assert(!vbl_queries);
+    assert(vblank_calls == oracle_calls);
     uint64_t uploaded = m.uploaded;
     triangle();
     assert(!cm_finish(c) && m.uploaded == uploaded); /* resident textures are not uploaded again */
@@ -303,21 +350,238 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
         assert(radeon_mesa_present(m.drm, 0, 1000) == -22);
     }
     glDeleteTextures(2, textures);
-    test_mesa_swap_control(c);
+    /* fx-legacydrm round 5 + fx-cxwglswap: swap control exists only with
+     * the kernel's interrupt (IRQ_NR != 0), on the one wait hook. */
+    if (irq) {
+        oracle_mode = 1;
+        test_mesa_swap_control(c);
+        test_mesa_swap_timeout(c);
+        oracle_mode = 0;
+    } else test_mesa_no_swap_control(c, 1);
     cm_destroy(c);
     radeon_mesa_destroy(m.drm);
     assert(!m.allocations);
     free(m.saved); free(pixels); free(fb); free(m.vram); free(m.gart);
 }
 
+/* fx-legacydrm round 5 (design L.9): the complete Mesa driver through the
+ * SDK and the asynchronous verifier, against the mock's engine running up to
+ * `lag` submissions late. Every frame updates a texture (DMA buffers), draws
+ * arrays from the GART heap (Mesa's legacy BO ages on LAST_SWI) and swaps;
+ * every third frame is presented (PRESENT waits for its own swap). The
+ * engine's hazard checks fail the test if a DMA buffer or GART vertex data
+ * changed while a pending submission still read it. */
+static void async_replay(const char *name, uint32_t pci, uint32_t family, int r200, uint32_t irq)
+{
+    struct mock m = {.config = layout(pci, family, r200, 32), .r200 = (uint32_t)r200};
+    m.config.irq = irq;
+    m.vram = calloc(1, 0x1000000);
+    m.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
+    assert(m.vram && m.gart);
+    /* A slow engine: one submission completes every 64 reads of its ages. */
+    m.async.on = 1; m.async.lag = 24; m.async.tick_every = 64;
+    struct radeon_mesa_host h = host_of(&m);
+    h.gart_write_user = NULL;
+    h.queue = mock_queue; h.ages = mock_ages;
+    m.drm = radeon_mesa_create(&h, &m.config);
+    assert(m.drm);
+    unsigned char *fb = calloc(1, 0x1000000);
+    assert(fb);
+    struct cm_display d = {.driver = CM_RADEON_DRIVER_ID, .chipset = pci, .width = 640, .height = 480,
+        .color_bits = 32, .depth_bits = m.config.depth_bits, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8,
+        .front = m.config.front, .back = m.config.back, .depth = m.config.depth, .color_pitch = m.config.color_pitch,
+        .depth_pitch = m.config.depth_pitch, .texture = m.config.texture, .texture_bytes = m.config.texture_bytes,
+        .framebuffer = fb, .framebuffer_bytes = 0x1000000, .opaque = &m, .ioctl = control, .ages = display_ages};
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    glViewport(0, 0, 640, 480);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    /* A 256x256 and an 8x8 RGBA texture (the replay's pair) re-specified
+     * every frame: 5 TEXTURE requests in a row, more than the 4 DMA
+     * buffers. */
+    GLuint textures[2];
+    glGenTextures(2, textures);
+    unsigned char *pixels = malloc(256 * 256 * 4);
+    assert(pixels);
+    for (unsigned u = 0; u < 2; u++) {
+        glActiveTextureARB(GL_TEXTURE0_ARB + u);
+        glBindTexture(GL_TEXTURE_2D, textures[u]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, u ? GL_CLAMP : GL_REPEAT);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glEnable(GL_TEXTURE_2D);
+    }
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glEnable(GL_DEPTH_TEST);
+    /* The last frames upload nothing: no BO wait drains the engine, so
+     * Mesa's own swap throttle (radeonWaitForFrameCompletion: IRQ_WAIT with
+     * IRQ_NR, else GETPARAM LAST_FRAME polling) meets frames still queued. */
+    unsigned frames = 15, presented = 0;
+    for (unsigned f = 0; f < frames; f++) {
+        for (unsigned u = 0; u < 2 && f < 9; u++) {
+            for (unsigned i = 0; i < 256 * 256 * 4; i++) pixels[i] = (unsigned char)(i * 7 + f * 13 + u);
+            glActiveTextureARB(GL_TEXTURE0_ARB + u);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, u ? 8 : 256, u ? 8 : 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        }
+        glActiveTextureARB(GL_TEXTURE0_ARB);
+        glClearColor(.1f * (float)(f % 3), .2f, .3f, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        triangle();
+        arrays();
+        assert(!cm_swap(c));
+        assert(glGetError() == GL_NO_ERROR);
+        if (f % 3 == 2) {
+            unsigned presents = m.presents;
+            assert(!radeon_mesa_present(m.drm, 0, (640u * 4u + 63u) & ~63u));
+            assert(m.presents == presents + 1); /* the swap reached the scanout before the call returned */
+            presented++;
+        }
+    }
+    struct cm_cost cost;
+    cm_get_cost(c, &cost);
+    assert(!cost.error && !cost.software_spans);
+    struct radeon_mesa_async_stats a;
+    radeon_mesa_get_async_stats(m.drm, &a);
+    printf("Mesa %s asynchronous CP (IRQ_NR %u): %u frames, %u queued submissions (engine up to %u behind), "
+           "%u DMA copies and %u GART writes checked against pending reads, waits: %u buffer, %u frame, %u IRQ, "
+           "%u register refreshes (CIUKI_DRM_AGES), %u draws, %u texture blits, %u swaps, %u presents",
+           name, irq, frames, m.async.queued, m.async.max_pending, m.async.dma_checked, m.async.gart_checked,
+           m.async.buffer_waits, m.async.frame_waits, m.async.irq_waits, m.async.refreshes, m.draws, m.blits, m.swaps,
+           m.presents);
+    assert(a.queued == m.async.queued && a.frame_waits == presented);
+    assert(m.async.max_pending >= 2 && m.async.dma_checked && m.async.gart_checked);
+    assert(m.async.buffer_waits && a.buffer_waits);
+    if (irq) assert(m.async.irq_waits && a.irq_waits); /* do_irqs: IRQ_WAIT on the transport */
+    else assert(!a.irq_waits);
+    glDeleteTextures(2, textures);
+    cm_destroy(c);
+    assert(!radeon_mesa_transfer(m.drm, 2, 0, pixels, 4, 0)); /* the idle drains the engine */
+    assert(!m.async.count && m.swaps == frames && m.presents == presented);
+    printf(" PASS\n");
+    radeon_mesa_destroy(m.drm);
+    assert(!m.allocations);
+    free(m.saved); free(pixels); free(fb); free(m.vram); free(m.gart);
+}
+
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): page flip under real Mesa
+ * R100/R200. The kernel laid the client out for flipping (cm_display
+ * page_flip, CIUKI_DRM_INFO_PAGE_FLIP); the SDK advertises pfState as
+ * RADEONEnablePageFlip does, so radeonSwapBuffers calls radeonPageFlip, whose
+ * DRM_RADEON_FLIP runs the original radeon_cp_flip: radeon_do_init_pageflip
+ * at the first (the flip latch added in the ring to the CRTC_OFFSET_CNTL and
+ * CRTC2_OFFSET_CNTL the owner read), radeon_cp_dispatch_flip per frame
+ * (WAIT_UNTIL_3D_IDLE, CRTC_OFFSET and CRTC2_OFFSET of the other plane).
+ * Mesa then draws into the plane not shown; the close's cleanup flips back
+ * (radeon_master_destroy) and the owner writes the console's scanout. */
+static int home_calls, home_fail;
+static int mock_home(void *ctx)
+{
+    struct mock *m = ctx;
+    home_calls++;
+    m->registers[0x228 / 4] = 0; m->registers[0x224 / 4] = 0;
+    m->registers[0x328 / 4] = 0x100u; m->registers[0x324 / 4] = 0;
+    return home_fail;
+}
+static void flip_replay(const char *name, uint32_t pci, uint32_t family, int r200, unsigned frames)
+{
+    struct mock m = {.config = layout(pci, family, r200, 32), .r200 = (uint32_t)r200, .flip_allowed = 1};
+    m.config.flip = 1; m.config.crtc_offset_cntl = 0; m.config.crtc2_offset_cntl = 0x100u;
+    m.vram = calloc(1, 0x1000000);
+    m.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
+    assert(m.vram && m.gart);
+    struct radeon_mesa_host h = host_of(&m);
+    h.scanout_home = mock_home;
+    m.drm = radeon_mesa_create(&h, &m.config);
+    assert(m.drm);
+    unsigned char *fb = calloc(1, 0x1000000);
+    assert(fb);
+    struct cm_display d = {.driver = CM_RADEON_DRIVER_ID, .chipset = pci, .width = 640, .height = 480,
+        .color_bits = 32, .depth_bits = m.config.depth_bits, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8,
+        .front = m.config.front, .back = m.config.back, .depth = m.config.depth,
+        .color_pitch = m.config.color_pitch, .depth_pitch = m.config.depth_pitch, .texture = m.config.texture,
+        .texture_bytes = m.config.texture_bytes, .framebuffer = fb, .framebuffer_bytes = 0x1000000,
+        .opaque = &m, .ioctl = control, .page_flip = 1};
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c && !cm_flipped(c));
+    glViewport(0, 0, 640, 480);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glEnable(GL_DEPTH_TEST);
+    for (unsigned f = 0; f < frames; f++) {
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        triangle(); arrays();
+        assert(!cm_swap(c) && glGetError() == GL_NO_ERROR);
+        assert(m.registers[0x224 / 4] == ((f & 1u) ? m.config.front : m.config.back));
+        assert(m.registers[0x324 / 4] == m.registers[0x224 / 4]);   /* crtc2_base 0 + the same page */
+        assert(m.flips_seen == f + 1 && cm_flipped(c));
+    }
+    assert(!cm_finish(c));
+    struct cm_cost cost;
+    cm_get_cost(c, &cost);
+    assert(!cost.error && !m.swaps && !m.presents && m.draws >= frames && m.hidden_draws);
+    assert(m.commands[DRM_RADEON_FLIP] == frames && !m.commands[DRM_RADEON_SWAP]);
+    /* radeon_do_init_pageflip once: the latch added to what the owner read. */
+    assert(m.registers[0x228 / 4] == (1u << 16) && m.registers[0x328 / 4] == (0x100u | (1u << 16)));
+    /* PRESENT is refused for a flipping client before anything is staged. */
+    unsigned submits = m.submits;
+    assert(radeon_mesa_flipping(m.drm) && radeon_mesa_present(m.drm, 0, m.config.color_pitch) == -EINVAL);
+    assert(m.submits == submits);
+    /* A FLIP with a payload, or two boxes, is refused untouched. */
+    struct cm_radeon_wire w = {.version = CM_RADEON_WIRE_VERSION, .nbox = 2};
+    w.boxes[0] = w.boxes[1] = (struct cm_radeon_box){0, 0, 640, 480};
+    struct radeon_mesa_result r;
+    assert(radeon_mesa_control(m.drm, DRM_RADEON_FLIP, &w, sizeof(w), &r) == -EINVAL && m.submits == submits);
+    /* The close: a stuck engine keeps the error but the console's registers
+     * are written; the retry completes (the flip-back submitted once when
+     * page 1 was shown, idle, the console's scanout). */
+    unsigned flips = m.flips_seen;
+    m.stuck = 1; home_calls = 0;
+    assert(radeon_mesa_flip_cleanup(m.drm) == -5 && home_calls == 1 && radeon_mesa_flipping(m.drm));
+    assert(m.registers[0x224 / 4] == 0 && m.registers[0x228 / 4] == 0);
+    m.stuck = 0;
+    assert(!radeon_mesa_flip_cleanup(m.drm) && home_calls == 2 && !radeon_mesa_flipping(m.drm));
+    assert(m.flips_seen == flips + (frames & 1u));
+    assert(!radeon_mesa_flip_cleanup(m.drm) && home_calls == 2);
+    printf("Mesa %s page flip (%u frames): %u DRM_RADEON_FLIP, %u draws into the hidden page, no swap blit or PRESENT, "
+           "flip-back and console scanout at close PASS\n", name, frames, frames, m.hidden_draws);
+    cm_destroy(c);
+    radeon_mesa_destroy(m.drm);
+    assert(!m.allocations);
+    free(m.saved); free(m.vram); free(m.gart); free(fb);
+    /* A client not laid out for flipping: FLIP refused untouched. */
+    struct mock n = {.config = layout(pci, family, r200, 32), .r200 = (uint32_t)r200};
+    n.vram = calloc(1, 0x1000000); n.gart = calloc(1, RADEON_MESA_HEAP_BYTES);
+    assert(n.vram && n.gart);
+    struct radeon_mesa_host hn = host_of(&n);
+    n.drm = radeon_mesa_create(&hn, &n.config);
+    assert(n.drm);
+    struct cm_radeon_wire v = {.version = CM_RADEON_WIRE_VERSION};
+    assert(radeon_mesa_control(n.drm, DRM_RADEON_FLIP, &v, sizeof(v), &r) == -EOPNOTSUPP && !n.submits);
+    assert(!radeon_mesa_flip_cleanup(n.drm) && !radeon_mesa_flipping(n.drm));
+    struct radeon_mesa_config bad = n.config; bad.flip = 2;
+    assert(!radeon_mesa_create(&hn, &bad));
+    radeon_mesa_destroy(n.drm);
+    assert(!n.allocations);
+    free(n.vram); free(n.gart);
+}
 int main(void)
 {
     setbuf(stdout, NULL);
-    run("R100 RV100 (software TCL)", 0x5159, FAMILY_RV100, 0, 32);
-    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 32);
-    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 16);
-    run("R200", 0x514C, FAMILY_R200, 1, 32);
-    run("RV280", 0x5960, FAMILY_RV280, 1, 16);
+    run("R100 RV100 (software TCL)", 0x5159, FAMILY_RV100, 0, 32, 0);
+    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 32, 0);
+    run("R100 RV200 (hardware TCL)", 0x5157, FAMILY_RV200, 0, 16, 0);
+    run("R200", 0x514C, FAMILY_R200, 1, 32, 0);
+    run("RV280", 0x5960, FAMILY_RV280, 1, 16, 0);
+    /* fx-legacydrm: the module's interrupt installed (IRQ_NR 11). */
+    run("R100 RV200 (hardware TCL, IRQ 11)", 0x5157, FAMILY_RV200, 0, 32, 11);
+    run("R200 (IRQ 11)", 0x514C, FAMILY_R200, 1, 32, 11);
+    /* fx-legacydrm round 5: the asynchronous CP. */
+    async_replay("R100 RV200", 0x5157, FAMILY_RV200, 0, 0);
+    async_replay("R100 RV200", 0x5157, FAMILY_RV200, 0, 11);
+    async_replay("R200", 0x514C, FAMILY_R200, 1, 11);
+    /* fx-legacydrm round 5 (L.10): page flip, cleanup from page 1 and 0. */
+    flip_replay("R100 RV200", 0x5157, FAMILY_RV200, 0, 5);
+    flip_replay("R200", 0x514C, FAMILY_R200, 1, 4);
     cm_platform_shutdown();
     return 0;
 }

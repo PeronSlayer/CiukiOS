@@ -80,6 +80,22 @@ int xddx_image(struct xddx *, int x, int y, int w, int h, const void *rows, unsi
 /* Hardware cursor. source/mask: X bitmap format, 64 rows of 8 bytes, least
  * significant bit of each byte leftmost, as xf86SetCursor receives them. */
 int xddx_cursor_image(struct xddx *, const uint8_t source[64 * 8], const uint8_t mask[64 * 8]);
+/* fx-svga round 2. xf86CursorSetCursor's decision for the next image
+ * (ramdac/xf86Cursor.c:337-345): a core cursor of the driver's maximum size
+ * with this hotspot is shown to the driver's UseHWCursor, when it registered
+ * one. 0: hardware cursor; -EOPNOTSUPP: the driver declines (the caller keeps
+ * its software cursor). Ports whose glue never calls it are unchanged: their
+ * UseHWCursor is not consulted, as before. */
+int xddx_cursor_use(struct xddx *, unsigned hot_x, unsigned hot_y);
+/* fx-svga round 2. An ARGB cursor (premultiplied 32-bit A,R,G,B words,
+ * rows top to bottom) shown to the driver's UseHWCursorARGB and loaded with
+ * its LoadCursorARGB, as xf86CursorSetCursor/xf86SetCursor do for a cursor
+ * with an argb image (xorg-server 1.7.7 ramdac/xf86Cursor.c:338-340,
+ * xf86HWCurs.c:131-145). Visibility stays as xddx_cursor_show left it.
+ * -EOPNOTSUPP: no ARGB entry points (driver, or a server built without
+ * RENDER) or the driver declines (the caller keeps a software cursor). */
+int xddx_cursor_argb(struct xddx *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
+                     const uint32_t *argb);
 int xddx_cursor_colors(struct xddx *, uint32_t bg, uint32_t fg);
 int xddx_cursor_move(struct xddx *, int x, int y);
 int xddx_cursor_show(struct xddx *, bool);
@@ -89,6 +105,14 @@ int xddx_blank(struct xddx *, bool);
 /* rgb: count * 3 bytes, 8 bits per gun; loaded with the DAC width the driver
  * gave xf86HandleColormaps. */
 int xddx_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
+/* fx-svga round 2. ShadowFB's damage callbacks of a driver that draws
+ * nothing itself and is told which screen rectangles changed (ShadowFBInit2:
+ * xf86-video-vmware sends SVGA_CMD_UPDATE from its postRefresh). begin: the
+ * preRefresh callback, before the CPU writes the rectangle; end: the
+ * postRefresh callback, after it. -EOPNOTSUPP: the driver registered none.
+ * The rectangle must lie inside the screen. */
+int xddx_damage_begin(struct xddx *, int x, int y, int w, int h);
+int xddx_damage_end(struct xddx *, int x, int y, int w, int h);
 /* Last latched fault (NULL: none) and clear. */
 const char *xddx_fault(const struct xddx *);
 void xddx_fault_clear(struct xddx *);

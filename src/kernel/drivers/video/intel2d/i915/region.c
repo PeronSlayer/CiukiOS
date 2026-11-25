@@ -1,23 +1,35 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-i915 round 2: the memory regions of the port (platform glue).
+ * fx-i915: the memory regions of the port (platform glue; round 2, round 4
+ * on the shared layer's page service).
  *
  * Linux v6.1.100 backs gen2/gen3 GEM objects with shmem pages
  * (gem/i915_gem_shmem.c) and binds them anywhere in the GGTT. Round 3 (lead
  * decision 2): the display owner leases the free part of the aperture (the
- * GTT window) and the system region's objects get their pages from the
- * owner when they first need them, as shmem does, one contiguous run per
- * object (port.c ciuki_i915_run_alloc). This file is i915_gem_shmem.c's
- * region with that allocator in place of the shmem file; the object life
- * (pin, bind, domains, pread/pwrite, relocation, retirement) stays in the
- * upstream units:
+ * GTT window) and the system region's objects get their pages when they
+ * first need them, as shmem does. Round 4: the pages are the layer's
+ * (linuxdrm/mem.c: zeroed, pinned runs of 2^order pages below 4 GiB from
+ * the platform's dma_alloc_run, bounded by the owner's RAM budget,
+ * linuxdrm_owner.ram_budget = cfg.ram_pages), taken as
+ * gem/i915_gem_internal.c i915_gem_object_get_pages_internal (v6.1.100
+ * 35-120) takes them: the largest order that fits the remaining pages,
+ * lower orders when a run is refused, one scatterlist entry per run. A
+ * shmem object is a list of pages too; no CPU path of these objects needs
+ * one linear mapping (pread/pwrite and relocation map page by page:
+ * i915_gem.c shmem_pread/shmem_pwrite, i915_gem_execbuffer.c reloc_kmap;
+ * the verifier copies batches page by page through the GTT, verifier.c
+ * gtt_copy), so round 3's one-run-per-object rule is retired. This file is
+ * i915_gem_shmem.c's region with that allocator in place of the shmem
+ * file; the object life (pin, bind, domains, pread/pwrite, relocation,
+ * retirement) stays in the upstream units:
  *  - shmem_object_init (i915_gem_shmem.c 560-610): drm_gem_private_object_init
  *    instead of the shmem file, the same i915_gem_object_init, domains and
  *    cache level (LLC never on gen2/gen3: I915_CACHE_NONE);
- *  - shmem_get_pages (i915_gem_shmem.c 200-260): one run in a one-entry
- *    table, mapped by the upstream i915_gem_gtt_prepare_pages; the run is
- *    zeroed (no client sees another client's data) and flushed;
- *  - shmem_put_pages: i915_gem_gtt_finish_pages, the run back to the owner.
- * There is no shrinker or swap: an object beyond cfg.ram_pages fails with
+ *  - shmem_get_pages (i915_gem_shmem.c 200-260): the runs in a table,
+ *    mapped by the upstream i915_gem_gtt_prepare_pages; the pages are
+ *    zeroed by the page service (no client sees another client's data) and
+ *    flushed from the CPU caches before the GPU reads them;
+ *  - shmem_put_pages: i915_gem_gtt_finish_pages, the runs back to the layer.
+ * There is no shrinker or swap: an object beyond the budget fails with
  * -ENOMEM (the upstream result when shrinking frees nothing).
  *
  * Stolen memory (INTEL_MEMORY_STOLEN_SYSTEM) belongs to the firmware and
@@ -32,34 +44,60 @@
 #include "intel_memory_region.h"
 #include "i915_gem_gtt.h"
 
+static void window_free_runs(struct sg_table *st)
+{
+    struct scatterlist *sg;
+    unsigned int i;
+    for_each_sg(st->sgl, sg, st->nents, i)
+        if (sg_page(sg)) __free_pages(sg_page(sg), get_order(sg->length));
+    sg_free_table(st);
+    kfree(st);
+}
 static int window_get_pages(struct drm_i915_gem_object *obj)
 {
-    u32 count = (u32)(obj->base.size >> PAGE_SHIFT);
-    if (!ciuki_i915_current || !count) return -EINVAL;
-    struct page *pg = ciuki_i915_run_alloc(count);
-    if (!pg) return -ENOMEM;
+    unsigned int npages = (unsigned int)(obj->base.size >> PAGE_SHIFT);
+    int max_order = MAX_ORDER - 1;
+    if (!ciuki_i915_current || !npages) return -EINVAL;
     struct sg_table *st = kmalloc(sizeof(*st), GFP_KERNEL);
-    int err = -ENOMEM;
-    if (!st || sg_alloc_table(st, 1, GFP_KERNEL)) goto fail;
-    /* The run is zeroed (run_alloc): no client sees another one's data;
-     * the CPU's zeroes reach memory before the GPU reads the pages. */
-    drm_clflush_virt_range(pg->virtual, (unsigned long)count * PAGE_SIZE);
-    sg_set_page(st->sgl, pg, count * PAGE_SIZE, 0);
-    err = i915_gem_gtt_prepare_pages(obj, st);
-    if (err) { sg_free_table(st); goto fail; }
-    __i915_gem_object_set_pages(obj, st, PAGE_SIZE);
+    if (!st) return -ENOMEM;
+    /* One entry per run: at most one per page (i915_gem_internal.c 61). */
+    if (sg_alloc_table(st, npages, GFP_KERNEL)) { kfree(st); return -ENOMEM; }
+    struct scatterlist *sg = st->sgl;
+    unsigned int sizes = 0;
+    st->nents = 0;
+    for (;;) {
+        int order = min(fls(npages) - 1, max_order);
+        struct page *page;
+        for (;;) {
+            page = alloc_pages(GFP_KERNEL, (unsigned int)order);
+            if (page) break;
+            if (!order--) goto fail;
+            max_order = order;                           /* limit later runs as well */
+        }
+        /* The page service zeroes its runs; the CPU's zeroes reach memory
+         * before the GPU reads the pages (no snooping on gen2/gen3). */
+        drm_clflush_virt_range(page_address(page), PAGE_SIZE << order);
+        sg_set_page(sg, page, PAGE_SIZE << order, 0);
+        sizes |= PAGE_SIZE << order;
+        st->nents++;
+        npages -= 1u << order;
+        if (!npages) { sg_mark_end(sg); break; }
+        sg = sg_next(sg);
+    }
+    int err = i915_gem_gtt_prepare_pages(obj, st);
+    if (err) { window_free_runs(st); return err; }
+    __i915_gem_object_set_pages(obj, st, sizes);
     return 0;
 fail:
-    kfree(st);
-    ciuki_i915_run_free(pg);
-    return err;
+    sg_set_page(sg, NULL, 0, 0);
+    sg_mark_end(sg);
+    window_free_runs(st);
+    return -ENOMEM;
 }
 static void window_put_pages(struct drm_i915_gem_object *obj, struct sg_table *pages)
 {
     i915_gem_gtt_finish_pages(obj, pages);
-    ciuki_i915_run_free(sg_page(pages->sgl));
-    sg_free_table(pages);
-    kfree(pages);
+    window_free_runs(pages);
     obj->mm.dirty = false;
 }
 static void window_release(struct drm_i915_gem_object *obj)

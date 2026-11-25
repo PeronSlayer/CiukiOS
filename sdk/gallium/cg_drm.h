@@ -30,7 +30,13 @@
  * The kernel side of the three is round 3 (it needs the page service);
  * until then the kernel answers them as Linux answers an ioctl of a
  * foreign type (drm_ioctl: -ENOTTY), and the records move into abi.h with
- * their kernel implementation. */
+ * their kernel implementation. PRESENT's kernel record is in abi.h since
+ * fx-svga round 4 (struct ciuki_drm_present, CIUKI_DRM_IOCTL_PRESENT: the
+ * kernel adapter routes it to the module owner's present hook with the
+ * lease's destination); the private copy below keeps this header free of
+ * abi.h (whose S_IF and PROT_ names collide with a host C library's), and
+ * tests/host/test_vmwgfx_port.py checks that both are the same record and
+ * request number. */
 #ifndef CG_DRM_H
 #define CG_DRM_H
 #include <stddef.h>
@@ -80,4 +86,12 @@ const struct cm_display *cg_drm_display(int fd);
  * drm_platform.h (a forced include, listed in each lane's PATCHES.md). */
 void *cg_drm_mmap(void *, size_t, int, int, int, uint64_t);
 int cg_drm_munmap(void *, size_t);
+
+/* ioctl with the signature of ioctl(2) (fx-i915): a request on a DRM
+ * descriptor takes the display's ioctl path once (no restart; -1 and errno
+ * as ioctl(2)), any other descriptor is the C library's ioctl. Bound in
+ * place of ioctl into the upstream units that call ioctl(2) on their DRM
+ * descriptor by drm_platform_ioctl.h (a forced include, listed in the
+ * lane's PATCHES.md). */
+int cg_drm_ioctl(int, unsigned long, ...);
 #endif

@@ -1118,6 +1118,9 @@ void gl_quake3_mixed(void) {
   mixed_clock_ms = 0;
   puts("PASS fx-gl-fallback Quake III state mix: fog and 1024x1024 cutouts drawn on the CPU per draw, context kept on render3d, mixed frames match the software reference, hysteresis frames end, real fault retires hardware for good");
 }
+#else
+/* Kernel-family builds have no mixed-clock replay; fx-cxwglswap's hardware.c still calls the hook. */
+void gl_test_clock_pause(unsigned ms) { (void)ms; }
 #endif /* Savage-only T23 lease evidence */
 
 #endif /* family H1 replay */

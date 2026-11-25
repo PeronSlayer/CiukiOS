@@ -1,0 +1,398 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-i915 round 4: the seam of the i915 module (i915_port.h) on the shared
+ * Linux DRM layer; replaces round 2-3's drm.c (the thin DRM core adapter)
+ * and port.c's entry/leave.
+ *
+ * i915_port_create binds the module with linuxdrm_bind. The layer runs the
+ * module's probe glue (i915_module_probe) inside its bind operation: the
+ * function's struct device is initialised as the PCI core would, the
+ * upstream probe sequence runs on it (probe.c ciuki_i915_probe:
+ * i915_module.c's init functions, i915_driver_create's devm_drm_dev_alloc,
+ * the GGTT/regions/GEM/GT subset, the polled interrupt) and the device is
+ * registered with drm_dev_register, which the layer records as the bound
+ * drm_device. The remove glue undoes it: drm_dev_unregister, the upstream
+ * teardown (probe.c ciuki_i915_teardown: i915_driver_remove and
+ * i915_driver_release in the same subset), the function's devres release
+ * (Linux's driver core runs devres_release_all at unbind: the devm action
+ * of devm_drm_dev_alloc puts the drm_device, whose managed release frees
+ * drm_i915_private) and module_exit.
+ *
+ * The struct drm_driver is i915_driver.c's (v6.1.100, 1812-1938) minus what
+ * the port does not provide, each listed in
+ * third_party/linux-i915-6.1.100/PATCHES.md ("linuxdrm module overlay"):
+ * DRIVER_MODESET/DRIVER_ATOMIC (KMS is the display owner's until port plan
+ * P4; the layer has no KMS core: gpu-platform-complete.md D3), DRIVER_SYNCOBJ
+ * and PRIME (refused by the layer, doc 4.2), dumb buffers (KMS), the mmap
+ * file operation and the GEM_MMAP/MMAP_OFFSET ioctls (no client maps of
+ * i915 objects: the clients' maps are copies, doc 4.3), the lastclose
+ * fbdev restore (display), and the ioctls whose units the port does not
+ * compile (display, overlay, perf, query, userptr, REG_READ): NULL entries,
+ * which upstream drm_ioctl answers with -EINVAL ("no function").
+ *
+ * Every other seam function runs its Linux code as one layer operation
+ * (linuxdrm_call: entry frame, BUG/hang unwinding, deferred work at its
+ * end); a quarantined device answers -EIO before any Linux code runs. */
+#include "port.h"
+#include "gt/intel_gt.h"
+#include "gt/intel_gt_pm.h"
+#include "gem/i915_gem_context.h"
+#include "gem/i915_gem_ioctls.h"
+#include "gem/i915_gem_create.h"
+#include "gem/i915_gem_domain.h"
+#include "gem/i915_gem_tiling.h"
+#include "gem/i915_gem_object.h"
+#include "i915_getparam.h"
+#include "i915_driver.h"
+#include "i915_drm_client.h"
+#include "i915_file_private.h"
+#include <drm/drm_drv.h>
+#include <drm/drm_file.h>
+#include <drm/drm_ioctl.h>
+#include <uapi/drm/i915_drm.h>
+
+/* ---- the driver (i915_driver.c 1030-1072, 1812-1938) ------------------------------ */
+static int i915_driver_open(struct drm_device *dev, struct drm_file *file)
+{
+    struct drm_i915_private *i915 = to_i915(dev);
+    int ret;
+
+    ret = i915_gem_open(i915, file);
+    if (ret)
+        return ret;
+
+    return 0;
+}
+static void i915_driver_postclose(struct drm_device *dev, struct drm_file *file)
+{
+    struct drm_i915_file_private *file_priv = file->driver_priv;
+
+    i915_gem_context_close(file);
+    i915_drm_client_put(file_priv->client);
+
+    kfree_rcu(file_priv, rcu);
+
+    /* Catch up with all the deferred frees from "this" client */
+    i915_gem_flush_free_objects(to_i915(dev));
+}
+static const struct file_operations i915_driver_fops = {
+    .owner = THIS_MODULE,
+    .open = drm_open,
+    .release = drm_release_noglobal,
+    .unlocked_ioctl = drm_ioctl,
+    .poll = drm_poll,
+    .read = drm_read,
+    .llseek = noop_llseek,
+};
+static int i915_gem_reject_pin_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
+{
+    return -ENODEV;
+}
+static const struct drm_ioctl_desc i915_ioctls[] = {
+    DRM_IOCTL_DEF_DRV(I915_INIT, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_FLUSH, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_FLIP, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_BATCHBUFFER, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_IRQ_EMIT, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_IRQ_WAIT, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_GETPARAM, i915_getparam_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_SETPARAM, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_ALLOC, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_FREE, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_INIT_HEAP, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_CMDBUFFER, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_DESTROY_HEAP,  drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_SET_VBLANK_PIPE,  drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GET_VBLANK_PIPE,  drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_VBLANK_SWAP, drm_noop, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_HWS_ADDR, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_INIT, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_EXECBUFFER, drm_invalid_op, DRM_AUTH),
+    DRM_IOCTL_DEF_DRV(I915_GEM_EXECBUFFER2_WR, i915_gem_execbuffer2_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_PIN, i915_gem_reject_pin_ioctl, DRM_AUTH|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_UNPIN, i915_gem_reject_pin_ioctl, DRM_AUTH|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_BUSY, i915_gem_busy_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_SET_CACHING, i915_gem_set_caching_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_GET_CACHING, i915_gem_get_caching_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_THROTTLE, i915_gem_throttle_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_ENTERVT, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_LEAVEVT, drm_noop, DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CREATE, i915_gem_create_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CREATE_EXT, i915_gem_create_ext_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_PREAD, i915_gem_pread_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_PWRITE, i915_gem_pwrite_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_MMAP, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_MMAP_OFFSET, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_SET_DOMAIN, i915_gem_set_domain_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_SW_FINISH, i915_gem_sw_finish_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_SET_TILING, i915_gem_set_tiling_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_GET_TILING, i915_gem_get_tiling_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_GET_APERTURE, i915_gem_get_aperture_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GET_PIPE_FROM_CRTC_ID, NULL, 0),
+    DRM_IOCTL_DEF_DRV(I915_GEM_MADVISE, i915_gem_madvise_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_OVERLAY_PUT_IMAGE, NULL, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_OVERLAY_ATTRS, NULL, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_SET_SPRITE_COLORKEY, NULL, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_GET_SPRITE_COLORKEY, drm_noop, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_GEM_WAIT, i915_gem_wait_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_CREATE_EXT, i915_gem_context_create_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_DESTROY, i915_gem_context_destroy_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_REG_READ, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GET_RESET_STATS, i915_gem_context_reset_stats_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_USERPTR, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_GETPARAM, i915_gem_context_getparam_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_SETPARAM, i915_gem_context_setparam_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_OPEN, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_ADD_CONFIG, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_REMOVE_CONFIG, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_QUERY, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_VM_CREATE, i915_gem_vm_create_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_GEM_VM_DESTROY, i915_gem_vm_destroy_ioctl, DRM_RENDER_ALLOW),
+};
+#define DRIVER_MAJOR 1
+#define DRIVER_MINOR 6
+#define DRIVER_PATCHLEVEL 0
+const struct drm_driver ciuki_i915_drm_driver = {
+    .driver_features = DRIVER_GEM | DRIVER_RENDER,
+    .open = i915_driver_open,
+    .postclose = i915_driver_postclose,
+    .ioctls = i915_ioctls,
+    .num_ioctls = ARRAY_SIZE(i915_ioctls),
+    .fops = &i915_driver_fops,
+    .name = DRIVER_NAME,
+    .desc = DRIVER_DESC,
+    .date = DRIVER_DATE,
+    .major = DRIVER_MAJOR,
+    .minor = DRIVER_MINOR,
+    .patchlevel = DRIVER_PATCHLEVEL,
+};
+
+/* ---- the module record and its probe/remove glue --------------------------------- */
+static struct i915_port the_port;
+
+static int i915_module_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner *owner)
+{
+    struct i915_port *p = ciuki_i915_current;
+    (void)owner;
+    if (!p) return -ENODEV;
+    p->ldev = ldev;
+    p->probe_state = CIUKI_I915_PROBE_ENTERED;
+    int err = ciuki_i915_probe(p, linuxdrm_parent_device(ldev));
+    if (!err) {
+        err = drm_dev_register(&p->i915->drm, 0);
+        if (!err) p->registered = true;
+    }
+    if (err) ciuki_i915_teardown(p);
+    p->probe_error = err;
+    p->probe_state = CIUKI_I915_PROBE_RETURNED;
+    return err;
+}
+static void i915_module_remove(struct linuxdrm_device *ldev)
+{
+    struct i915_port *p = ciuki_i915_current;
+    (void)ldev;
+    if (!p) return;
+    if (p->registered) { drm_dev_unregister(&p->i915->drm); p->registered = false; }
+    ciuki_i915_teardown(p);
+}
+/* Gen2 is served by the classic Mesa 7.11.2 i915 driver (registry id 15,
+ * sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID), gen3 by the Gallium i915
+ * driver (CG_FAMILY_I915, 14: sdk/gallium/ciuki_gallium.h). */
+#define CIUKI_I915_FAMILY_GEN2 15u
+#define CIUKI_I915_FAMILY_GEN3 14u
+#define I915_SERVICES (LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ)
+static const struct linuxdrm_module i915_gen2_module = {
+    .name = "i915", .family = CIUKI_I915_FAMILY_GEN2, .driver = &ciuki_i915_drm_driver, .firmware = NULL,
+    .services = I915_SERVICES, .probe = i915_module_probe, .remove = i915_module_remove,
+};
+static const struct linuxdrm_module i915_gen3_module = {
+    .name = "i915", .family = CIUKI_I915_FAMILY_GEN3, .driver = &ciuki_i915_drm_driver, .firmware = NULL,
+    .services = I915_SERVICES, .probe = i915_module_probe, .remove = i915_module_remove,
+};
+/* Gen2 PCI IDs of the upstream table (i915_pci.c INTEL_I830_IDS ..
+ * INTEL_I865G_IDS, include/drm/i915_pciids.h; 0x358e admitted as upstream,
+ * round 3 decision 4). */
+static bool gen2_id(uint16_t id)
+{
+    return id == 0x3577 || id == 0x2562 || id == 0x3582 || id == 0x358e || id == 0x2572;
+}
+/* Gen3 (round 4, lead decision 3): 915G, 915GM, 945G, 945GM, the chips the
+ * Gallium i915 client of this family takes (sdk/gallium/i915.c). The
+ * upstream table also lists E7221 (0x258a, INTEL_I915G_IDS) and 945GME
+ * (0x27ae), which that client refuses; the module is not bound for them, so
+ * the kernel and the client admit the same set. */
+static bool gen3_id(uint16_t id)
+{
+    return id == 0x2582 || id == 0x2592 || id == 0x2772 || id == 0x27a2;
+}
+
+/* The GT pins at create, each with i915_ggtt_pin, which retries an
+ * -ENOSPC for ever ("Unlike i915_vma_pin, we don't take no for an
+ * answer!", i915_vma.c 1580-1603): the 16 KiB ring, the status page, the
+ * 256 KiB gen2 scratch (gt/intel_gt.c 650-656) and the verifier's 256 KiB
+ * shadow pool, with the colour guard pages beside the balloons
+ * (gt/intel_ggtt.c 94-98). A leased window or page budget below this is
+ * refused here, before any upstream code runs. */
+#define CIUKI_I915_WINDOW_MIN 256u
+int i915_port_create(const struct i915_port_io *io, const struct i915_port_config *cfg, struct i915_port **out)
+{
+    if (cfg && ((cfg->gtt_count && cfg->gtt_count < CIUKI_I915_WINDOW_MIN) ||
+                (cfg->ram_pages && cfg->ram_pages < CIUKI_I915_WINDOW_MIN)))
+        return -ENOSPC;
+    if (!io || !cfg || !out || !io->mmio_read || !io->mmio_write || !io->pci_read || !io->pte_read || !io->pte_write ||
+        !io->wbinvd || !io->clflush || !io->valid || !cfg->gtt_count || !cfg->ram_pages ||
+        !cfg->mmio_bus || !cfg->aperture_bytes || !cfg->aperture_bus ||
+        (u64)cfg->gtt_first + cfg->gtt_count > cfg->aperture_bytes / PAGE_SIZE ||
+        cfg->ram_pages > (UINT_MAX >> PAGE_SHIFT)) return -EINVAL;
+    *out = NULL;
+    if (!gen2_id(cfg->pci_device) && !gen3_id(cfg->pci_device)) return -ENODEV;
+    if (ciuki_i915_current) return -EBUSY;
+    struct i915_port *p = &the_port;
+    memset(p, 0, sizeof(*p));
+    p->io = *io;
+    p->cfg = *cfg;
+    p->stats.window_pages = cfg->gtt_count;
+    p->stats.ram_pages = cfg->ram_pages;
+    ciuki_i915_current = p;
+    /* The window the owner leased: unused entries only (its own adoption
+     * rule), kept to be put back at destroy. The table is the platform's
+     * allocation, outside the layer (it outlives a quarantined device). */
+    struct linuxdrm_owner owner = {
+        .size = sizeof(owner), .name = "0000:00:02.0", .vendor = PCI_VENDOR_ID_INTEL, .device = cfg->pci_device,
+        .subsystem_vendor = cfg->subsystem_vendor, .subsystem_device = cfg->subsystem_device,
+        .revision = cfg->revision, .bus = 0, .slot = 2, .function = 0, .pci_class = PCI_CLASS_DISPLAY_VGA << 8,
+        .irq = 0,                                   /* polled: GEN2_IER is never written (glue.c) */
+        .ram_budget = cfg->ram_pages << PAGE_SHIFT,
+    };
+    bool gen3 = cfg->gtt_bus != 0;
+    owner.bar[gen3 ? 0 : 1] = cfg->mmio_bus; owner.bar_bytes[gen3 ? 0 : 1] = CIUKI_I915_MMIO_BYTES;
+    owner.bar[gen3 ? 2 : 0] = cfg->aperture_bus; owner.bar_bytes[gen3 ? 2 : 0] = cfg->aperture_bytes;
+    if (gen3) { owner.bar[3] = cfg->gtt_bus; owner.bar_bytes[3] = cfg->aperture_bytes / 1024; }
+    int err = linuxdrm_bind(gen2_id(cfg->pci_device) ? &i915_gen2_module : &i915_gen3_module, &owner, &p->ldev);
+    if (err) {
+        if (p->probe_state == CIUKI_I915_PROBE_ENTERED) {
+            /* The probe never returned (an upstream BUG or a hung wait
+             * unwound it): the layer keeps the device quarantined and
+             * retained (gpu-platform-complete.md section 6); the port
+             * record stays (stats), the hardware state is unproven. */
+            ciuki_i915_log("[i915] create failed (%d): the probe was unwound, the device is quarantined\n", err);
+            p->abandoned = true;
+            p->ldev = NULL;
+            *out = p;
+            return -EIO;
+        }
+        /* A bounded failure: the probe glue ran the upstream teardown and
+         * the layer released the bind. After a gate fault no request had
+         * started on the hardware (the TAIL gate), so nothing is retained;
+         * the caller learns of the fault as -EIO. */
+        if (p->fault) {
+            ciuki_i915_log("[i915] create failed (%d) after a gate fault: %s\n", err, p->fault);
+            err = -EIO;
+        }
+        p->ldev = NULL;
+        ciuki_i915_current = NULL;
+        return err;
+    }
+    *out = p;
+    return 0;
+}
+
+struct linuxdrm_device *i915_port_device(const struct i915_port *p) { return p ? p->ldev : NULL; }
+
+static int run(struct i915_port *p, int (*fn)(void *), void *arg)
+{
+    if (!p || !p->ldev || p->abandoned) return -ENODEV;
+    if (linuxdrm_quarantined(p->ldev)) return -EIO;
+    int e = linuxdrm_call(fn, arg);
+    return e == -ETIMEDOUT ? -EIO : e;
+}
+
+int i915_port_pread(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
+                    const struct linuxdrm_user *user)
+{
+    struct drm_i915_gem_pread pr = { .handle = handle, .offset = offset, .size = bytes, .data_ptr = to };
+    return linuxdrm_ioctl(f, DRM_IOCTL_I915_GEM_PREAD, &pr, sizeof(pr), (linuxdrm_u64)(uintptr_t)&pr, user);
+}
+
+int i915_port_poll(struct i915_port *p)
+{
+    if (!p || !p->ldev) return -EINVAL;
+    if (p->abandoned) return -EIO;
+    int e = linuxdrm_poll(p->ldev);
+    if (!e && p->fault) e = -EIO;
+    return e;
+}
+
+/* The engine is proven idle at the last TAIL it was given: the upstream
+ * wait for idle (gt/intel_gt.c intel_gt_wait_for_idle, 100 ms); after a
+ * gate fault (a refused TAIL) the requests it carried never reached the
+ * hardware, so the proof is the ring stopped at its last accepted TAIL. */
+static int idle_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    if (!p->gt_init) return 0;
+    struct intel_gt *gt = to_gt(p->i915);
+    bool idle = p->fault ? ciuki_i915_engine_stopped(p) : intel_gt_wait_for_idle(gt, (long)msecs_to_jiffies(100)) == 0;
+    return idle ? 0 : -EBUSY;
+}
+int i915_port_destroy(struct i915_port *p)
+{
+    if (!p) return 0;
+    if (p->abandoned) return -EIO;
+    if (!p->io.valid(p->io.ctx)) return -ENODEV;   /* lease lost: i915_port_abandon */
+    int e = run(p, idle_fn, p);
+    if (e == -EBUSY) {
+        ciuki_i915_log("[i915] destroy refused: the engine is not idle; everything is kept\n");
+        return -EBUSY;
+    }
+    if (e) return -EIO;
+    bool faulted = p->fault != NULL;
+    e = linuxdrm_unbind(p->ldev);
+    if (e == -EBUSY) return -EBUSY;                 /* a file is still open */
+    if (e) return -EIO;                             /* quarantined during the teardown: retained */
+    if (ciuki_i915_pages_held())
+        ciuki_i915_log("[i915] destroy: %u pages in %u runs left after the teardown\n", ciuki_i915_pages_held(),
+                       ciuki_i915_runs_held());
+    ciuki_i915_current = NULL;
+    p->ldev = NULL;
+    return faulted ? -EIO : 0;
+}
+
+/* A lost lease: the gate refuses every access from now on (glue.c
+ * p->abandoned), and the device is quarantined by an unwound layer
+ * operation (BUG(): the layer's quarantine, gpu-platform-complete.md
+ * section 6), so no Linux code of the module runs again and everything it
+ * allocated stays retained. */
+static int abandon_fn(void *arg)
+{
+    (void)arg;
+    ciuki_i915_log("[i915] the lease was revoked: the device is quarantined\n");
+    BUG();
+    return 0;
+}
+int i915_port_abandon(struct i915_port *p)
+{
+    if (!p) return 0;
+    if (p->io.valid(p->io.ctx) && !p->abandoned) return -EBUSY;
+    if (!p->abandoned) {
+        p->abandoned = true;
+        if (p->ldev && !linuxdrm_quarantined(p->ldev)) (void)linuxdrm_call(abandon_fn, p);
+    }
+    return 0;
+}
+
+void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
+{
+    if (!p || !out) return;
+    *out = p->stats;
+    struct linuxdrm_stats ls;
+    linuxdrm_get_stats(p->ldev, &ls);
+    out->layer_bugs = ls.bugs;
+    out->layer_hangs = ls.hangs;
+    out->quarantined = p->ldev ? (uint32_t)linuxdrm_quarantined(p->ldev) : 0;
+    out->files = ls.files_open;
+    out->ioctls = (uint32_t)ls.ioctls;
+    if (p->i915 && p->gt_init && !p->abandoned) {
+        struct intel_engine_cs *engine = to_gt(p->i915)->engine[RCS0];
+        if (engine && engine->legacy.timeline) out->seqno = engine->legacy.timeline->seqno;
+    }
+}

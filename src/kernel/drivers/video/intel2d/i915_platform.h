@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-i915 round 3 (port plan P3): the intel2d owner's view for the platform
- * of the Linux v6.1.100 i915 port (i915_platform.c). driver.c implements
+ * fx-i915 round 3 (port plan P3; round 4 on the shared Linux DRM layer): the
+ * intel2d owner's view for the platform of the Linux v6.1.100 i915 module
+ * (i915_platform.c). driver.c implements
  * these over its own leases (register BAR, GTT, configuration space); the
  * platform never maps or claims anything of the device itself. */
 #ifndef CIUKI_INTEL2D_I915_PLATFORM_H
@@ -30,6 +31,7 @@ unsigned intel2d_i915_pte_count(void);
 /* Configuration reads: function 0 = the GPU, 1 = the host bridge. */
 int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value, unsigned bytes);
 void intel2d_i915_clflush(void *address, unsigned long bytes);
+void intel2d_i915_wbinvd(void);
 bool intel2d_i915_live(void);
 uint64_t intel2d_i915_now_us(void);
 /* The hand-over (inside the caller's presenter 3D section) and the
@@ -40,4 +42,8 @@ void intel2d_i915_quarantine(const char *why);
 /* i915_platform.c: the hardware probe (self-test check, display_driver
  * qualify_3d) and the DRM-only render3d backend it admits. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));
+/* Round 4: the bound module's counters (the probe record, host fixtures):
+ * -ENODEV while no module is bound. */
+struct i915_port_stats;
+int intel_i915_stats(struct i915_port_stats *out);
 #endif

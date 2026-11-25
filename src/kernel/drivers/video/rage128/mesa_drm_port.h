@@ -31,13 +31,20 @@ struct drm_device_dma { struct drm_buf **buflist;int buf_count; };
 typedef struct drm_local_map { uintptr_t offset;uint32_t size;void *handle; } drm_local_map_t;
 struct drm_sg_mem;
 struct pci_dev;
+struct dri1_device;
 struct drm_device { void *dev_private;struct drm_device_dma *dma;drm_local_map_t *agp_buffer_map;
+    /* The device's struct pci_dev (to_pci_dev(dev->dev)): the CCE transport's
+     * DMA device, the verifier's pdev->irq for r128_getparam (fx-legacydrm). */
+    void *dev;
 #ifdef CIUKI_R128_HW_PORT
     struct drm_sg_mem *sg;
-    void *dev;
     struct r128_mesa *port;
     unsigned irq_enabled;
     uintptr_t agp_buffer_token;
+    /* fx-legacydrm: the shared DRI1 interrupt and vblank core of the CCE
+     * transport (src/kernel/drivers/video/drm/dri1_irq.h); NULL without an
+     * installed interrupt. */
+    struct dri1_device *vbl;
 #endif
 };
 #include "../../../../../third_party/linux-dri1-drm/r128/ati_pcigart.h"
@@ -63,6 +70,7 @@ void *r128_mesa_tmp(struct r128_mesa *,const void *,size_t);
 #define ENOMEM 12
 #define EFAULT 14
 #define EBUSY 16
+#define EAGAIN 11 /* fx-legacydrm round 3: a suspended transport (CiukiOS errno, abi.h) */
 #define EOPNOTSUPP 95
 #define EMSGSIZE 90
 #define GFP_KERNEL 0

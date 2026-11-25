@@ -98,6 +98,13 @@
 #define UNITS 4u                         /* gen2 texture map units (i830_reg.h LOAD_TEXTURE_MAP0 << unit) */
 #define PROLOGUE_DWORDS (UNITS * 8u)     /* per unit: LOAD_STATE_IMMEDIATE_2 (6), MAP_CUBE (1), MAP_COORD_SET (1) */
 #define PROLOGUE_BYTES (PROLOGUE_DWORDS * 4u)
+#define MAPS3 16u                        /* gen3 texture maps and samplers (i915_reg.h 3DSTATE_MAP_STATE mask, 16 bits) */
+/* gen3 prologue (round 4): MAP_STATE (2 + 3 x 16), SAMPLER_STATE (2 + 3 x 16),
+ * PIXEL_SHADER_PROGRAM (1 + 3), LOAD_STATE_IMMEDIATE_1 S5/S6 (3), padded
+ * with MI_NOOP to a multiple of 16 dwords (the client's batch keeps its
+ * 64-byte alignment in the shadow, as after the gen2 prologue). */
+#define PROLOGUE3_DWORDS 112u
+#define PROLOGUE_MAX PROLOGUE3_DWORDS
 struct record { struct i915_request *rq; u32 start, bytes; };
 struct verifier {
     int (*emit_bb_start)(struct i915_request *, u64, u32, unsigned int);
@@ -106,7 +113,10 @@ struct verifier {
     u32 head, tail;                       /* bytes of the data area: [tail, head) in use, circular */
     struct record rec[RECORDS];
     unsigned first, count;
-    u32 prologue[PROLOGUE_DWORDS];
+    bool gen3, i945;                      /* round 4: the gen3 tables; 945G/945GM texture layouts */
+    bool gen2_quarter_lod;                /* 855GM/865G: TM0S3 maximum LOD in quarter levels (map_top_level) */
+    u32 prologue_bytes;
+    u32 prologue[PROLOGUE_MAX];
     u32 words[BATCH_MAX / 4];
     struct range { u32 start, end; } ranges[512];
     unsigned nranges;
@@ -184,8 +194,8 @@ static int gtt_copy(void *dst, u32 gpu, u32 bytes)
         u32 pte = p->io.pte_read(p->io.ctx, gpu >> PAGE_SHIFT), off = gpu & ~PAGE_MASK, n = min_t(u32, bytes, PAGE_SIZE - off);
         struct page *pg = (pte & 1u) ? ciuki_i915_pfn_to_page(pte >> PAGE_SHIFT) : NULL;
         if (!pg) return -EFAULT;
-        drm_clflush_virt_range((u8 *)pg->virtual + off, n);
-        memcpy(out, (u8 *)pg->virtual + off, n);
+        drm_clflush_virt_range((u8 *)page_address(pg) + off, n);
+        memcpy(out, (u8 *)page_address(pg) + off, n);
         out += n; gpu += n; bytes -= n;
     }
     return 0;
@@ -273,16 +283,43 @@ struct state3d {
     bool have_cbuf, have_dbuf, have_rect;
     u32 xmax, ymax, ox, oy;
     /* Per map unit, set in this batch (the prologue reset the rest). */
-    struct { u32 s0, s1, s2; bool loaded; } map[UNITS];
+    struct { u32 s0, s1, s2, s3; bool loaded; } map[UNITS];
     u8 cube_faces[UNITS];
     bool vector[UNITS];
 };
 /* The bytes a map unit can read from its base address (header): the
- * widest row of the format, and the rows of the whole mip chain
- * (i915_miptree_layout_2d: ALIGN(height, 2) rows per level down to 1x1)
- * or of the cube layout (i915_miptree_layout_cube: 4 x dim rows, faces two
- * rows of dim texels wide). */
-static u64 map_extent(u32 s1, u32 s2, bool cube)
+ * widest row of the format, and the rows of the mip chain
+ * (i915_miptree_layout_2d: ALIGN(height, 2) rows per level) down to the
+ * deepest level the map addresses, or of the cube layout
+ * (i915_miptree_layout_cube: 4 x dim rows, faces two rows of dim texels
+ * wide, all levels inside).
+ * The deepest level (round 4, the parent's WGL repro: a single-level 32x32
+ * map in a 4 KiB object was refused for its whole chain): TM0S3's
+ * "MIN_MIP" field carries the maximum addressable (smallest resolution)
+ * LOD, as Mesa 7.11.2 i830_texstate.c 259-276 programs it ("We get one
+ * field with fraction bits for the maximum addressable (smallest
+ * resolution) LOD. Use it to cover both MAX_LEVEL and MAX_LOD"): on the
+ * 855GM and 865G in quarter levels at TM0S3_MIN_MIP_SHIFT 3 (4.2 fixed
+ * point, mask 0x3f << 3), on the 830M and 845G in whole levels at
+ * TM0S3_MIN_MIP_SHIFT_830 5 (i830_reg.h 606-611); a fraction rounds up.
+ * TM0S2_BASE_MIP_LEVEL (shift 1, i830_reg.h 588; Mesa programs 0) is
+ * added (whether the hardware counts the maximum from the base level or
+ * from level 0 is not documented publicly: the sum covers both).
+ * Without mip filtering (TM0S3 MIP_FILTER = MIPFILTER_NONE, i830_reg.h
+ * 591-595) the sampler reads the base level only: Mesa programs that for
+ * the GL_NEAREST and GL_LINEAR minification filters (i830_texstate.c
+ * 195-202) while the maximum LOD field still carries the texture object's
+ * whole chain (texobj.c 491-493: _MaxLevel = baseLevel + maxLog2 whatever
+ * the filter) and its miptree holds level 0 only (the WGL full-stack
+ * repro: a level-0-only 32x32 RGBA map in a 4 KiB object, S3 0x140000a0). */
+static u32 map_top_level(u32 s2, u32 s3)
+{
+    u32 base = (s2 >> 1) & 0xf;
+    if (!((s3 >> 30) & 3)) return base;                  /* MIPFILTER_NONE */
+    u32 top = V->gen2_quarter_lod ? (((s3 >> 3) & 0x3f) + 3) / 4 : (s3 >> 5) & 0x3f;
+    return top + base;
+}
+static u64 map_extent(u32 s1, u32 s2, u32 s3, bool cube)
 {
     u32 h = ((s1 >> 21) & 0x7ff) + 1, w = ((s1 >> 10) & 0x7ff) + 1, pitch = (((s2 >> 21) & 0x7ff) + 1) * 4;
     u32 fmt = (s1 >> 6) & 7, mt = (s1 >> 3) & 7;
@@ -297,10 +334,13 @@ static u64 map_extent(u32 s1, u32 s2, bool cube)
     }
     u64 rows = 0;
     if (cube) rows = 4ull * h;
-    else for (u32 l = 0, d = max(w, h); ; l++, d >>= 1) {
-        u32 lh = max(h >> l, 1u);
-        rows += ALIGN(lh, 2);
-        if (d <= 1) break;
+    else {
+        u32 top = map_top_level(s2, s3);
+        for (u32 l = 0, d = max(w, h); ; l++, d >>= 1) {
+            u32 lh = max(h >> l, 1u);
+            rows += ALIGN(lh, 2);
+            if (d <= 1 || l >= top) break;
+        }
     }
     return (rows - 1) * pitch + (cube ? 2 : 1) * row;
 }
@@ -309,8 +349,16 @@ static int check_maps(const struct state3d *s, u32 at, u32 dw0)
     for (unsigned u = 0; u < UNITS; u++) {
         if (!s->map[u].loaded) continue;
         bool cube = s->cube_faces[u] || s->vector[u];
-        if (!owned(s->map[u].s0 & 0xfffffffcu, map_extent(s->map[u].s1, s->map[u].s2, cube)))
+        u64 bytes = map_extent(s->map[u].s1, s->map[u].s2, s->map[u].s3, cube);
+        u32 base = s->map[u].s0 & 0xfffffffcu;
+        if (!owned(base, bytes)) {
+            /* The record a tester log needs to tell a client's layout from
+             * the verifier's reading of it. */
+            ciuki_i915_log("[i915] map unit %u: base %08x S1 %08x S2 %08x S3 %08x cube %d extent %llu, client binding end %08x\n",
+                           u, base, s->map[u].s1, s->map[u].s2, s->map[u].s3, cube, (unsigned long long)bytes,
+                           owned_end(base));
             return refuse(cube ? "cube map outside the client" : "texture map outside the client", at, dw0);
+        }
     }
     return 0;
 }
@@ -404,12 +452,13 @@ static int check_3d(const u32 *w, u32 at, u32 len, struct state3d *s)
         for (u32 unit = 0; unit < UNITS; unit++) {
             if (!(dw0 & (1u << (11 + unit)))) continue;
             if (i + 5 > len) return refuse("LOAD_STATE_IMMEDIATE_2 length", at, dw0);
-            u32 s0 = w[at + i], s1 = w[at + i + 1], s2 = w[at + i + 2];
+            u32 s0 = w[at + i], s1 = w[at + i + 1], s2 = w[at + i + 2], s3 = w[at + i + 3];
             /* TM0S0_USE_FENCE, TM0S1_TILED_SURFACE (i830_reg.h 526, 577). */
             if ((s0 & 2u) || (s1 & 2u)) return refuse("tiled or fenced texture map", at, dw0);
             /* The extent depends on cube state that may follow in the
              * batch: checked at each primitive (check_maps). */
-            s->map[unit].s0 = s0; s->map[unit].s1 = s1; s->map[unit].s2 = s2; s->map[unit].loaded = true;
+            s->map[unit].s0 = s0; s->map[unit].s1 = s1; s->map[unit].s2 = s2; s->map[unit].s3 = s3;
+            s->map[unit].loaded = true;
             i += 5;
         }
         return i == len ? 0 : refuse("LOAD_STATE_IMMEDIATE_2 length", at, dw0);
@@ -443,12 +492,334 @@ static u32 command_len(u32 dw0)
     default: return (dw0 & 0xffff) + 2;
     }
 }
+/* ==== gen3 (915G, 915GM, 945G, 945GM): round 4, port plan P6 ===============
+ * The same principles as gen2 (header), built from the upstream command
+ * definitions of the gen3 3D pipeline: libdrm 2.4.110 intel/intel_decode.c
+ * (decode_mi 224-300, decode_3d 2540-2600: the single-dword states of
+ * opcodes_3d; decode_3d_1c 588-616: DEPTH_SUBRECTANGLE_DISABLE and
+ * SCISSOR_ENABLE; decode_3d_1d 1266-2240 with its table opcodes_3d_1d minus
+ * the i830_only entries; decode_3d_primitive 2281-) and Mesa 21.3.9
+ * src/gallium/drivers/i915/i915_reg.h (the field encodings, cited per use
+ * below). No gen3 PRM is public; the encodings are the ones the upstream
+ * driver programs and the upstream decoder reads.
+ *
+ * State without a context image. Linux v6.1.100 gives the gen2 and gen3
+ * render engines no hardware context (gt/intel_engine_cs.c 314-318:
+ * intel_engine_context_size returns 0 for GRAPHICS_VER 2 and 3), so every
+ * 3D state register keeps the previous batch's value, possibly another
+ * client's. The address-bearing and address-interpreting state is handled
+ * as on gen2:
+ *  - colour and depth buffers (3DSTATE_BUFFER_INFO) and the drawing
+ *    rectangle: a primitive needs the colour buffer and the rectangle set
+ *    in the same batch, and the depth buffer too when the depth or stencil
+ *    test or write is enabled (S5/S6 of LOAD_STATE_IMMEDIATE_1, i915_reg.h
+ *    391-392, 401, 411) or a CLEAR_RECT clears depth or stencil
+ *    (CLEARPARAM_WRITE_DEPTH/STENCIL, 111-113); the rectangle is narrowed to
+ *    what the buffers cover (check_buffers, as gen2);
+ *  - texture maps (3DSTATE_MAP_STATE), the sampler-to-map binding
+ *    (3DSTATE_SAMPLER_STATE SS3 TEXTUREMAP_INDEX, 819-820) and the sampler
+ *    types the pixel shader declares (DCL S n 2D/CUBE/VOLUME, 640-652),
+ *    which together decide which bytes a texture fetch reads: every shadow
+ *    starts with a kernel prologue (build_prologue3) that loads all 16 maps
+ *    with a 1x1 32-bit map in the kernel's scratch page, binds sampler n to
+ *    map n, loads a pixel shader that samples nothing (MOV oC, C0) and
+ *    clears S5/S6 (no depth or stencil test or write, no colour write).
+ *    At each primitive every sampler the active program declares is checked
+ *    against the map it is bound to, with the extent the declared type reads
+ *    under the layout Mesa 21.3.9 gives the chip (map_extent3);
+ *  - the vertex buffer of S0 is read only by indirect primitives, which are
+ *    refused: Mesa 21.3.9's i915 driver draws inline (the draw module's
+ *    render stage, i915_context.c 218-222; the vbuf stage only with the
+ *    DBG_VBUF debug flag), so S0 itself is admitted unchecked;
+ *  - 3DSTATE_LOAD_INDIRECT is admitted only when it loads nothing (Mesa's
+ *    invariant state, i915_state_emit.c 90-93: "disable indirect state for
+ *    now"); with any state bit it would read state blocks from memory.
+ * Mesa re-emits all of its state at the start of every batch
+ * (i915_flush.c 82-85), so the prologue never hides state Mesa relies on. */
+#define LSI_S5 5u
+#define LSI_S6 6u
+struct state915 {
+    u32 cbuf, cpitch, dbuf, dpitch, dst_vars, rect_at;
+    bool have_cbuf, have_dbuf, have_rect, have_clear;
+    u32 xmax, ymax, ox, oy;
+    u32 s5, s6, clear_flags;
+    struct { u32 ms2, ms3, ms4; bool loaded; } map[MAPS3];
+    u8 sampler_map[MAPS3];
+    u8 sampler_type[MAPS3];              /* D0_SAMPLE_TYPE of the active program */
+    u16 declared;                        /* samplers the active program declares */
+};
+static void state915_init(struct state915 *s)
+{
+    memset(s, 0, sizeof(*s));            /* the prologue's S5/S6 are 0, its program declares no sampler */
+    for (u32 i = 0; i < MAPS3; i++) s->sampler_map[i] = (u8)i;
+}
+/* decode_3d_1d lengths (intel_decode.c 1303-2240) and the opcodes_3d_1d
+ * table's (dw0 & 0xffff) + 2; decode_3d and decode_3d_1c entries are one
+ * dword; 3DPRIMITIVE inline (dw0 & 0x3ffff) + 2 (decode_3d_primitive). */
+static u32 command_len3(u32 dw0)
+{
+    u32 type = dw0 >> 29;
+    if (type == 0) return 1;
+    if (type == 2) return (dw0 & 0xff) + 2;
+    if (type != 3) return 0;
+    u32 op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
+    if (op == 0x1f) return (dw0 & (1u << 23)) ? 2u : (dw0 & 0x3ffffu) + 2u;
+    if (op != 0x1d) return 1;
+    switch (sub) {
+    case 0x07: return (dw0 & 0xff) + 1;                  /* LOAD_INDIRECT: 0 means one dword */
+    case 0x04: case 0x85: case 0x8e: case 0x81: case 0x80: case 0x9c: return (dw0 & 0xf) + 2;
+    case 0x00: case 0x01: return (dw0 & 0x3f) + 2;       /* MAP_STATE, SAMPLER_STATE */
+    case 0x05: case 0x06: return (dw0 & 0xff) + 2;       /* PIXEL_SHADER_PROGRAM, _CONSTANTS */
+    default: return (dw0 & 0xffff) + 2;
+    }
+}
+/* Bytes per block and the block size of a map format (MS3 MAPSURF and MT
+ * fields, i915_reg.h 688-738; 4BIT_INDEXED counted as one byte per texel). */
+static void map_format(u32 ms3, u32 *bpb, u32 *bw, u32 *bh, bool *compressed)
+{
+    u32 surf = (ms3 >> 7) & 7, mt = (ms3 >> 3) & 0xf;
+    *bw = *bh = 1; *compressed = false;
+    switch (surf) {
+    case 2: case 5: *bpb = 2; break;                     /* 16BIT, 422 */
+    case 3: *bpb = 4; break;                             /* 32BIT */
+    case 6:                                              /* COMPRESSED: DXT1 8 bytes / 4x4, DXT2-5 16, FXT1 16 / 8x4 */
+        *compressed = true; *bh = 4;
+        *bw = mt == 3 ? 8 : 4;
+        *bpb = mt == 0 || mt == 4 ? 8 : 16;
+        break;
+    default: *bpb = 1; break;                            /* 8BIT, 4BIT_INDEXED */
+    }
+}
+static u32 nblocks(u32 v, u32 b) { return (v + b - 1) / b; }
+static u32 pot(u32 v) { u32 r = 1; while (r < v) r <<= 1; return r; }
+/* The bytes a map can read from its MS2 address when sampled as `type`
+ * (D0_SAMPLE_TYPE: 0 2D, 1 CUBE, 2 VOLUME), with the MS3/MS4 it was loaded
+ * with: the layout Mesa 21.3.9 gives the chip (i915_resource_texture.c:
+ * 915 i915_texture_layout_2d 361-387 and _3d 389-431, 945
+ * i945_texture_layout_2d 462-523 and _3d 525-580, cube i9x5 325-353 and
+ * i945 compressed 642-700), computed from the map's own fields as the
+ * hardware reads them (sizes rounded to powers of two as Mesa lays them
+ * out; i915_state_sampler.c update_map 281-338). The levels read: an NPOT
+ * map has one (Mesa: "i915 doesn't support NPOT with mipmaps", 294-303);
+ * otherwise up to MS4 MAX_LOD in quarter levels, rounded up (Mesa programs
+ * num_levels * 4, 291). 0: not admitted. */
+static u64 map_extent3(u32 ms3, u32 ms4, u32 type, bool i945)
+{
+    u32 w = ((ms3 >> 10) & 0x7ff) + 1, h = ((ms3 >> 21) & 0x7ff) + 1, pitch = (((ms4 >> 21) & 0x7ff) + 1) * 4;
+    u32 max_lod = (ms4 >> 9) & 0x3f, d = (ms4 & 0xff) + 1, bpb, bw, bh;
+    bool compressed;
+    map_format(ms3, &bpb, &bw, &bh, &compressed);
+    bool npot = (w & (w - 1)) || (h & (h - 1));
+    u32 wp = pot(w), hp = pot(h), dp = pot(d), chain = 0;
+    for (u32 m = max(wp, max(hp, type == 2 ? dp : 1)); m > 1; m >>= 1) chain++;
+    u32 top = npot ? 0 : min((max_lod + 3) / 4, chain);
+    u64 rows = 0, cols = 0;                              /* in blocks */
+    if (type == 1) {                                     /* CUBE: square faces, double pitch */
+        u32 n = nblocks(wp, bw);
+        rows = 4ull * n + (compressed && i945 ? 1 : 0);
+        cols = max(2u * n, compressed && i945 ? 28u : 0u);
+    } else if (type == 2) {                              /* VOLUME */
+        if (i945) {
+            u32 pack_x = pitch / bpb, pack_nr = 1, pack_y = max(nblocks(hp, bh), 2u), dl = dp;
+            for (u32 l = 0; l <= top; l++) {
+                rows += (u64)nblocks(dl, pack_nr) * pack_y;
+                if (pack_x > 4) { pack_x >>= 1; pack_nr <<= 1; }
+                if (pack_y > 2) pack_y >>= 1;
+                dl = max(dl >> 1, 1u);
+            }
+            cols = pitch / bpb;
+        } else {
+            u64 stack = 0;
+            for (u32 l = 0; l <= max(8u, top); l++) stack += max(2u, nblocks(max(hp >> l, 1u), bh));
+            rows = stack * dp;
+            cols = nblocks(wp, bw);
+        }
+    } else {                                             /* 2D */
+        u32 ay = compressed ? 1 : 2, ax = compressed ? 1 : 4;
+        if (i945) {
+            u32 x = 0, y = 0, nx = nblocks(wp, bw), ny = nblocks(hp, bh);
+            for (u32 l = 0; l <= top; l++) {
+                rows = max(rows, (u64)y + ny);
+                cols = max(cols, (u64)x + nx);
+                if (l == 1) x += nx; else y += ny;       /* level 2 on the right of level 1 */
+                u32 lw = max(wp >> (l + 1), 1u), lh = max(hp >> (l + 1), 1u);
+                nx = ALIGN(nblocks(lw, bw), ax); ny = ALIGN(nblocks(lh, bh), ay);
+            }
+        } else {
+            /* Level 0 takes max(width, height) rows: Mesa stacks the chain
+             * below nblocksy(width) rows (i915_resource_texture.c 367, 380),
+             * the image itself has nblocksy(height). */
+            rows = max(nblocks(wp, bh), nblocks(hp, bh));
+            for (u32 l = 1; l <= top; l++) rows += ALIGN(nblocks(max(hp >> l, 1u), bh), ay);
+            cols = nblocks(wp, bw);
+        }
+    }
+    if (!rows) return 0;
+    u64 last = cols * bpb;
+    return (rows - 1) * pitch + max((u64)pitch, last);
+}
+static int check_maps3(const struct state915 *s, u32 at, u32 dw0)
+{
+    for (u32 n = 0; n < MAPS3; n++) {
+        if (!(s->declared & (1u << n))) continue;
+        u32 m = s->sampler_map[n];
+        if (m >= MAPS3) return refuse("sampler bound to a map index beyond 15", at, dw0);
+        if (!s->map[m].loaded) continue;                 /* the prologue's 1x1 map in the scratch page */
+        u64 bytes = map_extent3(s->map[m].ms3, s->map[m].ms4, s->sampler_type[n], V->i945);
+        if (!bytes || !owned(s->map[m].ms2 & 0xfffffffcu, bytes)) return refuse("texture map outside the client", at, dw0);
+    }
+    return 0;
+}
+/* The colour and (when used) depth buffers and the drawing rectangle, as
+ * gen2's check_buffers: the rectangle is narrowed to what both cover.
+ * Formats: DST_BUF_VARS COLOR_BUF (bits 11:8) and DEPTH_FRMT (3:2),
+ * i915_reg.h 160-173. */
+static int check_buffers3(struct state915 *s, bool depth, u32 at, u32 dw0)
+{
+    u32 cfmt = (s->dst_vars >> 8) & 0xf;
+    u32 ccpp = cfmt == 0 ? 1 : (cfmt == 3 || cfmt == 10) ? 4 : 2, dcpp = ((s->dst_vars >> 2) & 3) == 2 ? 4 : 2;
+    u32 xmax = s->xmax, ymax = s->ymax;
+    struct state3d g = { .ox = s->ox, .oy = s->oy };
+    if (!buffer_limits(s->cbuf, s->cpitch, ccpp, &g, &xmax, &ymax) ||
+        (depth && !buffer_limits(s->dbuf, s->dpitch, dcpp, &g, &xmax, &ymax)))
+        return refuse("3D buffer outside the client", at, dw0);
+    if (xmax != s->xmax || ymax != s->ymax) {
+        V->words[s->rect_at] = (ymax << 16) | xmax;
+        s->xmax = xmax; s->ymax = ymax;
+        if (ciuki_i915_current) ciuki_i915_current->stats.clamped_rects++;
+    }
+    return 0;
+}
+/* PIXEL_SHADER_PROGRAM: 3-dword instructions (i915_reg.h 455-466, at most
+ * 123); the sampler declarations (D0_DCL with REG_TYPE_S, 640-652) become
+ * the active program's; a texture instruction (T0_TEXLD/TEXLDP/TEXLDB,
+ * 599-616) must name a declared sampler. */
+static int load_program3(struct state915 *s, const u32 *w, u32 at, u32 len)
+{
+    u32 n = len - 1, dw0 = w[at];
+    if (n % 3 || n / 3 > 123) return refuse("pixel shader program length", at, dw0);
+    u16 declared = 0;
+    u8 types[MAPS3] = { 0 };
+    for (u32 i = 0; i < n; i += 3) {
+        u32 a0 = w[at + 1 + i], op = (a0 >> 24) & 0x1f;
+        if (op == 0x19) {                                /* D0_DCL */
+            u32 type = (a0 >> 19) & 7, nr = (a0 >> 14) & 0xf, st = (a0 >> 22) & 3;
+            if (type == 3) {                             /* REG_TYPE_S */
+                if (st == 3) return refuse("sampler declaration type", at, dw0);
+                declared |= (u16)(1u << nr);
+                types[nr] = (u8)st;
+            }
+        } else if (op >= 0x15 && op <= 0x17) {           /* TEXLD, TEXLDP, TEXLDB */
+            if (!(declared & (1u << (a0 & 0xf)))) return refuse("texture instruction on an undeclared sampler", at, dw0);
+        }
+    }
+    s->declared = declared;
+    memcpy(s->sampler_type, types, sizeof(types));
+    return 0;
+}
+static int check_3d_gen3(const u32 *w, u32 at, u32 len, struct state915 *s)
+{
+    u32 dw0 = w[at], op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
+    if (op == 0x1f) {                                    /* 3DPRIMITIVE */
+        u32 prim = (dw0 >> 18) & 0x1f;
+        if (dw0 & (1u << 23)) return refuse("indirect 3DPRIMITIVE (Mesa 21.3.9's i915 driver draws inline)", at, dw0);
+        if (prim > 0x8 && prim != 0xa) return refuse("3DPRIMITIVE type not admitted", at, dw0);
+        bool clear = prim == 0xa;                        /* PRIM3D_CLEAR_RECT with 3DSTATE_CLEAR_PARAMETERS */
+        if (clear && !s->have_clear) return refuse("CLEAR_RECT without the clear parameters of this batch", at, dw0);
+        bool depth = (s->s6 & ((1u << 19) | (1u << 3))) || (s->s5 & ((1u << 2) | (1u << 3))) ||
+                     (clear && (s->clear_flags & 3u));
+        if (!s->have_cbuf || !s->have_rect || (depth && !s->have_dbuf))
+            return refuse("primitive before the buffers of this batch", at, dw0);
+        int e = clear ? 0 : check_maps3(s, at, dw0);
+        return e ? e : check_buffers3(s, depth, at, dw0);
+    }
+    if (op == 0x1c) {                                    /* decode_3d_1c: the gen3 entries */
+        u32 sub1c = (dw0 >> 19) & 0x1f;
+        return sub1c == 0x11 || sub1c == 0x10 ? 0 : refuse("3DSTATE 0x1c not admitted", at, dw0);
+    }
+    if (op != 0x1d) {                                    /* decode_3d opcodes_3d: one dword, data only */
+        static const u8 single[] = { 0x06, 0x07, 0x08, 0x09, 0x0b, 0x0c, 0x0d, 0x15, 0x16 };
+        for (unsigned i = 0; i < ARRAY_SIZE(single); i++) if (single[i] == op) return 0;
+        return refuse("3D command not admitted", at, dw0);
+    }
+    switch (sub) {
+    case 0x8e: {                                         /* 3DSTATE_BUFFER_INFO (i915_reg.h 92-102) */
+        if (len != 3) break;
+        u32 id = (w[at + 1] >> 24) & 0xf, pitch = w[at + 1] & 0x3ffc;
+        if (w[at + 1] & ((1u << 22) | (1u << 23))) return refuse("tiled or fenced 3D buffer", at, dw0);
+        if (id == 3) { s->cbuf = w[at + 2]; s->cpitch = pitch; s->have_cbuf = true; }
+        else if (id == 7) { s->dbuf = w[at + 2]; s->dpitch = pitch; s->have_dbuf = true; }
+        else return refuse("BUFFER_INFO buffer id not admitted", at, dw0);
+        return owned(w[at + 2], 1) ? 0 : refuse("BUFFER_INFO outside the client", at, dw0);
+    }
+    case 0x85: if (len != 2) break; s->dst_vars = w[at + 1]; return 0;   /* DEST_BUFFER_VARIABLES */
+    case 0x80: if (len != 5) break;                                     /* DRAWING_RECTANGLE */
+        s->xmax = w[at + 3] & 0xffff; s->ymax = w[at + 3] >> 16; s->ox = w[at + 4] & 0xffff; s->oy = w[at + 4] >> 16;
+        s->rect_at = at + 3;
+        if (s->ox > 2048 || s->oy > 2048) return refuse("DRAWING_RECTANGLE origin", at, dw0);
+        s->have_rect = true; return 0;
+    case 0x81: if (len != 3) break; return 0;                           /* SCISSOR_RECTANGLE */
+    case 0x9c:                                                          /* CLEAR_PARAMETERS (107-113) */
+        if (len < 2) break;
+        s->clear_flags = w[at + 1]; s->have_clear = true; return 0;
+    case 0x04: {                                                        /* LOAD_STATE_IMMEDIATE_1 (312-313) */
+        u32 n = 0, i = 1;
+        for (u32 b = 4; b <= 11; b++) n += !!(dw0 & (1u << b));
+        if (n + 1 != len) return refuse("LOAD_STATE_IMMEDIATE_1 length", at, dw0);
+        for (u32 sn = 0; sn < 8; sn++) {
+            if (!(dw0 & (1u << (4 + sn)))) continue;
+            if (sn == LSI_S5) s->s5 = w[at + i];
+            if (sn == LSI_S6) s->s6 = w[at + i];
+            i++;
+        }
+        return 0;
+    }
+    case 0x07:                                                          /* LOAD_INDIRECT (248-254) */
+        return (dw0 & 0x3f00) || len != 1 ? refuse("LOAD_INDIRECT of state", at, dw0) : 0;
+    case 0x00: {                                                        /* MAP_STATE (675-757) */
+        u32 mask = w[at + 1], i = 2;
+        if (mask >> MAPS3) return refuse("MAP_STATE mask", at, dw0);
+        for (u32 m = 0; m < MAPS3; m++) {
+            if (!(mask & (1u << m))) continue;
+            if (i + 3 > len) return refuse("MAP_STATE length", at, dw0);
+            u32 ms2 = w[at + i], ms3 = w[at + i + 1], ms4 = w[at + i + 2];
+            if (ms3 & 6u) return refuse("tiled or fenced texture map", at, dw0);     /* MS3_USE_FENCE_REGS, MS3_TILED_SURFACE */
+            if (ms4 & (1u << 8)) return refuse("MS4 mip layout bit (Mesa programs none)", at, dw0);
+            if (!owned(ms2 & 0xfffffffcu, 1)) return refuse("MAP_STATE outside the client", at, dw0);
+            s->map[m].ms2 = ms2; s->map[m].ms3 = ms3; s->map[m].ms4 = ms4; s->map[m].loaded = true;
+            i += 3;
+        }
+        return i == len ? 0 : refuse("MAP_STATE length", at, dw0);
+    }
+    case 0x01: {                                                        /* SAMPLER_STATE (760-823) */
+        u32 mask = w[at + 1], i = 2;
+        if (mask >> MAPS3) return refuse("SAMPLER_STATE mask", at, dw0);
+        for (u32 n = 0; n < MAPS3; n++) {
+            if (!(mask & (1u << n))) continue;
+            if (i + 3 > len) return refuse("SAMPLER_STATE length", at, dw0);
+            s->sampler_map[n] = (u8)((w[at + i + 1] >> 1) & 0xf);         /* SS3_TEXTUREMAP_INDEX */
+            i += 3;
+        }
+        return i == len ? 0 : refuse("SAMPLER_STATE length", at, dw0);
+    }
+    case 0x05: return load_program3(s, w, at, len);                     /* PIXEL_SHADER_PROGRAM */
+    case 0x06: return 0;                                                /* PIXEL_SHADER_CONSTANTS: data only */
+    /* opcodes_3d_1d entries valid on gen3 (i830_only 0): data only. */
+    case 0x86: case 0x88: case 0x99: case 0x9a: case 0x98: case 0x97: case 0x9d: case 0x9e: case 0x89: case 0x8f:
+    case 0x83:
+        return 0;
+    default: break;
+    }
+    return refuse("3DSTATE 0x1d not admitted", at, dw0);
+}
 static int verify(u32 words)
 {
     struct state3d s = { 0 };
+    struct state915 s3;
     u32 setup[4] = { 0 };
+    if (V->gen3) state915_init(&s3);
     for (u32 at = 0; at < words;) {
-        u32 dw0 = V->words[at], type = dw0 >> 29, len = command_len(dw0);
+        u32 dw0 = V->words[at], type = dw0 >> 29, len = V->gen3 ? command_len3(dw0) : command_len(dw0);
         if (!len) return refuse("command type not admitted", at, dw0);
         if (len > words - at) return refuse("command beyond the batch", at, dw0);
         int e = 0;
@@ -459,6 +830,7 @@ static int verify(u32 words)
             default: return refuse("MI command not admitted", at, dw0);
             }
         } else if (type == 2) e = check_2d(V->words, at, len, setup);
+        else if (V->gen3) e = check_3d_gen3(V->words, at, len, &s3);
         else e = check_3d(V->words, at, len, &s);
         if (e) return e;
         at += len;
@@ -507,27 +879,30 @@ static int verified_emit_bb_start(struct i915_request *rq, u64 offset, u32 lengt
     e = verify(length / 4);
     if (e) return e;
     /* The shadow: the texture-state prologue, then the verified copy. */
-    u32 total = PROLOGUE_BYTES + bytes;
+    u32 total = V->prologue_bytes + bytes;
     long slot = pool_alloc(total);
     if (slot < 0) { ciuki_i915_log("[i915] batch pool busy\n"); return -EBUSY; }
     u8 *shadow = V->map + SCRATCH_BYTES + slot;
-    memcpy(shadow, V->prologue, PROLOGUE_BYTES);
-    memcpy(shadow + PROLOGUE_BYTES, V->words, bytes);
+    memcpy(shadow, V->prologue, V->prologue_bytes);
+    memcpy(shadow + V->prologue_bytes, V->words, bytes);
     drm_clflush_virt_range(shadow, total);
     struct record *r = &V->rec[(V->first + V->count) % RECORDS];
     *r = (struct record){ i915_request_get(rq), (u32)slot, total };
     V->count++;
     V->head = ((u32)slot + total) % DATA_BYTES;
     if (p) p->stats.verified_batches++;
-    return V->emit_bb_start(rq, i915_ggtt_offset(V->pool) + SCRATCH_BYTES + (u32)slot, PROLOGUE_BYTES + length, flags);
+    return V->emit_bb_start(rq, i915_ggtt_offset(V->pool) + SCRATCH_BYTES + (u32)slot, V->prologue_bytes + length, flags);
 }
 
 /* The prologue (header, "Texture state"): every map unit loaded with a
  * 1x1 32-bit map at the scratch page (pitch 64 bytes: the chain reads at
  * most 4 rows, inside the page), cube faces off, cartesian coordinates.
  * Encodings: Mesa 7.11.2 i830_reg.h 266-320 and 521-589. */
+static void build_prologue3(struct verifier *v, u32 scratch);
 static void build_prologue(struct verifier *v, u32 scratch)
 {
+    if (v->gen3) { build_prologue3(v, scratch); return; }
+    v->prologue_bytes = PROLOGUE_BYTES;
     unsigned k = 0;
     for (u32 u = 0; u < UNITS; u++) {
         v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << (11 + u)) | 4u; /* LOAD_STATE_IMMEDIATE_2, one map */
@@ -540,6 +915,41 @@ static void build_prologue(struct verifier *v, u32 scratch)
         v->prologue[k++] = (3u << 29) | (0x1cu << 24) | (0x01u << 19) | (u << 16) | (1u << 15) | (1u << 14) |
                            (1u << 7) | (1u << 3);        /* MAP_COORD_SET: normalised cartesian, wrap */
     }
+}
+
+/* The gen3 prologue (gen3 block above): all 16 maps 1x1 32-bit ARGB8888
+ * at the scratch page (MS3 MAPSURF_32BIT, MS4 pitch 64 bytes, LOD 0, no
+ * cube face; i915_reg.h 680-757), sampler n bound to map n with nearest
+ * filtering and normalised coordinates (760-823), a program that samples
+ * nothing (MOV oC, C0: A0_MOV, REG_TYPE_OC, REG_TYPE_CONST 0, swizzle xyzw,
+ * 519-581), S5 and S6 zero (no stencil, no depth test or write, no colour
+ * write: 372-414). */
+static void build_prologue3(struct verifier *v, u32 scratch)
+{
+    unsigned k = 0;
+    v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x00u << 16) | (2u + 3u * MAPS3 - 2u);   /* MAP_STATE */
+    v->prologue[k++] = 0xffffu;
+    for (u32 m = 0; m < MAPS3; m++) {
+        v->prologue[k++] = scratch;                      /* MS2 */
+        v->prologue[k++] = 3u << 7;                      /* MS3: 1x1, MAPSURF_32BIT, MT_32BIT_ARGB8888, untiled */
+        v->prologue[k++] = 15u << 21;                    /* MS4: pitch 64 bytes */
+    }
+    v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x01u << 16) | (2u + 3u * MAPS3 - 2u);   /* SAMPLER_STATE */
+    v->prologue[k++] = 0xffffu;
+    for (u32 n = 0; n < MAPS3; n++) {
+        v->prologue[k++] = 0;                            /* SS2: nearest, no mip filter */
+        v->prologue[k++] = (1u << 5) | (n << 1);         /* SS3: normalised coordinates, map n */
+        v->prologue[k++] = 0;                            /* SS4: border colour */
+    }
+    v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x05u << 16) | 2u;                       /* PIXEL_SHADER_PROGRAM */
+    v->prologue[k++] = (0x2u << 24) | (4u << 19) | (0xfu << 10) | (2u << 7);                   /* MOV oC, C0 */
+    v->prologue[k++] = 0x01230000u;
+    v->prologue[k++] = 0;
+    v->prologue[k++] = (3u << 29) | (0x1du << 24) | (0x04u << 16) | (1u << (4 + LSI_S5)) | (1u << (4 + LSI_S6)) | 1u;
+    v->prologue[k++] = 0;                                /* S5 */
+    v->prologue[k++] = 0;                                /* S6 */
+    while (k < PROLOGUE3_DWORDS) v->prologue[k++] = 0;   /* MI_NOOP */
+    v->prologue_bytes = PROLOGUE3_DWORDS * 4u;
 }
 
 int ciuki_i915_verifier_install(struct intel_engine_cs *engine)
@@ -555,6 +965,9 @@ int ciuki_i915_verifier_install(struct intel_engine_cs *engine)
     void *map = i915_gem_object_pin_map_unlocked(obj, I915_MAP_WB);
     if (IS_ERR(map)) { i915_vma_unpin(vma); i915_gem_object_put(obj); kfree(v); return PTR_ERR(map); }
     v->pool = vma; v->map = map;
+    v->gen3 = GRAPHICS_VER(i915) == 3;
+    v->i945 = IS_I945G(i915) || IS_I945GM(i915);
+    v->gen2_quarter_lod = IS_I85X(i915) || IS_I865G(i915);
     memset(map, 0, SCRATCH_BYTES);
     drm_clflush_virt_range(map, SCRATCH_BYTES);
     build_prologue(v, i915_ggtt_offset(vma));

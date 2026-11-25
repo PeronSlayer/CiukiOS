@@ -485,30 +485,59 @@ void *ldrm_kmemdup(const void *s, size_t n, gfp_t gfp)
 
 /* kmem caches: each object comes from kmalloc and is constructed on every
  * allocation, which leaves it in the constructed state Linux promises. */
-struct kmem_cache { const char *name; unsigned int size; void (*ctor)(void *); unsigned long live; };
+struct kmem_cache { const char *name; unsigned int size; void (*ctor)(void *); unsigned long live; slab_flags_t flags; };
+
+/* fx-i915 round 4: SLAB_TYPESAFE_BY_RCU (include/linux/slab.h, v6.1.100
+ * 90-131): a freed object's memory stays an object of the cache until an
+ * RCU grace period has passed, so a reader inside rcu_read_lock may still
+ * dereference an object freed under it (it then revalidates it). The i915
+ * request and execute-callback caches rely on it (i915_request.c 2266-2279:
+ * gt/intel_breadcrumbs.c signal_irq_work walks ce->signals with
+ * list_for_each_entry_rcu while a signalled request is put; dma_fence_get_rcu
+ * _safe on rq->fence). Here the memory of such an object is released by an
+ * RCU callback (the trailer after the object), i.e. at the layer's next
+ * grace point (the end of the outermost operation), never before; Linux
+ * may reuse it earlier for another object of the same cache, which the
+ * readers handle, so the deferred release is within its semantics. */
+struct ldrm_slab_rcu { struct rcu_head head; void *object; };
+
+static size_t slab_rcu_offset(const struct kmem_cache *c)
+{
+    return ((size_t)c->size + __alignof__(struct ldrm_slab_rcu) - 1) & ~(__alignof__(struct ldrm_slab_rcu) - 1);
+}
+
+static void slab_rcu_free(struct rcu_head *head)
+{
+    ldrm_kfree(container_of(head, struct ldrm_slab_rcu, head)->object);
+}
 
 struct kmem_cache *ldrm_kmem_cache_create(const char *name, unsigned int size, unsigned int align,
                                           slab_flags_t flags, void (*ctor)(void *))
 {
-    (void)align; (void)flags;
+    (void)align;
     struct kmem_cache *c = ldrm_kmalloc(sizeof(*c), GFP_KERNEL | __GFP_ZERO);
     if (!c) return NULL;
     c->name = name;
     c->size = size;
     c->ctor = ctor;
+    c->flags = flags;
     return c;
 }
 
 void ldrm_kmem_cache_destroy(struct kmem_cache *c)
 {
     if (!c) return;
+    /* mm/slab_common.c kmem_cache_destroy: rcu_barrier() first for a
+     * SLAB_TYPESAFE_BY_RCU cache, so the deferred releases complete. */
+    if ((c->flags & SLAB_TYPESAFE_BY_RCU) && !ldrm.rcu_nesting) ldrm_synchronize_rcu();
     WARN_ON(c->live);
     ldrm_kfree(c);
 }
 
 void *ldrm_kmem_cache_alloc(struct kmem_cache *c, gfp_t flags)
 {
-    void *p = ldrm_kmalloc(c->size, flags);
+    size_t bytes = c->flags & SLAB_TYPESAFE_BY_RCU ? slab_rcu_offset(c) + sizeof(struct ldrm_slab_rcu) : c->size;
+    void *p = ldrm_kmalloc(bytes, flags);
     if (!p) return NULL;
     if (c->ctor) c->ctor(p);
     c->live++;
@@ -519,6 +548,12 @@ void ldrm_kmem_cache_free(struct kmem_cache *c, void *p)
 {
     if (!p) return;
     c->live--;
+    if (c->flags & SLAB_TYPESAFE_BY_RCU) {
+        struct ldrm_slab_rcu *t = (struct ldrm_slab_rcu *)((char *)p + slab_rcu_offset(c));
+        t->object = p;
+        ldrm_call_rcu(&t->head, slab_rcu_free);
+        return;
+    }
     ldrm_kfree(p);
 }
 
@@ -1209,8 +1244,8 @@ unsigned long ldrm_copy_from_user(void *to, const void __user *from, unsigned lo
     if (!n) return 0;
     void *k = in_window(a, n);
     if (k) { memcpy(to, k, n); return 0; }
-    if (!ldrm.user || !ldrm.user->read || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->read(ldrm.user->ctx, to, (uint32_t)a, (uint32_t)n)) {
+    if (!ldrm.user || !ldrm.user->read || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->read(ldrm.user->ctx, to, (linuxdrm_u64)a, (uint32_t)n)) {
         memset(to, 0, n);
         return n;
     }
@@ -1228,8 +1263,8 @@ unsigned long ldrm_copy_to_user(void __user *to, const void *from, unsigned long
         if (end > ldrm.reply_bytes) ldrm.reply_bytes = end;
         return 0;
     }
-    if (!ldrm.user || !ldrm.user->write || a > UINT32_MAX || n > UINT32_MAX - a ||
-        ldrm.user->write(ldrm.user->ctx, (uint32_t)a, from, (uint32_t)n)) return n;
+    if (!ldrm.user || !ldrm.user->write || n > UINT32_MAX || (linuxdrm_u64)a + n < (linuxdrm_u64)a ||
+        ldrm.user->write(ldrm.user->ctx, (linuxdrm_u64)a, from, (uint32_t)n)) return n;
     return 0;
 }
 

@@ -20,6 +20,8 @@ void *sis_port_alloc(struct drm_device *dev,size_t bytes,bool zero) {
 }
 void sis_port_free(struct drm_device *dev,void *p) { if(p) dev->port->host.free(dev->port->host.ctx,p); }
 int sis_port_idle(struct drm_device *dev) { return dev->port->host.idle(dev->port->host.ctx); }
+unsigned ciuki_sis_mm_unclean;
+unsigned sis_mesa_unclean_takedowns(void) { return ciuki_sis_mm_unclean; }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #pragma clang diagnostic ignored "-Wunused-variable"

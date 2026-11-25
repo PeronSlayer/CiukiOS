@@ -1261,7 +1261,14 @@ void ldrm_destroy_workqueue(struct workqueue_struct *);
 #define WQ_FREEZABLE 0x4
 #define WQ_MEM_RECLAIM 0x8
 #define WQ_HIGHPRI 0x10
-struct irq_work { struct list_head entry; void (*func)(struct irq_work *); int pending; };
+/* fx-i915 round 4 (appended member): Linux's struct irq_work begins with
+ * the __call_single_node of include/linux/smp_types.h, whose llist link
+ * i915_request.c reuses to chain its execute callbacks before it queues
+ * them (__notify_execute_cb, __await_execution: work.node.llist). The
+ * layer's own queue keeps using `entry`; `node` is the module's. */
+#include <linux/llist.h>
+struct __call_single_node { struct llist_node llist; unsigned int u_flags; u16 src, dst; };
+struct irq_work { struct list_head entry; void (*func)(struct irq_work *); int pending; struct __call_single_node node; };
 #define IRQ_WORK_INIT(f) { .func = (f) }
 void ldrm_init_irq_work(struct irq_work *, void (*)(struct irq_work *));
 bool ldrm_irq_work_queue(struct irq_work *);
@@ -1334,7 +1341,10 @@ struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; }
 struct address_space { void *host; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
-              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping; };
+              struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
+              /* fx-svga round 4: upstream's reference count (vmwgfx ttm_object.c
+               * get_dma_buf_unless_doomed reads it; the layer never shares a file) */
+              atomic_long_t f_count; };
 #define FMODE_READ 0x1
 #define FMODE_WRITE 0x2
 #define FMODE_UNSIGNED_OFFSET 0x2000

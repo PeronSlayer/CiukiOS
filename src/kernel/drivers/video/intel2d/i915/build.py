@@ -1,23 +1,35 @@
-"""fx-i915 rounds 1-2: the Linux v6.1.100 i915 port for Intel gen2/gen3
-(docs/design/f7-family-intel-gen2-gen3.md).
+"""fx-i915: the Linux v6.1.100 i915 module port for Intel gen2/gen3
+(docs/design/f7-family-intel-gen2-gen3.md; round 4: section 15).
 
-The upstream files in third_party/linux-i915-6.1.100 (the gen2/gen3 parts of
+Round 4: i915 is a whole module of the shared Linux DRM layer
+(src/kernel/drivers/video/linuxdrm, fx-gpuplat; docs/design/
+gpu-platform-complete.md sections 4, 5 and 12), as fx-svga's vmwgfx. The
+upstream units of third_party/linux-i915-6.1.100 (the gen2/gen3 parts of
 drivers/gpu/drm/i915: ring submission, requests, timelines, contexts, VMAs,
-the GGTT, GEM objects and the ioctls libdrm_intel 2.4.33 uses; the device
-tables; drivers/char/agp/intel-gtt.c; lib/rbtree.c and drm_mm.c) are compiled
-unmodified against the Linux service headers of include/
-(ciuki_i915_linux.h) and the unmodified i915 and DRM headers of the same
-tree. port.c implements those services; probe.c, drm.c, region.c,
-verifier.c and selftest.c are the platform glue (probe order on the owner's
-lease, the DRM core subset until the shared linuxdrm layer is merged, the
-memory region on the owner's page runs, the CiukiOS batch verifier, the
-hardware probe of round 3's P3); excluded.c holds the functions of units
-not compiled. Everything is linked into one relocatable object that
-exports only i915_port_* (i915_port.h). scripts/build_kernel.py links it into
-the kernel image (as the nouveau port); its DRM driver is
-drivers/video/intel2d/i915_drm.c, which no render3d backend registers until
-port-plan P3. tests/host/test_i915_port.py builds it with these exact flags
-for the host and for the kernel target."""
+the GGTT, GEM objects and the ioctls libdrm_intel uses; the device tables;
+drivers/char/agp/intel-gtt.c) are compiled unmodified against the layer's
+Linux service header (linuxdrm/include/ciuki_linuxdrm.h) with the family
+overlay include/ciuki_i915_overlay.h forced first. The DRM core (drm_drv.c,
+drm_file.c, drm_ioctl.c, drm_gem.c, drm_managed.c, drm_vma_manager.c,
+drm_mm.c), dma-fence/dma-resv, lib/rbtree.c, idr/xarray, memory, pages,
+waits, timers, work items, RCU and user copies are the layer's; rounds
+1-3's own copies (port.c's services, drm.c, include/ciuki_i915_linux.h and
+the local rbtree.c/drm_mm.c units) are gone.
+
+glue.c implements the overlay (the lease: PCI functions, the MMIO gate, the
+GTT, the chipset flush page; CPU cache operations; the module's page
+record; hrtimers, address wait queues, library helpers); device.c is the
+seam (i915_port.h): the struct drm_driver, the struct linuxdrm_module and
+its probe/remove glue; probe.c, region.c, verifier.c and selftest.c are the
+platform glue (probe order on the owner's lease, the window-backed memory
+region, the CiukiOS batch verifier, the hardware probe); excluded.c holds
+the functions of units not compiled.
+
+combine(): scripts/linuxdrm_combine.py combine_module against the layer's
+library object: the module's references to the layer's Linux names take
+the linuxdrm__ namespace, only i915_port_* stays global. scripts/
+build_kernel.py links it after the layer. tests/host/test_i915_port.py
+builds it with these exact flags for the host and for the kernel target."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 
@@ -47,15 +59,64 @@ UPSTREAM_I915 = (
     "gt/intel_gt_buffer_pool.c", "gt/intel_renderstate.c", "gt/intel_workarounds.c", "intel_uncore.c",
     "i915_drm_client.c", "i915_sw_fence_work.c", "i915_cmd_parser.c", "i915_config.c", "i915_scatterlist.c",
     "i915_user_extensions.c")
-UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",
-                  # Library code the units call (moves to the shared linuxdrm layer,
-                  # docs/design/gpu-platform-complete.md section 5, when it lands).
-                  "lib/rbtree.c", "drivers/gpu/drm/drm_mm.c")
-GLUE = ("port.c", "probe.c", "drm.c", "region.c", "verifier.c", "excluded.c", "selftest.c")
+UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",)
+# Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
+# (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).
+GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c")
+EXPORTS = ("i915_port_*",)
+OVERLAY = HERE / "include/ciuki_i915_overlay.h"
+LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
+
+
+def _load(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def layer():
+    """The shared layer's recipe (src/kernel/drivers/video/linuxdrm/build.py)."""
+    return _load("linuxdrm_recipe", LAYER / "build.py")
+
+
+# Changes to upstream code (third_party/linux-i915-6.1.100/PATCHES.md,
+# "Patches"; round 4): unified diffs against the vendored tree, applied
+# exactly (--fuzz=0) to a copy in build/external, as fx-svga's vmwgfx recipe
+# does; the vendored files stay byte-identical to the release archive.
+PATCHES = {"drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",)}
+PATCHED = ROOT / "build/external/linux-i915-6.1.100-ciuki"
+
+
+def patched(rel):
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    src = LINUX / rel
+    patches = [HERE / "patches" / n for n in PATCHES[rel]]
+    key = hashlib.sha256(src.read_bytes() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + ".stamp")
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, out)
+    for patch in patches:
+        subprocess.run(["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-p1", "-i", str(patch)],
+                       cwd=PATCHED, check=True, stdout=subprocess.DEVNULL)
+    stamp.write_text(json.dumps({"key": key}) + "\n")
+    return out
+
+
+def upstream_rel():
+    """The upstream units as paths relative to the vendored tree."""
+    return [f"drivers/gpu/drm/i915/{n}" for n in UPSTREAM_I915] + list(UPSTREAM_OTHER)
 
 
 def upstream():
-    return [I915 / n for n in UPSTREAM_I915] + [LINUX / n for n in UPSTREAM_OTHER]
+    return [patched(r) if r in PATCHES else LINUX / r for r in upstream_rel()]
 
 
 def sources():
@@ -67,36 +128,82 @@ def sources():
 
 
 def includes():
-    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(I915), "-I", str(LINUX / "include"),
-            "-I", str(LINUX / "include/uapi"), "-I", str(LINUX / "arch/x86/include")]
+    """The family overlay forced first, its few headers, then the layer's
+    include path (its service headers and the vendored Linux 6.1.100
+    headers of third_party/linux-drm-6.1.100), then the i915 tree for the
+    headers only it carries (the i915 units' own headers, drm/i915_drm.h,
+    drm/i915_pciids.h, drm/intel-gtt.h, uapi/drm/i915_drm.h,
+    linux/pci_ids.h), as system directories after the layer's: the glue
+    keeps the kernel's warnings for its own code."""
+    # The patched copy of drivers/char/agp/intel-gtt.c (build/external)
+    # includes "intel-agp.h" from its own directory, which only the
+    # vendored tree carries.
+    return ["-include", str(OVERLAY), "-I", str(HERE / "include"), "-I", str(HERE), *layer().includes(),
+            "-isystem", str(I915), "-isystem", str(LINUX / "include"),
+            "-isystem", str(LINUX / "include/uapi"), "-isystem", str(LINUX / "drivers/char/agp")]
+
+
+def unit_name(source) -> str:
+    """The unit's name (object files, CIUKI_LDRM_UNIT). drivers/char/agp/
+    intel-gtt.c and gt/intel_gtt.c would both be intel_gtt: the AGP one
+    takes its directory's name."""
+    path = Path(source)
+    stem = path.stem.replace("-", "_")
+    return "agp_" + stem if path.parent.name == "agp" else stem
+
+
+def is_glue(source) -> bool:
+    return Path(source).parent == HERE
+
+
+# Warnings Linux itself does not enable for these files (Makefile.extrawarn
+# adds -Wextra only at W=1; drivers/gpu/drm/i915/Makefile subdir-ccflags-y
+# disables -Wunused-parameter, -Wtype-limits, -Wmissing-field-initializers,
+# -Wimplicit-fallthrough, -Wunused-but-set-variable,
+# -Wframe-address/-Woverride-init at W=1); the glue keeps the kernel's
+# -Wall -Wextra -Werror.
+UPSTREAM_WARNINGS_OFF = ["-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
+                         "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-Wno-implicit-fallthrough",
+                         "-Wno-pointer-sign", "-Wno-unused-const-variable", "-Wno-initializer-overrides",
+                         "-Wno-shift-count-overflow", "-Wno-gnu-variable-sized-type-not-at-end",
+                         "-Wno-unknown-warning-option", "-Wno-tautological-constant-out-of-range-compare",
+                         "-Wno-address-of-packed-member", "-Wno-type-limits", "-Wno-unused-value", "-Wno-format",
+                         "-Wno-pointer-to-int-cast", "-Wno-int-to-pointer-cast", "-Wno-unused-label",
+                         "-Wno-tautological-compare", "-Wno-enum-conversion",
+                         "-Wno-single-bit-bitfield-constant-conversion", "-Wno-default-const-init-field-unsafe",
+                         "-Wno-default-const-init-var-unsafe", "-Wno-shift-negative-value",
+                         "-Wno-unused-but-set-parameter", "-Wno-gnu-folding-constant", "-Wno-missing-braces",
+                         "-Wno-null-pointer-arithmetic", "-Wno-compare-distinct-pointer-types", "-Wno-extra-semi",
+                         # the overlay is forced first, so a unit's own
+                         # `#define pr_fmt` follows the layer's default
+                         # instead of preceding it; the unit's definition
+                         # applies to its code, as upstream
+                         "-Wno-macro-redefined"]
 
 
 def flags(source=None):
-    """Linux v6.1.100 builds these files as GNU C with -Wno-sign-compare,
-    -Wno-unused-parameter, -Wno-override-init (initializer overrides in
-    i915_pci.c) and -fno-delete-null-pointer-checks. The unmodified sources
-    do not clear the kernel's -Wall -Wextra -Werror, so the warnings they
-    raise are disabled for the port's units only. BUILD_BUG_ON is checked
-    after inlining (ciuki_i915_linux.h), which needs optimisation: the
-    kernel's -O2 and the host tests' -O1 both qualify."""
-    return ["-std=gnu11", "-D__KERNEL__", '-DKBUILD_MODNAME="i915"', "-fno-delete-null-pointer-checks",
-            "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
-            "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-Wno-implicit-fallthrough",
-            "-Wno-pointer-sign", "-Wno-unused-const-variable", "-Wno-initializer-overrides",
-            "-Wno-shift-count-overflow", "-Wno-gnu-variable-sized-type-not-at-end", "-Wno-unknown-warning-option",
-            "-Wno-tautological-constant-out-of-range-compare", "-Wno-address-of-packed-member",
-            "-Wno-type-limits", "-Wno-unused-value", "-Wno-format", "-Wno-pointer-to-int-cast",
-            "-Wno-int-to-pointer-cast", "-Wno-unused-label", "-Wno-tautological-compare",
-            "-Wno-enum-conversion", "-Wno-single-bit-bitfield-constant-conversion"]
+    """Linux v6.1 builds these files as GNU C (gnu11) with
+    -fno-strict-aliasing, -fno-strict-overflow and
+    -fno-delete-null-pointer-checks (Makefile KBUILD_CFLAGS), the layer's
+    flags. CIUKI_LDRM_UNIT names the unit's module_init entry
+    (ldrm_init_<unit>, ciuki_linuxdrm.h). BUILD_BUG_ON is checked after
+    inlining (the overlay), which needs optimisation: the kernel's -O2 and
+    the host tests' -O1 both qualify."""
+    out = ["-std=gnu11", "-D__KERNEL__", '-DKBUILD_MODNAME="i915"', "-fno-delete-null-pointer-checks",
+           "-fno-strict-overflow", "-fno-strict-aliasing"]
+    if source is None:
+        return out
+    out.append(f"-DCIUKI_LDRM_UNIT={unit_name(source)}")
+    if is_glue(source):
+        return out + ["-Wno-missing-field-initializers"]
+    return out + UPSTREAM_WARNINGS_OFF
 
 
-EXPORTS = ("i915_port_*",)
-
-
-def combine(run, objects, output, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy"):
-    """Relocatable link; only the seam stays global (as drivers/agp)."""
-    whole = output.with_suffix(".whole.o")
-    run([*linker, "-r", "-o", str(whole), *map(str, objects)])
-    run([objcopy, "--wildcard", *(f"--keep-global-symbol={name}" for name in EXPORTS), str(whole), str(output)])
-    whole.unlink()
-    return output
+def combine(run, objects, output, library_symbols, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy",
+            nm="llvm-nm"):
+    """The module object: combine_module against the layer library whose
+    renamed names are library_symbols (scripts/linuxdrm_combine.py
+    library_symbols of the layer object); only i915_port_* stays global.
+    Returns the output path."""
+    helper = _load("linuxdrm_combine", ROOT / "scripts/linuxdrm_combine.py")
+    return helper.combine_module(run, objects, Path(output), EXPORTS, list(library_symbols), linker, objcopy, nm)

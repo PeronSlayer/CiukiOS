@@ -1,0 +1,532 @@
+/* SPDX-License-Identifier: MIT
+ * fx-i915 round 4 (gen3, client half): the Mesa 21.3.9 Gallium i915 driver,
+ * its DRM winsys and libdrm 2.4.110 libdrm_intel inside the CiukiOS Gallium
+ * module, driven only through the private cm_* boundary with
+ * display.driver = CG_FAMILY_I915 (sdk/gallium/i915.c).
+ *
+ * Every request the module sends to the kernel arrives at the recorder
+ * below (cm_display.ioctl), which checks it and forwards it through the
+ * one-function seam of gallium_i915_kernel.h; the kernel behind the seam is
+ * the recording stub of gallium_i915_stub.c in this round and the real i915
+ * port with a gen3 GPU model in the end-to-end test.
+ *
+ * What it proves (host, any kernel behind the seam):
+ *  - cm_create gives an OpenGL context on 915G, 915GM, 945G and 945GM whose
+ *    renderer is the i915 driver's (no softpipe), and refuses the chips
+ *    outside the lane (G33, a gen2 chip) before any object exists;
+ *  - a scene (clear, one flat triangle, one textured quad, glReadPixels,
+ *    swap) raises no GL error;
+ *  - the kernel sees only the requests of the list in gallium_i915_kernel.h,
+ *    each with the number and argument size of Linux v6.1.100
+ *    include/uapi/drm/i915_drm.h; no map request, no tiling, no name ever
+ *    leaves the client: buffer objects are written with GEM_PWRITE before
+ *    the batch that uses them and read with GEM_PREAD;
+ *  - every EXECBUFFER2 batch, read back from the kernel object, decodes
+ *    with libdrm 2.4.110's own drm_intel_decode (the test links the
+ *    recipe's objects of intel_decode.c and intel_chipset.c) without an
+ *    unknown opcode or a bad length, programs only untiled buffers, and the
+ *    scene contains the gen3 3D commands 3DSTATE_LOAD_STATE_IMMEDIATE_1,
+ *    3DSTATE_PIXEL_SHADER_PROGRAM and 3DPRIMITIVE;
+ *  - a swap is one CG_DRM_IOCTL_PRESENT naming the linear colour object of
+ *    the frame, or, on a kernel without that request, a copy of the frame
+ *    into the display plane;
+ *  - no GEM handle, descriptor or allocation is left after cm_destroy.
+ * With a rendering kernel (seam renders = 1) it also checks the pixels.
+ * With the stub nothing is rendered: pixel values are not evidence. */
+#define GL_GLEXT_PROTOTYPES 1
+#include "GL/gl.h"
+#include "GL/glext.h"
+#include "i915_drm.h" /* Linux v6.1.100 UAPI (the python test sets the include path) */
+#include "ciuki_gallium.h"
+#include "cg_drm.h"
+#include "gallium_i915_kernel.h"
+#undef NDEBUG
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* libdrm 2.4.110 intel/intel_bufmgr.h:269-279. */
+struct drm_intel_decode;
+struct drm_intel_decode *drm_intel_decode_context_alloc(uint32_t devid);
+void drm_intel_decode_context_free(struct drm_intel_decode *ctx);
+void drm_intel_decode_set_batch_pointer(struct drm_intel_decode *ctx, void *data, uint32_t hw_offset, int count);
+void drm_intel_decode_set_output_file(struct drm_intel_decode *ctx, FILE *out);
+void drm_intel_decode(struct drm_intel_decode *ctx);
+
+#define IOC_SIZE(request) (((request) >> 16) & 0x3fffu)
+#define WIDTH 256u /* >= 240: window colour buffers take i9x5_display_target_layout (i915_resource_texture.c:226-253) */
+#define HEIGHT 128u
+
+struct recorder {
+    struct gallium_i915_kernel kernel;
+    uint32_t pci;
+    unsigned version, getparam, aperture, create, close, pwrite, pread, set_domain, sw_finish, busy, wait, madvise,
+        throttle, set_tiling, get_tiling, exec, present;
+    unsigned forbidden, unknown, bad_size, tiled_request;
+    uint64_t pwrite_bytes, pread_bytes, exec_bytes;
+    /* What the decoded batches contained. */
+    unsigned bad_decode, load_state_immediate_1, pixel_shader_program, primitive, map_state, sampler_state, blit,
+        tiled_state, buffer_info;
+    struct cg_drm_present last_present;
+    int present_result;
+    FILE *text, *raw; /* optional dumps (GALLIUM_I915_DUMP, GALLIUM_I915_RAW) */
+};
+
+static unsigned count_of(const char *text, const char *needle) {
+    unsigned n = 0;
+    for (const char *p = strstr(text, needle); p; p = strstr(p + 1, needle))
+        n++;
+    return n;
+}
+
+/* The batch object's contents as the kernel holds them, decoded. */
+static void decode_batch(struct recorder *r, const struct drm_i915_gem_execbuffer2 *eb) {
+    const struct drm_i915_gem_exec_object2 *objects = (void *)(uintptr_t)eb->buffers_ptr;
+    assert(eb->buffer_count && objects && eb->batch_len && !(eb->batch_len & 3));
+    uint32_t *words = calloc(1, eb->batch_len);
+    assert(words);
+    /* libdrm 2.4.110 lists the batch last (intel_bufmgr_gem.c do_exec2:
+     * drm_intel_add_validate_buffer2 of the batch after its relocation tree). */
+    struct drm_i915_gem_pread pr = {.handle = objects[eb->buffer_count - 1].handle,
+                                    .offset = eb->batch_start_offset,
+                                    .size = eb->batch_len,
+                                    .data_ptr = (uint64_t)(uintptr_t)words};
+    int e = r->kernel.ioctl(r->kernel.ctx, DRM_IOCTL_I915_GEM_PREAD, &pr);
+    assert(!e);
+    char *text = NULL;
+    size_t bytes = 0;
+    FILE *out = open_memstream(&text, &bytes);
+    assert(out);
+    struct drm_intel_decode *ctx = drm_intel_decode_context_alloc(r->pci);
+    assert(ctx);
+    drm_intel_decode_set_batch_pointer(ctx, words, 0, (int)(eb->batch_len / 4));
+    drm_intel_decode_set_output_file(ctx, out);
+    drm_intel_decode(ctx);
+    drm_intel_decode_context_free(ctx);
+    fclose(out);
+    assert(text && bytes);
+    /* intel_decode.c: "MI UNKNOWN", "2D UNKNOWN", "3D UNKNOWN: ...",
+     * "Bad count in ...", "Bad length (...)". */
+    unsigned bad = count_of(text, "UNKNOWN") + count_of(text, "Bad count") + count_of(text, "Bad length");
+    if (bad)
+        fprintf(stderr, "batch %u does not decode:\n%s\n", r->exec, text);
+    r->bad_decode += bad;
+    r->load_state_immediate_1 += count_of(text, "3DSTATE_LOAD_STATE_IMMEDIATE_1");
+    r->pixel_shader_program += count_of(text, "3DSTATE_PIXEL_SHADER_PROGRAM");
+    r->primitive += count_of(text, "3DPRIMITIVE");
+    r->map_state += count_of(text, "3DSTATE_MAP_STATE");
+    r->sampler_state += count_of(text, "3DSTATE_SAMPLER_STATE");
+    r->blit += count_of(text, "XY_SRC_COPY_BLT") + count_of(text, "XY_COLOR_BLT");
+    r->buffer_info += count_of(text, "3DSTATE_BUFFER_INFO");
+    /* decode_3d_1d 0x8e: "%s, tiling = %s, pitch=%d"; MAP_STATE MS3:
+     * ", tiled" / ", tile walk" (intel_decode.c). */
+    r->tiled_state += count_of(text, "tiling = X") + count_of(text, "tiling = Y") +
+                      count_of(text, "tiling = fenced") + count_of(text, "tiled");
+    if (r->text)
+        fprintf(r->text, "==== batch %u: %u bytes, %u objects\n%s", r->exec, eb->batch_len, eb->buffer_count, text);
+    if (r->raw) {
+        uint32_t header[2] = {0x33393169u /* "i193" */, eb->batch_len};
+        fwrite(header, sizeof(header), 1, r->raw);
+        fwrite(words, eb->batch_len, 1, r->raw);
+    }
+    free(text);
+    free(words);
+}
+
+static int channel(void *opaque, unsigned request, void *arg, size_t bytes) {
+    struct recorder *r = opaque;
+    if (bytes != IOC_SIZE(request) || (bytes && !arg))
+        r->bad_size++;
+    /* Each case names the request as Linux v6.1.100 defines it: the number
+     * the client sent carries libdrm 2.4.110's (or Mesa's drm-uapi) argument
+     * size, so a match is a match of the record's size too. */
+    switch (request) {
+    case DRM_IOCTL_VERSION:
+        r->version++;
+        break;
+    case DRM_IOCTL_I915_GETPARAM:
+        r->getparam++;
+        break;
+    case DRM_IOCTL_I915_GEM_GET_APERTURE:
+        r->aperture++;
+        break;
+    case DRM_IOCTL_I915_GEM_CREATE:
+        r->create++;
+        break;
+    case DRM_IOCTL_GEM_CLOSE:
+        r->close++;
+        break;
+    case DRM_IOCTL_I915_GEM_PWRITE:
+        r->pwrite++;
+        r->pwrite_bytes += ((struct drm_i915_gem_pwrite *)arg)->size;
+        break;
+    case DRM_IOCTL_I915_GEM_PREAD:
+        r->pread++;
+        r->pread_bytes += ((struct drm_i915_gem_pread *)arg)->size;
+        break;
+    case DRM_IOCTL_I915_GEM_SET_DOMAIN:
+        r->set_domain++;
+        break;
+    case DRM_IOCTL_I915_GEM_SW_FINISH:
+        r->sw_finish++;
+        break;
+    case DRM_IOCTL_I915_GEM_BUSY:
+        r->busy++;
+        break;
+    case DRM_IOCTL_I915_GEM_WAIT:
+        r->wait++;
+        break;
+    case DRM_IOCTL_I915_GEM_MADVISE:
+        r->madvise++;
+        break;
+    case DRM_IOCTL_I915_GEM_THROTTLE:
+        r->throttle++;
+        break;
+    case DRM_IOCTL_I915_GEM_SET_TILING:
+        r->set_tiling++;
+        if (((struct drm_i915_gem_set_tiling *)arg)->tiling_mode != I915_TILING_NONE)
+            r->tiled_request++;
+        break;
+    case DRM_IOCTL_I915_GEM_GET_TILING:
+        r->get_tiling++;
+        break;
+    case DRM_IOCTL_I915_GEM_EXECBUFFER2:
+    case DRM_IOCTL_I915_GEM_EXECBUFFER2_WR: /* libdrm 2.4.110 intel_bufmgr_gem.c:2369 always sends _WR */
+        decode_batch(r, arg);
+        r->exec++;
+        r->exec_bytes += ((struct drm_i915_gem_execbuffer2 *)arg)->batch_len;
+        break;
+    case CG_DRM_IOCTL_PRESENT:
+        r->present++;
+        r->last_present = *(struct cg_drm_present *)arg;
+        break;
+    case DRM_IOCTL_I915_GEM_MMAP:
+    case DRM_IOCTL_I915_GEM_MMAP_GTT:
+    case DRM_IOCTL_I915_GEM_MMAP_OFFSET:
+    case CG_DRM_IOCTL_MAP:
+    case CG_DRM_IOCTL_UNMAP:
+    case DRM_IOCTL_GEM_FLINK:
+    case DRM_IOCTL_GEM_OPEN:
+    case DRM_IOCTL_PRIME_HANDLE_TO_FD:
+    case DRM_IOCTL_PRIME_FD_TO_HANDLE:
+    case DRM_IOCTL_I915_GEM_USERPTR:
+        fprintf(stderr, "request 0x%08x must not reach the kernel\n", request);
+        r->forbidden++;
+        break;
+    default:
+        fprintf(stderr, "unexpected request 0x%08x (%zu bytes)\n", request, bytes);
+        r->unknown++;
+        break;
+    }
+    int e = r->kernel.ioctl(r->kernel.ctx, request, arg);
+    if (request == CG_DRM_IOCTL_PRESENT)
+        r->present_result = e;
+    return e;
+}
+
+static void recorder_open(struct recorder *r, uint32_t pci, unsigned flags) {
+    memset(r, 0, sizeof(*r));
+    r->pci = pci;
+    int e = gallium_i915_kernel_open(&r->kernel, pci, flags);
+    assert(!e && r->kernel.ioctl);
+    const char *text = getenv("GALLIUM_I915_DUMP"), *raw = getenv("GALLIUM_I915_RAW");
+    if (text)
+        r->text = fopen(text, "a");
+    if (raw)
+        r->raw = fopen(raw, "ab");
+}
+
+static void recorder_close(struct recorder *r) {
+    if (r->text)
+        fclose(r->text);
+    if (r->raw)
+        fclose(r->raw);
+    if (r->kernel.close)
+        r->kernel.close(r->kernel.ctx);
+}
+
+static unsigned open_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    unsigned n = 0;
+    assert(d);
+    while (readdir(d))
+        n++;
+    closedir(d);
+    return n;
+}
+
+#define TYPE(name) typedef __typeof__(name) name##_t
+TYPE(glGetString); TYPE(glGetError); TYPE(glClearColor); TYPE(glClear); TYPE(glFinish); TYPE(glBegin); TYPE(glEnd);
+TYPE(glColor3f); TYPE(glVertex2f); TYPE(glTexCoord2f); TYPE(glGenTextures); TYPE(glBindTexture);
+TYPE(glTexImage2D); TYPE(glTexParameteri); TYPE(glEnable); TYPE(glDisable); TYPE(glReadPixels);
+TYPE(glDeleteTextures); TYPE(glGetIntegerv);
+
+static void *proc(const char *name) {
+    void *p = cm_get_proc(name);
+    if (!p) {
+        fprintf(stderr, "cm_get_proc(%s) failed\n", name);
+        abort();
+    }
+    return p;
+}
+
+static struct cm_display display(struct recorder *r, unsigned char *plane) {
+    struct cm_display d;
+    memset(&d, 0, sizeof(d));
+    d.driver = CG_FAMILY_I915;
+    d.chipset = r->pci;
+    d.width = WIDTH;
+    d.height = HEIGHT;
+    d.color_bits = 32;
+    d.depth_bits = 24;
+    d.stencil_bits = 8;
+    d.double_buffer = 1;
+    d.color_pitch = WIDTH * 4;
+    d.framebuffer = plane;
+    d.framebuffer_bytes = WIDTH * HEIGHT * 4;
+    d.opaque = r;
+    d.ioctl = channel;
+    return d;
+}
+
+static void client_rules(const struct recorder *r) {
+    assert(r->bad_size == 0 && r->unknown == 0 && r->forbidden == 0);
+    assert(r->set_tiling == 0 && r->tiled_request == 0); /* never tiled: sdk/gallium/i915.c */
+    assert(r->bad_decode == 0 && r->tiled_state == 0);
+}
+
+struct chip {
+    uint32_t pci;
+    const char *renderer; /* i915_screen.c:63-103 i915_get_name */
+};
+static const struct chip chips[] = {
+    {0x2582, "i915 (chipset: 915G)"},
+    {0x2592, "i915 (chipset: 915GM)"},
+    {0x2772, "i915 (chipset: 945G)"},
+    {0x27A2, "i915 (chipset: 945GM)"},
+};
+
+static void chip_case(const struct chip *chip) {
+    struct recorder r;
+    recorder_open(&r, chip->pci, 0);
+    unsigned char *plane = calloc(WIDTH * HEIGHT, 4);
+    assert(plane);
+    struct cm_display d = display(&r, plane);
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    if (!c) {
+        fprintf(stderr, "cm_create failed for %04x: version %u getparam %u create %u unknown %u forbidden %u\n",
+                chip->pci, r.version, r.getparam, r.create, r.unknown, r.forbidden);
+        abort();
+    }
+    glGetString_t *GetString = proc("glGetString");
+    glGetIntegerv_t *GetIntegerv = proc("glGetIntegerv");
+    glGetError_t *GetError = proc("glGetError");
+    const char *renderer = (const char *)GetString(GL_RENDERER);
+    const char *vendor = (const char *)GetString(GL_VENDOR);
+    const char *version = (const char *)GetString(GL_VERSION);
+    GLint max_texture = 0, units = 0;
+    GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
+    GetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    assert(GetError() == GL_NO_ERROR);
+    printf("  %04x: %s / %s / GL %s, max texture %d, %d texture units; requests: version %u getparam %u aperture %u "
+           "create %u\n", chip->pci, renderer, vendor, version, max_texture, units, r.version, r.getparam,
+           r.aperture, r.create);
+    assert(!strcmp(renderer, chip->renderer)); /* the i915 driver, not softpipe */
+    assert(!strcmp(vendor, "Mesa Project"));   /* i915_screen.c:51-54 */
+    assert(max_texture == 2048 && units == 8); /* i915_screen.c I915_MAX_TEXTURE_2D_LEVELS 12, I915_TEX_UNITS 8 */
+    assert(r.version >= 2 && r.getparam >= 4 && r.aperture >= 1);
+    cm_destroy(c);
+    client_rules(&r);
+    assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
+    assert(open_fds() == fds);
+    free(plane);
+    recorder_close(&r);
+}
+
+static void refused(uint32_t pci, const char *what) {
+    struct recorder r;
+    recorder_open(&r, pci, 0);
+    unsigned char *plane = calloc(WIDTH * HEIGHT, 4);
+    assert(plane);
+    struct cm_display d = display(&r, plane);
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    printf("  refused %s (%04x): version %u getparam %u create %u\n", what, pci, r.version, r.getparam, r.create);
+    assert(!c);
+    assert(r.create == 0 && r.exec == 0 && r.unknown == 0 && r.forbidden == 0);
+    assert(open_fds() == fds);
+    free(plane);
+    recorder_close(&r);
+}
+
+/* BGRA pixel of a glReadPixels(GL_BGRA, GL_UNSIGNED_BYTE) image at window
+ * coordinates (x, y), y up. */
+static uint32_t pixel(const unsigned char *image, unsigned x, unsigned y) {
+    const unsigned char *p = image + ((size_t)y * WIDTH + x) * 4;
+    return (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+}
+static unsigned ndc_x(float x) { return (unsigned)((x * 0.5f + 0.5f) * (float)WIDTH); }
+static unsigned ndc_y(float y) { return (unsigned)((y * 0.5f + 0.5f) * (float)HEIGHT); }
+
+/* Clear to blue, one flat red triangle, one quad with a 8x8 texture of four
+ * colour quadrants, glReadPixels, swap. */
+static void scene(uint32_t pci, unsigned flags) {
+    struct recorder r;
+    recorder_open(&r, pci, flags);
+    unsigned char *plane = malloc(WIDTH * HEIGHT * 4);
+    unsigned char *image = malloc(WIDTH * HEIGHT * 4);
+    unsigned char *object = malloc(WIDTH * HEIGHT * 4);
+    assert(plane && image && object);
+    memset(plane, 0x5a, WIDTH * HEIGHT * 4);
+    memset(image, 0xa5, WIDTH * HEIGHT * 4);
+    struct cm_display d = display(&r, plane);
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    glGetError_t *GetError = proc("glGetError");
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClear_t *Clear = proc("glClear");
+    glBegin_t *Begin = proc("glBegin");
+    glEnd_t *End = proc("glEnd");
+    glColor3f_t *Color3f = proc("glColor3f");
+    glVertex2f_t *Vertex2f = proc("glVertex2f");
+    glTexCoord2f_t *TexCoord2f = proc("glTexCoord2f");
+    glGenTextures_t *GenTextures = proc("glGenTextures");
+    glBindTexture_t *BindTexture = proc("glBindTexture");
+    glTexImage2D_t *TexImage2D = proc("glTexImage2D");
+    glTexParameteri_t *TexParameteri = proc("glTexParameteri");
+    glEnable_t *Enable = proc("glEnable");
+    glDisable_t *Disable = proc("glDisable");
+    glReadPixels_t *ReadPixels = proc("glReadPixels");
+    glDeleteTextures_t *DeleteTextures = proc("glDeleteTextures");
+    glFinish_t *Finish = proc("glFinish");
+
+    ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+    Color3f(1.0f, 0.0f, 0.0f);
+    Begin(GL_TRIANGLES);
+    Vertex2f(-0.9f, -0.9f);
+    Vertex2f(-0.1f, -0.9f);
+    Vertex2f(-0.5f, -0.1f);
+    End();
+
+    /* Texels: rows bottom-up; left-bottom green, right-bottom white,
+     * left-top yellow, right-top magenta. */
+    static unsigned char texels[8 * 8 * 4];
+    for (unsigned y = 0; y < 8; y++)
+        for (unsigned x = 0; x < 8; x++) {
+            static const unsigned char quadrant[4][4] = {
+                {0, 255, 0, 255}, {255, 255, 255, 255}, {255, 255, 0, 255}, {255, 0, 255, 255}};
+            memcpy(texels + (y * 8 + x) * 4, quadrant[(y / 4) * 2 + x / 4], 4);
+        }
+    GLuint texture = 0;
+    GenTextures(1, &texture);
+    BindTexture(GL_TEXTURE_2D, texture);
+    TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    Enable(GL_TEXTURE_2D);
+    Color3f(1.0f, 1.0f, 1.0f);
+    Begin(GL_QUADS);
+    TexCoord2f(0.0f, 0.0f);
+    Vertex2f(0.1f, -0.9f);
+    TexCoord2f(1.0f, 0.0f);
+    Vertex2f(0.9f, -0.9f);
+    TexCoord2f(1.0f, 1.0f);
+    Vertex2f(0.9f, -0.1f);
+    TexCoord2f(0.0f, 1.0f);
+    Vertex2f(0.1f, -0.1f);
+    End();
+    Disable(GL_TEXTURE_2D);
+
+    unsigned exec_before = r.exec, pread_before = r.pread;
+    ReadPixels(0, 0, WIDTH, HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, image);
+    assert(GetError() == GL_NO_ERROR);
+    /* The scene was submitted before the read, and the read came from the
+     * kernel object (GEM_PREAD into the client's shadow). */
+    assert(r.exec > exec_before && r.pread > pread_before);
+    assert(r.load_state_immediate_1 >= 1 && r.pixel_shader_program >= 1 && r.primitive >= 2);
+    assert(r.map_state >= 1 && r.sampler_state >= 1 && r.buffer_info >= 2);
+    /* Batches, vertices and texels all reached the kernel as GEM_PWRITE. */
+    assert(r.pwrite > r.exec && r.pwrite_bytes > r.exec_bytes + sizeof(texels));
+    if (r.kernel.renders) {
+        assert(pixel(image, ndc_x(-0.5f), ndc_y(0.5f)) == 0x0000ff);    /* cleared */
+        assert(pixel(image, ndc_x(-0.5f), ndc_y(-0.6f)) == 0xff0000);   /* triangle */
+        assert(pixel(image, ndc_x(0.3f), ndc_y(-0.7f)) == 0x00ff00);    /* quad, left-bottom */
+        assert(pixel(image, ndc_x(0.7f), ndc_y(-0.7f)) == 0xffffff);    /* right-bottom */
+        assert(pixel(image, ndc_x(0.3f), ndc_y(-0.3f)) == 0xffff00);    /* left-top */
+        assert(pixel(image, ndc_x(0.7f), ndc_y(-0.3f)) == 0xff00ff);    /* right-top */
+    }
+
+    int e = cm_swap(c);
+    assert(e == 0 && GetError() == GL_NO_ERROR);
+    assert(r.present == 1);
+    const struct cg_drm_present *p = &r.last_present;
+    assert(p->handle && p->offset == 0 && p->width == WIDTH && p->height == HEIGHT && p->cpp == 4 &&
+           p->pitch >= WIDTH * 4);
+    /* The object the present named holds the frame glReadPixels returned:
+     * row 0 of a window colour buffer is the top row. */
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        struct drm_i915_gem_pread pr = {.handle = p->handle, .offset = (uint64_t)y * p->pitch, .size = WIDTH * 4,
+                                        .data_ptr = (uint64_t)(uintptr_t)(object + (size_t)y * WIDTH * 4)};
+        e = r.kernel.ioctl(r.kernel.ctx, DRM_IOCTL_I915_GEM_PREAD, &pr);
+        assert(!e);
+    }
+    for (unsigned y = 0; y < HEIGHT; y++)
+        for (unsigned x = 0; x < WIDTH; x++) {
+            const unsigned char *shown = object + ((size_t)y * WIDTH + x) * 4;
+            const unsigned char *read = image + ((size_t)(HEIGHT - 1 - y) * WIDTH + x) * 4;
+            assert(!memcmp(shown, read, 3));
+        }
+    if (flags & GALLIUM_I915_KERNEL_NO_PRESENT) {
+        /* The kernel has no present: the client copied the frame itself. */
+        assert(r.present_result == -ENOTTY);
+        assert(!memcmp(plane, object, WIDTH * HEIGHT * 4));
+    } else {
+        assert(r.present_result == 0);
+        for (size_t i = 0; i < WIDTH * HEIGHT * 4; i++)
+            assert(plane[i] == 0x5a); /* the kernel shows it; the client touches no plane */
+    }
+    DeleteTextures(1, &texture);
+    Finish();
+    assert(GetError() == GL_NO_ERROR);
+    cm_destroy(c);
+    client_rules(&r);
+    assert(r.create == r.close);
+    assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
+    assert(open_fds() == fds);
+    printf("  scene %04x%s: %u batches (%llu bytes), all decoded; LOAD_STATE_IMMEDIATE_1 %u, PIXEL_SHADER_PROGRAM %u, "
+           "3DPRIMITIVE %u, MAP_STATE %u, SAMPLER_STATE %u, BUFFER_INFO %u (untiled), blits %u; PWRITE %u (%llu "
+           "bytes), PREAD %u (%llu bytes), SET_DOMAIN %u, BUSY %u, MADVISE %u, THROTTLE %u, create/close %u/%u, "
+           "present %u (%d)%s\n",
+           pci, flags & GALLIUM_I915_KERNEL_NO_PRESENT ? " without kernel present" : "", r.exec,
+           (unsigned long long)r.exec_bytes, r.load_state_immediate_1, r.pixel_shader_program, r.primitive,
+           r.map_state, r.sampler_state, r.buffer_info, r.blit, r.pwrite, (unsigned long long)r.pwrite_bytes,
+           r.pread, (unsigned long long)r.pread_bytes, r.set_domain, r.busy, r.madvise, r.throttle, r.create,
+           r.close, r.present, r.present_result, r.kernel.renders ? ", pixels checked" : ", pixels not evidence");
+    free(plane);
+    free(image);
+    free(object);
+    recorder_close(&r);
+}
+
+int main(void) {
+    printf("gallium i915 (Mesa 21.3.9 i915 + i915/drm winsys + libdrm_intel 2.4.110 through cm_*):\n");
+    for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)
+        chip_case(&chips[i]);
+    refused(0x29C2, "G33, outside the lane's chips");
+    refused(0x3582, "855GM, a gen2 chip of the classic driver");
+    refused(0x27AE, "945GME, not in the decided list");
+    scene(0x2582, 0);                              /* 915G */
+    scene(0x2772, 0);                              /* 945G: the i945 texture layout */
+    scene(0x2582, GALLIUM_I915_KERNEL_NO_PRESENT); /* CPU read-back present */
+    cm_platform_shutdown();
+    printf("PASS gallium_i915_test\n");
+    return 0;
+}

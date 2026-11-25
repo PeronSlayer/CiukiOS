@@ -112,7 +112,11 @@ struct irq_chain_stats {
  * add/remove run in thread context; removal retains peers and invalidates
  * pending callbacks before returning. Removal during a callback returns
  * -EINVAL (including self-removal); retry after it finishes. Driver context
- * stays pinned until successful removal.
+ * stays pinned until successful removal. A handler/owner pair that is not a
+ * member returns -ENOENT (fx-legacydrm round 3): never added, already
+ * removed, or detached by the chain itself (quarantined line or claim, see
+ * below); its callback can no longer run, so a caller whose earlier removal
+ * was refused may treat -ENOENT as removed.
  *
  * trap.c retains spurious detection and exactly one EOI after this chain's
  * handler returns. A complete bounded pass leaves the PIC mask untouched.

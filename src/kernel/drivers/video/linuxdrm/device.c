@@ -207,6 +207,7 @@ struct device *linuxdrm_parent_device(struct linuxdrm_device *dev) { return dev 
 struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { return dev ? dev->drm : NULL; }
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
+struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *file) { return file ? file->file.private_data : NULL; }
 
 /* ---- files ----------------------------------------------------------------- */
 int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct linuxdrm_file **out)
@@ -282,13 +283,15 @@ static void truthful_caps(uint32_t cmd, void *argument, long ret)
 }
 
 int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
-                   uint32_t argument_address, const struct linuxdrm_user *user)
+                   linuxdrm_u64 argument_address, const struct linuxdrm_user *user)
 {
     struct ldrm_frame f;
     if (!file) return -EINVAL;
     struct linuxdrm_device *dev = file->device;
     dev->reply_valid = 0;
     if (argument_bytes != _IOC_SIZE(cmd) || (argument_bytes && (!argument || !argument_address))) return -EINVAL;
+    /* drm_ioctl takes the argument as unsigned long (u64_to_user_ptr). */
+    if (argument_address != (unsigned long)argument_address) return -EFAULT;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) {
@@ -299,7 +302,7 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
         return ret;
     }
     ldrm_set_pid(file->pid);
-    ldrm_set_window(user, argument_address, argument, argument_bytes);
+    ldrm_set_window(user, (uintptr_t)argument_address, argument, argument_bytes);
     ldrm.reply_bytes = 0;
     dev->ioctls++;
     long r;

@@ -4,7 +4,10 @@
  * (intel2d/i915_platform.c) for the self-test check that admits the
  * render3d backend for this boot.
  *
- * It is a client of the port's own seam: one DRM file and the upstream
+ * It is a client of the module's own device: one layer file (round 4:
+ * linuxdrm_open/linuxdrm_ioctl/linuxdrm_close on the bound device, so
+ * drm_open, drm_ioctl and the upstream handlers run as for any client) and
+ * the upstream
  * ioctls libdrm_intel 2.4.33 issues for a blit (drm_intel_bo_alloc =
  * GEM_CREATE, drm_intel_bo_subdata = PWRITE, drm_intel_gem_bo_exec2 =
  * EXECBUFFER2 with one relocation, drm_intel_gem_bo_wait = GEM_WAIT,
@@ -19,23 +22,23 @@
 #include <drm/drm.h>
 #include <uapi/drm/i915_drm.h>
 
-static int kread(void *ctx, void *dst, uint64_t address, uint32_t bytes)
+static int kread(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
 {
     (void)ctx;
     memcpy(dst, (const void *)(uintptr_t)address, bytes);
     return 0;
 }
-static int kwrite(void *ctx, uint64_t address, const void *src, uint32_t bytes)
+static int kwrite(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
 {
     (void)ctx;
     memcpy((void *)(uintptr_t)address, src, bytes);
     return 0;
 }
-static const struct i915_port_user kernel_user = { NULL, kread, kwrite };
+static const struct linuxdrm_user kernel_user = { NULL, kread, kwrite };
 
-static int ioc(struct i915_port_file *f, uint32_t cmd, void *arg)
+static int ioc(struct linuxdrm_file *f, uint32_t cmd, void *arg)
 {
-    return i915_port_ioctl(f, cmd, arg, _IOC_SIZE(cmd), &kernel_user);
+    return linuxdrm_ioctl(f, cmd, arg, _IOC_SIZE(cmd), (linuxdrm_u64)(uintptr_t)arg, &kernel_user);
 }
 /* COLOR_BLT, 32 bpp, ROP PATCOPY, `pixels` pixels of one row at the
  * relocated address, then MI_BATCH_BUFFER_END and a qword pad. */
@@ -51,7 +54,7 @@ static unsigned batch(u32 *b, u32 pixels, u32 color)
     if (n & 1) b[n++] = 0;
     return n;
 }
-static int blit(struct i915_port_file *f, u32 target, u32 handle, u32 pixels, u32 color)
+static int blit(struct linuxdrm_file *f, u32 target, u32 handle, u32 pixels, u32 color)
 {
     u32 words[8];
     unsigned n = batch(words, pixels, color);
@@ -74,8 +77,9 @@ static int blit(struct i915_port_file *f, u32 target, u32 handle, u32 pixels, u3
 
 int i915_port_selftest(struct i915_port *p, uint32_t pid, uint32_t color)
 {
-    struct i915_port_file *f = NULL;
-    int e = i915_port_open(p, pid, &f);
+    struct linuxdrm_file *f = NULL;
+    if (!p || !p->ldev || p->abandoned) return -ENODEV;
+    int e = linuxdrm_open(p->ldev, pid, 0, &f);
     if (e) return e;
     struct drm_i915_gem_create target = { .size = 4096 }, code = { .size = 4096 };
     e = ioc(f, DRM_IOCTL_I915_GEM_CREATE, &target);
@@ -102,6 +106,6 @@ int i915_port_selftest(struct i915_port *p, uint32_t pid, uint32_t color)
     }
     if (target.handle) { struct drm_gem_close c = { .handle = target.handle }; (void)ioc(f, DRM_IOCTL_GEM_CLOSE, &c); }
     if (code.handle) { struct drm_gem_close c = { .handle = code.handle }; (void)ioc(f, DRM_IOCTL_GEM_CLOSE, &c); }
-    int c = i915_port_close(f);
+    int c = linuxdrm_close(f);
     return e ? e : c;
 }

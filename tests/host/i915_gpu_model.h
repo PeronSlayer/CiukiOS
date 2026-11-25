@@ -36,6 +36,7 @@
 #define MMIO_BUS 0xfeb80000u
 #define GMADR_BUS 0xd8000000u
 #define GTT_BUS 0xfeb00000u           /* gen3 GTTADR */
+#define IFP_BUS 0xfea00000u           /* gen3: the page the platform reserved for the chipset flush */
 #define RING_BASE 0x2000u
 #define R_TAIL (RING_BASE + 0x30)
 #define R_HEAD (RING_BASE + 0x34)
@@ -53,6 +54,17 @@ struct blit { uint32_t op, dst, src, width, height, dpitch, spitch, color, cpp, 
 /* gen2 3D state the model keeps (i915_gen2_3d below). */
 struct gen2_3d { uint32_t color_base, color_pitch, depth_base, depth_pitch, dst_vars, vft0, vft1;
                  int32_t dr_xmin, dr_ymin, dr_xmax, dr_ymax, dr_ox, dr_oy; unsigned prims, tris, rects, pixels, states, unknown; };
+/* gen3 3D state the model keeps (gen3_3d_command below). */
+struct gen3_3d {
+    uint32_t color_base, color_pitch, depth_base, depth_pitch, dst_vars;
+    int32_t dr_xmin, dr_ymin, dr_xmax, dr_ymax, dr_ox, dr_oy;
+    uint32_t s[8];                                   /* LOAD_STATE_IMMEDIATE_1 S0..S7 */
+    uint32_t ms[16][3];                              /* MAP_STATE MS2..MS4 per map */
+    uint32_t ss[16][3];                              /* SAMPLER_STATE SS2..SS4 per sampler */
+    uint32_t ps[123 * 3], ps_len;                    /* PIXEL_SHADER_PROGRAM dwords */
+    float c[32][4];                                  /* PIXEL_SHADER_CONSTANTS */
+    unsigned prims, tris, rects, pixels, texels, states, programs;
+};
 struct model {
     uint16_t device, bridge;
     bool gen3;
@@ -80,6 +92,10 @@ struct model {
     bool run_fail;
     uint32_t win_first, win_pages;
     unsigned long relaxes;
+    unsigned ifp_writes, resets;   /* gen3: chipset flush page writes, GDRST resets */
+    unsigned ifp_at_tail_check;
+    struct gen3_3d g3;             /* gen3 3D pipeline state (gen3_3d_command) */
+    uint32_t ifpaddr, gdrst;       /* gen3: the host bridge's I915_IFPADDR, the GPU's GDRST */
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -233,6 +249,282 @@ static int gen2_3d_command(uint32_t at)
     return (int)len;
 }
 
+/* ---- gen3 3D (915G/945G class): the subset a Mesa 21.3.9 Gallium i915
+ * frame uses. Lengths follow libdrm 2.4.110 intel_decode.c (decode_3d,
+ * decode_3d_1c, decode_3d_1d, decode_3d_primitive); encodings Mesa 21.3.9
+ * src/gallium/drivers/i915/i915_reg.h. Interpreted: BUFFER_INFO,
+ * DEST_BUFFER_VARIABLES, DRAWING_RECTANGLE, LOAD_STATE_IMMEDIATE_1 (S1, S2,
+ * S4, S5, S6), MAP_STATE and SAMPLER_STATE (2D 32-bit maps, nearest, wrap),
+ * PIXEL_SHADER_CONSTANTS and _PROGRAM (DCL, MOV, ADD, MUL, MAD, TEXLD,
+ * TEXLDP), inline TRILIST/TRISTRIP/TRIFAN/POLY/RECTLIST with affine
+ * attribute interpolation at pixel centres into an 8888 or 565 colour
+ * buffer. Depth, stencil and blending are not modelled (a frame that needs
+ * them is a model error, never silently wrong). */
+static uint32_t gen3_3d_len(uint32_t dw0)
+{
+    uint32_t op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff;
+    if (op == 0x1f) return (dw0 & (1u << 23)) ? 2u : (dw0 & 0x3ffffu) + 2u;
+    if (op != 0x1d) return 1;
+    switch (sub) {
+    case 0x07: return (dw0 & 0xff) + 1;
+    case 0x04: case 0x85: case 0x8e: case 0x81: case 0x80: case 0x9c: return (dw0 & 0xf) + 2;
+    case 0x00: case 0x01: return (dw0 & 0x3f) + 2;
+    case 0x05: case 0x06: return (dw0 & 0xff) + 2;
+    default: return (dw0 & 0xffff) + 2;
+    }
+}
+struct gen3_vertex { float x, y; float t[10][4]; };
+/* libm-free helpers (the harness links no libm). */
+static float g3_floor(float x) { float i = (float)(int32_t)x; return x < i ? i - 1.0f : i; }
+static float g3_min(float a, float b) { return a < b ? a : b; }
+static float g3_max(float a, float b) { return a > b ? a : b; }
+static float g3_src_channel(const float v[4], uint32_t sel, bool neg)
+{
+    float r = sel < 4 ? v[sel] : sel == 4 ? 0.0f : sel == 5 ? 1.0f : 0.0f;
+    if (sel > 5) M.error = "pixel shader swizzle not modelled";
+    return neg ? -r : r;
+}
+struct g3_regs { float r[16][4], t[11][4], oc[4], u[3][4]; };
+static const float *g3_reg(struct g3_regs *R, uint32_t type, uint32_t nr)
+{
+    static const float zero[4];
+    switch (type) {
+    case 0: return R->r[nr & 15];
+    case 1: return nr < 11 ? R->t[nr] : zero;
+    case 2: return M.g3.c[nr & 31];
+    case 4: return R->oc;
+    case 6: return R->u[nr % 3];
+    default: M.error = "pixel shader register type not modelled"; return zero;
+    }
+}
+static float *g3_dst(struct g3_regs *R, uint32_t type, uint32_t nr)
+{
+    switch (type) {
+    case 0: return R->r[nr & 15];
+    case 4: return R->oc;
+    case 6: return R->u[nr % 3];
+    default: M.error = "pixel shader destination not modelled"; return R->u[0];
+    }
+}
+/* One texel of a 2D 32-bit map, nearest, wrap, normalised coordinates
+ * (MS3/MS4 i915_reg.h 680-757, SS3 802-821). */
+static void g3_sample(uint32_t sampler, const float coord[4], float out[4])
+{
+    struct gen3_3d *g = &M.g3;
+    uint32_t map = (g->ss[sampler & 15][1] >> 1) & 0xf;
+    uint32_t ms2 = g->ms[map][0], ms3 = g->ms[map][1], ms4 = g->ms[map][2];
+    uint32_t w = ((ms3 >> 10) & 0x7ff) + 1, h = ((ms3 >> 21) & 0x7ff) + 1, pitch = (((ms4 >> 21) & 0x7ff) + 1) * 4;
+    uint32_t surf = (ms3 >> 7) & 7, mt = (ms3 >> 3) & 0xf;
+    if (surf != 3 || mt > 3) { M.error = "texture format not modelled"; return; }
+    float u = coord[0] - g3_floor(coord[0]), v = coord[1] - g3_floor(coord[1]);
+    uint32_t x = (uint32_t)(u * (float)w) % w, y = (uint32_t)(v * (float)h) % h;
+    uint32_t t = rd32((ms2 & ~3u) + y * pitch + x * 4u);
+    uint32_t a = t >> 24, b2 = (t >> 16) & 0xff, b1 = (t >> 8) & 0xff, b0 = t & 0xff;
+    float r, gg, bb;
+    if (mt == 0 || mt == 2) { r = b2; gg = b1; bb = b0; } else { r = b0; gg = b1; bb = b2; }   /* ARGB / ABGR */
+    out[0] = r / 255.0f; out[1] = gg / 255.0f; out[2] = bb / 255.0f; out[3] = (mt >= 2 ? 255u : a) / 255.0f;
+    g->texels++;
+}
+static void g3_run(struct g3_regs *R)
+{
+    const struct gen3_3d *g = &M.g3;
+    for (uint32_t i = 0; i + 3 <= g->ps_len; i += 3) {
+        uint32_t a0 = g->ps[i], a1 = g->ps[i + 1], a2 = g->ps[i + 2], op = (a0 >> 24) & 0x1f;
+        if (op == 0x19 || op == 0x00) continue;                       /* DCL, NOP */
+        if (op >= 0x15 && op <= 0x17) {                               /* TEXLD, TEXLDP, TEXLDB */
+            const float *c = g3_reg(R, (a1 >> 24) & 7, (a1 >> 17) & 0xf);
+            float co[4] = { c[0], c[1], c[2], c[3] }, out[4] = { 0 };
+            if (op == 0x16 && c[3] != 0.0f) { co[0] /= c[3]; co[1] /= c[3]; co[2] /= c[3]; }
+            g3_sample(a0 & 0xf, co, out);
+            memcpy(g3_dst(R, (a0 >> 19) & 7, (a0 >> 14) & 0xf), out, sizeof(out));
+            continue;
+        }
+        const float *s0 = g3_reg(R, (a0 >> 7) & 7, (a0 >> 2) & 0xf);
+        const float *s1 = g3_reg(R, (a1 >> 13) & 7, (a1 >> 8) & 0xf);
+        const float *s2 = g3_reg(R, (a2 >> 21) & 7, (a2 >> 16) & 0xf);
+        float x0[4], x1[4], x2[4], res[4];
+        for (int c = 0; c < 4; c++) {
+            static const int sh0[4] = { 28, 24, 20, 16 };
+            x0[c] = g3_src_channel(s0, (a1 >> sh0[c]) & 7, (a1 >> (sh0[c] + 3)) & 1);
+        }
+        x1[0] = g3_src_channel(s1, (a1 >> 4) & 7, (a1 >> 7) & 1);
+        x1[1] = g3_src_channel(s1, a1 & 7, (a1 >> 3) & 1);
+        x1[2] = g3_src_channel(s1, (a2 >> 28) & 7, (a2 >> 31) & 1);
+        x1[3] = g3_src_channel(s1, (a2 >> 24) & 7, (a2 >> 27) & 1);
+        x2[0] = g3_src_channel(s2, (a2 >> 12) & 7, (a2 >> 15) & 1);
+        x2[1] = g3_src_channel(s2, (a2 >> 8) & 7, (a2 >> 11) & 1);
+        x2[2] = g3_src_channel(s2, (a2 >> 4) & 7, (a2 >> 7) & 1);
+        x2[3] = g3_src_channel(s2, a2 & 7, (a2 >> 3) & 1);
+        for (int c = 0; c < 4; c++) {
+            switch (op) {
+            case 0x1: res[c] = x0[c] + x1[c]; break;                    /* ADD */
+            case 0x2: res[c] = x0[c]; break;                            /* MOV */
+            case 0x3: res[c] = x0[c] * x1[c]; break;                    /* MUL */
+            case 0x4: res[c] = x0[c] * x1[c] + x2[c]; break;            /* MAD */
+            default: M.error = "pixel shader instruction not modelled"; return;
+            }
+            if (a0 & (1u << 22)) res[c] = res[c] < 0 ? 0 : res[c] > 1 ? 1 : res[c];   /* A0_DEST_SATURATE */
+        }
+        float *d = g3_dst(R, (a0 >> 19) & 7, (a0 >> 14) & 0xf);
+        for (int c = 0; c < 4; c++) if (a0 & (1u << (10 + c))) d[c] = res[c];
+    }
+}
+static uint32_t g3_unorm(float v) { return v <= 0 ? 0 : v >= 1 ? 255 : (uint32_t)(v * 255.0f + 0.5f); }
+static void g3_pixel(int32_t x, int32_t y, const float t[10][4])
+{
+    struct gen3_3d *g = &M.g3;
+    if (x < g->dr_xmin || x > g->dr_xmax || y < g->dr_ymin || y > g->dr_ymax) return;
+    struct g3_regs R;
+    memset(&R, 0, sizeof(R));
+    for (int i = 0; i < 10; i++) memcpy(R.t[i], t[i], sizeof(R.t[i]));
+    g3_run(&R);
+    if (!(g->s[6] & (1u << 2))) return;                               /* S6_COLOR_WRITE_ENABLE */
+    uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
+    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)(y + g->dr_oy) * g->color_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
+    if (!p) { M.error = "3D color write fault"; return; }
+    uint32_t r = g3_unorm(R.oc[0]), gg = g3_unorm(R.oc[1]), b = g3_unorm(R.oc[2]), a = g3_unorm(R.oc[3]);
+    if (cpp == 4) { uint32_t v = (a << 24) | (r << 16) | (gg << 8) | b; memcpy(p, &v, 4); }
+    else { uint16_t v = (uint16_t)(((r >> 3) << 11) | ((gg >> 2) << 5) | (b >> 3)); memcpy(p, &v, 2); }
+    g->pixels++;
+}
+static float g3_edge(const struct gen3_vertex *a, const struct gen3_vertex *b, float x, float y)
+{ return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x); }
+static void g3_triangle(const struct gen3_vertex *v0, const struct gen3_vertex *v1, const struct gen3_vertex *v2)
+{
+    float area = g3_edge(v0, v1, v2->x, v2->y);
+    if (area == 0) return;
+    float minx = g3_min(v0->x, g3_min(v1->x, v2->x)), maxx = g3_max(v0->x, g3_max(v1->x, v2->x));
+    float miny = g3_min(v0->y, g3_min(v1->y, v2->y)), maxy = g3_max(v0->y, g3_max(v1->y, v2->y));
+    for (int32_t y = (int32_t)miny; y <= (int32_t)maxy; y++)
+        for (int32_t x = (int32_t)minx; x <= (int32_t)maxx; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float w0 = g3_edge(v1, v2, px, py), w1 = g3_edge(v2, v0, px, py), w2 = g3_edge(v0, v1, px, py);
+            if (!((area > 0 && w0 >= 0 && w1 >= 0 && w2 >= 0) || (area < 0 && w0 <= 0 && w1 <= 0 && w2 <= 0))) continue;
+            float t[10][4];
+            for (int i = 0; i < 10; i++)
+                for (int c = 0; c < 4; c++) t[i][c] = (w0 * v0->t[i][c] + w1 * v1->t[i][c] + w2 * v2->t[i][c]) / area;
+            g3_pixel(x, y, t);
+        }
+    M.g3.tris++;
+}
+/* The inline vertex (Mesa 21.3.9 i915_state_derived.c calculate_vertex_layout:
+ * position per S4 VFMT_XYZ/XYZW/XY/XYW, diffuse and specular 4UB BGRA when
+ * S4_VFMT_COLOR/SPEC_FOG, then the texture coordinates of S2 TEXCOORDFMT). */
+static int g3_vertex(uint32_t at, struct gen3_vertex *v)
+{
+    struct gen3_3d *g = &M.g3;
+    uint32_t s4 = g->s[4], s2 = g->s[2], pos = (s4 >> 6) & 7, n = 0;
+    memset(v, 0, sizeof(*v));
+    for (int i = 0; i < 10; i++) v->t[i][3] = 1.0f;
+    if (s4 & ((1u << 12) | (1u << 9) | (1u << 2))) { M.error = "vertex format (point width, depth offset, fog) not modelled"; return -1; }
+    uint32_t pw = pos == 1 ? 3 : pos == 2 ? 4 : pos == 3 ? 2 : pos == 4 ? 3 : 0;
+    if (!pw) { M.error = "3DPRIMITIVE without a position format"; return -1; }
+    uint32_t x = rd32(at), y = rd32(at + 4);
+    memcpy(&v->x, &x, 4); memcpy(&v->y, &y, 4);
+    n = pw;
+    for (int c = 8; c <= 9; c++) {
+        if (!(s4 & (c == 8 ? (1u << 10) : (1u << 11)))) continue;
+        uint32_t d = rd32(at + n * 4u);
+        v->t[c][0] = ((d >> 16) & 0xff) / 255.0f; v->t[c][1] = ((d >> 8) & 0xff) / 255.0f;
+        v->t[c][2] = (d & 0xff) / 255.0f; v->t[c][3] = (d >> 24) / 255.0f;
+        n++;
+    }
+    for (int u = 0; u < 8; u++) {
+        uint32_t f = (s2 >> (4 * u)) & 0xf, k = f == 0 ? 2 : f == 1 ? 3 : f == 2 ? 4 : f == 3 ? 1 : 0;
+        if (f == 0xf) continue;
+        if (!k) { M.error = "16-bit texture coordinates not modelled"; return -1; }
+        for (uint32_t c = 0; c < k; c++) { uint32_t d = rd32(at + (n + c) * 4u); memcpy(&v->t[u][c], &d, 4); }
+        n += k;
+    }
+    return (int)n;
+}
+static int gen3_primitive(uint32_t at, uint32_t dw0, uint32_t len)
+{
+    struct gen3_3d *g = &M.g3;
+    if (dw0 & (1u << 23)) { M.error = "3DPRIMITIVE indirect not modelled"; return -1; }
+    if (g->s[6] & ((1u << 19) | (1u << 15))) { M.error = "depth test or blending not modelled"; return -1; }
+    uint32_t pitch = (g->s[1] >> 16) & 0x3f, prim = (dw0 >> 18) & 0x1f, words = len - 1;
+    if (!pitch || words % pitch) { M.error = "3DPRIMITIVE length is not whole vertices"; return -1; }
+    uint32_t count = words / pitch;
+    static struct gen3_vertex v[64];
+    if (count > 64) { M.error = "3DPRIMITIVE with more vertices than modelled"; return -1; }
+    for (uint32_t i = 0; i < count; i++) {
+        int n = g3_vertex(at + 4 + i * pitch * 4, &v[i]);
+        if (n < 0) return -1;
+        if ((uint32_t)n != pitch) { M.error = "vertex size differs from S1 vertex pitch"; return -1; }
+    }
+    g->prims++;
+    switch (prim) {
+    case 0x0: for (uint32_t i = 0; i + 2 < count; i += 3) g3_triangle(&v[i], &v[i + 1], &v[i + 2]); break;
+    case 0x1: for (uint32_t i = 0; i + 2 < count; i++) g3_triangle(&v[i], &v[i + 1], &v[i + 2]); break;
+    case 0x3: case 0x4: for (uint32_t i = 1; i + 1 < count; i++) g3_triangle(&v[0], &v[i], &v[i + 1]); break;
+    case 0x7:                                                   /* RECTLIST: v0 max corner, v1, v2 min corner */
+        for (uint32_t i = 0; i + 2 < count; i += 3) {
+            struct gen3_vertex d = v[i];
+            d.x = v[i].x + v[i + 2].x - v[i + 1].x; d.y = v[i].y + v[i + 2].y - v[i + 1].y;
+            for (int k = 0; k < 10; k++) for (int c = 0; c < 4; c++) d.t[k][c] = v[i].t[k][c] + v[i + 2].t[k][c] - v[i + 1].t[k][c];
+            g3_triangle(&v[i], &v[i + 1], &v[i + 2]); g3_triangle(&v[i], &v[i + 2], &d);
+            g->rects++;
+        }
+        break;
+    default: M.error = "3DPRIMITIVE type not modelled"; return -1;
+    }
+    return (int)len;
+}
+static int gen3_3d_command(uint32_t at)
+{
+    struct gen3_3d *g = &M.g3;
+    uint32_t dw0 = rd32(at), op = (dw0 >> 24) & 0x1f, sub = (dw0 >> 16) & 0xff, len = gen3_3d_len(dw0);
+    if (op == 0x1f) return gen3_primitive(at, dw0, len);
+    if (op != 0x1d) { g->states++; return (int)len; }
+    switch (sub) {
+    case 0x8e: {                                                /* BUFFER_INFO */
+        uint32_t dw1 = rd32(at + 4), addr = rd32(at + 8), id = (dw1 >> 24) & 0xf;
+        if (dw1 & (1u << 22)) { M.error = "tiled 3D buffer (the port refuses tiling)"; return -1; }
+        if (id == 3) { g->color_base = addr; g->color_pitch = dw1 & 0x3ffc; }
+        else if (id == 7) { g->depth_base = addr; g->depth_pitch = dw1 & 0x3ffc; }
+        break;
+    }
+    case 0x85: g->dst_vars = rd32(at + 4); break;
+    case 0x80: {
+        uint32_t a = rd32(at + 8), b = rd32(at + 12), o = rd32(at + 16);
+        g->dr_xmin = a & 0xffff; g->dr_ymin = a >> 16; g->dr_xmax = b & 0xffff; g->dr_ymax = b >> 16;
+        g->dr_ox = (int16_t)(o & 0xffff); g->dr_oy = (int16_t)(o >> 16);
+        break;
+    }
+    case 0x04: {                                                /* LOAD_STATE_IMMEDIATE_1 */
+        uint32_t i = 1;
+        for (uint32_t n = 0; n < 8; n++) if (dw0 & (1u << (4 + n))) g->s[n] = rd32(at + 4 * i++);
+        break;
+    }
+    case 0x00: case 0x01: {                                     /* MAP_STATE, SAMPLER_STATE */
+        uint32_t mask = rd32(at + 4), i = 2;
+        for (uint32_t n = 0; n < 16; n++) {
+            if (!(mask & (1u << n))) continue;
+            for (uint32_t k = 0; k < 3; k++) (sub ? g->ss : g->ms)[n][k] = rd32(at + 4 * (i + k));
+            i += 3;
+        }
+        break;
+    }
+    case 0x05:                                                  /* PIXEL_SHADER_PROGRAM */
+        g->ps_len = len - 1 > 123 * 3 ? 123 * 3 : len - 1;
+        for (uint32_t i = 0; i < g->ps_len; i++) g->ps[i] = rd32(at + 4 + 4 * i);
+        g->programs++;
+        break;
+    case 0x06: {                                                /* PIXEL_SHADER_CONSTANTS */
+        uint32_t mask = rd32(at + 4), i = 2;
+        for (uint32_t n = 0; n < 32; n++) {
+            if (!(mask & (1u << n))) continue;
+            for (uint32_t c = 0; c < 4; c++) { uint32_t d = rd32(at + 4 * (i + c)); memcpy(&g->c[n][c], &d, 4); }
+            i += 4;
+        }
+        break;
+    }
+    default: g->states++; break;
+    }
+    return (int)len;
+}
+
 /* Executes one command at *at (a GGTT address); returns its length in
  * dwords, 0 at MI_BATCH_BUFFER_END, -1 on an unknown command. */
 static int exec_batch(uint32_t start);
@@ -291,7 +583,7 @@ static int command(uint32_t at, bool in_batch)
             blit_exec(&b); return 8;
         }
     }
-    if (type == 3) return gen2_3d_command(at);
+    if (type == 3) return M.gen3 ? gen3_3d_command(at) : gen2_3d_command(at);
     return -1;
 }
 static int exec_batch(uint32_t start)
@@ -343,7 +635,10 @@ static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
         /* Publication rule: a completed chipset flush and a cache write-back
          * since the previous TAIL that started work (gen2 HIC). */
         if (!M.gen3 && (M.hic_flushes == M.flushes_at_tail_check || M.wbinvd == M.wbinvd_at_tail_check)) M.unpublished_tails++;
-        M.flushes_at_tail_check = M.hic_flushes; M.wbinvd_at_tail_check = M.wbinvd;
+        /* gen3: the chipset flush is a write to the flush page
+         * (intel-gtt.c i9xx_chipset_flush) since the previous such TAIL. */
+        if (M.gen3 && M.ifp_writes == M.ifp_at_tail_check) M.unpublished_tails++;
+        M.flushes_at_tail_check = M.hic_flushes; M.wbinvd_at_tail_check = M.wbinvd; M.ifp_at_tail_check = M.ifp_writes;
     }
     if (off == R_HIC && (value & (1u << 31))) M.hic_reads_left = 2;
     if (off == R_MI_MODE) {                              /* masked register */
@@ -360,6 +655,7 @@ static int pci_read(void *ctx, unsigned function, unsigned where, uint32_t *valu
     if (function == 1 && where == 0x52) v = 0x0030;      /* GMCH_CTRL: 128 MiB aperture (bit 0 clear) */
     if (function == 0 && where == 0x00) v = 0x8086u | ((uint32_t)M.device << 16);
     if (function == 1 && where == 0x00) v = 0x8086u | ((uint32_t)M.bridge << 16);
+    if (function == 1 && where == 0x60) v = M.ifpaddr;   /* gen3 I915_IFPADDR (0: the firmware left it disabled) */
     *value = bytes == 4 ? v : bytes == 2 ? (v & 0xffff) : (v & 0xff);
     return 0;
 }
@@ -375,6 +671,7 @@ static void clflush(void *ctx, void *address, unsigned long bytes) { M.clflush++
 /* Every clock read costs 100 ns of model time (a clock polled without a
  * wait step still advances, as real time does). */
 static uint64_t now_ns(void *ctx) { M.clock += 100; return M.clock; }
+static linuxdrm_u64 ldrm_now(void *ctx) { return now_ns(ctx); }
 /* One wait step: 10 us of model time and the command streamer runs. A
  * wait that never ends is a test failure with a stack (ASan/UBSan report
  * the trap), never a hang. */
@@ -383,25 +680,89 @@ static void relax(void *ctx)
     M.clock += 10000; cs_step();
     if (++M.relaxes > 20000000u) { fprintf(stderr, "model: runaway wait\n"); __builtin_trap(); }
 }
-static void *xalloc(void *ctx, size_t bytes) { M.allocs++; return calloc(1, bytes); }
-static void xfree(void *ctx, void *p) { M.frees++; free(p); }
+static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; cs_step(); }
+/* The layer's allocations (linuxdrm_platform alloc/free). Blocks of the
+ * layer's process-wide state that outlives a bind are not the module's and
+ * are not counted (as tests/host/vmwgfx_port_test.c module_blocks):
+ * upstream lib/radix-tree.c's per-CPU pool of preloaded nodes
+ * (radix_tree_preloads, filled by idr_preload up to RADIX_TREE_PRELOAD_SIZE
+ * and kept for the CPU's lifetime) and the layer's current task's struct
+ * pid (ldrm_set_pid keeps the last client's). A block is one when the
+ * frame-pointer walk of its allocation passes through those functions. */
+extern void linuxdrm__idr_preload(unsigned int gfp);
+extern void linuxdrm__ldrm_set_pid(uint32_t pid);
+struct mblock { struct mblock *next; void *pc[6]; bool persistent; unsigned serial; };
+static unsigned mserial;
+static struct mblock *mblocks;
+static bool allocated_in(const struct mblock *b, const void *fn)
+{
+    uintptr_t start = (uintptr_t)fn;
+    for (unsigned i = 0; i < 6; i++)
+        if ((uintptr_t)b->pc[i] >= start && (uintptr_t)b->pc[i] - start < 512) return true;
+    return false;
+}
+static void *xalloc(void *ctx, size_t bytes)
+{
+    struct mblock *b = calloc(1, sizeof(*b) + 16 + bytes);
+    if (!b) return NULL;
+    void **fp = __builtin_frame_address(0);
+    for (unsigned i = 0; i < 6 && fp && !((uintptr_t)fp & 7); i++) {
+        b->pc[i] = fp[1];
+        void **next = (void **)fp[0];
+        if (next <= fp) break;
+        fp = next;
+    }
+    b->persistent = allocated_in(b, (const void *)&linuxdrm__idr_preload) ||
+                    allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+    if (!b->persistent) M.allocs++;
+    b->serial = ++mserial;
+    b->next = mblocks; mblocks = b;
+    return (char *)(b + 1) + 16;
+}
+/* Diagnosis (I915_PORT_VERBOSE): the return addresses of every counted
+ * block still live, for llvm-symbolizer. */
+static void model_dump_live(void)
+{
+    extern char __executable_start;
+    for (struct mblock *b = mblocks; b; b = b->next) {
+        if (b->persistent) continue;
+        fprintf(stderr, "live block %u:", b->serial);
+        for (unsigned i = 0; i < 6; i++) if (b->pc[i]) fprintf(stderr, " 0x%lx", (unsigned long)((char *)b->pc[i] - &__executable_start));
+        fprintf(stderr, "\n");
+    }
+}
+static void xfree(void *ctx, void *p)
+{
+    if (!p) return;
+    struct mblock *b = (struct mblock *)((char *)p - 16) - 1;
+    for (struct mblock **at = &mblocks; *at; at = &(*at)->next)
+        if (*at == b) {
+            *at = b->next;
+            if (!b->persistent) M.frees++;
+            free(b);
+            return;
+        }
+    fprintf(stderr, "model: free of an unknown block\n");
+    __builtin_trap();
+}
 static void xlog(void *ctx, const char *line)
 {
     snprintf(M.lastlog, sizeof(M.lastlog), "%s", line); M.logs++;
-    if (strstr(line, "allocations left")) M.leftover_logs++;
+    if (strstr(line, "allocations left") || strstr(line, "pages in")) M.leftover_logs++;
     if (strstr(line, "WARN")) M.warns++;                 /* an upstream WARN_ON/drm_WARN_ON fired */
     if (getenv("I915_PORT_VERBOSE")) fprintf(stderr, "%s%s", line, line[0] && line[strlen(line) - 1] == '\n' ? "" : "\n");
 }
 static bool valid(void *ctx) { return !M.lost; }
-/* The owner's page runs (i915_port.h run_alloc): first fit over the model's
- * RAM, zeroed, physically contiguous. */
-static void *run_alloc(void *ctx, uint32_t pages, uint32_t *bus)
+/* The layer's page service (linuxdrm.h dma_alloc_run, round 4): first fit
+ * over the model's RAM, zeroed, physically contiguous, below `limit`. */
+static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 {
     if (M.run_fail) { M.run_refusals++; return NULL; }
     for (uint32_t first = 0; pages && first + pages <= WINDOW_PAGES; first++) {
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
         if (n == pages) {
+            if ((uint64_t)WINDOW_BUS + (uint64_t)(first + pages) * 4096u - 1u > limit) break;
             memset(M.run_used + first, 1, pages);
             memset(M.window + (size_t)first * 4096u, 0, (size_t)pages * 4096u);
             *bus = WINDOW_BUS + first * 4096u;
@@ -426,11 +787,37 @@ static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
     memset(M.window + (size_t)first * 4096u, 0xa5, (size_t)pages * 4096u);   /* freed memory is garbage */
     M.runs_live--; M.run_pages -= pages;
 }
+static linuxdrm_u64 ram_bytes(void *ctx) { return 256ull << 20; }
+static unsigned long irq_save(void *ctx) { return 0; }
+static void irq_restore(void *ctx, unsigned long flags) { (void)flags; }
+/* Gen3 (decisions 5 and 8): the chipset flush page and the admitted
+ * configuration writes. */
+static void ifp_write(void *ctx, uint32_t offset, uint32_t value) { M.ifp_writes++; (void)offset; (void)value; }
+static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
+{
+    if (function == 1 && where == 0x60 && bytes == 4) { M.ifpaddr = value; return 0; }
+    if (function == 0 && where == 0xc0 && bytes == 1) { M.gdrst = value; M.resets += value & 1u; return 0; }
+    M.error = "unexpected configuration write";
+    return -EPERM;
+}
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
-    .wbinvd = wbinvd, .clflush = clflush, .now_ns = now_ns, .relax = relax, .alloc = xalloc, .free = xfree, .log = xlog,
-    .valid = valid, .run_alloc = run_alloc, .run_free = run_free,
+    .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
 };
+/* The layer's platform (linuxdrm_init once per process, before the first
+ * port: tests/host/i915_port_test.c main). */
+static const struct linuxdrm_platform PLATFORM = {
+    .ctx = NULL, .alloc = xalloc, .free = xfree, .now_ns = ldrm_now, .delay_us = delay_us, .step = relax, .log = xlog,
+    .dma_alloc_run = run_alloc, .dma_free_run = run_free, .ram_bytes = ram_bytes, .irq_save = irq_save,
+    .irq_restore = irq_restore,
+};
+static void model_platform_init(void)
+{
+    static bool done;
+    if (done) return;
+    CHECK(!linuxdrm_init(&PLATFORM));
+    done = true;
+}
 
 static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
 {
@@ -452,7 +839,7 @@ static struct i915_port_config config(uint16_t device, uint16_t bridge, bool gen
         .pci_device = device, .bridge_device = bridge, .revision = 2,
         .mmio_bus = MMIO_BUS, .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE, .gtt_bus = gen3 ? GTT_BUS : 0,
         .gtt_first = WINDOW_FIRST, .gtt_count = WINDOW_PAGES, .ram_pages = WINDOW_PAGES,
-        .hws_pga = OWNER_HWS, .hwstam = OWNER_HWSTAM,
+        .hws_pga = OWNER_HWS, .hwstam = OWNER_HWSTAM, .ifp_bus = gen3 ? IFP_BUS : 0,
     };
 }
 /* gen3 GTT reads/writes go through the GTTADR map; the model keeps one
@@ -481,6 +868,12 @@ static void check_handback(void)
     CHECK((M.regs[R_HWSTAM / 4] & 0xffff) == OWNER_HWSTAM);
     CHECK(!M.gtt_outside);
     CHECK(!M.runs_live && !M.run_pages);                /* every run given back */
+    if (M.allocs != M.frees || M.leftover_logs) {
+        struct linuxdrm_stats ls;
+        linuxdrm_get_stats(NULL, &ls);
+        fprintf(stderr, "allocs %u frees %u leftover_logs %u layer live %llu bytes %llu last %s\n", M.allocs, M.frees,
+                M.leftover_logs, (unsigned long long)ls.allocations_live, (unsigned long long)ls.bytes_live, M.lastlog);
+    }
     CHECK(M.allocs == M.frees && !M.leftover_logs);
     if (M.warns) { fprintf(stderr, "upstream WARN during the run: %s\n", M.lastlog); exit(1); }
 }

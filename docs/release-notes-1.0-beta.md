@@ -223,8 +223,9 @@ display, 3D, audio and network driver states. `MANIFEST.TXT` inside lists
 every part and says what could not be collected and why.
 
 Your privacy: before saving, CiukiOS removes user, computer and network names,
-user folders and the names of your files, IP and MAC addresses, e-mail, IRC
-and Telegram names, web addresses, what programs printed and anything typed
+user folders and the names of your files, network computer and share names,
+IP and MAC addresses, e-mail, IRC and Telegram names, web addresses, the names
+of programs that are not installed, what programs printed and anything typed
 (window titles, commands, keys pressed). It keeps only what describes the
 hardware and the system: numbers, error and state codes, driver and device
 names. Nothing is sent automatically; the file stays where you
@@ -236,10 +237,12 @@ When CiukiOS does not start:
 - Start it in **Safe mode** (hold Ctrl or press F8 at startup, choose 3) and
   collect the logs there.
 - Or start the computer from the **Setup CD**, open **Rescue** and click
-  **Collect logs to USB**: it reads the installed disk without writing to it
-  and saves `CIUKILOG.ZIP` on the USB stick (only once it is complete), with
-  the crash reports of every account and the startup records the failed
-  system could not write into its logs.
+  **Collect logs to USB**: it shows what the file will hold and its expected
+  size, reads the installed disk without writing to it and saves
+  `CIUKILOG.ZIP` on the USB stick (only once it is complete), with the
+  hardware report, the crash reports of every account and the startup records
+  the failed system could not write into its logs. The page shows the
+  progress; **Cancel** (or Esc) stops it and saves nothing.
 - If the computer stops early during startup, choose **2. Logged (start with
   diagnostic logging)** in the Startup menu once: the most detailed records
   are written to the disk as they happen. Then start normally, in Safe mode or

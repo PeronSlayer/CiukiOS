@@ -17,7 +17,13 @@ fictional Linux kernel ABI. The early-device paths are adapted to CiukiOS's
 existing netif services in `src/kernel/drivers/net_forcedeth*`; see
 `PATCHES.md` and `docs/design/forcedeth-contract.md` for the full mapping.
 
-Only PCI `10de:01c3` (nForce/MCP) and `10de:0066` (nForce2) are admitted.
-Other upstream IDs/capabilities remain available for research in this source,
-but are not advertised as supported by this adapter. Physical qualification
+All eleven Linux v6.12 entries through CK804/MCP04 are admitted, with the
+upstream descriptor v1/v2/v3 selection. `UPSTREAM.json` lists the exact IDs.
+MCP51 and later remain absent in the hardware ledger. Physical qualification
 is required for each real board/PHY; host model evidence is not board evidence.
+
+The fx-netfix Round 4 provenance audit corrected the initial snapshot's
+removed blank lines in both the source and license. The restored files now
+match the exact upstream v6.12 Git blobs, recorded in `UPSTREAM.json` and
+checked along with the subset archive by the host source oracle. All
+nonblank lines are unchanged; this correction changes no driver behavior.

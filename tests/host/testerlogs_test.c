@@ -80,7 +80,7 @@ static void test_zip(void)
 }
 
 /* ---- privacy filter ---- */
-static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37",
+static const char *const secrets[]={"Mario","mario","MARIO","Giulia","giulia","STUDIO","ROSSI","Rossi","192.168.1.37","alice","424242","famiglia","conti",
     "93.184.216.34","8.8.8.8","10.20.30.40","00:0c:29:ab:cd:ef","52-54-00-12-34-56","pool.ntp.org","example","MARIO_USB",
     "Lettera","lettera","ciao","FotoVacanze","fe80:","2001:db8","t.me/","mare.jpg","Giochi","hl.exe","Vacanze","04 00",
     "segreto","Pa55","ACME-PC","note.txt","sunset","Ada",0};
@@ -101,10 +101,15 @@ static void identity(struct hr_identity *id)
     assert(!hr_identity_add(id,HR_ID_COMPUTER,"STUDIO-MARIO") && !hr_identity_add(id,HR_ID_NETWORK,"ROSSI"));
     assert(!hr_identity_add(id,HR_ID_NETWORK,"FotoVacanze") && !hr_identity_add(id,HR_ID_COMPUTER,"ACME-PC"));
     unsigned before=id->count;
-    /* Generic, too short, numeric and duplicate names are not added. */
+    /* Generic, too short and duplicate names are not added. */
     assert(!hr_identity_add(id,HR_ID_USER,"Default") && !hr_identity_add(id,HR_ID_USER,"All Users") && !hr_identity_add(id,HR_ID_USER,"a"));
-    assert(!hr_identity_add(id,HR_ID_USER,"1234") && !hr_identity_add(id,HR_ID_USER,"mario") && !hr_identity_add(id,HR_ID_COMPUTER,"ciuki"));
+    assert(!hr_identity_add(id,HR_ID_USER,"mario") && !hr_identity_add(id,HR_ID_COMPUTER,"ciuki"));
     assert(id->count==before && hr_identity_add(id,HR_ID_USER,"bad\nname")==-EINVAL);
+    /* Round 3 (review-testerlogs-2 P1-3): a numeric name is a name. */
+    assert(!hr_identity_add(id,HR_ID_USER,"424242") && id->count==before+1);
+    /* Round 3 (P1-2): programs with provenance (found under the program roots). */
+    assert(!hr_identity_program(id,"/Games/Quake3/quake3.exe") && !hr_identity_program(id,"/Programs/files") && id->program_count==2);
+    assert(!hr_identity_program(id,"notes.txt") && id->program_count==2);
 }
 static const char fixture[]=
     "[ata] count=2 error=-5 status=0x51\n"
@@ -118,8 +123,9 @@ static const char fixture[]=
     "[desktop] window title=\"Lettera a Giulia - WordPad\" pid=40\n"
     "[setup] computer=STUDIO-MARIO workgroup=ROSSI user=Mario\n"
     "[mail] account mario.rossi@example.it server=mail.example.it\n"
-    "[irc] join :MarioR!~mario@host-93-184-216-34.example.net #ciukios\n"
-    "[telegram] contact @mario_rossi_88 https://t.me/mario_rossi_88\n"
+    "[netsurf] account mario.rossi@example.it\n"
+    "[netlog] join :MarioR!~mario@host-93-184-216-34.example.net #ciukios\n"
+    "[netsurf] contact @mario_rossi_88 https://t.me/mario_rossi_88\n"
     "[netsurf] fetch url=http://www.example.com/private?q=1 status=200\n"
     "[netsurf] visiting www.example.org and news.example.co.uk now\n"
     "[usb] hid report addr=2 len=8 bytes=00 00 04 00 00 00 00 00 interface=0\n"
@@ -129,9 +135,11 @@ static const char fixture[]=
     "[net] ipv6 address=fe80::20c:29ff:feab:cdef prefix=64 global=2001:db8:85a3::8a2e:370:7334 loop=::1\n"
     "[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 range=1:3f8-3ff\n"
     "[kernel] uptime 20:40:47 stall_ms=12\n"
-    "[share] sharename=FotoVacanze path=C:\\CiukiOS\\Shared\\Documents\\Vacanze\\mare.jpg\n"
+    "[netshare] sharename=FotoVacanze path=C:\\CiukiOS\\Shared\\Documents\\Vacanze\\mare.jpg\n"
     "[areatest] report /Documents/SelfTest/AREAREPORT.TXT written\n"
     "[fault] native pid=7 tid=7 name=quake3.exe vector=14 error=4 eip=00401000 address=00000010\n"
+    "[fault] native pid=8 tid=8 name=alice_diary.exe vector=14 error=4 eip=00401000 address=00000010\n"
+    "[desktop] owner 424242 opened \\\\STUDIO-NAS\\famiglia\\conti.xls\n"
     "[logon] session for Mario Rossi started on ACME-PC\n"
     "[win16] file C:\\WINDOWS\\Profiles\\mario\\Desktop\\note.txt opened\n"
     "[login] password=segreto pwd=\"Pa55 word\" next=1\n"
@@ -151,13 +159,13 @@ static void test_scrub(void)
     static const char *const kept[]={"[ata] count=2 error=-5 status=0x51","ip=<lan-ip> gw=<lan-ip> dns=<ip> server=<host>",
         "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac> state=up alias=<mac>","sntp server=<host> offset_ms=12",
         "exe=C:\\CiukiOS\\Users\\<user>\\Documents\\<name>\\<name>.exe pe=00400000:0001","owner=<user> file=/CiukiOS/Users/<user>/Documents/<name>.doc result=-16",
-        "label=<text> error=0","title=\"<text>\" pid=40","computer=<host> workgroup=<host> user=<user>","account <email> server=<host>",
+        "label=<text> error=0","title=\"<text>\" pid=40","computer=<host> workgroup=<host> user=<user>","[mail] <text> server=<host>","[netsurf] account <email>",
         "join :<handle> #ciukios","contact @<handle> https://<url>","url=<url> status=200","visiting <url> and <host> now",
         "bytes=<text> interface=0","typed text=<text>","version=1.2.3.4 bytes=4096","mask=255.255.255.0 loopback=127.0.0.1 any=0.0.0.0 broadcast=255.255.255.255",
         "address=<ipv6> prefix=64 global=<ipv6> loop=::1","[pci] 00:1f.2 8086:24ca class=01:01:8a irq=11 range=1:3f8-3ff","uptime 20:40:47 stall_ms=12",
         "sharename=<network> path=C:\\CiukiOS\\Shared\\Documents\\<name>\\<name>.jpg","[areatest] report /Documents/SelfTest/<name>\n",
-        "name=quake3.exe vector=14","session for <user> started on <computer>","C:\\WINDOWS\\Profiles\\<user>\\Desktop\\<name>\n",
-        "password=<text> pwd=\"<text>\" next=1","command=0147 bridge=none [3d] token=12 user=40 cmd=4bcc8000 desc=0x1f [ec] volume=7 input=3",
+        "name=quake3.exe vector=14","name=<program>.exe vector=14","owner <user> opened \\\\<computer>\\<share>\\<name>.xls","session for <user> started on <computer>","C:\\WINDOWS\\Profiles\\<user>\\Desktop\\<name>\n",
+        "password=<text> pwd=\"<text>\" next=1","command=0147 bridge=none [3d] token=12 user=<user> cmd=4bcc8000 desc=0x1f [ec] volume=7 input=3",
         "shell user=<user> peer=<lan-ip> admin=1 [net] link=up title=<text> key=<text>","ip=<lan-ip> wan=<ip>","[blackbox] [power] shutdown stage=disk kind=off",
         "wallpaper /Users/<user>/Pictures/<name>.bmp","ctl??[31mred done",0};
     for (unsigned i=0;kept[i];i++) if (!strstr(out,kept[i])) { fprintf(stderr,"missing '%s' in:\n%s",kept[i],out); assert(!"scrub output"); }

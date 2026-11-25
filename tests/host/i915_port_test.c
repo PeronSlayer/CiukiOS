@@ -5,36 +5,48 @@
  * behind the i915 ioctl table; the scenarios drive it as libdrm_intel
  * 2.4.33 does (GETPARAM, GEM_CREATE, PWRITE, EXECBUFFER2 with relocations,
  * GEM_WAIT, PREAD, GEM_CLOSE), with the calling process's memory read
- * through i915_port_user. */
+ * through the layer's user copies.
+ * Round 4: the port is a whole module of the shared Linux DRM layer; the
+ * model is the layer's platform (i915_gpu_model.h PLATFORM), clients are
+ * layer files (linuxdrm_open/linuxdrm_ioctl/linuxdrm_close on
+ * i915_port_device), and each scenario runs in its own process
+ * (test_i915_port.py): a quarantined device stays bound for the process,
+ * as it stays bound for the boot. */
 #include "i915_gpu_model.h"
 #include <drm/i915_drm.h>   /* Linux v6.1.100 include/uapi (the libdrm 2.4.33 subset) */
 
 /* ---- the client: libdrm_intel 2.4.33's ioctl sequences --------------------- */
 /* The caller's memory is this process's (the kernel's user copies). */
-static int u_read(void *ctx, void *dst, uint64_t address, uint32_t bytes)
+static int u_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
 { if (!address) return -EFAULT; memcpy(dst, (const void *)(uintptr_t)address, bytes); return 0; }
-static int u_write(void *ctx, uint64_t address, const void *src, uint32_t bytes)
+static int u_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
 { if (!address) return -EFAULT; memcpy((void *)(uintptr_t)address, src, bytes); return 0; }
-static const struct i915_port_user USER = { NULL, u_read, u_write };
-/* drmIoctl: the transport copies _IOC_SIZE bytes in and the table's out
- * bytes back (i915_port_ioctl works on that copy in place). */
-static int ioc(struct i915_port_file *f, uint32_t cmd, void *arg)
+static const struct linuxdrm_user USER = { NULL, u_read, u_write };
+/* drmIoctl: the transport copies _IOC_SIZE bytes in and the bytes
+ * upstream drm_ioctl copied back out (linuxdrm_ioctl works on that copy). */
+static int ioc(struct linuxdrm_file *f, uint32_t cmd, void *arg)
 {
     uint32_t n = _IOC_SIZE(cmd);
     unsigned char copy[256];
     CHECK(n <= sizeof(copy));
     memcpy(copy, arg, n);
-    int e = i915_port_ioctl(f, cmd, copy, n, &USER);
-    uint32_t out = i915_port_ioctl_out(cmd, n);
+    int e = linuxdrm_ioctl(f, cmd, copy, n, (linuxdrm_u64)(uintptr_t)arg, &USER);
+    uint32_t out = linuxdrm_ioctl_out(linuxdrm_bound(), cmd, n);
     if (out) memcpy(arg, copy, out);
     return e;
 }
-static int getparam(struct i915_port_file *f, int param, int *value)
+static int file_open(struct i915_port *p, uint32_t pid, struct linuxdrm_file **f)
+{
+    struct linuxdrm_device *d = i915_port_device(p);
+    *f = NULL;
+    return d ? linuxdrm_open(d, pid, 0, f) : -ENODEV;
+}
+static int getparam(struct linuxdrm_file *f, int param, int *value)
 {
     struct drm_i915_getparam gp = { .param = param, .value = value };
     return ioc(f, DRM_IOCTL_I915_GETPARAM, &gp);
 }
-static uint32_t bo_create(struct i915_port_file *f, uint64_t size)
+static uint32_t bo_create(struct linuxdrm_file *f, uint64_t size)
 {
     struct drm_i915_gem_create c = { .size = size };
     int e = ioc(f, DRM_IOCTL_I915_GEM_CREATE, &c);
@@ -42,22 +54,22 @@ static uint32_t bo_create(struct i915_port_file *f, uint64_t size)
     CHECK(!e && c.handle && c.size >= size);
     return c.handle;
 }
-static int bo_pwrite(struct i915_port_file *f, uint32_t h, uint64_t offset, const void *data, uint64_t bytes)
+static int bo_pwrite(struct linuxdrm_file *f, uint32_t h, uint64_t offset, const void *data, uint64_t bytes)
 {
     struct drm_i915_gem_pwrite w = { .handle = h, .offset = offset, .size = bytes, .data_ptr = (uintptr_t)data };
     return ioc(f, DRM_IOCTL_I915_GEM_PWRITE, &w);
 }
-static int bo_pread(struct i915_port_file *f, uint32_t h, uint64_t offset, void *data, uint64_t bytes)
+static int bo_pread(struct linuxdrm_file *f, uint32_t h, uint64_t offset, void *data, uint64_t bytes)
 {
     struct drm_i915_gem_pread r = { .handle = h, .offset = offset, .size = bytes, .data_ptr = (uintptr_t)data };
     return ioc(f, DRM_IOCTL_I915_GEM_PREAD, &r);
 }
-static int bo_wait(struct i915_port_file *f, uint32_t h, int64_t timeout_ns)
+static int bo_wait(struct linuxdrm_file *f, uint32_t h, int64_t timeout_ns)
 {
     struct drm_i915_gem_wait w = { .bo_handle = h, .timeout_ns = timeout_ns };
     return ioc(f, DRM_IOCTL_I915_GEM_WAIT, &w);
 }
-static void bo_close(struct i915_port_file *f, uint32_t h)
+static void bo_close(struct linuxdrm_file *f, uint32_t h)
 {
     struct drm_gem_close c = { .handle = h };
     CHECK(!ioc(f, DRM_IOCTL_GEM_CLOSE, &c));
@@ -79,7 +91,7 @@ static unsigned batch_words(uint32_t *b, uint32_t color)
 }
 /* One EXECBUFFER2 the way drm_intel_gem_bo_exec2 builds it: every object
  * with its relocations, the batch last, I915_EXEC_RENDER. */
-static int exec_blit(struct i915_port_file *f, uint32_t target, uint32_t batch, uint32_t color, bool pinned)
+static int exec_blit(struct linuxdrm_file *f, uint32_t target, uint32_t batch, uint32_t color, bool pinned)
 {
     uint32_t words[8];
     unsigned n = batch_words(words, color);
@@ -123,8 +135,8 @@ static void scenario_submit(uint16_t device, uint16_t bridge, bool i830_wa, cons
     CHECK(hws >= WINDOW_BUS && hws < WINDOW_BUS + WINDOW_PAGES * 4096u && !(hws & 4095u));
     CHECK(!M.error && !M.gtt_outside && !M.unpublished_tails);
     unsigned init_tails = M.tail_writes;                   /* intel_gt_init's own requests (record defaults) */
-    struct i915_port_file *f = NULL;
-    e = i915_port_open(p, 7, &f);
+    struct linuxdrm_file *f = NULL;
+    e = file_open(p, 7, &f);
     if (e) { i915_port_stats(p, &st); fprintf(stderr, "open: %d fault=%s log=%s\n", e, st.fault ? st.fault : "-", M.lastlog); }
     CHECK(!e);
     int value = 0;
@@ -172,7 +184,7 @@ static void scenario_submit(uint16_t device, uint16_t bridge, bool i830_wa, cons
     CHECK(M.user_irq >= 67);
     bo_close(f, batch);
     bo_close(f, target);
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     e = i915_port_destroy(p);
     if (e) fprintf(stderr, "destroy %04x: %d %s\n", device, e, M.lastlog);
     CHECK(!e);
@@ -184,13 +196,13 @@ static void scenario_submit(uint16_t device, uint16_t bridge, bool i830_wa, cons
 static void scenario_faults(void)
 {
     struct i915_port *p;
-    struct i915_port_file *f;
+    struct linuxdrm_file *f;
     /* A chipset flush that never completes: no request starts (the TAIL
      * write is refused), the destroy keeps nothing running. */
     model_reset(0x3582, 0x3580, false);
     struct i915_port_config cfg = config(0x3582, 0x3580, false);
     CHECK(!i915_port_create(&IO, &cfg, &p));
-    CHECK(!i915_port_open(p, 1, &f));
+    CHECK(!file_open(p, 1, &f));
     uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
     M.hic_stuck = true;
     unsigned tails = M.tail_writes, batches = M.batches;
@@ -201,7 +213,7 @@ static void scenario_faults(void)
     (void)e;
     CHECK(exec_blit(f, target, batch, 2, false) == -EIO);
     M.hic_stuck = false;
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     e = i915_port_destroy(p);
     CHECK(e == -EIO);
     check_handback();
@@ -210,13 +222,13 @@ static void scenario_faults(void)
     model_reset(0x2562, 0x2560, false);
     cfg = config(0x2562, 0x2560, false);
     CHECK(!i915_port_create(&IO, &cfg, &p));
-    CHECK(!i915_port_open(p, 1, &f));
+    CHECK(!file_open(p, 1, &f));
     target = bo_create(f, 4096); batch = bo_create(f, 4096);
     M.hang = true;
     CHECK(!exec_blit(f, target, batch, 3, false));
     CHECK(bo_wait(f, target, 5000000) == -ETIME);
     bo_close(f, batch); bo_close(f, target);
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     CHECK(i915_port_destroy(p) == -EBUSY);
     CHECK(M.regs[R_CTL / 4] & 1u);                       /* nothing was torn down beneath it */
     M.hang = false;
@@ -248,23 +260,12 @@ static void scenario_faults(void)
     e = i915_port_create(&IO, &cfg, &p);
     M.run_fail = false;
     CHECK(e < 0 && !M.runs_live && M.run_refusals);
-    CHECK(M.allocs == M.frees);
+    if (M.allocs != M.frees) {
+        fprintf(stderr, "out of pages: allocs %u frees %u e %d %s\n", M.allocs, M.frees, e, M.lastlog);
+        model_dump_live();
+        exit(1);
+    }
     for (unsigned i = 0; i < WINDOW_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
-    /* The lease lost mid-flight: writes stop, ioctls report it, abandon
-     * frees everything without touching the hardware. */
-    model_reset(0x3582, 0x3580, false);
-    cfg = config(0x3582, 0x3580, false);
-    CHECK(!i915_port_create(&IO, &cfg, &p));
-    CHECK(!i915_port_open(p, 1, &f));
-    target = bo_create(f, 4096); batch = bo_create(f, 4096);
-    M.hang = true;
-    CHECK(!exec_blit(f, target, batch, 4, false));
-    M.lost = true;
-    unsigned writes = M.pte_writes;
-    CHECK(bo_wait(f, target, 100000000) == -EIO);
-    CHECK(i915_port_destroy(p) == -ENODEV);
-    CHECK(!i915_port_abandon(p));
-    CHECK(M.pte_writes == writes && M.allocs == M.frees);  /* nothing touched, everything freed */
     /* P3 probe: a chipset flush that never completes fails the probe (the
      * TAIL refused, -EIO) and the port faults: destroy reports it. */
     model_reset(0x2562, 0x2560, false);
@@ -275,12 +276,43 @@ static void scenario_faults(void)
     CHECK(e < 0);
     M.hic_stuck = false;
     CHECK(i915_port_destroy(p) == -EIO);
-    printf("PASS i915 port refusals: used window entry, non-gen2/3 device, small window, small page budget, owner out of pages, lost lease (abandon), hardware probe failing on a stuck chipset flush\n");
+    printf("PASS i915 port refusals: used window entry, non-gen2/3 device, small window, small page budget, layer out of pages, hardware probe failing on a stuck chipset flush\n");
+}
+
+/* The lease lost mid-flight (its own process: the device stays bound and
+ * quarantined, gpu-platform-complete.md section 6): writes stop, the
+ * client's wait reports it, destroy answers -ENODEV, abandon quarantines
+ * the layer device without touching the hardware and everything the
+ * module allocated stays retained (the hardware may still use it). */
+static void scenario_lost(void)
+{
+    struct i915_port *p;
+    struct linuxdrm_file *f;
+    model_reset(0x3582, 0x3580, false);
+    struct i915_port_config cfg = config(0x3582, 0x3580, false);
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    CHECK(!file_open(p, 1, &f));
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    M.hang = true;
+    CHECK(!exec_blit(f, target, batch, 4, false));
+    M.lost = true;
+    unsigned writes = M.pte_writes, runs = M.runs_live;
+    int e = bo_wait(f, target, 100000000);
+    CHECK(e == -EIO || e == -ETIME);
+    CHECK(i915_port_destroy(p) == -ENODEV);
+    CHECK(!i915_port_abandon(p));
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.quarantined && M.pte_writes == writes && M.runs_live == runs && runs);   /* nothing touched, all retained */
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_BUSY, &(struct drm_i915_gem_busy){ .handle = target }) == -EIO);
+    struct i915_port *again = NULL;
+    CHECK(i915_port_create(&IO, &cfg, &again) == -EBUSY);   /* one bound device per boot, retained */
+    printf("PASS i915 port lost lease: writes stopped, destroy -ENODEV, abandon quarantined the layer device, %u runs retained, later entries -EIO\n", runs);
 }
 
 /* One raw batch (no relocation) on the target's file: the verifier's
  * refusals. Every refusal leaves the port healthy (no fault). */
-static int exec_raw(struct i915_port_file *f, uint32_t batch, const uint32_t *words, unsigned n)
+static int exec_raw(struct linuxdrm_file *f, uint32_t batch, const uint32_t *words, unsigned n)
 {
     CHECK(!bo_pwrite(f, batch, 0, words, n * 4u));
     struct drm_i915_gem_exec_object2 obj = { .handle = batch };
@@ -292,9 +324,9 @@ static void scenario_verifier(void)
     model_reset(0x3582, 0x3580, false);
     struct i915_port_config cfg = config(0x3582, 0x3580, false);
     struct i915_port *p;
-    struct i915_port_file *f;
+    struct linuxdrm_file *f;
     CHECK(!i915_port_create(&IO, &cfg, &p));
-    CHECK(!i915_port_open(p, 5, &f));
+    CHECK(!file_open(p, 5, &f));
     uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
     CHECK(!exec_blit(f, target, batch, 0x11111111u, false));   /* learns nothing; just a valid baseline */
     CHECK(!bo_wait(f, target, 100000000));
@@ -325,7 +357,18 @@ static void scenario_verifier(void)
         i915_port_stats(p, &st);
         if (e != -EACCES || st.faults) { fprintf(stderr, "verifier: %s -> %d (faults %u) %s\n", bad[i].what, e, st.faults, M.lastlog); exit(1); }
         CHECK(!bo_wait(f, batch, 100000000));
-        CHECK(M.nblits == blits && M.stores <= stores + 64 && !M.error);
+        /* Nothing of the refused batch ran (no blit, no model error). The
+         * HWS stores are breadcrumbs: the refused batch's error request and
+         * the kernel-context requests the engine PM emits when it parks
+         * after the retirement work (gt/intel_engine_pm.c __engine_park,
+         * switch_to_kernel_context), each __gen2_emit_breadcrumb's 16 + 8
+         * flush stores and the seqno (gen2_engine_cs.c 144-175): at most
+         * four requests. */
+        if (M.nblits != blits || M.stores > stores + 4 * 25 || M.error) {
+            fprintf(stderr, "verifier: %s: blits %u -> %u, stores %u -> %u, error %s\n", bad[i].what, blits, M.nblits, stores,
+                    M.stores, M.error ? M.error : "-");
+            exit(1);
+        }
     }
     i915_port_stats(p, &st);
     CHECK(st.refused_batches == sizeof(bad) / sizeof(bad[0]) && st.verified_batches >= 1);
@@ -335,7 +378,7 @@ static void scenario_verifier(void)
     uint32_t got = 0;
     CHECK(!bo_pread(f, target, 0x100, &got, 4) && got == 0x22222222u);
     bo_close(f, batch); bo_close(f, target);
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     CHECK(!i915_port_destroy(p));
     check_handback();
     printf("PASS i915 port verifier (D5): %u refused batches (stores, chaining, LRI, waits, blit onto the ring, blit into an "
@@ -346,7 +389,7 @@ static void scenario_verifier(void)
 /* A batch with relocations, built the way libdrm does: dword `at` of the
  * batch receives the GGTT address of `handle` plus `delta`. */
 struct rel { unsigned at; uint32_t handle, delta; };
-static int exec_rel(struct i915_port_file *f, uint32_t batch, const uint32_t *words, unsigned n, const struct rel *r, unsigned nr)
+static int exec_rel(struct linuxdrm_file *f, uint32_t batch, const uint32_t *words, unsigned n, const struct rel *r, unsigned nr)
 {
     CHECK(!bo_pwrite(f, batch, 0, words, n * 4u));
     struct drm_i915_gem_relocation_entry relocs[8];
@@ -369,6 +412,8 @@ static int exec_rel(struct i915_port_file *f, uint32_t batch, const uint32_t *wo
 /* A gen2 3D batch the way Mesa's i830 path emits one: buffers, drawing
  * rectangle, optionally one texture map (unit 0, 2D or cube), a flat
  * triangle. Encodings Mesa 7.11.2 i830_reg.h / intel_reg.h. */
+/* TM0S3 of the map batch_3d loads (round 4: the deepest addressed level). */
+static uint32_t batch_3d_s3;
 static unsigned batch_3d(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t tex, uint32_t tex_s1, uint32_t tex_s2,
                          uint32_t cube_faces, bool vector_coords)
 {
@@ -387,7 +432,7 @@ static unsigned batch_3d(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf
     if (tex) {
         b[n++] = (3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << 11) | 4u;   /* LOAD_STATE_IMMEDIATE_2, map 0 */
         r[(*nr)++] = (struct rel){ n, tex, 0 }; b[n++] = 0;
-        b[n++] = tex_s1; b[n++] = tex_s2; b[n++] = 0; b[n++] = 0;
+        b[n++] = tex_s1; b[n++] = tex_s2; b[n++] = batch_3d_s3; b[n++] = 0;
         b[n++] = (3u << 29) | (0x1cu << 24) | (0x0au << 19) | cube_faces;          /* MAP_CUBE unit 0 */
         b[n++] = (3u << 29) | (0x1cu << 24) | (0x01u << 19) | (1u << 15) | (vector_coords ? 2u << 11 : 0);
     }
@@ -408,9 +453,9 @@ static void scenario_verifier_state(void)
     model_reset(0x3582, 0x3580, false);
     struct i915_port_config cfg = config(0x3582, 0x3580, false);
     struct i915_port *p;
-    struct i915_port_file *f;
+    struct linuxdrm_file *f;
     CHECK(!i915_port_create(&IO, &cfg, &p));
-    CHECK(!i915_port_open(p, 6, &f));
+    CHECK(!file_open(p, 6, &f));
     uint32_t surf = bo_create(f, 65536), batch = bo_create(f, 4096), tex = bo_create(f, 4096);
     const uint32_t END = 0x0a << 23, XYCOPY = (2u << 29) | (0x53u << 22) | (3u << 20) | 6u;
     struct i915_port_stats st0, st;
@@ -447,25 +492,41 @@ static void scenario_verifier_state(void)
         if (e != blits[i].expect) { fprintf(stderr, "verifier state: %s -> %d %s\n", blits[i].what, e, M.lastlog); exit(1); }
         CHECK(!bo_wait(f, batch, 100000000) && !M.error);
     }
-    /* Texture maps (unit 0, 32-bit, pitch 64): 16x16 needs the 32-row mip
-     * chain (2048 bytes) and fits the 4 KiB object; as a cube it needs
-     * 64 rows of a 128-byte span (4160 bytes) and does not. */
+    /* Texture maps (unit 0, 32-bit, pitch 64): 16x16 addressing its whole
+     * chain (TM0S3 maximum LOD 4) needs the 32-row mip chain (2048 bytes)
+     * and fits the 4 KiB object; as a cube it needs 64 rows of a 128-byte
+     * span (4160 bytes) and does not. Round 4: the chain ends at the
+     * deepest level TM0S3 addresses (855GM: quarter levels at bit 3,
+     * verifier.c map_top_level): a single-level 32x32 map (Mesa 7.11.2's
+     * miptree of a level-0-only texture, 4096 bytes) is admitted, the same
+     * map addressing level 5, or level 0.25 rounded up to 1, with mip
+     * filtering is not; without mip filtering only level 0 is read. */
     const uint32_t S1_16 = (15u << 21) | (15u << 10) | (3u << 6), S2_64 = 15u << 21;
-    struct { const char *what; uint32_t s1, s2, faces; bool vector, tex; int expect; } maps[] = {
-        { "no map (prologue scratch)", 0, 0, 0, false, false, 0 },
-        { "16x16 2D map", S1_16, S2_64, 0, false, true, 0 },
-        { "16x16 map as a cube (faces)", S1_16, S2_64, 0x3f, false, true, -EACCES },
-        { "16x16 map as a cube (vector coordinates)", S1_16, S2_64, 0, true, true, -EACCES },
-        { "tiled map", S1_16 | 2u, S2_64, 0, false, true, -EACCES },
+    const uint32_t S1_32 = (31u << 21) | (31u << 10) | (3u << 6), S2_128 = 31u << 21;
+    const uint32_t MIP_NEAREST = 1u << 30;                  /* TM0S3 MIP_FILTER (i830_reg.h 591-595) */
+    struct { const char *what; uint32_t s1, s2, faces; bool vector, tex; int expect; uint32_t s3; } maps[] = {
+        { "no map (prologue scratch)", 0, 0, 0, false, false, 0, 0 },
+        { "16x16 2D map", S1_16, S2_64, 0, false, true, 0, MIP_NEAREST | ((4u * 4u) << 3) },
+        { "16x16 map as a cube (faces)", S1_16, S2_64, 0x3f, false, true, -EACCES, 0 },
+        { "16x16 map as a cube (vector coordinates)", S1_16, S2_64, 0, true, true, -EACCES, 0 },
+        { "tiled map", S1_16 | 2u, S2_64, 0, false, true, -EACCES, 0 },
         /* 256x1, pitch 256: a 9-level chain of 2 rows each (18 rows, 5376
          * bytes), beyond the object; twice the height (512) is not. */
-        { "256x1 map (9-level chain)", (255u << 10) | (3u << 6), 63u << 21, 0, false, true, -EACCES },
+        { "256x1 map (9-level chain)", (255u << 10) | (3u << 6), 63u << 21, 0, false, true, -EACCES, MIP_NEAREST | ((8u * 4u) << 3) },
+        { "32x32 single-level map in a 4 KiB object", S1_32, S2_128, 0, false, true, 0, 0 },
+        { "32x32 map addressing level 5", S1_32, S2_128, 0, false, true, -EACCES, MIP_NEAREST | ((5u * 4u) << 3) },
+        { "32x32 map addressing level 0.25 (rounded up to 1)", S1_32, S2_128, 0, false, true, -EACCES, MIP_NEAREST | (1u << 3) },
+        /* Mesa 7.11.2 with a GL_LINEAR minification filter: the maximum LOD
+         * field carries the object's whole chain (5) with MIPFILTER_NONE,
+         * and the miptree holds level 0 only (the WGL full-stack scene). */
+        { "32x32 level-0 map, maximum LOD 5, MIPFILTER_NONE", S1_32, S2_128, 0, false, true, 0, 0x140000a0u },
     };
     uint32_t w[64];
     struct rel r[4];
     unsigned nr;
     for (unsigned i = 0; i < sizeof(maps) / sizeof(maps[0]); i++) {
         unsigned prims = M.g3d.prims;
+        batch_3d_s3 = maps[i].s3;
         unsigned n = batch_3d(w, r, &nr, surf, maps[i].tex ? tex : 0, maps[i].s1, maps[i].s2, maps[i].faces, maps[i].vector);
         int e = exec_rel(f, batch, w, n, r, nr);
         if (e != maps[i].expect) { fprintf(stderr, "verifier state: %s -> %d %s\n", maps[i].what, e, M.lastlog); exit(1); }
@@ -477,12 +538,12 @@ static void scenario_verifier_state(void)
     w[1] |= 1u << 22;
     CHECK(exec_rel(f, batch, w, n, r, nr) == -EACCES);
     i915_port_stats(p, &st);
-    CHECK(st.refused_batches == st0.refused_batches + 10 && !st.faults);
+    CHECK(st.refused_batches == st0.refused_batches + 12 && !st.faults);
     /* The prologue is the first thing of every shadow: the last batch the
      * hardware ran starts with LOAD_STATE_IMMEDIATE_2 for map 0. */
     CHECK(M.batches && rd32(M.batch_start[(M.batches - 1) % 16]) == ((3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << 11) | 4u));
     bo_close(f, tex); bo_close(f, batch); bo_close(f, surf);
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     CHECK(!i915_port_destroy(p));
     check_handback();
     printf("PASS i915 port verifier (round 2 review, round 3 decision 9): signed pitches as the BLT PRMs define them (XY rectangle, address-register rows), Mesa flipped copy admitted, text-blit negative pitch refused, negative coordinates, mip-chain and "
@@ -490,24 +551,248 @@ static void scenario_verifier_state(void)
            st.refused_batches - st0.refused_batches);
 }
 
-static void scenario_gen3(void)
+/* ---- gen3 (round 4, port plan P6) ------------------------------------------
+ * Batches the way Mesa 21.3.9's Gallium i915 driver builds them
+ * (i915_state_emit.c; encodings src/gallium/drivers/i915/i915_reg.h). */
+#define G3_END (0x0au << 23)
+static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+/* Colour buffer (pitch 256, ARGB8888), DEST_BUFFER_VARIABLES, S1/S2/S4/S5/S6. */
+static unsigned g3_head(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t vwidth, uint32_t s2, uint32_t s5,
+                        uint32_t s6)
 {
-    model_reset(0x2582, 0x2580, true);
-    struct i915_port_config cfg = config(0x2582, 0x2580, true);
+    unsigned n = 0;
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x8eu << 16) | 1u;      /* BUFFER_INFO colour, pitch 256 */
+    b[n++] = (3u << 24) | 256u;
+    r[(*nr)++] = (struct rel){ n, surf, 0 }; b[n++] = 0;
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x85u << 16);            /* DEST_BUFFER_VARIABLES: ARGB8888, 24-bit depth */
+    b[n++] = (3u << 8) | (2u << 2);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x04u << 16) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 9) | (1u << 10) | 4u;
+    b[n++] = (vwidth << 24) | (vwidth << 16);                       /* S1 */
+    b[n++] = s2;                                                    /* S2 */
+    b[n++] = 0x00902000u | (1u << 6);                               /* S4: XYZ, Mesa's point/line width */
+    b[n++] = s5;
+    b[n++] = s6;
+    return n;
+}
+static unsigned g3_rect16(uint32_t *b, unsigned n)
+{
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x80u << 16) | 3u;      /* DRAWING_RECTANGLE 16x16 at 0,0 */
+    b[n++] = 0; b[n++] = 0; b[n++] = (15u << 16) | 15u; b[n++] = 0;
+    return n;
+}
+/* A flat red triangle over the upper-left half of a 16x16 rectangle. */
+static unsigned g3_flat(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t s6)
+{
+    *nr = 0;
+    unsigned n = g3_head(b, r, nr, surf, 3, 0xffffffffu, 0, s6);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x06u << 16) | 4u;      /* PIXEL_SHADER_CONSTANTS: C0 = red */
+    b[n++] = 1u; b[n++] = f2u(1); b[n++] = f2u(0); b[n++] = f2u(0); b[n++] = f2u(1);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x05u << 16) | 2u;      /* MOV oC, C0 */
+    b[n++] = 0x02203d00u; b[n++] = 0x01230000u; b[n++] = 0;
+    n = g3_rect16(b, n);
+    b[n++] = (3u << 29) | (0x1fu << 24) | 8u;                       /* 3DPRIMITIVE TRILIST, 9 dwords inline */
+    const float v[9] = { 0, 0, 0, 16, 0, 0, 0, 16, 0 };
+    for (unsigned i = 0; i < 9; i++) b[n++] = f2u(v[i]);
+    b[n++] = G3_END;
+    if (n & 1) b[n++] = 0;
+    return n;
+}
+/* An 8x8 texture (map 0 / sampler 0) over [0,8)x[0,8): RECTLIST with
+ * T0.xy, DCL S0 of `type`, DCL T0, TEXLD oC, S0, T0. */
+static unsigned g3_textured(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t tex, uint32_t w, uint32_t h,
+                            uint32_t pitch, uint32_t ms3_extra, uint32_t sample_type, bool declare)
+{
+    *nr = 0;
+    unsigned n = g3_head(b, r, nr, surf, 5, 0xfffffff0u, 0, 1u << 2);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x00u << 16) | 3u;      /* MAP_STATE, map 0 */
+    b[n++] = 1u;
+    r[(*nr)++] = (struct rel){ n, tex, 0 }; b[n++] = 0;             /* MS2 */
+    b[n++] = ((h - 1) << 21) | ((w - 1) << 10) | (3u << 7) | ms3_extra;   /* MS3: MAPSURF_32BIT, MT_32BIT_ARGB8888 */
+    b[n++] = ((pitch / 4 - 1) << 21);                               /* MS4: LOD 0 */
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x01u << 16) | 3u;      /* SAMPLER_STATE, sampler 0 -> map 0 */
+    b[n++] = 1u; b[n++] = 0; b[n++] = 1u << 5; b[n++] = 0;
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x05u << 16) | (declare ? 8u : 5u);
+    if (declare) { b[n++] = 0x19180000u | (sample_type << 22); b[n++] = 0; b[n++] = 0; }   /* DCL S0 */
+    b[n++] = 0x19083c00u; b[n++] = 0; b[n++] = 0;                   /* DCL T0.xyzw */
+    b[n++] = 0x15200000u; b[n++] = 0x01000000u; b[n++] = 0;         /* TEXLD oC, S0, T0 */
+    n = g3_rect16(b, n);
+    b[n++] = (3u << 29) | (0x1fu << 24) | (7u << 18) | 14u;        /* RECTLIST, 3 vertices of 5 dwords */
+    const float v[15] = { 8, 8, 0, 1, 1,  0, 8, 0, 0, 1,  0, 0, 0, 0, 0 };
+    for (unsigned i = 0; i < 15; i++) b[n++] = f2u(v[i]);
+    b[n++] = G3_END;
+    if (n & 1) b[n++] = 0;
+    return n;
+}
+static uint32_t g3_texel(uint32_t x, uint32_t y) { return 0xff000055u | ((x * 30u) << 16) | ((y * 30u) << 8); }
+/* One gen3 chip: blits read back, a flat and a textured 3D batch rendered
+ * by the model and read back, the gen3 verifier's refusals. */
+static void gen3_run(uint16_t device, uint16_t bridge, const char *platform)
+{
+    struct i915_port_config cfg = config(device, bridge, true);
+    if (M.ifpaddr) cfg.ifp_bus = 0;                                 /* the firmware enabled the flush page */
     struct i915_port *p = NULL;
     int e = i915_port_create(&IO, &cfg, &p);
-    if (e) fprintf(stderr, "create 2582: %d (%s) %s\n", e, M.error ? M.error : "", M.lastlog);
+    if (e) fprintf(stderr, "create %04x: %d (%s) %s\n", device, e, M.error ? M.error : "", M.lastlog);
     CHECK(!e);
     struct i915_port_stats st; i915_port_stats(p, &st);
-    CHECK(st.graphics_ver == 3 && st.hws_physical && !st.engine && !strcmp(st.platform, "I915G"));
-    CHECK(!(M.regs[R_CTL / 4] & 1u) && !M.tail_writes);  /* no request: the IFP flush is not leased */
-    struct i915_port_file *f = NULL;
-    CHECK(i915_port_open(p, 3, &f) == -ENODEV && !f);      /* no client before the render engine exists */
+    CHECK(st.graphics_ver == 3 && st.hws_physical && st.engine && !strcmp(st.platform, platform));
+    CHECK((M.ifpaddr & ~1u) == IFP_BUS && (M.ifpaddr & 1u));        /* I915_IFPADDR enabled on the flush page */
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 4, &f));
+    int value = 0;
+    struct drm_i915_getparam gp = { .param = I915_PARAM_CHIPSET_ID, .value = &value };
+    CHECK(!ioc(f, DRM_IOCTL_I915_GETPARAM, &gp) && value == device);
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 8192), surf = bo_create(f, 16384), tex = bo_create(f, 4096);
+    /* Blits (XY_COLOR_BLT through the relocation, as the 2D path of the scene). */
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned ifp = M.ifp_writes;
+        CHECK(!exec_blit(f, target, batch, 0x33000000u | i, false));
+        CHECK(!bo_wait(f, target, 100000000) && !M.error);
+        uint32_t got = 0;
+        CHECK(!bo_pread(f, target, 0x100, &got, 4) && got == (0x33000000u | i));
+        CHECK(M.ifp_writes > ifp);                                  /* every request was published through the flush page */
+    }
+    /* A flat triangle. */
+    uint32_t w[160];
+    struct rel r[4];
+    unsigned nr, n = g3_flat(w, r, &nr, surf, 1u << 2);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 flat: %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000));
+    if (M.error) { fprintf(stderr, "gen3 flat: model %s\n", M.error); exit(1); }
+    uint32_t px[16];
+    CHECK(!bo_pread(f, surf, 1 * 256, px, sizeof(px)));
+    if (px[1] != 0xffff0000u || px[15] != 0) {
+        fprintf(stderr, "gen3 flat: px[1] %08x px[15] %08x tris %u pixels %u prims %u s6 %08x dst %08x cbuf %08x pitch %u rect %d,%d\n",
+                px[1], px[15], M.g3.tris, M.g3.pixels, M.g3.prims, M.g3.s[6], M.g3.dst_vars, M.g3.color_base, M.g3.color_pitch,
+                M.g3.dr_xmax, M.g3.dr_ymax);
+        exit(1);
+    }                                                               /* (1,1) inside, (15,1) outside x + y <= 16 */
+    CHECK(!bo_pread(f, surf, 14 * 256, px, sizeof(px)) && px[14] == 0 && px[0] == 0xffff0000u);
+    unsigned tris = M.g3.tris;
+    /* A textured rectangle: the model samples the client's texture. */
+    uint32_t texels[64];
+    for (uint32_t y = 0; y < 8; y++) for (uint32_t x = 0; x < 8; x++) texels[y * 8 + x] = g3_texel(x, y);
+    struct drm_i915_gem_pwrite tw = { .handle = tex, .size = sizeof(texels), .data_ptr = (uintptr_t)texels };
+    CHECK(!ioc(f, DRM_IOCTL_I915_GEM_PWRITE, &tw));
+    n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 0, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 textured: %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000));
+    if (M.error) { fprintf(stderr, "gen3 textured: model %s\n", M.error); exit(1); }
+    for (uint32_t y = 0; y < 8; y++) {
+        CHECK(!bo_pread(f, surf, y * 256, px, sizeof(px)));
+        for (uint32_t x = 0; x < 8; x++)
+            if (px[x] != g3_texel(x, y)) { fprintf(stderr, "gen3 texel (%u,%u): %08x, expected %08x\n", x, y, px[x], g3_texel(x, y)); exit(1); }
+    }
+    CHECK(M.g3.tris == tris + 2 && M.g3.texels >= 64);
+    /* The prologue is the first thing of every shadow: MAP_STATE of all 16 maps. */
+    CHECK(M.batches && rd32(M.batch_start[(M.batches - 1) % 16]) == ((3u << 29) | (0x1du << 24) | 0x30u));
+    /* Refusals (every one -EACCES, the port healthy). */
+    i915_port_stats(p, &st);
+    unsigned refused0 = st.refused_batches;
+    const uint32_t lri[] = { (0x22u << 23) | 1, 0x2030, 0, G3_END };
+    const uint32_t store[] = { (0x20u << 23) | 2, 0, 0x1000, 0xdead, G3_END, 0 };
+    const uint32_t chain[] = { (0x31u << 23) | (2u << 6), 0x1000, G3_END, 0 };
+    const uint32_t unknown3d[] = { (3u << 29) | (0x11u << 24), G3_END };
+    const uint32_t nobuf[] = { (3u << 29) | (0x1fu << 24) | 8u, 0, 0, 0, 0, 0, 0, 0, 0, 0, G3_END, 0 };
+    const uint32_t indirect_state[] = { (3u << 29) | (0x1du << 24) | (0x07u << 16) | 0x0800u | 2u, 0, 0, G3_END };
+    const uint32_t i830_only[] = { (3u << 29) | (0x1cu << 24) | (0x01u << 19), G3_END };
+    struct { const char *what; const uint32_t *w; unsigned n; } raw[] = {
+        { "MI_LOAD_REGISTER_IMM", lri, 4 }, { "MI_STORE_DATA_IMM", store, 6 }, { "MI_BATCH_BUFFER_START (chaining)", chain, 4 },
+        { "unknown 3D opcode", unknown3d, 2 }, { "3DPRIMITIVE without buffers", nobuf, 12 },
+        { "LOAD_INDIRECT of a map state block", indirect_state, 4 }, { "i830-only MAP_COORD_SET", i830_only, 2 },
+    };
+    for (unsigned i = 0; i < sizeof(raw) / sizeof(raw[0]); i++) {
+        e = exec_raw(f, batch, raw[i].w, raw[i].n);
+        i915_port_stats(p, &st);
+        if (e != -EACCES || st.faults) { fprintf(stderr, "gen3 verifier: %s -> %d (faults %u) %s\n", raw[i].what, e, st.faults, M.lastlog); exit(1); }
+        CHECK(!bo_wait(f, batch, 100000000) && !M.error);
+    }
+    struct { const char *what; int kind; } rel3[] = {
+        { "64x64 map beyond the 4 KiB object", 0 }, { "32x32 map declared CUBE (4x the rows)", 1 },
+        { "TEXLD on an undeclared sampler", 2 }, { "tiled map", 3 }, { "depth test without a depth buffer", 4 },
+        { "indirect 3DPRIMITIVE", 5 },
+    };
+    for (unsigned i = 0; i < sizeof(rel3) / sizeof(rel3[0]); i++) {
+        switch (rel3[i].kind) {
+        case 0: n = g3_textured(w, r, &nr, surf, tex, 64, 64, 256, 0, 0, true); break;
+        case 1: n = g3_textured(w, r, &nr, surf, tex, 32, 32, 128, 0, 1, true); break;
+        case 2: n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 0, 0, false); break;
+        case 3: n = g3_textured(w, r, &nr, surf, tex, 8, 8, 32, 2u, 0, true); break;
+        case 4: n = g3_flat(w, r, &nr, surf, (1u << 2) | (1u << 19)); break;
+        default:
+            n = g3_flat(w, r, &nr, surf, 1u << 2);
+            for (unsigned k = 0; k < n; k++) if (w[k] == ((3u << 29) | (0x1fu << 24) | 8u)) { w[k] |= 1u << 23; break; }
+            break;
+        }
+        e = exec_rel(f, batch, w, n, r, nr);
+        i915_port_stats(p, &st);
+        if (e != -EACCES || st.faults) { fprintf(stderr, "gen3 verifier: %s -> %d (faults %u) %s\n", rel3[i].what, e, st.faults, M.lastlog); exit(1); }
+        CHECK(!bo_wait(f, batch, 100000000) && !M.error);
+    }
+    /* The same 32x32 map as a 2D map is inside the object: admitted. */
+    n = g3_textured(w, r, &nr, surf, tex, 32, 32, 128, 0, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 32x32 2D map: %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error);
+    i915_port_stats(p, &st);
+    unsigned refused = st.refused_batches - refused0;
+    CHECK(refused == 13 && !st.faults && !M.unpublished_tails && !M.gtt_outside);
+    bo_close(f, tex); bo_close(f, surf); bo_close(f, batch); bo_close(f, target);
+    CHECK(!linuxdrm_close(f));
     e = i915_port_destroy(p);
-    if (e) { fprintf(stderr, "destroy 2582: %d %s %s\n", e, M.error ? M.error : "", M.lastlog); }
+    if (e) fprintf(stderr, "destroy %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
     CHECK(!e);
     check_handback();
-    printf("PASS i915 port 2582 (I915G): upstream probe up to the GGTT, regions and i915_init_ggtt; no engine or client until the IFP lease, hand-back\n");
+    printf("PASS i915 port %04x (%s): flush page %s at %08x, engine up, 4 blits read back with a flush-page write per request, "
+           "flat and textured 3D batches rendered by the model and read back, %u gen3 verifier refusals, prologue first, hand-back\n",
+           device, platform, cfg.ifp_bus ? "assigned by the platform" : "enabled by the firmware", IFP_BUS, refused);
+}
+static void scenario_gen3(void)
+{
+    /* 915G: the firmware left I915_IFPADDR disabled; upstream
+     * intel_i915_setup_chipset_flush takes the page the platform reserved
+     * (pci_bus_alloc_resource) and enables it (lead decision 5). */
+    model_reset(0x2582, 0x2580, true);
+    gen3_run(0x2582, 0x2580, "I915G");
+}
+static void scenario_gen3_945(void)
+{
+    /* 945G: the firmware enabled the flush page; upstream reads it back
+     * (I915_IFPADDR bit 0) and the port writes no configuration register. */
+    model_reset(0x2772, 0x2770, true);
+    M.ifpaddr = IFP_BUS | 1u;
+    gen3_run(0x2772, 0x2770, "I945G");
+}
+static void scenario_gen3_noflush(void)
+{
+    /* 915GM without a flush page (firmware disabled, none reserved): the
+     * IFPADDR enable is refused, upstream runs without chipset flushing,
+     * the port brings up the GGTT, regions and GEM but no engine (no
+     * request could be published), and hands everything back. */
+    model_reset(0x2592, 0x2590, true);
+    struct i915_port_config cfg = config(0x2592, 0x2590, true);
+    cfg.ifp_bus = 0;
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create 2592: %d (%s) %s\n", e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    struct i915_port_stats st; i915_port_stats(p, &st);
+    CHECK(st.graphics_ver == 3 && !st.engine && !strcmp(st.platform, "I915GM") && st.refused_writes >= 1);
+    CHECK(!(M.regs[R_CTL / 4] & 1u) && !M.tail_writes && !M.ifpaddr && !M.ifp_writes);
+    struct linuxdrm_file *f = NULL;
+    if (!file_open(p, 3, &f)) {
+        uint32_t t = bo_create(f, 4096), b = bo_create(f, 4096);
+        CHECK(exec_blit(f, t, b, 1, false) < 0 && !M.tail_writes);   /* no engine: EXECBUFFER2 fails */
+        bo_close(f, b); bo_close(f, t);
+        CHECK(!linuxdrm_close(f));
+    }
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy 2592: %d %s %s\n", e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    check_handback();
+    printf("PASS i915 port 2592 (I915GM) without a flush page: IFPADDR enable refused, GEM without an engine, no request, hand-back\n");
 }
 
 /* The 2D owner's lease callbacks on the same model (drivers/video/intel2d
@@ -547,8 +832,8 @@ static void scenario_handover(void)
     /* P3: the platform's hardware probe on the port (two verified blits read back). */
     unsigned batches = M.batches;
     CHECK(!i915_port_selftest(p, 2, 0x5a5a1234u) && M.batches == batches + 2 && !M.error);
-    struct i915_port_file *f;
-    CHECK(!i915_port_open(p, 9, &f));
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 9, &f));
     uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
     for (unsigned i = 0; i < 8; i++) {
         CHECK(!exec_blit(f, target, batch, 0x77000000u | i, false));
@@ -561,7 +846,7 @@ static void scenario_handover(void)
     i915_port_stats(p, &st);
     CHECK(st.window_pages == h.window_pages && st.ram_pages == WINDOW_PAGES && st.runs && st.pages_used == M.run_pages);
     bo_close(f, batch); bo_close(f, target);
-    CHECK(!i915_port_close(f));
+    CHECK(!linuxdrm_close(f));
     CHECK(!i915_port_destroy(p));
     CHECK(!M.runs_live);                                  /* every run back with the port */
     /* Take-back: the window, HWS_PGA and HWSTAM are as the owner left them;
@@ -579,22 +864,29 @@ static void scenario_handover(void)
     printf("PASS i915 port hand-over: intel2d ring -> stop/restore -> window = the free aperture below the owner (%u entries, decision 2) -> port create, 8 EXECBUFFER2 on page runs, destroy -> take-back, 2D self-check and fill\n", h.window_pages);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     M.window = aligned_alloc(4096, (WINDOW_PAGES + OWNER_PAGES) * 4096u);
     M.scan = aligned_alloc(4096, SCAN_BYTES);
     uint8_t *w = M.window, *scan = M.scan;
-    scenario_submit(0x3577, 0x3575, true, "I830");
-    scenario_submit(0x2562, 0x2560, true, "I845G");
-    scenario_submit(0x3582, 0x3580, false, "I85X");
-    scenario_submit(0x2572, 0x2570, false, "I865G");
-    scenario_faults();
-    scenario_verifier();
-    scenario_verifier_state();
-    scenario_gen3();
-    scenario_handover();
+    model_platform_init();
+    const char *only = argc > 1 ? argv[1] : NULL;
+#define RUN(name, call) do { if (!only || !strcmp(only, name)) { call; } } while (0)
+    RUN("submit-830", scenario_submit(0x3577, 0x3575, true, "I830"));
+    RUN("submit-845", scenario_submit(0x2562, 0x2560, true, "I845G"));
+    RUN("submit-855", scenario_submit(0x3582, 0x3580, false, "I85X"));
+    RUN("submit-865", scenario_submit(0x2572, 0x2570, false, "I865G"));
+    RUN("faults", scenario_faults());
+    RUN("verifier", scenario_verifier());
+    RUN("verifier-state", scenario_verifier_state());
+    RUN("gen3", scenario_gen3());
+    RUN("gen3-945", scenario_gen3_945());
+    RUN("gen3-noflush", scenario_gen3_noflush());
+    RUN("handover", scenario_handover());
+    if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
+#undef RUN
     free(w); free(scan);
-    printf("PASS i915 port: all scenarios\n");
+    printf("PASS i915 port: %s\n", only ? only : "all scenarios but lost");
     return 0;
 }

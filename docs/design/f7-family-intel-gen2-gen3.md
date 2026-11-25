@@ -709,3 +709,290 @@ Unchanged (section 9): host model and i686 compiles only. Nothing here is silico
 the 830M/865G flush, the window's size on real BIOS GTT layouts, the page budget's
 adequacy for games, the XY negative-pitch reading and the probe itself need a gen2 board
 or tester logs (P7).
+
+## 15. Round 4 amendment (2026-11-25 14:17)
+
+Directive section "Round 4" (2026-11-25 10:20): the merge of the integration head
+(`47282ee40`, `wt/beta-img53L`: linuxdrm's kernel platform from fx-svga round 4, fx-r300,
+fx-legacydrm), the full linuxdrm switch, the full-stack WGL host test, the 3D RAM budget,
+then gen3 (P6). The merge ran `--no-commit` and is staged; this round's work is on top.
+
+### 15.1 The module on the shared layer (the switch)
+
+The i915 port is now a whole module of `src/kernel/drivers/video/linuxdrm` (fx-gpuplat;
+`gpu-platform-complete.md` sections 4, 5, 12), built and linked as fx-svga's vmwgfx:
+
+- **Units**: the 58 upstream units of `intel2d/i915/build.py` (57 of
+  `drivers/gpu/drm/i915`, `drivers/char/agp/intel-gtt.c`) compile against the layer's
+  `ciuki_linuxdrm.h` with the family overlay `include/ciuki_i915_overlay.h` forced first
+  (`-include`). `lib/rbtree.c` and `drivers/gpu/drm/drm_mm.c` left the recipe: the layer
+  compiles them once (both are byte-identical in the two imports; the test checks it).
+  `scripts/linuxdrm_combine.py combine_module` links the module against the layer
+  library's renamed names; the i686 object exports only `i915_port_*` and needs only the
+  layer's names (`linuxdrm__*` and the seam `linuxdrm_bind/call/close/get_stats/ioctl/open/
+  parent_device/poll/quarantined/unbind`) and the kernel's `memcpy memset memmove memcmp
+  strlen strcmp` and stack protector. `scripts/build_kernel.py` builds it after the layer
+  library (it was built before it, on its own services).
+- **Retired** (the thin adapters of section 13): `i915/port.c` (the Linux services: arena
+  allocator, strings, printf, timers, work items, RCU, xarray/idr/radix tree, dma-fence,
+  dma-resv, waits), `i915/drm.c` (the DRM core subset: files, handles, GEM objects, the
+  ioctl table walk, names), `include/ciuki_i915_linux.h` with its five companion
+  `ciuki_i915_*.h` headers and 124 one-line `linux/`/`asm/`/`trace/`/`uapi/` headers, the
+  port's private `struct i915_port_file`
+  and `i915_port_open/close/ioctl/ioctl_out`, and `intel2d/i915_drm.c` (the owner's private
+  DRM driver id 15 with its `INTEL_I915_SWAP` command). Kept: 28 headers under `i915/include` that only
+  redirect a Linux header name the layer does not carry to the overlay.
+- **Overlay** (`ciuki_i915_overlay.h`, 883 lines; implementations in `i915/glue.c`): only
+  what the layer lacks and gen2/gen3 i915 needs: the PCI functions of the lease and their
+  configuration reads, the MMIO gate (`readl`/`writel`/`ioremap` cookies through the
+  owner's lease: the TAIL publication proof, the GTT window), CPU cache operations of
+  non-snooping GPUs (`clflush_cache_range`, `wbinvd_on_all_cpus`, `drm_clflush_*`, which
+  the layer's coherent-page modules do not need), the module's page record
+  (`pfn_to_page` of frames the module holds), hrtimers over the layer's timers, tasklets
+  run at once, address-hashed wait queues for `wake_up_var`, `cmpxchg64` without a
+  libatomic call on i686 (`i915_active.c` 263: the 8-byte operand is 4-byte aligned there),
+  Kconfig defaults, `i915_modparams`, `llist_add_batch` and small library helpers.
+- **Seam** (`i915_port.h`, `i915/device.c`): `i915_port_create` binds the module
+  (`linuxdrm_bind`); its probe glue runs `i915_module.c`'s init functions and the upstream
+  probe subset (`probe.c`: `i915_driver_create` with `devm_drm_dev_alloc` on the
+  function's `struct device` below the layer's parent, early probe, MMIO, GGTT ballooned to
+  the window, regions, `i915_gem_init`, `intel_gt_init`, the polled interrupt
+  `request_irq(0, ...)` = the layer's polled mode, `intel_engines_driver_register`), then
+  `drm_dev_register`. Clients are layer files (`linuxdrm_open/ioctl/close` on
+  `i915_port_device`). `i915_port_destroy` proves the GT idle and unbinds (the module's
+  remove: `drm_dev_unregister`, the upstream teardown, the window put back, the function's
+  devres = `drm_dev_put`, `destroy_workqueue`, module exits). The `struct drm_driver` is
+  `i915_driver.c` 1812-1938 minus what the port does not provide (KMS, syncobj, PRIME, dumb
+  buffers, mmap; the ioctls of units not compiled are NULL entries, which upstream
+  `drm_ioctl` answers `-EINVAL`).
+- **Failure classes**: a probe that returns an error is a bounded failure (the probe glue
+  ran the upstream teardown, the layer released the bind; after a gate fault no request had
+  started, so nothing is retained, `-EIO`); a probe the layer unwound (BUG, hung wait)
+  leaves the device quarantined and retained (`-EIO`, the port record kept). A lost lease:
+  `i915_port_abandon` quarantines the layer device with `BUG()` inside a layer operation,
+  so no module code runs again and everything stays retained.
+- **Pages**: the system region's objects (`region.c`) take the layer's pages as
+  `gem/i915_gem_internal.c` takes them (v6.1.100 35-120): the largest order that fits the
+  remaining pages, lower orders when a run is refused, one scatterlist entry per run.
+  Round 3's one-contiguous-run-per-object rule is retired: no CPU path of these objects
+  needs a linear map (pread/pwrite and relocation map page by page, the verifier copies
+  batches page by page), and the kernel platform has no `vmap` (12.9).
+- **intel-gtt.c state across binds**: `intel_private` is the module's static state and
+  outlives a remove (Linux keeps it across an unbind/bind: `intel_gmch_remove` does not run
+  `driver->cleanup`, and `intel_i9xx_setup_flush` returns at once when the flush page is
+  set). The glue's ioremap cookies and the gen3 flush page therefore live as long as that
+  state (`glue.c` `module_maps`, `module_ifp_page`). Its error path tears down a stale or
+  NULL scratch page (`intel_gtt_teardown_scratch_page` after `intel_gmch_remove` left the
+  pointer): the one upstream change of the port, a listed patch applied to a copy
+  (`intel2d/i915/patches/0001-intel-gtt-scratch-page-teardown-once.patch`,
+  `third_party/linux-i915-6.1.100/PATCHES.md`), replacing round 3's glue tolerance
+  (14.3). Linux reaches it on a rebind with a failed page allocation; CiukiOS binds at
+  every hand-over.
+
+### 15.2 Shared-layer changes this lane needs (for fx-gpuplat)
+
+Two changes to `src/kernel/drivers/video/linuxdrm`, both Linux semantics the layer lacked;
+they are in this lane's diff and must be coordinated with fx-gpuplat:
+
+1. `include/ciuki_linuxdrm.h` `struct irq_work` gains the member `node` (Linux's
+   `struct __call_single_node` of `include/linux/smp_types.h`), appended:
+   `i915_request.c` chains its execute callbacks on `work.node.llist`
+   (`__notify_execute_cb`, `__await_execution`). The layer's queue keeps using `entry`.
+2. `port.c` `kmem_cache_*` honour `SLAB_TYPESAFE_BY_RCU` (`include/linux/slab.h`
+   v6.1.100 90-131): a freed object's memory is released by an RCU callback at the
+   layer's next grace point, so a reader inside `rcu_read_lock` may still dereference an
+   object freed under it. The i915 request caches rely on it
+   (`gt/intel_breadcrumbs.c` `signal_irq_work` walks `ce->signals` with
+   `list_for_each_entry_rcu` while a signalled request is put): without it ASan reported a
+   heap use-after-free there on the first wait. `kmem_cache_destroy` of such a cache runs
+   the pending callbacks first (`mm/slab_common.c` `rcu_barrier()`).
+
+`tests/host/test_render3d.py` `test_target_objects` now leaves the layer's library units to
+their recipe (it compiled a changed `linuxdrm/port.c` with the plain kernel flags);
+`adapter.c` and `kernel.c` stay in its list.
+
+### 15.3 Production wiring on the layer's adapter
+
+`intel2d/i915_platform.c` follows the vmwgfx and radeon KMS owners: the render3d backend
+is DRM-only with `.drm = &linuxdrm_ciuki_driver` (the layer's CiukiOS adapter), qualified
+after this boot's hardware probe, and registers a `linuxdrm_ciuki_owner` at attach:
+
+- `reserve` (drm.c, before the first client's OPEN): inside one presenter 3D section the
+  owner hands the engine over (`intel_engine_handover`) and `i915_port_create` binds the
+  module on that lease; `owner.device` is the bound device. `unreserve` (after the last
+  CLOSE): `i915_port_destroy` (unbind) in a section, then the take-back through the
+  owner's activation path. A destroy that cannot prove the engine idle keeps the module
+  bound (retried); a lost or quarantined module keeps the owner stopped and the layer's
+  pages retained.
+- `layout`: the client's `ciuki_drm_info` with family 15 (the classic Mesa 7.11.2 i915
+  driver, `sdk/mesa/drivers/i915/wire.h` `CM_I915_DRIVER_ID`) and the DRI2 buffer pitches.
+- `present_bo` (the adapter's `CIUKI_DRM_IOCTL_PRESENT`, the X server's DRI2SwapBuffers):
+  the module's `GEM_PREAD` (`i915_gem_pread_ioctl` waits for the object's rendering) writes
+  the client's rows straight into the leased scanout at (0,0), inside a section; the
+  "user" sink accepts only the scanout's visible rows. The SDK's swap sends this request
+  (`CM_I915_PRESENT`, a private copy of the abi.h record the test checks); the private
+  `CM_I915_SWAP` (0xa0) is gone.
+- The hardware probe (`intel_i915_probe`, self-test check `3d`): the same load path, then
+  `i915_port_selftest` (two COLOR_BLT batches through a layer file, the verifier and the
+  ring, read back), unbind, take-back.
+- The WBINVD of the port reaches the CPU through the owner (`driver.c`
+  `intel2d_i915_wbinvd`), as CLFLUSH already did, so the platform file has no inline
+  assembly and the host tests compile it unchanged.
+- Presenter sections: the load, unload and present run in one; client ioctls run through
+  the adapter without one, as the vmwgfx and radeon KMS families' do (the 2D engine is
+  stopped while handed, its acceleration answers `-EIO`, the presenter draws with the
+  CPU). Round 3 wrapped every port call in a section; that serialisation is the owner's
+  only for the operations that touch the scanout or the hand-over now.
+
+### 15.4 3D RAM budget (lead decision, round 4)
+
+`ram_pages` = the aperture in pages (the GTT size upstream sizes for the chip: on
+gen2/gen3 the GGTT is the aperture, `gt/intel_ggtt.c` `i915_ggtt_probe_hw`,
+`intel-gtt.c` 518-549 `intel_gtt_mappable_entries`: gen2 64 or 128 MiB from
+`I830_GMCH_CTRL`, gen3 the GMADR BAR length, 128 or 256 MiB on 915G/945G), at most a
+quarter of physical RAM (`pmm_total_usable() / 4`, the kernel's usable pages; the direct
+map uses RAM below 768 MiB, `hardware-baseline.md` contract issue 2). It is
+`linuxdrm_owner.ram_budget`, which the layer's page service enforces (`linuxdrm/mem.c`
+`budget_pages`), and replaces round 3's 32 MiB `R3D_RAM_LIMIT`. Figures:
+
+| Usable RAM | quarter | aperture 64 MiB (gen2) | aperture 128 MiB (gen2/gen3) | aperture 256 MiB (gen3) |
+| --- | --- | --- | --- | --- |
+| 64 MiB (F0–F2 scope target) | 16 MiB | 16 MiB | 16 MiB | 16 MiB |
+| 128 MiB (reference gate) | 32 MiB | 32 MiB | 32 MiB | 32 MiB |
+| 256 MiB (qemu-e500 twin) | 64 MiB | 64 MiB | 64 MiB | 64 MiB |
+| 512 MiB (qemu-t23/-desktop-2002 twins) | 128 MiB | 64 MiB | 128 MiB | 128 MiB |
+| 768 MiB and more (direct-map limit) | 192 MiB | 64 MiB | 128 MiB | 192 MiB |
+
+Measured on the host model (`pages_peak`): the GT's own pinned objects (16 KiB ring, the
+status page, the 256 KiB gen2 scratch, the verifier's 256 KiB shadow pool) and the probe's
+two objects peak at 136 pages (544 KiB); the module's floor stays 256 pages (section 14.3).
+A game's working set on hardware is tester-log evidence (P7).
+
+### 15.5 Full-stack WGL host test
+
+`tests/host/test_mesa_i915_wgl_kernel.py` (`mesa_i915_wgl_kernel_test.c`), an i686 build
+(the i915 wire names its argument records by 32-bit addresses, as on CiukiOS; the
+`test_mesa_ref_wire.py` libraries): the production WGL front end (`sdk/win32/opengl32`),
+`sdk/mesa/device.c`, Mesa 7.11.2 i915 and libdrm 2.4.33 through the wire, the production
+transport's copies, `drm.c` (reserve before OPEN, unreserve after CLOSE), the layer's
+adapter, `intel2d/i915_platform.c`, the module on the layer and the 855GM model, with the
+real intel2d engine handing over and taking back. Scenarios: the hardware probe, the
+windowed refusal (no `present_window`: software provider), frames with two texture units
+presented into the scanout, read-back, a share group, close = unbind + take-back, single
+buffer (`glFlush` presents the front), the software provider without qualification.
+`test_i915_port.py --mesa` keeps the four-chip `cm_create` end to end on the same
+production path (adapter + platform).
+
+### 15.6 Gen3 (P6): client, verifier, flush page, model
+
+**Client** (Gallium, `CG_FAMILY_I915` = 14, `sdk/gallium/i915.c`): Mesa 21.3.9
+`src/gallium/drivers/i915` (`libi915`, 26 units) and `src/gallium/winsys/i915/drm`
+(`libi915drm`, 4 units), unchanged, on libdrm 2.4.110 `libdrm_intel` (6 units of
+`intel/meson.build`, unchanged, `third_party/libdrm-2.4.110-intel`) and the module's one
+libdrm personality (`sdk/gallium/libdrm.c`); screen creation as Mesa's static DRM target
+(`drm_helper.h` 76-88). Glue decisions, each with its source:
+- Chips (lead decision 3): 915G 0x2582, 915GM 0x2592, 945G 0x2772, 945GM 0x27a2, probed
+  before upstream code runs (`drmGetVersion` "i915", `I915_PARAM_CHIPSET_ID`,
+  `I915_PARAM_HAS_EXECBUF2`: without it `drm_intel_bufmgr_gem_init` returns NULL,
+  `intel_bufmgr_gem.c` 3611-3618, which the winsys dereferences). The kernel admits the
+  same four (`i915/device.c` `gen3_id`): E7221 0x258a (with the 915G in Linux's table,
+  not taken by the Gallium screen) and 945GME 0x27ae are refused before the bind.
+- Maps: no client mapping of the aperture or GTT (`gpu-platform-complete.md` 4.3). The
+  winsys maps with `drm_intel_gem_bo_map_gtt`; the family serves `GEM_MMAP_GTT` with a
+  map token, `CG_DRM_IOCTL_MAP` of it with a process-local shadow, `CG_DRM_IOCTL_UNMAP`
+  ends it, none reaching the kernel; shadows go to the kernel with `GEM_PWRITE` before the
+  next request that names the object and come back with `GEM_PREAD` after a GPU write;
+  libdrm's VMA cache is 0 (`intel_bufmgr_gem.c` 3047-3056) so a mapping is live exactly
+  while libdrm uses it; a writer mapped across batches (the vertex buffer) uploads only the
+  4 KiB blocks that differ.
+- Tiling: never (`buffer_create_tiled` asks for `I915_TILE_NONE`, `i915_winsys.h`
+  147-156); a tiled `SET_TILING` is refused before the kernel.
+- Present: one `CG_DRM_IOCTL_PRESENT` (the adapter's PRESENT) names the frame's linear
+  colour object after a fence wait; `-ENOTTY`/`-EOPNOTSUPP` falls back to a read-back.
+- Context destroy unbinds the vertex buffers first (`i915_destroy` never releases the
+  references `i915_set_vertex_buffers` keeps: 512 KiB per destroyed context otherwise).
+- Upstream leaks measured and suppressed by name in the host test (r300 precedent), not
+  patched: `i915_delete_fs_state` keeps the draw module's copy (`i915_state.c` 591-603),
+  `i915_create_vs_state` the converted TGSI tokens (622), `i915_destroy` the two transfer
+  slab pools (`i915_context.c` 137-166). Decision for the lead (patch or keep).
+
+**Chipset flush** (lead decision 5, upstream unchanged): `intel-gtt.c`
+`intel_i915_setup_chipset_flush` (1015-1036) reads `I915_IFPADDR` (0x60) of the host
+bridge: a firmware-enabled page is used as is; otherwise
+`intel_alloc_chipset_flush_resource` (`pci_bus_alloc_resource`) takes the page the
+platform reserved (`i915_port_config.ifp_bus`) and the enable write `page | 1` is the one
+configuration write the gate admits for it. `i9xx_chipset_flush` writes the page through
+the gate (`io->ifp_write`); a TAIL that starts work is published only when a flush-page
+write happened during its flush (`glue.c` `flush_proven`). Without a page the probe stops
+before `intel_gt_init` (GEM only, no engine, no request can be published). The page and
+its cookie live with intel-gtt's static state (15.1). The GDRST reset writes of decision 8
+are admitted by the same gate (request and release); Linux's gen3 reset path
+(`intel_reset.c` `i915_do_reset`) is the only user.
+
+**No context image**: Linux 6.1.100 gives gen2 and gen3 render engines no hardware
+context (`gt/intel_engine_cs.c` 314-318: size 0), so every 3D state register keeps the
+previous batch's value, possibly another client's; Mesa 21.3.9 re-emits all state at the
+start of each batch (`i915_flush.c` 82-85). The gen3 verifier therefore starts every
+shadow with a 112-dword kernel prologue (448 bytes): all 16 maps as 1x1 maps in the
+kernel's scratch page, sampler n bound to map n, a program that samples nothing
+(`MOV oC, C0`), `LOAD_STATE_IMMEDIATE_1` S5 = S6 = 0. Decision for the lead: the cost per
+batch.
+
+**Gen3 verifier** (`i915/verifier.c`, D5; no gen3 PRM is public: the encodings are what
+the upstream driver programs and the upstream decoder reads): MI `MI_NOOP`,
+`MI_USER_INTERRUPT`, `MI_FLUSH`, `MI_BATCH_BUFFER_END` only (libdrm 2.4.110
+`intel_decode.c` decode_mi 224-300); the 2D table and checks of gen2 (decision 9);
+one-dword 3D states of `opcodes_3d` (2540-2600) and the gen3 0x1c states (588-616);
+0x1d states of decode_3d_1d (1266-2240, lengths there): `BUFFER_INFO` (tiled/fenced
+refused, Mesa 21.3.9 `i915_reg.h` 92-102), `DEST_BUFFER_VARIABLES`, `DRAWING_RECTANGLE`,
+`SCISSOR_RECTANGLE`, `CLEAR_PARAMETERS`, `LOAD_STATE_IMMEDIATE_1` (S0-S7, 312-416),
+`MAP_STATE` (675-757), `SAMPLER_STATE` (760-823), `PIXEL_SHADER_PROGRAM` (455-660) and
+`_CONSTANTS`, and the data-only entries valid on gen3; `LOAD_INDIRECT` only when it loads
+no state (Mesa's one-dword invariant, `i915_state_emit.c` 90-93); `3DPRIMITIVE` inline
+only (Mesa draws through the draw module's render stage, `i915_context.c` 218-222),
+types 0-8 and CLEAR_RECT. Per primitive: colour buffer and drawing rectangle set in this
+batch, the depth buffer too when S6/S5 depth or stencil test/write or a depth/stencil
+CLEAR_RECT need it, the rectangle narrowed to what the buffers cover. Texture reads: the
+program's sampler declarations and `SS3_TEXTUREMAP_INDEX` decide which map is read and
+as what (a TEX on an undeclared sampler is refused); each map must lie inside one client
+binding with the extent of Mesa 21.3.9's layout for the chip (`i915_resource_texture.c`
+915 2D/3D 361-431, 945 2D/3D 462-580, cubes 325-353 and 642-700; NPOT maps one level,
+`i915_state_sampler.c` 294-303; otherwise up to MS4 MAX_LOD, quarter levels rounded
+up); tiled maps and the MS4 layout bit are refused. Every refusal is `-EACCES` without a
+fault.
+
+**Gen2 verifier amendment** (found by the WGL test): a gen2 map's chain ends at the
+deepest level its sampler can address: TM0S3's maximum-LOD field (855GM/865G quarter
+levels at bit 3, rounded up; 830M/845G whole levels at bit 5; Mesa 7.11.2
+`i830_texstate.c` 259-276, `i830_reg.h` 606-611) plus TM0S2 BASE_MIP_LEVEL (588; Mesa
+programs 0; their interaction is not publicly documented, so the sum is the safe
+reading); with MIPFILTER_NONE (591-595; Mesa's GL_NEAREST/GL_LINEAR minification,
+`i830_texstate.c` 195-202) only the base level, although Mesa writes the object's whole
+chain into the LOD field (`texobj.c` 491-493). A refused map logs its state for tester
+logs.
+
+**Gen3 model** (`tests/host/i915_gpu_model.h`): the gen3 publication rule (a TAIL that
+starts work follows a flush-page write), `BUFFER_INFO`, `DEST_BUFFER_VARIABLES`,
+`DRAWING_RECTANGLE`, `LOAD_STATE_IMMEDIATE_1` S1/S2/S4/S6, 2D 32-bit maps and samplers
+(nearest, wrap), the pixel program subset (DCL, NOP, MOV, ADD, MUL, MAD, TEXLD, TEXLDP
+with swizzles, negation, saturation and masks) and inline TRILIST/TRISTRIP/TRIFAN/POLY/
+RECTLIST into 8888/565 buffers. Depth test and blending are a model error, never a
+silently wrong picture.
+
+**Not wired this round**: the production gen3 platform. `intel2d` hands over only gen2
+engines (`intel_engine_handover` requires a gen2 chip) and the gen3 render3d family stays
+`R3D_NOT_IMPLEMENTED`: the gen3 owner needs its hand-over (the 915/945 2D ring, the
+GTTADR lease, the window), a PCI memory page for the flush page from the kernel's bus
+allocator (`cfg.ifp_bus`) when the firmware left it disabled, and the same adapter
+platform as gen2 (15.3) with family 14. Host evidence covers the module and the client
+(`test_i915_port.py` gen3 scenarios, `test_gallium_i915_e2e.py`).
+
+### 15.7 Evidence boundary
+
+Unchanged in kind (sections 9 and 14.7): the host model and i686 compiles. New host
+evidence this round: the module on the layer (all scenarios), the four-chip Mesa end to
+end and the full-stack WGL test through the production adapter and platform, the gen3
+module scenarios and the gen3 Gallium end to end with pixels. Silicon evidence still
+needed (board or tester logs, P7): the gen2 probe and flush, the window on real BIOS GTT
+layouts, the RAM budget under games, the negative-pitch reading, the gen3 flush-page proof,
+the gen3 prologue and `map_extent3` against real sampling, and every gen3 owner path.

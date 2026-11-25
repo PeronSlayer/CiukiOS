@@ -9,7 +9,8 @@
  *    (GEM_CREATE) and names them; getBuffers hands out those names, which
  *    the driver opens (GEM_OPEN, libdrm drm_intel_bo_gem_create_from_name)
  *    as it would the X server's. Swap flushes like glXSwapBuffers (glFlush)
- *    and asks the kernel to present the back buffer (CM_I915_SWAP).
+ *    and asks the kernel to present the back buffer (CM_I915_PRESENT, the
+ *    shared adapter's PRESENT request since round 4).
  *  - Names (round 3, gpu-platform-complete.md N5): the names live in this
  *    process only. GEM_FLINK gives an object a process-local name and
  *    GEM_OPEN of such a name answers the object's own handle with one more
@@ -434,21 +435,38 @@ static void destroy(void *opaque) {
     }
     release_device(c->device);free(c);
 }
-static int finish(void *opaque) {
-    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
-    _mesa_Finish();return c->device->cost.error;
-}
-static int swap(void *opaque) {
-    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
-    _mesa_Flush(); /* Mesa 7.11.2 src/glx/dri2_glx.c dri2SwapBuffers: glFlush, then the server swap */
+/* The X server's half (round 4): the kernel copies one of the drawable's
+ * GEM buffers into the client's leased scanout (CM_I915_PRESENT, the shared
+ * adapter's PRESENT request). */
+static int present(struct context *c,uint32_t handle) {
     struct device *d=c->device;
     if(d->cost.error) return d->cost.error;
     flush_front(&c->drawable,c);
     const struct cm_display *s=&d->display;
-    struct cm_i915_swap plane={d->back,s->color_pitch,s->width,s->height,s->color_bits/8,0};
-    int e=call(d,CM_I915_SWAP,&plane,sizeof(plane));
+    struct cm_i915_present plane={handle,0,s->color_pitch,s->width,s->height,s->color_bits/8};
+    int e=call(d,CM_I915_PRESENT,&plane,sizeof(plane));
     return e?fatal(d,e):d->cost.error;
 }
+/* A single-buffered drawable is its front buffer: the flush that ends a
+ * frame (opengl32's present of a single-buffered context finishes it) shows
+ * it, as the X server shows a DRI2 front-buffer drawable after
+ * flushFrontBuffer. */
+static int finish(void *opaque) {
+    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
+    _mesa_Finish();
+    if(!c->device->display.double_buffer) return present(c,c->device->front);
+    return c->device->cost.error;
+}
+static int swap(void *opaque) {
+    struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
+    _mesa_Flush(); /* Mesa 7.11.2 src/glx/dri2_glx.c dri2SwapBuffers: glFlush, then the server swap */
+    return present(c,c->device->back);
+}
+/* Every swap and single-buffer flush shows its frame itself (the PRESENT
+ * request above), so opengl32 sends no dispatcher PRESENT after it (the
+ * cm_driver.flipped contract: the kernel's adapter has no present hook for
+ * this family). */
+static int flipped(void *opaque) { return opaque!=NULL; }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->device->cost;
     out->fallback_mask=(uint32_t)intel_context(gl(c))->Fallback;
@@ -465,4 +483,4 @@ extern int cm_i915_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* No rebound: GEM objects live in the kernel client. */
 const struct cm_driver cm_i915_driver={.id=CM_I915_DRIVER_ID,.create=create,.destroy=destroy,.make_current=make_current,
     .swap=swap,.finish=finish,.cost=cost,.wire_control=cm_i915_wire_control,.share=share,
-    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=0};
+    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=0,.flipped=flipped};

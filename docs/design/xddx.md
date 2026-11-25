@@ -274,6 +274,49 @@ ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA 
 Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
 Savage, Mach64, 3dfx).
 
+## VMware DDX (fx-svga, lane 11; lead decision S11.11, 2026-11-25)
+
+xf86-video-vmware 13.4.0 (legacy path; the vmwgfx/KMS path is refused at
+build time by upstream's own `configure.ac` logic) is the sixth port
+([f7-family-vmware-svga3d.md](f7-family-vmware-svga3d.md) S9, S14.7). It
+takes the layer as the 3dfx lane left it and adds, once for every port,
+with weak defaults or optional records so no earlier port's records,
+initialisers or digests change (their suites were re-run unchanged in fx-svga
+rounds 2 and 3):
+
+- **ShadowFB damage**: `ShadowFBInit2` and `xddx_damage_begin/_end`. A
+  driver whose host stops tracing the framebuffer once the command FIFO is on
+  (`svga_reg.h:1059-1062`) learns every rectangle the presenter draws; the
+  VMware DDX turns it into `SVGA_CMD_UPDATE` (`vmwareShadowUpdate`).
+- **Cursor**: `xddx_cursor_use` shows the core cursor record to the driver's
+  `UseHWCursor`; `HARDWARE_CURSOR_SOURCE_MASK_NOT_INTERLEAVED`;
+  `xddx_cursor_argb` + `xddx_cursor_load_argb` for `ARGB_CURSOR` servers
+  (`xf86Cursor.c:338-340`, `xf86HWCurs.c:131-145`; `-EOPNOTSUPP` elsewhere).
+  `xf86DestroyCursorInfoRec` called by the driver itself no longer frees the
+  record twice at generation end (found by ASan in `vmwareCursorCloseScreen`).
+- **Link-time port hooks** (weak defaults in `xserver.c`, effective only in
+  the port that defines them): `xddx_wait_port`, `xddx_wait_keep`,
+  `xddx_display_modes`.
+- **dix extension registry**: `AddExtension`, `CheckExtension`,
+  `xddx_extensions_close` (before CloseScreen and after a failed start);
+  `noPanoramiXExtension = TRUE` (the `os/utils.c` default).
+- **Options**: string option values are heap copies the driver may free
+  (`xf86Option.c:515-528` semantics; found by ASan at `vmware.c:1356`).
+- **Arithmetic**: binary32 soft-float for the `float` mode clock of
+  `vmwaremodes.c:136-137`: `ciuki_sf_to_single`,
+  `ciuki_sf_single_add/sub/mul/div` and the runtime names `__addsf3`,
+  `__subsf3`, `__mulsf3`, `__divsf3`, `__fixsfsi`, `__truncdfsf2` (double
+  rounding through binary64 is exact for these operations, 53 ≥ 2·24+2).
+- **Server fidelity and vocabulary**: `xf86ValidateModes` puts
+  Display-named modes first (`xf86Mode.c:1463-1475`); `xf86DuplicateMode`,
+  `xf86ModesAdd`, `xf86EnableDisableFBAccess`, `fbCreateDefColormap`, screen
+  `GetImage`/`CopyWindow`, `xstrdup`, `xf86BlockSIGIO`, `ARGB_CURSOR` under
+  `RENDER`, `strcpy/strncpy/strcmp/atoi`.
+
+FIFO hand-over to a 3D owner (the vmwgfx kernel module, design S3) is the
+port's own entry pair (`vmware_port_fifo_release`/`_reclaim`), not a layer
+service.
+
 ## SiS service additions (fx-ddxsis)
 
 The SiS 0.12.0 port uses this same native profile and 1.7.7 inventory. Optional
@@ -305,8 +348,29 @@ compact pool to respect their existing platform arenas. Mode deletion checks
 allocation ownership. Entity instance records and cursor destruction now
 follow the registered objects' lifetimes. Gamma ramps use the registered
 palette callback. New X protocol vocabulary compiles upstream utility code;
-AddExtension refuses registration, as the native profile has no X clients.
+AddExtension records the registration without dispatch (the registry of the
+VMware DDX section; the native profile has no X clients).
 Linux file probes fail. Native VBE/int10 module calls fail if reached.
 
 See `sis-ddx-port.md` and the SiS `PATCHES.md` for source-specific choices and
 the platform's one-owner, DOS handoff, scratch-memory and failure contract.
+
+## One vocabulary for the VMware and SiS additions (fx-svga round 4, 2026-11-25)
+
+fx-svga rounds 2-3 and fx-ddxsis extended this layer in parallel; the
+integration merge keeps one definition of each record and service:
+
+- `ClientRec`, `CursorBits` and `CursorRec` live in `xddx_dix.h` with the
+  members both ports read, in xorg-server 1.7.7 order. `CursorBits.argb` is
+  unconditional and last (`sis_cursor.c` reads it outside `ARGB_CURSOR`).
+- `xReq`, `xGenericReply` (`data00`..`data05`, Xproto.h), the `REQUEST*`
+  macros, the two-argument `swapl`/`swaps` of 1.7.7 `misc.h` and
+  `int WriteToClient(ClientPtr, int, char *)` are in `xddx_dix.h`;
+  `ExtensionEntry` is the 1.7.7 record of `xddx_objects.h`.
+- `AddExtension` keeps the VMware registry (recorded, closed at generation
+  end, never dispatched); fx-ddxsis's refusing stub is removed. SiS calls it
+  only for its MergedFB pseudo-Xinerama (`sis_driver.c` SiSXineramaExtensionInit),
+  which now registers and is reset by `SiSXineramaResetProc` at generation end,
+  as dix `CloseDownExtensions` does; `serverGeneration` advances per generation.
+- `softfloat.c`: one `ciuki_sf_to_single`; the runtime names of both lanes.
+- `strcmp`, `strncmp`, `strcpy`, `strncpy`, `bzero`: one definition each.

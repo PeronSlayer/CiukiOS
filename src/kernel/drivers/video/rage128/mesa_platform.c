@@ -12,6 +12,7 @@
 #include "rage3d.h"
 #include "mesa_cce.h"
 #include "../drm/drm.h"
+#include "../drm/dri1_irq_kernel.h"
 static struct {
     struct r128_mesa_owner owner;
     struct r1283d_device device;
@@ -26,7 +27,70 @@ static struct {
     struct { void *pointer;uint32_t physical,bytes;struct mm_pin pin; } dma[2];
     uint8_t firmware[2048];
     bool firmware_loaded,reserved,lost;
+    /* fx-legacydrm: the module's interrupt (shared DRI1 core, kernel slot
+     * DRI1_DISPLAY_SLOT); claimed while the line's registry claim is held. */
+    struct dri1_device vbl;
+    bool irq_claimed;
+    /* fx-legacydrm round 3: between r128_mesa_owner_power(false) and (true). */
+    bool suspended;
+    uint32_t power_saved[19];
+    /* fx-legacydrm round 4 (lead decision 1; mesa-drm-port.md L.7.4, L.8.2):
+     * the retained claim. retained: the CCE runs the client's queued work
+     * and the 2D owner's shared registers wait in retained_saved (A1);
+     * parked: the client's fbdev claim is kept between its requests
+     * (fbdev_render3d_park, the Savage model); queued_us: the last request,
+     * for the display worker's hold. */
+    bool retained,parked;
+    uint32_t retained_saved[19];
+    uint64_t queued_us;
+    /* fx-legacydrm round 5 (L.10, L.11): the open client was laid out for
+     * page flipping (initialize with c->flip), until the CCE's teardown. */
+    bool flip_open;
 } platform={.claim=-1};
+/* fx-legacydrm round 4: the hold of a drained parked claim before the display
+ * worker releases it, Savage's SAVAGE3D_MESA_HOLD_US (fx-q3mesa3), and the
+ * bound of a buffer or frame wait (A7; Mesa itself retries R128_TIMEOUT 2048
+ * times, r128_ioctl.c 48, each a 20 ms freelist pass in the module). */
+#define R128_MESA_HOLD_US 20000u
+#define R128_MESA_WAIT_US 2000000u
+/* drivers/fbdev.c; weak for the fixtures that model no mode change or no
+ * presenter sleep. */
+extern bool fbdev_change_pending(void) __attribute__((weak));
+extern int fbdev_render3d_sleep(void) __attribute__((weak));
+#define R128_DRI1_OWNER "rage128-dri1"
+/* fx-legacydrm: the line's claim goes after the original r128_do_cleanup_cce
+ * uninstalled the interrupt (r128_cce_destroy_private), or a failed install. */
+static void irq_release(void) {
+    if(!platform.irq_claimed)return;
+    (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);
+    int e=dri1_kernel_release(DRI1_DISPLAY_SLOT);
+    if(e)klog("[3d] rage128-mesa irq release result=%d",e);else platform.irq_claimed=false;
+    platform.owner.irq=0;
+}
+/* fx-legacydrm: drmCtlInstHandler of the X.Org DDX after R128_INIT
+ * (xf86-video-r128 6.12.1 r128_dri.c R128DRIIrqInit): the original
+ * r128_driver_irq_preinstall/postinstall on the shared PCI line. Without a
+ * firmware-proven level route, or on any failure, the module keeps its
+ * no-IRQ path, as the DDX continues when drmCtlInstHandler fails. */
+static void irq_install(void) {
+    platform.owner.irq=0;
+    const struct pci_func *pci=display_driver_owner();
+    if(!pci || !platform.cce)return;
+    int line=dri1_kernel_claim(DRI1_DISPLAY_SLOT,pci,R128_DRI1_OWNER),e=line<0?line:0;
+    if(!e) {
+        platform.irq_claimed=true;
+        e=r128_cce_irq_init(platform.cce,&platform.vbl,&dri1_kernel_platform,DRI1_DISPLAY_SLOT);
+        if(!e)e=dri1_kernel_bind(DRI1_DISPLAY_SLOT,&platform.vbl);
+        if(!e)e=r128_cce_irq_install(platform.cce,(unsigned)line);
+    }
+    klog("[3d] rage128-mesa irq pin=%u line=%d result=%d",pci->irq_pin,line,e);
+    if(!e){platform.owner.irq=(uint32_t)line;return;}
+    if(line>0 && platform.vbl.irq==(unsigned)line)return;   /* free_irq refused: member, claim and CCE kept */
+    irq_release();
+}
+static int wait_vblank(void *ctx,struct dri1_wait_vblank *w) {
+    (void)ctx;return platform.cce?r128_cce_wait_vblank(platform.cce,w):-EOPNOTSUPP;
+}
 static bool valid(void) {
     return platform.engine && platform.engine->io.valid(platform.engine->io.ctx) &&
         platform.engine->fb.generation==platform.owner.generation;
@@ -113,8 +177,69 @@ static int memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int write) {
 /* CCE's 2D blits share these registers with the existing rectangle engine. */
 static const unsigned shared_registers[]={0x1a00,0x146c,0x16cc,0x16c0,0x1640,0x1644,0x1648,0x164c,
     0x16e0,0x16e4,0x16e8,0x16ec,0x16f0,0x1660,0x16c4,0x1428,0x142c,0x1430,0x1434};
+static uint64_t now_us(void) { return platform.engine->io.now(platform.engine->io.ctx); }
+/* One step of a bounded wait inside a 3D section: the presenter is released
+ * for a scheduler tick (fbdev_render3d_sleep), the claim kept. */
+static void wait_step(void) {
+    if(fbdev_render3d_sleep)(void)fbdev_render3d_sleep();
+    else delay_us(NULL,1000);
+}
+/* fx-legacydrm round 4 (L.8.2): the transport's asynchronous operations
+ * (mesa_drm.h buffer/queue/ages), inside the client's 3D section. The first
+ * request after a release saves the shared 2D registers and the CCE starts;
+ * it then keeps running between requests (A1) until release(). */
+static int queue(void *ctx,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes,uint32_t age) {
+    (void)ctx;if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    if(platform.suspended)return -EAGAIN;   /* never reached: the power pass refuses 3D sections */
+    if(!platform.retained) {
+        for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)platform.retained_saved[i]=read_register(NULL,shared_registers[i]);
+        platform.engine->cpu_safe=false;platform.retained=true;
+    }
+    int e=r128_cce_queue(platform.cce,words,n,vertices,bytes,age);
+    if(e){lost();return e;}
+    platform.queued_us=now_us();return 0;
+}
+/* r128_freelist_get passes of the module's usec_timeout, a presenter sleep
+ * between them, as Mesa's r128GetBufferLocked retries drmDMA. A buffer the
+ * hardware never frees within the bound is a hung engine: the owner's loss. */
+static int buffer(void *ctx,uint32_t *bus) {
+    (void)ctx;if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    uint64_t start=now_us();int e;
+    while((e=r128_cce_buffer(platform.cce,bus))==-EBUSY && valid() && now_us()-start<R128_MESA_WAIT_US)wait_step();
+    if(e && e!=-EAGAIN)lost();
+    return e;
+}
+/* The hardware's ages; with outstanding < UINT32_MAX, first the bounded
+ * wait Mesa's r128WaitForFrameCompletion makes on LAST_FRAME_REG. */
+static int ages(void *ctx,uint32_t frame,uint32_t outstanding,uint32_t *hw_frame,uint32_t *hw_dispatch) {
+    (void)ctx;if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    uint64_t start=now_us();
+    for(;;) {
+        int e=r128_cce_ages(platform.cce,hw_frame,hw_dispatch);
+        if(e){lost();return e;}
+        if(frame-*hw_frame<=outstanding)return 0;
+        if(!valid() || now_us()-start>=R128_MESA_WAIT_US){lost();return -EBUSY;}
+        wait_step();
+    }
+}
+/* A2: the module's flush, idle and stop, the 2D owner's registers back, its
+ * engine idle. Presenter held (the client's section). */
+static int release(void) {
+    if(!platform.retained)return 0;
+    if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    int e=r128_cce_release(platform.cce);
+    for(unsigned i=0;!e && i<ARRAY_SIZE(shared_registers);i++)e=write_register(NULL,shared_registers[i],platform.retained_saved[i]);
+    if(!e)e=engine_idle(NULL);
+    if(e){lost();return e;}
+    platform.retained=false;return 0;
+}
+/* The synchronous submission of a verifier without the asynchronous ops
+ * (the pre-round-4 path: start, the words and the vertices in buffer 0,
+ * idle, stop, the 2D registers back). Never while the CCE is retained. */
 static int submit(void *ctx,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes) {
     (void)ctx;if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    if(platform.suspended)return -EAGAIN;
+    if(platform.retained)return -EBUSY;
     uint32_t saved[ARRAY_SIZE(shared_registers)];
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)saved[i]=read_register(NULL,shared_registers[i]);
     platform.engine->cpu_safe=false;
@@ -165,6 +290,8 @@ static int initialize(void *ctx,const struct r128_mesa_config *c) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e)break;
     }
     if(e){lost();return e;}
+    irq_install();
+    platform.flip_open=c->flip!=0;
     e=guards(NULL,c);if(e)lost();return e;
 }
 static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
@@ -172,15 +299,32 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
     /* Client verifier's transfer handles packed color and original tiled depth. */
     return -EOPNOTSUPP;
 }
-static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb) {
+/* fx-legacydrm round 3: PRESENT's destination for the original
+ * r128_cce_dispatch_swap (r128_mesa_present, replacing the hand-built
+ * BITBLT_MULTI packet this file used to emit). The visible framebuffer is
+ * addressed only here, after the shared dispatcher's lease check: the
+ * scanout at card offset 0 (the heap starts after fb.size, prepare). */
+static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb,uint32_t *at,uint32_t *pitch) {
     (void)ctx;if(!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
         fb->width<c->width || fb->height<c->height || !valid())return -EACCES;
-    /* Trusted source and destination descriptors; visible framebuffer is
-     * addressed only here after the shared dispatcher's lease check. */
-    uint32_t p[]={0xc0059b00u,0x72cc0000u|3u|(15u<<4)|((c->color_bits==16?4u:6u)<<8)|(3u<<12),
-        ((c->color_pitch/(c->color_bits/8)/8)<<21)|(c->front>>5),
-        ((fb->pitch/(fb->bpp/8)/8)<<21),0,0,(c->width<<16)|c->height};
-    return submit(NULL,p,ARRAY_SIZE(p),NULL,0);
+    *at=0;*pitch=fb->pitch;return 0;
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): the module's
+ * page flip shows the client's front and back planes with the CRTC of the
+ * leased mode, so they must be what this mode's CRTC scans: the same size,
+ * pixel format and pitch (CRTC_PITCH, which the 2D owner qualified equal to
+ * fb.pitch, r128_engine_init), at offsets past the visible frame inside the
+ * card's 32 MiB CRTC_OFFSET range, 8-byte aligned (xf86-video-r128 6.12.1
+ * R128AdjustFrame: "Base &= ~7"). The dispatcher asks only for a present
+ * lease's OPEN of the mode's size and format (drm.c flip_lease). */
+static int flip_layout(void *ctx,const struct r128_mesa_config *c) {
+    (void)ctx;if(!valid())return -EACCES;
+    const struct fb_device *fb=&platform.engine->fb;
+    uint64_t plane=(uint64_t)c->color_pitch*((c->height+15u)&~15u);
+    if(fb->windowed || fb->bpp!=c->color_bits || fb->width!=c->width || fb->height!=c->height ||
+       fb->pitch!=c->color_pitch || ((c->front|c->back)&7u) || c->front<fb->size || c->back<fb->size ||
+       (uint64_t)c->front+plane>32u*1024u*1024u || (uint64_t)c->back+plane>32u*1024u*1024u)return -EINVAL;
+    return 0;
 }
 /* mesalock (docs/validation/mesalock.md): the CCE ring, its microcode
  * engine and the 2D registers saved and restored around each submission
@@ -196,17 +340,98 @@ static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_de
  * brackets its BCI (savage3d.c enter) and the tdfx platform its FIFO lend.
  * initialize's fbdev_render3d_yield needs that section held. A refused
  * section (mode change, generation, busy presenter) touched nothing. */
+/* fx-legacydrm round 4 (L.8.2): a parked claim resumes instead of entering
+ * (fbdev_render3d_resume: the presenter back, the claim never left); a
+ * claim no longer parked (released meanwhile) enters afresh. Leaving with
+ * the CCE retained parks the claim: the presenter is free, 2D requests and
+ * batches stay refused, the desktop's CPU presents go through it, since
+ * nothing the client queued writes the scanout (its requests write its
+ * private planes; PRESENT waits for its swap, mesa_owner.c). A pending
+ * mode change, a lost owner or a released CCE leave it. All under the
+ * render3d service reservation (the display worker's poll included). */
 static int section_enter(void *ctx) {
-    (void)ctx;int e=fbdev_render3d_enter(platform.owner.generation);if(e)return e;
+    (void)ctx;int e=-EIO;
+    if(platform.parked) {
+        e=fbdev_render3d_resume(platform.owner.generation);
+        platform.parked=false;
+    }
+    if(e)e=fbdev_render3d_enter(platform.owner.generation);
+    if(e)return e;
     if(!valid()){fbdev_render3d_leave();return -EACCES;}
     return 0;
 }
-static void section_leave(void *ctx) { (void)ctx;fbdev_render3d_leave(); }
+static void section_leave(void *ctx) {
+    (void)ctx;
+    /* A quarantined client (owner.ready cleared by mesa_owner.c) or a lost
+     * owner never parks: its claim is left as before round 4. */
+    bool keep=platform.retained && !platform.lost && platform.owner.ready;
+    if(keep && fbdev_change_pending && fbdev_change_pending()) keep=!release() && platform.retained;
+    if(keep) {
+        fbdev_render3d_park_screen(true);
+        platform.parked=true;fbdev_render3d_park();return;
+    }
+    fbdev_render3d_leave();
+}
+/* fx-legacydrm round 4: the display worker's maintenance (drm_driver.poll,
+ * drm_reap, under the service reservation): a parked claim with no request
+ * for R128_MESA_HOLD_US, or with a mode change waiting, is released (A2)
+ * and left. A refused claim is retried at the next poll. */
+static int poll(void *ctx) {
+    (void)ctx;
+    bool change=fbdev_change_pending && fbdev_change_pending();
+    if(!platform.parked || (!change && now_us()-platform.queued_us<R128_MESA_HOLD_US))return 0;
+    int e=section_enter(NULL);if(e)return e==-EBUSY?0:e;
+    e=release();
+    section_leave(NULL);
+    return e;
+}
+/* PRESENT, close and power: the client's work given back now. */
+static int release_op(void *ctx) { (void)ctx;return release(); }
 static void unreserve(bool);
 static bool release_proof(int handle,gen_t generation) {
     if(handle!=platform.claim || generation!=platform.claim_generation || platform.cce)return false;
     if(platform.linear){vmm_revoke_mmio((void *)platform.linear,platform.device.heap.bytes);platform.linear=NULL;}
     return true;
+}
+_Static_assert(ARRAY_SIZE(shared_registers)==ARRAY_SIZE(platform.power_saved),"power snapshot of the shared 2D registers");
+/* fx-legacydrm round 3 (lead decision 6; docs/design/mesa-drm-port.md
+ * L.7.3): the display owner's power pass with the DRM client kept open, as
+ * the X.Org DDX keeps DRI1 clients across LeaveVT/EnterVT. Thread context,
+ * the presenter held by the display's power transaction (no 3D section can
+ * run). Without a CCE (no client) the module keeps nothing (0). suspend:
+ * the shared 2D registers remembered, r128_cce_suspend (the DDX's CCE_STOP,
+ * GEN_INT_CNTL kept). resume: r128_cce_resume (the module's R128_INIT
+ * hardware steps, bus mastering, the DDX's GEN_INT_CNTL write-back), then
+ * the shared 2D registers back and the 2D engine idle, as after every
+ * submission. Any failure is the owner's loss (quarantine, nothing freed). */
+int r128_mesa_owner_power(bool resume) {
+    if(!platform.cce)return 0;
+    if(platform.lost || !valid() || platform.suspended==!resume)return platform.lost?-EIO:-EINVAL;
+    /* fx-legacydrm round 5 (L.11): a page-flipping client is not kept
+     * across a power cycle (its scanout is the module's; the firmware's
+     * restore and r128_engine_init's scanout proof expect CRTC_OFFSET 0):
+     * refused, nothing touched; the display's stop path decides. */
+    if(!resume && platform.flip_open){klog("[3d] rage128-mesa power suspend result=%d reason=page-flip",-EBUSY);return -EBUSY;}
+    int e=0;
+    if(!resume) {
+        /* fx-legacydrm round 4: a retained CCE is stopped by the suspend
+         * (the DDX's CCE_STOP with flush and idle); the 2D owner's registers
+         * are the ones it saved, and the next request starts it again. */
+        for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)
+            platform.power_saved[i]=platform.retained?platform.retained_saved[i]:read_register(NULL,shared_registers[i]);
+        e=r128_cce_suspend(platform.cce);
+        if(!e){platform.suspended=true;platform.retained=false;}
+    } else {
+        e=r128_cce_resume(platform.cce);
+        if(!e) {
+            platform.suspended=false;
+            for(unsigned i=0;i<ARRAY_SIZE(shared_registers) && !e;i++)e=write_register(NULL,shared_registers[i],platform.power_saved[i]);
+            if(!e)e=engine_idle(NULL);
+        }
+    }
+    klog("[3d] rage128-mesa power %s result=%d",resume?"resume":"suspend",e);
+    if(e)lost();
+    return e;
 }
 int r128_mesa_owner_reserve(void *ctx) {
     (void)ctx;
@@ -237,8 +462,11 @@ fail:
  * holds the presenter (a 3D section, or the 2D owner's stop). */
 static int teardown_cce(void) {
     uint32_t saved[ARRAY_SIZE(shared_registers)];
-    for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
+    for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)
+        saved[j]=platform.retained?platform.retained_saved[j]:read_register(NULL,shared_registers[j]);
     int e=r128_cce_destroy_private(platform.cce);if(e){lost();return e;}platform.cce=NULL;
+    platform.retained=false;platform.flip_open=false;
+    irq_release();
     platform.engine->dma_idle=NULL;
     for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e){lost();return e;}
@@ -300,10 +528,15 @@ int r128_mesa_owner_prepare(uint32_t generation) {
     uint32_t first=PAGE_ALIGN_UP(engine->fb.size),end=memory_bytes&~4095u;
     if(end<=first || end-first<2u*1024u*1024u)return -ENOMEM;
     platform.engine=engine;
-    platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory},
+    platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory,
+            .buffer=buffer,.queue=queue,.ages=ages,
+            /* fx-legacydrm round 5: a flip client's CRTC_OFFSET/CNTL only
+             * (mesa_owner.c crtc_access filters every other register). */
+            .read=read_register,.write=write_register},
         .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
-        .initialize=initialize,.guards=guards,.transfer=transfer,.present=present,
-        .enter=section_enter,.leave=section_leave};
+        .initialize=initialize,.guards=guards,.transfer=transfer,.scanout=scanout,
+        .enter=section_enter,.leave=section_leave,.wait_vblank=wait_vblank,.poll=poll,.release=release_op,
+        .flip_layout=flip_layout};
     platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
         .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
     return 0;

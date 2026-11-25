@@ -1,46 +1,69 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-i915: seam of the Linux v6.1.100 i915 port for Intel gen2 (830M, 845G,
- * 852GM/855GM, 865G) and gen3 (915G/GM, E7221). The whole port (the
- * unmodified upstream units listed in build.py, the Linux service layer in
- * include/, port.c, and the platform glue probe.c, drm.c, region.c,
- * verifier.c, excluded.c) is linked into one object that exports only
- * i915_port_* (build.py combine).
+ * fx-i915: seam of the Linux v6.1.100 i915 module port for Intel gen2 (830M,
+ * 845G, 852GM/855GM, 865G) and gen3 (915G/GM, 945G/GM).
+ *
+ * Round 4: i915 is a whole module of the shared Linux DRM layer
+ * (src/kernel/drivers/video/linuxdrm, fx-gpuplat; docs/design/
+ * gpu-platform-complete.md sections 4, 5 and 12). Its 58 unmodified upstream
+ * units (build.py) are compiled against the layer's Linux service header
+ * (linuxdrm/include/ciuki_linuxdrm.h) with the family overlay
+ * include/ciuki_i915_overlay.h forced first, and linked by
+ * scripts/linuxdrm_combine.py combine_module against the layer's library;
+ * only i915_port_* stays global. The DRM core (drm_drv.c, drm_file.c,
+ * drm_ioctl.c, drm_gem.c, drm_managed.c, drm_vma_manager.c, drm_mm.c),
+ * dma-fence/dma-resv, lib/rbtree.c, idr/xarray, memory and pages, waits,
+ * timers, work items, RCU, user copies, the polled interrupt service and
+ * the quarantine are the layer's.
  *
  * Ownership (docs/design/f7-family-intel-gen2-gen3.md, "Hand-over"): the
  * display owner (drivers/video/intel2d) proves its ring idle, stops it,
  * restores every register and GTT entry it changed, and leases this port
  * one window of the graphics aperture (decision 2: the free aperture below
- * the owner's own entries) and the GPU function's registers; pages come per
- * object from the owner's run allocator. i915_port_create runs the upstream probe
- * sequence on that lease (i915_driver_probe's GEM/GT subset: GGTT probe
- * and init ballooned to the window, the memory regions, i915_gem_init with
- * intel_gt_init). Clients then open DRM files and send the upstream i915
- * ioctls (the libdrm_intel 2.4.33 subset; drm.c lists the table).
- * i915_port_destroy proves the GT idle, runs the upstream teardown, puts
- * back the status-page address and write mask it found and every window
- * entry it wrote, and only then returns; the owner takes the engine back
- * (intel_engine_takeback). A failed destroy keeps everything (the owner
- * stays quarantined; nothing is freed beneath a live engine).
+ * the owner's own entries) and the GPU function's registers. Pages come
+ * from the layer's page service, bounded by the owner's RAM budget
+ * (ram_pages; round 4 lead decision: the aperture upstream sizes the GTT
+ * with, at most a quarter of physical RAM).
  *
- * Execution: one call at a time, under the owner's exclusion. No interrupt
- * is armed: waits poll the hardware status page; the port's poll step runs
- * the upstream breadcrumb signalling an interrupt would run. */
+ * Lifecycle. i915_port_create needs the layer initialised with the
+ * platform (linuxdrm_init: the kernel's linuxdrm_kernel_init, or a host
+ * test's platform) and no other module bound. It binds the module
+ * (linuxdrm_bind): the module's probe glue runs i915_module.c's init
+ * functions (slab caches, the PCI table) and the upstream probe sequence on
+ * the lease (i915_driver_probe's GEM/GT subset: devm_drm_dev_alloc on the
+ * function, GGTT probe and init ballooned to the window, the memory regions,
+ * i915_gem_init with intel_gt_init, the polled interrupt, drm_dev_register).
+ * Clients are files of the layer: linuxdrm_open/close/ioctl on
+ * i915_port_device(port) (the kernel: linuxdrm_ciuki_driver, the adapter of
+ * V/drm/drm.h). i915_port_destroy proves the GT idle and unbinds
+ * (linuxdrm_unbind: the module's remove runs the upstream teardown, puts
+ * back the status-page address, write mask and every window entry it
+ * wrote, then module_exit); the owner takes the engine back
+ * (intel_engine_takeback). A failed destroy keeps everything.
+ *
+ * Lost device (gpu-platform-complete.md section 6): an upstream BUG(), an
+ * untimed wait past the layer's bound, a gate fault (a TAIL without the
+ * chipset-flush proof, a GTT write outside the window) or a lost lease
+ * quarantines the device: every later entry answers -EIO and everything
+ * allocated stays retained; no register or GTT access follows. */
 #ifndef CIUKI_I915_PORT_H
 #define CIUKI_I915_PORT_H
+#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the Linux types */
 #include <stdint.h>
-#include <stddef.h>
 #include <stdbool.h>
+#endif
+#include <stddef.h>
 
-/* The lease. Register offsets are relative to the GPU function's MMIO BAR.
- * The window is GTT entries [gtt_first, gtt_first + gtt_count) of the
- * aperture: the part of it Linux's GEM would manage (gt/intel_ggtt.c
- * init_ggtt "Let GEM Manage all of the aperture"), less what the display
- * owner keeps (lead decision 2, fx-i915 round 3; the owner computes it at
- * hand-over, intel2d/engine.c). The port writes no GTT entry outside it.
- * Pages are not leased up front: an object gets its pages when it first
- * needs them, as gem/i915_gem_shmem.c shmem_get_pages does, through
- * run_alloc, and gives them back when it releases them; ram_pages bounds
- * the pages held at once. The port maps no page it was not given. */
+#include "../../linuxdrm/linuxdrm.h"
+
+/* The family services the shared layer does not provide: the lease.
+ * Register offsets are relative to the GPU function's MMIO BAR. The window
+ * is GTT entries [gtt_first, gtt_first + gtt_count) of the aperture: the
+ * part of it Linux's GEM would manage (gt/intel_ggtt.c init_ggtt "Let GEM
+ * Manage all of the aperture"), less what the display owner keeps (lead
+ * decision 2, fx-i915 round 3; the owner computes it at hand-over,
+ * intel2d/engine.c). The port writes no GTT entry outside it. Memory,
+ * pages, the clock, delays, waits and the log are the layer's platform
+ * (linuxdrm_init). */
 struct i915_port_io {
     void *ctx;
     uint32_t (*mmio_read)(void *ctx, uint32_t offset, unsigned bytes);
@@ -54,26 +77,22 @@ struct i915_port_io {
     uint32_t (*pte_read)(void *ctx, unsigned index);
     void (*pte_write)(void *ctx, unsigned index, uint32_t pte);
     /* x86 WBINVD (wbinvd_on_all_cpus, one CPU) and CLFLUSH of a range of
-     * the owner's write-back direct map. The chipset write-buffer flush
-     * (HIC) is the upstream intel-gtt.c i830_chipset_flush on the MMIO. */
+     * the kernel's write-back direct map (the layer's pages). The chipset
+     * write-buffer flush is the upstream intel-gtt.c chipset flush on the
+     * MMIO (gen2: I830_HIC) or the IFP page (gen3, decision 5). */
     void (*wbinvd)(void *ctx);
     void (*clflush)(void *ctx, void *address, unsigned long bytes);
-    uint64_t (*now_ns)(void *ctx);
-    void (*relax)(void *ctx);           /* one bounded wait step (host: the model runs) */
-    void *(*alloc)(void *ctx, size_t bytes);
-    void (*free)(void *ctx, void *pointer);
-    void (*log)(void *ctx, const char *line);
     bool (*valid)(void *ctx);           /* the lease is current (generation, ownership) */
-    /* Decision 2: `pages` physically contiguous, pinned, zeroed 4 KiB pages
-     * below 4 GiB, addressed linearly by the CPU from the returned pointer
-     * (one run per object: CiukiOS has no vmap of page lists, and pinned
-     * maps of an object need one linear range); NULL when none exists (the
-     * caller gets -ENOMEM, as when shmem's shrinker frees nothing). The
-     * contract of linuxdrm's dma_alloc_run (gpu-platform-complete.md 12.1).
-     * run_free gives a run back; the port calls it only when the hardware no
-     * longer uses the run (never from i915_port_abandon). */
-    void *(*run_alloc)(void *ctx, uint32_t pages, uint32_t *bus);
-    void (*run_free)(void *ctx, void *cpu, uint32_t bus, uint32_t pages);
+    /* Round 4, gen3 (lead decisions 5 and 8: the flush page and the reset as
+     * upstream does them; both optional, NULL refuses the path):
+     * ifp_write is a 32-bit write at `offset` of the chipset flush page
+     * (intel-gtt.c i9xx_chipset_flush: writel(1, i9xx_flush_page));
+     * pci_write is a configuration write the gate admitted: the host
+     * bridge's I915_IFPADDR (0x60) enable with the page the platform
+     * assigned (intel_i915_setup_chipset_flush) and the GPU's I915_GDRST
+     * (0xc0) reset request and release (intel_reset.c i915_do_reset). */
+    void (*ifp_write)(void *ctx, uint32_t offset, uint32_t value);
+    int (*pci_write)(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -84,10 +103,22 @@ struct i915_port_config {
      * is at register offset 0x10000). The port recognises these in ioremap. */
     uint32_t mmio_bus, aperture_bus, aperture_bytes, gtt_bus;
     uint32_t gtt_first, gtt_count;      /* the leased window, in 4 KiB entries */
-    uint32_t ram_pages;                 /* the most pages held at once (the system region's size) */
+    /* The most pages the module holds at once (linuxdrm_owner.ram_budget):
+     * round 4 lead decision, the aperture (the GTT size upstream sizes for
+     * the chip), at most a quarter of physical RAM (intel2d/i915_platform.c
+     * i915_ram_budget). */
+    uint32_t ram_pages;
     /* Values the owner restored before the lease; the port puts these back
      * at destroy (HWS_PGA, gen2 16-bit / gen3 32-bit HWSTAM). */
     uint32_t hws_pga, hwstam;
+    /* Gen3 (decision 5, round 4): a free page of PCI memory space the
+     * platform reserved for the chipset flush page, which upstream's
+     * intel_alloc_chipset_flush_resource takes (pci_bus_alloc_resource)
+     * when the firmware left the host bridge's I915_IFPADDR (0x60) disabled;
+     * 0: none (a firmware-enabled page is read from 0x60 itself; without
+     * either, upstream runs without chipset flushing and the gate refuses
+     * every gen3 TAIL: no flush, no submission). */
+    uint32_t ifp_bus;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -97,63 +128,50 @@ struct i915_port_stats {
     unsigned graphics_ver;
     bool i830_cs_workaround;            /* engine->emit_bb_start == i830_emit_bb_start */
     bool hws_physical;                  /* HWS_NEEDS_PHYSICAL */
-    bool engine;                        /* the render engine is up (gen2; gen3 waits for the IFP lease) */
+    bool engine;                        /* the render engine is up */
     const char *fault;
     /* round 3 (appended): the RAM budget, runs held now, the most pages held at once */
     uint32_t ram_pages, runs, pages_peak;
+    /* round 4 (appended): the layer's view (linuxdrm_get_stats) and the
+     * polled interrupt service's runs */
+    uint32_t layer_bugs, layer_hangs, quarantined, irq_polls;
+    uint32_t ifp_writes;                /* gen3 chipset flushes that reached the flush page */
 };
 struct i915_port;
-struct i915_port_file;
-/* The calling process's memory for one ioctl: the user pointers inside an
- * argument (execbuffer object and relocation arrays, pwrite/pread data) are
- * read and written only through these, at the upstream copy_from_user /
- * copy_to_user sites. 0 or -EFAULT. */
-struct i915_port_user {
-    void *ctx;
-    int (*read)(void *ctx, void *dst, uint64_t address, uint32_t bytes);
-    int (*write)(void *ctx, uint64_t address, const void *src, uint32_t bytes);
-};
 
-/* Matches the device through the upstream PCI table (i915_pci.c) and runs
- * the upstream probe on the lease. -ENODEV: not a gen2/gen3 device of the
- * table; -ENOSPC: window too small; -EBUSY: a window entry is in use;
- * -EIO: the engine did not come up (everything already put back). */
+/* Matches the device through the upstream PCI table (i915_pci.c) and binds
+ * the module on the lease. -ENODEV: not a gen2/gen3 device of the table, or
+ * the layer not initialised; -ENOSPC: window or budget too small; -EBUSY: a
+ * window entry is in use or another module is bound; -EIO: the engine did
+ * not come up (everything already put back) or the probe was unwound (the
+ * device stays quarantined and retained by the layer). */
 int i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
-/* A DRM client (Linux drm_open: drm_file, i915_driver_open = i915_gem_open
- * with its default context). pid names the client. */
-int i915_port_open(struct i915_port *, uint32_t pid, struct i915_port_file **);
-/* Linux drm_release: GEM handles closed, i915_driver_postclose. */
-int i915_port_close(struct i915_port_file *);
-/* One i915 or core DRM ioctl with Linux v6.1.100 drm_ioctl semantics:
- * `argument` is the kernel's copy of the caller's argument, exactly
- * _IOC_SIZE(cmd) bytes, read and written in place; the caller copies back
- * i915_port_ioctl_out(cmd) bytes afterwards (also after an error, as
- * drm_ioctl does). 0 or -errno. */
-int i915_port_ioctl(struct i915_port_file *, uint32_t cmd, void *argument, uint32_t bytes, const struct i915_port_user *);
-uint32_t i915_port_ioctl_out(uint32_t cmd, uint32_t bytes);
-/* The X server's half of DRI2SwapBuffers for the kernel's DRM driver
- * (intel2d/i915_drm.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the client's
- * object `handle` at `offset`, written through `user` at address `to`
- * (i915_gem_pread_ioctl waits for the object's rendering first). The
- * driver then needs no Linux UAPI header. 0 or -errno. */
-int i915_port_pread(struct i915_port_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
-                    const struct i915_port_user *);
+/* The bound layer device: linuxdrm_open/linuxdrm_ciuki_register take it. */
+struct linuxdrm_device *i915_port_device(const struct i915_port *);
+/* The X server's half of DRI2SwapBuffers for the kernel's present hook
+ * (intel2d/i915_platform.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the
+ * file's object `handle` at `offset`, written through `user` at address
+ * `to` (i915_gem_pread_ioctl waits for the object's rendering first). The
+ * caller then needs no Linux UAPI header. 0 or -errno. */
+int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
+                    const struct linuxdrm_user *);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,
  * the pixels compared. 0; -EIO for wrong pixels; else the ioctl's error. */
 int i915_port_selftest(struct i915_port *, uint32_t pid, uint32_t color);
-/* Polled progress outside an ioctl: the breadcrumb signalling an interrupt
- * would run, due timers and work items (request retirement). 0, or -EIO
- * once the port faulted. */
+/* Polled progress outside an ioctl (linuxdrm_poll: the polled interrupt
+ * service runs the breadcrumb signalling, due timers and work items). 0,
+ * or -EIO once the device is quarantined. */
 int i915_port_poll(struct i915_port *);
-/* -EBUSY: not proven idle, nothing torn down (retry later); 0: handed back;
- * -EIO: handed back after a fault (the owner stays quarantined until its own
- * start proves the engine); -ENODEV: the lease is lost (use abandon). Every
- * file must be closed first (-EBUSY otherwise). */
+/* -EBUSY: not proven idle (or a file still open), nothing torn down (retry
+ * later); 0: handed back; -EIO: quarantined (everything retained; the owner
+ * stays stopped); -ENODEV: the lease is lost (use abandon). */
 int i915_port_destroy(struct i915_port *);
-/* Only after the lease was revoked (io->valid false): frees the port's
- * software state without any register or GTT access. */
+/* Only after the lease was revoked (io->valid false): the gate refuses
+ * every register and GTT access from now on and the device is quarantined
+ * by the layer (everything it allocated stays retained: the hardware may
+ * still use the pages). 0, or -EBUSY while the lease is valid. */
 int i915_port_abandon(struct i915_port *);
 void i915_port_stats(const struct i915_port *, struct i915_port_stats *);
 #endif
