@@ -146,7 +146,8 @@ static bool visual_of(const struct cm_display *d, struct pipe_screen *screen, st
          * can, as the DRI frontend chooses (Mesa 21.3.9
          * src/gallium/frontends/dri/dri_screen.c:184-215 d/sd_depth_bits_last,
          * 394-402): softpipe takes Z24X8/Z24S8, r300 only X8Z24/S8Z24
-         * (r300_texture.c:192-195). fx-r300 amendment, 2026-11-25. */
+         * (r300_texture.c:192-195), nv30 only S8Z24 (nv30_format.c).
+         * fx-r300 and fx-nv30 amendment, 2026-11-25. */
         enum pipe_format last = d->stencil_bits ? PIPE_FORMAT_Z24_UNORM_S8_UINT : PIPE_FORMAT_Z24X8_UNORM;
         enum pipe_format first = d->stencil_bits ? PIPE_FORMAT_S8_UINT_Z24_UNORM : PIPE_FORMAT_X8Z24_UNORM;
         v->depth_stencil_format =

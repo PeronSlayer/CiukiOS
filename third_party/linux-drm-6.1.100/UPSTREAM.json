@@ -56,6 +56,7 @@
     "drivers/gpu/drm/drm_gem.c": "1c1730dc9193c0b5da820e97b416c07f8ee269857633cfb4c2effebb0de4aebc",
     "drivers/gpu/drm/drm_gem_atomic_helper.c": "e40585be7da4ff60cdd4c62cc8168e9bbe90266a3121a5dd6e5c824e2f89f48f",
     "drivers/gpu/drm/drm_gem_framebuffer_helper.c": "500625dd6d0869ee75b6e298860424237c107dd33ae900fc16ade15425a7aea6",
+    "drivers/gpu/drm/drm_gem_ttm_helper.c": "51e1f6983f520b8777e562eacd774627eaa6c919ac6cc4f6f421a2ab6ef783d8",
     "drivers/gpu/drm/drm_internal.h": "90440ffd3e64458bdc83f6338d2d5211194dbca3fcd23daec886335b838ea593",
     "drivers/gpu/drm/drm_ioctl.c": "c3a364783bb600fd3a5da71bf1f303ebd38be072cffd8876ecf7b653c0a61038",
     "drivers/gpu/drm/drm_kms_helper_common.c": "d0dad8be7cc36c0c77e83f4e21dc8aaa93d5ab962d35b77d9d1f6c20ebd00071",
@@ -100,10 +101,14 @@
     "drivers/video/hdmi.c": "8798b3c7ffa47de3c3c1491c71c1cba3ac0b1d414d65f214f245541c02a9e304",
     "include/asm-generic/ioctl.h": "f5c298423cf337ec430e1a26272bada9fa2f1bd4681847e407ebcad1550977e9",
     "include/drm/display/drm_dp.h": "b59cd8c698da771840f53fcc4927eb1c3e2baa632edc86a0554c6bc7df0d6bc0",
+    "include/drm/display/drm_dp_helper.h": "5dd5816c114d12a5e4132895d4ef7fec6f11d3b18aca8b86c091cb780933628b",
+    "include/drm/display/drm_dp_mst_helper.h": "7e9eb48fc73bb619186f31267406d16684c8f1c0ce5e834db237465c21b9e0b9",
+    "include/drm/drm_aperture.h": "b3c41831cd7f85405690cbb84c72d4ecd85aa1fdc1400d778463b357ce6c9ced",
     "include/drm/drm_atomic.h": "ee1a4eedfee07353fef6e45243e6e2e8085422a58a3ed38f8423789d27fc8659",
     "include/drm/drm_atomic_helper.h": "76bef649be81251bd5f3ca6a5722e2d399f404bff93b6b3ad14b65f003515e4d",
     "include/drm/drm_atomic_state_helper.h": "846712a0409545cb3b61885e2b5d6ba40e324ed7d296c920611646a8d24f7f3c",
     "include/drm/drm_atomic_uapi.h": "0fabc1d74c02a65b37b3d9ac505ec85362cbcb427e297227e3f3e059bec361fe",
+    "include/drm/drm_audio_component.h": "c54c6d12627d3e1a64c7029e2bcb57e5c96eb27025706aa063fd77e98efc3405",
     "include/drm/drm_auth.h": "9a1649de63ab1fa5d91dfb28bc71eaa19311b6beb6e91c47b7298158080133f7",
     "include/drm/drm_blend.h": "46a47b37fcb9dbb1da3f98d58db0075d21b1a0cde21290c5d627d4ace05f044f",
     "include/drm/drm_bridge.h": "51553ddc0abf959058e49cea068e68eef6b8da18155d79895ec2d1e8c5c68d57",
@@ -132,6 +137,7 @@
     "include/drm/drm_gem.h": "d2ba915cf335d584668af4cda5fffc19ac662409ec6e3e7911d377edefb740c8",
     "include/drm/drm_gem_atomic_helper.h": "5496c44b73eb957bb9e2d314a6c2e271fd1ba0e0dfdc29416f304da1ecb6d234",
     "include/drm/drm_gem_framebuffer_helper.h": "92d533fbb8eac741a64dd2f24532998a092c90571e726b7501aa3c5c2dd9bd73",
+    "include/drm/drm_gem_ttm_helper.h": "6e54e3eaa53ccedb304dcf48ee9127f2f2fdfd7e1fe693d21f9d702e25a08c09",
     "include/drm/drm_ioctl.h": "6f9a1dcfa1ba4a75524acee1fd48aeebe9668e2be3dd84e39884cc3aa79c3617",
     "include/drm/drm_lease.h": "9e72865ddc9b616320703180504b8bf4fa25bd5629bcf079a07ccef2677b81bf",
     "include/drm/drm_legacy.h": "a5e3e5013ba5c908aa6e277e3beb011fb24e0b639f42656cd49ec19c277496bc",
@@ -231,8 +237,6 @@
     "lib/sort.c": "4f21a52bb807682c6634e52a2043b94987fc339a3c4c870e14fa38346ef72e71",
     "lib/test_xarray.c": "dc2deff6b559faafffca2cfb547cc8c52e533a1b50b51bf2789b487b1ff760c7",
     "lib/xarray.c": "f7aadc765c69c170df1108eda888e01cad2cd56eab57600d5b559919fc36b494",
-    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5",
-    "drivers/gpu/drm/drm_gem_ttm_helper.c": "51e1f6983f520b8777e562eacd774627eaa6c919ac6cc4f6f421a2ab6ef783d8",
-    "include/drm/drm_gem_ttm_helper.h": "6e54e3eaa53ccedb304dcf48ee9127f2f2fdfd7e1fe693d21f9d702e25a08c09"
+    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5"
   }
 }

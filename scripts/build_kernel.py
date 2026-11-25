@@ -215,6 +215,175 @@ RADEON_KMS_LARGE_STATICS = {"pciidlist"}
 BOOT_STATICS_LIMIT = 16 * 1024
 
 
+# fx-nv30 round 7: the NV30-NV4x/G7x whole module (Linux v6.1.100 nouveau,
+# src/kernel/drivers/video/nv2d/nouveau61, docs/design/f7-family-nvidia-nv30.md
+# section 19) behind one switch, as RADEON_KMS_LINK. stage_nouveau61 always
+# compiles it, combines it against the shared layer library and dry-runs the
+# link (imports, duplicate definitions, large statics, no FPU/SIMD). With the
+# switch on, VMM.ELF gets the module and nv2d's platform glue
+# (nouveau61_platform.c): adapter.c's weak nv2d_nv61_probe and (round 8)
+# nv2d_nv61_backend then resolve; since round 10 (design 22.1) nv2d's 2D
+# start of an NV30+ board binds the module once per mode (after the
+# desktop's first frame, under an Automatic Skip Driver session marker),
+# it stays bound until the 2D owner's stop (mode change, DOS hand-off), and
+# GL clients open and close files on it behind the layer's adapter
+# (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
+# 20.4-20.5). Off until the lead's QEMU boot smoke and the owner's hardware
+# evidence of the bind.
+NOUVEAU61_LINK = False
+# fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
+# credits come with the link switch"): what the image credits and ships
+# because of NOUVEAU61_LINK, and nothing of it while the switch is off.
+# NOUVEAU61_CREDITS are the About rows (group 0, System: docs/credits.md with
+# Status "image" and apps/desktop/credits.inc, same order and text);
+# NOUVEAU61_NOTICES the module tree's notices in /system/licenses
+# (scripts/build_image.py desktop_license_payloads, the Radeon-KMS/VMWGFX
+# form; third_party/linux-nouveau-6.1.100 has no syscall-note file: its one
+# UAPI header, include/uapi/drm/nouveau_drm.h, carries an MIT notice).
+# tests/host/test_nv30_port.py check_link_records fails when the switch and
+# these records disagree, so flipping it without the rows (and the About
+# goldens re-pinned) is caught.
+NOUVEAU61_CREDITS = (
+    ("Linux nouveau DRM module (GeForce FX-7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+)
+NOUVEAU61_NOTICES = {
+    "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
+    "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
+    "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
+    "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+}
+# The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
+# engine, fbdev's presenter, the registry, the MMIO windows and their
+# write-combining aliases, render3d and the DRM framework's close, the
+# layer's kernel side outside its library: linuxdrm/adapter.c and kernel.c,
+# klog) besides the layer library's seam and the kernel libc.
+NOUVEAU61_OWNER_KERNEL_IMPORTS = {
+    "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
+    "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
+    "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
+    "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
+    "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
+    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
+    "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
+    "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
+    "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio",
+    # fx-nv30 round 10 (design 22.1): the bind once per mode after the
+    # desktop's first frame (the shared worker render3d_probe_worker.h: a
+    # kernel task, its wait and fbdev's mode pin) under the Automatic Skip
+    # Driver session marker (attempt.c, a bounded background VFS request).
+    "display_attempt_session", "fbdev_get", "fbdev_render3d_prepare", "fbdev_render3d_prepared",
+    "fs_request_enter", "fs_request_leave", "g_current", "kwait_init", "kwait_wait_until", "kwait_wake_all",
+    "task_create_kernel", "task_reap", "task_sleep_ms", "task_start", "task_yield"}
+# Upstream data the module keeps in .data/.bss at or above the boot-statics
+# limit (tests/host/test_kernel_boot_statics.py): none so far.
+NOUVEAU61_LARGE_STATICS = set()
+
+
+def stage_nouveau61(obj_dir: Path, library=None, kernel_objects=None, jobs: int = 1) -> dict:
+    """fx-nv30 round 7: the staged kernel object of the NV30-NV4x/G7x whole
+    module. The module's units (nv2d/nouveau61/build.py: nvkm, nvif, the
+    nouveau DRM units with the listed changes, the glue) are compiled with
+    the kernel CFLAGS and the recipe's flags, combined by
+    scripts/linuxdrm_combine.py combine_module against the shared layer's
+    library (only nv61_* stays global), and linked with nv2d's platform glue
+    (nouveau61_platform.c) into one relocatable object. With
+    library=(path, renamed names) and the kernel's other objects (main()),
+    its imports are checked against them and it may define nothing they
+    define; without (tests/host/test_nv30_port.py) the layer is compiled
+    here and linked in. jobs > 1 compiles the module's units in parallel
+    (the host test; the kernel build keeps one compiler at a time)."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    layer = runpy.run_path(str(SRC / "drivers/video/linuxdrm/build.py"))
+    recipe = runpy.run_path(str(SRC / "drivers/video/nv2d/nouveau61/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lobjs = []
+    if library is None:
+        for c in layer["sources"]():
+            o = obj_dir / ("ldrm_" + layer["unit_name"](c) + ".o")
+            sh(["clang", *CFLAGS, *layer["flags"](c), *layer["includes"](), "-c", c, "-o", o])
+            lobjs.append(o)
+        lib = obj_dir / "linuxdrm.o"
+        combine["combine_library"](lambda cmd: sh(cmd), lobjs, lib, layer["SEAM"])
+        names = combine["library_symbols"](lib)
+    else:
+        lib, names = library
+        names = list(names)
+    objects = [obj_dir / ("nouveau61_" + recipe["unit_name"](c) + ".o") for c in recipe["sources"]()]
+    commands = [["clang", *CFLAGS, *recipe["flags"](c), *recipe["includes"](), "-c", c, "-o", o]
+                for c, o in zip(recipe["sources"](), objects)]
+    if jobs > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(sh, commands))
+    else:
+        for cmd in commands:
+            sh(cmd)
+    module = recipe["combine"](lambda cmd: sh(cmd), objects, obj_dir / "nouveau61.o", names)
+    # nv2d's platform glue, an ordinary kernel file (a source list of the
+    # build graph: tests/host/test_display_driver_model.py reads it here).
+    owner_sources = [SRC / "drivers/video/nv2d" / name for name in ("nouveau61_platform.c",)]
+    owner = obj_dir / "nv2d_nouveau61_platform.o"
+    sh(["clang", *CFLAGS, "-I", SRC / "include", "-c", *owner_sources, "-o", owner])
+    staged = obj_dir / "nouveau61_staged.o"
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, *([lib] if library is None else []), module, owner])
+    namespaced = {combine["NAMESPACE"] + n for n in names}
+    undefined = {line.split()[-1] for line in nm(staged, "-u")}
+    leftover = undefined - KERNEL_LIBC - NOUVEAU61_OWNER_KERNEL_IMPORTS - namespaced
+    leftover -= {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
+    if leftover:
+        raise SystemExit(f"nouveau61 staged object: undefined {sorted(leftover)}")
+    exported = sorted(line.split()[-1] for line in nm(staged, "-g", "--defined-only"))
+    if library is not None:
+        foreign = [n for n in exported if not n.startswith(("nv61_", "nv2d_nv61_"))]
+        if foreign:
+            raise SystemExit(f"nouveau61 staged object: exports beyond nv61_*/nv2d_nv61_* {foreign[:12]}")
+    if kernel_objects is not None:
+        defined, strong = set(), set()
+        for o in kernel_objects:
+            for line in nm(o, "-g", "--defined-only"):
+                f = line.split()
+                defined.add(f[-1])
+                if len(f) == 3 and f[1] not in "wWvV":
+                    strong.add(f[-1])
+        missing = sorted(undefined - defined - KERNEL_LIBC)
+        if missing:
+            raise SystemExit(f"nouveau61 staged object: not defined by the kernel objects {missing[:12]}")
+        clash = sorted({line.split()[-1] for line in nm(staged, "-g", "--defined-only")
+                        if line.split()[1] not in "wWvV"} & strong)
+        if clash:
+            raise SystemExit(f"nouveau61 staged object: defined twice with the kernel objects {clash[:12]}")
+    large = []
+    for line in subprocess.check_output(["llvm-nm", "-S", "--defined-only", str(staged)], text=True).splitlines():
+        f = line.split()
+        if len(f) == 4 and f[2] in "bBdD" and int(f[1], 16) >= BOOT_STATICS_LIMIT:
+            large.append((f[3], int(f[1], 16)))
+    unexpected = sorted(n for n, _ in large if n not in NOUVEAU61_LARGE_STATICS and
+                        n[len(combine["NAMESPACE"]):] not in NOUVEAU61_LARGE_STATICS)
+    if library is not None and unexpected:
+        raise SystemExit(f"nouveau61 staged object: static objects of {BOOT_STATICS_LIMIT} bytes or more {unexpected}")
+    sizes = subprocess.check_output(["llvm-size", str(staged)], text=True).splitlines()[-1].split()[:3]
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(staged)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("nouveau61 staged object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    print(f"[build-kernel] staged {staged.relative_to(ROOT) if staged.is_relative_to(ROOT) else staged}: "
+          f"{'layer ' + str(len(lobjs)) + ' units + ' if library is None else 'against the shared layer library, '}"
+          f"nouveau61 {len(objects)} units + nv2d platform glue, no FPU/SIMD, text/data/bss {'/'.join(sizes)}, "
+          f"large statics {sorted(large)}, "
+          f"{'linked into VMM.ELF' if NOUVEAU61_LINK else 'not linked into VMM.ELF (NOUVEAU61_LINK)'}")
+    return {"layer_objects": lobjs, "library": names, "objects": objects, "module": module, "owner": owner,
+            "staged": staged, "undefined": undefined, "exported": exported, "sizes": [int(x) for x in sizes],
+            "large": large, "unexpected_large": unexpected}
+
+
 def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
     """fx-r300 rounds 4-5: the staged kernel object of the R300/R4xx whole
     module (docs/design/f7-family-radeon-r300.md sections 12.7 and 13.7).
@@ -837,6 +1006,11 @@ def main(argv: list[str] | None = None) -> int:
     staged_radeon_kms = stage_radeon_kms(OBJ / "radeon_kms", (linuxdrm_lib, linuxdrm_symbols), objs)
     if RADEON_KMS_LINK:
         objs.append(staged_radeon_kms["staged"])
+    # fx-nv30 round 7: the NV30-NV4x/G7x whole module, staged the same way
+    # (see stage_nouveau61) and linked only with NOUVEAU61_LINK.
+    staged_nouveau61 = stage_nouveau61(OBJ / "nouveau61", (linuxdrm_lib, linuxdrm_symbols), objs)
+    if NOUVEAU61_LINK:
+        objs.append(staged_nouveau61["staged"])
     elf = OUT / "VMM.ELF"
     # .f1probes is append-only in the linker script. Its objects must follow
     # the acceptance table, rather than the source filenames. Keep the

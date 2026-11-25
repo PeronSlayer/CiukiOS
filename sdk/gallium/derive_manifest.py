@@ -92,8 +92,14 @@ CORE_LIBRARIES = ['libmesa_util', 'libmesa_format', 'libcompiler', 'libnir', 'li
 # fx-svga round 2: the svga pipe driver and its DRM winsys
 # (src/gallium/drivers/svga/meson.build `libsvga`,
 # src/gallium/winsys/svga/drm/meson.build `libsvgadrm`).
+# fx-nv30 (round 2 oracle -Dgallium-drivers=swrast,nouveau, merged in round 7):
+# the complete nouveau pipe driver and its DRM winsys
+# (src/gallium/drivers/nouveau/meson.build `libnouveau`,
+# src/gallium/winsys/nouveau/drm/meson.build `libnouveauwinsys`); it shares
+# r300's `libgalliumvl_stub`.
 LANE_LIBRARIES = {'r300': ['libr300', 'libradeonwinsys', 'libgalliumvl_stub'],
-                  'svga': ['libsvga', 'libsvgadrm']}
+                  'svga': ['libsvga', 'libsvgadrm'],
+                  'nouveau': ['libnouveau', 'libnouveauwinsys', 'libgalliumvl_stub']}
 # Upstream files a lane's host tests read that no library compiles: Mesa's
 # own unit tests of the lane (src/gallium/drivers/r300/meson.build
 # `r300_compiler_test`, built only with -Dbuild-tests=true).
@@ -101,7 +107,7 @@ LANE_TEST_FILES = {'r300': ['src/gallium/drivers/r300/compiler/tests/' + f for f
     'omod_two_writers.test', 'r300_compiler_tests.c', 'r300_compiler_tests.h',
     'radeon_compiler_optimize_tests.c', 'radeon_compiler_regalloc_tests.c', 'radeon_compiler_util_tests.c',
     'rc_test_helpers.c', 'rc_test_helpers.h', 'regalloc_tex_1d_swizzle.test', 'unit_test.c', 'unit_test.h')]}
-ALL_LIBRARIES = CORE_LIBRARIES + [lib for libs in LANE_LIBRARIES.values() for lib in libs]
+ALL_LIBRARIES = list(dict.fromkeys(CORE_LIBRARIES + [lib for libs in LANE_LIBRARIES.values() for lib in libs]))
 
 
 def ninja_edges(path):
