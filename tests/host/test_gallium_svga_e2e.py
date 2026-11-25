@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""fx-svga round 2 host tier: Gallium svga end to end on the vmwgfx port
+(round 4: the vmwgfx module on the shared linuxdrm layer).
+
+The CiukiOS Gallium module (sdk/gallium/build.py, the sanitizer tier of
+test_gallium_core.py / test_gallium_svga.py: Mesa 21.3.9 st/mesa, the svga
+pipe driver and the svga/drm winsys unchanged, family CG_FAMILY_SVGA, the
+module's libdrm personality libdrm.c) is linked with the host build of the Linux 6.1.100
+vmwgfx port (tests/host/test_vmwgfx_port.py host_build) and the SVGA II
+model (tests/host/vmwgfx_svga_model.h) by tests/host/gallium_svga_e2e_test.c,
+whose cm_display.ioctl channel is the kernel transport: DRM requests go to
+linuxdrm_ioctl, CG_DRM_IOCTL_MAP to vmw_port_map with real page aliasing of
+a memfd that backs all guest memory. Scenarios: VirtualBox VMSVGA10 (VGPU10,
+guest-backed objects, DX context) and VirtualBox legacy VMSVGA (host-backed
+surfaces, GMRs). ASan/UBSan/LSan on every part, the Gallium module
+included; --plain-module links its plain tier instead. Host evidence only
+(no hypervisor)."""
+from pathlib import Path
+import importlib.util
+import os
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SCENARIOS = ('vgpu10', 'legacy',
+             # round 3: the kernel without CG_DRM_IOCTL_PRESENT (-ENOTTY): CPU readback
+             'vgpu10-readback', 'legacy-readback')
+
+
+def main():
+    gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
+    port_test = load('vmwgfx_port_test', ROOT / 'tests/host/test_vmwgfx_port.py')
+    # Mesa 21.3.9's TGSI path over-read a caller's stack array
+    # (st_glsl_to_tgsi.cpp:6705: memcpy of VARYING_SLOT_TESS_MAX bytes from
+    # st_program.c:626's input_to_index[VERT_ATTRIB_MAX] or :1058's
+    # inputMapping[VARYING_SLOT_MAX]); svga takes that path, softpipe (NIR)
+    # does not. sdk/gallium/build.py compiles the listed fix (PATCHES,
+    # third_party/mesa-21.3.9/PATCHES.md; decision S11.13) with every
+    # sanitizer check of the tier on, so the module's sanitizer tier runs
+    # here without an exemption.
+    sanitized = '--plain-module' not in sys.argv
+    gout = ROOT / 'build/host' / ('gallium-core-sanitize' if sanitized else 'gallium-core')
+    gallium.build(gout, sanitize=sanitized, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
+    # Round 4: the kernel half is the shared linuxdrm layer and the vmwgfx
+    # module on it, built and linked as test_vmwgfx_port.py's host tier
+    # builds them (ASan+UBSan; the vendored Linux units without UBSan's
+    # alignment and shift-base checks, as Linux builds them on x86: on a
+    # 64-bit host vmw_gmr2_bind stores 64-bit PPNs at 4-byte alignment,
+    # vmwgfx_gmr.c:85-88).
+    pout = ROOT / 'build/host/vmwgfx-port-e2e'
+    module, lib, common = port_test.kernel_side('address,undefined', pout)
+    binary = ROOT / 'build/host/gallium-svga-e2e'
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    harness = pout / 'gallium_svga_e2e_test.o'
+    # -Wno-unused-function: the model header's helpers this harness does not call.
+    subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                    *gallium.SANITIZE, '-mllvm', '-asan-globals-live-support=0',
+                    '-DCIUKI_VMW_HOST_TEST', '-I', str(ROOT / 'src/kernel/drivers/video/vmwaresvga/vmwgfx'),
+                    '-I', str(ROOT / 'tests/host'), '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'),
+                    '-c', str(ROOT / 'tests/host/gallium_svga_e2e_test.c'), '-o', str(harness)], check=True)
+    link = [f for f in common if f not in ('-mllvm', '-asan-globals-live-support=0')]
+    subprocess.run(['clang', *link, str(harness), str(module), str(lib), str(gout / 'libciuki-gallium.so'),
+                    '-pthread', f'-Wl,-rpath,{gout}', '-o', str(binary)], check=True)
+    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:allow_user_segv_handler=1',
+               UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
+    for key in ('GALLIUM_DRIVER', 'SVGA_VGPU10', 'SVGA_FORCE_HOST_BACKED', 'SVGA_FORCE_COHERENT',
+                'SVGA_FORCE_KERNEL_UNMAPS', 'SVGA_NO_LOGGING'):
+        env.pop(key, None)
+    only = [a for a in sys.argv[1:] if not a.startswith('-')]
+    for scenario in SCENARIOS:
+        if only and scenario not in only:
+            continue
+        r = subprocess.run([str(binary), scenario], capture_output=True, text=True, env=env, timeout=600)
+        sys.stdout.write(r.stdout)
+        if r.returncode:
+            sys.stdout.write(r.stderr[-20000:])
+            raise SystemExit(f'scenario {scenario}: exit {r.returncode}')
+    print(f'PASS gallium svga end to end: {len(only) if only else len(SCENARIOS)} scenarios', flush=True)
+
+
+if __name__ == '__main__':
+    main()

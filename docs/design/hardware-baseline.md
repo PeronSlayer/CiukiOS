@@ -370,8 +370,16 @@ the families from the script's `FAMILIES` table and checks every ID against the
 driver's own match site (`display_match` tables, `SAVAGE_DEVICE`/`RADEON_CHIPS`
 X-macros, the `*_match`/`*_detect` functions); a driver ID in no family, a
 listed ID the driver does not match, or one ID claimed by two families stops
-generation. Families with no CiukiOS driver yet (RTL8169, SiS900, forcedeth,
-Crystal CS46xx/CS4281, AMD IDE) take their IDs from the Linux tables the matrix
+generation. The RTL8169 PCI aliases (including historical MAC 01/TBI),
+first PCIe MAC 11, SiS900/7016 and eleven forcedeth MACs through MCP04 now
+point at their production match sites (Linux v6.12 ports plus the historical
+Linux v2.6.20-rc7 MAC 01 adaptation).
+Their host models establish implementation coverage, not board qualification.
+Unported later r8169 PCIe and MCP51/later families have separate absent rows with
+the complete remaining v6.12 PCI tables; original 2004 RTL8168/8111 XID
+correspondence remains open (see `rtl8169-port.md`).
+Families with no CiukiOS driver yet (Crystal CS46xx/CS4281, AMD IDE)
+take their IDs from the Linux tables the matrix
 names; `check --upstream-root` re-verifies them against an extracted tree.
 
 **IDs.** A PCI/USB entry is vendor and device, optionally the subsystem

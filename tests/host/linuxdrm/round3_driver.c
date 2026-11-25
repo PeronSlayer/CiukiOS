@@ -31,10 +31,10 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_device.h>
 #include <drm/drm_file.h>
+#include <drm/drm_vma_manager.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_managed.h>
-#include <drm/drm_vma_manager.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode_config.h>
@@ -624,6 +624,31 @@ int ciuki_r3_ttm_dma_alloc(void *arg)
     return 0;
 }
 
+/* Round 5 (fx-nv30 amendment 8, doc 14.5): kernel-owned command memory as
+ * a TTM kernel object (ttm_bo_type_kernel): ttm_bo_init_reserved gives a
+ * vma node (mmap offset) only to device and sg objects (ttm_bo.c), so no
+ * client MAP can name it; the kernel maps it (ttm_bo_kmap) wherever it
+ * lives, and it moves and is evicted like any TTM object. */
+int ciuki_r3_ttm_kernel_bo(void *arg)
+{
+    (void)arg;
+    struct r3_bo *bo = kzalloc(sizeof(*bo), GFP_KERNEL);
+    T(bo);
+    struct ttm_placement pl = placement_of(&place_tt);
+    drm_gem_private_object_init(&r3->drm, &bo->tbo.base, 3 * PAGE_SIZE);
+    TE(ttm_bo_init_validate(&r3->bdev, &bo->tbo, ttm_bo_type_kernel, &pl, 0, false, NULL, NULL, r3_bo_destroy));
+    T(bo->tbo.type == ttm_bo_type_kernel && !drm_vma_node_offset_addr(&bo->tbo.base.vma_node));
+    T(bo->tbo.resource->mem_type == TTM_PL_TT);
+    TE(bo_pattern(bo, 0xc0de, true));
+    TE(bo_validate(bo, &place_vram));                /* moved: contents kept, still no offset */
+    T(bo->tbo.resource->mem_type == TTM_PL_VRAM && !drm_vma_node_offset_addr(&bo->tbo.base.vma_node));
+    TE(bo_pattern(bo, 0xc0de, false));
+    TE(bo_validate(bo, &place_sys));
+    TE(bo_pattern(bo, 0xc0de, false));
+    ttm_bo_put(&bo->tbo);
+    return 0;
+}
+
 /* AGP: the TTM AGP backend binds the object's pages through the layer's
  * agp_* into the platform's GATT; unbind clears; the semantics of the
  * upstream API around it. */
@@ -632,6 +657,9 @@ int ciuki_r3_agp(void *arg)
     struct r3_agp_report *rep = arg;
     int err;
     T(r3->agp && r3->agp_info.chipset == SUPPORTED && r3->agp_info.aper_size == 64);
+    /* Round 5 (fx-r300 D17): the host bridge's PCI function, as backend.c fills it. */
+    T(r3->agp_info.device && r3->agp_info.device->vendor == 0x8086 && r3->agp_info.device->device == 0x1130 &&
+      r3->agp_info.device->class >> 8 == PCI_CLASS_BRIDGE_HOST && !r3->agp_info.device->subsystem_vendor);
     T(!agp_backend_acquire(NULL));                    /* held by the device */
     struct r3_bo *bo = bo_create(6 * PAGE_SIZE, &place_tt, &err);
     T(bo && !err && ttm_agp_is_bound(bo->tbo.ttm));
@@ -647,13 +675,30 @@ int ciuki_r3_agp(void *arg)
     rep->unbinds = r3->unbinds;
     T(!rep->gatt_after_unbind(rep->ctx, rep->bound_start));
     /* Upstream v6.1.100 ttm_agp_backend.c:87-99: ttm_agp_unbind of a bound
-     * object unbinds and keeps agp_be->mem, and ttm_agp_bind returns 0 at
-     * once while mem is set (:58-59), so moving the object back into TT
-     * does not enter its pages into the GATT again. Recorded as upstream
-     * behaviour (docs/design/gpu-platform-complete.md 12.4), not changed. */
+     * object unbinds and keeps agp_be->mem, and ttm_agp_bind returned 0 at
+     * once while mem was set (:58-59), so moving the object back into TT
+     * did not enter its pages into the GATT again (unchanged in mainline,
+     * 2026). Round 5, lead decision N8: the listed patch 0001 binds the
+     * kept agp_memory again with the object's current pages at its new
+     * place (doc 14.4). */
     TE(bo_validate(bo, &place_tt));
-    rep->rebind_gatt = rep->gatt_after_unbind(rep->ctx, (u32)bo->tbo.resource->start);
+    rep->rebind_start = (u32)bo->tbo.resource->start;
+    rep->rebind_gatt = rep->gatt_after_unbind(rep->ctx, rep->rebind_start);
     rep->rebind_bound = bo->tbo.ttm && ttm_agp_is_bound(bo->tbo.ttm);
+    rep->rebind_pages_ok = 1;
+    for (u32 p = 0; p < 6; p++)
+        if (rep->gatt_after_unbind(rep->ctx, rep->rebind_start + p) != ((u32)bo->tbo.ttm->pages[p]->bus_ciuki | 1u))
+            rep->rebind_pages_ok = 0;
+    TE(bo_pattern(bo, 0xa6a6, false));               /* the contents survived the trip */
+    /* A second trip out of TT and back: the same agp_memory again. */
+    TE(bo_validate(bo, &place_sys));
+    T(!rep->gatt_after_unbind(rep->ctx, rep->rebind_start));
+    TE(bo_validate(bo, &place_tt));
+    rep->rebind_twice_ok = rep->gatt_after_unbind(rep->ctx, (u32)bo->tbo.resource->start) ==
+                           ((u32)bo->tbo.ttm->pages[0]->bus_ciuki | 1u);
+    /* Destroyed while bound: ttm_agp_destroy's first unbind keeps the
+     * agp_memory, the second (patch 0001) frees it (no leak, checked by the
+     * host after the unbind of the device). */
     ttm_bo_put(&bo->tbo);
     /* Direct API semantics (generic.c): user types only, the limit, bind. */
     T(!agp_allocate_memory(r3->agp, 4, AGP_NORMAL_MEMORY));
@@ -774,6 +819,52 @@ static int ri_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *fi
     long r = dma_fence_wait_timeout(ri_last, true, msecs_to_jiffies(args->timeout_ms));
     args->result = r;
     return r < 0 ? (int)r : 0;
+}
+
+/* Round 5: a verifier's sync (linuxdrm_vsync, doc 14.2) on this module's
+ * fences: the prefix is "queued" by emitting a fence the hardware model
+ * completes (or one it never completes); the engines answer idle at the
+ * third poll (or never, or with an error). */
+static struct r3_vsync_report *rv;
+static struct dma_fence *rv_queue(void *ctx, u32 range, u32 word)
+{
+    if (ctx != rv || range != 2 || word != 17) return ERR_PTR(-EINVAL);
+    rv->queued++;
+    if (rv->mode == R3_VSYNC_NOTHING || rv->mode == R3_VSYNC_IDLE_ERR) return NULL;
+    if (rv->mode == R3_VSYNC_ERROR) return ERR_PTR(-ENOSPC);
+    struct ri_fence *f = kzalloc(sizeof(*f), GFP_KERNEL);
+    if (!f) return ERR_PTR(-ENOMEM);
+    if (!ri_context) ri_context = dma_fence_context_alloc(1);
+    unsigned long fl;
+    spin_lock_irqsave(&ri_fence_lock, fl);
+    f->seq = ++ri_seq;
+    dma_fence_init(&f->base, &ri_fence_ops, &ri_fence_lock, ri_context, f->seq);
+    if (rv->mode != R3_VSYNC_STUCK) list_add_tail(&f->node, &ri_fences);
+    else INIT_LIST_HEAD(&f->node);
+    spin_unlock_irqrestore(&ri_fence_lock, fl);
+    rv->seq = f->seq;
+    if (rv->mode != R3_VSYNC_STUCK) rv->emit(rv->ctx, f->seq);
+    return &f->base;                     /* the creation reference: the layer drops it */
+}
+static int rv_idle(void *ctx)
+{
+    if (ctx != rv) return -EINVAL;
+    rv->idle_polls++;
+    if (rv->mode == R3_VSYNC_IDLE_ERR) return -EIO;
+    if (rv->mode == R3_VSYNC_BUSY) return -EBUSY;
+    return rv->idle_polls >= 3 ? 0 : -EBUSY;
+}
+int ciuki_r3_vsync(void *arg)
+{
+    rv = arg;
+    const struct linuxdrm_vsync v = { rv, rv_queue, rv_idle };
+    rv->result = linuxdrm_vsync(&v, 2, 17, rv->mode >= R3_VSYNC_STUCK ? 40 : 3000);
+    rv->completed = rv->seq && (s32)(READ_ONCE(ciuki_r3_hw.fence_done) - rv->seq) >= 0;
+    /* Refusals: a record without queue_prefix, a zero or unbounded timeout. */
+    const struct linuxdrm_vsync bad = { rv, NULL, rv_idle };
+    T(linuxdrm_vsync(&bad, 2, 17, 100) == -EINVAL && linuxdrm_vsync(NULL, 2, 17, 100) == -EINVAL);
+    T(linuxdrm_vsync(&v, 2, 17, 0) == -EINVAL && linuxdrm_vsync(&v, 2, 17, 10001) == -EINVAL);
+    return 0;
 }
 
 /* wait_event on the module's own queue, woken by the handler. */

@@ -35,10 +35,10 @@ _Static_assert(sizeof(struct cg_drm_map) == sizeof(struct ciuki_drm_map) && CG_S
 _Static_assert(sizeof(struct cg_drm_unmap) == sizeof(struct ciuki_drm_unmap) &&
                CG_SAME(cg_drm_unmap, ciuki_drm_unmap, address) && CG_SAME(cg_drm_unmap, ciuki_drm_unmap, bytes),
                "unmap record");
-_Static_assert(sizeof(struct cg_drm_present) == sizeof(struct ciuki_drm_present_bo) &&
-               CG_SAME(cg_drm_present, ciuki_drm_present_bo, handle) && CG_SAME(cg_drm_present, ciuki_drm_present_bo, offset) &&
-               CG_SAME(cg_drm_present, ciuki_drm_present_bo, pitch) && CG_SAME(cg_drm_present, ciuki_drm_present_bo, width) &&
-               CG_SAME(cg_drm_present, ciuki_drm_present_bo, height) && CG_SAME(cg_drm_present, ciuki_drm_present_bo, cpp),
+_Static_assert(sizeof(struct cg_drm_present) == sizeof(struct ciuki_drm_present) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, handle) && CG_SAME(cg_drm_present, ciuki_drm_present, offset) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, pitch) && CG_SAME(cg_drm_present, ciuki_drm_present, width) &&
+               CG_SAME(cg_drm_present, ciuki_drm_present, height) && CG_SAME(cg_drm_present, ciuki_drm_present, cpp),
                "present record");
 
 static int cg_drm_wire(void *opaque, cm_exchange exchange, unsigned request, void *data, size_t bytes) {

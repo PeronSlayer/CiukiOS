@@ -53,6 +53,7 @@ struct cg_family {
 
 extern const struct cg_family *const cg_families[];
 extern const struct cg_family cg_softpipe_family;
+extern const struct cg_family cg_svga_family; /* fx-svga round 2 (svga.c) */
 
 /* The software winsys (winsys_sw.c): display targets in process memory; its
  * displaytarget_display copies into the cm_display passed as the context

@@ -196,6 +196,12 @@ static void refuse(struct drm_device *dev, const char *what)
     drm_dbg_kms(dev, "%s refused: KMS objects of this module are never committed (D3)\n", what);
     ldrm_record("[linuxdrm] %s refused: objects-only KMS policy (D3)", what);
 }
+/* Round 5: a module without fb_create (vmwgfx's mode configuration without
+ * its KMS unit) would make drm_internal_framebuffer_create call NULL;
+ * Linux never meets it because every KMS driver sets the hook. */
+static struct drm_framebuffer *g_fb_create(struct drm_device *dev, struct drm_file *f,
+                                           const struct drm_mode_fb_cmd2 *cmd)
+{ (void)f; (void)cmd; refuse(dev, "framebuffer without fb_create"); return ERR_PTR(-EOPNOTSUPP); }
 static int g_atomic_commit(struct drm_device *dev, struct drm_atomic_state *state, bool nonblock)
 { (void)state; (void)nonblock; refuse(dev, "atomic commit"); return -EACCES; }
 static int g_set_config(struct drm_mode_set *set, struct drm_modeset_acquire_ctx *ctx)
@@ -278,6 +284,7 @@ int ldrm_kms_bind(struct linuxdrm_device *ld)
     struct drm_mode_config_funcs *mc = guard_dup(g, dev->mode_config.funcs, sizeof(*mc));
     if (!mc) return -ENOMEM;
     if (mc->atomic_commit) mc->atomic_commit = g_atomic_commit;
+    if (!mc->fb_create) mc->fb_create = g_fb_create;
     dev->mode_config.funcs = mc;
     struct drm_crtc *crtc;
     drm_for_each_crtc(crtc, dev) {

@@ -26,6 +26,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -60,14 +61,30 @@ MANIFEST = HERE / 'manifest.json'
 # meson does, inside --start-group/--end-group (the glue comes first).
 LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse41', 'libglsl', 'libglcpp',
               'libgallium', 'libws_null', 'libsoftpipe', 'libnir', 'libcompiler', 'libglapi_static',
-              'libmesa_format', 'libmesa_util']
+              'libmesa_format', 'libmesa_util',
+              # fx-svga round 2: the svga pipe driver and its DRM winsys (Mesa's
+              # libgallium_dri links them for -Dgallium-drivers=svga:
+              # src/gallium/targets/dri/meson.build, driver_svga).
+              'libsvga', 'libsvgadrm']
 
 # CiukiOS glue (platform code, MIT): frontend, software winsys, families;
 # fx-gpuplat round 2: the libdrm personality, the device registry with the
 # CONTROL_REF wire of the hardware families, and the copied-device adapter
 # of the classic module (sdk/mesa/device.c, compiled unchanged into both
 # modules: docs/design/gpu-platform-complete.md 7.2).
-GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c']
+GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
+        # fx-svga round 2: the VMware SVGA3D family; round 3: the buffer
+        # object behind its READ transfers (the GPU present, decision S11.2).
+        'svga.c', 'svga_transfer.c']
+
+# Forced includes per library (C units only). fx-svga round 2: the svga/drm
+# winsys maps buffer objects with os_mmap/os_munmap on its DRM descriptor
+# (vmw_screen_ioctl.c:691, :664, :717; util/os_mman.h inlines mmap/munmap),
+# bound to the libdrm personality by drm_platform.h as
+# docs/design/gpu-platform-complete.md 7.4 specifies (listed in
+# third_party/mesa-21.3.9/PATCHES.md). Its other descriptor calls (fstat,
+# os_dupfd_cloexec, close) act on the personality's real descriptor.
+LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h')]}
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -94,6 +111,21 @@ UPSTREAM_SANITIZE = ['-fno-sanitize=null,object-size']
 # 32-bit immediate at the current byte of the instruction stream, which is
 # how x86 encodes it; UBSan's `alignment` check reports every such store.
 UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment']}
+
+# Listed changes to upstream code (third_party/mesa-21.3.9/PATCHES.md,
+# "Changes to upstream files"): unified diffs against the vendored tree,
+# applied exactly (--fuzz=0) to a copy in build/external, which every
+# profile and tier compiles in place of the vendored file; the vendored
+# files stay byte-identical to the release archive. The copy is compiled
+# with -iquote of the vendored file's directory, so its quoted includes
+# resolve as they do for the original.
+# fx-svga round 3 (decision S11.13 of docs/design/f7-family-vmware-svga3d.md):
+# st_translate_program copied sizeof its own inputMapping[VARYING_SLOT_TESS_MAX]
+# from the caller's smaller array (st_glsl_to_tgsi.cpp:6705; callers
+# st_program.c:626 VERT_ATTRIB_MAX, :1058 VARYING_SLOT_MAX): the copy takes
+# only the caller's entries. No sanitizer exemption remains for it.
+PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch',)}
+PATCHED = ROOT / 'build/external/mesa-21.3.9-ciuki'
 
 
 def manifest():
@@ -189,11 +221,33 @@ def _source(ref, gen):
     return (MESA if kind == 'src' else gen) / rel
 
 
+def patched(ref):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the vendored
+    file or a patch changes."""
+    rel = ref.split(':', 1)[1]
+    src = MESA / rel
+    patches = [HERE / 'patches' / n for n in PATCHES[ref]]
+    key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + '.stamp')
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + '.new')
+    shutil.copyfile(src, staging)
+    for patch in patches:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    os.replace(staging, out)
+    stamp.write_text(json.dumps({'key': key}) + '\n')
+    return out
+
+
 def _toolchain(lang):
     return {'c': 'clang', 'asm': 'clang', 'c++': 'clang++'}[lang]
 
 
-def unit_commands(folder, profile='host', sanitize=False, m=None):
+def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpipe'):
     """[(library, object, command, source)] for every manifest unit of a
     profile (profiles.py: 'host', 'ciuki-i686', 'pe'). The i686 profiles
     compile the same units with their own configuration (profiles.PROBES),
@@ -208,7 +262,7 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
     config = m['host_profile']['defines'] if profile == 'host' else profiles.profile_defines(profile, m)
     out = []
     for lib, groups in m['units'].items():
-        if profile != 'host' and lib in profiles.OMITTED_LIBRARIES:
+        if profile != 'host' and (lib in profiles.OMITTED_LIBRARIES or lib in profiles.family_omitted_libraries(family)):
             continue
         for g in groups:
             if profile != 'host' and g['lang'] == 'asm':
@@ -220,17 +274,24 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
                 flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE + UPSTREAM_SANITIZE + ['-g']
             else:
                 flags += ['-g']
-            extra = HOST_C_EXTRA if g['lang'] == 'c' and profile == 'host' else []
+            extra = []
+            if g['lang'] == 'c':
+                extra = (HOST_C_EXTRA if profile == 'host' else []) + LIBRARY_FORCED_INCLUDES.get(lib, [])
             includes = [a for ref in g['includes'] for a in ('-I', _include(ref, gen))]
             for src in g['sources']:
-                if profile != 'host' and src in profiles.EXCLUDED_UNITS[profile]:
+                if profile != 'host' and (src in profiles.EXCLUDED_UNITS[profile] or
+                                          src in profiles.FAMILY_EXCLUDED_UNITS.get(family, {})):
                     continue
                 path = _source(src, gen)
+                quote = []
                 if profile != 'host' and src in profiles.REPLACED_UNITS:
                     path = profiles.REPLACED_UNITS[src]
+                elif src in PATCHES:
+                    quote = ['-iquote', str(path.parent)]
+                    path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) if sanitize else []
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *includes,
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
                        '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     return out
@@ -275,6 +336,9 @@ def glue_command(folder, source, sanitize=False, m=None):
                 '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
+    # fx-svga round 2: svga_winsys.h and the SVGA device headers it includes.
+    includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
+                 '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + '.o')
     cmd = ['clang', *flags, *m['host_profile']['defines'], *HOST_C_EXTRA, *includes,
            '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(HERE / source), '-o', str(obj)]
@@ -355,7 +419,7 @@ def link_module(folder, sanitize=False):
 
 # ---- CiukiOS i686 profiles (fx-gpuplat round 4; profiles.py) ---------------
 
-def profile_glue_command(folder, source, profile, m=None):
+def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
     """A CiukiOS glue or platform unit of an i686 profile: the profile's
     toolchain flags and configuration, libosmesa_st's includes (upstream
     directories as system headers, as in the host glue), -Wextra -Werror."""
@@ -379,29 +443,37 @@ def profile_glue_command(folder, source, profile, m=None):
                 '-I', str(ROOT / 'src/kernel/include')]
     includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
+    # The svga family's glue (svga.c: svga_winsys.h and the device headers),
+    # as glue_command gives the host module.
+    includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
+                 '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + ('-cxx' if lang == 'c++' else '') + '.o')
-    cmd = ['clang++' if lang == 'c++' else 'clang', *flags, *profiles.profile_defines(profile, m), *includes,
-           *profiles.target_flags(profile, lang),
+    cmd = ['clang++' if lang == 'c++' else 'clang', *flags, *profiles.profile_defines(profile, m),
+           profiles.family_define(family), *includes, *profiles.target_flags(profile, lang),
            '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(HERE / source), '-o', str(obj)]
     return obj, cmd
 
 
-def profile_glue_sources(profile):
-    return GLUE + profiles.PLATFORM_UNITS[profile]
+def profile_glue_sources(profile, family='softpipe'):
+    omitted = profiles.family_omitted_glue(family)
+    return [s for s in GLUE if s not in omitted] + profiles.PLATFORM_UNITS[profile]
 
 
-def build_profile(folder, profile, jobs=4):
+def build_profile(folder, profile, jobs=4, family='softpipe'):
     """Generate, compile and archive one i686 profile; then link its module
-    (profiles.link_native / profiles.link_pe). Returns the module path."""
+    (profiles.link_native / profiles.link_pe). Returns the module path.
+    `family` (D1): softpipe's module, or a hardware family's (the core,
+    softpipe and that family; profiles.FAMILY_LIBRARIES); one output folder
+    per family."""
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / '.build.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         m = manifest()
         generate(folder, m)
-        jobs_list = unit_commands(folder, profile=profile, m=m)
-        sources = profile_glue_sources(profile)
-        glue = [profile_glue_command(folder, s, profile, m) for s in sources]
+        jobs_list = unit_commands(folder, profile=profile, m=m, family=family)
+        sources = profile_glue_sources(profile, family)
+        glue = [profile_glue_command(folder, s, profile, m, family) for s in sources]
         all_jobs = jobs_list + [('glue', obj, cmd, HERE / s) for (obj, cmd), s in zip(glue, sources)]
         with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
             rebuilt = sum(pool.map(_compile, all_jobs))
@@ -414,12 +486,13 @@ def build_profile(folder, profile, jobs=4):
             target = libdir / (name + '.a')
             if rebuilt or not target.exists():
                 _archive(target, objs)
-        print(f'Gallium core ({profile}): {len(jobs_list)} upstream units + {len(glue)} glue units '
+        print(f'Gallium core ({profile}, {family}): {len(jobs_list)} upstream units + {len(glue)} glue units '
               f'({rebuilt} compiled) -> {libdir}', flush=True)
-        libraries = [libdir / (lib + '.a') for lib in LINK_ORDER if lib not in profiles.OMITTED_LIBRARIES]
+        omitted = profiles.OMITTED_LIBRARIES | profiles.family_omitted_libraries(family)
+        libraries = [libdir / (lib + '.a') for lib in LINK_ORDER if lib not in omitted]
         if profile == 'ciuki-i686':
             return profiles.link_native(folder, libdir / 'libciuki-gallium-glue.a', libraries)
-        return profiles.link_pe(folder, libdir / 'libciuki-gallium-glue.a', libraries)
+        return profiles.link_pe(folder, libdir / 'libciuki-gallium-glue.a', libraries, profiles.module_name(family))
 
 
 if __name__ == '__main__':
@@ -429,10 +502,12 @@ if __name__ == '__main__':
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--generate-only', action='store_true')
     ap.add_argument('--profile', choices=profiles.PROFILES, default='host')
+    ap.add_argument('--family', choices=profiles.MODULE_FAMILIES, default='softpipe',
+                    help='the module of an i686 profile (lead decision D1)')
     args = ap.parse_args()
     if args.generate_only:
         print(generate(args.out))
     elif args.profile != 'host':
-        print(build_profile(args.out, args.profile, args.jobs))
+        print(build_profile(args.out, args.profile, args.jobs, args.family))
     else:
         print(build(args.out, args.sanitize, args.jobs))

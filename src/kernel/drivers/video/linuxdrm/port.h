@@ -81,6 +81,10 @@ struct ldrm_state {
     /* Held locks, innermost last (the unwind releases the frame's). */
     struct spinlock *locks[LDRM_LOCK_DEPTH];
     unsigned nlocks;
+    /* fx-nv30 round 4 (amendment 13 of gpu-platform-complete.md): which held
+     * locks are sleeping locks (mutex, ww_mutex); a wait step under only
+     * those runs deferred work, as Linux's workqueue threads would. */
+    unsigned char lock_sleeping[LDRM_LOCK_DEPTH];
     uint32_t reply_bytes;               /* extent written into the window */
     struct linuxdrm_device *binding;    /* the bind in progress (drm_dev_register) */
     unsigned rcu_nesting, srcu_nesting;

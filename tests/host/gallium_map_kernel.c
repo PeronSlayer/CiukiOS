@@ -193,12 +193,21 @@ static void slot_release(struct slot *s)
 }
 static int o_unmap(void *ctx, void *cookie) { (void)ctx; slot_release(cookie); return 0; }
 static uint32_t fb_pixels[256 * 64];
-static int o_present(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm_present_bo *r, const struct linuxdrm_bo_view *v)
+/* Round 5: the one PRESENT hook (record + lease); this owner presents with
+ * the CPU through the adapter's view of the object (linuxdrm_ciuki_present_view). */
+static int o_present(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm_present *r,
+                     const struct ciuki_drm_info *lease)
 {
-    (void)ctx; (void)f;
-    if (r->width > 256 || r->height > 64 || r->cpp != 4 || v->iomem) return -EINVAL;
+    (void)ctx;
+    if (r->width > 256 || r->height > 64 || r->cpp != 4 || r->width > lease->width || r->height > lease->height)
+        return -EINVAL;
+    struct linuxdrm_bo_view v;
+    int e = linuxdrm_ciuki_present_view(f, r, &v);
+    if (e) return e;
+    if (v.iomem) { linuxdrm_ciuki_present_view_end(f, &v); return -EINVAL; }
     for (uint32_t y = 0; y < r->height; y++)
-        memcpy(&fb_pixels[y * 256], (const char *)v->pixels + r->offset + (size_t)y * r->pitch, (size_t)r->width * 4);
+        memcpy(&fb_pixels[y * 256], (const char *)v.pixels + r->offset + (size_t)y * r->pitch, (size_t)r->width * 4);
+    linuxdrm_ciuki_present_view_end(f, &v);
     presents++;
     return 0;
 }

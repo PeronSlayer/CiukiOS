@@ -47,6 +47,16 @@ CORE_UNITS = ("drm_drv.c", "drm_file.c", "drm_ioctl.c", "drm_auth.c", "drm_gem.c
 TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_bo_vm.c", "ttm_module.c", "ttm_execbuf_util.c",
              "ttm_range_manager.c", "ttm_resource.c", "ttm_pool.c", "ttm_device.c", "ttm_sys_manager.c",
              "ttm_agp_backend.c")
+# fx-nv30 round 4 (amendment 9 of gpu-platform-complete.md, lead decision 7
+# of fx-nv30 round 4): the GEM helpers of TTM drivers (drivers/gpu/drm/
+# Makefile: drm_ttm_helper-y := drm_gem_ttm_helper.o), compiled once here
+# for every TTM module (nouveau takes their addresses, nouveau_gem.c:215-217,
+# nouveau_drm.c:1269).
+TTM_HELPER_UNITS = ("drm_gem_ttm_helper.c",)
+# fx-gpuplat round 5 (doc 14.3): the DMA pool allocator (mm/Makefile:
+# obj-$(CONFIG_DMA_POOL) += dmapool.o), compiled once for every module that
+# carves small coherent blocks (vmwgfx_cmdbuf.c's command-buffer headers).
+MM_UNITS = ("dmapool.c",)
 FENCE_UNITS = ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c")
 LIB_UNITS = ("idr.c", "radix-tree.c", "xarray.c", "rbtree.c")
 # Round 4 (doc 13.2): the KMS object core as drivers/gpu/drm/Makefile v6.1.100
@@ -67,14 +77,54 @@ KMS_HELPER_UNITS = ("drm_bridge_connector.c", "drm_crtc_helper.c", "drm_encoder_
                     "drm_gem_framebuffer_helper.c", "drm_atomic_state_helper.c", "drm_damage_helper.c",
                     "drm_format_helper.c", "drm_self_refresh_helper.c", "drm_rect.c")
 KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist.c", "drivers/i2c/algos/i2c-algo-bit.c")
+# Listed changes to upstream code (third_party/linux-drm-6.1.100/PATCHES.md,
+# "Patches", round 5): unified diffs against the vendored tree, applied
+# exactly (--fuzz=0) to a copy in build/external that every build of the
+# layer compiles in place of the vendored file; the vendored files stay
+# byte-identical to the release archive. N8 (lead decision, round 5): an
+# object moved back into TT is bound into the GATT again.
+PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",)}
+PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
 GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c")
 SEAM = ("linuxdrm_*",)
 
 
-def upstream():
+def patched(path):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the
+    vendored file or a patch changes; `path` is the vendored file."""
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    rel = Path(path).relative_to(LINUX).as_posix()
+    patches = [HERE / "patches" / n for n in PATCHES[rel]]
+    key = hashlib.sha256(Path(path).read_bytes() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + ".stamp")
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + ".new")
+    shutil.copyfile(path, staging)
+    for patch in patches:
+        subprocess.run(["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-i", str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    staging.replace(out)
+    stamp.write_text(json.dumps({"key": key}) + "\n")
+    return out
+
+
+def _vendored_upstream():
     return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
+            [DRM / n for n in TTM_HELPER_UNITS] + [LINUX / "mm" / n for n in MM_UNITS] +
             [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS] +
             [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA])
+
+
+def upstream():
+    """The upstream units, a patched copy in place of each unit PATCHES
+    lists."""
+    return [patched(f) if f.relative_to(LINUX).as_posix() in PATCHES else f for f in _vendored_upstream()]
 
 
 def sources():

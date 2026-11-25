@@ -63,14 +63,16 @@ static const struct linuxdrm_platform platform = {
 #define UBASE 0x10000000u
 static unsigned char umem[1u << 20];
 static uint32_t ubrk = UBASE;
-static int u_read(void *ctx, void *dst, uint32_t a, uint32_t n)
+/* struct linuxdrm_user carries 64-bit addresses (fx-svga N-S1, merged in
+ * round 5): this harness's 32-bit user window. */
+static int u_read(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
 {
     (void)ctx;
     if (a < UBASE || n > sizeof(umem) || a - UBASE > sizeof(umem) - n) return -14;
     memcpy(dst, umem + (a - UBASE), n);
     return 0;
 }
-static int u_write(void *ctx, uint32_t a, const void *src, uint32_t n)
+static int u_write(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
 {
     (void)ctx;
     if (a < UBASE || n > sizeof(umem) || a - UBASE > sizeof(umem) - n) return -14;

@@ -23,10 +23,24 @@
  * - PRESENT/PRESENT_PLANE: the owner's presentation hooks (doc 4.8),
  *   EOPNOTSUPP without them. No present_window: a window drawable's OPEN
  *   is refused until a family provides windowed presentation.
- * - Round 4 (doc 13.1): CONTROL_REF requests of type 'C' are the private
- *   ones of abi.h (CIUKI_DRM_IOCTL_MAP, UNMAP, PRESENT), answered here and
- *   never passed to the module; any other 'C' request is -ENOTTY, as
- *   Linux answers an unknown ioctl. */
+ * - Round 4 (doc 13.1), unified with fx-svga round 4 in round 5 (doc
+ *   14.1): CONTROL_REF requests of type 'C' are the private ones of abi.h
+ *   (CIUKI_DRM_IOCTL_MAP, UNMAP, PRESENT), answered here and never passed
+ *   to the module; any other 'C' request is -ENOTTY, as Linux drm_ioctl
+ *   answers a foreign ioctl type. PRESENT (struct ciuki_drm_present, a
+ *   linear colour buffer object of the client) is checked (cpp 2 or 4,
+ *   1..8192 pixels each way, pitch at least a row) and goes to the owner's
+ *   present_bo hook with the client's lease, the layout the owner itself
+ *   planned at the client's OPEN (origin 0,0 of the leased scanout): the
+ *   destination is never the client's. Without the hook the answer is
+ *   -ENOTTY (the Gallium families keep their CPU path). Nothing is copied
+ *   back (_IOW).
+ *
+ * fx-svga round 4: an owner may register before its module is bound
+ * (device NULL): QUERY then plans layouts and OPEN answers ENODEV until the
+ * owner binds the module, which a family that must first take the device
+ * from its 2D owner does in its render3d reserve (drm.c calls it before the
+ * driver's open, and unreserve after the close). */
 #ifndef CIUKI_LINUXDRM_ADAPTER_H
 #define CIUKI_LINUXDRM_ADAPTER_H
 #include <ciuki/abi.h>
@@ -39,7 +53,7 @@ struct linuxdrm_ciuki_map;
 
 struct linuxdrm_ciuki_owner {
     struct render3d_service *service;   /* backend->drm == &linuxdrm_ciuki_driver */
-    struct linuxdrm_device *device;     /* the bound module (linuxdrm_bind) */
+    struct linuxdrm_device *device;     /* the bound module (linuxdrm_bind); NULL until bound */
     void *ctx;
     /* The client's ciuki_drm_info for QUERY and OPEN (the owner's plan of
      * the lease or drawable, as the classic owners fill it). 0 or -errno. */
@@ -62,20 +76,27 @@ struct linuxdrm_ciuki_owner {
      * revoke_client makes pages [first, first + count) absent (they fault
      * again); it never waits. unmap_client removes the whole mapping from
      * the caller (UNMAP: munmap), calling linuxdrm_ciuki_map_released
-     * before it returns. NULL map_client: MAP answers -EOPNOTSUPP. */
+     * before it returns. NULL map_client: MAP answers -EOPNOTSUPP. The
+     * kernel's implementation is linuxdrm_kernel_owner_hooks (kernel.h). */
     int (*map_client)(void *ctx, struct linuxdrm_ciuki_map *, uint32_t pages, uint32_t prot,
                       uint32_t *address, void **cookie);
     void (*revoke_client)(void *ctx, void *cookie, uint32_t first, uint32_t count);
     int (*unmap_client)(void *ctx, void *cookie);
-    /* PRESENT of a linear colour object (abi.h CIUKI_DRM_IOCTL_PRESENT): the
-     * record is checked against the view (rows inside the object); the
-     * owner copies them into its scanout. NULL: -EOPNOTSUPP. */
-    int (*present_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present_bo *,
-                      const struct linuxdrm_bo_view *);
+    /* fx-svga round 4 (appended, optional; round 5: the one PRESENT hook,
+     * doc 14.1): CIUKI_DRM_IOCTL_PRESENT of the client's file. `record` is
+     * the kernel's copy of the client's argument, already checked for its
+     * shape (cpp, sizes, pitch); `lease` the layout this owner's layout
+     * hook planned for the client's OPEN. The owner shows the object with
+     * the device (vmwgfx: vmw_port_present) or copies its rows through
+     * linuxdrm_ciuki_present_view. 0 or -errno (the client's CPU fallback
+     * runs only for -ENOTTY and -EOPNOTSUPP). */
+    int (*present_bo)(void *ctx, struct linuxdrm_file *, const struct ciuki_drm_present *record,
+                      const struct ciuki_drm_info *lease);
 };
 
 extern const struct drm_driver linuxdrm_ciuki_driver;
-/* One display owner per boot: -EBUSY while another is registered. */
+/* One display owner per boot: -EBUSY while another is registered; -EINVAL
+ * without a service or a layout hook. */
 int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *);
 void linuxdrm_ciuki_unregister(const struct linuxdrm_ciuki_owner *);
 
@@ -101,11 +122,12 @@ void linuxdrm_ciuki_map_released(struct linuxdrm_ciuki_map *);
 void linuxdrm_ciuki_revoke(const void *space, uint64_t offset, uint64_t bytes);
 struct linuxdrm_ciuki_map_stats { uint32_t live, maps, unmaps, revokes, revoked_pages, faults, refused; };
 void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
-/* kernel.c (round 4, linked with the first module lane): the kernel's page
- * service hooks of struct linuxdrm_platform (dma_alloc_run/dma_free_run,
- * set_caching, vmap/vunmap, ram_bytes, unmap) and the owner's client-mapping
- * hooks (map_client, revoke_client, unmap_client) over core/vmm.c and
- * proc/uaddr.c. */
-void linuxdrm_kernel_vm_hooks(struct linuxdrm_platform *);
-void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *);
+/* For an owner that presents with the CPU (round 5, doc 14.1): a kernel
+ * view of the PRESENT record's object (linuxdrm_bo_vmap: the module's
+ * vmap under the object's reservation), 0 when every row of the record
+ * lies inside the object, -EINVAL when one does not, -ENOENT for an
+ * unknown handle, other -errno from the module. The view ends with
+ * linuxdrm_ciuki_present_view_end. Only inside the present_bo hook. */
+int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
+void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
 #endif

@@ -28,10 +28,15 @@
  *   PRESENT    show a linear colour buffer object on the display (doc 4.8:
  *              the owner copies it into its scanout region).
  * Round 4: the records and request numbers are abi.h's (ciuki_drm_map,
- * ciuki_drm_unmap, ciuki_drm_present_bo, CIUKI_DRM_IOCTL_MAP/UNMAP/PRESENT,
- * unchanged values); the names below stay for the family lanes (restated
- * below, checked against abi.h in drm_wire.c). The kernel
- * side is the CiukiOS adapter of the shared layer (adapter.c). */
+ * ciuki_drm_unmap, ciuki_drm_present, CIUKI_DRM_IOCTL_MAP/UNMAP/PRESENT;
+ * PRESENT's record and number came first with fx-svga round 4 and are the
+ * same as this lane's, unified in round 5). The private copies below keep
+ * this header free of abi.h (whose S_IF, PROT_ and MAP_ names collide with
+ * a host C library's); drm_wire.c (which includes abi.h) asserts they are
+ * identical, and tests/host/test_vmwgfx_port.py checks PRESENT's too. The
+ * kernel side is the CiukiOS adapter of the shared layer (adapter.c): an
+ * owner without client mappings answers MAP EOPNOTSUPP, one without a
+ * PRESENT hook answers PRESENT ENOTTY (the client presents with the CPU). */
 #ifndef CG_DRM_H
 #define CG_DRM_H
 #include <stddef.h>
@@ -39,7 +44,7 @@
 #include "ciuki_mesa.h"
 
 /* The records of abi.h (ciuki_drm_map, ciuki_drm_unmap,
- * ciuki_drm_present_bo) restated, because abi.h's PROT_* and MAP_* names
+ * ciuki_drm_present) restated, because abi.h's PROT_* and MAP_* names
  * collide with the C library's <sys/mman.h> in the units that include this
  * header; drm_wire.c (which includes abi.h) asserts both are identical. */
 struct cg_drm_map {

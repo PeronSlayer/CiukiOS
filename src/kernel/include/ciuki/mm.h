@@ -120,6 +120,9 @@ void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache);
 void vmm_vunmap(void *mapping, uint32_t count);
 struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused; };
 void vmm_cache_state(struct vmm_cache_stats *out);
+/* Stopped, exclusively owned DMA RAM only; no user aliases. Atomic refusal,
+ * 1..32 pages below 16 MiB. UC must be restored before returning pages. */
+int vmm_dma_uncached(uint32_t physical, unsigned pages, bool uncached);
 
 /* kernel stacks: 16 KiB with an unmapped guard page below (f2-20) */
 #define KSTACK_SIZE 32768u /* 32 KiB: the optical probe path double-faulted at 16 KiB on QEMU (2026-10-11) */

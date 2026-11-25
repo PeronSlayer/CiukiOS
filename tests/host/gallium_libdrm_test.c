@@ -69,17 +69,28 @@ static void device_paths(void)
     CHECK(!d->framebuffer && !d->aperture && !d->framebuffer_bytes && !d->upload && !d->span && !d->span_planes);
     printf("buffer-object device: OPEN opened one Linux file; no RAM images, no upload/span path PASS\n");
 
-    /* Descriptors: a real file; a duplicate names the same display. */
-    int fd = cg_drm_open(d);
-    CHECK(fd >= 0 && cg_drm_display(fd) == d);
+    /* Descriptors: a real file; a duplicate names the same display. Round 5
+     * (F-G1): the personality keeps its own copy of the display, so the
+     * caller's cm_display need not outlive the descriptor. */
+    struct cm_display *caller = malloc(sizeof(*caller));
+    CHECK(caller);
+    *caller = *d;
+    int fd = cg_drm_open(caller);
+    CHECK(fd >= 0 && cg_drm_display(fd) && cg_drm_display(fd) != caller &&
+          !memcmp(cg_drm_display(fd), d, sizeof(*d)));
+    memset(caller, 0xA5, sizeof(*caller));                /* the caller's display is gone */
+    free(caller);
+    const struct cm_display *copy = cg_drm_display(fd);
+    CHECK(copy->opaque == dev && copy->ioctl == d->ioctl && copy->width == 640);
     /* util/os_file.c os_dupfd_cloexec is fcntl(F_DUPFD_CLOEXEC): the same
      * open file description, as dup gives. */
     int dupfd = dup(fd);
-    CHECK(dupfd >= 0 && dupfd != fd && cg_drm_display(dupfd) == d);
+    CHECK(dupfd >= 0 && dupfd != fd && cg_drm_display(dupfd) == copy);
     struct stat a, b;
     CHECK(!fstat(fd, &a) && !fstat(dupfd, &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev);
     int other = cg_drm_open(d);                           /* a second descriptor: another file */
-    CHECK(other >= 0 && !fstat(other, &b) && b.st_ino != a.st_ino && cg_drm_display(other) == d);
+    CHECK(other >= 0 && !fstat(other, &b) && b.st_ino != a.st_ino && cg_drm_display(other) &&
+          cg_drm_display(other) != copy && cg_drm_display(other)->opaque == dev);
     cg_drm_close(other);
     CHECK(cg_drm_display(other) == NULL);
 

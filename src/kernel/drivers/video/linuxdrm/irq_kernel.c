@@ -29,16 +29,22 @@
  * module's handler masks its own sources before its free_irq (Linux
  * semantics); the core's irq_uninstall hook is therefore empty.
  *
- * Built with the layer by the first module lane once wt/legacydrm (the
- * DRI1 core) is integrated; until then tests/host/test_linuxdrm.py builds
- * it against that branch's files read with git show. */
+ * Round 5: listed in the kernel build (scripts/build_kernel.py) and
+ * compiled only when fx-legacydrm's DRI1 core is in the tree
+ * (__has_include below); without it the unit is empty and the kernel
+ * platform stays in the polled mode (kernel.c linuxdrm_kernel_irq_route).
+ * tests/host/test_linuxdrm.py builds it against that branch's files read
+ * with git show. An owner installs these hooks with
+ * linuxdrm_kernel_irq_hooks on a record of its own, then
+ * linuxdrm_kernel_irq_route(that record) (kernel.h). */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
-#include "../drm/dri1_irq.h"
-#include "../drm/dri1_irq_kernel.h"
 #include "linuxdrm.h"
 #include "irq_kernel.h"
+#if __has_include("../drm/dri1_irq.h")
+#include "../drm/dri1_irq.h"
+#include "../drm/dri1_irq_kernel.h"
 
 static struct {
     const struct pci_func *func;
@@ -134,3 +140,4 @@ void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *s)
     s->uninstalled = lk.uninstalled;
     s->polled = lk.polled;
 }
+#endif /* the DRI1 core is in the tree */

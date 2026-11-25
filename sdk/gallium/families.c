@@ -6,4 +6,14 @@
 #include "ciuki_gallium.h"
 #include <stddef.h>
 
+/* fx-svga round 2: VMware SVGA3D (svga.c). fx-gpuplat round 5 (lead
+ * decision D1, sdk/gallium/profiles.py FAMILY_LIBRARIES): an i686 profile
+ * module lists softpipe and at most its own hardware family; the host
+ * module (no CG_MODULE_FAMILY_*) lists every family. */
+#if defined(CG_MODULE_FAMILY_SOFTPIPE)
 const struct cg_family *const cg_families[] = {&cg_softpipe_family, NULL};
+#elif defined(CG_MODULE_FAMILY_SVGA)
+const struct cg_family *const cg_families[] = {&cg_softpipe_family, &cg_svga_family, NULL};
+#else
+const struct cg_family *const cg_families[] = {&cg_softpipe_family, &cg_svga_family, NULL};
+#endif

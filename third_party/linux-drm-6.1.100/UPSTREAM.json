@@ -230,6 +230,9 @@
     "lib/rbtree.c": "17cf0040c4a2f0ce2cf51a24ca049ee7cdf2d01364b539e95b83f80d81754a4a",
     "lib/sort.c": "4f21a52bb807682c6634e52a2043b94987fc339a3c4c870e14fa38346ef72e71",
     "lib/test_xarray.c": "dc2deff6b559faafffca2cfb547cc8c52e533a1b50b51bf2789b487b1ff760c7",
-    "lib/xarray.c": "f7aadc765c69c170df1108eda888e01cad2cd56eab57600d5b559919fc36b494"
+    "lib/xarray.c": "f7aadc765c69c170df1108eda888e01cad2cd56eab57600d5b559919fc36b494",
+    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5",
+    "drivers/gpu/drm/drm_gem_ttm_helper.c": "51e1f6983f520b8777e562eacd774627eaa6c919ac6cc4f6f421a2ab6ef783d8",
+    "include/drm/drm_gem_ttm_helper.h": "6e54e3eaa53ccedb304dcf48ee9127f2f2fdfd7e1fe693d21f9d702e25a08c09"
   }
 }

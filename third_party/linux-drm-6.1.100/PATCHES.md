@@ -1,10 +1,13 @@
 # Changes to Linux v6.1.100 for the shared DRM layer
 
-**No upstream byte is changed**: every file of this directory equals the
+**No vendored byte is changed**: every file of this directory equals the
 member of the same path in `linux-6.1.100.tar.xz` (`UPSTREAM.json`; the host
 tier `tests/host/test_linuxdrm.py` checks `SHA256SUMS`). The adaptations
 below live outside these files, in `src/kernel/drivers/video/linuxdrm/`
-(CiukiOS platform glue, GPL-2.0-only) and in the build.
+(CiukiOS platform glue, GPL-2.0-only) and in the build. Since round 5 one
+unit is compiled with a listed change to its code (item 35: a patch applied
+exactly to a copy in `build/external/linux-drm-6.1.100-ciuki`, never to the
+vendored file).
 
 ## Build
 
@@ -209,3 +212,64 @@ move between SYSTEM, TT and VRAM under client mappings), `round4_kms.c` (atomic 
 KMS modules with dumb buffers) and `tests/host/linuxdrm_kms_test.c`; the round-3 IRQ test
 module now builds its CRTC with the KMS core (`drmm_mode_config_init`,
 `drm_universal_plane_init`, `drm_crtc_init_with_planes`) instead of the stand-in.
+
+## Round 5 (merge with fx-svga round 4; amendments; doc section 14)
+
+35. **Listed change to upstream code** (lead decision N8):
+    `drivers/gpu/drm/ttm/ttm_agp_backend.c` is compiled from a copy with
+    `src/kernel/drivers/video/linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch`
+    applied (`linuxdrm/build.py` `PATCHES`, `--fuzz=0`). Upstream (v6.1.100,
+    unchanged in mainline as of 2026-11-25: `raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/ttm/ttm_agp_backend.c`,
+    whose only differences are `kmalloc_obj` and an `#include <linux/export.h>`)
+    keeps the unbound `agp_memory` at `ttm_agp_unbind` of a bound object
+    (`:87-99`) and returns 0 at once from `ttm_agp_bind` while it is set
+    (`:58-59`): an object moved TT -> SYSTEM -> TT is not entered into the
+    GATT again, and `ttm_agp_destroy` of a bound object only unbinds, leaking
+    the `agp_memory`. The patch binds the kept `agp_memory` again (its page
+    list refilled from the object's current pages, its type from the
+    current caching) at the new place, and makes `ttm_agp_destroy` call
+    `ttm_agp_unbind` a second time when the first one only unbound it.
+36. `mm/dmapool.c` compiled unchanged (`linuxdrm/build.py` `MM_UNITS`); its
+    infrastructure is glue: `struct device.dma_pools` (initialised by
+    `device_initialize`, as `drivers/base/core.c:3152` does), device
+    attributes accepted and never shown (no sysfs: `device_create_file`
+    answers 0), `devres_alloc`/`devres_add`/`devres_free`/`devres_release`
+    with `drivers/base/devres.c` semantics on the layer's managed actions
+    (released at unbind, newest first), `want_init_on_alloc`/`_free` as
+    with `CONFIG_INIT_ON_ALLOC_DEFAULT_ON`/`_FREE_` off. It replaces
+    fx-svga's copy of the pool logic (vmwgfx overlay, its items 17/26).
+37. `drivers/gpu/drm/drm_gem_ttm_helper.c` compiled unchanged
+    (`TTM_HELPER_UNITS`, the same lines as fx-nv30 round 4's amendment 9),
+    replacing the per-lane copies (fx-svga's in this tree; fx-r300's and
+    fx-nv30's at their merges).
+38. The PCI function vocabulary (`struct resource`, `struct pci_dev` with
+    Linux's member names, `to_pci_dev` as `container_of`,
+    `pci_resource_start/end/flags/len`) is the layer's (one definition;
+    the vmwgfx overlay's is gone). `agp_copy_info` fills
+    `agp_kern_info.device` with the host bridge the platform's seam reports
+    (vendor, device, class `PCI_CLASS_BRIDGE_HOST`; no subsystem ids), as
+    `drivers/char/agp/backend.c` sets `bridge->dev` (fx-r300 D17).
+39. fx-nv30 round 4 amendments 11, 13 and 14 adopted unchanged (the same
+    hunks as `wt/nv30` 912b43fbd): `linuxdrm_bind` accepts a module whose
+    probe registers its own `drm_device`; a wait step under only sleeping
+    locks (mutex, ww_mutex; `mutex_trylock` records its lock as sleeping)
+    runs deferred work, a held spinlock or RCU section still blocks it;
+    `__ffs64(0)` is total; `shmem_file_setup` gives a GEM object a backing
+    file that never holds a page.
+40. The verifier sync service `linuxdrm_vsync` (fx-nv30 amendments 6/10,
+    decision D5) is glue: `dma_fence_wait_timeout` of the prefix's fence,
+    then `engines_idle` polled at the layer's wait steps within the same
+    bound; an expired bound is the layer's hung wait (`ldrm_hang`).
+41. OBJECTS guard: a module whose `drm_mode_config_funcs` has no
+    `fb_create` (vmwgfx's mode configuration without its KMS unit) gets a
+    refusal (`ERR_PTR(-EOPNOTSUPP)`) in the guard's copy, where Linux would
+    call NULL (every Linux KMS driver sets it).
+42. `include/linux/{dmapool,stat}.h` one-line glue headers; `struct
+    device_driver` gains `pm` (vmwgfx's `dev_pm_ops`).
+
+Host tests only (round 5): `tests/host/linuxdrm/round3_driver.c` (AGP rebind
+and destroy while bound, `agp_kern_info.device`, a TTM kernel object,
+`linuxdrm_vsync` on the IRQ module's fences), `tests/host/linuxdrm_round3_test.c`
+(modes `vsyncstuck`, `vsyncbusy`), `tests/host/linuxdrm_kernel_test.c` (the
+unified kernel platform), `tests/host/vmwgfx_owner_test.c` (client mapping
+hooks through the adapter).

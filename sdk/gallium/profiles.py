@@ -148,6 +148,42 @@ PE_KERNEL_ERRNO_UNITS = ('drm_wire.c', '../mesa/device.c')
 # Libraries of the host link order the i686 profiles omit: the SSE4.1
 # streaming-load memcpy is only called under USE_SSE41.
 OMITTED_LIBRARIES = {'libmesa_sse41'}
+# Lead decision D1 (one module per family; round 5, gpu-platform-complete.md
+# 14.9): the host module carries every family of the shared manifest (the
+# host tests drive them all), a profile module carries the MG21 core with
+# softpipe (the software provider, D4) and at most one hardware family: its
+# libraries and glue below; the others' are left out, and families.c lists
+# only the module's families (CG_MODULE_FAMILY_*).
+FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm')}
+FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c')}
+# Units of a family's own libraries its module leaves out, with the reason
+# (lead decision R4-G2: nv30 lists libnouveau's 28 NV50+ codegen units,
+# src/gallium/drivers/nouveau/codegen/nv50_ir*.cpp). Their functions must be
+# unreachable: the PE link refuses an undefined name (link_pe), the native
+# module's link test runs ciuki-cc --no-undefined (test_gallium_profiles.py).
+FAMILY_EXCLUDED_UNITS = {}
+MODULE_FAMILIES = ('softpipe', 'svga')
+
+
+def module_name(family):
+    """The PE DLL of a family (sdk/win32/opengl32/module.c gl_module_dll)."""
+    return 'ciukigl-' + family
+
+
+def family_omitted_libraries(family):
+    if family not in MODULE_FAMILIES:
+        raise ValueError('unknown module family ' + str(family))
+    return {lib for f, libs in FAMILY_LIBRARIES.items() if f != family for lib in libs}
+
+
+def family_omitted_glue(family):
+    if family not in MODULE_FAMILIES:
+        raise ValueError('unknown module family ' + str(family))
+    return {src for f, units in FAMILY_GLUE.items() if f != family for src in units}
+
+
+def family_define(family):
+    return '-DCG_MODULE_FAMILY_' + family.upper()
 # Upstream flags each i686 profile removes or replaces (the rest of every
 # group's meson flags stay): position independence and -pthread belong to
 # the host's shared objects; -O3 becomes the SDK's -O2 (smaller code for the

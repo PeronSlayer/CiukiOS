@@ -1,8 +1,8 @@
 /* Register models, strict resource lifetimes and production driver code.
  * SiS900 includes ported Linux hardware routines; see its pinned notices.
  * forcedeth retains its Linux GPL-2.0-or-later source and notices.
+ * Includes the GPL Linux-derived r8169 PCI port.
  * SPDX-License-Identifier: GPL-2.0-only */
- * Includes the GPL Linux-derived r8169 PCI port. SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
 #include <stdlib.h>
@@ -1021,6 +1021,12 @@ int main(int argc, char **argv)
     reset_netifs();
     if (argc == 2 && !strcmp(argv[1], "--sis900")) {
         test_sis900(); printf("SiS900: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--forcedeth")) {
+        test_forcedeth(); printf("forcedeth: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--r8169")) {
+        test_r8169(); printf("r8169: %u checks PASS\n", checks); return 0;
     }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();

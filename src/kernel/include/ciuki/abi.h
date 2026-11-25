@@ -6291,12 +6291,16 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
-/* fx-gpuplat round 4: the private requests of a whole Linux DRM module's
- * client (docs/design/gpu-platform-complete.md 4.3, 4.8 and 13). They travel
- * as CIUKI_DRM_CONTROL_REF: resource is the request below, the
- * ciuki_drm_ioctl_ref names the record as its argument (argument_bytes = the
- * record's size, data 0). Their type is 'C' (Linux DRM's own requests are
- * type 'd', so the two never collide); the encoding is Linux _IOC.
+/* fx-gpuplat round 4, unified with fx-svga round 4 in round 5: the private
+ * requests of a whole Linux DRM module's client
+ * (docs/design/gpu-platform-complete.md 4.3, 4.8 and 13;
+ * f7-family-vmware-svga3d.md S14.4). They travel as CIUKI_DRM_CONTROL_REF:
+ * resource is the request below, the ciuki_drm_ioctl_ref names the record
+ * as its argument (argument_bytes = the record's size, data 0). Their type
+ * is 'C' (Linux DRM's own requests are type 'd', so the two never collide);
+ * the encoding is Linux _IOC. They are answered by the kernel adapter and
+ * never reach the module; an unknown 'C' request is ENOTTY, as Linux
+ * drm_ioctl answers a foreign ioctl.
  * MAP maps the pages of the GEM object whose fake mmap offset is `offset`
  * (drm_vma_node_offset_addr, from the module's own MAP_BO/MMAP ioctl) into
  * the caller, as mmap(2) of the DRM descriptor maps it on Linux: `bytes`
@@ -6309,9 +6313,16 @@ struct ciuki_drm_ioctl_ref {
  * client's close and at the lease's end; an access after a revoke faults
  * the page in again from the object's new place while the client is open.
  * UNMAP removes a MAP mapping [address, address + bytes) (whole mappings).
- * PRESENT shows the caller's linear colour object `handle` on its lease:
- * width x height pixels of cpp bytes (2 or 4), pitch bytes apart, starting
- * at byte offset; the owner copies it into its scanout region. */
+ * PRESENT shows the caller's linear colour buffer object `handle` on its
+ * lease: width x height pixels of cpp bytes (2 or 4), pitch bytes apart,
+ * from byte offset. The destination is the kernel owner's (origin 0,0 of
+ * the client's lease), never the caller's: the owner shows it with the
+ * device (vmwgfx) or copies the rows into its scanout. Without an owner
+ * implementation the answer is ENOTTY and the client presents with the
+ * CPU. Nothing is copied back. */
+/* 64-bit members at the i686 alignment on every compiler (the host oracles
+ * compile abi.h natively): pack(4) as the other records with uint64_t. */
+#pragma pack(push, 4)
 struct ciuki_drm_map {
     uint64_t offset;
     uint64_t bytes;
@@ -6323,7 +6334,8 @@ struct ciuki_drm_unmap {
     uint64_t address;
     uint64_t bytes;
 };
-struct ciuki_drm_present_bo {
+#pragma pack(pop)
+struct ciuki_drm_present {
     uint32_t handle;
     uint32_t offset;
     uint32_t pitch;
@@ -6334,7 +6346,7 @@ struct ciuki_drm_present_bo {
 #define CIUKI_DRM_IOCTL_TYPE 0x43u                /* 'C' */
 #define CIUKI_DRM_IOCTL_MAP 0xC0204301u           /* _IOWR('C', 1, struct ciuki_drm_map) */
 #define CIUKI_DRM_IOCTL_UNMAP 0x40104302u         /* _IOW('C', 2, struct ciuki_drm_unmap) */
-#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u       /* _IOW('C', 3, struct ciuki_drm_present_bo) */
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u       /* _IOW('C', 3, struct ciuki_drm_present) */
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

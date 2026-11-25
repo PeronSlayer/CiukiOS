@@ -1,2 +1,2 @@
-/* Pseudo-Xinerama is unavailable in the single-owner native server. SPDX-License-Identifier: MIT */
-#include "xddx_dix.h"
+/* CiukiOS X server service shim shared by the DDX ports (xddx). SPDX-License-Identifier: MIT */
+#include "xddx_objects.h"

@@ -388,6 +388,11 @@ def irq_kernel_tier(san):
     kflags = load('bk', ROOT / 'scripts/build_kernel.py').CFLAGS
     for c in (LAYER / 'irq_kernel.c', tree.parent / 'drm/dri1_irq.c', tree.parent / 'drm/dri1_irq_kernel.c'):
         run(['clang', *kflags, *inc, '-c', c, '-o', out / (c.stem + '.o')])
+    # Round 5: irq_kernel.c compiles to nothing without the DRI1 core
+    # (__has_include); with it, the hooks are there.
+    defined = subprocess.run(['llvm-nm', '--defined-only', out / 'irq_kernel.o'], capture_output=True, text=True,
+                             check=True).stdout
+    assert 'linuxdrm_kernel_irq_hooks' in defined and 'linuxdrm_kernel_irq_state' in defined, defined
     print(f'linuxdrm kernel IRQ hooks on the DRI1 core ({origin}): host model and i686 kernel objects PASS',
           flush=True)
 
@@ -406,7 +411,7 @@ def main():
     binary, r3_binary, kms_binary = host_build(san, out)
     for mode in ('main', 'bug', 'hang'):
         run([binary, mode], cwd=ROOT, env=ENV)
-    for mode in ('main', 'irqbug'):
+    for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)
     run([kms_binary], cwd=ROOT, env=ENV)
     irq_kernel_tier(san)

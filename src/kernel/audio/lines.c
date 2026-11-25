@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/audio_backend.h>
 #include <ciuki/cpu.h>
+#include <ciuki/emu10k1.h>
 #pragma weak audio_playback_device
 static void line_defaults(void)
 {
@@ -35,6 +36,7 @@ static int native_mixer_write(struct audio_dma_device *d,unsigned reg,uint8_t va
  * monitor source still follows both master channels independently. */
 int audio_dma_master_locked(struct audio_dma_device *d,const struct ciuki_mixer_master *m)
 {
+    if(emu10k1_kind(d->kind))return emu10k1_master(d,m);
     static const uint16_t step2[32]={10000,7943,6310,5012,3981,3162,2512,1995,
         1585,1259,1000,794,631,501,398,316,251,200,158,126,100,79,63,50,40,32,25,20,16,13,10,8};
     static const uint16_t step15[32]={10000,8414,7079,5957,5012,4217,3548,2985,

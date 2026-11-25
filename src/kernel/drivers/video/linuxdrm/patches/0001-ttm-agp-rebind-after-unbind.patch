@@ -1,0 +1,38 @@
+--- a/drivers/gpu/drm/ttm/ttm_agp_backend.c
++++ b/drivers/gpu/drm/ttm/ttm_agp_backend.c
+@@ -55,12 +55,21 @@
+ 	int ret, cached = ttm->caching == ttm_cached;
+ 	unsigned i;
+ 
+-	if (agp_be->mem)
++	/*
++	 * CiukiOS (fx-gpuplat N8): ttm_agp_unbind of a bound object keeps its
++	 * agp_memory unbound; when the object returns to TT, its current
++	 * pages are bound again at the new place instead of returning 0 with
++	 * nothing in the GATT.
++	 */
++	mem = agp_be->mem;
++	if (mem && mem->is_bound)
+ 		return 0;
+ 
+-	mem = agp_allocate_memory(agp_be->bridge, ttm->num_pages, AGP_USER_MEMORY);
+-	if (unlikely(mem == NULL))
+-		return -ENOMEM;
++	if (!mem) {
++		mem = agp_allocate_memory(agp_be->bridge, ttm->num_pages, AGP_USER_MEMORY);
++		if (unlikely(mem == NULL))
++			return -ENOMEM;
++	}
+ 
+ 	mem->page_count = 0;
+ 	for (i = 0; i < ttm->num_pages; i++) {
+@@ -116,6 +125,9 @@
+ 
+ 	if (agp_be->mem)
+ 		ttm_agp_unbind(ttm);
++	/* CiukiOS: the first unbind of a bound object keeps its agp_memory. */
++	if (agp_be->mem && !agp_be->mem->is_bound)
++		ttm_agp_unbind(ttm);
+ 	ttm_tt_fini(ttm);
+ 	kfree(agp_be);
+ }

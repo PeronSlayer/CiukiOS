@@ -436,8 +436,9 @@ bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes)
  * types (WB, UC-, UC; Intel SDM Vol. 3A 12.12.2, Table 12-12), which every
  * existing kernel encoding (0 or PCD|PWT) uses; index 1 changes from WT to
  * WC, an encoding no mapping used before (no PWT-only entry exists).
- * Programmed once, lazily, at the first request for write-combining, in
- * the sequence Linux runs pat_init in (mtrr_bp_pat_init: prepare_set,
+ * Programmed once: at boot (core/main.c, fx-gpuplat round 5, as Linux's
+ * boot CPU does in mtrr_bp_init), the first request for write-combining
+ * then finds it done; in the sequence Linux runs pat_init in (mtrr_bp_pat_init: prepare_set,
  * pat_init, post_set; mtrr/generic.c 729-792) and Intel SDM Vol. 3A 12.12.4
  * requires (the 12.11.8 procedure): interrupts off, CR0.CD set and NW clear,
  * WBINVD, CR4.PGE clear and a CR3 reload (every TLB entry, globals too),

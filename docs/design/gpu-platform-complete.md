@@ -1,6 +1,6 @@
 # Shared GPU platform for complete upstream drivers (fx-gpuplat)
 
-Status: rounds 1-4, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
+Status: rounds 1-5, 2026-11-25 (lane 2 of `build/codex/cxhwmatrix-report.md`,
 `fx-gpu-platform-complete`). This document is the contract the R300, NV30,
 VMware SVGA and i915 lanes build on. Sections marked **Interface** are
 published now and stay stable; a lane that needs a change asks for an
@@ -37,6 +37,15 @@ object core with the D3 mode policy (OBJECTS by default, PROVIDER with an
 in-kernel client seam), the interrupt hooks on fx-legacydrm's DRI1 core,
 and the ciuki-i686 and PE profiles of the MG21 core with `opengl32`'s
 module selection and measurements (13.3).
+
+Round 5 (2026-11-25, section 14) unified the layer with fx-svga round 4
+(one kernel platform, one PRESENT record and hook, one build step), moved
+the per-lane copies into the layer (`drm_gem_ttm_helper.c`, `mm/dmapool.c`,
+the PCI function vocabulary, the libdrm display copy), and added the
+verifier sync service, AGP rebind (listed patch, N8), the AGP host bridge
+of `agp_kern_info`, TTM kernel objects for command memory, BAR sizes at
+enumeration, PAT at boot, the 256 MB softpipe gate and one profile module
+per family (D1).
 
 ## 1. Sources
 
@@ -1124,7 +1133,7 @@ values of type `'C'` (`0x43`), a type no Linux DRM request uses (`'d'`).
 | --- | --- | --- |
 | `struct ciuki_drm_map` | 32 bytes: `u64 offset`, `u64 bytes`, `u32 prot`, `u32 pad`, `u64 address` | in: the GEM object's fake mmap offset (`drm_vma_node_offset_addr` from the module's own MAP_BO/MMAP ioctl), length, `PROT_READ` or `PROT_READ|PROT_WRITE`; out: the mapping |
 | `struct ciuki_drm_unmap` | 16 bytes: `u64 address`, `u64 bytes` | a whole MAP mapping |
-| `struct ciuki_drm_present_bo` | 24 bytes: `handle`, `offset`, `pitch`, `width`, `height`, `cpp` | a linear colour object shown on the caller's lease |
+| `struct ciuki_drm_present` (round 4: `ciuki_drm_present_bo`; one record with fx-svga's since round 5, 14.1) | 24 bytes: `handle`, `offset`, `pitch`, `width`, `height`, `cpp` | a linear colour object shown on the caller's lease |
 | `CIUKI_DRM_IOCTL_TYPE` | `0x43` (`'C'`) | |
 | `CIUKI_DRM_IOCTL_MAP` / `UNMAP` / `PRESENT` | `0xC0204301` / `0x40104302` / `0x40184303` | `_IOWR('C',1)`, `_IOW('C',2)`, `_IOW('C',3)`, values unchanged from `sdk/gallium/cg_drm.h` (which restates them; `drm_wire.c` asserts both agree) |
 
@@ -1177,7 +1186,9 @@ answers type `'C'` itself and never passes it to the module (any other
   and `drm_gem_vmap` under the object's reservation); `cpp` 2 or 4, non-zero
   size, `pitch >= width * cpp`, every row inside the object, else
   `-EINVAL`; unknown handle `-ENOENT`; the owner's `present_bo` copies the
-  rows into its scanout (NULL hook: `-EOPNOTSUPP`).
+  rows into its scanout (NULL hook: `-EOPNOTSUPP`). (Round 5, 14.1: the
+  hook is fx-svga's `present_bo(ctx, file, record, lease)`; the vmap and
+  row check moved to `linuxdrm_ciuki_present_view`; NULL hook `-ENOTTY`.)
 
 **Memory types** (decision D6 kept: no mapping is ever writable and
 executable; buffer objects are never executable).
@@ -1678,7 +1689,9 @@ soon as they exist.
 - `linuxdrm_close` answers `-EBUSY` while the file has client mappings.
 - The kernel lane that links the layer adds `kernel.c`
   (`linuxdrm_kernel_vm_hooks`, `linuxdrm_kernel_owner_hooks`) and, with
-  fx-legacydrm merged, `irq_kernel.c`.
+  fx-legacydrm merged, `irq_kernel.c`. (Superseded in round 5, 14.1: one
+  kernel platform record with every hook, `linuxdrm_kernel_vm_hooks` gone,
+  `irq_kernel.c` listed and empty without the DRI1 core.)
 
 ### 13.6 Open, with the evidence each needs
 
@@ -1726,3 +1739,261 @@ with its hash, notice and PATCHES.md row; tests
 `gallium_pe_math_test.c`, `gallium_cxx_subset_test.cpp`,
 `test_gallium_core.py` (boundary). Verification:
 `build/codex/gpuplat-report.md`, round 4 section.
+
+## 14. Round 5: one platform with fx-svga, amendments, lead decisions (Interface)
+
+Inputs: `git merge --no-commit --no-ff wt/beta-img53L` (69cdbdaf2, with
+fx-svga round 4 at 2c8ba808d; conflicts in 11 files, resolved here), the
+amendment list `build/codex/gpuplat-r5-items.md`, the lead's decisions on
+round 4. fx-r300 round 5 reached the integration (225a5f8f0, 09:47) after
+this merge started; its side of 14.3-14.4 is listed in 14.13.
+
+### 14.1 One kernel platform, one PRESENT
+
+- **Records and numbers** (`abi.h`): `struct ciuki_drm_map` (32 B),
+  `struct ciuki_drm_unmap` (16 B), `struct ciuki_drm_present` (24 B:
+  `handle`, `offset`, `pitch`, `width`, `height`, `cpp`);
+  `CIUKI_DRM_IOCTL_TYPE` 0x43, `_MAP` 0xC0204301, `_UNMAP` 0x40104302,
+  `_PRESENT` 0x40184303. fx-svga round 4 (first in the integration) and
+  this lane's round 4 had chosen the same request (`_IOW('C', 3, 24 B)`)
+  and the same layout for PRESENT: one record remains, under svga's name;
+  this lane's `ciuki_drm_present_bo` is gone (it never reached the
+  integration). No number is reused or renumbered; no syscall or message
+  number is added (the requests travel in `CIUKI_DRM_CONTROL_REF`).
+  `sdk/gallium/cg_drm.h` restates the three records (`drm_wire.c` asserts
+  equality; `test_vmwgfx_port.py` checks PRESENT's).
+- **Adapter** (`adapter.[ch]`): every type-`'C'` request is answered by the
+  adapter and never reaches the module (unknown ones: `-ENOTTY`). PRESENT:
+  the record's shape is checked (cpp 2 or 4, 1..8192 pixels each way,
+  `pitch` >= a row) and goes to the owner's one hook
+  `present_bo(ctx, file, record, lease)` with the layout the owner planned
+  at the client's OPEN; without the hook `-ENOTTY` (the client's CPU path).
+  An owner that presents with the CPU calls
+  `linuxdrm_ciuki_present_view(file, record, &view)` (the module's vmap of
+  the object, every row checked inside it; `-ENOENT` unknown handle) and
+  `linuxdrm_ciuki_present_view_end`. MAP/UNMAP are 13.1's.
+- **Kernel platform** (`linuxdrm/kernel.[ch]`, one file): fx-svga's
+  allocation classes, clock, wait step, log, pinned DMA runs (MM_DMA, `mm_pin`)
+  and statistics, plus this lane's memory types (`set_caching` =
+  `vmm_direct_caching`), `vmap`/`vunmap` with the pages' own direct-map
+  type, `unmap` = `linuxdrm_ciuki_revoke`, and the client-mapping owner
+  hooks `linuxdrm_kernel_owner_hooks`. A DMA run whose pages are not
+  write-back again at its free is retained, never handed back with another
+  type. Interrupts: `linuxdrm_kernel_irq_route(record)` installs a display
+  owner's routed-line service (irq_kernel.c's `linuxdrm_kernel_irq_hooks`
+  fills such a record); without one, or when it answers `-ENODEV`, the
+  polled mode N9. `-EBUSY` while a line is attached through the current
+  route. `linuxdrm_kernel_vm_hooks` is gone (the record has every hook).
+- **Build**: fx-svga's step in `scripts/build_kernel.py` (the layer's
+  recipe, `scripts/linuxdrm_combine.py`, vmwgfx as the first module); the
+  layer's kernel files are `adapter.c`, `kernel.c` and `irq_kernel.c`, the
+  last compiled empty until fx-legacydrm's DRI1 core is in the tree
+  (`__has_include`).
+- **vmwgfx on the unified layer**: the owner carries the kernel's
+  client-mapping hooks (the winsys' `os_mmap` of buffer objects, D2); the
+  overlay's stand-ins for names the layer compiles since round 4 are gone
+  (`drm_framebuffer_lookup`, `drm_mode_object_put`,
+  `drm_modeset_lock_all/unlock_all`, `drm_sysfs_hotplug_event`,
+  `memdup_array_user`, `struct sync_file` and the fd refusals, `struct
+  device_driver`); its choice-only `vmw_kms_init` now initialises the mode
+  configuration as upstream (`drm_mode_config_init`, limits;
+  `vmw_kms_close` cleans it up), so `drm_dev_register`'s
+  `drm_mode_config_validate`/`drm_modeset_register_all` walk empty lists;
+  the OBJECTS guard gives a configuration without `fb_create` a refusal
+  (`-EOPNOTSUPP`) where Linux would call NULL.
+- Defect of round 4 found by the merge: `proc/surface.c` initialised
+  `struct ua_shared` positionally, which `-Wextra -Werror` refuses since
+  round 4 appended `fault`; designated initializers now. Every C file of
+  the kernel build's main loop (547) compiles with the kernel flags.
+
+### 14.2 Verifier sync service (fx-nv30 amendments 6 and 10, D5)
+
+`linuxdrm.h`, interface as fx-nv30 proposed it, unchanged:
+
+```c
+struct linuxdrm_vsync {
+    void *ctx;
+    struct dma_fence *(*queue_prefix)(void *ctx, uint32_t range, uint32_t word);
+    int (*engines_idle)(void *ctx);          /* may be NULL */
+};
+int linuxdrm_vsync(const struct linuxdrm_vsync *, uint32_t range, uint32_t word, unsigned timeout_ms);
+```
+
+From the module's own code inside a layer operation (its ioctl), never
+from an interrupt. `queue_prefix` returns the prefix's fence (the layer
+drops the reference), NULL when nothing was queued, or an `ERR_PTR`; the
+layer waits on it uninterruptibly (`dma_fence_wait_timeout`,
+1..`LINUXDRM_UNBOUNDED_WAIT_MS`), then polls `engines_idle` at its wait
+steps (`-EBUSY` busy, 0 idle, other `-errno` stops) within the same bound.
+An expired bound is the layer's hung wait: the device is quarantined and
+the operation unwinds with `-ETIMEDOUT`. `-EIO` on a quarantined device,
+`-EINVAL` for a bad record, a zero or unbounded timeout, or outside an
+operation. Counted: `linuxdrm_stats.syncs`, `sync_refused`, `sync_wait_ns`.
+An i915 gen2/gen3 verifier uses the same seam.
+
+### 14.3 One copy of each shared Linux service
+
+- `drivers/gpu/drm/drm_gem_ttm_helper.c` (with its header) is compiled
+  once in the layer (`TTM_HELPER_UNITS`, the same lines as `wt/nv30`
+  912b43fbd, amendment 9); fx-svga's copy is gone (its import lists both
+  files as shared units); fx-r300 (`radeon_kms/build.py` `HELPER_UNITS`)
+  and fx-nv30 delete theirs at their merges.
+- `mm/dmapool.c` (`CONFIG_DMA_POOL`) compiled unchanged; the glue gives
+  `struct device` its `dma_pools` list (initialised by
+  `device_initialize`, `drivers/base/core.c:3152`), device attributes
+  without sysfs, devres nodes (`devres_alloc/add/free/release` on the
+  layer's managed actions) and `want_init_on_alloc/free`. vmwgfx's
+  command-buffer headers use it (fx-svga's copy is gone).
+- The PCI function vocabulary (`struct resource`, `struct pci_dev` with
+  Linux's member names, `to_pci_dev`, `pci_resource_start/end/flags/len`)
+  is the layer's; vmwgfx's overlay copy is gone; radeon_kms
+  (`ciuki_radeon_kms_ldrm.h`, members `resource_start[]/resource_len[]`
+  become `resource[]`) and nouveau61 (`ciuki_nv61_linux.h`) switch at
+  their merges.
+- The libdrm personality keeps its own copy of the display it opens a
+  descriptor for (fx-svga finding F-G1): `cg_drm_display(fd)` returns the
+  copy; a mapping keeps the `opaque`/`ioctl` pair its UNMAP needs, so it
+  outlives its device's close. svga.c's per-screen copy is gone; nouveau's
+  interim `sdk/gallium/nouveau/drm.c` (amendment 2) is deleted by fx-nv30 at
+  its merge in favour of `libdrm.c`.
+
+### 14.4 AGP
+
+- **Rebind after eviction (N8, lead decision)**: listed patch
+  `linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch` on
+  `ttm_agp_backend.c` (applied to a build copy; the vendored file stays
+  the archive's): the kept `agp_memory` is bound again at the object's
+  new place with its current pages, and a bound object's destroy frees it.
+  Mainline (master, 2026-11-25) still has the v6.1.100 behaviour. With it,
+  fx-r300 can return `radeon.agpmode` to the upstream default (AGP) and
+  drop its D15 refusal.
+- **`agp_kern_info.device`** (fx-r300 D17): `agp_copy_info` fills it with
+  the host bridge the platform's seam reports (vendor, device, class
+  `PCI_CLASS_BRIDGE_HOST`, no subsystem ids), as
+  `drivers/char/agp/backend.c` sets `bridge->dev`; fx-r300's
+  `ciuki_radeon_kms_agp_copy_info` interposition and its `UNIT_DEFINES`
+  entry go at its merge.
+
+### 14.5 Kernel-owned command memory (fx-nv30 amendment 8)
+
+A module allocates the memory the GPU executes after verification (and
+copies of data a verifier must read) as TTM kernel objects:
+`ttm_bo_init_validate(bdev, bo, ttm_bo_type_kernel, placement, ...)`.
+TTM gives a vma node (mmap offset) only to device and sg objects
+(`ttm_bo.c` `ttm_bo_init_reserved`), so no client MAP can name a kernel
+object; the module maps it with `ttm_bo_kmap`/`ttm_bo_vmap`, in any
+placement, and it moves and is evicted like any TTM object (pin it with
+`ttm_bo_pin` while the GPU may read it). No new layer interface.
+
+### 14.6 PAT at boot (lead decision)
+
+`core/main.c` calls `mtrr_pat_write_combining()` right after paging and the
+kernel heap are up, before the registry and any driver, as Linux programs
+PAT on the boot CPU (`mtrr_bp_init` -> `mtrr_bp_pat_init` -> `pat_init`).
+Same sequence and refusals as 13.1; later requests find it done. QEMU TCG
+keeps the MSR only; the boards' `[mm] pat write-combining result=` line is
+the evidence.
+
+### 14.7 softpipe and physical RAM (lead decision R4-G1 (a))
+
+`opengl32` refuses `CIUKI_GL_SOFTWARE=softpipe` (the fixed-function
+provider stays) when `GlobalMemoryStatus` reports less than
+`GL_SOFTPIPE_MIN_PHYS` = 240 MiB of physical memory: 256 MB less up to
+16 MB a firmware or shared-memory display reserves; recorded once
+(`[gl] module refused dll=ciukigl-softpipe.dll reason=physical-ram`).
+Measured (2026-11-25, `test_gallium_profiles.py`): a softpipe context's
+heap is about 204 MB under Wine (i686 PE module, msvcrt heap after
+`cm_create`: 204 075 091 B) and 210 MB on the host twin
+(209 620 336 B), of which 60.3 MB are resident at `cm_create` and 71.6 MB
+after one 640x480 frame (host twin `/proc/self/statm`). Decision needed:
+the 16 MB tolerance (a 256 MB machine with a 32 MB shared-memory display
+reports about 224 MB and is refused).
+
+### 14.8 KMS suspend/resume around DOS sessions (lead decision)
+
+PROVIDER modules: `drm_mode_config_helper_suspend/resume` for atomic
+modules (13.2, unchanged); a legacy (non-atomic) PROVIDER module cannot use
+that helper (`drm_atomic_helper_suspend` duplicates atomic state), so it
+keeps the legacy drivers' own sequence (radeon_suspend_kms/nouveau's nv04
+display: DPMS off, `drm_helper_resume_force_mode`). UMS/OBJECTS modules:
+the legacy path of 13.2 is enough (lead decision).
+
+### 14.9 One profile module per family (D1)
+
+`sdk/gallium/profiles.py` `FAMILY_LIBRARIES`/`FAMILY_GLUE`/`MODULE_FAMILIES`;
+`build.py --profile ciuki-i686|pe --family softpipe|svga`. The host module
+keeps every family of the shared manifest (the host tests drive them all);
+a profile module carries the MG21 core with softpipe and at most one
+hardware family (`families.c` by `CG_MODULE_FAMILY_*`). Measured
+2026-11-25: `ciukigl-softpipe.dll` unchanged (821 upstream + 14 glue units;
+svga's 70 units left out); `ciukigl-svga.dll` 891 upstream + 16 glue units,
+8 975 872 B (`SizeOfImage` 9 506 816; `.text` 5 981 353, `.rdata`
+1 392 474, `.data` 1 870 096 incl. BSS (1 350 144 in the file), `.reloc`
+250 144), imports 82 msvcrt.dll names (all in Wine 10.0 msvcrt.spec) and
+the 20 reviewed kernel32.dll names, exports the 31 `cm_*` names; SHA-256
+`105c8974dd1accea22277f2e082f3bf3bcafe0ecd11c763c1e6a7f6554294f51`
+(rebuilt identically). `test_gallium_profiles.py` builds and audits both
+modules: the same i686/x87 opcode audit as softpipe's (596 TZCNT encodings
+= BSF; XGETBV/FXSAVE only in `util_cpu_detect_once`; no vector register),
+and each module's map holds `softpipe_create_screen` and only its own
+family's code (`svga_screen_create` in the svga module only). Not run for
+it yet: a Wine frame (no SVGA device there) and a CiukiOS loader run. A
+lane adds its family's entry (nv30: its libraries in `FAMILY_LIBRARIES`,
+the 28 NV50+ codegen units in `FAMILY_EXCLUDED_UNITS`; the link-time
+reachability check of the lead's decision R4-G2 is the PE link's refusal
+of any undefined name and the native module's `ciuki-cc --no-undefined`
+link test).
+
+### 14.10 BAR sizes at enumeration (fx-nv30 amendment 7, lead decision)
+
+`core/registry.c` `pci_size_bars`: every BAR of a type-0 function is
+sized once, at `pci_scan`, as Linux v6.1.100 `drivers/pci/probe.c`
+`__pci_read_base` does at enumeration and as Windows 98's PCI bus
+enumerator reports each device's resource requirements to the
+Configuration Manager (Windows 98 Resource Kit, chapter 28,
+"Configuration Manager"): memory and I/O decode off for the function
+(never for a host bridge, Linux `quirk_mmio_always_on`), all ones written,
+read back, the value restored (a 64-bit BAR's upper half too), the command
+register restored, interrupts off and no log line meanwhile; the status
+half is written as zero (nothing acknowledged). `pci_bar_bytes(func, bar)`
+publishes the size (entries and inventory copies; `struct pci_func` keeps
+its size, the owners' stack copies stay inside the 4 KiB frame); 0 for no
+BAR, an all-ones answer, a base above 4 GiB or 2 GiB and more. The boot log
+line is `[registry] N reservations, M PCI functions, K BARs sized`.
+This reverses the registry's "read-only inventory" wording
+(`device-manager.md` notes it); the display ownership gate still never
+sizes (`display-driver-model.md`). Owners fill `linuxdrm_owner.bar_bytes`
+from it (fx-nv30's `nouveau61_platform.c` sizing goes); the existing
+classic owners keep their known sizes.
+
+### 14.11 fx-nv30 amendments 11, 13, 14, 15
+
+11, 13 and 14 are adopted unchanged (the hunks of `wt/nv30` 912b43fbd):
+modules whose probe registers the `drm_device`; deferred work at a wait
+step under only sleeping locks; total `__ffs64`; shmem backing files of
+GEM objects (PATCHES.md item 39). 15: (a) the kernel side of MAP is 13.1
+(system/GTT pages, D2); a VRAM object answers `EOPNOTSUPP`, where
+fx-nv30's host stand-in maps VRAM aperture frames, so Mesa nv30's CPU
+access to VRAM buffers must go through GART staging (its transfers mostly
+do) or a D2 amendment for aperture mappings (decision needed); (b) the
+32-bit Gallium module is 13.3 / 14.9 (`--family nv30` once fx-nv30 adds its
+entry). The nv30 Mesa tier can then use the adapter's MAP as
+`tests/host/gallium_map_test.c` does instead of its in-process fixture.
+
+### 14.12 Lanes adopt
+
+`drm_platform.h`'s `ioctl` binding (lead decision R4-G3; each lane's
+PATCHES.md row); the layer's PCI vocabulary, `drm_gem_ttm_helper.c`,
+`mm/dmapool.c` and the libdrm personality (14.3); `linuxdrm_vsync` (14.2);
+`pci_bar_bytes` (14.10).
+
+### 14.13 Open, with the evidence each needs
+
+| Piece | Status | Needs |
+| --- | --- | --- |
+| fx-r300 round 5 merge (225a5f8f0) | not in this merge (landed after it) | delete its helper copy and `agp_copy_info` interposition, switch to the layer's `struct pci_dev`, agpmode back to AGP; its host suites on the result |
+| fx-nv30 merge | amendments adopted with identical hunks | delete its `drm.c`, helper copy and PCI vocabulary; `--family nv30`; `linuxdrm_vsync` in `vpush.c` |
+| BAR sizing at boot | host model (`registry_bar_size_test.c`) | QEMU boot smoke (lead); every tester log's `[registry]` line; a board with a 64-bit BAR |
+| PAT at boot | host-tested sequence (13.1) | boot smoke; boards' `[mm] pat` line |
+| svga family module | links, imports/exports and opcode audit (14.9) | CiukiOS loader run on an SVGA II host |
+| IRQ route | host model | fx-legacydrm merged, then a module owner calling `linuxdrm_kernel_irq_route` |

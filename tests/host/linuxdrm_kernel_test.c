@@ -1,0 +1,457 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-svga round 4: the kernel's linuxdrm platform
+ * (src/kernel/drivers/video/linuxdrm/kernel.c) on a fake PMM, ledger and
+ * linear map: allocations by size class with the header that lets free tell
+ * them apart, DMA runs below the mask, inside the linear map, write-back
+ * only, charged to MM_DMA, pinned until freed and zeroed; refusals give
+ * everything back; a pin the ledger keeps keeps its pages; ISA-DMA masks
+ * take the constrained zone; interrupts are the polled mode (N9); the
+ * layer is initialised once and a failed initialisation can be retried.
+ * fx-gpuplat round 5 (the unified platform, doc 14.1): memory types through
+ * the direct map, vmap with the pages' own type, a run freed while not
+ * write-back is retained, unmap revokes client mappings, the routed-line
+ * service of a display owner, and the client-mapping hooks over a fake
+ * process address space. */
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/mm.h>
+#include <ciuki/ledger.h>
+#include <ciuki/process.h>
+#include <ciuki/uaddr.h>
+#include "src/kernel/drivers/video/linuxdrm/adapter.h"
+#include "src/kernel/drivers/video/linuxdrm/kernel.h"
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+
+/* ---- the fixture's physical memory: 256 pages from 16 MiB, 32 ISA pages
+ * from 1 MiB, one page past the linear map ---- */
+#define POOL_BASE 0x01000000u
+#define POOL_PAGES 256u
+#define ISA_BASE 0x00100000u
+#define ISA_PAGES 32u
+#define HIGH_PAGE 0x40000000u
+static unsigned char pool[POOL_PAGES * 4096], isa[ISA_PAGES * 4096], high[4096];
+static bool used[POOL_PAGES], isa_used[ISA_PAGES], high_used;
+static unsigned frees, owned_frees, claims_dma, releases_dma, pins, unpins, irq_depth;
+static int pin_error, unpin_error, alias_refuse, high_next, contig_fail, init_error, inits;
+static const struct linuxdrm_platform *installed;
+volatile uint64_t g_ticks = 5;
+uint64_t g_tsc_per_ms;
+
+void *ldk_test_p2v(uint32_t p)
+{
+    if (p >= POOL_BASE && p < POOL_BASE + sizeof(pool)) return pool + (p - POOL_BASE);
+    if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) return isa + (p - ISA_BASE);
+    if (p == HIGH_PAGE) return high;
+    CHECK(0);
+    return NULL;
+}
+uint32_t ldk_test_irq_save(void) { return irq_depth++; }
+void ldk_test_irq_restore(uint32_t f) { CHECK(irq_depth == f + 1); irq_depth = f; }
+
+static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
+{
+    for (unsigned i = 0; i + pages <= count; i++) {
+        bool free_run = true;
+        for (unsigned j = 0; j < pages; j++) if (map[i + j]) free_run = false;
+        if (!free_run) continue;
+        for (unsigned j = 0; j < pages; j++) map[i + j] = true;
+        return base + i * 4096u;
+    }
+    return 0;
+}
+uint32_t pmm_alloc_contig(uint32_t pages)
+{
+    if (contig_fail) return 0;
+    if (high_next) { high_next = 0; CHECK(pages == 1 && !high_used); high_used = true; return HIGH_PAGE; }
+    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages);
+    if (p) memset(ldk_test_p2v(p), 0xa5, (size_t)pages * 4096u);   /* never zeroed by the PMM */
+    return p;
+}
+uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
+{
+    CHECK(alignment == 1);
+    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages);
+    if (p) memset(ldk_test_p2v(p), 0x5a, (size_t)pages * 4096u);
+    return p;
+}
+static void give(uint32_t p)
+{
+    if (p == HIGH_PAGE) { CHECK(high_used); high_used = false; return; }
+    if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) { CHECK(isa_used[(p - ISA_BASE) / 4096]); isa_used[(p - ISA_BASE) / 4096] = false; return; }
+    CHECK(p >= POOL_BASE && p < POOL_BASE + sizeof(pool) && used[(p - POOL_BASE) / 4096]);
+    used[(p - POOL_BASE) / 4096] = false;
+}
+void pmm_free(uint32_t p) { frees++; give(p); }
+void pmm_free_owned(uint32_t p, enum mm_owner owner) { CHECK(owner == MM_DMA); owned_frees++; give(p); }
+uint32_t pmm_total_usable(void) { return 4096; }
+void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to)
+{
+    (void)phys;
+    if (from == MM_KERNEL && to == MM_DMA) claims_dma += pages;
+    else if (from == MM_DMA && to == MM_KERNEL) releases_dma += pages;
+    else CHECK(0);
+}
+bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
+{ (void)bytes; CHECK(!flags); return !(alias_refuse && physical == (uint32_t)alias_refuse); }
+uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
+int mm_pin(struct mm_pin *pin)
+{
+    CHECK(pin->generation == 1 && pin->pages && pin->alignment == 4096 && pin->direction == MM_PIN_BIDIRECTIONAL);
+    if (pin_error) return pin_error;
+    pins++; pin->ticket = pins; return 0;
+}
+int mm_unpin(struct mm_pin *pin, uint32_t generation)
+{
+    CHECK(generation == 1 && pin->ticket);
+    if (unpin_error) return unpin_error;
+    unpins++; return 0;
+}
+/* the small heap and its failures */
+static unsigned heap_live;
+void *(kmalloc)(size_t n) { CHECK(n <= KHEAP_MAX_REQUEST); heap_live++; return malloc(n); }
+void *(kzalloc)(size_t n) { CHECK(n <= KHEAP_MAX_REQUEST); heap_live++; return calloc(1, n); }
+
+/* ---- fx-gpuplat round 5: the direct map's memory types (core/vmm.c) ---- */
+static uint32_t pool_type[POOL_PAGES], isa_type[ISA_PAGES];
+static unsigned caching_calls, vmaps, vunmaps;
+static int caching_error;
+static uint32_t *type_slot(uint32_t p)
+{
+    if (p >= POOL_BASE && p < POOL_BASE + sizeof(pool)) return &pool_type[(p - POOL_BASE) / 4096];
+    if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) return &isa_type[(p - ISA_BASE) / 4096];
+    CHECK(0);
+    return NULL;
+}
+uint32_t ldk_test_direct_type(uint32_t p) { return *type_slot(p); }
+/* PAT index 1 is WC (mtrr.c): PWT; UC: PCD|PWT; WB: 0 (vmm_cache_pte). */
+uint32_t vmm_cache_pte(int mode) { return mode == 2 ? PTE_PCD | PTE_PWT : mode == 1 ? PTE_PWT : 0; }
+int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache)
+{
+    caching_calls++;
+    if (caching_error) return caching_error;
+    for (uint32_t i = 0; i < pages; i++) *type_slot(phys + i * 4096u) = cache;
+    return 0;
+}
+static unsigned char vmap_area[8 * 4096];
+void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache)
+{
+    for (uint32_t i = 0; i < count; i++) if (*type_slot(frames[i]) != cache) return NULL;   /* no mixed alias */
+    vmaps++;
+    return vmap_area;
+}
+void vmm_vunmap(void *mapping, uint32_t count) { CHECK(mapping == vmap_area && count); vunmaps++; }
+
+/* ---- the adapter's side of client mappings (adapter.c), faked ---- */
+static const void *revoked_space;
+static uint64_t revoked_offset, revoked_bytes;
+void linuxdrm_ciuki_revoke(const void *space, uint64_t offset, uint64_t bytes)
+{ revoked_space = space; revoked_offset = offset; revoked_bytes = bytes; }
+static struct { int dummy; } adapter_map;
+static uint32_t map_frames[4];
+static unsigned map_released, faults_locked;
+static bool locked;
+uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m, uint32_t index)
+{ CHECK(m == (void *)&adapter_map && index < 4); return map_frames[index]; }
+int linuxdrm_ciuki_fault(struct linuxdrm_ciuki_map *m, uint32_t index, uint32_t *frame)
+{
+    CHECK(m == (void *)&adapter_map && locked);
+    faults_locked++;
+    if (index >= 4) return -EFAULT;
+    map_frames[index] = (0x2000000u + index * 4096u) | 1u | LINUXDRM_CIUKI_FRAME_VALID;
+    *frame = map_frames[index];
+    return 0;
+}
+void linuxdrm_ciuki_map_released(struct linuxdrm_ciuki_map *m) { CHECK(m == (void *)&adapter_map && locked); map_released++; }
+int w32_render3d_locked(int (*fn)(void *), void *arg)
+{
+    CHECK(!locked);
+    locked = true;
+    int e = fn(arg);
+    locked = false;
+    return e;
+}
+/* ---- the process and its address space (proc/uaddr.c), faked ---- */
+static struct { int dummy; } ua_a, ua_b;
+#define space_a ((struct uaddr *)&ua_a)
+#define space_b ((struct uaddr *)&ua_b)
+static struct process proc_a, proc_b, *current_proc;
+struct process *proc_current(void) { return current_proc; }
+static struct ua_shared area;
+static unsigned area_refs, area_maps, area_unmaps, area_revokes;
+static uint32_t area_prot, area_max, last_revoke_base, last_revoke_bytes;
+static int map_shared_error;
+int32_t ua_map_shared(struct uaddr *u, uint32_t bytes, uint32_t prot, uint32_t maximum, const struct ua_shared *shared)
+{
+    CHECK(u == space_a && bytes && !(bytes & 4095) && shared->fault && shared->page);
+    if (map_shared_error) return map_shared_error;
+    area = *shared;
+    area_prot = prot; area_max = maximum;
+    area.retain(area.object);          /* the extent's reference */
+    area_refs++;
+    area_maps++;
+    return 0x50000000;
+}
+int ua_revoke_shared(struct uaddr *u, uint32_t base, uint32_t bytes, const void *object)
+{
+    CHECK(u == space_a && object == area.object);
+    area_revokes++;
+    last_revoke_base = base; last_revoke_bytes = bytes;
+    return 0;
+}
+int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    CHECK(u == space_a && base == 0x50000000u && bytes == 2 * 4096u && area_refs);
+    area_unmaps++;
+    area_refs--;
+    area.release(area.object);         /* the last reference: map_released under the reservation */
+    return 0;
+}
+void kfree(void *p) { if (p) { heap_live--; free(p); } }
+static char last_log[200];
+void klog(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); vsnprintf(last_log, sizeof(last_log), fmt, ap); va_end(ap);
+}
+int udelay(uint32_t us) { (void)us; return 0; }
+void kpreempt_point(void) { }
+int linuxdrm_init(const struct linuxdrm_platform *p)
+{
+    inits++;
+    if (init_error) return init_error;
+    installed = p;
+    return 0;
+}
+
+/* ---- the routed-line service (irq_kernel.c's role), faked ---- */
+static struct route { unsigned attaches, detaches; int attach_answer, detach_answer; uint32_t line; } rt;
+static int route_attach(void *ctx, uint32_t irq)
+{
+    CHECK(ctx == &rt);
+    rt.attaches++;
+    if (!rt.attach_answer) rt.line = irq;
+    return rt.attach_answer;
+}
+static int route_detach(void *ctx, uint32_t irq)
+{
+    CHECK(ctx == &rt && irq == rt.line);
+    rt.detaches++;
+    if (!rt.detach_answer) rt.line = 0;
+    return rt.detach_answer;
+}
+
+static void reset(void)
+{
+    memset(used, 0, sizeof(used)); memset(isa_used, 0, sizeof(isa_used)); high_used = false;
+    frees = owned_frees = claims_dma = releases_dma = pins = unpins = 0;
+    pin_error = unpin_error = alias_refuse = high_next = contig_fail = 0;
+}
+static unsigned pool_used(void) { unsigned n = 0; for (unsigned i = 0; i < POOL_PAGES; i++) n += used[i]; return n; }
+
+int main(void)
+{
+    /* Initialisation: a refused linuxdrm_init installs nothing and may be
+     * retried; once installed, later calls are no-ops. */
+    struct linuxdrm_kernel_stats st;
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.init_result == 1);
+    init_error = -ENOMEM;
+    CHECK(linuxdrm_kernel_init() == -ENOMEM && inits == 1 && !installed && strstr(last_log, "error=-12"));
+    init_error = 0;
+    CHECK(!linuxdrm_kernel_init() && inits == 2 && installed == linuxdrm_kernel_platform());
+    CHECK(!linuxdrm_kernel_init() && inits == 2);
+    const struct linuxdrm_platform *p = installed;
+    /* The 12.1 table: what the kernel provides and what it refuses. */
+    CHECK(p->alloc && p->free && p->now_ns && p->delay_us && p->step && p->log && p->dma_alloc && p->dma_free &&
+          p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&
+          p->irq_restore);
+    CHECK(p->vmap && p->vunmap && p->set_caching && p->unmap);
+    CHECK(!p->firmware && !p->firmware_release && !p->agp && !p->wake && !p->hotplug);
+    CHECK(p->ram_bytes(p->ctx) == 4096ull * 4096u);
+    /* Clock: PIT ticks before the TSC is calibrated, monotonic after. */
+    CHECK(p->now_ns(p->ctx) == 5000000ull);
+    g_tsc_per_ms = 1000000;
+    uint64_t a = p->now_ns(p->ctx), b = p->now_ns(p->ctx);
+    CHECK(a && b >= a);
+    p->delay_us(p->ctx, 2500);
+    p->step(p->ctx);
+    p->log(p->ctx, "record");
+    CHECK(!strcmp(last_log, "[linuxdrm] record"));
+    /* Allocations: the small heap up to KHEAP_MAX_REQUEST with the header,
+     * a page run above, 8-byte aligned, told apart by free. */
+    void *small = p->alloc(p->ctx, 64), *edge = p->alloc(p->ctx, KHEAP_MAX_REQUEST - 16),
+         *large = p->alloc(p->ctx, KHEAP_MAX_REQUEST - 15);
+    CHECK(small && edge && large && !((uintptr_t)small & 7) && !((uintptr_t)large & 7));
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.heap_blocks == 2 && st.page_blocks == 1 && heap_live == 2);
+    memset(large, 1, KHEAP_MAX_REQUEST - 15);
+    CHECK(!p->alloc(p->ctx, 0) && !p->alloc(p->ctx, 16u * 1024u * 1024u));
+    unsigned char foreign[32] = {0};
+    p->free(p->ctx, foreign + 16);    /* not ours: kept, counted */
+    p->free(p->ctx, small); p->free(p->ctx, edge); p->free(p->ctx, large); p->free(p->ctx, NULL);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(!st.heap_blocks && !st.page_blocks && st.bad_frees == 1 && st.alloc_refused == 2 && !heap_live);
+    /* DMA runs: contiguous, zeroed, MM_DMA, pinned, on the run list. */
+    reset();
+    uint32_t bus = 0;
+    unsigned char *run = p->dma_alloc_run(p->ctx, 4, 0xffffffffu, &bus);
+    CHECK(run && bus >= POOL_BASE && run == ldk_test_p2v(bus) && claims_dma == 4 && pins == 1 && pool_used() == 4);
+    for (unsigned i = 0; i < 4 * 4096; i++) CHECK(!run[i]);
+    uint32_t one = 0;
+    void *page = p->dma_alloc(p->ctx, &one);
+    CHECK(page && one && pins == 2 && irq_depth == 0);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.runs_live == 2 && st.run_pages_live == 5);
+    /* A free that names no run (wrong size, wrong address) changes nothing. */
+    p->dma_free_run(p->ctx, run, bus, 3);
+    p->dma_free_run(p->ctx, run + 4096, bus + 4096, 1);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.runs_live == 2 && st.bad_frees == 3 && !unpins);
+    p->dma_free_run(p->ctx, run, bus, 4);
+    p->dma_free(p->ctx, page, one);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(!st.runs_live && !st.run_pages_live && unpins == 2 && owned_frees == 5 && !pool_used() && !heap_live);
+    /* Refusals: above the device's mask, past the linear map, a cache alias,
+     * a refused pin, no run at all: the pages and the record go back. */
+    reset();
+    CHECK(!p->dma_alloc_run(p->ctx, 2, POOL_BASE + 4096, &bus) && frees == 2 && !claims_dma && !pool_used());
+    high_next = 1;
+    CHECK(!p->dma_alloc_run(p->ctx, 1, 0xffffffffu, &bus) && !high_used);
+    alias_refuse = POOL_BASE;
+    CHECK(!p->dma_alloc_run(p->ctx, 1, 0xffffffffu, &bus) && !pool_used());
+    alias_refuse = 0; pin_error = -EBUSY;
+    CHECK(!p->dma_alloc_run(p->ctx, 1, 0xffffffffu, &bus) && claims_dma == 1 && releases_dma == 1 && !pool_used());
+    pin_error = 0; contig_fail = 1;
+    CHECK(!p->dma_alloc_run(p->ctx, 1, 0xffffffffu, &bus));
+    contig_fail = 0;
+    CHECK(!p->dma_alloc_run(p->ctx, 0, 0xffffffffu, &bus) && !p->dma_alloc_run(p->ctx, 1, 0xffffffffu, NULL));
+    CHECK(!heap_live);
+    /* An ISA-DMA mask (GFP_DMA, 24 bits) takes the constrained zone. */
+    reset();
+    unsigned char *low = p->dma_alloc_run(p->ctx, 2, 0x00ffffffu, &bus);
+    CHECK(low && bus >= ISA_BASE && bus < ISA_BASE + sizeof(isa) && !low[0] && !low[8191] && !pool_used());
+    /* A pin the ledger keeps (stale token, retired range) keeps its pages. */
+    unpin_error = -EIO;
+    p->dma_free_run(p->ctx, low, bus, 2);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.runs_retained == 1 && !st.runs_live && !owned_frees && isa_used[(bus - ISA_BASE) / 4096]);
+    /* Interrupts: no routed-line service, polled (N9); masking nests. */
+    CHECK(p->irq_attach(p->ctx, 11) == -ENODEV && !p->irq_detach(p->ctx, 11));
+    unsigned long f0 = p->irq_save(p->ctx), f1 = p->irq_save(p->ctx);
+    CHECK(irq_depth == 2);
+    p->irq_restore(p->ctx, f1); p->irq_restore(p->ctx, f0);
+    CHECK(!irq_depth);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.irq_polled == 1 && st.init_result == 0);
+
+    /* ---- round 5: memory types, vmap, retained non-WB runs, unmap ---- */
+    reset();
+    unsigned char *wc = p->dma_alloc_run(p->ctx, 2, 0xffffffffu, &bus);
+    CHECK(wc && !ldk_test_direct_type(bus));
+    CHECK(!p->set_caching(p->ctx, wc, bus, 2, 1) && ldk_test_direct_type(bus) == PTE_PWT &&
+          ldk_test_direct_type(bus + 4096) == PTE_PWT);
+    /* vmap: the pages' own type whatever the caller asks; mixed types refused. */
+    uint32_t frames[2] = { bus, bus + 4096 };
+    void *view = p->vmap(p->ctx, NULL, frames, 2, 0);
+    CHECK(view == vmap_area && vmaps == 1);
+    p->vunmap(p->ctx, view, 2);
+    CHECK(vunmaps == 1);
+    CHECK(!p->set_caching(p->ctx, wc + 4096, bus + 4096, 1, 0));
+    CHECK(!p->vmap(p->ctx, NULL, frames, 2, 1) && !p->vmap(p->ctx, NULL, frames, 0, 0) && vmaps == 1);
+    caching_error = -ENOMEM;
+    unsigned c0 = caching_calls;
+    CHECK(p->set_caching(p->ctx, wc, bus, 1, 2) == -ENOMEM && caching_calls == c0 + 1);
+    caching_error = 0;
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.caching_refused == 1 && st.vmap_refused == 1);
+    /* A run still not write-back at its free (a refused restore) is kept:
+     * never handed to the PMM with another type. */
+    p->dma_free_run(p->ctx, wc, bus, 2);
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.runs_retained == 2 && !owned_frees && pool_used() == 2 && unpins == 1);
+    /* Restored first (mem.c's order): freed. */
+    unsigned char *wb = p->dma_alloc_run(p->ctx, 1, 0xffffffffu, &bus);
+    CHECK(wb && !p->set_caching(p->ctx, wb, bus, 1, 2) && !p->set_caching(p->ctx, wb, bus, 1, 0));
+    p->dma_free_run(p->ctx, wb, bus, 1);
+    CHECK(owned_frees == 1 && pool_used() == 2);
+    /* unmap: the adapter's revoke of every client mapping of the range. */
+    static const int space_key = 1;
+    p->unmap(p->ctx, &space_key, 0x10000u, 8192u);
+    CHECK(revoked_space == &space_key && revoked_offset == 0x10000u && revoked_bytes == 8192u);
+
+    /* ---- round 5: the routed-line service of the display owner ---- */
+    struct linuxdrm_platform half = { .irq_attach = route_attach };
+    CHECK(linuxdrm_kernel_irq_route(&half) == -EINVAL);
+    struct linuxdrm_platform route = { .ctx = &rt, .irq_attach = route_attach, .irq_detach = route_detach };
+    CHECK(!linuxdrm_kernel_irq_route(&route));
+    CHECK(!p->irq_attach(p->ctx, 11) && rt.attaches == 1 && rt.line == 11);
+    CHECK(linuxdrm_kernel_irq_route(NULL) == -EBUSY);        /* a line is attached through it */
+    CHECK(!p->irq_detach(p->ctx, 5) && rt.detaches == 0);      /* not the attached line */
+    rt.detach_answer = -EBUSY;                                 /* a callback in flight: the layer retries */
+    CHECK(p->irq_detach(p->ctx, 11) == -EBUSY && rt.detaches == 1);
+    rt.detach_answer = 0;
+    CHECK(!p->irq_detach(p->ctx, 11) && rt.detaches == 2 && !rt.line);
+    rt.attach_answer = -ENODEV;                                /* no proven route: polled */
+    CHECK(p->irq_attach(p->ctx, 11) == -ENODEV);
+    rt.attach_answer = -EBUSY;                                 /* the slot is another owner's */
+    CHECK(p->irq_attach(p->ctx, 11) == -EBUSY);
+    rt.attach_answer = 0;
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.irq_polled == 2);
+    CHECK(!linuxdrm_kernel_irq_route(NULL) && p->irq_attach(p->ctx, 11) == -ENODEV && rt.attaches == 3);
+
+    /* ---- round 5: the client-mapping hooks (doc 13.1, D2) ---- */
+    struct linuxdrm_ciuki_owner o = {0};
+    linuxdrm_kernel_owner_hooks(&o);
+    CHECK(o.map_client && o.revoke_client && o.unmap_client);
+    proc_a.memory = space_a; proc_b.memory = space_b;
+    struct linuxdrm_ciuki_map *m = (struct linuxdrm_ciuki_map *)&adapter_map;
+    uint32_t address = 0;
+    void *cookie = NULL;
+    unsigned heap0 = heap_live;
+    current_proc = NULL;
+    CHECK(o.map_client(NULL, m, 2, 3, &address, &cookie) == -EINVAL);
+    current_proc = &proc_a;
+    CHECK(o.map_client(NULL, m, 0, 3, &address, &cookie) == -EINVAL);
+    CHECK(o.map_client(NULL, m, (64u << 20) / 4096u + 1, 3, &address, &cookie) == -EINVAL);
+    map_shared_error = -ENOMEM;                                /* no address space: nothing kept */
+    CHECK(o.map_client(NULL, m, 2, 3, &address, &cookie) == -ENOMEM && heap_live == heap0);
+    map_shared_error = 0;
+    map_frames[0] = 0x2000000u | 1u | LINUXDRM_CIUKI_FRAME_VALID;    /* WC */
+    map_frames[1] = 0x2001000u | 2u | LINUXDRM_CIUKI_FRAME_VALID;    /* UC */
+    CHECK(!o.map_client(NULL, m, 2, 3, &address, &cookie) && address == 0x50000000u && cookie);
+    CHECK(area_maps == 1 && area_prot == 3 && area_max == 3);  /* maximum = the MAP's: never executable */
+    /* Pages carry the frame's memory type in the PTE bits. */
+    CHECK(area.page(area.object, 0) == (0x2000000u | PTE_PWT) && area.page(area.object, 1) == (0x2001000u | PTE_PCD | PTE_PWT));
+    /* A revoke makes pages absent; the fault takes the reservation and asks the adapter again. */
+    o.revoke_client(NULL, cookie, 1, 1);
+    CHECK(area_revokes == 1 && last_revoke_base == 0x50001000u && last_revoke_bytes == 4096u);
+    map_frames[1] = 0;
+    CHECK(!area.page(area.object, 1));
+    uint32_t frame = 0;
+    CHECK(!area.fault(area.object, 1, &frame) && frame == (0x2001000u | PTE_PWT) && faults_locked == 1 && !locked);
+    CHECK(area.fault(area.object, 7, &frame) == -EFAULT && !frame);
+    /* A fault in flight holds a reference: the area's release waits for it. */
+    area.retain(area.object);
+    /* UNMAP from another process is refused; from the mapping's own, the
+     * area goes and the last reference releases the adapter's record. */
+    current_proc = &proc_b;
+    CHECK(o.unmap_client(NULL, cookie) == -EINVAL && !area_unmaps);
+    current_proc = &proc_a;
+    CHECK(!o.unmap_client(NULL, cookie) && area_unmaps == 1 && !map_released);
+    area.release(area.object);
+    CHECK(map_released == 1 && heap_live == heap0 && !locked);
+    printf("linuxdrm kernel platform (round 5): memory types, vmap with the pages' own type, non-WB runs retained, "
+           "unmap revokes, IRQ route (attach/detach/busy/polled), client-mapping hooks (types, revoke, locked fault, "
+           "foreign UNMAP, deferred release) PASS\n");
+    printf("linuxdrm kernel platform: alloc classes, DMA runs (mask, linear map, alias, pin, zero, ISA zone, retained pins), "
+           "polled IRQ, masking, clock, one initialisation PASS\n");
+    return 0;
+}

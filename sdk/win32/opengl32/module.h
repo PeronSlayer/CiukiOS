@@ -40,6 +40,10 @@ const char *gl_module_name(void);
  * variable CIUKI_GL_SOFTWARE=softpipe selects softpipe for contexts that
  * have no hardware lease. Read once per process. */
 int gl_module_software_softpipe(void);
+/* The physical RAM softpipe needs (lead decision, round 5): 256 MB, less up
+ * to 16 MB the firmware or a shared-memory display reserves (a 256 MB
+ * machine reports 240-255 MB to GlobalMemoryStatus). */
+#define GL_SOFTPIPE_MIN_PHYS (240ull << 20)
 
 /* ---- the selected module's boundary (renames used by mesa.c) ---------- */
 void gl_module_platform_initialize(void);

@@ -13,7 +13,7 @@ static const struct linuxdrm_ciuki_owner *registered;
 
 int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *o)
 {
-    if (!o || !o->service || !o->device || !o->layout) return -EINVAL;
+    if (!o || !o->service || !o->layout) return -EINVAL;
     if (registered && registered != o) return -EBUSY;
     registered = o;
     return 0;
@@ -28,6 +28,7 @@ struct ldrm_client {
     const struct linuxdrm_ciuki_owner *owner;
     struct render3d_service *service;
     struct linuxdrm_file *file;
+    struct ciuki_drm_info lease;        /* the owner's layout of this OPEN (present_bo) */
 };
 
 /* ---- round 4: client mappings (doc 13.1) ---------------------------------
@@ -199,30 +200,48 @@ static int ld_unmap(struct ldrm_client *c, const struct ciuki_drm_unmap *r)
     return -EINVAL;
 }
 
-static int ld_present_bo(struct ldrm_client *c, const struct ciuki_drm_present_bo *r)
+/* PRESENT (round 5: the one record of fx-svga round 4 and fx-gpuplat round
+ * 4, doc 14.1): the record's shape is checked here, the owner shows it on
+ * the client's lease; without the owner's hook, Linux drm_ioctl's answer
+ * to a foreign ioctl type. */
+static int ld_present_bo(struct ldrm_client *c, const struct ciuki_drm_present *r)
 {
     const struct linuxdrm_ciuki_owner *o = c->owner;
+    if (!o->present_bo) return -ENOTTY;
     if ((r->cpp != 2 && r->cpp != 4) || !r->width || !r->height || r->width > 8192 || r->height > 8192 ||
         (uint64_t)r->pitch < (uint64_t)r->width * r->cpp) return -EINVAL;
-    if (!o->present_bo) return -EOPNOTSUPP;
-    struct linuxdrm_bo_view view;
-    int e = linuxdrm_bo_vmap(c->file, r->handle, &view);
+    return o->present_bo(o->ctx, c->file, r, &c->lease);
+}
+
+int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_present *r,
+                                struct linuxdrm_bo_view *view)
+{
+    if (!f || !r || !view || !r->width || !r->height || (r->cpp != 2 && r->cpp != 4)) return -EINVAL;
+    int e = linuxdrm_bo_vmap(f, r->handle, view);
     if (e) return e;
     uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
-    e = last > view.bytes ? -EINVAL : o->present_bo(o->ctx, c->file, r, &view);
-    linuxdrm_bo_vunmap(c->file, &view);
-    return e;
+    if (last > view->bytes) {
+        linuxdrm_bo_vunmap(f, view);
+        return -EINVAL;
+    }
+    return 0;
+}
+
+void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
+{
+    linuxdrm_bo_vunmap(f, view);
 }
 
 static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes)
 {
+    if (!argument && bytes) return -EINVAL;
     switch (request) {
     case CIUKI_DRM_IOCTL_MAP:
         return bytes == sizeof(struct ciuki_drm_map) ? ld_map(c, argument) : -EINVAL;
     case CIUKI_DRM_IOCTL_UNMAP:
         return bytes == sizeof(struct ciuki_drm_unmap) ? ld_unmap(c, argument) : -EINVAL;
     case CIUKI_DRM_IOCTL_PRESENT:
-        return bytes == sizeof(struct ciuki_drm_present_bo) ? ld_present_bo(c, argument) : -EINVAL;
+        return bytes == sizeof(struct ciuki_drm_present) ? ld_present_bo(c, argument) : -EINVAL;
     default:
         return -ENOTTY;
     }
@@ -239,11 +258,14 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     if (!o || o->service != s) return -ENODEV;
     int e = o->layout(o->ctx, s, a, info);
     if (e || a->kind == CIUKI_DRM_QUERY) return e;
+    /* The module is bound by the owner's reserve (adapter.h). */
+    if (!o->device) return -ENODEV;
     struct ldrm_client *c = s->host.alloc(s->host.ctx, sizeof(*c));
     if (!c) return -ENOMEM;
     memset(c, 0, sizeof(*c));
     c->owner = o;
     c->service = s;
+    c->lease = *info;
     e = linuxdrm_open(o->device, 0, 0, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
     *priv = c;
@@ -285,6 +307,23 @@ static int ld_control(void *priv, struct ciuki_w32_render3d_args *a, void *data,
     return -EOPNOTSUPP;
 }
 
+/* The transport's drm_user_copy (32-bit CiukiOS user addresses) behind the
+ * layer's 64-bit linuxdrm_user (N-S1): a CiukiOS address is zero-extended
+ * on the way in, so one above 4 GiB cannot name the caller's memory. */
+static int ld_user_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
+{
+    const struct drm_user_copy *u = ctx;
+    if (address > UINT32_MAX) return -EFAULT;
+    return u->read(u->ctx, dst, (uint32_t)address, bytes);
+}
+
+static int ld_user_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
+{
+    const struct drm_user_copy *u = ctx;
+    if (address > UINT32_MAX) return -EFAULT;
+    return u->write(u->ctx, (uint32_t)address, src, bytes);
+}
+
 static int ld_control_ref(void *priv, struct ciuki_w32_render3d_args *a, const struct drm_control_ref *r)
 {
     struct ldrm_client *c = priv;
@@ -292,16 +331,17 @@ static int ld_control_ref(void *priv, struct ciuki_w32_render3d_args *a, const s
         r->ioctl.data_address || r->ioctl.data_bytes) return -EINVAL;
     if (((a->resource >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
         return ld_private(c, a->resource, r->argument, r->argument_bytes);
-    const struct linuxdrm_user user = { r->user->ctx, r->user->read, r->user->write };
+    const struct linuxdrm_user user = { (void *)r->user, ld_user_read, ld_user_write };
     return linuxdrm_ioctl(c->file, a->resource, r->argument, r->argument_bytes, r->ioctl.argument_address, &user);
 }
 
 static uint32_t ld_control_out(uint32_t command, const void *record, uint32_t bytes)
 {
     (void)record;
-    /* The private requests: MAP is _IOWR (the address comes back, also
-     * after an error, as drm_ioctl copies an _IOWR argument back); UNMAP
-     * and PRESENT are _IOW. */
+    /* The private requests never reach drm_ioctl, so the layer has no
+     * reply for them: MAP is _IOWR (the address comes back, also after an
+     * error, as drm_ioctl copies an _IOWR argument back); UNMAP and
+     * PRESENT are _IOW (nothing). */
     if (((command >> 8) & 0xFFu) == CIUKI_DRM_IOCTL_TYPE)
         return command == CIUKI_DRM_IOCTL_MAP && bytes == sizeof(struct ciuki_drm_map) ? bytes : 0;
     return linuxdrm_ioctl_out(linuxdrm_bound(), command, bytes);

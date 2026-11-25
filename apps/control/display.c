@@ -150,6 +150,7 @@ static const char *acceleration_reason(const char *reason, int quarantined)
     if (!strcmp(reason,"safe_mode")) return _("CiukiOS is running in Safe Mode");
     if (!strcmp(reason,"startup_choice") || !strcmp(reason,"boot_disabled")) return _("disabled at startup");
     if (!strcmp(reason,"pending")) return _("the startup test has not completed");
+    if (!strcmp(reason,"cursor_only")) return _("the hardware draws only the pointer");
     if (!strcmp(reason,"no_driver") || !strcmp(reason,"unsupported")) return _("no compatible hardware driver");
     if (!strcmp(reason,"config_unqualified")) return _("this configuration has not passed the hardware test");
     if (quarantined) return _("the driver stopped after a hardware error");

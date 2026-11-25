@@ -26,7 +26,12 @@ suites its host tier runs (`tests/host/test_linuxdrm.py`).
   `drm_atomic_uapi.c`), every unit of `drm_kms_helper-y` but
   `drm_fb_helper.c` (fbdev emulation off), `drivers/video/hdmi.c`,
   `lib/sort.c`, `lib/list_sort.c`, `lib/llist.c` and
-  `drivers/i2c/algos/i2c-algo-bit.c`.
+  `drivers/i2c/algos/i2c-algo-bit.c`. Round 5: `drivers/gpu/drm/drm_gem_ttm_helper.c`
+  (`drm_ttm_helper-y`, compiled once for every TTM module; with
+  `include/drm/drm_gem_ttm_helper.h`) and `mm/dmapool.c` (`CONFIG_DMA_POOL`).
+  `drivers/gpu/drm/ttm/ttm_agp_backend.c` is compiled from a build copy with
+  the listed patch `src/kernel/drivers/video/linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch`
+  applied (`PATCHES.md`, round 5); the vendored file stays the archive's.
 - Included: the DRM core headers (`include/drm/`, with `include/drm/ttm/`
   and the KMS headers `drm_vblank.c` reads), the uapi (`include/uapi/`),
   `include/linux/firmware.h`, the self-contained library headers (`list.h`,

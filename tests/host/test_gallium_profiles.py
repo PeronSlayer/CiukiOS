@@ -10,7 +10,8 @@ i686 profiles and of opengl32's GL module selection
    boundary; tests/host/gallium_native_link.c links against it with the
    installed SDK's ciuki-cc (static, --no-undefined) and without it (the
    baseline), and the sizes are recorded.
-3. pe: ciukigl-softpipe.dll is an i386 DLL for subsystem 4.0 at the reviewed
+3. pe: ciukigl-softpipe.dll (and, round 5, the svga family's
+   ciukigl-svga.dll: softpipe + svga, lead decision D1) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -177,8 +178,14 @@ def audit_pe(dll, map_path):
     return tzcnt
 
 
-def pe_profile():
-    dll = gallium.build_profile(PE, 'pe', JOBS)
+def pe_profile(family='softpipe'):
+    """One family's PE module (lead decision D1: one DLL per family; round 5,
+    gpu-platform-complete.md 14.9): softpipe's in PE, a hardware family's
+    (softpipe + that family) in its own folder."""
+    folder = PE if family == 'softpipe' else PE.with_name(PE.name + '-' + family)
+    name = profiles.module_name(family)
+    dll = gallium.build_profile(folder, 'pe', JOBS, family)
+    assert dll.name == name + '.dll', dll
     headers = output(['llvm-readobj', '--file-headers', dll])
     for want in ('Machine: IMAGE_FILE_MACHINE_I386', 'ImageBase: 0x6A000000', 'MajorSubsystemVersion: 4',
                  'MajorOperatingSystemVersion: 4', 'IMAGE_FILE_DLL'):
@@ -200,12 +207,18 @@ def pe_profile():
     assert imports['msvcrt.dll'] <= crt, sorted(imports['msvcrt.dll'] - crt)
     k32 = {n.split('@')[0] for n in profiles.KERNEL32}
     assert imports['kernel32.dll'] <= k32, sorted(imports['kernel32.dll'] - k32)
-    tzcnt = audit_pe(dll, PE / 'ciukigl-softpipe.map')
-    sections = {name: size for name, (size, _) in pe_sections(dll).items()}
+    tzcnt = audit_pe(dll, folder / (name + '.map'))
+    # The module carries softpipe and its own family only (profiles.FAMILY_*).
+    functions = {f for _, _, f in text_functions(folder / (name + '.map'))[1]}
+    assert 'softpipe_create_screen' in functions, name
+    for other, probe in (('svga', 'svga_screen_create'),):
+        assert (probe in functions) == (other == family), (name, probe)
+    sections = {s: size for s, (size, _) in pe_sections(dll).items()}
     image = int(re.search(r'SizeOfImage: (\d+)', headers)[1])
-    MEASURE['pe'] = {'dll_file_bytes': dll.stat().st_size, 'size_of_image': image, 'sections': sections,
-                     'imports': {d: len(v) for d, v in imports.items()}, 'tzcnt_as_bsf': tzcnt}
-    print(f'PASS pe: {dll.name} i386 DLL (subsystem 4.0, base 0x6A000000), exports exactly the '
+    MEASURE['pe' if family == 'softpipe' else 'pe_' + family] = {
+        'dll_file_bytes': dll.stat().st_size, 'size_of_image': image, 'sections': sections,
+        'imports': {d: len(v) for d, v in imports.items()}, 'tzcnt_as_bsf': tzcnt}
+    print(f'PASS pe ({family}): {dll.name} i386 DLL (subsystem 4.0, base 0x6A000000), exports exactly the '
           f'{len(exports)} boundary names, imports {len(imports["msvcrt.dll"])} msvcrt.dll names (all in Wine '
           f'10.0 msvcrt.spec) and {len(imports["kernel32.dll"])} reviewed kernel32 names; i686/x87 only '
           f'({tzcnt} TZCNT encodings = BSF, XGETBV/FXSAVE only in util_cpu_detect_once); SizeOfImage {image}',
@@ -312,7 +325,7 @@ def module_selection():
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
     env.pop('GALLIUM_DRIVER', None)
     for scenario in ('classic', 'gallium', 'missing', 'absent', 'option-softpipe', 'option-other', 'option-short',
-                     'option-unset'):
+                     'option-unset', 'option-128mb', 'option-256mb'):
         print(output([checked, scenario], env=env).strip(), flush=True)
     print(output([checked, 'real', host], env=env).strip(), flush=True)
     stages = {}
@@ -325,7 +338,7 @@ def module_selection():
     MEASURE['host_twin_softpipe_640x480'] = stages
     ctx = stages['context']['heap_bytes'] - stages['framebuffer']['heap_bytes']
     rss = stages['frame']['resident_bytes'] - stages['framebuffer']['resident_bytes']
-    print(f'PASS module selection: 9 scenarios; host twin softpipe context heap {ctx} bytes, resident growth '
+    print(f'PASS module selection: 11 scenarios (round 5: softpipe refused below 256 MB); host twin softpipe context heap {ctx} bytes, resident growth '
           f'through one 640x480 frame {rss} bytes', flush=True)
 
 
@@ -375,6 +388,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     native_profile()
     pe_profile()
+    pe_profile('svga')
     record_layouts()
     wine_run()
     module_selection()

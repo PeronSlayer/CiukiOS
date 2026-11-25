@@ -25,7 +25,7 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
 {
     struct second_hw *h=cookie; struct audio_dma_device *d=h->d;
     if (port==0xcfc) return h->cfg[(h->pci_address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return d->kind==AUDIO_SB16 ? 0 : 255;
+    if (port==0x4d0 || port==0x4d1) return d->kind==AUDIO_SB16 ? 0 : port==0x4d0 ? 0xf8 : 0xde;
     if (port==0xc6) {
         unsigned frame=d->capture.running && d->capture.native16?h->input_frame:h->frame;
         unsigned words=h->count_word-(frame*2)%(h->count_word+1);
@@ -63,13 +63,13 @@ static uint32_t second_read(void *cookie,uint16_t port,unsigned width)
     }
     unsigned input=d->kind==AUDIO_VIA686 ? 0x10 : 0x60;
     if(off==input)return (h->regs[off/4]&255)|(h->input_active ? 0x80 : 0);
-    if(off==input+4 && h->input_active)return d->capture.phys+AUDIO_HW_BYTES+(h->input_frame/AUDIO_QUANTUM+1)*8;
+    if(off==input+4 && h->input_active)return (d->audioroute?h->regs[off/4]:d->capture.phys+AUDIO_HW_BYTES)+(h->input_frame/AUDIO_QUANTUM+1)*8;
     if(off==input+0xc)return (d->kind==AUDIO_VIA686 ? 0 : h->input_frame/AUDIO_QUANTUM<<24) |
         (AUDIO_QUANTUM-h->input_frame%AUDIO_QUANTUM)*4;
     if (off==0x80) return h->regs[off/4] | (h->codec_busy ? 1u<<24 : 0);
     if (h->pending_start && h->tick>=h->active_at) { h->active=true; h->pending_start=false; }
     if (off==d->channel) return (h->regs[off/4]&255) | (h->active ? 0x80 : 0);
-    if (off==d->channel+4 && h->active) return d->desc_phys+(h->frame/AUDIO_QUANTUM+1)*8;
+    if (off==d->channel+4 && h->active) return (d->audioroute?h->regs[off/4]:d->desc_phys)+(h->frame/AUDIO_QUANTUM+1)*8;
     if (off==d->channel+0xc) return (d->kind==AUDIO_VIA686 ? 0 : (h->frame/AUDIO_QUANTUM)<<24) | (h->zero_remaining ? 0 : (AUDIO_QUANTUM-h->frame%AUDIO_QUANTUM)*4);
     return h->regs[off/4];
 }
