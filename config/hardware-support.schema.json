@@ -25,9 +25,10 @@
   "function": {
    "type": "object", "additionalProperties": false, "required": ["tier", "basis"],
    "properties": {
-    "tier": {"description": "What the code provides: implemented (complete upstream/native path), partial (a path with documented exclusions or not the mandated upstream stack), fallback (generic VESA/software/PIO), absent (the hardware has it, CiukiOS does not), not-applicable (no such engine, lead decision), undecided (lead decision pending).",
-             "enum": ["implemented", "partial", "fallback", "absent", "not-applicable", "undecided"]},
-    "basis": {"type": "string"}
+    "tier": {"description": "What the code provides: implemented (complete upstream/native path), partial (a path with documented exclusions or not the mandated upstream stack), fallback (generic VESA/software/PIO), absent (the hardware has it, CiukiOS does not), not-applicable (no such engine, lead decision), undecided (lead decision pending), runtime (detected architecture selects runtime_families).",
+             "enum": ["implemented", "partial", "fallback", "absent", "not-applicable", "undecided", "runtime"]},
+    "basis": {"type": "string"},
+    "runtime_families": {"type": "object", "additionalProperties": {"type": "string"}}
    }
   },
   "id_entry": {
@@ -45,7 +46,9 @@
     "driver": {"type": "string"},
     "kind": {"enum": ["display", "keyboard", "mouse", "disk", "cdrom", "sound", "network", "port", "system"]},
     "provider": {"enum": ["apm", "acpi"]},
-    "label": {"type": "string"}
+    "label": {"type": "string"},
+    "scope": {"enum": ["beyond-baseline"]},
+    "scope_basis": {"type": "string"}
    }
   },
   "family": {
