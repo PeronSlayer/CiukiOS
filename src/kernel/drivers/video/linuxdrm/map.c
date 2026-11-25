@@ -22,12 +22,14 @@
  * service actually applied to it (doc 13.1: never a mixed alias); the
  * kernel side maps the layer's pages (lead decision D2) and, since round 6
  * (D2 amended), a VRAM object's frames in the owner's 3D VRAM through the
- * BAR window, write-combined (vram_frame).
+ * BAR window, write-combined (vram_frame; an owner may narrow it to the
+ * BARs it names in client_bars: fx-nv30 listed layer change 19).
  * linuxdrm_unmap is the vma's close (ttm_bo_vm_close: the object
  * reference of the mapping), as munmap runs it.
  *
  * linuxdrm_bo_vmap is a kernel view of a handle's object for PRESENT
- * (drm_gem_object_lookup + drm_gem_vmap under the object's reservation). */
+ * (drm_gem_object_lookup + drm_gem_vmap, whose v6.1.100 callbacks take the
+ * object's reservation themselves: amendment request 20). */
 #include "port.h"
 #include <linux/list.h>
 #include <drm/drm_device.h>
@@ -68,7 +70,10 @@ static int collect_insert(struct ldrm_fault_sink *s, unsigned long addr, unsigne
     struct linuxdrm_map_page *p = &c->out[index - c->first];
     int applied = LINUXDRM_CACHING_CACHED;
     p->frame = (linuxdrm_u64)pfn << PAGE_SHIFT;
-    p->ram = ldrm_pfn_caching(pfn, &applied);
+    /* fx-i915 round 9: a WC/UC request for a write-back RAM page changes its
+     * run first (mem.c ldrm_pfn_request_caching), so the client's alias and
+     * every other one keep one type. */
+    p->ram = ldrm_pfn_request_caching(pfn, caching, &applied);
     p->caching = p->ram ? applied : caching;
     p->valid = 1;
     c->seen++;
@@ -84,13 +89,18 @@ static int collect_insert(struct ldrm_fault_sink *s, unsigned long addr, unsigne
  * The frame must lie in the VRAM the owner lent for 3D (vram_first ..
  * vram_first + vram_bytes of one of its BARs: never its scanout, cursor,
  * 2D reservations or registers) and be write-combined or uncached, never
- * cached (an I/O frame is never write-back). */
+ * cached (an I/O frame is never write-back).
+ * fx-nv30 listed layer change 19 (gpu-platform-complete.md 21): an owner
+ * that names its VRAM BARs in client_bars narrows the rule to them, so a
+ * frame at vram_first of another BAR (nouveau: the BAR0 registers, the
+ * NV40 RAMIN BAR) is never taken for VRAM; 0 keeps this rule for every BAR. */
 static bool vram_frame(const struct linuxdrm_owner *o, const struct linuxdrm_map_page *pg)
 {
     if (pg->caching == LINUXDRM_CACHING_CACHED || !o->vram_bytes) return false;
     for (unsigned b = 0; b < 6; b++) {
         linuxdrm_u64 base = o->bar[b], end = base + o->bar_bytes[b];
         linuxdrm_u64 first = base + o->vram_first, last = first + o->vram_bytes;
+        if (o->client_bars && !(o->client_bars & (1u << b))) continue;
         if (!o->bar_bytes[b] || first >= end) continue;
         if (last > end) last = end;
         if (pg->frame >= first && pg->frame + PAGE_SIZE <= last) return true;
@@ -245,11 +255,15 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     if (!obj) { ldrm_leave(&f); return -ENOENT; }
     struct ldrm_view *v = (struct ldrm_view *)view->priv;
     v->obj = obj;
-    ret = dma_resv_lock(obj->resv, NULL);
-    if (!ret) {
-        ret = drm_gem_vmap(obj, &v->map);
-        dma_resv_unlock(obj->resv);
-    }
+    /* fx-nv30 amendment request 20 (doc section 21): in v6.1.100 the caller
+     * of drm_gem_vmap does not hold the object's reservation
+     * (drm_client.c:347 drm_client_buffer_vmap); the TTM helper every TTM
+     * module uses takes it itself (drm_gem_ttm_helper.c:69 drm_gem_ttm_vmap:
+     * dma_resv_lock(gem->resv, NULL)). Holding it here made that second lock
+     * a BUG of the layer's wait-die check (port.c ldrm_ww_mutex_lock) for
+     * nouveau's and vmwgfx's objects. drm_gem_vmap_unlocked arrived only in
+     * v6.2. */
+    ret = drm_gem_vmap(obj, &v->map);
     if (ret) { drm_gem_object_put(obj); memset(view, 0, sizeof(*view)); ldrm_leave(&f); return ret; }
     view->pixels = v->map.is_iomem ? (const void *)v->map.vaddr_iomem : v->map.vaddr;
     view->bytes = obj->size;
@@ -266,10 +280,7 @@ void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *vie
     if (ldrm_enter(&f, file->device)) { memset(view, 0, sizeof(*view)); return; }
     if (__builtin_setjmp(f.jmp)) { (void)ldrm_unwound(&f); memset(view, 0, sizeof(*view)); return; }
     ldrm_set_pid(file->pid);
-    if (!dma_resv_lock(v->obj->resv, NULL)) {
-        drm_gem_vunmap(v->obj, &v->map);
-        dma_resv_unlock(v->obj->resv);
-    }
+    drm_gem_vunmap(v->obj, &v->map);   /* amendment request 20: drm_client.c:369, the helper locks */
     drm_gem_object_put(v->obj);
     memset(view, 0, sizeof(*view));
     ldrm_leave(&f);

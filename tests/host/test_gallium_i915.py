@@ -3,15 +3,18 @@
 945GM Gallium family of the CiukiOS Gallium module (sdk/gallium/i915.c): Mesa
 21.3.9's i915 pipe driver and its i915/drm winsys from the shared
 third_party/mesa-21.3.9, on libdrm 2.4.110's libdrm_intel
-(third_party/libdrm-2.4.110-intel), through the module's one libdrm
+(the intel subset of third_party/libdrm-2.4.110, the one libdrm 2.4.110
+tree since fx-i915 round 9), through the module's one libdrm
 personality (sdk/gallium/libdrm.c, cg_drm.h; docs/design/
 gpu-platform-complete.md 7.3-7.4; docs/design/f7-family-intel-gen2-gen3.md,
 "Gen3 (P6)").
 
 1. Vendored inputs: the whole shared Mesa tree (test_gallium_core's check),
    every manifest unit of libi915/libi915drm in UPSTREAM.json with a notice
-   in NOTICE.txt; the libdrm 2.4.110 intel files match SHA256SUMS and
-   UPSTREAM.json, with NOTICE.txt and PATCHES.md beside them; the manifest's
+   in NOTICE.txt; the libdrm 2.4.110 files (the one tree: radeon, nouveau
+   and intel subsets) match SHA256SUMS, UPSTREAM.json lists the same paths
+   and has its intel section, NOTICE.txt and PATCHES.md beside them carry
+   the intel subset; the manifest's
    libraries are the core plus every lane of derive_manifest.py
    LANE_LIBRARIES.
 2. Identity: the chips sdk/gallium/i915.c admits (lead decision 3 of fx-i915
@@ -74,7 +77,9 @@ def check_vendored():
     m = gallium.manifest()
     lane = derive.LANE_LIBRARIES['i915']
     assert lane == ['libi915', 'libi915drm'], lane
-    assert m['libraries'] == derive.CORE_LIBRARIES + [lib for libs in derive.LANE_LIBRARIES.values() for lib in libs]
+    # Round 9: the core plus every lane, a library two lanes share
+    # (libgalliumvl_stub: r300 and nouveau) once (derive_manifest.ALL_LIBRARIES).
+    assert m['libraries'] == derive.ALL_LIBRARIES, m['libraries']
     for lib in lane + ['libdrm_intel']:
         assert lib in gallium.LINK_ORDER, lib
     up = json.loads((gallium.MESA / 'UPSTREAM.json').read_text())['files']
@@ -91,15 +96,23 @@ def check_vendored():
         assert hashlib.sha256((LIBDRM / name).read_bytes()).hexdigest() == digest, name
         sums[name] = digest
     meta = json.loads((LIBDRM / 'UPSTREAM.json').read_text())
-    assert meta['libdrm'] == '2.4.110' and meta['files'] == sums, 'UPSTREAM.json and SHA256SUMS differ'
+    # Round 9: one libdrm 2.4.110 tree (fx-nv30 round 8), whose UPSTREAM.json
+    # lists the paths and SHA256SUMS the hashes.
+    assert LIBDRM == gallium.LIBDRM, LIBDRM
+    assert meta['libdrm'] == '2.4.110' and meta['paths'] == sorted(sums), 'UPSTREAM.json and SHA256SUMS differ'
     assert meta['archive_sha256'] == 'eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737'
+    assert 'intel' in meta and 'radeon' in meta and 'nouveau' in meta, sorted(meta)
+    intel_files = sorted(n for n in sums if n.startswith('intel/') or n == 'include/drm/i915_drm.h')
+    assert len(intel_files) == 17, intel_files
     for rel in gallium.LIBDRM_INTEL['sources']:
         assert rel in sums, rel
     for name in ('NOTICE.txt', 'PATCHES.md'):
         assert (LIBDRM / name).is_file(), name
+        assert 'intel subset (fx-i915)' in (LIBDRM / name).read_text(), name
     assert 'No upstream file is modified' in (LIBDRM / 'PATCHES.md').read_text()
+    assert not (gallium.ROOT / 'third_party/libdrm-2.4.110-intel').exists()
     print(f'PASS vendored i915: {len(units)} units of libi915/libi915drm, {len(i915)} i915 files with hashes and '
-          f'notices in third_party/mesa-21.3.9; {len(sums)} libdrm 2.4.110 intel files match SHA256SUMS and '
+          f'notices in third_party/mesa-21.3.9; {len(sums)} libdrm 2.4.110 files ({len(intel_files)} intel) match SHA256SUMS and '
           f'UPSTREAM.json ({len(gallium.LIBDRM_INTEL["sources"])} units compiled)')
 
 

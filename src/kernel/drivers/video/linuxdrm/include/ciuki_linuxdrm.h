@@ -1825,6 +1825,15 @@ static inline int set_pages_wb(struct page *page, int numpages)
 { int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 0); } return r; }
 static inline int set_pages_uc(struct page *page, int numpages)
 { int r = 0; for (int i = 0; i < numpages && !r; i++) { struct page *p = page + i; r = ldrm_set_pages_caching(&p, 1, 2); } return r; }
+/* fx-i915 round 9 (listed for fx-gpuplat): x86 pat_enabled()
+ * (arch/x86/include/asm/memtype.h; arch/x86/mm/pat/memtype.c) is the
+ * platform's answer (linuxdrm.h pat_enabled: the kernel programs PAT at
+ * boot, core/mtrr.c). With it a module's write-combined or uncached CPU
+ * view of a RAM page (vmap with pgprot_writecombine, a WC client mapping)
+ * changes the page run's type first (mem.c ldrm_request_caching), as
+ * set_pages_array_wc/uc does: every alias keeps one type. */
+int linuxdrm_pat_enabled(void);
+#define pat_enabled() (linuxdrm_pat_enabled() != 0)
 /* vmap (mm/vmalloc.c): one linear run maps at its linear address, any
  * other page array through the platform's vmap (NULL without it). */
 #define VM_MAP 0x00000004UL
@@ -2308,6 +2317,11 @@ struct i2c_driver {
     void (*shutdown)(struct i2c_client *client);
     struct device_driver driver;
     const struct i2c_device_id *id_table;
+    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
+     * callback (include/linux/i2c.h), which nouveau's
+     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
+     * here (i2c_new_client_device answers -ENODEV first). */
+    int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
 };
 #define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
 static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }

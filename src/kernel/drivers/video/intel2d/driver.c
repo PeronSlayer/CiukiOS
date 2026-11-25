@@ -653,7 +653,10 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
     *v=(struct intel2d_i915_view){.engine=&engine,.fb=display,.device=gpu->device,.bridge_device=bridge->device,
         .revision=(uint8_t)(config(gpu,8)&255u),.mmio_bus=gpu->bar[chip->gen2 ? 1 : 0]&~15u,
         .aperture_bus=display.phys,.aperture_bytes=aperture,.gen3=!chip->gen2,
-        .gtt_bus=chip->gen2 ? 0 : gpu->bar[3]&~15u,.ifp_bus=chip->gen2 ? 0 : original_ifp&~4095u};
+        .gtt_bus=chip->gen2 ? 0 : gpu->bar[3]&~15u,.ifp_bus=chip->gen2 ? 0 : original_ifp&~4095u,
+        /* fx-i915 round 9 (P4): stolen memory and the plane's pipe. */
+        .stolen_bus=stolen_start,.stolen_bytes=stolen_end>stolen_start ? stolen_end-stolen_start : 0,
+        .plane_pipe=(plane_control>>24)&1u};
     uint32_t sub=config(gpu,0x2c);
     v->subsystem_vendor=(uint16_t)sub; v->subsystem_device=(uint16_t)(sub>>16);
     return 0;

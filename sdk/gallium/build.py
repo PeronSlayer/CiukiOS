@@ -61,8 +61,12 @@ HERE = Path(__file__).resolve().parent
 MESA = ROOT / 'third_party/mesa-21.3.9'
 MAKO = ROOT / 'third_party/python-mako'
 MANIFEST = HERE / 'manifest.json'
-LIBDRM = ROOT / 'third_party/libdrm-2.4.110-radeon'
-LIBDRM_INTEL_TREE = ROOT / 'third_party/libdrm-2.4.110-intel'
+# libdrm 2.4.110 (fx-nv30 round 8: one tree for every family, the radeon
+# subset of fx-r300 and the nouveau subset of fx-nv30, libdrm's own layout;
+# fx-i915 round 9: and the intel subset of fx-i915).
+LIBDRM = ROOT / 'third_party/libdrm-2.4.110'
+LIBDRM_NV = LIBDRM   # fx-nv30's name for the same tree (libdrm_nouveau, nouveau_drm.h)
+LIBDRM_INTEL_TREE = LIBDRM   # fx-i915's name for the same tree (libdrm_intel, i915_drm.h)
 
 # Archives of libOSMesa.so.8.0.0 in the oracle's build.ninja, linked as
 # meson does, inside --start-group/--end-group (the glue comes first).
@@ -77,7 +81,14 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
               # driver_i915 = libi915 + libi915drm, src/gallium/meson.build,
               # which the dri target links for -Dgallium-drivers=i915) and
               # libdrm_intel (LIBDRM_INTEL below), which the winsys calls.
-              'libi915', 'libi915drm', 'libdrm_intel']
+              'libi915', 'libi915drm', 'libdrm_intel',
+              # fx-nv30: the Gallium nouveau driver and winsys (Mesa's
+              # driver_nouveau: link_with libnouveauwinsys, libnouveau) and
+              # libdrm 2.4.110 libdrm_nouveau, which they link. They also
+              # reference the video-layer stubs (libgalliumvl_stub, in
+              # LANE_LINK below: auxiliary/meson.build:547-556, linked by
+              # upstream targets without a video front end).
+              'libnouveauwinsys', 'libnouveau', 'libdrm_nouveau']
 
 # Lane archives (fx-r300): the Gallium r300 driver, the radeon DRM winsys and
 # upstream's video stub (manifest libraries after the core, see
@@ -99,7 +110,9 @@ GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'dr
         # object behind its READ transfers (the GPU present, decision S11.2).
         'svga.c', 'svga_transfer.c',
         # fx-i915 (gen3): the Intel 915/945 family (CG_FAMILY_I915).
-        'i915.c']
+        'i915.c',
+        # fx-nv30: the nv30 family (sdk/gallium/nouveau) on the personality.
+        'nouveau/nv30_family.c']
 
 # Forced includes per library (C units only). fx-svga round 2: the svga/drm
 # winsys maps buffer objects with os_mmap/os_munmap on its DRM descriptor
@@ -126,6 +139,30 @@ LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h
                            'libi915drm': ['-include', str(HERE / 'drm_platform_ioctl.h')],
                            'libdrm_intel': ['-include', str(HERE / 'drm_platform.h'),
                                             '-include', str(HERE / 'drm_platform_ioctl.h')]}
+
+# fx-nv30: libdrm 2.4.110 libdrm_nouveau, compiled unchanged as libdrm's
+# meson build does (nouveau/meson.build: nouveau.c, pushbuf.c, bufctx.c,
+# abi16.c; include_directories inc_root, inc_drm; gnu_symbol_visibility
+# hidden; libdrm_c_args of meson.build:236-244). meson's generated config.h
+# (meson.build:205-296, forced with -include) is spelled out as the
+# defines it holds for this host profile. drm_platform.h (fx-gpuplat's
+# forced include) binds drm_mmap/drm_munmap (libdrm_macros.h:57-60) to the
+# shared personality (libdrm.c).
+LIBDRM_NOUVEAU = {
+    'sources': ['nouveau/nouveau.c', 'nouveau/pushbuf.c', 'nouveau/bufctx.c', 'nouveau/abi16.c'],
+    'includes': [LIBDRM_NV, LIBDRM_NV / 'include/drm', ROOT / 'third_party/libdrm-headers'],
+    'defines': ['-D_GNU_SOURCE=1', '-DHAVE_VISIBILITY=1', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
+                '-DHAVE_LIB_ATOMIC_OPS=0', '-DHAVE_SYS_SYSCTL_H=0', '-DHAVE_SYS_SELECT_H=1',
+                '-DHAVE_ALLOCA_H=1', '-DMAJOR_IN_SYSMACROS=1', '-DHAVE_OPEN_MEMSTREAM=1', '-DUDEV=0',
+                '-DHAVE_EXYNOS=0', '-DHAVE_FREEDRENO_KGSL=0', '-DHAVE_INTEL=0', '-DHAVE_NOUVEAU=1',
+                '-DHAVE_RADEON=0', '-DHAVE_VC4=0', '-DHAVE_VMWGFX=0', '-DHAVE_CAIRO=0', '-DHAVE_VALGRIND=0'],
+    'flags': ['-std=gnu99', '-O2', '-fPIC', '-fvisibility=hidden', '-pthread', '-Wall', '-Wsign-compare',
+              '-Werror=undef', '-Werror=implicit-function-declaration', '-Wpointer-arith', '-Wwrite-strings',
+              '-Wstrict-prototypes', '-Wmissing-prototypes', '-Wmissing-declarations', '-Wnested-externs',
+              '-Wpacked', '-Wswitch-enum', '-Wmissing-format-attribute', '-Wstrict-aliasing=2', '-Winit-self',
+              '-Winline', '-Wshadow', '-Wdeclaration-after-statement', '-Wold-style-definition',
+              '-Wno-unused-parameter', '-Wno-attributes', '-Wno-long-long', '-Wno-missing-field-initializers'],
+}
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -256,7 +293,12 @@ def generate(folder, m=None):
 # System include directories of the oracle host (meson dependency()
 # objects) and the vendored headers that stand for them here. Anything else
 # fails the build rather than reading the build host's headers.
-SYSTEM_INCLUDES = {'/usr/include/libdrm': ROOT / 'third_party/libdrm-headers'}
+# fx-nv30: the oracle compiled the nouveau units against the host's
+# libdrm_nouveau (pkg-config Cflags -I.../libdrm/nouveau); the pinned
+# libdrm 2.4.110 tree stands for it, with its include/drm directory for
+# nouveau_drm.h (installed beside drm.h upstream, include/drm/meson.build).
+SYSTEM_INCLUDES = {'/usr/include/libdrm': ROOT / 'third_party/libdrm-headers',
+                   '/usr/include/libdrm/nouveau': (LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm')}
 # The lane libraries compiled against the oracle host's libdrm_radeon
 # development files (/usr/include/libdrm: radeon_drm.h, radeon_surface.h,
 # drm.h, drm_mode.h; /usr/include/xf86drm.h from the default path). Here they
@@ -268,7 +310,7 @@ LANE_SYSTEM_LIBRARIES = ('libr300', 'libradeonwinsys')
 # fx-i915 (gen3): libi915drm compiled against the oracle host's libdrm_intel
 # development files (/usr/include/libdrm: intel_bufmgr.h; xf86drm.h from the
 # default path); here it reads the pinned libdrm 2.4.110 copies of
-# third_party/libdrm-2.4.110-intel in libdrm's own layout.
+# third_party/libdrm-2.4.110 in libdrm's own layout (its intel subset).
 LIBRARY_SYSTEM_INCLUDES = {'libi915drm': {'/usr/include/libdrm': [LIBDRM_INTEL_TREE / 'intel',
                                                                   LIBDRM_INTEL_TREE / 'include/drm',
                                                                   LIBDRM_INTEL_TREE]}}
@@ -312,7 +354,7 @@ LIBDRM_RADEON = {
 # functions the units call are the personality's (libdrm.c).
 LIBDRM_INTEL = {
     'tree': LIBDRM_INTEL_TREE,
-    'config': 'libdrm-2.4.110-intel',
+    'config': 'libdrm-2.4.110-intel',   # build/.../gen/<config>/config.h: its own answers (HAVE_INTEL)
     'sources': ['intel/intel_bufmgr.c', 'intel/intel_bufmgr_fake.c', 'intel/intel_bufmgr_gem.c',
                 'intel/intel_decode.c', 'intel/mm.c', 'intel/intel_chipset.c'],
     'includes': [LIBDRM_INTEL_TREE / 'intel', LIBDRM_INTEL_TREE, LIBDRM_INTEL_TREE / 'include/drm',
@@ -330,16 +372,23 @@ LIBDRM_RADEON.update({'tree': LIBDRM, 'config': 'libdrm-2.4.110'})
 LIBDRM_LIBRARIES = {'libdrm_radeon': LIBDRM_RADEON, 'libdrm_intel': LIBDRM_INTEL}
 
 
+def _system_includes(rel):
+    """The vendored directories one oracle system include directory stands
+    for (fx-nv30: a tuple maps one directory to several)."""
+    if rel not in SYSTEM_INCLUDES:
+        raise ValueError('unmapped system include directory in the manifest: ' + rel)
+    mapped = SYSTEM_INCLUDES[rel]
+    return [str(p) for p in (mapped if isinstance(mapped, tuple) else (mapped,))]
+
+
 def _include(ref, gen):
     kind, rel = ref.split(':', 1)
     if kind == 'sys':
-        if rel not in SYSTEM_INCLUDES:
-            raise ValueError('unmapped system include directory in the manifest: ' + rel)
-        return str(SYSTEM_INCLUDES[rel])
+        return _system_includes(rel)[0]
     return str((MESA if kind == 'src' else gen) / rel)
 
 
-def _includes(ref, gen, lib):
+def _includes(ref, gen, lib=None):
     """The directories one manifest include stands for in this library."""
     kind, rel = ref.split(':', 1)
     if kind == 'sys' and lib in LIBRARY_SYSTEM_INCLUDES:
@@ -350,6 +399,8 @@ def _includes(ref, gen, lib):
         if rel not in LANE_SYSTEM_INCLUDES:
             raise ValueError('unmapped lane system include directory in the manifest: ' + rel)
         return [str(d) for d in LANE_SYSTEM_INCLUDES[rel]]
+    if kind == 'sys':
+        return _system_includes(rel)
     return [_include(ref, gen)]
 
 
@@ -437,8 +488,18 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
     # profile module compiles the libdrm libraries of its own family
     # (profile_libdrm_commands: libdrm_intel for the i915 module).
     if profile == 'host':
-        return out + libdrm_commands(folder, sanitize)
-    return out + profile_libdrm_commands(folder, profile, family)
+        out += libdrm_commands(folder, sanitize)
+        # fx-nv30: libdrm_nouveau (LIBDRM_NOUVEAU), a host-module input as
+        # libdrm_radeon is.
+        if 'libnouveau' in m['units']:
+            out += libdrm_nouveau_commands(folder, sanitize)
+        return out
+    out += profile_libdrm_commands(folder, profile, family)
+    if 'libdrm_nouveau' in profiles.FAMILY_LIBRARIES.get(family, ()):
+        # fx-nv30 round 8: the nv30 profile module links libdrm_nouveau too
+        # (ciukigl-nv30.dll; design f7-family-nvidia-nv30.md 20.5).
+        out += libdrm_nouveau_commands(folder, profile=profile, m=m)
+    return out
 
 
 def libdrm_commands(folder, sanitize=False):
@@ -516,6 +577,37 @@ def libdrm_config(folder, profile='host'):
             config.write_text(text)
 
 
+def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
+    """fx-nv30: the libdrm_nouveau units (LIBDRM_NOUVEAU), library 'libdrm_nouveau'.
+    Round 8: an i686 profile compiles them with the profile's toolchain and
+    configuration after libdrm's own flags (profiles.unit_flags/target_flags,
+    as every upstream unit of the module)."""
+    folder = Path(folder).resolve()
+    flags = list(LIBDRM_NOUVEAU['flags'])
+    if profile != 'host':
+        m = m or manifest()
+        flags = (profiles.unit_flags(profile, flags) + profiles.profile_defines(profile, m) +
+                 profiles.target_flags(profile, 'c'))
+    elif sanitize:
+        # nouveau.c:277-279 (nouveau_object_init) copies the class data with
+        # memcpy(dst, data, size) also for objects created without data
+        # (data NULL, size 0: nv30_screen.c:632 NV01_NULL_CLASS); UBSan's
+        # nonnull-attribute check reports the NULL source of the empty copy.
+        flags = (['-O1' if f == '-O2' else f for f in flags] + SANITIZE +
+                 ['-fno-sanitize=nonnull-attribute', '-g'])
+    else:
+        flags += ['-g']
+    includes = [a for d in LIBDRM_NOUVEAU['includes'] for a in ('-I', str(d))]
+    out = []
+    for src in LIBDRM_NOUVEAU['sources']:
+        path = LIBDRM_NV / src
+        obj = folder / 'obj' / 'libdrm_nouveau' / (src.replace('/', '_') + '.o')
+        cmd = ['clang', *flags, *LIBDRM_NOUVEAU['defines'], '-include', str(HERE / 'drm_platform.h'),
+               *includes, '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+        out.append(('libdrm_nouveau', obj, cmd, path))
+    return out
+
+
 def _fresh(obj, cmd):
     stamp = obj.with_suffix('.cmd')
     dep = obj.with_suffix('.d')
@@ -553,7 +645,7 @@ def glue_command(folder, source, sanitize=False, m=None):
     # to CiukiOS code, not to upstream inline helpers.
     includes = ['-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'third_party/libdrm-headers'),
                 '-I', str(ROOT / 'src/kernel/include')]
-    includes += [a for ref in g['includes'] for a in ('-isystem', _include(ref, gen))]
+    includes += [a for ref in g['includes'] for d in _includes(ref, gen) for a in ('-isystem', d)]
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
     # The personality implements libdrm 2.4.110's xf86drm.h API for radeon_drm.h ioctls.
     includes += [a for d in LANE_SYSTEM_INCLUDES['/usr/include/libdrm'] for a in ('-isystem', str(d))]
@@ -564,6 +656,9 @@ def glue_command(folder, source, sanitize=False, m=None):
     # the buffer manager behind the winsys), which includes libdrm_intel's
     # intel_bufmgr.h, and the libpciaccess declarations it answers.
     includes += ['-isystem', str(LIBDRM_INTEL_TREE / 'intel'), '-I', str(HERE / 'compat/i915')]
+    # fx-nv30: the libdrm headers the personality and the nv30 family use.
+    includes += [a for d in (ROOT / 'third_party/libdrm-headers', LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm')
+                 for a in ('-isystem', str(d))]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + '.o')
     cmd = ['clang', *flags, *m['host_profile']['defines'], *HOST_C_EXTRA, *includes,
            '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(HERE / source), '-o', str(obj)]
@@ -677,6 +772,10 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
     # libdrm_intel's intel_bufmgr.h, the libpciaccess declarations it
     # answers), as glue_command gives the host module.
     includes += ['-isystem', str(LIBDRM_INTEL_TREE / 'intel'), '-I', str(HERE / 'compat/i915')]
+    # fx-nv30 round 8: the nv30 family's glue (nv30_family.c, nv30_module.c)
+    # reads libdrm_nouveau's headers, as glue_command gives the host module.
+    if family == 'nv30':
+        includes += [a for d in (LIBDRM_NV / 'nouveau', LIBDRM_NV / 'include/drm') for a in ('-isystem', str(d))]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + ('-cxx' if lang == 'c++' else '') + '.o')
     cmd = ['clang++' if lang == 'c++' else 'clang', *flags, *profiles.profile_defines(profile, m),
            profiles.family_define(family), *includes, *profiles.target_flags(profile, lang),
@@ -686,7 +785,8 @@ def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
 
 def profile_glue_sources(profile, family='softpipe'):
     omitted = profiles.family_omitted_glue(family)
-    return [s for s in GLUE if s not in omitted] + profiles.PLATFORM_UNITS[profile]
+    return ([s for s in GLUE if s not in omitted] + list(profiles.FAMILY_PROFILE_GLUE.get(family, ())) +
+            profiles.PLATFORM_UNITS[profile])
 
 
 def build_profile(folder, profile, jobs=4, family='softpipe'):
@@ -721,6 +821,10 @@ def build_profile(folder, profile, jobs=4, family='softpipe'):
               f'({rebuilt} compiled) -> {libdir}', flush=True)
         omitted = profiles.OMITTED_LIBRARIES | profiles.family_omitted_libraries(family)
         libraries = [libdir / (lib + '.a') for lib in LINK_ORDER if lib not in omitted]
+        # fx-nv30 round 8: a family's lane archives (LANE_LINK: the video-layer
+        # stub nouveau and r300 reference) join its own module's link.
+        libraries += [libdir / (lib + '.a') for lib in LANE_LINK
+                      if lib in profiles.FAMILY_LIBRARIES.get(family, ()) and lib not in LINK_ORDER]
         if profile == 'ciuki-i686':
             return profiles.link_native(folder, libdir / 'libciuki-gallium-glue.a', libraries)
         return profiles.link_pe(folder, libdir / 'libciuki-gallium-glue.a', libraries, profiles.module_name(family))

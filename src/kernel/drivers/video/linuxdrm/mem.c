@@ -52,6 +52,7 @@ static struct {
     uint32_t pages_live, pages_peak, refusals, runs_live;
     int caching_recorded, vmap_recorded;
     uint32_t kept_wb;                   /* round 6 (N7): WC requests the platform left write-back */
+    uint32_t converted;                 /* fx-i915 round 9: runs a WC/UC view changed (ldrm_request_caching) */
     /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
      * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
      * ioremap (fx-r300 round 8, D24; iounmap ends it). */
@@ -91,6 +92,7 @@ void ldrm_mem_stats(struct linuxdrm_stats *out)
     out->vmaps_live = v;
     out->ioremaps_live = m;
     out->caching_kept_wb = mem.kept_wb;
+    out->caching_converted_ciuki = mem.converted;
 }
 
 int ldrm_mem_kept_wb(void) { return mem.kept_wb != 0; }
@@ -285,6 +287,45 @@ int ldrm_set_pages_caching(struct page **pages, int count, int caching)
     return 0;
 }
 
+/* ---- fx-i915 round 9 (listed for fx-gpuplat): PAT and WC/UC views of RAM --
+ * x86 Linux gives a write-combined CPU view of a write-back RAM page its
+ * own type (i915: vmap with pgprot_writecombine in i915_gem_object_map_page,
+ * remap_io_sg's WC client PTEs, which skip track_pfn: i915_mm.c 125-131),
+ * an alias of another type than the linear map. The layer keeps one type
+ * per page (doc 13.1), so such a request changes the run's type first,
+ * as set_pages_array_wc/uc does (the platform's set_caching: the linear
+ * map changes, CPU caches written back), and every later alias takes it;
+ * run_free gives the run back write-back, as Linux frees pages. Only with
+ * PAT (a module asks only then: pat_enabled), only write-back -> WC/UC. */
+int linuxdrm_pat_enabled(void)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    /* (p->pat_enabled): the member, not the pat_enabled() macro. */
+    return p && p->pat_enabled && (p->pat_enabled)(p->ctx) > 0;
+}
+static void ldrm_request_caching(struct ldrm_run *r, int caching)
+{
+    if (!r || caching == LINUXDRM_CACHING_CACHED || r->caching != LINUXDRM_CACHING_CACHED ||
+        !ldrm.platform->set_caching || !linuxdrm_pat_enabled()) return;
+    int e = set_stretch(r->virt, r->bus, 1u << r->order, caching);
+    if (!e) { r->caching = caching; mem.converted++; }
+}
+int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied)
+{
+    struct ldrm_run *r, *found = NULL;
+    dma_addr_t bus = (dma_addr_t)pfn << PAGE_SHIFT;
+    unsigned long flags = ldrm_irq_save();
+    ready();
+    list_for_each_entry(r, &mem.runs, node)
+        if (bus >= r->bus && bus - r->bus < ((dma_addr_t)PAGE_SIZE << r->order)) { found = r; break; }
+    ldrm_irq_restore(flags);
+    if (!found) return 0;
+    ldrm_request_caching(found, caching);
+    *applied = ldrm.platform->set_caching ? found->caching : LINUXDRM_CACHING_CACHED;
+    return 1;
+}
+uint32_t ldrm_mem_converted(void) { return mem.converted; }
+
 static int prot_caching(pgprot_t prot)
 {
     if (pgprot_val(prot) & LDRM_PGPROT_WC) return LINUXDRM_CACHING_WC;
@@ -298,6 +339,9 @@ void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_
     const struct linuxdrm_platform *p = ldrm.platform;
     if (!count || !pages) return NULL;
     WARN_ON(flags & VM_MAP_PUT_PAGES);
+    /* fx-i915 round 9: a WC/UC view of write-back runs changes them first. */
+    for (unsigned int i = 0; i < count && prot_caching(prot) != LINUXDRM_CACHING_CACHED; i++)
+        ldrm_request_caching(pages[i]->run_ciuki, prot_caching(prot));
     bool linear = true;
     for (unsigned int i = 1; i < count && linear; i++)
         linear = pages[i]->bus_ciuki == pages[0]->bus_ciuki + ((dma_addr_t)i << PAGE_SHIFT) &&
@@ -616,6 +660,9 @@ void ldrm_set_pte_at(struct mm_struct *mm, unsigned long addr, pte_t *ptep, pte_
  * ciuki_linuxdrm.h "user memory of a buffer object". */
 static LIST_HEAD(user_mms);
 static LIST_HEAD(user_pins);
+/* fx-i915 round 9: the records' count, a lock-free hint for the kernel's
+ * notifier (it takes the DRM reservation only while some exist). */
+static uint32_t user_mm_count;
 struct ldrm_user_pin {
     struct list_head link;
     void *token;
@@ -649,6 +696,7 @@ int ldrm_mmu_interval_notifier_insert(struct mmu_interval_notifier *s, struct mm
         mm->seq_ciuki = 2;                 /* mm/mmu_notifier.c: invalidate_seq starts at 2, odd while invalidating */
         INIT_LIST_HEAD(&mm->notifiers_ciuki);
         list_add(&mm->link_ciuki, &user_mms);
+        __atomic_add_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
         ldrm.task.mm = mm;
     }
     s->mm = mm;
@@ -667,12 +715,13 @@ void ldrm_mmu_interval_notifier_remove(struct mmu_interval_notifier *s)
     list_del_init(&s->link_ciuki);
     if (list_empty(&mm->notifiers_ciuki)) {
         list_del(&mm->link_ciuki);
+        __atomic_sub_fetch(&user_mm_count, 1, __ATOMIC_RELEASE);
         if (ldrm.task.mm == mm) ldrm.task.mm = NULL;
         ldrm_kfree(mm);
     }
 }
 
-struct invalidate_args { uint32_t pid; linuxdrm_u64 start, end; };
+struct invalidate_args { uint32_t pid; linuxdrm_u64 start, end; int exiting; };
 static int user_invalidate(void *arg)
 {
     struct invalidate_args *a = arg;
@@ -680,6 +729,11 @@ static int user_invalidate(void *arg)
     list_for_each_entry(it, &user_mms, link_ciuki) if (it->pid_ciuki == a->pid) mm = it;
     if (!mm || list_empty(&mm->notifiers_ciuki)) return 0;
     ldrm_set_pid(a->pid);
+    /* fx-i915 round 9: exit_mmap runs in the exiting task (do_exit sets
+     * PF_EXITING before exit_mm): a module does not wait for GPU work then. */
+    unsigned int flags = ldrm.task.flags;
+    if (a->exiting) { ldrm.task.flags |= PF_EXITING; ldrm.stats.user_releases_ciuki++; }
+    ldrm.stats.user_invalidations_ciuki++;
     struct mmu_notifier_range range = { .mm = mm, .start = (unsigned long)a->start, .end = (unsigned long)a->end,
                                         .flags = MMU_NOTIFIER_RANGE_BLOCKABLE };
     /* mn_itree_inv_start_range / mn_itree_inv_end: an odd sequence while
@@ -689,12 +743,21 @@ static int user_invalidate(void *arg)
     list_for_each_entry_safe(s, n, &mm->notifiers_ciuki, link_ciuki)
         if (s->start < range.end && s->last >= range.start) s->ops->invalidate(s, &range, mm->seq_ciuki);
     mm->seq_ciuki++;
+    ldrm.task.flags = flags;
     return 0;
 }
+uint32_t linuxdrm_user_watched(void) { return __atomic_load_n(&user_mm_count, __ATOMIC_ACQUIRE); }
 int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end)
 {
-    if (end <= start || !ldrm.bound) return 0;
-    struct invalidate_args a = { pid, start, end };
+    if (end <= start || !ldrm.bound || list_empty(&user_mms)) return 0;
+    struct invalidate_args a = { pid, start, end, 0 };
+    return linuxdrm_call(user_invalidate, &a);
+}
+int linuxdrm_user_release(uint32_t pid)
+{
+    if (!ldrm.bound || list_empty(&user_mms)) return 0;
+    /* mn_itree_release: the whole address space, [0, ULONG_MAX]. */
+    struct invalidate_args a = { pid, 0, ~(linuxdrm_u64)0, 1 };
     return linuxdrm_call(user_invalidate, &a);
 }
 

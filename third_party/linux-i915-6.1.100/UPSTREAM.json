@@ -3,7 +3,7 @@
   "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz",
   "archive_sha256": "b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9",
   "archive_checksum_source": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (entry linux-6.1.100.tar.xz matched; the PGP signature was not verified: no kernel.org key in the local keyring)",
-  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive",
+  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive",
   "paths": "the files compiled by src/kernel/drivers/video/intel2d/i915/build.py and every header they include (clang -M closure of the units and the glue), the i915 Makefile (upstream unit lists for the port plan) and the license texts",
   "files": {
     "COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
@@ -54,6 +54,7 @@
     "drivers/gpu/drm/i915/gem/i915_gem_region.c": "5a2c2a9402947caa5694c8e2b9286e45190ac0eae3dd8a0143cbee6eddef2cbe",
     "drivers/gpu/drm/i915/gem/i915_gem_region.h": "d54bc0881e6526c93fd20ba7668383b08f5459bc8e5e3a20bca63d4c9c5aa702",
     "drivers/gpu/drm/i915/gem/i915_gem_shrinker.h": "a53006275bab8004cd146c781a38d279fc514c610c6db18c815e3995c4809f31",
+    "drivers/gpu/drm/i915/gem/i915_gem_stolen.c": "2495276a0f6a5d444e944090f26f0b77cd2da613202aa878d2b2c221fd0d85b6",
     "drivers/gpu/drm/i915/gem/i915_gem_stolen.h": "a12e91a3ab7deb51c1f8d6db66b6d1b47f39d29614032a6c039c78d445695756",
     "drivers/gpu/drm/i915/gem/i915_gem_throttle.c": "29c43cde28059bd0e1b13b3c583748997bd6e0323e4fa4d122f393aa9422f2d5",
     "drivers/gpu/drm/i915/gem/i915_gem_tiling.c": "da136f74a3c131e5e49309744a1b00139150950446a2520a71bbaa39e7eaeac2",
@@ -359,7 +360,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_userptr.c",
     "drivers/char/agp/intel-gtt.c",
     "lib/rbtree.c",
-    "drivers/gpu/drm/drm_mm.c"
+    "drivers/gpu/drm/drm_mm.c",
+    "drivers/gpu/drm/i915/gem/i915_gem_stolen.c"
   ],
   "not_ported_yet": "see docs/design/f7-family-intel-gen2-gen3.md, Port plan (P3 onwards) and section 13 (round 2): the platform glue (probe.c, drm.c, region.c, verifier.c, excluded.c) names the upstream function and lines each part follows",
   "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified against src/kernel/drivers/video/intel2d/i915/include (Linux service headers) and links them with port.c, probe.c, drm.c, region.c, verifier.c and excluded.c into one object exporting only i915_port_*",

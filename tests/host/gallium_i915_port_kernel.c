@@ -75,7 +75,10 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
     if (!own.engine.active && !own.engine.handed) return -ENODEV;
     *v = (struct intel2d_i915_view){.engine = &own.engine, .fb = own.fb, .device = own.device, .bridge_device = own.bridge,
         .subsystem_vendor = 0x8086, .subsystem_device = own.device, .revision = 2, .mmio_bus = MMIO_BUS,
-        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE, .gtt_bus = GTT_BUS, .ifp_bus = IFP_BUS, .gen3 = true};
+        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE, .gtt_bus = GTT_BUS, .ifp_bus = IFP_BUS, .gen3 = true,
+        /* Round 9: the model's firmware scanout lies in stolen memory 1:1
+         * from GGTT 0 (model_reset), plane A on pipe A. */
+        .stolen_bus = SCAN_BUS, .stolen_bytes = SCAN_BYTES, .plane_pipe = 0};
     return 0;
 }
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write)
@@ -331,8 +334,13 @@ static int present(struct shim *s, const struct cg_drm_present_record *p)
          * GTT view of the client's object into the leased scanout at (0,0)); then the
          * scanout rows must be the object's. */
         struct ciuki_drm_present r = {p->handle, p->offset, p->pitch, p->width, p->height, p->cpp};
+        unsigned blt0 = M.scanline_waits;
         int e = own.owner->present_bo(own.owner->ctx, s->file, &r, &own.info);
         if (e) return e;
+        /* Round 9 (contract 20.3): the production present is the X
+         * server's blitter copy into the initial plane object (one
+         * scan-line wait each). */
+        CHECK(M.scanline_waits == blt0 + 1);
         /* Round 8: compared with the object as the CPU reads it through
          * the GTT and its fence (the model's aperture: an X-tiled window
          * colour buffer). */

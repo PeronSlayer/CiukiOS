@@ -32,12 +32,13 @@
  * There is no shrinker or swap: an object beyond the budget fails with
  * -ENOMEM (the upstream result when shrinking frees nothing).
  *
- * Stolen memory (INTEL_MEMORY_STOLEN_SYSTEM) belongs to the firmware and
- * the display owner (intel-ring-gtt-reservation.md): its region is created
- * empty, as upstream creates it when DMAR or a zero-sized stolen range
- * disables it (i915_gem_stolen.c i915_gem_init_stolen), so every stolen
- * object request fails and callers fall back (intel_ring.c create_ring_vma
- * takes an internal object). */
+ * Stolen memory (INTEL_MEMORY_STOLEN_SYSTEM): rounds 1-8 created its
+ * region empty (the firmware's and the display owner's). Round 9 (port
+ * plan P4: the module owns the display): gem/i915_gem_stolen.c, compiled
+ * unchanged, owns it as Linux does, from intel_graphics_stolen_res (the
+ * owner's decode of the firmware's stolen range, the early-quirks.c rule;
+ * glue.c); a zero range keeps the region empty, as upstream when DMAR or a
+ * zero-sized stolen range disables it (i915_gem_init_stolen). */
 #include "port.h"
 #include "gem/i915_gem_region.h"
 #include "gem/i915_gem_stolen.h"
@@ -147,27 +148,7 @@ struct drm_i915_gem_object *i915_gem_object_create_shmem(struct drm_i915_private
     return i915_gem_object_create_region(i915->mm.regions[INTEL_REGION_SMEM], size, 0, 0);
 }
 
-static int stolen_object_init(struct intel_memory_region *mem, struct drm_i915_gem_object *obj,
-                              resource_size_t offset, resource_size_t size, resource_size_t page_size, unsigned int flags)
-{
-    return -ENODEV;
-}
-static int stolen_region_init(struct intel_memory_region *mem)
-{
-    intel_memory_region_set_name(mem, "stolen-system");
-    return 0;
-}
-static const struct intel_memory_region_ops stolen_region_ops = {
-    .init = stolen_region_init,
-    .init_object = stolen_object_init,
-};
-struct intel_memory_region *i915_gem_stolen_smem_setup(struct drm_i915_private *i915, u16 type, u16 instance)
-{
-    return intel_memory_region_create(i915, 0, 0, PAGE_SIZE, 0, 0, type, instance, &stolen_region_ops);
-}
-/* i915_gem_stolen.c: every stolen request fails (empty region). */
-struct drm_i915_gem_object *i915_gem_object_create_stolen(struct drm_i915_private *i915, resource_size_t size)
-{
-    return i915_gem_object_create_region(i915->mm.stolen_region, size, 0, 0);
-}
-bool i915_gem_object_is_stolen(const struct drm_i915_gem_object *obj) { return false; }
+/* Round 9: the stolen region, i915_gem_object_create_stolen and
+ * i915_gem_object_is_stolen are gem/i915_gem_stolen.c's (compiled
+ * unchanged); the region covers intel_graphics_stolen_res (glue.c: the
+ * display owner's decode of the firmware's graphics stolen memory). */

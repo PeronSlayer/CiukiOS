@@ -149,6 +149,16 @@ struct linuxdrm_platform {
                     void **virt, void **token);
     void (*user_unpin)(void *ctx, void *token);
     int (*user_plain)(void *ctx, uint32_t pid, linuxdrm_u64 address, linuxdrm_u64 bytes);
+    /* ---- fx-i915 round 9 (appended, optional; listed for fx-gpuplat) ------
+     * x86 pat_enabled() (arch/x86/mm/pat/memtype.c): 1 when the kernel
+     * programmed PAT with a write-combining entry (CiukiOS: core/mtrr.c at
+     * boot, gpu-platform-complete.md 14.6), 0 otherwise. NULL: 0. A module
+     * then makes write-combined and uncached CPU views of its RAM pages
+     * (i915: MMAP_OFFSET WC/UC, I915_MMAP_WC, pin_map WC); the layer gives
+     * such a request the type by changing the page run's (set_caching, as
+     * set_pages_array_wc/uc does for TTM's pages), so every alias keeps one
+     * type (doc 13.1); a run goes back to write-back when freed. */
+    int (*pat_enabled)(void *ctx);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -239,6 +249,14 @@ struct linuxdrm_owner {
     void *io_ctx;
     void *(*io_map)(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, uint32_t bytes);
+    /* fx-nv30 listed layer change 19 (doc section 21; the D2 amendment of
+     * 2026-11-25, fx-gpuplat round 6 decision 5): the BARs whose VRAM a
+     * client may MAP (map.c vram_frame: bar[b] + vram_first .. + vram_bytes,
+     * write-combined or uncached only). Bit b set names BAR b; 0 (every
+     * owner before this field) keeps the layer's rule for every BAR. An
+     * owner whose register BARs are larger than vram_first (nouveau: BAR0,
+     * the NV40 RAMIN BAR) names its aperture only. */
+    uint32_t client_bars;
 };
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
@@ -333,6 +351,16 @@ int linuxdrm_init(const struct linuxdrm_platform *);
  * work awaited, gem/i915_gem_userptr.c 60-95), as one operation of the
  * bound device. Thread context. 0, or -EIO for a quarantined device. */
 int linuxdrm_user_invalidate(uint32_t pid, linuxdrm_u64 start, linuxdrm_u64 end);
+/* fx-i915 round 9 (listed for fx-gpuplat): the process's address space goes
+ * (Linux exit_mmap -> mmu_notifier_release -> mn_itree_release: every
+ * interval notifier of the mm invalidated, the task PF_EXITING, so a module
+ * does not wait for its GPU work: i915_gem_userptr_invalidate 75-77). */
+int linuxdrm_user_release(uint32_t pid);
+/* Nonzero while some process has interval notifiers (a lock-free hint the
+ * kernel reads before it takes the DRM reservation for a notification). */
+uint32_t linuxdrm_user_watched(void);
+/* x86 pat_enabled() for the modules: 1 or 0 (the platform's pat_enabled). */
+int linuxdrm_pat_enabled(void);
 /* Binds the module to the owner's device: the module's probe (or the
  * generic device), which must leave exactly one registered drm_device.
  * One bound device at a time (one display owner per boot). */
@@ -465,7 +493,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
 int linuxdrm_unmap(struct linuxdrm_mapping *);
 uint32_t linuxdrm_map_size(const struct linuxdrm_mapping *);   /* pages */
 /* A kernel view of the object behind a file's handle (drm_gem_object_lookup
- * and drm_gem_vmap under the object's reservation), for PRESENT; release
+ * and drm_gem_vmap, the module's callback taking the reservation as in
+ * v6.1.100: fx-nv30 amendment request 20), for PRESENT; release
  * with linuxdrm_bo_vunmap. -ENOENT for an unknown handle. */
 struct linuxdrm_bo_view {
     const void *pixels;
@@ -539,6 +568,9 @@ struct linuxdrm_stats {
     uint32_t owner_lost, owner_lost_refusals;
     /* fx-i915 round 8 (appended): user-memory pins (pin_user_pages_fast) */
     uint32_t user_pins_ciuki;
+    /* fx-i915 round 9 (appended): runs a WC/UC view changed (PAT), user
+     * releases (exit) and invalidations run */
+    uint32_t caching_converted_ciuki, user_releases_ciuki, user_invalidations_ciuki;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

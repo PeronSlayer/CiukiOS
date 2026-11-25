@@ -309,6 +309,11 @@ static int probe(struct i915_port *p)
     err = intel_memory_regions_hw_probe(i915);
     if (err) return err;
     p->regions = true;
+    /* Round 9 (P4): intel_modeset_init_nogem's initial plane takeover runs
+     * before i915_gem_init (i915_driver.c i915_driver_probe), so the
+     * firmware scanout is reserved in stolen before the rings and the
+     * scratch take stolen pages (present.c). */
+    ciuki_i915_takeover(p);
     p->stats.platform = intel_platform_name(INTEL_INFO(i915)->platform);
     p->stats.graphics_ver = GRAPHICS_VER(i915);
     p->stats.hws_physical = HWS_NEEDS_PHYSICAL(i915);
@@ -353,6 +358,7 @@ static void teardown(struct i915_port *p)
     if (!i915) return;
     struct intel_gt *gt = to_gt(i915);
     if (p->irq) { free_irq(0, i915); p->irq = false; }
+    ciuki_i915_takeover_release(p);           /* round 9: before the GEM and region teardown */
     if (p->gt_init) {
         ciuki_i915_verifier_fini(gt->engine[RCS0]);
         i915_gem_driver_remove(i915);        /* intel_gt_driver_remove: wedge on fini, suspend, rings stopped */

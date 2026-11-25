@@ -27,6 +27,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+# fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
+# Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
+if [[ ${1:-} == --kmod ]]; then
+    bash "$root/scripts/test/host_kmod_tests.sh"
+    exit $?
+fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
     host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
@@ -1164,6 +1170,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/ua_device_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_device_test"
 "$out/ua_device_test"
+# fx-i915 round 9: long-lived pins of user memory (USERPTR, pin_user_pages)
+# and the memory-change notifier (mmu notifiers) of the production uaddr.c.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_user_pin_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_user_pin_test"
+"$out/ua_user_pin_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -1435,5 +1447,7 @@ bash "$root/tests/host/dos/run_dos_extenders.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# fx-kmod K1 (also alone with --kmod).
+bash "$root/scripts/test/host_kmod_tests.sh"
 
 exit "$dosvm_status"

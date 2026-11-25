@@ -14,14 +14,28 @@ class NativeTests(unittest.TestCase):
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',
             (DRIVER / "matches.h").read_text())]
-        self.assertEqual(len(matches), 168)
+        # fx-nv30 round 5: 168 + 50 GeForce 7 + 9 nForce IGP rows of NVKnownChipsets + 5 bridged G7x
+        self.assertEqual(len(matches), 232)
         self.assertEqual(len(matches), len(set(matches)))
         contract = (ROOT / "docs/design/video-driver-families.md").read_text()
         for family in ("FX", "GeForce6"):
             census = re.search(r'\*\*NVIDIA ' + family + r' \(\d+\):\*\*([^\n]+)', contract)[1]
             self.assertTrue(set(int(n, 16) for n in re.findall(r'10de:([0-9a-f]{4})', census)) <= set(matches))
-        for excluded in (0x0189, 0x0329, 0x016a, 0x00f5, 0x0090, 0x01d1, 0x0290, 0x0390):
+        for g7x in (0x016a, 0x0090, 0x01d1, 0x0290, 0x0390, 0x02e0, 0x03d0, 0x0531):
+            self.assertIn(g7x, matches)
+        for excluded in (0x0189, 0x0329, 0x00f5, 0x0191, 0x07e0):
             self.assertNotIn(excluded, matches)
+
+    # fx-nv30 round 9 (design 21.1): the 2D window of a board with more VRAM
+    # than BAR1; each mutant must fail nv2d_adapter_test.c.
+    ADAPTER_MUTANTS = (
+        ("aperture without the registry's BAR1 size", "return bar && bar<bytes ? bar : bytes;", "(void)bar; return bytes;"),
+        ("2D window not bounded by the aperture", "    if (vram>window) vram=window;", "    (void)window;"),
+        ("view reports the firmware figure as BAR1's size", ".bar1_bytes=aperture(p),",
+         ".bar1_bytes=g_boot.display.vram_bytes,"),
+        ("ownership checks the firmware figure", "!nv2d_format(f) || !window || f->size>window ||\n        !safe_extent(f->phys,window) ||",
+         "!nv2d_format(f) || !window || f->size>window ||\n        !safe_extent(f->phys,g_boot.display.vram_bytes) ||"),
+    )
 
     def test_adapter(self):
         folder = ROOT / "build/host"
@@ -29,14 +43,25 @@ class NativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nv2d-adapter-", dir=folder) as tmp:
             binary = Path(tmp) / "adapter"
             sanitizer = "address,undefined" if os.environ.get("CIUKI_DISPLAY_ASAN") else "undefined"
-            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                "-fsanitize=" + sanitizer, "-fno-sanitize-recover=undefined",
-                "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/nv2d_adapter_test.c"),
-                str(ROOT / "src/kernel/drivers/video/registry.c"),
-                str(DRIVER / "engine.c"), str(DRIVER / "hardware.c"), str(DRIVER / "dma_hw.c"),
-                str(ROOT / "src/kernel/drivers/video/swdib.c"),
-                str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
+            def build(*extra):
+                subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=" + sanitizer, "-fno-sanitize-recover=undefined", *extra,
+                    "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/nv2d_adapter_test.c"),
+                    str(ROOT / "src/kernel/drivers/video/registry.c"),
+                    str(DRIVER / "engine.c"), str(DRIVER / "hardware.c"), str(DRIVER / "dma_hw.c"),
+                    str(ROOT / "src/kernel/drivers/video/swdib.c"),
+                    str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
+            build()
             subprocess.run([str(binary)], check=True)
+            text = (DRIVER / "adapter.c").read_text()
+            for n, (what, old, new) in enumerate(self.ADAPTER_MUTANTS):
+                with self.subTest(mutant=what):
+                    self.assertEqual(text.count(old), 1, what)
+                    source = Path(tmp) / f"adapter_mutant{n}.c"
+                    source.write_text(text.replace(old, new))
+                    build(f'-DNV2D_ADAPTER_SOURCE="{source}"', "-I", str(DRIVER))
+                    done = subprocess.run([str(binary)], capture_output=True, text=True)
+                    self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived')
 
     def test_model(self):
         folder = ROOT / "build/host"
@@ -73,6 +98,72 @@ class NativeTests(unittest.TestCase):
             names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
             self.assertEqual(len(names), len(set(names)), symbols)
             subprocess.run([str(binary)], check=True)
+
+    # fx-nv30 round 6 (claim audit of the DOS hand-off, design
+    # f7-family-nvidia-nv30.md 18.3): the 6.1.100 port's glue against the
+    # real resource registry; each mutant puts one defect back.
+    NV61_MUTANTS = (
+        ("the round-5 release of an ACTIVE claim (no quiesce)",
+         "        releasing = c;\n        e = registry_quiesce(c->handle, c->generation, claim_unused);\n"
+         "        releasing = NULL;\n        if (!e) e = registry_release(c->handle, c->generation);",
+         "        e = registry_release(c->handle, c->generation);"),
+        ("the heap claim kept after the unbind",
+         "    if (nv.heap && !e && !nv.lost && nv2d_mesa_heap_release()) lose();", ""),
+        ("a lost port's claims released",
+         "    claim_release(&nv.ramin, !e && !nv.lost);", "    claim_release(&nv.ramin, 1);"),
+        # fx-nv30 round 8: BAR1 whole, on-demand io mappings, the backend
+        ("io_map beyond the 3D heap (the 2D owner's scanout)",
+         "offset < nv.heap_first || rel >= nv.heap_bytes ||", "offset < nv.heap_first ||"),
+        ("io_map of another BAR", "if (bar != 1 || !nv.heap ||", "if (!nv.heap ||"),
+        ("clients' VRAM frames not narrowed to BAR1", "    o->client_bars = 1u << 1;\n", ""),
+        ("a leaked io mapping kept after the unbind", "    if (!e && !nv.lost) io_revoke_all();", ""),
+        ("PRESENT without nouveau's writers' wait",
+         "    int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);",
+         "    int e = 0; (void)prep;"),
+        # fx-nv30 round 10 (design 22.1): bound once per mode, OPEN/CLOSE are
+        # files; the bind under the session marker; PRESENT pinned
+        ("the last CLOSE unbinds again (display setup per GL program)",
+         "    nv.r3.closes++;\n}", "    nv.r3.closes++;\n    (void)module_down();\n}"),
+        ("the bind without the session marker's BEGIN",
+         "    int e = marker(false, &previous);", "    int e = 0;"),
+        ("a lost bind's marker ended (the next boot would not count it)",
+         "    if (!nv.lost && marker(true, NULL)) nv.retained = true;",
+         "    if (marker(true, NULL)) nv.retained = true;"),
+        ("a failed bind retried in its mode", "        nv.failed = generation;\n", ""),
+        ("no 2D take-back after a failed bind", "        if (!nv.lost) (void)nv2d_mesa_restart();",
+         "        if (0) (void)nv2d_mesa_restart();"),
+        ("PRESENT without nouveau's CPU access rule (no pin)",
+         "    if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);", "    (void)0;"),
+        # round 9 (design 21.2): the heap ends at nouveau's ram_user
+        ("the heap ends at the owner's tail, past nouveau's ram_user",
+         "    if (ram_user < end) end = (uint32_t)ram_user & ~(NV61_PAGE - 1u);", "    (void)ram_user;"),
+    )
+
+    def test_nouveau61_platform(self):
+        folder = ROOT / "build/host"
+        folder.mkdir(parents=True, exist_ok=True)
+        flags = ["clang", "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                 "-Wno-unused-function", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                 "-I", str(ROOT), "-I", str(ROOT / "src/kernel/include")]
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+        test = str(ROOT / "tests/host/nv2d_nv61_platform_test.c")
+        with tempfile.TemporaryDirectory(prefix="nv2d-nv61-", dir=folder) as tmp:
+            binary = Path(tmp) / "platform"
+            subprocess.run(["nice", "-n", "19", *flags, test, "-o", str(binary)], check=True)
+            done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+            self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            text = (DRIVER / "nouveau61_platform.c").read_text()
+            for n, (what, old, new) in enumerate(self.NV61_MUTANTS):
+                with self.subTest(mutant=what):
+                    self.assertEqual(text.count(old), 1, what)
+                    source = Path(tmp) / f"mutant{n}.c"
+                    source.write_text(text.replace(old, new))
+                    subprocess.run(["nice", "-n", "19", *flags, f'-DNV2D_NV61_PLATFORM_SOURCE="{source}"',
+                                    "-I", str(DRIVER), test, "-o", str(binary)], check=True)
+                    done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
+                    self.assertNotEqual(done.returncode, 0, f'mutant "{what}" survived')
 
     def test_target(self):
         spec = importlib.util.spec_from_file_location("nv2d_flags", ROOT / "scripts/build_kernel.py")

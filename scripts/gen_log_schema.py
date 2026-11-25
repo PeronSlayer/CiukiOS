@@ -232,6 +232,8 @@ DECLARED = {
     "@Version": "version", "@Build": "version",
     # "[areatest] %s %s %s" (apps/areatest mark()): verb, check id, detail.
     ("areatest", "@areatest"): "word",
+    # fx-kmod KM12: module records name a module file, its device and its class.
+    ("kmod", "name"): "module", ("kmod", "device"): "busid", ("kmod", "bdf"): "busid", ("kmod", "class"): "word",
     # Process records name programs and tasks (round 3's process tags).
     **{(tag, key): "module" for tag in ("cpu", "fault", "hangdiag", "hungtask", "kernel", "launch", "launch-detail",
                                          "launch-image", "launch-io", "launch-stage", "power", "proc", "sched",

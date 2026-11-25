@@ -41,7 +41,8 @@ SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', '
              # Round 8: the GTT mmap path with fence registers.
              'gtt-mmap', 'gtt-mmap-945', 'gtt-mmap-gen2', 'gtt-mmap-unknown',
              # Round 8: USERPTR as the Linux module supports it on these chips.
-             'userptr', 'lost')
+             # Round 9: the present by the blitter (port plan P4).
+             'userptr', 'present-blt', 'lost')
 
 
 def load(name, path):

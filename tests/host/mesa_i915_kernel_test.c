@@ -124,7 +124,10 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
     if (!own.engine.active && !own.engine.handed) return -ENODEV;
     *v = (struct intel2d_i915_view){.engine = &own.engine, .fb = own.fb, .device = own.device, .bridge_device = own.bridge,
         .subsystem_vendor = 0x8086, .subsystem_device = own.device, .revision = 2, .mmio_bus = MMIO_BUS,
-        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE};
+        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE,
+        /* Round 9: the model's firmware scanout lies in stolen memory 1:1
+         * from GGTT 0 (model_reset), plane A on pipe A. */
+        .stolen_bus = SCAN_BUS, .stolen_bytes = SCAN_BYTES, .plane_pipe = 0};
     if (own.gen3) { v->gtt_bus = GTT_BUS; v->ifp_bus = IFP_BUS; v->gen3 = true; }
     return 0;
 }
@@ -419,6 +422,9 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     tiled_scenes(name, gen3);
     struct i915_port_stats st;
     CHECK(!intel_i915_stats(&st));
+    /* Round 9 (contract 20.3): the module took the firmware scanout over and
+     * every present was the X server's blitter copy (scan-line wait). */
+    CHECK(st.front && st.blt_presents && st.scanline_waits == st.blt_presents && !st.gtt_presents);
     /* Owner decision 2026-11-25 14:35: the chip's whole GTT aperture, no
      * bound below it (the round-4 quarter of RAM would be 1024 pages here). */
     CHECK(st.ram_pages == APERTURE / 4096u);
@@ -466,12 +472,13 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
            "unreserve = unbind + take-back; %u verified batches (run from the shadow), %u ioctls through the layer's CiukiOS "
            "adapter (family %u; %u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, "
            "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels and the kernel present "
-           "(present_bo through the GTT, %u presents) agree (scanout pitch %u); RAM budget %u pages%s; round 8: %u GTT maps "
+           "(round 9: present_bo by the blitter into the initial plane object, %u presents, %u scan-line waits; %u through the "
+           "GTT) agree (scanout pitch %u); RAM budget %u pages%s; round 8: %u GTT maps "
            "(MAP of the module's mmap offsets), %u pages loaded through the aperture, %u written back, %u kernel faults after "
            "revokes, %u CPU spans through a fence, %u fenced blit spans, %u bit-6-swizzled tiled accesses (DCC %08x%s)\n",
            device, name, renderer,
            st.verified_batches, ioctls, info.driver, user_reads, user_writes, prims, tris, pixels,
-           states, M.nblits, M.mirrored, st.gtt_presents, scan_pitch, st.ram_pages,
+           states, M.nblits, M.mirrored, st.blt_presents, st.scanline_waits, st.gtt_presents, scan_pitch, st.ram_pages,
            gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "",
            aps.maps - maps0, aps.aperture_pages, aps.writebacks, aps.kernel_faults, M.cpu_fenced_spans, M.fenced_spans,
            M.swizzled_spans, dcc, unreadable ? ", MCHBAR unreadable: Linux reports no swizzle and pins the pages" : "");

@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 
 struct task;
 struct kwaiter;
@@ -30,15 +31,32 @@ struct ktimer {
     unsigned kind, height;
     enum ktimer_state state;
     bool executing;
+    /* fx-kmod KM10.4 step 4: sticky after ktimer_shutdown_sync (Linux
+     * timer_shutdown_sync, kernel/time/timer.c v6.12 1726-1762); `refused`
+     * records that the one rearm_refused record of this timer was queued. */
+    bool shutdown, refused;
 };
 struct ktimer_stats {
     uint64_t comparisons, transferred, completed, cancelled, stale;
     unsigned armed, due, max_irq_batch;
+    uint64_t rearm_refused;        /* ktimer_arm calls refused on a shut-down timer */
 };
 #define KTIMER_IRQ_BATCH 2u
-void ktimer_arm(struct ktimer *, uint64_t deadline, unsigned kind, void *owner,
+CKM_EXPORT_RETAINS(ktimer, ktimer_shutdown_sync) void ktimer_arm(struct ktimer *, uint64_t deadline, unsigned kind, void *owner,
                 const uint32_t *generation, ktimer_fn);
 bool ktimer_cancel(struct ktimer *);
+/* fx-kmod (KM10.4 step 4, Linux timer_shutdown_sync): cancels the timer,
+ * waits (task context, bounded to one second) until a callback that is
+ * running on it has returned, and makes the shutdown sticky: every later
+ * ktimer_arm on it, including a rearm by the running callback, arms nothing,
+ * is counted in ktimer_stats.rearm_refused and logged once per timer as
+ * `[kmod] rearm_refused name=<NAME.CKM> timer=<va>`. Returns true when no
+ * callback of this timer is running on return; false when called from that
+ * callback itself (the work thread cannot wait for itself) or on timeout. */
+CKM_EXPORT bool ktimer_shutdown_sync(struct ktimer *);
+/* Clears the shutdown flag of a quiet timer for reuse (a module reload);
+ * false while a callback is still running on it. */
+bool ktimer_reset(struct ktimer *);
 void ktimer_tick(uint64_t now);
 bool ktimer_run_one(void); /* IF=1, one bounded callback; no batch chaining */
 void ktimer_snapshot(struct ktimer_stats *);
@@ -174,13 +192,28 @@ void ksync_task_exit(struct task *t);
  * The queue's explicit state also permits expiry exactly at tick zero. */
 uint64_t deadline_after_ms(uint32_t ms);
 bool deadline_passed(uint64_t deadline_ticks);
-uint64_t ktime_cycles(void);
+CKM_EXPORT uint64_t ktime_cycles(void);
 bool ktime_elapsed_us(uint64_t start, uint32_t us);
 /* 0..1000 us, at most 50 us with IF=0. Returns -EINVAL for an invalid
  * bound, -ENOSYS before TSC calibration, -EFAULT for a stalled TSC. Does
  * not change IF. Callers must include pacing in their total IRQ budget. */
 int udelay(uint32_t us);
 
+/* fx-kmod (KM10.7 scanners and KM10.7.1 copy on retain), shared by the
+ * services that keep text or addresses a module supplied. */
+static inline bool ksync_addr_in(uintptr_t address, uint32_t lo, uint32_t hi)
+{ uint32_t a = (uint32_t)address; return a && a >= lo && a < hi; }   /* NULL never refers */
+/* Bounded copy of `src` into dst[size]: NUL-terminated, and a longer source
+ * shows `~` as the last kept character. A NULL source copies as "". */
+static inline void ksync_copy_text(char *dst, unsigned size, const char *src)
+{
+    unsigned i = 0;
+    if (src) {
+        for (; i + 1 < size && src[i]; i++) dst[i] = src[i];
+        if (i + 1 == size && src[i] && size > 1) dst[size - 2] = '~';
+    }
+    dst[i] = 0;
+}
 typedef uint32_t gen_t;
 gen_t gen_alloc(void);             /* zero on exhaustion; never wraps/reuses */
 bool gen_matches(gen_t current, gen_t supplied);

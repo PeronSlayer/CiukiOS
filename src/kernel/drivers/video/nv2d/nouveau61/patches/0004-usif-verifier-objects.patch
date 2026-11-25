@@ -1,0 +1,38 @@
+CiukiOS listed change 4 (third_party/linux-nouveau-6.1.100/PATCHES.md):
+an engine object a client creates on its abi16 channel through the NVIF
+ioctl (libdrm_nouveau 2.4.110 tries NVIF before GROBJ_ALLOC, abi16.c
+abi16_object) joins that channel's verifier view when nvkm has created it,
+and leaves it when NVIF DEL has destroyed it.
+--- a/drivers/gpu/drm/nouveau/nouveau_usif.c
++++ b/drivers/gpu/drm/nouveau/nouveau_usif.c
+@@ -32,6 +32,7 @@
+ 
+ #include <nvif/class.h>
+ #include <nvif/cl0080.h>
++#include "ciuki_nv61_vpush.h"	/* CiukiOS: listed change 4 (PATCHES.md) */
+ 
+ struct usif_object {
+ 	struct list_head head;
+@@ -96,6 +97,11 @@
+ 		return ret;
+ 	}
+ 
++	/* CiukiOS: an object of an abi16 channel joins its verifier view */
++	if (parent_abi16)
++		ciuki_nv61_vpush_usif_new(f, ((struct nvif_ioctl_v0 *)argv)->object, args->v0.handle,
++					  args->v0.oclass, object);
++
+ 	args->v0.token = object->token;
+ 	args->v0.route = object->route;
+ 	return 0;
+@@ -165,6 +171,10 @@
+ 		object = (void *)(unsigned long)argv->v0.token;
+ 		argv->v0.route = object->route;
+ 		argv->v0.token = object->token;
++		/* CiukiOS: the verifier forgets it; nvkm_ioctl_del answers 1
++		 * for a deleted object (nvkm/core/ioctl.c:162) (PATCHES.md) */
++		if (ret == 1 && argv->v0.type == NVIF_IOCTL_V0_DEL)
++			ciuki_nv61_vpush_usif_del(filp, object);
+ 		if (ret == 0 && argv->v0.type == NVIF_IOCTL_V0_DEL) {
+ 			list_del(&object->head);
+ 			kfree(object);

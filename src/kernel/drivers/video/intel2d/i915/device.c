@@ -296,6 +296,9 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
     owner.vram_first = cfg->gtt_first << PAGE_SHIFT;
     owner.vram_bytes = cfg->gtt_count << PAGE_SHIFT;
     if (gen3) { owner.bar[3] = cfg->gtt_bus; owner.bar_bytes[3] = cfg->aperture_bytes / 1024; }
+    /* Round 9 (P4): gem/i915_gem_stolen.c's region is the firmware's stolen
+     * memory the owner decoded (present.c). */
+    ciuki_i915_stolen_resource(cfg);
     int err = linuxdrm_bind(classic_client(cfg->pci_device) ? &i915_gen2_module : &i915_gen3_module, &owner, &p->ldev);
     if (err) {
         if (p->probe_state == CIUKI_I915_PROBE_ENTERED) {
@@ -320,6 +323,13 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         p->ldev = NULL;
         ciuki_i915_current = NULL;
         return err;
+    }
+    /* Round 9 (P4): the present client of the initial plane object, when
+     * the probe took the scanout over (present.c); without it PRESENT reads
+     * through the GTT. */
+    if (p->front) {
+        int pe = ciuki_i915_present_open(p);
+        if (pe) ciuki_i915_log("[i915] present client: %d, the present reads through the GTT\n", pe);
     }
     *out = p;
     return 0;
@@ -469,6 +479,7 @@ int i915_port_destroy(struct i915_port *p)
     }
     if (e) return -EIO;
     bool faulted = p->fault != NULL;
+    ciuki_i915_present_close(p);                    /* round 9: the present client's file */
     e = linuxdrm_unbind(p->ldev);
     if (e == -EBUSY) return -EBUSY;                 /* a file is still open */
     if (e) return -EIO;                             /* quarantined during the teardown: retained */

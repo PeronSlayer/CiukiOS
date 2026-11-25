@@ -223,7 +223,8 @@ bool update_restart_path(const char *path)
      * that exact VFS object, including immutable BASES images. */
     if(starts_fold(path,"/System/DOS") && path[11]=='/' && path_bytes>=4 &&
        update_same_fold(path+path_bytes-4,".img"))return false;
-    static const char *const driver_suffix[]={".sys",".vxd",".drv",".ko"};
+    /* fx-kmod KM16: kernel module files (.CKM) apply at restart, together with their kernel. */
+    static const char *const driver_suffix[]={".sys",".vxd",".drv",".ko",".ckm"};
     for(unsigned i=0;i<sizeof(driver_suffix)/sizeof(*driver_suffix);i++) {
         size_t bytes=update_slen(driver_suffix[i]);
         if(path_bytes>=bytes && update_same_fold(path+path_bytes-bytes,driver_suffix[i]))return true;

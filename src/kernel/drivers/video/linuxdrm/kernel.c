@@ -342,6 +342,57 @@ static int ldk_irq_detach(void *ctx, uint32_t irq)
 static unsigned long ldk_irq_save(void *ctx) { (void)ctx; return LDK_IRQ_SAVE(); }
 static void ldk_irq_restore(void *ctx, unsigned long flags) { (void)ctx; LDK_IRQ_RESTORE((uint32_t)flags); }
 
+/* ---- fx-i915 round 9: user memory (USERPTR) and PAT ----------------------
+ * The user memory of a buffer object (linuxdrm.h user_pin/user_unpin/
+ * user_plain; Linux mm/gup.c pin_user_pages_fast as gem/i915_gem_userptr.c
+ * takes it): the long-lived pins of proc/uaddr.c (ua_user_pin: the frames
+ * outlive their range until the unpin), on the process the layer names
+ * (the client whose request runs). The memory core's change notifier
+ * (ua_set_user_notifier: munmap, mprotect, brk, Win32 decommit/protect/
+ * release, a thread's mappings, a private-copy alias, the destroy) becomes
+ * the layer's invalidation (Linux's mmu notifiers), taken under the DRM
+ * reservation every layer operation holds (re-entrant for its holder: an
+ * UNMAP request inside a client's request), and only while some process
+ * has interval notifiers (linuxdrm_user_watched). */
+static int ldk_user_pin(void *ctx, uint32_t pid, linuxdrm_u64 address, uint32_t pages, int write, uint32_t *bus,
+                        void **virt, void **token)
+{
+    (void)ctx;
+    struct process *p = proc_find(pid);
+    if (!p || p->state != PROC_LIVE || !p->memory || address > UINT32_MAX) return -EFAULT;
+    struct ua_user_pin *pin = NULL;
+    int e = ua_user_pin(p->memory, (uint32_t)address, pages, write != 0, bus, &pin);
+    if (e) return e;
+    for (uint32_t i = 0; i < pages; i++) virt[i] = LDK_P2V(bus[i]);
+    *token = pin;
+    return 0;
+}
+static void ldk_user_unpin(void *ctx, void *token) { (void)ctx; ua_user_unpin(token); }
+static int ldk_user_plain(void *ctx, uint32_t pid, linuxdrm_u64 address, linuxdrm_u64 bytes)
+{
+    (void)ctx;
+    struct process *p = proc_find(pid);
+    if (!p || p->state != PROC_LIVE || !p->memory || address > UINT32_MAX || bytes > UINT32_MAX) return 0;
+    return ua_user_plain(p->memory, (uint32_t)address, (uint32_t)bytes);
+}
+struct ldk_notify { uint32_t pid, base, end; bool exiting; };
+static int ldk_user_notify_locked(void *arg)
+{
+    struct ldk_notify *n = arg;
+    return n->exiting ? linuxdrm_user_release(n->pid) : linuxdrm_user_invalidate(n->pid, n->base, n->end);
+}
+static void ldk_user_notify(void *identity, uint32_t base, uint32_t end, bool exiting)
+{
+    struct process *p = identity;
+    if (!p || !linuxdrm_user_watched()) return;
+    struct ldk_notify n = { p->pid, base, end, exiting };
+    ldk.stats.user_notifications++;
+    (void)w32_render3d_locked(ldk_user_notify_locked, &n);
+}
+/* x86 pat_enabled(): core/mtrr.c programmed PAT index 1 as write-combining
+ * at boot (gpu-platform-complete.md 14.6); the answer is that state. */
+static int ldk_pat_enabled(void *ctx) { (void)ctx; return mtrr_pat_write_combining() ? 1 : 0; }
+
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
@@ -356,6 +407,9 @@ static const struct linuxdrm_platform platform = {
     .agp = &linuxdrm_kernel_agp, .hotplug = NULL,
     /* fx-r300 round 8 (D24): device memory an owner does not map itself. */
     .ioremap = ldk_ioremap, .iounmap = ldk_iounmap,
+    /* fx-i915 round 9: user memory (USERPTR) and PAT. */
+    .user_pin = ldk_user_pin, .user_unpin = ldk_user_unpin, .user_plain = ldk_user_plain,
+    .pat_enabled = ldk_pat_enabled,
 };
 
 int linuxdrm_kernel_init(void)
@@ -365,7 +419,7 @@ int linuxdrm_kernel_init(void)
      * ldrm.initialised): a later caller may try again. */
     int e = linuxdrm_init(&platform);
     ldk.stats.init_result = e;
-    if (!e) ldk.initialised = true;
+    if (!e) { ldk.initialised = true; ua_set_user_notifier(ldk_user_notify); }
     else klog("[linuxdrm] kernel platform: linuxdrm_init error=%d", e);
     return e;
 }

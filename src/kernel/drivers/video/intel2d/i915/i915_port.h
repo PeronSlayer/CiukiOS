@@ -128,6 +128,22 @@ struct i915_port_config {
      * either, upstream runs without chipset flushing and the gate refuses
      * every gen3 TAIL: no flush, no submission). */
     uint32_t ifp_bus;
+    /* ---- round 9 (appended; port plan P4: the module owns the display) ----
+     * The firmware's graphics stolen memory the owner lends, from the base
+     * it decoded (arch/x86/kernel/early-quirks.c's rule, intel2d/driver.c
+     * stolen_valid): gem/i915_gem_stolen.c's region
+     * (intel_graphics_stolen_res); this round the pages its scanout
+     * occupies (contract 20.2); 0 bytes: no stolen region. */
+    uint32_t stolen_bus, stolen_bytes;
+    /* The plane the firmware scans out, as display/i9xx_plane.c
+     * i9xx_get_initial_plane_config reads it (DSPCNTR enable, format, pipe
+     * select, DSPADDR, DSPSTRIDE; PIPESRC for the size): its GGTT offset,
+     * pitch, visible size, bytes per pixel and pipe (0 A, 1 B). The module
+     * takes the memory behind it over as the initial plane object
+     * (display/intel_plane_initial.c initial_plane_vma: a stolen object at
+     * the plane's base) when scan_bytes is nonzero, linear and in stolen;
+     * PRESENT then copies into it with the blitter (i915_port_present_blt). */
+    uint32_t scan_gtt, scan_pitch, scan_width, scan_height, scan_cpp, scan_pipe;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -152,6 +168,11 @@ struct i915_port_stats {
      * (i915_port_present_gtt), and those that held a fence register (a
      * tiled colour buffer) */
     uint32_t gtt_presents, fenced_presents;
+    /* round 9 (appended): the initial plane object (its stolen offset and
+     * pages; 0 without), presents by the blitter, scan-line waits in them,
+     * and the stolen region's size */
+    uint32_t front_offset, front_pages, blt_presents, scanline_waits, stolen_pages;
+    bool front;
 };
 struct i915_port;
 
@@ -184,6 +205,22 @@ int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, ui
  * -EFAULT, or the wait's/pin's error. */
 int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t row,
                           uint32_t rows, uint64_t to, uint32_t to_pitch, const struct linuxdrm_user *);
+/* Round 9 (port plan P4; contract section 20): the X server's DRI2
+ * CopyRegion as xf86-video-intel 2.21.15 runs it on gen2/gen3
+ * (src/uxa/intel_dri.c I830DRI2CopyRegion: the scan-line wait of the
+ * scanout's pipe, swapbuffers_wait on by default, then CopyArea through
+ * intel_uxa.c intel_uxa_copy: one XY_SRC_COPY_BLT, ROP copy, both
+ * operands relocated fenced, then intel_batch_submit), submitted by the
+ * module's present client (a DRM file of the module, as the X server is)
+ * with the module's execbuffer: from `width` x `height` pixels of `cpp`
+ * bytes of the file's object `handle`, the first at byte `offset`, rows
+ * `pitch` apart, into the initial plane object at (0,0), clipped to the
+ * plane (intel_uxa_copy's clip); then the copy's completion is awaited
+ * (GEM_WAIT on the front object). -ENODEV: no initial plane object (the
+ * caller uses i915_port_present_gtt); -ENOENT, -EINVAL, or the ioctls'
+ * errors. */
+int i915_port_present_blt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
+                          uint32_t height, uint32_t cpp);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,

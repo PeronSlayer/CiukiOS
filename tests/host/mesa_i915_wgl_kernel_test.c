@@ -88,7 +88,9 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
     if (!own.engine.active && !own.engine.handed) return -ENODEV;
     *v = (struct intel2d_i915_view){.engine = &own.engine, .fb = own.fb, .device = M.device, .bridge_device = M.bridge,
         .subsystem_vendor = 0x8086, .subsystem_device = M.device, .revision = 2, .mmio_bus = MMIO_BUS,
-        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE};
+        .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE,
+        /* Round 9: the model's firmware scanout in stolen memory (1:1). */
+        .stolen_bus = SCAN_BUS, .stolen_bytes = SCAN_BYTES, .plane_pipe = 0};
     return 0;
 }
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write) { (void)write; return offset < MMIO_BYTES && bytes <= 4; }

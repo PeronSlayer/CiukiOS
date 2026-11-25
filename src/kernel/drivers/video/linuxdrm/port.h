@@ -142,6 +142,10 @@ void ldrm_mem_stats(struct linuxdrm_stats *);
  * achieved, not what a mapping's pgprot asked); 0 for any other frame (an
  * owner BAR frame: VRAM). */
 int ldrm_pfn_caching(unsigned long pfn, int *caching);
+/* fx-i915 round 9: as ldrm_pfn_caching, after a WC/UC request changed a
+ * write-back run (PAT only; mem.c). */
+int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
+uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

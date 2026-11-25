@@ -144,12 +144,52 @@ static void setup(unsigned bpp, uint16_t id)
     second_gpu=gpu; pci_functions=1; g_boot.display.vram_bytes=4*1024*1024;
     for (unsigned i=0;i<sizeof(hw.pixels);i++) hw.pixels[i]=(uint8_t)(i*73+11);
 }
+/* fx-kmod K1: cirrus is a stub (a manifest provider) until CIRRUS.CKM is loaded. The loader
+ * is faked: the manifest carries the driver's four ids, and a nominated stub is committed to
+ * the real provider as the marker worker does after kmod_bind (kmod_display_test.c covers
+ * the worker itself). */
+#include <ciuki/kmod.h>
+static struct {
+    struct kmod_manifest_header header;
+    struct kmod_manifest_module module;
+    struct kmod_manifest_provider provider;
+    struct kmod_manifest_device devices[ARRAY_SIZE(matches)];
+} cirrus_mf;
+static struct kmod_manifest cirrus_view;
+const struct kmod_manifest *kmod_manifest(void)
+{
+    if (!cirrus_view.header) {
+        cirrus_mf.header=(struct kmod_manifest_header){.magic=KMOD_MANIFEST_MAGIC,.version=KMOD_MANIFEST_VERSION,
+            .module_count=1,.provider_count=1,.device_count=ARRAY_SIZE(matches)};
+        strcpy(cirrus_mf.provider.id,"cirrus"); strcpy(cirrus_mf.provider.name,"Cirrus Logic GD54xx");
+        strcpy(cirrus_mf.provider.attempt_files[0],ATTEMPT_LEAF); cirrus_mf.provider.class_id=CKM_DISPLAY;
+        for (unsigned i=0;i<ARRAY_SIZE(matches);i++)
+            cirrus_mf.devices[i]=(struct kmod_manifest_device){.kind=CKM_META_PCI,.vendor=matches[i].vendor,
+                .device=matches[i].device,.class_code=matches[i].class_code,.class_mask=matches[i].class_mask,
+                .subvendor=CKM_ANY16,.subdevice=CKM_ANY16};
+        cirrus_view=(struct kmod_manifest){.header=&cirrus_mf.header,.modules=&cirrus_mf.module,
+            .providers=&cirrus_mf.provider,.devices=cirrus_mf.devices};
+    }
+    return &cirrus_view;
+}
+bool kmod_enter(struct kmod_binding b) { return b.generation==3; }
+void kmod_leave(struct kmod_binding b) { assert(b.generation==3); }
+static const struct display_driver *bind_cirrus(const struct fb_device *fb)
+{
+    const struct display_driver *d=display_driver_bind(fb);
+    if (d && display_driver_is_stub(d)) {
+        assert(!strcmp(d->id,"cirrus") && !d->probe && !d->start);   /* nominated from declarative data alone */
+        assert(!display_driver_commit(d,&cirrus_driver,(struct display_binding_ref){1,3}));
+        d=display_driver_bind(fb);
+    }
+    return d;
+}
 static void nomination(void)
 {
     static const uint16_t ids[]={0xa0,0xa4,0xac,0xb8};
     for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
         setup(24,ids[i]);
-        assert(display_driver_bind(&active_fb)==&cirrus_driver && cirrus_driver.eligible(&active_fb));
+        assert(bind_cirrus(&active_fb)==&cirrus_driver && cirrus_driver.eligible(&active_fb));
         assert(!hw.reads && !hw.trace_count && !claims && !file_calls);
     }
     setup(32,0xb8);
@@ -172,7 +212,7 @@ static void activation(void)
     static const uint16_t ids[]={0xa0,0xa4,0xac,0xb8};
     for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
         setup(i==3 ? 32 : 24,ids[i]);
-        assert(display_driver_bind(&active_fb)==&cirrus_driver);
+        assert(bind_cirrus(&active_fb)==&cirrus_driver);
         uint8_t saved[sizeof(hw.pixels)]; memcpy(saved,hw.pixels,sizeof(saved));
         assert(!cirrus_driver.start(&active_fb,NULL) && !claims); /* Marker required. */
         assert(!cirrus_driver.attempt_begin(&disk) && persisted && file_size && committed==1 && !hw.starts);

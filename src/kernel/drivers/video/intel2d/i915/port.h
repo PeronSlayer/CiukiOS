@@ -66,6 +66,14 @@ struct i915_port {
     bool gmch_probed, window_touched, abandoned, registered, devres;
     const char *fault;
     struct i915_port_stats stats;
+    /* Round 9 (P4): the initial plane object (the firmware scanout taken
+     * over, intel_plane_initial.c), the present client's DRM file (the X
+     * server's role), its handles of the front object and of the batch
+     * object, and the drm_file the verifier admits the scan-line wait for. */
+    struct drm_i915_gem_object *front;
+    struct linuxdrm_file *present_file;
+    struct drm_file *present_drm_file;
+    u32 front_handle, batch_handle;
 };
 /* The one port (one display owner and one bound layer device per boot). */
 extern struct i915_port *ciuki_i915_current;
@@ -95,6 +103,15 @@ extern const struct drm_driver ciuki_i915_drm_driver;
  * engine's emit_bb_start. */
 int ciuki_i915_verifier_install(struct intel_engine_cs *);
 void ciuki_i915_verifier_fini(struct intel_engine_cs *);
+/* present.c (round 9, port plan P4): stolen memory from the lease, the
+ * initial plane object (the firmware scanout taken over in the probe), the
+ * present client (a DRM file of the module) and whether a drm_file is it. */
+void ciuki_i915_stolen_resource(const struct i915_port_config *);
+void ciuki_i915_takeover(struct i915_port *);
+void ciuki_i915_takeover_release(struct i915_port *);
+int ciuki_i915_present_open(struct i915_port *);
+void ciuki_i915_present_close(struct i915_port *);
+bool ciuki_i915_present_client(const struct drm_file *);
 /* Upstream entry points of units compiled unchanged that have no header
  * declaration the glue can include. */
 int i915_pci_register_driver(void);

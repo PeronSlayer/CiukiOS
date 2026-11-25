@@ -64,11 +64,16 @@ UPSTREAM_I915 = (
     "gem/i915_gem_mman.c", "i915_mm.c",
     # Round 8: USERPTR as the Linux module supports it on these chips
     # (has_snoop: i915_pci.c 187, 208, 247; CONFIG_MMU_NOTIFIER).
-    "gem/i915_gem_userptr.c")
+    "gem/i915_gem_userptr.c",
+    # Round 9 (port plan P4): stolen memory as Linux owns it (the region of
+    # the firmware's graphics stolen memory, intel_graphics_stolen_res: the
+    # display owner's decode, glue.c), the firmware scanout taken over as
+    # the initial plane object (create_region_at) for the blitter present.
+    "gem/i915_gem_stolen.c")
 UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c",)
 # Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
 # (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).
-GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c")
+GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c", "present.c")
 EXPORTS = ("i915_port_*",)
 OVERLAY = HERE / "include/ciuki_i915_overlay.h"
 LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"

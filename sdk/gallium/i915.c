@@ -3,7 +3,7 @@
  * Gallium family of the CiukiOS module (CG_FAMILY_I915): Mesa 21.3.9's i915
  * pipe driver (src/gallium/drivers/i915) on its unmodified DRM winsys
  * (src/gallium/winsys/i915/drm) and libdrm 2.4.110's libdrm_intel
- * (third_party/libdrm-2.4.110-intel), through the module's one libdrm
+ * (the intel subset of third_party/libdrm-2.4.110), through the module's one libdrm
  * personality (libdrm.c, cg_drm.h; docs/design/gpu-platform-complete.md 7.3,
  * 7.4; docs/design/f7-family-intel-gen2-gen3.md 13, "Gen3 (P6)").
  *
@@ -41,13 +41,19 @@
  *    writes as its linear rows: the fence detiles and swizzles, as on
  *    Linux. Rounds 4-7 served maps from a process-local shadow exchanged
  *    with GEM_PWRITE/PREAD and (round 7) the private GTT_COPY request; both
- *    are gone. One setting differs from upstream's default:
+ *    are gone. One setting differs from upstream's default (lead decision,
+ *    fx-i915 round 9: kept, with this reason):
  *    drm_intel_bufmgr_gem_set_vma_cache_size(0) (libdrm's own knob,
  *    intel_bufmgr_gem.c:3047-3056, 1233-1273): libdrm unmaps an object when
  *    its last user unmaps it, because a CiukiOS process has at most
  *    CIUKI_MAPPING_MAX (256) mappings and the personality's table as many
  *    (libdrm.c CG_DRM_MAPPINGS), where Linux allows vm.max_map_count
- *    (65530) and libdrm's default keeps every mapping it ever made.
+ *    (65530: include/linux/mm.h DEFAULT_MAX_MAP_COUNT, USHRT_MAX less the
+ *    ELF core margin of 5) and libdrm's default (vma_max = -1, "unlimited
+ *    by default", intel_bufmgr_gem.c:3738) keeps every mapping it ever
+ *    made: a texture-heavy client would run out of mappings (MAP -ENOMEM)
+ *    long before Linux's limit. Each map is then a kernel MAP with its
+ *    pages faulted, each last unmap an UNMAP.
  *
  *  - Tiling (fx-i915 round 7, lead directive: upstream's default). The
  *    driver tiles as Mesa 21.3.9 does by default (I915_NO_TILING unset,

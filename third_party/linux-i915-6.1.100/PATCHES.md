@@ -139,5 +139,53 @@ files:
   `user_plain`, `linuxdrm_user_invalidate`, a one-vma `VMA_ITERATOR`,
   `task_struct.flags`, `trylock_page`/`unlock_page`); contract 19.
 
+## Round 9 (2026-11-25): stolen memory, the blitter present, user memory and PAT, no new patch
+
+No upstream byte changed. `gem/i915_gem_stolen.c` (SHA-256
+`2495276a0f6a5d444e944090f26f0b77cd2da613202aa878d2b2c221fd0d85b6`, from the
+same archive) is compiled unchanged; `SHA256SUMS`/`UPSTREAM.json` list it.
+Platform code around the module (contract section 20):
+
+- `region.c`: the round-1 stand-ins of the stolen region
+  (`i915_gem_stolen_smem_setup`, an empty region; `i915_gem_object_create_stolen`,
+  `i915_gem_object_is_stolen`) removed: `i915_gem_stolen.c`'s.
+- `excluded.c`: `i915_gem_stolen_lmem_setup` removed (the unit's own);
+  `intel_gt_mcr_read_any` refused (only its gen12 local-memory path calls it).
+- `glue.c`: `intel_graphics_stolen_res` (arch/x86/kernel/early-quirks.c's
+  resource) is the stolen range the display owner lends from the base it
+  decoded with early-quirks' rule, set before each probe (`present.c`
+  `ciuki_i915_stolen_resource`); this round the pages its scanout occupies.
+- `include/ciuki_i915_overlay.h`: `devm_request_mem_region` succeeds (the
+  range is the owner's lease, checked not to be PMM memory); the
+  `pat_enabled()` stand-in (always false) removed: the layer's.
+- `present.c` (new glue): the initial plane object as
+  `display/intel_plane_initial.c` `initial_plane_vma` makes it (the firmware
+  scanout, a stolen object at the plane's base, taken over in the probe
+  before GEM init as `intel_modeset_init_nogem` does), without the fixed GGTT
+  pin (the GGTT outside the window stays the owner's) and without the fbcon
+  size rule; the present client (a DRM file of the module) and the X server's
+  copy (xf86-video-intel 2.21.15 `I830DRI2CopyRegion` + `intel_uxa_copy`)
+  through the module's execbuffer.
+- `verifier.c`: the present client's scan-line wait (two
+  `MI_LOAD_SCAN_LINES_INCL` of the scanout's pipe inside its lines, then
+  `MI_WAIT_FOR_EVENT` on that pipe's scan-line window) admitted for that file
+  only; every client batch keeps the refusal.
+- `probe.c`: the takeover after the memory regions and before GEM init; its
+  release first in the teardown. `device.c`: the stolen resource before the
+  bind, the present client after it, closed before the unbind.
+- Shared layer (listed for fx-gpuplat): the optional platform hook
+  `pat_enabled` and `linuxdrm_pat_enabled()` behind every module's
+  `pat_enabled()` (`ciuki_linuxdrm.h`); a WC/UC view of a write-back RAM page
+  (vmap with `pgprot_writecombine`, a WC client mapping) changes the page
+  run's type first (`set_caching`, as `set_pages_array_wc/uc`), so every
+  alias keeps one type; `linuxdrm_user_release` (exit_mmap's
+  `mmu_notifier_release`, the task `PF_EXITING`) and the lock-free
+  `linuxdrm_user_watched`; statistics `caching_converted_ciuki`,
+  `user_releases_ciuki`, `user_invalidations_ciuki`. Kernel platform
+  (`linuxdrm/kernel.c`): `user_pin`/`user_unpin`/`user_plain` over the memory
+  core's long-lived pins (`proc/uaddr.c` `ua_user_pin`), the core's change
+  notifier forwarded under the DRM reservation, `pat_enabled` from
+  `core/mtrr.c`.
+
 When a later round must change an upstream file, the hunk is listed here with
 its reason, as a patch file under `src/kernel/drivers/video/intel2d/i915/patches/`.

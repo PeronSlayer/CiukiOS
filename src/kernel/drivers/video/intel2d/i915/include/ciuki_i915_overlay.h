@@ -270,6 +270,11 @@ extern struct resource iomem_resource;
 #define request_resource(root, r) ((void)(root), (void)(r), -EBUSY)
 #define release_resource(r) ((void)(r), 0)
 #define request_mem_region(s, n, name) ((struct resource *)1)
+/* Round 9: i915_gem_stolen.c i915_adjust_stolen reserves the stolen range
+ * against the rest of the physical map (devm_request_mem_region); the
+ * range is the display owner's lease (cfg.stolen_bus, the owner checked it
+ * is no PMM memory: intel2d/driver.c stolen_valid), so the request holds. */
+#define devm_request_mem_region(dev, s, n, name) ((void)(dev), (struct resource *)1)
 #define release_mem_region(s, n) ((void)(s))
 #define PCIBIOS_MIN_MEM 0x10000000UL
 #define pcibios_align_resource NULL
@@ -445,7 +450,7 @@ void ciuki_i915_wbinvd(void);
 #define X86_FEATURE_CLFLUSH 1
 #define static_cpu_has(f) true
 #define boot_cpu_has(f) true
-#define pat_enabled() false
+/* pat_enabled(): the layer's (ciuki_linuxdrm.h, fx-i915 round 9). */
 /* x86 virt_to_phys of the direct map: the layer's pages carry their bus
  * address (no IOMMU: bus = physical). */
 phys_addr_t ciuki_i915_virt_to_phys(const volatile void *);

@@ -141,6 +141,7 @@ ABSENT_VOID(intel_sseu_info_init, struct intel_gt *gt)        /* gen7+ only (int
 ABSENT_VOID(intel_gt_mcr_init, struct intel_gt *gt)           /* gen11+ steering */
 u32 intel_gt_mcr_read(struct intel_gt *gt, i915_reg_t reg, int group, int instance) { excluded("intel_gt_mcr_read"); return 0; }
 u32 intel_gt_mcr_read_any_fw(struct intel_gt *gt, i915_reg_t reg) { excluded("intel_gt_mcr_read_any_fw"); return 0; }
+u32 intel_gt_mcr_read_any(struct intel_gt *gt, i915_reg_t reg) { excluded("intel_gt_mcr_read_any"); return 0; }   /* round 9: i915_gem_stolen.c gen12 lmem path */
 EXCLUDED_VOID(intel_gt_mcr_get_ss_steering, struct intel_gt *gt, unsigned int dss, unsigned int *group, unsigned int *instance)
 ABSENT_VOID(intel_gt_mcr_report_steering, struct drm_printer *p, struct intel_gt *gt, bool dump_table)
 /* render state tables exist for gen6-gen9 only (intel_renderstate.c
@@ -383,7 +384,6 @@ struct drm_i915_gem_object *__i915_gem_object_create_lmem_with_ps(struct drm_i91
 bool i915_gem_object_is_lmem(struct drm_i915_gem_object *obj) { return false; }
 void __iomem *i915_gem_object_lmem_io_map(struct drm_i915_gem_object *obj, unsigned long n, unsigned long size) { excluded("i915_gem_object_lmem_io_map"); return NULL; }
 struct intel_memory_region *i915_gem_ttm_system_setup(struct drm_i915_private *i915, u16 type, u16 instance) { return ERR_PTR(-ENODEV); }
-struct intel_memory_region *i915_gem_stolen_lmem_setup(struct drm_i915_private *i915, u16 type, u16 instance) { return ERR_PTR(-ENODEV); }
 void i915_ttm_buddy_man_avail(struct ttm_resource_manager *man, u64 *avail, u64 *avail_visible) { *avail = 0; *avail_visible = 0; }
 int i915_ttm_buddy_man_reserve(struct ttm_resource_manager *man, u64 start, u64 size) { return -ENODEV; }
 /* ttm_resource_manager_debug: the layer's (TTM, round 4). */

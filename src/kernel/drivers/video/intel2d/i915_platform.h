@@ -20,6 +20,11 @@ struct intel2d_i915_view {
      * owner leases (firmware's or the bus page it enabled); 0 on gen2. */
     uint32_t gtt_bus, ifp_bus;
     bool gen3;
+    /* fx-i915 round 9 (port plan P4): the firmware's graphics stolen memory
+     * this owner decoded (stolen_valid, the early-quirks.c rule) and the
+     * pipe plane A scans out on (DSPACNTR bit 24); the plane itself is
+     * scanout_valid's: enabled, linear, base 0 (DSPAADDR), pitch fb.pitch. */
+    uint32_t stolen_bus, stolen_bytes, plane_pipe;
 };
 /* -ENODEV unless an engine of this owner is active (or handed): gen2 and
  * (round 5) gen3. */

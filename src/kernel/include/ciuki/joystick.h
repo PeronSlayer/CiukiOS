@@ -6,6 +6,7 @@
  * struct joystick_virtual) stays usable by host tests that include the C
  * library first. Units that need the ABI records include <ciuki/abi.h>. */
 #include <ciuki/registry.h>
+#include <ciuki/ckm_export.h>
 struct ciuki_joystick_control;
 struct ciuki_joystick_identity;
 struct joystick_route {
@@ -31,8 +32,8 @@ struct gameport_sample {
 /* IF remains enabled across the bounded RC loop. Gap-corrupted reads retry. */
 int gameport_measure(const struct gameport_io *, uint16_t, struct gameport_sample *);
 int gameport_admit(uint16_t base, const struct pci_func *, const struct gameport_io *);
-int gameport_admit_borrowed(uint16_t,const struct pci_func *,const struct gameport_io *,int,gen_t);
-void gameport_withdraw(uint16_t,const void *);
+CKM_EXPORT_RETAINS(gameport, gameport_withdraw) int gameport_admit_borrowed(uint16_t,const struct pci_func *,const struct gameport_io *,int,gen_t);
+CKM_EXPORT void gameport_withdraw(uint16_t,const void *);
 int gameport_pci_base(const struct pci_func *, uint16_t *);
 void gameport_poll(void);
 void gameport_init(void);

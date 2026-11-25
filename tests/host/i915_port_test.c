@@ -1393,10 +1393,37 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
             CHECK(pp && !memcmp(pp, raw + i * 4096u, 4096));
         }
         CHECK(!linuxdrm_unmap(cm));
-        /* WC and UC need PAT (i915_gem_mmap_offset_ioctl 832-846; the
-         * module's pat_enabled() is false: -ENODEV, as Linux without PAT). */
+        /* Round 9: WC and UC need PAT (i915_gem_mmap_offset_ioctl 832-846);
+         * the module's pat_enabled() is the layer's (the platform's PAT).
+         * With PAT the WC offset maps the object's pages write-combined:
+         * the layer changed their runs' type first (set_caching, every
+         * alias one type) and the bytes are the object's; a UC offset of
+         * the same pages keeps that one type. Without PAT: -ENODEV, as
+         * Linux without PAT. */
+        unsigned conv0 = M.caching_calls;
+        mo = (struct drm_i915_gem_mmap_offset){ .handle = lin_h, .flags = I915_MMAP_OFFSET_WC };
+        CHECK(!ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) && mo.offset);
+        CHECK(!linuxdrm_map(f, mo.offset, 65536, 1, &cm, &space));
+        CHECK(!linuxdrm_map_pages(cm, 0, 16, cp));
+        for (unsigned i = 0; i < 16; i++) {
+            CHECK(cp[i].valid && cp[i].ram && cp[i].caching == LINUXDRM_CACHING_WC);
+            CHECK(M.caching[((uint32_t)cp[i].frame - WINDOW_BUS) / 4096u] == LINUXDRM_CACHING_WC);
+            uint8_t *pp = bus_ptr((uint32_t)cp[i].frame, 4096);
+            CHECK(pp && !memcmp(pp, raw + i * 4096u, 4096));
+        }
+        CHECK(M.caching_calls > conv0);
+        CHECK(!linuxdrm_unmap(cm));
+        mo = (struct drm_i915_gem_mmap_offset){ .handle = lin_h, .flags = I915_MMAP_OFFSET_UC };
+        CHECK(!ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) && mo.offset);
+        CHECK(!linuxdrm_map(f, mo.offset, 4096, 0, &cm, &space));
+        CHECK(!linuxdrm_map_pages(cm, 0, 1, cp) && cp[0].caching == LINUXDRM_CACHING_WC);
+        CHECK(!linuxdrm_unmap(cm));
+        M.no_pat = true;
         mo = (struct drm_i915_gem_mmap_offset){ .handle = lin_h, .flags = I915_MMAP_OFFSET_WC };
         CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) == -ENODEV);
+        mo = (struct drm_i915_gem_mmap_offset){ .handle = lin_h, .flags = I915_MMAP_OFFSET_UC };
+        CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) == -ENODEV);
+        M.no_pat = false;
     }
     /* (7) The legacy CPU mmap: the port's objects have no shmem file
      * (i915_gem_mmap_ioctl 86-92: -ENXIO). */
@@ -1417,7 +1444,7 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
            "through their GTT maps (write-combined aperture frames, %u CPU spans through a fence, %u through a Y fence), "
            "the raw bytes where Linux's tiled_offset puts them%s; a tiling change revoked the map and the next fault mapped "
            "the bytes; %u tiled maps on %u fence registers: %u revokes (fence steals), the first object faulted again intact; "
-           "a write-back CPU mmap offset maps the object's pages; WC/UC offsets -ENODEV without PAT, legacy GEM_MMAP -ENXIO; "
+           "a write-back CPU mmap offset maps the object's pages; with PAT a WC offset maps them write-combined (their runs changed first, one type per page) and UC keeps that type, WC/UC -ENODEV without PAT; legacy GEM_MMAP -ENXIO; "
            "hand-back\n", device, what, M.cpu_fenced_spans, M.cpu_y_spans,
            exact > 0 ? "" : unreadable ? " (Linux reports no swizzle; the memory swizzled the raw bytes, which the fence "
            "hides: the round trip is exact)" : " (bit-17 swizzle: page-dependent, checked by the round trip only, as the selftest)",
@@ -1528,6 +1555,135 @@ static void userptr_run(uint16_t device, uint16_t bridge, bool gen3, const char 
            "-EINVAL, PROBE of a device range -EFAULT, PREAD/PWRITE -EINVAL, MMAP_GTT -ENODEV; hand-back\n",
            device, what, M.user_pins, M.user_unpins);
 }
+/* Round 9 (port plan P4, contract 20): the present by the blitter. The
+ * module takes the firmware scanout over in its probe (the initial plane
+ * object: a stolen object at the plane's base, the owner lending the
+ * scanout's stolen pages), and PRESENT is the X server's copy
+ * (xf86-video-intel 2.21.15 I830DRI2CopyRegion + intel_uxa_copy): the
+ * scan-line wait of the plane's pipe, then XY_SRC_COPY_BLT from the
+ * client's colour object, X-tiled through its fence or linear, into the
+ * front object, through the module's execbuffer and the verifier. The
+ * scanout (the model's firmware scanout, GGTT 0 -> stolen) shows the
+ * client's rows; the rest of the plane keeps its bytes; a client batch
+ * with the scan-line commands stays refused; without stolen memory the
+ * present answers -ENODEV (the platform then reads through the GTT). */
+static void present_blt_run(uint16_t device, uint16_t bridge, bool gen3, uint32_t pipe, const char *what)
+{
+    model_reset(device, bridge, gen3);
+    if (gen3) M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(device, bridge, gen3);
+    if (gen3) cfg.ifp_bus = 0;
+    cfg.gtt_count = ENTRIES - WINDOW_FIRST;                /* room for power-of-two fence regions */
+    cfg.ram_pages = RAM_PAGES - 1024;
+    M.win_pages = cfg.gtt_count;
+    const uint32_t W = 256, H = 64, PITCH = 1024, CPP = 4;
+    cfg.stolen_bus = SCAN_BUS; cfg.stolen_bytes = PITCH * H;
+    cfg.scan_gtt = 0; cfg.scan_pitch = PITCH; cfg.scan_width = W; cfg.scan_height = H; cfg.scan_cpp = CPP;
+    cfg.scan_pipe = pipe;
+    memset(M.scan, 0x5a, SCAN_BYTES);                      /* the firmware's picture */
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create %04x: %d (%s) %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.front && st.front_offset == 0 && st.front_pages == PITCH * H / 4096u && st.stolen_pages == PITCH * H / 4096u);
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 31, &f));
+    /* The client's colour buffer: X-tiled (Mesa's window buffers), written
+     * through its GTT map (the fence tiles it), as the renderer leaves it. */
+    bool gen2 = !gen3;
+    uint32_t region = gen2 ? 512u << 10 : 1u << 20;
+    uint32_t xh = bo_create(f, region), swz = 0;
+    CHECK(!set_tiling(f, xh, I915_TILING_X, PITCH, &swz));
+    struct ref_tile xt = { .stride = PITCH, .tiling = I915_TILING_X, .swizzle = swz };
+    ref_tile_size(&xt, gen2, false);
+    check_tiled_object(f, xh, region, &xt, swz == I915_BIT_6_SWIZZLE_9_17 || swz == I915_BIT_6_SWIZZLE_9_10_17 ? 0 : 1,
+                       7, "present source");
+    static uint8_t lin[1u << 20];
+    for (uint32_t i = 0; i < region; i++) lin[i] = gtt_pattern(i, 7);
+    /* (1) A partial copy from (16, 2): 200 x 50 at (0, 0). */
+    unsigned loads0 = M.scanline_loads, waits0 = M.scanline_waits;
+    e = i915_port_present_blt(f, xh, 2u * PITCH + 16u * CPP, PITCH, 200, 50, CPP);
+    if (e) fprintf(stderr, "present %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e && !M.error);
+    CHECK(M.scanline_loads == loads0 + 2 && M.scanline_waits == waits0 + 1);
+    CHECK(M.scanline_window == ((0u << 16) | 49u) && M.scanline_pipe == pipe);
+    CHECK(M.wait_event == (pipe ? (1u << 5) : (1u << 1)));
+    for (uint32_t y = 0; y < H; y++)
+        for (uint32_t x = 0; x < PITCH; x++) {
+            uint8_t want = y < 50 && x < 200u * CPP ? lin[(y + 2) * PITCH + 16u * CPP + x] : 0x5a;
+            if (M.scan[y * PITCH + x] != want) {
+                fprintf(stderr, "scanout byte (%u, %u) = %02x, want %02x\n", x, y, M.scan[y * PITCH + x], want);
+                exit(1);
+            }
+        }
+    /* (2) A full-height copy of a linear buffer: the wait ends two lines
+     * early (gen < 4), the plane's rows are the buffer's. */
+    uint32_t lh = bo_create(f, PITCH * H);
+    static uint8_t img[1024 * 64];
+    for (uint32_t i = 0; i < sizeof(img); i++) img[i] = (uint8_t)(i * 29u + 3u);
+    CHECK(!bo_pwrite(f, lh, 0, img, sizeof(img)));
+    CHECK(!i915_port_present_blt(f, lh, 0, PITCH, W, H, CPP) && !M.error);
+    CHECK(M.scanline_window == ((0u << 16) | (H - 3u)));
+    CHECK(!memcmp(M.scan, img, sizeof(img)));
+    /* Taller than the plane: clipped to it (intel_uxa_copy); a width past
+     * the source's pitch is refused. */
+    uint32_t tall = bo_create(f, PITCH * (H + 64));
+    CHECK(!bo_pwrite(f, tall, 0, img, sizeof(img)));
+    CHECK(!i915_port_present_blt(f, tall, 0, PITCH, W, H + 64, CPP) && !memcmp(M.scan, img, sizeof(img)));
+    CHECK(M.scanline_window == ((0u << 16) | (H - 3u)));
+    bo_close(f, tall);
+    CHECK(i915_port_present_blt(f, lh, 0, PITCH, W + 64, H, CPP) == -EINVAL);
+    /* Refusals: an unknown handle, a depth other than the plane's, an
+     * unaligned offset. */
+    CHECK(i915_port_present_blt(f, 0x7777, 0, PITCH, W, H, CPP) == -ENOENT);
+    CHECK(i915_port_present_blt(f, lh, 0, PITCH, W, H, 2) == -EINVAL);
+    CHECK(i915_port_present_blt(f, lh, 2, PITCH, W, H, CPP) == -EINVAL);
+    i915_port_stats(p, &st);
+    CHECK(st.blt_presents == 3 && st.scanline_waits == 3 && st.fenced_presents == 1);
+    /* A client's own batch with the scan-line commands stays refused. */
+    uint32_t batch = bo_create(f, 4096);
+    const uint32_t scan[] = { (0x12u << 23), 10, (0x12u << 23), 10, (0x03u << 23) | (1u << 1), 0x0au << 23 };
+    CHECK(exec_raw(f, batch, scan, 6) != 0);
+    bo_close(f, batch); bo_close(f, lh); bo_close(f, xh);
+    CHECK(!M.error);
+    CHECK(!linuxdrm_close(f));
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy %04x: %d %s %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);   /* the firmware's entries */
+    M.win_pages = WINDOW_PAGES;
+    check_handback();
+    /* Without stolen memory (the round-8 lease): no initial plane object. */
+    model_reset(device, bridge, gen3);
+    if (gen3) M.ifpaddr = IFP_BUS | 1u;
+    cfg = config(device, bridge, gen3);
+    if (gen3) cfg.ifp_bus = 0;
+    cfg.scan_pitch = PITCH; cfg.scan_width = W; cfg.scan_height = H; cfg.scan_cpp = CPP;
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    i915_port_stats(p, &st);
+    CHECK(!st.front);
+    CHECK(!file_open(p, 32, &f));
+    lh = bo_create(f, 4096);
+    CHECK(i915_port_present_blt(f, lh, 0, PITCH, 1, 1, CPP) == -ENODEV);
+    bo_close(f, lh);
+    CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_destroy(p));
+    check_handback();
+    printf("PASS i915 present by the blitter %04x (%s, pipe %c): the firmware scanout taken over as the initial plane "
+           "object (stolen +0, %u pages); the X server's copy (scan-line wait of the pipe, XY_SRC_COPY_BLT through the "
+           "verifier) from an X-tiled buffer through its fence (200 x 50 from (16, 2)) and a linear one (full height, "
+           "the wait two lines early), clipped to the plane; the rest of the plane kept; a client's scan-line commands "
+           "refused; no stolen memory: -ENODEV; hand-back with the firmware's entries\n",
+           device, what, pipe ? 'B' : 'A', PITCH * H / 4096u);
+}
+static void scenario_present_blt(void)
+{
+    present_blt_run(0x3582, 0x3580, false, 0, "855GM");
+    present_blt_run(0x2582, 0x2580, true, 1, "915G");
+    present_blt_run(0x2772, 0x2770, true, 0, "945G");
+}
 static void scenario_userptr(void)
 {
     userptr_run(0x2582, 0x2580, true, "915G");
@@ -1562,6 +1718,7 @@ int main(int argc, char **argv)
     RUN("gtt-mmap-gen2", scenario_gtt_mmap_gen2());
     RUN("gtt-mmap-unknown", scenario_gtt_mmap_unknown());
     RUN("userptr", scenario_userptr());
+    RUN("present-blt", scenario_present_blt());
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN
     free(w); free(scan);

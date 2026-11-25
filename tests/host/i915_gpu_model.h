@@ -132,6 +132,17 @@ struct model {
      * user_pages pages of the model's RAM, the platform's user_pin) */
     uint32_t user_first, user_pages;
     unsigned user_pins, user_unpins, user_pinned;
+    /* round 9: the CPU's PAT (the platform's pat_enabled; no_pat: a CPU
+     * without it) and the linear map's memory type of each RAM page (the
+     * platform's set_caching, x86 set_pages_array_*: 0 WB, 1 WC, 2 UC) */
+    bool no_pat;
+    uint8_t caching[RAM_PAGES + OWNER_PAGES];
+    unsigned caching_calls;
+    /* round 9: the X server's scan-line wait (MI_LOAD_SCAN_LINES_INCL,
+     * MI_WAIT_FOR_EVENT): the last window and pipe, the counts; the model's
+     * display is always inside its window, so the wait ends at once */
+    unsigned scanline_loads, scanline_waits;
+    uint32_t scanline_window, scanline_pipe, wait_event;
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
@@ -929,6 +940,14 @@ static int command(uint32_t at, bool in_batch)
         case 0x02: M.user_irq++; return 1;                             /* MI_USER_INTERRUPT */
         case 0x04: M.mi_flush++; return 1;                             /* MI_FLUSH */
         case 0x0a: return in_batch ? 0 : -1;                           /* MI_BATCH_BUFFER_END */
+        case 0x12:                                                     /* MI_LOAD_SCAN_LINES_INCL (round 9) */
+            if (!in_batch || (dw0 & 0x3f)) return -1;
+            M.scanline_loads++; M.scanline_window = rd32(at + 4); M.scanline_pipe = (dw0 >> 20) & 1u;
+            return 2;
+        case 0x03:                                                     /* MI_WAIT_FOR_EVENT (round 9) */
+            if (!in_batch) return -1;
+            M.scanline_waits++; M.wait_event = dw0 & 0x7fffffu;
+            return 1;
         case 0x21: hws_store(rd32(at + 4), rd32(at + 8)); return 3;    /* MI_STORE_DWORD_INDEX */
         case 0x31: {                                                   /* MI_BATCH_BUFFER_START */
             if (in_batch || !(dw0 & (2u << 6))) return -1;
@@ -1191,6 +1210,8 @@ static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
     }
     for (uint32_t i = 0; i < pages; i++) {
         if (!M.run_used[first + i]) { M.error = "run_free of a free page"; return; }
+        /* round 9: Linux frees pages write-back (the layer's run_free). */
+        if (M.caching[first + i]) { M.error = "run freed while not write-back"; return; }
         M.run_used[first + i] = 0;
     }
     memset(M.window + (size_t)first * 4096u, 0xa5, (size_t)pages * 4096u);   /* freed memory is garbage */
@@ -1273,6 +1294,21 @@ static int user_plain(void *ctx, uint32_t pid, linuxdrm_u64 address, linuxdrm_u6
     (void)ctx; (void)pid;
     return model_user_range(address, bytes);
 }
+/* Round 9: x86 pat_enabled() and set_pages_array_wc/uc/wb (the layer's
+ * pat_enabled and set_caching): PAT present unless a scenario clears it;
+ * the linear map's type per page, as the kernel's vmm_direct_caching. */
+static int model_pat_enabled(void *ctx) { (void)ctx; return !M.no_pat; }
+static int model_set_caching(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching)
+{
+    (void)ctx; (void)virt;
+    if (bus < WINDOW_BUS || (bus & 4095u) || (bus - WINDOW_BUS) / 4096u + pages > RAM_PAGES + OWNER_PAGES) {
+        M.error = "set_caching of a foreign page"; return -EINVAL;
+    }
+    if (caching == 1 && M.no_pat) return 1;                /* LINUXDRM_CACHING_KEPT_WB (N7) */
+    for (uint32_t i = 0; i < pages; i++) M.caching[(bus - WINDOW_BUS) / 4096u + i] = (uint8_t)caching;
+    M.caching_calls++;
+    return 0;
+}
 /* Round 8: unmap_mapping_range of the module (i915_vma_revoke_mmap, the
  * fence steals and evictions of the GTT mmap path; TTM's moves elsewhere):
  * counted, and handed to the harness's client mappings when it has them
@@ -1294,6 +1330,7 @@ static const struct linuxdrm_platform PLATFORM = {
     .dma_alloc_run = run_alloc, .dma_free_run = run_free, .ram_bytes = ram_bytes, .irq_save = irq_save,
     .irq_restore = irq_restore, .unmap = model_unmap,
     .user_pin = user_pin, .user_unpin = user_unpin, .user_plain = user_plain,
+    .set_caching = model_set_caching, .pat_enabled = model_pat_enabled,
 };
 static void model_platform_init(void)
 {

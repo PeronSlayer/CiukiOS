@@ -252,7 +252,14 @@ static void *guard_dup(struct kms_guard *g, const void *src, size_t bytes)
 int ldrm_kms_policy(const struct linuxdrm_module *m)
 {
     const char *name = m->name ? m->name : "module";
-    bool modeset = m->driver->driver_features & DRIVER_MODESET;
+    /* fx-nv30 amendment request 18 (doc section 21): a module whose own
+     * probe allocates and registers its drm_device (amendment 11, 14.11:
+     * nouveau's static driver_pci) names no driver here, so its features are
+     * known only after the probe; it is treated as DRIVER_MODESET for the
+     * declaration check, and ldrm_kms_bind drops the policy of a driver
+     * without DRIVER_MODESET to NONE (below). Before this, such a bind
+     * dereferenced the NULL driver record. */
+    bool modeset = m->driver ? (m->driver->driver_features & DRIVER_MODESET) : true;
     if (m->kms > LINUXDRM_KMS_PROVIDER || (!modeset && m->kms != LINUXDRM_KMS_NONE)) {
         ldrm_record("[linuxdrm] %s: mode policy %u refused (D3: LINUXDRM_KMS_OBJECTS or LINUXDRM_KMS_PROVIDER, "
                     "only for a DRIVER_MODESET driver)", name, m->kms);

@@ -129,6 +129,7 @@ struct verifier {
     u32 words[BATCH_MAX / 4];
     struct range { u32 start, end; } ranges[512];
     unsigned nranges;
+    bool present;                         /* round 9: the batch is the present client's (present.c) */
 };
 static struct verifier *V;
 
@@ -165,6 +166,7 @@ static int client_ranges(struct i915_request *rq)
     V->nranges = 0;
     if (!ctx || !ctx->file_priv || !ctx->file_priv->file) return -EACCES;
     struct drm_file *file = ctx->file_priv->file;
+    V->present = ciuki_i915_present_client(file);
     struct drm_gem_object *base;
     int id;
     idr_for_each_entry(&file->object_idr, base, id) {
@@ -1091,8 +1093,13 @@ static int verify(u32 words)
     struct state915 s3;
     u32 setup[4] = { 0 };
     if (V->gen3) state915_init(&s3);
+    unsigned scanlines = 0;
+    const struct i915_port_config *cfg = &ciuki_i915_current->cfg;
     for (u32 at = 0; at < words;) {
         u32 dw0 = V->words[at], type = dw0 >> 29, len = V->gen3 ? command_len3(dw0) : command_len(dw0);
+        /* Round 9: MI_LOAD_SCAN_LINES_INCL is two dwords (libdrm 2.4.33
+         * intel_decode.c decode_mi 163: length mask 0x3f, 2..2). */
+        if (type == 0 && ((dw0 >> 23) & 0x3f) == 0x12) len = (dw0 & 0x3f) + 2;
         if (!len) return refuse("command type not admitted", at, dw0);
         if (len > words - at) return refuse("command beyond the batch", at, dw0);
         int e = 0;
@@ -1100,6 +1107,29 @@ static int verify(u32 words)
             switch ((dw0 >> 23) & 0x3f) {
             case 0x00: case 0x02: case 0x04: break;      /* MI_NOOP, MI_USER_INTERRUPT, MI_FLUSH */
             case 0x0a: return 0;                         /* MI_BATCH_BUFFER_END */
+            /* Round 9 (contract 20.3): the present client's scan-line wait,
+             * as xf86-video-intel 2.21.15 I830DRI2CopyRegion emits it
+             * (intel_dri.c; i830_reg.h 54-66): two MI_LOAD_SCAN_LINES_INCL
+             * of the scanout's pipe with a window inside its visible lines,
+             * then MI_WAIT_FOR_EVENT on that pipe's scan-line window. Only
+             * for the module's own present client: a client's batch keeps
+             * the refusal (a wait on an idle pipe never ends). */
+            case 0x12: {
+                u32 y1 = V->words[at + 1] >> 16, y2 = V->words[at + 1] & 0xffff;
+                if (!V->present) return refuse("MI command not admitted", at, dw0);
+                if (len != 2 || (dw0 & ~((0x3fu << 23) | (1u << 20))) || ((dw0 >> 20) & 1u) != cfg->scan_pipe ||
+                    y1 > y2 || y2 >= cfg->scan_height)
+                    return refuse("MI_LOAD_SCAN_LINES_INCL outside the scanout's pipe", at, dw0);
+                scanlines++;
+                break;
+            }
+            case 0x03: {
+                u32 event = cfg->scan_pipe ? (1u << 5) : (1u << 1);
+                if (!V->present) return refuse("MI command not admitted", at, dw0);
+                if (scanlines < 2 || (dw0 & ~(0x3fu << 23)) != event)
+                    return refuse("MI_WAIT_FOR_EVENT other than the scanout's scan-line window", at, dw0);
+                break;
+            }
             default: return refuse("MI command not admitted", at, dw0);
             }
         } else if (type == 2) e = check_2d(V->words, at, len, setup);

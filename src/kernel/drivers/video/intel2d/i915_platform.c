@@ -174,6 +174,14 @@ static uint32_t i915_ram_budget(uint32_t aperture_bytes)
     return aperture_bytes / PAGE_SIZE;
 }
 
+/* Round 9 (contract 20.2): the stolen pages the scanout occupies (its
+ * page-rounded rows from the decoded base), none when they do not fit. */
+static uint32_t i915_stolen_lent(const struct intel2d_i915_view *v)
+{
+    uint64_t bytes = ((uint64_t)v->fb.pitch * v->fb.height + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    return v->stolen_bus && bytes && bytes <= v->stolen_bytes ? (uint32_t)bytes : 0;
+}
+
 /* ---- the owner: hand-over and take-back ------------------------------------ */
 static int begin(struct i915_port_config *cfg)
 {
@@ -196,7 +204,19 @@ static int begin(struct i915_port_config *cfg)
         .gtt_bus = platform.view.gtt_bus,
         .gtt_first = platform.handed.window_first, .gtt_count = platform.handed.window_pages,
         .ram_pages = i915_ram_budget(platform.view.aperture_bytes),
-        .hws_pga = platform.handed.hws, .hwstam = platform.handed.hwstam, .ifp_bus = platform.view.ifp_bus};
+        .hws_pga = platform.handed.hws, .hwstam = platform.handed.hwstam, .ifp_bus = platform.view.ifp_bus,
+        /* Round 9 (port plan P4; contract 20.2): the module takes the
+         * firmware scanout over as the initial plane object (the plane
+         * driver.c's scanout_valid admitted: plane A, linear, base 0). This
+         * round the owner lends it the part of stolen memory the scanout
+         * occupies (from the decoded base: the scanout starts at GGTT 0,
+         * 1:1 in stolen); the rest of stolen stays the owner's (decision:
+         * stolen rings need a CPU path to stolen pages, contract 20.2). */
+        .stolen_bus = platform.view.stolen_bus,
+        .stolen_bytes = i915_stolen_lent(&platform.view),
+        .scan_gtt = 0, .scan_pitch = platform.view.fb.pitch, .scan_width = platform.view.fb.width,
+        .scan_height = platform.view.fb.height, .scan_cpp = platform.view.fb.bpp / 8u,
+        .scan_pipe = platform.view.plane_pipe};
     klog("[3d] i915 begin pci=8086:%04x gen=%u result=0 window_first=%u window_pages=%u ram_pages=%u "
          "ram_total_pages=%u ifp=%x", platform.view.device, platform.view.gen3 ? 3u : 2u, cfg->gtt_first,
          cfg->gtt_count, cfg->ram_pages, pmm_total_usable(), cfg->ifp_bus);
@@ -334,14 +354,20 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     const struct linuxdrm_user user = {&sink, sink_read, sink_write};
     int e = section_enter();
     if (e) return e;                                        /* a refused section touched nothing */
-    /* Round 8: the rows through the GTT with the object's fence register
-     * (i915_port_present_gtt): what the display engine scans out of a tiled
-     * buffer, an untiled object's own bytes. Mesa 21.3.9's Gallium i915
-     * tiles window colour buffers X (i9x5_display_target_layout,
+    /* Round 9 (port plan P4): the X server's copy, by the blitter into the
+     * initial plane object the module took over (i915_port_present_blt:
+     * I830DRI2CopyRegion's scan-line wait and intel_uxa_copy's
+     * XY_SRC_COPY_BLT, the tiled colour buffer through its fence). Round
+     * 8's path when the module holds no initial plane object: the rows
+     * through the GTT with the object's fence register
+     * (i915_port_present_gtt). Mesa 21.3.9's Gallium i915 tiles window
+     * colour buffers X (i9x5_display_target_layout,
      * i915_resource_texture.c 226-253), Mesa 7.11.2 every renderbuffer
      * below gen 4 (intel_fbo.c 162-172). */
-    e = i915_port_present_gtt(file, r->handle, r->offset, r->pitch, r->width * r->cpp, r->height,
-                              (linuxdrm_u64)(uintptr_t)fb->mapped, fb->pitch, &user);
+    e = i915_port_present_blt(file, r->handle, r->offset, r->pitch, r->width, r->height, r->cpp);
+    if (e == -ENODEV)
+        e = i915_port_present_gtt(file, r->handle, r->offset, r->pitch, r->width * r->cpp, r->height,
+                                  (linuxdrm_u64)(uintptr_t)fb->mapped, fb->pitch, &user);
     section_leave();
     if (!e) platform.presents++;
     else {

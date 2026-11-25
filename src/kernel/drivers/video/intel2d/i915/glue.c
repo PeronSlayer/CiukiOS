@@ -614,8 +614,13 @@ int ciuki_i915_vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
 u64 ciuki_i915_get_random_u64(void) { return ((u64)get_random_u32() << 32) | get_random_u32(); }
 
 /* ---- units the module does not compile -------------------------------------- */
-/* i915_gem_stolen.c intel_graphics_stolen_res: the firmware's and the
- * display owner's (region.c creates the stolen region empty). */
+/* arch/x86/kernel/early-quirks.c intel_graphics_stolen_res, which
+ * gem/i915_gem_stolen.c's region covers (round 9): the display owner's
+ * decode of the firmware's graphics stolen memory with the same rule
+ * (intel2d/driver.c stolen_valid: early-quirks.c i830/i845/i85x/i865 and
+ * gen3 stolen base and size), set from the lease at each create
+ * (cfg.stolen_bus/stolen_bytes; device.c); an empty range (start 0, end
+ * -1) without one, as early-quirks leaves it when nothing was found. */
 struct resource intel_graphics_stolen_res = { .start = 0, .end = (resource_size_t)-1, .name = "Graphics Stolen Memory",
                                               .flags = IORESOURCE_MEM };
 /* i915_utils.c i915_vtd_active: no IOMMU, not a guest. */

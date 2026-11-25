@@ -98,16 +98,16 @@ class ImagePayloadTests(unittest.TestCase):
     def test_soundfont_reduced_disk_and_pinned_optional_record(self):
         folder=self.soundfont_fixture()
         sources,_=image.soundfont_payloads(folder)
-        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf2'
+        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf3'
         self.assertIn(reduced,sources);self.assertNotIn(full,sources)
         record=image.soundfont_optional_records(folder)
-        self.assertEqual(record,[dict(path=full,size=148398306,
-            sha256='74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0')])
+        self.assertEqual(record,[dict(path=full,size=26966862,
+            sha256='8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e')])
         image.stage_sfc(self.work/'sfc',sources)
         baseline=sources['/System/SFC.LST'].read_text()
         self.assertIn(reduced,baseline);self.assertNotIn('FluidR3_GM',baseline)
         with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
-        (folder/'FluidR3_GM.sf2').write_bytes(b'corrupt')
+        (folder/'FluidR3_GM.sf3').write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
         inventory=json.loads((folder/'inventory.json').read_text())
         inventory['banks'][0]['sha256']='0'*64
@@ -368,7 +368,7 @@ class ImagePayloadTests(unittest.TestCase):
         files = {}
         for name, body in (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
                            ("/System/Registry/System.reg", b"reg"), ("/system/BOOT.CFG", b"cfg"),
-                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
+                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
                            ("/system/cache/x", b"cache"), ("/Documents/a.txt", b"doc")):
             path = self.work / ("src" + str(len(files)))
             path.write_bytes(body)
@@ -380,7 +380,7 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(lines[1:], [f"{hashlib.sha256(b).hexdigest()} {len(b)} {n}" for n, b in
                                      (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
                                       ("/System/Win32/kernel32.dll", b"dll"),
-                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"))])
+                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"))])
 
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):
