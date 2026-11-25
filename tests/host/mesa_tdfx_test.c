@@ -437,7 +437,10 @@ int main(void)
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as
      * a DRI1 client had one screen: each chip runs in its own process. */
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {
-        {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {9, 16, "VSA-100 16-bit"}, {3, 16, "Banshee"}};
+        {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {9, 16, "VSA-100 16-bit"}, {3, 16, "Banshee"},
+        /* fx-tdfxall: the DDX's Voodoo4 identity 0007, through Glide's
+         * Napalm path (gpci.c detection and Mesa's PCI_CHIP_VOODOO4 hunks) */
+        {7, 32, "VSA-100 0007"}, {7, 16, "VSA-100 0007 16-bit"}};
     for (unsigned i = 0; i < sizeof(chips) / sizeof(*chips); i++) {
         int child = fork();
         assert(child >= 0);

@@ -26,6 +26,22 @@ static void metadata(void)
     assert(tdfx3d_chip_limits(0x121a,3,&a) && !memcmp(&a,&saved,sizeof(a)));
     assert(tdfx3d_chip_limits(0xffff,5,&a) && !memcmp(&a,&saved,sizeof(a)));
     assert(tdfx3d_chip_limits(0x121a,5,0));
+    /* fx-tdfxall: 0007 (DDX PCI_CHIP_VOODOO4, Glide IS_NAPALM) is VSA-100;
+     * Banshee, Velocity, 000b and other vendors stay outside the owner. */
+    struct tdfx3d_limits c={0};
+    assert(!tdfx3d_chip_limits(0x121a,7,&c) && !memcmp(&c,&b,sizeof(c)));
+    enum tdfx3d_chip chip=TDFX3D_VSA100;
+    assert(!tdfx3d_chip_of(0x121a,5,&chip) && chip==TDFX3D_VOODOO3);
+    assert(!tdfx3d_chip_of(0x121a,7,&chip) && chip==TDFX3D_VSA100);
+    chip=TDFX3D_VOODOO3;
+    assert(!tdfx3d_chip_of(0x121a,9,&chip) && chip==TDFX3D_VSA100);
+    static const uint16_t outside[]={1,2,3,4,6,8,0xb,0xc};
+    for (unsigned i=0;i<sizeof(outside)/sizeof(*outside);i++) {
+        chip=TDFX3D_VOODOO3;
+        assert(tdfx3d_chip_of(0x121a,outside[i],&chip)==-EOPNOTSUPP && chip==TDFX3D_VOODOO3);
+        assert(tdfx3d_chip_limits(0x121a,outside[i],&c)==-EOPNOTSUPP);
+    }
+    assert(tdfx3d_chip_of(0x1002,9,&chip)==-EOPNOTSUPP && tdfx3d_chip_of(0x121a,9,0)==-EINVAL);
     struct fb_device fb={.bpp=16,.red_pos=11,.green_pos=5,
         .red_size=5,.green_size=6,.blue_size=5};
     assert(tdfx3d_framebuffer_format(TDFX3D_VOODOO3,&fb));
