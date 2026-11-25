@@ -13,7 +13,7 @@ static uint32_t maestro_model_read(void *cookie, uint16_t port, unsigned width)
 {
     (void)cookie;
     if (port==0xcfc) return maestro_hw.cfg[(maestro_hw.address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     unsigned off=port-maestro_hw.d->base;
     if (off==0) {
         CHECK(width==2);

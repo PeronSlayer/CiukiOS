@@ -389,6 +389,9 @@ static void drivers(struct ciuki_devices_info *out)
         {"tulip", "Retained PCI binding; safe mode disables NIC activation"},
         {"3c905", "Retained PCI binding; safe mode disables NIC activation"},
         {"rhine", "Retained PCI binding; safe mode disables NIC activation"},
+        {"sis900", "Retained PCI binding; safe mode disables NIC activation"},
+        {"forcedeth", "nForce/MCP and nForce2 Ethernet; safe mode disables activation"},
+        {"r8169", "RTL8169/8110 PCI S/SB/SC; safe mode disables NIC activation"},
         {"fdc", "82077-compatible floppy; exclusive removable media"},
         {"lpt", "Exclusive polled SPP/PS2/EPP/ECP; assigned resources only"},
         {"gameport", "Claimed analog game port; bounded RC sampling"},
@@ -506,13 +509,13 @@ void devices_snapshot(struct ciuki_devices_info *out)
         /* Cached identity only, even for a refused activation. No codec I/O
          * or activation during a Device Manager query, and no ABI changes. */
         if (selected && p->class_code==4) {
-            bool ich=equal(sound_driver,"ac97");
+            bool ich=equal(sound_driver,"ac97") && audio_dma.ops!=&audioroute_native_ops;
             uint32_t codec_id=ich ? ac97.codec_id : audio_dma.state.codec_id;
             const struct ac97_codec_policy *codec=ich ? &ac97.codec : &audio_dma.codec;
             const char *reason=audio.reason ? audio.reason : "discovered";
             const char *access=ich ? (ac97.failure.access ? ac97.failure.access : ac97.codec_error) : NULL;
             if (!bound) string(d->reason,sizeof(d->reason),reason);
-            if (codec_id && (ich || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
+            if (codec_id && (ich || audio_dma.kind==AUDIO_ICH || audio_dma.kind==AUDIO_ES1371 || audio_dma.kind==AUDIO_VIA686 || audio_dma.kind==AUDIO_VIA8233)) {
                 const struct ac97_codec_profile *profile=ac97_codec_lookup(codec_id);
                 unsigned rate=ich ? ac97.rate : audio_dma.state.rate;
                 ksnprintf(d->name,sizeof(d->name),"AC'97 %s (%08x)",profile->name,codec_id);
@@ -550,7 +553,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
         if (r->state == RS_RELEASED || (fdc && equal(r->owner,"fdc")) || (com_logger && equal(r->owner,"uart")) ||
             (com_snapshot && !strncmp(r->owner,"com",3)) || (lpt_snapshot && !strncmp(r->owner,"lpt",3)) || equal(r->owner, "input") || equal(r->owner, "i8042") ||
             equal(r->owner, "firmware-input") || equal(r->owner, "boot-framebuffer") || equal(r->owner, "fbdev") ||
-            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "sb16")) continue;
+            !strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;
         bool seen = false;
         for (unsigned j = 0; j < k; j++) if (inventory.resources[j].state != RS_RELEASED && equal(inventory.resources[j].owner, r->owner)) seen = true;
         if (seen) continue;

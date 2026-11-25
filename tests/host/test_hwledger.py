@@ -64,7 +64,8 @@ class LedgerTests(unittest.TestCase):
         (ROOT / "build/host").mkdir(parents=True, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="hwledger-", dir=ROOT / "build/host"))
         self.ledger = self.tmp / "ledger.json"
-        shutil.copy(hw.LEDGER, self.ledger)
+        # Ingest fixtures start without the repository's recorded evidence.
+        hw.save(hw.new_ledger(hw.load()["families"]), self.ledger)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -96,12 +97,101 @@ class LedgerTests(unittest.TestCase):
             self.assertIn(fid, fams)
         self.assertEqual(fams["display.cirrus.gd54xx"]["functions"]["opengl"]["tier"], "not-applicable")
         self.assertEqual(fams["display.s3.virge"]["functions"]["opengl"]["tier"], "absent")
-        self.assertEqual(fams["net.realtek.8169"]["owner"]["driver"], None)
+        for family, driver in (("net.realtek.8169", "r8169"), ("net.sis.900", "sis900"),
+                               ("net.nvidia.forcedeth", "forcedeth")):
+            self.assertEqual(fams[family]["owner"]["driver"], driver)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "implemented")
+        for family in ("net.realtek.r8169-later", "net.nvidia.forcedeth-later"):
+            self.assertEqual(fams[family]["owner"]["driver"], None)
+            self.assertEqual(fams[family]["functions"]["network"]["tier"], "absent")
         g4 = [e for e in fams["display.matrox.g400-g550"]["ids"] if e["device"] == "0525"]
         self.assertEqual([(e["label"], e["revision"]) for e in g4], [("G400", "00-7f"), ("G450", "80-ff")])
         self.assertEqual(len(fams["display.ati.rage-pro"]["ids"]) + len(fams["display.ati.rage-early"]["ids"]) +
                          len(fams["display.ati.mach64-2d"]["ids"]), 34)
-        self.assertEqual(ledger["evidence"], [])  # no evidence is invented by the generator
+        # A fresh generator invents no evidence; regeneration preserves records.
+        self.assertEqual(hw.new_ledger(ledger["families"])["evidence"], [])
+        self.assertEqual(hw.new_ledger(ledger["families"], ledger)["evidence"], ledger["evidence"])
+
+    def test_round2_tiers_and_lanes(self):
+        ledger = hw.load()
+        fams = {f["id"]: f for f in ledger["families"]}
+        for fid in ("display.s3.trio64", "display.neomagic", "display.chips.hiqv"):
+            for name in ("opengl", "direct3d"):
+                self.assertEqual(fams[fid]["functions"][name]["tier"], "not-applicable")
+        fid = "display.3dfx.voodoo-graphics"   # one row for both 3D-only add-in boards (fx-tdfxold)
+        fam = fams[fid]
+        self.assertFalse(fam["owner"]["driver"])
+        self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
+        self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
+                         ["not-applicable", "absent", "absent"])
+        bad = copy.deepcopy(ledger)
+        next(f for f in bad["families"] if f["id"] == fid)["functions"]["opengl"]["tier"] = "implemented"
+        self.assertTrue(any("owning driver" in e for e in self.errors(bad)))
+        banshee = fams["display.3dfx.banshee"]
+        self.assertEqual(banshee["functions"]["opengl"]["tier"], "implemented")   # fx-tdfxold
+        self.assertIn("fx-tdfxold", banshee["functions"]["opengl"]["basis"])
+        sb = fams["audio.creative.sb16"]
+        self.assertEqual(sb["functions"]["audio_capture"]["tier"], "implemented")
+        self.assertEqual(hw.entry_status(sb, hw.entry_key(sb["ids"][0]), [])[0], "untested")
+
+    def test_round2_runtime_and_scope(self):
+        ledger = hw.load()
+        fams = {f["id"]: f for f in ledger["families"]}
+        pcx = fams["display.nvidia.pcx-bridged"]
+        for name in ("opengl", "direct3d"):
+            func = pcx["functions"][name]
+            self.assertEqual(func["tier"], "runtime")
+            self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], "partial")
+            self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"], "absent")
+        bad = copy.deepcopy(ledger)
+        f = next(f for f in bad["families"] if f["id"] == pcx["id"])
+        del f["functions"]["opengl"]["runtime_families"]
+        self.assertTrue(any("runtime tier needs" in e for e in self.errors(bad)))
+        for fid, late, early in (("display.nvidia.nv3x-nv4x", "0240", "0040"),
+                                 ("storage.intel.piix", "27df", "266f")):
+            ids = {e["device"]: e for e in fams[fid]["ids"]}
+            self.assertEqual(ids[late]["scope"], "beyond-baseline")
+            self.assertTrue(ids[late]["scope_basis"])
+            self.assertNotIn("scope", ids[early])
+        nv = {e["device"]: e for e in fams["display.nvidia.nv3x-nv4x"]["ids"]}
+        self.assertNotIn("scope", nv["0161"])  # TurboCache was already available December 2004
+        self.assertEqual(nv["0144"]["scope"], "beyond-baseline")
+        report = json.loads(hw.report(ledger, "json", True))
+        row = next(r for r in report["devices"] if r["entry"] == "pci:8086:27df")
+        self.assertEqual(row["scope"], "beyond-baseline")
+        self.assertIn("Scope | Status", hw.report(ledger, "md", True))
+        bad = copy.deepcopy(ledger)
+        f = next(f for f in bad["families"] if f["id"] == "storage.intel.piix")
+        del next(e for e in f["ids"] if e["device"] == "27df")["scope_basis"]
+        self.assertTrue(any("beyond-baseline needs" in e for e in self.errors(bad)))
+
+    def test_round2_strict_status(self):
+        fams = {f["id"]: f for f in hw.load()["families"]}
+        fam = fams["display.s3.savage"]
+        key = hw.entry_key(fam["ids"][0])
+        def evidence(fam, key, names):
+            return [dict(family=fam["id"], entry=key, tier="tester", function=n, result="works") for n in names]
+        ev = evidence(fam, key, ["2d", "opengl"])
+        self.assertEqual(hw.entry_status(fam, key, ev)[0], "partial")
+        ev += evidence(fam, key, ["direct3d"])
+        self.assertEqual(hw.entry_status(fam, key, ev)[0], "works")
+        ev[-1]["result"] = "partial"
+        self.assertEqual(hw.entry_status(fam, key, ev)[0], "partial")
+        ev[-1]["result"] = "fails"
+        self.assertEqual(hw.entry_status(fam, key, ev)[0], "partial")
+        pcx = fams["display.nvidia.pcx-bridged"]
+        key = hw.entry_key(pcx["ids"][0])
+        self.assertEqual(hw.entry_status(pcx, key, evidence(pcx, key, pcx["functions"]))[0], "partial")
+
+    def test_round2_subsystem_wildcard(self):
+        fams = hw.load()["families"]
+        for vendor in ("1737", "10ec", "0000"):
+            dev = device(vendor="1737", device="1032", subsystem_vendor=vendor, subsystem_device="0024")
+            match, _ = hw.resolve(fams, dev)
+            self.assertEqual(match["id"], "net.realtek.8169")
+        dev["subsystem_device"] = "0025"
+        match, _ = hw.resolve(fams, dev)
+        self.assertIsNone(match)
 
     def test_source_drift_is_detected(self):
         """A driver that gains or loses an ID breaks generation until the ledger follows."""
@@ -137,6 +227,7 @@ class LedgerTests(unittest.TestCase):
         edited = copy.deepcopy(base)
         fam = next(f for f in edited["families"] if f["id"] == "net.sis.900")
         fam["functions"]["network"]["tier"] = "implemented"
+        fam["owner"]["driver"] = None
         self.assertIn("net.sis.900: a supported tier needs an owning driver", "\n".join(self.errors(edited)))
         edited = copy.deepcopy(base)
         edited["families"][0]["functions"]["opengl"]["tier"] = "works"
@@ -221,7 +312,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(status[("power.apm", "platform:provider=apm")], "works")
         self.assertEqual(status[("display.s3.savage", "pci:5333:8c22")], "untested")
         md = run("report", ledger=self.ledger, check=True).stdout
-        self.assertIn("| display.s3.savage | `pci:5333:8c2e` | SuperSavage | partial |", md)
+        self.assertIn("| display.s3.savage | `pci:5333:8c2e` | SuperSavage | baseline | partial |", md)
         self.assertIn("| pci | 104c:ac55 |", md)
         # A lab board ingests the same format at the hardware tier with its name.
         run("ingest", b, "--board", "IBM ThinkPad T23", "--report-id", "T23-lab", ledger=self.ledger, check=True)
@@ -239,10 +330,11 @@ class LedgerTests(unittest.TestCase):
         ledger = hw.load(self.ledger)
         got = {(e["family"], e["entry"], e["result"]) for e in ledger["evidence"]}
         self.assertIn(("display.matrox.g400-g550", "pci:102b:0525:rev80-ff", "bound"), got)       # G450 by revision
-        self.assertIn(("audio.via.82xx", "pci:1106:3059:rev50-50", "bound"), got)                 # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "bound"), got)                          # VT8235
+        self.assertIn(("audio.via.82xx", "pci:1106:3059", "detected"), got)                       # pre-8233, fx-audioroute
         self.assertIn(("net.realtek.8169", "pci:10ec:8169", "detected"), got)                     # no driver: detected only
         unknown = {(u["device"]["vendor"], u["device"]["device"], u["device"]["revision"]) for u in ledger["unknown_devices"]}
-        self.assertEqual(unknown, {("1106", "3059", "10"), ("1103", "0004", "07")})               # refused revisions stay unknown
+        self.assertEqual(unknown, {("1103", "0004", "07")})                                    # foreign RAID stays unknown
         fam = next(f for f in ledger["families"] if f["id"] == "net.realtek.8169")
         self.assertEqual(hw.entry_status(fam, "pci:10ec:8169", ledger["evidence"])[0], "untested")
 

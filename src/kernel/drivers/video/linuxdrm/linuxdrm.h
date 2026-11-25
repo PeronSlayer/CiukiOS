@@ -148,11 +148,15 @@ struct linuxdrm_agp {
 
 /* The calling process's memory for one ioctl (V/drm/drm.h drm_user_copy,
  * restated so this header needs no framework header): read is
- * copy_from_user, write is copy_to_user, 0 or -EFAULT. */
+ * copy_from_user, write is copy_to_user, 0 or -EFAULT. Addresses are
+ * 64-bit, as the upstream uapi carries user pointers (__u64,
+ * u64_to_user_ptr): a CiukiOS client's 32-bit address is zero-extended;
+ * the LP64 host tiers pass their own pointers (fx-svga round 4, lead
+ * decision N-S1). */
 struct linuxdrm_user {
     void *ctx;
-    int (*read)(void *ctx, void *dst, uint32_t address, uint32_t bytes);
-    int (*write)(void *ctx, uint32_t address, const void *src, uint32_t bytes);
+    int (*read)(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes);
+    int (*write)(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes);
 };
 
 /* The display owner's view of the device the module drives (doc 4.1).
@@ -242,6 +246,12 @@ struct device;
 struct device *linuxdrm_parent_device(struct linuxdrm_device *);
 /* The owner the device was bound with (for the module's probe glue). */
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *);
+/* For module glue that serves a request of the file outside drm_ioctl (the
+ * private 'C' requests the adapter routes, doc 4.3/4.8: fx-svga round 4
+ * vmw_port_present/vmw_port_map): the file's struct drm_file (the
+ * private_data drm_open set), NULL before. */
+struct drm_file;
+struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *);
 
 /* A client file: the chrdev open of Linux (drm_stub_open: the minor, the
  * driver's file_operations, their open, i.e. drm_open) on the primary
@@ -257,11 +267,13 @@ int linuxdrm_close(struct linuxdrm_file *);
  * argument (argument_bytes, which must equal _IOC_SIZE(cmd)) taken from
  * argument_address; upstream drm_ioctl's copy_from_user/copy_to_user of
  * the argument use that copy, every other user pointer goes through user.
- * 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
+ * argument_address is a user address as struct linuxdrm_user names it
+ * (64-bit, zero-extended for CiukiOS clients); one the layer's unsigned long
+ * cannot hold is -EFAULT. 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
  * are refused with -EOPNOTSUPP before dispatch, and GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
-                   uint32_t argument_address, const struct linuxdrm_user *user);
+                   linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's

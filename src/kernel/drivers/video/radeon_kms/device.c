@@ -41,6 +41,7 @@
  *  - the CPU mapping of decision D3 (radeon_kms_map/_fault/_unmap). */
 #include "radeon_drv.c"
 #include "radeon_kms.h"
+#include "radeon_asic.h"   /* round 5: r100_cp_disable, r100_cp_init (the CP between sessions) */
 #include <drm/ttm/ttm_range_manager.h>
 #include "linuxdrm.h"
 #include "ciuki_radeon_kms.h"
@@ -70,6 +71,8 @@ static struct {
     bool bios_scratch_saved;
     struct radeon_bo *reserved[2];    /* VRAM below / above the owner's heap */
     u64 presents;
+    bool parked;                      /* round 5: the CP stopped between 3D sessions (r100_cp_disable) */
+    bool lost;                        /* round 5: the owner lost the device (radeon_kms_lost) */
     struct linuxdrm_module module;
 } dev;
 
@@ -77,17 +80,18 @@ void ciuki_radeon_kms_platform_heap(u64 *first, u64 *end);
 void *ciuki_radeon_kms_platform_windows(u64 *aperture_base, u64 *aperture_bytes, void **register_window,
                                         u64 *register_base);
 int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_image *image);
+int ciuki_radeon_kms_platform_engine(int begin);
 const struct linuxdrm_platform *ciuki_radeon_kms_services(void);
 u32 ciuki_radeon_kms_reg_read(u32 reg);
 void ciuki_radeon_kms_reg_write(u32 reg, u32 value);
 void ciuki_radeon_kms_fault(const char *what, const char *file, int line_no);
-int ciuki_radeon_kms_user_read(void *ctx, void *dst, uint32_t address, uint32_t bytes);
-int ciuki_radeon_kms_user_write(void *ctx, uint32_t address, const void *src, uint32_t bytes);
+int ciuki_radeon_kms_user_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes);
+int ciuki_radeon_kms_user_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes);
 
 void radeon_kms_default_params(struct radeon_kms_params *out)
 {
     out->gartsize_mib = RADEON_KMS_GARTSIZE_DEFAULT;
-    out->lockup_timeout_ms = 10000;
+    out->lockup_timeout_ms = RADEON_KMS_LOCKUP_TIMEOUT_DEFAULT;
     out->reset_limit = RADEON_KMS_RESET_LIMIT_DEFAULT;
     out->tt_pool_bytes = RADEON_KMS_TT_POOL_DEFAULT;
     out->agpmode = -1;
@@ -112,6 +116,39 @@ static void check_layer(void)
         if (!dev.quarantined) dev.quarantined = "linux layer quarantine";
         ciuki_radeon_kms_fault(st.last_bug[0] ? st.last_bug : "linuxdrm quarantine", __FILE__, __LINE__);
     }
+}
+
+/* Decision D7 after an upstream call that may have run radeon_gpu_reset
+ * (radeon_cs_handle_lockup, radeon_gem_handle_lockup, the PRESENT wait,
+ * radeon_kms_idle): -EAGAIN after a successful reset and ring tests,
+ * anything else (or needs_reset still set) a failed one. Every reset counts
+ * against the load's limit; a failed reset or one beyond the limit
+ * quarantines the family (the owner falls back to VESA). True when the
+ * family is quarantined. */
+static bool reset_policy(unsigned int before, long r)
+{
+    struct radeon_device *rdev = dev.rdev;
+    unsigned int after;
+    if (!rdev) return dev.quarantined != NULL;
+    after = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
+    if (after != before) {
+        bool failed = (r != 0 && r != -EAGAIN) || rdev->needs_reset || !rdev->accel_working;
+        dev.resets += after - before;
+        if (failed) quarantine("gpu reset failed");
+        else if (dev.resets > dev.params.reset_limit) quarantine("gpu reset limit reached");
+    }
+    return dev.quarantined != NULL;
+}
+
+/* Round 5 (review finding 3): radeon_gpu_reset of the ioctls' lockup paths
+ * (build.py UNIT_DEFINES) and of this file. A device the owner lost is not
+ * reset: it reads 0xffffffff, and radeon_ring_backup indexes the ring with
+ * the read-back rptr_save_reg before masking it (radeon_ring.c 304-330). */
+int ciuki_radeon_kms_gpu_reset(struct radeon_device *rdev);
+int ciuki_radeon_kms_gpu_reset(struct radeon_device *rdev)
+{
+    if (dev.lost) return -ENODEV;
+    return radeon_gpu_reset(rdev);
 }
 
 /* ---- the driver record (copies of radeon_drv.c's, see header) ------------ */
@@ -212,7 +249,23 @@ static void revoke(struct drm_gem_object *obj, struct drm_file *file);
  * into the scanout (radeon_kms_platform.present). */
 struct ciuki_radeon_present { u32 handle, offset, pitch, width, height, cpp; };
 #define CIUKI_RADEON_IOCTL_PRESENT _IOW('C', 0x03, struct ciuki_radeon_present)
-#define PRESENT_WAIT_MS 3000
+/* Round 5: fx-svga round 4 put the record in abi.h (struct ciuki_drm_present,
+ * CIUKI_DRM_IOCTL_PRESENT 0x40184303u, six u32), which the layer's adapter
+ * routes here when the owner has no present_bo hook (radeon2d/kms_owner.c). */
+_Static_assert(CIUKI_RADEON_IOCTL_PRESENT == 0x40184303u && sizeof(struct ciuki_radeon_present) == 24,
+               "the PRESENT request of abi.h (CIUKI_DRM_IOCTL_PRESENT)");
+/* Round 5 (review finding 5): the writers' wait outlasts the upstream
+ * lockup detection by this margin: radeon_fence_check_lockup (radeon_fence.c,
+ * every RADEON_FENCE_JIFFIES_TIMEOUT) sets needs_reset once a ring made no
+ * progress for radeon.lockup_timeout (radeon_ring_test_lockup).
+ * radeon_fence_default_wait checks needs_reset only when its sleep ends, so
+ * upstream acts on it at the next wait (radeon_gem_wait_idle_ioctl answers
+ * -EBUSY, the client's next GEM_WAIT_IDLE gets -EDEADLK and the reset).
+ * PRESENT does not leave that to a client: its expiry runs the module's
+ * lockup path at once, as gpu-platform-complete.md 4.5 prescribes for a
+ * family whose lane admitted it (D7): radeon_gpu_reset, counted by
+ * reset_policy (the limit or a failed reset quarantines: VESA fallback). */
+#define PRESENT_WAIT_MARGIN_MS 1000
 
 struct present_src {
     struct radeon_bo *bo;
@@ -265,11 +318,12 @@ static long present_ioctl(struct drm_file *file_priv, unsigned long arg)
         return -EINVAL;
     }
     /* radeon_gem_wait_idle_ioctl's wait (radeon_gem.c 559-575) on the
-     * writers only, bounded; a lockup takes the upstream reset path
-     * (radeon_gem_handle_lockup's -EDEADLK -> radeon_gpu_reset -> -EAGAIN). */
-    t = dma_resv_wait_timeout(rbo->tbo.base.resv, DMA_RESV_USAGE_WRITE, false, msecs_to_jiffies(PRESENT_WAIT_MS));
-    if (t == 0) r = -ETIMEDOUT;
-    else if (t == -EDEADLK) { r = radeon_gpu_reset(rdev); if (!r) r = -EAGAIN; }
+     * writers only, bounded beyond the lockup detection (round 5); a lockup
+     * takes the upstream reset path (radeon_gem_handle_lockup's -EDEADLK ->
+     * radeon_gpu_reset -> -EAGAIN), the caller's reset_policy counts it. */
+    t = dma_resv_wait_timeout(rbo->tbo.base.resv, DMA_RESV_USAGE_WRITE, false,
+                              msecs_to_jiffies(max(dev.params.lockup_timeout_ms, 0) + PRESENT_WAIT_MARGIN_MS));
+    if (t == 0 || t == -EDEADLK) { r = ciuki_radeon_kms_gpu_reset(rdev); if (!r) r = -EAGAIN; }
     else r = t < 0 ? (int)t : 0;
     if (!r) r = radeon_bo_reserve(rbo, false);
     if (!r) {
@@ -296,7 +350,7 @@ static long present_ioctl(struct drm_file *file_priv, unsigned long arg)
 static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
     struct radeon_device *rdev = dev.rdev;
-    unsigned int before, after;
+    unsigned int before;
     long r;
     if (!rdev) return -ENODEV;
     /* After quarantine only GEM_CLOSE runs, so clients can release. */
@@ -308,7 +362,8 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
         if (cmd != CIUKI_RADEON_IOCTL_PRESENT) return -ENOTTY;
         before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
         r = present_ioctl(filp->private_data, arg);
-        goto reset_policy;
+        reset_policy(before, r);
+        return r;
     }
     /* GEM_USERPTR needs an MMU notifier (CONFIG_MMU_NOTIFIER is not built):
      * refused before upstream would create a half-backed object. */
@@ -327,20 +382,23 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
             }
         }
     }
+    /* Round 5 (review finding 1): a CS runs inside the owner's engine
+     * section, the only time the CP runs (radeon_kms_platform.engine). The
+     * leave drains the fences (its own D7 accounting) after the CS's
+     * resets are counted here. */
+    if (cmd == DRM_IOCTL_RADEON_CS) {
+        int e = ciuki_radeon_kms_platform_engine(1);
+        if (e) return e;
+        before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
+        r = radeon_drm_ioctl(filp, cmd, arg);
+        reset_policy(before, r);
+        e = ciuki_radeon_kms_platform_engine(0);
+        if (e && !r) r = e;
+        return r;
+    }
     before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
     r = radeon_drm_ioctl(filp, cmd, arg);
-reset_policy:
-    after = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
-    if (after != before) {
-        /* radeon_gpu_reset ran (radeon_cs_handle_lockup,
-         * radeon_gem_handle_lockup or the PRESENT wait): -EAGAIN after a
-         * successful reset and ring tests, anything else (or needs_reset
-         * still set) a failed one. */
-        bool failed = (r != 0 && r != -EAGAIN) || rdev->needs_reset || !rdev->accel_working;
-        dev.resets += after - before;
-        if (failed) quarantine("gpu reset failed");
-        else if (dev.resets > dev.params.reset_limit) quarantine("gpu reset limit reached");
-    }
+    reset_policy(before, r);
     return r;
 }
 
@@ -466,7 +524,17 @@ int ciuki_radeon_kms_range_man_init(struct ttm_device *bdev, unsigned int type, 
     int r = ttm_range_man_init_nocheck(bdev, type, use_tt, p_size);
     if (r || type != TTM_PL_VRAM) return r;
     ciuki_radeon_kms_platform_heap(&first, &end);
-    if (!first && !end) return 0;                  /* host tests: the whole VRAM */
+    if (!first && !end) {
+#ifdef CIUKI_RADEON_KMS_TEST_WHOLE_VRAM
+        return 0;                                  /* the module tier of the host tests: the whole VRAM */
+#else
+        /* Round 5 (review finding 4): without the owner's 3D heap the
+         * manager would cover the live scanout, the cursor and the 2D cache. */
+        pr_err("radeon-kms: no 3D heap: the VRAM manager would cover the live framebuffer\n");
+        r = -EINVAL;
+        goto fail;
+#endif
+    }
     if ((first | end) & ~PAGE_MASK || first >= end || end > size) {
         pr_err("radeon-kms: 3D heap 0x%llx..0x%llx outside VRAM 0x%llx\n", (unsigned long long)first,
                (unsigned long long)end, (unsigned long long)size);
@@ -509,6 +577,25 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
     if (!services) return -ENODEV;    /* radeon_kms_bind first */
     r = radeon_kms_identify(PCI_VENDOR_ID_ATI, id->device, &family, &idflags);
     if (r) return r;
+    /* Round 5, decision D15 (review finding 6): radeon.agpmode other than
+     * -1 (the 6.1 default: AGP boards on the PCI GART, radeon_device.c 1342)
+     * runs the AGP GART, whose TTM backend keeps the agp_memory of an
+     * unbound object and skips the re-bind (ttm_agp_backend.c 58, 91-94;
+     * fx-gpuplat N8): refused until the layer fixes it. */
+    if (params && params->agpmode != -1) return -EINVAL;
+    /* Round 5 (design 13.5): radeon_ring_test_lockup must flag a hang inside
+     * the layer's bound on an unbounded wait (radeon_fence_wait_empty: the
+     * session's drain, radeon_fence_driver_fini), else the layer's hung-wait
+     * quarantine pre-empts the D7 reset. The check runs every
+     * RADEON_FENCE_JIFFIES_TIMEOUT (HZ/2): two periods of margin. 0 (no
+     * lockup detection upstream) is refused for the same reason. */
+    if (params && (params->lockup_timeout_ms <= 0 ||
+                   params->lockup_timeout_ms > (int)LINUXDRM_UNBOUNDED_WAIT_MS - 2000)) return -EINVAL;
+    ciuki_radeon_kms_platform_heap(&heap_first, &heap_end);
+#ifndef CIUKI_RADEON_KMS_TEST_WHOLE_VRAM
+    /* Round 5 (review finding 4): no 3D heap, no 3D owner. */
+    if (!heap_first && !heap_end) return -EINVAL;
+#endif
     memset(&dev, 0, sizeof(dev));
     INIT_LIST_HEAD(&dev.files);
     dev.id = *id;
@@ -542,7 +629,6 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
                     LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE | (services->agp ? LINUXDRM_SVC_AGP : 0),
         .probe = radeon_kms_probe, .remove = radeon_kms_remove,
     };
-    ciuki_radeon_kms_platform_heap(&heap_first, &heap_end);
     aperture = ciuki_radeon_kms_platform_windows(&aper_base, &aper_bytes, &reg_window, &reg_base);
     struct linuxdrm_owner o = {
         .size = sizeof(o), .name = "0000:01:00.0", .vendor = PCI_VENDOR_ID_ATI, .device = (u16)id->device,
@@ -640,19 +726,129 @@ void radeon_kms_poll(void)
 
 struct linuxdrm_device *radeon_kms_layer_device(void) { return dev.ld; }
 
+/* radeon_fence_wait_empty; a lockup takes radeon_gem_handle_lockup's path
+ * (radeon_gem.c: -EDEADLK -> radeon_gpu_reset -> -EAGAIN). */
 static int idle_call(void *arg)
 {
-    return radeon_fence_wait_empty(arg, RADEON_RING_TYPE_GFX_INDEX);
+    struct radeon_device *rdev = arg;
+    int r = radeon_fence_wait_empty(rdev, RADEON_RING_TYPE_GFX_INDEX);
+    if (r == -EDEADLK) {
+        r = ciuki_radeon_kms_gpu_reset(rdev);
+        if (!r) r = -EAGAIN;
+    }
+    return r;
 }
 
 int radeon_kms_idle(void)
 {
-    int r;
+    int r = -EIO;
     if (!dev.ld || !dev.rdev) return 0;
     if (dev.quarantined) return -ENODEV;
-    r = linuxdrm_call(idle_call, dev.rdev);
-    check_layer();
+    /* After a successful reset the restored ring runs again: wait again.
+     * Every pass with a reset counts against the limit, so the loop ends. */
+    for (unsigned int pass = 0; pass <= dev.params.reset_limit + 1; pass++) {
+        unsigned int before = (unsigned int)atomic_read(&dev.rdev->gpu_reset_counter);
+        r = linuxdrm_call(idle_call, dev.rdev);
+        check_layer();
+        if (reset_policy(before, r)) return -ENODEV;
+        if (r != -EAGAIN) return r;
+        if ((unsigned int)atomic_read(&dev.rdev->gpu_reset_counter) == before) return -EIO;
+    }
     return r;
+}
+
+/* Round 5 (review finding 1): the upstream CP stop and restart of r300's
+ * suspend/resume (r300.c r300_suspend -> r100_cp_disable; r300_resume ->
+ * r300_startup -> r100_cp_init(rdev, 1024 * 1024)). */
+static int park_call(void *arg)
+{
+    r100_cp_disable(arg);
+    return 0;
+}
+
+static int unpark_call(void *arg)
+{
+    return r100_cp_init(arg, 1024 * 1024);
+}
+
+int radeon_kms_cp_park(void)
+{
+    struct radeon_device *rdev = dev.rdev;
+    int r;
+    if (!dev.ld || !rdev || dev.parked || !rdev->accel_working) return 0;
+    if (dev.quarantined) return -ENODEV;
+    r = radeon_kms_idle();
+    if (r) return r;
+    r = linuxdrm_call(park_call, rdev);
+    check_layer();
+    if (dev.quarantined) return -ENODEV;
+    if (r) return r;
+    dev.parked = true;
+    return 0;
+}
+
+int radeon_kms_cp_unpark(void)
+{
+    struct radeon_device *rdev = dev.rdev;
+    int r;
+    if (!dev.ld || !rdev || !dev.parked) return 0;
+    if (dev.quarantined) return -ENODEV;
+    /* CP_CSQ_CNTL is written before the ring test: from here the CP may
+     * run, whatever the answer. */
+    dev.parked = false;
+    r = linuxdrm_call(unpark_call, rdev);
+    check_layer();
+    if (dev.quarantined) return -ENODEV;
+    return r;
+}
+
+int radeon_kms_cp_parked(void) { return dev.parked; }
+
+/* Round 5 (review finding 3): the LOST teardown's CP stop, r100_cp_disable
+ * whatever the module's state (no idle wait first: the owner proves the
+ * stop by reading CP_CSQ_CNTL back). */
+void radeon_kms_cp_halt(void)
+{
+    if (!dev.ld || !dev.rdev) return;
+    (void)linuxdrm_call(park_call, dev.rdev);
+    dev.parked = true;
+}
+
+/* Round 5 (review finding 3): once bus mastering is proved off the CP can
+ * reach no memory, so its outstanding fences are complete in effect: the
+ * upstream radeon_fence_driver_force_completion (what radeon_gpu_reset and
+ * radeon_fence_driver_fini do when a ring cannot finish), then
+ * radeon_fence_process signals their dma-fences, while the write-back page
+ * still holds the fence values (r300_fini frees it before
+ * radeon_fence_driver_fini). Objects a client released with a pending fence
+ * are then freed by the unload. With the fences in scratch registers (AGP
+ * boards: radeon_wb_init disables write-back) and the mapping lost, the
+ * write cannot reach the device: those objects stay (design 13.4). */
+static int force_call(void *arg)
+{
+    struct radeon_device *rdev = arg;
+    radeon_fence_driver_force_completion(rdev, RADEON_RING_TYPE_GFX_INDEX);
+    radeon_fence_process(rdev, RADEON_RING_TYPE_GFX_INDEX);
+    return 0;
+}
+
+void radeon_kms_fences_complete(void)
+{
+    if (!dev.ld || !dev.rdev) return;
+    (void)linuxdrm_call(force_call, dev.rdev);
+}
+
+void radeon_kms_lost(void)
+{
+    struct radeon_device *rdev = dev.rdev;
+    if (dev.lost) return;
+    dev.lost = true;
+    /* kernel/irq/manage.c disable_irq_nosync, legal inside the handler: the
+     * layer's action is no longer dispatchable (irq.c dispatchable()). */
+    if (rdev && rdev->irq.installed) disable_irq_nosync(rdev->pdev->irq);
+    /* Every later request is refused (GEM_CLOSE still releases); the owner
+     * already knows, so no fault report. */
+    if (!dev.quarantined) dev.quarantined = "device lost";
 }
 
 /* ---- clients ------------------------------------------------------------------- */
@@ -720,11 +916,11 @@ long radeon_kms_ioctl(struct radeon_kms_file *f, unsigned int cmd, unsigned long
     if (bytes) {
         k = kzalloc(bytes, GFP_KERNEL);
         if (!k) return -ENOMEM;
-        if (ciuki_radeon_kms_user_read(NULL, k, (u32)arg, bytes)) { kfree(k); return -EFAULT; }
+        if (ciuki_radeon_kms_user_read(NULL, k, (linuxdrm_u64)arg, bytes)) { kfree(k); return -EFAULT; }
     }
-    r = linuxdrm_ioctl(f->lf, cmd, k, bytes, (u32)arg, &user);
+    r = linuxdrm_ioctl(f->lf, cmd, k, bytes, (linuxdrm_u64)arg, &user);
     out = linuxdrm_ioctl_out(dev.ld, cmd, bytes);
-    if (out && ciuki_radeon_kms_user_write(NULL, (u32)arg, k, out)) r = -EFAULT;
+    if (out && ciuki_radeon_kms_user_write(NULL, (linuxdrm_u64)arg, k, out)) r = -EFAULT;
     kfree(k);
     check_layer();
     return r;

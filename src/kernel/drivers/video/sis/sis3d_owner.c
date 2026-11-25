@@ -35,8 +35,24 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
     else *(volatile uint32_t *)p=value;
 }
 static int enter(void *ctx,uint32_t generation)
-{ (void)ctx; return fbdev_render3d_enter(generation); }
-static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+{
+    (void)ctx;
+    int e=fbdev_render3d_enter(generation);
+    if (!e && device.engine && device.engine->ddx_lend) {
+        e=device.engine->ddx_lend(device.engine,true);
+        if(e) fbdev_render3d_leave();
+    }
+    return e;
+}
+static void leave(void *ctx)
+{
+    (void)ctx;
+    if(device.engine && device.engine->ddx_lend && device.engine->ddx_lend(device.engine,false)) {
+        device.lost=true; device.engine->cpu_safe=false;
+        sis_quarantine(device.engine,"render3d_fault");
+    }
+    fbdev_render3d_leave();
+}
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;

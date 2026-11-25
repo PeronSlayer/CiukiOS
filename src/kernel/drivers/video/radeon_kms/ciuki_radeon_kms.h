@@ -47,8 +47,9 @@ struct radeon_kms_platform {
     /* PCI configuration space of the owner's function (no other device). */
     int (*config)(void *ctx, int write, unsigned int where, unsigned int bytes, unsigned int *value);
     /* The current ioctl caller's memory (the transport's drm_user_copy);
-     * both return the bytes not copied, as Linux. Addresses are the 32-bit
-     * user addresses of CiukiOS (the layer's struct linuxdrm_user). */
+     * both return the bytes not copied, as Linux. Addresses are the layer's
+     * 64-bit user addresses (struct linuxdrm_user, fx-svga N-S1): a CiukiOS
+     * client's 32-bit address zero-extended. */
     unsigned long (*copy_from_user)(void *ctx, void *to, unsigned long long from, unsigned long n);
     unsigned long (*copy_to_user)(void *ctx, unsigned long long to, const void *from, unsigned long n);
     /* An upstream BUG/WARN, an excluded path that ran, or an MMIO access
@@ -71,8 +72,10 @@ struct radeon_kms_platform {
     /* The VRAM the TTM VRAM manager may hand out, byte offsets of VRAM
      * [vram_heap_first, vram_heap_end) (gpu-platform-complete.md 4.4, 12.2:
      * the owner's 3D heap; the scanout, 2D cache rows and cursor page stay
-     * outside, reserved by pinned kernel objects at load). Both 0: the whole
-     * VRAM (host tests only). */
+     * outside, reserved by pinned kernel objects at load). Both 0: refused
+     * (-EINVAL at load, round 5, review finding 4); only the host tests'
+     * module tier, built with CIUKI_RADEON_KMS_TEST_WHOLE_VRAM, takes it as
+     * the whole VRAM. */
     unsigned long long vram_heap_first, vram_heap_end;
     /* The expansion ROM image of the function (pci_map_rom: the legacy
      * shadow at 0xC0000 for the boot VGA device, or a copy of the ROM BAR);
@@ -84,6 +87,16 @@ struct radeon_kms_platform {
      * image, row 0 the top, clipped by the owner). 0 or -errno. Optional:
      * without it CG_DRM_IOCTL_PRESENT answers -EOPNOTSUPP. */
     int (*present)(void *ctx, void *client, const struct radeon_kms_image *image);
+    /* Round 5 (review finding 1): the engine section of a request that needs
+     * the CP (DRM_IOCTL_RADEON_CS, the only ioctl that submits to the ring):
+     * begin = 1 before it, 0 after it. The owner opens its 3D session (2D
+     * idle and saved, the CP restarted with the upstream r100_cp_init) and
+     * closes it again (fences drained, the CP stopped with the upstream
+     * r100_cp_disable, 2D restored and proved idle), so radeon2d's engine
+     * never sees a running CP. 0 or -errno; a refused begin leaves the
+     * request unrun. Optional: without it the CP stays as the module left it
+     * (the module-level host tests). */
+    int (*engine)(void *ctx, int begin);
 };
 
 /* A client's linear colour buffer for the owner's present (valid during
@@ -110,8 +123,37 @@ int radeon_kms_unbind(void);
  * layer's due timers and work items. */
 void radeon_kms_poll(void);
 /* radeon_fence_wait_empty on the GFX ring (the owner's leave): 0 once every
- * emitted fence signalled, -errno (lockup, quarantine) otherwise. */
+ * emitted fence signalled; a lockup (-EDEADLK) takes the decision D7 path
+ * (upstream radeon_gpu_reset, counted against the reset limit, quarantine
+ * when it fails or the limit is passed); -errno (quarantine) otherwise. */
 int radeon_kms_idle(void);
+/* Round 5 (review finding 1; design section 13.2): the CP between 3D
+ * sessions, as upstream r100 stops and restarts it around suspend/resume.
+ * park: every emitted fence signalled (radeon_kms_idle), then the upstream
+ * r100_cp_disable (ring not ready, CP_CSQ_MODE/CP_CSQ_CNTL/SCRATCH_UMSK 0,
+ * GUI idle). unpark: the upstream r100_cp_init again with r300_startup's
+ * ring size (microcode, ring registers, CP_CSQ_CNTL = PRIBM_INDBM, ring
+ * test). Both are 0 without acceleration or when already in that state;
+ * -errno otherwise (a failed unpark leaves the ring not ready). While parked
+ * the upstream buffer moves fall back to the CPU copy (radeon_bo_move with
+ * the ring not ready) and a CS is refused by radeon_ib_schedule. */
+int radeon_kms_cp_park(void);
+int radeon_kms_cp_unpark(void);
+int radeon_kms_cp_parked(void);
+/* Round 5 (review finding 3): the LOST teardown's stop: the upstream
+ * r100_cp_disable whatever the module's state (no fence wait first; the
+ * owner proves the stop by reading CP_CSQ_CNTL back through the lent
+ * mapping). */
+void radeon_kms_cp_halt(void);
+/* Round 5 (review finding 3): after bus mastering was proved off, the
+ * outstanding fences completed (upstream radeon_fence_driver_force_completion
+ * and radeon_fence_process), so the unload frees what clients released. */
+void radeon_kms_fences_complete(void);
+/* Round 5 (review findings 2 and 3): the owner lost the device. The
+ * module's interrupt action is disabled (disable_irq_nosync: the layer never
+ * dispatches it again) and the register reads of a handler still running
+ * see no interrupt (owner.c). Idempotent; nothing else is touched. */
+void radeon_kms_lost(void);
 /* The CP microcode file r100_cp_init_microcode requests for a family of
  * the frozen list ("radeon/R300_cp.bin", "radeon/R420_cp.bin"); NULL else. */
 const char *radeon_kms_firmware_name(unsigned int family);
@@ -136,13 +178,19 @@ struct radeon_kms_identity {
 /* Module parameters, as radeon.<name>= on Linux (radeon_drv.c 146-200). */
 struct radeon_kms_params {
     int gartsize_mib;            /* radeon.gartsize; decision D6: 64 (Linux "auto" gives 512) */
-    int lockup_timeout_ms;       /* radeon.lockup_timeout, upstream 10000 */
+    int lockup_timeout_ms;       /* radeon.lockup_timeout, upstream 10000; round 5: CiukiOS default 5000,
+                                  * 1..LINUXDRM_UNBOUNDED_WAIT_MS-2000 (else -EINVAL at load): the
+                                  * layer bounds an unbounded wait at 10 s, and radeon_ring_test_lockup
+                                  * must flag a hang first for D7 to run (design section 13.5) */
     unsigned int reset_limit;    /* decision D7: GPU resets admitted per load before quarantine */
     unsigned long long tt_pool_bytes; /* the layer's page budget (owner.ram_budget; gpu-platform 4.4: 32 MiB) */
-    int agpmode;                 /* radeon.agpmode, upstream -1 (AGP boards use the PCI GART) */
+    int agpmode;                 /* radeon.agpmode, upstream -1 (AGP boards use the PCI GART); round 5
+                                  * (decision D15): every other value is refused (-EINVAL) until the
+                                  * layer re-binds AGP memory after an eviction (fx-gpuplat N8) */
 };
 #define RADEON_KMS_GARTSIZE_DEFAULT 64
 #define RADEON_KMS_RESET_LIMIT_DEFAULT 3
+#define RADEON_KMS_LOCKUP_TIMEOUT_DEFAULT 5000
 #define RADEON_KMS_TT_POOL_DEFAULT (32ull << 20)
 void radeon_kms_default_params(struct radeon_kms_params *out);
 struct radeon_kms_status {

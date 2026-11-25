@@ -40,6 +40,20 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
     return 0;
 }
 static bool live(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return true; }
+/* fx-svga round 4: the owner's PRESENT hook, recording what it was given. */
+static unsigned presents;
+static int present_answer;
+static struct ciuki_drm_present seen;
+static struct ciuki_drm_info seen_lease;
+static struct linuxdrm_file *seen_file;
+static int present_bo(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm_present *p,
+                      const struct ciuki_drm_info *lease)
+{
+    (void)ctx;
+    presents++;
+    seen = *p; seen_lease = *lease; seen_file = f;
+    return present_answer;
+}
 static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
 
 /* The transport's CONTROL_REF (render3d_transport.c direct_control). */
@@ -137,8 +151,51 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(!s->drm && ciuki_test_objects == 0 && !s->quarantined);
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 0);
+
+    /* fx-svga round 4: CIUKI_DRM_IOCTL_PRESENT (abi.h, _IOW('C', 3, 24)).
+     * Without the owner's hook it reaches upstream drm_ioctl: a foreign
+     * ioctl type, -ENOTTY, nothing copied back (the client's CPU path). */
+    CHECK(CIUKI_DRM_IOCTL_PRESENT == _IOW('C', 3, struct ciuki_drm_present));
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 320; a.height = 200;
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && s->drm && info.width == 320);
+    uint32_t pa = 0x100f2000u;
+    struct ciuki_drm_present pr = { .handle = 5, .offset = 64, .pitch = 1280, .width = 320, .height = 200, .cpp = 4 };
+    CHECK(!ciuki_u_write(NULL, pa, &pr, sizeof(pr)));
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == -ENOTTY && out == 0 && !presents);
+    /* With the hook: the kernel's copy of the record and the lease the
+     * owner's layout planned at OPEN (never the client's destination). */
+    owner.present_bo = present_bo;
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == 0 && out == 0 && presents == 1);
+    CHECK(!memcmp(&seen, &pr, sizeof(pr)) && seen_file);
+    CHECK(seen_lease.width == 320 && seen_lease.height == 200 && seen_lease.driver == 0x8002u && seen_lease.generation == 7);
+    present_answer = -EOPNOTSUPP;
+    CHECK(control_ref(s, &a, CIUKI_DRM_IOCTL_PRESENT, pa, &fb, &out) == -EOPNOTSUPP && presents == 2);
+    present_answer = 0;
+    /* A record of another size never reaches the hook. */
+    unsigned char kp[24];
+    memcpy(kp, &pr, sizeof(kp));
+    struct drm_control_ref rp = { .user = &(struct drm_user_copy){ NULL, ciuki_u_read, ciuki_u_write },
+                                  .record_bytes = sizeof(struct ciuki_drm_ioctl_ref), .argument = kp,
+                                  .argument_bytes = 16 };
+    rp.ioctl.argument_address = pa; rp.ioctl.argument_bytes = 16;
+    a.kind = CIUKI_DRM_CONTROL_REF; a.resource = CIUKI_DRM_IOCTL_PRESENT; a.format = 0; a.bytes = sizeof(rp.ioctl);
+    CHECK(drm_dispatch(s, 10, &a, &rp, sizeof(rp.ioctl), &fb, true) == -EINVAL && presents == 2);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
     linuxdrm_ciuki_unregister(&owner);
+    /* An owner registered before its module is bound (device NULL): QUERY
+     * plans the layout, OPEN answers ENODEV and publishes no client. */
+    struct linuxdrm_ciuki_owner early = { .service = s, .layout = layout };
+    CHECK(!linuxdrm_ciuki_register(&early));
+    q.width = 320; q.height = 200;
+    CHECK(!drm_dispatch(s, 11, &q, &info, sizeof(info), &fb, false) && info.width == 320 && !s->drm);
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -ENODEV && !s->drm);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    linuxdrm_ciuki_unregister(&early);
     free(s);
-    printf("adapter: linuxdrm_ciuki_driver behind V/drm/drm.c: QUERY/OPEN/CONTROL_REF/control_out/refusals/poll/CLOSE/reap PASS\n");
+    printf("adapter: linuxdrm_ciuki_driver behind V/drm/drm.c: QUERY/OPEN/CONTROL_REF/control_out/refusals/poll/CLOSE/reap, "
+           "PRESENT to the owner with its lease (ENOTTY without), owner before its module PASS\n");
     return 0;
 }

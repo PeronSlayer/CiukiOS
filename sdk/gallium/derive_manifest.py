@@ -89,7 +89,11 @@ CORE_LIBRARIES = ['libmesa_util', 'libmesa_format', 'libcompiler', 'libnir', 'li
 # `libgalliumvl_stub` (src/gallium/auxiliary/meson.build:547, vl/vl_stubs.c),
 # as the pipe-loader and xa targets do (targets/pipe-loader/meson.build:34,
 # targets/xa/meson.build:45), instead of the dri target's full libgalliumvl.
-LANE_LIBRARIES = {'r300': ['libr300', 'libradeonwinsys', 'libgalliumvl_stub']}
+# fx-svga round 2: the svga pipe driver and its DRM winsys
+# (src/gallium/drivers/svga/meson.build `libsvga`,
+# src/gallium/winsys/svga/drm/meson.build `libsvgadrm`).
+LANE_LIBRARIES = {'r300': ['libr300', 'libradeonwinsys', 'libgalliumvl_stub'],
+                  'svga': ['libsvga', 'libsvgadrm']}
 # Upstream files a lane's host tests read that no library compiles: Mesa's
 # own unit tests of the lane (src/gallium/drivers/r300/meson.build
 # `r300_compiler_test`, built only with -Dbuild-tests=true).

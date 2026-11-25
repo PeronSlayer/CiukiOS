@@ -4,7 +4,7 @@
 #include <ciuki/registry.h>
 #define ATA_CHIPSET_ABI 1u
 #define ATA_TIMING_WRITES 12u
-enum ata_family { ATA_CHIP_NONE, ATA_CHIP_PIIX, ATA_CHIP_VIA, ATA_CHIP_SIS, ATA_CHIP_ALI, ATA_CHIP_NV,
+enum ata_family { ATA_CHIP_NONE, ATA_CHIP_PIIX, ATA_CHIP_VIA, ATA_CHIP_SIS, ATA_CHIP_ALI, ATA_CHIP_NV, ATA_CHIP_AMD,
     ATA_CHIP_PDC_OLD, ATA_CHIP_PDC_NEW, ATA_CHIP_HPT36, ATA_CHIP_HPT37, ATA_CHIP_HPTN };
 struct ata_config_ops {
     uint8_t (*read)(void *, const struct pci_func *, unsigned);
@@ -41,6 +41,8 @@ int ata_chipset_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct 
  * qualified for ATAPI DMA, every other family returns -1 with a reason. */
 int ata_chipset_plan_packet(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 int ata_chipset_program(struct ata_channel *, const struct ata_timing_plan *);
+/* Replay only a saved device plan, under the owner's suspended-channel fence. */
+int ata_chipset_restore(struct ata_device *);
 extern const struct ata_config_ops ata_native_config;
 /* Offsets are relative to BAR4 I/O or BAR5 MMIO, with donor access widths. */
 struct ata_addin_ops {
@@ -77,9 +79,23 @@ void ata_via_detect(struct ata_chipset *);
 void ata_sis_detect(struct ata_chipset *);
 void ata_ali_detect(struct ata_chipset *);
 void ata_nv_detect(struct ata_chipset *);
+void ata_amd_detect(struct ata_chipset *);
 bool ata_piix_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_via_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_sis_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_ali_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
-bool ata_nv_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
+/* Private pata_amd transfer codes, not syscall/SDK ABI. The transport still
+ * negotiates UDMA only; the planner can also replay PIO and MWDMA modes. */
+#define ATA_AMD_PIO0 0x08u
+#define ATA_AMD_MWDMA0 0x20u
+#define ATA_AMD_UDMA0 0x40u
+struct ata_amd_timing {
+    unsigned setup, act8b, rec8b, cyc8b, active, recover, cycle, udma;
+};
+bool ata_amd_timing(unsigned speed, unsigned pio, const uint8_t id[512],
+                    unsigned clock, struct ata_amd_timing *);
+bool ata_amd_mode_plan(struct ata_chipset *, unsigned unit, unsigned speed,
+                       unsigned pio, const uint8_t id[512], unsigned peer_pio,
+                       const uint8_t *peer_id, bool preserve, struct ata_timing_plan *);
+bool ata_amd_plan(struct ata_chipset *, unsigned, unsigned, const uint8_t[512], struct ata_timing_plan *);
 #endif

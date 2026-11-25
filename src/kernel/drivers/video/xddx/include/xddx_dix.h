@@ -24,6 +24,13 @@
 #define HAVE_XEXTPROTO_71 1
 #define XORG_VERSION_CURRENT 10707000
 #define XvExtension 1
+/* include/cursor.h:58-60: alpha cursors exist in a server built with Render.
+ * A port whose driver's config.h takes RENDER from xorg-server.h passes
+ * -DRENDER to every source of its combined object (its build.py), so that
+ * xf86CursorInfoRec has one layout in the driver and in the server role. */
+#ifdef RENDER
+#define ARGB_CURSOR
+#endif
 #define XFreeXDGA 1
 #define DPMSExtension 1
 #define _X_EXPORT
@@ -132,6 +139,9 @@ typedef unsigned char KeyCode;
 #define XvPlanar 1
 #define XvTopToBottom 0
 #define XvBottomToTop 1
+#define XvBadAlloc 5 /* Xv.h */
+#define DRAWABLE_WINDOW 0 /* pixmap.h */
+#define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #define MAXSHORT 32767
@@ -157,15 +167,39 @@ typedef struct _Visual *VisualPtr;
 typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
 typedef struct _GCStub { int unused; } GC, *GCPtr;
-typedef void (*GetImageProcPtr)(void);
 typedef void (*GetSpansProcPtr)(void);
-typedef void (*CopyWindowProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
-typedef struct _ClientStub *ClientPtr;
+/* dixstruct.h ClientRec and cursorstr.h CursorBits/CursorRec (xorg-server
+ * 1.7.7 member order; only the members a port reads). One definition for
+ * every port: fx-svga round 2 (xf86-video-vmware vmwarecurs.c, vmwarectrl.c)
+ * and fx-ddxsis (xf86-video-sis sis_cursor.c, sis_utility.c), unified in
+ * fx-svga round 4. `argb` is unconditional (upstream: under ARGB_CURSOR)
+ * because sis_cursor.c reads it outside that guard; it stays the last
+ * member, so a port's layout is the same with or without RENDER. */
+typedef struct _ClientStub {
+    int index;
+    pointer requestBuffer;
+    Bool swapped;
+    XID errorValue;
+    int sequence;
+    int noClientException;
+    unsigned int req_len;
+} ClientRec, *ClientPtr;
 typedef struct _ColormapStub *ColormapPtr;
-typedef struct _CursorStub *CursorPtr;
+typedef struct _CursorBits {
+    unsigned char *source, *mask;
+    Bool emptyMask;
+    unsigned short width, height, xhot, yhot;
+    int refcnt;
+    CARD32 *argb;
+} CursorBits, *CursorBitsPtr;
+typedef struct _CursorStub {
+    CursorBitsPtr bits;
+    unsigned short foreRed, foreGreen, foreBlue, backRed, backGreen, backBlue;
+    int refcnt;
+} CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
@@ -194,6 +228,12 @@ typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
 typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
+/* scrnintstr.h (fx-svga round 2): the two screen functions a driver wraps
+ * to exclude its hardware cursor from framebuffer reads (xf86-video-vmware
+ * vmwarecurs.c vmwareCursorHookWrappers). */
+typedef void (*GetImageProcPtr)(DrawablePtr, int sx, int sy, int w, int h, unsigned int format,
+                                unsigned long planeMask, char *pdstLine);
+typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prgnSrc);
 #define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
 #define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
 #define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
@@ -242,6 +282,10 @@ typedef struct _Screen {
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     pointer devPrivate;
     PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
+    /* fb's fbGetImage and fbCopyWindow (fbScreenInit): registrations a
+     * driver may wrap (fx-svga round 2). Last members. */
+    GetImageProcPtr GetImage;
+    CopyWindowProcPtr CopyWindow;
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -349,6 +393,17 @@ void xddx_free(void *);
 void *xddx_malloc(size_t bytes);
 void *xddx_calloc(size_t count, size_t bytes);
 void *xddx_realloc_c(void *old, size_t bytes);
+/* os.h xstrdup/xnfstrdup (os/utils.c Xstrdup, XNFstrdup): a copy on the X
+ * server heap, NULL for NULL (fx-svga round 2). */
+char *xddx_strdup(const char *);
+#define xstrdup(s) xddx_strdup(s)
+#define xnfstrdup(s) xddx_strdup(s)
+/* xf86_OSproc.h: drivers bracket an index/value register pair against the
+ * SIGIO input handler (xf86-video-vmware vmwareReadReg/vmwareWriteReg).
+ * CiukiOS delivers no input from a signal handler: every entry into a port
+ * runs under the presenter's lock, so there is nothing to block. */
+int xf86BlockSIGIO(void);
+void xf86UnblockSIGIO(int);
 /* xf86_OSproc.h */
 #define VIDMEM_FRAMEBUFFER 0x01
 #define VIDMEM_MMIO 0x02
@@ -387,6 +442,7 @@ void miInitializeBackingStore(ScreenPtr);
 Bool miDCInitialize(ScreenPtr, miPointerScreenFuncPtr);
 Bool fbScreenInit(ScreenPtr, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp);
 Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
+Bool fbCreateDefColormap(ScreenPtr); /* fb.h: miCreateDefColormap */
 #define DEGREES_0 0
 #define DEGREES_90 1
 #define DEGREES_180 2
@@ -397,4 +453,42 @@ Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
 struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
+
+/* X protocol requests are never dispatched by the native profile: these
+ * records compile a driver's extension sources, whose registrations the dix
+ * registry in xserver.c records (AddExtension; no dispatch). xorg-server
+ * 1.7.7 dix.h, misc.h, os.h and the core protocol Xproto.h. */
+typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
+typedef struct {
+    BYTE type, data1;
+    CARD16 sequenceNumber;
+    CARD32 length, data00, data01, data02, data03, data04, data05;
+} xGenericReply;
+#define X_Reply 1
+#define BadRequest 1
+#define BadWindow 3
+#define BadLength 16
+#define DixGetAttrAccess (1 << 4)
+#define REQUEST(type) type *stuff = (type *)client->requestBuffer
+#define REQUEST_SIZE_MATCH(req) if ((sizeof(req) >> 2) != client->req_len) return (BadLength)
+#define REQUEST_AT_LEAST_SIZE(req) if ((sizeof(req) >> 2) > client->req_len) return (BadLength)
+#define REQUEST_FIXED_SIZE(req, n) \
+    if (((sizeof(req) >> 2) > client->req_len) || (((sizeof(req) + (n) + 3) >> 2) != client->req_len)) return (BadLength)
+#define swapl(x, n) { \
+    n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[3]; ((char *)(x))[3] = n; \
+    n = ((char *)(x))[1]; ((char *)(x))[1] = ((char *)(x))[2]; ((char *)(x))[2] = n; }
+#define swaps(x, n) { n = ((char *)(x))[0]; ((char *)(x))[0] = ((char *)(x))[1]; ((char *)(x))[1] = n; }
+int WriteToClient(ClientPtr, int count, char *buf);
+struct pci_slot_match { uint32_t domain, bus, dev, func; intptr_t match_data; };
+struct pci_device_iterator;
+struct pci_device_iterator *pci_slot_match_iterator_create(const struct pci_slot_match *);
+struct pci_device *pci_device_next(struct pci_device_iterator *);
+void pci_iterator_destroy(struct pci_device_iterator *);
+int pci_device_cfg_write_u8(struct pci_device *, uint8_t, pciaddr_t);
+
+int xddx_no_file_open(const char *, int, ...);
+int xddx_no_file_close(int);
+int xddx_no_file_ioctl(int, unsigned long, ...);
+int xddx_sscanf(const char *, const char *, ...);
+struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *);
 #endif

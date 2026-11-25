@@ -114,6 +114,14 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     assert(gl_current()->mesa_private && model.opens == 1);
+    /* fx-cxwglswap: this integration head has no kernel vblank callback.
+     * Procedure lookup and both WGL strings must reflect that absence. */
+    const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
+    const char *(W32API *wgl_arb)(HDC)=wglGetProcAddress("wglGetExtensionsStringARB");
+    assert(wgl_ext && wgl_arb && !strstr(wgl_ext(),"WGL_EXT_swap_control"));
+    assert(!strcmp(wgl_ext(),wgl_arb(model.dc)));
+    assert(!wglGetProcAddress("wglSwapIntervalEXT") && !wglGetProcAddress("wglGetSwapIntervalEXT"));
+
     printf("Mesa vendor=%s renderer=%s\n", w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     w32_glViewport(0, 0, 640, 480);
     w32_glEnable(GL_DEPTH_TEST); w32_glDepthFunc(GL_LEQUAL); w32_glEnable(GL_BLEND);

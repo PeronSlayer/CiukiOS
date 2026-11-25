@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
-#include "../../src/kernel/drivers/video/s3virge/driver.c"
+#include "../../src/kernel/drivers/video/native.h"
+#include <ciuki/swdib.h>
+#include "../../src/kernel/drivers/video/pixel_diagnostic.h"
+#include "virge_admission_fixture.inc"
 volatile uint64_t g_ticks;
 static unsigned mismatches, faults, syncs, drains, operations;
 static int command_error, cursor_error;

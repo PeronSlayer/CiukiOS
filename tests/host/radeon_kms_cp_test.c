@@ -44,12 +44,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "radeon_family.h"
 #include "ciuki_radeon_kms.h"
 #include "linuxdrm.h"
 #include "owner.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
+#include "radeon_kms_backend_glue.h"
 
 static int failures;
 int rk_trap_failures; /* named trap stubs that ran (radeon_kms_traps.c) */
@@ -105,6 +109,8 @@ static struct {
     unsigned blits, soft_resets, r3d_unsupported;
     unsigned long long blit_bytes;
     unsigned faults, depth;
+    unsigned freed_live;                /* round 5: DMA pages freed while the CP was enabled with bus mastering on */
+    int hang_at_ib;                     /* round 5: the CP hangs at the next indirect buffer it fetches */
     int cp_pending;
     char last_fault[160];
 } m;
@@ -189,6 +195,7 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
             if (p) { *p = value; m.scratch_writebacks++; } else m.unmapped++;
         }
     }
+    if (reg == CP_IB_BUFSZ && m.hang_at_ib) { m.hang_at_ib = 0; m.cp_hung = 1; return; }
     if (reg == CP_IB_BUFSZ && !m.ib_dead && m.depth < 2) {
         uint32_t r = 0;
         m.ib_runs++;
@@ -202,7 +209,7 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
 static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rptr, uint32_t wptr, bool ring)
 {
     unsigned guard = 0;
-    while (*rptr != wptr && guard++ < (1u << 20)) {
+    while (*rptr != wptr && guard++ < (1u << 20) && !m.cp_hung) {
         uint32_t h = fetch(base + 4ull * (*rptr & mask)), type = h >> 30, count = ((h >> 16) & 0x3fff) + 1;
         *rptr = (*rptr + 1) & mask;
         if (ring) m.ring_packets++;
@@ -365,6 +372,8 @@ static void *dma_take(size_t bytes, uint32_t limit, uint32_t *bus)
 }
 static void dma_give(void *cpu, uint64_t bus)
 {
+    /* Round 5 (review finding 3): a page the CP may still fetch from. */
+    if ((m.reg[CP_CSQ_CNTL / 4] >> 28) && (m.config[4] & 4)) m.freed_live++;
     for (unsigned i = 0; i < DMA_SLOTS; i++)
         if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) { free(cpu); memset(&m.dma[i], 0, sizeof(m.dma[i])); return; }
     fprintf(stderr, "dma_free of an unknown block\n");
@@ -527,9 +536,11 @@ static int p_firmware(void *ctx, const char *name, const void **data, size_t *by
     return 0;
 }
 static void p_firmware_release(void *ctx, void *cookie) { (void)ctx; if (cookie) { firmware_live--; free(cookie); } }
+static int config_fail; /* round 5: the configuration space refuses every access */
 static int p_config(void *ctx, int write, unsigned where, unsigned bytes, unsigned *value)
 {
     (void)ctx;
+    if (config_fail) return -5;
     if (write) memcpy(m.config + where, value, bytes);
     else { *value = 0; memcpy(value, m.config + where, bytes); }
     return 0;
@@ -1481,7 +1492,6 @@ static void test_present(void)
 static void test_agp(void)
 {
     struct rk_status s;
-    struct radeon_kms_status st;
     memset(&agpb, 0, sizeof(agpb));
     agpb.present = 1;
     /* radeon.agpmode=-1 (the v6.1.100 default): radeon_agp_head_init reads
@@ -1491,84 +1501,78 @@ static void test_agp(void)
     CHECK(s.agp_head && !(s.flags & 0x00080000u) && (s.flags & 0x00800000u) && s.accel_working);
     CHECK(!agpb.acquired && agpb.binds == 0 && !agpb.enabled_mode);
     unload_and_check();
-    /* radeon.agpmode=4 with a bridge whose aperture the CPU may use
-     * (agp_kern_info.cant_use_aperture 0, as drivers/char/agp reports for
-     * PC chipsets): radeon_agp_init acquires and enables the bridge (4x) and
-     * the AGP aperture becomes the GTT; the CPU then reaches GTT objects
-     * through the aperture (radeon_ttm_io_mem_reserve: is_iomem =
-     * !cant_use_aperture, radeon_agp_head_init copies it, radeon_agp.c 155),
-     * which the layer refuses to map (ioremap only inside the owner's BARs,
-     * 12.3): radeon_wb_init fails, r300_init turns acceleration off and
-     * releases the bridge (radeon_agp_fini), and upstream radeon_device_init
-     * retries on the PCI GART (radeon_device.c 1443-1453: radeon_asic_reset,
-     * radeon_fini, radeon_agp_disable, radeon_init), where it works. */
-    struct radeon_kms_params p = params();
-    p.agpmode = 4;
-    int r = load_with(0x4e48, RK_BUS_AGP, 0, &p);
-    CHECK(r == 0 && rk_status(&s) == 0);
-    radeon_kms_status(&st);
-    if (!(agpb.enabled_mode == 0x1f000204 && st.accel_working && !(s.flags & 0x00080000u) && (s.flags & 0x00800000u)))
-        fprintf(stderr, "  agp: r %d loaded %d accel %d flags %#x mode %#x binds %u ring %#llx gtt %#llx wb %d\n", r,
-                st.loaded, st.accel_working, s.flags, agpb.enabled_mode, agpb.binds, s.ring_gpu, s.gtt_start, s.wb_enabled);
-    CHECK(agpb.enabled_mode == 0x1f000204 && st.accel_working && st.loaded);          /* 4x, fast writes off */
-    CHECK(!(s.flags & 0x00080000u) && (s.flags & 0x00800000u) && !agpb.acquired);   /* PCI GART, bridge released */
-    CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end && s.gtt_start != AGP_APERTURE);
-    CHECK(rk_idle() == 0);
-    unsigned enabled = (unsigned)agpb.enabled_mode;
-    unload_and_check();
-    /* The CiukiOS bridge seam reports cant_use_aperture (the CPU reaches
-     * AGP pages through the kernel's linear map, never the aperture): the
-     * AGP GART runs. The ring, the IB pool and the write-back live in the
-     * aperture; ttm_agp_backend binds their pages into the GATT; a client's
-     * GTT object is bound too and the CP reaches its pages through the GATT. */
-    memset(&agpb, 0, sizeof(agpb));
-    agpb.present = 1;
+    /* Round 5, decision D15 (review finding 6): every other radeon.agpmode
+     * (0, the bridge's own mode; 4; 8) runs the AGP GART, whose TTM backend
+     * keeps the agp_memory of an unbound object and skips the re-bind
+     * (ttm_agp_backend.c 58, 91-94; fx-gpuplat N8): refused before anything
+     * is bound or allocated, also with a bridge that reports
+     * cant_use_aperture (round 4's host evidence of the running AGP GART
+     * returns with the N8 fix). */
     agpb.cant_use_aperture = 1;
-    r = load_with(0x4e48, RK_BUS_AGP, 0, &p);
-    CHECK(r == 0 && rk_status(&s) == 0);
-    radeon_kms_status(&st);
-    CHECK(st.accel_working && (s.flags & 0x00080000u) && agpb.acquired && agpb.enabled_mode == 0x1f000204);
-    CHECK(s.gtt_start == AGP_APERTURE && s.gtt_size == GATT_PAGES * 4096ull && s.ring_gpu >= s.gtt_start &&
-          s.ring_gpu < s.gtt_end && agpb.binds >= 2 && m.reg[AGP_BASE / 4] == AGP_APERTURE);
-    {
-        struct radeon_kms_file *f = NULL;
-        unsigned h = 0, mem = 0;
-        unsigned long long off = 0, gpu = 0;
-        int pinned = 0;
-        struct radeon_kms_mapping map;
-        CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 16384, GEM_DOMAIN_GTT, 0, &h) == 0);
-        CHECK(rk_gem_mmap(f, h, &off) == 0 && radeon_kms_map(f, off, 16384, pfns, 4096, &map) == 0);
-        uint8_t *page = pfn_ptr(pfns[1]);
-        if (page) memset(page, 0x6b, 4096);
-        struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
-        uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
-        CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && rk_gem_wait_idle(f, h) == 0);
-        CHECK(rk_bo_where(f, h, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_TT && gpu >= AGP_APERTURE);
-        CHECK(page && gpu_ptr(gpu + 4096, 4096) == page && m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
-        CHECK(radeon_kms_unmap(f, off) == 0);
-        radeon_kms_close(f);
+    unsigned refused = 0;
+    for (int mode = 0; mode <= 8; mode += 4) {
+        struct radeon_kms_params p = params();
+        p.agpmode = mode;
+        unsigned before = dma_live();
+        int r = load_with(0x4e48, RK_BUS_AGP, 0, &p);
+        CHECK(r == -22 && !radeon_kms_layer_device() && !agpb.acquired && agpb.binds == 0 && dma_live() == before &&
+              m.me_words == 0);
+        refused += r == -22;
     }
-    unsigned agp_binds = agpb.binds;
-    unload_and_check();
     CHECK(!agpb.acquired && agp_live() == 0);
     agpb.present = 0;
-    printf("agp: agpmode -1 -> head from the bridge (i845 host bridge), PCI GART; agpmode 4 with an aperture the CPU "
-           "would use -> bridge enabled (mode %#x), layer refuses the aperture mapping, upstream falls back to the PCI "
-           "GART; agpmode 4 with cant_use_aperture -> AGP GART runs (%u GATT binds, ring/IB/client object through the "
-           "GATT), all released PASS\n", enabled, agp_binds);
+    agpb.cant_use_aperture = 0;
+    printf("agp: agpmode -1 -> head from the bridge (i845 host bridge), PCI GART; agpmode 0/4/8 refused before "
+           "anything is bound (%u of 3, D15 until fx-gpuplat N8) PASS\n", refused);
 }
 
 /* The radeon2d handover (owner.c, round 4) with the real module on the model:
  * radeon2d's lent accessors are the model's registers. */
 void radeon_kms_owner_reset_for_test(void);
-static struct { int valid, busy, quarantines, idle_calls; const char *reason; } r2d;
-static unsigned o_read(void *c, unsigned reg) { return reg_read(c, reg); }
+static struct {
+    int valid, busy, quarantines, idle_calls, cp_refusals, sections, open, nested, refuse_section;
+    unsigned status_reads, revoke_at;   /* round 5: the mapping revoked at the Nth GEN_INT_STATUS read */
+    const char *reason;
+} r2d;
+static unsigned o_read(void *c, unsigned reg)
+{
+    if (reg == GEN_INT_STATUS && r2d.revoke_at && ++r2d.status_reads == r2d.revoke_at) {
+        r2d.valid = 0;                                  /* radeon2d revoked its mapping ... */
+        m.reg[GEN_INT_STATUS / 4] |= SW_INT_TEST;       /* ... as another interrupt came in */
+    }
+    return reg_read(c, reg);
+}
 static void o_write(void *c, unsigned reg, unsigned v) { reg_write(c, reg, v); }
 static unsigned char o_read8(void *c, unsigned reg) { return reg_read8(c, reg); }
 static int o_write8(void *c, unsigned reg, unsigned char v) { reg_write8(c, reg, v); return 0; }
 static int o_valid(void *c) { (void)c; return r2d.valid; }
-static int o_idle(void *c) { (void)c; r2d.idle_calls++; return r2d.busy ? -110 : 0; }
+/* radeon2d/engine.c idle_proof: a running CP (CP_CSQ_CNTL nonzero) or a
+ * moved MC_FB_LOCATION is not radeon2d's engine any more: -EIO, and
+ * radeon_engine_idle quarantines the engine (round 5: the stub refuses as
+ * the real proof does). */
 static void o_quarantine(void *c, const char *why) { (void)c; r2d.quarantines++; r2d.reason = why; }
+static int o_idle(void *c)
+{
+    r2d.idle_calls++;
+    if (m.reg[CP_CSQ_CNTL / 4]) {
+        r2d.cp_refusals++;
+        r2d.valid = 0;
+        o_quarantine(c, "engine_wait_failed");
+        return -5;
+    }
+    return r2d.busy ? -110 : 0;
+}
+/* radeon2d's presenter section (fbdev_render3d_enter/leave): balanced, never nested. */
+static int o_enter(void *c)
+{
+    (void)c;
+    if (r2d.refuse_section) return -16;
+    if (r2d.open) r2d.nested++;
+    r2d.open++;
+    r2d.sections++;
+    return 0;
+}
+static void o_leave(void *c) { (void)c; if (r2d.open) r2d.open--; else r2d.nested++; }
 static const unsigned saved_2d[] = {0x16e0, 0x142c, 0x1428, 0x16e8, 0x16ec, 0x16f0, 0x146c, 0x147c, 0x1478, 0x16cc,
                                     0x16c0, 0x3428, 0x1c3c, 0x172c, 0x0b00};
 static struct radeon_kms_owner_host owner_host(unsigned device)
@@ -1580,7 +1584,7 @@ static struct radeon_kms_owner_host owner_host(unsigned device)
         .heap_end = 12ull << 20, .read = o_read, .write = o_write, .read8 = o_read8, .write8 = o_write8,
         .config = p_config, .copy_from_user = p_from_user, .copy_to_user = p_to_user, .rom = p_rom,
         .rom_release = p_rom_release, .valid = o_valid, .idle = o_idle, .quarantine = o_quarantine,
-        .present = p_present};
+        .present = p_present, .enter = o_enter, .leave = o_leave};
     return o;
 }
 static void owner_board(unsigned device, unsigned bus)
@@ -1591,6 +1595,7 @@ static void owner_board(unsigned device, unsigned bus)
     make_rom(0);
     memset(&r2d, 0, sizeof(r2d));
     r2d.valid = 1;
+    config_fail = 0;
     for (unsigned i = 0; i < 15; i++) m.reg[saved_2d[i] / 4] = 0x2d000000u | i;   /* radeon2d's 2D context */
     radeon_kms_owner_reset_for_test();
 }
@@ -1695,6 +1700,377 @@ static void test_owner(void)
            "quarantine radeon2d, a reset over the limit (D7) quarantines radeon2d (VESA fallback) PASS\n");
 }
 
+/* Round 5: the findings of build/codex/review-r300-1.md, each with the case
+ * that failed before its fix. */
+#define CSQ_RUNNING() ((m.reg[CP_CSQ_CNTL / 4] >> 28) != 0)
+
+/* Runs fn in a child with a deadline: a handler that never returns fails the
+ * test instead of hanging the suite. 0 when fn returned 0 in time. */
+static int bounded(int (*fn)(void), unsigned seconds)
+{
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (!pid) {
+        alarm(seconds);
+        _exit(fn() & 0x7f);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) return -1;
+    if (WIFSIGNALED(status)) {
+        fprintf(stderr, "  bounded child: signal %d (no return within %u s)\n", WTERMSIG(status), seconds);
+        return -2;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -3;
+}
+
+/* Finding 2, in the child: the lent mapping is revoked while upstream
+ * r100_irq_process runs (at its second RADEON_GEN_INT_STATUS read); the
+ * handler must end, and the line is never dispatched to it again. */
+static int lost_in_handler(void)
+{
+    m.reg[GEN_INT_CNTL / 4] |= SW_INT_TEST;
+    m.reg[GEN_INT_STATUS / 4] |= SW_INT_TEST;
+    r2d.status_reads = 0;
+    r2d.revoke_at = 2;
+    struct linuxdrm_device *d = radeon_kms_layer_device();
+    if (!d) return 1;
+    (void)linuxdrm_irq(d);
+    if (radeon_kms_owner_state() != RADEON_KMS_LOST || strcmp(r2d.reason, "lent_mapping_invalid")) return 2;
+    unsigned reads = r2d.status_reads;
+    m.reg[GEN_INT_STATUS / 4] |= SW_INT_TEST;
+    if (linuxdrm_irq(d) != 0 || r2d.status_reads != reads) return 3;   /* not dispatched again */
+    return 0;
+}
+
+/* Finding 3, in a child (the layer keeps a quarantined device for the
+ * process): failures counted by CHECK, returned. radeon.lockup_timeout 0
+ * (upstream: no lockup detection; refused at load since round 5, set here
+ * on the loaded module) lets the layer's bound on the drain's unbounded
+ * fence wait end it: a hung-wait quarantine of the layer's device. */
+extern int radeon_lockup_timeout;
+static int lost_with_work_retained(void)
+{
+    int before = failures;
+    struct radeon_kms_file *f = NULL;
+    unsigned h = 0;
+    radeon_lockup_timeout = 0;
+    CHECK(radeon_kms_owner_enter() == 0);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    m.hang_at_ib = 1;
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && CSQ_RUNNING());
+    r2d.valid = 0;
+    CHECK(radeon_kms_owner_leave() == -5 && radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.open == 0);
+    radeon_kms_close(f);
+    unsigned retained = dma_live();
+    int sr = radeon_kms_owner_stop();
+    if (sr != -5) fprintf(stderr, "  retained: stop %d reason %s\n", sr, radeon_kms_owner_reason());
+    CHECK(sr == -5 && !strcmp(radeon_kms_owner_reason(), "module_retained") && radeon_kms_layer_device() &&
+          dma_live() == retained && retained > 0 && !(m.config[4] & 4) && m.freed_live == 0);
+    return failures - before;
+}
+
+static void test_owner_round5(void)
+{
+    struct radeon_kms_owner_host o;
+    struct radeon_kms_file *f = NULL;
+    struct radeon_kms_status st;
+    struct radeon_kms_params lp;
+    unsigned h = 0;
+    CHECK(radeon_kms_unbind() == 0);
+    /* Finding 4: no 3D heap, no 3D owner (TTM would get the live scanout). */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    o.heap_first = o.heap_end = 0;
+    CHECK(radeon_kms_owner_prepare(&o) == -19 && !strcmp(radeon_kms_owner_reason(), "heap_absent") &&
+          radeon_kms_owner_state() == RADEON_KMS_IDLE && m.me_words == 0);
+    /* Finding 6 (D15): radeon.agpmode other than -1 refused before anything. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    lp = params();
+    lp.agpmode = 4;
+    o.params = &lp;
+    CHECK(radeon_kms_owner_prepare(&o) == -22 && !strcmp(radeon_kms_owner_reason(), "agpmode_refused") &&
+          radeon_kms_owner_state() == RADEON_KMS_IDLE);
+    /* Finding 1: the handover idle sees the CP stopped (upstream
+     * r100_cp_disable); radeon2d's real idle proof refuses a running CP. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0);
+    CHECK(radeon_kms_owner_state() == RADEON_KMS_LOADED && r2d.cp_refusals == 0 && r2d.quarantines == 0 &&
+          !CSQ_RUNNING() && radeon_kms_cp_parked() && saved_2d_intact() && r2d.open == 0 && r2d.nested == 0);
+    unsigned me_after_load = m.me_words;
+    /* An explicit session restarts the CP with upstream r100_cp_init (the
+     * microcode again, the ring test) and stops it at the end. */
+    CHECK(radeon_kms_owner_enter() == 0 && CSQ_RUNNING() && !radeon_kms_cp_parked() && m.me_words == me_after_load + 256);
+    CHECK(radeon_kms_owner_leave() == 0 && !CSQ_RUNNING() && radeon_kms_cp_parked() && r2d.cp_refusals == 0 &&
+          saved_2d_intact() && r2d.open == 0);
+    /* A client's CS outside any session is a session by itself (the
+     * module's engine hook): it renders, and radeon2d gets the engine back
+     * with the CP stopped and its 2D context, in a balanced section. */
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0);
+    struct replay_bo bos[16];
+    unsigned nbos = 0, n = 0, sections = (unsigned)r2d.sections;
+    int rr = replay_file("tests/host/radeon_kms_r300_triangle.cs", f, bos, &nbos, 0, &n);
+    if (rr) fprintf(stderr, "  round-5 replay: %d after %u CS (%s)\n", rr, n, m.last_fault);
+    uint32_t centre = 0;
+    CHECK(rr == 0 && n >= 1 && r3d_read_color(r3d, &r3d_mem, 32, 16, &centre) == 0 &&
+          (centre & 0x00ffffffu) == 0x00ff0000u);
+    CHECK(!CSQ_RUNNING() && r2d.cp_refusals == 0 && r2d.quarantines == 0 && saved_2d_intact() &&
+          r2d.sections >= (int)(sections + n) && r2d.open == 0 && r2d.nested == 0 &&
+          radeon_kms_owner_state() == RADEON_KMS_LOADED);
+    /* A refused presenter section refuses the CS, touching nothing. */
+    r2d.refuse_section = 1;
+    CHECK(rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    unsigned me_before = m.me_words;
+    CHECK(rk_cs(f, ib, 4, rel, 1) == -16 && m.me_words == me_before && !CSQ_RUNNING());
+    r2d.refuse_section = 0;
+    radeon_kms_close(f);
+    CHECK(radeon_kms_owner_stop() == 0 && radeon_kms_owner_state() == RADEON_KMS_IDLE && saved_2d_intact() &&
+          !(m.config[4] & 4) && dma_live() == 0 && m.freed_live == 0 && r2d.open == 0);
+    /* A lockup found by the session's drain takes the D7 reset (upstream
+     * radeon_gpu_reset), then the CP stops as usual. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    lp = params();
+    lp.lockup_timeout_ms = 200;
+    o.params = &lp;
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    CHECK(rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    rel[0].handle = h;
+    m.hang_at_ib = 1;     /* after the session's CP restart and ring test */
+    int cr = rk_cs(f, ib, 4, rel, 1);
+    radeon_kms_status(&st);
+    if (cr || m.soft_resets != 1 || st.resets != 1 || st.quarantined || CSQ_RUNNING() ||
+        radeon_kms_owner_state() != RADEON_KMS_LOADED)
+        fprintf(stderr, "  drain lockup: cs %d soft %u resets %u q %d (%s) csq %d state %d (%s) refusals %d open %d\n",
+                cr, m.soft_resets, st.resets, st.quarantined, st.quarantine_reason ? st.quarantine_reason : "-",
+                CSQ_RUNNING(), radeon_kms_owner_state(), radeon_kms_owner_reason(), r2d.cp_refusals, r2d.open);
+    CHECK(cr == 0 && m.soft_resets == 1 && st.resets == 1 && !st.quarantined && !CSQ_RUNNING() &&
+          radeon_kms_owner_state() == RADEON_KMS_LOADED && r2d.cp_refusals == 0 && r2d.open == 0);
+    radeon_kms_close(f);
+    CHECK(radeon_kms_owner_stop() == 0 && dma_live() == 0 && m.freed_live == 0);
+    /* Finding 2: the mapping revoked inside the interrupt handler; the
+     * upstream loop ends and the action is never dispatched again. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && irq.attached);
+    CHECK(bounded(lost_in_handler, 20) == 0);
+    radeon_kms_owner_reset_for_test();
+    /* Finding 3 (a): the mapping lost while the CP runs with work queued: bus
+     * mastering goes off (read back) before any DMA page is freed. When the
+     * layer's own bound on the drain's unbounded fence wait
+     * (LINUXDRM_UNBOUNDED_WAIT_MS) ends it, the layer quarantines its device
+     * and keeps the module for the process (hence a child): nothing is
+     * freed and stop answers -5. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0);
+    CHECK(bounded(lost_with_work_retained, 120) == 0);
+    radeon_kms_owner_reset_for_test();
+    /* With lockup detection (here 200 ms) the drain's lockup reaches the D7
+     * path, which refuses to reset a lost device (ciuki_radeon_kms_gpu_reset);
+     * the module is unloaded after bus mastering went off. A PCIe board:
+     * upstream keeps the fences in write-back memory there (radeon_wb_init
+     * disables write-back on AGP boards), so radeon_fence_driver_fini's
+     * force completion reaches them without the lost mapping and the
+     * client's object is freed too (on AGP its fence register cannot be
+     * written: that object stays, design 13.4). */
+    owner_board(0x5b60, RK_BUS_PCIE); o = owner_host(0x5b60);
+    lp = params();
+    lp.lockup_timeout_ms = 200;
+    o.params = &lp;
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_owner_enter() == 0);
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    rel[0].handle = h;
+    m.hang_at_ib = 1;
+    int cs3 = rk_cs(f, ib, 4, rel, 1);
+    if (cs3 || !CSQ_RUNNING()) fprintf(stderr, "  lost with work: cs %d csq %d state %d (%s)\n", cs3, CSQ_RUNNING(),
+                                       radeon_kms_owner_state(), radeon_kms_owner_reason());
+    CHECK(cs3 == 0 && CSQ_RUNNING());
+    r2d.valid = 0;
+    CHECK(radeon_kms_owner_leave() == -5 && radeon_kms_owner_state() == RADEON_KMS_LOST && r2d.open == 0);
+    radeon_kms_close(f);
+    {
+        struct linuxdrm_stats ls;
+        linuxdrm_get_stats(radeon_kms_layer_device(), &ls);
+        int sr = radeon_kms_owner_stop();
+        if (sr || radeon_kms_layer_device())
+            fprintf(stderr, "  lost teardown: stop %d reason %s layer %p dma %u bm %d layer q %u bugs %u hangs %u last %s\n",
+                    sr, radeon_kms_owner_reason(), (void *)radeon_kms_layer_device(), dma_live(), m.config[4] & 4,
+                    ls.quarantined, ls.bugs, ls.hangs, ls.last_bug);
+        CHECK(sr == 0 && !radeon_kms_layer_device() && dma_live() == 0 && !(m.config[4] & 4));
+    }
+    CHECK(m.freed_live == 0);
+    m.cp_hung = 0;
+    /* (b) an upstream BUG with the mapping still radeon2d's: the CP is
+     * stopped through it (upstream r100_cp_disable, CP_CSQ_CNTL read back)
+     * before the module frees anything. */
+    owner_board(0x4a49, RK_BUS_AGP); o = owner_host(0x4a49);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_owner_enter() == 0 &&
+          CSQ_RUNNING());
+    void ciuki_radeon_kms_fault(const char *what, const char *file, int line_no);
+    ciuki_radeon_kms_fault("bug", "r100.c", 1);
+    CHECK(radeon_kms_owner_state() == RADEON_KMS_LOST);
+    CHECK(radeon_kms_owner_leave() == -5 && r2d.open == 0);
+    CHECK(radeon_kms_owner_stop() == 0 && !CSQ_RUNNING() && dma_live() == 0 && m.freed_live == 0 &&
+          !(m.config[4] & 4) && !radeon_kms_layer_device());
+    /* (c) neither the mapping nor the configuration space answers: nothing
+     * is freed (the device may still address it), stop answers -5. */
+    owner_board(0x4150, RK_BUS_AGP); o = owner_host(0x4150);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && radeon_kms_owner_enter() == 0);
+    unsigned live = dma_live();
+    r2d.valid = 0;
+    config_fail = 1;
+    CHECK(radeon_kms_owner_leave() == -5 && radeon_kms_owner_state() == RADEON_KMS_LOST);
+    CHECK(radeon_kms_owner_stop() == -5 && radeon_kms_layer_device() && dma_live() == live && m.freed_live == 0 &&
+          !strcmp(radeon_kms_owner_reason(), "cp_stop_unproved"));
+    config_fail = 0;
+    radeon_kms_owner_reset_for_test();   /* the test's own cleanup (frees with the CP enabled) */
+    m.freed_live = 0;
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("owner round 5: no heap and agpmode 4 refused; the CP stopped (r100_cp_disable) for every handover and "
+           "restarted (r100_cp_init) per session, radeon2d's real CP refusal never hit, a CS outside a session is "
+           "one balanced presenter section, a refused section refuses the CS; a drain lockup reset (D7); the mapping "
+           "revoked inside the handler ends the upstream loop and the line is never dispatched again; LOST teardown "
+           "stops the CP or bus mastering before freeing, else retains everything PASS\n");
+}
+
+/* Finding 5: a PRESENT whose writer hangs runs the D7 reset when its wait
+ * (radeon.lockup_timeout, here the 5 s default, plus 1 s) expires, instead
+ * of expiring with acceleration admitted and nothing recovered. */
+static void test_present_lockup(void)
+{
+    struct radeon_kms_file *f = NULL;
+    struct radeon_kms_status st;
+    unsigned h = 0;
+    CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &h) == 0);
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    m.cp_hung = 1;
+    unsigned long long t0 = m.clock_us;
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0);
+    int r = rk_present(f, h, 0, 256, 64, 32, 4);
+    radeon_kms_status(&st);
+    if (r != -11 || m.soft_resets != 1)
+        fprintf(stderr, "  present lockup: r %d soft resets %u resets %u q %d after %llu ms\n", r, m.soft_resets,
+                st.resets, st.quarantined, (m.clock_us - t0) / 1000);
+    CHECK(r == -11 && m.soft_resets == 1 && st.resets == 1 && !st.quarantined && st.accel_working && !m.cp_hung);
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0);   /* the restored ring completed the write */
+    radeon_kms_close(f);
+    unload_and_check();
+    printf("present lockup (D7): a hung writer is reset by upstream radeon_gpu_reset inside the PRESENT wait "
+           "(%llu ms of model time), the next PRESENT shows the frame PASS\n", (m.clock_us - t0) / 1000);
+}
+
+/* Round 5, directive item 2: radeon2d's render3d backend for R300+
+ * (radeon2d/kms_owner.c) registered with the layer's adapter
+ * (linuxdrm_ciuki_register, adapter.h) drives the real handover owner and
+ * module on the model: QUERY layouts, the first OPEN's reserve loads the
+ * module in radeon2d's presenter section, a CS is one balanced session, the
+ * module's PRESENT reaches the scanout through the backend (D18), the last
+ * CLOSE unloads; a lost mapping quarantines radeon2d's engine and the
+ * service and keeps 3D off for the boot. */
+static int b_idle(void *c) { (void)c; return m.reg[CP_CSQ_CNTL / 4] ? -5 : 0; }
+static void test_backend(void)
+{
+    static uint8_t scanout[64 * 4 * 32];
+    static uint32_t img[64 * 32];
+    struct rkb_env env = {
+        .ctx = NULL, .verbose = verbose, .device = 0x4150, .irq = 11, .generation = 7, .width = 64, .height = 32,
+        .pitch = 256, .bpp = 32, .scanout = scanout, .aperture_base = APER_BASE, .aperture_bytes = VRAM_BYTES,
+        .register_base = REG_BASE, .heap_first = 4ull << 20, .heap_end = 12ull << 20, .aperture_window = m.vram,
+        .register_window = register_window, .register_bytes = REG_BYTES, .read = o_read, .write = o_write,
+        .idle = b_idle, .config = p_config, .rom = p_rom, .rom_release = p_rom_release, .write8 = o_write8,
+        .copy_from_user = p_from_user, .copy_to_user = p_to_user, .services = &services};
+    struct rkb_info info;
+    struct rkb_counts c;
+    struct rkb_stats bs;
+    struct radeon_kms_file *f = NULL;
+    unsigned h = 0;
+    unsigned long long off = 0;
+    CHECK(radeon_kms_unbind() == 0);
+    owner_board(0x4150, RK_BUS_AGP);
+    /* an ID outside the frozen list is not this backend's */
+    env.device = 0x5144;
+    rkb_configure(&env);
+    CHECK(!rkb_selected());
+    env.device = 0x4150;
+    rkb_configure(&env);
+    CHECK(rkb_selected() && rkb_drm_is_adapter());
+    /* attach: registered with the adapter, nothing bound, no present_bo */
+    CHECK(rkb_attach() == 0 && rkb_registered() && !rkb_registered_device() && !rkb_present_hook());
+    CHECK(rkb_layout(1, 64, 32, 32, 24, &info) == 0 && info.driver == 11 && info.chipset == 0x4150 &&
+          info.width == 64 && info.color_bits == 32 && info.depth_bits == 24);
+    CHECK(rkb_layout(1, 64, 32, 16, 16, NULL) == -95 && rkb_layout(1, 0, 32, 32, 24, NULL) == -22 &&
+          rkb_layout(1, 128, 32, 32, 24, NULL) == -22);
+    /* a refused presenter section is transient */
+    env.refuse_section = 1;
+    CHECK(rkb_reserve() == -13 && rkb_selected() && radeon_kms_owner_state() == RADEON_KMS_PREPARED);
+    env.refuse_section = 0;
+    /* the first OPEN's reserve: the module loaded in one balanced section,
+     * the CP stopped for radeon2d, the adapter bound to the module */
+    CHECK(rkb_reserve() == 0 && radeon_kms_owner_state() == RADEON_KMS_LOADED && !CSQ_RUNNING());
+    rkb_counts(&c);
+    CHECK(rkb_registered_device() && rkb_registered_device() == (void *)radeon_kms_layer_device() &&
+          c.kernel_inits >= 1 && c.section_open == 0 && c.nested == 0 && c.engine_quarantines == 0);
+    CHECK(rkb_reserve() == -16);
+    /* a client: a CS is one session, the PRESENT lands in radeon2d's scanout */
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) img[y * 64 + x] = 0x00200000u | y << 8 | x;
+    memset(scanout, 0, sizeof(scanout));
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &h) == 0 &&
+          rk_gem_mmap(f, h, &off) == 0 && map_copy(f, off, 8192, 0, img, 0, sizeof(img)) == 0);
+    struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
+    uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && !CSQ_RUNNING());
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0 && !memcmp(scanout, img, sizeof(img)));
+    rkb_counts(&c);
+    rkb_stats(&bs);
+    CHECK(c.section_open == 0 && c.nested == 0 && bs.presents == 1 && bs.loads == 1 && bs.loaded);
+    /* a frame wider than the mode is clipped to it */
+    {
+        unsigned hw = 0;
+        static uint32_t wide[128 * 8];
+        for (unsigned i = 0; i < 128 * 8; i++) wide[i] = 0x00300000u | i;
+        CHECK(rk_gem_create(f, 8192, GEM_DOMAIN_GTT, 0, &hw) == 0 && rk_gem_mmap(f, hw, &off) == 0 &&
+              map_copy(f, off, 8192, 0, wide, 0, sizeof(wide)) == 0);
+        CHECK(rk_present(f, hw, 0, 512, 128, 8, 4) == 0);
+        int clipped = 1;
+        for (unsigned y = 0; y < 8; y++) clipped &= !memcmp(scanout + y * 256, wide + y * 128, 256);
+        CHECK(clipped && !memcmp(scanout + 8 * 256, img + 8 * 64, 256));
+    }
+    radeon_kms_close(f);
+    /* the last CLOSE: unloaded, radeon2d's context and bus mastering back */
+    rkb_unreserve();
+    rkb_stats(&bs);
+    CHECK(!bs.loaded && bs.unloads == 1 && !rkb_registered_device() && !radeon_kms_layer_device() &&
+          radeon_kms_owner_state() == RADEON_KMS_PREPARED && saved_2d_intact() && !(m.config[4] & 4) &&
+          dma_live() == 0);
+    CHECK(rkb_stop() == 0 && !rkb_registered() && radeon_kms_owner_state() == RADEON_KMS_IDLE);
+    rkb_forget();
+    /* lost: radeon2d revokes its mapping while a client is open */
+    owner_board(0x4150, RK_BUS_AGP);
+    rkb_configure(&env);
+    CHECK(rkb_attach() == 0 && rkb_reserve() == 0 && radeon_kms_open(CLIENT_A, &f) == 0 &&
+          rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
+    rel[0].handle = h;
+    rkb_engine_invalidate();
+    CHECK(rk_cs(f, ib, 4, rel, 1) != 0 && radeon_kms_owner_state() == RADEON_KMS_LOST);
+    rkb_stats(&bs);
+    CHECK(bs.lost && rkb_service_lost() && rkb_engine_quarantined() && !rkb_selected());
+    radeon_kms_close(f);
+    rkb_unreserve();
+    rkb_stats(&bs);
+    CHECK(!bs.loaded && !radeon_kms_layer_device() && !(m.config[4] & 4) && dma_live() == 0 && m.freed_live == 0);
+    CHECK(rkb_stop() == 0);
+    rkb_configure(&env);
+    CHECK(!rkb_selected());   /* 3D stays off for the boot */
+    radeon_kms_owner_reset_for_test();
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("backend (radeon2d kms_owner.c via linuxdrm_ciuki_register): ID gate, QUERY layouts and refusals, a refused "
+           "section is transient, reserve loads the module in one balanced section with the CP stopped, a CS is one "
+           "session, PRESENT reaches radeon2d's scanout (clipped), unreserve unloads; a lost mapping quarantines the "
+           "engine and the service, unloads safely and keeps 3D off PASS\n");
+}
+
 static void test_failures(void)
 {
     struct radeon_kms_file *f = NULL;
@@ -1747,7 +2123,21 @@ static void test_failures(void)
     }
     /* An ID outside the list never reaches the module. */
     CHECK(load(0x5144, RK_BUS_AGP, 0) == -95);
-    printf("failures: missing firmware, odd firmware, dead CP, no BIOS, R100 ID: bounded, all released PASS\n");
+    /* Round 5: radeon.lockup_timeout must flag a hang inside the layer's
+     * bound on unbounded waits (10 s, two 500 ms check periods of margin). */
+    {
+        struct radeon_kms_params lp = params();
+        CHECK(lp.lockup_timeout_ms == 5000);
+        lp.lockup_timeout_ms = 0;
+        CHECK(load_with(0x4e44, RK_BUS_AGP, 0, &lp) == -22 && !radeon_kms_layer_device());
+        lp.lockup_timeout_ms = 8001;
+        CHECK(load_with(0x4e44, RK_BUS_AGP, 0, &lp) == -22 && !radeon_kms_layer_device());
+        lp.lockup_timeout_ms = 8000;
+        CHECK(load_with(0x4e44, RK_BUS_AGP, 0, &lp) == 0);
+        unload_and_check();
+    }
+    printf("failures: missing firmware, odd firmware, dead CP, no BIOS, R100 ID, lockup timeout 0/8001 refused: "
+           "bounded, all released PASS\n");
 }
 
 int main(int argc, char **argv)
@@ -1788,8 +2178,11 @@ int main(int argc, char **argv)
     test_triangle("tests/host/radeon_kms_r300_triangle.cs", "3D_DRAW_IMMD_2");
     test_triangle("tests/host/radeon_kms_r300_triangle_vbuf.cs", "3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2");
     test_present();
+    test_present_lockup();
     test_agp();
     test_owner();
+    test_owner_round5();
+    test_backend();
     test_failures();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);

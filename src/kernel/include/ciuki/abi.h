@@ -2033,7 +2033,12 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
  * (DTR drop) and monitors the line again until DISCONNECT. While no caller
  * is connected the state stays DIALING ("Monitoring"). Administrators only.
  * DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
- * User") and keeps the server answering. */
+ * User") and keeps the server answering.
+ * fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+ * user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+ * default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+ * Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+ * PPP Network phase (Terminate-Request, Disconnect User). */
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
 /* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
@@ -6286,6 +6291,26 @@ struct ciuki_drm_ioctl_ref {
     uint32_t data_bytes;
 };
 #define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+/* fx-svga round 4 (docs/design/gpu-platform-complete.md 4.8,
+ * f7-family-vmware-svga3d.md S14.4): the private PRESENT request of a
+ * whole Linux module's client, a CONTROL_REF whose resource is
+ * CIUKI_DRM_IOCTL_PRESENT (_IOW('C', 3, struct ciuki_drm_present); DRM's own
+ * ioctls are type 'd', so 'C' never collides) and whose argument is this
+ * record: width x height pixels of cpp bytes of a linear colour buffer
+ * object (GEM handle) of the caller, pitch bytes apart, from byte offset.
+ * The destination is the kernel owner's (the client's lease, origin 0,0 of
+ * the leased scanout), never the caller's. Without an owner implementation
+ * the answer is ENOTTY, Linux drm_ioctl's answer to a foreign ioctl type,
+ * and the client presents with the CPU. Nothing is copied back. */
+struct ciuki_drm_present {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

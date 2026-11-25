@@ -86,7 +86,13 @@ int ciuki_u_write(void *ctx, uint32_t a, const void *src, uint32_t n)
     memcpy(umem + (a - UBASE), src, n);
     return 0;
 }
-static const struct linuxdrm_user user = { NULL, ciuki_u_read, ciuki_u_write };
+/* struct linuxdrm_user carries 64-bit addresses (N-S1); the transport's
+ * (drm_user_copy, linuxdrm_adapter_test.c) are 32-bit. */
+static int u_read64(void *ctx, void *dst, linuxdrm_u64 a, uint32_t n)
+{ return a > UINT32_MAX ? -14 : ciuki_u_read(ctx, dst, (uint32_t)a, n); }
+static int u_write64(void *ctx, linuxdrm_u64 a, const void *src, uint32_t n)
+{ return a > UINT32_MAX ? -14 : ciuki_u_write(ctx, (uint32_t)a, src, n); }
+static const struct linuxdrm_user user = { NULL, u_read64, u_write64 };
 static uint32_t ualloc(uint32_t n)
 {
     uint32_t a = ubrk;

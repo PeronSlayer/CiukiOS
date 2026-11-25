@@ -9,6 +9,7 @@
 #include <GL/glext.h>
 #include "radeon_drm.h"
 #include "mesa_radeon_mock.h"
+#include "mesa_swap_control.inc"
 
 static void triangle(void)
 {
@@ -236,8 +237,12 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
         .color_pitch = m.config.color_pitch, .depth_pitch = m.config.depth_pitch, .texture = m.config.texture,
         .texture_bytes = m.config.texture_bytes, .framebuffer = fb, .framebuffer_bytes = 0x1000000,
         .opaque = &m, .ioctl = control};
-    struct cm_context *c = cm_create(&d, NULL);
-    assert(c);
+    test_vblank_bridge();
+    struct cm_context *unsupported=cm_create(&d,NULL);assert(unsupported);
+    assert(!cm_swap_control(unsupported) && cm_set_swap_interval(unsupported,1)==-95);
+    cm_destroy(unsupported);
+    d.wait_vblank=test_vblank;
+    struct cm_context *c=cm_create(&d,NULL);assert(c);
     glViewport(0, 0, 640, 480);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     GLuint textures[2];
@@ -298,6 +303,7 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
         assert(radeon_mesa_present(m.drm, 0, 1000) == -22);
     }
     glDeleteTextures(2, textures);
+    test_mesa_swap_control(c);
     cm_destroy(c);
     radeon_mesa_destroy(m.drm);
     assert(!m.allocations);

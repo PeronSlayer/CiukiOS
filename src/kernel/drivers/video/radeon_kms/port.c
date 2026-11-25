@@ -40,6 +40,11 @@ int radeon_kms_bind(const struct radeon_kms_platform *p)
     bound = true;
     if (!layer_services) {
         int r = linuxdrm_init(p->services);
+        /* Round 5: in the kernel the layer has one platform per boot,
+         * installed by linuxdrm_kernel_init (linuxdrm/kernel.c, idempotent,
+         * shared by every whole module: fx-svga's vmwgfx owner, radeon2d's
+         * kms_owner.c): already initialised is not a refusal. */
+        if (r == -EBUSY) r = 0;
         if (r) {
             bound = false;
             memset(&platform, 0, sizeof(platform));
@@ -144,16 +149,19 @@ void ciuki_radeon_kms_reg_write(u32 reg, u32 value)
     platform.write(platform.ctx, reg, value);
 }
 
-/* ---- the caller's memory for radeon_kms_ioctl (device.c) ------------------ */
-int ciuki_radeon_kms_user_read(void *ctx, void *dst, uint32_t address, uint32_t bytes);
-int ciuki_radeon_kms_user_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
+/* ---- the caller's memory for radeon_kms_ioctl (device.c) ------------------
+ * Round 5: the layer's struct linuxdrm_user carries 64-bit user addresses
+ * (fx-svga round 4, lead decision N-S1: upstream's __u64 user pointers; a
+ * CiukiOS client's 32-bit address is zero-extended). */
+int ciuki_radeon_kms_user_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes);
+int ciuki_radeon_kms_user_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
 {
     (void)ctx;
     if (!bound || !platform.copy_from_user) return -EFAULT;
     return (platform.copy_from_user)(platform.ctx, dst, address, bytes) ? -EFAULT : 0;
 }
-int ciuki_radeon_kms_user_write(void *ctx, uint32_t address, const void *src, uint32_t bytes);
-int ciuki_radeon_kms_user_write(void *ctx, uint32_t address, const void *src, uint32_t bytes)
+int ciuki_radeon_kms_user_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes);
+int ciuki_radeon_kms_user_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
 {
     (void)ctx;
     if (!bound || !platform.copy_to_user) return -EFAULT;
@@ -266,6 +274,14 @@ int ciuki_radeon_kms_platform_present(void *client, const struct radeon_kms_imag
 {
     if (!bound || !platform.present) return -EOPNOTSUPP;
     return platform.present(platform.ctx, client, image);
+}
+
+/* Round 5: the owner's engine section around a CS (radeon_kms_platform.engine);
+ * 0 without the hook. */
+int ciuki_radeon_kms_platform_engine(int begin);
+int ciuki_radeon_kms_platform_engine(int begin)
+{
+    return bound && platform.engine ? platform.engine(platform.ctx, begin) : 0;
 }
 
 const struct linuxdrm_platform *ciuki_radeon_kms_services(void);

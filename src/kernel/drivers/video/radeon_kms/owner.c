@@ -13,7 +13,24 @@
  * handler, timers, work items and TTM objects outlive a session); the CP
  * microcode comes through the kernel's firmware service (the layer's
  * request_firmware, gpu-platform-complete.md 12.6), which prepare uses to
- * prove the family's file is there before anything is touched. */
+ * prove the family's file is there before anything is touched.
+ *
+ * Round 5 (Codex review build/codex/review-r300-1.md; design section 13):
+ * - the CP runs only inside a 3D session, as radeon2d's R100/R200 transport
+ *   runs it only for a submission (radeon2d/mesa/transport.c): radeon2d's
+ *   idle proof refuses a nonzero CP_CSQ_CNTL (radeon2d/engine.c
+ *   idle_proof). Between sessions the CP is stopped with the upstream
+ *   r100_cp_disable and restarted with the upstream r100_cp_init
+ *   (radeon_kms_cp_park/_unpark: r300 suspend/resume's pair);
+ * - every step that touches the engine runs inside radeon2d's presenter
+ *   section (host->enter/leave), as each R100/R200 DRM operation does;
+ * - LOST disables the module's interrupt action and a handler still running
+ *   reads no pending interrupt, so upstream r100_irq_process's loop ends;
+ * - the LOST teardown stops the CP (through the lent mapping, proved by
+ *   reading CP_CSQ_CNTL back) or turns bus mastering off (proved by reading
+ *   the command register back) before the module frees its DMA memory, and
+ *   retains everything when neither can be proved;
+ * - no 3D heap, no 3D owner; radeon.agpmode other than -1 is refused (D15). */
 #include "owner.h"
 #include "linuxdrm.h"
 
@@ -27,6 +44,9 @@ static const unsigned int saved_2d[] = {
 };
 #define SAVED (sizeof(saved_2d) / sizeof(saved_2d[0]))
 #define MC_FB_LOCATION 0x0148u
+#define GEN_INT_STATUS 0x0044u /* radeon_reg.h RADEON_GEN_INT_STATUS */
+#define CP_CSQ_CNTL 0x0740u    /* radeon_reg.h RADEON_CP_CSQ_CNTL */
+#define PCI_COMMAND_MASTER 4u
 #define FIRMWARE_BYTES 2048u /* the ME RAM: 256 x 8 bytes (r100_cp_load_microcode) */
 
 static struct {
@@ -36,6 +56,9 @@ static struct {
     unsigned int family, flags;
     unsigned int saved[SAVED];
     int bound;
+    int depth;        /* nested enter of one 3D session (the CS section inside radeon2d's) */
+    int section;      /* radeon2d's presenter section is held */
+    int teardown;     /* LOST teardown through a mapping radeon2d still vouches for */
     const char *reason;
 } o;
 
@@ -44,6 +67,8 @@ static void lose(const char *reason)
     if (o.state == RADEON_KMS_LOST) return;
     o.state = RADEON_KMS_LOST;
     o.reason = reason;
+    /* The module's interrupt action off (finding 2); idempotent. */
+    if (o.bound) radeon_kms_lost();
     if (o.host.quarantine) o.host.quarantine(o.host.ctx, reason);
 }
 
@@ -55,34 +80,67 @@ static int usable(void)
     return (o.state == RADEON_KMS_LOADED || o.state == RADEON_KMS_ACTIVE || o.bound) && o.host.valid(o.host.ctx);
 }
 
+/* After LOST the device is reached only by the teardown, and only through a
+ * mapping radeon2d still vouches for. */
+static int reachable(void)
+{
+    if (o.state == RADEON_KMS_LOST) return o.teardown && o.host.valid(o.host.ctx);
+    return usable();
+}
+
 /* ---- the platform the port is bound to from load to unload ---------------- */
 static unsigned int p_read(void *ctx, unsigned int reg)
 {
     (void)ctx;
-    if (o.state == RADEON_KMS_LOST || !usable()) { lose("lent_mapping_invalid"); return 0xffffffffu; }
+    if (!reachable()) {
+        lose("lent_mapping_invalid");
+        /* Finding 2: upstream r100_irq_process loops while
+         * RADEON_GEN_INT_STATUS has a bit it handles (r100.c 792-824); a
+         * lost device reports none, so a handler that is running ends. */
+        return reg == GEN_INT_STATUS ? 0u : 0xffffffffu;
+    }
     return o.host.read(o.host.ctx, reg);
 }
 
 static void p_write(void *ctx, unsigned int reg, unsigned int value)
 {
     (void)ctx;
-    if (o.state == RADEON_KMS_LOST || !usable()) { lose("lent_mapping_invalid"); return; }
+    if (!reachable()) { lose("lent_mapping_invalid"); return; }
     o.host.write(o.host.ctx, reg, value);
 }
 
 static unsigned char p_read8(void *ctx, unsigned int reg)
 {
     (void)ctx;
-    if (o.state == RADEON_KMS_LOST || !usable() || !o.host.read8) { lose("lent_mapping_invalid"); return 0xff; }
+    if (!reachable() || !o.host.read8) { lose("lent_mapping_invalid"); return 0xff; }
     return o.host.read8(o.host.ctx, reg);
 }
 
 static void p_write8(void *ctx, unsigned int reg, unsigned char value)
 {
     (void)ctx;
-    if (o.state == RADEON_KMS_LOST || !usable() || !o.host.write8 || o.host.write8(o.host.ctx, reg, value))
+    if (!reachable() || !o.host.write8 || o.host.write8(o.host.ctx, reg, value))
         lose("lent_mapping_invalid");
 }
+
+/* radeon2d's presenter section around every step that touches the engine
+ * (optional hooks: the host tests drive the owner without them). */
+static int section_begin(void)
+{
+    if (o.section) return 0;
+    int e = o.host.enter ? o.host.enter(o.host.ctx) : 0;
+    if (!e) o.section = 1;
+    return e;
+}
+
+static void section_end(void)
+{
+    if (!o.section) return;
+    o.section = 0;
+    if (o.host.leave) o.host.leave(o.host.ctx);
+}
+
+static int p_engine(void *ctx, int begin);
 
 static void p_fault(void *ctx, const char *what, const char *file, int line)
 {
@@ -105,14 +163,25 @@ static int restore_2d(const char *why)
 }
 
 /* radeon2d is admitted with bus mastering off; upstream r100_cp_init set it
- * (pci_set_master) for the CP's ring, GART and write-back fetches. */
-static int bus_master_off(void)
+ * (pci_set_master) for the CP's ring, GART and write-back fetches. 1 when
+ * the command register reads back with bus mastering off. */
+static int bus_master_cleared(void)
 {
     unsigned int cmd = 0;
-    if (o.host.config && !o.host.config(o.host.ctx, 0, 4, 2, &cmd) && (cmd & 4u)) {
-        cmd &= ~4u;
-        if (o.host.config(o.host.ctx, 1, 4, 2, &cmd)) { lose("bus_master_unchanged"); return -5; }
+    if (!o.host.config || o.host.config(o.host.ctx, 0, 4, 2, &cmd)) return 0;
+    if (cmd & PCI_COMMAND_MASTER) {
+        cmd &= ~PCI_COMMAND_MASTER;
+        if (o.host.config(o.host.ctx, 1, 4, 2, &cmd)) return 0;
+        cmd = PCI_COMMAND_MASTER;
+        if (o.host.config(o.host.ctx, 0, 4, 2, &cmd)) return 0;
     }
+    return !(cmd & PCI_COMMAND_MASTER);
+}
+
+static int bus_master_off(void)
+{
+    if (!o.host.config) return 0;
+    if (!bus_master_cleared()) { lose("bus_master_unchanged"); return -5; }
     return 0;
 }
 
@@ -143,10 +212,15 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
         o.reason = "fb_location_not_aperture";
         return -19;
     }
-    if (o.host.heap_end && (o.host.heap_first >= o.host.heap_end || o.host.heap_end > o.host.aperture_bytes)) {
+    /* Finding 4: the TTM VRAM manager covers the owner's 3D heap only
+     * (gpu-platform-complete.md 4.4, 12.2): no heap, no 3D owner. */
+    if (!o.host.heap_end) { o.reason = "heap_absent"; return -19; }
+    if (o.host.heap_first >= o.host.heap_end || o.host.heap_end > o.host.aperture_bytes) {
         o.reason = "heap_outside_vram";
         return -19;
     }
+    /* Decision D15 (finding 6): the PCI GART until fx-gpuplat fixes N8. */
+    if (o.params.agpmode != -1) { o.reason = "agpmode_refused"; return -22; }
     /* The family's microcode file (r100_cp_init_microcode) through the
      * kernel's firmware service, the one the module's request_firmware uses. */
     const char *name = radeon_kms_firmware_name(family);
@@ -164,9 +238,20 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
     return 0;
 }
 
+static int load_section(void);
+
 int radeon_kms_owner_load(void)
 {
     if (o.state != RADEON_KMS_PREPARED) return o.state == RADEON_KMS_LOST ? -5 : -22;
+    int e = section_begin();
+    if (e) return e;                 /* refused section: nothing touched */
+    e = load_section();
+    section_end();
+    return e;
+}
+
+static int load_section(void)
+{
     if (!o.host.valid(o.host.ctx)) return -13;
     int e = o.host.idle(o.host.ctx);
     if (e) return e; /* nothing touched: the 2D engine stays radeon2d's */
@@ -179,7 +264,7 @@ int radeon_kms_owner_load(void)
         .aperture_base = o.host.aperture_base, .aperture_bytes = o.host.aperture_bytes,
         .aperture_window = o.host.aperture_window, .vram_heap_first = o.host.heap_first,
         .vram_heap_end = o.host.heap_end, .rom = o.host.rom, .rom_release = o.host.rom_release,
-        .present = o.host.present,
+        .present = o.host.present, .engine = p_engine,
     };
     p.ctx = o.host.ctx;
     e = radeon_kms_bind(&p);
@@ -208,6 +293,12 @@ int radeon_kms_owner_load(void)
         if (restore_2d("2d_idle_unproved") || bus_master_off()) return -5;
         return e;
     }
+    /* Finding 1: upstream r100_cp_init left the CP enabled (CP_CSQ_CNTL
+     * PRIBM_INDBM, r100.c 1214); radeon2d gets its engine back with the CP
+     * stopped (r100_cp_disable) until the first 3D session. */
+    e = radeon_kms_cp_park();
+    if (o.state == RADEON_KMS_LOST) return -5;
+    if (e) { lose("cp_park_failed"); return -5; }
     if (restore_2d("2d_idle_unproved")) return -5;
     o.state = RADEON_KMS_LOADED;
     return 0;
@@ -215,25 +306,94 @@ int radeon_kms_owner_load(void)
 
 int radeon_kms_owner_enter(void)
 {
+    if (o.state == RADEON_KMS_ACTIVE) { o.depth++; return 0; }
     if (o.state != RADEON_KMS_LOADED) return o.state == RADEON_KMS_LOST ? -5 : -22;
-    if (!o.host.valid(o.host.ctx)) { lose("lent_mapping_invalid"); return -5; }
-    int e = o.host.idle(o.host.ctx);
-    if (e) return e; /* nothing touched */
+    int e = section_begin();
+    if (e) return e;                 /* refused section: nothing touched */
+    if (!o.host.valid(o.host.ctx)) { lose("lent_mapping_invalid"); section_end(); return -5; }
+    e = o.host.idle(o.host.ctx);
+    if (e) { section_end(); return e; }   /* nothing touched */
     save_2d();
+    /* The CP restarted for the session (upstream r100_cp_init). */
+    e = radeon_kms_cp_unpark();
+    if (e || o.state == RADEON_KMS_LOST) {
+        lose("cp_restart_failed");
+        section_end();
+        return -5;
+    }
     o.state = RADEON_KMS_ACTIVE;
+    o.depth = 1;
     return 0;
 }
 
 int radeon_kms_owner_leave(void)
 {
-    if (o.state != RADEON_KMS_ACTIVE) return o.state == RADEON_KMS_LOST ? -5 : -22;
-    /* The CP drained (radeon_fence_wait_empty on the GFX ring) before the
-     * 2D engine is reprogrammed. */
-    int e = radeon_kms_idle();
-    if (o.state == RADEON_KMS_LOST) return -5;
-    if (e) { lose("cp_idle_unproved"); return -5; }
-    if (restore_2d("2d_idle_unproved")) return -5;
+    if (o.state != RADEON_KMS_ACTIVE) {
+        section_end();               /* a session lost inside: its section still ends */
+        return o.state == RADEON_KMS_LOST ? -5 : -22;
+    }
+    if (--o.depth > 0) return 0;
+    o.depth = 0;
+    /* Fences drained (D7 on a lockup), then the CP stopped (finding 1),
+     * before radeon2d's 2D engine is reprogrammed and proved idle. */
+    int e = radeon_kms_cp_park();
+    if (o.state != RADEON_KMS_LOST && e) lose("cp_idle_unproved");
+    if (o.state == RADEON_KMS_LOST) { section_end(); return -5; }
+    e = restore_2d("2d_idle_unproved");
+    section_end();
+    if (e) return -5;
     o.state = RADEON_KMS_LOADED;
+    return 0;
+}
+
+/* The module's CS section (radeon_kms_platform.engine): one 3D session,
+ * nested in one radeon2d may already hold. */
+static int p_engine(void *ctx, int begin)
+{
+    (void)ctx;
+    return begin ? radeon_kms_owner_enter() : radeon_kms_owner_leave();
+}
+
+/* Finding 3: a LOST module is unloaded only once the CP is proved stopped:
+ * through the lent mapping when radeon2d still vouches for it (the upstream
+ * r100_cp_disable, CP_CSQ_CNTL read back as 0), else by bus mastering off
+ * (the CP's ring, IB, GART and write-back cycles end at the bus; the
+ * command register read back). Neither proved: everything is retained
+ * (the device may still address it) and -5. */
+static int lost_teardown(void)
+{
+    int stopped = 0, mastered_off = 0;
+    if (o.host.valid(o.host.ctx)) {
+        o.teardown = 1;
+        radeon_kms_cp_halt();
+        unsigned int csq = o.host.read(o.host.ctx, CP_CSQ_CNTL);
+        stopped = csq == 0;
+        if (!stopped) o.teardown = 0;
+    }
+    if (!stopped) {
+        mastered_off = bus_master_cleared();
+        stopped = mastered_off;
+    }
+    if (!stopped) {
+        o.reason = "cp_stop_unproved";
+        return -5;
+    }
+    /* Bus mastering off: nothing the CP queued can complete any more. */
+    if (mastered_off) radeon_kms_fences_complete();
+    int e = radeon_kms_unload();
+    o.teardown = 0;
+    if (e) {
+        /* A BUG or a hung wait quarantined the layer's device: the layer
+         * keeps the module and everything it allocated (its files too) for
+         * the boot (gpu-platform-complete.md section 6). Permanent, as the
+         * SVGA owner's lost module (vmwgfx_owner.c): -5, not a transient
+         * -16. Otherwise a client is still open. */
+        if (linuxdrm_quarantined(radeon_kms_layer_device())) { o.reason = "module_retained"; return -5; }
+        return e;
+    }
+    (void)radeon_kms_unbind();
+    o.bound = 0;
+    if (!mastered_off && !bus_master_cleared()) return -5;
     return 0;
 }
 
@@ -241,15 +401,23 @@ int radeon_kms_owner_unload(void)
 {
     if (o.state != RADEON_KMS_LOADED && !(o.state == RADEON_KMS_LOST && o.bound))
         return o.state == RADEON_KMS_LOST ? 0 : -22;
-    int e = radeon_kms_unload();
-    if (e) return e;  /* a client is open: stays loaded */
+    int e = section_begin();
+    if (e) return e;
+    if (o.state == RADEON_KMS_LOST) {
+        e = lost_teardown();
+        section_end();
+        return e;
+    }
+    e = radeon_kms_unload();
+    if (e) { section_end(); return e; }  /* a client is open: stays loaded */
     (void)radeon_kms_unbind();
     o.bound = 0;
-    if (o.state == RADEON_KMS_LOST) return 0;
     /* radeon_device_fini stopped the CP (r100_cp_fini); radeon2d's 2D
      * context back and its engine proved idle. */
-    if (restore_2d("2d_idle_unproved")) return -5;
-    if (bus_master_off()) return -5;
+    e = restore_2d("2d_idle_unproved");
+    if (!e) e = bus_master_off();
+    section_end();
+    if (e) return -5;
     o.state = RADEON_KMS_PREPARED;
     return 0;
 }
@@ -279,6 +447,9 @@ void radeon_kms_owner_reset_for_test(void)
         (void)radeon_kms_unbind();
     }
     o.bound = 0;
+    o.depth = 0;
+    o.section = 0;
+    o.teardown = 0;
     o.state = RADEON_KMS_IDLE;
     o.reason = 0;
 }

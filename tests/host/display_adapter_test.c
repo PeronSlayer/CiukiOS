@@ -1,10 +1,11 @@
 /* Exercise the actual adapter's cursor-evidence orchestration without I/O.
- * The unused hardware registration sections are discarded by the linker.
+ * The runner extracts the exact production function before compiling it.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
 #include <ciuki/kernel.h>
-#include "../../src/kernel/drivers/video/s3savage/register.c"
+#include <ciuki/display_driver.h>
+#include "display_cursor_fixture.inc"
 volatile uint64_t g_ticks;
 static unsigned sets,moves,shows,hides;
 static bool fail_set;

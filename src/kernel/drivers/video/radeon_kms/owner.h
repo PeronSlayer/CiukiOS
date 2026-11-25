@@ -12,14 +12,24 @@
  *   IDLE -prepare-> PREPARED (identity, layout, the family's CP microcode
  *     through the kernel's firmware service; nothing touched)
  *   PREPARED -load-> LOADED (2D engine idle and its context saved, port
- *     bound to the lent accessors, upstream radeon_device_init: CP up, 2D
- *     context restored and idle re-proved; the CP is idle between sessions)
- *   LOADED -enter-> ACTIVE (one 3D session: 2D idle, 2D context saved)
- *   ACTIVE -leave-> LOADED (CP fences drained, 2D context restored, 2D idle)
+ *     bound to the lent accessors, upstream radeon_device_init: CP up, then
+ *     stopped again with the upstream r100_cp_disable (round 5), 2D context
+ *     restored and idle re-proved; the CP is stopped between sessions)
+ *   LOADED -enter-> ACTIVE (one 3D session: 2D idle, 2D context saved, the
+ *     CP restarted with the upstream r100_cp_init; nested enters count)
+ *   ACTIVE -leave-> LOADED (CP fences drained with the D7 reset policy, the
+ *     CP stopped, 2D context restored, 2D idle)
+ * Round 5: every DRM_IOCTL_RADEON_CS of a client is one session by itself
+ * (the module's engine hook, nested in a session radeon2d may hold), and
+ * each step that touches the engine (load, enter..leave, unload, the LOST
+ * teardown) runs inside radeon2d's presenter section (host->enter/leave),
+ * as each R100/R200 DRM operation does (radeon2d/mesa_owner.c section).
  *   LOADED -unload-> PREPARED (no client open: radeon_device_fini, port
  *     unbound, 2D context restored, bus mastering off)
  *   any -fault-> LOST (radeon2d quarantined: VESA fallback; every later
- *     request refused for the boot; stop unloads once no client is open).
+ *     request refused for the boot; the module's interrupt action disabled;
+ *     stop unloads once no client is open, after proving the CP stopped,
+ *     else keeps every DMA resource and answers -5).
  * The CiukiOS DRM wire reaches the loaded module through the layer's
  * adapter: radeon2d registers radeon_kms_layer_device() with
  * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1) while LOADED. */
@@ -61,13 +71,20 @@ struct radeon_kms_owner_host {
     void (*quarantine)(void *ctx, const char *reason);
     /* PRESENT (radeon_kms_platform.present): optional. */
     int (*present)(void *ctx, void *client, const struct radeon_kms_image *image);
+    /* Round 5: radeon2d's presenter section (the kernel: fbdev_render3d_enter
+     * of the owner's generation and fbdev_render3d_leave) around each step
+     * that touches the engine. enter: 0, or -errno when refused (nothing is
+     * touched then). Optional (the host tests may drive the owner without). */
+    int (*enter)(void *ctx);
+    void (*leave)(void *ctx);
     /* Module parameters; NULL: radeon_kms_default_params. */
     const struct radeon_kms_params *params;
 };
 
 /* Identity of the frozen list, MC_FB_LOCATION starting at BAR0 (the upstream
  * r300_mc_program then rewrites the same start: no display relocation,
- * decision D8), the 3D heap inside VRAM, and the family's CP microcode
+ * decision D8), a 3D heap inside VRAM (none: -19 "heap_absent", round 5),
+ * radeon.agpmode -1 (else -22 "agpmode_refused", D15), and the family's CP microcode
  * through services->firmware (radeon/R300_cp.bin or radeon/R420_cp.bin, a
  * non-zero multiple of 8 bytes, at most the 2 KiB of the ME RAM). -95 for
  * devices outside the list (R100/R200 stay with the DRI1 port), -19 for a
@@ -77,10 +94,11 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host);
  * could not be loaded or 3D is not accelerated (the module is unloaded
  * again); LOST when the lent mapping or the device failed underneath. */
 int radeon_kms_owner_load(void);
-/* LOADED -> ACTIVE: the 2D engine idle, its context saved. */
+/* LOADED -> ACTIVE: the 2D engine idle, its context saved, the CP running.
+ * In ACTIVE: one more nesting level. */
 int radeon_kms_owner_enter(void);
-/* ACTIVE -> LOADED: CP fences drained (bounded), 2D context restored and
- * re-proved idle. */
+/* The last nesting level: ACTIVE -> LOADED: CP fences drained (bounded,
+ * D7), the CP stopped, 2D context restored and re-proved idle. */
 int radeon_kms_owner_leave(void);
 /* LOADED -> PREPARED: -16 (EBUSY) while a client is open. */
 int radeon_kms_owner_unload(void);

@@ -113,3 +113,23 @@ round-3 table:
 Upstream defects absorbed by the glue: `radeon_driver_unload_kms` frees
 `rdev->agp` only when `rdev->rmmio` was mapped (radeon_kms.c 69-81: the
 `done_free` path leaks the AGP head); the glue frees it on both paths.
+
+## Round 5 (fx-r300, 2026-11-25)
+
+No upstream byte changed, no file added. One more build-level interposition
+(`build.py UNIT_DEFINES`), and the glue's use of further upstream functions:
+
+| Unit | Interposed call | Glue | Why |
+| --- | --- | --- | --- |
+| `radeon_cs.c` (603, 679: `radeon_cs_handle_lockup`), `radeon_gem.c` (261: `radeon_gem_handle_lockup`) | `radeon_gpu_reset` | `device.c` `ciuki_radeon_kms_gpu_reset` | a device the owner lost reads `0xffffffff`, and `radeon_ring_backup` (radeon_ring.c 304-330, reached from `radeon_gpu_reset`) indexes the ring with the read-back `rptr_save_reg` before masking it; the glue refuses the reset after LOST (-ENODEV) and otherwise calls the upstream function |
+
+Upstream functions the glue now calls (design f7-family-radeon-r300.md 13):
+`r100_cp_disable` and `r100_cp_init(rdev, 1024 * 1024)` (r300's suspend/resume
+pair, r300.c 1472 and 1422) to stop the CP between 3D sessions and restart it;
+`radeon_fence_driver_force_completion` + `radeon_fence_process` after bus
+mastering was proved off in a LOST teardown; `disable_irq_nosync` (the
+layer's) when the owner loses the device. The superseding glue table changes
+only in what `device.c` and `owner.c` do (see the design section); the
+CiukiOS defaults differ from upstream's module parameters in
+`radeon.lockup_timeout` (5000 ms, range 1..8000, decision D19b) and
+`radeon.agpmode` (only -1 admitted, D15).

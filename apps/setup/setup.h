@@ -117,6 +117,15 @@ struct st_host {
     /* Current local-RTC offset in seconds; -ENOTSUP for a UTC RTC. Setup
      * preserves this wall calendar when choosing its initial zone. */
     int (*rtc_offset)(void *, int32_t *seconds);
+    /* fx-testerlogs round 2 (review finding 7): USB only, like write_file,
+     * but the bytes go to a new exclusively created temporary file in the
+     * same folder, which is synced and renamed over `path` only when
+     * complete (one FAT rename-replace transaction). Any failure removes the
+     * temporary and leaves an earlier file at `path` as it was. */
+    int (*publish_file)(void *, const char *path, const char *buf, size_t length);
+    /* fx-testerlogs round 2 (review finding 9): read-only raw sectors of
+     * ATA disk `disk` (slot * 2 + unit), absolute LBA; never writes. */
+    int (*read_sectors)(void *, unsigned disk, uint64_t lba, uint32_t count, void *buf);
 };
 /* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
 struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
@@ -314,6 +323,9 @@ int st_view_click(struct st_view *, int x, int y);  /* entry index or -1 */
 const char *st_pool(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* rescue.c */
 int st_rescue_copy(struct st_app *, char *result, size_t cap);
+/* fx-testerlogs: CIUKILOG.ZIP (apps/hwreport/bundle.h) from the installed disk to the USB volume:
+ * machine, held and profile logs, the raw boot status and black box; published only when complete. */
+int st_rescue_collect(struct st_app *, char *result, size_t cap);
 int st_save_report(struct st_app *, char *result, size_t cap);
 int st_usb_volume(const struct st_app *);   /* index in volumes[] of the first USB FAT volume, or -1 */
 /* accounts.c (sec-user-02): seed recipe and confirmed lost-password repair */

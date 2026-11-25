@@ -86,13 +86,14 @@ struct help_app {
     void (*quit)(void *host); void *host;
     void (*printing)(void *host, const char *title, const char *text, size_t length);
     void (*about)(void *host);   /* fx-aboutui: opens the desktop's one About CiukiOS window */
+    void (*collect)(void *host); /* fx-testerlogs: opens Collect logs for CiukiOS */
     int (*reopen_back)(struct help_app *, const struct help_location *);
     int (*reload_current)(struct help_app *, const struct help_location *);
     int (*external_open)(struct help_app *, const char *); /* 0 native, 1 handed off, -errno */
-    struct du_menu menus[4]; struct du_menu_item file_items[5], edit_items[2], help_items[3], option_items[6];
+    struct du_menu menus[4]; struct du_menu_item file_items[5], edit_items[2], help_items[4], option_items[6];
     struct du_item tabs[3];
 };
-enum { H_M_OPEN = 1, H_M_EXIT, H_M_COPY, H_M_SELALL, H_M_ABOUT, H_M_BACK, H_M_HELP, H_M_FORWARD, H_M_PRINT, H_M_REFRESH, H_M_PANE, H_M_LOCATE,
+enum { H_M_OPEN = 1, H_M_EXIT, H_M_COPY, H_M_SELALL, H_M_ABOUT, H_M_BACK, H_M_HELP, H_M_FORWARD, H_M_PRINT, H_M_REFRESH, H_M_PANE, H_M_LOCATE, H_M_COLLECT,
        H_TABS = 100, H_TREE, H_INDEX_EDIT, H_INDEX_LIST, H_SEARCH_EDIT, H_SEARCH_GO, H_SEARCH_LIST, H_TEXT, H_STATUS, H_BACK,
        H_LINKS, H_LINK_LABEL, H_WIZARD, H_WIZ_BACK, H_WIZ_NEXT, H_WIZ_CANCEL, H_WIZ_YES, H_WIZ_NO,
        H_PAGE_SCROLL, H_INDEX_LABEL, H_SEARCH_LABEL, H_DISPLAY, H_D_OPEN = 200, H_D_INFO, H_D_POPUP };

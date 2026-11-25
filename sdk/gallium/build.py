@@ -26,6 +26,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -44,7 +45,11 @@ LIBDRM = ROOT / 'third_party/libdrm-2.4.110-radeon'
 # meson does, inside --start-group/--end-group (the glue comes first).
 LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse41', 'libglsl', 'libglcpp',
               'libgallium', 'libws_null', 'libsoftpipe', 'libnir', 'libcompiler', 'libglapi_static',
-              'libmesa_format', 'libmesa_util']
+              'libmesa_format', 'libmesa_util',
+              # fx-svga round 2: the svga pipe driver and its DRM winsys (Mesa's
+              # libgallium_dri links them for -Dgallium-drivers=svga:
+              # src/gallium/targets/dri/meson.build, driver_svga).
+              'libsvga', 'libsvgadrm']
 
 # Lane archives (fx-r300): the Gallium r300 driver, the radeon DRM winsys and
 # upstream's video stub (manifest libraries after the core, see
@@ -61,7 +66,26 @@ LANE_LINK = ['libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon']
 # family (r300.c, on the personality since round 3; its round-2 thin
 # personality drm_thin.c is gone).
 GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'drm_wire.c', '../mesa/device.c',
-        'r300.c']
+        'r300.c',
+        # fx-svga round 2: the VMware SVGA3D family; round 3: the buffer
+        # object behind its READ transfers (the GPU present, decision S11.2).
+        'svga.c', 'svga_transfer.c']
+
+# Forced includes per library (C units only). fx-svga round 2: the svga/drm
+# winsys maps buffer objects with os_mmap/os_munmap on its DRM descriptor
+# (vmw_screen_ioctl.c:691, :664, :717; util/os_mman.h inlines mmap/munmap),
+# bound to the libdrm personality by drm_platform.h as
+# docs/design/gpu-platform-complete.md 7.4 specifies (listed in
+# third_party/mesa-21.3.9/PATCHES.md). Its other descriptor calls (fstat,
+# os_dupfd_cloexec, close) act on the personality's real descriptor.
+# fx-r300 round 3: the radeon winsys maps buffer objects with os_mmap on its
+# DRM descriptor the same way (src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473,
+# unmaps at 373 and 605; os_mmap is mmap, src/gallium/auxiliary/os/os_mman.h:61-62);
+# drm_platform.h turns a mapping of a DRM descriptor into a CG_DRM_IOCTL_MAP
+# request and hands every other mapping to the C library. libr300 and
+# libdrm_radeon (radeon_surface.c) map nothing.
+LIBRARY_FORCED_INCLUDES = {'libsvgadrm': ['-include', str(HERE / 'drm_platform.h')],
+                           'libradeonwinsys': ['-include', str(HERE / 'drm_platform.h')]}
 
 # Host-profile adaptations of the build host (glibc 2.43+ with clang), applied
 # to every C unit; the vendored bytes are unchanged (third_party/mesa-21.3.9/PATCHES.md).
@@ -87,12 +111,9 @@ UPSTREAM_SANITIZE = ['-fno-sanitize=null,object-size']
 # translate_sse vertex-fetch code generator: emit_1i (line 194-199) stores a
 # 32-bit immediate at the current byte of the instruction stream, which is
 # how x86 encodes it; UBSan's `alignment` check reports every such store.
-# st_glsl_to_tgsi.cpp: st_translate_program over-reads its fragment caller's
-# input map by 32 bytes (compat/asan-ignorelist.txt has the lines); only the
-# TGSI path of the r300 lane reaches it. ASan is lifted for that function only.
-UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment'],
-                 'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp':
-                     ['-fsanitize-ignorelist=' + str(HERE / 'compat/asan-ignorelist.txt')]}
+# (fx-r300's round-3 ASan exemption of st_translate_program is gone: the
+# listed patch below bounds that copy, so the r300 TGSI path runs fully checked.)
+UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-sanitize=alignment']}
 
 
 # Per-library exemptions of the lane libraries. libr300: the r300 shader
@@ -103,16 +124,20 @@ UNIT_SANITIZE = {'src:src/gallium/auxiliary/rtasm/rtasm_x86sse.c': ['-fno-saniti
 # real access checked.
 LIBRARY_SANITIZE = {'libr300': ['-fno-sanitize=nonnull-attribute']}
 
-# Per-library forced includes of the lane libraries (every profile). The
-# radeon winsys maps buffer objects with os_mmap on its DRM descriptor
-# (src/gallium/winsys/radeon/drm/radeon_drm_bo.c:473, unmaps at 373 and 605;
-# os_mmap is mmap, src/gallium/auxiliary/os/os_mman.h:61-62): fx-gpuplat's
-# drm_platform.h binds mmap/munmap to the module's libdrm personality
-# (cg_drm_mmap/cg_drm_munmap, cg_drm.h), which turns a mapping of a DRM
-# descriptor into a CG_DRM_IOCTL_MAP request and hands every other mapping to
-# the C library. libr300 and libdrm_radeon (radeon_surface.c) map nothing.
-# Listed in third_party/mesa-21.3.9/PATCHES.md (fx-r300, round 3).
-LIBRARY_FORCED_INCLUDE = {'libradeonwinsys': ['-include', str(HERE / 'drm_platform.h')]}
+# Listed changes to upstream code (third_party/mesa-21.3.9/PATCHES.md,
+# "Changes to upstream files"): unified diffs against the vendored tree,
+# applied exactly (--fuzz=0) to a copy in build/external, which every
+# profile and tier compiles in place of the vendored file; the vendored
+# files stay byte-identical to the release archive. The copy is compiled
+# with -iquote of the vendored file's directory, so its quoted includes
+# resolve as they do for the original.
+# fx-svga round 3 (decision S11.13 of docs/design/f7-family-vmware-svga3d.md):
+# st_translate_program copied sizeof its own inputMapping[VARYING_SLOT_TESS_MAX]
+# from the caller's smaller array (st_glsl_to_tgsi.cpp:6705; callers
+# st_program.c:626 VERT_ATTRIB_MAX, :1058 VARYING_SLOT_MAX): the copy takes
+# only the caller's entries. No sanitizer exemption remains for it.
+PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch',)}
+PATCHED = ROOT / 'build/external/mesa-21.3.9-ciuki'
 
 
 def manifest():
@@ -248,6 +273,28 @@ def _source(ref, gen):
     return (MESA if kind == 'src' else gen) / rel
 
 
+def patched(ref):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the vendored
+    file or a patch changes."""
+    rel = ref.split(':', 1)[1]
+    src = MESA / rel
+    patches = [HERE / 'patches' / n for n in PATCHES[ref]]
+    key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + '.stamp')
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + '.new')
+    shutil.copyfile(src, staging)
+    for patch in patches:
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    os.replace(staging, out)
+    stamp.write_text(json.dumps({'key': key}) + '\n')
+    return out
+
+
 def _toolchain(lang):
     return {'c': 'clang', 'asm': 'clang', 'c++': 'clang++'}[lang]
 
@@ -268,14 +315,17 @@ def unit_commands(folder, profile='host', sanitize=False, m=None):
                 flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE + UPSTREAM_SANITIZE + ['-g']
             else:
                 flags += ['-g']
-            extra = HOST_C_EXTRA if g['lang'] == 'c' else []
+            extra = HOST_C_EXTRA + LIBRARY_FORCED_INCLUDES.get(lib, []) if g['lang'] == 'c' else []
             includes = [a for ref in g['includes'] for d in _includes(ref, gen, lib) for a in ('-I', d)]
             for src in g['sources']:
                 path = _source(src, gen)
+                quote = []
+                if src in PATCHES:
+                    quote = ['-iquote', str(path.parent)]
+                    path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) + LIBRARY_SANITIZE.get(lib, []) if sanitize else []
-                forced = LIBRARY_FORCED_INCLUDE.get(lib, [])
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *forced, *includes,
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
                        '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     return out + libdrm_commands(folder, sanitize)
@@ -352,6 +402,9 @@ def glue_command(folder, source, sanitize=False, m=None):
     includes += ['-isystem', str(MESA / 'src/gallium/drivers'), '-isystem', str(MESA / 'src/gallium/winsys')]
     # The personality implements libdrm 2.4.110's xf86drm.h API for radeon_drm.h ioctls.
     includes += [a for d in LANE_SYSTEM_INCLUDES['/usr/include/libdrm'] for a in ('-isystem', str(d))]
+    # fx-svga round 2: svga_winsys.h and the SVGA device headers it includes.
+    includes += ['-isystem', str(MESA / 'src/gallium/drivers/svga'),
+                 '-isystem', str(MESA / 'src/gallium/drivers/svga/include')]
     obj = folder / 'obj' / 'glue' / (Path(source).stem + '.o')
     cmd = ['clang', *flags, *m['host_profile']['defines'], *HOST_C_EXTRA, *includes,
            '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(HERE / source), '-o', str(obj)]

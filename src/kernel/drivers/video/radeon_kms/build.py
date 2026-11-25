@@ -31,8 +31,9 @@ request_firmware are the layer's compiled services (round 3's thin ttm.c
 and the family's DMA, firmware and interrupt glue are gone);
 drm_gem_ttm_helper.c (Linux's drm_ttm_helper, which the layer does not
 compile) is vendored and compiled unchanged here; CONFIG_AGP is the layer's,
-so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the two
-call-site interpositions (no upstream byte changes; PATCHES.md round 4)."""
+so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the
+call-site interpositions (no upstream byte changes; PATCHES.md rounds 4
+and 5)."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import re
@@ -76,6 +77,15 @@ UNIT_DEFINES = {
     "radeon_ttm.c": ["-Dttm_range_man_init_nocheck=ciuki_radeon_kms_range_man_init",
                      "-Dttm_range_man_fini_nocheck=ciuki_radeon_kms_range_man_fini"],
     "radeon_agp.c": ["-Dagp_copy_info=ciuki_radeon_kms_agp_copy_info"],
+    # Round 5 (review finding 3): the lockup paths of the ioctls
+    # (radeon_cs.c 603/679 radeon_cs_handle_lockup, radeon_gem.c 261
+    # radeon_gem_handle_lockup) reach radeon_gpu_reset through device.c's
+    # ciuki_radeon_kms_gpu_reset, which refuses once the owner lost the
+    # device: radeon_ring_backup indexes the ring with the read-back
+    # rptr_save_reg before masking it (radeon_ring.c 304-330), and a lost
+    # device reads 0xffffffff.
+    "radeon_cs.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    "radeon_gem.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
 }
 
 # Every undefined symbol of the compiled units belongs to exactly one class

@@ -1,0 +1,112 @@
+[
+  {
+    "path": "sound/pci/emu10k1/Makefile",
+    "bytes": 579,
+    "git_blob_sha1": "1f325abcb3ef43813a9e4d9806f0cf8688565e87"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1.c",
+    "bytes": 6841,
+    "git_blob_sha1": "dadeda7758ceebce94d6205d38b0807b1e6c5587"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1_callback.c",
+    "bytes": 12382,
+    "git_blob_sha1": "ef26e4d3e2a3bcf1e4f362780b9d142b25233e81"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1_main.c",
+    "bytes": 54917,
+    "git_blob_sha1": "5b8a5ba825bdb2555cec7a13def744b062b50fa5"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1_patch.c",
+    "bytes": 4398,
+    "git_blob_sha1": "806b4f95cad1600a9990d6f1f8bec5df9509eb48"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1_synth.c",
+    "bytes": 2348,
+    "git_blob_sha1": "68dfcb24b889266711db572ec1cc988e1f3ef0ce"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1_synth_local.h",
+    "bytes": 846,
+    "git_blob_sha1": "11373695344b1512dbcf1b6008c8bf1741619a1b"
+  },
+  {
+    "path": "sound/pci/emu10k1/emu10k1x.c",
+    "bytes": 46596,
+    "git_blob_sha1": "89043392f3ec73796eaedd612891a8227192aa5c"
+  },
+  {
+    "path": "sound/pci/emu10k1/emufx.c",
+    "bytes": 96217,
+    "git_blob_sha1": "03efc317e05f78d67d2ec9ce12c9e087a0bd05e2"
+  },
+  {
+    "path": "sound/pci/emu10k1/emumixer.c",
+    "bytes": 71253,
+    "git_blob_sha1": "05b98d9b547b2a9ffd063649311887693b1b20de"
+  },
+  {
+    "path": "sound/pci/emu10k1/emumpu401.c",
+    "bytes": 10406,
+    "git_blob_sha1": "747c34b3d566a4f3de3f24e916d4105cfdc3f149"
+  },
+  {
+    "path": "sound/pci/emu10k1/emupcm.c",
+    "bytes": 57654,
+    "git_blob_sha1": "1bf6e3d652f81448a563edc9c930b84eadcef5f0"
+  },
+  {
+    "path": "sound/pci/emu10k1/emuproc.c",
+    "bytes": 25352,
+    "git_blob_sha1": "737c28d31b41a39a4ca1ddb335df6b907c8e8a30"
+  },
+  {
+    "path": "sound/pci/emu10k1/io.c",
+    "bytes": 21190,
+    "git_blob_sha1": "b60ab5671e00dccbf77397fce3cae8fe37ca78e3"
+  },
+  {
+    "path": "sound/pci/emu10k1/irq.c",
+    "bytes": 4842,
+    "git_blob_sha1": "71aa90b9cc88875dffcbeea75ccc4e4e453ff6d0"
+  },
+  {
+    "path": "sound/pci/emu10k1/memory.c",
+    "bytes": 17574,
+    "git_blob_sha1": "d29711777161c3559bd95d72599c74c3d157b84e"
+  },
+  {
+    "path": "sound/pci/emu10k1/p16v.c",
+    "bytes": 26158,
+    "git_blob_sha1": "a9a75891f1da4716d0df1568a10a8fe9f36e2d57"
+  },
+  {
+    "path": "sound/pci/emu10k1/p16v.h",
+    "bytes": 12607,
+    "git_blob_sha1": "95ab8071751b7bdcf2f6fe12caa5ef1a272931a7"
+  },
+  {
+    "path": "sound/pci/emu10k1/p17v.h",
+    "bytes": 7673,
+    "git_blob_sha1": "ee4f4ab4b79cd731d841dda239d6c35a3b6d62db"
+  },
+  {
+    "path": "sound/pci/emu10k1/timer.c",
+    "bytes": 2317,
+    "git_blob_sha1": "bb2478319361a8d395d9ac70abd1bd1117e55816"
+  },
+  {
+    "path": "sound/pci/emu10k1/tina2.h",
+    "bytes": 752,
+    "git_blob_sha1": "e3fcb290271ccd39846268d558284fbd37d3e55b"
+  },
+  {
+    "path": "sound/pci/emu10k1/voice.c",
+    "bytes": 3522,
+    "git_blob_sha1": "77fb5427aaed587092f0aa1ca26a1f0939b20836"
+  }
+]

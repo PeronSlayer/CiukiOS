@@ -61,6 +61,7 @@ struct fake {
     uint64_t vram, gart;
     unsigned version, info, info_einval, gem_info, gem_create, gem_close, set_tiling, get_tiling, mmap,
         wait_idle, busy, cs, cs_dw, cs_relocs, userptr, other, size_mismatch, bad_close, bad_reloc, bad_packet;
+    int busy_forever;   /* round 5: GEM_BUSY always answers -EBUSY */
     unsigned live, max_live;
     uint32_t next;
     unsigned char handle[HANDLES];
@@ -481,7 +482,9 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
         struct drm_radeon_gem_busy *b = arg;
         f->busy++;
         b->domain = RADEON_GEM_DOMAIN_VRAM;
-        return 0;
+        /* Round 5: an object that stays busy (radeon_gem_busy_ioctl answers
+         * -EBUSY while a fence is pending, radeon_gem.c:525-540). */
+        return f->busy_forever ? -EBUSY : 0;
     }
     case DRM_IOCTL_RADEON_GEM_USERPTR: {
         /* radeon_gem.c radeon_gem_userptr_ioctl: writable without
@@ -840,6 +843,31 @@ static void present_refusals(void) {
     fake_fini(&f);
 }
 
+/* Round 5 (review finding 5): the present's wait for its blit has no
+ * private deadline: with an object GEM_BUSY keeps reporting busy, the wait
+ * is the kernel's GEM_WAIT_IDLE (whose lockup path is the D7 reset), not a
+ * 2 s GEM_BUSY poll that gives up with -ETIMEDOUT. */
+static void present_wait(void) {
+    static unsigned char memory[64 * 4 * 32 + 64];
+    glClear_t *Clear = proc("glClear");
+    struct fake f;
+    fake_init(&f, 0x4150);
+    f.gb_pipes = 1;
+    struct cm_display d = display(&f, 0, memory, sizeof(memory) - 64);
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    Clear(GL_COLOR_BUFFER_BIT);
+    f.busy_forever = 1;
+    unsigned waits = f.wait_idle;
+    int e = cm_swap(c);
+    f.busy_forever = 0;
+    printf("  present wait: %d, GEM_WAIT_IDLE %u, presents %u\n", e, f.wait_idle - waits, f.presents);
+    assert(e == 0 && f.presents == 1 && f.wait_idle > waits);
+    cm_destroy(c);
+    assert(f.live == 0 && f.bad_close == 0);
+    fake_fini(&f);
+}
+
 int r300_seam_case(void); /* gallium_r300_seam.c */
 
 int main(void) {
@@ -934,6 +962,7 @@ int main(void) {
     }
     present_formats();
     present_refusals();
+    present_wait();
     printf("PASS present: SwapBuffers/glFinish blit into a linear GTT object and one CG_DRM_IOCTL_PRESENT per "
            "frame (XRGB8888 and RGB565, after the blit stream was submitted, target reused, closed with the "
            "screen); kernel refusals reach cm_swap and cm_cost.error; display memory untouched\n");

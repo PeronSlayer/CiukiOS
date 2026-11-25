@@ -274,11 +274,11 @@
      "basis": "native Trio64 engine on an eligible VBE mode; no whole DDX (fx-cxhwmatrix: base-display regression row)"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D/video chip without a 3D engine; not in the lead's not-applicable list: lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -1391,7 +1391,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "same Gallium r300 route; post-2004 breadth needs a scope decision"
+     "basis": "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)"
     },
     "direct3d": {
      "tier": "absent",
@@ -1921,7 +1921,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: scope decision"
+     "basis": "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)"
     },
     "direct3d": {
      "tier": "absent",
@@ -2047,7 +2047,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0144"
+     "device": "0144",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2057,7 +2059,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0146"
+     "device": "0146",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2067,12 +2071,16 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0148"
+     "device": "0148",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0149"
+     "device": "0149",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2102,7 +2110,9 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0160"
+     "device": "0160",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2117,37 +2127,51 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0163"
+     "device": "0163",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0164"
+     "device": "0164",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0165"
+     "device": "0165",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0166"
+     "device": "0166",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0167"
+     "device": "0167",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0168"
+     "device": "0168",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0169"
+     "device": "0169",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2172,42 +2196,58 @@
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0221"
+     "device": "0221",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0222"
+     "device": "0222",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0240"
+     "device": "0240",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0241"
+     "device": "0241",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0242"
+     "device": "0242",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0244"
+     "device": "0244",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0245"
+     "device": "0245",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
      "vendor": "10de",
-     "device": "0247"
+     "device": "0247",
+     "scope": "beyond-baseline",
+     "scope_basis": "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
     },
     {
      "bus": "pci",
@@ -2421,12 +2461,22 @@
      "basis": "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "architecture is resolved at run time (NV18 PCX 4300 vs NV3x/NV4x); tier follows the probed chip"
+     "tier": "runtime",
+     "basis": "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
+     "runtime_families": {
+      "NV04-NV05": "display.nvidia.nv04",
+      "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+     }
     },
     "direct3d": {
-     "tier": "undecided",
-     "basis": "follows the probed chip"
+     "tier": "runtime",
+     "basis": "follows the detected architecture; no architecture in manifest means unresolved",
+     "runtime_families": {
+      "NV04-NV05": "display.nvidia.nv04",
+      "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+     }
     }
    },
    "ids": [
@@ -2557,8 +2607,8 @@
    },
    "functions": {
     "2d": {
-     "tier": "absent",
-     "basis": "no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on the primary adapter (directive fx-tdfxold)"
+     "tier": "not-applicable",
+     "basis": "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on the primary adapter (directive fx-tdfxold)"
     },
     "opengl": {
      "tier": "absent",
@@ -3271,11 +3321,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native FIFO 2D; whole VMware DDX absent"
+     "basis": "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "direct SVGA3D lifecycle and FIFO submission backend, no Gallium svga/vmwgfx; a matching ID does not prove 3D caps (docs/design/f7-family-vmware-svga3d.md)"
+     "basis": "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3289,7 +3339,9 @@
      "device": "0405",
      "label": "SVGA II"
     }
-   ]
+   ],
+   "upstream": "xf86-video-vmware 13.4.0, Linux v6.1.100 drivers/gpu/drm/vmwgfx, MG21 svga",
+   "notes": "R3-4 (lead 2026-11-25, recorded as it is): the DDX attaches only at its default mode or larger (vmware.c:630-643, VMW_MIN_INITIAL 800x600); a smaller firmware desktop gets no 2D owner (software renderer, no 3D)."
   },
   {
    "id": "display.neomagic",
@@ -3310,11 +3362,11 @@
      "basis": "native 2D on an eligible VBE mode"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D-only chips; not in the lead's not-applicable list: lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -3385,11 +3437,11 @@
      "basis": "native HiQV 2D"
     },
     "opengl": {
-     "tier": "undecided",
-     "basis": "2D-only chips; lead confirmation pending"
+     "tier": "not-applicable",
+     "basis": "no 3D engine (Round 2 lead decision 2026-11-25)"
     },
     "direct3d": {
-     "tier": "undecided",
+     "tier": "not-applicable",
      "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
     }
    },
@@ -3539,7 +3591,7 @@
   {
    "id": "audio.nvidia.nforce",
    "class": "audio",
-   "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 audio",
+   "name": "NVIDIA nForce / nForce2 / nForce3 audio",
    "bus": "pci",
    "owner": {
     "driver": "ac97",
@@ -3590,7 +3642,149 @@
      "device": "008a",
      "label": "MCP2S/nForce2 400"
     }
-   ]
+   ],
+   "notes": "MCP04/CK804/MCP51 share the upstream DEVICE_NFORCE layout; separate row audio.nvidia.mcp."
+  },
+  {
+   "id": "audio.nvidia.mcp",
+   "class": "audio",
+   "name": "NVIDIA MCP04 / CK804 (nForce4) / MCP51 audio",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "DEVICE_NFORCE transport and firmware pin/bitmap route proof (docs/validation/fx-audioroute.md)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "003a",
+     "label": "MCP04"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0059",
+     "label": "CK804"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "026b",
+     "label": "MCP51"
+    }
+   ],
+   "notes": "Host register models only; analogue/IRQ/firmware qualification requires real boards or tester logs."
+  },
+  {
+   "id": "audio.intel.ich-esb-440mx",
+   "class": "audio",
+   "name": "Intel 6300ESB / ICH6 / ICH7 / ESB2 and 440MX AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "D30IP/D30IR firmware routing; 6300ESB D31:F5; 440MX UC DMA cache lease (docs/validation/fx-audioroute.md)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "copied capture, 440MX UC DMA cache lease"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "25a6",
+     "label": "6300ESB"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "266e",
+     "label": "ICH6"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "27de",
+     "label": "ICH7"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2698",
+     "label": "ESB2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "7195",
+     "label": "440MX"
+    }
+   ],
+   "notes": "Host register/cache models only; real 440MX erratum relief and firmware routes need boards/tester logs."
+  },
+  {
+   "id": "audio.amd.amd768-8111",
+   "class": "audio",
+   "name": "AMD-768 / AMD-8111 AC'97",
+   "bus": "pci",
+   "owner": {
+    "driver": "ac97",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/ac97.c",
+     "symbol": "supported"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "DEVICE_INTEL layout with amd756/8111 PIRQ readback (docs/validation/fx-audioroute.md)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "shared AC97 copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "7445",
+     "label": "AMD-768"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1022",
+     "device": "746d",
+     "label": "AMD-8111"
+    }
+   ],
+   "notes": "Host router/transport fixtures only; board/tester IRQ and analogue evidence outstanding."
   },
   {
    "id": "audio.ali.m5455",
@@ -3825,8 +4019,8 @@
      "basis": "physical ISA DSP/DMA engine; fixed fallback resources must match the board"
     },
     "audio_capture": {
-     "tier": "undecided",
-     "basis": "capture path not recorded in the matrix: lead review"
+     "tier": "implemented",
+     "basis": "16-bit ADC on DMA5 with copied capture (sb16.c sb_input_*)"
     }
    },
    "ids": [
@@ -3835,7 +4029,8 @@
      "driver": "sb16",
      "label": "Sound Blaster 16 (legacy ISA)"
     }
-   ]
+   ],
+   "notes": "Only the jumpered/firmware-configured 220h/IRQ5/DMA1/DMA5 resources are admitted; ISA PnP enumeration (CTL00xx, AWE32/64) and the EMU8000 synth are absent."
   },
   {
    "id": "audio.ess.maestro",
@@ -3880,7 +4075,117 @@
      "label": "Maestro-2E"
     }
    ],
-   "notes": "Maestro3, Solo1 and AudioDrive are other engines (no driver)."
+   "notes": "Maestro3/Allegro: audio.ess.maestro3; Solo-1: audio.ess.solo1; ISA AudioDrive chips have no driver."
+  },
+  {
+   "id": "audio.ess.maestro3",
+   "class": "audio",
+   "name": "ESS Maestro3 / Allegro / Canyon3D-2",
+   "bus": "pci",
+   "owner": {
+    "driver": "maestro3",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/maestro3/native.c",
+     "symbol": "maestro3_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "unmodified Linux v6.12 sound/pci/maestro3.c + ASSP firmware over native glue (docs/design/fx-audioqual-maestro3.md)"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "upstream ADC1 client, copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1988",
+     "label": "Allegro-1 (ES1988)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1989",
+     "label": "Allegro (ES1989)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1990",
+     "label": "Canyon3D-2LE"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1992",
+     "label": "Canyon3D-2"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1998",
+     "label": "Maestro3 (ES1998)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1999",
+     "label": "Maestro3-1"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "199a",
+     "label": "Maestro3 HW"
+    },
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "199b",
+     "label": "Maestro3-2"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/maestro3.c (git blob f4d21197); linux-firmware 20241110 ess/maestro3_assp_*.fw",
+   "notes": "Hardware-volume buttons only reset their counters (no ALSA control table); MPU-401 is not enabled upstream either."
+  },
+  {
+   "id": "audio.ess.solo1",
+   "class": "audio",
+   "name": "ESS Solo-1 (ES1938/ES1946/ES1969)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/es1938.c",
+     "symbol": "snd_es1938_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no driver; Linux v6.12 sound/pci/es1938.c is the port source"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no driver"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "125d",
+     "device": "1969",
+     "label": "Solo-1"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/es1938.c"
   },
   {
    "id": "audio.ensoniq.es1370",
@@ -4048,39 +4353,10 @@
      "bus": "pci",
      "vendor": "1106",
      "device": "3059",
-     "revision": "20-20",
-     "label": "VT8233"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "30-30",
-     "label": "VT8233C"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "40-40",
-     "label": "VT8233A"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "50-50",
-     "label": "VT8235"
-    },
-    {
-     "bus": "pci",
-     "vendor": "1106",
-     "device": "3059",
-     "revision": "60-60",
-     "label": "VT8237"
+     "label": "VT8233-class (all revisions)"
     }
    ],
-   "notes": "3059 revisions outside 20/30/40/50/60 (VT8251/VT8233 variants) are refused by via82xx_match."
+   "notes": "Linux via823x_cards: 10h pre-8233, 20h VT8233C, 30h VT8233, 40h VT8233A, 50h VT8235, 60h VT8237, 70h VT8251; unknown revisions use VT8233. Host admission covers every revision byte; board/tester evidence remains required."
   },
   {
    "id": "audio.cmedia.cmipci",
@@ -4144,22 +4420,21 @@
    "name": "Cirrus Logic/Crystal CS4280 / CS4612 / CS4615 (SoundFusion)",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "crystal",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/cs46xx/cs46xx.c",
-     "symbol": "snd_cs46xx_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/crystal/native.c",
+     "symbol": "crystal_match"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no controller engine; codecs only (lane fx-audio-crystal)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 cs46xx/ with NEW_DSP firmware over native glue (third_party/linux-crystal)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no controller engine"
+     "tier": "implemented",
+     "basis": "upstream capture PCM, copied capture"
     }
    },
    "ids": [
@@ -4182,7 +4457,7 @@
      "label": "CS4615"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/cs46xx (proposed)"
+   "upstream": "Linux v6.12 sound/pci/cs46xx"
   },
   {
    "id": "audio.crystal.cs4281",
@@ -4190,22 +4465,21 @@
    "name": "Cirrus Logic/Crystal CS4281",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "crystal",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/sound/pci/cs4281.c",
-     "symbol": "snd_cs4281_ids",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/crystal/native.c",
+     "symbol": "crystal_match"
     }
    },
    "functions": {
     "audio_playback": {
-     "tier": "absent",
-     "basis": "no controller engine (lane fx-audio-crystal)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 sound/pci/cs4281.c over native glue (third_party/linux-crystal)"
     },
     "audio_capture": {
-     "tier": "absent",
-     "basis": "no controller engine"
+     "tier": "implemented",
+     "basis": "upstream capture PCM, copied capture"
     }
    },
    "ids": [
@@ -4216,29 +4490,29 @@
      "label": "CS4281"
     }
    ],
-   "upstream": "Linux v6.12 sound/pci/cs4281.c (proposed)"
+   "upstream": "Linux v6.12 sound/pci/cs4281.c"
   },
   {
    "id": "audio.creative.emu10k1",
    "class": "audio",
-   "name": "Creative SB Live! (EMU10K1) / Audigy (EMU10K2)",
+   "name": "Creative SB Live! / Audigy / Audigy 2 and ZS",
    "bus": "pci",
    "owner": {
     "driver": "emu10k1",
     "source": {
      "kind": "match",
-     "path": "src/kernel/drivers/emu10k1.c",
+     "path": "src/kernel/drivers/emu10k1/native.c",
      "symbol": "emu10k1_match"
     }
    },
    "functions": {
     "audio_playback": {
      "tier": "implemented",
-     "basis": "EMU10K1/10K2 engine (Linux v6.12 emu10k1/)"
+     "basis": "complete Linux v6.12 EMU10K1 core, FX8010 default DSP patch and P16V 24-bit playback; host model"
     },
     "audio_capture": {
      "tier": "implemented",
-     "basis": "capture present"
+     "basis": "upstream ADC PCM through native copied capture; host model"
     }
    },
    "ids": [
@@ -4252,10 +4526,215 @@
      "bus": "pci",
      "vendor": "1102",
      "device": "0004",
-     "label": "EMU10K2 (Audigy)"
+     "label": "Audigy / Audigy 2 / ZS, ordered upstream subsystem/revision table"
     }
    ],
-   "notes": "Audigy 2/ZS/LS, Value, CardBus and PCIe boards are other engines; emu10k1.c also refuses EMU10K2 boards by subsystem/revision."
+   "upstream": "Linux v6.12 sound/pci/emu10k1/ (complete directory, third_party/linux-emu10k1)",
+   "notes": "Host evidence only; analog routing, shared INTx and power need boards/tester logs. Professional E-MU FPGA boards require separately supplied firmware; no hardware legacy SB emulation."
+  },
+  {
+   "id": "audio.creative.audigy2-value",
+   "class": "audio",
+   "name": "Creative Audigy 2 Value / Audigy 4 (CA0108)",
+   "bus": "pci",
+   "owner": {
+    "driver": "emu10k1",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "upstream CA0108/P17V initialization, DSP and PCM; host model"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "upstream ADC PCM and mixer; copied capture host model"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0008",
+     "label": "Audigy 2 Value SB0400 / CA0108"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/emu10k1/",
+   "notes": "Not CA0106 (1102:0007); no physical qualification claimed."
+  },
+  {
+   "id": "audio.creative.emu10k1x",
+   "class": "audio",
+   "name": "Creative Dell Sound Blaster Live! (EMU10K1X)",
+   "bus": "pci",
+   "owner": {
+    "driver": "emu10k1",
+    "source": {
+     "kind": "match",
+     "path": "src/kernel/drivers/emu10k1/native.c",
+     "symbol": "emu10k1_match"
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "implemented",
+     "basis": "complete upstream emu10k1x.c, native stereo PCM"
+    },
+    "audio_capture": {
+     "tier": "implemented",
+     "basis": "upstream capture PCM through native copied capture"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "0006",
+     "label": "EMU10K1X"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/emu10k1/emu10k1x.c",
+   "notes": "Separate engine with no FX8010 DSP; board/tester evidence still needed."
+  },
+  {
+   "id": "audio.ectiva.ev1938",
+   "class": "audio",
+   "name": "Ectiva EV1938 (ES1371 clone)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/ens1370.c",
+     "symbol": "snd_audiopci_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "not matched: needs ens1371 EV_1938_CODEC_MAGIC codec access, absent from es137x.c"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "not matched"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1102",
+     "device": "8938",
+     "label": "EV1938"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/ens1371.c (ens1370.c with CHIP1371)"
+  },
+  {
+   "id": "audio.aureal.vortex1",
+   "class": "audio",
+   "name": "Aureal Vortex AU8820",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/au88x0/au8820.c",
+     "symbol": "snd_vortex_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8820.c) is the port source"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no driver"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "12eb",
+     "device": "0001",
+     "label": "Vortex AU8820"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/au88x0/"
+  },
+  {
+   "id": "audio.aureal.vortex2",
+   "class": "audio",
+   "name": "Aureal Vortex 2 AU8830",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/au88x0/au8830.c",
+     "symbol": "snd_vortex_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8830.c)"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no driver"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "12eb",
+     "device": "0002",
+     "label": "Vortex2 AU8830"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/au88x0/"
+  },
+  {
+   "id": "audio.aureal.advantage",
+   "class": "audio",
+   "name": "Aureal Vortex Advantage AU8810",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/au88x0/au8810.c",
+     "symbol": "snd_vortex_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "no driver; Linux v6.12 sound/pci/au88x0/ (au8810.c)"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "no driver"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "12eb",
+     "device": "0003",
+     "label": "Vortex Advantage AU8810"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/au88x0/"
   },
   {
    "id": "audio.trident.4dwave",
@@ -4293,7 +4772,42 @@
      "device": "2001",
      "label": "4DWave NX"
     }
-   ]
+   ],
+   "notes": "SiS 7018 (same upstream trident driver, SiS init path) is audio.sis.7018."
+  },
+  {
+   "id": "audio.sis.7018",
+   "class": "audio",
+   "name": "SiS 7018 (Trident-derived) audio",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "linux-6.1/sound/pci/trident/trident.c",
+     "symbol": "snd_trident_ids",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "audio_playback": {
+     "tier": "absent",
+     "basis": "not matched: needs the SI7018 paths of Linux trident_main.c (snd_trident_sis_init, AC'97 ports), absent from trident.c"
+    },
+    "audio_capture": {
+     "tier": "absent",
+     "basis": "not matched"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1039",
+     "device": "7018",
+     "label": "SI7018"
+    }
+   ],
+   "upstream": "Linux v6.12 sound/pci/trident/"
   },
   {
    "id": "audio.ali.m5451",
@@ -4487,21 +5001,20 @@
   {
    "id": "net.realtek.8169",
    "class": "network",
-   "name": "Realtek RTL8169 / 8110 (PCI gigabit) and rebadges",
+   "name": "Realtek RTL8169 / 8110 PCI and first RTL8168 PCIe MAC",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "r8169",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/realtek/r8169_main.c",
-     "symbol": "rtl8169_pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_r8169.c",
+     "symbol": "r69_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native path; NDIS candidates not admitted (lane fx-net-rtl8169)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 MAC 02-06/11 plus historical MAC 01/TBI PHY/start/DMA path; exact XID and applicable PHY/TBI required"
     }
    },
    "ids": [
@@ -4554,10 +5067,30 @@
      "subsystem_vendor": "ffff",
      "subsystem_device": "0024",
      "label": "Linksys EG1032 v3"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8168",
+     "label": "RTL8168 XID 300 only"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ff",
+     "device": "8168",
+     "label": "NCube XID 300 only"
+    },
+    {
+     "bus": "pci",
+     "vendor": "0001",
+     "device": "8168",
+     "subsystem_vendor": "ffff",
+     "subsystem_device": "2410",
+     "label": "XID 300 only"
     }
    ],
-   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c (proposed)",
-   "notes": "PCIe 8168/8136/8161/8125 parts are after 2004 and outside this row; 1737:1032 matches only subsystem device 0024 (any subsystem vendor; 'ffff' here means any)."
+   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c",
+   "notes": "Only first PCIe MAC 11 (XID 300/7c8) admitted on 8168 identities; other PCIe revisions remain absent. Original 2004 RTL8168/8111 part/XID correspondence remains unproved. Subsystem vendor ffff means any."
   },
   {
    "id": "net.3com.3c90x",
@@ -4707,18 +5240,17 @@
    "name": "SiS 900 / 7016",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "sis900",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/sis/sis900.c",
-     "symbol": "sis900_pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_sis900.c",
+     "symbol": "sis_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native driver (lane fx-net-sis900)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 sis900 MAC/PHY/DMA platform port"
     }
    },
    "ids": [
@@ -4735,7 +5267,7 @@
      "label": "SiS7016"
     }
    ],
-   "upstream": "Linux v6.12 sis900.c (proposed)"
+   "upstream": "Linux v6.12 sis900.c"
   },
   {
    "id": "net.nvidia.forcedeth",
@@ -4743,18 +5275,17 @@
    "name": "NVIDIA nForce / nForce2 / nForce3 / CK804 / MCP04 Ethernet",
    "bus": "pci",
    "owner": {
-    "driver": null,
+    "driver": "forcedeth",
     "source": {
-     "kind": "upstream-table",
-     "path": "linux-6.1/drivers/net/ethernet/nvidia/forcedeth.c",
-     "symbol": "pci_tbl",
-     "upstream": true
+     "kind": "match",
+     "path": "src/kernel/drivers/net_forcedeth.c",
+     "symbol": "nf_match"
     }
    },
    "functions": {
     "network": {
-     "tier": "absent",
-     "basis": "no native driver (lane fx-net-forcedeth)"
+     "tier": "implemented",
+     "basis": "Linux v6.12 forcedeth 0.64, all eleven MACs through MCP04, descriptor v1/v2/v3"
     }
    },
    "ids": [
@@ -4825,8 +5356,272 @@
      "label": "MCP04"
     }
    ],
-   "upstream": "Linux v6.12 forcedeth.c (proposed)",
+   "upstream": "Linux v6.12 forcedeth.c",
    "notes": "MCP51 (0268) and later are after 2004 and outside this row."
+  },
+  {
+   "id": "net.nvidia.forcedeth-later",
+   "class": "network",
+   "name": "NVIDIA MCP51 and later Ethernet (outside baseline)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-forcedeth/forcedeth.c",
+     "symbol": "pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "later silicon; no platform sequences ported"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0268",
+     "label": "MCP51"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0269",
+     "label": "MCP51"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0372",
+     "label": "MCP55"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0373",
+     "label": "MCP55"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03e5",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03e6",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03ee",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03ef",
+     "label": "MCP61"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0450",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0451",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0452",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0453",
+     "label": "MCP65"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054c",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054d",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054e",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "054f",
+     "label": "MCP67"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07dc",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07dd",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07de",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "07df",
+     "label": "MCP73"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0760",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0761",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0762",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0763",
+     "label": "MCP77"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab0",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab1",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab2",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0ab3",
+     "label": "MCP79"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0d7d",
+     "label": "MCP89"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/net/ethernet/nvidia/forcedeth.c, complete pci_tbl",
+   "notes": "All remaining upstream pci_tbl entries. No 1998-2004 MAC is hidden here; no hardware qualification claimed."
+  },
+  {
+   "id": "net.realtek.r8169-later",
+   "class": "network",
+   "name": "Realtek r8169 later PCIe families (unported)",
+   "bus": "pci",
+   "owner": {
+    "driver": null,
+    "source": {
+     "kind": "upstream-table",
+     "path": "third_party/linux-r8169-6.12/upstream/r8169_main.c",
+     "symbol": "rtl8169_pci_tbl",
+     "upstream": true
+    }
+   },
+   "functions": {
+    "network": {
+     "tier": "absent",
+     "basis": "Later PCIe paths and firmware sequences not ported; see docs/design/rtl8169-port.md"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "2502"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "2600"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8136"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8161"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8162"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8125"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "8126"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10ec",
+     "device": "3000"
+    }
+   ],
+   "upstream": "Linux v6.12 drivers/net/ethernet/realtek/r8169_main.c, rtl_chip_infos and rtl8169_pci_tbl",
+   "notes": "Absent named rtl_chip_infos MAC records: 07,08,09,10,14,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,33,34,35,36,37,38,39,40,42,43,44,46,48,51,52,53,61,63,65,66. Exact names and firmware operands: docs/design/rtl8169-port.md#complete-named-chip-accounting. Later XIDs sharing implemented PCI identities remain absent. Historical MAC 01/TBI is adapted separately in the implemented row."
   },
   {
    "id": "net.amd.pcnet",
@@ -4944,17 +5739,23 @@
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "269e"
+     "device": "269e",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "27df"
+     "device": "27df",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",
      "vendor": "8086",
-     "device": "2850"
+     "device": "2850",
+     "scope": "beyond-baseline",
+     "scope_basis": "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     },
     {
      "bus": "pci",
@@ -5597,6 +6398,159 @@
    ]
   }
  ],
- "evidence": [],
+ "evidence": [
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-bffb15e761e18732"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0002",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0002"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-57273214804fd9f8"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-35993812fb747878"
+  },
+  {
+   "family": "audio.creative.emu10k1",
+   "entry": "pci:1102:0004",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0004"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e91cf9e15025188b"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-78ec3017b3ac3f5c"
+  },
+  {
+   "family": "audio.creative.audigy2-value",
+   "entry": "pci:1102:0008",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0008"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-e71ac18c7388bad0"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_playback",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-dcb7e5ad5ac6b6d7"
+  },
+  {
+   "family": "audio.creative.emu10k1x",
+   "entry": "pci:1102:0006",
+   "observed": {
+    "bus": "pci",
+    "vendor": "1102",
+    "device": "0006"
+   },
+   "function": "audio_capture",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/audio/run.sh",
+    "case": "emu10k1"
+   },
+   "date": "2026-11-25",
+   "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
+   "id": "ev-f3474c435c417bbc"
+  }
+ ],
  "unknown_devices": []
 }

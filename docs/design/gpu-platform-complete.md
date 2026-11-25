@@ -1220,3 +1220,20 @@ Recorded by the R300 lane (round 2); it amends no decision of this contract.
   `unlocked_ioctl` with the record restated in the glue until N3 moves it
   to `abi.h`; MAP/UNMAP stay the kernel transport's (the module answers
   `-ENOTTY` to any other non-DRM request type).
+- **Round 5 of the lane (2026-11-25), interface notes.** (a) radeon2d's
+  render3d backend for R300+ (`radeon2d/kms_owner.c`) is the second owner of
+  4.1's adapter after fx-svga's: `linuxdrm_ciuki_register` at attach with no
+  device, the module bound in the render3d reserve and given to the adapter,
+  no `present_bo` (the module's own PRESENT runs the writers' wait and D7).
+  (b) A whole module's bind may find the layer already initialised by
+  `linuxdrm_kernel_init` (one platform per boot): `radeon_kms_bind` takes
+  `linuxdrm_init`'s -EBUSY as success. (c) 4.5: a module's lockup detection
+  must fire inside `LINUXDRM_UNBOUNDED_WAIT_MS` (10 s) for its lockup path
+  to run on an unbounded wait; radeon's upstream default `lockup_timeout` is
+  also 10 s (checked every 500 ms), so the lane sets 5000 ms and refuses
+  values above 8000 (f7-family-radeon-r300.md 13.5, D19b) — raising the
+  layer's bound would let upstream's default return. (d) There is no seam
+  for an owner to quarantine a bound device; on loss the module disables its
+  own action (`disable_irq_nosync`) and refuses requests (13.3, D20).
+  (e) `LIBRARY_FORCED_INCLUDE` of the 7.4 note above is now the shared
+  `LIBRARY_FORCED_INCLUDES` table (with fx-svga's `libsvgadrm`).

@@ -209,11 +209,18 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
     return screen;
 }
 
-/* How long a present waits for its blit (and for the CS queue to submit
- * it): 2 s, the order of radeon's own lockup check (radeon_fence.c
- * RADEON_FENCE_JIFFIES_TIMEOUT 500 ms, checked repeatedly). Beyond it the
- * frame is not shown and the caller gets -ETIMEDOUT. */
-#define PRESENT_TIMEOUT_NS 2000000000ull
+/* How long a present waits for its blit: without a deadline of its own
+ * (round 5, review finding 5). Mesa's radeon winsys emulates a finite
+ * timeout by polling GEM_BUSY (src/gallium/winsys/radeon/drm/radeon_drm_bo.c
+ * radeon_bo_wait, 155-160), so a private 2 s deadline gave up before the
+ * kernel's lockup detection (radeon.lockup_timeout) could run and left
+ * acceleration admitted. PIPE_TIMEOUT_INFINITE takes radeon_bo_wait's other
+ * branch, radeon_bo_wait_idle: GEM_WAIT_IDLE, repeated while the kernel
+ * answers -EBUSY, whose lockup path is the kernel's D7 policy (upstream
+ * radeon_gpu_reset, bounded retries, then quarantine with the VESA
+ * fallback; a quarantined module answers -ENODEV, which ends the loop and
+ * refuses the PRESENT below). */
+#define PRESENT_TIMEOUT_NS PIPE_TIMEOUT_INFINITE
 
 /* The display formats a frame is shown in (ciuki_gallium.h: color_bits 32
  * is XRGB8888 = B,G,R,X bytes, 16 is RGB565); 0 for anything else. */
