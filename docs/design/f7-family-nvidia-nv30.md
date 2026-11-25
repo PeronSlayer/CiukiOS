@@ -46,8 +46,13 @@ with more VRAM than BAR1 get 2D and 3D in the BAR-sized window as xf86-video-nv/
 ends at nouveau's `ram_user` (a defect that failed every bind), the About rows and notices tied to
 `NOUVEAU61_LINK`, the KMS contract, and the display units linked under the layer's OBJECTS policy (21.10:
 dispnv04's CRTCs, encoders and connectors probed and never committed; upstream's devinit restores the
-firmware CR44; BAR1 ioremaps through the layer's `io_map`). Decisions marked *proposed*
-need the lead's review before the rounds that depend on them.
+firmware CR44; BAR1 ioremaps through the layer's `io_map`); **round 10** (section 22): the module bound once
+per mode at the 2D owner's device binding, as Linux binds nouveau at boot (display setup, DDC polling and
+cursor objects once; GL programs open and close files), under a Windows 98 Automatic Skip Driver session
+marker; the VRAM above BAR1 given to nouveau's TTM manager for the GPU with upstream's CPU access rule
+(objects moved below BAR1 for a client's fault, the owner's PRESENT view and the verifier's reads); OBJECTS
+kept until the DDX; the I2C client-device interface written as an fx-gpuplat amendment. Decisions marked
+*proposed* need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
 common context): the 1.0 beta needs complete hardware 3D for every
@@ -2846,3 +2851,255 @@ with a DVI panel, flicker and the take-back observed) is listed in 21.9.
 - TMDS/LVDS outputs (`nv04_dfp_create`) and on-chip TV (`nv17_tv_create`)
   are compiled and linked but not yet exercised by a model DCB entry.
 - The external encoders need the layer's I2C client devices (21.8-3).
+
+## 22. Round 10 (2026-11-25, fx-nv30)
+
+Directive "Round 10" (19:22). No merge this round: at 19:23 `git log
+wt/beta-img53L --oneline | grep xddxinteg` is empty (the integration head
+is `1bc22ccd8`; fx-xddxinteg round 2 is `d1dc07f30` on `wt/xddxinteg`
+only), so the directive's "otherwise do the rest" applies and the nouveau
+1.0.1 DDX waits (22.5). Nothing is committed.
+
+### 22.1 The module binds once, as Linux binds nouveau at boot
+
+**Upstream's lifetime.** Linux registers nouveau's PCI driver once
+(`nouveau_drm_init`, `nouveau_drm.c:1371-1397`) and the PCI core probes the
+device once (`nouveau_drm_probe`, `:762-834`). `nouveau_drm_device_init`
+(`:559`) creates the display (`nouveau_display_create`,
+`nouveau_display.c:659`, with dispnv04's CRTC and encoder state saves and
+its two pinned cursor objects, `dispnv04/crtc.c:1320-1345`) and
+`nouveau_display_init` enables the output polling
+(`drm_kms_helper_poll_enable`, `nouveau_display.c:587`). All of it lives
+until the device goes. A file's open and close (`nouveau_drm_open`,
+`nouveau_drm_postclose`, `nouveau_drm.c:1105-1175`) create and free that
+client's state only; they take runtime-PM references, but on a desktop
+board runtime PM is off (`nouveau_pmops_runtime`, `:1024-1029`: only
+Optimus or a v1 DSM), so nothing is suspended between clients.
+
+**Before round 10** the first GL client's OPEN bound the module and the
+last CLOSE unbound it (20.4), so every GL program ran upstream's display
+create/init/destroy, the DDC polling and the cursor objects (21.10, the
+"display in every bind" decision 21.8-5). Without the self-test boot no
+generation was ever qualified, so hardware GL was not reachable on an
+ordinary boot at all (the probe was the only qualification).
+
+**Round 10** (`nouveau61_platform.c`, `adapter.c`):
+
+- **The device binding** is the 2D owner's start: after nv2d's activation
+  of an NV30-NV4x/NV6x board passed (the DM9 comparison), `start` calls
+  `nv2d_nv61_detected(generation)`. With fx-kmod this is where the module
+  is loaded (`docs/design/kernel-modules.md`, owner decision R2-3: a
+  display module loads when its provider is nominated).
+- **The bind** runs once per mode generation, in the shared idle-priority
+  worker (`render3d_probe_worker.h`, the other 3D owners' boot pattern):
+  released by the desktop's first frame (`display_driver.desktop_presented`,
+  new in nv2d), with the mode pinned (`fbdev_render3d_prepare`), in one
+  presenter section (the round-8 sequence: the 2D owner lends PFIFO, PGRAPH
+  and RAMIN, the claims, the cookie range, `nv61_bind`, then `nv61_smoke`).
+  A GL program's OPEN that comes first binds at once through the backend's
+  `prepare` hook (the same bind; the worker then finds it bound), and a
+  QUERY in between answers "pending" (`admission_pending`). A busy
+  presenter is waited for in 1 ms steps (2000 at most), never across a mode
+  change.
+- **Automatic Skip Driver.** Binding at the device binding instead of at a
+  user's GL OPEN means a hang in nvkm's devinit, the engines' bring-up,
+  the display's probe or the first fence would hang every boot on that
+  board. Windows 98 handles exactly this with Automatic Skip Driver
+  (Resource Kit, `wrkc27_3.htm`, ch. 27: "ASD tracks device load failures
+  ... If Windows 98 stops responding when enumerating the same device on
+  subsequent startups, ASD will automatically disable the device"). The
+  bind runs under the session marker of `attempt.c`
+  (`display_attempt_session`, key `3d-nouveau61`, fx-glacc's two-failure
+  rule, the radeon2d `kms_host.c` D23 form): BEGIN before the bind, END
+  after the bind and its fence round trip; a lost bind keeps the marker
+  for the next boot's count; a marker an earlier boot left, or a store
+  that fails, keeps 3D off for this boot with nothing touched ("bind
+  refused ... 3D off for this boot"; attach declines `attempt_retained`).
+- **GL programs** open and close DRM files on the bound device: the
+  backend's `reserve`/`unreserve` only count (`opens`, `closes`); no
+  presenter section, no bind, no unbind. The self-test's probe
+  (`qualify_3d`) binds if needed and makes one more fence round trip on
+  the bound module; it never unbinds.
+- **The end of the bind** is the 2D owner's stop: a mode change or a DOS
+  full-screen session (the round-5 DOS hand-off contract, unchanged) closes
+  the client, unbinds and gives the engines back; the next 2D start detects
+  the board again and binds in the new generation. The bind is not carried
+  across a mode change for the reasons of 17.3 and 18.2: the VBE mode set
+  and DOS programs may write any VRAM and reprogram the board, and the 3D
+  heap starts after the scanout of the mode it was laid out in. (Upstream's
+  analogue is a resume, where nouveau re-runs the VBIOS init scripts,
+  `nouveau_do_resume`, `nouveau_drm.c:928`.) Decision 22.7-1.
+- **2D while bound.** One owner of PFIFO/PGRAPH per board (D1/D2) means the
+  engines stay lent for as long as the module is bound: the desktop draws on
+  the CPU and uses the software cursor, as it did while a GL client was
+  open before round 10. nv2d's summary now names this ("lent_to_3d_port")
+  instead of a stale reason. With `NOUVEAU61_LINK` on, an FX/6/7 desktop
+  therefore loses nv2d's 2D acceleration and hardware cursor until the
+  DDX's EXA (on its own channel, PROVIDER, 22.3) or an in-kernel 2D path on
+  the module brings them back. Decision 22.7-2.
+- **Records:** `[3d] probe driver=nouveau61 phase=queued ...` (the worker),
+  `[3d] nouveau61 attempt begin/end ...`, `[3d] nouveau61 bind why=detection|open|selftest
+  ... result= ... gpu_only= ... 2d=lent|owner|retained`, `[3d] nouveau61
+  probe generation= ... drm=qualified|retained|fail`, `[3d] nouveau61
+  declined reason=not_detected|bind_pending|bind_failed|attempt_retained|lost`.
+- `scripts/build_kernel.py` lists the new kernel imports (the worker's task
+  and wait, fbdev's mode pin and `fbdev_get`, the session marker and its
+  VFS request scope) in `NOUVEAU61_OWNER_KERNEL_IMPORTS`; the
+  `NOUVEAU61_LINK` comment describes the new lifetime.
+
+### 22.2 VRAM above BAR1: the BAR-sized CPU window, the rest for the GPU
+
+**Upstream.** Pre-NV50 nouveau gives TTM a range manager over the whole
+`[0, ram_user)` whatever BAR1's size (`nouveau_ttm.c:181-200`
+`nouveau_ttm_init_vram`, `:317` `vram_available = ram_user`). The CPU
+reaches `[0, mappable)` with `mappable` = BAR1's size
+(`nouveau_bo.c:1222`). A CPU access to an object above it moves the object
+below first: a client's fault runs `nouveau_ttm_fault`
+(`nouveau_gem.c:42-67`), which calls `nouveau_ttm_fault_reserve_notify`
+(`nouveau_bo.c:1217-1260`: placements limited to `[0, mappable)`,
+validated, i.e. moved by nouveau's M2MF copy). The limit stays on the
+object, because `set_placement_list` never resets `fpfn`/`lpfn`
+(`nouveau_bo.c:349-369, 404-417`). xf86-video-nv keeps the 2D owner in the
+BAR-sized window (round 9, 21.1); nv2d is unchanged.
+
+**Module side** (`nouveau61/device.c`):
+
+- `reserve_end`: when VRAM is larger than BAR1, the owner's reservations
+  are `[0, vram_first)` and `[vram_first + vram_bytes, mappable)` (its 2D
+  tail and anything else in the window), and `[mappable, ram_user)` stays
+  in nouveau's manager, GPU-only. Otherwise nothing changes (everything
+  above the heap reserved). Record: "VRAM above BAR1: ... for the GPU
+  only"; `nv61_stats.vram_gpu_bytes`.
+- **Held during the bind.** Upstream's manager is empty at init, so
+  drm_mm puts nouveau's first objects at the bottom of its one hole. Here
+  the reservations leave two holes, and drm_mm's best fit (the smallest
+  hole that fits) would place the NV17 fence page (`nv17_fence.c:133-140`)
+  and the cursor objects, which the kernel maps, in the GPU-only hole
+  whenever that one is smaller. A temporary pinned object holds
+  `[mappable, ram_user)` while `nouveau_drm_device_init` runs and the end
+  of `nv61_bind` releases it (`release_gpu_hold`).
+- **The owner's PRESENT view** (`nv61_cpu_reach`/`nv61_cpu_release`, called
+  by `present_bo` after the writers' wait): under the object's reservation,
+  upstream's `nouveau_ttm_fault_reserve_notify`, then `ttm_bo_pin` (as
+  `nouveau_bo_pin` ends) until the rows are copied. No room below BAR1:
+  -ENOMEM, nothing copied, the port kept.
+- **The verifier's reads** (`nouveau61/vpush.c`: the copies of the pushed
+  ranges and the scans of fragment programs and index data) are CPU
+  accesses too. `cpu_reachable` applies the same upstream function to a
+  VRAM object that does not end below `mappable`; if it moved, the
+  submission answers -EAGAIN. The client's relocations were applied for the
+  old offset, so libdrm's restart (`xf86drm.c` `drmIoctl`'s EINTR/EAGAIN
+  loop, kept and bounded in `sdk/gallium/libdrm.c`, `CG_DRM_RESTARTS`) runs
+  the submission again: its validation finds the new offset and applies
+  the relocations again (`nouveau_gem.c` `validate_list` presumed offsets,
+  `nouveau_gem_pushbuf_reloc_apply`), and the object now stays below
+  BAR1. If a verified prefix had already run (the sync service, 15.7), a
+  restart would run it twice, so that submission is refused instead
+  (recorded) and the next one reads the moved object. The verifier's
+  contract (`verify.h`): a reader's -11 returns -11 at once, not counted as
+  refused, with the channel state unchanged (`verify.c` `restart`,
+  `stats.restarts`).
+- **Other kernel maps.** nouveau's own kernel objects live in the window
+  (the fence page and cursors through the hold; channel push buffers,
+  abi16 notifiers and the verifier's copy objects are GART:
+  `nouveau_chan.c:157`, `nouveau_abi16.c:353`, `vpush.c copy_object`).
+  Upstream's relocation patch (`nouveau_gem_pushbuf_reloc_apply`) kmaps the
+  push object, which libdrm places in GART; a VRAM push object above BAR1
+  reaches the verifier's copy first, which moves it. TTM's memcpy move
+  fallback cannot map above BAR1 (the owner's `io_map` refuses, bounded);
+  nouveau uses its M2MF move on these chips (`nouveau_bo_move_init`).
+
+**Platform and nv2d.** Unchanged: the owner's `vram_first`/`vram_bytes`
+stay the CPU part of the heap (what `io_map` and the layer's `vram_frame`
+admit); the module derives the GPU-only range from BAR1's size and
+`ram_user`. A 512 MiB GeForce 7 behind a 256 MiB BAR1 now gives 3D about
+248 MiB above the window besides the heap in it.
+
+### 22.3 KMS policy: OBJECTS until the DDX, then PROVIDER (D3)
+
+As the lead recorded: the module keeps `LINUXDRM_KMS_OBJECTS`
+(gpu-platform-complete.md 13.2, D3 (b)): its CRTCs, encoders and
+connectors exist for the bind's lifetime (now the mode's, 22.1), nothing
+commits them, and no CiukiOS file is a DRM master, so load detection runs
+only if a master asks. With xf86-video-nouveau 1.0.1 (KMS-only) the module
+becomes the family's mode provider (`LINUXDRM_KMS_PROVIDER`, D3 (a)),
+nv2d hands over the scanout, and the DOS hand-off uses
+`linuxdrm_kms_suspend`/`_resume` (the legacy sequence of 14.8): 21.5's
+plan, unchanged.
+
+### 22.4 I2C client devices: an amendment for fx-gpuplat
+
+dispnv04 binds its external encoders through `drm_i2c_encoder_init`
+(`drm_encoder_slave.c`): the CH7006 TV encoder (`tvnv04.c:37-59, 238-241`)
+and the SiI 164 TMDS transmitter of a DVI output (`dfp.c:624-653`,
+`nv04_tmds_slave_init`). The layer answers `i2c_new_client_device` with
+-ENODEV, so those outputs are not created. The interface this lane needs
+is written as an amendment request for fx-gpuplat in
+`gpu-platform-complete.md` section 23 (the layer owns the I2C core); this
+lane's side (linking `DISPLAY_I2C` and registering the two drivers from the
+module's init) follows when the layer adopts it.
+
+### 22.5 DDX 1.0.1
+
+Waits for fx-xddxinteg round 2 on the integration (22, preamble).
+
+### 22.6 Host evidence (round 10)
+
+`build/codex/nv30-report.md` "Round 10" has the commands and exit codes.
+
+- Platform (`tests/host/nv2d_nv61_platform_test.c`, the real resource
+  registry): the bind at detection (queued at the 2D start, run after the
+  desktop's frame under BEGIN/END, bound once with its claims, the engines
+  kept lent), three GL programs' OPEN/CLOSE with no section, bind or unbind,
+  PRESENT pinned and released (a refused pin copies nothing), the owner
+  stop and the next mode's bind, the first OPEN binding before the worker,
+  a busy presenter, the retained marker, a failed store, a failed bind not
+  retried in its mode, a lost bind keeping its marker; 15 mutants
+  (`tests/host/test_nv2d.py`), 6 of them new.
+- Module (`tests/host/nv30_port_test.c`, the real units): `test_above_bar1`
+  on an AGP NV40 and a PCIe G71 (NV49) with 64 MiB of VRAM behind a 32 MiB
+  BAR1: TTM's GPU-only range, the kernel's objects in the window, a
+  client's MAP moved by M2MF with its contents, the PRESENT view moved and
+  pinned, a pushed range above BAR1 restarted (-EAGAIN, then verified and
+  executed); every earlier chip run unchanged; 4 new module mutants.
+- Verifier (`tests/host/nv30_verify_test.c`): the reader's -EAGAIN on NV34
+  and NV49; 1 new verifier mutant.
+
+### 22.7 Decisions needed (round 10)
+
+1. **The bind's lifetime across mode changes** (22.1). Implemented: one
+   bind per mode generation, ended by the 2D owner's stop (the round-5 DOS
+   hand-off contract). The alternative is to keep the module bound across
+   a mode change with nouveau's suspend/resume (`nouveau_do_suspend`/
+   `_resume`, `nouveau_drm.c:863, 928`: VRAM evicted, the VBIOS init
+   scripts run again) and a heap start that does not depend on the mode
+   (the largest scanout the board offers). Proposed: keep the per-mode
+   bind.
+2. **2D and the cursor while bound** (22.1). With `NOUVEAU61_LINK` on, an
+   FX/6/7 desktop draws on the CPU with a software cursor whenever the
+   module is bound, now the whole session. Options: (a) accept it until the
+   DDX's EXA (PROVIDER) brings 2D back on the module's channels; (b) route
+   nv2d's accel operations through upstream's in-kernel 2D on the module's
+   kernel channel (`nv04_fbcon.c` fillrect/copyarea/imageblit on
+   `drm->channel`, an owner-kept unit today), with its own design; (c) keep
+   the hardware cursor with nv2d (display registers, not PFIFO/PGRAPH)
+   under a CRTC-index lock shared with the module's DDC polling. Proposed:
+   (a) now, (c) as a small follow-up, (b) only if the DDX is late.
+3. **The session marker's END point** (22.1): after the bind and its first
+   fence round trip (the bring-up). A hang later in GL use is the layer's
+   bounded GPU-hang path (fence timeout, quarantine), not a boot hang.
+4. **fx-gpuplat amendment 23** (I2C client devices, 22.4).
+5. **Restart of a verified submission** (22.2): -EAGAIN and libdrm's
+   restart for an object moved by a verifier read, a refusal when a prefix
+   already ran. For review.
+
+### 22.8 Evidence each round-10 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| Bind at detection, once per mode | done (platform test, mutants) | the boot smoke with `NOUVEAU61_LINK` on: no NV device in QEMU, so only "no detection" on other boards | needed: an FX/6/7 boot to the desktop, then two GL programs one after the other, then a mode change and a DOS session | yes (`[3d] probe driver=nouveau61 phase=queued`, `bind why=detection result=0`, one bind per mode, no `unload` between programs) |
+| ASD session marker | done (platform test: retained, store failure, lost) | n/a | needed once: a forced reset during the bind, then two boots (3D off after the second) | yes (`attempt begin/end`, `3D off for this boot`) |
+| CPU 2D while bound | n/a (behavioural) | n/a | the desktop's responsiveness on an FX/6/7 with the link on (decision 22.7-2) | `[accel] ... reason=lent_to_3d_port` |
+| VRAM above BAR1 for the GPU | done (module test on NV40 and NV49 models, mutants) | impossible | needed: a 512 MiB GeForce 7 (7900 GS/GT/GTX 512, 7950 GT 512) running a GL program that allocates more than 256 MiB | yes (`VRAM above BAR1: ... for the GPU only`, `moved ... below BAR1`) |
+| Verifier restart | done (unit and module tests) | impossible | the same board | yes (`the submission restarts` without a following `pushbuf refused`) |
+| I2C client devices | interface only (gpu-platform-complete.md 23) | n/a | after the layer's implementation: a board with a CH7006 (TV-out) and one with an external SiI 164 (DVI) | yes (the encoders in GETRESOURCES) |

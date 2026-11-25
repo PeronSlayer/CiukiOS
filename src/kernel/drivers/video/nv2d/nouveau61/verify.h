@@ -70,6 +70,10 @@ struct nv61_vfy_buffer {
  * the submission found it). */
 struct nv61_vfy_reader {
     void *ctx;
+    /* 0 or an error (the submission is refused). Round 10 (design 22.2):
+     * -11 (EAGAIN) means the reader moved the object to read it (VRAM above
+     * BAR1, nouveau's CPU access rule): the submission returns -11 at once,
+     * not counted as refused, and its client restarts it. */
     int (*read)(void *ctx, uint32_t domain, uint64_t address, void *out, uint32_t bytes);
     int (*sync)(void *ctx, uint32_t range, uint32_t word);
     /* Round 4 (lead decision 3; design section 16.5): kernel-owned copies of
@@ -116,6 +120,7 @@ struct nv61_vfy_stats {
     uint64_t words, methods, binds, launches, ranges, refused, syncs;
     uint64_t owned_programs;   /* round 4: fragment programs fetched from a kernel copy */
     uint64_t owned_indices;    /* round 5: VB_INDEX_BATCH words fetched from the kernel's index area */
+    uint64_t restarts;         /* round 10: submissions answered -EAGAIN (an object moved below BAR1) */
 };
 struct nv61_vfy_object {
     uint32_t handle, oclass;

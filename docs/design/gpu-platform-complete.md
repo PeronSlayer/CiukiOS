@@ -3478,3 +3478,90 @@ The request: the I2C encoder slaves dispnv04 binds through
 need `i2c_new_client_device` to create a client for a registered driver.
 The layer now answers -ENODEV, so boards with those external encoders get
 no TV-out or external DVI until it does.
+
+## 23. Amendment request from fx-nv30 round 10 (2026-11-25): I2C client devices
+
+Status: **request** for fx-gpuplat (the layer owns its I2C core,
+`linuxdrm/kms.c` and `include/ciuki_linuxdrm.h`). Nothing of it is applied
+in `wt/nv30`; f7-family-nvidia-nv30.md 22.4 is the lane's side.
+
+**Need.** dispnv04 creates its external encoders through
+`drm_i2c_encoder_init` (`drm_encoder_slave.c:52-95`, the layer's tree):
+the Chrontel CH7006 TV encoder (`dispnv04/tvnv04.c:37-59, 238-241`) and the
+Silicon Image SiI 164 TMDS transmitter of a DVI output
+(`dispnv04/dfp.c:624-653`); `sil164_encoder_init` then creates the
+dual-link slave of the same driver (`drm/i2c/sil164_drv.c:374-390, 408`).
+Today `i2c_new_client_device` answers -ENODEV, `i2c_register_driver`
+-ENODEV and `i2c_client_has_driver` false (`ciuki_linuxdrm.h`), so those
+outputs are not created: no TV-out on NV4x boards with a CH7006, no DVI on
+boards whose DVI goes through an external SiI 164.
+
+**Upstream behaviour** (Linux v6.1.100, `drivers/i2c/i2c-core-base.c`,
+read from the gregkh/linux v6.1.100 mirror, and `include/linux/i2c.h`):
+
+- `i2c_register_driver` (`:1950-1976`) sets the driver's owner and bus,
+  registers it with the driver core (which probes every matching unbound
+  client) and walks the existing adapters (`__process_new_driver`,
+  `:1938`: class-based detection only for drivers with `detect` and an
+  address list; CH7006 and SiI 164 have neither). `i2c_del_driver`
+  (`:1991-1997`) unbinds its clients and unregisters it.
+  `drm_i2c_encoder_register`/`_unregister` wrap them
+  (`include/drm/drm_encoder_slave.h:147-161`); the drivers call them from
+  `module_init`/`module_exit` (`ch7006_drv.c:515-547`,
+  `sil164_drv.c:434-451`).
+- `i2c_new_client_device` (`:917-995`): allocate (-ENOMEM); copy flags,
+  address, type (the client's name), platform data and IRQ; check the
+  address (`i2c_check_addr_validity`, `:729-745`: 7-bit 0x01-0x7f, 10-bit
+  up to 0x3ff, else -EINVAL) and that no client of the adapter uses it
+  (`i2c_check_addr_busy`, `:803`, -EBUSY); then `device_register`, which
+  matches the registered drivers (`i2c_device_match`, `:116`: OF, ACPI,
+  then `i2c_match_id` of the driver's `id_table` by name, `:101-113`) and
+  probes the match (`i2c_device_probe`, `:466`: IRQ from `init_irq`,
+  -ENODEV without an id table, a devres group, then `probe_new(client)` or
+  `probe(client, i2c_match_id(...))`). A failed probe leaves the client
+  registered without a driver; the caller sees it through
+  `i2c_client_has_driver` (`i2c.h:885-888`: `!IS_ERR_OR_NULL(client) &&
+  client->dev.driver`).
+- `i2c_unregister_device` (`:1003`): nothing for an error or NULL pointer;
+  otherwise the driver's `remove` (`i2c_device_remove`, `:600`), the devres
+  group released, the client freed. `i2c_del_adapter` (`:1699`)
+  unregisters the clients still on the adapter (`:1737`,
+  `__unregister_client`, `:1670`).
+- `drm_i2c_encoder_init` also calls `request_module` (`:62`) and
+  `try_module_get(client->dev.driver->owner)` (`:71`); with the drivers
+  linked into the module object, the layer's existing answers (-ENOENT, and
+  true/no-op) are already right.
+
+**Interface requested** (one I2C client model for every module of the
+layer; names and semantics are upstream's):
+
+| Entry point | Layer behaviour |
+| --- | --- |
+| `i2c_register_driver(owner, d)` / `i2c_add_driver` | adds `d` to the layer's driver list (per bound module; -EBUSY for a second driver of the same `driver.name`); sets `d->driver.owner`; probes each live client without a driver whose name is in `d->id_table`; 0 |
+| `i2c_del_driver(d)` | for each client bound to `d`: `remove` (if any), its devres released, `dev.driver = NULL`; `d` removed from the list |
+| `i2c_new_client_device(adap, info)` | upstream's checks and errors (`ERR_PTR(-ENOMEM/-EINVAL/-EBUSY)`); a registered adapter only (`-ENODEV` otherwise, recorded); the client on the adapter's client list; the first registered driver whose `id_table` names `info->type` probed in `i2c_device_probe`'s order (no OF/ACPI/IRQ sources; `irq = init_irq`); `dev.driver` set only when the probe returned 0; the client returned either way |
+| `i2c_client_has_driver(c)` | upstream's body (`i2c.h:885-888`) instead of `false` |
+| `i2c_unregister_device(c)` | upstream's: NULL/ERR_PTR ignored; `remove` if bound; devres released; unlinked; freed |
+| `i2c_del_adapter(a)` | unregisters the clients still on `a` before unlinking it (`:1737`) |
+| `struct i2c_client` | `dev.driver`, `dev.platform_data`, `dev.parent = &adapter->dev`, drvdata, the devres group (the layer's `struct device` already carries most of these) |
+| `struct i2c_driver` | upstream's `address_list` and `clients` list fields may stay absent (class detection is not needed by any module of the layer) |
+
+The client I/O the two drivers use is already the layer's
+(`i2c_master_send`/`i2c_master_recv` over `i2c_transfer`,
+`ch7006_drv.c:397-401`, `ch7006_mode.c:373-388`, `sil164_drv.c:111-127`).
+Concurrency is the module's own (the probes run inside the module's
+display creation, under its bind); no new lock. Records:
+`[linuxdrm] i2c client <type> addr <a> on <adapter>: driver <name>|none`;
+statistics `i2c_clients`, `i2c_probes`, `i2c_probe_failures` appended to
+`struct linuxdrm_stats`.
+
+**Host evidence requested of the layer** (its own tests): a registered
+driver probed for a matching client with its id entry; a client with no
+driver (`i2c_client_has_driver` false); invalid and busy addresses; remove
+at `i2c_unregister_device`; `i2c_del_driver` unbinding its clients;
+`i2c_del_adapter` unregistering leftovers; a probe failure leaving the
+client unbound. This lane then links `DISPLAY_I2C` (the CH7006 and SiI 164
+units, staged since round 9), runs their `module_init` from the module's
+init (the layer's `ldrm_init_<unit>` names), and adds model slaves at 0x75
+(CH7006) and 0x38/0x39 (SiI 164 and its dual-link slave) to the module
+test's DDC bus with a DCB TV and TMDS entry.

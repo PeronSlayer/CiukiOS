@@ -525,6 +525,10 @@ VERIFIER_MUTANTS = (
      "out of the GPU's reach"),
     ('no area bound', '(uint64_t)c->idx_pos + (uint64_t)count * isz > abytes || ', '', 'larger than'),
     ('batch before any IDXBUF_OFFSET of the channel', 'if (!c->s->idxown)', 'if (0)', 'without an IDXBUF_OFFSET'),
+    # Round 10 (design 22.2): a reader's -EAGAIN (an object moved below BAR1)
+    # becomes a refusal instead of the client's restart
+    ('a moved object\'s -EAGAIN taken for a refusal', '        c->restart = 1;\n', '        (void)0;\n',
+     'restart read'),
 )
 MODULE_MUTANTS = (
     ('vpush.c', 'vpush.c without index copies: the GPU fetches the client\'s index buffer',
@@ -548,6 +552,17 @@ MODULE_MUTANTS = (
      'if (0 && win->size && !win->ram && win->bar == bar && win->size == size &&', 'cookie bytes used'),
     ('excluded_drm.c', 'nouveau_bios_init without the owner\'s VRAM reservation (the renamed upstream parse only)',
      'int ret = ciuki_nv61_reserve_vram(nouveau_drm(dev));', 'int ret = 0;', 'owner heap'),
+    # Round 10 (VRAM above BAR1; design 22.2)
+    ('device.c', 'the VRAM above BAR1 kept reserved (round 9): nothing for the GPU above the window',
+     '           ? mappable : ram_user;', '           ? ram_user : ram_user;', 'above BAR1: heap'),
+    ('device.c', 'no hold of the GPU-only VRAM during the bind: drm_mm\'s best fit places the fence page and the '
+     'cursors above BAR1, where the kernel cannot map them',
+     '            ret = reserve_one(drm, ram_user - end, end, &nv->reserved[2]);', '            ret = 0;',
+     'above BAR1'),
+    ('device.c', 'the PRESENT view without upstream\'s CPU access rule (no move below BAR1)',
+     '    fault = nouveau_ttm_fault_reserve_notify(&nvbo->bo);', '    fault = 0;', 'nv61_cpu_reach'),
+    ('vpush.c', 'a kernel read of a pushed range above BAR1 without the move and restart',
+     '            ret = cpu_reachable(nvbo);       /* round 10 */', '            ret = 0;', 'pushed range'),
 )
 
 

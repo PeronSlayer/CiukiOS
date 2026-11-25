@@ -80,7 +80,19 @@ struct nv2d_nv61_backend_stats {
     uint32_t attaches, loads, load_failures, unloads, layouts, presents, present_failures;
     uint32_t io_live, io_total, io_wc, io_uc, io_refusals, io_leaked, io_peak_pages, cookie_bytes;
     bool qualified, loaded, lost;
+    /* fx-nv30 round 10: the module bound once per mode (loads = binds);
+     * opens/closes: DRM files of GL clients on the bound device; detected:
+     * the mode generation whose 2D start found the board; retained: 3D off
+     * for this boot by the bind's session marker. */
+    uint32_t opens, closes, detected;
+    bool retained;
 };
+/* fx-nv30 round 10 (nouveau61_platform.c): the 2D start's device binding,
+ * the desktop's first frame and the marker store (adapter.c hooks). */
+void nv2d_nv61_detected(uint32_t generation, uint64_t (*now)(void *), void *ctx);
+void nv2d_nv61_desktop_presented(uint32_t generation);
+struct vfs;
+void nv2d_nv61_bind_vfs(struct vfs *);
 const struct render3d_backend *nv2d_nv61_backend(void);
 void nv2d_nv61_get_backend_stats(struct nv2d_nv61_backend_stats *);
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);

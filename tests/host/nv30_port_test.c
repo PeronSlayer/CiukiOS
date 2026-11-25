@@ -117,12 +117,16 @@ static uint8_t *bus_ptr(void *ctx, uint64_t bus, uint32_t bytes)
     return arena + (bus - BUS_BASE);
 }
 
+/* Round 10 (design 22.2): BAR1's size; a board with more VRAM than BAR1
+ * (the 512 MiB GeForce 7 behind a 256 MiB BAR1, scaled: 64 MiB behind 32)
+ * reaches only [0, bar1_bytes) through the CPU. */
+static uint32_t bar1_bytes = VRAM;
 static uint32_t h_read(void *c, int bar, uint32_t off)
 {
     struct host *h = c;
     uint32_t v = 0;
     if (bar == 0) return nv40gm_read(&h->g, off);
-    if (bar == 1 && off <= h->g.vram_bytes - 4) { memcpy(&v, h->g.vram + off, 4); return v; }
+    if (bar == 1 && off <= bar1_bytes - 4) { memcpy(&v, h->g.vram + off, 4); return v; }
     if (bar == 2) return nv40gm_ri32(&h->g, off);
     nv40gm_fail(&h->g, "read on an unexpected BAR", (uint32_t)bar, off);
     return 0;
@@ -131,7 +135,7 @@ static void h_write(void *c, int bar, uint32_t off, uint32_t v)
 {
     struct host *h = c;
     if (bar == 0) { nv40gm_write(&h->g, off, v); return; }
-    if (bar == 1 && off <= h->g.vram_bytes - 4) { memcpy(h->g.vram + off, &v, 4); return; }
+    if (bar == 1 && off <= bar1_bytes - 4) { memcpy(h->g.vram + off, &v, 4); return; }
     if (bar == 2) { nv40gm_wi32(&h->g, off, v); return; }
     nv40gm_fail(&h->g, "write on an unexpected BAR", (uint32_t)bar, off);
 }
@@ -428,7 +432,7 @@ static void *map_offset(struct linuxdrm_file *f, uint64_t offset, uint64_t bytes
         if (map_out[i].ram && bus >= BUS_BASE && bus < BUS_BASE + (uint64_t)ARENA_PAGES * 4096) {
             fd = ramfd; off = (off_t)(bus - BUS_BASE);
             ram_frames++;
-        } else if (!map_out[i].ram && bus >= BAR1_BUS && bus < BAR1_BUS + (uint64_t)VRAM) {
+        } else if (!map_out[i].ram && bus >= BAR1_BUS && bus < BAR1_BUS + (uint64_t)bar1_bytes) {
             fd = vramfd; off = (off_t)(bus - BAR1_BUS);
             vram_frames++;
             vram_frames_wc += map_out[i].caching == LINUXDRM_CACHING_WC;
@@ -583,7 +587,7 @@ static struct nv61_config make_config(const struct chip *c)
     cfg.vendor = 0x10de; cfg.device = c->pci_device; cfg.subsystem_vendor = 0x10de;
     cfg.revision = (uint8_t)c->boot0; cfg.bus = 1; cfg.devfn = 0; cfg.agp = !c->pcie; cfg.pcie = c->pcie;
     cfg.bar_bus[0] = BAR0_BUS; cfg.bar_bytes[0] = NV40GM_BAR0_BYTES;
-    cfg.bar_bus[1] = BAR1_BUS; cfg.bar_bytes[1] = VRAM;
+    cfg.bar_bus[1] = BAR1_BUS; cfg.bar_bytes[1] = bar1_bytes;
     if (c->chipset >= 0x40) { cfg.bar_bus[2] = BAR2_BUS; cfg.bar_bytes[2] = NV40GM_BAR2_BYTES; }
     cfg.irq = 11;
     cfg.cookie_base = (uintptr_t)cookies;
@@ -629,7 +633,7 @@ static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_firs
     o.revision = (uint8_t)c->boot0; o.bus = 1;
     o.pci_class = 0x030000;
     o.bar[0] = BAR0_BUS; o.bar_bytes[0] = NV40GM_BAR0_BYTES;
-    o.bar[1] = BAR1_BUS; o.bar_bytes[1] = VRAM;   /* round 8: no bar_map[1]; io_map below */
+    o.bar[1] = BAR1_BUS; o.bar_bytes[1] = bar1_bytes;   /* round 8: no bar_map[1]; io_map below */
     if (c->chipset >= 0x40) { o.bar[2] = BAR2_BUS; o.bar_bytes[2] = NV40GM_BAR2_BYTES; }
     o.irq = 11;
     o.vram_first = heap_first;
@@ -1976,6 +1980,210 @@ static void display_objects(const struct chip *c)
            H.g.dac_samples, failures == section ? "PASS" : "FAIL");
 }
 
+/* Round 10 (directive "Round 10": VRAM above BAR1 as xf86-video-nv/nouveau
+ * handle it; design 22.2), on the real units: a board whose VRAM (64 MiB)
+ * is larger than BAR1 (32 MiB), the owner's 3D heap [2, 30) MiB inside the
+ * window and its tail [30, 32) MiB. nouveau's TTM manager covers
+ * [0, ram_user) as upstream (nouveau_ttm.c:317), the VRAM above BAR1 for the
+ * GPU only. The GPU-only hole (25.5 MiB on NV40, 27 MiB on NV49) is smaller
+ * than the heap (28 MiB), so drm_mm's best fit would put nouveau's own first objects
+ * there; the bind holds it until nouveau_drm_device_init is done, so the
+ * NV17 fence page and the cursor objects, which the kernel maps, land in
+ * the window (every io_map inside the heap, none refused). Then, as
+ * upstream's CPU access rule (nouveau_bo.c:1217-1260):
+ *  - a client's MAP of an object above BAR1 faults it below BAR1 first (a
+ *    GPU copy: M2MF on the kernel channel), the contents kept;
+ *  - the owner's PRESENT view (nv61_cpu_reach) moves and pins it;
+ *  - a submission whose pushed range lies above BAR1 moves it and answers
+ *    -EAGAIN, and libdrm's restart (drmIoctl) runs it from the window. */
+static uint32_t gem_offset(struct client *cl, uint32_t handle)
+{
+    struct drm_nouveau_gem_info info = { .handle = handle };
+    return kioctl(cl->f, IOC_GEM_INFO, &info) ? UINT32_MAX : (uint32_t)info.offset;
+}
+static void gem_close(struct client *cl, uint32_t handle)
+{
+    struct drm_gem_close gc = { .handle = handle };
+    CHECK(kioctl(cl->f, DRM_IOCTL_GEM_CLOSE, &gc) == 0, "GEM_CLOSE %u", handle);
+}
+/* A VRAM object of `bytes` placed at or above BAR1: objects of the same size
+ * are allocated until one lands there (drm_mm's best fit decides), and the
+ * fillers below are closed again. */
+static int alloc_above(struct client *cl, uint32_t bytes, uint32_t *handle, uint64_t *offset)
+{
+    static uint32_t fill[512];
+    unsigned n = 0;
+    int r = -1;
+    while (n < 512) {
+        uint32_t h;
+        uint64_t off;
+        if (gem_new(cl, bytes, NOUVEAU_GEM_DOMAIN_VRAM, &h, &off))
+            break;
+        if (off >= bar1_bytes) { *handle = h; *offset = off; r = 0; break; }
+        fill[n++] = h;
+    }
+    while (n)
+        gem_close(cl, fill[--n]);
+    return r;
+}
+static void test_above_bar1(const struct chip *c)
+{
+    const uint32_t first = 2u << 20, heap = 28u << 20;
+    bar1_bytes = VRAM / 2;
+    struct nv61_io io = make_io();
+    struct nv61_config cfg = make_config(c);
+    struct linuxdrm_owner o = make_owner(c, first, heap);
+    struct nv61 *nv = NULL;
+    struct nv61_stats st;
+    struct nv30t_info info = {0};
+    struct client cl;
+    long before = mallocs;
+    int section = failures, ret;
+
+    CHECK(board_up(c, ROM_PROM) == 0, "model");
+    ret = nv61_bind(&io, &cfg, &o, &nv);
+    CHECK(ret == 0 && nv, "%s above BAR1: nv61_bind = %d (%s)", c->name, ret, H.g.error);
+    if (!nv) {
+        printf("%s", logbuf);
+        board_down();
+        bar1_bytes = VRAM;
+        return;
+    }
+    DEV = nv61_device(nv);
+    NV = nv;
+    nv61_get_stats(nv, &st);
+    info.device = DEV;
+    CHECK(linuxdrm_call(nv30t_info_op, &info) == 0, "%s above BAR1: info", c->name);
+    CHECK(st.vram_first == first && st.vram_bytes == heap && st.vram_gpu_bytes == st.ram_user - bar1_bytes,
+          "%s above BAR1: heap %llx+%llx, GPU-only %llx (want %llx)", c->name, (unsigned long long)st.vram_first,
+          (unsigned long long)st.vram_bytes, (unsigned long long)st.vram_gpu_bytes,
+          (unsigned long long)(st.ram_user - bar1_bytes));
+    /* FB_SIZE: the heap and the GPU-only VRAM, minus the fence page and the
+     * two cursor objects (nouveau_bo_pin subtracts what it pins) */
+    CHECK(info.vram_available == heap + st.vram_gpu_bytes - 4096 - 2 * 64 * 64 * 4,
+          "%s above BAR1: vram_available %llx", c->name, info.vram_available);
+    CHECK(iom.total > 0 && iom.refused == 0 && strstr(logbuf, "VRAM above BAR1: 0x2000000+"),
+          "%s above BAR1: the kernel's own objects outside the window (%u io maps, %u refused)", c->name, iom.total,
+          iom.refused);
+    printf("%s above BAR1 bind: TTM covers [0, ram_user), %llu KiB above the 32 MiB BAR1 for the GPU only, held "
+           "while the bind ran (fence page and cursors in the window, no io_map refused) %s\n", c->name,
+           (unsigned long long)st.vram_gpu_bytes >> 10, failures == section ? "PASS" : "FAIL");
+    section = failures;
+    if (client_open(&cl, c)) {
+        nv61_unbind(nv);
+        board_down();
+        bar1_bytes = VRAM;
+        return;
+    }
+    /* a client's MAP: upstream's fault rule moves the object first */
+    uint32_t b = 0, copies = H.g.m2mf_copies;
+    uint64_t boff = 0;
+    CHECK(alloc_above(&cl, 4u << 20, &b, &boff) == 0, "%s above BAR1: no object placed above BAR1", c->name);
+    for (uint32_t i = 0; b && i < (4u << 20); i += 4096) {
+        uint32_t v = 0xab100000u + i / 4096;
+        memcpy(vram + boff + i, &v, 4);          /* as the GPU wrote it */
+    }
+    uint32_t *p = b ? map_bo(cl.f, b, 4u << 20) : NULL;
+    uint32_t moved = b ? gem_offset(&cl, b) : UINT32_MAX;
+    CHECK(p && moved >= first && moved + (4u << 20) <= first + heap && H.g.m2mf_copies > copies,
+          "%s above BAR1: MAP of the object at %llx: mapped %d, now at %x, %u M2MF copies", c->name,
+          (unsigned long long)boff, p != NULL, moved, H.g.m2mf_copies - copies);
+    for (uint32_t i = 0; p && i < (4u << 20); i += 4096)
+        CHECK(p[i / 4] == 0xab100000u + i / 4096, "%s above BAR1: page %u lost in the move (%08x)", c->name,
+              i / 4096, p[i / 4]);
+    if (p)
+        unmap_address(p, 4u << 20);
+    /* the owner's PRESENT view: nv61_cpu_reach moves and pins, the kernel
+     * view reads the window */
+    uint32_t d = 0;
+    uint64_t doff = 0;
+    CHECK(alloc_above(&cl, 4u << 20, &d, &doff) == 0, "%s above BAR1: no second object above BAR1", c->name);
+    for (uint32_t i = 0; d && i < (4u << 20); i += 4096) {
+        uint32_t v = 0xcd200000u + i / 4096;
+        memcpy(vram + doff + i, &v, 4);
+    }
+    void *pin = NULL;
+    struct linuxdrm_bo_view view;
+    unsigned live = iom.live;
+    ret = d ? nv61_cpu_reach(nv, cl.f, d, &pin) : -1;
+    nv61_get_stats(nv, &st);
+    CHECK(ret == 0 && pin && st.cpu_pins == 1 && st.cpu_moves >= 1 && gem_offset(&cl, d) < bar1_bytes,
+          "%s above BAR1: nv61_cpu_reach = %d (pins %u moves %u, offset %x)", c->name, ret, st.cpu_pins,
+          st.cpu_moves, d ? gem_offset(&cl, d) : 0);
+    if (!ret) {
+        ret = linuxdrm_bo_vmap(cl.f, d, &view);
+        CHECK(ret == 0 && view.iomem && view.bytes == (4u << 20) && iom.live == live + 1,
+              "%s above BAR1: kernel view %d (iomem %d, %u io maps)", c->name, ret, view.iomem, iom.live - live);
+        for (uint32_t i = 0; !ret && i < (4u << 20); i += 4096) {
+            uint32_t v;
+            memcpy(&v, (const uint8_t *)view.pixels + i, 4);
+            CHECK(v == 0xcd200000u + i / 4096, "%s above BAR1: view page %u %08x", c->name, i / 4096, v);
+        }
+        if (!ret)
+            linuxdrm_bo_vunmap(cl.f, &view);
+        nv61_cpu_release(nv, pin);
+        nv61_get_stats(nv, &st);
+        CHECK(st.cpu_pins == 0 && !st.cpu_pin_leaks && iom.live == live, "%s above BAR1: pins %u leaks %u io maps %u",
+              c->name, st.cpu_pins, st.cpu_pin_leaks, iom.live - live);
+    }
+    /* a pushed range above BAR1: the verifier's copy of it is a kernel read;
+     * the object moves and the submission answers -EAGAIN, the restart runs */
+    struct drm_nouveau_grobj_alloc go = { cl.chan, 0xbeef3901, 0x0039 };
+    CHECK(kioctl(cl.f, IOC_GROBJ_ALLOC, &go) == 0, "%s above BAR1: GROBJ M2MF", c->name);
+    uint32_t pb = 0;
+    uint64_t pboff = 0;
+    CHECK(alloc_above(&cl, 65536, &pb, &pboff) == 0, "%s above BAR1: no push object above BAR1", c->name);
+    if (pb) {
+        const uint32_t words[4] = { 0x00040000u, 0xbeef3901u, cl.suffix0, cl.suffix1 };   /* bind M2MF on subc 0 */
+        memcpy(vram + pboff, words, sizeof(words));
+        struct drm_nouveau_gem_pushbuf_bo bo = { .handle = pb, .valid_domains = NOUVEAU_GEM_DOMAIN_VRAM,
+                                                 .read_domains = NOUVEAU_GEM_DOMAIN_VRAM };
+        bo.presumed.valid = 1;
+        bo.presumed.domain = NOUVEAU_GEM_DOMAIN_VRAM;
+        bo.presumed.offset = pboff;
+        struct drm_nouveau_gem_pushbuf_push push = { .bo_index = 0, .offset = 0, .length = sizeof(words) };
+        struct drm_nouveau_gem_pushbuf req = { .channel = (uint32_t)cl.chan, .nr_buffers = 1,
+                                               .buffers = (uint64_t)(uintptr_t)&bo, .nr_push = 1,
+                                               .push = (uint64_t)(uintptr_t)&push,
+                                               .suffix0 = cl.suffix0, .suffix1 = cl.suffix1 };
+        nv61_get_stats(nv, &st);
+        uint32_t verified = st.verified_pushes, refused = st.refused_pushes, moves = st.cpu_moves;
+        int first_try = kioctl(cl.f, IOC_GEM_PUSHBUF, &req);
+        uint32_t now_at = gem_offset(&cl, pb);
+        int second_try = kioctl(cl.f, IOC_GEM_PUSHBUF, &req);   /* libdrm drmIoctl's EAGAIN restart */
+        nv61_get_stats(nv, &st);
+        CHECK(first_try == -EAGAIN && now_at < bar1_bytes && second_try == 0 && st.cpu_moves == moves + 1 &&
+              st.verified_pushes == verified + 1 && st.refused_pushes == refused &&
+              strstr(logbuf, "for a kernel read; the submission restarts"),
+              "%s above BAR1: pushed range: first %d (object now at %x), restart %d, verified %u refused %u moves %u",
+              c->name, first_try, now_at, second_try, st.verified_pushes - verified, st.refused_pushes - refused,
+              st.cpu_moves - moves);
+        CHECK(cpu_prep(&cl, pb) == 0, "%s above BAR1: the restarted submission's fence", c->name);
+        gem_close(&cl, pb);
+    }
+    if (b) gem_close(&cl, b);
+    if (d) gem_close(&cl, d);
+    printf("%s above BAR1 objects: a client's MAP moved it below BAR1 by M2MF with its contents, the owner's "
+           "PRESENT view moved and pinned it (released), a pushed range above BAR1 moved and restarted (-EAGAIN, "
+           "then verified and executed) %s\n", c->name, failures == section ? "PASS" : "FAIL");
+    section = failures;
+    client_close(&cl, c);
+    unmap_all();
+    ret = nv61_unbind(nv);
+    CHECK(ret == 0 && iom.live == 0 && iom.refused == 0, "%s above BAR1: unbind %d, %u io maps left, %u refused",
+          c->name, ret, iom.live, iom.refused);
+    CHECK(mallocs - before == 0 && runs_live == 0 && vmaps_live == 0 && H.g.errors == 0,
+          "%s above BAR1: %ld allocations, %u runs, %u vmaps left, model errors %u (%s)", c->name, mallocs - before,
+          runs_live, vmaps_live, H.g.errors, H.g.error);
+    if (failures && !H.verbose)
+        printf("---- log ----\n%s-------------\n", logbuf);
+    printf("%s above BAR1 teardown %s\n", c->name, failures == section ? "PASS" : "FAIL");
+    DEV = NULL;
+    NV = NULL;
+    board_down();
+    bar1_bytes = VRAM;
+}
+
 static void test_chip(const struct chip *c, enum rom_source source)
 {
     struct nv61_io io = make_io();
@@ -2276,6 +2484,7 @@ int main(void)
         test_chip(&nv4a, ROM_PROM);
         test_dos_handoff(&nv4a);   /* the AGP NV44A: NV04 MMU, nv44-class RAMFC */
         test_dos_handoff(&nv49);   /* a PCIe G71: the NV41 PCIE GART */
+        test_above_bar1(&nv49);    /* round 10: a G71 with more VRAM than BAR1 */
     } else {
         if (!mutant_run)
             test_refusals();
@@ -2289,6 +2498,7 @@ int main(void)
         }
         test_dos_handoff(&nv40);
         test_dos_handoff(&nv34);
+        test_above_bar1(&nv40);    /* round 10: an AGP NV40 with more VRAM than BAR1 (the mutants' run) */
     }
     munmap(cookies, COOKIE_BYTES);
     if (failures) {

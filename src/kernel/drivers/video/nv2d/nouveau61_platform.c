@@ -46,7 +46,26 @@
  * engine back (unreserve), PRESENT copies the client's colour object to the
  * leased scanout after nouveau's own writers' wait (GEM_CPU_PREP). OpenGL
  * clients get CG_FAMILY_NV30 (ciukigl-nv30.dll). Kernel log records:
- * "[3d] nouveau61 probe ...", "[3d] nouveau61 load/unload ...". */
+ * "[3d] nouveau61 probe ...", "[3d] nouveau61 load/unload ...".
+ * Round 10 (directive "Round 10"; design 22.1): the module is bound to the
+ * board once, as Linux binds nouveau at boot (nouveau_drm_init's
+ * pci_register_driver probes the device once, nouveau_drm.c:762-834 and
+ * 1371-1397), and stays bound while the board is the display device in
+ * this mode: the 2D owner's start detects the board (nv2d_nv61_detected,
+ * with fx-kmod the module's load at the same device binding), the bind runs
+ * once after the desktop's first frame in the shared background worker
+ * (render3d_probe_worker.h) under a Windows 98 Automatic Skip Driver
+ * session marker (attempt.c display_attempt_session), or at the first GL
+ * OPEN of the mode if that comes first (prepare). Display create/init,
+ * DDC polling and the cursor objects therefore happen once per bind, not
+ * per GL program; OPEN and CLOSE only open and close DRM files on the
+ * bound device (reserve/unreserve). The bind ends at the 2D owner's stop
+ * (a mode change, DOS full screen: the DOS hand-off contract of round 5,
+ * since the firmware or a DOS program may reprogram the board) and the next
+ * 2D start binds again. While bound the engines stay lent to the module:
+ * the desktop draws on the CPU, as it did while a GL client was open
+ * (D1/D2: one owner of PFIFO/PGRAPH per board). Records:
+ * "[3d] nouveau61 bind ...", "[3d] nouveau61 attempt ...". */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -62,6 +81,8 @@
 #include "../linuxdrm/adapter.h"     /* round 8: the render3d backend's wire */
 #include "../render3d.h"
 #include "../drm/drm.h"              /* round 8: drm_close_excluded (owner stop) */
+#include "../render3d_probe_worker.h"  /* round 10: the bind after the desktop's first frame */
+#include "../attempt_session.h"        /* round 10: the ASD session marker of the bind */
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
 struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
@@ -142,6 +163,17 @@ static struct {
     struct nv61 *port;
     struct render3d_service *consumer;
     bool probing;
+    /* Round 10: the bind at detection. detected: the generation whose 2D
+     * start found this board (0: none); failed: the generation whose bind
+     * failed (no retry in it); binding: a bind at work (the worker's, an
+     * OPEN's or the self-test's); queued: the worker holds this generation;
+     * retained: the session marker said 3D off for this boot (an earlier
+     * boot's bind never ended, or the store failed). */
+    uint32_t detected, failed;
+    bool binding, queued, retained;
+    struct vfs *marker_vfs;
+    uint64_t (*now)(void *);
+    void *now_ctx;
 } nv;
 
 static bool owner_valid(void)
@@ -629,8 +661,8 @@ static int module_down(void)
 
 static int owner_stop(void *ctx);
 
-/* The module bound to the board, shared by the probe and the first client's
- * OPEN (module_load), inside the caller's presenter section: the 2D owner
+/* The module bound to the board (round 10: bind_board, once per mode
+ * generation), inside the caller's presenter section: the 2D owner
  * lends PFIFO, PGRAPH and RAMIN (*lent), the heap is claimed, BAR0's rest and
  * the RAMIN BAR are claimed, the cookie range sized and the layer's view of
  * the function built; then nouveau's module init and PCI probe (nv61_bind).
@@ -700,10 +732,14 @@ static int stop_refused(int e)
 }
 int nv2d_nv61_owner_stop(void)
 {
+    /* Round 10: a bind holds the presenter for everything it lends, so a
+     * stop (under the presenter) never meets a half-bound port; only the
+     * self-test's smoke (probing) refuses. */
     if (nv.probing) return stop_refused(-EBUSY);
     struct render3d_service *s = nv.consumer;
     nv.probed = false;                 /* the qualification of this generation ends */
     nv.qualified = false;
+    nv.detected = 0;                   /* round 10: the next 2D start detects the board again */
     if (s && nv.lost) {
         if (!s->quarantined) render3d_device_lost(s);
         if (!render3d_close_retained(s, -EIO)) return stop_refused(-EBUSY);
@@ -727,9 +763,10 @@ int nv2d_nv61_owner_stop(void)
         }
     }
     nv.stopping = true;
-    int e = module_down();             /* a module bound without a client (an unreserve refused its section) */
+    int e = module_down();             /* round 10: the module bound since the detection */
     nv.stopping = false;
     if (e && e != -EIO) return stop_refused(e);
+    if (nv.loaded) nv.r3.unloads++;
     nv.loaded = false;
     nv.owner.device = NULL;
     nv2d_mesa_unlend();                /* the 2D stop proves the engines stopped */
@@ -738,57 +775,249 @@ int nv2d_nv61_owner_stop(void)
 }
 static int owner_stop(void *ctx) { (void)ctx; return nv2d_nv61_owner_stop(); }
 
-int nv2d_nv61_probe(uint32_t generation)
+/* ---- round 10: the bind at detection (design 22.1) -------------------------
+ * Linux binds nouveau once, when its PCI driver is registered and the
+ * device found (nouveau_drm_init -> pci_register_driver ->
+ * nouveau_drm_probe), and keeps it bound until the device goes; the display
+ * (nv04_display_create/init: CRTC and encoder state saved, the cursor
+ * objects pinned, crtc.c:1320-1345), the output polling
+ * (drm_kms_helper_poll_enable, nouveau_display.c:706-718) and the kernel
+ * channel live as long as the binding. CiukiOS's device binding of the
+ * display is the 2D owner's start (adapter.c start -> nv2d_nv61_detected);
+ * fx-kmod loads the module there (kernel-modules.md: a display module loads
+ * when its provider is nominated). The bind itself runs once per mode
+ * generation, after the desktop's first frame, in the shared idle-priority
+ * worker (render3d_probe_worker.h, as the other 3D owners' boot work), or at
+ * the first GL OPEN of the mode if that comes first; the self-test's probe
+ * uses the same bind. */
+
+/* Windows 98 Automatic Skip Driver (Resource Kit ch. 27; attempt.c fx-glacc
+ * and its session variant): the bind runs under a durable session marker of
+ * its own key, so a bind that hangs the machine (nvkm's devinit, PGRAPH and
+ * PFIFO bring-up, the display's probe, the first fence) leaves the marker
+ * for the next boot, which then starts without the module (software
+ * OpenGL) and after a second such boot keeps it off until a user retry. A
+ * fresh BEGIN authorizes the bind; END follows the bind and its fence round
+ * trip. Bounded background VFS request, as radeon2d kms_host.c marker. */
+#define NV61_MARKER_KEY "3d-nouveau61"
+#define NV61_MARKER_US 2000000u
+static void marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static uint64_t marker_now(void *ctx) { (void)ctx; return nv.now ? nv.now(nv.now_ctx) : 0; }
+static int marker(bool clear, bool *previous)
 {
+    if (!nv.marker_vfs || !nv.now || !nv.pci) return -ENODEV;
+    struct vfs_request request = {.deadline = marker_now(NULL) + NV61_MARKER_US, .now = marker_now,
+                                  .pause = marker_pause, .operation = "3d-nouveau61-marker", .site = "native",
+                                  .background = true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope, &request);
+    int e = display_attempt_session(nv.marker_vfs, NV61_MARKER_KEY, nv.pci, clear, previous);
+    fs_request_leave(&scope);
+    klog("[3d] nouveau61 attempt %s pci=%04x:%04x previous=%u error=%d", clear ? "end" : "begin", nv.pci->vendor,
+         nv.pci->device, previous && *previous ? 1u : 0u, e);
+    return e;
+}
+
+/* fbdev_render3d_enter refuses while the desktop draws or a mode change
+ * starts; the bind waits for a free section (1 ms steps, bounded), never
+ * across a mode change. */
+#define NV61_SECTION_TRIES 2000u
+static int section_enter(uint32_t generation)
+{
+    int e = -EBUSY;
+    for (unsigned i = 0; i < NV61_SECTION_TRIES; i++) {
+        e = fbdev_render3d_enter(generation);
+        if (e != -EBUSY || fbdev_get()->generation != generation) break;
+        task_sleep_ms(1);
+    }
+    return e;
+}
+
+/* The one bind of the generation, shared by the worker, the first OPEN
+ * (prepare) and the self-test's probe: in one presenter section the 2D
+ * owner lends PFIFO, PGRAPH and RAMIN, the claims are taken, nouveau's
+ * module init and PCI probe run (nv61_bind) and one fence round trip on the
+ * kernel channel (nv61_smoke); a failure tears down and gives the engines
+ * back (or keeps everything retained when the port was lost). 0 when the
+ * module is bound for generation; -EBUSY: another bind at work or no free
+ * section (nothing changed, retry); -EOPNOTSUPP: 3D off for this boot
+ * (session marker); another -errno: the bind failed for this generation. */
+/* The answer for a caller that finds no bind to make (0: bound for
+ * generation), or 1 when this caller may bind. */
+static int bind_state(uint32_t generation)
+{
+    if (nv.lost) return -ENODEV;
+    if (nv.loaded) return nv.qualified && nv.qualified_generation == generation ? 0 : -ENODEV;
+    if (nv.retained) return -EOPNOTSUPP;
+    if (!generation || generation != nv.detected) return -ENODEV;   /* not this mode's device binding */
+    if (nv.failed == generation) return -ENODEV;                      /* failed in this mode: no retry */
+    return nv.probing ? -EBUSY : 1;
+}
+static int bind_board(uint32_t generation, const char *why)
+{
+    int state = bind_state(generation);
+    if (state != 1) return state;
+    /* One bind at a time (the worker, an OPEN, the self-test), claimed
+     * atomically; the state is read again under the claim, since another
+     * caller's bind may have ended in between. */
+    if (__atomic_exchange_n(&nv.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    state = bind_state(generation);
+    if (state != 1) {
+        __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
+        return state;
+    }
+    nv.pci = display_driver_owner();
+    bool previous = false;
+    int e = marker(false, &previous);
+    if (e || previous) {
+        nv.retained = true;
+        __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
+        nv.r3.load_failures++;
+        nv.r3.last_error = e ? e : -EOPNOTSUPP;
+        nv.r3.reason = previous && !e ? "attempt_retained" : "marker_store";
+        klog("[3d] nouveau61 bind refused why=%s previous=%u error=%d: 3D off for this boot", why,
+             (unsigned)previous, e);
+        return -EOPNOTSUPP;
+    }
+    e = section_enter(generation);
+    if (e) {
+        /* No section: nothing was touched; END the attempt so the retry
+         * (the next OPEN, or the worker after a mode change) begins fresh. */
+        int c = marker(true, NULL);
+        if (c) { nv.retained = true; nv.r3.reason = "marker_store"; }
+        else nv.r3.reason = "section_refused";
+        __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
+        klog("[3d] nouveau61 bind why=%s section refused=%d", why, e);
+        return e == -EBUSY && !c ? -EBUSY : e;
+    }
     struct nv61_config cfg;
     struct nv61_stats st = {0};
     int created = -1;
-    /* Round 8: a client's module is bound (reserve): this generation is
-     * already qualified, nothing is probed again under it. */
-    if (nv.loaded) return nv.qualified && nv.qualified_generation == generation ? 0 : -EBUSY;
-    if (nv.lost) return -ENODEV;       /* a lost port is never probed again (its module retained) */
-    int e = fbdev_render3d_enter(generation);
-    if (e) {
-        klog("[3d] nouveau61 probe refused=%d", e);
-        return e;
-    }
-    nv.generation = generation;
-    nv.probing = true;
-    nv.qualified = false;
-    nv.bar0_tail.handle = nv.ramin.handle = -1;
     bool lent = false;
+    nv.generation = generation;
+    nv.bar0_tail.handle = nv.ramin.handle = -1;
     e = port_up(&cfg, &lent, &created);
-    if (!e) {
-        e = nv61_smoke(nv.port);
-        nv61_get_stats(nv.port, &st);
-    }
-    {
-        int d = module_down();         /* the same teardown as the last CLOSE */
-        if (!e) e = d;
+    if (!e && !nv.port) e = -EIO;
+    if (!e) e = nv61_smoke(nv.port);
+    if (nv.port) nv61_get_stats(nv.port, &st);
+    if (e) (void)module_down();
+    nv.probed = true;
+    nv.result = e;
+    if (!e && !nv.lost) {
+        /* Published inside the section: the 2D owner's stop (under the
+         * presenter) sees either nothing lent or a bound module. */
+        nv.loaded = true;
+        nv.qualified = true;
+        nv.qualified_generation = generation;
+        nv.owner.device = nv61_device(nv.port);
+        nv.r3.loads++;
+        nv.r3.reason = "bound";
     }
     fbdev_render3d_leave();
-    if (lent) {
-        if (!nv.lost) {
-            int r = nv2d_mesa_restart();
-            if (!e) e = r;
-        } else {
-            nv2d_mesa_unlend();
+    if (e && lent) {
+        if (!nv.lost) (void)nv2d_mesa_restart();
+        else nv2d_mesa_unlend();
+    }
+    if (e || nv.lost) {
+        nv.failed = generation;
+        nv.qualified = false;
+        nv.r3.load_failures++;
+        nv.r3.last_error = e ? e : -EIO;
+        nv.r3.reason = nv.lost ? "lost" : "bind_failed";
+        if (nv.lost && nv.consumer && !nv.consumer->quarantined) render3d_device_lost(nv.consumer);
+    }
+    /* END: the bind and its first fence completed (or failed bounded, the
+     * port kept); a lost port keeps the marker, so the next boot counts it. */
+    if (!nv.lost && marker(true, NULL)) nv.retained = true;
+    __atomic_store_n(&nv.binding, false, __ATOMIC_RELEASE);
+    klog("[3d] nouveau61 bind why=%s pci=10de:%04x result=%d bind=%d chipset=%02x ram=%u ram_user=%u gpu_only=%u "
+         "bios=%02x.%02x.%02x.%02x channels=%u heap=%x+%x bars=%x/%x/%x/%x cookie=%u/%u lost=%d 2d=%s",
+         why, nv.pci ? nv.pci->device : 0, e, created, st.chipset, (unsigned)(st.ram_size >> 20),
+         (unsigned)(st.ram_user >> 20), (unsigned)(st.vram_gpu_bytes >> 20), st.bios_version[0], st.bios_version[1],
+         st.bios_version[2], st.bios_version[3], st.channels_max, nv.heap_first, nv.heap_bytes, nv.bar_bytes[0],
+         nv.bar_bytes[1], nv.bar_bytes[2], nv.bar_bytes[3], st.cookie_used, nv.cookie_capacity, nv.lost,
+         nv.loaded ? "lent" : nv.lost ? "retained" : "owner");
+    return e;
+}
+
+/* The worker's run (render3d_probe_worker.h bg_main, after the desktop's
+ * first frame of the generation, with the mode pinned). */
+static void bind_worker(void *arg)
+{
+    (void)arg;
+    int e = bind_board(bg.generation, "detection");
+    for (unsigned i = 0; e == -EBUSY && nv.binding && i < NV61_SECTION_TRIES; i++) {
+        task_sleep_ms(1);              /* an OPEN's bind at work: wait for its answer */
+        e = bind_board(bg.generation, "detection");
+    }
+    bg.control.result = e;
+    if (e) bg.control.reason = nv.r3.reason;
+    nv.queued = false;
+}
+
+/* adapter.c start, after the 2D owner's activation of an NV30-NV4x/NV6x
+ * board passed (round 10: the device binding). Queues the bind; nothing is
+ * touched here (start runs before fbdev publishes the accelerator). */
+void nv2d_nv61_detected(uint32_t generation, uint64_t (*now)(void *), void *ctx)
+{
+    if (!generation || !now) return;
+    nv.now = now;
+    nv.now_ctx = ctx;
+    if (nv.loaded || nv.lost) return;  /* a start without the previous stop: keep the running record */
+    nv.detected = generation;
+    nv.probed = false;
+    if (nv.retained) return;
+    nv.queued = bg_queue("nouveau61", generation, bind_worker, NULL, now, ctx);
+    if (!nv.queued) klog("[3d] nouveau61 bind deferred to the first OPEN generation=%u", generation);
+}
+/* The worker holds this generation and has not finished. */
+static bool worker_pending(uint32_t generation)
+{
+    return nv.queued && bg.generation == generation && !__atomic_load_n(&bg.finished, __ATOMIC_ACQUIRE);
+}
+/* adapter.c desktop_presented: the desktop's first frame releases the
+ * worker; a worker that could not be queued at the start (the previous
+ * mode's was still finishing) is queued now. */
+void nv2d_nv61_desktop_presented(uint32_t generation)
+{
+    bg_presented(generation);
+    if (generation && generation == nv.detected && !nv.loaded && !nv.lost && !nv.retained &&
+        !worker_pending(generation) && !nv.binding && nv.failed != generation && nv.now)
+        nv.queued = bg_queue("nouveau61", generation, bind_worker, NULL, nv.now, nv.now_ctx);
+}
+/* adapter.c attempt_begin: the store the session marker is kept on. */
+void nv2d_nv61_bind_vfs(struct vfs *vfs) { if (vfs) nv.marker_vfs = vfs; }
+
+/* The self-test's hardware probe (display.3d_qualification; adapter.c
+ * qualify_3d): round 10: the module stays bound. A bound module of this
+ * generation gets one more fence round trip in a presenter section; an
+ * unbound one is bound now (the same bind as the worker's). */
+int nv2d_nv61_probe(uint32_t generation)
+{
+    if (nv.lost) return -ENODEV;       /* a lost port is never probed again (its module retained) */
+    int e = bind_board(generation, "selftest");
+    if (e == -EBUSY && nv.binding) {
+        for (unsigned i = 0; e == -EBUSY && nv.binding && i < NV61_SECTION_TRIES; i++) {
+            task_sleep_ms(1);
+            e = bind_board(generation, "selftest");
         }
     }
-    nv.probed = true;
-    nv.probing = false;
-    nv.result = e;
-    /* Round 8: a passing probe qualifies this generation for the render3d
-     * backend (the first client's OPEN binds the module again). */
-    nv.qualified = !e && !nv.lost;
-    nv.qualified_generation = generation;
-    klog("[3d] nouveau61 probe pci=10de:%04x result=%d bind=%d chipset=%02x ram=%u ram_user=%u bios=%02x.%02x.%02x.%02x "
-         "channels=%u heap=%x+%x bars=%x/%x/%x/%x cookie=%u/%u lost=%d drm=%s",
-         nv.pci ? nv.pci->device : 0, e, created, st.chipset, (unsigned)(st.ram_size >> 20), (unsigned)(st.ram_user >> 20),
-         st.bios_version[0], st.bios_version[1], st.bios_version[2], st.bios_version[3], st.channels_max,
-         nv.heap_first, nv.heap_bytes, nv.bar_bytes[0], nv.bar_bytes[1], nv.bar_bytes[2], nv.bar_bytes[3],
-         st.cookie_used, nv.cookie_capacity, nv.lost,
-         created == -ENODEV ? "layer-absent" : e ? "fail" : "qualified");
+    if (!e && nv.loaded) {
+        nv.probing = true;
+        e = section_enter(generation);
+        if (!e) {
+            e = nv61_smoke(nv.port);
+            fbdev_render3d_leave();
+            if (e) {
+                lose();
+                nv.qualified = false;
+                if (nv.consumer && !nv.consumer->quarantined) render3d_device_lost(nv.consumer);
+            }
+        }
+        nv.probing = false;
+    }
+    klog("[3d] nouveau61 probe generation=%u result=%d bound=%d lost=%d drm=%s", generation, e, nv.loaded, nv.lost,
+         !e ? "qualified" : nv.retained ? "retained" : "fail");
     return e;
 }
 
@@ -802,79 +1031,7 @@ int nv2d_nv61_probe(uint32_t generation)
 
 static bool r3_qualified(uint32_t generation)
 {
-    return nv.qualified && !nv.lost && nv.qualified_generation == generation;
-}
-
-/* The first client's OPEN (drm.c reserve): the module bound for the client
- * in one presenter section with the 2D owner lent; a refused section
- * touched nothing (the next OPEN tries again). */
-static int module_load(void)
-{
-    struct nv61_config cfg;
-    bool lent = false;
-    int created = -1, e = fbdev_render3d_enter(nv.qualified_generation);
-    if (e) { nv.r3.reason = "section_refused"; return e; }
-    nv.bar0_tail.handle = nv.ramin.handle = -1;
-    e = port_up(&cfg, &lent, &created);
-    if (!e && !nv.port) e = -EIO;
-    if (e) (void)module_down();
-    fbdev_render3d_leave();
-    if (!e) {
-        nv.loaded = true;
-        nv.owner.device = nv61_device(nv.port);
-        nv.r3.loads++;
-        nv.r3.reason = "loaded";
-        klog("[3d] nouveau61 load result=0 heap=%x+%x cookie=%u", nv.heap_first, nv.heap_bytes, nv.cookie_capacity);
-        return 0;
-    }
-    if (lent) {
-        if (!nv.lost) (void)nv2d_mesa_restart();
-        else nv2d_mesa_unlend();
-    }
-    nv.r3.load_failures++;
-    nv.r3.last_error = e;
-    nv.r3.reason = nv.lost ? "lost" : "load_refused";
-    if (nv.lost && nv.consumer && !nv.consumer->quarantined) render3d_device_lost(nv.consumer);
-    klog("[3d] nouveau61 load result=%d bind=%d lost=%d", e, created, nv.lost);
-    return e;
-}
-
-/* The last CLOSE (drm.c unreserve): the module unbound and the 2D engine
- * taken back (setup and DM9 comparison again); inside the owner stop
- * (stopping) the stop's presenter covers it and the take-back is the mode
- * set's. A refused section keeps the module bound (unreferenced) until the
- * next OPEN reuses it or the owner stop removes it. */
-static void module_unload(void)
-{
-    if (!nv.loaded) return;
-    bool section = !nv.stopping;
-    if (section && fbdev_render3d_enter(nv.qualified_generation)) {
-        nv.r3.reason = "unload_section_refused";
-        return;
-    }
-    nv.owner.device = NULL;
-    int e = module_down();
-    if (section) fbdev_render3d_leave();
-    if (e == -EBUSY) {
-        nv.owner.device = nv61_device(nv.port);   /* a file still open: unreachable after the close */
-        nv.r3.last_error = e;
-        nv.r3.reason = "unload_busy";
-        return;
-    }
-    nv.loaded = false;
-    nv.r3.unloads++;
-    if (e) {
-        /* Lost: the module and its claims stay retained; the engines go
-         * back without a take-back, the service is lost for the boot. */
-        nv.r3.last_error = e;
-        nv.r3.reason = "lost";
-        if (!nv.stopping) nv2d_mesa_unlend();
-        if (nv.consumer && !nv.consumer->quarantined) render3d_device_lost(nv.consumer);
-    } else {
-        nv.r3.reason = "unloaded";
-        if (!nv.stopping && nv2d_mesa_restart()) nv.r3.reason = "takeback_failed";
-    }
-    klog("[3d] nouveau61 unload result=%d stop=%d lost=%d", e, nv.stopping, nv.lost);
+    return nv.qualified && nv.loaded && !nv.lost && nv.qualified_generation == generation;
 }
 
 /* The client's ciuki_drm_info for QUERY/OPEN: a buffer-object family
@@ -902,11 +1059,13 @@ static int lease_layout(void *ctx, const struct render3d_service *s, const struc
 /* CIUKI_DRM_IOCTL_PRESENT: the client's linear colour object on its lease,
  * origin (0,0) of the leased scanout. nouveau's own writers' wait first
  * (GEM_CPU_PREP, flags 0: nouveau_gem.c nouveau_gem_ioctl_cpu_prep waits
- * for the object's write fences, 30 s, the layer's bounded wait), then the
- * object's kernel view (linuxdrm_ciuki_present_view: the module's vmap,
- * for a VRAM object an io_map of its heap range) and the rows copied in one
- * presenter section; the 2D engine is lent to this port, so the CPU is the
- * scanout's only writer meanwhile. */
+ * for the object's write fences, 30 s, the layer's bounded wait); round 10:
+ * then upstream's CPU access rule (nv61_cpu_reach: an object above BAR1's
+ * size moved below it, pinned while it is read), then the object's kernel
+ * view (linuxdrm_ciuki_present_view: the module's vmap, for a VRAM object
+ * an io_map of its heap range) and the rows copied in one presenter
+ * section; the 2D engine is lent to this port, so the CPU is the scanout's
+ * only writer meanwhile. */
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
                       const struct ciuki_drm_info *lease)
 {
@@ -918,9 +1077,12 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         return -EINVAL;
     struct { uint32_t handle, flags; } prep = { r->handle, 0 };
     int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
+    void *pin = NULL;
+    if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);
     struct linuxdrm_bo_view view;
     if (!e) e = linuxdrm_ciuki_present_view(file, r, &view);
     if (e) {
+        if (pin) nv61_cpu_release(nv.port, pin);
         nv.r3.present_failures++;
         if (e == -EIO || e == -ETIMEDOUT) { nv.r3.last_error = e; lose(); }
         return e;
@@ -935,6 +1097,7 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         fbdev_render3d_leave();
     }
     linuxdrm_ciuki_present_view_end(file, &view);
+    nv61_cpu_release(nv.port, pin);
     if (e) nv.r3.present_failures++;
     else nv.r3.presents++;
     return e;
@@ -960,14 +1123,15 @@ static const struct render3d_backend *backend(void);
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!r3_qualified(generation)) {
-        klog("[3d] nouveau61 declined reason=%s", nv.lost ? "lost" : !nv.probed ? "hardware_probe_required" :
-             nv.result ? "probe_failed" : "generation_unqualified");
+        klog("[3d] nouveau61 declined reason=%s", nv.lost ? "lost" : nv.retained ? "attempt_retained" :
+             nv.failed == generation ? "bind_failed" : nv.detected == generation ? "bind_pending" :
+             "not_detected");
         return -ENODEV;
     }
     if (nv.consumer) return -EBUSY;
     render3d_init(s, host, generation, backend(), &nv, (struct render3d_extent){0, 0});
-    nv.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = NULL, .ctx = NULL, .layout = lease_layout,
-                                              .present_bo = present_bo };
+    nv.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = nv61_device(nv.port), .ctx = NULL,
+                                              .layout = lease_layout, .present_bo = present_bo };
     /* The clients' MAP/UNMAP of the module's buffer objects (libdrm
      * nouveau_bo_map: drm_mmap of the GEM fake offset) as device areas of
      * the calling process (linuxdrm/kernel.c, lead decision D2 as amended):
@@ -983,29 +1147,47 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
 static void detach(struct render3d_service *s, void *dev)
 {
     (void)dev;
-    if (nv.consumer != s || nv.loaded) return;
+    if (nv.consumer != s) return;
     if (nv.registered) linuxdrm_ciuki_unregister(&nv.owner);
     nv.registered = false;
     nv.consumer = NULL;
 }
+/* Round 10: OPEN and CLOSE are files on the bound device; nothing binds
+ * or unbinds here (drm.c reserve/unreserve around the client's open). */
 static int reserve(void *dev)
 {
     (void)dev;
-    if (!r3_qualified(nv.qualified_generation) || nv.probing) return -ENODEV;
-    if (nv.loaded) return nv.port ? 0 : -EBUSY;   /* bound since a refused unload: reused */
-    return module_load();
+    if (!r3_qualified(nv.qualified_generation) || nv.probing || !nv.port) return -ENODEV;
+    nv.r3.opens++;
+    return 0;
 }
 static void unreserve(void *dev)
 {
     (void)dev;
-    module_unload();
+    nv.r3.closes++;
+}
+/* render3d_native_prepare (each GL OPEN, before the lease is published):
+ * bound for this generation, or bound now when the detection's worker has
+ * not run yet; -EBUSY while another bind is at work (the client retries). */
+static int prepare(uint32_t generation)
+{
+    if (r3_qualified(generation)) return 0;
+    if (nv.lost || nv.retained || nv.detected != generation || nv.failed == generation) return -ENODEV;
+    return bind_board(generation, "open");
+}
+/* fx-glqual: a QUERY of this mode answers "pending" while its bind is
+ * queued or at work and nothing refused it (read-only). */
+static bool admission_pending(uint32_t generation)
+{
+    return !nv.lost && !nv.retained && !nv.loaded && generation && nv.detected == generation &&
+           nv.failed != generation && (worker_pending(generation) || nv.binding);
 }
 
 static const struct render3d_backend nv61_backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
     .quarantine = quarantine, .attach = attach, .detach = detach, .query_caps = caps,
-    .reserve = reserve, .unreserve = unreserve,
+    .prepare = prepare, .admission_pending = admission_pending, .reserve = reserve, .unreserve = unreserve,
 };
 static const struct render3d_backend *backend(void) { return &nv61_backend; }
 const struct render3d_backend *nv2d_nv61_backend(void) { return backend(); }
@@ -1025,4 +1207,6 @@ void nv2d_nv61_get_backend_stats(struct nv2d_nv61_backend_stats *out)
     out->io_leaked = nv.io.leaked;
     out->io_peak_pages = nv.io.peak_pages;
     out->cookie_bytes = nv.cookie_capacity;
+    out->detected = nv.detected;
+    out->retained = nv.retained;
 }

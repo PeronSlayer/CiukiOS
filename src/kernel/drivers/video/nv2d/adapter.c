@@ -26,6 +26,14 @@ const struct render3d_backend *render3d_nouveau_backend(void);
  * weak: without it those boards keep the software provider), every other
  * board the v3.3 port's. */
 const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
+/* fx-nv30 round 10 (design 22.1): the Linux 6.1.100 port binds once per
+ * mode at this owner's device binding (start: nv2d_nv61_detected), after
+ * the desktop's first frame (desktop_presented), under a session marker on
+ * the store attempt_begin names. Weak as the backend: absent without
+ * NOUVEAU61_LINK. */
+void nv2d_nv61_detected(uint32_t, uint64_t (*)(void *), void *) __attribute__((weak));
+void nv2d_nv61_desktop_presented(uint32_t) __attribute__((weak));
+void nv2d_nv61_bind_vfs(struct vfs *) __attribute__((weak));
 static int board_port;
 static const struct render3d_backend *family_backend(void)
 {
@@ -253,6 +261,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     int e=fbdev_accel_probe(f,activate_probe,&vram);
     report_pending=true;
     if (e) { declined=engine.reason ? engine.reason : "activation_failed"; return NULL; }
+    /* Round 10: the device binding of an NV30-NV4x/NV6x board (queues the
+     * module's bind; nothing more runs here). */
+    if (board_port==NV2D_3D_NV61 && nv2d_nv61_detected) nv2d_nv61_detected(f->generation,io.now,io.ctx);
     return &engine.ops;
 }
 static void quarantine(const char *reason);
@@ -412,7 +423,9 @@ static void quarantine(const char *reason)
 static bool summary(bool *ready, bool *used, const char **reason)
 {
     *ready=engine.active && !engine.quarantined; *used=false;
-    *reason=engine.quarantined ? engine.reason : *ready ? "none" : declined;
+    /* fx-nv30 round 10: engines lent to a bound 3D port (the desktop draws
+     * on the CPU meanwhile) are named, not reported with a stale reason. */
+    *reason=engine.quarantined ? engine.reason : *ready ? "none" : engine.lent ? "lent_to_3d_port" : declined;
     return true;
 }
 static void snapshot(struct ciuki_accel_info *out)
@@ -467,6 +480,7 @@ done:
 }
 static int attempt_begin(struct vfs *vfs)
 {
+    if (nv2d_nv61_bind_vfs) nv2d_nv61_bind_vfs(vfs);   /* round 10: the 3D bind's session marker store */
     if (!eligible(fbdev_get())) return -EOPNOTSUPP;
     bool previous=false;
     int e=marker(vfs,false,false,&previous);
@@ -545,11 +559,18 @@ static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
     if(port!=NV2D_3D_V33||!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
     return nv2d_mesa_probe(fb->generation);
 }
+/* Notification only, outside the presenter, after a completed desktop
+ * frame (display_driver.h): round 10, the module's bind worker waits for it. */
+static void desktop_presented(uint32_t generation)
+{
+    if (nv2d_nv61_desktop_presented) nv2d_nv61_desktop_presented(generation);
+}
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .id="nv2d",.attempt_files={"nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,
-    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,.qualify_3d=qualify_3d
+    .attempt_failed=attempt_failed,.desktop_presented=desktop_presented,.record=record,.quarantine=quarantine,
+    .summary=summary,.snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,
+    .qualify_3d=qualify_3d
 };

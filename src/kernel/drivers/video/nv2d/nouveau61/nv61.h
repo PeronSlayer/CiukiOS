@@ -103,6 +103,12 @@ struct nv61_stats {
      * range grows within a bind; nv2d sizes the owner's cookie range from
      * the board's BARs, nouveau61_platform.c cookie_need). */
     uint32_t cookie_used;
+    /* Round 10 (design 22.2): the VRAM above BAR1 left to nouveau's TTM
+     * manager for the GPU only ([mappable, ram_user)); the owner's kernel
+     * views pinned now (nv61_cpu_reach), the objects nouveau moved below
+     * mappable for them, and unpins that failed (the object stays pinned). */
+    uint64_t vram_gpu_bytes;
+    uint32_t cpu_pins, cpu_moves, cpu_pin_leaks;
 };
 
 struct nv61;
@@ -133,6 +139,16 @@ void nv61_get_stats(const struct nv61 *, struct nv61_stats *);
  * fetch from the GART push buffer and the PFIFO reference counter): 0, or
  * -errno (a timeout quarantines through the layer's bounded wait). */
 int nv61_smoke(struct nv61 *);
+/* Round 10 (design 22.2): before a kernel view of the buffer object
+ * `handle` of `file` (the owner's PRESENT), upstream's CPU access rule of
+ * pre-NV50 nouveau (nouveau_bo.c:1217-1260 nouveau_ttm_fault_reserve_notify,
+ * as a client's fault runs it): a VRAM object at or above BAR1's size is
+ * moved below it; then the object is pinned until nv61_cpu_release.
+ * 0 with *pin set, -ENOENT (no such handle), -EBUSY (try again), -ENOMEM
+ * (no room below BAR1: the object stays), another -errno from the layer. */
+struct linuxdrm_file;
+int nv61_cpu_reach(struct nv61 *, struct linuxdrm_file *, uint32_t handle, void **pin);
+void nv61_cpu_release(struct nv61 *, void *pin);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);
 

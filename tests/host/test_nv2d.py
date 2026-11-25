@@ -120,9 +120,20 @@ class NativeTests(unittest.TestCase):
         ("PRESENT without nouveau's writers' wait",
          "    int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);",
          "    int e = 0; (void)prep;"),
-        ("no 2D take-back after the last CLOSE", "if (!nv.stopping && nv2d_mesa_restart())", "if (0)"),
-        ("a presenter section of its own inside the owner stop", "    bool section = !nv.stopping;",
-         "    bool section = true;"),
+        # fx-nv30 round 10 (design 22.1): bound once per mode, OPEN/CLOSE are
+        # files; the bind under the session marker; PRESENT pinned
+        ("the last CLOSE unbinds again (display setup per GL program)",
+         "    nv.r3.closes++;\n}", "    nv.r3.closes++;\n    (void)module_down();\n}"),
+        ("the bind without the session marker's BEGIN",
+         "    int e = marker(false, &previous);", "    int e = 0;"),
+        ("a lost bind's marker ended (the next boot would not count it)",
+         "    if (!nv.lost && marker(true, NULL)) nv.retained = true;",
+         "    if (marker(true, NULL)) nv.retained = true;"),
+        ("a failed bind retried in its mode", "        nv.failed = generation;\n", ""),
+        ("no 2D take-back after a failed bind", "        if (!nv.lost) (void)nv2d_mesa_restart();",
+         "        if (0) (void)nv2d_mesa_restart();"),
+        ("PRESENT without nouveau's CPU access rule (no pin)",
+         "    if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);", "    (void)0;"),
         # round 9 (design 21.2): the heap ends at nouveau's ram_user
         ("the heap ends at the owner's tail, past nouveau's ram_user",
          "    if (ram_user < end) end = (uint32_t)ram_user & ~(NV61_PAGE - 1u);", "    (void)ram_user;"),

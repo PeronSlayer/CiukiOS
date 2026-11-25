@@ -69,11 +69,20 @@ with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); without the switch,
 GL on these boards stays on the software provider (with it, the module's
 render3d backend and `ciukigl-nv30.dll`, round 8, design 20.4-20.5). Since
 round 9 (design 21.10) the module includes nouveau's NV04-class display
-(dispnv04) under the layer's OBJECTS policy: while a GL client keeps it
-bound it creates and probes CRTCs, encoders and connectors from the VBIOS's
-DCB and never commits a mode; nv2d keeps the scanout. Upstream's own unbind
-writes back the firmware's VGA head owner (CR44, nvkm devinit/nv04.c) that
-nv2d's take-back checks.
+(dispnv04) under the layer's OBJECTS policy: while bound it creates and
+probes CRTCs, encoders and connectors from the VBIOS's DCB and never commits
+a mode; nv2d keeps the scanout. Upstream's own unbind writes back the
+firmware's VGA head owner (CR44, nvkm devinit/nv04.c) that nv2d's take-back
+checks. Since round 10 (design 22.1) the module is bound once per mode, as
+Linux binds nouveau at boot: `start` reports the device binding
+(`nv2d_nv61_detected`), the bind runs after the desktop's first frame
+(`desktop_presented`) under an Automatic Skip Driver session marker on the
+store `attempt_begin` names, and GL programs only open and close files on
+it. While it is bound PFIFO/PGRAPH stay lent to it, so the desktop draws on
+the CPU with a software cursor (the summary names it "lent_to_3d_port");
+the 2D owner's stop (a mode change, DOS) unbinds it. VRAM above BAR1 is
+given to the module for the GPU only (design 22.2); nv2d's window is
+unchanged.
 
 
 This family explicitly selects software 3D. The inspected nouveau_vieux and

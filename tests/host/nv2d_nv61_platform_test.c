@@ -30,7 +30,22 @@
  * with the 2D owner lent, PRESENT waits for nouveau's writers (GEM_CPU_PREP)
  * and copies the rows, the last CLOSE unbinds and takes the 2D engine back,
  * the owner stop with a client closes it without a section or take-back of
- * its own. */
+ * its own.
+ *
+ * Round 10 (directive "Round 10", design 22.1): the module is bound once per
+ * mode generation, as Linux binds nouveau at boot. The 2D start's device
+ * binding queues the bind (nv2d_nv61_detected), the desktop's first frame
+ * releases the worker (render3d_probe_worker.h), the bind runs under the
+ * Automatic Skip Driver session marker (BEGIN before, END after the bind and
+ * its fence round trip) and the module stays bound: GL clients' OPEN and
+ * CLOSE are files on it (no section, no bind, no unbind, the 2D engine stays
+ * lent), the self-test's probe smokes the bound module, the first OPEN binds
+ * when it comes before the worker, a busy presenter is waited for, a
+ * marker left by an earlier boot or a failed store keeps 3D off for the boot
+ * with nothing touched, a failed bind takes the 2D engine back and is not
+ * retried in its mode, a lost one keeps its marker, the owner stop unbinds
+ * and the next mode's start binds again. PRESENT pins the object through
+ * nv61_cpu_reach (VRAM above BAR1: design 22.2) and releases it. */
 #undef NDEBUG
 #include <assert.h>
 #include <stdarg.h>
@@ -39,6 +54,11 @@
 #include <string.h>
 #define CIUKI_CPU_H
 #include <stdint.h>
+/* <ciuki/cpu.h> is replaced by the port models below; round 10: fs_port.h
+ * (render3d_probe_worker.h) names its page macros in inline helpers. */
+#define KERNEL_VBASE 0xC0000000u
+#define P2V(p) ((void *)((uintptr_t)(p) + KERNEL_VBASE))
+#define V2P(v) ((uint32_t)((uintptr_t)(v) - KERNEL_VBASE))
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static uint32_t read_eflags(void) { return 0x200; }
@@ -169,9 +189,12 @@ int nv2d_mesa_heap_release(void)
     heap_live = false; heap_releases++;
     return 0;
 }
+static uint32_t current_generation = 7;   /* round 10: the mode generation fbdev serves */
+static unsigned enter_busy;                /* round 10: refusals before the next section */
 int fbdev_render3d_enter(uint32_t generation)
 {
-    assert(generation == 7 && !presenter_depth);
+    assert(generation == current_generation && !presenter_depth);
+    if (enter_busy) { enter_busy--; return -EBUSY; }
     presenter_depth++; sections++;
     return 0;
 }
@@ -179,6 +202,7 @@ void fbdev_render3d_leave(void) { assert(presenter_depth == 1); presenter_depth-
 
 /* ---- the module ---- */
 static int unbind_result, smoke_result, bind_result;
+static unsigned binds, unbinds, smokes;
 static struct nv61 *const port_cookie = (struct nv61 *)&port_cookie;
 static struct linuxdrm_owner bound_owner;     /* the layer's view of the last bind */
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struct linuxdrm_owner *o, struct nv61 **out)
@@ -193,6 +217,7 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struc
     /* round 8: the cookie range from the board (BAR0 + RAMIN BAR + slack) */
     assert(c->cookie_base && c->cookie_bytes == 2 * (16u << 20) + (16u << 20) + NV61_COOKIE_SLACK);
     bound_owner = *o;
+    binds++;
     if (bind_result) return bind_result;
     port_bound = true;
     *out = port_cookie;
@@ -201,10 +226,10 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struc
 int nv61_unbind(struct nv61 *n)
 {
     assert(n == port_cookie && port_bound);
-    if (!unbind_result) port_bound = false;
+    if (!unbind_result) { port_bound = false; unbinds++; }
     return unbind_result;
 }
-int nv61_smoke(struct nv61 *n) { assert(n == port_cookie); return smoke_result; }
+int nv61_smoke(struct nv61 *n) { assert(n == port_cookie && presenter_depth == 1); smokes++; return smoke_result; }
 void nv61_get_stats(const struct nv61 *n, struct nv61_stats *s) { (void)n; memset(s, 0, sizeof(*s)); s->chipset = 0x40; }
 struct linuxdrm_device *nv61_device(struct nv61 *n) { (void)n; return (struct linuxdrm_device *)&engine; }
 int linuxdrm_quarantined(const struct linuxdrm_device *d) { (void)d; return 0; }
@@ -244,7 +269,7 @@ const struct drm_driver linuxdrm_ciuki_driver;
 static struct linuxdrm_ciuki_owner registered;
 int linuxdrm_ciuki_register(const struct linuxdrm_ciuki_owner *o)
 {
-    assert(o->service && o->layout && o->present_bo && !o->device && o->map_client);
+    assert(o->service && o->layout && o->present_bo && o->device && o->map_client);   /* round 10: bound */
     registered = *o; registers++;
     return 0;
 }
@@ -275,6 +300,89 @@ void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo
 {
     assert(f == client_file && v->pixels == client_pixels);
     presents_seen++;
+}
+
+/* ---- round 10: PRESENT's pin (nv61_cpu_reach), the worker, the mode pin,
+ * the session marker store ---- */
+static int reach_result;
+static unsigned reaches, pin_releases;
+static int pin_token;
+int nv61_cpu_reach(struct nv61 *n, struct linuxdrm_file *f, uint32_t handle, void **pin)
+{
+    assert(n == port_cookie && f == client_file && handle == 5 && !presenter_depth && cpu_preps == presents_seen + 1);
+    *pin = NULL;
+    if (reach_result) return reach_result;
+    reaches++;
+    *pin = &pin_token;
+    return 0;
+}
+void nv61_cpu_release(struct nv61 *n, void *pin)
+{
+    assert(n == port_cookie && pin == &pin_token && !presenter_depth);
+    pin_releases++;
+}
+struct task *g_current;
+static struct task worker_task;
+static void (*worker_fn)(void *);
+static unsigned tasks_created, sleeps, mode_pins, mode_unpins;
+struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
+{
+    (void)arg; (void)prio;
+    assert(!strcmp(name, "3d-probe") && !worker_fn && fn);
+    worker_fn = fn;
+    memset(&worker_task, 0, sizeof(worker_task));
+    worker_task.state = T_READY;
+    tasks_created++;
+    return &worker_task;
+}
+void task_start(struct task *t) { assert(t == &worker_task); }
+void task_reap(struct task *t) { assert(t == &worker_task && t->state == T_ZOMBIE); worker_fn = NULL; }
+void task_sleep_ms(uint32_t ms) { (void)ms; sleeps++; }
+void task_yield(void) {}
+void kwait_init(struct kwait *q) { (void)q; }
+bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
+{
+    (void)q; (void)deadline;
+    assert(cond(arg));            /* run_worker runs after the desktop's frame */
+    return true;
+}
+void kwait_wake_all(struct kwait *q) { (void)q; }
+int fbdev_render3d_prepare(uint32_t generation) { assert(generation == current_generation); mode_pins++; return 0; }
+void fbdev_render3d_prepared(void) { mode_unpins++; }
+static struct fb_device fbdev_now = {.generation = 7};
+const struct fb_device *fbdev_get(void) { return &fbdev_now; }
+void fs_request_enter(struct fs_request_scope *scope, const struct vfs_request *r)
+{
+    (void)scope;
+    assert(r->background && r->deadline && r->now && !strcmp(r->operation, "3d-nouveau61-marker"));
+}
+void fs_request_leave(struct fs_request_scope *scope) { (void)scope; }
+/* attempt.c display_attempt_session as the store answers it: BEGIN writes
+ * the marker unless one is there (previous: an earlier boot's bind never
+ * ended), END truncates it. */
+static int store_token;
+static struct vfs *const store = (struct vfs *)&store_token;
+static bool marker_file;
+static int marker_error;
+static unsigned marker_begins, marker_ends;
+int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_func *p, bool clear, bool *previous)
+{
+    assert(vfs == store && !strcmp(id, "3d-nouveau61") && p == &function && !presenter_depth);
+    if (marker_error) return marker_error;
+    if (clear) { marker_file = false; marker_ends++; return 0; }
+    assert(previous);
+    *previous = marker_file;
+    if (!marker_file) { marker_file = true; marker_begins++; }
+    return 0;
+}
+static uint64_t clock_us;
+static uint64_t now_us(void *ctx) { (void)ctx; return clock_us += 10; }
+/* The worker's task as the scheduler would run it after the desktop frame. */
+static void run_worker(void)
+{
+    assert(worker_fn && worker_task.state == T_READY);
+    worker_fn(NULL);
+    worker_task.state = T_ZOMBIE;
 }
 
 /* ---- the VA windows (round 8: every reservation counted, the WC alias) ---- */
@@ -357,32 +465,58 @@ static void board(void)
                                    .size = 4096 * 768, .phys = BAR1, .mapped = scanout};
 }
 
-static void passing_probes(void)
+/* Round 10: the mode generation the tests run in (fbdev's, the scanout's). */
+static void mode(uint32_t generation)
+{
+    current_generation = generation;
+    fbdev_now.generation = generation;
+    engine.fb.generation = generation;
+}
+
+/* Round 10: the bind at the device binding, once per mode. */
+static void bind_at_detection(void)
 {
     board();
+    mode(7);
+    log_text[0] = 0;
     unsigned before = reserves;
-    /* round 8: the backend declines before a probe qualified the generation */
-    assert(nv2d_nv61_backend()->attach(&service, NULL, 7) == -ENODEV && strstr(log_text, "hardware_probe_required"));
-    int e = nv2d_nv61_probe(7);
-    assert(e == 0 && nv.qualified && nv.qualified_generation == 7);   /* round 8: bound, smoked, qualified */
-    assert(!nv.lost && nv.probed && !nv.probing && !port_bound && engine.active && !engine.lent);
-    assert(restarts == 1 && lends == 1 && !presenter_depth && sections == 1);
-    /* every claim of the probe released, after its idle proof */
-    assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin") && !heap_live && heap_releases == 1);
-    assert(!mapped && revokes == 2 && reserves == before + 3);   /* two windows and the cookie */
-    assert(strstr(log_text, "lost=0 drm=qualified") && kernel_inits == 1);
+    const struct render3d_backend *b = nv2d_nv61_backend();
+    nv2d_nv61_bind_vfs(store);
+    /* nothing detected: declined, nothing pending */
+    assert(b->attach(&service, NULL, 7) == -ENODEV && strstr(log_text, "reason=not_detected"));
+    assert(!b->admission_pending(7) && b->prepare(7) == -ENODEV && !binds);
+    /* the 2D start detects the board: the worker is queued, nothing touched */
+    nv2d_nv61_detected(7, now_us, NULL);
+    assert(tasks_created == 1 && worker_fn && b->admission_pending(7) && !b->admission_pending(8));
+    assert(!binds && !sections && !lends && !marker_begins && strstr(log_text, "phase=queued"));
+    assert(b->attach(&service, NULL, 7) == -ENODEV && strstr(log_text, "reason=bind_pending"));
+    /* the desktop's first frame: the worker binds, under the session marker */
+    nv2d_nv61_desktop_presented(7);
+    run_worker();
+    assert(binds == 1 && smokes == 1 && sections == 1 && lends == 1 && !restarts && !presenter_depth);
+    assert(nv.loaded && nv.qualified && nv.qualified_generation == 7 && port_bound && !nv.lost && !nv.binding);
+    assert(engine.lent && !engine.active && engine.port_stop);       /* the engines stay lent */
+    assert(marker_begins == 1 && marker_ends == 1 && !marker_file);  /* BEGIN, then END after the fence */
+    assert(mode_pins == 1 && mode_unpins == 1 && !b->admission_pending(7));
+    /* the claims live with the bind: BAR0's rest, the RAMIN BAR, the heap */
+    assert(live_claims("nouveau61-mmio") == 1 && state_of("nouveau61-ramin") == RS_ACTIVE && heap_live);
+    assert(!unbinds && !heap_releases && reserves == before + 3 && kernel_inits == 1);
+    assert(strstr(log_text, "bind why=detection") && strstr(log_text, "result=0") && strstr(log_text, "2d=lent"));
     /* the heap: from the first MiB after the scanout to nouveau's ram_user
      * (round 9: nvkm's instance memory, 6.5 MiB here, lies above the owner's
-     * 1 MiB tail; before, the heap ended at the tail and the module's
-     * ciuki_nv61_reserve_vram refused it) */
+     * 1 MiB tail) */
     assert(heap_claim_first == (3u << 20) && heap_claim_bytes == (58880u << 10) - (3u << 20));
-    /* the second probe reuses the windows (and the cookie) */
-    log_text[0] = 0;
-    e = nv2d_nv61_probe(7);
-    assert(e == 0 && !nv.lost && restarts == 2 && reserves == before + 3 && !mapped && heap_releases == 2);
-    assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin"));
-    printf("PASS nouveau61 probe teardown: claims quiesced and released, heap released after the unbind, 2D owner "
-           "taken back, windows reused on the second probe\n");
+    /* an OPEN's prepare and the self-test's probe find it bound: no second
+     * bind; the probe smokes the bound module in a section of its own */
+    assert(!b->prepare(7) && binds == 1 && sections == 1);
+    assert(!nv2d_nv61_probe(7) && binds == 1 && smokes == 2 && sections == 2 && port_bound && nv.loaded);
+    assert(strstr(log_text, "drm=qualified"));
+    /* a detection of the running mode again keeps the record (no second worker) */
+    nv2d_nv61_detected(7, now_us, NULL);
+    assert(tasks_created == 1 && nv.loaded);
+    printf("PASS nouveau61 bind at detection: queued at the 2D start, run after the desktop's first frame under "
+           "the session marker (BEGIN/END), bound once with the claims and the 2D engine kept lent, the OPEN's "
+           "prepare and the self-test's probe reuse it\n");
 }
 
 /* The owner stop while lent (the DOS hand-off, design 17.3): the module is
@@ -471,19 +605,21 @@ static void test_io_map(void)
            "without a WC range, the window bounded and reserved once, a leaked mapping revoked at the unbind\n");
 }
 
-/* Round 8: the render3d backend's lifecycle on a qualified generation. */
+/* Round 8: the render3d backend's lifecycle; round 10: on the module bound
+ * at detection (bind_at_detection ran before). */
 static void test_backend(void)
 {
-    board();
     log_text[0] = 0;
     const struct render3d_backend *b = nv2d_nv61_backend();
-    assert(b && b->drm == &linuxdrm_ciuki_driver && b->reserve && b->unreserve && !b->features);
-    assert(!nv2d_nv61_probe(7) && nv.qualified);
-    unsigned restarts_before = restarts, sections_before = sections;
+    assert(b && b->drm == &linuxdrm_ciuki_driver && b->reserve && b->unreserve && b->prepare &&
+           b->admission_pending && !b->features);
+    assert(nv.loaded && port_bound && engine.lent);
+    unsigned sections_before = sections, lends_before = lends, restarts_before = restarts;
     memset(&service, 0, sizeof(service));
     assert(b->qualified(NULL, 7) && !b->qualified(NULL, 8));
     assert(b->attach(&service, NULL, 8) == -ENODEV);
     assert(!b->attach(&service, NULL, 7) && service.backend == b && registers == 1 && hooks == 1);
+    assert(registered.device == nv61_device(port_cookie));
     assert(b->attach(&service, NULL, 7) == -EBUSY);
     /* QUERY: the client's lease, CG_FAMILY_NV30 */
     struct ciuki_w32_render3d_args a = {.width = 640, .height = 480, .format = 32, .levels = 24};
@@ -496,39 +632,161 @@ static void test_backend(void)
     a.format = 32; a.width = 2048;
     assert(registered.layout(NULL, &service, &a, &info) == -EINVAL);       /* larger than the mode */
     a.width = 640;
-    /* the first OPEN binds the module in one presenter section, 2D lent */
-    assert(!b->reserve(NULL) && nv.loaded && port_bound && engine.lent && !engine.active && !presenter_depth);
-    assert(sections == sections_before + 1 && heap_live && nv2d_nv61_probe(7) == 0 && port_bound);   /* no re-probe */
+    /* three GL programs: OPEN and CLOSE are files on the bound device - no
+     * presenter section, no bind, no unbind, the 2D engine stays lent */
+    for (unsigned i = 0; i < 3; i++) {
+        assert(!b->prepare(7) && !b->reserve(NULL));
+        client_open = true;
+        client_open = false;
+        b->unreserve(NULL);
+    }
+    assert(binds == 1 && !unbinds && sections == sections_before && lends == lends_before &&
+           restarts == restarts_before && port_bound && engine.lent && nv.r3.opens == 3 && nv.r3.closes == 3);
+    /* PRESENT: the writers' wait, the pin (nv61_cpu_reach), the rows on the
+     * leased scanout, the pin released */
+    assert(!b->reserve(NULL));
     client_open = true;
-    /* PRESENT: the writers' wait, then the rows on the leased scanout */
     for (unsigned i = 0; i < 64 * 48; i++) client_pixels[i] = 0xff000000u | i;
     struct ciuki_drm_present pr = {.handle = 5, .offset = 0, .pitch = 64 * 4, .width = 64, .height = 48, .cpp = 4};
     struct ciuki_drm_info lease = info;
     assert(!registered.present_bo(NULL, client_file, &pr, &lease) && cpu_preps == 1 && presents_seen == 1);
+    assert(reaches == 1 && pin_releases == 1 && sections == sections_before + 1);
     assert(!memcmp(engine.fb.mapped + 47 * engine.fb.pitch, client_pixels + 47 * 64, 64 * 4));
     pr.cpp = 2;
     assert(registered.present_bo(NULL, client_file, &pr, &lease) == -EINVAL && cpu_preps == 1);
-    /* the last CLOSE: unbound, the 2D engine taken back after the section */
-    client_open = false;
-    b->unreserve(NULL);
-    assert(!nv.loaded && !port_bound && engine.active && !engine.lent && restarts == restarts_before + 1);
-    assert(!heap_live && !live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin") && !presenter_depth);
-    /* the OPEN again, then the owner stop (DOS hand-off) with the client open */
-    assert(!b->reserve(NULL) && port_bound);
-    client_open = true;
+    pr.cpp = 4;
+    /* no room below BAR1 for the object: refused before the view, nothing
+     * pinned, nothing copied, the port kept */
+    reach_result = -ENOMEM;
+    assert(registered.present_bo(NULL, client_file, &pr, &lease) == -ENOMEM && cpu_preps == 2);
+    assert(presents_seen == 1 && pin_releases == 1 && !nv.lost && nv.r3.present_failures == 1);
+    reach_result = 0;
+    presents_seen = cpu_preps;   /* keep the stubs' pairing (the refused PRESENT had no view) */
+    /* the owner stop (DOS hand-off, a mode change) with the client open:
+     * the client closed, the module unbound, the claims and the heap
+     * released, the engines back to the 2D owner's stop */
     assert(!fbdev_render3d_enter(7));   /* nv2d's stop holds the presenter */
-    unsigned restarts_stop = restarts;
+    unsigned restarts_stop = restarts, revokes_stop = revokes;
     assert(!engine.port_stop(engine.port_ctx));
     fbdev_render3d_leave();
     assert(!client_open && !nv.loaded && !port_bound && !nv.qualified && closes == 1 && unregisters == 1 &&
-           !lost_services);
-    assert(restarts == restarts_stop && !engine.lent && !heap_live && !nv.consumer);   /* the mode set's take-back */
-    /* a new generation needs a new probe */
+           !lost_services && unbinds == 1 && revokes == revokes_stop + 2 && !mapped);
+    assert(restarts == restarts_stop && !engine.lent && !heap_live && !nv.consumer && !nv.detected);
+    assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin"));
+    /* the same generation is not bound again; the next mode's 2D start is */
     memset(&service, 0, sizeof(service));
-    assert(b->attach(&service, NULL, 7) == -ENODEV);
-    printf("PASS nouveau61 render3d backend: unqualified attach refused, CG_FAMILY_NV30 layouts, the first OPEN "
-           "binds in one section with the 2D owner lent, PRESENT after GEM_CPU_PREP, the last CLOSE unbinds and "
-           "takes the 2D engine back, the owner stop closes the client without a section or take-back\n");
+    assert(b->attach(&service, NULL, 7) == -ENODEV && b->prepare(7) == -ENODEV);
+    engine.active = true;               /* the mode set's 2D start (adapter.c start) */
+    mode(8);
+    log_text[0] = 0;
+    nv2d_nv61_detected(8, now_us, NULL);   /* the worker of generation 7 finished: reaped, a new one */
+    assert(tasks_created == 2 && b->admission_pending(8));
+    nv2d_nv61_desktop_presented(8);
+    run_worker();
+    assert(binds == 2 && nv.loaded && nv.qualified_generation == 8 && port_bound && engine.lent && heap_live);
+    assert(marker_begins == 2 && marker_ends == 2 && !marker_file);
+    assert(!b->attach(&service, NULL, 8) && registers == 2);
+    /* the stop of generation 8, without a client */
+    assert(!fbdev_render3d_enter(8));
+    assert(!engine.port_stop(engine.port_ctx));
+    fbdev_render3d_leave();
+    assert(!nv.loaded && !port_bound && unbinds == 2 && !heap_live && closes == 2);
+    printf("PASS nouveau61 render3d backend: CG_FAMILY_NV30 layouts on the bound module, three GL programs' OPEN "
+           "and CLOSE without a section, bind or unbind, PRESENT pinned through nv61_cpu_reach (a refused reach "
+           "copies nothing), the owner stop closes the client and unbinds, the next mode binds again\n");
+}
+
+/* Round 10: a GL program's OPEN before the worker ran binds at once (the
+ * prepare hook); the worker then finds it bound. A busy presenter is waited
+ * for in 1 ms steps. */
+static void prepare_first(void)
+{
+    const struct render3d_backend *b = nv2d_nv61_backend();
+    engine.active = true;
+    mode(9);
+    log_text[0] = 0;
+    nv2d_nv61_detected(9, now_us, NULL);
+    assert(tasks_created == 3 && b->admission_pending(9));
+    unsigned sleeps_before = sleeps;
+    enter_busy = 3;                     /* the desktop is drawing */
+    assert(!b->prepare(9) && binds == 3 && nv.loaded && nv.qualified_generation == 9 && !enter_busy);
+    assert(sleeps == sleeps_before + 3 && strstr(log_text, "bind why=open") && marker_begins == 3 &&
+           marker_ends == 3);
+    nv2d_nv61_desktop_presented(9);
+    run_worker();                       /* finds the module bound: no second bind */
+    assert(binds == 3 && nv.loaded && marker_begins == 3);
+    assert(!fbdev_render3d_enter(9));
+    assert(!engine.port_stop(engine.port_ctx));
+    fbdev_render3d_leave();
+    assert(!nv.loaded && !port_bound && unbinds == 3);
+    /* a presenter that stays busy: bounded, nothing bound, the attempt ended */
+    engine.active = true;
+    mode(10);
+    nv2d_nv61_detected(10, now_us, NULL);
+    enter_busy = NV61_SECTION_TRIES + 5;
+    assert(b->prepare(10) == -EBUSY && !nv.loaded && binds == 3 && !engine.lent && engine.active);
+    assert(marker_begins == 4 && marker_ends == 4 && !marker_file && nv.failed != 10);
+    enter_busy = 0;
+    nv2d_nv61_desktop_presented(10);
+    run_worker();                       /* the retry binds */
+    assert(nv.loaded && binds == 4 && marker_ends == 5);
+    assert(!fbdev_render3d_enter(10));
+    assert(!engine.port_stop(engine.port_ctx));
+    fbdev_render3d_leave();
+    engine.active = true;
+    mode(7);
+    printf("PASS nouveau61 bind at the first OPEN: before the worker the OPEN's prepare binds (a busy presenter "
+           "waited for in 1 ms steps), the worker then finds it bound; a presenter busy past the bound refuses "
+           "with nothing bound and the attempt ended, the worker's retry binds\n");
+}
+
+/* Round 10: Windows 98 Automatic Skip Driver: a marker an earlier boot left
+ * (its bind never ended) or a failed store keeps 3D off for this boot with
+ * nothing touched; a failed bind gives the engines back and is not retried
+ * in its mode. */
+static void retained_and_failed(void)
+{
+    const struct render3d_backend *b = nv2d_nv61_backend();
+    board();
+    engine.active = true;
+    mode(11);
+    log_text[0] = 0;
+    marker_file = true;                 /* the previous boot hung inside the bind */
+    unsigned sections_before = sections, lends_before = lends, begins = marker_begins, binds_start = binds;
+    nv2d_nv61_detected(11, now_us, NULL);
+    nv2d_nv61_desktop_presented(11);
+    run_worker();
+    assert(!nv.loaded && nv.retained && binds == binds_start && sections == sections_before && lends == lends_before);
+    assert(marker_file && marker_begins == begins && engine.active && !engine.lent);
+    assert(strstr(log_text, "3D off for this boot") && !b->admission_pending(11) && b->prepare(11) == -ENODEV);
+    memset(&service, 0, sizeof(service));
+    assert(b->attach(&service, NULL, 11) == -ENODEV && strstr(log_text, "reason=attempt_retained"));
+    /* a store that fails: the same */
+    nv.retained = false; marker_file = false; marker_error = -EIO;
+    mode(12);
+    nv2d_nv61_detected(12, now_us, NULL);
+    assert(b->prepare(12) == -EOPNOTSUPP && nv.retained && !nv.loaded && binds == binds_start);
+    assert(!strcmp(nv.r3.reason, "marker_store"));
+    nv.retained = false; marker_error = 0;
+    /* a failed bind (nouveau's probe refused): the engines back, the claims
+     * released, the attempt ended, no retry in this mode */
+    mode(13);
+    log_text[0] = 0;
+    nv2d_nv61_detected(13, now_us, NULL);
+    unsigned restarts_before = restarts;
+    bind_result = -ENODEV;
+    assert(b->prepare(13) == -ENODEV && !nv.loaded && !nv.lost && nv.failed == 13);
+    assert(restarts == restarts_before + 1 && engine.active && !engine.lent && !heap_live && !marker_file);
+    assert(!live_claims("nouveau61-mmio") && !live_claims("nouveau61-ramin"));
+    unsigned binds_before = binds;
+    assert(b->prepare(13) == -ENODEV && binds == binds_before && !b->admission_pending(13));
+    nv2d_nv61_desktop_presented(13);    /* no worker for a failed mode */
+    assert(binds == binds_before);
+    bind_result = 0;
+    mode(7);
+    printf("PASS nouveau61 session marker: an earlier boot's marker or a failed store keeps 3D off for the boot "
+           "with nothing touched (declined attempt_retained); a failed bind takes the 2D engine back, releases "
+           "the claims, ends the attempt and is not retried in its mode\n");
 }
 
 /* Round 8: the kernel's virtual budget of the port (core/vmm.c MMIO region
@@ -545,20 +803,37 @@ static void va_budget(void)
 
 static void lost_unbind(void)
 {
+    const struct render3d_backend *b = nv2d_nv61_backend();
     board();
+    engine.active = true;
+    mode(14);
     log_text[0] = 0;
-    unsigned restarts_before = restarts, heap_before = heap_releases;
+    unsigned restarts_before = restarts, heap_before = heap_releases, ends = marker_ends, binds_start = binds;
     smoke_result = -ETIMEDOUT; unbind_result = -EIO;
-    int e = nv2d_nv61_probe(7);
-    assert(e == -ETIMEDOUT && nv.lost && port_bound && engine.lent == false && restarts == restarts_before);
+    nv2d_nv61_detected(14, now_us, NULL);
+    /* generation 12's worker (queued by its detection, never released by a
+     * frame of its own) still holds the shared worker: the start could not
+     * queue (the first OPEN would bind); the next desktop frame releases the
+     * old worker, which ends on the mode change, and a later frame queues
+     * this generation's */
+    assert(!nv.queued && worker_fn && strstr(log_text, "deferred to the first OPEN"));
+    nv2d_nv61_desktop_presented(14);
+    run_worker();
+    assert(strstr(log_text, "reason=mode_changed") && !nv.loaded && binds == binds_start);
+    nv2d_nv61_desktop_presented(14);
+    assert(nv.queued && worker_fn);
+    run_worker();
+    assert(nv.lost && port_bound && !nv.loaded && engine.lent == false && restarts == restarts_before);
     /* claims of a lost port: quarantined, never released; the heap retained */
     assert(state_of("nouveau61-mmio") == RS_QUARANTINED && state_of("nouveau61-ramin") == RS_QUARANTINED);
     assert(heap_live && heap_releases == heap_before && !mapped);
+    /* the marker stays: the next boot counts the attempt */
+    assert(marker_file && marker_ends == ends);
     assert(strstr(log_text, "lost=1"));
-    /* a lost port is never probed again */
-    assert(nv2d_nv61_probe(7) == -ENODEV);
-    printf("PASS nouveau61 lost unbind: claims quarantined (not released), heap retained, no take-back, never "
-           "probed again\n");
+    /* a lost port is never bound or probed again */
+    assert(nv2d_nv61_probe(14) == -ENODEV && b->prepare(14) == -ENODEV);
+    printf("PASS nouveau61 lost bind: claims quarantined (not released), heap retained, no take-back, the session "
+           "marker kept for the next boot, never bound or probed again\n");
 }
 
 /* Round 9 (design 21.1-21.2): layout's heap ends at the smaller of the 2D
@@ -607,11 +882,13 @@ static void heap_layout(void)
 int main(void)
 {
     heap_layout();
-    passing_probes();
+    bind_at_detection();
+    test_backend();
+    prepare_first();
     test_owner_stop();
     test_io_map();
-    test_backend();
     va_budget();
+    retained_and_failed();
     lost_unbind();
     printf("nv2d nouveau61 platform: all checks PASS\n");
     return 0;

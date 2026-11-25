@@ -309,6 +309,43 @@ static int sync_objects(struct nouveau_drm *drm, struct nouveau_abi16_chan *ac, 
     return ret;
 }
 
+/* fx-nv30 round 10 (design 22.2): a kernel read of an object's contents (a
+ * pushed range, index data, a fragment program) is a CPU access, so it
+ * follows pre-NV50 nouveau's CPU access rule for VRAM above BAR1
+ * (nouveau_bo.c:1217-1260 nouveau_ttm_fault_reserve_notify, the client
+ * fault's rule): an object that does not end below `mappable` (BAR1's size,
+ * nouveau_bo.c:1222) is moved below it, its placements then limited to
+ * [0, mappable) as upstream leaves them. The submission is reserved and
+ * validated (validate_init), so the move runs under its reservation; the
+ * client's relocations were applied for the old offset, so the submission
+ * answers -EAGAIN and libdrm restarts it (xf86drm.c drmIoctl's EINTR/EAGAIN
+ * loop, kept bounded in sdk/gallium/libdrm.c), whose validation finds the
+ * object moved and applies the relocations again (nouveau_gem.c
+ * validate_list presumed offsets, nouveau_gem_pushbuf_reloc_apply). No room
+ * below BAR1: -ENOMEM, the submission is refused (recorded). */
+static int cpu_reachable(struct nouveau_bo *nvbo)
+{
+    struct ttm_resource *res = nvbo->bo.resource;
+    u64 mappable = ciuki_nv61_env ? (u64)ciuki_nv61_env->cfg.bar_bytes[1] >> PAGE_SHIFT : 0;
+    u64 before;
+    vm_fault_t fault;
+    if (!res || res->mem_type != TTM_PL_VRAM || !mappable || res->start + res->num_pages < mappable)
+        return 0;
+    before = res->start;
+    fault = nouveau_ttm_fault_reserve_notify(&nvbo->bo);
+    if (fault) {
+        ldrm_record("[nouveau61] VRAM object at 0x%llx above BAR1: no room below it for a kernel read",
+                    (unsigned long long)before << PAGE_SHIFT);
+        return fault == VM_FAULT_NOPAGE ? -EAGAIN : -ENOMEM;
+    }
+    if (nvbo->bo.resource->start == before)
+        return 0;
+    ciuki_nv61_env->stats.cpu_moves++;
+    ldrm_record("[nouveau61] VRAM object moved from 0x%llx below BAR1 for a kernel read; the submission restarts",
+                (unsigned long long)before << PAGE_SHIFT);
+    return -EAGAIN;
+}
+
 /* The kernel's view of GPU memory for the verifier: a byte range inside one
  * buffer of this submission, through that object's kernel mapping (VRAM
  * through the owner's aperture, GART through the bound pages). */
@@ -333,7 +370,16 @@ static int vreader_read(void *ctx, u32 domain, u64 address, void *out, u32 bytes
             bytes > nvbo->bo.base.size - (address - at))
             continue;
         if (!nvbo->kmap.virtual) {
-            int ret = ttm_bo_kmap(&nvbo->bo, 0, nvbo->bo.resource->num_pages, &nvbo->kmap);
+            int ret = cpu_reachable(nvbo);   /* round 10 */
+            /* A verified prefix already ran (vsync): a restart would run it
+             * twice, so this submission is refused; the object stays below
+             * BAR1 for the next one. */
+            if (ret == -EAGAIN && vp->syncs) {
+                ldrm_record("[nouveau61] pushbuf refused: an object moved below BAR1 after a verified prefix ran");
+                ret = -EFAULT;
+            }
+            if (!ret)
+                ret = ttm_bo_kmap(&nvbo->bo, 0, nvbo->bo.resource->num_pages, &nvbo->kmap);
             if (ret)
                 return ret;
             nvbo->validate_mapped = true;   /* validate_fini unmaps (nouveau_gem.c:395-398) */
@@ -645,7 +691,9 @@ int ciuki_nv61_vpush_verify(struct nouveau_abi16 *abi16, struct nouveau_channel 
         bool iomem;
         u8 *src;
         if (!nvbo->kmap.virtual) {
-            ret = ttm_bo_kmap(&nvbo->bo, 0, nvbo->bo.resource->num_pages, &nvbo->kmap);
+            ret = cpu_reachable(nvbo);       /* round 10 */
+            if (!ret)
+                ret = ttm_bo_kmap(&nvbo->bo, 0, nvbo->bo.resource->num_pages, &nvbo->kmap);
             if (ret)
                 goto fail;
             nvbo->validate_mapped = true;
@@ -665,6 +713,8 @@ int ciuki_nv61_vpush_verify(struct nouveau_abi16 *abi16, struct nouveau_channel 
     u64 indices = vp->vc->vfy->stats.owned_indices;
     ret = nv61_vfy_submit(vp->vc->vfy, vb, req->nr_buffers, vr, req->nr_push, &reader, &f);
     vp->owned_indices = (u32)(vp->vc->vfy->stats.owned_indices - indices);
+    if (ret == -EAGAIN && !vp->syncs)
+        goto fail;                 /* round 10: moved below BAR1, libdrm restarts the submission */
     if (ret) {
         ciuki_nv61_env->stats.refused_pushes++;
         ldrm_record("[nouveau61] pushbuf refused on channel %d: range %u word %u subc %u class %04x method %04x "

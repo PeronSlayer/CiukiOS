@@ -771,7 +771,49 @@ static void index_copies(uint32_t chipset) {
     free(v);
 }
 
+/* Round 10 (design 22.2): a reader that moved an object to read it (VRAM
+ * above BAR1, nouveau's CPU access rule; vpush.c cpu_reachable) answers
+ * -11 (EAGAIN): the submission returns -11 at once, is not counted as
+ * refused, keeps nothing of its work (the channel's state is the one before
+ * it), and the restart with a readable object is admitted. */
+static int restart_reads;
+static int restart_rd(void *ctx, uint32_t domain, uint64_t a, void *out, uint32_t n) {
+    (void)ctx;
+    if (restart_reads++ == 0)
+        return -11;
+    return rd(NULL, domain, a, out, n);
+}
+static void restart_read(uint32_t chipset) {
+    int curie = chipset >= 0x40;
+    struct nv61_vfy *v = channel(chipset);
+    struct stream s = {0};
+    struct nv61_vfy_fault f;
+    setup(&s, curie);
+    frame(&s, curie, 0x100000, 0x104000, 0x108000, 0x200000, 3);
+    end(&s);
+    fragment_program();
+    struct nv61_vfy_reader r = reader;
+    r.read = restart_rd;
+    struct nv61_vfy_range range = {s.w, s.n};
+    uint64_t refused = v->stats.refused;
+    struct nv61_vfy_state live = v->live;
+    restart_reads = 0;
+    int e = nv61_vfy_submit(v, bufs, 5, &range, 1, &r, &f);
+    CHECK(e == -11 && v->stats.restarts == 1 && v->stats.refused == refused && restart_reads == 1 &&
+              !memcmp(&live, &v->live, sizeof(live)),
+          "%s: restart read: %d (restarts %llu refused %llu reads %d)", chip_label(chipset), e,
+          (unsigned long long)v->stats.restarts, (unsigned long long)v->stats.refused, restart_reads);
+    e = nv61_vfy_submit(v, bufs, 5, &range, 1, &r, &f);
+    CHECK(e == 0 && v->stats.restarts == 1 && v->stats.refused == refused, "%s: the restart: %d (%s)",
+          chip_label(chipset), e, f.rule ? f.rule : "");
+    printf("%s verifier: a reader's -EAGAIN (object moved below BAR1) returns at once, not refused, state kept; "
+           "the restart is admitted PASS\n", chip_label(chipset));
+    free(v);
+}
+
 int main(void) {
+    restart_read(0x34);
+    restart_read(0x49);
     run(0x34);
     run(0x40);
     run(0x4b);   /* round 5: G73, CURIE 0x4097 */

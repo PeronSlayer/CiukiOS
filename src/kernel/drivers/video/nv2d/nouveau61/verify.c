@@ -10,6 +10,7 @@
 #define VFY_EINVAL 22
 #define VFY_EACCES 13
 #define VFY_ENOSPC 28
+#define VFY_EAGAIN 11   /* round 10: the reader moved an object (verify.h read), restart */
 
 enum { G_NONE, G_NULL, G_RANKINE, G_CURIE, G_M2MF, G_SURF2D, G_SWZ, G_SIFM };
 
@@ -28,6 +29,7 @@ struct ctx {
     /* Round 5: the burst whose index batches fill the kernel's index area
      * (range and burst header + 1) and the next free byte of the area. */
     uint32_t idx_range, idx_burst1, idx_pos;
+    int restart;        /* round 10: a read answered -EAGAIN (verify.h nv61_vfy_reader.read) */
 };
 
 static int refuse(struct ctx *c, int error, const char *rule)
@@ -152,7 +154,10 @@ static int read_gpu(struct ctx *c, uint32_t domain, uint64_t address, void *out,
 {
     if (!c->rd || !c->rd->read)
         return -VFY_EACCES;
-    return c->rd->read(c->rd->ctx, domain, address, out, bytes);
+    int e = c->rd->read(c->rd->ctx, domain, address, out, bytes);
+    if (e == -VFY_EAGAIN)
+        c->restart = 1;
+    return e;
 }
 
 /* ------------------------------------------------------------------ 3D --- */
@@ -1089,6 +1094,10 @@ int nv61_vfy_submit(struct nv61_vfy *v, const struct nv61_vfy_buffer *buf, uint3
         c.word = 0;
         v->stats.ranges++;
         int e = range(&c, ranges[i].words, ranges[i].count);
+        if (e && c.restart) {
+            v->stats.restarts++;     /* round 10: not a refusal; nothing of work is kept */
+            return -VFY_EAGAIN;
+        }
         if (e) {
             v->stats.refused++;
             return e;

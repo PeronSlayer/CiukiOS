@@ -33,6 +33,7 @@
 #include "nouveau_bo.h"
 #include "nouveau_fence.h"
 #include "nouveau_chan.h"     /* round 5: nouveau_channel_idle at the end of the bind */
+#include "nouveau_gem.h"      /* round 10: nouveau_gem_object (nv61_cpu_reach) */
 #include <linuxdrm.h>
 #include "port.h"
 
@@ -56,8 +57,10 @@ struct nv61 {
     struct pci_driver *driver;
     int probed;
     /* D3: pinned VRAM objects covering the owner's VRAM outside its 3D
-     * heap ([0, vram_first) and [vram_first + vram_bytes, ram_user)). */
-    struct nouveau_bo *reserved[2];
+     * heap ([0, vram_first) and [vram_first + vram_bytes, ram_user), or,
+     * round 10, up to BAR1's size when VRAM is larger: reserve_end);
+     * reserved[2] holds the GPU-only VRAM above BAR1 while the bind runs. */
+    struct nouveau_bo *reserved[3];
 };
 
 static struct nv61 instance;      /* one bound device per boot, as the layer */
@@ -216,18 +219,40 @@ static int reserve_one(struct nouveau_drm *drm, u64 size, u64 want, struct nouve
 
 static void release_reserved(struct nv61 *nv)
 {
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 3; i++)
         if (nv->reserved[i]) {
             nouveau_bo_unpin(nv->reserved[i]);
             nouveau_bo_ref(NULL, &nv->reserved[i]);
         }
 }
 
+/* fx-nv30 round 10 (directive "Round 10"; design 22.2): VRAM above BAR1 is
+ * reachable by the GPU, as upstream nouveau gives it to TTM. Pre-NV50
+ * nouveau's VRAM manager covers [0, ram_user) whatever BAR1's size
+ * (nouveau_ttm.c:317 vram_available = ram_user, nouveau_ttm_init_vram); the
+ * CPU reaches only the aperture, [0, mappable) with mappable = BAR1's size
+ * (nouveau_bo.c:1222), and a CPU access to an object above it moves the
+ * object below first (nouveau_bo.c:1238-1252, nouveau_ttm_fault_reserve_notify;
+ * nv61_cpu_reach for the owner's PRESENT view). xf86-video-nv 2.1.17 keeps
+ * the 2D owner inside the same window (nv_setup.c:319-320, FbMapSize). So on
+ * a board whose VRAM is larger than BAR1 the owner's 3D heap (the CPU part,
+ * inside the window) is followed by the owner's own VRAM up to mappable
+ * (its 2D tail: reserved here) and then by [mappable, ram_user), which no
+ * owner uses and which is left to TTM, GPU-only. Before round 10 everything
+ * above the heap was reserved, so a 512 MiB GeForce 7 behind a 256 MiB BAR1
+ * gave 3D only its window. */
+static u64 reserve_end(const struct nv61 *nv, u64 ram_user)
+{
+    u64 mappable = nv->env.cfg.bar_bytes[1];
+    return mappable && mappable < ram_user && nv->owner.vram_first + (u64)nv->owner.vram_bytes <= mappable
+           ? mappable : ram_user;
+}
+
 int ciuki_nv61_reserve_vram(struct nouveau_drm *drm)
 {
     struct nv61 *nv = &instance;
     u64 ram_user = drm->client.device.info.ram_user;
-    u64 first = nv->owner.vram_first, bytes = nv->owner.vram_bytes, tail;
+    u64 first = nv->owner.vram_first, bytes = nv->owner.vram_bytes, tail, end;
     struct nouveau_bo *heap = NULL;
     int ret = 0;
 
@@ -236,13 +261,23 @@ int ciuki_nv61_reserve_vram(struct nouveau_drm *drm)
                     (unsigned long long)first, (unsigned long long)bytes, (unsigned long long)ram_user);
         return -ENOSPC;
     }
-    tail = ram_user - first - bytes;
+    end = reserve_end(nv, ram_user);
+    tail = end - first - bytes;
     if (first)
         ret = reserve_one(drm, first, 0, &nv->reserved[0]);
-    if (!ret && tail) {
+    if (!ret && (tail || end < ram_user)) {
         ret = reserve_one(drm, bytes, first, &heap);
-        if (!ret)
+        if (!ret && tail)
             ret = reserve_one(drm, tail, first + bytes, &nv->reserved[1]);
+        /* Round 10: while the bind runs, the GPU-only VRAM above BAR1 is
+         * held too, so nouveau's own objects that the kernel maps (the NV17
+         * fence page, nv17_fence.c:133-140; the cursor objects,
+         * dispnv04/crtc.c:1327-1333) are placed in the CPU window, where an
+         * empty manager puts them upstream (drm_mm: the bottom of the one
+         * hole). nv61_bind releases it once nouveau_drm_device_init is done
+         * (release_gpu_hold). */
+        if (!ret && end < ram_user)
+            ret = reserve_one(drm, ram_user - end, end, &nv->reserved[2]);
         if (heap) {
             nouveau_bo_unpin(heap);
             nouveau_bo_ref(NULL, &heap);
@@ -254,6 +289,10 @@ int ciuki_nv61_reserve_vram(struct nouveau_drm *drm)
     }
     nv->env.stats.vram_first = first;
     nv->env.stats.vram_bytes = bytes;
+    nv->env.stats.vram_gpu_bytes = ram_user - end;   /* round 10: above BAR1, GPU-only */
+    if (end < ram_user)
+        ldrm_record("[nouveau61] VRAM above BAR1: 0x%llx+0x%llx for the GPU only (mappable 0x%llx)",
+                    (unsigned long long)end, (unsigned long long)(ram_user - end), (unsigned long long)end);
     return 0;
 }
 
@@ -303,6 +342,18 @@ static int kernel_idle(void *arg)
     struct drm_device *dev = linuxdrm_drm_device(nv->ldev);
     struct nouveau_drm *drm = dev ? nouveau_drm(dev) : NULL;
     return drm && drm->channel ? nouveau_channel_idle(drm->channel) : 0;
+}
+
+/* Round 10: the end of the bind gives the GPU-only VRAM above BAR1 to
+ * nouveau's manager (reserved[2], ciuki_nv61_reserve_vram). */
+static int release_gpu_hold(void *arg)
+{
+    struct nv61 *nv = arg;
+    if (nv->reserved[2]) {
+        nouveau_bo_unpin(nv->reserved[2]);
+        nouveau_bo_ref(NULL, &nv->reserved[2]);
+    }
+    return 0;
 }
 
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
@@ -358,6 +409,8 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const str
         return ret;
     }
     ret = linuxdrm_call(kernel_idle, nv);
+    if (!ret)
+        ret = linuxdrm_call(release_gpu_hold, nv);   /* round 10: the VRAM above BAR1 to TTM */
     if (ret) {
         ldrm_record("[nouveau61] the kernel channel did not go idle after the bind (%d)", ret);
         if (!linuxdrm_unbind(nv->ldev)) {
@@ -488,4 +541,95 @@ int nv61_smoke(struct nv61 *nv)
 const char *nv61_excluded_name(const struct nv61 *nv, unsigned n)
 {
     return n < nv->env.excluded_count ? nv->env.excluded[n] : NULL;
+}
+
+/* fx-nv30 round 10 (design 22.2): the CPU access rule of pre-NV50 nouveau
+ * for a kernel view. A client's CPU access to a VRAM object faults through
+ * nouveau_ttm_fault (nouveau_gem.c:42-67), which reserves the object and
+ * calls nouveau_ttm_fault_reserve_notify (nouveau_bo.c:1217-1260): an object
+ * that ends at or above BAR1's size (`mappable`) gets its placements limited
+ * to [0, mappable) and is validated there (TTM moves it: nouveau's M2MF copy
+ * on the kernel channel). The owner's PRESENT reads the client's colour
+ * object through the layer's kernel view (linuxdrm_bo_vmap, TTM's ioremap of
+ * BAR1 + the object's offset), so the same upstream function runs first,
+ * under the same reservation, and the object is pinned (ttm_bo_pin, as
+ * nouveau_bo_pin ends) until nv61_cpu_release, so no eviction moves it while
+ * the view is read. Nothing else of upstream's fault path runs. */
+struct reach_call {
+    struct linuxdrm_file *file;
+    u32 handle;
+    struct nouveau_bo *nvbo;
+    u64 before, after;
+};
+
+static int reach(void *arg)
+{
+    struct reach_call *c = arg;
+    struct drm_file *priv = linuxdrm_drm_file(c->file);
+    struct drm_gem_object *obj = priv ? drm_gem_object_lookup(priv, c->handle) : NULL;
+    struct nouveau_bo *nvbo;
+    vm_fault_t fault;
+    int ret;
+    if (!obj)
+        return -ENOENT;
+    nvbo = nouveau_gem_object(obj);
+    ret = ttm_bo_reserve(&nvbo->bo, false, false, NULL);
+    if (ret) {
+        drm_gem_object_put(obj);
+        return ret;
+    }
+    c->before = nvbo->bo.resource ? (u64)nvbo->bo.resource->start << PAGE_SHIFT : 0;
+    fault = nouveau_ttm_fault_reserve_notify(&nvbo->bo);
+    if (!fault)
+        ttm_bo_pin(&nvbo->bo);
+    c->after = nvbo->bo.resource ? (u64)nvbo->bo.resource->start << PAGE_SHIFT : 0;
+    ttm_bo_unreserve(&nvbo->bo);
+    if (fault) {
+        drm_gem_object_put(obj);
+        /* nouveau_ttm_fault_reserve_notify: VM_FAULT_NOPAGE for -EBUSY or
+         * -ERESTARTSYS (try again), VM_FAULT_SIGBUS otherwise (no room
+         * below mappable: the object stays where it is). */
+        return fault == VM_FAULT_NOPAGE ? -EBUSY : -ENOMEM;
+    }
+    c->nvbo = nvbo;   /* the lookup's reference, dropped by nv61_cpu_release */
+    return 0;
+}
+
+int nv61_cpu_reach(struct nv61 *nv, struct linuxdrm_file *file, uint32_t handle, void **pin)
+{
+    struct reach_call c = {.file = file, .handle = handle};
+    int ret;
+    *pin = NULL;
+    if (!nv || nv != &instance || !nv->ldev || !file)
+        return -EINVAL;
+    ret = linuxdrm_call(reach, &c);
+    if (ret)
+        return ret;
+    if (c.after != c.before)
+        nv->env.stats.cpu_moves++;
+    nv->env.stats.cpu_pins++;
+    *pin = c.nvbo;
+    return 0;
+}
+
+static int release_pin(void *arg)
+{
+    struct nouveau_bo *nvbo = arg;
+    int ret = ttm_bo_reserve(&nvbo->bo, false, false, NULL);
+    if (!ret) {
+        ttm_bo_unpin(&nvbo->bo);
+        ttm_bo_unreserve(&nvbo->bo);
+    }
+    drm_gem_object_put(&nvbo->bo.base);
+    return ret;
+}
+
+void nv61_cpu_release(struct nv61 *nv, void *pin)
+{
+    if (!nv || nv != &instance || !nv->ldev || !pin)
+        return;
+    if (linuxdrm_call(release_pin, pin))
+        nv->env.stats.cpu_pin_leaks++;   /* the object stays pinned (bounded: recorded) */
+    else
+        nv->env.stats.cpu_pins--;
 }

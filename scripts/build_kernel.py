@@ -218,12 +218,14 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # link (imports, duplicate definitions, large statics, no FPU/SIMD). With the
 # switch on, VMM.ELF gets the module and nv2d's platform glue
 # (nouveau61_platform.c): adapter.c's weak nv2d_nv61_probe and (round 8)
-# nv2d_nv61_backend then resolve, so the 3D qualification of an NV30+ board
-# binds the module, makes one fence round trip and unbinds it again (the DOS
-# hand-off included), and a GL client's OPEN binds it again behind the
-# layer's adapter (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium
-# MODULE_FAMILIES; design 20.4-20.5). Off until the lead's QEMU boot smoke
-# and the owner's hardware evidence of the probe.
+# nv2d_nv61_backend then resolve; since round 10 (design 22.1) nv2d's 2D
+# start of an NV30+ board binds the module once per mode (after the
+# desktop's first frame, under an Automatic Skip Driver session marker),
+# it stays bound until the 2D owner's stop (mode change, DOS hand-off), and
+# GL clients open and close files on it behind the layer's adapter
+# (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
+# 20.4-20.5). Off until the lead's QEMU boot smoke and the owner's hardware
+# evidence of the bind.
 NOUVEAU61_LINK = False
 # fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
 # credits come with the link switch"): what the image credits and ships
@@ -260,7 +262,14 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
     "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
     "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
-    "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio"}
+    "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio",
+    # fx-nv30 round 10 (design 22.1): the bind once per mode after the
+    # desktop's first frame (the shared worker render3d_probe_worker.h: a
+    # kernel task, its wait and fbdev's mode pin) under the Automatic Skip
+    # Driver session marker (attempt.c, a bounded background VFS request).
+    "display_attempt_session", "fbdev_get", "fbdev_render3d_prepare", "fbdev_render3d_prepared",
+    "fs_request_enter", "fs_request_leave", "g_current", "kwait_init", "kwait_wait_until", "kwait_wake_all",
+    "task_create_kernel", "task_reap", "task_sleep_ms", "task_start", "task_yield"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
