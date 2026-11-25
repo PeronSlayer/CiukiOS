@@ -178,7 +178,7 @@ static void platform_devices_start(bool safe)
 {
     bool ports = !safe && !skipped(BOOTSTAT_PORTS), power = !safe && !skipped(BOOTSTAT_POWER);
     if (ports) class_begin(BOOTSTAT_PORTS);
-    if (joystick_storage_init && ports) joystick_storage_init(&storage_get()->vfs);
+    if (joystick_storage_init && ports) joystick_storage_init((storage_get() ? &storage_get()->vfs : 0));
     if (gameport_init && ports) gameport_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     if (firmware_inventory_start) firmware_inventory_start();
@@ -332,21 +332,21 @@ void drivers_init(void)
     if (com_init && ports) com_init();
     if (lpt_init && ports) lpt_init();
     if (ports) class_end(BOOTSTAT_PORTS);
-    int native_files = files_bootstrap(&storage_get()->vfs);
+    int native_files = boot_storage ? files_bootstrap(&boot_storage->vfs) : -ENOMEM;
     klog("[init] files result=%d; audio init", native_files);
     splash_report(SPLASH_PHASE_FILES);
     if (audio_init && !skipped(BOOTSTAT_SOUND)) {
         class_begin(BOOTSTAT_SOUND);
-        audio_init(&storage_get()->vfs);
+        audio_init((storage_get() ? &storage_get()->vfs : 0));
         class_end(BOOTSTAT_SOUND);
     }
     klog("[init] audio init done");
     splash_report(SPLASH_PHASE_AUDIO);
-    if (net_settings_load) net_settings_load(&storage_get()->vfs);
+    if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
     if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
-        if(nlc_native_firmware_bind)nlc_native_firmware_bind(&storage_get()->vfs);
+        if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));
         net_init();
         class_end(BOOTSTAT_NETWORK);
     }
@@ -384,5 +384,5 @@ void drivers_init(void)
     /* fx-selftest: a T boot schedules the 2D activation itself, after its
      * pre-desktop mode checks (probes/selftest.c), like the H page avoids it. */
     if (fbdev_accel_schedule && !(g_boot.flags & CBI_F_HW_CHECK) && !(g_boot.flags & CBI_F_SELF_TEST))
-        fbdev_accel_schedule(&storage_get()->vfs);
+        fbdev_accel_schedule((storage_get() ? &storage_get()->vfs : 0));
 }

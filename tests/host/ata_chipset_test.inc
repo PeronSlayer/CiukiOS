@@ -38,7 +38,7 @@ static const struct ata_dma_ops chip_bm_ops = {chip_bm_read,fake_out8,dma_out32,
 static void chip_fixture(struct fake *f, enum ata_family family, unsigned ch)
 {
     dma_fresh(f,false);
-    memset(&chip_model,0,sizeof(chip_model)); memset(pci,0,sizeof(pci)); npci=1;
+    memset(&chip_model,0,sizeof(chip_model)); memset(pci,0,MAX_PCI*sizeof(*pci)); npci=1;
     pci[0]=(struct pci_func){.bus=0,.dev=7,.fn=1,.class_code=1,.subclass=1,.command=1,
         .prog_if=0x80,.bar={0,0,0,0,0xc001}};
     f->channel.index=ch; f->channel.dma.base=(uint16_t)(0xc000+8*ch);

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production MMIO driver, registry and presenter, with the QEMU RV100 subset
  * plus Linux/X.Org R200/R300/R4xx cache, brush and host-data register models.
  * No hardware/guest execution.

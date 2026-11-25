@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Native namespace over the production F1 storage harness. Only process,
  * scheduler and memory services are faked; storage/path/fd code is linked.
  * SPDX-License-Identifier: GPL-2.0-only */

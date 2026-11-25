@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production paths/fds/syscalls plus the F1 fake block device and fake RAM.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main process_fixture_main

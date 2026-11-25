@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* sec-own (H15): the system volume's OWNER binding with the production
  * ACCOUNT service end to end. The kernel half is production code on the
  * kernel host harness (credentials, roles, service channels, PID 1's

@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production fd/path/syscall, converter, persistence and transport with fake
  * RAM, disk, time and register boundary. SPDX-License-Identifier: GPL-2.0-only */
 #define FD_TABLE_STACK_TEST

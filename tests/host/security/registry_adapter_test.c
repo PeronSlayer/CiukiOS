@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Real call-101 endpoints and production REGISTRY server; only account and
  * disk metadata are hardware/storage boundary fakes. SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_DESKTOP_HOST_MAIN registry_unused_desktop_main

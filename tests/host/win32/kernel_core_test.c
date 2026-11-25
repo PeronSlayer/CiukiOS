@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production personality mechanisms on the native process RAM fixture.
  * Only hardware/scheduling/VFS endpoints are mocked.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -2432,6 +2433,10 @@ static void test_win32_handover(void)
 #endif
 int main(int argc, char **argv)
 {
+    struct image_entry *bootmap_backing=image_cache;
+    image_cache=NULL;
+    CHECK(!cache_slot() && !cache_find(NULL) && !cache_lru_idle_variant());
+    image_cache=bootmap_backing;
     if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {

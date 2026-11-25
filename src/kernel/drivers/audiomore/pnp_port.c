@@ -1,17 +1,28 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Private bounded PnP framework for the complete upstream ISA enumerator. */
 #include "pnp.h"
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 #define PNP_CARDS 16u
 #define PNP_DEVICES 64u
 static struct {
  struct ac97_io io;
- struct pnp_card cards[PNP_CARDS];
- struct pnp_dev devices[PNP_DEVICES];
+ struct pnp_card *cards;
+ struct pnp_dev *devices;
  struct audiomore_linux_resource claims[20];
  unsigned ncards,ndevices,nclaims,bytes,accesses;
  int error;
  bool initialized;
 } pnp;
+int audiomore_pnp_reserve(void)
+{
+ if(pnp.cards)return 0;
+ /* One resident run; the second array retains its natural alignment. */
+ struct pnp_pool {struct pnp_card cards[PNP_CARDS];struct pnp_dev devices[PNP_DEVICES];};
+ struct pnp_pool *pool=kpages_alloc(sizeof(*pool));
+ if(!pool)return -ENOMEM;
+ pnp.cards=pool->cards;pnp.devices=pool->devices;return 0;
+}
 struct pnp_card *audiomore_pnp_cards;
 bool audiomore_pnp_failed(void){return pnp.error!=0;}
 void audiomore_pnp_malformed(void){pnp.error=-EIO;}
@@ -73,13 +84,14 @@ void audiomore_pnp_id_string(u32 id,char *str)
 }
 struct pnp_card *audiomore_pnp_alloc_card(struct pnp_protocol *proto,int number,char *id)
 {
- if(pnp.error || pnp.ncards>=PNP_CARDS || number<1 || number>255){pnp.error=-ENOMEM;return 0;}
+ if(!pnp.cards || pnp.error || pnp.ncards>=PNP_CARDS || number<1 || number>255){pnp.error=-ENOMEM;return 0;}
  struct pnp_card *c=&pnp.cards[pnp.ncards++];c->protocol=proto;c->number=number;memcpy(c->id,id,8);return c;
 }
 struct pnp_dev *audiomore_pnp_alloc_dev(struct pnp_protocol *proto,int number,const char *id)
 {
  (void)proto;
  /* v6.12 cfg_begin supports logical device numbers 0..10. */
+ if(!pnp.devices){pnp.error=-ENOMEM;return 0;}
  if(pnp.error || pnp.ndevices>=PNP_DEVICES || number<0 || number>10){pnp.error=-ENOTSUP;return 0;}
  struct pnp_dev *d=&pnp.devices[pnp.ndevices++];d->number=number;memcpy(d->ids[0],id,8);d->id_count=1;return d;
 }
@@ -131,6 +143,7 @@ struct audiomore_linux_resource *audiomore_pnp_get_resource(struct pnp_dev *d,un
 {return t==IORESOURCE_IO && n<8?&d->io[n]:t==IORESOURCE_MEM && n<4?&d->mem[n]:t==IORESOURCE_IRQ && n<2?&d->irq[n]:t==IORESOURCE_DMA && n<2?&d->dma[n]:0;}
 int audiomore_pnp_scan(const struct ac97_io *io)
 {
+ if(!pnp.cards)return -ENOMEM;
  if(pnp.initialized)return pnp.error;
  if(!io || !io->read || !io->write || !io->sleep)return -EINVAL;
  pnp.initialized=true;pnp.io=*io;

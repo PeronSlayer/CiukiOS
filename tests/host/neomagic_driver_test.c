@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 #include "neomagic_fixture.h"
 #include "../../src/kernel/drivers/video/neomagic/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"

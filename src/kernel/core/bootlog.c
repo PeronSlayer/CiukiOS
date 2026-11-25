@@ -9,6 +9,7 @@
 #include "../fs/vfs.h"
 #include "../fs/cache.h"
 #include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #ifndef FS_HOST
 #include <ciuki/cpustat.h>
 #endif
@@ -18,10 +19,12 @@ static struct bootlog_stats stats;
  * activation and kept for the boot; never image storage in the boot map. */
 static struct vfs_table *table;
 static struct block_cache *log_writer;
-/* boot and ram capture klog from the first line, before pmm_init: image
- * storage. fx-bootmap: the 32 KiB disk write batch is used only by the
+/* Small static boot/ram buffers capture the first klog before pmm_init;
+ * bootlog_reserve preserves them in full-size NORMAL backing. fx-bootmap: the 32 KiB disk write batch is used only by the
  * writer after activation, so it is a NORMAL page run taken with the table. */
-static char boot[BOOTLOG_PROTECTED], ram[BOOTLOG_RECORDS][BOOTLOG_RECORD_BYTES], *batch;
+static char early_boot[8192], early_ram[8][BOOTLOG_RECORD_BYTES];
+static char *boot = early_boot, (*ram)[BOOTLOG_RECORD_BYTES] = early_ram, *batch;
+static unsigned record_capacity = 8;
 #define NONE BOOTLOG_RECORDS
 struct log_record {
     uint64_t begin;
@@ -31,14 +34,14 @@ struct log_record {
     bool droppable; /* verbose or budgeted statistic: evictable by any other class */
     bool statistic; /* budgeted periodic statistic (counted apart from verbose) */
 };
-static struct log_record records[BOOTLOG_RECORDS];
+static struct log_record early_records[8], *records=early_records;
 static unsigned boot_used, boot_sent, used, record_count, free_count;
 static unsigned head=NONE, tail=NONE, diag_head=NONE, diag_tail=NONE;
 static unsigned free_slots[BOOTLOG_RECORDS];
 static bool slots_ready, pressure;
 static uint64_t ring_captured;
 static const char *history;
-static unsigned history_size,history_sent,boot_capacity=BOOTLOG_PROTECTED;
+static unsigned history_size,history_sent,boot_capacity=sizeof(early_boot);
 static uint32_t ring_position = BOOTLOG_PROTECTED;
 static int handle = -1;
 /* fx-t23logs D2: the current segment file (-1: the ring is still BOOT.LOG's),
@@ -98,8 +101,23 @@ static void unlock_ram(uint32_t f) { irq_restore(f); }
 static void init_slots(void)
 {
     if (slots_ready) return;
-    for (unsigned i=0;i<BOOTLOG_RECORDS;i++) free_slots[i]=i;
-    free_count=BOOTLOG_RECORDS;slots_ready=true;
+    for (unsigned i=0;i<record_capacity;i++) free_slots[i]=i;
+    free_count=record_capacity;slots_ready=true;
+}
+int bootlog_reserve(void)
+{
+    if (boot != early_boot) return 0;
+    struct capture {char boot[BOOTLOG_PROTECTED];char ram[BOOTLOG_RECORDS][BOOTLOG_RECORD_BYTES];struct log_record records[BOOTLOG_RECORDS];};
+    struct capture *storage = kpages_alloc(sizeof(*storage));
+    if (!storage) return -FS_ENOMEM;
+    memcpy(storage->boot, boot, boot_used);
+    memcpy(storage->ram, ram, sizeof(early_ram));
+    memcpy(storage->records, records, sizeof(early_records));
+    init_slots();
+    for (unsigned i=record_capacity;i<BOOTLOG_RECORDS;i++) free_slots[free_count++]=i;
+    boot=storage->boot;ram=storage->ram;records=storage->records;
+    record_capacity=BOOTLOG_RECORDS;boot_capacity=BOOTLOG_PROTECTED;
+    return 0;
 }
 static void unlink_diag(unsigned slot)
 {
@@ -484,7 +502,8 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
             history+=drop;length-=drop;
         }
         uint32_t f=lock_ram();
-        history_size=(unsigned)length;boot_capacity=BOOTLOG_PROTECTED-history_size;
+        history_size=(unsigned)length;boot_capacity=(boot==early_boot ? sizeof(early_boot) : BOOTLOG_PROTECTED);
+        boot_capacity=history_size<boot_capacity ? boot_capacity-history_size : 0;
         if (boot_used>boot_capacity) {
             unsigned lost=boot_used-boot_capacity;
             boot_used=boot_capacity;
@@ -957,7 +976,7 @@ void bootlog_reset(void)
     memset(&stats, 0, sizeof(stats)); used=boot_used=boot_sent=record_count=free_count=0;
     head=tail=diag_head=diag_tail=NONE;slots_ready=pressure=false;ring_captured=pressure_ring=0;pressure_boot=0;
     memset(&budget,0,sizeof(budget)); dump_windows=0; dump_last=0;
-    history=0;history_size=history_sent=0;boot_capacity=BOOTLOG_PROTECTED;
+    history=0;history_size=history_sent=0;boot_capacity=boot==early_boot ? sizeof(early_boot) : BOOTLOG_PROTECTED;
     ring_position = BOOTLOG_PROTECTED; handle = -1; disabled = false;
     seg_handle=-1; seg_position=seg_size=0; seg_seq=seg_max=0; seg_full=seg_meta_dirty=false;
     stopping=metadata_dirty=drain_started=false; last_drain=last_metadata=pending_since=0;

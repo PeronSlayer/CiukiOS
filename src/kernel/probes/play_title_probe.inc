@@ -4,7 +4,6 @@
 #include <ciuki/audio.h>
 #include <ciuki/w32_objects.h>
 #include "play_observer.h"
-extern struct play_observation play_runtime;
 static void play_ledger(uint32_t counts[6])
 {
     struct proc_ledger proc;
@@ -39,6 +38,8 @@ static void play_launch_name(const char *name, uint32_t pid, const char *path)
 }
 static int probe_play_title(const char *name, const char *identity)
 {
+    struct play_observation *o=play_runtime_get();
+    if (!o) return -ENOMEM;
     static struct play_config config;
     if (!play_parse_config(identity,&config)) {
         rec_emit(name,"END","status=NOT_RUN reason=play_parameters_absent");
@@ -49,7 +50,6 @@ static int probe_play_title(const char *name, const char *identity)
     struct process *owner=0,*server=0;
     uint32_t generation=0, before[6],after[6];
     bool play_open=false,exit_open=false,pass=false;
-    struct play_observation *o=&play_runtime;
     memset(o,0,sizeof(*o));
     if (!fbdev_get()->present || (g_boot.flags&CBI_F_SAFE_MODE) || !native_payload_present()) {
         failure="desktop_unavailable"; goto finished;

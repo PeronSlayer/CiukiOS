@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production lease state machine, deterministic revocation schedules at every
  * sleeping/pinning/copy boundary. No firmware or framebuffer emulation claims.
  * SPDX-License-Identifier: GPL-2.0-only */

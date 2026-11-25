@@ -1,3 +1,5 @@
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 /* fx-dllcache: the Win32 image cache. A loaded DLL is read, hashed and
  * seeded once per content version; later loads (the same or another process,
  * a later launch) map the cached image section without reading or hashing.
@@ -84,7 +86,13 @@ struct image_entry {
     bool paged;
     struct file_image_backing *backing;
 };
-static struct image_entry image_cache[W32_IMAGE_CACHE_ENTRIES];
+static struct image_entry *image_cache;
+int image_cache_reserve(void)
+{
+    if (image_cache) return 0;
+    image_cache=kpages_alloc(W32_IMAGE_CACHE_ENTRIES*sizeof(*image_cache));
+    return image_cache ? 0 : -ENOMEM;
+}
 static uint64_t image_cache_clock;
 static uint32_t image_cache_budget_override; /* host tests */
 struct w32_image_cache_stats {
@@ -196,7 +204,7 @@ static int entry_ref(struct image_entry *e, struct px_node *cwd, const struct se
 /* Entries whose file changed, was removed or whose volume went away. */
 static void cache_sweep(void)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (!e->valid || (!e->stale && file_image_key_current && file_image_key_current(&e->key)))
             continue;
@@ -209,7 +217,7 @@ static void cache_sweep(void)
 static struct image_entry *cache_lru_idle(void)
 {
     struct image_entry *victim = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (e->valid && entry_idle(e) && (!victim || e->used < victim->used))
             victim = e;
@@ -220,7 +228,7 @@ static struct image_entry *cache_lru_idle(void)
 static void cache_fit(void)
 {
     uint32_t budget = cache_budget_pages(), idle = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (image_cache[i].valid)
             idle += entry_idle_pages(&image_cache[i]);
     while (idle > budget) {
@@ -234,13 +242,13 @@ static void cache_fit(void)
 }
 static struct image_entry *cache_slot(void)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (!image_cache[i].valid)
             return &image_cache[i];
     struct image_entry *victim = cache_lru_idle();
     /* Otherwise the least recently used entry nobody holds: its mapped
      * sections live on with their views, only the cache forgets them. */
-    for (unsigned i = 0; !victim && i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; !victim && image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (!e->refs && (!victim || e->used < victim->used))
             victim = e;
@@ -253,7 +261,7 @@ static struct image_entry *cache_slot(void)
 }
 static struct image_entry *cache_find(const struct file_image_key *key)
 {
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++) {
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++) {
         struct image_entry *e = &image_cache[i];
         if (e->valid && !e->stale && file_image_key_equal(&e->key, key))
             return e;
@@ -903,7 +911,7 @@ void w32_image_cache_process_exit(struct process *p)
 static struct image_variant *cache_lru_idle_variant(void)
 {
     struct image_variant *victim = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         for (unsigned k = 0; image_cache[i].valid && k < W32_IMAGE_CACHE_VARIANTS; k++) {
             struct image_variant *v = &image_cache[i].variant[k];
             if (v->section && w32_image_section_idle(v->section) && (!victim || v->used < victim->used))
@@ -954,7 +962,7 @@ uint32_t w32_image_cache_flush(void)
 {
     w32_image_build_enter();
     uint32_t freed = 0;
-    for (unsigned i = 0; i < W32_IMAGE_CACHE_ENTRIES; i++)
+    for (unsigned i = 0; image_cache && i < W32_IMAGE_CACHE_ENTRIES; i++)
         if (image_cache[i].valid && !image_cache[i].refs)
             freed += entry_drop(&image_cache[i]);
     w32_image_build_exit();

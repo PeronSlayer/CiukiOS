@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production F2 process code with fake physical RAM and scheduling only.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>

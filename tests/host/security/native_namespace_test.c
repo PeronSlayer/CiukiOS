@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-layout L3: the layout-1 view table under the production resolvers.
  * Native syscalls, the Win32 drive service and legacy VFS tables on the real
  * FAT/VFS with the native policy table; fakes are the disk, the OWNER blobs,

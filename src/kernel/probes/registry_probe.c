@@ -18,6 +18,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/init.h>
 #include <ciuki/probe.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/task.h>
 
 static struct {
@@ -149,7 +150,10 @@ static void fixture_seed(void) { }
 #define kwork_yield fixture_yield
 #define g_boot fixture_boot
 #define stackprot_init fixture_seed
+#define registry_buffers_reserve fixture_buffers_reserve
 #include "../core/registry.c"
+#undef registry_buffers_reserve
+int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef res
 #undef nres
 #undef inventory_generation
@@ -382,6 +386,7 @@ static bool shared_fixture(void)
 
 int probe_registry(void)
 {
+    if (!fixture_res) return -ENOMEM;
     rec_emit("registry", "BEGIN", 0);
     struct registry_stats before, after;
     registry_snapshot(&before);
