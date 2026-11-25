@@ -47,6 +47,14 @@ struct nv2d {
      * owner to wait for, and stop refuses (as a live DRM client refuses the
      * other families' stops) instead of writing PFIFO registers under it. */
     bool lent;
+    /* fx-nv30 round 5 (DOS hand-off): the owner stop of the port the
+     * engines are lent to (nouveau61_platform.c nv2d_nv61_owner_stop, set by
+     * adapter.c when the Linux 6.1.100 port borrows them; NULL for the v3.3
+     * port). stop calls it first: 0 once the port has closed its clients,
+     * unbound and given the engines back (lent cleared); anything else keeps
+     * the refusal. */
+    int (*port_stop)(void *);
+    void *port_ctx;
     uint8_t saved_cursor[3], saved_lock;
     uint32_t saved_cursor_config, saved_general;
     uint64_t operations, waits, slice;
@@ -63,6 +71,7 @@ unsigned nv2d_architecture(uint16_t);
 enum { NV2D_3D_NONE, NV2D_3D_V33, NV2D_3D_NV61 };
 int nv2d_3d_port(uint32_t boot0);
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
+bool nv2d_uma(uint16_t device);
 uint32_t nv2d_tail_bytes(unsigned architecture);
 bool nv2d_format(const struct fb_device *);
 uint32_t nv2d_vram(const struct nv2d_io *, unsigned architecture);

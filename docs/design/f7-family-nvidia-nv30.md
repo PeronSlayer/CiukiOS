@@ -19,7 +19,12 @@ owner's VRAM reservation (D3), the verifier in `GEM_PUSHBUF` through a
 listed change (CALLs of verified kernel copies, the sync service, kernel
 copies of fragment programs), the round-1 harness and `nv61_create`
 replaced by `nv61_bind`, and a client triangle through the real units on
-the NV34/NV40 models. Decisions marked *proposed*
+the NV34/NV40 models; **round 5** (section 17): index data fetched from a
+kernel-owned copy, libdrm_nouveau 2.4.110 (-m32) on the real units (which
+found that libdrm creates engine objects through NVIF: listed change 4,
+proposed), the DOS hand-off on the owner-stop/restore contract, GeForce 7
+(2D owner table, 3D models NV4B/NV46 through the NV41/NV44 GARTs, Mesa tier)
+and a recorded refusal for the nForce IGPs. Decisions marked *proposed*
 need the lead's review before the rounds that depend on them.
 
 Owner decisions applied (2026-11-25 00:30, recorded in the directive's
@@ -1348,3 +1353,268 @@ surface state matches the hardware while each group has one object (the
 2D surface registers are channel context; whether SURFACE_2D and
 SURFACE_SWZ share any of them is not settled by the sources read); index
 data is still fetched from the client's buffer (16.5).
+
+## 17. Round 5 (2026-11-25, fx-nv30)
+
+Lead inputs (directive section "Round 5", 2026-11-25 09:16): listed changes
+1-3 accepted (change 2 with the GPUOBJ_FREE hook); the layer amendments 11,
+13 and 14 stay until fx-gpuplat round 5 and are listed with their exact diff
+(`gpu-platform-complete.md` section 16); the family reports 8 samplers; the
+round-4 verifier restrictions are accepted; the kernel link waits for gpuplat
+amendment 15 and the real-unit Mesa test; this lane is not merged into the
+integration before fx-gpuplat round 4. Items of this round, none of which
+needs gpuplat round 4: (1) index data from a kernel-owned copy with mutant
+tests, (2) the 32-bit libdrm_nouveau test on the real units, (3) GeForce 7
+and the C51/MCP6x IGPs, (4) the DOS hand-off.
+
+### 17.1 Index data from a kernel-owned copy (round-4 decision 3, second half)
+
+`VB_INDEX_BATCH` (`nv30-40_3d.xml.h:1549-1553`: START 0-23, COUNT-1
+24-31) fetches indices at `IDXBUF_OFFSET` + START × size through the
+DMA_VTXBUF slot `IDXBUF_FORMAT` bit 0 selects (TYPE U32 0x00 / U16 0x10,
+`:1540-1547`). Upstream emits `IDXBUF_OFFSET` and `IDXBUF_FORMAT` as one
+burst before `VERTEX_BEGIN_END` and then the batches, at most 2047 batch
+words of 256 indices per burst (`nv30_vbo.c:477-511`); only the NV40 class
+0x4097 uses it (`:480`), NV3x and the nv44 class inline the indices.
+
+The kernel copy cannot be named by a method of the kernel's own before the
+burst, as the fragment program copy is (16.5): the batches come after
+`VERTEX_BEGIN_END`, upstream never sends a state method inside a primitive,
+and the round-4 rule refuses one. So the kernel names its copy where the
+client names its buffer:
+
+- the channel's **index area** (`vpush.c` `struct vchan idx`): a kernel
+  buffer object of `IDX_AREA` = 2 MiB (≥ 2047 × 256 × 4 bytes, one burst of
+  upstream batches) in the domain of the channel's push buffer, created at
+  the channel's first IDXBUF method, pinned and mapped for the channel's
+  life; its address never changes, because the GPU's `IDXBUF_OFFSET` keeps
+  naming it between submissions and a primitive can continue in the next
+  one;
+- the client's `IDXBUF_OFFSET` data word is rewritten in the kernel's copy
+  of the stream to the area's address; its `IDXBUF_FORMAT` keeps the TYPE
+  and takes the DMA_VTXBUF slot that names the channel's whole DMA object of
+  the area's domain (the client's own slot when it does). The shadow keeps
+  the client's values: the scan reads the client's indices through them.
+  `nv61_vfy_state` records what the GPU holds (`idxown`, `idxfmt`,
+  `idxsel`), committed with the rest of the shadow at each sync;
+- each batch's indices are copied into the area exactly as the scan read
+  them (one read, verify.h `idx_copy`), and the batch word's START is
+  rewritten to the copy's position (`rewrite`). Every burst with a batch is
+  preceded by a sync that waited for the GPU to be idle (the predicate of
+  `range()` since round 3), so each burst fills the area from its start.
+
+Refusals, each with its record: a batch on a channel whose GPU
+`IDXBUF_OFFSET` does not name the area ("index batch without an
+IDXBUF_OFFSET naming the kernel's index area"); a DMA_VTXBUF slot that no
+longer names the area's whole object at the batch ("the index copy is out of
+the GPU's reach"); a burst larger than the area; no area within the 32-bit
+`IDXBUF_OFFSET`. With these, section 15.1 limit 1 no longer holds for index
+data: the GPU never fetches the client's index buffer. The design requires
+the sync service (`own_index` checks it); without the callbacks the verifier
+behaves as before (the Gallium fixture).
+
+Host evidence (`tests/host/test_nv30_port.py`): the verifier unit test
+(case 18: rewrites, copies, rebasing across two batches of one burst and the
+refill of the next burst, the VRAM-area slot switch, five refusals) and seven
+verifier mutants, each a safeguard taken out of a scratch copy of
+`verify.c`, all caught; on every chip model an indexed triangle through
+`GEM_PUSHBUF` whose index buffer the model's hook rewrites (to indices far
+past the vertex buffer) when `VB_INDEX_BATCH` reaches PGRAPH, before the
+fetch: 1152 correct pixels, the GPU's `IDXBUF_OFFSET` outside the client's
+object; the same primitive split across two submissions; and module mutants
+(`vpush.c` without index copies: the model fetches vertex 0x7000 and the
+frame check fails; without program copies: `FP_ACTIVE_PROGRAM` names the
+client's program).
+
+### 17.2 libdrm_nouveau 2.4.110 on the real units (-m32)
+
+`tests/host/nv30_libdrm_client.c`: libdrm 2.4.110's `nouveau.c`,
+`pushbuf.c`, `bufctx.c`, `abi16.c` compiled unchanged with the gpuplat
+recipe's flags, defines and forced include (`sdk/gallium/build.py`
+`LIBDRM_NOUVEAU`, `drm_platform.h`), over gpuplat's personality
+(`sdk/gallium/libdrm.c`), all `-m32` in the module test's process: the
+display ioctl is a DRM file of the bound module (one copy of the argument,
+the reply bytes back), `CG_DRM_IOCTL_MAP` is `mmap(2)` of the file through
+its `f_op->mmap` (`nouveau_driver_fops.mmap = drm_gem_mmap`,
+`nouveau_drm.c:1233`; `tests/host/nv30_port_linux.c` `nv30t_mmap_op`). The
+client does what Mesa's screen and draw do: `nouveau_drm_new` (DRM 1.3.1,
+NVIF), `nouveau_device_new` (NVIF NEW of NV_DEVICE, `NV_DEVICE_V0_INFO`),
+`nouveau_client_new`, an nv04_fifo channel, `nouveau_pushbuf_new` (learns
+the suffix), bufctx, the 3D object and a notifier, four buffer objects
+mapped through the personality, the indexed triangle of 17.1 with
+relocations (`nouveau_pushbuf_reloc` LOW/OR), kick, `nouveau_bo_wait`, a
+scanout clear the kernel refuses, a submission after it, the 3D object
+deleted and created again through NVIF, and the teardown through libdrm.
+
+Findings:
+
+1. **Engine objects through NVIF (listed change 4, proposed).** libdrm
+   2.4.110 creates engine objects on an abi16 channel through the NVIF
+   ioctl before it tries `GROBJ_ALLOC` (`abi16.c` `abi16_object`: "try NVIF,
+   if supported, before calling func"; `nouveau.c` `nouveau_object_init`).
+   `usif_object_new` keeps only a route/token record of such an object
+   (`nouveau_usif.c:36-102`), and the round-4 verifier built its view from
+   abi16's records only, so on the real units every bind of Mesa's 3D
+   object was refused (the Gallium fixture had registered NVIF objects
+   itself and could not show it). Listed change 4 (`nouveau_usif.c`,
+   `0004-usif-verifier-objects.patch`) reports an object created on an
+   abi16 channel to the verifier after nvkm created it (the channel
+   `nouveau_abi16_usif` resolved, the handle, the class) and a successful
+   NVIF DEL; `vpush.c` keeps them per channel (`vusifs`), adds them to the
+   view in `sync_objects`, and poisons the shadow at DEL as for
+   `GPUOBJ_FREE`.
+2. **Upstream: NVIF DEL answers 1.** `nvkm_ioctl_del` returns 1 for a
+   deleted object (`nvkm/core/ioctl.c:162`), so `usif_ioctl`'s
+   `ret == 0 && DEL` branch never frees the usif record (a leak until the
+   client closes) and the ioctl returns 1 to user space. Recorded, not
+   changed; listed change 4 tests `ret == 1`.
+3. **Upstream libdrm: refused submissions are only printed.** For an
+   immediate pushbuf `nouveau_pushbuf_kick` returns `pushbuf_validate`'s
+   result, not the submission's (`pushbuf.c:787-788`); the refusal is the
+   "kernel rejected pushbuf" line. The test reads the kernel's counter.
+4. **Build:** libdrm needs a 64-bit `off_t` (`libdrm_macros.h:76-80`); Meson
+   always compiles with `-D_FILE_OFFSET_BITS=64`, so the -m32 tier does.
+   The libdrm units take the gpuplat sanitizer tier's exemptions
+   (`pointer-overflow`: `pushbuf.c:655` adds to a NULL `cur`).
+
+### 17.3 The DOS hand-off: the owner-stop/restore contract
+
+The other 3D owners follow one contract (`matrox3d_owner_stop`,
+`intel3d_owner_stop`, `sis3d_owner_stop`, called from their 2D driver's
+stop under the presenter before a mode change revokes the 2D owner's
+mappings): the qualification of the generation ends, the render3d service
+is closed (a service quarantined with nothing in flight stays retained and
+does not block; anything busy keeps the refusal), the 3D owner's claims go,
+and the 2D stop proves the engine idle; restore is the 2D start of the new
+mode and a fresh qualification in the new generation. For the 6.1.100 port:
+
+- `nv2d/engine.c` `stop`: while the engines are lent, the port's owner stop
+  (`struct nv2d.port_stop`, set by `adapter.c` `nv2d_nv61_lend`) runs first;
+  when it gives the engines back the 2D stop proves PFIFO and PGRAPH stopped
+  (`pfifo_off`: pusher, puller, caches and DMA push off, PGRAPH not busy;
+  a failed proof quarantines the 2D owner and the mode set falls back to
+  VESA). The v3.3 port has no owner stop: a live client of it keeps the
+  refusal, as before.
+- `nv2d/nouveau61_platform.c` `nv2d_nv61_owner_stop` → `port_down`, the
+  teardown the probe also runs: render3d close, `nv61_unbind`
+  (`nouveau_drm_remove`; `-EBUSY` while a DRM file is open, nothing
+  changed), bus mastering off, the probe's claims released; a failed remove
+  or a quarantined layer device loses the port (retained, never reused) and
+  the 2D stop's proof decides.
+- Restore: nothing of the old generation is reused. A VBE mode set or a DOS
+  program may write any VRAM below its frame size, the VBIOS may reprogram
+  the board; Windows 98 likewise manages the video memory of a full-screen
+  MS-DOS session itself (Resource Kit `wrkc25_3.htm`: the PIF settings
+  "Retain video memory" and "video memory usage").
+
+Today the module is bound only inside the probe's presenter section, so
+the owner stop is reached only once the kernel link (round-4 decision 1)
+keeps it bound with a render3d service; the probe already uses
+`port_down`. Host evidence: `tests/host/nv2d_test.c` `lent_stop` (no owner
+stop, a refusing one, one that keeps the engines, a busy PGRAPH, a
+successful one turning off what nvkm left enabled); `nv30_port_test.c`
+`test_dos_handoff` on NV40 and NV34 (unbind refused while a client is open
+and the module unchanged; released after the client's close; all of VRAM
+and the instance memory overwritten; a fresh bind in the new generation
+draws correctly; no allocation left).
+
+### 17.4 Upstream defect contained in glue: the accel teardown order
+
+`nouveau_bo_move_init` queues the M2MF `SET_OBJECT` and
+`SET_CONTEXT_DMA_NOTIFIES` on the kernel channel without a kick
+(`nouveau_bo0039.c:97-109`). At teardown `nouveau_accel_ce_fini` idles only
+`drm->cechan` (NULL before Kepler) and destroys `drm->ttm.copy`, which lives
+on `drm->channel`; `nouveau_accel_gr_fini` then idles `drm->channel`, and
+PFIFO executes the `SET_OBJECT` of the destroyed object (a CACHE_ERROR;
+`nouveau_drm.c:313-357`). On Linux the first TTM move or fence kicks the
+channel long before; the DOS restore (a bind, then an unbind before any
+kick) reaches it, and `test_dos_handoff` showed it. `nv61_bind` (glue) now
+ends with `nouveau_channel_idle` on the kernel channel; a failure unbinds
+and returns the error. Module mutant: without it the restore's teardown
+fails the model.
+
+### 17.5 GeForce 7 and the nForce IGPs
+
+**2D owner.** `nv2d/matches.h` takes the GeForce 7 rows of
+`NVKnownChipsets` at the pinned donor commit (xf86-video-nv
+`0b6619fe`, `src/nv_driver.c:307-368`: 016a, G70 0090-009d, G72 01d0-01df,
+G73 0390-039e, G71 0290-029f), the AGP-bridged G7x 02e0-02e4 (Linux
+6.1.100 `nvkm/engine/device/pci.c:972-976`), resolved through BAR0+1800 as
+the donor's `NVPciProbe` does for 02E0 and 00F0 (`nv_driver.c:909-911`),
+and the nForce IGP rows (`:377-386`). `nv2d_architecture` gives them
+NV_ARCH_40 (`NVPreInit`, `nv_driver.c:1814-1840`); `dma_hw.c` restores the
+G7x branches of `NVLoadStateExt` that the port had trimmed (`nv_hw.c`
+968-975: 15 tile regions; 1214-1255: the 01D0/0240/03D0/0530 group and the
+0090/0290/0390 case; 1306-1347: 60 tile words at 0x400d00, the tile config
+at 0x400df0). 232 rows (168 + 64). Sources fetched read-only from
+gitlab.freedesktop.org at that commit (`nv_driver.c` SHA-256
+`80c6c124…cf8b5e`, `nv_hw.c` `afaad820…05dd7f`).
+
+**3D.** `nv2d_3d_port` already sends chipsets 0x46/0x47/0x49/0x4b to this
+port; nvkm compiles their device entries (`engine/device/base.c`: nv41 MMU
+for NV47/49/4B, nv44 MMU for NV46/4C/4E/63/67/68). Mesa 21.3.9 picks CURIE
+0x4097 for NV40-43/45/47/49/4B and 0x4497 for NV44/46/4A/4C/4E and NV63/67
+(`nv30_screen.c:43-48, 548-571`); NV68 gets no 3D class there. The verifier
+tables need no change: envytools `rnndb/graph/nv30-40_3d.xml` at
+`058c4f7092a2` (SHA-256 `fbe43672…d9ce`) gives every NV40-variant method to
+both classes (34 `NV40_3D-NV44_3D`, one `NV40_3D-`, none NV40_3D only).
+Host models: `tests/host/nv40_gpu_model.h` gains the NV41 PCIE GART
+(`mmu/nv41.c:35-37`, `vmmnv41.c:27-35`: 0x100800 = PT | 2, PTE = bus >> 7 |
+1) and the NV44 GART (`mmu/nv44.c:39-52`, `vmmnv44.c:30-75`: four packed
+27-bit page numbers, the PT named by its VRAM address), PRAMIN's top-down
+512 KiB block mapping, and NV44-class RAMFC named by its VRAM address
+(`fifo/nv40.c` `nv40_fifo_init` default case). NV4B (G73, 10de:0391) and
+NV46 (G72, 10de:01d1) then pass every section of the module test (bind,
+smoke, client, triangle, indexed triangle, hostile, 4,600-submission ring,
+two channels, object lifetimes, libdrm, teardown), the verifier unit test
+and the Mesa tier (classes 0x4097 and 0x4497).
+
+**IGPs (recorded refusal).** Linux nouveau's IGP handling is a
+classification and a size: `nvkm/engine/device/user.c:101-112` reports
+chipsets 0x4c/0x4e/0x63/0x67/0x68 as `NV_DEVICE_INFO_V0_IGP`,
+`fb/ramnv4e.c` reads the UMA size from PFB 0x10020c; nothing proves that
+the firmware reserved that system memory from the OS, which Linux takes from
+the firmware's memory map like any other reservation. There is no upstream
+proof to port, so C51, C61 and MCP67/68 stay declined
+(`uma_ownership_unproved`, `nv2d_uma`), now with their rows in the table so
+a tester's log names them; the evidence a later proof needs is the board's
+E820 map beside PFB 0x10020c and the chipset's top-of-memory registers.
+
+### 17.6 Host evidence (round 5)
+
+`tests/host/test_nv30_port.py` (ASan+UBSan, -m32): vendored hashes;
+PATCHES.md with four listed changes; `methods.h`; the verifier unit test on
+NV34/NV40/NV4B/NV46 (447 checks) and seven verifier mutants; the i686
+kernel object (230 units: 220 byte-identical, 4 with listed changes) against the layer; the module on NV40, NV34,
+NV4B and NV46 (each section of 16.8 plus 17.1-17.2), the DOS hand-off on
+NV40 and NV34; five module mutants. `--ubsan` likewise.
+`tests/host/test_nv2d.py`, `tests/host/test_gallium_nv30.py` (NV34, NV40,
+NV4B, NV46). Commands and exit codes: `build/codex/nv30-report.md`.
+
+### 17.7 Decisions needed (round 5)
+
+1. **Listed change 4** (`nouveau_usif.c`, two hooks): without it no
+   libdrm 2.4.110 client (Mesa) can bind an engine object on the real
+   units.
+2. **The bind's kernel-channel idle** (17.4), glue only.
+3. **The index area** (17.1): 2 MiB of the push buffer's domain per
+   channel that issues an IDXBUF method, pinned for the channel's life
+   (inside `NV61_RAM_BUDGET`, 16 MiB of TT pages, when in GART).
+4. **The DOS hand-off contract** (17.3) for this port, and whether the v3.3
+   port should adopt the same owner stop (its lane), instead of refusing
+   while a client is open.
+5. **GeForce 7 in the 2D owner** (64 rows, the donor's trimmed branches)
+   and the recorded IGP refusal.
+
+### 17.8 Evidence each round-5 piece needs
+
+| Piece | Host | QEMU | Real board | Tester logs |
+| --- | --- | --- | --- | --- |
+| Index copies | done (unit, mutants, race on 4 models) | impossible | needed (NV40-class index fetch from the area) | yes (refusal records) |
+| libdrm on the real units, listed change 4 | done (4 models) | impossible | needed (Mesa GL client) | yes |
+| Kernel-channel idle at bind | done (restore test, mutant) | impossible | needed (bind/unbind cycles) | yes |
+| DOS hand-off | done (nv2d model, module restore) | boot smoke only | needed (DOS mode 13h/VBE after a GL program, after the kernel link) | yes (`[3d] nouveau61 stop` records) |
+| GeForce 7 2D | done (nv2d model and adapter) | impossible | needed (G70/G71/G72/G73, AGP bridge) | yes |
+| GeForce 7 3D | done (NV4B, NV46 models; Mesa tier) | impossible | needed (PCIe GART on real NV41/NV44 MMUs) | yes |
+| IGP refusal | done (adapter, model) | — | — | yes (`declined=uma_ownership_unproved`) |
+

@@ -36,6 +36,7 @@
 #include "nv61.h"
 #include "linuxdrm.h"
 #include "nv30_port_linux.h"
+#include "nv30_libdrm_client.h"
 #include "nv40_gpu_model.h"
 #include "nouveau_drm.h"    /* libdrm 2.4.110: the abi16 records (and drm.h) */
 
@@ -373,34 +374,73 @@ static int kioctl(struct linuxdrm_file *f, uint32_t cmd, void *arg)
     return r;
 }
 
-static void *map_bo(struct linuxdrm_file *f, uint32_t handle, uint32_t bytes)
+/* The frames a mapping op reported (req->pfn), mapped into the test
+ * process: arena pages through ramfd, BAR1 through vramfd. */
+static void *map_frames(const struct nv30t_map *req, int slot)
 {
-    static struct nv30t_map req;
-    int slot = -1;
-    for (int i = 0; i < MAPPINGS; i++)
-        if (!maps[i].va) { slot = i; break; }
-    memset(&req, 0, sizeof(req));
-    req.file = f;
-    req.handle = handle;
-    req.pages = (bytes + 4095) / 4096;
-    if (slot < 0 || linuxdrm_call(nv30t_map_op, &req))
-        return NULL;
-    unsigned char *va = mmap(NULL, (size_t)req.pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    unsigned char *va = mmap(NULL, (size_t)req->pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (va == MAP_FAILED)
         return NULL;
-    for (unsigned i = 0; i < req.pages; i++) {
-        uint64_t bus = (uint64_t)req.pfn[i] << 12;
+    for (unsigned i = 0; i < req->pages; i++) {
+        uint64_t bus = (uint64_t)req->pfn[i] << 12;
         int fd = -1;
         off_t off = 0;
         if (bus >= BUS_BASE && bus < BUS_BASE + (uint64_t)ARENA_PAGES * 4096) { fd = ramfd; off = (off_t)(bus - BUS_BASE); }
         else if (bus >= BAR1_BUS && bus < BAR1_BUS + (uint64_t)VRAM) { fd = vramfd; off = (off_t)(bus - BAR1_BUS); }
         if (fd < 0 || mmap(va + (size_t)i * 4096, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, off) == MAP_FAILED) {
-            munmap(va, (size_t)req.pages * 4096);
+            munmap(va, (size_t)req->pages * 4096);
             return NULL;
         }
     }
-    maps[slot] = (struct mapping){va, req.offset, (uint64_t)req.pages * 4096, 0};
+    maps[slot] = (struct mapping){va, req->offset, (uint64_t)req->pages * 4096, 0};
     return va;
+}
+
+static void *map_req(struct nv30t_map *req, int (*op)(void *))
+{
+    int slot = -1;
+    for (int i = 0; i < MAPPINGS; i++)
+        if (!maps[i].va) { slot = i; break; }
+    if (slot < 0 || linuxdrm_call(op, req))
+        return NULL;
+    return map_frames(req, slot);
+}
+
+static void *map_bo(struct linuxdrm_file *f, uint32_t handle, uint32_t bytes)
+{
+    static struct nv30t_map req;
+    memset(&req, 0, sizeof(req));
+    req.file = f;
+    req.handle = handle;
+    req.pages = (bytes + 4095) / 4096;
+    return map_req(&req, nv30t_map_op);
+}
+
+/* Round 5: mmap(2) of the DRM file at a GEM mmap offset (libdrm_nouveau's
+ * nouveau_bo_map through the personality's MAP request). */
+static void *map_offset(struct linuxdrm_file *f, uint64_t offset, uint64_t bytes)
+{
+    static struct nv30t_map req;
+    if (!bytes || bytes > (uint64_t)NV30T_MAP_PAGES * 4096)
+        return NULL;
+    memset(&req, 0, sizeof(req));
+    req.file = f;
+    req.offset = offset;
+    req.pages = (unsigned)((bytes + 4095) / 4096);
+    return map_req(&req, nv30t_mmap_op);
+}
+
+static int unmap_address(void *va, uint64_t bytes)
+{
+    for (int i = 0; i < MAPPINGS; i++)
+        if (maps[i].va && maps[i].va == va) {
+            if ((bytes + 4095) / 4096 * 4096 != maps[i].bytes)
+                return -EINVAL;
+            munmap(maps[i].va, maps[i].bytes);
+            maps[i].va = NULL;
+            return 0;
+        }
+    return -EINVAL;
 }
 
 static void unmap_all(void)
@@ -877,6 +917,310 @@ static void triangle(struct client *cl, const struct chip *c)
     free(gr);
 }
 
+/* Round 5: the pixels of the 64x64 triangle frame of triangle() at VRAM
+ * offset `at` (clear colour outside, interpolated colours inside): the
+ * number of wrong channels, the covered pixels in *covered. */
+static unsigned frame_bad(uint64_t at, unsigned *covered)
+{
+    static const double vx[3] = {8, 56, 32}, vy[3] = {56, 56, 8};
+    unsigned bad = 0;
+    *covered = 0;
+    for (uint32_t y = 0; y < 64 && at + 64 * 256 <= VRAM; y++)
+        for (uint32_t x = 0; x < 64; x++) {
+            double px = x + 0.5, py = y + 0.5, b[3];
+            double area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vx[2] - vx[0]) * (vy[1] - vy[0]);
+            b[0] = ((vx[1] - px) * (vy[2] - py) - (vx[2] - px) * (vy[1] - py)) / area;
+            b[1] = ((vx[2] - px) * (vy[0] - py) - (vx[0] - px) * (vy[2] - py)) / area;
+            b[2] = 1.0 - b[0] - b[1];
+            double mn = b[0] < b[1] ? (b[0] < b[2] ? b[0] : b[2]) : (b[1] < b[2] ? b[1] : b[2]);
+            uint32_t v;
+            memcpy(&v, vram + at + y * 256 + x * 4, 4);
+            if (mn < 0) {
+                bad += (v & 0xffffff) != 0x0080ff;
+                continue;
+            }
+            (*covered)++;
+            for (int ch = 0; ch < 3; ch++) {
+                int got = (int)((v >> (16 - 8 * ch)) & 0xff), want = (int)(b[ch] * 255.0 + 0.5);
+                bad += got - want > 1 || want - got > 1;
+            }
+        }
+    return bad;
+}
+
+/* Round 5 (round-4 lead decision 3, second half; design section 17.1): the
+ * client's index buffer as the CPU or another of its channels can rewrite it
+ * after the kernel's scan and before the GPU's fetch. The model calls this
+ * when VB_INDEX_BATCH reaches PGRAPH, before it fetches the indices. */
+struct index_race {
+    uint16_t *client;          /* the client's mapping of its index buffer */
+    unsigned first, count, runs;
+};
+static void index_race(void *arg)
+{
+    struct index_race *r = arg;
+    for (unsigned i = 0; i < r->count; i++)
+        r->client[r->first + i] = (uint16_t)(0x7000u + i);   /* far past the 3-vertex buffer */
+    r->runs++;
+}
+
+/* The triangle of triangle() drawn from vertex arrays through an index
+ * buffer, as Mesa's nv30 driver draws an indexed primitive from a buffer
+ * object (nv30_vbo.c:477-511: IDXBUF_OFFSET and IDXBUF_FORMAT relocated
+ * before VERTEX_BEGIN_END, then VB_INDEX_BATCH; nv30_vbo.c:212-251:
+ * VTXFMT and VTXBUF with the DMA1 bit for GART). The indices sit at
+ * elements 4-6 of a GART object (START 4). The kernel copies them into the
+ * channel's index area and the GPU fetches the copy, so the client's
+ * rewrite between the scan and the fetch (index_race) changes nothing.
+ * Then the same primitive split across two submissions (the first batch of
+ * one index, the second of two and the STOP): the GPU's IDXBUF_OFFSET still
+ * names the area in the second submission. */
+static void indexed_triangle(struct client *cl, const struct chip *c)
+{
+    int curie = c->cls3d >= 0x4097;
+    struct gr3d *gr = calloc(1, sizeof(*gr));
+    struct nv40gm_gr3d_ctx gx = {&H.g, cl->chan};
+    uint32_t color = 0, fpbo = 0, vbo = 0, ibo = 0;
+    uint64_t color_off = 0;
+    int section = failures;
+    CHECK(gr != NULL, "%s: gr3d", c->name);
+    if (!gr)
+        return;
+    gr3d_init(gr, curie, &gx, nv40gm_gr3d_dma);
+    H.g.gr3d = gr;
+    H.g.gr3d_chid = cl->chan;
+    CHECK(gem_new(cl, 64 * 256, NOUVEAU_GEM_DOMAIN_VRAM, &color, &color_off) == 0, "%s: colour object", c->name);
+    CHECK(gem_new(cl, 4096, NOUVEAU_GEM_DOMAIN_GART, &fpbo, NULL) == 0, "%s: program object", c->name);
+    CHECK(gem_new(cl, 4096, NOUVEAU_GEM_DOMAIN_GART, &vbo, NULL) == 0, "%s: vertex object", c->name);
+    CHECK(gem_new(cl, 4096, NOUVEAU_GEM_DOMAIN_GART, &ibo, NULL) == 0, "%s: index object", c->name);
+    uint32_t *fp = map_bo(cl->f, fpbo, 4096);
+    float *vb = map_bo(cl->f, vbo, 4096);
+    uint16_t *ib = map_bo(cl->f, ibo, 4096);
+    CHECK(fp && vb && ib, "%s: mappings", c->name);
+    if (!fp || !vb || !ib) {
+        H.g.gr3d = NULL;
+        free(gr);
+        return;
+    }
+    static const uint32_t fpw[4] = {0x01003e81, 0x1c9dc801, 0x0001c800, 0x0001c800};
+    memcpy(fp, fpw, sizeof(fpw));
+    const float pos[3][2] = {{-0.75f, -0.75f}, {0.75f, -0.75f}, {0.0f, 0.75f}};
+    for (int v = 0; v < 3; v++)
+        for (int k = 0; k < 8; k++)
+            vb[v * 8 + k] = k < 2 ? pos[v][k] : k == 2 ? 0.0f : k == 3 ? 1.0f : (k - 4 == v || k == 7) ? 1.0f : 0.0f;
+    memset(ib, 0, 4096);
+    ib[4] = 0;
+    ib[5] = 1;
+    ib[6] = 2;
+    const uint32_t vp30[2][4] = {{0x001f38d8, 0x0080001b, 0x0836106c, 0x2000f800},
+                                 {0x001f38d8, 0x0080021b, 0x0836106c, 0x2000f80d}};
+    const uint32_t vp40[2][4] = {{0x401f9c6c, 0x0040000d, 0x8106c083, 0x6041ff80},
+                                 {0x401f9c6c, 0x0040010d, 0x8106c083, 0x6041ef85}};
+    struct drm_nouveau_gem_pushbuf_bo bos[5] = {0};
+    struct drm_nouveau_gem_pushbuf_reloc rel[6] = {0};
+    uint32_t *w = cl->push, n = 0, nrel = 0;
+#define M(mthd, cnt) (w[n++] = (uint32_t)(cnt) << 18 | 7u << 13 | (mthd))
+#define RELOC(bo, d, fl, v, t) (rel[nrel++] = (struct drm_nouveau_gem_pushbuf_reloc){ .reloc_bo_index = 0, \
+        .reloc_bo_offset = n * 4, .bo_index = (bo), .data = (d), .flags = (fl), .vor = (v), .tor = (t) })
+    M(0x0000, 1); w[n++] = 0xbeef3097;
+    M(0x0188, 1); w[n++] = 0xbeef0202;            /* DMA_TEXTURE1: GART (fragment program) */
+    M(0x0194, 1); w[n++] = 0xbeef0201;            /* DMA_COLOR0: VRAM */
+    M(0x019c, 2); w[n++] = 0xbeef0201; w[n++] = 0xbeef0202;   /* DMA_VTXBUF0 VRAM, DMA_VTXBUF1 GART (nv30_screen.c) */
+    M(0x0200, 3); w[n++] = 64u << 16; w[n++] = 64u << 16; w[n++] = 0x148;
+    M(0x020c, 1); w[n++] = curie ? 256u : 256u << 16 | 256u;
+    M(0x0210, 1); RELOC(1, 0, NOUVEAU_GEM_RELOC_LOW, 0, 0); w[n++] = 0;
+    M(0x0220, 1); w[n++] = 1;
+    M(0x0a20, 8); w[n++] = fbits(32); w[n++] = fbits(32); w[n++] = fbits(0.5f); w[n++] = 0;
+    w[n++] = fbits(32); w[n++] = fbits(-32); w[n++] = fbits(0.5f); w[n++] = 0;
+    M(0x0a00, 2); w[n++] = 64u << 16; w[n++] = 64u << 16;
+    M(0x08c0, 2); w[n++] = 4096u << 16; w[n++] = 4096u << 16;
+    M(0x0324, 1); w[n++] = 0x01010101;
+    M(0x1d90, 1); w[n++] = 0xff0080ffu;
+    M(0x1d94, 1); w[n++] = 0xf0;
+    M(0x1e9c, 1); w[n++] = 0;
+    for (int i = 0; i < 2; i++) {
+        M(0x0b80, 4);
+        for (int k = 0; k < 4; k++)
+            w[n++] = curie ? vp40[i][k] : vp30[i][k];
+    }
+    M(0x1ea0, 1); w[n++] = 0;
+    if (curie) {
+        M(0x1ff0, 2); w[n++] = 3; w[n++] = 1;
+        M(0x173c, 1); w[n++] = 0;                 /* VB_ELEMENT_BASE */
+    }
+    M(0x08e4, 1); RELOC(2, 0, NOUVEAU_GEM_RELOC_LOW | NOUVEAU_GEM_RELOC_OR, 1, 2); w[n++] = 0;
+    /* VTXFMT(0..1): V32_FLOAT, size 4, stride 32; VTXBUF(0..1) relocated with DMA1 for GART */
+    M(0x1740, 16);
+    for (int i = 0; i < 16; i++)
+        w[n++] = i < 2 ? 32u << 8 | 4u << 4 | 2u : 0x02u;
+    M(0x1680, 2);
+    RELOC(3, 0, NOUVEAU_GEM_RELOC_LOW | NOUVEAU_GEM_RELOC_OR, 0, 0x80000000u); w[n++] = 0;
+    RELOC(3, 16, NOUVEAU_GEM_RELOC_LOW | NOUVEAU_GEM_RELOC_OR, 0, 0x80000000u); w[n++] = 0;
+    /* IDXBUF_OFFSET, IDXBUF_FORMAT U16 (nv30_vbo.c:483-489) */
+    M(0x181c, 2);
+    RELOC(4, 0, NOUVEAU_GEM_RELOC_LOW, 0, 0); w[n++] = 0;
+    RELOC(4, 0x10, NOUVEAU_GEM_RELOC_OR, 0, 1); w[n++] = 0x10;
+    M(0x1808, 1); w[n++] = 5;
+    w[n++] = 0x40000000u | 1u << 18 | 7u << 13 | 0x1824; w[n++] = 2u << 24 | 4u;   /* BEGIN_NI04: 3 indices from 4 */
+    M(0x1808, 1); w[n++] = 0;
+#undef RELOC
+    bos[0] = (struct drm_nouveau_gem_pushbuf_bo){ .handle = cl->push_handle, .read_domains = cl->push_domain,
+                                                  .valid_domains = cl->push_domain };
+    bos[1] = (struct drm_nouveau_gem_pushbuf_bo){ .handle = color, .write_domains = NOUVEAU_GEM_DOMAIN_VRAM,
+                                                  .valid_domains = NOUVEAU_GEM_DOMAIN_VRAM };
+    for (int k = 2; k < 5; k++)
+        bos[k] = (struct drm_nouveau_gem_pushbuf_bo){ .handle = k == 2 ? fpbo : k == 3 ? vbo : ibo,
+                                                      .read_domains = NOUVEAU_GEM_DOMAIN_GART,
+                                                      .valid_domains = NOUVEAU_GEM_DOMAIN_GART };
+    struct index_race race = {ib, 4, 3, 0};
+    gr->before_index_fetch = index_race;
+    gr->before_index_arg = &race;
+    struct nv61_stats st0, st1;
+    nv61_get_stats(NV, &st0);
+    int r = pushbuf(cl, n, bos, 5, rel, nrel);
+    CHECK(r == 0, "%s: indexed triangle GEM_PUSHBUF = %d (%s)", c->name, r, H.g.error);
+    nv61_get_stats(NV, &st1);
+    CHECK(cpu_prep(cl, color) == 0, "%s: CPU_PREP of the colour target", c->name);
+    uint64_t at = bos[1].presumed.offset, client_ib = bos[4].presumed.offset;
+    uint32_t idxreg = gr->r[0x181c / 4], fmtreg = gr->r[0x1820 / 4];
+    CHECK(st1.owned_indices == st0.owned_indices + 1 && st1.refused_pushes == st0.refused_pushes,
+          "%s: %u index batches from the kernel's area, %u refused", c->name, st1.owned_indices - st0.owned_indices,
+          st1.refused_pushes - st0.refused_pushes);
+    CHECK(gr->index_batches == 1 && race.runs == 1 && ib[4] == 0x7000,
+          "%s: %u index batches executed, client rewrite ran %u times", c->name, gr->index_batches, race.runs);
+    /* The GPU's IDXBUF_OFFSET names GART memory outside the client's index
+     * object, through DMA_VTXBUF1 (the channel's whole GART object). */
+    CHECK((idxreg < client_ib || idxreg >= client_ib + 4096) && (fmtreg & 0xf1) == 0x11,
+          "%s: IDXBUF_OFFSET %08x (client index buffer at 0x%llx), IDXBUF_FORMAT %08x", c->name, idxreg,
+          (unsigned long long)client_ib, fmtreg);
+    unsigned covered, bad = frame_bad(at, &covered);
+    CHECK(!gr->error[0] && gr->triangles == 1 && gr->vertices == 3 && covered == 1152 && gr->pixels == 1152 && !bad,
+          "%s: indexed frame: model %s, %u triangles, %u vertices, %u pixels covered, model wrote %u, %u wrong", c->name, gr->error,
+          gr->triangles, gr->vertices, covered, gr->pixels, bad);
+    /* The same primitive across two submissions, the client rewriting its
+     * buffer before each fetch: the second submission sends no IDXBUF
+     * method, the GPU's IDXBUF_OFFSET still names the channel's area. */
+    {
+        uint32_t px = gr->pixels;
+        ib[4] = 0;
+        ib[5] = 1;
+        ib[6] = 2;
+        race = (struct index_race){ib, 4, 1, 0};
+        n = 0;
+        M(0x1d94, 1); w[n++] = 0xf0;
+        M(0x1808, 1); w[n++] = 5;
+        w[n++] = 0x40000000u | 1u << 18 | 7u << 13 | 0x1824; w[n++] = 0u << 24 | 4u;
+        r = pushbuf(cl, n, bos, 5, NULL, 0);
+        CHECK(r == 0, "%s: split indexed primitive, submission 1 = %d (%s)", c->name, r, H.g.error);
+        ib[4] = 0;
+        race = (struct index_race){ib, 5, 2, 0};
+        n = 0;
+        w[n++] = 0x40000000u | 1u << 18 | 7u << 13 | 0x1824; w[n++] = 1u << 24 | 5u;
+        M(0x1808, 1); w[n++] = 0;
+        r = pushbuf(cl, n, bos, 5, NULL, 0);
+        CHECK(r == 0, "%s: split indexed primitive, submission 2 = %d (%s)", c->name, r, H.g.error);
+        CHECK(cpu_prep(cl, color) == 0, "%s: CPU_PREP after the split primitive", c->name);
+        nv61_get_stats(NV, &st1);
+        bad = frame_bad(at, &covered);
+        CHECK(!gr->error[0] && gr->pixels == px + 1152 && covered == 1152 && !bad && gr->index_batches == 3 &&
+              race.runs == 1 && gr->r[0x181c / 4] == idxreg && st1.owned_indices == st0.owned_indices + 3,
+              "%s: split indexed primitive: model %s, %u pixels (+%u), %u wrong, %u batches, IDXBUF_OFFSET %08x "
+              "(first %08x), %u owned", c->name, gr->error, gr->pixels, gr->pixels - px, bad, gr->index_batches,
+              gr->r[0x181c / 4], idxreg, st1.owned_indices - st0.owned_indices);
+    }
+#undef M
+    printf("%s indexed triangle through GEM_PUSHBUF: IDXBUF_OFFSET/FORMAT rewritten in the kernel's copy to the "
+           "channel's index area (%08x/%08x), the batch's indices copied as the scan read them and its START rebased; "
+           "the client's rewrite of its index buffer before the GPU's fetch changed nothing (1152 pixels); the same "
+           "primitive split across two submissions fetched from the area %s\n", c->name, idxreg, fmtreg,
+           failures == section ? "PASS" : "FAIL");
+    H.g.gr3d = NULL;
+    free(gr);
+}
+
+/* ---- round 5: libdrm_nouveau 2.4.110 on the real units ----------------------
+ * Directive item 2: the client of tests/host/nv30_libdrm_client.c (libdrm's
+ * libdrm_nouveau over gpuplat's personality) on a DRM file of the bound
+ * module. Its display ioctl reaches this file as the CiukiOS transport does
+ * (kioctl: one copy of the argument, the reply bytes back), its MAP/UNMAP
+ * requests are mmap(2)/munmap(2) of the file (nv30t_mmap_op). */
+struct lhost {
+    struct linuxdrm_file *f;
+    struct gr3d *gr;
+    struct nv40gm_gr3d_ctx gx;
+    struct index_race race;
+};
+static int l_ioctl(void *ctx, uint32_t request, void *arg) { return kioctl(((struct lhost *)ctx)->f, request, arg); }
+static void *l_map(void *ctx, uint64_t offset, uint64_t bytes) { return map_offset(((struct lhost *)ctx)->f, offset, bytes); }
+static int l_unmap(void *ctx, void *address, uint64_t bytes) { (void)ctx; return unmap_address(address, bytes); }
+static void l_channel(void *ctx, int chid, uint16_t *index_map)
+{
+    struct lhost *h = ctx;
+    h->gx = (struct nv40gm_gr3d_ctx){&H.g, chid};
+    gr3d_init(h->gr, h->gr->curie, &h->gx, nv40gm_gr3d_dma);
+    h->race = (struct index_race){index_map, 4, 3, 0};
+    h->gr->before_index_fetch = index_race;
+    h->gr->before_index_arg = &h->race;
+    H.g.gr3d = h->gr;
+    H.g.gr3d_chid = chid;
+}
+static unsigned l_frame(void *ctx, uint64_t at, unsigned *covered) { (void)ctx; return frame_bad(at, covered); }
+
+static void libdrm_client(const struct chip *c, uint64_t vram_available)
+{
+    struct lhost h = {0};
+    struct nv30l_host host = {&h, l_ioctl, l_map, l_unmap, l_channel, l_frame};
+    struct nv30l_result r;
+    struct nv61_stats st0, st1;
+    int section = failures;
+    h.gr = calloc(1, sizeof(*h.gr));
+    CHECK(h.gr && linuxdrm_open(DEV, 101, 1, &h.f) == 0, "%s: libdrm file", c->name);
+    if (!h.gr || !h.f) {
+        free(h.gr);
+        return;
+    }
+    h.gr->curie = c->cls3d >= 0x4097;
+    nv61_get_stats(NV, &st0);
+    int ret = nv30l_run(&host, c->chipset, c->cls3d, &r);
+    nv61_get_stats(NV, &st1);
+    CHECK(ret == 0, "%s: libdrm client failed at line %d (%s) = %d", c->name, r.failed_line, r.failed ? r.failed : "",
+          r.error);
+    /* nouveau_drm_new: DRM 1.3.1 (nouveau_drm.c DRIVER_MAJOR/MINOR/PATCHLEVEL)
+     * selects NVIF; nouveau_device_new's NV_DEVICE_V0_INFO and GETPARAMs. */
+    CHECK(r.drm_version == 0x01000301 && r.nvif && r.chipset == c->chipset && r.vram_size == vram_available &&
+          r.gart_size > 0, "%s: libdrm device: version %08x nvif %d chipset %02x vram %llx gart %llx", c->name,
+          r.drm_version, r.nvif, r.chipset, (unsigned long long)r.vram_size, (unsigned long long)r.gart_size);
+    CHECK(r.draw == 0 && r.wait == 0 && r.covered == 1152 && r.bad == 0 && h.gr->pixels >= 1152 &&
+          !h.gr->error[0] && h.race.runs == 1 && h.gr->index_batches == 1 &&
+          r.color_offset >= HEAP_FIRST && r.color_offset + 64 * 256 <= HEAP_FIRST + HEAP_BYTES,
+          "%s: libdrm indexed triangle: kick %d wait %d, %u pixels covered, %u wrong, model %s, race %u, colour at "
+          "0x%llx", c->name, r.draw, r.wait, r.covered, r.bad, h.gr->error, h.race.runs,
+          (unsigned long long)r.color_offset);
+    CHECK(st1.owned_indices == st0.owned_indices + 1 && st1.owned_programs == st0.owned_programs + 1,
+          "%s: libdrm: %u index batches and %u programs from kernel copies", c->name,
+          st1.owned_indices - st0.owned_indices, st1.owned_programs - st0.owned_programs);
+    /* libdrm's nouveau_pushbuf_kick returns pushbuf_validate's result for an
+     * immediate pushbuf and only prints a refused submission ("kernel
+     * rejected pushbuf", pushbuf.c:340-345 and 787-788): the kernel's counter
+     * shows the three refusals (scanout clear, the freed 3D object's
+     * subchannel, its group's second bind), and the submission between them
+     * was admitted. */
+    CHECK(st1.refused_pushes == st0.refused_pushes + 3 && r.after == 0 && st1.verified_pushes > st0.verified_pushes,
+          "%s: libdrm refusals: %u counted (want 3: scanout clear %d, freed object %d, rebind %d), next kick %d",
+          c->name, st1.refused_pushes - st0.refused_pushes, r.hostile, r.freed, r.rebind, r.after);
+    CHECK(r.maps >= 5 && r.maps == r.unmaps, "%s: libdrm MAP %u UNMAP %u", c->name, r.maps, r.unmaps);
+    CHECK(linuxdrm_close(h.f) == 0, "%s: libdrm file close", c->name);
+    H.g.gr3d = NULL;
+    printf("%s libdrm_nouveau 2.4.110 (-m32, gpuplat personality) on the real units: DRM %u.%u.%u with NVIF, "
+           "NV_DEVICE chipset %02x, channel %d, pushbuf, bufctx, 3D object and notifier, buffer objects mapped through "
+           "the file's mmap, the 3D object created through NVIF (listed change 4), the indexed triangle with relocations kicked, verified and drawn (1152 pixels, index "
+           "data and program from kernel copies), a scanout clear refused with the channel still usable, the 3D "
+           "object deleted and created again through NVIF (subchannel unbound, group retired), teardown through "
+           "libdrm %s\n", c->name, r.drm_version >> 24, (r.drm_version >> 8) & 0xffff,
+           r.drm_version & 0xff, r.chipset, r.channel, failures == section ? "PASS" : "FAIL");
+    free(h.gr);
+}
+
 static unsigned log_count(const char *needle)
 {
     unsigned n = 0;
@@ -1089,6 +1433,124 @@ static void ring_and_channels(struct client *cl, const struct chip *c)
            "the second freed with its verifier state %s\n", c->name, failures == section ? "PASS" : "FAIL");
 }
 
+/* ---- round 5: the DOS hand-off (directive item 4; design section 17.3) -----
+ * The module's half of the owner-stop/restore contract that nv2d's stop runs
+ * through nouveau61_platform.c nv2d_nv61_owner_stop (port_down): while a
+ * client is open the module cannot be unbound (nv61_unbind -EBUSY, nothing
+ * changed, the module keeps working); once the render3d service has closed
+ * the client's DRM file (nouveau_drm_postclose idles and frees its channel)
+ * nouveau_drm_remove releases everything; the "DOS session" then overwrites
+ * all of VRAM and the instance memory (a VBE mode set or a DOS program may
+ * write any VRAM below its frame size, the VBIOS may reprogram the board);
+ * the restore is a fresh bind in the new generation, which must draw
+ * correctly with nothing of the old generation reused. */
+static int quick_clear(struct client *cl, const struct chip *c, uint32_t value)
+{
+    struct gr3d *gr = calloc(1, sizeof(*gr));
+    struct nv40gm_gr3d_ctx gx = {&H.g, cl->chan};
+    uint32_t color = 0, *w = cl->push, n = 0, bad = 0;
+    uint64_t at = 0;
+    int r;
+    if (!gr)
+        return -1;
+    gr3d_init(gr, c->cls3d >= 0x4097, &gx, nv40gm_gr3d_dma);
+    H.g.gr3d = gr;
+    H.g.gr3d_chid = cl->chan;
+    r = gem_new(cl, 64 * 256, NOUVEAU_GEM_DOMAIN_VRAM, &color, NULL);
+    struct drm_nouveau_gem_pushbuf_bo bos[2] = {
+        { .handle = cl->push_handle, .read_domains = cl->push_domain, .valid_domains = cl->push_domain },
+        { .handle = color, .write_domains = NOUVEAU_GEM_DOMAIN_VRAM, .valid_domains = NOUVEAU_GEM_DOMAIN_VRAM } };
+    struct drm_nouveau_gem_pushbuf_reloc rel = {0};
+    w[n++] = 1u << 18 | 7u << 13 | 0x0000; w[n++] = 0xbeef3097;
+    w[n++] = 1u << 18 | 7u << 13 | 0x0194; w[n++] = 0xbeef0201;
+    w[n++] = 3u << 18 | 7u << 13 | 0x0200; w[n++] = 64u << 16; w[n++] = 64u << 16; w[n++] = 0x148;
+    w[n++] = 1u << 18 | 7u << 13 | 0x020c; w[n++] = c->cls3d >= 0x4097 ? 256u : 256u << 16 | 256u;
+    w[n++] = 1u << 18 | 7u << 13 | 0x0210;
+    rel = (struct drm_nouveau_gem_pushbuf_reloc){ .reloc_bo_index = 0, .reloc_bo_offset = n * 4, .bo_index = 1,
+                                                  .flags = NOUVEAU_GEM_RELOC_LOW };
+    w[n++] = 0;
+    w[n++] = 1u << 18 | 7u << 13 | 0x0220; w[n++] = 1;
+    w[n++] = 1u << 18 | 7u << 13 | 0x0324; w[n++] = 0x01010101;
+    w[n++] = 1u << 18 | 7u << 13 | 0x1d90; w[n++] = value;
+    w[n++] = 1u << 18 | 7u << 13 | 0x1d94; w[n++] = 0xf0;
+    if (!r)
+        r = pushbuf(cl, n, bos, 2, &rel, 1);
+    if (!r)
+        r = cpu_prep(cl, color);
+    at = bos[1].presumed.offset;
+    for (uint32_t i = 0; !r && i < 64 * 64 && at + 64 * 256 <= VRAM; i++) {
+        uint32_t v;
+        memcpy(&v, vram + at + i * 4, 4);
+        bad += v != value;
+    }
+    if (!r && (gr->clears != 1 || bad || gr->error[0]))
+        r = -1;
+    H.g.gr3d = NULL;
+    free(gr);
+    return r;
+}
+
+static void test_dos_handoff(const struct chip *c)
+{
+    struct nv61_io io = make_io();
+    struct nv61_config cfg = make_config(c);
+    struct linuxdrm_owner o = make_owner(c, HEAP_FIRST, HEAP_BYTES);
+    struct nv61 *nv = NULL;
+    struct client cl;
+    long before = mallocs;
+    int section = failures, ret;
+
+    CHECK(board_up(c, ROM_PROM) == 0, "model");
+    for (int generation = 0; generation < 2; generation++) {
+        ret = nv61_bind(&io, &cfg, &o, &nv);
+        CHECK(ret == 0 && nv, "%s: DOS hand-off: bind of generation %d = %d", c->name, generation, ret);
+        if (!nv)
+            break;
+        DEV = nv61_device(nv);
+        NV = nv;
+        CHECK(!H.g.error[0], "%s: DOS hand-off: generation %d: bind left the model in error: %s", c->name, generation,
+              H.g.error);
+        if (client_open(&cl, c)) {
+            nv61_unbind(nv);
+            break;
+        }
+        struct drm_nouveau_grobj_alloc go = { cl.chan, 0xbeef3097, (int)c->cls3d };
+        CHECK(kioctl(cl.f, IOC_GROBJ_ALLOC, &go) == 0, "%s: GROBJ 3D", c->name);
+        CHECK(quick_clear(&cl, c, generation ? 0xff445566u : 0xff112233u) == 0,
+              "%s: DOS hand-off: clear in generation %d (%s)", c->name, generation, H.g.error);
+        if (!generation) {
+            /* the owner stop with a client still open: refused, nothing changed */
+            CHECK(nv61_unbind(nv) == -EBUSY && nv61_smoke(nv) == 0 && quick_clear(&cl, c, 0xff778899u) == 0,
+                  "%s: DOS hand-off: unbind with an open client not refused, or the module changed", c->name);
+        }
+        /* the render3d service closes its clients, then nouveau_drm_remove */
+        client_close(&cl, c);
+        unmap_all();
+        ret = nv61_unbind(nv);
+        CHECK(ret == 0, "%s: DOS hand-off: unbind after the clients closed = %d", c->name, ret);
+        nv = NULL;
+        DEV = NULL;
+        NV = NULL;
+        /* every channel the module ran has executed what was queued: the 2D
+         * owner's stop (engine.c pfifo_off) then finds nothing in flight */
+        CHECK(!H.g.error[0] && H.g.errors == 0 && H.g.regs[0x3240 / 4] == H.g.regs[0x3244 / 4],
+              "%s: DOS hand-off: generation %d: model %s, PUT %08x GET %08x", c->name, generation, H.g.error,
+              H.g.regs[0x3240 / 4], H.g.regs[0x3244 / 4]);
+        if (!generation) {
+            /* the DOS session: VBE modes, DOS programs and the VBIOS write
+             * VRAM and the instance memory at will */
+            memset(vram, 0xa5, VRAM);
+            memset(H.g.ramin, 0x5a, NV40GM_BAR2_BYTES);
+        }
+    }
+    CHECK(mallocs - before == 0 && runs_live == 0 && vmaps_live == 0, "%s: DOS hand-off: %ld allocations, %u runs, "
+          "%u vmaps left", c->name, mallocs - before, runs_live, vmaps_live);
+    printf("%s DOS hand-off: unbind refused while a client is open (module unchanged), released after the "
+           "client's close, VRAM and instance memory overwritten by the session, a fresh bind in the new "
+           "generation draws correctly %s\n", c->name, failures == section ? "PASS" : "FAIL");
+    board_down();
+}
+
 static void test_chip(const struct chip *c, enum rom_source source)
 {
     struct nv61_io io = make_io();
@@ -1104,7 +1566,8 @@ static void test_chip(const struct chip *c, enum rom_source source)
 
     CHECK(board_up(c, source) == 0, "model");
     ret = nv61_bind(&io, &cfg, &o, &nv);
-    CHECK(ret == 0 && nv, "%s (%s): nv61_bind = %d", c->name, rom_source_name[source], ret);
+    CHECK(ret == 0 && nv, "%s (%s): nv61_bind = %d (model: %s; %u GART fetches, PUT %08x GET %08x)", c->name,
+          rom_source_name[source], ret, H.g.error, H.g.gart_fetches, H.g.regs[0x3240 / 4], H.g.regs[0x3244 / 4]);
     if (!nv) {
         printf("%s", logbuf);
         board_down();
@@ -1190,12 +1653,14 @@ static void test_chip(const struct chip *c, enum rom_source source)
                    "class refused, NOTIFIEROBJ %s\n", c->name, failures == section ? "PASS" : "FAIL");
             section = failures;
             triangle(&cl, c);
+            indexed_triangle(&cl, c);
             hostile(&cl, c);
             ring_and_channels(&cl, c);
             objects_freed(&cl, c);
             section = failures;
             client_close(&cl, c);
         }
+        libdrm_client(c, info.vram_available);
         unmap_all();
     }
 
@@ -1255,11 +1720,35 @@ int main(void)
         "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
         0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19,
     };
-    test_refusals();
+    /* Round 5: a mutant run of test_nv30_port.py (one safeguard taken out
+     * of a scratch copy of vpush.c) needs only the client sections. */
+    /* Round 5 (GeForce 7): G73 (NV4B, 7600 GT: CURIE 0x4097, the NV41 PCIE
+     * GART, nv49 fb) and G72 (NV46, 7300 LE: CURIE 0x4497, the NV44 GART, nv46
+     * fb); RAMIN reservations of instmem/nv40.c:168-176 with the model's 6
+     * vertex units (0x4a40 for NV4B, 0x4980 for nv44-class NV46). */
+    const struct chip nv4b = {
+        "NV4B", 0x04b000a1, 0x0391, 0x4b, 0x40, 0x05,
+        ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x4b, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
+    };
+    const struct chip nv46 = {
+        "NV46", 0x046000a1, 0x01d1, 0x46, 0x40, 0x05,
+        ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4497, 0x4097, {0x05, 0x46, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19,
+    };
+    int mutant_run = getenv("NV30_MUTANT_RUN") != NULL;
+    if (!mutant_run)
+        test_refusals();
     test_chip(&nv40, ROM_PROM);
     test_chip(&nv34, ROM_PROM);
-    test_chip(&nv40, ROM_PCI);
-    test_chip(&nv34, ROM_PLATFORM);
+    if (!mutant_run) {
+        test_chip(&nv40, ROM_PCI);
+        test_chip(&nv34, ROM_PLATFORM);
+        test_chip(&nv4b, ROM_PROM);
+        test_chip(&nv46, ROM_PROM);
+    }
+    test_dos_handoff(&nv40);
+    test_dos_handoff(&nv34);
     munmap(cookies, COOKIE_BYTES);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

@@ -22,7 +22,17 @@
  * ciuki_nv61_vpush_chan_fini releases a channel's verifier state; the
  * channel is idle. ciuki_nv61_vpush_object_fini forgets one object freed by
  * GPUOBJ_FREE (the channel is idle) and poisons the shadow registers naming
- * it (verify.h nv61_vfy_remove). */
+ * it (verify.h nv61_vfy_remove).
+ *
+ * Round 5 (listed change 4, nouveau_usif.c): libdrm_nouveau 2.4.110 creates
+ * engine objects on an abi16 channel through the NVIF ioctl before it tries
+ * GROBJ_ALLOC (abi16.c abi16_object: "try NVIF, if supported, before
+ * calling func"), which nouveau's abi16 records do not list.
+ * ciuki_nv61_vpush_usif_new records such an object (the channel named by
+ * the NVIF parent handle `parent`, its handle and class; `key` is usif's
+ * record) once nvkm created it; ciuki_nv61_vpush_usif_del forgets it once
+ * NVIF DEL destroyed it, poisoning the shadow registers naming it as
+ * ciuki_nv61_vpush_object_fini does. */
 #ifndef CIUKI_NV61_VPUSH_H
 #define CIUKI_NV61_VPUSH_H
 struct nouveau_abi16;
@@ -40,4 +50,7 @@ u64 ciuki_nv61_vpush_addr(struct ciuki_nv61_vpush *, int range, u64 upstream);
 void ciuki_nv61_vpush_end(struct ciuki_nv61_vpush **, struct nouveau_fence *);
 void ciuki_nv61_vpush_chan_fini(struct nouveau_channel *);
 void ciuki_nv61_vpush_object_fini(struct nouveau_channel *, u32 handle);
+struct drm_file;
+void ciuki_nv61_vpush_usif_new(struct drm_file *, u64 parent, u32 handle, s32 oclass, void *key);
+void ciuki_nv61_vpush_usif_del(struct drm_file *, void *key);
 #endif

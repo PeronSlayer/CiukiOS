@@ -95,11 +95,11 @@ static bool eligible(const struct fb_device *f)
     else if (!transport_reviewed) declined="transport_review_required";
     else {
         const struct pci_func *p=display_driver_owner();
-        if (p->device==0x01a0 || p->device==0x01f0 || p->device==0x00a0 ||
-            (p->device&0xfff0)==0x0240)
+        if (nv2d_uma(p->device))
             declined="uma_ownership_unproved";
         else if (!ring_transport_reviewed &&
-                 (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0))
+                 (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0 ||
+                  (p->device&0xfff0)==0x02e0))
             declined="ring_transport_review_required";
         else return true;
     }
@@ -189,7 +189,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
                   &register_generation,&register_window,&registers)) { declined="register_claim_failed"; return NULL; }
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
     unsigned arch=nv2d_architecture(chip);
-    if (!arch || (chip&0xfff0)==0x0240) { declined="chipset_unproved"; return NULL; }
+    if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
     uint32_t vram=nv2d_vram(&io,arch);
     /* NV40 instance storage is at physical chip VRAM's top. Taking a smaller
      * firmware aperture would reserve the wrong address for that storage. */
@@ -232,8 +232,18 @@ int nv2d_mesa_stop(void)
     engine.lent=true;
     return 0;
 }
-/* The port is gone without a take-back (a lost unload): nothing is lent. */
-void nv2d_mesa_unlend(void) { engine.lent=false; }
+/* fx-nv30 round 5 (DOS hand-off): the Linux 6.1.100 port lends the engines
+ * through the same stop and leaves its owner stop for a later 2D stop (a
+ * mode change, DOS full screen: engine.c stop calls it while lent). */
+int nv2d_nv61_lend(int (*port_stop)(void *), void *ctx)
+{
+    int e=nv2d_mesa_stop();
+    if (!e) { engine.port_stop=port_stop; engine.port_ctx=ctx; }
+    return e;
+}
+/* The port is gone without a take-back (a lost unload, or the 6.1.100
+ * port's owner stop before a mode change): nothing is lent. */
+void nv2d_mesa_unlend(void) { engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL; }
 /* Take-back after nouveau_unload: setup and DM9 comparison again. */
 int nv2d_mesa_restart(void)
 {

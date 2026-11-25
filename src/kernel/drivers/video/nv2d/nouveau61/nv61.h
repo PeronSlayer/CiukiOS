@@ -81,6 +81,7 @@ struct nv61_stats {
     uint32_t verified_pushes, refused_pushes; /* round 4: GEM_PUSHBUF ranges through the verifier */
     uint32_t verifier_syncs;          /* round 4: verified prefixes executed before a memory read */
     uint32_t owned_programs;          /* round 4: draws whose fragment program the GPU read from a kernel copy */
+    uint32_t owned_indices;           /* round 5: VB_INDEX_BATCH words the GPU read from the kernel's index area */
     uint32_t chipset, chiprev, card_type, family;
     uint64_t ram_size, ram_user;
     uint32_t channels_max;

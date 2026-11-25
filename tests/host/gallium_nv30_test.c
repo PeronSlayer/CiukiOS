@@ -923,6 +923,9 @@ static const int32_t sclass_nv34[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x
                                       0x016e, 0};
 static const int32_t sclass_nv40[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
                                       0x0089, 0x008a, 0x009f, 0x3062, 0x3089, 0x309e, 0x4097, 0x016e, 0};
+/* fx-nv30 round 5: the nv44-class graphics engine (nvkm gr/nv44.c:84-99) */
+static const int32_t sclass_nv44[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
+                                      0x0089, 0x008a, 0x009f, 0x3062, 0x3089, 0x309e, 0x4497, 0x016e, 0};
 
 static struct kdev *kdev_new(const char *label, uint32_t chipset, uint32_t pci, uint32_t family, const char *chip,
                              const char *name, const int32_t *sclass, uint64_t reserved) {
@@ -1476,6 +1479,18 @@ int main(void) {
                                  sclass_nv40, 6656u << 10);
     frame(nv40, 0x4097, 0x309e, 0x3089);
     kdev_free(nv40);
+    /* fx-nv30 round 5 (GeForce 7): G73 GeForce 7600 GT (10de:0391, NV4B,
+     * CURIE 0x4097) and G72 GeForce 7300 LE (10de:01d1, NV46, the nv44-class
+     * CURIE 0x4497 Mesa picks for it, nv30_screen.c:43-48 and 563-571);
+     * instmem nv40 reservations with 6 vertex units (instmem/nv40.c:168-176). */
+    struct kdev *nv4b = kdev_new("NV4B", 0x4b, 0x0391, NV_DEVICE_INFO_V0_CURIE, "G73", "GeForce 7600 GT",
+                                 sclass_nv40, 5100u << 10);
+    frame(nv4b, 0x4097, 0x309e, 0x3089);
+    kdev_free(nv4b);
+    struct kdev *nv46 = kdev_new("NV46", 0x46, 0x01d1, NV_DEVICE_INFO_V0_CURIE, "G72", "GeForce 7300 LE",
+                                 sclass_nv44, 5064u << 10);
+    frame(nv46, 0x4497, 0x309e, 0x3089);
+    kdev_free(nv46);
     refused();
     cm_platform_shutdown();
     printf("gallium nv30: %d checks PASS\n", checks);

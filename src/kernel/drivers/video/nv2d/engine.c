@@ -241,15 +241,32 @@ unsigned nv2d_architecture(uint16_t device)
     case 0x0300: case 0x0310: case 0x0320: case 0x0330: case 0x0340: return 0x30;
     case 0x0040: case 0x00c0: case 0x0140: case 0x0160:
     case 0x0210: case 0x0220: case 0x0240: return 0x40;
+    /* fx-nv30 round 5: GeForce 7 and the nForce IGPs (nv_driver.c NVPreInit
+     * 1814-1840: NV_ARCH_40 for 01D0, 0090, 0290, 0390, 0530, 03D0) */
+    case 0x0090: case 0x01d0: case 0x0290: case 0x0390: case 0x03d0: case 0x0530: return 0x40;
     default: return 0;
+    }
+}
+/* The nForce integrated GPUs: their VRAM is system memory the firmware set
+ * aside (nvkm fb/ramnv1a.c, ramnv4e.c: the size only, from the host bridge or
+ * PFB 0x10020c). Linux nouveau marks them IGP (nvkm/engine/device/user.c:
+ * 101-112) and relies on the firmware having reserved that memory; this owner
+ * has no proof of the reservation, so they are declined (uma_ownership_unproved). */
+bool nv2d_uma(uint16_t device)
+{
+    switch (device&0xfff0) {
+    case 0x0240: case 0x03d0: case 0x0530: return true;
+    default: return device==0x01a0 || device==0x01f0 || device==0x00a0;
     }
 }
 uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
 {
     if (nv2d_architecture(device)) return device;
     bool bridge=false;
+    /* 00F0 and (fx-nv30 round 5) 02E0: resolved through BAR0+1800 as the
+     * donor's NVPciProbe does for both (nv_driver.c:909-911) */
     for (unsigned i=0;i<ARRAY_SIZE(nv2d_matches);i++)
-        if (nv2d_matches[i].device==device && (device&0xfff0)==0x00f0) bridge=true;
+        if (nv2d_matches[i].device==device && ((device&0xfff0)==0x00f0 || (device&0xfff0)==0x02e0)) bridge=true;
     if (!bridge) return 0;
     uint32_t id=io->read(io->ctx,0x1800);
     uint16_t chip;
@@ -538,17 +555,40 @@ static int sync_engine(void *ctx)
     if (!e && !s->quarantined && (RD(s,NV2D_FIFO_INTR) || RD(s,NV2D_GRAPH_INTR))) e=-EIO;
     return e ? fault(s,"idle_unproved",e) : 0;
 }
-static int stop(void *ctx)
+/* PFIFO pusher, puller, caches and DMA push off, PGRAPH not busy: the state
+ * this owner's stop leaves for a mode change (nv_hw.c NVLoadStateExt's
+ * order, reversed). */
+static int pfifo_off(struct nv2d *s)
 {
-    struct nv2d *s=ctx;
-    if (s->lent) return -EBUSY; /* a live nouveau client; its CLOSE gives the engines back */
-    s->active=false;
-    if (!s->touched) { s->cpu_safe=true; return 0; }
-    if (nv2d_cursor_hide(s) || nv2d_idle(s)) return fault(s,"stop_idle_unproved",-EIO);
     WR(s,0x3200,0); WR(s,0x3250,0); WR(s,0x2500,0); WR(s,0x3220,0);
     s->io.drain(s->io.ctx);
     if (RD(s,0x3200) || RD(s,0x3250) || RD(s,0x2500) || RD(s,0x3220) || RD(s,NV2D_GRAPH_BUSY))
         return fault(s,"stop_unproved",-EIO);
+    return 0;
+}
+static int stop(void *ctx)
+{
+    struct nv2d *s=ctx;
+    if (s->lent) {
+        /* fx-nv30 round 5 (DOS hand-off, the owner-stop contract of the other
+         * 3D owners: matrox3d_owner_stop, intel3d_owner_stop): the Linux
+         * 6.1.100 port closes its render3d service and unbinds
+         * (nouveau_drm_remove), then this stop proves the engines it gets back
+         * stopped. The v3.3 port has no owner stop: a live nouveau client
+         * keeps the refusal, its CLOSE gives the engines back. */
+        if (!s->port_stop || s->port_stop(s->port_ctx) || s->lent) return -EBUSY;
+        s->port_stop=NULL; s->port_ctx=NULL;
+        s->active=false; s->cpu_safe=false;
+        int e=pfifo_off(s);
+        if (e) return e;
+        s->cursor_set=false; s->cpu_safe=true; /* the lend's stop hid the cursor and restored the firmware's */
+        return 0;
+    }
+    s->active=false;
+    if (!s->touched) { s->cpu_safe=true; return 0; }
+    if (nv2d_cursor_hide(s) || nv2d_idle(s)) return fault(s,"stop_idle_unproved",-EIO);
+    int e=pfifo_off(s);
+    if (e) return e;
     /* Restore the firmware cursor's address/format, always hidden. */
     if (s->cursor_saved) {
         cr_write(s,0x30,s->saved_cursor[0]); cr_write(s,0x31,s->saved_cursor[1]&~1u);
@@ -580,7 +620,7 @@ int nv2d_engine_init(struct nv2d *s, const struct nv2d_io *io, const struct fb_d
     uint32_t reserved=nv2d_tail_bytes(arch);
     if (!nv2d_format(fb) || !tail || (uintptr_t)tail>UINTPTR_MAX-reserved || ((uintptr_t)tail&3) ||
         !nv2d_architecture(device) ||
-        device==0x01a0 || device==0x01f0 || device==0x00a0 || (device&0xfff0)==0x0240 ||
+        nv2d_uma(device) ||
         vram_bytes<reserved || (vram_bytes&(reserved-1)) || vram_bytes>256u*1024*1024 ||
         fb->size>vram_bytes-reserved) return -EOPNOTSUPP;
     if (s->quarantined) return -EIO;

@@ -84,6 +84,25 @@ struct nv61_vfy_reader {
     int (*own_begin)(void *ctx);
     int (*own_append)(void *ctx, const uint32_t w[4]);
     int (*own_end)(void *ctx, uint32_t range, uint32_t word, uint32_t subc, uint32_t dma0, uint32_t dma1);
+    /* Round 5 (round-4 lead decision 3, its second half; design section
+     * 17.1): kernel-owned copies of the index data VB_INDEX_BATCH fetches.
+     * idx_area gives the channel's index area: its domain, GPU address and
+     * size (created at its first use and never moved while the channel
+     * lives, because the GPU's IDXBUF_OFFSET keeps naming it between
+     * submissions). rewrite replaces data word `word` of range `range` in
+     * the kernel's copy of the stream with `value`; that word has not been
+     * executed yet (it belongs to the burst being checked or a later one).
+     * idx_copy writes `bytes` of index data, exactly as the scan read them,
+     * at byte `at` of the area. With the three set, the client's
+     * IDXBUF_OFFSET is rewritten to the area, its IDXBUF_FORMAT DMA bit to
+     * the DMA_VTXBUF slot that names the channel's whole DMA object of the
+     * area's domain, and every VB_INDEX_BATCH word to its copy in the area
+     * (the burst's sync has waited for the GPU to be idle, so the area is
+     * free again at each drawing burst). All three NULL: the GPU fetches the
+     * client's index buffer (section 15.1 limit 1). */
+    int (*idx_area)(void *ctx, uint32_t *domain, uint64_t *address, uint32_t *bytes);
+    int (*rewrite)(void *ctx, uint32_t range, uint32_t word, uint32_t value);
+    int (*idx_copy)(void *ctx, uint32_t at, const void *data, uint32_t bytes);
 };
 struct nv61_vfy_fault {
     int error;          /* -EINVAL malformed stream, -EACCES refused access */
@@ -93,6 +112,7 @@ struct nv61_vfy_fault {
 struct nv61_vfy_stats {
     uint64_t words, methods, binds, launches, ranges, refused, syncs;
     uint64_t owned_programs;   /* round 4: fragment programs fetched from a kernel copy */
+    uint64_t owned_indices;    /* round 5: VB_INDEX_BATCH words fetched from the kernel's index area */
 };
 struct nv61_vfy_object {
     uint32_t handle, oclass;
@@ -117,6 +137,12 @@ struct nv61_vfy_state {
     uint32_t m2mf[0x400 / 4];
     uint32_t sifm[0x420 / 4];
     uint32_t prim, max_index;
+    /* Round 5: what the GPU holds after the kernel's rewrites (idx_area):
+     * idxown, its IDXBUF_OFFSET names the channel's index area; idxfmt, its
+     * IDXBUF_FORMAT DMA bit is the kernel's idxsel (0 DMA_VTXBUF0, 1
+     * DMA_VTXBUF1). The client's own values stay in r3d (the scan reads the
+     * client's index buffer through them). */
+    uint8_t idxown, idxfmt, idxsel;
     struct nv61_vfy_object objects[NV61_VFY_MAX_OBJECTS];
     uint32_t nobjects;
 };

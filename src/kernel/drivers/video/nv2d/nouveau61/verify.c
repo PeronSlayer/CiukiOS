@@ -25,6 +25,9 @@ struct ctx {
     /* Round 4 review: where FP_ACTIVE_PROGRAM was last written (range and
      * burst header + 1; 0: not in this submission). */
     uint32_t fp_range, fp_burst1;
+    /* Round 5: the burst whose index batches fill the kernel's index area
+     * (range and burst header + 1) and the next free byte of the area. */
+    uint32_t idx_range, idx_burst1, idx_pos;
 };
 
 static int refuse(struct ctx *c, int error, const char *rule)
@@ -488,24 +491,103 @@ static int64_t element_base(struct ctx *c)
     return c->s->subc_class[c->subc] >= 0x4097 ? (int64_t)(int32_t)R(0x173c) : 0; /* NV40_3D_VB_ELEMENT_BASE */
 }
 
+/* Round 5 (round-4 lead decision 3, second half; design section 17.1): the
+ * kernel's index area. Mesa's nv30 driver emits IDXBUF_OFFSET and
+ * IDXBUF_FORMAT before VERTEX_BEGIN_END and then the VB_INDEX_BATCH bursts
+ * (nv30_vbo.c:480-511), and the primitive rule refuses both IDXBUF methods
+ * inside a primitive, so the kernel names its area where the client names
+ * its buffer: in the client's own IDXBUF methods (rewritten in the kernel's
+ * copy of the stream), never with a method of its own inside a primitive,
+ * which upstream never sends. Requires the sync service: each burst with an
+ * index batch is preceded by a sync that waited for the GPU to be idle, so
+ * the area is free again when the burst's copies are made. */
+static int own_index(const struct ctx *c)
+{
+    const struct nv61_vfy_reader *rd = c->rd;
+    return rd && rd->sync && rd->idx_area && rd->rewrite && rd->idx_copy;
+}
+
+/* 1 when DMA_VTXBUF0 (slot 0) or DMA_VTXBUF1 (slot 1) names the channel's
+ * whole DMA object of `domain`, the object the index area lies in. */
+static int area_slot(struct ctx *c, uint32_t domain, uint32_t slot)
+{
+    const struct nv61_vfy_dma *d = dma_of(c->v, R(slot ? 0x01a0 : 0x019c));
+    return d && d->whole && d->domain == domain;
+}
+
+static int index_area(struct ctx *c, uint32_t *domain, uint64_t *address, uint32_t *bytes)
+{
+    if (c->rd->idx_area(c->rd->ctx, domain, address, bytes) || !*bytes || *address > 0xffffffffull - *bytes)
+        return refuse(c, VFY_EACCES, "no kernel index area within the GPU's 32-bit IDXBUF_OFFSET");
+    return 0;
+}
+
+/* IDXBUF_OFFSET (0x181c) and IDXBUF_FORMAT (0x1820) in the kernel's copy:
+ * the offset becomes the area's address, the format keeps the client's TYPE
+ * and takes the DMA_VTXBUF slot that reaches the area (the client's own
+ * slot when it does); without such a slot the client's format stays and its
+ * next index batch is refused. */
+static int index_method(struct ctx *c, uint32_t mthd, uint32_t data)
+{
+    const struct nv61_vfy_reader *rd = c->rd;
+    uint32_t domain, bytes;
+    uint64_t address;
+    int e = index_area(c, &domain, &address, &bytes);
+    if (e)
+        return e;
+    if (mthd == 0x181c) {
+        if (rd->rewrite(rd->ctx, c->range, c->word, (uint32_t)address))
+            return refuse(c, VFY_EACCES, "IDXBUF_OFFSET could not name the kernel's index area");
+        c->s->idxown = 1;
+        return 0;
+    }
+    uint32_t want = data & 1u;
+    uint32_t sel = area_slot(c, domain, want) ? want : area_slot(c, domain, want ^ 1u) ? want ^ 1u : 2u;
+    c->s->idxfmt = sel < 2;
+    c->s->idxsel = (uint8_t)(sel & 1u);
+    if (sel < 2 && rd->rewrite(rd->ctx, c->range, c->word, (data & 0xf0u) | sel))
+        return refuse(c, VFY_EACCES, "IDXBUF_FORMAT could not name the kernel's index area");
+    return 0;
+}
+
 static int indexed(struct ctx *c, uint32_t data)
 {
     /* VB_INDEX_BATCH: indices in memory at IDXBUF_OFFSET through VTXBUF0/1
      * (IDXBUF_FORMAT DMA1, TYPE U32/U16; nv30-40_3d.xml.h:1540-1553). */
     uint32_t fmt = R(0x1820), start = data & 0xffffff, count = (data >> 24) + 1;
     uint32_t isz = (fmt & 0xf0) == 0x10 ? 2 : (fmt & 0xf0) == 0 ? 4 : 0, dma = fmt & 1 ? R(0x01a0) : R(0x019c);
-    uint32_t domain, max = 0, idx[64];
-    uint64_t address;
+    uint32_t domain, max = 0, idx[64], adomain = 0, abytes = 0;
+    uint64_t address, aaddress = 0;
+    int own = own_index(c);
     if (!isz)
         return refuse(c, VFY_EACCES, "index format not admitted");
     int e = inside(c, dma, R(0x181c) + (uint64_t)start * isz, (uint64_t)count * isz, "index buffer outside its buffer",
                    &domain, &address);
     if (e)
         return e;
+    if (own) {
+        /* Round 5: the GPU fetches this batch from the kernel's area. */
+        if ((e = index_area(c, &adomain, &aaddress, &abytes)))
+            return e;
+        if (!c->s->idxown)
+            return refuse(c, VFY_EACCES, "index batch without an IDXBUF_OFFSET naming the kernel's index area");
+        if (!c->s->idxfmt || !area_slot(c, adomain, c->s->idxsel))
+            return refuse(c, VFY_EACCES, "the index copy is out of the GPU's reach (DMA_VTXBUF0/1)");
+        if (c->idx_range != c->range || c->idx_burst1 != c->burst + 1) {
+            c->idx_range = c->range;   /* a new drawing burst: its sync left the area idle */
+            c->idx_burst1 = c->burst + 1;
+            c->idx_pos = 0;
+        }
+        c->idx_pos = (c->idx_pos + isz - 1) & ~(isz - 1);
+        if ((uint64_t)c->idx_pos + (uint64_t)count * isz > abytes || c->idx_pos / isz > 0xffffffu)
+            return refuse(c, VFY_EACCES, "index data of one burst larger than the kernel's index area");
+    }
     for (uint32_t n = 0; n < count;) {
         uint32_t k = count - n > (isz == 2 ? 128u : 64u) ? (isz == 2 ? 128u : 64u) : count - n;
         if (read_gpu(c, domain, address + (uint64_t)n * isz, idx, k * isz))
             return refuse(c, VFY_EACCES, "index buffer unreadable for the scan");
+        if (own && c->rd->idx_copy(c->rd->ctx, c->idx_pos + n * isz, idx, k * isz))
+            return refuse(c, VFY_EACCES, "no kernel memory for the index copy");
         for (uint32_t i = 0; i < k; i++) {
             uint32_t v = isz == 2 ? ((const uint16_t *)idx)[i] : idx[i];
             if (v > max)
@@ -514,7 +596,16 @@ static int indexed(struct ctx *c, uint32_t data)
         n += k;
     }
     int64_t base = element_base(c);
-    return vertices(c, base, base + max);
+    if ((e = vertices(c, base, base + max)))
+        return e;
+    if (own) {
+        /* the batch word names its copy: START in elements from the area */
+        if (c->rd->rewrite(c->rd->ctx, c->range, c->word, (data & 0xff000000u) | (c->idx_pos / isz)))
+            return refuse(c, VFY_EACCES, "VB_INDEX_BATCH could not name the kernel's index copy");
+        c->idx_pos += count * isz;
+        c->v->stats.owned_indices++;
+    }
+    return 0;
 }
 
 static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
@@ -537,6 +628,8 @@ static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
         c->fp_range = c->range;
         c->fp_burst1 = c->burst + 1;
     }
+    if ((mthd == 0x181c || mthd == 0x1820) && own_index(c))
+        return index_method(c, mthd, data);
     switch (mthd) {
     case 0x0104:                    /* NV04_GRAPH_NOTIFY: 16 bytes at the notifier's start */
         return is_null(c, R(0x0180)) ? 0 : inside(c, R(0x0180), 0, 16, "NOTIFY outside its notifier", 0, 0);

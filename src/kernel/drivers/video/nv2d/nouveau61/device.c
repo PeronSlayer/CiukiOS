@@ -31,6 +31,7 @@
 #include "nouveau_drv.h"
 #include "nouveau_bo.h"
 #include "nouveau_fence.h"
+#include "nouveau_chan.h"     /* round 5: nouveau_channel_idle at the end of the bind */
 #include <linuxdrm.h>
 #include "port.h"
 
@@ -279,6 +280,26 @@ static int run_module_init(void *arg)
     return ldrm_init_nouveau_drm();
 }
 
+/* Round 5 (design section 17.4, upstream defect contained in glue):
+ * nouveau_bo_move_init queues the M2MF SET_OBJECT and SET_CONTEXT_DMA_NOTIFIES
+ * on the kernel channel without a kick (nouveau_bo0039.c:97-109), and at
+ * teardown nouveau_accel_ce_fini destroys drm->ttm.copy after idling only
+ * drm->cechan, which is NULL before Kepler, while the M2MF object lives on
+ * drm->channel; nouveau_accel_gr_fini then kicks drm->channel
+ * (nouveau_drm.c:313-357). A bind followed by an unbind with no kick in
+ * between (a DOS session entered right after the restore's bind) makes
+ * PFIFO execute SET_OBJECT of a destroyed object: a CACHE_ERROR. The bind
+ * therefore ends with the kernel channel idle (nouveau_channel_idle, as the
+ * first TTM move or fence leaves it on Linux); the upstream units are
+ * unchanged. */
+static int kernel_idle(void *arg)
+{
+    struct nv61 *nv = arg;
+    struct drm_device *dev = linuxdrm_drm_device(nv->ldev);
+    struct nouveau_drm *drm = dev ? nouveau_drm(dev) : NULL;
+    return drm && drm->channel ? nouveau_channel_idle(drm->channel) : 0;
+}
+
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
               struct nv61 **out)
 {
@@ -329,6 +350,15 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const str
     ret = linuxdrm_bind(&nv61_module, owner, &nv->ldev);
     if (ret) {
         ciuki_nv61_env = NULL;
+        return ret;
+    }
+    ret = linuxdrm_call(kernel_idle, nv);
+    if (ret) {
+        ldrm_record("[nouveau61] the kernel channel did not go idle after the bind (%d)", ret);
+        if (!linuxdrm_unbind(nv->ldev)) {
+            nv->ldev = NULL;
+            ciuki_nv61_env = NULL;
+        }
         return ret;
     }
     *out = nv;

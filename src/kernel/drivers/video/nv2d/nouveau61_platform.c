@@ -55,6 +55,7 @@
 struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
 int nv2d_mesa_view(struct nv2d_mesa_view *);
 int nv2d_mesa_stop(void);
+int nv2d_nv61_lend(int (*)(void *), void *);
 int nv2d_mesa_restart(void);
 void nv2d_mesa_unlend(void);
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes);
@@ -75,6 +76,13 @@ static struct {
     uint32_t generation;
     bool master, lost, probed;
     int result;
+    /* Round 5 (DOS hand-off): the module bound beyond the probe and the
+     * render3d service on it. Both stay NULL until the kernel link attaches
+     * the layer's backend (round 4 lead decision 1); the probe binds and
+     * unbinds inside its own presenter section. */
+    struct nv61 *port;
+    struct render3d_service *consumer;
+    bool probing;
 } nv;
 
 static bool owner_valid(void)
@@ -360,6 +368,70 @@ static void owner_of(const struct nv61_config *c, struct linuxdrm_owner *o)
     o->bar_map[1] = (void *)nv.heap;
 }
 
+/* The port's teardown, shared by the probe's end and the owner stop: the
+ * render3d service closed (its clients' DRM files released:
+ * nouveau_drm_postclose idles and frees their channels), nouveau_drm_remove
+ * (nv61_unbind), bus mastering off, the probe's claims released.
+ * A service quarantined with nothing in flight stays retained and does not
+ * block (render3d_close_retained, as the other owners); a busy service or a
+ * DRM file still open keeps the refusal (its error, nothing changed). A
+ * failed remove or a quarantined layer device loses the port: everything of
+ * it stays retained and is never used again (-EIO). */
+static int port_down(void)
+{
+    if (nv.consumer) {
+        int c = render3d_close(nv.consumer);
+        if (c && !render3d_close_retained(nv.consumer, c)) return c;
+        if (c) nv.consumer->admission = false;
+        else nv.consumer = NULL;
+    }
+    int e = 0;
+    if (nv.port) {
+        e = nv61_unbind(nv.port);
+        if (e == -EBUSY && !linuxdrm_quarantined(nv61_device(nv.port)))
+            return e;
+        if (e) lose();
+        else nv.port = NULL;
+    }
+    if (nv.master) (void)bus_master(NULL, 0);
+    claim_release(&nv.ramin);
+    claim_release(&nv.bar0_tail);
+    return e ? -EIO : 0;
+}
+
+/* fx-nv30 round 5 (directive item 4; docs/design/f7-family-nvidia-nv30.md
+ * section 17.3): the DOS hand-off, the owner-stop/restore contract of the
+ * other 3D owners (matrox3d_owner_stop, intel3d_owner_stop,
+ * sis3d_owner_stop). nv2d's stop (engine.c) calls it while the engines are
+ * lent to this port, under the presenter, before a mode change (DOS full
+ * screen, a Win32 present lease, the desktop's own mode set) revokes the 2D
+ * owner's mappings: the generation's qualification ends, the render3d
+ * service is closed and the module unbound (port_down), and the engines go
+ * back to the 2D owner, whose stop then proves PFIFO and PGRAPH stopped (a
+ * lost port too: its stop's proof decides, a failed proof quarantines the 2D
+ * owner and the mode set falls back to VESA). Restore: the mode set's 2D
+ * start (nv2d_engine_init and the DM9 comparison) and a fresh probe and bind
+ * in the new generation; nothing of the old generation is reused, since a
+ * VBE mode set or a DOS program may write any VRAM below its frame size and
+ * the VBIOS may reprogram the board (Windows 98 manages the video memory of
+ * a full-screen MS-DOS session itself, Resource Kit wrkc25_3.htm: the PIF
+ * settings "Retain video memory" and "video memory usage"). -EBUSY while a
+ * probe runs; a busy client's error keeps the refusal with nothing changed. */
+int nv2d_nv61_owner_stop(void)
+{
+    if (nv.probing) return -EBUSY;
+    nv.probed = false;                 /* the qualification of this generation ends */
+    int e = port_down();
+    if (e && e != -EIO) {
+        klog("[3d] nouveau61 stop refused=%d", e);
+        return e;
+    }
+    nv2d_mesa_unlend();                /* the 2D stop proves the engines stopped */
+    klog("[3d] nouveau61 stop result=%d lost=%d", e, nv.lost);
+    return 0;
+}
+static int owner_stop(void *ctx) { (void)ctx; return nv2d_nv61_owner_stop(); }
+
 int nv2d_nv61_probe(uint32_t generation)
 {
     struct nv61_config cfg;
@@ -371,6 +443,7 @@ int nv2d_nv61_probe(uint32_t generation)
         return e;
     }
     nv.generation = generation;
+    nv.probing = true;
     nv.pci = display_driver_owner();
     nv.bar0_tail.handle = nv.ramin.handle = -1;
     e = nv.pci && !nv.lost ? nv2d_mesa_view(&nv.view) : -ENODEV;
@@ -378,7 +451,7 @@ int nv2d_nv61_probe(uint32_t generation)
     if (!e) e = layout();
     bool lent = false;
     if (!e) {
-        e = nv2d_mesa_stop();
+        e = nv2d_nv61_lend(owner_stop, NULL);
         lent = !e;
     }
     if (!e) {
@@ -391,16 +464,16 @@ int nv2d_nv61_probe(uint32_t generation)
         owner_of(&cfg, &owner);
         e = created = nv61_bind(&io, &cfg, &owner, &port);
         if (!e) {
+            nv.port = port;
             e = nv61_smoke(port);
             nv61_get_stats(port, &st);
-            int d = nv61_unbind(port);
-            if (!e) e = d;
         }
     }
-    if (nv.master) (void)bus_master(NULL, 0);
+    {
+        int d = port_down();           /* the same teardown as the owner stop */
+        if (!e) e = d;
+    }
     fbdev_render3d_leave();
-    claim_release(&nv.ramin);
-    claim_release(&nv.bar0_tail);
     if (lent) {
         if (!nv.lost) {
             int r = nv2d_mesa_restart();
@@ -410,6 +483,7 @@ int nv2d_nv61_probe(uint32_t generation)
         }
     }
     nv.probed = true;
+    nv.probing = false;
     nv.result = e;
     klog("[3d] nouveau61 probe pci=10de:%04x result=%d bind=%d chipset=%02x ram=%u ram_user=%u bios=%02x.%02x.%02x.%02x "
          "channels=%u heap=%x+%x bars=%x/%x/%x/%x lost=%d drm=%s",

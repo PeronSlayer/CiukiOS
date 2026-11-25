@@ -148,7 +148,7 @@ static void device_baseline(uint16_t id)
 {
     baseline();
     pci[0].device=id;
-    uint16_t chip=id==0x00f1 ? 0x0040 : id;
+    uint16_t chip=id==0x00f1 ? 0x0040 : id==0x02e0 ? 0x0391 : id;  /* bridges resolve through BAR0+1800 */
     unsigned arch=nv2d_architecture(chip);
     m.regs[0x1800/4]=((uint32_t)chip<<16)|0x10de;
     m.tail_offset=(8<<20)-nv2d_tail_bytes(arch);
@@ -162,7 +162,8 @@ static void selection(void)
         pci[0].device=nv2d_driver.matches[i].device;
         assert(probe(&pci[0]) && display_driver_bind(&fb)==&nv2d_driver);
     }
-    const uint16_t refuse[]={0x0018,0x0021,0x0189,0x0329,0x016a,0x032f,0x00f5,0x0290,0xffff};
+    /* fx-nv30 round 5: GeForce 7 (016a, 0290, ...) joined the table; G80 0191 and MCP73 07e0 stay out */
+    const uint16_t refuse[]={0x0018,0x0021,0x0189,0x0329,0x032f,0x00f5,0x0191,0x07e0,0xffff};
     for (unsigned i=0;i<ARRAY_SIZE(refuse);i++) {
         pci[0].device=refuse[i];assert(!probe(&pci[0]) && !display_driver_bind(&fb));
     }
@@ -188,11 +189,11 @@ static void policy_and_records(void)
     display_driver_info(&info);
     assert(!strcmp(info.driver_id,"nv2d") && !strcmp(info.display_name,"NVIDIA TNT-GeForce6"));
     assert(info.kind==CIUKI_ENGINE_SOFTWARE && !info.ready && !info.native_used && info.cpu_ready);
-    const uint16_t approved[]={0x0322,0x0040,0x00f1};
+    const uint16_t approved[]={0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0290,0x0391,0x016a,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(approved);i++) {
         pci[0].device=approved[i];assert(eligible(&fb));
     }
-    const uint16_t uma[]={0x00a0,0x01a0,0x01f0,0x0240,0x0242};
+    const uint16_t uma[]={0x00a0,0x01a0,0x01f0,0x0240,0x0242,0x03d0,0x03d5,0x0531,0x053e};
     for (unsigned i=0;i<ARRAY_SIZE(uma);i++) {
         pci[0].device=uma[i];assert(!eligible(&fb) && !strcmp(declined,"uma_ownership_unproved"));
     }
@@ -276,7 +277,7 @@ static void activation_refusals(uint16_t id)
         assert(!strcmp(declined,"instance_extent_unproved") && !engine.touched && !m.traced && claims==1);
     }
     if (id==0x00f1) {
-        device_baseline(id);allow_maps=true;m.regs[0x1800/4]=0x029010de;
+        device_baseline(id);allow_maps=true;m.regs[0x1800/4]=0x019110de;   /* G80 behind the bridge */
         assert(!attempt_begin(&filesystem) && !start(&fb,&filesystem));
         assert(!strcmp(declined,"chipset_unproved") && !engine.touched && !m.traced && claims==1);
     }
@@ -320,7 +321,7 @@ static void markers(void)
 int main(void)
 {
     selection();policy_and_records();
-    const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1};
+    const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0291,0x0391,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         activation(devices[i]);activation_refusals(devices[i]);
     }

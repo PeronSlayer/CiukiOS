@@ -129,6 +129,8 @@ PATCHES = {
     "nouveau_gem.c": "0001-gem-pushbuf-verified-copies.patch",
     "nouveau_abi16.c": "0002-abi16-channel-verifier-fini.patch",
     "nvif/driver.c": "0003-nvif-driver-fini-optional.patch",
+    # Round 5: engine objects created through NVIF on an abi16 channel.
+    "nouveau_usif.c": "0004-usif-verifier-objects.patch",
 }
 PATCHED = ROOT / "build/nouveau61-patched"
 

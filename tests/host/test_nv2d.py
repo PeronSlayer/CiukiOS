@@ -14,13 +14,16 @@ class NativeTests(unittest.TestCase):
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',
             (DRIVER / "matches.h").read_text())]
-        self.assertEqual(len(matches), 168)
+        # fx-nv30 round 5: 168 + 50 GeForce 7 + 9 nForce IGP rows of NVKnownChipsets + 5 bridged G7x
+        self.assertEqual(len(matches), 232)
         self.assertEqual(len(matches), len(set(matches)))
         contract = (ROOT / "docs/design/video-driver-families.md").read_text()
         for family in ("FX", "GeForce6"):
             census = re.search(r'\*\*NVIDIA ' + family + r' \(\d+\):\*\*([^\n]+)', contract)[1]
             self.assertTrue(set(int(n, 16) for n in re.findall(r'10de:([0-9a-f]{4})', census)) <= set(matches))
-        for excluded in (0x0189, 0x0329, 0x016a, 0x00f5, 0x0090, 0x01d1, 0x0290, 0x0390):
+        for g7x in (0x016a, 0x0090, 0x01d1, 0x0290, 0x0390, 0x02e0, 0x03d0, 0x0531):
+            self.assertIn(g7x, matches)
+        for excluded in (0x0189, 0x0329, 0x00f5, 0x0191, 0x07e0):
             self.assertNotIn(excluded, matches)
 
     def test_adapter(self):

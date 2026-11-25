@@ -1252,3 +1252,339 @@ ASan/UBSan) passes with them.
     before anything else is allocated (fx-nv30 design 16.2). Other lanes
     with the same property (r128, mga, savage DRI1-era layouts) can use
     the same pattern; the layer could offer it as a helper.
+
+## 16. Amendment requests from fx-nv30 round 5 (2026-11-25; the exact diff of 9, 11, 13 and 14)
+
+Lead decision of fx-nv30 round 5: the layer amendments 11, 13 and 14 that
+fx-nv30 applied in `linuxdrm/` stay until fx-gpuplat round 5 adopts or
+replaces them; this layer is gpuplat's, so they are requests, recorded here
+with their exact diff. The diff is every change fx-nv30 made to
+`src/kernel/drivers/video/linuxdrm/` against the integration it merged
+(`git diff 912b43fbd^2 912b43fbd -- src/kernel/drivers/video/linuxdrm/`,
+SHA-256 of the diff text `1c9d5d38…785c`; round 5 changed nothing there).
+It also carries the `build.py` half of amendment 9 (lead decision 7 of
+round 4: `drm_gem_ttm_helper.c` compiled once in the layer, vendored in
+`third_party/linux-drm-6.1.100`).
+
+- `device.c` `linuxdrm_bind`: amendment 11 (a module whose own probe
+  registers its drm_device names no generic driver).
+- `include/ciuki_linuxdrm.h`, `port.c`, `port.h`: amendment 13 (deferred
+  work at a wait step only when no spinlock is held; `mutex_trylock` as a
+  sleeping lock; the lock stack records which locks sleep), the total
+  `__ffs64`, and amendment 14 (`shmem_file_setup` gives GEM objects their
+  backing file; it never holds a page).
+
+Round 5 asks for nothing new from the layer. The round-5 work of fx-nv30
+(kernel-owned index copies, listed change 4 for NVIF objects, the bind's
+kernel-channel idle, the DOS hand-off) is module-side.
+
+```diff
+diff --git a/src/kernel/drivers/video/linuxdrm/build.py b/src/kernel/drivers/video/linuxdrm/build.py
+index f4ae90ab0..7d1b9c0e3 100644
+--- a/src/kernel/drivers/video/linuxdrm/build.py
++++ b/src/kernel/drivers/video/linuxdrm/build.py
+@@ -47,6 +47,12 @@ CORE_UNITS = ("drm_drv.c", "drm_file.c", "drm_ioctl.c", "drm_auth.c", "drm_gem.c
+ TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_bo_vm.c", "ttm_module.c", "ttm_execbuf_util.c",
+              "ttm_range_manager.c", "ttm_resource.c", "ttm_pool.c", "ttm_device.c", "ttm_sys_manager.c",
+              "ttm_agp_backend.c")
++# fx-nv30 round 4 (amendment 9 of gpu-platform-complete.md, lead decision 7
++# of fx-nv30 round 4): the GEM helpers of TTM drivers (drivers/gpu/drm/
++# Makefile: drm_ttm_helper-y := drm_gem_ttm_helper.o), compiled once here
++# for every TTM module (nouveau takes their addresses, nouveau_gem.c:215-217,
++# nouveau_drm.c:1269).
++TTM_HELPER_UNITS = ("drm_gem_ttm_helper.c",)
+ FENCE_UNITS = ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c")
+ LIB_UNITS = ("idr.c", "radix-tree.c", "xarray.c", "rbtree.c")
+ GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c")
+@@ -55,6 +61,7 @@ SEAM = ("linuxdrm_*",)
+ 
+ def upstream():
+     return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
++            [DRM / n for n in TTM_HELPER_UNITS] +
+             [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS])
+ 
+ 
+diff --git a/src/kernel/drivers/video/linuxdrm/device.c b/src/kernel/drivers/video/linuxdrm/device.c
+index 408b05309..e27a39f0d 100644
+--- a/src/kernel/drivers/video/linuxdrm/device.c
++++ b/src/kernel/drivers/video/linuxdrm/device.c
+@@ -117,7 +117,10 @@ static void generic_remove(struct linuxdrm_device *dev)
+ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *o, struct linuxdrm_device **out)
+ {
+     struct ldrm_frame f;
+-    if (!m || !o || !out || !m->driver || o->size < sizeof(struct linuxdrm_owner)) return -EINVAL;
++    /* fx-nv30 round 4 (amendment 11 of gpu-platform-complete.md): a module
++     * whose own probe allocates and registers its drm_device (nouveau's
++     * driver_pci is static in nouveau_drm.c) names no generic driver. */
++    if (!m || !o || !out || (!m->driver && !m->probe) || o->size < sizeof(struct linuxdrm_owner)) return -EINVAL;
+     *out = NULL;
+     if (!ldrm.initialised) return -ENODEV;
+     if (ldrm.bound || ldrm.binding) return -EBUSY;
+diff --git a/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h b/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
+index f05278fed..2d8d160df 100644
+--- a/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
++++ b/src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h
+@@ -648,6 +648,8 @@ struct rw_semaphore { unsigned int readers, writer; };
+ void ldrm_lock_acquire(struct spinlock *);
+ void ldrm_lock_release(struct spinlock *);
+ bool ldrm_lock_try(struct spinlock *);
++struct mutex;
++bool ldrm_mutex_trylock(struct mutex *);
+ void ldrm_mutex_lock(struct mutex *);
+ void ldrm_mutex_unlock(struct mutex *);
+ void ldrm_rw_acquire(unsigned int *readers, unsigned int *writer, bool write);
+@@ -715,7 +717,7 @@ bool ldrm_irqs_disabled(void);
+ #define mutex_lock_interruptible_nested(m, s) mutex_lock_interruptible(m)
+ #define mutex_lock_killable(m) (ldrm_mutex_lock(m), 0)
+ #define mutex_unlock(m) ldrm_mutex_unlock(m)
+-#define mutex_trylock(m) ldrm_lock_try((struct spinlock *)(m))
++#define mutex_trylock(m) ldrm_mutex_trylock(m)
+ #define mutex_is_locked(m) ((m)->held != 0)
+ #define mutex_destroy(m) do { WARN_ON((m)->held); } while (0)
+ #define drmm_mutex_init_ciuki(d, m) (mutex_init(m), 0)
+@@ -942,7 +944,9 @@ static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
+ static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
+ static inline int fls_long(unsigned long x) { return x ? BITS_PER_LONG - __builtin_clzl(x) : 0; }
+ static inline unsigned long ffz(unsigned long w) { return __ffs(~w); }
+-static inline unsigned int __ffs64(u64 w) { return (unsigned int)__builtin_ctzll(w); }
++/* fx-nv30 round 4 (amendment 13): total like __ffs above; nvkm's
++ * engine/device/user.c:329 evaluates __ffs64(0) and discards it. */
++static inline unsigned int __ffs64(u64 w) { return w ? (unsigned int)__builtin_ctzll(w) : 0; }
+ static inline unsigned int hweight32(unsigned int w) { return (unsigned int)__builtin_popcount(w); }
+ static inline unsigned int hweight64(u64 w) { return (unsigned int)__builtin_popcountll(w); }
+ static inline unsigned long hweight_long(unsigned long w) { return (unsigned long)__builtin_popcountl(w); }
+@@ -1447,11 +1451,12 @@ static inline void memset_io(volatile void __iomem *d, int c, size_t n) { memset
+ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEVICE = 2, DMA_NONE = 3 };
+ 
+ /* ---- mm: VMAs, pages, shmem (doc 4.3: mappings and pages are round 3) ----
+- * Declarations the GEM core compiles against. The page and shmem services
+- * (drm_gem_object_init's shmem backing, drm_gem_get_pages) arrive with the
+- * DMA/page service of round 3; until then shmem_file_setup refuses with
+- * -EOPNOTSUPP (recorded), so no shmem-backed object and no page array
+- * exists, and the page helpers below are never reached with a page. */
++ * Declarations the GEM core compiles against. fx-nv30 round 4 (amendment 14
++ * of gpu-platform-complete.md): shmem_file_setup gives drm_gem_object_init's
++ * backing file to TTM modules that create their GEM objects with it
++ * (nouveau); the file never holds a page (shmem_read_mapping_page refuses,
++ * drm_gem_get_pages is no TTM module's path), so the page helpers below are
++ * never reached with a page. */
+ #define VM_NONE 0x00000000UL
+ #define VM_READ 0x00000001UL
+ #define VM_WRITE 0x00000002UL
+@@ -1536,8 +1541,8 @@ struct device_node;
+ struct fwnode_handle;
+ /* kthread workers (round 3, doc 4.7: drm_vblank_work.c's per-CRTC
+  * worker). A worker is a queue of work run in thread context at the
+- * layer's deferred points (wait steps without a held lock, the end of the
+- * outermost operation), like the work queues; kthread_flush_worker and
++ * layer's deferred points (wait steps without a held spinlock: amendment
++ * 13, the end of the outermost operation), like the work queues; kthread_flush_worker and
+  * kthread_cancel_work_sync run or drop queued work in the caller. */
+ struct kthread_work;
+ typedef void (*kthread_work_func_t)(struct kthread_work *work);
+diff --git a/src/kernel/drivers/video/linuxdrm/port.c b/src/kernel/drivers/video/linuxdrm/port.c
+index 90310babd..0150d71f2 100644
+--- a/src/kernel/drivers/video/linuxdrm/port.c
++++ b/src/kernel/drivers/video/linuxdrm/port.c
+@@ -567,9 +567,10 @@ void ldrm_bitmap_clear(unsigned long *map, unsigned int start, unsigned int len)
+ }
+ 
+ /* ---- locks: ownership checks on the one layer thread --------------------- */
+-static void push_lock(struct spinlock *l)
++static void push_lock(struct spinlock *l, int sleeping)
+ {
+     if (ldrm.nlocks >= LDRM_LOCK_DEPTH) BUG();
++    ldrm.lock_sleeping[ldrm.nlocks] = (unsigned char)sleeping;
+     ldrm.locks[ldrm.nlocks++] = l;
+ }
+ 
+@@ -577,7 +578,10 @@ static void pop_lock(struct spinlock *l)
+ {
+     for (unsigned i = ldrm.nlocks; i-- > 0;) {
+         if (ldrm.locks[i] == l) {
+-            for (unsigned j = i; j + 1 < ldrm.nlocks; j++) ldrm.locks[j] = ldrm.locks[j + 1];
++            for (unsigned j = i; j + 1 < ldrm.nlocks; j++) {
++                ldrm.locks[j] = ldrm.locks[j + 1];
++                ldrm.lock_sleeping[j] = ldrm.lock_sleeping[j + 1];
++            }
+             ldrm.nlocks--;
+             return;
+         }
+@@ -585,11 +589,30 @@ static void pop_lock(struct spinlock *l)
+     BUG();    /* released a lock this thread does not hold */
+ }
+ 
+-void ldrm_lock_acquire(struct spinlock *l)
++static void acquire(struct spinlock *l, int sleeping)
+ {
+-    if (l->held) BUG();      /* self-deadlock: Linux would spin forever */
++    if (l->held) BUG();      /* self-deadlock: Linux would spin (or sleep) forever */
+     l->held = 1;
+-    push_lock(l);
++    push_lock(l, sleeping);
++}
++
++/* fx-nv30 round 4 (amendment 13): true when every held lock is a sleeping
++ * lock. A thread sleeping on a wait queue under a mutex lets Linux's other
++ * threads run (system_wq workers, timers in softirq), so a work item the
++ * waiter waits for runs even though the waiter holds the mutex
++ * (nvkm/subdev/clk/base.c:336-342 nvkm_pstate_calc waits for its work under
++ * nvkm_udevice_init's device->mutex, engine/device/user.c:292). A spinlock
++ * or an RCU read section makes the wait itself a bug. */
++static bool only_sleeping_locks(void)
++{
++    for (unsigned i = 0; i < ldrm.nlocks; i++)
++        if (!ldrm.lock_sleeping[i]) return false;
++    return true;
++}
++
++void ldrm_lock_acquire(struct spinlock *l)
++{
++    acquire(l, 0);
+ }
+ 
+ static void run_irq_works(void);
+@@ -612,8 +635,17 @@ bool ldrm_lock_try(struct spinlock *l)
+ void ldrm_mutex_lock(struct mutex *m)
+ {
+     /* A held mutex can only be the caller's own: sleeping on it would
+-     * never end. */
+-    ldrm_lock_acquire((struct spinlock *)m);
++     * never end. (With amendment 13 it can also be the lock of a waiter
++     * whose wait step runs this work item: the deadlock Linux would have
++     * when the waiter waits without a timeout.) */
++    acquire((struct spinlock *)m, 1);
++}
++
++bool ldrm_mutex_trylock(struct mutex *m)
++{
++    if (m->held) return false;
++    acquire((struct spinlock *)m, 1);
++    return true;
+ }
+ 
+ void ldrm_mutex_unlock(struct mutex *m)
+@@ -644,7 +676,7 @@ int ldrm_ww_mutex_lock(struct ww_mutex *l, struct ww_acquire_ctx *ctx)
+         if (ctx && l->ctx && ctx->stamp > l->ctx->stamp) return -EDEADLK;
+         BUG();
+     }
+-    ldrm_lock_acquire((struct spinlock *)&l->base);
++    acquire((struct spinlock *)&l->base, 1);
+     l->ctx = ctx;
+     if (ctx) ctx->acquired++;
+     return 0;
+@@ -787,14 +819,17 @@ void ldrm_set_pid(uint32_t pid)
+     t->thread_pid = p;
+ }
+ 
++static void run_deferred(int at_wait);
++
+ /* One wait step: the owner's interrupt service; deferred work only while
+- * the waiting thread holds no lock (header comment of ciuki_linuxdrm.h). */
++ * the waiting thread holds no lock but sleeping ones (header comment of
++ * ciuki_linuxdrm.h; amendment 13). */
+ void ldrm_wait_step(void)
+ {
+     if (ldrm.in_irq) BUG();      /* "scheduling while atomic": a handler never waits */
+     if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
+     ldrm_irq_poll();             /* round 3: polled handlers, retried detaches (irq.c) */
+-    if (!ldrm.nlocks && !ldrm.rcu_nesting) ldrm_run_deferred();
++    if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
+ }
+ 
+ bool ldrm_wake_up_process(struct task_struct *t, unsigned int state)
+@@ -1060,7 +1095,12 @@ static struct kthread_work *take_kthread_work(void);
+ 
+ void ldrm_run_deferred(void)
+ {
+-    if (ldrm.running_deferred || ldrm.nlocks || ldrm.in_irq) return;
++    run_deferred(0);
++}
++
++static void run_deferred(int at_wait)
++{
++    if (ldrm.running_deferred || ldrm.in_irq || (at_wait ? !only_sleeping_locks() : ldrm.nlocks != 0)) return;
+     lists_ready();
+     ldrm.running_deferred = 1;
+     for (unsigned n = 0; n < 4096; n++) {
+@@ -1261,12 +1301,39 @@ void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len,
+         ldrm.platform->unmap(ldrm.platform->ctx, m, (uint64_t)begin, (uint64_t)len);
+ }
+ 
+-/* ---- refusals until the page service (round 3), files ------------------- */
++/* ---- shmem backing files ---------------------------------------------------
++ * fx-nv30 round 4 (amendment 14 of gpu-platform-complete.md): TTM modules
++ * that create their GEM objects with drm_gem_object_init (nouveau_gem.c
++ * nouveau_gem_new; drm_gem.c drm_gem_object_init calls shmem_file_setup)
++ * get a backing file that never holds a page: their memory is TTM's, the
++ * file is only obj->filp until drm_gem_object_release's fput. A page of it
++ * is refused (shmem_read_mapping_page below: the shmem-helper path,
++ * drm_gem_get_pages, is no TTM module's), as is TTM's swap-out to shmem
++ * (doc 12.2). Each file is one allocation of the layer, counted by its
++ * allocation statistics. */
++#define LDRM_SHMEM_MAGIC 0x73686d65u
++struct ldrm_shmem_file {
++    struct file file;
++    struct inode inode;
++    struct address_space mapping;
++    u32 magic;
++};
++
+ struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
+ {
+-    (void)size; (void)flags;
+-    ldrm_record("[linuxdrm] shmem object '%s' refused: page service is round 3", name);
+-    return ERR_PTR(-EOPNOTSUPP);
++    struct ldrm_shmem_file *s;
++    (void)name; (void)flags;
++    if (size < 0) return ERR_PTR(-EINVAL);
++    s = ldrm_kmalloc(sizeof(*s), GFP_KERNEL);
++    if (!s) return ERR_PTR(-ENOMEM);
++    memset(s, 0, sizeof(*s));
++    s->magic = LDRM_SHMEM_MAGIC;
++    s->mapping.host = &s->inode;
++    s->inode.i_mapping = &s->mapping;
++    s->file.f_inode = &s->inode;
++    s->file.f_mapping = &s->mapping;
++    s->file.f_mode = FMODE_READ | FMODE_WRITE;
++    return &s->file;
+ }
+ 
+ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
+@@ -1278,9 +1345,17 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
+ void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
+ void ldrm_put_page(struct page *p) { WARN_ON(p); }
+ 
+-/* fput: the layer's own struct file objects (the GEM shmem file, a refused
+- * path) are never created; a file reaching here is a module bug. */
+-void ldrm_fput(struct file *f) { WARN_ON(f); }
++/* fput: the only struct file objects the layer creates for modules are the
++ * shmem backing files above (amendment 14); anything else is a module bug. */
++void ldrm_fput(struct file *f)
++{
++    struct ldrm_shmem_file *s;
++    if (!f) return;
++    s = container_of(f, struct ldrm_shmem_file, file);
++    if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
++    s->magic = 0;
++    ldrm_kfree(s);
++}
+ 
+ struct file *ldrm_anon_inode_getfile(const char *name, const struct file_operations *fops, void *priv, int flags)
+ {
+diff --git a/src/kernel/drivers/video/linuxdrm/port.h b/src/kernel/drivers/video/linuxdrm/port.h
+index 976c244f2..fe40cef75 100644
+--- a/src/kernel/drivers/video/linuxdrm/port.h
++++ b/src/kernel/drivers/video/linuxdrm/port.h
+@@ -68,6 +68,10 @@ struct ldrm_state {
+     /* Held locks, innermost last (the unwind releases the frame's). */
+     struct spinlock *locks[LDRM_LOCK_DEPTH];
+     unsigned nlocks;
++    /* fx-nv30 round 4 (amendment 13 of gpu-platform-complete.md): which held
++     * locks are sleeping locks (mutex, ww_mutex); a wait step under only
++     * those runs deferred work, as Linux's workqueue threads would. */
++    unsigned char lock_sleeping[LDRM_LOCK_DEPTH];
+     uint32_t reply_bytes;               /* extent written into the window */
+     struct linuxdrm_device *binding;    /* the bind in progress (drm_dev_register) */
+     unsigned rcu_nesting, srcu_nesting;
+```

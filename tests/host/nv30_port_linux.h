@@ -30,5 +30,8 @@ struct nv30t_info {
 
 /* Run with linuxdrm_call (one layer operation each). */
 int nv30t_map_op(void *arg);
+/* Round 5: the same by mmap offset (req->offset in) through the file's
+ * f_op->mmap, as mmap(2) of a DRM descriptor. */
+int nv30t_mmap_op(void *arg);
 int nv30t_info_op(void *arg);
 #endif

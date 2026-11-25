@@ -317,11 +317,24 @@ FAMILIES = [
           "absent", D3D_NONE),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
       upstream="MG21 drivers/nouveau/nv30 (proposed)"),
-    F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)", "nv2d",
+    # fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): GeForce 7 and the
+    # nForce IGPs of xf86-video-nv's NVKnownChipsets join nv2d (f7-family-nvidia-nv30.md 17.5)
+    F("display.nvidia.g7x", "display", "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)", "nv2d",
+      gpu("partial", "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)",
+          "absent", "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["0090-009f", "01d0-01df", "0290-029f", "0390-039f"],
+      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+    F("display.nvidia.nforce-igp-nv4x", "display", "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)", "nv2d",
+      gpu("absent", "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)",
+          "absent", "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class",
+          "absent", D3D_NONE),
+      source=NV2D, vendor="10de", select=["03d0-03df", "0530-053f"]),
+    F("display.nvidia.pcx-bridged", "display", "NVIDIA PCI Express/AGP bridged boards (00f1-00ff, 02e0-02e4; architecture read from BAR0+1800)", "nv2d",
       gpu("partial", "native nv2d engine after the runtime architecture probe (nv2d/matches.h comment)",
           "runtime", "architecture is resolved at run time from BAR0+1800; never inferred from a PCX PCI ID",
           "runtime", "follows the detected architecture; no architecture in manifest means unresolved"),
-      source=NV2D, vendor="10de", select=["00f0-00ff"]),
+      source=NV2D, vendor="10de", select=["00f0-00ff", "02e0-02ef"]),
     # ---------------- display: 3dfx
     F("display.3dfx.banshee", "display", "3dfx Voodoo Banshee / Velocity", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
@@ -743,6 +756,11 @@ def beyond_baseline(entry):
         if n in (0x0144, 0x0146, 0x0148, 0x0149, 0x0160, 0x0163, 0x0164, 0x0165,
                  0x0166, 0x0167, 0x0168, 0x0169) or 0x0220 <= n <= 0x024f:
             return "NV43M/NV44 later refresh or C51, after 2004; retained driver match; NV44 0161 TurboCache dates to December 2004"
+        if (0x0090 <= n <= 0x009f or 0x01d0 <= n <= 0x01df or 0x0290 <= n <= 0x029f or 0x0390 <= n <= 0x039f
+                or 0x02e0 <= n <= 0x02ef or n == 0x016a):
+            return "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+        if 0x03d0 <= n <= 0x03df or 0x0530 <= n <= 0x053f:
+            return "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
     if vendor == "8086" and device in ("27df", "269e", "2850"):
         return "ICH7/ESB2/ICH8 IDE, after 2004; retained driver match (ICH6 266f is 2004)"
     return None
@@ -808,7 +826,7 @@ def build_families(root=ROOT, upstream_root=None):
             for name in ("opengl", "direct3d"):
                 fam["functions"][name] = dict(fam["functions"][name], runtime_families={
                     "NV04-NV05": "display.nvidia.nv04", "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
-                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x"})
+                    "NV3x-NV4x": "display.nvidia.nv3x-nv4x", "G7x": "display.nvidia.g7x"})
         for entry in ids:
             basis = beyond_baseline(entry)
             if basis:

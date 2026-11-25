@@ -29,6 +29,7 @@
 #ifndef NV40_GPU_MODEL_H
 #define NV40_GPU_MODEL_H
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nv30_gr3d_model.h"   /* round 3: the 3D engine behind PGRAPH */
@@ -85,6 +86,8 @@ struct nv40gm {
     uint32_t m2mf_copies;
     uint64_t m2mf_bytes;
     uint32_t gart_fetches;     /* pusher words fetched through the PCI GART */
+    int gart;                  /* round 5: 41 or 44 for the NV41/NV44 PCI(E) GART, 0 for NV04's (nv40gm_gart) */
+    int vram_ramfc;            /* round 5: PFIFO 0x2220 holds RAMFC's VRAM address (NV44-class) */
     uint32_t last_call;        /* the target of the last CALL (DMA-object offset) */
 };
 
@@ -166,6 +169,18 @@ static int nv40gm_init(struct nv40gm *g, uint32_t boot0, uint32_t vram_bytes)
     g->ramin = calloc(NV40GM_BAR2_BYTES, 1);
     g->current = -1;
     g->nv3x = ((boot0 >> 20) & 0x1ff) < 0x40;
+    /* round 5: the MMU of the chipset's nvkm device entry (engine/device/
+     * base.c: nv41_mmu_new for NV41-43/47/49/4B, nv44_mmu_new for NV44/46/
+     * 4C/4E/63/67/68; nv04_mmu_new for NV40/45/4A and NV3x) */
+    switch ((boot0 >> 20) & 0x1ff) {
+    case 0x41: case 0x42: case 0x43: case 0x47: case 0x49: case 0x4b: g->gart = 41; break;
+    case 0x44: case 0x46: case 0x4c: case 0x4e: case 0x63: case 0x67: case 0x68: g->gart = 44; break;
+    default: g->gart = 0; break;
+    }
+    switch ((boot0 >> 20) & 0x1ff) {
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x45: case 0x47: case 0x48: case 0x49: case 0x4b: break;
+    default: g->vram_ramfc = !g->nv3x; break;
+    }
     if (!g->regs || !g->vram || !g->ramin)
         return -1;
     /* engine/fifo/regsnv04.h: CACHE1_PUSH1 holds the null channel at reset */
@@ -210,12 +225,18 @@ static uint32_t nv40gm_mask(uint32_t bits, uint32_t shift)
  * (engine/fifo/nv40.c:107-108): RAMFC at RAMIN 0x20000, 128 bytes per
  * channel. NV17-class: NV03_PFIFO_RAMFC = address >> 8, bit 16 selects
  * 64-byte entries (engine/fifo/nv17.c:67-68). */
+static uint32_t nv40gm_pramin(const struct nv40gm *g, uint32_t a);
 static uint32_t nv40gm_ramfc_base(struct nv40gm *g, int chid)
 {
     if (g->nv3x) {
         uint32_t reg = g->regs[0x2214 / 4];
         return ((reg & 0xffff) << 8) + (uint32_t)chid * ((reg & 0x10000) ? 64 : 32);
     }
+    /* round 5: NV44-class chips name RAMFC by its VRAM address
+     * (fifo/nv40.c nv40_fifo_init, default case: (ram size - 512 KiB +
+     * ramfc) >> 16); NV40/41/42/43/45/47/48/49/4B by its RAMIN offset. */
+    if (g->vram_ramfc)
+        return nv40gm_pramin(g, (g->regs[0x2220 / 4] & 0xffff) << 16) + (uint32_t)chid * 128;
     return ((g->regs[0x2220 / 4] & 0xffff) << 16) + (uint32_t)chid * 128;
 }
 
@@ -268,6 +289,61 @@ static uint32_t nv40gm_grctx(struct nv40gm *g, int chid)
  * a host pointer to `bytes` contiguous bytes, NULL when the range is not
  * inside the object, not present, or (page-table form) spans pages that
  * are not consecutive bus pages. */
+/* Round 5 (GeForce 7 models): the PCI(E) GART of NV41-class and NV44-class
+ * MMUs. nvkm turns a VM-target DMA object into a linear PCI-target one over
+ * the GART's own addresses on these MMUs (engine/dma/usernv04.c:97-100), and
+ * the board translates them through the GART page table:
+ *  - NV41 (mmu/nv41.c:35-37, vmmnv41.c:27-35): 0x10008c bit 8 enables it,
+ *    0x100800 = PT instance address | 2, one 32-bit PTE per 4 KiB page,
+ *    (bus >> 7) | VALID;
+ *  - NV44 (mmu/nv44.c:39-52, vmmnv44.c:30-75): 0x10008c bit 9, 0x100800 = the
+ *    PT's VRAM address | 0x10 (PRAMIN maps the end of VRAM in 512 KiB blocks
+ *    from the top down, nv44.c:39-41), four 27-bit page numbers packed in 16
+ *    bytes. A GART address the walk cannot resolve is NULL. */
+/* Round 5: PRAMIN maps the end of VRAM in 512 KiB blocks from the top down
+ * (mmu/nv44.c:37-41: the VRAM address of PRAMIN offset X is
+ * size - ((X >> 19) + 1) * 512 KiB + X % 512 KiB). The RAMIN offset of VRAM
+ * address `a`, or ~0 below the RAMIN array. */
+static uint32_t nv40gm_pramin(const struct nv40gm *g, uint32_t a)
+{
+    uint32_t vram = g->vram_bytes & 0xff000000u;   /* PFB 0x10020c */
+    if (a >= vram)
+        return ~0u;
+    uint32_t k = (vram - 1 - a) >> 19, x = (k << 19) + (a - (vram - ((k + 1) << 19)));
+    return x < NV40GM_BAR2_BYTES ? x : ~0u;
+}
+
+static int nv40gm_gart(struct nv40gm *g, uint64_t at, uint64_t *bus)
+{
+    uint32_t i = (uint32_t)(at >> 12);
+    if (at >> 32)
+        return -1;
+    if (g->gart == 41) {
+        uint32_t pte = nv40gm_ri32(g, (g->regs[0x100800 / 4] & ~0xfu) + i * 4);
+        if (!(pte & 1u))
+            return -1;
+        *bus = ((uint64_t)(pte & ~0x1fu) << 7) + (at & 0xfff);
+        return 0;
+    }
+    if (g->gart == 44) {
+        uint32_t base = nv40gm_pramin(g, g->regs[0x100800 / 4] & ~0x1fu), t[4];
+        if (base == ~0u)
+            return -1;
+        for (int k = 0; k < 4; k++)
+            t[k] = nv40gm_ri32(g, base + (i >> 2) * 16 + 4 * (uint32_t)k);
+        uint32_t pn;
+        switch (i & 3) {
+        case 0: pn = t[0] & 0x07ffffff; break;
+        case 1: pn = t[0] >> 27 | (t[1] & 0x003fffff) << 5; break;
+        case 2: pn = t[1] >> 22 | (t[2] & 0x0001ffff) << 10; break;
+        default: pn = t[2] >> 17 | (t[3] & 0x00000fff) << 15; break;
+        }
+        *bus = ((uint64_t)pn << 12) + (at & 0xfff);
+        return 0;
+    }
+    return -1;
+}
+
 static uint8_t *nv40gm_ctxdma(struct nv40gm *g, uint32_t inst, uint64_t offset, uint32_t bytes)
 {
     uint32_t w0 = nv40gm_ri32(g, inst), limit = nv40gm_ri32(g, inst + 4), w2 = nv40gm_ri32(g, inst + 8);
@@ -280,6 +356,15 @@ static uint8_t *nv40gm_ctxdma(struct nv40gm *g, uint32_t inst, uint64_t offset, 
             return at + bytes <= g->vram_bytes ? g->vram + at : NULL;
         if (target == 1)
             return NULL;
+        if (g->gart && (g->regs[0x10008c / 4] & (g->gart == 41 ? 0x100u : 0x200u))) {
+            uint64_t b0, b;
+            if (nv40gm_gart(g, at, &b0))
+                return NULL;
+            for (uint64_t p = (at >> 12) + 1; p <= (at + bytes - 1) >> 12; p++)
+                if (nv40gm_gart(g, p << 12, &b) || b != (b0 & ~0xfffull) + ((p - (at >> 12)) << 12))
+                    return NULL;     /* not consecutive bus pages */
+            return g->bus ? g->bus(g->bus_ctx, b0, bytes) : NULL;
+        }
         return g->bus ? g->bus(g->bus_ctx, at, bytes) : NULL;
     }
     if (!(w0 & 0x1000u) || target < 2 || !g->bus)
@@ -434,6 +519,9 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
     if (mthd == 0x0000) {
         uint32_t inst, engine;
         if (nv40gm_ramht(g, chid, data, &inst, &engine)) {
+            if (!g->error[0])          /* round 5: name the handle and channel */
+                snprintf(g->error, sizeof(g->error), "CACHE_ERROR: object handle %08x not in RAMHT (channel %d "
+                         "subchannel %u)", data, chid, subc);
             nv40gm_fail(g, "CACHE_ERROR: object handle not in RAMHT", data, (uint32_t)chid);
             g->regs[0x2100 / 4] |= 1;       /* NV_PFIFO_INTR_CACHE_ERROR */
             return;

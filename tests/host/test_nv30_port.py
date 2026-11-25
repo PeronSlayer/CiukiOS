@@ -180,6 +180,43 @@ def host_build(san, out):
                   '-c', str(c), '-o', str(o)] for c, o in zip(units, objs)])
     module = combine.combine_module(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o',
                                     ('nv61_*', 'nv30t_*'), symbols, linker)
+    # Round 5 (directive item 2): libdrm 2.4.110's libdrm_nouveau compiled
+    # unchanged with the gpuplat recipe's flags, defines and forced include
+    # (sdk/gallium/build.py LIBDRM_NOUVEAU, drm_platform.h), fx-gpuplat's
+    # libdrm personality (sdk/gallium/libdrm.c) and the client, all -m32 with
+    # the test's sanitizers: the user side of the same process.
+    gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
+    spec = gallium.LIBDRM_NOUVEAU
+    user = []
+    # Meson always compiles with large-file support (-D_FILE_OFFSET_BITS=64,
+    # mesonbuild compilers' always-on LFS); libdrm_macros.h:76-80 asserts a
+    # 64-bit off_t, which a -m32 build has only with it.
+    lfs = ['-D_FILE_OFFSET_BITS=64']
+    lib_flags = [f for f in spec['flags'] if f not in ('-O2', '-fPIC')] + lfs
+    lib_inc = [a for d in spec['includes'] for a in ('-I', str(d))]
+    for src in spec['sources']:
+        obj = out / ('libdrm_' + src.replace('/', '_') + '.o')
+        # the gpuplat recipe's sanitizer exemptions for these units
+        # (build.py SANITIZE: function,shift,pointer-overflow; libdrm_nouveau_
+        # commands: nonnull-attribute): pushbuf.c:655 compares push->cur +
+        # dwords while cur is still NULL, nouveau.c:277 copies 0 bytes from NULL.
+        subprocess.run(['clang', *common, *lib_flags, '-fno-sanitize=function,shift,pointer-overflow',
+                        '-fno-sanitize=nonnull-attribute', *spec['defines'],
+                        '-include', str(ROOT / 'sdk/gallium/drm_platform.h'), *lib_inc, '-c',
+                        str(gallium.LIBDRM / src), '-o', str(obj)], check=True)
+        user.append(obj)
+    personality_inc = ['-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'),
+                       '-I', str(ROOT / 'third_party/libdrm-headers')]
+    obj = out / 'gallium_libdrm.o'
+    subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
+                    *personality_inc, '-c', str(ROOT / 'sdk/gallium/libdrm.c'), '-o', str(obj)], check=True)
+    user.append(obj)
+    obj = out / 'nv30_libdrm_client.o'
+    subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
+                    *personality_inc, '-I', str(gallium.LIBDRM / 'nouveau'), '-I', str(gallium.LIBDRM / 'include/drm'),
+                    '-I', str(ROOT / 'tests/host'), '-c', str(ROOT / 'tests/host/nv30_libdrm_client.c'),
+                    '-o', str(obj)], check=True)
+    user.append(obj)
     test = out / 'nv30_port_test.o'
     subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
                     '-I', str(LAYER), '-I', str(ROOT / 'tests/host'),
@@ -187,8 +224,12 @@ def host_build(san, out):
                     '-I', str(ROOT / 'third_party/libdrm-headers'),
                     '-c', str(ROOT / 'tests/host/nv30_port_test.c'), '-o', str(test)], check=True)
     binary = out / 'nv30_port_test'
-    subprocess.run(['clang', *link_flags(common), str(test), str(module), str(lib), '-lm', '-o', str(binary)], check=True)
-    return binary
+    subprocess.run(['clang', *link_flags(common), str(test), *map(str, user), str(module), str(lib), '-lm',
+                    '-pthread', '-o', str(binary)], check=True)
+    # what module_mutants needs to relink the module with one glue unit changed
+    link = dict(recipe=recipe, combine=combine, common=common, linux_side=linux_side, linker=linker, units=units,
+                objs=objs, lib=lib, symbols=symbols, test=test, user=user)
+    return binary, link
 
 
 def check_listed_changes():
@@ -219,6 +260,87 @@ def check_methods():
     print('methods.h: identical to gen_methods.py output from the Mesa 21.3.9 rnndb headers PASS', flush=True)
 
 
+# Round 5: mutants of the index copies (round-4 lead decision 3, second
+# half; design section 17.1) and of the program copies. Each takes one
+# safeguard out of a scratch copy of the source; the test that covers it
+# must fail, with the named check in its output. The vendored and glue
+# sources are never touched.
+VERIFIER_MUTANTS = (
+    ('IDXBUF_OFFSET not rewritten to the area', 'rd->rewrite(rd->ctx, c->range, c->word, (uint32_t)address)', '0',
+     'own index (a)'),
+    ('indices not copied into the area', 'own && c->rd->idx_copy(c->rd->ctx, c->idx_pos + n * isz, idx, k * isz)',
+     '0', 'own index (a)'),
+    ('batch START not rebased to the copy', '(data & 0xff000000u) | (c->idx_pos / isz)', 'data', 'own index (b)'),
+    ('area not refilled from its start per burst', 'c->idx_pos = 0;\n', '\n', 'own index (b)'),
+    ('no reach check at the batch', '!c->s->idxfmt || !area_slot(c, adomain, c->s->idxsel)', '0',
+     "out of the GPU's reach"),
+    ('no area bound', '(uint64_t)c->idx_pos + (uint64_t)count * isz > abytes || ', '', 'larger than'),
+    ('batch before any IDXBUF_OFFSET of the channel', 'if (!c->s->idxown)', 'if (0)', 'without an IDXBUF_OFFSET'),
+)
+MODULE_MUTANTS = (
+    ('vpush.c', 'vpush.c without index copies: the GPU fetches the client\'s index buffer',
+     'own_begin, own_append, own_end, idx_area, rewrite,\n                                      idx_copy}',
+     'own_begin, own_append, own_end, NULL, NULL,\n                                      NULL}', 'indexed frame'),
+    ('vpush.c', 'vpush.c without program copies: the GPU fetches the client\'s fragment program',
+     'own_begin, own_append, own_end, idx_area', 'NULL, NULL, NULL, idx_area', 'FP_ACTIVE_PROGRAM'),
+    ('vpush.c', 'listed change 4 hook ignored at NVIF NEW: libdrm\'s 3D object unknown to the verifier',
+     'vusifs[i] = (struct vusif){key, chan, handle, oclass};', '(void)i;', 'libdrm indexed triangle'),
+    ('vpush.c', 'listed change 4 hook ignored at NVIF DEL: the freed 3D object stays bound',
+     'nv61_vfy_remove(vc->vfy, vusifs[i].handle);', '(void)vc;', 'libdrm refusals'),
+    ('device.c', 'no idle of the kernel channel at the end of the bind: the restore\'s teardown executes SET_OBJECT '
+     'of a destroyed M2MF object', 'ret = linuxdrm_call(kernel_idle, nv);', 'ret = 0;', 'DOS hand-off'),
+)
+
+
+def mutate(source, old, new, target):
+    text = Path(source).read_text()
+    assert text.count(old) == 1, (source, old)
+    target.write_text(text.replace(old, new))
+    return target
+
+
+def verifier_mutants(san, out):
+    folder = out / 'mutants'
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, (what, old, new, expect) in enumerate(VERIFIER_MUTANTS):
+        src = mutate(PORT / 'verify.c', old, new, folder / f'verify_m{n}.c')
+        binary = folder / f'nv30_verify_m{n}'
+        subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-I', str(PORT),
+                        str(ROOT / 'tests/host/nv30_verify_test.c'), str(src), '-o', str(binary)], check=True)
+        r = subprocess.run([str(binary)], cwd=ROOT, env=ENV, capture_output=True, text=True)
+        assert r.returncode != 0 and expect in r.stdout + r.stderr, (what, r.returncode, (r.stdout + r.stderr)[-400:])
+        print(f'verifier mutant {n} ({what}): caught by "{expect}" PASS', flush=True)
+
+
+def module_mutants(link, out):
+    folder = out / 'mutants'
+    folder.mkdir(parents=True, exist_ok=True)
+    recipe = link['recipe']
+    for n, (unit, what, old, new, expect) in enumerate(MODULE_MUTANTS):
+        glue = PORT / unit
+        index = [i for i, u in enumerate(link['units']) if Path(u) == glue]
+        assert len(index) == 1, unit
+        src = mutate(glue, old, new, folder / f'{glue.stem}_m{n}.c')
+        obj = folder / f'{glue.stem}_m{n}.o'
+        subprocess.run(['clang', *link['common'], *link['linux_side'], *recipe.flags(glue), *recipe.includes(),
+                        '-c', str(src), '-o', str(obj)], check=True)
+        objs = list(link['objs'])
+        objs[index[0]] = obj
+        module = link['combine'].combine_module(lambda cmd: subprocess.run(cmd, check=True), objs,
+                                                folder / f'nouveau61_m{n}.o', ('nv61_*', 'nv30t_*'),
+                                                link['symbols'], link['linker'])
+        binary = folder / f'nv30_port_m{n}'
+        subprocess.run(['clang', *link_flags(link['common']), str(link['test']), *map(str, link['user']), str(module),
+                        str(link['lib']), '-lm', '-pthread', '-o', str(binary)], check=True)
+        r = subprocess.run([str(binary)], cwd=ROOT, env=dict(ENV, NV30_MUTANT_RUN='1'), capture_output=True,
+                           text=True)
+        fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL') and expect in l]
+        assert r.returncode != 0 and fails, (what, r.returncode, r.stdout[-600:])
+        print(f'module mutant {n} ({what}): caught, {len(fails)} failing checks, first: {fails[0][:160]} PASS',
+              flush=True)
+
+
 def verifier_test(san, out):
     out.mkdir(parents=True, exist_ok=True)
     binary = out / 'nv30_verify_test'
@@ -236,10 +358,13 @@ def main():
     check_listed_changes()
     check_methods()
     verifier_test(san, out)
+    verifier_mutants(san, out)
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
-    binary = host_build(san, out)
+    binary, link = host_build(san, out)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    if '--no-mutants' not in sys.argv:
+        module_mutants(link, out)
 
 
 main()

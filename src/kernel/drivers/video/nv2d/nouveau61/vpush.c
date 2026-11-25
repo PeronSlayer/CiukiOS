@@ -45,7 +45,23 @@
  * channels could rewrite between the scan and the fetch (section 15.1
  * limit 1). The sync of each drawing burst waits until the GPU is idle
  * before the scan, so every earlier program copy has been fetched: one
- * program area, as large as the scan's bound, serves every draw. */
+ * program area, as large as the scan's bound, serves every draw.
+ *
+ * Index data (round 5; round-4 lead decision 3, its second half; design
+ * section 17.1): the channel's index area (struct vchan idx: pinned and
+ * mapped for the channel's life, created at the channel's first IDXBUF
+ * method) is where the GPU fetches every VB_INDEX_BATCH. The verifier
+ * rewrites, in the kernel's copy of the stream, the client's IDXBUF_OFFSET
+ * to the area's address and its IDXBUF_FORMAT DMA bit to the DMA_VTXBUF slot
+ * that names the channel's whole object of the area's domain, copies the
+ * indices each batch reads, exactly as its scan read them, into the area,
+ * and rewrites the batch's START to the copy. The area is as large as one
+ * burst of upstream batches can read (nv30_vbo.c:495-509: 2047 words of 256
+ * indices, 4 bytes each); every burst with an index batch is preceded by a
+ * sync that waited for the GPU to be idle, so each burst fills it from its
+ * start. Its address never changes while the channel lives, because the
+ * GPU's IDXBUF_OFFSET names it between submissions and a primitive can
+ * continue in the next one. */
 #include "nouveau_drv.h"
 #include "nouveau_dma.h"
 #include "nouveau_fence.h"
@@ -61,6 +77,7 @@
 #define VCHANS 32                      /* PFIFO channels of NV40 (fifo/nv40.c) */
 #define PREAMBLE 2u                    /* spare words before each range copy */
 #define FP_AREA (4096u * 32u)          /* the scan's bound: 4096 instructions, each with a constant */
+#define IDX_AREA (2u << 20)            /* >= 2047 * 256 * 4 bytes: one burst of upstream index batches */
 #define VSYNC_TIMEOUT_MS 2000          /* bounded like nouveau_fence_wait's 15 s, shorter for a sync */
 #define RET_NV25 0x00020000u           /* NV25+ RET (nouveau_gem.c:932-943 suffix0) */
 
@@ -77,9 +94,24 @@ struct vchan {
      * rewritten only by a later drawing burst's scan, after that burst's sync
      * waited for the GPU to be idle. */
     struct nouveau_bo *own;
+    /* Round 5: the index area, pinned and mapped for the channel's life
+     * (created at the first IDXBUF method; NULL before). */
+    struct nouveau_bo *idx;
 };
 
 static struct vchan vchans[VCHANS];
+
+/* Round 5 (listed change 4): engine objects created through the NVIF ioctl
+ * on an abi16 channel (usif_object_new with parent_abi16), keyed by usif's
+ * record; released by NVIF DEL or with their channel. */
+#define VUSIFS 128
+static struct vusif {
+    void *key;
+    struct nouveau_channel *chan;
+    u32 handle;
+    s32 oclass;
+} vusifs[VUSIFS];
+static u32 vusif_lost;                 /* records the table could not hold: their binds are refused */
 
 struct ciuki_nv61_vpush {
     struct nouveau_drm *drm;
@@ -91,7 +123,7 @@ struct ciuki_nv61_vpush {
     s32 count[NOUVEAU_GEM_MAX_PUSH];   /* its words */
     s32 start[NOUVEAU_GEM_MAX_PUSH];   /* first word not yet executed (-PREAMBLE..count) */
     u32 fp_len;                        /* bytes of the program copy being built in vc->own */
-    u32 owned;
+    u32 owned, owned_indices;
     struct drm_nouveau_gem_pushbuf_bo *bo_list;
     u32 nbuffers;
     u32 syncs;
@@ -126,6 +158,11 @@ static void vchan_release(struct vchan *vc)
         nouveau_bo_unpin(vc->own);
         nouveau_bo_ref(NULL, &vc->own);
     }
+    if (vc->idx) {
+        nouveau_bo_unmap(vc->idx);
+        nouveau_bo_unpin(vc->idx);
+        nouveau_bo_ref(NULL, &vc->idx);
+    }
     kfree(vc->vfy);
     memset(vc, 0, sizeof(*vc));
 }
@@ -135,6 +172,51 @@ void ciuki_nv61_vpush_chan_fini(struct nouveau_channel *chan)
     struct vchan *vc = vchan_of(chan, false);
     if (vc)
         vchan_release(vc);
+    for (int i = 0; i < VUSIFS; i++)    /* also when the channel never submitted */
+        if (vusifs[i].key && vusifs[i].chan == chan)
+            memset(&vusifs[i], 0, sizeof(vusifs[i]));
+}
+
+/* listed change 4 (nouveau_usif.c usif_object_new, after nvkm created the
+ * object): `parent` is nvif_handle(&chan->chan->user) of the abi16 channel
+ * nouveau_abi16_usif resolved (nouveau_abi16.c:418-423). Runs under the
+ * client's mutex (usif_ioctl), as every abi16 ioctl and GEM_PUSHBUF do. */
+void ciuki_nv61_vpush_usif_new(struct drm_file *f, u64 parent, u32 handle, s32 oclass, void *key)
+{
+    struct nouveau_cli *cli = nouveau_cli(f);
+    struct nouveau_abi16 *abi16 = cli ? cli->abi16 : NULL;   /* nouveau_drv.h: void * */
+    struct nouveau_abi16_chan *ac;
+    struct nouveau_channel *chan = NULL;
+    if (!abi16)
+        return;
+    list_for_each_entry(ac, &abi16->channels, head)
+        if (ac->chan && nvif_handle(&ac->chan->user) == parent)
+            chan = ac->chan;
+    if (!chan)
+        return;                        /* a device-level object: not a channel's */
+    for (int i = 0; i < VUSIFS; i++)
+        if (!vusifs[i].key) {
+            vusifs[i] = (struct vusif){key, chan, handle, oclass};
+            return;
+        }
+    vusif_lost++;
+    ldrm_record("[nouveau61] NVIF object %08x class %04x on channel %d not admitted by the verifier (table full)",
+                handle, (u32)oclass, chan->chid);
+}
+
+/* listed change 4 (nouveau_usif.c usif_ioctl, NVIF DEL done, before the
+ * record is freed): as GPUOBJ_FREE (ciuki_nv61_vpush_object_fini). */
+void ciuki_nv61_vpush_usif_del(struct drm_file *f, void *key)
+{
+    (void)f;
+    for (int i = 0; i < VUSIFS; i++)
+        if (vusifs[i].key == key) {
+            struct vchan *vc = vchan_of(vusifs[i].chan, false);
+            if (vc)
+                nv61_vfy_remove(vc->vfy, vusifs[i].handle);
+            memset(&vusifs[i], 0, sizeof(vusifs[i]));
+            return;
+        }
 }
 
 /* listed change 2 (nouveau_abi16_ioctl_gpuobj_free, after
@@ -183,6 +265,8 @@ static int sync_objects(struct nouveau_drm *drm, struct nouveau_abi16_chan *ac, 
         bool found = false;
         list_for_each_entry(ntfy, &ac->notifiers, head)
             found |= !ntfy->node && ntfy->object.handle == v->live.objects[i].handle;
+        for (int k = 0; k < VUSIFS && !found; k++)
+            found = vusifs[k].key && vusifs[k].chan == chan && vusifs[k].handle == v->live.objects[i].handle;
         if (!found) {
             nv61_vfy_remove(v, v->live.objects[i].handle);
             i--;
@@ -207,6 +291,16 @@ static int sync_objects(struct nouveau_drm *drm, struct nouveau_abi16_chan *ac, 
             if (!known)
                 ret = nv61_vfy_add_object(v, ntfy->object.handle, (u32)ntfy->object.oclass);
         }
+    }
+    /* Round 5 (listed change 4): the channel's engine objects created through NVIF */
+    for (int k = 0; k < VUSIFS && !ret; k++) {
+        bool known = false;
+        if (!vusifs[k].key || vusifs[k].chan != chan)
+            continue;
+        for (u32 i = 0; i < v->live.nobjects; i++)
+            known |= v->live.objects[i].handle == vusifs[k].handle;
+        if (!known)
+            ret = nv61_vfy_add_object(v, vusifs[k].handle, (u32)vusifs[k].oclass);
     }
     return ret;
 }
@@ -374,6 +468,42 @@ static int own_end(void *ctx, u32 range, u32 word, u32 subc, u32 dma0, u32 dma1)
     return 0;
 }
 
+/* ---- index copies (verify.h idx_area/rewrite/idx_copy) -------------------- */
+static int copy_object(struct nouveau_drm *, struct nouveau_bo **, struct nouveau_channel *, u32,
+                       struct nouveau_bo **);
+
+static int idx_area(void *ctx, u32 *domain, u64 *address, u32 *bytes)
+{
+    struct reader_ctx *rc = ctx;
+    struct vchan *vc = rc->vp->vc;
+    if (!vc->idx && copy_object(rc->vp->drm, NULL, rc->chan, IDX_AREA, &vc->idx))
+        return -ENOMEM;
+    *domain = vc->idx->bo.resource->mem_type == TTM_PL_VRAM ? NV61_VFY_VRAM : NV61_VFY_GART;
+    *address = vc->idx->offset;
+    *bytes = IDX_AREA;
+    return 0;
+}
+
+/* Word `word` of range `range` in the copy, not yet executed: a sync ran
+ * only the words before the burst being checked (start <= its header). */
+static int rewrite(void *ctx, u32 range, u32 word, u32 value)
+{
+    struct ciuki_nv61_vpush *vp = ((struct reader_ctx *)ctx)->vp;
+    if (range >= vp->nranges || word >= (u32)vp->count[range] || (s32)word < vp->start[range])
+        return -EACCES;
+    vp->map[vp->base[range] / 4 + word] = value;
+    return 0;
+}
+
+static int idx_copy(void *ctx, u32 at, const void *data, u32 bytes)
+{
+    struct vchan *vc = ((struct reader_ctx *)ctx)->vp->vc;
+    if (!vc->idx || at > IDX_AREA || bytes > IDX_AREA - at)
+        return -ENOSPC;
+    memcpy((u8 *)vc->idx->kmap.virtual + at, data, bytes);
+    return 0;
+}
+
 /* A copy object of `bytes` in the domain of the channel's push buffer,
  * pinned and mapped: the channel's spare when it is idle and big enough
  * (spare NULL: always a new object). */
@@ -513,8 +643,11 @@ int ciuki_nv61_vpush_verify(struct nouveau_abi16 *abi16, struct nouveau_channel 
     vp->map[vp->stub / 4] = RET_NV25;
     vp->map[vp->stub / 4 + 1] = 0;
     rc = (struct reader_ctx){vp, chan};
-    reader = (struct nv61_vfy_reader){&rc, vreader_read, vsync, own_begin, own_append, own_end};
+    reader = (struct nv61_vfy_reader){&rc, vreader_read, vsync, own_begin, own_append, own_end, idx_area, rewrite,
+                                      idx_copy};
+    u64 indices = vp->vc->vfy->stats.owned_indices;
     ret = nv61_vfy_submit(vp->vc->vfy, vb, req->nr_buffers, vr, req->nr_push, &reader, &f);
+    vp->owned_indices = (u32)(vp->vc->vfy->stats.owned_indices - indices);
     if (ret) {
         ciuki_nv61_env->stats.refused_pushes++;
         ldrm_record("[nouveau61] pushbuf refused on channel %d: range %u word %u subc %u class %04x method %04x "
@@ -524,6 +657,7 @@ int ciuki_nv61_vpush_verify(struct nouveau_abi16 *abi16, struct nouveau_channel 
     }
     ciuki_nv61_env->stats.verified_pushes += req->nr_push;
     ciuki_nv61_env->stats.owned_programs += vp->owned;
+    ciuki_nv61_env->stats.owned_indices += vp->owned_indices;
     kfree(vb);
     kfree(vr);
     *out = vp;

@@ -2176,6 +2176,13 @@
     {
      "bus": "pci",
      "vendor": "10de",
+     "device": "016a",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
      "device": "0211"
     },
     {
@@ -2443,9 +2450,476 @@
    "upstream": "MG21 drivers/nouveau/nv30 (proposed)"
   },
   {
+   "id": "display.nvidia.g7x",
+   "class": "display",
+   "name": "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0090",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0091",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0092",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0093",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0095",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0098",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0099",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "009d",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d0",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d1",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d3",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d6",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d7",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d8",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01d9",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01da",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01db",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01dc",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01dd",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01de",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "01df",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0290",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0291",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0292",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0293",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0294",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0295",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0297",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0298",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0299",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029a",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029b",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029c",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029d",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029e",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "029f",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0390",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0391",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0392",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0393",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0394",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0395",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0397",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0398",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0399",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "039a",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "039b",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "039c",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "039e",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    }
+   ],
+   "upstream": "MG21 drivers/nouveau/nv30 (proposed)"
+  },
+  {
+   "id": "display.nvidia.nforce-igp-nv4x",
+   "class": "display",
+   "name": "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)",
+   "bus": "pci",
+   "owner": {
+    "driver": "nv2d",
+    "source": {
+     "kind": "table",
+     "path": "src/kernel/drivers/video/nv2d/matches.h",
+     "symbol": "nv2d_matches"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "absent",
+     "basis": "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)"
+    },
+    "opengl": {
+     "tier": "absent",
+     "basis": "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class"
+    },
+    "direct3d": {
+     "tier": "absent",
+     "basis": "no hardware GL provider: Direct3D runs only on the software renderer"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03d0",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03d1",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03d2",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "03d5",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0531",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "0533",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "053a",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "053b",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "053e",
+     "scope": "beyond-baseline",
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+    }
+   ]
+  },
+  {
    "id": "display.nvidia.pcx-bridged",
    "class": "display",
-   "name": "NVIDIA PCI Express bridged boards (00f1-00ff, architecture read from BAR0+1800)",
+   "name": "NVIDIA PCI Express/AGP bridged boards (00f1-00ff, 02e0-02e4; architecture read from BAR0+1800)",
    "bus": "pci",
    "owner": {
     "driver": "nv2d",
@@ -2466,7 +2940,8 @@
      "runtime_families": {
       "NV04-NV05": "display.nvidia.nv04",
       "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
-      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x",
+      "G7x": "display.nvidia.g7x"
      }
     },
     "direct3d": {
@@ -2475,7 +2950,8 @@
      "runtime_families": {
       "NV04-NV05": "display.nvidia.nv04",
       "NV1x-NV2x": "display.nvidia.nv1x-nv2x",
-      "NV3x-NV4x": "display.nvidia.nv3x-nv4x"
+      "NV3x-NV4x": "display.nvidia.nv3x-nv4x",
+      "G7x": "display.nvidia.g7x"
      }
     }
    },
@@ -2544,6 +3020,41 @@
      "bus": "pci",
      "vendor": "10de",
      "device": "00ff"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "02e0",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "02e1",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "02e2",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "02e3",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10de",
+     "device": "02e4",
+     "scope": "beyond-baseline",
+     "scope_basis": "GeForce 7 (2005-2006); fx-nv30 round 5 under the owner decision of 2026-11-25"
     }
    ]
   },

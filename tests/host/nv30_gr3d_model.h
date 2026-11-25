@@ -49,6 +49,13 @@ struct gr3d {
     uint32_t nv, nvert_prim, prim;
     /* statistics */
     uint32_t clears, triangles, pixels, vertices, vp_runs, fp_runs, tex_fetches, depth_rejects;
+    /* Round 5: index batches executed, and an optional hook run when
+     * VB_INDEX_BATCH arrives, before the indices are fetched: the host test
+     * plays the client's CPU or other channel rewriting its index buffer
+     * between the kernel's scan and the GPU's fetch. */
+    uint32_t index_batches;
+    void (*before_index_fetch)(void *arg);
+    void *before_index_arg;
     char error[200];
 };
 
@@ -830,7 +837,31 @@ static void gr3d_method(struct gr3d *g, uint32_t mthd, uint32_t data)
         if (a == 0)
             gr3d_vertex(g, (const float(*)[4])g->attr);
     } else if (mthd == 0x1824) {                     /* VB_INDEX_BATCH */
-        gr3d_fail(g, "VB_INDEX_BATCH not modelled");
+        /* Round 5: COUNT-1 in 24-31 and START in 0-23 (elements from
+         * IDXBUF_OFFSET), the indices in memory through DMA_VTXBUF0/1 as
+         * IDXBUF_FORMAT selects (DMA1 bit 0, TYPE U32 0x00/U16 0x10;
+         * nv30-40_3d.xml.h:1540-1553), each one fetched as an element plus
+         * NV40 VB_ELEMENT_BASE (nv30_vbo.c:470-475). */
+        uint32_t fmt = GR(0x1820), isz = (fmt & 0xf0) == 0x10 ? 2 : (fmt & 0xf0) == 0 ? 4 : 0;
+        uint32_t count = (data >> 24) + 1, dma = fmt & 1 ? GR(0x01a0) : GR(0x019c);
+        if (!isz) {
+            gr3d_fail(g, "IDXBUF_FORMAT %08x not modelled", fmt);
+            return;
+        }
+        if (g->before_index_fetch)
+            g->before_index_fetch(g->before_index_arg);
+        const uint8_t *p = g->mem(g->ctx, dma, GR(0x181c) + (uint64_t)(data & 0xffffff) * isz, (uint64_t)count * isz);
+        if (!p) {
+            gr3d_fail(g, "index batch %08x unreachable", data);
+            return;
+        }
+        g->index_batches++;
+        int32_t base = g->curie ? (int32_t)GR(0x173c) : 0;
+        for (uint32_t i = 0; i < count && !g->error[0]; i++) {
+            uint32_t v = 0;
+            memcpy(&v, p + i * isz, isz);
+            gr3d_fetch(g, (uint32_t)((int32_t)v + base));
+        }
     }
 }
 #undef GR
