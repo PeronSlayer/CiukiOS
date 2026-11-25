@@ -25,6 +25,9 @@ struct hr_collect {
     char *report, *state;
     size_t report_length, state_length;
     int report_error, state_error, plan_error;
+    char *manifest;     /* HARDWARE/HWMANIFEST.JSON, filtered with the other extras */
+    size_t manifest_length;
+    int manifest_error;
     struct hr_bundle_result result;
     int saved;          /* 0, or the error of the last save */
     char saved_path[128];

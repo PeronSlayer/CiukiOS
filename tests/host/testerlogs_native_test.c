@@ -38,6 +38,7 @@ static ssize_t t_write(int fd,const void *p,size_t n)
     void (*hook)(void)=during_write; during_write=NULL; if (hook) hook();
     return write(fd,p,n);
 }
+#define hr_format t_hr_format
 #define open t_open
 #define fopen t_fopen
 #define stat(p,s) t_stat(p,s)
@@ -46,6 +47,7 @@ static ssize_t t_write(int fd,const void *p,size_t n)
 #define unlink t_unlink
 #define write t_write
 #include "../../apps/hwreport/collect.c"
+#undef hr_format
 #undef open
 #undef fopen
 #undef stat
@@ -102,9 +104,17 @@ int ciuki_recovery_status(struct ciuki_recovery_status *s) { s->boot_flags=CIUKI
 int ciuki_hang_report(struct ciuki_hang_report *h) { h->end=CIUKI_HANG_END_WATCHDOG; snprintf(h->text,sizeof(h->text),"hardware watchdog reset after 3D"); return 0; }
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { r->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
 /* Round 2 (review finding 5): the SMBIOS vendor equals an account's name. */
-static struct ciuki_hardware_info hardware={.vendor="IBM",.product="2647LG4"};
-void hr_native_collect(struct hr_native *n) { n->source.hardware=&hardware; }
-int hr_format(const struct hr_source *s,char *out,size_t cap,size_t *length)
+static struct ciuki_hardware_info hardware={.version=CIUKI_HARDWARE_VERSION,.size=sizeof(hardware),
+    .smbios_valid=1,.vendor="IBM",.product="2647LG4"};
+static struct ciuki_devices_info devices={.version=CIUKI_DEVICES_VERSION,.size=sizeof(devices),.count=2,
+    .devices={
+        {.id=1,.bus_type=CIUKI_BUS_PCI,.vendor=0x5333,.device=0x8c2e,.sub_vendor=0x1014,.sub_device=0x01fc,
+         .revision=5,.pci_class=3,.class_id=CIUKI_DEVICE_DISPLAY,.state=CIUKI_DEVICE_READY,
+         .name="IBM",.driver="s3savage",.reason="owner Rossi ip=10.0.0.7"},
+        {.id=2,.bus_type=CIUKI_BUS_USB,.vendor=0x046d,.device=0xc52b,.class_id=CIUKI_DEVICE_MOUSE,
+         .state=CIUKI_DEVICE_READY,.name="USB Receiver",.driver="usbhid"}}};
+void hr_native_collect(struct hr_native *n) { n->source.hardware=&hardware; n->source.devices=&devices; }
+int t_hr_format(const struct hr_source *s,char *out,size_t cap,size_t *length)
 { (void)s; *length=(size_t)snprintf(out,cap,"CiukiOS Hardware Report\nComputer STUDIO-ROSSI\nVendor: IBM\nProduct: 2647LG4\nOwner: IBM\n"); return 0; }
 /* ---- fixture ---- */
 static void put(const char *path,const char *text)
@@ -204,6 +214,9 @@ int main(int argc,char **argv)
     c->dests[1]=(struct hr_dest){.drive=2,.kind=HR_DEST_DRIVE,.free=10u*4096u,.free_known=1}; snprintf(c->dests[1].root,sizeof(c->dests[1].root),"/mnt/c");
     hr_collect_select(c,1);   /* 40 KB free: the compact collection */
     assert(c->level==HR_BUNDLE_COMPACT);
+    assert(!hr_collect_save(c,NULL));
+    char *compact=entry("/mnt/c/CIUKILOG.ZIP","HARDWARE/HWMANIFEST.JSON");
+    assert(compact && strstr(compact,HR_MANIFEST_SCHEMA)); free(compact);
     hr_collect_select(c,0);
     assert(c->level==HR_BUNDLE_FULL && c->plan.boot_end[1]==HR_BOOT_FAILED);
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP"));
@@ -264,6 +277,14 @@ int main(int argc,char **argv)
     filesystem_f="FAT32";
     assert(!hr_collect_save(c,NULL) && strstr(c->saved_path,"/mnt/f/CIUKILOG.ZIP") && !temporaries("/mnt/f"));
     free(second);
+    /* An unavailable generated record remains a partial collection: the
+     * archive is published with the same missing-entry accounting and note. */
+    c->manifest_error=-ENOMEM;
+    assert(!hr_collect_save(c,NULL) && c->result.missing);
+    char *missing=entry("/mnt/f/CIUKILOG.ZIP","HARDWARE/HWMANIFEST.JSON");
+    assert(missing && strstr(missing,"Not collected: error")); free(missing);
+    c->manifest_error=0;
+    assert(!hr_collect_save(c,NULL));
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");
