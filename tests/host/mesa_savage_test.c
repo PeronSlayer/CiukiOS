@@ -382,6 +382,7 @@ static void event_wrap(struct mock *m) {
     puts("DRM logical completion: 65540 events, original 16-bit wrap/aging, zero redundant GPU fences PASS");
 }
 #include "mesa_savage_frames.inc"
+#include "mesa_savage_family.inc"
 /* fx-savage16: the complete Mesa 7.11.2 Savage driver on a 16 bpp screen
  * (savage_xmesa.c savageInitDriver cpp=2 -> frontFormat DV_PF_565,
  * savageInitScreen offers depth 16 / stencil 0, savage_dri.c zpp=cpp),
@@ -544,6 +545,8 @@ int main(int argc,char **argv) {
     if(argc==1) agp_heap_frame();
     if(argc==1) control_ref_path();
     if(argc==1) continued_flushes();
+    if(argc==1) s3d_rejections();
+    if(argc==1) family_frames();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};

@@ -2080,6 +2080,13 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
         out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
         out->flags = CIUKI_FILE_INFO_READ_ONLY_MEDIUM | (n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0);
         out->allocated = (uint64_t)st.st_blocks * 512u;
+        /* Read-only providers own stable 8.3 aliases too (CDFS/Joliet,
+         * NTFS). DOS_RUN and GetShortPathName must see the same alias that
+         * directory lookup accepts; never manufacture one here. */
+        if (n->entry.alias[0] && strlen(n->entry.alias) < sizeof(out->short_name)) {
+            memcpy(out->short_name, n->entry.alias, strlen(n->entry.alias) + 1);
+            out->mask |= CIUKI_FILE_INFO_SHORT_NAME;
+        }
         return 0;
     }
     if (!n->volume) {

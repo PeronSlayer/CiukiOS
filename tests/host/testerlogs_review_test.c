@@ -114,6 +114,22 @@ static void privacy(void)
     expect("5", "Owner: IBM", LIST("IBM"), NULL);          /* not a hardware label (round 4: no schema text) */
     expect("5", "Produttore: IBM", NULL, LIST("Produttore: IBM"));          /* the Italian report */
 #endif
+    /* fx-hwhook: generated JSON has the same hardware policy as tagged
+     * records, while free text still loses personal data. */
+    expect("hwhook", "\"smbios\":{\"vendor\":\"IBM\",\"product\":\"Board\",\"owner\":\"IBM\"},",
+           LIST("\"owner\":\"IBM\""), LIST("\"vendor\":\"IBM\"", "\"<key>\":\"<value>\""));
+    hr_identity_add(&names,HR_ID_USER,"ffff");
+    hr_identity_add(&names,HR_ID_USER,"pci");
+    expect("hwhook", "{\"id\":1,\"bus\":\"pci\",\"vendor\":\"5333\",\"device\":\"ffff\",\"name\":\"IBM\",\"binding\":\"owner Mario ip=10.0.0.7\"},",
+           LIST("Mario","10.0.0.7"), LIST("\"bus\":\"pci\"", "\"device\":\"ffff\"", "\"name\":\"IBM\"", "\"binding\":\"<text>\""));
+    expect("hwhook", "{\"id\":1,\"kind\":\"device\",\"reason\":\"/Users/Mario/Documents/tax.txt\"}",
+           LIST("Mario","tax"), LIST("\"reason\":\"<text>\""));
+    /* A borrowed line has no terminating NUL, as in bundle.c line_out(). */
+    const char bounded[]={'{','"','i','d','"',':','1','}'};
+    char output[64]; size_t length=0;
+    verdict("hwhook","bounded JSON line",!hr_scrub_line(&names,bounded,sizeof(bounded),output,sizeof(output),&length,NULL) &&
+            length==sizeof(bounded) && !memcmp(output,bounded,length),NULL);
+
 }
 
 /* ---- bundle failure paths (10-12) ---- */

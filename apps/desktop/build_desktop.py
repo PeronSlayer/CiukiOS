@@ -326,7 +326,7 @@ def build():
     sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
                            "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c",
-                           "../hwreport/uninstall.c"]  # fx-testerlogs (round 4: the Uninstall key through libreg's registry broker, -lreg below)
+                           "../hwreport/uninstall.c", "../hwreport/hwmanifest.c"]  # fx-testerlogs (round 4: the Uninstall key through libreg's registry broker, -lreg below)
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]

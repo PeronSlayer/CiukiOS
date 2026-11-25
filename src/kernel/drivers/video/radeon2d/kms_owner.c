@@ -19,6 +19,7 @@
 static struct {
     struct radeon_kms_backend_host host;
     bool configured, selected, lost, loaded;
+    bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
     struct render3d_service *service;
     struct linuxdrm_ciuki_owner owner;
     bool registered;
@@ -139,14 +140,15 @@ static int h_present(void *ctx, void *client, const struct radeon_kms_image *ima
     return r;
 }
 
-static struct radeon_kms_owner_host owner_host(void)
+static struct radeon_kms_owner_host owner_host(const struct radeon_kms_vram_grant *v)
 {
     const struct radeon_kms_backend_host *h = &g.host;
     return (struct radeon_kms_owner_host){
         .ctx = NULL, .services = h->services, .vendor = h->vendor, .device = h->device, .irq = h->irq,
-        .aperture_base = h->aperture_base, .aperture_bytes = h->aperture_bytes, .register_base = h->register_base,
-        .aperture_window = h->aperture_window, .register_window = h->register_window,
-        .register_bytes = h->register_bytes, .heap_first = h->heap_first, .heap_end = h->heap_end,
+        .aperture_base = h->aperture_base, .aperture_bytes = v ? v->aperture_bytes : h->aperture_bytes,
+        .register_base = h->register_base, .aperture_window = v ? v->aperture_window : h->aperture_window,
+        .register_window = h->register_window, .register_bytes = h->register_bytes,
+        .heap_first = v ? v->heap_first : h->heap_first, .heap_end = v ? v->heap_end : h->heap_end,
         .read = h_read, .write = h_write, .read8 = h_read8, .write8 = h_write8, .config = h->config,
         .copy_from_user = h->copy_from_user, .copy_to_user = h->copy_to_user,   /* kernel: NULL (kms_owner.h) */
         .rom = h->rom, .rom_release = h->rom_release, .valid = h_valid, .idle = h_idle,
@@ -155,11 +157,36 @@ static struct radeon_kms_owner_host owner_host(void)
 }
 
 /* ---- the module around the first OPEN and the last CLOSE --------------------- */
+/* Round 6: radeon2d's VRAM back once nothing of the module can reach it
+ * (unloaded, or never loaded). */
+static void vram_give(void)
+{
+    if (!g.vram_held) return;
+    g.vram_held = false;
+    if (g.host.vram_release) g.host.vram_release(g.host.ctx);
+}
+
 static int module_load(void)
 {
     int e = linuxdrm_kernel_init();
     if (e) { g.reason = "layer_init"; return e; }
-    struct radeon_kms_owner_host oh = owner_host();
+    struct radeon_kms_vram_grant grant, *v = NULL;
+    if (g.host.vram_hold) {
+        /* Round 6: the heap planned against the live claims, claimed and
+         * mapped now; refused: nothing is held and the next OPEN tries
+         * again (a 2D claim may have gone). */
+        e = g.host.vram_hold(g.host.ctx, &grant);
+        if (e) {
+            g.load_failures++;
+            g.last_error = e;
+            g.reason = "vram_refused";
+            klog("[3d] radeon-kms vram refused error=%d", e);
+            return e;
+        }
+        g.vram_held = true;
+        v = &grant;
+    }
+    struct radeon_kms_owner_host oh = owner_host(v);
     e = radeon_kms_owner_prepare(&oh);
     if (!e) e = radeon_kms_owner_load();
     if (!e) {
@@ -170,9 +197,13 @@ static int module_load(void)
     g.load_failures++;
     g.last_error = e;
     if (radeon_kms_owner_state() == RADEON_KMS_LOST) {
+        /* The module may still reach the heap (the owner keeps it when the
+         * CP stop is unproved): the VRAM stays lent for the boot. */
+        if (!radeon_kms_layer_device()) vram_give();
         lose(radeon_kms_owner_reason());
         return e;
     }
+    vram_give();
     /* A refused presenter section (a mode change or another holder,
      * fbdev_render3d_enter) touched nothing and is transient: the next
      * OPEN tries again. */
@@ -211,6 +242,7 @@ static void module_unload(void)
     g.loaded = false;
     g.unloads++;
     g.reason = "unloaded";
+    vram_give();
 }
 
 /* ---- the adapter's owner hook --------------------------------------------------- */
@@ -317,7 +349,7 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
-                 host->register_bytes && host->heap_end > host->heap_first;
+                 host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
     g.reason = g.lost ? g.reason : g.selected ? "selected" : !listed ? "not_listed" : "not_selected";
 }
 
@@ -344,7 +376,11 @@ int radeon_kms_backend_stop(void)
     }
     if (g.loaded) return -EIO;
     int e = radeon_kms_owner_stop();
-    return e == -EBUSY ? -EBUSY : (e ? -EIO : 0);
+    if (e == -EBUSY) return -EBUSY;
+    /* Round 6: the module is gone (or keeps the device: -EIO, its VRAM
+     * stays lent) - radeon2d's VRAM back before its own stop. */
+    if (!e) vram_give();
+    return e ? -EIO : 0;
 }
 
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *out)

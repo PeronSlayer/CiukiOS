@@ -1083,19 +1083,18 @@ static void test_launch_pe_view(void)
     /* The installer reads its payload through an ordinary descriptor. */
     CHECK(io(fd, readback, 8, false, true, bytes - 8) == 8 && !memcmp(readback, "ESIV", 4));
     CHECK(io(fd, readback, 4, false, true, Q3_VIEW) == 4 && !memcmp(readback, "ESIV", 4));
-    /* A signed image keeps its attribute certificate table in the view (the
-     * certificate-file-bounds rule needs it): here it ends the file. */
+    /* Signed images map the same bytes: certificates remain file data. */
     const uint32_t certificate = (bytes - 16) & ~7u;
     q3_put32(file + 0xf0 + 24 + 96 + 32, certificate); q3_put32(file + 0xf0 + 24 + 100 + 32, 8);
     CHECK(io(fd, file, PAGE_SIZE, true, true, 0) == PAGE_SIZE);
     cold_cache_after_write(fd); client->launch = (struct proc_launch){ .active = true };
     CHECK(!image_open(client->cwd, "/launch-q3.exe", &snapshot));
-    CHECK(snapshot.bytes == certificate + 8 && client->launch.volume_bytes == certificate + 8);
-    CHECK(!snapshot.read(snapshot.cookie, 0, readback, certificate + 8) && !memcmp(readback, file, certificate + 8));
+    CHECK(snapshot.bytes == Q3_VIEW && client->launch.volume_bytes == Q3_VIEW);
+    CHECK(!snapshot.read(snapshot.cookie, 0, readback, Q3_VIEW) && !memcmp(readback, file, Q3_VIEW));
     snapshot.close(snapshot.cookie);
-    /* A certificate pointer past the end stays the validators' refusal: clipped to the file. */
+    /* Even a malformed certificate pointer never expands an image mapping. */
     q3_put32(file + 0xf0 + 24 + 96 + 32, bytes); CHECK(io(fd, file, PAGE_SIZE, true, true, 0) == PAGE_SIZE);
-    CHECK(!image_open(client->cwd, "/launch-q3.exe", &snapshot) && snapshot.bytes == bytes);
+    CHECK(!image_open(client->cwd, "/launch-q3.exe", &snapshot) && snapshot.bytes == Q3_VIEW);
     snapshot.close(snapshot.cookie);
     q3_put32(file + 0xf0 + 24 + 96 + 32, 0); q3_put32(file + 0xf0 + 24 + 100 + 32, 0);
     CHECK(io(fd, file, PAGE_SIZE, true, true, 0) == PAGE_SIZE);

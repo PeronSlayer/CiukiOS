@@ -54,6 +54,7 @@
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
 #include "radeon_kms_backend_glue.h"
+#include "../../src/kernel/drivers/video/radeon2d/kms_vram.h"
 
 static int failures;
 int rk_trap_failures; /* named trap stubs that ran (radeon_kms_traps.c) */
@@ -73,7 +74,9 @@ enum {
     SCRATCH_REG0 = 0x15e0, GB_PIPE_SELECT = 0x402c, RB3D_COLOR_CHANNEL_MASK = 0x4e0c, RB3D_COLOROFFSET0 = 0x4e28,
     PCIE_TX_GART_CNTL = 0x10, PCIE_TX_GART_BASE = 0x13, PCIE_TX_GART_START_LO = 0x14, PCIE_TX_GART_END_LO = 0x16,
     MC_AGP_LOCATION = 0x014c, AGP_BASE = 0x0170,
+    CP_RESYNC_ADDR = 0x0778, RB3D_DSTCACHE_CTLSTAT = 0x4e4c,   /* round 6: radeon_reg.h 3342, r500_reg.h 65 */
 };
+#define RB3D_DC_FINISH (1u << 4)   /* r500_reg.h 68 */
 #define RB_NO_UPDATE (1u << 27)
 #define RB_RPTR_WR_ENA (1u << 31)
 #define SW_INT_FIRE (1u << 26)
@@ -112,6 +115,11 @@ static struct {
     unsigned freed_live;                /* round 5: DMA pages freed while the CP was enabled with bus mastering on */
     int hang_at_ib;                     /* round 5: the CP hangs at the next indirect buffer it fetches */
     int cp_pending;
+    /* round 6: the R420-family CP errata (r420.c 206-240) as the CP runs
+     * them from the ring: RESYNC writes (and the scratch register they
+     * name), DSTCACHE finishes */
+    unsigned resyncs, dc_finishes, resync_scratch_changes;
+    uint32_t resync_scratch;
     char last_fault[160];
 } m;
 /* The CP fetches the ring asynchronously (R5xx Acceleration 5.4): with
@@ -185,6 +193,12 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
 {
     if (reg >= REG_BYTES) return;
     if (from_ib) m.ib_reg_writes++;
+    if (!from_ib && reg == CP_RESYNC_ADDR) {
+        if (m.resyncs && value != m.resync_scratch) m.resync_scratch_changes++;
+        m.resync_scratch = value;
+        m.resyncs++;
+    }
+    if (!from_ib && reg == RB3D_DSTCACHE_CTLSTAT && value == RB3D_DC_FINISH) m.dc_finishes++;
     if (reg == GEN_INT_STATUS) { if (value & SW_INT_FIRE) { m.reg[reg / 4] |= SW_INT_TEST; m.sw_ints++; } return; }
     m.reg[reg / 4] = value;
     if (r3d) r3d_write(r3d, reg, value);
@@ -1338,13 +1352,20 @@ static void test_replay(void)
  * clip-space triangle (-0.5,-0.5) (0.5,-0.5) (0,0.5) on a 64x32 viewport,
  * 256 pixels of area. */
 #define RB3D_COLORPITCH0 0x4e38
-static void test_triangle(const char *file, const char *label)
+/* Round 6: the board is the recording's (the RV350 fixtures on 0x4150, the
+ * R4xx one on R420 0x4A49 X800 PRO AGP with R420_cp.bin and the r420
+ * register table). */
+static void test_triangle_on(const char *file, const char *label, unsigned device);
+static void test_triangle(const char *file, const char *label) { test_triangle_on(file, label, 0x4150); }
+static void test_triangle_on(const char *file, const char *label, unsigned device)
 {
     struct radeon_kms_file *f = NULL;
     struct replay_bo bos[16];
     unsigned nbos = 0, n = 0;
     struct r3d_stats st0, st;
-    CHECK(load(0x4150, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    unsigned family = 0, flags = 0;
+    CHECK(rk_identify(device, &family, &flags) == 0);
+    CHECK(load(device, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
     r3d_get_stats(r3d, &st0);
     unsigned ib0 = m.ib_runs, uns0 = m.r3d_unsupported;
     int r = replay_file(file, f, bos, &nbos, 0, &n);
@@ -1394,10 +1415,11 @@ static void test_triangle(const char *file, const char *label)
      * (pixel-centre sampling of a 32-pixel base and two 16-pixel slopes). */
     CHECK(red >= 200 && red <= 320 && outside == 0 && other == 0 && red + black == 64 * 32);
     CHECK(widest >= 28 && (widest_row <= 9 || widest_row >= 22)); /* the base row is one of the two horizontal edges */
-    printf("triangle (%s): Mesa 21.3.9 r300 stream (%u CS, %u objects) accepted by radeon_cs_ioctl/r300_cs_parse, "
-           "run from the IB by the CP with R300_cp.bin, rendered by the 3D model: %u red pixels in x %u..%u y %u..%u "
-           "(base row %u, %u wide), %u black, %u draws/%u triangles PASS\n", label, n, nbos, red, minx, maxx, miny, maxy,
-           widest_row, widest, black, st.draws - st0.draws, st.triangles - st0.triangles);
+    printf("triangle (%s, %04x): Mesa 21.3.9 r300 stream (%u CS, %u objects) accepted by radeon_cs_ioctl/r300_cs_parse, "
+           "run from the IB by the CP with %s, rendered by the 3D model: %u red pixels in x %u..%u y %u..%u "
+           "(base row %u, %u wide), %u black, %u draws/%u triangles PASS\n", label, device, n, nbos,
+           radeon_kms_firmware_name(family), red, minx, maxx, miny, maxy, widest_row, widest, black,
+           st.draws - st0.draws, st.triangles - st0.triangles);
     radeon_kms_close(f);
     unload_and_check();
 }
@@ -1532,6 +1554,7 @@ void radeon_kms_owner_reset_for_test(void);
 static struct {
     int valid, busy, quarantines, idle_calls, cp_refusals, sections, open, nested, refuse_section;
     unsigned status_reads, revoke_at;   /* round 5: the mapping revoked at the Nth GEN_INT_STATUS read */
+    uint32_t memory_location;           /* round 6: radeon2d's admitted MC_FB_LOCATION (engine.c) */
     const char *reason;
 } r2d;
 static unsigned o_read(void *c, unsigned reg)
@@ -1554,7 +1577,9 @@ static void o_quarantine(void *c, const char *why) { (void)c; r2d.quarantines++;
 static int o_idle(void *c)
 {
     r2d.idle_calls++;
-    if (m.reg[CP_CSQ_CNTL / 4]) {
+    /* round 6: and MC_FB_LOCATION must still be the one radeon2d was
+     * admitted with (engine.c idle_proof: memory_location) */
+    if (m.reg[CP_CSQ_CNTL / 4] || m.reg[MC_FB_LOCATION / 4] != r2d.memory_location) {
         r2d.cp_refusals++;
         r2d.valid = 0;
         o_quarantine(c, "engine_wait_failed");
@@ -1595,6 +1620,7 @@ static void owner_board(unsigned device, unsigned bus)
     make_rom(0);
     memset(&r2d, 0, sizeof(r2d));
     r2d.valid = 1;
+    r2d.memory_location = m.reg[MC_FB_LOCATION / 4];
     config_fail = 0;
     for (unsigned i = 0; i < 15; i++) m.reg[saved_2d[i] / 4] = 0x2d000000u | i;   /* radeon2d's 2D context */
     radeon_kms_owner_reset_for_test();
@@ -1996,6 +2022,8 @@ static void test_backend(void)
     env.device = 0x4150;
     rkb_configure(&env);
     CHECK(rkb_selected() && rkb_drm_is_adapter());
+    struct rkb_stats b0;   /* round 6: the backend's counters run for the process (test_backend_vram ran first) */
+    rkb_stats(&b0);
     /* attach: registered with the adapter, nothing bound, no present_bo */
     CHECK(rkb_attach() == 0 && rkb_registered() && !rkb_registered_device() && !rkb_present_hook());
     CHECK(rkb_layout(1, 64, 32, 32, 24, &info) == 0 && info.driver == 11 && info.chipset == 0x4150 &&
@@ -2024,7 +2052,8 @@ static void test_backend(void)
     CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0 && !memcmp(scanout, img, sizeof(img)));
     rkb_counts(&c);
     rkb_stats(&bs);
-    CHECK(c.section_open == 0 && c.nested == 0 && bs.presents == 1 && bs.loads == 1 && bs.loaded);
+    CHECK(c.section_open == 0 && c.nested == 0 && bs.presents == b0.presents + 1 && bs.loads == b0.loads + 1 &&
+          bs.loaded);
     /* a frame wider than the mode is clipped to it */
     {
         unsigned hw = 0;
@@ -2041,7 +2070,7 @@ static void test_backend(void)
     /* the last CLOSE: unloaded, radeon2d's context and bus mastering back */
     rkb_unreserve();
     rkb_stats(&bs);
-    CHECK(!bs.loaded && bs.unloads == 1 && !rkb_registered_device() && !radeon_kms_layer_device() &&
+    CHECK(!bs.loaded && bs.unloads == b0.unloads + 1 && !rkb_registered_device() && !radeon_kms_layer_device() &&
           radeon_kms_owner_state() == RADEON_KMS_PREPARED && saved_2d_intact() && !(m.config[4] & 4) &&
           dma_live() == 0);
     CHECK(rkb_stop() == 0 && !rkb_registered() && radeon_kms_owner_state() == RADEON_KMS_IDLE);
@@ -2069,6 +2098,215 @@ static void test_backend(void)
            "section is transient, reserve loads the module in one balanced section with the CP stopped, a CS is one "
            "session, PRESENT reaches radeon2d's scanout (clipped), unreserve unloads; a lost mapping quarantines the "
            "engine and the service, unloads safely and keeps 3D off PASS\n");
+}
+
+/* Round 6, directive item 1: radeon2d's VRAM for the module through the
+ * backend (kms_owner.c vram_hold/vram_release over kms_vram.c, the kernel
+ * ops faked by the glue): the heap planned at the first OPEN against the
+ * live claims, the module loaded on it with its BAR0 length the window's,
+ * every VRAM object inside it, MC_FB_LOCATION never moved; unloaded: the
+ * heap unmapped, then released; refused claims leave nothing held. And
+ * the MC top check of the handover owner's prepare. */
+/* radeon2d's idle proof as engine.c has it: a running CP or a moved
+ * MC_FB_LOCATION fails it. */
+static int o_idle_backend(void *c)
+{
+    (void)c;
+    return m.reg[CP_CSQ_CNTL / 4] || m.reg[MC_FB_LOCATION / 4] != r2d.memory_location ? -5 : 0;
+}
+static void test_backend_vram(void)
+{
+    static uint8_t scanout[64 * 4 * 32];
+    struct rkb_env env = {
+        .ctx = NULL, .verbose = verbose, .device = 0x4150, .irq = 11, .generation = 7, .width = 64, .height = 32,
+        .pitch = 256, .bpp = 32, .scanout = scanout, .aperture_base = APER_BASE, .aperture_bytes = 0,
+        .register_base = REG_BASE, .aperture_window = m.vram, .register_window = register_window,
+        .register_bytes = REG_BYTES, .read = o_read, .write = o_write, .idle = o_idle_backend, .config = p_config,
+        .rom = p_rom, .rom_release = p_rom_release, .write8 = o_write8, .copy_from_user = p_from_user,
+        .copy_to_user = p_to_user, .services = &services, .vram_hold = 1, .vram_bytes = VRAM_BYTES,
+        .scanout_bytes = 8192, .cursor_offset = VRAM_BYTES - 4096, .busy_count = 2,
+        .busy_first = {0, VRAM_BYTES - 4096}, .busy_end = {8192, VRAM_BYTES}};
+    struct rkb_vram v;
+    struct rkb_stats bs;
+    struct radeon_kms_file *f = NULL;
+    struct radeon_kms_params dp;
+    radeon_kms_default_params(&dp);
+    CHECK(dp.gartsize_mib == (int)RADEON_KMS_VRAM_GART_MIB);   /* the PCIE GART table the plan counts (D6) */
+    CHECK(radeon_kms_unbind() == 0);
+    owner_board(0x4150, RK_BUS_AGP);
+    rkb_configure(&env);
+    CHECK(rkb_selected() && rkb_attach() == 0);
+    /* a refused claim: nothing held, nothing touched, the next OPEN retries */
+    env.fail_claim = 1;
+    CHECK(rkb_reserve() == -22 && radeon_kms_owner_state() == RADEON_KMS_IDLE && m.me_words == 0);
+    rkb_vram(&v);
+    CHECK(!v.held && v.claims == 0 && v.live == 0 && !strcmp(v.reason, "claim"));
+    env.fail_claim = 0;
+    /* the first OPEN: 2D part [0, 16 KiB) (the 8 KiB scanout and its flip
+     * page), the DDX's heap from there, capped (D21) */
+    CHECK(rkb_reserve() == 0 && radeon_kms_owner_state() == RADEON_KMS_LOADED);
+    rkb_vram(&v);
+    CHECK(v.held && v.first == 16384 && v.end == 16384 + RADEON_KMS_HEAP_MAX && v.window == v.end && v.claims == 1 &&
+          v.maps == 1 && v.live == 1 && v.reserves == 1);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == r2d.memory_location && r2d.quarantines == 0 && saved_2d_intact());
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    CHECK(st.heap_first == v.first && st.heap_end == v.end);
+    /* a client's VRAM objects land in the heap */
+    CHECK(radeon_kms_open(CLIENT_A, &f) == 0);
+    unsigned inside = 0;
+    for (unsigned i = 0; i < 6; i++) {
+        unsigned h = 0, mem = 0;
+        unsigned long long gpu = 0;
+        int pinned = 0;
+        CHECK(rk_gem_create(f, 1u << 20, GEM_DOMAIN_VRAM, 0, &h) == 0 && rk_bo_where(f, h, &mem, &gpu, &pinned) == 0);
+        inside += gpu >= APER_BASE + v.first && gpu + (1u << 20) <= APER_BASE + v.end;
+    }
+    CHECK(inside == 6);
+    radeon_kms_close(f);
+    /* the last CLOSE: unloaded, then the heap unmapped and released */
+    rkb_unreserve();
+    rkb_vram(&v);
+    rkb_stats(&bs);
+    CHECK(!bs.loaded && !v.held && v.revokes == 1 && v.releases == 1 && v.live == 0);
+    /* a second OPEN reuses the boot's window; a foreign claim moves the heap */
+    env.busy_count = 3;
+    env.busy_first[2] = 1u << 20;
+    env.busy_end[2] = 2u << 20;
+    CHECK(rkb_reserve() == 0);
+    rkb_vram(&v);
+    CHECK(v.held && v.reserves == 1 && v.first == (2u << 20) && v.end <= v.window);
+    rkb_unreserve();
+    CHECK(rkb_stop() == 0 && radeon_kms_owner_state() == RADEON_KMS_IDLE);
+    rkb_vram(&v);
+    CHECK(!v.held && v.live == 0 && v.claims == v.releases);
+    rkb_forget();
+    radeon_kms_owner_reset_for_test();
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("backend vram (kms_vram.c through kms_owner.c): a refused claim holds nothing and touches nothing; the "
+           "first OPEN plans 2D part 16 KiB + DDX heap (D21 cap %u MiB), loads the module on it (BAR0 length = "
+           "window), VRAM objects inside it, MC_FB_LOCATION unchanged; the last CLOSE unmaps then releases; the "
+           "window is reused and a foreign claim moves the heap PASS\n", RADEON_KMS_HEAP_MAX >> 20);
+}
+
+static void test_mc_top(void)
+{
+    struct radeon_kms_owner_host o;
+    CHECK(radeon_kms_unbind() == 0);
+    /* The BIOS programmed MC_FB_LOCATION for the 64 MiB of VRAM while
+     * CONFIG_APER_SIZE says 128 MiB: r300_mc_program would move the top to
+     * 128 MiB and radeon2d's idle proof would lose its engine. Refused. */
+    owner_board(0x4150, RK_BUS_AGP);
+    m.reg[CONFIG_APER_SIZE / 4] = 128u << 20;
+    o = owner_host(0x4150);
+    CHECK(radeon_kms_owner_prepare(&o) == -19 && !strcmp(radeon_kms_owner_reason(), "mc_top_moves") && m.me_words == 0);
+    /* The module's BAR0 length is the owner's window: the full VRAM before
+     * round 6, the heap's end since; upstream's top is the BIOS's either way */
+    owner_board(0x4150, RK_BUS_AGP);
+    o = owner_host(0x4150);
+    o.aperture_bytes = o.heap_end;
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == r2d.memory_location && r2d.quarantines == 0 &&
+          radeon_kms_owner_state() == RADEON_KMS_LOADED);
+    CHECK(radeon_kms_owner_enter() == 0 && radeon_kms_owner_leave() == 0 && r2d.quarantines == 0);
+    CHECK(radeon_kms_owner_stop() == 0);
+    radeon_kms_owner_reset_for_test();
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("mc top: a BIOS MC_FB_LOCATION top upstream's r300_mc_program would move is refused before anything is "
+           "touched; with the module's BAR0 length the heap's end the top stays the BIOS's through load and a "
+           "session PASS\n");
+}
+
+/* Round 6, directive item 3 (R4xx): the module's r420 units on the model.
+ *  - The CP between sessions on the families radeon_asic_init binds to
+ *    r420_asic (R420, R423, RV410): every restart queues the errata RESYNC
+ *    (r420_startup: r100_cp_init then r420_cp_errata_init, r420.c 287-292)
+ *    and every stop catches it and frees its scratch register first
+ *    (r420_suspend: r420_cp_errata_fini then r100_cp_disable, r420.c
+ *    339-343); the R300 families have neither (r300.c 1422, 1472).
+ *  - The Mesa 21.3.9 r300 stream recorded on R420 0x4A49 (the R400
+ *    fragment shader path: R400_US_CODE_BANK/EXT) is accepted by
+ *    r300_cs_parse with the r420 register table and renders the triangle;
+ *    the same stream is refused on an R300-family board, whose table
+ *    (reg_srcs/r300) has neither R400 register. */
+static void r4xx_sessions(unsigned device, unsigned bus, int r420, unsigned sessions)
+{
+    struct radeon_kms_owner_host o;
+    CHECK(radeon_kms_unbind() == 0);
+    owner_board(device, bus);
+    o = owner_host(device);
+    CHECK(radeon_kms_owner_prepare(&o) == 0 && radeon_kms_owner_load() == 0 && !CSQ_RUNNING());
+    unsigned resyncs = m.resyncs, finishes = m.dc_finishes;
+    /* the load: r420_startup's RESYNC, then the park's finish */
+    CHECK(resyncs == (r420 ? 1u : 0u) && finishes == (r420 ? 1u : 0u));
+    for (unsigned i = 0; i < sessions; i++) {
+        unsigned packets0 = m.ring_packets, unmapped0 = m.unmapped;
+        if (getenv("RK_DEBUG_R4XX")) {
+            struct radeon_kms_status pre;
+            radeon_kms_status(&pre);
+            fprintf(stderr, "  %04x before session %u: q %d (%s) accel %d resets %u clock %llu us\n", device, i,
+                    pre.quarantined, pre.quarantine_reason ? pre.quarantine_reason : "-", pre.accel_working,
+                    pre.resets, m.clock_us);
+        }
+        int en = radeon_kms_owner_enter();
+        if (en || !CSQ_RUNNING()) {
+            struct radeon_kms_status kst;
+            radeon_kms_status(&kst);
+            fprintf(stderr, "  %04x session %u: enter %d state %d reason %s CP_CSQ_CNTL %08x quarantines %d (%s); "
+                    "module q %d (%s) accel %d; ring packets +%u unmapped +%u rptr %u wptr %u cp_dead %d hung %d "
+                    "scratch0 %08x\n",
+                    device, i, en, radeon_kms_owner_state(), radeon_kms_owner_reason() ? radeon_kms_owner_reason() : "-",
+                    m.reg[CP_CSQ_CNTL / 4], r2d.quarantines, r2d.reason ? r2d.reason : "-", kst.quarantined,
+                    kst.quarantine_reason ? kst.quarantine_reason : "-", kst.accel_working, m.ring_packets - packets0,
+                    m.unmapped - unmapped0, m.reg[CP_RB_RPTR / 4], m.reg[CP_RB_WPTR / 4], m.cp_dead, m.cp_hung,
+                    m.reg[SCRATCH_REG0 / 4]);
+        }
+        CHECK(en == 0 && CSQ_RUNNING());
+        CHECK(m.resyncs == resyncs + (r420 ? i + 1 : 0));
+        CHECK(radeon_kms_owner_leave() == 0 && !CSQ_RUNNING());
+        CHECK(m.dc_finishes == finishes + (r420 ? i + 1 : 0));
+    }
+    /* one scratch register, taken and given back each time (a leak would
+     * name a new one per restart and exhaust the eight after seven) */
+    CHECK(m.resync_scratch_changes == 0);
+    if (r420) CHECK(m.resync_scratch >= SCRATCH_REG0 && m.resync_scratch < SCRATCH_REG0 + 32);
+    CHECK(radeon_kms_owner_stop() == 0 && radeon_kms_owner_state() == RADEON_KMS_IDLE && saved_2d_intact() &&
+          dma_live() == 0 && r2d.cp_refusals == 0 && r2d.quarantines == 0);
+    printf("  %04x: load %u RESYNC, %u sessions -> %u RESYNC / %u DSTCACHE finishes, one scratch register %s\n",
+           device, resyncs, sessions, m.resyncs, m.dc_finishes, r420 ? "(r420 errata pair)" : "(no errata: R300 family)");
+    radeon_kms_owner_reset_for_test();
+    CHECK(radeon_kms_bind(&platform) == 0);
+}
+
+static void test_r4xx(void)
+{
+    printf("r4xx: the CP between 3D sessions with the upstream r420 suspend/resume CP pair:\n");
+    r4xx_sessions(0x4a49, RK_BUS_AGP, 1, 9);    /* R420 Radeon X800 PRO (AGP, PCI GART) */
+    r4xx_sessions(0x5549, RK_BUS_PCIE, 1, 3);   /* R423 Radeon X800 (PCIe GART) */
+    r4xx_sessions(0x5e4b, RK_BUS_PCIE, 1, 3);   /* RV410 Radeon X700 PRO */
+    r4xx_sessions(0x554d, RK_BUS_PCIE, 1, 2);   /* X800 XL (Mesa R430, Linux CHIP_R423; decision D1) */
+    r4xx_sessions(0x5d4d, RK_BUS_PCIE, 1, 2);   /* X850 XT PE (Mesa R480, Linux CHIP_R423; decision D1) */
+    /* R300 families: no errata; nine restarts each (round 6: before the
+     * write-back page joined the pair, the third RV350 restart failed) */
+    r4xx_sessions(0x4150, RK_BUS_AGP, 0, 9);    /* RV350: r300_asic */
+    r4xx_sessions(0x5b60, RK_BUS_PCIE, 0, 9);   /* RV380 (X300): r300_asic_pcie */
+    /* The R400 stream: accepted and rendered on R420, refused on R300. */
+    test_triangle_on("tests/host/radeon_kms_r420_triangle.cs", "R400 fragment shader path, 3D_DRAW_IMMD_2", 0x4a49);
+    {
+        struct radeon_kms_file *f = NULL;
+        struct replay_bo bos[16];
+        unsigned nbos = 0, n = 0, ib0;
+        CHECK(load(0x4e48, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);   /* R350, reg_srcs/r300 */
+        ib0 = m.ib_runs;
+        int r = replay_file("tests/host/radeon_kms_r420_triangle.cs", f, bos, &nbos, 0, &n);
+        CHECK(r == -22 && n == 1 && m.ib_runs == ib0);   /* the first CS refused (replay_file counts it) */
+        radeon_kms_close(f);
+        unload_and_check();
+        printf("  the R420 stream on an R350 board: refused by r300_cs_parse (%d, R400_US_CODE_BANK/EXT outside "
+               "r300_reg_safe_bm), nothing reached the CP PASS\n", r);
+    }
+    printf("r4xx (R420/R423/RV410, X800 XL/X850 of decision D1): r420 errata RESYNC per CP restart and its finish per "
+           "stop, one scratch register; the R400 Mesa stream renders on R420 and is refused on R300 PASS\n");
 }
 
 static void test_failures(void)
@@ -2182,7 +2420,12 @@ int main(int argc, char **argv)
     test_agp();
     test_owner();
     test_owner_round5();
+    /* round 6 first: test_backend's lost device keeps the backend's 3D off
+     * for the rest of this process (for the boot, as in the kernel) */
+    test_backend_vram();
+    test_mc_top();
     test_backend();
+    test_r4xx();
     test_failures();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);

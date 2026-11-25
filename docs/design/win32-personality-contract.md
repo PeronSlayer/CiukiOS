@@ -691,9 +691,10 @@ last section (the overlay where self-extracting installers append their
 payload) MUST NOT be read, hashed or copied by the loaders and MUST NOT count
 against any image size limit; the program reads it through its own file
 handle. The kernel snapshots a PE file as its loader view: offset 0 to the
-end of the headers and section table, of every section's raw data and of the
-attribute certificate table (kept so `certificate-file-bounds` is still
-checked), clipped to the file. The view, not the file, is bounded by the
+end of the headers and section table and every section's raw data, clipped
+to the file. Attribute certificates are unmapped file data, as in Wine
+10.0 `server/mapping.c:get_image_params`; execution does not perform a
+certificate trust check (fx-accinst). The view, not the file, is bounded by the
 32 MiB executable snapshot limit (see "q3exec" below).
 
 **[F5]** Malformed images MUST fail with `ERROR_BAD_EXE_FORMAT` (193) and a
@@ -2628,7 +2629,7 @@ and `arch/pic_pit.c` with the following primary sources:
 - [Microsoft PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
   and f5-02 `scripts/win32/census.py`: structural recognition accepts i386 PE32,
   GUI/CUI, up to 96 sections/16 directories, zero virtual sizes and low alignment;
-  rejects virtual overlap and checks certificate metadata as file offsets.
+  rejects virtual overlap; the SECURITY directory is unmapped file metadata.
   Beyond-EOF raw tails are zero-filled only within the validated image span,
   matching the fixture parser. Imports/relocations/TLS belong to f5-05, not spawn.
 - [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html):
@@ -2927,9 +2928,9 @@ Run reported "could not be started. Exec format error (8)", with no
 
 ### Known limits
 
-- A signed PE whose attribute certificate follows a large overlay keeps the
-  overlay inside its view (the certificate bounds rule needs it), so such a
-  file over 32 MiB is still refused.
+- fx-accinst removes the former signed-SFX limit: a certificate after a large
+  overlay does not enlarge the loader view. The 32 MiB bound still applies
+  to headers and section data. Trust consumers must read the original file.
 - `vise32ex.dll` also drives the PROGMAN DDE conversation, `dsetup.dll`
   `DirectXSetup`, `RunOnce`, the `Uninstall` key and an `unvise32.exe`
   uninstaller copied to the Windows directory; these use existing contract
@@ -3663,4 +3664,3 @@ user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
   `c05ec000` (`w32_message_call`) samples down accordingly.
 - `[3d] tasks d:desktop#48` with no input from 27-33/7-12 to a few ms/s;
   `d:desktop#53` (folder worker) from 19-31 kernel ms/s to near zero.
-

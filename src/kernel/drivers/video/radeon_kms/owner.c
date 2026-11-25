@@ -44,6 +44,8 @@ static const unsigned int saved_2d[] = {
 };
 #define SAVED (sizeof(saved_2d) / sizeof(saved_2d[0]))
 #define MC_FB_LOCATION 0x0148u
+#define CONFIG_MEMSIZE 0x00f8u   /* radeon_reg.h RADEON_CONFIG_MEMSIZE */
+#define CONFIG_APER_SIZE 0x0108u /* radeon_reg.h RADEON_CONFIG_APER_SIZE */
 #define GEN_INT_STATUS 0x0044u /* radeon_reg.h RADEON_GEN_INT_STATUS */
 #define CP_CSQ_CNTL 0x0740u    /* radeon_reg.h RADEON_CP_CSQ_CNTL */
 #define PCI_COMMAND_MASTER 4u
@@ -211,6 +213,25 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
     if (fb == 0xffffffffu || (unsigned long long)(fb & 0xffffu) << 16 != o.host.aperture_base) {
         o.reason = "fb_location_not_aperture";
         return -19;
+    }
+    /* Round 6 (design 14.2): r300_mc_program (r300.c 1350-1352) also writes
+     * the top, vram_start + mc_vram_size - 1, where mc_vram_size is
+     * max(max(BAR0 length, CONFIG_APER_SIZE), CONFIG_MEMSIZE or 8 MiB when
+     * it reads 0) (r100.c 2790-2816 r100_vram_init_sizes; the DDX programs
+     * the same, radeon_driver.c 1441-1448), limited to the BAR0 length when
+     * it would pass 4 GiB (radeon_device.c 572-576 radeon_vram_location).
+     * radeon2d's idle proof refuses an MC_FB_LOCATION that is not the one it
+     * was admitted with (radeon2d/engine.c idle_proof): a BIOS top the module
+     * would change is refused here, before anything is touched. */
+    {
+        unsigned int aper = o.host.read(o.host.ctx, CONFIG_APER_SIZE), mem = o.host.read(o.host.ctx, CONFIG_MEMSIZE);
+        if (aper == 0xffffffffu || mem == 0xffffffffu) { o.reason = "mc_unreadable"; return -19; }
+        unsigned long long size = o.host.aperture_bytes > aper ? o.host.aperture_bytes : aper;
+        unsigned long long real = mem ? mem : 8ull << 20;
+        if (real > size) size = real;
+        if (size > 0x100000000ull - o.host.aperture_base) size = o.host.aperture_bytes;
+        unsigned int top = (unsigned int)(((o.host.aperture_base + size - 1) >> 16) & 0xffffu);
+        if (!size || (fb >> 16) != top) { o.reason = "mc_top_moves"; return -19; }
     }
     /* Finding 4: the TTM VRAM manager covers the owner's 3D heap only
      * (gpu-platform-complete.md 4.4, 12.2): no heap, no 3D owner. */

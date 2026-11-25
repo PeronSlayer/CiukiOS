@@ -9,6 +9,7 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/hangdiag.h>
 #include "../../fs/vfs.h"
+#include "attempt_session.h"
 #include "../../fs/vfs_table_pages.h"
 /* fx-glacc: the boot history the DM8 Automatic Skip Driver step reads
  * (display_attempt_prepare). Weak: a fixture without the boot-status module
@@ -427,9 +428,9 @@ static int asd_rearm(char paths[][80], unsigned count, unsigned left, unsigned *
     return 0;
 }
 static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const struct pci_func *p,
-    char paths[][80], unsigned count, unsigned preserved, const struct bootstat_record *boot)
+    char paths[][80], unsigned count, unsigned preserved, const struct bootstat_record *boot, bool session)
 {
-    if (!boot->boots || (asd_boot==boot->boots && !strncmp(asd_key,paths[0],sizeof(asd_key)))) return 0;
+    if (!boot->boots || (!session && asd_boot==boot->boots && !strncmp(asd_key,paths[0],sizeof(asd_key)))) return 0;
     char record_path[80];
     if (asd_path(record_path,d->id,p->vendor,p->device)) return -EINVAL;
     unsigned left=0;
@@ -467,10 +468,12 @@ static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const s
     } else if (r.failures>=ASD_LIMIT) {
         klog("[accel] attempt disabled driver=%s pci=%04x:%04x failures=%u limit=%u since_boot=%u",
             d->id,p->vendor,p->device,r.failures,(unsigned)ASD_LIMIT,(unsigned)r.boot);
+    } else if (session && r.present && r.boot==boot->boots) {
+        /* Already counted this boot; never turn a retained session into a retry. */
     } else {
         bool blamed=(boot->blamed & (1u<<BOOTSTAT_DISPLAY))!=0, fatal=false;
         struct display_attempt_panic panic={0};
-        if (!r.exempt && blamed) {
+        if (!session && !r.exempt && blamed) {
             /* fx-glacc round 2: only a breadcrumb makes the end known. */
             fatal=true;
             struct hd_prev prev;
@@ -511,6 +514,7 @@ static int asd_evaluate(struct vfs *vfs, const struct display_driver *d, const s
         }
         r=next;
     }
+    if (session) return 0; /* Session END records its own success, independent of 2D. */
     asd_watch_set(paths[0],record_path,&r);
     asd_boot=boot->boots;
     ksnprintf(asd_key,sizeof(asd_key),"%s",paths[0]);
@@ -555,6 +559,18 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
         char record[80];
         if (asd_path(record,d->id,p->vendor,p->device)) return -EINVAL;
         if ((err=asd_clear(record))) return err;
+        /* Preserved 3D keyed markers have independent session histories.
+         * The declaration, rather than a directory scan, authorizes each clear. */
+        for (unsigned i=1; i<count; i++) {
+            size_t n=strlen(paths[i]);
+            const char *leaf=paths[i];
+            for (const char *c=paths[i]; *c; c++) if (*c=='/') leaf=c+1;
+            if (n<10 || strncmp(leaf,"accel-",6) || strncmp(paths[i]+n-4,".cfg",5)) continue;
+            if (n+sizeof(DISPLAY_ATTEMPT_RECORD_SUFFIX)-5>=sizeof(record)) return -EINVAL;
+            memcpy(record,paths[i],n-4);
+            memcpy(record+n-4,DISPLAY_ATTEMPT_RECORD_SUFFIX,sizeof(DISPLAY_ATTEMPT_RECORD_SUFFIX));
+            if ((err=asd_clear(record))) return err;
+        }
         if (!strncmp(asd_watch_key,paths[0],sizeof(asd_watch_key))) asd_watch_key[0]=0;
     }
     err=marker_write(retry,0,0,true);
@@ -592,7 +608,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
     err=retry_request(vfs,d,p,paths,count);
-    if (!err) err=asd_evaluate(vfs,d,p,paths,count,preserved,&boot);
+    if (!err) err=asd_evaluate(vfs,d,p,paths,count,preserved,&boot,false);
     for (unsigned i=0; !err && i<count; i++) {
         uint32_t size;
         err=attempt_size(paths[i],&size);
@@ -606,5 +622,52 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
 done:
     attempt_busy=false;
     (void)recovered_2d; /* 3D marker history is diagnostic even on a cold boot. */
+    return err;
+}
+
+/* Session variant of the same ASD policy. The software-only boot is named
+ * by the record's boot number, so a restart of the client cannot retry it.
+ * No worker-stack panic exemption: a session runs on the application's stack.
+ * END is durable success only after the owner proved idle and cleared BEGIN. */
+int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_func *p,
+    bool clear, bool *previous)
+{
+    if (previous) *previous=false;
+    char paths[1][80], record[80];
+    if (!p || (!clear && !previous) || key_path(paths[0],id,p->vendor,p->device) ||
+        asd_path(record,id,p->vendor,p->device)) return -EINVAL;
+    if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    if (attempt_busy) return -EBUSY;
+    struct bootstat_record boot={0};
+    if (bootstat_update_get) bootstat_update_get(&boot);
+    attempt_busy=true;
+    int err=vfs_table_open(vfs,&attempt_table,2);
+    if (err) goto done;
+    struct asd_record r;
+    uint32_t size=0;
+    if (clear) {
+        if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+        if ((err=asd_read(record,&r)) || (err=asd_clear(paths[0]))) goto out;
+        open_note(paths[0],false);
+        if (r.present) { r.phase=ASD_ACTIVATED; err=asd_write(record,&r); }
+        goto out;
+    }
+    const struct display_driver declaration={.id=id};
+    err=asd_evaluate(vfs,&declaration,p,paths,1,0,&boot,true);
+    if (err || (err=asd_read(record,&r)) || (err=attempt_size(paths[0],&size))) goto out;
+    *previous=size || (r.present && (r.failures>=ASD_LIMIT ||
+        (boot.boots && r.boot==boot.boots && r.phase!=ASD_ACTIVATED)));
+    if (*previous) {
+        klog("[accel] attempt retained driver=%s pci=%04x:%04x file=%s",id,p->vendor,p->device,paths[0]);
+        goto out;
+    }
+    if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+    if (attempt_shutdown) { err=-ECANCELED; goto out; }
+    err=marker_write(paths[0],"accel=attempt\n",14,false);
+    if (!err) open_note(paths[0],true);
+out:
+    vfs_table_close(&attempt_table);
+done:
+    attempt_busy=false;
     return err;
 }

@@ -1,0 +1,16 @@
+Linux v6.12 Trident 4DWave DX/NX / SiS 7018 and Ensoniq AudioPCI drivers
+GPL-2.0-or-later (SPDX identifiers in each source; GPL text in upstream/LICENSES/preferred/GPL-2.0).
+
+Trident driver originated by Trident <audio@tridentmicro.com> (1999).
+Maintained by Jaroslav Kysela <perex@perex.cz>.
+Trident NX memory: Jaroslav Kysela, Takashi Iwai, Scott McNab.
+AudioPCI: Jaroslav Kysela and Thomas Sailer; power management by Kurt J. Bosch.
+AK4531 codec: Jaroslav Kysela.
+Soundcard memory manager: Copyright (C) 2000 Takashi Iwai.
+See each pristine upstream file for its complete authorship and notices.
+
+The complete upstream hardware units and required helpers are compiled via
+private CiukiOS platform services. No firmware is needed. Pristine sources,
+Git blob IDs, SHA-256 manifest and a deterministic source snapshot are kept
+here. Port copies have only the changes enumerated in PATCHES.md.
+The Linux PCI ID header is source data, not a runtime driver library.

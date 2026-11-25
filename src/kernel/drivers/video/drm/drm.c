@@ -162,9 +162,13 @@ void drm_desktop_yields(struct drm_desktop_yields *out) { *out=yields; }
  * it, before the reserve and before the publication: a device lost meanwhile
  * (another thread's stop, render3d_device_lost) or a closed admission never
  * receives a client. */
-static bool drm_admits(const struct render3d_service *s,const struct ciuki_w32_render3d_args *a) {
-    return s->admission && !s->quarantined && a->generation==s->generation &&
+/* fx-savagefam: render3d_backend.drm_qualified when the backend has it. */
+static bool drm_backend_qualified(const struct render3d_service *s) {
+    return s->backend->drm_qualified ? s->backend->drm_qualified(s->device,s->generation) :
         s->backend->qualified(s->device,s->generation);
+}
+static bool drm_admits(const struct render3d_service *s,const struct ciuki_w32_render3d_args *a) {
+    return s->admission && !s->quarantined && a->generation==s->generation && drm_backend_qualified(s);
 }
 /* fx-q3exit round 3 (review finding 2): the whole OPEN transaction under the
  * exclusion, from before the reserve to the publication or the rollback.
@@ -234,7 +238,7 @@ static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_ren
         if(!fb || !pid || !s || !s->backend || !s->backend->drm ||
             !s->admission || s->quarantined || s->busy ||
             fb->generation!=s->generation ||
-            !s->backend->qualified(s->device,s->generation)) return -EACCES;
+            !drm_backend_qualified(s)) return -EACCES;
         if(!drm_info_bytes(bytes) || bytes!=a->bytes || !data ||
             a->context || (a->generation && a->generation!=s->generation) || !a->width || !a->height ||
             a->width>fb->width || a->height>fb->height) return -EINVAL;
@@ -258,7 +262,7 @@ static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_ren
     }
     if(!fb || !lease_verified || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined ||
-        !s->backend->qualified(s->device,s->generation)) return -EACCES;
+        !drm_backend_qualified(s)) return -EACCES;
     if(bytes!=a->bytes || (bytes && !data)) return -EINVAL;
     /* fx-q3exit: the client is being closed by another thread (drm_reap or
      * an accelerator stop): no request reaches its half-closed private
@@ -393,7 +397,7 @@ int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_
 {
     if(!fb || !w || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined ||
-        !s->backend->qualified(s->device,s->generation)) return -EACCES;
+        !drm_backend_qualified(s)) return -EACCES;
     /* fx-q3exit, as drm_dispatch's client requests: a user of the client. */
     if(!drm_use(s)) return -EACCES;
     struct drm_client *c=s->drm;

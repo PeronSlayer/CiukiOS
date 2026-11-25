@@ -238,6 +238,7 @@ struct ls_pattern { uint32_t first, count; };
 struct ls_tag { uint32_t hash, flags, prose_first, prose_count, key_first, key_count; };
 struct ls_key { uint32_t hash, pattern; };
 struct ls_enum { uint32_t first, count; };
+struct ls_json_key { uint32_t context, key; uint16_t cls; uint8_t kind, width; };
 #include "log_schema.inc"
 
 /* FNV-1a (the generator's fnv and fnv32). */
@@ -1178,6 +1179,113 @@ static void console_text(struct st *x,const char *s,size_t n,struct hr_scrub_sta
     program_output(x,n);
     if (state) state->kind=CL_PROGRAM;
 }
+/* HWMANIFEST.JSON uses the same value classes as the log schemas. Its
+ * context/key table is generated and checked against hwmanifest.c. Accept
+ * only the formatter's unescaped printable JSON; never restore prose or
+ * free-text exceptions from the pre-allow-list filter. RFC 8259 sections
+ * 4-7; the formatter emits complete scalar values on each physical line. */
+enum { JSON_QUOTE=0x22 };
+static const struct ls_json_key *json_key(const char *context,const char *key,size_t n)
+{
+    uint32_t c=ls_hash32(context,strlen(context)), k=ls_hash32(key,n);
+    for (size_t i=0;i<sizeof(ls_json_keys)/sizeof(ls_json_keys[0]);i++)
+        if (ls_json_keys[i].context==c && ls_json_keys[i].key==k) return &ls_json_keys[i];
+    return NULL;
+}
+static void json_scalar(struct st *x,const struct ls_json_key *key,const char *v,size_t n,int quoted)
+{
+    unsigned cls=key ? key->cls : LS_TEXT;
+    int ok=key!=NULL;
+    if (ok && !quoted && n==4 && !memcmp(v,"null",4)) { put(&x->o,v,n); return; }
+    if (ok && key->kind==4) ok=!quoted && shape_ok(LS_DEC,v,n) && digit(v[0]);
+    else if (ok && key->kind==3) ok=!quoted && ((n==4 && !memcmp(v,"true",4)) || (n==5 && !memcmp(v,"false",5)));
+    else if (ok) {
+        ok=key->kind==0 && quoted;
+        if (ok && cls==LS_HEX) {
+            ok=n>0 && n<=64 && (!key->width || n==key->width);
+            for (size_t i=0;ok && i<n;i++) if (!hexd(v[i])) ok=0;
+        }
+        if (ok && key->width==7 && cls==LS_BUSID)
+            ok=n==7 && hexd(v[0]) && hexd(v[1]) && v[2]==':' && hexd(v[3]) && hexd(v[4]) && v[5]=='.' && v[6]>='0' && v[6]<='7';
+    }
+    if (!ok) { puts_(&x->o,"\"<value>\""); x->c->kind[HR_SCRUB_TEXT]++; x->replaced++; return; }
+    if (!quoted) { put(&x->o,v,n); return; }
+    putc_(&x->o,JSON_QUOTE);
+    value_out(x,NULL,cls,v,n,0);
+    putc_(&x->o,JSON_QUOTE);
+}
+static int json_starts(const char *s,size_t n,const char *prefix)
+{ size_t k=strlen(prefix); return n>=k && !memcmp(s,prefix,k); }
+static int manifest_line(struct st *x,const char *in,size_t n)
+{
+    char context[96]="", parents[8][96]; unsigned depth=0;
+    size_t first=0; while (first<n && in[first]==' ') first++;
+    if (first==n || (in[first]!='{' && in[first]!=JSON_QUOTE && in[first]!=']' && in[first]!='}')) return 0;
+    /* Device and failure entries share id, but only device records have a
+     * bus key. A driver entry starts with name. All other lines start at
+     * a top-level key, or close an array. */
+    if (json_starts(in+first,n-first,"{\"id\":")) {
+        int bus=0;
+        for (size_t i=first;i+6<=n;i++) if (!memcmp(in+i,"\"bus\":",6)) bus=1;
+        strcpy(context,bus ? "devices" : "failures");
+    } else if (json_starts(in+first,n-first,"{\"name\":")) strcpy(context,"drivers");
+    else if (in[first]=='{' && !json_starts(in+first,n-first,"{\"schema\":")) return 0;
+    else if (in[first]==JSON_QUOTE) {
+        size_t end=first+1; while (end<n && in[end]!=JSON_QUOTE) end++;
+        if (end==n || !json_key("",in+first+1,end-first-1)) return 0;
+    }
+    size_t mark=x->o.n; unsigned rep=x->replaced; struct hr_scrub_counts saved=*x->c;
+    const struct ls_json_key *key=NULL;
+    char next[96]="";
+    for (size_t i=0;i<n;) {
+        unsigned char c=(unsigned char)in[i];
+        if (c==' ') { putc_(&x->o,in[i++]); continue; }
+        if (c=='{' || c=='[') {
+            if (depth==8) goto invalid;
+            strcpy(parents[depth++],context);
+            if (i!=first) {
+                if (key && ((c=='{' && key->kind==1) || (c=='[' && key->kind==2))) strcpy(context,next);
+                else strcpy(context,"*");
+            }
+            putc_(&x->o,in[i++]); key=NULL; continue;
+        }
+        if (c=='}' || c==']') {
+            if (depth) strcpy(context,parents[--depth]);
+            else context[0]=0;  /* an array opened on the preceding line */
+            putc_(&x->o,in[i++]); key=NULL; continue;
+        }
+        if (c==',') { putc_(&x->o,in[i++]); key=NULL; continue; }
+        if (c==JSON_QUOTE) {
+            size_t a=++i;
+            while (i<n && in[i]!=JSON_QUOTE) {
+                if ((unsigned char)in[i]<32 || (unsigned char)in[i]>=127 || in[i]=='\\') goto invalid;
+                i++;
+            }
+            if (i==n) goto invalid;
+            size_t len=i-a; i++;
+            if (i<n && in[i]==':') {
+                key=json_key(context,in+a,len);
+                if (key) {
+                    putc_(&x->o,JSON_QUOTE); put(&x->o,in+a,len); puts_(&x->o,"\":");
+                    int k=snprintf(next,sizeof(next),"%s%s%.*s",context,*context ? "." : "",(int)len,in+a);
+                    if (k<0 || (size_t)k>=sizeof(next)) goto invalid;
+                } else { puts_(&x->o,"\"<key>\":"); x->c->kind[HR_SCRUB_TEXT]++; x->replaced++; strcpy(next,"*"); }
+                i++;
+            } else { json_scalar(x,key,in+a,len,1); key=NULL; }
+            continue;
+        }
+        size_t a=i;
+        while (i<n && in[i]!=',' && in[i]!=']' && in[i]!='}' && in[i]!=' ') i++;
+        if (i==a) goto invalid;
+        json_scalar(x,key ? key : json_key(context,"",0),in+a,i-a,0);
+        key=NULL;
+    }
+    return 1;
+invalid:
+    x->o.n=mark; x->replaced=rep; *x->c=saved;
+    return 0;
+}
+
 static void scrub(struct st *x,const char *in,size_t n,struct hr_scrub_state *state,int continuation)
 {
     if (continuation && state && state->kind!=CL_NONE) {
@@ -1231,7 +1339,7 @@ static void scrub(struct st *x,const char *in,size_t n,struct hr_scrub_state *st
         if (state) { state->kind=CL_RECORD; state->tag=(unsigned)(t-ls_tags); }
         return;
     }
-    if (hardware_line(x,s,left)) return;
+    if (manifest_line(x,s,left) || hardware_line(x,s,left)) return;
     t=ls_tag_find("",0);
     if (t) {
         record(x,t,s,left);

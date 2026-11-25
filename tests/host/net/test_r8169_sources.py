@@ -1,4 +1,8 @@
-"""Pinned donor integrity and exact early-chip PHY script preservation."""
+"""Pinned donor integrity and frozen translation-reference comparisons.
+
+The compiled original-unit XID/PHY/native callback evidence is in netlinux_run.py.
+These retained oracles keep the independent pre-migration reference meaningful.
+"""
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
 import json
@@ -15,7 +19,9 @@ VENDOR = ROOT / 'third_party/linux-r8169-6.12'
 
 class R8169Sources(unittest.TestCase):
     def test_every_xid_against_upstream_admission(self):
-        """Execute the production decoder; the donor table is the oracle.
+        """Execute the frozen reference decoder; the donor table is the oracle.
+
+        netlinux_run.py separately executes the production original-unit decoder.
 
         PCI aliases alone cannot distinguish later chips sharing 8168.
         Include unknown XIDs and all ignored/reserved TxConfig bits, rather
@@ -32,7 +38,7 @@ class R8169Sources(unittest.TestCase):
         refused = model.split('later_xids[] = {', 1)[1].split('};', 1)[0]
         self.assertEqual({int(x, 16) for x in re.findall(r'0x[0-9a-f]+', refused)},
                          {value for mask, value, version in records if version > 6})
-        port = (ROOT / 'src/kernel/drivers/net_r8169.c').read_text()
+        port = (ROOT / 'tests/host/net/reference/net_r8169.c').read_text()
         decoder = 'static unsigned r69_version(' + port.split(
             'static unsigned r69_version(', 1)[1].split('\n}', 1)[0] + '\n}\n'
         program = '#include <stdint.h>\n#include <stdio.h>\n#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))\n'
@@ -90,7 +96,7 @@ int main(void)
     def test_first_pcie_source_paths(self):
         main = (VENDOR / 'upstream/r8169_main.c').read_text()
         phy = (VENDOR / 'upstream/r8169_phy_config.c').read_text()
-        port = (ROOT / 'src/kernel/drivers/net_r8169.c').read_text()
+        port = (ROOT / 'tests/host/net/reference/net_r8169.c').read_text()
         entry = re.search(r'\[RTL_GIGA_MAC_VER_11\]\s*=\s*\{([^}]+)\}', main)[1]
         self.assertRegex(entry.strip(), r'^"[^"]+"$')  # no firmware operand
         self.assertRegex(main, r'0x7c8, 0x300,\s*RTL_GIGA_MAC_VER_11')
@@ -185,7 +191,7 @@ int main(void)
             for name in expression.strip().split('|'):
                 flags |= int(defines[name.strip()], 16)
             expected.append((int(identity, 16), flags, 1))
-        port = (ROOT / 'src/kernel/drivers/net_forcedeth.c').read_text()
+        port = (ROOT / 'tests/host/net/reference/net_forcedeth.c').read_text()
         selectors = port.split('static bool nf_match(', 1)[1].split('static bool nf_idle(', 1)[0]
         program = '#include <stdio.h>\n#include <ciuki/registry.h>\n'
         program += '\n'.join('#define ' + name + ' ' + value for name, value in defines.items()) + '\n'
@@ -288,7 +294,7 @@ int main(void)
 
     def test_early_tally_layout_matches_upstream(self):
         upstream = (VENDOR / 'upstream/r8169_main.c').read_text()
-        port = (ROOT / 'src/kernel/drivers/net_r8169.c').read_text()
+        port = (ROOT / 'tests/host/net/reference/net_r8169.c').read_text()
         original = upstream.split('struct rtl8169_counters {', 1)[1].split('/* new since RTL8125 */', 1)[0]
         expected = [(int(bits), name) for bits, name in re.findall(r'__le(\d+)\s+(\w+)\s*;', original)]
         copied = port.split('struct r69_counters {', 1)[1].split('};', 1)[0]

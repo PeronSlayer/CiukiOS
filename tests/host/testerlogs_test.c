@@ -256,6 +256,7 @@ static const char boot0_head[]=
     "[display] capture presenter_waits=3 ms=12 result=0 user=Mario\n"
     "[3d] admission source=functional_cache generation=2 width=1024 height=768 probe=skipped hardware=1\n"
     "[audio] cmipci model=55 playback=stereo48k capture=copied legacy=disabled\n"
+    "[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 user=Mario\n"
     "[net] dhcp state=bound iface=en0 ip=192.168.1.37 gw=192.168.1.1\n";
 static const char boot1_failed_next[]=
     "[hangdiag] previous boot: hardware watchdog reset after 3D (quake3.e) end=2 phase=3d event=2\n"
@@ -337,6 +338,7 @@ static void test_bundle(const char *zip_path)
     const struct entry *b=find(e,n,"BOOT/BOOT.LOG");
     assert(b->n>=200*1024 && strstr(b->data,"process=files owner=<program> file=<path> result=-16"));   /* the filtered lines are shorter */
     const struct entry *sf=find(e,n,"LOGS/SFC.LOG"); assert(strstr(sf->data,"read error -5 after 30 bytes"));
+    assert(strstr(b->data,"[vmwaresvga] ddx start result=0 reason=ready mode=1024x768x32 <key>=<value>"));
     const struct entry *st=find(e,n,"STATE/STATE.TXT"); assert(strstr(st->data,"Not collected: error -38"));
     const struct entry *hw=find(e,n,"HARDWARE/CIUKIREP.TXT"); assert(strstr(hw->data,"CiukiOS Hardware Report") && strstr(hw->data,"[CPU]"));
     const struct entry *rec=find(e,n,"STATE/RECORDS.TXT");

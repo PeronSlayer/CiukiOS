@@ -171,10 +171,10 @@ int w32_pe_validate(const struct ciuki_file *f, struct w32_image *im)
         int err = read_file(f, o + 96 + i * 8, directory, 8);
         if (err) return err;
         uint32_t r = pe32(directory), n = pe32(directory + 4);
-        if (n) {
-            if (i == 4) PE_CHECK(!(r & 7) && r <= f->bytes && n <= f->bytes - r, "certificate-file-bounds");
-            else PE_CHECK(r && r <= im->bytes && n <= im->bytes - r, "directory-image-bounds");
-        }
+        /* SECURITY is a file offset, ignored by image mapping (Wine's
+         * get_image_params). Trust/file readers validate certificates on
+         * the original file; a loader view intentionally omits them. */
+        if (n && i != 4) PE_CHECK(r && r <= im->bytes && n <= im->bytes - r, "directory-image-bounds");
         im->directories[i * 2] = r; im->directories[i * 2 + 1] = n;
     }
     PE_CHECK(!im->directories[29],"unsupported-runtime"); /* CLR header */

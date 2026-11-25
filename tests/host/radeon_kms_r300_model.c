@@ -61,6 +61,7 @@ enum {
     SC_HYPERZ_EN = 0x43a4, SC_CLIP_0_A = 0x43b0, SC_CLIP_RULE = 0x43d0, SC_SCISSOR0 = 0x43e0, SC_SCISSOR1 = 0x43e4,
     SC_EDGERULE = 0x43a8,
     US_CONFIG = 0x4600, US_CODE_OFFSET = 0x4608, US_CODE_ADDR_0 = 0x4610, US_OUT_FMT_0 = 0x46a4,
+    R400_US_CODE_BANK = 0x46b8, R400_US_CODE_EXT = 0x46bc,
     US_ALU_RGB_ADDR_0 = 0x46c0, US_ALU_ALPHA_ADDR_0 = 0x47c0, US_ALU_RGB_INST_0 = 0x48c0,
     US_ALU_ALPHA_INST_0 = 0x49c0, FG_FOG_BLEND = 0x4bc0, FG_ALPHA_FUNC = 0x4bd4, FG_DEPTH_SRC = 0x4bd8,
     US_ALU_CONST_R_0 = 0x4c00,
@@ -313,6 +314,15 @@ static int check_state(struct r3d *m)
     /* US: [R3XX] US_CONFIG (3516): NLEVEL 2:0, FIRST_TEX 3. */
     if (R(m, US_CONFIG) & 8u) unsupported(m, "US texture instructions (US_CONFIG.FIRST_TEX)");
     if (R(m, US_CONFIG) & 7u) unsupported(m, "US indirection levels (US_CONFIG.NLEVEL %u)", R(m, US_CONFIG) & 7u);
+    /* fx-r300 round 6, R4xx: the extended fragment shader registers Mesa
+     * 21.3.9 writes on is_r400 chips (r300_fs.c 331-336, 347-349, 388-391;
+     * Mesa r300_reg.h 2153-2172: US_CODE_BANK bank 3:0, R390_MODE_ENABLE 4;
+     * US_CODE_EXT the MSBs of the ALU offsets/sizes). Bank 0 without R390
+     * mode and a zero extension address the R300 instruction store the
+     * model runs; R390 mode (more than 64 ALU instructions) is not modelled. */
+    if (R(m, R400_US_CODE_BANK) & 0x1fu) unsupported(m, "R400 US code bank/R390 mode (US_CODE_BANK 0x%x)",
+                                                     R(m, R400_US_CODE_BANK));
+    if (R(m, R400_US_CODE_EXT)) unsupported(m, "R400 US_CODE_EXT 0x%x", R(m, R400_US_CODE_EXT));
     uint32_t out = R(m, US_OUT_FMT_0);                                                              /* [R3XX] 3547 */
     if ((out & 0x1f) != 0 && (out & 0x1f) != 15) unsupported(m, "US_OUT_FMT_0 format %u", out & 0x1f);
     if ((out >> 16) & 0xf) unsupported(m, "US_OUT_FMT_0.OUT_SIGN");

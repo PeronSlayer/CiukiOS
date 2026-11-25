@@ -27516,6 +27516,26 @@
          ["5e50b766b0d359526fa20ead002e83d413cfddaac087594a1c300d3c7576dd12", [100]]
        ]}
     ],
+    "src/kernel/drivers/audiomore/awe_bank.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["14b3ed08af936126e8a9b0ed3f46b54cd262351f2ee0a515e3817cb3703c83cf", [16]]
+       ]}
+    ],
+    "src/kernel/drivers/audiomore/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d1b76f9dc7b237c47c7f2a19df144d9893149bfe70231a39acebecb2eda7dd79", [24]]
+       ]}
+    ],
+    "src/kernel/drivers/audiomore/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["3ee9fd90a95518b6f8e26f544150341595726108c6e8ea41c6b38f1433995452", [114]],
+         ["893ce6df1a4471829575843de0d8e2ef23a577fe04343e9af4b3fc26ca31f00f", [113]],
+         ["6180082a384214db6beab20637e058edec4603d18b64821f7c2861e929f98128", [112]]
+       ]}
+    ],
     "src/kernel/drivers/audioroute/compat/route_linux.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -27532,6 +27552,26 @@
          ["644d81d830dd400aac6d8ec9a33e656cdf4c6e57469492ec762af6a8f8067c59", [320]],
          ["9e3ec050b1b489cc66b6a4e3c895972da29fa9b79680a6ca120dc8d4455cab9b", [255]],
          ["351b0f1870f734dc12ce9db00ba31ca8331e961449f2734c8f3f2e41421b98d8", [150]]
+       ]}
+    ],
+    "src/kernel/drivers/audiotrident/compat/at_linux.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["42568d286c8f924f7779f61a4681e3186c07bc0a9a560c08e573ec9827618a93", [196]]
+       ]}
+    ],
+    "src/kernel/drivers/audiotrident/native.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c905bcbc65b42be8d19314ee224fd1dd73ae929821289c8873f276b1025697a9", [148]],
+         ["f15ec4832b7004cd420013eb28f5bf572737e4c4487e88f8114d7fc0a1a93441", [147]]
+       ]}
+    ],
+    "src/kernel/drivers/audiotrident/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["67a609849922ecdf379dad32a48996c242c4612d8e1238c56ef3a2fdbf1dda0a", [108]],
+         ["911ac3d2e73134f9cc84c8edc7ff6f49f47c622be48a2e1a2738ae2d9a8c4941", [107]]
        ]}
     ],
     "src/kernel/drivers/cmipci.c": [
@@ -27609,11 +27649,6 @@
     "src/kernel/drivers/es137x.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["04fe0d8ad516d0c2d807c0af7e58e417f5542b6e45cffceed2e3ebdac6f14d8e", [169]],
-         ["7ac639f5e99d3d5104a5197628bab40ac041e20ad2bcb3d59449cbf7dfc5aa69", [172]],
-         ["8ee79c1e708d7f9829ae9050f7810033f7fc7c2772b911e32effcbf46b944e11", [226]],
-         ["c6600bba12278462f1a8a194f5d2e68ab31705d86893ea4a4d10327acabd199f", [227]],
-         ["d8048a1edfdb9ef310ade753080fc523f3e2e128239f56d63cabfe5a5931e3d1", [171]]
        ]}
     ],
     "src/kernel/drivers/fbdev.c": [
@@ -27944,11 +27979,6 @@
     "src/kernel/drivers/trident.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0a8697343263aaf0683d90c89e9e568f0204f7f9766ac8dd4b17671e8cc434f7", [168]],
-         ["893257d332a0280b8cedba646efe19018cd5a5773de0f5918b44cca6da30827b", [145]],
-         ["90f1c2270d8a5ac9fab4cb31ef0748de80bd0b9b99b2fe552529b049cd37b85a", [179]],
-         ["dac79eab002cd4506ef766773681af6d83edf2cee70b00e62930ec05215fbfa6", [180]],
-         ["f90bd8949cc7cc9439aeeb764bc0125f8d2b325d717de4430a7997a7502e4eec", [167]]
        ]}
     ],
     "src/kernel/drivers/via82xx.c": [
@@ -28729,6 +28759,8 @@
     "src/kernel/drivers/video/s3savage/savage3d_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["53941effd89c76f0898ccc40d5a02e8fdc09dfe947fd5b59533975f85ba49189", [2991]],
+         ["159d7f9214f4ff915d0adbbef645a7feaa81e7f8add496e2becb32b6904cd1a8", [1894]],
          ["0421d932dc843e898fc25ce7cf3664147b3d21d9edf6be184c1fc396cf892a27", [694]],
          ["1e8233277137f07df1f825e6ba25c7304c9f1519e2a16154f02e160cd5f50c04", [1779]],
          ["2fa4166af7e823121ba8cd2598d1c48517743a26a8dee280b570e7d578ea30b9", [518]],
@@ -28785,6 +28817,13 @@
          ["be37df17dc09603e42a4243aae839eede25afdec99ae0a41558fd44b63d8f30c", [2647]],
          ["77553c387ce008a3da67159f62ed7c84c4a3f59ac509017be8502d6996787cc7", [1201]],
          ["913dde95be0e31da1f0790e1b219d797827ec2a2847d16858de09ba26f4fda76", [1200]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3savage/savage_family.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9ca9b5a90044e235253ed285a0489bc23044037d344fc147a72ea9ecc8d67ee4", [102]],
+         ["1cef8f0b0fda38100a9a5342874b52cc7841e663301209af87575375a2024c32", [101]]
        ]}
     ],
     "src/kernel/drivers/video/s3trio64/registers.h": [

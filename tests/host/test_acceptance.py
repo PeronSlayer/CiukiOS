@@ -4240,6 +4240,23 @@ class RunnerIntegrationTests(unittest.TestCase):
             result, _ = self.run_case(c, records=['L:CPU signature=1'])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
 
+    def test_large_installer_diagnostics_keep_complete_lines_and_a_bound(self):
+        # Wise emits normal, distinct file probes while copying thousands
+        # of files. The former 4 MiB total was reported as a broken line.
+        c = case(id='diagnostics', timeout=60, serial_log_bytes=8*1024**2,
+                 steps=[{'name': 'go', 'wait': '^DIAGNOSTICS_DONE$'}])
+        lines = ['[win32] file-fail api=GetFileAttributes path=' + 'x'*450] * 9000
+        result, directory = self.run_case(c, records=[], delayed_records=[*lines, 'DIAGNOSTICS_DONE'], delay=.1)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        length = (directory/'serial.log').stat().st_size
+        self.assertGreater(length, res.LOG_CAP)
+        self.assertLessEqual(length, c['serial_log_bytes'])
+        # The same complete lines with the default budget fail honestly.
+        c.pop('serial_log_bytes')
+        result, _ = self.run_case(c, records=[], delayed_records=[*lines, 'DIAGNOSTICS_DONE'], delay=.1)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('serial log cap reached', result['reason'])
+
     def test_disk_absence_probe_through_runner(self):
         spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)']}
         c = case(id='uninst', timeout=60, disk=spec, steps=[{'name': 'go', 'check': 'uninstall', 'wait': '^L:CPU signature='}])

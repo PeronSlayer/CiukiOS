@@ -759,16 +759,62 @@ int radeon_kms_idle(void)
 
 /* Round 5 (review finding 1): the upstream CP stop and restart of r300's
  * suspend/resume (r300.c r300_suspend -> r100_cp_disable; r300_resume ->
- * r300_startup -> r100_cp_init(rdev, 1024 * 1024)). */
+ * r300_startup -> r100_cp_init(rdev, 1024 * 1024)).
+ * Round 6 (directive item 3): on the families radeon_asic_init binds to
+ * r420_asic (CHIP_R420, CHIP_R423, CHIP_RV410; radeon_asic.c 2356-2365) the
+ * upstream pair is r420's: r420_suspend runs r420_cp_errata_fini (the
+ * DSTCACHE finish that catches the RESYNC, the resync scratch register
+ * freed) before r100_cp_disable (r420.c 339-343), and r420_startup queues
+ * the RESYNC with r420_cp_errata_init right after r100_cp_init (r420.c
+ * 287-292). Without them every restart after the load ran without the
+ * errata RESYNC the R420/RV410 CP needs while the 2D engine is busy.
+ * Round 6 (found by the R4xx session tests): the pair also carries the
+ * write-back page. Suspend disables it (radeon_wb_disable: r300.c 1473,
+ * r420.c 344) and resume re-initialises it before the CP (radeon_wb_init,
+ * which clears the page: radeon_device.c 494; r300.c 1402, r420.c 267),
+ * then restores the fence location (radeon_fence_driver_start_ring rewrites
+ * last_seq and re-takes its scratch register: radeon_fence.c 816-853;
+ * r300.c 1406, r420.c 273). Without the clear, the CP's write-back copy of
+ * the ring's read pointer keeps the previous session's value after
+ * r100_cp_init forces the hardware pointer to 0 (r100.c 1188-1192; the CP
+ * refreshes the copy per fetched block, 1151-1153), radeon_ring_free_size
+ * reads it (r100_gfx_get_rptr, r100.c 1072-1083) and the third restart of
+ * an RV350 could not lock the ring. GART and the interrupt handler stay up
+ * between sessions (upstream's suspend also disables them: the device
+ * sleeps there, not here). */
+void ciuki_radeon_kms_r420_cp_errata_init(struct radeon_device *rdev);
+void ciuki_radeon_kms_r420_cp_errata_fini(struct radeon_device *rdev);
+
+static bool r420_family(const struct radeon_device *rdev)
+{
+    return rdev->family == CHIP_R420 || rdev->family == CHIP_R423 || rdev->family == CHIP_RV410;
+}
+
 static int park_call(void *arg)
 {
-    r100_cp_disable(arg);
+    struct radeon_device *rdev = arg;
+    if (r420_family(rdev)) ciuki_radeon_kms_r420_cp_errata_fini(rdev);
+    r100_cp_disable(rdev);
+    radeon_wb_disable(rdev);
     return 0;
 }
 
 static int unpark_call(void *arg)
 {
-    return r100_cp_init(arg, 1024 * 1024);
+    struct radeon_device *rdev = arg;
+    int r = radeon_wb_init(rdev);
+    if (!r) r = radeon_fence_driver_start_ring(rdev, RADEON_RING_TYPE_GFX_INDEX);
+    if (!r) r = r100_cp_init(rdev, 1024 * 1024);
+    if (!r && r420_family(rdev)) ciuki_radeon_kms_r420_cp_errata_init(rdev);
+    return r;
+}
+
+/* The LOST teardown's stop: r100_cp_disable alone (no ring traffic on a
+ * device that may be unreachable; the module is unloaded next). */
+static int halt_call(void *arg)
+{
+    r100_cp_disable(arg);
+    return 0;
 }
 
 int radeon_kms_cp_park(void)
@@ -810,7 +856,7 @@ int radeon_kms_cp_parked(void) { return dev.parked; }
 void radeon_kms_cp_halt(void)
 {
     if (!dev.ld || !dev.rdev) return;
-    (void)linuxdrm_call(park_call, dev.rdev);
+    (void)linuxdrm_call(halt_call, dev.rdev);
     dev.parked = true;
 }
 

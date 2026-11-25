@@ -661,3 +661,72 @@ and the 4 KiB frame limit. Pre-existing reds outside this lane:
 `test_display_driver_names.py` `test_generic_sources` on
 `src/kernel/drivers/video/radeon_kms` and `sdk/gallium/r300.c` (no hwreport
 line).
+
+
+## Integration round (2026-11-25)
+
+The integration combines the round-4 allow-list with fx-hwhook's
+`HARDWARE/HWMANIFEST.JSON` and fx-integfix1's `[vmwaresvga]` records.
+The five conflicted files retain the round-4 filter and both lanes' tests.
+`build_desktop.py` links both `uninstall.c` and `hwmanifest.c`.
+
+The manifest has a context/key schema in `scripts/gen_log_schema.py`, emitted
+into the existing generated `log_schema.inc`. The generator checks every
+formatter key against this declaration. Each scalar passes the same value
+classes as log records, with fixed-width hexadecimal PCI/USB identifiers,
+CPUID/register/hash fields, a bounded bus location, decimal counters, booleans,
+fixed enums, hardware strings, dates and modules with provenance. Free-text
+binding/failure reasons and driver descriptions are replaced in full. Unknown
+keys and their values are replaced. Numeric array elements have their class in
+the same schema. The line reader handles the formatter's bounded, unescaped
+printable JSON fragments; it never restores the old tag/prose trust table.
+
+`[vmwaresvga]` gets the schema derived from its actual driver record formats.
+The ZIP fixture verifies its boot record and privacy treatment. Existing
+hwhook fixtures keep their identity/identifier assertions; their expected
+partial text redactions now require full replacements, as round 4 requires.
+A generated wrong-class JSON fixture covers every declared manifest field;
+explicit cases cover nested mode arrays, hardware names, USB ids, all PCI
+identity fields, malformed hex widths/prefixes, and free-text reasons that
+happen to equal source words. The native collector ZIP is parsed as JSON and
+ingested by `hwledger.py` with its revision evidence intact.
+
+The display-name inventory now recognises the integrated private Radeon KMS
+driver directory and the exact R300 Gallium adapter file. Generic files still
+reject those names. Its exact audio-owner declaration follows the expanded
+integrated device list; the obsolete scrub.c tag exemption stays removed.
+
+Primary sources checked for this integration:
+
+- Windows 98 Resource Kit, chapter 27, “Troubleshooting Tools,” Table 27.1,
+  “Using Microsoft System Information” and “Viewing, Saving, and Printing
+  Information”: read-only `build/rskt/wrkc27_2.htm` in the owner's checkout.
+  MSInfo saves hardware/driver information locally; its file types include
+  report archives and Dr. Watson logs. Decision: keep machine-readable
+  hardware identity with the existing local diagnostic bundle; no upload.
+- [Microsoft: Identifiers for PCI devices](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices):
+  vendor/device/subsystem identifiers are four hexadecimal digits, revision
+  two. Preserve those complete fields independently of account identities.
+- [Microsoft: Standard USB identifiers](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/standard-usb-identifiers):
+  VID/PID are four-digit hexadecimal identifiers. Preserve them as ids,
+  rather than treating their contents as user text.
+- [RFC 8259, sections 4–7](https://www.rfc-editor.org/rfc/rfc8259.html):
+  objects, arrays and scalar JSON types. Keep the formatter's structure and
+  filter values by declared context/type; no blanket JSON-line exemption.
+
+Verification commands, results, sandbox exceptions and lead reruns are in
+`build/codex/testerlogs-report.md`, “Integration round,” also appended to
+`build/codex/fx-testerlogs-report.md`. No ABI/SDK header or kernel implementation
+changed; no new panic path or vendored source. Integration remains unstaged
+for the lead to review and complete.
+
+All four requested integration suites passed: testerlogs 10 tests, display
+names 4, hardware ledger 14, Setup 147 PASS lines / 68 unchanged frame goldens.
+All 26 hwreport/Setup C files compiled for i686 with warnings as errors.
+The integrated Control Panel catalog needed one Italian entry before Setup
+could compile the catalogs. The final localization gaps suite passes 13
+checks. Its quote-literal adjustment in scrub.c changes no runtime bytes:
+i686 objects before/after match after stripping debug information. The final
+schema freshness and scoped whitespace checks pass. LeakSanitizer/H1 reruns
+outside the sandbox are listed in the report; no new integration decision is
+needed. The original report-destination placeholder stays pending.

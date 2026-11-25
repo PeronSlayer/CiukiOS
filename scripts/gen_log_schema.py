@@ -71,6 +71,64 @@ UNTAGGED_WRITERS = (
     "sdk/libsetup/txn.c", "apps/setup/install.c", "apps/desktop/firstboot.c",  # SETUP.LOG
     "src/kernel/fs/update_manifest.c", "src/kernel/fs/update.c",         # BASE.TXT
 )
+# HWMANIFEST.JSON is built in pieces, rather than printf record lines. Its
+# schema is context-specific: device vendor is a PCI/USB id, SMBIOS vendor
+# is hardware text, a failure reason is always free text. The source-key
+# coverage check below rejects new formatter keys without a declaration.
+MANIFEST_SCHEMA = {
+    "": {"schema": ("ciukios-hwmanifest/1",),
+         **dict.fromkeys(("build", "cpu", "memory", "smbios", "display", "network", "power", "inventory"), "object"),
+         **dict.fromkeys(("devices", "drivers", "failures"), "array")},
+    "build": {"kernel_build": "text", "build_txt": ("ok", "missing", "oversized", "unreadable", "unavailable", "malformed"),
+              "source_commit": "hex40", "source_dirty": ("0", "1"), "kernel_elf_sha256": "hex64",
+              "build_manifest_id": "hex64", "build_date": "date"},
+    "cpu": {"vendor": "hardware", "brand": "hardware", "cache": "object",
+            **dict.fromkeys(("family", "model", "stepping", "brand_index"), "dec"),
+            **dict.fromkeys(("signature", "extended_max", "features_edx", "features_ecx"), "hex8")},
+    "cpu.cache": dict.fromkeys(("source", "l1d_kb", "l1i_kb", "l2_kb", "l3_kb"), "dec"),
+    "memory": dict.fromkeys(("source", "ranges", "unknown", "usable", "reserved", "acpi_reclaim", "acpi_nvs", "bad"), "dec"),
+    "smbios": dict.fromkeys(("vendor", "product", "bios_vendor", "bios_version", "bios_date"), "hardware"),
+    "display": {**dict.fromkeys(("pci_vendor", "pci_device", "vbe_version"), "hex4"),
+                **dict.fromkeys(("vram_bytes", "mode_count"), "dec"),
+                **dict.fromkeys(("oem", "vendor", "product"), "hardware"),
+                "mode": "numbers", "engine": "object", "monitor": "object"},
+    "display.engine": {**dict.fromkeys(("driver", "quarantined", "generation", "operations", "fallbacks"), "dec"),
+                       "capabilities": "hex8", "path": ("software", "hardware")},
+    "display.monitor": {"flags": "hex8", "edid_valid": "bool", "panel": "bool", "manufacturer": "hardware",
+                        "product": "hex4", "name": "hardware", "year": "dec", "hz": "numbers", "native": "numbers", "timings": "dec"},
+    "network": {"present": "dec", "driver": "module", "link": "dec", "state": "dec"},
+    "power": {"provider": ("acpi", "apm", "none"), **dict.fromkeys(("ownership", "error", "batteries"), "dec")},
+    "inventory": {"generation": "dec", "flags": "hex", "truncated": "bool", "count": "dec"},
+    "devices": {"id": "dec", "bus": ("legacy", "pci", "loader", "usb", "unknown"), "location": "location",
+                **dict.fromkeys(("vendor", "device", "subsystem_vendor", "subsystem_device"), "hex4"),
+                "revision": "hex2", "class": "hex6", "flags": "hex", "name": "hardware",
+                "kind": ("system", "display", "keyboard", "mouse", "disk", "cdrom", "sound", "network", "port", "unknown"),
+                "state": ("ready", "absent", "quarantined", "firmware_first"),
+                "driver": "module", "driver_name": "text", "binding": "text",
+                **dict.fromkeys(("accel_ready", "native_used", "cpu_ready"), "dec")},
+    "drivers": {"name": "module", "build": "version", "bound": "dec", "state": "dec"},
+    "failures": {"id": "dec", "kind": ("device", "display_engine"), "state": ("absent", "quarantined"),
+                 "driver": "module", "reason": "text"},
+}
+
+
+def check_manifest_keys():
+    source = Source("apps/hwreport/hwmanifest.c", (ROOT / "apps/hwreport/hwmanifest.c").read_text())
+    emitted = set()
+    for token in source.toks:
+        if token.kind == "S":
+            emitted.update(re.findall(r'"([a-z_][a-z_0-9]*)":', token.value))
+    for i, token in enumerate(source.toks):
+        if token.text == "key_str" and i + 1 < len(source.toks) and source.toks[i + 1].text == "(":
+            args = source.args(i + 1)
+            if len(args) > 1:
+                a, b = args[1]
+                if b - a == 1 and source.toks[a].kind == "S":
+                    emitted.add(source.toks[a].value)
+    declared = {key for keys in MANIFEST_SCHEMA.values() for key in keys}
+    if emitted != declared:
+        raise SystemExit(f"manifest schema keys: undeclared={sorted(emitted-declared)}, stale={sorted(declared-emitted)}")
+
 # Lines that no C format string writes: BUILD.TXT (scripts/build_identity.py).
 MANUAL = {
     "": [
@@ -1219,6 +1277,26 @@ def render(schema, numbered, words):
         lists.extend(prose); keys.extend(key_rows)
     if len({t[0] for t in tags}) != len(tags):
         raise SystemExit("tag hash collision")
+    check_manifest_keys()
+    manifest_rows = []
+    for context, keys_ in sorted(MANIFEST_SCHEMA.items()):
+        for key, desc in sorted(keys_.items()):
+            width = 0
+            kind = 0  # JSON string
+            if isinstance(desc, tuple):
+                cls = class_id(schema.enum(desc))
+            elif desc in ("object", "array", "numbers", "bool", "dec"):
+                kind = {"object": 1, "array": 2, "numbers": 2, "bool": 3, "dec": 4}[desc]
+                if desc == "numbers":
+                    manifest_rows.append((fnv32(context + "." + key), fnv32(""), class_id("dec"), 4, 0))
+                cls = class_id("dec")
+            else:
+                if desc.startswith("hex"):
+                    width = int(desc[3:] or "0"); desc = "hex"
+                elif desc == "location":
+                    width = 7; desc = "busid"
+                cls = class_id(desc)
+            manifest_rows.append((fnv32(context), fnv32(key), cls, kind, width))
     enum_rows, enum_values = [], []
     for values, _ in sorted(schema.enums.items(), key=lambda kv: kv[1]):
         hashed = sorted({fnv(v.encode("latin-1", errors="replace")) for v in values})
@@ -1239,6 +1317,8 @@ def render(schema, numbered, words):
         f"#define LS_TAGS {len(tags)}u",
         f"#define LS_ENUMS {len(enum_rows)}u",
         f"#define LS_LEXICON {len(lexicon_values)}u",
+        "static const struct ls_json_key ls_json_keys[]={",
+        rows(manifest_rows, 3, lambda r: "{0x%08xu,0x%08xu,%d,%d,%d}" % r), "};",
         "static const uint64_t ls_part_hash[]={", rows(parts_hash, 4, lambda h: "0x%016xull" % h), "};",
         "static const uint32_t ls_part_meta[]={", rows(parts_meta, 12, lambda m: "0x%x" % m), "};",
         "static const struct ls_pattern ls_patterns[]={", rows(patterns, 8, lambda p: "{%d,%d}" % p), "};",

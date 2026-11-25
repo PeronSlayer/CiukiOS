@@ -18,6 +18,7 @@
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/radeon2d/engine.h"
 #include "src/kernel/drivers/video/radeon2d/kms_owner.h"
+#include "src/kernel/drivers/video/radeon2d/kms_vram.h"
 #include "radeon_kms_backend_glue.h"
 
 static const struct rkb_env *env;
@@ -92,6 +93,64 @@ void radeon_engine_quarantine(struct radeon_engine *s, const char *reason)
     counts.engine_quarantines++;
 }
 
+/* ---- round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops ------------ */
+static struct radeon_kms_vram_hold hold = {.handle = -1};
+static struct { unsigned reserves, claims, releases, maps, revokes, live; } vc;
+static unsigned v_busy(void *ctx, uint32_t phys, uint32_t vram, struct radeon_kms_vram_busy *out, unsigned max)
+{
+    (void)ctx; (void)phys; (void)vram;
+    unsigned n = env->busy_count < max ? env->busy_count : max;
+    for (unsigned i = 0; i < n; i++) out[i] = (struct radeon_kms_vram_busy){env->busy_first[i], env->busy_end[i]};
+    return n;
+}
+static int v_claim(void *ctx, uint32_t start, uint32_t end, int *handle, uint32_t *generation)
+{
+    (void)ctx;
+    if (env->fail_claim || start >= end) return -EINVAL;
+    vc.claims++;
+    vc.live++;
+    *handle = 3;
+    *generation = 9;
+    return 0;
+}
+static int v_release(void *ctx, int handle, uint32_t generation)
+{
+    (void)ctx;
+    if (handle != 3 || generation != 9 || !vc.live || hold.held) return -EIO;   /* never while mapped */
+    vc.releases++;
+    vc.live--;
+    return 0;
+}
+static void *v_reserve(void *ctx, uint32_t bytes) { (void)ctx; (void)bytes; vc.reserves++; return env->aperture_window; }
+static void *v_map(void *ctx, void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool *wc)
+{
+    (void)ctx; (void)capacity; (void)phys; (void)bytes;
+    if (env->fail_map) return NULL;
+    vc.maps++;
+    *wc = true;
+    return window;   /* the model's VRAM is the host buffer at aperture_window */
+}
+static void v_revoke(void *ctx, void *mapped, uint32_t bytes) { (void)ctx; (void)mapped; (void)bytes; vc.revokes++; }
+static const struct radeon_kms_vram_ops vops = {NULL, v_busy, v_claim, v_release, v_reserve, v_map, v_revoke};
+static int vram_hold(void *ctx, struct radeon_kms_vram_grant *out)
+{
+    (void)ctx;
+    const struct radeon_kms_vram_in in = {.vram = env->vram_bytes, .scanout = env->scanout_bytes,
+        .cursor = env->cursor_offset, .width = env->width, .height = env->height, .pitch = env->pitch,
+        .cpp = env->bpp / 8, .gart_mib = RADEON_KMS_VRAM_GART_MIB};
+    int e = radeon_kms_vram_take(&hold, &vops, &in, (uint32_t)env->aperture_base);
+    if (e) return e;
+    *out = (struct radeon_kms_vram_grant){.aperture_window = hold.window, .aperture_bytes = hold.plan.end,
+                                          .heap_first = hold.plan.first, .heap_end = hold.plan.end};
+    return 0;
+}
+static void vram_release(void *ctx) { (void)ctx; (void)radeon_kms_vram_give(&hold, &vops); }
+void rkb_vram(struct rkb_vram *out)
+{
+    *out = (struct rkb_vram){hold.held, hold.plan.first, hold.plan.end, hold.capacity, vc.reserves, vc.claims,
+                             vc.releases, vc.maps, vc.revokes, vc.live, hold.reason};
+}
+
 /* ---- radeon2d's engine over the model ----------------------------------------- */
 static uint32_t io_read(void *ctx, uint32_t reg) { (void)ctx; return env->read(env->ctx, reg); }
 static void io_write(void *ctx, uint32_t reg, uint32_t value) { (void)ctx; env->write(env->ctx, reg, value); }
@@ -113,7 +172,12 @@ void rkb_configure(const struct rkb_env *e)
         .register_window = e->register_window, .register_bytes = e->register_bytes, .heap_first = e->heap_first,
         .heap_end = e->heap_end, .config = e->config, .rom = e->rom, .rom_release = e->rom_release,
         .write8 = e->write8, .copy_from_user = e->copy_from_user, .copy_to_user = e->copy_to_user,
-        .services = e->services};
+        .services = e->services, .vram_hold = e->vram_hold ? vram_hold : NULL,
+        .vram_release = e->vram_hold ? vram_release : NULL};
+    if (!hold.held) {   /* a new boot of the test: the window is reserved again */
+        hold = (struct radeon_kms_vram_hold){.handle = -1};
+        memset(&vc, 0, sizeof(vc));
+    }
     radeon_kms_backend_configure(&host);
 }
 

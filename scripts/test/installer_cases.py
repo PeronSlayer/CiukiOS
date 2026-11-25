@@ -161,10 +161,34 @@ def local_case(name, family):
                **({} if rank(floor) >= rank('ui') else {'required': False, 'known_failure': {'directive': lanes[0] if lanes else DIRECTIVE}})}
     disk = {'check': 'copied', 'menu_links': False, 'installed': {'min_files': 1},
             **({} if rank(floor) >= rank('copied') else {'required': False})}
+    # These redistributables finish successfully without a wizard. MSI 2.0
+    # is already present; VB6 installs into SYSTEM, which the ordinary
+    # application-file count deliberately excludes.
+    has_ui = name not in ('msi-20', 'vb6-runtime')
+    if name == 'msi-20':
+        disk = {'check': 'available', 'menu_links': False,
+                'registry_present': [r'^HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Installer$']}
+    elif name == 'vb6-runtime':
+        disk = {'check': 'copied', 'menu_links': False,
+                'files': [{'path': 'C:\\WINDOWS\\SYSTEM\\' + dll} for dll in
+                          ('ASYCFILT.DLL', 'COMCAT.DLL', 'MSVBVM60.DLL', 'OLEAUT32.DLL', 'OLEPRO32.DLL')],
+                'registry_present': [r'^HKLM\\Software\\Classes\\CLSID\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\}$']}
+    license_steps = []
+    if name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
+        old = name == 'inno-2'
+        license_steps = [
+            {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
+             'wait': r'^\[win32\] window pid=\d+ hwnd=[0-9a-f]+ event=show title="%s" class=' %
+                     ('License' if old else r'I &accept the agreement'),
+             'wizard': wizard(), 'note': 'reach the license page through the ordinary wizard'},
+            {'name': 'installer-license-accept', 'check': 'ui', 'settle': 2,
+             'actions': [{'sleep': 2}, {'keys': 'alt+y' if old else 'alt+a'}],
+             'note': 'choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen'},
+        ]
     return {
         'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'expected': {'evidence_kind': 'acceptance'},
         'id': family['case'], 'item': 9, 'timeout': 3000, 'blocking': True,
-        'items': {'9': ['boot', 'media', 'started', 'ui', 'completed', 'shutdown', 'copied']},
+        'items': {'9': ['boot', 'media', 'started', *(['ui'] if has_ui else []), 'completed', 'shutdown', disk['check']]},
         'title': '%s from a read-only CD (local-only media): census floor %s, upd12 gate %s%s' % (
             family['family'], floor, family['gate'], '; advanced by ' + ', '.join(lanes) if lanes else ''),
         'devices': {'optical': 'empty'},
@@ -172,12 +196,14 @@ def local_case(name, family):
                            'content': 'local', 'source': source}},
         'pending': {'directive': DIRECTIVE, 'blocking': True, 'requires': ['%s/%s' % (source, entry)],
                     'reason': 'local-only installer media absent: %s/%s (lawful download or owner media, never tracked)' % (source, entry)},
-        'steps': [*boot_steps(), *insert_steps('orig'), *run_steps('D:\\' + entry), start_step(entry), ui,
-                  completed_step(floor, lanes), *shutdown_steps()],
+        'steps': [*boot_steps(), *insert_steps('orig'), *run_steps('D:\\' + entry),
+                  start_step('msiexec.exe' if entry.lower().endswith('.msi') else entry), *([ui] if has_ui else []),
+                  *license_steps, completed_step(floor, lanes), *shutdown_steps()],
         'assertions': [refusal],
         'disk': disk,
-        'note': ('fx-inst-acceptance, census id %s: started/ui/completed from the serial records (`[win32] start`, the desktop window '
-                 'records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The '
+        **({'serial_log_bytes': 16 * 1024**2} if name == 'wise-32' else {}),
+        'note': ('fx-inst-acceptance, census id %s: started/completed from the serial records; interactive families also require a shown '
+                 'window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The '
                  'wizard presses Enter on every application window that holds the focus (Files windows opened over the last page '
                  'close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run.') % name,
     }
@@ -222,7 +248,11 @@ def authored_case(case, family, command, entry, disk=None, wizard_pages=True, ui
         if step.get('check') not in items and step.get('check'):
             items.append(step['check'])
     if disk:
-        result['disk'] = {'check': 'copied', **disk}
+        # These authored programs run as the boot template's session user.
+        # Resolve session views from that uid's committed allocation record,
+        # never from a guessed login or an arbitrary matching Temp folder.
+        session_view = any(f['path'].upper().startswith('C:\\WINDOWS\\TEMP\\') for f in disk.get('files', []))
+        result['disk'] = {'check': 'copied', **({'profile_uid': 1000} if session_view else {}), **disk}
         items.append('copied')
     result['items'] = {'9': items}
     return result

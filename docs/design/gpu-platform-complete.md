@@ -1237,3 +1237,18 @@ Recorded by the R300 lane (round 2); it amends no decision of this contract.
   own action (`disable_irq_nosync`) and refuses requests (13.3, D20).
   (e) `LIBRARY_FORCED_INCLUDE` of the 7.4 note above is now the shared
   `LIBRARY_FORCED_INCLUDES` table (with fx-svga's `libsvgadrm`).
+
+  Round 6 (f7-family-radeon-r300.md 14): (f) `ldrm_ioremap` maps any address
+  of `[bar, bar + bar_bytes)` from `bar_map[b]`, so an owner must map its
+  BAR from offset 0; the kernel's MMIO virtual window is 120 MiB for every
+  device and never freed (`core/vmm.c`), so the R300 lane lends a window
+  spanning BAR0 offset 0 to its heap's end with only the heap mapped and
+  caps the heap at 32 MiB (r300 D21). A layer field naming the mapped
+  sub-range of a BAR (`bar_map_offset`/`bar_map_bytes`, refused outside)
+  would let an owner map only its heap. (g) A module's register file can be
+  larger than what the 2D owner maps for itself: radeon's `r100_mm_rreg`
+  reads every register below 64 KiB directly (radeon.h 2491-2511); the
+  owner must lend the whole register BAR. (h) A module that stops and
+  restarts its engine between sessions must use the upstream
+  suspend/resume subset in full (radeon: the write-back page and the fence
+  location, not only the CP), or ring bookkeeping goes stale.

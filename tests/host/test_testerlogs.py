@@ -17,6 +17,7 @@ Safe Mode, atomic save, medium change, full disk, cancel)."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -196,6 +197,64 @@ class TesterLogs(unittest.TestCase):
         self.assertGreater(len(lines), 20000)
         self.assertEqual(leaks[:20], [], f"{len(leaks)} of {len(lines)} fuzz lines kept a value of the wrong class")
 
+    def test_manifest_schema_filter(self):
+        """Every JSON field uses its declared class; unknown keys and free
+        text are replaced, while hardware identity survives the filter."""
+        def record(context, key, value):
+            obj = {key: value}
+            if context in ("devices", "failures"):
+                obj = {"id": 3, **({"bus": "pci"} if context == "devices" else {}), **obj}
+            elif context == "drivers":
+                obj = {"name": "ddraw.dll", **obj}
+            elif context:
+                for part in reversed(context.split(".")):
+                    obj = {part: obj}
+            else:
+                obj = {"schema": "ciukios-hwmanifest/1", **obj}
+            text = json.dumps(obj, separators=(",", ":"))
+            return text if not context or context in ("devices", "drivers", "failures") else text[1:-1]
+
+        lines, checks = [], []
+        for context, keys in GEN.MANIFEST_SCHEMA.items():
+            for key, cls in keys.items():
+                for value, secrets, plain in self.FUZZ:
+                    # str() emits printable strings with quotes/backslashes
+                    # replaced by '?'; use exactly the formatter's grammar.
+                    value = value.replace('"', '?').replace(chr(92), '?')
+                    if cls == "hardware" and (plain or '?' in value):
+                        continue
+                    lines.append(record(context, key, value))
+                    checks.append(secrets)
+            lines.append(record(context, "zqxkey", "sunflower"))
+            checks.append(("zqxkey", "sunflower"))
+        keep = [
+            ('"smbios":{"vendor":"IBM","product":"ThinkPad T23"}', ('"vendor":"IBM"', 'ThinkPad T23')),
+            ('{"id":3,"bus":"pci","location":"00:01.0","vendor":"5333","device":"8c2e","subsystem_vendor":"1014","subsystem_device":"01fc","revision":"05","name":"IBM","binding":"ready"}',
+             ('"vendor":"5333"', '"device":"8c2e"', '"subsystem_vendor":"1014"', '"subsystem_device":"01fc"', '"revision":"05"', '"name":"IBM"', '"binding":"<text>"')),
+            ('{"id":4,"bus":"usb","vendor":"0x12","device":"abcd1","revision":"(nil)"}', ('"vendor":"<value>"', '"device":"<value>"', '"revision":"<value>"')),
+            ('{"id":4,"bus":"usb","vendor":"046d","device":"c52b"}', ('"bus":"usb"', '"vendor":"046d"', '"device":"c52b"')),
+            ('"display":{"mode":[1024,768,32],"monitor":{"hz":[50,75],"native":[1024,768]}}', ('[1024,768,32]', '[50,75]')),
+            ('{"id":3,"kind":"device","state":"quarantined","reason":"ready"}', ('"reason":"<text>"',)),
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-json-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines + [line for line, _ in keep]) + "\n",
+                                    capture_output=True, text=True, check=True, env={**os.environ, "TMPDIR": temp})
+        outputs = result.stdout.splitlines()
+        self.assertEqual(len(outputs), len(lines) + len(keep))
+        for line, output, secrets in zip(lines, outputs, checks):
+            for secret in secrets:
+                self.assertNotIn(secret, output, f"{line!r} -> {output!r}")
+        for (_, expected), output in zip(keep, outputs[len(lines):]):
+            for value in expected:
+                self.assertIn(value, output)
+        for output in outputs:
+            # Top-level member fragments become complete JSON objects here.
+            json.loads("{" + output + "}" if output.startswith('"') else output)
+
     def test_collect_adapter(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -203,7 +262,8 @@ class TesterLogs(unittest.TestCase):
             includes = Path(temp) / "include"
             shutil.copytree(ROOT / "sdk/sysroot-overlay/include/ciuki", includes / "ciuki")
             binary = Path(temp) / "native"
-            build(temp, ROOT / "tests/host/testerlogs_native_test.c", binary, ("-I", str(includes)))
+            build(temp, ROOT / "tests/host/testerlogs_native_test.c", binary, ("-I", str(includes), str(ROOT / "apps/hwreport/hwmanifest.c"),
+                  str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
             result = subprocess.run([str(binary), str(root)], check=True, capture_output=True, text=True,
@@ -212,6 +272,26 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)
             self.assertIn("PASS collect adapter round 4", result.stdout)
+            archive = root / "mnt/f/CIUKILOG.ZIP"
+            with zipfile.ZipFile(archive) as z:
+                self.assertIsNone(z.testzip())
+                data = z.read("HARDWARE/HWMANIFEST.JSON")
+                manifest = json.loads(data)
+                self.assertEqual(manifest["smbios"]["vendor"], "IBM")
+                pci, usb = manifest["devices"]
+                self.assertEqual([pci[k] for k in ("vendor", "device", "subsystem_vendor", "subsystem_device", "revision")],
+                                 ["5333", "8c2e", "1014", "01fc", "05"])
+                self.assertEqual(pci["name"], "IBM")
+                self.assertEqual((usb["bus"], usb["vendor"], usb["device"]), ("usb", "046d", "c52b"))
+                for secret in (b"Rossi", b"10.0.0.7", b"STUDIO-ROSSI"):
+                    self.assertNotIn(secret, data)
+            ledger = Path(temp) / "ledger.json"
+            shutil.copy(ROOT / "config/hardware-support.json", ledger)
+            subprocess.run(["python3", "-B", str(ROOT / "scripts/hwledger.py"), "--ledger", str(ledger),
+                            "ingest", str(archive), "--report-id", "collector-fixture"], check=True, capture_output=True)
+            evidence = json.loads(ledger.read_text())["evidence"]
+            self.assertTrue(any(e["family"] == "display.s3.savage" and e["observed"]["revision"] == "05"
+                                for e in evidence))
 
 
 if __name__ == "__main__":
