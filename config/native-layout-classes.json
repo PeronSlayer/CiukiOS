@@ -17753,7 +17753,7 @@
          ["7e75a93897762e91954ef1f12c489f7e079f1a01ce59de283d3d3ea47b21db51", [44]],
          ["96c1ec52fe54f913d1c7fd49bcdfe1a13d6b5db76178ee2620b2d14e2d67f335", [114]],
          ["b896ce6c0e34b4be3ebac1f09aab4bcd8b7833dfbbe04cc61863f14359817e98", [88]],
-         ["c7602250719b6cd3fb97503a90c789d4772362d21aff8ce9338a6ac255d469b7", [125]],
+         ["b5dc701cfaf6853075c013fcb11913353e3ce3e5da8be7b109c175282edfb811", [159]],
          ["e877aba9adc451e2c70366a820f2db19580f12386a42c77abf1505cc2f7c987d", [104]],
          ["eb26ccb06af0b61ea59406445cb6297d789f98f319b678721c7e5d021652c917", [182]],
          ["f62103a58235709df8c5bdebaa0e5ef57db5a851a5f80e3ca6e586b68171f75a", [51]],
@@ -17809,6 +17809,12 @@
       {"action": "move", "folders": ["LICENSES"],
        "reason": "Integrated-base system payload backing; native builder conversion remains an explicit L4 gate.", "hits": [
          ["a5a4354da6f5df09b7f59b128b28431e48c5b86daf180136fc65ccc36d204300", [57]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
+         ["8bfa0acfa594042adac918eb54a0b9bd158a2810165f77836a7b97020e1d85b0", [60]],
+         ["968db86d9a69ed7a48a045dcb27e3d94aecc708bacc2acc8a52ceb8fdbc1bcb8", [58]],
+         ["a0de2572058208941eb2d3d5f03dc564ca2bd308794975c592fcf0dbfb54edfc", [62]]
        ]}
     ],
     "config/dos-titles.json": [
@@ -17880,6 +17886,41 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["55e495037272989cd7b9f49528d76e8cf8ad6b41938bc396ba5ca07d362e6f19", [113]],
          ["bfb2f3ba74f337f65d2995aabf69a56768e85852ee0d4260c627b4f7fcfe85fc", [109]]
+       ]}
+    ],
+    "config/release-sources.json": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
+         ["0dc794f7c429b8f19e23375dec5021ae9a6e61a801e0ccb5567c1edf099c2bb6", [114]],
+         ["10e997e782bf7da6f10cbacc24f6ceec1b1c3739b4a55bee0d2d93cbdc383ce1", [92]],
+         ["1cb3313cbb442e1114e6120f12b079a3ee9cdc2fdddf9cc27a378b3042188072", [105]],
+         ["1f33aac53199c2456df5782935b3c36e212effa7ff97870670c0da87593ce581", [177]],
+         ["2b69376eabfda8cbafac66e6630b6def8cf16afdb63f57afc112f034075ff6b7", [69]],
+         ["3a051285ccbb1f742e30d7c48d54703e908578fbb813722155615000a2497e4c", [51]],
+         ["3ebe90d5a7e61c48ab2e3a4d44e350ea21d5c13c390aeef1b7bcc461cbaf7cc3", [118]],
+         ["43a96a8b3c79717687356ecee6805d72731b6b70e142e43d29cf6a6ef5903de5", [19]],
+         ["4b7393053f4b2d18994f21c6ef7064d09335f4a86607c7adcaf2f9e536afac3c", [128]],
+         ["4d89ca96a6933c414ea1fd4d47977072ea355037b1293861a9872d7c893411b6", [61]],
+         ["4e326f8b5bf40db0e2861763f5e02c321ce257dec2d282233cb487742db2718c", [55]],
+         ["4ea449c9080d115e25313b701e4196262294d405dfe48bdc48e1c7a18212365b", [33]],
+         ["51128f74c2018606fe127b39f001a3fdb4171e15d96dd68782605d0d76f9416c", [74]],
+         ["5963a7f1a26e21925346f0d25b8ea0fd1850c75f4c2ffb9c807f5c8ea4b5b5f4", [112]],
+         ["5e85aee6f9d3364b0e3a7460ff11bf4695c25969e424cc602a0136604fbcdf56", [120]],
+         ["60d366e8fde63f16d11c2553c4a04ca57295483aa5e9b1a47b629b48166a76f8", [116]],
+         ["638ab65a0b46dc36b90cd4853f6783c47c4eb1653a32e002dad99001163f7596", [149]],
+         ["6406d80b1854709668736a8c61249fd1e66aa59582a549c7c4d85e621cfda9e1", [90]],
+         ["6b3eea7222dbeadc56b72a9c32dee4a7e4a48040f6faa61eb52cce934c9827ec", [81]],
+         ["8a64a7b7760a72ad9bd9591e0aac2ad66dde1db4dc039e3a6499b4424998ace8", [21]],
+         ["ac990aed2395bdc981e2faa9897f74b08a67b089b54848c3ed29b0a85bb9c88d", [132]],
+         ["b4a1a12be2be99fa83c14c25d44489b5924706ad271b4157fd2fbe8179115b04", [134]],
+         ["c871f527368556ea62b9c6dbbbc3d33a42e4e68b1c96696494de27d0fcfb484e", [67]],
+         ["d776fc8d5f09eed8d00654a8ae54fce66581ad54362514266882f0b1e78a4a37", [37]],
+         ["db11ebe08ed9fb842f72402979b3b12941d93e64e4674f9eeafeefae41be7315", [130]],
+         ["dd0d2a9b51dc5e72893853b6a6d7d8f16fc41631bad0117ab0a371a9f43f360f", [124]],
+         ["e84b8d17bea6b7a2de8f04ab55ffa6156dc7f9a0a6965ba367ca2b7edc72ab2c", [126]],
+         ["ebfcc5c1c901e447b57370ce87b783b0200abab51c04da3cd165f301beeecd4b", [43]],
+         ["f9c957c91b15bbfd41da94e2fad11b502bbcb5b262579657f6b4b0a5ae268687", [83]],
+         ["fc380e3c150b6762e042ec18908a09b1a4886ebd174cdb2912b3ba086dce939d", [122]]
        ]}
     ],
     "config/vm-window/README.TXT": [
@@ -18529,6 +18570,7 @@
          ["691f857dd4ea88e3e8fd14f7dc39bc3c26ddda032fa48cadb128d77eb50162f9", [304]],
          ["a42d8d7c18f30be17998c6d2f5c79248ea660fe1adcdd43da47384c1f9ca6f55", [305]],
          ["83590c432a73f8612ad62681ba5c8392ebc165d7deb8e49a15a811d00ad7501a", [323]],
+         ["8deb9d32497900bf44c9843093d10fcd5ec1769b6eff58a445047ae5fd3d7fc9", [336]],
          ["1936c34308ab241d000453983790a4e6f01e4efd5b097e7538a18f3e5e23a914", [324]],
          ["79c22f24153413c2f6c6546942b1ddefa12dd9aa09d255ff12964b8a9e65b6cc", [325]],
          ["2e849a81b9144a2c9e6823e6fe93fef4d5d487b6eaf8c4e44af7f37424085da7", [326]],
@@ -19747,6 +19789,11 @@
          ["e0185ab4107b2b1f7aa2e6a7111e2fff6afacc6f6a0d36adefb1fa4c4a76712d", [566]],
          ["e73c761779fc482af1dd50e41a18412a881ddf998b53a0c590a110c0634297f6", [560]],
          ["ede52d3dbcebbc1b4535021efd53a613822cabccb0b8c434a1e59e96b83426d6", [225]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
+         ["5d78e109f149ba3b2c0dbdc950ad03b9c735de410c193d6802fd1da77c38a7f4", [644]],
+         ["14f04efcbd112553ddbd3c423d2628817f1ef60a8ea73d2278b9f4764373e573", [547]]
        ]}
     ],
     "scripts/rescue_fsck.py": [
