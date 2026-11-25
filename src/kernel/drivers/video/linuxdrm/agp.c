@@ -21,15 +21,18 @@
  *  - agp_bind_memory: -EINVAL for NULL or a bound object; the port's
  *    insert_memory enters the pages at pg_start; agp_unbind_memory:
  *    -EINVAL when not bound; agp_free_memory unbinds a bound object first.
- * CiukiOS difference: the pages stay write-back (no PAT change of the
- * linear map, doc 4.6), so the port writes back the CPU caches at every
- * bind whatever is_flushed says (flush_agp_cache, asm/agp.h), as for its
- * classic users. */
+ * CiukiOS difference: the port writes back the CPU caches at every bind
+ * whatever is_flushed says (flush_agp_cache, asm/agp.h), as for its
+ * classic users. Round 6 (lead decision N7): TT pages are write-combined
+ * through PAT as set_pages_array_wc makes them (the kernel platform's
+ * set_caching); on a CPU without PAT they stay write-back, and while such
+ * pages are bound ldrm_agp_coherence writes the CPU caches back before
+ * each request of a client (whose stores the device must then see). */
 #include "port.h"
 #include <linux/agp_backend.h>
 #include <asm/agp.h>
 
-struct agp_bridge_data { int acquired; uint32_t max_pages, current_pages; };
+struct agp_bridge_data { int acquired; uint32_t max_pages, current_pages, bound_pages, coherence_flushes; };
 /* An object and the number of page slots it was created with. */
 struct ldrm_agp_memory { struct agp_memory m; size_t capacity; };
 static struct agp_bridge_data bridge;
@@ -69,6 +72,14 @@ void agp_backend_release(struct agp_bridge_data *b)
     bridge.acquired = 0;
 }
 
+/* drivers/char/agp/backend.c agp_copy_info: info->device is the bridge's
+ * PCI function (bridge->dev); radeon_agp_head_info reads its vendor and
+ * device for the host-bridge quirk table (radeon_agp.c 210-211, 275-284).
+ * Round 5 (fx-r300 D17): the function the platform's seam reports, with no
+ * subsystem ids (a quirk keyed by a subsystem does not match: the upstream
+ * default mode applies). */
+static struct pci_dev host_bridge;
+
 int agp_copy_info(struct agp_bridge_data *b, struct agp_kern_info *info)
 {
     const struct linuxdrm_agp *a = seam();
@@ -85,6 +96,12 @@ int agp_copy_info(struct agp_bridge_data *b, struct agp_kern_info *info)
     info->current_memory = (int)i.current_memory_pages;
     info->cant_use_aperture = i.cant_use_aperture != 0;
     info->page_mask = ~0UL;
+    memset(&host_bridge, 0, sizeof(host_bridge));
+    host_bridge.vendor = i.vendor;
+    host_bridge.device = i.device;
+    host_bridge.class = PCI_CLASS_BRIDGE_HOST << 8;
+    host_bridge.hdr_type = 0;
+    info->device = &host_bridge;
     bridge.max_pages = i.max_memory_pages;
     bridge.current_pages = i.current_memory_pages;
     return 0;
@@ -147,6 +164,7 @@ int agp_bind_memory(struct agp_memory *m, off_t pg_start)
     m->is_flushed = true;
     m->is_bound = true;
     m->pg_start = pg_start;
+    bridge.bound_pages += (uint32_t)m->page_count;
     return 0;
 }
 
@@ -159,6 +177,7 @@ int agp_unbind_memory(struct agp_memory *m)
     if (ret) return ret;
     m->is_bound = false;
     m->pg_start = 0;
+    bridge.bound_pages -= (uint32_t)m->page_count;
     return 0;
 }
 
@@ -182,6 +201,21 @@ void ldrm_agp_flush(void)
     const struct linuxdrm_agp *a = seam();
     if (a && a->flush && a->flush(a->ctx)) ldrm_record("[linuxdrm] flush_agp_cache: no AGP bridge");
 }
+
+/* Round 6 (N7): before a client's request, when write-combining was
+ * unavailable (no PAT) and write-back pages are bound in the aperture: the
+ * caches written back, so the client's stores through its write-back
+ * mapping reach memory before the device can read them (the AGP aperture
+ * is not snooped). Kernel-side stores into bound pages remain the module's
+ * flush_agp_cache, as on Linux (doc 12.4). */
+void ldrm_agp_coherence(void)
+{
+    if (!bridge.bound_pages || !ldrm_mem_kept_wb()) return;
+    ldrm_agp_flush();
+    bridge.coherence_flushes++;
+}
+
+uint32_t ldrm_agp_coherence_flushes(void) { return bridge.coherence_flushes; }
 
 /* A module that kept the bridge at unbind: released with a record (the
  * classic users of the same port must be able to acquire it). */

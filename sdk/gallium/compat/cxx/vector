@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <vector> of the i686 profiles' C++ subset (README.md).
+// Contiguous storage grown by doubling; elements are constructed in place
+// and destroyed in reverse order; allocation failure aborts (operator new).
+#ifndef CIUKI_CXX_VECTOR
+#define CIUKI_CXX_VECTOR
+#include <stddef.h>
+#include <new>
+#include <utility>
+namespace std {
+template <class T> class vector {
+    T *items = nullptr;
+    size_t count = 0, capacity = 0;
+    void grow(size_t want) {
+        if (want <= capacity)
+            return;
+        size_t next = capacity ? capacity * 2 : 4;
+        if (next < want)
+            next = want;
+        T *fresh = static_cast<T *>(::operator new(next * sizeof(T)));
+        for (size_t i = 0; i < count; i++) {
+            new (fresh + i) T(std::move(items[i]));
+            items[i].~T();
+        }
+        ::operator delete(items);
+        items = fresh;
+        capacity = next;
+    }
+public:
+    typedef T value_type;
+    typedef T *iterator;
+    typedef const T *const_iterator;
+    typedef size_t size_type;
+    vector() noexcept {}
+    vector(const vector &o) {
+        grow(o.count);
+        for (; count < o.count; count++)
+            new (items + count) T(o.items[count]);
+    }
+    vector(vector &&o) noexcept : items(o.items), count(o.count), capacity(o.capacity) {
+        o.items = nullptr;
+        o.count = o.capacity = 0;
+    }
+    vector &operator=(const vector &o) {
+        if (this != &o) {
+            clear();
+            grow(o.count);
+            for (; count < o.count; count++)
+                new (items + count) T(o.items[count]);
+        }
+        return *this;
+    }
+    vector &operator=(vector &&o) noexcept {
+        if (this != &o) {
+            clear();
+            ::operator delete(items);
+            items = o.items;
+            count = o.count;
+            capacity = o.capacity;
+            o.items = nullptr;
+            o.count = o.capacity = 0;
+        }
+        return *this;
+    }
+    ~vector() {
+        clear();
+        ::operator delete(items);
+    }
+    void push_back(const T &v) {
+        if (count == capacity) {
+            T copy(v); /* v may be an element of this vector */
+            grow(count + 1);
+            new (items + count) T(std::move(copy));
+        } else {
+            new (items + count) T(v);
+        }
+        count++;
+    }
+    void push_back(T &&v) {
+        if (count == capacity) {
+            T moved(std::move(v));
+            grow(count + 1);
+            new (items + count) T(std::move(moved));
+        } else {
+            new (items + count) T(std::move(v));
+        }
+        count++;
+    }
+    void pop_back() { items[--count].~T(); }
+    void clear() noexcept {
+        while (count)
+            items[--count].~T();
+    }
+    void reserve(size_t n) { grow(n); }
+    T &back() { return items[count - 1]; }
+    const T &back() const { return items[count - 1]; }
+    T &front() { return items[0]; }
+    const T &front() const { return items[0]; }
+    T &operator[](size_t i) { return items[i]; }
+    const T &operator[](size_t i) const { return items[i]; }
+    T *data() noexcept { return items; }
+    const T *data() const noexcept { return items; }
+    size_t size() const noexcept { return count; }
+    bool empty() const noexcept { return !count; }
+    T *begin() noexcept { return items; }
+    T *end() noexcept { return items + count; }
+    const T *begin() const noexcept { return items; }
+    const T *end() const noexcept { return items + count; }
+};
+}
+#endif

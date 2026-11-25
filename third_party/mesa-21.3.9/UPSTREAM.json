@@ -10,6 +10,7 @@
   "include/GL/gl.h": "224a0a388f170979466d41a6f2c5a050ac56035352fa5db7ce8f7b603f37609f",
   "include/GL/glext.h": "2ac3681045a35a2194a81a960cad395c04bef1c8a20ef46b799fb24af3ec5f70",
   "include/GL/osmesa.h": "514cf26a2c943915c53f7bd2cc2a7505f0f2afca1cd00f4b3b7a48f504803e56",
+  "include/GLES/glplatform.h": "857bf0685ecb0dddf692157ea9ef98c95e9f58b5ed0c41b26fd3fe51ed1a3624",
   "include/KHR/khrplatform.h": "1448141a0c054d7f46edfb63f4fe6c203acf9591974049481c32442fb03fd6ed",
   "include/c11/threads.h": "56e9e592b28df19f0db432125223cb3eb5c0c1f960c22db96a15692e14776337",
   "include/c11/threads_posix.h": "f8ad2b69fa472e332b50572c1b2dcc1c8a0fa783a1199aad245398d3df421b4b",

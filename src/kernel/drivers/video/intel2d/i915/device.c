@@ -196,7 +196,13 @@ static void i915_module_remove(struct linuxdrm_device *ldev)
 }
 /* Gen2 is served by the classic Mesa 7.11.2 i915 driver (registry id 15,
  * sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID), gen3 by the Gallium i915
- * driver (CG_FAMILY_I915, 14: sdk/gallium/ciuki_gallium.h). */
+ * driver (CG_FAMILY_I915, 14: sdk/gallium/ciuki_gallium.h), except the
+ * E7221 (round 6, lead decision): Mesa 21.3.9's Gallium i915 does not list
+ * it (i915_screen.c 661-682), Mesa 7.11.2's classic i915 driver does
+ * (intel_chipset.h PCI_CHIP_E7221_G 39, IS_915 113; intel_context.c 95-96
+ * "E7221G (i915)"; intel_screen.c 507-511 creates its i915 context), so it
+ * is served by the classic driver's i915 context, on the gen3 hardware
+ * paths of this module (classic_client). */
 #define CIUKI_I915_FAMILY_GEN2 15u
 #define CIUKI_I915_FAMILY_GEN3 14u
 #define I915_SERVICES (LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ)
@@ -225,6 +231,9 @@ static bool gen3_id(uint16_t id)
 {
     return id == 0x2582 || id == 0x258a || id == 0x2592 || id == 0x2772 || id == 0x27a2 || id == 0x27ae;
 }
+/* The chips whose client is the classic Mesa 7.11.2 i915 driver: gen2 and
+ * the E7221 (above). */
+static bool classic_client(uint16_t id) { return gen2_id(id) || id == 0x258a; }
 
 /* The GT pins at create, each with i915_ggtt_pin, which retries an
  * -ENOSPC for ever ("Unlike i915_vma_pin, we don't take no for an
@@ -268,7 +277,7 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
     owner.bar[gen3 ? 0 : 1] = cfg->mmio_bus; owner.bar_bytes[gen3 ? 0 : 1] = CIUKI_I915_MMIO_BYTES;
     owner.bar[gen3 ? 2 : 0] = cfg->aperture_bus; owner.bar_bytes[gen3 ? 2 : 0] = cfg->aperture_bytes;
     if (gen3) { owner.bar[3] = cfg->gtt_bus; owner.bar_bytes[3] = cfg->aperture_bytes / 1024; }
-    int err = linuxdrm_bind(gen2_id(cfg->pci_device) ? &i915_gen2_module : &i915_gen3_module, &owner, &p->ldev);
+    int err = linuxdrm_bind(classic_client(cfg->pci_device) ? &i915_gen2_module : &i915_gen3_module, &owner, &p->ldev);
     if (err) {
         if (p->probe_state == CIUKI_I915_PROBE_ENTERED) {
             /* The probe never returned (an upstream BUG or a hung wait

@@ -154,7 +154,16 @@ static void test_pipeline_backends(void)
         unsigned pic=second_pic_masks+second_pic_unmasks;
         g_ticks+=(AUDIO_VM_LEAD+1)*6;
         if(kinds[i]>=AUDIO_TRIDENT_DX) {
-            unsigned voice=kinds[i]==AUDIO_ALI5451 ? 0 : 32;
+            unsigned voice=0;
+            if(kinds[i]!=AUDIO_ALI5451) {
+                /* Upstream allocates PCM from the top of bank B. Locate the
+                 * programmed full ring, rather than assuming subset voice 32. */
+                for(unsigned ch=32;ch<64;ch++) {
+                    unsigned end=kinds[i]==AUDIO_TRIDENT_NX ? vh.voices[ch][2]&0xffffff : vh.voices[ch][2]>>16;
+                    if((vh.active[1]&(1u<<(ch&31))) && end==AUDIO_HW_BYTES/4-1){voice=ch;break;}
+                }
+                CHECK(voice>=32);
+            }
             unsigned frame=(AUDIO_VM_LEAD+1)*AUDIO_QUANTUM;
             vh.voices[voice][0]=kinds[i]==AUDIO_TRIDENT_NX ? frame : frame<<16;
             vh.tick+=(AUDIO_VM_LEAD+1)*6;

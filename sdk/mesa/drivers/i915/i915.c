@@ -34,7 +34,10 @@
  *    register.
  *  - Tiling: SET_TILING is answered with I915_TILING_NONE (no fence or
  *    detiled GTT view exists for a copied map), which the driver accepts as
- *    the effective mode (intel_regions.c keeps the mode the kernel returns).
+ *    the effective mode for named buffers (intel_regions.c keeps the mode
+ *    the kernel returns); round 6: the buffers Mesa allocates itself are
+ *    untiled through the driconf option texture_tiling (acquire_device),
+ *    because libdrm's alloc_tiled keeps the requested mode.
  * GL state, texture layout, TNL and command generation stay in Mesa. */
 #include "driver.h"
 #include "dri_platform.h"
@@ -265,7 +268,24 @@ int cm_i915_drm_ioctl(int fd,unsigned long request,void *arg) {
     if(e) { errno=-e;return -1; }
     return 0;
 }
-int cm_i915_raw_ioctl(int fd,unsigned long request,...) { (void)fd;(void)request;errno=ENOSYS;return -1; }
+/* Round 6: the raw ioctl(2) of libdrm 2.4.33 libdrm_intel is GEM
+ * SET_TILING, in drm_intel_gem_bo_set_tiling_internal (intel_bufmgr_gem.c
+ * 2229-2264: open-coded instead of drmIoctl because "set_tiling is slightly
+ * broken and overwrites the input on the error path"), which every tiled
+ * allocation reaches: Mesa 7.11.2 asks I915_TILING_X for every texture at
+ * least 64 texels wide (intel_mipmap_tree.c 121-131, use_texture_tiling).
+ * It takes the personality's answer like drmIoctl (TILING_NONE, header);
+ * rounds 2-5 answered ENOSYS, so such textures failed to allocate (and
+ * libdrm's error path, 721-724, freed a buffer whose lists were never
+ * initialised). Any other raw request fails with ENOSYS. */
+int cm_i915_raw_ioctl(int fd,unsigned long request,...) {
+    va_list ap;
+    va_start(ap,request);
+    void *arg=va_arg(ap,void *);
+    va_end(ap);
+    if(request==DRM_IOCTL_I915_GEM_SET_TILING) return cm_i915_drm_ioctl(fd,request,arg);
+    errno=ENOSYS;return -1;
+}
 /* Mesa's drmCommandWriteRead(DRM_I915_GETPARAM) etc. (dri_platform.c):
  * the driver-private index becomes the Linux ioctl number. */
 static int command(void *opaque,unsigned cmd,void *data,size_t size) {
@@ -385,6 +405,21 @@ static struct device *acquire_device(const struct cm_display *s) {
     d->configs=driDriverAPI.InitScreen2(&d->screen);
     if(!d->configs) { release_device(d);return NULL; }
     d->screen_live=1;
+    /* Round 6: the driconf option texture_tiling (intel_screen.c 54, default
+     * true; what a drirc sets, as the Savage adapter sets its options:
+     * savage.c 167-168) is false here. With it Mesa asks X tiling for every
+     * texture at least 64 texels wide and every framebuffer-object
+     * renderbuffer (intel_mipmap_tree.c 121-131, intel_fbo.c 162-172) and
+     * keeps the requested mode whatever SET_TILING answers (libdrm 2.4.33
+     * drm_intel_gem_bo_alloc_tiled hands *tiling_mode back unchanged), so it
+     * programs MS3_TILED_SURFACE / BUF_3D_TILED_SURFACE over objects this
+     * personality fills linearly (its maps are RAM shadows: no fence, no
+     * detiled GTT view, header) and the kernel's verifier refuses tiled maps
+     * and buffers (verifier.c). Untiled is the layout the personality and
+     * the verifier have always assumed (rounds 2-5); Mesa's untiled paths are
+     * upstream's own (the option exists to select them). */
+    struct intel_screen *is=d->screen.private;
+    if(!is || !cm_option_set(&is->optionCache,"texture_tiling",0)) { release_device(d);return NULL; }
     return d;
 }
 static void destroy(void *opaque);

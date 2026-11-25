@@ -580,7 +580,10 @@ linked at their fixed base in the builtin region and therefore never
 relocated. Application DLLs and EXEs MAY share pages when the same file
 loads at the same base in several processes; this is a SHOULD measured in
 f5-04, because installers spawn several processes that load the same
-installer DLLs.
+installer DLLs. An image whose loader view exceeds the 32 MiB snapshot bound
+MUST be paged from its file rather than copied (fx-peimage): its section
+reads each page when first touched and discards clean pages under memory
+pressure.
 
 **[F5]** `CreateFileMapping`/`MapViewOfFile(Ex)`/`UnmapViewOfFile`/
 `FlushViewOfFile` MUST support: pagefile-backed sections, named or
@@ -691,10 +694,15 @@ last section (the overlay where self-extracting installers append their
 payload) MUST NOT be read, hashed or copied by the loaders and MUST NOT count
 against any image size limit; the program reads it through its own file
 handle. The kernel snapshots a PE file as its loader view: offset 0 to the
-end of the headers and section table, of every section's raw data and of the
-attribute certificate table (kept so `certificate-file-bounds` is still
-checked), clipped to the file. The view, not the file, is bounded by the
-32 MiB executable snapshot limit (see "q3exec" below).
+end of the headers and section table and every section's raw data, clipped
+to the file. Attribute certificates are unmapped file data, as in Wine
+10.0 `server/mapping.c:get_image_params`; execution does not perform a
+certificate trust check (fx-accinst). The view, not the file, is bounded by the
+32 MiB executable snapshot limit (see "q3exec" below). Amendment fx-peimage
+(2026-11-25): that bound limits the snapshot only. A PE image whose view
+exceeds it runs from a demand-paged image section backed by its file (see
+"fx-peimage" at the end); `SizeOfImage` ≤ 512 MiB and the image's address
+range bound it as for every image.
 
 **[F5]** Malformed images MUST fail with `ERROR_BAD_EXE_FORMAT` (193) and a
 `[win32] load` record naming the first failed check, never with a crash of
@@ -2628,7 +2636,7 @@ and `arch/pic_pit.c` with the following primary sources:
 - [Microsoft PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
   and f5-02 `scripts/win32/census.py`: structural recognition accepts i386 PE32,
   GUI/CUI, up to 96 sections/16 directories, zero virtual sizes and low alignment;
-  rejects virtual overlap and checks certificate metadata as file offsets.
+  rejects virtual overlap; the SECURITY directory is unmapped file metadata.
   Beyond-EOF raw tails are zero-filled only within the validated image span,
   matching the fixture parser. Imports/relocations/TLS belong to f5-05, not spawn.
 - [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html):
@@ -2927,9 +2935,11 @@ Run reported "could not be started. Exec format error (8)", with no
 
 ### Known limits
 
-- A signed PE whose attribute certificate follows a large overlay keeps the
-  overlay inside its view (the certificate bounds rule needs it), so such a
-  file over 32 MiB is still refused.
+- fx-accinst removes the former signed-SFX limit: a certificate after a large
+  overlay does not enlarge the loader view. The 32 MiB bound still applies
+  to headers and section data. Trust consumers must read the original file.
+  (fx-peimage, 2026-11-25: the 32 MiB bound now limits only the snapshot; a
+  larger view is a demand-paged image section, see "fx-peimage".)
 - `vise32ex.dll` also drives the PROGMAN DDE conversation, `dsetup.dll`
   `DirectXSetup`, `RunOnce`, the `Uninstall` key and an `unvise32.exe`
   uninstaller copied to the Windows directory; these use existing contract
@@ -3664,3 +3674,161 @@ user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
 - `[3d] tasks d:desktop#48` with no input from 27-33/7-12 to a few ms/s;
   `d:desktop#53` (folder worker) from 19-31 kernel ms/s to near zero.
 
+## fx-peimage — Demand-paged image sections for large PE images (2026-11-25)
+
+Directive `docs/directives/fx-peimage.md`. fx-accinst found WinZip
+Self-Extractor's installer refused before it started: its `_winzip_` section
+is a genuine readable, discardable PE section (raw size 55,619,584 bytes), so
+the loader view is 55,647,232 bytes, above the 32 MiB bound shared by the
+snapshot (`file_image.lists`, `image_store`, `image_fetch`). A cold fill
+would also have held about 106 MiB of snapshot and seed pages at once.
+Installers and games of the period exceed 32 MiB.
+
+### Research
+
+- Windows 98 Resource Kit (owner media, `build/rskt`): ch. 28 "Memory
+  Paging" (`wrkc28_4.htm`): "Windows 98, like Windows NT, uses a
+  demand-paged virtual memory system"; ch. 26 "Optimizing Paging"
+  (`wrkc26_4.htm`): "Although swap file I/O operations do not go through the
+  cache, memory-mapped files and executable files do"; ch. 26 "WinAlign and
+  MapCache" (`wrkc26_10.htm`) and ch. 28 (`wrkc28_5.htm`): executables run
+  from the file cache. Executable pages come from the executable file, not
+  from a copy in the swap file.
+- [MmFlushImageSection](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-mmflushimagesection):
+  "A file system must call the MmFlushImageSection routine before deleting a
+  file or opening a file for write access" (`MmFlushForDelete`,
+  `MmFlushForWrite`). The Microsoft FAT sample
+  ([fastfat fileinfo.c](https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c),
+  `FatSetDispositionInfo`) returns `STATUS_CANNOT_DELETE` for a "user mapped
+  image"; `FatOpenExistingFcb` (create.c) fails a `FILE_WRITE_DATA` open with
+  `STATUS_SHARING_VIOLATION` (`STATUS_CANNOT_DELETE` with delete-on-close).
+  This is the rule fx-hlacc3 already applies to mapped views.
+- Wine 10.0 [ntdll/unix/process.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/process.c)
+  `get_pe_file_info` opens the image for process creation with
+  `FILE_SHARE_READ | FILE_SHARE_DELETE` (an existing writer fails it) and
+  creates the `SEC_IMAGE` section from that handle;
+  [server/mapping.c](https://github.com/wine-mirror/wine/blob/wine-10.0/server/mapping.c)
+  and `ntdll/unix/virtual.c` `map_image_into_view` map the image from the
+  file.
+- [LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex):
+  "Locking a region of a file does not prevent reading or writing from a
+  mapped file view" (page-in ignores byte-range locks, as
+  `file_section_io_locked` already does).
+- [EXCEPTION_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_record):
+  for `EXCEPTION_IN_PAGE_ERROR` "The third array element specifies the
+  underlying NTSTATUS code that resulted in the exception"; [MS-ERREF
+  NTSTATUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55):
+  `0xC0000006 STATUS_IN_PAGE_ERROR`, `0xC000000E STATUS_NO_SUCH_DEVICE`,
+  `0xC000009A STATUS_INSUFFICIENT_RESOURCES` (`0xC0000185
+  STATUS_IO_DEVICE_ERROR` from the Windows `ntstatus.h` value).
+- [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format):
+  `IMAGE_FILE_REMOVABLE_RUN_FROM_SWAP` (0x0400) and
+  `IMAGE_FILE_NET_RUN_FROM_SWAP` (0x0800): "fully load it and copy it to
+  the swap file" (an NT behaviour; see "Departures").
+
+### Contract
+
+1. **Admission.** Snapshot opens (`file_image_open_as`: W32_LDR_OPEN, the
+   Win16 host, ntdll, credential spawns) keep the 32 MiB view bound and its
+   `[proc] image refused reason=pe-view-limit` record. A keyed open
+   (`file_image_open_keyed_as`, the Win32 image cache's) of a PE whose
+   loader view exceeds the bound returns a **paged file** instead
+   (`[proc] image paged file= view= limit=`): the snapshot keeps only the
+   pages read to find the view (the first 64 KiB run and the section table),
+   and every other view byte is read on demand from the file. Only FAT files
+   and read-only-provider files on an immutable volume page; network files,
+   devices and writable read-only-provider volumes (NTFS write) keep the
+   bound. Native ELF admission is unchanged. The PE limits are the Accepted
+   images rules: `SizeOfImage` ≤ 512 MiB within the address range of its
+   base, the file below 4 GiB.
+2. **Who holds the file.** A paged file has a backing (`fdtable.c`
+   `file_image_backing`) that retains the file's node, one 64 KiB read run
+   and its place in the in-use list. It is *held* by the paged file of the
+   open, by every image cache reference to the entry and by every mapped
+   view of its sections (pristine and relocated). At zero holds it
+   *detaches*: node, run and in-use mark are released, so an idle cached
+   image blocks no write, delete, defragmentation or dismount (no VFS file
+   identity is ever kept between reads). A cache hit on a detached entry
+   attaches it again from a new keyed open, resolved and authorized as the
+   loading process, whose version must equal the entry's; otherwise the
+   entry goes stale and a new one is filled.
+3. **Write and delete denial.** While held, the FAT file is in use exactly
+   as a mapped EXE or DLL (fx-hlacc3, posixpath.c `image_mapped`, which
+   also answers `px_legacy_share`/`px_legacy_image` for DOS and Win16): an
+   open for writing fails (Win32 `ERROR_SHARING_VIOLATION` 32, DOS error 32,
+   native `EACCES`), deletion fails (Win32 `ERROR_ACCESS_DENIED` 5, DOS
+   error 5, native `EACCES`), a rename succeeds (the chain does not move;
+   the first cluster identifies the file). The keyed
+   open itself fails with `EACCES` while the file is open for writing, as
+   the `FILE_SHARE_READ | FILE_SHARE_DELETE` image open does. After the
+   open's FAT consistency check the backing holds the file before the
+   namespace lock is released, and the key is compared again under it, so
+   no write can fall between the bytes validated and hashed and the bytes
+   paged later. Read-only-provider volumes cannot be written.
+4. **Identity.** The entry's digest is the SHA-256 of the whole loader view,
+   streamed through the backing once at the miss (no copy), so the
+   W32_COMPAT action 1 fingerprint and SHIMS.INI `sha256` keys mean what they
+   mean for snapshots. For the EXE path the digest is computed before the
+   image-build serialization, so other image loads do not wait for that
+   read. A paged section is never found by digest from another file.
+5. **Page-in.** A paged section stores the layout (SizeOfHeaders, each
+   section's RVA, PointerToRawData and SizeOfRawData, the view size). A page
+   is read when a view first touches it, or when the kernel reads it (the
+   headers for W32_LDR_HEADERS, the fingerprint and relocation), and holds
+   exactly what `image_section_create` would have seeded: headers from
+   offset 0, each section's raw data at its RVA (PointerToRawData 0: zero),
+   zero past the view. Reads go through the file system cache in 64 KiB
+   runs, under the drive's reservation for read-only providers and with the
+   borrowed FAT identity otherwise; byte-range locks do not apply.
+6. **Relocation and copy-on-write.** A relocated variant pages from the same
+   file; the pages its fixups and the rewritten `ImageBase` touch are marked
+   dirty, stay resident and committed, and are never discarded. Writable
+   pages of a view keep the per-view copy-on-write credits of every image
+   view (committed at map, private on first write); private copies are
+   never discarded or revoked by the paging code.
+7. **Memory accounting.** A resident page of a paged section commits one
+   `MM_USER_SHARED` page while resident and gives it back when discarded or
+   freed; untouched pages cost nothing. Metadata per section: two 4-byte
+   arrays and one flag byte per image page, plus the layout. A cold fill
+   holds at most the 16 snapshot pages, one list page, the 64 KiB run and
+   one hash page (the WinZip view: about 160 KiB of data pages instead of
+   about 106 MiB). Clean resident pages are discarded with second chance
+   (recently read in or referenced through a view since the last pass), every
+   alias's translation revoked first, never while an alias is pinned: by the
+   reclaim worker under pressure (`w32_image_cache_trim`, at most 64 pages a
+   round, also while an image load holds the serialization) and by a page-in
+   that finds no commitment or frame (its own section, 16 at a time), so a
+   program can touch every page of an image larger than RAM.
+8. **Retention.** Admission and retention are separate: an idle paged entry
+   costs only its resident pages in the image cache's idle budget
+   (min(32 MiB, usable/8)), is evicted by it least recently used first and
+   is trimmed first under pressure, like any idle entry.
+9. **Medium loss.** When the volume is dismounted, its medium removed or
+   changed (attachment generation), or the read fails, a page-in fails and
+   the faulting thread receives `STATUS_IN_PAGE_ERROR` (0xC0000006) with
+   `information[0]` read/write, `[1]` the address and `[2]`
+   `STATUS_NO_SUCH_DEVICE` (medium or volume gone), `STATUS_IO_DEVICE_ERROR`
+   (read error) or `STATUS_INSUFFICIENT_RESOURCES` (no memory); record
+   `[win32] in-page pid= tid= address= status=`. Resident pages stay
+   readable; there is no reinsert prompt and a reinserted medium is a new
+   attachment (the image keeps failing until it is started again). An
+   unhandled in-page error ends the process through the ordinary crash path.
+10. **Not copied.** `W32_LDR_OPEN` of a retained paged image path is refused
+    with `STATUS_INVALID_IMAGE_FORMAT` (it would copy the file into the
+    process); ntdll binds it through `W32_LDR_HEADERS`. A paged file the
+    cache cannot hold is refused (`[proc] image refused
+    reason=pe-paged-uncached`), never copied.
+
+### Departures and limits
+
+- `IMAGE_FILE_REMOVABLE_RUN_FROM_SWAP`/`NET_RUN_FROM_SWAP` are not honoured
+  for paged images (they ask for a full copy); small images are snapshotted
+  in full anyway.
+- Shared section pages are discarded, never written to the swap file;
+  relocated (dirty) pages of a large DLL stay resident.
+- A large PE on a network share keeps the 32 MiB bound (no in-use rule
+  reaches another client).
+- A large DLL loaded through `W32_LDR_HEADERS` is hashed inside the
+  serialization (as small DLLs are); the EXE path hashes before it.
+
+Host evidence: `docs/validation/fx-peimage.md`.

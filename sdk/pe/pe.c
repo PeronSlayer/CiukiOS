@@ -111,12 +111,10 @@ int pe_parse(struct pe_image *p, const void *bytes, uint32_t size, struct pe_err
         struct pe_directory *d = &p->dirs[i];
         d->rva = pe_u32(f + o + 96 + i * 8);
         d->size = pe_u32(f + o + 100 + i * 8);
-        if (d->size) {
-            if (i == 4)
-                CHECK(!(d->rva & 7) && within(d->rva, d->size, size), "certificate-file-bounds");
-            else
-                CHECK(d->rva && within(d->rva, d->size, p->size), "directory-image-bounds");
-        }
+        /* SECURITY names unmapped file data, not an image RVA. This
+         * mechanism maps images; certificate trust uses the original file. */
+        if (d->size && i != 4)
+            CHECK(d->rva && within(d->rva, d->size, p->size), "directory-image-bounds");
     }
     return !ops || !ops->admit || ops->admit(ops->context, p);
 }

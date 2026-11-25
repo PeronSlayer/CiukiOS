@@ -246,10 +246,18 @@
      "settle": 1,
      "actions": [
       {
-       "keys": "esc"
+       "keys": "ctrl+j",
+       "pause": 0.6
+      },
+      {
+       "keys": "down"
+      },
+      {
+       "keys": "delete"
       }
      ],
-     "timeout": 15
+     "timeout": 15,
+     "note": "Open Downloads, move from Search to the selected live row, then Delete invokes Cancel download; receiving no longer owns a modal progress dialog."
     },
     {
      "name": "cancel-progress",

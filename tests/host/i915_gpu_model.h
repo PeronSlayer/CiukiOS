@@ -72,6 +72,7 @@ struct gen3_3d {
     uint32_t iab_func, iab_src, iab_dst, blend_color;
     uint8_t stype[16];
     unsigned depth_pass, depth_fail, depth_writes, blended, alpha_killed, cube_texels, volume_texels;
+    unsigned indirect;                               /* round 6: sequential indirect primitives drawn */
 };
 struct model {
     uint16_t device, bridge;
@@ -171,12 +172,17 @@ static uint32_t gen2_3d_len(uint32_t dw0)
     }
 }
 struct gen2_vertex { float x, y; uint32_t color; };
+/* fx-i915 round 6: the drawing rectangle's minimum and maximum are buffer
+ * coordinates; the origin offsets the vertices (every upstream driver
+ * programs min = origin = the drawing offset, max = offset + size - 1:
+ * verifier.c buffer_limits). */
 static void gen2_pixel(int32_t x, int32_t y, uint32_t color)
 {
     struct gen2_3d *g = &M.g3d;
+    x += g->dr_ox; y += g->dr_oy;
     if (x < g->dr_xmin || x > g->dr_xmax || y < g->dr_ymin || y > g->dr_ymax) return;
     uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
-    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)(y + g->dr_oy) * g->color_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
+    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)y * g->color_pitch + (uint32_t)x * cpp, cpp);
     if (!p) { M.error = "3D color write fault"; return; }
     if (cpp == 4) memcpy(p, &color, 4);
     else { uint16_t v = (uint16_t)(((color >> 8) & 0xf800) | ((color >> 5) & 0x07e0) | ((color >> 3) & 0x1f)); memcpy(p, &v, 2); }
@@ -284,7 +290,8 @@ static uint32_t gen3_3d_len(uint32_t dw0)
     case 0x07: return (dw0 & 0xff) + 1;
     case 0x04: case 0x85: case 0x8e: case 0x81: case 0x80: case 0x9c: return (dw0 & 0xf) + 2;
     case 0x00: case 0x01: return (dw0 & 0x3f) + 2;
-    case 0x05: case 0x06: return (dw0 & 0xff) + 2;
+    case 0x05: return (dw0 & 0x1ff) + 2;               /* round 6: the 9-bit program length (verifier.c) */
+    case 0x06: return (dw0 & 0xff) + 2;
     default: return (dw0 & 0xffff) + 2;
     }
 }
@@ -482,6 +489,7 @@ static float g3_blend(uint32_t func, float s, float sf, float d, float df)
 static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
 {
     struct gen3_3d *g = &M.g3;
+    x += g->dr_ox; y += g->dr_oy;                                    /* round 6: buffer coordinates (gen2_pixel) */
     if (x < g->dr_xmin || x > g->dr_xmax || y < g->dr_ymin || y > g->dr_ymax) return;
     uint32_t s5 = g->s[5], s6 = g->s[6];
     if (s5 & ((1u << 3) | (1u << 2) | (1u << 0) | (1u << 25) | (1u << 24))) {
@@ -499,7 +507,7 @@ static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
     if (s6 & ((1u << 19) | (1u << 3))) {
         uint32_t fmt = (g->dst_vars >> 2) & 3, cpp = fmt == 2 ? 4 : 2, max = fmt == 2 ? 0xffffffu : 0xffffu;
         if (fmt == 1) { M.error = "16-bit float depth not modelled"; return; }
-        uint8_t *dp = gpu_ptr(g->depth_base + (uint32_t)(y + g->dr_oy) * g->depth_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
+        uint8_t *dp = gpu_ptr(g->depth_base + (uint32_t)y * g->depth_pitch + (uint32_t)x * cpp, cpp);
         if (!dp) { M.error = "3D depth access fault"; return; }
         uint32_t stored = 0;
         memcpy(&stored, dp, cpp);
@@ -514,7 +522,7 @@ static void g3_pixel(int32_t x, int32_t y, float z, const float t[10][4])
     }
     if (!(s6 & (1u << 2))) return;                                   /* S6_COLOR_WRITE_ENABLE */
     uint32_t fmt = (g->dst_vars >> 8) & 0xf, cpp = fmt == 3 ? 4 : 2;
-    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)(y + g->dr_oy) * g->color_pitch + (uint32_t)(x + g->dr_ox) * cpp, cpp);
+    uint8_t *p = gpu_ptr(g->color_base + (uint32_t)y * g->color_pitch + (uint32_t)x * cpp, cpp);
     if (!p) { M.error = "3D color write fault"; return; }
     uint32_t old = 0;
     memcpy(&old, p, cpp);
@@ -592,20 +600,28 @@ static int g3_vertex(uint32_t at, struct gen3_vertex *v)
     }
     return (int)n;
 }
+/* Round 6: PRIM_INDIRECT_SEQUENTIAL (Mesa 7.11.2's classic i915 context,
+ * intel_tris.c intel_flush_prim 243-276): count = dw0 bits 15:0 vertices
+ * from the S0 buffer (S0_VB_OFFSET_MASK 0x0ffffffc), starting at the
+ * vertex the second dword names, S1 VERTEX_PITCH dwords apart. Indexed
+ * (PRIM_INDIRECT_ELTS) draws are not modelled. */
 static int gen3_primitive(uint32_t at, uint32_t dw0, uint32_t len)
 {
     struct gen3_3d *g = &M.g3;
-    if (dw0 & (1u << 23)) { M.error = "3DPRIMITIVE indirect not modelled"; return -1; }
+    bool indirect = dw0 & (1u << 23);
+    if (indirect && (dw0 & (1u << 17))) { M.error = "3DPRIMITIVE indexed indirect not modelled"; return -1; }
     uint32_t pitch = (g->s[1] >> 16) & 0x3f, prim = (dw0 >> 18) & 0x1f, words = len - 1;
-    if (!pitch || words % pitch) { M.error = "3DPRIMITIVE length is not whole vertices"; return -1; }
-    uint32_t count = words / pitch;
-    static struct gen3_vertex v[64];
-    if (count > 64) { M.error = "3DPRIMITIVE with more vertices than modelled"; return -1; }
+    if (!pitch || (!indirect && words % pitch)) { M.error = "3DPRIMITIVE length is not whole vertices"; return -1; }
+    uint32_t count = indirect ? dw0 & 0xffffu : words / pitch;
+    uint32_t first = indirect ? (g->s[0] & 0x0ffffffcu) + rd32(at + 4) * pitch * 4u : at + 4;
+    static struct gen3_vertex v[256];
+    if (count > 256) { M.error = "3DPRIMITIVE with more vertices than modelled"; return -1; }
     for (uint32_t i = 0; i < count; i++) {
-        int n = g3_vertex(at + 4 + i * pitch * 4, &v[i]);
+        int n = g3_vertex(first + i * pitch * 4, &v[i]);
         if (n < 0) return -1;
         if ((uint32_t)n != pitch) { M.error = "vertex size differs from S1 vertex pitch"; return -1; }
     }
+    if (indirect) g->indirect++;
     g->prims++;
     switch (prim) {
     case 0x0: for (uint32_t i = 0; i + 2 < count; i += 3) g3_triangle(&v[i], &v[i + 1], &v[i + 2]); break;

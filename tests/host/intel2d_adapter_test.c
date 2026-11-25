@@ -75,13 +75,15 @@ static struct fat_volume volume;
 static struct vfs filesystem;
 static uint32_t host_ggc, gfx_msac, host_ifp, host_drb, host_tseg;
 /* Round 5: GDRST writes and the BAR sizes of pci_bar_bytes (fx-gpuplat
- * round 5; 0 = not measured, the weak declaration's fallback path). */
-static uint32_t gdrst_value, bar_bytes[4][6];
+ * rounds 5-6, ciuki/registry.h; 0 = not sized). Round 6: index
+ * PCI_BAR_ROM is the expansion ROM, whose address the other functions'
+ * configuration space answers (rom_value). */
+static uint32_t gdrst_value, bar_bytes[4][PCI_BAR_SLOTS], rom_value[4];
 static unsigned gdrst_writes;
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     for (unsigned i=0;i<4;i++) if (f==&functions[i] || (functions[i].dev==f->dev && functions[i].fn==f->fn && functions[i].bus==f->bus))
-        return bar<6 ? bar_bytes[i][bar] : 0;
+        return bar<PCI_BAR_SLOTS ? bar_bytes[i][bar] : 0;
     return 0;
 }
 static bool gen3_device(uint16_t d)
@@ -118,7 +120,14 @@ static uint32_t inl(uint16_t port)
         if (reg==0xc4) return functions[1].device==0x2572 ? host_drb : 0;
         return (uint32_t)functions[0].device<<16|0x8086u;
     }
-    CHECK(dev==2 && !fn);
+    /* Round 6: the flush-page search reads the other functions' expansion
+     * ROM (30h) and bridge windows; they answer from functions[] here. */
+    if (dev!=2) {
+        for (unsigned i=2;i<count;i++) if (functions[i].dev==dev && functions[i].fn==fn)
+            return reg==0x30 ? rom_value[i] : 0;
+        CHECK(!"configuration read of an absent function");
+    }
+    CHECK(!fn);
     if (!reg) return (uint32_t)functions[1].device<<16|0x8086;
     if (reg==4) return functions[1].command;
     if (reg>=0x10 && reg<=0x24) return functions[1].bar[(reg-0x10)/4];
@@ -271,7 +280,8 @@ static void reset(void)
     no_clflush=pin_fail=marker_present=marker_fail=commit_fail=close_fail=false;
     exercise_publish=false; memset(flush_page,0,sizeof(flush_page));
     wbinvd_calls=0; host_drb=host_tseg=0;
-    gdrst_value=0; gdrst_writes=0; memset(bar_bytes,0,sizeof(bar_bytes)); ifp_page=0; ifp_owned=false; firmware_ifp=0;
+    gdrst_value=0; gdrst_writes=0; memset(bar_bytes,0,sizeof(bar_bytes)); memset(rom_value,0,sizeof(rom_value));
+    ifp_page=0; ifp_owned=false; firmware_ifp=0;
     volume.mounted=true; volume.readonly=false; filesystem.volumes[2]=&volume;
 }
 static void gen2_reset(uint16_t device, bool small_aperture)
@@ -381,6 +391,17 @@ static void gen3_round5(void)
     reset(); host_ifp=0; gen3_sizes();
     functions[2]=(struct pci_func){.dev=4,.vendor=0x1002,.device=0x5159,.class_code=3,.bar={0xe8000008u}}; count=3;
     CHECK(!ifp_bus_page());
+    /* Round 6 (the layer's pci_bar_bytes): an expansion ROM with an address
+     * is held as Linux claims it (arch/x86/pci/i386.c 321-340): the page
+     * moves past it; a 64-bit BAR above 4 GiB (upper dword set; the
+     * registry leaves it unsized) holds nothing below 4 GiB. */
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=3,.vendor=0x10ec,.device=0x8139,.class_code=2,.bar={0x08800000u}}; count=3;
+    bar_bytes[2][0]=1u<<20; rom_value[2]=0x08900000u; bar_bytes[2][PCI_BAR_ROM]=64u<<10;
+    CHECK(ifp_bus_page()==0x08910000u);
+    reset(); host_ifp=0; gen3_sizes();
+    functions[2]=(struct pci_func){.dev=3,.vendor=0x10de,.device=0x0110,.class_code=3,.bar={0x0000000cu,1u}}; count=3;
+    CHECK(ifp_bus_page()==0x08800000u);
     /* The platform view, lease bounds and admitted writes on gen3. */
     reset(); gen3_sizes(); CHECK(!attempt_begin(&filesystem));
     gpu=&functions[1]; bridge=&functions[0]; chip=intel_chip_lookup(0x2582);
@@ -400,6 +421,8 @@ static void gen3_round5(void)
     printf("intel2d adapter round 5: gen3 chips E7221/915GM/945G/945GM/945GME owned, aperture from the BAR length, "
            "flush page from the PCI gap (0x08900000 past the stolen memory and a BAR, reused, restored at release), gen3 lease bounds "
            "and admitted configuration writes PASS\n");
+    printf("intel2d adapter round 6: the layer's pci_bar_bytes; flush page past a claimed expansion ROM, a 64-bit BAR above "
+           "4 GiB not blocking the search PASS\n");
 }
 int main(void)
 {

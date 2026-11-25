@@ -12,6 +12,7 @@ running system's adapter (log service, older-kernel fallback, EPERM, names,
 Safe Mode, atomic save, medium change, full disk, cancel)."""
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -130,7 +131,8 @@ class TesterLogs(unittest.TestCase):
             includes = Path(temp) / "include"
             shutil.copytree(ROOT / "sdk/sysroot-overlay/include/ciuki", includes / "ciuki")
             binary = Path(temp) / "native"
-            build(temp, ROOT / "tests/host/testerlogs_native_test.c", binary, ("-I", str(includes)))
+            build(temp, ROOT / "tests/host/testerlogs_native_test.c", binary, ("-I", str(includes), str(ROOT / "apps/hwreport/hwmanifest.c"),
+                  str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
             result = subprocess.run([str(binary), str(root)], check=True, capture_output=True, text=True,
@@ -138,6 +140,26 @@ class TesterLogs(unittest.TestCase):
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)
+            archive = root / "mnt/f/CIUKILOG.ZIP"
+            with zipfile.ZipFile(archive) as z:
+                self.assertIsNone(z.testzip())
+                data = z.read("HARDWARE/HWMANIFEST.JSON")
+                manifest = json.loads(data)
+                self.assertEqual(manifest["smbios"]["vendor"], "IBM")
+                pci, usb = manifest["devices"]
+                self.assertEqual([pci[k] for k in ("vendor", "device", "subsystem_vendor", "subsystem_device", "revision")],
+                                 ["5333", "8c2e", "1014", "01fc", "05"])
+                self.assertEqual(pci["name"], "IBM")
+                self.assertEqual((usb["bus"], usb["vendor"], usb["device"]), ("usb", "046d", "c52b"))
+                for secret in (b"Rossi", b"10.0.0.7", b"STUDIO-ROSSI"):
+                    self.assertNotIn(secret, data)
+            ledger = Path(temp) / "ledger.json"
+            shutil.copy(ROOT / "config/hardware-support.json", ledger)
+            subprocess.run(["python3", "-B", str(ROOT / "scripts/hwledger.py"), "--ledger", str(ledger),
+                            "ingest", str(archive), "--report-id", "collector-fixture"], check=True, capture_output=True)
+            evidence = json.loads(ledger.read_text())["evidence"]
+            self.assertTrue(any(e["family"] == "display.s3.savage" and e["observed"]["revision"] == "05"
+                                for e in evidence))
 
 
 if __name__ == "__main__":

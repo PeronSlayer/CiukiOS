@@ -34,12 +34,10 @@ static const struct render3d_family render_family = {.status=R3D_UNQUALIFIED,.po
 /* Gen3: Mesa 21.3.9 i915_screen.c I915_TEX_UNITS 8, 2048x2048 maps. */
 static const struct render3d_family gen3_family = {.status=R3D_UNQUALIFIED,.potential_units=8,
     .potential_texture_size=2048,.backend=i915_backend};
-/* fx-gpuplat round 5 (registry.h of the integration, registry.c
+/* fx-gpuplat rounds 5-6 (ciuki/registry.h pci_bar_bytes, registry.c
  * pci_size_bars, Linux __pci_read_base): the BAR sizes measured at
- * enumeration. Weak: this lane's base predates it; without it the gen3
- * aperture falls back to the 915G MSAC reading and no flush page is
- * allocated (fx-i915 round 5). */
-uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar) __attribute__((weak));
+ * enumeration, the layer's own service (fx-i915 round 6: the round-5 weak
+ * reference is gone). */
 
 #define MMIO_BYTES 0x80000u
 #define GTT_BYTES 0x40000u
@@ -111,11 +109,12 @@ static void config_write(const struct pci_func *p, unsigned offset, uint32_t val
  * intel_gtt_mappable_entries 543-546 ("9xx supports large sizes, just look
  * at the length": pci_resource_len(pcidev, 2)), 128 or 256 MiB on 915/945;
  * the GTT has one entry per aperture page (intel_gtt_total_entries 506-516).
- * Without the measured size, the 915G reading of MSAC bit 1 this owner
- * always used; other gen3 chips are refused then. */
+ * The length is the one the registry measured at enumeration (round 6: the
+ * layer's pci_bar_bytes); a BAR it could not size leaves the 915G reading of
+ * MSAC bit 1 this owner always used, and refuses the other gen3 chips. */
 static uint32_t gen3_aperture(void)
 {
-    uint32_t bytes=pci_bar_bytes ? pci_bar_bytes(gpu,2) : 0;
+    uint32_t bytes=pci_bar_bytes(gpu,2);
     if (bytes) return bytes==128u<<20 || bytes==256u<<20 ? bytes : 0;
     if (gpu->device==0x2582) return (original_msac&(2u<<16)) ? 128u<<20 : 256u<<20;
     return 0;
@@ -148,8 +147,12 @@ static bool nonram(uint32_t start, uint32_t bytes)
  * window, and the platform devices Linux inserts at 0xfec00000 and above
  * (IO-APIC, HPET, local APIC, firmware). Here: the same rule over the boot
  * e820 table, the enumerated functions with their measured BAR sizes
- * (pci_bar_bytes, fx-gpuplat round 5; without them nothing is allocated),
- * PCI-PCI bridge windows (config 0x20/0x24), the registry's claims, the
+ * (pci_bar_bytes, fx-gpuplat rounds 5-6; an unsized memory BAR below 4 GiB
+ * leaves no page provably free, so nothing is allocated; round 6: a 64-bit
+ * BAR above 4 GiB holds nothing below it, and an expansion ROM with an
+ * address is held as Linux claims it, arch/x86/pci/i386.c
+ * pcibios_allocate_dev_rom_resource 321-340), PCI-PCI bridge windows
+ * (config 0x20/0x24), the registry's claims, the
  * graphics stolen memory and [0xfec00000, 4 GiB). Taken once per boot (the module's intel-gtt.c keeps
  * the page in its static state across binds, i915/glue.c). 0: none. */
 /* 0 when [page, page + 4 KiB) is free, else the end of a range that holds
@@ -176,10 +179,19 @@ static uint64_t bus_page_conflict(uint64_t page)
         for (unsigned b=0;b<bars;b++) {
             uint32_t v=p->bar[b];
             if (!v || (v&1u)) continue;                 /* unimplemented or I/O */
-            uint32_t bytes=pci_bar_bytes(p,b);
+            bool wide=((v>>1)&3u)==2u;                  /* a 64-bit BAR: b+1 is its upper half */
+            uint32_t high=wide && b+1<bars ? p->bar[b+1] : 0, bytes=pci_bar_bytes(p,b);
+            if (wide) b++;
+            if (high) continue;                         /* above 4 GiB: holds no page below it */
             if (!bytes) return 0x100000000ull;          /* an unsized memory BAR: nothing is provably free */
             HOLDS(v&~15u,(uint64_t)(v&~15u)+bytes);
-            if (((v>>1)&3u)==2u) b++;                   /* the upper half of a 64-bit BAR */
+        }
+        /* The expansion ROM (30h, 38h of a bridge): claimed when it has an
+         * address, whether or not it is enabled (pcibios_allocate_dev_rom_
+         * resource tests r->start only). */
+        if (type<=1) {
+            uint32_t rom=config(p,type==1 ? 0x38 : 0x30)&0xfffff800u, bytes=pci_bar_bytes(p,PCI_BAR_ROM);
+            if (rom && bytes) HOLDS(rom,(uint64_t)rom+bytes);
         }
         if (type==1) for (unsigned reg=0x20;reg<=0x24;reg+=4) {
             uint32_t w=config(p,reg);
@@ -197,7 +209,6 @@ static uint64_t bus_page_conflict(uint64_t page)
 static uint32_t ifp_bus_page(void)
 {
     if (ifp_page) return ifp_page;
-    if (!pci_bar_bytes) return 0;
     /* e820_search_gap over the table sorted by address, from the top. */
     unsigned n=g_boot.e820_count<ARRAY_SIZE(g_boot.e820) ? g_boot.e820_count : ARRAY_SIZE(g_boot.e820);
     uint8_t order[ARRAY_SIZE(g_boot.e820)];

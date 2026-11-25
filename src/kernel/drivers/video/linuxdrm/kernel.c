@@ -1,32 +1,55 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-svga round 4: the kernel's struct linuxdrm_platform (kernel.h has the
- * contract of every hook and why the NULL ones are NULL;
- * docs/design/gpu-platform-complete.md 12.1). */
+ * The kernel's struct linuxdrm_platform and the kernel side of client
+ * mappings (kernel.h has the contract of every hook and why the NULL ones
+ * are NULL; docs/design/gpu-platform-complete.md 12.1, 13.1 and 14.1).
+ * fx-svga round 4 wrote the platform with the first module that links the
+ * layer (vmwgfx); fx-gpuplat round 4 wrote the page service's memory types,
+ * vmap and the client mappings; round 5 unifies both into this one file.
+ *
+ * Client mappings (lead decision D2): a MAP becomes a device area of the
+ * calling process (ua_map_shared with ua_shared.fault): pages are the
+ * object's frames with their memory type, never executable (maximum = the
+ * MAP's protection; the area is never pinned). A revoke makes pages absent
+ * (ua_revoke_shared); the next access faults in the frame the module's
+ * fault handler gives now, under the DRM service reservation
+ * (w32_render3d_locked); the last reference of the area (munmap, process
+ * exit) releases the adapter's record under the same reservation. */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/ledger.h>
 #include <ciuki/kpages.h>
 #include <ciuki/kheap_limits.h>
 #include <ciuki/timing.h>
 #include <ciuki/hw_delay.h>
+#include <ciuki/process.h>
+#include <ciuki/uaddr.h>
+#include "../render3d.h"
+#include "adapter.h"
 #include "kernel.h"
+#include "irq_kernel.h"
+#include "firmware_kernel.h"
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
  * kernel's linear map are the fixture's (a user process cannot cli, and
- * physical addresses are offsets into its own pool). */
+ * physical addresses are offsets into its own pool). The direct map's
+ * memory type of a page is the fixture's too (its PTEs are not mapped). */
 uint32_t ldk_test_irq_save(void);
 void ldk_test_irq_restore(uint32_t);
 void *ldk_test_p2v(uint32_t physical);
+uint32_t ldk_test_direct_type(uint32_t physical);
 #define LDK_IRQ_SAVE() ldk_test_irq_save()
 #define LDK_IRQ_RESTORE(f) ldk_test_irq_restore(f)
 #define LDK_P2V(p) ldk_test_p2v(p)
+#define LDK_DIRECT_TYPE(p) ldk_test_direct_type(p)
 #else
 #define LDK_IRQ_SAVE() irq_save()
 #define LDK_IRQ_RESTORE(f) irq_restore(f)
 #define LDK_P2V(p) P2V(p)
+#define LDK_DIRECT_TYPE(p) (vmm_kernel_pte((uint32_t)(uintptr_t)P2V(p)) & (PTE_PCD | PTE_PWT))
 #endif
 
 #ifndef KPAGES_MAX_BYTES
@@ -40,6 +63,8 @@ void *ldk_test_p2v(uint32_t physical);
  * bound between safe points, long enough not to spin the bus. */
 #define LDK_STEP_US 100u
 #define LDK_MAGIC 0x4c444b31u          /* "LDK1" */
+/* A client mapping's bound (the device area's 64 MiB, uaddr.c). */
+#define LDK_MAP_MAX_PAGES ((64u << 20) / PAGE_SIZE)
 enum { LDK_HEAP = 1, LDK_PAGES = 2 };
 /* The seam's free carries no size: the header records the block's kind. */
 struct ldk_block { uint32_t magic, kind, bytes, pad; };
@@ -57,6 +82,11 @@ struct ldk_run {
 static struct {
     struct ldk_run *runs, *retained;
     struct linuxdrm_kernel_stats stats;
+    /* The routed-line service (linuxdrm_kernel_irq_route): its attach and
+     * detach, while set; the line it attached (0: none). */
+    const struct linuxdrm_platform *irq_route;
+    uint32_t irq_line;
+    const struct linuxdrm_platform *irq_attached;   /* round 6: the route the line is attached through */
     bool initialised;
 } ldk = { .stats = { .init_result = 1 } };
 
@@ -193,6 +223,19 @@ static void ldk_dma_free_run(void *ctx, void *virt, uint32_t bus, uint32_t pages
         LDK_IRQ_RESTORE(f);
         return;
     }
+    /* A page the layer gave a memory type goes back write-back (mem.c
+     * restores it before the free; a page still not write-back here means
+     * that restore was refused: the run is kept, never handed to the PMM
+     * with another type than the direct map's default). */
+    for (uint32_t i = 0; i < pages; i++)
+        if (LDK_DIRECT_TYPE(bus + i * PAGE_SIZE)) {
+            f = LDK_IRQ_SAVE();
+            r->next = ldk.retained;
+            ldk.retained = r;
+            ldk.stats.runs_retained++;
+            LDK_IRQ_RESTORE(f);
+            return;
+        }
     for (uint32_t i = 0; i < pages; i++) mm_free(bus + i * PAGE_SIZE, MM_DMA);
     kfree(r);
 }
@@ -200,31 +243,96 @@ static void ldk_dma_free_run(void *ctx, void *virt, uint32_t bus, uint32_t pages
 static void *ldk_dma_alloc(void *ctx, uint32_t *bus) { return ldk_dma_alloc_run(ctx, 1, 0xffffffffu, bus); }
 static void ldk_dma_free(void *ctx, void *page, uint32_t bus) { ldk_dma_free_run(ctx, page, bus, 1); }
 
+/* x86 set_pages_array_wc/uc/wb: the direct map's entries of the pages take
+ * the type (vmm_direct_caching: a 4 MiB page is split in every directory
+ * first; WC is PAT index 1, mtrr.c; every alias of a page keeps one type). */
+/* Lead decision N7 (round 6; doc 16.3): write-combining is PAT index 1, as
+ * Linux set_pages_array_wc makes TT/AGP pages (arch/x86/mm/pat/
+ * set_memory.c _set_pages_array: UC- first, then WC, in the direct map); a
+ * CPU without PAT keeps them write-back (Linux would make them UC-) and the
+ * layer writes the caches back around AGP use. Uncached and write-back
+ * requests change the direct map on every CPU (PCD|PWT is UC without PAT). */
+static int ldk_set_caching(void *ctx, void *virt, uint32_t bus, uint32_t pages, int caching)
+{
+    (void)ctx; (void)virt;
+    if (caching == LINUXDRM_CACHING_WC && !mtrr_pat_write_combining()) {
+        ldk.stats.caching_kept_wb++;
+        return LINUXDRM_CACHING_KEPT_WB;
+    }
+    int e = vmm_direct_caching(bus, pages, vmm_cache_pte(caching));
+    if (e) ldk.stats.caching_refused++;
+    return e;
+}
+
+/* One kernel mapping of a page list (ttm_bo_kmap of a TT object made of
+ * several runs). The pages' own direct-map type, whatever the caller asked
+ * (set_caching applied it, or it failed and they stayed write-back):
+ * vmm_vmap refuses a list of mixed types, so no alias ever differs. */
+static void *ldk_vmap(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching)
+{
+    (void)ctx; (void)pages; (void)caching;
+    if (!count || !bus) return NULL;
+    void *map = vmm_vmap(bus, count, LDK_DIRECT_TYPE(bus[0]));
+    if (!map) ldk.stats.vmap_refused++;
+    return map;
+}
+
+static void ldk_vunmap(void *ctx, void *mapping, uint32_t count) { (void)ctx; vmm_vunmap(mapping, count); }
+
 static linuxdrm_u64 ldk_ram_bytes(void *ctx)
 {
     (void)ctx;
     return (linuxdrm_u64)pmm_total_usable() * PAGE_SIZE;
 }
 
-/* No routed-line service for whole modules in this tree: the layer's
- * request_irq becomes a polled registration (doc 12.5, N9). */
+/* drm_vma_node_unmap -> unmap_mapping_range: the adapter revokes every
+ * client mapping of the range (it never enters the layer). */
+static void ldk_unmap(void *ctx, const void *space, linuxdrm_u64 offset, linuxdrm_u64 bytes)
+{
+    (void)ctx;
+    linuxdrm_ciuki_revoke(space, offset, bytes);
+}
+
+/* Interrupts: the routed-line service a display owner installs
+ * (linuxdrm_kernel_irq_route), else (round 6) the default route of
+ * irq_kernel.c (the active device's owner function through fx-legacydrm's
+ * shared DRI1 core), else the polled mode (doc 12.5, N9: the layer's
+ * request_irq becomes a polled registration). The detach goes through the
+ * route that attached. */
 static int ldk_irq_attach(void *ctx, uint32_t irq)
 {
-    (void)ctx; (void)irq;
+    (void)ctx;
+    const struct linuxdrm_platform *route = ldk.irq_route ? ldk.irq_route : linuxdrm_kernel_irq_default(irq);
+    if (route && route->irq_attach) {
+        int e = route->irq_attach(route->ctx, irq);
+        if (!e) { ldk.irq_line = irq; ldk.irq_attached = route; return 0; }
+        if (e != -ENODEV) return e;
+    }
     ldk.stats.irq_polled++;
     return -ENODEV;
 }
-static int ldk_irq_detach(void *ctx, uint32_t irq) { (void)ctx; (void)irq; return 0; }
+static int ldk_irq_detach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    const struct linuxdrm_platform *route = ldk.irq_attached;
+    if (!ldk.irq_line || irq != ldk.irq_line || !route || !route->irq_detach) return 0;
+    int e = route->irq_detach(route->ctx, irq);
+    if (!e) { ldk.irq_line = 0; ldk.irq_attached = NULL; }
+    return e;
+}
 static unsigned long ldk_irq_save(void *ctx) { (void)ctx; return LDK_IRQ_SAVE(); }
 static void ldk_irq_restore(void *ctx, unsigned long flags) { (void)ctx; LDK_IRQ_RESTORE((uint32_t)flags); }
 
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
-    .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = NULL,
-    .dma_alloc_run = ldk_dma_alloc_run, .dma_free_run = ldk_dma_free_run, .vmap = NULL, .vunmap = NULL,
-    .set_caching = NULL, .ram_bytes = ldk_ram_bytes, .irq_attach = ldk_irq_attach, .irq_detach = ldk_irq_detach,
-    .irq_save = ldk_irq_save, .irq_restore = ldk_irq_restore, .wake = NULL, .firmware = NULL,
-    .firmware_release = NULL, .agp = NULL,
+    .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
+    .dma_alloc_run = ldk_dma_alloc_run, .dma_free_run = ldk_dma_free_run, .vmap = ldk_vmap, .vunmap = ldk_vunmap,
+    .set_caching = ldk_set_caching, .ram_bytes = ldk_ram_bytes, .irq_attach = ldk_irq_attach,
+    .irq_detach = ldk_irq_detach, .irq_save = ldk_irq_save, .irq_restore = ldk_irq_restore, .wake = NULL,
+    /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
+     * against the folder's manifest (firmware_kernel.c). */
+    .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,
+    .agp = NULL, .hotplug = NULL,
 };
 
 int linuxdrm_kernel_init(void)
@@ -241,9 +349,123 @@ int linuxdrm_kernel_init(void)
 
 const struct linuxdrm_platform *linuxdrm_kernel_platform(void) { return &platform; }
 
+int linuxdrm_kernel_irq_route(const struct linuxdrm_platform *route)
+{
+    if (ldk.irq_line) return -EBUSY;      /* a line is attached through the current route */
+    if (route && (!route->irq_attach || !route->irq_detach)) return -EINVAL;
+    ldk.irq_route = route;
+    return 0;
+}
+
 void linuxdrm_kernel_get_stats(struct linuxdrm_kernel_stats *out)
 {
     uint32_t f = LDK_IRQ_SAVE();
     *out = ldk.stats;
     LDK_IRQ_RESTORE(f);
+}
+
+/* ---- client mappings (lead decision D2; doc 13.1) ------------------------- */
+struct kmap {
+    struct linuxdrm_ciuki_map *map;
+    struct uaddr *u;
+    uint32_t base, pages;
+    uint32_t refs;            /* ua_shared references: extents and faults in flight */
+    bool published;           /* ua_map_shared returned: the record is the owner's */
+};
+
+static uint32_t frame_bits(uint32_t frame)
+{
+    if (!(frame & LINUXDRM_CIUKI_FRAME_VALID)) return 0;
+    return (frame & ~0xFFFu) | vmm_cache_pte((int)(frame & LINUXDRM_CIUKI_FRAME_CACHING));
+}
+
+static void k_retain(void *object)
+{
+    struct kmap *k = object;
+    __atomic_add_fetch(&k->refs, 1, __ATOMIC_ACQ_REL);
+}
+
+static int k_released(void *arg)
+{
+    struct kmap *k = arg;
+    linuxdrm_ciuki_map_released(k->map);
+    kfree(k);
+    return 0;
+}
+
+static void k_release(void *object)
+{
+    struct kmap *k = object;
+    if (__atomic_sub_fetch(&k->refs, 1, __ATOMIC_ACQ_REL)) return;
+    /* An unpublished area's last reference (ua_map_shared failed) belongs
+     * to k_map_client, which frees it. */
+    if (k->published) (void)w32_render3d_locked(k_released, k);
+}
+
+static uint32_t k_page(void *object, uint32_t index)
+{
+    struct kmap *k = object;
+    return frame_bits(linuxdrm_ciuki_map_frame(k->map, index));
+}
+
+struct kfault { struct kmap *k; uint32_t index, frame; };
+static int k_fault_locked(void *arg)
+{
+    struct kfault *f = arg;
+    uint32_t frame;
+    int e = linuxdrm_ciuki_fault(f->k->map, f->index, &frame);
+    if (!e) f->frame = frame_bits(frame);
+    return e;
+}
+static int k_fault(void *object, uint32_t index, uint32_t *frame)
+{
+    struct kfault f = { object, index, 0 };
+    int e = w32_render3d_locked(k_fault_locked, &f);
+    *frame = f.frame;
+    return e;
+}
+
+static int k_map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages, uint32_t prot, uint32_t *address,
+                        void **cookie)
+{
+    (void)ctx;
+    struct process *p = proc_current();
+    if (!p || !p->memory || !pages || pages > LDK_MAP_MAX_PAGES) return -EINVAL;
+    struct kmap *k = kzalloc(sizeof(*k));
+    if (!k) return -ENOMEM;
+    k->map = m;
+    k->u = p->memory;
+    k->pages = pages;
+    const struct ua_shared shared = { .object = k, .retain = k_retain, .release = k_release, .page = k_page,
+                                      .fault = k_fault };
+    int32_t base = ua_map_shared(p->memory, pages * PAGE_SIZE, prot, prot, &shared);
+    if (base < 0) { kfree(k); return base; }
+    k->base = (uint32_t)base;
+    k->published = true;
+    *address = (uint32_t)base;
+    *cookie = k;
+    return 0;
+}
+
+static void k_revoke_client(void *ctx, void *cookie, uint32_t first, uint32_t count)
+{
+    (void)ctx;
+    struct kmap *k = cookie;
+    (void)ua_revoke_shared(k->u, k->base + first * PAGE_SIZE, count * PAGE_SIZE, k);
+}
+
+static int k_unmap_client(void *ctx, void *cookie)
+{
+    (void)ctx;
+    struct kmap *k = cookie;
+    struct process *p = proc_current();
+    if (!p || p->memory != k->u) return -EINVAL;   /* UNMAP runs in the mapping's process */
+    return ua_munmap(k->u, k->base, k->pages * PAGE_SIZE);
+}
+
+void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o)
+{
+    o->map_client = k_map_client;
+    o->revoke_client = k_revoke_client;
+    o->unmap_client = k_unmap_client;
 }

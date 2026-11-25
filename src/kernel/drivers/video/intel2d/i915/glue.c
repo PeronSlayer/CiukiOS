@@ -516,15 +516,9 @@ struct i915_params i915_modparams __read_mostly = {
 };
 
 /* ---- library helpers ------------------------------------------------------------ */
-/* lib/llist.c llist_add_batch (v6.1.100 30-42). */
-bool llist_add_batch(struct llist_node *new_first, struct llist_node *new_last, struct llist_head *head)
-{
-    struct llist_node *first = READ_ONCE(head->first);
-    do {
-        new_last->next = first;
-    } while (!try_cmpxchg(&head->first, &first, new_first));
-    return !first;
-}
+/* lib/llist.c and lib/list_sort.c: the layer's (round 6: fx-gpuplat round
+ * 6 compiles both unchanged, linuxdrm/build.py KMS_EXTRA); the round-4
+ * family copies are gone. */
 static int parse_ull(const char *s, unsigned base, unsigned long long *out)
 {
     unsigned long long v = 0;
@@ -566,12 +560,6 @@ int ciuki_i915_kstrtobool(const char *s, bool *res)
     }
     return -EINVAL;
 }
-void *ciuki_i915_memchr_inv(const void *start, int c, size_t bytes)
-{
-    const u8 *s = start;
-    for (size_t i = 0; i < bytes; i++) if (s[i] != (u8)c) return (void *)(s + i);
-    return NULL;
-}
 int ciuki_i915_vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
 {
     int n = vsnprintf(buf, size, fmt, args);
@@ -581,19 +569,6 @@ int ciuki_i915_vscnprintf(char *buf, size_t size, const char *fmt, va_list args)
 /* lib/random32.c: an xorshift stream over the layer's random words (GGTT
  * placement randomisation of eviction scans consumes it). */
 u64 ciuki_i915_get_random_u64(void) { return ((u64)get_random_u32() << 32) | get_random_u32(); }
-/* lib/list_sort.c: stable (insertion sort; the lists sorted are the few
- * engines of intel_engine_user.c). */
-void list_sort(void *priv, struct list_head *head, int (*cmp)(void *, const struct list_head *, const struct list_head *))
-{
-    LIST_HEAD(sorted);
-    while (!list_empty(head)) {
-        struct list_head *e = head->next, *pos;
-        list_del(e);
-        for (pos = sorted.prev; pos != &sorted && cmp(priv, pos, e) > 0; pos = pos->prev) ;
-        list_add(e, pos);
-    }
-    list_splice(&sorted, head);
-}
 
 /* ---- units the module does not compile -------------------------------------- */
 /* i915_gem_stolen.c intel_graphics_stolen_res: the firmware's and the

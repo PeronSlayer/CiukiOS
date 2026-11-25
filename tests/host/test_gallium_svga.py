@@ -35,7 +35,10 @@ gallium = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gallium)
 
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc',
-            'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown'}
+            'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown',
+            # fx-cxwglswap's swap-control boundary (sdk/mesa/ciuki_mesa.h), in the
+            # module since fx-gpuplat round 4 (as tests/host/test_gallium_core.py).
+            'cm_swap_control', 'cm_set_swap_interval', 'cm_wait_swap'}
 CORE = ['libmesa_util', 'libmesa_format', 'libcompiler', 'libnir', 'libglcpp', 'libglsl', 'libglapi_static',
         'libmesa_common', 'libmesa_sse41', 'libmesa_gallium', 'libgallium', 'libws_null', 'libsoftpipe',
         'libosmesa_st']

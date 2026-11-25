@@ -937,3 +937,189 @@ model, including a PRESENT that lands in radeon2d's scanout. Hardware evidence n
 - **D20** (gpuplat) a layer seam to quarantine a bound device from its owner (the module disables its
   action itself now) and a kernel firmware hook (N6) — then radeon2d's `driver.c` wiring and the link.
 - Still open: D8-D14, D16, D17, D-G1-D-G9, gpuplat N3/N8.
+
+## 14. Round 6 (2026-11-25)
+
+Directive `docs/directives/fx-r300.md`, "Round 6": (1) radeon2d's `driver.c` configures the r300
+backend with the VRAM aperture mapping and the 3D heap for R300+, sized as the ati 6.14.6 DDX and the
+radeon module size them, never taking memory from a running 2D owner; (2) everything else that keeps
+the staged object out of `VMM.ELF` except the kernel firmware hook (fx-gpuplat N6), listed and
+implemented so that the link is one step; (3) R4xx (R420/R423/R430/R480: the X300-X850 AGP/PCIe parts
+of the baseline period): the IDs upstream lists, the r300 Gallium family's R400 paths and the module's
+r420 units, with host-model tests; (4, lead 09:56) `tests/host/test_display_driver_model.py` on the
+integration. Lead decisions applied: D19 (per-CS completion), D19b (5000 ms, refusal above the layer's
+bound); D20 is fx-gpuplat's.
+
+Primary sources read for this round (line numbers in the vendored trees): ati 6.14.6 (archive
+`aa5286b3…df86bec36`, read from the fx-ddxradeon lane's copy) `radeon_exa.c` 78-91 (`RADEONLog2`),
+714-845 (`RADEONSetupMemEXA`), `radeon_driver.c` 1414-1500 (`RADEONInitMemoryMap`), 1790-1828
+(`FbMapSize`, `FbSecureSize`), 2185-2232 (EXA chosen with DRI), 3590-3640 (FBTexPercent default 50),
+`radeon_accel.c` 1180-1300 (`RADEONSetupMemXAA_DRI`), `radeon_dri.c` 2290-2333 (PCIE GART table),
+`radeon_drm.h` 316-317; Linux v6.1.100 `radeon.h` 2491-2511 (`RADEON_MIN_MMIO_SIZE`), `r100.c`
+1072-1083 (`r100_gfx_get_rptr`), 1150-1262 (`r100_cp_init`/`_fini`/`_disable`), 2741-2816
+(`r100_get_accessible_vram`, `r100_vram_init_sizes`), 3648-3690 (`r100_ring_test`), `r300.c` 474-498
+(`r300_mc_init`), 1334-1352 (`r300_mc_program`), 1395-1425 (`r300_startup`), 1470-1480 (`r300_suspend`),
+`r420.c` 100-161 (`r420_pipes_init`), 206-345 (CP errata, startup, resume, suspend), `radeon_device.c`
+293-305 (`radeon_scratch_get`), 422-425 and 459-515 (`radeon_wb_disable`/`_init`), 567-586
+(`radeon_vram_location`), `radeon_fence.c` 816-853 (`radeon_fence_driver_start_ring`), `radeon_ttm.c`
+700-727 (`radeon_ttm_init`, `stolen_vga_memory`), `radeon_object.c` 390-414 (`radeon_bo_init`: WC
+aperture), `radeon_bios.c` (`radeon_read_bios`), `include/drm/drm_pciids.h`; Mesa 21.3.9
+`r300_chipset.c` 170-174, `r300_fs.c` 300-400, `r300_state.c` 905-915, `r300_reg.h` 2153-2172,
+`include/pci_ids/r300_pci_ids.h`; Linux `reg_srcs/r300`, `reg_srcs/r420`; CiukiOS `core/vmm.c`
+(`MMIO_REGION`..`MMIO_END`, `vmm_reserve_mmio`, `vmm_alias_write_combined`, `vmm_cache_alias_ok`),
+`core/mtrr.c` (`mtrr_framebuffer_extend`), `core/registry.c`, `drivers/fbdev.c` (lease flip, capture
+and change windows), `render3d_scanout.h`, `radeon2d/{driver.c, engine.c, radeon3d_owner.c,
+mesa_platform.c}`, `vmwaresvga/driver.c` (the vmwgfx VRAM hold), `drm/drm.c` (OPEN transaction).
+
+### 14.1 radeon2d's VRAM for the module (item 1)
+
+New radeon2d files: `kms_vram.[ch]` (pure: the plan and the hold over injected kernel ops) and
+`kms_host.[ch]` (the kernel side: the ops over the registry, `vmm_*` and the framebuffer MTRR, the ROM
+and configuration-space hooks, the backend's host record). `driver.c` calls `radeon_kms_host_start`
+after a successful start on an R300/R4xx board (weak; nothing happens until the staged backend is
+linked) with its engine, the function, its register window and the VRAM it vouches for
+(min(CONFIG_MEMSIZE, the VBE total, the MC window), the value its cursor placement already uses).
+
+**Sizes.** The 2D owner's part is never lent: the scanout of every listed linear mode
+(`render3d_scanout_bytes`, the DDX's front buffer, radeon_exa.c 731-741), the page after the current
+mode that fbdev flips a lease to (`[page, 2*page)`, fbdev.c `lease_flip`; the DDX's second screen-sized
+buffer, 787-802), radeon2d's cursor page (driver.c; the DDX's cursor, 746-764) and every live resource
+claim inside VRAM (the registry inventory at hold time). From what remains, the module gets what the
+two upstream owners give 3D: its pinned objects (`stolen_vga_memory` 256 KiB, radeon_ttm.c 714-727; the
+PCIE GART table, 4 bytes per GPU page of radeon.gartsize, r300.c 144 — the DDX's `FbSecureSize`,
+radeon_driver.c 1818-1825 — counted on every board because the bus type is the module's to find), the
+DDX's back buffer (screen size) and depth buffer (align(height,16) * align(width,32) * depthCpp,
+radeon_exa.c 803-817), and the DDX's texture heap: FBTexPercent 50 % of the rest (radeon_driver.c
+3602-3606), rounded down to the 64 texture regions with `RADEONLog2` at least 2^16, at least 512 KiB
+else none (radeon_exa.c 819-835). The other half is the DDX's X off-screen memory, i.e. 2D's, and
+stays unclaimed. The heap is the free run (between live claims) that gives the largest such heap, the
+lowest on a tie. Examples (host test): 64 MiB RV350 at 1024x768x32 with listed modes up to 1280x1024
+→ 2D part 6 MiB, heap 6..38 MiB (32 MiB, the D21 cap); 128 MiB R300 → heap from 7.3 MiB, 32 MiB;
+64 MiB RV380 at 640x480 → 31.6 MiB (under the cap); a run too small for statics + back + depth →
+refused (`no_room`), 3D stays off for that start, 2D untouched.
+
+**The window and decision D21.** The module's `ioremap` of BAR0 returns `bar_map[0]` + offset
+(linuxdrm/mem.c `ldrm_ioremap`) for any address inside `[bar, bar + bar_bytes)`, so the lent window
+must address BAR0 from offset 0. The kernel's MMIO virtual window is 120 MiB for every device
+(`core/vmm.c` `MMIO_REGION` 0xF8000000 .. `MMIO_END` 0xFF800000) and `vmm_reserve_mmio` never frees,
+while fbdev, DOS VBE (16 MiB) and every driver reserve from it lazily: mapping a whole 128/256 MiB
+aperture is impossible. The hold therefore reserves one virtual range per boot spanning BAR0 offset 0
+to the heap's end, maps only the heap in it (write-combined as `radeon_bo_init` maps the aperture,
+radeon_object.c 390-400, through `mtrr_framebuffer_extend` + `vmm_alias_write_combined`; otherwise
+uncached; refused when `vmm_cache_alias_ok` finds another alias with a different memory type) and
+leaves the 2D part below unmapped: a stray access faults instead of reaching another window. The
+module's BAR0 length is the window's (its visible VRAM, r100.c 2779-2789; every VRAM object and the
+PCIE GART table live in the heap). The heap is capped at `RADEON_KMS_HEAP_MAX` = 32 MiB so the window
+(2D part + heap, at most about 40-45 MiB) leaves the DOS window, fbdev's change/capture/flip windows and
+device registers room (**decision D21**; alternatives: a layer seam mapping a BAR sub-range,
+`bar_map_offset`, so only the heap costs virtual space, or a VA accounting service in `vmm.c`).
+A later hold reuses the window and fits its heap inside it.
+
+**Lifetime.** `kms_owner.c` takes the hold at the first OPEN's reserve (`vram_hold`: plan against the
+live claims, claim `radeon-kms-3d` in the registry and activate it, map) before the owner's prepare,
+and gives it back after the unload (`vram_release`: unmap, then quiesce with the proof that nothing
+maps it, release; a failed release quarantines the claim). A refused hold holds nothing (the next OPEN
+retries); a module retained after LOST keeps its VRAM for the boot. So the 2D owner's memory is never
+taken: the plan avoids its reservations and every live claim, and the registry claim makes the heap
+exclusive only while the module exists.
+
+**Register window.** radeon2d mapped radeonfb's 16 KiB of BAR2 (`RADEON_REGSIZE`); upstream reads and
+writes every register below `RADEON_MIN_MMIO_SIZE` (64 KiB) directly (radeon.h 2491-2511), so the
+module's 3D registers (`R300_GB_TILE_CONFIG` 0x4018, `R400_GB_PIPE_SELECT` 0x402c, ...) would have
+fallen outside the lent window into unmapped kernel memory (port.c treats an address outside the window
+as another kernel mapping). On R300/R4xx radeon2d now probes, claims and maps the whole 64 KiB BAR2
+(`engine.h radeon_register_bytes`); R100/R200 keep 16 KiB.
+
+**MC_FB_LOCATION top.** `r300_mc_program` writes the top too: vram_start + mc_vram_size - 1 with
+mc_vram_size = max(max(BAR0 length, CONFIG_APER_SIZE), CONFIG_MEMSIZE or 8 MiB) (r100.c 2790-2816,
+the 4 GiB clamp radeon_device.c 572-576); the DDX programs the same (radeon_driver.c 1441-1448).
+radeon2d's idle proof refuses any other MC_FB_LOCATION than its admission's. The owner's prepare now
+predicts the top and refuses a BIOS top the module would move (`mc_top_moves`, -19, nothing touched).
+With the BAR0 length = the window (≤ VRAM) the prediction equals the DDX's value. The host test's
+radeon2d idle stub now checks MC_FB_LOCATION as the real proof does.
+
+### 14.2 What kept the staged object out of VMM.ELF (item 2)
+
+| Item | State |
+| --- | --- |
+| Kernel firmware hook (N6; `linuxdrm/kernel.c` firmware NULL → prepare `firmware_missing`) | fx-gpuplat round 5/6 (excluded by the directive) |
+| radeon2d configures the backend (`driver.c` → `kms_host.c`) | done |
+| VRAM heap and aperture window for the module (14.1) | done |
+| radeon2d's register window covering the module's register file (64 KiB) | done (found this round) |
+| Video BIOS for `radeon_get_bios` (the boot VGA shadow at C0000h, `pci_map_rom` of the boot device on Linux; signature and PCI data structure checked: vendor 1002h, display class) | done (`kms_host.c rom`) |
+| PCI configuration space: reads of the header, the command register's bus-master bit only for writes (`pci_set_master`) | done (`kms_host.c config`) |
+| `write8` (PLL index), the kernel platform (`linuxdrm_kernel_platform`) | done |
+| radeon2d's render3d family backend: the KMS backend when selected, else `radeon3d_backend` | done (`family_backend`) |
+| radeon2d's stop: backend stop (service, module, VRAM) before its own release, forget after | done |
+| MC_FB_LOCATION top unchanged by the module's load | done (14.1) |
+| CP restarts per session: upstream's full suspend/resume subset (14.3) | done (found this round) |
+| drm.c OPEN: the reserve runs without fbdev's presenter held (round-5 open question) | verified: drm.c 30-35, "the stop holds fbdev's presenter, which an OPEN's reserve takes" |
+| Link step | `scripts/build_kernel.py RADEON_KMS_LINK` (False until N6): `main()` appends the staged object; `stage_radeon_kms` dry-runs the link: imports defined by the kernel objects, **no name defined twice** (new), no data/bss object ≥ 16 KiB but upstream's `pciidlist` (19.6 KB, non-const in radeon_drv.c; listed), no FPU/SIMD; the lane test's kernel tier compiles radeon2d and the layer's kernel files and checks both conditions plus that every weak reference of radeon2d into the module is defined by it |
+| Boot-memory audit of the linked image (`check_boot_memory`) | lead's canonical build with the switch on: the staged object is 270 KB text, 28 KB data, 16.5 KB bss on the shared layer library |
+| Durable attempt marker around the first module load per boot (DM8, as radeon3d_owner.c's `bg_marker`) | not done: proposal D23 below (the load runs on the OPEN path, not in a worker) |
+
+### 14.3 The CP park/unpark pair, completed (found by the R4xx tests)
+
+Round 5 stopped and restarted the CP with `r100_cp_disable`/`r100_cp_init` only. Upstream's
+suspend/resume pair also carries the write-back page: suspend runs `radeon_wb_disable` (r300.c 1473,
+r420.c 344); resume runs `radeon_wb_init`, which clears the page (radeon_device.c 494), and
+`radeon_fence_driver_start_ring`, which rewrites the last fence value and takes its scratch register
+again (radeon_fence.c 816-853), before `r100_cp_init` (r300.c 1402-1410, r420.c 267-275). Without the
+clear, the CP's write-back copy of the ring read pointer keeps the previous session's value after
+`r100_cp_init` forces the hardware pointer to 0 (r100.c 1188-1192; the CP refreshes the copy per fetched
+block, 1151-1153), `radeon_ring_free_size` reads that copy (`r100_gfx_get_rptr`, 1072-1083), and the
+ring lock fails: in the host model the third restart of an RV350 failed and the owner went LOST
+(`cp_restart_failed`). Park is now `[r420_cp_errata_fini] r100_cp_disable radeon_wb_disable`, unpark
+`radeon_wb_init radeon_fence_driver_start_ring r100_cp_init [r420_cp_errata_init]`; nine restarts per
+family pass. GART and the interrupt handler stay up between sessions (upstream's suspend disables them
+for a sleeping device). On R420/R423/RV410 (`r420_asic`) the bracketed errata pair is upstream's
+(r420.c 206-240, 287-292, 339-343: a RESYNC queued at every CP start, caught and its scratch register
+freed at every stop); the two functions are static, reached through a forced first line of the
+unchanged `r420.c` (`include/ciuki_radeon_kms_r420.h`, PATCHES.md round 6).
+
+### 14.4 R4xx (item 3)
+
+- IDs: Linux v6.1.100 `drm_pciids.h` lists 15 CHIP_R420, 22 CHIP_R423 and 12 CHIP_RV410 IDs (the
+  X800/X850/X700 parts, X800 XL/X850 included by D1); Mesa 21.3.9 names every one of them R420, R423,
+  R430, R480, R481 or RV410, all `is_r400` (r300_chipset.c 170), and lists no R400 ID Linux lacks; the
+  44 R3xx IDs (X300-X600 are Linux CHIP_RV380) are R300-class for Mesa; radeon2d's 16 native R4XX IDs
+  are inside the Linux list. Checked by `test_radeon_kms.py r4xx_ids`.
+- Module r420 units on the model: bring-up of R420 AGP (COMBIOS), R423 and RV410 PCIe (ATOM) with
+  `R420_cp.bin` and `r420_pipes_init` (4 pipes from R400_GB_PIPE_SELECT), GEM, and now the CP between
+  sessions with the r420 errata pair on 0x4A49, 0x5549, 0x5E4B, 0x554D (X800 XL) and 0x5D4D (X850 XT
+  PE): one RESYNC per restart and one DSTCACHE finish per stop, always the same scratch register; none
+  on R300/RV350/RV380.
+- The r300 Gallium family's R400 paths: the same scene recorded on R420 0x4A49 (four GB pipes as the
+  kernel answers) takes the R400 fragment shader path (`R400_US_CODE_EXT` once per shader,
+  `R400_US_CODE_BANK` per bank and reset: r300_fs.c 331-336, 347-349, 388-391): fixture
+  `tests/host/radeon_kms_r420_triangle.cs` (560 dwords against RV350's 544), recorded byte-equal by
+  `test_gallium_r300.py`. Replayed on the R420 board it passes `r300_cs_parse` with the r420 register
+  table and renders the 256-pixel triangle; on an R350 board the same stream is refused (-EINVAL:
+  0x46B8/0x46BC are in `reg_srcs/r420` only) before anything reaches the CP. The 3D model accepts the
+  R400 registers at bank 0 without R390 mode and reports R390 mode as unsupported.
+
+### 14.5 The display model test (item 4)
+
+`test_integrated_nomination_tables` requires every `drivers/video` source in the build graph:
+`stage_radeon_kms` now names the owner and radeon2d's backend as source lists (`owner_sources`,
+`backend_sources`) and `build_kernel.py`'s radeon2d list has `kms_vram.c` and `kms_host.c`.
+`test_attempt_files_cover_every_driver` preprocesses every source with the include path the build uses:
+a `radeon_kms` branch (as fx-svga's `linuxdrm` one) gives the recipe's units its flags and include path
+(with generated register tables) and `owner.c` the owner's (`build.py owner_includes`, which the stage
+step uses too).
+
+### 14.6 Evidence (round 6) and decisions requested
+
+Host only. Fails-before (each fix reverted alone, the host tier run, sources restored): the r420 errata
+pair (43 failing checks: one RESYNC at load only), the write-back pair (30: RV350 restarts fail from
+the third), the MC top check (1: prepare admits a moving top). Hardware evidence still needed: the
+boards of section 7 (CP restart per session, interrupts, reset, PRESENT on a live desktop), the WC
+window on real MTRRs, the shadow ROM of each OEM board, tester logs of the `[3d] radeon-kms vram` line.
+
+- **D21** the 32 MiB heap cap and the window spanning BAR0 offset 0 to the heap's end, or a layer seam
+  for a BAR sub-range mapping (fx-gpuplat) so only the heap costs virtual space.
+- **D22** the DDX's 50 % texture share: keep (the other half stays 2D's, unclaimed: future off-screen
+  2D, fbdev flips) or give the module everything but the 2D part, up to the cap.
+- **D23** a durable attempt marker (DM8) around the first module load per boot, as the R100/R200
+  qualification writes one; needs a worker-context point before the OPEN path's load.
+- Still open: D8-D14, D16, D17, D20 (fx-gpuplat), D-G1-D-G9, gpuplat N3/N8; the link switch after N6.

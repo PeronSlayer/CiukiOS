@@ -23,7 +23,18 @@ struct rkb_env {
     unsigned long (*copy_from_user)(void *ctx, void *to, unsigned long long from, unsigned long n);
     unsigned long (*copy_to_user)(void *ctx, unsigned long long to, const void *from, unsigned long n);
     const struct linuxdrm_platform *services;
+    /* round 6: radeon2d's VRAM hold (kms_vram.c) over fake kernel ops: the
+     * window is aperture_window (reserved once), the live claims below */
+    int vram_hold, fail_claim, fail_map;
+    unsigned vram_bytes, scanout_bytes, cursor_offset, busy_count;
+    unsigned busy_first[4], busy_end[4];
 };
+struct rkb_vram {
+    int held;
+    unsigned first, end, window, reserves, claims, releases, maps, revokes, live;
+    const char *reason;
+};
+void rkb_vram(struct rkb_vram *out);
 struct rkb_info { unsigned driver, chipset, width, height, color_bits, depth_bits; };
 struct rkb_counts {
     unsigned registers, kernel_inits, lost, closes, sections, section_open, nested, engine_quarantines;

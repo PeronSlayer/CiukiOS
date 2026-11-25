@@ -50,7 +50,7 @@ static uint64_t host_rdmsr(uint32_t reg)
 static void host_wrmsr(uint32_t reg, uint64_t value)
 {
     CHECK(!(host_flags & 0x200) && (host_cr0 & CR0_CD) && !(host_cr0 & CR0_NW));
-    CHECK(reg == 0x2FF || (reg >= 0x200 && reg < 0x210));
+    CHECK(reg == 0x2FF || reg == 0x277 || (reg >= 0x200 && reg < 0x210));
     for (unsigned i = 0; i < ARRAY_SIZE(revoked_aliases); i++)
         if (revoked_aliases[i]) CHECK(!vmm_kernel_pte(revoked_aliases[i]));
     event('M', reg, value); msr_writes++;
@@ -550,8 +550,55 @@ static void offscreen_extend_tests(void)
     CHECK(strstr(log_line, "owned-range-changed"));
     puts("MTRR fx-animfluid off-screen rows: live superset extension, WC alias, refusals change nothing PASS");
 }
+/* fx-gpuplat round 4: PAT index 1 write-combining (Linux v6.1.100 pat_init's
+ * errata-safe layout under prepare_set/post_set), once, with its refusals. */
+static void sequence_of(char *out, size_t n)
+{
+    size_t k = 0;
+    for (unsigned i = 0; i < event_count && k + 1 < n; i++) out[k++] = events[i].kind;
+    out[k] = 0;
+}
+static void pat_tests(void)
+{
+    char seq[64];
+    fresh(); pat_state = 0;
+    msrs[PAT_MSR] = PAT_POWER_ON; msrs[MTRR_DEF] = MTRR_ENABLE | MTRR_FIXED | TYPE_WB;
+    uint32_t cr0 = host_cr0, cr4 = host_cr4;
+    CHECK(mtrr_pat_write_combining());
+    sequence_of(seq, sizeof(seq));
+    CHECK(!strcmp(seq, "I0B43MBM3M04i"));                 /* the SDM 12.11.8 order of Linux's prepare/post_set */
+    CHECK(events[1].value == (cr0 | CR0_CD) && events[3].value == (cr4 & ~CR4_PGE));
+    CHECK(events[5].reg == MTRR_DEF && events[5].value == ((MTRR_ENABLE | MTRR_FIXED | TYPE_WB) & ~0xCFFull));
+    CHECK(events[7].reg == PAT_MSR && events[7].value == 0x0007010600070106ull);
+    CHECK(msrs[PAT_MSR] == PAT_CIUKI && msrs[MTRR_DEF] == (MTRR_ENABLE | MTRR_FIXED | TYPE_WB));
+    CHECK(host_cr0 == cr0 && host_cr4 == cr4 && (host_flags & 0x200) && strstr(log_line, "result=ok"));
+    CHECK(vmm_cache_pte(VMM_CACHE_WC) == PTE_PWT);
+    unsigned writes = msr_writes, reads = cpuid_reads;
+    CHECK(mtrr_pat_write_combining() && msr_writes == writes && cpuid_reads == reads);   /* once */
+    /* Already this layout (a resume restored it): accepted, nothing written. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_CIUKI;
+    CHECK(mtrr_pat_write_combining() && !msr_writes);
+    /* Refusals, nothing written, and they stay. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; leaf_features &= ~(1u << 16);
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=no-pat"));
+    CHECK(!mtrr_pat_write_combining() && vmm_cache_pte(VMM_CACHE_WC) == PTE_PCD);
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON ^ (5ull << 40);   /* another owner's layout */
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=pat-layout"));
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; host_cr0 |= CR0_CD;
+    CHECK(!mtrr_pat_write_combining() && !msr_writes && strstr(log_line, "result=caches-disabled"));
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; ignored_writes = true;
+    CHECK(!mtrr_pat_write_combining() && strstr(log_line, "result=readback-failed") && host_cr0 == (CR0_PE | CR0_PG | CR0_WP));
+    /* PAT without MTRRs: no MTRRdefType access; PGE off: a CR3 reload flushes. */
+    fresh(); pat_state = 0; msrs[PAT_MSR] = PAT_POWER_ON; leaf_features &= ~(1u << 12); host_cr4 = CR4_PSE;
+    CHECK(mtrr_pat_write_combining());
+    sequence_of(seq, sizeof(seq));
+    CHECK(!strcmp(seq, "I0B3BM30i"));
+    pat_state = 0;
+}
+
 int main(void)
 {
+    pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
         sequence_tests(g, i, s);

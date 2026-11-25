@@ -38,19 +38,11 @@
 
 /* ---- small services of linux/ the shared header does not carry yet; each
  * is the upstream definition (single CPU, little-endian x86) ------------- */
-/* include/linux/byteorder/generic.h on a little-endian CPU */
-#define cpu_to_le16(x) ((__le16)(u16)(x))
-#define cpu_to_le32(x) ((__le32)(u32)(x))
-#define cpu_to_le64(x) ((__le64)(u64)(x))
-#define le16_to_cpu(x) ((u16)(__le16)(x))
-#define le32_to_cpu(x) ((u32)(__le32)(x))
-#define le64_to_cpu(x) ((u64)(__le64)(x))
+/* include/linux/byteorder/generic.h on a little-endian CPU (the value
+ * conversions are the layer's since its round 4; these pointer forms are
+ * not there yet) */
 #define le16_to_cpup(p) (*(const u16 *)(p))
 #define le32_to_cpup(p) (*(const u32 *)(p))
-#define cpu_to_be32(x) __builtin_bswap32(x)
-#define be32_to_cpu(x) __builtin_bswap32(x)
-#define cpu_to_be16(x) __builtin_bswap16(x)
-#define be16_to_cpu(x) __builtin_bswap16(x)
 static inline u32 be32_to_cpup(const __be32 *p)
 { const u8 *v = (const void *)p; return (u32)v[0] << 24 | (u32)v[1] << 16 | (u32)v[2] << 8 | v[3]; }
 /* lib/string.c strlcpy: copies at most size-1 bytes, always terminates,
@@ -61,9 +53,8 @@ static inline size_t strlcpy(char *dest, const char *src, size_t size)
     if (size) { size_t len = ret >= size ? size - 1 : ret; memcpy(dest, src, len); dest[len] = '\0'; }
     return ret;
 }
-/* sprintf: only the display path names it (connector names); bound to
- * the not-admitted trap (../build.py). */
-int sprintf(char *, const char *, ...) __printf(2, 3);
+/* sprintf is the layer's (lib/vsprintf.c semantics, since its round 4);
+ * only the display path names it (connector names), which is not admitted. */
 /* asm/cpufeature.h: radeon_device_is_virtual (radeon_device.c) asks for
  * the hypervisor bit. The baseline machines are bare metal and QEMU has no
  * R300/R4xx device (design section 7), so the answer is "no". */
@@ -164,21 +155,10 @@ struct dev_pm_ops {
     int (*runtime_suspend)(struct device *); int (*runtime_resume)(struct device *); int (*runtime_idle)(struct device *);
 };
 struct dev_pm_domain { struct dev_pm_ops ops; };
-struct pci_bus { unsigned char number; struct pci_dev *self; };
-struct pci_dev {
-    struct device dev;
-    struct pci_bus *bus;
-    unsigned int devfn;
-    unsigned short vendor, device, subsystem_vendor, subsystem_device;
-    u8 revision;
-    unsigned int irq;
-    unsigned int class;
-    u64 dma_mask;
-    resource_size_t resource_start[6], resource_len[6];
-    bool msi_enabled, no_64bit_msi;
-    phys_addr_t rom;     /* platform ROM copy (none: 0), radeon_read_platform_bios */
-    size_t romlen;
-};
+/* struct pci_bus, struct pci_dev, struct resource, the IORESOURCE_* flags,
+ * to_pci_dev and pci_resource_start/len/flags are the layer's (round 6,
+ * gpu-platform-complete.md lead decision 3: one PCI vocabulary); device.c
+ * fills resource[] from the owner's BARs. */
 #define PCI_ANY_ID (~0u)
 /* include/linux/pci_ids.h (Linux v6.1.100): the vendors the radeon units
  * name (radeon_agp.c's host-bridge quirk table, radeon_device.c). */
@@ -198,8 +178,6 @@ struct pci_dev {
 struct pci_device_id { u32 vendor, device, subvendor, subdevice, class, class_mask; kernel_ulong_t driver_data; };
 static inline void *pci_get_drvdata(struct pci_dev *p) { return p->dev.driver_data; }
 static inline void pci_set_drvdata(struct pci_dev *p, void *d) { p->dev.driver_data = d; }
-static inline resource_size_t pci_resource_start(struct pci_dev *p, int bar) { return p->resource_start[bar]; }
-static inline resource_size_t pci_resource_len(struct pci_dev *p, int bar) { return p->resource_len[bar]; }
 void pci_set_master(struct pci_dev *p);
 void pci_clear_master(struct pci_dev *p);
 int pci_save_state(struct pci_dev *p);
@@ -213,15 +191,10 @@ int pci_write_config_word(const struct pci_dev *p, int where, u16 v);
 int pci_write_config_dword(const struct pci_dev *p, int where, u32 v);
 static inline int pci_is_pcie(struct pci_dev *p) { return pci_find_capability(p, PCI_CAP_ID_EXP) != 0; }
 static inline int pci_domain_nr(struct pci_bus *b) { (void)b; return 0; }
-#define to_pci_dev(d) container_of(d, struct pci_dev, dev)
-#define DEVICE_COUNT_RESOURCE 6
-#define IORESOURCE_IO 0x00000100
-#define IORESOURCE_MEM 0x00000200
 typedef int pci_power_t;
 #define PCI_D0 ((pci_power_t)0)
 #define PCI_D3hot ((pci_power_t)3)
 #define PCI_D3cold ((pci_power_t)4)
-unsigned long pci_resource_flags(struct pci_dev *p, int bar);
 void __iomem *pci_iomap(struct pci_dev *p, int bar, unsigned long max);
 void pci_iounmap(struct pci_dev *p, void __iomem *addr);
 int pci_enable_device(struct pci_dev *p);
@@ -328,19 +301,18 @@ struct interval_tree_node { struct rb_node rb; unsigned long start, last, __subt
  * agpgart port's seam, gpu-platform-complete.md 12.4); radeon_agp.c is
  * compiled with its upstream body. radeon.agpmode=-1 (the v6.1.100 default)
  * still moves AGP boards to the PCI GART (radeon_device.c 1342). The layer's
- * agp_copy_info leaves agp_kern_info.device NULL (its struct pci_dev is
- * opaque); radeon_agp_head_info dereferences it (radeon_agp.c 210-211, the
- * host-bridge quirk table), so radeon_agp.c's calls reach ../port.c's
- * ciuki_radeon_kms_agp_copy_info, which fills it (build.py UNIT_DEFINES,
- * PATCHES.md). AGP CPU access: radeon_ttm_io_mem_reserve maps GTT objects
+ * agp_copy_info fills agp_kern_info.device with the seam's host bridge
+ * (gpuplat round 5, D17), which radeon_agp_head_info reads (radeon_agp.c
+ * 210-211, the host-bridge quirk table); round 4's interposition is gone
+ * (round 6). AGP CPU access: radeon_ttm_io_mem_reserve maps GTT objects
  * through the aperture unless the bridge reports cant_use_aperture
  * (radeon_agp.c 155); the layer maps no aperture (12.3), so the CiukiOS
  * bridge seam reports it set (design 12.4). */
 #include <linux/agp_backend.h>
-int ciuki_radeon_kms_agp_copy_info(struct agp_bridge_data *bridge, struct agp_kern_info *info);
 
-/* ---- I2C, backlight, ACPI, misc device types the display paths embed ----- */
-struct i2c_adapter { struct device dev; void *algo_data; char name[48]; int class; };
+/* ---- I2C, backlight, ACPI, misc device types the display paths embed -----
+ * struct i2c_adapter, i2c_msg, i2c_client, i2c_board_info and
+ * i2c_new_client_device are the layer's (its round 4 i2c core). */
 struct i2c_algo_bit_data {
     void *data;
     void (*setsda)(void *, int);
@@ -351,11 +323,6 @@ struct i2c_algo_bit_data {
     void (*post_xfer)(struct i2c_adapter *);
     int udelay, timeout;
 };
-struct i2c_msg { u16 addr, flags, len; u8 *buf; };
-struct i2c_client;
-#define I2C_NAME_SIZE 20
-struct i2c_board_info { char type[I2C_NAME_SIZE]; unsigned short flags; unsigned short addr; void *platform_data; int irq; };
-struct i2c_client *i2c_new_client_device(struct i2c_adapter *adap, struct i2c_board_info const *info);
 struct backlight_device;
 struct card_info;
 struct cs_section_def;

@@ -1328,6 +1328,7 @@
    "resets": 1,
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\FINAL.DAT",
@@ -1761,6 +1762,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\COMPAT.LOG",
@@ -1979,6 +1981,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\COMPAT.LOG",
@@ -2197,6 +2200,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\COMPAT.LOG",
@@ -2435,6 +2439,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\COMPAT.LOG",
@@ -2653,6 +2658,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\DLGTHREAD.TXT",
@@ -2879,6 +2885,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\CC-six.TXT",
@@ -3123,6 +3130,7 @@
    },
    "disk": {
     "check": "copied",
+    "profile_uid": 1000,
     "files": [
      {
       "path": "C:\\WINDOWS\\TEMP\\W16BAT.TXT",
@@ -3302,6 +3310,43 @@
      "note": "a window of the installer is shown (the check `ui`)"
     },
     {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"License\" class=",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     },
+     "note": "reach the license page through the ordinary wizard"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "alt+y"
+      }
+     ],
+     "note": "choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen"
+    },
+    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -3395,7 +3440,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -3551,6 +3596,43 @@
      "note": "a window of the installer is shown (the check `ui`)"
     },
     {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     },
+     "note": "reach the license page through the ordinary wizard"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "alt+a"
+      }
+     ],
+     "note": "choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen"
+    },
+    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -3644,7 +3726,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-3: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -3800,6 +3882,43 @@
      "note": "a window of the installer is shown (the check `ui`)"
     },
     {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     },
+     "note": "reach the license page through the ordinary wizard"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "alt+a"
+      }
+     ],
+     "note": "choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen"
+    },
+    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -3893,7 +4012,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-4: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-4: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4049,6 +4168,43 @@
      "note": "a window of the installer is shown (the check `ui`)"
     },
     {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     },
+     "note": "reach the license page through the ordinary wizard"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "alt+a"
+      }
+     ],
+     "note": "choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen"
+    },
+    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -4142,7 +4298,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-5: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4391,7 +4547,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4640,7 +4796,8 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id wise-32: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "serial_log_bytes": 16777216,
+   "note": "fx-inst-acceptance, census id wise-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4894,7 +5051,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id wise-uplink: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id wise-uplink: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4912,10 +5069,9 @@
      "boot",
      "media",
      "started",
-     "ui",
      "completed",
      "shutdown",
-     "copied"
+     "available"
     ]
    },
    "title": "Windows Installer 2.0 redistributable (IExpress + MSI) from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
@@ -5043,13 +5199,6 @@
      "note": "the first process of the installer; the check `started` of the census"
     },
     {
-     "name": "installer-ui",
-     "check": "ui",
-     "timeout": 180,
-     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
-     "note": "a window of the installer is shown (the check `ui`)"
-    },
-    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -5137,13 +5286,13 @@
     }
    ],
    "disk": {
-    "check": "copied",
+    "check": "available",
     "menu_links": false,
-    "installed": {
-     "min_files": 1
-    }
+    "registry_present": [
+     "^HKLM\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer$"
+    ]
    },
-   "note": "fx-inst-acceptance, census id msi-20: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id msi-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5284,7 +5433,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:python\\-2\\.4\\.msi) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:msiexec\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -5397,7 +5546,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id msi-python24: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id msi-python24: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5415,7 +5564,6 @@
      "boot",
      "media",
      "started",
-     "ui",
      "completed",
      "shutdown",
      "copied"
@@ -5546,13 +5694,6 @@
      "note": "the first process of the installer; the check `started` of the census"
     },
     {
-     "name": "installer-ui",
-     "check": "ui",
-     "timeout": 180,
-     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
-     "note": "a window of the installer is shown (the check `ui`)"
-    },
-    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -5642,11 +5783,28 @@
    "disk": {
     "check": "copied",
     "menu_links": false,
-    "installed": {
-     "min_files": 1
-    }
+    "files": [
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\ASYCFILT.DLL"
+     },
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\COMCAT.DLL"
+     },
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\MSVBVM60.DLL"
+     },
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\OLEAUT32.DLL"
+     },
+     {
+      "path": "C:\\WINDOWS\\SYSTEM\\OLEPRO32.DLL"
+     }
+    ],
+    "registry_present": [
+     "^HKLM\\\\Software\\\\Classes\\\\CLSID\\\\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\\}$"
+    ]
    },
-   "note": "fx-inst-acceptance, census id vb6-runtime: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vb6-runtime: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5900,7 +6058,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id dx81: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id dx81: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6154,7 +6312,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id dx9c: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id dx9c: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6408,7 +6566,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is5-pe: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is5-pe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6662,7 +6820,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar40: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar40: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6916,7 +7074,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar505: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar505: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7170,7 +7328,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar30-32: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar30-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7424,7 +7582,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id isx2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id isx2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7678,7 +7836,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is6-mdk2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is6-mdk2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7932,7 +8090,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id iexpress-aoe: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id iexpress-aoe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8186,7 +8344,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id winzipse-ut: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id winzipse-ut: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8440,7 +8598,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id winzipse-rct: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id winzipse-rct: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8689,7 +8847,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id vendor-jazz2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vendor-jazz2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8942,7 +9100,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id vendor-ta: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vendor-ta: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9196,7 +9354,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id vise-q3: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vise-q3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9450,7 +9608,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id blizzard-diablo: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id blizzard-diablo: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9704,7 +9862,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id blizzard-sc: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id blizzard-sc: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9953,7 +10111,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id setupfactory-5: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id setupfactory-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10207,7 +10365,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id setupfactory-6: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id setupfactory-6: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10456,7 +10614,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id ghost-studio: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id ghost-studio: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10705,7 +10863,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id gentee: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id gentee: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10967,7 +11125,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is5-ne-worms: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is5-ne-worms: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11229,7 +11387,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is3-16: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is3-16: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11478,7 +11636,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-20: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11727,7 +11885,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-3: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   }
  ]
 }

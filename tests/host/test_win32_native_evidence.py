@@ -157,7 +157,10 @@ class NativeEvidence(unittest.TestCase):
         for layout in (0, 1):
             with self.subTest(layout=layout):
                 observed = self.observed(layout)
-                self.assertEqual(fold_paths(observed), fold_paths(legacy))
+                metadata = ('layout', 'path_views', 'profiles')
+                self.assertEqual(observed['layout'], layout)
+                self.assertEqual(fold_paths({k: v for k, v in observed.items() if k not in metadata}),
+                                 fold_paths({k: v for k, v in legacy.items() if k not in metadata}))
                 self.assertEqual(observed['excluded'], 6)
                 self.assertEqual(observed['system_writes'], 1)
                 self.assertEqual([row['path'].casefold() for row in observed['temp']], [TEMP.casefold()])

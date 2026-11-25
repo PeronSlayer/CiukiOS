@@ -50,6 +50,9 @@ if args.kernel:
     files += [ROOT / ('src/kernel/drivers/' + name + '.c') for name in (
         'net_dev', 'net_arp', 'net_e100', 'net_rtl8139', 'net_ne2000', 'net_e1000',
         'net_pcnet', 'net_tulip', 'net_3c90x', 'net_rhine', 'net_sis900', 'net_forcedeth', 'net_r8169')]
+    netlinux = runpy.run_path(str(ROOT / 'src/kernel/drivers/netlinux/build.py'))
+    includes += netlinux['includes'](OUT / 'netlinux-import')
+    files += netlinux['sources']()
 if not args.kernel:
     files += [ROOT / 'tests/host/security/subject_fixture.c']
 files += [ROOT / 'src/kernel/net/ipx_config.c', ROOT / 'src/kernel/net/ipx.c', ROOT / 'src/kernel/net/ipx_runtime.c']
@@ -93,7 +96,8 @@ if args.kernel:
     if io_offset != heap_bytes or io_slots != 8 or io_max != 32768:
         raise ValueError('workspace changed copied I/O capacity or heap layout')
     network_objects = [o for p, o in zip(files, objects) if p.parent == PORT or p.is_relative_to(source) or
-        p.parent == ROOT / 'src/kernel/net' or (p.name.startswith('net') and p.parent != ROOT / 'src/kernel/core')]
+        p.parent == ROOT / 'src/kernel/net' or p.parent == ROOT / 'src/kernel/drivers/netlinux' or
+        (p.name.startswith('net') and p.parent != ROOT / 'src/kernel/core')]
     subprocess.run(['ld.lld', '-r', *map(str, network_objects),
         '-Map=' + str(OUT / 'network.map'), '-o', str(OUT / 'network.o')], check=True)
     runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['audit'](OUT / 'network.o')
@@ -115,6 +119,13 @@ if args.kernel:
     measured['runtime_workspace_pages'] = workspace_pages
     upper += workspace_pages * 4096
     upper += 320 * 1024 + 256 * 1024 + 256 * 1024
+    # fx-netport: two bounded original-driver owners. The 64 KiB private
+    # allocation cap includes netdev/PHY records; firmware is one optional
+    # 64 KiB image plus its length header, page rounded. No budget increase.
+    context_pages = (sizes['nlc_linux']['bytes'] + 4095) // 4096
+    native_owner_pages = 2 * (context_pages + 16 + 17)
+    measured['native_driver_owner_pages'] = native_owner_pages
+    upper += native_owner_pages * 4096
     # New common fd generations add 512 bytes/process. Allow a full extra
     # allocator page for each of the 64 process slots, plus one ledger page.
     upper += 64 * 4096 + 4096

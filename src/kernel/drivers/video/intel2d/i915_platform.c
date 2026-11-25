@@ -59,7 +59,8 @@
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 /* sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID: the classic Mesa 7.11.2
- * i915 driver the client loads for gen2 (ciuki_drm_info.driver); gen3:
+ * i915 driver the client loads for gen2 and (round 6) the E7221
+ * (ciuki_drm_info.driver); the other gen3 chips:
  * sdk/gallium/ciuki_gallium.h CG_FAMILY_I915, the Mesa 21.3.9 Gallium i915
  * driver (sdk/gallium/drm_wire.c cm_drivers[]). */
 #define INTEL_I915_DRIVER_ID 15u
@@ -261,8 +262,11 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
     const struct fb_device *fb = &platform.view.fb;
     if (!platform.qualified || platform.lost || s->generation != platform.generation) return -ENODEV;
     /* Gen3's Gallium client allocates its own buffers and may run without
-     * depth (as the other Gallium families: vmwgfx_owner.c). */
-    bool gen3 = platform.view.gen3;
+     * depth (as the other Gallium families: vmwgfx_owner.c). Round 6: the
+     * E7221's client is the classic Mesa 7.11.2 i915 driver (its i915
+     * context; i915/device.c classic_client), which takes the DRI2 buffers
+     * of the gen2 layout. */
+    bool gen3 = platform.view.gen3 && platform.view.device != 0x258a;
     if ((a->format != 16 && a->format != 32) || (a->levels != 16 && a->levels != 24 && !(gen3 && !a->levels)) ||
         !a->width || !a->height || a->width > 2048 || a->height > 2048) return -EOPNOTSUPP;
     if (!fb->mapped || fb->bpp != a->format || fb->width < a->width || fb->height < a->height) return -EOPNOTSUPP;

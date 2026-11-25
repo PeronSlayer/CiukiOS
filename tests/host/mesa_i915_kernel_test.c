@@ -20,9 +20,21 @@
  * own batches, read back through glReadPixels (the shadow map path) and
  * through the kernel's present into the scanout, a mip-mapped 2D texture
  * and a cube map drawn through the verifier's texture checks, no GL error,
- * no software fallback, a clean context, unbind and hand-back. */
+ * no software fallback, a clean context, unbind and hand-back.
+ * Round 6 (lead decision: E7221 3D through the classic driver): the same on
+ * the E7221 (0x258a) on the gen3 model, where Mesa 7.11.2 creates its i915
+ * context (intel_screen.c 507-511) and draws from vertex buffers (S0/S1 and
+ * sequential indirect primitives, intel_tris.c 243-276) through the gen3
+ * verifier tables; the owner's gen3 services (GTTADR lease, the flush page
+ * the owner enabled, its admitted configuration writes), as
+ * gallium_i915_port_kernel.c gives the production gen3 platform. Extra
+ * E7221 scenes: a wide mip-mapped map (the 915 layout), a non-mip-mapped
+ * map whose MAX_LOD carries the whole chain (the sampler's mip filter), and
+ * a rendering into mip level 1 through a framebuffer object (a drawing
+ * offset: the drawing rectangle in buffer coordinates). */
 #include "i915_gpu_model.h"
 #define USE_MGL_NAMESPACE 1
+#define GL_GLEXT_PROTOTYPES             /* round 6: EXT_framebuffer_object (glapitemp.h static entry points) */
 #include <GL/gl.h>
 #include "ciuki_mesa.h"
 #include "sdk/mesa/drivers/i915/wire.h"
@@ -94,6 +106,8 @@ static const struct drm_user_copy TOKENS = {NULL, t_read, t_write};
  * the render3d framework's init and loss). */
 static struct {
     uint16_t device, bridge;
+    bool gen3;                          /* round 6: the E7221 on the gen3 model */
+    unsigned cfg_writes;
     struct intel_engine engine;
     struct fb_device fb;
     unsigned sections, takebacks, quarantines, losses, klogs;
@@ -105,6 +119,7 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
     *v = (struct intel2d_i915_view){.engine = &own.engine, .fb = own.fb, .device = own.device, .bridge_device = own.bridge,
         .subsystem_vendor = 0x8086, .subsystem_device = own.device, .revision = 2, .mmio_bus = MMIO_BUS,
         .aperture_bus = GMADR_BUS, .aperture_bytes = APERTURE};
+    if (own.gen3) { v->gtt_bus = GTT_BUS; v->ifp_bus = IFP_BUS; v->gen3 = true; }
     return 0;
 }
 bool intel2d_i915_mmio_ok(uint32_t offset, unsigned bytes, bool write) { return offset < MMIO_BYTES && bytes <= 4; }
@@ -116,10 +131,27 @@ unsigned intel2d_i915_pte_count(void) { return ENTRIES; }
 int intel2d_i915_config_read(unsigned function, unsigned where, uint32_t *value, unsigned bytes)
 { return pci_read(NULL, function, where, value, bytes); }
 void intel2d_i915_clflush(void *address, unsigned long bytes) { clflush(NULL, address, bytes); }
-/* Round 5: the gen3 owner services; a gen2 platform never calls them. */
-void intel2d_i915_ifp_write(uint32_t offset, uint32_t value) { (void)offset; (void)value; M.error = "gen2 flush-page write"; }
+/* Round 5: the gen3 owner services; a gen2 platform never calls them.
+ * Round 6: the E7221's, with driver.c's admitted writes (the flush page the
+ * owner enabled, GDRST 0/1), as gallium_i915_port_kernel.c. */
+void intel2d_i915_ifp_write(uint32_t offset, uint32_t value)
+{
+    if (!own.gen3) { M.error = "gen2 flush-page write"; return; }
+    ifp_write(NULL, offset, value);
+}
 int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
-{ (void)function; (void)where; (void)value; (void)bytes; M.error = "gen2 configuration write"; return -EPERM; }
+{
+    if (own.gen3 && ((function == 1 && where == 0x60 && bytes == 4 && value == (IFP_BUS | 1u)) ||
+                     (function == 0 && where == 0xc0 && bytes == 1 && value <= 1u))) {
+        own.cfg_writes++;
+        return pci_write(NULL, function, where, value, bytes);
+    }
+    M.error = own.gen3 ? "configuration write outside the owner's admitted set" : "gen2 configuration write";
+    return -EPERM;
+}
+/* The 2D owner's gen3 publication: the flush-page write. */
+static int o_publish3(void *c, const void *p, unsigned bytes, struct intel_wait *w)
+{ (void)c; (void)p; (void)bytes; (void)w; M.ifp_writes++; return 0; }
 void intel2d_i915_wbinvd(void) { wbinvd(NULL); }
 bool intel2d_i915_live(void) { return !M.lost; }
 uint64_t intel2d_i915_now_us(void) { return M.clock / 1000u; }
@@ -205,18 +237,22 @@ static int kernel_ioctl(void *opaque, unsigned command, void *data, size_t bytes
     return e;
 }
 
+static void gen3_scenes(const char *name);
 static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t scan_pitch)
 {
-    model_reset(device, bridge, false);
+    bool gen3 = device == 0x258a;
+    model_reset(device, bridge, gen3);
     memset(&own, 0, sizeof(own));
-    own.device = device; own.bridge = bridge;
+    own.device = device; own.bridge = bridge; own.gen3 = gen3;
+    if (gen3) M.ifpaddr = IFP_BUS | 1u;                 /* driver.c start(): the owner enabled its flush page */
     /* The 2D owner runs first, as at boot: reservation, ring start and
      * self-check (no window at boot since round 3: decision 2). */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     own.fb = (struct fb_device){.width = 64, .height = 48, .pitch = scan_pitch, .size = scan_pitch * 48u, .phys = GMADR_BUS,
         .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
-    owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
+    owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, gen3 ? o_publish3 : o_publish, o_status, o_now,
+                                 o_relax, o_valid};
     CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + WINDOW_PAGES * 4096u),
                          WINDOW_BUS + WINDOW_PAGES * 4096u, ENTRIES, device));
     CHECK(!intel_engine_start(&own.engine));
@@ -298,12 +334,13 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     }
     CHECK(!cm_swap(ctx));
     struct cm_cost cost; cm_get_cost(ctx, &cost);
+    unsigned prims = gen3 ? M.g3.prims : M.g3d.prims, tris = gen3 ? M.g3.tris : M.g3d.tris;
+    unsigned pixels = gen3 ? M.g3.pixels : M.g3d.pixels, states = gen3 ? M.g3.states : M.g3d.states;
     if (M.error || cost.error || cost.fallback_mask || refused || (px[0] & 0xffffff) != 0xff0000u || (px[1] & 0xffffff) != 0x0000ffu ||
-        swaps != 1 || !M.g3d.tris || !M.g3d.pixels) {
+        swaps != 1 || !tris || !pixels || (gen3 && !M.g3.indirect)) {
         fprintf(stderr, "%s: model error %s, GL error %d, fallback %u, refused %u, inside %08x outside %08x, swaps %u, "
-                "3D prims %u tris %u rects %u pixels %u states %u, blits %u\n", name, M.error ? M.error : "-", cost.error,
-                cost.fallback_mask, refused, px[0], px[1], swaps, M.g3d.prims, M.g3d.tris, M.g3d.rects, M.g3d.pixels, M.g3d.states,
-                M.nblits);
+                "3D prims %u tris %u pixels %u states %u (indirect %u), blits %u\n", name, M.error ? M.error : "-", cost.error,
+                cost.fallback_mask, refused, px[0], px[1], swaps, prims, tris, pixels, states, M.g3.indirect, M.nblits);
         exit(1);
     }
     /* The presented back buffer in the scanout: row 47 - 8 (GL's origin is
@@ -331,26 +368,48 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     for (int face = 0; face < 6; face++)
         glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, 8, 8, 0, GL_BGRA, GL_UNSIGNED_BYTE, texels);
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    /* Round 6: the i915 context draws cube maps only with CLAMP or
+     * CLAMP_TO_EDGE coordinates (Mesa 7.11.2 i915_texstate.c 311-317; the
+     * default REPEAT is a software fallback there); the i830 context takes
+     * either. */
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    /* Round 6: the same combiner (MODULATE) as the 2D map above. Mesa
+     * 7.11.2's i915 context re-uploads a fragment program only when its
+     * instructions differ (i915_program.c 549-557, up to 21.3.9), not its
+     * declarations, and these two programs differ only in DCL S0's sample
+     * type: the cube would be sampled through the 2D declaration and the
+     * next 2D map through the cube one (which the verifier refuses: a cube
+     * layout's extent past a 2D object). The listed patch
+     * (sdk/mesa/drivers/i915/patches/0001-i915-upload-program-declarations.patch)
+     * compares the declarations too; the cube's texels below and the
+     * REPLACE scenes after it prove both directions. */
+    unsigned cube_texels = M.g3.cube_texels;
     glEnable(GL_TEXTURE_CUBE_MAP);
     glBegin(GL_TRIANGLES); glTexCoord3f(1, 0, 0); glVertex2f(40, 10); glTexCoord3f(0, 1, 0); glVertex2f(60, 10);
     glTexCoord3f(0, 0, 1); glVertex2f(40, 30); glEnd();
     glDisable(GL_TEXTURE_CUBE_MAP);
     glFinish();
     glDeleteTextures(2, tex);
-    if (glGetError() != GL_NO_ERROR || refused || M.error) {
-        fprintf(stderr, "%s: textured primitives: GL error, refused %u, model %s, %s\n", name, refused, M.error ? M.error : "-", M.lastlog);
+    if (glGetError() != GL_NO_ERROR || refused || M.error || (gen3 && M.g3.cube_texels == cube_texels)) {
+        fprintf(stderr, "%s: textured primitives: GL error, refused %u, model %s, cube texels %u, %s\n", name, refused,
+                M.error ? M.error : "-", M.g3.cube_texels - cube_texels, M.lastlog);
         exit(1);
     }
+    if (gen3) gen3_scenes(name);
     struct i915_port_stats st;
     CHECK(!intel_i915_stats(&st));
     /* Owner decision 2026-11-25 14:35: the chip's whole GTT aperture, no
      * bound below it (the round-4 quarter of RAM would be 1024 pages here). */
     CHECK(st.ram_pages == APERTURE / 4096u);
     /* Every Mesa batch went through the CiukiOS verifier (D5) and ran from
-     * its shadow; Mesa's one-past drawing rectangle was narrowed. */
-    if (!st.verified_batches || st.refused_batches || !st.clamped_rects || st.faults) {
-        fprintf(stderr, "%s: verifier %u verified, %u refused, %u clamped, %u faults\n", name, st.verified_batches,
-                st.refused_batches, st.clamped_rects, st.faults);
+     * its shadow; Mesa's one-past drawing rectangle was narrowed (the i830
+     * context; the i915 context programs width - 1, i915_vtbl.c 666-668,
+     * and draws through sequential indirect primitives). */
+    if (!st.verified_batches || st.refused_batches || (!gen3 && !st.clamped_rects) || (gen3 && !st.indirect_prims) ||
+        st.faults) {
+        fprintf(stderr, "%s: verifier %u verified, %u refused, %u clamped, %u indirect primitives, %u faults\n", name,
+                st.verified_batches, st.refused_batches, st.clamped_rects, st.indirect_prims, st.faults);
         exit(1);
     }
     cm_destroy(ctx);
@@ -372,6 +431,7 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     for (unsigned i = 0; i < OWNER_PAGES; i++) CHECK(M.gtt[own.engine.first + i] == 0);
     CHECK(!M.runs_live && M.allocs == M.frees);
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS && !(M.regs[R_CTL / 4] & 1u) && !M.error);
+    if (gen3) CHECK(M.ifp_writes && M.ifpaddr == (IFP_BUS | 1u));     /* gen3: flushed through the owner's page, left enabled */
     if (M.warns) { fprintf(stderr, "upstream WARN during the run: %s\n", M.lastlog); exit(1); }
     backend->detach(svc, svc->device);
     free(svc);
@@ -379,9 +439,123 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
            "unreserve = unbind + take-back; %u verified batches (run from the shadow), %u ioctls through the layer's CiukiOS "
            "adapter (family %u; %u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, "
            "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels and the kernel present "
-           "(present_bo, GEM PREAD into the scanout) agree (scanout pitch %u); RAM budget %u pages\n", device, name, renderer,
-           st.verified_batches, ioctls, info.driver, user_reads, user_writes, M.g3d.prims, M.g3d.tris, M.g3d.pixels,
-           M.g3d.states, M.nblits, M.mirrored, scan_pitch, st.ram_pages);
+           "(present_bo, GEM PREAD into the scanout) agree (scanout pitch %u); RAM budget %u pages%s\n", device, name, renderer,
+           st.verified_batches, ioctls, info.driver, user_reads, user_writes, prims, tris, pixels,
+           states, M.nblits, M.mirrored, scan_pitch, st.ram_pages,
+           gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "");
+    if (gen3) printf("  %s: %u indirect primitives verified (vertex buffers inside the client), %u drawn by the model; "
+                     "%u texels, %u cube texels; %u flush-page writes\n", name, st.indirect_prims, M.g3.indirect,
+                     M.g3.texels, M.g3.cube_texels, M.ifp_writes);
+}
+
+/* Round 6: the E7221 scenes for the verifier's gen3 rules of the classic
+ * driver (verifier.c gen3 block, round 6). */
+static uint32_t texel_at(const uint32_t *map, unsigned pitch, unsigned x, unsigned y) { return map[y * pitch + x] & 0xffffffu; }
+static void gen3_scenes(const char *name)
+{
+    unsigned refused0 = refused;
+    /* (1) A wide mip-mapped map, 32x8 with its whole chain (6 levels): the
+     * classic 915 layout stacks the levels below ALIGN(height, 2) rows
+     * (i915_tex_layout.c i915_miptree_layout_2d): 8 + 4 + 2 + 2 + 2 + 2 =
+     * 20 rows of 128 bytes. The round-4 extent (level 1 below max(w, h)
+     * = 32 rows) exceeded Mesa's object. Sampled at level 0 by the model:
+     * texel (5, 2) of the map (green ramp) lands in the triangle. */
+    static uint32_t wide[32 * 8];
+    for (unsigned i = 0; i < 32 * 8; i++) wide[i] = 0xff000000u | ((i % 32) * 8u << 8) | (i / 32) * 30u;
+    GLuint t[3];
+    glGenTextures(3, t);
+    glBindTexture(GL_TEXTURE_2D, t[0]);
+    for (int level = 0, w = 32, h = 8; w >= 1; level++, w /= 2, h = h > 1 ? h / 2 : 1)
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, wide);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    unsigned texels = M.g3.texels;
+    glBegin(GL_QUADS); glTexCoord2f(0, 0); glVertex2f(0, 0); glTexCoord2f(1, 0); glVertex2f(32, 0);
+    glTexCoord2f(1, 1); glVertex2f(32, 8); glTexCoord2f(0, 1); glVertex2f(0, 8); glEnd();
+    uint32_t px = 0;
+    glReadPixels(5, 2, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &px);
+    if (glGetError() != GL_NO_ERROR || refused != refused0 || M.error || M.g3.texels == texels ||
+        (px & 0xffffff) != texel_at(wide, 32, 5, 2)) {
+        fprintf(stderr, "%s: wide mip-mapped map: refused %u, model %s, pixel %08x want %08x, %s\n", name, refused - refused0,
+                M.error ? M.error : "-", px, texel_at(wide, 32, 5, 2), M.lastlog);
+        exit(1);
+    }
+    /* (2) A 64x16 map without mip filtering (GL_NEAREST minification): Mesa
+     * keeps its miptree at level 0 (16 rows) while MS4 MAX_LOD carries the
+     * texture object's whole chain (i915_texstate.c 185-190): the sampler's
+     * MIPFILTER_NONE bounds the read to level 0. 64 texels wide: with
+     * upstream's default driconf Mesa would allocate it X-tiled
+     * (intel_mipmap_tree.c 121-131) and program MS3_TILED_SURFACE, which the
+     * verifier refuses; the personality's texture_tiling = false (i915.c
+     * acquire_device, round 6) keeps it linear. */
+    static uint32_t flat[64 * 16];
+    for (unsigned i = 0; i < 64 * 16; i++) flat[i] = 0xff000000u | ((i % 64) * 4u << 16) | (i / 64) * 16u;
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 16, 0, GL_BGRA, GL_UNSIGNED_BYTE, flat);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBegin(GL_QUADS); glTexCoord2f(0, 0); glVertex2f(0, 16); glTexCoord2f(1, 0); glVertex2f(64, 16);
+    glTexCoord2f(1, 1); glVertex2f(64, 32); glTexCoord2f(0, 1); glVertex2f(0, 32); glEnd();
+    glReadPixels(40, 16 + 9, 1, 1, GL_BGRA, GL_UNSIGNED_BYTE, &px);
+    if (glGetError() != GL_NO_ERROR || refused != refused0 || M.error || (px & 0xffffff) != texel_at(flat, 64, 40, 9)) {
+        fprintf(stderr, "%s: map without mip filtering: refused %u, model %s, pixel %08x want %08x, %s\n", name,
+                refused - refused0, M.error ? M.error : "-", px, texel_at(flat, 64, 40, 9), M.lastlog);
+        exit(1);
+    }
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(1, &t[1]);
+    /* (3) Rendering into mip level 1 of a 32x32 map through a framebuffer
+     * object: Mesa draws with the level's offset in the miptree (draw_y =
+     * ALIGN(32, 2) = 32 rows) as the drawing rectangle's minimum and origin
+     * and offset + size - 1 as its maximum (i915_vtbl.c 640-669). The
+     * miptree (untiled below 64 texels; the whole chain, guessed at the
+     * level-0 upload: 32 + 16 + 8 + 4 + 2 + 2 = 64 rows of 128 bytes) fills
+     * its 8 KiB object exactly, so the round-2..5 reading (max + origin
+     * inside the buffer: rows 32..47 + 32) narrowed the rectangle to
+     * nothing. The level is read back through the texture. */
+    static uint32_t base16[32 * 32], level1[16 * 16];
+    for (unsigned i = 0; i < 32 * 32; i++) base16[i] = 0xff202020u;
+    glBindTexture(GL_TEXTURE_2D, t[2]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_BGRA, GL_UNSIGNED_BYTE, base16);
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 16, 16, 0, GL_BGRA, GL_UNSIGNED_BYTE, base16);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+    GLuint fbo;
+    glGenFramebuffersEXT(1, &fbo);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, t[2], 1);
+    GLenum status = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+    unsigned pixels = M.g3.pixels;
+    glViewport(0, 0, 16, 16);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, 16, 0, 16, -1, 1);
+    glColor3f(0, 1, 0);
+    glBegin(GL_QUADS); glVertex2f(0, 0); glVertex2f(16, 0); glVertex2f(16, 16); glVertex2f(0, 16); glEnd();
+    glFinish();
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+    glGetTexImage(GL_TEXTURE_2D, 1, GL_BGRA, GL_UNSIGNED_BYTE, level1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, base16);
+    glDeleteFramebuffersEXT(1, &fbo);
+    glDeleteTextures(1, &t[0]);
+    glDeleteTextures(1, &t[2]);
+    struct i915_port_stats st;
+    CHECK(!intel_i915_stats(&st));
+    /* Every texel of level 1 drawn (the model draws a quad's shared
+     * diagonal twice: at least 256 pixels), every texel of level 0 kept. */
+    unsigned green = 0, kept = 0;
+    for (unsigned i = 0; i < 16 * 16; i++) green += (level1[i] & 0xffffff) == 0x00ff00u;
+    for (unsigned i = 0; i < 32 * 32; i++) kept += (base16[i] & 0xffffff) == 0x202020u;
+    if (status != GL_FRAMEBUFFER_COMPLETE_EXT || glGetError() != GL_NO_ERROR || refused != refused0 || M.error ||
+        M.g3.pixels - pixels < 16 * 16 || green != 16 * 16 || kept != 32 * 32) {
+        fprintf(stderr, "%s: render into mip level 1: status %04x, refused %u, model %s, %u pixels, %u green texels of 256, "
+                "%u level-0 texels kept of 1024, clamped %u, %s\n", name, status, refused - refused0, M.error ? M.error : "-",
+                M.g3.pixels - pixels, green, kept, st.clamped_rects, M.lastlog);
+        exit(1);
+    }
+    printf("  %s: wide mip-mapped map (915 layout), a map without mip filtering under a whole-chain MAX_LOD, and a "
+           "rendering into mip level 1 (drawing offset 32 rows, 256 pixels, level 0 untouched) through the verifier; a 64-wide "
+           "map untiled (driconf texture_tiling false)\n", name);
 }
 
 int main(void)
@@ -395,7 +569,9 @@ int main(void)
     run(0x2562, 0x2560, "845G", 256);
     run(0x3582, 0x3580, "855GM", 512);
     run(0x2572, 0x2570, "865G", 256);      /* lead decision 7 */
+    run(0x258a, 0x2588, "E7221", 512);     /* round 6: the classic driver's i915 context on gen3 */
     free(w); free(scan);
-    printf("PASS mesa i915 -> layer adapter -> intel2d i915 platform -> Linux v6.1.100 i915 module: Mesa 7.11.2 i830 end to end on the gen2 model\n");
+    printf("PASS mesa i915 -> layer adapter -> intel2d i915 platform -> Linux v6.1.100 i915 module: Mesa 7.11.2 i830 end to end on the gen2 model, "
+           "its i915 context on the E7221 (gen3 model)\n");
     return 0;
 }

@@ -9,8 +9,10 @@
  *    map address GEM_MMAP returns: a private RAM shadow kept coherent with
  *    the kernel object through PWRITE/PREAD; no client maps the aperture,
  *    the GTT or a register;
- *  - ioctl: the one raw ioctl of libdrm_intel (GET_PIPE_FROM_CRTC_ID, a KMS
- *    query Mesa does not use) fails with ENOSYS.
+ *  - ioctl: the one raw ioctl of libdrm_intel, GEM SET_TILING
+ *    (intel_bufmgr_gem.c 2253), takes the personality's answer as drmIoctl
+ *    does (round 6; rounds 2-5 failed it with ENOSYS); any other raw
+ *    request fails with ENOSYS.
  * Upstream files are compiled unchanged. */
 #ifndef CM_I915_PLATFORM_H
 #define CM_I915_PLATFORM_H

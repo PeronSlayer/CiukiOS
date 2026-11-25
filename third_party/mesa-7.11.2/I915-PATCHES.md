@@ -1,6 +1,30 @@
 # Mesa 7.11.2 i915 classic driver: changes
 
-None. `src/mesa/drivers/dri/i915/` (51 sources and its Makefile) and the
+## Patches (fx-i915 round 6, 2026-11-25)
+
+One change, applied exactly (`patch --fuzz=0`) by `sdk/mesa/drivers/i915/recipe.py`
+(`PATCHES`, `patched`) to a copy in `build/external/mesa-7.11.2-i915-ciuki/`;
+the vendored file below stays byte-identical to the archive.
+
+- `sdk/mesa/drivers/i915/patches/0001-i915-upload-program-declarations.patch`,
+  `src/mesa/drivers/dri/i915/i915_program.c` `i915_upload_program` (549-557):
+  the hardware copy of the fragment program is replaced when its declarations
+  differ too, not only its instructions. Upstream compares from the first
+  instruction on, so two programs that differ only in a `DCL S n` sample type
+  (the same texture combiner on a 2D map and on a cube or volume map) are
+  taken for one program and the hardware keeps the earlier declaration: a
+  cube map is sampled through a 2D declaration, or a 2D map through a cube
+  or volume declaration, which reads that layout's extent past the 2D map's
+  object (the CiukiOS verifier refuses such a batch, `verifier.c`
+  `check_maps3`, and Mesa then exits in `do_flush_locked`). The comparison is
+  unchanged up to the last classic release (Mesa 21.3.9 `i915_program.c`
+  549-557). Found by the E7221 host end to end
+  (`tests/host/mesa_i915_kernel_test.c`: a 2D map and a cube map drawn with
+  the same combiner); the i830 context (gen2) has no fragment programs.
+
+## Unchanged files
+
+`src/mesa/drivers/dri/i915/` (51 sources and its Makefile) and the
 shared headers of `src/mesa/drivers/dri/intel/` are byte-identical to
 `MesaLib-7.11.2.tar.bz2` (SHA-256
 57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357);

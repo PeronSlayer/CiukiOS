@@ -5,6 +5,7 @@
  * sections 4 and 6). Freestanding: only the platform of linuxdrm.h. */
 #include "port.h"
 #include <linux/list.h>
+#include <linux/dma-fence.h>
 
 struct ldrm_state ldrm;
 
@@ -602,9 +603,10 @@ void ldrm_bitmap_clear(unsigned long *map, unsigned int start, unsigned int len)
 }
 
 /* ---- locks: ownership checks on the one layer thread --------------------- */
-static void push_lock(struct spinlock *l)
+static void push_lock(struct spinlock *l, int sleeping)
 {
     if (ldrm.nlocks >= LDRM_LOCK_DEPTH) BUG();
+    ldrm.lock_sleeping[ldrm.nlocks] = (unsigned char)sleeping;
     ldrm.locks[ldrm.nlocks++] = l;
 }
 
@@ -612,7 +614,10 @@ static void pop_lock(struct spinlock *l)
 {
     for (unsigned i = ldrm.nlocks; i-- > 0;) {
         if (ldrm.locks[i] == l) {
-            for (unsigned j = i; j + 1 < ldrm.nlocks; j++) ldrm.locks[j] = ldrm.locks[j + 1];
+            for (unsigned j = i; j + 1 < ldrm.nlocks; j++) {
+                ldrm.locks[j] = ldrm.locks[j + 1];
+                ldrm.lock_sleeping[j] = ldrm.lock_sleeping[j + 1];
+            }
             ldrm.nlocks--;
             return;
         }
@@ -620,11 +625,30 @@ static void pop_lock(struct spinlock *l)
     BUG();    /* released a lock this thread does not hold */
 }
 
+static void acquire(struct spinlock *l, int sleeping)
+{
+    if (l->held) BUG();      /* self-deadlock: Linux would spin (or sleep) forever */
+    l->held = 1;
+    push_lock(l, sleeping);
+}
+
+/* fx-nv30 round 4 (amendment 13): true when every held lock is a sleeping
+ * lock. A thread sleeping on a wait queue under a mutex lets Linux's other
+ * threads run (system_wq workers, timers in softirq), so a work item the
+ * waiter waits for runs even though the waiter holds the mutex
+ * (nvkm/subdev/clk/base.c:336-342 nvkm_pstate_calc waits for its work under
+ * nvkm_udevice_init's device->mutex, engine/device/user.c:292). A spinlock
+ * or an RCU read section makes the wait itself a bug. */
+static bool only_sleeping_locks(void)
+{
+    for (unsigned i = 0; i < ldrm.nlocks; i++)
+        if (!ldrm.lock_sleeping[i]) return false;
+    return true;
+}
+
 void ldrm_lock_acquire(struct spinlock *l)
 {
-    if (l->held) BUG();      /* self-deadlock: Linux would spin forever */
-    l->held = 1;
-    push_lock(l);
+    acquire(l, 0);
 }
 
 static void run_irq_works(void);
@@ -647,8 +671,17 @@ bool ldrm_lock_try(struct spinlock *l)
 void ldrm_mutex_lock(struct mutex *m)
 {
     /* A held mutex can only be the caller's own: sleeping on it would
-     * never end. */
-    ldrm_lock_acquire((struct spinlock *)m);
+     * never end. (With amendment 13 it can also be the lock of a waiter
+     * whose wait step runs this work item: the deadlock Linux would have
+     * when the waiter waits without a timeout.) */
+    acquire((struct spinlock *)m, 1);
+}
+
+bool ldrm_mutex_trylock(struct mutex *m)
+{
+    if (m->held) return false;
+    acquire((struct spinlock *)m, 1);
+    return true;
 }
 
 void ldrm_mutex_unlock(struct mutex *m)
@@ -679,7 +712,7 @@ int ldrm_ww_mutex_lock(struct ww_mutex *l, struct ww_acquire_ctx *ctx)
         if (ctx && l->ctx && ctx->stamp > l->ctx->stamp) return -EDEADLK;
         BUG();
     }
-    ldrm_lock_acquire((struct spinlock *)&l->base);
+    acquire((struct spinlock *)&l->base, 1);
     l->ctx = ctx;
     if (ctx) ctx->acquired++;
     return 0;
@@ -822,14 +855,17 @@ void ldrm_set_pid(uint32_t pid)
     t->thread_pid = p;
 }
 
+static void run_deferred(int at_wait);
+
 /* One wait step: the owner's interrupt service; deferred work only while
- * the waiting thread holds no lock (header comment of ciuki_linuxdrm.h). */
+ * the waiting thread holds no lock but sleeping ones (header comment of
+ * ciuki_linuxdrm.h; amendment 13). */
 void ldrm_wait_step(void)
 {
     if (ldrm.in_irq) BUG();      /* "scheduling while atomic": a handler never waits */
     if (ldrm.platform && ldrm.platform->step) ldrm.platform->step(ldrm.platform->ctx);
     ldrm_irq_poll();             /* round 3: polled handlers, retried detaches (irq.c) */
-    if (!ldrm.nlocks && !ldrm.rcu_nesting) ldrm_run_deferred();
+    if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
 }
 
 bool ldrm_wake_up_process(struct task_struct *t, unsigned int state)
@@ -874,6 +910,51 @@ void ldrm_wake_up(struct wait_queue_head *wq, unsigned int mode, int nr, void *k
     list_for_each_entry_safe(e, next, &wq->head, entry) {
         if (e->func && e->func(e, mode, 0, key) && nr && !--nr) break;
     }
+}
+
+/* ---- round 5: the verifier sync service (linuxdrm.h, doc 14.2) ---------- */
+int linuxdrm_vsync(const struct linuxdrm_vsync *v, uint32_t range, uint32_t word, unsigned timeout_ms)
+{
+    struct ldrm_frame *f = ldrm.frame;
+    struct linuxdrm_device *dev;
+    struct dma_fence *fence;
+    unsigned long deadline;
+    u64 start;
+    if (!v || !v->queue_prefix || !timeout_ms || timeout_ms > LINUXDRM_UNBOUNDED_WAIT_MS || !f || ldrm.in_irq) {
+        ldrm.stats.sync_refused++;
+        return -EINVAL;
+    }
+    dev = f->device ? f->device : ldrm.bound;
+    if (dev && dev->quarantined) {
+        ldrm.stats.sync_refused++;
+        return -EIO;
+    }
+    start = ldrm_now_ns();
+    deadline = ldrm_jiffies() + msecs_to_jiffies(timeout_ms);
+    fence = v->queue_prefix(v->ctx, range, word);
+    if (IS_ERR(fence)) return (int)PTR_ERR(fence);
+    if (fence) {
+        long r = dma_fence_wait_timeout(fence, false, msecs_to_jiffies(timeout_ms));
+        dma_fence_put(fence);
+        if (r < 0) return (int)r;
+        if (!r) {
+            ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+            ldrm_hang(__FILE__, __LINE__);     /* the prefix never completed */
+        }
+    }
+    while (v->engines_idle) {
+        int e = v->engines_idle(v->ctx);
+        if (!e) break;
+        if (e != -EBUSY) return e;
+        if (time_after_eq(ldrm_jiffies(), deadline)) {
+            ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+            ldrm_hang(__FILE__, __LINE__);     /* the engines never went idle */
+        }
+        ldrm_wait_step();
+    }
+    ldrm.stats.syncs++;
+    ldrm.stats.sync_wait_ns += ldrm_now_ns() - start;
+    return 0;
 }
 
 /* ---- timers, work, irq work ---------------------------------------------- */
@@ -982,11 +1063,23 @@ bool ldrm_cancel_delayed_work(struct delayed_work *dw)
     return ldrm_cancel_work(&dw->work) || timer;
 }
 
+/* Round 4: kernel/workqueue.c current_work (drm_probe_helper.c asks
+ * whether it runs inside its own output-poll work). */
+static struct work_struct *running_work;
+struct work_struct *ldrm_current_work(void) { return running_work; }
+static void run_work(struct work_struct *w)
+{
+    struct work_struct *outer = running_work;
+    running_work = w;
+    w->func(w);
+    running_work = outer;
+}
+
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
     if (!ldrm_cancel_work(w)) return false;
-    w->func(w);
+    run_work(w);
     return true;
 }
 
@@ -1095,7 +1188,12 @@ static struct kthread_work *take_kthread_work(void);
 
 void ldrm_run_deferred(void)
 {
-    if (ldrm.running_deferred || ldrm.nlocks || ldrm.in_irq) return;
+    run_deferred(0);
+}
+
+static void run_deferred(int at_wait)
+{
+    if (ldrm.running_deferred || ldrm.in_irq || (at_wait ? !only_sleeping_locks() : ldrm.nlocks != 0)) return;
     lists_ready();
     ldrm.running_deferred = 1;
     for (unsigned n = 0; n < 4096; n++) {
@@ -1117,7 +1215,7 @@ void ldrm_run_deferred(void)
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { w->func(w); continue; }
+        if (w) { run_work(w); continue; }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
@@ -1296,12 +1394,39 @@ void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len,
         ldrm.platform->unmap(ldrm.platform->ctx, m, (uint64_t)begin, (uint64_t)len);
 }
 
-/* ---- refusals until the page service (round 3), files ------------------- */
+/* ---- shmem backing files ---------------------------------------------------
+ * fx-nv30 round 4 (amendment 14 of gpu-platform-complete.md): TTM modules
+ * that create their GEM objects with drm_gem_object_init (nouveau_gem.c
+ * nouveau_gem_new; drm_gem.c drm_gem_object_init calls shmem_file_setup)
+ * get a backing file that never holds a page: their memory is TTM's, the
+ * file is only obj->filp until drm_gem_object_release's fput. A page of it
+ * is refused (shmem_read_mapping_page below: the shmem-helper path,
+ * drm_gem_get_pages, is no TTM module's), as is TTM's swap-out to shmem
+ * (doc 12.2). Each file is one allocation of the layer, counted by its
+ * allocation statistics. */
+#define LDRM_SHMEM_MAGIC 0x73686d65u
+struct ldrm_shmem_file {
+    struct file file;
+    struct inode inode;
+    struct address_space mapping;
+    u32 magic;
+};
+
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
 {
-    (void)size; (void)flags;
-    ldrm_record("[linuxdrm] shmem object '%s' refused: page service is round 3", name);
-    return ERR_PTR(-EOPNOTSUPP);
+    struct ldrm_shmem_file *s;
+    (void)name; (void)flags;
+    if (size < 0) return ERR_PTR(-EINVAL);
+    s = ldrm_kmalloc(sizeof(*s), GFP_KERNEL);
+    if (!s) return ERR_PTR(-ENOMEM);
+    memset(s, 0, sizeof(*s));
+    s->magic = LDRM_SHMEM_MAGIC;
+    s->mapping.host = &s->inode;
+    s->inode.i_mapping = &s->mapping;
+    s->file.f_inode = &s->inode;
+    s->file.f_mapping = &s->mapping;
+    s->file.f_mode = FMODE_READ | FMODE_WRITE;
+    return &s->file;
 }
 
 struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
@@ -1313,9 +1438,17 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
 void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
 void ldrm_put_page(struct page *p) { WARN_ON(p); }
 
-/* fput: the layer's own struct file objects (the GEM shmem file, a refused
- * path) are never created; a file reaching here is a module bug. */
-void ldrm_fput(struct file *f) { WARN_ON(f); }
+/* fput: the only struct file objects the layer creates for modules are the
+ * shmem backing files above (amendment 14); anything else is a module bug. */
+void ldrm_fput(struct file *f)
+{
+    struct ldrm_shmem_file *s;
+    if (!f) return;
+    s = container_of(f, struct ldrm_shmem_file, file);
+    if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
+    s->magic = 0;
+    ldrm_kfree(s);
+}
 
 struct file *ldrm_anon_inode_getfile(const char *name, const struct file_operations *fops, void *priv, int flags)
 {
@@ -1360,6 +1493,7 @@ void ldrm_device_initialize(struct device *d)
 {
     d->refs_ciuki = 1;
     if (!d->devres_ciuki.next) INIT_LIST_HEAD(&d->devres_ciuki);
+    if (!d->dma_pools.next) INIT_LIST_HEAD(&d->dma_pools);   /* round 5: core.c:3152 */
 }
 
 struct device *ldrm_get_device(struct device *d)
@@ -1387,6 +1521,69 @@ int ldrm_devm_add_action(struct device *d, void (*action)(void *), void *data)
     r->data = data;
     list_add(&r->node, &d->devres_ciuki);    /* released in reverse order */
     return 0;
+}
+
+/* ---- round 5: devres nodes (drivers/base/devres.c semantics) ------------
+ * A resource is one allocation: the layer's managed-action node (released
+ * by ldrm_devres_release_all with every devm action, in reverse order),
+ * the release function and the caller's data. */
+struct ldrm_devres_node {
+    struct ldrm_devres base;
+    struct device *dev;
+    dr_release_t release;
+    unsigned long long data[];          /* ARCH_KMALLOC_MINALIGN: 8 */
+};
+
+static void devres_run(void *p)
+{
+    struct ldrm_devres_node *n = p;
+    n->release(n->dev, n->data);
+}
+
+void *ldrm_devres_alloc(dr_release_t release, size_t size, gfp_t gfp)
+{
+    struct ldrm_devres_node *n;
+    if (!release || size > (size_t)INT_MAX) return NULL;
+    n = ldrm_kmalloc(sizeof(*n) + size, gfp | __GFP_ZERO);
+    if (!n) return NULL;
+    INIT_LIST_HEAD(&n->base.node);
+    n->base.action = devres_run;
+    n->base.data = n;
+    n->release = release;
+    return n->data;
+}
+
+void ldrm_devres_add(struct device *d, void *res)
+{
+    struct ldrm_devres_node *n = container_of(res, struct ldrm_devres_node, data);
+    if (!d->devres_ciuki.next) INIT_LIST_HEAD(&d->devres_ciuki);
+    n->dev = d;
+    list_add(&n->base.node, &d->devres_ciuki);
+}
+
+void ldrm_devres_free(void *res)
+{
+    struct ldrm_devres_node *n;
+    if (!res) return;
+    n = container_of(res, struct ldrm_devres_node, data);
+    BUG_ON(!list_empty(&n->base.node));      /* devres.c:225: still registered */
+    ldrm_kfree(n);
+}
+
+int ldrm_devres_release(struct device *d, dr_release_t release, dr_match_t match, void *match_data)
+{
+    struct ldrm_devres *r;
+    if (!d->devres_ciuki.next) return -ENOENT;
+    list_for_each_entry(r, &d->devres_ciuki, node) {      /* the newest first, as find_dr */
+        struct ldrm_devres_node *n = r->data;
+        if (r->action != devres_run || n->release != release) continue;
+        if (match && !match(d, n->data, match_data)) continue;
+        list_del_init(&r->node);
+        release(d, n->data);
+        ldrm_kfree(n);
+        return 0;
+    }
+    return -ENOENT;
 }
 
 void ldrm_devres_release_all(struct device *d)

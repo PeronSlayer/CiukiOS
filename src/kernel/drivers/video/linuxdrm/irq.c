@@ -122,14 +122,17 @@ static int run_handler(void *arg)
 
 static bool dispatchable(const struct ldrm_irq_action *a, const struct linuxdrm_device *dev)
 {
-    return a->used && a->device == dev && !a->freed && !a->disabled && !dev->quarantined;
+    return a->used && a->device == dev && !a->freed && !a->disabled && !dev->quarantined && !dev->owner_lost;
 }
 
 int linuxdrm_irq(struct linuxdrm_device *dev)
 {
     /* dev is compared, never dereferenced, before it is known bound: the
-     * chain member may outlive an unbind whose detach was refused. */
-    if (!ldrm.initialised || !dev || dev != ldrm.bound || ldrm.in_irq) return 0;
+     * chain member may outlive an unbind whose detach was refused. Round 6:
+     * the device being bound is served too (Linux runs the handler as soon
+     * as request_irq returns, so a probe may wait for its own interrupt:
+     * radeon's ring and IB tests, r100_irq_process for their fences). */
+    if (!ldrm.initialised || !dev || (dev != ldrm.bound && dev != ldrm.binding) || ldrm.in_irq) return 0;
     struct ldrm_irq_action *a = &action;
     if (a->mode != LINUXDRM_IRQ_INTERRUPT || !dispatchable(a, dev)) return 0;
     a->interrupts++;

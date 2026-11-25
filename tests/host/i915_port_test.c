@@ -349,6 +349,16 @@ static void scenario_verifier(void)
         { "3DPRIMITIVE without buffers", { (3u << 29) | (0x1fu << 24) | 1u, 0, 0, END }, 4 },
         { "no MI_BATCH_BUFFER_END", { 0, 0, 0, 0 }, 4 },
         { "truncated XY_COLOR_BLT", { (2u << 29) | (0x50u << 22) | 4u, 0 }, 2 },
+        /* Round 6: exact lengths and flags. A table command one dword longer
+         * than its upstream length (DEFAULT_Z: 2) would hide the next dword
+         * from the verifier if the hardware read the upstream length. */
+        { "DEFAULT_Z longer than its table length (hiding a store)",
+          { (3u << 29) | (0x1du << 24) | (0x98u << 16) | 1u, 0, (0x20u << 23) | 2, END }, 4 },
+        { "XY_COLOR_BLT with XY_DST_TILED (pitch in dwords)",
+          { (2u << 29) | (0x50u << 22) | (3u << 20) | (1u << 11) | 4u, (3u << 24) | (0xf0u << 16) | 64u, 0, (1u << 16) | 16u,
+            ring, 0, END, 0 }, 8 },
+        { "LOAD_STATE_IMMEDIATE_2 reserved bit 15", { (3u << 29) | (0x1du << 24) | (0x03u << 16) | (1u << 15), 0, END, 0 }, 4 },
+        { "DRAW_RECT with bits above its length field", { (3u << 29) | (0x1du << 24) | (0x80u << 16) | 0x10u | 3u, 0, 0, 0, 0, END }, 6 },
     };
     struct i915_port_stats st;
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -383,7 +393,8 @@ static void scenario_verifier(void)
     check_handback();
     printf("PASS i915 port verifier (D5): %u refused batches (stores, chaining, LRI, waits, blit onto the ring, blit into an "
            "unlisted object, unknown 3D, "
-           "primitive without buffers, missing end, truncated), port healthy, batches run from the shadow\n", st.refused_batches);
+           "primitive without buffers, missing end, truncated; round 6: a table command longer than upstream's length, a tiled "
+           "blit, reserved LOAD_STATE_IMMEDIATE_2 and DRAW_RECT bits), port healthy, batches run from the shadow\n", st.refused_batches);
 }
 
 /* A batch with relocations, built the way libdrm does: dword `at` of the
@@ -597,6 +608,8 @@ static unsigned g3_flat(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf,
     if (n & 1) b[n++] = 0;
     return n;
 }
+/* Round 6: MS4 MAX_LOD and SS2 of g3_textured's map (0: none). */
+static uint32_t g3_ms4_lod, g3_ss2;
 /* An 8x8 texture (map 0 / sampler 0) over [0,8)x[0,8): RECTLIST with
  * T0.xy, DCL S0 of `type`, DCL T0, TEXLD oC, S0, T0. */
 static unsigned g3_textured(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t tex, uint32_t w, uint32_t h,
@@ -608,9 +621,9 @@ static unsigned g3_textured(uint32_t *b, struct rel *r, unsigned *nr, uint32_t s
     b[n++] = 1u;
     r[(*nr)++] = (struct rel){ n, tex, 0 }; b[n++] = 0;             /* MS2 */
     b[n++] = ((h - 1) << 21) | ((w - 1) << 10) | (3u << 7) | ms3_extra;   /* MS3: MAPSURF_32BIT, MT_32BIT_ARGB8888 */
-    b[n++] = ((pitch / 4 - 1) << 21);                               /* MS4: LOD 0 */
+    b[n++] = ((pitch / 4 - 1) << 21) | g3_ms4_lod;                  /* MS4: LOD 0 (round 6: g3_ms4_lod) */
     b[n++] = (3u << 29) | (0x1du << 24) | (0x01u << 16) | 3u;      /* SAMPLER_STATE, sampler 0 -> map 0 */
-    b[n++] = 1u; b[n++] = 0; b[n++] = 1u << 5; b[n++] = 0;
+    b[n++] = 1u; b[n++] = g3_ss2; b[n++] = 1u << 5; b[n++] = 0;      /* SS2 (round 6: g3_ss2) */
     b[n++] = (3u << 29) | (0x1du << 24) | (0x05u << 16) | (declare ? 8u : 5u);
     if (declare) { b[n++] = 0x19180000u | (sample_type << 22); b[n++] = 0; b[n++] = 0; }   /* DCL S0 */
     b[n++] = 0x19083c00u; b[n++] = 0; b[n++] = 0;                   /* DCL T0.xyzw */
@@ -806,6 +819,162 @@ static void scenario_gen3_noflush(void)
     printf("PASS i915 port 2592 (I915GM) without a flush page: IFPADDR enable refused, GEM without an engine, no request, hand-back\n");
 }
 
+/* Round 6 (lead decision: E7221 3D through Mesa 7.11.2's classic i915
+ * context): the gen3 verifier tables its batches need. A flat triangle
+ * drawn the way intel_tris.c intel_flush_prim (243-276) draws: LOAD_STATE_
+ * IMMEDIATE_1 S0 (the vertex buffer's relocation) and S1 (vertex width and
+ * pitch), then 3DPRIMITIVE PRIM_INDIRECT | PRIM_INDIRECT_SEQUENTIAL with the
+ * vertex count and the start vertex. */
+static unsigned g3_vb(uint32_t *b, struct rel *r, unsigned *nr, uint32_t surf, uint32_t vb, uint32_t delta, uint32_t s1,
+                      uint32_t count, uint32_t start, uint32_t prim_flags, bool load_s0, uint32_t rect_oy)
+{
+    *nr = 0;
+    unsigned n = g3_head(b, r, nr, surf, 3, 0xffffffffu, 0, 1u << 2);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x06u << 16) | 4u;      /* PIXEL_SHADER_CONSTANTS: C0 = red */
+    b[n++] = 1u; b[n++] = f2u(1); b[n++] = f2u(0); b[n++] = f2u(0); b[n++] = f2u(1);
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x05u << 16) | 2u;      /* MOV oC, C0 */
+    b[n++] = 0x02203d00u; b[n++] = 0x01230000u; b[n++] = 0;
+    b[n++] = (3u << 29) | (0x1du << 24) | (0x80u << 16) | 3u;      /* DRAWING_RECTANGLE: min, max, origin (buffer rows) */
+    b[n++] = 0; b[n++] = rect_oy << 16; b[n++] = ((rect_oy + 15u) << 16) | 15u; b[n++] = rect_oy << 16;
+    if (load_s0) {
+        b[n++] = (3u << 29) | (0x1du << 24) | (0x04u << 16) | (1u << 4) | (1u << 5) | 1u;   /* S0, S1 */
+        r[(*nr)++] = (struct rel){ n, vb, delta }; b[n++] = 0;
+        b[n++] = s1;
+    }
+    b[n++] = (3u << 29) | (0x1fu << 24) | (1u << 23) | prim_flags | count;   /* TRILIST, sequential indirect */
+    b[n++] = start;
+    b[n++] = G3_END;
+    if (n & 1) b[n++] = 0;
+    return n;
+}
+static void scenario_gen3_classic(void)
+{
+    model_reset(0x258a, 0x2588, true);
+    struct i915_port_config cfg = config(0x258a, 0x2588, true);
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create 258a: %d (%s) %s\n", e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    struct linuxdrm_file *f = NULL;
+    CHECK(!file_open(p, 8, &f));
+    uint32_t batch = bo_create(f, 8192), surf = bo_create(f, 16384), vb = bo_create(f, 4096), tex = bo_create(f, 4096);
+    /* The triangle (0,0) (16,0) (0,16) as Mesa's vertex buffer holds it
+     * (XYZ floats, S1 width = pitch = 3 dwords). */
+    const float tri[9] = { 0, 0, 0, 16, 0, 0, 0, 16, 0 };
+    CHECK(!bo_pwrite(f, vb, 0, tri, sizeof(tri)));
+    uint32_t w[160];
+    struct rel r[4];
+    unsigned nr;
+    const uint32_t S1 = (3u << 24) | (3u << 16);
+    struct i915_port_stats st;
+    /* Admitted and drawn: the model fetches the vertices from the buffer. */
+    unsigned n = g3_vb(w, r, &nr, surf, vb, 0, S1, 3, 0, 0, true, 0);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 classic: indirect triangle %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error && M.g3.indirect == 1);
+    uint32_t px[16];
+    CHECK(!bo_pread(f, surf, 1 * 256, px, sizeof(px)) && px[1] == 0xffff0000u && px[15] == 0);
+    /* The last whole vertex of the 4 KiB buffer (start 338 + 3 vertices of
+     * 12 bytes end at 4092): admitted. The drawing rectangle at rows 48-63
+     * with its origin there (buffer coordinates: max = origin + 15, as Mesa
+     * programs a mip level or cube face; the round-2..5 reading narrowed it
+     * to nothing): admitted and drawn at row 49. */
+    n = g3_vb(w, r, &nr, surf, vb, 0, S1, 3, 338, 0, true, 0);
+    CHECK(!exec_rel(f, batch, w, n, r, nr) && !bo_wait(f, surf, 100000000) && !M.error);
+    unsigned clamped0 = (i915_port_stats(p, &st), st.clamped_rects);
+    n = g3_vb(w, r, &nr, surf, vb, 0, S1, 3, 0, 0, true, 48);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 classic: drawing offset %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error);
+    CHECK(!bo_pread(f, surf, 49 * 256, px, sizeof(px)) && px[1] == 0xffff0000u && px[15] == 0);
+    i915_port_stats(p, &st);
+    CHECK(st.clamped_rects == clamped0);                           /* max = 63: the buffer's last row, not narrowed */
+    /* Texture maps of the classic driver: a 32x8 map with its whole chain
+     * (MS4 MAX_LOD 20 quarter levels, SS2 MIPFILTER_LINEAR) in Mesa's 915
+     * layout, 8 + 4 + 2 + 2 + 2 + 2 = 20 rows of 128 bytes (the round-4
+     * extent, level 1 below 32 rows, exceeded the object); a 64x16 map whose
+     * MAX_LOD carries six levels but whose sampler has no mip filter (Mesa's
+     * GL_NEAREST: the miptree holds level 0 only, 16 rows of 256 bytes = the
+     * whole 4 KiB object). */
+    g3_ms4_lod = 20u << 9; g3_ss2 = 3u << 20;
+    n = g3_textured(w, r, &nr, surf, tex, 32, 8, 128, 0, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 classic: wide mip-mapped map %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error);
+    g3_ms4_lod = 24u << 9; g3_ss2 = 0;
+    n = g3_textured(w, r, &nr, surf, tex, 64, 16, 256, 0, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    if (e) { fprintf(stderr, "gen3 classic: map without mip filtering %d %s\n", e, M.lastlog); exit(1); }
+    CHECK(!bo_wait(f, surf, 100000000) && !M.error);
+    i915_port_stats(p, &st);
+    unsigned refused0 = st.refused_batches;
+    /* ...the same map with mip filtering reads past the object: refused. */
+    g3_ss2 = 1u << 20;
+    n = g3_textured(w, r, &nr, surf, tex, 64, 16, 256, 0, 0, true);
+    e = exec_rel(f, batch, w, n, r, nr);
+    CHECK(e == -EACCES && !bo_wait(f, batch, 100000000) && !M.error);
+    g3_ms4_lod = 0; g3_ss2 = 0;
+    /* Indirect primitives the verifier refuses. */
+    struct { const char *what; uint32_t delta, s1, count, start, flags; bool s0; } vbad[] = {
+        { "vertex past the buffer (start 339)", 0, S1, 3, 339, 0, true },
+        { "S1 width 1 under an XYZ format (the format's 3 dwords counted)", 0, (1u << 24) | (1u << 16), 1, 1023, 0, true },
+        { "no S0 in this batch", 0, S1, 3, 0, 0, false },
+        { "indexed (PRIM_INDIRECT_ELTS)", 0, S1, 3, 0, 1u << 17, true },
+        { "reserved bit 16", 0, S1, 3, 0, 1u << 16, true },
+        { "start vertex beyond 16 bits", 0, S1, 3, 0x10000, 0, true },
+        { "S1 bits outside width and pitch", 0, S1 | 1u, 3, 0, 0, true },
+        { "S0 address bit 1", 2, S1, 3, 0, 0, true },
+        { "S0 bits 31:28", 0x10000000u, S1, 3, 0, 0, true },
+    };
+    for (unsigned i = 0; i < sizeof(vbad) / sizeof(vbad[0]); i++) {
+        n = g3_vb(w, r, &nr, surf, vb, vbad[i].delta, vbad[i].s1, vbad[i].count, vbad[i].start, vbad[i].flags, vbad[i].s0, 0);
+        e = exec_rel(f, batch, w, n, r, nr);
+        i915_port_stats(p, &st);
+        if (e != -EACCES || st.faults) { fprintf(stderr, "gen3 classic: %s -> %d (faults %u) %s\n", vbad[i].what, e, st.faults, M.lastlog); exit(1); }
+        CHECK(!bo_wait(f, batch, 100000000) && !M.error);
+    }
+    /* Exact lengths and reserved bits (raw batches). */
+    const uint32_t dfltz[] = { (3u << 29) | (0x1du << 24) | (0x98u << 16) | 1u, 0, (0x20u << 23) | 2, G3_END };
+    const uint32_t ps9[] = { (3u << 29) | (0x1du << 24) | (0x05u << 16) | 0x200u | 2u, 0x02203d00u, 0x01230000u, 0, G3_END, 0 };
+    const uint32_t lsi12[] = { (3u << 29) | (0x1du << 24) | (0x04u << 16) | (1u << 12), 0, G3_END, 0 };
+    const uint32_t map6[] = { (3u << 29) | (0x1du << 24) | (0x00u << 16) | 0x40u, 0, G3_END, 0 };
+    const uint32_t consts[] = { (3u << 29) | (0x1du << 24) | (0x06u << 16) | 4u, 3u, 0, 0, 0, 0, G3_END, 0 };
+    const uint32_t clear2[] = { (3u << 29) | (0x1du << 24) | (0x9cu << 16), 0, G3_END, 0 };
+    const uint32_t indirect15[] = { (3u << 29) | (0x1du << 24) | (0x07u << 16) | 0x8000u, G3_END };
+    const uint32_t bufinfo[] = { (3u << 29) | (0x1du << 24) | (0x8eu << 16) | 0x10u | 1u, 3u << 24, 0, G3_END };
+    const uint32_t tiled_blt[] = { (2u << 29) | (0x53u << 22) | (3u << 20) | (1u << 15) | 6u, (3u << 24) | (0xccu << 16) | 64u, 0,
+                                   (1u << 16) | 16u, 0, 0, 64u, 0, G3_END, 0 };
+    struct { const char *what; const uint32_t *w; unsigned n; } raw[] = {
+        { "DEFAULT_Z longer than its table length (hiding a store)", dfltz, 4 },
+        { "PIXEL_SHADER_PROGRAM with bit 9 (outside the 9-bit length)", ps9, 6 },
+        { "LOAD_STATE_IMMEDIATE_1 reserved bit 12", lsi12, 4 }, { "MAP_STATE reserved bit 6", map6, 4 },
+        { "PIXEL_SHADER_CONSTANTS length against its mask", consts, 8 }, { "CLEAR_PARAMETERS of 2 dwords", clear2, 4 },
+        { "LOAD_INDIRECT bit 15", indirect15, 2 }, { "BUFFER_INFO with bits above its length", bufinfo, 4 },
+        { "XY_SRC_COPY_BLT with XY_SRC_TILED", tiled_blt, 10 },
+    };
+    for (unsigned i = 0; i < sizeof(raw) / sizeof(raw[0]); i++) {
+        e = exec_raw(f, batch, raw[i].w, raw[i].n);
+        i915_port_stats(p, &st);
+        if (e != -EACCES || st.faults) { fprintf(stderr, "gen3 classic: %s -> %d (faults %u) %s\n", raw[i].what, e, st.faults, M.lastlog); exit(1); }
+        CHECK(!bo_wait(f, batch, 100000000) && !M.error);
+    }
+    i915_port_stats(p, &st);
+    unsigned refused = st.refused_batches - refused0;
+    CHECK(refused == 1 + sizeof(vbad) / sizeof(vbad[0]) + sizeof(raw) / sizeof(raw[0]));
+    CHECK(st.indirect_prims == 3 && !st.faults && !M.unpublished_tails && !M.gtt_outside);
+    bo_close(f, tex); bo_close(f, vb); bo_close(f, surf); bo_close(f, batch);
+    CHECK(!linuxdrm_close(f));
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy 258a: %d %s %s\n", e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e);
+    check_handback();
+    printf("PASS i915 port 258a (E7221, the classic i915 context's batches): sequential indirect triangle drawn from a vertex "
+           "buffer, the buffer's last vertex admitted, a drawing offset in buffer coordinates drawn unnarrowed, Mesa's 915 "
+           "layout of a wide mip-mapped map and a map without mip filtering admitted; %u refusals (vertex fetch past the "
+           "buffer or the format, no S0, indices, reserved bits, start, S0/S1 bits, mip filtering past the object, table "
+           "lengths, program length bits, constants, clear parameters, LOAD_INDIRECT, tiled blit)\n", refused);
+}
+
 /* The 2D owner's lease callbacks on the same model (drivers/video/intel2d
  * driver.c read_reg/write_reg/read_pte/write_pte/publish/status/now). */
 static void scenario_handover(void)
@@ -952,6 +1121,7 @@ int main(int argc, char **argv)
     RUN("gen3-945", scenario_gen3_945());
     RUN("gen3-noflush", scenario_gen3_noflush());
     RUN("gen3-upstream-ids", scenario_gen3_upstream_ids());
+    RUN("gen3-classic", scenario_gen3_classic());
     RUN("handover-gen3", scenario_handover_gen3());
     RUN("handover", scenario_handover());
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */

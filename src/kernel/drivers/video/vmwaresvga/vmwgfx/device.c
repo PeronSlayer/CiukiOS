@@ -756,7 +756,6 @@ void vmw_port_get_stats(const struct vmw_port *port, struct vmw_port_stats *s)
     s->scanout_reserved = port->scanout != NULL;
     s->presents = port->presents;
     s->pending_calls = port->pending_calls;
-    s->pool_blocks = port->pool_blocks;
     s->busy_lockups = port->busy_lockups;
     s->lost = port->lost || (port->dev && linuxdrm_quarantined(port->dev));
 }

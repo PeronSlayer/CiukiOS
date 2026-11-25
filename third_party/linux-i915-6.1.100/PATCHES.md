@@ -43,12 +43,21 @@ copies (the test checks it) but are compiled once, by the layer.
   of non-snooping gen2/gen3 GPUs, the module's page record (`pfn_to_page`),
   hrtimers over the layer's timers, tasklets run at once, address-hashed wait
   queues, `cmpxchg64` without a libatomic call on i686, Kconfig defaults, and
-  small Linux helpers (hash tables, EWMA, `sign_extend*`, `list_sort`, ...).
-  Differences from Linux are stated next to each item.
+  small Linux helpers (hash tables, EWMA, `sign_extend*`, ...).
+  Differences from Linux are stated next to each item. Round 6 (fx-gpuplat
+  round 6 merged): the PCI vocabulary (`struct resource`, `IORESOURCE_*`,
+  `resource_size`, `struct pci_bus`, `struct pci_dev`, `struct device_driver`,
+  `to_pci_dev`, `pci_resource_*`), `struct attribute`/`device_attribute`,
+  `memchr_inv`, `lock_release` and `struct sync_file` with
+  `sync_file_create`/`sync_file_get_fence` are the layer's, as are
+  `lib/list_sort.c` and `lib/llist.c` (compiled by the layer unchanged); the
+  overlay defines none of them. The family's `include/linux/sync_file.h`
+  keeps only upstream's include list (`include/linux/sync_file.h` 15-21).
 - `src/kernel/drivers/video/intel2d/i915/glue.c`: the overlay's
-  implementations, the module parameters at their `i915_params.c` defaults,
-  `lib/llist.c` `llist_add_batch`. The ioremap cookies and the gen3 flush page
-  intel-gtt configured live as long as intel-gtt's own static state.
+  implementations and the module parameters at their `i915_params.c`
+  defaults (round 6: `llist_add_batch`, `list_sort` and `memchr_inv` are the
+  layer's). The ioremap cookies and the gen3 flush page intel-gtt configured
+  live as long as intel-gtt's own static state.
 - `src/kernel/drivers/video/intel2d/i915/device.c`: the seam
   (`i915_port.h`), `struct drm_driver` (`i915_driver.c` 1812-1938 minus KMS,
   syncobj, PRIME, dumb buffers, mmap and the ioctls of units not compiled:

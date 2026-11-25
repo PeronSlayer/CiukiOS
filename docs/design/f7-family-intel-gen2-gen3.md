@@ -1175,3 +1175,209 @@ the measured BAR, and the 2D owner on the five gen3 chips it now owns.
    without other change.
 3. **Display owner on the five new gen3 chips**: admitted with the 915G's checks (needed
    for the hand-over); confirm, or keep them on VESA until a board log.
+
+## 17. Round 6 amendment (2026-11-25 15:58)
+
+Directive section "Round 6" (2026-11-25 15:11). The lead-allowed `git merge --no-commit
+--no-ff wt/beta-img53L` (tip `d340fe080`: fx-gpuplat round 6, the i686 Gallium profiles,
+fx-r300 round 6) is resolved in the working tree, not committed; this round's work is on
+top of it.
+
+### 17.1 Merge and the layer's versions
+
+- `scripts/build_kernel.py`: both switches kept; the radeon staged object is appended
+  (`RADEON_KMS_LINK`) before `stage_i915` runs its dry link against the kernel objects, so
+  a name defined by both staged modules would be refused. `sdk/gallium/families.c`: the
+  profile lists of fx-gpuplat round 5 plus `CG_MODULE_FAMILY_I915` (softpipe + i915); the
+  host module lists every family. `sdk/gallium/profiles.py`: `FAMILY_LIBRARIES['i915']`
+  = libi915, libi915drm, libdrm_intel and `FAMILY_GLUE['i915']` = i915.c, so every other
+  profile module leaves them out (the i915 family's own profile module, `MODULE_FAMILIES`,
+  is not added this round: 17.7).
+- **Weak reference**: `intel2d/driver.c` calls the layer's `pci_bar_bytes`
+  (`ciuki/registry.h`, fx-gpuplat rounds 5-6); the weak declaration and its
+  `if (!pci_bar_bytes)` paths are gone. The flush-page search (16.3) follows the round-6
+  registry: a 64-bit BAR whose upper dword is set lies above 4 GiB and holds no page below
+  it (the registry leaves it unsized), and an expansion ROM with an address is held as
+  Linux claims it (`arch/x86/pci/i386.c` `pcibios_allocate_dev_rom_resource` 321-340: any
+  ROM with `r->start`, enabled or not; size `pci_bar_bytes(p, PCI_BAR_ROM)`).
+- **Header shim**: the family overlay (`i915/include/ciuki_i915_overlay.h`) no longer
+  defines what the layer now carries — `struct resource` and its `IORESOURCE_*` flags,
+  `resource_size`, `struct pci_bus`, `struct pci_dev`, `struct device_driver`,
+  `struct attribute`/`device_attribute`, `to_pci_dev`, the `pci_resource_*` accessors,
+  `memchr_inv`, `lock_release`, `sync_file_create`/`sync_file_get_fence` and `struct
+  sync_file` — nor implements `list_sort`/`llist_add_batch` (the layer compiles
+  `lib/list_sort.c` and `lib/llist.c` unchanged, `linuxdrm/build.py` `KMS_EXTRA`) or
+  `memchr_inv`; the family redirect `linux/list_sort.h` is gone (upstream's header is
+  used) and `linux/sync_file.h` keeps only upstream's include list (`include/linux/
+  sync_file.h` 15-21: the fence and fence-array headers, which the layer's own redirect
+  leaves out and `i915_gem_execbuffer.c` 3195 needs). For the Gallium client the
+  round-4/5 diagnostic `<sys/ioccom.h>` shim is replaced by fx-gpuplat's
+  `sdk/gallium/compat/ciuki`: `sdk/gallium/i915.c`, `families.c` and `libdrm.c` compile
+  with ciuki-cc, `-Werror` and the 4 KiB frame limit. `libdrm.c`'s ioctl(2) fallback is
+  the host profile's only (`__linux__`): the CiukiOS `<sys/ioctl.h>` carries request
+  encodings, no ioctl(2). The merge also turned `cg_device.display` into a copy
+  (fx-gpuplat round 5, F-G1); `cg_drm_ioctl` uses it.
+
+### 17.2 E7221 3D through Mesa 7.11.2's classic i915 context (lead decision)
+
+Mesa 21.3.9's Gallium i915 does not list 0x258a (`i915_screen.c` 661-682); Mesa 7.11.2's
+classic i915 driver does (`intel_chipset.h` `PCI_CHIP_E7221_G` 39, `IS_915` 113;
+`intel_context.c` 95-96; `intel_screen.c` 507-511 creates its i915 context). So:
+
+- **Client selection**: `i915/device.c` `classic_client` (gen2 and 0x258a) registers the
+  module's classic family (15) for E7221; `i915_platform.c` `layout` answers driver 15
+  with the gen2 DRI2 buffer layout (depth required) for 0x258a. The other five gen3 chips
+  keep the Gallium client (14). Everything below the client (gen3 hand-over, GTTADR lease,
+  flush page, gen3 prologue and verifier) is the gen3 hardware path of 16.3.
+- **Verifier tables the classic batches need** (`verifier.c`, gen3 block):
+  - Sequential indirect primitives. Mesa 7.11.2 draws gen3 primitives from a vertex
+    buffer (`intel_tris.c` `intel_flush_prim` 243-276: `LOAD_STATE_IMMEDIATE_1` S0 = the
+    buffer's relocation, S1 = vertex width and pitch, then `3DPRIMITIVE` `PRIM_INDIRECT |
+    PRIM_INDIRECT_SEQUENTIAL` with the count and a start-vertex dword; `i915_vtbl.c`
+    `i915_new_batch` 826-840 resets the current buffer and vertex size, so S0/S1 are in
+    every batch). Admitted when S0, S1, S2 and S4 were loaded in the same batch and
+    vertices `start .. start + count - 1`, S1-pitch dwords apart, each `max(S1 width, the
+    S2/S4 format)` dwords, lie in one binding of the client (`check_vertices3`; the
+    format per libdrm 2.4.110 `decode_3d_primitive` 2380-2460, unknown codes counted at
+    their widest). Refused: indexed draws (`PRIM_INDIRECT_ELTS`, never emitted by Mesa),
+    bit 16, a start vertex above 16 bits, S0 bits 31:28 or 1 (`S0_VB_OFFSET_MASK`
+    0x0ffffffc, Mesa 7.11.2 `intel_reg.h` 91-92), S1 bits outside width/pitch.
+  - Samplers: SS2 is kept per sampler; `MIPFILTER_NONE` reads the base level only, so the
+    map is checked with MAX_LOD 0 (Mesa 7.11.2 `i915_texstate.c` 185-190 programs MAX_LOD
+    from the texture object's whole chain while `intel_tex_validate.c` keeps a
+    GL_NEAREST/GL_LINEAR miptree at its base level: the gen2 rule of `map_top_level`).
+  - The 915-class 2D extent is the layout Mesa's classic driver gives the chip for its
+    whole life (Mesa 7.11.2 and 21.3.9 `i915_tex_layout.c` `i915_miptree_layout_2d`: each
+    level ALIGN(height, 2) rows below the previous, compressed ALIGN(height, 4)/4 block
+    rows; the map's own MS3 width/height, an NPOT rectangle map its actual rows). The
+    round-4 reading (level 1 below max(width, height) rows, from the Gallium layout's
+    `nblocksy(width)`, `i915_resource_texture.c` 367) refused every wide map of the
+    classic driver. Gallium's 2D allocation stays inside the new bound wherever it is at
+    least as large (square and wide maps). See decision 17.8-2.
+  - Exact lengths and reserved bits (both generations). Linux runs gen2/gen3 batches
+    unparsed, so the verifier's length must be the hardware's: a variable-length command
+    is admitted only with the lengths of the upstream decoder's table (libdrm 2.4.33 and
+    2.4.110 `decode_3d_1d` `opcodes_3d_1d` min/max; `CLEAR_PARAMETERS` 7; the i830-only
+    entries on gen2 only), with the dw0 bits above its length field clear where no
+    upstream driver sets them (`LOAD_STATE_IMMEDIATE_1` 15:12 on gen3, 15:13 on gen2;
+    `LOAD_STATE_IMMEDIATE_2` 15 and 5:4; `MAP_STATE`/`SAMPLER_STATE` 15:6; the 4-bit-length
+    commands 15:4; `LOAD_INDIRECT` all 16; `PIXEL_SHADER_CONSTANTS` 15:8 and a length that
+    matches its mask). The pixel-shader program length is the 9-bit field both Mesa
+    drivers program (Mesa 7.11.2 asserts `Program[0] & 0x1ff`; 123 instructions = 370
+    dwords, the bound libdrm 2.4.110 2010 accepts although it masks 8 bits); bits 15:9 are
+    refused. 2D: the dw0 flags an admitted blit may carry are `BLT_WRITE_ALPHA/RGB` (and
+    `XY_TEXT_BYTE_PACKED`); `XY_SRC_TILED`/`XY_DST_TILED` are refused (gen2/gen3 read
+    tiled surfaces through fences; the tiled flag's dword pitch is the gen4 rule,
+    xf86-video-intel 2.21.15 `sna_blt.c` 129, 278-285; Mesa 7.11.2 sets neither under
+    `#ifndef I915`, `intel_blit.c` 174-181).
+  - The drawing rectangle (both generations): its maximum is a buffer coordinate, not an
+    offset from the origin. Every upstream driver programs min = origin = the drawing
+    offset and max = offset + size - 1 (Mesa 7.11.2 `i915_vtbl.c` 664-669, `i830_vtbl.c`;
+    Mesa 21.3.9 `i915_state_static.c` 123-125); the round-2..5 bound (max + origin inside
+    the buffer) narrowed every rendering into a mip level or cube face to nothing.
+    `buffer_limits` now bounds max by the buffer's last column/row; an origin outside the
+    buffer is still refused. Decision 17.8-3.
+- **SDK personality** (`sdk/mesa/drivers/i915/i915.c`):
+  - libdrm 2.4.33's one raw ioctl(2) is GEM `SET_TILING`
+    (`drm_intel_gem_bo_set_tiling_internal`, `intel_bufmgr_gem.c` 2229-2264), not the KMS
+    query the round-2 header named; it now takes the personality's answer
+    (TILING_NONE) as drmIoctl does. Before, every tiled allocation failed (and libdrm's
+    error path 721-724 freed a buffer with uninitialised lists): this affected gen2 too.
+  - The driconf option `texture_tiling` (Mesa 7.11.2 `intel_screen.c` 54, default true;
+    what a drirc sets; the Savage adapter sets its options the same way) is false. With it
+    Mesa asks X tiling for every texture at least 64 texels wide and every framebuffer
+    object renderbuffer (`intel_mipmap_tree.c` 121-131, `intel_fbo.c` 162-172) and keeps
+    the requested mode whatever SET_TILING answers (libdrm `drm_intel_gem_bo_alloc_tiled`
+    returns `*tiling_mode` unchanged), so it programs tiled maps and buffers over objects
+    this personality fills linearly and the verifier refuses them. Untiled is what the
+    personality and the verifier have assumed since round 2. Decision 17.8-4.
+- **One listed upstream patch** (Mesa 7.11.2 classic i915,
+  `sdk/mesa/drivers/i915/patches/0001-i915-upload-program-declarations.patch`, applied by
+  `recipe.py` to a copy in `build/external/mesa-7.11.2-i915-ciuki/`;
+  `third_party/mesa-7.11.2/I915-PATCHES.md`): `i915_upload_program` (549-557, unchanged
+  up to 21.3.9) re-uploads the fragment program only when its instructions differ, not
+  its declarations, so the same combiner on a 2D map and on a cube map keeps the earlier
+  `DCL S0` sample type: a cube map sampled through a 2D declaration, or a 2D map through a
+  cube declaration (whose extent the verifier refuses; Mesa then exits in
+  `do_flush_locked`). The comparison now covers the declarations. Decision 17.8-1.
+- **Upstream defect in the shared classic core** (not patched): Mesa 7.11.2
+  `src/mesa/program/prog_cache.c` `_mesa_search_program_cache` 173-190 compares a cached
+  key with `memcmp(.., keysize)` without checking the cached key's own size (a read past a
+  shorter key); fixed upstream later (Chris Forbes, mesa-dev 2013-03/04; Mesa 21.3.9
+  179-191 compares the size first). The i915 context is the first context of this lane
+  that keeps fixed-function fragment programs. The host test skips ASan's report for
+  `memcmp` inside that one function only (`interceptor_via_fun`); the shared core is the
+  classic-Mesa SDK's, not this lane's to patch. Decision 17.8-5.
+- **Upstream behaviour kept**: the i915 context draws cube maps only with CLAMP or
+  CLAMP_TO_EDGE coordinates (`i915_texstate.c` 311-317; REPEAT is a software fallback).
+
+### 17.3 The 2D owner on the five gen3 chips as xf86-video-intel drives them
+
+xf86-video-intel 2.21.15 (`xf86-video-intel-2.21.15.tar.bz2`, SHA-256
+7d5a140f82a72fd1cbc8a664d66c3d4eca47ee240ca4927b8a98d7af6f65d6fc) drives 915G, E7221
+and 915GM as gen 030 and 945G, 945GM and 945GME as gen 031 (`intel_module.c` 72-77,
+122-126, 223-226; `i915_pciids.h` 62-75). Its 2D (BLT) path does not distinguish them:
+acceleration is enabled on every gen below 060 (`sna/kgem.c` `is_hw_supported` 878-904),
+the tiled-BLT pitch rule applies only from 040 (`sna_blt.c`), and the mappable aperture is
+PCI region 2's size for every gen from 030 (`kgem.c` `agp_aperture_size` 685-692, else the
+kernel's `GET_APERTURE`); the only 030/031 differences are Xv/XvMC overlay
+(`sna_video_hwmc.c` 213, `uxa/intel_video.c`). The intel2d owner treats the six gen3 chips
+alike (round 5, 16.3) and sizes the aperture from the measured BAR 2 (the layer's
+`pci_bar_bytes`, 17.1), so the 945 class now starts where round 5 refused it
+(`aperture_unsized`). Unchanged: the MSAC reading of the 915G when the registry could not
+size the BAR (not a DDX rule; it applies only to an unsized BAR); the owner accepts the
+firmware's scanout on plane A only (pipe A or B), as before.
+
+### 17.4 The flush page by Linux's fallback rule
+
+As 16.3 (the e820 PCI gap, the lowest free page), with the round-6 iomem holders of 17.1.
+`I915_LINK` stays True (directive); the canonical build's boot-map guard is fx-bootmap2's
+and fx-kmod's.
+
+### 17.5 Host evidence (round 6)
+
+- `test_i915_port.py --mesa` (ASan+UBSan+LSan) and `--ubsan --mesa`: the staged object
+  against the merged layer (88 layer units, 65 module units, text/data/bss
+  361354/236/10792, no FPU/SIMD); 15 scenarios, new `gen3-classic` (E7221: an indirect
+  triangle drawn from a vertex buffer, the buffer's last vertex admitted, a drawing offset
+  drawn unnarrowed, the 915 layout and the mip-filter rule admitted, 19 refusals); the
+  gen2 `verifier` scenario with 4 new refusals; Mesa 7.11.2 end to end on 830M, 845G,
+  855GM, 865G and **E7221** (its i915 context: 7 sequential indirect primitives drawn by
+  the gen3 model from Mesa's vertex buffers, a mip-mapped 2D map, a cube map through its
+  cube declaration (210 cube texels), a wide mip-mapped map, a 64-wide map untiled, a
+  rendering into mip level 1 read back, glReadPixels and the kernel present agree).
+- The gen3 Gallium end to end and stub tests, the WGL full stack, intel2d (595 scenarios
+  and the adapter, with the ROM and 64-bit BAR cases), render3d and the display driver
+  model pass on the merged head.
+
+### 17.6 Model
+
+`tests/host/i915_gpu_model.h`: sequential indirect primitives (S0 buffer, S1 pitch,
+start vertex), the 9-bit program length, and the drawing rectangle in buffer coordinates
+for both generations (17.2).
+
+### 17.7 Evidence boundary and what remains
+
+Silicon evidence still needed (board or tester logs): everything of 16.7, plus E7221 3D
+(the classic i915 context's vertex buffers on the chip), the drawing-rectangle reading
+(a rendering into a mip level), and the 915-class mip layout of a wide map. Not done this
+round: the i915 family's own Gallium profile module (`MODULE_FAMILIES`: libdrm_intel
+compiled for the i686/PE profiles, `ciukigl-i915.dll`, a `test_gallium_profiles.py`
+case), which `sdk/win32/opengl32/module.c` already names for family 14.
+
+### 17.8 Decisions needed
+
+1. The listed Mesa 7.11.2 classic patch (`i915_upload_program` declarations): keep, or
+   revert and accept that E7221 applications switching texture targets under one
+   combiner sample through the wrong declaration (or die on the verifier's refusal).
+2. The 915-class 2D extent is the classic driver's layout (height-based levels). Evidence
+   is the classic driver's 13 years as the production driver for this hardware (7.11.2
+   through 21.3.9 unchanged); no gen3 PRM is public. Confirm, or ask for a tester log of
+   a wide mip-mapped map on a 915-class chip.
+3. The drawing rectangle's maximum read in buffer coordinates (three upstream drivers
+   agree). Confirm.
+4. `texture_tiling` false in the classic personality (the round-2 "no tiling" design made
+   effective). The alternative, upstream's default tiling, needs fence-backed detiled maps
+   in the personality and fence-aware checks in the verifier.
+5. The shared classic core's `prog_cache.c` defect: backport the upstream fix as a
+   listed change to the classic-Mesa SDK (cross-lane), or keep the host-test suppression.

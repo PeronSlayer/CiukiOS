@@ -24,9 +24,9 @@
  * its descriptor until after screen->destroy (dri_screen.c:497-509,
  * pipe_loader_drm.c:240-249), the family keeps its descriptor for the
  * screen's lifetime and closes it after the screen's own destroy. The
- * personality also keeps the cm_display pointer it is given; the frontend
- * passes cm_create's argument, which may not outlive the screen, so each
- * screen owns a copy.
+ * personality keeps its own copy of the display it opens the descriptor
+ * for (fx-gpuplat round 5, finding F-G1), so the frontend's cm_create
+ * argument need not outlive the screen.
  *
  * Differences from the target, all glue (third_party/mesa-21.3.9/PATCHES.md):
  *   - debug_screen_wrap (environment-selected trace/rbug/noop wrappers,
@@ -82,7 +82,6 @@
 /* One record per screen of this family (at most one per personality device). */
 struct svga_device {
     bool used;
-    struct cm_display display;            /* the personality's display (stable copy) */
     int fd;                               /* the personality's descriptor */
     struct pipe_screen *screen;
     void (*destroy)(struct pipe_screen *); /* svga_destroy_screen */
@@ -132,13 +131,12 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
             dev = &devices[i];
     if (dev) {
         dev->used = true;
-        dev->display = *d;
         dev->fd = -1;
     }
     simple_mtx_unlock(&devices_lock);
     if (!dev)
         return NULL;
-    int fd = cg_drm_open(&dev->display);
+    int fd = cg_drm_open(d);
     if (fd < 0) {
         device_release(dev);
         return NULL;

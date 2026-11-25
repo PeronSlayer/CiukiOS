@@ -1,5 +1,57 @@
 # Linux v6.12 r8169 PCI source and CiukiOS adaptation
 
+Current production selection: whole Linux v6.12 units through `netlinux/`.
+The final Round 3 section supersedes the historical translated-adapter and
+not-yet-integrated accounts retained below.
+
+## fx-netport firmware original-unit harness
+
+`src/kernel/drivers/netlinux/r8169_firmware.c` compiles the entire unchanged
+`upstream/r8169_firmware.c`, including its parser, action validation and
+interpreter, through private headers. Its three external functions are
+namespaced as `nlc_rtl_fw_*` to avoid Linux-library collisions. Source bytes
+and hashes are unchanged; this unit has no source patch. The service adapter
+validates the exact donor firmware filenames, propagates missing-file and
+format errors, and pairs native service handles with allocation destructors.
+The service owns stable bytes until release; no binary image is bundled.
+Host checks exercise valid action execution, delays, invalid opcodes, invalid
+sizes, service errors and explicit/owner cleanup. The native VFS binding and complete MAC/PHY unit compilation are now implemented below; production registry wiring remains outstanding. This does not
+supersede the existing translated production adapter described below.
+
+## fx-netport complete MAC/PHY compiler inputs
+
+`netlinux/build.py` verifies all v6.12 donor hashes before compilation.
+`r8169_phy_config.c` is compiled completely and unchanged, with its external
+MAC calls resolved to the complete original `r8169_main.c`, not test stubs.
+All external names use the private `nlc_` namespace. The generated MAC input
+has these listed source substitutions; the archived originals stay unchanged:
+
+1. `NUM_TX_DESC` 256 to 4, `NUM_RX_DESC` 256 to 8.
+2. `R8169_RX_BUF_SIZE` 16383 to 2047 (hardware maximum register: 2048).
+3. The sole `alloc_pages_node` RX call becomes
+   `nlc_linux_rx_page(node, GFP_KERNEL, 0)`: a private buffer record borrows
+   a 2 KiB slot of the existing arena. Linux physical pages are not emulated
+   by allocating additional runs. Existing map/unmap/sync calls validate the
+   independent bus address and owned extent.
+4. `rtl_loop_wait` latches an owner fault on its existing timeout return.
+
+Rings, counters and frame storage stay within the seven-page DMA arena.
+Coherent allocation reuses freed extents. The common registration service
+clears offload/jumbo features through the original driver's feature method.
+Optional clocks are absent, autonomous runtime sleep is refused, and early
+PCI mastering is deferred until published RX mappings exist. The PHY service
+binds only the four explicitly implemented early dedicated identities; its
+C22 reset, negotiation and RTL8211/B/C operations follow v6.12 phy_device.c
+and realtek.c. Other PHY identities fail `EUNATCH`; this is an incomplete
+service admission set, not a claim that every donor MAC is now supported.
+
+Original-code host models execute PCI MAC 02–06 probe, rings, TX/RX wrap,
+interrupts, link, suspend/resume and removal. The firmware VFS service uses
+`FOLDER_ID_FIRMWARE`, read-only/deny-write handles, a 64 KiB size cap, one
+owned image per device and paired release; it is tested through real VFS
+entry points with failure fixtures. No firmware payload is added. Native
+build/registry replacement and historical MAC 01/11 restoration remain open.
+
 The files under `upstream/` are byte-for-byte original Linux v6.12 files,
 including the complete MAC, PHY configuration and firmware units, plus the
 Realtek PHY library driver. `COPYING` is the upstream GPL-2.0 license file.
@@ -169,3 +221,76 @@ to clear and negotiation to complete, reports 1000/full, and never touches
 copper MDIO/power-down. Only zero XID hardware bits select MAC 01: the
 historical unknown-chip fallback is deliberately absent. Common DMA, tally,
 claim, IRQ, stop and retained-resource rules are unchanged.
+
+## fx-netport original-unit historical restoration and native callbacks
+
+The compiler recipe additionally verifies the separately pinned historical
+source/license hashes. It restores a distinct `RTL_GIGA_MAC_VER_01` enum and
+`RTL8169` chip-info record, and changes five early PCI switch ranges from
+02–06 to 01–06 (wake configuration, RX configuration, checksum format, INTx
+selection and jumbo ceiling). MAC 01 uses the original PCI MAC start with
+PCIMulRW and no S-family PLL bit or vendor PHY batch. All original modern
+active XID matches retain precedence. Two historical matches precede the
+unknown entry: strict `{0xfc8,0x000,MAC_01}` and `{0x7c8,0x300,MAC_11}`.
+The old historical unknown-chip catch-all is never restored. MAC 11 preserves
+its v6.12 name `RTL8168b/8111b`; it is not renamed to an unproven 2004 part.
+
+The generated `r8169_main.c` calls the private `nlc_r8169_admit` immediately
+after decoding and before chip initialization. It refuses later versions,
+refuses TBI outside MAC 01, and requires a valid endpoint PCIe capability for
+MAC 11. Shared PCI services walk bounded, cycle-checked capability lists,
+disable MSI/L1 on that endpoint, and implement checked request-size/control
+writes without touching upstream bridges. The full unchanged PHY source is
+copied beside the generated shared enum header, so both original units use
+the same enum; its code bytes and firmware code bytes remain unchanged.
+
+MAC 01 TBI uses explicit historical TBICSR reset/negotiation/link operations,
+with no fabricated MII registers or copper MDIO. MAC 01 may bind a generic
+external C22 PHY; other versions retain dedicated identity checks. The
+Realtek generic ID uses v6.12's 2.5G exclusion, page restoration, actual-speed
+sampling and 20 ms resume settle. Dedicated 8211/B/C operations remain.
+
+The private wrapper supplies descriptor/metadata/hardware-ring guards and an
+original reset/idle proof for native close/recovery. Hard IRQs preserve causes
+for worker replay; original link/PHY processing stays in worker context.
+SCd's mandatory VLAN stripping remains enabled, but the copied-frame service
+drops tagged metadata before publishing it as native LAN. Original close/open
+recovery runs at most once, after idle proof, within a 2 s deadline. Native
+publication merges hardware/software errors monotonically. Failed proofs
+retain all DMA ownership. Production selection/build replacement remains an
+explicit integration gap; this section supersedes earlier statements that
+MAC 01/11 and generic PHY original-unit coverage were still absent.
+
+## fx-netport Round 3 production selection (current)
+
+This section supersedes earlier statements that the translated entry point is
+still selected. `scripts/build_kernel.py` compiles the complete original units
+through `netlinux/`; the production `net_*.c` entry point is thin native glue.
+The previous translation is only a host reference fixture under
+`tests/host/net/reference/`, and is never a production compiler input.
+The actual network-framework harness links the production entry points and
+original units, testing attach/IRQ/worker/rings/link, repeated power transitions,
+receive-mode preservation and quarantine. The native seam reserves the final
+256 bytes of the existing descriptor page for checked receive-mode state;
+physical DMA pages remain seven. The private Linux service captures permanent
+addresses at registration, aligns multicast records for donor word accesses,
+and translates wrapping i686 timer deadlines into the native 64-bit epoch.
+No immutable donor/archive bytes or public ABI records were modified.
+
+The non-B MAC 01 match is independently supported by the vendor's
+[RTL8169 Rev. 1.21](https://www.iitg.ac.in/asahu/cs421/RealTek.pdf), section
+6.8: HWVERID bits 30:26/23 are all zero for RTL8169. Section 6.19 documents
+TBICSR behavior used by the historical TBI glue. The strict match rejects
+reserved bit patterns instead of restoring upstream's unknown-ID fallback.
+The original-2004-PCIe mapping is not established by these PCI documents;
+MAC 11 retains its B-labelled name. DMA tally publication handles each field's
+modular wrap and missed RX; a stuck dump retains the mapping and arena.
+
+Resource services and the native claim path share the original MAC's first
+MMIO selection (`rtl_init_one`); legacy PCI BAR1 and PCIe BAR2 both map their
+actual claimed window. A 64-bit BAR needs a zero upper half, and invalid BARs
+are refused before claims. This is private resource glue, not a donor patch.
+
+The shared 64 KiB private-record limit charges rounded page allocations and
+heap classes including headers, rather than payload bytes. Host coverage
+checks exact exhaustion/refusal and cleanup without increasing the limit.

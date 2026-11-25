@@ -281,6 +281,11 @@ struct render3d_backend {
     int (*present_copy)(void *, const struct render3d_resource *, struct render3d_resource *);
     int (*capture)(void *, struct render3d_resource *);
     int (*maintain)(void *);
+    /* fx-savagefam, optional: the DRM client path's admission when it is
+     * wider than the native contexts' (qualified). The Savage owner admits
+     * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
+     * stack only, not for its native encoder. NULL: qualified serves both. */
+    bool (*drm_qualified)(void *, uint32_t);
 };
 struct render3d_host {
     void *ctx;
@@ -378,6 +383,9 @@ int render3d_wait(struct render3d_service *, uint32_t, uint32_t, struct render3d
 /* Synchronizes a device-resident attachment first (only when it is stale). */
 int render3d_readback(struct render3d_service *, uint32_t, uint32_t, uint32_t, void *, size_t);
 void render3d_process_exit(struct render3d_service *, uint32_t);
+/* fx-gpuplat round 4 (core/render3d_transport.c): fn(arg) under the DRM
+ * service reservation, re-entrant for its holder; thread context. */
+int w32_render3d_locked(int (*fn)(void *), void *arg);
 /* fx-glperf: the process owns a live, non-dying context of this service
  * generation (the wire arena retention test; no authority). */
 bool render3d_client_owned(const struct render3d_service *, uint32_t);

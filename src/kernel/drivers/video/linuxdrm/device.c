@@ -117,13 +117,17 @@ static void generic_remove(struct linuxdrm_device *dev)
 int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *o, struct linuxdrm_device **out)
 {
     struct ldrm_frame f;
-    if (!m || !o || !out || !m->driver || o->size < sizeof(struct linuxdrm_owner)) return -EINVAL;
+    /* fx-nv30 round 4 (amendment 11 of gpu-platform-complete.md): a module
+     * whose own probe allocates and registers its drm_device (nouveau's
+     * driver_pci is static in nouveau_drm.c) names no generic driver. */
+    if (!m || !o || !out || (!m->driver && !m->probe) || o->size < sizeof(struct linuxdrm_owner)) return -EINVAL;
     *out = NULL;
     if (!ldrm.initialised) return -ENODEV;
     if (ldrm.bound || ldrm.binding) return -EBUSY;
-    /* Round 3: everything but the KMS object core; AGP and firmware only
-     * with the platform's seam for them (doc 4.1). */
-    uint32_t provided = LINUXDRM_SVC_ROUND3;
+    /* Round 4: every service (the KMS object core with the module's D3
+     * policy, doc 13.2); AGP and firmware only with the platform's seam for
+     * them (doc 4.1). */
+    uint32_t provided = LINUXDRM_SVC_ROUND4;
     if (!ldrm.platform->agp) provided &= ~LINUXDRM_SVC_AGP;
     if (!ldrm.platform->firmware || !ldrm.platform->firmware_release) provided &= ~LINUXDRM_SVC_FIRMWARE;
     if (m->services & ~provided) {
@@ -131,6 +135,9 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
                     m->name ? m->name : "module", m->services & ~provided, provided);
         return -EOPNOTSUPP;
     }
+    /* Round 4: the module's D3 mode policy, before anything is touched. */
+    int policy = ldrm_kms_policy(m);
+    if (policy < 0) return policy;
     /* A detach of the previous module's interrupt still refused. */
     if (ldrm_irq_busy()) return -EBUSY;
     int ret = ldrm_enter(&f, NULL);
@@ -147,6 +154,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     if (!dev) { ldrm_leave(&f); return -ENOMEM; }
     f.device = dev;
     dev->module = m;
+    dev->kms_policy = (uint32_t)policy;
     memcpy(&dev->owner, o, sizeof(dev->owner));
     dev->owner.size = sizeof(dev->owner);
     dev->parent.init_name = o->name ? o->name : m->name;
@@ -164,10 +172,17 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         if (m->remove) m->remove(dev); else generic_remove(dev);
         ret = -EOPNOTSUPP;
     }
+    /* Round 4 (D3): an OBJECTS device's commit entry points are wrapped
+     * before any client or later in-kernel path can reach them (the
+     * module's own probe ran before; doc 13.2 lists what it may do). */
+    if (!ret && (ret = ldrm_kms_bind(dev))) {
+        if (m->remove) m->remove(dev); else generic_remove(dev);
+    }
     if (ret) {
         ldrm_devres_release_all(&dev->parent);
         (void)ldrm_irq_unbind(dev);
         ldrm_agp_unbind();
+        ldrm_kms_unbind(dev);
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -182,13 +197,14 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
 {
     struct ldrm_frame f;
     if (!dev || dev != ldrm.bound) return -EINVAL;
-    if (dev->files) return -EBUSY;
+    if (dev->files || dev->kms_client) return -EBUSY;   /* round 4: the owner's KMS client too */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;        /* quarantined: everything is retained */
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     if (dev->module->remove) dev->module->remove(dev); else generic_remove(dev);
     ldrm_devres_release_all(&dev->parent);
     ldrm_put_device(&dev->parent);
+    ldrm_kms_unbind(dev);      /* the OBJECTS guard's funcs copies, after the objects' teardown */
     /* Round 3: what the module left behind is released with a record (an
      * interrupt handler, the AGP bridge); pages still allocated stay and
      * are recorded (doc section 6). A refused interrupt detach is retried
@@ -203,10 +219,31 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
 }
 
 struct linuxdrm_device *linuxdrm_bound(void) { return ldrm.bound; }
+struct linuxdrm_device *linuxdrm_active(void) { return ldrm.binding ? ldrm.binding : ldrm.bound; }
 struct device *linuxdrm_parent_device(struct linuxdrm_device *dev) { return dev ? &dev->parent : NULL; }
 struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { return dev ? dev->drm : NULL; }
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
+
+/* Round 6 (fx-r300 D20): linuxdrm.h. Flags only (any context). */
+int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason)
+{
+    if (!ldrm.initialised || !dev || (dev != ldrm.bound && dev != ldrm.binding)) return -EINVAL;
+    unsigned long flags = ldrm_irq_save();
+    int first = !dev->owner_lost;
+    dev->owner_lost = 1;
+    if (first) ldrm.stats.owner_lost++;
+    ldrm_irq_restore(flags);
+    if (first) ldrm_record("[linuxdrm] device taken out of service by its owner: %.40s", reason ? reason : "lost");
+    return 0;
+}
+int linuxdrm_owner_lost(const struct linuxdrm_device *dev) { return dev ? dev->owner_lost : 0; }
+static int owner_lost_refusal(struct linuxdrm_device *dev)
+{
+    if (!dev->owner_lost) return 0;
+    ldrm.stats.owner_lost_refusals++;
+    return -EIO;
+}
 struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *file) { return file ? file->file.private_data : NULL; }
 
 /* ---- files ----------------------------------------------------------------- */
@@ -216,6 +253,7 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     struct linuxdrm_file *file;
     if (!dev || !out || dev != ldrm.bound) return -EINVAL;
     *out = NULL;
+    if (owner_lost_refusal(dev)) return -EIO;   /* round 6, D20 */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
@@ -256,6 +294,9 @@ int linuxdrm_close(struct linuxdrm_file *file)
 {
     struct ldrm_frame f;
     if (!file) return 0;
+    /* Round 4: a mapping holds its file, as a vma holds vm_file on Linux:
+     * the release runs only after every linuxdrm_unmap (doc 13.1). */
+    if (file->mappings) return -EBUSY;
     struct linuxdrm_device *dev = file->device;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
@@ -292,6 +333,9 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     if (argument_bytes != _IOC_SIZE(cmd) || (argument_bytes && (!argument || !argument_address))) return -EINVAL;
     /* drm_ioctl takes the argument as unsigned long (u64_to_user_ptr). */
     if (argument_address != (unsigned long)argument_address) return -EFAULT;
+    /* Round 6 (D20): a device its owner took out of service refuses
+     * requests; GEM_CLOSE still releases the client's object. */
+    if (cmd != DRM_IOCTL_GEM_CLOSE && owner_lost_refusal(dev)) return -EIO;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) {
@@ -305,11 +349,17 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     ldrm_set_window(user, (uintptr_t)argument_address, argument, argument_bytes);
     ldrm.reply_bytes = 0;
     dev->ioctls++;
+    ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
     if (cmd == DRM_IOCTL_GEM_FLINK || cmd == DRM_IOCTL_GEM_OPEN) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
+    } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {
+        /* Round 4 (D3): an OBJECTS module's mode objects are never
+         * committed; nothing is copied back. */
+        dev->kms_refused++;
+        r = -EACCES;
     } else r = file->file.f_op && file->file.f_op->unlocked_ioctl ?
         file->file.f_op->unlocked_ioctl(&file->file, cmd, (unsigned long)argument_address) : -ENOTTY;
     truthful_caps(cmd, argument, r);
@@ -359,6 +409,7 @@ void linuxdrm_get_stats(const struct linuxdrm_device *dev, struct linuxdrm_stats
     *out = ldrm.stats;
     ldrm_mem_stats(out);
     ldrm_irq_stats(dev, out);
+    out->agp_coherence_flushes = ldrm_agp_coherence_flushes();
     ldrm_firmware_stats(out);
     out->ioctls = out->opens = out->closes = out->polls = 0;
     out->files_open = 0;
@@ -368,5 +419,10 @@ void linuxdrm_get_stats(const struct linuxdrm_device *dev, struct linuxdrm_stats
         out->closes = dev->closes;
         out->polls = dev->polls;
         out->files_open = dev->files;
+        out->kms_policy = dev->kms_policy;
+        out->kms_refused = dev->kms_refused;
+        out->kms_hotplugs = dev->kms_hotplugs;
+        out->kms_commits = dev->kms_commits;
+        out->kms_restores = dev->kms_restores;
     }
 }

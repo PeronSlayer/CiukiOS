@@ -120,8 +120,10 @@ struct vmw_port_stats {
     uint32_t presents;
     /* round 4: the family glue's own counters (the layer's are
      * linuxdrm_get_stats): calls into units later rounds port (pending.c),
-     * dma_pool blocks live, the lockup bound of SVGA_REG_BUSY reads. */
-    uint32_t pending_calls, pool_blocks, busy_lockups;
+     * the lockup bound of SVGA_REG_BUSY reads. (The dma_pool block count
+     * went with the pools into the layer, fx-gpuplat round 5: upstream
+     * mm/dmapool.c keeps no count.) */
+    uint32_t pending_calls, busy_lockups;
 };
 
 struct vmw_port;

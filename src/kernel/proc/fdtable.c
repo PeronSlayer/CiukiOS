@@ -732,9 +732,17 @@ int files_bootstrap(struct vfs *v)
  * and the snapshot's size is that view, so an installer's appended payload
  * (Quake III Arena demo: 69,632-byte stub, 48.8 MB overlay) is neither read
  * nor counted against CIUKI_ELF_BYTES_MAX, which bounds the bytes a loader
- * reads, not the file. */
+ * reads, not the file.
+ *
+ * fx-peimage: CIUKI_ELF_BYTES_MAX bounds the snapshot, not a PE image. A
+ * keyed open (the Win32 image cache's) of a PE whose loader view is larger
+ * returns a paged image instead: the snapshot holds only the pages read to
+ * find the view (the first run and the section table), `paged` is set and
+ * every other byte is read on demand from the file (file_image_backing
+ * below), as Windows maps an image section from its file. */
 struct file_image {
     uint32_t bytes, pages;  /* pages: snapshot pages held */
+    bool paged;             /* fx-peimage: bytes past the snapshot come from the file */
     uint32_t lists[CIUKI_ELF_BYTES_MAX / PAGE_SIZE / (PAGE_SIZE / sizeof(uint32_t))];
 };
 #define IMAGE_PER_LIST (PAGE_SIZE / sizeof(uint32_t))
@@ -754,6 +762,7 @@ static void image_reset(struct file_image *image)
         pmm_free(image->lists[i]); image->lists[i] = 0;
     }
     image->pages = 0;
+    image->paged = false;
 }
 static void image_close(void *cookie)
 {
@@ -800,6 +809,10 @@ struct image_source {
     int network_token;
     uint8_t *buffer;
     bool whole;
+    /* fx-peimage: paged_ok: a PE view past the snapshot bound becomes a paged
+     * image (keyed opens only); paging: a page-in read of a mapped image,
+     * which Win32 byte-range locks do not govern (file_section_io_locked). */
+    bool paged_ok, paging;
     struct px_namespace *space;
     struct px_node *node;
     struct vfs_file_identity *id;
@@ -849,20 +862,19 @@ static int image_fetch(struct file_image *image, struct image_source *src, uint3
  * the overlay where self-extracting installers keep their payload, is never
  * part of the image, and the program reads it through its own file handle.
  * The view runs from offset 0 to the end of the headers and section table,
- * of every section's raw data and of the attribute certificate table (kept so
- * the loaders' certificate-file-bounds rule still sees it), clipped to the
- * file. Every PE consumer (kernel seed and section hash, ntdll's snapshot and
+ * of every section's raw data, clipped to the file. Every PE consumer
+ * (kernel seed and section hash, ntdll's snapshot and
  * parser) reads only this range, so a view is indistinguishable from a file
  * that ends there. 1 with the view, 0 when the bytes are no PE header layout
  * the view can be computed from (snapshotted whole, as before, so the
  * validators name the failure), or a read error. */
 static int image_pe_view(struct file_image *image, struct image_source *src, uint32_t *view)
 {
-    uint8_t dos[64], pe[24], op[96], sec[40], certificate[8];
+    uint8_t dos[64], pe[24], op[96], sec[40];
     int r = image_fetch(image, src, 0, dos, sizeof(dos));
     if (r <= 0) return r;
     uint32_t off = image_le32(dos + 60);
-    if (dos[0] != 'M' || dos[1] != 'Z' || off < 64 || (off & 3)) return 0;
+    if (dos[0] != 'M' || dos[1] != 'Z' || off < 64) return 0;
     if ((r = image_fetch(image, src, off, pe, sizeof(pe))) <= 0) return r;
     if (memcmp(pe, "PE\0\0", 4)) return 0;
     uint32_t count = image_le16(pe + 6), olen = image_le16(pe + 20);
@@ -875,11 +887,9 @@ static int image_pe_view(struct file_image *image, struct image_source *src, uin
         uint64_t raw = image_le32(sec + 16), at = image_le32(sec + 20);
         if (raw && at + raw > end) end = at + raw;
     }
-    if (image_le32(op + 92) > 4 && olen >= 96 + 5 * 8) {
-        if ((r = image_fetch(image, src, off + 24 + 96 + 4 * 8, certificate, sizeof(certificate))) <= 0) return r;
-        uint64_t at = image_le32(certificate), n = image_le32(certificate + 4);
-        if (n && at + n > end) end = at + n;
-    }
+    /* Microsoft PE format and Wine server/mapping.c get_image_params:
+     * the certificate directory names file data, never SEC_IMAGE bytes.
+     * Including it also pulled a signed SFX's whole overlay into RAM. */
     *view = end < image->bytes ? (uint32_t)end : image->bytes;
     return 1;
 }
@@ -898,6 +908,14 @@ static int image_snapshot(struct file_image *image, struct image_source *src)
     int pe = src->whole ? 0 : image_pe_view(image, src, &view);
     if (pe < 0) return pe;
     if (pe) {
+        if (view > CIUKI_ELF_BYTES_MAX && src->paged_ok) {
+            /* fx-peimage: no whole copy. The headers already read stay; the
+             * rest of the view is paged from the file by its backing. */
+            if (klog) klog("[proc] image paged file=%u view=%u limit=%u", bytes, view, CIUKI_ELF_BYTES_MAX);
+            image->bytes = view;
+            image->paged = true;
+            return 0;
+        }
         if (view > CIUKI_ELF_BYTES_MAX) {
             if (klog) klog("[proc] image refused reason=pe-view-limit file=%u view=%u limit=%u", bytes, view, CIUKI_ELF_BYTES_MAX);
             return -ENOEXEC;
@@ -947,7 +965,7 @@ static int image_fat_read(struct image_source *src, uint32_t offset, uint32_t by
     bool share = n->volume && !n->ro && !src->busy;
     struct fat_points *lent = share ? share_import(n, &src->cursor, position) : 0;
     int err = px_error(vfs_read_identity_lent_locked(src->space->vfs, src->id, n->volume, &n->entry, &src->cursor,
-        lent, 0, &src->busy, &position, &position, true, image_range_check, &range, src->buffer, bytes, &done));
+        lent, 0, &src->busy, &position, &position, true, src->paging ? 0 : image_range_check, &range, src->buffer, bytes, &done));
     if (share && !src->busy) share_merge(n, &src->cursor, lent, !err);
     else kfree(lent);
     proc_launch_volume_read(bytes, done);
@@ -1054,7 +1072,8 @@ static int image_fat(struct px_namespace *s, struct px_node *n, struct file_imag
         struct fat_entry entry = n->entry;
         image_reset(image); image->bytes = entry.size;
         uint64_t generation = vfs_change_generation(v, n->volume, entry.parent, entry.index);
-        struct image_source src = { .read = image_fat_read, .buffer = buffer, .whole = whole, .space = s, .node = n, .id = id };
+        struct image_source src = { .read = image_fat_read, .buffer = buffer, .whole = whole, .space = s, .node = n, .id = id,
+                                    .paged_ok = key != 0 };
         err = image_snapshot(image, &src);
         if (err) break;
         /* Changed while it was read: read it again from the new entry. */
@@ -1086,6 +1105,207 @@ static int image_network_read(struct image_source *src,uint32_t offset,uint32_t 
                                     (uint64_t)offset+done,src->buffer+done,bytes-done,false));
         if(n<=0) return n ? n : -EIO; done+=(unsigned)n;
     }
+    return 0;
+}
+/* ---- fx-peimage: demand-paged PE images ----------------------------------
+ * Windows maps an executable as an image section backed by its file and
+ * reads the pages a program touches, not a copy of the file (Windows 98
+ * Resource Kit ch. 28 "Memory Paging": demand paging as on Windows NT; ch. 26
+ * "Optimizing Paging": executable files are paged through the file system
+ * cache, the swap file is not; Wine 10.0 server/mapping.c maps SEC_IMAGE
+ * from the file). While the image is mapped its file cannot be opened for
+ * writing or deleted (fx-hlacc3: fastfat FatOpenExistingFcb and
+ * FatSetDispositionInfo call MmFlushImageSection), so every page read later
+ * is a byte of the version the loader validated and hashed.
+ *
+ * A backing is held (`active`) by the paged file of a keyed open, by each
+ * Win32 image cache reference and by each mapped view of its section. While
+ * held it retains the file's node, one BLKDEV_READ_BYTES read run and its
+ * place in the in-use list (file_image_backing_mapped); at zero holds it
+ * detaches and retains nothing, so an idle cached image blocks no write,
+ * delete, defragmentation or dismount. The image cache reattaches it from a
+ * new keyed open of the same version (file_image_backing_adopt). */
+struct file_image_attach {
+    struct image_source src;   /* node (retained), cursor, run buffer */
+    uint32_t window_at, window_bytes;
+    bool filling;
+};
+struct file_image_backing {
+    struct file_image_backing *next; /* in-use list, while attached */
+    struct vfs *vfs;
+    struct file_image_attach *attach;
+    uint32_t refs, active, bytes;
+};
+static struct file_image_backing *image_backings;
+struct paged_image {
+    struct file_image *image;
+    struct file_image_backing *backing;
+};
+static void backing_unlist(struct file_image_backing *b)
+{
+    for (struct file_image_backing **at = &image_backings; *at; at = &(*at)->next)
+        if (*at == b) { *at = b->next; break; }
+    b->next = 0;
+}
+static void backing_detach(struct file_image_backing *b)
+{
+    struct file_image_attach *a = b->attach;
+    if (!a) return;
+    backing_unlist(b);
+    b->attach = 0;                  /* no new read starts on it */
+    while (a->filling) task_sleep_ms(1);
+    vfs_lock(b->vfs, 0);
+    (void)px_drop_locked(a->src.node);
+    vfs_unlock(b->vfs);
+    fs_contig_free(a->src.buffer, BLKDEV_READ_BYTES);
+    kfree(a);
+}
+/* The file is still the attached medium's: a removed or changed medium, a
+ * dismounted volume or a deleted file (never while held) is ENXIO. */
+static int backing_live(struct vfs *v, const struct px_node *n)
+{
+    if (!n->linked || n->drive >= 26 || v->generation[n->drive] != n->generation) return -ENXIO;
+    if (n->ro) return v->ro_volumes[n->drive] == n->ro ? 0 : -ENXIO;
+    return n->volume && n->volume->mounted && !n->volume->dev->quarantined && v->volumes[n->drive] == n->volume ?
+        0 : -ENXIO;
+}
+/* One run around `at` into the window; namespace lock held. */
+static int backing_window(struct file_image_backing *b, struct file_image_attach *a, uint32_t at)
+{
+    struct px_node *n = a->src.node;
+    a->window_bytes = 0;
+    int err = backing_live(b->vfs, n);
+    if (err) return err;
+    vfs_tag_locked(b->vfs, "read"); vfs_site_locked(b->vfs, "native");
+    uint32_t start = at - at % BLKDEV_READ_BYTES, bytes = b->bytes - start;
+    if (bytes > BLKDEV_READ_BYTES) bytes = BLKDEV_READ_BYTES;
+    a->src.id = 0;
+    /* A read-only provider reads under its drive's reservation (VFS_IO),
+     * taken and checked here as for a description's read; FAT reads borrow
+     * the file identity instead and run without a reservation. */
+    if (n->ro && px_ro_check_locked(n)) return -ENXIO;
+    if (!n->ro) err = px_error(vfs_identity_get(b->vfs, n->volume, &n->entry, &a->src.id));
+    if (!err) err = a->src.read(&a->src, start, bytes);
+    if (a->src.id) vfs_identity_put(b->vfs, a->src.id);
+    a->src.id = 0;
+    if (err) return backing_live(b->vfs, n) ? -ENXIO : -EIO;
+    a->window_at = start; a->window_bytes = bytes;
+    return 0;
+}
+int file_image_backing_read(struct file_image_backing *b, uint32_t offset, void *dst, uint32_t bytes)
+{
+    if (!b || offset > b->bytes || bytes > b->bytes - offset) return -EIO;
+    for (uint32_t done = 0; done < bytes;) {
+        struct file_image_attach *a = b->attach;
+        if (!a) return -ENXIO;
+        if (a->filling) { task_sleep_ms(1); continue; } /* another section's page-in */
+        uint32_t at = offset + done;
+        if (at >= a->window_at && at - a->window_at < a->window_bytes) {
+            uint32_t within = at - a->window_at, take = a->window_bytes - within;
+            if (take > bytes - done) take = bytes - done;
+            memcpy((uint8_t *)dst + done, a->src.buffer + within, take);
+            done += take;
+            continue;
+        }
+        a->filling = true;
+        vfs_lock(b->vfs, 0);
+        int err = backing_window(b, a, at);
+        vfs_unlock(b->vfs);
+        a->filling = false;
+        if (err) return err;
+    }
+    return 0;
+}
+void file_image_backing_get(struct file_image_backing *b) { if (b) b->refs++; }
+void file_image_backing_put(struct file_image_backing *b)
+{
+    if (!b || --b->refs) return;
+    b->active = 0;
+    backing_detach(b);
+    kfree(b);
+}
+int file_image_backing_hold(struct file_image_backing *b)
+{
+    if (!b || !b->attach) return -ENXIO;
+    b->active++;
+    return 0;
+}
+void file_image_backing_unhold(struct file_image_backing *b)
+{
+    if (b && b->active && !--b->active) backing_detach(b);
+}
+bool file_image_backing_attached(const struct file_image_backing *b) { return b && b->attach; }
+uint32_t file_image_backing_bytes(const struct file_image_backing *b) { return b ? b->bytes : 0; }
+static int paged_read(void *cookie, uint32_t offset, void *buffer, uint32_t bytes)
+{
+    struct paged_image *p = cookie;
+    if (offset > p->image->bytes || bytes > p->image->bytes - offset) return -EIO;
+    for (uint32_t done = 0; done < bytes;) {
+        uint32_t within = offset % PAGE_SIZE, take = PAGE_SIZE - within;
+        if (take > bytes - done) take = bytes - done;
+        const uint8_t *page = image_page(p->image, offset / PAGE_SIZE);
+        int err = page ? (memcpy((uint8_t *)buffer + done, page + within, take), 0) :
+            file_image_backing_read(p->backing, offset, (uint8_t *)buffer + done, take);
+        if (err) return err;
+        offset += take; done += take;
+    }
+    return 0;
+}
+static void paged_close(void *cookie)
+{
+    struct paged_image *p = cookie;
+    image_close(p->image);
+    file_image_backing_unhold(p->backing);
+    file_image_backing_put(p->backing);
+    kfree(p);
+}
+struct file_image_backing *file_image_backing_of(const struct ciuki_file *f)
+{
+    return f && f->read == paged_read ? ((struct paged_image *)f->cookie)->backing : 0;
+}
+/* A hit on a detached image (imagecache.c): fresh is a paged file of the
+ * same version, opened and authorized now; its attachment (node, run, place
+ * in the in-use list) moves to b, with one hold for the caller. */
+int file_image_backing_adopt(struct file_image_backing *b, const struct ciuki_file *fresh)
+{
+    struct file_image_backing *f = file_image_backing_of(fresh);
+    if (!b || !f || f == b || b->attach || !f->attach || f->bytes != b->bytes) return -EINVAL;
+    backing_unlist(f);
+    b->attach = f->attach; f->attach = 0;
+    b->next = image_backings; image_backings = b;
+    b->active++;
+    return 0;
+}
+/* fx-peimage: the FAT file at this location (first cluster, else entry) is
+ * held by a paged image now: posixpath.c refuses its write and delete access
+ * as for a mapped view (w32_image_entry_mapped). Namespace lock. */
+bool file_image_backing_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first)
+{
+    for (const struct file_image_backing *b = image_backings; b; b = b->next) {
+        const struct px_node *n = b->attach ? b->attach->src.node : 0;
+        if (!n || !b->active || n->ro || n->volume != volume || (const void *)b->vfs != vfs) continue;
+        if (first ? n->entry.first == first : (n->entry.parent == parent && n->entry.index == index)) return true;
+    }
+    return false;
+}
+/* A paged file for the snapshot `image` of node n: the run buffer moves to
+ * the backing. Namespace lock held. */
+static int image_paged_new(struct px_namespace *s, struct px_node *n, struct file_image *image, void **buffer,
+                           struct ciuki_file *out)
+{
+    struct paged_image *p = kzalloc(sizeof(*p));
+    struct file_image_backing *b = p ? kzalloc(sizeof(*b)) : 0;
+    struct file_image_attach *a = b ? kzalloc(sizeof(*a)) : 0;
+    if (!a) { kfree(b); kfree(p); return -ENOMEM; }
+    a->src = (struct image_source){ .read = n->ro ? image_ro_read : image_fat_read, .buffer = *buffer, .space = s,
+                                    .node = n, .paging = true };
+    *buffer = 0;
+    px_retain(n);
+    *b = (struct file_image_backing){ .next = image_backings, .vfs = s->vfs, .attach = a, .refs = 1, .active = 1,
+                                      .bytes = image->bytes };
+    image_backings = b;
+    *p = (struct paged_image){ image, b };
+    *out = (struct ciuki_file){ p, image->bytes, paged_read, paged_close };
     return 0;
 }
 /* sec-k03: executable bytes are authorized as the subject that will run
@@ -1132,14 +1352,33 @@ static int image_snapshot_open(void *cwd_arg, const struct security_subject *sub
         px_release(r.node);
     } else if (!err && !r.node->ro && r.node->volume) err = image_fat(s, r.node, image, buffer, whole, key);
     else if (!err) {
-        struct image_source src = { .read = image_ro_read, .buffer = buffer, .whole = whole, .space = s, .node = r.node };
+        /* fx-peimage: a writable read-only-provider volume (NTFS write,
+         * fx-bc-ntfsw) has no in-use rule: its large images stay refused. */
+        bool immutable = r.node->ro && VFS_IO(s->vfs, fs_ro_writable(r.node->ro)) != 0;
+        struct image_source src = { .read = image_ro_read, .buffer = buffer, .whole = whole, .space = s, .node = r.node,
+                                    .paged_ok = key && immutable };
         err = image_snapshot(image, &src);
         if (!err && key && r.node->ro) image_key_ro(s, r.node, key); /* immutable while attached */
+    }
+    /* fx-peimage: a paged image reads the file for as long as it is mapped.
+     * As the image open of process creation (FILE_SHARE_READ |
+     * FILE_SHARE_DELETE: Wine 10.0 ntdll/unix/process.c get_pe_file_info),
+     * it fails while the file is open for writing; from here on the backing
+     * makes the file in use. */
+    if (!err && image->paged) err = px_share_locked(r.node, VFS_READ, VFS_DENY_WRITE);
+    struct ciuki_file paged = {0};
+    if (!err && image->paged) err = image_paged_new(s, r.node, image, &buffer, &paged);
+    /* The FAT version read is the one now held: no write slipped in between
+     * the read's consistency check and the hold. */
+    struct file_image_key held;
+    if (!err && image->paged && key && key->kind == FILE_IMAGE_KEY_FAT) {
+        image_key_fat(s, r.node, &held);
+        if (!file_image_key_equal(&held, key)) key->kind = 0; /* not cacheable: refused by the cache */
     }
     fs_contig_free(buffer,buffer_bytes);
     vfs_unlock(s->vfs);
     if (err) { image_close(image); return err; }
-    *out = (struct ciuki_file){ image, image->bytes, image_read, image_close };
+    *out = image->paged ? paged : (struct ciuki_file){ image, image->bytes, image_read, image_close };
     return 0;
 }
 /* The ciuki_file_ops interface carries no subject: it authorizes as the

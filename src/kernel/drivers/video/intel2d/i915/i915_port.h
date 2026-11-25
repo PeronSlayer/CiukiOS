@@ -136,6 +136,9 @@ struct i915_port_stats {
      * polled interrupt service's runs */
     uint32_t layer_bugs, layer_hangs, quarantined, irq_polls;
     uint32_t ifp_writes;                /* gen3 chipset flushes that reached the flush page */
+    /* round 6 (appended): gen3 sequential indirect primitives admitted
+     * (Mesa 7.11.2's classic i915 context, verifier.c check_vertices3) */
+    uint32_t indirect_prims;
 };
 struct i915_port;
 

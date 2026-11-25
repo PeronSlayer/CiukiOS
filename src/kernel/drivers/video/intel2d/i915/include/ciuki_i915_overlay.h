@@ -123,8 +123,7 @@ int ciuki_i915_kstrtobool(const char *, bool *);
 #define kstrtouint(s, b, r) ciuki_i915_kstrtouint((s), (b), (r))
 #define kstrtoint(s, b, r) ciuki_i915_kstrtoint((s), (b), (r))
 #define kstrtobool(s, r) ciuki_i915_kstrtobool((s), (r))
-void *ciuki_i915_memchr_inv(const void *, int, size_t);
-#define memchr_inv(s, c, n) ciuki_i915_memchr_inv((s), (c), (n))
+/* memchr_inv: the layer's (round 6: ciuki_linuxdrm.h ldrm_memchr_inv). */
 #define hex_dump_to_buffer(buf, len, rs, gs, lb, lbl, ascii) ((void)(lb), (lbl) ? ((lb)[0] = 0, 0) : 0)
 /* lib/dec_and_lock.c, refcount.h: one CPU, the lock taken only for the
  * last reference, as upstream. */
@@ -241,23 +240,23 @@ typedef int suspend_state_t;
 
 /* ---- perf (linux/perf_event.h): the i915 PMU is not part of the port. ---- */
 struct perf_event;
-struct attribute { const char *name; umode_t mode; };
+/* struct attribute and struct device_attribute: the layer's (round 6,
+ * fx-gpuplat round 5: ciuki_linuxdrm.h, dmapool.c's device file). */
 struct attribute_group { const char *name; struct attribute **attrs; };
-struct device_attribute { struct attribute attr; };
 /* i915_pmu.h embeds a struct pmu; i915_pmu.c is not compiled, so nothing
  * registers or reads it. */
 struct pmu { int unused_ciuki; };
 
-/* ---- resources (kernel/resource.c) and the PCI functions of the lease ---- */
-struct resource { resource_size_t start, end; const char *name; unsigned long flags;
-                  struct resource *parent, *sibling, *child; };
-#define IORESOURCE_IO 0x00000100
-#define IORESOURCE_MEM 0x00000200
-#define IORESOURCE_UNSET 0x20000000
+/* ---- resources (kernel/resource.c) and the PCI functions of the lease ----
+ * Round 6: struct resource, its IORESOURCE_* flags and resource_size,
+ * struct pci_bus, struct pci_dev, struct device_driver, to_pci_dev and the
+ * pci_resource_* accessors are the layer's one PCI vocabulary
+ * (ciuki_linuxdrm.h, fx-gpuplat rounds 5-6, "one definition for every
+ * whole module"); the module never read the members the round-4 overlay
+ * had beyond them (the resource tree links, a private function index). */
 #define DEFINE_RES_MEM(_start, _size) { .start = (_start), .end = (_start) + (_size) - 1, .name = NULL, .flags = IORESOURCE_MEM }
 #define DEFINE_RES_MEM_NAMED(_start, _size, _name) \
     { .start = (_start), .end = (_start) + (_size) - 1, .name = (_name), .flags = IORESOURCE_MEM }
-static inline resource_size_t resource_size(const struct resource *r) { return r->end - r->start + 1; }
 #define resource_contains(r1, r2) ((r1)->start <= (r2)->start && (r1)->end >= (r2)->end)
 extern struct resource iomem_resource;
 /* intel-gtt.c intel_alloc_chipset_flush_resource / i9xx_setup_flush: the
@@ -278,24 +277,10 @@ struct pci_bus;
 int ciuki_i915_pci_bus_alloc_resource(struct resource *res, resource_size_t size);
 #define pci_bus_alloc_resource(bus, res, size, align, min, flags, alignf, data) \
     ((void)(bus), ciuki_i915_pci_bus_alloc_resource((res), (size)))
-struct pci_bus { unsigned char number; struct pci_dev *self; };
 struct pci_device_id { u32 vendor, device, subvendor, subdevice, class, class_mask; kernel_ulong_t driver_data; };
-struct device_driver { const char *name; const struct dev_pm_ops *pm; };
-/* The leased functions: `ciuki` is the port's record for configuration
- * reads (glue.c), function 0 the GPU and 1 the host bridge. */
-struct pci_dev {
-    struct device dev;
-    struct pci_bus *bus;
-    unsigned int devfn;
-    unsigned short vendor, device, subsystem_vendor, subsystem_device;
-    unsigned int class;
-    u8 revision, hdr_type;
-    unsigned int irq;
-    struct resource resource[17];
-    int msi_enabled;
-    u64 dma_mask;
-    unsigned int ciuki_function;
-};
+/* The leased functions (the layer's struct pci_dev): the GPU at 00:02.0
+ * and the host bridge at 00:00.0, told apart by devfn in the
+ * configuration reads (glue.c). */
 struct pci_error_handlers { int unused; };
 struct pci_driver {
     const char *name;
@@ -323,16 +308,10 @@ void ciuki_i915_pci_unregister_driver(struct pci_driver *);
 #define PCI_COMMAND 0x04
 #define PCI_COMMAND_MEMORY 0x2
 #define PCI_COMMAND_MASTER 0x4
-#define PCI_ROM_RESOURCE 6
 #define PCI_D0 0
 #define PCI_D3hot 3
-#define to_pci_dev(n) container_of(n, struct pci_dev, dev)
 #define pci_get_drvdata(p) dev_get_drvdata(&(p)->dev)
 #define pci_set_drvdata(p, d) dev_set_drvdata(&(p)->dev, (d))
-#define pci_resource_start(dev, bar) ((dev)->resource[(bar)].start)
-#define pci_resource_end(dev, bar) ((dev)->resource[(bar)].end)
-#define pci_resource_len(dev, bar) ((dev)->resource[(bar)].end ? resource_size(&(dev)->resource[(bar)]) : 0)
-#define pci_resource_flags(dev, bar) ((dev)->resource[(bar)].flags)
 #define pci_bus_address(pdev, bar) ((dma_addr_t)pci_resource_start((pdev), (bar)))
 #define pci_domain_nr(bus) 0
 int ciuki_i915_pci_read(const struct pci_dev *, int, u32 *, unsigned);
@@ -583,10 +562,11 @@ void drm_clflush_sg(struct sg_table *st);
 void drm_clflush_pages(struct page *pages[], unsigned long num_pages);
 
 /* ---- file descriptors: none to give (sync_file out-fences are refused
- * before one would be installed; linux/sync_file.h). ----------------------- */
-struct sync_file;
-#define sync_file_create(f) ((struct sync_file *)NULL)
-#define sync_file_get_fence(fd) ((struct dma_fence *)NULL)
+ * before one would be installed). Round 6: struct sync_file,
+ * sync_file_create and sync_file_get_fence are the layer's (ciuki_linuxdrm.h,
+ * fx-gpuplat round 6: NULL, upstream's own error paths), and
+ * linux/sync_file.h is the layer's redirect; the round-4 family header is
+ * gone. ------------------------------------------------------------------- */
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 02000000
 #endif
@@ -594,8 +574,7 @@ struct sync_file;
 #define fd_install(fd, f) ((void)(fd))
 #define put_unused_fd(fd) ((void)(fd))
 
-/* ---- lib/list_sort.c: a stable merge sort (glue.c) ----------------------- */
-void list_sort(void *priv, struct list_head *head, int (*cmp)(void *, const struct list_head *, const struct list_head *));
+/* lib/list_sort.c: the layer's unit, upstream's linux/list_sort.h (round 6). */
 
 /* ---- lockdep pin cookies (CONFIG_LOCKDEP is off: linux/lockdep.h) ------- */
 struct pin_cookie { unsigned int val; };
@@ -775,7 +754,7 @@ int ciuki_i915_kstrtou16(const char *, unsigned int, u16 *);
  * are not evaluated, as Linux's no-op lock_acquire leaves them (struct
  * mutex has no dep_map then). --------------------------------------------- */
 #define lock_acquire(l, s, t, r, c, n, i) do { } while (0)
-#define lock_release(l, i) do { } while (0)
+/* lock_release: the layer's (round 6). */
 #define mutex_acquire(l, s, t, i) do { } while (0)
 #define mutex_acquire_nest(l, s, t, n, i) do { } while (0)
 #define mutex_release(l, i) do { } while (0)

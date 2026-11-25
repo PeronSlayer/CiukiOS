@@ -2,6 +2,7 @@
  * "Early kernel sequence").
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
 #include <ciuki/mm.h>
@@ -90,6 +91,13 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     vmm_tlb_state(&tlb);
     klog("[mm] tlb pse=%u pge=%u large_pages=%u large_ro=%u kernel_tables=%u cpuid_pse=%u cpuid_pge=%u",
          tlb.pse, tlb.pge, tlb.large, tlb.large_ro, tlb.tables, g_cpu_pse, g_cpu_pge);
+    /* fx-gpuplat round 5 (lead decision on round 4; gpu-platform-complete.md
+     * 14.6): PAT index 1 becomes write-combining at boot on CPUs that have
+     * PAT, as Linux programs it in the boot CPU's MTRR initialisation
+     * (arch/x86/kernel/cpu/mtrr/mtrr.c mtrr_bp_init -> mtrr_bp_pat_init ->
+     * pat_init), before any driver asks for a WC page; refused (and
+     * logged) on CPUs without PAT or with another owner's layout. */
+    (void)mtrr_pat_write_combining();
     /* fx-claude-exitcost: PVI is installed per PM return (dosvm_vme.inc
      * pvi_eligible); this boot line reports the policy, not a measurement.
      * The live outcome is vm_perf_pvi (checks, enabled, refusal reasons). */

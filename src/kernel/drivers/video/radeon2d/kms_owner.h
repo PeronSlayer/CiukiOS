@@ -47,6 +47,13 @@
 struct radeon_engine;
 struct render3d_backend;
 struct linuxdrm_platform;
+/* Round 6 (design 14.1): what radeon2d lends for one module lifetime: the
+ * CPU window addressing BAR0 from offset 0 (only the heap mapped in it),
+ * its length (the module's BAR0 length) and the 3D heap (VRAM offsets). */
+struct radeon_kms_vram_grant {
+    void *aperture_window;
+    uint64_t aperture_bytes, heap_first, heap_end;
+};
 struct radeon_kms_backend_host {
     void *ctx;
     struct radeon_engine *engine;          /* radeon2d's active engine (registers, scanout, quarantine) */
@@ -72,6 +79,14 @@ struct radeon_kms_backend_host {
     /* The kernel's linuxdrm platform (linuxdrm_kernel_platform()); the host
      * tests pass their own. */
     const struct linuxdrm_platform *services;
+    /* Round 6 (directive item 1): radeon2d's VRAM for the module's lifetime
+     * (kms_host.c over kms_vram.c): at the first OPEN the heap is planned
+     * against the live claims, claimed and mapped in the aperture window
+     * (0 and the grant, else -errno with nothing held); after the unload it
+     * is unmapped and released. NULL: the static aperture/heap fields above
+     * (the round-5 host tests). */
+    int (*vram_hold)(void *ctx, struct radeon_kms_vram_grant *out);
+    void (*vram_release)(void *ctx);
 };
 
 /* After radeon2d's activation of a start: replaces the previous start's

@@ -1694,11 +1694,12 @@ uint32_t dosvm_task_esp0(const struct task *t, uint32_t normal)
  * prompt without the "still active" warning (the close-aware shell, RBIL
  * INT 2Fh/168Fh); only a running program is terminated with possible data
  * loss. Here: DOS ready, no DPMI client, no V86 EXEC frame outstanding and
- * the worker blocked in (or just back from) its idle wait. */
+ * the worker blocked in (or just back from) its input wait. A device HLT
+ * or cooperative yield between batch lines does not finish the batch. */
 bool dosvm_shell_idle(const struct dosvm *v)
 {
     return v->info.state < DOSVM_STOPPING && v->info.dos_ready && !v->dpmi.active && !v->dpmi.clients &&
-        !v->exec_pending && !v->exec_overflow &&
+        !v->exec_pending && !v->exec_overflow && v->idle.input_wait &&
         (v->idle.sleeping || (v->idle.seen && g_ticks - v->idle.last_tick < 250));
 }
 int dosvm_stop(struct dosvm_key key, enum dosvm_reason reason)
@@ -1807,6 +1808,7 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
     dosvm_input_poll(v);
     uint32_t flags = irq_save();
     struct idle_wait w = {v, events ? *events : v->idle.events, reason == DOSVM_IDLE_HLT};
+    v->idle.input_wait = reason == DOSVM_IDLE_28 || reason == DOSVM_IDLE_16;
     uint64_t until = idle_deadline(v);
     bool block = !idle_event(&w);
     bool clock_wait = block && !v->pit.halted;

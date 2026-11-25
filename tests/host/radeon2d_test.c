@@ -43,7 +43,7 @@ int radeon3d_owner_stop(struct radeon_engine *s)
     return 0;
 }
 static struct {
-    uint32_t regs[RADEON_REGSIZE/4];
+    uint32_t regs[RADEON_REGSIZE_R300/4];   /* fx-r300 round 6: R300/R4xx map the whole 64 KiB BAR2 */
     uint8_t vram[65536];
     struct { uint32_t reg,value; } trace[512];
     unsigned trace_count, launches, read_count, pauses, delays, cpu_drains;
@@ -103,24 +103,28 @@ int registry_release(int h, gen_t generation)
     CHECK(resources[h].state==RS_QUIESCING && resources[h].generation==generation);
     resources[h].state=RS_RELEASED; released++; return 0;
 }
+/* fx-r300 round 6: the register window of the board under test (engine.h
+ * radeon_register_bytes: 64 KiB on R300/R4xx, radeonfb's 16 KiB before). */
+static uint32_t register_size(void) { return radeon_register_bytes(chip_group(pci.device)); }
+static bool register_sized(uint32_t bytes) { return bytes==RADEON_REGSIZE || bytes==RADEON_REGSIZE_R300; }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
-{ CHECK(phys==0xe0000000u && bytes==RADEON_REGSIZE && uncached); return map_failure ? 0 : model.regs; }
+{ CHECK(phys==0xe0000000u && bytes==register_size() && uncached); return map_failure ? 0 : model.regs; }
 void *vmm_reserve_mmio(uint32_t bytes)
 {
-    CHECK(bytes==RADEON_REGSIZE || bytes==RADEON_CURSOR_BYTES);
+    CHECK(bytes==register_size() || bytes==RADEON_CURSOR_BYTES);
     if (map_failure) return 0;
-    return bytes==RADEON_REGSIZE ? (void *)model.regs : model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES;
+    return register_sized(bytes) ? (void *)model.regs : model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES;
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     CHECK(capacity==bytes);
-    if (bytes==RADEON_REGSIZE) { CHECK(window==model.regs && phys==0xe0000000u); return window; }
+    if (register_sized(bytes)) { CHECK(window==model.regs && phys==0xe0000000u && bytes==register_size()); return window; }
     CHECK(window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES);
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
     return window;
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
-{ CHECK(ptr && (bytes==RADEON_REGSIZE || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+{ CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES)); revoked++; }
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight);
@@ -483,6 +487,11 @@ static void refusals(void)
     pci.revision=0xff; CHECK(!probe(&pci)); pci.revision=0;
     pci.bar[2]|=4; CHECK(!probe(&pci)); pci.bar[2]=0xe0000000u;
     pci.bar[2]=0xd0000000u; CHECK(!probe(&pci)); pci.bar[2]=0xe0000000u;
+    /* fx-r300 round 6: R100/R200 keep radeonfb's 16 KiB window; an R300/R4xx
+     * register BAR is the whole 64 KiB one (engine.h radeon_register_bytes). */
+    pci.bar[2]=0xe0004000u; CHECK(probe(&pci));
+    pci.device=0x4e44; CHECK(!probe(&pci)); pci.device=0x4a49; CHECK(!probe(&pci)); pci.device=0x5159;
+    pci.bar[2]=0xe0000000u;
     pci.fn=1; CHECK(!probe(&pci)); pci.fn=0;
     resources[0].owner="other"; CHECK(!display_driver_bind(&device)); resources[0].owner="fbdev";
     resources[0].generation++; CHECK(!display_driver_bind(&device)); resources[0].generation--;

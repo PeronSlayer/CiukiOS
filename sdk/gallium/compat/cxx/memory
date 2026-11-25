@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <memory> of the i686 profiles' C++ subset (README.md):
+// unique_ptr of arrays and make_unique<T[]>(n) (value-initialized elements).
+#ifndef CIUKI_CXX_MEMORY
+#define CIUKI_CXX_MEMORY
+#include <stddef.h>
+#include <new>
+#include <utility>
+namespace std {
+template <class T> class unique_ptr;
+template <class T> class unique_ptr<T[]> {
+    T *p;
+public:
+    constexpr unique_ptr() noexcept : p(nullptr) {}
+    explicit unique_ptr(T *q) noexcept : p(q) {}
+    unique_ptr(unique_ptr &&o) noexcept : p(o.p) { o.p = nullptr; }
+    unique_ptr &operator=(unique_ptr &&o) noexcept {
+        if (this != &o) {
+            delete[] p;
+            p = o.p;
+            o.p = nullptr;
+        }
+        return *this;
+    }
+    unique_ptr(const unique_ptr &) = delete;
+    unique_ptr &operator=(const unique_ptr &) = delete;
+    ~unique_ptr() { delete[] p; }
+    T &operator[](size_t i) const { return p[i]; }
+    T *get() const noexcept { return p; }
+    T *release() noexcept { T *q = p; p = nullptr; return q; }
+    void reset(T *q = nullptr) noexcept { T *old = p; p = q; delete[] old; }
+    explicit operator bool() const noexcept { return p != nullptr; }
+};
+template <class T> struct __ciuki_array_of;
+template <class T> struct __ciuki_array_of<T[]> { typedef T type; };
+template <class T> unique_ptr<T> make_unique(size_t n) {
+    return unique_ptr<T>(new typename __ciuki_array_of<T>::type[n]());
+}
+}
+#endif

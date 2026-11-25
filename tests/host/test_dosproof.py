@@ -206,6 +206,16 @@ class OutputTests(unittest.TestCase):
                 session.audio_capture=cap; session.output_clock_origin=100
                 qmp=SimpleNamespace(events=[],command=lambda *args:None)
                 session.tick(100,qmp); session.tick(100+play['timeout'],qmp)
+                # The deadline first requests a task dump. This fake emits
+                # none, so collect through its separate bounded host wait.
+                self.assertIsNone(session.failed)
+                dump=session.state[0]['timeout_dumps'][0]
+                self.assertEqual(dump['status'],'waiting')
+                deadline=100+play['timeout']+acceptance.DUMP_HOST_SECONDS
+                session.tick(deadline-.001,qmp)
+                self.assertIsNone(session.failed)
+                session.tick(deadline,qmp)
+                self.assertEqual(dump['status'],'timeout')
                 self.assertIn('20 seconds',session.failed)
                 self.assertIn('sink capture %s; sink: no snapshot' % ('complete' if sink_ready else 'short'),session.failed)
                 self.assertEqual(session.state[0]['status'],'fail')
@@ -240,6 +250,11 @@ class OutputTests(unittest.TestCase):
                 session.tick(100+stamp,qmp)
                 self.assertFalse(session.done); self.assertIsNone(session.failed)
             session.tick(100+play['timeout'],qmp)
+            self.assertIsNone(session.failed)
+            dump=session.state[0]['timeout_dumps'][0]
+            self.assertEqual(dump['status'],'waiting')
+            session.tick(100+play['timeout']+acceptance.DUMP_HOST_SECONDS,qmp)
+            self.assertEqual(dump['status'],'timeout')
             self.assertEqual(session.state[0]['status'],'fail')
             for path in ('sink','pcm','opl'):
                 self.assertIn('%s: 2 snapshots, widest gap 140.0 s, last 110.0 s old' % path,session.failed)

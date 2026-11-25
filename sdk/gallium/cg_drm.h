@@ -27,26 +27,30 @@
  *              (doc 4.3, lead decision D2);
  *   PRESENT    show a linear colour buffer object on the display (doc 4.8:
  *              the owner copies it into its scanout region).
- * The kernel side of the three is round 3 (it needs the page service);
- * until then the kernel answers them as Linux answers an ioctl of a
- * foreign type (drm_ioctl: -ENOTTY), and the records move into abi.h with
- * their kernel implementation. PRESENT's kernel record is in abi.h since
- * fx-svga round 4 (struct ciuki_drm_present, CIUKI_DRM_IOCTL_PRESENT: the
- * kernel adapter routes it to the module owner's present hook with the
- * lease's destination); the private copy below keeps this header free of
- * abi.h (whose S_IF and PROT_ names collide with a host C library's), and
- * tests/host/test_vmwgfx_port.py checks that both are the same record and
- * request number. */
+ * Round 4: the records and request numbers are abi.h's (ciuki_drm_map,
+ * ciuki_drm_unmap, ciuki_drm_present, CIUKI_DRM_IOCTL_MAP/UNMAP/PRESENT;
+ * PRESENT's record and number came first with fx-svga round 4 and are the
+ * same as this lane's, unified in round 5). The private copies below keep
+ * this header free of abi.h (whose S_IF, PROT_ and MAP_ names collide with
+ * a host C library's); drm_wire.c (which includes abi.h) asserts they are
+ * identical, and tests/host/test_vmwgfx_port.py checks PRESENT's too. The
+ * kernel side is the CiukiOS adapter of the shared layer (adapter.c): an
+ * owner without client mappings answers MAP EOPNOTSUPP, one without a
+ * PRESENT hook answers PRESENT ENOTTY (the client presents with the CPU). */
 #ifndef CG_DRM_H
 #define CG_DRM_H
 #include <stddef.h>
 #include <stdint.h>
 #include "ciuki_mesa.h"
 
+/* The records of abi.h (ciuki_drm_map, ciuki_drm_unmap,
+ * ciuki_drm_present) restated, because abi.h's PROT_* and MAP_* names
+ * collide with the C library's <sys/mman.h> in the units that include this
+ * header; drm_wire.c (which includes abi.h) asserts both are identical. */
 struct cg_drm_map {
     uint64_t offset;  /* in: the GEM object's mmap offset (drm_vma_node_offset_addr) */
     uint64_t bytes;   /* in: mapping length */
-    uint32_t prot;    /* in: PROT_READ|PROT_WRITE as the caller asks */
+    uint32_t prot;    /* in: PROT_READ or PROT_READ|PROT_WRITE */
     uint32_t pad;
     uint64_t address; /* out: the mapping in the caller's address space */
 };
@@ -62,9 +66,9 @@ struct cg_drm_present {
 
 #define CG_DRM_REQUEST(dir, nr, type) \
     ((uint32_t)(((dir) << 30) | ((uint32_t)sizeof(type) << 16) | ((uint32_t)'C' << 8) | (nr)))
-#define CG_DRM_IOCTL_MAP CG_DRM_REQUEST(3u, 0x01u, struct cg_drm_map)         /* _IOWR('C', 1) */
-#define CG_DRM_IOCTL_UNMAP CG_DRM_REQUEST(1u, 0x02u, struct cg_drm_unmap)     /* _IOW('C', 2) */
-#define CG_DRM_IOCTL_PRESENT CG_DRM_REQUEST(1u, 0x03u, struct cg_drm_present) /* _IOW('C', 3) */
+#define CG_DRM_IOCTL_MAP CG_DRM_REQUEST(3u, 0x01u, struct cg_drm_map)         /* _IOWR('C', 1): CIUKI_DRM_IOCTL_MAP */
+#define CG_DRM_IOCTL_UNMAP CG_DRM_REQUEST(1u, 0x02u, struct cg_drm_unmap)     /* _IOW('C', 2): CIUKI_DRM_IOCTL_UNMAP */
+#define CG_DRM_IOCTL_PRESENT CG_DRM_REQUEST(1u, 0x03u, struct cg_drm_present) /* _IOW('C', 3): CIUKI_DRM_IOCTL_PRESENT */
 /* _IOC_SIZE of a Linux (or the private) request number. */
 #define CG_DRM_IOC_SIZE(request) ((uint32_t)(((request) >> 16) & 0x3fffu))
 

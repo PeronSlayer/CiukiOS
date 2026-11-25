@@ -20,6 +20,7 @@ PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/neomagic/',
     'src/kernel/drivers/video/nv2d/',
     'src/kernel/drivers/video/radeon2d/',
+    'src/kernel/drivers/video/radeon_kms/',     # fx-r300: Radeon KMS owner and private Linux glue
     'src/kernel/drivers/video/rage128/',
     'src/kernel/drivers/video/riva128/',
     'src/kernel/drivers/video/s3legacy/',
@@ -33,6 +34,9 @@ PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/vmwaresvga/',
 )
 PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
+FAMILY_FILES=(
+    'sdk/gallium/r300.c',  # fx-r300: family-specific Mesa screen/winsys constructor
+)
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power
 # page) and the non-display device records legitimately name chip vendors.
@@ -101,7 +105,7 @@ EXACT={
         # audio driver description
         '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation"},',
         # audio and storage owners represented by their own records
-        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
+        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
         # ATA chipset family names in the disk record
         'static const char *const chips[] = {"firmware", "PIIX/ICH", "VIA", "SiS", "ALi", "NVIDIA",',
     },
@@ -118,7 +122,7 @@ EXACT={
     'apps/hwreport/scrub.c': {
         # Privacy filter: the display drivers' own record tags and 3D probe
         # task names in its one table of CiukiOS components (log identity)
-        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"voodoo",D},',
+        '{"mach64",D},{"mach64-drm",D},{"radeon",D},{"s3virge",D},{"savage",D},{"savage-ddx",D},{"sis",D},{"tdfx",D},{"vmwaresvga",D},{"voodoo",D},',
         '"savage-3d-probe","unichrome-3d-probe",',
     },
     'apps/control/setting_search.h': {
@@ -129,7 +133,7 @@ EXACT={
 VENDORED=('sdk/win32/lz32/mspack/',)
 
 def violations(path,source):
-    if path.startswith(PRIVATE_DRIVERS) or path.startswith(VENDORED) or path in NON_DISPLAY_FILES: return []
+    if path.startswith(PRIVATE_DRIVERS) or path.startswith(VENDORED) or path in FAMILY_FILES or path in NON_DISPLAY_FILES: return []
     # Comments are not policy or calls. Retain newlines for actionable locations.
     source=re.sub(r'/\*.*?\*/|//[^\n]*',lambda m:'\n'*m[0].count('\n'),source,flags=re.S)
     result=[]
@@ -160,6 +164,11 @@ class NamesTests(unittest.TestCase):
         self.assertTrue(violations('src/kernel/drivers/video/another/adapter.c','void savage2d_init(void);'))
         self.assertFalse(violations(PRIVATE_DRIVER+'savage2d.h','void savage2d_init(void);'))
 
+        self.assertFalse(violations('sdk/gallium/r300.c','radeon_drm_winsys_create(fd, config, screen);'))
+        self.assertTrue(violations('sdk/gallium/frontend.c','radeon_drm_winsys_create(fd, config, screen);'))
+        self.assertFalse(violations('src/kernel/drivers/video/radeon_kms/owner.c','radeon_kms_load(id, params);'))
+        self.assertTrue(violations('src/kernel/drivers/video/linuxdrm/core.c','radeon_kms_load(id, params);'))
+
         self.assertTrue(violations('example.c','radeon2d_driver.start(fb,0);'))
         self.assertTrue(violations('example.c','cirrus_start(fb);'))
 
@@ -175,7 +184,7 @@ class NamesTests(unittest.TestCase):
     def test_allowlist_is_current(self):
         # Every exempt file and exact line still exists, so stale exemptions
         # cannot silently cover new code.
-        for path in NON_DISPLAY_FILES:
+        for path in NON_DISPLAY_FILES + FAMILY_FILES:
             self.assertTrue((ROOT/path).is_file(),path)
         for path,lines in EXACT.items():
             present={line.strip() for line in (ROOT/path).read_text().splitlines()}

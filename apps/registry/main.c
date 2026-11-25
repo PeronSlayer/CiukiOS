@@ -126,6 +126,7 @@ int main(void)
          * Recovery capture waiting for its registry copy (RB_JOB_POLL_MS,
          * fx-w32fix rounds 3-4); with none, only readiness ends it. */
         uint64_t now=acct_sys_monotonic_ms();
+        server.commit_not_before=commit_retry;
         unsigned wait=rb_server_wait_ms(&server,now,commit_retry);
         if(!quarantined){uint64_t left=retry>now?retry-now:0;if(left<wait)wait=(unsigned)left;}
         if(restart_available&&!restart_engine.ready){uint64_t left=restart_retry>now?restart_retry-now:0;if(left<wait)wait=(unsigned)left;}

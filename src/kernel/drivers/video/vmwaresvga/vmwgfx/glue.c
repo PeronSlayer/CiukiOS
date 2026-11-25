@@ -64,116 +64,6 @@ void ciuki_vmw_outl(u32 value, unsigned long port)
     p->io.port_write(p->io.ctx, (u32)port, value);
 }
 
-/* ---- dma_pool (mm/dmapool.c of Linux v6.1.100) ----------------------------
- * Blocks of `size` rounded up to `align`, carved from `allocation`-byte
- * chunks of the layer's coherent DMA (dma_alloc_coherent), never crossing
- * `boundary`; a free block keeps the offset of the next free block in its
- * first word. chunk_init is pool_initialise_page (dmapool.c:203-217),
- * including its `>=` test that leaves the block ending exactly on a
- * boundary unused. Busy chunks at destroy stay allocated (the device may
- * still read them), as Linux's dma_pool_destroy leaks a busy page after
- * its warning. */
-struct dma_chunk { struct dma_chunk *next; u8 *vaddr; dma_addr_t dma; unsigned in_use, offset; };
-struct dma_pool {
-    size_t size, allocation, boundary;
-    const char *name;
-    struct device *dev;
-    struct dma_chunk *chunks;
-};
-
-struct dma_pool *ciuki_vmw_dma_pool_create(const char *name, struct device *dev, size_t size, size_t align,
-                                           size_t boundary)
-{
-    if (!align) align = 1;
-    if (!is_power_of_2(align) || !size) return NULL;
-    if (size < 4) size = 4;
-    size = ALIGN(size, align);
-    size_t allocation = max_t(size_t, size, PAGE_SIZE);
-    if (!boundary) boundary = allocation;
-    else if (boundary < size || !is_power_of_2(boundary)) return NULL;
-    struct dma_pool *pool = kzalloc(sizeof(*pool), GFP_KERNEL);
-    if (!pool) return NULL;
-    pool->size = size;
-    pool->allocation = allocation;
-    pool->boundary = boundary;
-    pool->name = name;
-    pool->dev = dev;
-    return pool;
-}
-
-static void chunk_init(struct dma_pool *pool, struct dma_chunk *c)
-{
-    unsigned offset = 0, next_boundary = (unsigned)pool->boundary;
-    do {
-        unsigned next = offset + (unsigned)pool->size;
-        if (next + pool->size >= next_boundary) {
-            next = next_boundary;
-            next_boundary += (unsigned)pool->boundary;
-        }
-        *(unsigned *)(c->vaddr + offset) = next;
-        offset = next;
-    } while (offset < pool->allocation);
-}
-
-void *ciuki_vmw_dma_pool_alloc(struct dma_pool *pool, gfp_t flags, dma_addr_t *handle)
-{
-    struct dma_chunk *c;
-    for (c = pool->chunks; c; c = c->next)
-        if (c->offset < pool->allocation) break;
-    if (!c) {
-        c = kzalloc(sizeof(*c), GFP_KERNEL);
-        if (!c) return NULL;
-        c->vaddr = dma_alloc_coherent(pool->dev, pool->allocation, &c->dma, flags & ~__GFP_ZERO);
-        if (!c->vaddr) { kfree(c); return NULL; }
-        chunk_init(pool, c);
-        c->next = pool->chunks;
-        pool->chunks = c;
-    }
-    unsigned offset = c->offset;
-    u8 *block = c->vaddr + offset;
-    c->offset = *(unsigned *)block;
-    c->in_use++;
-    *handle = c->dma + offset;
-    if (flags & __GFP_ZERO) memset(block, 0, pool->size);
-    if (ciuki_vmw_port) ciuki_vmw_port->pool_blocks++;
-    return block;
-}
-
-void ciuki_vmw_dma_pool_free(struct dma_pool *pool, void *vaddr, dma_addr_t dma)
-{
-    for (struct dma_chunk *c = pool->chunks; c; c = c->next) {
-        u8 *b = vaddr;
-        if (b < c->vaddr || b >= c->vaddr + pool->allocation) continue;
-        unsigned offset = (unsigned)(b - c->vaddr);
-        if (c->dma + offset != dma || !c->in_use) {
-            WARN(1, "dma_pool_free %s, %p (bad dma)\n", pool->name, vaddr);
-            return;
-        }
-        *(unsigned *)b = c->offset;
-        c->offset = offset;
-        c->in_use--;
-        if (ciuki_vmw_port && ciuki_vmw_port->pool_blocks) ciuki_vmw_port->pool_blocks--;
-        return;
-    }
-    WARN(1, "dma_pool_free %s, %p not found\n", pool->name, vaddr);
-}
-
-void ciuki_vmw_dma_pool_destroy(struct dma_pool *pool)
-{
-    if (!pool) return;
-    struct dma_chunk *c = pool->chunks;
-    while (c) {
-        struct dma_chunk *next = c->next;
-        if (c->in_use) WARN(1, "%s: dma_pool_destroy, %p busy\n", pool->name, c->vaddr);
-        else {
-            dma_free_coherent(pool->dev, pool->allocation, c->vaddr, c->dma);
-            kfree(c);
-        }
-        c = next;
-    }
-    kfree(pool);
-}
-
 /* ---- wait-queue entries (kernel/sched/wait.c) ------------------------------ */
 int ciuki_vmw_autoremove_wake_function(struct wait_queue_entry *wq_entry, unsigned mode, int sync, void *key)
 {
@@ -259,22 +149,9 @@ int drm_aperture_remove_conflicting_pci_framebuffers(struct pci_dev *pdev, const
     return 0;
 }
 
-/* drm_sysfs.c: no sysfs, no uevent listeners. */
-void drm_sysfs_hotplug_event(struct drm_device *dev) { (void)dev; }
-
-/* drm_framebuffer.c / drm_mode_object.c / drm_modeset_lock.c with an empty
- * mode-object registry (the KMS units stay uncompiled, D3 (b)):
- * drm_framebuffer_lookup (:1007-1020) finds nothing, so the presentation
- * ioctls answer upstream's "Invalid framebuffer id" -ENOENT; the lock-all
- * pair is bookkeeping, as every lock of the single-operation layer. */
-struct drm_framebuffer *drm_framebuffer_lookup(struct drm_device *dev, struct drm_file *file_priv, uint32_t id)
-{
-    (void)dev; (void)file_priv; (void)id;
-    return NULL;
-}
-void drm_mode_object_put(struct drm_mode_object *obj) { (void)obj; }
-void drm_modeset_lock_all(struct drm_device *dev) { (void)dev; }
-void drm_modeset_unlock_all(struct drm_device *dev) { (void)dev; }
+/* drm_sysfs_hotplug_event, drm_framebuffer_lookup, drm_mode_object_put and
+ * drm_modeset_lock_all/unlock_all are the layer's since fx-gpuplat round 4
+ * (the KMS object core and its hotplug hook): their stand-ins are gone. */
 
 /* drm_prime.c and drivers/dma-buf/dma-buf.c: no cross-process buffer
  * sharing in CiukiOS. The layer refuses the PRIME ioctls before dispatch
