@@ -1,0 +1,3 @@
+libdrm 2.4.110 radeon/radeon_surface.[ch] (Copyright 2011 Red Hat; Jerome
+Glisse, MIT), include/drm/radeon_drm.h (MIT, as its header states) and
+libdrm_macros.h (MIT). Each file keeps its own notice.

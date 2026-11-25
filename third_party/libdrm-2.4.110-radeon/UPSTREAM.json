@@ -1,0 +1,16 @@
+{
+  "libdrm": "2.4.110",
+  "archive": "https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz",
+  "archive_sha256": "eecee4c4b47ed6d6ce1a9be3d6d92102548ea35e442282216d47d05293cf9737",
+  "paths": [
+    "include/drm/radeon_drm.h",
+    "libdrm_macros.h",
+    "radeon/meson.build",
+    "radeon/radeon-symbols.txt",
+    "radeon/radeon_surface.c",
+    "radeon/radeon_surface.h"
+  ],
+  "selection": "libdrm_radeon's surface allocator (radeon_surface.c/.h), the one libdrm_radeon API the Mesa 21.3.9 radeon winsys calls (radeon_drm_surface.c, radeon_drm_winsys.c), with the libdrm copy of radeon_drm.h and libdrm_macros.h it includes; the libdrm core (xf86drm) personality is fx-gpuplat's",
+  "changes": "none (PATCHES.md)",
+  "license": "MIT (per-file notices)"
+}
