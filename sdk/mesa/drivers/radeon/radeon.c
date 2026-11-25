@@ -186,7 +186,7 @@ static void publish(struct area *c, const struct cm_radeon_wire *w)
  * units. Every live device's register copy is refreshed from the kernel's
  * CIUKI_DRM_AGES first (a family without ages, or a capability context,
  * keeps the copy the last reply left), then the thread sleeps. */
-int cm_radeon_usleep(useconds_t us)
+int cm_radeon_usleep(unsigned int us)  /* PE build: Wine's msvcrt headers have no useconds_t */
 {
     for (unsigned i = 0; i < 16; i++) {
         struct area *a = areas[i];
