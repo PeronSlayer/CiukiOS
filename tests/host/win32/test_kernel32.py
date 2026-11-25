@@ -443,8 +443,9 @@ class Kernel32Files(unittest.TestCase):
         """fx-cdclose: USER/OpenGL thread state is released by ExitThread before
         DLL_THREAD_DETACH, never under the loader lock (CD Player Close deadlock)."""
         k32='sdk/win32/kernel32/'
-        self._host('kernel32-thread-exit',['tests/host/win32/kernel32_thread_exit_test.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+        output=self._host('kernel32-thread-exit',['tests/host/win32/kernel32_thread_exit_test.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock')
+        self.assertIn('PASS fx-cxstackrec cleanup dispatch:',output)
 
     def test_fx_exitproc_peers_terminated_before_process_detach(self):
         """fx-exitproc: ExitProcess takes the loader lock, has the kernel terminate
@@ -478,6 +479,7 @@ class Kernel32Files(unittest.TestCase):
         out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',
             'sdk/win32/kernel32/condition.c','sdk/win32/ntdll/critical.c'],
             'PASS D3D condition variables:',extra=('-pthread',))
+        self.assertIn('PASS fx-cxstackrec condition: terminated wait and post-wake',out)
         self.assertIn('no leaked events',out)
 
     def test_f5_15c_ntdll_vsnprintf_wine_semantics(self):

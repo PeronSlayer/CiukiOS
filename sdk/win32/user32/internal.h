@@ -28,6 +28,8 @@ void *u32_clip_handle_pack(UINT,HANDLE,DWORD *);
 HANDLE u32_clip_handle_unpack(UINT,const uint8_t *,DWORD);
 HANDLE u32_clip_handle_synth(UINT,UINT,const uint8_t *,DWORD);
 void u32_clip_abandon(DWORD);
+void u32_clip_rpc_cleanup(DWORD);
+void u32_frame_clip_cleanup(DWORD);
 void u32_clip_render_all(HWND, BOOL);
 /* fx-bc-w32q round 4: windows per process, top-level and child. Windows 98
  * keeps window structures in USER's 32-bit heap and programs keep hundreds
