@@ -292,9 +292,15 @@ void klog_wire(const char *fmt, ...)
 }
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
+static char area_runtime_log[256], area_proof_log[256];
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if(!strncmp(fmt,"[dosarea] ",10) || !strncmp(fmt,"[dosproof] ",11)) {
+        char *out=!strncmp(fmt,"[dosarea] ",10) ? area_runtime_log:area_proof_log;
+        va_list ap;va_start(ap,fmt);int n=vsnprintf(out,256,fmt,ap);va_end(ap);
+        CHECK(n>0 && n<256);return;
+    }
     if (!strncmp(fmt, "[dosvm] boot cancelled", 22)) { boot_cancel_logs++; return; }
     CHECK(strncmp(fmt, "[dos-output]", 12)); /* never protected UART admission */
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
@@ -1174,6 +1180,34 @@ static int port_handler(struct dosvm *v, uint16_t port, unsigned width, bool wri
 { CHECK(v && port==0x300 && width==4 && !write && arg==(void *)7); *value=0xBEEF; return 0; }
 static struct dosvm *waiting;
 static void enqueue_key(void) { CHECK(dosvm_keyboard(dosvm_key(waiting),0x1E61)); sleep_hook=0; }
+static void test_area_runtime_records(void)
+{
+    struct dosvm *v=create();CHECK(!dosvm_boot(v));
+    line(v,"AREAIDLE BEGIN");
+    CHECK(dosvm_input_focus(v->info.key,true));
+    g_ticks+=1000;line(v,"AREAIDLE TICK");CHECK(!v->area_runtime.background_ticks);
+    CHECK(dosvm_input_focus(v->info.key,false));
+    g_ticks+=1000;line(v,"AREAIDLE TICK");
+    v->fullscreen_pause=true;g_ticks+=1000;line(v,"AREAIDLE TICK");
+    CHECK(v->area_runtime.background_ticks==1);
+    v->fullscreen_pause=false;g_ticks+=1000;line(v,"AREAIDLE TICK");
+    v->idle.count[DOSVM_IDLE_16]=100;line(v,"AREAIDLE POLL");
+    v->idle.count[DOSVM_IDLE_16]++;line(v,"AREAIDLE PASS");
+    CHECK(strstr(area_runtime_log,"result=pass background_ticks=2 idle16=1 sensitivity=50"));
+    CHECK(strstr(area_proof_log,"fixture=AREAIDLE result=pass"));
+    line(v,"AREAIDLE PASS");CHECK(strstr(area_runtime_log,"result=fail"));
+    line(v,"AREAIDLE BEGIN");line(v,"AREAIDLE POLL");
+    line(v,"AREAIDLE PASS");CHECK(strstr(area_runtime_log,"result=fail"));
+    const char *names[]={"AREAIN","AREALFN"};
+    for(unsigned i=0;i<ARRAY_SIZE(names);i++) {
+        char text[32];snprintf(text,sizeof(text),"%s PASS",names[i]);line(v,text);
+        CHECK(strstr(area_proof_log,names[i]) && strstr(area_proof_log,"result=pass"));
+        snprintf(text,sizeof(text),"%s FAIL",names[i]);line(v,text);
+        CHECK(strstr(area_proof_log,names[i]) && strstr(area_proof_log,"result=fail"));
+    }
+    destroy(v,true);empty();
+    puts("PASS cx5 production DOS record routing: focus/pause/idle deltas, missing progress and replay refusal");
+}
 static void test_lifecycle_records(void)
 {
     struct dosvm *v=create(); struct dosvm_key expired=dosvm_key(v); CHECK(dosvm_boot(v)==0 && v->info.state==DOSVM_BOOTING && !(v->frame.tf.eflags&0x3000));
@@ -1713,7 +1747,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse(); test_war2cur();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_area_runtime_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse(); test_war2cur();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif

@@ -17649,6 +17649,12 @@
        "reason": "Authored runtime self-test executable in the existing Win32 fixture installation; same folder-ID consumer as the earlier RTFM fixtures.", "hits": [
          ["5d3716ee20a439f9e22dee08afd2e3e0007990e8704a31533844fe31da32c711", [328]]
        ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Authored cx5 DOS programs use the existing guest D: System compatibility binding; all DOS profile writes are confined by --areatest to runner-owned scratch.", "hits": [
+         ["bb7af8a2bfc63471b7e92ede902e91d470e1996effb1bc323d3c454bd5f54ad0", [349]],
+         ["c544def8d3b4ff2af11ce349727f6ce957c6ce6a921a441859ecd8d0b0a35f8d", [350]],
+         ["0739525400b476577bde62abc79a25be185263f5b70f453826875b1a88791546", [351]]
+       ]},
       {"action": "move", "folders": ["WIN32"],
        "reason": "Authored area self-test fixtures use the existing Win32 installation view; migrate their installation and callers together through WIN32.", "hits": [
          ["f02daf60d3cc73827a4c95e05315f05996b0e3509e1bba0ad6f742998b2149d4", [70]],
@@ -18905,6 +18911,13 @@
       {"action": "move", "folders": ["SYSTEM", "COMPAT_WINDOWS", "LICENSES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["ca192cce4a26eb82cbeec8fb789552aa460853c941518765f97d78ed739afd89", [38]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Authored cx5 runtime fixtures are staged beside the existing AreaTest payloads; this native installation consumer follows the SYSTEM folder migration.", "hits": [
+         ["b601472235cbc5bbe1bc33cdc37dd7af8c861c7e6d2dc0b7abd5de189a8c7508", [485]],
+         ["1649884c226f6c5e8ab8ffba34d7c735ff4d103bcc03cee2946167a172ee8912", [486]],
+         ["c435b160eaf7a60e929e09abe6a4b5845e875a07119f7ae6e917bd5c7466a0af", [487]],
+         ["bda763ea1073ad3e1e439ced4b241cd42721dd357ff643597c053530b6e243ab", [488]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -20905,8 +20918,8 @@
        ]}
     ],
     "scripts/test/win32_play.py": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Desktop is a required screenshot role in private play-reference validation, not an installed folder or filesystem operation.", "hits": [
          ["12d9a1b4a94be11769b22658daf6d43e7ac3cf0fcc072285b3604c4f3714c77e", [664]],
          ["584b7e8e07e28e78010688bb879eefa93c15b5be8cccda2aca609133ecafcd36", [665]]
        ]}
@@ -35465,6 +35478,18 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Self-test diagnostic, private type/comment or authored shortcut/PE subsystem sample; no new installed backing or owner path.", "hits": [
          ["5ee451bda785974883c6c582837c7bdb1bd56862eed627ff6bef2c16960559b7", [7]]
+       ]}
+    ],
+    "apps/areatest/link_witness.h": [
+      {"action": "reference", "folders": ["APPLICATIONS"],
+       "reason": "Include of the existing native shortcut codec; no installed pathname or filesystem operation is introduced by this source dependency.", "hits": [
+         ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [10]]
+       ]}
+    ],
+    "src/probes/dos/area_lfn.asm": [
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Read-only DOS fixture uses the guest D: binding of the existing native System compatibility view; never a new physical or installed write path.", "hits": [
+         ["10b709f154692dc16019e1a9572c7ca5343ae1a591bbc9ebfe0feb6b674aa7c6", [105]]
        ]}
     ]
   }
