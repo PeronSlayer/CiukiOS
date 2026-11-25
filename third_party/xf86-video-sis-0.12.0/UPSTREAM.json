@@ -1,0 +1,8 @@
+{
+  "name": "xf86-video-sis",
+  "version": "0.12.0",
+  "url": "https://www.x.org/releases/individual/driver/xf86-video-sis-0.12.0.tar.bz2",
+  "archive_sha256": "119d3f17d53c862ec4bf891ed696a6f1d32cdf8bd11d944a9f0ad24625333a5b",
+  "license": "MIT/X11 and BSD-style; see upstream/COPYING and per-file notices",
+  "import_description": "Complete pristine release, including archive"
+}

@@ -11,4 +11,9 @@ size_t strlen(const char *);
 int strcasecmp(const char *, const char *); /* <strings.h>, "C" locale */
 char *strerror(int);
 int strncasecmp(const char *, const char *, size_t);
+int strcmp(const char *, const char *);
+int strncmp(const char *, const char *, size_t);
+char *strcpy(char *, const char *);
+char *strncpy(char *, const char *, size_t);
+void bzero(void *, size_t);
 #endif

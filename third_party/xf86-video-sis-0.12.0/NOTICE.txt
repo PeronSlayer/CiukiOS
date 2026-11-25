@@ -1,0 +1,4 @@
+X.Org xf86-video-sis 0.12.0
+Copyright Thomas Winischhofer and the other authors named in upstream files.
+The complete release and original notices are retained in upstream/.
+See upstream/COPYING and per-file license notices. CiukiOS adaptations: PATCHES.md.
