@@ -21449,6 +21449,33 @@
          ["ed4a061cf6e37027969a190a4411abc2c2a99b5929f5ac0cc73e62adb951438c", [11]]
        ]}
     ],
+    "sdk/gallium/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["4b31c8b64199f3beb5f193a3ee426dd086dd8f2e911c90292ad4faa6c445c136", [19]],
+         ["5d03b193ffd91dfd2c7eb25a6c47c8f56efca0707fd4556914a6a7d988703ddf", [20]],
+         ["76fb544088da350b610d6c764fe678be89975233541c41d99eb7e840fefb24a4", [80]],
+         ["a12c6aff6135cd9ed35170e8a7ad2accb3152277fe7d49e7652fda388d108418", [173]]
+       ]}
+    ],
+    "sdk/gallium/derive_manifest.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["b412d9a6c13c8f4dbc765b1b148d6ee5b84e86abc931a370fc143a72d0c81650", [19]],
+         ["7105bd7df3df941e4fe020b3b4fc80a844f64062b2af80b3a99fc01d4a5f2ec2", [68]],
+         ["826ae0fef58c01d175db8aa6ca0553a109ac5e1595d3c3a2728135d9462bc401", [80]],
+         ["655687acb28c09950e6a2b6544dcd05bb2d2ac7b2a1bb782a7dc2bc54a745dc3", [82]],
+         ["800b5c2d2eb69a9ab52d980df813054fbb9d5db247d3f979657ed15dac9c988b", [84]],
+         ["d9af50caf7d3d11a85ba03c6875f7f348cd72164d1339ff608e391c135bd5a17", [86]],
+         ["f3431701a40b56a5faf99a3f31b56848ce1432585bc60ed5af9750b1380b44cf", [133]],
+         ["0b65ae54b2357909b338699d093466695351fe8abd6b43cde4f7510ffd243706", [134]],
+         ["45cb3f4417562990b397eef0d5248069524ac124750be117a7bb233fc532d2d5", [138]],
+         ["3a07527b8ab7604adb5066936b2b6812877431b89af60210c9233964b2672dd7", [213]],
+         ["91aaf1cadf8d9d7b014c75775b5665773badca928f47408ef79c67ce94bd54ad", [221]],
+         ["5663a23e121d0c9e6d8f3784ee1539fee99f1182602f49617b91305d4d9f4c15", [278]],
+         ["8cf7939091e6c1585a51209aff97fb1589abffe38d0cd97d783e9b83312d0555", [293]]
+       ]}
+    ],
     "sdk/libciuki/dosvm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
