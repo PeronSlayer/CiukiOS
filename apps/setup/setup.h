@@ -89,8 +89,8 @@ struct st_host {
     int (*release)(void *, char *out, size_t cap);
     int (*read_file)(void *, const char *path, char *buf, size_t cap, size_t *length); /* -EFBIG: too big */
     int (*write_file)(void *, const char *path, const char *buf, size_t length);      /* USB only */
-    int (*copy_file)(void *, const char *from, const char *to, char *buffer, size_t cap); /* bounded streaming, USB destination */
-    int (*make_dir)(void *, const char *path);                                        /* USB only */
+    /* fx-testerlogs round 3: copy_file and make_dir (the raw dated rescue
+     * copy's) are retired with st_rescue_copy; no unfiltered log export. */
     int (*list_dir)(void *, const char *path, char (*names)[64], unsigned cap);
     /* Runs /Programs/hwreport headless (--rescue --text-fd=3) and returns the
      * report text it produced (report_link.h). 0 with the text in buffer and
@@ -228,6 +228,9 @@ struct st_app {
     struct st_repair repair; int repair_state, repair_choice, repair_volumes;
     char repair_letters[8]; char repair_status[200];
     struct st_recovery recovery;            /* fx-bc-st2 */
+    /* fx-testerlogs round 3 (P2-12): a Rescue log collection is running
+     * (the page's Collect button reads Cancel, Esc cancels too). */
+    int collecting; volatile int collect_cancel;
 };
 
 /* app.c */
@@ -259,7 +262,7 @@ enum {
     ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
     ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
-    ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY
+    ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY, ST_DLG_COLLECT
 };
 /* app.c actions shared with pages.c */
 void st_action(struct st_app *, int id);
@@ -322,10 +325,23 @@ void st_view_wheel(struct st_view *, int ticks);
 int st_view_click(struct st_view *, int x, int y);  /* entry index or -1 */
 const char *st_pool(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* rescue.c */
-int st_rescue_copy(struct st_app *, char *result, size_t cap);
 /* fx-testerlogs: CIUKILOG.ZIP (apps/hwreport/bundle.h) from the installed disk to the USB volume:
- * machine, held and profile logs, the raw boot status and black box; published only when complete. */
+ * machine, held and profile logs, the raw boot status and black box; published only when complete.
+ * Round 3 (review-testerlogs-2 P2-11, P2-12): prepare lists the sources (failures recorded),
+ * generates the Hardware Report and plans the archive with its size estimate, writing nothing;
+ * run writes it with progress and Cancel (progress may be NULL) and publishes it; collect does
+ * both without a window (st_rescue_copy is retired: no unfiltered export). */
+struct st_rescue_job;
+int st_rescue_prepare(struct st_app *, struct st_rescue_job **, char *result, size_t cap);
+uint64_t st_rescue_estimate(const struct st_rescue_job *, uint64_t *upper);
+char st_rescue_drive(const struct st_rescue_job *);
+struct hr_bundle_progress;
+int st_rescue_run(struct st_app *, struct st_rescue_job *, const struct hr_bundle_progress *, char *result, size_t cap);
+void st_rescue_free(struct st_rescue_job *);
 int st_rescue_collect(struct st_app *, char *result, size_t cap);
+/* The f9-07 Hardware Report of this computer into a->link_text (0), or a
+ * negative errno with `reason` and a->link_length 0 (report_link.h reasons). */
+int st_rescue_report_fetch(struct st_app *, char reason[ST_LINK_REASON]);
 int st_save_report(struct st_app *, char *result, size_t cap);
 int st_usb_volume(const struct st_app *);   /* index in volumes[] of the first USB FAT volume, or -1 */
 /* accounts.c (sec-user-02): seed recipe and confirmed lost-password repair */
