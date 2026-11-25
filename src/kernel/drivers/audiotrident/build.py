@@ -5,4 +5,4 @@ UNITS = ('native', 'port', 'trident', 'trident_main', 'trident_memory', 'ens1370
 def sources():
     return [HERE / (name + '.c') for name in UNITS]
 def includes():
-    return ['-I', str(HERE / 'compat')]
+    return ['-I', str(HERE / 'compat'), '-I', str(HERE.parents[1] / 'include')]

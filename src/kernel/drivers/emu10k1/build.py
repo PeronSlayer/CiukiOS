@@ -9,4 +9,4 @@ UNITS = ('native', 'port', 'firmware', 'up_emu10k1', 'up_emu10k1_main', 'up_irq'
 def sources():
     return [HERE / (unit + '.c') for unit in UNITS]
 def includes():
-    return ['-I', str(HERE / 'compat')]
+    return ['-I', str(HERE / 'compat'), '-I', str(HERE.parents[1] / 'include')]
