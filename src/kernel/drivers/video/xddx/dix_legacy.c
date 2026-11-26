@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx_objects.h"
 #include "xddx_legacy.h"
+#include "resource.h"
 #include <string.h>
 #define NATIVE_WINDOWS 4096u
 #define NATIVE_HANDLERS 16u
-struct legacy_window { struct legacy_window *next; WindowPtr window; unsigned long owner; };
+struct legacy_window {
+    struct legacy_window *next;
+    WindowPtr window;
+    unsigned long owner;
+    uint64_t client_generation;
+};
 struct legacy_handler { XddxBlockProc block; XddxWakeupProc wakeup; pointer data; unsigned long owner, serial; };
 struct xddx_legacy {
     unsigned screens, windows, window_count, dispatch;
@@ -92,7 +98,8 @@ Bool xddx_legacy_window_init(WindowPtr window)
             return FALSE;
         }
     }
-    *node = (struct legacy_window){d->head, window, (unsigned long)s + 1};
+    *node = (struct legacy_window){d->head, window, (unsigned long)s + 1,
+                                   xddx_client_generation(CLIENT_ID(window->drawable.id))};
     d->head = node;
     d->window_count++;
     return TRUE;
@@ -113,6 +120,29 @@ void xddx_legacy_window_fini(WindowPtr window)
     }
     d->window_count--;
     xfree(node);
+}
+WindowPtr xddx_legacy_lookup(XID id, ClientPtr client)
+{
+    struct xddx_legacy *d = state(FALSE);
+    if (!d || !xddx_client_active(client) || !id || (id & ~(XID)0x5fffffff) ||
+        CLIENT_ID(id) != (unsigned)client->index) return NULL;
+    WindowPtr found = NULL;
+    for (struct legacy_window *n = d->head; n; n = n->next) if (n->window->drawable.id == id) {
+        /* An ambiguous borrowed ID never resolves to an arbitrary window. */
+        if (found || !n->client_generation ||
+            n->client_generation != xddx_client_generation((unsigned)client->index) ||
+            screen_index(n->window->drawable.pScreen) < 0 ||
+            n->window->drawable.type != DRAWABLE_WINDOW) return NULL;
+        found = n->window;
+    }
+    return found;
+}
+Bool xddx_legacy_id_exists(XID id)
+{
+    struct xddx_legacy *d = state(FALSE);
+    for (struct legacy_window *n = d ? d->head : NULL; n; n = n->next)
+        if (n->window->drawable.id == id) return TRUE;
+    return FALSE;
 }
 int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
 {

@@ -87,6 +87,7 @@ typedef struct drm_device {
     drm_device_dma_t *dma;
     drm_map_list_t *maplist;
     const struct dri1_dma_platform *platform;
+    void *server; /* shared native DRI server binding; pins this device */
     struct dri1_device *irq; /* existing core; NULL for no-IRQ modules */
     unsigned generation, owner, buffer_count, buffer_bytes;
     unsigned sarea_offset, sarea_bytes, polls;

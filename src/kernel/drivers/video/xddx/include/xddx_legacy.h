@@ -5,10 +5,13 @@
 int AllocateScreenPrivateIndex(void);
 int AllocateWindowPrivateIndex(void);
 Bool AllocateWindowPrivate(ScreenPtr, int, unsigned);
-/* Caller owns the window, tree and clip. Init/fini borrow it until fini;
+/* Caller owns the window, tree and clip. ID and pScreen stay immutable
+ * between init/fini. Init/fini borrow it until fini;
  * these do not synthesize visibility, grant a lease or free client memory. */
 Bool xddx_legacy_window_init(WindowPtr);
 void xddx_legacy_window_fini(WindowPtr);
+WindowPtr xddx_legacy_lookup(XID, ClientPtr);
+Bool xddx_legacy_id_exists(XID);
 void xddx_legacy_release(unsigned long owner);
 void xddx_legacy_reset(void);
 #define WT_WALKCHILDREN 0

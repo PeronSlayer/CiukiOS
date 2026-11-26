@@ -14,6 +14,7 @@
 #include "xddx_objects.h"
 #include "resource.h"
 #include "xddx_legacy.h"
+#include "xddx_protocol.h"
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -279,6 +280,8 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
     if (!s->open && !s->failed_start) return 0;
+    if (p->historical_dri_backend && (!p->historical_dri_drain ||
+        p->historical_dri_drain(p->historical_dri_backend))) return -EBUSY_;
     if (s->failed_start) {
         /* The owner's stop proof first (fx-ddxintel); then the checked
          * profile's driver restores the snapshot ScreenInit may have left
@@ -286,6 +289,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * leaves the VT as a failed server start does (fx-ddxintel). */
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
         xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
+        if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
         if (p->sv->physical_read) {
             int e = xddx_driver_abort_start(s->scrn);
             if (e || p->fault) return e ? e : result(p);
@@ -303,6 +307,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
         if (p->sv->physical_read && p->fault) return result(p);
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
         xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
+        if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
         /* dix main(): CloseDownExtensions, then CloseScreen at server reset
          * (fx-svga round 2). Drivers restore the saved mode only while the
          * screen still owns the VT (vtSema). */
@@ -310,6 +315,8 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
         if (p->sv->physical_read && p->fault) return result(p);
     }
+    if (p->historical_dri_backend && (!p->historical_dri_detach ||
+        p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
     release_maps(p);
     generation_end(p, s, s->failed_start);
     s->xaa = NULL; s->exa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
@@ -364,12 +371,14 @@ int xddx_destroy(struct xddx *p)
 {
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
-    if (xddx_resources_busy() || xddx_legacy_busy()) return -EBUSY_;
+    if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     int e = xddx_close(p);
     /* A screen that could not be closed keeps the port, its mappings and
      * outstanding resources for a retry (fx-ddxriva checked profile,
      * fx-ddxintel release proof). */
     if (p->current) return e ? e : -EBUSY_;
+    if (p->historical_dri_backend && (!p->historical_dri_detach ||
+        p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
     if (e && p->sv->physical_read) return e;
     release_maps(p);
     /* fx-ddxintel: AGP allocations still bound/retained refuse destruction. */
@@ -396,7 +405,7 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 int xddx_close(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
-    if (xddx_resources_busy() || xddx_legacy_busy()) return -EBUSY_;
+    if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     xddx_wait_begin();
     p->fault = NULL;
     if (p->current) {

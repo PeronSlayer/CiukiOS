@@ -7,6 +7,7 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import tarfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
@@ -14,11 +15,19 @@ VENDOR = ROOT / 'third_party/historical-dri1-ddx/trident'
 DIRECTORY = 'xc/programs/Xserver/GL/dri/'
 
 
-def generate(out):
+def generate(out, native_backend=False):
     view = out / 'historical-dri-server'
     view.mkdir()
+    archive = ROOT / 'third_party/mesa-6.5.3-historical/MesaLib-6.5.3.tar.gz'
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != '4818e4bad10155dcf0507c5290aec38e21aa029a260fd272754baddf23a06caf':
+        raise ValueError('historical DRI protocol archive drift')
+    with tarfile.open(archive) as mesa:
+        for name in ('xf86dristr.h', 'xf86dri.h'):
+            source = mesa.extractfile('Mesa-6.5.3/src/glx/x11/' + name).read().decode()
+            source = re.sub(r'^#include[^\n]*\n', '', source, flags=re.M)
+            (view / name).write_text(source)
     manifest = json.loads((VENDOR / 'UPSTREAM.json').read_text())
-    for name in ('dri.c', 'dri.h', 'dristruct.h', 'sarea.h'):
+    for name in ('dri.c', 'dri.h', 'dristruct.h', 'sarea.h', 'xf86dri.c', 'drimodule.c'):
         entry, = (e for e in manifest['files'] if e['path'] == DIRECTORY + name)
         data = (VENDOR / 'upstream' / DIRECTORY / name).read_bytes()
         if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != entry['git_blob']:
@@ -35,6 +44,8 @@ def generate(out):
             # the 64-bit host oracle instead of truncating them to int.
             replace('typedef int DRIContextType;', 'typedef intptr_t DRIContextType;')
         if name == 'dri.c':
+            replace('static int lockRefCount=0;',
+                    'static int lockRefCount=0;\nstatic Bool DRIExtensionReady = FALSE;')
             replace('    if (DRIGeneration != serverGeneration) {',
                     '''    if (!pScreen || !pDRIInfo || !pDRMFD ||
         pScreen->myNum < 0 || pScreen->myNum >= MAXSCREENS ||
@@ -45,7 +56,14 @@ def generate(out):
         pDRIInfo->maxDrawableTableEntry <= 0 ||
         pDRIInfo->maxDrawableTableEntry > SAREA_MAX_DRAWABLES)
         return FALSE;
-    if (DRIGeneration != serverGeneration) {''')
+    if (DRIGeneration != serverGeneration) {
+        DRIWindowPrivIndex = -1;
+        DRIDrawablePrivResType = DRIContextPrivResType = DRIFullScreenResType = 0;
+        lockRefCount = 0;
+        DRIDrawableValidationStamp = 0;''')
+            replace('''        DRIDrawableValidationStamp = 0;''',
+                    '''        DRIDrawableValidationStamp = 0;
+        DRIExtensionReady = FALSE;''')
             replace('''    if (!pDRIPriv) {
         pScreen->devPrivates[DRIScreenPrivIndex].ptr = NULL;
         return FALSE;
@@ -78,17 +96,43 @@ def generate(out):
     if (DRIInfo->busIdString) xfree(DRIInfo->busIdString);''')
             replace('''    AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv);''',
                     '''    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) return FALSE;''')
+            replace('''    FreeResourceByType(context, DRIContextPrivResType, FALSE);''',
+                    '''    DRIContextPrivPtr contextPriv = LookupIDByType(context, DRIContextPrivResType);
+    if (!contextPriv || contextPriv->pScreen != pScreen) return FALSE;
+    FreeResourceByType(context, DRIContextPrivResType, FALSE);''')
+            start = source.index('void\nDRIReset(void)')
+            end = source.index('\nBool\nDRIQueryDirectRenderingCapable', start)
+            source = source[:start] + '''void
+DRIReset(void)
+{
+    RemoveBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL);
+    DRIExtensionReady = FALSE;
+    /* Screens close after extensions: keep the current screen-private index
+     * until their original CloseScreen callbacks have completed. The next
+     * DRIScreenInit generation resets the extension indexes above. */
+}
+''' + source[end:]
             replace('''    AddResource(id, DRIDrawablePrivResType, (pointer)pWin);''',
                     '''    if (!AddResource(id, DRIDrawablePrivResType, (pointer)pWin)) return FALSE;''')
+            replace('''\t    pDRIDrawablePriv->refCount++;''',
+                    '''            if (pDRIDrawablePriv->refCount >= 4096) return FALSE;
+            *hHWDrawable = pDRIDrawablePriv->hwDrawable;
+\t    pDRIDrawablePriv->refCount++;''')
             replace('''    if ((DRIWindowPrivIndex = AllocateWindowPrivateIndex()) < 0)''',
-                    '''    if (DRIWindowPrivIndex >= 0) return FALSE;
-    if ((DRIWindowPrivIndex = AllocateWindowPrivateIndex()) < 0)''')
+                    '''    if (DRIExtensionReady) return TRUE;
+    if (DRIWindowPrivIndex < 0 && (DRIWindowPrivIndex = AllocateWindowPrivateIndex()) < 0)''')
+            for resource, destructor in (('DRIDrawablePrivResType', 'DRIDrawablePrivDelete'),
+                                         ('DRIContextPrivResType', 'DRIContextPrivDelete'),
+                                         ('DRIFullScreenResType', '_DRICloseFullScreen')):
+                replace(f'    {resource} = CreateNewResourceType({destructor});',
+                        f'    if (!{resource}) {resource} = CreateNewResourceType({destructor});')
             replace('''    for (i = 0; i < screenInfo.numScreens; i++)
     {''', '''    if (!DRIDrawablePrivResType || !DRIContextPrivResType || !DRIFullScreenResType) return FALSE;
     for (i = 0; i < screenInfo.numScreens; i++)
     {''')
             replace('''    RegisterBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL);''',
-                    '''    if (!RegisterBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL)) return FALSE;''')
+                    '''    if (!RegisterBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL)) return FALSE;
+    DRIExtensionReady = TRUE;''')
             # Never index -1 before GetDrawableInfo assigned a table slot.
             replace('''    if ((pDRIDrawablePriv = DRI_DRAWABLE_PRIV_FROM_WINDOW(pWin))) {
 
@@ -100,8 +144,228 @@ def generate(out):
             # dereference on Clang. The original NULL-region semantics stay.
             replace('REGION_INIT(pScreen, &reg, NullBox, 0);',
                     'BoxPtr empty_box = NULL;\n       REGION_INIT(pScreen, &reg, empty_box, 0);')
+            # Original DRM_LOCK hides a libdrm failure and the drawable spin
+            # helper forcibly steals a client's lock. Neither is admissible.
+            start = source.index('static void\nDRISpinLockTimeout(')
+            end = source.index('\nstatic void\nDRILockTree(', start)
+            source = source[:start] + '''static Bool
+DRISpinLockTimeout(drmLock *lock, int val, unsigned long timeout)
+{
+    return gpuhist_dri_try_lock(&lock->lock, (unsigned)val, timeout);
+}
+''' + source[end:]
+            replace('static void\nDRILockTree(', 'static Bool\nDRILockTree(')
+            start = source.index('static Bool\nDRILockTree(')
+            end = source.index('/* It appears that somebody', start)
+            body = source[start:end]
+            body = body.replace('if(!pDRIPriv) return;', 'if(!pDRIPriv || xddx_current->fault) return FALSE;')
+            body = body.replace('    DRIUnlock(pScreen);', '    DRIUnlock(pScreen);\n    if (xddx_current->fault) return FALSE;')
+            body = body.replace('    DRISpinLockTimeout(&pDRIPriv->pSAREA->drawable_lock, 1, 10000); /*10 secs*/',
+                '''    if (!DRISpinLockTimeout(&pDRIPriv->pSAREA->drawable_lock, 1, 500)) {
+        gpuhist_dri_lock_fault(); return FALSE;
+    }''')
+            body = body.replace('    DRILock(pScreen, DRM_LOCK_QUIESCENT|DRM_LOCK_FLUSH_ALL);',
+                '''    DRILock(pScreen, DRM_LOCK_QUIESCENT|DRM_LOCK_FLUSH_ALL);
+    if (xddx_current->fault) {
+        gpuhist_dri_unlock(&pDRIPriv->pSAREA->drawable_lock.lock, 1);
+        return FALSE;
+    }''')
+            body = body.rstrip()
+            if not body.endswith('}'):
+                raise ValueError('historical lock-tree body drift')
+            body = body[:-1] + '    return TRUE;\n}\n\n'
+            source = source[:start] + body + source[end:]
+            replace('\n        DRILockTree(pScreen);', '\n        if (!DRILockTree(pScreen)) return 0;')
+            replace('\n            DRILockTree(pScreen);', '\n            if (!DRILockTree(pScreen)) return;')
+            replace('''\tDRM_SPINUNLOCK(&pDRIPriv->pSAREA->drawable_lock, 1);''',
+                    '''        if (!gpuhist_dri_unlock(&pDRIPriv->pSAREA->drawable_lock.lock, 1)) gpuhist_dri_lock_fault();''')
+            start = source.index('void\nDRILock(ScreenPtr pScreen, int flags)')
+            end = source.index('\nvoid *\nDRIGetSAREAPrivate', start)
+            source = source[:start] + '''void
+DRILock(ScreenPtr pScreen, int flags)
+{
+    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);
+    if (!pDRIPriv || xddx_current->fault) return;
+    if (lockRefCount >= 4096 || ((!lockRefCount || flags) &&
+        drmGetLock(pDRIPriv->drmFD, pDRIPriv->myContext, flags))) {
+        gpuhist_dri_lock_fault(); return;
+    }
+    lockRefCount++;
+}
+
+void
+DRIUnlock(ScreenPtr pScreen)
+{
+    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);
+    if (!pDRIPriv) return;
+    if (lockRefCount <= 0) { gpuhist_dri_lock_fault(); return; }
+    if (lockRefCount == 1 && drmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext)) {
+        gpuhist_dri_lock_fault(); return;
+    }
+    lockRefCount--;
+}
+''' + source[end:]
+            replace('''    DRILock(pScreen, 0);
+    pDRIPriv->grabbedDRILock = TRUE;''', '''    DRILock(pScreen, 0);
+    if (xddx_current->fault) return FALSE;
+    pDRIPriv->grabbedDRILock = TRUE;''')
             replace('printf("maxDrawableTableEntry = %d\\n", pDRIPriv->pDriverInfo->maxDrawableTableEntry);',
                     '/* No unconditional server debug output. */')
+            replace('''    int visNum;
+
+    visual = pScreen->visuals;''', '''    int visNum;
+
+    if (pGLXScreen->generation != serverGeneration || pGLXScreen->numVisuals <= 0 ||
+        !pGLXVis || !pVisualConfigPriv) return FALSE;
+    visual = pScreen->visuals;''')
+            replace('''    int visNum;
+
+    if (pDRIPriv->createDummyCtx''', '''    int visNum;
+
+    if (pGLXScreen->generation != serverGeneration || pGLXScreen->numVisuals <= 0 ||
+        !pGLXVis || !pVisualConfigPriv ||
+        LookupIDByType(context, DRIContextPrivResType)) return FALSE;
+    if (pDRIPriv->createDummyCtx''')
+        if name == 'xf86dri.c':
+            # Never expose uninitialized reply padding or a foreign client's
+            # resource. The protocol isn't a resource-authority boundary.
+            source, count = re.subn(r'(xXF86DRI\w+Reply\s+rep)\s*;', r'\1 = {0};', source)
+            if count != 11:
+                raise ValueError(('historical protocol reply drift', count))
+            replace('''    pScreen = screenInfo.screens[stuff->screen];
+    visual = pScreen->visuals;''', '''    if (!LegalNewID(stuff->context, client)) return BadIDChoice;
+    pScreen = screenInfo.screens[stuff->screen];
+    visual = pScreen->visuals;''')
+            replace('''    if (!DRIDestroyContext( screenInfo.screens[stuff->screen],''',
+                    '''    if (CLIENT_ID(stuff->context) != (unsigned)client->index) return BadAccess;
+    if (!DRIDestroyContext( screenInfo.screens[stuff->screen],''')
+            replace('''    if (!LocalClient(client))
+\treturn DRIErrorBase + XF86DRIClientNotLocal;
+
+    switch (stuff->data)''', '''    if (!LocalClient(client))
+\treturn DRIErrorBase + XF86DRIClientNotLocal;
+
+    /* Every non-query request starts with the screen at wire offset 4.
+     * Never enter an original callback with no initialized DRI screen. */
+    if (stuff->data > X_XF86DRICloseFullScreen) return BadRequest;
+    if (client->req_len < 2) return BadLength;
+    CARD32 screen = ((CARD32 *)client->requestBuffer)[1];
+    Bool capable = FALSE;
+    if (screen >= (unsigned)screenInfo.numScreens || !screenInfo.screens[screen] ||
+        !DRIQueryDirectRenderingCapable(screenInfo.screens[screen], &capable) || !capable)
+        return BadValue;
+
+    switch (stuff->data)''')
+            for call in ('DRICreateDrawable', 'DRIDestroyDrawable', 'DRIGetDrawableInfo',
+                         'DRIOpenFullScreen', 'DRICloseFullScreen'):
+                # All five calls consume the drawable from the native lookup.
+                pattern = r'^(    )(if \(!' + call + r'\(|rep.isFullScreen = ' + call + r'\(|' + call + r'\()'
+                source, count = re.subn(pattern,
+                    r'\1if (pDrawable->pScreen != screenInfo.screens[stuff->screen]) return BadMatch;\n\1\2',
+                    source, flags=re.M)
+                if count != 1:
+                    raise ValueError(('historical drawable screen-check drift', call, count))
+            replace('''    WriteToClient(client, sizeof(xXF86DRIQueryVersionReply), (char *)&rep);''',
+                    '''    if (client->swapped) {
+        swaps(&rep.majorVersion, n); swaps(&rep.minorVersion, n); swapl(&rep.patchVersion, n);
+    }
+    WriteToClient(client, sizeof(xXF86DRIQueryVersionReply), (char *)&rep);''')
+        if name == 'drimodule.c':
+            replace('''    static Bool setupDone = FALSE;''', '''    Bool setupDone = gpuhist_dri_loader_loaded();''')
+            replace('''\tsetupDone = TRUE;''', '''        /* Publish loaded only after transport imports and extension succeed. */''')
+            replace('''\t    LoadExtension(&XF86DRIExt, FALSE);''',
+                    '''            if (!gpuhist_dri_loader_imports(drmSymbols) ||
+                !gpuhist_dri_load_extension(&XF86DRIExt)) {
+                if (errmaj) *errmaj = LDR_NOSUBENT;
+                return NULL;
+            }
+            gpuhist_dri_loader_mark();''')
+            replace('''\t    LoaderReqSymLists(drmSymbols, NULL);''',
+                    '''            if (!gpuhist_dri_loader_imports(drmSymbols)) {
+                if (errmaj) *errmaj = LDR_NOSUBENT;
+                return NULL;
+            }''')
+            replace('''\t    LoaderRefSymbols("noPanoramiXExtension", NULL);''',
+                    '''            if (!gpuhist_dri_loader_symbol("noPanoramiXExtension")) return NULL;''')
+            source = source.replace('driModuleData', 'gpuhist_driModuleData')
+            source = source.replace('XF86DRIExt', 'gpuhist_XF86DRIExt')
+        if native_backend and name.endswith('.c'):
+            # Native provider imports are namespaced, never interposed on
+            # another DDX/libdrm library. All 22 resolve to real services
+            # of the ONE shared DRI1 DMA device.
+            if name == 'xf86dri.c':
+                replace('''        return BadValue;
+
+    switch (stuff->data)''', '''        return BadValue;
+    /* All allocations/resources of this authenticated request belong to
+     * its validated screen. The outer dispatcher restores this scope. */
+    xddx_current->alloc_owner = screen + 1;
+
+    switch (stuff->data)''')
+            if name == 'dri.c':
+                replace('    if (DRIGeneration != serverGeneration) {',
+                    '''    if (!gpuhist_dri_backend_sarea_layout(sizeof(XF86DRISAREARec))) return FALSE;
+    if (DRIGeneration != serverGeneration) {''')
+                replace('xfree(pDRIPriv->hiddenContextStore);',
+                        'xfree(pDRIPriv->hiddenContextStore); pDRIPriv->hiddenContextStore = NULL;', 2)
+                replace('xfree(pDRIPriv->partial3DContextStore);',
+                        'xfree(pDRIPriv->partial3DContextStore); pDRIPriv->partial3DContextStore = NULL;')
+                start = source.index('Bool\nDRIFinishScreenInit(')
+                end = source.index('void\nDRICloseScreen(', start)
+                finish = source[start:end]
+                if finish.count('DRIDestroyContextPriv(pDRIContextPriv);') != 3:
+                    raise ValueError('historical native FinishScreenInit cleanup drift')
+                finish = finish.replace('DRIDestroyContextPriv(pDRIContextPriv);',
+                    'DRIDestroyContextPriv(pDRIContextPriv); pDRIPriv->myContextPriv = NULL;')
+                source = source[:start] + finish + source[end:]
+                # Native resource deletion must be able to refuse before
+                # DIX unlinks the handle or calls the original DDX callback.
+                insertion = source.index('Bool\nDRIExtensionInit(void)')
+                source = source[:insertion] + '''static Bool
+gpuhist_ContextGuard(pointer value, XID id)
+{
+    DRIContextPrivPtr c = value;
+    DRIScreenPrivPtr p = DRI_SCREEN_PRIV(c->pScreen);
+    (void)id;
+    return p && gpuhist_dri_backend_quiescent(p->drmFD);
+}
+static Bool
+gpuhist_DrawableGuard(pointer value, XID id)
+{
+    DrawablePtr d = value;
+    DRIScreenPrivPtr p = DRI_SCREEN_PRIV(d->pScreen);
+    (void)id;
+    return p && gpuhist_dri_backend_quiescent(p->drmFD);
+}
+''' + source[insertion:]
+                replace('''    if (!DRIDrawablePrivResType || !DRIContextPrivResType || !DRIFullScreenResType) return FALSE;''',
+                    '''    if (!DRIDrawablePrivResType || !DRIContextPrivResType || !DRIFullScreenResType) return FALSE;
+    if (!xddx_resource_guard(DRIContextPrivResType, gpuhist_ContextGuard) ||
+        !xddx_resource_guard(DRIDrawablePrivResType, gpuhist_DrawableGuard) ||
+        !xddx_resource_guard(DRIFullScreenResType, gpuhist_DrawableGuard)) return FALSE;''')
+                replace('''    if (pDRIPriv && pDRIPriv->directRenderingSupport) {''',
+                    '''    if (pDRIPriv && pDRIPriv->directRenderingSupport) {
+        if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;''')
+                # The native reserved list uses pinned record storage, so
+                # cleanup never needs a fresh allocation. After idle/revoke
+                # all three stores must still be explicitly released.
+                replace('''\tdrmClose(pDRIPriv->drmFD);
+
+\txfree(pDRIPriv);''', '''        if (drmClose(pDRIPriv->drmFD)) return;
+        xfree(pDRIPriv->hiddenContextStore);
+        xfree(pDRIPriv->partial3DContextStore);
+\txfree(pDRIPriv);''')
+                replace('''    drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv);''',
+                    '''    if (drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv)) {
+        if (!(flags & DRI_CONTEXT_RESERVED)) drmDestroyContext(pDRIPriv->drmFD, hHWContext);
+        xfree(pDRIContextPriv);
+        return NULL;
+    }''')
+                replace('''    FreeResourceByType(context, DRIContextPrivResType, FALSE);
+
+    return TRUE;''', '''    FreeResourceByType(context, DRIContextPrivResType, FALSE);
+    return LookupIDByType(context, DRIContextPrivResType) == NULL;''')
+            source = re.sub(r'\bdrm[A-Z]\w*(?=\s*\()', lambda m: 'gpuhist_' + m[0], source)
         # Native vocabulary/OS services replace the old monolithic includes.
         # All definitions, including fullscreen, tree wrappers and buffer
         # callbacks, remain. Nothing is discarded to obtain link closure.
@@ -109,7 +373,14 @@ def generate(out):
         source = re.sub(r'\bDRI\w*', lambda m: 'gpuhist_' + m[0], source)
         source = source.replace('->devPrivates[', '->legacyPrivates[')
         source = source.replace(', strerror(-err)', ', "native DRM refusal"')
-        if name == 'dri.c':
+        source = source.replace('XFree86DRIExtensionInit', 'gpuhist_XFree86DRIExtensionInit')
+        if name in ('dri.c', 'xf86dri.c'):
             source = '#include "dri_native.h"\n#include "dri.h"\n#include "sarea.h"\n#include "dristruct.h"\n' + source
+        if name == 'xf86dri.c':
+            source = '#define _XF86DRI_SERVER_\n#include "dri_protocol.h"\n' + source
+        if name == 'drimodule.c':
+            source = '#define _XF86DRI_SERVER_\n#include "dri_protocol.h"\n' + source
+        if native_backend and name.endswith('.c'):
+            source = '#include "dri_backend.h"\n' + source
         (view / name).write_text(source)
     return view

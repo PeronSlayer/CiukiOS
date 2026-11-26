@@ -205,6 +205,7 @@ int gpuhist_s3v_dma_command(drm_device_t *d, unsigned owner, unsigned op, void *
 int gpuhist_s3v_dma_close(drm_device_t *d)
 {
     if (!d || d != gpuhist_s3v_active_dma || !d->platform) return -EINVAL;
+    if (d->server) return -EBUSY; /* retain original module state with its live server */
     int e = d->platform->idle(d->platform->ctx);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     /* Cancel the original deferred task before destroying its context. */

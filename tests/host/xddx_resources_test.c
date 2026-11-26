@@ -8,6 +8,7 @@
 #include "xddx_objects.h"
 #include "resource.h"
 #include "xddx_legacy.h"
+#include "xddx_protocol.h"
 
 static struct xddx port, other;
 static unsigned live, attempts, fail, deleted, nested;
@@ -45,6 +46,14 @@ static int destroy(pointer value, XID id)
 }
 static int destroy_b(pointer value, XID id)
 { (void)id; events[count++] = (unsigned)(uintptr_t)value; deleted++; return 1; }
+static Bool guard_allowed;
+static Bool guard(pointer value, XID id)
+{
+    assert(LookupIDByType(id, type_a) == value && xddx_resources_busy());
+    FreeResource(id, RT_NONE); /* mutation during preflight is refused */
+    assert(LookupIDByType(id, type_a) == value);
+    return guard_allowed;
+}
 static void reset(void)
 {
     xddx_current = &port;
@@ -145,6 +154,96 @@ static void legacy(void)
     reset();
     puts("Shared legacy DIX: private rollback, retained windows, bounded tree and reentrant handlers PASS");
 }
+static int request_handler(ClientPtr client)
+{
+    assert(xddx_extensions_busy());
+    assert(xddx_close(&port) == -16 && xddx_destroy(&port) == -16);
+    xddx_extensions_close(); assert(port.extensions);
+    xddx_free_owner(1); assert(port.fault); port.fault = NULL;
+    xddx_free_all(); assert(port.fault); port.fault = NULL;
+    unsigned ignored = 123;
+    assert(xddx_extension_dispatch(client, client->requestBuffer, 4, NULL, 0, &ignored) == BadAccess && !ignored);
+    char bytes[] = "xyz";
+    WriteToClient(client, 3, bytes);
+    return client->noClientException;
+}
+static void protocol_and_visuals(void)
+{
+    ClientRec client = {.index = 7}, alien = {.index = 8};
+    assert(InitClientResources(&client) && InitClientResources(&alien));
+    ScreenPtr screen = &port.screens[0].screen; screen->myNum = 0;
+    struct _WindowStub window = {.drawable = {.id = FakeClientID(7), .pScreen = screen}};
+    window.drawable.id &= ~SERVER_BIT; /* actual frontend-created client XID */
+    assert(xddx_legacy_window_init(&window));
+    assert(!LegalNewID(window.drawable.id, &client));
+    WindowPtr found = NULL;
+    assert(dixLookupWindow(&found, window.drawable.id, &client, DixGetAttrAccess) == Success && found == &window);
+    assert(dixLookupWindow(&found, window.drawable.id, &alien, DixGetAttrAccess) == BadWindow && !found);
+    assert(dixLookupWindow(&found, window.drawable.id, &client, 0) == BadAccess && !found);
+    ClientRec forged = client;
+    assert(!xddx_client_active(&forged)); FreeClientResources(&forged); assert(xddx_client_active(&client));
+    struct _WindowStub duplicate = window; memset(duplicate.legacyPrivates, 0, sizeof(duplicate.legacyPrivates));
+    assert(xddx_legacy_window_init(&duplicate));
+    assert(!xddx_legacy_lookup(window.drawable.id, &client));
+    xddx_legacy_window_fini(&duplicate);
+    assert(xddx_legacy_lookup(window.drawable.id, &client) == &window);
+    FreeClientResources(&client); assert(InitClientResources(&client));
+    assert(!xddx_legacy_lookup(window.drawable.id, &client)); /* a recycled index inherits no windows */
+    assert(!LegalNewID(window.drawable.id, &client));
+    xddx_legacy_window_fini(&window);
+    assert(LegalNewID(window.drawable.id, &client));
+    assert(xddx_legacy_window_init(&window));
+    assert(xddx_legacy_lookup(window.drawable.id, &client) == &window);
+    ExtensionEntry *extension = AddExtension("native-test", 3, 2, request_handler, request_handler, NULL, StandardMinorOpcode);
+    assert(extension && extension->eventBase == 64 && extension->eventLast == 67 &&
+           extension->errorBase == 128 && extension->errorLast == 130);
+    assert(!AddExtension("native-test", 0, 0, request_handler, request_handler, NULL, StandardMinorOpcode));
+    assert(!AddExtension("bad", -1, 0, request_handler, request_handler, NULL, StandardMinorOpcode));
+    xReq request = {(CARD8)extension->base, 0, 1}; unsigned written;
+    char reply[4] = {1, 1, 1, 1};
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == BadRequest && !written);
+    assert(xddx_extension_enable("native-test"));
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == Success && written == 4);
+    assert(!memcmp(reply, "xyz\0", 4) && !client.requestBuffer && !client.req_len);
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 3, &written) == BadAlloc && !written);
+    fail = attempts + 1;
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == BadAlloc && !written);
+    fail = 0;
+    xddx_current = &other;
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == BadAccess);
+    xddx_current = &port;
+    request.length = 2;
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == BadLength);
+    request.length = 1; request.reqType = 127;
+    assert(xddx_extension_dispatch(&client, &request, 4, reply, 4, &written) == BadRequest);
+    VisualRec visual = {.vid = 9, .class = 4, .nplanes = 16, .redMask = 0xf800, .greenMask = 0x7e0, .blueMask = 31};
+    screen->visuals = &visual; screen->numVisuals = 1;
+    __GLXvisualConfig config = {.vid = (VisualID)-1, .class = 4, .rgba = TRUE, .bufferSize = 16,
+                               .redMask = 0xf800, .greenMask = 0x7e0, .blueMask = 31};
+    void *private = &window;
+    unsigned baseline = live;
+    port.alloc_owner = 1;
+    for (unsigned i = 1; i <= 2; i++) {
+        fail = attempts + i; GlxSetVisualConfigs(1, &config, &private);
+        assert(!port.glx[0].pGlxVisual && live == baseline);
+    }
+    fail = 0; GlxSetVisualConfigs(1, &config, &private);
+    VisualID id = 10;
+    assert(!xddx_glx_bind(screen, &id, 1) && !port.glx[0].numVisuals && port.glx[0].pending == 1);
+    id = 9; visual.redMask = 0;
+    assert(!xddx_glx_bind(screen, &id, 1)); visual.redMask = 0xf800;
+    assert(xddx_glx_bind(screen, &id, 1) && port.glx[0].numVisuals == 1);
+    assert(port.glx[0].pGlxVisual != &config && port.glx[0].pVisualPriv[0] == &window);
+    assert(!xddx_glx_bind(screen, &id, 1));
+    serverGeneration++; assert(port.glx[0].generation != serverGeneration);
+    xddx_free_owner(1); assert(!port.glx[0].pGlxVisual);
+    FreeClientResources(&client);
+    assert(!xddx_legacy_lookup(window.drawable.id, &client));
+    FreeClientResources(&alien);
+    reset();
+    assert(!port.extensions && !port.extension_dispatch);
+    puts("Native extension/GLX frontend: client identity, bounded copies/padding, reentry, OOM, visuals and namespace isolation PASS");
+}
 int main(void)
 {
     port.sv = other.sv = &services;
@@ -223,6 +322,22 @@ int main(void)
     for (unsigned i = 11; i < 64; i++) assert(CreateNewResourceType(destroy) == i);
     assert(!CreateNewResourceType(destroy));
     reset();
+    type_a=CreateNewResourceType(destroy);
+    assert(InitClientResources(&client) && xddx_resource_guard(type_a, guard));
+    XID guarded=FakeClientID(7);
+    port.alloc_owner=1;
+    assert(AddResource(guarded, type_a, (pointer)99));
+    unsigned pinned=live;
+    FreeResource(guarded, RT_NONE);
+    xddx_free_owner(1); xddx_free_all();
+    assert(live == pinned && !deleted && LookupIDByType(guarded, type_a) == (pointer)99);
+    FreeClientResources(&client);
+    assert(xddx_client_closing(&client) && !InitClientResources(&client));
+    guard_allowed=TRUE;
+    FreeClientResources(&client);
+    assert(!xddx_client_closing(&client) && deleted == 1 && !xddx_resources_pending(1));
+    reset();
+    protocol_and_visuals();
     legacy();
     xddx_current = NULL;
     puts("Shared native DIX resources: clients, types, mutation, OOM, limits and teardown PASS");

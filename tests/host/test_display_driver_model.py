@@ -137,7 +137,10 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/historical/s3v_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/trident_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/s3v_dma.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+            'drivers/video/historical/dri_frontend.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+            'drivers/video/historical/dri_backend.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/drm/dri1_dma.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+            'drivers/video/drm/dri1_server.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
         }
         hold_text = {'docs/design/i740-ddx-port.md': 'compiled only by host and target-object tests until admission',
                      'docs/design/gpu-historical-ports.md': 'It is not linked or registered by the production build.'}

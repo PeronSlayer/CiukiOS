@@ -65,6 +65,21 @@ ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*Mai
                              unsigned short (*MinorOpcodeProc)(ClientPtr));
 ExtensionEntry *CheckExtension(const char *extname);
 unsigned short StandardMinorOpcode(ClientPtr);
+/* Serialized native frontend only: request/reply buffers are kernel-owned.
+ * The request is copied/aligned before a handler may modify it. ClientPtr
+ * must be the live identity registered by the authenticated frontend.
+ * The caller establishes display ownership separately. Replies are bounded
+ * and X11-padded; no socket transport or user pointer is accepted here. */
+int xddx_extension_dispatch(ClientPtr, const void *request, unsigned bytes,
+                            void *reply, unsigned capacity, unsigned *written);
+/* Audited native providers opt in explicitly. Other historical extension
+ * registrations remain undispatchable, as before this frontend existed. */
+Bool xddx_extension_enable(const char *name);
+Bool xddx_extensions_busy(void);
+/* Borrowed authenticated ClientPtr only during native extension dispatch.
+ * The kernel transport maps it to a real process/file; its index is not
+ * a process identity. NULL for internal server work. */
+ClientPtr xddx_extension_client(void);
 
 /* randrstr.h (Rotation, RRSendConfigNotify) and damage.h
  * (DamageDamageRegion in xddx_dix.h) are the shared headers of that name. */

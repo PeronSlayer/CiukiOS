@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx_objects.h"
 #include "resource.h"
+#include "xddx_legacy.h"
 
 #define NATIVE_TYPES 64u
 #define NATIVE_RESOURCES 4096u
@@ -18,8 +19,10 @@ struct resource_entry {
 struct xddx_resource_db {
     struct resource_entry *head;
     DeleteType destructors[NATIVE_TYPES];
+    Bool (*guards[NATIVE_TYPES])(pointer, XID);
     unsigned types, count, draining, dispatch;
-    struct { Bool live, closing; XID serial; } clients[NATIVE_CLIENTS];
+    Bool guard;
+    struct { Bool live, closing; XID serial; ClientPtr identity; uint64_t generation; } clients[NATIVE_CLIENTS];
 };
 static struct xddx_resource_db *database(Bool create)
 {
@@ -44,19 +47,57 @@ static Bool valid_id(XID id)
 RESTYPE CreateNewResourceType(DeleteType destructor)
 {
     struct xddx_resource_db *db = database(TRUE);
-    if (!db || !destructor || db->draining || db->types == NATIVE_TYPES) return RT_NONE;
+    if (!db || !destructor || db->draining || db->guard || db->types == NATIVE_TYPES) return RT_NONE;
     RESTYPE type = db->types++;
     db->destructors[type] = destructor;
     return type;
 }
+Bool xddx_resource_guard(RESTYPE type, Bool (*guard)(pointer, XID))
+{
+    struct xddx_resource_db *db = database(FALSE);
+    RESTYPE index = type & TypeMask;
+    if (!db || db->guard || db->dispatch || db->draining || index >= db->types || !db->destructors[index]) return FALSE;
+    db->guards[index] = guard;
+    return TRUE;
+}
 Bool InitClientResources(ClientPtr client)
 {
     struct xddx_resource_db *db = database(TRUE);
-    if (!db || db->draining || !client || client->index < 0 ||
+    if (!db || db->draining || db->guard || db->dispatch || !client || client->index < 0 ||
         client->index >= (int)NATIVE_CLIENTS || db->clients[client->index].live ||
-        db->clients[client->index].closing) return FALSE;
+        db->clients[client->index].closing || db->clients[client->index].generation == UINT64_MAX) return FALSE;
     db->clients[client->index].live = TRUE;
+    db->clients[client->index].identity = client;
+    db->clients[client->index].generation++;
     return TRUE;
+}
+Bool xddx_client_active(ClientPtr client)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    return db && client && client->index > 0 && client->index < (int)NATIVE_CLIENTS &&
+        db->clients[client->index].live && !db->clients[client->index].closing &&
+        db->clients[client->index].identity == client;
+}
+Bool xddx_client_closing(ClientPtr client)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    return db && client && client->index > 0 && client->index < (int)NATIVE_CLIENTS &&
+        db->clients[client->index].closing && db->clients[client->index].identity == client;
+}
+Bool LegalNewID(XID id, ClientPtr client)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!xddx_client_active(client) || !valid_id(id) || (id & SERVER_BIT) ||
+        CLIENT_ID(id) != (unsigned)client->index) return FALSE;
+    for (struct resource_entry *r = db->head; r; r = r->next) if (r->id == id) return FALSE;
+    if (xddx_legacy_id_exists(id)) return FALSE;
+    return TRUE;
+}
+uint64_t xddx_client_generation(unsigned index)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    return db && index < NATIVE_CLIENTS && db->clients[index].live && !db->clients[index].closing ?
+        db->clients[index].generation : 0;
 }
 static DeleteType destructor_for(struct xddx_resource_db *db, RESTYPE type)
 {
@@ -69,9 +110,9 @@ Bool AddResource(XID id, RESTYPE type, pointer value)
     DeleteType destructor = destructor_for(db, type);
     /* Invalid registrations are programming errors, reported by refusal,
      * never FatalError. Only allocation failure consumes a valid value. */
-    if (!db || db->draining || !valid_id(id) || !destructor ||
+    if (!db || db->draining || db->guard || !valid_id(id) || !destructor ||
         (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN)) ||
-        !db->clients[CLIENT_ID(id)].live) return FALSE;
+        !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing) return FALSE;
     for (struct resource_entry *r = db->head; r; r = r->next)
         if (r->id == id && r->type == type) return FALSE;
     struct resource_entry *r = db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
@@ -92,9 +133,16 @@ pointer LookupIDByType(XID id, RESTYPE type)
 /* Unlink before invoking arbitrary extension code. A callback can delete
  * other resources, allocate, or recursively free this ID. Keep no cursor
  * into a list a callback may have modified. */
-static void remove_entry(struct xddx_resource_db *db, struct resource_entry **link, Bool skip)
+static Bool remove_entry(struct xddx_resource_db *db, struct resource_entry **link, Bool skip)
 {
     struct resource_entry *r = *link;
+    Bool (*guard)(pointer, XID) = db->guards[r->type & TypeMask];
+    if (!skip && guard) {
+        db->guard = TRUE;
+        Bool allowed = guard(r->value, r->id);
+        db->guard = FALSE;
+        if (!allowed) return FALSE;
+    }
     *link = r->next;
     db->count--;
     DeleteType destructor = destructor_for(db, r->type);
@@ -102,47 +150,49 @@ static void remove_entry(struct xddx_resource_db *db, struct resource_entry **li
     XID id = r->id;
     xfree(r);
     if (!skip && destructor) { db->dispatch++; destructor(value, id); db->dispatch--; }
+    return TRUE;
 }
 void FreeResourceByType(XID id, RESTYPE type, Bool skip)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || !valid_id(id)) return;
+    if (!db || db->guard || !valid_id(id)) return;
     for (struct resource_entry **link = &db->head; *link; link = &(*link)->next)
         if ((*link)->id == id && (*link)->type == type) { remove_entry(db, link, skip); return; }
 }
 void FreeResource(XID id, RESTYPE skip_type)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || !valid_id(id)) return;
+    if (!db || db->guard || !valid_id(id)) return;
     db->draining++;
     for (;;) {
         struct resource_entry **link = &db->head;
         while (*link && (*link)->id != id) link = &(*link)->next;
         if (!*link) break;
-        remove_entry(db, link, (*link)->type == skip_type);
+        if (!remove_entry(db, link, (*link)->type == skip_type)) break;
     }
     db->draining--;
 }
 void FreeClientResources(ClientPtr client)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || !client || client->index < 0 || client->index >= (int)NATIVE_CLIENTS ||
-        db->clients[client->index].closing) return;
+    if (!db || db->guard || db->dispatch || (!xddx_client_active(client) && !xddx_client_closing(client))) return;
     /* Refuse new resources for this client before invoking any destructor. */
-    db->clients[client->index].live = FALSE;
     db->clients[client->index].closing = TRUE;
     for (;;) {
         struct resource_entry **link = &db->head;
         while (*link && CLIENT_ID((*link)->id) != (unsigned)client->index) link = &(*link)->next;
         if (!*link) break;
-        remove_entry(db, link, FALSE);
+        if (!remove_entry(db, link, FALSE)) return; /* identity/records retained; caller must retry */
     }
     db->clients[client->index].closing = FALSE;
+    db->clients[client->index].live = FALSE;
+    db->clients[client->index].identity = NULL;
 }
 XID FakeClientID(int client)
 {
     struct xddx_resource_db *db = database(TRUE);
-    if (!db || db->draining || client < 0 || client >= (int)NATIVE_CLIENTS || !db->clients[client].live) return 0;
+    if (!db || db->draining || db->guard || client < 0 || client >= (int)NATIVE_CLIENTS ||
+        !db->clients[client].live || db->clients[client].closing) return 0;
     /* Never wrap a namespace within one client lifetime, even after deletion.
      * This prevents a stale callback/reference acquiring a later object. */
     if (db->clients[client].serial == RESOURCE_ID_MASK) return 0;
@@ -151,28 +201,35 @@ XID FakeClientID(int client)
 void xddx_resources_release(unsigned long owner)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || db->dispatch) return;
+    if (!db || db->dispatch || db->guard) return;
     db->draining++;
     for (;;) {
         struct resource_entry **link = &db->head;
         while (*link && owner != ~0ul && (*link)->owner != owner) link = &(*link)->next;
         if (!*link) break;
-        remove_entry(db, link, FALSE);
+        if (!remove_entry(db, link, FALSE)) break;
     }
     db->draining--;
 }
 void xddx_resources_reset(void)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || db->dispatch || db->draining) return;
+    if (!db || db->dispatch || db->draining || db->guard) return;
     xddx_resources_release(~0ul);
     /* Only reset when callbacks have returned. Recursive reset is refused. */
-    if (db->draining) return;
+    if (db->draining || db->head) return;
     xddx_current->resource_db = NULL;
     xfree(db);
 }
 Bool xddx_resources_busy(void)
 {
     struct xddx_resource_db *db = database(FALSE);
-    return db && (db->dispatch || db->draining);
+    return db && (db->dispatch || db->draining || db->guard);
+}
+Bool xddx_resources_pending(unsigned long owner)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    for (struct resource_entry *r = db ? db->head : NULL; r; r = r->next)
+        if (owner == ~0ul || r->owner == owner) return TRUE;
+    return FALSE;
 }

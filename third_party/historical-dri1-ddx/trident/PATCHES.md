@@ -54,3 +54,74 @@ It is not included in a production recipe. Actual GLX registration, original
 DDX/DRM binding, generation reset, full error-retention/lock audit, SAREA and
 display-owner/D5 execution remain open. No model operation grants a runtime
 hardware lease and no successful DRM stub is added to the kernel.
+
+## Round 12: complete protocol/loader native view
+
+The generator additionally verifies and builds the entire original xf86dri.c
+and drimodule.c units. Wire declarations are extracted from the original
+SHA-256-checked Mesa archive. No original byte changes. The build copy uses
+private dri_protocol.h for the existing native client/window/extension
+vocabulary and namespaces the module's data and extension entry as well as
+all original DRI names. Native loader services require a live generation-bound
+provider and all 22 original DRM imports; name-only module success is absent.
+Native client/window lookup retains client identity and lifetime generation,
+rejects recycled-client windows and prevents context/window ID collisions.
+The real native extension/GLX services are shared with every DDX port.
+
+CiukiOS build-copy additions: initialize every protocol reply; swap version
+fields as well as sequence/length; validate context namespace/new IDs and
+drawable screens; reject non-query requests without an initialized DRI screen;
+validate GLX generation and refuse duplicate contexts; return the existing
+drawable token on repeated creation and bound its reference count; make
+extension allocation/registration retryable and initialization idempotent;
+unregister handlers in reset and refresh indexes on the next generation;
+replace the original loader's process-global setupDone with native generation
+state and validate all imports before publishing load success.
+
+The original forced drawable-spin-lock takeover is replaced by bounded
+compare/exchange (4096 attempts, at most 500 ms), never overwriting another
+party's token. Failed acquire/unlock latches the native server fault and
+preserves the lock reference; failed tree acquisition returns before lower
+callbacks and post-validation never releases an unacquired lock. DRM lock
+calls are checked directly instead of using libdrm macros that hide errors.
+This does not fix original ignored DRM cleanup failures or supply GPU drain,
+mapping revocation, pinned BO authority, quarantine or a 2D handback proof.
+
+The no-section-GC host gate links all three original units plus native glue,
+checks every strong symbol against every actual shared server object, and
+compiles all four units for i686 with identical exports and the no-FPU audit.
+It exercises two complete generations, real shared visual registration,
+protocol and loader refusal/retry, client isolation/death and lock failure.
+DRM is still an explicitly labelled host model; original DDX/runtime binding
+and full D5 admission remain open. No historical provider is enabled by the
+production build, and no snapshot/archive/notice/hash is changed.
+
+## Round 12: actual native DRI1 server imports
+
+`dri_server.py` additionally supports an explicit native backend build view.
+It retains all three entire original units, namespaces their 22 DRM calls
+to `gpuhist_drm*`, and resolves the unchanged loader import strings to the
+actual adapter on the shared DRI1 DMA/SAREA device. It does not substitute
+these imports into other ports or instantiate a DRM template. No original
+byte, archive, manifest, notice or hash changes.
+
+The native view refuses a kernel/server SAREA private-offset mismatch before
+DRIScreenInit opens or allocates anything. This does not alias or convert
+the two incompatible ViRGE private-record revisions.
+
+Checked native-only additions: guard context/drawable/fullscreen resources
+before DIX unlink/destruction; preflight screen close with idle/revoke;
+check context-tag attachment and final DRM close; return failure for retained
+context deletion; free hidden and partial context stores after close; clear
+their failure-path pointers and the destroyed server-context pointer; scope
+protocol allocations to the validated screen. These changes are required
+for native resource retention and Trident's actual HIDE_X_CONTEXT path.
+Every new function is CiukiOS platform/lifetime glue, not rendering code.
+
+The native gate exercises all 22 real imports and the whole original module
+for `s3v`/KERNEL_SWAP and `trident_dri`/HIDE_X_CONTEXT, with real native GLX,
+protocol and process-versus-X-client identity, busy client/screen cleanup,
+revocation retry, corrupt shared lock and three Trident setup OOM rollbacks.
+The outer allocator/idle/auth/revoke/device services are a host fixture;
+actual family MMIO/BO/registry binding and D5 admission are still pending.
+The former fixture-only gate remains an independent regression gate.

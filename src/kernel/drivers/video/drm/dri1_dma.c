@@ -103,6 +103,7 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
 int dri1_dma_close(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
+    if (d->server) return -EBUSY;
     int e = d->touched ? d->platform->idle(d->platform->ctx) : 0;
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     /* The family destroys dev_private after this same idle proof. */

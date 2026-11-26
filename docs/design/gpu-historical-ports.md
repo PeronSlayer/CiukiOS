@@ -7,6 +7,22 @@ it does not turn unfinished upstream code into qualified hardware support.
 
 ## Sources and platform contract
 
+The next Round 12 continuation follows the retained `xf86dri.c` and
+`drimodule.c` at the Trident pin above, and the wire records in the original
+Mesa archive's `src/glx/x11/xf86dristr.h`/`xf86dri.h`. Online fetches of the
+pinned units and release archives returned cache misses; the retained bytes
+are the implementation reference. The DRI project's
+[ViRGE](https://dri.freedesktop.org/wiki/S3Virge/) and
+[Trident](https://dri.freedesktop.org/wiki/Trident/) status pages remain
+readable and explicitly describe unfinished drivers and locking defects.
+Decision: retain the whole loader/protocol units and their local-client
+restriction, add bounded native extension dispatch and copied replies on the
+existing server, and resolve windows only in the authenticated native client
+namespace. Neither a protocol opcode nor an XID authenticates a display lease.
+GLX visual records belong to the current server/screen generation and must
+match actual screen visuals; no host-global borrowed table is a runtime
+registration. These shared services do not by themselves admit GPU commands.
+
 Round 12 continuation: the matching historical DRI providers require real
 `CreateNewResourceType`, `AddResource`, `FreeResourceByType`, client teardown
 and lookup services before their screen callbacks can be connected. The
@@ -41,34 +57,67 @@ The block/wakeup dispatcher follows the registration/reverse-registration
 ordering in original `dix/dixutils.c`; mutations take effect safely on a
 snapshot of registration identities, and tree traversal has a hard visit bound.
 
-`historical/dri_server.py` now generates a **whole**, namespaced compilation
-view of the retained Trident revision's `dri.c`, `dri.h`, `dristruct.h` and
-`sarea.h`, verifying original Git blobs first. The complete 47-export DRI
-module links without section removal against the actual shared native DIX
-services and a separately labelled host DRM model. The host gate exercises
-screen init/finish/close, real DRIInfoRec context and buffer callbacks, GLX
-visual-ID refusal/matching, drawable table assignment/clip stamps, transitions,
-client death and screen-init transport/OOM cleanup. The i686 object has the
-same exports and no FPU instructions. No original byte or source inventory
-hash changes. The old DRIContextType widens to intptr_t only for the host
-view; on i386 it remains the original int-sized callback token. Extension
-protocol version 4.1.0 is checked against Mesa 6.5.3's original
-`src/glx/x11/xf86dristr.h`, not inferred from DRIInfo version 5.4.
+`historical/dri_server.py` generates **whole**, namespaced compilation views
+of the retained Trident revision's `dri.c`, `xf86dri.c`, `drimodule.c` and the
+complete matching DRI headers, verifying all six original Git blobs first.
+The two wire headers come from the SHA-256-checked original Mesa archive.
+All three translation units and native `dri_frontend.c` link without section
+removal against the actual shared native DIX/GLX/extension services and a
+separately labelled host DRM model. All 60 native exports survive, with the
+same i686 export set and no FPU instructions. The old DRIContextType widens
+to intptr_t only for the host view; on i386 it remains the original int-sized
+callback token. Protocol version 4.1.0 comes from the original wire header,
+not the newer DRIInfo 5.4 record. No original byte or inventory hash changes.
 
-The generated module remains outside production recipes. Its explicit
-adaptations are enumerated in the historical DDX PATCHES records. This is
-the whole `dri.c` unit, not the complete DRI server runtime: the preserved
-`drimodule.c` loader and `xf86dri.c` protocol units are not built/bound by this
-gate. The host supplies its visual table and
-DRM model, whereas production still needs authenticated display-owner DRM
-operations, real GLX visual registration, original DDX binding, per-generation
-extension reset, checked DRM-error retention and bounded lock/teardown paths.
-In particular the old forced drawable-lock takeover and ignored cleanup
-failures must not reach production. Native screen/private/resource support
-and a whole original-unit host port do not admit either historical GPU or
-authorize any user MMIO mapping. The colour-only D5 decoders, SAREA
-conversion/ownership, flush/idle/revoke/quarantine and safe 2D handback still
-need their actual runtime binding.
+The production shared server now retains extension dispatch callbacks and
+allocates real bounded error/event ranges. Each audited native provider must
+explicitly enable its extension; all other registrations stay undispatchable.
+Dispatch accepts only a live registered ClientPtr identity, copies/aligned
+requests (up to 64 KiB), checks length before any handler and bounds replies
+with zero X11 padding. Failure publishes no partial reply. Dispatch, teardown
+and allocator reentry are mutually excluded. Native window lookup resolves
+only unambiguous borrowed windows in that client's namespace and supports
+attribute-read access; client indexes copied into another record are refused.
+Borrowed windows retain the native client's lifetime generation; recycling a
+client slot exposes none of its earlier windows. New context IDs also refuse
+IDs still reserved by borrowed windows, including stale or ambiguous records.
+This is a private kernel frontend, not an X socket or guest-memory transport.
+
+`xddx/glx.c` copies DDX configuration templates and the array of borrowed
+private values into screen-owned storage. The native frontend must install
+actual ScreenRec visuals, then bind one unique visual ID per template.
+Publication is transactional and checks generation, masks, class and depth;
+DRI refuses absent/stale GLX records. Up to 256 RGBA visuals are supported.
+No desktop-to-native window/clip adapter or automatic visual synthesis is
+implied. Real DDX registration must still call this interface at runtime.
+
+The original loader now checks a generation-bound, live display-owner
+provider and all 22 DRM imports before enabling the original protocol.
+Missing imports and AddExtension OOM refuse and can be retried; extension
+resources/handlers initialize once, reset unregisters handlers, and the next
+generation resets its indexes. Protocol replies are initialized, swapped
+version fields are correct, context IDs must belong to the calling client,
+and drawable/context destruction cannot cross screens or clients. Repeated
+drawable creation returns the existing hardware token with a bounded count.
+
+The native view replaces the original drawable-lock forced takeover with
+compare/exchange, at most 4096 attempts and 500 ms (both bounds apply).
+Wrong-owner unlock leaves the lock unchanged. DRM lock/unlock failures retain
+the lock reference and latch the server fault; no lower tree callback runs
+after failed acquisition. This is a failure latch, not registry quarantine or
+proof of device idle. The original close/destructor paths still ignore some
+DRM failures and require owner preflight and error-retention binding.
+
+The generated provider and `historical/dri_frontend.c` remain outside
+production recipes. It is not linked or registered by the production build.
+The host gate exercises both complete generations, native visual registration,
+loader/import/OOM retry, original callbacks, malformed/swapped protocol,
+client isolation/death and bounded lock failures. This does not authenticate
+a display lease or supply runtime DRM operations: the model is still the
+only DRM provider. Original DDX binding, actual window/clip/visual frontend,
+DRM mapping/context/lock/SIGIO services, complete D5/resource checking, SAREA
+conversion/ownership, flush/idle/revoke/quarantine and safe 2D handback remain
+required before GPU admission. No user MMIO/DMA authority is added.
 
 The [Mesa 6.5.3 release](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)
 contains the complete `s3v` and `trident` drivers and their matching Mesa core.
@@ -219,10 +268,10 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider (60 exports), shared native GLX/window/protocol services, two-generation and bounded-lock tests; actual 22-import adapter on the shared DMA/SAREA device, kernel context/tag/file ownership, guarded client/screen teardown and idle/revoke retry; shared DRI screen/context lifetimes; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, historical xddx/DRM binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 22-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, original DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -1066,3 +1115,93 @@ register bytes or renderer are claimed from catalogue snippets. The readable
 290618-002 datasheet above remains a separate document. SourceForge's
 `utah-glx-nvworks-src.tar.gz` payload also fails shell DNS resolution; no
 archive or source files were added from metadata.
+
+## Round 12: native DRI imports on the shared DMA device
+
+The pinned [DRI server](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/GL/dri/dri.c),
+[Trident DDX](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c)
+and [ViRGE DDX](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dri.c)
+are the callback/loader reference. Online requests returned cache misses;
+the retained, blob-verified originals were inspected instead. In particular,
+Trident's real kernel name is `trident_dri` and its swap method is
+`DRI_HIDE_X_CONTEXT`; ViRGE names `s3v`. Testing a fictional driver with only
+`DRI_KERNEL_SWAP` does not exercise Trident's setup or callback lifetime.
+
+The pinned DRM [context](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/drm_context.h),
+[map](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/drm_bufs.h)
+and [lock](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/drm_lock.h)
+units define reserved kernel context zero, SHM containing the lock, context
+flags and lock identity. Their retained originals were inspected; those web
+requests also returned cache misses. The current `linuxdrm/device.c` refuses
+`DRIVER_LEGACY` because its Linux core has CONFIG_DRM_LEGACY off. Decision:
+extend the existing shared DRI1 DMA device, rather than instantiate another
+historical DRM template or pretend this modern bridge can bind these modules.
+[Linux's DRM lifetime guidance](https://www.kernel.org/doc/html/v6.1/gpu/drm-internals.html)
+also requires retaining objects visible to clients through teardown.
+
+`drm/dri1_server.c` implements server-side contexts, tags, flags, drawable
+tokens and bounded lock operations on the **same** `drm_device_t` and its
+kernel-created SHM. The DMA device pins the server binding; both generic
+DMA close and original ViRGE module close refuse before destroying anything
+while it exists. There is no PCI probe, second allocator, DMA queue or IRQ
+owner. The owner supplies immutable generation/framebuffer identity, an
+actual magic authentication lookup and a client-alias revoke proof. A real
+transport must map the borrowed `xddx_extension_client()` pointer to its
+authenticated process/file identity; the X client index is not that identity.
+Context ownership can then serve `dri1_dma_platform.context` directly.
+
+Native DRIScreenInit also checks its actual `sizeof(XF86DRISAREARec)` against
+the DMA device's private offset before opening or allocating screen state.
+The test refuses a four-byte mismatch with unchanged fd/allocation ledgers.
+This is a checked shared-prefix identity, not the still-needed 608/616-byte
+ViRGE private-record conversion and synchronization.
+
+`historical/dri_backend.c` implements and resolves all 22 original libdrm
+imports through this record. Its generation/port-bound handle never replaces
+live owner checks. Map requests accept only the device's existing 8192-byte
+lock/SAREA and an exact framebuffer descriptor; no raw register/framebuffer
+client mapping is provided. Reserved-context lists use pinned adapter storage,
+so teardown needs no allocation. Native context swaps invoke the original
+callback synchronously under the display reservation, not a Unix signal or
+new interrupt handler. The handler APIs retain libdrm's boolean 1/0 convention.
+The kernel context stays reserved; ordinary context IDs do not wrap or reuse
+within a binding. Failed lock CAS never takes another party's token.
+
+Full close first stops admission, proves hardware idle, then revokes every
+client alias. Failure quarantines the shared DMA record and preserves all
+storage, tags and callback records. Cleanup authority survives generation
+loss. Only after both proofs may teardown discard a dead/corrupt client's
+lock word. Ordinary context deletion drains without closing other clients.
+
+The production shared X server now honors drain/detach hooks before closing
+extensions, unmapping screen resources, freeing the allocator or advancing
+the generation. Optional DIX guards run before unlinking a GPU resource.
+A failed client cleanup retains the original client identity, denies new
+requests and leaves records pinned for explicit retry. The frontend owner
+must retain ClientRec/windows/clips while `xddx_client_closing` is true.
+Failed guards cannot mutate/reenter the resource database. Screen teardown
+and allocator cleanup stop when guarded resources remain. The original
+DRI's context/drawable/fullscreen destructors use these guards in the native
+build view. Request allocation scopes follow the validated screen and the
+outer dispatcher restores its caller's scope.
+
+Additional checked native-view fixes: check context-tag attachment and close
+results, report a retained context deletion as failure, release both hidden
+Trident stores after successful close, and clear failed FinishScreenInit
+stores/context pointers to prevent double frees during retry. Original vendor
+bytes are unchanged. Both real swap methods, the original protocol, separate
+process/X identities, client-death retention, hostile lock words, stopped
+cleanup/revoke and three Trident setup OOM paths are host-tested; every
+allocation returns to its ledger. All original units link without section GC
+against these imports and the actual shared server; nm checks namespaces and
+duplicate strong definitions, and canonical i686 objects pass the FPU audit.
+
+`historical/dri_backend.c` and `drm/dri1_server.c` remain admission holds,
+compiled only by host and target-object tests until admission. Neither is
+linked or registered by the production build. The shared X server safety
+hooks are production code; they do not install an historical GPU provider.
+Actual historical DDX translation units, the real family's reserved BO/MMIO/
+registry authority and platform callbacks, SAREA-layout synchronization,
+complete D5 state/texture/depth validation, transport and 2D hand-back still
+need binding before hardware admission. No renderer, module/image inclusion
+or hardware capability is added by this server service work.

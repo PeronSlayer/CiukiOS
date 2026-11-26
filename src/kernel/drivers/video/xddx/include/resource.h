@@ -18,7 +18,18 @@ typedef int (*DeleteType)(pointer, XID);
 /* Native server supports the X11 256-client ID partition. No socket or
  * client authentication is provided here; callers establish that authority. */
 RESTYPE CreateNewResourceType(DeleteType);
+/* Optional native GPU guard, BEFORE unlink/destruction. On refusal the
+ * resource, client identity and borrowed records remain pinned for retry.
+ * It may query records, never mutate/reenter this database. */
+Bool xddx_resource_guard(RESTYPE, Bool (*)(pointer, XID));
 Bool InitClientResources(ClientPtr);
+/* InitClientResources is called only for a kernel-authenticated frontend
+ * client. Pointer identity prevents an index copied from another client
+ * from gaining its namespace; neither API grants GPU ownership. */
+Bool xddx_client_active(ClientPtr);
+Bool xddx_client_closing(ClientPtr);
+Bool LegalNewID(XID, ClientPtr);
+uint64_t xddx_client_generation(unsigned index);
 Bool AddResource(XID, RESTYPE, pointer);
 pointer LookupIDByType(XID, RESTYPE);
 void FreeResourceByType(XID, RESTYPE, Bool);
@@ -29,4 +40,5 @@ XID FakeClientID(int);
 void xddx_resources_release(unsigned long owner);
 void xddx_resources_reset(void);
 Bool xddx_resources_busy(void);
+Bool xddx_resources_pending(unsigned long owner);
 #endif

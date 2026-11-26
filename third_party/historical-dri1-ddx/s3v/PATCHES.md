@@ -40,3 +40,17 @@ remaining production boundary are listed in
 `../trident/PATCHES.md`, “Round 12 continuation: whole DRI server host view”.
 This is a shared extension on the existing native X server, not a second
 server or a production ViRGE DDX binding. No file in this snapshot changes.
+
+The subsequent Round 12 view also builds the complete matching xf86dri.c and
+drimodule.c alongside dri.c, and uses the shared native GLX/window/extension
+services. See the new “Round 12: complete protocol/loader native view” section
+in ../trident/PATCHES.md for every checked build-copy adaptation, bounded lock
+behavior and remaining runtime owner/D5/cleanup boundary. Original files and
+their manifests stay unchanged.
+
+The optional native view now binds those complete units to the actual 22
+server imports on the shared DRI1 DMA/SAREA device. See ../trident/PATCHES.md,
+“Round 12: actual native DRI1 server imports”, for every checked lifetime,
+allocation-scope and cleanup adaptation. The whole-server gate uses ViRGE's
+actual `s3v` kernel name and KERNEL_SWAP method. The outer hardware owner is
+still modeled; historical DDX/family/D5 admission remains unfinished.

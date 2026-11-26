@@ -15,6 +15,7 @@
 #include "dgaproc.h"
 #include "vgaHW.h"
 #include "xddx_port.h"
+#include "GL/glxint.h"
 #include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
@@ -289,6 +290,15 @@ struct xddx {
      * in this server generation (AddExtension), most recent first. */
     void *extensions;
     unsigned extension_count, extension_replies;
+    void *extension_dispatch; /* current bounded native request; no reentry */
+    bool extensions_closing;
+    xddx_glx_screen glx[XDDX_MAX_SCREENS];
+    const void *historical_dri_loader; /* display-owner provider, borrowed */
+    void *historical_dri_backend; /* DRI1 device adapter, owner-pinned */
+    int (*historical_dri_drain)(void *); /* retained cleanup authority */
+    int (*historical_dri_detach)(void *); /* only after original CloseScreen */
+    unsigned long historical_dri_generation;
+    bool historical_dri_loaded;
 };
 extern struct xddx *xddx_current;
 void xddx_cursors_detach(ScrnInfoPtr);

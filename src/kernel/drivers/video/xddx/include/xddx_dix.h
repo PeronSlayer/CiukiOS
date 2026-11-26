@@ -663,10 +663,9 @@ struct _XAAInfoRec;
 struct _ScrnInfoRec;
 struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
 
-/* X protocol requests are never dispatched by the native profile: these
- * records compile a driver's extension sources, whose registrations the dix
- * registry in xserver.c records (AddExtension; no dispatch). xorg-server
- * 1.7.7 dix.h, misc.h, os.h and the core protocol Xproto.h. */
+/* Native extension vocabulary. Registrations remain undispatchable until
+ * their audited provider opts in to bounded, copied kernel dispatch.
+ * xorg-server 1.7.7 dix.h, misc.h, os.h and core Xproto.h. */
 typedef struct { CARD8 reqType, data; CARD16 length; } xReq;
 typedef struct {
     BYTE type, data1;

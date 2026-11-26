@@ -31,9 +31,13 @@ extern void xddx_damage_release(unsigned long) __attribute__((weak));
 extern void xddx_resources_release(unsigned long) __attribute__((weak));
 extern void xddx_resources_reset(void) __attribute__((weak));
 extern Bool xddx_resources_busy(void) __attribute__((weak));
+extern Bool xddx_resources_pending(unsigned long) __attribute__((weak));
 extern void xddx_legacy_release(unsigned long) __attribute__((weak));
 extern void xddx_legacy_reset(void) __attribute__((weak));
 extern Bool xddx_legacy_busy(void) __attribute__((weak));
+extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
+extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
+extern void xddx_glx_release(unsigned long) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -110,10 +114,15 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->historical_dri_backend) return; /* original CloseScreen + detach first */
+    if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
     if (xddx_resources_reset) xddx_resources_reset();
+    if (P && P->resource_db) return; /* a native GPU guard retained resources */
+    xddx_extensions_close();
+    if (xddx_glx_release) xddx_glx_release(~0ul);
     if (xddx_legacy_reset) xddx_legacy_reset();
     if (xddx_shadow_release) xddx_shadow_release(~0ul);
     if (xddx_damage_release) xddx_damage_release(~0ul);
@@ -153,10 +162,14 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->historical_dri_backend) return;
+    if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
     if (xddx_resources_release) xddx_resources_release(owner);
+    if (xddx_resources_pending && xddx_resources_pending(owner)) return;
+    if (xddx_glx_release) xddx_glx_release(owner);
     if (xddx_legacy_release) xddx_legacy_release(owner);
     if (xddx_shadow_release) xddx_shadow_release(owner);
     if (xddx_damage_release) xddx_damage_release(owner);
@@ -1512,17 +1525,36 @@ void xf86UnblockSIGIO(int wasset) {}
 /* xf86DuplicateMode and xf86ModesAdd, which fx-svga round 2 added here,
  * are the pinned xf86Modes.c of monitor.c (gen/mode_helpers.c.inc). */
 
-/* ---- protocol extensions (dix/extension.c): registrations only ----
- * A driver's AddExtension is recorded so that CheckExtension finds it and
- * CloseDownExtensions runs its reset; no CiukiOS client sends X requests, so
- * no dispatch entry is ever called (fx-svga round 2: xf86-video-vmware
- * VMWARE_CTRL and its Xinerama). */
-struct extension { ExtensionEntry entry; struct extension *next; char name[32]; };
+/* ---- protocol extensions (dix/extension.c), on the ONE native server ----
+ * Bounded kernel frontend dispatch below retains the original MainProc and
+ * SwappedMainProc. Registration does not authenticate a display lease. */
+struct extension {
+    ExtensionEntry entry;
+    struct extension *next;
+    int (*main)(ClientPtr), (*swapped)(ClientPtr);
+    Bool dispatchable;
+    char name[64];
+};
+struct extension_request { ClientPtr client; unsigned char *reply; unsigned capacity, used; int error; };
+ClientPtr xddx_extension_client(void)
+{
+    struct extension_request *r = P ? P->extension_dispatch : NULL;
+    return r && xddx_client_active && xddx_client_active(r->client) ? r->client : NULL;
+}
+Bool xddx_extensions_busy(void) { return P && (P->extension_dispatch || P->extensions_closing); }
 ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*MainProc)(ClientPtr),
                              int (*SwappedMainProc)(ClientPtr), void (*CloseDownProc)(ExtensionEntry *),
                              unsigned short (*MinorOpcodeProc)(ClientPtr))
 {
-    if (!P || !name || !MainProc || !SwappedMainProc || !MinorOpcodeProc) return NULL; /* extension.c:83-84 */
+    if (!P || xddx_extensions_busy() || !name || !*name || strlen(name) >= 64 ||
+        !MainProc || !SwappedMainProc || !MinorOpcodeProc || NumEvents < 0 || NumErrors < 0 ||
+        NumEvents > 64 || NumErrors > 128 || P->extension_count >= 128 || CheckExtension(name)) return NULL;
+    int event = 64, error = 128;
+    for (struct extension *r = P->extensions; r; r = r->next) {
+        if (r->entry.eventLast > event) event = r->entry.eventLast;
+        if (r->entry.errorLast > error) error = r->entry.errorLast;
+    }
+    if (event + NumEvents > 128 || error + NumErrors > 256) return NULL;
     struct extension *e = xcalloc(1, sizeof(*e));
     if (!e) return NULL;
     unsigned n = 0;
@@ -1532,6 +1564,11 @@ ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*Mai
     e->entry.base = 128 + (int)P->extension_count; /* EXTENSION_BASE */
     e->entry.CloseDown = CloseDownProc;
     e->entry.MinorOpcode = MinorOpcodeProc;
+    e->entry.eventBase = NumEvents ? event : 0;
+    e->entry.eventLast = NumEvents ? event + NumEvents : 0;
+    e->entry.errorBase = NumErrors ? error : 0;
+    e->entry.errorLast = NumErrors ? error + NumErrors : 0;
+    e->main = MainProc; e->swapped = SwappedMainProc;
     e->next = P->extensions;
     P->extensions = e;
     P->extension_count++;
@@ -1545,18 +1582,91 @@ ExtensionEntry *CheckExtension(const char *extname)
 }
 void xddx_extensions_close(void)
 {
+    if (!P || xddx_extensions_busy()) return;
+    if (P->historical_dri_backend && (!P->historical_dri_drain ||
+        P->historical_dri_drain(P->historical_dri_backend))) return;
+    P->extensions_closing = true;
     while (P && P->extensions) {
         struct extension *e = P->extensions;
         P->extensions = e->next;
         if (e->entry.CloseDown) e->entry.CloseDown(&e->entry);
         xfree(e);
     }
-    if (P) P->extension_count = 0;
+    P->extension_count = 0;
+    P->historical_dri_loader = NULL;
+    P->historical_dri_loaded = false;
+    P->historical_dri_generation = 0;
+    P->extensions_closing = false;
 }
 unsigned short StandardMinorOpcode(ClientPtr client) { return ((xReq *)client->requestBuffer)->data; }
-int WriteToClient(ClientPtr who, int count, char *buf) { if (P) P->extension_replies++; return count; }
+Bool xddx_extension_enable(const char *name)
+{
+    if (!P || !name || xddx_extensions_busy()) return FALSE;
+    for (struct extension *e = P->extensions; e; e = e->next) if (!strcmp(e->name, name)) {
+        e->dispatchable = TRUE; return TRUE;
+    }
+    return FALSE;
+}
+int WriteToClient(ClientPtr who, int count, char *buf)
+{
+    struct extension_request *r = P ? P->extension_dispatch : NULL;
+    if (P) P->extension_replies++;
+    if (!r) return count; /* registration-only legacy fixtures */
+    if (r->error) return -1;
+    unsigned padded = count >= 0 && count <= 65536 ? ((unsigned)count + 3u) & ~3u : 65537u;
+    if (r->client != who || (count && !buf) || padded > r->capacity - r->used) {
+        r->error = BadAlloc; who->noClientException = BadAlloc; return -1;
+    }
+    if (count) memcpy(r->reply + r->used, buf, (unsigned)count);
+    if (padded > (unsigned)count) memset(r->reply + r->used + count, 0, padded - (unsigned)count);
+    r->used += padded;
+    return count;
+}
+int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned bytes,
+                            void *reply, unsigned capacity, unsigned *written)
+{
+    if (written) *written = 0;
+    if (!P || P->fault || !written || !request || (!reply && capacity) || capacity > 65536 ||
+        !xddx_client_active || !xddx_client_active(client)) return BadAccess;
+    if (xddx_extensions_busy()) return BadAccess;
+    if (bytes < sizeof(xReq) || bytes > 65536 || (bytes & 3)) return BadLength;
+    xReq header; memcpy(&header, request, sizeof(header));
+    unsigned length = header.length;
+    if (client->swapped) length = (length >> 8) | ((length & 255) << 8);
+    if (length != bytes / 4) return BadLength;
+    struct extension *e = P->extensions;
+    while (e && e->entry.base != header.reqType) e = e->next;
+    if (!e || !e->dispatchable) return BadRequest;
+    void *copy = xalloc(bytes);
+    if (!copy) return BadAlloc;
+    memcpy(copy, request, bytes);
+    pointer saved_buffer = client->requestBuffer;
+    unsigned saved_length = client->req_len;
+    int saved_exception = client->noClientException;
+    unsigned long saved_owner = P->alloc_owner;
+    struct extension_request r = {client, reply, capacity, 0, 0};
+    P->extension_dispatch = &r;
+    client->requestBuffer = copy; client->req_len = length; client->noClientException = Success;
+    int result = (client->swapped ? e->swapped : e->main)(client);
+    client->requestBuffer = saved_buffer; client->req_len = saved_length;
+    client->noClientException = saved_exception;
+    P->extension_dispatch = NULL;
+    P->alloc_owner = saved_owner;
+    xfree(copy);
+    if (r.error) result = r.error;
+    if (result == Success) *written = r.used;
+    else if (r.used) memset(reply, 0, r.used); /* no partial reply on refusal */
+    return result;
+}
 int dixLookupWindow(WindowPtr *result, XID id, ClientPtr client, Mask access_mode)
-{ if (result) *result = NULL; if (client) client->errorValue = id; return BadWindow; }
+{
+    if (result) *result = NULL;
+    if (!result || !client || access_mode != DixGetAttrAccess) return BadAccess;
+    WindowPtr window = xddx_legacy_lookup ? xddx_legacy_lookup(id, client) : NULL;
+    if (!window) { client->errorValue = id; return BadWindow; }
+    *result = window;
+    return Success;
+}
 void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
 {
     char n;
