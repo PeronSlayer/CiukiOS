@@ -1690,15 +1690,16 @@ class GameplayTests(Base):
         self.assertEqual(wolf['idle'], ['f10', {'wait': 2}])
         self.assertEqual(wolf['quit'][len(wolf['idle']):], ['y'])
 
-    def test_other_thirteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
-        # fx-accdos53L revises only the five failing gameplay candidates.
+    def test_other_twelve_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        # fx-accdos53L revises only the five failing gameplay candidates;
+        # fx-dosreg adds Duke Nukem II's intro wait (pinned below).
         raptor = gameplay.load_steps('raptor')
         self.assertFalse(raptor['verified'])
         title, _ = games.title_for('raptor')
         self.assertNotEqual(gameplay.steps_identity(raptor), title['calibration']['steps_identity'])
         unchanged = [t for t in games.load()[0] if t['id'] not in
-                     ('shadowwarrior', 'wacky', 'wolf3d', 'raptor', 'hocus', 'blakestone', 'terminal')]
-        self.assertEqual(len(unchanged), 13)
+                     ('shadowwarrior', 'wacky', 'wolf3d', 'raptor', 'hocus', 'blakestone', 'terminal', 'duke2')]
+        self.assertEqual(len(unchanged), 12)
         for title in unchanged:
             with self.subTest(title=title['id']):
                 value = gameplay.load_steps(title['id'])
@@ -1707,14 +1708,6 @@ class GameplayTests(Base):
                 calibration = title['calibration']
                 if calibration and calibration['single'] is not None:
                     expected = copy.deepcopy(games.acceptance_case(title)['steps'])
-                    if title['id'] == 'duke2':
-                        # The integrated catalog appends two menu quit routes
-                        # after the reviewed draft. Pin that existing delta;
-                        # this task must not rewrite another title's recipe.
-                        quit_step = next(s for s in expected if s.get('name') == 'quit')
-                        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
-                        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
-                        quit_step['actions'] = games.input_actions(value['quit'])
                     self.assertEqual(gameplay.recipe(value)['steps'], expected)
                     self.assertEqual(gameplay.steps_identity(value), calibration['steps_identity'])
                 else:
@@ -1724,8 +1717,23 @@ class GameplayTests(Base):
                     self.assertEqual(gameplay.steps_identity(value),
                                      'dca7ad0e2ab84db06550757c265a27f7859044b8937c7bdcd41599525902ecc8')
 
+    def test_duke2_candidate_changes_only_the_wait_before_the_first_intro_skip(self):
+        # fx-dosreg. The integrated catalog also appends two menu quit routes
+        # after the reviewed draft; that older delta stays pinned here.
+        value = gameplay.load_steps('duke2')
+        title, _ = games.title_for('duke2')
+        expected = copy.deepcopy(games.acceptance_case(title)['steps'])
+        enter = next(s for s in expected if s.get('name') == 'enter-game')
+        self.assertEqual(enter['actions'][0], {'sleep': 60})
+        enter['actions'][0] = {'sleep': 30}
+        quit_step = next(s for s in expected if s.get('name') == 'quit')
+        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
+        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
+        quit_step['actions'] = games.input_actions(value['quit'])
+        self.assertEqual(gameplay.recipe(value)['steps'], expected)
+
     def test_accdos_candidates_require_review_and_keep_the_full_acceptance_checks(self):
-        for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus'):
+        for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus', 'duke2'):
             with self.subTest(title=identity):
                 value = gameplay.load_steps(identity)
                 title, _ = games.title_for(identity)
